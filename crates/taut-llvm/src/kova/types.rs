@@ -319,6 +319,42 @@ pub(crate) struct FnSig {
     pub(crate) inout_indices: BTreeSet<usize>,
     pub(crate) ret: KirRet,
     pub(crate) ret_ty_name: String,
+    pub(crate) is_pure_readonly: bool,
+}
+
+/// Returns `Some(word_count)` if `ty_name` is `List[PodRec]` where `PodRec` is an all-scalar
+/// non-FFI record eligible for contiguous unboxed `TAG_LIST_FLAT_POD` storage.
+pub(crate) fn flat_pod_list_words(
+    ty_name: Option<&str>,
+    meta: Option<&KovaProgramMeta>,
+) -> Option<usize> {
+    let tn = ty_name?;
+    let elem = extract_generic_arg(tn, "List", 0)?;
+    let short = strip_type_generics(&elem);
+    meta.and_then(|m| {
+        m.flat_pod_records
+            .get(&elem)
+            .or_else(|| m.flat_pod_records.get(&short))
+            .copied()
+    })
+}
+
+/// Returns `true` if `ty_name` is statically known to be a `List[...]` (tag 4 / tag 21, never `Bytes` or `Text`).
+pub(crate) fn is_known_list_ty_name(ty_name: Option<&str>) -> bool {
+    let Some(tn) = ty_name else {
+        return false;
+    };
+    let head = strip_type_generics(tn);
+    head == "List"
+}
+
+/// Returns `true` if `ty_name` is statically known to be `Bytes` or `Text` (1-byte element indexing at `+40 + idx`).
+pub(crate) fn is_known_byte_seq_ty_name(ty_name: Option<&str>) -> bool {
+    let Some(tn) = ty_name else {
+        return false;
+    };
+    let head = strip_type_generics(tn);
+    matches!(head.as_str(), "Bytes" | "Text" | "String")
 }
 
 #[derive(Debug, Default)]
@@ -804,6 +840,40 @@ pub(crate) fn infer_func_types(
                     MirInst::CastInt { dst, .. } => {
                         val_tys.insert(*dst, KirScalar::I64);
                     }
+                    MirInst::AddrOfLocal { dst, name, is_float, width_bytes, signed, .. } => {
+                        val_tys.insert(*dst, KirScalar::Ptr);
+                        let slot_scalar = if *is_float { KirScalar::F64 } else { KirScalar::I64 };
+                        local_tys.entry(name.clone()).or_insert(slot_scalar);
+                        let pty = match (*is_float, *width_bytes, *signed) {
+                            (true, 4, _) => "Ptr[Float32]",
+                            (true, _, _) => "Ptr[Float64]",
+                            (false, 1, true) => "Ptr[Int8]",
+                            (false, 1, false) => "Ptr[UInt8]",
+                            (false, 2, true) => "Ptr[Int16]",
+                            (false, 2, false) => "Ptr[UInt16]",
+                            (false, 4, true) => "Ptr[Int32]",
+                            (false, 4, false) => "Ptr[UInt32]",
+                            _ => "Ptr[Int64]",
+                        };
+                        merge_ty_name(&mut val_ty_names, *dst, pty);
+                    }
+                    MirInst::MemLoad { dst, ptr, is_float, is_bool, .. } => {
+                        val_tys.entry(*ptr).or_insert(KirScalar::Ptr);
+                        let kt = if *is_float {
+                            KirScalar::F64
+                        } else if *is_bool {
+                            KirScalar::I1
+                        } else {
+                            KirScalar::I64
+                        };
+                        val_tys.insert(*dst, kt);
+                    }
+                    MirInst::MemStore { ptr, val, is_float, .. } => {
+                        val_tys.entry(*ptr).or_insert(KirScalar::Ptr);
+                        val_tys
+                            .entry(*val)
+                            .or_insert(if *is_float { KirScalar::F64 } else { KirScalar::I64 });
+                    }
                     MirInst::FieldLoad { dst, target, field, ty, .. } => {
                         val_tys.entry(*target).or_insert(KirScalar::Ptr);
                         let target_tn = val_ty_names.get(target).map(|s| s.as_str());
@@ -950,18 +1020,40 @@ pub(crate) fn infer_func_types(
                     }
                     MirInst::Call { dst, callee, args, ty } => {
                         if matches!(callee.as_str(), "push" | "__tn_bi_List_push") && args.len() == 2 {
+                            if let Some(ltn) = val_ty_names.get(&args[0]).cloned() {
+                                merge_ty_name(&mut val_ty_names, *dst, &ltn);
+                            }
                             if let Some(etn) = val_ty_names.get(&args[1]).cloned() {
                                 if ty_specificity(&etn) >= 2 {
                                     let lt = format!("List[{}]", etn);
                                     merge_ty_name(&mut val_ty_names, args[0], &lt);
                                     merge_ty_name(&mut val_ty_names, *dst, &lt);
                                 }
+                            } else if !val_ty_names.get(&args[0]).is_some_and(|t| is_known_byte_seq_ty_name(Some(t))) {
+                                if let Some(&et) = val_tys.get(&args[1]) {
+                                    let lt = match et {
+                                        KirScalar::F64 => "List[Float]",
+                                        KirScalar::I1 => "List[Bool]",
+                                        KirScalar::Ptr => "List[Any]",
+                                        KirScalar::I64 => "List[Int]",
+                                    };
+                                    merge_ty_name(&mut val_ty_names, args[0], lt);
+                                    merge_ty_name(&mut val_ty_names, *dst, lt);
+                                }
                             }
                         } else if matches!(callee.as_str(), "list_filled" | "List.filled") && args.len() == 2 {
                             if let Some(etn) = val_ty_names.get(&args[1]).cloned() {
-                                if ty_specificity(&etn) >= 2 {
-                                    merge_ty_name(&mut val_ty_names, *dst, &format!("List[{}]", etn));
-                                }
+                                merge_ty_name(&mut val_ty_names, *dst, &format!("List[{}]", etn));
+                            } else if let Some(&et) = val_tys.get(&args[1]) {
+                                let lt = match et {
+                                    KirScalar::F64 => "List[Float]",
+                                    KirScalar::I1 => "List[Bool]",
+                                    KirScalar::Ptr => "List[Any]",
+                                    KirScalar::I64 => "List[Int]",
+                                };
+                                merge_ty_name(&mut val_ty_names, *dst, lt);
+                            } else {
+                                merge_ty_name(&mut val_ty_names, *dst, "List[Int]");
                             }
                         } else if matches!(callee.as_str(), "list_pop_shrink" | "__mir_slice") && !args.is_empty() {
                             if let Some(tn) = val_ty_names.get(&args[0]).cloned() {
@@ -1284,7 +1376,9 @@ pub(crate) fn infer_func_types(
     for bb in &f.blocks {
         for inst in &bb.insts {
             match inst {
-                MirInst::LoadLocal { name, .. } | MirInst::StoreLocal { name, .. } => {
+                MirInst::LoadLocal { name, .. }
+                | MirInst::StoreLocal { name, .. }
+                | MirInst::AddrOfLocal { name, .. } => {
                     local_tys.entry(name.clone()).or_insert(KirScalar::I64);
                 }
                 _ => {}
@@ -1451,6 +1545,35 @@ pub(crate) fn coerce_reg<F: FnMut(&str) -> String>(
     }
 }
 
+pub(crate) fn is_readonly_rt_sym(sym: &str) -> bool {
+    matches!(
+        sym,
+        "kova_taut_len"
+            | "kova_taut_index_get_i64"
+            | "kova_taut_index_get_ptr"
+            | "kova_taut_index_get_f64"
+            | "kova_taut_bytes_read_u16_le"
+            | "kova_taut_bytes_read_u32_le"
+            | "kova_taut_bytes_read_u64_le"
+            | "kova_taut_ptr_eq"
+            | "kova_taut_f32_to_bits"
+            | "kova_taut_f64_to_bits"
+            | "kova_taut_f32_from_bits"
+            | "kova_taut_f64_from_bits"
+            | "kova_taut_f32_round"
+            | "taut_simd_bytes_cmpeq_mask16"
+            | "taut_ctz"
+            | "taut_clz"
+            | "taut_popcount"
+            | "kova_taut_f64_to_f16"
+            | "kova_taut_f64_to_bf16"
+            | "kova_taut_f16_to_f64"
+            | "kova_taut_bf16_to_f64"
+            | "kova_taut_saturating_add_i64"
+            | "kova_taut_saturating_sub_i64"
+    )
+}
+
 pub(crate) fn emit_ext_call<F: FnMut(&str) -> String>(
     out: &mut String,
     fresh: &mut F,
@@ -1484,7 +1607,8 @@ pub(crate) fn emit_ext_call<F: FnMut(&str) -> String>(
             emitted_tys.insert(dst, KirScalar::I64);
         }
         KirRet::Scalar(s) => {
-            let _ = writeln!(out, "    {} = call.{} @{}({})", reg_name(dst), s.kir_name(), sym, cargs.join(", "));
+            let ro = if is_readonly_rt_sym(sym) { ".readonly" } else { "" };
+            let _ = writeln!(out, "    {} = call{}.{} @{}({})", reg_name(dst), ro, s.kir_name(), sym, cargs.join(", "));
             emitted_tys.insert(dst, s);
         }
     }

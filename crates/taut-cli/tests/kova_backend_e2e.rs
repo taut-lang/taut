@@ -833,7 +833,16 @@ pub fn main() Int {
         }
     })
 
-    // D. Native indirect C function pointer call `c_fn_ptr` + `c_call_ptr`
+    // D. Native volatile read/write via D-37 MIR (`load.volatile.*` / `store.volatile`)
+    var vreg Int32 = 10 as Int32
+    let v_after = unsafe {
+        let vp = MutPtr.of(vreg)
+        vp.write_volatile(77 as Int32)
+        (vp as Ptr[Int32]).read_volatile() as Int
+    }
+    assert v_after == 77 && (vreg as Int) == 77
+
+    // E. Native indirect C function pointer call `c_fn_ptr` + `c_call_ptr`
     let fp = c_fn_ptr(cb_mul_add)
     let ccall_r = unsafe { c_call_ptr(fp, 6, 7, 8) }
     assert ccall_r == 50
@@ -875,12 +884,24 @@ pub fn main() Int {
         "expected unprefixed `@ffi.export` symbol:\n{}",
         kir_text
     );
+    // D-37 single-source width-typed MIR lowers ALL pointer reads/writes (including volatile
+    // and Float32) to native KIR `load[.volatile].{i8,i16,i32,f32}` / `store[.volatile]` with
+    // ZERO legacy `@kova_taut_ptr_{read,write}_*` C shim calls!
     assert!(
-        kir_text.contains("kova_taut_ptr_write_i8")
-            && kir_text.contains("kova_taut_ptr_write_i16")
-            && kir_text.contains("kova_taut_ptr_write_i32")
-            && kir_text.contains("kova_taut_ptr_write_f32"),
-        "expected width-exact ptr_write helpers in KIR:\n{}",
+        kir_text.contains("load.i8 ")
+            && kir_text.contains("load.i16 ")
+            && kir_text.contains("load.i32 ")
+            && kir_text.contains("load.f32 ")
+            && kir_text.contains("ftrunc.f32 ")
+            && kir_text.contains("fext.f64 ")
+            && kir_text.contains("load.volatile.i32 ")
+            && kir_text.contains("store.volatile "),
+        "expected D-37 native width-typed & volatile KIR loads/stores:\n{}",
+        kir_text
+    );
+    assert!(
+        !kir_text.contains("@kova_taut_ptr_write_") && !kir_text.contains("@kova_taut_ptr_read_"),
+        "D-37 native lowering should eliminate legacy C ptr_read/ptr_write shims:\n{}",
         kir_text
     );
 
@@ -936,6 +957,299 @@ pub fn main() Int {
             String::from_utf8_lossy(&prun.stderr)
         );
     }
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn cli_kova_obj_cache_hit_and_opt_sanitize_isolation() {
+    if !taut_llvm::kova::is_kova_available() {
+        return;
+    }
+    let dir = temp_dir("kova_obj_cache_iso");
+    let src_path = dir.join("cache_mod.taut");
+    let obj_o2_a = dir.join("out_o2_a.o");
+    let obj_o2_b = dir.join("out_o2_b.o");
+    let obj_o3 = dir.join("out_o3.o");
+    let obj_san = dir.join("out_san.o");
+    let cache_dir = dir.join("build_cache");
+
+    let src = r#"
+pub pure fn poly_sum(n Int) Int {
+    var acc = 0
+    var i = 1
+    while i <= n {
+        acc = acc.wrapping_add(i.wrapping_mul(i))
+        i += 1
+    }
+    acc
+}
+
+pub fn main() Int {
+    poly_sum(50)
+}
+"#;
+    fs::write(&src_path, src).expect("write cache_mod.taut");
+
+    // 1. Cold `--lib obj` build populates `obj_v1_kova_*` cache in `TAUT_BUILD_CACHE_DIR`
+    let b1 = Command::new(taut_bin())
+        .env("TAUT_BUILD_CACHE_DIR", &cache_dir)
+        .env_remove("TAUT_NO_CACHE")
+        .env_remove("TAUT_SANITIZE")
+        .args([
+            "build",
+            src_path.to_str().unwrap(),
+            "--backend",
+            "kova",
+            "--lib",
+            "obj",
+            "--opt",
+            "O2",
+            "-o",
+            obj_o2_a.to_str().unwrap(),
+        ])
+        .output()
+        .expect("cold kova obj build");
+    assert!(
+        b1.status.success() && obj_o2_a.is_file(),
+        "cold kova obj build failed:\n{}\n{}",
+        String::from_utf8_lossy(&b1.stdout),
+        String::from_utf8_lossy(&b1.stderr)
+    );
+    let count_obj_cache = || -> usize {
+        fs::read_dir(&cache_dir)
+            .map(|rd| {
+                rd.filter_map(Result::ok)
+                    .filter(|e| {
+                        e.file_name()
+                            .to_string_lossy()
+                            .starts_with("obj_v1_kova_")
+                    })
+                    .count()
+            })
+            .unwrap_or(0)
+    };
+    assert_eq!(
+        count_obj_cache(),
+        1,
+        "expected exactly 1 content-addressed obj_v1_kova_* entry after cold build"
+    );
+
+    // 2. Warm `--lib obj` build with identical flags MUST hit the exact same cache entry!
+    let b2 = Command::new(taut_bin())
+        .env("TAUT_BUILD_CACHE_DIR", &cache_dir)
+        .env_remove("TAUT_NO_CACHE")
+        .env_remove("TAUT_SANITIZE")
+        .args([
+            "build",
+            src_path.to_str().unwrap(),
+            "--backend",
+            "kova",
+            "--lib",
+            "obj",
+            "--opt",
+            "O2",
+            "-o",
+            obj_o2_b.to_str().unwrap(),
+        ])
+        .output()
+        .expect("warm kova obj build");
+    assert!(
+        b2.status.success() && obj_o2_b.is_file(),
+        "warm kova obj build failed:\n{}\n{}",
+        String::from_utf8_lossy(&b2.stdout),
+        String::from_utf8_lossy(&b2.stderr)
+    );
+    assert_eq!(
+        fs::read(&obj_o2_a).unwrap(),
+        fs::read(&obj_o2_b).unwrap(),
+        "warm obj cache hit must produce byte-identical object file"
+    );
+    assert_eq!(count_obj_cache(), 1, "warm hit must not create duplicate cache files");
+
+    // 3. Changing `--opt O3` and `TAUT_SANITIZE=address` MUST isolate cache keys!
+    let b3 = Command::new(taut_bin())
+        .env("TAUT_BUILD_CACHE_DIR", &cache_dir)
+        .env_remove("TAUT_NO_CACHE")
+        .env_remove("TAUT_SANITIZE")
+        .args([
+            "build",
+            src_path.to_str().unwrap(),
+            "--backend",
+            "kova",
+            "--lib",
+            "obj",
+            "--opt",
+            "O3",
+            "-o",
+            obj_o3.to_str().unwrap(),
+        ])
+        .output()
+        .expect("kova O3 obj build");
+    assert!(b3.status.success() && obj_o3.is_file());
+    assert_eq!(count_obj_cache(), 2, "--opt O3 must have a distinct obj cache key from O2");
+
+    let b4 = Command::new(taut_bin())
+        .env("TAUT_BUILD_CACHE_DIR", &cache_dir)
+        .env_remove("TAUT_NO_CACHE")
+        .env("TAUT_SANITIZE", "address")
+        .args([
+            "build",
+            src_path.to_str().unwrap(),
+            "--backend",
+            "kova",
+            "--lib",
+            "obj",
+            "--opt",
+            "O2",
+            "-o",
+            obj_san.to_str().unwrap(),
+        ])
+        .output()
+        .expect("kova sanitized obj build");
+    assert!(b4.status.success() && obj_san.is_file());
+    assert_eq!(
+        count_obj_cache(),
+        3,
+        "TAUT_SANITIZE=address must isolate obj cache key from unsanitized build"
+    );
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn cli_kova_flat_pod_inline_containers_and_formal_static_facts() {
+    if !taut_llvm::kova::is_kova_available() {
+        return;
+    }
+    let dir = temp_dir("kova_flat_pod_facts");
+    let src_path = dir.join("pod_facts.taut");
+    let kir_path = dir.join("pod_facts.kir");
+    let kova_bin = dir.join("pod_facts_kova");
+    let llvm_bin = dir.join("pod_facts_llvm");
+
+    let src = r#"
+pub record Tick {
+    ts    Int
+    price Int
+    qty   Int
+}
+
+pure fn score_tick(p Int, q Int) Int {
+    p.wrapping_mul(q)
+}
+
+fn bump_all(inout xs List[Int], delta Int) {
+    var i = 0
+    let n = len(xs)
+    while i < n {
+        xs[i] = xs[i] + delta
+        i += 1
+    }
+}
+
+pub fn main() Int {
+    var ticks List[Tick] = []
+    var i = 0
+    while i < 64 {
+        ticks = push(ticks, Tick { ts = i, price = i * 3 + 10, qty = (i & 7) + 1 })
+        i += 1
+    }
+    var sum = 0
+    var j = 0
+    while j < 64 {
+        let t = ticks[j]
+        let np = t.price + 2
+        ticks[j] = Tick { ts = t.ts, price = np, qty = t.qty }
+        sum = sum.wrapping_add(score_tick(np, t.qty))
+        j += 1
+    }
+    var nums = List.filled(32, 5)
+    bump_all(nums, 3)
+    var k = 0
+    while k < 32 {
+        sum = sum.wrapping_add(nums[k])
+        k += 1
+    }
+    sum
+}
+"#;
+    fs::write(&src_path, src).expect("write pod_facts.taut");
+
+    let kb = Command::new(taut_bin())
+        .env("TAUT_NO_CACHE", "1")
+        .args([
+            "build",
+            src_path.to_str().unwrap(),
+            "--backend",
+            "kova",
+            "--opt",
+            "O3",
+            "--emit-kir",
+            kir_path.to_str().unwrap(),
+            "-o",
+            kova_bin.to_str().unwrap(),
+        ])
+        .output()
+        .expect("build pod_facts with kova");
+    assert!(
+        kb.status.success(),
+        "kova pod_facts build failed:\n{}\n{}",
+        String::from_utf8_lossy(&kb.stdout),
+        String::from_utf8_lossy(&kb.stderr)
+    );
+
+    let kir = fs::read_to_string(&kir_path).expect("read pod_facts.kir");
+    assert!(
+        kir.contains("@kova_taut_flat_pod_list_new")
+            && kir.contains("@__kova_mk_flat_pod_push_3"),
+        "expected unboxed flat-POD list & merged microkernel push in KIR:\n{}",
+        kir
+    );
+    assert!(
+        kir.contains("noalias ptr<as0> %p0")
+            && kir.contains("call.readonly.i64 @taut_fn_score_tick")
+            && kir.contains("@kova_taut_ensure_unique")
+            && kir.contains("@kova_taut_rc_dec"),
+        "expected formal static facts (`noalias`, `.readonly`, entry-uniquify, scope-exit rc_dec) in KIR:\n{}",
+        kir
+    );
+    assert!(
+        !kir.contains("@kova_taut_index_get_i64") && !kir.contains("@kova_taut_index_set_i64"),
+        "expected 100% inline container load/store (ZERO C index_get/index_set calls) in KIR:\n{}",
+        kir
+    );
+
+    let lb = Command::new(taut_bin())
+        .env("TAUT_NO_CACHE", "1")
+        .args([
+            "build",
+            src_path.to_str().unwrap(),
+            "--backend",
+            "llvm",
+            "--opt",
+            "O2",
+            "-o",
+            llvm_bin.to_str().unwrap(),
+        ])
+        .output()
+        .expect("build pod_facts with llvm");
+    assert!(lb.status.success(), "llvm build failed");
+
+    let krun = Command::new(&kova_bin).output().expect("run kova pod_facts");
+    let lrun = Command::new(&llvm_bin).output().expect("run llvm pod_facts");
+    assert!(krun.status.success() && lrun.status.success());
+    let kline = String::from_utf8_lossy(&krun.stdout)
+        .lines()
+        .next()
+        .unwrap_or("")
+        .to_string();
+    let lline = String::from_utf8_lossy(&lrun.stdout)
+        .lines()
+        .next()
+        .unwrap_or("")
+        .to_string();
+    assert_eq!(kline, lline, "Kova vs LLVM parity mismatch on flat-POD + inline containers");
 
     let _ = fs::remove_dir_all(&dir);
 }

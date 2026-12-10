@@ -3,11 +3,13 @@
 //! Keeps Kova 100% language-agnostic by targeting only Kova's universal Ring 1 KIR text format
 //! (`extern fn`, Block-Parameter SSA, explicit `.nsw`/`.ovf` arithmetic, `stack_slot`, `tailcall`).
 
+pub mod analysis;
 pub mod calls;
 pub mod driver;
 pub mod ffi_bridge;
 pub mod kbc;
 pub mod lower;
+pub mod microkernel;
 pub use taut_lower::kova_prep as prep;
 pub mod types;
 

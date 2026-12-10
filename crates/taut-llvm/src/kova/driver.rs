@@ -254,9 +254,26 @@ pub fn map_target_to_kova(target_spec: Option<&str>, out_path: &Path) -> Result<
 fn kova_opt_flag(opt_level: &str) -> Option<&'static str> {
     match opt_level.trim() {
         "O0" | "-O0" => None,
+        "O3" | "-O3" => Some("-O3"),
         "Oz" | "-Oz" | "Os" | "-Os" => Some("-Oz"),
         _ => Some("-O2"),
     }
+}
+
+fn kova_bin_fingerprint(kova_bin: Option<&Path>) -> String {
+    if let Some(p) = kova_bin {
+        if let Ok(m) = fs::metadata(p) {
+            let len = m.len();
+            let mt = m
+                .modified()
+                .ok()
+                .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                .map(|d| d.as_secs())
+                .unwrap_or(0);
+            return format!("{}:{}:{}", p.display(), len, mt);
+        }
+    }
+    "inproc".to_string()
 }
 
 fn unique_temp_path(stem: &str, ext: &str) -> PathBuf {
@@ -328,56 +345,68 @@ pub fn compile_mir_with_kova(
             .map_err(|e| format!("failed to write KIR `{}`: {e}", p.display()))?;
     }
 
-    // Shared whole-build fastbin cache (`<build_cache_dir>/kova_fastbin__<sha256>`)
-    let fastbin_cache_path: Option<PathBuf> = opts.build_cache_dir.as_ref().and_then(|cdir| {
-        let mut h = Sha256::new();
-        h.update(b"kova-fastbin-v2\0");
-        h.update(target.kova_name.as_bytes());
-        h.update(b"\0");
-        h.update(opts.opt_level.as_bytes());
-        h.update([
-            opts.debug_info as u8,
-            opts.print_return_value as u8,
-            opts.force_run_stats_main as u8,
-            opts.output_kind as u8,
-        ]);
-        h.update(kir.kir_text.as_bytes());
-        if let Some(meta) = &opts.meta {
-            for p in &meta.c_sources {
+    let no_cache = env::var("TAUT_NO_CACHE").as_deref() == Ok("1");
+    let sanitize_env = env::var("TAUT_SANITIZE").unwrap_or_default();
+    let kova_fp = kova_bin_fingerprint(kova_bin.as_deref());
+
+    // Shared whole-build fastbin cache (`<build_cache_dir>/fastbin_v1_kova_<bucket>__<sha256>.out`)
+    let fastbin_cache_path: Option<PathBuf> = if no_cache {
+        None
+    } else {
+        opts.build_cache_dir.as_ref().and_then(|cdir| {
+            let mut h = Sha256::new();
+            h.update(b"kova-fastbin-v3\0");
+            h.update(kova_fp.as_bytes());
+            h.update(b"\0");
+            h.update(sanitize_env.as_bytes());
+            h.update(b"\0");
+            h.update(target.kova_name.as_bytes());
+            h.update(b"\0");
+            h.update(opts.opt_level.as_bytes());
+            h.update([
+                opts.debug_info as u8,
+                opts.print_return_value as u8,
+                opts.force_run_stats_main as u8,
+                opts.output_kind as u8,
+            ]);
+            h.update(kir.kir_text.as_bytes());
+            if let Some(meta) = &opts.meta {
+                for p in &meta.c_sources {
+                    h.update(p.to_string_lossy().as_bytes());
+                    if let Ok(b) = fs::read(p) {
+                        h.update(&b);
+                    }
+                }
+                for l in &meta.link_libs {
+                    h.update(l.as_bytes());
+                }
+                for f in &meta.link_frameworks {
+                    h.update(f.as_bytes());
+                }
+            }
+            for p in &opts.extra_c_sources {
                 h.update(p.to_string_lossy().as_bytes());
                 if let Ok(b) = fs::read(p) {
                     h.update(&b);
                 }
             }
-            for l in &meta.link_libs {
+            for l in &opts.link_libs {
                 h.update(l.as_bytes());
             }
-            for f in &meta.link_frameworks {
-                h.update(f.as_bytes());
+            for d in &opts.link_dirs {
+                h.update(d.as_bytes());
             }
-        }
-        for p in &opts.extra_c_sources {
-            h.update(p.to_string_lossy().as_bytes());
-            if let Ok(b) = fs::read(p) {
-                h.update(&b);
-            }
-        }
-        for l in &opts.link_libs {
-            h.update(l.as_bytes());
-        }
-        for d in &opts.link_dirs {
-            h.update(d.as_bytes());
-        }
-        let digest = h.finalize();
-        let hex: String = digest.iter().take(16).map(|b| format!("{:02x}", b)).collect();
-        let _ = fs::create_dir_all(cdir);
-        let bucket: String = opts
-            .module_name
-            .chars()
-            .map(|c| if c.is_ascii_alphanumeric() { c } else { '_' })
-            .collect();
-        Some(cdir.join(format!("fastbin_v1_kova_{}__{}.out", bucket, hex)))
-    });
+            let digest = h.finalize();
+            let hex: String = digest.iter().take(16).map(|b| format!("{:02x}", b)).collect();
+            let _ = fs::create_dir_all(cdir);
+            let bucket: String = opts
+                .module_name
+                .chars()
+                .map(|c| if c.is_ascii_alphanumeric() { c } else { '_' })
+                .collect();
+            Some(cdir.join(format!("fastbin_v1_kova_{}__{}.out", bucket, hex)))
+        })
+    };
     if let Some(cp) = &fastbin_cache_path {
         if cp.is_file() && fs::copy(cp, out_path).is_ok() {
             #[cfg(unix)]
@@ -439,6 +468,38 @@ pub fn compile_mir_with_kova(
     let needs_rt_link = wants_exec && (kir.uses_taut_rt || has_c_sources || has_non_kova_extern);
     let direct_exe = wants_exec && !needs_rt_link;
 
+    // Content-addressed per-module `.o` cache (`obj_v1_kova_<bucket>__<sha256>.<ext>`) so
+    // incremental relinks and `--lib obj` rebuilds skip Kova codegen in 0 ms on unchanged KIR!
+    let obj_cache_path: Option<PathBuf> = if no_cache || direct_exe {
+        None
+    } else {
+        opts.build_cache_dir.as_ref().map(|cdir| {
+            let mut h = Sha256::new();
+            h.update(b"kova-obj-v1\0");
+            h.update(kova_fp.as_bytes());
+            h.update(b"\0");
+            h.update(sanitize_env.as_bytes());
+            h.update(b"\0");
+            h.update(target.kova_name.as_bytes());
+            h.update(b"\0");
+            h.update(opts.opt_level.as_bytes());
+            h.update([opts.debug_info as u8]);
+            h.update(kir.kir_text.as_bytes());
+            let digest = h.finalize();
+            let hex: String = digest.iter().take(16).map(|b| format!("{:02x}", b)).collect();
+            let _ = fs::create_dir_all(cdir);
+            let bucket: String = opts
+                .module_name
+                .chars()
+                .map(|c| if c.is_ascii_alphanumeric() { c } else { '_' })
+                .collect();
+            cdir.join(format!(
+                "obj_v1_kova_{}__{}.{}",
+                bucket, hex, target.obj_ext
+            ))
+        })
+    };
+
     // Tier A (`!uses_taut_rt`): Zero-cc / Zero-ld direct executable emission via `libkova` or `kova exe`!
     // Tier B (`uses_taut_rt`):  Emit native `.o` via `libkova` or `kova compile` + link Perceus `taut_rt` bridge!
     let t_kova = Instant::now();
@@ -450,34 +511,98 @@ pub fn compile_mir_with_kova(
     let compile_dest = tmp_obj.as_deref().unwrap_or(out_path);
     let kmir_cache_dir = opts.build_cache_dir.as_ref().map(|d| d.join("kova_kmir"));
 
-    let in_process_res = if direct_exe {
-        try_build_exe_from_file_in_process(
-            kova_bin.as_deref(),
-            &wire_path,
-            target.kova_name,
-            &opts.opt_level,
-            "taut_main",
-            opts.print_return_value,
-            out_path,
-        )
-    } else {
-        try_compile_file_ex_in_process(
-            kova_bin.as_deref(),
-            &wire_path,
-            target.kova_name,
-            &opts.opt_level,
-            opts.debug_info,
-            kmir_cache_dir.as_deref(),
-            compile_dest,
-        )
-    };
+    let obj_cache_hit = obj_cache_path
+        .as_ref()
+        .is_some_and(|cp| cp.is_file() && fs::copy(cp, compile_dest).is_ok());
 
-    let kova_compile_res: Result<(), String> = match in_process_res {
-        Some(Ok(_written_bytes)) => Ok(()),
-        Some(Err(ffi_err)) => {
-            // If `libkova` rejected an unsupported mode or failed, surface error cleanly unless CLI fallback helps
-            if let Some(bin) = &kova_bin {
-                let mut kova_cmd = Command::new(bin);
+    // Note: `libkova` C-API currently maps opt levels `0` (-O0), `2` (-O2), `3` (-Oz); when the user
+    // explicitly asks for `-O3` and `kova` CLI is available, dispatch to `kova -O3` so Kova's full
+    // `-O3` pipeline (Bottom-Up constant-weighted inlining, loop unrolling, Loop Vectorizer) activates!
+    let wants_o3_cli = matches!(opts.opt_level.trim(), "O3" | "-O3") && kova_bin.is_some();
+
+    let kova_compile_res: Result<(), String> = if obj_cache_hit {
+        Ok(())
+    } else {
+        let in_process_res = if wants_o3_cli {
+            None
+        } else if direct_exe {
+            try_build_exe_from_file_in_process(
+                kova_bin.as_deref(),
+                &wire_path,
+                target.kova_name,
+                &opts.opt_level,
+                "taut_main",
+                opts.print_return_value,
+                out_path,
+            )
+        } else {
+            try_compile_file_ex_in_process(
+                kova_bin.as_deref(),
+                &wire_path,
+                target.kova_name,
+                &opts.opt_level,
+                opts.debug_info,
+                kmir_cache_dir.as_deref(),
+                compile_dest,
+            )
+        };
+
+        match in_process_res {
+            Some(Ok(_written_bytes)) => Ok(()),
+            Some(Err(ffi_err)) => {
+                // If `libkova` rejected an unsupported mode or failed, surface error cleanly unless CLI fallback helps
+                if let Some(bin) = &kova_bin {
+                    let mut kova_cmd = Command::new(bin);
+                    if direct_exe {
+                        kova_cmd
+                            .arg("exe")
+                            .arg(&wire_path)
+                            .arg(target.kova_name)
+                            .arg(out_path);
+                        if let Some(flag) = kova_opt_flag(&opts.opt_level) {
+                            kova_cmd.arg(flag);
+                        } else {
+                            kova_cmd.arg("-O0");
+                        }
+                        kova_cmd.args(["--entry", "taut_main"]);
+                        if opts.print_return_value {
+                            kova_cmd.arg("--print-ret");
+                        }
+                    } else {
+                        kova_cmd
+                            .arg("compile")
+                            .arg(&wire_path)
+                            .arg(target.kova_name)
+                            .arg(compile_dest);
+                        if let Some(flag) = kova_opt_flag(&opts.opt_level) {
+                            kova_cmd.arg(flag);
+                        }
+                    }
+                    let kova_out = kova_cmd
+                        .output()
+                        .map_err(|e| format!("failed to execute `{}`: {e}", bin.display()))?;
+                    if kova_out.status.success() {
+                        Ok(())
+                    } else {
+                        Err(format!(
+                            "{}; CLI fallback `kova {}` also failed (exit {:?}):\n{}\n{}",
+                            ffi_err,
+                            if direct_exe { "exe" } else { "compile" },
+                            kova_out.status.code(),
+                            String::from_utf8_lossy(&kova_out.stdout),
+                            String::from_utf8_lossy(&kova_out.stderr)
+                        ))
+                    }
+                } else {
+                    Err(ffi_err)
+                }
+            }
+            None => {
+                let bin = match &kova_bin {
+                    Some(b) => b.clone(),
+                    None => find_kova_binary()?,
+                };
+                let mut kova_cmd = Command::new(&bin);
                 if direct_exe {
                     kova_cmd
                         .arg("exe")
@@ -510,66 +635,21 @@ pub fn compile_mir_with_kova(
                     Ok(())
                 } else {
                     Err(format!(
-                        "{}; CLI fallback `kova {}` also failed (exit {:?}):\n{}\n{}",
-                        ffi_err,
+                        "`kova {}` failed (exit {:?}):\n{}\n{}",
                         if direct_exe { "exe" } else { "compile" },
                         kova_out.status.code(),
                         String::from_utf8_lossy(&kova_out.stdout),
                         String::from_utf8_lossy(&kova_out.stderr)
                     ))
                 }
-            } else {
-                Err(ffi_err)
-            }
-        }
-        None => {
-            let bin = match &kova_bin {
-                Some(b) => b.clone(),
-                None => find_kova_binary()?,
-            };
-            let mut kova_cmd = Command::new(&bin);
-            if direct_exe {
-                kova_cmd
-                    .arg("exe")
-                    .arg(&wire_path)
-                    .arg(target.kova_name)
-                    .arg(out_path);
-                if let Some(flag) = kova_opt_flag(&opts.opt_level) {
-                    kova_cmd.arg(flag);
-                } else {
-                    kova_cmd.arg("-O0");
-                }
-                kova_cmd.args(["--entry", "taut_main"]);
-                if opts.print_return_value {
-                    kova_cmd.arg("--print-ret");
-                }
-            } else {
-                kova_cmd
-                    .arg("compile")
-                    .arg(&wire_path)
-                    .arg(target.kova_name)
-                    .arg(compile_dest);
-                if let Some(flag) = kova_opt_flag(&opts.opt_level) {
-                    kova_cmd.arg(flag);
-                }
-            }
-            let kova_out = kova_cmd
-                .output()
-                .map_err(|e| format!("failed to execute `{}`: {e}", bin.display()))?;
-            if kova_out.status.success() {
-                Ok(())
-            } else {
-                Err(format!(
-                    "`kova {}` failed (exit {:?}):\n{}\n{}",
-                    if direct_exe { "exe" } else { "compile" },
-                    kova_out.status.code(),
-                    String::from_utf8_lossy(&kova_out.stdout),
-                    String::from_utf8_lossy(&kova_out.stderr)
-                ))
             }
         }
     };
-    let kova_compile_ms = t_kova.elapsed().as_secs_f64() * 1000.0;
+    let kova_compile_ms = if obj_cache_hit {
+        0.0
+    } else {
+        t_kova.elapsed().as_secs_f64() * 1000.0
+    };
     if remove_wire {
         let _ = fs::remove_file(&wire_path);
     }
@@ -579,7 +659,17 @@ pub fn compile_mir_with_kova(
         }
         return Err(err);
     }
+    if !obj_cache_hit {
+        if let Some(cp) = &obj_cache_path {
+            let tmp_cp = unique_temp_path("kova_obj", "tmp");
+            if fs::copy(compile_dest, &tmp_cp).is_ok() {
+                let _ = fs::rename(&tmp_cp, cp);
+                let _ = fs::remove_file(&tmp_cp);
+            }
+        }
+    }
 
+    let is_direct_obj = tmp_obj.is_none();
     let mut link_ms = 0.0;
     if let Some(obj_p) = tmp_obj {
         let t_link = Instant::now();
@@ -639,6 +729,11 @@ pub fn compile_mir_with_kova(
             }
             if !cfg!(windows) {
                 cc_cmd.arg("-lpthread");
+            }
+            if cfg!(target_os = "macos") {
+                cc_cmd.arg("-Wl,-dead_strip");
+            } else if !cfg!(windows) {
+                cc_cmd.arg("-Wl,--gc-sections");
             }
             let status = cc_cmd
                 .arg("-lm")
@@ -707,7 +802,7 @@ pub fn compile_mir_with_kova(
         kir_emit_ms,
         kova_compile_ms,
         link_ms,
-        cache_hit: false,
+        cache_hit: obj_cache_hit && is_direct_obj,
     })
 }
 
@@ -903,6 +998,36 @@ void* kova_taut_chan_try_recv(int64_t ch_ptr) {
 void* kova_taut_list_new(int64_t cap) {
     (void)cap;
     return (void*)(uintptr_t)taut_rc_alloc(4, 0);
+}
+
+void* kova_taut_ensure_unique(void* obj_ptr) {
+    TautObj* o = (TautObj*)obj_ptr;
+    if (!o || o->rc == 1) return obj_ptr;
+    return (void*)(uintptr_t)taut_rc_ensure_unique((int64_t)(uintptr_t)obj_ptr);
+}
+
+void* kova_taut_flat_pod_list_new(int64_t nwords) {
+    int64_t eb = (nwords < 1 ? 1 : nwords) * 8;
+    return (void*)(uintptr_t)taut_flat_pod_list_filled(0, eb, NULL);
+}
+
+void* kova_taut_flat_pod_push(void* obj_ptr, int64_t elem_bytes, const void* val_ptr) {
+    return (void*)(uintptr_t)taut_flat_pod_list_push((int64_t)(uintptr_t)obj_ptr, elem_bytes, val_ptr);
+}
+
+void* kova_taut_flat_pod_set(void* obj_ptr, int64_t idx, int64_t elem_bytes, const void* val_ptr) {
+    TautObj* o = (TautObj*)obj_ptr;
+    if (!o) return obj_ptr;
+    int64_t uniq = taut_rc_ensure_unique((int64_t)(uintptr_t)obj_ptr);
+    TautObj* u = (TautObj*)(uintptr_t)uniq;
+    if (idx < 0 || idx >= u->len) {
+        fprintf(stderr, "KOVA FLAT POD STORE OUT OF BOUNDS: %lld (len=%lld)\n", (long long)idx, (long long)u->len);
+        exit(1);
+    }
+    if (val_ptr && elem_bytes > 0) {
+        memcpy((uint8_t*)(u->fields + 3) + (size_t)(idx * elem_bytes), val_ptr, (size_t)elem_bytes);
+    }
+    return (void*)u;
 }
 
 void* kova_taut_list_filled_i64(int64_t len, int64_t val) {
@@ -1625,6 +1750,11 @@ pub fn build_test_harness_with_kova(
     if !cfg!(windows) {
         cc_cmd.arg("-lpthread");
     }
+    if cfg!(target_os = "macos") {
+        cc_cmd.arg("-Wl,-dead_strip");
+    } else if !cfg!(windows) {
+        cc_cmd.arg("-Wl,--gc-sections");
+    }
     let status = cc_cmd
         .arg("-lm")
         .arg("-o")
@@ -1659,7 +1789,7 @@ pub fn build_test_harness_with_kova(
 }
 
 fn ensure_kova_taut_rt_bridge_obj() -> Result<PathBuf, String> {
-    let cache_obj = env::temp_dir().join("kova_taut_perceus_bridge_v8.o");
+    let cache_obj = env::temp_dir().join("kova_taut_perceus_bridge_v10.o");
     if cache_obj.is_file() {
         return Ok(cache_obj);
     }
@@ -1691,8 +1821,12 @@ fn ensure_kova_taut_rt_bridge_obj() -> Result<PathBuf, String> {
     full_c.push_str(simd_c);
     full_c.push_str(KOVA_TAUT_RT_BRIDGE_EXT_C);
     fs::write(&tmp_c, full_c).map_err(|e| format!("failed to write Kova RT bridge C: {e}"))?;
-    let out = Command::new("cc")
-        .args(["-O2", "-c", "-Wno-unused-function", "-Wno-unused-parameter"])
+    let mut cc_cmd = Command::new("cc");
+    cc_cmd.args(["-O2", "-c", "-Wno-unused-function", "-Wno-unused-parameter"]);
+    if !cfg!(windows) {
+        cc_cmd.args(["-ffunction-sections", "-fdata-sections"]);
+    }
+    let out = cc_cmd
         .arg(&tmp_c)
         .arg("-o")
         .arg(&tmp_o)
@@ -1715,7 +1849,7 @@ fn ensure_kova_taut_rt_bridge_obj() -> Result<PathBuf, String> {
 }
 
 fn ensure_kova_taut_http_bridge_obj() -> Result<PathBuf, String> {
-    let cache_obj = env::temp_dir().join("kova_taut_http_bridge_v5.o");
+    let cache_obj = env::temp_dir().join("kova_taut_http_bridge_v6.o");
     if cache_obj.is_file() {
         return Ok(cache_obj);
     }
@@ -1736,8 +1870,12 @@ fn ensure_kova_taut_http_bridge_obj() -> Result<PathBuf, String> {
     );
     full_c.push_str(taut_rt_src::HTTP_C_SRC);
     fs::write(&tmp_c, full_c).map_err(|e| format!("failed to write Kova HTTP bridge C: {e}"))?;
-    let out = Command::new("cc")
-        .args(["-O2", "-c", "-Wno-unused-function", "-Wno-unused-parameter"])
+    let mut cc_cmd = Command::new("cc");
+    cc_cmd.args(["-O2", "-c", "-Wno-unused-function", "-Wno-unused-parameter"]);
+    if !cfg!(windows) {
+        cc_cmd.args(["-ffunction-sections", "-fdata-sections"]);
+    }
+    let out = cc_cmd
         .arg(&tmp_c)
         .arg("-o")
         .arg(&tmp_o)

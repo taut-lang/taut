@@ -40,6 +40,11 @@ pub struct KovaProgramMeta {
     pub int_scalar_types: BTreeSet<String>,
     /// `@ffi.export` / `@ffi.export("custom_sym")` functions -> unprefixed C export symbol name.
     pub ffi_exports: BTreeMap<String, String>,
+    /// Pure functions with zero `inout` params (safe to annotate `call.readonly` in KIR).
+    pub pure_fns: BTreeSet<String>,
+    /// All-scalar non-FFI POD records eligible for contiguous unboxed `TAG_LIST_FLAT_POD` storage
+    /// (`record_name` -> 8-byte word count `1..=8`).
+    pub flat_pod_records: BTreeMap<String, usize>,
 }
 
 pub fn type_expr_base_name(ty: &TypeExpr) -> String {
@@ -100,6 +105,27 @@ pub fn extract_program_meta(prog: &Program, target_os: &str) -> KovaProgramMeta 
                     .iter()
                     .map(|fd| (fd.name.clone(), type_expr_base_name(&fd.ty)))
                     .collect();
+                let is_ffi_layout = r.attrs.iter().any(|a| {
+                    matches!(a.name.as_str(), "ffi.repr" | "ffi.packed" | "ffi.align")
+                });
+                let all_scalar = !is_ffi_layout
+                    && r.type_params.is_empty()
+                    && !fields.is_empty()
+                    && fields.len() <= 8
+                    && fields.iter().all(|(_, tn)| {
+                        let s = tn.rsplit('.').next().unwrap_or(tn.as_str());
+                        matches!(
+                            s,
+                            "Int" | "Int8" | "Int16" | "Int32" | "Int64" | "UInt8" | "UInt16"
+                                | "UInt32" | "UInt64" | "ISize" | "USize" | "Bool" | "Float"
+                                | "Float32" | "Float64"
+                        )
+                    });
+                if all_scalar {
+                    let short = r.name.rsplit('.').next().unwrap_or(&r.name).to_string();
+                    meta.flat_pod_records.insert(r.name.clone(), fields.len());
+                    meta.flat_pod_records.entry(short).or_insert(fields.len());
+                }
                 meta.record_fields.insert(r.name.clone(), fields);
             }
             Item::Enum(e) => {
@@ -145,6 +171,9 @@ pub fn extract_program_meta(prog: &Program, target_os: &str) -> KovaProgramMeta 
                 if f.is_async {
                     meta.async_fns.insert(f.name.clone());
                 }
+                if f.is_pure && f.params.iter().all(|p| !p.is_inout) {
+                    meta.pure_fns.insert(f.name.clone());
+                }
                 if let Some(export_sym) = taut_syntax::layout::extract_export_name(&f.attrs, &f.name) {
                     meta.ffi_exports.insert(f.name.clone(), export_sym);
                 }
@@ -174,6 +203,9 @@ pub fn extract_program_meta(prog: &Program, target_os: &str) -> KovaProgramMeta 
                     let mangled = format!("__m__{}__{}", target_short, m.name);
                     if m.is_async {
                         meta.async_fns.insert(mangled.clone());
+                    }
+                    if m.is_pure && m.params.iter().all(|p| !p.is_inout) {
+                        meta.pure_fns.insert(mangled.clone());
                     }
                     if let Some(rt) = &m.ret_ty {
                         let rts = type_expr_base_name(rt);
@@ -419,37 +451,6 @@ impl KovaAstPrep {
             }
         }
         None
-    }
-
-    fn scalar_to_read_suffix(&self, elem_ty: &str) -> Option<&'static str> {
-        let r = self.resolve_alias_name(elem_ty);
-        let short = r.rsplit('.').next().unwrap_or(&r);
-        match short {
-            "UInt8" | "CChar" | "CUChar" => Some("u8"),
-            "Int8" | "CSChar" => Some("i8"),
-            "UInt16" | "CUShort" => Some("u16"),
-            "Int16" | "CShort" => Some("i16"),
-            "UInt32" | "CUInt" => Some("u32"),
-            "Int32" | "CInt" => Some("i32"),
-            "Int" | "Int64" | "UInt64" | "ISize" | "USize" | "CLong" | "CULong" | "CLongLong"
-            | "CULongLong" => Some("i64"),
-            "Float32" => Some("f32"),
-            "Float" | "Float64" => Some("f64"),
-            "Bool" => Some("bool"),
-            s if s.starts_with("Ptr[") || s.starts_with("MutPtr[") => Some("i64"),
-            _ => None,
-        }
-    }
-
-    fn read_suffix_to_write_suffix(read_suf: &str) -> &'static str {
-        match read_suf {
-            "u8" | "i8" | "bool" => "i8",
-            "u16" | "i16" => "i16",
-            "u32" | "i32" => "i32",
-            "f32" => "f32",
-            "f64" => "f64",
-            _ => "i64",
-        }
     }
 
     fn infer_ast_ty_name(&self, expr: &Expr) -> Option<String> {
@@ -746,42 +747,10 @@ impl KovaAstPrep {
                     return;
                 }
             }
-            // Rewrite `ptr_read`/`volatile_read`/`ptr_write`/`volatile_write` into width-exact
-            // `__kova_ptr_*` intrinsics while exact AST pointer casts (`as Ptr[UInt8]`, etc.) are
-            // still intact (before MIR lowers pointer casts to no-ops).
-            if let ExprKind::Ident(cname) = &callee.kind {
-                if matches!(cname.as_str(), "ptr_read" | "volatile_read") && args.len() == 1 {
-                    let is_vol = cname == "volatile_read";
-                    let suf = self
-                        .infer_ast_ty_name(&args[0].value)
-                        .and_then(|pt| self.extract_ptr_pointee(&pt))
-                        .and_then(|et| self.scalar_to_read_suffix(&et));
-                    if let Some(suf) = suf {
-                        self.rewrite_expr(&mut args[0].value);
-                        let pfx = if is_vol { "__kova_volatile_read_" } else { "__kova_ptr_read_" };
-                        callee.kind = ExprKind::Ident(format!("{}{}", pfx, suf));
-                        return;
-                    }
-                } else if matches!(cname.as_str(), "ptr_write" | "volatile_write") && args.len() == 2 {
-                    let is_vol = cname == "volatile_write";
-                    let suf = self
-                        .infer_ast_ty_name(&args[0].value)
-                        .and_then(|pt| self.extract_ptr_pointee(&pt))
-                        .and_then(|et| self.scalar_to_read_suffix(&et))
-                        .or_else(|| {
-                            self.infer_ast_ty_name(&args[1].value)
-                                .and_then(|vt| self.scalar_to_read_suffix(&vt))
-                        });
-                    if let Some(suf) = suf {
-                        self.rewrite_expr(&mut args[0].value);
-                        self.rewrite_expr(&mut args[1].value);
-                        let wsuf = Self::read_suffix_to_write_suffix(suf);
-                        let pfx = if is_vol { "__kova_volatile_write_" } else { "__kova_ptr_write_" };
-                        callee.kind = ExprKind::Ident(format!("{}{}", pfx, wsuf));
-                        return;
-                    }
-                }
-            }
+            // Note: D-37 width-typed `ptr_of`/`mut_ptr_of`/`ptr_read`/`volatile_read`/
+            // `ptr_write`/`volatile_write` now lower directly through single-source `taut-mir`
+            // `MirInst::{AddrOfLocal, MemLoad, MemStore}` into native KIR `load`/`store`!
+            let _ = &callee.kind;
             // Intercept auto-derived `Record.parse(...)` -> synthesized `__kova_parse__Record(...)`
             if let ExprKind::Field { target, field } = &callee.kind {
                 if field == "parse" {

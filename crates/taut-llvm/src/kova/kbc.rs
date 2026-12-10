@@ -46,6 +46,9 @@ const FLAG_HOT: u16 = 16;
 const FLAG_COLD: u16 = 32;
 const FLAG_NOESCAPE: u16 = 64;
 const FLAG_VOLATILE: u16 = 128;
+const FLAG_NOALIAS: u16 = 256;
+const FLAG_READONLY: u16 = 512;
+const FLAG_INVARIANT: u16 = 1024;
 
 // Core KIR v0.1 Opcodes
 const OP_PARAM: u16 = 1;
@@ -195,11 +198,12 @@ impl<'a> KbcFunc<'a> {
         }
     }
 
-    fn add_block(&mut self, param_tys: &[u16]) -> usize {
+    fn add_block(&mut self, param_tys: &[u16], param_flags: &[u16]) -> usize {
         let bid = self.blocks.len();
         let start = self.insts.len();
         for (i, &ty) in param_tys.iter().enumerate() {
-            self.insts.push(make_inst(OP_PARAM, 0, ty, 0, i as i32, bid as i32));
+            let fl = param_flags.get(i).copied().unwrap_or(0);
+            self.insts.push(make_inst(OP_PARAM, fl, ty, 0, i as i32, bid as i32));
         }
         self.blocks.push(BlockData {
             inst_start: start as i32,
@@ -427,6 +431,9 @@ fn parse_flag_part(s: &str) -> Option<u16> {
         "cold" => FLAG_COLD,
         "noescape" => FLAG_NOESCAPE,
         "volatile" => FLAG_VOLATILE,
+        "noalias" => FLAG_NOALIAS,
+        "readonly" => FLAG_READONLY,
+        "invariant" => FLAG_INVARIANT,
         _ => return None,
     })
 }
@@ -784,16 +791,23 @@ pub fn encode_kir_text_to_kbc(src: &str) -> Result<Vec<u8>, String> {
         while tok_at(&toks, pos).kind != TokKind::RBrace && tok_at(&toks, pos).kind != TokKind::Eof {
             let lbl = expect_tok(&toks, &mut pos, TokKind::Ident, "basic block label")?;
             let mut b_param_tys = Vec::new();
+            let mut b_param_flags = Vec::new();
             let mut b_param_names = Vec::new();
             if tok_at(&toks, pos).kind == TokKind::LParen {
                 pos += 1;
                 if tok_at(&toks, pos).kind != TokKind::RParen {
                     loop {
+                        let mut pflag = 0u16;
+                        if tok_at(&toks, pos).kind == TokKind::Ident && tok_at(&toks, pos).text == "noalias" {
+                            pflag = FLAG_NOALIAS;
+                            pos += 1;
+                        }
                         let ptt = expect_tok(&toks, &mut pos, TokKind::Ident, "block param type")?;
                         let pty = parse_type_name(ptt.text)
                             .ok_or_else(|| format!("kbc line {}: unknown block param type `{}`", ptt.line, ptt.text))?;
                         let pnt = expect_tok(&toks, &mut pos, TokKind::Reg, "block param `%name`")?;
                         b_param_tys.push(pty);
+                        b_param_flags.push(pflag);
                         b_param_names.push(pnt.text);
                         if tok_at(&toks, pos).kind == TokKind::Comma {
                             pos += 1;
@@ -807,7 +821,7 @@ pub fn encode_kir_text_to_kbc(src: &str) -> Result<Vec<u8>, String> {
             expect_tok(&toks, &mut pos, TokKind::Colon, "`:`")?;
 
             let first_val = f.insts.len() as i32;
-            let bid = f.add_block(&b_param_tys);
+            let bid = f.add_block(&b_param_tys, &b_param_flags);
             blk_map.insert(lbl.text, bid);
             for (pi, &pname) in b_param_names.iter().enumerate() {
                 reg_map.insert(pname, first_val + pi as i32);
@@ -1014,12 +1028,21 @@ pub fn encode_kir_text_to_kbc(src: &str) -> Result<Vec<u8>, String> {
                         vid = f.emit(make_inst(OP_BARRIER, 0, TY_VOID, sc, 0, 0));
                     }
                     "call" => {
-                        let ty = if nparts == 2 {
-                            parse_type_name(parts[1]).ok_or_else(|| format!("kbc line {}: unknown call ty", op_tok.line))?
-                        } else { TY_VOID };
+                        let mut cflags: u16 = 0;
+                        let mut ty = TY_VOID;
+                        if nparts >= 2 {
+                            if let Some(last_ty) = parse_type_name(parts[nparts - 1]) {
+                                ty = last_ty;
+                                if nparts > 2 {
+                                    cflags = parse_flags_slice(&parts[1..nparts - 1], op_tok.line)?;
+                                }
+                            } else {
+                                cflags = parse_flags_slice(&parts[1..], op_tok.line)?;
+                            }
+                        }
                         let ct = expect_tok(&toks, &mut pos, TokKind::Global, "callee `@name`")?;
                         let (a_st, a_cnt) = parse_reg_args_paren(&toks, &mut pos, &mut f, &reg_map)?;
-                        vid = f.emit(make_inst(OP_CALL, 0, ty, 0, a_st, a_cnt));
+                        vid = f.emit(make_inst(OP_CALL, cflags, ty, 0, a_st, a_cnt));
                         call_fixups.push((fn_idx, vid, ct.text));
                     }
                     "ret_val" => {
