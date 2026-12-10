@@ -139,6 +139,7 @@ pub fn emit_kir_from_mir(
         let mut const_text_vals: BTreeMap<MirVal, String> = BTreeMap::new();
         let mut val_field_origin: BTreeMap<MirVal, (MirVal, String)> = BTreeMap::new();
         let mut val_local_origin: BTreeMap<MirVal, String> = BTreeMap::new();
+        let mut val_live_local_copy: BTreeSet<MirVal> = BTreeSet::new();
         for bb in &f.blocks {
             for inst in &bb.insts {
                 match inst {
@@ -148,8 +149,16 @@ pub fn emit_kir_from_mir(
                     MirInst::FieldLoad { dst, target, field, .. } => {
                         val_field_origin.insert(*dst, (*target, field.clone()));
                     }
-                    MirInst::LoadLocal { dst, name, .. } => {
+                    MirInst::LoadLocal {
+                        dst,
+                        name,
+                        is_last_use_move,
+                        ..
+                    } => {
                         val_local_origin.insert(*dst, name.clone());
+                        if !*is_last_use_move {
+                            val_live_local_copy.insert(*dst);
+                        }
                     }
                     _ => {}
                 }
@@ -777,6 +786,39 @@ pub fn emit_kir_from_mir(
                                 have,
                                 *lty,
                             );
+                            // MVS CoW soundness: when aliasing a still-live `List`/`Bytes` local
+                            // (`var b = a; ...`), increment refcount so subsequent mutations trigger
+                            // Copy-on-Write instead of clobbering the original value!
+                            if uses_taut_rt
+                                && *lty == KirScalar::Ptr
+                                && val_live_local_copy.contains(val)
+                                && val_local_origin.get(val).is_some_and(|src| src != name)
+                            {
+                                let tn_opt = local_ty_names
+                                    .get(name)
+                                    .or_else(|| val_ty_names.get(val))
+                                    .map(String::as_str);
+                                let is_cow_rc = is_known_list_ty_name(tn_opt)
+                                    || flat_pod_list_words_if_enabled(
+                                        tn_opt,
+                                        &flat_pod_enabled,
+                                        opts.meta.as_ref(),
+                                    )
+                                    .is_some()
+                                    || tn_opt.is_some_and(|t| strip_type_generics(t) == "Bytes");
+                                if is_cow_rc {
+                                    extern_decls.insert(
+                                        "kova_taut_rc_inc".to_string(),
+                                        "extern fn @kova_taut_rc_inc(ptr<as0>) -> () cc(c)"
+                                            .to_string(),
+                                    );
+                                    let _ = writeln!(
+                                        body_out,
+                                        "    call.void @kova_taut_rc_inc({})",
+                                        vreg
+                                    );
+                                }
+                            }
                             let _ = writeln!(
                                 body_out,
                                 "    store {}, {}, align {}",
@@ -2137,6 +2179,7 @@ pub fn emit_kir_from_mir(
                             const_text_vals: &const_text_vals,
                             val_field_origin: &val_field_origin,
                             val_local_origin: &val_local_origin,
+                            val_live_local_copy: &val_live_local_copy,
                             mutated_locals: &len_mutated_locals,
                             flat_pod_enabled: &flat_pod_enabled,
                             inline_int_ord_cmp,

@@ -906,6 +906,7 @@ def main() -> int:
     ap.add_argument("--seed", type=int, default=202604, help="PRNG seed")
     ap.add_argument("--cases", type=int, default=24, help="Total deep cases to generate")
     ap.add_argument("--skip-aot", action="store_true", help="Skip LLVM AOT -O0/-O2 and AOT leak check")
+    ap.add_argument("--with-kova", action="store_true", help="Also run 6th differential leg with --backend kova --opt O2")
     args = ap.parse_args()
 
     taut_bin = find_taut_bin(args.taut_bin)
@@ -924,6 +925,7 @@ def main() -> int:
     backend_mismatches = 0
     rc_leaks = 0
     aot_checked = 0
+    kova_checked = 0
 
     with tempfile.TemporaryDirectory(prefix="taut_deep_5way_") as td:
         tdir = Path(td)
@@ -1036,7 +1038,7 @@ def main() -> int:
                     if os.name == "nt":
                         exe = exe.with_suffix(".exe")
                     rc_b, out_b, err_b = run_cmd(
-                        [str(taut_bin), "build", "--opt", opt, "-o", str(exe), str(fpath)], env
+                        [str(taut_bin), "build", "--backend", "llvm", "--opt", opt, "-o", str(exe), str(fpath)], env
                     )
                     if rc_b != 0:
                         backend_mismatches += 1
@@ -1078,12 +1080,47 @@ def main() -> int:
                     continue
                 aot_checked += 1
 
+            # Oracle 6 (optional `--with-kova`): Kova Native AOT `-O2` differential leg
+            if args.with_kova:
+                kexe = tdir / f"deep_{i}_kova_O2"
+                if os.name == "nt":
+                    kexe = kexe.with_suffix(".exe")
+                rc_kb, out_kb, err_kb = run_cmd(
+                    [str(taut_bin), "build", "--backend", "kova", "--opt", "O2", "-o", str(kexe), str(fpath)],
+                    env,
+                )
+                if rc_kb != 0:
+                    backend_mismatches += 1
+                    print(
+                        f"  [KOVA-O2 BUILD FAIL] case #{i} ({case.family}):\n{(out_kb + err_kb).strip()}",
+                        file=sys.stderr,
+                    )
+                    continue
+                rc_ke, out_ke, err_ke = run_cmd([str(kexe)], env)
+                if rc_ke != 0:
+                    backend_mismatches += 1
+                    print(
+                        f"  [KOVA-O2 RUN FAIL] case #{i} ({case.family}): rc={rc_ke}\n{(out_ke + err_ke).strip()}",
+                        file=sys.stderr,
+                    )
+                    continue
+                kova_val = extract_first_int_line(out_ke)
+                if kova_val != ref_val:
+                    backend_mismatches += 1
+                    print(
+                        f"  [6-WAY MISMATCH] case #{i} ({case.family}): REF=`{ref_val}` != KOVA-O2=`{kova_val}`",
+                        file=sys.stderr,
+                    )
+                    continue
+                kova_checked += 1
+
             sound_pass += 1
 
+    kova_part = f" | kova_O2={kova_checked}/{sound_total}" if args.with_kova else ""
     print(
-        f"Deep 5-Way Fuzzer (seed={args.seed}, cases={args.cases}): "
+        f"Deep {'6-Way' if args.with_kova else '5-Way'} Fuzzer (seed={args.seed}, cases={args.cases}): "
         f"sound={sound_pass}/{sound_total} | faults_killed={fault_killed}/{fault_total} | "
-        f"aot_O0_O2_leak={aot_checked}/{sound_total} | "
+        f"aot_O0_O2_leak={aot_checked}/{sound_total}{kova_part} | "
         f"WrongTrue={wrong_true} AstMirDiv={ast_mir_div} BackendMismatch={backend_mismatches} RcLeaks={rc_leaks}"
     )
 

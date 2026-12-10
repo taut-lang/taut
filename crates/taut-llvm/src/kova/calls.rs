@@ -22,6 +22,7 @@ pub(crate) struct CallEmitCtx<'a> {
     pub(crate) const_text_vals: &'a BTreeMap<MirVal, String>,
     pub(crate) val_field_origin: &'a BTreeMap<MirVal, (MirVal, String)>,
     pub(crate) val_local_origin: &'a BTreeMap<MirVal, String>,
+    pub(crate) val_live_local_copy: &'a BTreeSet<MirVal>,
     pub(crate) mutated_locals: &'a BTreeSet<String>,
     pub(crate) flat_pod_enabled: &'a BTreeSet<String>,
     pub(crate) inline_int_ord_cmp: bool,
@@ -52,6 +53,7 @@ pub(crate) fn emit_call_or_method(ctx: &mut CallEmitCtx<'_>, inst: &MirInst) -> 
     let const_text_vals = ctx.const_text_vals;
     let val_field_origin = ctx.val_field_origin;
     let val_local_origin = ctx.val_local_origin;
+    let val_live_local_copy = ctx.val_live_local_copy;
     let mutated_locals = ctx.mutated_locals;
     let flat_pod_enabled = ctx.flat_pod_enabled;
     let inline_int_ord_cmp = ctx.inline_int_ord_cmp;
@@ -568,14 +570,39 @@ pub(crate) fn emit_call_or_method(ctx: &mut CallEmitCtx<'_>, inst: &MirInst) -> 
                                 } else {
                                     let have = emitted_tys.get(a).copied().unwrap_or(KirScalar::I64);
                                     let want = csig.params.get(ai).copied().unwrap_or(have);
-                                    arg_s.push(coerce_reg(
+                                    let coerced = coerce_reg(
                                         &mut body_out,
                                         &mut next_tmp,
                                         &mut used_bcast,
                                         reg_name(*a),
                                         have,
                                         want,
-                                    ));
+                                    );
+                                    if uses_taut_rt
+                                        && !csig.is_pure_readonly
+                                        && want == KirScalar::Ptr
+                                        && val_live_local_copy.contains(a)
+                                    {
+                                        let tn_opt = val_ty_names.get(a).map(String::as_str);
+                                        let is_cow_rc = is_known_list_ty_name(tn_opt)
+                                            || tn_opt.is_some_and(|t| {
+                                                let s = strip_type_generics(t);
+                                                s == "List" || s == "Bytes"
+                                            });
+                                        if is_cow_rc {
+                                            extern_decls.insert(
+                                                "kova_taut_rc_inc".to_string(),
+                                                "extern fn @kova_taut_rc_inc(ptr<as0>) -> () cc(c)"
+                                                    .to_string(),
+                                            );
+                                            let _ = writeln!(
+                                                body_out,
+                                                "    call.void @kova_taut_rc_inc({})",
+                                                coerced
+                                            );
+                                        }
+                                    }
+                                    arg_s.push(coerced);
                                 }
                             }
                             match csig.ret {
