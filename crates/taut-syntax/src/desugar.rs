@@ -205,13 +205,48 @@ fn check_pat_closed(pat: &Pattern, ctx: &str) -> Result<(), String> {
             "post-expansion closure violation ({}): unexpanded `ConstRange` pattern at {}",
             ctx, span
         )),
-        Pattern::Tuple(ps, _) | Pattern::VariantMulti { patterns: ps, .. } => {
+        Pattern::Ident(s, span)
+            if s.starts_with(crate::UNQUOTE_PAT_PREFIX)
+                || s.contains(crate::UNQUOTE_IDENT_NAME_PREFIX) =>
+        {
+            Err(format!(
+                "post-expansion closure violation ({}): unexpanded quoted pattern `{}` at {}",
+                ctx, s, span
+            ))
+        }
+        Pattern::Variant { name, span, .. }
+            if name.contains(crate::UNQUOTE_IDENT_NAME_PREFIX) =>
+        {
+            Err(format!(
+                "post-expansion closure violation ({}): unexpanded `unquote_ident` in variant pattern `{}` at {}",
+                ctx, name, span
+            ))
+        }
+        Pattern::Tuple(ps, _) => {
             for p in ps {
                 check_pat_closed(p, ctx)?;
             }
             Ok(())
         }
-        Pattern::Record { fields, .. } => {
+        Pattern::VariantMulti { name, patterns: ps, span } => {
+            if name.contains(crate::UNQUOTE_IDENT_NAME_PREFIX) {
+                return Err(format!(
+                    "post-expansion closure violation ({}): unexpanded `unquote_ident` in variant pattern `{}` at {}",
+                    ctx, name, span
+                ));
+            }
+            for p in ps {
+                check_pat_closed(p, ctx)?;
+            }
+            Ok(())
+        }
+        Pattern::Record { name, fields, span, .. } => {
+            if name.contains(crate::UNQUOTE_IDENT_NAME_PREFIX) {
+                return Err(format!(
+                    "post-expansion closure violation ({}): unexpanded `unquote_ident` in record pattern `{}` at {}",
+                    ctx, name, span
+                ));
+            }
             for (_, p) in fields {
                 check_pat_closed(p, ctx)?;
             }
@@ -246,6 +281,10 @@ fn check_expr_closed(expr: &Expr, ctx: &str) -> Result<(), String> {
         )),
         ExprKind::QuoteItems(_) => Err(format!(
             "post-expansion closure violation in `{}`: unexpanded `ExprKind::QuoteItems` at {}",
+            ctx, expr.span
+        )),
+        ExprKind::QuoteMatchArms(_) => Err(format!(
+            "post-expansion closure violation in `{}`: unexpanded `ExprKind::QuoteMatchArms` at {}",
             ctx, expr.span
         )),
         ExprKind::RecordUpdate { name, .. } => Err(format!(
@@ -315,6 +354,12 @@ fn check_expr_closed(expr: &Expr, ctx: &str) -> Result<(), String> {
         ExprKind::Match { scrutinee, arms } => {
             check_expr_closed(scrutinee, ctx)?;
             for arm in arms {
+                if arm.patterns.is_empty() {
+                    return Err(format!(
+                        "post-expansion closure violation in `{}`: unexpanded comptime match arm at {}",
+                        ctx, arm.span
+                    ));
+                }
                 for p in &arm.patterns {
                     check_pat_closed(p, ctx)?;
                 }
@@ -655,6 +700,59 @@ pub pure fn shift(p Point, dx Int) Point {
         assert_eq!(stmts.len(), 2);
         assert!(matches!(&stmts[0], Stmt::Let { name, span, .. } if name == "__tup_ds_0" && *span == val_sp));
         assert!(matches!(&stmts[1], Stmt::Let { name, is_mut: true, span, .. } if name == "a" && *span == sp));
+    }
+
+    #[test]
+    fn d27_quote_match_arms_and_pack_bits_closure_guards() {
+        // 1. Leaked `ExprKind::QuoteMatchArms` MUST be rejected by post-expansion closure audit.
+        let mut leaked_qma = crate::parser::parse_with_file_id("pub fn f() Int { 0 }\n", 0).unwrap();
+        if let Item::Fn(f) = &mut leaked_qma.items[0] {
+            f.body.tail = Some(Box::new(Expr {
+                kind: ExprKind::QuoteMatchArms(Vec::new()),
+                span: Span::default(),
+                id: Default::default(),
+            }));
+        }
+        assert!(
+            assert_post_expansion_closed(&leaked_qma).is_err(),
+            "leaked ExprKind::QuoteMatchArms must fail post-expansion closure"
+        );
+
+        // 2. Leaked unexpanded match-arm splice (`arm.patterns.is_empty()`) MUST be rejected.
+        let mut leaked_arm = crate::parser::parse_with_file_id("pub fn f(x Int) Int { match x { _ => 0 } }\n", 0).unwrap();
+        if let Item::Fn(f) = &mut leaked_arm.items[0]
+            && let Some(tail) = &mut f.body.tail
+            && let ExprKind::Match { arms, .. } = &mut tail.kind
+        {
+            arms[0].patterns.clear();
+        }
+        assert!(
+            assert_post_expansion_closed(&leaked_arm).is_err(),
+            "leaked empty match-arm splice must fail post-expansion closure"
+        );
+
+        // 3. Leaked `$unquote_pat$` / `$unquote_ident$` in pattern MUST be rejected.
+        let mut leaked_pat = crate::parser::parse_with_file_id("pub fn f(x Int) Int { match x { a => 0 } }\n", 0).unwrap();
+        if let Item::Fn(f) = &mut leaked_pat.items[0]
+            && let Some(tail) = &mut f.body.tail
+            && let ExprKind::Match { arms, .. } = &mut tail.kind
+        {
+            arms[0].patterns[0] = Pattern::Ident(format!("{}row.0", crate::UNQUOTE_PAT_PREFIX), Span::default());
+        }
+        assert!(
+            assert_post_expansion_closed(&leaked_pat).is_err(),
+            "leaked $unquote_pat$ pattern must fail post-expansion closure"
+        );
+
+        // 4. Overlapping `pack_bits` ranges MUST fail closed at parse time.
+        let overlap_err = crate::parser::parse_with_file_id(
+            "pub pure fn bad(a Int, b Int) UInt32 { pack_bits[UInt32](31..24: a, 24..20: b) }\n",
+            0,
+        );
+        assert!(
+            overlap_err.is_err() && overlap_err.unwrap_err().message.contains("overlaps"),
+            "overlapping pack_bits fields must fail closed at parse time"
+        );
     }
 }
 

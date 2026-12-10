@@ -1046,6 +1046,17 @@ fn collect_refs_expr(expr: &Expr, out: &mut BTreeSet<String>) {
                 collect_refs_item(it, out);
             }
         }
+        ExprKind::QuoteMatchArms(arms) => {
+            for arm in arms {
+                for pat in &arm.patterns {
+                    collect_refs_pat(pat, out);
+                }
+                if let Some(g) = &arm.guard {
+                    collect_refs_expr(g, out);
+                }
+                collect_refs_expr(&arm.body, out);
+            }
+        }
         ExprKind::Match { scrutinee, arms } => {
             collect_refs_expr(scrutinee, out);
             for arm in arms {

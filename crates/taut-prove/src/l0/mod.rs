@@ -695,6 +695,23 @@ impl L0Env {
                     None
                 }
             }
+            ExprKind::Bool(b) => {
+                let u = if *b { 1u64 } else { 0u64 };
+                Some((u, u))
+            }
+            ExprKind::Unary { op: UnOp::Not, .. } => Some((0, 1)),
+            ExprKind::Binary {
+                op:
+                    BinOp::Eq
+                    | BinOp::Ne
+                    | BinOp::Lt
+                    | BinOp::Le
+                    | BinOp::Gt
+                    | BinOp::Ge
+                    | BinOp::And
+                    | BinOp::Or,
+                ..
+            } => Some((0, 1)),
             ExprKind::Cast { expr: inner, ty } => {
                 let inner_mask = self.eval_bit_mask_inner(inner, self_var, depth + 1);
                 if let TypeExpr::Named { name, .. } = ty {

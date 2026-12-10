@@ -1634,7 +1634,8 @@ impl<'a> FnLowerer<'a> {
                 Some(d)
             }
             ExprKind::QuoteExpr(_)
-            | ExprKind::QuoteItems(_) => {
+            | ExprKind::QuoteItems(_)
+            | ExprKind::QuoteMatchArms(_) => {
                 let d = self.fresh_val(MirType::Any);
                 self.emit(MirInst::Unsupported {
                     dst: d,

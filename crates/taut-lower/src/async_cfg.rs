@@ -133,6 +133,7 @@ pub fn expr_contains_await(expr: &Expr) -> bool {
         | ExprKind::Quantifier { .. }
         | ExprKind::QuoteExpr(_)
         | ExprKind::QuoteItems(_)
+        | ExprKind::QuoteMatchArms(_)
         | ExprKind::ComptimeIf { .. }
         | ExprKind::ComptimeFor { .. }
         | ExprKind::MacroCall { .. } => false,

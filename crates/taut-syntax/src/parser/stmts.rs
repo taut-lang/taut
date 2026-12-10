@@ -250,7 +250,14 @@ impl<'a> Parser<'a> {
             }
             let (fname, fspan) = self.expect_ident()?;
             let (bname, bspan) = if self.eat(&TokenKind::Eq) {
-                self.expect_ident()?
+                match self.expect_ident() {
+                    Ok(pair) => pair,
+                    Err(_) => {
+                        // Refutable record pattern (e.g. `let Pair { a = 0, b } = p else { ... }`)
+                        self.pos = saved;
+                        return Ok(false);
+                    }
+                }
             } else {
                 (fname.clone(), fspan)
             };
@@ -264,6 +271,10 @@ impl<'a> Parser<'a> {
         }
         self.expect(TokenKind::Eq)?;
         let value = self.parse_expr()?;
+        if self.peek_non_nl().kind == TokenKind::Else {
+            self.pos = saved;
+            return Ok(false);
+        }
         let full_span = start.merge(value.span);
         let rec_tmp = format!("__rec_destr_{}", start.start);
         let rec_ty = TypeExpr::Named {
@@ -411,7 +422,9 @@ impl<'a> Parser<'a> {
                     TokenKind::Ident(s) => {
                         let is_upper = s.chars().next().is_some_and(|c| c.is_ascii_uppercase());
                         let next_kind = &self.peek_ahead_non_nl(1).kind;
-                        *next_kind == TokenKind::Dot || (is_upper && *next_kind == TokenKind::LParen)
+                        *next_kind == TokenKind::Dot
+                            || (is_upper
+                                && matches!(next_kind, TokenKind::LParen | TokenKind::LBrace))
                     }
                     _ => false,
                 };
@@ -452,7 +465,7 @@ impl<'a> Parser<'a> {
                         })
                     })();
                     if let Ok(stmt) = tuple_try {
-                        if self.peek().kind != TokenKind::Else {
+                        if self.peek_non_nl().kind != TokenKind::Else {
                             return Ok(stmt);
                         }
                     }
@@ -467,7 +480,7 @@ impl<'a> Parser<'a> {
                 };
                 self.expect(TokenKind::Eq)?;
                 let value = self.parse_expr()?;
-                if ty.is_none() && self.peek().kind == TokenKind::Else {
+                if ty.is_none() && self.peek_non_nl().kind == TokenKind::Else {
                     self.pos = after_kw;
                     return self.parse_let_else(start, is_mut);
                 }
@@ -976,10 +989,29 @@ impl<'a> Parser<'a> {
             ForBinding::Ident(n)
         };
         self.expect(TokenKind::In)?;
-        let iter = self.parse_expr()?;
+        // Support BOTH `for row in UPPER_CONST { ... }` (where `{` opens the loop body)
+        // AND `for v in RangeIter { cur = 0, limit = 10 } { ... }` (struct-literal iterable
+        // followed by `step`/`invariant`/`decreases`/`{`) unambiguously!
+        let saved_iter_pos = self.pos;
+        let saved_err_len = self.errors.len();
+        let iter = match self.parse_expr() {
+            Ok(e) if {
+                let next = &self.peek_non_nl().kind;
+                *next == TokenKind::LBrace
+                    || matches!(next, TokenKind::Ident(s) if matches!(s.as_str(), "step" | "invariant" | "decreases"))
+            } =>
+            {
+                e
+            }
+            _ => {
+                self.pos = saved_iter_pos;
+                self.errors.truncate(saved_err_len);
+                self.parse_expr_no_struct_lit()?
+            }
+        };
         let step = if matches!(&self.peek().kind, TokenKind::Ident(s) if s == "step") {
             self.bump();
-            Some(Box::new(self.parse_expr()?))
+            Some(Box::new(self.parse_expr_no_struct_lit()?))
         } else {
             None
         };

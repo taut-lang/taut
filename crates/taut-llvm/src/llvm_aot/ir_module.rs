@@ -1439,7 +1439,8 @@ fn compute_reachable_fn_names(
             | ExprKind::Float(_)
             | ExprKind::Bool(_)
             | ExprKind::UnitValue { .. }
-            | ExprKind::QuoteItems(_) => {}
+            | ExprKind::QuoteItems(_)
+            | ExprKind::QuoteMatchArms(_) => {}
             ExprKind::Str(s) => {
                 if by_name.contains_key(s.as_str()) && visited.insert(s.clone()) {
                     queue.push(s.clone());

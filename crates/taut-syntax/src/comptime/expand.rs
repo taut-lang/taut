@@ -129,6 +129,7 @@ pub fn expand_comptime_and_macros(program: &mut Program) -> Result<(), String> {
         let ctx = ComptimeContext::from_program(program);
         if !ctx.derive_impls.is_empty() {
             let mut existing_explicit_impls: BTreeSet<(String, String)> = BTreeSet::new();
+            let mut existing_inherent_methods: BTreeSet<(String, String)> = BTreeSet::new();
             for item in &program.items {
                 if let Item::Impl(imp) = item {
                     if let Some(iface) = &imp.interface {
@@ -137,6 +138,14 @@ pub fn expand_comptime_and_macros(program: &mut Program) -> Result<(), String> {
                             .insert((imp.target_ty.display_name(), iname.clone()));
                         if let TypeExpr::Named { name, .. } = &imp.target_ty {
                             existing_explicit_impls.insert((name.clone(), iname));
+                        }
+                    } else {
+                        for m in &imp.methods {
+                            existing_inherent_methods
+                                .insert((imp.target_ty.display_name(), m.name.clone()));
+                            if let TypeExpr::Named { name, .. } = &imp.target_ty {
+                                existing_inherent_methods.insert((name.clone(), m.name.clone()));
+                            }
                         }
                     }
                 }
@@ -169,6 +178,10 @@ pub fn expand_comptime_and_macros(program: &mut Program) -> Result<(), String> {
                         if existing_explicit_impls.contains(&(tname.clone(), dname.clone()))
                             || (!has_direct_impl
                                 && existing_explicit_impls.contains(&(tname.clone(), canonical.to_string())))
+                            || (dname == "FromRepr"
+                                && existing_inherent_methods.contains(&(tname.clone(), "from_int".into())))
+                            || (dname == "Name"
+                                && existing_inherent_methods.contains(&(tname.clone(), "name".into())))
                         {
                             continue;
                         }
@@ -186,6 +199,7 @@ pub fn expand_comptime_and_macros(program: &mut Program) -> Result<(), String> {
                                     dname, gen_fn.name, tname, span, e
                                 )
                             })?;
+                            program.comptime_diagnostics.extend(eval.diagnostics);
                             let mut items = splice_items_from_ctval(&val, 0)?;
                             if !items.is_empty() {
                                 crate::mark_expanded_items_provenance(
@@ -203,6 +217,11 @@ pub fn expand_comptime_and_macros(program: &mut Program) -> Result<(), String> {
                                     if let Item::Impl(imp) = it {
                                         if let Some(iface) = &imp.interface {
                                             existing_explicit_impls.insert((tname.clone(), iface.display_name()));
+                                        } else {
+                                            for m in &imp.methods {
+                                                existing_inherent_methods
+                                                    .insert((tname.clone(), m.name.clone()));
+                                            }
                                         }
                                     }
                                 }
@@ -706,6 +725,35 @@ pub(super) fn splice_items_from_ctval(val: &CtVal, file_id: u32) -> Result<Vec<I
         CtVal::Unit => Ok(Vec::new()),
         other => Err(format!(
             "top-level `comptime` block must return `QuoteItems`, `Text`, or `List[...]` of generated code, got {:?}",
+            other
+        )),
+    }
+}
+
+pub(super) fn splice_match_arms_from_ctval(
+    val: &CtVal,
+    file_id: u32,
+) -> Result<Vec<MatchArm>, String> {
+    match val {
+        CtVal::QuoteMatchArms(arms) => Ok(arms.clone()),
+        CtVal::Text(src) => {
+            if src.trim().is_empty() {
+                return Ok(Vec::new());
+            }
+            parse_match_arms_str(src, file_id).map_err(|e| {
+                format!("comptime generated invalid Taut match arms ({}):\n{}", e, src)
+            })
+        }
+        CtVal::List(elems) => {
+            let mut out = Vec::new();
+            for e in elems {
+                out.extend(splice_match_arms_from_ctval(e, file_id)?);
+            }
+            Ok(out)
+        }
+        CtVal::Unit => Ok(Vec::new()),
+        other => Err(format!(
+            "`comptime` inside `match` must return `quote match_arms`, `Text`, or `List[...]` of match arms, got {:?}",
             other
         )),
     }
@@ -1247,12 +1295,27 @@ pub(super) fn expand_expr(
         }
         ExprKind::Match { scrutinee, arms } => {
             expand_expr(ctx, scrutinee, type_params, var_types, depth)?;
-            for a in arms {
-                if let Some(g) = &mut a.guard {
-                    expand_expr(ctx, g, type_params, var_types, depth)?;
+            let old_arms = std::mem::take(arms);
+            let mut new_arms = Vec::with_capacity(old_arms.len());
+            for mut a in old_arms {
+                if a.patterns.is_empty() {
+                    let expanded = expand_match_arm_splice(
+                        ctx,
+                        &mut a,
+                        type_params,
+                        var_types,
+                        depth,
+                    )?;
+                    new_arms.extend(expanded);
+                } else {
+                    if let Some(g) = &mut a.guard {
+                        expand_expr(ctx, g, type_params, var_types, depth)?;
+                    }
+                    expand_expr(ctx, &mut a.body, type_params, var_types, depth)?;
+                    new_arms.push(a);
                 }
-                expand_expr(ctx, &mut a.body, type_params, var_types, depth)?;
             }
+            *arms = new_arms;
         }
         ExprKind::Block(b) | ExprKind::Unsafe(b) => {
             let mut vt = var_types.clone();
@@ -1301,6 +1364,189 @@ pub(super) fn expand_comptime_for_stmts(
     Ok(out)
 }
 
+fn expand_match_arm_splice(
+    ctx: &ComptimeContext,
+    arm: &mut MatchArm,
+    type_params: &BTreeSet<String>,
+    var_types: &BTreeMap<String, TypeExpr>,
+    depth: usize,
+) -> Result<Vec<MatchArm>, String> {
+    if depth > MAX_MACRO_DEPTH {
+        return Err(format!(
+            "comptime match-arm expansion depth exceeded ({}) at {}",
+            MAX_MACRO_DEPTH, arm.span
+        ));
+    }
+    let fid = arm.span.file_id;
+    let raw_arms: Vec<MatchArm> = match &arm.body.kind {
+        ExprKind::Comptime(blk) => {
+            if expr_mentions_type_params(&arm.body, type_params) {
+                return Ok(vec![arm.clone()]);
+            }
+            let mut eval = Evaluator::new(ctx);
+            let val = eval.eval_block(blk)?;
+            splice_match_arms_from_ctval(&val, fid)?
+        }
+        ExprKind::ComptimeFor {
+            binding,
+            iter,
+            body,
+        } => {
+            if expr_mentions_type_params(iter, type_params) {
+                return Ok(vec![arm.clone()]);
+            }
+            let mut eval = Evaluator::new(ctx);
+            let iter_val = eval.eval_expr(iter)?;
+            let items = match iter_val {
+                CtVal::List(xs) => xs,
+                other => {
+                    return Err(format!(
+                        "`comptime for` iterable in `match` must evaluate to a `List`, got {:?} at {}",
+                        other, iter.span
+                    ));
+                }
+            };
+            let mut acc = Vec::new();
+            for item_val in items {
+                let mut env = BTreeMap::new();
+                bind_comptime_for_pattern(&mut env, binding, item_val).map_err(|f| match f {
+                    Flow::Err(s) => s,
+                    _ => "unexpected control flow in comptime for binding".into(),
+                })?;
+                let val = eval.eval_block_env(body, &mut env).map_err(|f| match f {
+                    Flow::Err(s) => s,
+                    Flow::Return(v) => format!("unexpected return {:?} in match arm template", v),
+                    _ => "unexpected break/continue in match arm template".into(),
+                })?;
+                acc.extend(splice_match_arms_from_ctval(&val, fid)?);
+            }
+            acc
+        }
+        ExprKind::ComptimeIf {
+            cond,
+            then_block,
+            else_branch,
+        } => {
+            if expr_mentions_type_params(cond, type_params) {
+                return Ok(vec![arm.clone()]);
+            }
+            let mut eval = Evaluator::new(ctx);
+            let cv = eval.eval_expr(cond)?;
+            if matches!(cv, CtVal::Bool(true)) {
+                let val = eval.eval_block(then_block)?;
+                splice_match_arms_from_ctval(&val, fid)?
+            } else if let Some(eb) = else_branch {
+                let mut sub = MatchArm {
+                    patterns: Vec::new(),
+                    guard: None,
+                    body: (**eb).clone(),
+                    span: eb.span,
+                };
+                match &sub.body.kind {
+                    ExprKind::Block(blk) => {
+                        let val = eval.eval_block(blk)?;
+                        splice_match_arms_from_ctval(&val, fid)?
+                    }
+                    _ => {
+                        return expand_match_arm_splice(ctx, &mut sub, type_params, var_types, depth + 1);
+                    }
+                }
+            } else {
+                Vec::new()
+            }
+        }
+        ExprKind::MacroCall { name, args } => {
+            if let Some(mdecl) = ctx.macros.get(name.as_str()) {
+                if mdecl.params.len() != args.len() {
+                    return Err(format!(
+                        "macro `{}!` expects {} argument(s), got {} at {}",
+                        name,
+                        mdecl.params.len(),
+                        args.len(),
+                        arm.span
+                    ));
+                }
+                let frag = unwrap_quote_fragment(&mdecl.body);
+                let ExprKind::QuoteMatchArms(qarms) = &frag.kind else {
+                    return Err(format!(
+                        "macro `{}!` used inside `match` must return `quote match_arms {{ ... }}` at {}",
+                        name, arm.span
+                    ));
+                };
+                let mut subst = BTreeMap::new();
+                for (p, a) in mdecl.params.iter().zip(args.iter()) {
+                    subst.insert(p.clone(), a.clone());
+                }
+                let mut out_arms = qarms.clone();
+                let mut eval = Evaluator::new(ctx);
+                let mut ct_env = BTreeMap::new();
+                for (p, a) in mdecl.params.iter().zip(args.iter()) {
+                    if let Ok(v) = eval.eval_expr(a) {
+                        ct_env.insert(p.clone(), v);
+                    }
+                }
+                if !ct_env.is_empty() {
+                    out_arms = eval
+                        .splice_quoted_match_arms(&out_arms, &mut ct_env)
+                        .map_err(|f| match f {
+                            Flow::Err(s) => s,
+                            _ => "unexpected control flow in match macro".into(),
+                        })?;
+                }
+                for a in &mut out_arms {
+                    if let Some(g) = &mut a.guard {
+                        subst_expr_params(g, &subst);
+                    }
+                    subst_expr_params(&mut a.body, &subst);
+                }
+                out_arms
+            } else if let Some(fdecl) = ctx.fns.get(name.as_str()) {
+                if args.iter().any(|a| expr_mentions_type_params(a, type_params)) {
+                    return Ok(vec![arm.clone()]);
+                }
+                let mut eval = Evaluator::new(ctx);
+                let mut ct_args = Vec::with_capacity(args.len());
+                for a in args {
+                    ct_args.push(eval.eval_expr(a)?);
+                }
+                let val = eval.call_fn(fdecl, ct_args)?;
+                splice_match_arms_from_ctval(&val, fid)?
+            } else {
+                return Err(format!(
+                    "unknown macro or comptime function `{}!` inside `match` at {}",
+                    name, arm.span
+                ));
+            }
+        }
+        other => {
+            return Err(format!(
+                "unsupported comptime match-arm splice `{:?}` at {}",
+                other, arm.span
+            ));
+        }
+    };
+
+    let mut final_arms = Vec::with_capacity(raw_arms.len());
+    for mut ga in raw_arms {
+        if ga.patterns.is_empty() {
+            final_arms.extend(expand_match_arm_splice(
+                ctx,
+                &mut ga,
+                type_params,
+                var_types,
+                depth + 1,
+            )?);
+        } else {
+            if let Some(g) = &mut ga.guard {
+                expand_expr(ctx, g, type_params, var_types, depth + 1)?;
+            }
+            expand_expr(ctx, &mut ga.body, type_params, var_types, depth + 1)?;
+            final_arms.push(ga);
+        }
+    }
+    Ok(final_arms)
+}
+
 pub(super) fn expand_expr_macro(
     ctx: &ComptimeContext,
     name: &str,
@@ -1323,6 +1569,12 @@ pub(super) fn expand_expr_macro(
         if matches!(&frag.kind, ExprKind::QuoteItems(_)) {
             return Err(format!(
                 "fragment kind mismatch: macro `{}!` returns `quote items`, which cannot be expanded in expression position (expected `quote expr`) at {}",
+                name, span
+            ));
+        }
+        if matches!(&frag.kind, ExprKind::QuoteMatchArms(_)) {
+            return Err(format!(
+                "fragment kind mismatch: macro `{}!` returns `quote match_arms`, which can only be expanded inside a `match` block at {}",
                 name, span
             ));
         }

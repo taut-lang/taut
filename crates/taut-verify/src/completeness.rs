@@ -1214,6 +1214,16 @@ pub fn classify_expr_kind(ek: &ExprKind) -> CapabilityRow {
             C::na("macro-time only"), C::na("macro-time only"), C::na("macro-time only"),
             None,
         ),
+        ExprKind::QuoteMatchArms(_) => CapabilityRow::new(
+            "ExprKind", "QuoteMatchArms",
+            C::full(), C::na("macro-time AST fragment"), C::na("macro-time AST fragment"),
+            C::na("macro-time AST fragment"), C::na("macro-time only"), C::na("macro-time only"),
+            C::na("macro-time only"), C::na("macro-time only"), C::na("macro-time only"),
+            Some((
+                "pub enum QOp { Add\n Sub }\nconst Q_TBL List[(Text, Int)] = [(\"Add\", 1), (\"Sub\", 2)]\ncomptime fn q_arms() Any {\n    var out = []\n    for r in Q_TBL { out.push(quote match_arms { QOp.unquote_ident(r.0) => unquote(r.1) }) }\n    out\n}\npub pure fn q_cost(op QOp) Int ensures result >= 1 && result <= 2 { match op { comptime { q_arms() } } }\n",
+                "q_cost",
+            )),
+        ),
         ExprKind::If { .. } => CapabilityRow::new(
             "ExprKind", "If",
             C::full(), C::full(), C::full(), C::full(), C::full(), C::full(), C::full(), C::full(), C::na("control flow"),
@@ -1306,6 +1316,7 @@ pub(crate) fn all_expr_kind_samples() -> Vec<ExprKind> {
         ExprKind::MacroCall { name: "m".into(), args: vec![] },
         ExprKind::QuoteExpr(dummy_block()),
         ExprKind::QuoteItems(vec![]),
+        ExprKind::QuoteMatchArms(vec![]),
         ExprKind::If { cond: Box::new(dummy_expr()), then_block: dummy_block(), else_branch: None },
         ExprKind::Match { scrutinee: Box::new(dummy_expr()), arms: vec![] },
         ExprKind::Block(dummy_block()),

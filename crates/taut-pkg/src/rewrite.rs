@@ -17,11 +17,12 @@ pub(super) fn resolve_qualified_symbol(
     if let Some((direct, pkgs)) = bindings.direct_aliases.get(full) {
         return Some((direct.clone(), pkgs.clone()));
     }
+    let parts: Vec<&str> = taut_syntax::split_dotted_pattern_segments(full);
     // Try longest matching namespace prefix (supports both `subpkg.Foo` and `pkg.subpkg.Foo`)
-    if let Some(dot) = full.rfind('.') {
-        let prefix = &full[..dot];
-        let leaf = &full[dot + 1..];
-        if let Some(exp) = bindings.namespaces.get(prefix) {
+    if parts.len() >= 2 {
+        let prefix = parts[..parts.len() - 1].join(".");
+        let leaf = parts[parts.len() - 1];
+        if let Some(exp) = bindings.namespaces.get(&prefix) {
             if let Some(actual) = exp.pub_symbols.get(leaf) {
                 return Some((actual.clone(), exp.pkgs_for_symbol(leaf)));
             }
@@ -36,7 +37,6 @@ pub(super) fn resolve_qualified_symbol(
         }
     }
     // Check enum variant or static type-method prefix like `subpkg.Color.Red` -> `Color.Red`
-    let parts: Vec<&str> = full.split('.').collect();
     if parts.len() >= 3 {
         for split in (1..parts.len() - 1).rev() {
             let ns = parts[..split].join(".");
@@ -50,9 +50,11 @@ pub(super) fn resolve_qualified_symbol(
         }
     }
     // Dotted reference whose root is a direct alias (e.g. mangled local enum `Color.Red` -> `__p2__Color.Red`)
-    if let Some((head, tail)) = full.split_once('.') {
+    if parts.len() >= 2 {
+        let head = parts[0];
         if !bindings.namespaces.contains_key(head) {
             if let Some((direct, pkgs)) = bindings.direct_aliases.get(head) {
+                let tail = parts[1..].join(".");
                 return Some((format!("{}.{}", direct, tail), pkgs.clone()));
             }
         }
@@ -544,18 +546,23 @@ pub(super) fn rewrite_expr_bindings(
             if !locals.contains(root_ident) {
                 if let Some((resolved, pkgs)) = resolve_qualified_symbol(&full, bindings) {
                     record_qualified_span(vis, expr.span, pkgs);
-                    if let Some((head, tail)) = resolved.split_once('.') {
-                        expr.kind = ExprKind::Field {
-                            target: Box::new(Expr {
-                                kind: ExprKind::Ident(head.to_string()),
-                                span: expr.span,
-                                id: Default::default(),
-                            }),
-                            field: tail.to_string(),
+                    let segs: Vec<&str> = resolved.split('.').collect();
+                    let mut rebuilt = Expr {
+                        kind: ExprKind::Ident(segs[0].to_string()),
+                        span: expr.span,
+                        id: Default::default(),
+                    };
+                    for seg in &segs[1..] {
+                        rebuilt = Expr {
+                            kind: ExprKind::Field {
+                                target: Box::new(rebuilt),
+                                field: (*seg).to_string(),
+                            },
+                            span: expr.span,
+                            id: Default::default(),
                         };
-                    } else {
-                        expr.kind = ExprKind::Ident(resolved);
                     }
+                    expr.kind = rebuilt.kind;
                     return;
                 }
             }
@@ -699,7 +706,13 @@ pub(super) fn rewrite_expr_bindings(
         ExprKind::ComptimeFor { binding, iter, body, .. } => {
             rewrite_expr_bindings(iter, bindings, vis, locals, attr_diags);
             let mut inner = locals.clone();
-            inner.insert(binding.clone());
+            if let Some(tup) = binding.strip_prefix('(').and_then(|s| s.strip_suffix(')')) {
+                for n in tup.split(',').map(|s| s.trim()).filter(|s| !s.is_empty()) {
+                    inner.insert(n.to_string());
+                }
+            } else {
+                inner.insert(binding.clone());
+            }
             rewrite_block_bindings(body, bindings, vis, &inner, attr_diags);
         }
         ExprKind::Match { scrutinee, arms } => {
@@ -716,7 +729,20 @@ pub(super) fn rewrite_expr_bindings(
                 rewrite_expr_bindings(&mut a.body, bindings, vis, &arm_locals, attr_diags);
             }
         }
-        ExprKind::Block(b) | ExprKind::Unsafe(b) | ExprKind::Comptime(b) => {
+        ExprKind::QuoteMatchArms(arms) => {
+            for a in arms {
+                let mut arm_locals = locals.clone();
+                for p in &mut a.patterns {
+                    rewrite_pattern_bindings(p, bindings, vis);
+                    collect_pattern_bindings(p, &mut arm_locals);
+                }
+                if let Some(g) = &mut a.guard {
+                    rewrite_expr_bindings(g, bindings, vis, &arm_locals, attr_diags);
+                }
+                rewrite_expr_bindings(&mut a.body, bindings, vis, &arm_locals, attr_diags);
+            }
+        }
+        ExprKind::Block(b) | ExprKind::Unsafe(b) | ExprKind::Comptime(b) | ExprKind::QuoteExpr(b) => {
             rewrite_block_bindings(b, bindings, vis, locals, attr_diags)
         }
         _ => {}

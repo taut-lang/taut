@@ -309,7 +309,8 @@ pub(super) fn rename_ident_in_expr_checked(expr: &mut Expr, old_name: &str, new_
         | ExprKind::ComptimeFor { .. }
         | ExprKind::MacroCall { .. }
         | ExprKind::QuoteExpr(_)
-        | ExprKind::QuoteItems(_) => false,
+        | ExprKind::QuoteItems(_)
+        | ExprKind::QuoteMatchArms(_) => false,
     }
 }
 

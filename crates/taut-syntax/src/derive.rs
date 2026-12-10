@@ -138,6 +138,58 @@ comptime fn __core_derive_display(info TypeInfo) Text {
         "    }\n" ++
         "}\n"
 }
+
+@derive_impl(FromRepr)
+comptime fn __core_derive_from_repr(info TypeInfo) Text {
+    if info.kind != "Enum" || !info.is_unit_enum || len(info.type_params) > 0 {
+        compile_error_at(info.span, "E0216", "`@derive(FromRepr)` requires a non-generic unit enum (found `" ++ info.name ++ "`)")
+        return ""
+    }
+    let h = buf_new()
+    discard buf_push_str(h, "impl " ++ info.name ++ " {\n    pub pure fn from_int(v Int) Option[" ++ info.name ++ "] {\n        match v {\n")
+    for vi in 0..len(info.variant_infos) {
+        let v = info.variant_infos[vi]
+        discard buf_push_str(h, "            " ++ Text.from_int(v.discriminant) ++ " => Some(" ++ info.name ++ "." ++ v.name ++ ")\n")
+    }
+    discard buf_push_str(h, "            _ => None\n        }\n    }\n}\n")
+    buf_finish(h)
+}
+
+@derive_impl(Name)
+comptime fn __core_derive_name(info TypeInfo) Text {
+    if info.kind != "Enum" {
+        compile_error_at(info.span, "E0216", "`@derive(Name)` requires an enum (found `" ++ info.name ++ "`)")
+        return ""
+    }
+    let h = buf_new()
+    if len(info.type_params) == 0 {
+        discard buf_push_str(h, "impl " ++ info.name ++ " {\n")
+    } else {
+        let tp = buf_new()
+        for i in 0..len(info.type_params) {
+            if i > 0 { discard buf_push_str(tp, ", ") }
+            discard buf_push_str(tp, info.type_params[i])
+        }
+        let tps = buf_finish(tp)
+        discard buf_push_str(h, "impl[" ++ tps ++ "] " ++ info.name ++ "[" ++ tps ++ "] {\n")
+    }
+    discard buf_push_str(h, "    pub pure fn name(self) Text {\n        match self {\n")
+    for vi in 0..len(info.variant_infos) {
+        let v = info.variant_infos[vi]
+        if v.payload_count == 0 {
+            discard buf_push_str(h, "            " ++ info.name ++ "." ++ v.name ++ " => \"" ++ v.name ++ "\"\n")
+        } else {
+            let pt = buf_new()
+            for pi in 0..v.payload_count {
+                if pi > 0 { discard buf_push_str(pt, ", ") }
+                discard buf_push_str(pt, "_")
+            }
+            discard buf_push_str(h, "            " ++ info.name ++ "." ++ v.name ++ "(" ++ buf_finish(pt) ++ ") => \"" ++ v.name ++ "\"\n")
+        }
+    }
+    discard buf_push_str(h, "        }\n    }\n}\n")
+    buf_finish(h)
+}
 "#;
 
 fn extract_derives(attrs: &[Attr]) -> Vec<String> {
@@ -159,6 +211,7 @@ fn extract_derives(attrs: &[Attr]) -> Vec<String> {
 /// import `std/core/ops.taut`, delegating directly to the pure-Taut `@derive_impl` evaluator.
 pub fn expand_derives(program: &mut Program) {
     let mut existing_impls: BTreeSet<(String, String)> = BTreeSet::new();
+    let mut existing_inherent_methods: BTreeSet<(String, String)> = BTreeSet::new();
     for item in &program.items {
         if let Item::Impl(imp) = item {
             if let Some(iface) = &imp.interface {
@@ -166,6 +219,14 @@ pub fn expand_derives(program: &mut Program) {
                 existing_impls.insert((imp.target_ty.display_name(), iname.clone()));
                 if let TypeExpr::Named { name, .. } = &imp.target_ty {
                     existing_impls.insert((name.clone(), iname));
+                }
+            } else {
+                for m in &imp.methods {
+                    existing_inherent_methods
+                        .insert((imp.target_ty.display_name(), m.name.clone()));
+                    if let TypeExpr::Named { name, .. } = &imp.target_ty {
+                        existing_inherent_methods.insert((name.clone(), m.name.clone()));
+                    }
                 }
             }
         }
@@ -186,9 +247,15 @@ pub fn expand_derives(program: &mut Program) {
             _ => continue,
         };
         for d in extract_derives(attrs) {
-            if (d == "Eq" || d == "Hash" || d == "Default" || d == "Display")
-                && !existing_impls.contains(&(name.clone(), d.clone()))
-            {
+            let needs = match d.as_str() {
+                "Eq" | "Hash" | "Default" | "Display" => {
+                    !existing_impls.contains(&(name.clone(), d.clone()))
+                }
+                "FromRepr" => !existing_inherent_methods.contains(&(name.clone(), "from_int".into())),
+                "Name" => !existing_inherent_methods.contains(&(name.clone(), "name".into())),
+                _ => false,
+            };
+            if needs {
                 needed_traits.insert(d);
             }
         }

@@ -252,6 +252,14 @@ fn rewrite_attr_ids_in_expr(
                 rewrite_attr_ids_in_item(it, ns_attrs, direct_attrs);
             }
         }
+        ExprKind::QuoteMatchArms(arms) => {
+            for arm in arms {
+                if let Some(g) = &mut arm.guard {
+                    rewrite_attr_ids_in_expr(g, ns_attrs, direct_attrs);
+                }
+                rewrite_attr_ids_in_expr(&mut arm.body, ns_attrs, direct_attrs);
+            }
+        }
         ExprKind::Quantifier { lo, hi, body, .. } => {
             rewrite_attr_ids_in_expr(lo, ns_attrs, direct_attrs);
             rewrite_attr_ids_in_expr(hi, ns_attrs, direct_attrs);

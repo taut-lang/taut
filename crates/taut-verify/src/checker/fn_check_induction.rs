@@ -1592,12 +1592,41 @@ impl CheckerCtx {
             if name == "Bool" && args.is_empty() {
                 if var_name != "_" {
                     self.cur_bool_vars.insert(var_name.to_string());
+                    // When cast to Int (`flag as Int`), a Bool is strictly in `{0, 1}` (bitmask `(0, 1)`).
+                    env.set_bit_mask(var_name.to_string(), 0, 1);
                 }
                 return;
             }
             if args.is_empty() && self.adt_registry.enums.contains_key(name) {
                 if var_name != "_" {
                     self.cur_adt_vars.insert(var_name.to_string(), name.clone());
+                    // For unit enums with non-negative discriminants (e.g. `@ffi.repr(UInt8)` opcodes),
+                    // seed exact discriminant known-bits `(must_ones, possible_ones)` so `pack_bits`
+                    // & `(op as Int)` discharge in 100% L0Fast (`KernelRule::BvBoundsUnsat`).
+                    if let Some(ed) = self.enums.get(name)
+                        && !ed.variants.is_empty()
+                        && taut_syntax::layout::explicit_int_repr_attr(&ed.attrs).is_some()
+                        && ed.variants.iter().all(|v| v.fields.is_empty())
+                    {
+                        let mut next_d: i64 = 0;
+                        let mut must: u64 = u64::MAX;
+                        let mut poss: u64 = 0;
+                        let mut all_nonneg = true;
+                        for v in &ed.variants {
+                            let d = v.discriminant.unwrap_or(next_d);
+                            if d < 0 {
+                                all_nonneg = false;
+                                break;
+                            }
+                            let u = d as u64;
+                            must &= u;
+                            poss |= u;
+                            next_d = d.saturating_add(1);
+                        }
+                        if all_nonneg && poss <= i64::MAX as u64 {
+                            env.set_bit_mask(var_name.to_string(), must, poss);
+                        }
+                    }
                 }
                 return;
             }

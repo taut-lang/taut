@@ -145,6 +145,34 @@ MUTATIONS: tuple[GuardMutation, ...] = (
             "part_06_proofs_and_bitfields::standalone_resolve_pass_rejects_unknown_types_record_lits_and_unit_as_int",
         ),
     ),
+    GuardMutation(
+        id="G9_pack_bits_overlap_guard",
+        rel_path="crates/taut-syntax/src/parser/match_and_bits.rs",
+        needle='                if (used_mask & field_bit_mask) != 0 {',
+        replacement='                if false && (used_mask & field_bit_mask) != 0 {',
+        test_cmd=(
+            "cargo",
+            "test",
+            "-p",
+            "taut-syntax",
+            "--lib",
+            "d27_quote_match_arms_and_pack_bits_closure_guards",
+        ),
+    ),
+    GuardMutation(
+        id="G10_quote_match_arms_closure_guard",
+        rel_path="crates/taut-syntax/src/desugar.rs",
+        needle='        ExprKind::QuoteMatchArms(_) => Err(format!(\n            "post-expansion closure violation in `{}`: unexpanded `ExprKind::QuoteMatchArms` at {}",\n            ctx, expr.span\n        )),',
+        replacement='        ExprKind::QuoteMatchArms(_) => Ok(()),',
+        test_cmd=(
+            "cargo",
+            "test",
+            "-p",
+            "taut-syntax",
+            "--lib",
+            "d27_quote_match_arms_and_pack_bits_closure_guards",
+        ),
+    ),
 )
 
 

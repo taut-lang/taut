@@ -1011,3 +1011,59 @@ impl PartialOrd for {ty} {{
             discard buf_push_str(h, "\n        }\n    }\n}\n")
             buf_finish(h)
         }
+
+        @derive_impl(FromRepr)
+        pub comptime fn derive_from_repr_impl(info TypeInfo) Text {
+            if info.kind != "Enum" || !info.is_unit_enum || len(info.type_params) > 0 {
+                compile_error_at(
+                    info.span,
+                    "E0216",
+                    f"`@derive(FromRepr)` requires a non-generic unit enum (found `{info.name}`)"
+                )
+                return ""
+            }
+            let h = buf_new()
+            discard buf_push_str(h, f"impl {info.name} {{\n    pub pure fn from_int(v Int) Option[{info.name}] {{\n        match v {{\n")
+            for vi in 0..len(info.variant_infos) {
+                let v = info.variant_infos[vi]
+                discard buf_push_str(h, f"            {v.discriminant} => Some({info.name}.{v.name})\n")
+            }
+            discard buf_push_str(h, "            _ => None\n        }\n    }\n}\n")
+            buf_finish(h)
+        }
+
+        @derive_impl(Name)
+        pub comptime fn derive_name_impl(info TypeInfo) Text {
+            if info.kind != "Enum" {
+                compile_error_at(info.span, "E0216", f"`@derive(Name)` requires an enum (found `{info.name}`)")
+                return ""
+            }
+            let sty = _derive_self_ty(info)
+            let hdr = if len(info.type_params) == 0 {
+                f"impl {info.name}"
+            } else {
+                let tp = buf_new()
+                for i in 0..len(info.type_params) {
+                    if i > 0 { discard buf_push_str(tp, ", ") }
+                    discard buf_push_str(tp, info.type_params[i])
+                }
+                f"impl[{buf_finish(tp)}] {sty}"
+            }
+            let h = buf_new()
+            discard buf_push_str(h, f"{hdr} {{\n    pub pure fn name(self) Text {{\n        match self {{\n")
+            for vi in 0..len(info.variant_infos) {
+                let v = info.variant_infos[vi]
+                if v.payload_count == 0 {
+                    discard buf_push_str(h, f"            {info.name}.{v.name} => \"{v.name}\"\n")
+                } else {
+                    let pt = buf_new()
+                    for pi in 0..v.payload_count {
+                        if pi > 0 { discard buf_push_str(pt, ", ") }
+                        discard buf_push_str(pt, "_")
+                    }
+                    discard buf_push_str(h, f"            {info.name}.{v.name}({buf_finish(pt)}) => \"{v.name}\"\n")
+                }
+            }
+            discard buf_push_str(h, "        }\n    }\n}\n")
+            buf_finish(h)
+        }
