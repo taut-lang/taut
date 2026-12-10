@@ -63,79 +63,19 @@ static inline double taut_bits_to_f64(uint64_t u) {
 }
 
 static inline uint16_t taut_f32_to_f16_bits(float x) {
-    uint32_t bits = taut_f32_to_bits(x);
-    uint16_t sign = (uint16_t)((bits >> 16) & 0x8000u);
-    int32_t exp = (int32_t)((bits >> 23) & 0xFFu);
-    uint32_t frac = bits & 0x007FFFFFu;
-    if (exp == 255) {
-        if (frac == 0) return (uint16_t)(sign | 0x7C00u);
-        return (uint16_t)(sign | 0x7E00u | (uint16_t)(frac >> 13));
-    }
-    int32_t new_exp = exp - 127 + 15;
-    if (new_exp >= 31) {
-        return (uint16_t)(sign | 0x7C00u);
-    }
-    if (new_exp <= 0) {
-        if (new_exp < -10) return sign;
-        uint32_t mant = (frac | 0x00800000u) >> (1 - new_exp);
-        uint32_t round_bit = 1u << 12;
-        uint32_t half = mant >> 13;
-        uint32_t rem = mant & 0x1FFFu;
-        uint32_t rounded = (rem > round_bit || (rem == round_bit && (half & 1u) != 0))
-            ? (half + 1u) : half;
-        return (uint16_t)(sign | (uint16_t)rounded);
-    }
-    uint32_t round_bit = 1u << 12;
-    uint32_t rem = frac & 0x1FFFu;
-    uint32_t h_mant = frac >> 13;
-    uint32_t h_exp = (uint32_t)new_exp;
-    if (rem > round_bit || (rem == round_bit && (h_mant & 1u) != 0)) {
-        h_mant += 1u;
-        if (h_mant == 0x400u) {
-            h_mant = 0;
-            h_exp += 1u;
-            if (h_exp >= 31u) return (uint16_t)(sign | 0x7C00u);
-        }
-    }
-    return (uint16_t)(sign | (uint16_t)(h_exp << 10) | (uint16_t)h_mant);
+    return (uint16_t)taut_rt_core_f32_bits_to_f16((int64_t)taut_f32_to_bits(x));
 }
 
 static inline float taut_f16_bits_to_f32(uint16_t h) {
-    uint32_t sign = ((uint32_t)h & 0x8000u) << 16;
-    uint32_t exp = ((uint32_t)h >> 10) & 0x1Fu;
-    uint32_t frac = (uint32_t)h & 0x03FFu;
-    if (exp == 0) {
-        if (frac == 0) return taut_bits_to_f32(sign);
-        uint32_t f = frac;
-        int32_t e = -14;
-        while ((f & 0x0400u) == 0) {
-            f <<= 1;
-            e -= 1;
-        }
-        f &= 0x03FFu;
-        uint32_t f32_exp = ((uint32_t)(e + 127)) << 23;
-        return taut_bits_to_f32(sign | f32_exp | (f << 13));
-    }
-    if (exp == 31u) {
-        if (frac == 0) return taut_bits_to_f32(sign | 0x7F800000u);
-        return taut_bits_to_f32(sign | 0x7FC00000u | (frac << 13));
-    }
-    uint32_t f32_exp = (exp + 127u - 15u) << 23;
-    return taut_bits_to_f32(sign | f32_exp | (frac << 13));
+    return taut_bits_to_f32((uint32_t)taut_rt_core_f16_bits_to_f32((int64_t)h));
 }
 
 static inline uint16_t taut_f32_to_bf16_bits(float x) {
-    uint32_t bits = taut_f32_to_bits(x);
-    if ((bits & 0x7FFFFFFFu) > 0x7F800000u) {
-        return (uint16_t)((bits >> 16) | 0x0040u);
-    }
-    uint32_t lsb = (bits >> 16) & 1u;
-    uint32_t rounding_bias = 0x7FFFu + lsb;
-    return (uint16_t)((bits + rounding_bias) >> 16);
+    return (uint16_t)taut_rt_core_f32_bits_to_bf16((int64_t)taut_f32_to_bits(x));
 }
 
 static inline float taut_bf16_bits_to_f32(uint16_t h) {
-    return taut_bits_to_f32((uint32_t)h << 16);
+    return taut_bits_to_f32((uint32_t)taut_rt_core_bf16_bits_to_f32((int64_t)h));
 }
 
 int64_t taut_f64_to_f16(int64_t bits) {

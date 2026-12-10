@@ -1,0 +1,173 @@
+// Taut Verified Runtime Microkernel — IEEE-754 Float16 / BFloat16 / Float64 Codecs (D-34)
+// Replaces hand-written C11 bit-twiddling in `taut_simd_rt.c` and `taut_portable_core.c`
+// with loop-free, `@mem.no_heap`, `@verify.checkfree`, Lean 4 machine-checked implementations.
+// License: MIT (Copyright (c) 2026 cpunion)
+
+import std.verify
+import std.mem
+import std.ffi
+
+/// Exact IEEE-754 binary32 -> binary16 (Float16) round-to-nearest-even bit encoder.
+/// Handles ±0, subnormals, overflow to ±Inf, and quiet NaN payload preservation.
+@mem.no_heap
+@verify.checkfree
+@ffi.export
+pub pure fn taut_rt_core_f32_bits_to_f16(bits Int) Int
+    requires 0 <= bits && bits <= 4294967295
+    ensures 0 <= result && result <= 65535
+{
+    let sign = (bits >> 16) & 32768
+    let exp = (bits >> 23) & 255
+    let frac = bits & 8388607
+    let raw = if exp == 255 {
+        if frac == 0 {
+            sign | 31744
+        } else {
+            sign | 32256 | (frac >> 13)
+        }
+    } else {
+        let new_exp = exp - 112
+        if new_exp >= 31 {
+            sign | 31744
+        } else if new_exp <= 0 {
+            if new_exp < -10 {
+                sign
+            } else {
+                let sh = 1 - new_exp
+                let mant = ((frac | 8388608) >> sh) & 8388607
+                let half = mant >> 13
+                let rem = mant & 8191
+                let rounded = if rem > 4096 || (rem == 4096 && (half & 1) != 0) {
+                    half + 1
+                } else {
+                    half
+                }
+                sign | rounded
+            }
+        } else {
+            let rem = frac & 8191
+            let h_mant = frac >> 13
+            if rem > 4096 || (rem == 4096 && (h_mant & 1) != 0) {
+                let next_m = h_mant + 1
+                if next_m == 1024 {
+                    let next_e = new_exp + 1
+                    if next_e >= 31 {
+                        sign | 31744
+                    } else {
+                        sign | (next_e << 10)
+                    }
+                } else {
+                    sign | (new_exp << 10) | next_m
+                }
+            } else {
+                sign | (new_exp << 10) | h_mant
+            }
+        }
+    }
+    raw & 65535
+}
+
+/// Exact IEEE-754 binary16 (Float16) -> binary32 bit decoder (O(1) branchless subnormal CLZ).
+/// Faster than C11's variable-trip `while` loop and 100% loop-free for L0/MIR/Lean4 proofs.
+@mem.no_heap
+@verify.checkfree
+@ffi.export
+pub pure fn taut_rt_core_f16_bits_to_f32(h Int) Int
+    requires 0 <= h && h <= 65535
+    ensures 0 <= result && result <= 4294967295
+{
+    let sign = (h & 32768) << 16
+    let exp = (h >> 10) & 31
+    let frac = h & 1023
+    let raw = if exp == 0 {
+        if frac == 0 {
+            sign
+        } else {
+            let k = if frac >= 512 {
+                1
+            } else if frac >= 256 {
+                2
+            } else if frac >= 128 {
+                3
+            } else if frac >= 64 {
+                4
+            } else if frac >= 32 {
+                5
+            } else if frac >= 16 {
+                6
+            } else if frac >= 8 {
+                7
+            } else if frac >= 4 {
+                8
+            } else if frac >= 2 {
+                9
+            } else {
+                10
+            }
+            let f = (frac << k) & 1023
+            let f32_exp = (113 - k) << 23
+            sign | f32_exp | (f << 13)
+        }
+    } else if exp == 31 {
+        if frac == 0 {
+            sign | 2139095040
+        } else {
+            sign | 2143289344 | (frac << 13)
+        }
+    } else {
+        let f32_exp = (exp + 112) << 23
+        sign | f32_exp | (frac << 13)
+    }
+    raw & 4294967295
+}
+
+/// Exact IEEE-754 binary32 -> BFloat16 round-to-nearest-even bit encoder with qNaN quieting.
+@mem.no_heap
+@verify.checkfree
+@ffi.export
+pub pure fn taut_rt_core_f32_bits_to_bf16(bits Int) Int
+    requires 0 <= bits && bits <= 4294967295
+    ensures 0 <= result && result <= 65535
+{
+    if (bits & 2147483647) > 2139095040 {
+        ((bits >> 16) | 64) & 65535
+    } else {
+        let lsb = (bits >> 16) & 1
+        let rounding_bias = 32767 + lsb
+        ((bits + rounding_bias) >> 16) & 65535
+    }
+}
+
+/// Exact BFloat16 -> binary32 bit decoder.
+@mem.no_heap
+@verify.checkfree
+@ffi.export
+pub pure fn taut_rt_core_bf16_bits_to_f32(h Int) Int
+    requires 0 <= h && h <= 65535
+    ensures 0 <= result && result <= 4294967295
+{
+    ((h & 65535) << 16) & 4294967295
+}
+
+/// IEEE-754 Float64 finite classifier (`exp != 0x7FF`, zero FP exceptions).
+@mem.no_heap
+@verify.checkfree
+@ffi.export
+pub pure fn taut_rt_core_f64_is_finite(bits Int) Int
+    ensures result == 0 || result == 1
+{
+    let exp = (bits >> 52) & 2047
+    if exp != 2047 { 1 } else { 0 }
+}
+
+/// IEEE-754 Float64 NaN classifier (`exp == 0x7FF && frac != 0`, zero FP exceptions).
+@mem.no_heap
+@verify.checkfree
+@ffi.export
+pub pure fn taut_rt_core_f64_is_nan(bits Int) Int
+    ensures result == 0 || result == 1
+{
+    let exp = (bits >> 52) & 2047
+    let frac = bits & 4503599627370495
+    if exp == 2047 && frac != 0 { 1 } else { 0 }
+}

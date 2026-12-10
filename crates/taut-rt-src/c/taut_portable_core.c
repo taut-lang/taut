@@ -36,8 +36,8 @@ int64_t taut_str_slice(int64_t s, int64_t start, int64_t end) {
     if (s == 0) return taut_text_new(0, 0);
     TautObj* hdr = (TautObj*)(uintptr_t)s;
     int64_t len = hdr->len;
-    int64_t st = start < 0 ? 0 : (start > len ? len : start);
-    int64_t en = end < 0 ? 0 : (end > len ? len : end);
+    int64_t st = taut_rt_core_clamp_slice_start(len, start);
+    int64_t en = taut_rt_core_clamp_slice_end(len, st, end);
     if (st >= en) return taut_text_new(0, 0);
     const uint8_t* base = (const uint8_t*)hdr->fields;
     return taut_text_new((int64_t)(uintptr_t)(base + st), en - st);
@@ -52,8 +52,7 @@ int64_t taut_str_concat(int64_t a, int64_t b) {
     int64_t la = a ? ((TautObj*)(uintptr_t)a)->len : 0;
     int64_t lb = b ? ((TautObj*)(uintptr_t)b)->len : 0;
     int64_t total = la + lb;
-    int64_t words = (total + 8) / 8;
-    if (words < 1) words = 1;
+    int64_t words = taut_rt_core_bytes_words(total, 1);
     TautObj* obj = taut_rc_alloc_raw(5, total, words);
     uint8_t* dst = (uint8_t*)obj->fields;
     if (la > 0) TAUT_MEMCPY(dst, (const void*)((TautObj*)(uintptr_t)a)->fields, (size_t)la);
@@ -80,14 +79,11 @@ int64_t taut_float_to_int(int64_t bits) {
 }
 
 int64_t taut_float_is_nan(int64_t bits) {
-    union { double d; int64_t i; } u;
-    u.i = bits;
-    return (u.d != u.d) ? 1 : 0;
+    return taut_rt_core_f64_is_nan(bits);
 }
 
 int64_t taut_float_is_finite(int64_t bits) {
-    uint64_t exp = ((uint64_t)bits >> 52) & 0x7FFULL;
-    return (exp != 0x7FFULL) ? 1 : 0;
+    return taut_rt_core_f64_is_finite(bits);
 }
 
 int64_t taut_float_bits(int64_t bits) {
@@ -466,8 +462,7 @@ int64_t taut_buf_new(void) {
 }
 
 static void taut_buf_grow(TautBuf* b, size_t need) {
-    uint64_t nc = b->cap * 2;
-    while (nc < (uint64_t)need) nc *= 2;
+    uint64_t nc = (uint64_t)taut_rt_core_next_bytes_cap((int64_t)b->cap, (int64_t)(need < 1 ? 1 : need));
     uint8_t* nd = (uint8_t*)tn_fs_alloc((size_t)nc);
     if (b->len > 0) TAUT_MEMCPY(nd, b->data, (size_t)b->len);
     b->data = nd;
@@ -506,8 +501,7 @@ int64_t taut_buf_new(void) {
 
 static void taut_buf_grow(TautBuf* b, size_t need) {
     uint64_t old_cap = b->cap;
-    uint64_t nc = old_cap * 2;
-    while (nc < (uint64_t)need) nc *= 2;
+    uint64_t nc = (uint64_t)taut_rt_core_next_bytes_cap((int64_t)old_cap, (int64_t)(need < 1 ? 1 : need));
     uint8_t* nd = (uint8_t*)wasm_big_alloc((size_t)nc);
     if (b->len > 0) TAUT_MEMCPY(nd, b->data, (size_t)b->len);
     wasm_big_free(b->data, (size_t)old_cap);
@@ -559,8 +553,7 @@ int64_t taut_buf_new(void) {
 
 TAUT_NOINLINE
 static void taut_buf_grow(TautBuf* b, size_t need) {
-    size_t nc = b->cap * 2;
-    while (nc < need) nc *= 2;
+    size_t nc = (size_t)taut_rt_core_next_bytes_cap((int64_t)b->cap, (int64_t)(need < 1 ? 1 : need));
     if (b->data == b->inline_buf) {
         uint8_t* heap = (uint8_t*)malloc(nc);
         if (b->len > 0) TAUT_MEMCPY(heap, b->inline_buf, b->len);
@@ -802,16 +795,14 @@ int64_t taut_parse_f32(int64_t s) {
 
 int64_t taut_bytes_new(int64_t cap_bytes) {
     int64_t cb = cap_bytes < 0 ? 0 : cap_bytes;
-    int64_t words = (cb + 7) / 8;
-    if (words < 1) words = 1;
+    int64_t words = taut_rt_core_bytes_words(cb, 0);
     TautObj* obj = taut_rc_alloc_raw(10, 0, words);
     return (int64_t)(uintptr_t)obj;
 }
 
 int64_t taut_bytes_filled(int64_t len_bytes, int64_t fill_byte) {
     int64_t lb = len_bytes < 0 ? 0 : len_bytes;
-    int64_t words = (lb + 7) / 8;
-    if (words < 1) words = 1;
+    int64_t words = taut_rt_core_bytes_words(lb, 0);
     TautObj* obj = taut_rc_alloc_raw(10, lb, words);
     if (lb > 0) TAUT_MEMSET(obj->fields, (int)(fill_byte & 0xFF), (size_t)lb);
     return (int64_t)(uintptr_t)obj;
@@ -854,10 +845,10 @@ int64_t taut_bytes_push(int64_t b, int64_t byte_val) {
         hdr->len = old_len + 1;
         return b;
     }
-    int64_t new_cap = (old_len >= cap_bytes) ? (cap_bytes * 2) : (old_len + 16);
-    if (new_cap < old_len + 1) new_cap = old_len + 1;
-    if (new_cap < 16) new_cap = 16;
-    int64_t new_words = (new_cap + 7) / 8;
+    int64_t new_cap = (old_len >= cap_bytes)
+        ? taut_rt_core_next_bytes_cap(cap_bytes, old_len + 1)
+        : taut_rt_core_next_bytes_cap(0, old_len + 16);
+    int64_t new_words = taut_rt_core_bytes_words(new_cap, 0);
     TautObj* fresh = taut_rc_alloc_raw(10, old_len + 1, new_words);
     uint8_t* dst = (uint8_t*)fresh->fields;
     if (old_len > 0) TAUT_MEMCPY(dst, (const void*)hdr->fields, (size_t)old_len);
@@ -869,8 +860,7 @@ int64_t taut_bytes_push(int64_t b, int64_t byte_val) {
 static int64_t taut_bytes_append_raw(int64_t b, const uint8_t* src, int64_t add_len) {
     if (add_len <= 0) return b == 0 ? taut_bytes_new(0) : b;
     if (b == 0) {
-        int64_t words = (add_len + 7) / 8;
-        if (words < 1) words = 1;
+        int64_t words = taut_rt_core_bytes_words(add_len, 0);
         TautObj* obj = taut_rc_alloc_raw(10, add_len, words);
         TAUT_MEMCPY((uint8_t*)obj->fields, src, (size_t)add_len);
         return (int64_t)(uintptr_t)obj;
@@ -894,10 +884,8 @@ static int64_t taut_bytes_append_raw(int64_t b, const uint8_t* src, int64_t add_
         hdr->len = new_len;
         return b;
     }
-    int64_t new_cap = cap_bytes * 2;
-    if (new_cap < new_len) new_cap = new_len;
-    if (new_cap < 16) new_cap = 16;
-    int64_t new_words = (new_cap + 7) / 8;
+    int64_t new_cap = taut_rt_core_next_bytes_cap(cap_bytes, new_len);
+    int64_t new_words = taut_rt_core_bytes_words(new_cap, 0);
     TautObj* fresh = taut_rc_alloc_raw(10, new_len, new_words);
     uint8_t* dst = (uint8_t*)fresh->fields;
     if (old_len > 0) TAUT_MEMCPY(dst, (const void*)hdr->fields, (size_t)old_len);

@@ -834,8 +834,8 @@ void taut_arena_exit(int64_t mark) {
 static inline TautObj* taut_mt_arena_alloc_obj(TautMtCache* c, int64_t tag, int64_t lu, int64_t cap) {
     int64_t pad = taut_flat_pad_words(tag);
     size_t align_mask = pad > 0 ? 63u : 7u;
-    size_t bytes = (sizeof(TautObj) + (size_t)(cap + pad) * sizeof(int64_t) + 7u) & ~7u;
-    size_t start = c->arena_slab ? ((c->arena_slab->used + align_mask) & ~align_mask) : 0u;
+    size_t bytes = (size_t)taut_rt_core_arena_align_up((int64_t)(sizeof(TautObj) + (size_t)(cap + pad) * sizeof(int64_t)), 7);
+    size_t start = c->arena_slab ? (size_t)taut_rt_core_arena_align_up((int64_t)c->arena_slab->used, (int64_t)align_mask) : 0u;
     if (!c->arena_slab || start + bytes > c->arena_slab->cap) {
         c->arena_slab = taut_slab_new(bytes, c->arena_slab);
         start = 0u;
@@ -892,8 +892,8 @@ void taut_arena_exit(int64_t mark) {
 static inline TautObj* taut_arena_alloc_obj(int64_t tag, int64_t lu, int64_t cap) {
     int64_t pad = taut_flat_pad_words(tag);
     size_t align_mask = pad > 0 ? 63u : 7u;
-    size_t bytes = (sizeof(TautObj) + (size_t)(cap + pad) * sizeof(int64_t) + 7u) & ~7u;
-    size_t start = g_arena_slab ? ((g_arena_slab->used + align_mask) & ~align_mask) : 0u;
+    size_t bytes = (size_t)taut_rt_core_arena_align_up((int64_t)(sizeof(TautObj) + (size_t)(cap + pad) * sizeof(int64_t)), 7);
+    size_t start = g_arena_slab ? (size_t)taut_rt_core_arena_align_up((int64_t)g_arena_slab->used, (int64_t)align_mask) : 0u;
     if (!g_arena_slab || start + bytes > g_arena_slab->cap) {
         g_arena_slab = taut_slab_new(bytes, g_arena_slab);
         start = 0u;
@@ -947,7 +947,7 @@ static inline TautObj* taut_rc_alloc_raw(int64_t tag, int64_t lu, int64_t cap) {
         obj = (TautObj*)malloc(sizeof(TautObj) + (size_t)cap * sizeof(int64_t));
         if (!obj) abort();
     }
-    obj->rc = ((int64_t)c->owner_tid << 32) | 1LL;
+    obj->rc = taut_rt_core_biased_rc_init((int64_t)c->owner_tid);
     obj->tag = tag;
     obj->len = lu;
     obj->cap = cap;
@@ -1552,8 +1552,7 @@ static int64_t taut_rc_cow_clone_slow(TautObj* obj) {
     int is_byte_payload = (obj->tag == 5 || obj->tag == 10 || obj->tag == 12 || obj->tag == 16);
     if (is_byte_payload) {
         int64_t extra = obj->tag == 5 ? 1 : 0;
-        int64_t words = (obj->len + extra + 7) / 8;
-        if (words < 1) words = 1;
+        int64_t words = taut_rt_core_bytes_words(obj->len, extra);
         TautObj* fresh = taut_rc_alloc_raw(obj->tag, obj->len, words);
         if (obj->len > 0) TAUT_MEMCPY(fresh->fields, obj->fields, (size_t)obj->len);
         if (extra) ((uint8_t*)fresh->fields)[obj->len] = 0;
@@ -1561,10 +1560,10 @@ static int64_t taut_rc_cow_clone_slow(TautObj* obj) {
         return (int64_t)(uintptr_t)fresh;
     }
     if (obj->tag == 17 || obj->tag == 18 || obj->tag == 19 || obj->tag == 20) {
-        int64_t eb = (obj->tag == 20) ? 2 : ((obj->tag == 19) ? 4 : ((obj->tag == 17) ? 16 : 32));
+        int64_t eb = taut_rt_core_flat_elem_bytes(obj->tag);
         int64_t pad = taut_flat_pad_words(obj->tag);
         int64_t total_bytes = obj->len * eb;
-        int64_t words = (total_bytes + 7) / 8;
+        int64_t words = taut_rt_core_bytes_words(total_bytes, 0);
         if (words < 2) words = 2;
         TautObj* fresh = taut_rc_alloc_raw(obj->tag, obj->len, words);
         if (total_bytes > 0) TAUT_MEMCPY(fresh->fields + pad, obj->fields + pad, (size_t)total_bytes);

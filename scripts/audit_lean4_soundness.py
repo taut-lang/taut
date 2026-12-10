@@ -141,8 +141,8 @@ def gate2_compiler_export(taut_bin: Path, lean_bin: str | None) -> tuple[bool, s
             return False, f"missing `{manifest_path}` after --export-lean4"
         manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
         obls = manifest.get("obligations", [])
-        if len(obls) < 14:
-            return False, f"expected >= 14 exported rt_core obligations, got {len(obls)}"
+        if len(obls) < 31:
+            return False, f"expected >= 31 exported rt_core obligations, got {len(obls)}"
         spec_path = out_dir / manifest["spec_file"]
         spec_code = strip_lean_comments(spec_path.read_text(encoding="utf-8"))
         for forbidden in (r"\bsorry\b", r"\badmit\b", r"^\s*axiom\b"):

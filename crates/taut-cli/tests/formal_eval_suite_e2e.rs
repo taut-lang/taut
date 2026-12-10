@@ -310,8 +310,8 @@ fn verified_rt_core_bootstrap_zero_drift_diff_and_lto_inlining_passes() {
         stderr
     );
     assert!(
-        stdout.contains("RT-Core Bootstrap Audit PASS: 9/9 verified kernels"),
-        "expected RT-Core Bootstrap Audit PASS, got:\n{}",
+        stdout.contains("RT-Core Bootstrap Audit PASS: 24/24 verified kernels"),
+        "expected RT-Core Bootstrap Audit PASS (24/24), got:\n{}",
         stdout
     );
 }

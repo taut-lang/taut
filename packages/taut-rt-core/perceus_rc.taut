@@ -1,0 +1,91 @@
+// Taut Verified Runtime Microkernel — Perceus Biased-RC, Arena Alignment & Flat-List Strides (D-34)
+// Replaces raw C11 header packing, arena bump alignment, and flat-SIMD stride decoding in
+// `taut_perceus_core.c` with `@mem.no_heap`, `@verify.checkfree`, Lean 4 proved Taut kernels.
+// License: MIT (Copyright (c) 2026 cpunion)
+
+import std.verify
+import std.mem
+import std.ffi
+
+/// Packs a Biased-RC initial header word: `(owner_tid << 32) | 1` (zero bitfield overlap!).
+@mem.no_heap
+@verify.checkfree
+@ffi.export
+pub pure fn taut_rt_core_biased_rc_init(owner_tid Int) Int
+    requires 0 <= owner_tid && owner_tid <= 2147483647
+    ensures ((result >> 32) & 2147483647) == owner_tid
+    ensures (result & 4294967295) == 1
+{
+    (owner_tid << 32) | 1
+}
+
+/// Extracts the 31-bit owner thread ID from a non-negative Biased-RC header word.
+@mem.no_heap
+@verify.checkfree
+@ffi.export
+pub pure fn taut_rt_core_biased_rc_owner(rc_word Int) Int
+    requires 0 <= rc_word
+    ensures 0 <= result && result <= 2147483647
+{
+    (rc_word >> 32) & 2147483647
+}
+
+/// Extracts the 32-bit reference count from a non-negative Biased-RC header word.
+@mem.no_heap
+@verify.checkfree
+@ffi.export
+pub pure fn taut_rt_core_biased_rc_count(rc_word Int) Int
+    requires 0 <= rc_word
+    ensures 0 <= result && result <= 4294967295
+{
+    rc_word & 4294967295
+}
+
+/// Overflow-safe arena bump-pointer alignment (`(used + align_mask) & ~align_mask`).
+/// Proves exact alignment `result % (align_mask + 1) == 0` and tight bounds `used <= result <= used + align_mask`.
+@mem.no_heap
+@verify.checkfree
+@ffi.export
+pub pure fn taut_rt_core_arena_align_up(used Int, align_mask Int) Int
+    requires 0 <= used && used <= 1073741824
+    requires 7 <= align_mask && align_mask <= 63
+    requires align_mask == 7 || align_mask == 15 || align_mask == 31 || align_mask == 63
+    ensures used <= result && result <= used + align_mask
+    ensures (align_mask == 7 => result % 8 == 0)
+    && (align_mask == 15 => result % 16 == 0)
+    && (align_mask == 31 => result % 32 == 0)
+    && (align_mask == 63 => result % 64 == 0)
+{
+    if align_mask == 7 {
+        let rem = used % 8
+        if rem == 0 { used } else { used + (8 - rem) }
+    } else if align_mask == 15 {
+        let rem = used % 16
+        if rem == 0 { used } else { used + (16 - rem) }
+    } else if align_mask == 31 {
+        let rem = used % 32
+        if rem == 0 { used } else { used + (32 - rem) }
+    } else {
+        let rem = used % 64
+        if rem == 0 { used } else { used + (64 - rem) }
+    }
+}
+
+/// Exact element byte stride for Taut flat SIMD/POD lists (`tag` in `17..=20`).
+@mem.no_heap
+@verify.checkfree
+@ffi.export
+pub pure fn taut_rt_core_flat_elem_bytes(tag Int) Int
+    requires 17 <= tag && tag <= 20
+    ensures result == 2 || result == 4 || result == 16 || result == 32
+{
+    if tag == 20 {
+        2
+    } else if tag == 19 {
+        4
+    } else if tag == 17 {
+        16
+    } else {
+        32
+    }
+}

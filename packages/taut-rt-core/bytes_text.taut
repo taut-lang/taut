@@ -1,0 +1,67 @@
+// Taut Verified Runtime Microkernel — Bytes, Text, UTF-8 & Raw Allocation Kernels (D-34)
+// Replaces duplicated C11 sizing, growth, and UTF-8 logic in `taut_portable_core.c` and
+// `taut_systems_core.c` with overflow-free `@mem.no_heap` `@verify.checkfree` Taut kernels.
+// License: MIT (Copyright (c) 2026 cpunion)
+
+import std.verify
+import std.mem
+import std.ffi
+
+/// Overflow-safe 8-byte word count for `Text` (extra=1 for NUL) and `Bytes` (extra=0).
+@mem.no_heap
+@verify.checkfree
+@ffi.export
+pub pure fn taut_rt_core_bytes_words(n_bytes Int, extra Int) Int
+    requires 0 <= n_bytes && n_bytes <= 1073741824
+    requires 0 <= extra && extra <= 8
+    ensures 1 <= result && result <= 134217730
+{
+    let words = (n_bytes + extra + 7) / 8
+    if words < 1 { 1 } else { words }
+}
+
+/// CWE-190 overflow-safe `Bytes` / `TautBuf` byte-capacity growth (`16 <= result <= 1 GiB`).
+@mem.no_heap
+@verify.checkfree
+@ffi.export
+pub pure fn taut_rt_core_next_bytes_cap(cur_cap Int, min_needed Int) Int
+    requires 0 <= cur_cap && cur_cap <= 1073741824
+    requires 1 <= min_needed && min_needed <= 1073741824
+    ensures min_needed <= result && 16 <= result && result <= 1073741824
+{
+    let doubled = if cur_cap >= 536870912 { 1073741824 } else { cur_cap * 2 }
+    let grown = if doubled < min_needed { min_needed } else { doubled }
+    if grown < 16 { 16 } else { grown }
+}
+
+/// RFC 3629 UTF-8 leading-byte sequence width classifier (`1..=4`).
+@mem.no_heap
+@verify.checkfree
+@ffi.export
+pub pure fn taut_rt_core_utf8_char_len(lead Int) Int
+    requires 0 <= lead && lead <= 255
+    ensures 1 <= result && result <= 4
+{
+    if lead < 128 {
+        1
+    } else if (lead & 224) == 192 {
+        2
+    } else if (lead & 240) == 224 {
+        3
+    } else if (lead & 248) == 240 {
+        4
+    } else {
+        1
+    }
+}
+
+/// Safe non-zero byte-size clamp for `taut_raw_alloc` (`taut_systems_core.c`).
+@mem.no_heap
+@verify.checkfree
+@ffi.export
+pub pure fn taut_rt_core_raw_alloc_size(req Int) Int
+    requires req <= 68719476736
+    ensures 1 <= result && result <= 68719476736
+{
+    if req < 1 { 1 } else { req }
+}
