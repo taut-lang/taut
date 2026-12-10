@@ -536,7 +536,8 @@ pub(super) fn collect_direct_calls_in_expr(expr: &Expr, out: &mut BTreeSet<Strin
         | ExprKind::Ident(_)
         | ExprKind::UnitValue { .. }
         | ExprKind::QuoteExpr(_)
-        | ExprKind::QuoteItems(_) => {}
+        | ExprKind::QuoteItems(_)
+        | ExprKind::QuoteMatchArms(_) => {}
     }
 }
 
@@ -928,7 +929,7 @@ pub(super) fn expr_has_loop_spec(expr: &Expr) -> bool {
         ExprKind::Quantifier { lo, hi, body, .. } => {
             expr_has_loop_spec(lo) || expr_has_loop_spec(hi) || expr_has_loop_spec(body)
         }
-        ExprKind::QuoteExpr(_) | ExprKind::QuoteItems(_) => false,
+        ExprKind::QuoteExpr(_) | ExprKind::QuoteItems(_) | ExprKind::QuoteMatchArms(_) => false,
     }
 }
 

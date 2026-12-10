@@ -187,7 +187,7 @@ fn expr_has_unsafe_or_control_exit(expr: &Expr) -> bool {
                 || expr_has_unsafe_or_control_exit(hi)
                 || expr_has_unsafe_or_control_exit(body)
         }
-        ExprKind::QuoteExpr(_) | ExprKind::QuoteItems(_) => true,
+        ExprKind::QuoteExpr(_) | ExprKind::QuoteItems(_) | ExprKind::QuoteMatchArms(_) => true,
     }
 }
 
@@ -308,7 +308,7 @@ fn expr_mentions_ident(expr: &Expr, var: &str) -> bool {
                 || expr_mentions_ident(hi, var)
                 || expr_mentions_ident(body, var)
         }
-        ExprKind::QuoteExpr(_) | ExprKind::QuoteItems(_) => false,
+        ExprKind::QuoteExpr(_) | ExprKind::QuoteItems(_) | ExprKind::QuoteMatchArms(_) => false,
     }
 }
 
@@ -400,7 +400,8 @@ fn expr_is_pure_read_only(expr: &Expr) -> bool {
         | ExprKind::ComptimeFor { .. }
         | ExprKind::MacroCall { .. }
         | ExprKind::QuoteExpr(_)
-        | ExprKind::QuoteItems(_) => false,
+        | ExprKind::QuoteItems(_)
+        | ExprKind::QuoteMatchArms(_) => false,
     }
 }
 

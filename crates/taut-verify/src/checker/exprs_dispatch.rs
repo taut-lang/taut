@@ -225,6 +225,12 @@ impl CheckerCtx {
         let mut fall_premises = smt_premises.clone();
         let mut mutated = BTreeSet::new();
         let mut branch_envs: Vec<L0Env> = Vec::new();
+        let mut surviving_outer_states: Vec<(
+            Box<L0Env>,
+            BTreeSet<String>,
+            Vec<(Expr, BTreeMap<String, String>)>,
+            BTreeSet<String>,
+        )> = Vec::new();
         for arm in arms {
             let mut arm_vars = var_types.clone();
             self.bind_match_arm_types(&st, arm, &mut arm_vars);
@@ -235,6 +241,7 @@ impl CheckerCtx {
             let mut arm_env = Box::new((*fall_env).clone());
             let mut arm_smt_vars = fall_smt_vars.clone();
             let mut arm_premises = fall_premises.clone();
+            let base_premise_count = arm_premises.len();
             // Assume type facts for all bound pattern variables (including nested & tuple patterns)
             let mut bound_names = BTreeSet::new();
             for p in &arm.patterns {
@@ -351,6 +358,20 @@ impl CheckerCtx {
                         }
                     }
                 }
+                // Record pattern field narrowing (`Pair { tag = 7, val }` -> `p.tag == 7` & `val == p.val`)
+                if arm.patterns.len() == 1
+                    && matches!(&arm.patterns[0], Pattern::Record { .. })
+                {
+                    self.assume_record_pattern_field_facts(
+                        scrutinee,
+                        &arm.patterns[0],
+                        arm.span,
+                        &arm_vars,
+                        &mut arm_env,
+                        &mut arm_smt_vars,
+                        &mut arm_premises,
+                    );
+                }
             }
             let prev_adt_vars = self.cur_adt_vars.clone();
             let prev_adt_subterms = self.cur_adt_subterms.clone();
@@ -400,6 +421,18 @@ impl CheckerCtx {
                     arm_premises.push((g.clone(), BTreeMap::new()));
                 }
             }
+            // Snapshot pattern+guard narrowing on the heap ONLY when needed (when at most 1 arm
+            // has survived so far and `arms.len() >= 2`), keeping debug stack frames flat!
+            let arm_diverges = expr_always_diverges(&arm.body);
+            let pre_body_snap = if !arm_diverges && arms.len() >= 2 && surviving_outer_states.is_empty() {
+                Some((
+                    arm_env.clone(),
+                    arm_smt_vars.clone(),
+                    arm_premises.get(base_premise_count..).unwrap_or(&[]).to_vec(),
+                ))
+            } else {
+                None
+            };
             self.check_expr(
                 &arm.body,
                 cur_fn,
@@ -413,9 +446,38 @@ impl CheckerCtx {
             );
             self.cur_adt_vars = prev_adt_vars;
             self.cur_adt_subterms = prev_adt_subterms;
-            if !expr_always_diverges(&arm.body) {
+            if !arm_diverges {
+                if let Some((pre_env, pre_vars, pre_prems)) = pre_body_snap {
+                    surviving_outer_states.push((pre_env, pre_vars, pre_prems, bound_names));
+                } else if arms.len() >= 2 {
+                    // 2+ surviving arms: mark count > 1 without cloning another L0Env!
+                    surviving_outer_states.push((
+                        Box::default(),
+                        BTreeSet::new(),
+                        Vec::new(),
+                        BTreeSet::new(),
+                    ));
+                }
                 branch_envs.push(*arm_env);
             }
+        }
+        // If `match` has a UNIQUE surviving arm (all other arms diverge, e.g. `let ... else`),
+        // any normal exit MUST have passed through that arm: soundly propagate outer-variable
+        // pattern narrowing (`p.tag == 7`, `x in lo..=hi`, etc.) into the post-match environment!
+        if surviving_outer_states.len() == 1 && arms.len() >= 2 {
+            let (sole_env, sole_smt_vars, sole_new_premises, sole_bound) =
+                surviving_outer_states.pop().unwrap();
+            Self::propagate_unique_surviving_match_arm(
+                &sole_env,
+                sole_smt_vars,
+                sole_new_premises,
+                &sole_bound,
+                var_types,
+                &mutated,
+                env,
+                smt_int_vars,
+                smt_premises,
+            );
         }
         if !mutated.is_empty() {
             if branch_envs.is_empty() {
@@ -444,6 +506,189 @@ impl CheckerCtx {
                     smt_premises,
                     var_types,
                 );
+            }
+        }
+    }
+
+    #[inline(never)]
+    #[allow(clippy::too_many_arguments)]
+    fn assume_record_pattern_field_facts(
+        &mut self,
+        scrutinee: &Expr,
+        pat: &Pattern,
+        arm_span: Span,
+        arm_vars: &BTreeMap<String, TypeExpr>,
+        arm_env: &mut L0Env,
+        arm_smt_vars: &mut BTreeSet<String>,
+        arm_premises: &mut Vec<(Expr, BTreeMap<String, String>)>,
+    ) {
+        let Pattern::Record { fields, .. } = pat else {
+            return;
+        };
+        let Some(sname) = expr_simple_path(scrutinee) else {
+            return;
+        };
+        for (fname, fpat) in fields {
+            let fk = format!("{}.{}", sname, fname);
+            let fk_expr = Expr {
+                kind: ExprKind::Ident(fk.clone()),
+                span: arm_span,
+                id: Default::default(),
+            };
+            match fpat {
+                Pattern::Int(n, sp) => {
+                    let cur = arm_env.get_int(&fk);
+                    arm_env.set_int(
+                        fk.clone(),
+                        cur.refine_interval(taut_prove::l0::Interval::exact(*n as i128)),
+                    );
+                    arm_smt_vars.insert(fk.clone());
+                    arm_premises.push((
+                        Self::make_bind_eq(
+                            fk,
+                            Expr { kind: ExprKind::Int(*n), span: *sp, id: Default::default() },
+                            *sp,
+                        ),
+                        BTreeMap::new(),
+                    ));
+                }
+                Pattern::Range { start, end, inclusive, span } => {
+                    let lo = *start as i128;
+                    let hi = if *inclusive { *end as i128 } else { (*end as i128) - 1 };
+                    if lo <= hi {
+                        let cur = arm_env.get_int(&fk);
+                        arm_env.set_int(
+                            fk.clone(),
+                            cur.refine_interval(taut_prove::l0::Interval { min: lo, max: hi }),
+                        );
+                        arm_smt_vars.insert(fk.clone());
+                        if lo >= i64::MIN as i128 && hi <= i64::MAX as i128 {
+                            arm_premises.push((
+                                Expr {
+                                    kind: ExprKind::Binary {
+                                        op: BinOp::Ge,
+                                        left: Box::new(fk_expr.clone()),
+                                        right: Box::new(Expr { kind: ExprKind::Int(lo as i64), span: *span, id: Default::default() }),
+                                    },
+                                    span: *span,
+                                    id: Default::default(),
+                                },
+                                BTreeMap::new(),
+                            ));
+                            arm_premises.push((
+                                Expr {
+                                    kind: ExprKind::Binary {
+                                        op: BinOp::Le,
+                                        left: Box::new(fk_expr),
+                                        right: Box::new(Expr { kind: ExprKind::Int(hi as i64), span: *span, id: Default::default() }),
+                                    },
+                                    span: *span,
+                                    id: Default::default(),
+                                },
+                                BTreeMap::new(),
+                            ));
+                        }
+                    }
+                }
+                Pattern::Bool(b, sp) => {
+                    arm_env.bools.insert(fk.clone(), *b);
+                    self.cur_bool_vars.insert(fk.clone());
+                    arm_premises.push((
+                        Self::make_bind_eq(
+                            fk,
+                            Expr { kind: ExprKind::Bool(*b), span: *sp, id: Default::default() },
+                            *sp,
+                        ),
+                        BTreeMap::new(),
+                    ));
+                }
+                Pattern::Ident(bname, sp) if bname != "_" => {
+                    let f_abs = arm_env.get_int(&fk);
+                    let b_cur = arm_env.get_int(bname);
+                    arm_env.set_int(
+                        bname.clone(),
+                        taut_prove::l0::AbsInt {
+                            interval: b_cur.interval.intersect(f_abs.interval),
+                            cong: b_cur.cong.meet(f_abs.cong),
+                            non_zero: b_cur.non_zero || f_abs.non_zero,
+                        },
+                    );
+                    arm_env.diffs.insert((bname.clone(), fk.clone()), 0);
+                    arm_env.diffs.insert((fk.clone(), bname.clone()), 0);
+                    arm_env.add_linear_var_eq(bname, &fk);
+                    if arm_vars.get(bname).is_some_and(|t| self.is_int_ty(t)) {
+                        arm_smt_vars.insert(bname.clone());
+                        arm_smt_vars.insert(fk.clone());
+                        arm_premises.push((
+                            Self::make_bind_eq(bname.clone(), fk_expr, *sp),
+                            BTreeMap::new(),
+                        ));
+                    } else if arm_vars.get(bname).is_some_and(|t| self.is_bool_ty(t)) {
+                        self.cur_bool_vars.insert(bname.clone());
+                        self.cur_bool_vars.insert(fk.clone());
+                        arm_premises.push((
+                            Self::make_bind_eq(bname.clone(), fk_expr, *sp),
+                            BTreeMap::new(),
+                        ));
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
+    #[inline(never)]
+    #[allow(clippy::too_many_arguments)]
+    fn propagate_unique_surviving_match_arm(
+        sole_env: &L0Env,
+        sole_smt_vars: BTreeSet<String>,
+        sole_new_premises: Vec<(Expr, BTreeMap<String, String>)>,
+        sole_bound: &BTreeSet<String>,
+        var_types: &BTreeMap<String, TypeExpr>,
+        mutated: &BTreeSet<String>,
+        env: &mut L0Env,
+        smt_int_vars: &mut BTreeSet<String>,
+        smt_premises: &mut Vec<(Expr, BTreeMap<String, String>)>,
+    ) {
+        let is_safe_outer = |k: &str| {
+            let root = k.split('.').next().unwrap_or(k);
+            var_types.contains_key(root)
+                && !sole_bound.contains(root)
+                && !mutated.contains(k)
+                && !mutated.contains(root)
+        };
+        for (k, abs) in &sole_env.ints {
+            if is_safe_outer(k) {
+                let cur = env.get_int(k);
+                env.set_int(
+                    k.clone(),
+                    taut_prove::l0::AbsInt {
+                        interval: cur.interval.intersect(abs.interval),
+                        cong: cur.cong.meet(abs.cong),
+                        non_zero: cur.non_zero || abs.non_zero,
+                    },
+                );
+            }
+        }
+        for (k, &bval) in &sole_env.bools {
+            if is_safe_outer(k) {
+                env.bools.insert(k.clone(), bval);
+            }
+        }
+        for v in sole_smt_vars {
+            if is_safe_outer(&v) {
+                smt_int_vars.insert(v);
+            }
+        }
+        for (p, s) in sole_new_premises {
+            let mentions_local = sole_bound
+                .iter()
+                .any(|b| premise_mentions_target(&p, &s, b))
+                || mutated
+                    .iter()
+                    .any(|m| premise_mentions_target(&p, &s, m));
+            if !mentions_local {
+                smt_premises.push((p, s));
             }
         }
     }

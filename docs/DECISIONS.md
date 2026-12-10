@@ -265,3 +265,19 @@
 - **Canonical `std/` Package Hierarchy**:
   - Cohesive packages live in single directories (`std.core`, unified `std.collections`, unified `std.nn`, `std.text`, `std.math`, `std.sync`, `std.proof`, `std.testing`, `std.web`, `std.freestanding`, `std.crypto`, `std.ffi`, `std.lock`, `std.log`, `std.mem`, `std.random`, `std.regex`, `std.simd`, `std.time`, `std.verify`, `std.evolve`), eliminating `<dir>/<dir>.taut` stutter imports.
   - Independent FFI/domain sub-packages live in Go-style subdirectories (`std.encoding.*`, `std.net.*`, `std.os.*`, `std.db.*`, `std.ai.{bpe,cli,gguf,hal,kernels,llm,server}`, `std.gpu.*`, `std.math.{decimal,fft,linalg,numerics}`, `std.nn.gpu*`, `std.ui.*`, `std.interop.*`, `std.web.static`).
+
+### D-27 · Comptime Match-Arm Splicing, Unit-Enum `@derive(FromRepr, Name)`, Declarative `pack_bits` & Formal `let ... else` Narrowing
+- **Expression-Level Match-Arm Metaprogramming (`quote match_arms`, `comptime` / `comptime for` / `comptime if` / `macro!` inside `match`)**:
+  - `quote match_arms { ... }` (and alias `quote arms { ... }`) builds typed compile-time match-arm lists supporting `unquote(<expr>)` and `unquote_ident(<expr>)` in pattern positions (including dotted paths with inner field/tuple expressions such as `ir.KirOp.unquote_ident(row.0)`).
+  - `match` blocks accept `comptime { ... }`, `comptime for ident / (a, b) in iter { ... }`, `comptime if ... { ... }`, and `macro!(...)` splices directly as arm producers; all splices expand before verification and codegen (`D-03`), with fail-closed post-expansion closure checks in `crates/taut-syntax/src/desugar.rs` (`G10`).
+  - Expanded arms receive full Maranget exhaustiveness (`E0301`), `@verify.strict_match`, `ensures` verification, and LLVM `switch` jump-table codegen with zero runtime table-lookup overhead.
+- **Unit-Enum `@derive(FromRepr, Name)` & Discriminant Reflection**:
+  - `TypeInfo` exposes `is_unit_enum`, `repr_ty`, and per-variant `discriminant` / `has_explicit_discriminant` fields.
+  - `@derive(FromRepr)` generates `pub pure fn from_int(v Int) Option[Self]` for non-generic unit enums (failing closed with `E0216` on payload enums, generic enums, or records); `@derive(Name)` generates `pub pure fn name(self) Text` for all enums; explicit manual inherent methods override derived definitions without duplication.
+- **Declarative Bitfield Packing (`pack_bits[IntTy](hi..lo: expr, ...)`) & `L0Fast` Mutual-Inverse Proofs**:
+  - `pack_bits[UInt8|UInt16|UInt32|UInt64|Int8..Int64|Int](hi..lo: expr, bit: expr, ...)` validates target width, MSB-to-LSB ordering (`hi >= lo`), bit-index bounds, pairwise non-overlapping masks (`G9`), and constant-literal fit at parse time, desugaring strictly to shift/mask/OR + lossless casts (zero new backend/IR nodes).
+  - `L0Fast` seeds exact known-bits for `Bool` (`(0, 1)`) and `@ffi.repr(IntTy)` unit-enum discriminants (`(must_ones, possible_ones)`), discharging mutual-inverse `ensures` proofs for unsigned fields, signed wrap-masked immediates, `Bool` flags, and `@ffi.repr` unit enums in 100% `L0Fast` (`KernelRule::BvBoundsUnsat`, 0 Z3) while failing closed on bit-width truncation.
+- **Hardened `if let` / `let ... else` & Formal Branch Narrowing**:
+  - Refutable record patterns (`let Pair { tag = 7, val } = p else { return ... }`), multiline `else`, and uppercase-constant `for` iterables (`for row in CONST_TABLE { ... }`) parse unambiguously with compile-time divergence enforcement on `else`.
+  - `taut-verify` propagates `Pattern::Record` field narrowing (`p.tag == 7`, `val == p.val`) and unique-surviving-arm outer-variable facts across `let ... else` boundaries into both `L0Fast` and L1 SMT.
+

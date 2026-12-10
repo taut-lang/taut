@@ -967,3 +967,242 @@ pub pure fn bad_stale_pack(
         r_stale.proofs
     );
 }
+
+#[test]
+fn d27_kova_ergonomics_formal_coverage_probes() {
+    let report = build_completeness_report();
+    assert!(
+        report.total_property_rows >= 19,
+        "expected >= 19 verification property rows (incl. D-27), got {}",
+        report.total_property_rows
+    );
+
+    // 1. Positive suite: ALL 4 D-27 constructs MUST discharge in 100% L0Fast (0 L1-Z3),
+    //    produce valid MIR (zero MirInst::Unsupported), and pass Rust Proof Kernel audit!
+    let ok_src = r#"
+import std.ffi
+
+@ffi.repr(UInt8)
+@derive(FromRepr, Name)
+pub enum RvOpcode {
+    Load = 3
+    OpImm = 19
+    Op = 51
+}
+
+const OP_LATENCY List[(Text, Int)] = [
+    ("Load", 4),
+    ("OpImm", 1),
+    ("Op", 2),
+]
+
+comptime fn gen_lat_arms() Any {
+    var out = []
+    for r in OP_LATENCY {
+        out.push(quote match_arms {
+            RvOpcode.unquote_ident(r.0) => unquote(r.1)
+        })
+    }
+    out
+}
+
+pub pure fn op_lat(op RvOpcode) Int
+    ensures result >= 1 && result <= 4
+{
+    match op {
+        comptime { gen_lat_arms() }
+    }
+}
+
+pub pure fn op_lat_for(op RvOpcode) Int
+    ensures result >= 1 && result <= 4
+{
+    match op {
+        comptime for (nm, c) in OP_LATENCY {
+            RvOpcode.unquote_ident(nm) => unquote(c)
+        }
+    }
+}
+
+pub type Reg5 = Int where 0 <= self && self <= 31
+pub type Imm19 = Int where -262144 <= self && self <= 262143
+
+pub pure fn enc_with_enum_and_bool(is_64 Bool, imm Imm19, rd Reg5, op RvOpcode) UInt32
+    ensures (((result as Int) >> 31) & 1) == (is_64 as Int)
+    ensures (((result as Int) >> 12) & 524287) == (imm & 524287)
+    ensures (((result as Int) >> 7) & 31) == rd
+    ensures ((result as Int) & 127) == (op as Int)
+{
+    pack_bits[UInt32](
+        31: is_64,
+        30..12: imm,
+        11..7: rd,
+        6..0: op,
+    )
+}
+
+pub record TaggedVal {
+    tag Int
+    val Int
+}
+
+pub pure fn narrow_let_else(p TaggedVal) Int
+    requires p.val >= 10 && p.val <= 100
+    ensures result == 0 || result >= 17
+{
+    let TaggedVal { tag = 7, val } = p else {
+        return 0
+    }
+    assert p.tag == 7
+    p.tag + val
+}
+"#;
+    let mut prog = parse(ok_src).expect("parse D-27 formal probe");
+    taut_syntax::expand_program(&mut prog).expect("expand D-27 formal probe");
+    let _ = taut_prove::smt::begin_proof_recording();
+    let rep = taut_verify::checker::check_program_with_options(&prog, true, true);
+    let _ = taut_prove::smt::end_proof_recording();
+    assert!(
+        rep.ok && rep.diagnostics.is_empty(),
+        "D-27 formal probe must verify cleanly: {:?}",
+        rep.diagnostics
+    );
+    let l1_count = rep
+        .proofs
+        .iter()
+        .filter(|p| matches!(p.tier, taut_verify::ProofTier::L1Smt))
+        .count();
+    assert_eq!(
+        l1_count, 0,
+        "D-27 formal probe must discharge 100% in L0Fast (0 L1-Z3), got l1={} proofs={:?}",
+        l1_count, rep.proofs
+    );
+    assert!(
+        rep.kernel_witnesses
+            .iter()
+            .any(|(_, r)| matches!(r, taut_prove::proof_kernel::KernelRule::BvBoundsUnsat { .. })),
+        "pack_bits must emit auditable KernelRule::BvBoundsUnsat witnesses"
+    );
+    for (label, rule) in &rep.kernel_witnesses {
+        taut_prove::proof_kernel::verify_kernel_rule(rule, None)
+            .unwrap_or_else(|e| panic!("D-27 kernel witness `{}` failed audit: {}", label, e));
+    }
+
+    // Verify MIR lowering (zero Unsupported) & MIR M5 verification on `enc_with_enum_and_bool` / `narrow_let_else`.
+    let mir = lower_program_to_mir(&prog);
+    verify_mir_program(&mir).expect("D-27 probe MIR must be well-formed");
+    for f in &mir.functions {
+        for bb in &f.blocks {
+            for inst in &bb.insts {
+                assert!(
+                    !matches!(inst, MirInst::Unsupported { .. }),
+                    "D-27 probe `{}` unexpectedly lowered to {:?}",
+                    f.name,
+                    inst
+                );
+            }
+        }
+    }
+
+    // Verify `taut fmt` round-trip idempotence on D-27 syntax.
+    let fmt1 = taut_syntax::format_taut_source(ok_src);
+    let fmt2 = taut_syntax::format_taut_source(&fmt1);
+    assert_eq!(fmt1, fmt2, "taut fmt must be strictly idempotent on D-27 syntax");
+    let rep_fmt = check_program(&parse(&fmt1).expect("parse formatted D-27 probe"));
+    assert!(
+        rep_fmt.ok && rep_fmt.diagnostics.is_empty(),
+        "formatted D-27 probe must still verify cleanly: {:?}",
+        rep_fmt.diagnostics
+    );
+
+    // 2. Negative controls: EVERY single one MUST fail closed!
+    // (a) Comptime match arm violates `ensures` (cost=9 > 4)
+    let neg_comptime_ensures = r#"
+pub enum Op2 { A
+ B }
+const BAD List[(Text, Int)] = [("A", 1), ("B", 9)]
+pub pure fn f(op Op2) Int
+    ensures result <= 4
+{
+    match op {
+        comptime for (n, c) in BAD {
+            Op2.unquote_ident(n) => unquote(c)
+        }
+    }
+}
+"#;
+    assert!(
+        !check_program(&parse(neg_comptime_ensures).unwrap()).ok,
+        "comptime match arm violating ensures MUST fail closed"
+    );
+
+    // (b) 8-bit unit enum (`Big = 250`) placed into 7-bit `pack_bits` slot claiming lossless round-trip
+    let neg_enum_trunc = r#"
+import std.ffi
+
+@ffi.repr(UInt8)
+pub enum BigOp {
+    Small = 1
+    Big = 250
+}
+pub pure fn bad_pack(op BigOp) UInt32
+    ensures ((result as Int) & 127) == (op as Int)
+{
+    pack_bits[UInt32](6..0: op)
+}
+"#;
+    let r_trunc = check_program(&parse(neg_enum_trunc).unwrap());
+    assert!(
+        !r_trunc.ok && r_trunc.diagnostics.iter().any(|d| d.code == "E0412" || d.code == "V1005"),
+        "8-bit enum truncated into 7-bit pack_bits slot MUST fail closed on ensures, got {:?}",
+        r_trunc.diagnostics
+    );
+
+    // (c) Off-by-1 contract after `let ... else` record-pattern narrowing
+    let neg_let_else = r#"
+pub record TaggedVal { tag Int
+ val Int }
+pub pure fn bad_narrow(p TaggedVal) Int
+    requires p.val >= 10 && p.val <= 100
+    ensures result == 0 || result >= 18
+{
+    let TaggedVal { tag = 7, val } = p else {
+        return 0
+    }
+    p.tag + val
+}
+"#;
+    assert!(
+        !check_program(&parse(neg_let_else).unwrap()).ok,
+        "off-by-1 ensures after let...else record narrowing MUST fail closed"
+    );
+
+    // (d) `@derive(FromRepr)` on a Record MUST fail closed with E0216
+    let neg_derive_rec = r#"
+@derive(FromRepr)
+pub record NotAnEnum { x Int }
+pub fn main() Int { 0 }
+"#;
+    let mut rec_prog = parse(neg_derive_rec).unwrap();
+    taut_syntax::expand_program(&mut rec_prog).unwrap();
+    let r_rec = check_program(&rec_prog);
+    assert!(
+        !r_rec.ok && r_rec.diagnostics.iter().any(|d| d.code == "E0216"),
+        "@derive(FromRepr) on Record MUST emit E0216, got {:?}",
+        r_rec.diagnostics
+    );
+
+    // (e) Non-diverging `let ... else` MUST fail parse
+    let neg_non_div = r#"
+pub pure fn bad_else(o Option[Int]) Int {
+    let Some(x) = o else {
+        let _y = 1
+    }
+    x
+}
+"#;
+    assert!(
+        parse(neg_non_div).is_err(),
+        "non-diverging let...else block MUST fail parse"
+    );
+}

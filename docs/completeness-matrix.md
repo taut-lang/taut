@@ -7,28 +7,28 @@
 
 ## Executive Scorecard
 
-- **Exhaustive Enum Variants Audited**: `178` across 13 core compiler/SIMD/proof enums (`1602` layer cells)
+- **Exhaustive Enum Variants Audited**: `179` across 13 core compiler/SIMD/proof enums (`1611` layer cells)
 - **Combinatorial `ScalarKind × Op` Matrix**: `188` `(type, op)` combinations (8 integer widths × 18 ops + 4 float widths × 11 ops)
 - **Builtin Registry (`BUILTIN_DECLS`)**: `339` builtins (`10` Core, `48` GpuKernel, `281` StdIntrinsic; `339` JIT, `339` LLVM AOT, `215` Wasm32, `107` MIR Eval, `48` GPU; `0` zero-target anomalies)
 - **Domain Attributes & Diagnostic Negative Controls**: `11` attribute namespaces + `9` live `compile_fail` diagnostic families (`E01xx`–`E09xx`)
 - **GPU Subset × 6 Backends**: `6` capability families × 6 GPU targets (`MSL`, `CUDA`, `WGSL`, `SPIR-V`, `ROCm HIP`, `StableHLO`)
 - **Layer-2 MIR 2-Way Pairwise Covering Array**: `146/146` legal 2-way pairs covered (`100.0%`) in `37` executable functions + `10` explicit mutual-exclusion negative controls
-- **Cross-Cutting Verification Properties**: `16` property families × 8 proof/audit tiers
+- **Cross-Cutting Verification Properties**: `19` property families × 8 proof/audit tiers
 - **Explicitly Tracked Open Items**: `0` `GAP`, `111` `PARTIAL` (zero silent omissions)
 
 ### Coverage by Pipeline Layer
 
 | Layer | Full | Partial | Gap | N/A | Full / Applicable |
 | :--- | ---: | ---: | ---: | ---: | ---: |
-| AST Verify | 146 | 2 | 0 | 30 | 98.6% (146/148) |
-| MIR Lower | 129 | 19 | 0 | 30 | 87.2% (129/148) |
-| MIR M5 Verify | 122 | 18 | 0 | 38 | 87.1% (122/140) |
-| L0 Kernel Cert | 111 | 1 | 0 | 66 | 99.1% (111/112) |
-| LLVM AOT | 146 | 1 | 0 | 31 | 99.3% (146/147) |
-| Cranelift JIT | 146 | 1 | 0 | 31 | 99.3% (146/147) |
-| Wasm Direct | 133 | 9 | 0 | 36 | 93.7% (133/142) |
-| LLVM TV | 119 | 13 | 0 | 46 | 90.2% (119/132) |
-| Overflow Guard | 40 | 0 | 0 | 138 | 100.0% (40/40) |
+| AST Verify | 147 | 2 | 0 | 30 | 98.7% (147/149) |
+| MIR Lower | 129 | 19 | 0 | 31 | 87.2% (129/148) |
+| MIR M5 Verify | 122 | 18 | 0 | 39 | 87.1% (122/140) |
+| L0 Kernel Cert | 111 | 1 | 0 | 67 | 99.1% (111/112) |
+| LLVM AOT | 146 | 1 | 0 | 32 | 99.3% (146/147) |
+| Cranelift JIT | 146 | 1 | 0 | 32 | 99.3% (146/147) |
+| Wasm Direct | 133 | 9 | 0 | 37 | 93.7% (133/142) |
+| LLVM TV | 119 | 13 | 0 | 47 | 90.2% (119/132) |
+| Overflow Guard | 40 | 0 | 0 | 139 | 100.0% (40/40) |
 
 ### Coverage by Language / IR / SIMD / Proof Enum Family
 
@@ -36,7 +36,7 @@
 | :--- | ---: | ---: | ---: | ---: | ---: |
 | `AssignOp` | 86 | 0 | 0 | 4 | 100.0% (86/86) |
 | `BinOp` | 163 | 3 | 0 | 23 | 98.2% (163/166) |
-| `ExprKind` | 216 | 18 | 0 | 90 | 92.3% (216/234) |
+| `ExprKind` | 217 | 18 | 0 | 98 | 92.3% (217/235) |
 | `Item` | 71 | 7 | 0 | 57 | 91.0% (71/78) |
 | `KernelRule` | 28 | 0 | 0 | 98 | 100.0% (28/28) |
 | `MirInst` | 146 | 5 | 0 | 83 | 96.7% (146/151) |
@@ -111,6 +111,9 @@
 | Linear Record In-Place Mutation (`inout self`) & Consumption Gate (`D-21`) | FULL | N/A | FULL | N/A | N/A | N/A | FULL | FULL |
 | Lexical-Scoped Zero-Copy FFI Slice Views (`E0808` Non-Escape, `D-19`) | FULL | N/A | N/A | N/A | N/A | N/A | FULL | N/A |
 | Compact Narrow-Scalar POD Lists (`TAG_FLAT_POD_LIST`) & C-ABI Isolation (`D-19`) | FULL | FULL | FULL | N/A | N/A | N/A | FULL | FULL |
+| Comptime Match-Arm Expansion (`quote match_arms` / `comptime for`) & Exhaustiveness (`D-27`) | FULL | FULL | FULL | FULL | N/A | N/A | FULL | FULL |
+| Declarative Bitfield Packing (`pack_bits[IntTy]`) & L0Fast Mutual-Inverse Proofs (`D-27`) | FULL | FULL | FULL | N/A | N/A | N/A | FULL | FULL |
+| Unit-Enum `@derive(FromRepr, Name)` & Refutable `let ... else` Branch Narrowing (`D-27`) | FULL | FULL | FULL | FULL | N/A | N/A | FULL | FULL |
 
 ## Exhaustive Enum × Pipeline Layer Matrix
 
@@ -208,6 +211,7 @@
 | `ExprKind` | `MacroCall` | FULL | N/A | N/A | N/A | N/A | N/A | N/A | N/A | N/A |
 | `ExprKind` | `QuoteExpr` | FULL | N/A | N/A | N/A | N/A | N/A | N/A | N/A | N/A |
 | `ExprKind` | `QuoteItems` | FULL | N/A | N/A | N/A | N/A | N/A | N/A | N/A | N/A |
+| `ExprKind` | `QuoteMatchArms` | FULL | N/A | N/A | N/A | N/A | N/A | N/A | N/A | N/A |
 | `ExprKind` | `If` | FULL | FULL | FULL | FULL | FULL | FULL | FULL | FULL | N/A |
 | `ExprKind` | `Match` | FULL | FULL | FULL | FULL | FULL | FULL | FULL | FULL | N/A |
 | `ExprKind` | `Block` | FULL | FULL | FULL | FULL | FULL | FULL | FULL | FULL | N/A |

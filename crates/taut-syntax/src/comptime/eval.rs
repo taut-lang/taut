@@ -554,6 +554,10 @@ impl<'a> Evaluator<'a> {
                 let spliced = self.splice_quoted_items(items, env)?;
                 Ok(CtVal::QuoteItems(spliced))
             }
+            ExprKind::QuoteMatchArms(arms) => {
+                let spliced = self.splice_quoted_match_arms(arms, env)?;
+                Ok(CtVal::QuoteMatchArms(spliced))
+            }
             other => Err(Flow::Err(format!(
                 "unsupported expression in comptime at {}: {:?}",
                 expr.span, other
@@ -649,7 +653,10 @@ impl<'a> Evaluator<'a> {
         env: &mut BTreeMap<String, CtVal>,
         span: Span,
     ) -> Result<(), Flow> {
-        if let Some(expr_src) = name.strip_prefix(crate::UNQUOTE_IDENT_NAME_PREFIX) {
+        if let Some(rest) = name.strip_prefix(crate::UNQUOTE_IDENT_NAME_PREFIX) {
+            let expr_src = rest
+                .strip_suffix(crate::UNQUOTE_IDENT_END_SENTINEL)
+                .unwrap_or(rest);
             let expr = parse_expr_str(expr_src, span.file_id).map_err(|e| {
                 Flow::Err(format!(
                     "invalid expression `{}` inside `unquote_ident(...)`: {}",
@@ -669,6 +676,190 @@ impl<'a> Evaluator<'a> {
             *name = n.clone();
         }
         Ok(())
+    }
+
+    pub(super) fn splice_quoted_dotted_name(
+        &mut self,
+        name: &mut String,
+        env: &mut BTreeMap<String, CtVal>,
+        span: Span,
+    ) -> Result<(), Flow> {
+        if !name.contains(crate::UNQUOTE_IDENT_NAME_PREFIX) && !name.starts_with("__unquote_") {
+            return Ok(());
+        }
+        let mut parts: Vec<String> = Vec::new();
+        for seg in crate::split_dotted_pattern_segments(name) {
+            let mut s = seg.to_string();
+            self.splice_quoted_name(&mut s, env, span)?;
+            parts.push(s);
+        }
+        *name = parts.join(".");
+        Ok(())
+    }
+
+    pub(super) fn splice_quoted_pattern(
+        &mut self,
+        pat: &mut Pattern,
+        env: &mut BTreeMap<String, CtVal>,
+    ) -> Result<(), Flow> {
+        match pat {
+            Pattern::Ident(s, sp) => {
+                let span = *sp;
+                if let Some(expr_src) = s.strip_prefix(crate::UNQUOTE_PAT_PREFIX) {
+                    let expr = parse_expr_str(expr_src, span.file_id).map_err(|e| {
+                        Flow::Err(format!(
+                            "invalid expression `{}` inside `unquote(...)` pattern: {}",
+                            expr_src, e.message
+                        ))
+                    })?;
+                    let val = self.eval_expr_env(&expr, env)?;
+                    *pat = ctval_to_ast_pattern(&val, span).map_err(Flow::Err)?;
+                    return Ok(());
+                }
+                if s.contains(crate::UNQUOTE_IDENT_NAME_PREFIX) || s.starts_with("__unquote_") {
+                    let mut resolved = s.clone();
+                    self.splice_quoted_dotted_name(&mut resolved, env, span)?;
+                    if resolved.contains('.')
+                        || resolved
+                            .chars()
+                            .next()
+                            .is_some_and(|c| c.is_ascii_uppercase())
+                    {
+                        *pat = Pattern::Variant {
+                            name: resolved,
+                            binding: None,
+                            span,
+                        };
+                    } else {
+                        *s = resolved;
+                    }
+                }
+                Ok(())
+            }
+            Pattern::Variant { name, binding, span } => {
+                let sp = *span;
+                self.splice_quoted_dotted_name(name, env, sp)?;
+                if let Some(b) = binding {
+                    self.splice_quoted_name(b, env, sp)?;
+                }
+                Ok(())
+            }
+            Pattern::VariantMulti { name, patterns, span } => {
+                let sp = *span;
+                self.splice_quoted_dotted_name(name, env, sp)?;
+                for p in patterns {
+                    self.splice_quoted_pattern(p, env)?;
+                }
+                Ok(())
+            }
+            Pattern::Record { name, fields, span, .. } => {
+                let sp = *span;
+                self.splice_quoted_dotted_name(name, env, sp)?;
+                for (_, p) in fields {
+                    self.splice_quoted_pattern(p, env)?;
+                }
+                Ok(())
+            }
+            Pattern::Tuple(ps, _) => {
+                for p in ps {
+                    self.splice_quoted_pattern(p, env)?;
+                }
+                Ok(())
+            }
+            Pattern::Bind { name, pat: inner, span } => {
+                let sp = *span;
+                self.splice_quoted_name(name, env, sp)?;
+                self.splice_quoted_pattern(inner, env)
+            }
+            Pattern::ConstRange {
+                start_const,
+                end_const,
+                span,
+                ..
+            } => {
+                let sp = *span;
+                if let Some(sc) = start_const {
+                    self.splice_quoted_dotted_name(sc, env, sp)?;
+                }
+                if let Some(ec) = end_const {
+                    self.splice_quoted_dotted_name(ec, env, sp)?;
+                }
+                Ok(())
+            }
+            _ => Ok(()),
+        }
+    }
+
+    pub(super) fn splice_quoted_match_arms(
+        &mut self,
+        arms: &[MatchArm],
+        env: &mut BTreeMap<String, CtVal>,
+    ) -> Result<Vec<MatchArm>, Flow> {
+        let mut out = Vec::with_capacity(arms.len());
+        for arm in arms {
+            if arm.patterns.is_empty() {
+                // Nested `comptime` / `comptime for` / `comptime if` splice inside `quote match_arms`
+                match &arm.body.kind {
+                    ExprKind::Comptime(blk) => {
+                        let val = self.eval_block_env(blk, env)?;
+                        let nested = splice_match_arms_from_ctval(&val, arm.span.file_id)
+                            .map_err(Flow::Err)?;
+                        out.extend(nested);
+                    }
+                    ExprKind::ComptimeFor { binding, iter, body } => {
+                        let iv = self.eval_expr_env(iter, env)?;
+                        let CtVal::List(elems) = iv else {
+                            return Err(Flow::Err(format!(
+                                "`comptime for` iterable must evaluate to `List`, got {:?}",
+                                iv
+                            )));
+                        };
+                        for elem in elems {
+                            let mut child = env.clone();
+                            bind_comptime_for_pattern(&mut child, binding, elem)?;
+                            let val = self.eval_block_env(body, &mut child)?;
+                            let nested = splice_match_arms_from_ctval(&val, arm.span.file_id)
+                                .map_err(Flow::Err)?;
+                            out.extend(nested);
+                        }
+                    }
+                    ExprKind::ComptimeIf {
+                        cond,
+                        then_block,
+                        else_branch,
+                    } => {
+                        let cv = self.eval_expr_env(cond, env)?;
+                        if matches!(cv, CtVal::Bool(true)) {
+                            let val = self.eval_block_env(then_block, env)?;
+                            let nested = splice_match_arms_from_ctval(&val, arm.span.file_id)
+                                .map_err(Flow::Err)?;
+                            out.extend(nested);
+                        } else if let Some(eb) = else_branch {
+                            let val = self.eval_expr_env(eb, env)?;
+                            let nested = splice_match_arms_from_ctval(&val, arm.span.file_id)
+                                .map_err(Flow::Err)?;
+                            out.extend(nested);
+                        }
+                    }
+                    _ => {
+                        let mut a = arm.clone();
+                        self.splice_quoted_expr(&mut a.body, env)?;
+                        out.push(a);
+                    }
+                }
+                continue;
+            }
+            let mut a = arm.clone();
+            for p in &mut a.patterns {
+                self.splice_quoted_pattern(p, env)?;
+            }
+            if let Some(g) = &mut a.guard {
+                self.splice_quoted_expr(g, env)?;
+            }
+            self.splice_quoted_expr(&mut a.body, env)?;
+            out.push(a);
+        }
+        Ok(out)
     }
 
     pub(super) fn splice_quoted_fn(
@@ -1062,12 +1253,11 @@ impl<'a> Evaluator<'a> {
             }
             ExprKind::Match { scrutinee, arms } => {
                 self.splice_quoted_expr(scrutinee, env)?;
-                for a in arms {
-                    if let Some(g) = &mut a.guard {
-                        self.splice_quoted_expr(g, env)?;
-                    }
-                    self.splice_quoted_expr(&mut a.body, env)?;
-                }
+                *arms = self.splice_quoted_match_arms(arms, env)?;
+                Ok(())
+            }
+            ExprKind::QuoteMatchArms(arms) => {
+                *arms = self.splice_quoted_match_arms(arms, env)?;
                 Ok(())
             }
             ExprKind::Block(b) | ExprKind::Unsafe(b) | ExprKind::Comptime(b) => {
@@ -1167,6 +1357,10 @@ pub(super) fn eval_binop(op: BinOp, l: CtVal, r: CtVal) -> Result<CtVal, Flow> {
         (BinOp::Concat, CtVal::QuoteItems(mut a), CtVal::QuoteItems(b)) => {
             a.extend(b);
             Ok(CtVal::QuoteItems(a))
+        }
+        (BinOp::Concat, CtVal::QuoteMatchArms(mut a), CtVal::QuoteMatchArms(b)) => {
+            a.extend(b);
+            Ok(CtVal::QuoteMatchArms(a))
         }
         (BinOp::Concat, CtVal::List(mut a), CtVal::List(b)) => {
             a.extend(b);
@@ -1374,6 +1568,9 @@ pub(super) fn ctval_to_ast_expr(val: &CtVal, span: Span) -> Result<Expr, String>
         CtVal::QuoteItems(_) => {
             return Err("cannot splice `quote items` directly into expression position".into());
         }
+        CtVal::QuoteMatchArms(_) => {
+            return Err("cannot splice `quote match_arms` directly into expression position (use inside `match { comptime { ... } }`)".into());
+        }
         CtVal::Bytes(_) | CtVal::BytesSlice(_) => {
             return Err("cannot splice raw Bytes directly into AST expression position".into());
         }
@@ -1492,5 +1689,64 @@ pub(super) fn subst_ident_in_expr(expr: &Expr, repl: &BTreeMap<String, String>) 
         kind,
         span: expr.span,
      id: Default::default() }
+}
+
+pub(super) fn bind_comptime_for_pattern(
+    env: &mut BTreeMap<String, CtVal>,
+    binding: &str,
+    val: CtVal,
+) -> Result<(), Flow> {
+    if let Some(inner) = binding.strip_prefix('(').and_then(|s| s.strip_suffix(')')) {
+        let names: Vec<&str> = inner.split(',').map(|s| s.trim()).collect();
+        match val {
+            CtVal::Tuple(elems) if elems.len() == names.len() => {
+                for (n, v) in names.into_iter().zip(elems.into_iter()) {
+                    if !n.is_empty() && n != "_" {
+                        env.insert(n.to_string(), v);
+                    }
+                }
+                Ok(())
+            }
+            other => Err(Flow::Err(format!(
+                "`comptime for ({})` expected {}-tuple element, got {:?}",
+                inner,
+                names.len(),
+                other
+            ))),
+        }
+    } else {
+        if binding != "_" {
+            env.insert(binding.to_string(), val);
+        }
+        Ok(())
+    }
+}
+
+pub(super) fn ctval_to_ast_pattern(val: &CtVal, span: Span) -> Result<Pattern, String> {
+    match val {
+        CtVal::Int(n) => Ok(Pattern::Int(*n, span)),
+        CtVal::Bool(b) => Ok(Pattern::Bool(*b, span)),
+        CtVal::Text(s) => Ok(Pattern::Str(s.clone(), span)),
+        CtVal::Enum {
+            name,
+            variant,
+            payload,
+        } if payload.is_empty() => Ok(Pattern::Variant {
+            name: format!("{}.{}", name, variant),
+            binding: None,
+            span,
+        }),
+        CtVal::Tuple(elems) => {
+            let mut pats = Vec::with_capacity(elems.len());
+            for e in elems {
+                pats.push(ctval_to_ast_pattern(e, span)?);
+            }
+            Ok(Pattern::Tuple(pats, span))
+        }
+        other => Err(format!(
+            "cannot splice `{:?}` into a `match` pattern (expected Int, Bool, Text, unit Enum, or Tuple)",
+            other
+        )),
+    }
 }
 

@@ -922,6 +922,8 @@ pub enum ExprKind {
     QuoteExpr(Block),
     /// Hygienic quoted declaration/item fragment: `quote items { ... }` (ADR-0004).
     QuoteItems(Vec<Item>),
+    /// Hygienic quoted `match` arm fragment: `quote match_arms { ... }` (D-27).
+    QuoteMatchArms(Vec<MatchArm>),
     If {
         cond: Box<Expr>,
         then_block: Block,

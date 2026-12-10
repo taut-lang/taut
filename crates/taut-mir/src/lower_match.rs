@@ -1440,7 +1440,8 @@ pub(crate) fn collect_bound_slots_in_expr(
         | ExprKind::Str(_)
         | ExprKind::UnitValue { .. }
         | ExprKind::QuoteExpr(_)
-        | ExprKind::QuoteItems(_) => {}
+        | ExprKind::QuoteItems(_)
+        | ExprKind::QuoteMatchArms(_) => {}
     }
 }
 

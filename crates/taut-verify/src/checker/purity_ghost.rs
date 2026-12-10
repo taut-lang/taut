@@ -612,7 +612,8 @@ fn expr_is_pure(
         | ExprKind::ComptimeFor { .. }
         | ExprKind::MacroCall { .. }
         | ExprKind::QuoteExpr(_)
-        | ExprKind::QuoteItems(_) => false,
+        | ExprKind::QuoteItems(_)
+        | ExprKind::QuoteMatchArms(_) => false,
     }
 }
 

@@ -1,6 +1,6 @@
 use crate::ast::*;
 use crate::node_id::{NodeId, NodeProvenance};
-use crate::parser::{parse_expr_str, parse_type_str, parse_with_file_id};
+use crate::parser::{parse_expr_str, parse_match_arms_str, parse_type_str, parse_with_file_id};
 use crate::span::Span;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Mutex;
@@ -35,6 +35,7 @@ pub enum CtVal {
     Type(TypeExpr),
     QuoteExpr(Block),
     QuoteItems(Vec<Item>),
+    QuoteMatchArms(Vec<MatchArm>),
 }
 
 pub(super) enum Flow {
@@ -492,21 +493,33 @@ impl ComptimeContext {
         m.insert("attr_entries".into(), Self::attr_entries_val(type_attrs_slice));
         m.insert("where_clauses".into(), CtVal::List(where_clauses));
         m.insert("type_params".into(), CtVal::List(type_params));
-        let (variants, variant_infos): (Vec<CtVal>, Vec<CtVal>) =
+        let (variants, variant_infos, is_unit_enum, repr_ty): (Vec<CtVal>, Vec<CtVal>, bool, String) =
             if let Some(en) = self.enums.get(&tname) {
+                let unit_only = en.variants.iter().all(|v| v.fields.is_empty());
+                let repr_str = crate::layout::explicit_int_repr_attr(&en.attrs)
+                    .map(|t| t.display_name())
+                    .unwrap_or_default();
                 let vs = en
                     .variants
                     .iter()
                     .map(|v| CtVal::Text(v.name.clone()))
                     .collect();
+                let mut next_disc: i64 = 0;
                 let vis = en
                     .variants
                     .iter()
                     .enumerate()
                     .map(|(vidx, v)| {
+                        let disc = v.discriminant.unwrap_or(next_disc);
+                        next_disc = disc.wrapping_add(1);
                         let mut vm = BTreeMap::new();
                         vm.insert("name".into(), CtVal::Text(v.name.clone()));
                         vm.insert("index".into(), CtVal::Int(vidx as i64));
+                        vm.insert("discriminant".into(), CtVal::Int(disc));
+                        vm.insert(
+                            "has_explicit_discriminant".into(),
+                            CtVal::Bool(v.discriminant.is_some()),
+                        );
                         vm.insert("payload_count".into(), CtVal::Int(v.fields.len() as i64));
                         vm.insert(
                             "payload_types".into(),
@@ -532,12 +545,14 @@ impl ComptimeContext {
                         }
                     })
                     .collect();
-                (vs, vis)
+                (vs, vis, unit_only, repr_str)
             } else {
-                (Vec::new(), Vec::new())
+                (Vec::new(), Vec::new(), false, String::new())
             };
         m.insert("variants".into(), CtVal::List(variants));
         m.insert("variant_infos".into(), CtVal::List(variant_infos));
+        m.insert("is_unit_enum".into(), CtVal::Bool(is_unit_enum));
+        m.insert("repr_ty".into(), CtVal::Text(repr_ty));
         let (sz, al) = self.layout.size_and_align(ty);
         let sl = self.layout.struct_layout(&tname);
         m.insert("size_bytes".into(), CtVal::Int(sz as i64));

@@ -166,8 +166,44 @@ impl CheckerCtx {
                     let old_var_ty = var_types.get(name).cloned();
                     let target_fscalar = self.float_scalar_of_ty(&effective_ty);
                     // Evaluate RHS abstract facts BEFORE clearing shadowed outer `name` / `name.*`!
-                    let pre_abs = env.eval_abs_int(value, None);
-                    let pre_bit_mask = env.eval_bit_mask(value, None);
+                    // Also recognize `let Pat = scrut else { diverge }` record-field projection
+                    // (`match p { Pair { tag = 7, val } => val, _ => { return ... } }`) so `val == p.val`
+                    // and its L0/SMT facts propagate seamlessly after `let ... else`!
+                    let let_else_rec_field_src: Option<String> =
+                        if let ExprKind::Match { scrutinee, arms } = &value.kind {
+                            let surviving: Vec<&MatchArm> = arms
+                                .iter()
+                                .filter(|a| !expr_always_diverges(&a.body))
+                                .collect();
+                            if surviving.len() == 1
+                                && surviving[0].patterns.len() == 1
+                                && let Pattern::Record { fields, .. } = &surviving[0].patterns[0]
+                                && let ExprKind::Ident(body_id) = &surviving[0].body.kind
+                                && let Some(sname) = expr_simple_path(scrutinee)
+                            {
+                                fields.iter().find_map(|(fname, fpat)| {
+                                    if matches!(fpat, Pattern::Ident(b, _) if b == body_id) {
+                                        Some(format!("{}.{}", sname, fname))
+                                    } else {
+                                        None
+                                    }
+                                })
+                            } else {
+                                None
+                            }
+                        } else {
+                            None
+                        };
+                    let pre_abs = if let Some(ref fk) = let_else_rec_field_src {
+                        env.get_int(fk)
+                    } else {
+                        env.eval_abs_int(value, None)
+                    };
+                    let pre_bit_mask = if let Some(ref fk) = let_else_rec_field_src {
+                        env.bit_masks.get(fk).copied()
+                    } else {
+                        env.eval_bit_mask(value, None)
+                    };
                     let pre_float_iv = env.eval_abs_float_with_prec(value, None, target_fscalar);
                     let pre_is_finite = env.eval_is_finite_with_prec(value, None, target_fscalar);
                     let mut val_refs = BTreeSet::new();
@@ -466,6 +502,25 @@ impl CheckerCtx {
                     env.set_int(name.clone(), refined);
                     if let Some((bm, bp)) = pre_bit_mask {
                         env.set_bit_mask(name.clone(), bm, bp);
+                    }
+                    if let Some(ref fk) = let_else_rec_field_src {
+                        env.diffs.insert((name.clone(), fk.clone()), 0);
+                        env.diffs.insert((fk.clone(), name.clone()), 0);
+                        env.add_linear_var_eq(name, fk);
+                        if self.is_int_ty(&effective_ty) || self.is_bool_ty(&effective_ty) {
+                            if self.is_int_ty(&effective_ty) {
+                                smt_int_vars.insert(name.clone());
+                                smt_int_vars.insert(fk.clone());
+                            }
+                            smt_premises.push((
+                                Self::make_bind_eq(
+                                    name.clone(),
+                                    Expr { kind: ExprKind::Ident(fk.clone()), span: *span, id: Default::default() },
+                                    *span,
+                                ),
+                                BTreeMap::new(),
+                            ));
+                        }
                     }
                     if self.is_int_ty(&effective_ty)
                         && !expr_mentions_ident(value, name)

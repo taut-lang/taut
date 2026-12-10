@@ -907,7 +907,8 @@ impl Resolver {
             | ExprKind::ComptimeFor { .. }
             | ExprKind::MacroCall { .. }
             | ExprKind::QuoteExpr(_)
-            | ExprKind::QuoteItems(_) => {}
+            | ExprKind::QuoteItems(_)
+            | ExprKind::QuoteMatchArms(_) => {}
         }
     }
 

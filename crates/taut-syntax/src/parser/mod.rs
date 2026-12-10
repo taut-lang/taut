@@ -1,5 +1,6 @@
 mod exprs;
 mod items;
+mod match_and_bits;
 mod stmts;
 
 use crate::ast::*;
@@ -128,6 +129,23 @@ pub fn parse_type_str(src: &str, file_id: u32) -> Result<TypeExpr, ParseError> {
     };
     parser.skip_newlines();
     parser.parse_type_expr()
+}
+
+pub fn parse_match_arms_str(src: &str, file_id: u32) -> Result<Vec<MatchArm>, ParseError> {
+    let wrapped = format!("{}\n}}", src);
+    let tokens = lex_with_file_id(&wrapped, file_id)?;
+    let mut parser = Parser {
+        src: &wrapped,
+        tokens,
+        pos: 0,
+        no_struct_lit: false,
+        paren_depth: 0,
+        quote_items_depth: 0,
+        recover: false,
+        errors: Vec::new(),
+    };
+    let (arms, _) = parser.parse_match_arm_list()?;
+    Ok(arms)
 }
 
 fn expr_to_dotted_name(expr: &Expr) -> Option<String> {

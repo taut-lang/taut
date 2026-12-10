@@ -1789,7 +1789,9 @@ impl CheckerCtx {
                     body: Box::new(self.alpha_rename_expr(body, &q_map, old_map, used_names)),
                 }
             }
-            ExprKind::QuoteExpr(_) | ExprKind::QuoteItems(_) => expr.kind.clone(),
+            ExprKind::QuoteExpr(_) | ExprKind::QuoteItems(_) | ExprKind::QuoteMatchArms(_) => {
+                expr.kind.clone()
+            }
         };
         Expr {
             kind,

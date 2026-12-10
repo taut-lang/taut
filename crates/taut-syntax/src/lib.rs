@@ -30,9 +30,47 @@ pub use comptime::{
     ComptimeContext, eval_comptime_in_fn, expand_comptime_and_macros, expand_local_comptime_blocks,
 };
 
-/// Internal AST sentinel prefix encoding `unquote_ident(<expr>)` in declaration name positions
-/// inside `quote items { ... }` blocks (resolved & validated during comptime/macro splicing).
+/// Internal AST sentinel prefix encoding `unquote_ident(<expr>)` in declaration & pattern positions
+/// inside `quote items { ... }` / `quote match_arms { ... }` blocks (resolved & validated during splicing).
 pub const UNQUOTE_IDENT_NAME_PREFIX: &str = "$unquote_ident$";
+/// Optional closing delimiter for `unquote_ident(<expr>)` segments inside dotted pattern names
+/// so expressions containing `.` (e.g. `ir.KirOp.unquote_ident(row.0)`) are never split on `.`.
+pub const UNQUOTE_IDENT_END_SENTINEL: &str = "$end_unquote$";
+/// Internal AST sentinel prefix encoding `unquote(<expr>)` in match-arm pattern positions
+/// inside `quote match_arms { ... }` / `comptime for` match arms (resolved during splicing).
+pub const UNQUOTE_PAT_PREFIX: &str = "$unquote_pat$";
+
+/// Splits a dotted symbol/pattern path on `.` while keeping any
+/// `$unquote_ident$<expr>$end_unquote$` segment intact (even when `<expr>` contains `.`).
+pub fn split_dotted_pattern_segments(s: &str) -> Vec<&str> {
+    if !s.contains(UNQUOTE_IDENT_NAME_PREFIX) {
+        return s.split('.').collect();
+    }
+    let mut out = Vec::new();
+    let bytes = s.as_bytes();
+    let mut seg_start = 0usize;
+    let mut i = 0usize;
+    let mut in_unquote = false;
+    while i < bytes.len() {
+        if !in_unquote && s[i..].starts_with(UNQUOTE_IDENT_NAME_PREFIX) {
+            in_unquote = true;
+            i += UNQUOTE_IDENT_NAME_PREFIX.len();
+            continue;
+        }
+        if in_unquote && s[i..].starts_with(UNQUOTE_IDENT_END_SENTINEL) {
+            in_unquote = false;
+            i += UNQUOTE_IDENT_END_SENTINEL.len();
+            continue;
+        }
+        if !in_unquote && bytes[i] == b'.' {
+            out.push(&s[seg_start..i]);
+            seg_start = i + 1;
+        }
+        i += 1;
+    }
+    out.push(&s[seg_start..]);
+    out
+}
 pub use derive::expand_derives;
 pub use desugar::{
     assert_post_expansion_closed, compound_assign_binop, desugar_compound_assign,

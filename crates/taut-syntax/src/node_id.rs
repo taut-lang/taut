@@ -595,6 +595,14 @@ impl NodeIdAssigner {
                     self.visit_item(it);
                 }
             }
+            ExprKind::QuoteMatchArms(arms) => {
+                for arm in arms {
+                    if let Some(g) = &mut arm.guard {
+                        self.visit_expr(g);
+                    }
+                    self.visit_expr(&mut arm.body);
+                }
+            }
             ExprKind::Match { scrutinee, arms } => {
                 self.visit_expr(scrutinee);
                 for arm in arms {
@@ -1039,6 +1047,14 @@ impl NodeIdCollector {
             ExprKind::QuoteItems(items) => {
                 for it in items {
                     self.visit_item(it);
+                }
+            }
+            ExprKind::QuoteMatchArms(arms) => {
+                for arm in arms {
+                    if let Some(g) = &arm.guard {
+                        self.visit_expr(g);
+                    }
+                    self.visit_expr(&arm.body);
                 }
             }
             ExprKind::Match { scrutinee, arms } => {

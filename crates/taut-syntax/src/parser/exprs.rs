@@ -67,7 +67,7 @@ impl<'a> Parser<'a> {
     /// Checks whether the next token (either immediately or after one or more newlines)
     /// satisfies `pred`. When a newline precedes a matching unambiguous infix binary operator,
     /// consumes the newlines so leading-operator continuation lines (`if a\n && b`) parse cleanly.
-    fn eat_nl_before_binop(&mut self, pred: impl Fn(&TokenKind) -> bool) -> bool {
+    pub(super) fn eat_nl_before_binop(&mut self, pred: impl Fn(&TokenKind) -> bool) -> bool {
         if pred(&self.peek().kind) {
             return true;
         }
@@ -1335,49 +1335,15 @@ impl<'a> Parser<'a> {
                 self.bump();
                 let scrutinee = self.parse_expr_no_struct_lit()?;
                 self.expect(TokenKind::LBrace)?;
-                let mut arms = Vec::new();
-                loop {
-                    self.skip_newlines();
-                    if self.peek().kind == TokenKind::RBrace {
-                        let end = self.bump().span;
-                        return Ok(Expr {
-                            kind: ExprKind::Match {
-                                scrutinee: Box::new(scrutinee),
-                                arms,
-                            },
-                            span: tok.span.merge(end),
-                         id: Default::default() });
-                    }
-                    let arm_start = self.peek().span;
-                    let mut patterns = vec![self.parse_pattern()?];
-                    while self.eat_nl_before_binop(|k| *k == TokenKind::Pipe) {
-                        self.bump();
-                        self.skip_newlines();
-                        patterns.push(self.parse_pattern()?);
-                    }
-                    let guard = if self.eat(&TokenKind::If) {
-                        Some(self.parse_coalesce()?)
-                    } else {
-                        None
-                    };
-                    self.expect(TokenKind::FatArrow)?;
-                    let body = if matches!(
-                        self.peek().kind,
-                        TokenKind::Return | TokenKind::Break | TokenKind::Continue
-                    ) {
-                        self.parse_match_arm_control_flow_expr()?
-                    } else {
-                        self.parse_expr()?
-                    };
-                    let arm_span = arm_start.merge(body.span);
-                    arms.push(MatchArm {
-                        patterns,
-                        guard,
-                        body,
-                        span: arm_span,
-                    });
-                    self.eat_sep();
-                }
+                let (arms, end) = self.parse_match_arm_list()?;
+                Ok(Expr {
+                    kind: ExprKind::Match {
+                        scrutinee: Box::new(scrutinee),
+                        arms,
+                    },
+                    span: tok.span.merge(end),
+                    id: Default::default(),
+                })
             }
             TokenKind::LParen => {
                 self.bump();
@@ -1588,11 +1554,17 @@ impl<'a> Parser<'a> {
                         span: tok.span.merge(end),
                      id: Default::default() });
                 }
-                // Hygienic quote fragments: `quote expr { ... }` and `quote items { ... }` (ADR-0004).
+                // Declarative bitfield packing `pack_bits[UInt32](31..25: f7, ...)` (D-27).
+                if s == "pack_bits" && self.peek_ahead_non_nl(1).kind == TokenKind::LBracket {
+                    return self.parse_pack_bits();
+                }
+                // Hygienic quote fragments: `quote expr { ... }`, `quote items { ... }`,
+                // and `quote match_arms { ... }` / `quote arms { ... }` (ADR-0004 / D-27).
                 if s == "quote"
                     && matches!(
                         &self.peek_ahead_non_nl(1).kind,
-                        TokenKind::Ident(k) if k == "expr" || k == "items"
+                        TokenKind::Ident(k)
+                            if k == "expr" || k == "items" || k == "match_arms" || k == "arms"
                     )
                     && self.peek_ahead_non_nl(2).kind == TokenKind::LBrace
                 {
@@ -1606,7 +1578,19 @@ impl<'a> Parser<'a> {
                         return Ok(Expr {
                             kind: ExprKind::QuoteExpr(blk),
                             span,
-                         id: Default::default() });
+                            id: Default::default(),
+                        });
+                    } else if qkind == "match_arms" || qkind == "arms" {
+                        self.expect(TokenKind::LBrace)?;
+                        self.quote_items_depth += 1;
+                        let arms_res = self.parse_match_arm_list();
+                        self.quote_items_depth -= 1;
+                        let (qarms, end) = arms_res?;
+                        return Ok(Expr {
+                            kind: ExprKind::QuoteMatchArms(qarms),
+                            span: start.merge(end),
+                            id: Default::default(),
+                        });
                     } else {
                         self.expect(TokenKind::LBrace)?;
                         self.quote_items_depth += 1;
@@ -1735,7 +1719,7 @@ impl<'a> Parser<'a> {
         }
     }
 
-    fn parse_match_arm_control_flow_expr(&mut self) -> Result<Expr, ParseError> {
+    pub(super) fn parse_match_arm_control_flow_expr(&mut self) -> Result<Expr, ParseError> {
         let tok = self.peek().clone();
         let stmt = match tok.kind {
             TokenKind::Return => {
@@ -1950,15 +1934,27 @@ impl<'a> Parser<'a> {
                 }
             }
             TokenKind::Ident(s) => {
-                self.bump();
-                if s == "_" {
-                    return Ok(Pattern::Wildcard(tok.span));
+                if let Some(up) = self.try_parse_unquote_pattern()? {
+                    return Ok(up);
                 }
-                let mut full_name = s;
-                let mut end = tok.span;
+                let (mut full_name, mut end) = if self.quote_items_depth > 0
+                    && s == "unquote_ident"
+                    && matches!(
+                        self.tokens.get(self.pos + 1).map(|t| &t.kind),
+                        Some(TokenKind::LParen)
+                    )
+                {
+                    self.parse_pattern_ident_segment()?
+                } else {
+                    self.bump();
+                    if s == "_" {
+                        return Ok(Pattern::Wildcard(tok.span));
+                    }
+                    (s, tok.span)
+                };
                 while self.peek().kind == TokenKind::Dot {
                     self.bump();
-                    let (part, pspan) = self.expect_ident()?;
+                    let (part, pspan) = self.parse_pattern_ident_segment()?;
                     full_name.push('.');
                     full_name.push_str(&part);
                     end = pspan;
