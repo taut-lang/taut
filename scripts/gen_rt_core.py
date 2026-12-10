@@ -430,9 +430,7 @@ static inline int64_t taut_rt_core_biased_rc_count(int64_t rc_word) {{
 }}
 
 static inline int64_t taut_rt_core_arena_align_up(int64_t used, int64_t align_mask) {{
-    int64_t step = align_mask + 1LL;
-    int64_t rem = used % step;
-    return (rem > 0LL && rem < step) ? (used + (step - rem)) : used;
+    return (used + align_mask) & ~align_mask;
 }}
 
 static inline int64_t taut_rt_core_flat_elem_bytes(int64_t tag) {{
