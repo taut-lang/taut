@@ -1,0 +1,45 @@
+// Track: Advanced IEEE-754 — Special Values (NaN, +-0.0, +-Inf, Subnormal) Conformance (SAFE)
+// Provenance: Clean-room MIT Taut port inspired by Berkeley TestFloat / IEEE-754-2019 special-value laws.
+// License: MIT
+
+pub pure fn safe_unit_scale(x Float64) Float64
+    requires x >= 0.0 && x <= 10.0
+    ensures result >= 0.0 && result <= 20.0
+{
+    x + x
+}
+
+pub fn main() Int {
+    // 1. Signed zero equality: +0.0 == -0.0
+    let pz = 0.0
+    let nz = -0.0
+    assert pz == nz
+    assert pz + nz == 0.0
+
+    // 2. NaN non-reflexivity & unordered comparisons
+    let nan_v = pz / pz
+    assert nan_v != nan_v
+    assert !(nan_v == nan_v)
+    assert !(nan_v < 0.0)
+    assert !(nan_v > 0.0)
+    assert !(nan_v <= 0.0)
+    assert !(nan_v >= 0.0)
+
+    // 3. Infinity arithmetic & sign preservation
+    let pos_inf = 1.0 / pz
+    let neg_inf = -1.0 / pz
+    assert pos_inf > 1000000.0
+    assert neg_inf < -1000000.0
+    assert pos_inf + 1.0 == pos_inf
+    assert neg_inf - 1.0 == neg_inf
+    assert pos_inf != neg_inf
+
+    // 4. Subnormal non-zero preservation (min positive IEEE-754 binary64 subnormal)
+    let sub = 5e-324
+    assert sub > 0.0
+    assert sub + sub > sub
+
+    // 5. Verified finite contract
+    assert safe_unit_scale(3.5) == 7.0
+    0
+}

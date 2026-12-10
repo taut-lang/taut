@@ -1471,6 +1471,28 @@ pub(in crate::smt) fn encode_match_arms(
                     };
                     conds.push(format!("(= {} {})", scrutinee, lit));
                 }
+                Pattern::Range {
+                    start,
+                    end,
+                    inclusive,
+                    ..
+                } => {
+                    let lo = if *start < 0 {
+                        format!("(- {})", -(*start as i128))
+                    } else {
+                        start.to_string()
+                    };
+                    let hi = if *end < 0 {
+                        format!("(- {})", -(*end as i128))
+                    } else {
+                        end.to_string()
+                    };
+                    let cmp_hi = if *inclusive { "<=" } else { "<" };
+                    conds.push(format!(
+                        "(and (<= {} {}) ({} {} {}))",
+                        lo, scrutinee, cmp_hi, scrutinee, hi
+                    ));
+                }
                 Pattern::Bool(b, _) => {
                     conds.push(format!("(= {} {})", scrutinee, if *b { "true" } else { "false" }))
                 }

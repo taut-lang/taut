@@ -46,6 +46,7 @@ pub(in crate::mir_verify) fn verify_single_fn_m5(
     let mut b = M5SmtBuilder::new();
     let mut entry_env: BTreeMap<String, M5Sym> = BTreeMap::new();
     let mut inout_params: Vec<String> = Vec::new();
+    let mut inout_record_names: BTreeSet<String> = BTreeSet::new();
     for p in &decl.params {
         let p_eff_ty = subst_m5_type_expr(&p.effective_type(), &self_tmap);
         let (pshape, ppreds) = match resolve_m5_type(&p_eff_ty, ctx, 0) {
@@ -80,6 +81,9 @@ pub(in crate::mir_verify) fn verify_single_fn_m5(
         }
         if p.is_inout {
             inout_params.push(p.name.clone());
+            if let M5Shape::Record { ref name, .. } = pshape {
+                inout_record_names.insert(name.clone());
+            }
         }
         entry_env.insert(p.name.clone(), psym);
     }
@@ -175,11 +179,13 @@ pub(in crate::mir_verify) fn verify_single_fn_m5(
     }
     let mut incoming: BTreeMap<usize, Vec<InEdge>> = BTreeMap::new();
     let mut val_syms: BTreeMap<MirVal, M5Sym> = BTreeMap::new();
+    let mut val_list_elem_preds: BTreeMap<MirVal, Vec<Expr>> = BTreeMap::new();
     let mut tag_eq_vals: BTreeMap<MirVal, (String, usize)> = BTreeMap::new();
     let mut list_lit_elems: BTreeMap<MirVal, Vec<M5Sym>> = BTreeMap::new();
     let mut obligations: Vec<(String, String)> = Vec::new();
     let mut mul_obligations: Vec<(String, String)> = Vec::new();
     let mut returns: Vec<(String, Option<M5Sym>, BTreeMap<String, M5Sym>)> = Vec::new();
+    let mut has_call_approx = false;
 
     for &bb_idx in &topo {
         let bb = &mf.blocks[bb_idx];
@@ -408,6 +414,9 @@ pub(in crate::mir_verify) fn verify_single_fn_m5(
                             name
                         ));
                     };
+                    if let Some(ep) = local_list_elem_preds.get(name) {
+                        val_list_elem_preds.insert(*dst, ep.clone());
+                    }
                     val_syms.insert(*dst, sv);
                 }
                 MirInst::StoreLocal { name, val } => {
@@ -598,13 +607,18 @@ pub(in crate::mir_verify) fn verify_single_fn_m5(
                     let mut new_fields = fields;
                     new_fields.insert(field.clone(), fv);
                     let updated = M5Sym::Record {
-                        name,
+                        name: name.clone(),
                         fields: new_fields,
                     };
-                    if let Err(r) =
-                        collect_record_obligations(&rc, &updated, ctx, &mut b, &mut obligations)
-                    {
-                        return MirVerifyOutcome::Unsupported(r);
+                    // For `inout` record methods (e.g. `Ledger.lock(inout self, ...)`), multi-field
+                    // conservation mutations temporarily break `where` invariants between stores and
+                    // re-establish them before escaping at call/return boundaries (checked at exit).
+                    if !inout_record_names.contains(&name) {
+                        if let Err(r) =
+                            collect_record_obligations(&rc, &updated, ctx, &mut b, &mut obligations)
+                        {
+                            return MirVerifyOutcome::Unsupported(r);
+                        }
                     }
                     val_syms.insert(*dst, updated);
                 }
@@ -1073,7 +1087,25 @@ pub(in crate::mir_verify) fn verify_single_fn_m5(
                     match storage {
                         M5ListStorage::Scalar(arr) => {
                             let sel = format!("(select {} {})", arr, idx_t);
-                            val_syms.insert(*dst, wrap_scalar_term(sel, &elem_shape));
+                            let elem_sym = wrap_scalar_term(sel, &elem_shape);
+                            if let Some(epreds) = val_list_elem_preds.get(target) {
+                                let in_bounds = format!("(and (<= 0 {}) (< {} {}))", idx_t, idx_t, len);
+                                let guard = conjoin_cond(&rc, &in_bounds);
+                                for ep in epreds {
+                                    if let Ok(pv) = encode_m5_contract(
+                                        ep,
+                                        &BTreeMap::new(),
+                                        None,
+                                        Some(&elem_sym),
+                                        ctx,
+                                        &mut b,
+                                    ) && let Ok(pb) = pv.as_bool()
+                                    {
+                                        b.assert_formula(implies_cond(&guard, pb));
+                                    }
+                                }
+                            }
+                            val_syms.insert(*dst, elem_sym);
                         }
                         M5ListStorage::RecordFields {
                             record_name,
@@ -1190,6 +1222,11 @@ pub(in crate::mir_verify) fn verify_single_fn_m5(
                         match b.check_obligation(&ob) {
                             SmtOutcome::Proved => {}
                             SmtOutcome::Counterexample(ce) => {
+                                if has_call_approx && cond_b != "false" {
+                                    return MirVerifyOutcome::Unknown(
+                                        "MIR assertion undetermined under abstract call/loop approximation".into(),
+                                    );
+                                }
                                 return MirVerifyOutcome::Refuted {
                                     clause: "MIR assertion / exhaustive match check".into(),
                                     counterexample: clean_m5_model(ce),
@@ -1217,11 +1254,21 @@ pub(in crate::mir_verify) fn verify_single_fn_m5(
                         if cdecl.params.len() != args.len() {
                             return MirVerifyOutcome::Unsupported("call arity mismatch".into());
                         }
+                        has_call_approx = true;
                         let mut call_env = BTreeMap::new();
                         for (p, av) in cdecl.params.iter().zip(args.iter()) {
                             let Some(sv) = val_syms.get(av).cloned() else {
                                 return MirVerifyOutcome::Unsupported("missing call arg".into());
                             };
+                            if let M5Sym::Record { ref name, .. } = sv
+                                && inout_record_names.contains(name)
+                            {
+                                if let Err(r) =
+                                    collect_record_obligations(&rc, &sv, ctx, &mut b, &mut obligations)
+                                {
+                                    return MirVerifyOutcome::Unsupported(r);
+                                }
+                            }
                             call_env.insert(p.name.clone(), sv);
                         }
                         // Self-recursive call: enforce well-founded `@verify.decreases(measure)`!
@@ -1755,6 +1802,26 @@ pub(in crate::mir_verify) fn verify_single_fn_m5(
         let mut post_env = entry_env.clone();
         for inp in &inout_params {
             if let Some(pv) = ret_slots.get(inp) {
+                let mut exit_rec_obs = Vec::new();
+                if let Err(r) =
+                    collect_record_obligations(ret_rc, pv, ctx, &mut b, &mut exit_rec_obs)
+                {
+                    return MirVerifyOutcome::Unsupported(r);
+                }
+                for (clause, ob) in &exit_rec_obs {
+                    match b.check_obligation(ob) {
+                        SmtOutcome::Proved => {}
+                        SmtOutcome::Counterexample(ce) => {
+                            return MirVerifyOutcome::Refuted {
+                                clause: clause.clone(),
+                                counterexample: clean_m5_model(ce),
+                            };
+                        }
+                        SmtOutcome::Unknown(r) => {
+                            return MirVerifyOutcome::Unknown(format!("{} undetermined: {}", clause, r));
+                        }
+                    }
+                }
                 post_env.insert(inp.clone(), pv.clone());
             }
         }

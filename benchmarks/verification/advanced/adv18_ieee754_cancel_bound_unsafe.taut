@@ -1,0 +1,12 @@
+// Track: Advanced IEEE-754 — Overly Tight Finite Bound Violated on Domain Edge (UNSAFE)
+// Provenance: Clean-room MIT negative control: `a + b <= 150.0` fails at `a = 100.0, b = 100.0`.
+// License: MIT
+
+// BUG: upper bound is `200.0`, not `150.0`!
+pub pure fn float_sum_wrong_upper_bound(a Float64, b Float64) Float64
+    requires a >= 0.0 && a <= 100.0
+    requires b >= 0.0 && b <= 100.0
+    ensures result <= 150.0
+{
+    a + b
+}

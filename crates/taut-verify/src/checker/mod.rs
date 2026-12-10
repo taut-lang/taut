@@ -1766,7 +1766,12 @@ impl CheckerCtx {
 
         for (idx, item) in phase2_items.iter().enumerate() {
             if let Some(ref env_idx) = env_index {
-                let key = crate::db::compute_fn_item_key(env_idx, item, program);
+                let key = crate::db::compute_fn_item_key_with_opts(
+                    env_idx,
+                    item,
+                    program,
+                    self.strict_overflow,
+                );
                 if let Some(hit) = crate::db::load_fn_delta_cached_for_item(&key, item, program) {
                     results[idx] = Some((None, hit));
                     continue;

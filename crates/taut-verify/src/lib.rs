@@ -93,7 +93,19 @@ pub struct DifferentialAuditReport {
 /// Independently runs both the AST frontend verifier and the MIR CFG verifier (M3+M4+M5)
 /// and compares their verdicts to catch frontend soundness omissions automatically.
 pub fn audit_ast_mir_differential(program: &taut_syntax::Program) -> DifferentialAuditReport {
-    let ast_report = checker::check_program(program);
+    audit_ast_mir_differential_strict(program, false)
+}
+
+/// Variant of [`audit_ast_mir_differential`] with explicit `--strict-overflow` alignment.
+pub fn audit_ast_mir_differential_strict(
+    program: &taut_syntax::Program,
+    strict_overflow: bool,
+) -> DifferentialAuditReport {
+    let ast_report = if strict_overflow {
+        checker::check_program_strict_overflow(program)
+    } else {
+        checker::check_program(program)
+    };
     let (mir_diags, mir_summary) = taut_prove::mir_verify::run_mir_hybrid_pass(program);
     let ast_ok = ast_report.diagnostics.is_empty();
     let mir_ok = mir_diags.is_empty();

@@ -263,13 +263,18 @@ def normalize_for_drift_check(md: str) -> str:
             line = re.sub(r"\*\*[0-9.]+%\*\* \((\d+) L0 vs \d+ L1-Z3\)", r"**<PCT>%** (\1 L0 vs <L1> L1-Z3)", line)
         elif "**Dual-Kernel Proof Audit" in line:
             line = re.sub(r"\(\d+ certs\)", "(<CERTS> certs)", line)
-        elif line.startswith("| `verifythis` |") or line.startswith("| `svcomp` |") or line.startswith("| `systems` |"):
+        elif (
+            line.startswith("| `verifythis` |")
+            or line.startswith("| `svcomp` |")
+            or line.startswith("| `systems` |")
+            or line.startswith("| `advanced` |")
+        ):
             # Track row: keep tasks, score, wrong_true, mean_annotation_ratio exact; mask L0Fast %
             parts = line.split("|")
             if len(parts) >= 7:
                 parts[5] = " <PCT>% "
                 line = "|".join(parts)
-        elif re.match(r"^\| `(vt|sv|sys)\d+` \|", line):
+        elif re.match(r"^\| `(vt|sv|sys|adv)\d+` \|", line):
             # Per-task row: keep L0 exact, mask L1 count after `/`
             parts = line.split("|")
             if len(parts) >= 11:
@@ -327,7 +332,7 @@ def main() -> int:
     latencies = sorted(r["elapsed_ms"] for r in results)
 
     tracks: dict[str, Any] = {}
-    for tr in ("verifythis", "svcomp", "systems"):
+    for tr in ("verifythis", "svcomp", "systems", "advanced"):
         tr_all = [r for r in results if r["track"] == tr]
         tr_safe = [r for r in tr_all if r["expected"] == "SAFE"]
         tr_unsafe = [r for r in tr_all if r["expected"] == "UNSAFE"]

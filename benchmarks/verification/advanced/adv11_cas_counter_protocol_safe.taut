@@ -1,0 +1,121 @@
+// Track: Advanced Concurrency — Atomic CAS Counter Protocol & Lost-Update Negative Control (SAFE)
+// Provenance: Clean-room MIT Taut port of Loom/DPOR CAS counter linearizability & lost-update fault test.
+// License: MIT
+
+import std.verify
+
+pub enum CasEv {
+    W1Read
+    W1Cas
+    W2Read
+    W2Cas
+    W2UnsyncWrite
+}
+
+pub enum CasRej {
+    CasFailed
+    NotReady
+}
+
+pub record CasCounter {
+    shared Int
+    w1_snap Int
+    w2_snap Int
+    w1_done Int
+    w2_done Int
+    where 0 <= shared && shared <= 100
+        && -1 <= w1_snap && w1_snap <= 100
+        && -1 <= w2_snap && w2_snap <= 100
+        && 0 <= w1_done && w1_done <= 10
+        && 0 <= w2_done && w2_done <= 10
+}
+
+pub pure fn init_cas() CasCounter {
+    CasCounter { shared = 0, w1_snap = -1, w2_snap = -1, w1_done = 0, w2_done = 0 }
+}
+
+pub pure fn safe_cas_evs(s CasCounter) List[CasEv] {
+    [W1Read, W1Cas, W2Read, W2Cas]
+}
+
+pub pure fn buggy_cas_evs(s CasCounter) List[CasEv] {
+    [W1Read, W1Cas, W2Read, W2UnsyncWrite]
+}
+
+pub pure fn inv_no_lost_update(s CasCounter) Bool {
+    s.shared == s.w1_done + s.w2_done
+}
+
+@verify.model_check(
+    name = "cas_counter_linearizable",
+    init = init_cas,
+    events = safe_cas_evs,
+    invariants = [inv_no_lost_update],
+    max_states = 128
+)
+@verify.model_check(
+    name = "cas_counter_fault_lost_update",
+    baseline = cas_counter_linearizable,
+    fault_action = W2UnsyncWrite,
+    init = init_cas,
+    events = buggy_cas_evs,
+    invariants = [inv_no_lost_update],
+    expect_violation = "inv_no_lost_update",
+    max_states = 128
+)
+impl StateMachine for CasCounter {
+    type Event = CasEv
+    type Rejection = CasRej
+
+    pub pure fn step(self, ev CasEv) Result[CasCounter, CasRej] {
+        match ev {
+            W1Read => {
+                if self.w1_done < 2 && self.w1_snap == -1 {
+                    Ok(CasCounter { shared = self.shared, w1_snap = self.shared, w2_snap = self.w2_snap, w1_done = self.w1_done, w2_done = self.w2_done })
+                } else {
+                    Err(NotReady)
+                }
+            }
+            W1Cas => {
+                if self.w1_snap != -1 && self.w1_snap == self.shared && self.shared < 99 && self.w1_done < 9 {
+                    Ok(CasCounter { shared = self.shared + 1, w1_snap = -1, w2_snap = self.w2_snap, w1_done = self.w1_done + 1, w2_done = self.w2_done })
+                } else if self.w1_snap != -1 {
+                    Ok(CasCounter { shared = self.shared, w1_snap = -1, w2_snap = self.w2_snap, w1_done = self.w1_done, w2_done = self.w2_done })
+                } else {
+                    Err(CasFailed)
+                }
+            }
+            W2Read => {
+                if self.w2_done < 2 && self.w2_snap == -1 {
+                    Ok(CasCounter { shared = self.shared, w1_snap = self.w1_snap, w2_snap = self.shared, w1_done = self.w1_done, w2_done = self.w2_done })
+                } else {
+                    Err(NotReady)
+                }
+            }
+            W2Cas => {
+                if self.w2_snap != -1 && self.w2_snap == self.shared && self.shared < 99 && self.w2_done < 9 {
+                    Ok(CasCounter { shared = self.shared + 1, w1_snap = self.w1_snap, w2_snap = -1, w1_done = self.w1_done, w2_done = self.w2_done + 1 })
+                } else if self.w2_snap != -1 {
+                    Ok(CasCounter { shared = self.shared, w1_snap = self.w1_snap, w2_snap = -1, w1_done = self.w1_done, w2_done = self.w2_done })
+                } else {
+                    Err(CasFailed)
+                }
+            }
+            W2UnsyncWrite => {
+                if self.w2_snap != -1 && self.w2_snap < 99 && self.w2_done < 9 {
+                    Ok(CasCounter { shared = self.w2_snap + 1, w1_snap = self.w1_snap, w2_snap = -1, w1_done = self.w1_done, w2_done = self.w2_done + 1 })
+                } else {
+                    Err(NotReady)
+                }
+            }
+        }
+    }
+}
+
+pub fn main() Int {
+    let s0 = init_cas()
+    let s1 = match s0.step(W1Read) { Ok(v) => v, Err(_) => s0 }
+    let s2 = match s1.step(W1Cas) { Ok(v) => v, Err(_) => s1 }
+    assert inv_no_lost_update(s2) && s2.shared == 1
+    0
+}

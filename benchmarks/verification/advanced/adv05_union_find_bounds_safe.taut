@@ -1,0 +1,45 @@
+// Track: Advanced Data Structures — Disjoint-Set Union-Find Forest Bounds (SAFE)
+// Provenance: Clean-room MIT Taut port of Union-Find (`find` + `union`) bounded parent-forest safety.
+// License: MIT
+
+pub type UfNode = Int where 0 <= self && self < 5
+
+pub pure fn uf_find_bounded(parent List[UfNode], start UfNode) UfNode
+    requires len(parent) == 5
+    ensures 0 <= result && result < 5
+{
+    var cur = start
+    var steps = 0
+    while steps < 5 && parent[cur] != cur
+        invariant 0 <= steps && steps <= 5
+        invariant 0 <= cur && cur < 5
+        decreases 5 - steps
+    {
+        cur = parent[cur]
+        steps += 1
+    }
+    cur
+}
+
+pub pure fn uf_union_step(inout parent List[UfNode], a UfNode, b UfNode) UfNode
+    requires len(parent) == 5
+    ensures len(parent) == 5
+    ensures 0 <= result && result < 5
+{
+    let ra = uf_find_bounded(parent, a)
+    let rb = uf_find_bounded(parent, b)
+    if ra != rb {
+        parent[rb] = ra
+    }
+    ra
+}
+
+pub fn main() Int {
+    var p List[UfNode] = [0, 1, 2, 3, 4]
+    let r1 = uf_union_step(p, 0, 1)
+    let r2 = uf_union_step(p, 1, 2)
+    assert r1 == 0 && r2 == 0
+    assert uf_find_bounded(p, 2) == 0
+    assert uf_find_bounded(p, 4) == 4
+    0
+}

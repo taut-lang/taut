@@ -1,0 +1,54 @@
+// Track: Advanced Algorithms — Two-Pointer Merge of Sorted Arrays (SAFE)
+// Provenance: Clean-room MIT Taut port of VerifyThis merge step preserving combined length & bounds.
+// License: MIT
+
+pub pure fn merge_sorted(a List[Int], b List[Int]) List[Int]
+    requires len(a) <= 10000 && len(b) <= 10000
+    ensures len(result) == len(a) + len(b)
+{
+    let na = len(a)
+    let nb = len(b)
+    var out List[Int] = []
+    var i = 0
+    var j = 0
+    while i < na && j < nb
+        invariant 0 <= i && i <= na
+        invariant 0 <= j && j <= nb
+        invariant len(out) == i + j
+        decreases (na - i) + (nb - j)
+    {
+        let av = a[i]
+        let bv = b[j]
+        let chosen = if av <= bv { av } else { bv }
+        out.push(chosen)
+        if av <= bv {
+            i += 1
+        } else {
+            j += 1
+        }
+    }
+    while i < na
+        invariant 0 <= i && i <= na
+        invariant len(out) == i + j
+        decreases na - i
+    {
+        out.push(a[i])
+        i += 1
+    }
+    while j < nb
+        invariant 0 <= j && j <= nb
+        invariant len(out) == na + j
+        decreases nb - j
+    {
+        out.push(b[j])
+        j += 1
+    }
+    out
+}
+
+pub fn main() Int {
+    let m = merge_sorted([1, 4, 9], [2, 4, 6, 10])
+    assert len(m) == 7
+    assert m[0] == 1 && m[1] == 2 && m[2] == 4 && m[3] == 4 && m[4] == 6 && m[5] == 9 && m[6] == 10
+    0
+}

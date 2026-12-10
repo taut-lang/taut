@@ -7,15 +7,15 @@
 
 | Metric | Result | Gate |
 |---|---:|---|
-| **Total Tasks (`SAFE` / `UNSAFE`)** | **42** (26 SAFE / 16 UNSAFE) | 100% evaluated |
-| **SV-COMP Score** | **68 / 68** (100.0%) | 100% |
+| **Total Tasks (`SAFE` / `UNSAFE`)** | **60** (38 SAFE / 22 UNSAFE) | 100% evaluated |
+| **SV-COMP Score** | **98 / 98** (100.0%) | 100% |
 | **`Wrong True` (Soundness Escapes, -32 each)** | **0** | **MUST == 0** |
 | **`Wrong False` (False Rejections, -16 each)** | **0** | 0 |
-| **`Correct True` / `Correct False`** | **26** / **16** | 100% |
-| **`L0Fast` Deterministic Offload Rate** | **72.7%** (226 L0 vs 85 L1-Z3) | Deterministic fast path |
-| **Dual-Kernel Proof Audit (Rust + Python)** | **26/26 PASS** (415 certs) | 100% independent replay |
-| **MIR Reference Execution Parity (`main()`)** | **26/26 PASS** | 100% runtime oracle match |
-| **Median Proof-to-Code Annotation Ratio (`SAFE`)** | **0.60:1** (mean 0.59:1) | Low-overhead ergonomics |
+| **`Correct True` / `Correct False`** | **38** / **22** | 100% |
+| **`L0Fast` Deterministic Offload Rate** | **78.8%** (473 L0 vs 127 L1-Z3) | Deterministic fast path |
+| **Dual-Kernel Proof Audit (Rust + Python)** | **38/38 PASS** (736 certs) | 100% independent replay |
+| **MIR Reference Execution Parity (`main()`)** | **38/38 PASS** | 100% runtime oracle match |
+| **Median Proof-to-Code Annotation Ratio (`SAFE`)** | **0.56:1** (mean 0.56:1) | Low-overhead ergonomics |
 
 ## Track Breakdown
 
@@ -24,6 +24,7 @@
 | `verifythis` | 16 (12/4) | 28 / 28 | 0 | 68.5% | 0.62:1 |
 | `svcomp` | 16 (8/8) | 24 / 24 | 0 | 76.0% | 0.64:1 |
 | `systems` | 10 (6/4) | 16 / 16 | 0 | 81.8% | 0.46:1 |
+| `advanced` | 18 (12/6) | 30 / 30 | 0 | 85.5% | 0.51:1 |
 
 ## Per-Task Matrix
 
@@ -71,3 +72,21 @@
 | `sys08` | `systems` | Conservation | `SAFE` | `CORRECT_TRUE` | +2 | 7 / 2 | 0.29:1 | PASS | PASS |
 | `sys09` | `systems` | Conservation | `UNSAFE` | `CORRECT_FALSE` | +1 | 0 / 1 | 0.25:1 | - | - |
 | `sys10` | `systems` | Protocol-Parse | `SAFE` | `CORRECT_TRUE` | +2 | 6 / 0 | 0.62:1 | PASS | PASS |
+| `adv01` | `advanced` | Sorting-Perm | `SAFE` | `CORRECT_TRUE` | +2 | 45 / 3 | 0.52:1 | PASS | PASS |
+| `adv02` | `advanced` | Sorting-Perm | `SAFE` | `CORRECT_TRUE` | +2 | 18 / 6 | 0.60:1 | PASS | PASS |
+| `adv03` | `advanced` | Sorting-Perm | `UNSAFE` | `CORRECT_FALSE` | +1 | 0 / 0 | 1.00:1 | - | - |
+| `adv04` | `advanced` | Sorting-Perm | `SAFE` | `CORRECT_TRUE` | +2 | 23 / 10 | 0.55:1 | PASS | PASS |
+| `adv05` | `advanced` | Graph-Tree | `SAFE` | `CORRECT_TRUE` | +2 | 34 / 1 | 0.69:1 | PASS | PASS |
+| `adv06` | `advanced` | Graph-Tree | `SAFE` | `CORRECT_TRUE` | +2 | 24 / 10 | 0.44:1 | PASS | PASS |
+| `adv07` | `advanced` | Graph-Tree | `SAFE` | `CORRECT_TRUE` | +2 | 25 / 3 | 0.52:1 | PASS | PASS |
+| `adv08` | `advanced` | Graph-Tree | `SAFE` | `CORRECT_TRUE` | +2 | 26 / 5 | 0.63:1 | PASS | PASS |
+| `adv09` | `advanced` | Graph-Tree | `UNSAFE` | `CORRECT_FALSE` | +1 | 1 / 0 | 2.00:1 | - | - |
+| `adv10` | `advanced` | Concurrency-DPOR | `SAFE` | `CORRECT_TRUE` | +2 | 7 / 1 | 0.02:1 | PASS | PASS |
+| `adv11` | `advanced` | Concurrency-DPOR | `SAFE` | `CORRECT_TRUE` | +2 | 12 / 2 | 0.01:1 | PASS | PASS |
+| `adv12` | `advanced` | Concurrency-DPOR | `UNSAFE` | `CORRECT_FALSE` | +1 | 0 / 1 | 0.00:1 | - | - |
+| `adv13` | `advanced` | Concurrency-DPOR | `SAFE` | `CORRECT_TRUE` | +2 | 24 / 1 | 0.53:1 | PASS | PASS |
+| `adv14` | `advanced` | Concurrency-DPOR | `UNSAFE` | `CORRECT_FALSE` | +1 | 1 / 0 | 0.00:1 | - | - |
+| `adv15` | `advanced` | IEEE-754 | `SAFE` | `CORRECT_TRUE` | +2 | 7 / 0 | 0.56:1 | PASS | PASS |
+| `adv16` | `advanced` | IEEE-754 | `SAFE` | `CORRECT_TRUE` | +2 | 2 / 0 | 1.00:1 | PASS | PASS |
+| `adv17` | `advanced` | IEEE-754 | `UNSAFE` | `CORRECT_FALSE` | +1 | 0 / 0 | 0.50:1 | - | - |
+| `adv18` | `advanced` | IEEE-754 | `UNSAFE` | `CORRECT_FALSE` | +1 | 0 / 0 | 1.50:1 | - | - |

@@ -518,7 +518,7 @@ pub const VERIFY_CACHE_VERSION: &str = "v35";
 /// Cache format/semantics version for `.taut-cache/mc_<ver>/<hash>.json`.
 pub const MODELCHECK_CACHE_VERSION: &str = "v1";
 /// Cache format/semantics version for `.taut-cache/fn_<ver>/<hash>.json` (per-function transitive dep-graph early-cutoff cache).
-pub const FN_VERIFY_CACHE_VERSION: &str = "v22";
+pub const FN_VERIFY_CACHE_VERSION: &str = "v23";
 const MAX_SHARDED_CACHE_ENTRIES: usize = 512;
 #[cfg(not(target_arch = "wasm32"))]
 const MAX_FN_SHARDED_CACHE_ENTRIES: usize = 2048;
@@ -1710,7 +1710,17 @@ fn collect_transitive_pure_hashes(
     pure_hashes
 }
 
+#[cfg(test)]
 pub(crate) fn compute_fn_item_key(env: &FnEnvIndex, item: &Item, prog: &Program) -> String {
+    compute_fn_item_key_with_opts(env, item, prog, false)
+}
+
+pub(crate) fn compute_fn_item_key_with_opts(
+    env: &FnEnvIndex,
+    item: &Item,
+    prog: &Program,
+    strict_overflow: bool,
+) -> String {
     let item_fid = item_file_id(item);
     // Program-independent cross-project persistent memoization for `std/` items:
     // a `std/` item only depends on `std/` packages reachable via `file_visibility` (plus `std/core`),
@@ -1754,7 +1764,7 @@ pub(crate) fn compute_fn_item_key(env: &FnEnvIndex, item: &Item, prog: &Program)
                 }
             }
             let mut w = Sha256FmtWriter::new();
-            let _ = writeln!(w, "std_item:{}:{}", FN_VERIFY_CACHE_VERSION, std_rel);
+            let _ = writeln!(w, "std_item:{}:{}:strict_ov={}", FN_VERIFY_CACHE_VERSION, std_rel, strict_overflow);
             let _ = writeln!(w, "cfg:{:?}", prog.build_config);
             if let Some(vis) = vis_opt {
                 let map_pid = |pid: &u32| {
@@ -1847,7 +1857,11 @@ pub(crate) fn compute_fn_item_key(env: &FnEnvIndex, item: &Item, prog: &Program)
     }
 
     let mut w = Sha256FmtWriter::new();
-    let _ = writeln!(w, "item:{}:{}", FN_VERIFY_CACHE_VERSION, env.base_env_hash);
+    let _ = writeln!(
+        w,
+        "item:{}:{}:strict_ov={}",
+        FN_VERIFY_CACHE_VERSION, env.base_env_hash, strict_overflow
+    );
     if let Some(vis) = prog.file_visibility.get(item_fid as usize) {
         let _ = writeln!(w, "vis:{:?}", vis);
     }

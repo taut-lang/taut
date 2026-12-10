@@ -1,0 +1,72 @@
+// Track: Advanced Concurrency — Unprotected Concurrent Counter Race Violating Invariant (UNSAFE)
+// Provenance: Clean-room MIT negative control: DPOR/model-check catches stale overwrite without `expect_violation`.
+// License: MIT
+
+import std.verify
+
+pub enum RaceEv {
+    ReadA
+    WriteA
+    IncB
+}
+
+pub enum RaceRej {
+    Done
+}
+
+pub record RacyCounter {
+    val Int
+    snap_a Int
+    ops Int
+}
+
+pub pure fn init_racy() RacyCounter {
+    RacyCounter { val = 0, snap_a = -1, ops = 0 }
+}
+
+pub pure fn racy_evs(s RacyCounter) List[RaceEv] {
+    [ReadA, WriteA, IncB]
+}
+
+pub pure fn inv_exact_ops(s RacyCounter) Bool {
+    s.val == s.ops
+}
+
+// BUG: `ReadA -> IncB -> WriteA` loses `IncB`'s increment (`val == 1 != ops == 2`)!
+@verify.model_check(
+    name = "racy_counter_must_fail",
+    init = init_racy,
+    events = racy_evs,
+    invariants = [inv_exact_ops],
+    max_states = 64
+)
+impl StateMachine for RacyCounter {
+    type Event = RaceEv
+    type Rejection = RaceRej
+
+    pub pure fn step(self, ev RaceEv) Result[RacyCounter, RaceRej] {
+        match ev {
+            ReadA => {
+                if self.snap_a == -1 && self.ops < 2 {
+                    Ok(RacyCounter { val = self.val, snap_a = self.val, ops = self.ops })
+                } else {
+                    Err(Done)
+                }
+            }
+            WriteA => {
+                if self.snap_a != -1 {
+                    Ok(RacyCounter { val = self.snap_a + 1, snap_a = -1, ops = self.ops + 1 })
+                } else {
+                    Err(Done)
+                }
+            }
+            IncB => {
+                if self.ops < 2 {
+                    Ok(RacyCounter { val = self.val + 1, snap_a = self.snap_a, ops = self.ops + 1 })
+                } else {
+                    Err(Done)
+                }
+            }
+        }
+    }
+}

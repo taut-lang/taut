@@ -1,0 +1,49 @@
+// Track: Advanced Concurrency — Lock-Free Epoch Reclamation Linear Guard & ABA Tag (SAFE)
+// Provenance: Clean-room MIT Taut port of Treiber/epoch reclamation ABA tag + linear guard unpinning.
+// License: MIT
+
+pub type NodeIdx = Int where 0 <= self && self <= 65535
+pub type AbaTag = Int where 0 <= self && self <= 65535
+
+pub linear record EpochGuard {
+    epoch Int
+    pinned_head UInt32
+}
+
+pub pure fn pack_aba_ptr(tag AbaTag, idx NodeIdx) UInt32
+    ensures ((result as Int) & 65535) == idx
+    ensures (((result as Int) >> 16) & 65535) == tag
+{
+    pack_bits[UInt32](31..16: tag, 15..0: idx)
+}
+
+impl EpochGuard {
+    pub fn unpin_advance(self) Int
+        requires 0 <= self.epoch && self.epoch <= 1000000
+        ensures result == self.epoch + 1
+    {
+        self.epoch + 1
+    }
+}
+
+pub fn run_epoch_read(epoch Int, tag AbaTag, idx NodeIdx, retry Bool) Int
+    requires 0 <= epoch && epoch <= 1000000
+    ensures result == epoch + 1
+{
+    let packed = pack_aba_ptr(tag, idx)
+    let g = EpochGuard { epoch = epoch, pinned_head = packed }
+    if retry {
+        g.unpin_advance()
+    } else {
+        g.unpin_advance()
+    }
+}
+
+pub fn main() Int {
+    let w = pack_aba_ptr(42, 7)
+    assert ((w as Int) & 65535) == 7
+    assert (((w as Int) >> 16) & 65535) == 42
+    assert run_epoch_read(10, 42, 7, false) == 11
+    assert run_epoch_read(10, 42, 7, true) == 11
+    0
+}

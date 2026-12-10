@@ -695,3 +695,26 @@ pub fn prog_b(x Int) Int {
             time_fid_b
         );
     }
+
+    #[test]
+    fn strict_overflow_mode_isolates_per_fn_cache_fail_closed() {
+        let src = r#"
+pub pure fn midpoint_ov(lo Int, hi Int) Int
+    requires 0 <= lo && lo <= hi
+    ensures result >= lo && result <= hi
+{
+    (lo + hi) / 2
+}
+"#;
+        let prog = taut_syntax::parse(src).expect("parse midpoint_ov");
+        let rep_default = check_program(&prog);
+        assert!(rep_default.ok, "default mode allows runtime checked trap");
+        // Now verify with `--strict-overflow`: MUST NOT hit the non-strict cache entry!
+        let rep_strict = crate::check_program_strict_overflow(&prog);
+        assert!(
+            !rep_strict.ok
+                && rep_strict.diagnostics.iter().any(|d| d.code == "E0412"),
+            "strict-overflow check MUST NOT reuse non-strict per-fn cache entry, got: {:?}",
+            rep_strict.diagnostics
+        );
+    }
