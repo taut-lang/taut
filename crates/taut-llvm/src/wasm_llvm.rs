@@ -652,7 +652,7 @@ const bytes = fs.readFileSync({});
         let out_mjs = tmp_dir.join("m4_test.mjs");
 
         let src = r#"
-import std.core.ops
+import std.core as ops
 import std.encoding.json
 
 @derive(Default, Eq, Json)

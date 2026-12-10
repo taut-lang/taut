@@ -8,10 +8,10 @@
 // Headless 1280x720 Metal 3D action screenshot (for CI / visual verification):
 //   PRISM_SMOKE_PNG=/tmp/prism_tempo_3d.png /tmp/prism_tempo
 
-import std.core.types
-import std.text.text
+import std.core as types
+import std.text
 import std.os.io
-import core
+import prism_tempo as core
 import std.ffi
 import std.os.env
 

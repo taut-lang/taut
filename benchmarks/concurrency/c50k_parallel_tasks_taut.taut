@@ -2,9 +2,9 @@
 // Compares Taut's M:N work-stealing scheduler (`std.sync.sched`) vs 50,000 Go goroutines.
 
 import std.os.io
-import std.text.text
-import std.time.time as tm
-import std.sync.sched as sched
+import std.text
+import std.time as tm
+import std.sync as sched
 
 pub pure fn work_kernel(seed Int) Int {
     var z = seed

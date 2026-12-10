@@ -1,9 +1,9 @@
 // Benchmark 05: 5,000x Nested JSON Parse + Field Access + Rebuild + Stringify
 // Pure-Taut `std/encoding/json.taut` (recursive-descent `JsonValue` ADT + O(n) `TextBuilder`)
 
-import std.core.types
-import std.core.ops
-import std.text.text
+import std.core as types
+import std.core as ops
+import std.text
 import std.encoding.json
 
 pub fn main() Int {

@@ -16,10 +16,10 @@
 //       2. `allow_duplicate_settle = true` -> `ledger_sum_exact` (crash-redelivery double-charge!)
 //       3. Downgrading `SF(FlushMarkSettled)` to `WF(FlushMarkSettled)` -> crash-loop liveness lasso!
 
-import std.core.types
-import std.core.ops
-import std.collections.map
-import std.collections.set
+import std.core as types
+import std.core as ops
+import std.collections as map
+import std.collections as set
 import std.verify
 
 const INITIAL_BALANCE Int = 100

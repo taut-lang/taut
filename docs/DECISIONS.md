@@ -151,7 +151,7 @@
   - Preempted tasks always re-enter the global queue (`globrunqput`), and workers poll global/injection shards at least once every 16 local dispatches to prevent local-ring starvation.
 - **Integrated Netpoller, Timer Wheel & Bounded Blocking Pool**:
   - A lazy shared OS Netpoller (`kqueue`/`epoll`/`WSAPoll`) handles non-blocking sockets (with 50ms fd timeout watchdog) and monotonic timers (`CLOCK_UPTIME_RAW` on macOS, `CLOCK_MONOTONIC` on Linux, `QueryPerformanceCounter` on Windows).
-  - Blocking `libc` operations (including DNS `getaddrinfo` via `std.net.async_net.async_dns_lookup` and arbitrary blocking closures via `std.sync.sched.spawn_blocking`) offload to a lazy bounded `AsyncBlockingPool` (max 64 OS threads) driving `WAIT_KIND_BLOCKING` async continuations.
+  - Blocking `libc` operations (including DNS `getaddrinfo` via `std.net.async_net.async_dns_lookup` and arbitrary blocking closures via `std.sync.spawn_blocking`) offload to a lazy bounded `AsyncBlockingPool` (max 64 OS threads) driving `WAIT_KIND_BLOCKING` async continuations.
 - **Formal & Runtime Verification Gate**:
   - `examples/protocols/mn_scheduler_protocol.taut` (7/7 `taut modelcheck` checks: P/M ownership safety + dual-M/handoff negative controls, `globrunqput` fairness + local-ring starvation Lasso negative control, and channel `detach M` deadlock freedom + stutter negative control), C11 TSAN/ASAN suites, and JIT + LLVM AOT `-O2` `live_objects == 0` E2E tests (`crates/taut-cli/tests/async_mn_scheduler_e2e.rs`) are mandatory CI gates.
 
@@ -170,13 +170,11 @@
   - `std/ffi/ffi.taut` exposes lexical-scoped zero-copy slice bridges (`with_bytes_slice`, `with_text_cstr`, and typed `with_list_*_slice`) yielding `(Ptr[T], Int)` strictly inside the callback body.
   - Returning or capturing the raw pointer outside the lexical scope is statically rejected at compile time with `E0808` (preserving `H10` firewall and MVS invariants), with identical element strides across Cranelift JIT and LLVM AOT.
 
-### D-20 · Cross-Program `std/` Proof Cache, Quiet CLI Check, File-Private Scoping & Toolchain Locking
+### D-20 · Cross-Program `std/` Proof Cache, Quiet CLI Check & Toolchain Locking
 - **Cross-Program `std/` Verification Cache & Quiet `taut check`**:
   - `crates/taut-verify/src/db.rs` caches `std/` items under program-independent `std_` keys derived from canonical per-package `std/...` file sets and `file_id`-agnostic AST/signature digests, re-anchoring `span.file_id` on cache hit across distinct user projects.
   - `taut cache warmup-std` pre-warms the persistent `std/` proof cache; `--profile-compile` prints per-phase compile timings (`parse/expand`, `verify`, `codegen`).
   - `taut check` accepts multiple positional `.taut` files, folds `std/` proof lines into a single summary line (`(+ N std/ proof(s) verified; pass --verbose-std to list)`), filters `std/` entries from `--profile-proofs` unless `--verbose-std` is passed or the target resides under `std/`, and handles Unix `SIGPIPE` / `BrokenPipe` cleanly with zero panic.
-- **File-Private Package Scoping**:
-  - Non-`pub` `fn` and `const` declarations in multi-file packages are file-private: distinct `.taut` files in the same package directory may define private helpers with the same name without triggering `E0202`, while `pub` and `pub(pkg)` items remain package-visible.
 - **Universal CLI Help & L0 Loop Length Inference**:
   - Every `taut` subcommand accepts `-h` / `--help` and `taut help <subcommand>` (while preserving `taut run <file> --help` forwarding to user `os.args()`).
   - `taut-verify` and `taut-prove` discharge post-loop `len(xs) == n` in `L0Fast` (with dual-verified `KernelRule::FarkasUnsat` auditing) for canonical counting loops (`while i < n { xs.push(...); i += 1 }` and `for i in 0..n { xs.push(...) }`), monotonic lower bounds `len(xs) >= l0` inside push-only loops (discharging `NonZero` `E0430` without redundant guards), and straight-line OOP `xs.push(...)` on `List[T]` and `Bytes`.
@@ -248,6 +246,22 @@
 - **4-Backend Single-Source `taut-mir` Convergence**:
   - `taut-mir` carries first-class `MirInst::Trap`, per-value exact integer widths (`MirFunction::val_int_widths`), `as Bool` lowering, and full 8-width (`Int8..UInt64`) checked-overflow semantics in `eval_mir_fn`.
   - All three compiled backends — **Cranelift JIT** (`crates/taut-codegen/src/jit/mir_lower.rs`), **LLVM AOT** (`crates/taut-llvm/src/llvm_aot/mir_lower.rs` + `mir_lower_emit.rs` with native `switch i64` jump-table folding), and **Standalone Wasm32 Direct** (`crates/taut-wasm/src/wasm_general/mir_lower.rs`) — compile synchronous functions directly from `taut-mir` as their primary path (strictly fail-closed fallback outside the verified MIR subset), maintaining 4-way value, checked-trap, and `live_objects == 0` parity (`crates/taut-codegen/tests/mir_primary_parity.rs`).
-- **Cross-Module `pub fn` Overload Isolation & Unqualified Ambiguity (`taut-pkg`)**:
-  - `crates/taut-pkg/src/loader.rs` computes canonical erased parameter signatures after namespace type-binding resolution before detecting function collisions, and isolates colliding `pub` / `pub(pkg)` functions across distinct sibling modules in the same package under per-module mangled names (`__p{pkg_id}_{stem}__{name}`).
-  - Module-qualified calls (`exe_macho.link_exe(...)`, `exe_elf.link_exe(...)`) resolve cleanly with zero `E0202`, while same-file duplicates, directory-level ambiguous calls (`backend.link_exe(...)`), and unqualified calls from other modules fail closed with `E0202`.
+- **Cross-Package `pub fn` Overload Isolation (`taut-pkg`)**:
+  - `crates/taut-pkg/src/loader.rs` computes canonical erased parameter signatures after namespace type-binding resolution before detecting cross-package function collisions, isolating colliding functions across distinct directory packages under `__p{pkg_id}__{name}` while allowing complementary cross-package overloads (`abs(Int)` + `abs(Float)`) to merge cleanly.
+
+### D-26 · Pure Directory-as-Package Model (Go-Style)
+- **1 Directory = 1 Package**:
+  - Every non-test `.taut` / `.taut.md` file in the same directory belongs to a single package whose default namespace name is the directory name (zero per-file `package` header boilerplate).
+  - Files in the same directory share package-private (non-`pub`) declarations directly with zero intra-package `import`s, allowing large modules (e.g. `std/ai/kernels/*.taut`) to split freely across cohesive files without breaking callers or inflating visibility.
+  - Duplicate function/const signatures inside the same directory package fail closed with `E0202`; independent modules requiring separate namespaces live in separate subdirectories.
+- **Strict Directory-Only Imports (`E0110`) & Standalone Scripts**:
+  - All `import` statements resolve exclusively to directory packages (`import pkg.subpkg`, `import pkg.subpkg as alias`, `import pkg.subpkg.{A, B}`, `import pkg.subpkg.*`) or exported items within a directory package (`import std.text.contains`).
+  - File-level imports (`import dir.file` where `dir/file.taut` is a source file rather than a directory package) fail closed with **`E0110`** and actionable directory guidance.
+  - Standalone single-file CLI scripts outside `taut.toml`-governed packages (e.g. `examples/*.taut`, scratch scripts) remain directly runnable via `taut run/check/build file.taut`.
+- **3-Level Orthogonal Visibility**:
+  - Default (no modifier): **directory package-private** (shared across all `.taut` and `*_test.taut` files in the same directory; invisible outside).
+  - `pub(pkg)`: **manifest-root private** (visible across sibling subdirectories under the same `taut.toml` or `std/` root; rejected externally with `E0105`).
+  - `pub`: **publicly exported**.
+- **Canonical `std/` Package Hierarchy**:
+  - Cohesive packages live in single directories (`std.core`, unified `std.collections`, unified `std.nn`, `std.text`, `std.math`, `std.sync`, `std.proof`, `std.testing`, `std.web`, `std.freestanding`, `std.crypto`, `std.ffi`, `std.lock`, `std.log`, `std.mem`, `std.random`, `std.regex`, `std.simd`, `std.time`, `std.verify`, `std.evolve`), eliminating `<dir>/<dir>.taut` stutter imports.
+  - Independent FFI/domain sub-packages live in Go-style subdirectories (`std.encoding.*`, `std.net.*`, `std.os.*`, `std.db.*`, `std.ai.{bpe,cli,gguf,hal,kernels,llm,server}`, `std.gpu.*`, `std.math.{decimal,fft,linalg,numerics}`, `std.nn.gpu*`, `std.ui.*`, `std.interop.*`, `std.web.static`).

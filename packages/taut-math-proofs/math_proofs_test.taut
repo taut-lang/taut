@@ -1,26 +1,20 @@
 // packages/taut-math-proofs/math_proofs_test.taut
 // End-to-end verification + runtime tests for `packages/taut-math-proofs`.
 
-import number_theory as nt
-import sequences_and_order as seq
-import algebraic_structures as alg
-import algebraic_structures.{Rat}
-import proof_kernel_ref as pkr
-
 @test
 fn test_verified_number_theory_and_gcd() {
-    assert nt.gcd(48, 18) == 6
-    assert nt.gcd(17, 13) == 1
-    assert nt.lcm(12, 18) == 36
+    assert gcd(48, 18) == 6
+    assert gcd(17, 13) == 1
+    assert lcm(12, 18) == 36
 }
 
 @test
 fn test_verified_inductive_sequences() {
-    assert seq.sum_to(10) == 55
-    assert 2 * seq.sum_to(10) == 10 * 11
-    assert seq.sum_odds(7) == 49
-    assert seq.pow2(10) == 1024
-    assert seq.abs_int(-42) == 42
+    assert sum_to(10) == 55
+    assert 2 * sum_to(10) == 10 * 11
+    assert sum_odds(7) == 49
+    assert pow2(10) == 1024
+    assert abs_int(-42) == 42
 }
 
 @test
@@ -39,41 +33,41 @@ fn test_verified_exact_rational_arithmetic() {
 @test
 fn test_self_hosted_verified_proof_kernel_ref() {
     // 1. Farkas 1-var & 2-var UNSAT certificates (accept valid UNSAT, reject SAT!)
-    assert pkr.check_farkas_1var_unsat(1, 3, -1, -4, 1, 1)
-    assert !pkr.check_farkas_1var_unsat(1, 4, -1, -3, 1, 1)
-    assert pkr.check_farkas_2var_unsat(1, 0, 2, 0, 1, 3, -1, -1, -6, 1, 1, 1)
-    assert !pkr.check_farkas_2var_unsat(1, 0, 2, 0, 1, 3, -1, -1, -5, 1, 1, 1)
+    assert check_farkas_1var_unsat(1, 3, -1, -4, 1, 1)
+    assert !check_farkas_1var_unsat(1, 4, -1, -3, 1, 1)
+    assert check_farkas_2var_unsat(1, 0, 2, 0, 1, 3, -1, -1, -6, 1, 1, 1)
+    assert !check_farkas_2var_unsat(1, 0, 2, 0, 1, 3, -1, -1, -5, 1, 1, 1)
 
     // 2. Multi-constraint vector Farkas checker (bounds-eliminated loop)
-    assert pkr.check_farkas_vec_unsat([1, -1], [2, -4], [1, 1])
-    assert !pkr.check_farkas_vec_unsat([1, -1], [4, -2], [1, 1])
+    assert check_farkas_vec_unsat([1, -1], [2, -4], [1, 1])
+    assert !check_farkas_vec_unsat([1, -1], [4, -2], [1, 1])
 
     // 3. BV 8-bit unsigned no-wrap checker
-    assert pkr.check_bv_add_no_wrap_u8(0, 100, 0, 150, 0, 250)
-    assert !pkr.check_bv_add_no_wrap_u8(0, 200, 0, 100, 0, 255)
+    assert check_bv_add_no_wrap_u8(0, 100, 0, 150, 0, 250)
+    assert !check_bv_add_no_wrap_u8(0, 200, 0, 100, 0, 255)
 
     // 4. RUP literal evaluation & conflict detection
     let assign = [0, 1, -1]
-    assert pkr.eval_lit(1, assign) == 1
-    assert pkr.eval_lit(-1, assign) == -1
-    assert pkr.eval_lit(2, assign) == -1
-    assert pkr.check_2clause_conflict(-1, 2, assign)
-    assert !pkr.check_2clause_conflict(1, 2, assign)
+    assert eval_lit(1, assign) == 1
+    assert eval_lit(-1, assign) == -1
+    assert eval_lit(2, assign) == -1
+    assert check_2clause_conflict(-1, 2, assign)
+    assert !check_2clause_conflict(1, 2, assign)
 
     // 5. General multi-var Farkas matrix checker (2 vars, 3 rows: x<=2, y<=3, -x-y<=-6)
-    assert pkr.check_farkas_matrix_unsat(2, 3, [1, 0, 0, 1, -1, -1], [2, 3, -6], [1, 1, 1])
-    assert !pkr.check_farkas_matrix_unsat(2, 3, [1, 0, 0, 1, -1, -1], [2, 3, -5], [1, 1, 1])
+    assert check_farkas_matrix_unsat(2, 3, [1, 0, 0, 1, -1, -1], [2, 3, -6], [1, 1, 1])
+    assert !check_farkas_matrix_unsat(2, 3, [1, 0, 0, 1, -1, -1], [2, 3, -5], [1, 1, 1])
 
     // 6. General BV bounds checker (Add u8 no-wrap, BitAnd nonneg, LShr, forbid disjointness)
-    assert pkr.check_bv_bounds_unsat(0, 0, 255, 0, 120, 0, 120, 0, 240, true, true, 241, 255)
-    assert !pkr.check_bv_bounds_unsat(0, 0, 255, 0, 200, 0, 100, 0, 255, true, false, 0, 0)
-    assert pkr.check_bv_bounds_unsat(3, 0, 1000, 0, 512, 127, 127, 0, 127, true, false, 0, 0)
-    assert pkr.check_bv_bounds_unsat(4, 0, 1000, 0, 127, 1, 1, 0, 63, true, false, 0, 0)
+    assert check_bv_bounds_unsat(0, 0, 255, 0, 120, 0, 120, 0, 240, true, true, 241, 255)
+    assert !check_bv_bounds_unsat(0, 0, 255, 0, 200, 0, 100, 0, 255, true, false, 0, 0)
+    assert check_bv_bounds_unsat(3, 0, 1000, 0, 512, 127, 127, 0, 127, true, false, 0, 0)
+    assert check_bv_bounds_unsat(4, 0, 1000, 0, 127, 1, 1, 0, 63, true, false, 0, 0)
 
     // 7. Full EUF Congruence Closure checker: x==y |- f(x)==f(y), but x==y !|- f(x)==g(y)
     // Nodes: 0=x, 1=y, 2=f(0), 3=f(1), 4=g(1)
-    assert pkr.check_euf_congruence_unsat(5, [-1, -1, 0, 0, 1], [-1, -1, 0, 1, 1], [-1, -1, -1, -1, -1], [0], [1], 2, 3)
-    assert !pkr.check_euf_congruence_unsat(
+    assert check_euf_congruence_unsat(5, [-1, -1, 0, 0, 1], [-1, -1, 0, 1, 1], [-1, -1, -1, -1, -1], [0], [1], 2, 3)
+    assert !check_euf_congruence_unsat(
         5,
         [-1, -1, 0, 0, 1],
         [-1, -1, 0, 1, 1],
@@ -86,14 +80,14 @@ fn test_self_hosted_verified_proof_kernel_ref() {
 
     // 8. Full RUP multi-clause refutation checker:
     // Base clauses: (1), (-1, 2), (-2, 3), (-3) -> derived RUP lemma: ()
-    assert pkr.check_rup_refutation(3, [1, -1, 2, -2, 3, -3], [0, 1, 3, 5, 6], [1, 2, 2, 1, 0], 4)
+    assert check_rup_refutation(3, [1, -1, 2, -2, 3, -3], [0, 1, 3, 5, 6], [1, 2, 2, 1, 0], 4)
     // SAT formula (drop -3): (1), (-1, 2), (-2, 3) -> empty clause MUST be rejected!
-    assert !pkr.check_rup_refutation(3, [1, -1, 2, -2, 3], [0, 1, 3, 5], [1, 2, 2, 0], 3)
+    assert !check_rup_refutation(3, [1, -1, 2, -2, 3], [0, 1, 3, 5], [1, 2, 2, 0], 3)
 
     // 9. Dependent-type kernel equality & congruence checks
-    assert pkr.check_dep_eq_refl(7, 7)
-    assert !pkr.check_dep_eq_refl(7, 8)
-    assert pkr.check_dep_eq_sym(5, 5, true)
-    assert pkr.check_dep_eq_trans(5, 5, 5, true, true)
-    assert pkr.check_dep_congr_succ(5, 5, true)
+    assert check_dep_eq_refl(7, 7)
+    assert !check_dep_eq_refl(7, 8)
+    assert check_dep_eq_sym(5, 5, true)
+    assert check_dep_eq_trans(5, 5, 5, true, true)
+    assert check_dep_congr_succ(5, 5, true)
 }

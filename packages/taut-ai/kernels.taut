@@ -1,7 +1,7 @@
 // packages/taut-ai/kernels.taut — Formally Verified AI Operators & Polyglot Python/DLPack Exports
 // Standalone ecosystem package (extractable to independent Git repo per ADR-0008).
 
-import std.core.types
+import std.core as types
 import std.math
 import std.ffi
 

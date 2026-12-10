@@ -1,9 +1,9 @@
 // packages/taut-game/engine.taut — Zero-GC Generational ECS World, Fixed-Timestep & RenderGraph Core
 // Built on `std/collections/store.taut` (ABA-safe generational handles) with deterministic Perceus RC.
 
-import std.core.types
-import std.collections.store
-import std.text.builder
+import std.core as types
+import std.collections as store
+import std.text as builder
 
 pub record Transform2D {
     x Float

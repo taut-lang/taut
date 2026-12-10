@@ -3,8 +3,8 @@
 // Strictly rejects overlong encodings, UTF-16 surrogates (U+D800..U+DFFF), codepoints > U+10FFFF,
 // truncated multi-byte sequences, and stray continuation bytes.
 
-import std.core.types
-import std.core.ops
+import std.core as types
+import std.core as ops
 import std.mem
 
 @inline

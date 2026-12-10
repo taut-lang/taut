@@ -12,7 +12,7 @@
 //   [q] / Esc  Restore terminal and exit cleanly with 0 leaks
 
 import std.os.io
-import std.text.text
+import std.text
 import std.ui.vdom as vd
 import std.ui.openui
 import std.ui.tui

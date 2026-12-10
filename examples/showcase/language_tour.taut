@@ -11,8 +11,8 @@
 // Then scroll to the bottom and uncomment ANY of the 4 "TRY BREAKING IT" lines to see
 // Taut catch bugs at compile time with caret highlights & Z3 counterexamples!
 
-import std.core.types
-import std.text.text
+import std.core as types
+import std.text
 import std.encoding.serde
 import std.encoding.json
 import std.os.io

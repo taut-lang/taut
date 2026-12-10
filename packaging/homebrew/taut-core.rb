@@ -39,11 +39,11 @@ class Taut < Formula
     assert_match version.to_s, shell_output("#{bin}/taut --version")
 
     (testpath/"percent.taut").write <<~TAUT
-      import std.core.types
+      import std.core
 
       pub type Percent = Int where 0 <= self && self <= 100
 
-      pub pure fn remaining(used Percent) types.NonNegative {
+      pub pure fn remaining(used Percent) core.NonNegative {
         100 - used
       }
 

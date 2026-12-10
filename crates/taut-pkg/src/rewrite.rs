@@ -49,6 +49,14 @@ pub(super) fn resolve_qualified_symbol(
             }
         }
     }
+    // Dotted reference whose root is a direct alias (e.g. mangled local enum `Color.Red` -> `__p2__Color.Red`)
+    if let Some((head, tail)) = full.split_once('.') {
+        if !bindings.namespaces.contains_key(head) {
+            if let Some((direct, pkgs)) = bindings.direct_aliases.get(head) {
+                return Some((format!("{}.{}", direct, tail), pkgs.clone()));
+            }
+        }
+    }
     None
 }
 
@@ -534,30 +542,6 @@ pub(super) fn rewrite_expr_bindings(
         if let Some(full) = flatten_field_chain(expr) {
             let root_ident = full.split('.').next().unwrap_or("");
             if !locals.contains(root_ident) {
-                if let Some(dot) = full.rfind('.') {
-                    let prefix = &full[..dot];
-                    let leaf = &full[dot + 1..];
-                    if let Some(exp) = bindings.namespaces.get(prefix)
-                        && let Some(mods) = exp.ambiguous_symbols.get(leaf)
-                    {
-                        attr_diags.push(ComptimeDiagnostic {
-                            code: "E0202".into(),
-                            message: format!(
-                                "ambiguous reference `{}`: exported with colliding signature by multiple modules in `{}` ({})",
-                                full,
-                                prefix,
-                                mods.join(", ")
-                            ),
-                            span: expr.span,
-                            notes: vec![format!(
-                                "import and qualify the specific module (e.g. `{}.{}`)",
-                                mods.first().map(|s| s.as_str()).unwrap_or("mod"),
-                                leaf
-                            )],
-                        });
-                        return;
-                    }
-                }
                 if let Some((resolved, pkgs)) = resolve_qualified_symbol(&full, bindings) {
                     record_qualified_span(vis, expr.span, pkgs);
                     if let Some((head, tail)) = resolved.split_once('.') {

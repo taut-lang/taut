@@ -7,11 +7,11 @@
 //   1. Verified Taut LLVM -O3 CPU kernel
 //   2. Compiler-Generated 16x16 Shared-Memory Tiled Apple Silicon Metal GPU kernel + AST-Fused Bias+ReLU (`gpu_embedded_msl()`)
 
-import std.core.types
-import std.text.text
+import std.core as types
+import std.text
 import std.os.io
-import std.gpu.metal.gpu
-import std.time.time
+import std.gpu.metal as gpu
+import std.time
 
 @gpu.struct("std430")
 pub record GemmDims {

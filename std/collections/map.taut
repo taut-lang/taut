@@ -9,10 +9,10 @@
 //   - Zero entry copying on `rehash`, O(1) COW `keys()` / `values()`, O(1) in-place `set`/`insert`/`remove` via Perceus `rc == 1`
 //   - Z3-verified `NonNegative` `count` / `used` invariants!
 
-import std.core.types
-import std.core.ops
-import std.core.iter
-import std.text.text
+import std.core as types
+import std.core as ops
+import std.core as iter
+import std.text
 import std.mem
 
 pub record Map[K ops.Hash + ops.Eq, V] {

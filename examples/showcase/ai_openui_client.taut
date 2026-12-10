@@ -18,8 +18,8 @@
 // Connect to local Ollama / OpenAI SSE:
 //   TAUT_LLM_BASE_URL=http://127.0.0.1:11434/v1/chat/completions TAUT_LLM_MODEL=qwen2.5 /tmp/ai_openui_client
 
-import std.core.types
-import std.text.text
+import std.core as types
+import std.text
 import std.encoding.json
 import std.os.io
 import std.os.http
@@ -29,7 +29,7 @@ import std.ui.tui
 import std.ui.layout
 import std.ui.scene as scn
 import std.os.env
-import std.text.builder
+import std.text as builder
 
 pure fn synthesize_offline_openui(prompt Text) Text {
     if prompt.contains("k8s") || prompt.contains("kube") || prompt.contains("cluster") {

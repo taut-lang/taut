@@ -1,5 +1,5 @@
 // apps/taut-ai-bench/pure_taut/pure_vllm.taut
-// 100% Pure-Taut vLLM-Grade High-Concurrency Serving Engine — Composed with PyTorch-Style `gpu_nn.taut`!
+// 100% Pure-Taut vLLM-Grade High-Concurrency Serving Engine — Composed with PyTorch-Style `taut`!
 //
 // ZERO llama.cpp, ZERO vLLM/Python, ZERO MPSGraph, ZERO raw kernel boilerplate in model logic:
 //   - Built cleanly on `LlamaModel.load(VarBuilder.from_gguf(...))` + `Sequential` (`List[dyn GpuModule]`)
@@ -13,19 +13,18 @@
 //   PURE_BENCH_MODE=vllm       /tmp/pure_taut_ai   # Built-in B=1,4,8,16 + Prefix Cache bench
 //   PURE_BENCH_MODE=vllm_serve /tmp/pure_taut_ai   # Live OpenAI HTTP/1.1 + SSE server on TAUT_VLLM_ADDR
 
-import std.core.types
+import std.core as types
+import std.gpu.common.*
 import std.os.io
-import std.text.text as txt
-import std.text.builder
+import std.text as txt
+import std.text as builder
 import std.encoding.serde
 import std.encoding.json
 import std.net.http
 import std.net.reactor as rct
-import gpu_rt
-import formats.pure_gguf
-import formats.tensor_nn
-import formats.vllm_scheduler
-import gpu_nn
+import formats as pure_gguf
+import formats as tensor_nn
+import formats as vllm_scheduler
 import std.os.env
 import std.os.net
 
@@ -57,8 +56,8 @@ pub record PendingHttpConn {
 pub record PureVllmEngine {
     mmap_buf   Int
     meta       pure_gguf.GgufModelMeta
-    model      gpu_nn.LlamaModel
-    ctx        gpu_nn.GpuContext
+    model      LlamaModel
+    ctx        GpuContext
     pool       vllm_scheduler.PagedBlockPool
     num_blocks Int
     // Persistent I/O & PagedAttention metadata buffers
@@ -79,28 +78,28 @@ pub record PureVllmEngine {
 }
 
 pub fn pure_vllm_load(model_path Text, num_blocks Int) Result[PureVllmEngine, Text] {
-    let pipes = gpu_rt.ai_compile_pipelines()?
-    let mmap_buf = gpu_rt.gpu_mmap_file(model_path)
+    let pipes = ai_compile_pipelines()?
+    let mmap_buf = gpu_mmap_file(model_path)
     if mmap_buf == 0 {
         return Err("Failed to mmap GGUF file: " ++ model_path)
     }
-    let fsize = gpu_rt.gpu_mmap_size(mmap_buf)
+    let fsize = gpu_mmap_size(mmap_buf)
     let hdr_len = if fsize < 12582912 { fsize } else { 12582912 }
-    let hdr_bytes = gpu_rt.gpu_mmap_read_bytes(mmap_buf, 0, hdr_len)
+    let hdr_bytes = gpu_mmap_read_bytes(mmap_buf, 0, hdr_len)
     let meta = match pure_gguf.parse_gguf_full(hdr_bytes) {
         Ok(m) => m
         Err(e) => {
-            gpu_rt.gpu_buf_free(mmap_buf)
+            gpu_buf_free(mmap_buf)
             return Err(e)
         }
     }
 
     // PyTorch / Candle-style hierarchical weight loading via `VarBuilder`!
     let vb = tensor_nn.VarBuilder.from_gguf(mmap_buf, meta)
-    let model = match gpu_nn.LlamaModel.load(vb, meta) {
+    let model = match LlamaModel.load(vb, meta) {
         Ok(m) => m
         Err(e) => {
-            gpu_rt.gpu_buf_free(mmap_buf)
+            gpu_buf_free(mmap_buf)
             return Err(e)
         }
     }
@@ -118,14 +117,14 @@ pub fn pure_vllm_load(model_path Text, num_blocks Int) Result[PureVllmEngine, Te
     let sk_e2 = 2 * VLLM_MAX_PREFILL * meta.d_ff
     let split_bytes = (if sk_e1 > sk_e2 { sk_e1 } else { sk_e2 }) * 4
 
-    let b_kpool = gpu_rt.gpu_buf_alloc(kv_pool_bytes)
-    let b_vpool = gpu_rt.gpu_buf_alloc(kv_pool_bytes)
-    let b_pos = gpu_rt.gpu_buf_alloc(VLLM_MAX_PREFILL * 4)
-    let b_slots = gpu_rt.gpu_buf_alloc(VLLM_MAX_PREFILL * 4)
-    let b_bt = gpu_rt.gpu_buf_alloc(VLLM_MAX_BATCH * VLLM_MAX_BLKS_PER_SEQ * 4)
-    let b_slens = gpu_rt.gpu_buf_alloc(VLLM_MAX_BATCH * 4)
+    let b_kpool = gpu_buf_alloc(kv_pool_bytes)
+    let b_vpool = gpu_buf_alloc(kv_pool_bytes)
+    let b_pos = gpu_buf_alloc(VLLM_MAX_PREFILL * 4)
+    let b_slots = gpu_buf_alloc(VLLM_MAX_PREFILL * 4)
+    let b_bt = gpu_buf_alloc(VLLM_MAX_BATCH * VLLM_MAX_BLKS_PER_SEQ * 4)
+    let b_slens = gpu_buf_alloc(VLLM_MAX_BATCH * 4)
 
-    var ctx = gpu_nn.GpuContext.new(pipes, arena_bytes, split_bytes, VLLM_MAX_BATCH)
+    var ctx = GpuContext.new(pipes, arena_bytes, split_bytes, VLLM_MAX_BATCH)
     ctx.b_kpool = b_kpool
     ctx.b_vpool = b_vpool
     ctx.kv_layer_bytes = kv_layer_bytes
@@ -147,11 +146,11 @@ pub fn pure_vllm_load(model_path Text, num_blocks Int) Result[PureVllmEngine, Te
         ctx,
         pool = vllm_scheduler.kv_pool_new(nb),
         num_blocks = nb,
-        b_x = gpu_rt.gpu_buf_alloc(VLLM_MAX_PREFILL * d * 4),
-        b_logits = gpu_rt.gpu_buf_alloc(VLLM_MAX_BATCH * meta.vocab_size * 4),
+        b_x = gpu_buf_alloc(VLLM_MAX_PREFILL * d * 4),
+        b_logits = gpu_buf_alloc(VLLM_MAX_BATCH * meta.vocab_size * 4),
         b_kpool,
         b_vpool,
-        b_pids = gpu_rt.gpu_buf_alloc(VLLM_MAX_PREFILL * 4),
+        b_pids = gpu_buf_alloc(VLLM_MAX_PREFILL * 4),
         b_pos,
         b_slots,
         b_bt,
@@ -165,16 +164,16 @@ pub fn pure_vllm_load(model_path Text, num_blocks Int) Result[PureVllmEngine, Te
 
 pub fn pure_vllm_free(e PureVllmEngine) {
     e.ctx.free()
-    gpu_rt.gpu_buf_free(e.b_x)
-    gpu_rt.gpu_buf_free(e.b_logits)
-    gpu_rt.gpu_buf_free(e.b_kpool)
-    gpu_rt.gpu_buf_free(e.b_vpool)
-    gpu_rt.gpu_buf_free(e.b_pids)
-    gpu_rt.gpu_buf_free(e.b_pos)
-    gpu_rt.gpu_buf_free(e.b_slots)
-    gpu_rt.gpu_buf_free(e.b_bt)
-    gpu_rt.gpu_buf_free(e.b_slens)
-    gpu_rt.gpu_buf_free(e.mmap_buf)
+    gpu_buf_free(e.b_x)
+    gpu_buf_free(e.b_logits)
+    gpu_buf_free(e.b_kpool)
+    gpu_buf_free(e.b_vpool)
+    gpu_buf_free(e.b_pids)
+    gpu_buf_free(e.b_pos)
+    gpu_buf_free(e.b_slots)
+    gpu_buf_free(e.b_bt)
+    gpu_buf_free(e.b_slens)
+    gpu_buf_free(e.mmap_buf)
 }
 
 /// Prefix-Cached PagedAttention Prompt Prefill via composed `LlamaModel` (`Sequential` of 16 `LlamaBlock`s)!
@@ -225,28 +224,28 @@ pub fn vllm_prefill_seq(inout eng PureVllmEngine, inout req VllmReq) Bool {
         bi += 1
     }
 
-    let t0 = gpu_rt.gpu_now_ms()
-    gpu_rt.gpu_buf_write_i32(eng.b_pids, 0, tok_i32)
-    gpu_rt.gpu_buf_write_i32(eng.b_pos, 0, pos_i32)
-    gpu_rt.gpu_buf_write_i32(eng.b_slots, 0, slot_i32)
-    gpu_rt.gpu_buf_write_i32(eng.b_bt, 0, bt_i32)
+    let t0 = gpu_now_ms()
+    gpu_buf_write_i32(eng.b_pids, 0, tok_i32)
+    gpu_buf_write_i32(eng.b_pos, 0, pos_i32)
+    gpu_buf_write_i32(eng.b_slots, 0, slot_i32)
+    gpu_buf_write_i32(eng.b_bt, 0, bt_i32)
 
     // 3. Execute composed `LlamaModel` in ONE single Metal CommandBuffer!
     eng.ctx.reset_arena()
-    eng.ctx.exec_mode = gpu_nn.EXEC_PREFILL
+    eng.ctx.exec_mode = EXEC_PREFILL
     eng.ctx.prefill_start = cached_len
 
     let x_dst = tensor_nn.GpuTensor.view_2d(eng.b_x, 0, tensor_nn.DTYPE_F32, n_new, eng.meta.d_model)
     let logits_dst = tensor_nn.GpuTensor.view_2d(eng.b_logits, 0, tensor_nn.DTYPE_F32, 1, eng.meta.vocab_size)
 
-    gpu_rt.gpu_cmd_begin()
+    gpu_cmd_begin()
     let x = eng.model.embed.forward_batch(eng.ctx, eng.b_pids, n_new, x_dst)
     eng.model.forward_argmax(eng.ctx, x, logits_dst, true)
-    gpu_rt.gpu_cmd_commit_wait()
+    gpu_cmd_commit_wait()
 
-    let tok_out = gpu_rt.gpu_buf_read_i32(eng.ctx.b_tok, 0, 1)
+    let tok_out = gpu_buf_read_i32(eng.ctx.b_tok, 0, 1)
     let first_tok = tok_out[0] as Int
-    let t1 = gpu_rt.gpu_now_ms()
+    let t1 = gpu_now_ms()
 
     // 4. Seal every newly populated full 16-token prompt block into the Radix Prefix Cache!
     let full_blks = n_prompt / vllm_scheduler.KV_BLOCK_SIZE
@@ -309,30 +308,30 @@ pub fn vllm_decode_batch(inout eng PureVllmEngine, inout active List[VllmReq]) L
         si += 1
     }
 
-    let t0 = gpu_rt.gpu_now_ms()
-    gpu_rt.gpu_buf_write_i32(eng.b_pids, 0, tok_i32)
-    gpu_rt.gpu_buf_write_i32(eng.b_pos, 0, pos_i32)
-    gpu_rt.gpu_buf_write_i32(eng.b_slots, 0, slot_i32)
-    gpu_rt.gpu_buf_write_i32(eng.b_slens, 0, slen_i32)
-    gpu_rt.gpu_buf_write_i32(eng.b_bt, 0, bt_i32)
+    let t0 = gpu_now_ms()
+    gpu_buf_write_i32(eng.b_pids, 0, tok_i32)
+    gpu_buf_write_i32(eng.b_pos, 0, pos_i32)
+    gpu_buf_write_i32(eng.b_slots, 0, slot_i32)
+    gpu_buf_write_i32(eng.b_slens, 0, slen_i32)
+    gpu_buf_write_i32(eng.b_bt, 0, bt_i32)
 
     eng.ctx.reset_arena()
-    eng.ctx.exec_mode = if b == 1 { gpu_nn.EXEC_DECODE_B1 } else { gpu_nn.EXEC_DECODE_BATCH }
+    eng.ctx.exec_mode = if b == 1 { EXEC_DECODE_B1 } else { EXEC_DECODE_BATCH }
 
     let x_dst = tensor_nn.GpuTensor.view_2d(eng.b_x, 0, tensor_nn.DTYPE_F32, b, eng.meta.d_model)
     let logits_dst = tensor_nn.GpuTensor.view_2d(eng.b_logits, 0, tensor_nn.DTYPE_F32, b, eng.meta.vocab_size)
 
-    gpu_rt.gpu_cmd_begin()
+    gpu_cmd_begin()
     let x = if b == 1 {
         eng.model.embed.forward_single(eng.ctx, tok_i32[0] as Int, x_dst)
     } else {
         eng.model.embed.forward_batch(eng.ctx, eng.b_pids, b, x_dst)
     }
     eng.model.forward_argmax(eng.ctx, x, logits_dst, false)
-    gpu_rt.gpu_cmd_commit_wait()
+    gpu_cmd_commit_wait()
 
-    let toks_i32 = gpu_rt.gpu_buf_read_i32(eng.ctx.b_tok, 0, b)
-    let t1 = gpu_rt.gpu_now_ms()
+    let toks_i32 = gpu_buf_read_i32(eng.ctx.b_tok, 0, b)
+    let t1 = gpu_now_ms()
     eng.total_dec_ms = eng.total_dec_ms + (t1 - t0)
 
     var out List[Int] = []
@@ -706,7 +705,7 @@ pub fn run_pure_vllm_server() Int {
     let addr_env = env.Env.get("TAUT_VLLM_ADDR").unwrap_or("")
     let addr = if len(addr_env) > 0 { addr_env } else { "127.0.0.1:18910" }
 
-    let t0 = gpu_rt.gpu_now_ms()
+    let t0 = gpu_now_ms()
     var eng = match pure_vllm_load(model_path, 384) {
         Ok(e) => e
         Err(err) => {
@@ -714,7 +713,7 @@ pub fn run_pure_vllm_server() Int {
             return 1
         }
     }
-    let load_ms = gpu_rt.gpu_now_ms() - t0
+    let load_ms = gpu_now_ms() - t0
 
     // Warm up Metal shader cache (both B=1 GEMV and B=2 batched MMA pipelines!)
     let warm_toks = pure_gguf.gguf_encode_llama3_chat(eng.meta, "You are helpful.", "Hi")
@@ -760,9 +759,9 @@ pub fn run_pure_vllm_server() Int {
     }
     reactor.register(lfd, rct.EVENT_READ, lfd)
     let port = net.raw_tcp_local_port(lfd)
-    let rss = gpu_rt.gpu_rss_mb()
-    io.println("=== 100% PURE-TAUT vLLM ENGINE READY (`gpu_nn.taut` Sequential LlamaModel) ===")
-    io.println("URL: http://127.0.0.1:" ++ txt.from_int(port) ++ " | GPU: " ++ gpu_rt.gpu_device_name() ++
+    let rss = gpu_rss_mb()
+    io.println("=== 100% PURE-TAUT vLLM ENGINE READY (`taut` Sequential LlamaModel) ===")
+    io.println("URL: http://127.0.0.1:" ++ txt.from_int(port) ++ " | GPU: " ++ gpu_device_name() ++
         " | Layers: " ++ txt.from_int(eng.model.blocks.depth()) ++
         " | Load: " ++ f"{load_ms:.1f}" ++ " ms | RSS: " ++ txt.from_int(rss) ++
         " MiB | Blocks: " ++ txt.from_int(eng.num_blocks) ++ " (" ++ txt.from_int(eng.num_blocks * vllm_scheduler.KV_BLOCK_SIZE) ++ " KV toks)")
@@ -823,7 +822,7 @@ pub fn run_pure_vllm_server() Int {
                             status = "ok",
                             engine = "pure-taut-vllm",
                             model = "Llama-3.2-1B-Q8_0",
-                            rss_mb = gpu_rt.gpu_rss_mb(),
+                            rss_mb = gpu_rss_mb(),
                             active = len(active),
                             waiting = len(waiting),
                             blocks_used = vllm_scheduler.kv_pool_used_blocks(eng.pool),
@@ -854,7 +853,7 @@ pub fn run_pure_vllm_server() Int {
                             blocks_used = vllm_scheduler.kv_pool_used_blocks(eng.pool),
                             blocks_cached = vllm_scheduler.kv_pool_cached_blocks(eng.pool),
                             arena_peak_kb = eng.ctx.arena.peak_bytes / 1024,
-                            rss_mb = gpu_rt.gpu_rss_mb(),
+                            rss_mb = gpu_rss_mb(),
                         })
                         vllm_send_http(c.fd, 200, "OK", "application/json", body)
                         net.raw_close(c.fd)
@@ -873,7 +872,7 @@ pub fn run_pure_vllm_server() Int {
                             seq_len = 0,
                             cached_len = 0,
                             last_tok = 0,
-                            t_arrive_ms = gpu_rt.gpu_now_ms(),
+                            t_arrive_ms = gpu_now_ms(),
                             t_first_ms = 0.0,
                         }
                         next_req_id += 1
@@ -1017,7 +1016,7 @@ fn run_batch_level(
         i += 1
     }
 
-    let t_start = gpu_rt.gpu_now_ms()
+    let t_start = gpu_now_ms()
     var active List[VllmReq] = []
     var total_cached = 0
     var pi = 0
@@ -1039,7 +1038,7 @@ fn run_batch_level(
         }
         pi += 1
     }
-    let t_after_pref = gpu_rt.gpu_now_ms()
+    let t_after_pref = gpu_now_ms()
     let prefill_total_ms = t_after_pref - t_start
 
     var first_reply = ""
@@ -1069,7 +1068,7 @@ fn run_batch_level(
         }
         active = next_active
     }
-    let t_end = gpu_rt.gpu_now_ms()
+    let t_end = gpu_now_ms()
     let dec_ms = t_end - t_after_pref
     let e2e_ms = t_end - t_start
     let dec_gen = total_gen - batch_size
@@ -1090,7 +1089,7 @@ pub fn run_pure_vllm_bench() Int {
     let model_env = env.Env.get("PURE_LLAMA_MODEL").unwrap_or("")
     let model_path = if len(model_env) > 0 { model_env } else { "/tmp/models/v14/Llama-3.2-1B-Instruct-Q8_0.gguf" }
 
-    let t_load0 = gpu_rt.gpu_now_ms()
+    let t_load0 = gpu_now_ms()
     var eng = match pure_vllm_load(model_path, 384) {
         Ok(e) => e
         Err(e) => {
@@ -1098,7 +1097,7 @@ pub fn run_pure_vllm_bench() Int {
             return 1
         }
     }
-    let load_ms = gpu_rt.gpu_now_ms() - t_load0
+    let load_ms = gpu_now_ms() - t_load0
 
     let sys_msg = "You are a concise and accurate computer science assistant."
     let prompts List[Text] = [
@@ -1115,8 +1114,8 @@ pub fn run_pure_vllm_bench() Int {
     run_batch_level(eng, sys_msg, prompts, 1, 8, true)
     run_batch_level(eng, sys_msg, prompts, 4, 8, true)
 
-    io.println("=== 100% PURE-TAUT vLLM (`gpu_nn.taut` Sequential LlamaModel + PagedAttention + Radix Prefix Cache) ===")
-    io.println(f"GPU: {gpu_rt.gpu_device_name()} | Load: {load_ms:.1f} ms | Blocks: {eng.num_blocks} | Arena Peak: {eng.ctx.arena.peak_bytes / 1024} KiB")
+    io.println("=== 100% PURE-TAUT vLLM (`taut` Sequential LlamaModel + PagedAttention + Radix Prefix Cache) ===")
+    io.println(f"GPU: {gpu_device_name()} | Load: {load_ms:.1f} ms | Blocks: {eng.num_blocks} | Arena Peak: {eng.ctx.arena.peak_bytes / 1024} KiB")
 
     let (ttft1, dtps1, etps1, gen1, _, reply1) = run_batch_level(eng, sys_msg, prompts, 1, 64, true)
     io.println(f"B=1  (single): avg_TTFT={ttft1:.1f} ms | Decode={dtps1:.1f} tok/s | E2E={etps1:.1f} tok/s | gen={gen1}")
@@ -1134,7 +1133,7 @@ pub fn run_pure_vllm_bench() Int {
     let long_sys = "You are an expert systems architect specializing in formal verification, compiler design, GPU compute shaders, Apple Silicon Metal simdgroup matrix multiplication, PagedAttention memory allocators, continuous batching schedulers, zero-copy memory-mapped tensor loaders, and low-latency network servers. Always respond with crystal-clear technical precision, cite exact hardware constraints such as unified memory bandwidth, cache line alignment, threadgroup occupancy, and register pressure, and keep every explanation strictly concise and grounded in real measurements."
     let (ttft_cold, _, _, _, c_cold, _) = run_batch_level(eng, long_sys, [prompts[0]], 1, 16, true)
     let (ttft_warm, _, _, _, c_warm, _) = run_batch_level(eng, long_sys, [prompts[1]], 1, 16, false)
-    let rss = gpu_rt.gpu_rss_mb()
+    let rss = gpu_rss_mb()
     io.println(f"Prefix Cache (long sys): Cold TTFT={ttft_cold:.1f} ms (saved={c_cold} tok) -> Warm Hit TTFT={ttft_warm:.1f} ms (saved={c_warm} tok, arena_peak={eng.ctx.arena.peak_bytes / 1024} KiB, RSS={rss} MiB)")
 
     let metric_json = json.to_json_string(VllmBenchMetric {

@@ -2,7 +2,7 @@
 // Packs entity transforms, velocities, inverse masses, and bounding radii into parallel dense
 // arrays for cache-friendly hot-loop integration and O(N^2) narrowphase collision sweeps.
 
-import std.core.types
+import std.core as types
 
 pub record ArchetypePhysicsTable {
     px       List[Float]

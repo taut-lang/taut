@@ -71,7 +71,7 @@ pure fn reup(current OldOrder, retained_note Option[Text], prev_arch Option[Lega
     fs::create_dir(&dir).unwrap();
     let path = serde_json::to_string(&dir.join("orders.sqlite")).unwrap();
     let program = format!(
-        "import std.db.sqlite\nimport std.text.text\nimport std.os.io\n{functions}\n{}\npub fn main() Int {{ match exercise({path}, {}) {{ Ok(n) => n Err(e) => {{ io.println(e); -1 }} }} }}",
+        "import std.db.sqlite\nimport std.text\nimport std.os.io\n{functions}\n{}\npub fn main() Int {{ match exercise({path}, {}) {{ Ok(n) => n Err(e) => {{ io.println(e); -1 }} }} }}",
         include_str!("fixtures/order_storage.taut"),
         serde_json::to_string(&ddl).unwrap()
     );

@@ -8,10 +8,10 @@
 //   - Matches TLC 2.19 distinct reachable state count (245 states for 3 parallel tools)
 //   - Catches both safety (`allow_partial_emit = true`) and liveness (unfair handler) negative controls!
 
-import std.core.types
-import std.core.ops
-import std.collections.map
-import std.collections.set
+import std.core as types
+import std.core as ops
+import std.collections as map
+import std.collections as set
 import std.verify
 
 pub enum BarrierAgentState {

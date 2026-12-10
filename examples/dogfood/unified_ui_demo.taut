@@ -9,13 +9,13 @@
 //                         -> Real Apple Silicon Metal GPU offscreen RGBA8 hardware render!
 
 import std.os.io
-import std.text.text
+import std.text
 import std.ui.vdom
 import std.ui.openui
 import std.ui.tui
 import std.ui.layout
 import std.ui.scene as scn
-import std.gpu.metal.gpu
+import std.gpu.metal as gpu
 
 pure fn px_ch(rgba Bytes, width Int, x Int, y Int, ch Int) Int {
     rgba[(y * width + x) * 4 + ch] as Int

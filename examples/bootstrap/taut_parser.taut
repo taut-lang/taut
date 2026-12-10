@@ -4,8 +4,8 @@
 // pretty-prints canonical formatted Taut source back out.
 // Zero external dependencies; Perceus RC leak-free (`live_objects == 0`).
 
-import std.text.text
-import std.text.builder
+import std.text
+import std.text as builder
 
 // Token kinds
 const TK_EOF    Int = 0

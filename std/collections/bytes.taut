@@ -1,17 +1,17 @@
 // Taut Standard Library — Compact 1-Byte `Bytes` & Zero-Copy RC `BytesSlice`
 
-import std.core.types
+import std.core as types
 
 impl Bytes {
-    pub fn new(cap types.NonNegative) Bytes {
+    pub pure fn new(cap types.NonNegative) Bytes {
         bytes_new(cap)
     }
 
-    pub fn with_capacity(cap types.NonNegative) Bytes {
+    pub pure fn with_capacity(cap types.NonNegative) Bytes {
         bytes_new(cap)
     }
 
-    pub fn zeroed(n types.NonNegative) Bytes {
+    pub pure fn zeroed(n types.NonNegative) Bytes {
         bytes_filled(n, 0)
     }
 

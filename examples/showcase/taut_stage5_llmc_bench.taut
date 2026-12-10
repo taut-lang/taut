@@ -9,11 +9,11 @@
 //   #12  streaming_cache  — Automatic Liveness-Driven 64B Full-Cacheline Streaming Burst (`CachePolicy::Streaming` / `__ldcs`)
 //   #13  zero1_spmd       — Automatic ZeRO-1 Optimizer Sharding (`spmd=4`: ReduceScatter + 1/4 AdamW + AllGather, -75% opt VRAM!)
 
-import std.core.types
+import std.core as types
 import std.os.io
-import std.text.text
+import std.text
 import std.gpu.tensor
-import std.gpu.metal.gpu
+import std.gpu.metal as gpu
 
 // =========================================================================
 // 5 Pure Declarative `@gpu.graph` Workloads (ZERO GPU code, exact logical dims!)

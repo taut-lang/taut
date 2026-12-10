@@ -114,15 +114,15 @@ pub fn main() Int { 0 }
             std::process::id()
         ));
         let _ = std::fs::remove_dir_all(&tmp);
-        std::fs::create_dir_all(tmp.join("acme")).unwrap();
-        std::fs::create_dir_all(tmp.join("beta")).unwrap();
+        std::fs::create_dir_all(tmp.join("acme/http")).unwrap();
+        std::fs::create_dir_all(tmp.join("beta/rpc")).unwrap();
         std::fs::write(
             tmp.join("taut.toml"),
             "[package]\nname = \"demo_domains\"\nversion = \"0.1.0\"\n",
         )
         .unwrap();
         std::fs::write(
-            tmp.join("acme/http.taut"),
+            tmp.join("acme/http/http.taut"),
             r#"
 pub attr route(path Text)
 
@@ -133,7 +133,7 @@ pub comptime fn http_routes_count() Int {
         )
         .unwrap();
         std::fs::write(
-            tmp.join("beta/rpc.taut"),
+            tmp.join("beta/rpc/rpc.taut"),
             r#"
 pub attr route(path Text)
 
@@ -235,15 +235,16 @@ pub fn calculate_discount(x Int) Int {
             std::process::id()
         ));
         let _ = std::fs::remove_dir_all(&tmp);
-        std::fs::create_dir_all(tmp.join("internal")).unwrap();
-        std::fs::create_dir_all(tmp.join("facade")).unwrap();
+        std::fs::create_dir_all(tmp.join("internal/core")).unwrap();
+        std::fs::create_dir_all(tmp.join("internal/secret")).unwrap();
+        std::fs::create_dir_all(tmp.join("facade/api")).unwrap();
         std::fs::write(
             tmp.join("taut.toml"),
             "[package]\nname = \"reexp\"\nversion = \"0.1.0\"\n",
         )
         .unwrap();
         std::fs::write(
-            tmp.join("internal/core.taut"),
+            tmp.join("internal/core/core.taut"),
             r#"
 pub attr tagged(label Text)
 
@@ -258,7 +259,7 @@ pub pure fn make_item(v Int) ItemVal {
         )
         .unwrap();
         std::fs::write(
-            tmp.join("internal/secret.taut"),
+            tmp.join("internal/secret/secret.taut"),
             r#"
 pub attr hidden_tag(label Text)
 
@@ -266,10 +267,10 @@ pub pure fn secret_num() Int { 99 }
 "#,
         )
         .unwrap();
-        // `facade/api.taut` publicly re-exports `internal.core` (`pub import`),
+        // `facade/api/api.taut` publicly re-exports `internal.core` (`pub import`),
         // while keeping `internal.secret` a PRIVATE `import` (must NOT re-export!).
         std::fs::write(
-            tmp.join("facade/api.taut"),
+            tmp.join("facade/api/api.taut"),
             r#"
 pub import reexp.internal.core.{tagged, ItemVal, make_item}
 import reexp.internal.secret
@@ -326,24 +327,23 @@ pub fn bad() Int { 0 }
         )
         .expect("bad_attr test must parse");
         let bad_rep = check_program(&bad_prog);
-        // Multi-file directory sibling order-independence: `pkg/a_user.taut` (alphabetically
-        // first) imports `ext.helper`, which imports sibling `pkg/z_facade.taut` (`pub import`).
-        // Phase 1b must populate `z_facade.taut`'s re-exports BEFORE `a_user.taut` loads `ext.helper`!
+        // Transitive directory-package `pub import` re-export chain (`dirpkg -> extpkg -> dirpkg_facade -> internal/core`).
         let _ = std::fs::create_dir_all(tmp.join("dirpkg"));
+        let _ = std::fs::create_dir_all(tmp.join("dirpkg_facade"));
         let _ = std::fs::create_dir_all(tmp.join("extpkg"));
         std::fs::write(
-            tmp.join("dirpkg/z_facade.taut"),
+            tmp.join("dirpkg_facade/facade.taut"),
             "pub import reexp.internal.core as core\n",
         )
         .unwrap();
         std::fs::write(
             tmp.join("extpkg/helper.taut"),
-            "import reexp.dirpkg.z_facade as zf\n\n@zf.tagged(\"ext\")\npub pure fn ext_val() Int { 7 }\n",
+            "import reexp.dirpkg_facade as zf\n\n@zf.tagged(\"ext\")\npub pure fn ext_val() Int { 7 }\n",
         )
         .unwrap();
         std::fs::write(
             tmp.join("dirpkg/a_user.taut"),
-            "import reexp.extpkg.helper\n\npub fn run_dir() Int { helper.ext_val() }\n",
+            "import reexp.extpkg as helper\n\npub fn run_dir() Int { helper.ext_val() }\n",
         )
         .unwrap();
         let dir_prog = taut_pkg::load_package(
@@ -1665,7 +1665,7 @@ pub fn main(v NonEmpty[0]) Int {
         .unwrap();
         std::fs::write(
             pkg_a.join("main.taut"),
-            "import pkg_a.sub.secret\npub fn main() Int { secret.pkg_secret(35) }\n",
+            "import pkg_a.sub as secret\npub fn main() Int { secret.pkg_secret(35) }\n",
         )
         .unwrap();
         std::fs::write(
@@ -1675,7 +1675,7 @@ pub fn main(v NonEmpty[0]) Int {
         .unwrap();
         std::fs::write(
             pkg_b.join("main.taut"),
-            "import pkg_a.sub.secret\npub fn main() Int { secret.pkg_secret(1) }\n",
+            "import pkg_a.sub as secret\npub fn main() Int { secret.pkg_secret(1) }\n",
         )
         .unwrap();
         std::fs::write(
@@ -1685,7 +1685,7 @@ pub fn main(v NonEmpty[0]) Int {
         .unwrap();
         std::fs::write(
             pkg_c.join("main.taut"),
-            "import pkg_a.sub.secret\npub fn main() Int { secret.public_api(1) }\n",
+            "import pkg_a.sub as secret\npub fn main() Int { secret.public_api(1) }\n",
         )
         .unwrap();
 

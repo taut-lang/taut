@@ -1,8 +1,8 @@
 // Taut Standard Library — Layer 1: std/text/text.taut
 // Idiomatic OOP methods on `Text` & `Int`, verified slice contracts, and `Display` impls.
 
-import std.core.types
-import std.core.ops
+import std.core as types
+import std.core as ops
 
 pub pure fn str_slice_checked(s Text, start types.NonNegative, end types.NonNegative) Text
     requires start <= end

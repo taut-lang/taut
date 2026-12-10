@@ -1475,7 +1475,11 @@ impl CheckerCtx {
                             smt_premises,
                         );
                     }
-                    let iter_ty = self.resolve_base_type(&self.infer_expr_type(iter, var_types));
+                    let iter_ty = if matches!(iter.kind, ExprKind::Range { .. }) {
+                        named_ty("Range")
+                    } else {
+                        self.resolve_base_type(&self.infer_expr_type(iter, var_types))
+                    };
                     // Pre-compute loop-body variable types including `binding` so method calls on
                     // the loop element receiver resolve `inout` arguments accurately.
                     let mut mut_scan_types = var_types.clone();

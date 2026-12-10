@@ -4,18 +4,17 @@
 //   - O(log n + k) pruned `range(lo, hi)` queries and O(n) sorted `to_list()`
 //   - Set algebra: `union_with`, `intersection`, `difference`.
 
-import std.core.types
-import std.core.ops
-import std.core.iter
-import std.collections.ordered_map
+import std.core as types
+import std.core as ops
+import std.core as iter
 
 pub record OrderedSet[T ops.Ord] {
-    inner ordered_map.OrderedMap[T, Bool]
+    inner OrderedMap[T, Bool]
 }
 
 impl[T ops.Ord] OrderedSet[T] {
     pub pure fn new() OrderedSet[T] {
-        OrderedSet { inner = ordered_map.OrderedMap[T, Bool].new() }
+        OrderedSet { inner = OrderedMap[T, Bool].new() }
     }
 
     pub pure fn from_list(xs List[T]) OrderedSet[T] {
@@ -137,7 +136,7 @@ impl[T ops.Ord] OrderedSet[T] {
 
 /// Lazy O(log n)-space sorted iterator over `OrderedSet[T]`.
 pub record OrderedSetIter[T ops.Ord] {
-    inner ordered_map.OrderedMapIter[T, Bool]
+    inner OrderedMapIter[T, Bool]
 }
 
 impl[T ops.Ord] iter.Iterator for OrderedSetIter[T] {

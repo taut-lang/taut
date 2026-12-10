@@ -1,14 +1,14 @@
 // packages/taut-web/service.taut — Formally Verified Web/Server Contracts, Rate Limiter & SQL Safety
 // Standalone ecosystem package (extractable to independent Git repo per ADR-0008).
 
-import std.core.types
-import std.core.ops
+import std.core as types
+import std.core as ops
 import std.encoding.serde
 import std.encoding.json
-import std.text.builder
+import std.text as builder
 import std.db.ddl as db
 import std.math
-import std.text.text
+import std.text
 
 pub attr api_endpoint(spec Text)
 

@@ -5,9 +5,9 @@
 //
 // Feeds its emitted `.ll` directly to `clang -O3` to build & execute a native binary with ZERO Rust!
 
-import std.core.types
-import std.text.text
-import std.text.builder
+import std.core as types
+import std.text
+import std.text as builder
 import std.os.io
 
 // =========================================================================

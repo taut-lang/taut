@@ -26,7 +26,7 @@
 // 1. 声明全局物理锁序格（@lock.lattice 枚举变体顺序即编译期全序）
 
 import std.lock
-import std.sync.topology as sync
+import std.sync as sync
 
 @lock.lattice
 pub enum KernelLocks {
@@ -111,7 +111,7 @@ flowchart TD
 ```taut,ignore
 // 1. 小型时间敏感投影 → 编译器自动推导绑定 SnapshotReplace (ETag + validUntil)
 
-import std.sync.topology as sync
+import std.sync as sync
 
 @sync.view("device.surface")
 view DeviceSurfaceView from DeviceStateAuthority {

@@ -2,7 +2,7 @@
 // Statically proven zero-heap-allocation hot-path collision primitives (Sphere, Capsule, AABB3)
 // and Newtonian impulse resolution for jitter-free 60/120fps physics ticks.
 
-import std.core.types
+import std.core as types
 import std.math
 import std.mem
 

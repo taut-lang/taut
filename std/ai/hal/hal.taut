@@ -1,0 +1,187 @@
+// std/ai/hal.taut — AI LLM Pipeline Wrappers over the Canonical Cross-Platform `std.gpu.common.hal`
+//
+// Hardware HAL bindings (`tn_gpu_*`, Metal + CUDA) live in `std.gpu.common.hal`.
+// All GPU shaders are compiled directly from Pure-Taut `@gpu.kernel`s in `std/ai/kernels.taut`
+// via `gpu_embedded_msl()` (Metal) or `gpu_embedded_cuda()` (CUDA).
+
+import std.core as types
+import std.core as ops
+import std.ai.kernels
+pub import std.gpu.common as hal
+
+pub fn ai_backend_kind() Int { hal.gpu_backend_kind() }
+pub fn ai_gpu_init() Bool { hal.gpu_init() }
+pub fn ai_gpu_device_name() Text { hal.gpu_device_name() }
+pub fn ai_gpu_vram_mb() Int { hal.gpu_vram_mb() }
+pub fn ai_now_ms() Float { hal.gpu_now_ms() }
+pub fn ai_rss_mb() Int { hal.gpu_rss_mb() }
+pub fn ai_mmap_file(path Text) Int { hal.gpu_mmap_file(path) }
+pub fn ai_mmap_size(h Int) Int { hal.gpu_mmap_size(h) }
+pub fn ai_buf_alloc(byte_len Int) Int { hal.gpu_buf_alloc(byte_len) }
+pub fn ai_buf_free(h Int) { hal.gpu_buf_free(h) }
+pub fn ai_cmd_begin() Bool { hal.gpu_cmd_begin() }
+pub fn ai_cmd_commit_wait() Bool { hal.gpu_cmd_commit_wait() }
+pub fn ai_fd_open(path Text, nocache Bool) Int { hal.gpu_fd_open(path, nocache) }
+pub fn ai_fd_pread_buf(fd Int, file_off Int, buf_h Int, buf_off Int, byte_len Int) Int {
+    hal.gpu_fd_pread_buf(fd, file_off, buf_h, buf_off, byte_len)
+}
+pub fn ai_fd_close(fd Int) { hal.gpu_fd_close(fd) }
+pub fn ai_mmap_read_bytes(h Int, byte_off Int, byte_len Int) Bytes { hal.gpu_mmap_read_bytes(h, byte_off, byte_len) }
+pub fn ai_buf_write_f32(h Int, byte_off Int, xs List[Float32]) { hal.gpu_buf_write_f32(h, byte_off, xs) }
+pub fn ai_buf_read_f32(h Int, byte_off Int, count Int) List[Float32] { hal.gpu_buf_read_f32(h, byte_off, count) }
+pub fn ai_buf_write_i32(h Int, byte_off Int, xs List[Int32]) { hal.gpu_buf_write_i32(h, byte_off, xs) }
+pub fn ai_buf_read_i32(h Int, byte_off Int, count Int) List[Int32] { hal.gpu_buf_read_i32(h, byte_off, count) }
+pub fn ai_buf_write_bytes(h Int, byte_off Int, data Bytes) { hal.gpu_buf_write_bytes(h, byte_off, data) }
+pub fn ai_write_file_bytes(path Text, data Bytes) Bool { hal.gpu_write_file_bytes(path, data) }
+pub fn ai_dispatch(
+    pipe_h Int,
+    b0 Int = 0, o0 Int = 0,
+    b1 Int = 0, o1 Int = 0,
+    b2 Int = 0, o2 Int = 0,
+    b3 Int = 0, o3 Int = 0,
+    b4 Int = 0, o4 Int = 0,
+    b5 Int = 0, o5 Int = 0,
+    n_bufs Int = 0,
+    p0 Int = 0, p1 Int = 0, p2 Int = 0, p3 Int = 0,
+    p4 Int = 0, p5 Int = 0, p6 Int = 0, p7 Int = 0,
+    f0 Float = 0.0, f1 Float = 0.0, f2 Float = 0.0, f3 Float = 0.0,
+    gx Int = 1, gy Int = 1, gz Int = 1,
+    tx Int = 1, ty Int = 1, tz Int = 1,
+) Bool {
+    hal.gpu_dispatch(
+        pipe_h,
+        b0, o0, b1, o1, b2, o2, b3, o3, b4, o4, b5, o5,
+        n_bufs,
+        p0, p1, p2, p3, p4, p5, p6, p7,
+        f0, f1, f2, f3,
+        gx, gy, gz, tx, ty, tz,
+    )
+}
+pub fn ai_dispatch_typed(
+    pipe_h Int,
+    params Bytes,
+    b0 Int = 0, o0 Int = 0,
+    b1 Int = 0, o1 Int = 0,
+    b2 Int = 0, o2 Int = 0,
+    b3 Int = 0, o3 Int = 0,
+    b4 Int = 0, o4 Int = 0,
+    b5 Int = 0, o5 Int = 0,
+    n_bufs Int = 0,
+    gx Int = 1, gy Int = 1, gz Int = 1,
+    tx Int = 1, ty Int = 1, tz Int = 1,
+) Bool {
+    hal.gpu_dispatch_typed(
+        pipe_h, params,
+        b0, o0, b1, o1, b2, o2, b3, o3, b4, o4, b5, o5,
+        n_bufs, gx, gy, gz, tx, ty, tz,
+    )
+}
+pub pure fn ai_ceil_div(a Int, b Int) Int { hal.ceil_div(a, b) }
+
+@derive(Default)
+pub record LlmPipelines {
+    lib                  Int
+    embed_q8_0           Int
+    embed_q4_0           Int
+    embed_q6_k           Int
+    embed_q8_0_batch     Int
+    embed_q4_0_batch     Int
+    embed_q6_k_batch     Int
+    rmsnorm              Int
+    rmsnorm_f16          Int
+    q8_0_gemv            Int
+    q4_0_gemv            Int
+    q4_1_gemv            Int
+    q6_k_gemv            Int
+    q4_0_gemv_qkv        Int
+    q8_0_gemv_qkv        Int
+    q4_0_gate_up_swiglu  Int
+    q8_0_gate_up_swiglu  Int
+    gemv_f32             Int
+    q8_0_gemm_mma        Int
+    q8_0_gemm_batch_mma  Int
+    q4_0_gemm_batch_mma  Int
+    q4_1_gemm_batch_mma  Int
+    q4_0_gemm_small_b    Int
+    q4_1_gemm_small_b    Int
+    q8_0_gemm_small_b    Int
+    precompute_rope_inv  Int
+    rope_gqa_decode      Int
+    splitk_reduce        Int
+    rope_kv              Int
+    rope_kv_batch        Int
+    gqa_attn             Int
+    gqa_prefill_attn     Int
+    paged_kv_scatter     Int
+    paged_gqa_decode     Int
+    swiglu_mul           Int
+    swiglu_mul_f16       Int
+    add_vec              Int
+    argmax_s1            Int
+    argmax_s2            Int
+    moe_topk_router      Int
+    moe_expert_accum     Int
+}
+
+fn pipe_get(lib Int, name Text) Int {
+    hal.gpu_pipe_get(lib, name)
+}
+
+pub fn ai_compile_llm_pipelines() Result[LlmPipelines, Text] {
+    if !ai_gpu_init() {
+        return Err("Failed to initialize GPU runtime (Metal/CUDA unavailable)")
+    }
+    let is_metal = ai_backend_kind() == 1
+    let src = if is_metal { gpu_embedded_msl() } else { gpu_embedded_cuda() }
+    let lib = hal.gpu_lib_compile(src)
+    if lib == 0 {
+        return Err("Failed to compile Pure-Taut GPU kernels")
+    }
+    let p = LlmPipelines {
+        lib,
+        embed_q8_0          = pipe_get(lib, "k_embed_q8_0"),
+        embed_q4_0          = pipe_get(lib, "k_embed_q4_0"),
+        embed_q6_k          = pipe_get(lib, "k_embed_q6_k"),
+        embed_q8_0_batch    = pipe_get(lib, "k_embed_q8_0_batch"),
+        embed_q4_0_batch    = pipe_get(lib, "k_embed_q4_0_batch"),
+        embed_q6_k_batch    = pipe_get(lib, "k_embed_q6_k_batch"),
+        rmsnorm             = pipe_get(lib, "k_rmsnorm"),
+        rmsnorm_f16         = pipe_get(lib, "k_rmsnorm_f16"),
+        q8_0_gemv           = pipe_get(lib, "k_q8_0_gemv"),
+        q4_0_gemv           = pipe_get(lib, "k_q4_0_gemv"),
+        q4_1_gemv           = pipe_get(lib, "k_q4_1_gemv"),
+        q6_k_gemv           = pipe_get(lib, "k_q6_k_gemv"),
+        q4_0_gemv_qkv       = pipe_get(lib, "k_q4_0_gemv_qkv"),
+        q8_0_gemv_qkv       = pipe_get(lib, "k_q8_0_gemv_qkv"),
+        q4_0_gate_up_swiglu = pipe_get(lib, "k_q4_0_gate_up_swiglu"),
+        q8_0_gate_up_swiglu = pipe_get(lib, "k_q8_0_gate_up_swiglu"),
+        gemv_f32            = pipe_get(lib, "k_gemv_f32"),
+        q8_0_gemm_mma       = if is_metal { pipe_get(lib, "k_q8_0_gemm_mma") } else { 0 },
+        q8_0_gemm_batch_mma = if is_metal { pipe_get(lib, "k_q8_0_gemm_batch_mma") } else { 0 },
+        q4_0_gemm_batch_mma = if is_metal { pipe_get(lib, "k_q4_0_gemm_batch_mma") } else { 0 },
+        q4_1_gemm_batch_mma = if is_metal { pipe_get(lib, "k_q4_1_gemm_batch_mma") } else { 0 },
+        q4_0_gemm_small_b   = pipe_get(lib, "k_q4_0_gemm_small_b"),
+        q4_1_gemm_small_b   = pipe_get(lib, "k_q4_1_gemm_small_b"),
+        q8_0_gemm_small_b   = pipe_get(lib, "k_q8_0_gemm_small_b"),
+        precompute_rope_inv = pipe_get(lib, "k_precompute_rope_inv"),
+        rope_gqa_decode     = pipe_get(lib, "k_rope_gqa_decode"),
+        splitk_reduce       = pipe_get(lib, "k_splitk_reduce"),
+        rope_kv             = pipe_get(lib, "k_rope_kv_write"),
+        rope_kv_batch       = pipe_get(lib, "k_rope_kv_batch"),
+        gqa_attn            = pipe_get(lib, "k_gqa_attn"),
+        gqa_prefill_attn    = pipe_get(lib, "k_gqa_prefill_attn"),
+        paged_kv_scatter    = pipe_get(lib, "k_paged_kv_scatter"),
+        paged_gqa_decode    = pipe_get(lib, "k_paged_gqa_decode"),
+        swiglu_mul          = pipe_get(lib, "k_swiglu_mul"),
+        swiglu_mul_f16      = pipe_get(lib, "k_swiglu_mul_f16"),
+        add_vec             = pipe_get(lib, "k_add_vec"),
+        argmax_s1           = pipe_get(lib, "k_argmax_stage1"),
+        argmax_s2           = pipe_get(lib, "k_argmax_stage2"),
+        moe_topk_router     = pipe_get(lib, "k_moe_topk_router"),
+        moe_expert_accum    = pipe_get(lib, "k_moe_expert_accum"),
+    }
+    if p.q4_0_gemv == 0 || p.q8_0_gemv == 0 || p.rmsnorm == 0 || p.gqa_attn == 0 || p.moe_topk_router == 0 {
+        return Err("Failed to create core Pure-Taut LLM/MoE GPU compute pipelines")
+    }
+    Ok(p)
+}

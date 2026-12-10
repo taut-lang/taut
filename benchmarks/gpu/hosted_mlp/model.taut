@@ -1,6 +1,6 @@
 import std.gpu.runtime
 import std.gpu.tensor
-import std.time.time
+import std.time
 import std.os.env
 
 pub fn main() Int {

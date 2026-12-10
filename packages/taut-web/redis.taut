@@ -1,9 +1,9 @@
 // packages/taut-web/redis.taut — Pure-Taut Redis RESP2/RESP3 Wire Codec & Client Helpers
 // Zero external dependencies, deterministic Perceus RC (live=0).
 
-import std.core.types
-import std.text.text
-import std.text.builder
+import std.core as types
+import std.text
+import std.text as builder
 
 pub enum RespValue {
     RespSimple(Text)

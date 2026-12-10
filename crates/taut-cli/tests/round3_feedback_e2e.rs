@@ -132,62 +132,53 @@ pub fn empty_loop_bad(seed Int where self >= 0 && self <= 1000) Int {
     );
 
     // =========================================================================
-    // 2. File-Scoped Private Functions & Consts in Multi-File Packages (`E0202`)
+    // 2. D-26 Directory-as-Package Isolation & Shared Package-Private Helpers
     // =========================================================================
-    let target_pkg = tmp.join("target_pkg");
-    fs::create_dir_all(&target_pkg).unwrap();
+    //   1. Separate directory packages (`aarch64/`, `riscv32/`, `xtensa/`) isolate private
+    //      helpers `rule`/`TAG` and `pub fn` cleanly with zero E0202.
+    //   2. Files inside the SAME directory share one package namespace (Go-style): a sibling file
+    //      uses private helpers directly without `import`, while duplicate definitions inside the
+    //      same directory fail closed with E0202.
+    let target_ws = tmp.join("target_ws");
+    fs::create_dir_all(target_ws.join("aarch64")).unwrap();
+    fs::create_dir_all(target_ws.join("riscv32")).unwrap();
+    fs::create_dir_all(target_ws.join("xtensa")).unwrap();
     fs::write(
-        target_pkg.join("taut.toml"),
-        "[package]\nname = \"target_pkg\"\nversion = \"0.1.0\"\n",
+        target_ws.join("taut.toml"),
+        "[package]\nname = \"target_ws\"\nversion = \"0.1.0\"\n",
     )
     .unwrap();
     fs::write(
-        target_pkg.join("aarch64.taut"),
-        r#"
-const TAG Int = 10
-
-pure fn rule(x Int) Int {
-    x + TAG
-}
-
-pub pure fn encode_aarch64(x Int) Int {
-    rule(x)
-}
-"#,
+        target_ws.join("aarch64/common.taut"),
+        "const TAG Int = 10\npure fn rule(x Int) Int { x + TAG }\n",
     )
     .unwrap();
     fs::write(
-        target_pkg.join("riscv32.taut"),
-        r#"
-const TAG Int = 200
-
-pure fn rule(x Int) Int {
-    x * 2 + TAG
-}
-
-pub pure fn encode_riscv32(x Int) Int {
-    rule(x)
-}
-"#,
+        target_ws.join("aarch64/encode.taut"),
+        "pub pure fn encode(x Int) Int { rule(x) }\n",
     )
     .unwrap();
     fs::write(
-        target_pkg.join("xtensa.taut"),
+        target_ws.join("riscv32/riscv32.taut"),
+        "const TAG Int = 200\npure fn rule(x Int) Int { x * 2 + TAG }\npub pure fn encode(x Int) Int { rule(x) }\n",
+    )
+    .unwrap();
+    fs::write(
+        target_ws.join("xtensa/xtensa.taut"),
+        "const TAG Int = 3000\npure fn rule(x Int) Int { x * 3 + TAG }\npub pure fn encode(x Int) Int { rule(x) }\n",
+    )
+    .unwrap();
+    fs::write(
+        target_ws.join("main.taut"),
         r#"
-const TAG Int = 3000
-
-pure fn rule(x Int) Int {
-    x * 3 + TAG
-}
-
-pub pure fn encode_xtensa(x Int) Int {
-    rule(x)
-}
+import aarch64
+import riscv32
+import xtensa
 
 pub fn main() Int {
-    let a = encode_aarch64(1)
-    let r = encode_riscv32(2)
-    let x = encode_xtensa(3)
+    let a = aarch64.encode(1)
+    let r = riscv32.encode(2)
+    let x = xtensa.encode(3)
     print(a + r + x)
     0
 }
@@ -196,33 +187,32 @@ pub fn main() Int {
     .unwrap();
     let pkg_check = Command::new(taut_bin)
         .current_dir(repo_root)
-        .args(["check", target_pkg.to_str().unwrap()])
+        .args(["check", target_ws.to_str().unwrap()])
         .output()
-        .expect("check multi-file target_pkg");
+        .expect("check multi-package target_ws");
     assert!(
         pkg_check.status.success(),
-        "sibling files with same private `rule`/`TAG` must NOT collide with E0202:\nstdout={}\nstderr={}",
+        "separate directory packages with same private `rule`/`TAG` & `pub fn encode` must NOT collide:\nstdout={}\nstderr={}",
         String::from_utf8_lossy(&pkg_check.stdout),
         String::from_utf8_lossy(&pkg_check.stderr)
     );
-    // Execute to prove each file resolved its OWN private `rule` and `TAG`:
+    // Execute to prove each directory package resolved its OWN private `rule`/`TAG` and `pub fn encode`:
     // (1+10) + (2*2+200) + (3*3+3000) = 11 + 204 + 3009 = 3224!
     let pkg_run = Command::new(taut_bin)
         .current_dir(repo_root)
-        .args(["run", target_pkg.to_str().unwrap()])
+        .args(["run", target_ws.to_str().unwrap()])
         .output()
-        .expect("run target_pkg");
+        .expect("run target_ws");
     let pkg_run_out = String::from_utf8_lossy(&pkg_run.stdout);
     assert!(
         pkg_run.status.success() && pkg_run_out.contains("3224"),
-        "expected each file's private `rule`/`TAG` to sum to 3224:\nstdout={}\nstderr={}",
+        "expected each package's `encode`/`rule`/`TAG` to sum to 3224:\nstdout={}\nstderr={}",
         pkg_run_out,
         String::from_utf8_lossy(&pkg_run.stderr)
     );
 
-    // D-25 cross-module `pub fn` isolation: two sibling modules exporting `pub fn rule` with the
-    // same signature resolve cleanly under module-qualified calls (`a.rule` / `b.rule`), while an
-    // unqualified call `rule(...)` from a third sibling file MUST fail closed with E0202!
+    // Negative control: two files in the SAME directory defining identical `pub pure fn rule`
+    // share one package namespace under D-26 and MUST fail closed with E0202!
     let pub_dup_pkg = tmp.join("pub_dup_pkg");
     fs::create_dir_all(&pub_dup_pkg).unwrap();
     fs::write(
@@ -232,23 +222,6 @@ pub fn main() Int {
     .unwrap();
     fs::write(pub_dup_pkg.join("a.taut"), "pub pure fn rule(x Int) Int { x + 1 }\n").unwrap();
     fs::write(pub_dup_pkg.join("b.taut"), "pub pure fn rule(x Int) Int { x + 2 }\n").unwrap();
-    fs::write(
-        pub_dup_pkg.join("main.taut"),
-        "import a\nimport b\npub fn main() Int { a.rule(10) + b.rule(10) }\n",
-    )
-    .unwrap();
-    let pub_qual_run = Command::new(taut_bin)
-        .current_dir(repo_root)
-        .args(["run", pub_dup_pkg.to_str().unwrap()])
-        .output()
-        .expect("run qualified cross-module pub_dup_pkg");
-    assert!(
-        pub_qual_run.status.success()
-            && String::from_utf8_lossy(&pub_qual_run.stdout).contains("23"),
-        "module-qualified `a.rule(10) + b.rule(10)` must pass and return 23:\nstdout={}\nstderr={}",
-        String::from_utf8_lossy(&pub_qual_run.stdout),
-        String::from_utf8_lossy(&pub_qual_run.stderr)
-    );
     fs::write(
         pub_dup_pkg.join("main.taut"),
         "pub fn main() Int { rule(10) }\n",

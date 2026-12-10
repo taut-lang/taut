@@ -1,5 +1,5 @@
 // Benchmark 07: 51.2M 4-wide SIMD Float64x4 dot products (204.8M FP64 MACs)
-import std.simd.simd
+import std.simd
 pub fn main() Int {
     let n = 1024
     let reps = 50000

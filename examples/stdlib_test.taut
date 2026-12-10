@@ -9,12 +9,12 @@
 //   - Layer 3 (`std/os/*`): `SafeRelPath.parse()`, `Path.join()`, `MemFs.new()` / `OsFs.new()`,
 //     `dyn FileSystem`, `dyn Writer` + static `[W Writer]`, `Process.exec()`
 
-import std.core.types
-import std.core.ops
-import std.text.text
-import std.text.builder
-import std.collections.map
-import std.collections.set
+import std.core as types
+import std.core as ops
+import std.text
+import std.text as builder
+import std.collections as map
+import std.collections as set
 import std.encoding.serde
 import std.encoding.json
 import std.encoding.dotenv

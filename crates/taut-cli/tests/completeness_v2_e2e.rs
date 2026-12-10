@@ -164,7 +164,7 @@ fn layer1_six_gpu_backends_live_shader_emission_audit() {
     // 1. General compute kernel with @gpu.struct(std430), gpu_shared_f32, and gpu_barrier()
     //    verified statically (E0842 barrier uniformity + E0845 shared-memory race freedom).
     let compute_src = r#"
-import std.gpu
+import std.nn.gpu
 
 @gpu.struct(std430)
 pub record VecParams {
@@ -250,7 +250,7 @@ pub fn k_vec_scale_shared(inp List[Float32], inout out List[Float32], p VecParam
 
     // Backend 6: StableHLO MLIR (full 1D Float32 elementwise kernel)
     let hlo_src = r#"
-import std.gpu
+import std.nn.gpu
 
 @gpu.kernel
 pub fn k_pointwise_tanh_add(a List[Float32], b List[Float32], inout out List[Float32]) {

@@ -1,7 +1,7 @@
 // packages/taut-game/math3d.taut — GPU-Aligned `@ffi.repr(C)` 2D/3D Math & `@mem.no_heap` Frame Hot-Path
 // Designed to build 2D & 3D engines from scratch with zero GC pauses and Metal/Vulkan/WGSL ABI layout parity.
 
-import std.core.types
+import std.core as types
 import std.math
 import std.ffi
 import std.mem

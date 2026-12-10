@@ -8,9 +8,9 @@
 //   - Executes live on Apple Silicon Metal hardware & verifies 16/16 bit-exact match vs CPU!
 
 import std.os.io
-import std.text.text
+import std.text
 import std.gpu.tensor
-import std.gpu.metal.gpu
+import std.gpu.metal as gpu
 
 @gpu.struct("std430")
 pub record TiledDims {

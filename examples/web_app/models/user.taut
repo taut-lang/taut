@@ -1,5 +1,5 @@
 // Domain models with Taut refinement types + automatic streaming Serde / JsonSchema derivation!
-import std.core.types
+import std.core as types
 import std.encoding.serde
 import std.encoding.json
 

@@ -9,9 +9,9 @@
 //   taut build --opt O2 examples/showcase/llm_moe_bench.taut -o /tmp/taut_llm_moe_bench
 //   TAUT_MODEL=/tmp/models/v6/Llama-3.2-1B-Instruct-Q4_0.gguf /tmp/taut_llm_moe_bench
 
-import std.core.types
+import std.core as types
 import std.os.io
-import std.text.text
+import std.text
 import std.ai.llm as ai
 import std.os.env
 

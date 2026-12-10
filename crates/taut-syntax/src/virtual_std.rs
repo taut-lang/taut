@@ -10,38 +10,38 @@ use std::collections::BTreeMap;
 
 fn virtual_std_module(dotted: &str) -> Option<(&'static str, &'static str)> {
     match dotted {
-        "std.lock" | "std.lock.lock" => {
-            Some(("std.lock.lock", include_str!("../../../std/lock/lock.taut")))
+        "std.lock" => {
+            Some(("std.lock", include_str!("../../../std/lock/lock.taut")))
         }
-        "std.sync" | "std.sync.topology" => Some((
-            "std.sync.topology",
+        "std.sync" => Some((
+            "std.sync",
             include_str!("../../../std/sync/topology.taut"),
         )),
-        "std.gpu" | "std.gpu.attr" => {
-            Some(("std.gpu.attr", include_str!("../../../std/gpu/attr.taut")))
+        "std.gpu.attr" => {
+            Some(("std.gpu.attr", include_str!("../../../std/gpu/attr/attr.taut")))
         }
         "std.nn.gpu" => {
-            Some(("std.nn.gpu", include_str!("../../../std/nn/gpu.taut")))
+            Some(("std.nn.gpu", include_str!("../../../std/nn/gpu/gpu.taut")))
         }
-        "std.mem" | "std.mem.mem" => {
-            Some(("std.mem.mem", include_str!("../../../std/mem/mem.taut")))
+        "std.mem" => {
+            Some(("std.mem", include_str!("../../../std/mem/mem.taut")))
         }
-        "std.ffi" | "std.ffi.ffi" => {
-            Some(("std.ffi.ffi", include_str!("../../../std/ffi/ffi.taut")))
+        "std.ffi" => {
+            Some(("std.ffi", include_str!("../../../std/ffi/ffi.taut")))
         }
-        "std.verify" | "std.verify.verify" => Some((
-            "std.verify.verify",
+        "std.verify" => Some((
+            "std.verify",
             include_str!("../../../std/verify/verify.taut"),
         )),
-        "std.evolve" | "std.evolve.evolve" => Some((
-            "std.evolve.evolve",
+        "std.evolve" => Some((
+            "std.evolve",
             include_str!("../../../std/evolve/evolve.taut"),
         )),
-        "std.db" | "std.db.ddl" => {
-            Some(("std.db.ddl", include_str!("../../../std/db/ddl.taut")))
+        "std.db.ddl" => {
+            Some(("std.db.ddl", include_str!("../../../std/db/ddl/ddl.taut")))
         }
-        "std.proof" | "std.proof.proof" => {
-            Some(("std.proof.proof", include_str!("../../../std/proof/proof.taut")))
+        "std.proof" => {
+            Some(("std.proof", include_str!("../../../std/proof/proof.taut")))
         }
         _ => None,
     }

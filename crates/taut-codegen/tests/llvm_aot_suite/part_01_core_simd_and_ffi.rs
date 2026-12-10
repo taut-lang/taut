@@ -912,7 +912,7 @@ fn llvm_aot_sqlite3_check_constraints_and_openssl_tls_zero_leaks() {
 
     // Combine real SQLite3 CHECK constraint verification + OpenSSL TLS 1.3 handshake into ONE native binary!
     let tls_imports = if has_openssl {
-        "import std.net.tls\nimport std.net.http\nimport std.os.net\nimport std.sync.sync\n"
+        "import std.net.tls\nimport std.net.http\nimport std.os.net\nimport std.sync\n"
     } else {
         ""
     };

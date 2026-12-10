@@ -218,21 +218,21 @@ pub(super) fn lower(p: &mut Program) {
     if !std_function(
         p,
         "gpu_auto_linear_relu",
-        "std/gpu/runtime.taut",
-        include_str!("../../../std/gpu/runtime.taut"),
+        "std/gpu/runtime/runtime.taut",
+        include_str!("../../../std/gpu/runtime/runtime.taut"),
     ) || !std_function(
         p,
         "gpu_auto_mlp",
-        "std/gpu/runtime.taut",
-        include_str!("../../../std/gpu/runtime.taut"),
+        "std/gpu/runtime/runtime.taut",
+        include_str!("../../../std/gpu/runtime/runtime.taut"),
     ) || !["tensor2d_matmul", "tensor2d_add_relu", "tg_add", "tg_relu"]
         .iter()
         .all(|op| {
             std_function(
                 p,
                 op,
-                "std/gpu/tensor.taut",
-                include_str!("../../../std/gpu/tensor.taut"),
+                "std/gpu/tensor/tensor.taut",
+                include_str!("../../../std/gpu/tensor/tensor.taut"),
             )
         })
     {
@@ -256,11 +256,11 @@ mod tests {
     fn matching_function_names_do_not_replace_custom_implementations() {
         let reference = "pub fn tensor2d_matmul(x Int) Int { x + 1 }";
         let mut program = parse_with_file_id(reference, 0).unwrap();
-        program.source_files = vec!["/project/std/gpu/tensor.taut".into()];
+        program.source_files = vec!["/project/std/gpu/tensor/tensor.taut".into()];
         assert!(std_function(
             &program,
             "tensor2d_matmul",
-            "std/gpu/tensor.taut",
+            "std/gpu/tensor/tensor.taut",
             reference
         ));
         program.items = parse_with_file_id(&reference.replace("+ 1", "+ 2"), 0)
@@ -269,7 +269,7 @@ mod tests {
         assert!(!std_function(
             &program,
             "tensor2d_matmul",
-            "std/gpu/tensor.taut",
+            "std/gpu/tensor/tensor.taut",
             reference
         ));
 

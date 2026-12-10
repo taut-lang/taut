@@ -4,8 +4,8 @@
 // StableHLO MLIR graphs directly through Google's XLA TPU compiler onto TPU TensorCore MXU systolic
 // arrays (v2 / v4 / v5e / v5p / v6e Trillium). Enforces leak-free HBM lifetimes via `@linear`!
 
-import std.core.types
-import std.text.text
+import std.core as types
+import std.text
 import std.ffi
 
 pub const TPU_F32  Int = 0

@@ -2,11 +2,11 @@
 // Taut Host Client invoking Python PyTorch MPS Workers (`py_llm_worker.py` & `py_sd_worker.py`)
 // over localhost HTTP/1.1 — measures full end-to-end IPC + Python MPS inference latency!
 
-import std.core.types
+import std.core as types
 import std.os.io
 import std.os.net
-import std.text.text
-import std.time.time
+import std.text
+import std.time
 import std.os.env
 
 fn http_post_json(addr Text, path Text, body Text) Result[Text, Text] {

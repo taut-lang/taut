@@ -1,10 +1,10 @@
 // apps/taut-ai-bench/pure_taut/gpu_rt.taut
 // Pipeline Registry over the Canonical Cross-Platform `std.gpu.common.hal` + Taut `@gpu.kernel` Pipelines
 
-import std.core.types
-import kernels.ai_kernels
-pub import std.gpu.common.hal
-import std.gpu.common.hal.{gpu_init, gpu_lib_compile, gpu_pipe_get}
+import std.core as types
+import kernels as ai_kernels
+pub import std.gpu.common as hal
+import std.gpu.common.{gpu_init, gpu_lib_compile, gpu_pipe_get}
 
 pub record AiPipelines {
     lib                Int

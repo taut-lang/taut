@@ -5,10 +5,10 @@
 //           std/regex (Thompson NFA linear-time engine + ReDoS immunity),
 //           std/encoding/csv & std/encoding/url.
 
-import std.crypto.crypto
-import std.time.time
+import std.crypto
+import std.time
 import std.math.decimal
-import std.regex.regex
+import std.regex
 import std.encoding.csv
 import std.encoding.url
 

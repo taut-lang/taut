@@ -2,8 +2,8 @@
 // Supports O(depth) dispatch for static segments (`/health`), named params (`/users/:id`),
 // and wildcards (`/files/*path`), plus zero-dependency typed JSON/param extraction.
 
-import std.core.types
-import std.text.text
+import std.core as types
+import std.text
 import std.encoding.serde
 import std.encoding.json
 import std.net.http

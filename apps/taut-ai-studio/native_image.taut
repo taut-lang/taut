@@ -7,8 +7,8 @@
 //     checkered reflective studio floor, soft shadow ray, directional skylight + rim light)
 //   - 0 external dependencies, 0 Perceus RC leaks (`live=0`), works on Linux/macOS/Wasm32!
 
-import std.core.types
-import std.text.text
+import std.core as types
+import std.text
 import std.encoding.compress
 import std.ai.bpe
 
@@ -268,9 +268,9 @@ pub pure fn render_prompt_pbr_png(prompt Text, width ImageDim, height ImageDim) 
             }
 
             // Gamma approximation (sqrt-blended filmic tone)
-            rgb.push(ni_to_u8(cr))
-            rgb.push(ni_to_u8(cg))
-            rgb.push(ni_to_u8(cb))
+            rgb.push(ni_to_u8(cr) as UInt8)
+            rgb.push(ni_to_u8(cg) as UInt8)
+            rgb.push(ni_to_u8(cb) as UInt8)
             px += 1
         }
         py += 1

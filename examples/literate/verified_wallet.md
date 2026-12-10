@@ -22,7 +22,7 @@ Ordinary return values may be ignored without `let _ =`, while `Result[T, E]` an
 function marked `@must_use` must be handled or explicitly discarded via `discard <expr>`.
 
 ```taut
-import std.core.types
+import std.core as types
 
 @must_use("check transfer status before continuing")
 pub enum TransferStatus {

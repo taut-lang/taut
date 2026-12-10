@@ -9,7 +9,7 @@
 // ============================================================================
 
 import std.lock
-import std.sync.topology as sync
+import std.sync as sync
 import std.evolve
 import std.mem
 import std.verify

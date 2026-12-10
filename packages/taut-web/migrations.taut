@@ -1,10 +1,10 @@
 // packages/taut-web/migrations.taut — Verified Schema Migration Runner (Bridging `@derive(SqlDdl)` + SQLite)
 // Tracks applied migration versions idempotently in `_taut_migrations` and executes DDL inside transactions.
 
-import std.core.types
+import std.core as types
 import std.db.sqlite
-import std.text.text
-import std.text.builder
+import std.text
+import std.text as builder
 
 pub record MigrationStep {
     version types.Positive

@@ -114,7 +114,7 @@ vm.runInNewContext(fs.readFileSync("site/site.js", "utf8"), sb);
 const hl = sb.window.TautHighlight;
 if (!hl) throw new Error("Missing window.TautHighlight");
 for (const [lang, sample] of [
-  ["taut", "import std.nn.module\\npub pure fn f(x Matrix[4, 8]) Int { 0 }\\n"],
+  ["taut", "import std.nn\\npub pure fn f(x Matrix[4, 8]) Int { 0 }\\n"],
   ["python", "import torch\\ndef proj(x, w):\\n    # shape\\n    return x @ w\\n"],
   ["shell", "taut check examples/refinements/percent.taut\\n"],
 ]) {

@@ -5,12 +5,11 @@
 //   - O(1) `get` (promotes to MRU), `peek` (non-promoting), `put` (returns evicted `Option[(K, V)]`), `remove`, `clear`
 //   - Z3-verified `Positive` capacity & `NonNegative` `count` invariants.
 
-import std.core.types
-import std.core.ops
-import std.collections.map
+import std.core as types
+import std.core as ops
 
 pub record LruCache[K ops.Hash + ops.Eq, V] {
-    index     map.Map[K, Int]
+    index     Map[K, Int]
     keys      List[K]
     vals      List[V]
     prev      List[Int]
@@ -30,7 +29,7 @@ impl[K ops.Hash + ops.Eq, V] LruCache[K, V] {
         let en List[Int] = []
         let ef List[Int] = []
         LruCache {
-            index = map.Map[K, Int].with_capacity(cap),
+            index = Map[K, Int].with_capacity(cap),
             keys = ek,
             vals = ev,
             prev = ep,

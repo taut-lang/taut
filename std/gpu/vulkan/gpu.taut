@@ -3,7 +3,7 @@
 // Shares the exact same `@linear` resource discipline as `std/gpu/metal/gpu.taut` for Linux/Windows/MoltenVK.
 // Compiles and dispatches arbitrary SPIR-V compute pipelines emitted from pure-Taut `@gpu.kernel`.
 
-import std.core.types
+import std.core as types
 import std.ffi
 pub import std.gpu.attr as gpu
 

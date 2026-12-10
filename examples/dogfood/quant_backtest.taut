@@ -10,7 +10,7 @@ import std.math.decimal
 import std.ffi
 import std.mem
 import std.verify
-import std.simd.simd
+import std.simd
 
 pub type Range[LO Int, HI Int] = Int where self >= LO && self <= HI
 pub type PriceCents = Range[1, 1000000000]

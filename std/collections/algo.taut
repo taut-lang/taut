@@ -9,8 +9,8 @@
 //   - Binary search (`binary_search`, `lower_bound`, `upper_bound`), `is_sorted`, `dedup`,
 //     `contains_item`, `index_of_item`, `min_item`, `max_item`.
 
-import std.core.types
-import std.core.ops
+import std.core as types
+import std.core as ops
 import std.mem
 
 @mem.no_heap

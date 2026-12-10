@@ -11,11 +11,11 @@
 // Run (zero --c-src, zero --emit-msl needed!):
 //   ./target/release/taut build examples/dogfood/metal_fp16_tensor_demo.taut -o /tmp/metal_fp16 && /tmp/metal_fp16
 
-import std.core.types
+import std.core as types
 import std.os.io
-import std.text.text
+import std.text
 import std.gpu.tensor
-import std.gpu.metal.gpu
+import std.gpu.metal as gpu
 
 /// Single-source Mixed-Precision FP16 GEMM kernel (`device const half*` -> FP32 accum -> `device float*`).
 @gpu.kernel(workgroup_size = (8, 8, 1))

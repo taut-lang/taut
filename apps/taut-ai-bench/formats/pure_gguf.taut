@@ -2,5 +2,5 @@
 // Compatibility re-export backed by the canonical Pure-Taut GGUF v3 parser in `std.ai.gguf`
 // and zero-copy binary primitives in `std.nn.gguf` (zero duplicated parser code).
 
-pub import std.nn.gguf
+pub import std.nn as gguf
 pub import std.ai.gguf

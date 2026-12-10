@@ -6,8 +6,8 @@
 // and verifies exact hardware-rendered RGB values!
 
 import std.os.io
-import std.text.text
-import std.gpu.metal.gpu
+import std.text
+import std.gpu.metal as gpu
 
 pure fn px_channel(rgba Bytes, width Int, x Int, y Int, ch Int) Int {
     let offset = (y * width + x) * 4 + ch

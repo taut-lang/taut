@@ -4,7 +4,7 @@
 // Per-P 0.5ms preemption, native stackless `AsyncFrame` execution, and a bounded `AsyncBlockingPool`
 // with ZERO cgo stack-switch overhead.
 
-import std.core.types
+import std.core as types
 
 const WAIT_KIND_BLOCKING_TAG Int = 4
 const WAIT_TAG_SHIFT_BITS Int = 56

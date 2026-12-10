@@ -108,7 +108,7 @@ mod tests {
     fn derives_universal_manifest_and_dead_stream_elimination() {
         let prog = load_inline_with_std(
             r#"
-import std.sync.topology as sync
+import std.sync as sync
 
 @sync.stream(durability = "Volatile", db_writes = 0, slow_consumer = "DropAndResync")
 pub record TokenStream { session_id Text }
@@ -156,7 +156,7 @@ pub record OutboundSink { session_id Text }
     fn rejects_never_reset_with_bounded_journal() {
         let prog = load_inline_with_std(
             r#"
-import std.sync.topology as sync
+import std.sync as sync
 
 @sync.view("bad.view", journal_budget = 4 MiB, offline_recovery = "NeverReset")
 pub record BadView { id Text }

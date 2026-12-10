@@ -1,7 +1,7 @@
 // packages/taut-ai/autotune.taut — Verified Kernel Auto-Tuner & Hardware Shared-Memory Budget Selector
 // Selects optimal GEMM/Attention tile dimensions constrained by backend shared memory and register budget.
 
-import std.core.types
+import std.core as types
 import std.math
 
 pub const SMEM_BUDGET_METAL  types.Positive = comptime { 32768 }

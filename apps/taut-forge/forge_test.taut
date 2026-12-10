@@ -3,16 +3,16 @@
 // Refinement Boundary Validation (400), OpenAPI 3.1, SSE, RFC 6455 WebSocket (101), HTTP/2 HPACK,
 // Prometheus /metrics, and Live Multi-Worker TCP Loopback HTTP with `live=0`!
 
-import std.core.types
-import std.text.text
-import std.sync.sync
+import std.core as types
+import std.text
+import std.sync
 import std.encoding.json
-import std.crypto.crypto
+import std.crypto
 import std.net.http
 import std.net.ws
-import std.web.router
-import std.web.middleware
-import std.web.app as webapp
+import std.web as router
+import std.web as middleware
+import std.web as webapp
 import std.os.net
 
 const TEST_SECRET Text = "test-forge-hs256-secret"

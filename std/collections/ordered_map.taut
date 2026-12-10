@@ -8,9 +8,9 @@
 //     zero cyclic RC references, zero per-key heap allocations, deterministic `live_objects == 0`
 //   - O(log_32 n + k) pruned `range_keys` and O(log_32 n)-space lazy `iter()`
 
-import std.core.types
-import std.core.ops
-import std.core.iter
+import std.core as types
+import std.core as ops
+import std.core as iter
 
 /// Compact branchless lower_bound inside a contiguous B-Tree node slice `keys[base .. base + nkeys]`.
 /// Returns smallest `pos` in `0..=nkeys` where `keys[base + pos] >= target`.

@@ -1,4 +1,4 @@
 // apps/taut-ai-bench/formats/pure_safetensors.taut
 // Re-exports Taut's canonical O(1) `.safetensors` header parser from `std.nn.safetensors`.
 
-pub import std.nn.safetensors
+pub import std.nn as safetensors

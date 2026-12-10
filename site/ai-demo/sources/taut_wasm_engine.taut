@@ -10,8 +10,8 @@
 //   4. Full Wasm32 SIMD (`-msimd128`) CPU Transformer (`CpuModel` with `@derive(Default)` +
 //      Perceus unique `inout` KV cache — 1 JS <-> Wasm call per token!)
 
-import std.core.ops
-import std.nn.gguf
+import std.core as ops
+import std.nn as gguf
 import std.ai.bpe
 import std.encoding.serde
 import std.encoding.json

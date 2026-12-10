@@ -4,7 +4,7 @@ import std.net.reactor
 import std.net.async_net
 import std.net.ws
 import std.net.sse
-import std.sync.sync
+import std.sync
 
 @test
 fn test_ws_rfc6455_test_vector_and_frame_roundtrip() {

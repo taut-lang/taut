@@ -1,8 +1,7 @@
 // Taut Standard Library — Layer 1: std/math/math.taut
 // Verified Integer, Bitwise, Floating-Point, Variadic & Statistics Math (100% pure Taut).
 
-import std.core.types.{NonNegative, Positive, NonNegFloat, clamp_non_neg}
-import std.math.sqrt.{sqrt_nonnegative_float}
+import std.core.{NonNegative, Positive, NonNegFloat, clamp_non_neg}
 import std.mem
 
 pub const PI Float = 3.141592653589793

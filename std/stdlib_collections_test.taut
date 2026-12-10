@@ -3,22 +3,22 @@
 //        ordered_map,lru,store,bytes,algo}, math/math, random/rng, text/text, os/path, time/time.
 // Runs under both Cranelift JIT (`taut run`) and LLVM AOT (`taut build`) with zero RC leaks!
 
-import std.core.types
-import std.core.ops
-import std.collections.map
-import std.collections.set
-import std.collections.deque
-import std.collections.heap
-import std.collections.algo
-import std.collections.ordered_map
-import std.collections.lru as lru_mod
-import std.collections.store
-import std.collections.bytes
-import std.math.math
-import std.random.rng as rngmod
-import std.text.text
+import std.core as types
+import std.core as ops
+import std.collections as map
+import std.collections as set
+import std.collections as deque
+import std.collections as heap
+import std.collections as algo
+import std.collections as ordered_map
+import std.collections as lru_mod
+import std.collections as store
+import std.collections as bytes
+import std.math
+import std.random as rngmod
+import std.text
 import std.os.path
-import std.time.time
+import std.time
 
 pub fn test_core_and_list() Int {
     assert math.clamp(-5, 0, 10) == 0

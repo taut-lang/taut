@@ -53,7 +53,7 @@ pub pure fn use_generated() Int { add_ten(32) }
 **目标写法。** 标准库声明精化别名，使用者在字段、参数或返回值上写具体类型。下面的示例展示从配置边界接收一个可能为负的整数。
 
 ```taut
-import std.core.ops.*
+import std.core.*
 
 type NonNegative[T Zero + PartialOrd] = T where self >= 0
 

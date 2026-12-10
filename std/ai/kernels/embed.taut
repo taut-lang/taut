@@ -1,0 +1,197 @@
+// std/ai/kernels/embed.taut — Package `std.ai.kernels` (D-26 directory-as-package)
+
+import std.nn.gpu
+
+// =========================================================================
+// PART A: Pure-Taut Llama-3.2-1B-Instruct (Q8_0 GGUF) Compute Kernels
+// =========================================================================
+
+// 1. Dequantize 1 row (`p0 = tok_id`, `p1 = d_model`) of Q8_0 `token_embd.weight` -> F32 `out`
+@gpu.kernel(workgroup_size = (256, 1, 1))
+pub fn k_embed_q8_0(w List[UInt8], inout out List[Float32], p GpuParams) {
+    let i = gpu_global_id_x()
+    let d_model = p.p1 as Int
+    if i < d_model {
+        let tok_id = p.p0 as Int
+        let n_blks = d_model / 32
+        let blk = i / 32
+        let lane = i & 31
+        let base = (tok_id * n_blks + blk) * 34
+        let lo = w[base] as Int
+        let hi = w[base + 1] as Int
+        let scale = gpu_u16_bits_to_f32(lo | (hi << 8))
+        let qv = gpu_u8_to_i8_f32(w[base + 2 + lane] as Int)
+        out[i] = qv * scale
+    }
+}
+
+// 1b. Batched Q8_0 Token Embedding Lookup for Prompt Prefill (`p0 = seq_len`, `p1 = d_model`)
+@gpu.kernel
+pub fn k_embed_q8_0_batch(
+    w List[UInt8],
+    tok_ids List[Int32],
+    inout out List[Float32],
+    p GpuParams,
+) {
+    let idx = gpu_global_id_x()
+    let seq_len = p.p0 as Int
+    let d_model = p.p1 as Int
+    if d_model > 0 && idx < seq_len * d_model {
+        let pos = idx / d_model
+        let d = idx - pos * d_model
+        let tok_id = tok_ids[pos] as Int
+        let n_blks = d_model / 32
+        let blk = d / 32
+        let lane = d & 31
+        let base = (tok_id * n_blks + blk) * 34
+        let lo = w[base] as Int
+        let hi = w[base + 1] as Int
+        let scale = gpu_u16_bits_to_f32(lo | (hi << 8))
+        let qv = gpu_u8_to_i8_f32(w[base + 2 + lane] as Int)
+        out[idx] = qv * scale
+    }
+}
+
+// =========================================================================
+// PART A2: Pure-Taut Q4_0 / Q4_1 / Q6_K Quantized Kernels & Sparse MoE Router
+//          Single-source `@gpu.kernel` compiled to BOTH Apple Metal MSL & Browser WebGPU WGSL!
+// =========================================================================
+
+// A2.1. Dequantize 1 row (`p0 = tok_id`, `p1 = d_model`) of Q4_0 `token_embd.weight` -> F32 `out`
+//       Q4_0 block = 18 bytes = 9 UInt16 (`w[0] = f16 scale`, `w[1..8] = 16 bytes = 32 4-bit nibbles`)
+@gpu.kernel(workgroup_size = (256, 1, 1))
+pub fn k_embed_q4_0(w List[UInt16], inout out List[Float32], p GpuParams) {
+    let i = gpu_global_id_x()
+    let d_model = p.p1 as Int
+    if i < d_model {
+        let tok_id = p.p0 as Int
+        let n_blks = d_model >> 5
+        let blk = i >> 5
+        let lane = i & 31
+        let base = (tok_id * n_blks + blk) * 9
+        let scale = gpu_u16_bits_to_f32(w[base] as Int)
+        let bpos = lane & 15
+        let word = w[base + 1 + (bpos >> 1)] as Int
+        let bv = if (bpos & 1) == 0 { word & 255 } else { (word >> 8) & 255 }
+        let q = if lane < 16 { (bv & 15) - 8 } else { ((bv >> 4) & 15) - 8 }
+        out[i] = (q as Float32) * scale
+    }
+}
+
+// A2.2. Dequantize 1 row (`p0 = tok_id`, `p1 = d_model`) of Q6_K `token_embd.weight` -> F32 `out`
+//       Q6_K block = 210 bytes / 256 elems: `ql[128]`, `qh[64]`, `scales[16]` (i8), `d` (f16 @ 208)
+@gpu.kernel(workgroup_size = (256, 1, 1))
+pub fn k_embed_q6_k(w List[UInt8], inout out List[Float32], p GpuParams) {
+    let i = gpu_global_id_x()
+    let d_model = p.p1 as Int
+    if i < d_model {
+        let tok_id = p.p0 as Int
+        let n_blks = d_model >> 8
+        let blk = i >> 8
+        let off = i & 255
+        let base = (tok_id * n_blks + blk) * 210
+        let d = gpu_u16_bits_to_f32((w[base + 208] as Int) | ((w[base + 209] as Int) << 8))
+        let half_blk = off >> 7
+        let rem = off & 127
+        let q_grp = rem >> 5
+        let l = rem & 31
+        let is_idx = (l >> 4) + q_grp * 2 + half_blk * 8
+        let sc = gpu_u8_to_i8_f32(w[base + 192 + is_idx] as Int)
+        let ql_base = base + half_blk * 64
+        let qh_base = base + 128 + half_blk * 32
+        let qh_b = w[qh_base + l] as Int
+        var lo4 = 0
+        var hi2 = 0
+        if q_grp == 0 {
+            lo4 = (w[ql_base + l] as Int) & 15
+            hi2 = qh_b & 3
+        } else if q_grp == 1 {
+            lo4 = (w[ql_base + 32 + l] as Int) & 15
+            hi2 = (qh_b >> 2) & 3
+        } else if q_grp == 2 {
+            lo4 = ((w[ql_base + l] as Int) >> 4) & 15
+            hi2 = (qh_b >> 4) & 3
+        } else {
+            lo4 = ((w[ql_base + 32 + l] as Int) >> 4) & 15
+            hi2 = (qh_b >> 6) & 3
+        }
+        let q6 = (lo4 | (hi2 << 4)) - 32
+        out[i] = d * sc * (q6 as Float32)
+    }
+}
+
+// A2.5f. Batched Q4_0 & Q6_K Embedding Lookup for Fast Prompt Prefill (`p0 = seq_len`, `p1 = d_model`)
+@gpu.kernel(workgroup_size = (256, 1, 1))
+pub fn k_embed_q4_0_batch(
+    w List[UInt16],
+    tok_ids List[Int32],
+    inout out List[Float32],
+    p GpuParams,
+) {
+    let idx = gpu_global_id_x()
+    let seq_len = p.p0 as Int
+    let d_model = p.p1 as Int
+    if d_model > 0 && idx < seq_len * d_model {
+        let pos = idx / d_model
+        let d = idx - pos * d_model
+        let tok_id = tok_ids[pos] as Int
+        let n_blks = d_model >> 5
+        let blk = d >> 5
+        let lane = d & 31
+        let base = (tok_id * n_blks + blk) * 9
+        let scale = gpu_u16_bits_to_f32(w[base] as Int)
+        let bpos = lane & 15
+        let word = w[base + 1 + (bpos >> 1)] as Int
+        let bv = if (bpos & 1) == 0 { word & 255 } else { (word >> 8) & 255 }
+        let q = if lane < 16 { (bv & 15) - 8 } else { ((bv >> 4) & 15) - 8 }
+        out[idx] = (q as Float32) * scale
+    }
+}
+
+@gpu.kernel(workgroup_size = (256, 1, 1))
+pub fn k_embed_q6_k_batch(
+    w List[UInt8],
+    tok_ids List[Int32],
+    inout out List[Float32],
+    p GpuParams,
+) {
+    let idx = gpu_global_id_x()
+    let seq_len = p.p0 as Int
+    let d_model = p.p1 as Int
+    if d_model > 0 && idx < seq_len * d_model {
+        let pos = idx / d_model
+        let i = idx - pos * d_model
+        let tok_id = tok_ids[pos] as Int
+        let n_blks = d_model >> 8
+        let blk = i >> 8
+        let off = i & 255
+        let base = (tok_id * n_blks + blk) * 210
+        let d = gpu_u16_bits_to_f32((w[base + 208] as Int) | ((w[base + 209] as Int) << 8))
+        let half_blk = off >> 7
+        let rem = off & 127
+        let q_grp = rem >> 5
+        let l = rem & 31
+        let is_idx = (l >> 4) + q_grp * 2 + half_blk * 8
+        let sc = gpu_u8_to_i8_f32(w[base + 192 + is_idx] as Int)
+        let ql_base = base + half_blk * 64
+        let qh_base = base + 128 + half_blk * 32
+        let qh_b = w[qh_base + l] as Int
+        var lo4 = 0
+        var hi2 = 0
+        if q_grp == 0 {
+            lo4 = (w[ql_base + l] as Int) & 15
+            hi2 = qh_b & 3
+        } else if q_grp == 1 {
+            lo4 = (w[ql_base + 32 + l] as Int) & 15
+            hi2 = (qh_b >> 2) & 3
+        } else if q_grp == 2 {
+            lo4 = ((w[ql_base + l] as Int) >> 4) & 15
+            hi2 = (qh_b >> 4) & 3
+        } else {
+            lo4 = ((w[ql_base + 32 + l] as Int) >> 4) & 15
+            hi2 = (qh_b >> 6) & 3
+        }
+        let q6 = (lo4 | (hi2 << 4)) - 32
+        out[idx] = d * sc * (q6 as Float32)
+    }
+}

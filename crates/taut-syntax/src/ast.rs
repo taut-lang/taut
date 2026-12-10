@@ -4,7 +4,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 
 /// Per-file module visibility metadata recorded by `project.rs` when loading multi-file programs.
-/// Enforces default-qualified dotted imports (`import std.core.types` -> `types.xxx`) unless
+/// Enforces default-qualified dotted imports (`import std.core as types` -> `types.xxx`) unless
 /// explicitly brought into unqualified scope via `import mod.*` or `import mod.{a, b}`.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct FileVisibility {

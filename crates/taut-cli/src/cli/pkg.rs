@@ -307,7 +307,6 @@ fn count_std_fn_cache_files(verify_dir: &Path) -> usize {
 
 fn collect_std_warmup_targets(std_root: &Path) -> Vec<(String, bool)> {
     let mut dir_targets: Vec<(String, bool)> = Vec::new();
-    let mut file_targets: Vec<(String, bool)> = Vec::new();
     let mut stack = vec![std_root.to_path_buf()];
     while let Some(dir) = stack.pop() {
         let Ok(rd) = fs::read_dir(&dir) else { continue };
@@ -341,46 +340,11 @@ fn collect_std_warmup_targets(std_root: &Path) -> Vec<(String, bool)> {
         if dotted_dir.is_empty() {
             continue;
         }
-        // Skip directory-level import when multiple standalone executable files in the same
-        // directory each define `fn main(` (e.g. `std/ai/{cli,server}.taut`); warm each file individually.
-        let main_file_count = taut_files
-            .iter()
-            .filter(|f| {
-                fs::read_to_string(f)
-                    .ok()
-                    .is_some_and(|s| s.contains("fn main("))
-            })
-            .count();
-        if main_file_count <= 1 {
-            dir_targets.push((format!("std.{}", dotted_dir), true));
-        }
-        // Also warm single-file module imports (`import std.collections.bytes`, `import std.os.fs`, etc.)
-        // when a package directory exposes multiple files or a differently-named module file.
-        if taut_files.len() > 1 {
-            for f in &taut_files {
-                if let Some(stem) = f.file_stem().and_then(|s| s.to_str()) {
-                    file_targets.push((format!("std.{}.{}", dotted_dir, stem), false));
-                }
-            }
-        } else if let Some(only) = taut_files.first() {
-            if let Some(stem) = only.file_stem().and_then(|s| s.to_str()) {
-                let last_seg = dotted_dir.rsplit('.').next().unwrap_or("");
-                if stem != last_seg {
-                    file_targets.push((format!("std.{}.{}", dotted_dir, stem), false));
-                }
-            }
-        }
+        dir_targets.push((format!("std.{}", dotted_dir), true));
     }
     dir_targets.sort_by(|a, b| a.0.cmp(&b.0));
-    file_targets.sort_by(|a, b| a.0.cmp(&b.0));
-    let mut out = Vec::with_capacity(dir_targets.len() + file_targets.len());
-    let mut seen = std::collections::BTreeSet::new();
-    for item in dir_targets.into_iter().chain(file_targets.into_iter()) {
-        if seen.insert(item.0.clone()) {
-            out.push(item);
-        }
-    }
-    out
+    dir_targets.dedup_by(|a, b| a.0 == b.0);
+    dir_targets
 }
 
 fn cmd_cache_warmup_std(args: &[String], custom_dir: Option<&Path>) -> ExitCode {

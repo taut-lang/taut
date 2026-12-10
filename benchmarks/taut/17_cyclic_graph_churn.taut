@@ -2,7 +2,7 @@
 // Uses zero-GC `std.collections.cyclic_graph.CyclicGraph` (generational SlotMap + flat intrusive edge pool)
 // and lexical `phase(g)` read-only cyclic traversal (`live_objects == 0`, `cow_clones == 0`).
 
-import std.collections.cyclic_graph as cg
+import std.collections as cg
 
 pub pure fn next_lcg(state Int) Int {
     state.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407) & 9223372036854775807

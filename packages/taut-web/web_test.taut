@@ -1,6 +1,6 @@
 // packages/taut-web/web_test.taut — Verification & Zero-Leak Tests for `taut_web`
 
-import std.core.ops
+import std.core as ops
 import std.encoding.serde
 import std.encoding.json
 import std.db.pool as dbpool
@@ -9,7 +9,7 @@ import std.db.sqlite
 import std.net.http2
 import std.net.tls
 import std.net.ws
-import std.core.types
+import std.core as types
 
 fn borrow_and_auto_return(pool dbpool.ConnPool[Int]) Int {
     match pool.acquire_guard() {

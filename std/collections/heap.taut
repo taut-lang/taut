@@ -6,8 +6,8 @@
 //   - Zero heap node allocations (contiguous `List[T]` with Perceus in-place `.push()` & `.pop()`)
 //   - Z3-verified loop invariants eliminate 100% of inner sift bounds checks!
 
-import std.core.types
-import std.core.ops
+import std.core as types
+import std.core as ops
 
 @inline
 pure fn heap_sift_down_bottom_min[T ops.Ord](inout data List[T], n Int, val T) {

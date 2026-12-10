@@ -1,12 +1,9 @@
 // std/collections/cyclic_graph_test.taut — Adversarial tests for dynamic cyclic graphs,
 // ABA generational handle safety, edge compaction, `phase(g)` read-only traversal, and zero leaks.
 
-import std.collections.store
-import std.collections.cyclic_graph as cg
-
 @test
 fn cyclic_graph_handles_cycles_aba_and_compaction() {
-    var g = cg.CyclicGraph.new()
+    var g = CyclicGraph.new()
     let a = g.add_node(10)
     let b = g.add_node(20)
     let c = g.add_node(30)
@@ -35,8 +32,8 @@ fn cyclic_graph_handles_cycles_aba_and_compaction() {
 
     // Reuse B's physical slot with new node D (ABA test: old handle `b` must STILL be rejected!)
     let d = g.add_node(999)
-    assert cg.node_slot(d) == cg.node_slot(b)
-    assert cg.node_gen(d) > cg.node_gen(b)
+    assert node_slot(d) == node_slot(b)
+    assert node_gen(d) > node_gen(b)
     assert !g.is_valid(b)
     assert g.is_valid(d)
     assert g.get_or(d, -1) == 999

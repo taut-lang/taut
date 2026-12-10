@@ -13,14 +13,14 @@
 //   4. Single-Graph All-16-Layer Fused `stablehlo.while` Llama-3.2-1B (BF16 & W8A16 INT8):
 //      Prefill S=512, Decode B=32, Decode B=1 in ONE single PJRT_LoadedExecutable_Execute call!
 
-import std.core.types
+import std.core as types
 import std.os.io
-import std.text.text
+import std.text
 import std.gpu.tensor
-import std.gpu.tpu.tpu
+import std.gpu.tpu
 import std.nn.gpu.transformer_tpu
 import std.nn.gpu
-import std.time.time
+import std.time
 
 // Pure Declarative Dependent-Typed Tensor Dataflow Graph (ZERO thread indices, ZERO hand-written MLIR!):
 // Z3 statically verifies every Matrix dimension & DType; Taut's compiler fuses 6 ops -> 2 stages

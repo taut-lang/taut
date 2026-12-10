@@ -1,12 +1,12 @@
 // Comprehensive End-to-End Systems Programming Suite (S1 + S2 + S3)
 // Verified by L0/L1, executed in Cranelift JIT AND LLVM 22 -O3 AOT with live_objects == 0!
 
-import std.collections.bytes
-import std.collections.store as kvstore
-import std.sync.sync
+import std.collections as bytes
+import std.collections as kvstore
+import std.sync
 import std.os.net
-import std.simd.simd
-import std.text.text
+import std.simd
+import std.text
 import std.ffi
 import std.mem as std_mem
 

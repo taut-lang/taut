@@ -1,7 +1,5 @@
 // Tests for std/testing/sim.taut — Deterministic Simulation Testing (DST)
 
-import std.testing.sim
-
 record IdempotentInventory {
     avail Int
     reserved Int
@@ -26,9 +24,9 @@ impl IdempotentInventory {
 
 @test
 pub fn test_dst_deterministic_replay_and_partition_heal() {
-    let cfg = sim.SimFaultConfig.custom(20, 35, 5)
-    var c1 = sim.SimCluster.new(42, cfg)
-    var c2 = sim.SimCluster.new(42, cfg)
+    let cfg = SimFaultConfig.custom(20, 35, 5)
+    var c1 = SimCluster.new(42, cfg)
+    var c2 = SimCluster.new(42, cfg)
 
     var i = 1
     while i <= 10 {
@@ -56,7 +54,7 @@ pub fn test_dst_deterministic_replay_and_partition_heal() {
     assert c1.dropped_count() == c2.dropped_count()
 
     // Partition blocks traffic until heal()
-    var cp = sim.SimCluster.new(7, sim.SimFaultConfig.clean())
+    var cp = SimCluster.new(7, SimFaultConfig.clean())
     cp.partition(1, 2)
     cp.send(1, 2, 1, 99)
     assert cp.pending_count() == 0
@@ -72,8 +70,8 @@ pub fn test_dst_deterministic_replay_and_partition_heal() {
 
 @test
 pub fn test_dst_idempotent_saga_conservation_under_heavy_faults() {
-    let cfg = sim.SimFaultConfig.custom(15, 50, 4)
-    var cluster = sim.SimCluster.new(2026, cfg)
+    let cfg = SimFaultConfig.custom(15, 50, 4)
+    var cluster = SimCluster.new(2026, cfg)
     var inv = IdempotentInventory { avail = 100, reserved = 0, total = 100, last_seen_id = 0 }
 
     // Order service sends 10 distinct reserve requests (with retries + network duplicates)

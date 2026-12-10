@@ -1452,15 +1452,15 @@ fn stdlib_iterators_unicode_and_freestanding_profile() {
     let root_dir = manifest_dir.parent().unwrap().parent().unwrap();
     let src = r#"
 import std.mem
-import std.core.iter
-import std.core.freestanding
-import std.collections.deque
-import std.collections.map
-import std.collections.set
-import std.collections.ordered_map
-import std.collections.ordered_set
-import std.text.unicode
-import std.core.types
+import std.core as iter
+import std.freestanding
+import std.collections as deque
+import std.collections as map
+import std.collections as set
+import std.collections as ordered_map
+import std.collections as ordered_set
+import std.text as unicode
+import std.core as types
 
 @mem.no_heap
 pure fn embedded_crc_test() Int {
@@ -1656,11 +1656,11 @@ fn phase3_numerics_linalg_fft_training_vjp_interop_and_dp_allreduce() {
 import std.math.numerics
 import std.math.linalg
 import std.math.fft
-import std.nn.train
-import std.nn.interop
-import std.core.types
-import std.nn.safetensors
-import std.nn.tensor
+import std.nn as train
+import std.nn as interop
+import std.core as types
+import std.nn as safetensors
+import std.nn as tensor
 
 pure fn rmsnorm_scalar_loss(x List[Float], w List[Float], dy List[Float], rows types.Positive, k types.Positive, eps tensor.PosFloat) Float {
     let y = match train.rmsnorm_forward(x, w, rows, k, eps) {
@@ -1997,13 +1997,13 @@ fn step1_for_iterator_op_overload_and_mutable_closures() {
         .parent()
         .unwrap();
     let src = r#"
-import std.core.types
-import std.core.ops
-import std.core.iter
-import std.collections.map
-import std.collections.set
-import std.collections.deque
-import std.collections.ordered_map
+import std.core as types
+import std.core as ops
+import std.core as iter
+import std.collections as map
+import std.collections as set
+import std.collections as deque
+import std.collections as ordered_map
 
 pub record Vec2 {
     x Int

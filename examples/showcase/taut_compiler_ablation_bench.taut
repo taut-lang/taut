@@ -6,11 +6,11 @@
 // compiler directly from pure declarative dependent-typed `@gpu.graph` functions, with EVERY
 // optimization pass individually toggled OFF vs ON and verified numerically against CPU FP64!
 
-import std.core.types
+import std.core as types
 import std.os.io
-import std.text.text
+import std.text
 import std.gpu.tensor
-import std.gpu.metal.gpu
+import std.gpu.metal as gpu
 
 // =========================================================================
 // 8 Pure Declarative Dependent-Typed `@gpu.graph` Workloads (ZERO GPU code!)

@@ -1,11 +1,11 @@
 // Demonstrates all 3 modern import styles + comptime + typed macros + reflection!
 
 // 1. Go-style package import: use `vec.Vec2`, `vec.dot(...)`, `vec.UNIT_SCALE`
-import mathlib.vec
+import mathlib as vec
 // 2. Selective braced import with local rename
-import demo.util.strings.{tag_label, shout as loud}
+import demo.util.{tag_label, shout as loud}
 // 3. Wildcard import
-import std.text.text.*
+import std.text.*
 
 // Pure function runnable BOTH at compile time and runtime
 pure fn ct_fib(n Int) Int {

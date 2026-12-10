@@ -1668,9 +1668,9 @@ pub async fn cmd_llm(args: &[String]) -> ExitCode {
     };
 
     let (mode, rel_src) = if serve_addr.is_some() {
-        ("server", "std/ai/server.taut")
+        ("server", "std/ai/server/server.taut")
     } else {
-        ("cli", "std/ai/cli.taut")
+        ("cli", "std/ai/cli/cli.taut")
     };
     let Some(src) = find_std_ai_source(rel_src) else {
         eprintln!("error: could not locate Pure-Taut engine `{}` (run from repo root or set TAUT_HOME)", rel_src);

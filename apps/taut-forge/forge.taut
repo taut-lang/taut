@@ -10,21 +10,21 @@
 //   7. Server-Sent Events (`text/event-stream`), RFC 6455 WebSocket Upgrade (`101`), & RFC 9113 HTTP/2 HPACK Probe
 //   8. Built-in Interactive Control-Plane Dashboard (`GET /`) & Interactive OpenAPI 3.1 Explorer (`GET /docs`)
 
-import std.core.types
-import std.text.text
-import std.text.builder
+import std.core as types
+import std.text
+import std.text as builder
 import std.encoding.serde
 import std.encoding.json
-import std.sync.sync
-import std.crypto.crypto
+import std.sync
+import std.crypto
 import std.db.sqlite
 import std.net.http
 import std.net.ws
 import std.net.http2
-import std.web.router
-import std.web.middleware
-import std.web.app
-import std.time.time
+import std.web as router
+import std.web as middleware
+import std.web as app
+import std.time
 
 // =========================================================================
 // 1. Formally Verified Domain Types & @derive DTOs

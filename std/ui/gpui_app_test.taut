@@ -1,6 +1,6 @@
 // std/ui/gpui_app_test.taut — Unit Tests for Retained Interactive `taut-gpui` Hit-Testing & Action Routing
 
-import std.core.types
+import std.core as types
 import std.ui.vdom as vd
 import std.ui.openui
 import std.ui.layout

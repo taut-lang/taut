@@ -3,7 +3,7 @@
 // Enables single-process, seed-reproducible virtual-clock simulation with configurable
 // packet drops, duplicate deliveries, variable-latency reordering, and network partitions.
 
-import std.random.rng
+import std.random as rng
 
 pub record SimPacket {
     id Int

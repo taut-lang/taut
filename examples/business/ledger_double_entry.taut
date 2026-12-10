@@ -7,7 +7,7 @@
 //
 // Run: taut test examples/business/ledger_double_entry.taut
 
-import std.math.decimal as dec
+import std.math as dec
 
 pub record LedgerAccount {
     cash_cents   Int
