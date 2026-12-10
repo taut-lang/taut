@@ -2282,6 +2282,8 @@ impl CheckerCtx {
                                 });
                             }
                         }
+                    } else if fname == "c_call_ptr" || fname == "c_call_ptr_pair" {
+                        self.check_c_call_ptr_call(fname, args, var_types, expr.span);
                     } else {
                         if args.len() != b.arity {
                             self.diagnostics.push(Diagnostic {

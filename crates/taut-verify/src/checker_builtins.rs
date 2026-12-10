@@ -23,6 +23,8 @@ pub fn is_firewalled_std_intrinsic(name: &str) -> bool {
             | "block_on"
             | "async_task"
             | "c_fn_ptr"
+            | "c_call_ptr"
+            | "c_call_ptr_pair"
             | "atomic_load_raw"
             | "atomic_store_raw"
             | "atomic_xchg_raw"

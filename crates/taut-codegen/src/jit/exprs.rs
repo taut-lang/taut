@@ -1528,6 +1528,47 @@ impl<'a, 'b> FnLower<'a, 'b> {
                         }
                         return Err("`c_fn_ptr` requires a top-level function identifier".into());
                     }
+                    if (fname == "c_call_ptr" || fname == "c_call_ptr_pair") && !args.is_empty() {
+                        let mut lowered_args = Vec::with_capacity(args.len());
+                        let mut temps = Vec::new();
+                        for a in args {
+                            self.temp_rc_scopes.push(temps);
+                            let mut atemps = Vec::new();
+                            let v = self.lower_expr_borrowed(&a.value, &mut atemps)?;
+                            temps = self.temp_rc_scopes.pop().unwrap();
+                            temps.extend(atemps);
+                            if self.terminated {
+                                return Ok(v);
+                            }
+                            lowered_args.push(v);
+                        }
+                        let fp = lowered_args[0];
+                        let call_args = &lowered_args[1..];
+                        let mut sig = self.module.make_signature();
+                        for _ in 0..call_args.len() {
+                            sig.params.push(AbiParam::new(types::I64));
+                        }
+                        sig.returns.push(AbiParam::new(types::I64));
+                        if fname == "c_call_ptr_pair" {
+                            sig.returns.push(AbiParam::new(types::I64));
+                        }
+                        let sig_ref = self.builder.import_signature(sig);
+                        let call = self.builder.ins().call_indirect(sig_ref, fp, call_args);
+                        let results = self.builder.inst_results(call);
+                        if fname == "c_call_ptr" {
+                            let res = results[0];
+                            self.flush_temps(&temps);
+                            return Ok(res);
+                        } else {
+                            let r0 = results[0];
+                            let r1 = results[1];
+                            let tup = self.call_rt_2(self.rt.rc_alloc, TAG_TUPLE, 2);
+                            self.call_rt_3_void(self.rt.rc_set_field, tup, 0, r0);
+                            self.call_rt_3_void(self.rt.rc_set_field, tup, 1, r1);
+                            self.flush_temps(&temps);
+                            return Ok(tup);
+                        }
+                    }
                     if fname == "static_addr" && args.len() == 1 {
                         if let ExprKind::Ident(target) = &args[0].value.kind
                             && let Some(binding) = self.static_bindings.get(target).cloned()

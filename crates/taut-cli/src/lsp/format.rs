@@ -988,6 +988,8 @@ pub(super) fn builtin_hover(word: &str) -> Option<String> {
         "weak_upgrade" => "`weak_upgrade(w Weak[T]) Option[T]`: Upgrades a weak reference to `Some(val)` if still alive, or `None` if already dropped.",
         "weak_is_alive" => "`weak_is_alive(w Weak[T]) Bool`: Returns `true` if the target referenced by `w` is still alive.",
         "c_fn_ptr" => "`c_fn_ptr(fn_name) Ptr[CVoid]`: Synthesizes a C ABI callback trampoline for a concrete synchronous top-level Taut function (e.g. for `qsort` or C FFI callbacks).",
+        "c_call_ptr" => "`unsafe { c_call_ptr(fn_ptr, ...args) } Int`: Invokes a raw C-ABI function pointer (`Ptr[T]`/`MutPtr[T]`/`Int`) with 0..=8 scalar/pointer arguments, returning `Int` (zero C shim).",
+        "c_call_ptr_pair" => "`unsafe { c_call_ptr_pair(fn_ptr, ...args) } (Int, Int)`: Invokes a raw C-ABI/JIT function pointer returning a 2-register `(Int, Int)` pair (`(x0, x1)` on AArch64 / `(rax, rdx)` on x86_64) with zero TLS or C shim.",
         "TimeZone" => "`TimeZone` (`std/time/time.taut`): UTC, Fixed offset, Local OS offset, and IANA time zones with US/EU DST rules (`ZonedDateTime`).",
         "gzip_compress" => "`gzip_compress(data Bytes) Bytes` (`std/encoding/compress.taut`): Pure-Taut RFC 1952 GZIP / RFC 1951 Deflate compressor.",
         "gzip_decompress" => "`gzip_decompress(data Bytes) Result[Bytes, Text]` (`std/encoding/compress.taut`): Pure-Taut RFC 1952 GZIP / RFC 1951 Stored+Fixed+Dynamic Huffman decompressor.",

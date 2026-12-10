@@ -1046,6 +1046,15 @@ impl<'a, 'b> FnLower<'a, 'b> {
                     if f == "c_fn_ptr" && args.len() == 1 {
                         return generic_ty("Ptr", vec![named_ty("CVoid")]);
                     }
+                    if f == "c_call_ptr" {
+                        return named_ty("Int");
+                    }
+                    if f == "c_call_ptr_pair" {
+                        return TypeExpr::Tuple(
+                            vec![named_ty("Int"), named_ty("Int")],
+                            Span::default(),
+                        );
+                    }
                     if f == "static_addr" && args.len() == 1 {
                         if let ExprKind::Ident(sn) = &args[0].value.kind
                             && let Some(b) = self.static_bindings.get(sn)
@@ -1336,7 +1345,7 @@ impl<'a, 'b> FnLower<'a, 'b> {
                     }
                     matches!(
                         f.as_str(),
-                        "Ok" | "Err" | "Some" | "push" | "list_filled" | "list_pop_shrink" | "list_clear" | "list_extend" | "list_slice" | "yield_val" | "async_task" | "__box_dyn" | "__make_closure"
+                        "Ok" | "Err" | "Some" | "push" | "list_filled" | "list_pop_shrink" | "list_clear" | "list_extend" | "list_slice" | "yield_val" | "async_task" | "__box_dyn" | "__make_closure" | "c_call_ptr_pair"
                     )
                         || (self.enum_tags.contains_key(f) && !self.func_ids.contains_key(f))
                         || self.fn_metas.get(f).is_some_and(|m| m.returns_rc)
@@ -1365,7 +1374,9 @@ impl<'a, 'b> FnLower<'a, 'b> {
                         || else_branch.as_deref().is_some_and(|e| self.expr_produces_rc(e)))
             }
             ExprKind::Match { arms, .. } => arms.iter().any(|a| self.expr_produces_rc(&a.body)),
-            ExprKind::Block(blk) => blk.tail.as_deref().is_some_and(|t| self.expr_produces_rc(t)),
+            ExprKind::Block(blk) | ExprKind::Unsafe(blk) => {
+                blk.tail.as_deref().is_some_and(|t| self.expr_produces_rc(t))
+            }
             _ => false,
         }
     }
@@ -1382,7 +1393,9 @@ impl<'a, 'b> FnLower<'a, 'b> {
                     || else_branch.as_deref().is_some_and(|e| self.is_text_expr(e))
             }
             ExprKind::Match { arms, .. } => arms.iter().any(|a| self.is_text_expr(&a.body)),
-            ExprKind::Block(blk) => blk.tail.as_deref().is_some_and(|t| self.is_text_expr(t)),
+            ExprKind::Block(blk) | ExprKind::Unsafe(blk) => {
+                blk.tail.as_deref().is_some_and(|t| self.is_text_expr(t))
+            }
             _ => false,
         }
     }

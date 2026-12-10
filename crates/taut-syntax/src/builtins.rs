@@ -446,6 +446,9 @@ pub const BUILTIN_DECLS: &[BuiltinDecl] = &[
     BuiltinDecl { id: BuiltinId(345), name: "atomic_cas_val_raw", tier: BuiltinTier::StdIntrinsic, arity: 5, is_pure: false, allocates: false, is_unsafe: true, param_types: &["Any", "AnyInt", "AnyInt", "AnyInt", "AnyInt"], ret_type: "Int", targets: TargetSupport::HOST_JIT.union(TargetSupport::LLVM_AOT).union(TargetSupport::WASM32).union(TargetSupport::MIR_EVAL) },
     BuiltinDecl { id: BuiltinId(346), name: "atomic_fence", tier: BuiltinTier::StdIntrinsic, arity: 1, is_pure: false, allocates: false, is_unsafe: true, param_types: &["AnyInt"], ret_type: "Int", targets: TargetSupport::HOST_JIT.union(TargetSupport::LLVM_AOT).union(TargetSupport::WASM32).union(TargetSupport::MIR_EVAL) },
     BuiltinDecl { id: BuiltinId(347), name: "static_addr", tier: BuiltinTier::StdIntrinsic, arity: 1, is_pure: false, allocates: false, is_unsafe: true, param_types: &["Any"], ret_type: "MutPtr[Int]", targets: TargetSupport::HOST_JIT.union(TargetSupport::LLVM_AOT).union(TargetSupport::WASM32).union(TargetSupport::MIR_EVAL) },
+    // Native C-ABI indirect function-pointer invocation primitives (unsafe, 0..=8 scalar/ptr args)
+    BuiltinDecl { id: BuiltinId(348), name: "c_call_ptr", tier: BuiltinTier::StdIntrinsic, arity: 1, is_pure: false, allocates: false, is_unsafe: true, param_types: &["Any"], ret_type: "Int", targets: TargetSupport::HOST_JIT.union(TargetSupport::LLVM_AOT) },
+    BuiltinDecl { id: BuiltinId(349), name: "c_call_ptr_pair", tier: BuiltinTier::StdIntrinsic, arity: 1, is_pure: false, allocates: true, is_unsafe: true, param_types: &["Any"], ret_type: "(Int, Int)", targets: TargetSupport::HOST_JIT.union(TargetSupport::LLVM_AOT) },
 ];
 
 #[cfg(test)]
