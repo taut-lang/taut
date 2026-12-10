@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="description" content="Taut is a zero-GC systems, GPU, and AI programming language with progressive formal verification: refinement types, executable StateMachine model checking, ghost non-interference, and a single verified compiler from Cranelift JIT to LLVM AOT and Metal/CUDA/Vulkan/ROCm.">
+  <meta name="description" content="Taut v0.6.0 is a zero-GC systems, GPU, and AI programming language with progressive formal verification, a 176-export Pure-Taut verified runtime, 0-sorry Lean 4 export, 253/253 SV-COMP benchmarks, and single-source MIR across Cranelift JIT, LLVM AOT, Wasm32, Kova, and 6 GPU backends.">
   <meta name="theme-color" content="#f8f7f3">
   <title>Taut — Code-as-Verification Systems, GPU &amp; AI Language</title>
   <link rel="icon" href="./mark.png" type="image/png">
@@ -49,9 +49,9 @@
     <section class="hero">
       <div class="container hero-inner">
         <div class="hero-copy">
-          <p class="eyebrow" data-zh="代码即验证的系统、GPU 与 AI 编程语言 · Taut（饕餮）">Code-as-Verification Systems Language</p>
+          <p class="eyebrow" data-zh="v0.6.0 · 代码即验证的系统、GPU 与 AI 编程语言 · Taut（饕餮）">v0.6.0 &middot; Code-as-Verification Systems Language</p>
           <h1 data-zh="像日常代码一样书写。<br>在运行前由机器<br><em>严格证明。</em>">Ordinary code.<br>Machine-checked<br><em>before runtime.</em></h1>
-          <p class="hero-summary" data-zh="Taut（中文名：<strong>饕餮</strong>）在一个编译器中统一了零 GC 系统性能、单源码 GPU 内核与渐进式形式化验证。日常开发零额外心智负担——按需引入精化类型、可执行 <code>StateMachine</code> 模型检测与零字节擦除的 <code>ghost</code> 证明，全部运行在编译为原生机器码的同一份 MIR 上。">Taut unifies zero-GC systems performance, single-source GPU kernels, and progressive formal verification in one compiler. Write clean everyday code with zero extra ceremony — then opt into refinement types, executable <code>StateMachine</code> model checking, and erased <code>ghost</code> proofs on the exact same MIR that compiles to native machine code.</p>
+          <p class="hero-summary" data-zh="Taut（中文名：<strong>饕餮</strong>）在一个编译器中统一了零 GC 系统性能（176 项纯 Taut 验证运行时导出）、6 后端单源码 GPU 内核与渐进式形式化验证（150 项行业基准 253/253 零假阳性 + 0-<code>sorry</code> Lean 4 实时导出）。日常开发零额外心智负担——按需引入精化类型、可执行 <code>StateMachine</code> 模型检测、SHA-256 审查凭证与零字节擦除 <code>ghost</code> 证明，全部共享同一份 <code>taut-mir</code>。">Taut unifies zero-GC systems performance (176 verified Pure-Taut runtime exports), 6-backend single-source GPU kernels, and industry-evaluated formal verification (253/253 SV-COMP + 0-<code>sorry</code> Lean 4) in one compiler. Write clean everyday code with zero ceremony &mdash; then opt into refinement types, <code>pack_bits</code> codecs, executable <code>StateMachine</code> model checking, and SHA-256 verification receipts on the exact same <code>taut-mir</code> that compiles to native machine code.</p>
           <p class="hero-etymology" data-zh="<strong>为什么叫 <em>Taut</em>（饕餮）？</strong> 英文 <em>taut</em> 意为“紧绷、零松弛”（无 GC、C -O3 级性能），也是 <em>tautology</em>（永真式：不变量在所有可达状态下恒为真）的缩写；中文补充名<strong>饕餮</strong>（<em>Tāotiè</em>）取其谐音与“吞吐万象、稳如磐石”之意。默认统一使用英文名 <strong>Taut</strong>。"><strong>Why <em>Taut</em>?</strong> <em>Tight, zero-slack execution</em> (no GC, C-class speed) &mdash; and short for <em>tautology</em> (invariants proved true in every reachable state). Chinese name: <strong>饕餮</strong> (<em>Tāotiè</em>; default name: <strong>Taut</strong>).</p>
           <div class="hero-actions">
             <a class="button button-primary" href="./playground/" data-zh="打开在线演练场">Try Playground</a>
@@ -59,9 +59,10 @@
             <a class="button button-ghost" href="./spec/" data-zh="语言规范">Language Spec</a>
           </div>
           <p class="hero-meta">
-            MIT licensed <span class="dot" aria-hidden="true"></span>
-            Stage-3/4 self-hosted (0% Rust fixed-point) <span class="dot" aria-hidden="true"></span>
-            Interactive browser Playground
+            v0.6.0 &middot; MIT licensed <span class="dot" aria-hidden="true"></span>
+            176 Pure-Taut RT exports <span class="dot" aria-hidden="true"></span>
+            253/253 SV-COMP &middot; 0-sorry Lean 4 <span class="dot" aria-hidden="true"></span>
+            Stage-3/4 self-hosted
           </p>
         </div>
 
@@ -104,43 +105,43 @@
         </div>
         <div class="pillars-grid">
           <article class="pillar-card">
-            <span class="language-token">where · requires · ensures</span>
-            <h3>1. Refinement Contracts</h3>
-            <p class="pillar-lead">Encode domain rules directly in types and catch violations before runtime.</p>
+            <span class="language-token">where · requires · ensures · --receipt-out</span>
+            <h3>1. Refinement Contracts &amp; Trust Boundary</h3>
+            <p class="pillar-lead">Encode domain rules directly in types and ship SHA-256-sealed verification receipts.</p>
             <ul class="pillar-points">
-              <li><strong>Zero-annotation safety</strong>: auto bounds elision (forward/countdown/offset) &amp; <code>nsw</code> overflow proofs</li>
-              <li>In-process zero-dep <strong><code>FarkasUnsat</code> proof kernel</strong> + Fail-Closed <strong>Z3 / cvc5</strong></li>
-              <li>Replayable <code>.smt2</code> certificates &amp; per-function LSP proof hover / sanitized counterexamples</li>
+              <li><strong>Zero-annotation safety</strong>: auto bounds elision, <code>nsw</code> overflow &amp; <code>pack_bits</code> mutual-inverse proofs</li>
+              <li>Zero-dep <strong><code>FarkasUnsat</code> / <code>BvBoundsUnsat</code> kernel</strong> + live <strong>cvc5 Alethe 2.0</strong> replay</li>
+              <li><strong>253/253 SV-COMP</strong> (150 tasks) + <strong>2,027 Official SV-COMP</strong> (<code>0 WrongTrue</code>) &amp; <code>taut receipt diff</code></li>
             </ul>
             <div class="card-foot">
               <a href="./cookbook/#refinements">Recipe</a>
-              <a href="./playground/#preset=date-record">Try Date &rarr;</a>
+              <a href="./playground/#preset=pack-bits-comptime">Try pack_bits &rarr;</a>
             </div>
           </article>
 
           <article class="pillar-card">
-            <span class="language-token">StateMachine · @verify.model_check · ghost</span>
-            <h3>2. Code-as-Verification</h3>
-            <p class="pillar-lead">Model-check the exact production MIR — zero TLA+ drift.</p>
+            <span class="language-token">StateMachine · ghost · --export-lean4</span>
+            <h3>2. Code-as-Verification &amp; Lean 4</h3>
+            <p class="pillar-lead">Model-check production MIR &amp; export 0-<code>sorry</code> Lean 4 proofs — zero spec drift.</p>
             <ul class="pillar-points">
-              <li>Exhaustive BFS safety &amp; Tarjan-SCC <code>WF</code>/<code>SF</code> liveness</li>
-              <li>Paired negative controls verify <code>fault_traversed</code></li>
+              <li>Exhaustive BFS safety, Tarjan-SCC <code>WF</code>/<code>SF</code> liveness &amp; TLA+/Quint export</li>
+              <li><strong>9-theorem 0-<code>sorry</code> Core Taut Lean 4 metatheory</strong> + Hoare loop-invariant synthesis</li>
               <li>Erased <code>ghost</code> fields: <code>0 B</code> at runtime, enforced by <code>E0703</code></li>
             </ul>
             <div class="card-foot">
-              <a href="./cookbook/#state-machine">Recipe</a>
+              <a href="./cookbook/#formal-proofs">Lean 4 Recipe</a>
               <a href="./playground/#preset=state-machine">Try Model Check &rarr;</a>
             </div>
           </article>
 
           <article class="pillar-card">
-            <span class="language-token">Perceus RC · @mem.fip · @ffi.repr(C)</span>
-            <h3>3. Zero-GC Systems &amp; Self-Hosting</h3>
-            <p class="pillar-lead">C-class speed and 33 KB binaries without GC pauses or lifetime syntax.</p>
+            <span class="language-token">Pure-Taut RT · Directory-as-Package · MIR</span>
+            <h3>3. Verified Runtime &amp; Multi-Backend</h3>
+            <p class="pillar-lead">C-class speed and 33 KB binaries with 176 verified Pure-Taut runtime C-ABI exports.</p>
             <ul class="pillar-points">
-              <li>Deterministic Perceus RC with <code>@mem.fip</code> in-place reuse</li>
-              <li><code>@mem.no_heap</code>, <code>@mem.arena</code>, C-ABI <code>@ffi.repr(C)</code> &amp; SIMD</li>
-              <li>Cranelift JIT, LLVM AOT, Wasm32 &amp; Stage-3/4 self-hosted (0% Rust)</li>
+              <li><strong>176 Pure-Taut RT exports</strong> (<code>0.90&times;&ndash;0.97&times;</code> C11 latency, <code>2.16&times;</code> F16, ASan+UBSan+TSan)</li>
+              <li>Go-style Directory-as-Package (<code>D-26</code>), <code>@ffi.repr(UInt8)</code>, <code>quote match_arms</code> &amp; SIMD</li>
+              <li>Single-source <code>taut-mir</code> &rarr; Cranelift JIT, LLVM 22 AOT, Wasm32 &amp; optional <strong>Kova</strong> (<code>--backend kova</code>)</li>
             </ul>
             <div class="card-foot">
               <a href="./spec/#values">Systems spec</a>
@@ -149,13 +150,13 @@
           </article>
 
           <article class="pillar-card">
-            <span class="language-token">@gpu.kernel · @gpu.graph · GpuModule</span>
+            <span class="language-token">@gpu.kernel · @gpu.graph · 6 Backends</span>
             <h3>4. Single-Source GPU &amp; Multimodal AI</h3>
-            <p class="pillar-lead">Write compute kernels once and target five GPU backends natively.</p>
+            <p class="pillar-lead">Write compute kernels once and hit 100% parity across six GPU targets natively.</p>
             <ul class="pillar-points">
-              <li>Static bounds &amp; cross-thread write-disjointness proofs</li>
-              <li>Emits Metal, CUDA, Vulkan SPIR-V, WGSL &amp; ROCm HIP</li>
-              <li>1.16 MiB Pure-Taut binary runs LLM, ASR, TTS &amp; VLM</li>
+              <li>Static bounds, <code>E0842</code> barrier uniformity &amp; <code>E0843</code> disjoint-write proofs</li>
+              <li>100% parity across Metal, CUDA, Vulkan SPIR-V, WGSL, ROCm HIP &amp; StableHLO</li>
+              <li>1.16 MiB Pure-Taut binary runs LLM, ASR, TTS &amp; VLM (<code>live_objects = 0</code>)</li>
             </ul>
             <div class="card-foot">
               <a href="#benchmarks">Benchmarks</a>
@@ -164,13 +165,13 @@
           </article>
 
           <article class="pillar-card">
-            <span class="language-token">@evolve.* · @lock.* · @ffi.*</span>
-            <h3>5. Schema Lenses &amp; Polyglot FFI</h3>
-            <p class="pillar-lead">Safe upgrades across services, databases, and host languages.</p>
+            <span class="language-token">@evolve.* · @lock.* · Raft · @ffi.*</span>
+            <h3>5. Distributed, Lenses &amp; Polyglot FFI</h3>
+            <p class="pillar-lead">Safe upgrades across services, clusters, databases, and host languages.</p>
             <ul class="pillar-points">
-              <li>SMT-proved bidirectional <code>@evolve.migration</code> lenses &amp; SQL</li>
-              <li>Static deadlock freedom via <code>@lock.lattice</code> + <code>@lock.acquires</code></li>
-              <li>Zero-copy Python N-D DLPack, C++17, Safe Rust &amp; ABI JSON</li>
+              <li>k3s Jepsen-verified Raft WAL/snapshot persistence + <code>@lock.lattice</code> deadlock freedom</li>
+              <li>SMT-proved bidirectional <code>@evolve.migration</code> lenses &amp; expand/contract SQL</li>
+              <li><code>abi-cafe</code>-fuzzed C-ABI, PEP 703 Python 3.14t No-GIL wheels &amp; N-D DLPack</li>
             </ul>
             <div class="card-foot">
               <a href="./cookbook/#evolution">Evolution recipe</a>
@@ -179,11 +180,11 @@
           </article>
         </div>
 
-        <div class="stats-strip" aria-label="Taut key engineering metrics">
-          <div class="stat-box"><strong>1,846 states</strong><span>Industrial EffectBudgetProtocol 1:1 with TLC 2.19 (7 invariants + SF liveness)</span></div>
-          <div class="stat-box"><strong>0 bytes</strong><span>Runtime cost of erased <code>ghost</code> fields across Cranelift JIT &amp; LLVM AOT</span></div>
-          <div class="stat-box"><strong>1.16 MiB</strong><span>Unified Pure-Taut binary for LLM + Whisper + Kokoro TTS + SmolVLM2</span></div>
-          <div class="stat-box"><strong>0% Rust</strong><span>Stage-3 &rarr; Stage-4 bit-exact self-hosting compiler bootstrap fixed-point</span></div>
+        <div class="stats-strip" aria-label="Taut v0.6.0 key engineering metrics">
+          <div class="stat-box"><strong>253 / 253</strong><span>150 industry verification tasks (<code>0 WrongTrue</code>) + 2,027 Official SV-COMP tasks (<code>+254</code>, 100% precision)</span></div>
+          <div class="stat-box"><strong>176 Exports</strong><span>Verified Pure-Taut runtime C-ABI (<code>0.90&times;&ndash;0.97&times;</code> C11 latency, <code>2.16&times;</code> Float16, 31/31 Lean 4)</span></div>
+          <div class="stat-box"><strong>0 sorry</strong><span>9-theorem Core Taut Lean 4 metatheory + live <code>--export-lean4</code> Hoare loop &amp; bitpack proofs</span></div>
+          <div class="stat-box"><strong>1.16 MiB</strong><span>Unified Pure-Taut Metal binary for LLM + Whisper + Kokoro TTS + SmolVLM2 (<code>live=0</code>)</span></div>
         </div>
       </div>
     </section>
@@ -592,6 +593,8 @@ pub fn attach_taut_method() {
                   <tr><td data-label="Workload"><strong>Multimodal VLM</strong></td><td data-label="Model"><code>SmolVLM2-500M</code></td><td data-label="Parity">64/64 exact tokens, cos 0.999998</td><td data-label="Cold" class="num-col">556 ms</td><td data-label="Warm" class="num-col">260 tok/s (39.5 ms TTFT)</td><td data-label="Size" class="num-col">103.4 MiB</td><td data-label="Comparison"><strong>14&times; lower RSS</strong> than MLX, <strong>32&times; lower</strong> &amp; <strong>5.1&times; faster</strong> than PyTorch MPS</td></tr>
                   <tr><td data-label="Workload"><strong>Speech TTS &amp; ASR</strong></td><td data-label="Model"><code>Kokoro-82M</code> &amp; <code>Whisper-Tiny</code></td><td data-label="Parity">Mel cos 0.999981 · 0% WER</td><td data-label="Cold" class="num-col">275–286 ms</td><td data-label="Warm" class="num-col">87.6&times; RT TTS · 102.4&times; RT ASR</td><td data-label="Size" class="num-col">148–486 MiB</td><td data-label="Comparison"><strong>4.0&times; faster</strong> than PyTorch MPS (TTS) · <strong>3.2&times;</strong> than <code>whisper.cpp</code> (ASR)</td></tr>
                   <tr><td data-label="Workload"><strong>Formal Protocol</strong></td><td data-label="Model"><code>EffectBudgetProtocol</code></td><td data-label="Parity">1,846/1,846 states vs TLC 2.19</td><td data-label="Cold" class="num-col">&lt; 50 ms</td><td data-label="Warm" class="num-col">Shared-MIR BFS + Tarjan SCC</td><td data-label="Size" class="num-col">0 B ghost</td><td data-label="Comparison">7 invariants + SF liveness + TLA+ / Quint export on prod MIR</td></tr>
+                  <tr class="highlight-row"><td data-label="Workload"><strong>Industry Formal Suite</strong></td><td data-label="Model"><code>benchmarks/verification/</code> (7 tracks + Official SV-COMP)</td><td data-label="Parity"><strong>0 WrongTrue</strong> · <strong>0 WrongFalse</strong> · 2,498 Dual-Kernel certs</td><td data-label="Cold" class="num-col">17.7 s (2,027 SV-COMP)</td><td data-label="Warm" class="num-col"><strong>253/253 (100%)</strong> · <strong>+254 Official</strong></td><td data-label="Size" class="num-col">71.5% L0Fast</td><td data-label="Comparison">VerifyThis 2011&ndash;2025, CERT-C, CWE, Raft/WMM, 9-theorem 0-<code>sorry</code> Lean 4</td></tr>
+                  <tr><td data-label="Workload"><strong>Pure-Taut Verified RT</strong></td><td data-label="Model"><code>packages/taut-rt/</code> &amp; <code>taut-rt-core/</code> (176 C-ABI exports)</td><td data-label="Parity">31/31 Lean 4 · ASan+UBSan+TSan · 65,536 F16/BF16</td><td data-label="Cold" class="num-col">ThinLTO inlined</td><td data-label="Warm" class="num-col"><strong>0.90&times;&ndash;0.97&times;</strong> C11 · <strong>2.16&times;</strong> F16</td><td data-label="Size" class="num-col">1.00&times;&ndash;1.01&times; size</td><td data-label="Comparison">Direct macOS/Linux/Windows OS PAL + lock-free CAS FS + Perceus/List/Bytes</td></tr>
                   <tr class="highlight-row"><td data-label="Workload"><strong>Compiler Scale (10.7k LOC)</strong></td><td data-label="Model"><code>benchmarks/compiler_scale/</code> (642 fns)</td><td data-label="Parity">4,151 proofs verified</td><td data-label="Cold" class="num-col">495.3 ms par</td><td data-label="Warm" class="num-col"><strong>197.8 ms</strong> 1-fn · <strong>86.4 ms</strong> warm</td><td data-label="Size" class="num-col">129.1 ms O2</td><td data-label="Comparison"><strong>5.78&times;</strong> par · <strong>33.1&times;</strong> warm · <strong>7.1&times;</strong> <code>fastbin_v1</code></td></tr>
                   <tr><td data-label="Workload"><strong>Stage-3 Self-Host</strong></td><td data-label="Model"><code>verify_fixed_point.sh</code> (0% Rust)</td><td data-label="Parity">SHA-256(Stage-3) == SHA-256(Stage-4)</td><td data-label="Cold" class="num-col">4772 ms</td><td data-label="Warm" class="num-col">Bit-exact fixed point</td><td data-label="Size" class="num-col">25.18 MB <code>taut</code></td><td data-label="Comparison">Full self-hosted compiler + CI fixed-point gate on Linux &amp; macOS</td></tr>
                 </tbody>
@@ -643,8 +646,8 @@ pub pure fn safe_inv(l Ledger) Bool { l.balance &gt;= 0 }</code></pre>
           <article class="ladder-step">
             <div class="ladder-level"><span class="badge badge-warn">Level 3</span><span style="font-size:.82rem;color:var(--muted);">Hardware &amp; Audit</span></div>
             <div>
-              <h3>Verified Kernels &amp; Proof Certificates</h3>
-              <p>Prove GPU write-disjointness, constant-space <code>@mem.fip</code> reuse, and independently replay <code>.smt2</code> proofs.</p>
+              <h3>Verified Kernels, Receipts &amp; Lean 4 Audit</h3>
+              <p>Prove GPU write-disjointness, constant-space <code>@mem.fip</code> reuse, export 0-<code>sorry</code> Lean 4 proofs (<code>--export-lean4</code>), and seal SHA-256 receipts (<code>--receipt-out</code> / <code>taut receipt diff</code>).</p>
             </div>
             <pre class="ladder-snippet"><code data-lang="taut" data-taut="no_run">import std.nn.gpu
 @gpu.kernel(grid_x = 8, grid_y = 1, grid_z = 1, group_x = 4, group_y = 1, group_z = 1)
@@ -671,9 +674,9 @@ pub fn saxpy(x List[Float32], inout out List[Float32]) { out[gpu_global_id_x()] 
             </div>
           </article>
           <article class="pillar-card">
-            <span class="language-token">Distributed · Cloud vs Go</span>
-            <h3>C10K+, DST &amp; DPOR</h3>
-            <p class="pillar-lead">43.9&times; lower C10K RSS &amp; 31.5&times; lower GC spike vs Go, plus Assume-Guarantee roles &amp; seeded <code>std.testing</code> DST.</p>
+            <span class="language-token">Distributed · Cloud · k3s Jepsen</span>
+            <h3>C10K+, Raft &amp; Cross-OS</h3>
+            <p class="pillar-lead">44.5&times; lower C10K RSS &amp; 23.0&times; lower GC spike vs Go, 3-node k3s Jepsen-verified Raft WAL persistence, plus Linux <code>io_uring</code> &amp; Windows MSVC.</p>
             <div class="card-foot">
               <a href="https://github.com/taut-lang/taut/blob/main/examples/distributed/multirepo_order_sim.taut">DST Sim</a>
               <a href="https://github.com/taut-lang/taut/blob/main/benchmarks/concurrency/README.md">vs Go &rarr;</a>
@@ -716,11 +719,11 @@ pub fn saxpy(x List[Float32], inout out List[Float32]) { out[gpu_global_id_x()] 
             </div>
           </article>
           <article class="pillar-card">
-            <span class="language-token">Formal Proofs · Lean 4</span>
-            <h3>Compilers, Sorts &amp; Kernel</h3>
-            <p class="pillar-lead">&radic;2 irrationality, Hutton's Razor compiler, Insertion Sort permutation, and 0-<code>sorry</code> Lean 4.36 kernel export.</p>
+            <span class="language-token">Formal Proofs · SV-COMP · Lean 4</span>
+            <h3>253/253 SV-COMP &amp; Lean 4</h3>
+            <p class="pillar-lead">150 industry tasks (VerifyThis 2011&ndash;2025, CERT-C, Raft, WMM), 2,027 Official SV-COMP tasks (0 WrongTrue), and 9-theorem 0-<code>sorry</code> Lean 4 metatheory.</p>
             <div class="card-foot">
-              <a href="https://github.com/taut-lang/taut/blob/main/examples/formal_proofs/math_and_compiler_proofs.taut">Proofs</a>
+              <a href="https://github.com/taut-lang/taut/blob/main/benchmarks/verification/SCOREBOARD.md">Scoreboard</a>
               <a href="./cookbook/#formal-proofs">Recipe &rarr;</a>
             </div>
           </article>
@@ -741,7 +744,7 @@ pub fn saxpy(x List[Float32], inout out List[Float32]) { out[gpu_global_id_x()] 
           </a>
 <!-- BEGIN AUTO-GENERATED:HOME_AI_DEMO_CARD -->
           <a href="./ai-demo/">
-            <span><strong>Live Taut-Compiled Browser AI Demo</strong><span>74 KB Wasm32 SIMD + 25 KB zero-extension WebGPU WGSL (12 kernels, 425 proofs) compiled directly from pure <code>.taut</code> — runs Qwen2.5-0.5B &amp; SmolLM2 GGUF locally with zero ONNX/Transformers.js.</span></span>
+            <span><strong>Live Taut-Compiled Browser AI Demo</strong><span>83 KB Wasm32 SIMD + 25 KB zero-extension WebGPU WGSL (12 kernels, 1322 proofs) compiled directly from pure <code>.taut</code> — runs Qwen2.5-0.5B &amp; SmolLM2 GGUF locally with zero ONNX/Transformers.js.</span></span>
             <span class="link-kind">WebGPU / CPU</span>
           </a>
 <!-- END AUTO-GENERATED:HOME_AI_DEMO_CARD -->
@@ -754,8 +757,8 @@ pub fn saxpy(x List[Float32], inout out List[Float32]) { out[gpu_global_id_x()] 
             <span class="link-kind">Specification</span>
           </a>
           <a href="./cookbook/">
-            <span><strong>Practical Cookbook (Python Cookbook Style)</strong><span>From-X-to-Taut Rosetta + Part I Everyday Engineering (7 chapters: text, collections, JSON/CSV, errors, crypto, concurrency, HTTP) + Part II Advanced (15 chapters: business Tx, DST/C10K, ESP32/Wasm64, GameDev, GPUI, GPU/AI, Lean 4).</span></span>
-            <span class="link-kind">22 Chapters</span>
+            <span><strong>Practical Cookbook (Python Cookbook Style)</strong><span>From-X-to-Taut Rosetta + Part I Everyday Engineering (7 chapters) + Part II Advanced (16 chapters: business Tx, DST/C10K, ESP32/Wasm64, GameDev, GPUI, GPU/AI, Lean 4 &amp; <code>pack_bits</code> / <code>quote match_arms</code>).</span></span>
+            <span class="link-kind">23 Chapters</span>
           </a>
 <!-- BEGIN AUTO-GENERATED:HOME_STDLIB_CARD -->
           <a href="./stdlib/">

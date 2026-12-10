@@ -1565,36 +1565,57 @@ pub fn main() Int {
 "#;
     fs::write(&src_path, src).expect("write mvs_cow.taut");
 
-    for (opt, out_bin, emit_kir) in [
-        ("O0", &kova_o0, false),
-        ("O2", &kova_o2, true),
-    ] {
-        let mut args = vec![
+    let has_kova = taut_llvm::kova::is_kova_available();
+
+    // Always verify KIR emission & compile-time MVS/RC soundness validator (works even without `kova` binary)
+    let emit_obj_dummy = dir.join("mvs_llvm_obj.o");
+    let emit_kb = Command::new(taut_bin())
+        .env("TAUT_NO_CACHE", "1")
+        .args([
             "build",
             src_path.to_str().unwrap(),
             "--backend",
-            "kova",
-            "--opt",
-            opt,
+            "llvm",
+            "--lib",
+            "obj",
+            "--emit-kir",
+            kir_path.to_str().unwrap(),
             "-o",
-            out_bin.to_str().unwrap(),
-        ];
-        if emit_kir {
-            args.push("--emit-kir");
-            args.push(kir_path.to_str().unwrap());
+            emit_obj_dummy.to_str().unwrap(),
+        ])
+        .output()
+        .expect("emit KIR for mvs_cow");
+    assert!(
+        emit_kb.status.success(),
+        "taut build --emit-kir failed:\n{}\n{}",
+        String::from_utf8_lossy(&emit_kb.stdout),
+        String::from_utf8_lossy(&emit_kb.stderr)
+    );
+
+    if has_kova {
+        for (opt, out_bin) in [("O0", &kova_o0), ("O2", &kova_o2)] {
+            let kb = Command::new(taut_bin())
+                .env("TAUT_NO_CACHE", "1")
+                .args([
+                    "build",
+                    src_path.to_str().unwrap(),
+                    "--backend",
+                    "kova",
+                    "--opt",
+                    opt,
+                    "-o",
+                    out_bin.to_str().unwrap(),
+                ])
+                .output()
+                .expect("build mvs_cow with kova");
+            assert!(
+                kb.status.success(),
+                "kova {} build failed:\n{}\n{}",
+                opt,
+                String::from_utf8_lossy(&kb.stdout),
+                String::from_utf8_lossy(&kb.stderr)
+            );
         }
-        let kb = Command::new(taut_bin())
-            .env("TAUT_NO_CACHE", "1")
-            .args(&args)
-            .output()
-            .expect("build mvs_cow with kova");
-        assert!(
-            kb.status.success(),
-            "kova {} build failed:\n{}\n{}",
-            opt,
-            String::from_utf8_lossy(&kb.stdout),
-            String::from_utf8_lossy(&kb.stderr)
-        );
     }
 
     let kir = fs::read_to_string(&kir_path).expect("read mvs_cow.kir");
@@ -1647,8 +1668,10 @@ pub fn main() Int {
     };
     let l_out = run_first_line(&llvm_o2);
     assert_eq!(l_out, "340");
-    assert_eq!(run_first_line(&kova_o0), l_out, "Kova -O0 MVS CoW mismatch");
-    assert_eq!(run_first_line(&kova_o2), l_out, "Kova -O2 MVS CoW mismatch");
+    if has_kova {
+        assert_eq!(run_first_line(&kova_o0), l_out, "Kova -O0 MVS CoW mismatch");
+        assert_eq!(run_first_line(&kova_o2), l_out, "Kova -O2 MVS CoW mismatch");
+    }
 
     let _ = fs::remove_dir_all(&dir);
 }

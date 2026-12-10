@@ -750,5 +750,70 @@ pub fn add_succ_right(a Int, b Int)
     }
 }
 `
+  },
+  {
+    id: "pack-bits-comptime",
+    title: "pack_bits & Comptime Match (v0.6)",
+    pillar: "Systems & Metaprogramming",
+    defaultAction: "run",
+    description: "v0.6.0 systems showcase: zero-alloc `@ffi.repr(UInt8)` unit enum + `@derive(FromRepr, Name)` + `pack_bits[UInt32]` 100% L0Fast mutual-inverse proofs + `comptime for` exhaustive match arms.",
+    source: `// v0.6.0 Systems & Metaprogramming Showcase (100% L0Fast in-browser — ZERO Z3!)
+// Try overlapping two bitfields (e.g. 12..10: flag) or dropping an entry from OP_CYCLES!
+
+import std.ffi
+import std.verify
+
+@ffi.repr(UInt8)
+@derive(FromRepr, Name)
+pub enum RvOp {
+    Load = 3
+    OpImm = 19
+    Op = 51
+}
+
+pub type Reg5 = Int where 0 <= self && self <= 31
+pub type Imm12 = Int where -2048 <= self && self <= 2047
+
+pub pure fn encode_rv_i(imm Imm12, rs1 Reg5, rd Reg5, flag Bool, op RvOp) UInt32
+    ensures (((result as Int) >> 20) & 4095) == (imm & 4095)
+    ensures (((result as Int) >> 15) & 31) == rs1
+    ensures (((result as Int) >> 12) & 1) == (flag as Int)
+    ensures (((result as Int) >> 7) & 31) == rd
+    ensures ((result as Int) & 127) == (op as Int)
+{
+    pack_bits[UInt32](
+        31..20: imm,
+        19..15: rs1,
+        12: flag,
+        11..7: rd,
+        6..0: op,
+    )
+}
+
+const OP_CYCLES List[(Text, Int)] = [
+    ("Load", 3),
+    ("OpImm", 1),
+    ("Op", 1),
+]
+
+@verify.strict_match
+pub pure fn op_latency(op RvOp) Int
+    ensures result >= 1 && result <= 3
+{
+    match op {
+        comptime for (nm, c) in OP_CYCLES {
+            RvOp.unquote_ident(nm) => unquote(c)
+        }
+    }
+}
+
+pub fn main() Int {
+    let Some(op) = RvOp.from_int(19) else { return -1 }
+    let w = encode_rv_i(-12, 2, 3, true, op)
+    let lat = op_latency(op)
+    print(f"op={op.name()} latency={lat} rd={((w as Int) >> 7) & 31} rs1={((w as Int) >> 15) & 31}")
+    lat + (((w as Int) >> 7) & 31)
+}
+`
   }
 ];

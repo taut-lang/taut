@@ -11,6 +11,7 @@ on:
       - "benchmarks/latest_perf.json"
       - "crates/taut-wasm-playground/**"
       - "crates/taut-syntax/**"
+      - "crates/taut-lower/**"
       - "crates/taut-mir/**"
       - "crates/taut-prove/**"
       - "crates/taut-verify/**"

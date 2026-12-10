@@ -141,7 +141,7 @@ jobs:
             export "CC_${TARGET_UNDER}=${{ matrix.cross_cc }}"
             export "AR_${TARGET_UNDER}=${{ matrix.cross_ar }}"
           fi
-          cargo build --release --target "${{ matrix.target }}" --bin taut --bin taut-llm --bin taut-dist
+          cargo build --release --target "${{ matrix.target }}" -p taut-cli -p taut-llm -p taut-dist --bin taut --bin taut-llm --bin taut-dist
 
       - name: Package archive (Unix)
         if: runner.os != 'Windows'
@@ -293,7 +293,7 @@ jobs:
           cat > release_notes.md <<EOF
           ## Taut ${TAG}
 
-          Multi-platform release of the **Taut** compiler toolchain (\`taut\`, \`taut-llm\`, \`taut-dist\`, and full 28-namespace \`std/\` library).
+          Multi-platform release of the **Taut** compiler toolchain (\`taut\`, \`taut-llm\`, \`taut-dist\`, and full 29-namespace \`std/\` library).
 
           ### Quick Install
           **Homebrew (macOS & Linux):**

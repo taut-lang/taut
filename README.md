@@ -3,7 +3,7 @@
 **Write ordinary systems code. Prove the invariants that matter — before runtime.**
 
 [![CI](https://github.com/taut-lang/taut/actions/workflows/ci.yml/badge.svg)](https://github.com/taut-lang/taut/actions/workflows/ci.yml)
-[![Release](https://img.shields.io/github/v/release/taut-lang/taut?label=release&color=a9441d)](https://github.com/taut-lang/taut/releases/tag/v0.5.0)
+[![Release](https://img.shields.io/github/v/release/taut-lang/taut?label=release&color=a9441d)](https://github.com/taut-lang/taut/releases/tag/v0.6.0)
 [![Playground](https://img.shields.io/badge/playground-try%20online-266037)](https://taut-lang.github.io/playground/)
 [![License: MIT](https://img.shields.io/badge/license-MIT-50574a)](LICENSE)
 
@@ -331,7 +331,7 @@ pub pure fn run_rmsnorm_train_step() Result[nn.TrainStepReceipt, Text] {
 }
 ```
 
-<!-- BEGIN AUTO-GENERATED:README_AI_DEMO -->Want to try a **100% Taut-written & Taut-compiled** quantized LLM engine (`74 KB` Wasm32 SIMD + `25 KB` WebGPU WGSL, 12 kernels, 425 proofs verified, zero ONNX/Transformers.js) running `Qwen2.5-0.5B` & `SmolLM2` GGUF models right in your browser? Open the **[Live AI Demo →](https://taut-lang.github.io/ai-demo/)**.<!-- END AUTO-GENERATED:README_AI_DEMO -->
+<!-- BEGIN AUTO-GENERATED:README_AI_DEMO -->Want to try a **100% Taut-written & Taut-compiled** quantized LLM engine (`83 KB` Wasm32 SIMD + `25 KB` WebGPU WGSL, 12 kernels, 1322 proofs verified, zero ONNX/Transformers.js) running `Qwen2.5-0.5B` & `SmolLM2` GGUF models right in your browser? Open the **[Live AI Demo →](https://taut-lang.github.io/ai-demo/)**.<!-- END AUTO-GENERATED:README_AI_DEMO -->
 
 ---
 
@@ -385,13 +385,14 @@ pub fn main() Int {
 ## Capabilities
 
 ### Progressive Formal Verification (Zero-Annotation Safety First, Pay Only for What You Prove)
-- **Zero-Annotation Automatic Safety + Tier L0/L1 Contracts**: Automatically proves forward/countdown/offset bounds elision, `nsw` overflow-free arithmetic, and non-zero divisors on ordinary code (`0.00%` annotations), audited in-process by a zero-dependency minimal-TCB **`FarkasUnsat` proof kernel** + Fail-Closed **Z3 / cvc5** SMT solving with standalone `.smt2` proof certificate replay (`taut verify-proofs`) and sanitized counterexample-to-test synthesis (`--emit-repro-test`).
+- **Zero-Annotation Automatic Safety + Tier L0/L1 Contracts**: Automatically proves forward/countdown/offset bounds elision, `nsw` overflow-free arithmetic, non-zero divisors, and `pack_bits[UInt32]` mutual-inverse bitfield codecs on ordinary code (`0.00%` annotations), audited in-process by a zero-dependency minimal-TCB **`FarkasUnsat` / `BvBoundsUnsat` proof kernel** + Fail-Closed **Z3 / cvc5** SMT solving with live **cvc5 Alethe 2.0** replay (`taut verify-proofs`), SHA-256-sealed **Two-Surface Verification Receipts** (`taut check --receipt-out` / `taut receipt diff`, [`docs/THREAT_MODEL.md`](docs/THREAT_MODEL.md)), and sanitized counterexample-to-test synthesis (`--emit-repro-test`).
+- **Live Lean 4 Export, Mechanized Metatheory & Industry Evaluation**: `taut check --export-lean4` synthesizes 0-`sorry` Lean 4 proofs for runtime kernels, N-field bitpacks, and Hoare `while` loop invariants (8/8 VerifyThis loops), backed by a **9-theorem 0-`sorry` Lean 4 Core Taut soundness metatheory** ([`proofs/lean4/CoreTautSoundness.lean`](proofs/lean4/CoreTautSoundness.lean)). Validated on **150 industry verification tasks** (**253/253 = 100% SV-COMP score**, `0 WrongTrue`, [`SCOREBOARD.md`](benchmarks/verification/SCOREBOARD.md)), **2,027 Official SV-COMP tasks** (**+254 score, 100.00% precision**, [`SVCOMP_OFFICIAL_REPORT.md`](benchmarks/verification/SVCOMP_OFFICIAL_REPORT.md)), and **11-family 5/6-way deep differential & `abi-cafe` C-ABI fuzzing**.
 - **Executable Model Checking & Quint/TLA+ Export**: Exhaustive Shared-MIR BFS safety, **Tarjan-SCC temporal liveness** (`leads_to`, `weak_fair`, `strong_fair`), non-vacuous negative controls (`fault_traversed = true`), unified `ghost` proof-only fields/functions/blocks (`E0703` non-interference + 0-byte runtime erasure), and **TLA+ & Quint (`.qnt`) export** (`--export-tla`, `--export-quint`, `--replay`) via `impl StateMachine` + `@verify.model_check`. Verified 1:1 against TLC 2.19 on the 1,846-state industrial [`EffectBudgetProtocol`](examples/protocols/effect_budget_protocol.taut).
 - **Effects, Concurrency & Schema Safety**: Fine-grained capability effects (`io[Cap]`), lexical `phase(store)` blocks, static deadlock freedom via `@lock.lattice` + `@lock.acquires`; SMT-verified lossless bidirectional schema migrations (`@evolve.schema` + `@evolve.migration` + expand/contract SQL) and SemVer evolution gate (`taut pkg verify`).
 
-### Zero-GC Systems, Compilers & Self-Hosting
-- **Memory, Layout & First-Class SIMD**: Deterministic Perceus RC with compile-time Functional-In-Place reuse (`@mem.fip`), escape-analyzed stack promotion & `@ffi.packed` SROA, `@mem.no_heap`, `@mem.arena`, Generational `Store`/`Handle` & flat-POD `CyclicGraph`, `@ffi.repr(C|UIntN)` + C-style `field Type : N` bitfields / `union`, and first-class hardware SIMD (`Float32x4`/`Float32x8`/`Float64x4`/`Int32x4`/`Int64x4`/`UInt8x16` + 16B bitmask probes) across **LLVM AOT, Cranelift JIT, and Wasm32 `v128`**.
-- **Multiple Backends & Shared Global Cache**: Fast **Cranelift JIT** (`taut run`), optimizing **LLVM 22 AOT** (`taut build --opt O3`), **WebAssembly** (`taut build-wasm`), **Go-style unified global cache** (`taut cache dir|status|gc|clean`) with detached zero-latency background GC, plus a **Stage-3 → Stage-4 bit-exact self-hosting compiler bootstrap (0% Rust)**.
+### Zero-GC Systems, Pure-Taut Verified Runtime & Multi-Backend Codegen
+- **Verified Pure-Taut Runtime & Zero-GC Memory (`D-32`–`D-36c`)**: **176 verified Pure-Taut runtime C-ABI functions** (24 zero-trap ThinLTO microkernel ops + 52 cross-OS macOS/Linux/Windows PAL exports + 100 core ABI exports for `AtomicInt`, Perceus RC, `Text`, `Bytes`, `List`, `TautBuf`, Bitops, and zero-heap formatting) verified with ASan+UBSan+TSan and Lean 4 at **0.90×–0.97× latency** vs legacy C11. Deterministic Perceus RC with `@mem.fip` in-place reuse, `@mem.no_heap`, `@mem.arena`, `@ffi.repr(C|UIntN)` zero-alloc unit enums & bitfields, `@derive(FromRepr, Name)`, `quote match_arms`, Go-style **Directory-as-Package (`D-26`)**, and portable SIMD (`Float32x4`..`UInt8x16`) across LLVM AOT, Cranelift JIT, and Wasm32 `v128`.
+- **Single-Source MIR Backends & Shared Global Cache**: Unified single-source `taut-mir` (with O(1)-stack tail-call trampoline & width-typed raw memory MIR `D-37`) targeting **Cranelift JIT** (`taut run`), optimizing **LLVM 22 AOT** (`taut build --opt O3`), **Standalone Wasm32 Direct** (`taut build-wasm`), optional **Kova Native Backend** (`--backend kova` / `--emit-kir` with compile-time KIR MVS/RC soundness validation), **Go-style unified global cache** (`taut cache dir|status|gc|clean|warmup-std`), plus **Stage-3 → Stage-4 bit-exact self-hosting compiler bootstrap (0% Rust)** and **k3s Jepsen-verified Raft persistence**.
 <!-- BEGIN AUTO-GENERATED:README_PERF -->
 - **Zero-Annotation Automatic Safety + Faster-than-C Performance ([`benchmarks/PERFORMANCE.md`](benchmarks/PERFORMANCE.md) · [Issue #86](https://github.com/taut-lang/taut/issues/86))**: Geometric mean **1.12× faster than C (`clang -O3`, 0.89× runtime)**, **1.13× faster than Rust (`-O3`)**, and **1.96× faster than Go** across **all 16 CPU, stdlib container (`1.28×` faster than C), and zero-GC cyclic-graph workloads** on Apple M4 Max with **32.8–51.5 KB** native binaries (median `33.8 KB`), `live_objects = 0`, and **1,778 automatic safety proofs at `0.00%` annotations** (618 bounds checks elided, 1058 `nsw` overflow-free ops, plus 906 in-process `FarkasUnsat` kernel-audited stdlib bounds).
 - **Low-Concurrency RSS & C10K+ Concurrency / Tail-Latency vs Go ([`benchmarks/concurrency/`](benchmarks/concurrency/README.md))**: **4.6× lower Idle RSS** (`2.23 MB` vs Go `10.20 MB`), **44.5× lower C10K Peak RSS** across 10,000 live Keep-Alive TCP sockets (`6.11 MB` vs Go `272.14 MB`) at **1.07× higher QPS** (`119,676` vs `112,161 req/s`) and **1.2× lower P99**, **25.8× lower live-heap P99.99** & **23.0× lower worst-case GC spike** (`15.9 µs` vs `366.0 µs` over 500k live objs), and **2.05× faster C50K parallel tasks** (`6.26 ms` vs `12.80 ms`).
@@ -424,7 +425,7 @@ pub fn main() Int {
 ### Option 1: Try Instantly in Your Browser (Zero Install)
 Open the **[Taut Playground](https://taut-lang.github.io/playground/)** — checks, executes, and model-checks Taut code right in your browser with no setup required.
 
-### Option 2: Install Release (`v0.5.0`)
+### Option 2: Install Release (`v0.6.0`)
 
 Pre-built binaries with `std/` included are published across **9 targets**: **macOS (Apple Silicon & Intel)**, **Linux (x86_64, ARM64, i686, ARMv7 + `.deb`/`.rpm` via Gemfury)**, and **Windows (x64, ARM64, x86 MSVC)**:
 
@@ -447,7 +448,7 @@ winget install TautLang.Taut
 Optional system tools for full L1 SMT solving and LLVM AOT builds:
 - **macOS**: `brew install z3 llvm`
 - **Ubuntu / Debian**: `sudo apt-get install -y z3 clang llvm`
-- **APT / YUM (Gemfury)**: `https://apt.fury.io/taut-lang/` (`.deb`) and `https://yum.fury.io/taut-lang/` (`.rpm`) — plus all 9 release archives & `SHA256SUMS.txt` on [GitHub Releases (`v0.5.0`)](https://github.com/taut-lang/taut/releases/tag/v0.5.0), Homebrew tap [`taut-lang/homebrew-tap`](https://github.com/taut-lang/homebrew-tap), Scoop (`packaging/scoop/taut.json`), AUR (`packaging/aur/PKGBUILD`), and WinGet [`microsoft/winget-pkgs`](https://github.com/microsoft/winget-pkgs) (release notes in [`CHANGELOG.md`](CHANGELOG.md), packaging details in [`docs/org-migration-and-release.md`](docs/org-migration-and-release.md)).
+- **APT / YUM (Gemfury)**: `https://apt.fury.io/taut-lang/` (`.deb`) and `https://yum.fury.io/taut-lang/` (`.rpm`) — plus all 9 release archives & `SHA256SUMS.txt` on [GitHub Releases (`v0.6.0`)](https://github.com/taut-lang/taut/releases/tag/v0.6.0), Homebrew tap [`taut-lang/homebrew-tap`](https://github.com/taut-lang/homebrew-tap), Scoop (`packaging/scoop/taut.json`), AUR (`packaging/aur/PKGBUILD`), and WinGet [`microsoft/winget-pkgs`](https://github.com/microsoft/winget-pkgs) (release notes in [`CHANGELOG.md`](CHANGELOG.md), packaging details in [`docs/org-migration-and-release.md`](docs/org-migration-and-release.md)).
 
 ### First Commands
 
@@ -473,7 +474,7 @@ steps:
   - uses: actions/checkout@v4
   - uses: taut-lang/setup-taut@v1
     with:
-      version: v0.5.0
+      version: v0.6.0
       install-z3: "true"
   - run: taut check src/main.taut
   - run: taut test .
@@ -495,8 +496,8 @@ cargo build --release --bin taut
 ## Documentation & Links
 
 - **Website**: [Overview](https://taut-lang.github.io/) · [Getting Started Guide](https://taut-lang.github.io/guide/) · [Language Specification](https://taut-lang.github.io/spec/) · [Cookbook](https://taut-lang.github.io/cookbook/) · [Stdlib Reference](https://taut-lang.github.io/stdlib/) · [References (CLI / Errors / Attributes / ADRs)](https://taut-lang.github.io/references/)
-- **Formal Verification Best Practices**: [`docs/formal-verification-best-practices.md`](docs/formal-verification-best-practices.md) (`record ... where`, `assert { ...; P }`, `Tx`/`FailedTx` linear typestate, multi-repo Assume-Guarantee + DST)
-- **Design & Architecture**: [`docs/`](docs/) & [`docs/adr/`](docs/adr/) (`ADR-0001`–`ADR-0008`)
+- **Formal Verification, Threat Model & Benchmarks**: [`docs/formal-verification-best-practices.md`](docs/formal-verification-best-practices.md) · [`docs/THREAT_MODEL.md`](docs/THREAT_MODEL.md) · [`benchmarks/verification/SCOREBOARD.md`](benchmarks/verification/SCOREBOARD.md) · [`benchmarks/verification/SVCOMP_OFFICIAL_REPORT.md`](benchmarks/verification/SVCOMP_OFFICIAL_REPORT.md) · [`proofs/lean4/CoreTautSoundness.lean`](proofs/lean4/CoreTautSoundness.lean)
+- **Design & Architecture**: [`docs/DECISIONS.md`](docs/DECISIONS.md) (`D-01`–`D-39`) · [`docs/completeness-matrix.md`](docs/completeness-matrix.md) · [`docs/adr/`](docs/adr/) (`ADR-0001`–`ADR-0008`)
 - **Releases & Org Migration**: [`docs/org-migration-and-release.md`](docs/org-migration-and-release.md) · [`packaging/`](packaging/)
 
 ## License

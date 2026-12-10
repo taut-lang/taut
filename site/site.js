@@ -13,8 +13,9 @@
     "comptime", "where", "let", "var", "if", "else", "while", "break",
     "continue", "defer", "unsafe", "extern", "union", "const", "match", "return",
     "assert", "mutate", "true", "false", "discard", "requires", "ensures", "decreases",
-    "invariant", "ghost", "macro", "attr", "quote", "unquote", "forall", "exists",
-    "old", "self", "result", "phase", "select", "io"
+    "invariant", "ghost", "linear", "macro", "attr", "quote", "unquote", "unquote_ident",
+    "pack_bits", "forall", "exists", "old", "self", "result", "phase", "select",
+    "io"
   ]);
 
   const TAUT_BUILTIN_TYPES = new Set([

@@ -88,6 +88,11 @@ STDLIB_META: dict[str, tuple[str, str, str]] = {
         "Formal Verification Attributes",
         "Importable <code>@verify.model_check</code>, <code>@verify.lemma</code>, <code>@verify.checkfree</code>, and <code>@verify.strict_match</code> with compile-time validation.",
     ),
+    "proof": (
+        "verify",
+        "Layer-3 Dependent Proof Kernel",
+        "Zero-Z3 De Bruijn dependent type kernel, LCF tactics (<code>intro</code>, <code>induction</code>, <code>rewrite</code>, <code>refl</code>), <code>@proof.inductive</code>, and 0-<code>sorry</code> Lean 4 export.",
+    ),
     "lock": (
         "verify",
         "Deadlock-Free Lock Lattice",
@@ -234,6 +239,11 @@ ATTR_DOMAIN_META: dict[str, tuple[str, str, str]] = {
         "<code>record</code> / field",
         "Typed SQL table, column, primary-key, and uniqueness annotations for SQLite &amp; PostgreSQL migrations",
     ),
+    "std/proof/proof.taut": (
+        "import std.proof",
+        "<code>enum</code> / <code>fn</code>",
+        "Layer-3 De Bruijn dependent proof kernel inductive types (<code>@proof.inductive</code>), LCF tactics, and 0-<code>sorry</code> Lean 4 export",
+    ),
 }
 
 ERROR_FAMILY_META: list[tuple[str, str, str, str]] = [
@@ -254,8 +264,8 @@ ERROR_FAMILY_META: list[tuple[str, str, str, str]] = [
 # Contextual keywords & built-in types synced into site/site.js alongside lexer.rs core keywords.
 CONTEXTUAL_KEYWORDS = [
     "discard", "requires", "ensures", "decreases", "invariant",
-    "ghost", "macro", "attr", "quote", "unquote",
-    "forall", "exists", "old", "self", "result",
+    "ghost", "linear", "macro", "attr", "quote", "unquote", "unquote_ident",
+    "pack_bits", "forall", "exists", "old", "self", "result",
     "phase", "select", "io",
 ]
 
@@ -305,9 +315,9 @@ def extract_lexer_inventory() -> tuple[list[str], list[str], list[str]]:
     keywords = re.findall(r'"([a-z_]+)"\s*=>\s*TokenKind::', kw_block_m.group(1))
 
     multi_ops = re.findall(r'rem\.starts_with\("([^"]+)"\)', lexer_src)
-    single_ops_block = re.search(r"match ch \{(.*?)other =>", lexer_src, re.S)
+    single_ops_block = re.search(r"match ch \{\s*'\('\s*=>.*?other =>", lexer_src, re.S)
     assert single_ops_block, "Failed to parse single-char operators in lexer.rs"
-    single_ops = re.findall(r"'(.)'\s*=>\s*\(TokenKind::", single_ops_block.group(1))
+    single_ops = re.findall(r"'(.)'\s*=>\s*\(TokenKind::", single_ops_block.group(0))
     return keywords, multi_ops, single_ops
 
 
@@ -708,7 +718,7 @@ def render_references_adrs(adrs: list[dict]) -> str:
         for a in adrs
     ]
     items.append(
-        f'          <li>Deep-dive specs: <a href="{REPO_URL}/blob/main/docs/formal-verification-best-practices.md">Formal Verification Best Practices</a> &middot; <a href="{REPO_URL}/blob/main/docs/cross-target-semantics.md">Cross-Target Semantics</a> &middot; <a href="{REPO_URL}/blob/main/docs/gpu-bounded-execution.md">GPU Bounded Execution</a> &middot; <a href="{REPO_URL}/blob/main/docs/numerics-and-ml-portability.md">Numerics &amp; ML Portability</a> &middot; <a href="{REPO_URL}/blob/main/benchmarks/PERFORMANCE.md">Live Performance &amp; Formal Verification Dashboard</a></li>'
+        f'          <li>Deep-dive specs &amp; scorecards: <a href="{REPO_URL}/blob/main/docs/DECISIONS.md">Architecture Decisions (D-01&ndash;D-39)</a> &middot; <a href="{REPO_URL}/blob/main/docs/THREAT_MODEL.md">Threat Model &amp; TCB</a> &middot; <a href="{REPO_URL}/blob/main/docs/completeness-matrix.md">Completeness Matrix</a> &middot; <a href="{REPO_URL}/blob/main/benchmarks/verification/SCOREBOARD.md">150-Task Formal Scoreboard</a> &middot; <a href="{REPO_URL}/blob/main/benchmarks/verification/SVCOMP_OFFICIAL_REPORT.md">Official SV-COMP (2,027 Tasks)</a> &middot; <a href="{REPO_URL}/blob/main/proofs/lean4/CoreTautSoundness.lean">Lean 4 Core Soundness</a> &middot; <a href="{REPO_URL}/blob/main/docs/formal-verification-best-practices.md">Formal Best Practices</a> &middot; <a href="{REPO_URL}/blob/main/docs/cross-target-semantics.md">Cross-Target Semantics</a> &middot; <a href="{REPO_URL}/blob/main/docs/gpu-bounded-execution.md">GPU Bounded Execution</a> &middot; <a href="{REPO_URL}/blob/main/benchmarks/PERFORMANCE.md">Performance Dashboard</a></li>'
     )
     return "        <ul>\n" + "\n".join(items) + "\n        </ul>"
 
@@ -1089,6 +1099,8 @@ def render_index_benchmarks(perf: dict) -> dict[str, str]:
         '                  <tr><td data-label="Workload"><strong>Multimodal VLM</strong></td><td data-label="Model"><code>SmolVLM2-500M</code></td><td data-label="Parity">64/64 exact tokens, cos 0.999998</td><td data-label="Cold" class="num-col">556 ms</td><td data-label="Warm" class="num-col">260 tok/s (39.5 ms TTFT)</td><td data-label="Size" class="num-col">103.4 MiB</td><td data-label="Comparison"><strong>14&times; lower RSS</strong> than MLX, <strong>32&times; lower</strong> &amp; <strong>5.1&times; faster</strong> than PyTorch MPS</td></tr>',
         '                  <tr><td data-label="Workload"><strong>Speech TTS &amp; ASR</strong></td><td data-label="Model"><code>Kokoro-82M</code> &amp; <code>Whisper-Tiny</code></td><td data-label="Parity">Mel cos 0.999981 · 0% WER</td><td data-label="Cold" class="num-col">275–286 ms</td><td data-label="Warm" class="num-col">87.6&times; RT TTS · 102.4&times; RT ASR</td><td data-label="Size" class="num-col">148–486 MiB</td><td data-label="Comparison"><strong>4.0&times; faster</strong> than PyTorch MPS (TTS) · <strong>3.2&times;</strong> than <code>whisper.cpp</code> (ASR)</td></tr>',
         '                  <tr><td data-label="Workload"><strong>Formal Protocol</strong></td><td data-label="Model"><code>EffectBudgetProtocol</code></td><td data-label="Parity">1,846/1,846 states vs TLC 2.19</td><td data-label="Cold" class="num-col">&lt; 50 ms</td><td data-label="Warm" class="num-col">Shared-MIR BFS + Tarjan SCC</td><td data-label="Size" class="num-col">0 B ghost</td><td data-label="Comparison">7 invariants + SF liveness + TLA+ / Quint export on prod MIR</td></tr>',
+        '                  <tr class="highlight-row"><td data-label="Workload"><strong>Industry Formal Suite</strong></td><td data-label="Model"><code>benchmarks/verification/</code> (7 tracks + Official SV-COMP)</td><td data-label="Parity"><strong>0 WrongTrue</strong> · <strong>0 WrongFalse</strong> · 2,498 Dual-Kernel certs</td><td data-label="Cold" class="num-col">17.7 s (2,027 SV-COMP)</td><td data-label="Warm" class="num-col"><strong>253/253 (100%)</strong> · <strong>+254 Official</strong></td><td data-label="Size" class="num-col">71.5% L0Fast</td><td data-label="Comparison">VerifyThis 2011&ndash;2025, CERT-C, CWE, Raft/WMM, 9-theorem 0-<code>sorry</code> Lean 4</td></tr>',
+        '                  <tr><td data-label="Workload"><strong>Pure-Taut Verified RT</strong></td><td data-label="Model"><code>packages/taut-rt/</code> &amp; <code>taut-rt-core/</code> (176 C-ABI exports)</td><td data-label="Parity">31/31 Lean 4 · ASan+UBSan+TSan · 65,536 F16/BF16</td><td data-label="Cold" class="num-col">ThinLTO inlined</td><td data-label="Warm" class="num-col"><strong>0.90&times;&ndash;0.97&times;</strong> C11 · <strong>2.16&times;</strong> F16</td><td data-label="Size" class="num-col">1.00&times;&ndash;1.01&times; size</td><td data-label="Comparison">Direct macOS/Linux/Windows OS PAL + lock-free CAS FS + Perceus/List/Bytes</td></tr>',
         f'                  <tr class="highlight-row"><td data-label="Workload"><strong>Compiler Scale (10.7k LOC)</strong></td><td data-label="Model"><code>benchmarks/compiler_scale/</code> ({scale["project"]["functions"]} fns)</td><td data-label="Parity">{scale["project"]["proofs_verified"]:,} proofs verified</td><td data-label="Cold" class="num-col">{scale["timings_ms"]["cold_parallel_check"]:.1f} ms par</td><td data-label="Warm" class="num-col"><strong>{scale["timings_ms"]["incremental_1fn_edit_check"]:.1f} ms</strong> 1-fn · <strong>{scale["timings_ms"]["warm_unchanged_check_median"]:.1f} ms</strong> warm</td><td data-label="Size" class="num-col">{scale["timings_ms"]["warm_fastbin_aot_build_o2_median"]:.1f} ms O2</td><td data-label="Comparison"><strong>{scale["speedups"]["parallel_vs_serial_cold"]:.2f}&times;</strong> par · <strong>{scale["speedups"]["warm_vs_cold_serial"]:.1f}&times;</strong> warm · <strong>{scale["speedups"]["fastbin_vs_cold_aot_build"]:.1f}&times;</strong> <code>fastbin_v1</code></td></tr>',
         f'                  <tr><td data-label="Workload"><strong>Stage-3 Self-Host</strong></td><td data-label="Model"><code>verify_fixed_point.sh</code> (0% Rust)</td><td data-label="Parity">SHA-256(Stage-3) == SHA-256(Stage-4)</td><td data-label="Cold" class="num-col">{dev["stage3_bootstrap"]["total_wall_ms"]:.0f} ms</td><td data-label="Warm" class="num-col">Bit-exact fixed point</td><td data-label="Size" class="num-col">{dev["compiler_binary_mb"]:.2f} MB <code>taut</code></td><td data-label="Comparison">Full self-hosted compiler + CI fixed-point gate on Linux &amp; macOS</td></tr>',
         '                </tbody>',

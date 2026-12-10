@@ -576,6 +576,10 @@ export const UNIFORM_LAYOUTS = {"EmbedParams":{"byteSize":16,"fields":{"d_model"
 const dispatchContracts = new Map(Object.entries({}));
 export async function createTautWebGpu(existingDevice = null) {
   const needsF16 = TAUT_WGSL.split("\n").includes("enable f16;");
+  const needsSubgroups = TAUT_WGSL.split("\n").includes("enable subgroups;");
+  const reqFeatures = [];
+  if (needsF16) reqFeatures.push("shader-f16");
+  if (needsSubgroups) reqFeatures.push("subgroups");
   let device = existingDevice;
   if (!device) {
     if (typeof navigator === "undefined" || !navigator.gpu) {
@@ -584,6 +588,7 @@ export async function createTautWebGpu(existingDevice = null) {
     const adapter = await navigator.gpu.requestAdapter({ powerPreference: "high-performance" });
     if (!adapter) throw new Error("No WebGPU GPUAdapter found");
     if (needsF16 && !adapter.features.has("shader-f16")) throw new Error("Taut shader requires WebGPU feature shader-f16");
+    if (needsSubgroups && !adapter.features.has("subgroups")) throw new Error("Taut shader requires WebGPU feature subgroups");
     const reqLimits = {};
     if (adapter.limits) {
       if (adapter.limits.maxStorageBufferBindingSize) {
@@ -594,11 +599,12 @@ export async function createTautWebGpu(existingDevice = null) {
       }
     }
     device = await adapter.requestDevice({
-      requiredFeatures: needsF16 ? ["shader-f16"] : [],
+      requiredFeatures: reqFeatures,
       requiredLimits: reqLimits,
     });
   }
   if (needsF16 && !device.features.has("shader-f16")) throw new Error("Taut shader requires WebGPU device feature shader-f16");
+  if (needsSubgroups && !device.features.has("subgroups")) throw new Error("Taut shader requires WebGPU device feature subgroups");
   const module = device.createShaderModule({ code: TAUT_WGSL });
   const pipelines = new Map();
   function getPipeline(entryPoint) {

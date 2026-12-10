@@ -74,6 +74,7 @@
         <a href="#python-interop">20. Python Interop &amp; NumPy</a>
         <a href="#python-wheel">21. No-GIL Wheels &amp; 0-Annot. Safety</a>
         <a href="#formal-proofs">22. ADT Induction &amp; Lean 4 Export</a>
+        <a href="#pack-bits-comptime">23. <code>pack_bits</code> &amp; Comptime Match</a>
       </nav>
     </aside>
 
@@ -982,8 +983,8 @@ uv pip install --no-build-isolation ./dist/fast_stats
       </section>
 
       <section class="guide-section" id="formal-proofs">
-        <h2>22. Recursive ADT Induction, Layer-3 De Bruijn Kernel &amp; Zero-<code>sorry</code> Lean 4 Export</h2>
-        <p>Prove full functional correctness of recursive algorithms and compilers via native Z3 ADT induction (see <a href="https://github.com/taut-lang/taut/blob/main/examples/formal_proofs/math_and_compiler_proofs.taut"><code>math_and_compiler_proofs.taut</code></a> for &radic;2 irrationality, Hutton's Razor stack-machine compiler correctness, and Insertion Sort sortedness + multiset permutation), or opt into <code>import std.proof</code> for zero-Z3 De Bruijn kernel proofs exportable to <strong>Lean 4.36+ with 0 <code>sorry</code></strong> and compiler lowering validation (<code>taut build --validate-lowering</code>).</p>
+        <h2>22. Recursive ADT Induction, Verification Receipts &amp; Zero-<code>sorry</code> Lean 4 Export</h2>
+        <p>Prove full functional correctness of recursive algorithms, compilers, and Hoare <code>while</code> loops via native Z3/cvc5 Alethe 2.0 + Lean 4 synthesis (see <a href="https://github.com/taut-lang/taut/blob/main/benchmarks/verification/SCOREBOARD.md"><code>SCOREBOARD.md</code></a> — 150 industry tasks, 253/253 SV-COMP score, <code>0 WrongTrue</code>, and <a href="https://github.com/taut-lang/taut/blob/main/proofs/lean4/CoreTautSoundness.lean"><code>CoreTautSoundness.lean</code></a> — 9-theorem 0-<code>sorry</code> Core Taut metatheory), seal specs &amp; assumptions with SHA-256 receipts (<code>taut check --receipt-out</code> / <code>taut receipt diff</code>), or opt into <code>import std.proof</code> for zero-Z3 De Bruijn kernel proofs exportable to <strong>Lean 4.36+ with 0 <code>sorry</code></strong>.</p>
         <div class="command-card">
           <div class="command-header">
             <span>kernel_peano_proof.taut</span>
@@ -1007,9 +1008,70 @@ pub fn add_zero_right(n Int)
     }
 }
 
-// Export to Lean 4 &amp; independently audit with the real Lean 4 kernel:
-// taut check --export-lean4 /tmp/lean_out kernel_peano_proof.taut
-// taut verify-proofs --solver lean4 /tmp/lean_out</code></pre>
+// Export to Lean 4, seal a SHA-256 Verification Receipt, and independently audit:
+// taut check --receipt-out receipt.json --export-lean4 /tmp/lean_out kernel_peano_proof.taut
+// taut verify-proofs --solver lean4 /tmp/lean_out
+// taut receipt inspect --verify receipt.json</code></pre>
+        </div>
+      </section>
+
+      <section class="guide-section" id="pack-bits-comptime">
+        <h2>23. Systems Bitfields (<code>pack_bits</code>), <code>@derive(FromRepr, Name)</code> &amp; <code>comptime for</code> Match Arms</h2>
+        <p>Write compiler ISA encoders, network headers, and opcode dispatch tables with <strong>zero heap allocation</strong> and <strong>100% L0Fast mutual-inverse proofs (0 Z3)</strong>: <code>pack_bits[UInt32](hi..lo: expr, ...)</code> validates non-overlapping bitfields at parse time and proves round-trip extraction statically, while <code>comptime for</code> expands data tables into exhaustive LLVM <code>switch</code> jump tables (<code>D-27</code>).</p>
+        <div class="command-card">
+          <div class="command-header">
+            <span>isa_codec_and_dispatch.taut</span>
+            <div style="display:flex;gap:.45rem;">
+              <a class="term-btn" href="../playground/#preset=pack-bits-comptime">Run in Playground &rarr;</a>
+              <button class="copy-button" type="button" data-copy="cb-pb" hidden>Copy</button>
+            </div>
+          </div>
+          <pre><code id="cb-pb" data-lang="taut">import std.ffi
+import std.verify
+
+@ffi.repr(UInt8)
+@derive(FromRepr, Name)
+pub enum RvOp {
+    Load = 3
+    OpImm = 19
+    Op = 51
+}
+
+pub type Reg5 = Int where 0 &lt;= self &amp;&amp; self &lt;= 31
+pub type Imm12 = Int where -2048 &lt;= self &amp;&amp; self &lt;= 2047
+
+// 100% L0Fast mutual-inverse bitfield proof (0 Z3, compiles to shift/OR/mask):
+pub pure fn encode_rv_i(imm Imm12, rs1 Reg5, rd Reg5, flag Bool, op RvOp) UInt32
+    ensures (((result as Int) &gt;&gt; 20) &amp; 4095) == (imm &amp; 4095)
+    ensures (((result as Int) &gt;&gt; 15) &amp; 31) == rs1
+    ensures (((result as Int) &gt;&gt; 12) &amp; 1) == (flag as Int)
+    ensures (((result as Int) &gt;&gt; 7) &amp; 31) == rd
+    ensures ((result as Int) &amp; 127) == (op as Int)
+{
+    pack_bits[UInt32](31..20: imm, 19..15: rs1, 12: flag, 11..7: rd, 6..0: op)
+}
+
+const OP_CYCLES List[(Text, Int)] = [("Load", 3), ("OpImm", 1), ("Op", 1)]
+
+// Table-driven comptime match expansion -&gt; exhaustive LLVM switch jump table!
+@verify.strict_match
+pub pure fn op_latency(op RvOp) Int
+    ensures result &gt;= 1 &amp;&amp; result &lt;= 3
+{
+    match op {
+        comptime for (nm, c) in OP_CYCLES {
+            RvOp.unquote_ident(nm) =&gt; unquote(c)
+        }
+    }
+}
+
+pub fn main() Int {
+    let Some(op) = RvOp.from_int(19) else { return 1 }
+    assert op.name() == "OpImm" &amp;&amp; op_latency(op) == 1
+    let w = encode_rv_i(-12, 2, 3, true, op)
+    assert ((w as Int) &amp; 127) == 19 &amp;&amp; (((w as Int) &gt;&gt; 7) &amp; 31) == 3
+    0
+}</code></pre>
         </div>
       </section>
     </div>

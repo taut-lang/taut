@@ -70,9 +70,9 @@
           <h3><a href="#keywords-ops">Auto-extracted keywords &amp; operators</a></h3>
 <!-- BEGIN AUTO-GENERATED:SYNTAX_LEXER -->
           <p><strong>Core reserved keywords (36, extracted from <code>crates/taut-syntax/src/lexer.rs</code>):</strong><br><code>import</code> <code>as</code> <code>pub</code> <code>type</code> <code>record</code> <code>enum</code> <code>interface</code> <code>impl</code> <code>for</code> <code>in</code> <code>dyn</code> <code>fn</code> <code>pure</code> <code>async</code> <code>await</code> <code>inout</code> <code>comptime</code> <code>where</code> <code>let</code> <code>var</code> <code>if</code> <code>else</code> <code>while</code> <code>break</code> <code>continue</code> <code>defer</code> <code>unsafe</code> <code>extern</code> <code>union</code> <code>const</code> <code>match</code> <code>return</code> <code>assert</code> <code>mutate</code> <code>true</code> <code>false</code></p>
-          <p><strong>Contextual contract, effect &amp; metaprogramming keywords (18):</strong><br><code>discard</code> <code>requires</code> <code>ensures</code> <code>decreases</code> <code>invariant</code> <code>ghost</code> <code>macro</code> <code>attr</code> <code>quote</code> <code>unquote</code> <code>forall</code> <code>exists</code> <code>old</code> <code>self</code> <code>result</code> <code>phase</code> <code>select</code> <code>io</code></p>
+          <p><strong>Contextual contract, effect &amp; metaprogramming keywords (21):</strong><br><code>discard</code> <code>requires</code> <code>ensures</code> <code>decreases</code> <code>invariant</code> <code>ghost</code> <code>linear</code> <code>macro</code> <code>attr</code> <code>quote</code> <code>unquote</code> <code>unquote_ident</code> <code>pack_bits</code> <code>forall</code> <code>exists</code> <code>old</code> <code>self</code> <code>result</code> <code>phase</code> <code>select</code> <code>io</code></p>
           <p><strong>Multi-character operators (23):</strong> <code>...</code> <code>..=</code> <code>&lt;&lt;=</code> <code>&gt;&gt;=</code> <code>..</code> <code>&lt;&lt;</code> <code>&gt;&gt;</code> <code>??</code> <code>==</code> <code>!=</code> <code>&lt;=</code> <code>&gt;=</code> <code>&amp;&amp;</code> <code>||</code> <code>=&gt;</code> <code>++</code> <code>+=</code> <code>-=</code> <code>*=</code> <code>/=</code> <code>&amp;=</code> <code>|=</code> <code>^=</code></p>
-          <p><strong>Single-character punctuation &amp; operators (0):</strong> </p>
+          <p><strong>Single-character punctuation &amp; operators (25):</strong> <code>(</code> <code>)</code> <code>{</code> <code>}</code> <code>[</code> <code>]</code> <code>,</code> <code>;</code> <code>:</code> <code>.</code> <code>~</code> <code>?</code> <code>@</code> <code>=</code> <code>!</code> <code>&lt;</code> <code>&gt;</code> <code>+</code> <code>-</code> <code>*</code> <code>/</code> <code>%</code> <code>&amp;</code> <code>|</code> <code>^</code></p>
 <!-- END AUTO-GENERATED:SYNTAX_LEXER -->
         </div>
         <div class="syntax-entry" id="names">
@@ -127,9 +127,10 @@ let moved = Point { ..p, x = 10 }</code></pre>
           <p>Fields have names and types, optional defaults, attributes and inline where predicates. Record construction supports field shorthand (<code>Point { x, y }</code> and <code>Point { ..p, x }</code> when a local variable matches the field name) and functional record update spread (<code>Point { ..p, x = 10 }</code>, also supporting module-qualified records), evaluating the base once while preserving all <code>where</code> invariants and Perceus RC balance. A record can contain methods, a record-wide where predicate, named invariants and groups of fields under <code>@sync.axis(...)</code>. Field access uses a dot.</p>
         </div>
         <div class="syntax-entry" id="enums">
-          <h3><a href="#enums">Enums and payloads</a></h3>
-          <pre><code>enum Event { Tick, Count(Int), Pair(Int, Text) }</code></pre>
-          <p>Variants may have no payload, tuple payloads or named fields in braces. A variant declaration can carry a where predicate. Constructors and patterns are used with match. Option and Result use this vocabulary.</p>
+          <h3><a href="#enums">Enums, <code>@ffi.repr(IntTy)</code> &amp; payloads</a></h3>
+          <pre><code>enum Event { Tick, Count(Int), Pair(Int, Text) }
+@ffi.repr(UInt8) @derive(FromRepr, Name) pub enum Op { Add = 1, Sub = 2 }</code></pre>
+          <p>Variants may have no payload, tuple payloads or named fields in braces. Unit enums with <code>@ffi.repr(UInt8|Int32|...)</code> compile with zero heap allocation and support <code>@derive(FromRepr, Name)</code> for automatic <code>from_int(Int) Option[Self]</code> and <code>name(self) Text</code>. A variant declaration can carry a where predicate. Constructors and patterns are used with match.</p>
         </div>
         <div class="syntax-entry" id="generic">
           <h3><a href="#generic">Generic parameters and arguments</a></h3>
@@ -270,14 +271,19 @@ pub fn main() Int { let tmp = 40; add_one!(tmp) }</code></pre>
           <p>A declarative macro accepts expression arguments and substitutes AST nodes by parameter name. An arrow body such as macro inc(x) =&gt; x + 1 is also accepted. In the complete two-line program above, JIT and LLVM AOT both return 2. Rename the internal tmp to temporary and both return 41. The macro-local binding can capture the caller’s argument.</p>
         </div>
         <div class="syntax-entry" id="generators">
-          <h3><a href="#generators">Generating expressions and declarations</a></h3>
+          <h3><a href="#generators">Generating expressions, declarations &amp; <code>quote match_arms</code></a></h3>
           <pre><code>comptime fn emit_adder(nm Text, bias Int) Any {
     quote items {
         pub pure fn unquote_ident(nm)(x Int) Int { x + unquote(bias) }
     }
 }
-comptime { emit_adder("add_ten", 10) }</code></pre>
-          <p>Inside <code>quote items { ... }</code>, use <code>unquote_ident(expr)</code> directly in <code>fn</code>, <code>const</code>, <code>record</code>, <code>enum</code>, or <code>type</code> declaration names (validated fail-closed against lexer rules; legacy <code>let __unquote_fn = nm</code> remains supported) and <code>unquote(val)</code> for values. Self-contained <code>comptime { ... }</code> blocks expand in Stage 1 so generated <code>pub</code> items are exported across modules; generators may also return <code>Text</code> or a list of source strings.</p>
+comptime { emit_adder("add_ten", 10) }
+
+// Table-driven comptime match expansion (full exhaustiveness + LLVM switch):
+match op {
+    comptime for (nm, c) in OP_TABLE { Op.unquote_ident(nm) =&gt; unquote(c) }
+}</code></pre>
+          <p>Inside <code>quote items { ... }</code> and <code>quote match_arms { ... }</code>, use <code>unquote_ident(expr)</code> directly in declaration names and pattern variants and <code>unquote(val)</code> for values. Self-contained <code>comptime { ... }</code> blocks expand in Stage 1 so generated <code>pub</code> items are exported across modules; <code>match</code> blocks accept <code>comptime for</code> / <code>quote match_arms</code> splices directly before exhaustiveness checking and LLVM <code>switch</code> lowering.</p>
         </div>
         <div class="syntax-entry" id="attributes">
           <h3><a href="#attributes">Importable domain attributes and metaprogramming</a></h3>
@@ -322,12 +328,16 @@ pub comptime fn verify_rules() { /* fns_with_attr, types_with_attr, callees_of, 
       <section class="guide-section" aria-labelledby="systems">
         <h2 id="systems">Systems and GPU programming</h2>
         <div class="syntax-entry" id="abi">
-          <h3><a href="#abi">Foreign calls, layout and unsafe operations</a></h3>
+          <h3><a href="#abi">Foreign calls, bitfield packing (<code>pack_bits</code>), raw atomics &amp; unsafe</a></h3>
           <pre><code>extern "C" { fn strlen(s CStr) USize }
 @ffi.repr(UInt16) pub record Flags { enabled Bool : 1, mode UInt16 : 3 }
 @ffi.repr(C) pub record Ipv4Hdr { version UInt8 : 4, ihl UInt8 : 4, total_len UInt16 }
-union Word { f Float32, u UInt32 }</code></pre>
-          <p>Extern functions can be declared singly or in a block. The C signature grammar accepts inout and trailing variadic arguments (...). unsafe fn and unsafe blocks mark low-level operations. @ffi.link, @ffi.c_src and @ffi.export control linkage and export. @ffi.repr(C), @ffi.packed and @ffi.align configure layouts. Raw pointers, volatile access, size_of, align_of, offset_of and SIMD operations use types or calls.</p>
+union Word { f Float32, u UInt32 }
+let inst UInt32 = pack_bits[UInt32](31..20: imm12, 19..15: rs1, 11..7: rd, 6..0: op)
+@static_global var g_counter Int = 0
+@thread_local var tl_scratch Int = 0
+@target(os = "macos") pub fn os_tick() Int { ... }</code></pre>
+          <p>Extern functions can be declared singly or in a block; indirect C function-pointer calls use <code>unsafe { c_call_ptr(fp, ...) }</code>. <code>pack_bits[IntTy](hi..lo: expr, ...)</code> validates non-overlapping bit ranges at parse time and discharges mutual-inverse <code>ensures</code> proofs in 100% <code>L0Fast</code> (<code>BvBoundsUnsat</code>). Verified runtime primitives (<code>D-35</code>) provide restricted scalar/pointer <code>@static_global</code> / <code>@thread_local</code> storage (<code>E0825</code>/<code>E0800</code>), L0/L1-proved <code>atomic_*_raw</code> memory orderings (<code>E0415</code>), and cross-target <code>@target(os = ..., arch = ...)</code> conditional compilation.</p>
         </div>
         <div class="syntax-entry" id="resources">
           <h3><a href="#resources">Resources, scheduling and target attributes</a></h3>

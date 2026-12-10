@@ -59,8 +59,8 @@
           <input class="filter-input" type="search" placeholder="Search namespaces, modules, or symbols (e.g. cyclic_graph, llm, map, farkas, http2, gpu)..." aria-label="Search standard library" data-filter-input>
           <div class="filter-chips" role="group" aria-label="Filter by category">
             <button type="button" class="chip" aria-pressed="true" data-filter-chip="all">All (29)</button>
-            <button type="button" class="chip" aria-pressed="false" data-filter-chip="core">Core &amp; Data (11)</button>
-            <button type="button" class="chip" aria-pressed="false" data-filter-chip="verify">Formal, Memory &amp; FFI (5)</button>
+            <button type="button" class="chip" aria-pressed="false" data-filter-chip="core">Core &amp; Data (10)</button>
+            <button type="button" class="chip" aria-pressed="false" data-filter-chip="verify">Formal, Memory &amp; FFI (6)</button>
             <button type="button" class="chip" aria-pressed="false" data-filter-chip="ai">GPU, SIMD &amp; AI (4)</button>
             <button type="button" class="chip" aria-pressed="false" data-filter-chip="systems">OS, Net, Sync &amp; DB (6)</button>
             <button type="button" class="chip" aria-pressed="false" data-filter-chip="app">Web, UI &amp; Interop (3)</button>
@@ -220,13 +220,13 @@
               <a class="mod-pill" href="https://github.com/taut-lang/taut/blob/main/std/verify/verify.taut">verify</a>
             </div>
           </article>
-          <article class="stdlib-card" data-filter-item data-category="core" data-search="std/proof proof algebra consensus list logic nat pcm inductive trivial_true">
+          <article class="stdlib-card" data-filter-item data-category="verify" data-search="std/proof proof algebra consensus list logic nat pcm inductive trivial_true">
             <div class="stdlib-head">
               <span class="language-token">std/proof</span>
               <a href="https://github.com/taut-lang/taut/tree/main/std/proof">7 modules &rarr;</a>
             </div>
-            <h3>std/proof</h3>
-            <p class="stdlib-summary">Monoid, group, and commutative ring laws (zero-byte erased ghost/proof theorems).</p>
+            <h3>Layer-3 Dependent Proof Kernel</h3>
+            <p class="stdlib-summary">Zero-Z3 De Bruijn dependent type kernel, LCF tactics (<code>intro</code>, <code>induction</code>, <code>rewrite</code>, <code>refl</code>), <code>@proof.inductive</code>, and 0-<code>sorry</code> Lean 4 export.</p>
             <div class="mod-pills">
               <a class="mod-pill" href="https://github.com/taut-lang/taut/blob/main/std/proof/algebra.taut">algebra</a>
               <a class="mod-pill" href="https://github.com/taut-lang/taut/blob/main/std/proof/consensus.taut">consensus</a>

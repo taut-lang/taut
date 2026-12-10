@@ -9,7 +9,10 @@
 use serde::{Deserialize, Serialize};
 use std::alloc::{Layout, alloc, dealloc};
 use std::collections::BTreeMap;
-use taut_mir::{eval_mir_fn_with_output, format_mir, lower_program_to_mir, verify_mir_program};
+use taut_mir::{
+    eval_mir_fn_with_output, format_mir, lower_program_to_mir, lower_program_to_ssa_mir,
+    verify_mir_program,
+};
 use taut_syntax::{
     Item, LayoutEngine, Program, expand_program, format_taut_source, parse, parse_with_file_id,
     virtual_std::resolve_virtual_std_imports,
@@ -397,7 +400,15 @@ fn handle_run(source: &str, entry_req: Option<&str>) -> PlaygroundResponse {
         return resp;
     }
 
-    let mir = lower_program_to_mir(&prog);
+    let mir = match taut_lower::lower_interfaces::prepare_program_for_codegen_with_hir(
+        &prog,
+        Some(&report.mir.infallible_casts),
+        report.verified_hir(),
+        |_| Ok(()),
+    ) {
+        Ok(prepared) => lower_program_to_ssa_mir(&prepared.program, &report.mir.to_mir_hints()),
+        Err(_) => lower_program_to_mir(&prog),
+    };
     if let Err(errs) = verify_mir_program(&mir) {
         resp.mir_verified = Some(false);
         resp.error = Some(format!(
@@ -466,7 +477,10 @@ fn handle_mir(source: &str) -> PlaygroundResponse {
     let Some(prog) = parse_and_expand(source, &mut resp) else {
         return resp;
     };
-    let mir = lower_program_to_mir(&prog);
+    let mir = match taut_lower::lower_interfaces::prepare_program_for_codegen(&prog) {
+        Ok(prepared) => lower_program_to_mir(&prepared.program),
+        Err(_) => lower_program_to_mir(&prog),
+    };
     let verified = verify_mir_program(&mir).is_ok();
     resp.mir_verified = Some(verified);
     resp.mir_text = Some(format_mir(&mir));

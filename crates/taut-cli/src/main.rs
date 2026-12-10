@@ -371,8 +371,8 @@ fn print_usage() {
         r#"taut — Verified Systems, Web & Distributed Application Language
 
 USAGE:
-  taut check <file.taut>... [--json] [--profile-proofs] [--profile-compile] [--verbose-std] [--emit-proofs <dir>] [--export-lean4 <dir>] [--emit-repro-test <out.taut>] [--receipt-out <receipt.json>]
-                                                  Run L0 + L1 (Z3) Fail-Closed verification & Protocol Solver
+  taut check <file.taut>... [--strict-overflow] [--mir-verify] [--json] [--profile-proofs] [--profile-compile] [--verbose-std] [--emit-proofs <dir>] [--export-lean4 <dir>] [--emit-repro-test <out.taut>] [--receipt-out <receipt.json>]
+                                                  Run L0 + L1 (Z3/cvc5) Fail-Closed verification, MIR verifier, Lean 4 export & Receipts
   taut verify-proofs <dir> [--solver kernel|lean4|z3|cvc5|auto]
                                                   Independently audit exported SMT-LIB2, kernel, or Lean 4 proof certificates
   taut receipt <inspect|diff> ... [--fail-on-spec-or-assumption-change] [--json]
@@ -380,12 +380,12 @@ USAGE:
   taut skill [list|show <name>]                   Print built-in authoritative Taut Agent Skills (`SKILL.md`)
   taut audit-completeness [--json] [--write-doc <md>] [--check-doc <md>] [--deep [--seed <u64>] [--cases <N>]]
                                                   Print exhaustive enum×layer & Scalar×Op capability completeness scorecard
-  taut run <file.taut> [--backend auto|jit|aot|mir]
-                                                  Verify and execute `main()` via JIT, cached AOT, or pure MIR
-  taut test [file.taut|pkg_dir] [--backend auto|jit|aot|mir] [--filter <substr>] [-r|--recursive] [--no-leak-check]
+  taut run <file.taut> [--backend auto|jit|aot|mir|kova]
+                                                  Verify and execute `main()` via JIT, cached AOT, pure MIR, or Kova MAP_JIT
+  taut test [file.taut|pkg_dir] [--backend auto|jit|aot|mir|kova] [--filter <substr>] [-r|--recursive] [--no-leak-check]
                                                   Verify and run `@test fn` tests with per-test Perceus zero-leak checks
-  taut build <file.taut> -o <out> [--opt O0|O2|O3] [--target <name|triple|json>] [--lib static|shared|obj] [--no-runtime] [--profile-compile]
-        [--sysroot <dir>] [--linker <ld>] [--checked-overflow] [--validate-lowering] [--emit-header <h>] [--emit-llvm <ll>]
+  taut build <file.taut> -o <out> [--backend auto|llvm|kova] [--opt O0|O2|O3] [--target <name|triple|json>] [--lib static|shared|obj] [--no-runtime] [--profile-compile]
+        [--sysroot <dir>] [--linker <ld>] [--checked-overflow] [--validate-lowering] [--emit-header <h>] [--emit-llvm <ll>] [--emit-kir <kir>]
         [--export python|node|swift|java|kotlin|cpp|rust|zig|go|all] [--export-dir <dir>]
         [--emit-python <dir>] [--emit-napi <dir>] [--emit-cpp <hpp>] [--emit-jni <c>] [--emit-java <java>]
         [--emit-swift <sw>] [--emit-kotlin <kt>] [--emit-rust <rs>] [--emit-zig <zig>] [--emit-go <go>]
