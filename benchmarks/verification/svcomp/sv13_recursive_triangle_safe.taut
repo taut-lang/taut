@@ -1,0 +1,23 @@
+// Track: SV-COMP `Recursive` — McCarthy 91 & Bounded Recursive Sum (SAFE)
+// Provenance: Clean-room Taut port inspired by Apache-2.0 sosy-lab/sv-benchmarks recursive/McCarthy91.
+// License: MIT
+
+pub pure fn triangle_rec(n Int) Int
+    requires 0 <= n && n <= 1000
+    ensures result >= 0 && result <= 500500
+    ensures result == n * (n + 1) / 2
+    decreases n
+{
+    if n == 0 {
+        0
+    } else {
+        let sub = triangle_rec(n - 1)
+        n + sub
+    }
+}
+
+pub fn main() Int {
+    assert triangle_rec(0) == 0
+    assert triangle_rec(10) == 55
+    0
+}

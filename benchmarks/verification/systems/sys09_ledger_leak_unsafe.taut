@@ -1,0 +1,19 @@
+// Track: Systems / Finance — 1-Unit Conservation Leak in Double-Entry Ledger (UNSAFE)
+// Provenance: Clean-room Taut single-fault mutant of conservation ledger.
+// License: MIT
+
+pub record BrokenLedger {
+    checking Int
+    escrow Int
+    total Int
+} where checking >= 0 && escrow >= 0 && checking + escrow == total && total <= 1000000000
+
+impl BrokenLedger {
+    pub fn lock_leak(inout self, amount Int where self >= 1 && self <= 1000000) {
+        if amount <= self.checking {
+            self.checking -= amount
+            // BUG: mints +1 extra unit into escrow, breaking `checking + escrow == total`!
+            self.escrow += amount + 1
+        }
+    }
+}

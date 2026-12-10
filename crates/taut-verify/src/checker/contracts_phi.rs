@@ -197,43 +197,115 @@ impl CheckerCtx {
         let mut found: Option<Expr> = None;
         for stmt in &blk.stmts {
             match stmt {
+                Stmt::Let { name, value, .. } => {
+                    if expr_always_diverges(value) || (name != "_" && paths_overlap(name, target_path)) {
+                        return None;
+                    }
+                    let mut vmuts = BTreeSet::new();
+                    self.collect_mutated_targets_in_expr(value, var_types, &mut vmuts);
+                    if vmuts.iter().any(|m| paths_overlap(m, target_path)) {
+                        return None;
+                    }
+                    written_so_far.extend(vmuts);
+                    if name != "_" {
+                        written_so_far.insert(name.clone());
+                    }
+                }
+                Stmt::LetTuple { names, value, .. } => {
+                    if expr_always_diverges(value)
+                        || names.iter().any(|n| n != "_" && paths_overlap(n, target_path))
+                    {
+                        return None;
+                    }
+                    let mut vmuts = BTreeSet::new();
+                    self.collect_mutated_targets_in_expr(value, var_types, &mut vmuts);
+                    if vmuts.iter().any(|m| paths_overlap(m, target_path)) {
+                        return None;
+                    }
+                    written_so_far.extend(vmuts);
+                    for n in names {
+                        if n != "_" {
+                            written_so_far.insert(n.clone());
+                        }
+                    }
+                }
                 Stmt::Assign {
                     target,
                     op,
                     value,
                     span,
                  .. } => {
-                    let tpath = expr_simple_path(target)?;
-                    if tpath == target_path {
-                        if found.is_some() {
+                    if expr_always_diverges(value) {
+                        return None;
+                    }
+                    if let Some(tpath) = expr_simple_path(target) {
+                        if tpath == target_path {
+                            if found.is_some() {
+                                return None;
+                            }
+                            let rhs = match assign_op_to_binop(*op) {
+                                None => value.clone(),
+                                Some(bop) => Expr {
+                                    kind: ExprKind::Binary {
+                                        op: bop,
+                                        left: Box::new(target.clone()),
+                                        right: Box::new(value.clone()),
+                                    },
+                                    span: *span,
+                                 id: Default::default() },
+                            };
+                            let rhs_ren = self.rename_expr_with_pre_ssa(
+                                &rhs,
+                                pre_ssa,
+                                &written_so_far,
+                                var_types,
+                            )?;
+                            found = Some(rhs_ren);
+                            written_so_far.insert(tpath);
+                        } else if paths_overlap(&tpath, target_path) {
+                            return None;
+                        } else {
+                            let mut vmuts = BTreeSet::new();
+                            self.collect_mutated_targets_in_expr(value, var_types, &mut vmuts);
+                            if vmuts.iter().any(|m| paths_overlap(m, target_path)) {
+                                return None;
+                            }
+                            written_so_far.extend(vmuts);
+                            written_so_far.insert(tpath);
+                        }
+                    } else if let ExprKind::Index {
+                        target: list_expr,
+                        index,
+                    } = &target.kind
+                    {
+                        if expr_always_diverges(index) {
                             return None;
                         }
-                        let rhs = match assign_op_to_binop(*op) {
-                            None => value.clone(),
-                            Some(bop) => Expr {
-                                kind: ExprKind::Binary {
-                                    op: bop,
-                                    left: Box::new(target.clone()),
-                                    right: Box::new(value.clone()),
-                                },
-                                span: *span,
-                             id: Default::default() },
-                        };
-                        let rhs_ren = self.rename_expr_with_pre_ssa(
-                            &rhs,
-                            pre_ssa,
-                            &written_so_far,
-                            var_types,
-                        )?;
-                        found = Some(rhs_ren);
-                        written_so_far.insert(tpath);
-                    } else if paths_overlap(&tpath, target_path) {
-                        return None;
+                        let mut amuts = BTreeSet::new();
+                        self.collect_mutated_targets_in_expr(value, var_types, &mut amuts);
+                        self.collect_mutated_targets_in_expr(index, var_types, &mut amuts);
+                        if let Some(lp) = expr_simple_path(list_expr) {
+                            amuts.insert(format!("__arr__{}", lp.replace('.', "__")));
+                            amuts.insert(lp);
+                        } else if let Some(root) =
+                            extract_access_path(list_expr).and_then(|p| p.into_iter().next())
+                        {
+                            amuts.insert(root);
+                        } else {
+                            return None;
+                        }
+                        if amuts.iter().any(|m| paths_overlap(m, target_path)) {
+                            return None;
+                        }
+                        written_so_far.extend(amuts);
                     } else {
-                        written_so_far.insert(tpath);
+                        return None;
                     }
                 }
                 Stmt::Expr { expr, .. } => {
+                    if expr_always_diverges(expr) {
+                        return None;
+                    }
                     let mut emuts = BTreeSet::new();
                     self.collect_mutated_targets_in_expr(expr, var_types, &mut emuts);
                     if emuts.iter().any(|m| paths_overlap(m, target_path)) {
@@ -874,6 +946,159 @@ impl CheckerCtx {
             ExprKind::ComptimeFor { iter, body, .. } => {
                 self.collect_mutated_targets_in_expr_opt(iter, var_types, out);
                 self.collect_mutated_targets_in_block_opt(body, var_types, out);
+            }
+            _ => {}
+        }
+    }
+
+    /// Collects sound SMT path-survival guards `path_cond => !early_exit_cond` from
+    /// unmutated prefixes of `then`/`else` branches (e.g. `else if t == -1 { if depth == 0 { return false }; depth -= 1 }`).
+    /// Stops immediately at the first mutation or local shadow so every collected guard
+    /// strictly references pre-branch variable states.
+    #[inline(never)]
+    pub(super) fn collect_surviving_early_exit_guards_block(
+        &self,
+        blk: &Block,
+        path_cond: &Expr,
+        var_types: &BTreeMap<String, TypeExpr>,
+        out: &mut Vec<Expr>,
+    ) {
+        let mut prefix_mut = BTreeSet::new();
+        let mut shadowed = BTreeSet::new();
+        for stmt in &blk.stmts {
+            match stmt {
+                Stmt::Expr { expr, .. } => {
+                    if let ExprKind::If {
+                        cond: gcond,
+                        then_block: gthen,
+                        else_branch: gelse,
+                    } = &expr.kind
+                    {
+                        let mut gcond_mut = BTreeSet::new();
+                        self.collect_mutated_targets_in_expr(gcond, var_types, &mut gcond_mut);
+                        let mut gcond_refs = BTreeSet::new();
+                        collect_expr_var_refs(gcond, &BTreeMap::new(), &mut gcond_refs);
+                        let clean_guard = gcond_mut.is_empty()
+                            && self.expr_smt_encodable(gcond)
+                            && gcond_refs
+                                .iter()
+                                .all(|v| !prefix_mut.contains(v) && !shadowed.contains(v));
+                        let gt_div = block_always_diverges(gthen);
+                        let ge_div = gelse.as_deref().is_some_and(expr_always_diverges);
+                        if clean_guard && gt_div && !ge_div {
+                            out.push(Expr {
+                                kind: ExprKind::Binary {
+                                    op: BinOp::Implies,
+                                    left: Box::new(path_cond.clone()),
+                                    right: Box::new(Expr {
+                                        kind: ExprKind::Unary {
+                                            op: UnOp::Not,
+                                            expr: Box::new((**gcond).clone()),
+                                        },
+                                        span: gcond.span,
+                                        id: Default::default(),
+                                    }),
+                                },
+                                span: gcond.span,
+                                id: Default::default(),
+                            });
+                        } else if clean_guard && !gt_div && ge_div {
+                            out.push(Expr {
+                                kind: ExprKind::Binary {
+                                    op: BinOp::Implies,
+                                    left: Box::new(path_cond.clone()),
+                                    right: Box::new((**gcond).clone()),
+                                },
+                                span: gcond.span,
+                                id: Default::default(),
+                            });
+                        }
+                    }
+                    self.collect_mutated_targets_in_expr(expr, var_types, &mut prefix_mut);
+                }
+                Stmt::Let { name, value, .. } => {
+                    self.collect_mutated_targets_in_expr(value, var_types, &mut prefix_mut);
+                    shadowed.insert(name.clone());
+                }
+                Stmt::LetTuple { names, value, .. } => {
+                    self.collect_mutated_targets_in_expr(value, var_types, &mut prefix_mut);
+                    for n in names {
+                        shadowed.insert(n.clone());
+                    }
+                }
+                Stmt::Assign { target, value, .. } => {
+                    self.collect_mutated_targets_in_expr(target, var_types, &mut prefix_mut);
+                    self.collect_mutated_targets_in_expr(value, var_types, &mut prefix_mut);
+                    if let Some(root) = expr_simple_path(target) {
+                        prefix_mut.insert(root.split('.').next().unwrap_or(&root).to_string());
+                        prefix_mut.insert(root);
+                    }
+                }
+                _ => break,
+            }
+        }
+    }
+
+    #[inline(never)]
+    pub(super) fn collect_surviving_early_exit_guards_expr(
+        &self,
+        expr: &Expr,
+        path_cond: &Expr,
+        var_types: &BTreeMap<String, TypeExpr>,
+        out: &mut Vec<Expr>,
+    ) {
+        match &expr.kind {
+            ExprKind::Block(blk) => {
+                self.collect_surviving_early_exit_guards_block(blk, path_cond, var_types, out);
+            }
+            ExprKind::If {
+                cond,
+                then_block,
+                else_branch,
+            } => {
+                let mut cm = BTreeSet::new();
+                self.collect_mutated_targets_in_expr(cond, var_types, &mut cm);
+                if cm.is_empty() && self.expr_smt_encodable(cond) {
+                    let then_path = Expr {
+                        kind: ExprKind::Binary {
+                            op: BinOp::And,
+                            left: Box::new(path_cond.clone()),
+                            right: Box::new((**cond).clone()),
+                        },
+                        span: cond.span,
+                        id: Default::default(),
+                    };
+                    self.collect_surviving_early_exit_guards_block(
+                        then_block,
+                        &then_path,
+                        var_types,
+                        out,
+                    );
+                    if let Some(eb) = else_branch {
+                        let else_path = Expr {
+                            kind: ExprKind::Binary {
+                                op: BinOp::And,
+                                left: Box::new(path_cond.clone()),
+                                right: Box::new(Expr {
+                                    kind: ExprKind::Unary {
+                                        op: UnOp::Not,
+                                        expr: Box::new((**cond).clone()),
+                                    },
+                                    span: cond.span,
+                                    id: Default::default(),
+                                }),
+                            },
+                            span: cond.span,
+                            id: Default::default(),
+                        };
+                        self.collect_surviving_early_exit_guards_expr(
+                            eb,
+                            &else_path,
+                            var_types,
+                            out,
+                        );
+                    }
+                }
             }
             _ => {}
         }

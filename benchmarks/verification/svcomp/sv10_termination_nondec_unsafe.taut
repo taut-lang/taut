@@ -1,0 +1,19 @@
+// Track: SV-COMP `Termination` — Non-Decreasing Variant (UNSAFE)
+// Provenance: Clean-room Taut port inspired by Apache-2.0 sosy-lab/sv-benchmarks termination-crafted.
+// License: MIT
+
+pub pure fn non_terminating_rank(n Int) Int
+    requires 1 <= n && n <= 100
+{
+    var x = n
+    // BUG: `x` stays constant when `x == 1`, violating `decreases x`!
+    while x > 0
+        invariant x >= 0 && x <= 100
+        decreases x
+    {
+        if x > 1 {
+            x -= 1
+        }
+    }
+    x
+}

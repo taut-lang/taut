@@ -1,0 +1,46 @@
+// Track: Systems / Compiler ISA — `@ffi.repr(UInt8)` Enum + `Bool` + `pack_bits` Codec (SAFE)
+// Provenance: Clean-room Taut port of verified RISC-V / AArch64 instruction encoder (`D-27`).
+// License: MIT
+
+import std.ffi
+
+@ffi.repr(UInt8)
+@derive(FromRepr, Name)
+pub enum RvOp {
+    Load = 3
+    OpImm = 19
+    Op = 51
+}
+
+pub type Reg5 = Int where 0 <= self && self <= 31
+pub type Imm12 = Int where -2048 <= self && self <= 2047
+
+pub pure fn encode_rv_i(imm Imm12, rs1 Reg5, rd Reg5, flag Bool, op RvOp) UInt32
+    ensures (((result as Int) >> 20) & 4095) == (imm & 4095)
+    ensures (((result as Int) >> 15) & 31) == rs1
+    ensures (((result as Int) >> 12) & 1) == (flag as Int)
+    ensures (((result as Int) >> 7) & 31) == rd
+    ensures ((result as Int) & 127) == (op as Int)
+{
+    pack_bits[UInt32](
+        31..20: imm,
+        19..15: rs1,
+        12: flag,
+        11..7: rd,
+        6..0: op,
+    )
+}
+
+pub fn main() Int {
+    let Some(op) = RvOp.from_int(19) else {
+        return 1
+    }
+    assert op.name() == "OpImm"
+    let w = encode_rv_i(-12, 2, 3, true, op)
+    assert ((w as Int) & 127) == 19
+    assert (((w as Int) >> 7) & 31) == 3
+    assert (((w as Int) >> 12) & 1) == 1
+    assert (((w as Int) >> 15) & 31) == 2
+    assert (((w as Int) >> 20) & 4095) == ((-12) & 4095)
+    0
+}

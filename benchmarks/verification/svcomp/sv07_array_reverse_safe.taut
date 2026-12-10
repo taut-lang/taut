@@ -1,0 +1,29 @@
+// Track: SV-COMP `ReachSafety-Arrays` — In-Place Array Reversal Bounds Safety (SAFE)
+// Provenance: Clean-room Taut port inspired by Apache-2.0 sosy-lab/sv-benchmarks array-examples.
+// License: MIT
+
+pub pure fn reverse_in_place(inout xs List[Int]) Int
+    requires len(xs) <= 100000
+    ensures result == len(xs)
+{
+    let n = len(xs)
+    var i = 0
+    while i < n / 2
+        invariant 0 <= i && i <= n / 2
+        decreases n / 2 - i
+    {
+        let j = n - 1 - i
+        let tmp = xs[i]
+        xs[i] = xs[j]
+        xs[j] = tmp
+        i += 1
+    }
+    len(xs)
+}
+
+pub fn main() Int {
+    var xs = [1, 2, 3, 4, 5]
+    assert reverse_in_place(xs) == 5
+    assert xs[0] == 5 && xs[4] == 1
+    0
+}

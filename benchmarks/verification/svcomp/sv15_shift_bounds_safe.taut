@@ -1,0 +1,15 @@
+// Track: SV-COMP `BitVectors / Shifts` — Guarded Bit-Shift Bounds on UInt32 (SAFE)
+// Provenance: Clean-room Taut port inspired by Apache-2.0 sosy-lab/sv-benchmarks bitvector.
+// License: MIT
+
+pub pure fn safe_shift_u32(val UInt32, sh UInt32) UInt32
+    requires val <= 1024 && sh <= 20
+{
+    let up UInt32 = val << sh
+    up >> sh
+}
+
+pub fn main() Int {
+    assert (safe_shift_u32(13 as UInt32, 4 as UInt32) as Int) == 13
+    0
+}

@@ -1,0 +1,33 @@
+// Track: VerifyThis — Binary Search Lower Bound Partition (SAFE)
+// Provenance: Clean-room Taut port of VerifyThis lower-bound binary search specification.
+// License: MIT
+
+pub pure fn lower_bound(xs List[Int], key Int) Int
+    requires len(xs) <= 1000000
+    ensures 0 <= result && result <= len(xs)
+    ensures result < len(xs) => xs[result] >= key
+{
+    var lo = 0
+    var hi = len(xs)
+    while lo < hi
+        invariant 0 <= lo && lo <= hi && hi <= len(xs)
+        invariant hi < len(xs) => xs[hi] >= key
+        decreases hi - lo
+    {
+        let mid = lo + (hi - lo) / 2
+        if xs[mid] < key {
+            lo = mid + 1
+        } else {
+            hi = mid
+        }
+    }
+    lo
+}
+
+pub fn main() Int {
+    let xs = [1, 3, 3, 5, 8]
+    assert lower_bound(xs, 3) == 1
+    assert lower_bound(xs, 4) == 3
+    assert lower_bound(xs, 9) == 5
+    0
+}

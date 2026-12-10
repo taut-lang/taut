@@ -1,0 +1,44 @@
+// Track: Systems / Finance & Distributed State — Double-Entry Conservation Ledger (SAFE)
+// Provenance: Clean-room Taut port of multi-account conservation invariant benchmark.
+// License: MIT
+
+pub record Ledger {
+    checking Int
+    escrow Int
+    total Int
+} where checking >= 0 && escrow >= 0 && checking + escrow == total && total <= 1000000000
+
+impl Ledger {
+    pub fn lock(inout self, amount Int where self >= 0 && self <= 1000000000) Bool
+        ensures self.total == old(self.total)
+    {
+        if amount <= self.checking {
+            self.checking -= amount
+            self.escrow += amount
+            true
+        } else {
+            false
+        }
+    }
+
+    pub fn release(inout self, amount Int where self >= 0 && self <= 1000000000) Bool
+        ensures self.total == old(self.total)
+    {
+        if amount <= self.escrow {
+            self.escrow -= amount
+            self.checking += amount
+            true
+        } else {
+            false
+        }
+    }
+}
+
+pub fn main() Int {
+    var l = Ledger { checking = 500, escrow = 100, total = 600 }
+    assert l.lock(200)
+    assert l.checking == 300 && l.escrow == 300
+    assert l.release(50)
+    assert l.checking == 350 && l.escrow == 250
+    0
+}

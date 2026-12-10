@@ -1,0 +1,20 @@
+// Track: VerifyThis — Prefix Sum Missing Overflow Guard Mutant (UNSAFE)
+// Provenance: Clean-room Taut single-fault mutant of VerifyThis prefix-sum overflow bug.
+// License: MIT
+
+pub pure fn prefix_sum_unbounded_unsafe(xs List[Int]) Int
+    requires len(xs) >= 1 && len(xs) <= 10000
+{
+    var acc = 0
+    var i = 0
+    let n = len(xs)
+    while i < n
+        invariant 0 <= i && i <= n
+        decreases n - i
+    {
+        // BUG: elements of `xs` are unbounded `Int`, so `acc += xs[i]` can overflow i64!
+        acc += xs[i]
+        i += 1
+    }
+    acc
+}

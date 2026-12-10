@@ -1,0 +1,19 @@
+// Track: VSTTE 2012 — Ring Buffer Missing Wraparound Invariant Fault (UNSAFE)
+// Provenance: Clean-room Taut port of ring buffer head-wraparound bug.
+// License: MIT
+
+pub record BrokenRingBuf {
+    cap Int
+    head Int
+    count Int
+} where cap >= 1 && cap <= 65536 && 0 <= head && head < cap && 0 <= count && count <= cap
+
+impl BrokenRingBuf {
+    pub fn pop_no_wrap(inout self)
+        requires self.count > 0
+    {
+        // BUG: omits `% self.cap` — violates `head < cap` when `head == cap - 1`!
+        self.head += 1
+        self.count -= 1
+    }
+}

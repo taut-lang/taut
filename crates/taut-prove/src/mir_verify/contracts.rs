@@ -1003,8 +1003,9 @@ pub(super) fn build_smt_prefix(
     assertions: &[String],
     ret_shape: Option<&MirValShape>,
 ) -> String {
-    let mut s = String::from(
-        "(set-logic ALL)\n(set-option :rlimit 500000)\n(set-option :smt.random_seed 42)\n",
+    let mut s = format!(
+        "(set-logic ALL)\n(set-option :rlimit 500000)\n(set-option :smt.random_seed {})\n",
+        crate::smt::effective_smt_random_seed()
     );
     for d in decls {
         s.push_str(d);

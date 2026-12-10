@@ -1,0 +1,10 @@
+// Track: SV-COMP `NoOverflows` — Unguarded `i64::MIN / -1` Division Overflow (UNSAFE)
+// Provenance: Clean-room Taut port inspired by Apache-2.0 sosy-lab/sv-benchmarks NoOverflows.
+// License: MIT
+
+pub pure fn unguarded_div_min(a Int, b Int) Int
+    requires b != 0
+{
+    // BUG: when a == i64::MIN and b == -1, signed division overflows / SIGFPE!
+    a / b
+}

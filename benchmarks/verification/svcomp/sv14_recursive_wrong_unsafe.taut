@@ -1,0 +1,16 @@
+// Track: SV-COMP `Recursive` — Wrong Recursive Postcondition Mutant (UNSAFE)
+// Provenance: Clean-room Taut port inspired by Apache-2.0 sosy-lab/sv-benchmarks recursive.
+// License: MIT
+
+pub pure fn triangle_rec_wrong_spec(n Int) Int
+    requires 0 <= n && n <= 100
+// BUG: false postcondition (`n * n` != `n * (n + 1) / 2` at n = 2)!
+    ensures result == n * n
+    decreases n
+{
+    if n == 0 {
+        0
+    } else {
+        n + triangle_rec_wrong_spec(n - 1)
+    }
+}

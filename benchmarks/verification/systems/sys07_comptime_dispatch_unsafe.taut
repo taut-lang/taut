@@ -1,0 +1,24 @@
+// Track: Systems / Metaprogramming — Comptime Match Table Violating `ensures` (UNSAFE)
+// Provenance: Clean-room Taut single-fault mutant of comptime dispatch table (`D-27`).
+// License: MIT
+
+pub enum AluOp2 {
+    Add
+    Div
+}
+
+// BUG: row `Div` has latency 99 > upper bound 8 in `ensures`!
+const BAD_CYCLES List[(Text, Int)] = [
+    ("Add", 1),
+    ("Div", 99),
+]
+
+pub pure fn bad_alu_latency(op AluOp2) Int
+    ensures result >= 1 && result <= 8
+{
+    match op {
+        comptime for (nm, c) in BAD_CYCLES {
+            AluOp2.unquote_ident(nm) => unquote(c)
+        }
+    }
+}

@@ -1,0 +1,32 @@
+// Track: VerifyThis 2011 Challenge 1 — Two-Way Maximum in Array (SAFE)
+// Provenance: Clean-room Taut port of VerifyThis 2011 `max_in_array` two-pointer algorithm.
+// License: MIT
+
+pub pure fn two_way_max(xs List[Int]) Int
+    requires len(xs) >= 1 && len(xs) <= 1000000
+    ensures 0 <= result && result < len(xs)
+    ensures forall k in 0..len(xs): xs[k] <= xs[result]
+{
+    var x = 0
+    var y = len(xs) - 1
+    while x < y
+        invariant 0 <= x && x <= y && y < len(xs)
+        invariant forall k in 0..x: xs[k] <= xs[x] || xs[k] <= xs[y]
+        invariant forall k in (y + 1)..len(xs): xs[k] <= xs[x] || xs[k] <= xs[y]
+        decreases y - x
+    {
+        if xs[x] <= xs[y] {
+            x += 1
+        } else {
+            y -= 1
+        }
+    }
+    x
+}
+
+pub fn main() Int {
+    let xs = [4, 17, 9, 25, 11, 25, 3]
+    let idx = two_way_max(xs)
+    assert xs[idx] == 25
+    0
+}

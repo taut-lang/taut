@@ -1378,7 +1378,10 @@ impl SmtQuery {
             self.rlimit
         };
         out.push_str(&format!("(set-option :rlimit {})\n", eff_rlimit));
-        out.push_str("(set-option :smt.random_seed 42)\n");
+        out.push_str(&format!(
+            "(set-option :smt.random_seed {})\n",
+            super::effective_smt_random_seed()
+        ));
 
         // Topologically emit ONLY pure functions referenced by premises or goal;
         // recursive pure functions get sound bounded fuel unrolling (k=4), and ADT pure functions

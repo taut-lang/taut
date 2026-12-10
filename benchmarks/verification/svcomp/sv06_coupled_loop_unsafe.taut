@@ -1,0 +1,20 @@
+// Track: SV-COMP `ReachSafety-Loops` — Broken Loop Conservation Assertion (UNSAFE)
+// Provenance: Clean-room Taut port inspired by Apache-2.0 sosy-lab/sv-benchmarks loops-crafted.
+// License: MIT
+
+pub pure fn broken_coupled_counters(n Int) Int
+    requires 1 <= n && n <= 1000
+    ensures result == n
+{
+    var x = 0
+    var y = n
+    while y > 0
+        invariant 0 <= x && 0 <= y
+        decreases y
+    {
+        // BUG: increments x by 2 instead of 1 -> final x == 2*n != n!
+        x += 2
+        y -= 1
+    }
+    x
+}

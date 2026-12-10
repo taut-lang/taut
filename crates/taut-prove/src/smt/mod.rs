@@ -89,6 +89,20 @@ pub struct ProofAuditReport {
 
 pub(super) const Z3_SIMPLIFIED_CHECK: &str = "(check-sat-using (then simplify solve-eqs smt))";
 
+/// Effective Z3 `:smt.random_seed` (defaults to `42` for deterministic builds; overridable
+/// via `TAUT_SMT_SEED=<u64>` for Mariposa verification stability perturbation audits, `D-28`).
+pub fn effective_smt_random_seed() -> u64 {
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        if let Ok(raw) = std::env::var("TAUT_SMT_SEED") {
+            if let Ok(seed) = raw.trim().parse::<u64>() {
+                return seed;
+            }
+        }
+    }
+    42
+}
+
 /// Change only the final solver command. Assertions and the resource limit stay intact.
 pub(crate) fn simplified_z3_check(script: &str) -> Option<String> {
     script

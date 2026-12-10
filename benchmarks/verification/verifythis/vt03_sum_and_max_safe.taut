@@ -1,0 +1,37 @@
+// Track: VerifyThis / VSTTE 2010 Challenge 1 — Sum & Max (SAFE)
+// Provenance: Clean-room Taut port of VSTTE 2010 Sum & Max (`sum <= len(xs) * max`).
+// License: MIT
+
+pub type SmallElem = Int where 0 <= self && self <= 100000
+
+pub pure fn sum_and_max(xs List[SmallElem]) (Int, Int)
+    requires len(xs) <= 10000
+    ensures result.0 >= 0 && result.1 >= 0
+    ensures result.0 <= len(xs) * result.1
+{
+    var sum = 0
+    var mx = 0
+    var i = 0
+    let n = len(xs)
+    while i < n
+        invariant 0 <= i && i <= n
+        invariant 0 <= mx && mx <= 100000
+        invariant 0 <= sum && sum <= i * mx
+        decreases n - i
+    {
+        let v = xs[i]
+        if v > mx {
+            mx = v
+        }
+        sum += v
+        i += 1
+    }
+    (sum, mx)
+}
+
+pub fn main() Int {
+    let xs List[SmallElem] = [3, 9, 4, 9, 2]
+    let (s, m) = sum_and_max(xs)
+    assert s == 27 && m == 9
+    0
+}

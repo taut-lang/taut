@@ -1,0 +1,28 @@
+// Track: VerifyThis / Classic — Euclidean GCD Termination & Positivity (SAFE)
+// Provenance: Clean-room Taut port of Euclid's GCD termination & positivity specification.
+// License: MIT
+
+pub pure fn gcd_euclid(a Int, b Int) Int
+    requires a >= 1 && a <= 1000000000
+    requires b >= 1 && b <= 1000000000
+    ensures result >= 1
+{
+    var x = a
+    var y = b
+    while y > 0
+        invariant x >= 1 && y >= 0
+        decreases y
+    {
+        let r = x % y
+        x = y
+        y = r
+    }
+    x
+}
+
+pub fn main() Int {
+    assert gcd_euclid(48, 18) == 6
+    assert gcd_euclid(17, 13) == 1
+    assert gcd_euclid(100, 25) == 25
+    0
+}

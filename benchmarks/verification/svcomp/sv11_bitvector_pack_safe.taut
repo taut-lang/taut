@@ -1,0 +1,30 @@
+// Track: SV-COMP `BitVectors` — 32-Bit Disjoint Bitfield Pack/Unpack Round-Trip (SAFE)
+// Provenance: Clean-room Taut port inspired by Apache-2.0 sosy-lab/sv-benchmarks bitvector.
+// License: MIT
+
+pub type U5 = Int where 0 <= self && self <= 31
+pub type U7 = Int where 0 <= self && self <= 127
+pub type U3 = Int where 0 <= self && self <= 7
+
+pub pure fn bv_pack_roundtrip(hi U7, mid U5, lo U3, flag Bool) UInt32
+    ensures (((result as Int) >> 31) & 1) == (flag as Int)
+    ensures (((result as Int) >> 24) & 127) == hi
+    ensures (((result as Int) >> 8) & 31) == mid
+    ensures ((result as Int) & 7) == lo
+{
+    pack_bits[UInt32](
+        31: flag,
+        30..24: hi,
+        12..8: mid,
+        2..0: lo,
+    )
+}
+
+pub fn main() Int {
+    let w = bv_pack_roundtrip(99, 17, 5, true)
+    assert (((w as Int) >> 31) & 1) == 1
+    assert (((w as Int) >> 24) & 127) == 99
+    assert (((w as Int) >> 8) & 31) == 17
+    assert ((w as Int) & 7) == 5
+    0
+}

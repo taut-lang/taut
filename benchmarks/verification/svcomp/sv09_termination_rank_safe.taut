@@ -1,0 +1,32 @@
+// Track: SV-COMP `Termination` — Lexicographic / Non-Trivial Ranking Function (SAFE)
+// Provenance: Clean-room Taut port inspired by Apache-2.0 sosy-lab/sv-benchmarks termination-crafted.
+// License: MIT
+
+pub pure fn bounded_countdown(x0 Int, y0 Int) Int
+    requires 0 <= x0 && x0 <= 1000
+    requires 0 <= y0 && y0 <= 1000
+    ensures result >= 0
+{
+    var x = x0
+    var y = y0
+    var steps = 0
+    while x > 0 || y > 0
+        invariant 0 <= x && x <= 1000
+        invariant 0 <= y && y <= 1000
+        invariant 0 <= steps && steps + x + y == x0 + y0
+        decreases x + y
+    {
+        if x > 0 {
+            x -= 1
+        } else {
+            y -= 1
+        }
+        steps += 1
+    }
+    steps
+}
+
+pub fn main() Int {
+    assert bounded_countdown(7, 5) == 12
+    0
+}

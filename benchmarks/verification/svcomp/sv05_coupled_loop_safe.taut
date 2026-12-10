@@ -1,0 +1,27 @@
+// Track: SV-COMP `ReachSafety-Loops` — Coupled Sum Conservation Loop `x + y == n` (SAFE)
+// Provenance: Clean-room Taut port inspired by Apache-2.0 sosy-lab/sv-benchmarks loops/sum01.
+// License: MIT
+
+pub pure fn coupled_counters(n Int) Int
+    requires 0 <= n && n <= 1000000
+    ensures result == n
+{
+    var x = 0
+    var y = n
+    while y > 0
+        invariant 0 <= x && 0 <= y && x + y == n
+        decreases y
+    {
+        x += 1
+        y -= 1
+    }
+    ghost {
+        assert y == 0
+    }
+    x
+}
+
+pub fn main() Int {
+    assert coupled_counters(50) == 50
+    0
+}

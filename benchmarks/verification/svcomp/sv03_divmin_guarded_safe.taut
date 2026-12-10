@@ -1,0 +1,18 @@
+// Track: SV-COMP `NoOverflows` — Guarded Signed Division & Negation Avoiding `i64::MIN / -1` (SAFE)
+// Provenance: Clean-room Taut port inspired by Apache-2.0 sosy-lab/sv-benchmarks NoOverflows.
+// License: MIT
+
+pub pure fn safe_div_and_neg(a Int, b Int) Int
+    requires a > -9223372036854775807 && a < 9223372036854775807
+    requires b != 0
+{
+    let q = a / b
+    let n = -a
+    if b > 0 { q } else { n / b }
+}
+
+pub fn main() Int {
+    assert safe_div_and_neg(-100, 5) == -20
+    assert safe_div_and_neg(-100, -5) == -20
+    0
+}

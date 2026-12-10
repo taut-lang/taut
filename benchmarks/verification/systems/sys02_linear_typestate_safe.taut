@@ -1,0 +1,43 @@
+// Track: Rust Verification Challenge / Systems — Linear Typestate Resource Protocol (SAFE)
+// Provenance: Clean-room Taut port of affine/linear file-descriptor typestate protocol.
+// License: MIT
+
+pub linear record OpenChannel {
+    id Int
+    sent Int
+}
+
+pub record ClosedChannel {
+    id Int
+    total_sent Int
+}
+
+impl OpenChannel {
+    pub fn write_pkt(inout self, bytes Int where 0 <= self && self <= 4096)
+        requires self.sent >= 0 && self.sent <= 1000000
+        ensures self.sent == old(self.sent) + bytes
+    {
+        self.sent += bytes
+    }
+
+    pub fn close(self) ClosedChannel
+        ensures result.id == self.id && result.total_sent == self.sent
+    {
+        ClosedChannel { id = self.id, total_sent = self.sent }
+    }
+}
+
+pub fn run_session(cid Int) ClosedChannel
+    ensures result.id == cid && result.total_sent == 192
+{
+    var ch = OpenChannel { id = cid, sent = 0 }
+    ch.write_pkt(64)
+    ch.write_pkt(128)
+    ch.close()
+}
+
+pub fn main() Int {
+    let c = run_session(7)
+    assert c.id == 7 && c.total_sent == 192
+    0
+}

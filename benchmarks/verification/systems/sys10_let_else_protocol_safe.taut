@@ -1,0 +1,31 @@
+// Track: Systems / Protocol Parsing — Refutable Record `let ... else` Branch Narrowing (SAFE)
+// Provenance: Clean-room Taut port of protocol frame validation via `let ... else` (`D-27`).
+// License: MIT
+
+pub record FrameHeader {
+    magic Int
+    version Int
+    payload_len Int
+}
+
+pub pure fn validate_frame(hdr FrameHeader) Int
+    requires 0 <= hdr.payload_len && hdr.payload_len <= 65536
+    ensures result == -1 || (result >= 2 && result <= 65538)
+{
+    let FrameHeader { magic = 0x5441, version = 2, payload_len } = hdr else {
+        return -1
+    }
+    ghost {
+        assert hdr.magic == 0x5441
+        assert hdr.version == 2
+    }
+    hdr.version + payload_len
+}
+
+pub fn main() Int {
+    let ok = FrameHeader { magic = 0x5441, version = 2, payload_len = 40 }
+    let bad = FrameHeader { magic = 0x1234, version = 2, payload_len = 40 }
+    assert validate_frame(ok) == 42
+    assert validate_frame(bad) == -1
+    0
+}

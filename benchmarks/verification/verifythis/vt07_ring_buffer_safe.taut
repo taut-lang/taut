@@ -1,0 +1,57 @@
+// Track: VSTTE 2012 Challenge 3 — Circular Ring Buffer Conservation (SAFE)
+// Provenance: Clean-room Taut port of VSTTE 2012 Ring Buffer invariant specification.
+// License: MIT
+
+pub record RingBuf {
+    cap Int
+    head Int
+    count Int
+} where cap >= 1 && cap <= 65536 && 0 <= head && head < cap && 0 <= count && count <= cap
+
+impl RingBuf {
+    pub pure fn empty(c Int where 1 <= self && self <= 65536) RingBuf
+        ensures result.cap == c && result.count == 0
+    {
+        RingBuf { cap = c, head = 0, count = 0 }
+    }
+
+    pub pure fn can_push(self) Bool {
+        self.count < self.cap
+    }
+
+    pub pure fn push_slot(self) Int
+        requires self.count < self.cap
+        ensures 0 <= result && result < self.cap
+    {
+        (self.head + self.count) % self.cap
+    }
+
+    pub fn push(inout self)
+        requires self.count < self.cap
+        ensures self.count == old(self.count) + 1
+    {
+        self.count += 1
+    }
+
+    pub fn pop(inout self) Int
+        requires self.count > 0
+        ensures 0 <= result && result < self.cap
+        ensures self.count == old(self.count) - 1
+    {
+        let idx = self.head
+        self.head = (self.head + 1) % self.cap
+        self.count -= 1
+        idx
+    }
+}
+
+pub fn main() Int {
+    var rb = RingBuf.empty(4)
+    assert rb.push_slot() == 0
+    rb.push()
+    rb.push()
+    assert rb.pop() == 0
+    assert rb.push_slot() == 2
+    assert rb.count == 1
+    0
+}

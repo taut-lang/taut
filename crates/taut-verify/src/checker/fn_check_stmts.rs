@@ -911,8 +911,11 @@ impl CheckerCtx {
                     let mut body_premises = smt_premises.clone();
                     let mut body_types = var_types.clone();
                     let mut body_mut = mutable_vars.clone();
-                    for inv in &mono_len_invs {
+                    // 2b. Loop Header Invariants: by induction (proved in Step 1 base case and Step 5 inductive step),
+                    // every `invariant` and sound `auto_invariant` holds BEFORE evaluating the loop condition `cond`.
+                    for inv in invariants.iter().chain(auto_invariants.iter()) {
                         body_env.assume_expr(inv, None);
+                        body_env.assume_float_expr(inv, None);
                         body_premises.push((inv.clone(), BTreeMap::new()));
                     }
                     self.check_expr(
@@ -927,15 +930,17 @@ impl CheckerCtx {
                         saw_return,
                     );
 
-                    // 3. Inductive Hypothesis: inside body, assume `invariants`, sound `auto_invariants`, AND `cond`.
+                    // 3. Inductive Hypothesis: inside body, assume `cond` holds (and re-trigger L0 invariant
+                    // narrowing when `cond` is side-effect-free so `cond`-gated invariant facts propagate).
                     body_env.assume_expr(cond, None);
                     if self.expr_smt_encodable(cond) {
                         body_premises.push((cond.clone(), BTreeMap::new()));
                     }
-                    for inv in invariants.iter().chain(auto_invariants.iter()) {
-                        body_env.assume_expr(inv, None);
-                        body_env.assume_float_expr(inv, None);
-                        body_premises.push((inv.clone(), BTreeMap::new()));
+                    if cond_muts.is_empty() {
+                        for inv in invariants.iter().chain(auto_invariants.iter()) {
+                            body_env.assume_expr(inv, None);
+                            body_env.assume_float_expr(inv, None);
+                        }
                     }
 
                     // 4. Termination (`decreases`): prove `measure >= 0` at body entry and snapshot `__dec_entry`.

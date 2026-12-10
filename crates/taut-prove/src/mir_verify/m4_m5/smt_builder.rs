@@ -564,6 +564,10 @@ impl M5SmtBuilder {
         };
         script.push_str(&format!("(set-logic {})\n", logic));
         script.push_str("(set-option :rlimit 4000000)\n");
+        script.push_str(&format!(
+            "(set-option :smt.random_seed {})\n",
+            crate::smt::effective_smt_random_seed()
+        ));
         for d in &self.decls {
             script.push_str(d);
             script.push('\n');
