@@ -359,6 +359,7 @@ int64_t taut_thread_hw_concurrency(void) {
 #endif
 }
 
+#ifndef TAUT_RT_PURE_TAUT_CORE
 static inline int taut_decode_ord(int64_t o) {
     switch (o) {
         case 0: return TN_ATOM_RELAXED;
@@ -422,6 +423,7 @@ int64_t taut_atomic_swap(int64_t a, int64_t val, int64_t ord) {
     TautObj* obj = (TautObj*)(uintptr_t)a;
     return tn_atom_xchg_i64(&obj->fields[0], val, taut_decode_ord(ord));
 }
+#endif
 
 void taut_drop_mutex_handle(int64_t raw) {
     if (raw != 0) {

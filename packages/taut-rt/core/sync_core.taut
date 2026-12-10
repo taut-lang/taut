@@ -1,0 +1,119 @@
+// Pure-Taut `AtomicInt` Runtime Core (D-36b).
+// Replaces 100% of `taut_atomic_*` in `taut_sync.c` for native LLVM AOT with
+// L0Fast-proved C11/LLVM memory orderings lowered directly to native LLVM IR atomics.
+
+import std.ffi
+import std.mem
+
+extern "C" fn taut_rc_alloc_raw_abi(tag Int, len Int, cap_words Int) Int
+
+const TAG_ATOMIC Int = 13
+const OBJ_FIELDS_OFF Int = 40
+
+@mem.no_heap
+@ffi.export("taut_atomic_new")
+pub fn rt_atomic_new(init_val Int) Int {
+    unsafe {
+        let obj = taut_rc_alloc_raw_abi(TAG_ATOMIC, 1, 1)
+        if obj != 0 {
+            atomic_store_raw((obj + OBJ_FIELDS_OFF) as MutPtr[Int], init_val, 4)
+        }
+        obj
+    }
+}
+
+@mem.no_heap
+@ffi.export("taut_atomic_load")
+pub fn rt_atomic_load(a Int, ord Int) Int {
+    if a == 0 { return 0 }
+    let p = (a + OBJ_FIELDS_OFF) as MutPtr[Int]
+    unsafe {
+        match ord {
+            0 => atomic_load_raw(p, 0),
+            1 => atomic_load_raw(p, 1),
+            3 => atomic_load_raw(p, 1),
+            _ => atomic_load_raw(p, 4),
+        }
+    }
+}
+
+@mem.no_heap
+@ffi.export("taut_atomic_store")
+pub fn rt_atomic_store(a Int, val Int, ord Int) Int {
+    if a == 0 { return 0 }
+    let p = (a + OBJ_FIELDS_OFF) as MutPtr[Int]
+    unsafe {
+        match ord {
+            0 => atomic_store_raw(p, val, 0),
+            2 => atomic_store_raw(p, val, 2),
+            3 => atomic_store_raw(p, val, 2),
+            _ => atomic_store_raw(p, val, 4),
+        }
+    }
+    0
+}
+
+@mem.no_heap
+@ffi.export("taut_atomic_fetch_add")
+pub fn rt_atomic_fetch_add(a Int, delta Int, ord Int) Int {
+    if a == 0 { return 0 }
+    let p = (a + OBJ_FIELDS_OFF) as MutPtr[Int]
+    unsafe {
+        match ord {
+            0 => atomic_fetch_add_raw(p, delta, 0),
+            1 => atomic_fetch_add_raw(p, delta, 1),
+            2 => atomic_fetch_add_raw(p, delta, 2),
+            3 => atomic_fetch_add_raw(p, delta, 3),
+            _ => atomic_fetch_add_raw(p, delta, 4),
+        }
+    }
+}
+
+@mem.no_heap
+@ffi.export("taut_atomic_fetch_sub")
+pub fn rt_atomic_fetch_sub(a Int, delta Int, ord Int) Int {
+    if a == 0 { return 0 }
+    let p = (a + OBJ_FIELDS_OFF) as MutPtr[Int]
+    unsafe {
+        match ord {
+            0 => atomic_fetch_sub_raw(p, delta, 0),
+            1 => atomic_fetch_sub_raw(p, delta, 1),
+            2 => atomic_fetch_sub_raw(p, delta, 2),
+            3 => atomic_fetch_sub_raw(p, delta, 3),
+            _ => atomic_fetch_sub_raw(p, delta, 4),
+        }
+    }
+}
+
+@mem.no_heap
+@ffi.export("taut_atomic_cas")
+pub fn rt_atomic_cas(a Int, expected Int, desired Int, ord Int) Int {
+    if a == 0 { return 0 }
+    let p = (a + OBJ_FIELDS_OFF) as MutPtr[Int]
+    let ok = unsafe {
+        match ord {
+            0 => atomic_cas_raw(p, expected, desired, 0, 0),
+            1 => atomic_cas_raw(p, expected, desired, 1, 1),
+            2 => atomic_cas_raw(p, expected, desired, 2, 0),
+            3 => atomic_cas_raw(p, expected, desired, 3, 1),
+            _ => atomic_cas_raw(p, expected, desired, 4, 4),
+        }
+    }
+    if ok { 1 } else { 0 }
+}
+
+@mem.no_heap
+@ffi.export("taut_atomic_swap")
+pub fn rt_atomic_swap(a Int, val Int, ord Int) Int {
+    if a == 0 { return 0 }
+    let p = (a + OBJ_FIELDS_OFF) as MutPtr[Int]
+    unsafe {
+        match ord {
+            0 => atomic_xchg_raw(p, val, 0),
+            1 => atomic_xchg_raw(p, val, 1),
+            2 => atomic_xchg_raw(p, val, 2),
+            3 => atomic_xchg_raw(p, val, 3),
+            _ => atomic_xchg_raw(p, val, 4),
+        }
+    }
+}
