@@ -14,17 +14,26 @@
 //! - Zero external crate dependencies (100% `wasm32-unknown-unknown` compatible; invokes local
 //!   `lean` binary on native targets if installed and requested).
 
+mod prelude;
+mod synth;
+
 use crate::dep_kernel::{Level, Term};
 use crate::smt::ProofAuditReport;
 use crate::tactic::{build_default_proof_kernel_env, check_proof_fn_tactic_block};
+use prelude::{LEAN4_BITWISE_PRELUDE, LEAN4_CORE_PRELUDE};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::Path;
+use synth::synthesize_lean4_proof;
 use taut_syntax::*;
 
 pub const LEAN4_BRIDGE_FORMAT: &str = "taut-lean4-bridge-v1";
+
+/// Maps refined/unrefined `type Alias = Base where pred` names to their resolved base type
+/// and normalized predicate list (`self` rewritten to `value`).
+pub(super) type RefinedAliasMap = BTreeMap<String, (TypeExpr, Vec<Expr>)>;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Lean4ObligationEntry {
@@ -91,7 +100,7 @@ pub fn compute_lean4_proof_sha256(
     format!("{:x}", h.finalize())
 }
 
-fn sanitize_lean_ident(s: &str) -> String {
+pub(super) fn sanitize_lean_ident(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     for (i, ch) in s.chars().enumerate() {
         if ch.is_ascii_alphanumeric() || ch == '_' {
@@ -106,7 +115,6 @@ fn sanitize_lean_ident(s: &str) -> String {
     if out.is_empty() {
         return "_anon".to_string();
     }
-    // Avoid Lean 4 reserved keywords
     match out.as_str() {
         "def" | "theorem" | "lemma" | "where" | "match" | "with" | "if" | "then" | "else"
         | "let" | "in" | "fun" | "forall" | "exists" | "structure" | "inductive" | "import"
@@ -116,35 +124,143 @@ fn sanitize_lean_ident(s: &str) -> String {
     }
 }
 
-fn render_lean_type(ty: &TypeExpr) -> String {
+fn build_refined_alias_map(program: &Program) -> RefinedAliasMap {
+    let mut raw: BTreeMap<String, (&TypeExpr, Option<&Expr>)> = BTreeMap::new();
+    for item in &program.items {
+        if let Item::TypeAlias(ta) = item {
+            raw.entry(ta.name.clone())
+                .or_insert((&ta.base, ta.predicate.as_ref()));
+            let short = ta.name.rsplit('.').next().unwrap_or(ta.name.as_str());
+            if short != ta.name {
+                raw.entry(short.to_string())
+                    .or_insert((&ta.base, ta.predicate.as_ref()));
+            }
+        }
+    }
+    let mut resolved = RefinedAliasMap::new();
+    for name in raw.keys() {
+        let mut cur_name = name.as_str();
+        let mut preds: Vec<Expr> = Vec::new();
+        let mut visited = BTreeSet::new();
+        let mut final_base: Option<TypeExpr> = None;
+        while visited.insert(cur_name.to_string()) {
+            let Some(&(base, pred)) = raw.get(cur_name) else {
+                break;
+            };
+            if let Some(p) = pred {
+                preds.push(subst_ident_in_expr(p, "self", "value"));
+            }
+            if let TypeExpr::Named {
+                name: bname,
+                args,
+                ..
+            } = base
+                && args.is_empty()
+                && raw.contains_key(bname.as_str())
+            {
+                cur_name = bname.as_str();
+                continue;
+            }
+            final_base = Some(base.clone());
+            break;
+        }
+        if let Some(base) = final_base {
+            preds.reverse();
+            resolved.insert(name.clone(), (base, preds));
+        }
+    }
+    resolved
+}
+
+fn render_lean_type_inner(ty: &TypeExpr, refined_aliases: Option<&RefinedAliasMap>) -> String {
     match ty {
         TypeExpr::Named { name, args, .. } => {
+            if let Some(aliases) = refined_aliases
+                && args.is_empty()
+            {
+                let short = name.rsplit('.').next().unwrap_or(name.as_str());
+                if let Some((base, _)) = aliases.get(name).or_else(|| aliases.get(short)) {
+                    return render_lean_type_inner(base, Some(aliases));
+                }
+            }
             let base = match name.as_str() {
                 "Int" | "Int64" | "Int32" | "Int16" | "Int8" | "UInt64" | "UInt32" | "UInt16"
-                | "UInt8" | "USize" | "ISize" => "Int".to_string(),
+                | "UInt8" | "USize" | "ISize" | "Float16" | "BFloat16" | "AtomicInt" => {
+                    "Int".to_string()
+                }
                 "Bool" => "Bool".to_string(),
                 "Text" | "String" => "String".to_string(),
-                "Unit" => "Unit".to_string(),
+                "Unit" | "Void" => "Unit".to_string(),
                 "Float" | "Float64" | "Float32" => "Float".to_string(),
-                "List" | "GhostSeq" => {
-                    let elem = args.first().map(render_lean_type).unwrap_or_else(|| "Int".into());
+                "Bytes" => "Bytes".to_string(),
+                "BytesSlice" => "BytesSlice".to_string(),
+                "Ptr" | "MutPtr" | "Mutex" | "Channel" => return "Int".to_string(),
+                "List" | "GhostSeq" | "Deque" => {
+                    let elem = args
+                        .first()
+                        .map(|a| render_lean_type_inner(a, refined_aliases))
+                        .unwrap_or_else(|| "Int".into());
                     return format!("(List {})", elem);
                 }
                 "Option" => {
-                    let elem = args.first().map(render_lean_type).unwrap_or_else(|| "Int".into());
+                    let elem = args
+                        .first()
+                        .map(|a| render_lean_type_inner(a, refined_aliases))
+                        .unwrap_or_else(|| "Int".into());
                     return format!("(Option {})", elem);
                 }
+                "Result" => {
+                    let ok = args
+                        .first()
+                        .map(|a| render_lean_type_inner(a, refined_aliases))
+                        .unwrap_or_else(|| "Int".into());
+                    let err = args
+                        .get(1)
+                        .map(|a| render_lean_type_inner(a, refined_aliases))
+                        .unwrap_or_else(|| "String".into());
+                    return format!("(TautResult {} {})", ok, err);
+                }
+                "Map" => {
+                    let k = args
+                        .first()
+                        .map(|a| render_lean_type_inner(a, refined_aliases))
+                        .unwrap_or_else(|| "Int".into());
+                    let v = args
+                        .get(1)
+                        .map(|a| render_lean_type_inner(a, refined_aliases))
+                        .unwrap_or_else(|| "Int".into());
+                    return format!("(Map {} {})", k, v);
+                }
+                "Set" => {
+                    let k = args
+                        .first()
+                        .map(|a| render_lean_type_inner(a, refined_aliases))
+                        .unwrap_or_else(|| "Int".into());
+                    return format!("(Set {})", k);
+                }
                 "GhostMap" => {
-                    let k = args.first().map(render_lean_type).unwrap_or_else(|| "Int".into());
-                    let v = args.get(1).map(render_lean_type).unwrap_or_else(|| "Int".into());
+                    let k = args
+                        .first()
+                        .map(|a| render_lean_type_inner(a, refined_aliases))
+                        .unwrap_or_else(|| "Int".into());
+                    let v = args
+                        .get(1)
+                        .map(|a| render_lean_type_inner(a, refined_aliases))
+                        .unwrap_or_else(|| "Int".into());
                     return format!("(TautGhostMap {} {})", k, v);
                 }
                 "GhostSet" => {
-                    let k = args.first().map(render_lean_type).unwrap_or_else(|| "Int".into());
+                    let k = args
+                        .first()
+                        .map(|a| render_lean_type_inner(a, refined_aliases))
+                        .unwrap_or_else(|| "Int".into());
                     return format!("(TautGhostSet {})", k);
                 }
                 "GhostMultiset" => {
-                    let k = args.first().map(render_lean_type).unwrap_or_else(|| "Int".into());
+                    let k = args
+                        .first()
+                        .map(|a| render_lean_type_inner(a, refined_aliases))
+                        .unwrap_or_else(|| "Int".into());
                     return format!("(TautGhostMultiset {})", k);
                 }
                 other => {
@@ -155,7 +271,10 @@ fn render_lean_type(ty: &TypeExpr) -> String {
             if args.is_empty() {
                 base
             } else {
-                let rendered: Vec<String> = args.iter().map(render_lean_type).collect();
+                let rendered: Vec<String> = args
+                    .iter()
+                    .map(|a| render_lean_type_inner(a, refined_aliases))
+                    .collect();
                 format!("({} {})", base, rendered.join(" "))
             }
         }
@@ -163,14 +282,25 @@ fn render_lean_type(ty: &TypeExpr) -> String {
             if es.is_empty() {
                 "Unit".to_string()
             } else {
-                let parts: Vec<String> = es.iter().map(render_lean_type).collect();
+                let parts: Vec<String> = es
+                    .iter()
+                    .map(|e| render_lean_type_inner(e, refined_aliases))
+                    .collect();
                 format!("({})", parts.join(" × "))
             }
         }
-        TypeExpr::Array { elem, .. } => format!("(List {})", render_lean_type(elem)),
+        TypeExpr::Array { elem, .. } => {
+            format!("(List {})", render_lean_type_inner(elem, refined_aliases))
+        }
         TypeExpr::Fn { params, ret, .. } => {
-            let mut parts: Vec<String> = params.iter().map(render_lean_type).collect();
-            let r = ret.as_deref().map(render_lean_type).unwrap_or_else(|| "Unit".into());
+            let mut parts: Vec<String> = params
+                .iter()
+                .map(|p| render_lean_type_inner(p, refined_aliases))
+                .collect();
+            let r = ret
+                .as_deref()
+                .map(|t| render_lean_type_inner(t, refined_aliases))
+                .unwrap_or_else(|| "Unit".into());
             parts.push(r);
             format!("({})", parts.join(" → "))
         }
@@ -178,7 +308,110 @@ fn render_lean_type(ty: &TypeExpr) -> String {
     }
 }
 
-fn render_lean_expr(expr: &Expr, prop_mode: bool) -> String {
+fn render_lean_type(ty: &TypeExpr) -> String {
+    render_lean_type_inner(ty, None)
+}
+
+fn render_lean_type_erased(ty: &TypeExpr, refined_aliases: &RefinedAliasMap) -> String {
+    render_lean_type_inner(ty, Some(refined_aliases))
+}
+
+fn map_lean_ctor_name(name: &str) -> Option<&'static str> {
+    match name {
+        "Some" | "Option.Some" => Some("Option.some"),
+        "None" | "Option.None" => Some("Option.none"),
+        "Ok" | "Result.Ok" => Some("TautResult.Ok"),
+        "Err" | "Result.Err" => Some("TautResult.Err"),
+        _ => None,
+    }
+}
+
+fn render_pattern_cond(sc: &str, pat: &Pattern) -> Option<String> {
+    match pat {
+        Pattern::Wildcard(_) => Some("True".to_string()),
+        Pattern::Int(n, _) => {
+            let ns = if *n < 0 { format!("({})", n) } else { n.to_string() };
+            Some(format!("({} = {})", sc, ns))
+        }
+        Pattern::Bool(b, _) => Some(format!("({} = {})", sc, if *b { "true" } else { "false" })),
+        Pattern::Str(s, _) => Some(format!("({} = {:?})", sc, s)),
+        Pattern::Ident(s, _) => Some(format!("({} = {})", sc, sanitize_lean_ident(s))),
+        Pattern::Range {
+            start,
+            end,
+            inclusive,
+            ..
+        } => {
+            let los = if *start < 0 {
+                format!("({})", start)
+            } else {
+                start.to_string()
+            };
+            let his = if *end < 0 {
+                format!("({})", end)
+            } else {
+                end.to_string()
+            };
+            let hi_op = if *inclusive { "≤" } else { "<" };
+            Some(format!("(({} ≥ {}) ∧ ({} {} {}))", sc, los, sc, hi_op, his))
+        }
+        Pattern::ConstRange {
+            start_const,
+            start_int,
+            end_const,
+            end_int,
+            inclusive,
+            ..
+        } => {
+            let los = if let Some(s) = start_const {
+                sanitize_lean_ident(s)
+            } else if let Some(n) = start_int {
+                if *n < 0 { format!("({})", n) } else { n.to_string() }
+            } else {
+                return None;
+            };
+            let his = if let Some(e) = end_const {
+                sanitize_lean_ident(e)
+            } else if let Some(n) = end_int {
+                if *n < 0 { format!("({})", n) } else { n.to_string() }
+            } else {
+                return None;
+            };
+            let hi_op = if *inclusive { "≤" } else { "<" };
+            Some(format!("(({} ≥ {}) ∧ ({} {} {}))", sc, los, sc, hi_op, his))
+        }
+        _ => None,
+    }
+}
+
+fn match_needs_if_chain(arms: &[MatchArm]) -> bool {
+    arms.iter().any(|arm| {
+        arm.patterns.len() > 1
+            || arm
+                .patterns
+                .iter()
+                .any(|p| matches!(p, Pattern::Range { .. } | Pattern::ConstRange { .. }))
+    })
+}
+
+fn disambiguate_fn_key(name: &str, arity: usize, overloaded: &BTreeSet<String>) -> String {
+    if overloaded.contains(name) {
+        format!("{}_a{}", name, arity)
+    } else {
+        name.to_string()
+    }
+}
+
+pub(super) fn render_lean_expr(expr: &Expr, prop_mode: bool) -> String {
+    let empty = BTreeSet::new();
+    render_lean_expr_ctx(expr, prop_mode, &empty)
+}
+
+fn render_lean_expr_ctx(
+    expr: &Expr,
+    prop_mode: bool,
+    overloaded: &BTreeSet<String>,
+) -> String {
     match &expr.kind {
         ExprKind::Int(n) => {
             if *n < 0 {
@@ -198,41 +431,59 @@ fn render_lean_expr(expr: &Expr, prop_mode: bool) -> String {
             }
         }
         ExprKind::Str(s) => format!("{:?}", s),
-        ExprKind::Ident(s) => sanitize_lean_ident(s),
+        ExprKind::Ident(s) => {
+            if let Some(mapped) = map_lean_ctor_name(s) {
+                mapped.to_string()
+            } else {
+                sanitize_lean_ident(s)
+            }
+        }
         ExprKind::Old(inner) => match &inner.kind {
             ExprKind::Ident(s) => format!("{}_old", sanitize_lean_ident(s)),
             ExprKind::Field { target, field } => {
-                format!("({}_old.{})", render_lean_expr(target, false), sanitize_lean_ident(field))
+                format!(
+                    "({}_old.{})",
+                    render_lean_expr_ctx(target, false, overloaded),
+                    sanitize_lean_ident(field)
+                )
             }
-            _ => format!("(/* old */ {})", render_lean_expr(inner, false)),
+            _ => format!("(/* old */ {})", render_lean_expr_ctx(inner, false, overloaded)),
         },
         ExprKind::Field { target, field } => {
-            format!("{}.{}", render_lean_expr(target, false), sanitize_lean_ident(field))
+            format!(
+                "{}.{}",
+                render_lean_expr_ctx(target, false, overloaded),
+                sanitize_lean_ident(field)
+            )
         }
         ExprKind::Index { target, index } => {
             format!(
                 "(tautIdx {} {})",
-                render_lean_expr(target, false),
-                render_lean_expr(index, false)
+                render_lean_expr_ctx(target, false, overloaded),
+                render_lean_expr_ctx(index, false, overloaded)
             )
         }
         ExprKind::Unary { op, expr: inner } => match op {
-            UnOp::Neg => format!("(-{})", render_lean_expr(inner, false)),
+            UnOp::Neg => format!("(-{})", render_lean_expr_ctx(inner, false, overloaded)),
             UnOp::Not => {
                 if prop_mode {
-                    format!("(¬ {})", render_lean_expr(inner, true))
+                    format!("(¬ {})", render_lean_expr_ctx(inner, true, overloaded))
                 } else {
-                    format!("(!{})", render_lean_expr(inner, false))
+                    format!("(!{})", render_lean_expr_ctx(inner, false, overloaded))
                 }
             }
-            UnOp::BitNot => format!("(-{} - 1)", render_lean_expr(inner, false)),
+            UnOp::BitNot => format!("(-{} - 1)", render_lean_expr_ctx(inner, false, overloaded)),
         },
         ExprKind::Binary { op, left, right } => {
             let (l, r) = match op {
-                BinOp::And | BinOp::Or | BinOp::Implies => {
-                    (render_lean_expr(left, prop_mode), render_lean_expr(right, prop_mode))
-                }
-                _ => (render_lean_expr(left, false), render_lean_expr(right, false)),
+                BinOp::And | BinOp::Or | BinOp::Implies => (
+                    render_lean_expr_ctx(left, prop_mode, overloaded),
+                    render_lean_expr_ctx(right, prop_mode, overloaded),
+                ),
+                _ => (
+                    render_lean_expr_ctx(left, false, overloaded),
+                    render_lean_expr_ctx(right, false, overloaded),
+                ),
             };
             match op {
                 BinOp::Add => format!("({} + {})", l, r),
@@ -257,10 +508,34 @@ fn render_lean_expr(expr: &Expr, prop_mode: bool) -> String {
                         format!("({} != {})", l, r)
                     }
                 }
-                BinOp::Lt => format!("({} < {})", l, r),
-                BinOp::Le => format!("({} ≤ {})", l, r),
-                BinOp::Gt => format!("({} > {})", l, r),
-                BinOp::Ge => format!("({} ≥ {})", l, r),
+                BinOp::Lt => {
+                    if prop_mode {
+                        format!("({} < {})", l, r)
+                    } else {
+                        format!("(decide ({} < {}))", l, r)
+                    }
+                }
+                BinOp::Le => {
+                    if prop_mode {
+                        format!("({} ≤ {})", l, r)
+                    } else {
+                        format!("(decide ({} ≤ {}))", l, r)
+                    }
+                }
+                BinOp::Gt => {
+                    if prop_mode {
+                        format!("({} > {})", l, r)
+                    } else {
+                        format!("(decide ({} > {}))", l, r)
+                    }
+                }
+                BinOp::Ge => {
+                    if prop_mode {
+                        format!("({} ≥ {})", l, r)
+                    } else {
+                        format!("(decide ({} ≥ {}))", l, r)
+                    }
+                }
                 BinOp::And => {
                     if prop_mode {
                         format!("({} ∧ {})", l, r)
@@ -287,16 +562,47 @@ fn render_lean_expr(expr: &Expr, prop_mode: bool) -> String {
             then_block,
             else_branch,
         } => {
-            let c = render_lean_expr(cond, true);
-            let t = render_lean_block(then_block, prop_mode);
+            let c = render_lean_expr_ctx(cond, true, overloaded);
+            let t = render_lean_block_ctx(then_block, prop_mode, overloaded);
             let e = else_branch
                 .as_deref()
-                .map(|eb| render_lean_expr(eb, prop_mode))
+                .map(|eb| render_lean_expr_ctx(eb, prop_mode, overloaded))
                 .unwrap_or_else(|| if prop_mode { "True".into() } else { "()".into() });
             format!("(if {} then {} else {})", c, t, e)
         }
         ExprKind::Match { scrutinee, arms } => {
-            let sc = render_lean_expr(scrutinee, false);
+            let sc = render_lean_expr_ctx(scrutinee, false, overloaded);
+            if match_needs_if_chain(arms) {
+                let mut acc = if prop_mode {
+                    "False".to_string()
+                } else {
+                    "default".to_string()
+                };
+                for arm in arms.iter().rev() {
+                    let body = render_lean_expr_ctx(&arm.body, prop_mode, overloaded);
+                    let is_catchall = arm.patterns.iter().any(|p| matches!(p, Pattern::Wildcard(_)));
+                    if is_catchall {
+                        acc = body;
+                    } else {
+                        let conds: Vec<String> = arm
+                            .patterns
+                            .iter()
+                            .filter_map(|p| render_pattern_cond(&sc, p))
+                            .collect();
+                        if conds.is_empty() {
+                            acc = body;
+                        } else {
+                            let cond_str = if conds.len() == 1 {
+                                conds[0].clone()
+                            } else {
+                                format!("({})", conds.join(" ∨ "))
+                            };
+                            acc = format!("(if {} then {} else {})", cond_str, body, acc);
+                        }
+                    }
+                }
+                return acc;
+            }
             let mut rendered_arms = Vec::with_capacity(arms.len());
             for arm in arms {
                 let pat = arm
@@ -304,20 +610,20 @@ fn render_lean_expr(expr: &Expr, prop_mode: bool) -> String {
                     .first()
                     .map(render_lean_pattern)
                     .unwrap_or_else(|| "_".to_string());
-                let body = render_lean_expr(&arm.body, prop_mode);
+                let body = render_lean_expr_ctx(&arm.body, prop_mode, overloaded);
                 rendered_arms.push(format!("| {} => {}", pat, body));
             }
             format!("(match {} with {})", sc, rendered_arms.join(" "))
         }
         ExprKind::Block(b) | ExprKind::Unsafe(b) | ExprKind::Comptime(b) => {
-            render_lean_block(b, prop_mode)
+            render_lean_block_ctx(b, prop_mode, overloaded)
         }
         ExprKind::Call { callee, args } => {
             if let ExprKind::Field { target, field } = &callee.kind {
-                let recv = render_lean_expr(target, false);
+                let recv = render_lean_expr_ctx(target, false, overloaded);
                 let rargs: Vec<String> = args
                     .iter()
-                    .map(|a| render_lean_expr(&a.value, false))
+                    .map(|a| render_lean_expr_ctx(&a.value, false, overloaded))
                     .collect();
                 match field.as_str() {
                     "empty" if rargs.is_empty() && recv.contains("GhostSeq") => {
@@ -341,6 +647,15 @@ fn render_lean_expr(expr: &Expr, prop_mode: bool) -> String {
                     "union" if rargs.len() == 1 => {
                         return format!("(tautSetUnion {} {})", recv, rargs[0]);
                     }
+                    "wrapping_add" if rargs.len() == 1 => {
+                        return format!("(tautWrapAdd {} {})", recv, rargs[0]);
+                    }
+                    "wrapping_sub" if rargs.len() == 1 => {
+                        return format!("(tautWrapSub {} {})", recv, rargs[0]);
+                    }
+                    "wrapping_mul" if rargs.len() == 1 => {
+                        return format!("(tautWrapMul {} {})", recv, rargs[0]);
+                    }
                     _ => {
                         if rargs.is_empty() {
                             return format!("({}.{})", recv, sanitize_lean_ident(field));
@@ -359,22 +674,29 @@ fn render_lean_expr(expr: &Expr, prop_mode: bool) -> String {
                 _ => "",
             };
             if cname == "len" && args.len() == 1 {
-                return format!("(Int.ofNat ({}).length)", render_lean_expr(&args[0].value, false));
+                return format!(
+                    "(Int.ofNat ({}).length)",
+                    render_lean_expr_ctx(&args[0].value, false, overloaded)
+                );
             }
             if cname == "implies" && args.len() == 2 && prop_mode {
                 return format!(
                     "({} → {})",
-                    render_lean_expr(&args[0].value, true),
-                    render_lean_expr(&args[1].value, true)
+                    render_lean_expr_ctx(&args[0].value, true, overloaded),
+                    render_lean_expr_ctx(&args[1].value, true, overloaded)
                 );
             }
-            let f = render_lean_expr(callee, false);
+            let f = if !cname.is_empty() && overloaded.contains(cname) {
+                sanitize_lean_ident(&disambiguate_fn_key(cname, args.len(), overloaded))
+            } else {
+                render_lean_expr_ctx(callee, false, overloaded)
+            };
             if args.is_empty() {
                 f
             } else {
                 let rargs: Vec<String> = args
                     .iter()
-                    .map(|a| render_lean_expr(&a.value, false))
+                    .map(|a| render_lean_expr_ctx(&a.value, false, overloaded))
                     .collect();
                 format!("({} {})", f, rargs.join(" "))
             }
@@ -390,39 +712,59 @@ fn render_lean_expr(expr: &Expr, prop_mode: bool) -> String {
         } => {
             let q = if *is_forall { "∀" } else { "∃" };
             let v = sanitize_lean_ident(var);
-            let b = render_lean_expr(body, true);
+            let b = render_lean_expr_ctx(body, true, overloaded);
             if let Some(vt) = var_ty.as_deref() {
                 format!("({} ({} : {}), {})", q, v, render_lean_type(vt), b)
             } else {
-                let s_str = render_lean_expr(lo, false);
-                let e_str = render_lean_expr(hi, false);
+                let s_str = render_lean_expr_ctx(lo, false, overloaded);
+                let e_str = render_lean_expr_ctx(hi, false, overloaded);
                 if *is_forall {
-                    format!("({} ({} : Int), ({} ≤ {} ∧ {} < {}) → {})", q, v, s_str, v, v, e_str, b)
+                    format!(
+                        "({} ({} : Int), ({} ≤ {} ∧ {} < {}) → {})",
+                        q, v, s_str, v, v, e_str, b
+                    )
                 } else {
-                    format!("({} ({} : Int), ({} ≤ {} ∧ {} < {}) ∧ {})", q, v, s_str, v, v, e_str, b)
+                    format!(
+                        "({} ({} : Int), ({} ≤ {} ∧ {} < {}) ∧ {})",
+                        q, v, s_str, v, v, e_str, b
+                    )
                 }
             }
         }
         ExprKind::List(es) => {
-            let parts: Vec<String> = es.iter().map(|e| render_lean_expr(e, false)).collect();
+            let parts: Vec<String> = es
+                .iter()
+                .map(|e| render_lean_expr_ctx(e, false, overloaded))
+                .collect();
             format!("[{}]", parts.join(", "))
         }
         ExprKind::Tuple(es) => {
-            let parts: Vec<String> = es.iter().map(|e| render_lean_expr(e, false)).collect();
+            let parts: Vec<String> = es
+                .iter()
+                .map(|e| render_lean_expr_ctx(e, false, overloaded))
+                .collect();
             format!("({})", parts.join(", "))
         }
         ExprKind::RecordLit { name, fields, .. } => {
             let rname = sanitize_lean_ident(name.rsplit('.').next().unwrap_or(name));
             let fparts: Vec<String> = fields
                 .iter()
-                .map(|(k, v)| format!("{} := {}", sanitize_lean_ident(k), render_lean_expr(v, false)))
+                .map(|(k, v)| {
+                    format!(
+                        "{} := {}",
+                        sanitize_lean_ident(k),
+                        render_lean_expr_ctx(v, false, overloaded)
+                    )
+                })
                 .collect();
             format!("({{ {} }} : {})", fparts.join(", "), rname)
         }
         ExprKind::Cast { expr: inner, .. } | ExprKind::TryCast { expr: inner, .. } => {
-            render_lean_expr(inner, prop_mode)
+            render_lean_expr_ctx(inner, prop_mode, overloaded)
         }
-        ExprKind::GenericInst { expr: inner, .. } => render_lean_expr(inner, prop_mode),
+        ExprKind::GenericInst { expr: inner, .. } => {
+            render_lean_expr_ctx(inner, prop_mode, overloaded)
+        }
         _ => {
             if prop_mode {
                 "True".to_string()
@@ -436,7 +778,13 @@ fn render_lean_expr(expr: &Expr, prop_mode: bool) -> String {
 fn render_lean_pattern(pat: &Pattern) -> String {
     match pat {
         Pattern::Wildcard(_) => "_".to_string(),
-        Pattern::Ident(s, _) => sanitize_lean_ident(s),
+        Pattern::Ident(s, _) => {
+            if let Some(mapped) = map_lean_ctor_name(s) {
+                mapped.to_string()
+            } else {
+                sanitize_lean_ident(s)
+            }
+        }
         Pattern::Int(n, _) => {
             if *n < 0 {
                 format!("({})", n)
@@ -447,11 +795,14 @@ fn render_lean_pattern(pat: &Pattern) -> String {
         Pattern::Bool(b, _) => if *b { "true" } else { "false" }.to_string(),
         Pattern::Str(s, _) => format!("{:?}", s),
         Pattern::Variant { name, binding, .. } => {
-            let v = name
-                .split('.')
-                .map(sanitize_lean_ident)
-                .collect::<Vec<_>>()
-                .join(".");
+            let v = if let Some(mapped) = map_lean_ctor_name(name) {
+                mapped.to_string()
+            } else {
+                name.split('.')
+                    .map(sanitize_lean_ident)
+                    .collect::<Vec<_>>()
+                    .join(".")
+            };
             match binding {
                 Some(b) if b != "_" => format!("({} {})", v, sanitize_lean_ident(b)),
                 Some(_) => format!("({} _)", v),
@@ -459,11 +810,14 @@ fn render_lean_pattern(pat: &Pattern) -> String {
             }
         }
         Pattern::VariantMulti { name, patterns, .. } => {
-            let v = name
-                .split('.')
-                .map(sanitize_lean_ident)
-                .collect::<Vec<_>>()
-                .join(".");
+            let v = if let Some(mapped) = map_lean_ctor_name(name) {
+                mapped.to_string()
+            } else {
+                name.split('.')
+                    .map(sanitize_lean_ident)
+                    .collect::<Vec<_>>()
+                    .join(".")
+            };
             if patterns.is_empty() {
                 v
             } else {
@@ -479,7 +833,11 @@ fn render_lean_pattern(pat: &Pattern) -> String {
     }
 }
 
-fn render_lean_block(blk: &Block, prop_mode: bool) -> String {
+fn render_lean_block_ctx(
+    blk: &Block,
+    prop_mode: bool,
+    overloaded: &BTreeSet<String>,
+) -> String {
     let mut let_parts = Vec::new();
     for st in &blk.stmts {
         match st {
@@ -487,11 +845,11 @@ fn render_lean_block(blk: &Block, prop_mode: bool) -> String {
                 let_parts.push(format!(
                     "let {} := {};",
                     sanitize_lean_ident(name),
-                    render_lean_expr(value, false)
+                    render_lean_expr_ctx(value, false, overloaded)
                 ));
             }
             Stmt::Return { value: Some(v), .. } => {
-                let ret = render_lean_expr(v, prop_mode);
+                let ret = render_lean_expr_ctx(v, prop_mode, overloaded);
                 if let_parts.is_empty() {
                     return ret;
                 }
@@ -503,7 +861,7 @@ fn render_lean_block(blk: &Block, prop_mode: bool) -> String {
     let tail = blk
         .tail
         .as_deref()
-        .map(|t| render_lean_expr(t, prop_mode))
+        .map(|t| render_lean_expr_ctx(t, prop_mode, overloaded))
         .unwrap_or_else(|| if prop_mode { "True".into() } else { "()".into() });
     if let_parts.is_empty() {
         tail
@@ -533,10 +891,14 @@ fn expr_mentions_ident(expr: &Expr, target: &str) -> bool {
     match &expr.kind {
         ExprKind::Ident(s) => s == target,
         ExprKind::Binary { left, right, .. }
-        | ExprKind::Index { target: left, index: right }
-        | ExprKind::Range { start: left, end: right } => {
-            expr_mentions_ident(left, target) || expr_mentions_ident(right, target)
+        | ExprKind::Index {
+            target: left,
+            index: right,
         }
+        | ExprKind::Range {
+            start: left,
+            end: right,
+        } => expr_mentions_ident(left, target) || expr_mentions_ident(right, target),
         ExprKind::Unary { expr: e, .. }
         | ExprKind::Old(e)
         | ExprKind::Cast { expr: e, .. }
@@ -547,7 +909,11 @@ fn expr_mentions_ident(expr: &Expr, target: &str) -> bool {
             expr_mentions_ident(callee, target)
                 || args.iter().any(|a| expr_mentions_ident(&a.value, target))
         }
-        ExprKind::If { cond, then_block, else_branch } => {
+        ExprKind::If {
+            cond,
+            then_block,
+            else_branch,
+        } => {
             expr_mentions_ident(cond, target)
                 || block_mentions_ident(then_block, target)
                 || else_branch
@@ -602,8 +968,237 @@ fn block_mentions_ident(blk: &Block, target: &str) -> bool {
         .is_some_and(|t| expr_mentions_ident(t, target))
 }
 
-/// Renders a De Bruijn kernel `Term` (verified by `taut_prove::dep_kernel`) directly into a
-/// standalone, zero-`sorry` Lean 4.36.0 expression or type!
+/// Collects direct function call dependencies and rejects expressions using unmodeled host/stdlib
+/// methods (e.g. `Float32.from_bits`, `.to_bits`, `.display`, `.to_text`, unmapped intrinsics)
+/// so unrelated transitive helper functions never break Lean 4 compilation.
+fn collect_expr_call_deps(
+    expr: &Expr,
+    known_globals: &BTreeSet<String>,
+    overloaded: &BTreeSet<String>,
+    locals: &BTreeSet<String>,
+    deps: &mut BTreeSet<String>,
+) -> bool {
+    match &expr.kind {
+        ExprKind::Int(_) | ExprKind::Float(_) | ExprKind::Bool(_) | ExprKind::Str(_) => true,
+        ExprKind::Ident(s) => {
+            if locals.contains(s)
+                || known_globals.contains(s)
+                || map_lean_ctor_name(s).is_some()
+                || matches!(s.as_str(), "result" | "self" | "value")
+            {
+                true
+            } else {
+                deps.insert(disambiguate_fn_key(s, 0, overloaded));
+                true
+            }
+        }
+        ExprKind::Binary { left, right, .. }
+        | ExprKind::Index {
+            target: left,
+            index: right,
+        } => {
+            collect_expr_call_deps(left, known_globals, overloaded, locals, deps)
+                && collect_expr_call_deps(right, known_globals, overloaded, locals, deps)
+        }
+        ExprKind::Unary { expr: e, .. }
+        | ExprKind::Old(e)
+        | ExprKind::Cast { expr: e, .. }
+        | ExprKind::TryCast { expr: e, .. }
+        | ExprKind::GenericInst { expr: e, .. } => {
+            collect_expr_call_deps(e, known_globals, overloaded, locals, deps)
+        }
+        ExprKind::Field { target, field } => {
+            if let ExprKind::Ident(tname) = &target.kind
+                && matches!(
+                    tname.as_str(),
+                    "Float" | "Float32" | "Float64" | "Int" | "Bytes" | "Text"
+                )
+            {
+                return false;
+            }
+            if matches!(
+                field.as_str(),
+                "from_bits" | "to_bits" | "display" | "to_text" | "parse_int" | "slice" | "byte_at"
+            ) {
+                return false;
+            }
+            collect_expr_call_deps(target, known_globals, overloaded, locals, deps)
+        }
+        ExprKind::Call { callee, args } => {
+            if let ExprKind::Field { target, field } = &callee.kind {
+                let supported_method = matches!(
+                    field.as_str(),
+                    "empty"
+                        | "len"
+                        | "push"
+                        | "get"
+                        | "insert"
+                        | "contains"
+                        | "count"
+                        | "union"
+                        | "wrapping_add"
+                        | "wrapping_sub"
+                        | "wrapping_mul"
+                );
+                if !supported_method {
+                    return false;
+                }
+                return collect_expr_call_deps(target, known_globals, overloaded, locals, deps)
+                    && args.iter().all(|a| {
+                        collect_expr_call_deps(&a.value, known_globals, overloaded, locals, deps)
+                    });
+            }
+            if let ExprKind::Ident(cname) = &callee.kind {
+                if !matches!(cname.as_str(), "len" | "implies")
+                    && map_lean_ctor_name(cname).is_none()
+                    && !known_globals.contains(cname)
+                    && !locals.contains(cname)
+                {
+                    deps.insert(disambiguate_fn_key(cname, args.len(), overloaded));
+                }
+            } else if !collect_expr_call_deps(callee, known_globals, overloaded, locals, deps) {
+                return false;
+            }
+            args.iter()
+                .all(|a| collect_expr_call_deps(&a.value, known_globals, overloaded, locals, deps))
+        }
+        ExprKind::If {
+            cond,
+            then_block,
+            else_branch,
+        } => {
+            collect_expr_call_deps(cond, known_globals, overloaded, locals, deps)
+                && collect_block_call_deps(then_block, known_globals, overloaded, locals, deps)
+                && else_branch
+                    .as_deref()
+                    .is_none_or(|e| collect_expr_call_deps(e, known_globals, overloaded, locals, deps))
+        }
+        ExprKind::Match { scrutinee, arms } => {
+            if !collect_expr_call_deps(scrutinee, known_globals, overloaded, locals, deps) {
+                return false;
+            }
+            for arm in arms {
+                let mut arm_locals = locals.clone();
+                for pat in &arm.patterns {
+                    collect_pattern_bindings(pat, &mut arm_locals);
+                }
+                if !collect_expr_call_deps(&arm.body, known_globals, overloaded, &arm_locals, deps) {
+                    return false;
+                }
+            }
+            true
+        }
+        ExprKind::Block(b) | ExprKind::Unsafe(b) | ExprKind::Comptime(b) => {
+            collect_block_call_deps(b, known_globals, overloaded, locals, deps)
+        }
+        ExprKind::Quantifier {
+            var, lo, hi, body, ..
+        } => {
+            let mut q_locals = locals.clone();
+            q_locals.insert(var.clone());
+            collect_expr_call_deps(lo, known_globals, overloaded, locals, deps)
+                && collect_expr_call_deps(hi, known_globals, overloaded, locals, deps)
+                && collect_expr_call_deps(body, known_globals, overloaded, &q_locals, deps)
+        }
+        ExprKind::List(es) | ExprKind::Tuple(es) => es
+            .iter()
+            .all(|e| collect_expr_call_deps(e, known_globals, overloaded, locals, deps)),
+        ExprKind::RecordLit { fields, .. } => fields
+            .iter()
+            .all(|(_, v)| collect_expr_call_deps(v, known_globals, overloaded, locals, deps)),
+        _ => false,
+    }
+}
+
+fn collect_pattern_bindings(pat: &Pattern, out: &mut BTreeSet<String>) {
+    match pat {
+        Pattern::Ident(s, _) => {
+            if map_lean_ctor_name(s).is_none()
+                && s.chars().next().is_some_and(|c| c.is_ascii_lowercase())
+            {
+                out.insert(s.clone());
+            }
+        }
+        Pattern::Variant { binding: Some(b), .. } if b != "_" => {
+            out.insert(b.clone());
+        }
+        Pattern::VariantMulti { patterns, .. } | Pattern::Tuple(patterns, _) => {
+            for p in patterns {
+                collect_pattern_bindings(p, out);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn collect_block_call_deps(
+    blk: &Block,
+    known_globals: &BTreeSet<String>,
+    overloaded: &BTreeSet<String>,
+    locals: &BTreeSet<String>,
+    deps: &mut BTreeSet<String>,
+) -> bool {
+    let mut cur_locals = locals.clone();
+    for st in &blk.stmts {
+        match st {
+            Stmt::Let { name, value, .. } => {
+                if !collect_expr_call_deps(value, known_globals, overloaded, &cur_locals, deps) {
+                    return false;
+                }
+                cur_locals.insert(name.clone());
+            }
+            Stmt::Return { value: Some(v), .. } => {
+                if !collect_expr_call_deps(v, known_globals, overloaded, &cur_locals, deps) {
+                    return false;
+                }
+            }
+            Stmt::Ghost { .. } | Stmt::Assert { .. } | Stmt::Return { value: None, .. } => {}
+            _ => return false,
+        }
+    }
+    blk.tail
+        .as_deref()
+        .is_none_or(|t| collect_expr_call_deps(t, known_globals, overloaded, &cur_locals, deps))
+}
+
+fn collect_type_named_refs(ty: &TypeExpr, out: &mut BTreeSet<String>) {
+    match ty {
+        TypeExpr::Named { name, args, .. } => {
+            let short = name.rsplit('.').next().unwrap_or(name.as_str());
+            out.insert(short.to_string());
+            for a in args {
+                collect_type_named_refs(a, out);
+            }
+        }
+        TypeExpr::Tuple(es, _) => {
+            for e in es {
+                collect_type_named_refs(e, out);
+            }
+        }
+        TypeExpr::Array { elem, .. } => collect_type_named_refs(elem, out),
+        TypeExpr::Fn { params, ret, .. } => {
+            for p in params {
+                collect_type_named_refs(p, out);
+            }
+            if let Some(r) = ret {
+                collect_type_named_refs(r, out);
+            }
+        }
+        TypeExpr::Dyn { interface, .. } => {
+            out.insert(interface.clone());
+        }
+    }
+}
+
+fn type_contains_fn_or_dyn(ty: &TypeExpr) -> bool {
+    match ty {
+        TypeExpr::Fn { .. } | TypeExpr::Dyn { .. } => true,
+        TypeExpr::Named { args, .. } => args.iter().any(type_contains_fn_or_dyn),
+        TypeExpr::Tuple(es, _) => es.iter().any(type_contains_fn_or_dyn),
+        TypeExpr::Array { elem, .. } => type_contains_fn_or_dyn(elem),
+    }
+}
+
 fn render_kernel_term_to_lean4(term: &Term, bvars: &[String]) -> String {
     match term {
         Term::Sort(l) => {
@@ -722,7 +1317,9 @@ fn render_kernel_level(l: &Level) -> String {
             }
         }
         Level::Max(a, b) => format!("(max {} {})", render_kernel_level(a), render_kernel_level(b)),
-        Level::IMax(a, b) => format!("(imax {} {})", render_kernel_level(a), render_kernel_level(b)),
+        Level::IMax(a, b) => {
+            format!("(imax {} {})", render_kernel_level(a), render_kernel_level(b))
+        }
         Level::Param(p) => p.clone(),
     }
 }
@@ -738,9 +1335,11 @@ fn is_layer3_proof_fn(f: &FnDecl) -> bool {
 fn expr_uses_old_recursive(expr: &Expr) -> bool {
     match &expr.kind {
         ExprKind::Old(_) => true,
-        ExprKind::Binary { left, right, .. } | ExprKind::Range { start: left, end: right } => {
-            expr_uses_old_recursive(left) || expr_uses_old_recursive(right)
-        }
+        ExprKind::Binary { left, right, .. }
+        | ExprKind::Range {
+            start: left,
+            end: right,
+        } => expr_uses_old_recursive(left) || expr_uses_old_recursive(right),
         ExprKind::Unary { expr: e, .. }
         | ExprKind::Cast { expr: e, .. }
         | ExprKind::TryCast { expr: e, .. }
@@ -753,9 +1352,7 @@ fn expr_uses_old_recursive(expr: &Expr) -> bool {
             expr_uses_old_recursive(callee)
                 || args.iter().any(|a| expr_uses_old_recursive(&a.value))
         }
-        ExprKind::Quantifier {
-            lo, hi, body, ..
-        } => {
+        ExprKind::Quantifier { lo, hi, body, .. } => {
             expr_uses_old_recursive(lo)
                 || expr_uses_old_recursive(hi)
                 || expr_uses_old_recursive(body)
@@ -766,8 +1363,13 @@ fn expr_uses_old_recursive(expr: &Expr) -> bool {
             else_branch,
         } => {
             expr_uses_old_recursive(cond)
-                || then_block.tail.as_deref().is_some_and(expr_uses_old_recursive)
-                || else_branch.as_deref().is_some_and(expr_uses_old_recursive)
+                || then_block
+                    .tail
+                    .as_deref()
+                    .is_some_and(expr_uses_old_recursive)
+                || else_branch
+                    .as_deref()
+                    .is_some_and(expr_uses_old_recursive)
         }
         _ => false,
     }
@@ -802,8 +1404,7 @@ fn expr_uses_bitwise(expr: &Expr) -> bool {
             expr_uses_bitwise(callee) || args.iter().any(|a| expr_uses_bitwise(&a.value))
         }
         ExprKind::Match { scrutinee, arms } => {
-            expr_uses_bitwise(scrutinee)
-                || arms.iter().any(|a| expr_uses_bitwise(&a.body))
+            expr_uses_bitwise(scrutinee) || arms.iter().any(|a| expr_uses_bitwise(&a.body))
         }
         _ => false,
     }
@@ -817,134 +1418,6 @@ fn block_uses_bitwise(b: &Block) -> bool {
         Stmt::Return { value: Some(v), .. } => expr_uses_bitwise(v),
         _ => false,
     }) || b.tail.as_deref().is_some_and(expr_uses_bitwise)
-}
-
-fn is_pow2_minus_one(n: i64) -> Option<u32> {
-    if n <= 0 {
-        return None;
-    }
-    let u = (n as u64).checked_add(1)?;
-    if u.is_power_of_two() {
-        let k = u.trailing_zeros();
-        if (1..=62).contains(&k) {
-            return Some(k);
-        }
-    }
-    None
-}
-
-fn expr_is_pure_decidable_arith(expr: &Expr, allow_nonconst_mul: bool) -> bool {
-    match &expr.kind {
-        ExprKind::Int(_) | ExprKind::Bool(_) | ExprKind::Ident(_) => true,
-        ExprKind::Unary { op, expr: inner } => {
-            matches!(op, UnOp::Neg | UnOp::Not) && expr_is_pure_decidable_arith(inner, allow_nonconst_mul)
-        }
-        ExprKind::Binary { op, left, right } => {
-            let op_ok = match op {
-                BinOp::Add
-                | BinOp::Sub
-                | BinOp::Eq
-                | BinOp::Ne
-                | BinOp::Lt
-                | BinOp::Le
-                | BinOp::Gt
-                | BinOp::Ge
-                | BinOp::And
-                | BinOp::Or
-                | BinOp::Implies => true,
-                BinOp::Mul => {
-                    allow_nonconst_mul
-                        || matches!(left.kind, ExprKind::Int(_))
-                        || matches!(right.kind, ExprKind::Int(_))
-                }
-                BinOp::Div | BinOp::Mod => matches!(right.kind, ExprKind::Int(d) if d > 0),
-                _ => false,
-            };
-            op_ok
-                && expr_is_pure_decidable_arith(left, allow_nonconst_mul)
-                && expr_is_pure_decidable_arith(right, allow_nonconst_mul)
-        }
-        ExprKind::If {
-            cond,
-            then_block,
-            else_branch,
-        } => {
-            expr_is_pure_decidable_arith(cond, allow_nonconst_mul)
-                && block_is_pure_decidable_arith(then_block, allow_nonconst_mul)
-                && else_branch
-                    .as_deref()
-                    .is_some_and(|e| expr_is_pure_decidable_arith(e, allow_nonconst_mul))
-        }
-        ExprKind::Block(b) => block_is_pure_decidable_arith(b, allow_nonconst_mul),
-        ExprKind::Cast { expr: inner, .. } | ExprKind::TryCast { expr: inner, .. } => {
-            expr_is_pure_decidable_arith(inner, allow_nonconst_mul)
-        }
-        _ => false,
-    }
-}
-
-fn block_is_pure_decidable_arith(b: &Block, allow_nonconst_mul: bool) -> bool {
-    b.stmts.iter().all(|st| match st {
-        Stmt::Let {
-            is_mut: false,
-            value,
-            ..
-        } => expr_is_pure_decidable_arith(value, allow_nonconst_mul),
-        _ => false,
-    }) && b
-        .tail
-        .as_deref()
-        .is_some_and(|t| expr_is_pure_decidable_arith(t, allow_nonconst_mul))
-}
-
-fn collect_nonconst_muls_expr(expr: &Expr, out: &mut Vec<(String, String)>) {
-    match &expr.kind {
-        ExprKind::Binary {
-            op: BinOp::Mul,
-            left,
-            right,
-        } => {
-            if !matches!(left.kind, ExprKind::Int(_)) && !matches!(right.kind, ExprKind::Int(_)) {
-                out.push((
-                    render_lean_expr(left, false),
-                    render_lean_expr(right, false),
-                ));
-            }
-            collect_nonconst_muls_expr(left, out);
-            collect_nonconst_muls_expr(right, out);
-        }
-        ExprKind::Binary { left, right, .. } => {
-            collect_nonconst_muls_expr(left, out);
-            collect_nonconst_muls_expr(right, out);
-        }
-        ExprKind::Unary { expr: inner, .. }
-        | ExprKind::Cast { expr: inner, .. }
-        | ExprKind::TryCast { expr: inner, .. } => collect_nonconst_muls_expr(inner, out),
-        ExprKind::If {
-            cond,
-            then_block,
-            else_branch,
-        } => {
-            collect_nonconst_muls_expr(cond, out);
-            collect_nonconst_muls_block(then_block, out);
-            if let Some(eb) = else_branch {
-                collect_nonconst_muls_expr(eb, out);
-            }
-        }
-        ExprKind::Block(b) => collect_nonconst_muls_block(b, out),
-        _ => {}
-    }
-}
-
-fn collect_nonconst_muls_block(b: &Block, out: &mut Vec<(String, String)>) {
-    for st in &b.stmts {
-        if let Stmt::Let { value, .. } = st {
-            collect_nonconst_muls_expr(value, out);
-        }
-    }
-    if let Some(t) = &b.tail {
-        collect_nonconst_muls_expr(t, out);
-    }
 }
 
 fn subst_ident_in_expr(expr: &Expr, from: &str, to: &str) -> Expr {
@@ -1001,420 +1474,39 @@ fn prefix_record_fields_in_expr(expr: &Expr, fields: &BTreeSet<String>) -> Expr 
     out
 }
 
-/// Synthesizes a complete, zero-`sorry` Lean 4 proof script for decidable pure functions
-/// (linear integer/bool arithmetic, nested `if/else`/`let`, bounded non-negative multiplication,
-/// bitmask bounds `x & (2^k - 1)`, and 64-bit 2-field bit-packing `(hi << s) | lo`).
-/// Returns `None` for obligations outside this fragment (which retain `sorry` and fail closed
-/// until discharged manually or by Layer-3 LCF proof terms).
-fn synthesize_lean4_proof(
-    f: &FnDecl,
-    ens: &Expr,
-    fname: &str,
-    emitted_def: bool,
-    is_self_rec: bool,
-) -> Option<String> {
-    if !emitted_def || is_self_rec || !f.type_params.is_empty() {
-        return None;
-    }
-    // Only synthesize for Int/Bool parameter & return signatures.
-    let is_int_or_bool = |ty: &TypeExpr| {
-        matches!(
-            ty,
-            TypeExpr::Named { name, args, .. }
-                if args.is_empty()
-                    && matches!(
-                        name.as_str(),
-                        "Int" | "Int64" | "Int32" | "Int16" | "Int8"
-                            | "UInt64" | "UInt32" | "UInt16" | "UInt8"
-                            | "USize" | "ISize" | "Bool"
-                    )
-        )
-    };
-    if !f.params.iter().all(|p| is_int_or_bool(&p.ty)) {
-        return None;
-    }
-    if !f.ret_ty.as_ref().is_some_and(is_int_or_bool) {
-        return None;
-    }
-
-fn expr_all_leaves_bitand_mask(expr: &Expr, mask_val: i64) -> bool {
-    match &expr.kind {
-        ExprKind::Binary {
-            op: BinOp::BitAnd,
-            right,
-            ..
-        } => matches!(right.kind, ExprKind::Int(mv) if mv == mask_val),
-        ExprKind::If {
-            then_block,
-            else_branch,
-            ..
-        } => {
-            block_all_leaves_bitand_mask(then_block, mask_val)
-                && else_branch
-                    .as_deref()
-                    .is_some_and(|e| expr_all_leaves_bitand_mask(e, mask_val))
+fn topo_sort_indices(n: usize, edges: &[Vec<usize>]) -> Vec<usize> {
+    let mut visited = vec![0u8; n];
+    let mut order = Vec::with_capacity(n);
+    fn dfs(u: usize, edges: &[Vec<usize>], visited: &mut [u8], order: &mut Vec<usize>) {
+        if visited[u] != 0 {
+            return;
         }
-        ExprKind::Block(b) => block_all_leaves_bitand_mask(b, mask_val),
-        _ => false,
+        visited[u] = 1;
+        for &dep in &edges[u] {
+            dfs(dep, edges, visited, order);
+        }
+        visited[u] = 2;
+        order.push(u);
     }
+    for i in 0..n {
+        dfs(i, edges, &mut visited, &mut order);
+    }
+    order
 }
-
-fn block_all_leaves_bitand_mask(blk: &Block, mask_val: i64) -> bool {
-    blk.tail
-        .as_deref()
-        .is_some_and(|t| expr_all_leaves_bitand_mask(t, mask_val))
-}
-
-fn expr_all_leaves_int_lit(expr: &Expr) -> bool {
-    match &expr.kind {
-        ExprKind::Int(_) => true,
-        ExprKind::If {
-            then_block,
-            else_branch,
-            ..
-        } => {
-            block_all_leaves_int_lit(then_block)
-                && else_branch
-                    .as_deref()
-                    .is_some_and(expr_all_leaves_int_lit)
-        }
-        ExprKind::Block(b) => block_all_leaves_int_lit(b),
-        _ => false,
-    }
-}
-
-fn block_all_leaves_int_lit(blk: &Block) -> bool {
-    blk.tail.as_deref().is_some_and(expr_all_leaves_int_lit)
-}
-
-fn finite_eq_disjunction_pattern(expr: &Expr) -> Option<(String, String)> {
-    match &expr.kind {
-        ExprKind::Binary {
-            op: BinOp::Eq,
-            left,
-            right,
-        } => {
-            if let ExprKind::Ident(v) = &left.kind
-                && matches!(right.kind, ExprKind::Int(_))
-            {
-                return Some((v.clone(), "_heq".to_string()));
-            }
-            None
-        }
-        ExprKind::Binary {
-            op: BinOp::Or,
-            left,
-            right,
-        } => {
-            let (v1, p1) = finite_eq_disjunction_pattern(left)?;
-            let (v2, p2) = finite_eq_disjunction_pattern(right)?;
-            if v1 == v2 {
-                Some((v1, format!("({} | {})", p1, p2)))
-            } else {
-                None
-            }
-        }
-        _ => None,
-    }
-}
-
-    // Pattern 1: Bitmask range bound where every return leaf ends in `(_ & M)` with `M = 2^k - 1`
-    // and `ensures 0 <= result && result <= M`.
-    if let ExprKind::Binary {
-        op: BinOp::And,
-        left: lo_c,
-        right: hi_c,
-    } = &ens.kind
-    {
-        let lo_ok = matches!(
-            &lo_c.kind,
-            ExprKind::Binary { op: BinOp::Le, left, right }
-                if matches!(left.kind, ExprKind::Int(0))
-                    && matches!(&right.kind, ExprKind::Ident(s) if s == "result")
-        ) || matches!(
-            &lo_c.kind,
-            ExprKind::Binary { op: BinOp::Ge, left, right }
-                if matches!(&left.kind, ExprKind::Ident(s) if s == "result")
-                    && matches!(right.kind, ExprKind::Int(0))
-        );
-        if lo_ok
-            && let ExprKind::Binary {
-                op: BinOp::Le,
-                left,
-                right,
-            } = &hi_c.kind
-            && matches!(&left.kind, ExprKind::Ident(s) if s == "result")
-            && let ExprKind::Int(mask_val) = right.kind
-            && let Some(k) = is_pow2_minus_one(mask_val)
-            && block_all_leaves_bitand_mask(&f.body, mask_val)
-        {
-            return Some(format!(
-                "by\n  dsimp only [{}]\n  repeat (first | exact tautBand_mask_bounds _ {} (by omega) | split)",
-                fname, k
-            ));
-        }
-    }
-
-    // Pattern 2: 2-field 64-bit bit-pack `(hi << s) | lo` mutual-inverse ensures:
-    //   `((result >> s) & (2^w - 1)) == hi` or `(result & (2^s - 1)) == lo`.
-    if f.body.stmts.is_empty()
-        && let Some(tail) = &f.body.tail
-        && let ExprKind::Binary {
-            op: BinOp::BitOr,
-            left: shl_e,
-            right: lo_e,
-        } = &tail.kind
-        && let ExprKind::Binary {
-            op: BinOp::Shl,
-            left: hi_e,
-            right: shift_e,
-        } = &shl_e.kind
-        && let ExprKind::Int(shift_val) = shift_e.kind
-        && (1..=62).contains(&shift_val)
-    {
-        let s = shift_val as u32;
-        let hi_s = render_lean_expr(hi_e, false);
-        let lo_s = render_lean_expr(lo_e, false);
-        if let ExprKind::Binary {
-            op: BinOp::Eq,
-            left: lhs,
-            right: rhs,
-        } = &ens.kind
-        {
-            // High-field extraction: `((result >> s) & M_w) == hi`
-            if let ExprKind::Binary {
-                op: BinOp::BitAnd,
-                left: shr_part,
-                right: wmask_e,
-            } = &lhs.kind
-                && let ExprKind::Int(wmask) = wmask_e.kind
-                && let Some(w) = is_pow2_minus_one(wmask)
-                && s + w <= 63
-                && let ExprKind::Binary {
-                    op: BinOp::Shr,
-                    left: res_id,
-                    right: sh_id,
-                } = &shr_part.kind
-                && matches!(&res_id.kind, ExprKind::Ident(nm) if nm == "result")
-                && matches!(sh_id.kind, ExprKind::Int(sv) if sv == shift_val)
-                && render_lean_expr(rhs, false) == hi_s
-            {
-                return Some(format!(
-                    "by\n  dsimp only [{}]\n  exact (tautPack_hi_lo {} {} {} {} (by omega) (by omega) (by omega) (by omega)).1",
-                    fname, hi_s, lo_s, s, w
-                ));
-            }
-            // Low-field extraction: `(result & (2^s - 1)) == lo`
-            if let ExprKind::Binary {
-                op: BinOp::BitAnd,
-                left: res_id,
-                right: smask_e,
-            } = &lhs.kind
-                && matches!(&res_id.kind, ExprKind::Ident(nm) if nm == "result")
-                && let ExprKind::Int(smask) = smask_e.kind
-                && is_pow2_minus_one(smask) == Some(s)
-                && render_lean_expr(rhs, false) == lo_s
-            {
-                let max_w = 63 - s;
-                return Some(format!(
-                    "by\n  dsimp only [{}]\n  exact (tautPack_hi_lo {} {} {} {} (by omega) (by omega) (by omega) (by omega)).2",
-                    fname, hi_s, lo_s, s, max_w
-                ));
-            }
-        }
-    }
-
-    // Pattern 3: Linear integer / boolean arithmetic + nested `if/else` / `let`, optionally with
-    // bounded non-negative products (`a * b` where `0 <= a` and `0 <= b` follow from `omega`).
-    let reqs_ok = f
-        .requires
-        .iter()
-        .all(|r| expr_is_pure_decidable_arith(r, false));
-    let ens_ok = expr_is_pure_decidable_arith(ens, false);
-    if reqs_ok && ens_ok && block_is_pure_decidable_arith(&f.body, true) {
-        let mut muls = Vec::new();
-        collect_nonconst_muls_block(&f.body, &mut muls);
-        if muls.is_empty() {
-            return Some(format!(
-                "by\n  dsimp only [{}]\n  repeat (first | omega | split | decide)",
-                fname
-            ));
-        } else if muls.len() == 1 {
-            let (a, b) = &muls[0];
-            return Some(format!(
-                "by\n  dsimp only [{}]\n  repeat (first | omega | (have _hmul : 0 ≤ {} * {} := Int.mul_nonneg (by omega) (by omega); omega) | split)",
-                fname, a, b
-            ));
-        }
-    }
-
-    // Pattern 3b: Constant-leaf if/else classifier (conditions may contain bitwise masks/shifts)
-    // with linear/disjunctive integer ensures (`1 <= result && result <= 4`, `result == 0 || result == 1`).
-    if ens_ok && block_all_leaves_int_lit(&f.body) {
-        return Some(format!(
-            "by\n  dsimp only [{}]\n  repeat (first | omega | split | decide)",
-            fname
-        ));
-    }
-
-    // Pattern 3c: Finite constant-equality disjunction in `requires` (`m == 7 || m == 15 || ...`)
-    // unlocking linear `omega` on symbolic modulo/division expressions (`used % (m + 1)`).
-    for (req_idx, req) in f.requires.iter().enumerate() {
-        if matches!(req.kind, ExprKind::Binary { op: BinOp::Or, .. })
-            && let Some((_var, rpat)) = finite_eq_disjunction_pattern(req)
-        {
-            return Some(format!(
-                "by\n  dsimp only [{}]\n  rcases h_req_{} with {} <;> subst _heq <;> repeat (first | omega | split | decide)",
-                fname, req_idx, rpat
-            ));
-        }
-    }
-
-    None
-}
-
-const LEAN4_BITWISE_PRELUDE: &str = r#"-- Taut 64-bit Two's-Complement Bitwise Prelude (0 sorry, 0 Mathlib)
-def tautBand (a b : Int) : Int := (BitVec.ofInt 64 a &&& BitVec.ofInt 64 b).toInt
-def tautBor  (a b : Int) : Int := (BitVec.ofInt 64 a ||| BitVec.ofInt 64 b).toInt
-def tautBxor (a b : Int) : Int := (BitVec.ofInt 64 a ^^^ BitVec.ofInt 64 b).toInt
-def tautShl  (a b : Int) : Int := (BitVec.ofInt 64 a <<< b.toNat).toInt
-def tautShr  (a b : Int) : Int := (BitVec.ofInt 64 a >>> b.toNat).toInt
-
-theorem tautBand_mask_bounds (x : Int) (k : Nat) (hk : k ≤ 62) :
-    0 ≤ tautBand x ((2^k - 1 : Nat) : Int) ∧ tautBand x ((2^k - 1 : Nat) : Int) ≤ ((2^k - 1 : Nat) : Int) := by
-  dsimp only [tautBand]
-  have hpow : 2^k ≤ 2^62 := Nat.pow_le_pow_right (by omega) hk
-  have hpos : 1 ≤ 2^k := Nat.one_le_two_pow
-  have hlt : (BitVec.ofInt 64 x &&& BitVec.ofInt 64 ((2^k - 1 : Nat) : Int)).toNat < 2^k := by
-    rw [BitVec.toNat_and, BitVec.toNat_ofInt, BitVec.toNat_ofInt]
-    have hmod : (((2^k - 1 : Nat) : Int) % ((2^64 : Nat) : Int)).toNat = 2^k - 1 := by omega
-    rw [hmod]
-    exact Nat.and_lt_two_pow _ (by omega)
-  rw [BitVec.toInt_eq_toNat_cond]
-  split <;> omega
-
-theorem tautPack_hi_lo (tag payload : Int) (s w : Nat)
-    (hs : s + w ≤ 63) (hw : 1 ≤ w)
-    (ht : 0 ≤ tag ∧ tag ≤ ((2^w - 1 : Nat) : Int))
-    (hp : 0 ≤ payload ∧ payload ≤ ((2^s - 1 : Nat) : Int)) :
-    let res := tautBor (tautShl tag (s : Int)) payload
-    tautBand (tautShr res (s : Int)) ((2^w - 1 : Nat) : Int) = tag ∧
-    tautBand res ((2^s - 1 : Nat) : Int) = payload := by
-  have h2s : 2^s ≤ 2^63 := Nat.pow_le_pow_right (by omega) (by omega)
-  have h2w : 2^w ≤ 2^63 := Nat.pow_le_pow_right (by omega) (by omega)
-  have h2sw : 2^(s + w) ≤ 2^63 := Nat.pow_le_pow_right (by omega) hs
-  have h1s : 1 ≤ 2^s := Nat.one_le_two_pow
-  have h1w : 1 ≤ 2^w := Nat.one_le_two_pow
-  have hpow_mul : 2^w * 2^s = 2^(s + w) := by rw [Nat.add_comm, Nat.pow_add]
-  have htn : tag.toNat ≤ 2^w - 1 := by omega
-  have hpn : payload.toNat ≤ 2^s - 1 := by omega
-  have hmul_lt : tag.toNat * 2^s + payload.toNat < 2^63 := by
-    have h3 : (tag.toNat + 1) * 2^s ≤ 2^w * 2^s := Nat.mul_le_mul_right (2^s) (by omega)
-    rw [Nat.add_mul, Nat.one_mul, hpow_mul] at h3
-    omega
-  have hbv_t : (BitVec.ofInt 64 tag).toNat = tag.toNat := by
-    rw [BitVec.toNat_ofInt]; omega
-  have hbv_p : (BitVec.ofInt 64 payload).toNat = payload.toNat := by
-    rw [BitVec.toNat_ofInt]; omega
-  have hbv_shl : (BitVec.ofInt 64 tag <<< s).toNat = tag.toNat * 2^s := by
-    rw [BitVec.toNat_shiftLeft, hbv_t, Nat.shiftLeft_eq]
-    exact Nat.mod_eq_of_lt (by omega)
-  have hshl_eq : tautShl tag (s : Int) = ((tag.toNat * 2^s : Nat) : Int) := by
-    dsimp only [tautShl]
-    rw [show ((s : Int)).toNat = s from Int.toNat_natCast s, BitVec.toInt_eq_toNat_cond, hbv_shl]
-    split <;> omega
-  have hres_nat_lt : (tag.toNat * 2^s ||| payload.toNat) < 2^63 :=
-    Nat.or_lt_two_pow (by omega) (by omega)
-  have hres_eq : tautBor (tautShl tag (s : Int)) payload = ((tag.toNat * 2^s ||| payload.toNat : Nat) : Int) := by
-    rw [hshl_eq]; dsimp only [tautBor]
-    have hbv_ts : (BitVec.ofInt 64 ((tag.toNat * 2^s : Nat) : Int)).toNat = tag.toNat * 2^s := by
-      rw [BitVec.toNat_ofInt]; omega
-    have hor : (BitVec.ofInt 64 ((tag.toNat * 2^s : Nat) : Int) ||| BitVec.ofInt 64 payload).toNat =
-        (tag.toNat * 2^s ||| payload.toNat) := by
-      rw [BitVec.toNat_or, hbv_ts, hbv_p]
-    rw [BitVec.toInt_eq_toNat_cond, hor]; split <;> omega
-  have h_hi_nat : ((tag.toNat * 2^s ||| payload.toNat) >>> s) &&& (2^w - 1) = tag.toNat := by
-    apply Nat.eq_of_testBit_eq
-    intro i
-    simp only [Nat.testBit_and, Nat.testBit_shiftRight, Nat.testBit_or, Nat.testBit_two_pow_sub_one]
-    have hp_zero : payload.toNat.testBit (s + i) = false :=
-      Nat.testBit_lt_two_pow (Nat.lt_of_lt_of_le (by omega : payload.toNat < 2^s) (Nat.pow_le_pow_right (by omega) (by omega)))
-    have ht_shift : (tag.toNat * 2^s).testBit (s + i) = tag.toNat.testBit i := by
-      rw [← Nat.shiftLeft_eq, Nat.testBit_shiftLeft]
-      have : s ≤ s + i := by omega
-      simp [this, Nat.add_sub_cancel_left]
-    rw [hp_zero, ht_shift, Bool.or_false]
-    by_cases hi : i < w
-    · simp [hi]
-    · have ht_zero : tag.toNat.testBit i = false :=
-        Nat.testBit_lt_two_pow (Nat.lt_of_lt_of_le (by omega : tag.toNat < 2^w) (Nat.pow_le_pow_right (by omega) (by omega)))
-      simp [hi, ht_zero]
-  have h_lo_nat : (tag.toNat * 2^s ||| payload.toNat) &&& (2^s - 1) = payload.toNat := by
-    apply Nat.eq_of_testBit_eq
-    intro i
-    simp only [Nat.testBit_and, Nat.testBit_or, Nat.testBit_two_pow_sub_one]
-    by_cases hi : i < s
-    · have ht_zero : (tag.toNat * 2^s).testBit i = false := by
-        rw [← Nat.shiftLeft_eq, Nat.testBit_shiftLeft]
-        have : ¬ (s ≤ i) := by omega
-        simp [this]
-      simp [hi, ht_zero]
-    · have hp_zero : payload.toNat.testBit i = false :=
-        Nat.testBit_lt_two_pow (Nat.lt_of_lt_of_le (by omega : payload.toNat < 2^s) (Nat.pow_le_pow_right (by omega) (by omega)))
-      simp [hi, hp_zero]
-  dsimp only
-  rw [hres_eq]
-  constructor
-  · dsimp only [tautBand, tautShr]
-    rw [show ((s : Int)).toNat = s from Int.toNat_natCast s]
-    have hshr_nat : (BitVec.ofInt 64 ((tag.toNat * 2^s ||| payload.toNat : Nat) : Int) >>> s).toNat =
-        (tag.toNat * 2^s ||| payload.toNat) >>> s := by
-      rw [BitVec.toNat_ushiftRight, BitVec.toNat_ofInt]
-      have hm : (((tag.toNat * 2^s ||| payload.toNat : Nat) : Int) % ((2^64 : Nat) : Int)).toNat =
-          (tag.toNat * 2^s ||| payload.toNat) := by omega
-      rw [hm]
-    have hshr_lt : (tag.toNat * 2^s ||| payload.toNat) >>> s < 2^63 :=
-      Nat.lt_of_le_of_lt (Nat.shiftRight_le _ _) hres_nat_lt
-    have hshr_int : (BitVec.ofInt 64 ((tag.toNat * 2^s ||| payload.toNat : Nat) : Int) >>> s).toInt =
-        (((tag.toNat * 2^s ||| payload.toNat) >>> s : Nat) : Int) := by
-      rw [BitVec.toInt_eq_toNat_cond, hshr_nat]; split <;> omega
-    rw [hshr_int, BitVec.toInt_eq_toNat_cond]
-    have hand : (BitVec.ofInt 64 (((tag.toNat * 2^s ||| payload.toNat) >>> s : Nat) : Int) &&&
-        BitVec.ofInt 64 ((2^w - 1 : Nat) : Int)).toNat = tag.toNat := by
-      rw [BitVec.toNat_and, BitVec.toNat_ofInt, BitVec.toNat_ofInt]
-      have m1 : ((((tag.toNat * 2^s ||| payload.toNat) >>> s : Nat) : Int) % ((2^64 : Nat) : Int)).toNat =
-          (tag.toNat * 2^s ||| payload.toNat) >>> s := by omega
-      have m2 : (((2^w - 1 : Nat) : Int) % ((2^64 : Nat) : Int)).toNat = 2^w - 1 := by omega
-      rw [m1, m2, h_hi_nat]
-    rw [hand]; split <;> omega
-  · dsimp only [tautBand]
-    rw [BitVec.toInt_eq_toNat_cond]
-    have hand : (BitVec.ofInt 64 ((tag.toNat * 2^s ||| payload.toNat : Nat) : Int) &&&
-        BitVec.ofInt 64 ((2^s - 1 : Nat) : Int)).toNat = payload.toNat := by
-      rw [BitVec.toNat_and, BitVec.toNat_ofInt, BitVec.toNat_ofInt]
-      have m1 : (((tag.toNat * 2^s ||| payload.toNat : Nat) : Int) % ((2^64 : Nat) : Int)).toNat =
-          (tag.toNat * 2^s ||| payload.toNat) := by omega
-      have m2 : (((2^s - 1 : Nat) : Int) % ((2^64 : Nat) : Int)).toNat = 2^s - 1 := by omega
-      rw [m1, m2, h_lo_nat]
-    rw [hand]; split <;> omega
-
-"#;
 
 /// Renders a Taut `Program` into a standalone Lean 4 specification & theorem file (`TautSpec.lean`)
 /// together with a deterministic SHA-256 obligation manifest.
 pub fn export_program_to_lean4(program: &Program, module_name: &str) -> Lean4ExportOutput {
     let mod_ident = sanitize_lean_ident(module_name);
     let is_imported_std_fid = |fid: u32| -> bool {
-        program
-            .source_files
-            .get(fid as usize)
-            .is_some_and(|sf| {
-                let norm = sf.replace('\\', "/");
-                norm.starts_with("std/") || norm.contains("/std/")
-            })
-            && program.source_files.len() > 1
+        program.source_files.get(fid as usize).is_some_and(|sf| {
+            let norm = sf.replace('\\', "/");
+            norm.starts_with("std/") || norm.contains("/std/")
+        }) && program.source_files.len() > 1
             && fid != 0
     };
+    let refined_aliases = build_refined_alias_map(program);
+
     let needs_bitwise_prelude = program.items.iter().any(|it| match it {
         Item::Fn(f) if !is_imported_std_fid(f.span.file_id) => {
             block_uses_bitwise(&f.body)
@@ -1429,28 +1521,10 @@ pub fn export_program_to_lean4(program: &Program, module_name: &str) -> Lean4Exp
         LEAN4_BRIDGE_FORMAT
     ));
     lean.push_str("-- Standalone zero-Mathlib Lean 4 formal specification & proof obligations.\n");
-    lean.push_str("set_option linter.unusedVariables false\n\n");
+    lean.push_str("set_option linter.unusedVariables false\n");
+    lean.push_str("set_option linter.unusedSimpArgs false\n\n");
     lean.push_str(&format!("namespace {}\n\n", mod_ident));
-    lean.push_str("-- Taut Ghost Collection Prelude (pure total Lean 4 encodings)\n");
-    lean.push_str("abbrev TautGhostMap (K V : Type) := K → V\n");
-    lean.push_str("abbrev TautGhostSet (K : Type) := K → Prop\n");
-    lean.push_str("abbrev TautGhostMultiset (K : Type) := K → Int\n");
-    lean.push_str("def tautIdx [Inhabited α] (xs : List α) (i : Int) : α :=\n");
-    lean.push_str("  if i < 0 then default else xs.getD i.toNat default\n");
-    lean.push_str("class TautGet (C : Type) (K : Type) (V : outParam Type) where\n");
-    lean.push_str("  tautGet : C → K → V\n");
-    lean.push_str("instance [Inhabited α] : TautGet (List α) Int α where\n");
-    lean.push_str("  tautGet xs i := tautIdx xs i\n");
-    lean.push_str("instance : TautGet (TautGhostMap K V) K V where\n");
-    lean.push_str("  tautGet m k := m k\n");
-    lean.push_str("export TautGet (tautGet)\n");
-    lean.push_str("def tautMapGet (m : TautGhostMap K V) (k : K) : V := m k\n");
-    lean.push_str("def tautMapInsert [DecidableEq K] (m : TautGhostMap K V) (k : K) (v : V) : TautGhostMap K V :=\n");
-    lean.push_str("  fun x => if x = k then v else m x\n");
-    lean.push_str("def tautSetContains (s : TautGhostSet K) (k : K) : Prop := s k\n");
-    lean.push_str("def tautSetInsert (s : TautGhostSet K) (k : K) : TautGhostSet K := fun x => x = k ∨ s x\n");
-    lean.push_str("def tautSetUnion (a b : TautGhostSet K) : TautGhostSet K := fun x => a x ∨ b x\n");
-    lean.push_str("def tautMsetCount (m : TautGhostMultiset K) (k : K) : Int := m k\n\n");
+    lean.push_str(LEAN4_CORE_PRELUDE);
     if needs_bitwise_prelude {
         lean.push_str(LEAN4_BITWISE_PRELUDE);
     }
@@ -1458,9 +1532,17 @@ pub fn export_program_to_lean4(program: &Program, module_name: &str) -> Lean4Exp
     let mut obligations: Vec<Lean4ObligationEntry> = Vec::new();
     let mut emitted_types: BTreeSet<String> = BTreeSet::new();
     let mut enum_names: BTreeSet<String> = BTreeSet::new();
+    let mut known_globals: BTreeSet<String> = BTreeSet::new();
+    let mut scalar_int_consts: BTreeMap<String, i64> = BTreeMap::new();
+
     for item in &program.items {
         if let Item::Enum(en) = item {
             enum_names.insert(en.name.clone());
+            known_globals.insert(en.name.clone());
+            for v in &en.variants {
+                known_globals.insert(v.name.clone());
+                known_globals.insert(format!("{}.{}", en.name, v.name));
+            }
         }
     }
 
@@ -1491,33 +1573,32 @@ pub fn export_program_to_lean4(program: &Program, module_name: &str) -> Lean4Exp
                 continue;
             };
             let res = check_proof_fn_tactic_block(&mut kenv, f, steps);
-            if res.ok {
-                if let (Some(proof_term), Ok(decl_ty)) =
+            if res.ok
+                && let (Some(proof_term), Ok(decl_ty)) =
                     (res.proof_term, kenv.lookup_const_type(&f.name, &[]))
-                {
-                    let thm_name = sanitize_lean_ident(&f.name);
-                    let ty_lean = render_kernel_term_to_lean4(&decl_ty, &[]);
-                    let pf_lean = render_kernel_term_to_lean4(&proof_term, &[]);
-                    let statement = format!("theorem {} : {}", thm_name, ty_lean);
-                    let stmt_sha = sha256_hex(&statement);
-                    let obl_id = format!("{}::dep_kernel", f.name);
-                    lean.push_str(&format!(
-                        "-- Taut Layer-3 Certified Proof: {} [dep_kernel] sha256={}\n{} :=\n  {}\n\n",
-                        obl_id,
-                        &stmt_sha[..16],
-                        statement,
-                        pf_lean
-                    ));
-                    obligations.push(Lean4ObligationEntry {
-                        obligation_id: obl_id,
-                        fn_name: f.name.clone(),
-                        kind: "dep_kernel_proof".to_string(),
-                        lean_theorem_name: thm_name,
-                        lean_statement: statement,
-                        statement_sha256: stmt_sha,
-                    });
-                    exported_layer3_names.insert(f.name.clone());
-                }
+            {
+                let thm_name = sanitize_lean_ident(&f.name);
+                let ty_lean = render_kernel_term_to_lean4(&decl_ty, &[]);
+                let pf_lean = render_kernel_term_to_lean4(&proof_term, &[]);
+                let statement = format!("theorem {} : {}", thm_name, ty_lean);
+                let stmt_sha = sha256_hex(&statement);
+                let obl_id = format!("{}::dep_kernel", f.name);
+                lean.push_str(&format!(
+                    "-- Taut Layer-3 Certified Proof: {} [dep_kernel] sha256={}\n{} :=\n  {}\n\n",
+                    obl_id,
+                    &stmt_sha[..16],
+                    statement,
+                    pf_lean
+                ));
+                obligations.push(Lean4ObligationEntry {
+                    obligation_id: obl_id,
+                    fn_name: f.name.clone(),
+                    kind: "dep_kernel_proof".to_string(),
+                    lean_theorem_name: thm_name,
+                    lean_statement: statement,
+                    statement_sha256: stmt_sha,
+                });
+                exported_layer3_names.insert(f.name.clone());
             }
         }
     }
@@ -1525,12 +1606,27 @@ pub fn export_program_to_lean4(program: &Program, module_name: &str) -> Lean4Exp
     // 1. Export scalar constants & refined type aliases (skipping unrelated imported `std/` decls)
     for item in &program.items {
         if let Item::Const(c) = item {
-            if c.is_mutable_static() || is_imported_std_fid(c.span.file_id) || !emitted_types.insert(format!("const::{}", c.name)) {
+            if c.is_mutable_static()
+                || is_imported_std_fid(c.span.file_id)
+                || !emitted_types.insert(format!("const::{}", c.name))
+            {
                 continue;
             }
             let cname = sanitize_lean_ident(&c.name);
-            let cty = render_lean_type(&c.ty);
+            let cty = render_lean_type_erased(&c.ty, &refined_aliases);
             if matches!(cty.as_str(), "Int" | "Bool" | "String") {
+                if let ExprKind::Int(iv) = c.value.kind {
+                    scalar_int_consts.insert(c.name.clone(), iv);
+                } else if let ExprKind::Unary {
+                    op: UnOp::Neg,
+                    expr: inner,
+                } = &c.value.kind
+                    && let ExprKind::Int(iv) = inner.kind
+                    && let Some(neg) = iv.checked_neg()
+                {
+                    scalar_int_consts.insert(c.name.clone(), neg);
+                }
+                known_globals.insert(c.name.clone());
                 lean.push_str(&format!(
                     "def {} : {} := {}\n",
                     cname,
@@ -1546,13 +1642,14 @@ pub fn export_program_to_lean4(program: &Program, module_name: &str) -> Lean4Exp
                 continue;
             }
             let lname = sanitize_lean_ident(&ta.name);
-            let base = render_lean_type(&ta.base);
+            let base = render_lean_type_erased(&ta.base, &refined_aliases);
             if let Some(pred) = &ta.predicate {
+                let norm_pred = subst_ident_in_expr(pred, "self", "value");
                 lean.push_str(&format!(
                     "def {} := {{ value : {} // {} }}\n",
                     lname,
                     base,
-                    render_lean_expr(pred, true)
+                    render_lean_expr(&norm_pred, true)
                 ));
             } else {
                 lean.push_str(&format!("abbrev {} := {}\n", lname, base));
@@ -1561,68 +1658,7 @@ pub fn export_program_to_lean4(program: &Program, module_name: &str) -> Lean4Exp
     }
     lean.push('\n');
 
-    // 2. Export records & record invariants
-    for item in &program.items {
-        if let Item::Record(rec) = item {
-            if is_imported_std_fid(rec.span.file_id) || !emitted_types.insert(rec.name.clone()) {
-                continue;
-            }
-            let rname = sanitize_lean_ident(&rec.name);
-            let tps = if rec.type_params.is_empty() {
-                String::new()
-            } else {
-                let ps: Vec<String> = rec
-                    .type_params
-                    .iter()
-                    .map(|tp| format!("({} : Type)", sanitize_lean_ident(tp)))
-                    .collect();
-                format!(" {}", ps.join(" "))
-            };
-            lean.push_str(&format!("structure {}{} where\n", rname, tps));
-            let mut rec_field_names: BTreeSet<String> = BTreeSet::new();
-            for f in &rec.fields {
-                rec_field_names.insert(f.name.clone());
-                lean.push_str(&format!(
-                    "  {} : {}\n",
-                    sanitize_lean_ident(&f.name),
-                    render_lean_type(&f.ty)
-                ));
-            }
-            if !rec.where_clauses.is_empty() {
-                let inv_preds: Vec<String> = rec
-                    .where_clauses
-                    .iter()
-                    .map(|inv| {
-                        let prefixed = prefix_record_fields_in_expr(inv, &rec_field_names);
-                        render_lean_expr(&prefixed, true)
-                    })
-                    .collect();
-                let ty_app = if rec.type_params.is_empty() {
-                    rname.clone()
-                } else {
-                    format!(
-                        "({} {})",
-                        rname,
-                        rec.type_params
-                            .iter()
-                            .map(|tp| sanitize_lean_ident(tp))
-                            .collect::<Vec<_>>()
-                            .join(" ")
-                    )
-                };
-                lean.push_str(&format!(
-                    "def {}.inv{} (self : {}) : Prop :=\n  {}\n",
-                    rname,
-                    tps,
-                    ty_app,
-                    inv_preds.join(" ∧ ")
-                ));
-            }
-            lean.push('\n');
-        }
-    }
-
-    // 3. Export enums as Lean 4 inductive types
+    // 2. Export enums as Lean 4 inductive types BEFORE structures so record fields can reference them.
     for item in &program.items {
         if let Item::Enum(en) = item {
             if is_imported_std_fid(en.span.file_id) || !emitted_types.insert(en.name.clone()) {
@@ -1640,13 +1676,22 @@ pub fn export_program_to_lean4(program: &Program, module_name: &str) -> Lean4Exp
                 format!(" {}", ps.join(" "))
             };
             lean.push_str(&format!("inductive {}{} where\n", ename, tps));
+            let mut all_nullary = true;
+            let mut has_fn_field = false;
             for v in &en.variants {
                 let vname = sanitize_lean_ident(&v.name);
                 if v.fields.is_empty() {
                     lean.push_str(&format!("  | {}\n", vname));
                 } else {
-                    let ptys: Vec<String> =
-                        v.fields.iter().map(|fld| render_lean_type(&fld.ty)).collect();
+                    all_nullary = false;
+                    if v.fields.iter().any(|fld| type_contains_fn_or_dyn(&fld.ty)) {
+                        has_fn_field = true;
+                    }
+                    let ptys: Vec<String> = v
+                        .fields
+                        .iter()
+                        .map(|fld| render_lean_type_erased(&fld.ty, &refined_aliases))
+                        .collect();
                     lean.push_str(&format!(
                         "  | {} : {} → {}\n",
                         vname,
@@ -1655,28 +1700,236 @@ pub fn export_program_to_lean4(program: &Program, module_name: &str) -> Lean4Exp
                     ));
                 }
             }
+            if en.type_params.is_empty() && !has_fn_field {
+                if all_nullary {
+                    lean.push_str("  deriving Inhabited, DecidableEq\n");
+                } else if en
+                    .variants
+                    .first()
+                    .is_some_and(|v| v.fields.is_empty())
+                {
+                    lean.push_str("  deriving Inhabited\n");
+                }
+            }
             lean.push_str(&format!("open {}\n\n", ename));
         }
     }
 
-    // 4. Export pure function definitions & contract/lemma proof obligations
-    let mut emitted_fns: BTreeSet<String> = BTreeSet::new();
+    // 3. Export records & record invariants in topological dependency order.
+    let mut records: Vec<&RecordDecl> = Vec::new();
+    let mut rec_index: BTreeMap<String, usize> = BTreeMap::new();
+    for item in &program.items {
+        if let Item::Record(rec) = item {
+            if is_imported_std_fid(rec.span.file_id) || !emitted_types.insert(rec.name.clone()) {
+                continue;
+            }
+            let idx = records.len();
+            rec_index.insert(rec.name.clone(), idx);
+            let short = rec.name.rsplit('.').next().unwrap_or(rec.name.as_str());
+            rec_index.entry(short.to_string()).or_insert(idx);
+            records.push(rec);
+        }
+    }
+    let rec_edges: Vec<Vec<usize>> = records
+        .iter()
+        .enumerate()
+        .map(|(i, rec)| {
+            let mut refs = BTreeSet::new();
+            for f in &rec.fields {
+                collect_type_named_refs(&f.ty, &mut refs);
+            }
+            refs.into_iter()
+                .filter_map(|r| rec_index.get(&r).copied())
+                .filter(|&d| d != i)
+                .collect()
+        })
+        .collect();
+    let rec_order = topo_sort_indices(records.len(), &rec_edges);
+    let mut known_records: BTreeSet<String> = BTreeSet::new();
+    for &idx in &rec_order {
+        let rec = records[idx];
+        known_records.insert(rec.name.clone());
+        let rname = sanitize_lean_ident(&rec.name);
+        let tps = if rec.type_params.is_empty() {
+            String::new()
+        } else {
+            let ps: Vec<String> = rec
+                .type_params
+                .iter()
+                .map(|tp| format!("({} : Type)", sanitize_lean_ident(tp)))
+                .collect();
+            format!(" {}", ps.join(" "))
+        };
+        lean.push_str(&format!("structure {}{} where\n", rname, tps));
+        let mut rec_field_names: BTreeSet<String> = BTreeSet::new();
+        let mut can_derive_inhabited = rec.type_params.is_empty();
+        for f in &rec.fields {
+            rec_field_names.insert(f.name.clone());
+            if type_contains_fn_or_dyn(&f.ty) {
+                can_derive_inhabited = false;
+            }
+            lean.push_str(&format!(
+                "  {} : {}\n",
+                sanitize_lean_ident(&f.name),
+                render_lean_type_erased(&f.ty, &refined_aliases)
+            ));
+        }
+        if can_derive_inhabited {
+            lean.push_str("  deriving Inhabited\n");
+        }
+        if !rec.where_clauses.is_empty() {
+            let inv_preds: Vec<String> = rec
+                .where_clauses
+                .iter()
+                .map(|inv| {
+                    let prefixed = prefix_record_fields_in_expr(inv, &rec_field_names);
+                    render_lean_expr(&prefixed, true)
+                })
+                .collect();
+            let ty_app = if rec.type_params.is_empty() {
+                rname.clone()
+            } else {
+                format!(
+                    "({} {})",
+                    rname,
+                    rec.type_params
+                        .iter()
+                        .map(|tp| sanitize_lean_ident(tp))
+                        .collect::<Vec<_>>()
+                        .join(" ")
+                )
+            };
+            lean.push_str(&format!(
+                "def {}.inv{} (self : {}) : Prop :=\n  {}\n",
+                rname,
+                tps,
+                ty_app,
+                inv_preds.join(" ∧ ")
+            ));
+        }
+        lean.push('\n');
+    }
+
+    // 4. Collect pure function candidates (disambiguating multi-package arity overloads like
+    //    `enc_b(rel_insts)` vs `enc_b(imm13, rs2, rs1, funct3)`), run dependency-closed
+    //    fixed-point pruning, and emit in topological order (callees before callers).
+    let mut name_arities: BTreeMap<String, BTreeSet<usize>> = BTreeMap::new();
     for item in &program.items {
         let Item::Fn(f) = item else { continue };
-        if f.name == "main" || exported_layer3_names.contains(&f.name) || is_imported_std_fid(f.span.file_id) {
+        if f.name == "main"
+            || exported_layer3_names.contains(&f.name)
+            || is_imported_std_fid(f.span.file_id)
+        {
             continue;
         }
-        let fname = sanitize_lean_ident(&f.name);
-        let is_lemma = f.attrs.iter().any(|a| a.name == "verify.lemma" || a.name == "verify.induct");
+        name_arities
+            .entry(f.name.clone())
+            .or_default()
+            .insert(f.params.len());
+    }
+    let overloaded_names: BTreeSet<String> = name_arities
+        .into_iter()
+        .filter_map(|(k, arities)| if arities.len() > 1 { Some(k) } else { None })
+        .collect();
+
+    let mut fn_list: Vec<&FnDecl> = Vec::new();
+    let mut fn_keys: Vec<String> = Vec::new();
+    let mut fn_index: BTreeMap<String, usize> = BTreeMap::new();
+    for item in &program.items {
+        let Item::Fn(f) = item else { continue };
+        if f.name == "main"
+            || exported_layer3_names.contains(&f.name)
+            || is_imported_std_fid(f.span.file_id)
+        {
+            continue;
+        }
+        let key = disambiguate_fn_key(&f.name, f.params.len(), &overloaded_names);
+        if fn_index.contains_key(&key) {
+            continue;
+        }
+        let idx = fn_list.len();
+        fn_index.insert(key.clone(), idx);
+        fn_keys.push(key);
+        fn_list.push(f);
+    }
+
+    let mut fn_deps: Vec<BTreeSet<String>> = vec![BTreeSet::new(); fn_list.len()];
+    let mut can_emit_def: Vec<bool> = vec![false; fn_list.len()];
+    for (i, f) in fn_list.iter().enumerate() {
+        let base_ok = f.is_pure
+            && f.params.iter().all(|p| !p.is_inout)
+            && is_simple_pure_body(&f.body);
+        if !base_ok {
+            continue;
+        }
+        let mut locals: BTreeSet<String> = f.params.iter().map(|p| p.name.clone()).collect();
+        locals.insert(fn_keys[i].clone());
+        let mut deps = BTreeSet::new();
+        if collect_block_call_deps(&f.body, &known_globals, &overloaded_names, &locals, &mut deps) {
+            fn_deps[i] = deps;
+            can_emit_def[i] = true;
+        }
+    }
+    // Fixed-point prune any `def` that depends on an unemittable/unknown function
+    loop {
+        let mut changed = false;
+        for i in 0..fn_list.len() {
+            if !can_emit_def[i] {
+                continue;
+            }
+            for dep in &fn_deps[i] {
+                let dep_ok = fn_index
+                    .get(dep)
+                    .is_some_and(|&di| can_emit_def[di]);
+                if !dep_ok {
+                    can_emit_def[i] = false;
+                    changed = true;
+                    break;
+                }
+            }
+        }
+        if !changed {
+            break;
+        }
+    }
+
+    let fn_edges: Vec<Vec<usize>> = (0..fn_list.len())
+        .map(|i| {
+            if !can_emit_def[i] {
+                return Vec::new();
+            }
+            fn_deps[i]
+                .iter()
+                .filter_map(|d| fn_index.get(d).copied())
+                .filter(|&di| di != i && can_emit_def[di])
+                .collect()
+        })
+        .collect();
+    let fn_order = topo_sort_indices(fn_list.len(), &fn_edges);
+
+    for &fidx in &fn_order {
+        let f = fn_list[fidx];
+        let fn_key = &fn_keys[fidx];
+        let fname = sanitize_lean_ident(fn_key);
+        let is_lemma = f
+            .attrs
+            .iter()
+            .any(|a| a.name == "verify.lemma" || a.name == "verify.induct");
         let ret_ty = f
             .ret_ty
             .as_ref()
-            .map(render_lean_type)
+            .map(|rt| render_lean_type_erased(rt, &refined_aliases))
             .unwrap_or_else(|| "Unit".to_string());
         let param_binders: Vec<String> = f
             .params
             .iter()
-            .map(|p| format!("({} : {})", sanitize_lean_ident(&p.name), render_lean_type(&p.ty)))
+            .map(|p| {
+                format!(
+                    "({} : {})",
+                    sanitize_lean_ident(&p.name),
+                    render_lean_type_erased(&p.ty, &refined_aliases)
+                )
+            })
             .collect();
         let tp_binders: Vec<String> = f
             .type_params
@@ -1686,19 +1939,15 @@ pub fn export_program_to_lean4(program: &Program, module_name: &str) -> Lean4Exp
         let mut all_binders = tp_binders.clone();
         all_binders.extend(param_binders.clone());
 
-        let is_self_rec = block_mentions_ident(&f.body, &f.name);
-        let emitted_def = f.is_pure
-            && f.params.iter().all(|p| !p.is_inout)
-            && is_simple_pure_body(&f.body)
-            && emitted_fns.insert(f.name.clone());
+        let is_self_rec =
+            fn_deps[fidx].contains(fn_key) || (!overloaded_names.contains(&f.name) && block_mentions_ident(&f.body, &f.name));
+        let emitted_def = can_emit_def[fidx];
         if emitted_def {
-            let body_str = render_lean_block(&f.body, false);
+            let body_str = render_lean_block_ctx(&f.body, false, &overloaded_names);
             let has_adt_param = f.params.iter().any(|p| {
                 matches!(&p.ty, TypeExpr::Named { name, .. } if enum_names.contains(name))
             });
             if is_self_rec && !has_adt_param {
-                // Recursive Int function: use `termination_by p.toNat` when an Int parameter
-                // decreases by 1, otherwise mark `partial def` so Lean 4.36.0 accepts it cleanly!
                 let dec_int_param = f.params.iter().rev().find(|p| {
                     matches!(&p.ty, TypeExpr::Named { name, .. } if matches!(name.as_str(), "Int" | "Int64" | "Int32"))
                 });
@@ -1742,22 +1991,6 @@ pub fn export_program_to_lean4(program: &Program, module_name: &str) -> Lean4Exp
             }
         }
 
-        // Export `ensures` clauses for non-stdlib items (skipping transitive `std/` imports so
-        // user Lean 4 specs are not polluted by unrelated imported stdlib obligations).
-        let is_imported_std = program
-            .source_files
-            .get(f.span.file_id as usize)
-            .is_some_and(|sf| {
-                let norm = sf.replace('\\', "/");
-                norm.starts_with("std/") || norm.contains("/std/")
-            })
-            && program.source_files.len() > 1
-            && f.span.file_id != 0;
-        if is_imported_std {
-            continue;
-        }
-        // Soundness guard: for imperative/while-loop functions where no pure Lean `def` could be emitted,
-        // NEVER emit a mathematically false theorem quantifying over an unconstrained `(result : T)`!
         for (eidx, ens) in f.ensures.iter().enumerate() {
             if !emitted_def && expr_mentions_ident(ens, "result") && !is_lemma {
                 lean.push_str(&format!(
@@ -1766,7 +1999,7 @@ pub fn export_program_to_lean4(program: &Program, module_name: &str) -> Lean4Exp
                 ));
                 continue;
             }
-            let obl_id = format!("{}::ensures_{}", f.name, eidx);
+            let obl_id = format!("{}::ensures_{}", fn_key, eidx);
             let thm_name = format!("taut_obl_{}_ensures_{}", fname, eidx);
             let mut thm_binders = all_binders.clone();
             if expr_uses_old_recursive(ens) {
@@ -1775,7 +2008,7 @@ pub fn export_program_to_lean4(program: &Program, module_name: &str) -> Lean4Exp
                         thm_binders.push(format!(
                             "({}_old : {})",
                             sanitize_lean_ident(&p.name),
-                            render_lean_type(&p.ty)
+                            render_lean_type_erased(&p.ty, &refined_aliases)
                         ));
                     }
                 }
@@ -1798,8 +2031,28 @@ pub fn export_program_to_lean4(program: &Program, module_name: &str) -> Lean4Exp
 
             let mut hyps = Vec::new();
             for p in &f.params {
+                let pname = sanitize_lean_ident(&p.name);
+                // Inject predicates from refined type aliases (e.g. `rd : Reg5` -> `0 ≤ rd ∧ rd ≤ 31`)
+                if let TypeExpr::Named { name, args, .. } = &p.ty
+                    && args.is_empty()
+                {
+                    let short = name.rsplit('.').next().unwrap_or(name.as_str());
+                    if let Some((_, alias_preds)) =
+                        refined_aliases.get(name).or_else(|| refined_aliases.get(short))
+                    {
+                        for (aidx, apred) in alias_preds.iter().enumerate() {
+                            let s1 = subst_ident_in_expr(apred, "self", &p.name);
+                            let s2 = subst_ident_in_expr(&s1, "value", &p.name);
+                            let hname = if alias_preds.len() == 1 {
+                                format!("h_alias_{}", pname)
+                            } else {
+                                format!("h_alias_{}_{}", pname, aidx)
+                            };
+                            hyps.push(format!("({} : {})", hname, render_lean_expr(&s2, true)));
+                        }
+                    }
+                }
                 if let Some(pred) = &p.predicate {
-                    let pname = sanitize_lean_ident(&p.name);
                     let subst_pred = subst_ident_in_expr(pred, "self", &p.name);
                     let subst_pred = subst_ident_in_expr(&subst_pred, "value", &p.name);
                     hyps.push(format!(
@@ -1810,9 +2063,13 @@ pub fn export_program_to_lean4(program: &Program, module_name: &str) -> Lean4Exp
                 }
             }
             for (ridx, req) in f.requires.iter().enumerate() {
-                hyps.push(format!("(h_req_{} : {})", ridx, render_lean_expr(req, true)));
+                hyps.push(format!(
+                    "(h_req_{} : {})",
+                    ridx,
+                    render_lean_expr_ctx(req, true, &overloaded_names)
+                ));
             }
-            let raw_goal = render_lean_expr(ens, true);
+            let raw_goal = render_lean_expr_ctx(ens, true, &overloaded_names);
             let goal = if emitted_def {
                 format!("(let result := {}; {})", result_expr, raw_goal)
             } else {
@@ -1826,11 +2083,23 @@ pub fn export_program_to_lean4(program: &Program, module_name: &str) -> Lean4Exp
             let statement = format!("theorem {} {} : {}", thm_name, binder_str, goal);
             let stmt_sha = sha256_hex(&statement);
             let kind = if is_lemma { "lemma" } else { "ensures" };
-            let proof_body = synthesize_lean4_proof(f, ens, &fname, emitted_def, is_self_rec)
-                .unwrap_or_else(|| "by\n  sorry".to_string());
+            let proof_body = synthesize_lean4_proof(
+                f,
+                ens,
+                &fname,
+                emitted_def,
+                is_self_rec,
+                &refined_aliases,
+                &scalar_int_consts,
+            )
+            .unwrap_or_else(|| "by\n  sorry".to_string());
             lean.push_str(&format!(
                 "-- Taut Obligation: {} [{}] sha256={}\n{} := {}\n\n",
-                obl_id, kind, &stmt_sha[..16], statement, proof_body
+                obl_id,
+                kind,
+                &stmt_sha[..16],
+                statement,
+                proof_body
             ));
             obligations.push(Lean4ObligationEntry {
                 obligation_id: obl_id,
@@ -1843,6 +2112,7 @@ pub fn export_program_to_lean4(program: &Program, module_name: &str) -> Lean4Exp
         }
     }
 
+    let _ = known_records;
     lean.push_str(&format!("end {}\n", mod_ident));
 
     let manifest = Lean4Manifest {
@@ -1863,10 +2133,14 @@ pub fn write_lean4_export_dir(
     program: &Program,
     module_name: &str,
 ) -> Result<Lean4Manifest, String> {
-    fs::create_dir_all(out_dir).map_err(|e| format!("failed to create `{}`: {}", out_dir.display(), e))?;
+    fs::create_dir_all(out_dir)
+        .map_err(|e| format!("failed to create `{}`: {}", out_dir.display(), e))?;
     let exported = export_program_to_lean4(program, module_name);
-    fs::write(out_dir.join(&exported.manifest.spec_file), &exported.lean_source)
-        .map_err(|e| format!("failed to write TautSpec.lean: {}", e))?;
+    fs::write(
+        out_dir.join(&exported.manifest.spec_file),
+        &exported.lean_source,
+    )
+    .map_err(|e| format!("failed to write TautSpec.lean: {}", e))?;
     let json = serde_json::to_string_pretty(&exported.manifest)
         .map_err(|e| format!("failed to serialize lean4_manifest.json: {}", e))?;
     fs::write(out_dir.join("lean4_manifest.json"), json)
@@ -1884,41 +2158,29 @@ fn contains_unsound_lean_token(src: &str) -> Option<&'static str> {
         "extern",
         "native_decide",
     ];
-    // Strip `-- ...` single-line comments before scanning tokens
     for line in src.lines() {
         let code = line.split("--").next().unwrap_or("");
         let mut word = String::new();
         for ch in code.chars() {
             if ch.is_ascii_alphanumeric() || ch == '_' {
                 word.push(ch);
-            } else {
-                if !word.is_empty() {
-                    if let Some(&bad) = FORBIDDEN.iter().find(|&&f| f == word.as_str()) {
-                        return Some(bad);
-                    }
-                    word.clear();
+            } else if !word.is_empty() {
+                if let Some(&bad) = FORBIDDEN.iter().find(|&&f| f == word.as_str()) {
+                    return Some(bad);
                 }
+                word.clear();
             }
         }
-        if !word.is_empty() {
-            if let Some(&bad) = FORBIDDEN.iter().find(|&&f| f == word.as_str()) {
-                return Some(bad);
-            }
+        if !word.is_empty()
+            && let Some(&bad) = FORBIDDEN.iter().find(|&&f| f == word.as_str())
+        {
+            return Some(bad);
         }
     }
     None
 }
 
 /// Fail-closed auditor for exported Lean 4 proof directories (`taut verify-proofs <dir> --solver lean4`).
-///
-/// Validates:
-/// 1. `lean4_manifest.json` exists and uses `taut-lean4-bridge-v1`.
-/// 2. If `lean4_certs.json` exists, every manifest obligation MUST have a matching certificate with
-///    exact `statement_sha256`, exact `proof_sha256`, and zero unsound Lean tokens (`sorry`, `admit`,
-///    `axiom`, `unsafe`, `implemented_by`, `native_decide`).
-/// 3. Otherwise, audits the completed `TautSpec.lean` directly: every manifest `lean_statement`
-///    MUST appear verbatim, the file MUST contain zero unsound tokens, and on native hosts if `lean`
-///    is installed on PATH, executes `lean` to typecheck the file independently!
 pub fn verify_lean4_certificates_dir(dir: &Path) -> Result<ProofAuditReport, String> {
     let manifest_path = dir.join("lean4_manifest.json");
     let raw = fs::read_to_string(&manifest_path)
@@ -1964,7 +2226,10 @@ pub fn verify_lean4_certificates_dir(dir: &Path) -> Result<ProofAuditReport, Str
                 continue;
             }
             let Some(cert) = cert_map.get(obl.obligation_id.as_str()) else {
-                failed.push(format!("{}: missing Lean 4 proof certificate", obl.obligation_id));
+                failed.push(format!(
+                    "{}: missing Lean 4 proof certificate",
+                    obl.obligation_id
+                ));
                 continue;
             };
             if cert.lean_theorem_name != obl.lean_theorem_name {
@@ -1995,7 +2260,10 @@ pub fn verify_lean4_certificates_dir(dir: &Path) -> Result<ProofAuditReport, Str
                 continue;
             }
             if cert.proof_script.trim().is_empty() {
-                failed.push(format!("{}: empty Lean 4 proof script", obl.obligation_id));
+                failed.push(format!(
+                    "{}: empty Lean 4 proof script",
+                    obl.obligation_id
+                ));
                 continue;
             }
             if let Some(bad) = contains_unsound_lean_token(&cert.proof_script) {
@@ -2016,7 +2284,6 @@ pub fn verify_lean4_certificates_dir(dir: &Path) -> Result<ProofAuditReport, Str
         });
     }
 
-    // Direct `.lean` file audit
     let spec_path = dir.join(&manifest.spec_file);
     let lean_src = fs::read_to_string(&spec_path)
         .map_err(|e| format!("failed to read `{}`: {}", spec_path.display(), e))?;
@@ -2047,25 +2314,24 @@ pub fn verify_lean4_certificates_dir(dir: &Path) -> Result<ProofAuditReport, Str
         }
     }
 
-    // If local `lean` binary is available on native hosts and static checks passed, run `lean`!
     #[cfg(not(target_arch = "wasm32"))]
     let mut solver_name = "lean4-static-auditor".to_string();
     #[cfg(target_arch = "wasm32")]
     let solver_name = "lean4-static-auditor".to_string();
 
     #[cfg(not(target_arch = "wasm32"))]
-    if failed.is_empty() && total > 0 {
-        if let Ok(out) = std::process::Command::new("lean").arg(&spec_path).output() {
-            solver_name = "lean4-kernel".to_string();
-            if !out.status.success() {
-                verified = 0;
-                failed.push(format!(
-                    "lean4 kernel rejected `{}`:\nstdout:\n{}\nstderr:\n{}",
-                    manifest.spec_file,
-                    String::from_utf8_lossy(&out.stdout),
-                    String::from_utf8_lossy(&out.stderr)
-                ));
-            }
+    if failed.is_empty() && total > 0
+        && let Ok(out) = std::process::Command::new("lean").arg(&spec_path).output()
+    {
+        solver_name = "lean4-kernel".to_string();
+        if !out.status.success() {
+            verified = 0;
+            failed.push(format!(
+                "lean4 kernel rejected `{}`:\nstdout:\n{}\nstderr:\n{}",
+                manifest.spec_file,
+                String::from_utf8_lossy(&out.stdout),
+                String::from_utf8_lossy(&out.stderr)
+            ));
         }
     }
 
@@ -2079,101 +2345,4 @@ pub fn verify_lean4_certificates_dir(dir: &Path) -> Result<ProofAuditReport, Str
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn lean4_export_and_fail_closed_certificate_replay() {
-        let src = r#"
-type Positive = Int where value > 0
-
-record Account {
-    balance Int
-    where balance >= 0
-}
-
-pure fn add_pos(a Int, b Int) Int
-requires a > 0
-requires b > 0
-ensures result > a
-{
-    a + b
-}
-"#;
-        let prog = taut_syntax::parse(src).expect("parse");
-        let tmp = std::env::temp_dir().join(format!(
-            "taut_lean4_bridge_test_{}",
-            std::process::id()
-        ));
-        let _ = fs::remove_dir_all(&tmp);
-        let manifest = write_lean4_export_dir(&tmp, &prog, "OrderSpec").expect("export");
-        assert_eq!(manifest.obligations.len(), 1);
-        let obl = &manifest.obligations[0];
-        assert!(obl.lean_statement.contains("theorem taut_obl_add_pos_ensures_0"));
-        assert!(obl.lean_statement.contains("result > a"));
-
-        // 1. Auto-synthesized zero-sorry proof passes live Lean 4 typechecking directly!
-        let rep_auto = verify_lean4_certificates_dir(&tmp).expect("audit auto-proved");
-        assert!(
-            rep_auto.ok && rep_auto.verified == 1,
-            "auto-synthesized Lean 4 proof for add_pos must pass directly: {:?}",
-            rep_auto.failed
-        );
-
-        // 2. Tampering `TautSpec.lean` with `sorry` MUST fail closed!
-        let spec_path = tmp.join(&manifest.spec_file);
-        let orig_spec = fs::read_to_string(&spec_path).unwrap();
-        fs::write(&spec_path, format!("{}\ntheorem bad_sorry : False := by sorry\n", orig_spec)).unwrap();
-        let rep_sorry = verify_lean4_certificates_dir(&tmp).expect("audit sorry");
-        assert!(!rep_sorry.ok, "unfinished `sorry` Lean 4 spec must fail closed");
-        assert!(rep_sorry.failed.iter().any(|f| f.contains("sorry")));
-        fs::write(&spec_path, &orig_spec).unwrap();
-
-        // 3. Valid signed Lean 4 certificate bundle passes replay!
-        let proof_script = "by omega".to_string();
-        let proof_sha = compute_lean4_proof_sha256(
-            &obl.obligation_id,
-            &obl.lean_theorem_name,
-            &obl.statement_sha256,
-            &proof_script,
-        );
-        let bundle = Lean4CertBundle {
-            format: LEAN4_BRIDGE_FORMAT.to_string(),
-            certs: vec![Lean4ProofCert {
-                obligation_id: obl.obligation_id.clone(),
-                lean_theorem_name: obl.lean_theorem_name.clone(),
-                statement_sha256: obl.statement_sha256.clone(),
-                proof_script: proof_script.clone(),
-                lean_version: Some("4.12.0".into()),
-                proof_sha256: proof_sha,
-            }],
-        };
-        fs::write(
-            tmp.join("lean4_certs.json"),
-            serde_json::to_string_pretty(&bundle).unwrap(),
-        )
-        .unwrap();
-        let rep_ok = verify_lean4_certificates_dir(&tmp).expect("audit valid cert");
-        assert!(rep_ok.ok, "valid Lean 4 cert must pass: {:?}", rep_ok.failed);
-        assert_eq!(rep_ok.verified, 1);
-
-        // 3. Tampered certificate using `admit` or forged hash MUST fail closed!
-        let mut bad_bundle = bundle.clone();
-        bad_bundle.certs[0].proof_script = "by admit".into();
-        bad_bundle.certs[0].proof_sha256 = compute_lean4_proof_sha256(
-            &obl.obligation_id,
-            &obl.lean_theorem_name,
-            &obl.statement_sha256,
-            "by admit",
-        );
-        fs::write(
-            tmp.join("lean4_certs.json"),
-            serde_json::to_string_pretty(&bad_bundle).unwrap(),
-        )
-        .unwrap();
-        let rep_bad = verify_lean4_certificates_dir(&tmp).expect("audit bad cert");
-        assert!(!rep_bad.ok, "admit in Lean 4 cert must fail closed");
-
-        let _ = fs::remove_dir_all(&tmp);
-    }
-}
+mod tests;

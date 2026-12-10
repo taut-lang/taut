@@ -1,0 +1,224 @@
+use super::*;
+
+#[test]
+fn lean4_export_and_fail_closed_certificate_replay() {
+    let src = r#"
+type Positive = Int where value > 0
+
+record Account {
+    balance Int
+    where balance >= 0
+}
+
+pure fn add_pos(a Int, b Int) Int
+requires a > 0
+requires b > 0
+ensures result > a
+{
+    a + b
+}
+"#;
+    let prog = taut_syntax::parse(src).expect("parse");
+    let tmp = std::env::temp_dir().join(format!(
+        "taut_lean4_bridge_test_{}",
+        std::process::id()
+    ));
+    let _ = fs::remove_dir_all(&tmp);
+    let manifest = write_lean4_export_dir(&tmp, &prog, "OrderSpec").expect("export");
+    assert_eq!(manifest.obligations.len(), 1);
+    let obl = &manifest.obligations[0];
+    assert!(obl.lean_statement.contains("theorem taut_obl_add_pos_ensures_0"));
+    assert!(obl.lean_statement.contains("result > a"));
+
+    let rep_auto = verify_lean4_certificates_dir(&tmp).expect("audit auto-proved");
+    assert!(
+        rep_auto.ok && rep_auto.verified == 1,
+        "auto-synthesized Lean 4 proof for add_pos must pass directly: {:?}",
+        rep_auto.failed
+    );
+
+    let spec_path = tmp.join(&manifest.spec_file);
+    let orig_spec = fs::read_to_string(&spec_path).unwrap();
+    fs::write(
+        &spec_path,
+        format!("{}\ntheorem bad_sorry : False := by sorry\n", orig_spec),
+    )
+    .unwrap();
+    let rep_sorry = verify_lean4_certificates_dir(&tmp).expect("audit sorry");
+    assert!(!rep_sorry.ok, "unfinished `sorry` Lean 4 spec must fail closed");
+    assert!(rep_sorry.failed.iter().any(|f| f.contains("sorry")));
+    fs::write(&spec_path, &orig_spec).unwrap();
+
+    let proof_script = "by omega".to_string();
+    let proof_sha = compute_lean4_proof_sha256(
+        &obl.obligation_id,
+        &obl.lean_theorem_name,
+        &obl.statement_sha256,
+        &proof_script,
+    );
+    let bundle = Lean4CertBundle {
+        format: LEAN4_BRIDGE_FORMAT.to_string(),
+        certs: vec![Lean4ProofCert {
+            obligation_id: obl.obligation_id.clone(),
+            lean_theorem_name: obl.lean_theorem_name.clone(),
+            statement_sha256: obl.statement_sha256.clone(),
+            proof_script: proof_script.clone(),
+            lean_version: Some("4.12.0".into()),
+            proof_sha256: proof_sha,
+        }],
+    };
+    fs::write(
+        tmp.join("lean4_certs.json"),
+        serde_json::to_string_pretty(&bundle).unwrap(),
+    )
+    .unwrap();
+    let rep_ok = verify_lean4_certificates_dir(&tmp).expect("audit valid cert");
+    assert!(rep_ok.ok, "valid Lean 4 cert must pass: {:?}", rep_ok.failed);
+    assert_eq!(rep_ok.verified, 1);
+
+    let mut bad_bundle = bundle.clone();
+    bad_bundle.certs[0].proof_script = "by admit".into();
+    bad_bundle.certs[0].proof_sha256 = compute_lean4_proof_sha256(
+        &obl.obligation_id,
+        &obl.lean_theorem_name,
+        &obl.statement_sha256,
+        "by admit",
+    );
+    fs::write(
+        tmp.join("lean4_certs.json"),
+        serde_json::to_string_pretty(&bad_bundle).unwrap(),
+    )
+    .unwrap();
+    let rep_bad = verify_lean4_certificates_dir(&tmp).expect("audit bad cert");
+    assert!(!rep_bad.ok, "admit in Lean 4 cert must fail closed");
+
+    let _ = fs::remove_dir_all(&tmp);
+}
+
+#[test]
+fn lean4_export_refined_self_bytes_field_and_multifield_bitpack_machine_checks() {
+    let src = r#"
+pub type Reg5 = Int where 0 <= self && self <= 31
+pub type Imm12 = Int where -2048 <= self && self <= 2047
+pub type Rel19 = Int where -262144 <= self && self <= 262143
+pub type Rel26 = Int where -33554432 <= self && self <= 33554431
+pub type Bit1 = Int where 0 <= self && self <= 1
+
+pub enum DataKind {
+    Rodata
+    Data
+    Bss
+}
+
+pub record DataBlob {
+    name  Text
+    bytes Bytes
+    kind  DataKind
+}
+
+pub pure fn sext_imm12(imm12 Imm12) Int
+    ensures result == imm12
+{
+    (imm12 << 52) >> 52
+}
+
+pub pure fn enc_b(rel_insts Rel26) UInt32
+    ensures ((result as Int) & 67108863) == (rel_insts & 67108863)
+{
+    pack_bits[UInt32](31..26: 5, 25..0: rel_insts)
+}
+
+pub pure fn enc_b(imm12 Imm12, rs2 Reg5, rs1 Reg5, funct3 Int where 0 <= self && self <= 7) UInt32
+    ensures (((result as Int) >> 20) & 31) == rs2
+    ensures (((result as Int) >> 15) & 31) == rs1
+    ensures (((result as Int) >> 12) & 7) == funct3
+    ensures ((result as Int) & 127) == 99
+{
+    let u = imm12 & 4095
+    pack_bits[UInt32](
+        31..25: (u >> 5) & 127,
+        24..20: rs2,
+        19..15: rs1,
+        14..12: funct3,
+        11..7: u & 31,
+        6..0: 99,
+    )
+}
+
+pub pure fn enc_add_x(rd Reg5, rn Reg5, rm Reg5) UInt32
+    ensures (((result as Int) >> 16) & 31) == rm
+    ensures (((result as Int) >> 5) & 31) == rn
+    ensures ((result as Int) & 31) == rd
+{
+    (2332033024 | (rm << 16) | (rn << 5) | rd) as UInt32
+}
+
+pub pure fn enc_cbz_x(rt Reg5, rel_insts Rel19) UInt32
+    ensures (((result as Int) >> 5) & 524287) == (rel_insts & 524287)
+    ensures ((result as Int) & 31) == rt
+{
+    (3019898880 | ((rel_insts & 524287) << 5) | rt) as UInt32
+}
+
+pub pure fn enc_fp_add(is_f64 Bool, rd Reg5, rn Reg5, rm Reg5) UInt32
+    ensures (((result as Int) >> 16) & 31) == rm
+    ensures (((result as Int) >> 5) & 31) == rn
+    ensures ((result as Int) & 31) == rd
+{
+    let base = if is_f64 { 509618176 } else { 505423872 }
+    (base | (rm << 16) | (rn << 5) | rd) as UInt32
+}
+
+pub pure fn enc_rex(w Bit1, r Bit1, x Bit1, b Bit1) UInt8
+    ensures (((result as Int) >> 4) & 15) == 4
+    ensures (((result as Int) >> 3) & 1) == w
+    ensures (((result as Int) >> 2) & 1) == r
+    ensures (((result as Int) >> 1) & 1) == x
+    ensures ((result as Int) & 1) == b
+{
+    pack_bits[UInt8](7..4: 4, 3: w, 2: r, 1: x, 0: b)
+}
+
+pub pure fn rv64_addw(rd Reg5, rs1 Reg5, rs2 Reg5) UInt32
+    ensures (((result as Int) >> 20) & 31) == rs2
+    ensures (((result as Int) >> 15) & 31) == rs1
+    ensures (((result as Int) >> 7) & 31) == rd
+    ensures ((result as Int) & 127) == 59
+{
+    pack_bits[UInt32](31..25: 0, 24..20: rs2, 19..15: rs1, 14..12: 0, 11..7: rd, 6..0: 59)
+}
+"#;
+    let prog = taut_syntax::parse(src).expect("parse");
+    let tmp = std::env::temp_dir().join(format!(
+        "taut_lean4_kova_bitpack_test_{}",
+        std::process::id()
+    ));
+    let _ = fs::remove_dir_all(&tmp);
+    let manifest = write_lean4_export_dir(&tmp, &prog, "KovaIsaSpec").expect("export");
+    assert_eq!(manifest.obligations.len(), 23);
+
+    let spec = fs::read_to_string(tmp.join(&manifest.spec_file)).unwrap();
+    assert!(spec.contains("abbrev Bytes := List UInt8"), "missing Bytes prelude");
+    assert!(
+        spec.contains("def Reg5 := { value : Int // ((0 ≤ value) ∧ (value ≤ 31)) }"),
+        "refined alias `self` must bind to `value`, got:\n{}",
+        &spec[..spec.len().min(2000)]
+    );
+    assert!(
+        spec.contains("def enc_b_a1") && spec.contains("def enc_b_a4"),
+        "arity-overloaded functions must be disambiguated cleanly"
+    );
+    assert!(
+        contains_unsound_lean_token(&spec).is_none(),
+        "expected 0 sorry in auto-proved ISA spec:\n{}",
+        spec
+    );
+
+    let rep = verify_lean4_certificates_dir(&tmp).expect("verify lean4");
+    assert!(
+        rep.ok && rep.verified == 23,
+        "live Lean 4 kernel check must verify all 23 ISA bit-packing & sext theorems: {:?}",
+        rep.failed
+    );
+    let _ = fs::remove_dir_all(&tmp);
+}
