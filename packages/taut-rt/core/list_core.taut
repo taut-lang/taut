@@ -252,7 +252,11 @@ pub fn rt_flat_list_push(ptr Int, elem_bytes Int, val_ptr Int) Int {
         let fresh = taut_rc_alloc_raw_abi(tag, old_len + 1, new_words)
         let fdst = fresh + OFF_FIELDS + pad * 8
         if old_len > 0 {
-            discard memcpy(fdst as MutPtr[UInt8], (ptr + OFF_FIELDS + pad * 8) as Ptr[UInt8], (old_len * stride) as USize)
+            discard memcpy(
+                fdst as MutPtr[UInt8],
+                (ptr + OFF_FIELDS + pad * 8) as Ptr[UInt8],
+                (old_len * stride) as USize
+            )
         }
         if val_ptr != 0 {
             discard memcpy((fdst + old_len * stride) as MutPtr[UInt8], val_ptr as Ptr[UInt8], stride as USize)
@@ -498,7 +502,8 @@ pub fn rt_list_extend(dst Int, src Int) Int {
             if new_elems < 4 { new_elems = 4 }
             var new_words = (new_elems * stride + 7) / 8
             if new_words < 4 { new_words = 4 }
-            if is_uniq && dst_tag != TAG_LIST_FLAT_16 && dst_tag != TAG_LIST_FLAT_32 && taut_rc_can_realloc_abi(dst) != 0 {
+            if is_uniq && dst_tag != TAG_LIST_FLAT_16 && dst_tag != TAG_LIST_FLAT_32
+                && taut_rc_can_realloc_abi(dst) != 0 {
                 let grown = realloc(dst as MutPtr[UInt8], (HDR_SIZE + (new_words + pad) * 8) as USize) as Int
                 if grown == 0 { taut_rt_abort_abi() }
                 ptr_write((grown + OFF_CAP) as MutPtr[Int], new_words)
@@ -516,9 +521,17 @@ pub fn rt_list_extend(dst Int, src Int) Int {
             }
             let dptr = fresh + OFF_FIELDS + pad * 8
             if old_len > 0 {
-                discard memcpy(dptr as MutPtr[UInt8], (dst + OFF_FIELDS + pad * 8) as Ptr[UInt8], (old_len * stride) as USize)
+                discard memcpy(
+                    dptr as MutPtr[UInt8],
+                    (dst + OFF_FIELDS + pad * 8) as Ptr[UInt8],
+                    (old_len * stride) as USize
+                )
             }
-            discard memcpy((dptr + old_len * stride) as MutPtr[UInt8], (src + OFF_FIELDS + pad * 8) as Ptr[UInt8], (slen * stride) as USize)
+            discard memcpy(
+                (dptr + old_len * stride) as MutPtr[UInt8],
+                (src + OFF_FIELDS + pad * 8) as Ptr[UInt8],
+                (slen * stride) as USize
+            )
             if !is_uniq { taut_rc_stat_cow_abi() } else { taut_rc_stat_reuse_abi() }
             taut_rc_dec(dst)
             return fresh
@@ -624,7 +637,11 @@ pub fn rt_list_slice(ptr Int, start Int, end Int) Int {
         let fresh = taut_rc_alloc_raw_abi(TAG_LIST, slen, cap)
         ptr_write((fresh + OFF_MASK) as MutPtr[Int], mask)
         if slen > 0 {
-            discard memcpy((fresh + OFF_FIELDS) as MutPtr[UInt8], (ptr + OFF_FIELDS + st * 8) as Ptr[UInt8], (slen * 8) as USize)
+            discard memcpy(
+                (fresh + OFF_FIELDS) as MutPtr[UInt8],
+                (ptr + OFF_FIELDS + st * 8) as Ptr[UInt8],
+                (slen * 8) as USize
+            )
             if mask == RC_MASK_ALL {
                 var i = 0
                 while i < slen {
