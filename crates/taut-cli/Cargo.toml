@@ -9,8 +9,9 @@ name = "taut"
 path = "src/main.rs"
 
 [features]
-default = ["jit"]
+default = ["jit", "kova-static"]
 jit = ["dep:taut-codegen", "dep:taut-rt"]
+kova-static = ["dep:taut-rt", "taut-llvm/kova-static"]
 
 [dependencies]
 taut-syntax = { workspace = true }

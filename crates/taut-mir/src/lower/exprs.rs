@@ -1752,14 +1752,18 @@ impl<'a> FnLowerer<'a> {
                 return Some(d);
             }
             if matches!(dst_name.as_str(), "Float" | "Float64" | "Float32") {
+                let src_ast = self.val_ast_types.get(&v).map(|t| t.display_name());
+                let callee = match src_ast.as_deref() {
+                    Some("Float16") => "__mir_f16_to_f64",
+                    Some("BFloat16") => "__mir_bf16_to_f64",
+                    _ if dst_name == "Float32" => "int_to_f32",
+                    _ => "int_to_float",
+                };
                 let d = self.fresh_val(MirType::Float);
+                self.val_ast_types.insert(d, ty.clone());
                 self.emit(MirInst::Call {
                     dst: d,
-                    callee: if dst_name == "Float32" {
-                        "int_to_f32".into()
-                    } else {
-                        "int_to_float".into()
-                    },
+                    callee: callee.into(),
                     args: vec![v],
                     ty: MirType::Float,
                 });
@@ -1956,6 +1960,59 @@ impl<'a> FnLowerer<'a> {
                 });
                 return Some(d);
             }
+        }
+        // Pointer-to-pointer / opaque C pointer casts (representation-identical in MIR/KIR)
+        if matches!(dst_name.as_str(), "CPtr" | "CCharPtr" | "RawPtr")
+            || dst_name.starts_with("Ptr[")
+            || dst_name.starts_with("MutPtr[")
+        {
+            return Some(v);
+        }
+        // IEEE-754 Float16 / BFloat16 half-precision scalar casts
+        if matches!(dst_name.as_str(), "Float16" | "BFloat16") {
+            let d = self.fresh_val(MirType::Int);
+            self.val_ast_types.insert(d, ty.clone());
+            self.emit(MirInst::Call {
+                dst: d,
+                callee: if dst_name == "Float16" {
+                    "__mir_to_f16".into()
+                } else {
+                    "__mir_to_bf16".into()
+                },
+                args: vec![v],
+                ty: MirType::Int,
+            });
+            return Some(d);
+        }
+        // Statically-verified refined scalar alias casts (`x as Range2to6`); note `as?`
+        // routes through `lower_try_cast_expr` which keeps refined aliases fail-closed.
+        let no_refined = BTreeSet::new();
+        if let Some((bits, signed)) = resolve_int_cast_spec(ty, self.aliases, &no_refined) {
+            let op_v = if src_ty == MirType::Int {
+                v
+            } else {
+                let tmp = self.fresh_val(MirType::Int);
+                self.emit(MirInst::Call {
+                    dst: tmp,
+                    callee: if src_ty == MirType::Float {
+                        "float_to_int".into()
+                    } else {
+                        "__mir_to_int".into()
+                    },
+                    args: vec![v],
+                    ty: MirType::Int,
+                });
+                tmp
+            };
+            let d = self.fresh_val(MirType::Int);
+            self.val_int_specs.insert(d, (bits, signed));
+            self.emit(MirInst::CastInt {
+                dst: d,
+                operand: op_v,
+                bits,
+                signed,
+            });
+            return Some(d);
         }
         let d = self.fresh_val(MirType::Any);
         self.emit(MirInst::Unsupported {

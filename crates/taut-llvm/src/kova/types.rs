@@ -265,9 +265,20 @@ pub(crate) struct LayoutTables {
     pub(crate) field_index: BTreeMap<String, usize>,
     /// Variant name -> deterministic integer tag (0, 1, 2, ...).
     pub(crate) variant_tag: BTreeMap<String, i64>,
+    /// `@ffi.repr(<IntTy>)` unit enums and integer scalar `type` aliases (lowered as `i64`).
+    pub(crate) int_scalar_types: BTreeSet<String>,
 }
 
 impl LayoutTables {
+    pub(crate) fn scalar_for_type_name(&self, raw: &str) -> KirScalar {
+        let base = strip_type_generics(raw);
+        if self.int_scalar_types.contains(&base) || self.int_scalar_types.contains(raw.trim()) {
+            KirScalar::I64
+        } else {
+            ty_name_to_kir_scalar(raw)
+        }
+    }
+
     pub(crate) fn collect(funcs: &[&MirFunction], meta: Option<&KovaProgramMeta>) -> Self {
         let mut tables = Self::default();
         // Canonical built-in Option tags (`None` = 0, `Some` = 1) so C runtime bridges
@@ -279,6 +290,9 @@ impl LayoutTables {
         if let Some(m) = meta {
             for (rname, fields) in &m.record_fields {
                 tables.record_fields.insert(rname.clone(), fields.clone());
+            }
+            for tname in &m.int_scalar_types {
+                tables.int_scalar_types.insert(tname.clone());
             }
         }
         for f in funcs {
@@ -651,7 +665,7 @@ pub(crate) fn infer_func_types(
                                 val_tys.insert(*dst, KirScalar::I64);
                             } else if let Some(elem_tn) = extract_generic_arg(&tn, "List", 0) {
                                 merge_ty_name(&mut val_ty_names, *dst, &elem_tn);
-                                val_tys.insert(*dst, ty_name_to_kir_scalar(&elem_tn));
+                                val_tys.insert(*dst, layouts.scalar_for_type_name(&elem_tn));
                             }
                         }
                     }
@@ -733,7 +747,7 @@ pub(crate) fn infer_func_types(
                             if !ftn.is_empty() {
                                 merge_ty_name(&mut val_ty_names, *dst, &ftn);
                                 if *ty == MirType::Any {
-                                    val_tys.entry(*dst).or_insert(ty_name_to_kir_scalar(&ftn));
+                                    val_tys.entry(*dst).or_insert(layouts.scalar_for_type_name(&ftn));
                                 }
                             }
                         }
@@ -747,7 +761,7 @@ pub(crate) fn infer_func_types(
                             if let Some(etn) = extract_tuple_elem(&tn, *index) {
                                 merge_ty_name(&mut val_ty_names, *dst, &etn);
                                 if *ty == MirType::Any {
-                                    val_tys.entry(*dst).or_insert(ty_name_to_kir_scalar(&etn));
+                                    val_tys.entry(*dst).or_insert(layouts.scalar_for_type_name(&etn));
                                 }
                             }
                         }
@@ -780,7 +794,7 @@ pub(crate) fn infer_func_types(
                             if let Some(ftn) = inferred {
                                 merge_ty_name(&mut val_ty_names, *dst, &ftn);
                                 if *ty == MirType::Any {
-                                    val_tys.entry(*dst).or_insert(ty_name_to_kir_scalar(&ftn));
+                                    val_tys.entry(*dst).or_insert(layouts.scalar_for_type_name(&ftn));
                                 }
                             }
                         }
@@ -889,6 +903,24 @@ pub(crate) fn infer_func_types(
                             if let Some(tn) = val_ty_names.get(&args[0]).cloned() {
                                 merge_ty_name(&mut val_ty_names, *dst, &tn);
                             }
+                        } else if callee == "mutex_get" && !args.is_empty() {
+                            if let Some(tn) = val_ty_names.get(&args[0]).cloned() {
+                                if let Some(inner) = extract_generic_arg(&tn, "Mutex", 0) {
+                                    merge_ty_name(&mut val_ty_names, *dst, &inner);
+                                }
+                            }
+                        } else if matches!(callee.as_str(), "cell_get" | "__cell_get") && !args.is_empty() {
+                            if let Some(tn) = val_ty_names.get(&args[0]).cloned() {
+                                if let Some(inner) = extract_generic_arg(&tn, "Cell", 0) {
+                                    merge_ty_name(&mut val_ty_names, *dst, &inner);
+                                }
+                            }
+                        } else if callee == "chan_recv" && !args.is_empty() {
+                            if let Some(tn) = val_ty_names.get(&args[0]).cloned() {
+                                if let Some(inner) = extract_generic_arg(&tn, "Channel", 0) {
+                                    merge_ty_name(&mut val_ty_names, *dst, &inner);
+                                }
+                            }
                         }
                         if let Some(sig) = sigs.get(callee) {
                             for (ai, a) in args.iter().enumerate() {
@@ -925,6 +957,8 @@ pub(crate) fn infer_func_types(
                                 | "int_to_float"
                                 | "int_to_f32"
                                 | "__mir_to_f32"
+                                | "__mir_f16_to_f64"
+                                | "__mir_bf16_to_f64"
                                 | "float_to_f32"
                                 | "f32_to_f64"
                                 | "Float.from_bits"
@@ -935,7 +969,7 @@ pub(crate) fn infer_func_types(
                                 | "parse_f32"
                         ) {
                             val_tys.insert(*dst, KirScalar::F64);
-                        } else if matches!(callee.as_str(), "float_is_nan" | "is_finite") {
+                        } else if matches!(callee.as_str(), "float_is_nan" | "is_finite" | "ptr_is_null" | "future_poll") {
                             val_tys.insert(*dst, KirScalar::I1);
                         } else if matches!(
                             callee.as_str(),
@@ -973,6 +1007,7 @@ pub(crate) fn infer_func_types(
                                 | "__kova_list_data_ptr"
                                 | "__kova_fn_ptr"
                                 | "__make_closure"
+                                | "__kova_box_dyn"
                                 | "__cell_new"
                         ) {
                             val_tys.insert(*dst, KirScalar::Ptr);
@@ -1000,6 +1035,24 @@ pub(crate) fn infer_func_types(
                                 | "wrapping_add"
                                 | "wrapping_sub"
                                 | "wrapping_mul"
+                                | "saturating_add"
+                                | "saturating_sub"
+                                | "null_ptr"
+                                | "ptr_read"
+                                | "volatile_read"
+                                | "ptr_write"
+                                | "volatile_write"
+                                | "__ptr_add"
+                                | "ptr_of"
+                                | "mut_ptr_of"
+                                | "c_fn_ptr"
+                                | "__kova_dyn_data"
+                                | "__kova_dyn_vtid"
+                                | "__kova_dyn_set_data"
+                                | "yield_val"
+                                | "block_on"
+                                | "async_task"
+                                | "future_result"
                                 | "__mir_to_int"
                                 | "float_to_int"
                                 | "f32_to_bits"

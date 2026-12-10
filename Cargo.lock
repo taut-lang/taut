@@ -1484,6 +1484,7 @@ dependencies = [
  "taut-mir",
  "taut-pkg",
  "taut-polyglot",
+ "taut-rt",
  "taut-rt-src",
  "taut-syntax",
  "taut-verify",

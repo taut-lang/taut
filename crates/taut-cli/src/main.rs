@@ -165,7 +165,7 @@ fn subcommand_help(subcmd: &str) -> Option<&'static str> {
                taut build <file.taut|pkg_dir> [-o <out>] [OPTIONS]\n\n\
              OPTIONS:\n  \
                -o <path>                   Output binary, library, object, or `.wasm` path\n  \
-               --backend <llvm|kova>       Codegen backend (`llvm` default; `kova` for fast modular KIR codegen)\n  \
+               --backend <auto|kova|llvm>  Codegen backend (`auto` = Kova-first default; `kova` strict; `llvm` escape hatch)\n  \
                --opt <O0|O1|O2|O3|Os|Oz>   Optimization level (default: O3)\n  \
                --lib <static|shared|obj>   Build a C-ABI library (`--lib shared` hides internal runtime symbols)\n  \
                --no-runtime                With `--lib static`, omit bundling `taut_rt` for multi-lib co-linking\n  \
@@ -201,7 +201,7 @@ fn subcommand_help(subcmd: &str) -> Option<&'static str> {
              USAGE:\n  \
                taut test [file.taut|pkg_dir] [OPTIONS]\n\n\
              OPTIONS:\n  \
-               --backend <auto|jit|aot|mir>  Execution backend (default: auto)\n  \
+               --backend <auto|jit|aot|mir|kova>  Execution backend (default: auto)\n  \
                --filter <substr>             Run only tests whose name contains `<substr>`\n  \
                -r, --recursive               Discover and run tests recursively\n  \
                --no-leak-check               Skip per-test Perceus `live_objects == 0` assertion\n  \

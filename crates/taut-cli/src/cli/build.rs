@@ -535,7 +535,9 @@ pub(crate) fn cmd_build_aot(args: &[String]) -> ExitCode {
     let mut opts = taut_llvm::llvm_aot::BuildOptions::default();
     let mut emit_mir: Option<PathBuf> = None;
     let mut emit_kir: Option<PathBuf> = None;
-    let mut backend_spec = "llvm".to_string();
+    let mut backend_spec = env::var("TAUT_BACKEND")
+        .unwrap_or_else(|_| "auto".to_string())
+        .to_ascii_lowercase();
     let mut emit_msl: Option<PathBuf> = None;
     let mut emit_wgsl: Option<PathBuf> = None;
     let mut emit_webgpu: Option<PathBuf> = None;
@@ -806,15 +808,66 @@ pub(crate) fn cmd_build_aot(args: &[String]) -> ExitCode {
         return ExitCode::from(2);
     };
 
-    if backend_spec != "llvm" && backend_spec != "kova" {
-        eprintln!("unknown `--backend` `{}` (expected `llvm` or `kova`)", backend_spec);
+    if backend_spec != "auto" && backend_spec != "llvm" && backend_spec != "kova" {
+        eprintln!(
+            "unknown `--backend` `{}` (expected `auto`, `kova`, or `llvm`)",
+            backend_spec
+        );
         return ExitCode::from(2);
     }
 
     if let Some(ref ts) = target_spec {
         taut_syntax::set_active_target_cfg(Some(taut_syntax::TargetCfg::from_target_str(ts)));
     }
-    if backend_spec != "kova" {
+    let kova_target_supported = taut_llvm::kova::map_target_to_kova(
+        target_spec.as_deref(),
+        Path::new(&out_bin),
+    )
+    .is_ok();
+    let has_llvm_exclusive_flags = opts.emit_ll_path.is_some()
+        || opts.emit_header_path.is_some()
+        || emit_abi_json.is_some()
+        || emit_ts.is_some()
+        || emit_mjs.is_some()
+        || emit_swift.is_some()
+        || emit_kotlin.is_some()
+        || emit_go.is_some()
+        || emit_python.is_some()
+        || emit_napi.is_some()
+        || emit_cpp.is_some()
+        || emit_jni.is_some()
+        || emit_java.is_some()
+        || emit_rust.is_some()
+        || emit_zig.is_some()
+        || emit_modulemap.is_some()
+        || export_langs.is_some()
+        || emit_msl.is_some()
+        || emit_wgsl.is_some()
+        || emit_webgpu.is_some()
+        || emit_cuda.is_some()
+        || emit_spirv_glsl.is_some()
+        || emit_stablehlo.is_some()
+        || emit_mlir.is_some()
+        || opts.pgo_gen.is_some()
+        || opts.pgo_use.is_some()
+        || opts.no_runtime
+        || opts.strip_symbols
+        || opts.sysroot.is_some()
+        || opts.linker.is_some()
+        || opts.validate_lowering
+        || std::env::var("TAUT_SANITIZE").is_ok_and(|s| !s.trim().is_empty())
+        || std::env::var("TAUT_RT_LEGACY_C_PAL").as_deref() == Ok("1")
+        || matches!(
+            opts.output_kind,
+            taut_llvm::llvm_aot::OutputKind::StaticLib | taut_llvm::llvm_aot::OutputKind::SharedLib
+        );
+    let try_kova_first = backend_spec == "kova"
+        || (backend_spec == "auto"
+            && taut_llvm::kova::is_kova_available()
+            && !has_llvm_exclusive_flags
+            && kova_target_supported);
+
+    if !try_kova_first || backend_spec == "auto" {
         if let Some(tspec) = &target_spec {
             match taut_llvm::targets::resolve_target(tspec) {
                 Ok(rt) => {
@@ -824,11 +877,12 @@ pub(crate) fn cmd_build_aot(args: &[String]) -> ExitCode {
                     opts.target_triple = Some(rt.llvm_target.clone());
                     opts.resolved_target = Some(rt);
                 }
-                Err(e) => {
+                Err(e) if !try_kova_first => {
                     taut_syntax::set_active_target_cfg(None);
                     eprintln!("error: {}", e);
                     return ExitCode::from(2);
                 }
+                Err(_) => {}
             }
         }
     }
@@ -1009,50 +1063,71 @@ pub(crate) fn cmd_build_aot(args: &[String]) -> ExitCode {
         let _ = fs::write(p, taut_mir::format_mir(ssa_mir_ref));
         println!("Emitted Taut SSA/CFG MIR -> `{}`", p.display());
     }
-    if backend_spec == "kova" {
+    if try_kova_first {
+        let strict_kova = backend_spec == "kova";
         let t_kmir = std::time::Instant::now();
-        let (kova_mir, kova_meta) =
-            match taut_llvm::kova::prepare_ssa_mir_and_meta_for_kova(&prog, &report, target_spec.as_deref()) {
-                Ok(v) => v,
-                Err(e) => {
-                    eprintln!("Kova MIR lowering error: {}", e);
-                    return ExitCode::from(1);
-                }
-            };
+        let kova_prep =
+            taut_llvm::kova::prepare_ssa_mir_and_meta_for_kova(&prog, &report, target_spec.as_deref());
         let kmir_ms = t_kmir.elapsed().as_secs_f64() * 1000.0;
-        let kova_out_kind = match opts.output_kind {
-            taut_llvm::llvm_aot::OutputKind::Object => taut_llvm::kova::KovaOutputKind::Object,
-            taut_llvm::llvm_aot::OutputKind::StaticLib => {
-                taut_llvm::kova::KovaOutputKind::StaticLib
+        let kova_build_res = match kova_prep {
+            Ok((kova_mir, kova_meta)) => {
+                let kova_out_kind = match opts.output_kind {
+                    taut_llvm::llvm_aot::OutputKind::Object => {
+                        taut_llvm::kova::KovaOutputKind::Object
+                    }
+                    taut_llvm::llvm_aot::OutputKind::StaticLib => {
+                        taut_llvm::kova::KovaOutputKind::StaticLib
+                    }
+                    taut_llvm::llvm_aot::OutputKind::SharedLib => {
+                        taut_llvm::kova::KovaOutputKind::SharedLib
+                    }
+                    taut_llvm::llvm_aot::OutputKind::Executable => {
+                        taut_llvm::kova::KovaOutputKind::Executable
+                    }
+                };
+                let disk_cache_enabled = env::var("TAUT_NO_CACHE").as_deref() != Ok("1")
+                    && env::var("TAUT_NO_DISK_CACHE").as_deref() != Ok("1");
+                let kova_opts = taut_llvm::kova::KovaBuildOptions {
+                    module_name: mod_stem.clone(),
+                    opt_level: opts.opt_level.clone(),
+                    checked_overflow: opts.checked_overflow,
+                    debug_info: opts.debug_info,
+                    output_kind: kova_out_kind,
+                    target_spec: target_spec.clone(),
+                    emit_kir_path: emit_kir.clone(),
+                    build_cache_dir: if disk_cache_enabled {
+                        Some(taut_syntax::cache::build_cache_dir())
+                    } else {
+                        None
+                    },
+                    print_return_value: true,
+                    force_run_stats_main: false,
+                    extra_c_sources: opts.extra_c_sources.clone(),
+                    link_libs: opts.link_libs.clone(),
+                    link_dirs: opts.link_dirs.clone(),
+                    meta: Some(kova_meta),
+                };
+                taut_llvm::kova::compile_mir_with_kova(&kova_mir, Path::new(&out_bin), &kova_opts)
             }
-            taut_llvm::llvm_aot::OutputKind::SharedLib => {
-                taut_llvm::kova::KovaOutputKind::SharedLib
-            }
-            taut_llvm::llvm_aot::OutputKind::Executable => {
-                taut_llvm::kova::KovaOutputKind::Executable
-            }
+            Err(e) => Err(format!("Kova MIR lowering error: {}", e)),
         };
-        let kova_opts = taut_llvm::kova::KovaBuildOptions {
-            module_name: mod_stem.clone(),
-            opt_level: opts.opt_level.clone(),
-            checked_overflow: opts.checked_overflow,
-            output_kind: kova_out_kind,
-            target_spec: target_spec.clone(),
-            emit_kir_path: emit_kir.clone(),
-            print_return_value: true,
-            meta: Some(kova_meta),
-        };
-        return match taut_llvm::kova::compile_mir_with_kova(&kova_mir, Path::new(&out_bin), &kova_opts) {
+        match kova_build_res {
             Ok(art) => {
                 if let Some(kp) = &emit_kir {
-                    println!("Emitted Kova KIR v0.1 ({} bytes) -> `{}`", art.kir_bytes, kp.display());
+                    println!(
+                        "Emitted Kova KIR v0.1 ({} bytes) -> `{}`",
+                        art.kir_bytes,
+                        kp.display()
+                    );
                 }
+                let cache_tag = if art.cache_hit { "cache=1/1 obj" } else { "cache=0/1 obj" };
                 println!(
-                    "Kova Built `{}` -> `{}` ({} bytes, target={}, {} fn(s), {} bytes KIR, {} proofs verified, {} .nsw / {} .ovf ops, {} tailcalls)",
+                    "Kova Built `{}` -> `{}` ({} bytes, target={}, {}, {} fn(s), {} bytes KIR, {} proofs verified, {} .nsw / {} .ovf ops, {} tailcalls)",
                     file,
                     art.output_path,
                     art.binary_bytes,
                     art.target_name,
+                    cache_tag,
                     art.emitted_fns,
                     art.kir_bytes,
                     report.proofs.len(),
@@ -1078,13 +1153,19 @@ pub(crate) fn cmd_build_aot(args: &[String]) -> ExitCode {
                     }
                     println!("  total                 : {:>8.2} ms", total_ms);
                 }
-                ExitCode::SUCCESS
+                taut_syntax::cache::maybe_spawn_async_gc(&taut_syntax::cache::cache_root());
+                return ExitCode::SUCCESS;
             }
             Err(e) => {
-                eprintln!("Kova build failed: {}", e);
-                ExitCode::from(1)
+                if strict_kova || !taut_llvm::llvm_aot::has_clang() {
+                    eprintln!("Kova build failed: {}", e);
+                    return ExitCode::from(1);
+                }
+                if env::var("TAUT_VERBOSE_BACKEND").as_deref() == Ok("1") {
+                    eprintln!("note: Kova backend skipped ({}); falling back to LLVM AOT.", e);
+                }
             }
-        };
+        }
     }
     if let Some(p) = &emit_kir {
         let (kova_mir, kova_meta) =

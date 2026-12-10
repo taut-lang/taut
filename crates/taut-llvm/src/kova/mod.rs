@@ -8,15 +8,18 @@ pub mod driver;
 pub mod ffi_bridge;
 pub mod kbc;
 pub mod lower;
-pub mod prep;
+pub use taut_lower::kova_prep as prep;
 pub mod types;
 
 pub use driver::{
     KovaBuildArtifact, KovaBuildOptions, KovaOutputKind, KovaRunResult, KovaTarget,
-    compile_mir_with_kova, find_kova_binary, map_target_to_kova, prepare_ssa_mir_and_meta_for_kova,
-    prepare_ssa_mir_for_kova, run_mir_with_kova,
+    build_test_harness_with_kova, compile_mir_with_kova, find_kova_binary, map_target_to_kova,
+    prepare_ssa_mir_and_meta_for_kova, prepare_ssa_mir_for_kova, run_mir_with_kova,
 };
-pub use ffi_bridge::{find_libkova_path, try_compile_file_in_process};
+pub use ffi_bridge::{
+    find_libkova_path, is_kova_available, is_static_libkova_linked, try_compile_file_ex_in_process,
+    try_compile_file_in_process, try_jit_eval_0_in_process,
+};
 pub use kbc::encode_kir_text_to_kbc;
 pub use lower::{KirEmitOptions, KirModuleOutput, emit_kir_from_mir};
 pub use prep::{KovaProgramMeta, current_target_os_tag, extract_program_meta};
@@ -330,10 +333,9 @@ pub fn main() Int {
                 opt_level: "O2".into(),
                 checked_overflow: true,
                 output_kind: KovaOutputKind::Executable,
-                target_spec: None,
-                emit_kir_path: None,
                 print_return_value: true,
                 meta: Some(meta),
+                ..Default::default()
             };
             compile_mir_with_kova(&mir, &out_bin, &build_opts).expect("build step7 native binary");
             let out = std::process::Command::new(&out_bin)

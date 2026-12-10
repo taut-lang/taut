@@ -300,6 +300,14 @@ static inline int64_t taut_flat_pad_words(int64_t tag) {
 
 /* ===== Allocator & Ownership Mode ===== */
 #ifdef TAUT_JIT_RUNTIME
+/* Exported TLS sentinel (0x7FFFFFFFu != 0u) so AOT `--no-runtime` static libraries
+ * (e.g. `libkova.a`) linked into `taut` always route biased RC checks to thread-safe
+ * `taut_rc_inc`/`taut_rc_dec` without duplicating the runtime. */
+#ifdef _MSC_VER
+__declspec(thread) uint32_t taut_tls_owner_tid = 0x7FFFFFFFu;
+#else
+__thread uint32_t taut_tls_owner_tid = 0x7FFFFFFFu;
+#endif
 /* JIT Runtime Hooks implemented in Rust (`crates/taut-rt/src/perceus.rs`) */
 extern int64_t taut_jit_lookup_drop(int64_t tag, int64_t* out_is_inout);
 extern int64_t taut_rt_has_host_error(void);

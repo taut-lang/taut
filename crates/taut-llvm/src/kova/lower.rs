@@ -22,6 +22,16 @@ pub fn emit_kir_from_mir(
     if funcs.is_empty() {
         return Err("Kova backend: no reachable MIR functions to emit".to_string());
     }
+    if let Some(meta) = &opts.meta {
+        for f in &funcs {
+            if meta.async_fns.contains(&f.name) {
+                return Err(format!(
+                    "Kova backend: reachable `async fn` `{}` requires stackless coroutine frame lowering (not yet modeled in MIR)",
+                    f.name
+                ));
+            }
+        }
+    }
 
     let uses_taut_rt = detect_uses_taut_rt(&funcs)
         || opts
@@ -1037,8 +1047,8 @@ pub fn emit_kir_from_mir(
                             }
                             "Eq" | "Ne"
                                 if uses_taut_rt
-                                    && (emitted_tys.get(lhs) == Some(&KirScalar::Ptr)
-                                        || emitted_tys.get(rhs) == Some(&KirScalar::Ptr)) =>
+                                    && emitted_tys.get(lhs) == Some(&KirScalar::Ptr)
+                                    && emitted_tys.get(rhs) == Some(&KirScalar::Ptr) =>
                             {
                                 extern_decls.insert(
                                     "kova_taut_ptr_eq".to_string(),

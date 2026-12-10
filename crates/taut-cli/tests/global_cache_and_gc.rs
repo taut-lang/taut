@@ -381,7 +381,7 @@ pub fn main() Int {
         (&repo_c, &src_c, &bin_c),
     ] {
         let out = taut_cmd(&shared_cache)
-            .args(["build", src.to_str().unwrap(), "--opt", "O0", "-o", bin.to_str().unwrap()])
+            .args(["build", "--backend", "llvm", src.to_str().unwrap(), "--opt", "O0", "-o", bin.to_str().unwrap()])
             .current_dir(repo)
             .env("TAUT_CACHE_NO_AUTO_GC", "1")
             .output()
@@ -443,7 +443,7 @@ pub fn main() Int {
         (&repo_c, &src_c, &bin_c),
     ] {
         let out = taut_cmd(&shared_cache)
-            .args(["build", src.to_str().unwrap(), "--opt", "O0", "-o", bin.to_str().unwrap()])
+            .args(["build", "--backend", "llvm", src.to_str().unwrap(), "--opt", "O0", "-o", bin.to_str().unwrap()])
             .current_dir(repo)
             .env("TAUT_CACHE_NO_AUTO_GC", "1")
             .output()

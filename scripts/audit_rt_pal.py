@@ -502,10 +502,10 @@ def main() -> int:
         bin_pure = td / ("bench_pure.exe" if os.name == "nt" else "bench_pure")
         bin_legacy = td / ("bench_legacy.exe" if os.name == "nt" else "bench_legacy")
 
-        run([str(taut), "build", str(bench_file), "--opt", "O2", "-o", str(bin_pure)], base_env, "build bench pure-taut")
+        run([str(taut), "build", str(bench_file), "--backend", "llvm", "--opt", "O2", "-o", str(bin_pure)], base_env, "build bench pure-taut")
         leg_env = base_env.copy()
         leg_env["TAUT_RT_LEGACY_C_PAL"] = "1"
-        run([str(taut), "build", str(bench_file), "--opt", "O2", "-o", str(bin_legacy)], leg_env, "build bench legacy-c")
+        run([str(taut), "build", str(bench_file), "--backend", "llvm", "--opt", "O2", "-o", str(bin_legacy)], leg_env, "build bench legacy-c")
 
         pure_ms = time_binary_median_ms(bin_pure, rounds=5)
         legacy_ms = time_binary_median_ms(bin_legacy, rounds=5)

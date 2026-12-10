@@ -125,14 +125,15 @@ pub fn main() Int {
         .output()
         .expect("run taut build --profile-compile");
     let bld_out = String::from_utf8_lossy(&bld.stdout);
+    let has_backend_phases = (bld_out.contains("KIR emit") && bld_out.contains("kova compile"))
+        || (bld_out.contains("LLVM IR emit") && bld_out.contains("clang + link"));
     assert!(
         bld.status.success()
             && bld_out.contains("=== Compile Profile")
             && bld_out.contains("load + parse + expand")
             && bld_out.contains("verify (L0 + L1)")
             && bld_out.contains("SSA MIR lower")
-            && bld_out.contains("LLVM IR emit")
-            && bld_out.contains("clang + link")
+            && has_backend_phases
             && bld_out.contains("total"),
         "`taut build --profile-compile` failed:\nstdout={}\nstderr={}",
         bld_out,

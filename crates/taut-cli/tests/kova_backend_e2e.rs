@@ -642,3 +642,101 @@ pub fn main() Int {
 
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn cli_kova_default_backend_static_link_dyn_dispatch_parse_and_test_harness() {
+    if !taut_llvm::kova::is_kova_available() {
+        return;
+    }
+    let dir = temp_dir("kova_default_v10");
+    let src_path = dir.join("app.taut");
+    let out_bin = dir.join("app_bin");
+    let src = r#"
+pub interface Calc {
+    pure fn step(self, x Int) Int
+}
+
+pub record Plus { k Int }
+pub record Times { k Int }
+
+impl Calc for Plus {
+    pub pure fn step(self, x Int) Int { x + self.k }
+}
+impl Calc for Times {
+    pub pure fn step(self, x Int) Int { x * self.k }
+}
+
+pub type Small = Int where 1 <= self && self <= 10
+pub record Pair {
+    a Small
+    b Int where self > a
+}
+
+pub fn main() Int {
+    var ops List[dyn Calc] = []
+    ops = push(ops, Plus { k = 5 })
+    ops = push(ops, Times { k = 3 })
+    let v = ops[1].step(ops[0].step(7))
+    let p_ok = match Pair.parse(3, 8) {
+        Ok(p) => p.a + p.b
+        Err(c) => -c
+    }
+    let p_bad = match Pair.parse(9, 2) {
+        Ok(p) => p.a
+        Err(c) => c
+    }
+    let sat = (9223372036854775800).saturating_add(100)
+    assert sat == 9223372036854775807
+    // v = (7+5)*3 = 36, p_ok = 11, p_bad = 2 -> 49
+    v + p_ok + p_bad
+}
+"#;
+    let test_path = dir.join("app_test.taut");
+    let test_src = r#"
+@test
+fn kova_runtime_harness_test() {
+    var xs = [10, 20]
+    xs.push(30)
+    assert len(xs) == 3 && xs[2] == 30
+    let s = "kova" ++ "-default"
+    assert len(s) == 12
+}
+"#;
+    fs::write(&src_path, src).expect("write app.taut");
+    fs::write(&test_path, test_src).expect("write app_test.taut");
+
+    // 1. Default `taut build` (NO `--backend` flag!) uses Kova by default!
+    let mut bld_cmd = Command::new(taut_bin());
+    bld_cmd.args(["build", src_path.to_str().unwrap(), "-o", out_bin.to_str().unwrap()]);
+    if taut_llvm::kova::is_static_libkova_linked() {
+        bld_cmd.env("KOVA_BIN", "/nonexistent/kova");
+        bld_cmd.env("KOVA_LIB", "/nonexistent/libkova.dylib");
+    }
+    let bld = bld_cmd.output().expect("run default taut build");
+    let bld_out = String::from_utf8_lossy(&bld.stdout);
+    assert!(
+        bld.status.success() && bld_out.contains("Kova Built"),
+        "expected default `taut build` to use Kova:\nstdout:\n{}\nstderr:\n{}",
+        bld_out,
+        String::from_utf8_lossy(&bld.stderr)
+    );
+    let run = Command::new(&out_bin).output().expect("run built binary");
+    assert!(run.status.success());
+    let run_out = String::from_utf8_lossy(&run.stdout);
+    assert!(run_out.contains("main() => 49"), "got stdout: {}", run_out);
+
+    // 2. `taut test --backend kova` runs Perceus runtime-using tests cleanly!
+    let tst = Command::new(taut_bin())
+        .args(["test", "--backend", "kova", test_path.to_str().unwrap()])
+        .output()
+        .expect("run taut test --backend kova");
+    let tst_out = String::from_utf8_lossy(&tst.stdout);
+    assert!(
+        tst.status.success() && tst_out.contains("test kova_runtime_harness_test ... ok"),
+        "taut test --backend kova failed:\nstdout:\n{}\nstderr:\n{}",
+        tst_out,
+        String::from_utf8_lossy(&tst.stderr)
+    );
+
+    let _ = fs::remove_dir_all(&dir);
+}

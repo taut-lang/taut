@@ -80,6 +80,67 @@ pub(crate) fn try_eval_builtin_call(
             MirValue::Int(n) => Ok(Some(MirValue::Float((*n as f32) as f64))),
             other => Err(format!("cannot cast `{}` to Float32", other.format_taut_expr())),
         },
+        "__mir_to_bf16" if args.len() == 1 => {
+            let f = match &args[0] {
+                MirValue::Float(x) => *x as f32,
+                MirValue::Int(n) => *n as f32,
+                other => return Err(format!("cannot cast `{}` to BFloat16", other.format_taut_expr())),
+            };
+            let bits = f.to_bits();
+            let round = 0x7FFF_u32 + ((bits >> 16) & 1);
+            let bf16 = if f.is_nan() { 0x7FC0_u32 } else { bits.wrapping_add(round) >> 16 };
+            Ok(Some(MirValue::Int((bf16 & 0xFFFF) as i64)))
+        }
+        "__mir_bf16_to_f64" if args.len() == 1 => {
+            let raw = match &args[0] {
+                MirValue::Int(n) => (*n as u32) & 0xFFFF,
+                MirValue::Float(x) => return Ok(Some(MirValue::Float(*x))),
+                other => return Err(format!("cannot cast `{}` from BFloat16", other.format_taut_expr())),
+            };
+            Ok(Some(MirValue::Float(f32::from_bits(raw << 16) as f64)))
+        }
+        "__mir_to_f16" if args.len() == 1 => {
+            let f = match &args[0] {
+                MirValue::Float(x) => *x as f32,
+                MirValue::Int(n) => *n as f32,
+                other => return Err(format!("cannot cast `{}` to Float16", other.format_taut_expr())),
+            };
+            let b = f.to_bits();
+            let sign = ((b >> 16) & 0x8000) as u16;
+            let exp = ((b >> 23) & 0xFF) as i32;
+            let mant = b & 0x7FFFFF;
+            let h = if exp == 255 {
+                if mant != 0 { sign | 0x7E00 } else { sign | 0x7C00 }
+            } else {
+                let unbiased = exp - 127 + 15;
+                if unbiased >= 31 {
+                    sign | 0x7C00
+                } else if unbiased <= 0 {
+                    sign
+                } else {
+                    sign | ((unbiased as u16) << 10) | ((mant >> 13) as u16)
+                }
+            };
+            Ok(Some(MirValue::Int(h as i64)))
+        }
+        "__mir_f16_to_f64" if args.len() == 1 => {
+            let h = match &args[0] {
+                MirValue::Int(n) => (*n as u32) & 0xFFFF,
+                MirValue::Float(x) => return Ok(Some(MirValue::Float(*x))),
+                other => return Err(format!("cannot cast `{}` from Float16", other.format_taut_expr())),
+            };
+            let sign = (h & 0x8000) << 16;
+            let exp = (h >> 10) & 0x1F;
+            let mant = h & 0x03FF;
+            let f32_bits = if exp == 0 {
+                if mant == 0 { sign } else { ((mant as f32) * 2.0_f32.powi(-24)).to_bits() | sign }
+            } else if exp == 31 {
+                sign | 0x7F80_0000 | (mant << 13)
+            } else {
+                sign | ((exp + 112) << 23) | (mant << 13)
+            };
+            Ok(Some(MirValue::Float(f32::from_bits(f32_bits) as f64)))
+        }
         "sys_write_stdout" | "sys_write_stderr" if args.len() == 1 => {
             let text = match &args[0] {
                 MirValue::Text(s) => s.clone(),

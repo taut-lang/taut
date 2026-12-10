@@ -373,14 +373,14 @@ fn run_tests_via_kova(
     total_passed: &mut usize,
     total_failed: &mut usize,
 ) {
-    let kova_bin = match taut_llvm::kova::find_kova_binary() {
-        Ok(b) => b,
-        Err(e) => {
-            eprintln!("FAIL `{}`: {}", pkg.display(), e);
-            *total_failed += selected.len();
-            return;
-        }
-    };
+    if !taut_llvm::kova::is_kova_available() {
+        eprintln!(
+            "FAIL `{}`: Kova backend unavailable (no static `libkova.a`, `libkova.dylib`, or `kova` binary found)",
+            pkg.display()
+        );
+        *total_failed += selected.len();
+        return;
+    }
     let (mir, meta) = match taut_llvm::kova::prepare_ssa_mir_and_meta_for_kova(prog, report, None) {
         Ok(v) => v,
         Err(e) => {
@@ -393,30 +393,22 @@ fn run_tests_via_kova(
         .file_stem()
         .and_then(|s| s.to_str())
         .unwrap_or("taut_test");
-    let kir = match taut_llvm::kova::emit_kir_from_mir(
-        &mir,
-        &taut_llvm::kova::KirEmitOptions {
-            module_name: stem.to_string(),
-            checked_overflow: std::env::var("TAUT_UNCHECKED_OVERFLOW").as_deref() != Ok("1"),
-            rename_main_for_c_entry: false,
-            root_fns: Some(selected.to_vec()),
-            meta: Some(meta),
-        },
-    ) {
-        Ok(k) => k,
-        Err(e) => {
-            eprintln!("FAIL `{}` Kova KIR emit error: {}", pkg.display(), e);
-            *total_failed += selected.len();
-            return;
-        }
+    let checked_overflow = std::env::var("TAUT_UNCHECKED_OVERFLOW").as_deref() != Ok("1");
+    let opts = taut_llvm::kova::KovaBuildOptions {
+        module_name: stem.to_string(),
+        opt_level: "O0".to_string(),
+        checked_overflow,
+        output_kind: taut_llvm::kova::KovaOutputKind::Executable,
+        meta: Some(meta),
+        ..Default::default()
     };
-    let tmp_kir = std::env::temp_dir().join(format!(
-        "taut_kova_test_{}_{}.kir",
+    let bin_path = std::env::temp_dir().join(format!(
+        "taut_kova_test_bin_{}_{}",
         stem,
         std::process::id()
     ));
-    if let Err(e) = fs::write(&tmp_kir, &kir.kir_text) {
-        eprintln!("FAIL `{}` write temp KIR: {}", pkg.display(), e);
+    if let Err(e) = taut_llvm::kova::build_test_harness_with_kova(&mir, &bin_path, selected, &opts) {
+        eprintln!("FAIL `{}` Kova test build error: {}", pkg.display(), e);
         *total_failed += selected.len();
         return;
     }
@@ -426,29 +418,59 @@ fn run_tests_via_kova(
         pkg.display(),
         report.proofs.len()
     );
-    for tname in selected {
-        let t0 = std::time::Instant::now();
-        let out = Command::new(&kova_bin)
-            .args(["jit", tmp_kir.to_str().unwrap(), tname])
-            .output();
-        let ms = t0.elapsed().as_secs_f64() * 1000.0;
-        match out {
-            Ok(o) if o.status.success() => {
-                println!("  test {} ... ok ({:.2}ms)", tname, ms);
-                *total_passed += 1;
-            }
-            Ok(o) => {
-                let err = String::from_utf8_lossy(&o.stderr);
-                println!("  test {} ... FAILED ({:.2}ms): {}", tname, ms, err.trim());
-                *total_failed += 1;
-            }
+    let mut start_idx = 0usize;
+    while start_idx < selected.len() {
+        let out = match Command::new(&bin_path)
+            .args(["--from", &start_idx.to_string()])
+            .output()
+        {
+            Ok(o) => o,
             Err(e) => {
-                println!("  test {} ... FAILED: {}", tname, e);
-                *total_failed += 1;
+                eprintln!(
+                    "  test {} ... FAILED (exec error: {})",
+                    selected[start_idx], e
+                );
+                *total_failed += selected.len() - start_idx;
+                break;
+            }
+        };
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        let mut completed_up_to = start_idx;
+        for line in stdout.lines() {
+            if let Some(rest) = line.strip_prefix("@@TAUT_TEST_OK ") {
+                let parts: Vec<&str> = rest.split_whitespace().collect();
+                if parts.len() == 4
+                    && let (Ok(idx), Ok(us)) =
+                        (parts[0].parse::<usize>(), parts[1].parse::<i64>())
+                    && idx < selected.len()
+                {
+                    println!(
+                        "  test {} ... ok ({:.2}ms, kova)",
+                        selected[idx],
+                        (us as f64) / 1000.0
+                    );
+                    *total_passed += 1;
+                    completed_up_to = idx + 1;
+                }
+            } else {
+                println!("{}", line);
             }
         }
+        if out.status.success() && completed_up_to >= selected.len() {
+            break;
+        }
+        let fail_idx = completed_up_to.min(selected.len() - 1);
+        let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
+        let reason = if stderr.is_empty() {
+            format!("exited with status {}", out.status)
+        } else {
+            stderr.lines().next().unwrap_or("runtime failure").to_string()
+        };
+        eprintln!("  test {} ... FAILED ({})", selected[fail_idx], reason);
+        *total_failed += 1;
+        start_idx = fail_idx + 1;
     }
-    let _ = fs::remove_file(&tmp_kir);
+    let _ = fs::remove_file(&bin_path);
 }
 
 fn run_tests_via_mir(
