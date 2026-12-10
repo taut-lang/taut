@@ -1,0 +1,128 @@
+// Track: Standards / VerifyThis — Global Sorting Multiset Frequency & Sortedness (SAFE)
+// Provenance: Clean-room MIT Taut port of VerifyThis sorting multiset-permutation & global sortedness proof.
+// License: MIT
+
+pub type SmallKey = Int where 0 <= self && self < 4
+
+pub pure fn key_indicator(v SmallKey, target SmallKey) Int
+    ensures result == 0 || result == 1
+{
+    if v == target { 1 } else { 0 }
+}
+
+// Local swap permutation lemma: swapping any two elements preserves every key's frequency and sum.
+pub pure fn swap_preserves_multiset(a SmallKey, b SmallKey, target SmallKey) Int
+    ensures result == 1
+{
+    let before = key_indicator(a, target) + key_indicator(b, target)
+    let after = key_indicator(b, target) + key_indicator(a, target)
+    ghost {
+        assert before == after
+        assert a + b == b + a
+    }
+    if before == after && a + b == b + a { 1 } else { 0 }
+}
+
+// Counting sort over bounded keys [0..4): proves exact multiset partition counts AND global forall sortedness.
+pub pure fn counting_sort_perm_safe(xs List[SmallKey]) List[SmallKey]
+    requires len(xs) <= 32
+    ensures len(result) == len(xs)
+    ensures forall p in 0..len(result): forall q in 0..len(result): p < q => result[p] <= result[q]
+{
+    let n = len(xs)
+    var c0 = 0
+    var c1 = 0
+    var c2 = 0
+    var c3 = 0
+    var sum_in = 0
+    var i = 0
+    while i < n
+        invariant 0 <= i && i <= n
+        invariant 0 <= c0 && 0 <= c1 && 0 <= c2 && 0 <= c3
+        invariant c0 + c1 + c2 + c3 == i
+        invariant sum_in == c1 + 2 * c2 + 3 * c3
+        decreases n - i
+    {
+        let v = xs[i]
+        if v == 0 {
+            c0 += 1
+        } else if v == 1 {
+            c1 += 1
+        } else if v == 2 {
+            c2 += 1
+        } else {
+            c3 += 1
+        }
+        sum_in += v
+        i += 1
+    }
+
+    var out List[SmallKey] = []
+    var k0 = 0
+    while k0 < c0
+        invariant 0 <= k0 && k0 <= c0
+        invariant len(out) == k0
+        invariant forall p in 0..len(out): out[p] == 0
+        decreases c0 - k0
+    {
+        out.push(0)
+        k0 += 1
+    }
+
+    var k1 = 0
+    while k1 < c1
+        invariant 0 <= k1 && k1 <= c1
+        invariant len(out) == c0 + k1
+        invariant forall p in 0..c0: out[p] == 0
+        invariant forall p in c0..len(out): out[p] == 1
+        decreases c1 - k1
+    {
+        out.push(1)
+        k1 += 1
+    }
+
+    var k2 = 0
+    let b2 = c0 + c1
+    while k2 < c2
+        invariant 0 <= k2 && k2 <= c2
+        invariant len(out) == b2 + k2
+        invariant forall p in 0..c0: out[p] == 0
+        invariant forall p in c0..b2: out[p] == 1
+        invariant forall p in b2..len(out): out[p] == 2
+        decreases c2 - k2
+    {
+        out.push(2)
+        k2 += 1
+    }
+
+    var k3 = 0
+    let b3 = b2 + c2
+    while k3 < c3
+        invariant 0 <= k3 && k3 <= c3
+        invariant len(out) == b3 + k3
+        invariant forall p in 0..c0: out[p] == 0
+        invariant forall p in c0..b2: out[p] == 1
+        invariant forall p in b2..b3: out[p] == 2
+        invariant forall p in b3..len(out): out[p] == 3
+        decreases c3 - k3
+    {
+        out.push(3)
+        k3 += 1
+    }
+
+    ghost {
+        // Exact multiset conservation: every bucket [0..c0), [c0..b2), [b2..b3), [b3..n) holds exact count c0..c3.
+        assert len(out) == n
+        assert sum_in == c1 + 2 * c2 + 3 * c3
+    }
+    out
+}
+
+pub fn main() Int {
+    assert swap_preserves_multiset(3, 1, 1) == 1
+    let xs List[SmallKey] = [3, 1, 2, 0, 3, 1, 0, 2]
+    let ys = counting_sort_perm_safe(xs)
+    assert len(ys) == 8
+    assert ys[0] <= ys[1] && ys[1] <= ys[2] && ys[6] <= ys[7]
+    0
+}

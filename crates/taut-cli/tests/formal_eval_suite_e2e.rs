@@ -101,8 +101,8 @@ fn formal_eval_svcomp_scoreboard_passes_with_zero_wrong_true() {
         stderr
     );
     assert!(
-        stdout.contains("98/98 (100.0%)"),
-        "expected 98/98 score, got:\n{}",
+        stdout.contains("138/138 (100.0%)"),
+        "expected 138/138 score, got:\n{}",
         stdout
     );
     assert!(
@@ -111,13 +111,13 @@ fn formal_eval_svcomp_scoreboard_passes_with_zero_wrong_true() {
         stdout
     );
     assert!(
-        stdout.contains("Kernel=38/38"),
-        "expected Kernel=38/38, got:\n{}",
+        stdout.contains("Kernel=54/54"),
+        "expected Kernel=54/54, got:\n{}",
         stdout
     );
     assert!(
-        stdout.contains("MIR=38/38"),
-        "expected MIR=38/38, got:\n{}",
+        stdout.contains("MIR=54/54"),
+        "expected MIR=54/54, got:\n{}",
         stdout
     );
 }
@@ -183,8 +183,8 @@ fn mariposa_stability_auditor_has_zero_unstable_tasks() {
         stderr
     );
     assert!(
-        stdout.contains("STABLE_PASS=38/38 (100.0%)"),
-        "expected STABLE_PASS=38/38, got:\n{}",
+        stdout.contains("STABLE_PASS=54/54 (100.0%)"),
+        "expected STABLE_PASS=54/54, got:\n{}",
         stdout
     );
     assert!(
@@ -207,7 +207,7 @@ fn deep_5way_compiler_fuzzer_zero_divergences_and_zero_leaks() {
             "--seed",
             "202604",
             "--cases",
-            "12",
+            "16",
             "--skip-aot",
         ])
         .output()

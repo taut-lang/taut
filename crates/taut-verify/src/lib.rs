@@ -133,7 +133,21 @@ pub fn audit_ast_mir_differential_strict(
 pub fn verify_program_hybrid(
     program: &taut_syntax::Program,
 ) -> (CheckReport, HybridVerifySummary) {
-    let mut report = checker::check_program(program);
+    verify_program_hybrid_with_options(program, false)
+}
+
+/// Variant of [`verify_program_hybrid`] with explicit `--strict-overflow` alignment,
+/// ensuring combining `--mir-verify` and `--strict-overflow` never drops strict
+/// signed/unsigned arithmetic overflow checks.
+pub fn verify_program_hybrid_with_options(
+    program: &taut_syntax::Program,
+    strict_overflow: bool,
+) -> (CheckReport, HybridVerifySummary) {
+    let mut report = if strict_overflow {
+        checker::check_program_strict_overflow(program)
+    } else {
+        checker::check_program(program)
+    };
     let (mir_diags, summary) = taut_prove::mir_verify::run_mir_hybrid_pass(program);
     if !mir_diags.is_empty() {
         report.ok = false;

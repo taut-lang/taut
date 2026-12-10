@@ -1,0 +1,62 @@
+// Track: Standards / Financial & FIX Protocol — Exact Basis-Points Fee Split Conservation (SAFE)
+// Provenance: Clean-room MIT Taut port of FIX/settlement integer basis-point (1 bps = 1/10000) fee conservation.
+// License: MIT
+
+pub type Cents = Int where 0 <= self && self <= 1000000000000
+pub type BasisPoints = Int where 0 <= self && self <= 10000
+
+pub record SettlementSplit {
+    gross Cents
+    fee Cents
+    net Cents
+    where net + fee == gross && fee <= gross
+}
+
+// Exact integer settlement split: no floating-point rounding drift, strict money conservation `net + fee == gross`.
+pub pure fn split_fee_bps(gross Cents, fee_bps BasisPoints) SettlementSplit
+    ensures result.gross == gross
+    ensures result.net + result.fee == gross
+    ensures 0 <= result.fee && result.fee <= gross
+{
+    let fee = (gross * fee_bps) / 10000
+    let net = gross - fee
+    SettlementSplit { gross = gross, fee = fee, net = net }
+}
+
+// Multi-leg batch settlement: total fees + total nets strictly equal total gross across all orders.
+pub pure fn batch_settle_conservation(orders List[Cents], fee_bps BasisPoints) Int
+    requires len(orders) <= 1000
+    ensures result >= 0
+{
+    let n = len(orders)
+    var i = 0
+    var tot_gross = 0
+    var tot_fee = 0
+    var tot_net = 0
+    while i < n
+        invariant 0 <= i && i <= n
+        invariant 0 <= tot_gross && tot_gross <= i * 1000000000000
+        invariant 0 <= tot_fee && tot_fee <= tot_gross
+        invariant 0 <= tot_net && tot_net <= tot_gross
+        invariant tot_net + tot_fee == tot_gross
+        decreases n - i
+    {
+        let s = split_fee_bps(orders[i], fee_bps)
+        tot_gross += s.gross
+        tot_fee += s.fee
+        tot_net += s.net
+        i += 1
+    }
+    ghost {
+        assert tot_net + tot_fee == tot_gross
+    }
+    tot_gross
+}
+
+pub fn main() Int {
+    let s = split_fee_bps(100000, 25)
+    assert s.fee == 250 && s.net == 99750 && s.net + s.fee == 100000
+    let batch List[Cents] = [10000, 25000, 50000, 12345]
+    assert batch_settle_conservation(batch, 30) == 97345
+    0
+}

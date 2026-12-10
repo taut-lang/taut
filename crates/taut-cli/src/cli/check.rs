@@ -147,7 +147,8 @@ pub(crate) fn cmd_check(args: &[String]) -> ExitCode {
     let t_start = std::time::Instant::now();
     let mut mir_summary: Option<taut_verify::HybridVerifySummary> = None;
     let (report, disk_cache_hit) = if mir_verify_mode {
-        let (rep, msum) = taut_verify::verify_program_hybrid(&prog);
+        let (rep, msum) =
+            taut_verify::verify_program_hybrid_with_options(&prog, strict_overflow_mode);
         mir_summary = Some(msum);
         (rep, false)
     } else if strict_overflow_mode {

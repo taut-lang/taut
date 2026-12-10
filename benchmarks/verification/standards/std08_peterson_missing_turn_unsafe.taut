@@ -1,0 +1,66 @@
+// Track: Standards / Concurrency — Broken Peterson Algorithm Omitting Turn Handoff (UNSAFE)
+// Provenance: Clean-room MIT negative control: omitting `turn` allows both threads in CS simultaneously.
+// License: MIT
+
+import std.verify
+
+pub enum BadPetEv {
+    T0Flag
+    T0Enter
+    T1Flag
+    T1Enter
+}
+
+pub enum BadPetRej {
+    Blocked
+}
+
+pub record BadPetState {
+    flag0 Bool
+    flag1 Bool
+    pc0 Int
+    pc1 Int
+    where 0 <= pc0 && pc0 <= 2 && 0 <= pc1 && pc1 <= 2
+}
+
+pub pure fn init_bad_pet() BadPetState {
+    BadPetState { flag0 = false, flag1 = false, pc0 = 0, pc1 = 0 }
+}
+
+pub pure fn bad_pet_evs(s BadPetState) List[BadPetEv] {
+    [T0Flag, T0Enter, T1Flag, T1Enter]
+}
+
+pub pure fn inv_bad_mutex(s BadPetState) Bool {
+    !(s.pc0 == 2 && s.pc1 == 2)
+}
+
+// BUG: checks `!flag1` BEFORE setting `flag0` (or without tie-breaker `turn`), allowing `pc0 == 2 && pc1 == 2`!
+@verify.model_check(
+    name = "bad_peterson_must_fail",
+    init = init_bad_pet,
+    events = bad_pet_evs,
+    invariants = [inv_bad_mutex],
+    max_states = 64
+)
+impl StateMachine for BadPetState {
+    type Event = BadPetEv
+    type Rejection = BadPetRej
+
+    pub pure fn step(self, ev BadPetEv) Result[BadPetState, BadPetRej] {
+        match ev {
+            T0Flag => if self.pc0 == 0 && !self.flag1 {
+                Ok(BadPetState { flag0 = self.flag0, flag1 = self.flag1, pc0 = 1, pc1 = self.pc1 })
+            } else { Err(Blocked) }
+            T0Enter => if self.pc0 == 1 {
+                Ok(BadPetState { flag0 = true, flag1 = self.flag1, pc0 = 2, pc1 = self.pc1 })
+            } else { Err(Blocked) }
+            T1Flag => if self.pc1 == 0 && !self.flag0 {
+                Ok(BadPetState { flag0 = self.flag0, flag1 = self.flag1, pc0 = self.pc0, pc1 = 1 })
+            } else { Err(Blocked) }
+            T1Enter => if self.pc1 == 1 {
+                Ok(BadPetState { flag0 = self.flag0, flag1 = true, pc0 = self.pc0, pc1 = 2 })
+            } else { Err(Blocked) }
+        }
+    }
+}

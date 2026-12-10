@@ -504,6 +504,174 @@ pub fn main() Int {{
     return DeepCase(cid, "ieee754_records", fault, src)
 
 
+def gen_recursive_adt_tuple(rng: random.Random, cid: int, fault: bool) -> DeepCase:
+    n_rec = rng.randint(4, 14)
+    base_val = rng.randint(1, 20)
+    delta = rng.randint(2, 9)
+    if fault:
+        # Fault: recursive postcondition violated (`ensures result >= n * 100` fails when n == 1)
+        rec_ens = "ensures result >= n * 100"
+    else:
+        rec_ens = "ensures 0 <= result && result <= n * 64"
+    src = f"""
+pub record Chunk_{cid} {{
+    lo Int
+    hi Int
+    where 0 <= lo && lo <= hi && hi <= 10000
+}}
+
+pub enum Msg_{cid} {{
+    Data(Chunk_{cid})
+    Empty
+}}
+
+pub pure fn pair_order_{cid}(a Int, b Int) (Int, Int)
+    requires 0 <= a && a <= 1000
+    requires 0 <= b && b <= 1000
+    ensures 0 <= result.0 && result.0 <= result.1 && result.1 <= 1000
+{{
+    if a <= b {{ (a, b) }} else {{ (b, a) }}
+}}
+
+pub pure fn sum_down_{cid}(n Int) Int
+    requires 0 <= n && n <= 32
+    decreases n
+    {rec_ens}
+{{
+    if n == 0 {{
+        0
+    }} else {{
+        let sub = sum_down_{cid}(n - 1)
+        n + sub
+    }}
+}}
+
+pub pure fn bump_chunk_{cid}(inout c Chunk_{cid}, d Int) Int
+    requires 0 <= d && d <= 20
+    requires c.hi + d <= 10000
+    ensures c.lo == old(c.lo) + d && c.hi == old(c.hi) + d
+    ensures result == c.hi - c.lo
+    ensures 0 <= result && result <= 10000
+{{
+    mutate c {{
+        c.lo = c.lo + d
+        c.hi = c.hi + d
+    }}
+    c.hi - c.lo
+}}
+
+pub fn eval_msg_{cid}(m Msg_{cid}) Int {{
+    let Data(c) = m else {{
+        return 0
+    }}
+    if c.hi > 9000 {{
+        return 0
+    }}
+    var cur = c
+    let span = bump_chunk_{cid}(cur, {delta})
+    let s = sum_down_{cid}({n_rec})
+    span + s + cur.hi
+}}
+
+pub fn compute_{cid}() Int {{
+    let p = pair_order_{cid}({base_val + delta * 3}, {base_val})
+    let (lo, hi) = p
+    if lo < 0 || lo > hi || hi > 1000 {{
+        return 0
+    }}
+    let c = Chunk_{cid} {{ lo = lo, hi = hi }}
+    let r1 = eval_msg_{cid}(Data(c))
+    let r2 = eval_msg_{cid}(Empty)
+    r1.wrapping_add(r2)
+}}
+
+@test
+fn test_deep_{cid}() {{
+    let v = compute_{cid}()
+    assert v == compute_{cid}()
+}}
+
+pub fn main() Int {{
+    print("CHECKSUM=" ++ Text.from_int(compute_{cid}()))
+    0
+}}
+"""
+    return DeepCase(cid, "recursive_adt_tuple", fault, src)
+
+
+def gen_cert_bitvec_loops(rng: random.Random, cid: int, fault: bool) -> DeepCase:
+    n_buf = rng.randint(6, 18)
+    seed_v = rng.randint(1, 50)
+    sh = rng.randint(1, 7)
+    div_v = rng.randint(2, 9)
+    if fault:
+        # Fault: CWE-190/SEI CERT out-of-range shift `>> 64` on 64-bit Int caught under --strict-overflow!
+        shift_stmt = "let bad_s = acc >> 64\n        acc = acc.wrapping_add(bad_s)"
+    else:
+        shift_stmt = f"let shifted = ((buf[i] & 255) << {sh}) ^ (i * 3)\n        acc = acc.wrapping_add(shifted)"
+    src = f"""
+pub pure fn safe_div_opt_{cid}(a Int, b Int) Option[Int]
+    requires -100000 <= a && a <= 100000
+    requires -1000 <= b && b <= 1000
+    ensures match result {{
+        Some(q) => b != 0 && q == a / b
+        None => b == 0
+    }}
+{{
+    if b == 0 {{
+        None
+    }} else {{
+        Some(a / b)
+    }}
+}}
+
+pub pure fn scan_bitvec_{cid}(n Int, seed Int) Int
+    requires 1 <= n && n <= 32
+    requires 0 <= seed && seed <= 100
+{{
+    var buf = List.filled(n, seed)
+    var i = 0
+    var acc = 0
+    while i < n
+        invariant 0 <= i && i <= n
+        invariant len(buf) == n
+        decreases n - i
+    {{
+        let cur = buf[i]
+        let u16 UInt16 = ((cur & 255) as UInt16) + ((i & 31) as UInt16)
+        buf[i] = (u16 as Int) & 511
+        {shift_stmt}
+        let q = match safe_div_opt_{cid}(buf[i], {div_v}) {{
+            Some(v) => v
+            None => 0
+        }}
+        acc = acc.wrapping_add(q)
+        if i == n - 1 {{
+            break
+        }}
+        i += 1
+    }}
+    acc
+}}
+
+pub fn compute_{cid}() Int {{
+    scan_bitvec_{cid}({n_buf}, {seed_v}).wrapping_add(scan_bitvec_{cid}({max(2, n_buf // 2)}, {seed_v + 3}))
+}}
+
+@test
+fn test_deep_{cid}() {{
+    let v = compute_{cid}()
+    assert v == compute_{cid}()
+}}
+
+pub fn main() Int {{
+    print("CHECKSUM=" ++ Text.from_int(compute_{cid}()))
+    0
+}}
+"""
+    return DeepCase(cid, "cert_bitvec_loops", fault, src)
+
+
 GENERATORS = [
     gen_generic_enum_match,
     gen_linear_rc_pressure,
@@ -511,6 +679,8 @@ GENERATORS = [
     gen_pack_bits_comptime,
     gen_list_cow_aliasing,
     gen_ieee754_records,
+    gen_recursive_adt_tuple,
+    gen_cert_bitvec_loops,
 ]
 
 
@@ -553,7 +723,8 @@ def main() -> int:
         tdir = Path(td)
         for i in range(args.cases):
             gen = GENERATORS[i % len(GENERATORS)]
-            is_fault = (i % 4 == 3)
+            # Rotate fault phase per round so every family exercises BOTH sound & injected-fault cases
+            is_fault = ((i + (i // len(GENERATORS))) % 4 == 3)
             case = gen(rng, i, is_fault)
             fpath = tdir / f"deep_{i}_{case.family}.taut"
             fpath.write_text(case.source, encoding="utf-8")

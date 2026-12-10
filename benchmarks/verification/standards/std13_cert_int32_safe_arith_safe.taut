@@ -1,0 +1,54 @@
+// Track: Standards / SEI CERT-C — INT30-C & INT32-C Overflow-Safe Integer Arithmetic (SAFE)
+// Provenance: Clean-room MIT Taut port of SEI CERT C Coding Standard INT30-C (unsigned) & INT32-C (signed).
+// License: MIT
+
+pub type CertU32 = Int where 0 <= self && self <= 4294967295
+pub type CertI32 = Int where -2147483648 <= self && self <= 2147483647
+
+// SEI CERT INT30-C: saturating unsigned 32-bit addition without wraparound.
+pub pure fn cert_u32_sat_add(a CertU32, b CertU32) CertU32
+    ensures result >= a && result >= b
+    ensures (a + b <= 4294967295) => result == a + b
+    ensures (a + b > 4294967295) => result == 4294967295
+{
+    if a > 4294967295 - b {
+        4294967295
+    } else {
+        a + b
+    }
+}
+
+// SEI CERT INT32-C: checked signed 32-bit addition preventing signed overflow UB.
+pub pure fn cert_i32_checked_add(a CertI32, b CertI32) Option[CertI32]
+    ensures match result {
+    Some(v) => v == a + b
+    None => a + b > 2147483647 || a + b < -2147483648
+}
+{
+    if b > 0 && a > 2147483647 - b {
+        None
+    } else if b < 0 && a < -2147483648 - b {
+        None
+    } else {
+        Some(a + b)
+    }
+}
+
+// SEI CERT INT32-C: checked signed 32-bit division guarding BOTH div-by-zero AND INT32_MIN / -1.
+pub pure fn cert_i32_checked_div(a CertI32, b CertI32) Option[CertI32] {
+    if b == 0 || (a == -2147483648 && b == -1) {
+        None
+    } else {
+        Some(a / b)
+    }
+}
+
+pub fn main() Int {
+    assert cert_u32_sat_add(4000000000, 500000000) == 4294967295
+    assert cert_u32_sat_add(100, 200) == 300
+    assert match cert_i32_checked_add(2147483647, 1) { None => true, Some(_) => false }
+    assert match cert_i32_checked_add(10, 20) { Some(v) => v == 30, None => false }
+    assert match cert_i32_checked_div(-2147483648, -1) { None => true, Some(_) => false }
+    assert match cert_i32_checked_div(42, 6) { Some(v) => v == 7, None => false }
+    0
+}

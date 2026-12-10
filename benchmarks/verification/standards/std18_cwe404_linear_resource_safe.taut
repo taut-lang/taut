@@ -1,0 +1,51 @@
+// Track: Standards / CWE-404 & CWE-415 — Linear File Transaction Commit/Rollback (SAFE)
+// Provenance: Clean-room MIT Taut port of CWE-404 (resource leak) & CWE-415 (double-free) prevention via linear types.
+// License: MIT
+
+pub type TxnErrCode = Int where self == 1 || self == 2
+
+pub const ERR_WRITE_FAILED TxnErrCode = 1
+pub const ERR_VALIDATION_FAILED TxnErrCode = 2
+
+pub linear record FileTxn {
+    fd Int
+    written Int
+}
+
+impl FileTxn {
+    pub fn commit(self) Result[Int, TxnErrCode]
+        requires self.fd >= 0 && 0 <= self.written && self.written <= 1048576
+        ensures match result { Ok(n) => n == self.written, Err(_) => false }
+    {
+        Ok(self.written)
+    }
+
+    pub fn rollback(self, err TxnErrCode) Result[Int, TxnErrCode]
+        ensures match result { Ok(_) => false, Err(e) => e == err }
+    {
+        Err(err)
+    }
+}
+
+// Every branch MUST consume `tx` exactly once (no leak on early error, no double-close).
+pub fn execute_file_txn(fd Int, bytes Int, disk_ok Bool, valid Bool) Result[Int, TxnErrCode]
+    requires fd >= 0 && 0 <= bytes && bytes <= 1048576
+    ensures (disk_ok && valid) => match result { Ok(n) => n == bytes, Err(_) => false }
+    ensures (!disk_ok || !valid) => match result { Ok(_) => false, Err(_) => true }
+{
+    let tx = FileTxn { fd = fd, written = bytes }
+    if !disk_ok {
+        return tx.rollback(ERR_WRITE_FAILED)
+    }
+    if !valid {
+        return tx.rollback(ERR_VALIDATION_FAILED)
+    }
+    tx.commit()
+}
+
+pub fn main() Int {
+    assert match execute_file_txn(3, 512, true, true) { Ok(n) => n == 512, Err(_) => false }
+    assert match execute_file_txn(3, 512, false, true) { Err(e) => e == ERR_WRITE_FAILED, _ => false }
+    assert match execute_file_txn(3, 512, true, false) { Err(e) => e == ERR_VALIDATION_FAILED, _ => false }
+    0
+}

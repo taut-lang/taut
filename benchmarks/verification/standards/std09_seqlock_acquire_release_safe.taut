@@ -1,0 +1,226 @@
+// Track: Standards / Concurrency — Linux Kernel Seqlock Acquire/Release Protocol (SAFE)
+// Provenance: Clean-room MIT Taut port of Linux Kernel Seqlock optimistic read/write sequence protocol.
+// License: MIT
+
+import std.verify
+
+// Seqlock invariant:
+// - Writer increments `seq` to odd before mutating `(payload_a, payload_b)`, then increments `seq` to even after writing.
+// - Reader snapshots `r_start` (must be even), loads both payload halves, then validates `seq == r_start` (even) to commit.
+// - Safety property: a committed read (`r_committed == true`) NEVER observes a torn pair (`r_a != r_b`).
+pub enum SeqEv {
+    WriterBegin
+    WriterWriteA
+    WriterWriteB
+    WriterEnd
+    ReaderSnap
+    ReaderReadA
+    ReaderReadB
+    ReaderValidate
+    ReaderReset
+}
+
+pub enum SeqRej {
+    Blocked
+}
+
+pub record SeqlockState {
+    seq Int
+    payload_a Int
+    payload_b Int
+    w_pc Int
+    r_pc Int
+    r_start Int
+    r_a Int
+    r_b Int
+    r_committed Bool
+    where 0 <= seq && seq <= 6
+        && 0 <= payload_a && payload_a <= 3
+        && 0 <= payload_b && payload_b <= 3
+        && 0 <= w_pc && w_pc <= 3
+        && 0 <= r_pc && r_pc <= 3
+        && 0 <= r_start && r_start <= 6
+        && 0 <= r_a && r_a <= 3
+        && 0 <= r_b && r_b <= 3
+}
+
+pub pure fn init_seqlock() SeqlockState {
+    SeqlockState {
+        seq = 0,
+        payload_a = 0,
+        payload_b = 0,
+        w_pc = 0,
+        r_pc = 0,
+        r_start = 0,
+        r_a = 0,
+        r_b = 0,
+        r_committed = false
+    }
+}
+
+pub pure fn seqlock_evs(s SeqlockState) List[SeqEv] {
+    [
+        WriterBegin,
+        WriterWriteA,
+        WriterWriteB,
+        WriterEnd,
+        ReaderSnap,
+        ReaderReadA,
+        ReaderReadB,
+        ReaderValidate,
+        ReaderReset
+    ]
+}
+
+pub pure fn inv_no_torn_committed_read(s SeqlockState) Bool {
+    !s.r_committed || s.r_a == s.r_b
+}
+
+pub pure fn inv_even_seq_means_consistent_payload(s SeqlockState) Bool {
+    (s.seq % 2 != 0) || s.payload_a == s.payload_b
+}
+
+@verify.model_check(
+    name = "linux_seqlock_safety",
+    init = init_seqlock,
+    events = seqlock_evs,
+    invariants = [inv_no_torn_committed_read, inv_even_seq_means_consistent_payload],
+    max_states = 512
+)
+impl StateMachine for SeqlockState {
+    type Event = SeqEv
+    type Rejection = SeqRej
+
+    pub pure fn step(self, ev SeqEv) Result[SeqlockState, SeqRej] {
+        match ev {
+            WriterBegin => if self.w_pc == 0 && self.seq <= 4 && self.payload_a < 3 && self.payload_b < 3 {
+                Ok(SeqlockState {
+                        seq = self.seq + 1,
+                        payload_a = self.payload_a,
+                        payload_b = self.payload_b,
+                        w_pc = 1,
+                        r_pc = self.r_pc,
+                        r_start = self.r_start,
+                        r_a = self.r_a,
+                        r_b = self.r_b,
+                        r_committed = self.r_committed
+                })
+            } else { Err(Blocked) }
+            WriterWriteA => if self.w_pc == 1 && self.payload_a < 3 {
+                Ok(SeqlockState {
+                        seq = self.seq,
+                        payload_a = self.payload_a + 1,
+                        payload_b = self.payload_b,
+                        w_pc = 2,
+                        r_pc = self.r_pc,
+                        r_start = self.r_start,
+                        r_a = self.r_a,
+                        r_b = self.r_b,
+                        r_committed = self.r_committed
+                })
+            } else { Err(Blocked) }
+            WriterWriteB => if self.w_pc == 2 && self.payload_b < 3 {
+                Ok(SeqlockState {
+                        seq = self.seq,
+                        payload_a = self.payload_a,
+                        payload_b = self.payload_b + 1,
+                        w_pc = 3,
+                        r_pc = self.r_pc,
+                        r_start = self.r_start,
+                        r_a = self.r_a,
+                        r_b = self.r_b,
+                        r_committed = self.r_committed
+                })
+            } else { Err(Blocked) }
+            WriterEnd => if self.w_pc == 3 && self.seq < 6 {
+                Ok(SeqlockState {
+                        seq = self.seq + 1,
+                        payload_a = self.payload_a,
+                        payload_b = self.payload_b,
+                        w_pc = 0,
+                        r_pc = self.r_pc,
+                        r_start = self.r_start,
+                        r_a = self.r_a,
+                        r_b = self.r_b,
+                        r_committed = self.r_committed
+                })
+            } else { Err(Blocked) }
+            ReaderSnap => if self.r_pc == 0 && (self.seq % 2 == 0) {
+                Ok(SeqlockState {
+                        seq = self.seq,
+                        payload_a = self.payload_a,
+                        payload_b = self.payload_b,
+                        w_pc = self.w_pc,
+                        r_pc = 1,
+                        r_start = self.seq,
+                        r_a = 0,
+                        r_b = 0,
+                        r_committed = false
+                })
+            } else { Err(Blocked) }
+            ReaderReadA => if self.r_pc == 1 {
+                Ok(SeqlockState {
+                        seq = self.seq,
+                        payload_a = self.payload_a,
+                        payload_b = self.payload_b,
+                        w_pc = self.w_pc,
+                        r_pc = 2,
+                        r_start = self.r_start,
+                        r_a = self.payload_a,
+                        r_b = self.r_b,
+                        r_committed = false
+                })
+            } else { Err(Blocked) }
+            ReaderReadB => if self.r_pc == 2 {
+                Ok(SeqlockState {
+                        seq = self.seq,
+                        payload_a = self.payload_a,
+                        payload_b = self.payload_b,
+                        w_pc = self.w_pc,
+                        r_pc = 3,
+                        r_start = self.r_start,
+                        r_a = self.r_a,
+                        r_b = self.payload_b,
+                        r_committed = false
+                })
+            } else { Err(Blocked) }
+            ReaderValidate => if self.r_pc == 3 {
+                let ok = self.seq == self.r_start
+                Ok(SeqlockState {
+                        seq = self.seq,
+                        payload_a = self.payload_a,
+                        payload_b = self.payload_b,
+                        w_pc = self.w_pc,
+                        r_pc = 0,
+                        r_start = self.r_start,
+                        r_a = self.r_a,
+                        r_b = self.r_b,
+                        r_committed = ok
+                })
+            } else { Err(Blocked) }
+            ReaderReset => if self.r_committed {
+                Ok(SeqlockState {
+                        seq = self.seq,
+                        payload_a = self.payload_a,
+                        payload_b = self.payload_b,
+                        w_pc = self.w_pc,
+                        r_pc = self.r_pc,
+                        r_start = self.r_start,
+                        r_a = self.r_a,
+                        r_b = self.r_b,
+                        r_committed = false
+                })
+            } else { Err(Blocked) }
+        }
+    }
+}
+
+pub fn main() Int {
+    let s0 = init_seqlock()
+    let s1 = match s0.step(ReaderSnap) { Ok(v) => v, Err(_) => s0 }
+    let s2 = match s1.step(ReaderReadA) { Ok(v) => v, Err(_) => s1 }
+    let s3 = match s2.step(ReaderReadB) { Ok(v) => v, Err(_) => s2 }
+    let s4 = match s3.step(ReaderValidate) { Ok(v) => v, Err(_) => s3 }
+    assert inv_no_torn_committed_read(s4) && inv_even_seq_means_consistent_payload(s4)
+    0
+}

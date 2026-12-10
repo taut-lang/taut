@@ -1,0 +1,92 @@
+// Track: Standards / Concurrency — Peterson's Mutual Exclusion Algorithm (SAFE)
+// Provenance: Clean-room MIT Taut port of Peterson (1981) 2-thread mutual exclusion verified via model checking.
+// License: MIT
+
+import std.verify
+
+// pc values: 0 = idle, 1 = set_flag_done, 2 = set_turn_done, 3 = in_critical_section
+pub enum PetEv {
+    T0SetFlag
+    T0SetTurn
+    T0Enter
+    T0Exit
+    T1SetFlag
+    T1SetTurn
+    T1Enter
+    T1Exit
+}
+
+pub enum PetRej {
+    Blocked
+}
+
+pub record PetersonState {
+    flag0 Bool
+    flag1 Bool
+    turn Int
+    pc0 Int
+    pc1 Int
+    where (turn == 0 || turn == 1) && 0 <= pc0 && pc0 <= 3 && 0 <= pc1 && pc1 <= 3
+}
+
+pub pure fn init_peterson() PetersonState {
+    PetersonState { flag0 = false, flag1 = false, turn = 0, pc0 = 0, pc1 = 0 }
+}
+
+pub pure fn peterson_evs(s PetersonState) List[PetEv] {
+    [T0SetFlag, T0SetTurn, T0Enter, T0Exit, T1SetFlag, T1SetTurn, T1Enter, T1Exit]
+}
+
+pub pure fn inv_mutual_exclusion(s PetersonState) Bool {
+    !(s.pc0 == 3 && s.pc1 == 3)
+}
+
+@verify.model_check(
+    name = "peterson_mutex_safety",
+    init = init_peterson,
+    events = peterson_evs,
+    invariants = [inv_mutual_exclusion],
+    max_states = 128
+)
+impl StateMachine for PetersonState {
+    type Event = PetEv
+    type Rejection = PetRej
+
+    pub pure fn step(self, ev PetEv) Result[PetersonState, PetRej] {
+        match ev {
+            T0SetFlag => if self.pc0 == 0 {
+                Ok(PetersonState { flag0 = true, flag1 = self.flag1, turn = self.turn, pc0 = 1, pc1 = self.pc1 })
+            } else { Err(Blocked) }
+            T0SetTurn => if self.pc0 == 1 {
+                Ok(PetersonState { flag0 = self.flag0, flag1 = self.flag1, turn = 1, pc0 = 2, pc1 = self.pc1 })
+            } else { Err(Blocked) }
+            T0Enter => if self.pc0 == 2 && (!self.flag1 || self.turn == 0) {
+                Ok(PetersonState { flag0 = self.flag0, flag1 = self.flag1, turn = self.turn, pc0 = 3, pc1 = self.pc1 })
+            } else { Err(Blocked) }
+            T0Exit => if self.pc0 == 3 {
+                Ok(PetersonState { flag0 = false, flag1 = self.flag1, turn = self.turn, pc0 = 0, pc1 = self.pc1 })
+            } else { Err(Blocked) }
+            T1SetFlag => if self.pc1 == 0 {
+                Ok(PetersonState { flag0 = self.flag0, flag1 = true, turn = self.turn, pc0 = self.pc0, pc1 = 1 })
+            } else { Err(Blocked) }
+            T1SetTurn => if self.pc1 == 1 {
+                Ok(PetersonState { flag0 = self.flag0, flag1 = self.flag1, turn = 0, pc0 = self.pc0, pc1 = 2 })
+            } else { Err(Blocked) }
+            T1Enter => if self.pc1 == 2 && (!self.flag0 || self.turn == 1) {
+                Ok(PetersonState { flag0 = self.flag0, flag1 = self.flag1, turn = self.turn, pc0 = self.pc0, pc1 = 3 })
+            } else { Err(Blocked) }
+            T1Exit => if self.pc1 == 3 {
+                Ok(PetersonState { flag0 = self.flag0, flag1 = false, turn = self.turn, pc0 = self.pc0, pc1 = 0 })
+            } else { Err(Blocked) }
+        }
+    }
+}
+
+pub fn main() Int {
+    let s0 = init_peterson()
+    let s1 = match s0.step(T0SetFlag) { Ok(v) => v, Err(_) => s0 }
+    let s2 = match s1.step(T0SetTurn) { Ok(v) => v, Err(_) => s1 }
+    let s3 = match s2.step(T0Enter) { Ok(v) => v, Err(_) => s2 }
+    assert s3.pc0 == 3 && inv_mutual_exclusion(s3)
+    0
+}

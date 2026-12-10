@@ -1,0 +1,12 @@
+// Track: Standards / IEEE-754-2019 — 0.0 / 0.0 = NaN Unsound Ratio Claim (UNSAFE)
+// Provenance: Clean-room MIT negative control: IEEE-754 Sec 7.2 Invalid Operation `0.0 / 0.0 = NaN` refutes `result >= 0.0`!
+// License: MIT
+
+// BUG: preconditions allow `x = 0.0` and `y = 0.0`, producing `0.0 / 0.0 = NaN`, which violates `result >= 0.0`!
+pub pure fn nonneg_ratio_div_zero_nan_bug(x Float64, y Float64) Float64
+    requires x >= 0.0 && x <= 100.0
+    requires y >= 0.0 && y <= 100.0
+    ensures result >= 0.0
+{
+    x / y
+}

@@ -186,6 +186,7 @@ pub(in crate::mir_verify) fn verify_single_fn_m5(
     let mut mul_obligations: Vec<(String, String)> = Vec::new();
     let mut returns: Vec<(String, Option<M5Sym>, BTreeMap<String, M5Sym>)> = Vec::new();
     let mut has_call_approx = false;
+    let mut pure_call_history: Vec<(String, Vec<String>, String)> = Vec::new();
 
     for &bb_idx in &topo {
         let bb = &mf.blocks[bb_idx];
@@ -1349,6 +1350,54 @@ pub(in crate::mir_verify) fn verify_single_fn_m5(
                                 if let Ok(eb) = ev.as_bool() {
                                     b.assert_formula(implies_cond(&rc, eb));
                                 }
+                            }
+                        }
+                        // Pure function functional-determinism (EUF congruence): two calls to the
+                        // same pure fn on equal scalar arguments always produce equal scalar outputs.
+                        let scalar_term = |sym: &M5Sym| -> Option<String> {
+                            match sym {
+                                M5Sym::Int { term, .. } | M5Sym::Float { term, .. } => {
+                                    Some(term.clone())
+                                }
+                                M5Sym::Bool(t) => Some(t.clone()),
+                                _ => None,
+                            }
+                        };
+                        if let Some(rterm) = scalar_term(&ret_sym) {
+                            let mut aterms = Vec::with_capacity(args.len());
+                            let mut all_scalar = true;
+                            for av in args {
+                                if let Some(t) = val_syms.get(av).and_then(scalar_term) {
+                                    aterms.push(t);
+                                } else {
+                                    all_scalar = false;
+                                    break;
+                                }
+                            }
+                            if all_scalar {
+                                for (prev_callee, prev_args, prev_ret) in &pure_call_history {
+                                    if prev_callee == callee && prev_args.len() == aterms.len() {
+                                        let eq_args = if aterms.is_empty() {
+                                            "true".to_string()
+                                        } else {
+                                            let parts: Vec<String> = aterms
+                                                .iter()
+                                                .zip(prev_args.iter())
+                                                .map(|(a, p)| format!("(= {} {})", a, p))
+                                                .collect();
+                                            if parts.len() == 1 {
+                                                parts[0].clone()
+                                            } else {
+                                                format!("(and {})", parts.join(" "))
+                                            }
+                                        };
+                                        b.assert_formula(format!(
+                                            "(=> {} (= {} {}))",
+                                            eq_args, rterm, prev_ret
+                                        ));
+                                    }
+                                }
+                                pure_call_history.push((callee.clone(), aterms, rterm));
                             }
                         }
                         val_syms.insert(*dst, ret_sym);

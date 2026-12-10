@@ -1528,6 +1528,13 @@ impl CheckerCtx {
                                         });
                                         true
                                     } else {
+                                        self.check_list_index_guaranteed_oob(
+                                            list_expr,
+                                            &lpath,
+                                            index,
+                                            cur_fn,
+                                            env,
+                                        );
                                         false
                                     };
                                     // Always advance/invalidate `__arr__<lpath_flat>` on ANY index write

@@ -1,0 +1,77 @@
+// Track: Standards / Graph Theory — Tarjan SCC Discovery/Lowlink & Bounded Stack Frame (SAFE)
+// Provenance: Clean-room MIT Taut port of Tarjan (1972) strongly connected components stack & lowlink bounds.
+// License: MIT
+
+pub pure fn tarjan_step_bounds(adj List[Int], n Int, start Int) Int
+    requires 1 <= n && n <= 128
+    requires len(adj) == n * n
+    requires 0 <= start && start < n
+    ensures 1 <= result && result <= n
+{
+    var disc = List.filled(n, -1)
+    var low = List.filled(n, 0)
+    var on_stack = List.filled(n, 0)
+    var stack = List.filled(n, 0)
+    var top = 0
+    var timer = 0
+
+    disc[start] = timer
+    low[start] = timer
+    timer += 1
+    stack[top] = start
+    on_stack[start] = 1
+    top += 1
+
+    var u = start
+    var steps = 0
+    while steps < n
+        invariant 0 <= steps && steps <= n
+        invariant 0 <= u && u < n
+        invariant 1 <= top && top <= n
+        invariant 1 <= timer && timer <= n
+        invariant len(disc) == n && len(low) == n && len(on_stack) == n && len(stack) == n
+        decreases n - steps
+    {
+        var v = 0
+        var next_u = u
+        while v < n
+            invariant 0 <= v && v <= n
+            invariant 0 <= next_u && next_u < n
+            invariant 1 <= top && top <= n
+            invariant 1 <= timer && timer <= n
+            invariant len(disc) == n && len(low) == n && len(on_stack) == n && len(stack) == n
+            decreases n - v
+        {
+            let has_edge = adj[u * n + v] != 0
+            let unvisited = disc[v] == -1
+            if has_edge && unvisited && top < n && timer < n {
+                disc[v] = timer
+                low[v] = timer
+                timer += 1
+                stack[top] = v
+                on_stack[v] = 1
+                top += 1
+                next_u = v
+            } else if has_edge && on_stack[v] != 0 {
+                if disc[v] < low[u] {
+                    low[u] = disc[v]
+                }
+            }
+            v += 1
+        }
+        u = next_u
+        steps += 1
+    }
+    top
+}
+
+pub fn main() Int {
+    // 3-node cycle 0 -> 1 -> 2 -> 0
+    let adj = [
+        0, 1, 0,
+        0, 0, 1,
+        1, 0, 0,
+    ]
+    assert tarjan_step_bounds(adj, 3, 0) == 3
+    0
+}

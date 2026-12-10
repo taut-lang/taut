@@ -1,0 +1,31 @@
+// Track: Standards / SEI CERT INT33-C & CWE-369 — Q16.16 Fixed-Point Guarded Division (SAFE)
+// Provenance: Clean-room MIT Taut port of SEI CERT INT33-C / CWE-369 fixed-point division safety.
+// License: MIT
+
+pub type Q16 = Int where -1000000000 <= self && self <= 1000000000
+pub type NonZeroQ16 = Int where -1000000000 <= self && self <= 1000000000 && self != 0
+
+// Q16.16 fixed-point division: `(a * 65536) / b`, proving zero overflow and non-zero divisor.
+pub pure fn q16_div_safe(a Q16, b NonZeroQ16) Int
+    ensures -65536000000000 <= result && result <= 65536000000000
+{
+    let scaled = a * 65536
+    scaled / b
+}
+
+// Guarded wrapper returning Option for arbitrary Q16 denominator.
+pub pure fn q16_try_div(a Q16, b Q16) Option[Int] {
+    if b == 0 {
+        None
+    } else {
+        Some(q16_div_safe(a, b))
+    }
+}
+
+pub fn main() Int {
+    // 1.5 (98304) / 0.5 (32768) == 3.0 (196608) in Q16.16
+    assert q16_div_safe(98304, 32768) == 196608
+    assert match q16_try_div(98304, 0) { None => true, Some(_) => false }
+    assert match q16_try_div(98304, 32768) { Some(v) => v == 196608, None => false }
+    0
+}

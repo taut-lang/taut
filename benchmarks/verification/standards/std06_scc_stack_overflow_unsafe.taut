@@ -1,0 +1,15 @@
+// Track: Standards / Graph Theory — Tarjan DFS Stack Push Without Capacity Guard (UNSAFE)
+// Provenance: Clean-room MIT negative control: pushes vertex onto fixed stack without `top < n`.
+// License: MIT
+
+pub pure fn tarjan_push_unchecked(inout stack List[Int], top Int, v Int) Int
+    requires len(stack) >= 1 && len(stack) <= 128
+    requires 0 <= top && top <= len(stack)
+{
+    // BUG: `top` may equal `len(stack)` (off-by-one stack overflow)!
+    ghost {
+        assert 0 <= top && top < len(stack)
+    }
+    stack[top] = v
+    top + 1
+}

@@ -1646,49 +1646,65 @@ pub struct AletheManifest {
 pub fn generate_alethe_proof_with_cvc5(smt2_bytes: &[u8]) -> Result<String, String> {
     use std::io::Write;
     use std::process::{Command, Stdio};
-    let mut child = Command::new("cvc5")
-        .args([
+    // Strip Z3-only tuning options (`:rlimit`, `:timeout`, `:smt.random_seed`) while keeping
+    // every `(declare-...)` and `(assert ...)` byte-for-byte identical so cvc5 accepts the VC.
+    let cleaned = crate::smt::without_z3_tuning(smt2_bytes);
+    let payload: &[u8] = cleaned.as_deref().unwrap_or(smt2_bytes);
+
+    let flag_sets: &[&[&str]] = &[
+        &[
             "--lang=smt2",
             "--tlimit=30000",
             "--dump-proofs",
             "--proof-format-mode=alethe",
             "--proof-alethe-res-pivots",
             "--proof-granularity=theory-rewrite",
-        ])
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .map_err(|e| format!("failed to invoke `cvc5` for Alethe proof export: {}", e))?;
-    let mut stdin = child.stdin.take().unwrap();
-    let output = std::thread::scope(|scope| {
-        let writer = scope.spawn(move || stdin.write_all(smt2_bytes));
-        let out = child.wait_with_output();
-        let _ = writer.join();
-        out
-    })
-    .map_err(|e| format!("failed waiting for `cvc5`: {}", e))?;
-    let stdout = String::from_utf8_lossy(&output.stdout).to_string();
-    let trimmed = stdout.trim();
-    if !output.status.success() || !trimmed.starts_with("unsat") {
-        return Err(format!(
+        ],
+        &[
+            "--lang=smt2",
+            "--tlimit=30000",
+            "--dump-proofs",
+            "--proof-format-mode=alethe",
+        ],
+    ];
+    let mut last_err = String::new();
+    for flags in flag_sets {
+        let mut child = Command::new("cvc5")
+            .args(*flags)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .map_err(|e| format!("failed to invoke `cvc5` for Alethe proof export: {}", e))?;
+        let mut stdin = child.stdin.take().unwrap();
+        let output = std::thread::scope(|scope| {
+            let writer = scope.spawn(move || stdin.write_all(payload));
+            let out = child.wait_with_output();
+            let _ = writer.join();
+            out
+        })
+        .map_err(|e| format!("failed waiting for `cvc5`: {}", e))?;
+        let stdout = String::from_utf8_lossy(&output.stdout).to_string();
+        let trimmed = stdout.trim();
+        if output.status.success() && trimmed.starts_with("unsat") {
+            let rest = trimmed
+                .strip_prefix("unsat")
+                .unwrap_or(trimmed)
+                .trim();
+            let inner = if rest.starts_with("((") && rest.ends_with(')') {
+                &rest[1..rest.len() - 1]
+            } else {
+                rest
+            };
+            return Ok(inner.trim().to_string());
+        }
+        last_err = format!(
             "cvc5 did not prove unsat (status={}): {}",
             output.status,
             String::from_utf8_lossy(&output.stderr).trim()
-        ));
+        );
     }
-    // Strip the leading `unsat` line; the remaining S-expressions are the Alethe proof!
-    let rest = trimmed
-        .strip_prefix("unsat")
-        .unwrap_or(trimmed)
-        .trim();
-    // Strip optional outer `(...)` wrapper emitted by older cvc5 versions.
-    let inner = if rest.starts_with("((") && rest.ends_with(')') {
-        &rest[1..rest.len() - 1]
-    } else {
-        rest
-    };
-    Ok(inner.trim().to_string())
+    Err(last_err)
 }
 
 /// Independently audits Alethe proof certificates in `dir` with **zero solver execution**
