@@ -9,7 +9,7 @@
 //   TAUT_MODEL=/tmp/models/v6/Llama-3.2-1B-Instruct-Q4_0.gguf /tmp/taut_llm_cli
 
 import std.os.io
-import std.text.text
+import std.text
 import std.ai.llm as ai
 import std.os.env
 

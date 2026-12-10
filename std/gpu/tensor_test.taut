@@ -1,6 +1,6 @@
 // std/gpu/tensor_test.taut — Colocated Tests for Verified Dependent-Shape Tensors,
 // Keyword Optional DTypes (`Float16` / `BFloat16` / `Float32`), and Variadic Shape Packs!
-import std.core.types
+import std.core as types
 import std.gpu.tensor
 
 pure fn safe_flex_ratio(w types.NonNegFloat, count types.FiniteFloat where self >= 1.0) types.FiniteFloat {

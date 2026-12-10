@@ -5,7 +5,7 @@
 //   - Linux:   Vulkan/Portable C11 SDF Quad Rasterizer + PNG exporter (`portable_window.c`)
 //   - Windows: Native Win32 GDI + Portable C11 SDF Quad Rasterizer + PNG exporter (`portable_window.c`)
 
-import std.core.types
+import std.core as types
 import std.ffi
 
 @ffi.c_src(os = "macos", path = "metal_window.m")

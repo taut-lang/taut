@@ -15,7 +15,7 @@
 //      shasum -a 256 /tmp/taut_s3 /tmp/taut_s4    -> BIT-EXACT IDENTICAL!
 
 import std.os.io
-import std.text.text
+import std.text
 
 // =========================================================================
 // 1. Lexer

@@ -64,12 +64,12 @@ def check_duplicate_crypto_codec_tables(errors: list[str]) -> None:
         (
             "CRC32 polynomial",
             re.compile(r"\b(?:0x[Ee][Dd][Bb]88320|3988292384)\b"),
-            {"std/encoding/compress.taut", "std/core/freestanding.taut"},
+            {"std/encoding/compress/compress.taut", "std/freestanding/freestanding.taut"},
         ),
         (
             "Adler-32 modulus (65521)",
             re.compile(r"\b65521\b"),
-            {"std/encoding/compress.taut"},
+            {"std/encoding/compress/compress.taut"},
         ),
         (
             "SHA-256 constant (0x6a09e667 / 0x428a2f98)",
@@ -79,7 +79,7 @@ def check_duplicate_crypto_codec_tables(errors: list[str]) -> None:
         (
             "Base64 standard alphabet",
             re.compile(r"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789\+/"),
-            {"std/encoding/base64.taut"},
+            {"std/encoding/base64/base64.taut"},
         ),
     ]
     for p in iter_taut_files("std", "packages", "apps", "examples", exclude_prefixes=("examples/bootstrap/",)):
@@ -130,7 +130,7 @@ def check_quadratic_string_concat_loops(errors: list[str]) -> None:
     concat_re = re.compile(r"^(\s*)([a-zA-Z_][a-zA-Z0-9_]*)\s*=\s*\2\s*\+\+")
     # Allow tiny fixed-arity formatting loops explicitly opted out or single non-loop concatenations
     allowlist_files = {
-        "std/db/ddl.taut",       # 3-piece column def builder (not in unbounded loop)
+        "std/db/ddl/ddl.taut",       # 3-piece column def builder (not in unbounded loop)
     }
     for p in iter_taut_files("std", "packages"):
         rel = p.relative_to(ROOT).as_posix()

@@ -1533,9 +1533,9 @@ impl CheckerCtx {
                 } else if attr.name.starts_with("lock.") {
                     "add `import std.lock` to bring `@lock.lattice` / `@lock.acquires` into scope".to_string()
                 } else if attr.name.starts_with("sync.") {
-                    "add `import std.sync.topology as sync` (or `import std.sync`) to bring `@sync.*` into scope".to_string()
+                    "add `import std.sync as sync` (or `import std.sync`) to bring `@sync.*` into scope".to_string()
                 } else if attr.name.starts_with("web.") {
-                    "add `import std.web.app as web` to bring `@web.*` route attributes into scope".to_string()
+                    "add `import std.web as web` to bring `@web.*` route attributes into scope".to_string()
                 } else if attr.name.starts_with("db.") {
                     "add `import std.db.ddl as db` to bring `@db.*` schema attributes into scope".to_string()
                 } else {

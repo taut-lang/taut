@@ -13,7 +13,7 @@
 //   - GGML_TYPE_Q5_K (13) : 176 bytes/256 elems
 //   - GGML_TYPE_Q6_K (14) : 210 bytes/256 elems
 
-import std.core.types
+import std.core as types
 
 pub const GGUF_MAGIC_LE  Int = 1179993927 // "GGUF" = 0x46554747
 pub const GGUF_VERSION_3 Int = 3

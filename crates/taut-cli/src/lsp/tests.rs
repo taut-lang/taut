@@ -798,15 +798,15 @@ pub pure fn safe_double(x Int where 0 <= self && self <= 100) Int
     fn lsp_e0216_quickfix_attr_dot_completion_and_exact_cross_file_attr_definition() {
         let tmp = std::env::temp_dir().join(format!("taut_lsp_attr_ux_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&tmp);
-        std::fs::create_dir_all(tmp.join("acme")).unwrap();
-        std::fs::create_dir_all(tmp.join("beta")).unwrap();
+        std::fs::create_dir_all(tmp.join("acme/http")).unwrap();
+        std::fs::create_dir_all(tmp.join("beta/rpc")).unwrap();
         std::fs::write(
             tmp.join("taut.toml"),
             "[package]\nname = \"lspdom\"\nversion = \"0.1.0\"\n",
         )
         .unwrap();
-        let http_path = tmp.join("acme/http.taut");
-        let rpc_path = tmp.join("beta/rpc.taut");
+        let http_path = tmp.join("acme/http/http.taut");
+        let rpc_path = tmp.join("beta/rpc/rpc.taut");
         let main_path = tmp.join("main.taut");
         let bad_path = tmp.join("missing_imp.taut");
         std::fs::write(&http_path, "pub attr route(path Text)\n").unwrap();
@@ -900,16 +900,16 @@ pub fn k() { }
         // Verify exact cross-file Go-to-Definition distinguishes `@http.route` vs `@rpc.route`!
         let def_http = &msgs.iter().find(|m| m.get("id") == Some(&json!(3))).unwrap()["result"];
         assert!(
-            def_http["uri"].as_str().unwrap_or("").ends_with("/acme/http.taut")
+            def_http["uri"].as_str().unwrap_or("").ends_with("/acme/http/http.taut")
                 && def_http["range"]["start"]["line"] == json!(0),
-            "expected @http.route -> acme/http.taut:0, got: {:?}",
+            "expected @http.route -> acme/http/http.taut:0, got: {:?}",
             def_http
         );
         let def_rpc = &msgs.iter().find(|m| m.get("id") == Some(&json!(4))).unwrap()["result"];
         assert!(
-            def_rpc["uri"].as_str().unwrap_or("").ends_with("/beta/rpc.taut")
+            def_rpc["uri"].as_str().unwrap_or("").ends_with("/beta/rpc/rpc.taut")
                 && def_rpc["range"]["start"]["line"] == json!(2),
-            "expected @rpc.route -> beta/rpc.taut:2, got: {:?}",
+            "expected @rpc.route -> beta/rpc/rpc.taut:2, got: {:?}",
             def_rpc
         );
 

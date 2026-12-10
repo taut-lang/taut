@@ -291,7 +291,7 @@ pub fn run_local_llm(gguf_path Text, prompt Text) Result[Int, Text] {
                   <span>LLM Training: <code>@gpu.graph</code> FP16 AdamW &amp; Verified VJP</span>
                   <span class="badge badge-ok">std/nn/train.taut</span>
                 </div>
-                <pre><code data-lang="taut" data-taut="no_run">import std.core.types
+                <pre><code data-lang="taut" data-taut="no_run">import std.core as types
 import std.gpu.tensor
 import std.nn as nn
 import std.nn.gpu
@@ -673,7 +673,7 @@ pub fn saxpy(x List[Float32], inout out List[Float32]) { out[gpu_global_id_x()] 
           <article class="pillar-card">
             <span class="language-token">Distributed · Cloud vs Go</span>
             <h3>C10K+, DST &amp; DPOR</h3>
-            <p class="pillar-lead">43.9&times; lower C10K RSS &amp; 31.5&times; lower GC spike vs Go, plus Assume-Guarantee roles &amp; seeded <code>std.testing.sim</code>.</p>
+            <p class="pillar-lead">43.9&times; lower C10K RSS &amp; 31.5&times; lower GC spike vs Go, plus Assume-Guarantee roles &amp; seeded <code>std.testing</code> DST.</p>
             <div class="card-foot">
               <a href="https://github.com/taut-lang/taut/blob/main/examples/distributed/multirepo_order_sim.taut">DST Sim</a>
               <a href="https://github.com/taut-lang/taut/blob/main/benchmarks/concurrency/README.md">vs Go &rarr;</a>
@@ -759,8 +759,8 @@ pub fn saxpy(x List[Float32], inout out List[Float32]) { out[gpu_global_id_x()] 
           </a>
 <!-- BEGIN AUTO-GENERATED:HOME_STDLIB_CARD -->
           <a href="./stdlib/">
-            <span><strong>Standard Library Reference</strong><span>Auto-generated searchable catalog of all 28 <code>std/</code> namespaces (120 modules): collections, cyclic_graph, ai, nn, gpu, simd, net, web, db, ui, verify, lock, evolve, and more.</span></span>
-            <span class="link-kind">28 Namespaces</span>
+            <span><strong>Standard Library Reference</strong><span>Auto-generated searchable catalog of all 29 <code>std/</code> namespaces (126 modules): collections, cyclic_graph, ai, nn, gpu, simd, net, web, db, ui, verify, lock, evolve, and more.</span></span>
+            <span class="link-kind">29 Namespaces</span>
           </a>
 <!-- END AUTO-GENERATED:HOME_STDLIB_CARD -->
           <a href="./references/">

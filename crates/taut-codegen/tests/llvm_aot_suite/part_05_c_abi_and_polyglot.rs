@@ -74,8 +74,8 @@ pub fn main() Int {
         11.0 as Float32, 12.0 as Float32,
     ])
     let c tensor.Matrix[2, 2] = verified_matmul(a, b)
-    assert float_to_int(c.data[0] as Float) == 58
-    assert float_to_int(c.data[3] as Float) == 154
+    assert ((c.data[0] as Float) as Int) == 58
+    assert ((c.data[3] as Float) as Int) == 154
 
     // 4. Pythonic OOP Transformer training (`nn.TransformerEncoderLayer`, `nn.Linear`, `nn.AdamW`, `loss.backward()`, `opt.step()`)
     let seq = nn.tensor(3, 4, [
@@ -106,7 +106,7 @@ pub fn main() Int {
 }
 "#;
     let tmp_taut = repo_root.join(format!(
-        "std/nn/.tmp_pythonic_nn_test_{}.taut",
+        "examples/.tmp_pythonic_nn_test_{}.taut",
         std::process::id()
     ));
     fs::write(&tmp_taut, src).unwrap();
@@ -1441,7 +1441,7 @@ pub fn main() Int {
     if sum_until_none([Some(3), None, Some(4), None, Some(5)]) != 12 { return 27 }
     if mut_let_else(Some(10)) != 15 || mut_let_else(None) != 0 { return 28 }
 
-    // A4: Built-in core container methods WITHOUT `import std.core.ops`!
+    // A4: Built-in core container methods WITHOUT `import std.core as ops`!
     var nums List[Int] = []
     if !nums.is_empty() || nums.len() != 0 { return 29 }
     nums.push(10)

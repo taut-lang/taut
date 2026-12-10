@@ -1,8 +1,8 @@
 // Live Loopback HTTP/1.1 Keep-Alive Throughput Benchmark (std/net/http.taut + kqueue + 4 workers)
 import std.net.http
-import std.sync.sync
-import std.text.text
-import std.time.time
+import std.sync
+import std.text
+import std.time
 import std.os.io
 
 pub fn bench_handler(req http.HttpRequest) http.HttpResponse {

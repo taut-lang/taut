@@ -2,10 +2,10 @@
 // Structured Leveled Logger supporting human-readable Text and machine-readable JSON formats
 // with RFC 3339 timestamps (`std/time/time.taut`) and safe JSON string escaping.
 
-import std.core.types
-import std.core.ops
-import std.time.time
-import std.text.text
+import std.core as types
+import std.core as ops
+import std.time
+import std.text
 import std.encoding.json
 import std.os.io
 

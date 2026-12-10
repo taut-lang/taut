@@ -1,10 +1,10 @@
 // Taut Standard Library — Layer 2: std/testing/assert.taut
 // Structured test assertion helpers with clear failure diagnostics for `taut test` and test binaries.
 
-import std.core.types
-import std.core.ops
-import std.math.math
-import std.text.text
+import std.core as types
+import std.core as ops
+import std.math
+import std.text
 import std.os.io
 
 pub fn assert_true(cond Bool, msg Text) {

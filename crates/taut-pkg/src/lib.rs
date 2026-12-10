@@ -580,11 +580,6 @@ pub(crate) struct PackageExports {
     pub(crate) pub_symbols: BTreeMap<String, String>,
     /// Package-private (`pub(pkg)`) symbol name -> actual lowered/resolved symbol name.
     pub(crate) pkg_symbols: BTreeMap<String, String>,
-    /// Symbols exported with identical erased signatures by multiple sibling files in a directory
-    /// package (`sym_name -> sorted module stems`), requiring module-qualified access.
-    pub(crate) ambiguous_symbols: BTreeMap<String, Vec<String>>,
-    /// Defining source file path for single-file / sibling-file exports (used to sync per-file renames).
-    pub(crate) source_file: Option<PathBuf>,
     /// Publicly exported symbol name -> defining package ID(s) for strict visibility checking.
     pub(crate) pub_symbol_pkgs: BTreeMap<String, BTreeSet<u32>>,
     /// All top-level symbol names defined in this package (pub + pub(pkg) + private) for clearer diagnostics.
@@ -642,26 +637,20 @@ pub(crate) struct LocalBindings {
     /// Direct unqualified attributes visible in this file (from same package, `import pkg.*`,
     /// `import pkg.{attr}`, or `import pkg.{attr as local}`): local_name -> canonical_attr_id.
     pub(crate) direct_attrs: BTreeMap<String, String>,
-    /// Unqualified symbol names that are ambiguous in this file because multiple sibling modules
-    /// (or multiple wildcard `.*` imports) export colliding signatures: `sym -> sorted module names`.
+    /// Unqualified symbol names that are ambiguous in this file because multiple wildcard `.*`
+    /// imports export colliding signatures: `sym -> sorted package names`.
     pub(crate) ambiguous_locals: BTreeMap<String, Vec<String>>,
-    /// Tracks selective imports from sibling files `(local_name, sibling_path, orig_item)` so
-    /// post-Phase-2 per-file mangling updates `direct_aliases` cleanly.
-    pub(crate) selective_file_imports: Vec<(String, PathBuf, String)>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) enum PackageKey {
     Dir(PathBuf),
-    File(PathBuf),
+    /// Standalone single-file CLI script entrypoint (outside any package directory).
+    Script(PathBuf),
 }
 
 pub(crate) struct ProjectLoader {
     pub(crate) visited: BTreeMap<PackageKey, PackageExports>,
-    /// Per-file pre-indexed exports populated in Phase 1b so transitive imports back into an
-    /// already-parsed sibling file of an in-progress directory package (e.g. `std/nn/gpu.taut`
-    /// imported from `std/gpu/tensor.taut` while `std/nn/` is loading) still resolve cleanly!
-    pub(crate) file_exports: BTreeMap<PathBuf, PackageExports>,
     pub(crate) loading: BTreeSet<PackageKey>,
     pub(crate) loading_stack: Vec<PackageKey>,
     pub(crate) loaded_files: BTreeSet<PathBuf>,
@@ -680,6 +669,7 @@ pub(crate) struct ProjectLoader {
     pub(crate) global_const_names: BTreeSet<String>,
     pub(crate) global_type_aliases: BTreeMap<String, TypeAliasDecl>,
     pub(crate) global_type_alias_names: BTreeSet<String>,
+    pub(crate) global_type_names: BTreeSet<String>,
     pub(crate) out_items: Vec<Item>,
     pub(crate) build_config: BTreeMap<String, String>,
     pub(crate) file_overlays: BTreeMap<PathBuf, String>,
@@ -750,7 +740,6 @@ pub fn load_package_with_overlays(
 
     let mut loader = ProjectLoader {
         visited: BTreeMap::new(),
-        file_exports: BTreeMap::new(),
         loading: BTreeSet::new(),
         loading_stack: Vec::new(),
         loaded_files: BTreeSet::new(),
@@ -765,6 +754,7 @@ pub fn load_package_with_overlays(
         global_const_names: BTreeSet::new(),
         global_type_aliases: BTreeMap::new(),
         global_type_alias_names: BTreeSet::new(),
+        global_type_names: BTreeSet::new(),
         out_items: Vec::new(),
         build_config,
         file_overlays: canon_overlays,
@@ -792,15 +782,28 @@ pub fn load_package_with_overlays(
         // so sibling files share private declarations (Loom directory-as-package semantics!).
         let is_virtual_overlay = loader.file_overlays.contains_key(&canon) && !canon.exists();
         let has_manifest_in_parent = manifest.is_some();
+        let parent_canon = fs::canonicalize(parent).unwrap_or_else(|_| parent.to_path_buf());
+        let parent_has_prod = dir_has_prod_tn_files(&parent_canon);
+        let in_std_pkg_dir = !is_virtual_overlay
+            && parent_has_prod
+            && find_std_root(&canon).is_some_and(|sr| {
+                let sr_c = fs::canonicalize(&sr).unwrap_or(sr);
+                parent_canon != sr_c && parent_canon.starts_with(&sr_c)
+            });
         // Only treat an explicit `*_test.taut` outside a `taut.toml` package as a directory-package
-        // test entry when the caller explicitly requested `LoadMode::Test` (e.g. `taut test foo_test.taut`).
-        // Standalone test-named examples (e.g. `examples/systems_test.taut`) remain single-file entries
-        // under `taut check` / `taut build` so they do not merge unrelated sibling examples.
-        let is_test_entry = mode == LoadMode::Test && is_explicit_test_file && !is_virtual_overlay;
+        // test entry when the directory actually contains production package files (white-box test).
+        // Standalone test scripts (e.g. `std/stdlib_r3_test.taut`, `examples/systems_test.taut`)
+        // load as isolated single-file scripts so they do not merge unrelated sibling tests.
+        let is_test_pkg_entry =
+            mode == LoadMode::Test && is_explicit_test_file && !is_virtual_overlay && parent_has_prod;
+        let in_manifest_pkg_dir = has_manifest_in_parent
+            && (parent_has_prod || !is_explicit_test_file || count_test_tn_files(&parent_canon) <= 1);
         let is_standalone_md = taut_syntax::literate::is_markdown_path(&canon)
             && !taut_syntax::literate::is_literate_module_path(&canon);
-        if !is_standalone_md && !is_virtual_overlay && (has_manifest_in_parent || is_test_entry) {
-            let parent_canon = fs::canonicalize(parent).unwrap_or_else(|_| parent.to_path_buf());
+        if !is_standalone_md
+            && !is_virtual_overlay
+            && (in_manifest_pkg_dir || in_std_pkg_dir || is_test_pkg_entry)
+        {
             loader.load_dir_package(&parent_canon, eff_mode, manifest.as_ref(), true)?;
         } else {
             loader.load_single_file(&canon, eff_mode, manifest.as_ref(), true)?;
@@ -833,11 +836,9 @@ pub fn load_package_with_overlays(
 
 pub(crate) enum ResolvedImportTarget {
     Dir(PathBuf),
-    File(PathBuf),
-    /// Dotted import where the last segment is an exported item inside the resolved package
-    /// (e.g. `import std.text.contains` or `import codec.parser.answer`).
+    /// Dotted import where the last segment is an exported item inside the resolved directory
+    /// package (e.g. `import std.text.contains` or `import std.collections.HashMap`).
     ItemInDir { dir: PathBuf, item: String },
-    ItemInFile { file: PathBuf, item: String },
 }
 
 pub(crate) fn canonical_attr_id(a: &AttrDecl, file_path: &Path, manifest: Option<&TautManifest>) -> String {
@@ -853,31 +854,34 @@ pub(crate) fn canonical_attr_id(a: &AttrDecl, file_path: &Path, manifest: Option
     if a.name.contains('.') {
         return a.name.clone();
     }
-    let rel_dotted = |base: &Path, fp: &Path| -> Option<String> {
-        let rel = fp.strip_prefix(base).ok()?;
+    let dir_path = file_path.parent().unwrap_or(file_path);
+    let rel_dir_dotted = |base: &Path, dp: &Path| -> Option<String> {
+        let rel = dp.strip_prefix(base).ok()?;
         let s = rel.to_string_lossy().replace('\\', "/");
-        let s = s
-            .strip_suffix(".taut.md")
-            .or_else(|| s.strip_suffix(".taut"))
-            .unwrap_or(&s);
-        let dotted = s.replace('/', ".");
-        if dotted.is_empty() {
-            None
-        } else {
-            Some(dotted)
-        }
+        let dotted = s.trim_matches('/').replace('/', ".");
+        Some(dotted)
     };
     if let Some(std_root) = find_std_root(file_path) {
         let std_canon = fs::canonicalize(&std_root).unwrap_or(std_root);
-        if let Some(d) = rel_dotted(&std_canon, file_path) {
-            return format!("std.{}.{}", d, a.name);
+        let dir_canon = fs::canonicalize(dir_path).unwrap_or_else(|_| dir_path.to_path_buf());
+        if let Some(d) = rel_dir_dotted(&std_canon, &dir_canon) {
+            return if d.is_empty() {
+                format!("std.{}", a.name)
+            } else {
+                format!("std.{}.{}", d, a.name)
+            };
         }
     }
     if let Some(m) = manifest {
         if !m.name.is_empty() {
             let m_canon = fs::canonicalize(&m.root_dir).unwrap_or_else(|_| m.root_dir.clone());
-            if let Some(d) = rel_dotted(&m_canon, file_path) {
-                return format!("{}.{}.{}", m.name, d, a.name);
+            let dir_canon = fs::canonicalize(dir_path).unwrap_or_else(|_| dir_path.to_path_buf());
+            if let Some(d) = rel_dir_dotted(&m_canon, &dir_canon) {
+                return if d.is_empty() {
+                    format!("{}.{}", m.name, a.name)
+                } else {
+                    format!("{}.{}.{}", m.name, d, a.name)
+                };
             }
         }
     }
@@ -924,33 +928,42 @@ mod tests {
         fs::create_dir_all(dir.join("mylib")).unwrap();
         fs::write(
             dir.join("mylib/base.taut"),
-            "pub fn greet() Text { \"你好 Taut\" }\n",
+            "pure fn internal_greet() Text { \"你好 Taut\" }\npub fn greet() Text { internal_greet() }\n",
         )
         .unwrap();
         fs::write(
             dir.join("mylib/helper.taut"),
-            "import mylib.base\npub fn count_to(n Int) Int {\n  var i = 0\n  while i < n {\n    i += 1\n    if i == 2 { continue }\n    if i == 5 { break }\n  }\n  i\n}\n",
+            "pub fn count_to(n Int) Int {\n  let _s = internal_greet()\n  var i = 0\n  while i < n {\n    i += 1\n    if i == 2 { continue }\n    if i == 5 { break }\n  }\n  i\n}\n",
         )
         .unwrap();
         let entry = dir.join("app.taut");
         fs::write(
             &entry,
-            "import mylib.helper\nimport mylib.base\npub fn main() Int { helper.count_to(10) }\n",
+            "import mylib\npub fn main() Int { mylib.count_to(10) }\n",
         )
         .unwrap();
 
-        let prog = load_program_with_imports(&entry).expect("should load with imports");
+        let prog = load_program_with_imports(&entry).expect("should load with directory package import");
+        // Negative control: file-level import `import mylib.base` MUST fail closed with E0110!
+        fs::write(&entry, "import mylib.base\npub fn main() Int { 0 }\n").unwrap();
+        let file_imp_err = load_program_with_imports(&entry)
+            .expect_err("file-level import must fail closed with E0110 under D-26");
+        assert!(
+            file_imp_err.contains("E0110"),
+            "expected E0110 for file-level import, got: {}",
+            file_imp_err
+        );
         let _ = fs::remove_dir_all(&dir);
-        assert_eq!(prog.items.len(), 3);
+        assert_eq!(prog.items.len(), 4);
         if let Item::Fn(f) = &prog.items[0] {
-            assert_eq!(f.name, "greet");
+            assert_eq!(f.name, "internal_greet");
             if let Some(tail) = &f.body.tail {
                 assert_eq!(tail.kind, ExprKind::Str("你好 Taut".into()));
             } else {
                 panic!("expected tail str");
             }
         } else {
-            panic!("expected greet first");
+            panic!("expected internal_greet first");
         }
     }
 
@@ -1080,8 +1093,8 @@ comptime {
         let entry = tmp.join("main.taut");
         std::fs::write(
             &entry,
-            r#"import std.core.ops
-import std.core.types.{Positive}
+            r#"import std.core as ops
+import std.core.{Positive}
 import std.encoding.serde
 import std.encoding.json
 
@@ -1238,9 +1251,9 @@ git = "https://oauth2:glpat-secret999@gitlab.example.com/team/priv.git"
             std::process::id()
         ));
         let _ = std::fs::remove_dir_all(&tmp);
-        std::fs::create_dir_all(&tmp).unwrap();
+        std::fs::create_dir_all(tmp.join("calc")).unwrap();
 
-        let lib_md = tmp.join("calc.taut.md");
+        let lib_md = tmp.join("calc/calc.taut.md");
         std::fs::write(
             &lib_md,
             "# Calc Library\n\nProse before code.\n\n```taut\npub pure fn triple(x Int) Int { x * 3 }\n```\n",

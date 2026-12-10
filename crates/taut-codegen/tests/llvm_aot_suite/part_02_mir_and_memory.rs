@@ -9,7 +9,7 @@ fn llvm_aot_store_clear_releases_elements_immediately_and_invalidates_handles() 
     let manifest_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
     let root_dir = manifest_dir.parent().unwrap().parent().unwrap();
     let src = r#"
-import std.collections.store
+import std.collections as store
 
 extern "C" {
     fn taut_rt_live_objects() Int
@@ -101,9 +101,9 @@ fn llvm_aot_m2_realloc_arena_loop_hoist_int32_field_and_pdqsort_adversarial() {
         .unwrap();
     let src = r#"
 import std.mem
-import std.core.types
-import std.core.ops
-import std.collections.algo
+import std.core as types
+import std.core as ops
+import std.collections as algo
 
 pub record Pair {
     a Int
@@ -579,7 +579,7 @@ fn p0_tg_matmul_exact_and_unimplemented_tg_host_fail_closed_jit_and_aot() {
     //    AND coexist with an unexecuted `@gpu.graph` using `tg_rmsnorm`/`tg_add` for shader export!
     let ok_src = r#"
 import std.nn.gpu
-import std.core.types
+import std.core as types
 import std.gpu.tensor
 
 @gpu.graph("tensor_dataflow")
@@ -683,7 +683,7 @@ pub fn main() Int {
         (
             "tg_rmsnorm",
             r#"
-import std.core.types
+import std.core as types
 import std.gpu.tensor
 pub fn main() Int {
     let x tensor.Matrix[1, 2, Float32] = tensor.tensor2d_from_data(1, 2, [1.0 as Float32, 2.0 as Float32])
@@ -707,7 +707,7 @@ pub fn main() Int {
         (
             "tg_qmatmul",
             r#"
-import std.core.types
+import std.core as types
 import std.gpu.tensor
 pub fn main() Int {
     let a tensor.Matrix[1, 1, Float16] = tensor.tensor2d_of(1, 1, [2.0 as Float16])
@@ -720,7 +720,7 @@ pub fn main() Int {
         (
             "tg_matmul",
             r#"
-import std.core.types
+import std.core as types
 import std.gpu.tensor
 pub fn main() Int {
     let a tensor.Matrix[1, 1, tensor.Q4_0] = tensor.tensor2d_of(1, 1, [2 as tensor.Q4_0])
@@ -846,7 +846,7 @@ pub fn main() Int {
     // 3. Same-thread JIT (including `taut test` non-abort mode): MUST stop immediately after
     //    `tg_host_unsupported` without ever reading/printing the placeholder value!
     let stop_same_thread_src = r#"
-import std.core.types
+import std.core as types
 import std.gpu.tensor
 pub fn main() Int {
     let x tensor.Matrix[1, 1, Float32] = tensor.tensor2d_from_data(1, 1, [2.0 as Float32])
@@ -895,9 +895,9 @@ pub fn main() Int {
         (
             "thread_spawn",
             r#"
-import std.core.types
+import std.core as types
 import std.gpu.tensor
-import std.sync.sync
+import std.sync
 pub fn main() Int {
     let th = sync.thread_start(|| {
         let x tensor.Matrix[1, 1, Float32] = tensor.tensor2d_from_data(1, 1, [2.0 as Float32])
@@ -916,9 +916,9 @@ pub fn main() Int {
         (
             "task_spawn",
             r#"
-import std.core.types
+import std.core as types
 import std.gpu.tensor
-import std.sync.sched
+import std.sync as sched
 pub fn main() Int {
     let h = sched.spawn(|| {
         let x tensor.Matrix[1, 1, Float32] = tensor.tensor2d_from_data(1, 1, [2.0 as Float32])

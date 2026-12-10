@@ -1,8 +1,8 @@
 // Taut Standard Library — Layer 1: std/text/builder.taut
 // O(n) buffered `TextBuilder` with clean OOP methods & `Writer` impl (static `[W Writer]` + `dyn Writer`).
 
-import std.core.types
-import std.core.ops
+import std.core as types
+import std.core as ops
 
 pub record TextBuilder {
     handle Int

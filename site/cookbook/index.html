@@ -127,8 +127,8 @@
             <span>text_and_regex.taut</span>
             <button class="copy-button" type="button" data-copy="cb-p1-1" hidden>Copy</button>
           </div>
-          <pre><code id="cb-p1-1" data-lang="taut">import std.text.text
-import std.regex.regex as re
+          <pre><code id="cb-p1-1" data-lang="taut">import std.text
+import std.regex as re
 
 pub fn format_log_entry(service Text, latency_ms Float, code Int) Text {
     f"[{service}] status={code} latency={latency_ms:.2f}ms"
@@ -153,14 +153,14 @@ pub fn main() Int {
 
       <section class="guide-section" id="part1-collections">
         <h2>2. Collections: <code>List</code>, <code>Map</code>, <code>Deque</code> &amp; Sorting</h2>
-        <p>Work with value-semantic lists (zero-import <code>.map</code>, <code>.filter</code>, <code>.fold</code>, <code>.enumerate()</code>), SwissTable <code>Map</code>, ring-buffer <code>Deque</code>, and <code>pdqsort</code> (<code>std.collections.algo.sort</code>) — faster than C/Rust/Go with zero GC pauses.</p>
+        <p>Work with value-semantic lists (zero-import <code>.map</code>, <code>.filter</code>, <code>.fold</code>, <code>.enumerate()</code>), SwissTable <code>Map</code>, ring-buffer <code>Deque</code>, and <code>pdqsort</code> (<code>std.collections.sort</code>) — faster than C/Rust/Go with zero GC pauses.</p>
         <div class="command-card">
           <div class="command-header">
             <span>collections_everyday.taut</span>
             <button class="copy-button" type="button" data-copy="cb-p1-2" hidden>Copy</button>
           </div>
-          <pre><code id="cb-p1-2" data-lang="taut">import std.collections.algo
-import std.collections.map as hmap
+          <pre><code id="cb-p1-2" data-lang="taut">import std.collections as algo
+import std.collections as hmap
 
 pub fn top_scores_summary() Int {
     // 1. Functional List combinators (zero imports needed!)
@@ -233,8 +233,8 @@ pub fn main() Int {
             <span>errors_and_drop.taut</span>
             <button class="copy-button" type="button" data-copy="cb-p1-4" hidden>Copy</button>
           </div>
-          <pre><code id="cb-p1-4" data-lang="taut">import std.core.ops
-import std.text.text
+          <pre><code id="cb-p1-4" data-lang="taut">import std.core as ops
+import std.text
 
 pub enum ConfigErr {
     MissingKey(Text)
@@ -280,7 +280,7 @@ pub fn main() Int {
             <button class="copy-button" type="button" data-copy="cb-p1-5" hidden>Copy</button>
           </div>
           <pre><code id="cb-p1-5" data-lang="taut">import std.os.env
-import std.crypto.crypto as crypto
+import std.crypto as crypto
 
 pub fn main() Int {
     let env_name = env.Env.get("TAUT_ENV") ?? "dev"
@@ -304,7 +304,7 @@ pub fn main() Int {
             <span>threads_and_channels.taut</span>
             <button class="copy-button" type="button" data-copy="cb-p1-6" hidden>Copy</button>
           </div>
-          <pre><code id="cb-p1-6" data-lang="taut">import std.sync.sync as sync
+          <pre><code id="cb-p1-6" data-lang="taut">import std.sync as sync
 
 pub fn parallel_sum_4_workers() Int {
     let ch Channel[Int] = Channel.new()
@@ -485,7 +485,7 @@ pub fn run_tx(ok Bool) Int {
 
       <section class="guide-section" id="state-machine">
         <h2>10. Code-as-Verification: <code>StateMachine</code> + <code>ghost</code> + Assume-Guarantee DST</h2>
-        <p>Verify safety invariants directly on the executable <code>step</code> MIR, track historical state with erased <code>ghost</code> fields, pair negative controls with <code>baseline = ...</code>, and replay production service structs under seeded packet drops/dups/partitions with <code>std.testing.sim</code> (<a href="https://github.com/taut-lang/taut/blob/main/examples/distributed/multirepo_order_sim.taut"><code>multirepo_order_sim.taut</code></a>).</p>
+        <p>Verify safety invariants directly on the executable <code>step</code> MIR, track historical state with erased <code>ghost</code> fields, pair negative controls with <code>baseline = ...</code>, and replay production service structs under seeded packet drops/dups/partitions with <code>std.testing</code> DST (<a href="https://github.com/taut-lang/taut/blob/main/examples/distributed/multirepo_order_sim.taut"><code>multirepo_order_sim.taut</code></a>).</p>
         <div class="command-card">
           <div class="command-header">
             <span>lease_state_machine.taut</span>
@@ -859,7 +859,7 @@ pub fn run_local_llm(gguf_path Text, prompt Text) Result[Int, Text] {
             <span>llm_train_step.taut (<code>std/nn/train.taut</code> + <code>@gpu.graph</code> FP16 AdamW)</span>
             <button class="copy-button" type="button" data-copy="cb-10b" hidden>Copy</button>
           </div>
-          <pre><code id="cb-10b" data-lang="taut">import std.core.types
+          <pre><code id="cb-10b" data-lang="taut">import std.core as types
 import std.gpu.tensor
 import std.nn as nn
 import std.nn.gpu

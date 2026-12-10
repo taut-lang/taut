@@ -3,11 +3,9 @@
 // Stream Synchronization & Consumer Refcount Lifecycle) + ONNX Opset / Quantization
 // Contract Verification (docs/numerics-and-ml-portability.md §7 Stage 3).
 
-import std.core.types
-import std.text.text
+import std.core as types
+import std.text
 import std.math.numerics
-import std.nn.dlpack
-import std.nn.safetensors
 
 // =========================================================================
 // 1. DLPack Zero-Copy Interop Contract & Lifecycle Validation

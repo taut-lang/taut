@@ -7,8 +7,8 @@
 //      `@ffi.export` Taut methods that read Python `self` attributes and execute at native machine speed!
 //   4. Apple Foundation Objective-C / Swift `@objc` object calls AND dynamic ObjC subclassing!
 
-import std.core.types
-import std.text.text
+import std.core as types
+import std.text
 import std.os.io
 import std.interop.python
 import std.interop.objc

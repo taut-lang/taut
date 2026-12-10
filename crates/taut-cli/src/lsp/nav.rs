@@ -744,10 +744,11 @@ impl LspServer {
                         if norm.ends_with(&rel_taut) || norm.contains(&rel_dir) {
                             return true;
                         }
-                        // Also allow package-root relative path (strip first pkg segment, e.g. `demo.acme.http` -> `/acme/http.taut`)
+                        // Also allow package-root relative path (strip first pkg segment, e.g. `demo.acme.http` -> `/acme/http/`)
                         if let Some((_, rest)) = mod_path.split_once('.') {
                             let sub_taut = format!("/{}.taut", rest.replace('.', "/"));
-                            if norm.ends_with(&sub_taut) {
+                            let sub_dir = format!("/{}/", rest.replace('.', "/"));
+                            if norm.ends_with(&sub_taut) || norm.contains(&sub_dir) {
                                 return true;
                             }
                         }

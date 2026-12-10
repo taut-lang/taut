@@ -240,7 +240,7 @@ pub fn bad() TcpF { TcpF { data_off = 3 } }
 #[test]
 fn round8_batch_b_oop_constructors_text_from_and_float_math_three_way_parity() {
     let src = r#"
-import std.text.text
+import std.text
 
 pub fn test_oop_core() Int {
     // 1. List.filled & List[T].filled (bidirectional Float32 inference!)
@@ -374,7 +374,7 @@ pub fn main() Int {
 #[test]
 fn round8_batch_c_patterns_labels_from_supertraits_index_and_nested_mutation_3way() {
     let src = r#"
-import std.core.ops
+import std.core as ops
 
 record Boxed {
     tag Text
@@ -663,7 +663,7 @@ pub fn main() Int {
 fn milestone_l2_layer3_full_e2e_zero_byte_erasure_jit_aot_tv_and_lean4() {
     let src = r#"
 import std.proof
-import std.proof.pcm
+import std.proof as pcm
 
 pub proof fn nat_add_zero_e2e(n Int)
     ensures n + 0 == n
@@ -1173,7 +1173,7 @@ int64_t kova_sum_pod4x32(const uint8_t* raw, int64_t count) {
         &main_taut,
         r#"
 import std.ffi
-import std.collections.bytes
+import std.collections as bytes
 
 record Inst4 {
     op  Int32
@@ -1261,7 +1261,7 @@ pub fn main() Int {
         &bad_ret,
         r#"
 import std.ffi
-import std.collections.bytes
+import std.collections as bytes
 pub fn leak() Ptr[UInt8] {
     let b = Bytes.filled(4, 1)
     ffi.with_bytes_slice(b, |p, _| p)
@@ -1283,7 +1283,7 @@ pub fn leak() Ptr[UInt8] {
         &bad_cap,
         r#"
 import std.ffi
-import std.collections.bytes
+import std.collections as bytes
 pub fn leak_cap() Int {
     let b = Bytes.filled(4, 1)
     var saved = 0 as Ptr[UInt8]

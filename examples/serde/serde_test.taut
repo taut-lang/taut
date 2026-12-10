@@ -8,8 +8,8 @@
 //   unit & payload enums (`@serde.tag("kind")`), `@serde.rename`, `@serde.skip`, `@serde.skip_if_none`, defaults,
 //   out-of-order fields, unknown field skipping, refinement validation, and `live == 0`!
 
-import std.core.types
-import std.core.ops
+import std.core as types
+import std.core as ops
 import std.encoding.serde
 import std.encoding.json
 import std.encoding.wire

@@ -2,7 +2,7 @@
 // Combines compile-time GPU std140 UBO layout proofs (`comptime_assert`), acyclic Render Graph
 // validation, glTF 2.0 scene JSON loading, and `@mem.no_heap` stereo audio sample mixing.
 
-import std.core.types
+import std.core as types
 import std.encoding.json
 import std.ffi
 import std.mem

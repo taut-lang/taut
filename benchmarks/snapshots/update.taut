@@ -1,5 +1,5 @@
 // Identical updates to a 32 KiB price-level array; a published snapshot stays live through the write.
-import std.time.time
+import std.time
 import std.os.env
 pub fn main() Int {
     let mode = env.Env.get("TAUT_SNAPSHOT_MODE").unwrap_or("")

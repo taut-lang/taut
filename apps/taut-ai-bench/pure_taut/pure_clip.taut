@@ -5,12 +5,12 @@
 // `text_encoder/model.fp16.safetensors` (372 FP16 tensors) via zero-copy mmap
 // and executes all 23 causal Transformer layers in ONE single Metal CommandBuffer!
 
-import std.core.types
-import std.text.text
-import std.text.builder
+import std.core as types
+import std.gpu.common.*
+import std.text
+import std.text as builder
 import std.ai.bpe
-import gpu_rt
-import formats.pure_safetensors
+import formats as pure_safetensors
 
 const CLIP_HASH_SIZE Int = 131072
 const CLIP_HASH_MASK Int = 131071
@@ -311,19 +311,19 @@ pub record PureClipModel {
 }
 
 pub fn pure_clip_load(model_dir Text) Result[PureClipModel, Text] {
-    let vocab_b = gpu_rt.bench_read_file(model_dir ++ "/tokenizer/vocab.json")?
-    let merges_b = gpu_rt.bench_read_file(model_dir ++ "/tokenizer/merges.txt")?
+    let vocab_b = bench_read_file(model_dir ++ "/tokenizer/vocab.json")?
+    let merges_b = bench_read_file(model_dir ++ "/tokenizer/merges.txt")?
     let tok = parse_clip_tokenizer(vocab_b, merges_b)
 
     let st_path = model_dir ++ "/text_encoder/model.fp16.safetensors"
-    let mmap_buf = gpu_rt.gpu_mmap_file(st_path)
+    let mmap_buf = gpu_mmap_file(st_path)
     if mmap_buf == 0 { return Err("Failed to mmap CLIP safetensors: " ++ st_path) }
-    let hdr_prefix = gpu_rt.gpu_mmap_read_bytes(mmap_buf, 0, 8)
+    let hdr_prefix = gpu_mmap_read_bytes(mmap_buf, 0, 8)
     let hlen = hdr_prefix.read_u64_le(0) as Int
-    let hdr_all = gpu_rt.gpu_mmap_read_bytes(mmap_buf, 0, 8 + hlen)
+    let hdr_all = gpu_mmap_read_bytes(mmap_buf, 0, 8 + hlen)
     let st = match pure_safetensors.parse_safetensors_header(hdr_all) {
         Ok(s) => s
-        Err(e) => { gpu_rt.gpu_buf_free(mmap_buf); return Err(e) }
+        Err(e) => { gpu_buf_free(mmap_buf); return Err(e) }
     }
 
     let tok_emb = pure_safetensors.st_find_off(st, "text_model.embeddings.token_embedding.weight")
@@ -331,7 +331,7 @@ pub fn pure_clip_load(model_dir Text) Result[PureClipModel, Text] {
     let final_ln_w = pure_safetensors.st_find_off(st, "text_model.final_layer_norm.weight")
     let final_ln_b = pure_safetensors.st_find_off(st, "text_model.final_layer_norm.bias")
     if tok_emb < 0 || pos_emb < 0 || final_ln_w < 0 {
-        gpu_rt.gpu_buf_free(mmap_buf)
+        gpu_buf_free(mmap_buf)
         return Err("Missing CLIP embedding/final_layer_norm tensors")
     }
 
@@ -358,7 +358,7 @@ pub fn pure_clip_load(model_dir Text) Result[PureClipModel, Text] {
             fc2_b = pure_safetensors.st_find_off(st, p ++ "mlp.fc2.bias"),
         }
         if lo.q_w < 0 || lo.fc2_w < 0 {
-            gpu_rt.gpu_buf_free(mmap_buf)
+            gpu_buf_free(mmap_buf)
             return Err("Missing CLIP layer tensor at " ++ text.from_int(l))
         }
         layers = push(layers, lo)
@@ -373,42 +373,42 @@ pub fn pure_clip_load(model_dir Text) Result[PureClipModel, Text] {
         final_ln_w,
         final_ln_b,
         layers,
-        b_ids  = gpu_rt.gpu_buf_alloc(77 * 4),
+        b_ids  = gpu_buf_alloc(77 * 4),
         // Allocate 96 rows (zero-padded above 77) so direct-L1 32x32 MMA reads 100% in-bounds!
-        b_x    = gpu_rt.gpu_buf_alloc(96 * 1024 * 2),
-        b_xn   = gpu_rt.gpu_buf_alloc(96 * 1024 * 2),
-        b_q    = gpu_rt.gpu_buf_alloc(96 * 1024 * 2),
-        b_k    = gpu_rt.gpu_buf_alloc(96 * 1024 * 2),
-        b_v    = gpu_rt.gpu_buf_alloc(96 * 1024 * 2),
-        b_attn = gpu_rt.gpu_buf_alloc(96 * 1024 * 2),
-        b_mlp  = gpu_rt.gpu_buf_alloc(96 * 4096 * 2),
-        b_out  = gpu_rt.gpu_buf_alloc(96 * 1024 * 2),
+        b_x    = gpu_buf_alloc(96 * 1024 * 2),
+        b_xn   = gpu_buf_alloc(96 * 1024 * 2),
+        b_q    = gpu_buf_alloc(96 * 1024 * 2),
+        b_k    = gpu_buf_alloc(96 * 1024 * 2),
+        b_v    = gpu_buf_alloc(96 * 1024 * 2),
+        b_attn = gpu_buf_alloc(96 * 1024 * 2),
+        b_mlp  = gpu_buf_alloc(96 * 4096 * 2),
+        b_out  = gpu_buf_alloc(96 * 1024 * 2),
     })
 }
 
 pub fn pure_clip_free(c PureClipModel) {
-    gpu_rt.gpu_buf_free(c.mmap_buf)
-    gpu_rt.gpu_buf_free(c.b_ids)
-    gpu_rt.gpu_buf_free(c.b_x)
-    gpu_rt.gpu_buf_free(c.b_xn)
-    gpu_rt.gpu_buf_free(c.b_q)
-    gpu_rt.gpu_buf_free(c.b_k)
-    gpu_rt.gpu_buf_free(c.b_v)
-    gpu_rt.gpu_buf_free(c.b_attn)
-    gpu_rt.gpu_buf_free(c.b_mlp)
-    gpu_rt.gpu_buf_free(c.b_out)
+    gpu_buf_free(c.mmap_buf)
+    gpu_buf_free(c.b_ids)
+    gpu_buf_free(c.b_x)
+    gpu_buf_free(c.b_xn)
+    gpu_buf_free(c.b_q)
+    gpu_buf_free(c.b_k)
+    gpu_buf_free(c.b_v)
+    gpu_buf_free(c.b_attn)
+    gpu_buf_free(c.b_mlp)
+    gpu_buf_free(c.b_out)
 }
 
 /// Encodes `prompt` through ALL 23 OpenCLIP ViT-H/14 layers on Metal GPU -> `[77, 1024]` in `c.b_out`!
-pub fn pure_clip_encode(c PureClipModel, p gpu_rt.AiPipelines, prompt Text) List[Int32] {
+pub fn pure_clip_encode(c PureClipModel, p AiPipelines, prompt Text) List[Int32] {
     let ids = clip_tokenize_77(c.tok, prompt)
-    gpu_rt.gpu_buf_write_i32(c.b_ids, 0, ids)
+    gpu_buf_write_i32(c.b_ids, 0, ids)
 
-    gpu_rt.gpu_cmd_begin()
+    gpu_cmd_begin()
     let mb = c.mmap_buf
 
     // Token + Position Embedding (`77 * 1024 = 78848`)
-    gpu_rt.gpu_dispatch(p.clip_embed,
+    gpu_dispatch(p.clip_embed,
         b0=mb, o0=c.tok_emb, b1=mb, o1=c.pos_emb, b2=c.b_ids, b3=c.b_x,
         p0=77, p1=1024,
         gx=(78848 + 255) / 256, tx=256,
@@ -422,53 +422,53 @@ pub fn pure_clip_encode(c PureClipModel, p gpu_rt.AiPipelines, prompt Text) List
     while l < 23 {
         let lo = c.layers[l]
         // LayerNorm1 -> xn
-        gpu_rt.gpu_dispatch(p.layernorm_f16,
+        gpu_dispatch(p.layernorm_f16,
             b0=c.b_x, b1=mb, o1=lo.ln1_w, b2=mb, o2=lo.ln1_b, b3=c.b_xn,
             p0=77, p1=1024, f0=0.00001,
             gx=77, tx=256,
         )
         // Q, K, V projections `[77, 1024]` (zero-barrier direct-L1 32x32 MMA, 9.7ms for all 23 layers!)
-        gpu_rt.gpu_dispatch(p.gemm_f16_small,
+        gpu_dispatch(p.gemm_f16_small,
             b0=c.b_xn, b1=mb, o1=lo.q_w, b2=mb, o2=lo.q_b, b3=c.b_q,
             p0=77, p1=1024, p2=1024, p3=1,
             gx=gn_1024, gy=gm_77, tx=128,
         )
-        gpu_rt.gpu_dispatch(p.gemm_f16_small,
+        gpu_dispatch(p.gemm_f16_small,
             b0=c.b_xn, b1=mb, o1=lo.k_w, b2=mb, o2=lo.k_b, b3=c.b_k,
             p0=77, p1=1024, p2=1024, p3=1,
             gx=gn_1024, gy=gm_77, tx=128,
         )
-        gpu_rt.gpu_dispatch(p.gemm_f16_small,
+        gpu_dispatch(p.gemm_f16_small,
             b0=c.b_xn, b1=mb, o1=lo.v_w, b2=mb, o2=lo.v_b, b3=c.b_v,
             p0=77, p1=1024, p2=1024, p3=1,
             gx=gn_1024, gy=gm_77, tx=128,
         )
         // Zero-Barrier Causal 16-head Self-Attention (4 queries/TG, tg=(128,1,1))
-        gpu_rt.gpu_dispatch(p.mha_d64,
+        gpu_dispatch(p.mha_d64,
             b0=c.b_q, b1=c.b_k, b2=c.b_v, b3=c.b_attn,
             p0=77, p1=77, p2=16, p3=1, f0=0.125,
             gx=(77 + 3) / 4, gy=16, tx=128,
         )
         // Out projection + residual add into b_x
-        gpu_rt.gpu_dispatch(p.gemm_f16_small,
+        gpu_dispatch(p.gemm_f16_small,
             b0=c.b_attn, b1=mb, o1=lo.o_w, b2=mb, o2=lo.o_b, b3=c.b_x,
             p0=77, p1=1024, p2=1024, p3=1, p4=1,
             gx=gn_1024, gy=gm_77, tx=128,
         )
         // LayerNorm2 -> xn
-        gpu_rt.gpu_dispatch(p.layernorm_f16,
+        gpu_dispatch(p.layernorm_f16,
             b0=c.b_x, b1=mb, o1=lo.ln2_w, b2=mb, o2=lo.ln2_b, b3=c.b_xn,
             p0=77, p1=1024, f0=0.00001,
             gx=77, tx=256,
         )
         // MLP FC1 `[77, 4096]` + GELU + FC2 `[77, 1024]` + residual add into b_x
-        gpu_rt.gpu_dispatch(p.gemm_f16_small,
+        gpu_dispatch(p.gemm_f16_small,
             b0=c.b_xn, b1=mb, o1=lo.fc1_w, b2=mb, o2=lo.fc1_b, b3=c.b_mlp,
             p0=77, p1=4096, p2=1024, p3=1,
             gx=gn_4096, gy=gm_77, tx=128,
         )
-        gpu_rt.gpu_dispatch(p.gelu_f16, b0=c.b_mlp, b1=c.b_mlp, p0=77 * 4096, gx=(77 * 4096 + 255) / 256, tx=256)
-        gpu_rt.gpu_dispatch(p.gemm_f16_small,
+        gpu_dispatch(p.gelu_f16, b0=c.b_mlp, b1=c.b_mlp, p0=77 * 4096, gx=(77 * 4096 + 255) / 256, tx=256)
+        gpu_dispatch(p.gemm_f16_small,
             b0=c.b_mlp, b1=mb, o1=lo.fc2_w, b2=mb, o2=lo.fc2_b, b3=c.b_x,
             p0=77, p1=1024, p2=4096, p3=1, p4=1,
             gx=gn_1024, gy=gm_77, tx=128,
@@ -477,12 +477,12 @@ pub fn pure_clip_encode(c PureClipModel, p gpu_rt.AiPipelines, prompt Text) List
     }
 
     // Final LayerNorm -> `c.b_out` (`[77, 1024]`)
-    gpu_rt.gpu_dispatch(p.layernorm_f16,
+    gpu_dispatch(p.layernorm_f16,
         b0=c.b_x, b1=mb, o1=c.final_ln_w, b2=mb, o2=c.final_ln_b, b3=c.b_out,
         p0=77, p1=1024, f0=0.00001,
         gx=77, tx=256,
     )
 
-    gpu_rt.gpu_cmd_commit_wait()
+    gpu_cmd_commit_wait()
     ids
 }

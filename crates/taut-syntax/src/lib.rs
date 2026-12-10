@@ -250,7 +250,7 @@ pub record Date {
     fn parses_evolution_and_distributed_views() {
         let src = r#"
 import std.evolve
-import std.sync.topology as sync
+import std.sync as sync
 @evolve.schema("billing.Order", storage = "orders")
 pub record Order {
     @evolve.field(1) id Int64
@@ -637,7 +637,7 @@ comptime {
             .unwrap()
             .parent()
             .unwrap();
-        let tpu_path = repo_root.join("std/nn/gpu/transformer_tpu.taut");
+        let tpu_path = repo_root.join("std/nn/gpu/transformer_tpu/transformer_tpu.taut");
         if tpu_path.exists() {
             let tpu_src = std::fs::read_to_string(&tpu_path).unwrap();
             let tpu_prog = parse(&tpu_src).expect("transformer_tpu.taut should parse cleanly");

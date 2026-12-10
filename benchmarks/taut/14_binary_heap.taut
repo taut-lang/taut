@@ -1,9 +1,9 @@
 // Benchmark 14 (Taut): 300,000-op Priority Queue (`std/collections/heap.taut` `MinHeap[Int]`)
 
-import std.core.types
-import std.core.ops
-import std.collections.heap
-import std.random.rng as rngmod
+import std.core as types
+import std.core as ops
+import std.collections as heap
+import std.random as rngmod
 
 pub fn main() Int {
     var rng = rngmod.Rng.from_seed(246813579)

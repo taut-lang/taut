@@ -13,7 +13,7 @@
 //   TAUT_LOGVIEW_SMOKE=1 /tmp/taut_log_viewer
 //   -> saves /tmp/taut_log_viewer_preview.png
 
-import std.core.types
+import std.core as types
 import std.os.env.{Env}
 import std.ui.vdom as vd
 import std.ui.openui as oui
@@ -22,7 +22,7 @@ import std.ui.scene as scn
 import std.ui.scene.{SceneQuad}
 import std.ui.gpui_app
 import std.ui.gpui_app.{HitTarget}
-import std.gpu.window.window as win
+import std.gpu.window as win
 
 pub record LogViewport {
     total_lines  Int

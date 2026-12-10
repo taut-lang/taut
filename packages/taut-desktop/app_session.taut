@@ -2,7 +2,7 @@
 // Combines `taut://` virtual asset hosting, typed JSON-RPC IPC event loop, JS state push scripts,
 // and GPU glyph-atlas rendering into a verified desktop application shell.
 
-import std.core.types
+import std.core as types
 import std.encoding.json
 import std.ui.font_raster
 

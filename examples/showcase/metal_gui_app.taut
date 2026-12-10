@@ -13,14 +13,14 @@
 // Headless Retina PNG preview:
 //   TAUT_GUI_SMOKE=1 /tmp/taut_metal_gui -> /tmp/taut_gpui_preview.png
 
-import std.core.types
-import std.text.text
+import std.core as types
+import std.text
 import std.os.io
 import std.ui.vdom as vd
 import std.ui.openui
 import std.ui.layout
 import std.ui.scene as scn
-import std.gpu.window.window
+import std.gpu.window
 import std.os.env
 
 pure fn push_quad_f32(

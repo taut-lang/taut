@@ -55,8 +55,8 @@ fn e2e_unified_mn_async_dns_blocking_pool_tcp_and_detach_m_jit_and_aot() {
     ));
 
     let taut_src = r#"
-import std.sync.sched as sched
-import std.sync.sync as sync
+import std.sync as sched
+import std.sync as sync
 import std.net.async_net as anet
 import std.os.net as net
 import std.os.io
@@ -247,8 +247,8 @@ fn e2e_stackless_async_cpu_hog_loop_preemption_and_coop_poll_budget_jit_and_aot(
     let src_path = std::env::temp_dir().join(format!("taut_async_preempt_e2e_{}.taut", unique));
 
     let taut_src = r#"
-import std.sync.sched as sched
-import std.sync.sync as sync
+import std.sync as sched
+import std.sync as sync
 import std.os.io
 
 fn expected_lcg(iters Int) Int {
@@ -508,8 +508,8 @@ fn e2e_sync_async_cross_boundaries_block_on_mutex_and_async_scope_jit_and_aot() 
     let src_path = std::env::temp_dir().join(format!("taut_boundary_e2e_{}.taut", unique));
 
     let taut_src = r#"
-import std.sync.sched as sched
-import std.sync.sync as sync
+import std.sync as sched
+import std.sync as sync
 import std.net.async_net as anet
 import std.os.io
 
@@ -669,7 +669,7 @@ fn e2e_native_c_ffi_zero_wrapper_cost_and_blocking_offload() {
     ));
 
     let taut_src = r#"
-import std.sync.sched as sched
+import std.sync as sched
 import std.os.io
 
 extern "C" fn llabs(x Int64) Int64
@@ -770,7 +770,7 @@ fn e2e_async_mn_scheduler_x_linear_record_inout_seal_zero_leak() {
     ));
 
     let taut_src = r#"
-import std.sync.sched as sched
+import std.sync as sched
 import std.os.io
 
 pub linear record WorkBatch {

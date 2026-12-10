@@ -2,11 +2,11 @@
 // Verifies RFC 2083 PNG encoder + Prompt-Steered 3D PBR Raytracer, OpenAI Chat/Image JSON & SSE Codecs,
 // Refinement Bounds, Base64 PNG Encoding, and Live HTTP Studio Server!
 
-import std.core.types
-import std.text.text
-import std.sync.sync
+import std.core as types
+import std.text
+import std.sync
 import std.net.http
-import std.web.app as webapp
+import std.web as webapp
 import std.os.net
 
 @test

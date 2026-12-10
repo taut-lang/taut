@@ -8,13 +8,13 @@
 //   4. Exact GPT-2 byte-level BPE vocab.json parser & UTF-8 multi-byte token decoder
 //   5. Safetensors F32 -> F16 index rescaler for zero-overhead `VarBuilder.from_safetensors(...)`
 
-import std.core.types
-import std.text.text
-import std.text.builder
+import std.core as types
+import std.text
+import std.text as builder
 import std.ai.bpe
+import std.nn.*
 import std.math
 import std.math.fft
-import pure_safetensors
 
 pub const WHISPER_SAMPLE_RATE Int = 16000
 pub const WHISPER_N_FFT       Int = 400
@@ -573,17 +573,17 @@ pub pure fn whisper_decode_tokens(vocab WhisperVocab, tokens List[Int]) Text {
 
 /// Rescales an F32 `SafetensorsIndex` so every tensor's `byte_off` and `byte_len` points into a
 /// contiguous GPU FP16 buffer converted via `k_f32_to_f16` from `[header_end .. file_end]`.
-pub pure fn st_rescale_f32_to_f16(st pure_safetensors.SafetensorsIndex) pure_safetensors.SafetensorsIndex {
+pub pure fn st_rescale_f32_to_f16(st SafetensorsIndex) SafetensorsIndex {
     let n = len(st.tensors)
-    var out List[pure_safetensors.StTensor] = []
+    var out List[StTensor] = []
     var i = 0
     while i < n {
         let t = st.tensors[i]
         let rel = t.byte_off - st.header_end
-        out = push(out, pure_safetensors.StTensor { ..t, byte_off = rel / 2, byte_len = t.byte_len / 2 })
+        out = push(out, StTensor { ..t, byte_off = rel / 2, byte_len = t.byte_len / 2 })
         i += 1
     }
-    pure_safetensors.SafetensorsIndex {
+    SafetensorsIndex {
         header_end = 0,
         tensors = out,
         buckets = st.buckets,

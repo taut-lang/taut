@@ -5,10 +5,9 @@
 //   - O(1) amortized `push_front`, `push_back`, `pop_front`, `pop_back`, O(1) `front`, `back`, `get`, `set`
 //   - Z3-verified `NonNegative` `head`, `count`, and `init_cap` invariants!
 
-import std.core.types
-import std.core.ops
-import std.core.iter
-import std.collections.map
+import std.core as types
+import std.core as ops
+import std.core as iter
 
 pub record Deque[T] {
     /// Power-of-2 circular ring buffer (empty when lazily uninitialized)
@@ -88,7 +87,7 @@ impl[T] Deque[T] {
     }
 
     pub pure fn with_capacity(min_cap types.NonNegative) Deque[T] {
-        let icap = map.map_next_pow2_cap(min_cap)
+        let icap = map_next_pow2_cap(min_cap)
         let empty List[T] = []
         Deque {
             buf = empty,
@@ -104,7 +103,7 @@ impl[T] Deque[T] {
         if n <= 0 {
             return Deque[T].new()
         }
-        let raw_cap = map.map_next_pow2_cap(n)
+        let raw_cap = map_next_pow2_cap(n)
         let cap = if raw_cap >= n { raw_cap } else { n }
         var buf = list_filled(cap, xs[0])
         var i = 1

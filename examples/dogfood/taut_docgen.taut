@@ -1,8 +1,8 @@
 // examples/dogfood/taut_docgen.taut — Real Self-Hosting Dogfooding App #2:
 // Pure Taut API Documentation Extractor & Markdown Generator (zero Perceus leaks!).
 
-import std.text.text
-import std.text.builder
+import std.text
+import std.text as builder
 
 pub record DocEntry {
     kind Text

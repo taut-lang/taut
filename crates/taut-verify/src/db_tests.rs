@@ -20,7 +20,7 @@
             .unwrap()
         };
         let ok_src = r#"
-import std.sync.topology as sync
+import std.sync as sync
 
 @sync.view(
     "session.msg_list",

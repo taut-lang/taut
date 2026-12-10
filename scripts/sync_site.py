@@ -38,6 +38,11 @@ STDLIB_META: dict[str, tuple[str, str, str]] = {
         "Core Primitives & Interfaces",
         "<code>Option</code>, <code>Result</code>, refined types (<code>Positive</code>, <code>NonNegative</code>), <code>Eq</code>/<code>Ord</code>/<code>Hash</code>, <code>StateMachine</code>, and iterators.",
     ),
+    "freestanding": (
+        "core",
+        "Freestanding & Zero-Heap Embedded",
+        "<code>@mem.no_heap</code> ring buffer, bump arena allocator, CRC-16/CRC-32, and Q16.16 fixed-point arithmetic for bare-metal &amp; embedded targets.",
+    ),
     "collections": (
         "core",
         "Value-Semantic Collections & Cyclic Graph",
@@ -171,8 +176,8 @@ STDLIB_META: dict[str, tuple[str, str, str]] = {
 }
 
 NAMESPACE_ORDER = [
-    "core", "collections", "text", "math", "encoding", "regex", "time", "random", "testing",
-    "verify", "lock", "evolve", "mem", "ffi",
+    "core", "freestanding", "collections", "text", "math", "encoding", "regex", "time", "random", "testing",
+    "verify", "proof", "lock", "evolve", "mem", "ffi",
     "ai", "nn", "gpu", "simd",
     "os", "net", "db", "sync", "crypto", "log",
     "web", "ui", "interop",
@@ -184,7 +189,7 @@ ATTR_DOMAIN_META: dict[str, tuple[str, str, str]] = {
         "<code>fn</code> / <code>impl</code>",
         "Shared-MIR BFS + Tarjan-SCC WF/SF liveness on <code>StateMachine</code>, proof lemmas, bounds-check elimination, and wildcard-free matches",
     ),
-    "std/gpu/attr.taut": (
+    "std/gpu/attr/attr.taut": (
         "import std.nn.gpu (or std.gpu.attr)",
         "<code>fn</code> / <code>record</code>",
         "Static bounds, <code>E0842</code> barrier uniformity &amp; <code>E0843</code> disjoint-write proofs; compiles to Metal, CUDA, Vulkan SPIR-V, WGSL, ROCm, StableHLO &amp; MLIR",
@@ -199,7 +204,7 @@ ATTR_DOMAIN_META: dict[str, tuple[str, str, str]] = {
         "<code>fn</code>",
         "Static zero-heap-allocation, arena-scoped, Functional-In-Place (<code>@mem.fip</code>), and <code>@linear</code> borrow/consume contracts",
     ),
-    "std/encoding/serde.taut": (
+    "std/encoding/serde/serde.taut": (
         "import std.encoding.serde",
         "<code>enum</code> / field",
         "Wire-name overrides (<code>@serde.rename</code>), field skipping (<code>@serde.skip</code>, <code>@serde.skip_if_none</code>), and enum tag keys (<code>@serde.tag</code>) for derived serialization",
@@ -215,16 +220,16 @@ ATTR_DOMAIN_META: dict[str, tuple[str, str, str]] = {
         "SMT-verified bidirectional schema evolution lenses, capability compatibility gates, and zero-downtime Expand/Contract SQL generation",
     ),
     "std/sync/topology.taut": (
-        "import std.sync (or std.sync.topology as sync)",
+        "import std.sync",
         "<code>record</code> / <code>fn</code>",
         "Pure-Taut <code>@comptime.check</code> topology solver (<code>P2014</code>/<code>P2019</code>), SyncKernel manifests, and cooperative M:N preemption (<code>@sync.preemptible</code>)",
     ),
     "std/web/app.taut": (
-        "import std.web.app as web",
+        "import std.web",
         "<code>fn</code>",
         "Declarative HTTP/1.1–2, WebSocket, and Server-Sent Event route registration verified at compile time",
     ),
-    "std/db/ddl.taut": (
+    "std/db/ddl/ddl.taut": (
         "import std.db.ddl",
         "<code>record</code> / field",
         "Typed SQL table, column, primary-key, and uniqueness annotations for SQLite &amp; PostgreSQL migrations",
@@ -233,7 +238,7 @@ ATTR_DOMAIN_META: dict[str, tuple[str, str, str]] = {
 
 ERROR_FAMILY_META: list[tuple[str, str, str, str]] = [
     ("E00", "E0001", "Lexer &amp; Syntax", "Lexical/token error or malformed syntax recovered by the parser"),
-    ("E01", "E0105&ndash;E0109", "Imports &amp; Resolution", "Private symbol access (<code>E0105</code>), missing module item (<code>E0106</code>), test-only dependency (<code>E0107</code>), unqualified imported symbol (<code>E0108</code>), legacy string-path import rejected (<code>E0109</code>)"),
+    ("E01", "E0105&ndash;E0110", "Imports &amp; Resolution", "Private symbol access (<code>E0105</code>), missing package item (<code>E0106</code>), test-only dependency (<code>E0107</code>), unqualified imported symbol (<code>E0108</code>), legacy string-path import rejected (<code>E0109</code>), file-level import rejected under Directory-as-Package (<code>E0110</code>)"),
     ("E02", "E0201&ndash;E0216", "Name, Scope &amp; Attributes", "Undefined symbol, duplicate declaration, immutable reassignment, unknown or unimported attribute (<code>E0216</code>)"),
     ("E03", "E0301&ndash;E0302", "Static Types &amp; Interfaces", "Type mismatch, missing interface method, unsatisfiable trait bound"),
     ("E04", "E0401&ndash;E0443", "Refinements, Contracts &amp; Bounds", "<code>E0410</code> refinement violation, <code>E0411</code>/<code>E0440</code> precondition <code>requires</code> (incl. tensor shape mismatch), <code>E0412</code> postcondition <code>ensures</code>, <code>E0416</code> disjoint cast, <code>E0420+</code> array bounds / div-by-zero / overflow, <code>E0430+</code> loop invariant / termination"),
@@ -389,13 +394,18 @@ def extract_domain_attrs() -> list[dict]:
         mod_prefix = rel.split("/")[1]
         if rel == "std/web/app.taut":
             mod_prefix = "web"
-        elif rel == "std/db/ddl.taut":
+        elif rel == "std/db/ddl/ddl.taut":
             mod_prefix = "ddl"
+        elif rel == "std/encoding/serde/serde.taut":
+            mod_prefix = "serde"
         elif rel == "std/sync/topology.taut":
             mod_prefix = "sync"
+        elif rel == "std/gpu/attr/attr.taut":
+            mod_prefix = "gpu"
+        pkg_dotted = Path(rel).parent.as_posix().replace("/", ".")
         imp, applies, effect = ATTR_DOMAIN_META.get(
             rel,
-            (f"import {rel[:-5].replace('/', '.')}", "<code>fn</code> / <code>record</code>", f"Domain attributes declared in <code>{rel}</code>."),
+            (f"import {pkg_dotted}", "<code>fn</code> / <code>record</code>", f"Domain attributes declared in <code>{rel}</code>."),
         )
         groups.append({
             "file": rel,

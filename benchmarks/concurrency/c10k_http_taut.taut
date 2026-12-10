@@ -4,8 +4,8 @@
 
 import std.os.env
 import std.os.io
-import std.text.text
-import std.sync.sync as sync
+import std.text
+import std.sync as sync
 import std.net.http as http
 
 pub fn main() Int {

@@ -1,9 +1,9 @@
 // Benchmark 11 (Taut): 200,000-key Integer HashMap (`std/collections/map.taut` + `std/random/rng.taut`)
 
-import std.core.types
-import std.core.ops
-import std.collections.map
-import std.random.rng as rngmod
+import std.core as types
+import std.core as ops
+import std.collections as map
+import std.random as rngmod
 
 pub fn main() Int {
     let n = 200000

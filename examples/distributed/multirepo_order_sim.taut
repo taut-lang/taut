@@ -6,7 +6,7 @@
 //
 // Run: taut test examples/distributed/multirepo_order_sim.taut
 
-import std.testing.sim
+import std.testing as sim
 
 pub record ReserveCmd {
     req_id Int where self > 0

@@ -1,7 +1,7 @@
 // packages/taut-ai/distributed.taut — Formally Verified Multi-Rank Collective Communication
 // & Synchronous Data-Parallel Training (Ring-AllReduce, AllGather, Broadcast, DP-AdamW).
 
-import std.core.types
+import std.core as types
 import std.math
 
 pub enum CommBackend {

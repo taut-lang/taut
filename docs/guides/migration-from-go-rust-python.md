@@ -27,7 +27,7 @@
 In Go, structs are copied or shared via `*T` pointers and errors are checked manually on every call. In Taut, records have **value semantics** (Copy-on-Write when shared, O(1) in-place mutation when unique via Perceus), and errors propagate cleanly with `?`.
 
 ```taut
-import std.core.types
+import std.core as types
 
 pub record Order {
     id    Int
@@ -61,7 +61,7 @@ fn test_go_style_result_propagation() {
 Because Taut has **no tracing GC**, holding 500,000 live session records in memory never causes P99.9 tail-latency spikes during concurrent channel traffic (`23×` lower max latency spikes and `44×` lower C10K RSS than Go).
 
 ```taut
-import std.sync.sync as sync
+import std.sync as sync
 
 pub fn fan_in_sum(n Int) Int {
     let ch Channel[Int] = Channel.new()

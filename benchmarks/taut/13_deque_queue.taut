@@ -1,8 +1,8 @@
 // Benchmark 13 (Taut): 1,000,000-op Double-Ended Ring-Buffer Deque (`std/collections/deque.taut`)
 
-import std.core.types
-import std.core.ops
-import std.collections.deque
+import std.core as types
+import std.core as ops
+import std.collections as deque
 
 pub fn main() Int {
     var dq = deque.Deque[Int].new()

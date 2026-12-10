@@ -1,5 +1,5 @@
-import std.web.router
-import std.web.app
+import std.web as router
+import std.web as app
 
 @test
 fn router_matches_static_param_and_wildcard() {

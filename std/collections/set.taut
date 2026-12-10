@@ -6,10 +6,9 @@
 //   - Complete set algebra: `union_with`, `intersection`, `difference`, `symmetric_difference`,
 //     `is_subset`, `is_superset`, `is_disjoint`, `from_list`, `extend`, `retain`, `for_each`.
 
-import std.core.types
-import std.core.ops
-import std.core.iter
-import std.collections.map
+import std.core as types
+import std.core as ops
+import std.core as iter
 
 pub record Set[T ops.Hash + ops.Eq] {
     buckets List[Int32]
@@ -52,12 +51,12 @@ impl[T ops.Hash + ops.Eq] Set[T] {
 
     /// Creates a HashDoS-hardened `Set` keyed from runtime monotonic entropy.
     pub fn with_random_seed() Set[T] {
-        Set[T].with_seed(map.map_random_seed())
+        Set[T].with_seed(map_random_seed())
     }
 
     pub pure fn with_capacity(expected_items types.NonNegative) Set[T] {
         let needed = types.clamp_non_neg((expected_items * 10) / 7 + 1)
-        let cap = map.map_next_pow2_cap(needed)
+        let cap = map_next_pow2_cap(needed)
         let empty_items List[T] = []
         let empty_hashes List[Int] = []
         Set {
@@ -96,7 +95,7 @@ impl[T ops.Hash + ops.Eq] Set[T] {
             return false
         }
         let mask = cap - 1
-        let h = map.map_mix_hash(item.hash(), self.seed)
+        let h = map_mix_hash(item.hash(), self.seed)
         var slot Int = h & mask
         var probes = 0
         while probes < cap {
@@ -115,7 +114,7 @@ impl[T ops.Hash + ops.Eq] Set[T] {
 
     @cold
     pub pure fn rehash(inout self, target_cap types.NonNegative) {
-        let cap = map.map_next_pow2_cap(target_cap)
+        let cap = map_next_pow2_cap(target_cap)
         let mask = cap - 1
         var new_buckets = list_filled(cap, -1 as Int32)
         let total = len(self.hashes)
@@ -157,7 +156,7 @@ impl[T ops.Hash + ops.Eq] Set[T] {
         }
         let cap = len(self.buckets)
         let mask = cap - 1
-        let h = map.map_mix_hash(item.hash(), self.seed)
+        let h = map_mix_hash(item.hash(), self.seed)
         var slot Int = h & mask
         var first_tombstone = -1
         var probes = 0
@@ -203,7 +202,7 @@ impl[T ops.Hash + ops.Eq] Set[T] {
             return false
         }
         let mask = cap - 1
-        let h = map.map_mix_hash(item.hash(), self.seed)
+        let h = map_mix_hash(item.hash(), self.seed)
         var slot Int = h & mask
         var probes = 0
         while probes < cap {

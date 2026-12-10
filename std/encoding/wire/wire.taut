@@ -1,0 +1,381 @@
+// Taut Standard Library — Layer 2: std/encoding/wire.taut
+// Compact Self-Describing Little-Endian Binary Codec for `std.encoding.serde`.
+//
+// Zero intermediate AST allocation, bit-exact IEEE-754 `Float` / raw `Bytes` support,
+// and forward-compatible unknown-field skipping (`skip_value`) across JIT, LLVM AOT, and Wasm32!
+//
+// Wire tags (1 byte):
+//   0 = Null
+//   1 = Bool    (1 byte: 0 | 1)
+//   2 = Int     (8 bytes LE int64)
+//   3 = Float   (8 bytes LE IEEE-754 binary64 bits)
+//   4 = Text    (4 bytes LE byte_len + UTF-8 bytes)
+//   5 = Bytes   (4 bytes LE byte_len + raw bytes)
+//   6 = Record  (4 bytes LE field_count + [4B key_len + key_utf8 + value]...)
+//   7 = Seq     (4 bytes LE elem_count  + [value]...)
+//   8 = Variant (4 bytes LE variant_len + variant_utf8 + 1B has_payload + [value?])
+
+import std.core as types
+import std.core as ops
+import std.encoding.serde
+
+const WIRE_TAG_NULL    Int = 0
+const WIRE_TAG_BOOL    Int = 1
+const WIRE_TAG_INT     Int = 2
+const WIRE_TAG_FLOAT   Int = 3
+const WIRE_TAG_TEXT    Int = 4
+const WIRE_TAG_BYTES   Int = 5
+const WIRE_TAG_RECORD  Int = 6
+const WIRE_TAG_SEQ     Int = 7
+const WIRE_TAG_VARIANT Int = 8
+
+pure fn push_u32_le(inout out Bytes, v Int) {
+    out = bytes_push_u32_le(out, v)
+}
+
+pure fn push_u64_le(inout out Bytes, v Int) {
+    out = bytes_push_u64_le(out, v)
+}
+
+pure fn push_str_bytes(inout out Bytes, s Text) {
+    push_u32_le(out, len(s))
+    out = bytes_push_text(out, s)
+}
+
+pub record WireSerializer {
+    buf             Bytes
+    rec_count_offs  List[Int]
+    rec_field_cnts  List[Int]
+}
+
+impl WireSerializer {
+    pub pure fn new() WireSerializer {
+        WireSerializer {
+            buf = bytes_new(64),
+            rec_count_offs = [],
+            rec_field_cnts = [],
+        }
+    }
+
+    pub pure fn finish(self) Bytes {
+        self.buf
+    }
+}
+
+impl serde.Serializer for WireSerializer {
+    pub pure fn emit_null(inout self) {
+        self.buf = bytes_push(self.buf, WIRE_TAG_NULL)
+    }
+
+    pub pure fn emit_bool(inout self, v Bool) {
+        self.buf = bytes_push(self.buf, WIRE_TAG_BOOL)
+        self.buf = bytes_push(self.buf, if v { 1 } else { 0 })
+    }
+
+    pub pure fn emit_int(inout self, v Int) {
+        self.buf = bytes_push(self.buf, WIRE_TAG_INT)
+        push_u64_le(self.buf, v)
+    }
+
+    pub pure fn emit_float(inout self, v Float) {
+        self.buf = bytes_push(self.buf, WIRE_TAG_FLOAT)
+        push_u64_le(self.buf, f64_to_bits(v))
+    }
+
+    pub pure fn emit_text(inout self, v Text) {
+        self.buf = bytes_push(self.buf, WIRE_TAG_TEXT)
+        push_str_bytes(self.buf, v)
+    }
+
+    pub pure fn emit_bytes(inout self, v Bytes) {
+        self.buf = bytes_push(self.buf, WIRE_TAG_BYTES)
+        push_u32_le(self.buf, v.len())
+        self.buf = bytes_append(self.buf, v)
+    }
+
+    pub pure fn begin_record(inout self, name Text, field_count Int) {
+        self.buf = bytes_push(self.buf, WIRE_TAG_RECORD)
+        let off = self.buf.len()
+        push_u32_le(self.buf, 0)
+        self.rec_count_offs = push(self.rec_count_offs, off)
+        self.rec_field_cnts = push(self.rec_field_cnts, 0)
+    }
+
+    pub pure fn record_field(inout self, key Text) {
+        let d = len(self.rec_field_cnts)
+        if d > 0 {
+            self.rec_field_cnts[d - 1] = self.rec_field_cnts[d - 1] + 1
+        }
+        push_str_bytes(self.buf, key)
+    }
+
+    pub pure fn end_record(inout self) {
+        let d = len(self.rec_count_offs)
+        if d > 0 {
+            let off = self.rec_count_offs[d - 1]
+            let cnt = self.rec_field_cnts[d - 1]
+            self.buf = bytes_write_u32_le(self.buf, off, cnt)
+            discard self.rec_count_offs.pop()
+            discard self.rec_field_cnts.pop()
+        }
+    }
+
+    pub pure fn begin_seq(inout self, count Int) {
+        self.buf = bytes_push(self.buf, WIRE_TAG_SEQ)
+        push_u32_le(self.buf, count)
+    }
+
+    pub pure fn seq_elem(inout self) {}
+
+    pub pure fn end_seq(inout self) {}
+
+    pub pure fn begin_variant(inout self, enum_name Text, variant Text, tag_key Text, has_payload Bool) {
+        self.buf = bytes_push(self.buf, WIRE_TAG_VARIANT)
+        push_str_bytes(self.buf, variant)
+        self.buf = bytes_push(self.buf, if has_payload { 1 } else { 0 })
+    }
+
+    pub pure fn end_variant(inout self, has_payload Bool) {}
+}
+
+pub record WireDeserializer {
+    raw       Bytes
+    pos       Int
+    rem_stack List[Int]
+}
+
+impl WireDeserializer {
+    pub pure fn new(raw Bytes) WireDeserializer {
+        WireDeserializer { raw, pos = 0, rem_stack = [] }
+    }
+
+    pure fn read_u8(inout self) Result[Int, serde.SerdeError] {
+        if self.pos >= self.raw.len() {
+            return Err(serde.serde_err(self.pos, "unexpected end of wire input"))
+        }
+        let b = bytes_get(self.raw, self.pos) as Int
+        self.pos += 1
+        Ok(b)
+    }
+
+    pure fn read_u32(inout self) Result[Int, serde.SerdeError] {
+        if self.pos + 4 > self.raw.len() {
+            return Err(serde.serde_err(self.pos, "unexpected end of wire u32"))
+        }
+        let v = bytes_read_u32_le(self.raw, self.pos) as Int
+        self.pos += 4
+        Ok(v)
+    }
+
+    pure fn read_i64(inout self) Result[Int, serde.SerdeError] {
+        if self.pos + 8 > self.raw.len() {
+            return Err(serde.serde_err(self.pos, "unexpected end of wire i64"))
+        }
+        let v = bytes_read_u64_le(self.raw, self.pos) as Int
+        self.pos += 8
+        Ok(v)
+    }
+
+    pure fn read_str_raw(inout self) Result[Text, serde.SerdeError] {
+        let slen = self.read_u32()?
+        if slen < 0 || self.pos + slen > self.raw.len() {
+            return Err(serde.serde_err(self.pos, "wire string length out of bounds"))
+        }
+        let s = bytes_slice_to_text(self.raw, self.pos, self.pos + slen)
+        self.pos += slen
+        Ok(s)
+    }
+
+    pure fn pop_rem(inout self) {
+        if len(self.rem_stack) > 0 {
+            discard self.rem_stack.pop()
+        }
+    }
+}
+
+impl serde.Deserializer for WireDeserializer {
+    pub pure fn is_next_null(inout self) Bool {
+        if self.pos < self.raw.len() && (bytes_get(self.raw, self.pos) as Int) == WIRE_TAG_NULL {
+            self.pos += 1
+            return true
+        }
+        false
+    }
+
+    pub pure fn expect_bool(inout self) Result[Bool, serde.SerdeError] {
+        let tag = self.read_u8()?
+        if tag != WIRE_TAG_BOOL {
+            return Err(serde.serde_err(self.pos, "expected wire bool"))
+        }
+        let b = self.read_u8()?
+        Ok(b != 0)
+    }
+
+    pub pure fn expect_int(inout self) Result[Int, serde.SerdeError] {
+        let tag = self.read_u8()?
+        if tag != WIRE_TAG_INT {
+            return Err(serde.serde_err(self.pos, "expected wire int"))
+        }
+        self.read_i64()
+    }
+
+    pub pure fn expect_float(inout self) Result[Float, serde.SerdeError] {
+        let tag = self.read_u8()?
+        if tag == WIRE_TAG_FLOAT {
+            let bits = self.read_i64()?
+            return Ok(f64_from_bits(bits))
+        }
+        if tag == WIRE_TAG_INT {
+            let iv = self.read_i64()?
+            return Ok(iv as Float)
+        }
+        Err(serde.serde_err(self.pos, "expected wire float"))
+    }
+
+    pub pure fn expect_text(inout self) Result[Text, serde.SerdeError] {
+        let tag = self.read_u8()?
+        if tag != WIRE_TAG_TEXT {
+            return Err(serde.serde_err(self.pos, "expected wire text"))
+        }
+        self.read_str_raw()
+    }
+
+    pub pure fn expect_bytes(inout self) Result[Bytes, serde.SerdeError] {
+        let tag = self.read_u8()?
+        if tag != WIRE_TAG_BYTES {
+            return Err(serde.serde_err(self.pos, "expected wire bytes"))
+        }
+        let blen = self.read_u32()?
+        if blen < 0 || self.pos + blen > self.raw.len() {
+            return Err(serde.serde_err(self.pos, "wire bytes length out of bounds"))
+        }
+        var out = bytes_filled(blen, 0)
+        if blen > 0 {
+            out = bytes_copy_range(out, 0, self.raw, self.pos, blen)
+        }
+        self.pos += blen
+        Ok(out)
+    }
+
+    pub pure fn begin_record(inout self) Result[Int, serde.SerdeError] {
+        let tag = self.read_u8()?
+        if tag != WIRE_TAG_RECORD {
+            return Err(serde.serde_err(self.pos, "expected wire record"))
+        }
+        let cnt = self.read_u32()?
+        self.rem_stack = push(self.rem_stack, cnt)
+        Ok(cnt)
+    }
+
+    pub pure fn next_field(inout self) Result[Option[Text], serde.SerdeError] {
+        let d = len(self.rem_stack)
+        if d == 0 {
+            return Ok(None)
+        }
+        let rem = self.rem_stack[d - 1]
+        if rem <= 0 {
+            self.pop_rem()
+            return Ok(None)
+        }
+        self.rem_stack[d - 1] = rem - 1
+        Ok(Some(self.read_str_raw()?))
+    }
+
+    pub pure fn skip_value(inout self) Result[Bool, serde.SerdeError] {
+        let tag = self.read_u8()?
+        if tag == WIRE_TAG_NULL {
+            return Ok(true)
+        }
+        if tag == WIRE_TAG_BOOL {
+            discard self.read_u8()?
+            return Ok(true)
+        }
+        if tag == WIRE_TAG_INT || tag == WIRE_TAG_FLOAT {
+            discard self.read_i64()?
+            return Ok(true)
+        }
+        if tag == WIRE_TAG_TEXT || tag == WIRE_TAG_BYTES {
+            let n = self.read_u32()?
+            if n < 0 || self.pos + n > self.raw.len() {
+                return Err(serde.serde_err(self.pos, "wire skip length out of bounds"))
+            }
+            self.pos += n
+            return Ok(true)
+        }
+        if tag == WIRE_TAG_RECORD {
+            let cnt = self.read_u32()?
+            for _ in 0..cnt {
+                discard self.read_str_raw()?
+                discard self.skip_value()?
+            }
+            return Ok(true)
+        }
+        if tag == WIRE_TAG_SEQ {
+            let cnt = self.read_u32()?
+            for _ in 0..cnt {
+                discard self.skip_value()?
+            }
+            return Ok(true)
+        }
+        if tag == WIRE_TAG_VARIANT {
+            discard self.read_str_raw()?
+            let hp = self.read_u8()?
+            if hp != 0 {
+                return self.skip_value()
+            }
+            return Ok(true)
+        }
+        Err(serde.serde_err(self.pos, "unknown wire tag"))
+    }
+
+    pub pure fn begin_seq(inout self) Result[Int, serde.SerdeError] {
+        let tag = self.read_u8()?
+        if tag != WIRE_TAG_SEQ {
+            return Err(serde.serde_err(self.pos, "expected wire seq"))
+        }
+        let cnt = self.read_u32()?
+        self.rem_stack = push(self.rem_stack, cnt)
+        Ok(cnt)
+    }
+
+    pub pure fn next_seq_elem(inout self) Result[Bool, serde.SerdeError] {
+        let d = len(self.rem_stack)
+        if d == 0 {
+            return Ok(false)
+        }
+        let rem = self.rem_stack[d - 1]
+        if rem <= 0 {
+            self.pop_rem()
+            return Ok(false)
+        }
+        self.rem_stack[d - 1] = rem - 1
+        Ok(true)
+    }
+
+    pub pure fn begin_variant(inout self, tag_key Text) Result[(Text, Bool), serde.SerdeError] {
+        let tag = self.read_u8()?
+        if tag != WIRE_TAG_VARIANT {
+            return Err(serde.serde_err(self.pos, "expected wire variant"))
+        }
+        let vname = self.read_str_raw()?
+        let hp = self.read_u8()?
+        Ok((vname, hp != 0))
+    }
+
+    pub pure fn end_variant(inout self, has_payload Bool) Result[Bool, serde.SerdeError] {
+        Ok(true)
+    }
+}
+
+/// Encodes any `@derive(Serialize)` value into compact self-describing little-endian `Bytes`.
+pub pure fn wire_encode[T serde.Serialize](val T) Bytes {
+    var s = WireSerializer.new()
+    val.serialize(s)
+    s.finish()
+}
+
+/// Decodes any `@derive(Deserialize)` value from compact binary `Bytes` (with refinement validation).
+pub pure fn wire_decode[T serde.Deserialize](raw Bytes) Result[T, serde.SerdeError] {
+    var d = WireDeserializer.new(raw)
+    T.deserialize(d)
+}

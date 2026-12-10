@@ -181,8 +181,9 @@ fn taut_async_background_gc_evicts_superseded_versions_while_preserving_unchange
     let shared_cache = ws.join("shared_cache");
     fs::create_dir_all(&proj).unwrap();
 
-    // Multi-file package with a stable unchanged library module + an actively edited entry file
-    let stable_lib = proj.join("stable_lib.taut");
+    // Directory package with a stable unchanged library package + an actively edited entry file
+    fs::create_dir_all(proj.join("stable_lib")).unwrap();
+    let stable_lib = proj.join("stable_lib/stable_lib.taut");
     fs::write(
         &stable_lib,
         "pub pure fn base_val() Int { 100 }\n",
@@ -321,7 +322,7 @@ fn taut_multi_repo_different_generics_and_runtime_features_never_thrash() {
     let src_a = repo_a.join("main.taut");
     fs::write(
         &src_a,
-        r#"import std.collections.map
+        r#"import std.collections as map
 pub fn main() Int {
     var m = map.Map[Int, Int].new()
     m.set(1, 41)
@@ -337,7 +338,7 @@ pub fn main() Int {
     let src_b = repo_b.join("main.taut");
     fs::write(
         &src_b,
-        r#"import std.collections.map
+        r#"import std.collections as map
 import std.os.io
 pub fn main() Int {
     var m = map.Map[Text, Int].new()
@@ -356,7 +357,7 @@ pub fn main() Int {
     let src_c = repo_c.join("main.taut");
     fs::write(
         &src_c,
-        r#"import std.collections.map
+        r#"import std.collections as map
 pub fn main() Int {
     var m = map.Map[Text, Text].new()
     m.set("a", "ok")

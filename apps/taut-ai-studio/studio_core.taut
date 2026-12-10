@@ -2,14 +2,13 @@
 // Taut AI Studio — Verified OpenAI-Compatible API Codecs, Diffusion Worker Bridge, & Interactive Web UI
 // Cross-platform pure Taut (zero GPU FFI here so Linux/macOS CI both verify & test with `live=0`!).
 
-import std.core.types
-import std.text.text
-import std.text.builder
+import std.core as types
+import std.text
+import std.text as builder
 import std.encoding.serde
 import std.encoding.json
-import std.crypto.crypto
+import std.crypto
 import std.net.http
-import native_image
 import std.os.net
 
 // =========================================================================
@@ -37,8 +36,8 @@ pub record ChatRequest {
 pub record ImageGenRequest {
     prompt Text
     model  Text
-    width  native_image.ImageDim
-    height native_image.ImageDim
+    width  ImageDim
+    height ImageDim
     steps  StepCountPts
 }
 
@@ -266,7 +265,7 @@ pub pure fn format_chat_completion_json(
     })
 }
 
-pub pure fn parse_image_payload(body Text) (Text, Text, native_image.ImageDim, native_image.ImageDim, StepCountPts, Text) {
+pub pure fn parse_image_payload(body Text) (Text, Text, ImageDim, ImageDim, StepCountPts, Text) {
     let jv = match json.JsonValue.parse(body) {
         Ok(v) => v
         Err(_) => { return ("", "auto", 256, 256, 4, "invalid JSON") }
@@ -287,8 +286,8 @@ pub pure fn parse_image_payload(body Text) (Text, Text, native_image.ImageDim, n
         }
         None => {}
     }
-    let w native_image.ImageDim = if rw < 64 { 64 } else if rw > 512 { 512 } else { rw }
-    let h native_image.ImageDim = if rh < 64 { 64 } else if rh > 512 { 512 } else { rh }
+    let w ImageDim = if rw < 64 { 64 } else if rw > 512 { 512 } else { rw }
+    let h ImageDim = if rh < 64 { 64 } else if rh > 512 { 512 } else { rh }
     let raw_st = match jv.get_int("steps") { Some(n) => n None => 4 }
     let steps StepCountPts = if raw_st < 1 { 1 } else if raw_st > 12 { 12 } else { raw_st }
     (prompt, model, w, h, steps, "")
@@ -298,8 +297,8 @@ pub pure fn parse_image_payload(body Text) (Text, Text, native_image.ImageDim, n
 pub fn call_diffusion_worker(
     worker_addr Text,
     prompt Text,
-    width native_image.ImageDim,
-    height native_image.ImageDim,
+    width ImageDim,
+    height ImageDim,
     steps StepCountPts,
     save_path Text,
 ) Result[Text, Text] {
@@ -327,8 +326,8 @@ pub fn call_diffusion_worker(
 }
 
 /// Pure-Taut Zero-Dependency Image Generation Response Builder (valid RFC 2083 PNG + Base64).
-pub pure fn generate_native_image_json(prompt Text, width native_image.ImageDim, height native_image.ImageDim, img_url Text) (Bytes, Text) {
-    let png = native_image.render_prompt_pbr_png(prompt, width, height)
+pub pure fn generate_native_image_json(prompt Text, width ImageDim, height ImageDim, img_url Text) (Bytes, Text) {
+    let png = render_prompt_pbr_png(prompt, width, height)
     let b64 = crypto.crypto_base64_encode(png)
     let resp = json.to_json_string(StudioImageResp {
         created = 1764660000,

@@ -14,13 +14,13 @@
 // Headless Retina PNG preview:
 //   TAUT_KLINE_SMOKE=1 /tmp/taut_quant_kline -> /tmp/taut_quant_kline.png
 
-import std.core.types
-import std.text.text
+import std.core as types
+import std.text
 import std.os.io
-import std.gpu.metal.gpu as gpumod
-import std.gpu.window.window
+import std.gpu.metal as gpumod
+import std.gpu.window
 import std.nn.gpu
-import std.time.time
+import std.time
 import std.os.env
 
 pub record Candle {

@@ -8,8 +8,8 @@
 // Uses explicit little-endian IEEE-754 binary16 encoding/decoding so serialized bytes are
 // bit-identical across Cranelift JIT, LLVM AOT, and external Python/Rust HuggingFace tools.
 
-import std.core.types
-import std.text.text
+import std.core as types
+import std.text
 
 pub record SafeTensorEntry {
     name       Text

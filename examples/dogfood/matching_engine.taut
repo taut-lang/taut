@@ -8,8 +8,8 @@
 //  - `@mem.fip` zero-net-alloc in-place order fill + `@mem.no_heap` risk fee math
 //  - Real SQLite3 trade ledger (`std/db/sqlite.taut`) with refinement-derived `CHECK(...)` constraints
 
-import std.core.ops
-import std.text.text
+import std.core as ops
+import std.text
 import std.db.sqlite
 import std.mem
 

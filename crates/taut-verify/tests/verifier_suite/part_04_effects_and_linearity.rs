@@ -2146,9 +2146,9 @@ pub pure fn bad() Int { total(1, "nope", 3) }
         // 4. Strict default-qualified dotted imports (`import mod` -> `mod.sym` only; `E0108` on unqualified; `E0109` on legacy string path!)
         let tmp = std::env::temp_dir().join(format!("taut_strict_import_test_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&tmp);
-        std::fs::create_dir_all(&tmp).unwrap();
+        std::fs::create_dir_all(tmp.join("helpers")).unwrap();
         std::fs::write(
-            tmp.join("helpers.taut"),
+            tmp.join("helpers/helpers.taut"),
             r#"pub type Positive = Int where self > 0
 pub pure fn double_pos(x Positive) Positive { x + x }
 pub const BASE Positive = 10

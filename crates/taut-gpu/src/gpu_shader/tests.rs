@@ -693,10 +693,10 @@ if row < n && lane == 0 {
 #[test]
 fn std_ai_single_source_kernels_emit_valid_msl_cuda_and_wgsl() {
     let repo_root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
-    let kpath = repo_root.join("std/ai/kernels.taut");
-    let prog = taut_pkg::load_program_with_imports(&kpath).expect("load std/ai/kernels.taut");
+    let kpath = repo_root.join("std/ai/kernels");
+    let prog = taut_pkg::load_program_with_imports(&kpath).expect("load std/ai/kernels");
     let rep = taut_verify::check_program(&prog);
-    assert!(rep.ok, "std/ai/kernels.taut verify failed: {:?}", rep.diagnostics);
+    assert!(rep.ok, "std/ai/kernels verify failed: {:?}", rep.diagnostics);
 
     let msl = emit_msl(&prog, &rep.mir.gpu_analysis());
     assert!(msl.contains("kernel void k_q4_0_gemv(") && msl.contains("kernel void k_moe_topk_router("));

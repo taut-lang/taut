@@ -1,13 +1,13 @@
 // examples/dogfood/mn_preempt_sched_demo.taut — M:N Preemptive Stackless Coroutines + Zero-cgo FFI
 // + Unboxed Value Records + 1.6M Multi-Threaded Perceus Heap Allocation Stress Benchmark!
 
-import std.core.types
+import std.core as types
 import std.os.io
 import std.sync
-import std.sync.sched
-import std.text.text
+import std.sync as sched
+import std.text
 import std.ffi
-import std.time.time
+import std.time
 
 @ffi.c_src("../../benchmarks/c/bench_ffi_helper.c")
 extern "C" {

@@ -5,10 +5,8 @@
 // and the multi-worker `kqueue`/`epoll` Keep-Alive HTTP/1.1 engine.
 
 import std.net.http
-import std.web.router
-import std.web.middleware
 
-// First-class typed HTTP/WebSocket/SSE route attributes (`import std.web.app as web` -> `@web.get(...)`).
+// First-class typed HTTP/WebSocket/SSE route attributes (`import std.web as web` -> `@web.get(...)`).
 pub attr get(path Text)
 pub attr post(path Text)
 pub attr put(path Text)
@@ -21,13 +19,13 @@ pub attr sse(path Text)
 pub record RouteEntry {
     method  Text
     path    Text
-    handler middleware.Handler
+    handler Handler
 }
 
 pub record WebApp {
     routes       List[RouteEntry]
-    radix        router.RadixRouter
-    middlewares  List[middleware.Middleware]
+    radix        RadixRouter
+    middlewares  List[Middleware]
     openapi_json Text
 }
 
@@ -61,13 +59,13 @@ impl WebApp {
     pub pure fn new() WebApp {
         WebApp {
             routes = []
-            radix = router.RadixRouter.new()
+            radix = RadixRouter.new()
             middlewares = []
             openapi_json = ""
         }
     }
 
-    pub pure fn route(self, method Text, path Text, handler middleware.Handler) WebApp {
+    pub pure fn route(self, method Text, path Text, handler Handler) WebApp {
         let idx = len(self.routes)
         var rs = self.routes
         rs = push(rs, RouteEntry { method, path, handler })
@@ -80,19 +78,19 @@ impl WebApp {
         }
     }
 
-    pub pure fn get(self, path Text, handler middleware.Handler) WebApp {
+    pub pure fn get(self, path Text, handler Handler) WebApp {
         self.route("GET", path, handler)
     }
 
-    pub pure fn post(self, path Text, handler middleware.Handler) WebApp {
+    pub pure fn post(self, path Text, handler Handler) WebApp {
         self.route("POST", path, handler)
     }
 
-    pub pure fn put(self, path Text, handler middleware.Handler) WebApp {
+    pub pure fn put(self, path Text, handler Handler) WebApp {
         self.route("PUT", path, handler)
     }
 
-    pub pure fn delete(self, path Text, handler middleware.Handler) WebApp {
+    pub pure fn delete(self, path Text, handler Handler) WebApp {
         self.route("DELETE", path, handler)
     }
 
@@ -108,7 +106,7 @@ impl WebApp {
         })
     }
 
-    pub pure fn use_mw(self, mw middleware.Middleware) WebApp {
+    pub pure fn use_mw(self, mw Middleware) WebApp {
         var mws = self.middlewares
         mws = push(mws, mw)
         WebApp {
@@ -124,14 +122,14 @@ impl WebApp {
     }
 
     /// O(depth) Radix Trie dispatch with OpenAPI auto-mount and RFC-compliant 405 Method Not Allowed.
-    pub pure fn dispatch_core(self, ctx router.Context) http.HttpResponse {
+    pub pure fn dispatch_core(self, ctx Context) http.HttpResponse {
         if len(self.openapi_json) > 0 && ctx.req.method == "GET" && ctx.req.path == "/openapi.json" {
             return http.http_json(200, self.openapi_json)
         }
         let hit = self.radix.lookup(ctx.req.method, ctx.req.path)
         if hit.route_idx >= 0 && hit.route_idx < len(self.routes) {
             let rt = self.routes[hit.route_idx]
-            let bound = router.Context { req = ctx.req, params = hit.params }
+            let bound = Context { req = ctx.req, params = hit.params }
             let h = rt.handler
             return h(bound)
         }
@@ -144,10 +142,10 @@ impl WebApp {
 
     pub pure fn into_handler(self) fn(http.HttpRequest) http.HttpResponse {
         let app = self
-        let core middleware.Handler = |ctx| app.dispatch_core(ctx)
-        let pipeline = middleware.compose_middlewares(app.middlewares, core)
+        let core Handler = |ctx| app.dispatch_core(ctx)
+        let pipeline = compose_middlewares(app.middlewares, core)
         |req| {
-            let ctx = router.Context { req, params = [] }
+            let ctx = Context { req, params = [] }
             pipeline(ctx)
         }
     }

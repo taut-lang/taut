@@ -3,10 +3,10 @@
 // Compiles to `dist/prism_tempo.wasm` + `dist/prism_tempo.mjs` via:
 //   ./target/release/taut build --target wasm32 --emit-mjs apps/prism-tempo/dist/prism_tempo.mjs -o apps/prism-tempo/dist/prism_tempo.wasm apps/prism-tempo/web/wasm_entry.taut
 
-import std.core.types
-import std.text.text
-import std.text.builder
-import core
+import std.core as types
+import std.text
+import std.text as builder
+import prism_tempo as core
 
 // =========================================================================
 // Fast Lossless Milli-Fixed Integer State Codec (Zero Float Parser, Zero Leaks!)

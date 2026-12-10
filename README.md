@@ -117,7 +117,7 @@ pub record Date {
 External TLA+ models easily drift from production code. In Taut, `@verify.model_check` exhaustively explores the **exact `impl StateMachine` MIR** that compiles to Cranelift and LLVM. History variables needed only for invariants are marked `ghost`: the compiler forbids production branches from reading them (`E0703`) and **erases them to 0 bytes** in native binaries.
 
 ```taut
-import std.core.ops
+import std.core as ops
 import std.verify
 
 pub enum LeaseEvent { Acquire, Revoke }
@@ -298,7 +298,7 @@ pub fn run_local_llm(gguf_path Text, prompt Text) Result[Int, Text] {
 For LLM **training & fine-tuning**, Taut pairs declarative `@gpu.graph` optimizer/cross-entropy graphs (master-weight-free FP16 AdamW with Philox stochastic rounding & auto-padded vocab) with verified analytical reverse-mode VJP, stateless RNG activation recomputation, overflow-skip, and multi-rank AllReduce in [`std/nn/train.taut`](std/nn/train.taut) and [`examples/showcase/taut_stage5_llmc_bench.taut`](examples/showcase/taut_stage5_llmc_bench.taut):
 
 ```taut
-import std.core.types
+import std.core as types
 import std.gpu.tensor
 import std.nn as nn
 import std.nn.gpu
@@ -414,7 +414,7 @@ pub fn main() Int {
 | **Speech Recognition (ASR)** | `Whisper-Tiny` | **28/28 & 91/91 exact tokens (0% WER)** | 275 ms | **102.4× RT** *(3.2× faster than whisper.cpp)* | 147.6 MiB |
 
 ### Standard Library, Tooling & Polyglot Interop
-<!-- BEGIN AUTO-GENERATED:README_STDLIB -->- **28 Pure-Taut `std/` Namespaces (120 modules)**: `core`, `collections`, `text`, `math`, `encoding`, `regex`, `time`, `random`, `testing`, `verify`, `lock`, `evolve`, `mem`, `ffi`, `ai`, `nn`, `gpu`, `simd`, `os`, `net`, `db`, `sync`, `crypto`, `log`, `web`, `ui`, `interop`, `proof`.<!-- END AUTO-GENERATED:README_STDLIB -->
+<!-- BEGIN AUTO-GENERATED:README_STDLIB -->- **29 Pure-Taut `std/` Namespaces (126 modules)**: `core`, `freestanding`, `collections`, `text`, `math`, `encoding`, `regex`, `time`, `random`, `testing`, `verify`, `proof`, `lock`, `evolve`, `mem`, `ffi`, `ai`, `nn`, `gpu`, `simd`, `os`, `net`, `db`, `sync`, `crypto`, `log`, `web`, `ui`, `interop`.<!-- END AUTO-GENERATED:README_STDLIB -->
 - **Polyglot Exports & Tooling**: Export C headers (`--emit-header`), ABI JSON (`--emit-abi-json`), self-contained **PEP 517 Python 3.14t No-GIL wheels** + zero-copy N-D DLPack, Node N-API, Swift, Java/Kotlin, C++17, Safe Rust, Zig, and Go via `taut build --export <lang>`; import C headers into Taut via `taut bindgen <header.h>`; first-class **Literate Markdown** (`.md` / `.taut.md`) & `taut doctest`; per-function proof-hover/inlay/codelens LSP (`taut lsp`), canonical formatter (`taut fmt`), and VS Code extension (`editors/vscode/`).
 
 ---

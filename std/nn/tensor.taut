@@ -6,8 +6,8 @@
 //   3. Pure-Taut deterministic IEEE-754 elementary math (`nn_sqrt`, `nn_exp`, `nn_ln`, `nn_tanh`)
 //   4. Verified low-level `AdamWParamState` / `adamw_step` / `sgd_step` kernels (shared by OOP `nn.AdamW`/`nn.SGD` and `std/nn/train.taut`)
 
-import std.core.types
-import std.text.text
+import std.core as types
+import std.text
 import std.gpu.tensor
 
 pub type Dim          = Int   where self >= 1

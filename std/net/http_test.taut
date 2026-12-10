@@ -1,7 +1,9 @@
 // Colocated tests for OS `kqueue`/`epoll` Reactor + HTTP/1.1 Server & Client!
 
-import std.text.text
-import std.sync.sync
+import std.net.http.*
+import std.net.reactor.*
+import std.text
+import std.sync
 
 @test
 fn http_parser_chunked_and_query_params() {

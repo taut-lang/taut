@@ -1,9 +1,9 @@
 // Benchmark 15 (Taut): 100,000-op Flat-Arena AVL `OrderedMap[Int, Int]` (`std/collections/ordered_map.taut`)
 
-import std.core.types
-import std.core.ops
-import std.collections.ordered_map
-import std.random.rng as rngmod
+import std.core as types
+import std.core as ops
+import std.collections as ordered_map
+import std.random as rngmod
 
 pub fn main() Int {
     let n = 50000

@@ -91,9 +91,9 @@ impl LspServer {
                     } else if attr_name.starts_with("lock.") {
                         Some("import std.lock")
                     } else if attr_name.starts_with("sync.") {
-                        Some("import std.sync.topology as sync")
+                        Some("import std.sync as sync")
                     } else if attr_name.starts_with("web.") {
-                        Some("import std.web.app as web")
+                        Some("import std.web as web")
                     } else if attr_name.starts_with("db.") {
                         Some("import std.db.ddl as db")
                     } else {

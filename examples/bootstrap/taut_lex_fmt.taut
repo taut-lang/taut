@@ -3,8 +3,8 @@
 // Tokenizes real Taut source (keywords, identifiers, integers, strings, comments, punctuation)
 // and formats brace-delimited Taut source with canonical 4-space indentation, `live_objects == 0`.
 
-import std.text.text
-import std.text.builder
+import std.text
+import std.text as builder
 
 pub const TOK_KW     Int = 1
 pub const TOK_IDENT  Int = 2

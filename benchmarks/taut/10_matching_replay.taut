@@ -8,12 +8,12 @@
 //   - "flat"            : flat SoA `List[Int]` arrays + `@mem.no_heap` scalar partial fill (zero per-order boxing)
 //   - "map"             : `record` mode + `Map[Int, Int]` order-ID index (insert/lookup/remove per order lifecycle)
 
-import std.core.types
-import std.core.ops
-import std.text.text
-import std.collections.map
+import std.core as types
+import std.core as ops
+import std.text
+import std.collections as map
 import std.mem
-import std.time.time
+import std.time
 import std.os.env
 import std.os.io
 

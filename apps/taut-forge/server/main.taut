@@ -9,18 +9,18 @@
 // Run built-in multi-client high-concurrency benchmark (4 clients x 500 Keep-Alive reqs = 2000 reqs):
 //   FORGE_SELF_BENCH=1 /tmp/taut_forge
 
-import std.core.types
-import std.text.text
+import std.core as types
+import std.text
 import std.os.io
-import std.sync.sync
+import std.sync
 import std.encoding.json
 import std.net.http
-import std.web.router
-import std.web.middleware
-import std.web.app as web
-import std.web.app.{mount_annotated_routes}
-import forge
-import std.time.time
+import std.web as router
+import std.web as middleware
+import std.web as web
+import std.web.{mount_annotated_routes}
+import taut_forge as forge
+import std.time
 import std.os.env
 import std.os.net
 

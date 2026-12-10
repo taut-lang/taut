@@ -3,7 +3,7 @@
 // formally verified forward/backward passes (Linear, GELU, Softmax+CrossEntropy, MLP AdamW step),
 // and deterministic byte-level tokenization with zero heap leaks (Perceus RC live=0).
 
-import std.core.types
+import std.core as types
 import std.math
 import std.gpu.tensor
 

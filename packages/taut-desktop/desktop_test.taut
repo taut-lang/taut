@@ -1,6 +1,6 @@
 // packages/taut-desktop/desktop_test.taut — Verification & Zero-Leak Tests for `taut_desktop`
 
-import std.core.ops
+import std.core as ops
 import std.encoding.serde
 import std.encoding.json
 import std.ui.scene

@@ -6,7 +6,7 @@
 // plus minimal ANSI diff byte count.
 
 import std.os.io
-import std.text.text
+import std.text
 import std.ui.vdom
 import std.ui.openui
 import std.ui.tui

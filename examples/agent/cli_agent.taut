@@ -8,9 +8,9 @@
 //   4. Formally verified `AgentLease` (Z3 `mutate`), `@mem.no_heap`, `lock_lattice`, and `protocol state_machine`!
 
 import std.lock
-import std.core.types
-import std.core.ops
-import std.text.text
+import std.core as types
+import std.core as ops
+import std.text
 import std.encoding.json
 import std.os.io
 import std.os.env

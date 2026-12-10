@@ -6,10 +6,10 @@
 //   2. Exhaustively model-checked over shared `taut-mir` semantics by `@verify.model_check`
 //   3. Compiled natively by Cranelift JIT and LLVM AOT (`replay(...)`) to replay any counterexample!
 
-import std.core.types
-import std.core.ops
-import std.collections.map
-import std.collections.set
+import std.core as types
+import std.core as ops
+import std.collections as map
+import std.collections as set
 import std.verify
 
 const MAX_EPOCH Int = 3

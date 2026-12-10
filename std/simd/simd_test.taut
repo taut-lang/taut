@@ -1,10 +1,10 @@
-import std.simd.simd
-import std.core.types
-import std.core.ops
-import std.text.text
-import std.collections.map
+import std.simd
+import std.core as types
+import std.core as ops
+import std.text
+import std.collections as map
 import std.encoding.json
-import std.nn.tensor
+import std.nn as tensor
 
 @test
 fn simd_first_class_operators_across_all_vector_types() {

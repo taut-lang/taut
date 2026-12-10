@@ -9,9 +9,9 @@
 
 import std.os.io
 import std.os.fs
-import std.text.text
+import std.text
 import std.gpu.tensor
-import std.gpu.metal.gpu
+import std.gpu.metal as gpu
 
 @gpu.struct("std430")
 pub record MatMulDims {

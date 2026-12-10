@@ -10,8 +10,7 @@
 //   - Intrusive O(1) LIFO freelists inside dead slots: ZERO freelist allocations or push/pop overhead during churn
 //   - Compatible with lexical `phase(g) { ... }` read-only traversal blocks
 
-import std.core.types
-import std.collections.store
+import std.core as types
 
 /// Packed 64-bit unboxed generational node handle: upper 32 bits = odd generation, lower 32 bits = slot index.
 pub type NodeId = Int
@@ -31,11 +30,11 @@ pub pure fn node_gen(id NodeId) Int {
     (id >> 32) & 4294967295
 }
 
-pub pure fn node_id_to_handle(id NodeId) store.Handle {
-    store.Handle { index = node_slot(id), gen = node_gen(id) }
+pub pure fn node_id_to_handle(id NodeId) Handle {
+    Handle { index = node_slot(id), gen = node_gen(id) }
 }
 
-pub pure fn handle_to_node_id(h store.Handle) NodeId {
+pub pure fn handle_to_node_id(h Handle) NodeId {
     pack_node_id(h.index, h.gen)
 }
 

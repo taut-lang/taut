@@ -1,22 +1,20 @@
-import std.sync.sync
-
 @test
 fn task_scope_structured_concurrency_and_cancel() {
     let acc = atomic_new(0)
-    var scope = sync.TaskScope.new()
+    var scope = TaskScope.new()
     assert !scope.is_cancelled()
     assert scope.len() == 0
 
     scope.spawn(|| {
-            atomic_fetch_add(acc, 10, sync.ORDER_SEQ_CST)
+            atomic_fetch_add(acc, 10, ORDER_SEQ_CST)
             11
     })
     scope.spawn(|| {
-            atomic_fetch_add(acc, 20, sync.ORDER_SEQ_CST)
+            atomic_fetch_add(acc, 20, ORDER_SEQ_CST)
             22
     })
     scope.spawn(|| {
-            atomic_fetch_add(acc, 12, sync.ORDER_SEQ_CST)
+            atomic_fetch_add(acc, 12, ORDER_SEQ_CST)
             33
     })
     assert scope.len() == 3
@@ -25,12 +23,12 @@ fn task_scope_structured_concurrency_and_cancel() {
     assert scope.len() == 0
     assert len(results) == 3
     assert results[0] + results[1] + results[2] == 66
-    assert acc.load(sync.ORDER_SEQ_CST) == 42
+    assert acc.load(ORDER_SEQ_CST) == 42
 
     scope.cancel()
     assert scope.is_cancelled()
 
-    var cscope = sync.TaskScope.new()
+    var cscope = TaskScope.new()
     cscope.spawn(|| { 7 })
     let cres = cscope.cancel_and_join()
     assert cscope.is_cancelled()
@@ -48,7 +46,7 @@ fn bounded_channel_backpressure_and_try_send() {
     assert !ch.try_send(30)
 
     // Spawn producer that blocks on bounded send until consumer drains
-    let prod = sync.thread_start(|| {
+    let prod = thread_start(|| {
             assert ch.send(30)
             assert ch.send(40)
             ch.close()
@@ -94,12 +92,12 @@ fn multi_channel_select2_and_high_concurrency_backpressure() {
     let ch_b = chan_bounded[Text](2)
 
     // Non-blocking immediate timeout when both channels empty
-    match sync.select2_recv_timeout(ch_a, ch_b, 10) {
+    match select2_recv_timeout(ch_a, ch_b, 10) {
         None => {}
         Some(_) => { assert false }
     }
 
-    let pa = sync.thread_start(|| {
+    let pa = thread_start(|| {
             var i = 0
             while i < 16 {
                 assert ch_a.send(100 + i)
@@ -108,7 +106,7 @@ fn multi_channel_select2_and_high_concurrency_backpressure() {
             ch_a.close()
             1
     })
-    let pb = sync.thread_start(|| {
+    let pb = thread_start(|| {
             var i = 0
             while i < 16 {
                 assert ch_b.send("msg")
@@ -122,7 +120,7 @@ fn multi_channel_select2_and_high_concurrency_backpressure() {
     var got_b = 0
     var sum_a = 0
     while got_a + got_b < 32 {
-        match sync.select2_recv_timeout(ch_a, ch_b, 2000) {
+        match select2_recv_timeout(ch_a, ch_b, 2000) {
             Some(res) => {
                 match res {
                     Ok(v) => {
@@ -154,20 +152,20 @@ fn n_way_select_any_and_async_channel_stream_zero_leaks() {
     let chans = [c0, c1, c2, c3]
 
     // Empty timeout returns None
-    match sync.select_recv_any_timeout(chans, 10) {
+    match select_recv_any_timeout(chans, 10) {
         None => {}
         Some(_) => { assert false }
     }
 
-    let p0 = sync.thread_start(|| { assert c0.send(10); assert c0.send(11); c0.close(); 1 })
-    let p1 = sync.thread_start(|| { assert c1.send(20); assert c1.send(21); c1.close(); 1 })
-    let p2 = sync.thread_start(|| { assert c2.send(30); assert c2.send(31); c2.close(); 1 })
-    let p3 = sync.thread_start(|| { assert c3.send(40); assert c3.send(41); c3.close(); 1 })
+    let p0 = thread_start(|| { assert c0.send(10); assert c0.send(11); c0.close(); 1 })
+    let p1 = thread_start(|| { assert c1.send(20); assert c1.send(21); c1.close(); 1 })
+    let p2 = thread_start(|| { assert c2.send(30); assert c2.send(31); c2.close(); 1 })
+    let p3 = thread_start(|| { assert c3.send(40); assert c3.send(41); c3.close(); 1 })
 
     var got = 0
     var sum = 0
     while got < 8 {
-        match sync.select_recv_any_timeout(chans, 2000) {
+        match select_recv_any_timeout(chans, 2000) {
             Some(ready) => {
                 assert ready.index >= 0 && ready.index < 4
                 sum = sum + ready.value
@@ -194,27 +192,27 @@ fn n_way_select_any_and_async_channel_stream_zero_leaks() {
 }
 
 async fn drain_stream_helper(ch Channel[Int]) List[Int] {
-    var st = sync.channel_stream(ch)
-    await sync.async_stream_collect(st, 10)
+    var st = channel_stream(ch)
+    await async_stream_collect(st, 10)
 }
 
 @test
 fn linear_oneshot_and_linear_task_scope_zero_leaks() {
-    let (tx, rx) = sync.oneshot[Int]()
+    let (tx, rx) = oneshot[Int]()
     assert tx.send_once(42)
     match rx.recv_once() {
         Some(v) => { assert v == 42 }
         None => { assert false }
     }
 
-    let (tx2, rx2) = sync.oneshot[Int]()
+    let (tx2, rx2) = oneshot[Int]()
     tx2.cancel()
     match rx2.recv_once() {
         None => {}
         Some(_) => { assert false }
     }
 
-    var scope = sync.LinearTaskScope.new()
+    var scope = LinearTaskScope.new()
     scope.spawn(|| 10 + 1)
     scope.spawn(|| 20 + 2)
     let outs = scope.join_all()

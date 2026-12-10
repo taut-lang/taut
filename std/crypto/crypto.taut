@@ -3,8 +3,8 @@
 // SHA-1 (RFC 3174), Base64 / Base64URL (RFC 4648), constant-time comparison, and JWT HS256 (RFC 7519).
 // Zero external dependencies; Perceus RC leak-free (`live_objects == 0`).
 
-import std.text.text
-import std.text.builder
+import std.text
+import std.text as builder
 import std.encoding.base64
 
 pure fn cr_u32(x Int) Int {

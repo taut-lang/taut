@@ -1,0 +1,373 @@
+// std/ai/kernels.taut — 100% Pure-Taut Single-Source LLM & Sparse MoE GPU Compute Kernels
+//
+// Compiles from ONE formally verified Taut source directly to:
+//   - Apple Metal MSL (`gpu_embedded_msl()`), including hardware `simdgroup_half8x8` MMA
+//   - NVIDIA CUDA C++/PTX (`gpu_embedded_cuda()`), with `__shfl_xor_sync`, PTX FP16 & `__dp4a`
+//   - Browser WebGPU WGSL (`gpu_embedded_wgsl()`), with `enable subgroups;`
+//
+// Supports: Q4_0 / Q4_1 / Q6_K / Q8_0 / F32 quantized GEMV & batched MMA prefill,
+//           YaRN RoPE, GQA & PagedAttention KV-cache, SwiGLU, 2-stage GPU Argmax,
+//           and Sparse MoE Top-K Softmax/Sigmoid+Bias Router + Weighted Expert Accumulation.
+
+import std.core as types
+import std.nn.gpu
+
+@gpu.struct("std430")
+pub record GpuParams {
+    p0 Int32
+    p1 Int32
+    p2 Int32
+    p3 Int32
+    p4 Int32
+    p5 Int32
+    p6 Int32
+    p7 Int32
+    f0 Float32
+    f1 Float32
+    f2 Float32
+    f3 Float32
+}
+
+// Reusable 256-thread (8-simdgroup) reduction helper inlined & barrier-verified at compile time.
+@gpu.device
+pub fn wg_simd_sum_256(inout sh List[Float32], ss Float32) Float32 {
+    let lane = gpu_lane_id()
+    let sg = gpu_simdgroup_id()
+    let sg_sum = gpu_simd_sum(ss)
+    if lane == 0 { sh[sg] = sg_sum }
+    gpu_barrier()
+    let partial = if lane < 8 { sh[lane] } else { 0.0f32 }
+    gpu_barrier()
+    gpu_simd_sum(partial)
+}
+
+// 2. Single-Barrier Generic RMSNorm (Decode M=1 -> Float32 w/ 2048-dim register fast path, Prefill -> Float16 MMA!)
+@gpu.kernel(workgroup_size = (256, 1, 1))
+@gpu.specialize(k_rmsnorm = Float32, k_rmsnorm_f16 = Float16)
+pub fn k_rmsnorm_impl[OutT](x List[Float32], w List[Float32], inout out List[OutT], p GpuParams) {
+    var sh = gpu_shared_f32(8)
+    let row = gpu_group_id_x()
+    let tid = gpu_local_id_x()
+    let d = p.p0 as Int
+    let rbase = row * d
+
+    let is_f32 = comptime if type_name[OutT]() == "Float32" { true } else { false }
+    if is_f32 && d == 2048 {
+        let b0 = rbase + tid
+        let v0 = x[b0]
+        let v1 = x[b0 + 256]
+        let v2 = x[b0 + 512]
+        let v3 = x[b0 + 768]
+        let v4 = x[b0 + 1024]
+        let v5 = x[b0 + 1280]
+        let v6 = x[b0 + 1536]
+        let v7 = x[b0 + 1792]
+        let ss = gpu_fma(
+            v0,
+            v0,
+            gpu_fma(
+                v1,
+                v1,
+                gpu_fma(v2, v2, gpu_fma(v3, v3, gpu_fma(v4, v4, gpu_fma(v5, v5, gpu_fma(v6, v6, v7 * v7)))))
+            )
+        )
+        let inv = gpu_rsqrt(wg_simd_sum_256(sh, ss) * 0.00048828125f32 + p.f0)
+        out[b0] = (v0 * inv * w[tid]) as OutT
+        out[b0 + 256] = (v1 * inv * w[tid + 256]) as OutT
+        out[b0 + 512] = (v2 * inv * w[tid + 512]) as OutT
+        out[b0 + 768] = (v3 * inv * w[tid + 768]) as OutT
+        out[b0 + 1024] = (v4 * inv * w[tid + 1024]) as OutT
+        out[b0 + 1280] = (v5 * inv * w[tid + 1280]) as OutT
+        out[b0 + 1536] = (v6 * inv * w[tid + 1536]) as OutT
+        out[b0 + 1792] = (v7 * inv * w[tid + 1792]) as OutT
+    } else {
+        var ss Float32 = 0.0f32
+        for i in tid..d step 256 {
+            let v = x[rbase + i]
+            ss = gpu_fma(v, v, ss)
+        }
+        let total = wg_simd_sum_256(sh, ss)
+        let inv = if d > 0 { gpu_rsqrt(total / (d as Float32) + p.f0) } else { 1.0f32 }
+
+        for k in tid..d step 256 {
+            out[rbase + k] = (x[rbase + k] * inv * w[k]) as OutT
+        }
+    }
+}
+
+// Reusable 4-row/simdgroup reduction & optional residual writeback for quantized GEMVs.
+@gpu.device
+fn sg_store_4rows(
+    inout out List[Float32],
+    acc Array[Float32, 4],
+    row0 Int,
+    n_rows Int,
+    lane Int,
+    add_o Bool,
+) {
+    for r in 0..4 {
+        let t = gpu_simd_sum(acc[r])
+        if lane == 0 && row0 + r < n_rows {
+            out[row0 + r] = if add_o { out[row0 + r] + t } else { t }
+        }
+    }
+}
+
+// 3c. Split-K Reduction: sums `k_splits` partial slices of `total = M*N` floats -> `out` (optional `add_out`)!
+@gpu.kernel
+pub fn k_splitk_reduce(partial List[Float32], inout out List[Float32], p GpuParams) {
+    let i = gpu_global_id_x()
+    let total = p.p0 as Int
+    if i < total {
+        let k_splits = p.p1 as Int
+        var acc Float32 = 0.0
+        var k = 0
+        while k < k_splits {
+            acc += partial[k * total + i]
+            k += 1
+        }
+        out[i] = if (p.p2 as Int) != 0 { out[i] + acc } else { acc }
+    }
+}
+
+// 6. Generic SwiGLU Fused Activation (Decode -> Float32, Prefill -> Float16 directly for `down_proj` MMA!)
+@gpu.kernel(workgroup_size = (256, 1, 1))
+@gpu.specialize(k_swiglu_mul = Float32, k_swiglu_mul_f16 = Float16)
+pub fn k_swiglu_mul_impl[OutT](gate List[Float32], up List[Float32], inout out List[OutT], p GpuParams) {
+    let i = gpu_global_id_x()
+    if i < (p.p0 as Int) {
+        let g = gate[i]
+        let neg = if -g > 40.0f32 { 40.0f32 } else if -g < -40.0f32 { -40.0f32 } else { -g }
+        let sig = 1.0f32 / (1.0f32 + gpu_exp(neg))
+        out[i] = (g * sig * up[i]) as OutT
+    }
+}
+
+// 7. Residual Vector Add (`Float32` / `Float16`, FP32 accumulation)
+@gpu.kernel(workgroup_size = (256, 1, 1))
+@gpu.specialize(k_add_vec = Float32, k_add_vec_f16 = Float16)
+pub fn k_add_vec_impl[T](a List[T], b List[T], inout out List[T], p GpuParams) {
+    let i = gpu_global_id_x()
+    if i < (p.p0 as Int) {
+        out[i] = ((a[i] as Float32) + (b[i] as Float32)) as T
+    }
+}
+
+// 8. Two-Stage Parallel GPU Argmax over 128,256 vocab logits -> 1 Int32 token ID per batch row (`tgid.y = row`)!
+@gpu.kernel(workgroup_size = (256, 1, 1))
+pub fn k_argmax_stage1(
+    logits List[Float32],
+    inout part_val List[Float32],
+    inout part_idx List[Int32],
+    p GpuParams,
+) {
+    var sh_v = gpu_shared_f32(256)
+    var sh_i = gpu_shared_i32(256)
+    let tid = gpu_local_id_x()
+    let tg = gpu_group_id_x()
+    let row = gpu_group_id_y()
+    let n = p.p0 as Int
+    let row_base = row * n
+    let stride = 256 * 256
+
+    var best_v Float32 = -1000000000.0
+    var best_i Int32 = 0 as Int32
+    var idx = tg * 256 + tid
+    while idx < n {
+        let v = logits[row_base + idx]
+        if v > best_v {
+            best_v = v
+            best_i = idx as Int32
+        }
+        idx += stride
+    }
+    sh_v[tid] = best_v
+    sh_i[tid] = best_i
+    gpu_barrier()
+
+    var s = 128
+    while s > 0 {
+        if tid < s {
+            if sh_v[tid + s] > sh_v[tid] {
+                sh_v[tid] = sh_v[tid + s]
+                sh_i[tid] = sh_i[tid + s]
+            }
+        }
+        gpu_barrier()
+        s = s / 2
+    }
+    if tid == 0 {
+        let po = row * 256 + tg
+        part_val[po] = sh_v[0]
+        part_idx[po] = sh_i[0]
+    }
+}
+
+@gpu.kernel(workgroup_size = (256, 1, 1))
+pub fn k_argmax_stage2(
+    part_val List[Float32],
+    part_idx List[Int32],
+    inout out_tok List[Int32],
+    p GpuParams,
+) {
+    var sh_v = gpu_shared_f32(256)
+    var sh_i = gpu_shared_i32(256)
+    let tid = gpu_local_id_x()
+    let row = gpu_group_id_y()
+    let n = p.p0 as Int
+    let pbase = row * 256
+    if tid < n {
+        sh_v[tid] = part_val[pbase + tid]
+        sh_i[tid] = part_idx[pbase + tid]
+    } else {
+        sh_v[tid] = -1000000000.0
+        sh_i[tid] = 0 as Int32
+    }
+    gpu_barrier()
+    var s = 128
+    while s > 0 {
+        if tid < s {
+            if sh_v[tid + s] > sh_v[tid] {
+                sh_v[tid] = sh_v[tid + s]
+                sh_i[tid] = sh_i[tid + s]
+            }
+        }
+        gpu_barrier()
+        s = s / 2
+    }
+    if tid == 0 {
+        out_tok[row] = sh_i[0]
+    }
+}
+
+// A2.6. Pure-Taut Sparse MoE Top-K Router (Softmax OR Sigmoid + Expert Bias, Optional Renorm)!
+//       Runs 100% on GPU in BOTH Apple Metal & Browser WebGPU!
+//       `p0 = n_experts (<= 256)`, `p1 = top_k (<= 16)`, `p2 = mode (0=Softmax, 1=Sigmoid+Bias)`,
+//       `p3 = renorm (1=renormalize top_k weights)`, `p4 = has_bias (0/1)`, `f0 = routed_scale`
+@gpu.kernel(workgroup_size = (256, 1, 1))
+pub fn k_moe_topk_router(
+    logits List[Float32],
+    bias List[Float32],
+    inout out_ids List[Int32],
+    inout out_wts List[Float32],
+    p GpuParams,
+) {
+    var sh_prob = gpu_shared_f32(256)
+    var sh_sel  = gpu_shared_f32(256)
+    var sh_ids  = gpu_shared_f32(16)
+    var sh_wts  = gpu_shared_f32(16)
+    let row = gpu_group_id_x()
+    let tid = gpu_local_id_x()
+    let n_exp = p.p0 as Int
+    let top_k = p.p1 as Int
+    let mode = p.p2 as Int
+    let renorm = (p.p3 as Int) != 0
+    let has_bias = (p.p4 as Int) != 0
+    let lbase = row * n_exp
+
+    if tid < n_exp {
+        let v = logits[lbase + tid]
+        if mode == 1 {
+            let neg = if -v > 40.0f32 { 40.0f32 } else if -v < -40.0f32 { -40.0f32 } else { -v }
+            let prob = 1.0f32 / (1.0f32 + gpu_exp(neg))
+            sh_prob[tid] = prob
+            sh_sel[tid] = if has_bias { prob + bias[tid] } else { prob }
+        } else {
+            sh_prob[tid] = v
+            sh_sel[tid] = v
+        }
+    } else {
+        sh_prob[tid] = -1000000000.0
+        sh_sel[tid] = -1000000000.0
+    }
+    gpu_barrier()
+
+    if tid == 0 {
+        if mode == 0 {
+            // Softmax across active experts
+            var mx Float32 = -1000000000.0
+            var e = 0
+            while e < n_exp {
+                if sh_prob[e] > mx { mx = sh_prob[e] }
+                e += 1
+            }
+            var ssum Float32 = 0.0
+            e = 0
+            while e < n_exp {
+                let d = sh_prob[e] - mx
+                let cl = if d < -40.0f32 { -40.0f32 } else { d }
+                let ex = gpu_exp(cl)
+                sh_prob[e] = ex
+                ssum = ssum + ex
+                e += 1
+            }
+            let inv_s = if ssum > 0.0f32 { 1.0f32 / ssum } else { 1.0 }
+            e = 0
+            while e < n_exp {
+                let pr = sh_prob[e] * inv_s
+                sh_prob[e] = pr
+                sh_sel[e] = if has_bias { pr + bias[e] } else { pr }
+                e += 1
+            }
+        }
+        // Greedy Top-K selection into shared scratch
+        var wsum Float32 = 0.0
+        var k = 0
+        while k < top_k && k < 16 {
+            var best_e = 0
+            var best_s Float32 = -1000000000.0
+            var e = 0
+            while e < n_exp {
+                let sc = sh_sel[e]
+                if sc > best_s {
+                    best_s = sc
+                    best_e = e
+                }
+                e += 1
+            }
+            let wv = sh_prob[best_e]
+            sh_ids[k] = best_e as Float32
+            sh_wts[k] = wv
+            wsum = wsum + wv
+            sh_sel[best_e] = -1000000000.0
+            k += 1
+        }
+        let rscale = if p.f0 > 0.0f32 { p.f0 } else { 1.0 }
+        let norm_f = if renorm && wsum > 0.0 { rscale / wsum } else { rscale }
+        k = 0
+        while k < top_k && k < 16 {
+            sh_wts[k] = sh_wts[k] * norm_f
+            k += 1
+        }
+    }
+    gpu_barrier()
+
+    if tid < top_k && tid < 16 {
+        let obase = row * top_k + tid
+        out_ids[obase] = sh_ids[tid] as Int32
+        out_wts[obase] = sh_wts[tid]
+    }
+}
+
+// A2.7. Pure-Taut MoE Weighted Expert Output Accumulator (`y[i] += wts[slot] * expert_out[i]`)
+//       Reads routing weight directly from GPU buffer (zero CPU stall!) or optional scalar `f0` when `p1 < 0`.
+//       `p0 = d_model`, `p1 = slot_idx (-1 => use f0)`, `p2 = clear_first (0/1)`
+@gpu.kernel(workgroup_size = (256, 1, 1))
+pub fn k_moe_expert_accum(
+    expert_out List[Float32],
+    wts List[Float32],
+    inout y List[Float32],
+    p GpuParams,
+) {
+    let i = gpu_global_id_x()
+    let d = p.p0 as Int
+    if i < d {
+        let slot = p.p1 as Int
+        let w = if slot >= 0 { wts[slot] } else { p.f0 }
+        if (p.p2 as Int) != 0 {
+            y[i] = w * expert_out[i]
+        } else {
+            y[i] = y[i] + w * expert_out[i]
+        }
+    }
+}

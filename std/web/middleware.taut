@@ -1,12 +1,11 @@
 // std/web/middleware.taut — Composable Middleware Pipeline for Taut Web Framework
 
 import std.net.http
-import std.web.router
-import std.sync.sync
-import std.text.text
+import std.sync
+import std.text
 
-pub type Handler = fn(router.Context) http.HttpResponse
-pub type Middleware = fn(router.Context, fn(router.Context) http.HttpResponse) http.HttpResponse
+pub type Handler = fn(Context) http.HttpResponse
+pub type Middleware = fn(Context, fn(Context) http.HttpResponse) http.HttpResponse
 
 pub pure fn cors_middleware(origin Text) Middleware {
     |ctx, next| {

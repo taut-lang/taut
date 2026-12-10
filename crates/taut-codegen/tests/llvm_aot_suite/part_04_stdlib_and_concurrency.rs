@@ -19,15 +19,15 @@ fn step2_os_fs_net_compress_timezone_e2e() {
 
     let src = format!(
         r#"
-import std.core.types
+import std.core as types
 import std.os.fs
 import std.os.io
 import std.os.env
 import std.os.process
 import std.os.net
-import std.time.time
+import std.time
 import std.encoding.compress
-import std.text.text
+import std.text
 
 pub fn main() Int {{
     let base = "{tmp_base_str}"
@@ -403,7 +403,7 @@ fn step5_drop_raii_and_weak_cycle_breaking() {
     let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
     let root = manifest_dir.parent().unwrap().parent().unwrap();
     let src = r#"
-import std.core.ops
+import std.core as ops
 
 record Resource {
     id Int,
@@ -976,7 +976,7 @@ fn stdlib_raii_drop_handles_auto_close_and_byte_io_zero_leaks() {
     let test_file_str = test_file.to_string_lossy().replace('\\', "/");
 
     let src = format!(
-        r#"import std.core.ops
+        r#"import std.core as ops
 import std.os.fs
 import std.os.net
 import std.net.reactor
@@ -1105,10 +1105,10 @@ pub fn main() Int {{
 
 #[test]
 fn multi_task_reactor_async_executor_join_select_timeout_tcp_zero_leaks() {
-    let src = r#"import std.text.text
+    let src = r#"import std.text
 import std.os.net
 import std.net.async_net
-import std.time.time
+import std.time
 
 async fn slow_worker_with_rc(label Text, ms Int) Text {
     let tag = "slow:" ++ label

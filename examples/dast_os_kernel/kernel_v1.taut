@@ -1,7 +1,7 @@
 // dast-os-kernel v1 Deployed Schema Basis (for Taut System-Level Evolution Proof)
 // v1 allowed zero-cost/unlimited AttemptBudget (`amount >= 0`).
 
-import std.sync.topology as sync
+import std.sync as sync
 import std.evolve
 
 pub type Epoch    = Int64 where self >= 0

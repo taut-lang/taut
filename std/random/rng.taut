@@ -5,7 +5,7 @@
 //   - Z3-verified range & non-negative bounds (`range_int`, `next_non_neg`)
 //   - Generic Fisher-Yates `shuffle[T]` & uniform `choose[T]` (NOTE: NOT for cryptographic secrets; use `std/crypto`).
 
-import std.core.types
+import std.core as types
 import std.mem
 
 pub record Rng {

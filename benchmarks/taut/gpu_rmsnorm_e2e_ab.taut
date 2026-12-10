@@ -2,9 +2,9 @@
 // Whole-model end-to-end Pure-Taut GPU timing harness on real local GGUF models.
 // Emits EVERY individual timed sample (never hides variance behind min-of-N).
 
-import std.core.types
+import std.core as types
 import std.os.io
-import std.text.text
+import std.text
 import std.ai.llm as ai
 import std.os.env
 

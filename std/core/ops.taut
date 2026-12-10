@@ -1,8 +1,6 @@
 // Taut Standard Library — Layer 0: std/core/ops.taut
 // Foundational interfaces (`Display`, `Hash`, `Writer`) and O(1) OOP container methods (`List[T]`, `Option[T]`, `Result[T, E]`).
 
-import std.core.types
-
 pub interface Display {
     pure fn display(self) Text
 }
@@ -12,7 +10,7 @@ pub interface Eq {
 }
 
 pub interface Hash {
-    pure fn hash(self) types.NonNegative
+    pure fn hash(self) NonNegative
 }
 
 /// Additive zero identity interface (ADR-0004 generic refinements).
@@ -273,7 +271,7 @@ impl PartialOrd for {ty} {{
         }
 
         impl Hash for Int {
-            pub pure fn hash(self) types.NonNegative {
+            pub pure fn hash(self) NonNegative {
                 var h = self
                 h = wrapping_mul(h ^ (h >> 30), 490278349)
                 h = wrapping_mul(h ^ (h >> 27), 16777619)
@@ -283,14 +281,14 @@ impl PartialOrd for {ty} {{
         }
 
         impl Hash for Bool {
-            pub pure fn hash(self) types.NonNegative {
+            pub pure fn hash(self) NonNegative {
                 if self { 1 } else { 0 }
             }
         }
 
         impl Hash for Text {
             /// 63-bit FNV-1a + SplitMix avalanche finalizer (pure Taut, zero heap allocation).
-            pub pure fn hash(self) types.NonNegative {
+            pub pure fn hash(self) NonNegative {
                 let n = len(self)
                 var h = 2166136261
                 var i = 0
@@ -305,7 +303,7 @@ impl PartialOrd for {ty} {{
         }
 
         impl Hash for Float {
-            pub pure fn hash(self) types.NonNegative {
+            pub pure fn hash(self) NonNegative {
                 var h = float_bits(self)
                 h = wrapping_mul(h ^ (h >> 30), 490278349)
                 h = wrapping_mul(h ^ (h >> 27), 16777619)
@@ -359,7 +357,7 @@ impl PartialOrd for {ty} {{
         pub interface Writer {
             fn write_str(inout self, s Text) Int
                 ensures result >= 0
-            fn write_byte(inout self, b types.ByteVal) Int
+            fn write_byte(inout self, b ByteVal) Int
                 ensures result >= 0
             fn write_line(inout self, s Text) Int {
                 let a = self.write_str(s)
@@ -383,7 +381,7 @@ impl PartialOrd for {ty} {{
                 list_filled(count, init)
             }
 
-            pub pure fn len(self) types.NonNegative {
+            pub pure fn len(self) NonNegative {
                 len(self)
             }
 
@@ -391,14 +389,14 @@ impl PartialOrd for {ty} {{
                 len(self) == 0
             }
 
-            pub pure fn get(self, idx types.NonNegative) Option[T] {
+            pub pure fn get(self, idx NonNegative) Option[T] {
                 if idx >= len(self) {
                     return None
                 }
                 Some(self[idx])
             }
 
-            pub pure fn set(inout self, idx types.NonNegative, item T) Bool {
+            pub pure fn set(inout self, idx NonNegative, item T) Bool {
                 if idx >= len(self) {
                     return false
                 }
@@ -492,29 +490,29 @@ impl PartialOrd for {ty} {{
                 None
             }
 
-            pub pure fn find_index(self, pred fn(T) Bool) Option[types.NonNegative] {
+            pub pure fn find_index(self, pred fn(T) Bool) Option[NonNegative] {
                 let n = len(self)
                 var i = 0
                 while i < n {
                     if pred(self[i]) {
-                        return Some(types.clamp_non_neg(i))
+                        return Some(clamp_non_neg(i))
                     }
                     i += 1
                 }
                 None
             }
 
-            pub pure fn count_by(self, pred fn(T) Bool) types.NonNegative {
+            pub pure fn count_by(self, pred fn(T) Bool) NonNegative {
                 var c = 0
                 for x in self {
                     if pred(x) {
                         c += 1
                     }
                 }
-                types.clamp_non_neg(c)
+                clamp_non_neg(c)
             }
 
-            pub pure fn swap(inout self, i types.NonNegative, j types.NonNegative) Bool {
+            pub pure fn swap(inout self, i NonNegative, j NonNegative) Bool {
                 let n = len(self)
                 if i >= n || j >= n {
                     return false
@@ -553,7 +551,7 @@ impl PartialOrd for {ty} {{
                 out
             }
 
-            pub pure fn slice(self, start types.NonNegative, end types.NonNegative) List[T] {
+            pub pure fn slice(self, start NonNegative, end NonNegative) List[T] {
                 let n = len(self)
                 let s = if start > n { n } else { start }
                 let e = if end > n { n } else { end }
@@ -566,11 +564,11 @@ impl PartialOrd for {ty} {{
                 out
             }
 
-            pub pure fn take(self, count types.NonNegative) List[T] {
+            pub pure fn take(self, count NonNegative) List[T] {
                 self.slice(0, count)
             }
 
-            pub pure fn skip(self, count types.NonNegative) List[T] {
+            pub pure fn skip(self, count NonNegative) List[T] {
                 self.slice(count, len(self))
             }
 

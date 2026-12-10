@@ -273,7 +273,7 @@ impl CheckerCtx {
                         }
                     }
                 }
-                // 4. Built-in core container methods (available without `import std.core.ops`)
+                // 4. Built-in core container methods (available without `import std.core as ops`)
                 if let Some(m) = self.builtin_core_container_method(name, args, method_name) {
                     return vec![m];
                 }

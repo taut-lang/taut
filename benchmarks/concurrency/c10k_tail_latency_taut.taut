@@ -4,12 +4,12 @@
 // across 160 waves (1,600,000 real escaping heap allocations/reclamations).
 // Perceus RC reclaims evicted slots in O(1) without ever tracing the 500k live heap!
 
-import std.core.ops
+import std.core as ops
 import std.os.io
-import std.text.text
-import std.time.time as tm
-import std.sync.sync as sync
-import std.collections.algo as algo
+import std.text
+import std.time as tm
+import std.sync as sync
+import std.collections as algo
 
 pub record SessionNode {
     id      Int

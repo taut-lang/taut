@@ -1,13 +1,13 @@
 // packages/taut-desktop/webview_bridge.taut — Verified Native GUI + WebView Hybrid IPC Bridge
 // Standalone ecosystem package (extractable to independent Git repo per ADR-0008).
 
-import std.core.types
-import std.core.ops
+import std.core as types
+import std.core as ops
 import std.encoding.serde
 import std.encoding.json
-import std.text.text
+import std.text
 import std.ffi
-import std.text.builder
+import std.text as builder
 
 /// Comptime IPC payload safety limit (1 MiB) enforced on every WebView <-> Native message.
 pub const MAX_IPC_PAYLOAD_BYTES types.Positive = comptime { 1048576 }

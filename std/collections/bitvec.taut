@@ -5,9 +5,9 @@
 //   - Bitwise bulk operations (`and_with`, `or_with`, `xor_with`, `not_in_place`) with automatic tail masking
 //   - Z3-verified `NonNegative` length invariant.
 
-import std.core.types
-import std.core.ops
-import std.math.math
+import std.core as types
+import std.core as ops
+import std.math
 import std.mem
 
 pub record BitVec {

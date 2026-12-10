@@ -14,18 +14,18 @@
 //   ./target/release/taut build --opt O2 -o /tmp/taut_ai_studio apps/taut-ai-studio/metal_server/main.taut
 //   TAUT_MODEL=/tmp/models/v6/Llama-3.2-1B-Instruct-Q4_0.gguf TAUT_IMAGE_WORKER=127.0.0.1:8096 TAUT_AI_ADDR=127.0.0.1:8095 /tmp/taut_ai_studio
 
-import std.core.types
+import std.core as types
 import std.os.io
-import std.text.text
-import std.text.builder
+import std.text
+import std.text as builder
 import std.encoding.serde
 import std.encoding.json
-import std.crypto.crypto
+import std.crypto
 import std.net.http
 import std.net.reactor
 import std.ai.llm as ai
-import native_image
-import studio_core
+import taut_ai_studio as native_image
+import taut_ai_studio as studio_core
 import std.os.env
 import std.os.net
 

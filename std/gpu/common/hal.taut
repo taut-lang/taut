@@ -7,8 +7,8 @@
 // Imported by both `std.ai.hal` (LLM engine) and `apps/taut-ai-bench/pure_taut/gpu_rt.taut`
 // so `extern "C"` `tn_gpu_*` declarations live in a single canonical location.
 
-import std.core.types
-import std.core.ops
+import std.core as types
+import std.core as ops
 import std.ffi
 
 @ffi.c_src(os = "macos", path = "../metal/metal_hal.m")

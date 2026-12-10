@@ -9,8 +9,7 @@
 //     into ONE single Metal command buffer with ZERO intermediate CPU synchronization!
 //   - Strided/offset GEMM & SoftMax directly over preallocated `@linear` KV-Cache VRAM buffers!
 
-import std.core.types
-import std.gpu.metal.gpu
+import std.core as types
 import std.ffi
 
 @ffi.c_src("mps_shim.m")

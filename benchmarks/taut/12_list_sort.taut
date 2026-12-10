@@ -1,9 +1,9 @@
 // Benchmark 12 (Taut): 200,000-element `List[Int]` Introsort + 100,000 `lower_bound` (`std/collections/algo.taut`)
 
-import std.core.types
-import std.core.ops
-import std.collections.algo
-import std.random.rng as rngmod
+import std.core as types
+import std.core as ops
+import std.collections as algo
+import std.random as rngmod
 
 pub fn main() Int {
     let n = 200000

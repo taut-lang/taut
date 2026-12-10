@@ -182,7 +182,7 @@ test('real `taut lsp` process handles initialize, diagnostics, hover, definition
     const mountDefResp = await mountDefP;
     assert.ok(mountDefResp.result && mountDefResp.result.uri.endsWith('/std/web/app.taut'), `expected mount_annotated_routes -> std/web/app.taut, got ${JSON.stringify(mountDefResp.result)}`);
 
-    // Go to definition on `conn.get("/health")` MUST jump to HttpConn.get in std/net/http.taut!
+    // Go to definition on `conn.get("/health")` MUST jump to HttpConn.get in std/net/http/http.taut!
     const connGetLine = text.split('\n').findIndex((l) => l.includes('conn.get("/health")'));
     const connGetCol = text.split('\n')[connGetLine].indexOf('conn.get') + 6;
     const connDefP = rpc.waitFor((m) => m.id === 32);
@@ -193,7 +193,7 @@ test('real `taut lsp` process handles initialize, diagnostics, hover, definition
       params: { textDocument: { uri }, position: { line: connGetLine, character: connGetCol } },
     });
     const connDefResp = await connDefP;
-    assert.ok(connDefResp.result && connDefResp.result.uri.endsWith('/std/net/http.taut'), `expected std/net/http.taut, got ${JSON.stringify(connDefResp.result)}`);
+    assert.ok(connDefResp.result && connDefResp.result.uri.endsWith('/std/net/http/http.taut'), `expected std/net/http/http.taut, got ${JSON.stringify(connDefResp.result)}`);
 
     // Completion
     const compP = rpc.waitFor((m) => m.id === 4);

@@ -1,10 +1,10 @@
 // std/time/time.taut — Pure Taut Civil Calendar, Unix Epoch & RFC 3339 Timestamps
 // Uses Howard Hinnant's exact O(1) Gregorian civil-date algorithms (handles 1900/2000/2024/2038+ leap years).
 
-import std.text.text
-import std.text.builder
-import std.core.ops
-import std.core.types
+import std.text
+import std.text as builder
+import std.core as ops
+import std.core as types
 import std.mem
 
 pub record DateTime {

@@ -14,15 +14,15 @@
 // Run:
 //   ./target/release/taut build examples/showcase/taut_transformer_mps.taut -o /tmp/taut_mps_tf && /tmp/taut_mps_tf
 
-import std.core.types
+import std.core as types
 import std.os.io
-import std.text.text
-import std.gpu.metal.gpu
-import std.gpu.metal.mps
-import std.nn.safetensors
+import std.text
+import std.gpu.metal as gpu
+import std.gpu.metal as mps
+import std.nn as safetensors
 import std.nn.gpu.transformer_mps
-import std.time.time
-import std.text.builder
+import std.time
+import std.text as builder
 
 pure fn abs_f32(v Float32) Float32 {
     if v < 0.0 { -v } else { v }

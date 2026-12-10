@@ -1,7 +1,7 @@
 // packages/taut-game/pbr_scene.taut — Verified 3D PBR Cook-Torrance Renderer, GPU Tonemap Kernel,
 // glTF 2.0 Scene, RenderGraph Validation & SoA 3D Physics Frame Loop.
 
-import std.core.types
+import std.core as types
 import std.math
 import std.nn.gpu
 import std.mem
