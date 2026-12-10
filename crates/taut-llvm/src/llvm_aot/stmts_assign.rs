@@ -38,7 +38,9 @@ impl<'a> LlvmFnGen<'a> {
                                     && args[1..].iter().all(|a| expr_safe_for_consuming_in_place(&a.value, name))
                             );
                         let consuming_in_place = consuming_push || consuming_pop || consuming_cow;
-                        let target_ty = self.var_types.get(name).cloned();
+                        let target_ty = self.var_types.get(name).cloned().or_else(|| {
+                            self.static_globals.get(name).map(|(_, ty, _, _)| ty.clone())
+                        });
                         let is_inout = self.inout_vars.contains(name);
                         let target_is_rc = self.owned_rc_vars.contains(name);
                         let inout_is_rc = is_inout
@@ -419,6 +421,11 @@ impl<'a> LlvmFnGen<'a> {
                             .var_ptrs
                             .get(name)
                             .cloned()
+                            .or_else(|| {
+                                self.static_globals
+                                    .get(name)
+                                    .map(|(gsym, _, _, _)| format!("@{}", gsym))
+                            })
                             .ok_or_else(|| format!("undefined variable `{}` in LLVM assign", name))?;
                         let sk = target_ty
                             .as_ref()

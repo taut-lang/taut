@@ -1528,6 +1528,84 @@ impl<'a, 'b> FnLower<'a, 'b> {
                         }
                         return Err("`c_fn_ptr` requires a top-level function identifier".into());
                     }
+                    if fname == "static_addr" && args.len() == 1 {
+                        if let ExprKind::Ident(target) = &args[0].value.kind
+                            && let Some(binding) = self.static_bindings.get(target).cloned()
+                        {
+                            return Ok(self.static_binding_addr(&binding));
+                        }
+                        return Err("`static_addr` requires a `@static_global` or `@thread_local` identifier".into());
+                    }
+                    if fname == "atomic_fence" && args.len() == 1 {
+                        let mut temps = Vec::new();
+                        let ord = self.lower_expr_borrowed(&args[0].value, &mut temps)?;
+                        self.flush_temps(&temps);
+                        return Ok(self.call_rt_1(self.rt.raw_atomic_fence, ord));
+                    }
+                    if fname == "atomic_load_raw" && args.len() == 2 {
+                        let mut t1 = Vec::new();
+                        let p = self.lower_expr_borrowed(&args[0].value, &mut t1)?;
+                        self.temp_rc_scopes.push(t1);
+                        let mut t2 = Vec::new();
+                        let ord = self.lower_expr_borrowed(&args[1].value, &mut t2)?;
+                        let t1 = self.temp_rc_scopes.pop().unwrap();
+                        self.flush_temps(&t2);
+                        self.flush_temps(&t1);
+                        return Ok(self.call_rt_2_vals(self.rt.raw_atomic_load, p, ord));
+                    }
+                    if matches!(fname.as_str(), "atomic_store_raw" | "atomic_xchg_raw" | "atomic_fetch_add_raw" | "atomic_fetch_sub_raw") && args.len() == 3 {
+                        let mut t1 = Vec::new();
+                        let p = self.lower_expr_borrowed(&args[0].value, &mut t1)?;
+                        self.temp_rc_scopes.push(t1);
+                        let mut t2 = Vec::new();
+                        let v = self.lower_expr_borrowed(&args[1].value, &mut t2)?;
+                        self.temp_rc_scopes.push(t2);
+                        let mut t3 = Vec::new();
+                        let ord = self.lower_expr_borrowed(&args[2].value, &mut t3)?;
+                        let t2 = self.temp_rc_scopes.pop().unwrap();
+                        let t1 = self.temp_rc_scopes.pop().unwrap();
+                        self.flush_temps(&t3);
+                        self.flush_temps(&t2);
+                        self.flush_temps(&t1);
+                        let fid = match fname.as_str() {
+                            "atomic_store_raw" => self.rt.raw_atomic_store,
+                            "atomic_xchg_raw" => self.rt.raw_atomic_xchg,
+                            "atomic_fetch_add_raw" => self.rt.raw_atomic_fetch_add,
+                            _ => self.rt.raw_atomic_fetch_sub,
+                        };
+                        return Ok(self.call_rt_3(fid, p, v, ord));
+                    }
+                    if (fname == "atomic_cas_raw" || fname == "atomic_cas_val_raw") && args.len() == 5 {
+                        let mut t1 = Vec::new();
+                        let p = self.lower_expr_borrowed(&args[0].value, &mut t1)?;
+                        self.temp_rc_scopes.push(t1);
+                        let mut t2 = Vec::new();
+                        let exp = self.lower_expr_borrowed(&args[1].value, &mut t2)?;
+                        self.temp_rc_scopes.push(t2);
+                        let mut t3 = Vec::new();
+                        let des = self.lower_expr_borrowed(&args[2].value, &mut t3)?;
+                        self.temp_rc_scopes.push(t3);
+                        let mut t4 = Vec::new();
+                        let so = self.lower_expr_borrowed(&args[3].value, &mut t4)?;
+                        self.temp_rc_scopes.push(t4);
+                        let mut t5 = Vec::new();
+                        let fo = self.lower_expr_borrowed(&args[4].value, &mut t5)?;
+                        let t4 = self.temp_rc_scopes.pop().unwrap();
+                        let t3 = self.temp_rc_scopes.pop().unwrap();
+                        let t2 = self.temp_rc_scopes.pop().unwrap();
+                        let t1 = self.temp_rc_scopes.pop().unwrap();
+                        self.flush_temps(&t5);
+                        self.flush_temps(&t4);
+                        self.flush_temps(&t3);
+                        self.flush_temps(&t2);
+                        self.flush_temps(&t1);
+                        let fid = if fname == "atomic_cas_raw" {
+                            self.rt.raw_atomic_cas
+                        } else {
+                            self.rt.raw_atomic_cas_val
+                        };
+                        return Ok(self.call_rt_5(fid, p, exp, des, so, fo));
+                    }
                     if let Some(ef) = self.extern_fns.get(fname).cloned() {
                         let fid = *self.extern_func_ids.get(fname).ok_or_else(|| {
                             format!(

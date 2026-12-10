@@ -87,7 +87,12 @@ impl<'a, 'b> FnLower<'a, 'b> {
                                     && args[1..].iter().all(|a| expr_safe_for_consuming_in_place(&a.value, name))
                             );
                         let consuming_in_place = consuming_push || consuming_pop || consuming_cow;
-                        let target_ty = self.var_types.get(name).cloned();
+                        let target_ty = self.var_types.get(name).cloned().or_else(|| {
+                            self.static_bindings.get(name).map(|b| match b {
+                                JitStaticBinding::Global { ty, .. }
+                                | JitStaticBinding::ThreadLocal { ty, .. } => ty.clone(),
+                            })
+                        });
                         let is_inout = self.inout_vars.contains(name);
                         let target_is_rc = self.owned_rc_vars.contains(name);
                         let inout_is_rc = is_inout
@@ -152,6 +157,31 @@ impl<'a, 'b> FnLower<'a, 'b> {
                             break;
                         }
 
+                        if !self.vars.contains_key(name)
+                            && let Some(binding) = self.static_bindings.get(name).cloned()
+                        {
+                            let slot_ptr = self.static_binding_addr(&binding);
+                            let sk = target_ty
+                                .as_ref()
+                                .and_then(|t| scalar_kind_of_ty(t, self.alias_bases))
+                                .or_else(|| self.scalar_kind_of_expr(value));
+                            let is_flt = target_ty
+                                .as_ref()
+                                .is_some_and(|t| is_float_type_expr(t, self.alias_bases))
+                                || self.is_float_expr(value);
+                            let new_v = if *op == AssignOp::Set {
+                                if let Some(k) = sk {
+                                    if k.is_int() { self.normalize_scalar(rhs, k) } else { rhs }
+                                } else {
+                                    rhs
+                                }
+                            } else {
+                                let cur = self.builder.ins().load(types::I64, MemFlags::new(), slot_ptr, 0);
+                                self.emit_compound_op(cur, rhs, *op, is_flt, sk, self.is_op_proved_no_overflow(*stmt_id), assign_span.line)
+                            };
+                            self.builder.ins().store(MemFlags::new(), new_v, slot_ptr, 0);
+                            continue;
+                        }
                         let var = *self
                             .vars
                             .get(name)
@@ -1460,18 +1490,24 @@ impl<'a, 'b> FnLower<'a, 'b> {
     }
 
     pub(super) fn load_ident_val(&mut self, s: &str) -> Result<Value, String> {
-        let var = *self
-            .vars
-            .get(s)
-            .ok_or_else(|| format!("undefined variable `{}` in codegen", s))?;
-        if self.inout_vars.contains(s) {
-            let slot_ptr = self.builder.use_var(var);
+        if let Some(&var) = self.vars.get(s) {
+            if self.inout_vars.contains(s) {
+                let slot_ptr = self.builder.use_var(var);
+                Ok(self
+                    .builder
+                    .ins()
+                    .load(types::I64, MemFlags::new(), slot_ptr, 0))
+            } else {
+                Ok(self.builder.use_var(var))
+            }
+        } else if let Some(binding) = self.static_bindings.get(s).cloned() {
+            let slot_ptr = self.static_binding_addr(&binding);
             Ok(self
                 .builder
                 .ins()
                 .load(types::I64, MemFlags::new(), slot_ptr, 0))
         } else {
-            Ok(self.builder.use_var(var))
+            Err(format!("undefined variable `{}` in codegen", s))
         }
     }
 

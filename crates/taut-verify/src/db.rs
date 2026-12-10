@@ -262,14 +262,15 @@ pub fn program_signature_hash(prog: &Program) -> String {
                 attrs,
                 is_pub,
                 is_pub_pkg,
+                storage,
                 name,
                 ty,
                 value,
                 span: _,
             }) => {
                 sig_buf.push_str(&format!(
-                    "const:{}:{}:{}:{:?}:{:?}:{:?}\n",
-                    is_pub, is_pub_pkg, name, attrs, ty, value
+                    "const:{}:{}:{:?}:{}:{:?}:{:?}:{:?}\n",
+                    is_pub, is_pub_pkg, storage, name, attrs, ty, value
                 ));
             }
             Item::Bitfield(taut_syntax::BitfieldDecl {

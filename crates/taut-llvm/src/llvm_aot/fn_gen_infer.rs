@@ -21,6 +21,9 @@ impl<'a> LlvmFnGen<'a> {
                 if let Some(ty) = self.var_types.get(s) {
                     return ty.clone();
                 }
+                if let Some((_, ty, _, _)) = self.static_globals.get(s) {
+                    return ty.clone();
+                }
                 if let Some(vl) = self.enum_variants.get(s) {
                     return named_ty(&vl.enum_name);
                 }
@@ -282,6 +285,29 @@ impl<'a> LlvmFnGen<'a> {
                     }
                     if f == "c_fn_ptr" && args.len() == 1 {
                         return generic_ty("Ptr", vec![named_ty("CVoid")]);
+                    }
+                    if f == "static_addr" && args.len() == 1 {
+                        if let ExprKind::Ident(sn) = &args[0].value.kind
+                            && let Some((_, ty, _, _)) = self.static_globals.get(sn)
+                        {
+                            return generic_ty("MutPtr", vec![ty.clone()]);
+                        }
+                        return generic_ty("MutPtr", vec![named_ty("Int")]);
+                    }
+                    if f == "atomic_cas_raw" {
+                        return named_ty("Bool");
+                    }
+                    if matches!(
+                        f.as_str(),
+                        "atomic_load_raw"
+                            | "atomic_store_raw"
+                            | "atomic_xchg_raw"
+                            | "atomic_fetch_add_raw"
+                            | "atomic_fetch_sub_raw"
+                            | "atomic_cas_val_raw"
+                            | "atomic_fence"
+                    ) {
+                        return named_ty("Int");
                     }
                     if (f == "ptr_read" || f == "volatile_read") && args.len() == 1 {
                         let pty = self.infer_expr_type_with(&args[0].value, extra_vars);

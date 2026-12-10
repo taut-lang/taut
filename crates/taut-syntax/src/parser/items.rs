@@ -376,6 +376,7 @@ impl<'a> Parser<'a> {
             TokenKind::Enum => vec![Item::Enum(self.parse_enum(attrs, is_pub)?)],
             TokenKind::Union => vec![Item::Union(self.parse_union(attrs, is_pub)?)],
             TokenKind::Const => vec![Item::Const(self.parse_const(attrs, is_pub)?)],
+            TokenKind::Var => vec![Item::Const(self.parse_static_var(attrs, is_pub)?)],
             TokenKind::Extern => self.parse_extern(attrs, is_pub)?,
             TokenKind::Interface => vec![Item::Interface(self.parse_interface(attrs, is_pub)?)],
             TokenKind::Impl => vec![Item::Impl(self.parse_impl(attrs)?)],
@@ -702,6 +703,45 @@ impl<'a> Parser<'a> {
             attrs,
             is_pub,
             is_pub_pkg: false,
+            storage: StaticStorage::Const,
+            name,
+            ty,
+            value,
+            span: start.merge(end),
+        })
+    }
+
+    pub(super) fn parse_static_var(&mut self, attrs: Vec<Attr>, is_pub: bool) -> Result<ConstDecl, ParseError> {
+        let start = self.expect(TokenKind::Var)?.span;
+        let is_global = attrs.iter().any(|a| a.name == "static_global");
+        let is_tls = attrs.iter().any(|a| a.name == "thread_local");
+        if !is_global && !is_tls {
+            return Err(ParseError {
+                message: "top-level `var` requires `@static_global` or `@thread_local` attribute (restricted to scalar/pointer runtime storage)".into(),
+                span: start,
+            });
+        }
+        if is_global && is_tls {
+            return Err(ParseError {
+                message: "`@static_global` and `@thread_local` are mutually exclusive".into(),
+                span: start,
+            });
+        }
+        let storage = if is_tls {
+            StaticStorage::ThreadLocal
+        } else {
+            StaticStorage::StaticGlobal
+        };
+        let (name, _) = self.parse_decl_name(false)?;
+        let ty = self.parse_type_expr()?;
+        self.expect(TokenKind::Eq)?;
+        let value = self.parse_expr()?;
+        let end = value.span;
+        Ok(ConstDecl {
+            attrs,
+            is_pub,
+            is_pub_pkg: false,
+            storage,
             name,
             ty,
             value,

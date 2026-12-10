@@ -288,25 +288,29 @@ impl<'a> LlvmFnGen<'a> {
     }
 
     pub(super) fn load_ident_val(&mut self, s: &str) -> Result<String, String> {
-        let slot = self
-            .var_ptrs
-            .get(s)
-            .cloned()
-            .ok_or_else(|| format!("undefined variable `{}` in LLVM codegen", s))?;
-        if self.inout_vars.contains(s) {
-            let ai = self.fresh_tmp();
-            let ap = self.fresh_tmp();
-            let v = self.fresh_tmp();
-            self.code.push_str(&format!(
-                "  {} = load i64, ptr {}\n  {} = inttoptr i64 {} to ptr\n  {} = load i64, ptr {}, align 8, !tbaa !14\n",
-                ai, slot, ap, ai, v, ap
-            ));
-            Ok(v)
-        } else {
+        if let Some(slot) = self.var_ptrs.get(s).cloned() {
+            if self.inout_vars.contains(s) {
+                let ai = self.fresh_tmp();
+                let ap = self.fresh_tmp();
+                let v = self.fresh_tmp();
+                self.code.push_str(&format!(
+                    "  {} = load i64, ptr {}\n  {} = inttoptr i64 {} to ptr\n  {} = load i64, ptr {}, align 8, !tbaa !14\n",
+                    ai, slot, ap, ai, v, ap
+                ));
+                Ok(v)
+            } else {
+                let v = self.fresh_tmp();
+                self.code
+                    .push_str(&format!("  {} = load i64, ptr {}\n", v, slot));
+                Ok(v)
+            }
+        } else if let Some((gsym, _, _, _)) = self.static_globals.get(s) {
             let v = self.fresh_tmp();
             self.code
-                .push_str(&format!("  {} = load i64, ptr {}\n", v, slot));
+                .push_str(&format!("  {} = load i64, ptr @{}, align 8\n", v, gsym));
             Ok(v)
+        } else {
+            Err(format!("undefined variable `{}` in LLVM codegen", s))
         }
     }
 

@@ -506,16 +506,33 @@ pub struct UnionDecl {
     pub span: Span,
 }
 
+/// Storage class for top-level `const` vs restricted `@static_global var` / `@thread_local var` (D-35).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum StaticStorage {
+    #[default]
+    Const,
+    StaticGlobal,
+    ThreadLocal,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ConstDecl {
     pub attrs: Vec<Attr>,
     pub is_pub: bool,
     #[serde(default)]
     pub is_pub_pkg: bool,
+    #[serde(default)]
+    pub storage: StaticStorage,
     pub name: String,
     pub ty: TypeExpr,
     pub value: Expr,
     pub span: Span,
+}
+
+impl ConstDecl {
+    pub fn is_mutable_static(&self) -> bool {
+        !matches!(self.storage, StaticStorage::Const)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -1893,5 +1910,36 @@ fn subst_const_idents_in_expr(expr: &Expr, map: &BTreeMap<String, Expr>) -> Expr
     Expr {
         kind,
         span: expr.span,
-     id: Default::default() }
+        id: Default::default(),
+    }
+}
+
+impl Expr {
+    /// Returns the constant integer literal value if this expression is an integer literal
+    /// (including negated literals and constant integer casts).
+    pub fn const_int_lit(&self) -> Option<i64> {
+        match &self.kind {
+            ExprKind::Int(n) => Some(*n),
+            ExprKind::Unary { op: UnOp::Neg, expr } => expr.const_int_lit().map(|n| n.wrapping_neg()),
+            ExprKind::Cast { expr, .. } => expr.const_int_lit(),
+            _ => None,
+        }
+    }
+
+    /// Evaluates a verified constant initializer for `@static_global`/`@thread_local`
+    /// storage into its 64-bit raw bit representation.
+    pub fn eval_static_init_bits(&self) -> i64 {
+        match &self.kind {
+            ExprKind::Int(n) => *n,
+            ExprKind::Bool(b) => if *b { 1 } else { 0 },
+            ExprKind::Float(f) => f.to_bits() as i64,
+            ExprKind::Unary { op: UnOp::Neg, expr } => match &expr.kind {
+                ExprKind::Int(n) => n.wrapping_neg(),
+                ExprKind::Float(f) => (-*f).to_bits() as i64,
+                _ => 0,
+            },
+            ExprKind::Cast { expr, .. } => expr.eval_static_init_bits(),
+            _ => 0,
+        }
+    }
 }

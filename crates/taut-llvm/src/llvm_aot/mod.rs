@@ -691,6 +691,9 @@ pub(super) struct FlatPodLayout {
     pub(super) all_wide64: bool,
 }
 
+static EMPTY_STATIC_GLOBALS: BTreeMap<String, (String, TypeExpr, StaticStorage, i64)> =
+    BTreeMap::new();
+
 struct LlvmFnGen<'a> {
     alias_bases: &'a BTreeMap<String, TypeExpr>,
     records: &'a BTreeMap<String, LlvmRecordLayout>,
@@ -703,6 +706,7 @@ struct LlvmFnGen<'a> {
     syscall_map: &'a BTreeMap<String, &'static str>,
     layout_engine: &'a LayoutEngine,
     extern_fns: &'a BTreeMap<String, ExternFnDecl>,
+    static_globals: &'a BTreeMap<String, (String, TypeExpr, StaticStorage, i64)>,
     dyn_interfaces: &'a BTreeMap<String, DynInterfaceLayout>,
     vtable_ifaces: &'a BTreeMap<String, String>,
     proved_safe_indices: &'a ProofSet,

@@ -808,6 +808,14 @@ impl CheckerCtx {
                         }
                         return named_ty("Any");
                     }
+                    if fname == "static_addr" && args.len() == 1 {
+                        if let ExprKind::Ident(sn) = &args[0].value.kind
+                            && let Some((cdecl, _, _)) = self.consts.get(sn)
+                        {
+                            return generic_ty("MutPtr", vec![cdecl.ty.clone()]);
+                        }
+                        return generic_ty("MutPtr", vec![named_ty("Int")]);
+                    }
                     if fname == "mutex_new" && args.len() == 1 {
                         return generic_ty("Mutex", vec![self.infer_expr_type(&args[0].value, var_types)]);
                     }

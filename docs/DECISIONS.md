@@ -383,10 +383,18 @@
 - **Verification & Performance Parity Gates (`scripts/audit_rt_core_bootstrap.py`)**:
   - 388,000+ bit-exact differential checks (`taut_rt_core.ll` vs C11 mirror + legacy IEEE-754 reference), 0 residual ThinLTO calls/symbols across all 24 kernels, faster-or-equal Float16 hot-loop throughput vs legacy C11 `while`-loop, and full `audit_rt_sanitizers.py` (ASan+UBSan+TSan, `live_objects=0`).
 
-
-
-
-
-
-
+### D-35 · Minimal Verified Runtime Language Primitives (Raw Atomics, Restricted `@static_global` / `@thread_local`, & Cross-Target `@target`)
+- **Restricted Module Storage (`@static_global var` & `@thread_local var` + `static_addr(name)`)**:
+  - Parser (`taut-syntax/parser/items.rs`) accepts top-level `@static_global var` and `@thread_local var` declarations (mutually exclusive, stored on `ConstDecl` via `StaticStorage`).
+  - Formal verifier (`taut-verify/checker/runtime_primitives.rs`) enforces:
+    * **`E0825`**: only scalar primitives and raw pointers (`Ptr[T]`/`MutPtr[T]`) with compile-time constant initializers are permitted — eliminating Perceus RC leaks and static constructor/destructor order hazards by construction.
+    * **`E0800` / `E0610`**: every read, write, and `static_addr(...)` requires an `unsafe` block and is forbidden inside `pure fn`, while remaining 100% compatible with `@mem.no_heap`.
+    * Mutable statics are never constant-folded or pinned to their initial value in `L0Env`, SMT premises, `taut-mir`, or `taut-lower`.
+  - Codegen emits native LLVM `@taut_static_*` (`global` / `thread_local global`) with zero wrapper overhead in `taut-llvm`, and per-generation TLS slots (`taut_jit_tls_slot_addr`) in Cranelift JIT (`taut-codegen`).
+- **Formally Verified Raw-Pointer Atomic Intrinsics (`atomic_{load,store,xchg,fetch_add,fetch_sub,cas,cas_val}_raw`, `atomic_fence`)**:
+  - Static L0Fast + L1-Z3 proofs (`E0415`, fail-closed) discharge exact C11 §7.17.7.4 / LLVM IR memory-ordering validity rules: loads in `{Relaxed(0), Acquire(1), SeqCst(4)}`, stores in `{Relaxed(0), Release(2), SeqCst(4)}`, RMW in `0..=4`, fences in `1..=4`, and `cmpxchg` partial-order soundness (`fail` cannot be `Release`/`AcqRel` and cannot be stronger than `succ`, forbidding `(Release, Acquire)`).
+  - `taut-llvm` lowers directly to native zero-call LLVM IR instructions (`load atomic`, `store atomic`, `atomicrmw`, `cmpxchg`, `fence`); Cranelift JIT links the portable `taut_raw_atomic_*` runtime symbols.
+- **Cross-Target Conditional Compilation (`@target(os = ..., arch = ...)` / `@cfg(...)` + `--target <spec>`)**:
+  - `taut-syntax` validates OS/arch keys fail-closed (`macos`, `linux`, `windows`, `unix`, `wasm32`, `freestanding`, `aarch64`, `x86_64`, `wasm32`, `riscv64`, `riscv32`, `xtensa`) and `taut-pkg/loader.rs` filters items per-file before symbol merging so multi-file OS PAL packages (`pal/{darwin,linux,windows}.taut`) compile for every target with zero duplicate-symbol collisions and full cache isolation.
+  - Gated end-to-end by `crates/taut-cli/tests/runtime_primitives_e2e.rs` (13 formal negative controls, symbolic L1-Z3 ordering proof, `@mem.no_heap` + zero-call LLVM IR inspection, 4-thread concurrent JIT/AOT/ASan+UBSan/TSan parity, and cross-target multi-file PAL cache isolation).
 

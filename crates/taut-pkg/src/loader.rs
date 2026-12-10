@@ -209,7 +209,9 @@ impl ProjectLoader {
             } else {
                 raw_src
             };
-            let prog = parse_with_file_id_cached(&src, file_id)
+            let mut prog = parse_with_file_id_cached(&src, file_id)
+                .map_err(|e| format!("{}: {}", canon.display(), e))?;
+            taut_syntax::eval_cfg_attrs_checked(&mut prog)
                 .map_err(|e| format!("{}: {}", canon.display(), e))?;
 
             let mut imports = Vec::new();

@@ -67,7 +67,7 @@ pub fn verify_program_via_mir_m5(program: &Program) -> MirVerifyReport {
             Item::Enum(e) => {
                 enums.insert(e.name.clone(), e);
             }
-            Item::Const(c) => {
+            Item::Const(c) if !c.is_mutable_static() => {
                 consts.insert(c.name.clone(), c);
             }
             _ => {}

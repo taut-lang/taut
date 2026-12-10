@@ -1525,7 +1525,7 @@ pub fn export_program_to_lean4(program: &Program, module_name: &str) -> Lean4Exp
     // 1. Export scalar constants & refined type aliases (skipping unrelated imported `std/` decls)
     for item in &program.items {
         if let Item::Const(c) = item {
-            if is_imported_std_fid(c.span.file_id) || !emitted_types.insert(format!("const::{}", c.name)) {
+            if c.is_mutable_static() || is_imported_std_fid(c.span.file_id) || !emitted_types.insert(format!("const::{}", c.name)) {
                 continue;
             }
             let cname = sanitize_lean_ident(&c.name);

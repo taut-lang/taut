@@ -48,24 +48,47 @@ impl CheckerCtx {
                     };
                     match &target.kind {
                         ExprKind::Ident(vname) => {
-                            if !var_types.contains_key(vname) {
-                                if !self.cur_shadowed_consts.contains(vname) {
-                                    if let Some((cdecl, _, _)) = self.consts.get(vname) {
-                                        let def_fid = cdecl.span.file_id;
-                                        self.check_symbol_visible(vname, def_fid, target.span);
-                                        self.diagnostics.push(Diagnostic {
-                                            code: "E0203".into(),
-                                            message: format!(
-                                                "cannot assign to immutable constant `{}`",
-                                                vname
-                                            ),
-                                            span: *span,
-                                            notes: vec![],
-                                            counterexample: BTreeMap::new(),
-                                        });
+                            if !self.cur_shadowed_consts.contains(vname) {
+                                if let Some((cdecl, _, _)) = self.consts.get(vname).cloned() {
+                                    let def_fid = cdecl.span.file_id;
+                                    self.check_symbol_visible(vname, def_fid, target.span);
+                                    if cdecl.is_mutable_static() {
+                                        self.check_mutable_static_access(vname, &cdecl, cur_fn, true, *span);
+                                        let rhs_ty = self.infer_expr_type_expected(
+                                            value,
+                                            Some(&cdecl.ty),
+                                            var_types,
+                                        );
+                                        if !self.types_compatible(&cdecl.ty, &rhs_ty) {
+                                            self.diagnostics.push(Diagnostic {
+                                                code: "E0205".into(),
+                                                message: format!(
+                                                    "type mismatch assigning to `{}`: expected `{}`, found `{}`",
+                                                    vname,
+                                                    cdecl.ty.display_name(),
+                                                    rhs_ty.display_name()
+                                                ),
+                                                span: *span,
+                                                notes: vec![],
+                                                counterexample: BTreeMap::new(),
+                                            });
+                                        }
                                         return;
                                     }
+                                    self.diagnostics.push(Diagnostic {
+                                        code: "E0203".into(),
+                                        message: format!(
+                                            "cannot assign to immutable constant `{}`",
+                                            vname
+                                        ),
+                                        span: *span,
+                                        notes: vec![],
+                                        counterexample: BTreeMap::new(),
+                                    });
+                                    return;
                                 }
+                            }
+                            if !var_types.contains_key(vname) {
                                 let disp = unshadow_semantic_name(vname).unwrap_or_else(|| vname.clone());
                                 self.diagnostics.push(Diagnostic {
                                     code: "E0201".into(),

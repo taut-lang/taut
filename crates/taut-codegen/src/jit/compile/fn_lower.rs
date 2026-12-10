@@ -46,6 +46,23 @@ impl<'a, 'b> FnLower<'a, 'b> {
         self.builder.ins().call(callee, &[]);
     }
 
+    pub(in crate::jit) fn call_rt_5(&mut self, id: FuncId, a: Value, b: Value, c: Value, d: Value, e: Value) -> Value {
+        let callee = self.module.declare_func_in_func(id, self.builder.func);
+        let call = self.builder.ins().call(callee, &[a, b, c, d, e]);
+        self.builder.inst_results(call)[0]
+    }
+
+    pub(in crate::jit) fn static_binding_addr(&mut self, binding: &JitStaticBinding) -> Value {
+        match binding {
+            JitStaticBinding::Global { ptr, .. } => self.builder.ins().iconst(types::I64, *ptr),
+            JitStaticBinding::ThreadLocal { slot_and_gen, init_bits, .. } => {
+                let sg = self.builder.ins().iconst(types::I64, *slot_and_gen);
+                let iv = self.builder.ins().iconst(types::I64, *init_bits);
+                self.call_rt_2_vals(self.rt.jit_tls_slot_addr, sg, iv)
+            }
+        }
+    }
+
     pub(in crate::jit) fn call_rt_3(&mut self, id: FuncId, a: Value, b: Value, c: Value) -> Value {
         let callee = self.module.declare_func_in_func(id, self.builder.func);
         let call = self.builder.ins().call(callee, &[a, b, c]);
@@ -768,6 +785,12 @@ impl<'a, 'b> FnLower<'a, 'b> {
                 if let Some(ty) = self.var_types.get(s) {
                     return ty.clone();
                 }
+                if let Some(binding) = self.static_bindings.get(s) {
+                    return match binding {
+                        JitStaticBinding::Global { ty, .. }
+                        | JitStaticBinding::ThreadLocal { ty, .. } => ty.clone(),
+                    };
+                }
                 if let Some(vl) = self.enum_variants.get(s) {
                     return named_ty(&vl.enum_name);
                 }
@@ -1022,6 +1045,33 @@ impl<'a, 'b> FnLower<'a, 'b> {
                     }
                     if f == "c_fn_ptr" && args.len() == 1 {
                         return generic_ty("Ptr", vec![named_ty("CVoid")]);
+                    }
+                    if f == "static_addr" && args.len() == 1 {
+                        if let ExprKind::Ident(sn) = &args[0].value.kind
+                            && let Some(b) = self.static_bindings.get(sn)
+                        {
+                            let ty = match b {
+                                JitStaticBinding::Global { ty, .. }
+                                | JitStaticBinding::ThreadLocal { ty, .. } => ty.clone(),
+                            };
+                            return generic_ty("MutPtr", vec![ty]);
+                        }
+                        return generic_ty("MutPtr", vec![named_ty("Int")]);
+                    }
+                    if f == "atomic_cas_raw" {
+                        return named_ty("Bool");
+                    }
+                    if matches!(
+                        f.as_str(),
+                        "atomic_load_raw"
+                            | "atomic_store_raw"
+                            | "atomic_xchg_raw"
+                            | "atomic_fetch_add_raw"
+                            | "atomic_fetch_sub_raw"
+                            | "atomic_cas_val_raw"
+                            | "atomic_fence"
+                    ) {
+                        return named_ty("Int");
                     }
                     if (f == "ptr_read" || f == "volatile_read") && args.len() == 1 {
                         let pty = self.infer_expr_type_with(&args[0].value, extra_vars);

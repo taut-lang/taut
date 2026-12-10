@@ -276,6 +276,15 @@ impl JitProgram {
         jit_builder.symbol("taut_raw_memcmp", systems::taut_raw_memcmp as *const u8);
         jit_builder.symbol("taut_volatile_read", systems::taut_volatile_read as *const u8);
         jit_builder.symbol("taut_volatile_write", systems::taut_volatile_write as *const u8);
+        jit_builder.symbol("taut_raw_atomic_load", systems::taut_raw_atomic_load as *const u8);
+        jit_builder.symbol("taut_raw_atomic_store", systems::taut_raw_atomic_store as *const u8);
+        jit_builder.symbol("taut_raw_atomic_xchg", systems::taut_raw_atomic_xchg as *const u8);
+        jit_builder.symbol("taut_raw_atomic_fetch_add", systems::taut_raw_atomic_fetch_add as *const u8);
+        jit_builder.symbol("taut_raw_atomic_fetch_sub", systems::taut_raw_atomic_fetch_sub as *const u8);
+        jit_builder.symbol("taut_raw_atomic_cas", systems::taut_raw_atomic_cas as *const u8);
+        jit_builder.symbol("taut_raw_atomic_cas_val", systems::taut_raw_atomic_cas_val as *const u8);
+        jit_builder.symbol("taut_raw_atomic_fence", systems::taut_raw_atomic_fence as *const u8);
+        jit_builder.symbol("taut_jit_tls_slot_addr", systems::taut_jit_tls_slot_addr as *const u8);
         jit_builder.symbol("taut_f64_to_f16", systems::taut_f64_to_f16 as *const u8);
         jit_builder.symbol("taut_f16_to_f64", systems::taut_f16_to_f64 as *const u8);
         jit_builder.symbol("taut_f64_to_bf16", systems::taut_f64_to_bf16 as *const u8);
@@ -841,6 +850,44 @@ impl JitProgram {
             c_callback_ids.insert(cb_name.clone(), ccb_fid);
         }
 
+        let mut static_global_cells: Vec<Box<i64>> = Vec::new();
+        let mut static_bindings: BTreeMap<String, JitStaticBinding> = BTreeMap::new();
+        {
+            static JIT_TLS_GEN: std::sync::atomic::AtomicI64 = std::sync::atomic::AtomicI64::new(1);
+            let tls_gen = JIT_TLS_GEN.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            let mut next_tls_slot: i64 = 0;
+            for item in &program.items {
+                if let Item::Const(c) = item
+                    && c.is_mutable_static()
+                {
+                    let init_bits = c.value.eval_static_init_bits();
+                    if matches!(c.storage, StaticStorage::ThreadLocal) {
+                        let slot = next_tls_slot & 255;
+                        next_tls_slot += 1;
+                        let slot_and_gen = (tls_gen << 8) | slot;
+                        static_bindings.insert(
+                            c.name.clone(),
+                            JitStaticBinding::ThreadLocal {
+                                slot_and_gen,
+                                init_bits,
+                                ty: c.ty.clone(),
+                            },
+                        );
+                    } else {
+                        let cell = Box::new(init_bits);
+                        let ptr = (&*cell as *const i64) as usize as i64;
+                        static_global_cells.push(cell);
+                        static_bindings.insert(
+                            c.name.clone(),
+                            JitStaticBinding::Global {
+                                ptr,
+                                ty: c.ty.clone(),
+                            },
+                        );
+                    }
+                }
+            }
+        }
         let prepared_ssa_mir = {
             let hints = taut_mir::MirProofHints {
                 proved_no_overflow: proved_no_overflow.cloned().unwrap_or_default(),
@@ -861,6 +908,7 @@ impl JitProgram {
         let mut mir_lowered_fns: Vec<String> = Vec::new();
         let mut ast_fallback_fns: Vec<String> = Vec::new();
 
+        let mutable_static_names: BTreeSet<String> = static_bindings.keys().cloned().collect();
         for f in &fns {
             let id = func_ids[&f.name];
             ctx.func.signature = module
@@ -869,7 +917,11 @@ impl JitProgram {
                 .signature
                 .clone();
 
-            let lowered_via_mir = if let Some(mfn) = mir_fn_map.get(f.name.as_str()) {
+            let lowered_via_mir = if !taut_mir::block_uses_raw_atomic_or_static(
+                &f.body,
+                &mutable_static_names,
+            ) && let Some(mfn) = mir_fn_map.get(f.name.as_str())
+            {
                 mir_lower::try_compile_sync_fn_from_mir(
                     f,
                     mfn,
@@ -946,6 +998,7 @@ impl JitProgram {
                     extern_fns: &extern_fns,
                     extern_func_ids: &extern_func_ids,
                     c_callback_ids: &c_callback_ids,
+                    static_bindings: &static_bindings,
                     interned_strings: &mut interned_strings,
                     overflow_rc_masks: &mut overflow_rc_masks,
                     source_files: &program.source_files,
@@ -1043,6 +1096,7 @@ impl JitProgram {
                     extern_fns: &extern_fns,
                     extern_func_ids: &extern_func_ids,
                     c_callback_ids: &c_callback_ids,
+                    static_bindings: &static_bindings,
                     interned_strings: &mut interned_strings,
                     overflow_rc_masks: &mut overflow_rc_masks,
                     source_files: &program.source_files,
@@ -1264,6 +1318,7 @@ impl JitProgram {
                     extern_fns: &extern_fns,
                     extern_func_ids: &extern_func_ids,
                     c_callback_ids: &c_callback_ids,
+                    static_bindings: &static_bindings,
                     interned_strings: &mut interned_strings,
                     overflow_rc_masks: &mut overflow_rc_masks,
                     source_files: &program.source_files,
@@ -1526,6 +1581,7 @@ impl JitProgram {
             module: Some(module),
             _interned_strings: interned_strings,
             _overflow_rc_masks: overflow_rc_masks,
+            _static_global_cells: static_global_cells,
         });
         Ok(Self {
             arena,
@@ -1654,6 +1710,15 @@ pub(super) fn declare_runtime_funcs(module: &mut JITModule) -> Result<RtFuncs, S
         raw_memcpy: declare_sig(module, "taut_raw_memcpy", 3, true)?,
         volatile_read: declare_sig(module, "taut_volatile_read", 2, true)?,
         volatile_write: declare_sig(module, "taut_volatile_write", 3, true)?,
+        raw_atomic_load: declare_sig(module, "taut_raw_atomic_load", 2, true)?,
+        raw_atomic_store: declare_sig(module, "taut_raw_atomic_store", 3, true)?,
+        raw_atomic_xchg: declare_sig(module, "taut_raw_atomic_xchg", 3, true)?,
+        raw_atomic_fetch_add: declare_sig(module, "taut_raw_atomic_fetch_add", 3, true)?,
+        raw_atomic_fetch_sub: declare_sig(module, "taut_raw_atomic_fetch_sub", 3, true)?,
+        raw_atomic_cas: declare_sig(module, "taut_raw_atomic_cas", 5, true)?,
+        raw_atomic_cas_val: declare_sig(module, "taut_raw_atomic_cas_val", 5, true)?,
+        raw_atomic_fence: declare_sig(module, "taut_raw_atomic_fence", 1, true)?,
+        jit_tls_slot_addr: declare_sig(module, "taut_jit_tls_slot_addr", 2, true)?,
         f64_to_f16: declare_sig(module, "taut_f64_to_f16", 1, true)?,
         f16_to_f64: declare_sig(module, "taut_f16_to_f64", 1, true)?,
         f64_to_bf16: declare_sig(module, "taut_f64_to_bf16", 1, true)?,

@@ -680,9 +680,10 @@ impl CheckerCtx {
             }
             ExprKind::Ident(name) => {
                 if !self.cur_shadowed_consts.contains(name) {
-                    if let Some((cdecl, _, _)) = self.consts.get(name) {
+                    if let Some((cdecl, _, _)) = self.consts.get(name).cloned() {
                         let def_fid = cdecl.span.file_id;
                         self.check_symbol_visible(name, def_fid, expr.span);
+                        self.check_mutable_static_access(name, &cdecl, cur_fn, false, expr.span);
                     }
                 }
                 if !var_types.contains_key(name) {

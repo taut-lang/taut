@@ -518,6 +518,9 @@ impl CheckerCtx {
     }
 
     pub(super) fn check_const_decl(&mut self, c: &ConstDecl) {
+        if c.is_mutable_static() {
+            self.check_mutable_static_decl(c);
+        }
         let vt = BTreeMap::new();
         let actual = self.infer_expr_type_expected(&c.value, Some(&c.ty), &vt);
         if !self.types_compatible(&c.ty, &actual) {

@@ -114,6 +114,9 @@ pub fn is_builtin_attr_name(name: &str) -> bool {
             | "derive"
             | "derive_impl"
             | "cfg"
+            | "target"
+            | "static_global"
+            | "thread_local"
             | "inline"
             | "cold"
             | "doc"
@@ -122,11 +125,172 @@ pub fn is_builtin_attr_name(name: &str) -> bool {
     )
 }
 
+/// Active target environment for `@cfg(...)` / `@target(...)` conditional compilation (D-35).
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct TargetCfg {
+    pub os: String,
+    pub arch: String,
+    pub family: String,
+    pub pointer_width: usize,
+}
+
+impl TargetCfg {
+    pub fn host() -> Self {
+        Self {
+            os: std::env::consts::OS.to_string(),
+            arch: std::env::consts::ARCH.to_string(),
+            family: std::env::consts::FAMILY.to_string(),
+            pointer_width: std::mem::size_of::<usize>() * 8,
+        }
+    }
+
+    pub fn from_target_str(spec: &str) -> Self {
+        let s = spec.trim().to_ascii_lowercase();
+        let os = if s.contains("darwin") || s.contains("macos") || s.contains("apple") {
+            "macos"
+        } else if s.contains("windows") || s.contains("win32") || s.contains("msvc") || s.contains("mingw") {
+            "windows"
+        } else if s.contains("wasm") {
+            "wasm32"
+        } else if s.contains("freestanding") || s.contains("none") || s.contains("bare") {
+            "freestanding"
+        } else if s.contains("linux") {
+            "linux"
+        } else {
+            std::env::consts::OS
+        };
+        let arch = if s.contains("aarch64") || s.contains("arm64") {
+            "aarch64"
+        } else if s.contains("x86_64") || s.contains("amd64") {
+            "x86_64"
+        } else if s.contains("wasm32") || s == "wasm" {
+            "wasm32"
+        } else if s.contains("riscv64") {
+            "riscv64"
+        } else if s.contains("riscv32") {
+            "riscv32"
+        } else if s.contains("i686") || s.contains("x86") {
+            "x86"
+        } else {
+            std::env::consts::ARCH
+        };
+        let family = match os {
+            "windows" => "windows",
+            "wasm32" => "wasm",
+            "freestanding" => "none",
+            _ => "unix",
+        };
+        let pointer_width = match arch {
+            "wasm32" | "riscv32" | "x86" => 32,
+            _ => 64,
+        };
+        Self {
+            os: os.to_string(),
+            arch: arch.to_string(),
+            family: family.to_string(),
+            pointer_width,
+        }
+    }
+
+    pub fn fingerprint(&self) -> String {
+        format!("{}-{}-{}-{}", self.os, self.arch, self.family, self.pointer_width)
+    }
+}
+
+std::thread_local! {
+    static ACTIVE_TARGET_CFG: std::cell::RefCell<Option<TargetCfg>> = const { std::cell::RefCell::new(None) };
+}
+
+pub fn set_active_target_cfg(cfg: Option<TargetCfg>) {
+    ACTIVE_TARGET_CFG.with(|slot| *slot.borrow_mut() = cfg);
+}
+
+pub fn active_target_cfg() -> TargetCfg {
+    ACTIVE_TARGET_CFG.with(|slot| {
+        if let Some(c) = slot.borrow().as_ref() {
+            return c.clone();
+        }
+        if let Ok(spec) = std::env::var("TAUT_TARGET")
+            && !spec.trim().is_empty()
+        {
+            return TargetCfg::from_target_str(&spec);
+        }
+        TargetCfg::host()
+    })
+}
+
+/// Validates `@cfg(...)` / `@target(...)` attribute arguments fail-closed (D-35).
+pub fn validate_cfg_or_target_attr(attr: &Attr) -> Result<(), String> {
+    if attr.args.is_empty() {
+        return Err(format!("`@{}` requires at least one target predicate (e.g. `os = \"linux\"`)", attr.name));
+    }
+    for arg in &attr.args {
+        if let Some(k) = &arg.key {
+            match k.as_str() {
+                "os" | "target_os" => {
+                    let v = match &arg.value.kind {
+                        ExprKind::Str(s) | ExprKind::Ident(s) => s.as_str(),
+                        _ => return Err(format!("`@{}` key `{}` expects a string OS name", attr.name, k)),
+                    };
+                    if !matches!(v, "macos" | "darwin" | "linux" | "windows" | "wasm32" | "freestanding" | "unix") {
+                        return Err(format!(
+                            "unknown OS `{}` in `@{}`; expected one of `macos`, `linux`, `windows`, `unix`, `wasm32`, `freestanding`",
+                            v, attr.name
+                        ));
+                    }
+                }
+                "arch" | "target_arch" => {
+                    let v = match &arg.value.kind {
+                        ExprKind::Str(s) | ExprKind::Ident(s) => s.as_str(),
+                        _ => return Err(format!("`@{}` key `{}` expects a string architecture name", attr.name, k)),
+                    };
+                    if !matches!(v, "aarch64" | "arm64" | "x86_64" | "amd64" | "wasm32" | "riscv64" | "riscv32" | "x86") {
+                        return Err(format!(
+                            "unknown arch `{}` in `@{}`; expected one of `aarch64`, `x86_64`, `wasm32`, `riscv64`, `riscv32`, `x86`",
+                            v, attr.name
+                        ));
+                    }
+                }
+                "family" | "target_family" => {
+                    let v = match &arg.value.kind {
+                        ExprKind::Str(s) | ExprKind::Ident(s) => s.as_str(),
+                        _ => return Err(format!("`@{}` key `{}` expects a string family name", attr.name, k)),
+                    };
+                    if !matches!(v, "unix" | "windows" | "wasm" | "none") {
+                        return Err(format!(
+                            "unknown family `{}` in `@{}`; expected one of `unix`, `windows`, `wasm`, `none`",
+                            v, attr.name
+                        ));
+                    }
+                }
+                "target_pointer_width" => {}
+                other => {
+                    return Err(format!(
+                        "unknown predicate key `{}` in `@{}`; expected `os`, `arch`, `family`, or `target_pointer_width`",
+                        other, attr.name
+                    ));
+                }
+            }
+        } else if let ExprKind::Call { callee, args } = &arg.value.kind {
+            if !matches!(&callee.kind, ExprKind::Ident(f) if f == "not" && args.len() == 1) {
+                return Err(format!("unsupported predicate call in `@{}` (only `not(...)` is allowed)", attr.name));
+            }
+        } else if let ExprKind::Ident(flag) = &arg.value.kind {
+            if !matches!(flag.as_str(), "unix" | "windows" | "macos" | "darwin" | "linux" | "wasm32" | "freestanding" | "debug") {
+                return Err(format!("unknown flag `{}` in `@{}`", flag, attr.name));
+            }
+        } else {
+            return Err(format!("invalid predicate expression in `@{}`", attr.name));
+        }
+    }
+    Ok(())
+}
+
 /// Canonical shared front-end expansion entrypoint used by `taut-pkg`, Playground, LSP, and lowering:
-/// evaluates `@cfg(...)`, expands `comptime`/macros (preserving provenance), expands `@derive(...)`,
-/// assigns deterministic per-AST `NodeId`s, and enforces post-expansion AST closure (`D-03`).
+/// validates & evaluates `@cfg(...)` / `@target(...)`, expands `comptime`/macros (preserving provenance),
+/// expands `@derive(...)`, assigns deterministic per-AST `NodeId`s, and enforces post-expansion AST closure (`D-03`).
 pub fn expand_program(program: &mut Program) -> Result<(), String> {
-    eval_cfg_attrs(program);
+    eval_cfg_attrs_checked(program)?;
     comptime::expand_comptime_and_macros(program)?;
     expand_derives(program);
     assign_node_ids(program);
@@ -134,8 +298,46 @@ pub fn expand_program(program: &mut Program) -> Result<(), String> {
     Ok(())
 }
 
-/// Evaluate `@cfg(...)` conditional compilation attributes and drop disabled items.
+/// Validates every `@cfg(...)` / `@target(...)` attribute fail-closed, then drops disabled items.
+pub fn eval_cfg_attrs_checked(program: &mut Program) -> Result<(), String> {
+    let target = active_target_cfg();
+    eval_cfg_attrs_checked_for(program, &target)
+}
+
+pub fn eval_cfg_attrs_checked_for(program: &mut Program, target: &TargetCfg) -> Result<(), String> {
+    for item in &program.items {
+        let attrs: &[Attr] = match item {
+            Item::TypeAlias(d) => &d.attrs,
+            Item::Record(d) => &d.attrs,
+            Item::Enum(d) => &d.attrs,
+            Item::Interface(d) => &d.attrs,
+            Item::Impl(d) => &d.attrs,
+            Item::Fn(d) => &d.attrs,
+            Item::ExternFn(d) => &d.attrs,
+            Item::Bitfield(d) => &d.attrs,
+            Item::Union(d) => &d.attrs,
+            Item::Const(d) => &d.attrs,
+            Item::Macro(d) => &d.attrs,
+            Item::AttrDecl(d) => &d.attrs,
+            Item::Import { .. } | Item::ComptimeBlock(_) | Item::MacroCall { .. } => continue,
+        };
+        for attr in attrs {
+            if attr.name == "cfg" || attr.name == "target" {
+                validate_cfg_or_target_attr(attr)?;
+            }
+        }
+    }
+    eval_cfg_attrs_for(program, target);
+    Ok(())
+}
+
+/// Evaluate `@cfg(...)` and `@target(...)` conditional compilation attributes and drop disabled items.
 pub fn eval_cfg_attrs(program: &mut Program) {
+    let target = active_target_cfg();
+    eval_cfg_attrs_for(program, &target);
+}
+
+pub fn eval_cfg_attrs_for(program: &mut Program, target: &TargetCfg) {
     program.items.retain(|item| {
         let attrs: &[Attr] = match item {
             Item::TypeAlias(d) => &d.attrs,
@@ -154,18 +356,21 @@ pub fn eval_cfg_attrs(program: &mut Program) {
             | Item::ComptimeBlock(_)
             | Item::MacroCall { .. } => return true,
         };
-        attrs.iter().filter(|a| a.name == "cfg").all(eval_cfg_attr)
+        attrs
+            .iter()
+            .filter(|a| a.name == "cfg" || a.name == "target")
+            .all(|a| eval_cfg_attr(a, target))
     });
 }
 
-fn eval_cfg_attr(attr: &Attr) -> bool {
+fn eval_cfg_attr(attr: &Attr, target: &TargetCfg) -> bool {
     for arg in &attr.args {
         if let Some(k) = &arg.key {
             let val = match &arg.value.kind {
                 ExprKind::Str(s) | ExprKind::Ident(s) => s.as_str(),
                 ExprKind::Int(n) => {
                     if k == "target_pointer_width" {
-                        if (*n as usize) != std::mem::size_of::<usize>() * 8 {
+                        if (*n as usize) != target.pointer_width {
                             return false;
                         }
                         continue;
@@ -176,27 +381,37 @@ fn eval_cfg_attr(attr: &Attr) -> bool {
             };
             match k.as_str() {
                 "os" | "target_os" => {
-                    if val != std::env::consts::OS {
+                    let norm = if val == "darwin" { "macos" } else { val };
+                    if norm == "unix" {
+                        if target.family != "unix" {
+                            return false;
+                        }
+                    } else if norm != target.os {
                         return false;
                     }
                 }
                 "arch" | "target_arch" => {
-                    if val != std::env::consts::ARCH {
+                    let norm = match val {
+                        "arm64" => "aarch64",
+                        "amd64" => "x86_64",
+                        other => other,
+                    };
+                    if norm != target.arch {
                         return false;
                     }
                 }
                 "family" | "target_family" => {
-                    if val != std::env::consts::FAMILY {
+                    if val != target.family {
                         return false;
                     }
                 }
                 "target_pointer_width" => {
-                    let expected = (std::mem::size_of::<usize>() * 8).to_string();
+                    let expected = target.pointer_width.to_string();
                     if val != expected {
                         return false;
                     }
                 }
-                _ => {}
+                _ => return false,
             }
         } else if let ExprKind::Call { callee, args } = &arg.value.kind {
             if let ExprKind::Ident(fname) = &callee.kind {
@@ -210,7 +425,7 @@ fn eval_cfg_attr(attr: &Attr) -> bool {
                         }],
                         span: attr.span,
                     };
-                    if eval_cfg_attr(&inner_attr) {
+                    if eval_cfg_attr(&inner_attr, target) {
                         return false;
                     }
                 }
@@ -218,22 +433,32 @@ fn eval_cfg_attr(attr: &Attr) -> bool {
         } else if let ExprKind::Ident(flag) = &arg.value.kind {
             match flag.as_str() {
                 "unix" => {
-                    if std::env::consts::FAMILY != "unix" {
+                    if target.family != "unix" {
                         return false;
                     }
                 }
                 "windows" => {
-                    if std::env::consts::OS != "windows" {
+                    if target.os != "windows" {
                         return false;
                     }
                 }
-                "macos" => {
-                    if std::env::consts::OS != "macos" {
+                "macos" | "darwin" => {
+                    if target.os != "macos" {
                         return false;
                     }
                 }
                 "linux" => {
-                    if std::env::consts::OS != "linux" {
+                    if target.os != "linux" {
+                        return false;
+                    }
+                }
+                "wasm32" => {
+                    if target.os != "wasm32" {
+                        return false;
+                    }
+                }
+                "freestanding" => {
+                    if target.os != "freestanding" {
                         return false;
                     }
                 }
@@ -242,7 +467,7 @@ fn eval_cfg_attr(attr: &Attr) -> bool {
                         return false;
                     }
                 }
-                _ => {}
+                _ => return false,
             }
         }
     }

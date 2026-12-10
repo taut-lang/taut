@@ -146,6 +146,21 @@ fn emit_llvm_ir_units_inner(
         .iter()
         .map(|v| (v.sym_name.clone(), v.interface.clone()))
         .collect();
+    let static_globals: BTreeMap<String, (String, TypeExpr, StaticStorage, i64)> = {
+        let mut m = BTreeMap::new();
+        for item in &program.items {
+            if let Item::Const(c) = item
+                && c.is_mutable_static()
+            {
+                let sym = format!("taut_static_{}", sanitize(&c.name));
+                m.insert(
+                    c.name.clone(),
+                    (sym, c.ty.clone(), c.storage, c.value.eval_static_init_bits()),
+                );
+            }
+        }
+        m
+    };
     let dyn_interfaces = &prepared.dyn_interfaces;
 
     let mut sync_fns: Vec<&FnDecl> = program
@@ -589,6 +604,7 @@ fn emit_llvm_ir_units_inner(
             &mut acc.next_md_id,
         );
         cg.source_files = &program.source_files;
+        cg.static_globals = &static_globals;
         cg.drop_tags = &drop_tags;
         cg.has_drops = !drop_registrations.is_empty();
         cg.c_abi_arch = c_abi_arch;
@@ -607,7 +623,12 @@ fn emit_llvm_ir_units_inner(
                     .source_files
                     .get(f.span.file_id as usize)
                     .is_some_and(|p| !p.contains("/std/") && !p.starts_with("std/")));
-        let mir_emitted = if let Some(mfn) = mir_fn_map.get(f.name.as_str()) {
+        let mutable_static_names: BTreeSet<String> = static_globals.keys().cloned().collect();
+        let mir_emitted = if !taut_mir::block_uses_raw_atomic_or_static(
+            &f.body,
+            &mutable_static_names,
+        ) && let Some(mfn) = mir_fn_map.get(f.name.as_str())
+        {
             mir_lower::try_emit_sync_fn_from_mir(f, mfn, is_user_pub_method, &mut cg)?
         } else {
             None
@@ -658,6 +679,7 @@ fn emit_llvm_ir_units_inner(
                 &mut acc.dbg_locs,
                 &mut acc.next_md_id,
             );
+            cg_sret.static_globals = &static_globals;
             cg_sret.drop_tags = &drop_tags;
             cg_sret.c_abi_arch = c_abi_arch;
             cg_sret.cross_unit_linkage = multi_unit;
@@ -701,6 +723,7 @@ fn emit_llvm_ir_units_inner(
                 &mut acc.dbg_locs,
                 &mut acc.next_md_id,
             );
+            cg_opt.static_globals = &static_globals;
             cg_opt.drop_tags = &drop_tags;
             cg_opt.c_abi_arch = c_abi_arch;
             cg_opt.cross_unit_linkage = multi_unit;
@@ -868,6 +891,7 @@ fn emit_llvm_ir_units_inner(
             &mut acc.dbg_locs,
             &mut acc.next_md_id,
         );
+        cg.static_globals = &static_globals;
         cg.drop_tags = &drop_tags;
         cg.has_drops = !drop_registrations.is_empty();
         cg.c_abi_arch = c_abi_arch;
@@ -1199,6 +1223,26 @@ fn emit_llvm_ir_units_inner(
             }
         }
         ir.push_str(&extern_decl_block);
+        for (gsym, _, storage, init_bits) in static_globals.values() {
+            let tls = if matches!(storage, StaticStorage::ThreadLocal) {
+                "thread_local "
+            } else {
+                ""
+            };
+            let at_sym = format!("@{}", gsym);
+            if uid == root_pkg_id {
+                let link = if multi_unit { "hidden " } else { "internal " };
+                ir.push_str(&format!(
+                    "@{} = {}{}global i64 {}, align 8\n",
+                    gsym, link, tls, init_bits
+                ));
+            } else if unit_refs.contains(at_sym.as_str()) {
+                ir.push_str(&format!(
+                    "@{} = external hidden {}global i64, align 8\n",
+                    gsym, tls
+                ));
+            }
+        }
         if multi_unit {
             let defined = unit_defined_syms.get(&uid);
             for (sym, decl_line) in &all_sym_decls {

@@ -469,8 +469,16 @@ impl CheckerCtx {
         };
         let mut consts: BTreeMap<String, (ConstDecl, Option<i64>, Option<f64>)> = BTreeMap::new();
         for c in raw_consts {
-            let iv = eval_const_int(&c.value, &consts, &layout);
-            let fv = eval_const_float(&c.value, &consts);
+            let iv = if c.is_mutable_static() {
+                None
+            } else {
+                eval_const_int(&c.value, &consts, &layout)
+            };
+            let fv = if c.is_mutable_static() {
+                None
+            } else {
+                eval_const_float(&c.value, &consts)
+            };
             consts.insert(c.name.clone(), (c, iv, fv));
         }
 

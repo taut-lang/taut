@@ -811,14 +811,21 @@ pub(crate) fn cmd_build_aot(args: &[String]) -> ExitCode {
         return ExitCode::from(2);
     }
 
+    if let Some(ref ts) = target_spec {
+        taut_syntax::set_active_target_cfg(Some(taut_syntax::TargetCfg::from_target_str(ts)));
+    }
     if backend_spec != "kova" {
         if let Some(tspec) = &target_spec {
             match taut_llvm::targets::resolve_target(tspec) {
                 Ok(rt) => {
+                    taut_syntax::set_active_target_cfg(Some(
+                        taut_syntax::TargetCfg::from_target_str(&rt.llvm_target),
+                    ));
                     opts.target_triple = Some(rt.llvm_target.clone());
                     opts.resolved_target = Some(rt);
                 }
                 Err(e) => {
+                    taut_syntax::set_active_target_cfg(None);
                     eprintln!("error: {}", e);
                     return ExitCode::from(2);
                 }

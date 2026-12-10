@@ -63,6 +63,15 @@ struct RtFuncs {
     raw_memcpy: FuncId,
     volatile_read: FuncId,
     volatile_write: FuncId,
+    raw_atomic_load: FuncId,
+    raw_atomic_store: FuncId,
+    raw_atomic_xchg: FuncId,
+    raw_atomic_fetch_add: FuncId,
+    raw_atomic_fetch_sub: FuncId,
+    raw_atomic_cas: FuncId,
+    raw_atomic_cas_val: FuncId,
+    raw_atomic_fence: FuncId,
+    jit_tls_slot_addr: FuncId,
     f64_to_f16: FuncId,
     f16_to_f64: FuncId,
     f64_to_bf16: FuncId,
@@ -77,6 +86,13 @@ struct JitModuleArena {
     module: Option<JITModule>,
     _interned_strings: Vec<Box<[u8]>>,
     _overflow_rc_masks: Vec<Box<[u64]>>,
+    _static_global_cells: Vec<Box<i64>>,
+}
+
+#[derive(Clone)]
+pub(in crate::jit) enum JitStaticBinding {
+    Global { ptr: i64, ty: TypeExpr },
+    ThreadLocal { slot_and_gen: i64, init_bits: i64, ty: TypeExpr },
 }
 
 // SAFETY: `JitModuleArena` is never mutated or read through `&self` after `finalize_definitions()`.
@@ -226,6 +242,7 @@ struct FnLower<'a, 'b> {
     extern_fns: &'a BTreeMap<String, ExternFnDecl>,
     extern_func_ids: &'a BTreeMap<String, FuncId>,
     c_callback_ids: &'a BTreeMap<String, FuncId>,
+    static_bindings: &'a BTreeMap<String, JitStaticBinding>,
     interned_strings: &'a mut Vec<Box<[u8]>>,
     overflow_rc_masks: &'a mut Vec<Box<[u64]>>,
     source_files: &'a [String],
