@@ -467,7 +467,7 @@ impl KovaAstPrep {
         match &mut expr.kind {
             ExprKind::Int(_) | ExprKind::Float(_) | ExprKind::Bool(_) | ExprKind::Str(_)
             | ExprKind::Ident(_) | ExprKind::UnitValue { .. } | ExprKind::QuoteExpr(_)
-            | ExprKind::QuoteItems(_) => {}
+            | ExprKind::QuoteItems(_) | ExprKind::QuoteMatchArms(_) => {}
             ExprKind::Binary { left, right, .. } => {
                 self.rewrite_expr(left);
                 self.rewrite_expr(right);
