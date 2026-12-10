@@ -1,0 +1,145 @@
+// Track: Standards / Distributed Consensus — Raft Election Safety (At Most One Leader Per Term) (SAFE)
+// Provenance: Clean-room MIT Taut port of Ongaro & Ousterhout (2014) Raft Election Safety specification (TLA+).
+// License: MIT
+
+import std.verify
+
+// 3-node Raft cluster (nodes 0, 1, 2) within a single term `term`:
+// Each node votes at most once per term (`v0, v1, v2` in {0 = None, 1 = Node0, 2 = Node1, 3 = Node2}).
+// A candidate becomes Leader iff it receives >= 2 votes (strict majority of 3).
+// Raft Election Safety: at most one node is Leader in the same term!
+pub enum RaftEv {
+    V0VoteN0
+    V0VoteN1
+    V0VoteN2
+    V1VoteN0
+    V1VoteN1
+    V1VoteN2
+    V2VoteN0
+    V2VoteN1
+    V2VoteN2
+    ElectN0
+    ElectN1
+    ElectN2
+}
+
+pub enum RaftRej {
+    Blocked
+}
+
+pub record RaftTermState {
+    v0 Int
+    v1 Int
+    v2 Int
+    l0 Bool
+    l1 Bool
+    l2 Bool
+    where 0 <= v0 && v0 <= 3 && 0 <= v1 && v1 <= 3 && 0 <= v2 && v2 <= 3
+}
+
+pub pure fn init_raft() RaftTermState {
+    RaftTermState { v0 = 0, v1 = 0, v2 = 0, l0 = false, l1 = false, l2 = false }
+}
+
+pub pure fn raft_evs(s RaftTermState) List[RaftEv] {
+    [
+        V0VoteN0,
+        V0VoteN1,
+        V0VoteN2,
+        V1VoteN0,
+        V1VoteN1,
+        V1VoteN2,
+        V2VoteN0,
+        V2VoteN1,
+        V2VoteN2,
+        ElectN0,
+        ElectN1,
+        ElectN2
+    ]
+}
+
+pub pure fn votes_for(s RaftTermState, cand Int) Int
+    requires 1 <= cand && cand <= 3
+    ensures 0 <= result && result <= 3
+{
+    let a = if s.v0 == cand { 1 } else { 0 }
+    let b = if s.v1 == cand { 1 } else { 0 }
+    let c = if s.v2 == cand { 1 } else { 0 }
+    a + b + c
+}
+
+pub pure fn leader_count(s RaftTermState) Int
+    ensures 0 <= result && result <= 3
+{
+    let a = if s.l0 { 1 } else { 0 }
+    let b = if s.l1 { 1 } else { 0 }
+    let c = if s.l2 { 1 } else { 0 }
+    a + b + c
+}
+
+// Raft Election Safety (Figure 3): at most one leader can be elected in a given term.
+pub pure fn inv_election_safety(s RaftTermState) Bool {
+    leader_count(s) <= 1
+}
+
+@verify.model_check(
+    name = "raft_election_safety_3node",
+    init = init_raft,
+    events = raft_evs,
+    invariants = [inv_election_safety],
+    max_states = 512
+)
+impl StateMachine for RaftTermState {
+    type Event = RaftEv
+    type Rejection = RaftRej
+
+    pub pure fn step(self, ev RaftEv) Result[RaftTermState, RaftRej] {
+        match ev {
+            V0VoteN0 => if self.v0 == 0 {
+                Ok(RaftTermState { v0 = 1, v1 = self.v1, v2 = self.v2, l0 = self.l0, l1 = self.l1, l2 = self.l2 })
+            } else { Err(Blocked) }
+            V0VoteN1 => if self.v0 == 0 {
+                Ok(RaftTermState { v0 = 2, v1 = self.v1, v2 = self.v2, l0 = self.l0, l1 = self.l1, l2 = self.l2 })
+            } else { Err(Blocked) }
+            V0VoteN2 => if self.v0 == 0 {
+                Ok(RaftTermState { v0 = 3, v1 = self.v1, v2 = self.v2, l0 = self.l0, l1 = self.l1, l2 = self.l2 })
+            } else { Err(Blocked) }
+            V1VoteN0 => if self.v1 == 0 {
+                Ok(RaftTermState { v0 = self.v0, v1 = 1, v2 = self.v2, l0 = self.l0, l1 = self.l1, l2 = self.l2 })
+            } else { Err(Blocked) }
+            V1VoteN1 => if self.v1 == 0 {
+                Ok(RaftTermState { v0 = self.v0, v1 = 2, v2 = self.v2, l0 = self.l0, l1 = self.l1, l2 = self.l2 })
+            } else { Err(Blocked) }
+            V1VoteN2 => if self.v1 == 0 {
+                Ok(RaftTermState { v0 = self.v0, v1 = 3, v2 = self.v2, l0 = self.l0, l1 = self.l1, l2 = self.l2 })
+            } else { Err(Blocked) }
+            V2VoteN0 => if self.v2 == 0 {
+                Ok(RaftTermState { v0 = self.v0, v1 = self.v1, v2 = 1, l0 = self.l0, l1 = self.l1, l2 = self.l2 })
+            } else { Err(Blocked) }
+            V2VoteN1 => if self.v2 == 0 {
+                Ok(RaftTermState { v0 = self.v0, v1 = self.v1, v2 = 2, l0 = self.l0, l1 = self.l1, l2 = self.l2 })
+            } else { Err(Blocked) }
+            V2VoteN2 => if self.v2 == 0 {
+                Ok(RaftTermState { v0 = self.v0, v1 = self.v1, v2 = 3, l0 = self.l0, l1 = self.l1, l2 = self.l2 })
+            } else { Err(Blocked) }
+            ElectN0 => if !self.l0 && votes_for(self, 1) >= 2 {
+                Ok(RaftTermState { v0 = self.v0, v1 = self.v1, v2 = self.v2, l0 = true, l1 = self.l1, l2 = self.l2 })
+            } else { Err(Blocked) }
+            ElectN1 => if !self.l1 && votes_for(self, 2) >= 2 {
+                Ok(RaftTermState { v0 = self.v0, v1 = self.v1, v2 = self.v2, l0 = self.l0, l1 = true, l2 = self.l2 })
+            } else { Err(Blocked) }
+            ElectN2 => if !self.l2 && votes_for(self, 3) >= 2 {
+                Ok(RaftTermState { v0 = self.v0, v1 = self.v1, v2 = self.v2, l0 = self.l0, l1 = self.l1, l2 = true })
+            } else { Err(Blocked) }
+        }
+    }
+}
+
+pub fn main() Int {
+    let s0 = init_raft()
+    let s1 = match s0.step(V0VoteN0) { Ok(v) => v, Err(_) => s0 }
+    let s2 = match s1.step(V1VoteN0) { Ok(v) => v, Err(_) => s1 }
+    let s3 = match s2.step(ElectN0) { Ok(v) => v, Err(_) => s2 }
+    assert s3.l0 && inv_election_safety(s3)
+    0
+}

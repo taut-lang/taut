@@ -163,6 +163,14 @@ impl SmtQuery {
         self.vars.insert(name.into(), SmtSort::IntMultiset);
     }
 
+    pub fn declare_option_int(&mut self, name: impl Into<String>) {
+        self.vars.insert(name.into(), SmtSort::OptionInt);
+    }
+
+    pub fn declare_result_int(&mut self, name: impl Into<String>) {
+        self.vars.insert(name.into(), SmtSort::ResultInt);
+    }
+
     pub fn declare_int(&mut self, name: impl Into<String>) {
         self.vars.insert(name.into(), SmtSort::Int);
     }
@@ -1349,6 +1357,63 @@ impl SmtQuery {
                 self.expr_vars_declared(cond, subst, bound)
                     && self.block_vars_declared(then_block, subst, bound)
                     && else_branch.as_deref().is_none_or(|e| self.expr_vars_declared(e, subst, bound))
+            }
+            ExprKind::Match { scrutinee, arms } => {
+                if !self.expr_vars_declared(scrutinee, subst, bound) {
+                    return false;
+                }
+                fn collect_pat_binds(pat: &Pattern, out: &mut Vec<String>) {
+                    match pat {
+                        Pattern::Ident(v, _) if v != "_" => out.push(v.clone()),
+                        Pattern::Variant { binding: Some(b), .. } if b != "_" => out.push(b.clone()),
+                        Pattern::VariantMulti { patterns, .. } => {
+                            for p in patterns {
+                                collect_pat_binds(p, out);
+                            }
+                        }
+                        Pattern::Bind { name, pat, .. } => {
+                            if name != "_" {
+                                out.push(name.clone());
+                            }
+                            collect_pat_binds(pat, out);
+                        }
+                        Pattern::Tuple(ps, _) => {
+                            for p in ps {
+                                collect_pat_binds(p, out);
+                            }
+                        }
+                        Pattern::Record { fields, .. } => {
+                            for (_, p) in fields {
+                                collect_pat_binds(p, out);
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+                for arm in arms {
+                    let mut pat_binds = Vec::new();
+                    for p in &arm.patterns {
+                        collect_pat_binds(p, &mut pat_binds);
+                    }
+                    let mut newly_bound = Vec::new();
+                    for b in pat_binds {
+                        if bound.insert(b.clone()) {
+                            newly_bound.push(b);
+                        }
+                    }
+                    let arm_ok = arm
+                        .guard
+                        .as_ref()
+                        .is_none_or(|g| self.expr_vars_declared(g, subst, bound))
+                        && self.expr_vars_declared(&arm.body, subst, bound);
+                    for b in newly_bound {
+                        bound.remove(&b);
+                    }
+                    if !arm_ok {
+                        return false;
+                    }
+                }
+                true
             }
             ExprKind::Block(blk) => self.block_vars_declared(blk, subst, bound),
             _ => false,

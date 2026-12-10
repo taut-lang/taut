@@ -1,0 +1,139 @@
+// Track: Standards / Concurrency — Bounded MPSC Channel Conservation + Linear Permit (SAFE)
+// Provenance: Clean-room MIT Taut port of bounded MPSC channel capacity conservation and linear send permit.
+// License: MIT
+
+import std.verify
+
+pub enum ChanEv {
+    Prod0Send
+    Prod1Send
+    ConsRecv
+    Close
+}
+
+pub enum ChanRej {
+    FullOrClosed
+    Empty
+}
+
+// Capacity = 3; conservation invariant: sent_p0 + sent_p1 == buffered + received && 0 <= buffered <= 3
+pub record MpscState {
+    buffered Int
+    sent_p0 Int
+    sent_p1 Int
+    received Int
+    closed Bool
+    where 0 <= buffered && buffered <= 3
+        && 0 <= sent_p0 && sent_p0 <= 4
+        && 0 <= sent_p1 && sent_p1 <= 4
+        && 0 <= received && received <= 8
+}
+
+pub pure fn init_mpsc() MpscState {
+    MpscState { buffered = 0, sent_p0 = 0, sent_p1 = 0, received = 0, closed = false }
+}
+
+pub pure fn mpsc_evs(s MpscState) List[ChanEv] {
+    [Prod0Send, Prod1Send, ConsRecv, Close]
+}
+
+pub pure fn inv_mpsc_conservation(s MpscState) Bool {
+    s.sent_p0 + s.sent_p1 == s.buffered + s.received
+        && 0 <= s.buffered && s.buffered <= 3
+}
+
+@verify.model_check(
+    name = "mpsc_channel_conservation",
+    init = init_mpsc,
+    events = mpsc_evs,
+    invariants = [inv_mpsc_conservation],
+    max_states = 512
+)
+impl StateMachine for MpscState {
+    type Event = ChanEv
+    type Rejection = ChanRej
+
+    pub pure fn step(self, ev ChanEv) Result[MpscState, ChanRej] {
+        match ev {
+            Prod0Send => if !self.closed && self.buffered < 3 && self.sent_p0 < 4 {
+                Ok(MpscState {
+                        buffered = self.buffered + 1,
+                        sent_p0 = self.sent_p0 + 1,
+                        sent_p1 = self.sent_p1,
+                        received = self.received,
+                        closed = false
+                })
+            } else { Err(FullOrClosed) }
+            Prod1Send => if !self.closed && self.buffered < 3 && self.sent_p1 < 4 {
+                Ok(MpscState {
+                        buffered = self.buffered + 1,
+                        sent_p0 = self.sent_p0,
+                        sent_p1 = self.sent_p1 + 1,
+                        received = self.received,
+                        closed = false
+                })
+            } else { Err(FullOrClosed) }
+            ConsRecv => if self.buffered > 0 && self.received < 8 {
+                Ok(MpscState {
+                        buffered = self.buffered - 1,
+                        sent_p0 = self.sent_p0,
+                        sent_p1 = self.sent_p1,
+                        received = self.received + 1,
+                        closed = self.closed
+                })
+            } else { Err(Empty) }
+            Close => if !self.closed {
+                Ok(MpscState {
+                        buffered = self.buffered,
+                        sent_p0 = self.sent_p0,
+                        sent_p1 = self.sent_p1,
+                        received = self.received,
+                        closed = true
+                })
+            } else { Err(FullOrClosed) }
+        }
+    }
+}
+
+pub linear record SendPermit {
+    slot Int
+}
+
+impl SendPermit {
+    pub fn commit_send(self) Int
+        requires 0 <= self.slot && self.slot < 3
+        ensures result == self.slot
+    {
+        self.slot
+    }
+
+    pub fn cancel_send(self) Int
+        ensures result == -1
+    {
+        -1
+    }
+}
+
+pub fn reserve_and_deliver(slot Int, ok Bool) Int
+    requires 0 <= slot && slot < 3
+    ensures ok => result == slot
+    ensures !ok => result == -1
+{
+    let p = SendPermit { slot = slot }
+    if ok {
+        p.commit_send()
+    } else {
+        p.cancel_send()
+    }
+}
+
+pub fn main() Int {
+    let s0 = init_mpsc()
+    let s1 = match s0.step(Prod0Send) { Ok(v) => v, Err(_) => s0 }
+    let s2 = match s1.step(Prod1Send) { Ok(v) => v, Err(_) => s1 }
+    let s3 = match s2.step(ConsRecv) { Ok(v) => v, Err(_) => s2 }
+    assert inv_mpsc_conservation(s3) && s3.buffered == 1 && s3.received == 1
+    assert reserve_and_deliver(2, true) == 2
+    assert reserve_and_deliver(2, false) == -1
+    0
+}

@@ -1988,4 +1988,87 @@ impl CheckerCtx {
         None
     }
 
+    /// Under `--strict-overflow`, detects statically guaranteed out-of-bounds `List`/`Bytes`
+    /// indexing (`idx < 0` or `idx >= len(xs)`) in L0 (e.g. `xs[-1]`, `xs[len(xs)]`), while
+    /// preserving default zero-clamped `List` semantics outside `--strict-overflow`, skipping
+    /// dead/contradictory branches, and keeping unknown dynamic indices runtime-checked unless
+    /// `@verify.checkfree` is active.
+    pub(super) fn check_list_index_guaranteed_oob(
+        &mut self,
+        list_expr: &Expr,
+        lpath: &str,
+        index: &Expr,
+        cur_fn: &FnDecl,
+        env: &L0Env,
+    ) {
+        if !self.strict_overflow || cur_fn.is_ghost || self.in_ghost {
+            return;
+        }
+        let lk = format!("__len__{}", lpath.replace('.', "__"));
+        let len_iv = env.get_int(&lk).interval;
+        let idx_iv = env.eval_abs_int(index, None).interval;
+        if len_iv.min > len_iv.max
+            || idx_iv.min > idx_iv.max
+            || env.ints.values().any(|a| a.interval.min > a.interval.max)
+        {
+            return;
+        }
+        let len_expr = Expr {
+            kind: ExprKind::Call {
+                callee: Box::new(Expr {
+                    kind: ExprKind::Ident("len".into()),
+                    span: index.span,
+                    id: Default::default(),
+                }),
+                args: vec![CallArg {
+                    name: None,
+                    value: list_expr.clone(),
+                }],
+            },
+            span: index.span,
+            id: Default::default(),
+        };
+        let goal = Expr {
+            kind: ExprKind::Binary {
+                op: BinOp::And,
+                left: Box::new(Expr {
+                    kind: ExprKind::Binary {
+                        op: BinOp::Ge,
+                        left: Box::new(index.clone()),
+                        right: Box::new(Expr {
+                            kind: ExprKind::Int(0),
+                            span: index.span,
+                            id: Default::default(),
+                        }),
+                    },
+                    span: index.span,
+                    id: Default::default(),
+                }),
+                right: Box::new(Expr {
+                    kind: ExprKind::Binary {
+                        op: BinOp::Lt,
+                        left: Box::new(index.clone()),
+                        right: Box::new(len_expr),
+                    },
+                    span: index.span,
+                    id: Default::default(),
+                }),
+            },
+            span: index.span,
+            id: Default::default(),
+        };
+        if let L0Result::Disproved(reason) = env.check_predicate(&goal, None) {
+            self.diagnostics.push(Diagnostic {
+                code: "E0410".into(),
+                message: format!(
+                    "list/bytes index out of bounds on `{}` (provably violates `0 <= idx < len({})`)",
+                    lpath, lpath
+                ),
+                span: index.span,
+                notes: vec![reason],
+                counterexample: BTreeMap::new(),
+            });
+        }
+    }
+
 }

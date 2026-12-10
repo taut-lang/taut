@@ -226,6 +226,8 @@ impl CheckerCtx {
                 crate::smt::SmtSort::IntArray => q.declare_int_array(gv.clone()),
                 crate::smt::SmtSort::IntSet => q.declare_int_set(gv.clone()),
                 crate::smt::SmtSort::IntMultiset => q.declare_int_multiset(gv.clone()),
+                crate::smt::SmtSort::OptionInt => q.declare_option_int(gv.clone()),
+                crate::smt::SmtSort::ResultInt => q.declare_result_int(gv.clone()),
                 _ => {}
             }
         }
@@ -233,12 +235,22 @@ impl CheckerCtx {
 
     pub(super) fn ghost_view_sort_of_ty(&self, ty: &TypeExpr) -> Option<crate::smt::SmtSort> {
         let base = self.resolve_base_type(ty);
-        if let TypeExpr::Named { name, .. } = base {
+        if let TypeExpr::Named { name, args, .. } = base {
             return match name.as_str() {
                 "GhostSeq" => Some(crate::smt::SmtSort::IntSeq),
                 "GhostMap" => Some(crate::smt::SmtSort::IntArray),
                 "GhostSet" => Some(crate::smt::SmtSort::IntSet),
                 "GhostMultiset" => Some(crate::smt::SmtSort::IntMultiset),
+                "Option" if args.len() == 1 && self.is_int_ty(&args[0]) => {
+                    Some(crate::smt::SmtSort::OptionInt)
+                }
+                "Result"
+                    if args.len() == 2
+                        && self.is_int_ty(&args[0])
+                        && self.is_int_ty(&args[1]) =>
+                {
+                    Some(crate::smt::SmtSort::ResultInt)
+                }
                 _ => None,
             };
         }

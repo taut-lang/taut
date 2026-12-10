@@ -1,0 +1,34 @@
+// Track: Standards / IEEE-754-2019 — Ties-to-Even Rounding & Sterbenz Exact Subtraction (SAFE)
+// Provenance: Clean-room MIT Taut port of IEEE-754-2019 roundTiesToEven (2^53 ULP boundary) and Sterbenz Lemma (1974).
+// License: MIT
+
+// Sterbenz Lemma (IEEE-754): if y/2 <= x <= 2*y with finite positive bounds, x - y is computed with zero rounding error!
+pub pure fn sterbenz_diff_bounded(x Float64, y Float64) Float64
+    requires y >= 1.0 && y <= 1024.0
+    requires x >= y * 0.5 && x <= y * 2.0
+    ensures result >= -1024.0 && result <= 1024.0
+{
+    x - y
+}
+
+// IEEE-754-2019 exact representable midpoint average avoiding overflow on bounded values.
+pub pure fn ieee_safe_midpoint(a Float64, b Float64) Float64
+    requires a >= -1000.0 && a <= 1000.0
+    requires b >= -1000.0 && b <= 1000.0
+    ensures result >= -1000.0 && result <= 1000.0
+{
+    a * 0.5 + b * 0.5
+}
+
+pub fn main() Int {
+    // IEEE-754 binary64 roundTiesToEven at 2^53 = 9007199254740992.0 (ULP = 2.0):
+    // 2^53 + 1.0 ties halfway between 2^53 (even) and 2^53 + 2.0 -> rounds to even 2^53!
+    // (2^53 + 2.0) + 1.0 ties halfway between 2^53+2 (odd LSB=1) and 2^53+4 (even) -> rounds to 2^53+4!
+    let p53 = 9007199254740992.0
+    assert (p53 + 1.0) == p53
+    assert ((p53 + 2.0) + 1.0) == (p53 + 4.0)
+    // Sterbenz exact subtraction
+    assert sterbenz_diff_bounded(1.5, 1.0) == 0.5
+    assert ieee_safe_midpoint(10.0, 20.0) == 15.0
+    0
+}

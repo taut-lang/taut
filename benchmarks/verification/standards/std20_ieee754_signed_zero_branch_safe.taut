@@ -1,0 +1,29 @@
+// Track: Standards / IEEE-754-2019 — Signed Zero Sign-Preservation & Reciprocal Laws (SAFE)
+// Provenance: Clean-room MIT Taut port of IEEE-754-2019 Section 6.3 signed-zero sign bit laws (Berkeley TestFloat).
+// License: MIT
+
+pub pure fn clamped_reciprocal_pos(x Float64) Float64
+    requires x >= 1.0 && x <= 1000.0
+    ensures result > 0.0 && result <= 1.0
+{
+    1.0 / x
+}
+
+pub fn main() Int {
+    let pz = 0.0
+    let nz = -0.0
+    // IEEE-754 Sec 6.3: 1.0 / +0.0 == +Inf, 1.0 / -0.0 == -Inf (distinguishing +0.0 vs -0.0)
+    let pos_inf = 1.0 / pz
+    let neg_inf = 1.0 / nz
+    assert pos_inf > 0.0
+    assert neg_inf < 0.0
+    assert pos_inf == -neg_inf
+    // Sign of sum of zeros: (-0.0) + (-0.0) = -0.0, while (+0.0) + (-0.0) = +0.0 (roundTiesToEven)
+    assert (1.0 / (nz + nz)) < 0.0
+    assert (1.0 / (pz + nz)) > 0.0
+    // Negation flips zero sign
+    assert (1.0 / (-pz)) < 0.0
+    assert (1.0 / (-nz)) > 0.0
+    assert clamped_reciprocal_pos(4.0) == 0.25
+    0
+}

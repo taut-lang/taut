@@ -201,11 +201,11 @@ jobs:
           ./target/release/taut check --emit-proofs "$proofs" tests/gpu/bounded_copy.taut
           ./target/release/taut verify-proofs "$proofs" --solver z3
           ./target/release/taut verify-proofs "$proofs" --solver cvc5
-      - name: Run Industry Formal Evaluation Suite (SV-COMP, 5-Way AOT Fuzzer, Mariposa, Alethe Wave-4 D-28/D-29)
+      - name: Run Industry Formal Evaluation Suite (SV-COMP, 8-Family 5-Way AOT Fuzzer, Mariposa, Live cvc5 Alethe D-28/D-29/D-30)
         run: |
           python3 scripts/eval_formal_benchmarks.py --check
           python3 scripts/fuzz_verify_soundness.py --seed 2026 --cases 60 --check-aot
-          python3 scripts/fuzz_deep_compiler_5way.py --seed 202604 --cases 24
+          python3 scripts/fuzz_deep_compiler_5way.py --seed 202604 --cases 32
           python3 scripts/audit_mariposa_stability.py --seeds 42,101,2026,7919,99991
           python3 scripts/audit_alethe_coverage.py
       - name: Execute generated shader cases against independent scalar results
@@ -972,3 +972,35 @@ jobs:
           if (-not (Test-Path "$env:RUNNER_TEMP\taut_doc_win\index.html")) { throw "missing index.html" }
           if (-not (Test-Path "$env:RUNNER_TEMP\taut_doc_win\API.md")) { throw "missing API.md" }
           if (-not (Test-Path "$env:RUNNER_TEMP\taut_qnt_win\FencedExecution.qnt")) { throw "missing FencedExecution.qnt" }
+
+  nightly-continuous-fuzz:
+    name: Nightly Continuous Differential Fuzzing & Formal Audit (D-30)
+    needs: [changes, build-release-linux]
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - name: Download release binaries
+        uses: actions/download-artifact@v4
+        with:
+          name: taut-release-ubuntu-latest
+          path: target/release
+      - name: Mark binary executable
+        run: chmod +x target/release/taut
+      - name: Install Z3, cvc5 & LLVM/Clang (Linux)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y z3 cvc5 clang llvm libsqlite3-dev libssl-dev libcurl4-openssl-dev
+      - name: Run Nightly 84-Task SV-COMP, 54-Task Mariposa, Live cvc5 Alethe & 460-Case Continuous Fuzzing
+        shell: bash
+        run: |
+          set -euo pipefail
+          DAY_SEED=$(date -u +%Y%j)
+          echo "Nightly continuous fuzzing UTC day seed: ${DAY_SEED}"
+          python3 scripts/eval_formal_benchmarks.py --check
+          python3 scripts/audit_mariposa_stability.py --seeds 42,101,2026,7919,99991
+          python3 scripts/audit_alethe_coverage.py
+          python3 scripts/fuzz_verify_soundness.py --seed "${DAY_SEED}" --cases 300 --check-aot
+          python3 scripts/fuzz_deep_compiler_5way.py --seed "${DAY_SEED}" --cases 80
+          python3 scripts/fuzz_deep_compiler_5way.py --seed "$((DAY_SEED + 7919))" --cases 80 --skip-aot

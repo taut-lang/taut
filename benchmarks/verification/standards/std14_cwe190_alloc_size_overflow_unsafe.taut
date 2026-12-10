@@ -1,0 +1,11 @@
+// Track: Standards / CWE-190 — Unchecked Allocation Size Multiplication Overflow (UNSAFE)
+// Provenance: Clean-room MIT negative control modeled after NIST Juliet CWE-190 / CWE-680 buffer allocation overflow.
+// License: MIT
+
+// BUG: multiplying unconstrained positive Int `count * elem_size` can overflow 64-bit signed Int under --strict-overflow!
+pub pure fn alloc_bytes_overflow_bug(count Int, elem_size Int) Int
+    requires count > 0 && elem_size > 0
+    ensures result >= count
+{
+    count * elem_size
+}

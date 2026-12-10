@@ -190,10 +190,55 @@ pub fn resolve_alias_base_name<'a>(
     None
 }
 
+fn is_smt_int_base_name(name: &str) -> bool {
+    matches!(
+        name,
+        "Int"
+            | "Int8"
+            | "Int16"
+            | "Int32"
+            | "Int64"
+            | "UInt8"
+            | "UInt16"
+            | "UInt32"
+            | "UInt64"
+            | "Byte"
+            | "Char"
+    )
+}
+
 pub fn type_to_smt_sort_enum_with_aliases(
     ty: &TypeExpr,
     type_aliases: &BTreeMap<String, TypeAliasDecl>,
 ) -> Result<SmtSort, String> {
+    let mut cur = ty;
+    for _ in 0..16 {
+        if let TypeExpr::Named { name, args, .. } = cur {
+            if let Some(alias) = type_aliases.get(name) {
+                cur = &alias.base;
+                continue;
+            }
+            if name == "Option" && args.len() == 1 {
+                if resolve_alias_base_name(&args[0], type_aliases)
+                    .is_some_and(is_smt_int_base_name)
+                {
+                    return Ok(SmtSort::OptionInt);
+                }
+                return Err(format!("unsupported SMT sort {:?}", ty));
+            }
+            if name == "Result" && args.len() == 2 {
+                if resolve_alias_base_name(&args[0], type_aliases)
+                    .is_some_and(is_smt_int_base_name)
+                    && resolve_alias_base_name(&args[1], type_aliases)
+                        .is_some_and(is_smt_int_base_name)
+                {
+                    return Ok(SmtSort::ResultInt);
+                }
+                return Err(format!("unsupported SMT sort {:?}", ty));
+            }
+        }
+        break;
+    }
     let Some(base_name) = resolve_alias_base_name(ty, type_aliases) else {
         return Err(format!("unsupported SMT sort {:?}", ty));
     };

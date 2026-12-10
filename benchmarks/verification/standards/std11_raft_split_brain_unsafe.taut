@@ -1,0 +1,85 @@
+// Track: Standards / Distributed Consensus — Broken Raft Double-Vote Split-Brain (UNSAFE)
+// Provenance: Clean-room MIT negative control: allowing a voter to change its vote in the same term causes split-brain!
+// License: MIT
+
+import std.verify
+
+pub enum BadRaftEv {
+    V0VoteN0
+    V1VoteN0
+    V1ChangeVoteN1
+    V2VoteN1
+    ElectN0
+    ElectN1
+}
+
+pub enum BadRaftRej {
+    Blocked
+}
+
+pub record BadRaftState {
+    v0 Int
+    v1 Int
+    v2 Int
+    l0 Bool
+    l1 Bool
+    where 0 <= v0 && v0 <= 2 && 0 <= v1 && v1 <= 2 && 0 <= v2 && v2 <= 2
+}
+
+pub pure fn init_bad_raft() BadRaftState {
+    BadRaftState { v0 = 0, v1 = 0, v2 = 0, l0 = false, l1 = false }
+}
+
+pub pure fn bad_raft_evs(s BadRaftState) List[BadRaftEv] {
+    [V0VoteN0, V1VoteN0, V1ChangeVoteN1, V2VoteN1, ElectN0, ElectN1]
+}
+
+pub pure fn bad_votes(s BadRaftState, cand Int) Int
+    requires 1 <= cand && cand <= 2
+    ensures 0 <= result && result <= 3
+{
+    (if s.v0 == cand { 1 } else { 0 })
+    + (if s.v1 == cand { 1 } else { 0 })
+    + (if s.v2 == cand { 1 } else { 0 })
+}
+
+// Violated: both Node0 and Node1 become leaders in the same term!
+pub pure fn inv_bad_election_safety(s BadRaftState) Bool {
+    !(s.l0 && s.l1)
+}
+
+@verify.model_check(
+    name = "bad_raft_split_brain",
+    init = init_bad_raft,
+    events = bad_raft_evs,
+    invariants = [inv_bad_election_safety],
+    max_states = 128
+)
+impl StateMachine for BadRaftState {
+    type Event = BadRaftEv
+    type Rejection = BadRaftRej
+
+    pub pure fn step(self, ev BadRaftEv) Result[BadRaftState, BadRaftRej] {
+        match ev {
+            V0VoteN0 => if self.v0 == 0 {
+                Ok(BadRaftState { v0 = 1, v1 = self.v1, v2 = self.v2, l0 = self.l0, l1 = self.l1 })
+            } else { Err(Blocked) }
+            V1VoteN0 => if self.v1 == 0 {
+                Ok(BadRaftState { v0 = self.v0, v1 = 1, v2 = self.v2, l0 = self.l0, l1 = self.l1 })
+            } else { Err(Blocked) }
+            // BUG: Node 1 forgets persisted votedFor and votes again for Node 1 in the SAME term!
+            V1ChangeVoteN1 => if self.v1 == 1 {
+                Ok(BadRaftState { v0 = self.v0, v1 = 2, v2 = self.v2, l0 = self.l0, l1 = self.l1 })
+            } else { Err(Blocked) }
+            V2VoteN1 => if self.v2 == 0 {
+                Ok(BadRaftState { v0 = self.v0, v1 = self.v1, v2 = 2, l0 = self.l0, l1 = self.l1 })
+            } else { Err(Blocked) }
+            ElectN0 => if !self.l0 && bad_votes(self, 1) >= 2 {
+                Ok(BadRaftState { v0 = self.v0, v1 = self.v1, v2 = self.v2, l0 = true, l1 = self.l1 })
+            } else { Err(Blocked) }
+            ElectN1 => if !self.l1 && bad_votes(self, 2) >= 2 {
+                Ok(BadRaftState { v0 = self.v0, v1 = self.v1, v2 = self.v2, l0 = self.l0, l1 = true })
+            } else { Err(Blocked) }
+        }
+    }
+}

@@ -293,6 +293,20 @@ impl CheckerCtx {
             .and_then(|rt| self.adt_registry.adt_name_for_type(rt, &self.type_aliases))
         {
             q.declare_adt(ret_sym.clone(), ename);
+        } else if let Some(gvs) = f
+            .ret_ty
+            .as_ref()
+            .and_then(|rt| self.ghost_view_sort_of_ty(rt))
+        {
+            match gvs {
+                crate::smt::SmtSort::IntSeq => q.declare_int_seq(ret_sym.clone()),
+                crate::smt::SmtSort::IntArray => q.declare_int_array(ret_sym.clone()),
+                crate::smt::SmtSort::IntSet => q.declare_int_set(ret_sym.clone()),
+                crate::smt::SmtSort::IntMultiset => q.declare_int_multiset(ret_sym.clone()),
+                crate::smt::SmtSort::OptionInt => q.declare_option_int(ret_sym.clone()),
+                crate::smt::SmtSort::ResultInt => q.declare_result_int(ret_sym.clone()),
+                _ => q.declare_int(ret_sym.clone()),
+            }
         } else {
             q.declare_int(ret_sym.clone());
         }
@@ -489,11 +503,16 @@ impl CheckerCtx {
                     }
                 }
                 if q.add_binding_eq(&ret_sym, te, &BTreeMap::new()).is_ok() {
-                    // bound structurally via `(= <ret_sym> <te>)`
-                } else if q.is_block_declared(&f.body, &BTreeMap::new())
-                    && let Ok(body_smt) = q.encode_block_with_default_fp(&f.body, &BTreeMap::new(), ret_fp_sort)
-                {
-                    q.premises.push(format!("(= {} {})", ret_sym, body_smt));
+                    // bound structurally via `(= <ret_sym> <te>)`, preserving pure `define-fun` bodies
+                } else {
+                    let te_resolved = self.replace_call_ret_syms(te);
+                    if q.add_binding_eq(&ret_sym, &te_resolved, &BTreeMap::new()).is_ok() {
+                        // fallback for impure/method calls in branches (`if ok { p.commit() } else { p.cancel() }`)
+                    } else if q.is_block_declared(&f.body, &BTreeMap::new())
+                        && let Ok(body_smt) = q.encode_block_with_default_fp(&f.body, &BTreeMap::new(), ret_fp_sort)
+                    {
+                        q.premises.push(format!("(= {} {})", ret_sym, body_smt));
+                    }
                 }
             }
         } else if q.is_block_declared(&f.body, &BTreeMap::new())
@@ -1816,6 +1835,59 @@ impl CheckerCtx {
             }
         }
         false
+    }
+
+    /// Replaces subexpressions whose span matches a recorded call return symbol in
+    /// `self.cur_call_ret_syms` with `ExprKind::Ident(crs)` so `verify_ensures` can bind
+    /// branch/control-flow tail expressions (e.g. `if ok { p.commit() } else { p.cancel() }`)
+    /// directly to their already-constrained call return symbols.
+    pub(super) fn replace_call_ret_syms(&self, expr: &Expr) -> Expr {
+        if let Some(crs) = self
+            .cur_call_ret_syms
+            .get(&(expr.span.start, expr.span.end))
+        {
+            return Expr {
+                kind: ExprKind::Ident(crs.clone()),
+                span: expr.span,
+                id: expr.id,
+            };
+        }
+        let mut out = expr.clone();
+        match &mut out.kind {
+            ExprKind::If {
+                cond,
+                then_block,
+                else_branch,
+            } => {
+                *cond = Box::new(self.replace_call_ret_syms(cond));
+                if let Some(tail) = &mut then_block.tail {
+                    *tail = Box::new(self.replace_call_ret_syms(tail));
+                }
+                if let Some(eb) = else_branch {
+                    *eb = Box::new(self.replace_call_ret_syms(eb));
+                }
+            }
+            ExprKind::Block(b) => {
+                if let Some(tail) = &mut b.tail {
+                    *tail = Box::new(self.replace_call_ret_syms(tail));
+                }
+            }
+            ExprKind::Match { scrutinee, arms } => {
+                *scrutinee = Box::new(self.replace_call_ret_syms(scrutinee));
+                for arm in arms {
+                    arm.body = self.replace_call_ret_syms(&arm.body);
+                }
+            }
+            ExprKind::Binary { left, right, .. } => {
+                *left = Box::new(self.replace_call_ret_syms(left));
+                *right = Box::new(self.replace_call_ret_syms(right));
+            }
+            ExprKind::Unary { expr: inner, .. } => {
+                *inner = Box::new(self.replace_call_ret_syms(inner));
+            }
+            _ => {}
+        }
+        out
     }
 
 }

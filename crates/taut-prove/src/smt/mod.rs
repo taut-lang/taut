@@ -114,7 +114,7 @@ pub(crate) fn simplified_z3_check(script: &str) -> Option<String> {
 // Only remove standalone Z3 tuning commands with an unsigned integer value.
 // Assertions, check-sat commands and every other byte retain their original order.
 #[cfg(not(target_arch = "wasm32"))]
-pub(super) fn without_z3_tuning(input: &[u8]) -> Option<Vec<u8>> {
+pub(crate) fn without_z3_tuning(input: &[u8]) -> Option<Vec<u8>> {
     let text = std::str::from_utf8(input).ok()?;
     let clean: String = text.split_inclusive('\n').filter(|line| {
         let Some(command) = line.trim().strip_prefix("(set-option ").and_then(|s| s.strip_suffix(')')) else { return true };

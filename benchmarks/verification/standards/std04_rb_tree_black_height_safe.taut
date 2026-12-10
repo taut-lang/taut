@@ -1,0 +1,57 @@
+// Track: Standards / CLRS & Okasaki — Red-Black Tree Black-Height & Red-Child Invariant (SAFE)
+// Provenance: Clean-room MIT Taut port of Guibas-Sedgewick / Okasaki Red-Black Tree invariants.
+// License: MIT
+
+// Color encoding: 0 = Black, 1 = Red
+pub record RbSubtree {
+    color Int
+    left_color Int
+    right_color Int
+    left_bh Int
+    right_bh Int
+    bh Int
+    where (color == 0 || color == 1)
+        && (left_color == 0 || left_color == 1)
+        && (right_color == 0 || right_color == 1)
+        && 0 <= left_bh && left_bh <= 50
+        && left_bh == right_bh
+        && (color == 0 || (left_color == 0 && right_color == 0))
+        && bh == left_bh + (if color == 0 { 1 } else { 0 })
+}
+
+// Blackening the root of a valid RB subtree preserves equal black-heights & red-child safety,
+// incrementing total black-height by 1 if it was Red!
+pub pure fn rb_make_black_root(t RbSubtree) RbSubtree
+    ensures result.color == 0
+    ensures result.bh >= t.bh && result.bh <= t.bh + 1
+{
+    RbSubtree {
+        color = 0,
+        left_color = t.left_color,
+        right_color = t.right_color,
+        left_bh = t.left_bh,
+        right_bh = t.right_bh,
+        bh = t.left_bh + 1,
+    }
+}
+
+pub pure fn rb_join_red(left_bh Int) RbSubtree
+    requires 1 <= left_bh && left_bh <= 40
+    ensures result.color == 1 && result.bh == left_bh
+{
+    RbSubtree {
+        color = 1,
+        left_color = 0,
+        right_color = 0,
+        left_bh = left_bh,
+        right_bh = left_bh,
+        bh = left_bh,
+    }
+}
+
+pub fn main() Int {
+    let r = rb_join_red(3)
+    let b = rb_make_black_root(r)
+    assert r.bh == 3 && b.color == 0 && b.bh == 4
+    0
+}

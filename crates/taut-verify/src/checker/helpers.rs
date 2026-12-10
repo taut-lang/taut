@@ -685,6 +685,59 @@ pub(super) fn substitute_expr_idents(expr: &Expr, map: &BTreeMap<String, Expr>) 
                 .as_ref()
                 .map(|eb| Box::new(substitute_expr_idents(eb, map))),
         },
+        ExprKind::Match { scrutinee, arms } => {
+            fn remove_pat_shadowed(pat: &Pattern, m: &mut BTreeMap<String, Expr>) {
+                match pat {
+                    Pattern::Ident(v, _) => {
+                        m.remove(v);
+                    }
+                    Pattern::Variant { binding: Some(b), .. } => {
+                        m.remove(b);
+                    }
+                    Pattern::VariantMulti { patterns, .. } => {
+                        for p in patterns {
+                            remove_pat_shadowed(p, m);
+                        }
+                    }
+                    Pattern::Bind { name, pat, .. } => {
+                        m.remove(name);
+                        remove_pat_shadowed(pat, m);
+                    }
+                    Pattern::Tuple(ps, _) => {
+                        for p in ps {
+                            remove_pat_shadowed(p, m);
+                        }
+                    }
+                    Pattern::Record { fields, .. } => {
+                        for (_, p) in fields {
+                            remove_pat_shadowed(p, m);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            ExprKind::Match {
+                scrutinee: Box::new(substitute_expr_idents(scrutinee, map)),
+                arms: arms
+                    .iter()
+                    .map(|arm| {
+                        let mut arm_map = map.clone();
+                        for p in &arm.patterns {
+                            remove_pat_shadowed(p, &mut arm_map);
+                        }
+                        MatchArm {
+                            patterns: arm.patterns.clone(),
+                            guard: arm
+                                .guard
+                                .as_ref()
+                                .map(|g| substitute_expr_idents(g, &arm_map)),
+                            body: substitute_expr_idents(&arm.body, &arm_map),
+                            span: arm.span,
+                        }
+                    })
+                    .collect(),
+            }
+        }
         ExprKind::Block(blk) => ExprKind::Block(Block {
             stmts: blk.stmts.clone(),
             tail: blk

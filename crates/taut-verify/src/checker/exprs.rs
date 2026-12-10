@@ -1621,6 +1621,14 @@ impl CheckerCtx {
                                 tier,
                                 span: index.span,
                             });
+                        } else {
+                            self.check_list_index_guaranteed_oob(
+                                target,
+                                &lpath,
+                                index,
+                                cur_fn,
+                                env,
+                            );
                         }
                     }
                 }

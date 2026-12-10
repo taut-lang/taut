@@ -1,0 +1,59 @@
+// Track: Standards / CWE-125 — RFC TLV Binary Packet Parser Bounds-Elided & Overflow-Free (SAFE)
+// Provenance: Clean-room MIT Taut port of RFC Type-Length-Value network frame parser (CWE-125 / CWE-190 / CWE-191).
+// License: MIT
+
+pub type ByteVal = Int where 0 <= self && self <= 255
+
+// Parses a sequence of [tag:1B, len:1B, payload:len B] TLV records without any out-of-bounds read or overflow.
+// Returns total count of valid TLV records parsed, or -1 if malformed/truncated.
+pub pure fn parse_tlv_stream_safe(buf List[ByteVal]) Int
+    requires len(buf) <= 4096
+    ensures result >= -1 && result <= len(buf)
+{
+    let n = len(buf)
+    var pos = 0
+    var records = 0
+    while pos < n
+        invariant 0 <= pos && pos <= n
+        invariant 0 <= records && records <= pos
+        decreases n - pos
+    {
+        // Need at least 2 header bytes (tag + length)
+        if n - pos < 2 {
+            return -1
+        }
+        let _tag = buf[pos]
+        let payload_len = buf[pos + 1]
+        let remaining = n - (pos + 2)
+        if payload_len > remaining {
+            return -1
+        }
+        // Safe slice checksum scan inside payload
+        var k = 0
+        var acc = 0
+        while k < payload_len
+            invariant 0 <= k && k <= payload_len
+            invariant 0 <= acc && acc <= 255 * k
+            decreases payload_len - k
+        {
+            acc += buf[pos + 2 + k]
+            k += 1
+        }
+        ghost {
+            assert acc >= 0
+        }
+        pos = pos + 2 + payload_len
+        records += 1
+    }
+    records
+}
+
+pub fn main() Int {
+    // 2 valid TLV frames: [tag=1, len=2, 10, 20] + [tag=2, len=1, 99]
+    let pkt List[ByteVal] = [1, 2, 10, 20, 2, 1, 99]
+    assert parse_tlv_stream_safe(pkt) == 2
+    // Truncated TLV frame: [tag=1, len=5, 10]
+    let bad List[ByteVal] = [1, 5, 10]
+    assert parse_tlv_stream_safe(bad) == -1
+    0
+}

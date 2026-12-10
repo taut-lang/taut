@@ -72,6 +72,7 @@ impl CheckerCtx {
             active_mutate,
             saw_return,
         );
+        let pre_prem_len = smt_premises.len();
         let pre_env = Box::new(env.clone());
         let mut then_env = Box::new(env.clone());
         then_env.assume_expr(cond, None);
@@ -227,6 +228,78 @@ impl CheckerCtx {
                         smt_premises,
                         var_types,
                     );
+                } else if cond_mut.is_empty() && self.expr_smt_encodable(cond) {
+                    // Propagate guarded postconditions of newly created branch call-return symbols
+                    // (`__call_ret_*`) when the branch condition is pure & SMT-encodable and no
+                    // variables are mutated across branches (e.g. `if ok { p.commit() } else { p.cancel() }`).
+                    let mut new_then_rets: Vec<String> = Vec::new();
+                    for v in &then_smt_vars {
+                        if v.starts_with("__call_ret_") && !smt_int_vars.contains(v) {
+                            smt_int_vars.insert(v.clone());
+                            new_then_rets.push(v.clone());
+                        }
+                    }
+                    if !new_then_rets.is_empty() {
+                        for (p, s) in then_premises.iter().skip(pre_prem_len + 1) {
+                            if s.is_empty()
+                                && new_then_rets
+                                    .iter()
+                                    .any(|r| expr_mentions_ident(p, r))
+                            {
+                                smt_premises.push((
+                                    Expr {
+                                        kind: ExprKind::Binary {
+                                            op: BinOp::Implies,
+                                            left: Box::new(cond.clone()),
+                                            right: Box::new(p.clone()),
+                                        },
+                                        span: p.span,
+                                        id: Default::default(),
+                                    },
+                                    BTreeMap::new(),
+                                ));
+                            }
+                        }
+                    }
+                    if let Some((_, e_vars, e_prems)) = &else_state {
+                        let neg_cond = Expr {
+                            kind: ExprKind::Unary {
+                                op: UnOp::Not,
+                                expr: Box::new(cond.clone()),
+                            },
+                            span: cond.span,
+                            id: Default::default(),
+                        };
+                        let mut new_else_rets: Vec<String> = Vec::new();
+                        for v in e_vars {
+                            if v.starts_with("__call_ret_") && !smt_int_vars.contains(v) {
+                                smt_int_vars.insert(v.clone());
+                                new_else_rets.push(v.clone());
+                            }
+                        }
+                        if !new_else_rets.is_empty() {
+                            for (p, s) in e_prems.iter().skip(pre_prem_len + 1) {
+                                if s.is_empty()
+                                    && new_else_rets
+                                        .iter()
+                                        .any(|r| expr_mentions_ident(p, r))
+                                {
+                                    smt_premises.push((
+                                        Expr {
+                                            kind: ExprKind::Binary {
+                                                op: BinOp::Implies,
+                                                left: Box::new(neg_cond.clone()),
+                                                right: Box::new(p.clone()),
+                                            },
+                                            span: p.span,
+                                            id: Default::default(),
+                                        },
+                                        BTreeMap::new(),
+                                    ));
+                                }
+                            }
+                        }
+                    }
                 }
             }
         }

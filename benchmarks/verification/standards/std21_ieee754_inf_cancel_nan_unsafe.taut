@@ -1,0 +1,10 @@
+// Track: Standards / IEEE-754-2019 — (+Inf) - (+Inf) = NaN Unsound Finite Claim (UNSAFE)
+// Provenance: Clean-room MIT negative control: IEEE-754 Sec 7.2 Invalid Operation `Inf - Inf = NaN` refutes `x - x == 0.0`!
+// License: MIT
+
+// BUG: claiming `x - x == 0.0` for arbitrary `Float64` fails for `x = +Inf`, `x = -Inf`, and `x = NaN`!
+pub pure fn self_sub_is_zero_bug(x Float64) Float64
+    ensures result == 0.0
+{
+    x - x
+}
