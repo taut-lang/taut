@@ -72,7 +72,7 @@ pub fn main() Int {
     );
     let kir_text = fs::read_to_string(&kir_path).expect("read emitted KIR");
     assert!(kir_text.contains("extern fn @kova_rt_println_i64(i64) -> () cc(c)"));
-    assert!(kir_text.contains("tailcall @gcd("), "expected tailcall:\n{}", kir_text);
+    assert!(kir_text.contains("tailcall @taut_fn_gcd("), "expected tailcall:\n{}", kir_text);
 
     // 2. If `kova` binary is installed on host, test full `--backend kova` build, run, test & cross-compile!
     if taut_llvm::kova::find_kova_binary().is_err() {
@@ -737,6 +737,205 @@ fn kova_runtime_harness_test() {
         tst_out,
         String::from_utf8_lossy(&tst.stderr)
     );
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn cli_kova_p0_taut_fn_prefix_width_ptr_rw_stack_ptr_of_and_c_call_ptr() {
+    if !taut_llvm::kova::is_kova_available() {
+        return;
+    }
+    let dir = temp_dir("kova_p0_sym_ptr_ccall");
+    let src_path = dir.join("p0_test.taut");
+    let kir_path = dir.join("p0_test.kir");
+    let out_bin = dir.join("p0_bin");
+
+    // 1. Real `import std.mem` (`mem.alloc`/`mem.memset`/`mem.memcpy`/`mem.memcmp`/`mem.free`)
+    //    must emit `@taut_fn_memcpy` / `@taut_fn_free` and NEVER hijack libc `memcpy`/`free`!
+    //    Also tests `@ffi.export("kova_c_exported_add")`, width-exact `ptr_read`/`ptr_write`,
+    //    stack-slot `ptr_of`/`mut_ptr_of`, and native `c_fn_ptr` + `c_call_ptr`!
+    let src = r#"
+import std.ffi
+import std.mem
+
+@ffi.export("kova_c_exported_add")
+pub fn exported_add(a Int, b Int) Int { a + b }
+
+fn cb_mul_add(a Int, b Int, c Int) Int { a * b + c }
+
+pub fn main() Int {
+    // A. Real `std.mem.alloc/memset/memcpy/memcmp/free` (`taut_fn_memcpy`/`taut_fn_free` vs libc!)
+    let mem_ok = unsafe {
+        let a = mem.alloc(16)
+        let b = mem.alloc(16)
+        discard mem.memset(a, 0x42, 16)
+        discard mem.memcpy(b, a as Ptr[UInt8], 16)
+        let eq = mem.memcmp(a as Ptr[UInt8], b as Ptr[UInt8], 16)
+        let v = (b as Ptr[UInt8]).add(7).read() as Int
+        mem.free(a, 16)
+        mem.free(b, 16)
+        if eq == 0 && v == 66 { 41 } else { -1000 }
+    }
+    let sym_ok = mem_ok + exported_add(3, 4)
+
+    // B. `ptr_of` / `mut_ptr_of` on stack locals initialized to 0 AND -1 (must NOT be NULL / value!)
+    var z Int = 0
+    var neg_i32 Int32 = -1 as Int32
+    var b8 UInt8 = 0 as UInt8
+    var s16 Int16 = -5 as Int16
+    var f32v Float32 = 1.5 as Float32
+    unsafe {
+        let pz = MutPtr.of(z)
+        assert !pz.is_null()
+        pz.write(12345)
+        MutPtr.of(neg_i32).write(42 as Int32)
+        MutPtr.of(b8).write(200 as UInt8)
+        MutPtr.of(s16).write(-300 as Int16)
+        MutPtr.of(f32v).write(6.25 as Float32)
+    }
+    let r_z = unsafe { Ptr.of(z).read() }
+    let r_i32 = unsafe { Ptr.of(neg_i32).read() as Int }
+    let r_b8 = unsafe { Ptr.of(b8).read() as Int }
+    let r_s16 = unsafe { Ptr.of(s16).read() as Int }
+    let r_f32 = unsafe { Ptr.of(f32v).read() }
+    assert z == 12345 && r_z == 12345
+    assert (neg_i32 as Int) == 42 && r_i32 == 42
+    assert (b8 as Int) == 200 && r_b8 == 200
+    assert (s16 as Int) == -300 && r_s16 == -300
+    assert r_f32 > 6.24 && r_f32 < 6.26 && (f32v as Float) > 6.24 && (f32v as Float) < 6.26
+
+    // C. Width-exact `ptr_write` / `ptr_read` into a packed 16-byte buffer (ZERO adjacent byte clobber!)
+    var buf = Bytes.filled(16, 170) // 0xAA sentinel everywhere
+    let packed_ok = ffi.with_bytes_slice(buf, |base, _n| {
+        unsafe {
+            let p_u8 = base as MutPtr[UInt8]
+            p_u8.add(1).write(0x55 as UInt8)
+            let p_i16 = p_u8.add(4) as MutPtr[Int16]
+            p_i16.write(-1234 as Int16)
+            let p_i32 = p_u8.add(8) as MutPtr[Int32]
+            p_i32.write(0x12345678 as Int32)
+            let p_f32 = p_u8.add(12) as MutPtr[Float32]
+            p_f32.write(3.5 as Float32)
+
+            // Neighbor sentinels MUST remain 0xAA (170)!
+            assert (p_u8.read() as Int) == 170
+            assert (p_u8.add(1).read() as Int) == 85
+            assert (p_u8.add(2).read() as Int) == 170
+            assert (p_u8.add(3).read() as Int) == 170
+            assert (p_i16.read() as Int) == -1234
+            assert (p_u8.add(6).read() as Int) == 170
+            assert (p_u8.add(7).read() as Int) == 170
+            assert (p_i32.read() as Int) == 305419896
+            let fv = p_f32.read()
+            assert fv > 3.49 && fv < 3.51
+            100
+        }
+    })
+
+    // D. Native indirect C function pointer call `c_fn_ptr` + `c_call_ptr`
+    let fp = c_fn_ptr(cb_mul_add)
+    let ccall_r = unsafe { c_call_ptr(fp, 6, 7, 8) }
+    assert ccall_r == 50
+
+    // sym_ok = 31 + 10 + 7 = 48; packed_ok = 100; ccall_r = 50 -> 198
+    sym_ok + packed_ok + ccall_r
+}
+"#;
+    fs::write(&src_path, src).expect("write p0_test.taut");
+
+    let bld = Command::new(taut_bin())
+        .args([
+            "build",
+            src_path.to_str().unwrap(),
+            "--backend",
+            "kova",
+            "--emit-kir",
+            kir_path.to_str().unwrap(),
+            "-o",
+            out_bin.to_str().unwrap(),
+        ])
+        .output()
+        .expect("build p0_test with kova");
+    assert!(
+        bld.status.success(),
+        "kova p0 build failed:\nstdout:\n{}\nstderr:\n{}",
+        String::from_utf8_lossy(&bld.stdout),
+        String::from_utf8_lossy(&bld.stderr)
+    );
+
+    let kir_text = fs::read_to_string(&kir_path).expect("read p0_test.kir");
+    assert!(
+        kir_text.contains("fn @taut_fn_memcpy(") && kir_text.contains("fn @taut_fn_free("),
+        "expected `taut_fn_` prefix on normal Taut functions:\n{}",
+        kir_text
+    );
+    assert!(
+        kir_text.contains("fn @kova_c_exported_add("),
+        "expected unprefixed `@ffi.export` symbol:\n{}",
+        kir_text
+    );
+    assert!(
+        kir_text.contains("kova_taut_ptr_write_i8")
+            && kir_text.contains("kova_taut_ptr_write_i16")
+            && kir_text.contains("kova_taut_ptr_write_i32")
+            && kir_text.contains("kova_taut_ptr_write_f32"),
+        "expected width-exact ptr_write helpers in KIR:\n{}",
+        kir_text
+    );
+
+    let run = Command::new(&out_bin).output().expect("exec p0_bin");
+    let run_out = String::from_utf8_lossy(&run.stdout);
+    assert!(
+        run.status.success() && run_out.contains("main() => 198"),
+        "kova p0_bin execution failed: status={:?}\nstdout:\n{}\nstderr:\n{}",
+        run.status,
+        run_out,
+        String::from_utf8_lossy(&run.stderr)
+    );
+
+    #[cfg(not(windows))]
+    {
+        let pair_c = dir.join("pair_helper.c");
+        fs::write(
+            &pair_c,
+            "#include <stdint.h>\ntypedef struct { int64_t r0; int64_t r1; } p2_t;\nstatic p2_t mk_p2(int64_t a, int64_t b) { p2_t p = { a + b, a - b }; return p; }\nint64_t kova_test_pair_fp(void) { return (int64_t)(uintptr_t)&mk_p2; }\n",
+        )
+        .expect("write pair_helper.c");
+        let pair_taut = dir.join("pair_test.taut");
+        fs::write(
+            &pair_taut,
+            "import std.ffi\n@ffi.c_src(\"pair_helper.c\")\nextern \"C\" fn kova_test_pair_fp() Int\npub fn main() Int {\n    let fp = unsafe { kova_test_pair_fp() }\n    let (s, d) = unsafe { c_call_ptr_pair(fp, 50, 8) }\n    s * 100 + d\n}\n",
+        )
+        .expect("write pair_test.taut");
+        let pair_bin = dir.join("pair_bin");
+        let pbld = Command::new(taut_bin())
+            .args([
+                "build",
+                pair_taut.to_str().unwrap(),
+                "--backend",
+                "kova",
+                "-o",
+                pair_bin.to_str().unwrap(),
+            ])
+            .output()
+            .expect("build pair_test with kova");
+        assert!(
+            pbld.status.success(),
+            "kova pair_test build failed:\n{}\n{}",
+            String::from_utf8_lossy(&pbld.stdout),
+            String::from_utf8_lossy(&pbld.stderr)
+        );
+        let prun = Command::new(&pair_bin).output().expect("exec pair_bin");
+        let pout = String::from_utf8_lossy(&prun.stdout);
+        assert!(
+            prun.status.success() && pout.contains("main() => 5842"),
+            "kova pair_bin failed: status={:?}\nstdout:\n{}\nstderr:\n{}",
+            prun.status,
+            pout,
+            String::from_utf8_lossy(&prun.stderr)
+        );
+    }
 
     let _ = fs::remove_dir_all(&dir);
 }

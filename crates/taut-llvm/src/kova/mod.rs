@@ -60,7 +60,7 @@ pub fn main() Int {
         let (_prog, _report, mir) = lower_and_verify(src);
         let kir = emit_kir_from_mir(&mir, &KirEmitOptions::default()).expect("emit KIR");
         assert!(kir.kir_text.contains("module \"taut_mod\""), "{}", kir.kir_text);
-        assert!(kir.kir_text.contains("tailcall @sum_tail("), "expected tailcall:\n{}", kir.kir_text);
+        assert!(kir.kir_text.contains("tailcall @taut_fn_sum_tail("), "expected tailcall:\n{}", kir.kir_text);
         assert!(kir.nsw_ops > 0, "expected proved .nsw ops:\n{}", kir.kir_text);
         assert!(kir.ovf_ops > 0, "expected checked .ovf ops on unproved add:\n{}", kir.kir_text);
         assert!(kir.tailcalls >= 2, "expected >=2 tailcalls, got {}", kir.tailcalls);

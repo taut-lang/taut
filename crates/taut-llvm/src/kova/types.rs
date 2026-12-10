@@ -104,6 +104,70 @@ pub(crate) fn sanitize_kir_ident(name: &str) -> String {
     }
 }
 
+/// Canonical KIR/C-ABI symbol name for a Taut function (aligned with `llvm_aot`):
+/// - `main` -> `taut_main` (when `rename_main_for_c_entry`) or `main`
+/// - `@ffi.export` / `@ffi.export("sym")` -> exact unprefixed export symbol
+/// - All other Taut functions -> `taut_fn_<sanitized>` (prevents colliding with libc `memcpy`/`free`!)
+pub(crate) fn kir_fn_symbol_name(
+    fn_name: &str,
+    rename_main_for_c_entry: bool,
+    meta: Option<&KovaProgramMeta>,
+) -> String {
+    if fn_name == "main" {
+        if rename_main_for_c_entry {
+            "taut_main".to_string()
+        } else {
+            "main".to_string()
+        }
+    } else if let Some(export_sym) = meta.and_then(|m| m.ffi_exports.get(fn_name)) {
+        sanitize_kir_ident(export_sym)
+    } else {
+        format!("taut_fn_{}", sanitize_kir_ident(fn_name))
+    }
+}
+
+/// Maps a nominal scalar/pointer type name (`Ptr[UInt8]`, `MutPtr[Int32]`, `Float32`, ...)
+/// to the width suffix used by `kova_taut_ptr_read_*` / `kova_taut_ptr_write_*`.
+pub(crate) fn ptr_pointee_read_suffix(ty_name: &str) -> Option<&'static str> {
+    let trimmed = ty_name.trim();
+    let inner = trimmed
+        .strip_prefix("Ptr[")
+        .or_else(|| trimmed.strip_prefix("MutPtr["))
+        .and_then(|s| s.strip_suffix(']'))
+        .map(str::trim)?;
+    scalar_ty_name_to_read_suffix(inner)
+}
+
+pub(crate) fn scalar_ty_name_to_read_suffix(ty_name: &str) -> Option<&'static str> {
+    let short = ty_name.trim().rsplit('.').next().unwrap_or(ty_name.trim());
+    match short {
+        "UInt8" | "CChar" | "CUChar" => Some("u8"),
+        "Int8" | "CSChar" => Some("i8"),
+        "UInt16" | "CUShort" => Some("u16"),
+        "Int16" | "CShort" => Some("i16"),
+        "UInt32" | "CUInt" => Some("u32"),
+        "Int32" | "CInt" => Some("i32"),
+        "Int" | "Int64" | "UInt64" | "ISize" | "USize" | "CLong" | "CULong" | "CLongLong"
+        | "CULongLong" => Some("i64"),
+        "Float32" => Some("f32"),
+        "Float" | "Float64" => Some("f64"),
+        "Bool" => Some("bool"),
+        s if s.starts_with("Ptr[") || s.starts_with("MutPtr[") => Some("i64"),
+        _ => None,
+    }
+}
+
+pub(crate) fn read_suffix_to_write_suffix(read_suf: &str) -> &'static str {
+    match read_suf {
+        "u8" | "i8" | "bool" => "i8",
+        "u16" | "i16" => "i16",
+        "u32" | "i32" => "i32",
+        "f32" => "f32",
+        "f64" => "f64",
+        _ => "i64",
+    }
+}
+
 pub(crate) fn escape_kir_bytes(raw: &[u8]) -> String {
     let mut out = String::with_capacity(raw.len() + 16);
     for &b in raw {
@@ -915,6 +979,15 @@ pub(crate) fn infer_func_types(
                                     merge_ty_name(&mut val_ty_names, *dst, &inner);
                                 }
                             }
+                        } else if matches!(callee.as_str(), "ptr_of" | "mut_ptr_of") && args.len() == 1 {
+                            if let Some(etn) = val_ty_names.get(&args[0]).cloned() {
+                                let pfx = if callee == "mut_ptr_of" { "MutPtr" } else { "Ptr" };
+                                merge_ty_name(&mut val_ty_names, *dst, &format!("{}[{}]", pfx, etn));
+                            }
+                        } else if matches!(callee.as_str(), "__ptr_add" | "ptr_add") && !args.is_empty() {
+                            if let Some(ptn) = val_ty_names.get(&args[0]).cloned() {
+                                merge_ty_name(&mut val_ty_names, *dst, &ptn);
+                            }
                         } else if callee == "chan_recv" && !args.is_empty() {
                             if let Some(tn) = val_ty_names.get(&args[0]).cloned() {
                                 if let Some(inner) = extract_generic_arg(&tn, "Channel", 0) {
@@ -946,11 +1019,53 @@ pub(crate) fn infer_func_types(
                         } else if let Some((_, ret_opt)) =
                             meta.and_then(|m| m.extern_fns.get(callee))
                         {
+                            if let Some(rtn) = ret_opt {
+                                merge_ty_name(&mut val_ty_names, *dst, rtn);
+                            }
                             let kt = match ty_name_to_kir_ret(ret_opt.as_deref()) {
                                 KirRet::Void => KirScalar::I64,
                                 KirRet::Scalar(s) => s,
                             };
                             val_tys.insert(*dst, kt);
+                        } else if callee == "c_call_ptr_pair" {
+                            val_tys.insert(*dst, KirScalar::Ptr);
+                            merge_ty_name(&mut val_ty_names, *dst, "Tuple[Int, Int]");
+                        } else if callee == "c_call_ptr" {
+                            val_tys.insert(*dst, KirScalar::I64);
+                        } else if matches!(
+                            callee.as_str(),
+                            "__kova_ptr_read_f32"
+                                | "__kova_ptr_read_f64"
+                                | "__kova_volatile_read_f32"
+                                | "__kova_volatile_read_f64"
+                        ) {
+                            val_tys.insert(*dst, KirScalar::F64);
+                        } else if matches!(
+                            callee.as_str(),
+                            "__kova_ptr_read_bool" | "__kova_volatile_read_bool"
+                        ) {
+                            val_tys.insert(*dst, KirScalar::I1);
+                        } else if callee.starts_with("__kova_ptr_read_")
+                            || callee.starts_with("__kova_volatile_read_")
+                            || callee.starts_with("__kova_ptr_write_")
+                            || callee.starts_with("__kova_volatile_write_")
+                        {
+                            val_tys.insert(*dst, KirScalar::I64);
+                        } else if matches!(callee.as_str(), "ptr_read" | "volatile_read") && args.len() == 1 {
+                            let suf = val_ty_names
+                                .get(&args[0])
+                                .and_then(|tn| ptr_pointee_read_suffix(tn));
+                            match suf {
+                                Some("f32" | "f64") => {
+                                    val_tys.insert(*dst, KirScalar::F64);
+                                }
+                                Some("bool") => {
+                                    val_tys.insert(*dst, KirScalar::I1);
+                                }
+                                _ => {
+                                    val_tys.insert(*dst, KirScalar::I64);
+                                }
+                            }
                         } else if matches!(
                             callee.as_str(),
                             "__mir_to_float"
@@ -1450,7 +1565,14 @@ pub(crate) fn detect_uses_taut_rt(funcs: &[&MirFunction]) -> bool {
                                 | "Console.println"
                                 | "Console.eprint"
                                 | "Console.eprintln"
-                        ) || (!matches!(callee.as_str(), "int_to_float" | "float_to_int")
+                                | "ptr_read"
+                                | "volatile_read"
+                                | "ptr_write"
+                                | "volatile_write"
+                                | "c_call_ptr_pair"
+                        ) || callee.starts_with("__kova_ptr_")
+                            || callee.starts_with("__kova_volatile_")
+                            || (!matches!(callee.as_str(), "int_to_float" | "float_to_int")
                             && taut_lower::common::CORE_SYSCALLS
                                 .iter()
                                 .any(|s| s.taut_name == callee.as_str() && !s.c_symbol.is_empty())) =>

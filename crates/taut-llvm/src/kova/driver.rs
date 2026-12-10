@@ -1276,15 +1276,138 @@ int64_t kova_taut_saturating_sub_i64(int64_t a, int64_t b) {
     }
     return r;
 }
+int64_t kova_taut_ptr_read_u8(int64_t addr) {
+    if (addr == 0) return 0;
+    uint8_t v = 0;
+    memcpy(&v, (const void*)(uintptr_t)addr, sizeof(v));
+    return (int64_t)v;
+}
+int64_t kova_taut_ptr_read_i8(int64_t addr) {
+    if (addr == 0) return 0;
+    int8_t v = 0;
+    memcpy(&v, (const void*)(uintptr_t)addr, sizeof(v));
+    return (int64_t)v;
+}
+int64_t kova_taut_ptr_read_u16(int64_t addr) {
+    if (addr == 0) return 0;
+    uint16_t v = 0;
+    memcpy(&v, (const void*)(uintptr_t)addr, sizeof(v));
+    return (int64_t)v;
+}
+int64_t kova_taut_ptr_read_i16(int64_t addr) {
+    if (addr == 0) return 0;
+    int16_t v = 0;
+    memcpy(&v, (const void*)(uintptr_t)addr, sizeof(v));
+    return (int64_t)v;
+}
+int64_t kova_taut_ptr_read_u32(int64_t addr) {
+    if (addr == 0) return 0;
+    uint32_t v = 0;
+    memcpy(&v, (const void*)(uintptr_t)addr, sizeof(v));
+    return (int64_t)v;
+}
+int64_t kova_taut_ptr_read_i32(int64_t addr) {
+    if (addr == 0) return 0;
+    int32_t v = 0;
+    memcpy(&v, (const void*)(uintptr_t)addr, sizeof(v));
+    return (int64_t)v;
+}
 int64_t kova_taut_ptr_read_i64(int64_t addr) {
     if (addr == 0) return 0;
     int64_t v = 0;
     memcpy(&v, (const void*)(uintptr_t)addr, sizeof(v));
     return v;
 }
+double kova_taut_ptr_read_f32(int64_t addr) {
+    if (addr == 0) return 0.0;
+    float v = 0.0f;
+    memcpy(&v, (const void*)(uintptr_t)addr, sizeof(v));
+    return (double)v;
+}
+double kova_taut_ptr_read_f64(int64_t addr) {
+    if (addr == 0) return 0.0;
+    double v = 0.0;
+    memcpy(&v, (const void*)(uintptr_t)addr, sizeof(v));
+    return v;
+}
+void kova_taut_ptr_write_i8(int64_t addr, int64_t v) {
+    if (addr == 0) return;
+    uint8_t b = (uint8_t)v;
+    memcpy((void*)(uintptr_t)addr, &b, sizeof(b));
+}
+void kova_taut_ptr_write_i16(int64_t addr, int64_t v) {
+    if (addr == 0) return;
+    uint16_t b = (uint16_t)v;
+    memcpy((void*)(uintptr_t)addr, &b, sizeof(b));
+}
+void kova_taut_ptr_write_i32(int64_t addr, int64_t v) {
+    if (addr == 0) return;
+    uint32_t b = (uint32_t)v;
+    memcpy((void*)(uintptr_t)addr, &b, sizeof(b));
+}
 void kova_taut_ptr_write_i64(int64_t addr, int64_t v) {
     if (addr == 0) return;
     memcpy((void*)(uintptr_t)addr, &v, sizeof(v));
+}
+void kova_taut_ptr_write_f32(int64_t addr, double v) {
+    if (addr == 0) return;
+    float f = (float)v;
+    memcpy((void*)(uintptr_t)addr, &f, sizeof(f));
+}
+void kova_taut_ptr_write_f64(int64_t addr, double v) {
+    if (addr == 0) return;
+    memcpy((void*)(uintptr_t)addr, &v, sizeof(v));
+}
+int64_t kova_taut_volatile_read_u8(int64_t addr) { return addr ? (int64_t)(*(const volatile uint8_t*)(uintptr_t)addr) : 0; }
+int64_t kova_taut_volatile_read_i8(int64_t addr) { return addr ? (int64_t)(*(const volatile int8_t*)(uintptr_t)addr) : 0; }
+int64_t kova_taut_volatile_read_u16(int64_t addr) { return addr ? (int64_t)(*(const volatile uint16_t*)(uintptr_t)addr) : 0; }
+int64_t kova_taut_volatile_read_i16(int64_t addr) { return addr ? (int64_t)(*(const volatile int16_t*)(uintptr_t)addr) : 0; }
+int64_t kova_taut_volatile_read_u32(int64_t addr) { return addr ? (int64_t)(*(const volatile uint32_t*)(uintptr_t)addr) : 0; }
+int64_t kova_taut_volatile_read_i32(int64_t addr) { return addr ? (int64_t)(*(const volatile int32_t*)(uintptr_t)addr) : 0; }
+int64_t kova_taut_volatile_read_i64(int64_t addr) { return addr ? (*(const volatile int64_t*)(uintptr_t)addr) : 0; }
+double kova_taut_volatile_read_f32(int64_t addr) { return addr ? (double)(*(const volatile float*)(uintptr_t)addr) : 0.0; }
+double kova_taut_volatile_read_f64(int64_t addr) { return addr ? (*(const volatile double*)(uintptr_t)addr) : 0.0; }
+void kova_taut_volatile_write_i8(int64_t addr, int64_t v) { if (addr) *(volatile uint8_t*)(uintptr_t)addr = (uint8_t)v; }
+void kova_taut_volatile_write_i16(int64_t addr, int64_t v) { if (addr) *(volatile uint16_t*)(uintptr_t)addr = (uint16_t)v; }
+void kova_taut_volatile_write_i32(int64_t addr, int64_t v) { if (addr) *(volatile uint32_t*)(uintptr_t)addr = (uint32_t)v; }
+void kova_taut_volatile_write_i64(int64_t addr, int64_t v) { if (addr) *(volatile int64_t*)(uintptr_t)addr = v; }
+void kova_taut_volatile_write_f32(int64_t addr, double v) { if (addr) *(volatile float*)(uintptr_t)addr = (float)v; }
+void kova_taut_volatile_write_f64(int64_t addr, double v) { if (addr) *(volatile double*)(uintptr_t)addr = v; }
+
+// Native C-ABI 2-register pair return (`c_call_ptr_pair`) returning Taut Tuple (Int, Int)
+typedef struct { int64_t r0; int64_t r1; } kova_taut_pair_i64_t;
+static void* kova_taut_pack_pair_tuple(kova_taut_pair_i64_t p) {
+    int64_t* words = (int64_t*)kova_taut_alloc_words(2);
+    words[0] = p.r0;
+    words[1] = p.r1;
+    return (void*)words;
+}
+void* kova_taut_c_call_ptr_pair_0(int64_t fp) {
+    return kova_taut_pack_pair_tuple(((kova_taut_pair_i64_t (*)(void))(uintptr_t)fp)());
+}
+void* kova_taut_c_call_ptr_pair_1(int64_t fp, int64_t a0) {
+    return kova_taut_pack_pair_tuple(((kova_taut_pair_i64_t (*)(int64_t))(uintptr_t)fp)(a0));
+}
+void* kova_taut_c_call_ptr_pair_2(int64_t fp, int64_t a0, int64_t a1) {
+    return kova_taut_pack_pair_tuple(((kova_taut_pair_i64_t (*)(int64_t, int64_t))(uintptr_t)fp)(a0, a1));
+}
+void* kova_taut_c_call_ptr_pair_3(int64_t fp, int64_t a0, int64_t a1, int64_t a2) {
+    return kova_taut_pack_pair_tuple(((kova_taut_pair_i64_t (*)(int64_t, int64_t, int64_t))(uintptr_t)fp)(a0, a1, a2));
+}
+void* kova_taut_c_call_ptr_pair_4(int64_t fp, int64_t a0, int64_t a1, int64_t a2, int64_t a3) {
+    return kova_taut_pack_pair_tuple(((kova_taut_pair_i64_t (*)(int64_t, int64_t, int64_t, int64_t))(uintptr_t)fp)(a0, a1, a2, a3));
+}
+void* kova_taut_c_call_ptr_pair_5(int64_t fp, int64_t a0, int64_t a1, int64_t a2, int64_t a3, int64_t a4) {
+    return kova_taut_pack_pair_tuple(((kova_taut_pair_i64_t (*)(int64_t, int64_t, int64_t, int64_t, int64_t))(uintptr_t)fp)(a0, a1, a2, a3, a4));
+}
+void* kova_taut_c_call_ptr_pair_6(int64_t fp, int64_t a0, int64_t a1, int64_t a2, int64_t a3, int64_t a4, int64_t a5) {
+    return kova_taut_pack_pair_tuple(((kova_taut_pair_i64_t (*)(int64_t, int64_t, int64_t, int64_t, int64_t, int64_t))(uintptr_t)fp)(a0, a1, a2, a3, a4, a5));
+}
+void* kova_taut_c_call_ptr_pair_7(int64_t fp, int64_t a0, int64_t a1, int64_t a2, int64_t a3, int64_t a4, int64_t a5, int64_t a6) {
+    return kova_taut_pack_pair_tuple(((kova_taut_pair_i64_t (*)(int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t))(uintptr_t)fp)(a0, a1, a2, a3, a4, a5, a6));
+}
+void* kova_taut_c_call_ptr_pair_8(int64_t fp, int64_t a0, int64_t a1, int64_t a2, int64_t a3, int64_t a4, int64_t a5, int64_t a6, int64_t a7) {
+    return kova_taut_pack_pair_tuple(((kova_taut_pair_i64_t (*)(int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t))(uintptr_t)fp)(a0, a1, a2, a3, a4, a5, a6, a7));
 }
 
 // IEEE-754 Float16 / BFloat16 f64-ABI bridges (wrapping `taut_simd_rt.c` bit-helpers)
@@ -1471,7 +1594,7 @@ pub fn build_test_harness_with_kova(
     };
     let test_syms: Vec<String> = test_fns
         .iter()
-        .map(|n| super::types::sanitize_kir_ident(n))
+        .map(|n| super::types::kir_fn_symbol_name(n, false, opts.meta.as_ref()))
         .collect();
     let harness_c = unique_temp_path(&opts.module_name, "test_harness.c");
     fs::write(&harness_c, build_c_test_harness(&test_syms))
@@ -1536,7 +1659,7 @@ pub fn build_test_harness_with_kova(
 }
 
 fn ensure_kova_taut_rt_bridge_obj() -> Result<PathBuf, String> {
-    let cache_obj = env::temp_dir().join("kova_taut_perceus_bridge_v7.o");
+    let cache_obj = env::temp_dir().join("kova_taut_perceus_bridge_v8.o");
     if cache_obj.is_file() {
         return Ok(cache_obj);
     }

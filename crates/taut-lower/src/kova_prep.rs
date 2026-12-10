@@ -38,6 +38,8 @@ pub struct KovaProgramMeta {
     pub async_fns: BTreeSet<String>,
     /// `@ffi.repr(<IntTy>)` unit enums and integer scalar `type` aliases (represented as `i64`, never `TautObj*`).
     pub int_scalar_types: BTreeSet<String>,
+    /// `@ffi.export` / `@ffi.export("custom_sym")` functions -> unprefixed C export symbol name.
+    pub ffi_exports: BTreeMap<String, String>,
 }
 
 pub fn type_expr_base_name(ty: &TypeExpr) -> String {
@@ -142,6 +144,9 @@ pub fn extract_program_meta(prog: &Program, target_os: &str) -> KovaProgramMeta 
             Item::Fn(f) => {
                 if f.is_async {
                     meta.async_fns.insert(f.name.clone());
+                }
+                if let Some(export_sym) = taut_syntax::layout::extract_export_name(&f.attrs, &f.name) {
+                    meta.ffi_exports.insert(f.name.clone(), export_sym);
                 }
                 collect_ffi_attrs(&f.attrs, f.span.file_id, prog, target_os, &mut meta);
                 if let Some(rt) = &f.ret_ty {
@@ -328,6 +333,9 @@ struct KovaAstPrep {
     vtable_ids: BTreeMap<String, i64>,
     records: BTreeMap<String, RecordDecl>,
     alias_preds: BTreeMap<String, Expr>,
+    type_aliases: BTreeMap<String, String>,
+    fn_ret_tys: BTreeMap<String, String>,
+    cur_var_tys: BTreeMap<String, String>,
     generated_parsers: BTreeSet<String>,
 }
 
@@ -372,6 +380,8 @@ impl KovaAstPrep {
         vtable_ids: BTreeMap<String, i64>,
         records: BTreeMap<String, RecordDecl>,
         alias_preds: BTreeMap<String, Expr>,
+        type_aliases: BTreeMap<String, String>,
+        fn_ret_tys: BTreeMap<String, String>,
     ) -> Self {
         Self {
             counter: 0,
@@ -379,7 +389,121 @@ impl KovaAstPrep {
             vtable_ids,
             records,
             alias_preds,
+            type_aliases,
+            fn_ret_tys,
+            cur_var_tys: BTreeMap::new(),
             generated_parsers: BTreeSet::new(),
+        }
+    }
+
+    fn resolve_alias_name(&self, ty_name: &str) -> String {
+        let mut cur = ty_name.trim().to_string();
+        for _ in 0..8 {
+            let short = cur.rsplit('.').next().unwrap_or(&cur);
+            if let Some(next) = self.type_aliases.get(&cur).or_else(|| self.type_aliases.get(short)) {
+                cur = next.clone();
+            } else {
+                break;
+            }
+        }
+        cur
+    }
+
+    fn extract_ptr_pointee<'a>(&self, ty_name: &'a str) -> Option<String> {
+        let resolved = self.resolve_alias_name(ty_name);
+        for prefix in ["Ptr[", "MutPtr["] {
+            if let Some(rest) = resolved.strip_prefix(prefix)
+                && let Some(inner) = rest.strip_suffix(']')
+            {
+                return Some(self.resolve_alias_name(inner.trim()));
+            }
+        }
+        None
+    }
+
+    fn scalar_to_read_suffix(&self, elem_ty: &str) -> Option<&'static str> {
+        let r = self.resolve_alias_name(elem_ty);
+        let short = r.rsplit('.').next().unwrap_or(&r);
+        match short {
+            "UInt8" | "CChar" | "CUChar" => Some("u8"),
+            "Int8" | "CSChar" => Some("i8"),
+            "UInt16" | "CUShort" => Some("u16"),
+            "Int16" | "CShort" => Some("i16"),
+            "UInt32" | "CUInt" => Some("u32"),
+            "Int32" | "CInt" => Some("i32"),
+            "Int" | "Int64" | "UInt64" | "ISize" | "USize" | "CLong" | "CULong" | "CLongLong"
+            | "CULongLong" => Some("i64"),
+            "Float32" => Some("f32"),
+            "Float" | "Float64" => Some("f64"),
+            "Bool" => Some("bool"),
+            s if s.starts_with("Ptr[") || s.starts_with("MutPtr[") => Some("i64"),
+            _ => None,
+        }
+    }
+
+    fn read_suffix_to_write_suffix(read_suf: &str) -> &'static str {
+        match read_suf {
+            "u8" | "i8" | "bool" => "i8",
+            "u16" | "i16" => "i16",
+            "u32" | "i32" => "i32",
+            "f32" => "f32",
+            "f64" => "f64",
+            _ => "i64",
+        }
+    }
+
+    fn infer_ast_ty_name(&self, expr: &Expr) -> Option<String> {
+        match &expr.kind {
+            ExprKind::Int(_) => Some("Int".to_string()),
+            ExprKind::Float(_) => Some("Float64".to_string()),
+            ExprKind::Bool(_) => Some("Bool".to_string()),
+            ExprKind::Str(_) => Some("Text".to_string()),
+            ExprKind::Ident(name) => self.cur_var_tys.get(name).cloned(),
+            ExprKind::Cast { ty, .. } | ExprKind::TryCast { ty, .. } => {
+                Some(type_expr_base_name(ty))
+            }
+            ExprKind::Block(b) | ExprKind::Unsafe(b) => {
+                b.tail.as_deref().and_then(|t| self.infer_ast_ty_name(t))
+            }
+            ExprKind::If { then_block, else_branch, .. } => then_block
+                .tail
+                .as_deref()
+                .and_then(|t| self.infer_ast_ty_name(t))
+                .or_else(|| else_branch.as_deref().and_then(|e| self.infer_ast_ty_name(e))),
+            ExprKind::Field { target, field } => {
+                let tname = self.infer_ast_ty_name(target)?;
+                let base = tname.split('[').next().unwrap_or(&tname);
+                let rec = self.records.get(base)?;
+                rec.fields
+                    .iter()
+                    .find(|fd| fd.name == *field)
+                    .map(|fd| type_expr_base_name(&fd.ty))
+            }
+            ExprKind::Call { callee, args } => {
+                let cname = Self::callee_base_name(callee)?;
+                match cname {
+                    "ptr_of" | "mut_ptr_of" if args.len() == 1 => {
+                        let inner = self
+                            .infer_ast_ty_name(&args[0].value)
+                            .unwrap_or_else(|| "Int64".to_string());
+                        let wrap = if cname == "mut_ptr_of" { "MutPtr" } else { "Ptr" };
+                        Some(format!("{}[{}]", wrap, inner))
+                    }
+                    "__ptr_add" | "ptr_add" if !args.is_empty() => {
+                        self.infer_ast_ty_name(&args[0].value)
+                    }
+                    "bytes_ptr" | "__kova_bytes_data_ptr" | "text_cstr_ptr"
+                    | "__kova_text_cstr_ptr" => Some("Ptr[UInt8]".to_string()),
+                    "raw_alloc" | "raw_memcpy" | "raw_memset" => Some("MutPtr[UInt8]".to_string()),
+                    "null_ptr" => Some("MutPtr[CVoid]".to_string()),
+                    "ptr_read" | "volatile_read" if args.len() == 1 => {
+                        let pty = self.infer_ast_ty_name(&args[0].value)?;
+                        self.extract_ptr_pointee(&pty)
+                    }
+                    _ => self.fn_ret_tys.get(cname).cloned(),
+                }
+            }
+            _ => None,
         }
     }
 
@@ -541,7 +665,17 @@ impl KovaAstPrep {
 
     fn rewrite_stmt(&mut self, stmt: &mut Stmt) {
         match stmt {
-            Stmt::Let { value, .. } | Stmt::LetTuple { value, .. } => self.rewrite_expr(value),
+            Stmt::Let { name, ty, value, .. } => {
+                let inferred = ty
+                    .as_ref()
+                    .map(type_expr_base_name)
+                    .or_else(|| self.infer_ast_ty_name(value));
+                self.rewrite_expr(value);
+                if let Some(tn) = inferred {
+                    self.cur_var_tys.insert(name.clone(), tn);
+                }
+            }
+            Stmt::LetTuple { value, .. } => self.rewrite_expr(value),
             Stmt::Assign { target, value, .. } => {
                 self.rewrite_expr(target);
                 self.rewrite_expr(value);
@@ -602,6 +736,52 @@ impl KovaAstPrep {
                     }
                 }
             }
+            // Rewrite `c_fn_ptr(fn_ident)` -> `__kova_fn_ptr("fn_ident")` so MIR lowering does not
+            // try to load `fn_ident` as a local variable.
+            if matches!(&callee.kind, ExprKind::Ident(s) if s == "c_fn_ptr") && args.len() == 1 {
+                if let ExprKind::Ident(target_fn) = &args[0].value.kind {
+                    let tname = target_fn.clone();
+                    callee.kind = ExprKind::Ident("__kova_fn_ptr".to_string());
+                    args[0].value = Expr::new(ExprKind::Str(tname), span);
+                    return;
+                }
+            }
+            // Rewrite `ptr_read`/`volatile_read`/`ptr_write`/`volatile_write` into width-exact
+            // `__kova_ptr_*` intrinsics while exact AST pointer casts (`as Ptr[UInt8]`, etc.) are
+            // still intact (before MIR lowers pointer casts to no-ops).
+            if let ExprKind::Ident(cname) = &callee.kind {
+                if matches!(cname.as_str(), "ptr_read" | "volatile_read") && args.len() == 1 {
+                    let is_vol = cname == "volatile_read";
+                    let suf = self
+                        .infer_ast_ty_name(&args[0].value)
+                        .and_then(|pt| self.extract_ptr_pointee(&pt))
+                        .and_then(|et| self.scalar_to_read_suffix(&et));
+                    if let Some(suf) = suf {
+                        self.rewrite_expr(&mut args[0].value);
+                        let pfx = if is_vol { "__kova_volatile_read_" } else { "__kova_ptr_read_" };
+                        callee.kind = ExprKind::Ident(format!("{}{}", pfx, suf));
+                        return;
+                    }
+                } else if matches!(cname.as_str(), "ptr_write" | "volatile_write") && args.len() == 2 {
+                    let is_vol = cname == "volatile_write";
+                    let suf = self
+                        .infer_ast_ty_name(&args[0].value)
+                        .and_then(|pt| self.extract_ptr_pointee(&pt))
+                        .and_then(|et| self.scalar_to_read_suffix(&et))
+                        .or_else(|| {
+                            self.infer_ast_ty_name(&args[1].value)
+                                .and_then(|vt| self.scalar_to_read_suffix(&vt))
+                        });
+                    if let Some(suf) = suf {
+                        self.rewrite_expr(&mut args[0].value);
+                        self.rewrite_expr(&mut args[1].value);
+                        let wsuf = Self::read_suffix_to_write_suffix(suf);
+                        let pfx = if is_vol { "__kova_volatile_write_" } else { "__kova_ptr_write_" };
+                        callee.kind = ExprKind::Ident(format!("{}{}", pfx, wsuf));
+                        return;
+                    }
+                }
+            }
             // Intercept auto-derived `Record.parse(...)` -> synthesized `__kova_parse__Record(...)`
             if let ExprKind::Field { target, field } = &callee.kind {
                 if field == "parse" {
@@ -626,22 +806,27 @@ impl KovaAstPrep {
         // 2. Intercept H10 scoped FFI views BEFORE lifting their lambda argument!
         if let ExprKind::Call { callee, args } = &mut expr.kind {
             if args.len() == 2 {
-                let helper_fn = match Self::callee_base_name(callee) {
-                    Some("with_bytes_slice") => Some("__kova_bytes_data_ptr"),
-                    Some("with_text_cstr") => Some("__kova_text_cstr_ptr"),
+                let slice_spec = match Self::callee_base_name(callee) {
+                    Some("with_bytes_slice") => Some(("__kova_bytes_data_ptr", "Ptr[UInt8]")),
+                    Some("with_text_cstr") => Some(("__kova_text_cstr_ptr", "Ptr[UInt8]")),
+                    Some("with_list_i32_slice") => Some(("__kova_list_data_ptr", "Ptr[Int32]")),
+                    Some("with_list_u32_slice") => Some(("__kova_list_data_ptr", "Ptr[UInt32]")),
+                    Some("with_list_f32_slice") => Some(("__kova_list_data_ptr", "Ptr[Float32]")),
+                    Some("with_list_i64_slice") => Some(("__kova_list_data_ptr", "Ptr[Int64]")),
+                    Some("with_list_u64_slice") => Some(("__kova_list_data_ptr", "Ptr[UInt64]")),
+                    Some("with_list_f64_slice") => Some(("__kova_list_data_ptr", "Ptr[Float64]")),
+                    Some("with_list_int_slice") => Some(("__kova_list_data_ptr", "Ptr[Int]")),
                     Some(n) if n.starts_with("with_list_") && n.ends_with("_slice") => {
-                        Some("__kova_list_data_ptr")
+                        Some(("__kova_list_data_ptr", "Ptr[UInt8]"))
                     }
                     _ => None,
                 };
-                if let Some(ptr_helper) = helper_fn {
+                if let Some((ptr_helper, ptr_ty_name)) = slice_spec {
                     if matches!(args[1].value.kind, ExprKind::Lambda { .. }) {
                         let mut target_arg = args[0].value.clone();
                         self.rewrite_expr(&mut target_arg);
                         let lambda_arg = args[1].value.clone();
                         if let ExprKind::Lambda { params, body, .. } = lambda_arg.kind {
-                            let mut body_expr = *body;
-                            self.rewrite_expr(&mut body_expr);
                             let cid = self.fresh_id();
                             let tmp_var = format!("__kova_scope_obj_{}", cid);
                             let ptr_param = params
@@ -652,6 +837,18 @@ impl KovaAstPrep {
                                 .get(1)
                                 .map(|p| p.name.clone())
                                 .unwrap_or_else(|| format!("__kova_n_{}", cid));
+                            let prev_p = self.cur_var_tys.insert(ptr_param.clone(), ptr_ty_name.to_string());
+                            let prev_n = self.cur_var_tys.insert(len_param.clone(), "Int".to_string());
+                            let mut body_expr = *body;
+                            self.rewrite_expr(&mut body_expr);
+                            match prev_p {
+                                Some(v) => { self.cur_var_tys.insert(ptr_param.clone(), v); }
+                                None => { self.cur_var_tys.remove(&ptr_param); }
+                            }
+                            match prev_n {
+                                Some(v) => { self.cur_var_tys.insert(len_param.clone(), v); }
+                                None => { self.cur_var_tys.remove(&len_param); }
+                            }
 
                             let stmts = vec![
                                 Stmt::Let {
@@ -1124,22 +1321,43 @@ pub fn preprocess_program_for_kova(
     }
     let mut records = BTreeMap::new();
     let mut alias_preds = BTreeMap::new();
+    let mut type_aliases = BTreeMap::new();
+    let mut fn_ret_tys = BTreeMap::new();
     for item in &prog.items {
         match item {
             Item::Record(r) => {
                 records.insert(r.name.clone(), r.clone());
             }
             Item::TypeAlias(ta) => {
+                let base_name = type_expr_base_name(&ta.base);
+                type_aliases.insert(ta.name.clone(), base_name.clone());
+                let short = ta.name.rsplit('.').next().unwrap_or(&ta.name).to_string();
+                type_aliases.entry(short).or_insert(base_name);
                 if let Some(p) = &ta.predicate {
                     alias_preds.insert(ta.name.clone(), p.clone());
+                }
+            }
+            Item::Fn(f) => {
+                if let Some(rt) = &f.ret_ty {
+                    fn_ret_tys.insert(f.name.clone(), type_expr_base_name(rt));
+                }
+            }
+            Item::ExternFn(ef) => {
+                if let Some(rt) = &ef.ret_ty {
+                    fn_ret_tys.insert(ef.name.clone(), type_expr_base_name(rt));
                 }
             }
             _ => {}
         }
     }
-    let mut prep = KovaAstPrep::new(vtable_ids, records, alias_preds);
+    let mut prep = KovaAstPrep::new(vtable_ids, records, alias_preds, type_aliases, fn_ret_tys);
     for item in &mut prog.items {
         if let Item::Fn(f) = item {
+            prep.cur_var_tys.clear();
+            for p in &f.params {
+                prep.cur_var_tys
+                    .insert(p.name.clone(), type_expr_base_name(&p.ty));
+            }
             prep.rewrite_block(&mut f.body);
         }
     }

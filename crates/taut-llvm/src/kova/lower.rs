@@ -49,11 +49,11 @@ pub fn emit_kir_from_mir(
 
     for f in &funcs {
         let inout_indices: BTreeSet<usize> = f.inout_params.iter().copied().collect();
-        let kir_name = if f.name == "main" && opts.rename_main_for_c_entry {
-            "taut_main".to_string()
-        } else {
-            sanitize_kir_ident(&f.name)
-        };
+        let kir_name = kir_fn_symbol_name(
+            &f.name,
+            opts.rename_main_for_c_entry,
+            opts.meta.as_ref(),
+        );
         let mut params = Vec::with_capacity(f.param_types.len());
         for (idx, pty) in f.param_types.iter().enumerate() {
             if inout_indices.contains(&idx) {
@@ -111,6 +111,7 @@ pub fn emit_kir_from_mir(
             infer_func_types(f, &sigs, &layouts, opts.meta.as_ref());
         let mut const_text_vals: BTreeMap<MirVal, String> = BTreeMap::new();
         let mut val_field_origin: BTreeMap<MirVal, (MirVal, String)> = BTreeMap::new();
+        let mut val_local_origin: BTreeMap<MirVal, String> = BTreeMap::new();
         for bb in &f.blocks {
             for inst in &bb.insts {
                 match inst {
@@ -120,7 +121,22 @@ pub fn emit_kir_from_mir(
                     MirInst::FieldLoad { dst, target, field, .. } => {
                         val_field_origin.insert(*dst, (*target, field.clone()));
                     }
+                    MirInst::LoadLocal { dst, name, .. } => {
+                        val_local_origin.insert(*dst, name.clone());
+                    }
                     _ => {}
+                }
+            }
+        }
+        let mut escaping_locals: BTreeSet<String> = BTreeSet::new();
+        for bb in &f.blocks {
+            for inst in &bb.insts {
+                if let MirInst::Call { callee, args, .. } = inst
+                    && matches!(callee.as_str(), "ptr_of" | "mut_ptr_of")
+                    && args.len() == 1
+                    && let Some(lname) = val_local_origin.get(&args[0])
+                {
+                    escaping_locals.insert(lname.clone());
                 }
             }
         }
@@ -178,14 +194,52 @@ pub fn emit_kir_from_mir(
                 slot_regs.insert(lname.clone(), (format!("%p{}", pi), lty));
             } else {
                 let sreg = format!("%slot{}", slot_idx);
-                let _ = writeln!(body_out, "    {} = stack_slot.noescape.ptr<as0> 8, align 8", sreg);
+                if escaping_locals.contains(lname) {
+                    // Address taken via `ptr_of`/`mut_ptr_of`: MUST NOT be `.noescape`!
+                    let _ = writeln!(body_out, "    {} = stack_slot.ptr<as0> 8, align 8", sreg);
+                } else {
+                    let _ = writeln!(body_out, "    {} = stack_slot.noescape.ptr<as0> 8, align 8", sreg);
+                }
                 slot_regs.insert(lname.clone(), (sreg, lty));
             }
         }
+        let bcast_insert_pos = body_out.len();
+        let mut used_bcast = false;
+        let mut tmp_counter = 0usize;
+        let mut next_tmp = |prefix: &str| -> String {
+            let id = tmp_counter;
+            tmp_counter += 1;
+            format!("%{}_{}", prefix, id)
+        };
         for (pi, (pname, _)) in f.params.iter().enumerate() {
             if !sig.inout_indices.contains(&pi) {
                 let (sreg, lty) = &slot_regs[pname];
-                let _ = writeln!(body_out, "    store {}, %p{}, align {}", sreg, pi, lty.align());
+                let is_esc_f32 = escaping_locals.contains(pname)
+                    && local_ty_names
+                        .get(pname)
+                        .and_then(|tn| scalar_ty_name_to_read_suffix(tn))
+                        == Some("f32");
+                if is_esc_f32 {
+                    extern_decls.insert(
+                        "kova_taut_ptr_write_f32".to_string(),
+                        "extern fn @kova_taut_ptr_write_f32(i64, f64) -> () cc(c)".to_string(),
+                    );
+                    let addr_i64 = coerce_reg(
+                        &mut body_out,
+                        &mut next_tmp,
+                        &mut used_bcast,
+                        sreg.clone(),
+                        KirScalar::Ptr,
+                        KirScalar::I64,
+                    );
+                    let _ = writeln!(
+                        body_out,
+                        "    call.void @kova_taut_ptr_write_f32({}, %p{})",
+                        addr_i64, pi
+                    );
+                } else {
+                    let _ = writeln!(body_out, "    store {}, %p{}, align {}", sreg, pi, lty.align());
+                }
             }
         }
 
@@ -253,16 +307,26 @@ pub fn emit_kir_from_mir(
             }
         }
 
-        let bcast_insert_pos = body_out.len();
-        let mut used_bcast = false;
-        let _ = writeln!(body_out, "    jmp {}()", blk_label(first_bb.id));
+        let mut ptr_of_spill_slots: BTreeMap<MirVal, String> = BTreeMap::new();
+        for bb in &f.blocks {
+            if !reachable.contains(&bb.id) || all_absorbed.contains(&bb.id) {
+                continue;
+            }
+            for inst in &bb.insts {
+                if let MirInst::Call { dst, callee, args, .. } = inst
+                    && matches!(callee.as_str(), "ptr_of" | "mut_ptr_of")
+                    && args.len() == 1
+                    && !val_local_origin.contains_key(&args[0])
+                    && !val_field_origin.contains_key(&args[0])
+                {
+                    let sname = format!("%ptrof_{}", dst.0);
+                    let _ = writeln!(body_out, "    {} = stack_slot.ptr<as0> 8, align 8", sname);
+                    ptr_of_spill_slots.insert(*dst, sname);
+                }
+            }
+        }
 
-        let mut tmp_counter = 0usize;
-        let mut next_tmp = |prefix: &str| -> String {
-            let id = tmp_counter;
-            tmp_counter += 1;
-            format!("%{}_{}", prefix, id)
-        };
+        let _ = writeln!(body_out, "    jmp {}()", blk_label(first_bb.id));
         let mut split_counter = 0usize;
         let blk_by_id: BTreeMap<BlockId, &BasicBlock> =
             f.blocks.iter().map(|b| (b.id, b)).collect();
@@ -413,7 +477,54 @@ pub fn emit_kir_from_mir(
                             ));
                         };
                         let dty = val_tys.get(dst).copied().unwrap_or(*lty);
-                        if *lty == dty {
+                        let esc_suf = if escaping_locals.contains(name) {
+                            local_ty_names
+                                .get(name)
+                                .and_then(|tn| scalar_ty_name_to_read_suffix(tn))
+                        } else {
+                            None
+                        };
+                        if esc_suf == Some("f32") {
+                            extern_decls.insert(
+                                "kova_taut_ptr_read_f32".to_string(),
+                                "extern fn @kova_taut_ptr_read_f32(i64) -> (f64) cc(c)".to_string(),
+                            );
+                            let addr_i64 = coerce_reg(
+                                &mut body_out,
+                                &mut next_tmp,
+                                &mut used_bcast,
+                                sreg.clone(),
+                                KirScalar::Ptr,
+                                KirScalar::I64,
+                            );
+                            let _ = writeln!(
+                                body_out,
+                                "    {} = call.f64 @kova_taut_ptr_read_f32({})",
+                                reg_name(*dst),
+                                addr_i64
+                            );
+                            emitted_tys.insert(*dst, KirScalar::F64);
+                        } else if matches!(
+                            esc_suf,
+                            Some("u8" | "i8" | "u16" | "i16" | "u32" | "i32")
+                        ) && *lty == KirScalar::I64
+                            && dty == KirScalar::I64
+                        {
+                            let raw_v = next_tmp("escl");
+                            let tr = next_tmp("esctr");
+                            let (bits, ext_op) = match esc_suf.unwrap() {
+                                "u8" => (8, "zext"),
+                                "i8" => (8, "sext"),
+                                "u16" => (16, "zext"),
+                                "i16" => (16, "sext"),
+                                "u32" => (32, "zext"),
+                                _ => (32, "sext"),
+                            };
+                            let _ = writeln!(body_out, "    {} = load.i64 {}, align 8", raw_v, sreg);
+                            let _ = writeln!(body_out, "    {} = trunc.i{} {}", tr, bits, raw_v);
+                            let _ = writeln!(body_out, "    {} = {}.i64 {}", reg_name(*dst), ext_op, tr);
+                            emitted_tys.insert(*dst, KirScalar::I64);
+                        } else if *lty == dty {
                             let _ = writeln!(
                                 body_out,
                                 "    {} = load.{} {}, align {}",
@@ -422,6 +533,7 @@ pub fn emit_kir_from_mir(
                                 sreg,
                                 lty.align()
                             );
+                            emitted_tys.insert(*dst, dty);
                         } else {
                             let raw_v = next_tmp("ll");
                             let _ = writeln!(
@@ -447,8 +559,8 @@ pub fn emit_kir_from_mir(
                                 dty.kir_name(),
                                 co
                             );
+                            emitted_tys.insert(*dst, dty);
                         }
-                        emitted_tys.insert(*dst, dty);
                     }
                     MirInst::StoreLocal { name, val } => {
                         let Some((sreg, lty)) = slot_regs.get(name) else {
@@ -458,21 +570,54 @@ pub fn emit_kir_from_mir(
                             ));
                         };
                         let have = emitted_tys.get(val).copied().unwrap_or(KirScalar::I64);
-                        let vreg = coerce_reg(
-                            &mut body_out,
-                            &mut next_tmp,
-                            &mut used_bcast,
-                            reg_name(*val),
-                            have,
-                            *lty,
-                        );
-                        let _ = writeln!(
-                            body_out,
-                            "    store {}, {}, align {}",
-                            sreg,
-                            vreg,
-                            lty.align()
-                        );
+                        let is_esc_f32 = escaping_locals.contains(name)
+                            && local_ty_names
+                                .get(name)
+                                .and_then(|tn| scalar_ty_name_to_read_suffix(tn))
+                                == Some("f32");
+                        if is_esc_f32 {
+                            extern_decls.insert(
+                                "kova_taut_ptr_write_f32".to_string(),
+                                "extern fn @kova_taut_ptr_write_f32(i64, f64) -> () cc(c)".to_string(),
+                            );
+                            let addr_i64 = coerce_reg(
+                                &mut body_out,
+                                &mut next_tmp,
+                                &mut used_bcast,
+                                sreg.clone(),
+                                KirScalar::Ptr,
+                                KirScalar::I64,
+                            );
+                            let fval = coerce_reg(
+                                &mut body_out,
+                                &mut next_tmp,
+                                &mut used_bcast,
+                                reg_name(*val),
+                                have,
+                                KirScalar::F64,
+                            );
+                            let _ = writeln!(
+                                body_out,
+                                "    call.void @kova_taut_ptr_write_f32({}, {})",
+                                addr_i64, fval
+                            );
+                        } else {
+                            let vreg = coerce_reg(
+                                &mut body_out,
+                                &mut next_tmp,
+                                &mut used_bcast,
+                                reg_name(*val),
+                                have,
+                                *lty,
+                            );
+                            let _ = writeln!(
+                                body_out,
+                                "    store {}, {}, align {}",
+                                sreg,
+                                vreg,
+                                lty.align()
+                            );
+                        }
                     }
                     MirInst::AllocTuple { dst, elems } => {
                         let sname = if uses_taut_rt {
@@ -1145,8 +1290,10 @@ pub fn emit_kir_from_mir(
                             emitted_tys: &mut emitted_tys,
                             const_text_vals: &const_text_vals,
                             val_field_origin: &val_field_origin,
+                            val_local_origin: &val_local_origin,
                             slot_regs: &slot_regs,
                             inout_spill_slots: &inout_spill_slots,
+                            ptr_of_spill_slots: &ptr_of_spill_slots,
                             extern_decls: &mut extern_decls,
                             body_out: &mut body_out,
                             next_tmp: &mut next_tmp,

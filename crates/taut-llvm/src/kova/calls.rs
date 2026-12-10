@@ -20,8 +20,10 @@ pub(crate) struct CallEmitCtx<'a> {
     pub(crate) emitted_tys: &'a mut BTreeMap<MirVal, KirScalar>,
     pub(crate) const_text_vals: &'a BTreeMap<MirVal, String>,
     pub(crate) val_field_origin: &'a BTreeMap<MirVal, (MirVal, String)>,
+    pub(crate) val_local_origin: &'a BTreeMap<MirVal, String>,
     pub(crate) slot_regs: &'a BTreeMap<String, (String, KirScalar)>,
     pub(crate) inout_spill_slots: &'a BTreeMap<(MirVal, usize), String>,
+    pub(crate) ptr_of_spill_slots: &'a BTreeMap<MirVal, String>,
     pub(crate) extern_decls: &'a mut BTreeMap<String, String>,
     pub(crate) body_out: &'a mut String,
     pub(crate) next_tmp: &'a mut dyn FnMut(&str) -> String,
@@ -43,8 +45,10 @@ pub(crate) fn emit_call_or_method(ctx: &mut CallEmitCtx<'_>, inst: &MirInst) -> 
     let mut emitted_tys = &mut *ctx.emitted_tys;
     let const_text_vals = ctx.const_text_vals;
     let val_field_origin = ctx.val_field_origin;
+    let val_local_origin = ctx.val_local_origin;
     let slot_regs = ctx.slot_regs;
     let inout_spill_slots = ctx.inout_spill_slots;
+    let ptr_of_spill_slots = ctx.ptr_of_spill_slots;
     let mut extern_decls = &mut *ctx.extern_decls;
     let mut body_out = &mut *ctx.body_out;
     let next_tmp_fn = &mut *ctx.next_tmp;
@@ -318,7 +322,7 @@ pub(crate) fn emit_call_or_method(ctx: &mut CallEmitCtx<'_>, inst: &MirInst) -> 
                             let kir_sym = sigs
                                 .get(csym)
                                 .map(|s| s.kir_name.clone())
-                                .unwrap_or_else(|| sanitize_kir_ident(csym));
+                                .unwrap_or_else(|| kir_fn_symbol_name(csym, opts.rename_main_for_c_entry, opts.meta.as_ref()));
                             let caps = &args[2..];
                             extern_decls.insert(
                                 "kova_taut_closure_alloc".to_string(),
@@ -419,7 +423,7 @@ pub(crate) fn emit_call_or_method(ctx: &mut CallEmitCtx<'_>, inst: &MirInst) -> 
                             let kir_sym = sigs
                                 .get(target_name)
                                 .map(|s| s.kir_name.clone())
-                                .unwrap_or_else(|| sanitize_kir_ident(target_name));
+                                .unwrap_or_else(|| kir_fn_symbol_name(target_name, opts.rename_main_for_c_entry, opts.meta.as_ref()));
                             let _ = writeln!(body_out, "    {} = sym_addr.ptr<as0> @{}", reg_name(*dst), kir_sym);
                             emitted_tys.insert(*dst, KirScalar::Ptr);
                         } else if matches!(
@@ -691,10 +695,166 @@ pub(crate) fn emit_call_or_method(ctx: &mut CallEmitCtx<'_>, inst: &MirInst) -> 
                             let _ = writeln!(body_out, "    {} = const.i64 0", z);
                             let _ = writeln!(body_out, "    {} = icmp.eq.i1 {}, {}", reg_name(*dst), p, z);
                             emitted_tys.insert(*dst, KirScalar::I1);
-                        } else if matches!(callee.as_str(), "ptr_read" | "volatile_read") && args.len() == 1 {
-                            emit_ext_call(&mut body_out, &mut next_tmp, &mut used_bcast, &mut extern_decls, &mut emitted_tys, *dst, "kova_taut_ptr_read_i64", &[KirScalar::I64], KirRet::Scalar(KirScalar::I64), args);
-                        } else if matches!(callee.as_str(), "ptr_write" | "volatile_write") && args.len() == 2 {
-                            emit_ext_call(&mut body_out, &mut next_tmp, &mut used_bcast, &mut extern_decls, &mut emitted_tys, *dst, "kova_taut_ptr_write_i64", &[KirScalar::I64, KirScalar::I64], KirRet::Void, args);
+                        } else if callee == "c_call_ptr" && !args.is_empty() {
+                            let fptr = coerce_reg(
+                                &mut body_out,
+                                &mut next_tmp,
+                                &mut used_bcast,
+                                reg_name(args[0]),
+                                emitted_tys.get(&args[0]).copied().unwrap_or(KirScalar::I64),
+                                KirScalar::Ptr,
+                            );
+                            let mut call_args_s = Vec::with_capacity(args.len() - 1);
+                            for a in &args[1..] {
+                                let aty = emitted_tys.get(a).copied().unwrap_or(KirScalar::I64);
+                                call_args_s.push(coerce_reg(
+                                    &mut body_out,
+                                    &mut next_tmp,
+                                    &mut used_bcast,
+                                    reg_name(*a),
+                                    aty,
+                                    KirScalar::I64,
+                                ));
+                            }
+                            let _ = writeln!(
+                                body_out,
+                                "    {} = call_indirect.i64 {}({})",
+                                reg_name(*dst),
+                                fptr,
+                                call_args_s.join(", ")
+                            );
+                            emitted_tys.insert(*dst, KirScalar::I64);
+                        } else if callee == "c_call_ptr_pair" && !args.is_empty() && args.len() <= 9 {
+                            let n_cargs = args.len() - 1;
+                            let ext_name = format!("kova_taut_c_call_ptr_pair_{}", n_cargs);
+                            let param_tys = vec![KirScalar::I64; args.len()];
+                            emit_ext_call(
+                                &mut body_out,
+                                &mut next_tmp,
+                                &mut used_bcast,
+                                &mut extern_decls,
+                                &mut emitted_tys,
+                                *dst,
+                                &ext_name,
+                                &param_tys,
+                                KirRet::Scalar(KirScalar::Ptr),
+                                args,
+                            );
+                        } else if (callee.starts_with("__kova_ptr_read_")
+                            || callee.starts_with("__kova_volatile_read_")
+                            || matches!(callee.as_str(), "ptr_read" | "volatile_read"))
+                            && args.len() == 1
+                        {
+                            let is_vol = callee.starts_with("__kova_volatile_read_")
+                                || callee == "volatile_read";
+                            let suf = callee
+                                .strip_prefix("__kova_ptr_read_")
+                                .or_else(|| callee.strip_prefix("__kova_volatile_read_"))
+                                .or_else(|| {
+                                    val_ty_names
+                                        .get(&args[0])
+                                        .and_then(|tn| ptr_pointee_read_suffix(tn))
+                                })
+                                .unwrap_or("i64");
+                            let pfx = if is_vol {
+                                "kova_taut_volatile_read_"
+                            } else {
+                                "kova_taut_ptr_read_"
+                            };
+                            if suf == "bool" {
+                                let ext_name = format!("{}u8", pfx);
+                                extern_decls.insert(
+                                    ext_name.clone(),
+                                    format!("extern fn @{}(i64) -> (i64) cc(c)", ext_name),
+                                );
+                                let p = coerce_reg(
+                                    &mut body_out,
+                                    &mut next_tmp,
+                                    &mut used_bcast,
+                                    reg_name(args[0]),
+                                    emitted_tys.get(&args[0]).copied().unwrap_or(KirScalar::I64),
+                                    KirScalar::I64,
+                                );
+                                let raw = next_tmp("pb");
+                                let z = next_tmp("pbz");
+                                let _ = writeln!(body_out, "    {} = call.i64 @{}({})", raw, ext_name, p);
+                                let _ = writeln!(body_out, "    {} = const.i64 0", z);
+                                let _ = writeln!(body_out, "    {} = icmp.ne.i1 {}, {}", reg_name(*dst), raw, z);
+                                emitted_tys.insert(*dst, KirScalar::I1);
+                            } else if matches!(suf, "f32" | "f64") {
+                                let ext_name = format!("{}{}", pfx, suf);
+                                emit_ext_call(
+                                    &mut body_out,
+                                    &mut next_tmp,
+                                    &mut used_bcast,
+                                    &mut extern_decls,
+                                    &mut emitted_tys,
+                                    *dst,
+                                    &ext_name,
+                                    &[KirScalar::I64],
+                                    KirRet::Scalar(KirScalar::F64),
+                                    args,
+                                );
+                            } else {
+                                let ext_name = format!("{}{}", pfx, suf);
+                                emit_ext_call(
+                                    &mut body_out,
+                                    &mut next_tmp,
+                                    &mut used_bcast,
+                                    &mut extern_decls,
+                                    &mut emitted_tys,
+                                    *dst,
+                                    &ext_name,
+                                    &[KirScalar::I64],
+                                    KirRet::Scalar(KirScalar::I64),
+                                    args,
+                                );
+                            }
+                        } else if (callee.starts_with("__kova_ptr_write_")
+                            || callee.starts_with("__kova_volatile_write_")
+                            || matches!(callee.as_str(), "ptr_write" | "volatile_write"))
+                            && args.len() == 2
+                        {
+                            let is_vol = callee.starts_with("__kova_volatile_write_")
+                                || callee == "volatile_write";
+                            let wsuf = callee
+                                .strip_prefix("__kova_ptr_write_")
+                                .or_else(|| callee.strip_prefix("__kova_volatile_write_"))
+                                .or_else(|| {
+                                    val_ty_names
+                                        .get(&args[0])
+                                        .and_then(|tn| ptr_pointee_read_suffix(tn))
+                                        .or_else(|| {
+                                            val_ty_names
+                                                .get(&args[1])
+                                                .and_then(|tn| scalar_ty_name_to_read_suffix(tn))
+                                        })
+                                        .map(read_suffix_to_write_suffix)
+                                })
+                                .unwrap_or("i64");
+                            let pfx = if is_vol {
+                                "kova_taut_volatile_write_"
+                            } else {
+                                "kova_taut_ptr_write_"
+                            };
+                            let ext_name = format!("{}{}", pfx, wsuf);
+                            let val_kir_ty = if matches!(wsuf, "f32" | "f64") {
+                                KirScalar::F64
+                            } else {
+                                KirScalar::I64
+                            };
+                            emit_ext_call(
+                                &mut body_out,
+                                &mut next_tmp,
+                                &mut used_bcast,
+                                &mut extern_decls,
+                                &mut emitted_tys,
+                                *dst,
+                                &ext_name,
+                                &[KirScalar::I64, val_kir_ty],
+                                KirRet::Void,
+                                args,
+                            );
                         } else if callee == "__ptr_add" && args.len() == 3 {
                             let p = coerce_reg(&mut body_out, &mut next_tmp, &mut used_bcast, reg_name(args[0]), emitted_tys.get(&args[0]).copied().unwrap_or(KirScalar::I64), KirScalar::I64);
                             let n = coerce_reg(&mut body_out, &mut next_tmp, &mut used_bcast, reg_name(args[1]), emitted_tys.get(&args[1]).copied().unwrap_or(KirScalar::I64), KirScalar::I64);
@@ -704,8 +864,64 @@ pub(crate) fn emit_call_or_method(ctx: &mut CallEmitCtx<'_>, inst: &MirInst) -> 
                             let _ = writeln!(body_out, "    {} = add.i64 {}, {}", reg_name(*dst), p, off);
                             emitted_tys.insert(*dst, KirScalar::I64);
                         } else if matches!(callee.as_str(), "ptr_of" | "mut_ptr_of") && args.len() == 1 {
-                            let p = coerce_reg(&mut body_out, &mut next_tmp, &mut used_bcast, reg_name(args[0]), emitted_tys.get(&args[0]).copied().unwrap_or(KirScalar::I64), KirScalar::I64);
-                            let _ = writeln!(body_out, "    {} = freeze.i64 {}", reg_name(*dst), p);
+                            if let Some(lname) = val_local_origin.get(&args[0])
+                                && let Some((sreg, _)) = slot_regs.get(lname)
+                            {
+                                let addr_i64 = coerce_reg(
+                                    &mut body_out,
+                                    &mut next_tmp,
+                                    &mut used_bcast,
+                                    sreg.clone(),
+                                    KirScalar::Ptr,
+                                    KirScalar::I64,
+                                );
+                                let _ = writeln!(body_out, "    {} = freeze.i64 {}", reg_name(*dst), addr_i64);
+                            } else if let Some((ftarget, fname_fld)) = val_field_origin.get(&args[0]) {
+                                let tname = val_ty_names.get(ftarget).map(String::as_str);
+                                let fslot = layouts.field_slot_checked(fname_fld, tname, &f.name)?;
+                                let base_p = coerce_reg(
+                                    &mut body_out,
+                                    &mut next_tmp,
+                                    &mut used_bcast,
+                                    reg_name(*ftarget),
+                                    emitted_tys.get(ftarget).copied().unwrap_or(KirScalar::Ptr),
+                                    KirScalar::Ptr,
+                                );
+                                let off = next_tmp("poff");
+                                let fptr = next_tmp("pfptr");
+                                let _ = writeln!(body_out, "    {} = const.i64 {}", off, fslot * 8);
+                                let _ = writeln!(body_out, "    {} = ptr_add.ptr<as0> {}, {}", fptr, base_p, off);
+                                let addr_i64 = coerce_reg(
+                                    &mut body_out,
+                                    &mut next_tmp,
+                                    &mut used_bcast,
+                                    fptr,
+                                    KirScalar::Ptr,
+                                    KirScalar::I64,
+                                );
+                                let _ = writeln!(body_out, "    {} = freeze.i64 {}", reg_name(*dst), addr_i64);
+                            } else if let Some(sp) = ptr_of_spill_slots.get(dst) {
+                                let aty = emitted_tys.get(&args[0]).copied().unwrap_or(KirScalar::I64);
+                                let _ = writeln!(
+                                    body_out,
+                                    "    store {}, {}, align {}",
+                                    sp,
+                                    reg_name(args[0]),
+                                    aty.align()
+                                );
+                                let addr_i64 = coerce_reg(
+                                    &mut body_out,
+                                    &mut next_tmp,
+                                    &mut used_bcast,
+                                    sp.clone(),
+                                    KirScalar::Ptr,
+                                    KirScalar::I64,
+                                );
+                                let _ = writeln!(body_out, "    {} = freeze.i64 {}", reg_name(*dst), addr_i64);
+                            } else {
+                                let p = coerce_reg(&mut body_out, &mut next_tmp, &mut used_bcast, reg_name(args[0]), emitted_tys.get(&args[0]).copied().unwrap_or(KirScalar::I64), KirScalar::I64);
+                                let _ = writeln!(body_out, "    {} = freeze.i64 {}", reg_name(*dst), p);
+                            }
                             emitted_tys.insert(*dst, KirScalar::I64);
                         } else if callee == "saturating_add" && args.len() == 2 {
                             emit_ext_call(&mut body_out, &mut next_tmp, &mut used_bcast, &mut extern_decls, &mut emitted_tys, *dst, "kova_taut_saturating_add_i64", &[KirScalar::I64, KirScalar::I64], KirRet::Scalar(KirScalar::I64), args);
