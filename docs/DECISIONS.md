@@ -422,6 +422,18 @@
 - **Verification & Performance Parity Gates (`scripts/audit_rt_pal.py`)**:
   - Zero drift (`scripts/gen_rt_pal.py --check`), 12/12 OS×Arch `clang -O2 -c` clean compiles (PAL + Core ABI across `arm64/x86_64` × `darwin/linux/windows`), 4-thread concurrent `AtomicInt` + lock-free CAS FS + `Bytes`/`BytesSlice` COW + `Text` + `Cell` parity under AOT, Legacy C11 oracle, ASan+UBSan, and TSan (`live=0`), with measured A/B runtime latency **0.90×** (10% faster than legacy C11) and **1.00×** binary size parity.
 
+### D-36c · Pure-Taut Runtime Phase 4 (100% `List`/Flat-List/Flat-POD-List, `TautBuf`, Bitops & Zero-Heap Formatting — 100 Core ABI + 52 PAL + 24 Microkernel = 176 Pure-Taut Runtime Functions)
+- **35 Additional Target-Neutral Pure-Taut Runtime C-ABI Exports in `packages/taut-rt/core/` (65 → 100 Core ABI Exports)**:
+  - Expands `packages/taut-rt/core/` with 4 modular D-26 files verified by `taut check` (69 L0-fast + 1 L1-Z3 proofs) and compiled into `crates/taut-rt-src/ir/taut_rt_core_abi.ll`, stripping ~1,000 more lines of C11 in native LLVM AOT via `#define TAUT_RT_PURE_TAUT_CORE 1`:
+    * **`bitops_core.taut` (9 exports)**: 100% of Bitops (`taut_clz`, `taut_ctz`, `taut_popcnt`, `taut_bswap16/32/64`, `taut_rotl64/rotr64` lowered directly to native LLVM intrinsics) + `taut_list_elem_stride` (`ensures result >= 1`).
+    * **`text_fmt_core.taut` (8 exports)**: IEEE-754 scalar conversions (`taut_int_to_float`, `taut_float_to_int`, `taut_float_is_nan`, `taut_float_is_finite`, `taut_float_bits`) + zero-heap stack-promoted `FmtScratch96` formatters (`taut_int_to_text` with overflow-safe `i64::MIN`, `taut_int_fmt_radix`, `taut_float_fmt_fixed`).
+    * **`buf_core.taut` (7 exports)**: 100% of O(n) `TautBuf` (`taut_buf_{new,finish,push_str,push_slice,push_bytes_range,push_byte,push_int}`) with thread-local 256-byte SSO recycling (`@thread_local var g_buf_cache`).
+    * **`list_core.taut` (11 exports)**: 100% of Perceus `List`, Flat-List & Flat-POD-List (`taut_list_{push,f32_filled,filled,pop_shrink,clear,extend,slice}`, `taut_flat_list_{filled,push}`, `taut_flat_pod_list_{filled,push}`), bridged to Biased-RC/realloc via 6 tiny ThinLTO-inlined ABI hooks.
+- **Cross-GPU Offline Link Bundle Isolation (`crates/taut-llvm/src/llvm_aot/driver.rs`)**:
+  - Guards `use_pure_taut_core` with `!is_cross_gpu_bundle` so offline single-file `<out>_rt.c` CUDA/ROCm/Vulkan cross-bundles remain 100% self-contained without requiring external `.ll` inputs.
+- **Verification & Performance Parity Gates (`scripts/audit_rt_pal.py`)**:
+  - `scripts/gen_rt_pal.py` runs `taut check` across all targets before compiling with `--unchecked-overflow` (eliminating redundant pointer-offset overflow traps while preserving explicit `rt_checked_alloc_bytes` & `i64::MIN` wrapping guards), enforces zero-heap stack promotion of `FmtScratch32`/`FmtScratch96` in `taut_int_to_text`, verifies 12/12 OS×Arch `.o` compilation, full `List`/Flat-List/RC-`List`/`TautBuf`/Bitops/Formatting parity across AOT, Legacy C11 oracle, ASan+UBSan, and TSan (`live=0`), achieving **0.97×** A/B runtime latency (3% faster than legacy C11) and **1.01×** binary size parity.
+
 ### D-37 · Single-Source Width-Typed Memory & Pointer MIR (`AddrOfLocal`, `MemLoad`, `MemStore`)
 - **Canonical Width-Typed Raw Memory Instructions in `taut-mir`**:
   - Elevates scalar/pointer address-taking and width-typed memory access out of divergent per-backend AST handlers into three statically verified MIR instructions (`crates/taut-mir/src/lib.rs`, `verify.rs`, `lower/exprs.rs`):

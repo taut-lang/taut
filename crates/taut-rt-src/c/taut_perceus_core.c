@@ -1786,6 +1786,78 @@ int64_t taut_text_eq(int64_t a, int64_t b) {
 extern int64_t taut_text_eq(int64_t a, int64_t b);
 #endif
 
+int64_t taut_rc_can_realloc_abi(int64_t ptr) {
+#ifdef TAUT_NO_LIBC
+    (void)ptr;
+    return 0;
+#else
+    if (ptr == 0) return 0;
+    TautObj* obj = (TautObj*)(uintptr_t)ptr;
+#  ifdef TAUT_JIT_RUNTIME
+    return (taut_rc_is_unique_mt(obj) && !TAUT_WEAK_HAS_ANY()) ? 1 : 0;
+#  elif defined(TAUT_THREAD_SAFE)
+    return (obj->rc > 0 && taut_rc_is_unique_mt(obj)) ? 1 : 0;
+#  else
+    return obj->rc == 1 ? 1 : 0;
+#  endif
+#endif
+}
+
+void taut_rc_stat_reuse_abi(void) {
+#ifdef TAUT_THREAD_SAFE
+    TAUT_ATOMIC_ADD64(&g_reuse, 1);
+#else
+    g_reuse++;
+#endif
+}
+
+void taut_rc_stat_cow_abi(void) {
+#ifdef TAUT_THREAD_SAFE
+    TAUT_ATOMIC_ADD64(&g_cow, 1);
+#else
+    g_cow++;
+#endif
+}
+
+void taut_rc_inc_n_abi(int64_t ptr, int64_t n) {
+    if (ptr == 0 || n <= 0) return;
+    TautObj* iv = (TautObj*)(uintptr_t)ptr;
+#ifdef TAUT_JIT_RUNTIME
+    if (TAUT_ATOMIC_LOAD64(&iv->rc) > 0) TAUT_ATOMIC_ADD64(&iv->rc, n);
+#elif defined(TAUT_THREAD_SAFE)
+    int64_t ir = __atomic_load_n(&iv->rc, __ATOMIC_RELAXED);
+    if ((uint32_t)((uint64_t)ir >> 32) == taut_tls_owner_tid) {
+        __atomic_store_n(&iv->rc, ir + n, __ATOMIC_RELAXED);
+    } else if (ir > 0) {
+        __atomic_add_fetch(&iv->rc, n, __ATOMIC_RELAXED);
+    }
+#else
+    if (iv->rc > 0) iv->rc += n;
+#endif
+}
+
+void taut_rt_abort_abi(void) {
+#ifdef TAUT_NO_LIBC
+    __builtin_trap();
+#else
+    abort();
+#endif
+}
+
+#ifndef TAUT_NO_LIBC
+int64_t taut_float_fmt_large_abi(int64_t bits, int64_t prec) {
+    union { double d; uint64_t u; } u;
+    u.u = (uint64_t)bits;
+    int p = (int)(prec < 0 ? 0 : (prec > 12 ? 12 : prec));
+    char buf[64];
+    int n = snprintf(buf, sizeof(buf), "%.*f", p, u.d);
+    if (n < 0) n = 0;
+    if (n >= (int)sizeof(buf)) n = (int)sizeof(buf) - 1;
+    return taut_text_new((int64_t)(uintptr_t)buf, (int64_t)n);
+}
+#endif
+
+#ifndef TAUT_RT_PURE_TAUT_CORE
 int64_t taut_list_push(int64_t ptr, int64_t val) {
     if (ptr == 0) {
         int64_t f = taut_rc_alloc(4, 1);
@@ -1923,8 +1995,14 @@ int64_t taut_list_filled(int64_t len, int64_t init_val, int64_t elem_is_rc) {
     }
     return (int64_t)(uintptr_t)fresh;
 }
+#else
+extern int64_t taut_list_push(int64_t ptr, int64_t val);
+extern int64_t taut_list_f32_filled(int64_t len);
+extern int64_t taut_list_filled(int64_t len, int64_t init_val, int64_t elem_is_rc);
+#endif
 
 #ifndef TAUT_SKIP_EXT_LIST
+#ifndef TAUT_RT_PURE_TAUT_CORE
 int64_t taut_flat_list_filled(int64_t len, int64_t elem_bytes, const void* init_ptr) {
     int64_t n = len < 0 ? 0 : len;
     int64_t stride = elem_bytes <= 0 ? 8 : elem_bytes;
@@ -2122,6 +2200,12 @@ int64_t taut_flat_pod_list_push(int64_t ptr, int64_t elem_bytes, const void* val
     taut_rc_dec(ptr);
     return (int64_t)(uintptr_t)fresh;
 }
+#else
+extern int64_t taut_flat_list_filled(int64_t len, int64_t elem_bytes, const void* init_ptr);
+extern int64_t taut_flat_list_push(int64_t ptr, int64_t elem_bytes, const void* val_ptr);
+extern int64_t taut_flat_pod_list_filled(int64_t len, int64_t elem_bytes, const void* init_ptr);
+extern int64_t taut_flat_pod_list_push(int64_t ptr, int64_t elem_bytes, const void* val_ptr);
+#endif
 
 #ifndef TAUT_RT_PURE_TAUT_CORE
 int64_t taut_cstruct_alloc(int64_t byte_size) {
@@ -2140,6 +2224,7 @@ extern int64_t taut_cstruct_alloc(int64_t byte_size);
 extern int64_t taut_cstruct_data_ptr(int64_t obj);
 #endif
 
+#ifndef TAUT_RT_PURE_TAUT_CORE
 int64_t taut_list_pop_shrink(int64_t ptr) {
     if (ptr == 0) return 0;
     int64_t uniq = taut_rc_ensure_unique(ptr);
@@ -2443,6 +2528,12 @@ int64_t taut_list_slice(int64_t ptr, int64_t start, int64_t end) {
     }
     return (int64_t)(uintptr_t)fresh;
 }
+#else
+extern int64_t taut_list_pop_shrink(int64_t ptr);
+extern int64_t taut_list_clear(int64_t ptr);
+extern int64_t taut_list_extend(int64_t dst, int64_t src);
+extern int64_t taut_list_slice(int64_t ptr, int64_t start, int64_t end);
+#endif
 #endif /* TAUT_SKIP_EXT_LIST */
 
 /* ===== Cell & Stackless AsyncFrame Runtime (Shared JIT + AOT) ===== */

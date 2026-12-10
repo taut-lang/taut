@@ -4,8 +4,6 @@
 ; Pure-Taut runtime LLVM IR (zero intermediate C11 glue).
 
 declare i32 @memcmp(ptr, ptr, i64)
-declare { i64, i1 } @llvm.sadd.with.overflow.i64(i64, i64)
-declare { i64, i1 } @llvm.smul.with.overflow.i64(i64, i64)
 declare i64 @taut_text_new(i64, i64)
 declare ptr @__errno_location()
 declare i32 @access(ptr, i32)
@@ -47,7 +45,6 @@ declare float @tanhf(float)
 declare i64 @taut_rc_alloc_raw_abi(i64, i64, i64)
 declare i32 @unlink(ptr)
 declare i64 @write(i32, ptr, i64)
-declare void @taut_rt_overflow_trap(i64) cold noreturn
 
 @taut_static_g_open_files_tbl = internal global i64 0, align 8
 @taut_static_tls_file_ok = internal thread_local global i64 1, align 8
@@ -67,17 +64,10 @@ bb_2:
   br label %bb_3
 bb_3:
   %mv_6 = load i64, ptr %v_obj_0
-  %mt2 = call { i64, i1 } @llvm.sadd.with.overflow.i64(i64 %mv_6, i64 16)
-  %mt3 = extractvalue { i64, i1 } %mt2, 1
-  br i1 %mt3, label %m_ov_trap_1, label %m_ov_ok_0
-m_ov_trap_1:
-  call void @taut_rt_overflow_trap(i64 46)
-  unreachable
-m_ov_ok_0:
-  %mv_8 = extractvalue { i64, i1 } %mt2, 0
+  %mv_8 = add i64 %mv_6, 16
   %mv_9 = add i64 %mv_8, 0
-  %mt4 = inttoptr i64 %mv_9 to ptr
-  %mv_10 = load i64, ptr %mt4, align 1
+  %mt2 = inttoptr i64 %mv_9 to ptr
+  %mv_10 = load i64, ptr %mt2, align 1
   ret i64 %mv_10
 }
 
@@ -96,14 +86,7 @@ bb_2:
   br label %bb_3
 bb_3:
   %mv_6 = load i64, ptr %v_obj_0
-  %mt2 = call { i64, i1 } @llvm.sadd.with.overflow.i64(i64 %mv_6, i64 40)
-  %mt3 = extractvalue { i64, i1 } %mt2, 1
-  br i1 %mt3, label %m_ov_trap_1, label %m_ov_ok_0
-m_ov_trap_1:
-  call void @taut_rt_overflow_trap(i64 52)
-  unreachable
-m_ov_ok_0:
-  %mv_8 = extractvalue { i64, i1 } %mt2, 0
+  %mv_8 = add i64 %mv_6, 40
   ret i64 %mv_8
 }
 
@@ -143,62 +126,55 @@ endif_3:
   %t8 = load i64, ptr %ifres_3
   store i64 %t8, ptr %v_safe_n_4
   %t9 = load i64, ptr %v_safe_n_4
-  %t11 = call { i64, i1 } @llvm.sadd.with.overflow.i64(i64 %t9, i64 1)
-  %t12 = extractvalue { i64, i1 } %t11, 1
-  br i1 %t12, label %ov_trap_5, label %ov_ok_4
-ov_trap_5:
-  call void @taut_rt_overflow_trap(i64 60)
-  unreachable
-ov_ok_4:
-  %t10 = extractvalue { i64, i1 } %t11, 0
-  %t13 = call ptr @malloc(i64 %t10)
-  %t14 = ptrtoint ptr %t13 to i64
-  store i64 %t14, ptr %v_buf_5
-  %t15 = load i64, ptr %v_buf_5
-  %t16 = icmp eq i64 %t15, 0
-  %t17 = zext i1 %t16 to i64
-  %t18 = icmp ne i64 %t17, 0
-  br i1 %t18, label %then_6, label %else_7
-then_6:
-  %t19 = load i64, ptr %v_buf_5
-  ret i64 %t19
-else_7:
+  %t10 = add i64 %t9, 1
+  %t11 = call ptr @malloc(i64 %t10)
+  %t12 = ptrtoint ptr %t11 to i64
+  store i64 %t12, ptr %v_buf_5
+  %t13 = load i64, ptr %v_buf_5
+  %t14 = icmp eq i64 %t13, 0
+  %t15 = zext i1 %t14 to i64
+  %t16 = icmp ne i64 %t15, 0
+  br i1 %t16, label %then_4, label %else_5
+then_4:
+  %t17 = load i64, ptr %v_buf_5
+  ret i64 %t17
+else_5:
   store i64 0, ptr %ifres_6
-  br label %endif_8
-endif_8:
-  %t20 = load i64, ptr %ifres_6
-  %t21 = load i64, ptr %v_safe_n_4
-  %t22 = icmp sgt i64 %t21, 0
-  %t23 = zext i1 %t22 to i64
-  %t24 = icmp ne i64 %t23, 0
-  br i1 %t24, label %then_9, label %else_10
-then_9:
-  %t25 = load i64, ptr %v_buf_5
-  %t26 = inttoptr i64 %t25 to ptr
-  %t27 = load i64, ptr %v_obj_1
-  %t28 = call i64 @taut_fn_rt_obj_data(i64 %t27)
-  %t29 = inttoptr i64 %t28 to ptr
-  %t30 = load i64, ptr %v_safe_n_4
-  %t31 = call ptr @memcpy(ptr %t26, ptr %t29, i64 %t30)
-  %t32 = ptrtoint ptr %t31 to i64
-  store i64 %t32, ptr %ifres_7
-  br label %endif_11
-else_10:
+  br label %endif_6
+endif_6:
+  %t18 = load i64, ptr %ifres_6
+  %t19 = load i64, ptr %v_safe_n_4
+  %t20 = icmp sgt i64 %t19, 0
+  %t21 = zext i1 %t20 to i64
+  %t22 = icmp ne i64 %t21, 0
+  br i1 %t22, label %then_7, label %else_8
+then_7:
+  %t23 = load i64, ptr %v_buf_5
+  %t24 = inttoptr i64 %t23 to ptr
+  %t25 = load i64, ptr %v_obj_1
+  %t26 = call i64 @taut_fn_rt_obj_data(i64 %t25)
+  %t27 = inttoptr i64 %t26 to ptr
+  %t28 = load i64, ptr %v_safe_n_4
+  %t29 = call ptr @memcpy(ptr %t24, ptr %t27, i64 %t28)
+  %t30 = ptrtoint ptr %t29 to i64
+  store i64 %t30, ptr %ifres_7
+  br label %endif_9
+else_8:
   store i64 0, ptr %ifres_7
-  br label %endif_11
-endif_11:
-  %t33 = load i64, ptr %ifres_7
-  %t34 = load i64, ptr %v_buf_5
-  %t35 = load i64, ptr %v_safe_n_4
-  %t36 = mul i64 %t35, 1
-  %t37 = add i64 %t34, %t36
-  %t38 = trunc i64 0 to i8
-  %t39 = zext i8 %t38 to i64
-  %t40 = inttoptr i64 %t37 to ptr
-  %t41 = trunc i64 %t39 to i8
-  store i8 %t41, ptr %t40, align 1
-  %t42 = load i64, ptr %v_buf_5
-  ret i64 %t42
+  br label %endif_9
+endif_9:
+  %t31 = load i64, ptr %ifres_7
+  %t32 = load i64, ptr %v_buf_5
+  %t33 = load i64, ptr %v_safe_n_4
+  %t34 = mul i64 %t33, 1
+  %t35 = add i64 %t32, %t34
+  %t36 = trunc i64 0 to i8
+  %t37 = zext i8 %t36 to i64
+  %t38 = inttoptr i64 %t35 to ptr
+  %t39 = trunc i64 %t37 to i8
+  store i8 %t39, ptr %t38, align 1
+  %t40 = load i64, ptr %v_buf_5
+  ret i64 %t40
 }
 
 define internal i64 @taut_fn_rt_make_bytes(i64 %arg_0, i64 %arg_1) {
@@ -243,91 +219,77 @@ endif_3:
   %t6 = load i64, ptr %ifres_3
   store i64 %t6, ptr %v_safe_n_4
   %t7 = load i64, ptr %v_safe_n_4
-  %t9 = call { i64, i1 } @llvm.sadd.with.overflow.i64(i64 %t7, i64 7)
-  %t10 = extractvalue { i64, i1 } %t9, 1
-  br i1 %t10, label %ov_trap_5, label %ov_ok_4
-ov_trap_5:
-  call void @taut_rt_overflow_trap(i64 73)
-  unreachable
-ov_ok_4:
-  %t8 = extractvalue { i64, i1 } %t9, 0
-  %t11 = sdiv i64 %t8, 8
-  store i64 %t11, ptr %v_w_5
-  %t12 = load i64, ptr %v_w_5
-  %t13 = icmp slt i64 %t12, 1
-  %t14 = zext i1 %t13 to i64
-  %t15 = icmp ne i64 %t14, 0
-  br i1 %t15, label %then_6, label %else_7
-then_6:
+  %t8 = add i64 %t7, 7
+  %t9 = sdiv i64 %t8, 8
+  store i64 %t9, ptr %v_w_5
+  %t10 = load i64, ptr %v_w_5
+  %t11 = icmp slt i64 %t10, 1
+  %t12 = zext i1 %t11 to i64
+  %t13 = icmp ne i64 %t12, 0
+  br i1 %t13, label %then_4, label %else_5
+then_4:
   store i64 1, ptr %ifres_6
-  br label %endif_8
-else_7:
-  %t16 = load i64, ptr %v_w_5
-  store i64 %t16, ptr %ifres_6
-  br label %endif_8
-endif_8:
-  %t17 = load i64, ptr %ifres_6
-  store i64 %t17, ptr %v_words_7
-  %t18 = load i64, ptr %v_safe_n_4
-  %t19 = load i64, ptr %v_words_7
-  %t20 = call i64 @taut_rc_alloc_raw_abi(i64 10, i64 %t18, i64 %t19)
-  store i64 %t20, ptr %v_obj_8
-  %t21 = load i64, ptr %v_safe_n_4
-  %t22 = icmp sgt i64 %t21, 0
-  %t23 = zext i1 %t22 to i64
+  br label %endif_6
+else_5:
+  %t14 = load i64, ptr %v_w_5
+  store i64 %t14, ptr %ifres_6
+  br label %endif_6
+endif_6:
+  %t15 = load i64, ptr %ifres_6
+  store i64 %t15, ptr %v_words_7
+  %t16 = load i64, ptr %v_safe_n_4
+  %t17 = load i64, ptr %v_words_7
+  %t18 = call i64 @taut_rc_alloc_raw_abi(i64 10, i64 %t16, i64 %t17)
+  store i64 %t18, ptr %v_obj_8
+  %t19 = load i64, ptr %v_safe_n_4
+  %t20 = icmp sgt i64 %t19, 0
+  %t21 = zext i1 %t20 to i64
   store i64 0, ptr %and_10
+  %t22 = icmp ne i64 %t21, 0
+  br i1 %t22, label %and_rhs_7, label %and_end_8
+and_rhs_7:
+  %t23 = load i64, ptr %v_data_1
   %t24 = icmp ne i64 %t23, 0
-  br i1 %t24, label %and_rhs_9, label %and_end_10
-and_rhs_9:
-  %t25 = load i64, ptr %v_data_1
+  %t25 = zext i1 %t24 to i64
   %t26 = icmp ne i64 %t25, 0
   %t27 = zext i1 %t26 to i64
-  %t28 = icmp ne i64 %t27, 0
-  %t29 = zext i1 %t28 to i64
-  store i64 %t29, ptr %and_10
-  br label %and_end_10
-and_end_10:
-  %t30 = load i64, ptr %and_10
+  store i64 %t27, ptr %and_10
+  br label %and_end_8
+and_end_8:
+  %t28 = load i64, ptr %and_10
   store i64 0, ptr %and_9
+  %t29 = icmp ne i64 %t28, 0
+  br i1 %t29, label %and_rhs_9, label %and_end_10
+and_rhs_9:
+  %t30 = load i64, ptr %v_obj_8
   %t31 = icmp ne i64 %t30, 0
-  br i1 %t31, label %and_rhs_11, label %and_end_12
-and_rhs_11:
-  %t32 = load i64, ptr %v_obj_8
+  %t32 = zext i1 %t31 to i64
   %t33 = icmp ne i64 %t32, 0
   %t34 = zext i1 %t33 to i64
-  %t35 = icmp ne i64 %t34, 0
-  %t36 = zext i1 %t35 to i64
-  store i64 %t36, ptr %and_9
-  br label %and_end_12
-and_end_12:
-  %t37 = load i64, ptr %and_9
-  %t38 = icmp ne i64 %t37, 0
-  br i1 %t38, label %then_13, label %else_14
-then_13:
-  %t39 = load i64, ptr %v_obj_8
-  %t41 = call { i64, i1 } @llvm.sadd.with.overflow.i64(i64 %t39, i64 40)
-  %t42 = extractvalue { i64, i1 } %t41, 1
-  br i1 %t42, label %ov_trap_17, label %ov_ok_16
-ov_trap_17:
-  call void @taut_rt_overflow_trap(i64 78)
-  unreachable
-ov_ok_16:
-  %t40 = extractvalue { i64, i1 } %t41, 0
-  %t43 = inttoptr i64 %t40 to ptr
-  %t44 = load i64, ptr %v_data_1
-  %t45 = inttoptr i64 %t44 to ptr
-  %t46 = load i64, ptr %v_safe_n_4
-  %t47 = call ptr @memcpy(ptr %t43, ptr %t45, i64 %t46)
-  %t48 = ptrtoint ptr %t47 to i64
-  store i64 %t48, ptr %ifres_11
-  br label %endif_15
-else_14:
+  store i64 %t34, ptr %and_9
+  br label %and_end_10
+and_end_10:
+  %t35 = load i64, ptr %and_9
+  %t36 = icmp ne i64 %t35, 0
+  br i1 %t36, label %then_11, label %else_12
+then_11:
+  %t37 = load i64, ptr %v_obj_8
+  %t38 = add i64 %t37, 40
+  %t39 = inttoptr i64 %t38 to ptr
+  %t40 = load i64, ptr %v_data_1
+  %t41 = inttoptr i64 %t40 to ptr
+  %t42 = load i64, ptr %v_safe_n_4
+  %t43 = call ptr @memcpy(ptr %t39, ptr %t41, i64 %t42)
+  %t44 = ptrtoint ptr %t43 to i64
+  store i64 %t44, ptr %ifres_11
+  br label %endif_13
+else_12:
   store i64 0, ptr %ifres_11
-  br label %endif_15
-endif_15:
-  %t49 = load i64, ptr %ifres_11
-  %t50 = load i64, ptr %v_obj_8
-  ret i64 %t50
+  br label %endif_13
+endif_13:
+  %t45 = load i64, ptr %ifres_11
+  %t46 = load i64, ptr %v_obj_8
+  ret i64 %t46
 }
 
 define internal i64 @taut_fn_rt_open_files_table() {
@@ -501,256 +463,242 @@ else_5:
 endif_6:
   %t13 = load i64, ptr %ifres_4
   %t14 = load i64, ptr %v_orig_len_3
-  %t16 = call { i64, i1 } @llvm.sadd.with.overflow.i64(i64 %t14, i64 1)
-  %t17 = extractvalue { i64, i1 } %t16, 1
-  br i1 %t17, label %ov_trap_8, label %ov_ok_7
-ov_trap_8:
-  call void @taut_rt_overflow_trap(i64 113)
-  unreachable
-ov_ok_7:
-  %t15 = extractvalue { i64, i1 } %t16, 0
-  %t18 = call ptr @malloc(i64 %t15)
-  %t19 = ptrtoint ptr %t18 to i64
-  store i64 %t19, ptr %v_tmp_5
-  %t20 = load i64, ptr %v_tmp_5
-  %t21 = icmp eq i64 %t20, 0
-  %t22 = zext i1 %t21 to i64
-  %t23 = icmp ne i64 %t22, 0
-  br i1 %t23, label %then_9, label %else_10
-then_9:
+  %t15 = add i64 %t14, 1
+  %t16 = call ptr @malloc(i64 %t15)
+  %t17 = ptrtoint ptr %t16 to i64
+  store i64 %t17, ptr %v_tmp_5
+  %t18 = load i64, ptr %v_tmp_5
+  %t19 = icmp eq i64 %t18, 0
+  %t20 = zext i1 %t19 to i64
+  %t21 = icmp ne i64 %t20, 0
+  br i1 %t21, label %then_7, label %else_8
+then_7:
   ret i64 0
-else_10:
+else_8:
   store i64 0, ptr %ifres_6
-  br label %endif_11
-endif_11:
-  %t24 = load i64, ptr %ifres_6
-  %t25 = load i64, ptr %v_tmp_5
+  br label %endif_9
+endif_9:
+  %t22 = load i64, ptr %ifres_6
+  %t23 = load i64, ptr %v_tmp_5
+  %t24 = inttoptr i64 %t23 to ptr
+  %t25 = load i64, ptr %v_cpath_1
   %t26 = inttoptr i64 %t25 to ptr
-  %t27 = load i64, ptr %v_cpath_1
-  %t28 = inttoptr i64 %t27 to ptr
-  %t29 = load i64, ptr %v_orig_len_3
-  %t31 = call { i64, i1 } @llvm.sadd.with.overflow.i64(i64 %t29, i64 1)
-  %t32 = extractvalue { i64, i1 } %t31, 1
-  br i1 %t32, label %ov_trap_13, label %ov_ok_12
-ov_trap_13:
-  call void @taut_rt_overflow_trap(i64 115)
-  unreachable
-ov_ok_12:
-  %t30 = extractvalue { i64, i1 } %t31, 0
-  %t33 = call ptr @memcpy(ptr %t26, ptr %t28, i64 %t30)
-  %t34 = ptrtoint ptr %t33 to i64
-  %t35 = load i64, ptr %v_orig_len_3
-  store i64 %t35, ptr %v_n_7
-  br label %whdr_14
-whdr_14:
-  %t36 = load i64, ptr %v_n_7
-  %t37 = icmp sgt i64 %t36, 1
-  %t38 = zext i1 %t37 to i64
-  %t39 = icmp ne i64 %t38, 0
-  br i1 %t39, label %wbody_15, label %wexit_16
-wbody_15:
-  %t40 = load i64, ptr %v_tmp_5
-  %t41 = load i64, ptr %v_n_7
-  %t42 = sub nsw i64 %t41, 1
-  %t43 = mul i64 %t42, 1
-  %t44 = add i64 %t40, %t43
-  %t45 = inttoptr i64 %t44 to ptr
-  %t46 = load i8, ptr %t45, align 1
-  %t47 = zext i8 %t46 to i64
-  store i64 %t47, ptr %v_last_8
-  %t48 = load i64, ptr %v_last_8
-  %t49 = icmp eq i64 %t48, 47
-  %t50 = zext i1 %t49 to i64
+  %t27 = load i64, ptr %v_orig_len_3
+  %t28 = add i64 %t27, 1
+  %t29 = call ptr @memcpy(ptr %t24, ptr %t26, i64 %t28)
+  %t30 = ptrtoint ptr %t29 to i64
+  %t31 = load i64, ptr %v_orig_len_3
+  store i64 %t31, ptr %v_n_7
+  br label %whdr_10
+whdr_10:
+  %t32 = load i64, ptr %v_n_7
+  %t33 = icmp sgt i64 %t32, 1
+  %t34 = zext i1 %t33 to i64
+  %t35 = icmp ne i64 %t34, 0
+  br i1 %t35, label %wbody_11, label %wexit_12
+wbody_11:
+  %t36 = load i64, ptr %v_tmp_5
+  %t37 = load i64, ptr %v_n_7
+  %t38 = sub nsw i64 %t37, 1
+  %t39 = mul i64 %t38, 1
+  %t40 = add i64 %t36, %t39
+  %t41 = inttoptr i64 %t40 to ptr
+  %t42 = load i8, ptr %t41, align 1
+  %t43 = zext i8 %t42 to i64
+  store i64 %t43, ptr %v_last_8
+  %t44 = load i64, ptr %v_last_8
+  %t45 = icmp eq i64 %t44, 47
+  %t46 = zext i1 %t45 to i64
   store i64 1, ptr %or_9
+  %t47 = icmp ne i64 %t46, 0
+  br i1 %t47, label %or_end_14, label %or_rhs_13
+or_rhs_13:
+  %t48 = load i64, ptr %v_last_8
+  %t49 = icmp eq i64 %t48, 92
+  %t50 = zext i1 %t49 to i64
   %t51 = icmp ne i64 %t50, 0
-  br i1 %t51, label %or_end_18, label %or_rhs_17
-or_rhs_17:
-  %t52 = load i64, ptr %v_last_8
-  %t53 = icmp eq i64 %t52, 92
-  %t54 = zext i1 %t53 to i64
-  %t55 = icmp ne i64 %t54, 0
-  %t56 = zext i1 %t55 to i64
-  store i64 %t56, ptr %or_9
-  br label %or_end_18
-or_end_18:
-  %t57 = load i64, ptr %or_9
-  %t58 = icmp ne i64 %t57, 0
-  br i1 %t58, label %then_19, label %else_20
-then_19:
-  %t59 = load i64, ptr %v_n_7
-  %t60 = sub nsw i64 %t59, 1
-  store i64 %t60, ptr %v_n_7
-  %t61 = load i64, ptr %v_tmp_5
-  %t62 = load i64, ptr %v_n_7
-  %t63 = mul i64 %t62, 1
-  %t64 = add i64 %t61, %t63
-  %t65 = trunc i64 0 to i8
-  %t66 = zext i8 %t65 to i64
-  %t67 = inttoptr i64 %t64 to ptr
-  %t68 = trunc i64 %t66 to i8
-  store i8 %t68, ptr %t67, align 1
+  %t52 = zext i1 %t51 to i64
+  store i64 %t52, ptr %or_9
+  br label %or_end_14
+or_end_14:
+  %t53 = load i64, ptr %or_9
+  %t54 = icmp ne i64 %t53, 0
+  br i1 %t54, label %then_15, label %else_16
+then_15:
+  %t55 = load i64, ptr %v_n_7
+  %t56 = sub nsw i64 %t55, 1
+  store i64 %t56, ptr %v_n_7
+  %t57 = load i64, ptr %v_tmp_5
+  %t58 = load i64, ptr %v_n_7
+  %t59 = mul i64 %t58, 1
+  %t60 = add i64 %t57, %t59
+  %t61 = trunc i64 0 to i8
+  %t62 = zext i8 %t61 to i64
+  %t63 = inttoptr i64 %t60 to ptr
+  %t64 = trunc i64 %t62 to i8
+  store i8 %t64, ptr %t63, align 1
   store i64 0, ptr %ifres_10
-  br label %endif_21
-else_20:
-  br label %wexit_16
-endif_21:
-  %t69 = load i64, ptr %ifres_10
-  br label %whdr_14
-wexit_16:
+  br label %endif_17
+else_16:
+  br label %wexit_12
+endif_17:
+  %t65 = load i64, ptr %ifres_10
+  br label %whdr_10
+wexit_12:
   store i64 1, ptr %v_i_11
-  br label %whdr_22
-whdr_22:
-  %t70 = load i64, ptr %v_i_11
-  %t71 = load i64, ptr %v_n_7
-  %t72 = icmp slt i64 %t70, %t71
-  %t73 = zext i1 %t72 to i64
-  %t74 = icmp ne i64 %t73, 0
-  br i1 %t74, label %wbody_23, label %wexit_24
-wbody_23:
-  %t75 = load i64, ptr %v_tmp_5
-  %t76 = load i64, ptr %v_i_11
-  %t77 = mul i64 %t76, 1
-  %t78 = add i64 %t75, %t77
-  %t79 = inttoptr i64 %t78 to ptr
-  %t80 = load i8, ptr %t79, align 1
-  %t81 = zext i8 %t80 to i64
-  store i64 %t81, ptr %v_ch_12
-  %t82 = load i64, ptr %v_ch_12
-  %t83 = icmp eq i64 %t82, 47
-  %t84 = zext i1 %t83 to i64
+  br label %whdr_18
+whdr_18:
+  %t66 = load i64, ptr %v_i_11
+  %t67 = load i64, ptr %v_n_7
+  %t68 = icmp slt i64 %t66, %t67
+  %t69 = zext i1 %t68 to i64
+  %t70 = icmp ne i64 %t69, 0
+  br i1 %t70, label %wbody_19, label %wexit_20
+wbody_19:
+  %t71 = load i64, ptr %v_tmp_5
+  %t72 = load i64, ptr %v_i_11
+  %t73 = mul i64 %t72, 1
+  %t74 = add i64 %t71, %t73
+  %t75 = inttoptr i64 %t74 to ptr
+  %t76 = load i8, ptr %t75, align 1
+  %t77 = zext i8 %t76 to i64
+  store i64 %t77, ptr %v_ch_12
+  %t78 = load i64, ptr %v_ch_12
+  %t79 = icmp eq i64 %t78, 47
+  %t80 = zext i1 %t79 to i64
   store i64 1, ptr %or_13
+  %t81 = icmp ne i64 %t80, 0
+  br i1 %t81, label %or_end_22, label %or_rhs_21
+or_rhs_21:
+  %t82 = load i64, ptr %v_ch_12
+  %t83 = icmp eq i64 %t82, 92
+  %t84 = zext i1 %t83 to i64
   %t85 = icmp ne i64 %t84, 0
-  br i1 %t85, label %or_end_26, label %or_rhs_25
-or_rhs_25:
-  %t86 = load i64, ptr %v_ch_12
-  %t87 = icmp eq i64 %t86, 92
-  %t88 = zext i1 %t87 to i64
-  %t89 = icmp ne i64 %t88, 0
-  %t90 = zext i1 %t89 to i64
-  store i64 %t90, ptr %or_13
-  br label %or_end_26
-or_end_26:
-  %t91 = load i64, ptr %or_13
-  %t92 = icmp ne i64 %t91, 0
-  br i1 %t92, label %then_27, label %else_28
-then_27:
-  %t93 = load i64, ptr %v_n_7
-  %t94 = icmp sge i64 %t93, 2
-  %t95 = zext i1 %t94 to i64
+  %t86 = zext i1 %t85 to i64
+  store i64 %t86, ptr %or_13
+  br label %or_end_22
+or_end_22:
+  %t87 = load i64, ptr %or_13
+  %t88 = icmp ne i64 %t87, 0
+  br i1 %t88, label %then_23, label %else_24
+then_23:
+  %t89 = load i64, ptr %v_n_7
+  %t90 = icmp sge i64 %t89, 2
+  %t91 = zext i1 %t90 to i64
   store i64 0, ptr %and_16
+  %t92 = icmp ne i64 %t91, 0
+  br i1 %t92, label %and_rhs_26, label %and_end_27
+and_rhs_26:
+  %t93 = load i64, ptr %v_i_11
+  %t94 = icmp eq i64 %t93, 2
+  %t95 = zext i1 %t94 to i64
   %t96 = icmp ne i64 %t95, 0
-  br i1 %t96, label %and_rhs_30, label %and_end_31
-and_rhs_30:
-  %t97 = load i64, ptr %v_i_11
-  %t98 = icmp eq i64 %t97, 2
-  %t99 = zext i1 %t98 to i64
-  %t100 = icmp ne i64 %t99, 0
-  %t101 = zext i1 %t100 to i64
-  store i64 %t101, ptr %and_16
-  br label %and_end_31
-and_end_31:
-  %t102 = load i64, ptr %and_16
+  %t97 = zext i1 %t96 to i64
+  store i64 %t97, ptr %and_16
+  br label %and_end_27
+and_end_27:
+  %t98 = load i64, ptr %and_16
   store i64 0, ptr %and_15
-  %t103 = icmp ne i64 %t102, 0
-  br i1 %t103, label %and_rhs_32, label %and_end_33
-and_rhs_32:
-  %t104 = load i64, ptr %v_tmp_5
-  %t105 = mul i64 1, 1
-  %t106 = add i64 %t104, %t105
-  %t107 = inttoptr i64 %t106 to ptr
-  %t108 = load i8, ptr %t107, align 1
-  %t109 = zext i8 %t108 to i64
-  %t110 = icmp eq i64 %t109, 58
-  %t111 = zext i1 %t110 to i64
-  %t112 = icmp ne i64 %t111, 0
-  %t113 = zext i1 %t112 to i64
-  store i64 %t113, ptr %and_15
-  br label %and_end_33
-and_end_33:
-  %t114 = load i64, ptr %and_15
-  store i64 %t114, ptr %v_skip_drive_17
-  %t115 = load i64, ptr %v_skip_drive_17
-  %t117 = icmp eq i64 %t115, 0
-  %t116 = zext i1 %t117 to i64
-  %t118 = icmp ne i64 %t116, 0
-  br i1 %t118, label %then_34, label %else_35
-then_34:
-  %t119 = load i64, ptr %v_tmp_5
-  %t120 = load i64, ptr %v_i_11
-  %t121 = mul i64 %t120, 1
-  %t122 = add i64 %t119, %t121
-  %t123 = trunc i64 0 to i8
-  %t124 = zext i8 %t123 to i64
-  %t125 = inttoptr i64 %t122 to ptr
-  %t126 = trunc i64 %t124 to i8
-  store i8 %t126, ptr %t125, align 1
-  %t127 = load i64, ptr %v_tmp_5
-  %t128 = call i64 @taut_fn_pal_mkdir(i64 %t127)
-  %t129 = load i64, ptr %v_tmp_5
-  %t130 = load i64, ptr %v_i_11
-  %t131 = mul i64 %t130, 1
-  %t132 = add i64 %t129, %t131
-  %t133 = load i64, ptr %v_ch_12
-  %t134 = trunc i64 %t133 to i8
-  %t135 = zext i8 %t134 to i64
-  %t136 = inttoptr i64 %t132 to ptr
-  %t137 = trunc i64 %t135 to i8
-  store i8 %t137, ptr %t136, align 1
+  %t99 = icmp ne i64 %t98, 0
+  br i1 %t99, label %and_rhs_28, label %and_end_29
+and_rhs_28:
+  %t100 = load i64, ptr %v_tmp_5
+  %t101 = mul i64 1, 1
+  %t102 = add i64 %t100, %t101
+  %t103 = inttoptr i64 %t102 to ptr
+  %t104 = load i8, ptr %t103, align 1
+  %t105 = zext i8 %t104 to i64
+  %t106 = icmp eq i64 %t105, 58
+  %t107 = zext i1 %t106 to i64
+  %t108 = icmp ne i64 %t107, 0
+  %t109 = zext i1 %t108 to i64
+  store i64 %t109, ptr %and_15
+  br label %and_end_29
+and_end_29:
+  %t110 = load i64, ptr %and_15
+  store i64 %t110, ptr %v_skip_drive_17
+  %t111 = load i64, ptr %v_skip_drive_17
+  %t113 = icmp eq i64 %t111, 0
+  %t112 = zext i1 %t113 to i64
+  %t114 = icmp ne i64 %t112, 0
+  br i1 %t114, label %then_30, label %else_31
+then_30:
+  %t115 = load i64, ptr %v_tmp_5
+  %t116 = load i64, ptr %v_i_11
+  %t117 = mul i64 %t116, 1
+  %t118 = add i64 %t115, %t117
+  %t119 = trunc i64 0 to i8
+  %t120 = zext i8 %t119 to i64
+  %t121 = inttoptr i64 %t118 to ptr
+  %t122 = trunc i64 %t120 to i8
+  store i8 %t122, ptr %t121, align 1
+  %t123 = load i64, ptr %v_tmp_5
+  %t124 = call i64 @taut_fn_pal_mkdir(i64 %t123)
+  %t125 = load i64, ptr %v_tmp_5
+  %t126 = load i64, ptr %v_i_11
+  %t127 = mul i64 %t126, 1
+  %t128 = add i64 %t125, %t127
+  %t129 = load i64, ptr %v_ch_12
+  %t130 = trunc i64 %t129 to i8
+  %t131 = zext i8 %t130 to i64
+  %t132 = inttoptr i64 %t128 to ptr
+  %t133 = trunc i64 %t131 to i8
+  store i8 %t133, ptr %t132, align 1
   store i64 0, ptr %ifres_18
-  br label %endif_36
-else_35:
+  br label %endif_32
+else_31:
   store i64 0, ptr %ifres_18
-  br label %endif_36
-endif_36:
-  %t138 = load i64, ptr %ifres_18
-  store i64 %t138, ptr %ifres_14
-  br label %endif_29
-else_28:
+  br label %endif_32
+endif_32:
+  %t134 = load i64, ptr %ifres_18
+  store i64 %t134, ptr %ifres_14
+  br label %endif_25
+else_24:
   store i64 0, ptr %ifres_14
-  br label %endif_29
-endif_29:
-  %t139 = load i64, ptr %ifres_14
-  %t140 = load i64, ptr %v_i_11
-  %t141 = add nsw i64 %t140, 1
-  store i64 %t141, ptr %v_i_11
-  br label %whdr_22
-wexit_24:
-  %t142 = load i64, ptr %v_tmp_5
-  %t143 = call i64 @taut_fn_pal_mkdir(i64 %t142)
-  store i64 %t143, ptr %v_mk_ok_19
-  %t144 = load i64, ptr %v_mk_ok_19
-  %t145 = icmp ne i64 %t144, 0
-  %t146 = zext i1 %t145 to i64
+  br label %endif_25
+endif_25:
+  %t135 = load i64, ptr %ifres_14
+  %t136 = load i64, ptr %v_i_11
+  %t137 = add nsw i64 %t136, 1
+  store i64 %t137, ptr %v_i_11
+  br label %whdr_18
+wexit_20:
+  %t138 = load i64, ptr %v_tmp_5
+  %t139 = call i64 @taut_fn_pal_mkdir(i64 %t138)
+  store i64 %t139, ptr %v_mk_ok_19
+  %t140 = load i64, ptr %v_mk_ok_19
+  %t141 = icmp ne i64 %t140, 0
+  %t142 = zext i1 %t141 to i64
   store i64 1, ptr %or_20
-  %t147 = icmp ne i64 %t146, 0
-  br i1 %t147, label %or_end_38, label %or_rhs_37
-or_rhs_37:
-  %t148 = load i64, ptr %v_tmp_5
-  %t149 = call i64 @taut_fn_pal_path_exists(i64 %t148)
-  %t150 = icmp ne i64 %t149, 0
-  %t151 = zext i1 %t150 to i64
-  %t152 = icmp ne i64 %t151, 0
-  %t153 = zext i1 %t152 to i64
-  store i64 %t153, ptr %or_20
-  br label %or_end_38
-or_end_38:
-  %t154 = load i64, ptr %or_20
-  %t155 = icmp ne i64 %t154, 0
-  br i1 %t155, label %then_39, label %else_40
-then_39:
+  %t143 = icmp ne i64 %t142, 0
+  br i1 %t143, label %or_end_34, label %or_rhs_33
+or_rhs_33:
+  %t144 = load i64, ptr %v_tmp_5
+  %t145 = call i64 @taut_fn_pal_path_exists(i64 %t144)
+  %t146 = icmp ne i64 %t145, 0
+  %t147 = zext i1 %t146 to i64
+  %t148 = icmp ne i64 %t147, 0
+  %t149 = zext i1 %t148 to i64
+  store i64 %t149, ptr %or_20
+  br label %or_end_34
+or_end_34:
+  %t150 = load i64, ptr %or_20
+  %t151 = icmp ne i64 %t150, 0
+  br i1 %t151, label %then_35, label %else_36
+then_35:
   store i64 1, ptr %ifres_21
-  br label %endif_41
-else_40:
+  br label %endif_37
+else_36:
   store i64 0, ptr %ifres_21
-  br label %endif_41
-endif_41:
-  %t156 = load i64, ptr %ifres_21
-  store i64 %t156, ptr %v_ok_22
-  %t157 = load i64, ptr %v_tmp_5
-  %t158 = inttoptr i64 %t157 to ptr
-  call void @free(ptr %t158)
-  %t159 = load i64, ptr %v_ok_22
-  ret i64 %t159
+  br label %endif_37
+endif_37:
+  %t152 = load i64, ptr %ifres_21
+  store i64 %t152, ptr %v_ok_22
+  %t153 = load i64, ptr %v_tmp_5
+  %t154 = inttoptr i64 %t153 to ptr
+  call void @free(ptr %t154)
+  %t155 = load i64, ptr %v_ok_22
+  ret i64 %t155
 }
 
 define internal i64 @taut_fn_rt_ensure_parent_dirs_cstr(i64 %arg_0) {
@@ -854,59 +802,52 @@ wexit_6:
   br i1 %t41, label %then_12, label %else_13
 then_12:
   %t42 = load i64, ptr %v_last_slash_4
-  %t44 = call { i64, i1 } @llvm.sadd.with.overflow.i64(i64 %t42, i64 1)
-  %t45 = extractvalue { i64, i1 } %t44, 1
-  br i1 %t45, label %ov_trap_16, label %ov_ok_15
-ov_trap_16:
-  call void @taut_rt_overflow_trap(i64 161)
-  unreachable
-ov_ok_15:
-  %t43 = extractvalue { i64, i1 } %t44, 0
-  %t46 = call ptr @malloc(i64 %t43)
-  %t47 = ptrtoint ptr %t46 to i64
-  store i64 %t47, ptr %v_dir_10
-  %t48 = load i64, ptr %v_dir_10
+  %t43 = add i64 %t42, 1
+  %t44 = call ptr @malloc(i64 %t43)
+  %t45 = ptrtoint ptr %t44 to i64
+  store i64 %t45, ptr %v_dir_10
+  %t46 = load i64, ptr %v_dir_10
+  %t47 = icmp ne i64 %t46, 0
+  %t48 = zext i1 %t47 to i64
   %t49 = icmp ne i64 %t48, 0
-  %t50 = zext i1 %t49 to i64
-  %t51 = icmp ne i64 %t50, 0
-  br i1 %t51, label %then_17, label %else_18
-then_17:
-  %t52 = load i64, ptr %v_dir_10
+  br i1 %t49, label %then_15, label %else_16
+then_15:
+  %t50 = load i64, ptr %v_dir_10
+  %t51 = inttoptr i64 %t50 to ptr
+  %t52 = load i64, ptr %v_cpath_1
   %t53 = inttoptr i64 %t52 to ptr
-  %t54 = load i64, ptr %v_cpath_1
-  %t55 = inttoptr i64 %t54 to ptr
-  %t56 = load i64, ptr %v_last_slash_4
-  %t57 = call ptr @memcpy(ptr %t53, ptr %t55, i64 %t56)
-  %t58 = ptrtoint ptr %t57 to i64
-  %t59 = load i64, ptr %v_dir_10
-  %t60 = load i64, ptr %v_last_slash_4
-  %t61 = mul i64 %t60, 1
-  %t62 = add i64 %t59, %t61
-  %t63 = trunc i64 0 to i8
-  %t64 = zext i8 %t63 to i64
-  %t65 = inttoptr i64 %t62 to ptr
-  %t66 = trunc i64 %t64 to i8
-  store i8 %t66, ptr %t65, align 1
+  %t54 = load i64, ptr %v_last_slash_4
+  %t55 = call ptr @memcpy(ptr %t51, ptr %t53, i64 %t54)
+  %t56 = ptrtoint ptr %t55 to i64
+  %t57 = load i64, ptr %v_dir_10
+  %t58 = load i64, ptr %v_last_slash_4
+  %t59 = mul i64 %t58, 1
+  %t60 = add i64 %t57, %t59
+  %t61 = trunc i64 0 to i8
+  %t62 = zext i8 %t61 to i64
+  %t63 = inttoptr i64 %t60 to ptr
+  %t64 = trunc i64 %t62 to i8
+  store i8 %t64, ptr %t63, align 1
+  %t65 = load i64, ptr %v_dir_10
+  %t66 = call i64 @taut_fn_rt_mkdir_p_cstr(i64 %t65)
   %t67 = load i64, ptr %v_dir_10
-  %t68 = call i64 @taut_fn_rt_mkdir_p_cstr(i64 %t67)
-  %t69 = load i64, ptr %v_dir_10
-  %t70 = inttoptr i64 %t69 to ptr
-  call void @free(ptr %t70)
+  %t68 = inttoptr i64 %t67 to ptr
+  call void @free(ptr %t68)
   store i64 0, ptr %ifres_11
-  br label %endif_19
-else_18:
+  br label %endif_17
+else_16:
   store i64 0, ptr %ifres_11
-  br label %endif_19
-endif_19:
-  %t71 = load i64, ptr %ifres_11
-  store i64 %t71, ptr %ifres_9
+  br label %endif_17
+endif_17:
+  %t69 = load i64, ptr %ifres_11
+  store i64 %t69, ptr %ifres_9
   br label %endif_14
 else_13:
   store i64 0, ptr %ifres_9
   br label %endif_14
 endif_14:
-  %t72 = load i64, ptr %ifres_9
-  ret i64 %t72
+  %t70 = load i64, ptr %ifres_9
+  ret i64 %t70
 }
 
 define internal i64 @taut_fn_rt_time_now_ns() {
@@ -1615,116 +1556,95 @@ whdr_13:
   br i1 %t51, label %wbody_14, label %wexit_15
 wbody_14:
   %t52 = load i64, ptr %v_n_10
-  %t54 = call { i64, i1 } @llvm.sadd.with.overflow.i64(i64 %t52, i64 4096)
-  %t55 = extractvalue { i64, i1 } %t54, 1
-  br i1 %t55, label %ov_trap_17, label %ov_ok_16
-ov_trap_17:
-  call void @taut_rt_overflow_trap(i64 320)
-  unreachable
-ov_ok_16:
-  %t53 = extractvalue { i64, i1 } %t54, 0
-  %t56 = load i64, ptr %v_cap_9
-  %t57 = icmp sgt i64 %t53, %t56
-  %t58 = zext i1 %t57 to i64
-  %t59 = icmp ne i64 %t58, 0
-  br i1 %t59, label %then_18, label %else_19
-then_18:
-  %t60 = load i64, ptr %v_cap_9
-  %t62 = call { i64, i1 } @llvm.smul.with.overflow.i64(i64 %t60, i64 2)
-  %t63 = extractvalue { i64, i1 } %t62, 1
-  br i1 %t63, label %ov_trap_22, label %ov_ok_21
-ov_trap_22:
-  call void @taut_rt_overflow_trap(i64 321)
-  unreachable
-ov_ok_21:
-  %t61 = extractvalue { i64, i1 } %t62, 0
-  store i64 %t61, ptr %v_next_cap_14
-  %t64 = load i64, ptr %v_buf_11
-  %t65 = inttoptr i64 %t64 to ptr
-  %t66 = load i64, ptr %v_next_cap_14
-  %t67 = call ptr @realloc(ptr %t65, i64 %t66)
-  %t68 = ptrtoint ptr %t67 to i64
-  store i64 %t68, ptr %v_nb_15
-  %t69 = load i64, ptr %v_nb_15
-  %t70 = icmp eq i64 %t69, 0
-  %t71 = zext i1 %t70 to i64
-  %t72 = icmp ne i64 %t71, 0
-  br i1 %t72, label %then_23, label %else_24
-then_23:
-  %t73 = load i64, ptr %v_buf_11
-  %t74 = inttoptr i64 %t73 to ptr
-  call void @free(ptr %t74)
-  %t75 = load i64, ptr %v_fp_4
-  %t76 = inttoptr i64 %t75 to ptr
-  %t77 = call i32 @fclose(ptr %t76)
-  %t78 = sext i32 %t77 to i64
+  %t53 = add i64 %t52, 4096
+  %t54 = load i64, ptr %v_cap_9
+  %t55 = icmp sgt i64 %t53, %t54
+  %t56 = zext i1 %t55 to i64
+  %t57 = icmp ne i64 %t56, 0
+  br i1 %t57, label %then_16, label %else_17
+then_16:
+  %t58 = load i64, ptr %v_cap_9
+  %t59 = mul i64 %t58, 2
+  store i64 %t59, ptr %v_next_cap_14
+  %t60 = load i64, ptr %v_buf_11
+  %t61 = inttoptr i64 %t60 to ptr
+  %t62 = load i64, ptr %v_next_cap_14
+  %t63 = call ptr @realloc(ptr %t61, i64 %t62)
+  %t64 = ptrtoint ptr %t63 to i64
+  store i64 %t64, ptr %v_nb_15
+  %t65 = load i64, ptr %v_nb_15
+  %t66 = icmp eq i64 %t65, 0
+  %t67 = zext i1 %t66 to i64
+  %t68 = icmp ne i64 %t67, 0
+  br i1 %t68, label %then_19, label %else_20
+then_19:
+  %t69 = load i64, ptr %v_buf_11
+  %t70 = inttoptr i64 %t69 to ptr
+  call void @free(ptr %t70)
+  %t71 = load i64, ptr %v_fp_4
+  %t72 = inttoptr i64 %t71 to ptr
+  %t73 = call i32 @fclose(ptr %t72)
+  %t74 = sext i32 %t73 to i64
   store i64 0, ptr @taut_static_tls_file_ok
-  %t79 = call i64 @taut_text_new(i64 0, i64 0)
-  ret i64 %t79
-else_24:
+  %t75 = call i64 @taut_text_new(i64 0, i64 0)
+  ret i64 %t75
+else_20:
   store i64 0, ptr %ifres_16
-  br label %endif_25
-endif_25:
-  %t80 = load i64, ptr %ifres_16
-  %t81 = load i64, ptr %v_nb_15
-  store i64 %t81, ptr %v_buf_11
-  %t82 = load i64, ptr %v_next_cap_14
-  store i64 %t82, ptr %v_cap_9
-  store i64 %t80, ptr %ifres_13
-  br label %endif_20
-else_19:
+  br label %endif_21
+endif_21:
+  %t76 = load i64, ptr %ifres_16
+  %t77 = load i64, ptr %v_nb_15
+  store i64 %t77, ptr %v_buf_11
+  %t78 = load i64, ptr %v_next_cap_14
+  store i64 %t78, ptr %v_cap_9
+  store i64 %t76, ptr %ifres_13
+  br label %endif_18
+else_17:
   store i64 0, ptr %ifres_13
-  br label %endif_20
-endif_20:
-  %t83 = load i64, ptr %ifres_13
-  %t84 = load i64, ptr %v_buf_11
-  %t85 = load i64, ptr %v_n_10
-  %t86 = mul i64 %t85, 1
-  %t87 = add i64 %t84, %t86
-  %t88 = inttoptr i64 %t87 to ptr
-  %t89 = load i64, ptr %v_fp_4
-  %t90 = inttoptr i64 %t89 to ptr
-  %t91 = call i64 @fread(ptr %t88, i64 1, i64 4096, ptr %t90)
-  store i64 %t91, ptr %v_got_17
-  %t92 = load i64, ptr %v_got_17
-  %t93 = icmp sle i64 %t92, 0
-  %t94 = zext i1 %t93 to i64
-  %t95 = icmp ne i64 %t94, 0
-  br i1 %t95, label %then_26, label %else_27
-then_26:
+  br label %endif_18
+endif_18:
+  %t79 = load i64, ptr %ifres_13
+  %t80 = load i64, ptr %v_buf_11
+  %t81 = load i64, ptr %v_n_10
+  %t82 = mul i64 %t81, 1
+  %t83 = add i64 %t80, %t82
+  %t84 = inttoptr i64 %t83 to ptr
+  %t85 = load i64, ptr %v_fp_4
+  %t86 = inttoptr i64 %t85 to ptr
+  %t87 = call i64 @fread(ptr %t84, i64 1, i64 4096, ptr %t86)
+  store i64 %t87, ptr %v_got_17
+  %t88 = load i64, ptr %v_got_17
+  %t89 = icmp sle i64 %t88, 0
+  %t90 = zext i1 %t89 to i64
+  %t91 = icmp ne i64 %t90, 0
+  br i1 %t91, label %then_22, label %else_23
+then_22:
   br label %wexit_15
-else_27:
+else_23:
   store i64 0, ptr %ifres_18
-  br label %endif_28
-endif_28:
-  %t96 = load i64, ptr %ifres_18
-  %t97 = load i64, ptr %v_got_17
-  %t98 = load i64, ptr %v_n_10
-  %t100 = call { i64, i1 } @llvm.sadd.with.overflow.i64(i64 %t98, i64 %t97)
-  %t101 = extractvalue { i64, i1 } %t100, 1
-  br i1 %t101, label %ov_trap_30, label %ov_ok_29
-ov_trap_30:
-  call void @taut_rt_overflow_trap(i64 334)
-  unreachable
-ov_ok_29:
-  %t99 = extractvalue { i64, i1 } %t100, 0
-  store i64 %t99, ptr %v_n_10
+  br label %endif_24
+endif_24:
+  %t92 = load i64, ptr %ifres_18
+  %t93 = load i64, ptr %v_got_17
+  %t94 = load i64, ptr %v_n_10
+  %t95 = add i64 %t94, %t93
+  store i64 %t95, ptr %v_n_10
   br label %whdr_13
 wexit_15:
-  %t102 = load i64, ptr %v_fp_4
-  %t103 = inttoptr i64 %t102 to ptr
-  %t104 = call i32 @fclose(ptr %t103)
-  %t105 = sext i32 %t104 to i64
+  %t96 = load i64, ptr %v_fp_4
+  %t97 = inttoptr i64 %t96 to ptr
+  %t98 = call i32 @fclose(ptr %t97)
+  %t99 = sext i32 %t98 to i64
   store i64 1, ptr @taut_static_tls_file_ok
-  %t106 = load i64, ptr %v_buf_11
-  %t107 = load i64, ptr %v_n_10
-  %t108 = call i64 @taut_text_new(i64 %t106, i64 %t107)
-  store i64 %t108, ptr %v_out_19
-  %t109 = load i64, ptr %v_buf_11
-  %t110 = inttoptr i64 %t109 to ptr
-  call void @free(ptr %t110)
-  %t111 = load i64, ptr %v_out_19
-  ret i64 %t111
+  %t100 = load i64, ptr %v_buf_11
+  %t101 = load i64, ptr %v_n_10
+  %t102 = call i64 @taut_text_new(i64 %t100, i64 %t101)
+  store i64 %t102, ptr %v_out_19
+  %t103 = load i64, ptr %v_buf_11
+  %t104 = inttoptr i64 %t103 to ptr
+  call void @free(ptr %t104)
+  %t105 = load i64, ptr %v_out_19
+  ret i64 %t105
 }
 
 define i64 @taut_sys_read_file(i64 %c_arg_0) {
@@ -1986,116 +1906,95 @@ whdr_10:
   br i1 %t32, label %wbody_11, label %wexit_12
 wbody_11:
   %t33 = load i64, ptr %v_n_7
-  %t35 = call { i64, i1 } @llvm.sadd.with.overflow.i64(i64 %t33, i64 4096)
-  %t36 = extractvalue { i64, i1 } %t35, 1
-  br i1 %t36, label %ov_trap_14, label %ov_ok_13
-ov_trap_14:
-  call void @taut_rt_overflow_trap(i64 396)
-  unreachable
-ov_ok_13:
-  %t34 = extractvalue { i64, i1 } %t35, 0
-  %t37 = load i64, ptr %v_cap_6
-  %t38 = icmp sgt i64 %t34, %t37
-  %t39 = zext i1 %t38 to i64
-  %t40 = icmp ne i64 %t39, 0
-  br i1 %t40, label %then_15, label %else_16
-then_15:
-  %t41 = load i64, ptr %v_cap_6
-  %t43 = call { i64, i1 } @llvm.smul.with.overflow.i64(i64 %t41, i64 2)
-  %t44 = extractvalue { i64, i1 } %t43, 1
-  br i1 %t44, label %ov_trap_19, label %ov_ok_18
-ov_trap_19:
-  call void @taut_rt_overflow_trap(i64 397)
-  unreachable
-ov_ok_18:
-  %t42 = extractvalue { i64, i1 } %t43, 0
-  store i64 %t42, ptr %v_next_cap_11
-  %t45 = load i64, ptr %v_buf_8
-  %t46 = inttoptr i64 %t45 to ptr
-  %t47 = load i64, ptr %v_next_cap_11
-  %t48 = call ptr @realloc(ptr %t46, i64 %t47)
-  %t49 = ptrtoint ptr %t48 to i64
-  store i64 %t49, ptr %v_nb_12
-  %t50 = load i64, ptr %v_nb_12
-  %t51 = icmp eq i64 %t50, 0
-  %t52 = zext i1 %t51 to i64
-  %t53 = icmp ne i64 %t52, 0
-  br i1 %t53, label %then_20, label %else_21
-then_20:
-  %t54 = load i64, ptr %v_buf_8
-  %t55 = inttoptr i64 %t54 to ptr
-  call void @free(ptr %t55)
-  %t56 = load i64, ptr %v_fp_4
-  %t57 = inttoptr i64 %t56 to ptr
-  %t58 = call i32 @fclose(ptr %t57)
-  %t59 = sext i32 %t58 to i64
+  %t34 = add i64 %t33, 4096
+  %t35 = load i64, ptr %v_cap_6
+  %t36 = icmp sgt i64 %t34, %t35
+  %t37 = zext i1 %t36 to i64
+  %t38 = icmp ne i64 %t37, 0
+  br i1 %t38, label %then_13, label %else_14
+then_13:
+  %t39 = load i64, ptr %v_cap_6
+  %t40 = mul i64 %t39, 2
+  store i64 %t40, ptr %v_next_cap_11
+  %t41 = load i64, ptr %v_buf_8
+  %t42 = inttoptr i64 %t41 to ptr
+  %t43 = load i64, ptr %v_next_cap_11
+  %t44 = call ptr @realloc(ptr %t42, i64 %t43)
+  %t45 = ptrtoint ptr %t44 to i64
+  store i64 %t45, ptr %v_nb_12
+  %t46 = load i64, ptr %v_nb_12
+  %t47 = icmp eq i64 %t46, 0
+  %t48 = zext i1 %t47 to i64
+  %t49 = icmp ne i64 %t48, 0
+  br i1 %t49, label %then_16, label %else_17
+then_16:
+  %t50 = load i64, ptr %v_buf_8
+  %t51 = inttoptr i64 %t50 to ptr
+  call void @free(ptr %t51)
+  %t52 = load i64, ptr %v_fp_4
+  %t53 = inttoptr i64 %t52 to ptr
+  %t54 = call i32 @fclose(ptr %t53)
+  %t55 = sext i32 %t54 to i64
   store i64 0, ptr @taut_static_tls_file_ok
-  %t60 = call i64 @taut_fn_rt_make_bytes(i64 0, i64 0)
-  ret i64 %t60
-else_21:
+  %t56 = call i64 @taut_fn_rt_make_bytes(i64 0, i64 0)
+  ret i64 %t56
+else_17:
   store i64 0, ptr %ifres_13
-  br label %endif_22
-endif_22:
-  %t61 = load i64, ptr %ifres_13
-  %t62 = load i64, ptr %v_nb_12
-  store i64 %t62, ptr %v_buf_8
-  %t63 = load i64, ptr %v_next_cap_11
-  store i64 %t63, ptr %v_cap_6
-  store i64 %t61, ptr %ifres_10
-  br label %endif_17
-else_16:
+  br label %endif_18
+endif_18:
+  %t57 = load i64, ptr %ifres_13
+  %t58 = load i64, ptr %v_nb_12
+  store i64 %t58, ptr %v_buf_8
+  %t59 = load i64, ptr %v_next_cap_11
+  store i64 %t59, ptr %v_cap_6
+  store i64 %t57, ptr %ifres_10
+  br label %endif_15
+else_14:
   store i64 0, ptr %ifres_10
-  br label %endif_17
-endif_17:
-  %t64 = load i64, ptr %ifres_10
-  %t65 = load i64, ptr %v_buf_8
-  %t66 = load i64, ptr %v_n_7
-  %t67 = mul i64 %t66, 1
-  %t68 = add i64 %t65, %t67
-  %t69 = inttoptr i64 %t68 to ptr
-  %t70 = load i64, ptr %v_fp_4
-  %t71 = inttoptr i64 %t70 to ptr
-  %t72 = call i64 @fread(ptr %t69, i64 1, i64 4096, ptr %t71)
-  store i64 %t72, ptr %v_got_14
-  %t73 = load i64, ptr %v_got_14
-  %t74 = icmp sle i64 %t73, 0
-  %t75 = zext i1 %t74 to i64
-  %t76 = icmp ne i64 %t75, 0
-  br i1 %t76, label %then_23, label %else_24
-then_23:
+  br label %endif_15
+endif_15:
+  %t60 = load i64, ptr %ifres_10
+  %t61 = load i64, ptr %v_buf_8
+  %t62 = load i64, ptr %v_n_7
+  %t63 = mul i64 %t62, 1
+  %t64 = add i64 %t61, %t63
+  %t65 = inttoptr i64 %t64 to ptr
+  %t66 = load i64, ptr %v_fp_4
+  %t67 = inttoptr i64 %t66 to ptr
+  %t68 = call i64 @fread(ptr %t65, i64 1, i64 4096, ptr %t67)
+  store i64 %t68, ptr %v_got_14
+  %t69 = load i64, ptr %v_got_14
+  %t70 = icmp sle i64 %t69, 0
+  %t71 = zext i1 %t70 to i64
+  %t72 = icmp ne i64 %t71, 0
+  br i1 %t72, label %then_19, label %else_20
+then_19:
   br label %wexit_12
-else_24:
+else_20:
   store i64 0, ptr %ifres_15
-  br label %endif_25
-endif_25:
-  %t77 = load i64, ptr %ifres_15
-  %t78 = load i64, ptr %v_got_14
-  %t79 = load i64, ptr %v_n_7
-  %t81 = call { i64, i1 } @llvm.sadd.with.overflow.i64(i64 %t79, i64 %t78)
-  %t82 = extractvalue { i64, i1 } %t81, 1
-  br i1 %t82, label %ov_trap_27, label %ov_ok_26
-ov_trap_27:
-  call void @taut_rt_overflow_trap(i64 410)
-  unreachable
-ov_ok_26:
-  %t80 = extractvalue { i64, i1 } %t81, 0
-  store i64 %t80, ptr %v_n_7
+  br label %endif_21
+endif_21:
+  %t73 = load i64, ptr %ifres_15
+  %t74 = load i64, ptr %v_got_14
+  %t75 = load i64, ptr %v_n_7
+  %t76 = add i64 %t75, %t74
+  store i64 %t76, ptr %v_n_7
   br label %whdr_10
 wexit_12:
-  %t83 = load i64, ptr %v_fp_4
-  %t84 = inttoptr i64 %t83 to ptr
-  %t85 = call i32 @fclose(ptr %t84)
-  %t86 = sext i32 %t85 to i64
+  %t77 = load i64, ptr %v_fp_4
+  %t78 = inttoptr i64 %t77 to ptr
+  %t79 = call i32 @fclose(ptr %t78)
+  %t80 = sext i32 %t79 to i64
   store i64 1, ptr @taut_static_tls_file_ok
-  %t87 = load i64, ptr %v_buf_8
-  %t88 = load i64, ptr %v_n_7
-  %t89 = call i64 @taut_fn_rt_make_bytes(i64 %t87, i64 %t88)
-  store i64 %t89, ptr %v_out_16
-  %t90 = load i64, ptr %v_buf_8
-  %t91 = inttoptr i64 %t90 to ptr
-  call void @free(ptr %t91)
-  %t92 = load i64, ptr %v_out_16
-  ret i64 %t92
+  %t81 = load i64, ptr %v_buf_8
+  %t82 = load i64, ptr %v_n_7
+  %t83 = call i64 @taut_fn_rt_make_bytes(i64 %t81, i64 %t82)
+  store i64 %t83, ptr %v_out_16
+  %t84 = load i64, ptr %v_buf_8
+  %t85 = inttoptr i64 %t84 to ptr
+  call void @free(ptr %t85)
+  %t86 = load i64, ptr %v_out_16
+  ret i64 %t86
 }
 
 define i64 @taut_sys_fs_read_file_bytes(i64 %c_arg_0) {
@@ -2756,42 +2655,35 @@ wbody_26:
   %t63 = load i64, ptr %v_tbl_13
   %t64 = load i64, ptr %v_i_15
   %t65 = mul nsw i64 %t64, 8
-  %t67 = call { i64, i1 } @llvm.sadd.with.overflow.i64(i64 %t63, i64 %t65)
-  %t68 = extractvalue { i64, i1 } %t67, 1
-  br i1 %t68, label %ov_trap_29, label %ov_ok_28
-ov_trap_29:
-  call void @taut_rt_overflow_trap(i64 510)
-  unreachable
-ov_ok_28:
-  %t66 = extractvalue { i64, i1 } %t67, 0
+  %t66 = add i64 %t63, %t65
   store i64 %t66, ptr %v_slot_p_16
-  %t69 = load i64, ptr %v_slot_p_16
-  %t70 = load i64, ptr %v_fp_9
-  %t71 = inttoptr i64 %t69 to ptr
-  %t72 = cmpxchg ptr %t71, i64 0, i64 %t70 acq_rel monotonic, align 8
-  %t74 = extractvalue { i64, i1 } %t72, 1
-  %t73 = zext i1 %t74 to i64
-  %t75 = icmp ne i64 %t73, 0
-  br i1 %t75, label %then_30, label %else_31
-then_30:
-  %t76 = load i64, ptr %v_i_15
-  ret i64 %t76
-else_31:
+  %t67 = load i64, ptr %v_slot_p_16
+  %t68 = load i64, ptr %v_fp_9
+  %t69 = inttoptr i64 %t67 to ptr
+  %t70 = cmpxchg ptr %t69, i64 0, i64 %t68 acq_rel monotonic, align 8
+  %t72 = extractvalue { i64, i1 } %t70, 1
+  %t71 = zext i1 %t72 to i64
+  %t73 = icmp ne i64 %t71, 0
+  br i1 %t73, label %then_28, label %else_29
+then_28:
+  %t74 = load i64, ptr %v_i_15
+  ret i64 %t74
+else_29:
   store i64 0, ptr %ifres_17
-  br label %endif_32
-endif_32:
-  %t77 = load i64, ptr %ifres_17
-  %t78 = load i64, ptr %v_i_15
-  %t79 = add nsw i64 %t78, 1
-  store i64 %t79, ptr %v_i_15
+  br label %endif_30
+endif_30:
+  %t75 = load i64, ptr %ifres_17
+  %t76 = load i64, ptr %v_i_15
+  %t77 = add nsw i64 %t76, 1
+  store i64 %t77, ptr %v_i_15
   br label %whdr_25
 wexit_27:
-  %t80 = load i64, ptr %v_fp_9
-  %t81 = inttoptr i64 %t80 to ptr
-  %t82 = call i32 @fclose(ptr %t81)
-  %t83 = sext i32 %t82 to i64
-  %t85 = sub nsw i64 0, 1
-  ret i64 %t85
+  %t78 = load i64, ptr %v_fp_9
+  %t79 = inttoptr i64 %t78 to ptr
+  %t80 = call i32 @fclose(ptr %t79)
+  %t81 = sext i32 %t80 to i64
+  %t83 = sub nsw i64 0, 1
+  ret i64 %t83
 }
 
 define i64 @taut_sys_fs_open(i64 %c_arg_0, i64 %c_arg_1) {
@@ -2891,78 +2783,71 @@ endif_10:
   %t28 = load i64, ptr %v_tbl_6
   %t29 = load i64, ptr %v_fd_1
   %t30 = mul nsw i64 %t29, 8
-  %t32 = call { i64, i1 } @llvm.sadd.with.overflow.i64(i64 %t28, i64 %t30)
-  %t33 = extractvalue { i64, i1 } %t32, 1
-  br i1 %t33, label %ov_trap_12, label %ov_ok_11
-ov_trap_12:
-  call void @taut_rt_overflow_trap(i64 530)
-  unreachable
-ov_ok_11:
-  %t31 = extractvalue { i64, i1 } %t32, 0
-  %t34 = inttoptr i64 %t31 to ptr
-  %t35 = load atomic i64, ptr %t34 acquire, align 8
-  store i64 %t35, ptr %v_fp_8
-  %t36 = load i64, ptr %v_fp_8
-  %t37 = icmp eq i64 %t36, 0
-  %t38 = zext i1 %t37 to i64
-  %t39 = icmp ne i64 %t38, 0
-  br i1 %t39, label %then_13, label %else_14
-then_13:
-  %t40 = call i64 @taut_fn_rt_make_bytes(i64 0, i64 0)
-  ret i64 %t40
-else_14:
+  %t31 = add i64 %t28, %t30
+  %t32 = inttoptr i64 %t31 to ptr
+  %t33 = load atomic i64, ptr %t32 acquire, align 8
+  store i64 %t33, ptr %v_fp_8
+  %t34 = load i64, ptr %v_fp_8
+  %t35 = icmp eq i64 %t34, 0
+  %t36 = zext i1 %t35 to i64
+  %t37 = icmp ne i64 %t36, 0
+  br i1 %t37, label %then_11, label %else_12
+then_11:
+  %t38 = call i64 @taut_fn_rt_make_bytes(i64 0, i64 0)
+  ret i64 %t38
+else_12:
   store i64 0, ptr %ifres_9
-  br label %endif_15
-endif_15:
-  %t41 = load i64, ptr %ifres_9
-  %t42 = load i64, ptr %v_max_bytes_2
-  %t43 = icmp sgt i64 %t42, 16777216
-  %t44 = zext i1 %t43 to i64
-  %t45 = icmp ne i64 %t44, 0
-  br i1 %t45, label %then_16, label %else_17
-then_16:
+  br label %endif_13
+endif_13:
+  %t39 = load i64, ptr %ifres_9
+  %t40 = load i64, ptr %v_max_bytes_2
+  %t41 = icmp sgt i64 %t40, 16777216
+  %t42 = zext i1 %t41 to i64
+  %t43 = icmp ne i64 %t42, 0
+  br i1 %t43, label %then_14, label %else_15
+then_14:
   store i64 16777216, ptr %ifres_10
-  br label %endif_18
-else_17:
-  %t46 = load i64, ptr %v_max_bytes_2
-  store i64 %t46, ptr %ifres_10
-  br label %endif_18
-endif_18:
-  %t47 = load i64, ptr %ifres_10
-  store i64 %t47, ptr %v_cap_11
-  %t48 = load i64, ptr %v_cap_11
-  %t49 = call ptr @malloc(i64 %t48)
-  %t50 = ptrtoint ptr %t49 to i64
-  store i64 %t50, ptr %v_buf_12
-  %t51 = load i64, ptr %v_buf_12
-  %t52 = icmp eq i64 %t51, 0
-  %t53 = zext i1 %t52 to i64
-  %t54 = icmp ne i64 %t53, 0
-  br i1 %t54, label %then_19, label %else_20
-then_19:
-  %t55 = call i64 @taut_fn_rt_make_bytes(i64 0, i64 0)
-  ret i64 %t55
-else_20:
+  br label %endif_16
+else_15:
+  %t44 = load i64, ptr %v_max_bytes_2
+  store i64 %t44, ptr %ifres_10
+  br label %endif_16
+endif_16:
+  %t45 = load i64, ptr %ifres_10
+  store i64 %t45, ptr %v_cap_11
+  %t46 = load i64, ptr %v_cap_11
+  %t47 = call ptr @malloc(i64 %t46)
+  %t48 = ptrtoint ptr %t47 to i64
+  store i64 %t48, ptr %v_buf_12
+  %t49 = load i64, ptr %v_buf_12
+  %t50 = icmp eq i64 %t49, 0
+  %t51 = zext i1 %t50 to i64
+  %t52 = icmp ne i64 %t51, 0
+  br i1 %t52, label %then_17, label %else_18
+then_17:
+  %t53 = call i64 @taut_fn_rt_make_bytes(i64 0, i64 0)
+  ret i64 %t53
+else_18:
   store i64 0, ptr %ifres_13
-  br label %endif_21
-endif_21:
-  %t56 = load i64, ptr %ifres_13
-  %t57 = load i64, ptr %v_buf_12
-  %t58 = inttoptr i64 %t57 to ptr
-  %t59 = load i64, ptr %v_cap_11
-  %t60 = load i64, ptr %v_fp_8
-  %t61 = inttoptr i64 %t60 to ptr
-  %t62 = call i64 @fread(ptr %t58, i64 1, i64 %t59, ptr %t61)
-  store i64 %t62, ptr %v_n_14
-  %t63 = load i64, ptr %v_buf_12
-  %t64 = load i64, ptr %v_n_14
-  %t65 = call i64 @taut_fn_rt_make_bytes(i64 %t63, i64 %t64)
-  store i64 %t65, ptr %v_out_15
-  %t66 = load i64, ptr %v_buf_12
-  %t67 = inttoptr i64 %t66 to ptr
-  call void @free(ptr %t67)
-  %t68 = load i64, ptr %v_out_15
-  ret i64 %t68
+  br label %endif_19
+endif_19:
+  %t54 = load i64, ptr %ifres_13
+  %t55 = load i64, ptr %v_buf_12
+  %t56 = inttoptr i64 %t55 to ptr
+  %t57 = load i64, ptr %v_cap_11
+  %t58 = load i64, ptr %v_fp_8
+  %t59 = inttoptr i64 %t58 to ptr
+  %t60 = call i64 @fread(ptr %t56, i64 1, i64 %t57, ptr %t59)
+  store i64 %t60, ptr %v_n_14
+  %t61 = load i64, ptr %v_buf_12
+  %t62 = load i64, ptr %v_n_14
+  %t63 = call i64 @taut_fn_rt_make_bytes(i64 %t61, i64 %t62)
+  store i64 %t63, ptr %v_out_15
+  %t64 = load i64, ptr %v_buf_12
+  %t65 = inttoptr i64 %t64 to ptr
+  call void @free(ptr %t65)
+  %t66 = load i64, ptr %v_out_15
+  ret i64 %t66
 }
 
 define i64 @taut_sys_fs_read_bytes(i64 %c_arg_0, i64 %c_arg_1) {
@@ -3069,38 +2954,31 @@ endif_13:
   %t37 = load i64, ptr %v_tbl_8
   %t38 = load i64, ptr %v_fd_1
   %t39 = mul nsw i64 %t38, 8
-  %t41 = call { i64, i1 } @llvm.sadd.with.overflow.i64(i64 %t37, i64 %t39)
-  %t42 = extractvalue { i64, i1 } %t41, 1
-  br i1 %t42, label %ov_trap_15, label %ov_ok_14
-ov_trap_15:
-  call void @taut_rt_overflow_trap(i64 551)
-  unreachable
-ov_ok_14:
-  %t40 = extractvalue { i64, i1 } %t41, 0
-  %t43 = inttoptr i64 %t40 to ptr
-  %t44 = load atomic i64, ptr %t43 acquire, align 8
-  store i64 %t44, ptr %v_fp_10
-  %t45 = load i64, ptr %v_fp_10
-  %t46 = icmp eq i64 %t45, 0
-  %t47 = zext i1 %t46 to i64
-  %t48 = icmp ne i64 %t47, 0
-  br i1 %t48, label %then_16, label %else_17
-then_16:
-  %t50 = sub nsw i64 0, 1
-  ret i64 %t50
-else_17:
+  %t40 = add i64 %t37, %t39
+  %t41 = inttoptr i64 %t40 to ptr
+  %t42 = load atomic i64, ptr %t41 acquire, align 8
+  store i64 %t42, ptr %v_fp_10
+  %t43 = load i64, ptr %v_fp_10
+  %t44 = icmp eq i64 %t43, 0
+  %t45 = zext i1 %t44 to i64
+  %t46 = icmp ne i64 %t45, 0
+  br i1 %t46, label %then_14, label %else_15
+then_14:
+  %t48 = sub nsw i64 0, 1
+  ret i64 %t48
+else_15:
   store i64 0, ptr %ifres_11
-  br label %endif_18
-endif_18:
-  %t51 = load i64, ptr %ifres_11
-  %t52 = load i64, ptr %v_data_obj_2
-  %t53 = call i64 @taut_fn_rt_obj_data(i64 %t52)
-  %t54 = inttoptr i64 %t53 to ptr
-  %t55 = load i64, ptr %v_n_6
-  %t56 = load i64, ptr %v_fp_10
-  %t57 = inttoptr i64 %t56 to ptr
-  %t58 = call i64 @fwrite(ptr %t54, i64 1, i64 %t55, ptr %t57)
-  ret i64 %t58
+  br label %endif_16
+endif_16:
+  %t49 = load i64, ptr %ifres_11
+  %t50 = load i64, ptr %v_data_obj_2
+  %t51 = call i64 @taut_fn_rt_obj_data(i64 %t50)
+  %t52 = inttoptr i64 %t51 to ptr
+  %t53 = load i64, ptr %v_n_6
+  %t54 = load i64, ptr %v_fp_10
+  %t55 = inttoptr i64 %t54 to ptr
+  %t56 = call i64 @fwrite(ptr %t52, i64 1, i64 %t53, ptr %t55)
+  ret i64 %t56
 }
 
 define i64 @taut_sys_fs_write_bytes(i64 %c_arg_0, i64 %c_arg_1) {
@@ -3206,37 +3084,30 @@ endif_13:
   %t37 = load i64, ptr %v_tbl_8
   %t38 = load i64, ptr %v_fd_1
   %t39 = mul nsw i64 %t38, 8
-  %t41 = call { i64, i1 } @llvm.sadd.with.overflow.i64(i64 %t37, i64 %t39)
-  %t42 = extractvalue { i64, i1 } %t41, 1
-  br i1 %t42, label %ov_trap_15, label %ov_ok_14
-ov_trap_15:
-  call void @taut_rt_overflow_trap(i64 565)
-  unreachable
-ov_ok_14:
-  %t40 = extractvalue { i64, i1 } %t41, 0
-  %t43 = inttoptr i64 %t40 to ptr
-  %t44 = load atomic i64, ptr %t43 acquire, align 8
-  store i64 %t44, ptr %v_fp_10
-  %t45 = load i64, ptr %v_fp_10
-  %t46 = icmp eq i64 %t45, 0
-  %t47 = zext i1 %t46 to i64
-  %t48 = icmp ne i64 %t47, 0
-  br i1 %t48, label %then_16, label %else_17
-then_16:
-  %t50 = sub nsw i64 0, 1
-  ret i64 %t50
-else_17:
+  %t40 = add i64 %t37, %t39
+  %t41 = inttoptr i64 %t40 to ptr
+  %t42 = load atomic i64, ptr %t41 acquire, align 8
+  store i64 %t42, ptr %v_fp_10
+  %t43 = load i64, ptr %v_fp_10
+  %t44 = icmp eq i64 %t43, 0
+  %t45 = zext i1 %t44 to i64
+  %t46 = icmp ne i64 %t45, 0
+  br i1 %t46, label %then_14, label %else_15
+then_14:
+  %t48 = sub nsw i64 0, 1
+  ret i64 %t48
+else_15:
   store i64 0, ptr %ifres_11
-  br label %endif_18
-endif_18:
-  %t51 = load i64, ptr %ifres_11
-  %t52 = load i64, ptr %v_fp_10
-  %t53 = load i64, ptr %v_offset_2
-  %t54 = load i64, ptr %v_whence_3
-  %t55 = trunc i64 %t54 to i32
-  %t56 = sext i32 %t55 to i64
-  %t57 = call i64 @taut_fn_pal_fseek_tell(i64 %t52, i64 %t53, i64 %t56)
-  ret i64 %t57
+  br label %endif_16
+endif_16:
+  %t49 = load i64, ptr %ifres_11
+  %t50 = load i64, ptr %v_fp_10
+  %t51 = load i64, ptr %v_offset_2
+  %t52 = load i64, ptr %v_whence_3
+  %t53 = trunc i64 %t52 to i32
+  %t54 = sext i32 %t53 to i64
+  %t55 = call i64 @taut_fn_pal_fseek_tell(i64 %t50, i64 %t51, i64 %t54)
+  ret i64 %t55
 }
 
 define i64 @taut_sys_fs_seek(i64 %c_arg_0, i64 %c_arg_1, i64 %c_arg_2) {
@@ -3306,48 +3177,41 @@ endif_8:
   %t19 = load i64, ptr %v_tbl_4
   %t20 = load i64, ptr %v_fd_1
   %t21 = mul nsw i64 %t20, 8
-  %t23 = call { i64, i1 } @llvm.sadd.with.overflow.i64(i64 %t19, i64 %t21)
-  %t24 = extractvalue { i64, i1 } %t23, 1
-  br i1 %t24, label %ov_trap_10, label %ov_ok_9
-ov_trap_10:
-  call void @taut_rt_overflow_trap(i64 578)
-  unreachable
-ov_ok_9:
-  %t22 = extractvalue { i64, i1 } %t23, 0
-  %t25 = inttoptr i64 %t22 to ptr
-  %t26 = load atomic i64, ptr %t25 acquire, align 8
-  store i64 %t26, ptr %v_fp_6
-  %t27 = load i64, ptr %v_fp_6
-  %t28 = icmp eq i64 %t27, 0
-  %t29 = zext i1 %t28 to i64
-  %t30 = icmp ne i64 %t29, 0
-  br i1 %t30, label %then_11, label %else_12
-then_11:
+  %t22 = add i64 %t19, %t21
+  %t23 = inttoptr i64 %t22 to ptr
+  %t24 = load atomic i64, ptr %t23 acquire, align 8
+  store i64 %t24, ptr %v_fp_6
+  %t25 = load i64, ptr %v_fp_6
+  %t26 = icmp eq i64 %t25, 0
+  %t27 = zext i1 %t26 to i64
+  %t28 = icmp ne i64 %t27, 0
+  br i1 %t28, label %then_9, label %else_10
+then_9:
   ret i64 0
-else_12:
+else_10:
   store i64 0, ptr %ifres_7
-  br label %endif_13
-endif_13:
-  %t31 = load i64, ptr %ifres_7
-  %t32 = load i64, ptr %v_fp_6
-  %t33 = inttoptr i64 %t32 to ptr
-  %t34 = call i32 @fflush(ptr %t33)
+  br label %endif_11
+endif_11:
+  %t29 = load i64, ptr %ifres_7
+  %t30 = load i64, ptr %v_fp_6
+  %t31 = inttoptr i64 %t30 to ptr
+  %t32 = call i32 @fflush(ptr %t31)
+  %t33 = sext i32 %t32 to i64
+  %t34 = trunc i64 0 to i32
   %t35 = sext i32 %t34 to i64
-  %t36 = trunc i64 0 to i32
-  %t37 = sext i32 %t36 to i64
-  %t38 = icmp eq i64 %t35, %t37
-  %t39 = zext i1 %t38 to i64
-  %t40 = icmp ne i64 %t39, 0
-  br i1 %t40, label %then_14, label %else_15
-then_14:
+  %t36 = icmp eq i64 %t33, %t35
+  %t37 = zext i1 %t36 to i64
+  %t38 = icmp ne i64 %t37, 0
+  br i1 %t38, label %then_12, label %else_13
+then_12:
   store i64 1, ptr %ifres_8
-  br label %endif_16
-else_15:
+  br label %endif_14
+else_13:
   store i64 0, ptr %ifres_8
-  br label %endif_16
-endif_16:
-  %t41 = load i64, ptr %ifres_8
-  ret i64 %t41
+  br label %endif_14
+endif_14:
+  %t39 = load i64, ptr %ifres_8
+  ret i64 %t39
 }
 
 define i64 @taut_sys_fs_flush(i64 %c_arg_0) {
@@ -3417,48 +3281,41 @@ endif_8:
   %t19 = load i64, ptr %v_tbl_4
   %t20 = load i64, ptr %v_fd_1
   %t21 = mul nsw i64 %t20, 8
-  %t23 = call { i64, i1 } @llvm.sadd.with.overflow.i64(i64 %t19, i64 %t21)
-  %t24 = extractvalue { i64, i1 } %t23, 1
-  br i1 %t24, label %ov_trap_10, label %ov_ok_9
-ov_trap_10:
-  call void @taut_rt_overflow_trap(i64 591)
-  unreachable
-ov_ok_9:
-  %t22 = extractvalue { i64, i1 } %t23, 0
-  %t25 = inttoptr i64 %t22 to ptr
-  %t26 = atomicrmw xchg ptr %t25, i64 0 acq_rel, align 8
-  store i64 %t26, ptr %v_fp_6
-  %t27 = load i64, ptr %v_fp_6
-  %t28 = icmp eq i64 %t27, 0
-  %t29 = zext i1 %t28 to i64
-  %t30 = icmp ne i64 %t29, 0
-  br i1 %t30, label %then_11, label %else_12
-then_11:
+  %t22 = add i64 %t19, %t21
+  %t23 = inttoptr i64 %t22 to ptr
+  %t24 = atomicrmw xchg ptr %t23, i64 0 acq_rel, align 8
+  store i64 %t24, ptr %v_fp_6
+  %t25 = load i64, ptr %v_fp_6
+  %t26 = icmp eq i64 %t25, 0
+  %t27 = zext i1 %t26 to i64
+  %t28 = icmp ne i64 %t27, 0
+  br i1 %t28, label %then_9, label %else_10
+then_9:
   ret i64 0
-else_12:
+else_10:
   store i64 0, ptr %ifres_7
-  br label %endif_13
-endif_13:
-  %t31 = load i64, ptr %ifres_7
-  %t32 = load i64, ptr %v_fp_6
-  %t33 = inttoptr i64 %t32 to ptr
-  %t34 = call i32 @fclose(ptr %t33)
+  br label %endif_11
+endif_11:
+  %t29 = load i64, ptr %ifres_7
+  %t30 = load i64, ptr %v_fp_6
+  %t31 = inttoptr i64 %t30 to ptr
+  %t32 = call i32 @fclose(ptr %t31)
+  %t33 = sext i32 %t32 to i64
+  %t34 = trunc i64 0 to i32
   %t35 = sext i32 %t34 to i64
-  %t36 = trunc i64 0 to i32
-  %t37 = sext i32 %t36 to i64
-  %t38 = icmp eq i64 %t35, %t37
-  %t39 = zext i1 %t38 to i64
-  %t40 = icmp ne i64 %t39, 0
-  br i1 %t40, label %then_14, label %else_15
-then_14:
+  %t36 = icmp eq i64 %t33, %t35
+  %t37 = zext i1 %t36 to i64
+  %t38 = icmp ne i64 %t37, 0
+  br i1 %t38, label %then_12, label %else_13
+then_12:
   store i64 1, ptr %ifres_8
-  br label %endif_16
-else_15:
+  br label %endif_14
+else_13:
   store i64 0, ptr %ifres_8
-  br label %endif_16
-endif_16:
-  %t41 = load i64, ptr %ifres_8
-  ret i64 %t41
+  br label %endif_14
+endif_14:
+  %t39 = load i64, ptr %ifres_8
+  ret i64 %t39
 }
 
 define i64 @taut_sys_fs_close(i64 %c_arg_0) {

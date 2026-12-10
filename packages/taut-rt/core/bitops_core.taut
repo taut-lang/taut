@@ -1,0 +1,81 @@
+// Pure-Taut Bitops & List Element Stride Core (D-36c).
+// Replaces all 8 C11 bitops (`taut_clz..taut_rotr64`) + `taut_list_elem_stride` in `taut_portable_core.c`
+// using native LLVM intrinsics (`ctlz`/`cttz`/`ctpop`/`bswap`/`fshl`/`fshr`) with 0 runtime overhead.
+
+import std.ffi
+import std.mem
+
+const TAG_LIST_FLAT_16 Int = 17
+const TAG_LIST_FLAT_32 Int = 18
+const TAG_LIST_FLAT_4 Int = 19
+const TAG_LIST_FLAT_2 Int = 20
+const TAG_LIST_FLAT_POD Int = 21
+
+@mem.no_heap
+@ffi.export("taut_clz")
+pub fn rt_clz(x Int) Int {
+    (x as UInt64).clz()
+}
+
+@mem.no_heap
+@ffi.export("taut_ctz")
+pub fn rt_ctz(x Int) Int {
+    (x as UInt64).ctz()
+}
+
+@mem.no_heap
+@ffi.export("taut_popcnt")
+pub fn rt_popcnt(x Int) Int {
+    (x as UInt64).popcnt()
+}
+
+@mem.no_heap
+@ffi.export("taut_bswap16")
+pub fn rt_bswap16(x Int) Int {
+    ((x as UInt16).bswap()) as Int
+}
+
+@mem.no_heap
+@ffi.export("taut_bswap32")
+pub fn rt_bswap32(x Int) Int {
+    ((x as UInt32).bswap()) as Int
+}
+
+@mem.no_heap
+@ffi.export("taut_bswap64")
+pub fn rt_bswap64(x Int) Int {
+    ((x as UInt64).bswap()) as Int
+}
+
+@mem.no_heap
+@ffi.export("taut_rotl64")
+pub fn rt_rotl64(x Int, n Int) Int {
+    ((x as UInt64).rotl(n & 63)) as Int
+}
+
+@mem.no_heap
+@ffi.export("taut_rotr64")
+pub fn rt_rotr64(x Int, n Int) Int {
+    ((x as UInt64).rotr(n & 63)) as Int
+}
+
+@mem.no_heap
+@ffi.export("taut_list_elem_stride")
+pub fn rt_list_elem_stride(xs Int) Int
+    ensures result >= 1
+{
+    if xs == 0 { return 8 }
+    unsafe {
+        let tag = ptr_read((xs + OFF_TAG) as Ptr[Int])
+        if tag == TAG_LIST_FLAT_2 { return 2 }
+        if tag == TAG_LIST_FLAT_4 { return 4 }
+        if tag == TAG_LIST_FLAT_16 { return 16 }
+        if tag == TAG_LIST_FLAT_32 { return 32 }
+        if tag == TAG_LIST_FLAT_POD {
+            let st = ptr_read((xs + OFF_FIELDS) as Ptr[Int])
+            if st > 0 { return st }
+            return 8
+        }
+        8
+    }
+}
