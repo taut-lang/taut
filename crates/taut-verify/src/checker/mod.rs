@@ -745,6 +745,8 @@ pub(crate) struct ItemCheckDelta {
     pub kernel_dispatch_contracts: BTreeMap<String, Result<taut_syntax::GpuDispatchContract, String>>,
     pub bf16_shader_items: BTreeSet<String>,
     pub fn_summaries: BTreeMap<String, MirFnSummary>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub inferred_ensures: Vec<Expr>,
     pub proofs: Vec<ProofRecord>,
     pub diagnostics: Vec<Diagnostic>,
 }
@@ -774,6 +776,7 @@ impl ItemCheckDelta {
         self.kernel_dispatch_contracts.extend(d.kernel_dispatch_contracts);
         self.bf16_shader_items.extend(d.bf16_shader_items);
         self.fn_summaries.extend(d.fn_summaries);
+        self.inferred_ensures.extend(d.inferred_ensures);
         self.proofs.extend(d.proofs);
         self.diagnostics.extend(d.diagnostics);
     }
@@ -897,6 +900,58 @@ struct CheckerCtx {
     fn_summaries: BTreeMap<String, MirFnSummary>,
     proofs: Vec<ProofRecord>,
     diagnostics: Vec<Diagnostic>,
+    is_worker: bool,
+    cur_inferred_ensures: Vec<Expr>,
+}
+
+fn reanchor_expr_spans(e: &mut Expr, span: Span) {
+    e.span = span;
+    match &mut e.kind {
+        ExprKind::Binary { left, right, .. } => {
+            reanchor_expr_spans(left, span);
+            reanchor_expr_spans(right, span);
+        }
+        ExprKind::Unary { expr, .. }
+        | ExprKind::Try(expr)
+        | ExprKind::Old(expr)
+        | ExprKind::Await(expr)
+        | ExprKind::Cast { expr, .. }
+        | ExprKind::TryCast { expr, .. } => {
+            reanchor_expr_spans(expr, span);
+        }
+        ExprKind::Call { callee, args } => {
+            reanchor_expr_spans(callee, span);
+            for a in args {
+                reanchor_expr_spans(&mut a.value, span);
+            }
+        }
+        ExprKind::Field { target, .. } => reanchor_expr_spans(target, span),
+        ExprKind::Index { target, index } => {
+            reanchor_expr_spans(target, span);
+            reanchor_expr_spans(index, span);
+        }
+        ExprKind::If {
+            cond,
+            then_block,
+            else_branch,
+        } => {
+            reanchor_expr_spans(cond, span);
+            then_block.span = span;
+            if let Some(t) = &mut then_block.tail {
+                reanchor_expr_spans(t, span);
+            }
+            if let Some(eb) = else_branch {
+                reanchor_expr_spans(eb, span);
+            }
+        }
+        ExprKind::Block(b) => {
+            b.span = span;
+            if let Some(t) = &mut b.tail {
+                reanchor_expr_spans(t, span);
+            }
+        }
+        _ => {}
+    }
 }
 
 impl CheckerCtx {
@@ -1583,6 +1638,392 @@ impl CheckerCtx {
         self.check_all_with_options(program, false, false);
     }
 
+    pub(super) fn apply_phase1_inferred_ensures(&mut self, f: &FnDecl, inferred_ens: &[Expr]) {
+        if inferred_ens.is_empty() {
+            return;
+        }
+        let mut anchored: Vec<Expr> = inferred_ens.to_vec();
+        for e in &mut anchored {
+            reanchor_expr_spans(e, f.span);
+        }
+        if let Some(af) = Arc::make_mut(&mut self.all_fns).get_mut(&f.name) {
+            if af.span == f.span {
+                af.ensures.extend(anchored.clone());
+            }
+        }
+        if let Some(ov) = Arc::make_mut(&mut self.fn_overloads).get_mut(&f.name) {
+            for cand in ov.iter_mut() {
+                if cand.span == f.span {
+                    cand.ensures.extend(anchored.clone());
+                }
+            }
+        }
+        if let Some(pf) = Arc::make_mut(&mut self.pure_fns).get_mut(&f.name) {
+            if pf.span == f.span {
+                pf.ensures.extend(anchored.clone());
+            }
+        }
+        if let Some(pov) = Arc::make_mut(&mut self.pure_fn_overloads).get_mut(&f.name) {
+            for cand in pov.iter_mut() {
+                if cand.span == f.span {
+                    cand.ensures.extend(anchored.clone());
+                }
+            }
+        }
+    }
+
+    fn verify_items_cached_parallel(
+        &mut self,
+        items: &[&Item],
+        program: &Program,
+        env_index: Option<&crate::db::FnEnvIndex>,
+        use_fn_cache: bool,
+        recording: bool,
+        force_serial: bool,
+        apply_phase1_summaries: bool,
+    ) {
+        if items.is_empty() {
+            return;
+        }
+
+        let mut results: Vec<Option<(Option<String>, ItemCheckDelta)>> =
+            (0..items.len()).map(|_| None).collect();
+        let mut misses: Vec<(usize, Option<String>, &Item)> = Vec::new();
+
+        #[cfg(not(target_arch = "wasm32"))]
+        let parallel_lookup = env_index.is_some()
+            && !force_serial
+            && std::env::var_os("TAUT_SERIAL_VERIFY").is_none()
+            && items.len() >= 16;
+        #[cfg(target_arch = "wasm32")]
+        let parallel_lookup = false;
+
+        if parallel_lookup {
+            #[cfg(not(target_arch = "wasm32"))]
+            {
+                let env_idx = env_index.unwrap();
+                let strict_ov = self.strict_overflow;
+                let n_threads = std::thread::available_parallelism()
+                    .map(|n| n.get())
+                    .unwrap_or(1)
+                    .clamp(1, 8)
+                    .min(items.len());
+                let next_idx = std::sync::atomic::AtomicUsize::new(0);
+                let lookup_out: Vec<std::sync::Mutex<Option<(String, Option<ItemCheckDelta>)>>> =
+                    (0..items.len()).map(|_| std::sync::Mutex::new(None)).collect();
+                let out_ref = &lookup_out;
+                std::thread::scope(|s| {
+                    for _ in 0..n_threads {
+                        let next_ref = &next_idx;
+                        s.spawn(move || loop {
+                            let idx = next_ref.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                            if idx >= items.len() {
+                                break;
+                            }
+                            let item = items[idx];
+                            let key = crate::db::compute_fn_item_key_with_opts(
+                                env_idx, item, program, strict_ov,
+                            );
+                            let hit = crate::db::load_fn_delta_cached_for_item(&key, item, program);
+                            *out_ref[idx].lock().unwrap() = Some((key, hit));
+                        });
+                    }
+                });
+                for (idx, slot) in lookup_out.into_iter().enumerate() {
+                    if let Some((key, hit_opt)) = slot.into_inner().unwrap() {
+                        if let Some(hit) = hit_opt {
+                            results[idx] = Some((None, hit));
+                        } else {
+                            misses.push((idx, Some(key), items[idx]));
+                        }
+                    }
+                }
+            }
+        } else {
+            for (idx, item) in items.iter().enumerate() {
+                if let Some(env_idx) = env_index {
+                    let key = crate::db::compute_fn_item_key_with_opts(
+                        env_idx,
+                        item,
+                        program,
+                        self.strict_overflow,
+                    );
+                    if let Some(hit) = crate::db::load_fn_delta_cached_for_item(&key, item, program)
+                    {
+                        results[idx] = Some((None, hit));
+                        continue;
+                    }
+                    misses.push((idx, Some(key), *item));
+                } else {
+                    misses.push((idx, None, *item));
+                }
+            }
+        }
+
+        let commit_results = |ctx: &mut Self,
+                              results: Vec<Option<(Option<String>, ItemCheckDelta)>>,
+                              items: &[&Item]| {
+            for (idx, slot) in results.into_iter().enumerate() {
+                if let Some((_, delta)) = slot {
+                    let inf_ens = if apply_phase1_summaries {
+                        delta.inferred_ensures.clone()
+                    } else {
+                        Vec::new()
+                    };
+                    ctx.apply_delta(delta);
+                    if apply_phase1_summaries
+                        && !inf_ens.is_empty()
+                        && let Item::Fn(f) = items[idx]
+                    {
+                        ctx.apply_phase1_inferred_ensures(f, &inf_ens);
+                    }
+                }
+            }
+        };
+
+        if misses.is_empty() {
+            commit_results(self, results, items);
+            return;
+        }
+
+        #[cfg(target_arch = "wasm32")]
+        let _ = force_serial;
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            enum VerifyWork<'a> {
+                WholeItem {
+                    miss_idx: usize,
+                    slot_idx: usize,
+                    span_sz: usize,
+                    item: &'a Item,
+                },
+                ImplHeader {
+                    miss_idx: usize,
+                    slot_idx: usize,
+                    imp: &'a ImplDecl,
+                },
+                InherentMethod {
+                    miss_idx: usize,
+                    slot_idx: usize,
+                    span_sz: usize,
+                    imp: &'a ImplDecl,
+                    method_idx: usize,
+                },
+            }
+            let mut work_units: Vec<VerifyWork<'_>> = Vec::with_capacity(misses.len());
+            let mut miss_slot_counts: Vec<usize> = Vec::with_capacity(misses.len());
+            let mut has_split_impl = false;
+            for (mi, (_, _, item)) in misses.iter().enumerate() {
+                match item {
+                    Item::Impl(imp) if imp.interface.is_none() && imp.methods.len() >= 2 => {
+                        has_split_impl = true;
+                        miss_slot_counts.push(1 + imp.methods.len());
+                        work_units.push(VerifyWork::ImplHeader {
+                            miss_idx: mi,
+                            slot_idx: 0,
+                            imp,
+                        });
+                        for (m_idx, m) in imp.methods.iter().enumerate() {
+                            work_units.push(VerifyWork::InherentMethod {
+                                miss_idx: mi,
+                                slot_idx: 1 + m_idx,
+                                span_sz: m.span.end.saturating_sub(m.span.start),
+                                imp,
+                                method_idx: m_idx,
+                            });
+                        }
+                    }
+                    _ => {
+                        let span_sz = match item {
+                            Item::Fn(f) => f.span.end.saturating_sub(f.span.start),
+                            Item::Impl(imp) => imp.span.end.saturating_sub(imp.span.start),
+                            _ => 0,
+                        };
+                        miss_slot_counts.push(1);
+                        work_units.push(VerifyWork::WholeItem {
+                            miss_idx: mi,
+                            slot_idx: 0,
+                            span_sz,
+                            item,
+                        });
+                    }
+                }
+            }
+
+            let allow_parallel = !recording
+                && !force_serial
+                && std::env::var_os("TAUT_SERIAL_VERIFY").is_none()
+                && (misses.len() >= 4 || (has_split_impl && work_units.len() >= 3));
+
+            if allow_parallel {
+                work_units.sort_by(|a, b| {
+                    let sz = |w: &VerifyWork<'_>| match w {
+                        VerifyWork::WholeItem { span_sz, .. } => *span_sz,
+                        VerifyWork::InherentMethod { span_sz, .. } => *span_sz,
+                        VerifyWork::ImplHeader { .. } => 1,
+                    };
+                    sz(b).cmp(&sz(a))
+                });
+                let trace_timing = std::env::var_os("TAUT_TRACE_TIMING").is_some();
+                let n_threads = std::thread::available_parallelism()
+                    .map(|n| n.get())
+                    .unwrap_or(1)
+                    .clamp(1, 8)
+                    .min(work_units.len());
+                if n_threads > 1 {
+                    let next_idx = std::sync::atomic::AtomicUsize::new(0);
+                    let out_slots: Vec<Vec<std::sync::Mutex<Option<ItemCheckDelta>>>> =
+                        miss_slot_counts
+                            .iter()
+                            .map(|&cnt| (0..cnt).map(|_| std::sync::Mutex::new(None)).collect())
+                            .collect();
+                    let work_ref = &work_units;
+                    let out_ref = &out_slots;
+                    let base_ctx: &CheckerCtx = &*self;
+                    std::thread::scope(|s| {
+                        for _ in 0..n_threads {
+                            let next_ref = &next_idx;
+                            std::thread::Builder::new()
+                                .stack_size(16 * 1024 * 1024)
+                                .spawn_scoped(s, move || {
+                                    let mut worker = base_ctx.fork_worker();
+                                    loop {
+                                        let wi = next_ref
+                                            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                                        if wi >= work_ref.len() {
+                                            break;
+                                        }
+                                        let t0 = if trace_timing {
+                                            Some(std::time::Instant::now())
+                                        } else {
+                                            None
+                                        };
+                                        let (miss_idx, slot_idx, label) = match &work_ref[wi] {
+                                            VerifyWork::WholeItem {
+                                                miss_idx,
+                                                slot_idx,
+                                                item,
+                                                ..
+                                            } => {
+                                                match item {
+                                                    Item::Fn(f) => worker.check_fn(f),
+                                                    Item::Impl(imp) => worker.check_impl(imp),
+                                                    _ => {}
+                                                }
+                                                let lbl = if trace_timing {
+                                                    match item {
+                                                        Item::Fn(f) => f.name.clone(),
+                                                        Item::Impl(imp) => format!(
+                                                            "impl {}",
+                                                            imp.target_ty.display_name()
+                                                        ),
+                                                        _ => "item".into(),
+                                                    }
+                                                } else {
+                                                    String::new()
+                                                };
+                                                (*miss_idx, *slot_idx, lbl)
+                                            }
+                                            VerifyWork::ImplHeader {
+                                                miss_idx,
+                                                slot_idx,
+                                                imp,
+                                            } => {
+                                                worker.check_impl_inherent_header(imp);
+                                                let lbl = if trace_timing {
+                                                    format!(
+                                                        "impl {} [hdr]",
+                                                        imp.target_ty.display_name()
+                                                    )
+                                                } else {
+                                                    String::new()
+                                                };
+                                                (*miss_idx, *slot_idx, lbl)
+                                            }
+                                            VerifyWork::InherentMethod {
+                                                miss_idx,
+                                                slot_idx,
+                                                imp,
+                                                method_idx,
+                                                ..
+                                            } => {
+                                                worker.check_impl_inherent_method(imp, *method_idx);
+                                                let lbl = if trace_timing {
+                                                    format!(
+                                                        "{}::{}",
+                                                        imp.target_ty.display_name(),
+                                                        imp.methods[*method_idx].name
+                                                    )
+                                                } else {
+                                                    String::new()
+                                                };
+                                                (*miss_idx, *slot_idx, lbl)
+                                            }
+                                        };
+                                        if let Some(start) = t0 {
+                                            let ms = start.elapsed().as_secs_f64() * 1000.0;
+                                            if ms >= 100.0 {
+                                                eprintln!("[taut-timing] {:<40} {:8.1}ms", label, ms);
+                                            }
+                                        }
+                                        let delta = worker.take_delta();
+                                        *out_ref[miss_idx][slot_idx].lock().unwrap() = Some(delta);
+                                    }
+                                })
+                                .expect("spawn verifier worker");
+                        }
+                    });
+                    for (mi, (orig_idx, key_opt, item)) in misses.iter().enumerate() {
+                        let mut merged: Option<ItemCheckDelta> = None;
+                        for slot in &out_slots[mi] {
+                            if let Some(d) = slot.lock().unwrap().take() {
+                                if let Some(ref mut acc) = merged {
+                                    acc.extend_from(d);
+                                } else {
+                                    merged = Some(d);
+                                }
+                            }
+                        }
+                        if let Some(delta) = merged {
+                            if let Some(k) = key_opt {
+                                crate::db::store_fn_delta_cached_for_item(k, item, program, &delta);
+                            }
+                            results[*orig_idx] = Some((None, delta));
+                        }
+                    }
+                    commit_results(self, results, items);
+                    return;
+                }
+            }
+        }
+
+        // Sequential fallback (small miss counts, WASM, `--emit-proofs`, or `TAUT_SERIAL_VERIFY=1`)
+        if use_fn_cache {
+            let mut worker = self.fork_worker();
+            for (orig_idx, key_opt, item) in misses {
+                match item {
+                    Item::Fn(f) => worker.check_fn(f),
+                    Item::Impl(imp) => worker.check_impl(imp),
+                    _ => {}
+                }
+                let delta = worker.take_delta();
+                if let Some(ref k) = key_opt {
+                    crate::db::store_fn_delta_cached_for_item(k, item, program, &delta);
+                }
+                results[orig_idx] = Some((None, delta));
+            }
+            commit_results(self, results, items);
+        } else {
+            for (_, _, item) in misses {
+                match item {
+                    Item::Fn(f) => self.check_fn(f),
+                    Item::Impl(imp) => self.check_impl(imp),
+                    _ => {}
+                }
+            }
+        }
+    }
+
     fn check_all_with_options(
         &mut self,
         program: &Program,
@@ -1716,27 +2157,53 @@ impl CheckerCtx {
             }
         }
 
+        let recording = crate::smt::is_proof_recording();
+        let use_fn_cache = !recording && !bypass_fn_cache && !crate::db::fn_mem_cache_disabled();
+        let env_index = if use_fn_cache {
+            Some(crate::db::compute_fn_env_index(program, &self.all_fns))
+        } else {
+            None
+        };
+
         // Phase 1: non-generic `pure fn`s without explicit `ensures` (and not `@verify.opaque`)
-        // run sequentially in bottom-up call-graph order so interprocedurally inferred interval,
-        // relational, branch-bound, and length summaries populate `all_fns`/`pure_fns` before
-        // Phase-1 callers and Phase-2 parallel workers inspect them.
-        let mut phase1_fns: Vec<&FnDecl> = program
+        // run in bottom-up topological waves with persistent per-function `fn_v24` caching
+        // (including cached `inferred_ensures`) and multi-core wave parallelism so 1-line edits
+        // reuse every unchanged Phase-1 function and cold builds utilize all cores.
+        let phase1_items: Vec<&Item> = program
             .items
             .iter()
-            .filter_map(|item| match item {
-                Item::Fn(f) if self.may_infer_pure_summary(f) => Some(f),
-                _ => None,
-            })
+            .filter(|item| matches!(item, Item::Fn(f) if self.may_infer_pure_summary(f)))
             .collect();
-        if phase1_fns.len() > 1 {
-            phase1_fns = fn_check_loops::sort_phase1_pure_fns_bottom_up(phase1_fns);
-        }
-        for f in phase1_fns {
-            self.check_fn(f);
+        if !phase1_items.is_empty() {
+            let (waves, cyclic_seq) =
+                fn_check_loops::group_phase1_pure_fns_into_waves(phase1_items);
+            for wave in waves {
+                self.verify_items_cached_parallel(
+                    &wave,
+                    program,
+                    env_index.as_ref(),
+                    use_fn_cache,
+                    recording,
+                    force_serial,
+                    true,
+                );
+            }
+            // Cyclic mutual-recursion Phase-1 items run sequentially in deterministic DFS order.
+            for item in cyclic_seq {
+                let single = [item];
+                self.verify_items_cached_parallel(
+                    &single,
+                    program,
+                    env_index.as_ref(),
+                    use_fn_cache,
+                    recording,
+                    true,
+                    true,
+                );
+            }
         }
 
-        // Phase 2: all remaining `Item::Fn` (including non-summarizable/generic/ensures-annotated `pure fn`s)
-        // and `Item::Impl` items are 100% read-only on shared symbol tables -> run through
+        // Phase 2: all remaining `Item::Fn` and `Item::Impl` items run through
         // per-function early-cutoff cache + multi-core parallel workers!
         let mut phase2_items: Vec<&Item> = Vec::new();
         for item in &program.items {
@@ -1748,241 +2215,15 @@ impl CheckerCtx {
                 _ => {}
             }
         }
-        if phase2_items.is_empty() {
-            return;
-        }
-
-        let recording = crate::smt::is_proof_recording();
-        let use_fn_cache = !recording && !bypass_fn_cache && !crate::db::fn_mem_cache_disabled();
-        let env_index = if use_fn_cache {
-            Some(crate::db::compute_fn_env_index(program, &self.all_fns))
-        } else {
-            None
-        };
-
-        let mut results: Vec<Option<(Option<String>, ItemCheckDelta)>> =
-            (0..phase2_items.len()).map(|_| None).collect();
-        let mut misses: Vec<(usize, Option<String>, &Item)> = Vec::new();
-
-        for (idx, item) in phase2_items.iter().enumerate() {
-            if let Some(ref env_idx) = env_index {
-                let key = crate::db::compute_fn_item_key_with_opts(
-                    env_idx,
-                    item,
-                    program,
-                    self.strict_overflow,
-                );
-                if let Some(hit) = crate::db::load_fn_delta_cached_for_item(&key, item, program) {
-                    results[idx] = Some((None, hit));
-                    continue;
-                }
-                misses.push((idx, Some(key), *item));
-            } else {
-                misses.push((idx, None, *item));
-            }
-        }
-
-        #[cfg(target_arch = "wasm32")]
-        let _ = force_serial;
-        #[cfg(not(target_arch = "wasm32"))]
-        {
-            enum VerifyWork<'a> {
-                WholeItem { miss_idx: usize, slot_idx: usize, span_sz: usize, item: &'a Item },
-                ImplHeader { miss_idx: usize, slot_idx: usize, imp: &'a ImplDecl },
-                InherentMethod { miss_idx: usize, slot_idx: usize, span_sz: usize, imp: &'a ImplDecl, method_idx: usize },
-            }
-            let mut work_units: Vec<VerifyWork<'_>> = Vec::with_capacity(misses.len());
-            let mut miss_slot_counts: Vec<usize> = Vec::with_capacity(misses.len());
-            let mut has_split_impl = false;
-            for (mi, (_, _, item)) in misses.iter().enumerate() {
-                match item {
-                    Item::Impl(imp) if imp.interface.is_none() && imp.methods.len() >= 2 => {
-                        has_split_impl = true;
-                        miss_slot_counts.push(1 + imp.methods.len());
-                        work_units.push(VerifyWork::ImplHeader {
-                            miss_idx: mi,
-                            slot_idx: 0,
-                            imp,
-                        });
-                        for (m_idx, m) in imp.methods.iter().enumerate() {
-                            work_units.push(VerifyWork::InherentMethod {
-                                miss_idx: mi,
-                                slot_idx: 1 + m_idx,
-                                span_sz: m.span.end.saturating_sub(m.span.start),
-                                imp,
-                                method_idx: m_idx,
-                            });
-                        }
-                    }
-                    _ => {
-                        let span_sz = match item {
-                            Item::Fn(f) => f.span.end.saturating_sub(f.span.start),
-                            Item::Impl(imp) => imp.span.end.saturating_sub(imp.span.start),
-                            _ => 0,
-                        };
-                        miss_slot_counts.push(1);
-                        work_units.push(VerifyWork::WholeItem {
-                            miss_idx: mi,
-                            slot_idx: 0,
-                            span_sz,
-                            item,
-                        });
-                    }
-                }
-            }
-
-            let allow_parallel = !recording
-                && !force_serial
-                && std::env::var_os("TAUT_SERIAL_VERIFY").is_none()
-                && (misses.len() >= 4 || (has_split_impl && work_units.len() >= 3));
-
-            if allow_parallel {
-                // Longest-Processing-Time-first (LPT) scheduling across both top-level items
-                // AND individual methods of large inherent `impl` blocks (e.g. `Deque`, `OrderedMap`).
-                // Merge order remains 100% deterministic via `(miss_idx, slot_idx)`.
-                work_units.sort_by(|a, b| {
-                    let sz = |w: &VerifyWork<'_>| match w {
-                        VerifyWork::WholeItem { span_sz, .. } => *span_sz,
-                        VerifyWork::InherentMethod { span_sz, .. } => *span_sz,
-                        VerifyWork::ImplHeader { .. } => 1,
-                    };
-                    sz(b).cmp(&sz(a))
-                });
-                let trace_timing = std::env::var_os("TAUT_TRACE_TIMING").is_some();
-                let n_threads = std::thread::available_parallelism()
-                    .map(|n| n.get())
-                    .unwrap_or(1)
-                    .clamp(1, 8)
-                    .min(work_units.len());
-                if n_threads > 1 {
-                    let next_idx = std::sync::atomic::AtomicUsize::new(0);
-                    let out_slots: Vec<Vec<std::sync::Mutex<Option<ItemCheckDelta>>>> = miss_slot_counts
-                        .iter()
-                        .map(|&cnt| (0..cnt).map(|_| std::sync::Mutex::new(None)).collect())
-                        .collect();
-                    let work_ref = &work_units;
-                    let out_ref = &out_slots;
-                    let base_ctx: &CheckerCtx = &*self;
-                    std::thread::scope(|s| {
-                        for _ in 0..n_threads {
-                            let next_ref = &next_idx;
-                            std::thread::Builder::new()
-                                .stack_size(16 * 1024 * 1024)
-                                .spawn_scoped(s, move || {
-                                    let mut worker = base_ctx.fork_worker();
-                                    loop {
-                                        let wi = next_ref.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                                        if wi >= work_ref.len() {
-                                            break;
-                                        }
-                                        let t0 = if trace_timing { Some(std::time::Instant::now()) } else { None };
-                                        let (miss_idx, slot_idx, label) = match &work_ref[wi] {
-                                            VerifyWork::WholeItem { miss_idx, slot_idx, item, .. } => {
-                                                match item {
-                                                    Item::Fn(f) => worker.check_fn(f),
-                                                    Item::Impl(imp) => worker.check_impl(imp),
-                                                    _ => {}
-                                                }
-                                                let lbl = if trace_timing {
-                                                    match item {
-                                                        Item::Fn(f) => f.name.clone(),
-                                                        Item::Impl(imp) => format!("impl {}", imp.target_ty.display_name()),
-                                                        _ => "item".into(),
-                                                    }
-                                                } else {
-                                                    String::new()
-                                                };
-                                                (*miss_idx, *slot_idx, lbl)
-                                            }
-                                            VerifyWork::ImplHeader { miss_idx, slot_idx, imp } => {
-                                                worker.check_impl_inherent_header(imp);
-                                                let lbl = if trace_timing {
-                                                    format!("impl {} [hdr]", imp.target_ty.display_name())
-                                                } else {
-                                                    String::new()
-                                                };
-                                                (*miss_idx, *slot_idx, lbl)
-                                            }
-                                            VerifyWork::InherentMethod { miss_idx, slot_idx, imp, method_idx, .. } => {
-                                                worker.check_impl_inherent_method(imp, *method_idx);
-                                                let lbl = if trace_timing {
-                                                    format!("{}::{}", imp.target_ty.display_name(), imp.methods[*method_idx].name)
-                                                } else {
-                                                    String::new()
-                                                };
-                                                (*miss_idx, *slot_idx, lbl)
-                                            }
-                                        };
-                                        if let Some(start) = t0 {
-                                            let ms = start.elapsed().as_secs_f64() * 1000.0;
-                                            if ms >= 100.0 {
-                                                eprintln!("[taut-timing] {:<40} {:8.1}ms", label, ms);
-                                            }
-                                        }
-                                        let delta = worker.take_delta();
-                                        *out_ref[miss_idx][slot_idx].lock().unwrap() = Some(delta);
-                                    }
-                                })
-                                .expect("spawn verifier worker");
-                        }
-                    });
-                    for (mi, (orig_idx, key_opt, item)) in misses.iter().enumerate() {
-                        let mut merged: Option<ItemCheckDelta> = None;
-                        for slot in &out_slots[mi] {
-                            if let Some(d) = slot.lock().unwrap().take() {
-                                if let Some(ref mut acc) = merged {
-                                    acc.extend_from(d);
-                                } else {
-                                    merged = Some(d);
-                                }
-                            }
-                        }
-                        if let Some(delta) = merged {
-                            if let Some(k) = key_opt {
-                                crate::db::store_fn_delta_cached_for_item(k, item, program, &delta);
-                            }
-                            results[*orig_idx] = Some((None, delta));
-                        }
-                    }
-                    for slot in results {
-                        if let Some((_, delta)) = slot {
-                            self.apply_delta(delta);
-                        }
-                    }
-                    return;
-                }
-            }
-        }
-
-        // Sequential fallback (small miss counts, WASM, `--emit-proofs`, or `TAUT_SERIAL_VERIFY=1`)
-        if use_fn_cache {
-            let mut worker = self.fork_worker();
-            for (orig_idx, key_opt, item) in misses {
-                match item {
-                    Item::Fn(f) => worker.check_fn(f),
-                    Item::Impl(imp) => worker.check_impl(imp),
-                    _ => {}
-                }
-                let delta = worker.take_delta();
-                if let Some(ref k) = key_opt {
-                    crate::db::store_fn_delta_cached_for_item(k, item, program, &delta);
-                }
-                results[orig_idx] = Some((None, delta));
-            }
-            for slot in results {
-                if let Some((_, delta)) = slot {
-                    self.apply_delta(delta);
-                }
-            }
-        } else {
-            for (_, _, item) in misses {
-                match item {
-                    Item::Fn(f) => self.check_fn(f),
-                    Item::Impl(imp) => self.check_impl(imp),
-                    _ => {}
-                }
-            }
-        }
+        self.verify_items_cached_parallel(
+            &phase2_items,
+            program,
+            env_index.as_ref(),
+            use_fn_cache,
+            recording,
+            force_serial,
+            false,
+        );
     }
 
 }

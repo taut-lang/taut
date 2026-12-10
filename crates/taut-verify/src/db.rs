@@ -518,11 +518,11 @@ pub const VERIFY_CACHE_VERSION: &str = "v35";
 /// Cache format/semantics version for `.taut-cache/mc_<ver>/<hash>.json`.
 pub const MODELCHECK_CACHE_VERSION: &str = "v1";
 /// Cache format/semantics version for `.taut-cache/fn_<ver>/<hash>.json` (per-function transitive dep-graph early-cutoff cache).
-pub const FN_VERIFY_CACHE_VERSION: &str = "v23";
+pub const FN_VERIFY_CACHE_VERSION: &str = "v24";
 const MAX_SHARDED_CACHE_ENTRIES: usize = 512;
 #[cfg(not(target_arch = "wasm32"))]
-const MAX_FN_SHARDED_CACHE_ENTRIES: usize = 2048;
-const MAX_FN_MEM_CACHE_ENTRIES: usize = 2048;
+const MAX_FN_SHARDED_CACHE_ENTRIES: usize = 8192;
+const MAX_FN_MEM_CACHE_ENTRIES: usize = 8192;
 
 static FN_CACHE_HITS: AtomicUsize = AtomicUsize::new(0);
 static FN_CACHE_MISSES: AtomicUsize = AtomicUsize::new(0);
@@ -1250,6 +1250,15 @@ pub(crate) struct FnEnvIndex {
     pkg_id_to_std_dir: BTreeMap<u32, String>,
     /// Canonical `std/<pkg>` direct dependencies derived from `file_visibility`.
     std_pkg_deps: BTreeMap<String, BTreeSet<String>>,
+    /// Global coherence & metadata digest (`Impl` / `Interface` / `AttrDecl` headers + build_config
+    /// + comptime_artifacts + global pure roots) shared across user packages.
+    user_global_hash: String,
+    /// Per-package signature digests (`Fn` / `Record` / `Enum` / `TypeAlias` / `Const` / `Union` /
+    /// `Bitfield` / `ExternFn`) keyed by `pkg_id`, scoped via transitive `user_pkg_deps` so adding
+    /// or editing functions in a leaf package (e.g. `main.taut`) never invalidates upstream packages.
+    user_pkg_sig_hashes: BTreeMap<u32, String>,
+    /// Direct package dependency graph (`pkg_id -> imported pkg_ids`) derived from `file_visibility`.
+    user_pkg_deps: BTreeMap<u32, BTreeSet<u32>>,
 }
 
 /// Computes a sound, span-agnostic environment index for fine-grained `fn_v14` transitive
@@ -1301,7 +1310,23 @@ pub(crate) fn compute_fn_env_index(
         })
         .collect();
     let mut std_pkg_deps: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+    let mut user_pkg_deps: BTreeMap<u32, BTreeSet<u32>> = BTreeMap::new();
     for (fid, vis) in prog.file_visibility.iter().enumerate() {
+        let own_pkg = prog
+            .file_packages
+            .get(fid)
+            .copied()
+            .unwrap_or(vis.own_pkg_id);
+        let udeps = user_pkg_deps.entry(own_pkg).or_default();
+        for &pid in vis
+            .glob_pkgs
+            .iter()
+            .chain(vis.direct_items.values().flatten())
+            .chain(vis.qualified_spans.values().flatten())
+            .chain(vis.imported_namespaces.values().flat_map(|(ps, _)| ps.iter()))
+        {
+            udeps.insert(pid);
+        }
         let Some(Some(rel)) = fid_std_rel.get(fid) else {
             continue;
         };
@@ -1332,11 +1357,22 @@ pub(crate) fn compute_fn_env_index(
     let mut std_fn_sig_refs: BTreeMap<String, Vec<(String, BTreeSet<String>)>> = BTreeMap::new();
     let mut std_global_pure_roots_by_pkg: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
     let mut per_rel_decl_idx: BTreeMap<String, usize> = BTreeMap::new();
+    let mut user_pkg_sig_writers: BTreeMap<u32, Sha256FmtWriter> = BTreeMap::new();
+    let mut user_global_w = Sha256FmtWriter::new();
+    let _ = writeln!(user_global_w, "user_global:{}", FN_VERIFY_CACHE_VERSION);
+    let _ = writeln!(user_global_w, "cfg:{:?}", prog.build_config);
+    let _ = writeln!(user_global_w, "file_pkgs:{:?}", prog.file_packages);
+    let _ = writeln!(user_global_w, "test_files:{:?}", prog.test_file_ids);
+    write_span_agnostic_debug(
+        &mut user_global_w,
+        &format!("comptime_art:{:?}\n", prog.comptime_artifacts),
+    );
     let fn_modifies = crate::checker::compute_program_fn_modifies(prog);
     let mut global_pure_roots: BTreeSet<String> = BTreeSet::new();
 
     for (item_idx, item) in prog.items.iter().enumerate() {
         let item_fid = item_file_id(item) as usize;
+        let item_pkg_id = prog.file_packages.get(item_fid).copied().unwrap_or(0);
         let item_std_rel = fid_std_rel.get(item_fid).and_then(|o| o.clone());
         let item_std_pkg = item_std_rel.as_ref().map(|rel| {
             prog.file_packages
@@ -1371,6 +1407,10 @@ pub(crate) fn compute_fn_env_index(
                     fn_modifies.get(&f.name)
                 );
                 write_span_agnostic_debug(&mut w, &sig);
+                let uw = user_pkg_sig_writers
+                    .entry(item_pkg_id)
+                    .or_insert_with(Sha256FmtWriter::new);
+                write_span_agnostic_debug(uw, &sig);
                 if let (Some(rel), Some(pdir)) = (&item_std_rel, &item_std_pkg) {
                     let std_sig = format!(
                         "fn_sig:{} pub={} pure={} eff_pure={} async={} ghost={} rel={} tp={:?} tpb={:?} tpw={:?} params={:?} ret={:?} req={:?} ens={:?} attrs={:?} mods={:?}\n",
@@ -1406,6 +1446,10 @@ pub(crate) fn compute_fn_env_index(
                         if !effective_pure {
                             let inf_ens = format!("fn_inferred_ens:{}:{:?}\n", f.name, af.ensures);
                             write_span_agnostic_debug(&mut w, &inf_ens);
+                            let uw = user_pkg_sig_writers
+                                .entry(item_pkg_id)
+                                .or_insert_with(Sha256FmtWriter::new);
+                            write_span_agnostic_debug(uw, &inf_ens);
                             if let (Some(rel), Some(pdir)) = (&item_std_rel, &item_std_pkg) {
                                 std_pkg_sig_lines
                                     .entry(pdir.clone())
@@ -1493,6 +1537,7 @@ pub(crate) fn compute_fn_env_index(
                     imp.span.file_id
                 );
                 write_span_agnostic_debug(&mut w, &hdr);
+                write_span_agnostic_debug(&mut user_global_w, &hdr);
                 let impl_head = match &imp.target_ty {
                     TypeExpr::Named { name, .. } => name.as_str(),
                     _ => "",
@@ -1539,6 +1584,7 @@ pub(crate) fn compute_fn_env_index(
                         fn_modifies.get(&mod_key)
                     );
                     write_span_agnostic_debug(&mut w, &msig);
+                    write_span_agnostic_debug(&mut user_global_w, &msig);
                     if let (Some(rel), Some(pdir)) = (&item_std_rel, &item_std_pkg) {
                         let std_msig = format!(
                             "impl_m_sig:{} pub={} pure={} async={} ghost={} rel={} tp={:?} tpb={:?} params={:?} ret={:?} req={:?} ens={:?} attrs={:?} mods={:?}\n",
@@ -1620,6 +1666,14 @@ pub(crate) fn compute_fn_env_index(
                 collect_refs_item(other, &mut global_pure_roots);
                 let decl_str = format!("decl:{:?}\n", other);
                 write_span_agnostic_debug(&mut w, &decl_str);
+                if matches!(other, Item::Interface(_) | Item::AttrDecl(_)) {
+                    write_span_agnostic_debug(&mut user_global_w, &decl_str);
+                } else {
+                    let uw = user_pkg_sig_writers
+                        .entry(item_pkg_id)
+                        .or_insert_with(Sha256FmtWriter::new);
+                    write_span_agnostic_debug(uw, &decl_str);
+                }
                 if let (Some(rel), Some(pdir)) = (&item_std_rel, &item_std_pkg) {
                     let mut sroots = BTreeSet::new();
                     collect_refs_item(other, &mut sroots);
@@ -1640,10 +1694,12 @@ pub(crate) fn compute_fn_env_index(
     }
 
     // Any `pure fn` transitively referenced from a TypeAlias/Record/Const/Interface/Enum decl
-    // can influence type checking globally, so fold its transitive closure into `base_env_hash`.
+    // can influence type checking globally, so fold its transitive closure into `base_env_hash`
+    // and `user_global_hash`.
     let global_deps = collect_transitive_pure_hashes(&global_pure_roots, &pure_by_sym, &fn_sig_refs);
     for (cid, bh) in global_deps {
         let _ = writeln!(w, "global_pure:{}:{}", cid, bh);
+        let _ = writeln!(user_global_w, "global_pure:{}:{}", cid, bh);
     }
 
     let mut std_pkg_sig_hashes: BTreeMap<String, String> = BTreeMap::new();
@@ -1657,6 +1713,10 @@ pub(crate) fn compute_fn_env_index(
         }
         std_pkg_sig_hashes.insert(pdir, sw.finish_hex());
     }
+    let user_pkg_sig_hashes: BTreeMap<u32, String> = user_pkg_sig_writers
+        .into_iter()
+        .map(|(pid, uw)| (pid, uw.finish_hex()))
+        .collect();
 
     FnEnvIndex {
         base_env_hash: w.finish_hex(),
@@ -1668,6 +1728,9 @@ pub(crate) fn compute_fn_env_index(
         std_global_pure_roots_by_pkg,
         pkg_id_to_std_dir,
         std_pkg_deps,
+        user_global_hash: user_global_w.finish_hex(),
+        user_pkg_sig_hashes,
+        user_pkg_deps,
     }
 }
 
@@ -1857,13 +1920,52 @@ pub(crate) fn compute_fn_item_key_with_opts(
     }
 
     let mut w = Sha256FmtWriter::new();
-    let _ = writeln!(
-        w,
-        "item:{}:{}:strict_ov={}",
-        FN_VERIFY_CACHE_VERSION, env.base_env_hash, strict_overflow
-    );
-    if let Some(vis) = prog.file_visibility.get(item_fid as usize) {
+    if let Some(vis) = prog.file_visibility.get(item_fid as usize)
+        && env.user_pkg_sig_hashes.len() >= 2
+    {
+        // Multi-package transitive package-cone early cutoff: an item in package `P` only depends
+        // on `user_global_hash` (impl/interface coherence + config) plus the signature digests of
+        // packages transitively reachable from `P` via `file_visibility`. Adding or editing
+        // functions in a downstream leaf package (e.g. `main.taut`) never invalidates upstream libs.
+        let own_pkg = prog
+            .file_packages
+            .get(item_fid as usize)
+            .copied()
+            .unwrap_or(vis.own_pkg_id);
+        let mut visible_pkgs: BTreeSet<u32> = BTreeSet::new();
+        let mut q: VecDeque<u32> = VecDeque::new();
+        if visible_pkgs.insert(own_pkg) {
+            q.push_back(own_pkg);
+        }
+        while let Some(cur_pid) = q.pop_front() {
+            if let Some(deps) = env.user_pkg_deps.get(&cur_pid) {
+                for &d in deps {
+                    if visible_pkgs.insert(d) {
+                        q.push_back(d);
+                    }
+                }
+            }
+        }
+        let _ = writeln!(
+            w,
+            "item_pkg:{}:{}:strict_ov={}",
+            FN_VERIFY_CACHE_VERSION, env.user_global_hash, strict_overflow
+        );
+        for pid in &visible_pkgs {
+            if let Some(ph) = env.user_pkg_sig_hashes.get(pid) {
+                let _ = writeln!(w, "pkg_sig:{}:{}", pid, ph);
+            }
+        }
         let _ = writeln!(w, "vis:{:?}", vis);
+    } else {
+        let _ = writeln!(
+            w,
+            "item:{}:{}:strict_ov={}",
+            FN_VERIFY_CACHE_VERSION, env.base_env_hash, strict_overflow
+        );
+        if let Some(vis) = prog.file_visibility.get(item_fid as usize) {
+            let _ = writeln!(w, "vis:{:?}", vis);
+        }
     }
     let mut roots = BTreeSet::new();
     collect_refs_item(item, &mut roots);

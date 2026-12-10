@@ -100,10 +100,30 @@ fn emit_llvm_ir_units_inner(
     )?;
     let program = &prepared.program;
     let layouts = LayoutTable::compute(&prepared);
+    let prepared_ssa_mir: Option<taut_mir::MirProgram> = if opts.use_mir_llvm_lowering {
+        let hints = taut_mir::MirProofHints {
+            proved_safe_indices: proved_safe_indices.clone(),
+            proved_no_overflow: proved_no_overflow.clone(),
+            stack_promotable_vars: stack_promotable_vars.clone(),
+            arena_verified_fns: BTreeSet::new(),
+            fip_verified_fns: BTreeSet::new(),
+        };
+        Some(taut_mir::lower_program_to_ssa_mir(program, &hints))
+    } else {
+        None
+    };
+    let effective_last_use_move_nodes = if last_use_move_nodes.is_empty() {
+        prepared_ssa_mir
+            .as_ref()
+            .map(taut_mir::collect_last_use_move_nodes)
+            .unwrap_or_default()
+    } else {
+        last_use_move_nodes.clone()
+    };
     let ownership = OwnershipPlan::from_parts(
         non_escaping_vars.clone(),
         stack_promotable_vars.clone(),
-        last_use_move_nodes.clone(),
+        effective_last_use_move_nodes,
         &layouts,
     );
     let non_escaping_vars = &ownership.non_escaping_vars;
@@ -499,32 +519,22 @@ fn emit_llvm_ir_units_inner(
         && !matches!(opts.opt_level.as_str(), "O3" | "-O3" | "Os" | "-Os" | "Oz" | "-Oz")
         || (!is_bare_target && debug_info);
 
-    let prepared_ssa_mir: Option<taut_mir::MirProgram> = if opts.use_mir_llvm_lowering {
-        let hints = taut_mir::MirProofHints {
-            proved_safe_indices: proved_safe_indices.clone(),
-            proved_no_overflow: proved_no_overflow.clone(),
-            stack_promotable_vars: stack_promotable_vars.clone(),
-            arena_verified_fns: BTreeSet::new(),
-            fip_verified_fns: BTreeSet::new(),
-        };
-        Some(taut_mir::lower_program_to_ssa_mir(program, &hints))
-    } else {
-        None
-    };
     let mir_fn_map: BTreeMap<&str, &taut_mir::MirFunction> = prepared_ssa_mir
         .as_ref()
         .map(|mp| mp.functions.iter().map(|mf| (mf.name.as_str(), mf)).collect())
         .unwrap_or_default();
 
-    let mut mir_stats = MirLlvmLoweringStats::default();
-    for f in &sync_fns {
-        let uid = if multi_unit { pkg_of_fn(f) } else { 0 };
+    let emit_sync_fn_into_unit = |f: &FnDecl,
+                                  uid: u32,
+                                  acc: &mut IrUnitAcc,
+                                  lowered_mir: &mut Vec<String>,
+                                  fallback_ast: &mut Vec<String>|
+     -> Result<(), String> {
         let spfx = if multi_unit {
             format!(".u{}.str.", uid)
         } else {
             ".str.".to_string()
         };
-        let acc = get_unit(&mut units, uid, dbg_unit_md_start);
         let sp_id = if debug_info {
             let id = acc.next_md_id;
             acc.next_md_id += 1;
@@ -604,11 +614,11 @@ fn emit_llvm_ir_units_inner(
         };
         let fn_ir = match mir_emitted {
             Some(ir_txt) => {
-                mir_stats.lowered_from_mir.push(f.name.clone());
+                lowered_mir.push(f.name.clone());
                 ir_txt
             }
             None => {
-                mir_stats.fallback_to_ast.push(f.name.clone());
+                fallback_ast.push(f.name.clone());
                 cg.emit_sync_fn(f, is_user_pub_method)?
             }
         };
@@ -642,8 +652,8 @@ fn emit_llvm_ir_units_inner(
                 &mut acc.string_globals,
                 &mut acc.string_intern,
                 &mut acc.unit_enum_tags,
-            &mut acc.rcmask_globals,
-            &mut acc.const_obj_globals,
+                &mut acc.rcmask_globals,
+                &mut acc.const_obj_globals,
                 None,
                 &mut acc.dbg_locs,
                 &mut acc.next_md_id,
@@ -685,8 +695,8 @@ fn emit_llvm_ir_units_inner(
                 &mut acc.string_globals,
                 &mut acc.string_intern,
                 &mut acc.unit_enum_tags,
-            &mut acc.rcmask_globals,
-            &mut acc.const_obj_globals,
+                &mut acc.rcmask_globals,
+                &mut acc.const_obj_globals,
                 None,
                 &mut acc.dbg_locs,
                 &mut acc.next_md_id,
@@ -733,6 +743,87 @@ fn emit_llvm_ir_units_inner(
                 false,
             ));
             acc.fn_defs.push('\n');
+        }
+        Ok(())
+    };
+
+    let mut mir_stats = MirLlvmLoweringStats::default();
+    if multi_unit && sync_fns.len() >= 16 {
+        let mut by_uid: BTreeMap<u32, Vec<&FnDecl>> = BTreeMap::new();
+        for &f in &sync_fns {
+            by_uid.entry(pkg_of_fn(f)).or_default().push(f);
+        }
+        let mut work_items: Vec<(u32, Vec<&FnDecl>)> = by_uid.into_iter().collect();
+        // LPT ordering: emit largest packages first so straggler packages never stall tail latency.
+        work_items.sort_by(|a, b| b.1.len().cmp(&a.1.len()).then_with(|| a.0.cmp(&b.0)));
+        let n_threads = std::thread::available_parallelism()
+            .map(|n| n.get())
+            .unwrap_or(1)
+            .clamp(1, 8)
+            .min(work_items.len());
+        let next_idx = std::sync::atomic::AtomicUsize::new(0);
+        let out_slots: Vec<std::sync::Mutex<Option<Result<(u32, IrUnitAcc, Vec<String>, Vec<String>), String>>>> =
+            (0..work_items.len()).map(|_| std::sync::Mutex::new(None)).collect();
+        let emit_ref = &emit_sync_fn_into_unit;
+        let work_ref = &work_items;
+        let slots_ref = &out_slots;
+        std::thread::scope(|s| {
+            for _ in 0..n_threads {
+                let next_ref = &next_idx;
+                s.spawn(move || loop {
+                    let wi = next_ref.fetch_add(1, Ordering::Relaxed);
+                    if wi >= work_ref.len() {
+                        break;
+                    }
+                    let (uid, ref fns) = work_ref[wi];
+                    let mut acc = IrUnitAcc {
+                        fn_defs: String::with_capacity(fns.len() * 1024),
+                        string_globals: Vec::new(),
+                        string_intern: BTreeMap::new(),
+                        unit_enum_tags: BTreeSet::new(),
+                        rcmask_globals: Vec::new(),
+                        const_obj_globals: Vec::new(),
+                        dbg_subprograms: Vec::new(),
+                        dbg_locs: Vec::new(),
+                        next_md_id: dbg_unit_md_start,
+                    };
+                    let mut lowered_mir = Vec::new();
+                    let mut fallback_ast = Vec::new();
+                    let mut res = Ok(());
+                    for &f in fns {
+                        if let Err(e) = emit_ref(f, uid, &mut acc, &mut lowered_mir, &mut fallback_ast) {
+                            res = Err(e);
+                            break;
+                        }
+                    }
+                    *slots_ref[wi].lock().unwrap() =
+                        Some(res.map(|()| (uid, acc, lowered_mir, fallback_ast)));
+                });
+            }
+        });
+        let mut by_uid_out: BTreeMap<u32, (IrUnitAcc, Vec<String>, Vec<String>)> = BTreeMap::new();
+        for slot in out_slots {
+            if let Some(res) = slot.into_inner().unwrap() {
+                let (uid, acc, lm, fa) = res?;
+                by_uid_out.insert(uid, (acc, lm, fa));
+            }
+        }
+        for (uid, (acc, lm, fa)) in by_uid_out {
+            units.insert(uid, acc);
+            mir_stats.lowered_from_mir.extend(lm);
+            mir_stats.fallback_to_ast.extend(fa);
+        }
+    } else {
+        for f in &sync_fns {
+            let uid = if multi_unit { pkg_of_fn(f) } else { 0 };
+            let acc = get_unit(&mut units, uid, dbg_unit_md_start);
+            emit_sync_fn_into_unit(
+                f,
+                uid,
+                acc,
+                &mut mir_stats.lowered_from_mir,
+                &mut mir_stats.fallback_to_ast,
+            )?;
         }
     }
 
@@ -787,13 +878,29 @@ fn emit_llvm_ir_units_inner(
     }
 
     // Emit `Record__parse` helpers only on demand when pruning executable builds (or always for libs).
+    // Collect all referenced `@...__parse` symbols in a single O(|IR|) pass instead of O(R * |IR|).
+    let needed_record_parsers: Option<std::collections::HashSet<String>> = if prune_dead_fns {
+        let mut set = std::collections::HashSet::new();
+        for u in units.values() {
+            let mut refs = std::collections::HashSet::new();
+            collect_referenced_at_syms(&u.fn_defs, &mut refs);
+            for sym in refs {
+                if sym.ends_with("__parse") {
+                    set.insert(sym.to_string());
+                }
+            }
+        }
+        Some(set)
+    } else {
+        None
+    };
     for (rname, layout) in &records {
         if layout.fields.is_empty() || layout.c_layout.is_some() {
             continue;
         }
-        if prune_dead_fns {
-            let needle = format!("@taut_fn_{}__parse(", sanitize(rname));
-            if !units.values().any(|u| u.fn_defs.contains(&needle)) {
+        if let Some(ref needed_parsers) = needed_record_parsers {
+            let needle = format!("@taut_fn_{}__parse", sanitize(rname));
+            if !needed_parsers.contains(&needle) {
                 continue;
             }
         }
@@ -961,9 +1068,38 @@ fn emit_llvm_ir_units_inner(
         ("@llvm.vector.reduce.add.v16i8", "declare i8 @llvm.vector.reduce.add.v16i8(<16 x i8>)\n"),
     ];
 
-    let mut out_units: Vec<(u32, String)> = Vec::with_capacity(units.len());
-    for (uid, acc) in units {
-        let mut ir = String::new();
+    // Precompute extern "C" declaration lines once (shared across all units).
+    let mut extern_decl_block = String::new();
+    for ef in extern_fns.values() {
+        let (ret_llvm, ptypes) = llvm_c_decl_sig(
+            &ef.params,
+            ef.ret_ty.as_ref(),
+            ef.is_variadic,
+            c_abi_arch,
+            &alias_bases,
+            &records,
+        );
+        extern_decl_block.push_str(&format!(
+            "declare {} @{}({})\n",
+            ret_llvm,
+            ef.name,
+            ptypes.join(", ")
+        ));
+    }
+    let syscall_decls: Vec<(String, String)> = CORE_SYSCALLS
+        .iter()
+        .filter(|s| !s.c_symbol.is_empty())
+        .map(|s| {
+            let params = vec!["i64"; s.arity].join(", ");
+            (
+                format!("@{}", s.c_symbol),
+                format!("declare i64 @{}({})\n", s.c_symbol, params),
+            )
+        })
+        .collect();
+
+    let assemble_unit = |uid: u32, acc: &IrUnitAcc| -> (u32, String) {
+        let mut ir = String::with_capacity(acc.fn_defs.len() + 8192);
         ir.push_str("; Generated by Taut LLVM 22 AOT Release Backend\n");
         if let Some(triple) = target_triple {
             ir.push_str(&format!("target triple = \"{}\"\n", triple));
@@ -972,8 +1108,24 @@ fn emit_llvm_ir_units_inner(
         ir.push_str("declare void @llvm.assume(i1)\n");
         ir.push_str("declare void @llvm.memcpy.p0.p0.i64(ptr, ptr, i64, i1)\n");
         ir.push_str("declare i32 @memcmp(ptr, ptr, i64)\n");
+
+        // Compute on-demand inline helper IR (`@__tn_*`) first, then collect EVERY `@symbol`
+        // referenced in `acc.fn_defs`, `needed_helpers`, and `unit_extra` in ONE O(|IR|) scan!
+        let unit_extra = if uid == root_pkg_id {
+            root_extra_defs.as_str()
+        } else {
+            ""
+        };
+        let needed_helpers = collect_needed_inline_helpers(uses_sync, &acc.fn_defs, unit_extra);
+        let mut unit_refs: std::collections::HashSet<&str> = std::collections::HashSet::with_capacity(512);
+        collect_referenced_at_syms(&acc.fn_defs, &mut unit_refs);
+        collect_referenced_at_syms(&needed_helpers, &mut unit_refs);
+        if !unit_extra.is_empty() {
+            collect_referenced_at_syms(unit_extra, &mut unit_refs);
+        }
+
         for (needle, decl) in optional_intrinsics {
-            if acc.fn_defs.contains(needle) {
+            if unit_refs.contains(*needle) {
                 ir.push_str(decl);
             }
         }
@@ -1028,67 +1180,29 @@ fn emit_llvm_ir_units_inner(
         ir.push_str("declare i64 @taut_async_wait_hint(i64)\n");
         ir.push_str("declare i64 @taut_cstruct_alloc(i64)\n");
         ir.push_str("declare i64 @taut_cstruct_data_ptr(i64)\n");
-        // Compute on-demand inline helper IR (`@__tn_*`) first so we know every runtime symbol
-        // referenced by either user functions OR transitively-needed inline helpers.
-        let unit_extra = if uid == root_pkg_id {
-            root_extra_defs.as_str()
-        } else {
-            ""
-        };
-        let needed_helpers = collect_needed_inline_helpers(uses_sync, &acc.fn_defs, unit_extra);
-        let unit_uses_sym = |sym: &str| -> bool {
-            let needle = format!("@{}(", sym);
-            acc.fn_defs.contains(&needle)
-                || needed_helpers.contains(&needle)
-                || (!unit_extra.is_empty() && unit_extra.contains(&needle))
-        };
-        if acc.fn_defs.contains("@taut_preempt_flag") {
+
+        if unit_refs.contains("@taut_preempt_flag") {
             ir.push_str("@taut_preempt_flag = external global i32\n");
         }
-        if acc.fn_defs.contains("@taut_sched_preempt_point(") {
+        if unit_refs.contains("@taut_sched_preempt_point") {
             ir.push_str("declare void @taut_sched_preempt_point() cold\n");
         }
-        if acc.fn_defs.contains("@taut_async_should_preempt(") {
+        if unit_refs.contains("@taut_async_should_preempt") {
             ir.push_str("declare i64 @taut_async_should_preempt() cold\n");
         }
-        if acc.fn_defs.contains("@taut_sched_spawn_owned") {
+        if unit_refs.contains("@taut_sched_spawn_owned") {
             ir.push_str("declare i64 @taut_sched_spawn_owned(i64)\n");
         }
-        for spec in CORE_SYSCALLS {
-            if spec.c_symbol.is_empty() {
-                continue;
+        for (at_sym, decl_line) in &syscall_decls {
+            if unit_refs.contains(at_sym.as_str()) {
+                ir.push_str(decl_line);
             }
-            if !unit_uses_sym(spec.c_symbol) {
-                continue;
-            }
-            let params = vec!["i64"; spec.arity].join(", ");
-            ir.push_str(&format!("declare i64 @{}({})\n", spec.c_symbol, params));
         }
-        for ef in extern_fns.values() {
-            let (ret_llvm, ptypes) = llvm_c_decl_sig(
-                &ef.params,
-                ef.ret_ty.as_ref(),
-                ef.is_variadic,
-                c_abi_arch,
-                &alias_bases,
-                &records,
-            );
-            ir.push_str(&format!(
-                "declare {} @{}({})\n",
-                ret_llvm,
-                ef.name,
-                ptypes.join(", ")
-            ));
-        }
+        ir.push_str(&extern_decl_block);
         if multi_unit {
             let defined = unit_defined_syms.get(&uid);
-            let combined_ref = if uid == root_pkg_id {
-                format!("{}\n{}", acc.fn_defs, root_extra_defs)
-            } else {
-                acc.fn_defs.clone()
-            };
             for (sym, decl_line) in &all_sym_decls {
-                if !defined.is_some_and(|d| d.contains(sym)) && ir_mentions_sym(&combined_ref, sym) {
+                if !defined.is_some_and(|d| d.contains(sym)) && unit_refs.contains(sym.as_str()) {
                     ir.push_str(decl_line);
                 }
             }
@@ -1204,8 +1318,45 @@ fn emit_llvm_ir_units_inner(
                 ));
             }
         }
-        out_units.push((uid, ir));
-    }
+        (uid, ir)
+    };
+
+    let units_vec: Vec<(u32, IrUnitAcc)> = units.into_iter().collect();
+    let out_units: Vec<(u32, String)> = if multi_unit && units_vec.len() >= 2 {
+        let n_threads = std::thread::available_parallelism()
+            .map(|n| n.get())
+            .unwrap_or(1)
+            .clamp(1, 8)
+            .min(units_vec.len());
+        let next_idx = std::sync::atomic::AtomicUsize::new(0);
+        let out_slots: Vec<std::sync::Mutex<Option<(u32, String)>>> =
+            (0..units_vec.len()).map(|_| std::sync::Mutex::new(None)).collect();
+        let units_ref = &units_vec;
+        let slots_ref = &out_slots;
+        let asm_ref = &assemble_unit;
+        std::thread::scope(|s| {
+            for _ in 0..n_threads {
+                let next_ref = &next_idx;
+                s.spawn(move || loop {
+                    let wi = next_ref.fetch_add(1, Ordering::Relaxed);
+                    if wi >= units_ref.len() {
+                        break;
+                    }
+                    let (uid, ref acc) = units_ref[wi];
+                    *slots_ref[wi].lock().unwrap() = Some(asm_ref(uid, acc));
+                });
+            }
+        });
+        out_slots
+            .into_iter()
+            .map(|m| m.into_inner().unwrap().unwrap())
+            .collect()
+    } else {
+        units_vec
+            .iter()
+            .map(|(uid, acc)| assemble_unit(*uid, acc))
+            .collect()
+    };
 
     Ok((out_units, prepared, mir_stats))
 }

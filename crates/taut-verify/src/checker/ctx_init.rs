@@ -720,6 +720,8 @@ impl CheckerCtx {
             fn_summaries: BTreeMap::new(),
             proofs: Vec::new(),
             diagnostics: init_diagnostics,
+            is_worker: false,
+            cur_inferred_ensures: Vec::new(),
         }
     }
 
@@ -822,6 +824,8 @@ impl CheckerCtx {
             fn_summaries: BTreeMap::new(),
             proofs: Vec::new(),
             diagnostics: Vec::new(),
+            is_worker: true,
+            cur_inferred_ensures: Vec::new(),
         }
     }
 
@@ -852,6 +856,7 @@ impl CheckerCtx {
             kernel_dispatch_contracts: std::mem::take(&mut self.kernel_dispatch_contracts),
             bf16_shader_items: std::mem::take(&mut self.bf16_shader_items),
             fn_summaries: std::mem::take(&mut self.fn_summaries),
+            inferred_ensures: std::mem::take(&mut self.cur_inferred_ensures),
             proofs: std::mem::take(&mut self.proofs),
             diagnostics: std::mem::take(&mut self.diagnostics),
         }
