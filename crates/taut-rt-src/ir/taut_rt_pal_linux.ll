@@ -54,35 +54,31 @@ declare void @taut_rt_overflow_trap(i64) cold noreturn
 
 define internal i64 @taut_fn_rt_obj_len(i64 %arg_0) {
 entry:
-  %v_obj_1 = alloca i64
-  store i64 0, ptr %v_obj_1
-  %ifres_2 = alloca i64
-  store i64 0, ptr %ifres_2
-  store i64 %arg_0, ptr %v_obj_1
-  %t1 = load i64, ptr %v_obj_1
-  %t2 = icmp eq i64 %t1, 0
-  %t3 = zext i1 %t2 to i64
-  %t4 = icmp ne i64 %t3, 0
-  br i1 %t4, label %then_1, label %else_2
-then_1:
+  %v_obj_0 = alloca i64
+  store i64 %arg_0, ptr %v_obj_0
+  %mv_0 = load i64, ptr %v_obj_0
+  %mt0 = icmp eq i64 %mv_0, 0
+  %mv_2 = zext i1 %mt0 to i64
+  %mt1 = icmp ne i64 %mv_2, 0
+  br i1 %mt1, label %bb_1, label %bb_2
+bb_1:
   ret i64 0
-else_2:
-  store i64 0, ptr %ifres_2
-  br label %endif_3
-endif_3:
-  %t5 = load i64, ptr %ifres_2
-  %t6 = load i64, ptr %v_obj_1
-  %t8 = call { i64, i1 } @llvm.sadd.with.overflow.i64(i64 %t6, i64 16)
-  %t9 = extractvalue { i64, i1 } %t8, 1
-  br i1 %t9, label %ov_trap_5, label %ov_ok_4
-ov_trap_5:
+bb_2:
+  br label %bb_3
+bb_3:
+  %mv_6 = load i64, ptr %v_obj_0
+  %mt2 = call { i64, i1 } @llvm.sadd.with.overflow.i64(i64 %mv_6, i64 16)
+  %mt3 = extractvalue { i64, i1 } %mt2, 1
+  br i1 %mt3, label %m_ov_trap_1, label %m_ov_ok_0
+m_ov_trap_1:
   call void @taut_rt_overflow_trap(i64 46)
   unreachable
-ov_ok_4:
-  %t7 = extractvalue { i64, i1 } %t8, 0
-  %t10 = inttoptr i64 %t7 to ptr
-  %t11 = load i64, ptr %t10, align 1
-  ret i64 %t11
+m_ov_ok_0:
+  %mv_8 = extractvalue { i64, i1 } %mt2, 0
+  %mv_9 = add i64 %mv_8, 0
+  %mt4 = inttoptr i64 %mv_9 to ptr
+  %mv_10 = load i64, ptr %mt4, align 1
+  ret i64 %mv_10
 }
 
 define internal i64 @taut_fn_rt_obj_data(i64 %arg_0) {
@@ -1132,79 +1128,71 @@ entry:
 
 define internal i64 @taut_fn_rt_obj_has_byte(i64 %arg_0, i64 %arg_1) {
 entry:
-  %v_obj_1 = alloca i64
-  store i64 0, ptr %v_obj_1
-  %v_target_byte_2 = alloca i64
-  store i64 0, ptr %v_target_byte_2
-  %ifres_3 = alloca i64
-  store i64 0, ptr %ifres_3
-  %v_n_4 = alloca i64
-  store i64 0, ptr %v_n_4
-  %v_dp_5 = alloca i64
-  store i64 0, ptr %v_dp_5
-  %v_i_6 = alloca i64
-  store i64 0, ptr %v_i_6
-  %v_b_7 = alloca i64
-  store i64 0, ptr %v_b_7
-  %ifres_8 = alloca i64
-  store i64 0, ptr %ifres_8
-  store i64 %arg_0, ptr %v_obj_1
-  store i64 %arg_1, ptr %v_target_byte_2
-  %t1 = load i64, ptr %v_obj_1
-  %t2 = icmp eq i64 %t1, 0
-  %t3 = zext i1 %t2 to i64
-  %t4 = icmp ne i64 %t3, 0
-  br i1 %t4, label %then_1, label %else_2
-then_1:
+  %v_b_0 = alloca i64
+  %v_dp_1 = alloca i64
+  %v_i_2 = alloca i64
+  %v_n_3 = alloca i64
+  %v_obj_4 = alloca i64
+  %v_target_byte_5 = alloca i64
+  store i64 %arg_0, ptr %v_obj_4
+  store i64 %arg_1, ptr %v_target_byte_5
+  store i64 0, ptr %v_b_0
+  store i64 0, ptr %v_dp_1
+  store i64 0, ptr %v_i_2
+  store i64 0, ptr %v_n_3
+  %mv_0 = load i64, ptr %v_obj_4
+  %mt0 = icmp eq i64 %mv_0, 0
+  %mv_2 = zext i1 %mt0 to i64
+  %mt1 = icmp ne i64 %mv_2, 0
+  br i1 %mt1, label %bb_1, label %bb_2
+bb_1:
   ret i64 0
-else_2:
-  store i64 0, ptr %ifres_3
-  br label %endif_3
-endif_3:
-  %t5 = load i64, ptr %ifres_3
-  %t6 = load i64, ptr %v_obj_1
-  %t7 = call i64 @taut_fn_rt_obj_len(i64 %t6)
-  store i64 %t7, ptr %v_n_4
-  %t8 = load i64, ptr %v_obj_1
-  %t9 = call i64 @taut_fn_rt_obj_data(i64 %t8)
-  store i64 %t9, ptr %v_dp_5
-  store i64 0, ptr %v_i_6
-  br label %whdr_4
-whdr_4:
-  %t10 = load i64, ptr %v_i_6
-  %t11 = load i64, ptr %v_n_4
-  %t12 = icmp slt i64 %t10, %t11
-  %t13 = zext i1 %t12 to i64
-  %t14 = icmp ne i64 %t13, 0
-  br i1 %t14, label %wbody_5, label %wexit_6
-wbody_5:
-  %t15 = load i64, ptr %v_dp_5
-  %t16 = load i64, ptr %v_i_6
-  %t17 = mul i64 %t16, 1
-  %t18 = add i64 %t15, %t17
-  %t19 = inttoptr i64 %t18 to ptr
-  %t20 = load i8, ptr %t19, align 1
-  %t21 = zext i8 %t20 to i64
-  store i64 %t21, ptr %v_b_7
-  %t22 = load i64, ptr %v_b_7
-  %t23 = load i64, ptr %v_target_byte_2
-  %t24 = icmp eq i64 %t22, %t23
-  %t25 = zext i1 %t24 to i64
-  %t26 = icmp ne i64 %t25, 0
-  br i1 %t26, label %then_7, label %else_8
-then_7:
+bb_2:
+  br label %bb_3
+bb_3:
+  %mv_6 = load i64, ptr %v_obj_4
+  %mv_7 = call i64 @taut_fn_rt_obj_len(i64 %mv_6)
+  store i64 %mv_7, ptr %v_n_3
+  %mv_8 = load i64, ptr %v_obj_4
+  %mv_9 = call i64 @taut_fn_rt_obj_data(i64 %mv_8)
+  %mv_10 = add i64 %mv_9, 0
+  store i64 %mv_10, ptr %v_dp_1
+  store i64 0, ptr %v_i_2
+  br label %bb_4
+bb_4:
+  %mv_12 = load i64, ptr %v_i_2
+  %mv_13 = load i64, ptr %v_n_3
+  %mt2 = icmp slt i64 %mv_12, %mv_13
+  %mv_14 = zext i1 %mt2 to i64
+  %mt3 = icmp ne i64 %mv_14, 0
+  br i1 %mt3, label %bb_5, label %bb_6
+bb_5:
+  %mv_15 = load i64, ptr %v_dp_1
+  %mv_16 = load i64, ptr %v_i_2
+  %mv_18 = mul i64 %mv_16, 1
+  %mv_19 = add i64 %mv_15, %mv_18
+  %mt4 = inttoptr i64 %mv_19 to ptr
+  %mt5 = load i8, ptr %mt4, align 1
+  %mv_20 = zext i8 %mt5 to i64
+  %mv_21 = add i64 %mv_20, 0
+  store i64 %mv_21, ptr %v_b_0
+  %mv_22 = load i64, ptr %v_b_0
+  %mv_23 = load i64, ptr %v_target_byte_5
+  %mt6 = icmp eq i64 %mv_22, %mv_23
+  %mv_24 = zext i1 %mt6 to i64
+  %mt7 = icmp ne i64 %mv_24, 0
+  br i1 %mt7, label %bb_7, label %bb_8
+bb_6:
+  ret i64 0
+bb_7:
   ret i64 1
-else_8:
-  store i64 0, ptr %ifres_8
-  br label %endif_9
-endif_9:
-  %t27 = load i64, ptr %ifres_8
-  %t28 = load i64, ptr %v_i_6
-  %t29 = add nsw i64 %t28, 1
-  store i64 %t29, ptr %v_i_6
-  br label %whdr_4
-wexit_6:
-  ret i64 0
+bb_8:
+  br label %bb_9
+bb_9:
+  %mv_29 = load i64, ptr %v_i_2
+  %mv_30 = add nsw i64 %mv_29, 1
+  store i64 %mv_30, ptr %v_i_2
+  br label %bb_4
 }
 
 define internal i64 @taut_fn_rt_sys_set_env(i64 %arg_0, i64 %arg_1) {
@@ -2269,464 +2257,323 @@ entry:
 
 define internal i64 @taut_fn_rt_parse_open_mode(i64 %arg_0) {
 entry:
-  %v_mode_1 = alloca i64
-  store i64 0, ptr %v_mode_1
-  %v_n_2 = alloca i64
-  store i64 0, ptr %v_n_2
-  %or_3 = alloca i64
-  store i64 0, ptr %or_3
-  %or_4 = alloca i64
-  store i64 0, ptr %or_4
-  %ifres_5 = alloca i64
-  store i64 0, ptr %ifres_5
-  %v_dp_6 = alloca i64
-  store i64 0, ptr %v_dp_6
-  %v_b0_7 = alloca i64
-  store i64 0, ptr %v_b0_7
-  %ifres_8 = alloca i64
-  store i64 0, ptr %ifres_8
-  %ifres_9 = alloca i64
-  store i64 0, ptr %ifres_9
-  %ifres_10 = alloca i64
-  store i64 0, ptr %ifres_10
-  %ifres_11 = alloca i64
-  store i64 0, ptr %ifres_11
-  %ifres_12 = alloca i64
-  store i64 0, ptr %ifres_12
-  %v_b1_13 = alloca i64
-  store i64 0, ptr %v_b1_13
-  %ifres_14 = alloca i64
-  store i64 0, ptr %ifres_14
-  %and_15 = alloca i64
-  store i64 0, ptr %and_15
-  %ifres_16 = alloca i64
-  store i64 0, ptr %ifres_16
-  %and_17 = alloca i64
-  store i64 0, ptr %and_17
-  %ifres_18 = alloca i64
-  store i64 0, ptr %ifres_18
-  %and_19 = alloca i64
-  store i64 0, ptr %and_19
-  %ifres_20 = alloca i64
-  store i64 0, ptr %ifres_20
-  %and_21 = alloca i64
-  store i64 0, ptr %and_21
-  %or_22 = alloca i64
-  store i64 0, ptr %or_22
-  %ifres_23 = alloca i64
-  store i64 0, ptr %ifres_23
-  %and_24 = alloca i64
-  store i64 0, ptr %and_24
-  %ifres_25 = alloca i64
-  store i64 0, ptr %ifres_25
-  %v_b2_26 = alloca i64
-  store i64 0, ptr %v_b2_26
-  %and_27 = alloca i64
-  store i64 0, ptr %and_27
-  %and_28 = alloca i64
-  store i64 0, ptr %and_28
-  %ifres_29 = alloca i64
-  store i64 0, ptr %ifres_29
-  %and_30 = alloca i64
-  store i64 0, ptr %and_30
-  %and_31 = alloca i64
-  store i64 0, ptr %and_31
-  %ifres_32 = alloca i64
-  store i64 0, ptr %ifres_32
-  %and_33 = alloca i64
-  store i64 0, ptr %and_33
-  %and_34 = alloca i64
-  store i64 0, ptr %and_34
-  %ifres_35 = alloca i64
-  store i64 0, ptr %ifres_35
-  store i64 %arg_0, ptr %v_mode_1
-  %t1 = load i64, ptr %v_mode_1
-  %t2 = call i64 @taut_fn_rt_obj_len(i64 %t1)
-  store i64 %t2, ptr %v_n_2
-  %t3 = load i64, ptr %v_mode_1
-  %t4 = icmp eq i64 %t3, 0
-  %t5 = zext i1 %t4 to i64
-  store i64 1, ptr %or_4
-  %t6 = icmp ne i64 %t5, 0
-  br i1 %t6, label %or_end_2, label %or_rhs_1
-or_rhs_1:
-  %t7 = load i64, ptr %v_n_2
-  %t8 = icmp sle i64 %t7, 0
-  %t9 = zext i1 %t8 to i64
-  %t10 = icmp ne i64 %t9, 0
-  %t11 = zext i1 %t10 to i64
-  store i64 %t11, ptr %or_4
-  br label %or_end_2
-or_end_2:
-  %t12 = load i64, ptr %or_4
-  store i64 1, ptr %or_3
-  %t13 = icmp ne i64 %t12, 0
-  br i1 %t13, label %or_end_4, label %or_rhs_3
-or_rhs_3:
-  %t14 = load i64, ptr %v_n_2
-  %t15 = icmp sgt i64 %t14, 3
-  %t16 = zext i1 %t15 to i64
-  %t17 = icmp ne i64 %t16, 0
-  %t18 = zext i1 %t17 to i64
-  store i64 %t18, ptr %or_3
-  br label %or_end_4
-or_end_4:
-  %t19 = load i64, ptr %or_3
-  %t20 = icmp ne i64 %t19, 0
-  br i1 %t20, label %then_5, label %else_6
-then_5:
+  %v_b0_0 = alloca i64
+  %v_b1_1 = alloca i64
+  %v_b2_2 = alloca i64
+  %v_dp_3 = alloca i64
+  %v_mode_4 = alloca i64
+  %v_n_5 = alloca i64
+  store i64 %arg_0, ptr %v_mode_4
+  store i64 0, ptr %v_b0_0
+  store i64 0, ptr %v_b1_1
+  store i64 0, ptr %v_b2_2
+  store i64 0, ptr %v_dp_3
+  store i64 0, ptr %v_n_5
+  %mv_0 = load i64, ptr %v_mode_4
+  %mv_1 = call i64 @taut_fn_rt_obj_len(i64 %mv_0)
+  store i64 %mv_1, ptr %v_n_5
+  %mv_2 = load i64, ptr %v_mode_4
+  %mt0 = icmp eq i64 %mv_2, 0
+  %mv_4 = zext i1 %mt0 to i64
+  %mt1 = icmp ne i64 %mv_4, 0
+  br i1 %mt1, label %bb_2, label %bb_1
+bb_2:
+  %mv_5 = phi i64 [ 1, %entry ], [ %mv_9, %bb_1 ]
+  %mt2 = icmp ne i64 %mv_5, 0
+  br i1 %mt2, label %bb_4, label %bb_3
+bb_1:
+  %mv_7 = load i64, ptr %v_n_5
+  %mt3 = icmp sle i64 %mv_7, 0
+  %mv_9 = zext i1 %mt3 to i64
+  br label %bb_2
+bb_4:
+  %mv_10 = phi i64 [ 1, %bb_2 ], [ %mv_14, %bb_3 ]
+  %mt4 = icmp ne i64 %mv_10, 0
+  br i1 %mt4, label %bb_5, label %bb_6
+bb_3:
+  %mv_12 = load i64, ptr %v_n_5
+  %mt5 = icmp sgt i64 %mv_12, 3
+  %mv_14 = zext i1 %mt5 to i64
+  br label %bb_4
+bb_5:
   ret i64 0
-else_6:
-  store i64 0, ptr %ifres_5
-  br label %endif_7
-endif_7:
-  %t21 = load i64, ptr %ifres_5
-  %t22 = load i64, ptr %v_mode_1
-  %t23 = call i64 @taut_fn_rt_obj_data(i64 %t22)
-  store i64 %t23, ptr %v_dp_6
-  %t24 = load i64, ptr %v_dp_6
-  %t25 = inttoptr i64 %t24 to ptr
-  %t26 = load i8, ptr %t25, align 1
-  %t27 = zext i8 %t26 to i64
-  store i64 %t27, ptr %v_b0_7
-  %t28 = load i64, ptr %v_n_2
-  %t29 = icmp eq i64 %t28, 1
-  %t30 = zext i1 %t29 to i64
-  %t31 = icmp ne i64 %t30, 0
-  br i1 %t31, label %then_8, label %else_9
-then_8:
-  %t32 = load i64, ptr %v_b0_7
-  %t33 = icmp eq i64 %t32, 114
-  %t34 = zext i1 %t33 to i64
-  %t35 = icmp ne i64 %t34, 0
-  br i1 %t35, label %then_11, label %else_12
-then_11:
+bb_6:
+  br label %bb_7
+bb_7:
+  %mv_18 = load i64, ptr %v_mode_4
+  %mv_19 = call i64 @taut_fn_rt_obj_data(i64 %mv_18)
+  %mv_20 = add i64 %mv_19, 0
+  store i64 %mv_20, ptr %v_dp_3
+  %mv_21 = load i64, ptr %v_dp_3
+  %mt6 = inttoptr i64 %mv_21 to ptr
+  %mt7 = load i8, ptr %mt6, align 1
+  %mv_22 = zext i8 %mt7 to i64
+  %mv_23 = add i64 %mv_22, 0
+  store i64 %mv_23, ptr %v_b0_0
+  %mv_24 = load i64, ptr %v_n_5
+  %mt8 = icmp eq i64 %mv_24, 1
+  %mv_26 = zext i1 %mt8 to i64
+  %mt9 = icmp ne i64 %mv_26, 0
+  br i1 %mt9, label %bb_8, label %bb_9
+bb_8:
+  %mv_27 = load i64, ptr %v_b0_0
+  %mt10 = icmp eq i64 %mv_27, 114
+  %mv_29 = zext i1 %mt10 to i64
+  %mt11 = icmp ne i64 %mv_29, 0
+  br i1 %mt11, label %bb_11, label %bb_12
+bb_9:
+  br label %bb_10
+bb_11:
   ret i64 1
-else_12:
-  store i64 0, ptr %ifres_9
-  br label %endif_13
-endif_13:
-  %t36 = load i64, ptr %ifres_9
-  %t37 = load i64, ptr %v_b0_7
-  %t38 = icmp eq i64 %t37, 119
-  %t39 = zext i1 %t38 to i64
-  %t40 = icmp ne i64 %t39, 0
-  br i1 %t40, label %then_14, label %else_15
-then_14:
+bb_12:
+  br label %bb_13
+bb_10:
+  %mv_54 = load i64, ptr %v_dp_3
+  %mv_57 = mul i64 1, 1
+  %mv_58 = add i64 %mv_54, %mv_57
+  %mt12 = inttoptr i64 %mv_58 to ptr
+  %mt13 = load i8, ptr %mt12, align 1
+  %mv_59 = zext i8 %mt13 to i64
+  %mv_60 = add i64 %mv_59, 0
+  store i64 %mv_60, ptr %v_b1_1
+  %mv_61 = load i64, ptr %v_n_5
+  %mt14 = icmp eq i64 %mv_61, 2
+  %mv_63 = zext i1 %mt14 to i64
+  %mt15 = icmp ne i64 %mv_63, 0
+  br i1 %mt15, label %bb_23, label %bb_24
+bb_13:
+  %mv_33 = load i64, ptr %v_b0_0
+  %mt16 = icmp eq i64 %mv_33, 119
+  %mv_35 = zext i1 %mt16 to i64
+  %mt17 = icmp ne i64 %mv_35, 0
+  br i1 %mt17, label %bb_14, label %bb_15
+bb_23:
+  %mv_64 = load i64, ptr %v_b0_0
+  %mt18 = icmp eq i64 %mv_64, 114
+  %mv_66 = zext i1 %mt18 to i64
+  %mt19 = icmp ne i64 %mv_66, 0
+  br i1 %mt19, label %bb_26, label %bb_27
+bb_24:
+  br label %bb_25
+bb_14:
   ret i64 2
-else_15:
-  store i64 0, ptr %ifres_10
-  br label %endif_16
-endif_16:
-  %t41 = load i64, ptr %ifres_10
-  %t42 = load i64, ptr %v_b0_7
-  %t43 = icmp eq i64 %t42, 97
-  %t44 = zext i1 %t43 to i64
-  %t45 = icmp ne i64 %t44, 0
-  br i1 %t45, label %then_17, label %else_18
-then_17:
-  ret i64 3
-else_18:
-  store i64 0, ptr %ifres_11
-  br label %endif_19
-endif_19:
-  %t46 = load i64, ptr %ifres_11
-  %t47 = load i64, ptr %v_b0_7
-  %t48 = icmp eq i64 %t47, 99
-  %t49 = zext i1 %t48 to i64
-  %t50 = icmp ne i64 %t49, 0
-  br i1 %t50, label %then_20, label %else_21
-then_20:
-  ret i64 5
-else_21:
-  store i64 0, ptr %ifres_12
-  br label %endif_22
-endif_22:
-  %t51 = load i64, ptr %ifres_12
-  ret i64 0
-else_9:
-  store i64 0, ptr %ifres_8
-  br label %endif_10
-endif_10:
-  %t52 = load i64, ptr %ifres_8
-  %t53 = load i64, ptr %v_dp_6
-  %t54 = mul i64 1, 1
-  %t55 = add i64 %t53, %t54
-  %t56 = inttoptr i64 %t55 to ptr
-  %t57 = load i8, ptr %t56, align 1
-  %t58 = zext i8 %t57 to i64
-  store i64 %t58, ptr %v_b1_13
-  %t59 = load i64, ptr %v_n_2
-  %t60 = icmp eq i64 %t59, 2
-  %t61 = zext i1 %t60 to i64
-  %t62 = icmp ne i64 %t61, 0
-  br i1 %t62, label %then_23, label %else_24
-then_23:
-  %t63 = load i64, ptr %v_b0_7
-  %t64 = icmp eq i64 %t63, 114
-  %t65 = zext i1 %t64 to i64
-  store i64 0, ptr %and_15
-  %t66 = icmp ne i64 %t65, 0
-  br i1 %t66, label %and_rhs_26, label %and_end_27
-and_rhs_26:
-  %t67 = load i64, ptr %v_b1_13
-  %t68 = icmp eq i64 %t67, 98
-  %t69 = zext i1 %t68 to i64
-  %t70 = icmp ne i64 %t69, 0
-  %t71 = zext i1 %t70 to i64
-  store i64 %t71, ptr %and_15
-  br label %and_end_27
-and_end_27:
-  %t72 = load i64, ptr %and_15
-  %t73 = icmp ne i64 %t72, 0
-  br i1 %t73, label %then_28, label %else_29
-then_28:
+bb_15:
+  br label %bb_16
+bb_26:
+  %mv_69 = load i64, ptr %v_b1_1
+  %mt20 = icmp eq i64 %mv_69, 98
+  %mv_71 = zext i1 %mt20 to i64
+  br label %bb_27
+bb_27:
+  %mv_67 = phi i64 [ 0, %bb_23 ], [ %mv_71, %bb_26 ]
+  %mt21 = icmp ne i64 %mv_67, 0
+  br i1 %mt21, label %bb_28, label %bb_29
+bb_25:
+  %mv_127 = load i64, ptr %v_dp_3
+  %mv_130 = mul i64 2, 1
+  %mv_131 = add i64 %mv_127, %mv_130
+  %mt22 = inttoptr i64 %mv_131 to ptr
+  %mt23 = load i8, ptr %mt22, align 1
+  %mv_132 = zext i8 %mt23 to i64
+  %mv_133 = add i64 %mv_132, 0
+  store i64 %mv_133, ptr %v_b2_2
+  %mv_134 = load i64, ptr %v_b0_0
+  %mt24 = icmp eq i64 %mv_134, 114
+  %mv_136 = zext i1 %mt24 to i64
+  %mt25 = icmp ne i64 %mv_136, 0
+  br i1 %mt25, label %bb_53, label %bb_54
+bb_16:
+  %mv_39 = load i64, ptr %v_b0_0
+  %mt26 = icmp eq i64 %mv_39, 97
+  %mv_41 = zext i1 %mt26 to i64
+  %mt27 = icmp ne i64 %mv_41, 0
+  br i1 %mt27, label %bb_17, label %bb_18
+bb_28:
   ret i64 1
-else_29:
-  store i64 0, ptr %ifres_16
-  br label %endif_30
-endif_30:
-  %t74 = load i64, ptr %ifres_16
-  %t75 = load i64, ptr %v_b0_7
-  %t76 = icmp eq i64 %t75, 119
-  %t77 = zext i1 %t76 to i64
-  store i64 0, ptr %and_17
-  %t78 = icmp ne i64 %t77, 0
-  br i1 %t78, label %and_rhs_31, label %and_end_32
-and_rhs_31:
-  %t79 = load i64, ptr %v_b1_13
-  %t80 = icmp eq i64 %t79, 98
-  %t81 = zext i1 %t80 to i64
-  %t82 = icmp ne i64 %t81, 0
-  %t83 = zext i1 %t82 to i64
-  store i64 %t83, ptr %and_17
-  br label %and_end_32
-and_end_32:
-  %t84 = load i64, ptr %and_17
-  %t85 = icmp ne i64 %t84, 0
-  br i1 %t85, label %then_33, label %else_34
-then_33:
-  ret i64 2
-else_34:
-  store i64 0, ptr %ifres_18
-  br label %endif_35
-endif_35:
-  %t86 = load i64, ptr %ifres_18
-  %t87 = load i64, ptr %v_b0_7
-  %t88 = icmp eq i64 %t87, 97
-  %t89 = zext i1 %t88 to i64
-  store i64 0, ptr %and_19
-  %t90 = icmp ne i64 %t89, 0
-  br i1 %t90, label %and_rhs_36, label %and_end_37
-and_rhs_36:
-  %t91 = load i64, ptr %v_b1_13
-  %t92 = icmp eq i64 %t91, 98
-  %t93 = zext i1 %t92 to i64
-  %t94 = icmp ne i64 %t93, 0
-  %t95 = zext i1 %t94 to i64
-  store i64 %t95, ptr %and_19
-  br label %and_end_37
-and_end_37:
-  %t96 = load i64, ptr %and_19
-  %t97 = icmp ne i64 %t96, 0
-  br i1 %t97, label %then_38, label %else_39
-then_38:
+bb_29:
+  br label %bb_30
+bb_53:
+  %mv_139 = load i64, ptr %v_b1_1
+  %mt28 = icmp eq i64 %mv_139, 43
+  %mv_141 = zext i1 %mt28 to i64
+  br label %bb_54
+bb_54:
+  %mv_137 = phi i64 [ 0, %bb_25 ], [ %mv_141, %bb_53 ]
+  %mt29 = icmp ne i64 %mv_137, 0
+  br i1 %mt29, label %bb_55, label %bb_56
+bb_17:
   ret i64 3
-else_39:
-  store i64 0, ptr %ifres_20
-  br label %endif_40
-endif_40:
-  %t98 = load i64, ptr %ifres_20
-  %t99 = load i64, ptr %v_b0_7
-  %t100 = icmp eq i64 %t99, 114
-  %t101 = zext i1 %t100 to i64
-  store i64 0, ptr %and_21
-  %t102 = icmp ne i64 %t101, 0
-  br i1 %t102, label %and_rhs_41, label %and_end_42
-and_rhs_41:
-  %t103 = load i64, ptr %v_b1_13
-  %t104 = icmp eq i64 %t103, 119
-  %t105 = zext i1 %t104 to i64
-  store i64 1, ptr %or_22
-  %t106 = icmp ne i64 %t105, 0
-  br i1 %t106, label %or_end_44, label %or_rhs_43
-or_rhs_43:
-  %t107 = load i64, ptr %v_b1_13
-  %t108 = icmp eq i64 %t107, 43
-  %t109 = zext i1 %t108 to i64
-  %t110 = icmp ne i64 %t109, 0
-  %t111 = zext i1 %t110 to i64
-  store i64 %t111, ptr %or_22
-  br label %or_end_44
-or_end_44:
-  %t112 = load i64, ptr %or_22
-  %t113 = icmp ne i64 %t112, 0
-  %t114 = zext i1 %t113 to i64
-  store i64 %t114, ptr %and_21
-  br label %and_end_42
-and_end_42:
-  %t115 = load i64, ptr %and_21
-  %t116 = icmp ne i64 %t115, 0
-  br i1 %t116, label %then_45, label %else_46
-then_45:
+bb_18:
+  br label %bb_19
+bb_30:
+  %mv_75 = load i64, ptr %v_b0_0
+  %mt30 = icmp eq i64 %mv_75, 119
+  %mv_77 = zext i1 %mt30 to i64
+  %mt31 = icmp ne i64 %mv_77, 0
+  br i1 %mt31, label %bb_31, label %bb_32
+bb_55:
+  %mv_144 = load i64, ptr %v_b2_2
+  %mt32 = icmp eq i64 %mv_144, 98
+  %mv_146 = zext i1 %mt32 to i64
+  br label %bb_56
+bb_56:
+  %mv_142 = phi i64 [ 0, %bb_54 ], [ %mv_146, %bb_55 ]
+  %mt33 = icmp ne i64 %mv_142, 0
+  br i1 %mt33, label %bb_57, label %bb_58
+bb_19:
+  %mv_45 = load i64, ptr %v_b0_0
+  %mt34 = icmp eq i64 %mv_45, 99
+  %mv_47 = zext i1 %mt34 to i64
+  %mt35 = icmp ne i64 %mv_47, 0
+  br i1 %mt35, label %bb_20, label %bb_21
+bb_31:
+  %mv_80 = load i64, ptr %v_b1_1
+  %mt36 = icmp eq i64 %mv_80, 98
+  %mv_82 = zext i1 %mt36 to i64
+  br label %bb_32
+bb_32:
+  %mv_78 = phi i64 [ 0, %bb_30 ], [ %mv_82, %bb_31 ]
+  %mt37 = icmp ne i64 %mv_78, 0
+  br i1 %mt37, label %bb_33, label %bb_34
+bb_57:
   ret i64 4
-else_46:
-  store i64 0, ptr %ifres_23
-  br label %endif_47
-endif_47:
-  %t117 = load i64, ptr %ifres_23
-  %t118 = load i64, ptr %v_b0_7
-  %t119 = icmp eq i64 %t118, 119
-  %t120 = zext i1 %t119 to i64
-  store i64 0, ptr %and_24
-  %t121 = icmp ne i64 %t120, 0
-  br i1 %t121, label %and_rhs_48, label %and_end_49
-and_rhs_48:
-  %t122 = load i64, ptr %v_b1_13
-  %t123 = icmp eq i64 %t122, 43
-  %t124 = zext i1 %t123 to i64
-  %t125 = icmp ne i64 %t124, 0
-  %t126 = zext i1 %t125 to i64
-  store i64 %t126, ptr %and_24
-  br label %and_end_49
-and_end_49:
-  %t127 = load i64, ptr %and_24
-  %t128 = icmp ne i64 %t127, 0
-  br i1 %t128, label %then_50, label %else_51
-then_50:
+bb_58:
+  br label %bb_59
+bb_20:
   ret i64 5
-else_51:
-  store i64 0, ptr %ifres_25
-  br label %endif_52
-endif_52:
-  %t129 = load i64, ptr %ifres_25
+bb_21:
+  br label %bb_22
+bb_33:
+  ret i64 2
+bb_34:
+  br label %bb_35
+bb_59:
+  %mv_150 = load i64, ptr %v_b0_0
+  %mt38 = icmp eq i64 %mv_150, 119
+  %mv_152 = zext i1 %mt38 to i64
+  %mt39 = icmp ne i64 %mv_152, 0
+  br i1 %mt39, label %bb_60, label %bb_61
+bb_22:
   ret i64 0
-else_24:
-  store i64 0, ptr %ifres_14
-  br label %endif_25
-endif_25:
-  %t130 = load i64, ptr %ifres_14
-  %t131 = load i64, ptr %v_dp_6
-  %t132 = mul i64 2, 1
-  %t133 = add i64 %t131, %t132
-  %t134 = inttoptr i64 %t133 to ptr
-  %t135 = load i8, ptr %t134, align 1
-  %t136 = zext i8 %t135 to i64
-  store i64 %t136, ptr %v_b2_26
-  %t137 = load i64, ptr %v_b0_7
-  %t138 = icmp eq i64 %t137, 114
-  %t139 = zext i1 %t138 to i64
-  store i64 0, ptr %and_28
-  %t140 = icmp ne i64 %t139, 0
-  br i1 %t140, label %and_rhs_53, label %and_end_54
-and_rhs_53:
-  %t141 = load i64, ptr %v_b1_13
-  %t142 = icmp eq i64 %t141, 43
-  %t143 = zext i1 %t142 to i64
-  %t144 = icmp ne i64 %t143, 0
-  %t145 = zext i1 %t144 to i64
-  store i64 %t145, ptr %and_28
-  br label %and_end_54
-and_end_54:
-  %t146 = load i64, ptr %and_28
-  store i64 0, ptr %and_27
-  %t147 = icmp ne i64 %t146, 0
-  br i1 %t147, label %and_rhs_55, label %and_end_56
-and_rhs_55:
-  %t148 = load i64, ptr %v_b2_26
-  %t149 = icmp eq i64 %t148, 98
-  %t150 = zext i1 %t149 to i64
-  %t151 = icmp ne i64 %t150, 0
-  %t152 = zext i1 %t151 to i64
-  store i64 %t152, ptr %and_27
-  br label %and_end_56
-and_end_56:
-  %t153 = load i64, ptr %and_27
-  %t154 = icmp ne i64 %t153, 0
-  br i1 %t154, label %then_57, label %else_58
-then_57:
-  ret i64 4
-else_58:
-  store i64 0, ptr %ifres_29
-  br label %endif_59
-endif_59:
-  %t155 = load i64, ptr %ifres_29
-  %t156 = load i64, ptr %v_b0_7
-  %t157 = icmp eq i64 %t156, 119
-  %t158 = zext i1 %t157 to i64
-  store i64 0, ptr %and_31
-  %t159 = icmp ne i64 %t158, 0
-  br i1 %t159, label %and_rhs_60, label %and_end_61
-and_rhs_60:
-  %t160 = load i64, ptr %v_b1_13
-  %t161 = icmp eq i64 %t160, 43
-  %t162 = zext i1 %t161 to i64
-  %t163 = icmp ne i64 %t162, 0
-  %t164 = zext i1 %t163 to i64
-  store i64 %t164, ptr %and_31
-  br label %and_end_61
-and_end_61:
-  %t165 = load i64, ptr %and_31
-  store i64 0, ptr %and_30
-  %t166 = icmp ne i64 %t165, 0
-  br i1 %t166, label %and_rhs_62, label %and_end_63
-and_rhs_62:
-  %t167 = load i64, ptr %v_b2_26
-  %t168 = icmp eq i64 %t167, 98
-  %t169 = zext i1 %t168 to i64
-  %t170 = icmp ne i64 %t169, 0
-  %t171 = zext i1 %t170 to i64
-  store i64 %t171, ptr %and_30
-  br label %and_end_63
-and_end_63:
-  %t172 = load i64, ptr %and_30
-  %t173 = icmp ne i64 %t172, 0
-  br i1 %t173, label %then_64, label %else_65
-then_64:
+bb_35:
+  %mv_86 = load i64, ptr %v_b0_0
+  %mt40 = icmp eq i64 %mv_86, 97
+  %mv_88 = zext i1 %mt40 to i64
+  %mt41 = icmp ne i64 %mv_88, 0
+  br i1 %mt41, label %bb_36, label %bb_37
+bb_60:
+  %mv_155 = load i64, ptr %v_b1_1
+  %mt42 = icmp eq i64 %mv_155, 43
+  %mv_157 = zext i1 %mt42 to i64
+  br label %bb_61
+bb_61:
+  %mv_153 = phi i64 [ 0, %bb_59 ], [ %mv_157, %bb_60 ]
+  %mt43 = icmp ne i64 %mv_153, 0
+  br i1 %mt43, label %bb_62, label %bb_63
+bb_36:
+  %mv_91 = load i64, ptr %v_b1_1
+  %mt44 = icmp eq i64 %mv_91, 98
+  %mv_93 = zext i1 %mt44 to i64
+  br label %bb_37
+bb_37:
+  %mv_89 = phi i64 [ 0, %bb_35 ], [ %mv_93, %bb_36 ]
+  %mt45 = icmp ne i64 %mv_89, 0
+  br i1 %mt45, label %bb_38, label %bb_39
+bb_62:
+  %mv_160 = load i64, ptr %v_b2_2
+  %mt46 = icmp eq i64 %mv_160, 98
+  %mv_162 = zext i1 %mt46 to i64
+  br label %bb_63
+bb_63:
+  %mv_158 = phi i64 [ 0, %bb_61 ], [ %mv_162, %bb_62 ]
+  %mt47 = icmp ne i64 %mv_158, 0
+  br i1 %mt47, label %bb_64, label %bb_65
+bb_38:
+  ret i64 3
+bb_39:
+  br label %bb_40
+bb_64:
   ret i64 5
-else_65:
-  store i64 0, ptr %ifres_32
-  br label %endif_66
-endif_66:
-  %t174 = load i64, ptr %ifres_32
-  %t175 = load i64, ptr %v_b0_7
-  %t176 = icmp eq i64 %t175, 114
-  %t177 = zext i1 %t176 to i64
-  store i64 0, ptr %and_34
-  %t178 = icmp ne i64 %t177, 0
-  br i1 %t178, label %and_rhs_67, label %and_end_68
-and_rhs_67:
-  %t179 = load i64, ptr %v_b1_13
-  %t180 = icmp eq i64 %t179, 119
-  %t181 = zext i1 %t180 to i64
-  %t182 = icmp ne i64 %t181, 0
-  %t183 = zext i1 %t182 to i64
-  store i64 %t183, ptr %and_34
-  br label %and_end_68
-and_end_68:
-  %t184 = load i64, ptr %and_34
-  store i64 0, ptr %and_33
-  %t185 = icmp ne i64 %t184, 0
-  br i1 %t185, label %and_rhs_69, label %and_end_70
-and_rhs_69:
-  %t186 = load i64, ptr %v_b2_26
-  %t187 = icmp eq i64 %t186, 99
-  %t188 = zext i1 %t187 to i64
-  %t189 = icmp ne i64 %t188, 0
-  %t190 = zext i1 %t189 to i64
-  store i64 %t190, ptr %and_33
-  br label %and_end_70
-and_end_70:
-  %t191 = load i64, ptr %and_33
-  %t192 = icmp ne i64 %t191, 0
-  br i1 %t192, label %then_71, label %else_72
-then_71:
+bb_65:
+  br label %bb_66
+bb_40:
+  %mv_97 = load i64, ptr %v_b0_0
+  %mt48 = icmp eq i64 %mv_97, 114
+  %mv_99 = zext i1 %mt48 to i64
+  %mt49 = icmp ne i64 %mv_99, 0
+  br i1 %mt49, label %bb_41, label %bb_42
+bb_66:
+  %mv_166 = load i64, ptr %v_b0_0
+  %mt50 = icmp eq i64 %mv_166, 114
+  %mv_168 = zext i1 %mt50 to i64
+  %mt51 = icmp ne i64 %mv_168, 0
+  br i1 %mt51, label %bb_67, label %bb_68
+bb_41:
+  %mv_102 = load i64, ptr %v_b1_1
+  %mt52 = icmp eq i64 %mv_102, 119
+  %mv_104 = zext i1 %mt52 to i64
+  %mt53 = icmp ne i64 %mv_104, 0
+  br i1 %mt53, label %bb_44, label %bb_43
+bb_42:
+  %mv_100 = phi i64 [ 0, %bb_40 ], [ %mv_105, %bb_44 ]
+  %mt54 = icmp ne i64 %mv_100, 0
+  br i1 %mt54, label %bb_45, label %bb_46
+bb_67:
+  %mv_171 = load i64, ptr %v_b1_1
+  %mt55 = icmp eq i64 %mv_171, 119
+  %mv_173 = zext i1 %mt55 to i64
+  br label %bb_68
+bb_68:
+  %mv_169 = phi i64 [ 0, %bb_66 ], [ %mv_173, %bb_67 ]
+  %mt56 = icmp ne i64 %mv_169, 0
+  br i1 %mt56, label %bb_69, label %bb_70
+bb_44:
+  %mv_105 = phi i64 [ 1, %bb_41 ], [ %mv_109, %bb_43 ]
+  br label %bb_42
+bb_43:
+  %mv_107 = load i64, ptr %v_b1_1
+  %mt57 = icmp eq i64 %mv_107, 43
+  %mv_109 = zext i1 %mt57 to i64
+  br label %bb_44
+bb_45:
+  ret i64 4
+bb_46:
+  br label %bb_47
+bb_69:
+  %mv_176 = load i64, ptr %v_b2_2
+  %mt58 = icmp eq i64 %mv_176, 99
+  %mv_178 = zext i1 %mt58 to i64
+  br label %bb_70
+bb_70:
+  %mv_174 = phi i64 [ 0, %bb_68 ], [ %mv_178, %bb_69 ]
+  %mt59 = icmp ne i64 %mv_174, 0
+  br i1 %mt59, label %bb_71, label %bb_72
+bb_47:
+  %mv_113 = load i64, ptr %v_b0_0
+  %mt60 = icmp eq i64 %mv_113, 119
+  %mv_115 = zext i1 %mt60 to i64
+  %mt61 = icmp ne i64 %mv_115, 0
+  br i1 %mt61, label %bb_48, label %bb_49
+bb_71:
   ret i64 6
-else_72:
-  store i64 0, ptr %ifres_35
-  br label %endif_73
-endif_73:
-  %t193 = load i64, ptr %ifres_35
+bb_72:
+  br label %bb_73
+bb_48:
+  %mv_118 = load i64, ptr %v_b1_1
+  %mt62 = icmp eq i64 %mv_118, 43
+  %mv_120 = zext i1 %mt62 to i64
+  br label %bb_49
+bb_49:
+  %mv_116 = phi i64 [ 0, %bb_47 ], [ %mv_120, %bb_48 ]
+  %mt63 = icmp ne i64 %mv_116, 0
+  br i1 %mt63, label %bb_50, label %bb_51
+bb_73:
+  ret i64 0
+bb_50:
+  ret i64 5
+bb_51:
+  br label %bb_52
+bb_52:
   ret i64 0
 }
 

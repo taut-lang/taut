@@ -209,88 +209,75 @@ bb_6:
 
 define internal i64 @taut_fn_rt_byte_at(i64 %arg_0, i64 %arg_1) {
 entry:
+  %v_idx_0 = alloca i64
   %v_s_1 = alloca i64
-  store i64 0, ptr %v_s_1
-  %v_idx_2 = alloca i64
-  store i64 0, ptr %v_idx_2
-  %or_3 = alloca i64
-  store i64 0, ptr %or_3
-  %ifres_4 = alloca i64
-  store i64 0, ptr %ifres_4
-  %v_slen_5 = alloca i64
-  store i64 0, ptr %v_slen_5
-  %ifres_6 = alloca i64
-  store i64 0, ptr %ifres_6
+  %v_slen_2 = alloca i64
   store i64 %arg_0, ptr %v_s_1
-  store i64 %arg_1, ptr %v_idx_2
-  %t1 = load i64, ptr %v_s_1
-  %t2 = icmp eq i64 %t1, 0
-  %t3 = zext i1 %t2 to i64
-  store i64 1, ptr %or_3
-  %t4 = icmp ne i64 %t3, 0
-  br i1 %t4, label %or_end_2, label %or_rhs_1
-or_rhs_1:
-  %t5 = load i64, ptr %v_idx_2
-  %t6 = icmp slt i64 %t5, 0
-  %t7 = zext i1 %t6 to i64
-  %t8 = icmp ne i64 %t7, 0
-  %t9 = zext i1 %t8 to i64
-  store i64 %t9, ptr %or_3
-  br label %or_end_2
-or_end_2:
-  %t10 = load i64, ptr %or_3
-  %t11 = icmp ne i64 %t10, 0
-  br i1 %t11, label %then_3, label %else_4
-then_3:
-  %t13 = sub nsw i64 0, 1
-  ret i64 %t13
-else_4:
-  store i64 0, ptr %ifres_4
-  br label %endif_5
-endif_5:
-  %t14 = load i64, ptr %ifres_4
-  %t15 = load i64, ptr %v_s_1
-  %t17 = call { i64, i1 } @llvm.sadd.with.overflow.i64(i64 %t15, i64 16)
-  %t18 = extractvalue { i64, i1 } %t17, 1
-  br i1 %t18, label %ov_trap_7, label %ov_ok_6
-ov_trap_7:
+  store i64 %arg_1, ptr %v_idx_0
+  store i64 0, ptr %v_slen_2
+  %mv_0 = load i64, ptr %v_s_1
+  %mt0 = icmp eq i64 %mv_0, 0
+  %mv_2 = zext i1 %mt0 to i64
+  %mt1 = icmp ne i64 %mv_2, 0
+  br i1 %mt1, label %bb_2, label %bb_1
+bb_2:
+  %mv_3 = phi i64 [ 1, %entry ], [ %mv_7, %bb_1 ]
+  %mt2 = icmp ne i64 %mv_3, 0
+  br i1 %mt2, label %bb_3, label %bb_4
+bb_1:
+  %mv_5 = load i64, ptr %v_idx_0
+  %mt3 = icmp slt i64 %mv_5, 0
+  %mv_7 = zext i1 %mt3 to i64
+  br label %bb_2
+bb_3:
+  %mv_9 = sub nsw i64 0, 1
+  ret i64 %mv_9
+bb_4:
+  br label %bb_5
+bb_5:
+  %mv_12 = load i64, ptr %v_s_1
+  %mt4 = call { i64, i1 } @llvm.sadd.with.overflow.i64(i64 %mv_12, i64 16)
+  %mt5 = extractvalue { i64, i1 } %mt4, 1
+  br i1 %mt5, label %m_ov_trap_1, label %m_ov_ok_0
+m_ov_trap_1:
   call void @taut_rt_overflow_trap(i64 45)
   unreachable
-ov_ok_6:
-  %t16 = extractvalue { i64, i1 } %t17, 0
-  %t19 = inttoptr i64 %t16 to ptr
-  %t20 = load i64, ptr %t19, align 1
-  store i64 %t20, ptr %v_slen_5
-  %t21 = load i64, ptr %v_idx_2
-  %t22 = load i64, ptr %v_slen_5
-  %t23 = icmp sge i64 %t21, %t22
-  %t24 = zext i1 %t23 to i64
-  %t25 = icmp ne i64 %t24, 0
-  br i1 %t25, label %then_8, label %else_9
-then_8:
-  %t27 = sub nsw i64 0, 1
-  ret i64 %t27
-else_9:
-  store i64 0, ptr %ifres_6
-  br label %endif_10
-endif_10:
-  %t28 = load i64, ptr %ifres_6
-  %t29 = load i64, ptr %v_s_1
-  %t31 = call { i64, i1 } @llvm.sadd.with.overflow.i64(i64 %t29, i64 40)
-  %t32 = extractvalue { i64, i1 } %t31, 1
-  br i1 %t32, label %ov_trap_12, label %ov_ok_11
-ov_trap_12:
+m_ov_ok_0:
+  %mv_14 = extractvalue { i64, i1 } %mt4, 0
+  %mv_15 = add i64 %mv_14, 0
+  %mt6 = inttoptr i64 %mv_15 to ptr
+  %mv_16 = load i64, ptr %mt6, align 1
+  store i64 %mv_16, ptr %v_slen_2
+  %mv_17 = load i64, ptr %v_idx_0
+  %mv_18 = load i64, ptr %v_slen_2
+  %mt7 = icmp sge i64 %mv_17, %mv_18
+  %mv_19 = zext i1 %mt7 to i64
+  %mt8 = icmp ne i64 %mv_19, 0
+  br i1 %mt8, label %bb_6, label %bb_7
+bb_6:
+  %mv_21 = sub nsw i64 0, 1
+  ret i64 %mv_21
+bb_7:
+  br label %bb_8
+bb_8:
+  %mv_24 = load i64, ptr %v_s_1
+  %mt9 = call { i64, i1 } @llvm.sadd.with.overflow.i64(i64 %mv_24, i64 40)
+  %mt10 = extractvalue { i64, i1 } %mt9, 1
+  br i1 %mt10, label %m_ov_trap_3, label %m_ov_ok_2
+m_ov_trap_3:
   call void @taut_rt_overflow_trap(i64 47)
   unreachable
-ov_ok_11:
-  %t30 = extractvalue { i64, i1 } %t31, 0
-  %t33 = load i64, ptr %v_idx_2
-  %t34 = mul i64 %t33, 1
-  %t35 = add i64 %t30, %t34
-  %t36 = inttoptr i64 %t35 to ptr
-  %t37 = load i8, ptr %t36, align 1
-  %t38 = zext i8 %t37 to i64
-  ret i64 %t38
+m_ov_ok_2:
+  %mv_26 = extractvalue { i64, i1 } %mt9, 0
+  %mv_27 = add i64 %mv_26, 0
+  %mv_28 = load i64, ptr %v_idx_0
+  %mv_30 = mul i64 %mv_28, 1
+  %mv_31 = add i64 %mv_27, %mv_30
+  %mt11 = inttoptr i64 %mv_31 to ptr
+  %mt12 = load i8, ptr %mt11, align 1
+  %mv_32 = zext i8 %mt12 to i64
+  %mv_33 = add i64 %mv_32, 0
+  ret i64 %mv_33
 }
 
 define i64 @taut_byte_at(i64 %c_arg_0, i64 %c_arg_1) {
@@ -301,103 +288,93 @@ entry:
 
 define internal i64 @taut_fn_rt_str_slice(i64 %arg_0, i64 %arg_1, i64 %arg_2) {
 entry:
-  %v_s_1 = alloca i64
-  store i64 0, ptr %v_s_1
-  %v_start_2 = alloca i64
-  store i64 0, ptr %v_start_2
-  %v_end_3 = alloca i64
-  store i64 0, ptr %v_end_3
-  %ifres_4 = alloca i64
-  store i64 0, ptr %ifres_4
-  %v_slen_5 = alloca i64
-  store i64 0, ptr %v_slen_5
-  %v_st_6 = alloca i64
-  store i64 0, ptr %v_st_6
-  %v_en_7 = alloca i64
-  store i64 0, ptr %v_en_7
-  %ifres_8 = alloca i64
-  store i64 0, ptr %ifres_8
-  store i64 %arg_0, ptr %v_s_1
-  store i64 %arg_1, ptr %v_start_2
-  store i64 %arg_2, ptr %v_end_3
-  %t1 = load i64, ptr %v_s_1
-  %t2 = icmp eq i64 %t1, 0
-  %t3 = zext i1 %t2 to i64
-  %t4 = icmp ne i64 %t3, 0
-  br i1 %t4, label %then_1, label %else_2
-then_1:
-  %t5 = call i64 @taut_fn_rt_text_new(i64 0, i64 0)
-  ret i64 %t5
-else_2:
-  store i64 0, ptr %ifres_4
-  br label %endif_3
-endif_3:
-  %t6 = load i64, ptr %ifres_4
-  %t7 = load i64, ptr %v_s_1
-  %t9 = call { i64, i1 } @llvm.sadd.with.overflow.i64(i64 %t7, i64 16)
-  %t10 = extractvalue { i64, i1 } %t9, 1
-  br i1 %t10, label %ov_trap_5, label %ov_ok_4
-ov_trap_5:
+  %v_en_0 = alloca i64
+  %v_end_1 = alloca i64
+  %v_s_2 = alloca i64
+  %v_slen_3 = alloca i64
+  %v_st_4 = alloca i64
+  %v_start_5 = alloca i64
+  store i64 %arg_0, ptr %v_s_2
+  store i64 %arg_1, ptr %v_start_5
+  store i64 %arg_2, ptr %v_end_1
+  store i64 0, ptr %v_en_0
+  store i64 0, ptr %v_slen_3
+  store i64 0, ptr %v_st_4
+  %mv_0 = load i64, ptr %v_s_2
+  %mt0 = icmp eq i64 %mv_0, 0
+  %mv_2 = zext i1 %mt0 to i64
+  %mt1 = icmp ne i64 %mv_2, 0
+  br i1 %mt1, label %bb_1, label %bb_2
+bb_1:
+  %mv_5 = call i64 @taut_fn_rt_text_new(i64 0, i64 0)
+  ret i64 %mv_5
+bb_2:
+  br label %bb_3
+bb_3:
+  %mv_8 = load i64, ptr %v_s_2
+  %mt2 = call { i64, i1 } @llvm.sadd.with.overflow.i64(i64 %mv_8, i64 16)
+  %mt3 = extractvalue { i64, i1 } %mt2, 1
+  br i1 %mt3, label %m_ov_trap_1, label %m_ov_ok_0
+m_ov_trap_1:
   call void @taut_rt_overflow_trap(i64 56)
   unreachable
-ov_ok_4:
-  %t8 = extractvalue { i64, i1 } %t9, 0
-  %t11 = inttoptr i64 %t8 to ptr
-  %t12 = load i64, ptr %t11, align 1
-  store i64 %t12, ptr %v_slen_5
-  %t13 = load i64, ptr %v_slen_5
-  %t14 = load i64, ptr %v_start_2
-  %t15 = call i64 @taut_fn_rt_clamp_start(i64 %t13, i64 %t14)
-  store i64 %t15, ptr %v_st_6
-  %t16 = load i64, ptr %v_slen_5
-  %t17 = load i64, ptr %v_st_6
-  %t18 = load i64, ptr %v_end_3
-  %t19 = call i64 @taut_fn_rt_clamp_end(i64 %t16, i64 %t17, i64 %t18)
-  store i64 %t19, ptr %v_en_7
-  %t20 = load i64, ptr %v_st_6
-  %t21 = load i64, ptr %v_en_7
-  %t22 = icmp sge i64 %t20, %t21
-  %t23 = zext i1 %t22 to i64
-  %t24 = icmp ne i64 %t23, 0
-  br i1 %t24, label %then_6, label %else_7
-then_6:
-  %t25 = call i64 @taut_fn_rt_text_new(i64 0, i64 0)
-  ret i64 %t25
-else_7:
-  store i64 0, ptr %ifres_8
-  br label %endif_8
-endif_8:
-  %t26 = load i64, ptr %ifres_8
-  %t27 = load i64, ptr %v_s_1
-  %t29 = call { i64, i1 } @llvm.sadd.with.overflow.i64(i64 %t27, i64 40)
-  %t30 = extractvalue { i64, i1 } %t29, 1
-  br i1 %t30, label %ov_trap_10, label %ov_ok_9
-ov_trap_10:
+m_ov_ok_0:
+  %mv_10 = extractvalue { i64, i1 } %mt2, 0
+  %mv_11 = add i64 %mv_10, 0
+  %mt4 = inttoptr i64 %mv_11 to ptr
+  %mv_12 = load i64, ptr %mt4, align 1
+  store i64 %mv_12, ptr %v_slen_3
+  %mv_13 = load i64, ptr %v_slen_3
+  %mv_14 = load i64, ptr %v_start_5
+  %mv_15 = call i64 @taut_fn_rt_clamp_start(i64 %mv_13, i64 %mv_14)
+  store i64 %mv_15, ptr %v_st_4
+  %mv_16 = load i64, ptr %v_slen_3
+  %mv_17 = load i64, ptr %v_st_4
+  %mv_18 = load i64, ptr %v_end_1
+  %mv_19 = call i64 @taut_fn_rt_clamp_end(i64 %mv_16, i64 %mv_17, i64 %mv_18)
+  store i64 %mv_19, ptr %v_en_0
+  %mv_20 = load i64, ptr %v_st_4
+  %mv_21 = load i64, ptr %v_en_0
+  %mt5 = icmp sge i64 %mv_20, %mv_21
+  %mv_22 = zext i1 %mt5 to i64
+  %mt6 = icmp ne i64 %mv_22, 0
+  br i1 %mt6, label %bb_4, label %bb_5
+bb_4:
+  %mv_25 = call i64 @taut_fn_rt_text_new(i64 0, i64 0)
+  ret i64 %mv_25
+bb_5:
+  br label %bb_6
+bb_6:
+  %mv_28 = load i64, ptr %v_s_2
+  %mt7 = call { i64, i1 } @llvm.sadd.with.overflow.i64(i64 %mv_28, i64 40)
+  %mt8 = extractvalue { i64, i1 } %mt7, 1
+  br i1 %mt8, label %m_ov_trap_3, label %m_ov_ok_2
+m_ov_trap_3:
   call void @taut_rt_overflow_trap(i64 60)
   unreachable
-ov_ok_9:
-  %t28 = extractvalue { i64, i1 } %t29, 0
-  %t31 = load i64, ptr %v_st_6
-  %t33 = call { i64, i1 } @llvm.sadd.with.overflow.i64(i64 %t28, i64 %t31)
-  %t34 = extractvalue { i64, i1 } %t33, 1
-  br i1 %t34, label %ov_trap_12, label %ov_ok_11
-ov_trap_12:
+m_ov_ok_2:
+  %mv_30 = extractvalue { i64, i1 } %mt7, 0
+  %mv_31 = load i64, ptr %v_st_4
+  %mt9 = call { i64, i1 } @llvm.sadd.with.overflow.i64(i64 %mv_30, i64 %mv_31)
+  %mt10 = extractvalue { i64, i1 } %mt9, 1
+  br i1 %mt10, label %m_ov_trap_5, label %m_ov_ok_4
+m_ov_trap_5:
   call void @taut_rt_overflow_trap(i64 60)
   unreachable
-ov_ok_11:
-  %t32 = extractvalue { i64, i1 } %t33, 0
-  %t35 = load i64, ptr %v_en_7
-  %t36 = load i64, ptr %v_st_6
-  %t38 = call { i64, i1 } @llvm.ssub.with.overflow.i64(i64 %t35, i64 %t36)
-  %t39 = extractvalue { i64, i1 } %t38, 1
-  br i1 %t39, label %ov_trap_14, label %ov_ok_13
-ov_trap_14:
+m_ov_ok_4:
+  %mv_32 = extractvalue { i64, i1 } %mt9, 0
+  %mv_33 = load i64, ptr %v_en_0
+  %mv_34 = load i64, ptr %v_st_4
+  %mt11 = call { i64, i1 } @llvm.ssub.with.overflow.i64(i64 %mv_33, i64 %mv_34)
+  %mt12 = extractvalue { i64, i1 } %mt11, 1
+  br i1 %mt12, label %m_ov_trap_7, label %m_ov_ok_6
+m_ov_trap_7:
   call void @taut_rt_overflow_trap(i64 60)
   unreachable
-ov_ok_13:
-  %t37 = extractvalue { i64, i1 } %t38, 0
-  %t40 = call i64 @taut_fn_rt_text_new(i64 %t32, i64 %t37)
-  ret i64 %t40
+m_ov_ok_6:
+  %mv_35 = extractvalue { i64, i1 } %mt11, 0
+  %mv_36 = call i64 @taut_fn_rt_text_new(i64 %mv_32, i64 %mv_35)
+  ret i64 %mv_36
 }
 
 define i64 @taut_str_slice(i64 %c_arg_0, i64 %c_arg_1, i64 %c_arg_2) {
@@ -841,35 +818,31 @@ entry:
 
 define internal i64 @taut_fn_rt_bytes_len(i64 %arg_0) {
 entry:
-  %v_b_1 = alloca i64
-  store i64 0, ptr %v_b_1
-  %ifres_2 = alloca i64
-  store i64 0, ptr %ifres_2
-  store i64 %arg_0, ptr %v_b_1
-  %t1 = load i64, ptr %v_b_1
-  %t2 = icmp eq i64 %t1, 0
-  %t3 = zext i1 %t2 to i64
-  %t4 = icmp ne i64 %t3, 0
-  br i1 %t4, label %then_1, label %else_2
-then_1:
+  %v_b_0 = alloca i64
+  store i64 %arg_0, ptr %v_b_0
+  %mv_0 = load i64, ptr %v_b_0
+  %mt0 = icmp eq i64 %mv_0, 0
+  %mv_2 = zext i1 %mt0 to i64
+  %mt1 = icmp ne i64 %mv_2, 0
+  br i1 %mt1, label %bb_1, label %bb_2
+bb_1:
   ret i64 0
-else_2:
-  store i64 0, ptr %ifres_2
-  br label %endif_3
-endif_3:
-  %t5 = load i64, ptr %ifres_2
-  %t6 = load i64, ptr %v_b_1
-  %t8 = call { i64, i1 } @llvm.sadd.with.overflow.i64(i64 %t6, i64 16)
-  %t9 = extractvalue { i64, i1 } %t8, 1
-  br i1 %t9, label %ov_trap_5, label %ov_ok_4
-ov_trap_5:
+bb_2:
+  br label %bb_3
+bb_3:
+  %mv_6 = load i64, ptr %v_b_0
+  %mt2 = call { i64, i1 } @llvm.sadd.with.overflow.i64(i64 %mv_6, i64 16)
+  %mt3 = extractvalue { i64, i1 } %mt2, 1
+  br i1 %mt3, label %m_ov_trap_1, label %m_ov_ok_0
+m_ov_trap_1:
   call void @taut_rt_overflow_trap(i64 136)
   unreachable
-ov_ok_4:
-  %t7 = extractvalue { i64, i1 } %t8, 0
-  %t10 = inttoptr i64 %t7 to ptr
-  %t11 = load i64, ptr %t10, align 1
-  ret i64 %t11
+m_ov_ok_0:
+  %mv_8 = extractvalue { i64, i1 } %mt2, 0
+  %mv_9 = add i64 %mv_8, 0
+  %mt4 = inttoptr i64 %mv_9 to ptr
+  %mv_10 = load i64, ptr %mt4, align 1
+  ret i64 %mv_10
 }
 
 define i64 @taut_bytes_len(i64 %c_arg_0) {
@@ -880,86 +853,73 @@ entry:
 
 define internal i64 @taut_fn_rt_bytes_get(i64 %arg_0, i64 %arg_1) {
 entry:
-  %v_b_1 = alloca i64
-  store i64 0, ptr %v_b_1
+  %v_b_0 = alloca i64
+  %v_blen_1 = alloca i64
   %v_idx_2 = alloca i64
-  store i64 0, ptr %v_idx_2
-  %or_3 = alloca i64
-  store i64 0, ptr %or_3
-  %ifres_4 = alloca i64
-  store i64 0, ptr %ifres_4
-  %v_blen_5 = alloca i64
-  store i64 0, ptr %v_blen_5
-  %ifres_6 = alloca i64
-  store i64 0, ptr %ifres_6
-  store i64 %arg_0, ptr %v_b_1
+  store i64 %arg_0, ptr %v_b_0
   store i64 %arg_1, ptr %v_idx_2
-  %t1 = load i64, ptr %v_b_1
-  %t2 = icmp eq i64 %t1, 0
-  %t3 = zext i1 %t2 to i64
-  store i64 1, ptr %or_3
-  %t4 = icmp ne i64 %t3, 0
-  br i1 %t4, label %or_end_2, label %or_rhs_1
-or_rhs_1:
-  %t5 = load i64, ptr %v_idx_2
-  %t6 = icmp slt i64 %t5, 0
-  %t7 = zext i1 %t6 to i64
-  %t8 = icmp ne i64 %t7, 0
-  %t9 = zext i1 %t8 to i64
-  store i64 %t9, ptr %or_3
-  br label %or_end_2
-or_end_2:
-  %t10 = load i64, ptr %or_3
-  %t11 = icmp ne i64 %t10, 0
-  br i1 %t11, label %then_3, label %else_4
-then_3:
+  store i64 0, ptr %v_blen_1
+  %mv_0 = load i64, ptr %v_b_0
+  %mt0 = icmp eq i64 %mv_0, 0
+  %mv_2 = zext i1 %mt0 to i64
+  %mt1 = icmp ne i64 %mv_2, 0
+  br i1 %mt1, label %bb_2, label %bb_1
+bb_2:
+  %mv_3 = phi i64 [ 1, %entry ], [ %mv_7, %bb_1 ]
+  %mt2 = icmp ne i64 %mv_3, 0
+  br i1 %mt2, label %bb_3, label %bb_4
+bb_1:
+  %mv_5 = load i64, ptr %v_idx_2
+  %mt3 = icmp slt i64 %mv_5, 0
+  %mv_7 = zext i1 %mt3 to i64
+  br label %bb_2
+bb_3:
   ret i64 0
-else_4:
-  store i64 0, ptr %ifres_4
-  br label %endif_5
-endif_5:
-  %t12 = load i64, ptr %ifres_4
-  %t13 = load i64, ptr %v_b_1
-  %t15 = call { i64, i1 } @llvm.sadd.with.overflow.i64(i64 %t13, i64 16)
-  %t16 = extractvalue { i64, i1 } %t15, 1
-  br i1 %t16, label %ov_trap_7, label %ov_ok_6
-ov_trap_7:
+bb_4:
+  br label %bb_5
+bb_5:
+  %mv_11 = load i64, ptr %v_b_0
+  %mt4 = call { i64, i1 } @llvm.sadd.with.overflow.i64(i64 %mv_11, i64 16)
+  %mt5 = extractvalue { i64, i1 } %mt4, 1
+  br i1 %mt5, label %m_ov_trap_1, label %m_ov_ok_0
+m_ov_trap_1:
   call void @taut_rt_overflow_trap(i64 144)
   unreachable
-ov_ok_6:
-  %t14 = extractvalue { i64, i1 } %t15, 0
-  %t17 = inttoptr i64 %t14 to ptr
-  %t18 = load i64, ptr %t17, align 1
-  store i64 %t18, ptr %v_blen_5
-  %t19 = load i64, ptr %v_idx_2
-  %t20 = load i64, ptr %v_blen_5
-  %t21 = icmp sge i64 %t19, %t20
-  %t22 = zext i1 %t21 to i64
-  %t23 = icmp ne i64 %t22, 0
-  br i1 %t23, label %then_8, label %else_9
-then_8:
+m_ov_ok_0:
+  %mv_13 = extractvalue { i64, i1 } %mt4, 0
+  %mv_14 = add i64 %mv_13, 0
+  %mt6 = inttoptr i64 %mv_14 to ptr
+  %mv_15 = load i64, ptr %mt6, align 1
+  store i64 %mv_15, ptr %v_blen_1
+  %mv_16 = load i64, ptr %v_idx_2
+  %mv_17 = load i64, ptr %v_blen_1
+  %mt7 = icmp sge i64 %mv_16, %mv_17
+  %mv_18 = zext i1 %mt7 to i64
+  %mt8 = icmp ne i64 %mv_18, 0
+  br i1 %mt8, label %bb_6, label %bb_7
+bb_6:
   ret i64 0
-else_9:
-  store i64 0, ptr %ifres_6
-  br label %endif_10
-endif_10:
-  %t24 = load i64, ptr %ifres_6
-  %t25 = load i64, ptr %v_b_1
-  %t27 = call { i64, i1 } @llvm.sadd.with.overflow.i64(i64 %t25, i64 40)
-  %t28 = extractvalue { i64, i1 } %t27, 1
-  br i1 %t28, label %ov_trap_12, label %ov_ok_11
-ov_trap_12:
+bb_7:
+  br label %bb_8
+bb_8:
+  %mv_22 = load i64, ptr %v_b_0
+  %mt9 = call { i64, i1 } @llvm.sadd.with.overflow.i64(i64 %mv_22, i64 40)
+  %mt10 = extractvalue { i64, i1 } %mt9, 1
+  br i1 %mt10, label %m_ov_trap_3, label %m_ov_ok_2
+m_ov_trap_3:
   call void @taut_rt_overflow_trap(i64 146)
   unreachable
-ov_ok_11:
-  %t26 = extractvalue { i64, i1 } %t27, 0
-  %t29 = load i64, ptr %v_idx_2
-  %t30 = mul i64 %t29, 1
-  %t31 = add i64 %t26, %t30
-  %t32 = inttoptr i64 %t31 to ptr
-  %t33 = load i8, ptr %t32, align 1
-  %t34 = zext i8 %t33 to i64
-  ret i64 %t34
+m_ov_ok_2:
+  %mv_24 = extractvalue { i64, i1 } %mt9, 0
+  %mv_25 = add i64 %mv_24, 0
+  %mv_26 = load i64, ptr %v_idx_2
+  %mv_28 = mul i64 %mv_26, 1
+  %mv_29 = add i64 %mv_25, %mv_28
+  %mt11 = inttoptr i64 %mv_29 to ptr
+  %mt12 = load i8, ptr %mt11, align 1
+  %mv_30 = zext i8 %mt12 to i64
+  %mv_31 = add i64 %mv_30, 0
+  ret i64 %mv_31
 }
 
 define i64 @taut_bytes_get(i64 %c_arg_0, i64 %c_arg_1) {
@@ -1689,70 +1649,62 @@ endif_45:
 
 define internal i64 @taut_fn_rt_bytes_append(i64 %arg_0, i64 %arg_1) {
 entry:
-  %v_b_1 = alloca i64
-  store i64 0, ptr %v_b_1
+  %v_b_0 = alloca i64
+  %v_olen_1 = alloca i64
   %v_other_2 = alloca i64
-  store i64 0, ptr %v_other_2
-  %ifres_3 = alloca i64
-  store i64 0, ptr %ifres_3
-  %ifres_4 = alloca i64
-  store i64 0, ptr %ifres_4
-  %v_olen_5 = alloca i64
-  store i64 0, ptr %v_olen_5
-  store i64 %arg_0, ptr %v_b_1
+  store i64 %arg_0, ptr %v_b_0
   store i64 %arg_1, ptr %v_other_2
-  %t1 = load i64, ptr %v_other_2
-  %t2 = icmp eq i64 %t1, 0
-  %t3 = zext i1 %t2 to i64
-  %t4 = icmp ne i64 %t3, 0
-  br i1 %t4, label %then_1, label %else_2
-then_1:
-  %t5 = load i64, ptr %v_b_1
-  %t6 = icmp eq i64 %t5, 0
-  %t7 = zext i1 %t6 to i64
-  %t8 = icmp ne i64 %t7, 0
-  br i1 %t8, label %then_4, label %else_5
-then_4:
-  %t9 = call i64 @taut_fn_rt_bytes_new(i64 0)
-  store i64 %t9, ptr %ifres_4
-  br label %endif_6
-else_5:
-  %t10 = load i64, ptr %v_b_1
-  store i64 %t10, ptr %ifres_4
-  br label %endif_6
-endif_6:
-  %t11 = load i64, ptr %ifres_4
-  ret i64 %t11
-else_2:
-  store i64 0, ptr %ifres_3
-  br label %endif_3
-endif_3:
-  %t12 = load i64, ptr %ifres_3
-  %t13 = load i64, ptr %v_other_2
-  %t15 = call { i64, i1 } @llvm.sadd.with.overflow.i64(i64 %t13, i64 16)
-  %t16 = extractvalue { i64, i1 } %t15, 1
-  br i1 %t16, label %ov_trap_8, label %ov_ok_7
-ov_trap_8:
+  store i64 0, ptr %v_olen_1
+  %mv_0 = load i64, ptr %v_other_2
+  %mt0 = icmp eq i64 %mv_0, 0
+  %mv_2 = zext i1 %mt0 to i64
+  %mt1 = icmp ne i64 %mv_2, 0
+  br i1 %mt1, label %bb_1, label %bb_2
+bb_1:
+  %mv_3 = load i64, ptr %v_b_0
+  %mt2 = icmp eq i64 %mv_3, 0
+  %mv_5 = zext i1 %mt2 to i64
+  %mt3 = icmp ne i64 %mv_5, 0
+  br i1 %mt3, label %bb_4, label %bb_5
+bb_2:
+  br label %bb_3
+bb_4:
+  %mv_7 = call i64 @taut_fn_rt_bytes_new(i64 0)
+  br label %bb_6
+bb_5:
+  %mv_8 = load i64, ptr %v_b_0
+  br label %bb_6
+bb_3:
+  %mv_12 = load i64, ptr %v_other_2
+  %mt4 = call { i64, i1 } @llvm.sadd.with.overflow.i64(i64 %mv_12, i64 16)
+  %mt5 = extractvalue { i64, i1 } %mt4, 1
+  br i1 %mt5, label %m_ov_trap_1, label %m_ov_ok_0
+m_ov_trap_1:
   call void @taut_rt_overflow_trap(i64 245)
   unreachable
-ov_ok_7:
-  %t14 = extractvalue { i64, i1 } %t15, 0
-  %t17 = inttoptr i64 %t14 to ptr
-  %t18 = load i64, ptr %t17, align 1
-  store i64 %t18, ptr %v_olen_5
-  %t19 = load i64, ptr %v_b_1
-  %t20 = load i64, ptr %v_other_2
-  %t22 = call { i64, i1 } @llvm.sadd.with.overflow.i64(i64 %t20, i64 40)
-  %t23 = extractvalue { i64, i1 } %t22, 1
-  br i1 %t23, label %ov_trap_10, label %ov_ok_9
-ov_trap_10:
+m_ov_ok_0:
+  %mv_14 = extractvalue { i64, i1 } %mt4, 0
+  %mv_15 = add i64 %mv_14, 0
+  %mt6 = inttoptr i64 %mv_15 to ptr
+  %mv_16 = load i64, ptr %mt6, align 1
+  store i64 %mv_16, ptr %v_olen_1
+  %mv_17 = load i64, ptr %v_b_0
+  %mv_18 = load i64, ptr %v_other_2
+  %mt7 = call { i64, i1 } @llvm.sadd.with.overflow.i64(i64 %mv_18, i64 40)
+  %mt8 = extractvalue { i64, i1 } %mt7, 1
+  br i1 %mt8, label %m_ov_trap_3, label %m_ov_ok_2
+m_ov_trap_3:
   call void @taut_rt_overflow_trap(i64 246)
   unreachable
-ov_ok_9:
-  %t21 = extractvalue { i64, i1 } %t22, 0
-  %t24 = load i64, ptr %v_olen_5
-  %t25 = call i64 @taut_fn_rt_bytes_append_raw(i64 %t19, i64 %t21, i64 %t24)
-  ret i64 %t25
+m_ov_ok_2:
+  %mv_20 = extractvalue { i64, i1 } %mt7, 0
+  %mv_21 = add i64 %mv_20, 0
+  %mv_22 = load i64, ptr %v_olen_1
+  %mv_23 = call i64 @taut_fn_rt_bytes_append_raw(i64 %mv_17, i64 %mv_21, i64 %mv_22)
+  ret i64 %mv_23
+bb_6:
+  %mv_9 = phi i64 [ %mv_7, %bb_4 ], [ %mv_8, %bb_5 ]
+  ret i64 %mv_9
 }
 
 define i64 @taut_bytes_append(i64 %c_arg_0, i64 %c_arg_1) {
@@ -1763,70 +1715,62 @@ entry:
 
 define internal i64 @taut_fn_rt_bytes_push_text(i64 %arg_0, i64 %arg_1) {
 entry:
-  %v_b_1 = alloca i64
-  store i64 0, ptr %v_b_1
-  %v_s_2 = alloca i64
-  store i64 0, ptr %v_s_2
-  %ifres_3 = alloca i64
-  store i64 0, ptr %ifres_3
-  %ifres_4 = alloca i64
-  store i64 0, ptr %ifres_4
-  %v_slen_5 = alloca i64
-  store i64 0, ptr %v_slen_5
-  store i64 %arg_0, ptr %v_b_1
-  store i64 %arg_1, ptr %v_s_2
-  %t1 = load i64, ptr %v_s_2
-  %t2 = icmp eq i64 %t1, 0
-  %t3 = zext i1 %t2 to i64
-  %t4 = icmp ne i64 %t3, 0
-  br i1 %t4, label %then_1, label %else_2
-then_1:
-  %t5 = load i64, ptr %v_b_1
-  %t6 = icmp eq i64 %t5, 0
-  %t7 = zext i1 %t6 to i64
-  %t8 = icmp ne i64 %t7, 0
-  br i1 %t8, label %then_4, label %else_5
-then_4:
-  %t9 = call i64 @taut_fn_rt_bytes_new(i64 0)
-  store i64 %t9, ptr %ifres_4
-  br label %endif_6
-else_5:
-  %t10 = load i64, ptr %v_b_1
-  store i64 %t10, ptr %ifres_4
-  br label %endif_6
-endif_6:
-  %t11 = load i64, ptr %ifres_4
-  ret i64 %t11
-else_2:
-  store i64 0, ptr %ifres_3
-  br label %endif_3
-endif_3:
-  %t12 = load i64, ptr %ifres_3
-  %t13 = load i64, ptr %v_s_2
-  %t15 = call { i64, i1 } @llvm.sadd.with.overflow.i64(i64 %t13, i64 16)
-  %t16 = extractvalue { i64, i1 } %t15, 1
-  br i1 %t16, label %ov_trap_8, label %ov_ok_7
-ov_trap_8:
+  %v_b_0 = alloca i64
+  %v_s_1 = alloca i64
+  %v_slen_2 = alloca i64
+  store i64 %arg_0, ptr %v_b_0
+  store i64 %arg_1, ptr %v_s_1
+  store i64 0, ptr %v_slen_2
+  %mv_0 = load i64, ptr %v_s_1
+  %mt0 = icmp eq i64 %mv_0, 0
+  %mv_2 = zext i1 %mt0 to i64
+  %mt1 = icmp ne i64 %mv_2, 0
+  br i1 %mt1, label %bb_1, label %bb_2
+bb_1:
+  %mv_3 = load i64, ptr %v_b_0
+  %mt2 = icmp eq i64 %mv_3, 0
+  %mv_5 = zext i1 %mt2 to i64
+  %mt3 = icmp ne i64 %mv_5, 0
+  br i1 %mt3, label %bb_4, label %bb_5
+bb_2:
+  br label %bb_3
+bb_4:
+  %mv_7 = call i64 @taut_fn_rt_bytes_new(i64 0)
+  br label %bb_6
+bb_5:
+  %mv_8 = load i64, ptr %v_b_0
+  br label %bb_6
+bb_3:
+  %mv_12 = load i64, ptr %v_s_1
+  %mt4 = call { i64, i1 } @llvm.sadd.with.overflow.i64(i64 %mv_12, i64 16)
+  %mt5 = extractvalue { i64, i1 } %mt4, 1
+  br i1 %mt5, label %m_ov_trap_1, label %m_ov_ok_0
+m_ov_trap_1:
   call void @taut_rt_overflow_trap(i64 257)
   unreachable
-ov_ok_7:
-  %t14 = extractvalue { i64, i1 } %t15, 0
-  %t17 = inttoptr i64 %t14 to ptr
-  %t18 = load i64, ptr %t17, align 1
-  store i64 %t18, ptr %v_slen_5
-  %t19 = load i64, ptr %v_b_1
-  %t20 = load i64, ptr %v_s_2
-  %t22 = call { i64, i1 } @llvm.sadd.with.overflow.i64(i64 %t20, i64 40)
-  %t23 = extractvalue { i64, i1 } %t22, 1
-  br i1 %t23, label %ov_trap_10, label %ov_ok_9
-ov_trap_10:
+m_ov_ok_0:
+  %mv_14 = extractvalue { i64, i1 } %mt4, 0
+  %mv_15 = add i64 %mv_14, 0
+  %mt6 = inttoptr i64 %mv_15 to ptr
+  %mv_16 = load i64, ptr %mt6, align 1
+  store i64 %mv_16, ptr %v_slen_2
+  %mv_17 = load i64, ptr %v_b_0
+  %mv_18 = load i64, ptr %v_s_1
+  %mt7 = call { i64, i1 } @llvm.sadd.with.overflow.i64(i64 %mv_18, i64 40)
+  %mt8 = extractvalue { i64, i1 } %mt7, 1
+  br i1 %mt8, label %m_ov_trap_3, label %m_ov_ok_2
+m_ov_trap_3:
   call void @taut_rt_overflow_trap(i64 258)
   unreachable
-ov_ok_9:
-  %t21 = extractvalue { i64, i1 } %t22, 0
-  %t24 = load i64, ptr %v_slen_5
-  %t25 = call i64 @taut_fn_rt_bytes_append_raw(i64 %t19, i64 %t21, i64 %t24)
-  ret i64 %t25
+m_ov_ok_2:
+  %mv_20 = extractvalue { i64, i1 } %mt7, 0
+  %mv_21 = add i64 %mv_20, 0
+  %mv_22 = load i64, ptr %v_slen_2
+  %mv_23 = call i64 @taut_fn_rt_bytes_append_raw(i64 %mv_17, i64 %mv_21, i64 %mv_22)
+  ret i64 %mv_23
+bb_6:
+  %mv_9 = phi i64 [ %mv_7, %bb_4 ], [ %mv_8, %bb_5 ]
+  ret i64 %mv_9
 }
 
 define i64 @taut_bytes_push_text(i64 %c_arg_0, i64 %c_arg_1) {
@@ -1837,227 +1781,185 @@ entry:
 
 define internal i64 @taut_fn_rt_bytes_append_range(i64 %arg_0, i64 %arg_1, i64 %arg_2, i64 %arg_3) {
 entry:
-  %v_dst_1 = alloca i64
-  store i64 0, ptr %v_dst_1
-  %v_src_2 = alloca i64
-  store i64 0, ptr %v_src_2
-  %v_start_3 = alloca i64
-  store i64 0, ptr %v_start_3
-  %v_count_4 = alloca i64
-  store i64 0, ptr %v_count_4
-  %or_5 = alloca i64
-  store i64 0, ptr %or_5
-  %ifres_6 = alloca i64
-  store i64 0, ptr %ifres_6
-  %ifres_7 = alloca i64
-  store i64 0, ptr %ifres_7
-  %v_st_8 = alloca i64
-  store i64 0, ptr %v_st_8
-  %v_cnt_9 = alloca i64
-  store i64 0, ptr %v_cnt_9
-  %ifres_10 = alloca i64
-  store i64 0, ptr %ifres_10
-  %ifres_11 = alloca i64
-  store i64 0, ptr %ifres_11
-  %ifres_12 = alloca i64
-  store i64 0, ptr %ifres_12
-  %v_slen_13 = alloca i64
-  store i64 0, ptr %v_slen_13
-  %ifres_14 = alloca i64
-  store i64 0, ptr %ifres_14
-  %ifres_15 = alloca i64
-  store i64 0, ptr %ifres_15
-  %ifres_16 = alloca i64
-  store i64 0, ptr %ifres_16
-  store i64 %arg_0, ptr %v_dst_1
-  store i64 %arg_1, ptr %v_src_2
-  store i64 %arg_2, ptr %v_start_3
-  store i64 %arg_3, ptr %v_count_4
-  %t1 = load i64, ptr %v_src_2
-  %t2 = icmp eq i64 %t1, 0
-  %t3 = zext i1 %t2 to i64
-  store i64 1, ptr %or_5
-  %t4 = icmp ne i64 %t3, 0
-  br i1 %t4, label %or_end_2, label %or_rhs_1
-or_rhs_1:
-  %t5 = load i64, ptr %v_count_4
-  %t6 = icmp sle i64 %t5, 0
-  %t7 = zext i1 %t6 to i64
-  %t8 = icmp ne i64 %t7, 0
-  %t9 = zext i1 %t8 to i64
-  store i64 %t9, ptr %or_5
-  br label %or_end_2
-or_end_2:
-  %t10 = load i64, ptr %or_5
-  %t11 = icmp ne i64 %t10, 0
-  br i1 %t11, label %then_3, label %else_4
-then_3:
-  %t12 = load i64, ptr %v_dst_1
-  %t13 = icmp eq i64 %t12, 0
-  %t14 = zext i1 %t13 to i64
-  %t15 = icmp ne i64 %t14, 0
-  br i1 %t15, label %then_6, label %else_7
-then_6:
-  %t16 = call i64 @taut_fn_rt_bytes_new(i64 0)
-  store i64 %t16, ptr %ifres_7
-  br label %endif_8
-else_7:
-  %t17 = load i64, ptr %v_dst_1
-  store i64 %t17, ptr %ifres_7
-  br label %endif_8
-endif_8:
-  %t18 = load i64, ptr %ifres_7
-  ret i64 %t18
-else_4:
-  store i64 0, ptr %ifres_6
-  br label %endif_5
-endif_5:
-  %t19 = load i64, ptr %ifres_6
-  %t20 = load i64, ptr %v_start_3
-  store i64 %t20, ptr %v_st_8
-  %t21 = load i64, ptr %v_count_4
-  store i64 %t21, ptr %v_cnt_9
-  %t22 = load i64, ptr %v_st_8
-  %t23 = icmp slt i64 %t22, 0
-  %t24 = zext i1 %t23 to i64
-  %t25 = icmp ne i64 %t24, 0
-  br i1 %t25, label %then_9, label %else_10
-then_9:
-  %t26 = load i64, ptr %v_cnt_9
-  %t27 = load i64, ptr %v_st_8
-  %t28 = add nsw i64 %t26, %t27
-  store i64 %t28, ptr %v_cnt_9
-  store i64 0, ptr %v_st_8
-  %t29 = load i64, ptr %v_cnt_9
-  %t30 = icmp sle i64 %t29, 0
-  %t31 = zext i1 %t30 to i64
-  %t32 = icmp ne i64 %t31, 0
-  br i1 %t32, label %then_12, label %else_13
-then_12:
-  %t33 = load i64, ptr %v_dst_1
-  %t34 = icmp eq i64 %t33, 0
-  %t35 = zext i1 %t34 to i64
-  %t36 = icmp ne i64 %t35, 0
-  br i1 %t36, label %then_15, label %else_16
-then_15:
-  %t37 = call i64 @taut_fn_rt_bytes_new(i64 0)
-  store i64 %t37, ptr %ifres_12
-  br label %endif_17
-else_16:
-  %t38 = load i64, ptr %v_dst_1
-  store i64 %t38, ptr %ifres_12
-  br label %endif_17
-endif_17:
-  %t39 = load i64, ptr %ifres_12
-  ret i64 %t39
-else_13:
-  store i64 0, ptr %ifres_11
-  br label %endif_14
-endif_14:
-  %t40 = load i64, ptr %ifres_11
-  store i64 %t40, ptr %ifres_10
-  br label %endif_11
-else_10:
-  store i64 0, ptr %ifres_10
-  br label %endif_11
-endif_11:
-  %t41 = load i64, ptr %ifres_10
-  %t42 = load i64, ptr %v_src_2
-  %t44 = call { i64, i1 } @llvm.sadd.with.overflow.i64(i64 %t42, i64 16)
-  %t45 = extractvalue { i64, i1 } %t44, 1
-  br i1 %t45, label %ov_trap_19, label %ov_ok_18
-ov_trap_19:
+  %v_cnt_0 = alloca i64
+  %v_count_1 = alloca i64
+  %v_dst_2 = alloca i64
+  %v_slen_3 = alloca i64
+  %v_src_4 = alloca i64
+  %v_st_5 = alloca i64
+  %v_start_6 = alloca i64
+  store i64 %arg_0, ptr %v_dst_2
+  store i64 %arg_1, ptr %v_src_4
+  store i64 %arg_2, ptr %v_start_6
+  store i64 %arg_3, ptr %v_count_1
+  store i64 0, ptr %v_cnt_0
+  store i64 0, ptr %v_slen_3
+  store i64 0, ptr %v_st_5
+  %mv_0 = load i64, ptr %v_src_4
+  %mt0 = icmp eq i64 %mv_0, 0
+  %mv_2 = zext i1 %mt0 to i64
+  %mt1 = icmp ne i64 %mv_2, 0
+  br i1 %mt1, label %bb_2, label %bb_1
+bb_2:
+  %mv_3 = phi i64 [ 1, %entry ], [ %mv_7, %bb_1 ]
+  %mt2 = icmp ne i64 %mv_3, 0
+  br i1 %mt2, label %bb_3, label %bb_4
+bb_1:
+  %mv_5 = load i64, ptr %v_count_1
+  %mt3 = icmp sle i64 %mv_5, 0
+  %mv_7 = zext i1 %mt3 to i64
+  br label %bb_2
+bb_3:
+  %mv_8 = load i64, ptr %v_dst_2
+  %mt4 = icmp eq i64 %mv_8, 0
+  %mv_10 = zext i1 %mt4 to i64
+  %mt5 = icmp ne i64 %mv_10, 0
+  br i1 %mt5, label %bb_6, label %bb_7
+bb_4:
+  br label %bb_5
+bb_6:
+  %mv_12 = call i64 @taut_fn_rt_bytes_new(i64 0)
+  br label %bb_8
+bb_7:
+  %mv_13 = load i64, ptr %v_dst_2
+  br label %bb_8
+bb_5:
+  %mv_17 = load i64, ptr %v_start_6
+  store i64 %mv_17, ptr %v_st_5
+  %mv_18 = load i64, ptr %v_count_1
+  store i64 %mv_18, ptr %v_cnt_0
+  %mv_19 = load i64, ptr %v_st_5
+  %mt6 = icmp slt i64 %mv_19, 0
+  %mv_21 = zext i1 %mt6 to i64
+  %mt7 = icmp ne i64 %mv_21, 0
+  br i1 %mt7, label %bb_9, label %bb_10
+bb_8:
+  %mv_14 = phi i64 [ %mv_12, %bb_6 ], [ %mv_13, %bb_7 ]
+  ret i64 %mv_14
+bb_9:
+  %mv_22 = load i64, ptr %v_cnt_0
+  %mv_23 = load i64, ptr %v_st_5
+  %mv_24 = add nsw i64 %mv_22, %mv_23
+  store i64 %mv_24, ptr %v_cnt_0
+  store i64 0, ptr %v_st_5
+  %mv_26 = load i64, ptr %v_cnt_0
+  %mt8 = icmp sle i64 %mv_26, 0
+  %mv_28 = zext i1 %mt8 to i64
+  %mt9 = icmp ne i64 %mv_28, 0
+  br i1 %mt9, label %bb_12, label %bb_13
+bb_10:
+  br label %bb_11
+bb_12:
+  %mv_29 = load i64, ptr %v_dst_2
+  %mt10 = icmp eq i64 %mv_29, 0
+  %mv_31 = zext i1 %mt10 to i64
+  %mt11 = icmp ne i64 %mv_31, 0
+  br i1 %mt11, label %bb_15, label %bb_16
+bb_13:
+  br label %bb_14
+bb_11:
+  %mv_40 = load i64, ptr %v_src_4
+  %mt12 = call { i64, i1 } @llvm.sadd.with.overflow.i64(i64 %mv_40, i64 16)
+  %mt13 = extractvalue { i64, i1 } %mt12, 1
+  br i1 %mt13, label %m_ov_trap_1, label %m_ov_ok_0
+m_ov_trap_1:
   call void @taut_rt_overflow_trap(i64 278)
   unreachable
-ov_ok_18:
-  %t43 = extractvalue { i64, i1 } %t44, 0
-  %t46 = inttoptr i64 %t43 to ptr
-  %t47 = load i64, ptr %t46, align 1
-  store i64 %t47, ptr %v_slen_13
-  %t48 = load i64, ptr %v_st_8
-  %t49 = load i64, ptr %v_slen_13
-  %t50 = icmp sge i64 %t48, %t49
-  %t51 = zext i1 %t50 to i64
-  %t52 = icmp ne i64 %t51, 0
-  br i1 %t52, label %then_20, label %else_21
-then_20:
-  %t53 = load i64, ptr %v_dst_1
-  %t54 = icmp eq i64 %t53, 0
-  %t55 = zext i1 %t54 to i64
-  %t56 = icmp ne i64 %t55, 0
-  br i1 %t56, label %then_23, label %else_24
-then_23:
-  %t57 = call i64 @taut_fn_rt_bytes_new(i64 0)
-  store i64 %t57, ptr %ifres_15
-  br label %endif_25
-else_24:
-  %t58 = load i64, ptr %v_dst_1
-  store i64 %t58, ptr %ifres_15
-  br label %endif_25
-endif_25:
-  %t59 = load i64, ptr %ifres_15
-  ret i64 %t59
-else_21:
-  store i64 0, ptr %ifres_14
-  br label %endif_22
-endif_22:
-  %t60 = load i64, ptr %ifres_14
-  %t61 = load i64, ptr %v_cnt_9
-  %t62 = load i64, ptr %v_slen_13
-  %t63 = load i64, ptr %v_st_8
-  %t65 = call { i64, i1 } @llvm.ssub.with.overflow.i64(i64 %t62, i64 %t63)
-  %t66 = extractvalue { i64, i1 } %t65, 1
-  br i1 %t66, label %ov_trap_27, label %ov_ok_26
-ov_trap_27:
+m_ov_ok_0:
+  %mv_42 = extractvalue { i64, i1 } %mt12, 0
+  %mv_43 = add i64 %mv_42, 0
+  %mt14 = inttoptr i64 %mv_43 to ptr
+  %mv_44 = load i64, ptr %mt14, align 1
+  store i64 %mv_44, ptr %v_slen_3
+  %mv_45 = load i64, ptr %v_st_5
+  %mv_46 = load i64, ptr %v_slen_3
+  %mt15 = icmp sge i64 %mv_45, %mv_46
+  %mv_47 = zext i1 %mt15 to i64
+  %mt16 = icmp ne i64 %mv_47, 0
+  br i1 %mt16, label %bb_18, label %bb_19
+bb_15:
+  %mv_33 = call i64 @taut_fn_rt_bytes_new(i64 0)
+  br label %bb_17
+bb_16:
+  %mv_34 = load i64, ptr %v_dst_2
+  br label %bb_17
+bb_14:
+  br label %bb_11
+bb_18:
+  %mv_48 = load i64, ptr %v_dst_2
+  %mt17 = icmp eq i64 %mv_48, 0
+  %mv_50 = zext i1 %mt17 to i64
+  %mt18 = icmp ne i64 %mv_50, 0
+  br i1 %mt18, label %bb_21, label %bb_22
+bb_19:
+  br label %bb_20
+bb_17:
+  %mv_35 = phi i64 [ %mv_33, %bb_15 ], [ %mv_34, %bb_16 ]
+  ret i64 %mv_35
+bb_21:
+  %mv_52 = call i64 @taut_fn_rt_bytes_new(i64 0)
+  br label %bb_23
+bb_22:
+  %mv_53 = load i64, ptr %v_dst_2
+  br label %bb_23
+bb_20:
+  %mv_57 = load i64, ptr %v_cnt_0
+  %mv_58 = load i64, ptr %v_slen_3
+  %mv_59 = load i64, ptr %v_st_5
+  %mt19 = call { i64, i1 } @llvm.ssub.with.overflow.i64(i64 %mv_58, i64 %mv_59)
+  %mt20 = extractvalue { i64, i1 } %mt19, 1
+  br i1 %mt20, label %m_ov_trap_3, label %m_ov_ok_2
+m_ov_trap_3:
   call void @taut_rt_overflow_trap(i64 282)
   unreachable
-ov_ok_26:
-  %t64 = extractvalue { i64, i1 } %t65, 0
-  %t67 = icmp sgt i64 %t61, %t64
-  %t68 = zext i1 %t67 to i64
-  %t69 = icmp ne i64 %t68, 0
-  br i1 %t69, label %then_28, label %else_29
-then_28:
-  %t70 = load i64, ptr %v_slen_13
-  %t71 = load i64, ptr %v_st_8
-  %t73 = call { i64, i1 } @llvm.ssub.with.overflow.i64(i64 %t70, i64 %t71)
-  %t74 = extractvalue { i64, i1 } %t73, 1
-  br i1 %t74, label %ov_trap_32, label %ov_ok_31
-ov_trap_32:
+m_ov_ok_2:
+  %mv_60 = extractvalue { i64, i1 } %mt19, 0
+  %mt21 = icmp sgt i64 %mv_57, %mv_60
+  %mv_61 = zext i1 %mt21 to i64
+  %mt22 = icmp ne i64 %mv_61, 0
+  br i1 %mt22, label %bb_24, label %bb_25
+bb_23:
+  %mv_54 = phi i64 [ %mv_52, %bb_21 ], [ %mv_53, %bb_22 ]
+  ret i64 %mv_54
+bb_24:
+  %mv_62 = load i64, ptr %v_slen_3
+  %mv_63 = load i64, ptr %v_st_5
+  %mt23 = call { i64, i1 } @llvm.ssub.with.overflow.i64(i64 %mv_62, i64 %mv_63)
+  %mt24 = extractvalue { i64, i1 } %mt23, 1
+  br i1 %mt24, label %m_ov_trap_5, label %m_ov_ok_4
+m_ov_trap_5:
   call void @taut_rt_overflow_trap(i64 282)
   unreachable
-ov_ok_31:
-  %t72 = extractvalue { i64, i1 } %t73, 0
-  store i64 %t72, ptr %v_cnt_9
-  store i64 0, ptr %ifres_16
-  br label %endif_30
-else_29:
-  store i64 0, ptr %ifres_16
-  br label %endif_30
-endif_30:
-  %t75 = load i64, ptr %ifres_16
-  %t76 = load i64, ptr %v_dst_1
-  %t77 = load i64, ptr %v_src_2
-  %t79 = call { i64, i1 } @llvm.sadd.with.overflow.i64(i64 %t77, i64 40)
-  %t80 = extractvalue { i64, i1 } %t79, 1
-  br i1 %t80, label %ov_trap_34, label %ov_ok_33
-ov_trap_34:
+m_ov_ok_4:
+  %mv_64 = extractvalue { i64, i1 } %mt23, 0
+  store i64 %mv_64, ptr %v_cnt_0
+  br label %bb_26
+bb_25:
+  br label %bb_26
+bb_26:
+  %mv_68 = load i64, ptr %v_dst_2
+  %mv_69 = load i64, ptr %v_src_4
+  %mt25 = call { i64, i1 } @llvm.sadd.with.overflow.i64(i64 %mv_69, i64 40)
+  %mt26 = extractvalue { i64, i1 } %mt25, 1
+  br i1 %mt26, label %m_ov_trap_7, label %m_ov_ok_6
+m_ov_trap_7:
   call void @taut_rt_overflow_trap(i64 283)
   unreachable
-ov_ok_33:
-  %t78 = extractvalue { i64, i1 } %t79, 0
-  %t81 = load i64, ptr %v_st_8
-  %t83 = call { i64, i1 } @llvm.sadd.with.overflow.i64(i64 %t78, i64 %t81)
-  %t84 = extractvalue { i64, i1 } %t83, 1
-  br i1 %t84, label %ov_trap_36, label %ov_ok_35
-ov_trap_36:
+m_ov_ok_6:
+  %mv_71 = extractvalue { i64, i1 } %mt25, 0
+  %mv_72 = load i64, ptr %v_st_5
+  %mt27 = call { i64, i1 } @llvm.sadd.with.overflow.i64(i64 %mv_71, i64 %mv_72)
+  %mt28 = extractvalue { i64, i1 } %mt27, 1
+  br i1 %mt28, label %m_ov_trap_9, label %m_ov_ok_8
+m_ov_trap_9:
   call void @taut_rt_overflow_trap(i64 283)
   unreachable
-ov_ok_35:
-  %t82 = extractvalue { i64, i1 } %t83, 0
-  %t85 = load i64, ptr %v_cnt_9
-  %t86 = call i64 @taut_fn_rt_bytes_append_raw(i64 %t76, i64 %t82, i64 %t85)
-  ret i64 %t86
+m_ov_ok_8:
+  %mv_73 = extractvalue { i64, i1 } %mt27, 0
+  %mv_74 = add i64 %mv_73, 0
+  %mv_75 = load i64, ptr %v_cnt_0
+  %mv_76 = call i64 @taut_fn_rt_bytes_append_raw(i64 %mv_68, i64 %mv_74, i64 %mv_75)
+  ret i64 %mv_76
 }
 
 define i64 @taut_bytes_append_range(i64 %c_arg_0, i64 %c_arg_1, i64 %c_arg_2, i64 %c_arg_3) {
@@ -2150,120 +2052,108 @@ entry:
 
 define internal i64 @taut_fn_rt_bytes_read_u16_le(i64 %arg_0, i64 %arg_1) {
 entry:
-  %v_b_1 = alloca i64
-  store i64 0, ptr %v_b_1
-  %v_off_2 = alloca i64
-  store i64 0, ptr %v_off_2
-  %or_3 = alloca i64
-  store i64 0, ptr %or_3
-  %ifres_4 = alloca i64
-  store i64 0, ptr %ifres_4
-  %v_blen_5 = alloca i64
-  store i64 0, ptr %v_blen_5
-  %ifres_6 = alloca i64
-  store i64 0, ptr %ifres_6
-  %v_p_7 = alloca i64
-  store i64 0, ptr %v_p_7
-  %v_b0_8 = alloca i64
-  store i64 0, ptr %v_b0_8
-  %v_b1_9 = alloca i64
-  store i64 0, ptr %v_b1_9
-  store i64 %arg_0, ptr %v_b_1
-  store i64 %arg_1, ptr %v_off_2
-  %t1 = load i64, ptr %v_b_1
-  %t2 = icmp eq i64 %t1, 0
-  %t3 = zext i1 %t2 to i64
-  store i64 1, ptr %or_3
-  %t4 = icmp ne i64 %t3, 0
-  br i1 %t4, label %or_end_2, label %or_rhs_1
-or_rhs_1:
-  %t5 = load i64, ptr %v_off_2
-  %t6 = icmp slt i64 %t5, 0
-  %t7 = zext i1 %t6 to i64
-  %t8 = icmp ne i64 %t7, 0
-  %t9 = zext i1 %t8 to i64
-  store i64 %t9, ptr %or_3
-  br label %or_end_2
-or_end_2:
-  %t10 = load i64, ptr %or_3
-  %t11 = icmp ne i64 %t10, 0
-  br i1 %t11, label %then_3, label %else_4
-then_3:
+  %v_b_0 = alloca i64
+  %v_b0_1 = alloca i64
+  %v_b1_2 = alloca i64
+  %v_blen_3 = alloca i64
+  %v_off_4 = alloca i64
+  %v_p_5 = alloca i64
+  store i64 %arg_0, ptr %v_b_0
+  store i64 %arg_1, ptr %v_off_4
+  store i64 0, ptr %v_b0_1
+  store i64 0, ptr %v_b1_2
+  store i64 0, ptr %v_blen_3
+  store i64 0, ptr %v_p_5
+  %mv_0 = load i64, ptr %v_b_0
+  %mt0 = icmp eq i64 %mv_0, 0
+  %mv_2 = zext i1 %mt0 to i64
+  %mt1 = icmp ne i64 %mv_2, 0
+  br i1 %mt1, label %bb_2, label %bb_1
+bb_2:
+  %mv_3 = phi i64 [ 1, %entry ], [ %mv_7, %bb_1 ]
+  %mt2 = icmp ne i64 %mv_3, 0
+  br i1 %mt2, label %bb_3, label %bb_4
+bb_1:
+  %mv_5 = load i64, ptr %v_off_4
+  %mt3 = icmp slt i64 %mv_5, 0
+  %mv_7 = zext i1 %mt3 to i64
+  br label %bb_2
+bb_3:
   ret i64 0
-else_4:
-  store i64 0, ptr %ifres_4
-  br label %endif_5
-endif_5:
-  %t12 = load i64, ptr %ifres_4
-  %t13 = load i64, ptr %v_b_1
-  %t15 = call { i64, i1 } @llvm.sadd.with.overflow.i64(i64 %t13, i64 16)
-  %t16 = extractvalue { i64, i1 } %t15, 1
-  br i1 %t16, label %ov_trap_7, label %ov_ok_6
-ov_trap_7:
+bb_4:
+  br label %bb_5
+bb_5:
+  %mv_11 = load i64, ptr %v_b_0
+  %mt4 = call { i64, i1 } @llvm.sadd.with.overflow.i64(i64 %mv_11, i64 16)
+  %mt5 = extractvalue { i64, i1 } %mt4, 1
+  br i1 %mt5, label %m_ov_trap_1, label %m_ov_ok_0
+m_ov_trap_1:
   call void @taut_rt_overflow_trap(i64 307)
   unreachable
-ov_ok_6:
-  %t14 = extractvalue { i64, i1 } %t15, 0
-  %t17 = inttoptr i64 %t14 to ptr
-  %t18 = load i64, ptr %t17, align 1
-  store i64 %t18, ptr %v_blen_5
-  %t19 = load i64, ptr %v_off_2
-  %t21 = call { i64, i1 } @llvm.sadd.with.overflow.i64(i64 %t19, i64 2)
-  %t22 = extractvalue { i64, i1 } %t21, 1
-  br i1 %t22, label %ov_trap_9, label %ov_ok_8
-ov_trap_9:
+m_ov_ok_0:
+  %mv_13 = extractvalue { i64, i1 } %mt4, 0
+  %mv_14 = add i64 %mv_13, 0
+  %mt6 = inttoptr i64 %mv_14 to ptr
+  %mv_15 = load i64, ptr %mt6, align 1
+  store i64 %mv_15, ptr %v_blen_3
+  %mv_16 = load i64, ptr %v_off_4
+  %mt7 = call { i64, i1 } @llvm.sadd.with.overflow.i64(i64 %mv_16, i64 2)
+  %mt8 = extractvalue { i64, i1 } %mt7, 1
+  br i1 %mt8, label %m_ov_trap_3, label %m_ov_ok_2
+m_ov_trap_3:
   call void @taut_rt_overflow_trap(i64 308)
   unreachable
-ov_ok_8:
-  %t20 = extractvalue { i64, i1 } %t21, 0
-  %t23 = load i64, ptr %v_blen_5
-  %t24 = icmp sgt i64 %t20, %t23
-  %t25 = zext i1 %t24 to i64
-  %t26 = icmp ne i64 %t25, 0
-  br i1 %t26, label %then_10, label %else_11
-then_10:
+m_ov_ok_2:
+  %mv_18 = extractvalue { i64, i1 } %mt7, 0
+  %mv_19 = load i64, ptr %v_blen_3
+  %mt9 = icmp sgt i64 %mv_18, %mv_19
+  %mv_20 = zext i1 %mt9 to i64
+  %mt10 = icmp ne i64 %mv_20, 0
+  br i1 %mt10, label %bb_6, label %bb_7
+bb_6:
   ret i64 0
-else_11:
-  store i64 0, ptr %ifres_6
-  br label %endif_12
-endif_12:
-  %t27 = load i64, ptr %ifres_6
-  %t28 = load i64, ptr %v_b_1
-  %t30 = call { i64, i1 } @llvm.sadd.with.overflow.i64(i64 %t28, i64 40)
-  %t31 = extractvalue { i64, i1 } %t30, 1
-  br i1 %t31, label %ov_trap_14, label %ov_ok_13
-ov_trap_14:
+bb_7:
+  br label %bb_8
+bb_8:
+  %mv_24 = load i64, ptr %v_b_0
+  %mt11 = call { i64, i1 } @llvm.sadd.with.overflow.i64(i64 %mv_24, i64 40)
+  %mt12 = extractvalue { i64, i1 } %mt11, 1
+  br i1 %mt12, label %m_ov_trap_5, label %m_ov_ok_4
+m_ov_trap_5:
   call void @taut_rt_overflow_trap(i64 309)
   unreachable
-ov_ok_13:
-  %t29 = extractvalue { i64, i1 } %t30, 0
-  %t32 = load i64, ptr %v_off_2
-  %t34 = call { i64, i1 } @llvm.sadd.with.overflow.i64(i64 %t29, i64 %t32)
-  %t35 = extractvalue { i64, i1 } %t34, 1
-  br i1 %t35, label %ov_trap_16, label %ov_ok_15
-ov_trap_16:
+m_ov_ok_4:
+  %mv_26 = extractvalue { i64, i1 } %mt11, 0
+  %mv_27 = load i64, ptr %v_off_4
+  %mt13 = call { i64, i1 } @llvm.sadd.with.overflow.i64(i64 %mv_26, i64 %mv_27)
+  %mt14 = extractvalue { i64, i1 } %mt13, 1
+  br i1 %mt14, label %m_ov_trap_7, label %m_ov_ok_6
+m_ov_trap_7:
   call void @taut_rt_overflow_trap(i64 309)
   unreachable
-ov_ok_15:
-  %t33 = extractvalue { i64, i1 } %t34, 0
-  store i64 %t33, ptr %v_p_7
-  %t36 = load i64, ptr %v_p_7
-  %t37 = inttoptr i64 %t36 to ptr
-  %t38 = load i8, ptr %t37, align 1
-  %t39 = zext i8 %t38 to i64
-  store i64 %t39, ptr %v_b0_8
-  %t40 = load i64, ptr %v_p_7
-  %t41 = mul i64 1, 1
-  %t42 = add i64 %t40, %t41
-  %t43 = inttoptr i64 %t42 to ptr
-  %t44 = load i8, ptr %t43, align 1
-  %t45 = zext i8 %t44 to i64
-  store i64 %t45, ptr %v_b1_9
-  %t46 = load i64, ptr %v_b0_8
-  %t47 = load i64, ptr %v_b1_9
-  %t48 = shl i64 %t47, 8
-  %t49 = or i64 %t46, %t48
-  ret i64 %t49
+m_ov_ok_6:
+  %mv_28 = extractvalue { i64, i1 } %mt13, 0
+  %mv_29 = add i64 %mv_28, 0
+  store i64 %mv_29, ptr %v_p_5
+  %mv_30 = load i64, ptr %v_p_5
+  %mt15 = inttoptr i64 %mv_30 to ptr
+  %mt16 = load i8, ptr %mt15, align 1
+  %mv_31 = zext i8 %mt16 to i64
+  %mv_32 = add i64 %mv_31, 0
+  store i64 %mv_32, ptr %v_b0_1
+  %mv_33 = load i64, ptr %v_p_5
+  %mv_36 = mul i64 1, 1
+  %mv_37 = add i64 %mv_33, %mv_36
+  %mt17 = inttoptr i64 %mv_37 to ptr
+  %mt18 = load i8, ptr %mt17, align 1
+  %mv_38 = zext i8 %mt18 to i64
+  %mv_39 = add i64 %mv_38, 0
+  store i64 %mv_39, ptr %v_b1_2
+  %mv_40 = load i64, ptr %v_b0_1
+  %mv_41 = load i64, ptr %v_b1_2
+  %mv_43 = shl i64 %mv_41, 8
+  %mv_44 = or i64 %mv_40, %mv_43
+  ret i64 %mv_44
 }
 
 define i64 @taut_bytes_read_u16_le(i64 %c_arg_0, i64 %c_arg_1) {
@@ -2274,120 +2164,108 @@ entry:
 
 define internal i64 @taut_fn_rt_bytes_read_u16_be(i64 %arg_0, i64 %arg_1) {
 entry:
-  %v_b_1 = alloca i64
-  store i64 0, ptr %v_b_1
-  %v_off_2 = alloca i64
-  store i64 0, ptr %v_off_2
-  %or_3 = alloca i64
-  store i64 0, ptr %or_3
-  %ifres_4 = alloca i64
-  store i64 0, ptr %ifres_4
-  %v_blen_5 = alloca i64
-  store i64 0, ptr %v_blen_5
-  %ifres_6 = alloca i64
-  store i64 0, ptr %ifres_6
-  %v_p_7 = alloca i64
-  store i64 0, ptr %v_p_7
-  %v_b0_8 = alloca i64
-  store i64 0, ptr %v_b0_8
-  %v_b1_9 = alloca i64
-  store i64 0, ptr %v_b1_9
-  store i64 %arg_0, ptr %v_b_1
-  store i64 %arg_1, ptr %v_off_2
-  %t1 = load i64, ptr %v_b_1
-  %t2 = icmp eq i64 %t1, 0
-  %t3 = zext i1 %t2 to i64
-  store i64 1, ptr %or_3
-  %t4 = icmp ne i64 %t3, 0
-  br i1 %t4, label %or_end_2, label %or_rhs_1
-or_rhs_1:
-  %t5 = load i64, ptr %v_off_2
-  %t6 = icmp slt i64 %t5, 0
-  %t7 = zext i1 %t6 to i64
-  %t8 = icmp ne i64 %t7, 0
-  %t9 = zext i1 %t8 to i64
-  store i64 %t9, ptr %or_3
-  br label %or_end_2
-or_end_2:
-  %t10 = load i64, ptr %or_3
-  %t11 = icmp ne i64 %t10, 0
-  br i1 %t11, label %then_3, label %else_4
-then_3:
+  %v_b_0 = alloca i64
+  %v_b0_1 = alloca i64
+  %v_b1_2 = alloca i64
+  %v_blen_3 = alloca i64
+  %v_off_4 = alloca i64
+  %v_p_5 = alloca i64
+  store i64 %arg_0, ptr %v_b_0
+  store i64 %arg_1, ptr %v_off_4
+  store i64 0, ptr %v_b0_1
+  store i64 0, ptr %v_b1_2
+  store i64 0, ptr %v_blen_3
+  store i64 0, ptr %v_p_5
+  %mv_0 = load i64, ptr %v_b_0
+  %mt0 = icmp eq i64 %mv_0, 0
+  %mv_2 = zext i1 %mt0 to i64
+  %mt1 = icmp ne i64 %mv_2, 0
+  br i1 %mt1, label %bb_2, label %bb_1
+bb_2:
+  %mv_3 = phi i64 [ 1, %entry ], [ %mv_7, %bb_1 ]
+  %mt2 = icmp ne i64 %mv_3, 0
+  br i1 %mt2, label %bb_3, label %bb_4
+bb_1:
+  %mv_5 = load i64, ptr %v_off_4
+  %mt3 = icmp slt i64 %mv_5, 0
+  %mv_7 = zext i1 %mt3 to i64
+  br label %bb_2
+bb_3:
   ret i64 0
-else_4:
-  store i64 0, ptr %ifres_4
-  br label %endif_5
-endif_5:
-  %t12 = load i64, ptr %ifres_4
-  %t13 = load i64, ptr %v_b_1
-  %t15 = call { i64, i1 } @llvm.sadd.with.overflow.i64(i64 %t13, i64 16)
-  %t16 = extractvalue { i64, i1 } %t15, 1
-  br i1 %t16, label %ov_trap_7, label %ov_ok_6
-ov_trap_7:
+bb_4:
+  br label %bb_5
+bb_5:
+  %mv_11 = load i64, ptr %v_b_0
+  %mt4 = call { i64, i1 } @llvm.sadd.with.overflow.i64(i64 %mv_11, i64 16)
+  %mt5 = extractvalue { i64, i1 } %mt4, 1
+  br i1 %mt5, label %m_ov_trap_1, label %m_ov_ok_0
+m_ov_trap_1:
   call void @taut_rt_overflow_trap(i64 321)
   unreachable
-ov_ok_6:
-  %t14 = extractvalue { i64, i1 } %t15, 0
-  %t17 = inttoptr i64 %t14 to ptr
-  %t18 = load i64, ptr %t17, align 1
-  store i64 %t18, ptr %v_blen_5
-  %t19 = load i64, ptr %v_off_2
-  %t21 = call { i64, i1 } @llvm.sadd.with.overflow.i64(i64 %t19, i64 2)
-  %t22 = extractvalue { i64, i1 } %t21, 1
-  br i1 %t22, label %ov_trap_9, label %ov_ok_8
-ov_trap_9:
+m_ov_ok_0:
+  %mv_13 = extractvalue { i64, i1 } %mt4, 0
+  %mv_14 = add i64 %mv_13, 0
+  %mt6 = inttoptr i64 %mv_14 to ptr
+  %mv_15 = load i64, ptr %mt6, align 1
+  store i64 %mv_15, ptr %v_blen_3
+  %mv_16 = load i64, ptr %v_off_4
+  %mt7 = call { i64, i1 } @llvm.sadd.with.overflow.i64(i64 %mv_16, i64 2)
+  %mt8 = extractvalue { i64, i1 } %mt7, 1
+  br i1 %mt8, label %m_ov_trap_3, label %m_ov_ok_2
+m_ov_trap_3:
   call void @taut_rt_overflow_trap(i64 322)
   unreachable
-ov_ok_8:
-  %t20 = extractvalue { i64, i1 } %t21, 0
-  %t23 = load i64, ptr %v_blen_5
-  %t24 = icmp sgt i64 %t20, %t23
-  %t25 = zext i1 %t24 to i64
-  %t26 = icmp ne i64 %t25, 0
-  br i1 %t26, label %then_10, label %else_11
-then_10:
+m_ov_ok_2:
+  %mv_18 = extractvalue { i64, i1 } %mt7, 0
+  %mv_19 = load i64, ptr %v_blen_3
+  %mt9 = icmp sgt i64 %mv_18, %mv_19
+  %mv_20 = zext i1 %mt9 to i64
+  %mt10 = icmp ne i64 %mv_20, 0
+  br i1 %mt10, label %bb_6, label %bb_7
+bb_6:
   ret i64 0
-else_11:
-  store i64 0, ptr %ifres_6
-  br label %endif_12
-endif_12:
-  %t27 = load i64, ptr %ifres_6
-  %t28 = load i64, ptr %v_b_1
-  %t30 = call { i64, i1 } @llvm.sadd.with.overflow.i64(i64 %t28, i64 40)
-  %t31 = extractvalue { i64, i1 } %t30, 1
-  br i1 %t31, label %ov_trap_14, label %ov_ok_13
-ov_trap_14:
+bb_7:
+  br label %bb_8
+bb_8:
+  %mv_24 = load i64, ptr %v_b_0
+  %mt11 = call { i64, i1 } @llvm.sadd.with.overflow.i64(i64 %mv_24, i64 40)
+  %mt12 = extractvalue { i64, i1 } %mt11, 1
+  br i1 %mt12, label %m_ov_trap_5, label %m_ov_ok_4
+m_ov_trap_5:
   call void @taut_rt_overflow_trap(i64 323)
   unreachable
-ov_ok_13:
-  %t29 = extractvalue { i64, i1 } %t30, 0
-  %t32 = load i64, ptr %v_off_2
-  %t34 = call { i64, i1 } @llvm.sadd.with.overflow.i64(i64 %t29, i64 %t32)
-  %t35 = extractvalue { i64, i1 } %t34, 1
-  br i1 %t35, label %ov_trap_16, label %ov_ok_15
-ov_trap_16:
+m_ov_ok_4:
+  %mv_26 = extractvalue { i64, i1 } %mt11, 0
+  %mv_27 = load i64, ptr %v_off_4
+  %mt13 = call { i64, i1 } @llvm.sadd.with.overflow.i64(i64 %mv_26, i64 %mv_27)
+  %mt14 = extractvalue { i64, i1 } %mt13, 1
+  br i1 %mt14, label %m_ov_trap_7, label %m_ov_ok_6
+m_ov_trap_7:
   call void @taut_rt_overflow_trap(i64 323)
   unreachable
-ov_ok_15:
-  %t33 = extractvalue { i64, i1 } %t34, 0
-  store i64 %t33, ptr %v_p_7
-  %t36 = load i64, ptr %v_p_7
-  %t37 = inttoptr i64 %t36 to ptr
-  %t38 = load i8, ptr %t37, align 1
-  %t39 = zext i8 %t38 to i64
-  store i64 %t39, ptr %v_b0_8
-  %t40 = load i64, ptr %v_p_7
-  %t41 = mul i64 1, 1
-  %t42 = add i64 %t40, %t41
-  %t43 = inttoptr i64 %t42 to ptr
-  %t44 = load i8, ptr %t43, align 1
-  %t45 = zext i8 %t44 to i64
-  store i64 %t45, ptr %v_b1_9
-  %t46 = load i64, ptr %v_b0_8
-  %t47 = shl i64 %t46, 8
-  %t48 = load i64, ptr %v_b1_9
-  %t49 = or i64 %t47, %t48
-  ret i64 %t49
+m_ov_ok_6:
+  %mv_28 = extractvalue { i64, i1 } %mt13, 0
+  %mv_29 = add i64 %mv_28, 0
+  store i64 %mv_29, ptr %v_p_5
+  %mv_30 = load i64, ptr %v_p_5
+  %mt15 = inttoptr i64 %mv_30 to ptr
+  %mt16 = load i8, ptr %mt15, align 1
+  %mv_31 = zext i8 %mt16 to i64
+  %mv_32 = add i64 %mv_31, 0
+  store i64 %mv_32, ptr %v_b0_1
+  %mv_33 = load i64, ptr %v_p_5
+  %mv_36 = mul i64 1, 1
+  %mv_37 = add i64 %mv_33, %mv_36
+  %mt17 = inttoptr i64 %mv_37 to ptr
+  %mt18 = load i8, ptr %mt17, align 1
+  %mv_38 = zext i8 %mt18 to i64
+  %mv_39 = add i64 %mv_38, 0
+  store i64 %mv_39, ptr %v_b1_2
+  %mv_40 = load i64, ptr %v_b0_1
+  %mv_42 = shl i64 %mv_40, 8
+  %mv_43 = load i64, ptr %v_b1_2
+  %mv_44 = or i64 %mv_42, %mv_43
+  ret i64 %mv_44
 }
 
 define i64 @taut_bytes_read_u16_be(i64 %c_arg_0, i64 %c_arg_1) {
@@ -2398,144 +2276,134 @@ entry:
 
 define internal i64 @taut_fn_rt_bytes_read_u32_le(i64 %arg_0, i64 %arg_1) {
 entry:
-  %v_b_1 = alloca i64
-  store i64 0, ptr %v_b_1
-  %v_off_2 = alloca i64
-  store i64 0, ptr %v_off_2
-  %or_3 = alloca i64
-  store i64 0, ptr %or_3
-  %ifres_4 = alloca i64
-  store i64 0, ptr %ifres_4
+  %v_b_0 = alloca i64
+  %v_b0_1 = alloca i64
+  %v_b1_2 = alloca i64
+  %v_b2_3 = alloca i64
+  %v_b3_4 = alloca i64
   %v_blen_5 = alloca i64
-  store i64 0, ptr %v_blen_5
-  %ifres_6 = alloca i64
-  store i64 0, ptr %ifres_6
+  %v_off_6 = alloca i64
   %v_p_7 = alloca i64
+  store i64 %arg_0, ptr %v_b_0
+  store i64 %arg_1, ptr %v_off_6
+  store i64 0, ptr %v_b0_1
+  store i64 0, ptr %v_b1_2
+  store i64 0, ptr %v_b2_3
+  store i64 0, ptr %v_b3_4
+  store i64 0, ptr %v_blen_5
   store i64 0, ptr %v_p_7
-  %v_b0_8 = alloca i64
-  store i64 0, ptr %v_b0_8
-  %v_b1_9 = alloca i64
-  store i64 0, ptr %v_b1_9
-  %v_b2_10 = alloca i64
-  store i64 0, ptr %v_b2_10
-  %v_b3_11 = alloca i64
-  store i64 0, ptr %v_b3_11
-  store i64 %arg_0, ptr %v_b_1
-  store i64 %arg_1, ptr %v_off_2
-  %t1 = load i64, ptr %v_b_1
-  %t2 = icmp eq i64 %t1, 0
-  %t3 = zext i1 %t2 to i64
-  store i64 1, ptr %or_3
-  %t4 = icmp ne i64 %t3, 0
-  br i1 %t4, label %or_end_2, label %or_rhs_1
-or_rhs_1:
-  %t5 = load i64, ptr %v_off_2
-  %t6 = icmp slt i64 %t5, 0
-  %t7 = zext i1 %t6 to i64
-  %t8 = icmp ne i64 %t7, 0
-  %t9 = zext i1 %t8 to i64
-  store i64 %t9, ptr %or_3
-  br label %or_end_2
-or_end_2:
-  %t10 = load i64, ptr %or_3
-  %t11 = icmp ne i64 %t10, 0
-  br i1 %t11, label %then_3, label %else_4
-then_3:
+  %mv_0 = load i64, ptr %v_b_0
+  %mt0 = icmp eq i64 %mv_0, 0
+  %mv_2 = zext i1 %mt0 to i64
+  %mt1 = icmp ne i64 %mv_2, 0
+  br i1 %mt1, label %bb_2, label %bb_1
+bb_2:
+  %mv_3 = phi i64 [ 1, %entry ], [ %mv_7, %bb_1 ]
+  %mt2 = icmp ne i64 %mv_3, 0
+  br i1 %mt2, label %bb_3, label %bb_4
+bb_1:
+  %mv_5 = load i64, ptr %v_off_6
+  %mt3 = icmp slt i64 %mv_5, 0
+  %mv_7 = zext i1 %mt3 to i64
+  br label %bb_2
+bb_3:
   ret i64 0
-else_4:
-  store i64 0, ptr %ifres_4
-  br label %endif_5
-endif_5:
-  %t12 = load i64, ptr %ifres_4
-  %t13 = load i64, ptr %v_b_1
-  %t15 = call { i64, i1 } @llvm.sadd.with.overflow.i64(i64 %t13, i64 16)
-  %t16 = extractvalue { i64, i1 } %t15, 1
-  br i1 %t16, label %ov_trap_7, label %ov_ok_6
-ov_trap_7:
+bb_4:
+  br label %bb_5
+bb_5:
+  %mv_11 = load i64, ptr %v_b_0
+  %mt4 = call { i64, i1 } @llvm.sadd.with.overflow.i64(i64 %mv_11, i64 16)
+  %mt5 = extractvalue { i64, i1 } %mt4, 1
+  br i1 %mt5, label %m_ov_trap_1, label %m_ov_ok_0
+m_ov_trap_1:
   call void @taut_rt_overflow_trap(i64 335)
   unreachable
-ov_ok_6:
-  %t14 = extractvalue { i64, i1 } %t15, 0
-  %t17 = inttoptr i64 %t14 to ptr
-  %t18 = load i64, ptr %t17, align 1
-  store i64 %t18, ptr %v_blen_5
-  %t19 = load i64, ptr %v_off_2
-  %t21 = call { i64, i1 } @llvm.sadd.with.overflow.i64(i64 %t19, i64 4)
-  %t22 = extractvalue { i64, i1 } %t21, 1
-  br i1 %t22, label %ov_trap_9, label %ov_ok_8
-ov_trap_9:
+m_ov_ok_0:
+  %mv_13 = extractvalue { i64, i1 } %mt4, 0
+  %mv_14 = add i64 %mv_13, 0
+  %mt6 = inttoptr i64 %mv_14 to ptr
+  %mv_15 = load i64, ptr %mt6, align 1
+  store i64 %mv_15, ptr %v_blen_5
+  %mv_16 = load i64, ptr %v_off_6
+  %mt7 = call { i64, i1 } @llvm.sadd.with.overflow.i64(i64 %mv_16, i64 4)
+  %mt8 = extractvalue { i64, i1 } %mt7, 1
+  br i1 %mt8, label %m_ov_trap_3, label %m_ov_ok_2
+m_ov_trap_3:
   call void @taut_rt_overflow_trap(i64 336)
   unreachable
-ov_ok_8:
-  %t20 = extractvalue { i64, i1 } %t21, 0
-  %t23 = load i64, ptr %v_blen_5
-  %t24 = icmp sgt i64 %t20, %t23
-  %t25 = zext i1 %t24 to i64
-  %t26 = icmp ne i64 %t25, 0
-  br i1 %t26, label %then_10, label %else_11
-then_10:
+m_ov_ok_2:
+  %mv_18 = extractvalue { i64, i1 } %mt7, 0
+  %mv_19 = load i64, ptr %v_blen_5
+  %mt9 = icmp sgt i64 %mv_18, %mv_19
+  %mv_20 = zext i1 %mt9 to i64
+  %mt10 = icmp ne i64 %mv_20, 0
+  br i1 %mt10, label %bb_6, label %bb_7
+bb_6:
   ret i64 0
-else_11:
-  store i64 0, ptr %ifres_6
-  br label %endif_12
-endif_12:
-  %t27 = load i64, ptr %ifres_6
-  %t28 = load i64, ptr %v_b_1
-  %t30 = call { i64, i1 } @llvm.sadd.with.overflow.i64(i64 %t28, i64 40)
-  %t31 = extractvalue { i64, i1 } %t30, 1
-  br i1 %t31, label %ov_trap_14, label %ov_ok_13
-ov_trap_14:
+bb_7:
+  br label %bb_8
+bb_8:
+  %mv_24 = load i64, ptr %v_b_0
+  %mt11 = call { i64, i1 } @llvm.sadd.with.overflow.i64(i64 %mv_24, i64 40)
+  %mt12 = extractvalue { i64, i1 } %mt11, 1
+  br i1 %mt12, label %m_ov_trap_5, label %m_ov_ok_4
+m_ov_trap_5:
   call void @taut_rt_overflow_trap(i64 337)
   unreachable
-ov_ok_13:
-  %t29 = extractvalue { i64, i1 } %t30, 0
-  %t32 = load i64, ptr %v_off_2
-  %t34 = call { i64, i1 } @llvm.sadd.with.overflow.i64(i64 %t29, i64 %t32)
-  %t35 = extractvalue { i64, i1 } %t34, 1
-  br i1 %t35, label %ov_trap_16, label %ov_ok_15
-ov_trap_16:
+m_ov_ok_4:
+  %mv_26 = extractvalue { i64, i1 } %mt11, 0
+  %mv_27 = load i64, ptr %v_off_6
+  %mt13 = call { i64, i1 } @llvm.sadd.with.overflow.i64(i64 %mv_26, i64 %mv_27)
+  %mt14 = extractvalue { i64, i1 } %mt13, 1
+  br i1 %mt14, label %m_ov_trap_7, label %m_ov_ok_6
+m_ov_trap_7:
   call void @taut_rt_overflow_trap(i64 337)
   unreachable
-ov_ok_15:
-  %t33 = extractvalue { i64, i1 } %t34, 0
-  store i64 %t33, ptr %v_p_7
-  %t36 = load i64, ptr %v_p_7
-  %t37 = inttoptr i64 %t36 to ptr
-  %t38 = load i8, ptr %t37, align 1
-  %t39 = zext i8 %t38 to i64
-  store i64 %t39, ptr %v_b0_8
-  %t40 = load i64, ptr %v_p_7
-  %t41 = mul i64 1, 1
-  %t42 = add i64 %t40, %t41
-  %t43 = inttoptr i64 %t42 to ptr
-  %t44 = load i8, ptr %t43, align 1
-  %t45 = zext i8 %t44 to i64
-  store i64 %t45, ptr %v_b1_9
-  %t46 = load i64, ptr %v_p_7
-  %t47 = mul i64 2, 1
-  %t48 = add i64 %t46, %t47
-  %t49 = inttoptr i64 %t48 to ptr
-  %t50 = load i8, ptr %t49, align 1
-  %t51 = zext i8 %t50 to i64
-  store i64 %t51, ptr %v_b2_10
-  %t52 = load i64, ptr %v_p_7
-  %t53 = mul i64 3, 1
-  %t54 = add i64 %t52, %t53
-  %t55 = inttoptr i64 %t54 to ptr
-  %t56 = load i8, ptr %t55, align 1
-  %t57 = zext i8 %t56 to i64
-  store i64 %t57, ptr %v_b3_11
-  %t58 = load i64, ptr %v_b0_8
-  %t59 = load i64, ptr %v_b1_9
-  %t60 = shl i64 %t59, 8
-  %t61 = or i64 %t58, %t60
-  %t62 = load i64, ptr %v_b2_10
-  %t63 = shl i64 %t62, 16
-  %t64 = or i64 %t61, %t63
-  %t65 = load i64, ptr %v_b3_11
-  %t66 = shl i64 %t65, 24
-  %t67 = or i64 %t64, %t66
-  ret i64 %t67
+m_ov_ok_6:
+  %mv_28 = extractvalue { i64, i1 } %mt13, 0
+  %mv_29 = add i64 %mv_28, 0
+  store i64 %mv_29, ptr %v_p_7
+  %mv_30 = load i64, ptr %v_p_7
+  %mt15 = inttoptr i64 %mv_30 to ptr
+  %mt16 = load i8, ptr %mt15, align 1
+  %mv_31 = zext i8 %mt16 to i64
+  %mv_32 = add i64 %mv_31, 0
+  store i64 %mv_32, ptr %v_b0_1
+  %mv_33 = load i64, ptr %v_p_7
+  %mv_36 = mul i64 1, 1
+  %mv_37 = add i64 %mv_33, %mv_36
+  %mt17 = inttoptr i64 %mv_37 to ptr
+  %mt18 = load i8, ptr %mt17, align 1
+  %mv_38 = zext i8 %mt18 to i64
+  %mv_39 = add i64 %mv_38, 0
+  store i64 %mv_39, ptr %v_b1_2
+  %mv_40 = load i64, ptr %v_p_7
+  %mv_43 = mul i64 2, 1
+  %mv_44 = add i64 %mv_40, %mv_43
+  %mt19 = inttoptr i64 %mv_44 to ptr
+  %mt20 = load i8, ptr %mt19, align 1
+  %mv_45 = zext i8 %mt20 to i64
+  %mv_46 = add i64 %mv_45, 0
+  store i64 %mv_46, ptr %v_b2_3
+  %mv_47 = load i64, ptr %v_p_7
+  %mv_50 = mul i64 3, 1
+  %mv_51 = add i64 %mv_47, %mv_50
+  %mt21 = inttoptr i64 %mv_51 to ptr
+  %mt22 = load i8, ptr %mt21, align 1
+  %mv_52 = zext i8 %mt22 to i64
+  %mv_53 = add i64 %mv_52, 0
+  store i64 %mv_53, ptr %v_b3_4
+  %mv_54 = load i64, ptr %v_b0_1
+  %mv_55 = load i64, ptr %v_b1_2
+  %mv_57 = shl i64 %mv_55, 8
+  %mv_58 = or i64 %mv_54, %mv_57
+  %mv_59 = load i64, ptr %v_b2_3
+  %mv_61 = shl i64 %mv_59, 16
+  %mv_62 = or i64 %mv_58, %mv_61
+  %mv_63 = load i64, ptr %v_b3_4
+  %mv_65 = shl i64 %mv_63, 24
+  %mv_66 = or i64 %mv_62, %mv_65
+  ret i64 %mv_66
 }
 
 define i64 @taut_bytes_read_u32_le(i64 %c_arg_0, i64 %c_arg_1) {
@@ -2546,144 +2414,134 @@ entry:
 
 define internal i64 @taut_fn_rt_bytes_read_u32_be(i64 %arg_0, i64 %arg_1) {
 entry:
-  %v_b_1 = alloca i64
-  store i64 0, ptr %v_b_1
-  %v_off_2 = alloca i64
-  store i64 0, ptr %v_off_2
-  %or_3 = alloca i64
-  store i64 0, ptr %or_3
-  %ifres_4 = alloca i64
-  store i64 0, ptr %ifres_4
+  %v_b_0 = alloca i64
+  %v_b0_1 = alloca i64
+  %v_b1_2 = alloca i64
+  %v_b2_3 = alloca i64
+  %v_b3_4 = alloca i64
   %v_blen_5 = alloca i64
-  store i64 0, ptr %v_blen_5
-  %ifres_6 = alloca i64
-  store i64 0, ptr %ifres_6
+  %v_off_6 = alloca i64
   %v_p_7 = alloca i64
+  store i64 %arg_0, ptr %v_b_0
+  store i64 %arg_1, ptr %v_off_6
+  store i64 0, ptr %v_b0_1
+  store i64 0, ptr %v_b1_2
+  store i64 0, ptr %v_b2_3
+  store i64 0, ptr %v_b3_4
+  store i64 0, ptr %v_blen_5
   store i64 0, ptr %v_p_7
-  %v_b0_8 = alloca i64
-  store i64 0, ptr %v_b0_8
-  %v_b1_9 = alloca i64
-  store i64 0, ptr %v_b1_9
-  %v_b2_10 = alloca i64
-  store i64 0, ptr %v_b2_10
-  %v_b3_11 = alloca i64
-  store i64 0, ptr %v_b3_11
-  store i64 %arg_0, ptr %v_b_1
-  store i64 %arg_1, ptr %v_off_2
-  %t1 = load i64, ptr %v_b_1
-  %t2 = icmp eq i64 %t1, 0
-  %t3 = zext i1 %t2 to i64
-  store i64 1, ptr %or_3
-  %t4 = icmp ne i64 %t3, 0
-  br i1 %t4, label %or_end_2, label %or_rhs_1
-or_rhs_1:
-  %t5 = load i64, ptr %v_off_2
-  %t6 = icmp slt i64 %t5, 0
-  %t7 = zext i1 %t6 to i64
-  %t8 = icmp ne i64 %t7, 0
-  %t9 = zext i1 %t8 to i64
-  store i64 %t9, ptr %or_3
-  br label %or_end_2
-or_end_2:
-  %t10 = load i64, ptr %or_3
-  %t11 = icmp ne i64 %t10, 0
-  br i1 %t11, label %then_3, label %else_4
-then_3:
+  %mv_0 = load i64, ptr %v_b_0
+  %mt0 = icmp eq i64 %mv_0, 0
+  %mv_2 = zext i1 %mt0 to i64
+  %mt1 = icmp ne i64 %mv_2, 0
+  br i1 %mt1, label %bb_2, label %bb_1
+bb_2:
+  %mv_3 = phi i64 [ 1, %entry ], [ %mv_7, %bb_1 ]
+  %mt2 = icmp ne i64 %mv_3, 0
+  br i1 %mt2, label %bb_3, label %bb_4
+bb_1:
+  %mv_5 = load i64, ptr %v_off_6
+  %mt3 = icmp slt i64 %mv_5, 0
+  %mv_7 = zext i1 %mt3 to i64
+  br label %bb_2
+bb_3:
   ret i64 0
-else_4:
-  store i64 0, ptr %ifres_4
-  br label %endif_5
-endif_5:
-  %t12 = load i64, ptr %ifres_4
-  %t13 = load i64, ptr %v_b_1
-  %t15 = call { i64, i1 } @llvm.sadd.with.overflow.i64(i64 %t13, i64 16)
-  %t16 = extractvalue { i64, i1 } %t15, 1
-  br i1 %t16, label %ov_trap_7, label %ov_ok_6
-ov_trap_7:
+bb_4:
+  br label %bb_5
+bb_5:
+  %mv_11 = load i64, ptr %v_b_0
+  %mt4 = call { i64, i1 } @llvm.sadd.with.overflow.i64(i64 %mv_11, i64 16)
+  %mt5 = extractvalue { i64, i1 } %mt4, 1
+  br i1 %mt5, label %m_ov_trap_1, label %m_ov_ok_0
+m_ov_trap_1:
   call void @taut_rt_overflow_trap(i64 351)
   unreachable
-ov_ok_6:
-  %t14 = extractvalue { i64, i1 } %t15, 0
-  %t17 = inttoptr i64 %t14 to ptr
-  %t18 = load i64, ptr %t17, align 1
-  store i64 %t18, ptr %v_blen_5
-  %t19 = load i64, ptr %v_off_2
-  %t21 = call { i64, i1 } @llvm.sadd.with.overflow.i64(i64 %t19, i64 4)
-  %t22 = extractvalue { i64, i1 } %t21, 1
-  br i1 %t22, label %ov_trap_9, label %ov_ok_8
-ov_trap_9:
+m_ov_ok_0:
+  %mv_13 = extractvalue { i64, i1 } %mt4, 0
+  %mv_14 = add i64 %mv_13, 0
+  %mt6 = inttoptr i64 %mv_14 to ptr
+  %mv_15 = load i64, ptr %mt6, align 1
+  store i64 %mv_15, ptr %v_blen_5
+  %mv_16 = load i64, ptr %v_off_6
+  %mt7 = call { i64, i1 } @llvm.sadd.with.overflow.i64(i64 %mv_16, i64 4)
+  %mt8 = extractvalue { i64, i1 } %mt7, 1
+  br i1 %mt8, label %m_ov_trap_3, label %m_ov_ok_2
+m_ov_trap_3:
   call void @taut_rt_overflow_trap(i64 352)
   unreachable
-ov_ok_8:
-  %t20 = extractvalue { i64, i1 } %t21, 0
-  %t23 = load i64, ptr %v_blen_5
-  %t24 = icmp sgt i64 %t20, %t23
-  %t25 = zext i1 %t24 to i64
-  %t26 = icmp ne i64 %t25, 0
-  br i1 %t26, label %then_10, label %else_11
-then_10:
+m_ov_ok_2:
+  %mv_18 = extractvalue { i64, i1 } %mt7, 0
+  %mv_19 = load i64, ptr %v_blen_5
+  %mt9 = icmp sgt i64 %mv_18, %mv_19
+  %mv_20 = zext i1 %mt9 to i64
+  %mt10 = icmp ne i64 %mv_20, 0
+  br i1 %mt10, label %bb_6, label %bb_7
+bb_6:
   ret i64 0
-else_11:
-  store i64 0, ptr %ifres_6
-  br label %endif_12
-endif_12:
-  %t27 = load i64, ptr %ifres_6
-  %t28 = load i64, ptr %v_b_1
-  %t30 = call { i64, i1 } @llvm.sadd.with.overflow.i64(i64 %t28, i64 40)
-  %t31 = extractvalue { i64, i1 } %t30, 1
-  br i1 %t31, label %ov_trap_14, label %ov_ok_13
-ov_trap_14:
+bb_7:
+  br label %bb_8
+bb_8:
+  %mv_24 = load i64, ptr %v_b_0
+  %mt11 = call { i64, i1 } @llvm.sadd.with.overflow.i64(i64 %mv_24, i64 40)
+  %mt12 = extractvalue { i64, i1 } %mt11, 1
+  br i1 %mt12, label %m_ov_trap_5, label %m_ov_ok_4
+m_ov_trap_5:
   call void @taut_rt_overflow_trap(i64 353)
   unreachable
-ov_ok_13:
-  %t29 = extractvalue { i64, i1 } %t30, 0
-  %t32 = load i64, ptr %v_off_2
-  %t34 = call { i64, i1 } @llvm.sadd.with.overflow.i64(i64 %t29, i64 %t32)
-  %t35 = extractvalue { i64, i1 } %t34, 1
-  br i1 %t35, label %ov_trap_16, label %ov_ok_15
-ov_trap_16:
+m_ov_ok_4:
+  %mv_26 = extractvalue { i64, i1 } %mt11, 0
+  %mv_27 = load i64, ptr %v_off_6
+  %mt13 = call { i64, i1 } @llvm.sadd.with.overflow.i64(i64 %mv_26, i64 %mv_27)
+  %mt14 = extractvalue { i64, i1 } %mt13, 1
+  br i1 %mt14, label %m_ov_trap_7, label %m_ov_ok_6
+m_ov_trap_7:
   call void @taut_rt_overflow_trap(i64 353)
   unreachable
-ov_ok_15:
-  %t33 = extractvalue { i64, i1 } %t34, 0
-  store i64 %t33, ptr %v_p_7
-  %t36 = load i64, ptr %v_p_7
-  %t37 = inttoptr i64 %t36 to ptr
-  %t38 = load i8, ptr %t37, align 1
-  %t39 = zext i8 %t38 to i64
-  store i64 %t39, ptr %v_b0_8
-  %t40 = load i64, ptr %v_p_7
-  %t41 = mul i64 1, 1
-  %t42 = add i64 %t40, %t41
-  %t43 = inttoptr i64 %t42 to ptr
-  %t44 = load i8, ptr %t43, align 1
-  %t45 = zext i8 %t44 to i64
-  store i64 %t45, ptr %v_b1_9
-  %t46 = load i64, ptr %v_p_7
-  %t47 = mul i64 2, 1
-  %t48 = add i64 %t46, %t47
-  %t49 = inttoptr i64 %t48 to ptr
-  %t50 = load i8, ptr %t49, align 1
-  %t51 = zext i8 %t50 to i64
-  store i64 %t51, ptr %v_b2_10
-  %t52 = load i64, ptr %v_p_7
-  %t53 = mul i64 3, 1
-  %t54 = add i64 %t52, %t53
-  %t55 = inttoptr i64 %t54 to ptr
-  %t56 = load i8, ptr %t55, align 1
-  %t57 = zext i8 %t56 to i64
-  store i64 %t57, ptr %v_b3_11
-  %t58 = load i64, ptr %v_b0_8
-  %t59 = shl i64 %t58, 24
-  %t60 = load i64, ptr %v_b1_9
-  %t61 = shl i64 %t60, 16
-  %t62 = or i64 %t59, %t61
-  %t63 = load i64, ptr %v_b2_10
-  %t64 = shl i64 %t63, 8
-  %t65 = or i64 %t62, %t64
-  %t66 = load i64, ptr %v_b3_11
-  %t67 = or i64 %t65, %t66
-  ret i64 %t67
+m_ov_ok_6:
+  %mv_28 = extractvalue { i64, i1 } %mt13, 0
+  %mv_29 = add i64 %mv_28, 0
+  store i64 %mv_29, ptr %v_p_7
+  %mv_30 = load i64, ptr %v_p_7
+  %mt15 = inttoptr i64 %mv_30 to ptr
+  %mt16 = load i8, ptr %mt15, align 1
+  %mv_31 = zext i8 %mt16 to i64
+  %mv_32 = add i64 %mv_31, 0
+  store i64 %mv_32, ptr %v_b0_1
+  %mv_33 = load i64, ptr %v_p_7
+  %mv_36 = mul i64 1, 1
+  %mv_37 = add i64 %mv_33, %mv_36
+  %mt17 = inttoptr i64 %mv_37 to ptr
+  %mt18 = load i8, ptr %mt17, align 1
+  %mv_38 = zext i8 %mt18 to i64
+  %mv_39 = add i64 %mv_38, 0
+  store i64 %mv_39, ptr %v_b1_2
+  %mv_40 = load i64, ptr %v_p_7
+  %mv_43 = mul i64 2, 1
+  %mv_44 = add i64 %mv_40, %mv_43
+  %mt19 = inttoptr i64 %mv_44 to ptr
+  %mt20 = load i8, ptr %mt19, align 1
+  %mv_45 = zext i8 %mt20 to i64
+  %mv_46 = add i64 %mv_45, 0
+  store i64 %mv_46, ptr %v_b2_3
+  %mv_47 = load i64, ptr %v_p_7
+  %mv_50 = mul i64 3, 1
+  %mv_51 = add i64 %mv_47, %mv_50
+  %mt21 = inttoptr i64 %mv_51 to ptr
+  %mt22 = load i8, ptr %mt21, align 1
+  %mv_52 = zext i8 %mt22 to i64
+  %mv_53 = add i64 %mv_52, 0
+  store i64 %mv_53, ptr %v_b3_4
+  %mv_54 = load i64, ptr %v_b0_1
+  %mv_56 = shl i64 %mv_54, 24
+  %mv_57 = load i64, ptr %v_b1_2
+  %mv_59 = shl i64 %mv_57, 16
+  %mv_60 = or i64 %mv_56, %mv_59
+  %mv_61 = load i64, ptr %v_b2_3
+  %mv_63 = shl i64 %mv_61, 8
+  %mv_64 = or i64 %mv_60, %mv_63
+  %mv_65 = load i64, ptr %v_b3_4
+  %mv_66 = or i64 %mv_64, %mv_65
+  ret i64 %mv_66
 }
 
 define i64 @taut_bytes_read_u32_be(i64 %c_arg_0, i64 %c_arg_1) {
@@ -2694,137 +2552,124 @@ entry:
 
 define internal i64 @taut_fn_rt_bytes_read_u64_le(i64 %arg_0, i64 %arg_1) {
 entry:
-  %v_b_1 = alloca i64
-  store i64 0, ptr %v_b_1
-  %v_off_2 = alloca i64
-  store i64 0, ptr %v_off_2
-  %or_3 = alloca i64
-  store i64 0, ptr %or_3
-  %ifres_4 = alloca i64
-  store i64 0, ptr %ifres_4
-  %v_blen_5 = alloca i64
-  store i64 0, ptr %v_blen_5
-  %ifres_6 = alloca i64
-  store i64 0, ptr %ifres_6
-  %v_p_7 = alloca i64
-  store i64 0, ptr %v_p_7
-  %v_v_8 = alloca i64
-  store i64 0, ptr %v_v_8
-  %v_i_9 = alloca i64
-  store i64 0, ptr %v_i_9
-  %v_bi_10 = alloca i64
-  store i64 0, ptr %v_bi_10
-  store i64 %arg_0, ptr %v_b_1
-  store i64 %arg_1, ptr %v_off_2
-  %t1 = load i64, ptr %v_b_1
-  %t2 = icmp eq i64 %t1, 0
-  %t3 = zext i1 %t2 to i64
-  store i64 1, ptr %or_3
-  %t4 = icmp ne i64 %t3, 0
-  br i1 %t4, label %or_end_2, label %or_rhs_1
-or_rhs_1:
-  %t5 = load i64, ptr %v_off_2
-  %t6 = icmp slt i64 %t5, 0
-  %t7 = zext i1 %t6 to i64
-  %t8 = icmp ne i64 %t7, 0
-  %t9 = zext i1 %t8 to i64
-  store i64 %t9, ptr %or_3
-  br label %or_end_2
-or_end_2:
-  %t10 = load i64, ptr %or_3
-  %t11 = icmp ne i64 %t10, 0
-  br i1 %t11, label %then_3, label %else_4
-then_3:
+  %v_b_0 = alloca i64
+  %v_bi_1 = alloca i64
+  %v_blen_2 = alloca i64
+  %v_i_3 = alloca i64
+  %v_off_4 = alloca i64
+  %v_p_5 = alloca i64
+  %v_v_6 = alloca i64
+  store i64 %arg_0, ptr %v_b_0
+  store i64 %arg_1, ptr %v_off_4
+  store i64 0, ptr %v_bi_1
+  store i64 0, ptr %v_blen_2
+  store i64 0, ptr %v_i_3
+  store i64 0, ptr %v_p_5
+  store i64 0, ptr %v_v_6
+  %mv_0 = load i64, ptr %v_b_0
+  %mt0 = icmp eq i64 %mv_0, 0
+  %mv_2 = zext i1 %mt0 to i64
+  %mt1 = icmp ne i64 %mv_2, 0
+  br i1 %mt1, label %bb_2, label %bb_1
+bb_2:
+  %mv_3 = phi i64 [ 1, %entry ], [ %mv_7, %bb_1 ]
+  %mt2 = icmp ne i64 %mv_3, 0
+  br i1 %mt2, label %bb_3, label %bb_4
+bb_1:
+  %mv_5 = load i64, ptr %v_off_4
+  %mt3 = icmp slt i64 %mv_5, 0
+  %mv_7 = zext i1 %mt3 to i64
+  br label %bb_2
+bb_3:
   ret i64 0
-else_4:
-  store i64 0, ptr %ifres_4
-  br label %endif_5
-endif_5:
-  %t12 = load i64, ptr %ifres_4
-  %t13 = load i64, ptr %v_b_1
-  %t15 = call { i64, i1 } @llvm.sadd.with.overflow.i64(i64 %t13, i64 16)
-  %t16 = extractvalue { i64, i1 } %t15, 1
-  br i1 %t16, label %ov_trap_7, label %ov_ok_6
-ov_trap_7:
+bb_4:
+  br label %bb_5
+bb_5:
+  %mv_11 = load i64, ptr %v_b_0
+  %mt4 = call { i64, i1 } @llvm.sadd.with.overflow.i64(i64 %mv_11, i64 16)
+  %mt5 = extractvalue { i64, i1 } %mt4, 1
+  br i1 %mt5, label %m_ov_trap_1, label %m_ov_ok_0
+m_ov_trap_1:
   call void @taut_rt_overflow_trap(i64 367)
   unreachable
-ov_ok_6:
-  %t14 = extractvalue { i64, i1 } %t15, 0
-  %t17 = inttoptr i64 %t14 to ptr
-  %t18 = load i64, ptr %t17, align 1
-  store i64 %t18, ptr %v_blen_5
-  %t19 = load i64, ptr %v_off_2
-  %t21 = call { i64, i1 } @llvm.sadd.with.overflow.i64(i64 %t19, i64 8)
-  %t22 = extractvalue { i64, i1 } %t21, 1
-  br i1 %t22, label %ov_trap_9, label %ov_ok_8
-ov_trap_9:
+m_ov_ok_0:
+  %mv_13 = extractvalue { i64, i1 } %mt4, 0
+  %mv_14 = add i64 %mv_13, 0
+  %mt6 = inttoptr i64 %mv_14 to ptr
+  %mv_15 = load i64, ptr %mt6, align 1
+  store i64 %mv_15, ptr %v_blen_2
+  %mv_16 = load i64, ptr %v_off_4
+  %mt7 = call { i64, i1 } @llvm.sadd.with.overflow.i64(i64 %mv_16, i64 8)
+  %mt8 = extractvalue { i64, i1 } %mt7, 1
+  br i1 %mt8, label %m_ov_trap_3, label %m_ov_ok_2
+m_ov_trap_3:
   call void @taut_rt_overflow_trap(i64 368)
   unreachable
-ov_ok_8:
-  %t20 = extractvalue { i64, i1 } %t21, 0
-  %t23 = load i64, ptr %v_blen_5
-  %t24 = icmp sgt i64 %t20, %t23
-  %t25 = zext i1 %t24 to i64
-  %t26 = icmp ne i64 %t25, 0
-  br i1 %t26, label %then_10, label %else_11
-then_10:
+m_ov_ok_2:
+  %mv_18 = extractvalue { i64, i1 } %mt7, 0
+  %mv_19 = load i64, ptr %v_blen_2
+  %mt9 = icmp sgt i64 %mv_18, %mv_19
+  %mv_20 = zext i1 %mt9 to i64
+  %mt10 = icmp ne i64 %mv_20, 0
+  br i1 %mt10, label %bb_6, label %bb_7
+bb_6:
   ret i64 0
-else_11:
-  store i64 0, ptr %ifres_6
-  br label %endif_12
-endif_12:
-  %t27 = load i64, ptr %ifres_6
-  %t28 = load i64, ptr %v_b_1
-  %t30 = call { i64, i1 } @llvm.sadd.with.overflow.i64(i64 %t28, i64 40)
-  %t31 = extractvalue { i64, i1 } %t30, 1
-  br i1 %t31, label %ov_trap_14, label %ov_ok_13
-ov_trap_14:
+bb_7:
+  br label %bb_8
+bb_8:
+  %mv_24 = load i64, ptr %v_b_0
+  %mt11 = call { i64, i1 } @llvm.sadd.with.overflow.i64(i64 %mv_24, i64 40)
+  %mt12 = extractvalue { i64, i1 } %mt11, 1
+  br i1 %mt12, label %m_ov_trap_5, label %m_ov_ok_4
+m_ov_trap_5:
   call void @taut_rt_overflow_trap(i64 369)
   unreachable
-ov_ok_13:
-  %t29 = extractvalue { i64, i1 } %t30, 0
-  %t32 = load i64, ptr %v_off_2
-  %t34 = call { i64, i1 } @llvm.sadd.with.overflow.i64(i64 %t29, i64 %t32)
-  %t35 = extractvalue { i64, i1 } %t34, 1
-  br i1 %t35, label %ov_trap_16, label %ov_ok_15
-ov_trap_16:
+m_ov_ok_4:
+  %mv_26 = extractvalue { i64, i1 } %mt11, 0
+  %mv_27 = load i64, ptr %v_off_4
+  %mt13 = call { i64, i1 } @llvm.sadd.with.overflow.i64(i64 %mv_26, i64 %mv_27)
+  %mt14 = extractvalue { i64, i1 } %mt13, 1
+  br i1 %mt14, label %m_ov_trap_7, label %m_ov_ok_6
+m_ov_trap_7:
   call void @taut_rt_overflow_trap(i64 369)
   unreachable
-ov_ok_15:
-  %t33 = extractvalue { i64, i1 } %t34, 0
-  store i64 %t33, ptr %v_p_7
-  store i64 0, ptr %v_v_8
-  store i64 0, ptr %v_i_9
-  br label %whdr_17
-whdr_17:
-  %t36 = load i64, ptr %v_i_9
-  %t37 = icmp slt i64 %t36, 8
-  %t38 = zext i1 %t37 to i64
-  %t39 = icmp ne i64 %t38, 0
-  br i1 %t39, label %wbody_18, label %wexit_19
-wbody_18:
-  %t40 = load i64, ptr %v_p_7
-  %t41 = load i64, ptr %v_i_9
-  %t42 = mul i64 %t41, 1
-  %t43 = add i64 %t40, %t42
-  %t44 = inttoptr i64 %t43 to ptr
-  %t45 = load i8, ptr %t44, align 1
-  %t46 = zext i8 %t45 to i64
-  store i64 %t46, ptr %v_bi_10
-  %t47 = load i64, ptr %v_v_8
-  %t48 = load i64, ptr %v_bi_10
-  %t49 = load i64, ptr %v_i_9
-  %t50 = mul nsw i64 %t49, 8
-  %t51 = shl i64 %t48, %t50
-  %t52 = or i64 %t47, %t51
-  store i64 %t52, ptr %v_v_8
-  %t53 = load i64, ptr %v_i_9
-  %t54 = add nsw i64 %t53, 1
-  store i64 %t54, ptr %v_i_9
-  br label %whdr_17
-wexit_19:
-  %t55 = load i64, ptr %v_v_8
-  ret i64 %t55
+m_ov_ok_6:
+  %mv_28 = extractvalue { i64, i1 } %mt13, 0
+  %mv_29 = add i64 %mv_28, 0
+  store i64 %mv_29, ptr %v_p_5
+  store i64 0, ptr %v_v_6
+  store i64 0, ptr %v_i_3
+  br label %bb_9
+bb_9:
+  %mv_32 = load i64, ptr %v_i_3
+  %mt15 = icmp slt i64 %mv_32, 8
+  %mv_34 = zext i1 %mt15 to i64
+  %mt16 = icmp ne i64 %mv_34, 0
+  br i1 %mt16, label %bb_10, label %bb_11
+bb_10:
+  %mv_35 = load i64, ptr %v_p_5
+  %mv_36 = load i64, ptr %v_i_3
+  %mv_38 = mul i64 %mv_36, 1
+  %mv_39 = add i64 %mv_35, %mv_38
+  %mt17 = inttoptr i64 %mv_39 to ptr
+  %mt18 = load i8, ptr %mt17, align 1
+  %mv_40 = zext i8 %mt18 to i64
+  %mv_41 = add i64 %mv_40, 0
+  store i64 %mv_41, ptr %v_bi_1
+  %mv_42 = load i64, ptr %v_v_6
+  %mv_43 = load i64, ptr %v_bi_1
+  %mv_44 = load i64, ptr %v_i_3
+  %mv_46 = mul nsw i64 %mv_44, 8
+  %mv_47 = shl i64 %mv_43, %mv_46
+  %mv_48 = or i64 %mv_42, %mv_47
+  store i64 %mv_48, ptr %v_v_6
+  %mv_50 = load i64, ptr %v_i_3
+  %mv_51 = add nsw i64 %mv_50, 1
+  store i64 %mv_51, ptr %v_i_3
+  br label %bb_9
+bb_11:
+  %mv_53 = load i64, ptr %v_v_6
+  ret i64 %mv_53
 }
 
 define i64 @taut_bytes_read_u64_le(i64 %c_arg_0, i64 %c_arg_1) {
@@ -2835,135 +2680,122 @@ entry:
 
 define internal i64 @taut_fn_rt_bytes_read_u64_be(i64 %arg_0, i64 %arg_1) {
 entry:
-  %v_b_1 = alloca i64
-  store i64 0, ptr %v_b_1
-  %v_off_2 = alloca i64
-  store i64 0, ptr %v_off_2
-  %or_3 = alloca i64
-  store i64 0, ptr %or_3
-  %ifres_4 = alloca i64
-  store i64 0, ptr %ifres_4
-  %v_blen_5 = alloca i64
-  store i64 0, ptr %v_blen_5
-  %ifres_6 = alloca i64
-  store i64 0, ptr %ifres_6
-  %v_p_7 = alloca i64
-  store i64 0, ptr %v_p_7
-  %v_v_8 = alloca i64
-  store i64 0, ptr %v_v_8
-  %v_i_9 = alloca i64
-  store i64 0, ptr %v_i_9
-  %v_bi_10 = alloca i64
-  store i64 0, ptr %v_bi_10
-  store i64 %arg_0, ptr %v_b_1
-  store i64 %arg_1, ptr %v_off_2
-  %t1 = load i64, ptr %v_b_1
-  %t2 = icmp eq i64 %t1, 0
-  %t3 = zext i1 %t2 to i64
-  store i64 1, ptr %or_3
-  %t4 = icmp ne i64 %t3, 0
-  br i1 %t4, label %or_end_2, label %or_rhs_1
-or_rhs_1:
-  %t5 = load i64, ptr %v_off_2
-  %t6 = icmp slt i64 %t5, 0
-  %t7 = zext i1 %t6 to i64
-  %t8 = icmp ne i64 %t7, 0
-  %t9 = zext i1 %t8 to i64
-  store i64 %t9, ptr %or_3
-  br label %or_end_2
-or_end_2:
-  %t10 = load i64, ptr %or_3
-  %t11 = icmp ne i64 %t10, 0
-  br i1 %t11, label %then_3, label %else_4
-then_3:
+  %v_b_0 = alloca i64
+  %v_bi_1 = alloca i64
+  %v_blen_2 = alloca i64
+  %v_i_3 = alloca i64
+  %v_off_4 = alloca i64
+  %v_p_5 = alloca i64
+  %v_v_6 = alloca i64
+  store i64 %arg_0, ptr %v_b_0
+  store i64 %arg_1, ptr %v_off_4
+  store i64 0, ptr %v_bi_1
+  store i64 0, ptr %v_blen_2
+  store i64 0, ptr %v_i_3
+  store i64 0, ptr %v_p_5
+  store i64 0, ptr %v_v_6
+  %mv_0 = load i64, ptr %v_b_0
+  %mt0 = icmp eq i64 %mv_0, 0
+  %mv_2 = zext i1 %mt0 to i64
+  %mt1 = icmp ne i64 %mv_2, 0
+  br i1 %mt1, label %bb_2, label %bb_1
+bb_2:
+  %mv_3 = phi i64 [ 1, %entry ], [ %mv_7, %bb_1 ]
+  %mt2 = icmp ne i64 %mv_3, 0
+  br i1 %mt2, label %bb_3, label %bb_4
+bb_1:
+  %mv_5 = load i64, ptr %v_off_4
+  %mt3 = icmp slt i64 %mv_5, 0
+  %mv_7 = zext i1 %mt3 to i64
+  br label %bb_2
+bb_3:
   ret i64 0
-else_4:
-  store i64 0, ptr %ifres_4
-  br label %endif_5
-endif_5:
-  %t12 = load i64, ptr %ifres_4
-  %t13 = load i64, ptr %v_b_1
-  %t15 = call { i64, i1 } @llvm.sadd.with.overflow.i64(i64 %t13, i64 16)
-  %t16 = extractvalue { i64, i1 } %t15, 1
-  br i1 %t16, label %ov_trap_7, label %ov_ok_6
-ov_trap_7:
+bb_4:
+  br label %bb_5
+bb_5:
+  %mv_11 = load i64, ptr %v_b_0
+  %mt4 = call { i64, i1 } @llvm.sadd.with.overflow.i64(i64 %mv_11, i64 16)
+  %mt5 = extractvalue { i64, i1 } %mt4, 1
+  br i1 %mt5, label %m_ov_trap_1, label %m_ov_ok_0
+m_ov_trap_1:
   call void @taut_rt_overflow_trap(i64 386)
   unreachable
-ov_ok_6:
-  %t14 = extractvalue { i64, i1 } %t15, 0
-  %t17 = inttoptr i64 %t14 to ptr
-  %t18 = load i64, ptr %t17, align 1
-  store i64 %t18, ptr %v_blen_5
-  %t19 = load i64, ptr %v_off_2
-  %t21 = call { i64, i1 } @llvm.sadd.with.overflow.i64(i64 %t19, i64 8)
-  %t22 = extractvalue { i64, i1 } %t21, 1
-  br i1 %t22, label %ov_trap_9, label %ov_ok_8
-ov_trap_9:
+m_ov_ok_0:
+  %mv_13 = extractvalue { i64, i1 } %mt4, 0
+  %mv_14 = add i64 %mv_13, 0
+  %mt6 = inttoptr i64 %mv_14 to ptr
+  %mv_15 = load i64, ptr %mt6, align 1
+  store i64 %mv_15, ptr %v_blen_2
+  %mv_16 = load i64, ptr %v_off_4
+  %mt7 = call { i64, i1 } @llvm.sadd.with.overflow.i64(i64 %mv_16, i64 8)
+  %mt8 = extractvalue { i64, i1 } %mt7, 1
+  br i1 %mt8, label %m_ov_trap_3, label %m_ov_ok_2
+m_ov_trap_3:
   call void @taut_rt_overflow_trap(i64 387)
   unreachable
-ov_ok_8:
-  %t20 = extractvalue { i64, i1 } %t21, 0
-  %t23 = load i64, ptr %v_blen_5
-  %t24 = icmp sgt i64 %t20, %t23
-  %t25 = zext i1 %t24 to i64
-  %t26 = icmp ne i64 %t25, 0
-  br i1 %t26, label %then_10, label %else_11
-then_10:
+m_ov_ok_2:
+  %mv_18 = extractvalue { i64, i1 } %mt7, 0
+  %mv_19 = load i64, ptr %v_blen_2
+  %mt9 = icmp sgt i64 %mv_18, %mv_19
+  %mv_20 = zext i1 %mt9 to i64
+  %mt10 = icmp ne i64 %mv_20, 0
+  br i1 %mt10, label %bb_6, label %bb_7
+bb_6:
   ret i64 0
-else_11:
-  store i64 0, ptr %ifres_6
-  br label %endif_12
-endif_12:
-  %t27 = load i64, ptr %ifres_6
-  %t28 = load i64, ptr %v_b_1
-  %t30 = call { i64, i1 } @llvm.sadd.with.overflow.i64(i64 %t28, i64 40)
-  %t31 = extractvalue { i64, i1 } %t30, 1
-  br i1 %t31, label %ov_trap_14, label %ov_ok_13
-ov_trap_14:
+bb_7:
+  br label %bb_8
+bb_8:
+  %mv_24 = load i64, ptr %v_b_0
+  %mt11 = call { i64, i1 } @llvm.sadd.with.overflow.i64(i64 %mv_24, i64 40)
+  %mt12 = extractvalue { i64, i1 } %mt11, 1
+  br i1 %mt12, label %m_ov_trap_5, label %m_ov_ok_4
+m_ov_trap_5:
   call void @taut_rt_overflow_trap(i64 388)
   unreachable
-ov_ok_13:
-  %t29 = extractvalue { i64, i1 } %t30, 0
-  %t32 = load i64, ptr %v_off_2
-  %t34 = call { i64, i1 } @llvm.sadd.with.overflow.i64(i64 %t29, i64 %t32)
-  %t35 = extractvalue { i64, i1 } %t34, 1
-  br i1 %t35, label %ov_trap_16, label %ov_ok_15
-ov_trap_16:
+m_ov_ok_4:
+  %mv_26 = extractvalue { i64, i1 } %mt11, 0
+  %mv_27 = load i64, ptr %v_off_4
+  %mt13 = call { i64, i1 } @llvm.sadd.with.overflow.i64(i64 %mv_26, i64 %mv_27)
+  %mt14 = extractvalue { i64, i1 } %mt13, 1
+  br i1 %mt14, label %m_ov_trap_7, label %m_ov_ok_6
+m_ov_trap_7:
   call void @taut_rt_overflow_trap(i64 388)
   unreachable
-ov_ok_15:
-  %t33 = extractvalue { i64, i1 } %t34, 0
-  store i64 %t33, ptr %v_p_7
-  store i64 0, ptr %v_v_8
-  store i64 0, ptr %v_i_9
-  br label %whdr_17
-whdr_17:
-  %t36 = load i64, ptr %v_i_9
-  %t37 = icmp slt i64 %t36, 8
-  %t38 = zext i1 %t37 to i64
-  %t39 = icmp ne i64 %t38, 0
-  br i1 %t39, label %wbody_18, label %wexit_19
-wbody_18:
-  %t40 = load i64, ptr %v_p_7
-  %t41 = load i64, ptr %v_i_9
-  %t42 = mul i64 %t41, 1
-  %t43 = add i64 %t40, %t42
-  %t44 = inttoptr i64 %t43 to ptr
-  %t45 = load i8, ptr %t44, align 1
-  %t46 = zext i8 %t45 to i64
-  store i64 %t46, ptr %v_bi_10
-  %t47 = load i64, ptr %v_v_8
-  %t48 = shl i64 %t47, 8
-  %t49 = load i64, ptr %v_bi_10
-  %t50 = or i64 %t48, %t49
-  store i64 %t50, ptr %v_v_8
-  %t51 = load i64, ptr %v_i_9
-  %t52 = add nsw i64 %t51, 1
-  store i64 %t52, ptr %v_i_9
-  br label %whdr_17
-wexit_19:
-  %t53 = load i64, ptr %v_v_8
-  ret i64 %t53
+m_ov_ok_6:
+  %mv_28 = extractvalue { i64, i1 } %mt13, 0
+  %mv_29 = add i64 %mv_28, 0
+  store i64 %mv_29, ptr %v_p_5
+  store i64 0, ptr %v_v_6
+  store i64 0, ptr %v_i_3
+  br label %bb_9
+bb_9:
+  %mv_32 = load i64, ptr %v_i_3
+  %mt15 = icmp slt i64 %mv_32, 8
+  %mv_34 = zext i1 %mt15 to i64
+  %mt16 = icmp ne i64 %mv_34, 0
+  br i1 %mt16, label %bb_10, label %bb_11
+bb_10:
+  %mv_35 = load i64, ptr %v_p_5
+  %mv_36 = load i64, ptr %v_i_3
+  %mv_38 = mul i64 %mv_36, 1
+  %mv_39 = add i64 %mv_35, %mv_38
+  %mt17 = inttoptr i64 %mv_39 to ptr
+  %mt18 = load i8, ptr %mt17, align 1
+  %mv_40 = zext i8 %mt18 to i64
+  %mv_41 = add i64 %mv_40, 0
+  store i64 %mv_41, ptr %v_bi_1
+  %mv_42 = load i64, ptr %v_v_6
+  %mv_44 = shl i64 %mv_42, 8
+  %mv_45 = load i64, ptr %v_bi_1
+  %mv_46 = or i64 %mv_44, %mv_45
+  store i64 %mv_46, ptr %v_v_6
+  %mv_48 = load i64, ptr %v_i_3
+  %mv_49 = add nsw i64 %mv_48, 1
+  store i64 %mv_49, ptr %v_i_3
+  br label %bb_9
+bb_11:
+  %mv_51 = load i64, ptr %v_v_6
+  ret i64 %mv_51
 }
 
 define i64 @taut_bytes_read_u64_be(i64 %c_arg_0, i64 %c_arg_1) {
@@ -3845,26 +3677,25 @@ entry:
 
 define internal i64 @taut_fn_rt_bytes_push_u16_le(i64 %arg_0, i64 %arg_1) {
 entry:
-  %v_b_1 = alloca i64
-  store i64 0, ptr %v_b_1
+  %v_b_0 = alloca i64
+  %v_tmp_1 = alloca i64
   %v_val_2 = alloca i64
-  store i64 0, ptr %v_val_2
-  %v_tmp_3 = alloca i64
-  store i64 0, ptr %v_tmp_3
-  store i64 %arg_0, ptr %v_b_1
+  store i64 %arg_0, ptr %v_b_0
   store i64 %arg_1, ptr %v_val_2
-  %t1 = load i64, ptr %v_val_2
-  %t2 = and i64 %t1, 255
-  %t3 = load i64, ptr %v_val_2
-  %t4 = ashr i64 %t3, 8
-  %t5 = and i64 %t4, 255
-  %t6 = shl i64 %t5, 8
-  %t7 = or i64 %t2, %t6
-  store i64 %t7, ptr %v_tmp_3
-  %t8 = load i64, ptr %v_b_1
-  %t9 = ptrtoint ptr %v_tmp_3 to i64
-  %t10 = call i64 @taut_fn_rt_bytes_append_raw(i64 %t8, i64 %t9, i64 2)
-  ret i64 %t10
+  store i64 0, ptr %v_tmp_1
+  %mv_0 = load i64, ptr %v_val_2
+  %mv_2 = and i64 %mv_0, 255
+  %mv_3 = load i64, ptr %v_val_2
+  %mv_5 = ashr i64 %mv_3, 8
+  %mv_7 = and i64 %mv_5, 255
+  %mv_9 = shl i64 %mv_7, 8
+  %mv_10 = or i64 %mv_2, %mv_9
+  store i64 %mv_10, ptr %v_tmp_1
+  %mv_11 = load i64, ptr %v_b_0
+  %mv_12 = ptrtoint ptr %v_tmp_1 to i64
+  %mv_13 = add i64 %mv_12, 0
+  %mv_15 = call i64 @taut_fn_rt_bytes_append_raw(i64 %mv_11, i64 %mv_13, i64 2)
+  ret i64 %mv_15
 }
 
 define i64 @taut_bytes_push_u16_le(i64 %c_arg_0, i64 %c_arg_1) {
@@ -3875,26 +3706,25 @@ entry:
 
 define internal i64 @taut_fn_rt_bytes_push_u16_be(i64 %arg_0, i64 %arg_1) {
 entry:
-  %v_b_1 = alloca i64
-  store i64 0, ptr %v_b_1
+  %v_b_0 = alloca i64
+  %v_tmp_1 = alloca i64
   %v_val_2 = alloca i64
-  store i64 0, ptr %v_val_2
-  %v_tmp_3 = alloca i64
-  store i64 0, ptr %v_tmp_3
-  store i64 %arg_0, ptr %v_b_1
+  store i64 %arg_0, ptr %v_b_0
   store i64 %arg_1, ptr %v_val_2
-  %t1 = load i64, ptr %v_val_2
-  %t2 = ashr i64 %t1, 8
-  %t3 = and i64 %t2, 255
-  %t4 = load i64, ptr %v_val_2
-  %t5 = and i64 %t4, 255
-  %t6 = shl i64 %t5, 8
-  %t7 = or i64 %t3, %t6
-  store i64 %t7, ptr %v_tmp_3
-  %t8 = load i64, ptr %v_b_1
-  %t9 = ptrtoint ptr %v_tmp_3 to i64
-  %t10 = call i64 @taut_fn_rt_bytes_append_raw(i64 %t8, i64 %t9, i64 2)
-  ret i64 %t10
+  store i64 0, ptr %v_tmp_1
+  %mv_0 = load i64, ptr %v_val_2
+  %mv_2 = ashr i64 %mv_0, 8
+  %mv_4 = and i64 %mv_2, 255
+  %mv_5 = load i64, ptr %v_val_2
+  %mv_7 = and i64 %mv_5, 255
+  %mv_9 = shl i64 %mv_7, 8
+  %mv_10 = or i64 %mv_4, %mv_9
+  store i64 %mv_10, ptr %v_tmp_1
+  %mv_11 = load i64, ptr %v_b_0
+  %mv_12 = ptrtoint ptr %v_tmp_1 to i64
+  %mv_13 = add i64 %mv_12, 0
+  %mv_15 = call i64 @taut_fn_rt_bytes_append_raw(i64 %mv_11, i64 %mv_13, i64 2)
+  ret i64 %mv_15
 }
 
 define i64 @taut_bytes_push_u16_be(i64 %c_arg_0, i64 %c_arg_1) {
@@ -3905,52 +3735,51 @@ entry:
 
 define internal i64 @taut_fn_rt_bytes_push_u32_le(i64 %arg_0, i64 %arg_1) {
 entry:
-  %v_b_1 = alloca i64
-  store i64 0, ptr %v_b_1
-  %v_val_2 = alloca i64
-  store i64 0, ptr %v_val_2
-  %v_b0_3 = alloca i64
-  store i64 0, ptr %v_b0_3
-  %v_b1_4 = alloca i64
-  store i64 0, ptr %v_b1_4
-  %v_b2_5 = alloca i64
-  store i64 0, ptr %v_b2_5
-  %v_b3_6 = alloca i64
-  store i64 0, ptr %v_b3_6
-  %v_tmp_7 = alloca i64
-  store i64 0, ptr %v_tmp_7
-  store i64 %arg_0, ptr %v_b_1
-  store i64 %arg_1, ptr %v_val_2
-  %t1 = load i64, ptr %v_val_2
-  %t2 = and i64 %t1, 255
-  store i64 %t2, ptr %v_b0_3
-  %t3 = load i64, ptr %v_val_2
-  %t4 = ashr i64 %t3, 8
-  %t5 = and i64 %t4, 255
-  %t6 = shl i64 %t5, 8
-  store i64 %t6, ptr %v_b1_4
-  %t7 = load i64, ptr %v_val_2
-  %t8 = ashr i64 %t7, 16
-  %t9 = and i64 %t8, 255
-  %t10 = shl i64 %t9, 16
-  store i64 %t10, ptr %v_b2_5
-  %t11 = load i64, ptr %v_val_2
-  %t12 = ashr i64 %t11, 24
-  %t13 = and i64 %t12, 255
-  %t14 = shl i64 %t13, 24
-  store i64 %t14, ptr %v_b3_6
-  %t15 = load i64, ptr %v_b0_3
-  %t16 = load i64, ptr %v_b1_4
-  %t17 = or i64 %t15, %t16
-  %t18 = load i64, ptr %v_b2_5
-  %t19 = or i64 %t17, %t18
-  %t20 = load i64, ptr %v_b3_6
-  %t21 = or i64 %t19, %t20
-  store i64 %t21, ptr %v_tmp_7
-  %t22 = load i64, ptr %v_b_1
-  %t23 = ptrtoint ptr %v_tmp_7 to i64
-  %t24 = call i64 @taut_fn_rt_bytes_append_raw(i64 %t22, i64 %t23, i64 4)
-  ret i64 %t24
+  %v_b_0 = alloca i64
+  %v_b0_1 = alloca i64
+  %v_b1_2 = alloca i64
+  %v_b2_3 = alloca i64
+  %v_b3_4 = alloca i64
+  %v_tmp_5 = alloca i64
+  %v_val_6 = alloca i64
+  store i64 %arg_0, ptr %v_b_0
+  store i64 %arg_1, ptr %v_val_6
+  store i64 0, ptr %v_b0_1
+  store i64 0, ptr %v_b1_2
+  store i64 0, ptr %v_b2_3
+  store i64 0, ptr %v_b3_4
+  store i64 0, ptr %v_tmp_5
+  %mv_0 = load i64, ptr %v_val_6
+  %mv_2 = and i64 %mv_0, 255
+  store i64 %mv_2, ptr %v_b0_1
+  %mv_3 = load i64, ptr %v_val_6
+  %mv_5 = ashr i64 %mv_3, 8
+  %mv_7 = and i64 %mv_5, 255
+  %mv_9 = shl i64 %mv_7, 8
+  store i64 %mv_9, ptr %v_b1_2
+  %mv_10 = load i64, ptr %v_val_6
+  %mv_12 = ashr i64 %mv_10, 16
+  %mv_14 = and i64 %mv_12, 255
+  %mv_16 = shl i64 %mv_14, 16
+  store i64 %mv_16, ptr %v_b2_3
+  %mv_17 = load i64, ptr %v_val_6
+  %mv_19 = ashr i64 %mv_17, 24
+  %mv_21 = and i64 %mv_19, 255
+  %mv_23 = shl i64 %mv_21, 24
+  store i64 %mv_23, ptr %v_b3_4
+  %mv_24 = load i64, ptr %v_b0_1
+  %mv_25 = load i64, ptr %v_b1_2
+  %mv_26 = or i64 %mv_24, %mv_25
+  %mv_27 = load i64, ptr %v_b2_3
+  %mv_28 = or i64 %mv_26, %mv_27
+  %mv_29 = load i64, ptr %v_b3_4
+  %mv_30 = or i64 %mv_28, %mv_29
+  store i64 %mv_30, ptr %v_tmp_5
+  %mv_31 = load i64, ptr %v_b_0
+  %mv_32 = ptrtoint ptr %v_tmp_5 to i64
+  %mv_33 = add i64 %mv_32, 0
+  %mv_35 = call i64 @taut_fn_rt_bytes_append_raw(i64 %mv_31, i64 %mv_33, i64 4)
+  ret i64 %mv_35
 }
 
 define i64 @taut_bytes_push_u32_le(i64 %c_arg_0, i64 %c_arg_1) {
@@ -3961,52 +3790,51 @@ entry:
 
 define internal i64 @taut_fn_rt_bytes_push_u32_be(i64 %arg_0, i64 %arg_1) {
 entry:
-  %v_b_1 = alloca i64
-  store i64 0, ptr %v_b_1
-  %v_val_2 = alloca i64
-  store i64 0, ptr %v_val_2
-  %v_b0_3 = alloca i64
-  store i64 0, ptr %v_b0_3
-  %v_b1_4 = alloca i64
-  store i64 0, ptr %v_b1_4
-  %v_b2_5 = alloca i64
-  store i64 0, ptr %v_b2_5
-  %v_b3_6 = alloca i64
-  store i64 0, ptr %v_b3_6
-  %v_tmp_7 = alloca i64
-  store i64 0, ptr %v_tmp_7
-  store i64 %arg_0, ptr %v_b_1
-  store i64 %arg_1, ptr %v_val_2
-  %t1 = load i64, ptr %v_val_2
-  %t2 = ashr i64 %t1, 24
-  %t3 = and i64 %t2, 255
-  store i64 %t3, ptr %v_b0_3
-  %t4 = load i64, ptr %v_val_2
-  %t5 = ashr i64 %t4, 16
-  %t6 = and i64 %t5, 255
-  %t7 = shl i64 %t6, 8
-  store i64 %t7, ptr %v_b1_4
-  %t8 = load i64, ptr %v_val_2
-  %t9 = ashr i64 %t8, 8
-  %t10 = and i64 %t9, 255
-  %t11 = shl i64 %t10, 16
-  store i64 %t11, ptr %v_b2_5
-  %t12 = load i64, ptr %v_val_2
-  %t13 = and i64 %t12, 255
-  %t14 = shl i64 %t13, 24
-  store i64 %t14, ptr %v_b3_6
-  %t15 = load i64, ptr %v_b0_3
-  %t16 = load i64, ptr %v_b1_4
-  %t17 = or i64 %t15, %t16
-  %t18 = load i64, ptr %v_b2_5
-  %t19 = or i64 %t17, %t18
-  %t20 = load i64, ptr %v_b3_6
-  %t21 = or i64 %t19, %t20
-  store i64 %t21, ptr %v_tmp_7
-  %t22 = load i64, ptr %v_b_1
-  %t23 = ptrtoint ptr %v_tmp_7 to i64
-  %t24 = call i64 @taut_fn_rt_bytes_append_raw(i64 %t22, i64 %t23, i64 4)
-  ret i64 %t24
+  %v_b_0 = alloca i64
+  %v_b0_1 = alloca i64
+  %v_b1_2 = alloca i64
+  %v_b2_3 = alloca i64
+  %v_b3_4 = alloca i64
+  %v_tmp_5 = alloca i64
+  %v_val_6 = alloca i64
+  store i64 %arg_0, ptr %v_b_0
+  store i64 %arg_1, ptr %v_val_6
+  store i64 0, ptr %v_b0_1
+  store i64 0, ptr %v_b1_2
+  store i64 0, ptr %v_b2_3
+  store i64 0, ptr %v_b3_4
+  store i64 0, ptr %v_tmp_5
+  %mv_0 = load i64, ptr %v_val_6
+  %mv_2 = ashr i64 %mv_0, 24
+  %mv_4 = and i64 %mv_2, 255
+  store i64 %mv_4, ptr %v_b0_1
+  %mv_5 = load i64, ptr %v_val_6
+  %mv_7 = ashr i64 %mv_5, 16
+  %mv_9 = and i64 %mv_7, 255
+  %mv_11 = shl i64 %mv_9, 8
+  store i64 %mv_11, ptr %v_b1_2
+  %mv_12 = load i64, ptr %v_val_6
+  %mv_14 = ashr i64 %mv_12, 8
+  %mv_16 = and i64 %mv_14, 255
+  %mv_18 = shl i64 %mv_16, 16
+  store i64 %mv_18, ptr %v_b2_3
+  %mv_19 = load i64, ptr %v_val_6
+  %mv_21 = and i64 %mv_19, 255
+  %mv_23 = shl i64 %mv_21, 24
+  store i64 %mv_23, ptr %v_b3_4
+  %mv_24 = load i64, ptr %v_b0_1
+  %mv_25 = load i64, ptr %v_b1_2
+  %mv_26 = or i64 %mv_24, %mv_25
+  %mv_27 = load i64, ptr %v_b2_3
+  %mv_28 = or i64 %mv_26, %mv_27
+  %mv_29 = load i64, ptr %v_b3_4
+  %mv_30 = or i64 %mv_28, %mv_29
+  store i64 %mv_30, ptr %v_tmp_5
+  %mv_31 = load i64, ptr %v_b_0
+  %mv_32 = ptrtoint ptr %v_tmp_5 to i64
+  %mv_33 = add i64 %mv_32, 0
+  %mv_35 = call i64 @taut_fn_rt_bytes_append_raw(i64 %mv_31, i64 %mv_33, i64 4)
+  ret i64 %mv_35
 }
 
 define i64 @taut_bytes_push_u32_be(i64 %c_arg_0, i64 %c_arg_1) {
@@ -4017,20 +3845,19 @@ entry:
 
 define internal i64 @taut_fn_rt_bytes_push_u64_le(i64 %arg_0, i64 %arg_1) {
 entry:
-  %v_b_1 = alloca i64
-  store i64 0, ptr %v_b_1
+  %v_b_0 = alloca i64
+  %v_tmp_1 = alloca i64
   %v_val_2 = alloca i64
-  store i64 0, ptr %v_val_2
-  %v_tmp_3 = alloca i64
-  store i64 0, ptr %v_tmp_3
-  store i64 %arg_0, ptr %v_b_1
+  store i64 %arg_0, ptr %v_b_0
   store i64 %arg_1, ptr %v_val_2
-  %t1 = load i64, ptr %v_val_2
-  store i64 %t1, ptr %v_tmp_3
-  %t2 = load i64, ptr %v_b_1
-  %t3 = ptrtoint ptr %v_tmp_3 to i64
-  %t4 = call i64 @taut_fn_rt_bytes_append_raw(i64 %t2, i64 %t3, i64 8)
-  ret i64 %t4
+  store i64 0, ptr %v_tmp_1
+  %mv_0 = load i64, ptr %v_val_2
+  store i64 %mv_0, ptr %v_tmp_1
+  %mv_1 = load i64, ptr %v_b_0
+  %mv_2 = ptrtoint ptr %v_tmp_1 to i64
+  %mv_3 = add i64 %mv_2, 0
+  %mv_5 = call i64 @taut_fn_rt_bytes_append_raw(i64 %mv_1, i64 %mv_3, i64 8)
+  ret i64 %mv_5
 }
 
 define i64 @taut_bytes_push_u64_le(i64 %c_arg_0, i64 %c_arg_1) {
@@ -4041,51 +3868,50 @@ entry:
 
 define internal i64 @taut_fn_rt_bytes_push_u64_be(i64 %arg_0, i64 %arg_1) {
 entry:
-  %v_b_1 = alloca i64
-  store i64 0, ptr %v_b_1
-  %v_val_2 = alloca i64
-  store i64 0, ptr %v_val_2
+  %v_b_0 = alloca i64
+  %v_bi_1 = alloca i64
+  %v_i_2 = alloca i64
   %v_packed_3 = alloca i64
+  %v_val_4 = alloca i64
+  store i64 %arg_0, ptr %v_b_0
+  store i64 %arg_1, ptr %v_val_4
+  store i64 0, ptr %v_bi_1
+  store i64 0, ptr %v_i_2
   store i64 0, ptr %v_packed_3
-  %v_i_4 = alloca i64
-  store i64 0, ptr %v_i_4
-  %v_bi_5 = alloca i64
-  store i64 0, ptr %v_bi_5
-  store i64 %arg_0, ptr %v_b_1
-  store i64 %arg_1, ptr %v_val_2
   store i64 0, ptr %v_packed_3
-  store i64 0, ptr %v_i_4
-  br label %whdr_1
-whdr_1:
-  %t1 = load i64, ptr %v_i_4
-  %t2 = icmp slt i64 %t1, 8
-  %t3 = zext i1 %t2 to i64
-  %t4 = icmp ne i64 %t3, 0
-  br i1 %t4, label %wbody_2, label %wexit_3
-wbody_2:
-  %t5 = load i64, ptr %v_val_2
-  %t6 = load i64, ptr %v_i_4
-  %t7 = sub nsw i64 7, %t6
-  %t8 = mul nsw i64 %t7, 8
-  %t9 = ashr i64 %t5, %t8
-  %t10 = and i64 %t9, 255
-  store i64 %t10, ptr %v_bi_5
-  %t11 = load i64, ptr %v_packed_3
-  %t12 = load i64, ptr %v_bi_5
-  %t13 = load i64, ptr %v_i_4
-  %t14 = mul nsw i64 %t13, 8
-  %t15 = shl i64 %t12, %t14
-  %t16 = or i64 %t11, %t15
-  store i64 %t16, ptr %v_packed_3
-  %t17 = load i64, ptr %v_i_4
-  %t18 = add nsw i64 %t17, 1
-  store i64 %t18, ptr %v_i_4
-  br label %whdr_1
-wexit_3:
-  %t19 = load i64, ptr %v_b_1
-  %t20 = ptrtoint ptr %v_packed_3 to i64
-  %t21 = call i64 @taut_fn_rt_bytes_append_raw(i64 %t19, i64 %t20, i64 8)
-  ret i64 %t21
+  store i64 0, ptr %v_i_2
+  br label %bb_1
+bb_1:
+  %mv_2 = load i64, ptr %v_i_2
+  %mt0 = icmp slt i64 %mv_2, 8
+  %mv_4 = zext i1 %mt0 to i64
+  %mt1 = icmp ne i64 %mv_4, 0
+  br i1 %mt1, label %bb_2, label %bb_3
+bb_2:
+  %mv_5 = load i64, ptr %v_val_4
+  %mv_7 = load i64, ptr %v_i_2
+  %mv_8 = sub nsw i64 7, %mv_7
+  %mv_10 = mul nsw i64 %mv_8, 8
+  %mv_11 = ashr i64 %mv_5, %mv_10
+  %mv_13 = and i64 %mv_11, 255
+  store i64 %mv_13, ptr %v_bi_1
+  %mv_14 = load i64, ptr %v_packed_3
+  %mv_15 = load i64, ptr %v_bi_1
+  %mv_16 = load i64, ptr %v_i_2
+  %mv_18 = mul nsw i64 %mv_16, 8
+  %mv_19 = shl i64 %mv_15, %mv_18
+  %mv_20 = or i64 %mv_14, %mv_19
+  store i64 %mv_20, ptr %v_packed_3
+  %mv_22 = load i64, ptr %v_i_2
+  %mv_23 = add nsw i64 %mv_22, 1
+  store i64 %mv_23, ptr %v_i_2
+  br label %bb_1
+bb_3:
+  %mv_25 = load i64, ptr %v_b_0
+  %mv_26 = ptrtoint ptr %v_packed_3 to i64
+  %mv_27 = add i64 %mv_26, 0
+  %mv_29 = call i64 @taut_fn_rt_bytes_append_raw(i64 %mv_25, i64 %mv_27, i64 8)
+  ret i64 %mv_29
 }
 
 define i64 @taut_bytes_push_u64_be(i64 %c_arg_0, i64 %c_arg_1) {
@@ -4236,43 +4062,39 @@ entry:
 
 define internal i64 @taut_fn_rt_slice_len(i64 %arg_0) {
 entry:
-  %v_sl_1 = alloca i64
-  store i64 0, ptr %v_sl_1
-  %ifres_2 = alloca i64
-  store i64 0, ptr %ifres_2
-  store i64 %arg_0, ptr %v_sl_1
-  %t1 = load i64, ptr %v_sl_1
-  %t2 = icmp eq i64 %t1, 0
-  %t3 = zext i1 %t2 to i64
-  %t4 = icmp ne i64 %t3, 0
-  br i1 %t4, label %then_1, label %else_2
-then_1:
+  %v_sl_0 = alloca i64
+  store i64 %arg_0, ptr %v_sl_0
+  %mv_0 = load i64, ptr %v_sl_0
+  %mt0 = icmp eq i64 %mv_0, 0
+  %mv_2 = zext i1 %mt0 to i64
+  %mt1 = icmp ne i64 %mv_2, 0
+  br i1 %mt1, label %bb_1, label %bb_2
+bb_1:
   ret i64 0
-else_2:
-  store i64 0, ptr %ifres_2
-  br label %endif_3
-endif_3:
-  %t5 = load i64, ptr %ifres_2
-  %t6 = load i64, ptr %v_sl_1
-  %t8 = call { i64, i1 } @llvm.sadd.with.overflow.i64(i64 %t6, i64 40)
-  %t9 = extractvalue { i64, i1 } %t8, 1
-  br i1 %t9, label %ov_trap_5, label %ov_ok_4
-ov_trap_5:
+bb_2:
+  br label %bb_3
+bb_3:
+  %mv_6 = load i64, ptr %v_sl_0
+  %mt2 = call { i64, i1 } @llvm.sadd.with.overflow.i64(i64 %mv_6, i64 40)
+  %mt3 = extractvalue { i64, i1 } %mt2, 1
+  br i1 %mt3, label %m_ov_trap_1, label %m_ov_ok_0
+m_ov_trap_1:
   call void @taut_rt_overflow_trap(i64 582)
   unreachable
-ov_ok_4:
-  %t7 = extractvalue { i64, i1 } %t8, 0
-  %t11 = call { i64, i1 } @llvm.sadd.with.overflow.i64(i64 %t7, i64 16)
-  %t12 = extractvalue { i64, i1 } %t11, 1
-  br i1 %t12, label %ov_trap_7, label %ov_ok_6
-ov_trap_7:
+m_ov_ok_0:
+  %mv_8 = extractvalue { i64, i1 } %mt2, 0
+  %mt4 = call { i64, i1 } @llvm.sadd.with.overflow.i64(i64 %mv_8, i64 16)
+  %mt5 = extractvalue { i64, i1 } %mt4, 1
+  br i1 %mt5, label %m_ov_trap_3, label %m_ov_ok_2
+m_ov_trap_3:
   call void @taut_rt_overflow_trap(i64 582)
   unreachable
-ov_ok_6:
-  %t10 = extractvalue { i64, i1 } %t11, 0
-  %t13 = inttoptr i64 %t10 to ptr
-  %t14 = load i64, ptr %t13, align 1
-  ret i64 %t14
+m_ov_ok_2:
+  %mv_10 = extractvalue { i64, i1 } %mt4, 0
+  %mv_11 = add i64 %mv_10, 0
+  %mt6 = inttoptr i64 %mv_11 to ptr
+  %mv_12 = load i64, ptr %mt6, align 1
+  ret i64 %mv_12
 }
 
 define i64 @taut_slice_len(i64 %c_arg_0) {
@@ -4283,154 +4105,137 @@ entry:
 
 define internal i64 @taut_fn_rt_slice_get(i64 %arg_0, i64 %arg_1) {
 entry:
-  %v_sl_1 = alloca i64
-  store i64 0, ptr %v_sl_1
-  %v_idx_2 = alloca i64
-  store i64 0, ptr %v_idx_2
-  %or_3 = alloca i64
-  store i64 0, ptr %or_3
-  %ifres_4 = alloca i64
-  store i64 0, ptr %ifres_4
-  %v_owner_5 = alloca i64
-  store i64 0, ptr %v_owner_5
-  %v_off_6 = alloca i64
-  store i64 0, ptr %v_off_6
-  %v_slen_7 = alloca i64
-  store i64 0, ptr %v_slen_7
-  %or_8 = alloca i64
-  store i64 0, ptr %or_8
-  %ifres_9 = alloca i64
-  store i64 0, ptr %ifres_9
-  store i64 %arg_0, ptr %v_sl_1
-  store i64 %arg_1, ptr %v_idx_2
-  %t1 = load i64, ptr %v_sl_1
-  %t2 = icmp eq i64 %t1, 0
-  %t3 = zext i1 %t2 to i64
-  store i64 1, ptr %or_3
-  %t4 = icmp ne i64 %t3, 0
-  br i1 %t4, label %or_end_2, label %or_rhs_1
-or_rhs_1:
-  %t5 = load i64, ptr %v_idx_2
-  %t6 = icmp slt i64 %t5, 0
-  %t7 = zext i1 %t6 to i64
-  %t8 = icmp ne i64 %t7, 0
-  %t9 = zext i1 %t8 to i64
-  store i64 %t9, ptr %or_3
-  br label %or_end_2
-or_end_2:
-  %t10 = load i64, ptr %or_3
-  %t11 = icmp ne i64 %t10, 0
-  br i1 %t11, label %then_3, label %else_4
-then_3:
+  %v_idx_0 = alloca i64
+  %v_off_1 = alloca i64
+  %v_owner_2 = alloca i64
+  %v_sl_3 = alloca i64
+  %v_slen_4 = alloca i64
+  store i64 %arg_0, ptr %v_sl_3
+  store i64 %arg_1, ptr %v_idx_0
+  store i64 0, ptr %v_off_1
+  store i64 0, ptr %v_owner_2
+  store i64 0, ptr %v_slen_4
+  %mv_0 = load i64, ptr %v_sl_3
+  %mt0 = icmp eq i64 %mv_0, 0
+  %mv_2 = zext i1 %mt0 to i64
+  %mt1 = icmp ne i64 %mv_2, 0
+  br i1 %mt1, label %bb_2, label %bb_1
+bb_2:
+  %mv_3 = phi i64 [ 1, %entry ], [ %mv_7, %bb_1 ]
+  %mt2 = icmp ne i64 %mv_3, 0
+  br i1 %mt2, label %bb_3, label %bb_4
+bb_1:
+  %mv_5 = load i64, ptr %v_idx_0
+  %mt3 = icmp slt i64 %mv_5, 0
+  %mv_7 = zext i1 %mt3 to i64
+  br label %bb_2
+bb_3:
   ret i64 0
-else_4:
-  store i64 0, ptr %ifres_4
-  br label %endif_5
-endif_5:
-  %t12 = load i64, ptr %ifres_4
-  %t13 = load i64, ptr %v_sl_1
-  %t15 = call { i64, i1 } @llvm.sadd.with.overflow.i64(i64 %t13, i64 40)
-  %t16 = extractvalue { i64, i1 } %t15, 1
-  br i1 %t16, label %ov_trap_7, label %ov_ok_6
-ov_trap_7:
+bb_4:
+  br label %bb_5
+bb_5:
+  %mv_11 = load i64, ptr %v_sl_3
+  %mt4 = call { i64, i1 } @llvm.sadd.with.overflow.i64(i64 %mv_11, i64 40)
+  %mt5 = extractvalue { i64, i1 } %mt4, 1
+  br i1 %mt5, label %m_ov_trap_1, label %m_ov_ok_0
+m_ov_trap_1:
   call void @taut_rt_overflow_trap(i64 590)
   unreachable
-ov_ok_6:
-  %t14 = extractvalue { i64, i1 } %t15, 0
-  %t17 = inttoptr i64 %t14 to ptr
-  %t18 = load i64, ptr %t17, align 1
-  store i64 %t18, ptr %v_owner_5
-  %t19 = load i64, ptr %v_sl_1
-  %t21 = call { i64, i1 } @llvm.sadd.with.overflow.i64(i64 %t19, i64 40)
-  %t22 = extractvalue { i64, i1 } %t21, 1
-  br i1 %t22, label %ov_trap_9, label %ov_ok_8
-ov_trap_9:
+m_ov_ok_0:
+  %mv_13 = extractvalue { i64, i1 } %mt4, 0
+  %mv_14 = add i64 %mv_13, 0
+  %mt6 = inttoptr i64 %mv_14 to ptr
+  %mv_15 = load i64, ptr %mt6, align 1
+  store i64 %mv_15, ptr %v_owner_2
+  %mv_16 = load i64, ptr %v_sl_3
+  %mt7 = call { i64, i1 } @llvm.sadd.with.overflow.i64(i64 %mv_16, i64 40)
+  %mt8 = extractvalue { i64, i1 } %mt7, 1
+  br i1 %mt8, label %m_ov_trap_3, label %m_ov_ok_2
+m_ov_trap_3:
   call void @taut_rt_overflow_trap(i64 591)
   unreachable
-ov_ok_8:
-  %t20 = extractvalue { i64, i1 } %t21, 0
-  %t24 = call { i64, i1 } @llvm.sadd.with.overflow.i64(i64 %t20, i64 8)
-  %t25 = extractvalue { i64, i1 } %t24, 1
-  br i1 %t25, label %ov_trap_11, label %ov_ok_10
-ov_trap_11:
+m_ov_ok_2:
+  %mv_18 = extractvalue { i64, i1 } %mt7, 0
+  %mt9 = call { i64, i1 } @llvm.sadd.with.overflow.i64(i64 %mv_18, i64 8)
+  %mt10 = extractvalue { i64, i1 } %mt9, 1
+  br i1 %mt10, label %m_ov_trap_5, label %m_ov_ok_4
+m_ov_trap_5:
   call void @taut_rt_overflow_trap(i64 591)
   unreachable
-ov_ok_10:
-  %t23 = extractvalue { i64, i1 } %t24, 0
-  %t26 = inttoptr i64 %t23 to ptr
-  %t27 = load i64, ptr %t26, align 1
-  store i64 %t27, ptr %v_off_6
-  %t28 = load i64, ptr %v_sl_1
-  %t30 = call { i64, i1 } @llvm.sadd.with.overflow.i64(i64 %t28, i64 40)
-  %t31 = extractvalue { i64, i1 } %t30, 1
-  br i1 %t31, label %ov_trap_13, label %ov_ok_12
-ov_trap_13:
+m_ov_ok_4:
+  %mv_20 = extractvalue { i64, i1 } %mt9, 0
+  %mv_21 = add i64 %mv_20, 0
+  %mt11 = inttoptr i64 %mv_21 to ptr
+  %mv_22 = load i64, ptr %mt11, align 1
+  store i64 %mv_22, ptr %v_off_1
+  %mv_23 = load i64, ptr %v_sl_3
+  %mt12 = call { i64, i1 } @llvm.sadd.with.overflow.i64(i64 %mv_23, i64 40)
+  %mt13 = extractvalue { i64, i1 } %mt12, 1
+  br i1 %mt13, label %m_ov_trap_7, label %m_ov_ok_6
+m_ov_trap_7:
   call void @taut_rt_overflow_trap(i64 592)
   unreachable
-ov_ok_12:
-  %t29 = extractvalue { i64, i1 } %t30, 0
-  %t33 = call { i64, i1 } @llvm.sadd.with.overflow.i64(i64 %t29, i64 16)
-  %t34 = extractvalue { i64, i1 } %t33, 1
-  br i1 %t34, label %ov_trap_15, label %ov_ok_14
-ov_trap_15:
+m_ov_ok_6:
+  %mv_25 = extractvalue { i64, i1 } %mt12, 0
+  %mt14 = call { i64, i1 } @llvm.sadd.with.overflow.i64(i64 %mv_25, i64 16)
+  %mt15 = extractvalue { i64, i1 } %mt14, 1
+  br i1 %mt15, label %m_ov_trap_9, label %m_ov_ok_8
+m_ov_trap_9:
   call void @taut_rt_overflow_trap(i64 592)
   unreachable
-ov_ok_14:
-  %t32 = extractvalue { i64, i1 } %t33, 0
-  %t35 = inttoptr i64 %t32 to ptr
-  %t36 = load i64, ptr %t35, align 1
-  store i64 %t36, ptr %v_slen_7
-  %t37 = load i64, ptr %v_owner_5
-  %t38 = icmp eq i64 %t37, 0
-  %t39 = zext i1 %t38 to i64
-  store i64 1, ptr %or_8
-  %t40 = icmp ne i64 %t39, 0
-  br i1 %t40, label %or_end_17, label %or_rhs_16
-or_rhs_16:
-  %t41 = load i64, ptr %v_idx_2
-  %t42 = load i64, ptr %v_slen_7
-  %t43 = icmp sge i64 %t41, %t42
-  %t44 = zext i1 %t43 to i64
-  %t45 = icmp ne i64 %t44, 0
-  %t46 = zext i1 %t45 to i64
-  store i64 %t46, ptr %or_8
-  br label %or_end_17
-or_end_17:
-  %t47 = load i64, ptr %or_8
-  %t48 = icmp ne i64 %t47, 0
-  br i1 %t48, label %then_18, label %else_19
-then_18:
+m_ov_ok_8:
+  %mv_27 = extractvalue { i64, i1 } %mt14, 0
+  %mv_28 = add i64 %mv_27, 0
+  %mt16 = inttoptr i64 %mv_28 to ptr
+  %mv_29 = load i64, ptr %mt16, align 1
+  store i64 %mv_29, ptr %v_slen_4
+  %mv_30 = load i64, ptr %v_owner_2
+  %mt17 = icmp eq i64 %mv_30, 0
+  %mv_32 = zext i1 %mt17 to i64
+  %mt18 = icmp ne i64 %mv_32, 0
+  br i1 %mt18, label %bb_7, label %bb_6
+bb_7:
+  %mv_33 = phi i64 [ 1, %m_ov_ok_8 ], [ %mv_37, %bb_6 ]
+  %mt19 = icmp ne i64 %mv_33, 0
+  br i1 %mt19, label %bb_8, label %bb_9
+bb_6:
+  %mv_35 = load i64, ptr %v_idx_0
+  %mv_36 = load i64, ptr %v_slen_4
+  %mt20 = icmp sge i64 %mv_35, %mv_36
+  %mv_37 = zext i1 %mt20 to i64
+  br label %bb_7
+bb_8:
   ret i64 0
-else_19:
-  store i64 0, ptr %ifres_9
-  br label %endif_20
-endif_20:
-  %t49 = load i64, ptr %ifres_9
-  %t50 = load i64, ptr %v_owner_5
-  %t52 = call { i64, i1 } @llvm.sadd.with.overflow.i64(i64 %t50, i64 40)
-  %t53 = extractvalue { i64, i1 } %t52, 1
-  br i1 %t53, label %ov_trap_22, label %ov_ok_21
-ov_trap_22:
+bb_9:
+  br label %bb_10
+bb_10:
+  %mv_41 = load i64, ptr %v_owner_2
+  %mt21 = call { i64, i1 } @llvm.sadd.with.overflow.i64(i64 %mv_41, i64 40)
+  %mt22 = extractvalue { i64, i1 } %mt21, 1
+  br i1 %mt22, label %m_ov_trap_11, label %m_ov_ok_10
+m_ov_trap_11:
   call void @taut_rt_overflow_trap(i64 594)
   unreachable
-ov_ok_21:
-  %t51 = extractvalue { i64, i1 } %t52, 0
-  %t54 = load i64, ptr %v_off_6
-  %t55 = load i64, ptr %v_idx_2
-  %t57 = call { i64, i1 } @llvm.sadd.with.overflow.i64(i64 %t54, i64 %t55)
-  %t58 = extractvalue { i64, i1 } %t57, 1
-  br i1 %t58, label %ov_trap_24, label %ov_ok_23
-ov_trap_24:
+m_ov_ok_10:
+  %mv_43 = extractvalue { i64, i1 } %mt21, 0
+  %mv_44 = add i64 %mv_43, 0
+  %mv_45 = load i64, ptr %v_off_1
+  %mv_46 = load i64, ptr %v_idx_0
+  %mt23 = call { i64, i1 } @llvm.sadd.with.overflow.i64(i64 %mv_45, i64 %mv_46)
+  %mt24 = extractvalue { i64, i1 } %mt23, 1
+  br i1 %mt24, label %m_ov_trap_13, label %m_ov_ok_12
+m_ov_trap_13:
   call void @taut_rt_overflow_trap(i64 594)
   unreachable
-ov_ok_23:
-  %t56 = extractvalue { i64, i1 } %t57, 0
-  %t59 = mul i64 %t56, 1
-  %t60 = add i64 %t51, %t59
-  %t61 = inttoptr i64 %t60 to ptr
-  %t62 = load i8, ptr %t61, align 1
-  %t63 = zext i8 %t62 to i64
-  ret i64 %t63
+m_ov_ok_12:
+  %mv_47 = extractvalue { i64, i1 } %mt23, 0
+  %mv_49 = mul i64 %mv_47, 1
+  %mv_50 = add i64 %mv_44, %mv_49
+  %mt25 = inttoptr i64 %mv_50 to ptr
+  %mt26 = load i8, ptr %mt25, align 1
+  %mv_51 = zext i8 %mt26 to i64
+  %mv_52 = add i64 %mv_51, 0
+  ret i64 %mv_52
 }
 
 define i64 @taut_slice_get(i64 %c_arg_0, i64 %c_arg_1) {
@@ -4441,50 +4246,46 @@ entry:
 
 define internal i64 @taut_fn_rt_bytes_to_text(i64 %arg_0) {
 entry:
-  %v_b_1 = alloca i64
-  store i64 0, ptr %v_b_1
-  %ifres_2 = alloca i64
-  store i64 0, ptr %ifres_2
-  %v_blen_3 = alloca i64
-  store i64 0, ptr %v_blen_3
-  store i64 %arg_0, ptr %v_b_1
-  %t1 = load i64, ptr %v_b_1
-  %t2 = icmp eq i64 %t1, 0
-  %t3 = zext i1 %t2 to i64
-  %t4 = icmp ne i64 %t3, 0
-  br i1 %t4, label %then_1, label %else_2
-then_1:
-  %t5 = call i64 @taut_fn_rt_text_new(i64 0, i64 0)
-  ret i64 %t5
-else_2:
-  store i64 0, ptr %ifres_2
-  br label %endif_3
-endif_3:
-  %t6 = load i64, ptr %ifres_2
-  %t7 = load i64, ptr %v_b_1
-  %t9 = call { i64, i1 } @llvm.sadd.with.overflow.i64(i64 %t7, i64 16)
-  %t10 = extractvalue { i64, i1 } %t9, 1
-  br i1 %t10, label %ov_trap_5, label %ov_ok_4
-ov_trap_5:
+  %v_b_0 = alloca i64
+  %v_blen_1 = alloca i64
+  store i64 %arg_0, ptr %v_b_0
+  store i64 0, ptr %v_blen_1
+  %mv_0 = load i64, ptr %v_b_0
+  %mt0 = icmp eq i64 %mv_0, 0
+  %mv_2 = zext i1 %mt0 to i64
+  %mt1 = icmp ne i64 %mv_2, 0
+  br i1 %mt1, label %bb_1, label %bb_2
+bb_1:
+  %mv_5 = call i64 @taut_fn_rt_text_new(i64 0, i64 0)
+  ret i64 %mv_5
+bb_2:
+  br label %bb_3
+bb_3:
+  %mv_8 = load i64, ptr %v_b_0
+  %mt2 = call { i64, i1 } @llvm.sadd.with.overflow.i64(i64 %mv_8, i64 16)
+  %mt3 = extractvalue { i64, i1 } %mt2, 1
+  br i1 %mt3, label %m_ov_trap_1, label %m_ov_ok_0
+m_ov_trap_1:
   call void @taut_rt_overflow_trap(i64 603)
   unreachable
-ov_ok_4:
-  %t8 = extractvalue { i64, i1 } %t9, 0
-  %t11 = inttoptr i64 %t8 to ptr
-  %t12 = load i64, ptr %t11, align 1
-  store i64 %t12, ptr %v_blen_3
-  %t13 = load i64, ptr %v_b_1
-  %t15 = call { i64, i1 } @llvm.sadd.with.overflow.i64(i64 %t13, i64 40)
-  %t16 = extractvalue { i64, i1 } %t15, 1
-  br i1 %t16, label %ov_trap_7, label %ov_ok_6
-ov_trap_7:
+m_ov_ok_0:
+  %mv_10 = extractvalue { i64, i1 } %mt2, 0
+  %mv_11 = add i64 %mv_10, 0
+  %mt4 = inttoptr i64 %mv_11 to ptr
+  %mv_12 = load i64, ptr %mt4, align 1
+  store i64 %mv_12, ptr %v_blen_1
+  %mv_13 = load i64, ptr %v_b_0
+  %mt5 = call { i64, i1 } @llvm.sadd.with.overflow.i64(i64 %mv_13, i64 40)
+  %mt6 = extractvalue { i64, i1 } %mt5, 1
+  br i1 %mt6, label %m_ov_trap_3, label %m_ov_ok_2
+m_ov_trap_3:
   call void @taut_rt_overflow_trap(i64 604)
   unreachable
-ov_ok_6:
-  %t14 = extractvalue { i64, i1 } %t15, 0
-  %t17 = load i64, ptr %v_blen_3
-  %t18 = call i64 @taut_fn_rt_text_new(i64 %t14, i64 %t17)
-  ret i64 %t18
+m_ov_ok_2:
+  %mv_15 = extractvalue { i64, i1 } %mt5, 0
+  %mv_16 = load i64, ptr %v_blen_1
+  %mv_17 = call i64 @taut_fn_rt_text_new(i64 %mv_15, i64 %mv_16)
+  ret i64 %mv_17
 }
 
 define i64 @taut_bytes_to_text(i64 %c_arg_0) {
@@ -4495,103 +4296,93 @@ entry:
 
 define internal i64 @taut_fn_rt_bytes_slice_to_text(i64 %arg_0, i64 %arg_1, i64 %arg_2) {
 entry:
-  %v_b_1 = alloca i64
-  store i64 0, ptr %v_b_1
-  %v_start_2 = alloca i64
-  store i64 0, ptr %v_start_2
+  %v_b_0 = alloca i64
+  %v_blen_1 = alloca i64
+  %v_en_2 = alloca i64
   %v_end_3 = alloca i64
-  store i64 0, ptr %v_end_3
-  %ifres_4 = alloca i64
-  store i64 0, ptr %ifres_4
-  %v_blen_5 = alloca i64
-  store i64 0, ptr %v_blen_5
-  %v_st_6 = alloca i64
-  store i64 0, ptr %v_st_6
-  %v_en_7 = alloca i64
-  store i64 0, ptr %v_en_7
-  %ifres_8 = alloca i64
-  store i64 0, ptr %ifres_8
-  store i64 %arg_0, ptr %v_b_1
-  store i64 %arg_1, ptr %v_start_2
+  %v_st_4 = alloca i64
+  %v_start_5 = alloca i64
+  store i64 %arg_0, ptr %v_b_0
+  store i64 %arg_1, ptr %v_start_5
   store i64 %arg_2, ptr %v_end_3
-  %t1 = load i64, ptr %v_b_1
-  %t2 = icmp eq i64 %t1, 0
-  %t3 = zext i1 %t2 to i64
-  %t4 = icmp ne i64 %t3, 0
-  br i1 %t4, label %then_1, label %else_2
-then_1:
-  %t5 = call i64 @taut_fn_rt_text_new(i64 0, i64 0)
-  ret i64 %t5
-else_2:
-  store i64 0, ptr %ifres_4
-  br label %endif_3
-endif_3:
-  %t6 = load i64, ptr %ifres_4
-  %t7 = load i64, ptr %v_b_1
-  %t9 = call { i64, i1 } @llvm.sadd.with.overflow.i64(i64 %t7, i64 16)
-  %t10 = extractvalue { i64, i1 } %t9, 1
-  br i1 %t10, label %ov_trap_5, label %ov_ok_4
-ov_trap_5:
+  store i64 0, ptr %v_blen_1
+  store i64 0, ptr %v_en_2
+  store i64 0, ptr %v_st_4
+  %mv_0 = load i64, ptr %v_b_0
+  %mt0 = icmp eq i64 %mv_0, 0
+  %mv_2 = zext i1 %mt0 to i64
+  %mt1 = icmp ne i64 %mv_2, 0
+  br i1 %mt1, label %bb_1, label %bb_2
+bb_1:
+  %mv_5 = call i64 @taut_fn_rt_text_new(i64 0, i64 0)
+  ret i64 %mv_5
+bb_2:
+  br label %bb_3
+bb_3:
+  %mv_8 = load i64, ptr %v_b_0
+  %mt2 = call { i64, i1 } @llvm.sadd.with.overflow.i64(i64 %mv_8, i64 16)
+  %mt3 = extractvalue { i64, i1 } %mt2, 1
+  br i1 %mt3, label %m_ov_trap_1, label %m_ov_ok_0
+m_ov_trap_1:
   call void @taut_rt_overflow_trap(i64 613)
   unreachable
-ov_ok_4:
-  %t8 = extractvalue { i64, i1 } %t9, 0
-  %t11 = inttoptr i64 %t8 to ptr
-  %t12 = load i64, ptr %t11, align 1
-  store i64 %t12, ptr %v_blen_5
-  %t13 = load i64, ptr %v_blen_5
-  %t14 = load i64, ptr %v_start_2
-  %t15 = call i64 @taut_fn_rt_clamp_start(i64 %t13, i64 %t14)
-  store i64 %t15, ptr %v_st_6
-  %t16 = load i64, ptr %v_blen_5
-  %t17 = load i64, ptr %v_st_6
-  %t18 = load i64, ptr %v_end_3
-  %t19 = call i64 @taut_fn_rt_clamp_end(i64 %t16, i64 %t17, i64 %t18)
-  store i64 %t19, ptr %v_en_7
-  %t20 = load i64, ptr %v_en_7
-  %t21 = load i64, ptr %v_st_6
-  %t22 = icmp sle i64 %t20, %t21
-  %t23 = zext i1 %t22 to i64
-  %t24 = icmp ne i64 %t23, 0
-  br i1 %t24, label %then_6, label %else_7
-then_6:
-  %t25 = call i64 @taut_fn_rt_text_new(i64 0, i64 0)
-  ret i64 %t25
-else_7:
-  store i64 0, ptr %ifres_8
-  br label %endif_8
-endif_8:
-  %t26 = load i64, ptr %ifres_8
-  %t27 = load i64, ptr %v_b_1
-  %t29 = call { i64, i1 } @llvm.sadd.with.overflow.i64(i64 %t27, i64 40)
-  %t30 = extractvalue { i64, i1 } %t29, 1
-  br i1 %t30, label %ov_trap_10, label %ov_ok_9
-ov_trap_10:
+m_ov_ok_0:
+  %mv_10 = extractvalue { i64, i1 } %mt2, 0
+  %mv_11 = add i64 %mv_10, 0
+  %mt4 = inttoptr i64 %mv_11 to ptr
+  %mv_12 = load i64, ptr %mt4, align 1
+  store i64 %mv_12, ptr %v_blen_1
+  %mv_13 = load i64, ptr %v_blen_1
+  %mv_14 = load i64, ptr %v_start_5
+  %mv_15 = call i64 @taut_fn_rt_clamp_start(i64 %mv_13, i64 %mv_14)
+  store i64 %mv_15, ptr %v_st_4
+  %mv_16 = load i64, ptr %v_blen_1
+  %mv_17 = load i64, ptr %v_st_4
+  %mv_18 = load i64, ptr %v_end_3
+  %mv_19 = call i64 @taut_fn_rt_clamp_end(i64 %mv_16, i64 %mv_17, i64 %mv_18)
+  store i64 %mv_19, ptr %v_en_2
+  %mv_20 = load i64, ptr %v_en_2
+  %mv_21 = load i64, ptr %v_st_4
+  %mt5 = icmp sle i64 %mv_20, %mv_21
+  %mv_22 = zext i1 %mt5 to i64
+  %mt6 = icmp ne i64 %mv_22, 0
+  br i1 %mt6, label %bb_4, label %bb_5
+bb_4:
+  %mv_25 = call i64 @taut_fn_rt_text_new(i64 0, i64 0)
+  ret i64 %mv_25
+bb_5:
+  br label %bb_6
+bb_6:
+  %mv_28 = load i64, ptr %v_b_0
+  %mt7 = call { i64, i1 } @llvm.sadd.with.overflow.i64(i64 %mv_28, i64 40)
+  %mt8 = extractvalue { i64, i1 } %mt7, 1
+  br i1 %mt8, label %m_ov_trap_3, label %m_ov_ok_2
+m_ov_trap_3:
   call void @taut_rt_overflow_trap(i64 617)
   unreachable
-ov_ok_9:
-  %t28 = extractvalue { i64, i1 } %t29, 0
-  %t31 = load i64, ptr %v_st_6
-  %t33 = call { i64, i1 } @llvm.sadd.with.overflow.i64(i64 %t28, i64 %t31)
-  %t34 = extractvalue { i64, i1 } %t33, 1
-  br i1 %t34, label %ov_trap_12, label %ov_ok_11
-ov_trap_12:
+m_ov_ok_2:
+  %mv_30 = extractvalue { i64, i1 } %mt7, 0
+  %mv_31 = load i64, ptr %v_st_4
+  %mt9 = call { i64, i1 } @llvm.sadd.with.overflow.i64(i64 %mv_30, i64 %mv_31)
+  %mt10 = extractvalue { i64, i1 } %mt9, 1
+  br i1 %mt10, label %m_ov_trap_5, label %m_ov_ok_4
+m_ov_trap_5:
   call void @taut_rt_overflow_trap(i64 617)
   unreachable
-ov_ok_11:
-  %t32 = extractvalue { i64, i1 } %t33, 0
-  %t35 = load i64, ptr %v_en_7
-  %t36 = load i64, ptr %v_st_6
-  %t38 = call { i64, i1 } @llvm.ssub.with.overflow.i64(i64 %t35, i64 %t36)
-  %t39 = extractvalue { i64, i1 } %t38, 1
-  br i1 %t39, label %ov_trap_14, label %ov_ok_13
-ov_trap_14:
+m_ov_ok_4:
+  %mv_32 = extractvalue { i64, i1 } %mt9, 0
+  %mv_33 = load i64, ptr %v_en_2
+  %mv_34 = load i64, ptr %v_st_4
+  %mt11 = call { i64, i1 } @llvm.ssub.with.overflow.i64(i64 %mv_33, i64 %mv_34)
+  %mt12 = extractvalue { i64, i1 } %mt11, 1
+  br i1 %mt12, label %m_ov_trap_7, label %m_ov_ok_6
+m_ov_trap_7:
   call void @taut_rt_overflow_trap(i64 617)
   unreachable
-ov_ok_13:
-  %t37 = extractvalue { i64, i1 } %t38, 0
-  %t40 = call i64 @taut_fn_rt_text_new(i64 %t32, i64 %t37)
-  ret i64 %t40
+m_ov_ok_6:
+  %mv_35 = extractvalue { i64, i1 } %mt11, 0
+  %mv_36 = call i64 @taut_fn_rt_text_new(i64 %mv_32, i64 %mv_35)
+  ret i64 %mv_36
 }
 
 define i64 @taut_bytes_slice_to_text(i64 %c_arg_0, i64 %c_arg_1, i64 %c_arg_2) {
@@ -5411,255 +5202,221 @@ entry:
 
 define internal i64 @taut_fn_rt_slot_is_rc(i64 %arg_0, i64 %arg_1) {
 entry:
-  %v_obj_1 = alloca i64
-  store i64 0, ptr %v_obj_1
-  %v_idx_2 = alloca i64
-  store i64 0, ptr %v_idx_2
-  %or_3 = alloca i64
-  store i64 0, ptr %or_3
-  %ifres_4 = alloca i64
-  store i64 0, ptr %ifres_4
-  %v_mask_5 = alloca i64
-  store i64 0, ptr %v_mask_5
-  %ifres_6 = alloca i64
-  store i64 0, ptr %ifres_6
-  %ifres_7 = alloca i64
-  store i64 0, ptr %ifres_7
-  %ifres_8 = alloca i64
-  store i64 0, ptr %ifres_8
-  %v_obj_len_9 = alloca i64
-  store i64 0, ptr %v_obj_len_9
-  %v_bm_ptr_10 = alloca i64
-  store i64 0, ptr %v_bm_ptr_10
-  %ifres_11 = alloca i64
-  store i64 0, ptr %ifres_11
-  %v_word_12 = alloca i64
-  store i64 0, ptr %v_word_12
-  %ifres_13 = alloca i64
-  store i64 0, ptr %ifres_13
-  store i64 %arg_0, ptr %v_obj_1
-  store i64 %arg_1, ptr %v_idx_2
-  %t1 = load i64, ptr %v_obj_1
-  %t2 = icmp eq i64 %t1, 0
-  %t3 = zext i1 %t2 to i64
-  store i64 1, ptr %or_3
-  %t4 = icmp ne i64 %t3, 0
-  br i1 %t4, label %or_end_2, label %or_rhs_1
-or_rhs_1:
-  %t5 = load i64, ptr %v_idx_2
-  %t6 = icmp slt i64 %t5, 0
-  %t7 = zext i1 %t6 to i64
-  %t8 = icmp ne i64 %t7, 0
-  %t9 = zext i1 %t8 to i64
-  store i64 %t9, ptr %or_3
-  br label %or_end_2
-or_end_2:
-  %t10 = load i64, ptr %or_3
-  %t11 = icmp ne i64 %t10, 0
-  br i1 %t11, label %then_3, label %else_4
-then_3:
+  %v_bm_ptr_0 = alloca i64
+  %v_idx_1 = alloca i64
+  %v_mask_2 = alloca i64
+  %v_obj_3 = alloca i64
+  %v_obj_len_4 = alloca i64
+  %v_word_5 = alloca i64
+  store i64 %arg_0, ptr %v_obj_3
+  store i64 %arg_1, ptr %v_idx_1
+  store i64 0, ptr %v_bm_ptr_0
+  store i64 0, ptr %v_mask_2
+  store i64 0, ptr %v_obj_len_4
+  store i64 0, ptr %v_word_5
+  %mv_0 = load i64, ptr %v_obj_3
+  %mt0 = icmp eq i64 %mv_0, 0
+  %mv_2 = zext i1 %mt0 to i64
+  %mt1 = icmp ne i64 %mv_2, 0
+  br i1 %mt1, label %bb_2, label %bb_1
+bb_2:
+  %mv_3 = phi i64 [ 1, %entry ], [ %mv_7, %bb_1 ]
+  %mt2 = icmp ne i64 %mv_3, 0
+  br i1 %mt2, label %bb_3, label %bb_4
+bb_1:
+  %mv_5 = load i64, ptr %v_idx_1
+  %mt3 = icmp slt i64 %mv_5, 0
+  %mv_7 = zext i1 %mt3 to i64
+  br label %bb_2
+bb_3:
   ret i64 0
-else_4:
-  store i64 0, ptr %ifres_4
-  br label %endif_5
-endif_5:
-  %t12 = load i64, ptr %ifres_4
-  %t13 = load i64, ptr %v_obj_1
-  %t15 = call { i64, i1 } @llvm.sadd.with.overflow.i64(i64 %t13, i64 32)
-  %t16 = extractvalue { i64, i1 } %t15, 1
-  br i1 %t16, label %ov_trap_7, label %ov_ok_6
-ov_trap_7:
+bb_4:
+  br label %bb_5
+bb_5:
+  %mv_11 = load i64, ptr %v_obj_3
+  %mt4 = call { i64, i1 } @llvm.sadd.with.overflow.i64(i64 %mv_11, i64 32)
+  %mt5 = extractvalue { i64, i1 } %mt4, 1
+  br i1 %mt5, label %m_ov_trap_1, label %m_ov_ok_0
+m_ov_trap_1:
   call void @taut_rt_overflow_trap(i64 39)
   unreachable
-ov_ok_6:
-  %t14 = extractvalue { i64, i1 } %t15, 0
-  %t17 = inttoptr i64 %t14 to ptr
-  %t18 = load i64, ptr %t17, align 1
-  store i64 %t18, ptr %v_mask_5
-  %t19 = load i64, ptr %v_mask_5
-  %t20 = icmp eq i64 %t19, 0
-  %t21 = zext i1 %t20 to i64
-  %t22 = icmp ne i64 %t21, 0
-  br i1 %t22, label %then_8, label %else_9
-then_8:
+m_ov_ok_0:
+  %mv_13 = extractvalue { i64, i1 } %mt4, 0
+  %mv_14 = add i64 %mv_13, 0
+  %mt6 = inttoptr i64 %mv_14 to ptr
+  %mv_15 = load i64, ptr %mt6, align 1
+  store i64 %mv_15, ptr %v_mask_2
+  %mv_16 = load i64, ptr %v_mask_2
+  %mt7 = icmp eq i64 %mv_16, 0
+  %mv_18 = zext i1 %mt7 to i64
+  %mt8 = icmp ne i64 %mv_18, 0
+  br i1 %mt8, label %bb_6, label %bb_7
+bb_6:
   ret i64 0
-else_9:
-  store i64 0, ptr %ifres_6
-  br label %endif_10
-endif_10:
-  %t23 = load i64, ptr %ifres_6
-  %t24 = load i64, ptr %v_mask_5
-  %t27 = call { i64, i1 } @llvm.ssub.with.overflow.i64(i64 0, i64 1)
-  %t28 = extractvalue { i64, i1 } %t27, 1
-  br i1 %t28, label %neg_trap_12, label %neg_ok_11
-neg_trap_12:
+bb_7:
+  br label %bb_8
+bb_8:
+  %mv_22 = load i64, ptr %v_mask_2
+  %mt9 = call { i64, i1 } @llvm.ssub.with.overflow.i64(i64 0, i64 1)
+  %mt10 = extractvalue { i64, i1 } %mt9, 1
+  br i1 %mt10, label %m_neg_trap_3, label %m_neg_ok_2
+m_neg_trap_3:
   call void @taut_rt_overflow_trap(i64 32)
   unreachable
-neg_ok_11:
-  %t26 = extractvalue { i64, i1 } %t27, 0
-  %t29 = icmp eq i64 %t24, %t26
-  %t30 = zext i1 %t29 to i64
-  %t31 = icmp ne i64 %t30, 0
-  br i1 %t31, label %then_13, label %else_14
-then_13:
+m_neg_ok_2:
+  %mv_24 = extractvalue { i64, i1 } %mt9, 0
+  %mt11 = icmp eq i64 %mv_22, %mv_24
+  %mv_25 = zext i1 %mt11 to i64
+  %mt12 = icmp ne i64 %mv_25, 0
+  br i1 %mt12, label %bb_9, label %bb_10
+bb_9:
   ret i64 1
-else_14:
-  store i64 0, ptr %ifres_7
-  br label %endif_15
-endif_15:
-  %t32 = load i64, ptr %ifres_7
-  %t33 = load i64, ptr %v_mask_5
-  %t36 = call { i64, i1 } @llvm.ssub.with.overflow.i64(i64 0, i64 2)
-  %t37 = extractvalue { i64, i1 } %t36, 1
-  br i1 %t37, label %neg_trap_17, label %neg_ok_16
-neg_trap_17:
+bb_10:
+  br label %bb_11
+bb_11:
+  %mv_29 = load i64, ptr %v_mask_2
+  %mt13 = call { i64, i1 } @llvm.ssub.with.overflow.i64(i64 0, i64 2)
+  %mt14 = extractvalue { i64, i1 } %mt13, 1
+  br i1 %mt14, label %m_neg_trap_5, label %m_neg_ok_4
+m_neg_trap_5:
   call void @taut_rt_overflow_trap(i64 33)
   unreachable
-neg_ok_16:
-  %t35 = extractvalue { i64, i1 } %t36, 0
-  %t38 = icmp eq i64 %t33, %t35
-  %t39 = zext i1 %t38 to i64
-  %t40 = icmp ne i64 %t39, 0
-  br i1 %t40, label %then_18, label %else_19
-then_18:
-  %t41 = load i64, ptr %v_obj_1
-  %t43 = call { i64, i1 } @llvm.sadd.with.overflow.i64(i64 %t41, i64 16)
-  %t44 = extractvalue { i64, i1 } %t43, 1
-  br i1 %t44, label %ov_trap_22, label %ov_ok_21
-ov_trap_22:
+m_neg_ok_4:
+  %mv_31 = extractvalue { i64, i1 } %mt13, 0
+  %mt15 = icmp eq i64 %mv_29, %mv_31
+  %mv_32 = zext i1 %mt15 to i64
+  %mt16 = icmp ne i64 %mv_32, 0
+  br i1 %mt16, label %bb_12, label %bb_13
+bb_12:
+  %mv_33 = load i64, ptr %v_obj_3
+  %mt17 = call { i64, i1 } @llvm.sadd.with.overflow.i64(i64 %mv_33, i64 16)
+  %mt18 = extractvalue { i64, i1 } %mt17, 1
+  br i1 %mt18, label %m_ov_trap_7, label %m_ov_ok_6
+m_ov_trap_7:
   call void @taut_rt_overflow_trap(i64 43)
   unreachable
-ov_ok_21:
-  %t42 = extractvalue { i64, i1 } %t43, 0
-  %t45 = inttoptr i64 %t42 to ptr
-  %t46 = load i64, ptr %t45, align 1
-  store i64 %t46, ptr %v_obj_len_9
-  %t47 = load i64, ptr %v_obj_1
-  %t49 = call { i64, i1 } @llvm.sadd.with.overflow.i64(i64 %t47, i64 40)
-  %t50 = extractvalue { i64, i1 } %t49, 1
-  br i1 %t50, label %ov_trap_24, label %ov_ok_23
-ov_trap_24:
+m_ov_ok_6:
+  %mv_35 = extractvalue { i64, i1 } %mt17, 0
+  %mv_36 = add i64 %mv_35, 0
+  %mt19 = inttoptr i64 %mv_36 to ptr
+  %mv_37 = load i64, ptr %mt19, align 1
+  store i64 %mv_37, ptr %v_obj_len_4
+  %mv_38 = load i64, ptr %v_obj_3
+  %mt20 = call { i64, i1 } @llvm.sadd.with.overflow.i64(i64 %mv_38, i64 40)
+  %mt21 = extractvalue { i64, i1 } %mt20, 1
+  br i1 %mt21, label %m_ov_trap_9, label %m_ov_ok_8
+m_ov_trap_9:
   call void @taut_rt_overflow_trap(i64 44)
   unreachable
-ov_ok_23:
-  %t48 = extractvalue { i64, i1 } %t49, 0
-  %t51 = load i64, ptr %v_obj_len_9
-  %t53 = call { i64, i1 } @llvm.smul.with.overflow.i64(i64 %t51, i64 8)
-  %t54 = extractvalue { i64, i1 } %t53, 1
-  br i1 %t54, label %ov_trap_26, label %ov_ok_25
-ov_trap_26:
+m_ov_ok_8:
+  %mv_40 = extractvalue { i64, i1 } %mt20, 0
+  %mv_41 = load i64, ptr %v_obj_len_4
+  %mt22 = call { i64, i1 } @llvm.smul.with.overflow.i64(i64 %mv_41, i64 8)
+  %mt23 = extractvalue { i64, i1 } %mt22, 1
+  br i1 %mt23, label %m_ov_trap_11, label %m_ov_ok_10
+m_ov_trap_11:
   call void @taut_rt_overflow_trap(i64 44)
   unreachable
-ov_ok_25:
-  %t52 = extractvalue { i64, i1 } %t53, 0
-  %t56 = call { i64, i1 } @llvm.sadd.with.overflow.i64(i64 %t48, i64 %t52)
-  %t57 = extractvalue { i64, i1 } %t56, 1
-  br i1 %t57, label %ov_trap_28, label %ov_ok_27
-ov_trap_28:
+m_ov_ok_10:
+  %mv_43 = extractvalue { i64, i1 } %mt22, 0
+  %mt24 = call { i64, i1 } @llvm.sadd.with.overflow.i64(i64 %mv_40, i64 %mv_43)
+  %mt25 = extractvalue { i64, i1 } %mt24, 1
+  br i1 %mt25, label %m_ov_trap_13, label %m_ov_ok_12
+m_ov_trap_13:
   call void @taut_rt_overflow_trap(i64 44)
   unreachable
-ov_ok_27:
-  %t55 = extractvalue { i64, i1 } %t56, 0
-  %t58 = inttoptr i64 %t55 to ptr
-  %t59 = load i64, ptr %t58, align 1
-  store i64 %t59, ptr %v_bm_ptr_10
-  %t60 = load i64, ptr %v_bm_ptr_10
-  %t61 = icmp eq i64 %t60, 0
-  %t62 = zext i1 %t61 to i64
-  %t63 = icmp ne i64 %t62, 0
-  br i1 %t63, label %then_29, label %else_30
-then_29:
+m_ov_ok_12:
+  %mv_44 = extractvalue { i64, i1 } %mt24, 0
+  %mv_45 = add i64 %mv_44, 0
+  %mt26 = inttoptr i64 %mv_45 to ptr
+  %mv_46 = load i64, ptr %mt26, align 1
+  store i64 %mv_46, ptr %v_bm_ptr_0
+  %mv_47 = load i64, ptr %v_bm_ptr_0
+  %mt27 = icmp eq i64 %mv_47, 0
+  %mv_49 = zext i1 %mt27 to i64
+  %mt28 = icmp ne i64 %mv_49, 0
+  br i1 %mt28, label %bb_15, label %bb_16
+bb_13:
+  br label %bb_14
+bb_15:
   ret i64 0
-else_30:
-  store i64 0, ptr %ifres_11
-  br label %endif_31
-endif_31:
-  %t64 = load i64, ptr %ifres_11
-  %t65 = load i64, ptr %v_bm_ptr_10
-  %t66 = load i64, ptr %v_idx_2
-  %t67 = sdiv i64 %t66, 64
-  %t68 = mul nsw i64 %t67, 8
-  %t70 = call { i64, i1 } @llvm.sadd.with.overflow.i64(i64 %t65, i64 %t68)
-  %t71 = extractvalue { i64, i1 } %t70, 1
-  br i1 %t71, label %ov_trap_33, label %ov_ok_32
-ov_trap_33:
+bb_16:
+  br label %bb_17
+bb_14:
+  %mv_73 = load i64, ptr %v_idx_1
+  %mt29 = icmp sge i64 %mv_73, 64
+  %mv_75 = zext i1 %mt29 to i64
+  %mt30 = icmp ne i64 %mv_75, 0
+  br i1 %mt30, label %bb_18, label %bb_19
+bb_17:
+  %mv_53 = load i64, ptr %v_bm_ptr_0
+  %mv_54 = load i64, ptr %v_idx_1
+  %mv_56 = sdiv i64 %mv_54, 64
+  %mv_58 = mul nsw i64 %mv_56, 8
+  %mt31 = call { i64, i1 } @llvm.sadd.with.overflow.i64(i64 %mv_53, i64 %mv_58)
+  %mt32 = extractvalue { i64, i1 } %mt31, 1
+  br i1 %mt32, label %m_ov_trap_15, label %m_ov_ok_14
+m_ov_trap_15:
   call void @taut_rt_overflow_trap(i64 46)
   unreachable
-ov_ok_32:
-  %t69 = extractvalue { i64, i1 } %t70, 0
-  %t72 = inttoptr i64 %t69 to ptr
-  %t73 = load i64, ptr %t72, align 1
-  store i64 %t73, ptr %v_word_12
-  %t74 = load i64, ptr %v_word_12
-  %t75 = load i64, ptr %v_idx_2
-  %t76 = and i64 %t75, 63
-  %t77 = ashr i64 %t74, %t76
-  %t78 = and i64 %t77, 1
-  %t79 = icmp ne i64 %t78, 0
-  %t80 = zext i1 %t79 to i64
-  ret i64 %t80
-else_19:
-  store i64 0, ptr %ifres_8
-  br label %endif_20
-endif_20:
-  %t81 = load i64, ptr %ifres_8
-  %t82 = load i64, ptr %v_idx_2
-  %t83 = icmp sge i64 %t82, 64
-  %t84 = zext i1 %t83 to i64
-  %t85 = icmp ne i64 %t84, 0
-  br i1 %t85, label %then_34, label %else_35
-then_34:
+m_ov_ok_14:
+  %mv_59 = extractvalue { i64, i1 } %mt31, 0
+  %mv_60 = add i64 %mv_59, 0
+  %mt33 = inttoptr i64 %mv_60 to ptr
+  %mv_61 = load i64, ptr %mt33, align 1
+  store i64 %mv_61, ptr %v_word_5
+  %mv_62 = load i64, ptr %v_word_5
+  %mv_63 = load i64, ptr %v_idx_1
+  %mv_65 = and i64 %mv_63, 63
+  %mv_66 = ashr i64 %mv_62, %mv_65
+  %mv_68 = and i64 %mv_66, 1
+  %mt34 = icmp ne i64 %mv_68, 0
+  %mv_70 = zext i1 %mt34 to i64
+  ret i64 %mv_70
+bb_18:
   ret i64 0
-else_35:
-  store i64 0, ptr %ifres_13
-  br label %endif_36
-endif_36:
-  %t86 = load i64, ptr %ifres_13
-  %t87 = load i64, ptr %v_mask_5
-  %t88 = load i64, ptr %v_idx_2
-  %t89 = ashr i64 %t87, %t88
-  %t90 = and i64 %t89, 1
-  %t91 = icmp ne i64 %t90, 0
-  %t92 = zext i1 %t91 to i64
-  ret i64 %t92
+bb_19:
+  br label %bb_20
+bb_20:
+  %mv_79 = load i64, ptr %v_mask_2
+  %mv_80 = load i64, ptr %v_idx_1
+  %mv_81 = ashr i64 %mv_79, %mv_80
+  %mv_83 = and i64 %mv_81, 1
+  %mt35 = icmp ne i64 %mv_83, 0
+  %mv_85 = zext i1 %mt35 to i64
+  ret i64 %mv_85
 }
 
 define internal i64 @taut_fn_rt_rc_set_rc_mask(i64 %arg_0, i64 %arg_1) {
 entry:
+  %v_mask_0 = alloca i64
   %v_ptr_1 = alloca i64
-  store i64 0, ptr %v_ptr_1
-  %v_mask_2 = alloca i64
-  store i64 0, ptr %v_mask_2
-  %ifres_3 = alloca i64
-  store i64 0, ptr %ifres_3
   store i64 %arg_0, ptr %v_ptr_1
-  store i64 %arg_1, ptr %v_mask_2
-  %t1 = load i64, ptr %v_ptr_1
-  %t2 = icmp ne i64 %t1, 0
-  %t3 = zext i1 %t2 to i64
-  %t4 = icmp ne i64 %t3, 0
-  br i1 %t4, label %then_1, label %else_2
-then_1:
-  %t5 = load i64, ptr %v_ptr_1
-  %t7 = call { i64, i1 } @llvm.sadd.with.overflow.i64(i64 %t5, i64 32)
-  %t8 = extractvalue { i64, i1 } %t7, 1
-  br i1 %t8, label %ov_trap_5, label %ov_ok_4
-ov_trap_5:
+  store i64 %arg_1, ptr %v_mask_0
+  %mv_0 = load i64, ptr %v_ptr_1
+  %mt0 = icmp ne i64 %mv_0, 0
+  %mv_2 = zext i1 %mt0 to i64
+  %mt1 = icmp ne i64 %mv_2, 0
+  br i1 %mt1, label %bb_1, label %bb_2
+bb_1:
+  %mv_3 = load i64, ptr %v_ptr_1
+  %mt2 = call { i64, i1 } @llvm.sadd.with.overflow.i64(i64 %mv_3, i64 32)
+  %mt3 = extractvalue { i64, i1 } %mt2, 1
+  br i1 %mt3, label %m_ov_trap_1, label %m_ov_ok_0
+m_ov_trap_1:
   call void @taut_rt_overflow_trap(i64 58)
   unreachable
-ov_ok_4:
-  %t6 = extractvalue { i64, i1 } %t7, 0
-  %t9 = load i64, ptr %v_mask_2
-  %t10 = inttoptr i64 %t6 to ptr
-  store i64 %t9, ptr %t10, align 1
-  store i64 0, ptr %ifres_3
-  br label %endif_3
-else_2:
-  store i64 0, ptr %ifres_3
-  br label %endif_3
-endif_3:
-  %t11 = load i64, ptr %ifres_3
-  ret i64 %t11
+m_ov_ok_0:
+  %mv_5 = extractvalue { i64, i1 } %mt2, 0
+  %mv_6 = add i64 %mv_5, 0
+  %mv_7 = load i64, ptr %v_mask_0
+  %mt4 = inttoptr i64 %mv_6 to ptr
+  store i64 %mv_7, ptr %mt4, align 1
+  br label %bb_3
+bb_2:
+  br label %bb_3
+bb_3:
+  ret i64 0
 }
 
 define void @taut_rc_set_rc_mask(i64 %c_arg_0, i64 %c_arg_1) {
@@ -5670,99 +5427,85 @@ entry:
 
 define internal i64 @taut_fn_rt_rc_get_field(i64 %arg_0, i64 %arg_1) {
 entry:
-  %v_ptr_1 = alloca i64
-  store i64 0, ptr %v_ptr_1
-  %v_idx_2 = alloca i64
-  store i64 0, ptr %v_idx_2
-  %or_3 = alloca i64
-  store i64 0, ptr %or_3
-  %ifres_4 = alloca i64
-  store i64 0, ptr %ifres_4
-  %v_obj_len_5 = alloca i64
-  store i64 0, ptr %v_obj_len_5
-  %ifres_6 = alloca i64
-  store i64 0, ptr %ifres_6
-  store i64 %arg_0, ptr %v_ptr_1
-  store i64 %arg_1, ptr %v_idx_2
-  %t1 = load i64, ptr %v_ptr_1
-  %t2 = icmp eq i64 %t1, 0
-  %t3 = zext i1 %t2 to i64
-  store i64 1, ptr %or_3
-  %t4 = icmp ne i64 %t3, 0
-  br i1 %t4, label %or_end_2, label %or_rhs_1
-or_rhs_1:
-  %t5 = load i64, ptr %v_idx_2
-  %t6 = icmp slt i64 %t5, 0
-  %t7 = zext i1 %t6 to i64
-  %t8 = icmp ne i64 %t7, 0
-  %t9 = zext i1 %t8 to i64
-  store i64 %t9, ptr %or_3
-  br label %or_end_2
-or_end_2:
-  %t10 = load i64, ptr %or_3
-  %t11 = icmp ne i64 %t10, 0
-  br i1 %t11, label %then_3, label %else_4
-then_3:
+  %v_idx_0 = alloca i64
+  %v_obj_len_1 = alloca i64
+  %v_ptr_2 = alloca i64
+  store i64 %arg_0, ptr %v_ptr_2
+  store i64 %arg_1, ptr %v_idx_0
+  store i64 0, ptr %v_obj_len_1
+  %mv_0 = load i64, ptr %v_ptr_2
+  %mt0 = icmp eq i64 %mv_0, 0
+  %mv_2 = zext i1 %mt0 to i64
+  %mt1 = icmp ne i64 %mv_2, 0
+  br i1 %mt1, label %bb_2, label %bb_1
+bb_2:
+  %mv_3 = phi i64 [ 1, %entry ], [ %mv_7, %bb_1 ]
+  %mt2 = icmp ne i64 %mv_3, 0
+  br i1 %mt2, label %bb_3, label %bb_4
+bb_1:
+  %mv_5 = load i64, ptr %v_idx_0
+  %mt3 = icmp slt i64 %mv_5, 0
+  %mv_7 = zext i1 %mt3 to i64
+  br label %bb_2
+bb_3:
   ret i64 0
-else_4:
-  store i64 0, ptr %ifres_4
-  br label %endif_5
-endif_5:
-  %t12 = load i64, ptr %ifres_4
-  %t13 = load i64, ptr %v_ptr_1
-  %t15 = call { i64, i1 } @llvm.sadd.with.overflow.i64(i64 %t13, i64 16)
-  %t16 = extractvalue { i64, i1 } %t15, 1
-  br i1 %t16, label %ov_trap_7, label %ov_ok_6
-ov_trap_7:
+bb_4:
+  br label %bb_5
+bb_5:
+  %mv_11 = load i64, ptr %v_ptr_2
+  %mt4 = call { i64, i1 } @llvm.sadd.with.overflow.i64(i64 %mv_11, i64 16)
+  %mt5 = extractvalue { i64, i1 } %mt4, 1
+  br i1 %mt5, label %m_ov_trap_1, label %m_ov_ok_0
+m_ov_trap_1:
   call void @taut_rt_overflow_trap(i64 67)
   unreachable
-ov_ok_6:
-  %t14 = extractvalue { i64, i1 } %t15, 0
-  %t17 = inttoptr i64 %t14 to ptr
-  %t18 = load i64, ptr %t17, align 1
-  store i64 %t18, ptr %v_obj_len_5
-  %t19 = load i64, ptr %v_idx_2
-  %t20 = load i64, ptr %v_obj_len_5
-  %t21 = icmp sge i64 %t19, %t20
-  %t22 = zext i1 %t21 to i64
-  %t23 = icmp ne i64 %t22, 0
-  br i1 %t23, label %then_8, label %else_9
-then_8:
+m_ov_ok_0:
+  %mv_13 = extractvalue { i64, i1 } %mt4, 0
+  %mv_14 = add i64 %mv_13, 0
+  %mt6 = inttoptr i64 %mv_14 to ptr
+  %mv_15 = load i64, ptr %mt6, align 1
+  store i64 %mv_15, ptr %v_obj_len_1
+  %mv_16 = load i64, ptr %v_idx_0
+  %mv_17 = load i64, ptr %v_obj_len_1
+  %mt7 = icmp sge i64 %mv_16, %mv_17
+  %mv_18 = zext i1 %mt7 to i64
+  %mt8 = icmp ne i64 %mv_18, 0
+  br i1 %mt8, label %bb_6, label %bb_7
+bb_6:
   ret i64 0
-else_9:
-  store i64 0, ptr %ifres_6
-  br label %endif_10
-endif_10:
-  %t24 = load i64, ptr %ifres_6
-  %t25 = load i64, ptr %v_ptr_1
-  %t27 = call { i64, i1 } @llvm.sadd.with.overflow.i64(i64 %t25, i64 40)
-  %t28 = extractvalue { i64, i1 } %t27, 1
-  br i1 %t28, label %ov_trap_12, label %ov_ok_11
-ov_trap_12:
+bb_7:
+  br label %bb_8
+bb_8:
+  %mv_22 = load i64, ptr %v_ptr_2
+  %mt9 = call { i64, i1 } @llvm.sadd.with.overflow.i64(i64 %mv_22, i64 40)
+  %mt10 = extractvalue { i64, i1 } %mt9, 1
+  br i1 %mt10, label %m_ov_trap_3, label %m_ov_ok_2
+m_ov_trap_3:
   call void @taut_rt_overflow_trap(i64 69)
   unreachable
-ov_ok_11:
-  %t26 = extractvalue { i64, i1 } %t27, 0
-  %t29 = load i64, ptr %v_idx_2
-  %t31 = call { i64, i1 } @llvm.smul.with.overflow.i64(i64 %t29, i64 8)
-  %t32 = extractvalue { i64, i1 } %t31, 1
-  br i1 %t32, label %ov_trap_14, label %ov_ok_13
-ov_trap_14:
+m_ov_ok_2:
+  %mv_24 = extractvalue { i64, i1 } %mt9, 0
+  %mv_25 = load i64, ptr %v_idx_0
+  %mt11 = call { i64, i1 } @llvm.smul.with.overflow.i64(i64 %mv_25, i64 8)
+  %mt12 = extractvalue { i64, i1 } %mt11, 1
+  br i1 %mt12, label %m_ov_trap_5, label %m_ov_ok_4
+m_ov_trap_5:
   call void @taut_rt_overflow_trap(i64 69)
   unreachable
-ov_ok_13:
-  %t30 = extractvalue { i64, i1 } %t31, 0
-  %t34 = call { i64, i1 } @llvm.sadd.with.overflow.i64(i64 %t26, i64 %t30)
-  %t35 = extractvalue { i64, i1 } %t34, 1
-  br i1 %t35, label %ov_trap_16, label %ov_ok_15
-ov_trap_16:
+m_ov_ok_4:
+  %mv_27 = extractvalue { i64, i1 } %mt11, 0
+  %mt13 = call { i64, i1 } @llvm.sadd.with.overflow.i64(i64 %mv_24, i64 %mv_27)
+  %mt14 = extractvalue { i64, i1 } %mt13, 1
+  br i1 %mt14, label %m_ov_trap_7, label %m_ov_ok_6
+m_ov_trap_7:
   call void @taut_rt_overflow_trap(i64 69)
   unreachable
-ov_ok_15:
-  %t33 = extractvalue { i64, i1 } %t34, 0
-  %t36 = inttoptr i64 %t33 to ptr
-  %t37 = load i64, ptr %t36, align 1
-  ret i64 %t37
+m_ov_ok_6:
+  %mv_28 = extractvalue { i64, i1 } %mt13, 0
+  %mv_29 = add i64 %mv_28, 0
+  %mt15 = inttoptr i64 %mv_29 to ptr
+  %mv_30 = load i64, ptr %mt15, align 1
+  ret i64 %mv_30
 }
 
 define i64 @taut_rc_get_field(i64 %c_arg_0, i64 %c_arg_1) {
@@ -5954,104 +5697,88 @@ entry:
 
 define internal i64 @taut_fn_rt_rc_set_field_raw(i64 %arg_0, i64 %arg_1, i64 %arg_2) {
 entry:
-  %v_ptr_1 = alloca i64
-  store i64 0, ptr %v_ptr_1
-  %v_idx_2 = alloca i64
-  store i64 0, ptr %v_idx_2
+  %v_idx_0 = alloca i64
+  %v_obj_len_1 = alloca i64
+  %v_ptr_2 = alloca i64
   %v_val_3 = alloca i64
-  store i64 0, ptr %v_val_3
-  %or_4 = alloca i64
-  store i64 0, ptr %or_4
-  %ifres_5 = alloca i64
-  store i64 0, ptr %ifres_5
-  %v_obj_len_6 = alloca i64
-  store i64 0, ptr %v_obj_len_6
-  %ifres_7 = alloca i64
-  store i64 0, ptr %ifres_7
-  store i64 %arg_0, ptr %v_ptr_1
-  store i64 %arg_1, ptr %v_idx_2
+  store i64 %arg_0, ptr %v_ptr_2
+  store i64 %arg_1, ptr %v_idx_0
   store i64 %arg_2, ptr %v_val_3
-  %t1 = load i64, ptr %v_ptr_1
-  %t2 = icmp eq i64 %t1, 0
-  %t3 = zext i1 %t2 to i64
-  store i64 1, ptr %or_4
-  %t4 = icmp ne i64 %t3, 0
-  br i1 %t4, label %or_end_2, label %or_rhs_1
-or_rhs_1:
-  %t5 = load i64, ptr %v_idx_2
-  %t6 = icmp slt i64 %t5, 0
-  %t7 = zext i1 %t6 to i64
-  %t8 = icmp ne i64 %t7, 0
-  %t9 = zext i1 %t8 to i64
-  store i64 %t9, ptr %or_4
-  br label %or_end_2
-or_end_2:
-  %t10 = load i64, ptr %or_4
-  %t11 = icmp ne i64 %t10, 0
-  br i1 %t11, label %then_3, label %else_4
-then_3:
+  store i64 0, ptr %v_obj_len_1
+  %mv_0 = load i64, ptr %v_ptr_2
+  %mt0 = icmp eq i64 %mv_0, 0
+  %mv_2 = zext i1 %mt0 to i64
+  %mt1 = icmp ne i64 %mv_2, 0
+  br i1 %mt1, label %bb_2, label %bb_1
+bb_2:
+  %mv_3 = phi i64 [ 1, %entry ], [ %mv_7, %bb_1 ]
+  %mt2 = icmp ne i64 %mv_3, 0
+  br i1 %mt2, label %bb_3, label %bb_4
+bb_1:
+  %mv_5 = load i64, ptr %v_idx_0
+  %mt3 = icmp slt i64 %mv_5, 0
+  %mv_7 = zext i1 %mt3 to i64
+  br label %bb_2
+bb_3:
   ret i64 0
-else_4:
-  store i64 0, ptr %ifres_5
-  br label %endif_5
-endif_5:
-  %t12 = load i64, ptr %ifres_5
-  %t13 = load i64, ptr %v_ptr_1
-  %t15 = call { i64, i1 } @llvm.sadd.with.overflow.i64(i64 %t13, i64 16)
-  %t16 = extractvalue { i64, i1 } %t15, 1
-  br i1 %t16, label %ov_trap_7, label %ov_ok_6
-ov_trap_7:
+bb_4:
+  br label %bb_5
+bb_5:
+  %mv_10 = load i64, ptr %v_ptr_2
+  %mt4 = call { i64, i1 } @llvm.sadd.with.overflow.i64(i64 %mv_10, i64 16)
+  %mt5 = extractvalue { i64, i1 } %mt4, 1
+  br i1 %mt5, label %m_ov_trap_1, label %m_ov_ok_0
+m_ov_trap_1:
   call void @taut_rt_overflow_trap(i64 99)
   unreachable
-ov_ok_6:
-  %t14 = extractvalue { i64, i1 } %t15, 0
-  %t17 = inttoptr i64 %t14 to ptr
-  %t18 = load i64, ptr %t17, align 1
-  store i64 %t18, ptr %v_obj_len_6
-  %t19 = load i64, ptr %v_idx_2
-  %t20 = load i64, ptr %v_obj_len_6
-  %t21 = icmp slt i64 %t19, %t20
-  %t22 = zext i1 %t21 to i64
-  %t23 = icmp ne i64 %t22, 0
-  br i1 %t23, label %then_8, label %else_9
-then_8:
-  %t24 = load i64, ptr %v_ptr_1
-  %t26 = call { i64, i1 } @llvm.sadd.with.overflow.i64(i64 %t24, i64 40)
-  %t27 = extractvalue { i64, i1 } %t26, 1
-  br i1 %t27, label %ov_trap_12, label %ov_ok_11
-ov_trap_12:
+m_ov_ok_0:
+  %mv_12 = extractvalue { i64, i1 } %mt4, 0
+  %mv_13 = add i64 %mv_12, 0
+  %mt6 = inttoptr i64 %mv_13 to ptr
+  %mv_14 = load i64, ptr %mt6, align 1
+  store i64 %mv_14, ptr %v_obj_len_1
+  %mv_15 = load i64, ptr %v_idx_0
+  %mv_16 = load i64, ptr %v_obj_len_1
+  %mt7 = icmp slt i64 %mv_15, %mv_16
+  %mv_17 = zext i1 %mt7 to i64
+  %mt8 = icmp ne i64 %mv_17, 0
+  br i1 %mt8, label %bb_6, label %bb_7
+bb_6:
+  %mv_18 = load i64, ptr %v_ptr_2
+  %mt9 = call { i64, i1 } @llvm.sadd.with.overflow.i64(i64 %mv_18, i64 40)
+  %mt10 = extractvalue { i64, i1 } %mt9, 1
+  br i1 %mt10, label %m_ov_trap_3, label %m_ov_ok_2
+m_ov_trap_3:
   call void @taut_rt_overflow_trap(i64 101)
   unreachable
-ov_ok_11:
-  %t25 = extractvalue { i64, i1 } %t26, 0
-  %t28 = load i64, ptr %v_idx_2
-  %t30 = call { i64, i1 } @llvm.smul.with.overflow.i64(i64 %t28, i64 8)
-  %t31 = extractvalue { i64, i1 } %t30, 1
-  br i1 %t31, label %ov_trap_14, label %ov_ok_13
-ov_trap_14:
+m_ov_ok_2:
+  %mv_20 = extractvalue { i64, i1 } %mt9, 0
+  %mv_21 = load i64, ptr %v_idx_0
+  %mt11 = call { i64, i1 } @llvm.smul.with.overflow.i64(i64 %mv_21, i64 8)
+  %mt12 = extractvalue { i64, i1 } %mt11, 1
+  br i1 %mt12, label %m_ov_trap_5, label %m_ov_ok_4
+m_ov_trap_5:
   call void @taut_rt_overflow_trap(i64 101)
   unreachable
-ov_ok_13:
-  %t29 = extractvalue { i64, i1 } %t30, 0
-  %t33 = call { i64, i1 } @llvm.sadd.with.overflow.i64(i64 %t25, i64 %t29)
-  %t34 = extractvalue { i64, i1 } %t33, 1
-  br i1 %t34, label %ov_trap_16, label %ov_ok_15
-ov_trap_16:
+m_ov_ok_4:
+  %mv_23 = extractvalue { i64, i1 } %mt11, 0
+  %mt13 = call { i64, i1 } @llvm.sadd.with.overflow.i64(i64 %mv_20, i64 %mv_23)
+  %mt14 = extractvalue { i64, i1 } %mt13, 1
+  br i1 %mt14, label %m_ov_trap_7, label %m_ov_ok_6
+m_ov_trap_7:
   call void @taut_rt_overflow_trap(i64 101)
   unreachable
-ov_ok_15:
-  %t32 = extractvalue { i64, i1 } %t33, 0
-  %t35 = load i64, ptr %v_val_3
-  %t36 = inttoptr i64 %t32 to ptr
-  store i64 %t35, ptr %t36, align 1
-  store i64 0, ptr %ifres_7
-  br label %endif_10
-else_9:
-  store i64 0, ptr %ifres_7
-  br label %endif_10
-endif_10:
-  %t37 = load i64, ptr %ifres_7
-  ret i64 %t37
+m_ov_ok_6:
+  %mv_24 = extractvalue { i64, i1 } %mt13, 0
+  %mv_25 = add i64 %mv_24, 0
+  %mv_26 = load i64, ptr %v_val_3
+  %mt15 = inttoptr i64 %mv_25 to ptr
+  store i64 %mv_26, ptr %mt15, align 1
+  br label %bb_8
+bb_7:
+  br label %bb_8
+bb_8:
+  ret i64 0
 }
 
 define void @taut_rc_set_field_raw(i64 %c_arg_0, i64 %c_arg_1, i64 %c_arg_2) {
@@ -6062,36 +5789,32 @@ entry:
 
 define internal i64 @taut_fn_rt_rc_get_tag(i64 %arg_0) {
 entry:
-  %v_ptr_1 = alloca i64
-  store i64 0, ptr %v_ptr_1
-  %ifres_2 = alloca i64
-  store i64 0, ptr %ifres_2
-  store i64 %arg_0, ptr %v_ptr_1
-  %t1 = load i64, ptr %v_ptr_1
-  %t2 = icmp eq i64 %t1, 0
-  %t3 = zext i1 %t2 to i64
-  %t4 = icmp ne i64 %t3, 0
-  br i1 %t4, label %then_1, label %else_2
-then_1:
-  %t6 = sub nsw i64 0, 1
-  ret i64 %t6
-else_2:
-  store i64 0, ptr %ifres_2
-  br label %endif_3
-endif_3:
-  %t7 = load i64, ptr %ifres_2
-  %t8 = load i64, ptr %v_ptr_1
-  %t10 = call { i64, i1 } @llvm.sadd.with.overflow.i64(i64 %t8, i64 8)
-  %t11 = extractvalue { i64, i1 } %t10, 1
-  br i1 %t11, label %ov_trap_5, label %ov_ok_4
-ov_trap_5:
+  %v_ptr_0 = alloca i64
+  store i64 %arg_0, ptr %v_ptr_0
+  %mv_0 = load i64, ptr %v_ptr_0
+  %mt0 = icmp eq i64 %mv_0, 0
+  %mv_2 = zext i1 %mt0 to i64
+  %mt1 = icmp ne i64 %mv_2, 0
+  br i1 %mt1, label %bb_1, label %bb_2
+bb_1:
+  %mv_4 = sub nsw i64 0, 1
+  ret i64 %mv_4
+bb_2:
+  br label %bb_3
+bb_3:
+  %mv_7 = load i64, ptr %v_ptr_0
+  %mt2 = call { i64, i1 } @llvm.sadd.with.overflow.i64(i64 %mv_7, i64 8)
+  %mt3 = extractvalue { i64, i1 } %mt2, 1
+  br i1 %mt3, label %m_ov_trap_1, label %m_ov_ok_0
+m_ov_trap_1:
   call void @taut_rt_overflow_trap(i64 110)
   unreachable
-ov_ok_4:
-  %t9 = extractvalue { i64, i1 } %t10, 0
-  %t12 = inttoptr i64 %t9 to ptr
-  %t13 = load i64, ptr %t12, align 1
-  ret i64 %t13
+m_ov_ok_0:
+  %mv_9 = extractvalue { i64, i1 } %mt2, 0
+  %mv_10 = add i64 %mv_9, 0
+  %mt4 = inttoptr i64 %mv_10 to ptr
+  %mv_11 = load i64, ptr %mt4, align 1
+  ret i64 %mv_11
 }
 
 define i64 @taut_rc_get_tag(i64 %c_arg_0) {
@@ -6102,35 +5825,31 @@ entry:
 
 define internal i64 @taut_fn_rt_rc_get_len(i64 %arg_0) {
 entry:
-  %v_ptr_1 = alloca i64
-  store i64 0, ptr %v_ptr_1
-  %ifres_2 = alloca i64
-  store i64 0, ptr %ifres_2
-  store i64 %arg_0, ptr %v_ptr_1
-  %t1 = load i64, ptr %v_ptr_1
-  %t2 = icmp eq i64 %t1, 0
-  %t3 = zext i1 %t2 to i64
-  %t4 = icmp ne i64 %t3, 0
-  br i1 %t4, label %then_1, label %else_2
-then_1:
+  %v_ptr_0 = alloca i64
+  store i64 %arg_0, ptr %v_ptr_0
+  %mv_0 = load i64, ptr %v_ptr_0
+  %mt0 = icmp eq i64 %mv_0, 0
+  %mv_2 = zext i1 %mt0 to i64
+  %mt1 = icmp ne i64 %mv_2, 0
+  br i1 %mt1, label %bb_1, label %bb_2
+bb_1:
   ret i64 0
-else_2:
-  store i64 0, ptr %ifres_2
-  br label %endif_3
-endif_3:
-  %t5 = load i64, ptr %ifres_2
-  %t6 = load i64, ptr %v_ptr_1
-  %t8 = call { i64, i1 } @llvm.sadd.with.overflow.i64(i64 %t6, i64 16)
-  %t9 = extractvalue { i64, i1 } %t8, 1
-  br i1 %t9, label %ov_trap_5, label %ov_ok_4
-ov_trap_5:
+bb_2:
+  br label %bb_3
+bb_3:
+  %mv_6 = load i64, ptr %v_ptr_0
+  %mt2 = call { i64, i1 } @llvm.sadd.with.overflow.i64(i64 %mv_6, i64 16)
+  %mt3 = extractvalue { i64, i1 } %mt2, 1
+  br i1 %mt3, label %m_ov_trap_1, label %m_ov_ok_0
+m_ov_trap_1:
   call void @taut_rt_overflow_trap(i64 117)
   unreachable
-ov_ok_4:
-  %t7 = extractvalue { i64, i1 } %t8, 0
-  %t10 = inttoptr i64 %t7 to ptr
-  %t11 = load i64, ptr %t10, align 1
-  ret i64 %t11
+m_ov_ok_0:
+  %mv_8 = extractvalue { i64, i1 } %mt2, 0
+  %mv_9 = add i64 %mv_8, 0
+  %mt4 = inttoptr i64 %mv_9 to ptr
+  %mv_10 = load i64, ptr %mt4, align 1
+  ret i64 %mv_10
 }
 
 define i64 @taut_rc_get_len(i64 %c_arg_0) {
@@ -6288,35 +6007,31 @@ entry:
 
 define internal i64 @taut_fn_rt_text_byte_len(i64 %arg_0) {
 entry:
-  %v_ptr_1 = alloca i64
-  store i64 0, ptr %v_ptr_1
-  %ifres_2 = alloca i64
-  store i64 0, ptr %ifres_2
-  store i64 %arg_0, ptr %v_ptr_1
-  %t1 = load i64, ptr %v_ptr_1
-  %t2 = icmp eq i64 %t1, 0
-  %t3 = zext i1 %t2 to i64
-  %t4 = icmp ne i64 %t3, 0
-  br i1 %t4, label %then_1, label %else_2
-then_1:
+  %v_ptr_0 = alloca i64
+  store i64 %arg_0, ptr %v_ptr_0
+  %mv_0 = load i64, ptr %v_ptr_0
+  %mt0 = icmp eq i64 %mv_0, 0
+  %mv_2 = zext i1 %mt0 to i64
+  %mt1 = icmp ne i64 %mv_2, 0
+  br i1 %mt1, label %bb_1, label %bb_2
+bb_1:
   ret i64 0
-else_2:
-  store i64 0, ptr %ifres_2
-  br label %endif_3
-endif_3:
-  %t5 = load i64, ptr %ifres_2
-  %t6 = load i64, ptr %v_ptr_1
-  %t8 = call { i64, i1 } @llvm.sadd.with.overflow.i64(i64 %t6, i64 16)
-  %t9 = extractvalue { i64, i1 } %t8, 1
-  br i1 %t9, label %ov_trap_5, label %ov_ok_4
-ov_trap_5:
+bb_2:
+  br label %bb_3
+bb_3:
+  %mv_6 = load i64, ptr %v_ptr_0
+  %mt2 = call { i64, i1 } @llvm.sadd.with.overflow.i64(i64 %mv_6, i64 16)
+  %mt3 = extractvalue { i64, i1 } %mt2, 1
+  br i1 %mt3, label %m_ov_trap_1, label %m_ov_ok_0
+m_ov_trap_1:
   call void @taut_rt_overflow_trap(i64 142)
   unreachable
-ov_ok_4:
-  %t7 = extractvalue { i64, i1 } %t8, 0
-  %t10 = inttoptr i64 %t7 to ptr
-  %t11 = load i64, ptr %t10, align 1
-  ret i64 %t11
+m_ov_ok_0:
+  %mv_8 = extractvalue { i64, i1 } %mt2, 0
+  %mv_9 = add i64 %mv_8, 0
+  %mt4 = inttoptr i64 %mv_9 to ptr
+  %mv_10 = load i64, ptr %mt4, align 1
+  ret i64 %mv_10
 }
 
 define i64 @taut_text_byte_len(i64 %c_arg_0) {
@@ -6942,104 +6657,84 @@ entry:
 
 define internal i64 @taut_fn_rt_list_data_ptr(i64 %arg_0) {
 entry:
-  %v_xs_1 = alloca i64
-  store i64 0, ptr %v_xs_1
-  %ifres_2 = alloca i64
-  store i64 0, ptr %ifres_2
-  %v_tag_3 = alloca i64
-  store i64 0, ptr %v_tag_3
-  %or_4 = alloca i64
-  store i64 0, ptr %or_4
-  %or_5 = alloca i64
-  store i64 0, ptr %or_5
-  %ifres_6 = alloca i64
-  store i64 0, ptr %ifres_6
-  %v_pad_bytes_7 = alloca i64
-  store i64 0, ptr %v_pad_bytes_7
-  store i64 %arg_0, ptr %v_xs_1
-  %t1 = load i64, ptr %v_xs_1
-  %t2 = icmp eq i64 %t1, 0
-  %t3 = zext i1 %t2 to i64
-  %t4 = icmp ne i64 %t3, 0
-  br i1 %t4, label %then_1, label %else_2
-then_1:
+  %v_pad_bytes_0 = alloca i64
+  %v_tag_1 = alloca i64
+  %v_xs_2 = alloca i64
+  store i64 %arg_0, ptr %v_xs_2
+  store i64 0, ptr %v_pad_bytes_0
+  store i64 0, ptr %v_tag_1
+  %mv_0 = load i64, ptr %v_xs_2
+  %mt0 = icmp eq i64 %mv_0, 0
+  %mv_2 = zext i1 %mt0 to i64
+  %mt1 = icmp ne i64 %mv_2, 0
+  br i1 %mt1, label %bb_1, label %bb_2
+bb_1:
   ret i64 0
-else_2:
-  store i64 0, ptr %ifres_2
-  br label %endif_3
-endif_3:
-  %t5 = load i64, ptr %ifres_2
-  %t6 = load i64, ptr %v_xs_1
-  %t8 = call { i64, i1 } @llvm.sadd.with.overflow.i64(i64 %t6, i64 8)
-  %t9 = extractvalue { i64, i1 } %t8, 1
-  br i1 %t9, label %ov_trap_5, label %ov_ok_4
-ov_trap_5:
+bb_2:
+  br label %bb_3
+bb_3:
+  %mv_6 = load i64, ptr %v_xs_2
+  %mt2 = call { i64, i1 } @llvm.sadd.with.overflow.i64(i64 %mv_6, i64 8)
+  %mt3 = extractvalue { i64, i1 } %mt2, 1
+  br i1 %mt3, label %m_ov_trap_1, label %m_ov_ok_0
+m_ov_trap_1:
   call void @taut_rt_overflow_trap(i64 241)
   unreachable
-ov_ok_4:
-  %t7 = extractvalue { i64, i1 } %t8, 0
-  %t10 = inttoptr i64 %t7 to ptr
-  %t11 = load i64, ptr %t10, align 1
-  store i64 %t11, ptr %v_tag_3
-  %t12 = load i64, ptr %v_tag_3
-  %t13 = icmp eq i64 %t12, 17
-  %t14 = zext i1 %t13 to i64
-  store i64 1, ptr %or_5
-  %t15 = icmp ne i64 %t14, 0
-  br i1 %t15, label %or_end_7, label %or_rhs_6
-or_rhs_6:
-  %t16 = load i64, ptr %v_tag_3
-  %t17 = icmp eq i64 %t16, 18
-  %t18 = zext i1 %t17 to i64
-  %t19 = icmp ne i64 %t18, 0
-  %t20 = zext i1 %t19 to i64
-  store i64 %t20, ptr %or_5
-  br label %or_end_7
-or_end_7:
-  %t21 = load i64, ptr %or_5
-  store i64 1, ptr %or_4
-  %t22 = icmp ne i64 %t21, 0
-  br i1 %t22, label %or_end_9, label %or_rhs_8
-or_rhs_8:
-  %t23 = load i64, ptr %v_tag_3
-  %t24 = icmp eq i64 %t23, 21
-  %t25 = zext i1 %t24 to i64
-  %t26 = icmp ne i64 %t25, 0
-  %t27 = zext i1 %t26 to i64
-  store i64 %t27, ptr %or_4
-  br label %or_end_9
-or_end_9:
-  %t28 = load i64, ptr %or_4
-  %t29 = icmp ne i64 %t28, 0
-  br i1 %t29, label %then_10, label %else_11
-then_10:
-  store i64 24, ptr %ifres_6
-  br label %endif_12
-else_11:
-  store i64 0, ptr %ifres_6
-  br label %endif_12
-endif_12:
-  %t30 = load i64, ptr %ifres_6
-  store i64 %t30, ptr %v_pad_bytes_7
-  %t31 = load i64, ptr %v_xs_1
-  %t33 = call { i64, i1 } @llvm.sadd.with.overflow.i64(i64 %t31, i64 40)
-  %t34 = extractvalue { i64, i1 } %t33, 1
-  br i1 %t34, label %ov_trap_14, label %ov_ok_13
-ov_trap_14:
+m_ov_ok_0:
+  %mv_8 = extractvalue { i64, i1 } %mt2, 0
+  %mv_9 = add i64 %mv_8, 0
+  %mt4 = inttoptr i64 %mv_9 to ptr
+  %mv_10 = load i64, ptr %mt4, align 1
+  store i64 %mv_10, ptr %v_tag_1
+  %mv_11 = load i64, ptr %v_tag_1
+  %mt5 = icmp eq i64 %mv_11, 17
+  %mv_13 = zext i1 %mt5 to i64
+  %mt6 = icmp ne i64 %mv_13, 0
+  br i1 %mt6, label %bb_5, label %bb_4
+bb_5:
+  %mv_14 = phi i64 [ 1, %m_ov_ok_0 ], [ %mv_18, %bb_4 ]
+  %mt7 = icmp ne i64 %mv_14, 0
+  br i1 %mt7, label %bb_7, label %bb_6
+bb_4:
+  %mv_16 = load i64, ptr %v_tag_1
+  %mt8 = icmp eq i64 %mv_16, 18
+  %mv_18 = zext i1 %mt8 to i64
+  br label %bb_5
+bb_7:
+  %mv_19 = phi i64 [ 1, %bb_5 ], [ %mv_23, %bb_6 ]
+  %mt9 = icmp ne i64 %mv_19, 0
+  br i1 %mt9, label %bb_8, label %bb_9
+bb_6:
+  %mv_21 = load i64, ptr %v_tag_1
+  %mt10 = icmp eq i64 %mv_21, 21
+  %mv_23 = zext i1 %mt10 to i64
+  br label %bb_7
+bb_8:
+  br label %bb_10
+bb_9:
+  br label %bb_10
+bb_10:
+  %mv_26 = phi i64 [ 24, %bb_8 ], [ 0, %bb_9 ]
+  store i64 %mv_26, ptr %v_pad_bytes_0
+  %mv_27 = load i64, ptr %v_xs_2
+  %mt11 = call { i64, i1 } @llvm.sadd.with.overflow.i64(i64 %mv_27, i64 40)
+  %mt12 = extractvalue { i64, i1 } %mt11, 1
+  br i1 %mt12, label %m_ov_trap_3, label %m_ov_ok_2
+m_ov_trap_3:
   call void @taut_rt_overflow_trap(i64 243)
   unreachable
-ov_ok_13:
-  %t32 = extractvalue { i64, i1 } %t33, 0
-  %t35 = load i64, ptr %v_pad_bytes_7
-  %t37 = call { i64, i1 } @llvm.sadd.with.overflow.i64(i64 %t32, i64 %t35)
-  %t38 = extractvalue { i64, i1 } %t37, 1
-  br i1 %t38, label %ov_trap_16, label %ov_ok_15
-ov_trap_16:
+m_ov_ok_2:
+  %mv_29 = extractvalue { i64, i1 } %mt11, 0
+  %mv_30 = load i64, ptr %v_pad_bytes_0
+  %mt13 = call { i64, i1 } @llvm.sadd.with.overflow.i64(i64 %mv_29, i64 %mv_30)
+  %mt14 = extractvalue { i64, i1 } %mt13, 1
+  br i1 %mt14, label %m_ov_trap_5, label %m_ov_ok_4
+m_ov_trap_5:
   call void @taut_rt_overflow_trap(i64 243)
   unreachable
-ov_ok_15:
-  %t36 = extractvalue { i64, i1 } %t37, 0
-  ret i64 %t36
+m_ov_ok_4:
+  %mv_31 = extractvalue { i64, i1 } %mt13, 0
+  ret i64 %mv_31
 }
 
 define i64 @taut_list_data_ptr(i64 %c_arg_0) {
