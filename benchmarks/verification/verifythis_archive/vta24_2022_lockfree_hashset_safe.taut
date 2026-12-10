@@ -1,0 +1,79 @@
+// Track: VerifyThis 2022 Challenge 3 — Lock-Free Open-Addressing Hash Set (SAFE)
+// Provenance: Clean-room MIT Taut port of VerifyThis 2022 Challenge 3 (concurrent CAS insert no-duplicate).
+// License: MIT
+
+import std.verify
+
+pub enum HsEv {
+    T0Probe0
+    T0Probe1
+    T1Probe0
+    T1Probe1
+}
+
+pub enum HsRej {
+    Done
+}
+
+// 2-slot open-addressing table storing keys {0=empty, 1=K1, 2=K2}.
+// T0 inserts K1=1, T1 inserts K1=1 (concurrent duplicate key!) starting at slot 0.
+pub record HsState {
+    s0 Int
+    s1 Int
+    done0 Bool
+    done1 Bool
+    where 0 <= s0 && s0 <= 2 && 0 <= s1 && s1 <= 2
+}
+
+pub pure fn init_hs() HsState {
+    HsState { s0 = 0, s1 = 0, done0 = false, done1 = false }
+}
+
+pub pure fn hs_evs(_s HsState) List[HsEv] {
+    [T0Probe0, T0Probe1, T1Probe0, T1Probe1]
+}
+
+// Key uniqueness invariant: key 1 NEVER appears twice in the table, and once done, key 1 IS present!
+pub pure fn inv_hs_unique(s HsState) Bool {
+    !(s.s0 == 1 && s.s1 == 1)
+        && (!(s.done0 || s.done1) || s.s0 == 1 || s.s1 == 1)
+}
+
+@verify.model_check(
+    name = "verifythis_2022_lockfree_hashset",
+    init = init_hs,
+    events = hs_evs,
+    invariants = [inv_hs_unique],
+    max_states = 64
+)
+impl StateMachine for HsState {
+    type Event = HsEv
+    type Rejection = HsRej
+
+    pub pure fn step(self, ev HsEv) Result[HsState, HsRej] {
+        match ev {
+            T0Probe0 => if !self.done0 {
+                if self.s0 == 0 { Ok(HsState { ..self, s0 = 1, done0 = true }) }
+                else if self.s0 == 1 { Ok(HsState { ..self, done0 = true }) }
+                else { Err(Done) }
+            } else { Err(Done) }
+            T0Probe1 => if !self.done0 && self.s0 != 0 && self.s0 != 1 {
+                if self.s1 == 0 { Ok(HsState { ..self, s1 = 1, done0 = true }) }
+                else if self.s1 == 1 { Ok(HsState { ..self, done0 = true }) }
+                else { Err(Done) }
+            } else { Err(Done) }
+            T1Probe0 => if !self.done1 {
+                if self.s0 == 0 { Ok(HsState { ..self, s0 = 1, done1 = true }) }
+                else if self.s0 == 1 { Ok(HsState { ..self, done1 = true }) }
+                else { Err(Done) }
+            } else { Err(Done) }
+            T1Probe1 => if !self.done1 && self.s0 != 0 && self.s0 != 1 {
+                if self.s1 == 0 { Ok(HsState { ..self, s1 = 1, done1 = true }) }
+                else if self.s1 == 1 { Ok(HsState { ..self, done1 = true }) }
+                else { Err(Done) }
+            } else { Err(Done) }
+        }
+    }
+}
+
+pub fn main() Int { 0 }

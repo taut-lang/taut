@@ -1,0 +1,55 @@
+// Track: VerifyThis 2025 Challenge 1 — Minimum Excluded Natural Number (MEX) (SAFE)
+// Provenance: Clean-room MIT Taut port of VerifyThis 2025 (ETAPS McMaster) Challenge 1 (`mex`).
+// License: MIT
+
+pub pure fn compute_mex(xs List[Int]) Int
+    requires len(xs) <= 4096
+    ensures 0 <= result && result <= len(xs)
+{
+    let n = len(xs)
+    var seen List[Int] = []
+    var k = 0
+    while k <= n
+        invariant 0 <= k && k <= n + 1
+        invariant len(seen) == k
+        invariant forall j in 0..k: seen[j] == 0
+        decreases n + 1 - k
+    {
+        seen.push(0)
+        k += 1
+    }
+    var i = 0
+    while i < n
+        invariant 0 <= i && i <= n
+        invariant len(seen) == n + 1
+        decreases n - i
+    {
+        let v = xs[i]
+        if 0 <= v && v < n {
+            seen[v] = 1
+        }
+        i += 1
+    }
+    seen[n] = 0
+    var m = 0
+    while m < n && seen[m] != 0
+        invariant 0 <= m && m <= n
+        invariant len(seen) == n + 1
+        invariant seen[n] == 0
+        invariant forall j in 0..m: seen[j] != 0
+        decreases n - m
+    {
+        m += 1
+    }
+    ghost {
+        assert 0 <= m && m <= n && seen[m] == 0
+    }
+    m
+}
+
+pub fn main() Int {
+    assert compute_mex([2, 0, 1, 5]) == 3
+    assert compute_mex([0, 1, 2]) == 3
+    assert compute_mex([1, 2, 3]) == 0
+    0
+}

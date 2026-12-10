@@ -1,0 +1,66 @@
+// Track: SV-COMP Weak-Memory Concurrency (ARMv8/C11) — 3-Thread WRC Relaxed Violation (UNSAFE)
+// Provenance: Clean-room MIT Taut model of relaxed WRC violating causality (`r1==1 && r2==0`).
+// License: MIT
+
+import std.verify
+
+pub enum WrcBadEv {
+    T0StoreX
+    T1LoadX
+    T1StoreRelaxedY
+    T2LoadY
+    T2LoadX
+}
+
+pub enum WrcBadRej {
+    Blocked
+}
+
+pub record WrcBadState {
+    x_vis1 Int
+    x_vis2 Int
+    y_vis2 Int
+    pc0 Int
+    pc1 Int
+    pc2 Int
+    r1 Int
+    r2 Int
+    where 0 <= x_vis1 && x_vis1 <= 1 && 0 <= x_vis2 && x_vis2 <= 1 && 0 <= y_vis2 && y_vis2 <= 1
+        && 0 <= pc0 && pc0 <= 1 && 0 <= pc1 && pc1 <= 2 && 0 <= pc2 && pc2 <= 2
+        && -1 <= r1 && r1 <= 1 && -1 <= r2 && r2 <= 1
+}
+
+pub pure fn init_wrc_bad() WrcBadState {
+    WrcBadState { x_vis1 = 0, x_vis2 = 0, y_vis2 = 0, pc0 = 0, pc1 = 0, pc2 = 0, r1 = -1, r2 = -1 }
+}
+
+pub pure fn wrc_bad_evs(_s WrcBadState) List[WrcBadEv] {
+    [T0StoreX, T1LoadX, T1StoreRelaxedY, T2LoadY, T2LoadX]
+}
+
+pub pure fn inv_wrc_bad(s WrcBadState) Bool {
+    !(s.pc2 == 2 && s.r1 == 1 && s.r2 == 0)
+}
+
+@verify.model_check(
+    name = "svcomp_wmm_arm_wrc_relaxed_unsafe",
+    init = init_wrc_bad,
+    events = wrc_bad_evs,
+    invariants = [inv_wrc_bad],
+    max_states = 128
+)
+impl StateMachine for WrcBadState {
+    type Event = WrcBadEv
+    type Rejection = WrcBadRej
+
+    pub pure fn step(self, ev WrcBadEv) Result[WrcBadState, WrcBadRej] {
+        match ev {
+            T0StoreX => if self.pc0 == 0 { Ok(WrcBadState { ..self, x_vis1 = 1, pc0 = 1 }) } else { Err(Blocked) }
+            T1LoadX => if self.pc1 == 0 && self.x_vis1 == 1 { Ok(WrcBadState { ..self, pc1 = 1 }) } else { Err(Blocked) }
+            // Relaxed store y=1 does NOT propagate T0's x=1 to T2!
+            T1StoreRelaxedY => if self.pc1 == 1 { Ok(WrcBadState { ..self, y_vis2 = 1, pc1 = 2 }) } else { Err(Blocked) }
+            T2LoadY => if self.pc2 == 0 { Ok(WrcBadState { ..self, r1 = self.y_vis2, pc2 = 1 }) } else { Err(Blocked) }
+            T2LoadX => if self.pc2 == 1 { Ok(WrcBadState { ..self, r2 = self.x_vis2, pc2 = 2 }) } else { Err(Blocked) }
+        }
+    }
+}

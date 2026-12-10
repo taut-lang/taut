@@ -1,0 +1,80 @@
+// Track: VerifyThis 2016 Challenge 3 — Reusable Static Thread Barrier (SAFE)
+// Provenance: Clean-room MIT Taut port of VerifyThis 2016 Challenge 3 (2-thread reusable barrier).
+// License: MIT
+
+import std.verify
+
+pub enum BarEv {
+    T0Arrive
+    T0Leave
+    T1Arrive
+    T1Leave
+}
+
+pub enum BarRej {
+    Wait
+}
+
+pub record BarState {
+    p0 Int
+    w0 Int
+    p1 Int
+    w1 Int
+    sense Int
+    arrived Int
+    where 0 <= p0 && p0 <= 3 && 0 <= p1 && p1 <= 3
+        && (w0 == 0 || w0 == 1) && (w1 == 0 || w1 == 1)
+        && (sense == 0 || sense == 1) && 0 <= arrived && arrived <= 2
+}
+
+pub pure fn init_bar() BarState {
+    BarState { p0 = 0, w0 = 0, p1 = 0, w1 = 0, sense = 0, arrived = 0 }
+}
+
+pub pure fn bar_evs(_s BarState) List[BarEv] {
+    [T0Arrive, T0Leave, T1Arrive, T1Leave]
+}
+
+// Phase synchronization invariant: no thread is ever more than 1 phase ahead of peer!
+pub pure fn inv_barrier_phase(s BarState) Bool {
+    s.p0 - s.p1 <= 1 && s.p1 - s.p0 <= 1
+}
+
+@verify.model_check(
+    name = "verifythis_2016_static_barrier",
+    init = init_bar,
+    events = bar_evs,
+    invariants = [inv_barrier_phase],
+    max_states = 256
+)
+impl StateMachine for BarState {
+    type Event = BarEv
+    type Rejection = BarRej
+
+    pub pure fn step(self, ev BarEv) Result[BarState, BarRej] {
+        match ev {
+            T0Arrive => if self.w0 == 0 && self.p0 < 3 && self.arrived < 2 {
+                if self.arrived == 1 {
+                    Ok(BarState { ..self, w0 = 1, arrived = 0, sense = 1 - self.sense })
+                } else {
+                    Ok(BarState { ..self, w0 = 1, arrived = 1 })
+                }
+            } else { Err(Wait) }
+            T0Leave => if self.w0 == 1 && self.p0 < 3 && self.sense != (self.p0 % 2) {
+                Ok(BarState { ..self, w0 = 0, p0 = self.p0 + 1 })
+            } else { Err(Wait) }
+            T1Arrive => if self.w1 == 0 && self.p1 < 3 && self.arrived < 2 {
+                if self.arrived == 1 {
+                    Ok(BarState { ..self, w1 = 1, arrived = 0, sense = 1 - self.sense })
+                } else {
+                    Ok(BarState { ..self, w1 = 1, arrived = 1 })
+                }
+            } else { Err(Wait) }
+            T1Leave => if self.w1 == 1 && self.p1 < 3 && self.sense != (self.p1 % 2) {
+                Ok(BarState { ..self, w1 = 0, p1 = self.p1 + 1 })
+            } else { Err(Wait) }
+        }
+    }
+}
+
+pub fn main() Int { 0 }

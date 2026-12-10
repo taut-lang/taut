@@ -1,0 +1,92 @@
+// Track: VerifyThis 2021 Challenge 3 — Shearsort 2D Snake-Row & Column Sort (SAFE)
+// Provenance: Clean-room MIT Taut port of VerifyThis 2021 Challenge 3 (`shearsort`).
+// License: MIT
+
+pub pure fn shearsort_2d(grid List[Int], rows Int, cols Int) List[Int]
+    requires 1 <= rows && rows <= 16 && 1 <= cols && cols <= 16
+    requires len(grid) == rows * cols
+    ensures len(result) == rows * cols
+{
+    var a = grid
+    var phases = 0
+    var rem = rows
+    while rem > 0
+        invariant 0 <= rem && rem <= rows
+        invariant 0 <= phases && phases + rem <= rows
+        decreases rem
+    {
+        rem = rem / 2
+        phases += 1
+    }
+    var p = 0
+    while p < phases
+        invariant 0 <= p && p <= phases && len(a) == rows * cols
+        decreases phases - p
+    {
+        var r = 0
+        while r < rows
+            invariant 0 <= r && r <= rows && len(a) == rows * cols
+            decreases rows - r
+        {
+            let asc = (r % 2) == 0
+            var i = 0
+            while i < cols
+                invariant 0 <= i && i <= cols && len(a) == rows * cols
+                decreases cols - i
+            {
+                var j = 0
+                while j + 1 < cols
+                    invariant 0 <= j && j <= cols && len(a) == rows * cols
+                    decreases cols - j
+                {
+                    let idx1 = r * cols + j
+                    let idx2 = r * cols + j + 1
+                    if (asc && a[idx1] > a[idx2]) || (!asc && a[idx1] < a[idx2]) {
+                        let t = a[idx1]
+                        a[idx1] = a[idx2]
+                        a[idx2] = t
+                    }
+                    j += 1
+                }
+                i += 1
+            }
+            r += 1
+        }
+        var c = 0
+        while c < cols
+            invariant 0 <= c && c <= cols && len(a) == rows * cols
+            decreases cols - c
+        {
+            var i = 0
+            while i < rows
+                invariant 0 <= i && i <= rows && len(a) == rows * cols
+                decreases rows - i
+            {
+                var j = 0
+                while j + 1 < rows
+                    invariant 0 <= j && j <= rows && len(a) == rows * cols
+                    decreases rows - j
+                {
+                    let idx1 = j * cols + c
+                    let idx2 = (j + 1) * cols + c
+                    if a[idx1] > a[idx2] {
+                        let t = a[idx1]
+                        a[idx1] = a[idx2]
+                        a[idx2] = t
+                    }
+                    j += 1
+                }
+                i += 1
+            }
+            c += 1
+        }
+        p += 1
+    }
+    a
+}
+
+pub fn main() Int {
+    let g = shearsort_2d([4, 3, 2, 1], 2, 2)
+    assert len(g) == 4 && g[0] == 1 && g[1] == 2
+    0
+}

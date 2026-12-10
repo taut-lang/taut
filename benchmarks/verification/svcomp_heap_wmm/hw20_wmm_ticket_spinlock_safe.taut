@@ -1,0 +1,79 @@
+// Track: SV-COMP Concurrency — Linux Kernel Ticket Spinlock Mutual Exclusion (SAFE)
+// Provenance: Clean-room MIT Taut model check of Linux kernel atomic `fetch_add(next_ticket)` ticket lock.
+// License: MIT
+
+import std.verify
+
+pub enum TktEv {
+    T0Take
+    T0Enter
+    T0Unlock
+    T1Take
+    T1Enter
+    T1Unlock
+}
+
+pub enum TktRej {
+    Blocked
+}
+
+pub record TktState {
+    next_tkt Int
+    serving Int
+    pc0 Int // 0=idle, 1=waiting, 2=in_cs
+    t0 Int
+    pc1 Int
+    t1 Int
+    where 0 <= next_tkt && next_tkt <= 6 && 0 <= serving && serving <= next_tkt
+        && 0 <= pc0 && pc0 <= 2 && 0 <= pc1 && pc1 <= 2
+        && 0 <= t0 && t0 <= 6 && 0 <= t1 && t1 <= 6
+}
+
+pub pure fn init_tkt() TktState {
+    TktState { next_tkt = 0, serving = 0, pc0 = 0, t0 = 0, pc1 = 0, t1 = 0 }
+}
+
+pub pure fn tkt_evs(_s TktState) List[TktEv] {
+    [T0Take, T0Enter, T0Unlock, T1Take, T1Enter, T1Unlock]
+}
+
+pub pure fn inv_tkt_mutex(s TktState) Bool {
+    !(s.pc0 == 2 && s.pc1 == 2) && s.serving <= s.next_tkt
+}
+
+@verify.model_check(
+    name = "svcomp_linux_ticket_spinlock_safe",
+    init = init_tkt,
+    events = tkt_evs,
+    invariants = [inv_tkt_mutex],
+    max_states = 512
+)
+impl StateMachine for TktState {
+    type Event = TktEv
+    type Rejection = TktRej
+
+    pub pure fn step(self, ev TktEv) Result[TktState, TktRej] {
+        match ev {
+            T0Take => if self.pc0 == 0 && self.next_tkt < 6 {
+                Ok(TktState { ..self, t0 = self.next_tkt, next_tkt = self.next_tkt + 1, pc0 = 1 })
+            } else { Err(Blocked) }
+            T0Enter => if self.pc0 == 1 && self.serving == self.t0 {
+                Ok(TktState { ..self, pc0 = 2 })
+            } else { Err(Blocked) }
+            T0Unlock => if self.pc0 == 2 && self.serving < self.next_tkt {
+                Ok(TktState { ..self, serving = self.serving + 1, pc0 = 0 })
+            } else { Err(Blocked) }
+            T1Take => if self.pc1 == 0 && self.next_tkt < 6 {
+                Ok(TktState { ..self, t1 = self.next_tkt, next_tkt = self.next_tkt + 1, pc1 = 1 })
+            } else { Err(Blocked) }
+            T1Enter => if self.pc1 == 1 && self.serving == self.t1 {
+                Ok(TktState { ..self, pc1 = 2 })
+            } else { Err(Blocked) }
+            T1Unlock => if self.pc1 == 2 && self.serving < self.next_tkt {
+                Ok(TktState { ..self, serving = self.serving + 1, pc1 = 0 })
+            } else { Err(Blocked) }
+        }
+    }
+}
+
+pub fn main() Int { 0 }

@@ -1,0 +1,51 @@
+// Track: VerifyThis 2016 Challenge 1 — Matrix Multiplication Bounds & Overflow Safety (SAFE)
+// Provenance: Clean-room MIT Taut port of VerifyThis 2016 Challenge 1 (`matrix_multiply`).
+// License: MIT
+
+pub type MatElem = Int where -1000 <= self && self <= 1000
+
+pub pure fn matmul_square(a List[MatElem], b List[MatElem], n Int) List[Int]
+    requires 1 <= n && n <= 64
+    requires len(a) == n * n && len(b) == n * n
+    ensures len(result) == n * n
+{
+    var c List[Int] = []
+    var i = 0
+    while i < n
+        invariant 0 <= i && i <= n
+        invariant len(c) == i * n
+        decreases n - i
+    {
+        var j = 0
+        while j < n
+            invariant 0 <= j && j <= n
+            invariant len(c) == i * n + j
+            decreases n - j
+        {
+            var sum = 0
+            var k = 0
+            while k < n
+                invariant 0 <= k && k <= n
+                invariant -1000000 * k <= sum && sum <= 1000000 * k
+                decreases n - k
+            {
+                let lhs = a[i * n + k]
+                let rhs = b[k * n + j]
+                sum += lhs * rhs
+                k += 1
+            }
+            c.push(sum)
+            j += 1
+        }
+        i += 1
+    }
+    c
+}
+
+pub fn main() Int {
+    let id List[MatElem] = [1, 0, 0, 1]
+    let m List[MatElem] = [3, 4, 5, 6]
+    let r = matmul_square(id, m, 2)
+    assert len(r) == 4 && r[0] == 3 && r[3] == 6
+    0
+}

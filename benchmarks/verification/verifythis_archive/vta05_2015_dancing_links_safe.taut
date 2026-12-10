@@ -1,0 +1,38 @@
+// Track: VerifyThis 2015 Challenge 3 — Knuth Dancing Links Remove & Restore (SAFE)
+// Provenance: Clean-room MIT Taut port of VerifyThis 2015 Challenge 3 (`remove` + `restore`).
+// License: MIT
+
+pub pure fn dlx_remove_restore_roundtrip(n Int, x Int) Bool
+    requires n >= 3 && n <= 10000
+    requires 1 <= x && x < n - 1
+    ensures result
+{
+    var left List[Int] = []
+    var right List[Int] = []
+    var i = 0
+    while i < n
+        invariant 0 <= i && i <= n
+        invariant len(left) == i && len(right) == i
+        invariant forall k in 0..i: left[k] == k - 1 && right[k] == k + 1
+        decreases n - i
+    {
+        left.push(i - 1)
+        right.push(i + 1)
+        i += 1
+    }
+    let lx = left[x]
+    let rx = right[x]
+    // DLX remove(x): unlink x while preserving x's own left/right links
+    right[lx] = rx
+    left[rx] = lx
+    assert right[lx] == rx && left[rx] == lx
+    // DLX restore(x): relink x symmetrically
+    right[lx] = x
+    left[rx] = x
+    right[lx] == x && left[rx] == x && left[x] == lx && right[x] == rx
+}
+
+pub fn main() Int {
+    assert dlx_remove_restore_roundtrip(8, 3)
+    0
+}

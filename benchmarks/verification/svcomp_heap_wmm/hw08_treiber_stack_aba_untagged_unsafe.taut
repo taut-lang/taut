@@ -1,0 +1,81 @@
+// Track: SV-COMP Heap Concurrency — Untagged Treiber Stack ABA Counterexample (UNSAFE)
+// Provenance: Classic ABA bug when CAS checks only pointer equality without version tag!
+// License: MIT
+
+import std.verify
+
+pub enum TrBadEv {
+    T0LoadHead
+    T0CasPopUntagged
+    T1Pop
+    T1PushRecycleA
+}
+
+pub enum TrBadRej {
+    Blocked
+}
+
+pub record TrBadState {
+    head Int
+    ver Int
+    depth Int
+    t0_obs_head Int
+    t0_obs_ver Int
+    t0_active Bool
+    aba_corrupted Bool
+    where 0 <= head && head <= 3 && 0 <= ver && ver <= 6 && 0 <= depth && depth <= 3
+        && 0 <= t0_obs_head && t0_obs_head <= 3 && 0 <= t0_obs_ver && t0_obs_ver <= 6
+}
+
+pub pure fn init_tr_bad() TrBadState {
+    TrBadState {
+        head = 1, ver = 0, depth = 2, t0_obs_head = 0, t0_obs_ver = 0,
+        t0_active = false, aba_corrupted = false
+    }
+}
+
+pub pure fn tr_bad_evs(_s TrBadState) List[TrBadEv] {
+    [T0LoadHead, T0CasPopUntagged, T1Pop, T1PushRecycleA]
+}
+
+pub pure fn inv_tr_bad_no_aba(s TrBadState) Bool {
+    !s.aba_corrupted
+}
+
+@verify.model_check(
+    name = "svcomp_treiber_stack_aba_unsafe",
+    init = init_tr_bad,
+    events = tr_bad_evs,
+    invariants = [inv_tr_bad_no_aba],
+    max_states = 512
+)
+impl StateMachine for TrBadState {
+    type Event = TrBadEv
+    type Rejection = TrBadRej
+
+    pub pure fn step(self, ev TrBadEv) Result[TrBadState, TrBadRej] {
+        match ev {
+            T0LoadHead => if !self.t0_active && self.depth > 0 {
+                Ok(TrBadState { ..self, t0_obs_head = self.head, t0_obs_ver = self.ver, t0_active = true })
+            } else { Err(Blocked) }
+            // BUG: checks `head == t0_obs_head` WITHOUT checking `ver == t0_obs_ver` -> ABA corruption!
+            T0CasPopUntagged => if self.t0_active && self.head == self.t0_obs_head && self.depth > 0 && self.ver < 6 {
+                let is_aba = self.ver != self.t0_obs_ver
+                Ok(TrBadState {
+                    ..self,
+                    head = if self.head < 3 { self.head + 1 } else { 3 },
+                    ver = self.ver + 1,
+                    depth = self.depth - 1,
+                    t0_active = false,
+                    aba_corrupted = is_aba
+                })
+            } else { Err(Blocked) }
+            T1Pop => if self.depth > 0 && self.head < 3 && self.ver < 6 {
+                Ok(TrBadState { ..self, head = self.head + 1, ver = self.ver + 1, depth = self.depth - 1 })
+            } else { Err(Blocked) }
+            T1PushRecycleA => if self.depth < 3 && self.head > 1 && self.ver < 6 {
+                Ok(TrBadState { ..self, head = self.head - 1, ver = self.ver + 1, depth = self.depth + 1 })
+            } else { Err(Blocked) }
+        }
+    }
+}

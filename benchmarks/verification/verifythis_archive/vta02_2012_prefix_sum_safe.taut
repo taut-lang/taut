@@ -1,0 +1,33 @@
+// Track: VerifyThis 2012 Challenge 2 — Prefix Sum Bounds & Conservation (SAFE)
+// Provenance: Clean-room MIT Taut port of VerifyThis 2012 Prefix Sum.
+// License: MIT
+
+pub type BoundedElem = Int where -1000000 <= self && self <= 1000000
+
+pub pure fn prefix_sum_bounded(xs List[BoundedElem]) List[Int]
+    requires len(xs) <= 10000
+    ensures len(result) == len(xs)
+{
+    var out List[Int] = []
+    var acc = 0
+    var i = 0
+    let n = len(xs)
+    while i < n
+        invariant 0 <= i && i <= n
+        invariant len(out) == i
+        invariant -1000000 * i <= acc && acc <= 1000000 * i
+        decreases n - i
+    {
+        acc += xs[i]
+        out.push(acc)
+        i += 1
+    }
+    out
+}
+
+pub fn main() Int {
+    let xs List[BoundedElem] = [2, 5, -1, 4]
+    let ps = prefix_sum_bounded(xs)
+    assert len(ps) == 4 && ps[0] == 2 && ps[3] == 10
+    0
+}

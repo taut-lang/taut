@@ -29,6 +29,7 @@ async fn main() -> ExitCode {
         "authority" => cmd_authority(&args[2..]).await,
         "worker" => cmd_worker(&args[2..]).await,
         "cluster-demo" => cmd_cluster_demo(&args[2..]).await,
+        "raft-node" => cmd_raft_node(&args[2..]).await,
         "agent" => cmd_agent(&args[2..]).await,
         "-h" | "--help" | "help" => {
             print_usage();
@@ -51,6 +52,7 @@ USAGE:
   taut-dist authority <app.taut> [--addr 127.0.0.1:8787] [--db :memory:]
   taut-dist worker --authority <url> [--id worker-1] [--session main] [--delay-ms 40] [--takeover] [--once]
   taut-dist cluster-demo <app.taut>
+  taut-dist raft-node --id <N> --listen <host:port> --peers <0=http://...,1=http://...,2=http://...> --db <sqlite>
   taut-dist agent [--model <id>] [--spec <app.taut>] [--db <sqlite>] [-p <prompt>]"#
     );
 }
@@ -785,6 +787,80 @@ async fn cmd_agent(args: &[String]) -> ExitCode {
         }
     }
     ExitCode::SUCCESS
+}
+
+async fn cmd_raft_node(args: &[String]) -> ExitCode {
+    let mut node_id: Option<usize> = None;
+    let mut listen = "0.0.0.0:9000".to_string();
+    let mut peers_raw = String::new();
+    let mut db_path = PathBuf::from("/tmp/taut_raft.sqlite");
+    let mut election_timeout_ms: u64 = 450;
+    let mut heartbeat_ms: u64 = 120;
+
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--id" if i + 1 < args.len() => {
+                node_id = args[i + 1].parse::<usize>().ok();
+                i += 2;
+            }
+            "--listen" if i + 1 < args.len() => {
+                listen = args[i + 1].clone();
+                i += 2;
+            }
+            "--peers" if i + 1 < args.len() => {
+                peers_raw = args[i + 1].clone();
+                i += 2;
+            }
+            "--db" if i + 1 < args.len() => {
+                db_path = PathBuf::from(&args[i + 1]);
+                i += 2;
+            }
+            "--election-timeout-ms" if i + 1 < args.len() => {
+                election_timeout_ms = args[i + 1].parse().unwrap_or(450);
+                i += 2;
+            }
+            "--heartbeat-ms" if i + 1 < args.len() => {
+                heartbeat_ms = args[i + 1].parse().unwrap_or(120);
+                i += 2;
+            }
+            other => {
+                eprintln!("unknown raft-node argument `{}`", other);
+                return ExitCode::from(2);
+            }
+        }
+    }
+    let Some(id) = node_id else {
+        eprintln!("usage: taut-dist raft-node --id <N> --listen <host:port> --peers <0=http://...,1=http://...,2=http://...> --db <sqlite>");
+        return ExitCode::from(2);
+    };
+    let mut peers = std::collections::BTreeMap::new();
+    for part in peers_raw.split(',').filter(|s| !s.trim().is_empty()) {
+        if let Some((k, v)) = part.split_once('=') {
+            if let Ok(pid) = k.trim().parse::<usize>() {
+                peers.insert(pid, v.trim().to_string());
+            }
+        }
+    }
+    if peers.len() < 3 {
+        eprintln!("raft-node requires at least 3 peers in --peers (got {})", peers.len());
+        return ExitCode::from(2);
+    }
+    let cfg = taut_dist::raft_net::RaftNetConfig {
+        node_id: id,
+        listen_addr: listen,
+        peers,
+        db_path,
+        election_timeout_ms,
+        heartbeat_ms,
+    };
+    match taut_dist::raft_net::serve_raft_node(cfg).await {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(e) => {
+            eprintln!("raft-node failed: {}", e);
+            ExitCode::from(1)
+        }
+    }
 }
 
 fn default_agent_manifest() -> taut_verify::DistributedAppManifest {

@@ -41,10 +41,11 @@ pub fn kova_target_name_to_id(name: &str) -> Option<i64> {
     })
 }
 
-/// Map Taut `--opt` string to `libkova`'s `opt_level` integer (`0`=-O0, `2`=-O2, `3`=-Oz).
+/// Map Taut `--opt` string to `libkova`'s `opt_level` integer (`0`=-O0, `2`=-O2, `3`=-Oz, `4`=-O3).
 pub fn kova_opt_level_to_id(opt_level: &str) -> i64 {
     match opt_level.trim() {
         "O0" | "-O0" => 0,
+        "O3" | "-O3" => 4,
         "Oz" | "-Oz" | "Os" | "-Os" => 3,
         _ => 2,
     }

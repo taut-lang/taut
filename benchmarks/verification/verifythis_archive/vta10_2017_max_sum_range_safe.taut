@@ -1,0 +1,49 @@
+// Track: VerifyThis 2017 Challenge 2 — Maximum-Sum Subarray Range Bounds (SAFE)
+// Provenance: Clean-room MIT Taut port of VerifyThis 2017 Challenge 2 (`max_subarray_range`).
+// License: MIT
+
+pub type BoundedElem = Int where -1000000 <= self && self <= 1000000
+
+pub pure fn max_subarray_range(xs List[BoundedElem]) (Int, Int, Int)
+    requires len(xs) <= 10000
+    ensures 0 <= result.0 && result.0 <= result.1 && result.1 <= len(xs)
+    ensures result.2 >= 0
+{
+    let n = len(xs)
+    var best_sum = 0
+    var best_lo = 0
+    var best_hi = 0
+    var cur_sum = 0
+    var cur_lo = 0
+    var i = 0
+    while i < n
+        invariant 0 <= i && i <= n
+        invariant 0 <= best_lo && best_lo <= best_hi && best_hi <= i
+        invariant 0 <= cur_lo && cur_lo <= i
+        invariant 0 <= best_sum && best_sum <= 1000000 * i
+        invariant 0 <= cur_sum && cur_sum <= 1000000 * i
+        decreases n - i
+    {
+        let next = cur_sum + xs[i]
+        if next > 0 {
+            cur_sum = next
+        } else {
+            cur_sum = 0
+            cur_lo = i + 1
+        }
+        if cur_sum > best_sum {
+            best_sum = cur_sum
+            best_lo = cur_lo
+            best_hi = i + 1
+        }
+        i += 1
+    }
+    (best_lo, best_hi, best_sum)
+}
+
+pub fn main() Int {
+    let xs List[BoundedElem] = [-2, 1, -3, 4, -1, 2, 1, -5, 4]
+    let r = max_subarray_range(xs)
+    assert r.0 == 3 && r.1 == 7 && r.2 == 6
+    0
+}

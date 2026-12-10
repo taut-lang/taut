@@ -1,0 +1,48 @@
+// Track: VerifyThis 2025 Challenge 2 — Linus Torvalds' Indirect Linked-List Removal (SAFE)
+// Provenance: Clean-room MIT Taut port of VerifyThis 2025 (ETAPS McMaster) Challenge 2 (`remove_list_entry`).
+// License: MIT
+
+pub record LlRemoveRes {
+    removed Int
+    next List[Int]
+    where removed == 0 || removed == 1
+}
+
+// Slot 0 acts as the indirect head pointer (`next[0] == head`), mirroring Torvalds' `**indirect = &head`
+// eliminating the special-case branch for removing the head node!
+pub pure fn torvalds_ll_remove(vals List[Int], next_in List[Int], target Int) LlRemoveRes
+    requires len(vals) >= 2 && len(vals) <= 1024 && len(next_in) == len(vals)
+    ensures len(result.next) == len(next_in)
+{
+    let n = len(next_in)
+    var next = next_in
+    var prev = 0
+    var curr = next[0]
+    var fuel = n
+    while curr > prev && curr < n && fuel > 0
+        invariant 0 <= prev && prev < n
+        invariant len(next) == n
+        invariant 0 <= fuel && fuel <= n
+        decreases fuel
+    {
+        let nxt = next[curr]
+        if vals[curr] == target {
+            // Single branchless indirect unlink: `*indirect = entry->next` works uniformly for head & interior!
+            next[prev] = nxt
+            return LlRemoveRes { removed = 1, next = next }
+        }
+        prev = curr
+        curr = nxt
+        fuel -= 1
+    }
+    LlRemoveRes { removed = 0, next = next }
+}
+
+pub fn main() Int {
+    // Sentinel 0 -> 1(10) -> 2(20) -> 3(30) -> -1
+    let r1 = torvalds_ll_remove([0, 10, 20, 30], [1, 2, 3, -1], 10)
+    assert r1.removed == 1 && r1.next[0] == 2
+    let r2 = torvalds_ll_remove([0, 10, 20, 30], [1, 2, 3, -1], 20)
+    assert r2.removed == 1 && r2.next[1] == 3
+    0
+}

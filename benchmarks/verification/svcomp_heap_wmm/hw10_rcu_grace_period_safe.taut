@@ -1,0 +1,75 @@
+// Track: SV-COMP Heap Concurrency — Linux Kernel RCU Grace Period Zero-UAF (SAFE)
+// Provenance: Clean-room MIT Taut model check of RCU read-side critical sections & synchronize_rcu().
+// License: MIT
+
+import std.verify
+
+pub enum RcuEv {
+    ReaderEnter
+    ReaderExit
+    WriterPublishNew
+    WriterWaitGrace
+    WriterFreeOld
+}
+
+pub enum RcuRej {
+    Blocked
+}
+
+// ptr: 0=old_obj, 1=new_obj; r_held: -1=none, 0=reading old, 1=reading new; old_freed: Bool
+pub record RcuState {
+    ptr Int
+    r_held Int
+    grace_started Bool
+    grace_done Bool
+    old_freed Bool
+    where (ptr == 0 || ptr == 1) && -1 <= r_held && r_held <= 1
+}
+
+pub pure fn init_rcu() RcuState {
+    RcuState { ptr = 0, r_held = -1, grace_started = false, grace_done = false, old_freed = false }
+}
+
+pub pure fn rcu_evs(_s RcuState) List[RcuEv] {
+    [ReaderEnter, ReaderExit, WriterPublishNew, WriterWaitGrace, WriterFreeOld]
+}
+
+// Zero Use-After-Free invariant: if old_freed is true, no reader may ever hold a reference to old_obj (0)!
+pub pure fn inv_rcu_no_uaf(s RcuState) Bool {
+    !(s.old_freed && s.r_held == 0)
+}
+
+@verify.model_check(
+    name = "svcomp_rcu_grace_period_safe",
+    init = init_rcu,
+    events = rcu_evs,
+    invariants = [inv_rcu_no_uaf],
+    max_states = 128
+)
+impl StateMachine for RcuState {
+    type Event = RcuEv
+    type Rejection = RcuRej
+
+    pub pure fn step(self, ev RcuEv) Result[RcuState, RcuRej] {
+        match ev {
+            ReaderEnter => if self.r_held == -1 {
+                Ok(RcuState { ..self, r_held = self.ptr })
+            } else { Err(Blocked) }
+            ReaderExit => if self.r_held != -1 {
+                Ok(RcuState { ..self, r_held = -1 })
+            } else { Err(Blocked) }
+            WriterPublishNew => if self.ptr == 0 {
+                Ok(RcuState { ..self, ptr = 1, grace_started = true })
+            } else { Err(Blocked) }
+            // synchronize_rcu() completes only after all pre-existing readers of old_obj exit!
+            WriterWaitGrace => if self.grace_started && !self.grace_done && self.r_held != 0 {
+                Ok(RcuState { ..self, grace_done = true })
+            } else { Err(Blocked) }
+            WriterFreeOld => if self.grace_done && !self.old_freed {
+                Ok(RcuState { ..self, old_freed = true })
+            } else { Err(Blocked) }
+        }
+    }
+}
+
+pub fn main() Int { 0 }

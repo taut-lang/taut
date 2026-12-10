@@ -1,0 +1,101 @@
+// Track: VerifyThis 2018 Challenge 1 — Gap Buffer Text Editor (SAFE)
+// Provenance: Clean-room MIT Taut port of VerifyThis 2018 Challenge 1 (`GapBuffer`).
+// License: MIT
+
+pub type CapBound = Int where 1 <= self && self <= 4096
+pub type CursorIdx = Int where 0 <= self && self <= 4096
+
+pub record GapBuf {
+    buf List[Int]
+    cap CapBound
+    l CursorIdx
+    r CursorIdx
+    where len(buf) == cap && l <= r && r <= cap
+}
+
+pub pure fn gb_new(cap CapBound) GapBuf
+    ensures result.l == 0 && result.r == cap && result.cap == cap
+{
+    var b List[Int] = []
+    var i = 0
+    while i < cap
+        invariant 0 <= i && i <= cap && len(b) == i
+        decreases cap - i
+    {
+        b.push(0)
+        i += 1
+    }
+    GapBuf { buf = b, cap = cap, l = 0, r = cap }
+}
+
+pub pure fn gb_len(g GapBuf) Int
+    requires g.l <= g.r && g.r <= g.cap
+    ensures 0 <= result && result <= g.cap
+{
+    g.l + (g.cap - g.r)
+}
+
+pub pure fn gb_move_left(g GapBuf) GapBuf
+    requires g.l <= g.r && g.r <= g.cap
+    ensures result.cap == g.cap
+    ensures result.l == if g.l == 0 { 0 } else { g.l - 1 }
+    ensures result.r == if g.l == 0 { g.r } else { g.r - 1 }
+    ensures result.l + (result.cap - result.r) == g.l + (g.cap - g.r)
+{
+    if g.l == 0 {
+        GapBuf { buf = g.buf, cap = g.cap, l = g.l, r = g.r }
+    } else {
+        var b = g.buf
+        let nl = g.l - 1
+        let nr = g.r - 1
+        b[nr] = b[nl]
+        GapBuf { buf = b, cap = g.cap, l = nl, r = nr }
+    }
+}
+
+pub pure fn gb_move_right(g GapBuf) GapBuf
+    requires g.l <= g.r && g.r <= g.cap
+    ensures result.cap == g.cap
+    ensures result.l == if g.r == g.cap { g.l } else { g.l + 1 }
+    ensures result.r == if g.r == g.cap { g.r } else { g.r + 1 }
+    ensures result.l + (result.cap - result.r) == g.l + (g.cap - g.r)
+{
+    if g.r == g.cap {
+        GapBuf { buf = g.buf, cap = g.cap, l = g.l, r = g.r }
+    } else {
+        var b = g.buf
+        b[g.l] = b[g.r]
+        GapBuf { buf = b, cap = g.cap, l = g.l + 1, r = g.r + 1 }
+    }
+}
+
+pub pure fn gb_insert(g GapBuf, ch Int) GapBuf
+    requires g.l < g.r && g.r <= g.cap
+    ensures result.cap == g.cap && result.l == g.l + 1 && result.r == g.r
+    ensures result.l + (result.cap - result.r) == g.l + (g.cap - g.r) + 1
+{
+    var b = g.buf
+    b[g.l] = ch
+    GapBuf { buf = b, cap = g.cap, l = g.l + 1, r = g.r }
+}
+
+pub pure fn gb_delete(g GapBuf) GapBuf
+    requires g.l > 0 && g.l <= g.r && g.r <= g.cap
+    ensures result.cap == g.cap && result.l == g.l - 1 && result.r == g.r
+    ensures result.l + (result.cap - result.r) == g.l + (g.cap - g.r) - 1
+{
+    GapBuf { buf = g.buf, cap = g.cap, l = g.l - 1, r = g.r }
+}
+
+pub fn main() Int {
+    var g = gb_new(8)
+    g = gb_insert(g, 65)
+    g = gb_insert(g, 66)
+    g = gb_move_left(g)
+    g = gb_insert(g, 67)
+    g = gb_move_right(g)
+    assert gb_len(g) == 3
+    g = gb_delete(g)
+    assert gb_len(g) == 2
+    0
+}

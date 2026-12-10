@@ -1,0 +1,22 @@
+// Track: SV-COMP Heap Pointer-Aliasing — Cyclic Pointer Aliasing Non-Termination (UNSAFE)
+// Provenance: Cyclic linked heap where `next[cur]` can jump backward, violating termination rank.
+// License: MIT
+
+pub pure fn heap_cycle_bad(next List[Int], head Int) Int
+    requires 2 <= len(next) && len(next) <= 1024
+    requires 0 <= head && head < len(next)
+    requires forall i in 0..len(next): -1 <= next[i] && next[i] < len(next)
+{
+    let n = len(next)
+    var cur = head
+    var steps = 0
+    // BUG: next[cur] is NOT guaranteed acyclic (> cur), so `n - cur` does NOT decrease!
+    while cur != -1
+        invariant -1 <= cur && cur < n && steps >= 0
+        decreases if cur == -1 { 0 } else { n - cur }
+    {
+        cur = next[cur]
+        steps += 1
+    }
+    steps
+}

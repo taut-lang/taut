@@ -1,0 +1,73 @@
+// Track: VerifyThis 2016 Challenge 2 — Bounded Iterative Tree Traversal (SAFE)
+// Provenance: Clean-room MIT Taut port of VerifyThis 2016 Challenge 2 (iterative parent-pointer traversal).
+// License: MIT
+
+pub type NodeLink = Int where -1 <= self && self <= 255
+
+pub pure fn tree_dfs_visit_count(left List[NodeLink], right List[NodeLink], root Int) Int
+    requires len(left) >= 1 && len(left) <= 256 && len(right) == len(left)
+    requires 0 <= root && root < len(left)
+    ensures 0 <= result && result <= len(left)
+{
+    let n = len(left)
+    var seen List[Int] = []
+    var z = 0
+    while z < n
+        invariant 0 <= z && z <= n && len(seen) == z
+        decreases n - z
+    {
+        seen.push(0)
+        z += 1
+    }
+    let cap = 3 * n + 2
+    var stack List[Int] = []
+    var s = 0
+    while s < cap
+        invariant 0 <= s && s <= cap && len(stack) == s
+        decreases cap - s
+    {
+        stack.push(-1)
+        s += 1
+    }
+    stack[0] = root
+    var sp = 1
+    var visited = 0
+    var fuel = 3 * n
+    while sp > 0 && fuel > 0
+        invariant 0 <= visited && visited <= n
+        invariant 0 <= sp && sp <= cap
+        invariant len(seen) == n && len(stack) == cap
+        invariant 0 <= fuel && fuel <= 3 * n
+        decreases fuel
+    {
+        sp -= 1
+        let cur = stack[sp]
+        let in_range = 0 <= cur && cur < n
+        let is_fresh = if in_range { seen[cur] == 0 } else { false }
+        let l = if is_fresh { left[cur] } else { -1 }
+        let r = if is_fresh { right[cur] } else { -1 }
+        if is_fresh {
+            seen[cur] = 1
+        }
+        let push_l = is_fresh && 0 <= l && l < n && sp < cap
+        if push_l {
+            stack[sp] = l
+        }
+        sp = if push_l { sp + 1 } else { sp }
+        let push_r = is_fresh && 0 <= r && r < n && sp < cap
+        if push_r {
+            stack[sp] = r
+        }
+        sp = if push_r { sp + 1 } else { sp }
+        visited = if is_fresh && visited < n { visited + 1 } else { visited }
+        fuel -= 1
+    }
+    visited
+}
+
+pub fn main() Int {
+    let l List[NodeLink] = [1, -1, -1]
+    let r List[NodeLink] = [2, -1, -1]
+    assert tree_dfs_visit_count(l, r, 0) == 3
+    0
+}

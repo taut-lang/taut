@@ -1,0 +1,51 @@
+// Track: SV-COMP Heap Pointer-Aliasing — Acyclic Heap Chain Traversal & Termination (SAFE)
+// Provenance: Clean-room MIT Taut model of acyclic pointer reachability with strict depth ranking.
+// License: MIT
+
+pub pure fn heap_chain_len(next List[Int], head Int) Int
+    requires 1 <= len(next) && len(next) <= 2048
+    requires 0 <= head && head < len(next)
+    // Acyclic forward-index heap invariant: every next pointer strictly advances index or is -1
+    requires forall i in 0..len(next): next[i] == -1 || (i < next[i] && next[i] < len(next))
+    ensures 1 <= result && result <= len(next)
+{
+    let n = len(next)
+    var cur = head
+    var steps = 0
+    while cur != -1
+        invariant -1 <= cur && cur < n
+        invariant cur == -1 || cur >= head + steps
+        invariant cur != -1 || steps >= 1
+        invariant 0 <= steps && steps <= n
+        decreases if cur == -1 { 0 } else { n - cur }
+    {
+        cur = next[cur]
+        steps += 1
+    }
+    steps
+}
+
+pub pure fn build_acyclic_chain(n Int) List[Int]
+    requires 1 <= n && n <= 2048
+    ensures len(result) == n
+    ensures forall i in 0..len(result): result[i] == -1 || (i < result[i] && result[i] < len(result))
+{
+    var next List[Int] = []
+    var i = 0
+    while i < n
+        invariant 0 <= i && i <= n && len(next) == i
+        invariant forall k in 0..i: next[k] == -1 || (k < next[k] && next[k] < n)
+        decreases n - i
+    {
+        let nxt = if i + 1 < n { i + 1 } else { -1 }
+        next.push(nxt)
+        i += 1
+    }
+    next
+}
+
+pub fn main() Int {
+    let chain = build_acyclic_chain(4)
+    assert heap_chain_len(chain, 0) == 4
+    0
+}

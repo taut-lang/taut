@@ -1,0 +1,73 @@
+// Track: SV-COMP Weak-Memory Concurrency (x86-TSO) — Dekker Mutex With MFENCE (SAFE)
+// Provenance: Clean-room MIT Taut model check of Dekker (1965) under x86-TSO store buffers + MFENCE.
+// License: MIT
+
+import std.verify
+
+pub enum DekEv {
+    T0BufWant
+    T0Drain
+    T0Fence
+    T0Enter
+    T0Exit
+    T1BufWant
+    T1Drain
+    T1Fence
+    T1Enter
+    T1Exit
+}
+
+pub enum DekRej {
+    Blocked
+}
+
+pub record DekState {
+    w0 Bool
+    w1 Bool
+    sb0 Bool
+    sb1 Bool
+    pc0 Int // 0=idle, 1=want_buf, 2=fenced, 3=cs
+    pc1 Int
+    where 0 <= pc0 && pc0 <= 3 && 0 <= pc1 && pc1 <= 3
+}
+
+pub pure fn init_dek() DekState {
+    DekState { w0 = false, w1 = false, sb0 = false, sb1 = false, pc0 = 0, pc1 = 0 }
+}
+
+pub pure fn dek_evs(_s DekState) List[DekEv] {
+    [T0BufWant, T0Drain, T0Fence, T0Enter, T0Exit, T1BufWant, T1Drain, T1Fence, T1Enter, T1Exit]
+}
+
+pub pure fn inv_dek_mutex(s DekState) Bool {
+    !(s.pc0 == 3 && s.pc1 == 3)
+}
+
+@verify.model_check(
+    name = "svcomp_wmm_dekker_fenced_safe",
+    init = init_dek,
+    events = dek_evs,
+    invariants = [inv_dek_mutex],
+    max_states = 256
+)
+impl StateMachine for DekState {
+    type Event = DekEv
+    type Rejection = DekRej
+
+    pub pure fn step(self, ev DekEv) Result[DekState, DekRej] {
+        match ev {
+            T0BufWant => if self.pc0 == 0 && !self.sb0 { Ok(DekState { ..self, sb0 = true, pc0 = 1 }) } else { Err(Blocked) }
+            T0Drain => if self.sb0 { Ok(DekState { ..self, w0 = true, sb0 = false }) } else { Err(Blocked) }
+            T0Fence => if self.pc0 == 1 && !self.sb0 { Ok(DekState { ..self, pc0 = 2 }) } else { Err(Blocked) }
+            T0Enter => if self.pc0 == 2 && !self.w1 { Ok(DekState { ..self, pc0 = 3 }) } else { Err(Blocked) }
+            T0Exit => if self.pc0 == 3 { Ok(DekState { ..self, w0 = false, pc0 = 0 }) } else { Err(Blocked) }
+            T1BufWant => if self.pc1 == 0 && !self.sb1 { Ok(DekState { ..self, sb1 = true, pc1 = 1 }) } else { Err(Blocked) }
+            T1Drain => if self.sb1 { Ok(DekState { ..self, w1 = true, sb1 = false }) } else { Err(Blocked) }
+            T1Fence => if self.pc1 == 1 && !self.sb1 { Ok(DekState { ..self, pc1 = 2 }) } else { Err(Blocked) }
+            T1Enter => if self.pc1 == 2 && !self.w0 { Ok(DekState { ..self, pc1 = 3 }) } else { Err(Blocked) }
+            T1Exit => if self.pc1 == 3 { Ok(DekState { ..self, w1 = false, pc1 = 0 }) } else { Err(Blocked) }
+        }
+    }
+}
+
+pub fn main() Int { 0 }

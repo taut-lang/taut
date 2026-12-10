@@ -1,0 +1,82 @@
+// Track: VerifyThis 2023 Challenge 3 — Versioned LL/SC Nonblocking Queue (SAFE)
+// Provenance: Clean-room MIT Taut port of VerifyThis 2023 Challenge 3 (LL/SC ABA-free queue).
+// License: MIT
+
+import std.verify
+
+pub enum LlscEv {
+    P0Load
+    P0SCEnq
+    C0Load
+    C0SCDeq
+}
+
+pub enum LlscRej {
+    Stale
+}
+
+pub record LlscState {
+    count Int
+    ver Int
+    p_obs_ver Int
+    p_loaded Bool
+    c_obs_ver Int
+    c_loaded Bool
+    enq_total Int
+    deq_total Int
+    where 0 <= count && count <= 3 && 0 <= ver && ver <= 8
+        && 0 <= p_obs_ver && p_obs_ver <= 8 && 0 <= c_obs_ver && c_obs_ver <= 8
+        && 0 <= enq_total && enq_total <= 8 && 0 <= deq_total && deq_total <= 8
+}
+
+pub pure fn init_llsc() LlscState {
+    LlscState {
+        count = 0, ver = 0, p_obs_ver = 0, p_loaded = false,
+        c_obs_ver = 0, c_loaded = false, enq_total = 0, deq_total = 0
+    }
+}
+
+pub pure fn llsc_evs(_s LlscState) List[LlscEv] {
+    [P0Load, P0SCEnq, C0Load, C0SCDeq]
+}
+
+// Conservation: exact element balance `count == enq_total - deq_total` and `0 <= count <= 3`!
+pub pure fn inv_llsc_conservation(s LlscState) Bool {
+    s.count == s.enq_total - s.deq_total && s.deq_total <= s.enq_total
+}
+
+@verify.model_check(
+    name = "verifythis_2023_llsc_queue",
+    init = init_llsc,
+    events = llsc_evs,
+    invariants = [inv_llsc_conservation],
+    max_states = 512
+)
+impl StateMachine for LlscState {
+    type Event = LlscEv
+    type Rejection = LlscRej
+
+    pub pure fn step(self, ev LlscEv) Result[LlscState, LlscRej] {
+        match ev {
+            P0Load => if !self.p_loaded && self.ver < 8 {
+                Ok(LlscState { ..self, p_obs_ver = self.ver, p_loaded = true })
+            } else { Err(Stale) }
+            P0SCEnq => if self.p_loaded && self.p_obs_ver == self.ver && self.count < 3 && self.ver < 8 && self.enq_total < 8 {
+                Ok(LlscState { ..self, count = self.count + 1, ver = self.ver + 1, p_loaded = false, enq_total = self.enq_total + 1 })
+            } else if self.p_loaded && self.p_obs_ver != self.ver {
+                // SC fails cleanly on stale version!
+                Ok(LlscState { ..self, p_loaded = false })
+            } else { Err(Stale) }
+            C0Load => if !self.c_loaded && self.ver < 8 {
+                Ok(LlscState { ..self, c_obs_ver = self.ver, c_loaded = true })
+            } else { Err(Stale) }
+            C0SCDeq => if self.c_loaded && self.c_obs_ver == self.ver && self.count > 0 && self.ver < 8 && self.deq_total < 8 {
+                Ok(LlscState { ..self, count = self.count - 1, ver = self.ver + 1, c_loaded = false, deq_total = self.deq_total + 1 })
+            } else if self.c_loaded && self.c_obs_ver != self.ver {
+                Ok(LlscState { ..self, c_loaded = false })
+            } else { Err(Stale) }
+        }
+    }
+}
+
+pub fn main() Int { 0 }

@@ -1,0 +1,54 @@
+{
+  "cluster": "taut-jepsen",
+  "phases": {
+    "phase1_baseline": {
+      "leader": 1,
+      "term": 9,
+      "acked": 10
+    },
+    "phase2_partition": {
+      "isolated_leader": 1,
+      "new_leader": 0,
+      "old_term": 9,
+      "new_term": 10,
+      "isolated_write_err": "NoQuorum(term=9)",
+      "isolated_read_err": "NoQuorum(acks=1, need=2)",
+      "majority_acked": 10,
+      "stale_epoch_rejected": true
+    },
+    "phase3_heal": {
+      "converged": true,
+      "old_leader_stepped_down": true,
+      "keys": 20
+    },
+    "phase4_asymmetric": {
+      "leader": 2,
+      "dropped_peer": 1,
+      "acked": 5,
+      "leader_redirects": 1
+    },
+    "phase5_sigkill_recovery": {
+      "compacted_snapshot_index": 25,
+      "killed_leader": 2,
+      "old_pod_uid": "b19c4ae4-a73b-431d-a3e0-d74c3655f033",
+      "new_pod_uid": "5afc0489-509c-49de-b7ac-a2feb3bbd7b6",
+      "pod_recreated": true,
+      "new_leader": 2,
+      "new_term": 13,
+      "post_kill_acked": 5,
+      "wal_pvc_recovered_and_converged": true
+    }
+  },
+  "invariants": {
+    "distinct_k3s_nodes": 3,
+    "total_acknowledged_writes": 30,
+    "lost_acknowledged_writes": 0,
+    "split_brain_commits": 0,
+    "stale_linearizable_reads": 0,
+    "stale_epoch_commits": 0,
+    "all_3_nodes_byte_identical_kv": true,
+    "final_commit_index": 30,
+    "final_term": 13,
+    "elapsed_sec": 91.25
+  }
+}

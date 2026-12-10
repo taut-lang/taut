@@ -1,0 +1,68 @@
+// Track: VerifyThis 2017 Challenge 1 — Pair Insertion Sort (SAFE)
+// Provenance: Clean-room MIT Taut port of VerifyThis 2017 Challenge 1 (`pair_insertion_sort`).
+// License: MIT
+
+pub type Elem = Int where -100000 <= self && self <= 100000
+
+pub pure fn pair_insertion_sort(xs List[Elem]) List[Elem]
+    requires len(xs) <= 2000
+    ensures len(result) == len(xs)
+{
+    var a = xs
+    let n = len(a)
+    var i = 0
+    while i + 1 < n
+        invariant 0 <= i && i <= n
+        invariant len(a) == n
+        decreases n - i
+    {
+        let x0 = a[i]
+        let x1 = a[i + 1]
+        let lo = if x0 <= x1 { x0 } else { x1 }
+        let hi = if x0 <= x1 { x1 } else { x0 }
+        ghost {
+            assert lo <= hi
+        }
+        var j = i - 1
+        while j >= 0 && a[j] > hi
+            invariant -1 <= j && j <= i - 1
+            invariant len(a) == n
+            decreases j + 1
+        {
+            a[j + 2] = a[j]
+            j -= 1
+        }
+        a[j + 2] = hi
+        while j >= 0 && a[j] > lo
+            invariant -1 <= j && j <= i - 1
+            invariant len(a) == n
+            decreases j + 1
+        {
+            a[j + 1] = a[j]
+            j -= 1
+        }
+        a[j + 1] = lo
+        i += 2
+    }
+    if i < n {
+        let key = a[i]
+        var j = i - 1
+        while j >= 0 && a[j] > key
+            invariant -1 <= j && j <= i - 1
+            invariant len(a) == n
+            decreases j + 1
+        {
+            a[j + 1] = a[j]
+            j -= 1
+        }
+        a[j + 1] = key
+    }
+    a
+}
+
+pub fn main() Int {
+    let xs List[Elem] = [9, 3, 7, 1, 5, 2, 8]
+    let s = pair_insertion_sort(xs)
+    assert len(s) == 7 && s[0] == 1 && s[1] == 2 && s[6] == 9
+    0
+}

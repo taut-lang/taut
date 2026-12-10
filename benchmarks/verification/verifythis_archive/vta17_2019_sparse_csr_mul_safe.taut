@@ -1,0 +1,59 @@
+// Track: VerifyThis 2019 Challenge 3 — Sparse Matrix CSR SpMV Bounds (SAFE)
+// Provenance: Clean-room MIT Taut port of VerifyThis 2019 Challenge 3 (CSR SpMV).
+// License: MIT
+
+pub type CsrVal = Int where -1000 <= self && self <= 1000
+pub type RowOff = Int where 0 <= self && self <= 4096
+pub type ColIdx = Int where 0 <= self && self <= 511
+
+pub pure fn csr_spmv(
+    row_ptr List[RowOff],
+    col_idx List[ColIdx],
+    vals List[CsrVal],
+    vec List[CsrVal]
+) List[Int]
+    requires len(row_ptr) >= 1 && len(row_ptr) <= 512
+    requires len(col_idx) == len(vals) && len(vals) <= 4096
+    requires len(vec) >= 1 && len(vec) <= 512
+    ensures len(result) == len(row_ptr) - 1
+{
+    let nrows = len(row_ptr) - 1
+    let nnz = len(vals)
+    let nv = len(vec)
+    var out List[Int] = []
+    var r = 0
+    while r < nrows
+        invariant 0 <= r && r <= nrows && len(out) == r
+        decreases nrows - r
+    {
+        let s0 = row_ptr[r]
+        let e0 = row_ptr[r + 1]
+        let start = if s0 <= nnz { s0 } else { nnz }
+        let end = if e0 <= nnz { if e0 >= start { e0 } else { start } } else { nnz }
+        var acc = 0
+        var k = start
+        while k < end
+            invariant start <= k && k <= end && end <= nnz
+            invariant -1000000 * (k - start) <= acc && acc <= 1000000 * (k - start)
+            decreases end - k
+        {
+            let c = col_idx[k]
+            let prod = if c < nv { vals[k] * vec[c] } else { 0 }
+            acc = acc + prod
+            k += 1
+        }
+        out.push(acc)
+        r += 1
+    }
+    out
+}
+
+pub fn main() Int {
+    let rp List[RowOff] = [0, 1, 2]
+    let ci List[ColIdx] = [0, 1]
+    let vs List[CsrVal] = [2, 3]
+    let x List[CsrVal] = [5, 7]
+    let y = csr_spmv(rp, ci, vs, x)
+    assert len(y) == 2 && y[0] == 10 && y[1] == 21
+    0
+}

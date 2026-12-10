@@ -1,0 +1,26 @@
+// Track: SV-COMP Heap Pointer-Aliasing — Broken DLL Delete Dangling Back-Pointer (UNSAFE)
+// Provenance: Single-fault mutant breaking `prev[next[p]] == p` after node deletion.
+// License: MIT
+
+pub pure fn dll_delete_dangling_bad(n Int, mid Int) Bool
+    requires 4 <= n && n <= 1024 && 1 <= mid && mid < n - 2
+    ensures result
+{
+    var prev List[Int] = []
+    var next List[Int] = []
+    var i = 0
+    while i < n
+        invariant 0 <= i && i <= n && len(prev) == i && len(next) == i
+        invariant forall k in 0..i: prev[k] == k - 1 && next[k] == k + 1
+        decreases n - i
+    {
+        prev.push(i - 1)
+        next.push(i + 1)
+        i += 1
+    }
+    let p = prev[mid]
+    let q = next[mid]
+    // BUG: updates next[p] = q but forgets prev[q] = p (dangling alias to freed `mid`!)
+    next[p] = q
+    next[p] == q && prev[q] == p
+}

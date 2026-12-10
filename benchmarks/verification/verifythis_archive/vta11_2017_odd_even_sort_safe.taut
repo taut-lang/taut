@@ -1,0 +1,39 @@
+// Track: VerifyThis 2017 Challenge 3 — Odd-Even Transposition Sort (SAFE)
+// Provenance: Clean-room MIT Taut port of VerifyThis 2017 Challenge 3 (`odd_even_sort`).
+// License: MIT
+
+pub pure fn odd_even_sort(xs List[Int]) List[Int]
+    requires len(xs) <= 500
+    ensures len(result) == len(xs)
+{
+    var a = xs
+    let n = len(a)
+    var phase = 0
+    while phase < n
+        invariant 0 <= phase && phase <= n
+        invariant len(a) == n
+        decreases n - phase
+    {
+        var i = phase % 2
+        while i + 1 < n
+            invariant 0 <= i && i <= n
+            invariant len(a) == n
+            decreases n - i
+        {
+            if a[i] > a[i + 1] {
+                let t = a[i]
+                a[i] = a[i + 1]
+                a[i + 1] = t
+            }
+            i += 2
+        }
+        phase += 1
+    }
+    a
+}
+
+pub fn main() Int {
+    let r = odd_even_sort([5, 1, 4, 2, 8, 0])
+    assert len(r) == 6 && r[0] == 0 && r[5] == 8
+    0
+}

@@ -1,0 +1,66 @@
+// Track: SV-COMP Heap Concurrency — Michael-Scott Nonblocking Queue Sentinel & Conservation (SAFE)
+// Provenance: Clean-room MIT Taut model of Michael & Scott (PODC 1996) queue two-step enqueue/tail-help.
+// License: MIT
+
+import std.verify
+
+pub enum MsEv {
+    EnqLinkNext
+    EnqSwingTail
+    DeqAdvanceHead
+}
+
+pub enum MsRej {
+    Blocked
+}
+
+pub record MsState {
+    head Int
+    tail Int
+    real_tail Int
+    where 0 <= head && head <= tail && tail <= real_tail && real_tail <= 5 && real_tail - tail <= 1
+}
+
+pub pure fn init_ms() MsState {
+    MsState { head = 0, tail = 0, real_tail = 0 }
+}
+
+pub pure fn ms_evs(_s MsState) List[MsEv] {
+    [EnqLinkNext, EnqSwingTail, DeqAdvanceHead]
+}
+
+// Michael-Scott structural invariant: head NEVER passes real_tail, and lagging tail lags by at most 1!
+pub pure fn inv_ms_queue(s MsState) Bool {
+    s.head <= s.tail && s.tail <= s.real_tail && s.real_tail - s.tail <= 1
+}
+
+@verify.model_check(
+    name = "svcomp_ms_queue_safe",
+    init = init_ms,
+    events = ms_evs,
+    invariants = [inv_ms_queue],
+    max_states = 256
+)
+impl StateMachine for MsState {
+    type Event = MsEv
+    type Rejection = MsRej
+
+    pub pure fn step(self, ev MsEv) Result[MsState, MsRej] {
+        match ev {
+            // Step 1 of enqueue: CAS(tail.next, NULL, new_node) when tail is caught up
+            EnqLinkNext => if self.tail == self.real_tail && self.real_tail < 5 {
+                Ok(MsState { ..self, real_tail = self.real_tail + 1 })
+            } else { Err(Blocked) }
+            // Step 2 (or helper thread): swing tail pointer forward to real_tail
+            EnqSwingTail => if self.tail < self.real_tail {
+                Ok(MsState { ..self, tail = self.real_tail })
+            } else { Err(Blocked) }
+            // Dequeue: if head == tail && tail < real_tail, must help advance tail first; else pop head!
+            DeqAdvanceHead => if self.head < self.tail {
+                Ok(MsState { ..self, head = self.head + 1 })
+            } else { Err(Blocked) }
+        }
+    }
+}
+
+pub fn main() Int { 0 }

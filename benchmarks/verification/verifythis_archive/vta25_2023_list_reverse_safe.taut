@@ -1,0 +1,29 @@
+// Track: VerifyThis 2023 Challenge 1 — List Reversal Mirror Specification (SAFE)
+// Provenance: Clean-room MIT Taut port of VerifyThis 2023 Challenge 1 (`list_reverse`).
+// License: MIT
+
+pub pure fn reverse_exact(xs List[Int]) List[Int]
+    requires len(xs) <= 10000
+    ensures len(result) == len(xs)
+    ensures forall k in 0..len(xs): result[k] == xs[len(xs) - 1 - k]
+{
+    let n = len(xs)
+    var out List[Int] = []
+    var i = 0
+    while i < n
+        invariant 0 <= i && i <= n
+        invariant len(out) == i
+        invariant forall k in 0..i: out[k] == xs[n - 1 - k]
+        decreases n - i
+    {
+        out.push(xs[n - 1 - i])
+        i += 1
+    }
+    out
+}
+
+pub fn main() Int {
+    let r = reverse_exact([10, 20, 30, 40])
+    assert r[0] == 40 && r[3] == 10
+    0
+}

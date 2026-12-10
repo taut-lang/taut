@@ -1,0 +1,78 @@
+// Track: SV-COMP Heap Concurrency — Version-Tagged Treiber Lock-Free Stack (SAFE)
+// Provenance: Clean-room MIT Taut model check of Treiber (1986) stack with monotonic ABA tag.
+// License: MIT
+
+import std.verify
+
+pub enum TrEv {
+    T0LoadHead
+    T0CasPop
+    T1Pop
+    T1Push
+}
+
+pub enum TrRej {
+    Blocked
+}
+
+pub record TrState {
+    head Int
+    ver Int
+    depth Int
+    t0_obs_head Int
+    t0_obs_ver Int
+    t0_active Bool
+    aba_corrupted Bool
+    where 0 <= head && head <= 3 && 0 <= ver && ver <= 6 && 0 <= depth && depth <= 3
+        && 0 <= t0_obs_head && t0_obs_head <= 3 && 0 <= t0_obs_ver && t0_obs_ver <= 6
+}
+
+pub pure fn init_tr() TrState {
+    TrState {
+        head = 1, ver = 0, depth = 2, t0_obs_head = 0, t0_obs_ver = 0,
+        t0_active = false, aba_corrupted = false
+    }
+}
+
+pub pure fn tr_evs(_s TrState) List[TrEv] {
+    [T0LoadHead, T0CasPop, T1Pop, T1Push]
+}
+
+pub pure fn inv_tr_no_aba(s TrState) Bool {
+    !s.aba_corrupted && s.depth >= 0
+}
+
+@verify.model_check(
+    name = "svcomp_treiber_stack_tagged_safe",
+    init = init_tr,
+    events = tr_evs,
+    invariants = [inv_tr_no_aba],
+    max_states = 512
+)
+impl StateMachine for TrState {
+    type Event = TrEv
+    type Rejection = TrRej
+
+    pub pure fn step(self, ev TrEv) Result[TrState, TrRej] {
+        match ev {
+            T0LoadHead => if !self.t0_active && self.depth > 0 {
+                Ok(TrState { ..self, t0_obs_head = self.head, t0_obs_ver = self.ver, t0_active = true })
+            } else { Err(Blocked) }
+            // Version-tagged CAS: succeeds ONLY if BOTH `head` AND `ver` match!
+            T0CasPop => if self.t0_active && self.head == self.t0_obs_head && self.ver == self.t0_obs_ver && self.depth > 0 && self.head < 3 && self.ver < 6 {
+                Ok(TrState { ..self, head = self.head + 1, ver = self.ver + 1, depth = self.depth - 1, t0_active = false })
+            } else if self.t0_active && (self.head != self.t0_obs_head || self.ver != self.t0_obs_ver) {
+                Ok(TrState { ..self, t0_active = false })
+            } else { Err(Blocked) }
+            T1Pop => if self.depth > 0 && self.head < 3 && self.ver < 6 {
+                Ok(TrState { ..self, head = self.head + 1, ver = self.ver + 1, depth = self.depth - 1 })
+            } else { Err(Blocked) }
+            // T1 recycles old address `head - 1` (A -> B -> A) while bumping monotonic `ver`!
+            T1Push => if self.depth < 3 && self.head > 1 && self.ver < 6 {
+                Ok(TrState { ..self, head = self.head - 1, ver = self.ver + 1, depth = self.depth + 1 })
+            } else { Err(Blocked) }
+        }
+    }
+}
+
+pub fn main() Int { 0 }

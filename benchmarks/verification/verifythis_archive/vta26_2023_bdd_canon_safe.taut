@@ -1,0 +1,35 @@
+// Track: VerifyThis 2023 Challenge 2 — Reduced Ordered BDD Canonical Node Construction (SAFE)
+// Provenance: Clean-room MIT Taut port of VerifyThis 2023 Challenge 2 (`ROBDD mk`).
+// License: MIT
+
+pub record BddMkRes {
+    node_id Int
+    vars List[Int]
+    where 0 <= node_id && node_id < len(vars) && len(vars) <= 2049
+}
+
+// Terminal nodes: 0 = False, 1 = True; internal nodes live at indices 2..
+pub pure fn robdd_mk(vars List[Int], v Int, lo Int, hi Int) BddMkRes
+    requires len(vars) >= 2 && len(vars) <= 2048
+    requires 0 <= lo && lo < len(vars) && 0 <= hi && hi < len(vars)
+    requires v >= 1
+    ensures (lo != hi) || (result.node_id == lo && len(result.vars) == len(vars))
+    ensures (lo == hi) || (result.node_id == len(vars) && len(result.vars) == len(vars) + 1)
+{
+    if lo == hi {
+        return BddMkRes { node_id = lo, vars = vars }
+    }
+    var next_vars = vars
+    let nid = len(next_vars)
+    next_vars.push(v)
+    BddMkRes { node_id = nid, vars = next_vars }
+}
+
+pub fn main() Int {
+    let vars = [0, 0]
+    let r1 = robdd_mk(vars, 3, 0, 1)
+    assert r1.node_id == 2 && len(r1.vars) == 3
+    let r2 = robdd_mk(r1.vars, 2, 2, 2)
+    assert r2.node_id == 2 && len(r2.vars) == 3
+    0
+}

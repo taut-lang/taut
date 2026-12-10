@@ -22,6 +22,7 @@ Usage:
 from __future__ import annotations
 
 import argparse
+import concurrent.futures
 import json
 import os
 import re
@@ -269,13 +270,15 @@ def normalize_for_drift_check(md: str) -> str:
             or line.startswith("| `systems` |")
             or line.startswith("| `advanced` |")
             or line.startswith("| `standards` |")
+            or line.startswith("| `verifythis_archive` |")
+            or line.startswith("| `svcomp_heap_wmm` |")
         ):
             # Track row: keep tasks, score, wrong_true, mean_annotation_ratio exact; mask L0Fast %
             parts = line.split("|")
             if len(parts) >= 7:
                 parts[5] = " <PCT>% "
                 line = "|".join(parts)
-        elif re.match(r"^\| `(vt|sv|sys|adv|std)\d+` \|", line):
+        elif re.match(r"^\| `(vt|sv|sys|adv|std|vta|hw)\d+` \|", line):
             # Per-task row: keep L0 exact, mask L1 count after `/`
             parts = line.split("|")
             if len(parts) >= 11:
@@ -292,6 +295,7 @@ def main() -> int:
     ap.add_argument("--check", action="store_true", help="Fail if any task fails or SCOREBOARD.md drifted")
     ap.add_argument("--skip-kernels", action="store_true", help="Skip dual-kernel proof audit")
     ap.add_argument("--skip-mir", action="store_true", help="Skip MIR runtime execution of SAFE mains")
+    ap.add_argument("--jobs", type=int, default=min(8, os.cpu_count() or 4), help="Parallel worker threads")
     args = ap.parse_args()
 
     taut_bin = find_taut_bin(args.taut_bin)
@@ -302,10 +306,14 @@ def main() -> int:
     base_env["TAUT_NO_CACHE"] = "1"
     base_env["TAUT_NO_DISK_CACHE"] = "1"
 
-    results = [
-        run_task(taut_bin, t, base_env, audit_kernels=not args.skip_kernels, run_mir=not args.skip_mir)
-        for t in tasks
-    ]
+    def _eval_one(t: dict[str, Any]) -> dict[str, Any]:
+        return run_task(taut_bin, t, base_env, audit_kernels=not args.skip_kernels, run_mir=not args.skip_mir)
+
+    if args.jobs <= 1:
+        results = [_eval_one(t) for t in tasks]
+    else:
+        with concurrent.futures.ThreadPoolExecutor(max_workers=args.jobs) as pool:
+            results = list(pool.map(_eval_one, tasks))
 
     safe_res = [r for r in results if r["expected"] == "SAFE"]
     unsafe_res = [r for r in results if r["expected"] == "UNSAFE"]
@@ -333,7 +341,15 @@ def main() -> int:
     latencies = sorted(r["elapsed_ms"] for r in results)
 
     tracks: dict[str, Any] = {}
-    for tr in ("verifythis", "svcomp", "systems", "advanced", "standards"):
+    for tr in (
+        "verifythis",
+        "svcomp",
+        "systems",
+        "advanced",
+        "standards",
+        "verifythis_archive",
+        "svcomp_heap_wmm",
+    ):
         tr_all = [r for r in results if r["track"] == tr]
         tr_safe = [r for r in tr_all if r["expected"] == "SAFE"]
         tr_unsafe = [r for r in tr_all if r["expected"] == "UNSAFE"]

@@ -1,0 +1,64 @@
+// Track: SV-COMP Weak-Memory Concurrency (x86-TSO) — Unfenced Dekker Broken by Store Buffer (UNSAFE)
+// Provenance: Classic SV-COMP `pthread-wmm/dekker_tso` counterexample without MFENCE!
+// License: MIT
+
+import std.verify
+
+pub enum DekBadEv {
+    T0BufWant
+    T0Drain
+    T0Enter
+    T1BufWant
+    T1Drain
+    T1Enter
+}
+
+pub enum DekBadRej {
+    Blocked
+}
+
+pub record DekBadState {
+    w0 Bool
+    w1 Bool
+    sb0 Bool
+    sb1 Bool
+    pc0 Int
+    pc1 Int
+    where 0 <= pc0 && pc0 <= 2 && 0 <= pc1 && pc1 <= 2
+}
+
+pub pure fn init_dek_bad() DekBadState {
+    DekBadState { w0 = false, w1 = false, sb0 = false, sb1 = false, pc0 = 0, pc1 = 0 }
+}
+
+pub pure fn dek_bad_evs(_s DekBadState) List[DekBadEv] {
+    [T0BufWant, T0Drain, T0Enter, T1BufWant, T1Drain, T1Enter]
+}
+
+pub pure fn inv_dek_bad_mutex(s DekBadState) Bool {
+    !(s.pc0 == 2 && s.pc1 == 2)
+}
+
+@verify.model_check(
+    name = "svcomp_wmm_dekker_unfenced_unsafe",
+    init = init_dek_bad,
+    events = dek_bad_evs,
+    invariants = [inv_dek_bad_mutex],
+    max_states = 256
+)
+impl StateMachine for DekBadState {
+    type Event = DekBadEv
+    type Rejection = DekBadRej
+
+    pub pure fn step(self, ev DekBadEv) Result[DekBadState, DekBadRej] {
+        match ev {
+            T0BufWant => if self.pc0 == 0 && !self.sb0 { Ok(DekBadState { ..self, sb0 = true, pc0 = 1 }) } else { Err(Blocked) }
+            T0Drain => if self.sb0 { Ok(DekBadState { ..self, w0 = true, sb0 = false }) } else { Err(Blocked) }
+            // BUG: no MFENCE before reading peer's `w1`, so both threads observe `false` and enter CS!
+            T0Enter => if self.pc0 == 1 && !self.w1 { Ok(DekBadState { ..self, pc0 = 2 }) } else { Err(Blocked) }
+            T1BufWant => if self.pc1 == 0 && !self.sb1 { Ok(DekBadState { ..self, sb1 = true, pc1 = 1 }) } else { Err(Blocked) }
+            T1Drain => if self.sb1 { Ok(DekBadState { ..self, w1 = true, sb1 = false }) } else { Err(Blocked) }
+            T1Enter => if self.pc1 == 1 && !self.w0 { Ok(DekBadState { ..self, pc1 = 2 }) } else { Err(Blocked) }
+        }
+    }
+}

@@ -120,6 +120,7 @@ const OP_ATOMIC_LOAD: u16 = 90;
 const OP_ATOMIC_STORE: u16 = 91;
 const OP_ATOMIC_ADD: u16 = 92;
 const OP_ATOMIC_CAS: u16 = 93;
+const OP_INTRIN: u16 = 96;
 
 const SCOPE_THREAD: u16 = 0;
 const SCOPE_WARP: u16 = 1;
@@ -1210,6 +1211,45 @@ pub fn encode_kir_text_to_kbc(src: &str) -> Result<Vec<u8>, String> {
                             code = parse_int_lit(ct.text)? as i32;
                         }
                         vid = f.emit(make_inst(OP_TRAP, 0, TY_VOID, 0, code, 0));
+                    }
+                    "intrin" => {
+                        if nparts < 2 {
+                            return Err(format!("kbc line {}: expected intrin.<name>[.<flags>][.<ty>]", op_tok.line));
+                        }
+                        let (iid, arity) = match parts[1] {
+                            "clz" => (10u16, 1usize),
+                            "ctz" => (11u16, 1usize),
+                            "popcnt" => (12u16, 1usize),
+                            "bitrev" => (13u16, 1usize),
+                            "bswap" => (14u16, 1usize),
+                            "rotl" => (15u16, 2usize),
+                            "rotr" => (16u16, 2usize),
+                            "abs" => (23u16, 1usize),
+                            "fsqrt" => (31u16, 1usize),
+                            "fabs" => (32u16, 1usize),
+                            "v128_cmpeq_mask16" => (76u16, 2usize),
+                            other => return Err(format!("kbc line {}: unsupported intrin `{}`", op_tok.line, other)),
+                        };
+                        let mut ty = TY_VOID;
+                        let mut flags = 0u16;
+                        if nparts >= 3 {
+                            if let Some(last_ty) = parse_type_name(parts[nparts - 1]) {
+                                ty = last_ty;
+                                flags = parse_flags_slice(&parts[2..nparts - 1], op_tok.line)?;
+                            } else {
+                                flags = parse_flags_slice(&parts[2..nparts], op_tok.line)?;
+                            }
+                        }
+                        let mut ivals = Vec::with_capacity(arity);
+                        for ai in 0..arity {
+                            if ai > 0 {
+                                expect_tok(&toks, &mut pos, TokKind::Comma, "`,`")?;
+                            }
+                            let rt = expect_tok(&toks, &mut pos, TokKind::Reg, "intrinsic operand `%v`")?;
+                            ivals.push(resolve_reg(&reg_map, rt.text, rt.line)?);
+                        }
+                        let pstart = f.push_args(&ivals);
+                        vid = f.emit(make_inst(OP_INTRIN, flags, ty, iid, pstart, ivals.len() as i32));
                     }
                     "unreachable" => {
                         vid = f.emit(make_inst(OP_UNREACHABLE, 0, TY_VOID, 0, 0, 0));

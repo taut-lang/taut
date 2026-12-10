@@ -1,0 +1,62 @@
+// Track: SV-COMP Weak-Memory Concurrency (ARMv8/C11) — Load-Buffering (LB) Relaxed (UNSAFE)
+// Provenance: Clean-room MIT Taut model of ARMv8/Power relaxed LB allowing store-before-load reorder (`r0==1 && r1==1`).
+// License: MIT
+
+import std.verify
+
+pub enum LbBadEv {
+    T0LoadX
+    T0SpecStoreY
+    T1LoadY
+    T1SpecStoreX
+}
+
+pub enum LbBadRej {
+    Blocked
+}
+
+pub record LbBadState {
+    x Int
+    y Int
+    done_l0 Bool
+    done_s0 Bool
+    done_l1 Bool
+    done_s1 Bool
+    r0 Int
+    r1 Int
+    where 0 <= x && x <= 1 && 0 <= y && y <= 1 && -1 <= r0 && r0 <= 1 && -1 <= r1 && r1 <= 1
+}
+
+pub pure fn init_lb_bad() LbBadState {
+    LbBadState { x = 0, y = 0, done_l0 = false, done_s0 = false, done_l1 = false, done_s1 = false, r0 = -1, r1 = -1 }
+}
+
+pub pure fn lb_bad_evs(_s LbBadState) List[LbBadEv] {
+    [T0LoadX, T0SpecStoreY, T1LoadY, T1SpecStoreX]
+}
+
+pub pure fn inv_lb_bad(s LbBadState) Bool {
+    !(s.r0 == 1 && s.r1 == 1)
+}
+
+@verify.model_check(
+    name = "svcomp_wmm_arm_lb_relaxed_unsafe",
+    init = init_lb_bad,
+    events = lb_bad_evs,
+    invariants = [inv_lb_bad],
+    max_states = 128
+)
+impl StateMachine for LbBadState {
+    type Event = LbBadEv
+    type Rejection = LbBadRej
+
+    pub pure fn step(self, ev LbBadEv) Result[LbBadState, LbBadRej] {
+        match ev {
+            // Relaxed model permits independent store `y=1` to commit before load `r0=x`!
+            T0LoadX => if !self.done_l0 { Ok(LbBadState { ..self, r0 = self.x, done_l0 = true }) } else { Err(Blocked) }
+            T0SpecStoreY => if !self.done_s0 { Ok(LbBadState { ..self, y = 1, done_s0 = true }) } else { Err(Blocked) }
+            T1LoadY => if !self.done_l1 { Ok(LbBadState { ..self, r1 = self.y, done_l1 = true }) } else { Err(Blocked) }
+            T1SpecStoreX => if !self.done_s1 { Ok(LbBadState { ..self, x = 1, done_s1 = true }) } else { Err(Blocked) }
+        }
+    }
+}

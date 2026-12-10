@@ -1,0 +1,36 @@
+// Track: VerifyThis 2024 Challenge 1 — Rope Weight Invariant & Character Lookup (SAFE)
+// Provenance: Clean-room MIT Taut port of VerifyThis 2024 Challenge 1 (`Rope` concat/index).
+// License: MIT
+
+pub record RopeSplit {
+    left List[Int]
+    right List[Int]
+    weight Int
+    where weight == len(left) && len(left) <= 10000 && len(right) <= 10000
+}
+
+pub pure fn rope_concat(l List[Int], r List[Int]) RopeSplit
+    requires len(l) <= 10000 && len(r) <= 10000
+    ensures result.weight == len(l)
+    ensures len(result.left) + len(result.right) == len(l) + len(r)
+{
+    RopeSplit { left = l, right = r, weight = len(l) }
+}
+
+pub pure fn rope_get(rp RopeSplit, idx Int) Int
+    requires 0 <= idx && idx < len(rp.left) + len(rp.right)
+    ensures (!(idx < rp.weight) || result == rp.left[idx])
+        && (!(idx >= rp.weight) || result == rp.right[idx - rp.weight])
+{
+    if idx < rp.weight {
+        rp.left[idx]
+    } else {
+        rp.right[idx - rp.weight]
+    }
+}
+
+pub fn main() Int {
+    let rp = rope_concat([10, 20], [30, 40, 50])
+    assert rope_get(rp, 0) == 10 && rope_get(rp, 3) == 40
+    0
+}

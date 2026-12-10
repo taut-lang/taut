@@ -1,0 +1,59 @@
+// Track: VerifyThis 2024 Challenge 3 — Broken Work-Stealing Double-Take Race (UNSAFE)
+// Provenance: Single-fault mutant letting thief steal on `top <= bot` (off-by-one empty steal!).
+// License: MIT
+
+import std.verify
+
+pub enum WsBadEv {
+    Push
+    Steal
+}
+
+pub enum WsBadRej {
+    Blocked
+}
+
+pub record WsBadState {
+    top Int
+    bot Int
+    pushed Int
+    taken Int
+    where 0 <= top && top <= 4 && 0 <= bot && bot <= 4
+        && 0 <= pushed && pushed <= 4 && 0 <= taken && taken <= 4
+}
+
+pub pure fn init_ws_bad() WsBadState {
+    WsBadState { top = 0, bot = 0, pushed = 0, taken = 0 }
+}
+
+pub pure fn ws_bad_evs(_s WsBadState) List[WsBadEv] {
+    [Push, Steal]
+}
+
+pub pure fn inv_ws_bad(s WsBadState) Bool {
+    s.taken <= s.pushed
+}
+
+@verify.model_check(
+    name = "verifythis_2024_work_stealing_race_unsafe",
+    init = init_ws_bad,
+    events = ws_bad_evs,
+    invariants = [inv_ws_bad],
+    max_states = 128
+)
+impl StateMachine for WsBadState {
+    type Event = WsBadEv
+    type Rejection = WsBadRej
+
+    pub pure fn step(self, ev WsBadEv) Result[WsBadState, WsBadRej] {
+        match ev {
+            Push => if self.bot < 4 && self.pushed < 4 {
+                Ok(WsBadState { ..self, bot = self.bot + 1, pushed = self.pushed + 1 })
+            } else { Err(Blocked) }
+            // BUG: allows stealing when top == bot (empty deque!), violating taken <= pushed!
+            Steal => if self.top <= self.bot && self.top < 4 && self.taken < 4 {
+                Ok(WsBadState { ..self, top = self.top + 1, taken = self.taken + 1 })
+            } else { Err(Blocked) }
+        }
+    }
+}

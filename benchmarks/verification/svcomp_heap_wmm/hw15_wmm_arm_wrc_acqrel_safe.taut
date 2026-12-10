@@ -1,0 +1,79 @@
+// Track: SV-COMP Weak-Memory Concurrency (ARMv8/C11) — 3-Thread WRC Causality Acq-Rel (SAFE)
+// Provenance: Clean-room MIT Taut model of Alglave et al. 3-thread WRC cumulativeness under Release-Acquire.
+// License: MIT
+
+import std.verify
+
+pub enum WrcSafeEv {
+    T0StoreRelX
+    T1LoadAcqX
+    T1StoreRelY
+    T2LoadAcqY
+    T2LoadX
+}
+
+pub enum WrcSafeRej {
+    Blocked
+}
+
+// T0: x=1(rel); T1: if x==1(acq) y=1(rel); T2: r1=y(acq); r2=x -> forbids r1==1 && r2==0!
+pub record WrcSafeState {
+    x_vis1 Int
+    x_vis2 Int
+    y_vis2 Int
+    pc0 Int
+    pc1 Int
+    pc2 Int
+    r1 Int
+    r2 Int
+    where 0 <= x_vis1 && x_vis1 <= 1 && 0 <= x_vis2 && x_vis2 <= 1 && 0 <= y_vis2 && y_vis2 <= 1
+        && 0 <= pc0 && pc0 <= 1 && 0 <= pc1 && pc1 <= 2 && 0 <= pc2 && pc2 <= 2
+        && -1 <= r1 && r1 <= 1 && -1 <= r2 && r2 <= 1
+}
+
+pub pure fn init_wrc_safe() WrcSafeState {
+    WrcSafeState { x_vis1 = 0, x_vis2 = 0, y_vis2 = 0, pc0 = 0, pc1 = 0, pc2 = 0, r1 = -1, r2 = -1 }
+}
+
+pub pure fn wrc_safe_evs(_s WrcSafeState) List[WrcSafeEv] {
+    [T0StoreRelX, T1LoadAcqX, T1StoreRelY, T2LoadAcqY, T2LoadX]
+}
+
+pub pure fn inv_wrc_causal(s WrcSafeState) Bool {
+    !(s.pc2 == 2 && s.r1 == 1 && s.r2 == 0)
+}
+
+@verify.model_check(
+    name = "svcomp_wmm_arm_wrc_acqrel_safe",
+    init = init_wrc_safe,
+    events = wrc_safe_evs,
+    invariants = [inv_wrc_causal],
+    max_states = 128
+)
+impl StateMachine for WrcSafeState {
+    type Event = WrcSafeEv
+    type Rejection = WrcSafeRej
+
+    pub pure fn step(self, ev WrcSafeEv) Result[WrcSafeState, WrcSafeRej] {
+        match ev {
+            T0StoreRelX => if self.pc0 == 0 {
+                Ok(WrcSafeState { ..self, x_vis1 = 1, pc0 = 1 })
+            } else { Err(Blocked) }
+            T1LoadAcqX => if self.pc1 == 0 && self.x_vis1 == 1 {
+                Ok(WrcSafeState { ..self, pc1 = 1 })
+            } else { Err(Blocked) }
+            // Release-Acquire cumulativeness: T1's STLR y=1 makes T0's prior x=1 visible to T2!
+            T1StoreRelY => if self.pc1 == 1 {
+                Ok(WrcSafeState { ..self, y_vis2 = 1, x_vis2 = 1, pc1 = 2 })
+            } else { Err(Blocked) }
+            T2LoadAcqY => if self.pc2 == 0 {
+                Ok(WrcSafeState { ..self, r1 = self.y_vis2, pc2 = 1 })
+            } else { Err(Blocked) }
+            T2LoadX => if self.pc2 == 1 {
+                Ok(WrcSafeState { ..self, r2 = self.x_vis2, pc2 = 2 })
+            } else { Err(Blocked) }
+        }
+    }
+}
+
+pub fn main() Int { 0 }

@@ -1,0 +1,56 @@
+// Track: VerifyThis 2019 Challenge 2 — Cartesian Tree / All Nearest Smaller Values (SAFE)
+// Provenance: Clean-room MIT Taut port of VerifyThis 2019 Challenge 2 (`left_nearest_smaller`).
+// License: MIT
+
+pub pure fn left_nearest_smaller(xs List[Int]) List[Int]
+    requires len(xs) <= 4096
+    ensures len(result) == len(xs)
+    ensures forall i in 0..len(result): -1 <= result[i] && result[i] < i
+{
+    let n = len(xs)
+    var left List[Int] = []
+    var stack List[Int] = []
+    var z = 0
+    while z < n
+        invariant 0 <= z && z <= n && len(stack) == z
+        decreases n - z
+    {
+        stack.push(0)
+        z += 1
+    }
+    var sp = 0
+    var i = 0
+    while i < n
+        invariant 0 <= i && i <= n
+        invariant len(left) == i && len(stack) == n
+        invariant 0 <= sp && sp <= i
+        invariant forall k in 0..i: -1 <= left[k] && left[k] < k
+        invariant forall s in 0..sp: 0 <= stack[s] && stack[s] < i
+        decreases n - i
+    {
+        while sp > 0 && xs[stack[sp - 1]] >= xs[i]
+            invariant 0 <= sp && sp <= i && len(stack) == n
+            invariant forall s in 0..sp: 0 <= stack[s] && stack[s] < i
+            decreases sp
+        {
+            sp -= 1
+        }
+        let ans = if sp == 0 { -1 } else { stack[sp - 1] }
+        if sp > 0 {
+            ghost {
+                assert 0 <= ans && ans < i && xs[ans] < xs[i]
+            }
+        }
+        left.push(ans)
+        stack[sp] = i
+        sp += 1
+        i += 1
+    }
+    left
+}
+
+pub fn main() Int {
+    let l = left_nearest_smaller([4, 2, 5, 1, 3])
+    assert l[0] == -1 && l[1] == -1 && l[2] == 1 && l[3] == -1 && l[4] == 3
+    0
+}

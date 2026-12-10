@@ -1,0 +1,19 @@
+// Track: VerifyThis 2024 Challenge 2 — Smart Array Copy Missing Bounds Precondition (UNSAFE)
+// Provenance: Single-fault mutant writing `dst + i` without `dst + count <= len(xs)`.
+// License: MIT
+
+pub pure fn arraycopy_oob_bad(xs List[Int], src Int, dst Int, count Int) List[Int]
+    requires len(xs) <= 1000 && 0 <= src && 0 <= dst && 0 <= count && src + count <= len(xs)
+{
+    var a = xs
+    var i = 0
+    while i < count
+        invariant 0 <= i && i <= count && len(a) == len(xs)
+        decreases count - i
+    {
+        // BUG: dst + i may exceed len(a)!
+        a[dst + i] = a[src + i]
+        i += 1
+    }
+    a
+}

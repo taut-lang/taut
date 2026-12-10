@@ -1,0 +1,36 @@
+// Track: SV-COMP Heap Pointer-Aliasing — Doubly-Linked List Splice Symmetry (SAFE)
+// Provenance: Clean-room MIT Taut model of SV-COMP `list-properties/splice` heap pointer aliasing.
+// License: MIT
+
+pub pure fn dll_splice_disjoint(n Int, mid Int) Bool
+    requires 4 <= n && n <= 1024
+    requires 1 <= mid && mid < n - 2
+    ensures result
+{
+    var prev List[Int] = []
+    var next List[Int] = []
+    var i = 0
+    while i < n
+        invariant 0 <= i && i <= n && len(prev) == i && len(next) == i
+        invariant forall k in 0..i: prev[k] == k - 1 && next[k] == k + 1
+        decreases n - i
+    {
+        prev.push(i - 1)
+        next.push(i + 1)
+        i += 1
+    }
+    // Splice node `mid` out of list A and link `mid - 1 <-> mid + 1` with zero dangling alias
+    let p = prev[mid]
+    let q = next[mid]
+    next[p] = q
+    prev[q] = p
+    // Detach `mid` cleanly (no aliasing back to live list)
+    prev[mid] = -1
+    next[mid] = -1
+    next[p] == q && prev[q] == p && prev[mid] == -1 && next[mid] == -1
+}
+
+pub fn main() Int {
+    assert dll_splice_disjoint(10, 4)
+    0
+}

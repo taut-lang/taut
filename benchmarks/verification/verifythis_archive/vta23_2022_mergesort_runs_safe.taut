@@ -1,0 +1,36 @@
+// Track: VerifyThis 2022 Challenge 2 — Natural Mergesort Runs Extraction (SAFE)
+// Provenance: Clean-room MIT Taut port of VerifyThis 2022 Challenge 2 (`find_runs`).
+// License: MIT
+
+pub pure fn find_ascending_runs(xs List[Int]) List[Int]
+    requires len(xs) >= 1 && len(xs) <= 8192
+    ensures len(result) >= 2 && result[0] == 0 && result[len(result) - 1] == len(xs)
+{
+    let n = len(xs)
+    var runs List[Int] = []
+    runs.push(0)
+    var i = 0
+    while i < n
+        invariant 0 <= i && i <= n
+        invariant len(runs) >= 1 && runs[0] == 0 && runs[len(runs) - 1] == i
+        invariant i == 0 || len(runs) >= 2
+        decreases n - i
+    {
+        var j = i + 1
+        while j < n && xs[j - 1] <= xs[j]
+            invariant i + 1 <= j && j <= n
+            decreases n - j
+        {
+            j += 1
+        }
+        runs.push(j)
+        i = j
+    }
+    runs
+}
+
+pub fn main() Int {
+    let r = find_ascending_runs([1, 3, 5, 2, 4, 0])
+    assert len(r) == 4 && r[0] == 0 && r[1] == 3 && r[2] == 5 && r[3] == 6
+    0
+}

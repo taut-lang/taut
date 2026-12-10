@@ -1,0 +1,65 @@
+// Track: VerifyThis 2024 Challenge 3 — Work-Stealing Chase-Lev Deque Protocol (SAFE)
+// Provenance: Clean-room MIT Taut port of VerifyThis 2024 Challenge 3 (owner push/pop vs thief steal).
+// License: MIT
+
+import std.verify
+
+pub enum WsEv {
+    OwnerPush
+    OwnerPop
+    ThiefSteal
+}
+
+pub enum WsRej {
+    EmptyOrFull
+}
+
+pub record WsState {
+    top Int
+    bot Int
+    pushed Int
+    taken Int
+    where 0 <= top && top <= bot && bot <= 4
+        && 0 <= pushed && pushed <= 4 && 0 <= taken && taken <= 4
+}
+
+pub pure fn init_ws() WsState {
+    WsState { top = 0, bot = 0, pushed = 0, taken = 0 }
+}
+
+pub pure fn ws_evs(_s WsState) List[WsEv] {
+    [OwnerPush, OwnerPop, ThiefSteal]
+}
+
+// No lost task, no double-executed task: `(bot - top) + taken == pushed`!
+pub pure fn inv_ws_exact_once(s WsState) Bool {
+    (s.bot - s.top) + s.taken == s.pushed && s.taken <= s.pushed
+}
+
+@verify.model_check(
+    name = "verifythis_2024_work_stealing",
+    init = init_ws,
+    events = ws_evs,
+    invariants = [inv_ws_exact_once],
+    max_states = 256
+)
+impl StateMachine for WsState {
+    type Event = WsEv
+    type Rejection = WsRej
+
+    pub pure fn step(self, ev WsEv) Result[WsState, WsRej] {
+        match ev {
+            OwnerPush => if self.bot < 4 && self.pushed < 4 {
+                Ok(WsState { ..self, bot = self.bot + 1, pushed = self.pushed + 1 })
+            } else { Err(EmptyOrFull) }
+            OwnerPop => if self.bot > self.top && self.taken < 4 {
+                Ok(WsState { ..self, bot = self.bot - 1, taken = self.taken + 1 })
+            } else { Err(EmptyOrFull) }
+            ThiefSteal => if self.top < self.bot && self.taken < 4 {
+                Ok(WsState { ..self, top = self.top + 1, taken = self.taken + 1 })
+            } else { Err(EmptyOrFull) }
+        }
+    }
+}
+
+pub fn main() Int { 0 }

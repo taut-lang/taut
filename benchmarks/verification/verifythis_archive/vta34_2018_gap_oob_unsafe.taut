@@ -1,0 +1,17 @@
+// Track: VerifyThis 2018 Challenge 1 — Gap Buffer Full-Gap Insert OOB (UNSAFE)
+// Provenance: Single-fault mutant omitting `requires g.l < g.r` before writing `buf[g.l]`.
+// License: MIT
+
+pub record GapBufBad {
+    buf List[Int]
+    l Int
+    r Int
+    where 0 <= l && l <= r && r <= len(buf)
+}
+
+pub pure fn gb_insert_unchecked(g GapBufBad, ch Int) GapBufBad {
+    // BUG: when l == r == len(buf), b[g.l] is out of bounds!
+    var b = g.buf
+    b[g.l] = ch
+    GapBufBad { buf = b, l = g.l + 1, r = g.r }
+}

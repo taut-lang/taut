@@ -1,0 +1,87 @@
+// Track: SV-COMP Concurrency — Lamport Bakery Lock Mutual Exclusion (SAFE)
+// Provenance: Clean-room MIT Taut model check of Lamport (1974) Bakery algorithm with lexicographic tie-break.
+// License: MIT
+
+import std.verify
+
+pub enum BakEv {
+    T0ChooseStart
+    T0ChooseDone
+    T0Enter
+    T0Exit
+    T1ChooseStart
+    T1ChooseDone
+    T1Enter
+    T1Exit
+}
+
+pub enum BakRej {
+    Blocked
+}
+
+pub record BakState {
+    c0 Bool
+    c1 Bool
+    n0 Int
+    n1 Int
+    pc0 Int // 0=idle, 1=choosing, 2=waiting, 3=cs
+    pc1 Int
+    where 0 <= n0 && n0 <= 4 && 0 <= n1 && n1 <= 4 && 0 <= pc0 && pc0 <= 3 && 0 <= pc1 && pc1 <= 3
+}
+
+pub pure fn init_bak() BakState {
+    BakState { c0 = false, c1 = false, n0 = 0, n1 = 0, pc0 = 0, pc1 = 0 }
+}
+
+pub pure fn bak_evs(_s BakState) List[BakEv] {
+    [T0ChooseStart, T0ChooseDone, T0Enter, T0Exit, T1ChooseStart, T1ChooseDone, T1Enter, T1Exit]
+}
+
+pub pure fn inv_bak_mutex(s BakState) Bool {
+    !(s.pc0 == 3 && s.pc1 == 3)
+}
+
+@verify.model_check(
+    name = "svcomp_lamport_bakery_safe",
+    init = init_bak,
+    events = bak_evs,
+    invariants = [inv_bak_mutex],
+    max_states = 512
+)
+impl StateMachine for BakState {
+    type Event = BakEv
+    type Rejection = BakRej
+
+    pub pure fn step(self, ev BakEv) Result[BakState, BakRej] {
+        match ev {
+            T0ChooseStart => if self.pc0 == 0 && self.n1 < 4 {
+                Ok(BakState { ..self, c0 = true, pc0 = 1 })
+            } else { Err(Blocked) }
+            T0ChooseDone => if self.pc0 == 1 && self.n1 < 4 {
+                Ok(BakState { ..self, n0 = self.n1 + 1, c0 = false, pc0 = 2 })
+            } else { Err(Blocked) }
+            // Tie-break: thread 0 wins when n0 == n1 (`n0 <= n1`)
+            T0Enter => if self.pc0 == 2 && !self.c1 && (self.n1 == 0 || self.n0 <= self.n1) {
+                Ok(BakState { ..self, pc0 = 3 })
+            } else { Err(Blocked) }
+            T0Exit => if self.pc0 == 3 {
+                Ok(BakState { ..self, n0 = 0, pc0 = 0 })
+            } else { Err(Blocked) }
+            T1ChooseStart => if self.pc1 == 0 && self.n0 < 4 {
+                Ok(BakState { ..self, c1 = true, pc1 = 1 })
+            } else { Err(Blocked) }
+            T1ChooseDone => if self.pc1 == 1 && self.n0 < 4 {
+                Ok(BakState { ..self, n1 = self.n0 + 1, c1 = false, pc1 = 2 })
+            } else { Err(Blocked) }
+            // Tie-break: thread 1 strictly requires `n1 < n0`
+            T1Enter => if self.pc1 == 2 && !self.c0 && (self.n0 == 0 || self.n1 < self.n0) {
+                Ok(BakState { ..self, pc1 = 3 })
+            } else { Err(Blocked) }
+            T1Exit => if self.pc1 == 3 {
+                Ok(BakState { ..self, n1 = 0, pc1 = 0 })
+            } else { Err(Blocked) }
+        }
+    }
+}
+
+pub fn main() Int { 0 }

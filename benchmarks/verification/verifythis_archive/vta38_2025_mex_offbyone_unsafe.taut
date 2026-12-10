@@ -1,0 +1,31 @@
+// Track: VerifyThis 2025 Challenge 1 — MEX Off-By-One Buffer Size Fault (UNSAFE)
+// Provenance: Single-fault mutant allocating `seen` of length `n` instead of `n + 1`!
+// License: MIT
+
+pub pure fn compute_mex_bad(xs List[Int]) Int
+    requires len(xs) <= 4096
+    ensures 0 <= result && result <= len(xs)
+{
+    let n = len(xs)
+    var seen List[Int] = []
+    var k = 0
+    while k < n
+        invariant 0 <= k && k <= n && len(seen) == k
+        decreases n - k
+    {
+        seen.push(0)
+        k += 1
+    }
+    var m = 0
+    while m < n && seen[m] != 0
+        invariant 0 <= m && m <= n && len(seen) == n
+        decreases n - m
+    {
+        m += 1
+    }
+    // BUG: when m == n, seen[m] is out of bounds (`m < len(seen)` fails)!
+    ghost {
+        assert 0 <= m && m < len(seen)
+    }
+    m
+}

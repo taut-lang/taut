@@ -1,0 +1,29 @@
+// Track: VerifyThis 2020 Long-Term Challenge — Hagrid Keyserver Monotonic Cert Merge (SAFE)
+// Provenance: Clean-room MIT Taut port of VerifyThis 2020 LTC (PGP key revocation & signature merge).
+// License: MIT
+
+pub record KeyCert {
+    revoked Bool
+    sig_mask Int
+    where sig_mask >= 0 && sig_mask <= 65535
+}
+
+// Monotonic join lattice: revocations are sticky and signature bitmask is non-decreasing.
+pub pure fn merge_certs(a KeyCert, b KeyCert) KeyCert
+    ensures (!a.revoked || result.revoked) && (!b.revoked || result.revoked)
+    ensures result.sig_mask >= a.sig_mask && result.sig_mask >= b.sig_mask
+{
+    let merged = a.sig_mask | b.sig_mask
+    KeyCert {
+        revoked = a.revoked || b.revoked,
+        sig_mask = if merged >= a.sig_mask && merged >= b.sig_mask { merged } else { 65535 }
+    }
+}
+
+pub fn main() Int {
+    let k1 = KeyCert { revoked = false, sig_mask = 5 }
+    let k2 = KeyCert { revoked = true, sig_mask = 12 }
+    let m = merge_certs(k1, k2)
+    assert m.revoked && m.sig_mask == 13
+    0
+}

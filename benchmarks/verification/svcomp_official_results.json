@@ -1,0 +1,308 @@
+{
+  "summary": {
+    "audited_dirs": 29,
+    "total_yml_tasks": 2027,
+    "total_obligations": 2434,
+    "decided": 197,
+    "correct_true": 57,
+    "correct_false": 140,
+    "unknown": 2237,
+    "wrong_true": 0,
+    "wrong_false": 0,
+    "svcomp_score": 254,
+    "precision_pct": 100.0,
+    "elapsed_sec": 17.66
+  },
+  "by_property": {
+    "unreach-call.prp": {
+      "total": 1551,
+      "correct_true": 5,
+      "correct_false": 42,
+      "unknown": 1504,
+      "wrong_true": 0,
+      "wrong_false": 0,
+      "score": 52
+    },
+    "termination.prp": {
+      "total": 466,
+      "correct_true": 20,
+      "correct_false": 31,
+      "unknown": 415,
+      "wrong_true": 0,
+      "wrong_false": 0,
+      "score": 71
+    },
+    "no-overflow.prp": {
+      "total": 417,
+      "correct_true": 32,
+      "correct_false": 67,
+      "unknown": 318,
+      "wrong_true": 0,
+      "wrong_false": 0,
+      "score": 131
+    }
+  },
+  "by_directory": {
+    "array-cav19": {
+      "total": 13,
+      "correct_true": 0,
+      "correct_false": 0,
+      "unknown": 13,
+      "wrong_true": 0,
+      "wrong_false": 0,
+      "score": 0
+    },
+    "array-crafted": {
+      "total": 43,
+      "correct_true": 0,
+      "correct_false": 0,
+      "unknown": 43,
+      "wrong_true": 0,
+      "wrong_false": 0,
+      "score": 0
+    },
+    "array-examples": {
+      "total": 93,
+      "correct_true": 0,
+      "correct_false": 0,
+      "unknown": 93,
+      "wrong_true": 0,
+      "wrong_false": 0,
+      "score": 0
+    },
+    "array-memsafety": {
+      "total": 47,
+      "correct_true": 0,
+      "correct_false": 0,
+      "unknown": 47,
+      "wrong_true": 0,
+      "wrong_false": 0,
+      "score": 0
+    },
+    "array-patterns": {
+      "total": 30,
+      "correct_true": 0,
+      "correct_false": 0,
+      "unknown": 30,
+      "wrong_true": 0,
+      "wrong_false": 0,
+      "score": 0
+    },
+    "array-tiling": {
+      "total": 29,
+      "correct_true": 0,
+      "correct_false": 0,
+      "unknown": 29,
+      "wrong_true": 0,
+      "wrong_false": 0,
+      "score": 0
+    },
+    "bitvector-loops": {
+      "total": 4,
+      "correct_true": 0,
+      "correct_false": 1,
+      "unknown": 3,
+      "wrong_true": 0,
+      "wrong_false": 0,
+      "score": 1
+    },
+    "bitvector-regression": {
+      "total": 20,
+      "correct_true": 7,
+      "correct_false": 3,
+      "unknown": 10,
+      "wrong_true": 0,
+      "wrong_false": 0,
+      "score": 17
+    },
+    "floats-cbmc-regression": {
+      "total": 47,
+      "correct_true": 0,
+      "correct_false": 0,
+      "unknown": 47,
+      "wrong_true": 0,
+      "wrong_false": 0,
+      "score": 0
+    },
+    "floats-esbmc-regression": {
+      "total": 44,
+      "correct_true": 0,
+      "correct_false": 0,
+      "unknown": 44,
+      "wrong_true": 0,
+      "wrong_false": 0,
+      "score": 0
+    },
+    "heap-data": {
+      "total": 10,
+      "correct_true": 0,
+      "correct_false": 0,
+      "unknown": 10,
+      "wrong_true": 0,
+      "wrong_false": 0,
+      "score": 0
+    },
+    "list-simple": {
+      "total": 40,
+      "correct_true": 0,
+      "correct_false": 0,
+      "unknown": 40,
+      "wrong_true": 0,
+      "wrong_false": 0,
+      "score": 0
+    },
+    "loop-acceleration": {
+      "total": 61,
+      "correct_true": 3,
+      "correct_false": 4,
+      "unknown": 54,
+      "wrong_true": 0,
+      "wrong_false": 0,
+      "score": 10
+    },
+    "loop-crafted": {
+      "total": 16,
+      "correct_true": 0,
+      "correct_false": 0,
+      "unknown": 16,
+      "wrong_true": 0,
+      "wrong_false": 0,
+      "score": 0
+    },
+    "loop-industry-pattern": {
+      "total": 18,
+      "correct_true": 0,
+      "correct_false": 0,
+      "unknown": 18,
+      "wrong_true": 0,
+      "wrong_false": 0,
+      "score": 0
+    },
+    "loop-invariants": {
+      "total": 27,
+      "correct_true": 0,
+      "correct_false": 0,
+      "unknown": 27,
+      "wrong_true": 0,
+      "wrong_false": 0,
+      "score": 0
+    },
+    "loop-lit": {
+      "total": 37,
+      "correct_true": 0,
+      "correct_false": 0,
+      "unknown": 37,
+      "wrong_true": 0,
+      "wrong_false": 0,
+      "score": 0
+    },
+    "loop-new": {
+      "total": 19,
+      "correct_true": 2,
+      "correct_false": 0,
+      "unknown": 17,
+      "wrong_true": 0,
+      "wrong_false": 0,
+      "score": 4
+    },
+    "loop-simple": {
+      "total": 16,
+      "correct_true": 3,
+      "correct_false": 1,
+      "unknown": 12,
+      "wrong_true": 0,
+      "wrong_false": 0,
+      "score": 7
+    },
+    "loops-crafted-1": {
+      "total": 52,
+      "correct_true": 0,
+      "correct_false": 0,
+      "unknown": 52,
+      "wrong_true": 0,
+      "wrong_false": 0,
+      "score": 0
+    },
+    "pthread": {
+      "total": 38,
+      "correct_true": 0,
+      "correct_false": 0,
+      "unknown": 38,
+      "wrong_true": 0,
+      "wrong_false": 0,
+      "score": 0
+    },
+    "pthread-lit": {
+      "total": 11,
+      "correct_true": 0,
+      "correct_false": 0,
+      "unknown": 11,
+      "wrong_true": 0,
+      "wrong_false": 0,
+      "score": 0
+    },
+    "pthread-wmm": {
+      "total": 898,
+      "correct_true": 0,
+      "correct_false": 0,
+      "unknown": 898,
+      "wrong_true": 0,
+      "wrong_false": 0,
+      "score": 0
+    },
+    "recursive": {
+      "total": 71,
+      "correct_true": 0,
+      "correct_false": 4,
+      "unknown": 67,
+      "wrong_true": 0,
+      "wrong_false": 0,
+      "score": 4
+    },
+    "recursive-simple": {
+      "total": 151,
+      "correct_true": 10,
+      "correct_false": 30,
+      "unknown": 111,
+      "wrong_true": 0,
+      "wrong_false": 0,
+      "score": 50
+    },
+    "signedintegeroverflow-regression": {
+      "total": 20,
+      "correct_true": 10,
+      "correct_false": 10,
+      "unknown": 0,
+      "wrong_true": 0,
+      "wrong_false": 0,
+      "score": 30
+    },
+    "termination-crafted": {
+      "total": 149,
+      "correct_true": 1,
+      "correct_false": 25,
+      "unknown": 123,
+      "wrong_true": 0,
+      "wrong_false": 0,
+      "score": 27
+    },
+    "termination-crafted-lit": {
+      "total": 225,
+      "correct_true": 5,
+      "correct_false": 37,
+      "unknown": 183,
+      "wrong_true": 0,
+      "wrong_false": 0,
+      "score": 47
+    },
+    "termination-restricted-15": {
+      "total": 205,
+      "correct_true": 16,
+      "correct_false": 25,
+      "unknown": 164,
+      "wrong_true": 0,
+      "wrong_false": 0,
+      "score": 57
+    }
+  }
+}

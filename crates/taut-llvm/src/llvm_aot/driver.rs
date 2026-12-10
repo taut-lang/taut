@@ -442,24 +442,22 @@ pub fn compile_with_options(
             .resolved_target
             .as_ref()
             .is_some_and(|t| t.arch.starts_with("wasm"));
-    let is_cross_gpu_bundle = opts.output_kind == OutputKind::Executable
+    let is_cross_os_bundle = opts.output_kind == OutputKind::Executable
         && !output_path
             .extension()
             .and_then(|e| e.to_str())
             .is_some_and(|e| e == "o" || e == "obj")
-        && opts.resolved_target.as_ref().is_some_and(|t| {
-            (t.os == "linux" || t.os == "windows")
-                && t.build_tags
-                    .iter()
-                    .any(|b| b == "cuda" || b == "rocm" || b == "vulkan")
-        })
+        && opts
+            .resolved_target
+            .as_ref()
+            .is_some_and(|t| t.os == "linux" || t.os == "windows")
         && !is_host_target
         && opts.sysroot.is_none();
     let use_pure_taut_core = std::env::var("TAUT_RT_LEGACY_C_PAL").as_deref() != Ok("1")
         && !use_tiny_scalar_rt
         && !is_freestanding
         && !is_wasm_target
-        && !is_cross_gpu_bundle;
+        && !is_cross_os_bundle;
     let use_pure_taut_pal = use_pure_taut_core && (uses_sys_core || uses_os || uses_net);
     let mut pure_taut_rt_irs: Vec<(&'static str, &'static str)> = Vec::new();
     if use_pure_taut_core {
@@ -884,16 +882,20 @@ pub fn compile_with_options(
                         .iter()
                         .any(|b| b == "cuda" || b == "rocm" || b == "vulkan")
             });
+            let is_target_cross_os = opts
+                .resolved_target
+                .as_ref()
+                .is_some_and(|t| t.os == "linux" || t.os == "windows");
             let is_target_win_bundle = opts
                 .resolved_target
                 .as_ref()
                 .is_some_and(|t| t.os == "windows");
-            let cross_gpu_bundle = opts.output_kind == OutputKind::Executable
+            let cross_os_bundle = opts.output_kind == OutputKind::Executable
                 && !emit_obj_only
-                && is_target_gpu_bundle
+                && is_target_cross_os
                 && !is_host_target
                 && opts.sysroot.is_none();
-            if cross_gpu_bundle {
+            if cross_os_bundle {
                 // Cross-compiling a standalone Zero-Rust Linux/Windows GPU (CUDA/ROCm/Vulkan) binary without a target sysroot:
                 // emit target-compiled object (`<out>.o`/`.obj`), cross-OS C runtime `<out>_rt.c`, and 1-command link script!
                 let out_str = output_path.to_string_lossy().to_string();

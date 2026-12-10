@@ -1,0 +1,64 @@
+// Track: SV-COMP Weak-Memory Concurrency (ARMv8/C11) — Load-Buffering (LB) Acquire-Release (SAFE)
+// Provenance: Clean-room MIT Taut model of Alglave et al. LB litmus with LDAR/STLR (`!(r0==1 && r1==1)`).
+// License: MIT
+
+import std.verify
+
+pub enum LbSafeEv {
+    T0LoadAcqX
+    T0StoreRelY
+    T1LoadAcqY
+    T1StoreRelX
+}
+
+pub enum LbSafeRej {
+    Blocked
+}
+
+pub record LbSafeState {
+    x Int
+    y Int
+    pc0 Int
+    pc1 Int
+    r0 Int
+    r1 Int
+    where 0 <= x && x <= 1 && 0 <= y && y <= 1
+        && 0 <= pc0 && pc0 <= 2 && 0 <= pc1 && pc1 <= 2
+        && -1 <= r0 && r0 <= 1 && -1 <= r1 && r1 <= 1
+}
+
+pub pure fn init_lb_safe() LbSafeState {
+    LbSafeState { x = 0, y = 0, pc0 = 0, pc1 = 0, r0 = -1, r1 = -1 }
+}
+
+pub pure fn lb_safe_evs(_s LbSafeState) List[LbSafeEv] {
+    [T0LoadAcqX, T0StoreRelY, T1LoadAcqY, T1StoreRelX]
+}
+
+// Acquire-Release forbids causal cycle `r0 == 1 && r1 == 1`!
+pub pure fn inv_lb_no_cycle(s LbSafeState) Bool {
+    !(s.r0 == 1 && s.r1 == 1)
+}
+
+@verify.model_check(
+    name = "svcomp_wmm_arm_lb_acqrel_safe",
+    init = init_lb_safe,
+    events = lb_safe_evs,
+    invariants = [inv_lb_no_cycle],
+    max_states = 128
+)
+impl StateMachine for LbSafeState {
+    type Event = LbSafeEv
+    type Rejection = LbSafeRej
+
+    pub pure fn step(self, ev LbSafeEv) Result[LbSafeState, LbSafeRej] {
+        match ev {
+            T0LoadAcqX => if self.pc0 == 0 { Ok(LbSafeState { ..self, r0 = self.x, pc0 = 1 }) } else { Err(Blocked) }
+            T0StoreRelY => if self.pc0 == 1 { Ok(LbSafeState { ..self, y = 1, pc0 = 2 }) } else { Err(Blocked) }
+            T1LoadAcqY => if self.pc1 == 0 { Ok(LbSafeState { ..self, r1 = self.y, pc1 = 1 }) } else { Err(Blocked) }
+            T1StoreRelX => if self.pc1 == 1 { Ok(LbSafeState { ..self, x = 1, pc1 = 2 }) } else { Err(Blocked) }
+        }
+    }
+}
+
+pub fn main() Int { 0 }

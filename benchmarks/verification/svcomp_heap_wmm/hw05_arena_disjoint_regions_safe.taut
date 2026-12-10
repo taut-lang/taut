@@ -1,0 +1,48 @@
+// Track: SV-COMP Heap Pointer-Aliasing — Disjoint Arena Region Non-Interference (SAFE)
+// Provenance: Clean-room MIT Taut separation-logic style proof of disjoint arena region writes.
+// License: MIT
+
+pub pure fn disjoint_arena_write(
+    buf_in List[Int],
+    a_lo Int,
+    a_hi Int,
+    b_lo Int,
+    b_hi Int,
+    val_a Int
+) List[Int]
+    requires 4 <= len(buf_in) && len(buf_in) <= 4096
+    requires 0 <= a_lo && a_lo < a_hi && a_hi <= b_lo && b_lo < b_hi && b_hi <= len(buf_in)
+    ensures len(result) == len(buf_in)
+    // Frame property (Separation Logic): region B is 100% untouched by writes to region A!
+    ensures forall k in b_lo..b_hi: result[k] == buf_in[k]
+    ensures forall k in a_lo..a_hi: result[k] == val_a
+{
+    let n = len(buf_in)
+    var buf List[Int] = []
+    var c = 0
+    while c < n
+        invariant 0 <= c && c <= n && len(buf) == c
+        invariant forall k in 0..c: buf[k] == buf_in[k]
+        decreases n - c
+    {
+        buf.push(buf_in[c])
+        c += 1
+    }
+    var i = a_lo
+    while i < a_hi
+        invariant a_lo <= i && i <= a_hi && len(buf) == n
+        invariant forall k in a_lo..i: buf[k] == val_a
+        invariant forall k in b_lo..b_hi: buf[k] == buf_in[k]
+        decreases a_hi - i
+    {
+        buf[i] = val_a
+        i += 1
+    }
+    buf
+}
+
+pub fn main() Int {
+    let out = disjoint_arena_write([1, 2, 3, 4, 5, 6], 0, 3, 3, 6, 99)
+    assert out[0] == 99 && out[2] == 99 && out[3] == 4 && out[5] == 6
+    0
+}

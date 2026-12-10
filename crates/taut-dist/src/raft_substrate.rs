@@ -138,7 +138,7 @@ impl RaftNode {
     }
 
     /// O(1) entry lookup by index.
-    fn entry_at(&self, index: u64) -> Option<&RaftLogEntry> {
+    pub fn entry_at(&self, index: u64) -> Option<&RaftLogEntry> {
         if index <= self.snapshot.last_included_index {
             return None;
         }
@@ -146,7 +146,7 @@ impl RaftNode {
         self.log.get(offset).filter(|e| e.index == index)
     }
 
-    fn apply_committed(&mut self) {
+    pub fn apply_committed(&mut self) {
         let snap_idx = self.snapshot.last_included_index;
         while self.last_applied < self.commit_index {
             let next_idx = self.last_applied + 1;

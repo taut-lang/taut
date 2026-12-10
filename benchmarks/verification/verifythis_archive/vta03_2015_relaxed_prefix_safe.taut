@@ -1,0 +1,38 @@
+// Track: VerifyThis 2015 Challenge 1 — Relaxed Prefix (at most 1 deletion) (SAFE)
+// Provenance: Clean-room MIT Taut port of VerifyThis 2015 Challenge 1 (`is_relaxed_prefix`).
+// License: MIT
+
+pub pure fn is_relaxed_prefix(pat List[Int], a List[Int]) Bool
+    requires len(pat) <= 100000 && len(a) <= 100000
+{
+    let np = len(pat)
+    let na = len(a)
+    if np > na + 1 {
+        return false
+    }
+    var shift = 0
+    var i = 0
+    while i < np
+        invariant 0 <= i && i <= np
+        invariant 0 <= shift && shift <= 1
+        invariant shift <= i
+        decreases np - i
+    {
+        let ai = i - shift
+        if ai >= na || pat[i] != a[ai] {
+            if shift == 0 {
+                shift = 1
+            } else {
+                return false
+            }
+        }
+        i += 1
+    }
+    true
+}
+
+pub fn main() Int {
+    assert is_relaxed_prefix([1, 2, 9, 3], [1, 2, 3, 4])
+    assert !is_relaxed_prefix([1, 8, 9, 3], [1, 2, 3, 4])
+    0
+}

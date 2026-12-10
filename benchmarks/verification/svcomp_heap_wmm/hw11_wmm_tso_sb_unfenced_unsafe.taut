@@ -1,0 +1,69 @@
+// Track: SV-COMP Weak-Memory Concurrency (x86-TSO) — Store-Buffering (SB) Unfenced (UNSAFE)
+// Provenance: Clean-room MIT Taut model of Alglave/Sewell x86-TSO SB litmus (`r0==0 && r1==0` reachable!).
+// License: MIT
+
+import std.verify
+
+pub enum SbEv {
+    T0StoreX
+    T0LoadY
+    T1StoreY
+    T1LoadX
+    Drain0
+    Drain1
+}
+
+pub enum SbRej {
+    Blocked
+}
+
+pub record SbState {
+    mem_x Int
+    mem_y Int
+    sb0_x Int
+    sb1_y Int
+    pc0 Int
+    pc1 Int
+    r0 Int
+    r1 Int
+    where 0 <= mem_x && mem_x <= 1 && 0 <= mem_y && mem_y <= 1
+        && -1 <= sb0_x && sb0_x <= 1 && -1 <= sb1_y && sb1_y <= 1
+        && 0 <= pc0 && pc0 <= 2 && 0 <= pc1 && pc1 <= 2
+        && -1 <= r0 && r0 <= 1 && -1 <= r1 && r1 <= 1
+}
+
+pub pure fn init_sb() SbState {
+    SbState { mem_x = 0, mem_y = 0, sb0_x = -1, sb1_y = -1, pc0 = 0, pc1 = 0, r0 = -1, r1 = -1 }
+}
+
+pub pure fn sb_evs(_s SbState) List[SbEv] {
+    [T0StoreX, T0LoadY, T1StoreY, T1LoadX, Drain0, Drain1]
+}
+
+// SC forbids r0 == 0 && r1 == 0, but x86-TSO store buffers ALLOW it without MFENCE!
+pub pure fn inv_sb_sc(s SbState) Bool {
+    !(s.pc0 == 2 && s.pc1 == 2 && s.r0 == 0 && s.r1 == 0)
+}
+
+@verify.model_check(
+    name = "svcomp_wmm_tso_sb_unfenced_unsafe",
+    init = init_sb,
+    events = sb_evs,
+    invariants = [inv_sb_sc],
+    max_states = 256
+)
+impl StateMachine for SbState {
+    type Event = SbEv
+    type Rejection = SbRej
+
+    pub pure fn step(self, ev SbEv) Result[SbState, SbRej] {
+        match ev {
+            T0StoreX => if self.pc0 == 0 { Ok(SbState { ..self, sb0_x = 1, pc0 = 1 }) } else { Err(Blocked) }
+            T0LoadY => if self.pc0 == 1 { Ok(SbState { ..self, r0 = self.mem_y, pc0 = 2 }) } else { Err(Blocked) }
+            T1StoreY => if self.pc1 == 0 { Ok(SbState { ..self, sb1_y = 1, pc1 = 1 }) } else { Err(Blocked) }
+            T1LoadX => if self.pc1 == 1 { Ok(SbState { ..self, r1 = self.mem_x, pc1 = 2 }) } else { Err(Blocked) }
+            Drain0 => if self.sb0_x >= 0 { Ok(SbState { ..self, mem_x = self.sb0_x, sb0_x = -1 }) } else { Err(Blocked) }
+            Drain1 => if self.sb1_y >= 0 { Ok(SbState { ..self, mem_y = self.sb1_y, sb1_y = -1 }) } else { Err(Blocked) }
+        }
+    }
+}

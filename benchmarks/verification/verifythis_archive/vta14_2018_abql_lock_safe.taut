@@ -1,0 +1,90 @@
+// Track: VerifyThis 2018 Challenge 3 — Array-Based Queuing Lock (ABQL) (SAFE)
+// Provenance: Clean-room MIT Taut port of VerifyThis 2018 Challenge 3 (Anderson ABQL).
+// License: MIT
+
+import std.verify
+
+pub enum AbqlEv {
+    T0AcquireTicket
+    T0EnterCS
+    T0Release
+    T1AcquireTicket
+    T1EnterCS
+    T1Release
+}
+
+pub enum AbqlRej {
+    Busy
+}
+
+// 2-thread ABQL over ring of size N=2 (slot0, slot1): initially slot0=1 (granted), slot1=0
+pub record AbqlState {
+    next_slot Int
+    s0 Int
+    s1 Int
+    pc0 Int // 0=idle, 1=waiting, 2=in_cs
+    tok0 Int
+    pc1 Int
+    tok1 Int
+    where (next_slot == 0 || next_slot == 1)
+        && (s0 == 0 || s0 == 1) && (s1 == 0 || s1 == 1)
+        && 0 <= pc0 && pc0 <= 2 && 0 <= pc1 && pc1 <= 2
+        && (tok0 == 0 || tok0 == 1) && (tok1 == 0 || tok1 == 1)
+}
+
+pub pure fn init_abql() AbqlState {
+    AbqlState { next_slot = 0, s0 = 1, s1 = 0, pc0 = 0, tok0 = 0, pc1 = 0, tok1 = 0 }
+}
+
+pub pure fn abql_evs(_s AbqlState) List[AbqlEv] {
+    [T0AcquireTicket, T0EnterCS, T0Release, T1AcquireTicket, T1EnterCS, T1Release]
+}
+
+pub pure fn inv_abql_mutex(s AbqlState) Bool {
+    !(s.pc0 == 2 && s.pc1 == 2)
+}
+
+@verify.model_check(
+    name = "verifythis_2018_abql_lock",
+    init = init_abql,
+    events = abql_evs,
+    invariants = [inv_abql_mutex],
+    max_states = 256
+)
+impl StateMachine for AbqlState {
+    type Event = AbqlEv
+    type Rejection = AbqlRej
+
+    pub pure fn step(self, ev AbqlEv) Result[AbqlState, AbqlRej] {
+        match ev {
+            T0AcquireTicket => if self.pc0 == 0 {
+                Ok(AbqlState { ..self, tok0 = self.next_slot, next_slot = 1 - self.next_slot, pc0 = 1 })
+            } else { Err(Busy) }
+            T0EnterCS => if self.pc0 == 1 && ((self.tok0 == 0 && self.s0 == 1) || (self.tok0 == 1 && self.s1 == 1)) {
+                Ok(AbqlState { ..self, pc0 = 2 })
+            } else { Err(Busy) }
+            T0Release => if self.pc0 == 2 {
+                if self.tok0 == 0 {
+                    Ok(AbqlState { ..self, s0 = 0, s1 = 1, pc0 = 0 })
+                } else {
+                    Ok(AbqlState { ..self, s1 = 0, s0 = 1, pc0 = 0 })
+                }
+            } else { Err(Busy) }
+            T1AcquireTicket => if self.pc1 == 0 {
+                Ok(AbqlState { ..self, tok1 = self.next_slot, next_slot = 1 - self.next_slot, pc1 = 1 })
+            } else { Err(Busy) }
+            T1EnterCS => if self.pc1 == 1 && ((self.tok1 == 0 && self.s0 == 1) || (self.tok1 == 1 && self.s1 == 1)) {
+                Ok(AbqlState { ..self, pc1 = 2 })
+            } else { Err(Busy) }
+            T1Release => if self.pc1 == 2 {
+                if self.tok1 == 0 {
+                    Ok(AbqlState { ..self, s0 = 0, s1 = 1, pc1 = 0 })
+                } else {
+                    Ok(AbqlState { ..self, s1 = 0, s0 = 1, pc1 = 0 })
+                }
+            } else { Err(Busy) }
+        }
+    }
+}
+
+pub fn main() Int { 0 }

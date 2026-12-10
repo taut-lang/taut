@@ -1,0 +1,56 @@
+// Track: VerifyThis 2022 Challenge 1 — Point Cloud Voxel Quantization (SAFE)
+// Provenance: Clean-room MIT Taut port of VerifyThis 2022 Challenge 1 (voxel grid binning).
+// License: MIT
+
+pub type Coord = Int where -1000000 <= self && self <= 1000000
+
+pub pure fn voxel_bin_index(x Coord, min_x Int, step Int, bins Int) Int
+    requires 1 <= step && step <= 10000
+    requires 1 <= bins && bins <= 1024
+    requires -1000000 <= min_x && min_x <= 1000000
+    ensures 0 <= result && result < bins
+{
+    if x <= min_x {
+        return 0
+    }
+    let dx = x - min_x
+    let b = dx / step
+    if b >= bins { bins - 1 } else { b }
+}
+
+pub pure fn downsample_counts(xs List[Coord], min_x Int, step Int, bins Int) List[Int]
+    requires 1 <= step && step <= 10000 && 1 <= bins && bins <= 1024
+    requires -1000000 <= min_x && min_x <= 1000000
+    requires len(xs) <= 4096
+    ensures len(result) == bins
+{
+    var hist List[Int] = []
+    var b = 0
+    while b < bins
+        invariant 0 <= b && b <= bins && len(hist) == b
+        invariant forall k in 0..b: hist[k] == 0
+        decreases bins - b
+    {
+        hist.push(0)
+        b += 1
+    }
+    let n = len(xs)
+    var i = 0
+    while i < n
+        invariant 0 <= i && i <= n && len(hist) == bins
+        invariant forall k in 0..bins: 0 <= hist[k] && hist[k] <= i
+        decreases n - i
+    {
+        let idx = voxel_bin_index(xs[i], min_x, step, bins)
+        hist[idx] = hist[idx] + 1
+        i += 1
+    }
+    hist
+}
+
+pub fn main() Int {
+    let pts List[Coord] = [10, 12, 25, 39]
+    let h = downsample_counts(pts, 10, 10, 4)
+    assert h[0] == 2 && h[1] == 1 && h[2] == 1 && h[3] == 0
+    0
+}

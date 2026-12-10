@@ -1,0 +1,77 @@
+// Track: VerifyThis 2015 Challenge 2 — Parallel Subtraction GCD (SAFE)
+// Provenance: Clean-room MIT Taut port of VerifyThis 2015 Challenge 2 (`parallel_gcd`).
+// License: MIT
+
+import std.verify
+
+pub enum GcdEv {
+    SubA
+    SubB
+}
+
+pub enum GcdRej {
+    NotOrdered
+}
+
+pub record GcdState {
+    a Int
+    b Int
+    g Int
+    where a >= 1 && b >= 1 && g >= 1 && a <= 24 && b <= 24
+}
+
+pub pure fn init_gcd() GcdState {
+    // gcd(18, 12) == 6
+    GcdState { a = 18, b = 12, g = 6 }
+}
+
+pub pure fn gcd_evs(_s GcdState) List[GcdEv] {
+    [SubA, SubB]
+}
+
+pub pure fn inv_gcd_divides(s GcdState) Bool {
+    (s.a % s.g) == 0 && (s.b % s.g) == 0 && (s.a != s.b || s.a == s.g)
+}
+
+@verify.model_check(
+    name = "verifythis_2015_parallel_gcd",
+    init = init_gcd,
+    events = gcd_evs,
+    invariants = [inv_gcd_divides],
+    max_states = 64
+)
+impl StateMachine for GcdState {
+    type Event = GcdEv
+    type Rejection = GcdRej
+
+    pub pure fn step(self, ev GcdEv) Result[GcdState, GcdRej] {
+        match ev {
+            SubA => if self.a > self.b {
+                Ok(GcdState { a = self.a - self.b, b = self.b, g = self.g })
+            } else { Err(NotOrdered) }
+            SubB => if self.b > self.a {
+                Ok(GcdState { a = self.a, b = self.b - self.a, g = self.g })
+            } else { Err(NotOrdered) }
+        }
+    }
+}
+
+pub pure fn seq_gcd_sub(a0 Int, b0 Int) Int
+    requires a0 >= 1 && b0 >= 1 && a0 <= 100000 && b0 <= 100000
+    ensures result >= 1 && result <= a0 && result <= b0
+{
+    var a = a0
+    var b = b0
+    while a != b
+        invariant a >= 1 && b >= 1 && a <= a0 && b <= b0
+        decreases a + b
+    {
+        if a > b { a -= b } else { b -= a }
+    }
+    a
+}
+
+pub fn main() Int {
+    assert seq_gcd_sub(18, 12) == 6
+    0
+}

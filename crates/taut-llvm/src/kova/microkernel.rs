@@ -6,7 +6,8 @@
 //! crossing an opaque C ABI call boundary on the hot path:
 //!
 //! - `TautObj` header ABI (`taut_perceus_core.c` / `packages/taut-rt/core/`):
-//!     `+0`: `rc` (`i64`, `1` == uniquely owned)
+//!     `+0`: `rc` (`i64`, `(owner_tid << 32) | count` under `TAUT_THREAD_SAFE`, so main-thread
+//!           uniquely owned objects have `rc == 0x00000001_00000001 == 4294967297`)
 //!     `+8`: `tag` (`i64`, `4`=List, `5`=Text, `10`=Bytes, `21`=FlatPodList)
 //!     `+16`: `len` (`i64`, element count)
 //!     `+24`: `cap` (`i64`, capacity in 8-byte words)
@@ -69,6 +70,7 @@ impl MicrokernelSet {
                 "__kova_mk_list_get_f64_chk" => emit_list_get(out, name, "f64", true),
                 "__kova_mk_bytes_get_fast" => emit_bytes_get(out, name, false),
                 "__kova_mk_bytes_get_chk" => emit_bytes_get(out, name, true),
+                "__kova_mk_simd_cmpeq_mask16" => emit_simd_cmpeq_mask16(out, name),
                 "__kova_mk_bytes_set" => {
                     extern_decls.insert(
                         "kova_taut_index_set_i64".to_string(),
@@ -257,8 +259,8 @@ fn emit_list_set(out: &mut String, name: &str, ty: &str, slow_sym: &str, checked
     let _ = writeln!(out, "entry(ptr<as0> %p, i64 %idx, {} %val):", ty);
     out.push_str(
         "    %rc = load.i64 %p, align 8\n\
-             %c1 = const.i64 1\n\
-             %u1 = icmp.eq.i1 %rc, %c1\n",
+             %c_uniq = const.i64 4294967297\n\
+             %u1 = icmp.eq.i1 %rc, %c_uniq\n",
     );
     if checked {
         out.push_str(
@@ -300,8 +302,8 @@ fn emit_list_push(out: &mut String, name: &str, ty: &str, slow_sym: &str) {
     let _ = writeln!(out, "entry(ptr<as0> %p, {} %val):", ty);
     out.push_str(
         "    %rc = load.i64 %p, align 8\n\
-             %c1 = const.i64 1\n\
-             %u1 = icmp.eq.i1 %rc, %c1\n\
+             %c_uniq = const.i64 4294967297\n\
+             %u1 = icmp.eq.i1 %rc, %c_uniq\n\
              br %u1, chk_cap(), slow()\n\
          chk_cap():\n\
              %c16 = const.i64 16\n\
@@ -319,6 +321,7 @@ fn emit_list_push(out: &mut String, name: &str, ty: &str, slow_sym: &str) {
              %sh = shl.i64 %ln2, %c3\n\
              %ep = ptr_add.ptr<as0> %data, %sh\n\
              store %ep, %val, align 8\n\
+             %c1 = const.i64 1\n\
              %nln = add.nsw.i64 %ln2, %c1\n\
              store %lp2, %nln, align 8\n\
              ret %p\n",
@@ -362,8 +365,8 @@ fn emit_flat_pod_push(out: &mut String, name: &str, nwords: usize) {
         "\nfn @{}(ptr<as0>, ptr<as0>) -> (ptr<as0>) cc(fast) {{\n\
          entry(ptr<as0> %p, ptr<as0> %src):\n\
              %rc = load.i64 %p, align 8\n\
-             %c1 = const.i64 1\n\
-             %u1 = icmp.eq.i1 %rc, %c1\n\
+             %c_uniq = const.i64 4294967297\n\
+             %u1 = icmp.eq.i1 %rc, %c_uniq\n\
              br %u1, chk_cap(), slow()\n\
          chk_cap():\n\
              %c16 = const.i64 16\n\
@@ -372,6 +375,7 @@ fn emit_flat_pod_push(out: &mut String, name: &str, nwords: usize) {
              %c24 = const.i64 24\n\
              %cp = ptr_add.ptr<as0> %p, %c24\n\
              %cap = load.i64 %cp, align 8\n\
+             %c1 = const.i64 1\n\
              %nln = add.nsw.i64 %ln, %c1\n\
          {}\n\
              %room = icmp.sle.i1 %need, %cap\n\
@@ -422,8 +426,8 @@ fn emit_flat_pod_set(out: &mut String, name: &str, nwords: usize, checked: bool)
         "\nfn @{}(ptr<as0>, i64, ptr<as0>) -> (ptr<as0>) cc(fast) {{\n\
          entry(ptr<as0> %p, i64 %idx, ptr<as0> %src):\n\
              %rc = load.i64 %p, align 8\n\
-             %c1 = const.i64 1\n\
-             %u1 = icmp.eq.i1 %rc, %c1",
+             %c_uniq = const.i64 4294967297\n\
+             %u1 = icmp.eq.i1 %rc, %c_uniq",
         name
     );
     if checked {
@@ -486,8 +490,8 @@ fn emit_bytes_set(out: &mut String, name: &str) {
         "\nfn @{}(ptr<as0>, i64, i64) -> (ptr<as0>) cc(fast) {{\n\
          entry(ptr<as0> %p, i64 %idx, i64 %val):\n\
              %rc = load.i64 %p, align 8\n\
-             %c1 = const.i64 1\n\
-             %u1 = icmp.eq.i1 %rc, %c1\n\
+             %c_uniq = const.i64 4294967297\n\
+             %u1 = icmp.eq.i1 %rc, %c_uniq\n\
              br %u1, chk_oob(), slow()\n\
          chk_oob():\n\
              %c16 = const.i64 16\n\
@@ -589,8 +593,8 @@ fn emit_flat_pod_push_vals(out: &mut String, name: &str, nwords: usize) {
         "\nfn @{}({}) -> (ptr<as0>) cc(fast) {{\n\
          entry({}):\n\
              %rc = load.i64 %p, align 8\n\
-             %c1 = const.i64 1\n\
-             %u1 = icmp.eq.i1 %rc, %c1\n\
+             %c_uniq = const.i64 4294967297\n\
+             %u1 = icmp.eq.i1 %rc, %c_uniq\n\
              br %u1, chk_cap(), slow()\n\
          chk_cap():\n\
              %c16 = const.i64 16\n\
@@ -599,11 +603,12 @@ fn emit_flat_pod_push_vals(out: &mut String, name: &str, nwords: usize) {
              %c24 = const.i64 24\n\
              %cp = ptr_add.ptr<as0> %p, %c24\n\
              %cap = load.i64 %cp, align 8\n\
+             %c1 = const.i64 1\n\
              %nln = add.nsw.i64 %ln, %c1\n\
          {}\n\
              %room = icmp.sle.i1 %need, %cap\n\
-             br %room, fast(%ln), slow()\n\
-         fast(i64 %ln2):\n\
+             br %room, fast(%ln, %nln, %lp), slow()\n\
+         fast(i64 %ln2, i64 %nln2, ptr<as0> %lp2):\n\
              %c64 = const.i64 64\n\
              %data = ptr_add.ptr<as0> %p, %c64\n\
          {}\n\
@@ -630,10 +635,7 @@ fn emit_flat_pod_push_vals(out: &mut String, name: &str, nwords: usize) {
     }
     let _ = writeln!(
         out,
-        "    %c16_f = const.i64 16\n\
-             %lp_f = ptr_add.ptr<as0> %p, %c16_f\n\
-             %nln_f = add.nsw.i64 %ln2, %c1\n\
-             store %lp_f, %nln_f, align 8\n\
+        "    store %lp2, %nln2, align 8\n\
              ret %p\n\
          slow():\n\
              %r = call.ptr<as0> @{}({})\n\
@@ -641,5 +643,32 @@ fn emit_flat_pod_push_vals(out: &mut String, name: &str, nwords: usize) {
          }}",
         slow_name,
         call_args.join(", ")
+    );
+}
+
+fn emit_simd_cmpeq_mask16(out: &mut String, name: &str) {
+    let _ = writeln!(
+        out,
+        "\nfn @{}(ptr<as0>, i64, i64) -> (i64) cc(fast) {{\n\
+         entry(ptr<as0> %p, i64 %off, i64 %needle):\n\
+             %c16 = const.i64 16\n\
+             %lp = ptr_add.ptr<as0> %p, %c16\n\
+             %ln = load.i64 %lp, align 8\n\
+             %rem = sub.wrap.i64 %ln, %off\n\
+             %ok1 = icmp.ule.i1 %off, %ln\n\
+             %ok2 = icmp.sge.i1 %rem, %c16\n\
+             %ok = and.i1 %ok1, %ok2\n\
+             br %ok, fast(), oob()\n\
+         fast():\n\
+             %c40 = const.i64 40\n\
+             %data = ptr_add.ptr<as0> %p, %c40\n\
+             %raw = ptr_add.ptr<as0> %data, %off\n\
+             %mask = intrin.v128_cmpeq_mask16.i64 %raw, %needle\n\
+             ret %mask\n\
+         oob():\n\
+             %z = const.i64 0\n\
+             ret %z\n\
+         }}",
+        name
     );
 }

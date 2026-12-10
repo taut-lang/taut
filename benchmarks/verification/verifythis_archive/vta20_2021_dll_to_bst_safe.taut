@@ -1,0 +1,32 @@
+// Track: VerifyThis 2021 Challenge 2 — Sorted DLL to Balanced BST (SAFE)
+// Provenance: Clean-room MIT Taut port of VerifyThis 2021 Challenge 2 (`build_balanced_bst`).
+// License: MIT
+
+pub record BstStats {
+    count Int
+    height Int
+    where 0 <= count && count <= 1024 && 0 <= height && height <= count
+}
+
+pub pure fn dll_to_bst_height_and_count(n Int) BstStats
+    requires 0 <= n && n <= 1024
+    ensures result.count == n
+    ensures result.height >= 0 && result.height <= n
+    decreases n
+{
+    if n == 0 {
+        return BstStats { count = 0, height = 0 }
+    }
+    let left_n = n / 2
+    let right_n = n - 1 - left_n
+    let l = dll_to_bst_height_and_count(left_n)
+    let r = dll_to_bst_height_and_count(right_n)
+    let max_h = if l.height >= r.height { l.height } else { r.height }
+    BstStats { count = l.count + 1 + r.count, height = max_h + 1 }
+}
+
+pub fn main() Int {
+    let res = dll_to_bst_height_and_count(7)
+    assert res.count == 7 && res.height == 3
+    0
+}

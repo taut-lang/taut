@@ -355,7 +355,7 @@ pub fn compile_mir_with_kova(
     } else {
         opts.build_cache_dir.as_ref().and_then(|cdir| {
             let mut h = Sha256::new();
-            h.update(b"kova-fastbin-v3\0");
+            h.update(b"kova-fastbin-v4\0");
             h.update(kova_fp.as_bytes());
             h.update(b"\0");
             h.update(sanitize_env.as_bytes());
@@ -475,7 +475,7 @@ pub fn compile_mir_with_kova(
     } else {
         opts.build_cache_dir.as_ref().map(|cdir| {
             let mut h = Sha256::new();
-            h.update(b"kova-obj-v1\0");
+            h.update(b"kova-obj-v2\0");
             h.update(kova_fp.as_bytes());
             h.update(b"\0");
             h.update(sanitize_env.as_bytes());
@@ -515,17 +515,12 @@ pub fn compile_mir_with_kova(
         .as_ref()
         .is_some_and(|cp| cp.is_file() && fs::copy(cp, compile_dest).is_ok());
 
-    // Note: `libkova` C-API currently maps opt levels `0` (-O0), `2` (-O2), `3` (-Oz); when the user
-    // explicitly asks for `-O3` and `kova` CLI is available, dispatch to `kova -O3` so Kova's full
-    // `-O3` pipeline (Bottom-Up constant-weighted inlining, loop unrolling, Loop Vectorizer) activates!
-    let wants_o3_cli = matches!(opts.opt_level.trim(), "O3" | "-O3") && kova_bin.is_some();
-
+    // `libkova` v1.3.1+ supports all opt levels in-process (`0`=-O0, `2`=-O2, `3`=-Oz, `4`=-O3),
+    // giving zero-subprocess builds even at `-O3`!
     let kova_compile_res: Result<(), String> = if obj_cache_hit {
         Ok(())
     } else {
-        let in_process_res = if wants_o3_cli {
-            None
-        } else if direct_exe {
+        let in_process_res = if direct_exe {
             try_build_exe_from_file_in_process(
                 kova_bin.as_deref(),
                 &wire_path,

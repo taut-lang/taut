@@ -678,6 +678,62 @@ pub(crate) fn emit_call_or_method(ctx: &mut CallEmitCtx<'_>, inst: &MirInst) -> 
                                 call_args_s.join(", ")
                             );
                             emitted_tys.insert(*dst, dty);
+                        } else if matches!(callee.as_str(), "ctz" | "clz" | "popcnt") && args.len() == 1 {
+                            let x = coerce_reg(
+                                &mut body_out,
+                                &mut next_tmp,
+                                &mut used_bcast,
+                                reg_name(args[0]),
+                                emitted_tys.get(&args[0]).copied().unwrap_or(KirScalar::I64),
+                                KirScalar::I64,
+                            );
+                            let _ = writeln!(
+                                body_out,
+                                "    {} = intrin.{}.i64 {}",
+                                reg_name(*dst),
+                                callee,
+                                x
+                            );
+                            emitted_tys.insert(*dst, KirScalar::I64);
+                        } else if uses_taut_rt
+                            && callee == "simd_bytes_cmpeq_mask16"
+                            && args.len() == 3
+                        {
+                            let buf_p = coerce_reg(
+                                &mut body_out,
+                                &mut next_tmp,
+                                &mut used_bcast,
+                                reg_name(args[0]),
+                                emitted_tys.get(&args[0]).copied().unwrap_or(KirScalar::Ptr),
+                                KirScalar::Ptr,
+                            );
+                            let off_v = coerce_reg(
+                                &mut body_out,
+                                &mut next_tmp,
+                                &mut used_bcast,
+                                reg_name(args[1]),
+                                emitted_tys.get(&args[1]).copied().unwrap_or(KirScalar::I64),
+                                KirScalar::I64,
+                            );
+                            let needle_v = coerce_reg(
+                                &mut body_out,
+                                &mut next_tmp,
+                                &mut used_bcast,
+                                reg_name(args[2]),
+                                emitted_tys.get(&args[2]).copied().unwrap_or(KirScalar::I64),
+                                KirScalar::I64,
+                            );
+                            let mk = microkernels.require("__kova_mk_simd_cmpeq_mask16");
+                            let _ = writeln!(
+                                body_out,
+                                "    {} = call.readonly.i64 @{}({}, {}, {})",
+                                reg_name(*dst),
+                                mk,
+                                buf_p,
+                                off_v,
+                                needle_v
+                            );
+                            emitted_tys.insert(*dst, KirScalar::I64);
                         } else if let Some(spec) = taut_lower::common::CORE_SYSCALLS
                             .iter()
                             .find(|s| s.taut_name == callee.as_str() && !s.c_symbol.is_empty() && s.arity == args.len())

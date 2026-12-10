@@ -1,0 +1,50 @@
+// Track: VerifyThis 2019 Challenge 1 — Monotonic Cutpoints Decomposition (SAFE)
+// Provenance: Clean-room MIT Taut port of VerifyThis 2019 Challenge 1 (`monotonic_cutpoints`).
+// License: MIT
+
+pub pure fn next_monotonic_end(xs List[Int], x Int) Int
+    requires len(xs) >= 1 && len(xs) <= 10000
+    requires 0 <= x && x < len(xs)
+    ensures x < result && result <= len(xs)
+{
+    let n = len(xs)
+    var y = x + 1
+    if y >= n {
+        return n
+    }
+    let inc = xs[x] <= xs[y]
+    while y < n && ((inc && xs[y - 1] <= xs[y]) || (!inc && xs[y - 1] > xs[y]))
+        invariant x + 1 <= y && y <= n
+        decreases n - y
+    {
+        y += 1
+    }
+    y
+}
+
+pub pure fn monotonic_cutpoints(xs List[Int]) List[Int]
+    requires len(xs) >= 1 && len(xs) <= 10000
+    ensures len(result) >= 2 && result[0] == 0 && result[len(result) - 1] == len(xs)
+{
+    let n = len(xs)
+    var cuts List[Int] = []
+    cuts.push(0)
+    var x = 0
+    while x < n
+        invariant 0 <= x && x <= n
+        invariant len(cuts) >= 1 && cuts[0] == 0 && cuts[len(cuts) - 1] == x
+        invariant x == 0 || len(cuts) >= 2
+        decreases n - x
+    {
+        let y = next_monotonic_end(xs, x)
+        cuts.push(y)
+        x = y
+    }
+    cuts
+}
+
+pub fn main() Int {
+    let c = monotonic_cutpoints([1, 2, 5, 4, 2, 6, 7])
+    assert c[0] == 0 && c[len(c) - 1] == 7
+    0
+}

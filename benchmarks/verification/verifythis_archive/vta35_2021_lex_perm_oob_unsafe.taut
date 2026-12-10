@@ -1,0 +1,20 @@
+// Track: VerifyThis 2021 Challenge 1 — Next Permutation Missing Pivot Guard OOB (UNSAFE)
+// Provenance: Single-fault mutant indexing `a[i]` when `i == -1` (already descending array).
+// License: MIT
+
+pub pure fn next_perm_missing_guard(xs List[Int]) Int
+    requires len(xs) >= 2 && len(xs) <= 1000
+{
+    var i = len(xs) - 2
+    while i >= 0 && xs[i] >= xs[i + 1]
+        invariant -1 <= i && i <= len(xs) - 2
+        decreases i + 1
+    {
+        i -= 1
+    }
+    // BUG: forgets `if i < 0 { return ... }` so `i` can be -1!
+    ghost {
+        assert 0 <= i && i < len(xs)
+    }
+    xs[i]
+}

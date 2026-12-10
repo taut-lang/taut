@@ -1755,10 +1755,10 @@ pub fn emit_kir_from_mir(
                                 let slow_lbl = format!("fpset_slow_{}_{}", bb.id.0, sid);
                                 let done_lbl = format!("fpset_done_{}_{}", bb.id.0, sid);
                                 let rc = next_tmp("rc");
-                                let c1 = next_tmp("c1");
+                                let c1 = next_tmp("c_uniq");
                                 let u1 = next_tmp("u1");
                                 let _ = writeln!(body_out, "    {} = load.i64 {}, align 8", rc, cur_p);
-                                let _ = writeln!(body_out, "    {} = const.i64 1", c1);
+                                let _ = writeln!(body_out, "    {} = const.i64 4294967297", c1);
                                 let _ = writeln!(body_out, "    {} = icmp.eq.i1 {}, {}", u1, rc, c1);
                                 if *proved_in_bounds {
                                     let _ = writeln!(body_out, "    br {}, {}(), {}()", u1, fast_lbl, slow_lbl);
@@ -1867,10 +1867,10 @@ pub fn emit_kir_from_mir(
                                 let slow_lbl = format!("lset_slow_{}_{}", bb.id.0, sid);
                                 let done_lbl = format!("lset_done_{}_{}", bb.id.0, sid);
                                 let rc = next_tmp("rc");
-                                let c1 = next_tmp("c1");
+                                let c1 = next_tmp("c_uniq");
                                 let u1 = next_tmp("u1");
                                 let _ = writeln!(body_out, "    {} = load.i64 {}, align 8", rc, cur_p);
-                                let _ = writeln!(body_out, "    {} = const.i64 1", c1);
+                                let _ = writeln!(body_out, "    {} = const.i64 4294967297", c1);
                                 let _ = writeln!(body_out, "    {} = icmp.eq.i1 {}, {}", u1, rc, c1);
                                 if *proved_in_bounds {
                                     let _ = writeln!(body_out, "    br {}, {}(), {}()", u1, fast_lbl, slow_lbl);
