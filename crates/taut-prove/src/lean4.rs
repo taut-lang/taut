@@ -229,7 +229,7 @@ fn render_lean_expr(expr: &Expr, prop_mode: bool) -> String {
         },
         ExprKind::Binary { op, left, right } => {
             let (l, r) = match op {
-                BinOp::And | BinOp::Or => {
+                BinOp::And | BinOp::Or | BinOp::Implies => {
                     (render_lean_expr(left, prop_mode), render_lean_expr(right, prop_mode))
                 }
                 _ => (render_lean_expr(left, false), render_lean_expr(right, false)),
@@ -275,11 +275,11 @@ fn render_lean_expr(expr: &Expr, prop_mode: bool) -> String {
                         format!("({} || {})", l, r)
                     }
                 }
-                BinOp::BitAnd => format!("(Int.land {} {})", l, r),
-                BinOp::BitOr => format!("(Int.lor {} {})", l, r),
-                BinOp::BitXor => format!("(Int.xor {} {})", l, r),
-                BinOp::Shl => format!("(Int.shiftLeft {} {})", l, r),
-                BinOp::Shr => format!("(Int.shiftRight {} {})", l, r),
+                BinOp::BitAnd => format!("(tautBand {} {})", l, r),
+                BinOp::BitOr => format!("(tautBor {} {})", l, r),
+                BinOp::BitXor => format!("(tautBxor {} {})", l, r),
+                BinOp::Shl => format!("(tautShl {} {})", l, r),
+                BinOp::Shr => format!("(tautShr {} {})", l, r),
             }
         }
         ExprKind::If {
@@ -773,10 +773,558 @@ fn expr_uses_old_recursive(expr: &Expr) -> bool {
     }
 }
 
+fn expr_uses_bitwise(expr: &Expr) -> bool {
+    match &expr.kind {
+        ExprKind::Binary { op, left, right } => {
+            matches!(
+                op,
+                BinOp::BitAnd | BinOp::BitOr | BinOp::BitXor | BinOp::Shl | BinOp::Shr
+            ) || expr_uses_bitwise(left)
+                || expr_uses_bitwise(right)
+        }
+        ExprKind::Unary { expr: inner, .. }
+        | ExprKind::Cast { expr: inner, .. }
+        | ExprKind::TryCast { expr: inner, .. }
+        | ExprKind::Field { target: inner, .. }
+        | ExprKind::Old(inner)
+        | ExprKind::GenericInst { expr: inner, .. } => expr_uses_bitwise(inner),
+        ExprKind::If {
+            cond,
+            then_block,
+            else_branch,
+        } => {
+            expr_uses_bitwise(cond)
+                || block_uses_bitwise(then_block)
+                || else_branch.as_deref().is_some_and(expr_uses_bitwise)
+        }
+        ExprKind::Block(b) | ExprKind::Unsafe(b) | ExprKind::Comptime(b) => block_uses_bitwise(b),
+        ExprKind::Call { callee, args } => {
+            expr_uses_bitwise(callee) || args.iter().any(|a| expr_uses_bitwise(&a.value))
+        }
+        ExprKind::Match { scrutinee, arms } => {
+            expr_uses_bitwise(scrutinee)
+                || arms.iter().any(|a| expr_uses_bitwise(&a.body))
+        }
+        _ => false,
+    }
+}
+
+fn block_uses_bitwise(b: &Block) -> bool {
+    b.stmts.iter().any(|st| match st {
+        Stmt::Let { value, .. }
+        | Stmt::Expr { expr: value, .. }
+        | Stmt::Assert { cond: value, .. } => expr_uses_bitwise(value),
+        Stmt::Return { value: Some(v), .. } => expr_uses_bitwise(v),
+        _ => false,
+    }) || b.tail.as_deref().is_some_and(expr_uses_bitwise)
+}
+
+fn is_pow2_minus_one(n: i64) -> Option<u32> {
+    if n <= 0 {
+        return None;
+    }
+    let u = (n as u64).checked_add(1)?;
+    if u.is_power_of_two() {
+        let k = u.trailing_zeros();
+        if (1..=62).contains(&k) {
+            return Some(k);
+        }
+    }
+    None
+}
+
+fn expr_is_pure_decidable_arith(expr: &Expr, allow_nonconst_mul: bool) -> bool {
+    match &expr.kind {
+        ExprKind::Int(_) | ExprKind::Bool(_) | ExprKind::Ident(_) => true,
+        ExprKind::Unary { op, expr: inner } => {
+            matches!(op, UnOp::Neg | UnOp::Not) && expr_is_pure_decidable_arith(inner, allow_nonconst_mul)
+        }
+        ExprKind::Binary { op, left, right } => {
+            let op_ok = match op {
+                BinOp::Add
+                | BinOp::Sub
+                | BinOp::Eq
+                | BinOp::Ne
+                | BinOp::Lt
+                | BinOp::Le
+                | BinOp::Gt
+                | BinOp::Ge
+                | BinOp::And
+                | BinOp::Or
+                | BinOp::Implies => true,
+                BinOp::Mul => {
+                    allow_nonconst_mul
+                        || matches!(left.kind, ExprKind::Int(_))
+                        || matches!(right.kind, ExprKind::Int(_))
+                }
+                BinOp::Div | BinOp::Mod => matches!(right.kind, ExprKind::Int(d) if d > 0),
+                _ => false,
+            };
+            op_ok
+                && expr_is_pure_decidable_arith(left, allow_nonconst_mul)
+                && expr_is_pure_decidable_arith(right, allow_nonconst_mul)
+        }
+        ExprKind::If {
+            cond,
+            then_block,
+            else_branch,
+        } => {
+            expr_is_pure_decidable_arith(cond, allow_nonconst_mul)
+                && block_is_pure_decidable_arith(then_block, allow_nonconst_mul)
+                && else_branch
+                    .as_deref()
+                    .is_some_and(|e| expr_is_pure_decidable_arith(e, allow_nonconst_mul))
+        }
+        ExprKind::Block(b) => block_is_pure_decidable_arith(b, allow_nonconst_mul),
+        ExprKind::Cast { expr: inner, .. } | ExprKind::TryCast { expr: inner, .. } => {
+            expr_is_pure_decidable_arith(inner, allow_nonconst_mul)
+        }
+        _ => false,
+    }
+}
+
+fn block_is_pure_decidable_arith(b: &Block, allow_nonconst_mul: bool) -> bool {
+    b.stmts.iter().all(|st| match st {
+        Stmt::Let {
+            is_mut: false,
+            value,
+            ..
+        } => expr_is_pure_decidable_arith(value, allow_nonconst_mul),
+        _ => false,
+    }) && b
+        .tail
+        .as_deref()
+        .is_some_and(|t| expr_is_pure_decidable_arith(t, allow_nonconst_mul))
+}
+
+fn collect_nonconst_muls_expr(expr: &Expr, out: &mut Vec<(String, String)>) {
+    match &expr.kind {
+        ExprKind::Binary {
+            op: BinOp::Mul,
+            left,
+            right,
+        } => {
+            if !matches!(left.kind, ExprKind::Int(_)) && !matches!(right.kind, ExprKind::Int(_)) {
+                out.push((
+                    render_lean_expr(left, false),
+                    render_lean_expr(right, false),
+                ));
+            }
+            collect_nonconst_muls_expr(left, out);
+            collect_nonconst_muls_expr(right, out);
+        }
+        ExprKind::Binary { left, right, .. } => {
+            collect_nonconst_muls_expr(left, out);
+            collect_nonconst_muls_expr(right, out);
+        }
+        ExprKind::Unary { expr: inner, .. }
+        | ExprKind::Cast { expr: inner, .. }
+        | ExprKind::TryCast { expr: inner, .. } => collect_nonconst_muls_expr(inner, out),
+        ExprKind::If {
+            cond,
+            then_block,
+            else_branch,
+        } => {
+            collect_nonconst_muls_expr(cond, out);
+            collect_nonconst_muls_block(then_block, out);
+            if let Some(eb) = else_branch {
+                collect_nonconst_muls_expr(eb, out);
+            }
+        }
+        ExprKind::Block(b) => collect_nonconst_muls_block(b, out),
+        _ => {}
+    }
+}
+
+fn collect_nonconst_muls_block(b: &Block, out: &mut Vec<(String, String)>) {
+    for st in &b.stmts {
+        if let Stmt::Let { value, .. } = st {
+            collect_nonconst_muls_expr(value, out);
+        }
+    }
+    if let Some(t) = &b.tail {
+        collect_nonconst_muls_expr(t, out);
+    }
+}
+
+fn subst_ident_in_expr(expr: &Expr, from: &str, to: &str) -> Expr {
+    let mut out = expr.clone();
+    match &mut out.kind {
+        ExprKind::Ident(s) if s == from => {
+            *s = to.to_string();
+        }
+        ExprKind::Binary { left, right, .. } => {
+            *left = Box::new(subst_ident_in_expr(left, from, to));
+            *right = Box::new(subst_ident_in_expr(right, from, to));
+        }
+        ExprKind::Unary { expr: inner, .. }
+        | ExprKind::Cast { expr: inner, .. }
+        | ExprKind::TryCast { expr: inner, .. }
+        | ExprKind::Field { target: inner, .. }
+        | ExprKind::Old(inner) => {
+            *inner = Box::new(subst_ident_in_expr(inner, from, to));
+        }
+        ExprKind::Call { callee, args } => {
+            *callee = Box::new(subst_ident_in_expr(callee, from, to));
+            for a in args {
+                a.value = subst_ident_in_expr(&a.value, from, to);
+            }
+        }
+        _ => {}
+    }
+    out
+}
+
+fn prefix_record_fields_in_expr(expr: &Expr, fields: &BTreeSet<String>) -> Expr {
+    let mut out = expr.clone();
+    match &mut out.kind {
+        ExprKind::Ident(s) if fields.contains(s.as_str()) => {
+            let fname = s.clone();
+            out.kind = ExprKind::Field {
+                target: Box::new(Expr {
+                    kind: ExprKind::Ident("self".into()),
+                    span: expr.span,
+                    id: Default::default(),
+                }),
+                field: fname,
+            };
+        }
+        ExprKind::Binary { left, right, .. } => {
+            *left = Box::new(prefix_record_fields_in_expr(left, fields));
+            *right = Box::new(prefix_record_fields_in_expr(right, fields));
+        }
+        ExprKind::Unary { expr: inner, .. } => {
+            *inner = Box::new(prefix_record_fields_in_expr(inner, fields));
+        }
+        _ => {}
+    }
+    out
+}
+
+/// Synthesizes a complete, zero-`sorry` Lean 4 proof script for decidable pure functions
+/// (linear integer/bool arithmetic, nested `if/else`/`let`, bounded non-negative multiplication,
+/// bitmask bounds `x & (2^k - 1)`, and 64-bit 2-field bit-packing `(hi << s) | lo`).
+/// Returns `None` for obligations outside this fragment (which retain `sorry` and fail closed
+/// until discharged manually or by Layer-3 LCF proof terms).
+fn synthesize_lean4_proof(
+    f: &FnDecl,
+    ens: &Expr,
+    fname: &str,
+    emitted_def: bool,
+    is_self_rec: bool,
+) -> Option<String> {
+    if !emitted_def || is_self_rec || !f.type_params.is_empty() {
+        return None;
+    }
+    // Only synthesize for Int/Bool parameter & return signatures.
+    let is_int_or_bool = |ty: &TypeExpr| {
+        matches!(
+            ty,
+            TypeExpr::Named { name, args, .. }
+                if args.is_empty()
+                    && matches!(
+                        name.as_str(),
+                        "Int" | "Int64" | "Int32" | "Int16" | "Int8"
+                            | "UInt64" | "UInt32" | "UInt16" | "UInt8"
+                            | "USize" | "ISize" | "Bool"
+                    )
+        )
+    };
+    if !f.params.iter().all(|p| is_int_or_bool(&p.ty)) {
+        return None;
+    }
+    if !f.ret_ty.as_ref().is_some_and(is_int_or_bool) {
+        return None;
+    }
+
+    // Pattern 1: Bitmask range bound `(x & M)` or `((x >> s) & M)` where `M = 2^k - 1`
+    // with ensures `0 <= result && result <= M`.
+    if f.body.stmts.is_empty()
+        && let Some(tail) = &f.body.tail
+        && let ExprKind::Binary {
+            op: BinOp::BitAnd,
+            right: mask_e,
+            ..
+        } = &tail.kind
+        && let ExprKind::Int(mask_val) = mask_e.kind
+        && let Some(k) = is_pow2_minus_one(mask_val)
+        && let ExprKind::Binary {
+            op: BinOp::And,
+            left: lo_c,
+            right: hi_c,
+        } = &ens.kind
+    {
+        let lo_ok = matches!(
+            &lo_c.kind,
+            ExprKind::Binary { op: BinOp::Le, left, right }
+                if matches!(left.kind, ExprKind::Int(0))
+                    && matches!(&right.kind, ExprKind::Ident(s) if s == "result")
+        ) || matches!(
+            &lo_c.kind,
+            ExprKind::Binary { op: BinOp::Ge, left, right }
+                if matches!(&left.kind, ExprKind::Ident(s) if s == "result")
+                    && matches!(right.kind, ExprKind::Int(0))
+        );
+        let hi_ok = matches!(
+            &hi_c.kind,
+            ExprKind::Binary { op: BinOp::Le, left, right }
+                if matches!(&left.kind, ExprKind::Ident(s) if s == "result")
+                    && matches!(right.kind, ExprKind::Int(mv) if mv == mask_val)
+        );
+        if lo_ok && hi_ok {
+            return Some(format!(
+                "by\n  dsimp only [{}]\n  exact tautBand_mask_bounds _ {} (by omega)",
+                fname, k
+            ));
+        }
+    }
+
+    // Pattern 2: 2-field 64-bit bit-pack `(hi << s) | lo` mutual-inverse ensures:
+    //   `((result >> s) & (2^w - 1)) == hi` or `(result & (2^s - 1)) == lo`.
+    if f.body.stmts.is_empty()
+        && let Some(tail) = &f.body.tail
+        && let ExprKind::Binary {
+            op: BinOp::BitOr,
+            left: shl_e,
+            right: lo_e,
+        } = &tail.kind
+        && let ExprKind::Binary {
+            op: BinOp::Shl,
+            left: hi_e,
+            right: shift_e,
+        } = &shl_e.kind
+        && let ExprKind::Int(shift_val) = shift_e.kind
+        && (1..=62).contains(&shift_val)
+    {
+        let s = shift_val as u32;
+        let hi_s = render_lean_expr(hi_e, false);
+        let lo_s = render_lean_expr(lo_e, false);
+        if let ExprKind::Binary {
+            op: BinOp::Eq,
+            left: lhs,
+            right: rhs,
+        } = &ens.kind
+        {
+            // High-field extraction: `((result >> s) & M_w) == hi`
+            if let ExprKind::Binary {
+                op: BinOp::BitAnd,
+                left: shr_part,
+                right: wmask_e,
+            } = &lhs.kind
+                && let ExprKind::Int(wmask) = wmask_e.kind
+                && let Some(w) = is_pow2_minus_one(wmask)
+                && s + w <= 63
+                && let ExprKind::Binary {
+                    op: BinOp::Shr,
+                    left: res_id,
+                    right: sh_id,
+                } = &shr_part.kind
+                && matches!(&res_id.kind, ExprKind::Ident(nm) if nm == "result")
+                && matches!(sh_id.kind, ExprKind::Int(sv) if sv == shift_val)
+                && render_lean_expr(rhs, false) == hi_s
+            {
+                return Some(format!(
+                    "by\n  dsimp only [{}]\n  exact (tautPack_hi_lo {} {} {} {} (by omega) (by omega) (by omega) (by omega)).1",
+                    fname, hi_s, lo_s, s, w
+                ));
+            }
+            // Low-field extraction: `(result & (2^s - 1)) == lo`
+            if let ExprKind::Binary {
+                op: BinOp::BitAnd,
+                left: res_id,
+                right: smask_e,
+            } = &lhs.kind
+                && matches!(&res_id.kind, ExprKind::Ident(nm) if nm == "result")
+                && let ExprKind::Int(smask) = smask_e.kind
+                && is_pow2_minus_one(smask) == Some(s)
+                && render_lean_expr(rhs, false) == lo_s
+            {
+                let max_w = 63 - s;
+                return Some(format!(
+                    "by\n  dsimp only [{}]\n  exact (tautPack_hi_lo {} {} {} {} (by omega) (by omega) (by omega) (by omega)).2",
+                    fname, hi_s, lo_s, s, max_w
+                ));
+            }
+        }
+    }
+
+    // Pattern 3: Linear integer / boolean arithmetic + nested `if/else` / `let`, optionally with
+    // bounded non-negative products (`a * b` where `0 <= a` and `0 <= b` follow from `omega`).
+    let reqs_ok = f
+        .requires
+        .iter()
+        .all(|r| expr_is_pure_decidable_arith(r, false));
+    let ens_ok = expr_is_pure_decidable_arith(ens, false);
+    if reqs_ok && ens_ok && block_is_pure_decidable_arith(&f.body, true) {
+        let mut muls = Vec::new();
+        collect_nonconst_muls_block(&f.body, &mut muls);
+        if muls.is_empty() {
+            return Some(format!(
+                "by\n  dsimp only [{}]\n  repeat (first | omega | split | decide)",
+                fname
+            ));
+        } else if muls.len() == 1 {
+            let (a, b) = &muls[0];
+            return Some(format!(
+                "by\n  dsimp only [{}]\n  repeat (first | omega | (have _hmul : 0 ≤ {} * {} := Int.mul_nonneg (by omega) (by omega); omega) | split)",
+                fname, a, b
+            ));
+        }
+    }
+
+    None
+}
+
+const LEAN4_BITWISE_PRELUDE: &str = r#"-- Taut 64-bit Two's-Complement Bitwise Prelude (0 sorry, 0 Mathlib)
+def tautBand (a b : Int) : Int := (BitVec.ofInt 64 a &&& BitVec.ofInt 64 b).toInt
+def tautBor  (a b : Int) : Int := (BitVec.ofInt 64 a ||| BitVec.ofInt 64 b).toInt
+def tautBxor (a b : Int) : Int := (BitVec.ofInt 64 a ^^^ BitVec.ofInt 64 b).toInt
+def tautShl  (a b : Int) : Int := (BitVec.ofInt 64 a <<< b.toNat).toInt
+def tautShr  (a b : Int) : Int := (BitVec.ofInt 64 a >>> b.toNat).toInt
+
+theorem tautBand_mask_bounds (x : Int) (k : Nat) (hk : k ≤ 62) :
+    0 ≤ tautBand x ((2^k - 1 : Nat) : Int) ∧ tautBand x ((2^k - 1 : Nat) : Int) ≤ ((2^k - 1 : Nat) : Int) := by
+  dsimp only [tautBand]
+  have hpow : 2^k ≤ 2^62 := Nat.pow_le_pow_right (by omega) hk
+  have hpos : 1 ≤ 2^k := Nat.one_le_two_pow
+  have hlt : (BitVec.ofInt 64 x &&& BitVec.ofInt 64 ((2^k - 1 : Nat) : Int)).toNat < 2^k := by
+    rw [BitVec.toNat_and, BitVec.toNat_ofInt, BitVec.toNat_ofInt]
+    have hmod : (((2^k - 1 : Nat) : Int) % ((2^64 : Nat) : Int)).toNat = 2^k - 1 := by omega
+    rw [hmod]
+    exact Nat.and_lt_two_pow _ (by omega)
+  rw [BitVec.toInt_eq_toNat_cond]
+  split <;> omega
+
+theorem tautPack_hi_lo (tag payload : Int) (s w : Nat)
+    (hs : s + w ≤ 63) (hw : 1 ≤ w)
+    (ht : 0 ≤ tag ∧ tag ≤ ((2^w - 1 : Nat) : Int))
+    (hp : 0 ≤ payload ∧ payload ≤ ((2^s - 1 : Nat) : Int)) :
+    let res := tautBor (tautShl tag (s : Int)) payload
+    tautBand (tautShr res (s : Int)) ((2^w - 1 : Nat) : Int) = tag ∧
+    tautBand res ((2^s - 1 : Nat) : Int) = payload := by
+  have h2s : 2^s ≤ 2^63 := Nat.pow_le_pow_right (by omega) (by omega)
+  have h2w : 2^w ≤ 2^63 := Nat.pow_le_pow_right (by omega) (by omega)
+  have h2sw : 2^(s + w) ≤ 2^63 := Nat.pow_le_pow_right (by omega) hs
+  have h1s : 1 ≤ 2^s := Nat.one_le_two_pow
+  have h1w : 1 ≤ 2^w := Nat.one_le_two_pow
+  have hpow_mul : 2^w * 2^s = 2^(s + w) := by rw [Nat.add_comm, Nat.pow_add]
+  have htn : tag.toNat ≤ 2^w - 1 := by omega
+  have hpn : payload.toNat ≤ 2^s - 1 := by omega
+  have hmul_lt : tag.toNat * 2^s + payload.toNat < 2^63 := by
+    have h3 : (tag.toNat + 1) * 2^s ≤ 2^w * 2^s := Nat.mul_le_mul_right (2^s) (by omega)
+    rw [Nat.add_mul, Nat.one_mul, hpow_mul] at h3
+    omega
+  have hbv_t : (BitVec.ofInt 64 tag).toNat = tag.toNat := by
+    rw [BitVec.toNat_ofInt]; omega
+  have hbv_p : (BitVec.ofInt 64 payload).toNat = payload.toNat := by
+    rw [BitVec.toNat_ofInt]; omega
+  have hbv_shl : (BitVec.ofInt 64 tag <<< s).toNat = tag.toNat * 2^s := by
+    rw [BitVec.toNat_shiftLeft, hbv_t, Nat.shiftLeft_eq]
+    exact Nat.mod_eq_of_lt (by omega)
+  have hshl_eq : tautShl tag (s : Int) = ((tag.toNat * 2^s : Nat) : Int) := by
+    dsimp only [tautShl]
+    rw [show ((s : Int)).toNat = s from Int.toNat_natCast s, BitVec.toInt_eq_toNat_cond, hbv_shl]
+    split <;> omega
+  have hres_nat_lt : (tag.toNat * 2^s ||| payload.toNat) < 2^63 :=
+    Nat.or_lt_two_pow (by omega) (by omega)
+  have hres_eq : tautBor (tautShl tag (s : Int)) payload = ((tag.toNat * 2^s ||| payload.toNat : Nat) : Int) := by
+    rw [hshl_eq]; dsimp only [tautBor]
+    have hbv_ts : (BitVec.ofInt 64 ((tag.toNat * 2^s : Nat) : Int)).toNat = tag.toNat * 2^s := by
+      rw [BitVec.toNat_ofInt]; omega
+    have hor : (BitVec.ofInt 64 ((tag.toNat * 2^s : Nat) : Int) ||| BitVec.ofInt 64 payload).toNat =
+        (tag.toNat * 2^s ||| payload.toNat) := by
+      rw [BitVec.toNat_or, hbv_ts, hbv_p]
+    rw [BitVec.toInt_eq_toNat_cond, hor]; split <;> omega
+  have h_hi_nat : ((tag.toNat * 2^s ||| payload.toNat) >>> s) &&& (2^w - 1) = tag.toNat := by
+    apply Nat.eq_of_testBit_eq
+    intro i
+    simp only [Nat.testBit_and, Nat.testBit_shiftRight, Nat.testBit_or, Nat.testBit_two_pow_sub_one]
+    have hp_zero : payload.toNat.testBit (s + i) = false :=
+      Nat.testBit_lt_two_pow (Nat.lt_of_lt_of_le (by omega : payload.toNat < 2^s) (Nat.pow_le_pow_right (by omega) (by omega)))
+    have ht_shift : (tag.toNat * 2^s).testBit (s + i) = tag.toNat.testBit i := by
+      rw [← Nat.shiftLeft_eq, Nat.testBit_shiftLeft]
+      have : s ≤ s + i := by omega
+      simp [this, Nat.add_sub_cancel_left]
+    rw [hp_zero, ht_shift, Bool.or_false]
+    by_cases hi : i < w
+    · simp [hi]
+    · have ht_zero : tag.toNat.testBit i = false :=
+        Nat.testBit_lt_two_pow (Nat.lt_of_lt_of_le (by omega : tag.toNat < 2^w) (Nat.pow_le_pow_right (by omega) (by omega)))
+      simp [hi, ht_zero]
+  have h_lo_nat : (tag.toNat * 2^s ||| payload.toNat) &&& (2^s - 1) = payload.toNat := by
+    apply Nat.eq_of_testBit_eq
+    intro i
+    simp only [Nat.testBit_and, Nat.testBit_or, Nat.testBit_two_pow_sub_one]
+    by_cases hi : i < s
+    · have ht_zero : (tag.toNat * 2^s).testBit i = false := by
+        rw [← Nat.shiftLeft_eq, Nat.testBit_shiftLeft]
+        have : ¬ (s ≤ i) := by omega
+        simp [this]
+      simp [hi, ht_zero]
+    · have hp_zero : payload.toNat.testBit i = false :=
+        Nat.testBit_lt_two_pow (Nat.lt_of_lt_of_le (by omega : payload.toNat < 2^s) (Nat.pow_le_pow_right (by omega) (by omega)))
+      simp [hi, hp_zero]
+  dsimp only
+  rw [hres_eq]
+  constructor
+  · dsimp only [tautBand, tautShr]
+    rw [show ((s : Int)).toNat = s from Int.toNat_natCast s]
+    have hshr_nat : (BitVec.ofInt 64 ((tag.toNat * 2^s ||| payload.toNat : Nat) : Int) >>> s).toNat =
+        (tag.toNat * 2^s ||| payload.toNat) >>> s := by
+      rw [BitVec.toNat_ushiftRight, BitVec.toNat_ofInt]
+      have hm : (((tag.toNat * 2^s ||| payload.toNat : Nat) : Int) % ((2^64 : Nat) : Int)).toNat =
+          (tag.toNat * 2^s ||| payload.toNat) := by omega
+      rw [hm]
+    have hshr_lt : (tag.toNat * 2^s ||| payload.toNat) >>> s < 2^63 :=
+      Nat.lt_of_le_of_lt (Nat.shiftRight_le _ _) hres_nat_lt
+    have hshr_int : (BitVec.ofInt 64 ((tag.toNat * 2^s ||| payload.toNat : Nat) : Int) >>> s).toInt =
+        (((tag.toNat * 2^s ||| payload.toNat) >>> s : Nat) : Int) := by
+      rw [BitVec.toInt_eq_toNat_cond, hshr_nat]; split <;> omega
+    rw [hshr_int, BitVec.toInt_eq_toNat_cond]
+    have hand : (BitVec.ofInt 64 (((tag.toNat * 2^s ||| payload.toNat) >>> s : Nat) : Int) &&&
+        BitVec.ofInt 64 ((2^w - 1 : Nat) : Int)).toNat = tag.toNat := by
+      rw [BitVec.toNat_and, BitVec.toNat_ofInt, BitVec.toNat_ofInt]
+      have m1 : ((((tag.toNat * 2^s ||| payload.toNat) >>> s : Nat) : Int) % ((2^64 : Nat) : Int)).toNat =
+          (tag.toNat * 2^s ||| payload.toNat) >>> s := by omega
+      have m2 : (((2^w - 1 : Nat) : Int) % ((2^64 : Nat) : Int)).toNat = 2^w - 1 := by omega
+      rw [m1, m2, h_hi_nat]
+    rw [hand]; split <;> omega
+  · dsimp only [tautBand]
+    rw [BitVec.toInt_eq_toNat_cond]
+    have hand : (BitVec.ofInt 64 ((tag.toNat * 2^s ||| payload.toNat : Nat) : Int) &&&
+        BitVec.ofInt 64 ((2^s - 1 : Nat) : Int)).toNat = payload.toNat := by
+      rw [BitVec.toNat_and, BitVec.toNat_ofInt, BitVec.toNat_ofInt]
+      have m1 : (((tag.toNat * 2^s ||| payload.toNat : Nat) : Int) % ((2^64 : Nat) : Int)).toNat =
+          (tag.toNat * 2^s ||| payload.toNat) := by omega
+      have m2 : (((2^s - 1 : Nat) : Int) % ((2^64 : Nat) : Int)).toNat = 2^s - 1 := by omega
+      rw [m1, m2, h_lo_nat]
+    rw [hand]; split <;> omega
+
+"#;
+
 /// Renders a Taut `Program` into a standalone Lean 4 specification & theorem file (`TautSpec.lean`)
 /// together with a deterministic SHA-256 obligation manifest.
 pub fn export_program_to_lean4(program: &Program, module_name: &str) -> Lean4ExportOutput {
     let mod_ident = sanitize_lean_ident(module_name);
+    let is_imported_std_fid = |fid: u32| -> bool {
+        program
+            .source_files
+            .get(fid as usize)
+            .is_some_and(|sf| {
+                let norm = sf.replace('\\', "/");
+                norm.starts_with("std/") || norm.contains("/std/")
+            })
+            && program.source_files.len() > 1
+            && fid != 0
+    };
+    let needs_bitwise_prelude = program.items.iter().any(|it| match it {
+        Item::Fn(f) if !is_imported_std_fid(f.span.file_id) => {
+            block_uses_bitwise(&f.body)
+                || f.requires.iter().any(expr_uses_bitwise)
+                || f.ensures.iter().any(expr_uses_bitwise)
+        }
+        _ => false,
+    });
     let mut lean = String::with_capacity(8192);
     lean.push_str(&format!(
         "-- Auto-generated by Taut Lean 4 Bridge ({})\n",
@@ -805,6 +1353,9 @@ pub fn export_program_to_lean4(program: &Program, module_name: &str) -> Lean4Exp
     lean.push_str("def tautSetInsert (s : TautGhostSet K) (k : K) : TautGhostSet K := fun x => x = k ∨ s x\n");
     lean.push_str("def tautSetUnion (a b : TautGhostSet K) : TautGhostSet K := fun x => a x ∨ b x\n");
     lean.push_str("def tautMsetCount (m : TautGhostMultiset K) (k : K) : Int := m k\n\n");
+    if needs_bitwise_prelude {
+        lean.push_str(LEAN4_BITWISE_PRELUDE);
+    }
 
     let mut obligations: Vec<Lean4ObligationEntry> = Vec::new();
     let mut emitted_types: BTreeSet<String> = BTreeSet::new();
@@ -873,10 +1424,27 @@ pub fn export_program_to_lean4(program: &Program, module_name: &str) -> Lean4Exp
         }
     }
 
-    // 1. Export refined type aliases
+    // 1. Export scalar constants & refined type aliases (skipping unrelated imported `std/` decls)
+    for item in &program.items {
+        if let Item::Const(c) = item {
+            if is_imported_std_fid(c.span.file_id) || !emitted_types.insert(format!("const::{}", c.name)) {
+                continue;
+            }
+            let cname = sanitize_lean_ident(&c.name);
+            let cty = render_lean_type(&c.ty);
+            if matches!(cty.as_str(), "Int" | "Bool" | "String") {
+                lean.push_str(&format!(
+                    "def {} : {} := {}\n",
+                    cname,
+                    cty,
+                    render_lean_expr(&c.value, false)
+                ));
+            }
+        }
+    }
     for item in &program.items {
         if let Item::TypeAlias(ta) = item {
-            if !emitted_types.insert(ta.name.clone()) {
+            if is_imported_std_fid(ta.span.file_id) || !emitted_types.insert(ta.name.clone()) {
                 continue;
             }
             let lname = sanitize_lean_ident(&ta.name);
@@ -898,7 +1466,7 @@ pub fn export_program_to_lean4(program: &Program, module_name: &str) -> Lean4Exp
     // 2. Export records & record invariants
     for item in &program.items {
         if let Item::Record(rec) = item {
-            if !emitted_types.insert(rec.name.clone()) {
+            if is_imported_std_fid(rec.span.file_id) || !emitted_types.insert(rec.name.clone()) {
                 continue;
             }
             let rname = sanitize_lean_ident(&rec.name);
@@ -913,7 +1481,9 @@ pub fn export_program_to_lean4(program: &Program, module_name: &str) -> Lean4Exp
                 format!(" {}", ps.join(" "))
             };
             lean.push_str(&format!("structure {}{} where\n", rname, tps));
+            let mut rec_field_names: BTreeSet<String> = BTreeSet::new();
             for f in &rec.fields {
+                rec_field_names.insert(f.name.clone());
                 lean.push_str(&format!(
                     "  {} : {}\n",
                     sanitize_lean_ident(&f.name),
@@ -924,7 +1494,10 @@ pub fn export_program_to_lean4(program: &Program, module_name: &str) -> Lean4Exp
                 let inv_preds: Vec<String> = rec
                     .where_clauses
                     .iter()
-                    .map(|inv| render_lean_expr(inv, true))
+                    .map(|inv| {
+                        let prefixed = prefix_record_fields_in_expr(inv, &rec_field_names);
+                        render_lean_expr(&prefixed, true)
+                    })
                     .collect();
                 let ty_app = if rec.type_params.is_empty() {
                     rname.clone()
@@ -954,7 +1527,7 @@ pub fn export_program_to_lean4(program: &Program, module_name: &str) -> Lean4Exp
     // 3. Export enums as Lean 4 inductive types
     for item in &program.items {
         if let Item::Enum(en) = item {
-            if !emitted_types.insert(en.name.clone()) {
+            if is_imported_std_fid(en.span.file_id) || !emitted_types.insert(en.name.clone()) {
                 continue;
             }
             let ename = sanitize_lean_ident(&en.name);
@@ -984,7 +1557,7 @@ pub fn export_program_to_lean4(program: &Program, module_name: &str) -> Lean4Exp
                     ));
                 }
             }
-            lean.push('\n');
+            lean.push_str(&format!("open {}\n\n", ename));
         }
     }
 
@@ -992,7 +1565,7 @@ pub fn export_program_to_lean4(program: &Program, module_name: &str) -> Lean4Exp
     let mut emitted_fns: BTreeSet<String> = BTreeSet::new();
     for item in &program.items {
         let Item::Fn(f) = item else { continue };
-        if f.name == "main" || exported_layer3_names.contains(&f.name) {
+        if f.name == "main" || exported_layer3_names.contains(&f.name) || is_imported_std_fid(f.span.file_id) {
             continue;
         }
         let fname = sanitize_lean_ident(&f.name);
@@ -1015,13 +1588,13 @@ pub fn export_program_to_lean4(program: &Program, module_name: &str) -> Lean4Exp
         let mut all_binders = tp_binders.clone();
         all_binders.extend(param_binders.clone());
 
+        let is_self_rec = block_mentions_ident(&f.body, &f.name);
         let emitted_def = f.is_pure
             && f.params.iter().all(|p| !p.is_inout)
             && is_simple_pure_body(&f.body)
             && emitted_fns.insert(f.name.clone());
         if emitted_def {
             let body_str = render_lean_block(&f.body, false);
-            let is_self_rec = block_mentions_ident(&f.body, &f.name);
             let has_adt_param = f.params.iter().any(|p| {
                 matches!(&p.ty, TypeExpr::Named { name, .. } if enum_names.contains(name))
             });
@@ -1126,6 +1699,18 @@ pub fn export_program_to_lean4(program: &Program, module_name: &str) -> Lean4Exp
             };
 
             let mut hyps = Vec::new();
+            for p in &f.params {
+                if let Some(pred) = &p.predicate {
+                    let pname = sanitize_lean_ident(&p.name);
+                    let subst_pred = subst_ident_in_expr(pred, "self", &p.name);
+                    let subst_pred = subst_ident_in_expr(&subst_pred, "value", &p.name);
+                    hyps.push(format!(
+                        "(h_ref_{} : {})",
+                        pname,
+                        render_lean_expr(&subst_pred, true)
+                    ));
+                }
+            }
             for (ridx, req) in f.requires.iter().enumerate() {
                 hyps.push(format!("(h_req_{} : {})", ridx, render_lean_expr(req, true)));
             }
@@ -1143,9 +1728,11 @@ pub fn export_program_to_lean4(program: &Program, module_name: &str) -> Lean4Exp
             let statement = format!("theorem {} {} : {}", thm_name, binder_str, goal);
             let stmt_sha = sha256_hex(&statement);
             let kind = if is_lemma { "lemma" } else { "ensures" };
+            let proof_body = synthesize_lean4_proof(f, ens, &fname, emitted_def, is_self_rec)
+                .unwrap_or_else(|| "by\n  sorry".to_string());
             lean.push_str(&format!(
-                "-- Taut Obligation: {} [{}] sha256={}\n{} := by\n  sorry\n\n",
-                obl_id, kind, &stmt_sha[..16], statement
+                "-- Taut Obligation: {} [{}] sha256={}\n{} := {}\n\n",
+                obl_id, kind, &stmt_sha[..16], statement, proof_body
             ));
             obligations.push(Lean4ObligationEntry {
                 obligation_id: obl_id,
@@ -1375,8 +1962,9 @@ pub fn verify_lean4_certificates_dir(dir: &Path) -> Result<ProofAuditReport, Str
             if !out.status.success() {
                 verified = 0;
                 failed.push(format!(
-                    "lean4 kernel rejected `{}`:\n{}",
+                    "lean4 kernel rejected `{}`:\nstdout:\n{}\nstderr:\n{}",
                     manifest.spec_file,
+                    String::from_utf8_lossy(&out.stdout),
                     String::from_utf8_lossy(&out.stderr)
                 ));
             }
@@ -1426,12 +2014,24 @@ ensures result > a
         assert!(obl.lean_statement.contains("theorem taut_obl_add_pos_ensures_0"));
         assert!(obl.lean_statement.contains("result > a"));
 
-        // 1. Freshly exported file has `sorry` -> MUST fail closed!
-        let rep_sorry = verify_lean4_certificates_dir(&tmp).expect("audit");
+        // 1. Auto-synthesized zero-sorry proof passes live Lean 4 typechecking directly!
+        let rep_auto = verify_lean4_certificates_dir(&tmp).expect("audit auto-proved");
+        assert!(
+            rep_auto.ok && rep_auto.verified == 1,
+            "auto-synthesized Lean 4 proof for add_pos must pass directly: {:?}",
+            rep_auto.failed
+        );
+
+        // 2. Tampering `TautSpec.lean` with `sorry` MUST fail closed!
+        let spec_path = tmp.join(&manifest.spec_file);
+        let orig_spec = fs::read_to_string(&spec_path).unwrap();
+        fs::write(&spec_path, format!("{}\ntheorem bad_sorry : False := by sorry\n", orig_spec)).unwrap();
+        let rep_sorry = verify_lean4_certificates_dir(&tmp).expect("audit sorry");
         assert!(!rep_sorry.ok, "unfinished `sorry` Lean 4 spec must fail closed");
         assert!(rep_sorry.failed.iter().any(|f| f.contains("sorry")));
+        fs::write(&spec_path, &orig_spec).unwrap();
 
-        // 2. Valid signed Lean 4 certificate bundle passes replay!
+        // 3. Valid signed Lean 4 certificate bundle passes replay!
         let proof_script = "by omega".to_string();
         let proof_sha = compute_lean4_proof_sha256(
             &obl.obligation_id,

@@ -1,0 +1,135 @@
+// Track: Standards / Weak Memory Model (ARMv8 / C11 Acquire-Release) — Message-Passing Litmus Test (SAFE)
+// Provenance: Clean-room MIT Taut port of ARMv8 STLR/LDAR & C11 Release-Acquire Message-Passing (MP) litmus test.
+// License: MIT
+
+import std.verify
+
+// Exact same ARMv8 / C11 Message-Passing (MP) protocol as `std30`, upgraded with Release-Acquire:
+//   T0 (Producer): data.store(42, Relaxed); flag.store(1, Release)   // ARMv8 `STLR`
+//   T1 (Consumer): if flag.load(Acquire) == 1 { r = data.load(Relaxed); assert r == 42 } // ARMv8 `LDAR`
+// Operational semantics: `STLR` snapshots T0's buffered writes into the release view; when `LDAR`
+// observes the released flag (`vis_flag == true`), the synchronizes-with edge guarantees T0's
+// prior `data = 42` store is visible in T1's acquire view (`t1_view_data == 42`) before `T1LoadData`.
+pub enum MpAcqRelEv {
+    T0StoreData
+    T0StoreRelFlag
+    PropagateData
+    PropagateRelFlag
+    T1LoadAcqFlag
+    T1LoadData
+}
+
+pub enum MpAcqRelRej {
+    Blocked
+}
+
+pub record MpAcqRelState {
+    buf_data Int
+    rel_data_snap Int
+    buf_flag Bool
+    vis_data Int
+    vis_flag Bool
+    vis_flag_snap Int
+    t1_acq_data Int
+    pc0 Int
+    pc1 Int
+    obs_data Int
+    where (buf_data == 0 || buf_data == 42)
+        && (rel_data_snap == 0 || rel_data_snap == 42)
+        && (vis_data == 0 || vis_data == 42)
+        && (vis_flag_snap == 0 || vis_flag_snap == 42)
+        && (t1_acq_data == 0 || t1_acq_data == 42)
+        && (obs_data == 0 || obs_data == 42)
+        && 0 <= pc0 && pc0 <= 2
+        && 0 <= pc1 && pc1 <= 2
+}
+
+pub pure fn init_mp_acqrel() MpAcqRelState {
+    MpAcqRelState {
+        buf_data = 0,
+        rel_data_snap = 0,
+        buf_flag = false,
+        vis_data = 0,
+        vis_flag = false,
+        vis_flag_snap = 0,
+        t1_acq_data = 0,
+        pc0 = 0,
+        pc1 = 0,
+        obs_data = 0
+    }
+}
+
+pub pure fn mp_acqrel_evs(s MpAcqRelState) List[MpAcqRelEv] {
+    [
+        T0StoreData,
+        T0StoreRelFlag,
+        PropagateData,
+        PropagateRelFlag,
+        T1LoadAcqFlag,
+        T1LoadData
+    ]
+}
+
+pub pure fn inv_mp_acqrel_data_visible(s MpAcqRelState) Bool {
+    !(s.pc1 == 2 && s.obs_data != 42)
+}
+
+@verify.model_check(
+    name = "arm64_mp_acqrel_safe",
+    init = init_mp_acqrel,
+    events = mp_acqrel_evs,
+    invariants = [inv_mp_acqrel_data_visible],
+    max_states = 256
+)
+impl StateMachine for MpAcqRelState {
+    type Event = MpAcqRelEv
+    type Rejection = MpAcqRelRej
+
+    pub pure fn step(self, ev MpAcqRelEv) Result[MpAcqRelState, MpAcqRelRej] {
+        match ev {
+            T0StoreData => if self.pc0 == 0 {
+                Ok(MpAcqRelState { ..self, buf_data = 42, pc0 = 1 })
+            } else { Err(Blocked) }
+            // Release store (`STLR`): captures producer's prior store view (`buf_data`) in release message.
+            T0StoreRelFlag => if self.pc0 == 1 {
+                Ok(MpAcqRelState { ..self, buf_flag = true, rel_data_snap = self.buf_data, pc0 = 2 })
+            } else { Err(Blocked) }
+            // Data propagation may happen early or late — release-acquire does not rely on FIFO bus order.
+            PropagateData => if self.buf_data == 42 && self.vis_data == 0 {
+                Ok(MpAcqRelState { ..self, vis_data = 42 })
+            } else { Err(Blocked) }
+            // Release message arrives carrying its causal dependency snapshot.
+            PropagateRelFlag => if self.buf_flag && !self.vis_flag {
+                Ok(MpAcqRelState { ..self, vis_flag = true, vis_flag_snap = self.rel_data_snap })
+            } else { Err(Blocked) }
+            // Acquire load (`LDAR`): synchronizes-with `STLR`, merging release view into T1's acquire view!
+            T1LoadAcqFlag => if self.pc1 == 0 && self.vis_flag {
+                let merged = if self.vis_flag_snap == 42 { 42 } else { self.vis_data }
+                Ok(MpAcqRelState { ..self, t1_acq_data = merged, pc1 = 1 })
+            } else { Err(Blocked) }
+            T1LoadData => if self.pc1 == 1 {
+                let seen = if self.t1_acq_data == 42 { 42 } else { self.vis_data }
+                Ok(MpAcqRelState { ..self, obs_data = seen, pc1 = 2 })
+            } else { Err(Blocked) }
+        }
+    }
+}
+
+pub pure fn step_ok(s MpAcqRelState, ev MpAcqRelEv) MpAcqRelState {
+    match s.step(ev) {
+        Ok(nxt) => nxt
+        Err(_) => s
+    }
+}
+
+pub fn main() Int {
+    let s0 = init_mp_acqrel()
+    let s1 = step_ok(s0, T0StoreData)
+    let s2 = step_ok(s1, T0StoreRelFlag)
+    // Deliberately deliver flag BEFORE standalone data propagation: STLR/LDAR still guarantees 42!
+    let s3 = step_ok(s2, PropagateRelFlag)
+    let s4 = step_ok(s3, T1LoadAcqFlag)
+    let s5 = step_ok(s4, T1LoadData)
+    assert s5.pc1 == 2 && s5.obs_data == 42 && inv_mp_acqrel_data_visible(s5)
+    0
+}

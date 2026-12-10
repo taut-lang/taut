@@ -44,6 +44,7 @@ fn run_pipeline_no_panic(label: &str, src: &str) {
             let rep = check_program_strict_overflow(&prog);
             if rep.ok {
                 let _ = taut_verify::verify_program_via_mir(&prog);
+                let _ = taut_prove::lean4::export_program_to_lean4(&prog, "FuzzSpec");
             }
         }
     }));

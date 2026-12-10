@@ -1,0 +1,21 @@
+[package]
+name = "taut-fuzz"
+version = "0.0.0"
+publish = false
+edition = "2024"
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "0.4"
+taut-syntax = { path = "../crates/taut-syntax" }
+taut-prove = { path = "../crates/taut-prove" }
+taut-verify = { path = "../crates/taut-verify" }
+
+[[bin]]
+name = "fuzz_compiler_pipeline"
+path = "fuzz_targets/fuzz_compiler_pipeline.rs"
+test = false
+doc = false
+bench = false

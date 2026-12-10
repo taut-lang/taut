@@ -1,0 +1,103 @@
+// Track: Standards / Weak Memory Model (ARMv8 / C11 Relaxed) — Message-Passing Litmus Test (UNSAFE)
+// Provenance: Clean-room MIT Taut port of ARMv8 / C11 Message-Passing (MP) relaxed litmus test (Alglave et al. 2014).
+// License: MIT
+
+import std.verify
+
+// ARMv8 / C11 relaxed Message-Passing (MP):
+//   T0 (Producer): data.store(42, Relaxed); flag.store(1, Relaxed)
+//   T1 (Consumer): if flag.load(Relaxed) == 1 { r = data.load(Relaxed); assert r == 42 }
+// Because ARMv8 / C11 Relaxed allows independent store propagation (`PropagateFlag` overtaking
+// `PropagateData`), T1 can observe `vis_flag == true` while `vis_data` is still `0`!
+pub enum MpRelEv {
+    T0StoreData
+    T0StoreFlag
+    PropagateData
+    PropagateFlag
+    T1LoadFlag
+    T1LoadData
+}
+
+pub enum MpRelRej {
+    Blocked
+}
+
+pub record MpRelState {
+    buf_data Int
+    buf_flag Bool
+    vis_data Int
+    vis_flag Bool
+    pc0 Int
+    pc1 Int
+    obs_data Int
+    where (buf_data == 0 || buf_data == 42)
+        && (vis_data == 0 || vis_data == 42)
+        && (obs_data == 0 || obs_data == 42)
+        && 0 <= pc0 && pc0 <= 2
+        && 0 <= pc1 && pc1 <= 2
+}
+
+pub pure fn init_mp_rel() MpRelState {
+    MpRelState {
+        buf_data = 0,
+        buf_flag = false,
+        vis_data = 0,
+        vis_flag = false,
+        pc0 = 0,
+        pc1 = 0,
+        obs_data = 0
+    }
+}
+
+pub pure fn mp_rel_evs(s MpRelState) List[MpRelEv] {
+    [
+        T0StoreData,
+        T0StoreFlag,
+        PropagateData,
+        PropagateFlag,
+        T1LoadFlag,
+        T1LoadData
+    ]
+}
+
+// Safety property: once Consumer observed `flag == 1` and read `data`, it MUST see 42.
+// Violated under ARMv8/C11 Relaxed when `PropagateFlag` overtakes `PropagateData`!
+pub pure fn inv_mp_relaxed_data_visible(s MpRelState) Bool {
+    !(s.pc1 == 2 && s.obs_data != 42)
+}
+
+@verify.model_check(
+    name = "arm64_mp_relaxed_unsafe",
+    init = init_mp_rel,
+    events = mp_rel_evs,
+    invariants = [inv_mp_relaxed_data_visible],
+    max_states = 256
+)
+impl StateMachine for MpRelState {
+    type Event = MpRelEv
+    type Rejection = MpRelRej
+
+    pub pure fn step(self, ev MpRelEv) Result[MpRelState, MpRelRej] {
+        match ev {
+            T0StoreData => if self.pc0 == 0 {
+                Ok(MpRelState { ..self, buf_data = 42, pc0 = 1 })
+            } else { Err(Blocked) }
+            T0StoreFlag => if self.pc0 == 1 {
+                Ok(MpRelState { ..self, buf_flag = true, pc0 = 2 })
+            } else { Err(Blocked) }
+            // ARMv8 non-FIFO store propagation: `data` and `flag` can become visible to T1 in EITHER order!
+            PropagateData => if self.buf_data == 42 && self.vis_data == 0 {
+                Ok(MpRelState { ..self, vis_data = 42 })
+            } else { Err(Blocked) }
+            PropagateFlag => if self.buf_flag && !self.vis_flag {
+                Ok(MpRelState { ..self, vis_flag = true })
+            } else { Err(Blocked) }
+            T1LoadFlag => if self.pc1 == 0 && self.vis_flag {
+                Ok(MpRelState { ..self, pc1 = 1 })
+            } else { Err(Blocked) }
+            T1LoadData => if self.pc1 == 1 {
+                Ok(MpRelState { ..self, obs_data = self.vis_data, pc1 = 2 })
+            } else { Err(Blocked) }
+        }
+    }
+}
