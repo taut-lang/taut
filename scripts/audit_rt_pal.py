@@ -1,13 +1,21 @@
 #!/usr/bin/env python3
-"""Pure-Taut Cross-OS Runtime PAL Audit & A/B Performance Parity Gate (D-36a).
+"""Pure-Taut Cross-OS Runtime PAL & Core ABI Audit + A/B Performance Parity Gate (D-36a/b).
 
 Verifies:
-  1. Zero-drift & 3-OS formal check (`gen_rt_pal.py --check`: macos-arm64, linux-x86_64, windows-x86_64).
-  2. 6-target native object compilation (`arm64/x86_64` x `darwin/linux/windows`).
-  3. Full functional parity across Pure-Taut PAL vs legacy C11 PAL (`TAUT_RT_LEGACY_C_PAL=1`),
-     including 4-thread concurrent lock-free file handle table stress under ASan+UBSan and TSan
-     with `live_objects == 0`.
-  4. Quantitative A/B runtime latency & binary size parity (Pure-Taut PAL vs legacy C11 PAL).
+  1. Zero-drift & 3-OS formal check (`gen_rt_pal.py --check`: macos-arm64, linux-x86_64,
+     windows-x86_64 PAL x 52 exports + target-neutral Core ABI x 65 exports).
+  2. 6-target native object compilation (`arm64/x86_64` x `darwin/linux/windows`) for BOTH
+     `taut_rt_pal_*.ll` and `taut_rt_core_abi.ll` (12/12 `.o` targets).
+  3. Full functional & concurrency parity across Pure-Taut Core+PAL vs legacy C11 runtime
+     (`TAUT_RT_LEGACY_C_PAL=1`), covering:
+       - 4-thread lock-free CAS file-handle table stress,
+       - 4-thread `AtomicInt` (fetch_add, fetch_sub, cas, swap, load, store),
+       - `Bytes`/`BytesSlice` (u16/u32/u64 LE/BE push/read/write, COW shared mutation, self-append,
+         `clear`, `slice`, `eq_range`, `eq_text_range`, `copy_range`, `bytes_to_text`),
+       - `Text` (`byte_at`, `slice`, `++` concat, `==` eq, `byte_to_text`, `cstr_ptr`),
+       - `Cell` (mutable scalar `Int` + RC `Text` closure captures) & heap-escaped `@ffi.repr(C)` `CStruct`,
+     under AOT, Legacy C11 oracle, ASan+UBSan, and TSan with `live_objects == 0`.
+  4. Quantitative A/B runtime latency & binary size parity (Pure-Taut vs legacy C11).
 """
 from __future__ import annotations
 
@@ -34,6 +42,7 @@ CROSS_TARGETS = [
 ]
 
 FUNCTIONAL_TEST_TAUT = r"""
+import std.collections
 import std.mem
 import std.os.env
 import std.os.fs
@@ -148,18 +157,130 @@ fn test_pure_taut_pal_full_surface_and_concurrency() {
     assert sync.join(h2) == 102
     assert sync.join(h3) == 103
     assert sync.join(h4) == 104
+
+    // 6. Pure-Taut AtomicInt (D-36b): 4-thread fetch_add/fetch_sub/cas/swap/load/store
+    let atom = AtomicInt.new(0)
+    atom.store(10, 4)
+    assert atom.load(4) == 10
+    assert atom.swap(0, 4) == 10
+    let ah1 = sync.spawn(|| {
+        var i = 0
+        while i < 2000 {
+            discard atom.fetch_add(3, 3)
+            discard atom.fetch_sub(1, 3)
+            i += 1
+        }
+        1
+    })
+    let ah2 = sync.spawn(|| {
+        var i = 0
+        while i < 2000 {
+            discard atom.fetch_add(3, 3)
+            discard atom.fetch_sub(1, 3)
+            i += 1
+        }
+        1
+    })
+    let ah3 = sync.spawn(|| {
+        var i = 0
+        while i < 1000 {
+            var cur = atom.load(1)
+            while !atom.cas(cur, cur + 1, 3) {
+                cur = atom.load(1)
+            }
+            i += 1
+        }
+        1
+    })
+    let ah4 = sync.spawn(|| {
+        var i = 0
+        while i < 1000 {
+            var cur = atom.load(1)
+            while !atom.cas(cur, cur + 1, 3) {
+                cur = atom.load(1)
+            }
+            i += 1
+        }
+        1
+    })
+    assert sync.join(ah1) + sync.join(ah2) + sync.join(ah3) + sync.join(ah4) == 4
+    // 2*(2000*(3-1)) + 2*1000 = 8000 + 2000 = 10000
+    assert atom.load(4) == 10000
+
+    // 7. Pure-Taut Bytes & BytesSlice (D-36b): codecs, COW shared mutation, self-append, slice
+    var buf = Bytes.new(4)
+    buf.push_u16_le(0x1234)
+    buf.push_u16_be(0x1234)
+    buf.push_u32_le(0x89ABCDEF)
+    buf.push_u32_be(0x01020304)
+    buf.push_u64_le(0x0102030405060708)
+    buf.push_u64_be(0x1122334455667788)
+    assert buf.len() == 28
+    assert (buf.read_u16_le(0) as Int) == 0x1234
+    assert (buf.read_u16_be(2) as Int) == 0x1234
+    assert (buf.read_u32_le(4) as Int) == 0x89ABCDEF
+    assert (buf.read_u32_be(8) as Int) == 0x01020304
+    assert (buf.read_u64_le(12) as Int) == 0x0102030405060708
+    assert (buf.read_u64_be(20) as Int) == 0x1122334455667788
+
+    // COW isolation on shared Bytes
+    let shared_snap = buf
+    buf.write_u16_le(0, 0xBEEFu16)
+    buf.write_u32_be(8, 0xCAFEBABEu32)
+    buf.write_u64_le(12, 0x0A0B0C0D0E0F1011u64)
+    assert (buf.read_u16_le(0) as Int) == 0xBEEF
+    assert (buf.read_u32_be(8) as Int) == 0xCAFEBABE
+    assert (buf.read_u64_le(12) as Int) == 0x0A0B0C0D0E0F1011
+    assert (shared_snap.read_u16_le(0) as Int) == 0x1234
+    assert (shared_snap.read_u32_be(8) as Int) == 0x01020304
+
+    var msg = Bytes.new(8)
+    msg.push_text("taut")
+    let msg_copy = msg
+    msg.append(msg_copy)
+    assert msg.to_text() == "tauttaut"
+    assert msg_copy.to_text() == "taut"
+    let sl = msg.slice(2, 6)
+    assert sl.len() == 4
+    assert (sl.get(0) as Int) == 117 && (sl.get(3) as Int) == 97
+    var dst = Bytes.zeroed(0)
+    dst.append_range(msg, 2, 4)
+    assert dst.to_text() == "utta"
+    assert !dst.equals(msg)
+    var msg2 = Bytes.from_text("tauttaut")
+    assert msg.equals(msg2)
+    msg2.clear()
+    assert msg2.is_empty()
+
+    // 8. Pure-Taut Text ops & Cell (scalar + RC Text captures)
+    let full = "alpha" ++ "-" ++ "beta"
+    assert full == "alpha-beta"
+    assert full.slice(6, 10) == "beta"
+    assert full.byte_at(0) == 97
+    var cap_n = 0
+    var cap_s = "init"
+    let bump = || {
+        cap_n += 7
+        cap_s = cap_s ++ "!"
+        cap_n
+    }
+    assert bump() == 7
+    assert bump() == 14
+    assert cap_s == "init!!"
 }
 """
 
 BENCH_PAL_TAUT = r"""
+import std.collections
 import std.mem
+import std.sync
 import std.time
 
 fn main() Int {
     let t_start = time.monotonic_ns()
     var acc = 0
     var i = 0
-    while i < 500000 {
+    while i < 300000 {
         let t = time.monotonic_ns()
         acc = acc + (t & 7)
         i += 1
@@ -168,7 +289,7 @@ fn main() Int {
         let a = mem.alloc(256)
         let b = mem.alloc(256)
         var j = 0
-        while j < 100000 {
+        while j < 80000 {
             discard mem.memset(a, j & 255, 256)
             discard mem.memcpy(b, a as Ptr[UInt8], 256)
             acc = acc + mem.memcmp(a as Ptr[UInt8], b as Ptr[UInt8], 256)
@@ -177,8 +298,23 @@ fn main() Int {
         mem.free(a, 256)
         mem.free(b, 256)
     }
+    let atom = AtomicInt.new(0)
+    var k = 0
+    while k < 200000 {
+        acc = acc + (atom.fetch_add(1, 0) & 3)
+        k += 1
+    }
+    var buf = Bytes.new(64)
+    var m = 0
+    while m < 100000 {
+        buf.clear()
+        buf.push_u32_le(m)
+        buf.push_u32_be(m + 1)
+        acc = acc + ((buf.read_u32_le(0) as Int) & 7) + ((buf.read_u32_be(4) as Int) & 7)
+        m += 1
+    }
     let elapsed = time.monotonic_ns() - t_start
-    if elapsed < 0 || acc < 0 { return 1 }
+    if elapsed < 0 || acc < 0 || atom.load(1) != 200000 { return 1 }
     0
 }
 """
@@ -240,11 +376,14 @@ def main() -> int:
     with tempfile.TemporaryDirectory(prefix="taut_audit_pal_") as td_str:
         td = Path(td_str)
 
-        # 2. Cross-compile all 6 OS x Arch targets cleanly with clang
+        # 2. Cross-compile all 6 OS x Arch targets cleanly with clang (PAL + target-neutral Core ABI = 12/12 .o)
+        core_abi_ll = IR_DIR / "taut_rt_core_abi.ll"
         for triple, os_tag in CROSS_TARGETS:
             ll_path = IR_DIR / f"taut_rt_pal_{os_tag}.ll"
             obj_path = td / f"pal_{triple}.o"
-            run(["clang", "-O2", "-c", "-Wno-override-module", "-target", triple, str(ll_path), "-o", str(obj_path)], base_env, f"clang -c {triple}")
+            run(["clang", "-O2", "-c", "-Wno-override-module", "-target", triple, str(ll_path), "-o", str(obj_path)], base_env, f"clang -c pal {triple}")
+            core_obj = td / f"core_{triple}.o"
+            run(["clang", "-O2", "-c", "-Wno-override-module", "-target", triple, str(core_abi_ll), "-o", str(core_obj)], base_env, f"clang -c core {triple}")
 
         # 3. Full functional & concurrency test across Pure-Taut PAL, Legacy C11 PAL, ASan+UBSan, and TSan
         test_file = td / "pal_full_test.taut"
@@ -304,8 +443,8 @@ def main() -> int:
             )
 
         print(
-            f"Pure-Taut PAL Audit PASS: 3 OS x 52 exports (zero drift) | 6/6 cross-arch .o OK | "
-            f"AOT+4T-CAS parity=OK | sanitizers={san_runs}/2 (ASan+UBSan+TSan, live=0) | "
+            f"Pure-Taut PAL Audit PASS: 3 OS x 52 exports + 65 Core ABI exports (zero drift) | 12/12 cross-arch .o OK | "
+            f"AOT+4T-CAS+AtomicInt+Bytes+Cell parity=OK | sanitizers={san_runs}/2 (ASan+UBSan+TSan, live=0) | "
             f"PERF pure={pure_ms:.2f}ms vs legacy_c={legacy_ms:.2f}ms ({ratio:.2f}x) | "
             f"SIZE pure={pure_sz}B vs legacy_c={legacy_sz}B ({sz_ratio:.2f}x)"
         )

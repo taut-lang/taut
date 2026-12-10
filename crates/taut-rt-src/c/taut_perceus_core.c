@@ -989,6 +989,16 @@ int64_t taut_rc_alloc_raw_abi(int64_t tag, int64_t len, int64_t cap) {
     return (int64_t)(uintptr_t)taut_rc_alloc_raw(tag, len, cap);
 }
 
+int64_t taut_rc_is_unique_abi(int64_t ptr) {
+    if (ptr == 0) return 0;
+    TautObj* obj = (TautObj*)(uintptr_t)ptr;
+#if defined(TAUT_JIT_RUNTIME) || defined(TAUT_THREAD_SAFE)
+    return taut_rc_is_unique_mt(obj) ? 1 : 0;
+#else
+    return obj->rc == 1 ? 1 : 0;
+#endif
+}
+
 int64_t taut_rc_alloc(int64_t tag, int64_t len) {
     int64_t lu = len < 0 ? 0 : len;
     int64_t cap = lu < 1 ? 1 : lu;
@@ -1016,10 +1026,14 @@ int64_t taut_rc_alloc_overflow(int64_t tag, int64_t len, int64_t bitmap_ptr) {
     return (int64_t)(uintptr_t)obj;
 }
 
+#ifndef TAUT_RT_PURE_TAUT_CORE
 void taut_rc_set_rc_mask(int64_t ptr, int64_t mask) {
     if (ptr == 0) return;
     ((TautObj*)(uintptr_t)ptr)->rc_mask = (uint64_t)mask;
 }
+#else
+extern void taut_rc_set_rc_mask(int64_t ptr, int64_t mask);
+#endif
 
 int64_t taut_rc_inc(int64_t ptr) {
     if (TAUT_UNLIKELY(ptr == 0)) return 0;
@@ -1673,6 +1687,7 @@ int64_t taut_rc_drop_reuse(int64_t ptr, int64_t tag, int64_t len, int64_t rc_mas
     return fresh;
 }
 
+#ifndef TAUT_RT_PURE_TAUT_CORE
 int64_t taut_rc_get_field(int64_t ptr, int64_t idx) {
     if (TAUT_UNLIKELY(ptr == 0 || idx < 0)) return 0;
     TautObj* obj = (TautObj*)(uintptr_t)ptr;
@@ -1726,16 +1741,28 @@ int64_t taut_text_new(int64_t data_ptr, int64_t byte_len) {
     ((uint8_t*)obj->fields)[blen] = 0;
     return (int64_t)(uintptr_t)obj;
 }
+#else
+extern int64_t taut_rc_get_field(int64_t ptr, int64_t idx);
+extern void taut_rc_set_field(int64_t ptr, int64_t idx, int64_t val);
+extern void taut_rc_set_field_raw(int64_t ptr, int64_t idx, int64_t val);
+extern int64_t taut_rc_get_tag(int64_t ptr);
+extern int64_t taut_rc_get_len(int64_t ptr);
+extern int64_t taut_text_new(int64_t data_ptr, int64_t byte_len);
+#endif
 
 const char* taut_text_data_ptr(int64_t ptr) {
     if (ptr == 0) return "";
     return (const char*)((TautObj*)(uintptr_t)ptr)->fields;
 }
 
+#ifndef TAUT_RT_PURE_TAUT_CORE
 int64_t taut_text_byte_len(int64_t ptr) {
     if (ptr == 0) return 0;
     return ((TautObj*)(uintptr_t)ptr)->len;
 }
+#else
+extern int64_t taut_text_byte_len(int64_t ptr);
+#endif
 
 void* taut_obj_fields_ptr(int64_t ptr) {
     if (ptr == 0) return NULL;
@@ -1746,6 +1773,7 @@ int64_t taut_rt_live_objects(void) {
     return taut_total_live();
 }
 
+#ifndef TAUT_RT_PURE_TAUT_CORE
 int64_t taut_text_eq(int64_t a, int64_t b) {
     if (a == b) return 1;
     if (a == 0 || b == 0) return 0;
@@ -1754,6 +1782,9 @@ int64_t taut_text_eq(int64_t a, int64_t b) {
     if (ha->len != hb->len) return 0;
     return TAUT_MEMCMP((const void*)ha->fields, (const void*)hb->fields, (size_t)ha->len) == 0 ? 1 : 0;
 }
+#else
+extern int64_t taut_text_eq(int64_t a, int64_t b);
+#endif
 
 int64_t taut_list_push(int64_t ptr, int64_t val) {
     if (ptr == 0) {
@@ -2092,6 +2123,7 @@ int64_t taut_flat_pod_list_push(int64_t ptr, int64_t elem_bytes, const void* val
     return (int64_t)(uintptr_t)fresh;
 }
 
+#ifndef TAUT_RT_PURE_TAUT_CORE
 int64_t taut_cstruct_alloc(int64_t byte_size) {
     int64_t bs = byte_size < 0 ? 0 : byte_size;
     int64_t words = (bs + 7) / 8;
@@ -2103,6 +2135,10 @@ int64_t taut_cstruct_alloc(int64_t byte_size) {
 int64_t taut_cstruct_data_ptr(int64_t obj) {
     return obj == 0 ? 0 : (int64_t)(uintptr_t)((TautObj*)(uintptr_t)obj)->fields;
 }
+#else
+extern int64_t taut_cstruct_alloc(int64_t byte_size);
+extern int64_t taut_cstruct_data_ptr(int64_t obj);
+#endif
 
 int64_t taut_list_pop_shrink(int64_t ptr) {
     if (ptr == 0) return 0;
@@ -2477,6 +2513,7 @@ int64_t taut_async_poll_frame(int64_t frame) {
     return poll_fn(frame);
 }
 
+#ifndef TAUT_RT_PURE_TAUT_CORE
 int64_t taut_cell_new(int64_t init_val, int64_t elem_is_rc) {
     int64_t obj = taut_rc_alloc(24, 1);
     TautObj* hdr = (TautObj*)(uintptr_t)obj;
@@ -2506,6 +2543,11 @@ int64_t taut_cell_set(int64_t cell, int64_t val) {
     if (is_rc && old != 0) taut_rc_dec(old);
     return 0;
 }
+#else
+extern int64_t taut_cell_new(int64_t init_val, int64_t elem_is_rc);
+extern int64_t taut_cell_get(int64_t cell);
+extern int64_t taut_cell_set(int64_t cell, int64_t val);
+#endif
 
 int64_t taut_async_take_result(int64_t frame) {
     if (frame == 0) return 0;

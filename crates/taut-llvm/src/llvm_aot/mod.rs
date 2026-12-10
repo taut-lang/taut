@@ -511,6 +511,7 @@ fn runtime_c_templates_digest() -> &'static str {
             env!("CARGO_PKG_VERSION").as_bytes(),
             taut_aot_runtime_c().as_bytes(),
             taut_rt_src::RT_CORE_LLVM_IR_SRC.as_bytes(),
+            taut_rt_src::RT_CORE_ABI_LLVM_IR_SRC.as_bytes(),
             taut_rt_src::RT_PAL_DARWIN_LLVM_IR_SRC.as_bytes(),
             taut_rt_src::RT_PAL_LINUX_LLVM_IR_SRC.as_bytes(),
             taut_rt_src::RT_PAL_WINDOWS_LLVM_IR_SRC.as_bytes(),
@@ -568,7 +569,7 @@ fn compute_fast_whole_build_key_with_sanitize(
         opts.test_harness_fns,
         opts.no_runtime,
         sanitize_mode.unwrap_or(""),
-        if legacy_c_pal { "legacy-c" } else { "pure-taut-d36a" },
+        if legacy_c_pal { "legacy-c" } else { "pure-taut-d36b" },
         opts.pgo_gen,
         opts.pgo_use,
     );

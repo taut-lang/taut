@@ -48,6 +48,11 @@ pub const RT_PAL_DARWIN_LLVM_IR_SRC: &str = include_str!("../ir/taut_rt_pal_darw
 pub const RT_PAL_LINUX_LLVM_IR_SRC: &str = include_str!("../ir/taut_rt_pal_linux.ll");
 pub const RT_PAL_WINDOWS_LLVM_IR_SRC: &str = include_str!("../ir/taut_rt_pal_windows.ll");
 
+/// Pure-Taut target-neutral core runtime LLVM IR (`packages/taut-rt/core/`, `D-36b`): 65 exported
+/// C-ABI runtime symbols (100% `AtomicInt`, Perceus `TautObj`/Text/CStruct/Cell/ListDataPtr, and
+/// 100% `Bytes`/`BytesSlice`/`Text` slice+concat) verified by `taut check` (`L0Fast`, 0 Z3).
+pub const RT_CORE_ABI_LLVM_IR_SRC: &str = include_str!("../ir/taut_rt_core_abi.ll");
+
 /// Authoritative C11 Perceus RC core source shared between JIT (`taut-rt`) and LLVM AOT (`taut-llvm`).
 pub const PERCEUS_CORE_C_SRC: &str = include_str!("../c/taut_perceus_core.c");
 

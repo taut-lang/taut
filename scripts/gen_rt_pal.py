@@ -31,12 +31,86 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 RT_PAL_DIR = ROOT / "packages" / "taut-rt"
 RT_PAL_ENTRY = RT_PAL_DIR / "rt_pal.taut"
+RT_CORE_ABI_DIR = RT_PAL_DIR / "core"
+RT_CORE_ABI_ENTRY = RT_CORE_ABI_DIR / "rt_core_abi.taut"
 IR_DIR = ROOT / "crates" / "taut-rt-src" / "ir"
+OUT_CORE_ABI_LL = IR_DIR / "taut_rt_core_abi.ll"
 
 TARGETS = [
     ("macos-arm64", IR_DIR / "taut_rt_pal_darwin.ll", "darwin"),
     ("linux-x86_64", IR_DIR / "taut_rt_pal_linux.ll", "linux"),
     ("windows-x86_64", IR_DIR / "taut_rt_pal_windows.ll", "windows"),
+]
+
+REQUIRED_CORE_ABI_EXPORTS = [
+    # 100% of AtomicInt runtime (7 exports)
+    "taut_atomic_new",
+    "taut_atomic_load",
+    "taut_atomic_store",
+    "taut_atomic_fetch_add",
+    "taut_atomic_fetch_sub",
+    "taut_atomic_cas",
+    "taut_atomic_swap",
+    # Perceus TautObj, Text, CStruct, Cell & ListDataPtr (15 exports)
+    "taut_rc_set_rc_mask",
+    "taut_rc_get_field",
+    "taut_rc_set_field",
+    "taut_rc_set_field_raw",
+    "taut_rc_get_tag",
+    "taut_rc_get_len",
+    "taut_text_new",
+    "taut_text_byte_len",
+    "taut_text_eq",
+    "taut_cstruct_alloc",
+    "taut_cstruct_data_ptr",
+    "taut_cell_new",
+    "taut_cell_get",
+    "taut_cell_set",
+    "taut_list_data_ptr",
+    # 100% of Text slice/concat + Bytes + BytesSlice (43 exports)
+    "taut_byte_at",
+    "taut_str_slice",
+    "taut_byte_to_text",
+    "taut_str_concat",
+    "taut_text_cstr_ptr",
+    "taut_bytes_new",
+    "taut_bytes_filled",
+    "taut_bytes_len",
+    "taut_bytes_get",
+    "taut_bytes_set",
+    "taut_bytes_push",
+    "taut_bytes_append",
+    "taut_bytes_push_text",
+    "taut_bytes_append_range",
+    "taut_bytes_clear",
+    "taut_bytes_read_u16_le",
+    "taut_bytes_read_u16_be",
+    "taut_bytes_read_u32_le",
+    "taut_bytes_read_u32_be",
+    "taut_bytes_read_u64_le",
+    "taut_bytes_read_u64_be",
+    "taut_bytes_write_u16_le",
+    "taut_bytes_write_u16_be",
+    "taut_bytes_write_u32_le",
+    "taut_bytes_write_u32_be",
+    "taut_bytes_write_u64_le",
+    "taut_bytes_write_u64_be",
+    "taut_bytes_push_u16_le",
+    "taut_bytes_push_u16_be",
+    "taut_bytes_push_u32_le",
+    "taut_bytes_push_u32_be",
+    "taut_bytes_push_u64_le",
+    "taut_bytes_push_u64_be",
+    "taut_bytes_slice",
+    "taut_slice_len",
+    "taut_slice_get",
+    "taut_bytes_to_text",
+    "taut_bytes_slice_to_text",
+    "taut_bytes_eq_range",
+    "taut_bytes_eq_text_range",
+    "taut_bytes_copy_range",
+    "taut_text_to_bytes",
+    "taut_bytes_ptr",
 ]
 
 REQUIRED_EXPORTS = [
@@ -109,9 +183,9 @@ FORBIDDEN_CLOCK_CALLS = (
 )
 
 
-def compute_pkg_sha256() -> str:
+def compute_dir_sha256(d: Path) -> str:
     h = hashlib.sha256()
-    for p in sorted(RT_PAL_DIR.glob("*.taut")):
+    for p in sorted(d.glob("*.taut")):
         h.update(p.name.encode("utf-8"))
         h.update(b"\0")
         h.update(p.read_bytes())
@@ -139,7 +213,14 @@ def find_taut_bin(explicit: str | None) -> Path:
     return Path("taut")
 
 
-def sanitize_pal_ir(raw_ll: str, os_tag: str, src_sha256: str) -> str:
+def sanitize_ir_module(
+    raw_ll: str,
+    tag: str,
+    src_sha256: str,
+    required_exports: list[str],
+    src_label: str,
+    check_clock_no_heap: bool = False,
+) -> str:
     """Extracts a clean, target-triple-neutral, conflict-free LLVM IR module."""
     lines = raw_ll.splitlines()
     decl_lines: list[str] = []
@@ -177,21 +258,20 @@ def sanitize_pal_ir(raw_ll: str, os_tag: str, src_sha256: str) -> str:
                     break
                 i += 1
             # Never duplicate `taut_rt_overflow_trap` (supplied by C11/user runtime)
-            # or internal unused `__tn_*` helpers.
             if sym == "taut_rt_overflow_trap":
                 i += 1
                 continue
             fn_blocks.append((sym, block))
         i += 1
 
-    # Keep only `define` blocks reachable from REQUIRED_EXPORTS (drops unused std/mem/ffi helpers)
+    # Keep only `define` blocks reachable from required_exports (drops unused std/mem/ffi helpers)
     by_sym = {sym: blk for sym, blk in fn_blocks}
-    missing = [s for s in REQUIRED_EXPORTS if s not in by_sym]
+    missing = [s for s in required_exports if s not in by_sym]
     if missing:
-        raise RuntimeError(f"[{os_tag}] missing required runtime PAL exports: {missing}")
+        raise RuntimeError(f"[{tag}] missing required runtime exports: {missing}")
 
     kept: set[str] = set()
-    work = list(REQUIRED_EXPORTS)
+    work = list(required_exports)
     while work:
         cur = work.pop()
         if cur in kept or cur not in by_sym:
@@ -206,12 +286,13 @@ def sanitize_pal_ir(raw_ll: str, os_tag: str, src_sha256: str) -> str:
     body_text = "\n\n".join("\n".join(b) for b in kept_blocks)
 
     # Verify zero-heap invariant on `pal_time_now_ns`
-    clock_blk = "\n".join(by_sym.get("taut_fn_pal_time_now_ns", []))
-    for bad in FORBIDDEN_CLOCK_CALLS:
-        if bad in clock_blk:
-            raise RuntimeError(
-                f"[{os_tag}] FAIL-CLOSED: `pal_time_now_ns` must be zero-heap, found `{bad}`:\n{clock_blk}"
-            )
+    if check_clock_no_heap:
+        clock_blk = "\n".join(by_sym.get("taut_fn_pal_time_now_ns", []))
+        for bad in FORBIDDEN_CLOCK_CALLS:
+            if bad in clock_blk:
+                raise RuntimeError(
+                    f"[{tag}] FAIL-CLOSED: `pal_time_now_ns` must be zero-heap, found `{bad}`:\n{clock_blk}"
+                )
 
     referenced_syms = set(re.findall(r"@([A-Za-z0-9_.$]+)", body_text))
 
@@ -242,10 +323,10 @@ def sanitize_pal_ir(raw_ll: str, os_tag: str, src_sha256: str) -> str:
     ]
 
     out: list[str] = [
-        f"; AUTO-GENERATED by scripts/gen_rt_pal.py from packages/taut-rt/ ({os_tag}) — DO NOT EDIT.",
+        f"; AUTO-GENERATED by scripts/gen_rt_pal.py from {src_label} ({tag}) — DO NOT EDIT.",
         f"; source-sha256: {src_sha256}",
-        f"; Verified by: taut check --target <{os_tag}> ({len(REQUIRED_EXPORTS)} exported pure-Taut runtime C-ABI symbols)",
-        "; Direct OS system library ABI bindings (zero intermediate C11 glue).",
+        f"; Verified by: taut check ({len(required_exports)} exported pure-Taut runtime C-ABI symbols)",
+        "; Pure-Taut runtime LLVM IR (zero intermediate C11 glue).",
         "",
     ]
     if used_decls:
@@ -268,7 +349,8 @@ def main() -> int:
     args = ap.parse_args()
 
     taut = find_taut_bin(args.taut_bin)
-    src_sha256 = compute_pkg_sha256()
+    pal_sha256 = compute_dir_sha256(RT_PAL_DIR)
+    core_sha256 = compute_dir_sha256(RT_CORE_ABI_DIR)
     env = os.environ.copy()
     env["TAUT_NO_CACHE"] = "1"
     env["TAUT_NO_DISK_CACHE"] = "1"
@@ -297,7 +379,14 @@ def main() -> int:
             if bld.returncode != 0:
                 print(f"FAIL: taut build --target {tgt} packages/taut-rt/rt_pal.taut:\n{bld.stdout}\n{bld.stderr}", file=sys.stderr)
                 return 1
-            clean_ir = sanitize_pal_ir(raw_ll_path.read_text(encoding="utf-8"), os_tag, src_sha256)
+            clean_ir = sanitize_ir_module(
+                raw_ll_path.read_text(encoding="utf-8"),
+                os_tag,
+                pal_sha256,
+                REQUIRED_EXPORTS,
+                "packages/taut-rt/",
+                check_clock_no_heap=True,
+            )
             if args.check:
                 if not out_ll.is_file() or out_ll.read_text(encoding="utf-8") != clean_ir:
                     print(
@@ -307,10 +396,55 @@ def main() -> int:
                     return 1
             else:
                 out_ll.write_text(clean_ir, encoding="utf-8")
-                print(f"Generated {out_ll.relative_to(ROOT)} ({len(clean_ir)}B, {len(REQUIRED_EXPORTS)} exports, sha256={src_sha256[:12]})")
+                print(f"Generated {out_ll.relative_to(ROOT)} ({len(clean_ir)}B, {len(REQUIRED_EXPORTS)} exports, sha256={pal_sha256[:12]})")
+
+        # Generate target-neutral Pure-Taut Core ABI IR (Perceus TautObj/Text/CStruct/Cell + Bytes + AtomicInt)
+        # Compile with canonical `--target linux-x86_64` then strip target triple so bytes are 100% OS-identical!
+        chk_core = subprocess.run(
+            [str(taut), "check", "--target", "linux-x86_64", str(RT_CORE_ABI_ENTRY)],
+            cwd=ROOT, env=env, text=True, capture_output=True,
+        )
+        if chk_core.returncode != 0:
+            print(f"FAIL: taut check packages/taut-rt/core/rt_core_abi.taut:\n{chk_core.stdout}\n{chk_core.stderr}", file=sys.stderr)
+            return 1
+        raw_core_ll = Path(td) / "core_abi.ll"
+        tmp_core_o = Path(td) / "core_abi.o"
+        bld_core = subprocess.run(
+            [
+                str(taut), "build", str(RT_CORE_ABI_ENTRY),
+                "--target", "linux-x86_64", "--opt", "O2", "--lib", "obj",
+                "--emit-llvm", str(raw_core_ll), "-o", str(tmp_core_o),
+            ],
+            cwd=ROOT, env=env, text=True, capture_output=True,
+        )
+        if bld_core.returncode != 0:
+            print(f"FAIL: taut build packages/taut-rt/core/rt_core_abi.taut:\n{bld_core.stdout}\n{bld_core.stderr}", file=sys.stderr)
+            return 1
+        clean_core_ir = sanitize_ir_module(
+            raw_core_ll.read_text(encoding="utf-8"),
+            "target-neutral",
+            core_sha256,
+            REQUIRED_CORE_ABI_EXPORTS,
+            "packages/taut-rt/core/",
+            check_clock_no_heap=False,
+        )
+        if args.check:
+            if not OUT_CORE_ABI_LL.is_file() or OUT_CORE_ABI_LL.read_text(encoding="utf-8") != clean_core_ir:
+                print(
+                    f"DRIFT: `{OUT_CORE_ABI_LL}` is out of sync with `packages/taut-rt/core/`; run `python3 scripts/gen_rt_pal.py`",
+                    file=sys.stderr,
+                )
+                return 1
+        else:
+            OUT_CORE_ABI_LL.write_text(clean_core_ir, encoding="utf-8")
+            print(f"Generated {OUT_CORE_ABI_LL.relative_to(ROOT)} ({len(clean_core_ir)}B, {len(REQUIRED_CORE_ABI_EXPORTS)} exports, sha256={core_sha256[:12]})")
 
     if args.check:
-        print(f"Pure-Taut PAL Drift Check PASS: 3 OS targets x {len(REQUIRED_EXPORTS)} exports (sha256={src_sha256[:12]})")
+        print(
+            f"Pure-Taut Runtime Drift Check PASS: 3 OS PAL x {len(REQUIRED_EXPORTS)} exports + "
+            f"Core ABI x {len(REQUIRED_CORE_ABI_EXPORTS)} exports "
+            f"(pal={pal_sha256[:12]}, core={core_sha256[:12]})"
+        )
     return 0
 
 

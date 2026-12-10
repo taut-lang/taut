@@ -1,0 +1,245 @@
+// Pure-Taut Perceus `TautObj`, `Text`, `CStruct`, `Cell` & List-Data Core (D-36b).
+// Replaces 15 C-ABI core functions in `taut_perceus_core.c` for native LLVM AOT.
+
+import std.ffi
+import std.mem
+
+extern "C" fn memcpy(dst MutPtr[UInt8], src Ptr[UInt8], n USize) MutPtr[UInt8]
+extern "C" fn memset(dst MutPtr[UInt8], ch Int32, n USize) MutPtr[UInt8]
+extern "C" fn memmove(dst MutPtr[UInt8], src Ptr[UInt8], n USize) MutPtr[UInt8]
+extern "C" fn memcmp(a Ptr[UInt8], b Ptr[UInt8], n USize) Int32
+
+extern "C" fn taut_rc_alloc(tag Int, len Int) Int
+extern "C" fn taut_rc_inc(ptr Int) Int
+extern "C" fn taut_rc_dec(ptr Int)
+extern "C" fn taut_rc_ensure_unique(ptr Int) Int
+extern "C" fn taut_rc_is_unique_abi(ptr Int) Int
+
+// TautObj 40-byte header ABI:
+//   +0: rc, +8: tag, +16: len, +24: cap, +32: rc_mask, +40: fields[0..]
+const OFF_TAG Int = 8
+const OFF_LEN Int = 16
+const OFF_CAP Int = 24
+const OFF_MASK Int = 32
+const OFF_FIELDS Int = 40
+
+const TAG_TEXT Int = 5
+const TAG_BYTES Int = 10
+const TAG_SLICE Int = 11
+const TAG_CSTRUCT Int = 12
+const TAG_CELL Int = 24
+
+const RC_MASK_ALL Int = -1
+const RC_MASK_OVERFLOW Int = -2
+
+@mem.no_heap
+fn rt_slot_is_rc(obj Int, idx Int) Bool {
+    if obj == 0 || idx < 0 { return false }
+    unsafe {
+        let mask = ptr_read((obj + OFF_MASK) as Ptr[Int])
+        if mask == 0 { return false }
+        if mask == RC_MASK_ALL { return true }
+        if mask == RC_MASK_OVERFLOW {
+            let obj_len = ptr_read((obj + OFF_LEN) as Ptr[Int])
+            let bm_ptr = ptr_read((obj + OFF_FIELDS + obj_len * 8) as Ptr[Int])
+            if bm_ptr == 0 { return false }
+            let word = ptr_read((bm_ptr + (idx / 64) * 8) as Ptr[Int])
+            return ((word >> (idx & 63)) & 1) != 0
+        }
+        if idx >= 64 { return false }
+        ((mask >> idx) & 1) != 0
+    }
+}
+
+@mem.no_heap
+@ffi.export("taut_rc_set_rc_mask")
+pub fn rt_rc_set_rc_mask(ptr Int, mask Int) {
+    if ptr != 0 {
+        unsafe { ptr_write((ptr + OFF_MASK) as MutPtr[Int], mask) }
+    }
+}
+
+@mem.no_heap
+@ffi.export("taut_rc_get_field")
+pub fn rt_rc_get_field(ptr Int, idx Int) Int {
+    if ptr == 0 || idx < 0 { return 0 }
+    unsafe {
+        let obj_len = ptr_read((ptr + OFF_LEN) as Ptr[Int])
+        if idx >= obj_len { return 0 }
+        ptr_read((ptr + OFF_FIELDS + idx * 8) as Ptr[Int])
+    }
+}
+
+@mem.no_heap
+@ffi.export("taut_rc_set_field")
+pub fn rt_rc_set_field(ptr Int, idx Int, val Int) {
+    if ptr == 0 || idx < 0 { return }
+    unsafe {
+        let obj_len = ptr_read((ptr + OFF_LEN) as Ptr[Int])
+        if idx >= obj_len { return }
+        let mask = ptr_read((ptr + OFF_MASK) as Ptr[Int])
+        let slot_p = (ptr + OFF_FIELDS + idx * 8) as MutPtr[Int]
+        if mask == 0 {
+            ptr_write(slot_p, val)
+            return
+        }
+        let old = ptr_read(slot_p as Ptr[Int])
+        ptr_write(slot_p, val)
+        if rt_slot_is_rc(ptr, idx) && old != 0 {
+            taut_rc_dec(old)
+        }
+    }
+}
+
+@mem.no_heap
+@ffi.export("taut_rc_set_field_raw")
+pub fn rt_rc_set_field_raw(ptr Int, idx Int, val Int) {
+    if ptr == 0 || idx < 0 { return }
+    unsafe {
+        let obj_len = ptr_read((ptr + OFF_LEN) as Ptr[Int])
+        if idx < obj_len {
+            ptr_write((ptr + OFF_FIELDS + idx * 8) as MutPtr[Int], val)
+        }
+    }
+}
+
+@mem.no_heap
+@ffi.export("taut_rc_get_tag")
+pub fn rt_rc_get_tag(ptr Int) Int {
+    if ptr == 0 { return -1 }
+    unsafe { ptr_read((ptr + OFF_TAG) as Ptr[Int]) }
+}
+
+@mem.no_heap
+@ffi.export("taut_rc_get_len")
+pub fn rt_rc_get_len(ptr Int) Int {
+    if ptr == 0 { return 0 }
+    unsafe { ptr_read((ptr + OFF_LEN) as Ptr[Int]) }
+}
+
+@mem.no_heap
+@ffi.export("taut_text_new")
+pub fn rt_text_new(data_ptr Int, byte_len Int) Int {
+    let blen = if byte_len < 0 { 0 } else { byte_len }
+    let w = (blen + 8) / 8
+    let words = if w < 1 { 1 } else { w }
+    unsafe {
+        let obj = taut_rc_alloc_raw_abi(TAG_TEXT, blen, words)
+        if obj == 0 { return 0 }
+        let dst = (obj + OFF_FIELDS) as MutPtr[UInt8]
+        if blen > 0 && data_ptr != 0 {
+            discard memcpy(dst, data_ptr as Ptr[UInt8], blen as USize)
+        }
+        ptr_write(ptr_add(dst, blen), 0u8)
+        obj
+    }
+}
+
+@mem.no_heap
+@ffi.export("taut_text_byte_len")
+pub fn rt_text_byte_len(ptr Int) Int {
+    if ptr == 0 { return 0 }
+    unsafe { ptr_read((ptr + OFF_LEN) as Ptr[Int]) }
+}
+
+@mem.no_heap
+@ffi.export("taut_text_eq")
+pub fn rt_text_eq(a Int, b Int) Int {
+    if a == b { return 1 }
+    if a == 0 || b == 0 { return 0 }
+    unsafe {
+        let la = ptr_read((a + OFF_LEN) as Ptr[Int])
+        let lb = ptr_read((b + OFF_LEN) as Ptr[Int])
+        if la != lb { return 0 }
+        if la <= 0 { return 1 }
+        if memcmp((a + OFF_FIELDS) as Ptr[UInt8], (b + OFF_FIELDS) as Ptr[UInt8], la as USize) == 0i32 {
+            1
+        } else {
+            0
+        }
+    }
+}
+
+@mem.no_heap
+@ffi.export("taut_cstruct_alloc")
+pub fn rt_cstruct_alloc(byte_size Int) Int {
+    let bs = if byte_size < 0 { 0 } else { byte_size }
+    let w = (bs + 7) / 8
+    let words = if w < 1 { 1 } else { w }
+    unsafe {
+        let obj = taut_rc_alloc_raw_abi(TAG_CSTRUCT, bs, words)
+        if obj != 0 {
+            discard memset((obj + OFF_FIELDS) as MutPtr[UInt8], 0i32, (words * 8) as USize)
+        }
+        obj
+    }
+}
+
+@mem.no_heap
+@ffi.export("taut_cstruct_data_ptr")
+pub fn rt_cstruct_data_ptr(obj Int) Int {
+    if obj == 0 { return 0 }
+    obj + OFF_FIELDS
+}
+
+@mem.no_heap
+@ffi.export("taut_cell_new")
+pub fn rt_cell_new(init_val Int, elem_is_rc Int) Int {
+    unsafe {
+        let obj = taut_rc_alloc(TAG_CELL, 1)
+        if obj == 0 { return 0 }
+        if elem_is_rc != 0 {
+            ptr_write((obj + OFF_MASK) as MutPtr[Int], 1)
+            if init_val != 0 {
+                discard taut_rc_inc(init_val)
+            }
+        }
+        ptr_write((obj + OFF_FIELDS) as MutPtr[Int], init_val)
+        obj
+    }
+}
+
+@mem.no_heap
+@ffi.export("taut_cell_get")
+pub fn rt_cell_get(cell Int) Int {
+    if cell == 0 { return 0 }
+    unsafe {
+        let v = ptr_read((cell + OFF_FIELDS) as Ptr[Int])
+        let mask = ptr_read((cell + OFF_MASK) as Ptr[Int])
+        if (mask & 1) != 0 && v != 0 {
+            discard taut_rc_inc(v)
+        }
+        v
+    }
+}
+
+@mem.no_heap
+@ffi.export("taut_cell_set")
+pub fn rt_cell_set(cell Int, val Int) Int {
+    if cell == 0 { return 0 }
+    unsafe {
+        let mask = ptr_read((cell + OFF_MASK) as Ptr[Int])
+        let is_rc = (mask & 1) != 0
+        let slot_p = (cell + OFF_FIELDS) as MutPtr[Int]
+        let old = ptr_read(slot_p as Ptr[Int])
+        if is_rc && val != 0 {
+            discard taut_rc_inc(val)
+        }
+        ptr_write(slot_p, val)
+        if is_rc && old != 0 {
+            taut_rc_dec(old)
+        }
+        0
+    }
+}
+
+@mem.no_heap
+@ffi.export("taut_list_data_ptr")
+pub fn rt_list_data_ptr(xs Int) Int {
+    if xs == 0 { return 0 }
+    unsafe {
+        let tag = ptr_read((xs + OFF_TAG) as Ptr[Int])
+        let pad_bytes = if tag == 17 || tag == 18 || tag == 21 { 24 } else { 0 }
+        xs + OFF_FIELDS + pad_bytes
+    }
+}

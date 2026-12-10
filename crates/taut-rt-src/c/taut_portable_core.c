@@ -25,6 +25,7 @@
     && !defined(TAUT_PORTABLE_TEXT_DEFINED)
 #define TAUT_PORTABLE_TEXT_DEFINED 1
 
+#ifndef TAUT_RT_PURE_TAUT_CORE
 int64_t taut_byte_at(int64_t s, int64_t idx) {
     if (s == 0 || idx < 0) return -1;
     TautObj* hdr = (TautObj*)(uintptr_t)s;
@@ -65,6 +66,13 @@ int64_t taut_text_cstr_ptr(int64_t s) {
     if (s == 0) return (int64_t)(uintptr_t)"";
     return (int64_t)(uintptr_t)((TautObj*)(uintptr_t)s)->fields;
 }
+#else
+extern int64_t taut_byte_at(int64_t s, int64_t idx);
+extern int64_t taut_str_slice(int64_t s, int64_t start, int64_t end);
+extern int64_t taut_byte_to_text(int64_t b);
+extern int64_t taut_str_concat(int64_t a, int64_t b);
+extern int64_t taut_text_cstr_ptr(int64_t s);
+#endif
 
 int64_t taut_int_to_float(int64_t v) {
     union { double d; int64_t i; } u;
@@ -793,6 +801,7 @@ int64_t taut_parse_f32(int64_t s) {
 #endif
 }
 
+#ifndef TAUT_RT_PURE_TAUT_CORE
 int64_t taut_bytes_new(int64_t cap_bytes) {
     int64_t cb = cap_bytes < 0 ? 0 : cap_bytes;
     int64_t words = taut_rt_core_bytes_words(cb, 0);
@@ -1224,6 +1233,13 @@ int64_t taut_list_data_ptr(int64_t xs) {
     int64_t pad = (obj->tag == 17 || obj->tag == 18 || obj->tag == 21) ? 3 : 0;
     return (int64_t)(uintptr_t)(obj->fields + pad);
 }
+#else
+extern int64_t taut_bytes_new(int64_t cap_bytes);
+extern int64_t taut_bytes_filled(int64_t len_bytes, int64_t fill_byte);
+extern int64_t taut_bytes_len(int64_t b);
+extern int64_t taut_bytes_ptr(int64_t b);
+extern int64_t taut_list_data_ptr(int64_t xs);
+#endif
 
 int64_t taut_list_elem_stride(int64_t xs) {
     if (xs == 0) return 8;

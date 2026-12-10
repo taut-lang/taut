@@ -1241,39 +1241,45 @@ fn emit_llvm_ir_units_inner(
         ir.push_str("declare i64 @taut_rt_print_float_part(i64)\n");
         ir.push_str("declare i64 @taut_rt_print_bool_part(i64)\n");
         ir.push_str("declare i64 @taut_rt_print_text_part(i64)\n");
-        ir.push_str("declare i64 @taut_rc_alloc(i64, i64)\n");
-        ir.push_str("declare i64 @taut_rc_alloc_overflow(i64, i64, i64)\n");
-        ir.push_str("declare void @taut_rc_set_rc_mask(i64, i64)\n");
-        ir.push_str("declare i64 @taut_rc_inc(i64)\n");
-        ir.push_str("declare void @taut_rc_dec(i64)\n");
-        ir.push_str("declare void @taut_rc_free_obj(i64) cold\n");
-        ir.push_str("declare i64 @taut_rc_ensure_unique(i64) cold\n");
-        ir.push_str("declare i64 @taut_rc_get_field(i64, i64)\n");
-        ir.push_str("declare void @taut_rc_set_field(i64, i64, i64)\n");
-        ir.push_str("declare void @taut_rc_set_field_raw(i64, i64, i64)\n");
-        ir.push_str("declare i64 @taut_rc_get_tag(i64)\n");
-        ir.push_str("declare i64 @taut_rc_get_len(i64)\n");
-        ir.push_str("declare void @taut_rc_register_drop(i64, i64, i64)\n");
-        ir.push_str("declare i64 @taut_text_new(i64, i64)\n");
-        ir.push_str("declare i64 @taut_text_eq(i64, i64)\n");
-        ir.push_str("declare i64 @taut_list_push(i64, i64) cold\n");
-        ir.push_str("declare i64 @taut_list_filled(i64, i64, i64)\n");
-        ir.push_str("declare i64 @taut_flat_list_filled(i64, i64, ptr)\n");
-        ir.push_str("declare i64 @taut_flat_list_push(i64, i64, ptr) cold\n");
-        ir.push_str("declare i64 @taut_flat_pod_list_filled(i64, i64, ptr) nounwind\n");
-        ir.push_str("declare i64 @taut_flat_pod_list_push(i64, i64, ptr) cold nounwind\n");
-        ir.push_str("declare i64 @taut_arena_enter()\n");
-        ir.push_str("declare void @taut_arena_exit(i64)\n");
-        ir.push_str("declare i64 @taut_list_pop_shrink(i64) cold\n");
-        ir.push_str("declare i64 @taut_async_frame_alloc(i64, i64)\n");
-        ir.push_str("declare i64 @taut_async_frame_alloc_overflow(i64, i64, i64)\n");
-        ir.push_str("declare i64 @taut_async_yield_create(i64)\n");
-        ir.push_str("declare i64 @taut_async_poll_frame(i64)\n");
-        ir.push_str("declare i64 @taut_async_block_on(i64)\n");
-        ir.push_str("declare i64 @taut_async_take_result(i64)\n");
-        ir.push_str("declare i64 @taut_async_wait_hint(i64)\n");
-        ir.push_str("declare i64 @taut_cstruct_alloc(i64)\n");
-        ir.push_str("declare i64 @taut_cstruct_data_ptr(i64)\n");
+        for (sym, decl) in [
+            ("taut_rc_alloc", "declare i64 @taut_rc_alloc(i64, i64)\n"),
+            ("taut_rc_alloc_overflow", "declare i64 @taut_rc_alloc_overflow(i64, i64, i64)\n"),
+            ("taut_rc_set_rc_mask", "declare void @taut_rc_set_rc_mask(i64, i64)\n"),
+            ("taut_rc_inc", "declare i64 @taut_rc_inc(i64)\n"),
+            ("taut_rc_dec", "declare void @taut_rc_dec(i64)\n"),
+            ("taut_rc_free_obj", "declare void @taut_rc_free_obj(i64) cold\n"),
+            ("taut_rc_ensure_unique", "declare i64 @taut_rc_ensure_unique(i64) cold\n"),
+            ("taut_rc_get_field", "declare i64 @taut_rc_get_field(i64, i64)\n"),
+            ("taut_rc_set_field", "declare void @taut_rc_set_field(i64, i64, i64)\n"),
+            ("taut_rc_set_field_raw", "declare void @taut_rc_set_field_raw(i64, i64, i64)\n"),
+            ("taut_rc_get_tag", "declare i64 @taut_rc_get_tag(i64)\n"),
+            ("taut_rc_get_len", "declare i64 @taut_rc_get_len(i64)\n"),
+            ("taut_rc_register_drop", "declare void @taut_rc_register_drop(i64, i64, i64)\n"),
+            ("taut_text_new", "declare i64 @taut_text_new(i64, i64)\n"),
+            ("taut_text_eq", "declare i64 @taut_text_eq(i64, i64)\n"),
+            ("taut_list_push", "declare i64 @taut_list_push(i64, i64) cold\n"),
+            ("taut_list_filled", "declare i64 @taut_list_filled(i64, i64, i64)\n"),
+            ("taut_flat_list_filled", "declare i64 @taut_flat_list_filled(i64, i64, ptr)\n"),
+            ("taut_flat_list_push", "declare i64 @taut_flat_list_push(i64, i64, ptr) cold\n"),
+            ("taut_flat_pod_list_filled", "declare i64 @taut_flat_pod_list_filled(i64, i64, ptr) nounwind\n"),
+            ("taut_flat_pod_list_push", "declare i64 @taut_flat_pod_list_push(i64, i64, ptr) cold nounwind\n"),
+            ("taut_arena_enter", "declare i64 @taut_arena_enter()\n"),
+            ("taut_arena_exit", "declare void @taut_arena_exit(i64)\n"),
+            ("taut_list_pop_shrink", "declare i64 @taut_list_pop_shrink(i64) cold\n"),
+            ("taut_async_frame_alloc", "declare i64 @taut_async_frame_alloc(i64, i64)\n"),
+            ("taut_async_frame_alloc_overflow", "declare i64 @taut_async_frame_alloc_overflow(i64, i64, i64)\n"),
+            ("taut_async_yield_create", "declare i64 @taut_async_yield_create(i64)\n"),
+            ("taut_async_poll_frame", "declare i64 @taut_async_poll_frame(i64)\n"),
+            ("taut_async_block_on", "declare i64 @taut_async_block_on(i64)\n"),
+            ("taut_async_take_result", "declare i64 @taut_async_take_result(i64)\n"),
+            ("taut_async_wait_hint", "declare i64 @taut_async_wait_hint(i64)\n"),
+            ("taut_cstruct_alloc", "declare i64 @taut_cstruct_alloc(i64)\n"),
+            ("taut_cstruct_data_ptr", "declare i64 @taut_cstruct_data_ptr(i64)\n"),
+        ] {
+            if !exported_c_defs.contains(sym) {
+                ir.push_str(decl);
+            }
+        }
 
         if unit_refs.contains("@taut_preempt_flag") {
             ir.push_str("@taut_preempt_flag = external global i32\n");
