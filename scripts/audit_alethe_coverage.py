@@ -341,6 +341,7 @@ def main() -> int:
         cvc5_note = f"corpus_l0_kernel_steps={corpus_l0_certs} (12/12 Rust+Python) | corpus_smt_vcs={len(corpus_smt_files)} | cvc5=not-installed"
         if shutil.which("cvc5") and corpus_smt_files:
             exported = 0
+            refuted_cl = 0
             empty_cl = 0
             rust_replayed = 0
             py_replayed = 0
@@ -394,12 +395,20 @@ def main() -> int:
                     sv05_exported += 1
                 if alethe_out.startswith("((") and alethe_out.endswith(")"):
                     alethe_out = alethe_out[1:-1].strip()
-                has_cl = "(step " in alethe_out and "(cl)" in alethe_out
-                if has_cl:
+                has_empty = "(cl)" in alethe_out
+                # In Alethe 2.0 (cvc5 1.3+), trivial / single-step contradictions may terminate
+                # directly at `(cl false)` or `(assume h false)` without a trailing `false` elimination step.
+                has_refutation = (
+                    ("(step " in alethe_out and (has_empty or "(cl false)" in alethe_out))
+                    or ("(assume " in alethe_out and " false)" in alethe_out)
+                )
+                if has_empty:
                     empty_cl += 1
+                if has_refutation:
+                    refuted_cl += 1
                 # Attempt live zero-solver replay on BOTH Rust & Python kernels and check verdict parity
                 prems = extract_smt2_assert_premises(clean_smt)
-                if prems and has_cl:
+                if prems and has_empty:
                     rep_dir = tdir / f"live_replay_{vc_idx:03d}"
                     write_alethe_bundle(rep_dir, [(f"live_{vc_idx:03d}", prems, alethe_out)])
                     pr_r = subprocess.run(
@@ -434,9 +443,9 @@ def main() -> int:
                     file=sys.stderr,
                 )
                 return 1
-            if empty_cl != exported:
+            if refuted_cl != exported:
                 print(
-                    f"FAIL: cvc5 exported {exported} proofs but only {empty_cl} derived empty clause `(cl)`",
+                    f"FAIL: cvc5 exported {exported} proofs but only {refuted_cl} derived `(cl)`/`(cl false)`",
                     file=sys.stderr,
                 )
                 return 1
@@ -449,7 +458,8 @@ def main() -> int:
             cvc5_note = (
                 f"corpus_l0_kernel_steps={corpus_l0_certs} (12/12 Rust+Python) | "
                 f"cvc5_corpus_alethe_exported={exported}/{len(corpus_smt_files)} "
-                f"(empty_cl={empty_cl}/{exported}, zero_solver_replayed_rust={rust_replayed}/{exported}, "
+                f"(refuted={refuted_cl}/{exported}, empty_cl={empty_cl}/{exported}, "
+                f"zero_solver_replayed_rust={rust_replayed}/{exported}, "
                 f"py={py_replayed}/{exported}, parity_mismatches=0)"
             )
 
