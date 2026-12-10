@@ -1,0 +1,1380 @@
+//! Automated zero-`sorry` Lean 4 proof synthesis for decidable pure Taut functions.
+//!
+//! Covers:
+//! - Pattern 1: Bitmask range bounds (`x & (2^k - 1)` -> `0 <= result <= 2^k - 1`).
+//! - Pattern 2: 2-field bit-packing `(hi << s) | lo` (`tautPack_hi_lo` & `tautPack_shr_hi_lo`).
+//! - Pattern 2b: Universal N-field bit-packing (`pack_bits` / `base | (f1 << s1) | ... | fn`,
+//!   including `let` bindings and `if/else` opcode selection) via pure-kernel BitVec algebra
+//!   (0 `sorry`, 0 `ofReduceBool`, 0 `native_decide`).
+//! - Pattern 3 / 3b / 3c: Linear integer/bool arithmetic, nested `if/else`/`let`, bounded
+//!   non-negative products, constant-leaf classifiers, and finite equality-disjunction `requires`.
+
+use super::{render_lean_expr, sanitize_lean_ident, RefinedAliasMap};
+use std::collections::{BTreeMap, BTreeSet};
+use taut_syntax::*;
+
+pub(super) fn is_pow2_minus_one(n: i64) -> Option<u32> {
+    if n <= 0 {
+        return None;
+    }
+    let u = (n as u64).checked_add(1)?;
+    if u.is_power_of_two() {
+        let k = u.trailing_zeros();
+        if (1..=62).contains(&k) {
+            return Some(k);
+        }
+    }
+    None
+}
+
+fn bits_needed_for_max(max_val: i64) -> Option<u32> {
+    if max_val < 0 {
+        return None;
+    }
+    let u = (max_val as u64).checked_add(1)?;
+    let k = if u <= 1 {
+        1
+    } else {
+        64 - (u - 1).leading_zeros()
+    };
+    if (1..=62).contains(&k) {
+        Some(k)
+    } else {
+        None
+    }
+}
+
+fn strip_casts(expr: &Expr) -> &Expr {
+    let mut cur = expr;
+    loop {
+        match &cur.kind {
+            ExprKind::Cast { expr: inner, .. }
+            | ExprKind::TryCast { expr: inner, .. }
+            | ExprKind::GenericInst { expr: inner, .. } => cur = inner,
+            ExprKind::Block(b) if b.stmts.is_empty() && b.tail.is_some() => {
+                cur = b.tail.as_deref().unwrap();
+            }
+            _ => return cur,
+        }
+    }
+}
+
+fn is_int_or_bool_ty(ty: &TypeExpr, refined_aliases: &RefinedAliasMap) -> bool {
+    match ty {
+        TypeExpr::Named { name, args, .. } if args.is_empty() => {
+            if matches!(
+                name.as_str(),
+                "Int"
+                    | "Int64"
+                    | "Int32"
+                    | "Int16"
+                    | "Int8"
+                    | "UInt64"
+                    | "UInt32"
+                    | "UInt16"
+                    | "UInt8"
+                    | "USize"
+                    | "ISize"
+                    | "Bool"
+            ) {
+                return true;
+            }
+            let short = name.rsplit('.').next().unwrap_or(name.as_str());
+            if let Some((base, _)) = refined_aliases.get(name).or_else(|| refined_aliases.get(short))
+            {
+                return is_int_or_bool_ty(base, refined_aliases);
+            }
+            false
+        }
+        _ => false,
+    }
+}
+
+fn expr_is_pure_decidable_arith(expr: &Expr, allow_nonconst_mul: bool) -> bool {
+    match &expr.kind {
+        ExprKind::Int(_) | ExprKind::Bool(_) | ExprKind::Ident(_) => true,
+        ExprKind::Unary { op, expr: inner } => {
+            matches!(op, UnOp::Neg | UnOp::Not)
+                && expr_is_pure_decidable_arith(inner, allow_nonconst_mul)
+        }
+        ExprKind::Binary { op, left, right } => {
+            let op_ok = match op {
+                BinOp::Add
+                | BinOp::Sub
+                | BinOp::Eq
+                | BinOp::Ne
+                | BinOp::Lt
+                | BinOp::Le
+                | BinOp::Gt
+                | BinOp::Ge
+                | BinOp::And
+                | BinOp::Or
+                | BinOp::Implies => true,
+                BinOp::Mul => {
+                    allow_nonconst_mul
+                        || matches!(left.kind, ExprKind::Int(_))
+                        || matches!(right.kind, ExprKind::Int(_))
+                }
+                BinOp::Div | BinOp::Mod => matches!(right.kind, ExprKind::Int(d) if d > 0),
+                _ => false,
+            };
+            op_ok
+                && expr_is_pure_decidable_arith(left, allow_nonconst_mul)
+                && expr_is_pure_decidable_arith(right, allow_nonconst_mul)
+        }
+        ExprKind::If {
+            cond,
+            then_block,
+            else_branch,
+        } => {
+            expr_is_pure_decidable_arith(cond, allow_nonconst_mul)
+                && block_is_pure_decidable_arith(then_block, allow_nonconst_mul)
+                && else_branch
+                    .as_deref()
+                    .is_some_and(|e| expr_is_pure_decidable_arith(e, allow_nonconst_mul))
+        }
+        ExprKind::Block(b) => block_is_pure_decidable_arith(b, allow_nonconst_mul),
+        ExprKind::Cast { expr: inner, .. } | ExprKind::TryCast { expr: inner, .. } => {
+            expr_is_pure_decidable_arith(inner, allow_nonconst_mul)
+        }
+        _ => false,
+    }
+}
+
+fn block_is_pure_decidable_arith(b: &Block, allow_nonconst_mul: bool) -> bool {
+    b.stmts.iter().all(|st| match st {
+        Stmt::Let {
+            is_mut: false,
+            value,
+            ..
+        } => expr_is_pure_decidable_arith(value, allow_nonconst_mul),
+        _ => false,
+    }) && b
+        .tail
+        .as_deref()
+        .is_some_and(|t| expr_is_pure_decidable_arith(t, allow_nonconst_mul))
+}
+
+fn collect_nonconst_muls_expr(expr: &Expr, out: &mut Vec<(String, String)>) {
+    match &expr.kind {
+        ExprKind::Binary {
+            op: BinOp::Mul,
+            left,
+            right,
+        } => {
+            if !matches!(left.kind, ExprKind::Int(_)) && !matches!(right.kind, ExprKind::Int(_)) {
+                out.push((render_lean_expr(left, false), render_lean_expr(right, false)));
+            }
+            collect_nonconst_muls_expr(left, out);
+            collect_nonconst_muls_expr(right, out);
+        }
+        ExprKind::Binary { left, right, .. } => {
+            collect_nonconst_muls_expr(left, out);
+            collect_nonconst_muls_expr(right, out);
+        }
+        ExprKind::Unary { expr: inner, .. }
+        | ExprKind::Cast { expr: inner, .. }
+        | ExprKind::TryCast { expr: inner, .. } => collect_nonconst_muls_expr(inner, out),
+        ExprKind::If {
+            cond,
+            then_block,
+            else_branch,
+        } => {
+            collect_nonconst_muls_expr(cond, out);
+            collect_nonconst_muls_block(then_block, out);
+            if let Some(eb) = else_branch {
+                collect_nonconst_muls_expr(eb, out);
+            }
+        }
+        ExprKind::Block(b) => collect_nonconst_muls_block(b, out),
+        _ => {}
+    }
+}
+
+fn collect_nonconst_muls_block(b: &Block, out: &mut Vec<(String, String)>) {
+    for st in &b.stmts {
+        if let Stmt::Let { value, .. } = st {
+            collect_nonconst_muls_expr(value, out);
+        }
+    }
+    if let Some(t) = &b.tail {
+        collect_nonconst_muls_expr(t, out);
+    }
+}
+
+fn expr_all_leaves_bitand_mask(expr: &Expr, mask_val: i64) -> bool {
+    match &strip_casts(expr).kind {
+        ExprKind::Binary {
+            op: BinOp::BitAnd,
+            right,
+            ..
+        } => matches!(strip_casts(right).kind, ExprKind::Int(mv) if mv == mask_val),
+        ExprKind::If {
+            then_block,
+            else_branch,
+            ..
+        } => {
+            block_all_leaves_bitand_mask(then_block, mask_val)
+                && else_branch
+                    .as_deref()
+                    .is_some_and(|e| expr_all_leaves_bitand_mask(e, mask_val))
+        }
+        ExprKind::Block(b) => block_all_leaves_bitand_mask(b, mask_val),
+        _ => false,
+    }
+}
+
+fn block_all_leaves_bitand_mask(blk: &Block, mask_val: i64) -> bool {
+    blk.tail
+        .as_deref()
+        .is_some_and(|t| expr_all_leaves_bitand_mask(t, mask_val))
+}
+
+fn expr_all_leaves_int_lit(expr: &Expr) -> bool {
+    match &strip_casts(expr).kind {
+        ExprKind::Int(_) => true,
+        ExprKind::If {
+            then_block,
+            else_branch,
+            ..
+        } => {
+            block_all_leaves_int_lit(then_block)
+                && else_branch
+                    .as_deref()
+                    .is_some_and(expr_all_leaves_int_lit)
+        }
+        ExprKind::Block(b) => block_all_leaves_int_lit(b),
+        _ => false,
+    }
+}
+
+fn block_all_leaves_int_lit(blk: &Block) -> bool {
+    blk.tail.as_deref().is_some_and(expr_all_leaves_int_lit)
+}
+
+fn finite_eq_disjunction_pattern(expr: &Expr) -> Option<(String, String)> {
+    match &expr.kind {
+        ExprKind::Binary {
+            op: BinOp::Eq,
+            left,
+            right,
+        } => {
+            if let ExprKind::Ident(v) = &left.kind
+                && matches!(right.kind, ExprKind::Int(_))
+            {
+                return Some((v.clone(), "_heq".to_string()));
+            }
+            None
+        }
+        ExprKind::Binary {
+            op: BinOp::Or,
+            left,
+            right,
+        } => {
+            let (v1, p1) = finite_eq_disjunction_pattern(left)?;
+            let (v2, p2) = finite_eq_disjunction_pattern(right)?;
+            if v1 == v2 {
+                Some((v1, format!("({} | {})", p1, p2)))
+            } else {
+                None
+            }
+        }
+        _ => None,
+    }
+}
+
+/// Extracts non-negative inclusive upper bounds `(min_val, max_val)` for each variable from
+/// refined parameter types and `requires` clauses.
+fn extract_var_bounds_from_pred(
+    expr: &Expr,
+    self_var: Option<&str>,
+    lo: &mut BTreeMap<String, i64>,
+    hi: &mut BTreeMap<String, i64>,
+) {
+    let resolve_var = |e: &Expr| -> Option<String> {
+        match &strip_casts(e).kind {
+            ExprKind::Ident(s) => {
+                if let Some(sv) = self_var
+                    && (s == "self" || s == "value")
+                {
+                    return Some(sv.to_string());
+                }
+                Some(s.clone())
+            }
+            _ => None,
+        }
+    };
+    let resolve_int = |e: &Expr| -> Option<i64> {
+        match &strip_casts(e).kind {
+            ExprKind::Int(n) => Some(*n),
+            ExprKind::Unary { op: UnOp::Neg, expr: inner } => {
+                if let ExprKind::Int(n) = strip_casts(inner).kind {
+                    n.checked_neg()
+                } else {
+                    None
+                }
+            }
+            _ => None,
+        }
+    };
+    match &expr.kind {
+        ExprKind::Binary { op: BinOp::And, left, right } => {
+            extract_var_bounds_from_pred(left, self_var, lo, hi);
+            extract_var_bounds_from_pred(right, self_var, lo, hi);
+        }
+        ExprKind::Binary { op: BinOp::Le, left, right } => {
+            if let (Some(c), Some(v)) = (resolve_int(left), resolve_var(right)) {
+                lo.entry(v).and_modify(|x| *x = (*x).max(c)).or_insert(c);
+            } else if let (Some(v), Some(c)) = (resolve_var(left), resolve_int(right)) {
+                hi.entry(v).and_modify(|x| *x = (*x).min(c)).or_insert(c);
+            }
+        }
+        ExprKind::Binary { op: BinOp::Lt, left, right } => {
+            if let (Some(c), Some(v)) = (resolve_int(left), resolve_var(right))
+                && let Some(c1) = c.checked_add(1)
+            {
+                lo.entry(v).and_modify(|x| *x = (*x).max(c1)).or_insert(c1);
+            } else if let (Some(v), Some(c)) = (resolve_var(left), resolve_int(right))
+                && let Some(c1) = c.checked_sub(1)
+            {
+                hi.entry(v).and_modify(|x| *x = (*x).min(c1)).or_insert(c1);
+            }
+        }
+        ExprKind::Binary { op: BinOp::Ge, left, right } => {
+            if let (Some(v), Some(c)) = (resolve_var(left), resolve_int(right)) {
+                lo.entry(v).and_modify(|x| *x = (*x).max(c)).or_insert(c);
+            } else if let (Some(c), Some(v)) = (resolve_int(left), resolve_var(right)) {
+                hi.entry(v).and_modify(|x| *x = (*x).min(c)).or_insert(c);
+            }
+        }
+        ExprKind::Binary { op: BinOp::Gt, left, right } => {
+            if let (Some(v), Some(c)) = (resolve_var(left), resolve_int(right))
+                && let Some(c1) = c.checked_add(1)
+            {
+                lo.entry(v).and_modify(|x| *x = (*x).max(c1)).or_insert(c1);
+            } else if let (Some(c), Some(v)) = (resolve_int(left), resolve_var(right))
+                && let Some(c1) = c.checked_sub(1)
+            {
+                hi.entry(v).and_modify(|x| *x = (*x).min(c1)).or_insert(c1);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn collect_param_bit_widths(
+    f: &FnDecl,
+    refined_aliases: &RefinedAliasMap,
+) -> BTreeMap<String, u32> {
+    let mut lo = BTreeMap::new();
+    let mut hi = BTreeMap::new();
+    for p in &f.params {
+        if let TypeExpr::Named { name, args, .. } = &p.ty
+            && args.is_empty()
+        {
+            match name.as_str() {
+                "UInt8" => {
+                    lo.insert(p.name.clone(), 0);
+                    hi.insert(p.name.clone(), 255);
+                }
+                "UInt16" => {
+                    lo.insert(p.name.clone(), 0);
+                    hi.insert(p.name.clone(), 65535);
+                }
+                "UInt32" => {
+                    lo.insert(p.name.clone(), 0);
+                    hi.insert(p.name.clone(), 4_294_967_295);
+                }
+                _ => {
+                    let short = name.rsplit('.').next().unwrap_or(name.as_str());
+                    if let Some((_, preds)) =
+                        refined_aliases.get(name).or_else(|| refined_aliases.get(short))
+                    {
+                        for pr in preds {
+                            extract_var_bounds_from_pred(pr, Some(&p.name), &mut lo, &mut hi);
+                        }
+                    }
+                }
+            }
+        }
+        if let Some(pred) = &p.predicate {
+            extract_var_bounds_from_pred(pred, Some(&p.name), &mut lo, &mut hi);
+        }
+    }
+    for req in &f.requires {
+        extract_var_bounds_from_pred(req, None, &mut lo, &mut hi);
+    }
+    let mut widths = BTreeMap::new();
+    for (v, &l) in &lo {
+        if l >= 0
+            && let Some(&h) = hi.get(v)
+            && h >= l
+            && let Some(k) = bits_needed_for_max(h)
+        {
+            widths.insert(v.clone(), k);
+        }
+    }
+    widths
+}
+
+fn eval_const_i64(expr: &Expr, consts: &BTreeMap<String, i64>) -> Option<i64> {
+    match &strip_casts(expr).kind {
+        ExprKind::Int(n) => Some(*n),
+        ExprKind::Ident(s) => consts.get(s).copied(),
+        ExprKind::Unary { op: UnOp::Neg, expr: inner } => eval_const_i64(inner, consts)?.checked_neg(),
+        ExprKind::Binary { op, left, right } => {
+            let l = eval_const_i64(left, consts)?;
+            let r = eval_const_i64(right, consts)?;
+            match op {
+                BinOp::BitAnd => Some(((l as u64) & (r as u64)) as i64),
+                BinOp::BitOr => Some(((l as u64) | (r as u64)) as i64),
+                BinOp::BitXor => Some(((l as u64) ^ (r as u64)) as i64),
+                BinOp::Shl if (0..64).contains(&r) => Some(((l as u64) << (r as u32)) as i64),
+                BinOp::Shr if (0..64).contains(&r) => Some(((l as u64) >> (r as u32)) as i64),
+                BinOp::Add => l.checked_add(r),
+                BinOp::Sub => l.checked_sub(r),
+                _ => None,
+            }
+        }
+        _ => None,
+    }
+}
+
+#[derive(Debug, Clone)]
+enum BitTerm {
+    Const {
+        val: i64,
+        /// Exact Lean BitVec 64 expression produced after `simp only [taut_bv_ofInt_*]`
+        /// and rewriting `Int.toNat` shifts to `Nat`.
+        lean_bv: String,
+        const_shifts: Vec<u32>,
+    },
+    ShiftedVar {
+        var: String,
+        lean_var: String,
+        shift: u32,
+        width: u32,
+        masked: bool,
+    },
+    /// Arbitrary expression masked to `k` bits `(expr & (2^k - 1)) << shift` (e.g. `inv = cond ^ 1`,
+    /// `sbit = if scaled { 1 } else { 0 }`, `immhi = (imm >> 2) & 524287`). Always disjoint from any
+    /// non-overlapping bit window!
+    ShiftedMaskedAny {
+        shift: u32,
+        width: u32,
+    },
+}
+
+fn render_const_bv64(expr: &Expr, shifts_out: &mut Vec<u32>) -> Option<String> {
+    match &strip_casts(expr).kind {
+        ExprKind::Int(n) => {
+            let ns = if *n < 0 { format!("({})", n) } else { n.to_string() };
+            Some(format!("BitVec.ofInt 64 {}", ns))
+        }
+        ExprKind::Ident(s) => Some(format!("BitVec.ofInt 64 {}", sanitize_lean_ident(s))),
+        ExprKind::Binary { op, left, right } => {
+            let lb = render_const_bv64(left, shifts_out)?;
+            match op {
+                BinOp::BitAnd => {
+                    let rb = render_const_bv64(right, shifts_out)?;
+                    if lb.ends_with(&format!(" &&& {})", rb)) {
+                        Some(lb)
+                    } else {
+                        Some(format!("({} &&& {})", lb, rb))
+                    }
+                }
+                BinOp::BitOr => Some(format!(
+                    "({} ||| {})",
+                    lb,
+                    render_const_bv64(right, shifts_out)?
+                )),
+                BinOp::BitXor => Some(format!(
+                    "({} ^^^ {})",
+                    lb,
+                    render_const_bv64(right, shifts_out)?
+                )),
+                BinOp::Shl => {
+                    let sh = eval_const_i64(right, &BTreeMap::new())?;
+                    if !(0..64).contains(&sh) {
+                        return None;
+                    }
+                    shifts_out.push(sh as u32);
+                    Some(format!("({} <<< {})", lb, sh))
+                }
+                BinOp::Shr => {
+                    let sh = eval_const_i64(right, &BTreeMap::new())?;
+                    if !(0..64).contains(&sh) {
+                        return None;
+                    }
+                    shifts_out.push(sh as u32);
+                    Some(format!("(({}).sshiftRight {})", lb, sh))
+                }
+                _ => None,
+            }
+        }
+        _ => None,
+    }
+}
+
+fn flatten_bit_or_terms(
+    expr: &Expr,
+    var_widths: &BTreeMap<String, u32>,
+    consts: &BTreeMap<String, i64>,
+    let_env: &BTreeMap<String, Expr>,
+    out: &mut Vec<BitTerm>,
+) -> bool {
+    let cur = strip_casts(expr);
+    if let ExprKind::Ident(name) = &cur.kind
+        && let Some(bound) = let_env.get(name)
+    {
+        return flatten_bit_or_terms(bound, var_widths, consts, let_env, out);
+    }
+    if let ExprKind::Binary {
+        op: BinOp::BitOr,
+        left,
+        right,
+    } = &cur.kind
+    {
+        return flatten_bit_or_terms(left, var_widths, consts, let_env, out)
+            && flatten_bit_or_terms(right, var_widths, consts, let_env, out);
+    }
+    if let Some(cval) = eval_const_i64(cur, consts) {
+        let mut const_shifts = Vec::new();
+        let Some(lean_bv) = render_const_bv64(cur, &mut const_shifts) else {
+            return false;
+        };
+        out.push(BitTerm::Const {
+            val: cval,
+            lean_bv,
+            const_shifts,
+        });
+        return true;
+    }
+    // Check `(inner << shift)` or unshifted `inner`
+    let (inner, shift) = if let ExprKind::Binary {
+        op: BinOp::Shl,
+        left,
+        right,
+    } = &cur.kind
+        && let Some(sv) = eval_const_i64(right, consts)
+        && (0..=62).contains(&sv)
+    {
+        (strip_casts(left), sv as u32)
+    } else {
+        (cur, 0u32)
+    };
+    let inner = if let ExprKind::Ident(name) = &inner.kind
+        && let Some(bound) = let_env.get(name)
+    {
+        strip_casts(bound)
+    } else {
+        inner
+    };
+    // Case A: `(inner_masked & (2^k - 1))` (including redundant double masks `((x & M) & M)` from `pack_bits`)
+    if let ExprKind::Binary {
+        op: BinOp::BitAnd,
+        left,
+        right,
+    } = &inner.kind
+        && let Some(mval) = eval_const_i64(right, consts)
+        && let Some(k) = is_pow2_minus_one(mval)
+    {
+        let mut base_e = strip_casts(left);
+        while let ExprKind::Binary {
+            op: BinOp::BitAnd,
+            left: l2,
+            right: r2,
+        } = &base_e.kind
+            && eval_const_i64(r2, consts) == Some(mval)
+        {
+            base_e = strip_casts(l2);
+        }
+        if let ExprKind::Ident(vname) = &base_e.kind
+            && !let_env.contains_key(vname)
+        {
+            out.push(BitTerm::ShiftedVar {
+                var: vname.clone(),
+                lean_var: sanitize_lean_ident(vname),
+                shift,
+                width: k,
+                masked: true,
+            });
+            return true;
+        }
+        out.push(BitTerm::ShiftedMaskedAny { shift, width: k });
+        return true;
+    }
+    // Case B: bounded `var` (only actual function params, not `let`-bound locals)
+    if let ExprKind::Ident(vname) = &inner.kind
+        && !let_env.contains_key(vname)
+        && let Some(&k) = var_widths.get(vname)
+    {
+        out.push(BitTerm::ShiftedVar {
+            var: vname.clone(),
+            lean_var: sanitize_lean_ident(vname),
+            shift,
+            width: k,
+            masked: false,
+        });
+        return true;
+    }
+    false
+}
+
+#[derive(Debug, Clone)]
+enum BitExtractRhs {
+    Var(String),
+    MaskedVar(String),
+    Const(i64),
+}
+
+struct BitExtractGoal {
+    shift: u32,
+    width: u32,
+    mask_val: i64,
+    rhs: BitExtractRhs,
+}
+
+fn parse_bit_extract_goal(
+    ens: &Expr,
+    consts: &BTreeMap<String, i64>,
+) -> Option<BitExtractGoal> {
+    let ExprKind::Binary {
+        op: BinOp::Eq,
+        left,
+        right,
+    } = &ens.kind
+    else {
+        return None;
+    };
+    let lhs = strip_casts(left);
+    let ExprKind::Binary {
+        op: BinOp::BitAnd,
+        left: shifted,
+        right: mask_e,
+    } = &lhs.kind
+    else {
+        return None;
+    };
+    let mask_val = eval_const_i64(mask_e, consts)?;
+    let width = is_pow2_minus_one(mask_val)?;
+    let shifted = strip_casts(shifted);
+    let shift = if matches!(&shifted.kind, ExprKind::Ident(nm) if nm == "result") {
+        0u32
+    } else if let ExprKind::Binary {
+        op: BinOp::Shr,
+        left: res_id,
+        right: sh_e,
+    } = &shifted.kind
+        && matches!(&strip_casts(res_id).kind, ExprKind::Ident(nm) if nm == "result")
+        && let Some(sv) = eval_const_i64(sh_e, consts)
+        && (0..=62).contains(&sv)
+    {
+        sv as u32
+    } else {
+        return None;
+    };
+    if shift + width > 63 {
+        return None;
+    }
+    let rhs_expr = strip_casts(right);
+    let rhs = if let Some(cval) = eval_const_i64(rhs_expr, consts) {
+        if cval < 0 || (cval as u64) > (mask_val as u64) {
+            return None;
+        }
+        BitExtractRhs::Const(cval)
+    } else if let ExprKind::Ident(vn) = &rhs_expr.kind {
+        BitExtractRhs::Var(vn.clone())
+    } else if let ExprKind::Binary {
+        op: BinOp::BitAnd,
+        left: v_e,
+        right: m_e,
+    } = &rhs_expr.kind
+        && let ExprKind::Ident(vn) = &strip_casts(v_e).kind
+        && eval_const_i64(m_e, consts) == Some(mask_val)
+    {
+        BitExtractRhs::MaskedVar(vn.clone())
+    } else {
+        return None;
+    };
+    Some(BitExtractGoal {
+        shift,
+        width,
+        mask_val,
+        rhs,
+    })
+}
+
+fn build_bitpack_branch_tactic(
+    terms: &[BitTerm],
+    goal: &BitExtractGoal,
+    var_widths: &BTreeMap<String, u32>,
+) -> Option<String> {
+    let s = goal.shift;
+    let w = goal.width;
+    let mask_val = goal.mask_val;
+
+    let mut shifts_to_nat: BTreeSet<u32> = BTreeSet::new();
+    let mut masks_to_pow: BTreeSet<(i64, u32)> = BTreeSet::new();
+    if s > 0 {
+        shifts_to_nat.insert(s);
+    }
+    masks_to_pow.insert((mask_val, w));
+
+    let mut const_rws: Vec<String> = Vec::new();
+    let mut rw_steps: Vec<String> = Vec::new();
+    let mut target_hits = 0usize;
+    let mut const_target_val: Option<i64> = None;
+
+    for term in terms {
+        match term {
+            BitTerm::Const {
+                val,
+                lean_bv,
+                const_shifts,
+            } => {
+                for &csh in const_shifts {
+                    shifts_to_nat.insert(csh);
+                }
+                let extracted = (((*val as u64) >> s) & (mask_val as u64)) as i64;
+                // Constant rewrites run BEFORE `masks_to_pow`, so all literals are raw `Int`
+                // and cannot collide with `show (127 : Int) = ((2^7 - 1 : Nat) : Int)`!
+                // Also account for `taut_bv_and_idem` collapsing `(a &&& M) &&& M -> a &&& M` at `s == 0`.
+                let lhs_term = if s > 0 {
+                    format!("(({}).sshiftRight {}) &&& BitVec.ofInt 64 {}", lean_bv, s, mask_val)
+                } else if lean_bv.ends_with(&format!(" &&& BitVec.ofInt 64 {})", mask_val)) {
+                    lean_bv.clone()
+                } else {
+                    format!("{} &&& BitVec.ofInt 64 {}", lean_bv, mask_val)
+                };
+                if extracted == 0 {
+                    const_rws.push(format!("show {} = 0#64 from rfl", lhs_term));
+                } else if let BitExtractRhs::Const(expected) = goal.rhs
+                    && extracted == expected
+                    && const_target_val.is_none()
+                {
+                    const_target_val = Some(expected);
+                    target_hits += 1;
+                    const_rws.push(format!(
+                        "show {} = BitVec.ofInt 64 {} from rfl",
+                        lhs_term, expected
+                    ));
+                } else {
+                    return None;
+                }
+            }
+            BitTerm::ShiftedMaskedAny { shift: s2, width: k } => {
+                let s2 = *s2;
+                let k = *k;
+                if s2 > 0 {
+                    shifts_to_nat.insert(s2);
+                }
+                let km = (1i64 << k) - 1;
+                masks_to_pow.insert((km, k));
+                if s + w <= s2 {
+                    if s > 0 {
+                        rw_steps.push(format!(
+                            "taut_bv_disjoint_hi _ {} {} {} (by omega) (by omega)",
+                            s2, s, w
+                        ));
+                    } else {
+                        rw_steps.push(format!(
+                            "taut_bv_disjoint_hi0 _ {} {} (by omega) (by omega)",
+                            s2, w
+                        ));
+                    }
+                    continue;
+                }
+                if s2 + k <= s {
+                    if s2 > 0 {
+                        rw_steps.push(format!(
+                            "taut_bv_disjoint_lo_masked _ {} {} {} {} (by omega) (by omega) (by omega)",
+                            k, s2, s, w
+                        ));
+                    } else {
+                        rw_steps.push(format!(
+                            "taut_bv_disjoint_lo_masked0 _ {} {} {} (by omega) (by omega) (by omega)",
+                            k, s, w
+                        ));
+                    }
+                    continue;
+                }
+                return None;
+            }
+            BitTerm::ShiftedVar {
+                var,
+                lean_var,
+                shift: s2,
+                width: k,
+                masked,
+            } => {
+                let s2 = *s2;
+                let k = *k;
+                if s2 > 0 {
+                    shifts_to_nat.insert(s2);
+                }
+                if *masked {
+                    let km = (1i64 << k) - 1;
+                    masks_to_pow.insert((km, k));
+                }
+                // Check if this term is strictly disjoint (higher or lower)
+                if s + w <= s2 {
+                    if s > 0 {
+                        rw_steps.push(format!(
+                            "taut_bv_disjoint_hi _ {} {} {} (by omega) (by omega)",
+                            s2, s, w
+                        ));
+                    } else {
+                        rw_steps.push(format!(
+                            "taut_bv_disjoint_hi0 _ {} {} (by omega) (by omega)",
+                            s2, w
+                        ));
+                    }
+                    continue;
+                }
+                if s2 + k <= s {
+                    if *masked {
+                        if s2 > 0 {
+                            rw_steps.push(format!(
+                                "taut_bv_disjoint_lo_masked _ {} {} {} {} (by omega) (by omega) (by omega)",
+                                k, s2, s, w
+                            ));
+                        } else {
+                            rw_steps.push(format!(
+                                "taut_bv_disjoint_lo_masked0 _ {} {} {} (by omega) (by omega) (by omega)",
+                                k, s, w
+                            ));
+                        }
+                    } else if s2 > 0 {
+                        rw_steps.push(format!(
+                            "taut_bv_disjoint_lo {} {} {} {} {} (by omega) (by omega) (by omega) (by omega)",
+                            lean_var, k, s2, s, w
+                        ));
+                    } else {
+                        rw_steps.push(format!(
+                            "taut_bv_disjoint_lo0 {} {} {} {} (by omega) (by omega) (by omega) (by omega)",
+                            lean_var, k, s, w
+                        ));
+                    }
+                    continue;
+                }
+                // Otherwise, this MUST be the target field!
+                if s2 != s || k != w {
+                    return None;
+                }
+                match &goal.rhs {
+                    BitExtractRhs::Var(tvar) if tvar == var => {
+                        // Need `0 <= var < 2^w`
+                        let &vw = var_widths.get(var)?;
+                        if vw > w {
+                            return None;
+                        }
+                        target_hits += 1;
+                        if s == 0 {
+                            // `taut_bv_and_idem` has already collapsed `(x &&& M) &&& M` -> `x &&& M`.
+                            rw_steps.push(format!(
+                                "taut_bv_extract_self0 {} {} (by omega) (by omega)",
+                                lean_var, w
+                            ));
+                        } else if *masked {
+                            rw_steps.push(format!(
+                                "taut_bv_extract_masked_self {} {} {} (by omega) (by omega)",
+                                lean_var, s, w
+                            ));
+                        } else {
+                            rw_steps.push(format!(
+                                "taut_bv_extract_self {} {} {} (by omega) (by omega)",
+                                lean_var, s, w
+                            ));
+                        }
+                    }
+                    BitExtractRhs::MaskedVar(tvar) if tvar == var && *masked => {
+                        target_hits += 1;
+                        if s > 0 {
+                            rw_steps.push(format!(
+                                "taut_bv_extract_masked _ {} {} (by omega)",
+                                s, w
+                            ));
+                        }
+                        // When `s == 0`, `taut_bv_and_idem` already simplified the term to `x &&& M`.
+                    }
+                    _ => return None,
+                }
+            }
+        }
+    }
+
+    // Constant zero goal (`(result & 15) == 0`) succeeds with 0 target_hits (all terms disjoint -> 0#64)!
+    let is_zero_const = matches!(goal.rhs, BitExtractRhs::Const(0));
+    if is_zero_const {
+        if target_hits != 0 {
+            return None;
+        }
+    } else if target_hits != 1 {
+        return None;
+    }
+
+    let apply_line = match &goal.rhs {
+        BitExtractRhs::Var(_) | BitExtractRhs::Const(_) => {
+            "apply taut_bv_band_eq_int _ _ _ (by omega)"
+        }
+        BitExtractRhs::MaskedVar(_) => "apply taut_bv_band_eq_band",
+    };
+    let distrib_lemma = if s > 0 {
+        "taut_bv_extract_or"
+    } else {
+        "taut_bv_and_or"
+    };
+
+    let mut all_rws: Vec<String> = Vec::new();
+    for sh in shifts_to_nat {
+        all_rws.push(format!("show (({} : Int)).toNat = {} from rfl", sh, sh));
+    }
+    all_rws.extend(const_rws);
+    if !rw_steps.is_empty() {
+        for (mv, kw) in masks_to_pow {
+            all_rws.push(format!(
+                "show ({} : Int) = ((2^{} - 1 : Nat) : Int) from rfl",
+                mv, kw
+            ));
+        }
+        all_rws.extend(rw_steps);
+    }
+
+    let finish = if is_zero_const {
+        "simp only [BitVec.zero_or, BitVec.or_zero]; rfl"
+    } else {
+        "simp only [BitVec.zero_or, BitVec.or_zero]"
+    };
+
+    let rw_line = if all_rws.is_empty() {
+        String::new()
+    } else {
+        format!("\n  rw [{}]", all_rws.join(", "))
+    };
+    Some(format!(
+        "  {}\n  simp only [taut_bv_ofInt_band, taut_bv_ofInt_shr, taut_bv_ofInt_bor, taut_bv_ofInt_shl, taut_bv_and_idem, {}]{}\n  {}",
+        apply_line,
+        distrib_lemma,
+        rw_line,
+        finish
+    ))
+}
+
+fn expand_single_if_branches(
+    expr: &Expr,
+    let_env: &BTreeMap<String, Expr>,
+) -> Option<Vec<(BTreeMap<String, Expr>, Expr)>> {
+    // Handle `let base = if cond { c1 } else { c2 }; body` OR direct `if cond { b1 } else { b2 }`
+    for (k, v) in let_env {
+        if let ExprKind::If {
+            then_block,
+            else_branch: Some(eb),
+            ..
+        } = &strip_casts(v).kind
+            && then_block.stmts.is_empty()
+            && let Some(t_tail) = &then_block.tail
+        {
+            let mut e1 = let_env.clone();
+            e1.insert(k.clone(), (**t_tail).clone());
+            let mut e2 = let_env.clone();
+            e2.insert(k.clone(), (**eb).clone());
+            return Some(vec![(e1, expr.clone()), (e2, expr.clone())]);
+        }
+    }
+    if let ExprKind::If {
+        then_block,
+        else_branch: Some(eb),
+        ..
+    } = &strip_casts(expr).kind
+        && then_block.stmts.is_empty()
+        && let Some(t_tail) = &then_block.tail
+    {
+        return Some(vec![
+            (let_env.clone(), (**t_tail).clone()),
+            (let_env.clone(), (**eb).clone()),
+        ]);
+    }
+    if let ExprKind::Match { arms, .. } = &strip_casts(expr).kind
+        && arms.len() >= 2
+        && arms.len() <= 16
+        && arms.iter().all(|a| a.patterns.len() == 1)
+    {
+        return Some(
+            arms.iter()
+                .map(|a| (let_env.clone(), a.body.clone()))
+                .collect(),
+        );
+    }
+    None
+}
+
+fn synthesize_bitpack_proof(
+    f: &FnDecl,
+    ens: &Expr,
+    fname: &str,
+    refined_aliases: &RefinedAliasMap,
+    consts: &BTreeMap<String, i64>,
+) -> Option<String> {
+    let goal = parse_bit_extract_goal(ens, consts)?;
+    let var_widths = collect_param_bit_widths(f, refined_aliases);
+
+    // Collect pure `let` bindings from function body
+    let mut let_env = BTreeMap::new();
+    for st in &f.body.stmts {
+        match st {
+            Stmt::Let {
+                is_mut: false,
+                name,
+                value,
+                ..
+            } => {
+                let_env.insert(name.clone(), value.clone());
+            }
+            Stmt::Ghost { .. } | Stmt::Assert { .. } => {}
+            _ => return None,
+        }
+    }
+    let tail = f.body.tail.as_deref()?;
+
+    // Case 1: Straight-line multi-field BitOr
+    let mut terms = Vec::new();
+    if flatten_bit_or_terms(tail, &var_widths, consts, &let_env, &mut terms) && !terms.is_empty() {
+        let tactic = build_bitpack_branch_tactic(&terms, &goal, &var_widths)?;
+        return Some(format!("by\n  dsimp only [{}]\n{}", fname, tactic));
+    }
+
+    // Case 2: Single `if/else` or `match` opcode selection
+    if let Some(branches) = expand_single_if_branches(tail, &let_env) {
+        let mut branch_tactics = Vec::new();
+        for (b_env, b_expr) in branches {
+            let mut b_terms = Vec::new();
+            if !flatten_bit_or_terms(&b_expr, &var_widths, consts, &b_env, &mut b_terms)
+                || b_terms.is_empty()
+            {
+                return None;
+            }
+            branch_tactics.push(build_bitpack_branch_tactic(&b_terms, &goal, &var_widths)?);
+        }
+        if !branch_tactics.is_empty() {
+            let mut out = format!("by\n  dsimp only [{}]\n  split", fname);
+            for bt in branch_tactics {
+                out.push_str("\n  ·\n");
+                for l in bt.lines() {
+                    out.push_str("  ");
+                    out.push_str(l);
+                    out.push('\n');
+                }
+                if out.ends_with('\n') {
+                    out.pop();
+                }
+            }
+            return Some(out);
+        }
+    }
+
+    None
+}
+
+/// Synthesizes a complete, zero-`sorry` Lean 4 proof script for decidable pure functions.
+pub(super) fn synthesize_lean4_proof(
+    f: &FnDecl,
+    ens: &Expr,
+    fname: &str,
+    emitted_def: bool,
+    is_self_rec: bool,
+    refined_aliases: &RefinedAliasMap,
+    consts: &BTreeMap<String, i64>,
+) -> Option<String> {
+    if !emitted_def || is_self_rec || !f.type_params.is_empty() {
+        return None;
+    }
+    if !f
+        .params
+        .iter()
+        .all(|p| is_int_or_bool_ty(&p.ty, refined_aliases))
+    {
+        return None;
+    }
+    if !f
+        .ret_ty
+        .as_ref()
+        .is_some_and(|rt| is_int_or_bool_ty(rt, refined_aliases))
+    {
+        return None;
+    }
+
+    // Pattern 1: Bitmask range bound where every return leaf ends in `(_ & M)` with `M = 2^k - 1`
+    // and `ensures 0 <= result && result <= M`.
+    if let ExprKind::Binary {
+        op: BinOp::And,
+        left: lo_c,
+        right: hi_c,
+    } = &ens.kind
+    {
+        let lo_ok = matches!(
+            &lo_c.kind,
+            ExprKind::Binary { op: BinOp::Le, left, right }
+                if matches!(strip_casts(left).kind, ExprKind::Int(0))
+                    && matches!(&strip_casts(right).kind, ExprKind::Ident(s) if s == "result")
+        ) || matches!(
+            &lo_c.kind,
+            ExprKind::Binary { op: BinOp::Ge, left, right }
+                if matches!(&strip_casts(left).kind, ExprKind::Ident(s) if s == "result")
+                    && matches!(strip_casts(right).kind, ExprKind::Int(0))
+        );
+        if lo_ok
+            && let ExprKind::Binary {
+                op: BinOp::Le,
+                left,
+                right,
+            } = &hi_c.kind
+            && matches!(&strip_casts(left).kind, ExprKind::Ident(s) if s == "result")
+            && let ExprKind::Int(mask_val) = strip_casts(right).kind
+            && let Some(k) = is_pow2_minus_one(mask_val)
+            && block_all_leaves_bitand_mask(&f.body, mask_val)
+        {
+            return Some(format!(
+                "by\n  dsimp only [{}]\n  repeat (first | exact tautBand_mask_bounds _ {} (by omega) | split)",
+                fname, k
+            ));
+        }
+    }
+
+    // Pattern 2: 2-field 64-bit bit-pack `(hi << s) | lo` mutual-inverse ensures:
+    //   `((result >> s) & (2^w - 1)) == hi`, `(result >> s) == hi`, or `(result & (2^s - 1)) == lo`.
+    if let Some(tail) = &f.body.tail {
+        let mut let_env = BTreeMap::new();
+        let lets_ok = f.body.stmts.iter().all(|st| match st {
+            Stmt::Let {
+                is_mut: false,
+                name,
+                value,
+                ..
+            } => {
+                let_env.insert(name.clone(), value.clone());
+                true
+            }
+            Stmt::Ghost { .. } | Stmt::Assert { .. } => true,
+            _ => false,
+        });
+        let resolved_tail = if lets_ok {
+            let mut cur: &Expr = strip_casts(tail);
+            while let ExprKind::Ident(nm) = &cur.kind
+                && let Some(bound) = let_env.get(nm)
+            {
+                cur = strip_casts(bound);
+            }
+            Some(cur)
+        } else {
+            None
+        };
+        if let Some(rtail) = resolved_tail
+        && let ExprKind::Binary {
+            op: BinOp::BitOr,
+            left: shl_e,
+            right: lo_e,
+        } = &rtail.kind
+        && let ExprKind::Binary {
+            op: BinOp::Shl,
+            left: hi_e,
+            right: shift_e,
+        } = &strip_casts(shl_e).kind
+        && let ExprKind::Int(shift_val) = strip_casts(shift_e).kind
+        && (1..=62).contains(&shift_val)
+    {
+        let s = shift_val as u32;
+        let hi_s = render_lean_expr(strip_casts(hi_e), false);
+        let lo_s = render_lean_expr(strip_casts(lo_e), false);
+        if let ExprKind::Binary {
+            op: BinOp::Eq,
+            left: lhs,
+            right: rhs,
+        } = &ens.kind
+        {
+            // High-field unmasked extraction: `(result >> s) == hi` (e.g. `pack_u16_pair_bits`)
+            if let ExprKind::Binary {
+                op: BinOp::Shr,
+                left: res_id,
+                right: sh_id,
+            } = &strip_casts(lhs).kind
+                && matches!(&strip_casts(res_id).kind, ExprKind::Ident(nm) if nm == "result")
+                && matches!(strip_casts(sh_id).kind, ExprKind::Int(sv) if sv == shift_val)
+                && render_lean_expr(strip_casts(rhs), false) == hi_s
+            {
+                let var_widths = collect_param_bit_widths(f, refined_aliases);
+                let hi_w = if let ExprKind::Ident(hv) = &strip_casts(hi_e).kind {
+                    var_widths.get(hv).copied().unwrap_or(63 - s)
+                } else {
+                    63 - s
+                };
+                if s + hi_w <= 63 && hi_w >= 1 {
+                    return Some(format!(
+                        "by\n  dsimp only [{}]\n  exact tautPack_shr_hi_lo {} {} {} {} (by omega) (by omega) (by omega) (by omega)",
+                        fname, hi_s, lo_s, s, hi_w
+                    ));
+                }
+            }
+            // High-field masked extraction: `((result >> s) & M_w) == hi`
+            if let ExprKind::Binary {
+                op: BinOp::BitAnd,
+                left: shr_part,
+                right: wmask_e,
+            } = &strip_casts(lhs).kind
+                && let ExprKind::Int(wmask) = strip_casts(wmask_e).kind
+                && let Some(w) = is_pow2_minus_one(wmask)
+                && s + w <= 63
+                && let ExprKind::Binary {
+                    op: BinOp::Shr,
+                    left: res_id,
+                    right: sh_id,
+                } = &strip_casts(shr_part).kind
+                && matches!(&strip_casts(res_id).kind, ExprKind::Ident(nm) if nm == "result")
+                && matches!(strip_casts(sh_id).kind, ExprKind::Int(sv) if sv == shift_val)
+                && render_lean_expr(strip_casts(rhs), false) == hi_s
+            {
+                return Some(format!(
+                    "by\n  dsimp only [{}]\n  exact (tautPack_hi_lo {} {} {} {} (by omega) (by omega) (by omega) (by omega)).1",
+                    fname, hi_s, lo_s, s, w
+                ));
+            }
+            // Low-field extraction: `(result & (2^s - 1)) == lo`
+            if let ExprKind::Binary {
+                op: BinOp::BitAnd,
+                left: res_id,
+                right: smask_e,
+            } = &strip_casts(lhs).kind
+                && matches!(&strip_casts(res_id).kind, ExprKind::Ident(nm) if nm == "result")
+                && let ExprKind::Int(smask) = strip_casts(smask_e).kind
+                && is_pow2_minus_one(smask) == Some(s)
+                && render_lean_expr(strip_casts(rhs), false) == lo_s
+            {
+                let max_w = 63 - s;
+                return Some(format!(
+                    "by\n  dsimp only [{}]\n  exact (tautPack_hi_lo {} {} {} {} (by omega) (by omega) (by omega) (by omega)).2",
+                    fname, hi_s, lo_s, s, max_w
+                ));
+            }
+        }
+        }
+    }
+
+    // Pattern 2b: Universal N-field bit-packing (`pack_bits` / `base | (f1 << s1) | ...`)
+    if let Some(pf) = synthesize_bitpack_proof(f, ens, fname, refined_aliases, consts) {
+        return Some(pf);
+    }
+
+    // Pattern 2c: Signed arithmetic sign-extension roundtrip `(x << s) >> s == x` for
+    // `-2^(63 - s) <= x < 2^(63 - s)` (e.g. RISC-V / Xtensa `sext_imm12`).
+    if f.body.stmts.is_empty()
+        && let Some(tail) = &f.body.tail
+        && let ExprKind::Binary {
+            op: BinOp::Shr,
+            left: shl_e,
+            right: shr_amt,
+        } = &strip_casts(tail).kind
+        && let ExprKind::Binary {
+            op: BinOp::Shl,
+            left: x_e,
+            right: shl_amt,
+        } = &strip_casts(shl_e).kind
+        && let Some(s1) = eval_const_i64(shl_amt, consts)
+        && let Some(s2) = eval_const_i64(shr_amt, consts)
+        && s1 == s2
+        && (1..=63).contains(&s1)
+        && let ExprKind::Ident(x_name) = &strip_casts(x_e).kind
+        && let ExprKind::Binary {
+            op: BinOp::Eq,
+            left: eq_l,
+            right: eq_r,
+        } = &ens.kind
+        && ((matches!(&strip_casts(eq_l).kind, ExprKind::Ident(r) if r == "result")
+            && matches!(&strip_casts(eq_r).kind, ExprKind::Ident(v) if v == x_name))
+            || (matches!(&strip_casts(eq_r).kind, ExprKind::Ident(r) if r == "result")
+                && matches!(&strip_casts(eq_l).kind, ExprKind::Ident(v) if v == x_name)))
+    {
+        let mut lo = BTreeMap::new();
+        let mut hi = BTreeMap::new();
+        for p in &f.params {
+            if let TypeExpr::Named { name, args, .. } = &p.ty
+                && args.is_empty()
+            {
+                let short = name.rsplit('.').next().unwrap_or(name.as_str());
+                if let Some((_, preds)) =
+                    refined_aliases.get(name).or_else(|| refined_aliases.get(short))
+                {
+                    for pr in preds {
+                        extract_var_bounds_from_pred(pr, Some(&p.name), &mut lo, &mut hi);
+                    }
+                }
+            }
+            if let Some(pred) = &p.predicate {
+                extract_var_bounds_from_pred(pred, Some(&p.name), &mut lo, &mut hi);
+            }
+        }
+        for req in &f.requires {
+            extract_var_bounds_from_pred(req, None, &mut lo, &mut hi);
+        }
+        let k = (63 - s1) as u32;
+        let bound = 1i128 << k;
+        if let (Some(&l), Some(&h)) = (lo.get(x_name), hi.get(x_name))
+            && (l as i128) >= -bound
+            && (h as i128) < bound
+        {
+            return Some(format!(
+                "by\n  dsimp only [{}]\n  exact taut_sext_roundtrip {} {} (by omega) (by omega)",
+                fname,
+                sanitize_lean_ident(x_name),
+                s1
+            ));
+        }
+    }
+
+    // Pattern 3: Linear integer / boolean arithmetic + nested `if/else` / `let`, optionally with
+    // bounded non-negative products (`a * b` where `0 <= a` and `0 <= b` follow from `omega`).
+    let reqs_ok = f
+        .requires
+        .iter()
+        .all(|r| expr_is_pure_decidable_arith(r, false));
+    let ens_ok = expr_is_pure_decidable_arith(ens, false);
+    if reqs_ok && ens_ok && block_is_pure_decidable_arith(&f.body, true) {
+        let mut muls = Vec::new();
+        collect_nonconst_muls_block(&f.body, &mut muls);
+        if muls.is_empty() {
+            return Some(format!(
+                "by\n  dsimp only [{}]\n  repeat (first | omega | split | decide)",
+                fname
+            ));
+        } else if muls.len() == 1 {
+            let (a, b) = &muls[0];
+            return Some(format!(
+                "by\n  dsimp only [{}]\n  repeat (first | omega | (have _hmul : 0 ≤ {} * {} := Int.mul_nonneg (by omega) (by omega); omega) | split)",
+                fname, a, b
+            ));
+        }
+    }
+
+    // Pattern 3b: Constant-leaf if/else classifier (conditions may contain bitwise masks/shifts)
+    // with linear/disjunctive integer ensures (`1 <= result && result <= 4`, `result == 0 || result == 1`).
+    if ens_ok && block_all_leaves_int_lit(&f.body) {
+        return Some(format!(
+            "by\n  dsimp only [{}]\n  repeat (first | omega | split | decide)",
+            fname
+        ));
+    }
+
+    // Pattern 3c: Finite constant-equality disjunction in `requires` (`m == 7 || m == 15 || ...`)
+    // unlocking linear `omega` on symbolic modulo/division expressions (`used % (m + 1)`).
+    for (req_idx, req) in f.requires.iter().enumerate() {
+        if matches!(req.kind, ExprKind::Binary { op: BinOp::Or, .. })
+            && let Some((_var, rpat)) = finite_eq_disjunction_pattern(req)
+        {
+            return Some(format!(
+                "by\n  dsimp only [{}]\n  rcases h_req_{} with {} <;> subst _heq <;> repeat (first | omega | split | decide)",
+                fname, req_idx, rpat
+            ));
+        }
+    }
+
+    None
+}
