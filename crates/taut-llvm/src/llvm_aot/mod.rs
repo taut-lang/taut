@@ -511,6 +511,9 @@ fn runtime_c_templates_digest() -> &'static str {
             env!("CARGO_PKG_VERSION").as_bytes(),
             taut_aot_runtime_c().as_bytes(),
             taut_rt_src::RT_CORE_LLVM_IR_SRC.as_bytes(),
+            taut_rt_src::RT_PAL_DARWIN_LLVM_IR_SRC.as_bytes(),
+            taut_rt_src::RT_PAL_LINUX_LLVM_IR_SRC.as_bytes(),
+            taut_rt_src::RT_PAL_WINDOWS_LLVM_IR_SRC.as_bytes(),
             taut_aot_systems_core_c().as_bytes(),
             TAUT_AOT_SYNC_C.as_bytes(),
             TAUT_AOT_NET_C.as_bytes(),
@@ -540,8 +543,9 @@ fn compute_fast_whole_build_key_with_sanitize(
     h.update(b"\x00");
     h.update(taut_verify::program_full_hash(program).as_bytes());
     h.update(b"\x00");
+    let legacy_c_pal = std::env::var("TAUT_RT_LEGACY_C_PAL").as_deref() == Ok("1");
     let opts_sig = format!(
-        "opt={}|kind={:?}|dbg={}|size={}|strip={}|chk_ov={}|mir_ll={}|triple={:?}|rt={:?}|sysroot={:?}|linker={:?}|L={:?}|l={:?}|safe={:?}|noov={:?}|nesc={:?}|stack={:?}|lum={:?}|run_main={}|tests={:?}|no_rt={}|san={}|pgo_gen={:?}|pgo_use={:?}",
+        "opt={}|kind={:?}|dbg={}|size={}|strip={}|chk_ov={}|mir_ll={}|triple={:?}|rt={:?}|sysroot={:?}|linker={:?}|L={:?}|l={:?}|safe={:?}|noov={:?}|nesc={:?}|stack={:?}|lum={:?}|run_main={}|tests={:?}|no_rt={}|san={}|pal={}|pgo_gen={:?}|pgo_use={:?}",
         opt_flag,
         opts.output_kind,
         opts.debug_info,
@@ -564,6 +568,7 @@ fn compute_fast_whole_build_key_with_sanitize(
         opts.test_harness_fns,
         opts.no_runtime,
         sanitize_mode.unwrap_or(""),
+        if legacy_c_pal { "legacy-c" } else { "pure-taut-d36a" },
         opts.pgo_gen,
         opts.pgo_use,
     );

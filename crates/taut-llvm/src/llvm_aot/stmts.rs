@@ -466,82 +466,87 @@ impl<'a> LlvmFnGen<'a> {
                                         }
                                         continue;
                                     }
-                                } else if let Some(c_lay) = &layout.c_layout {
-                                    // Stack-promote non-escaping C-layout (`@ffi.packed` / `@ffi.c`) locals
-                                    // whose only uses are direct field reads/writes -> 100% LLVM SROA into registers!
-                                    if c_lay.size <= 256
-                                        && layout.rc_mask == 0
-                                        && !layout.has_drop
-                                        && Self::stmts_allow_stack_cstruct(
-                                            &blk.stmts[stmt_idx + 1..],
-                                            blk.tail.as_deref(),
-                                            name,
-                                        )
-                                    {
-                                        if let ExprKind::RecordLit { fields, .. } = &value.kind {
-                                            let payload_words = (c_lay.size + 7).div_ceil(8).max(1);
-                                            let nwords = 5 + payload_words;
-                                            self.slot_id += 1;
-                                            let stk_arr = format!("%stkc_{}", self.slot_id);
-                                            self.entry_allocas.push_str(&format!(
-                                                "  {} = alloca [{} x i64], align 8\n",
-                                                stk_arr, nwords
-                                            ));
-                                            let p_rc = self.fresh_tmp();
-                                            let p_tag = self.fresh_tmp();
-                                            let p_len = self.fresh_tmp();
-                                            let p_cap = self.fresh_tmp();
-                                            let p_mask = self.fresh_tmp();
-                                            let data_ptr = self.fresh_tmp();
-                                            let obj = self.fresh_tmp();
-                                            self.code.push_str(&format!(
-                                                "  {} = getelementptr inbounds [{} x i64], ptr {}, i64 0, i64 0\n  store i64 -2, ptr {}, align 8\n  {} = getelementptr inbounds [{} x i64], ptr {}, i64 0, i64 1\n  store i64 12, ptr {}, align 8\n  {} = getelementptr inbounds [{} x i64], ptr {}, i64 0, i64 2\n  store i64 {}, ptr {}, align 8\n  {} = getelementptr inbounds [{} x i64], ptr {}, i64 0, i64 3\n  store i64 {}, ptr {}, align 8\n  {} = getelementptr inbounds [{} x i64], ptr {}, i64 0, i64 4\n  store i64 0, ptr {}, align 8\n  {} = getelementptr inbounds [{} x i64], ptr {}, i64 0, i64 5\n  {} = ptrtoint ptr {} to i64\n",
-                                                p_rc, nwords, stk_arr, p_rc,
-                                                p_tag, nwords, stk_arr, p_tag,
-                                                p_len, nwords, stk_arr, c_lay.size, p_len,
-                                                p_cap, nwords, stk_arr, payload_words, p_cap,
-                                                p_mask, nwords, stk_arr, p_mask,
-                                                data_ptr, nwords, stk_arr,
-                                                obj, stk_arr
-                                            ));
-                                            for wi in 0..payload_words {
-                                                let pw = self.fresh_tmp();
-                                                self.code.push_str(&format!(
-                                                    "  {} = getelementptr inbounds [{} x i64], ptr {}, i64 0, i64 {}\n  store i64 0, ptr {}, align 8\n",
-                                                    pw, nwords, stk_arr, 5 + wi, pw
-                                                ));
-                                            }
-                                            for (fname, fexpr) in fields {
-                                                if let Some(cfl) = c_lay.fields.iter().find(|f| f.name == *fname) {
-                                                    let mut temps = Vec::new();
-                                                    let v = self.lower_expr_borrowed(fexpr, &mut temps)?;
-                                                    if self.terminated {
-                                                        break;
-                                                    }
-                                                    self.emit_mem_store_ptr(&data_ptr, cfl.byte_offset as i64, &v, &cfl.ty, false)?;
-                                                    self.flush_temps(&temps);
-                                                }
-                                            }
-                                            if self.terminated {
-                                                break;
-                                            }
-                                            let slot = self.fresh_var_slot(name);
-                                            let dbg = self.dbg_suffix(*span);
-                                            self.code.push_str(&format!(
-                                                "  store i64 {}, ptr {}{}\n",
-                                                obj, slot, dbg
-                                            ));
-                                            self.var_types.insert(name.clone(), effective_ty);
-                                            self.owned_rc_vars.remove(name);
-                                            self.borrowed_rc_vars.insert(name.clone());
-                                            self.stack_promoted_locals.insert(name.clone());
-                                            self.stack_cstruct_allocas
-                                                .insert(name.clone(), (stk_arr, nwords));
-                                            continue;
-                                        }
-                                    }
                                 }
                             }
+                        }
+                    }
+                    // Stack-promote non-escaping C-layout (`@ffi.repr(C)` / `@ffi.packed`) locals
+                    // whose only uses are direct field reads/writes or direct `ptr_of`/`mut_ptr_of`
+                    // call arguments -> 0 heap allocations, 0 Perceus traffic, 100% LLVM stack alloca!
+                    if name != "_" && matches!(&value.kind, ExprKind::RecordLit { .. }) {
+                        let base_ty = resolve_alias_ty(&effective_ty, self.alias_bases);
+                        if let TypeExpr::Named { name: rname, .. } = base_ty
+                            && let Some(layout) = self.records.get(&rname).cloned()
+                            && let Some(c_lay) = &layout.c_layout
+                            && c_lay.size <= 256
+                            && layout.rc_mask == 0
+                            && !layout.has_drop
+                            && Self::stmts_allow_stack_cstruct(
+                                &blk.stmts[stmt_idx + 1..],
+                                blk.tail.as_deref(),
+                                name,
+                            )
+                            && let ExprKind::RecordLit { fields, .. } = &value.kind
+                        {
+                            let payload_words = (c_lay.size + 7).div_ceil(8).max(1);
+                            let nwords = 5 + payload_words;
+                            self.slot_id += 1;
+                            let stk_arr = format!("%stkc_{}", self.slot_id);
+                            self.entry_allocas.push_str(&format!(
+                                "  {} = alloca [{} x i64], align 8\n",
+                                stk_arr, nwords
+                            ));
+                            let p_rc = self.fresh_tmp();
+                            let p_tag = self.fresh_tmp();
+                            let p_len = self.fresh_tmp();
+                            let p_cap = self.fresh_tmp();
+                            let p_mask = self.fresh_tmp();
+                            let data_ptr = self.fresh_tmp();
+                            let obj = self.fresh_tmp();
+                            self.code.push_str(&format!(
+                                "  {} = getelementptr inbounds [{} x i64], ptr {}, i64 0, i64 0\n  store i64 -2, ptr {}, align 8\n  {} = getelementptr inbounds [{} x i64], ptr {}, i64 0, i64 1\n  store i64 12, ptr {}, align 8\n  {} = getelementptr inbounds [{} x i64], ptr {}, i64 0, i64 2\n  store i64 {}, ptr {}, align 8\n  {} = getelementptr inbounds [{} x i64], ptr {}, i64 0, i64 3\n  store i64 {}, ptr {}, align 8\n  {} = getelementptr inbounds [{} x i64], ptr {}, i64 0, i64 4\n  store i64 0, ptr {}, align 8\n  {} = getelementptr inbounds [{} x i64], ptr {}, i64 0, i64 5\n  {} = ptrtoint ptr {} to i64\n",
+                                p_rc, nwords, stk_arr, p_rc,
+                                p_tag, nwords, stk_arr, p_tag,
+                                p_len, nwords, stk_arr, c_lay.size, p_len,
+                                p_cap, nwords, stk_arr, payload_words, p_cap,
+                                p_mask, nwords, stk_arr, p_mask,
+                                data_ptr, nwords, stk_arr,
+                                obj, stk_arr
+                            ));
+                            for wi in 0..payload_words {
+                                let pw = self.fresh_tmp();
+                                self.code.push_str(&format!(
+                                    "  {} = getelementptr inbounds [{} x i64], ptr {}, i64 0, i64 {}\n  store i64 0, ptr {}, align 8\n",
+                                    pw, nwords, stk_arr, 5 + wi, pw
+                                ));
+                            }
+                            for (fname, fexpr) in fields {
+                                if let Some(cfl) = c_lay.fields.iter().find(|f| f.name == *fname) {
+                                    let mut temps = Vec::new();
+                                    let v = self.lower_expr_borrowed(fexpr, &mut temps)?;
+                                    if self.terminated {
+                                        break;
+                                    }
+                                    self.emit_mem_store_ptr(&data_ptr, cfl.byte_offset as i64, &v, &cfl.ty, false)?;
+                                    self.flush_temps(&temps);
+                                }
+                            }
+                            if self.terminated {
+                                break;
+                            }
+                            let slot = self.fresh_var_slot(name);
+                            let dbg = self.dbg_suffix(*span);
+                            self.code.push_str(&format!(
+                                "  store i64 {}, ptr {}{}\n",
+                                obj, slot, dbg
+                            ));
+                            self.var_types.insert(name.clone(), effective_ty);
+                            self.owned_rc_vars.remove(name);
+                            self.borrowed_rc_vars.insert(name.clone());
+                            self.stack_promoted_locals.insert(name.clone());
+                            self.stack_cstruct_allocas
+                                .insert(name.clone(), (stk_arr, nwords));
+                            continue;
                         }
                     }
                     // Tier-2 Stack Promotion fallback for larger scalar-only RecordLits (> 8 fields)

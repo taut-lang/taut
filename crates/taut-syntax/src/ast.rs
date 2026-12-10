@@ -1915,6 +1915,14 @@ fn subst_const_idents_in_expr(expr: &Expr, map: &BTreeMap<String, Expr>) -> Expr
 }
 
 impl Expr {
+    /// Returns the identifier name if this expression is an `ExprKind::Ident`.
+    pub fn as_ident(&self) -> Option<&str> {
+        match &self.kind {
+            ExprKind::Ident(s) => Some(s.as_str()),
+            _ => None,
+        }
+    }
+
     /// Returns the constant integer literal value if this expression is an integer literal
     /// (including negated literals and constant integer casts).
     pub fn const_int_lit(&self) -> Option<i64> {

@@ -303,6 +303,13 @@ impl CheckerCtx {
         if norm.starts_with("examples/bootstrap/") || norm.contains("/examples/bootstrap/") {
             return false;
         }
+        if norm.starts_with("packages/taut-rt/")
+            || norm.contains("/packages/taut-rt/")
+            || norm.starts_with("packages/taut-rt-core/")
+            || norm.contains("/packages/taut-rt-core/")
+        {
+            return false;
+        }
         true
     }
 

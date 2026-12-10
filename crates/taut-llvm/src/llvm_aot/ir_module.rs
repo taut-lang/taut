@@ -1092,9 +1092,74 @@ fn emit_llvm_ir_units_inner(
         ("@llvm.vector.reduce.add.v16i8", "declare i8 @llvm.vector.reduce.add.v16i8(<16 x i8>)\n"),
     ];
 
-    // Precompute extern "C" declaration lines once (shared across all units).
+    // Precompute extern "C" declaration lines once (skipping symbols already declared in the
+    // standard IR preamble or defined via `@ffi.export` in this compilation unit).
+    let predeclared_runtime_syms: std::collections::HashSet<&str> = [
+        "memcmp",
+        "taut_rt_assert_fail",
+        "taut_rt_overflow_trap",
+        "taut_rt_panic",
+        "taut_trace_push",
+        "taut_trace_pop",
+        "taut_rt_print_int",
+        "taut_rt_print_float",
+        "taut_rt_print_bool",
+        "taut_rt_print_text",
+        "taut_rt_print_int_part",
+        "taut_rt_print_float_part",
+        "taut_rt_print_bool_part",
+        "taut_rt_print_text_part",
+        "taut_rc_alloc",
+        "taut_rc_alloc_overflow",
+        "taut_rc_set_rc_mask",
+        "taut_rc_inc",
+        "taut_rc_dec",
+        "taut_rc_free_obj",
+        "taut_rc_ensure_unique",
+        "taut_rc_get_field",
+        "taut_rc_set_field",
+        "taut_rc_set_field_raw",
+        "taut_rc_get_tag",
+        "taut_rc_get_len",
+        "taut_rc_register_drop",
+        "taut_text_new",
+        "taut_text_eq",
+        "taut_list_push",
+        "taut_list_filled",
+        "taut_flat_list_filled",
+        "taut_flat_list_push",
+        "taut_flat_pod_list_filled",
+        "taut_flat_pod_list_push",
+        "taut_arena_enter",
+        "taut_arena_exit",
+        "taut_list_pop_shrink",
+        "taut_async_frame_alloc",
+        "taut_async_frame_alloc_overflow",
+        "taut_async_yield_create",
+        "taut_async_poll_frame",
+        "taut_async_block_on",
+        "taut_async_take_result",
+        "taut_async_wait_hint",
+        "taut_cstruct_alloc",
+        "taut_cstruct_data_ptr",
+        "taut_sched_preempt_point",
+        "taut_async_should_preempt",
+        "taut_sched_spawn_owned",
+    ]
+    .into_iter()
+    .collect();
+    let exported_c_defs: std::collections::HashSet<String> = sync_fns
+        .iter()
+        .chain(async_fns.iter())
+        .filter_map(|f| extract_export_name(&f.attrs, &f.name))
+        .collect();
     let mut extern_decl_block = String::new();
     for ef in extern_fns.values() {
+        if predeclared_runtime_syms.contains(ef.name.as_str())
+            || exported_c_defs.contains(&ef.name)
+        {
+            continue;
+        }
         let (ret_llvm, ptypes) = llvm_c_decl_sig(
             &ef.params,
             ef.ret_ty.as_ref(),
@@ -1112,7 +1177,12 @@ fn emit_llvm_ir_units_inner(
     }
     let syscall_decls: Vec<(String, String)> = CORE_SYSCALLS
         .iter()
-        .filter(|s| !s.c_symbol.is_empty())
+        .filter(|s| {
+            !s.c_symbol.is_empty()
+                && !predeclared_runtime_syms.contains(s.c_symbol)
+                && !exported_c_defs.contains(s.c_symbol)
+                && !extern_fns.contains_key(s.c_symbol)
+        })
         .map(|s| {
             let params = vec!["i64"; s.arity].join(", ");
             (

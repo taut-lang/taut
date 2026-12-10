@@ -1,0 +1,109 @@
+// Direct macOS (`libSystem.B.dylib`) Platform Abstraction Layer (D-36a).
+// Zero intermediate C glue: binds directly to Apple libSystem C-ABI symbols.
+
+import std.mem
+
+@target(os = "macos")
+extern "C" fn clock_gettime_nsec_np(clock_id Int32) Int
+
+@target(os = "macos")
+extern "C" fn write(fd Int32, buf Ptr[UInt8], n USize) ISize
+
+@target(os = "macos")
+extern "C" fn setenv(name Ptr[UInt8], val Ptr[UInt8], overwrite Int32) Int32
+
+@target(os = "macos")
+extern "C" fn getcwd(buf MutPtr[UInt8], sz USize) MutPtr[UInt8]
+
+@target(os = "macos")
+extern "C" fn access(path Ptr[UInt8], mode Int32) Int32
+
+@target(os = "macos")
+extern "C" fn unlink(path Ptr[UInt8]) Int32
+
+@target(os = "macos")
+extern "C" fn mkdir(path Ptr[UInt8], mode UInt32) Int32
+
+@target(os = "macos")
+extern "C" fn fseeko(fp MutPtr[UInt8], off Int, whence Int32) Int32
+
+@target(os = "macos")
+extern "C" fn ftello(fp MutPtr[UInt8]) Int
+
+@target(os = "macos")
+extern "C" fn __error() Ptr[Int32]
+
+@target(os = "macos")
+@mem.no_heap
+pub fn pal_time_now_ns() Int {
+    // CLOCK_UPTIME_RAW = 8 on macOS (monotonic, matches taut_net.c & taut_sync.c)
+    unsafe { clock_gettime_nsec_np(8i32) }
+}
+
+@target(os = "macos")
+@mem.no_heap
+pub fn pal_has_reuseport_lb() Int { 0 }
+
+@target(os = "macos")
+@mem.no_heap
+pub fn pal_write_fd(fd Int32, buf Ptr[UInt8], n Int) Int {
+    if n <= 0 { return 0 }
+    unsafe { write(fd, buf, n as USize) as Int }
+}
+
+@target(os = "macos")
+@mem.no_heap
+pub fn pal_set_env(name Ptr[UInt8], val Ptr[UInt8]) Int {
+    unsafe {
+        if setenv(name, val, 1i32) == 0i32 { 1 } else { 0 }
+    }
+}
+
+@target(os = "macos")
+@mem.no_heap
+pub fn pal_getcwd(buf MutPtr[UInt8], sz Int) MutPtr[UInt8] {
+    unsafe { getcwd(buf, sz as USize) }
+}
+
+@target(os = "macos")
+@mem.no_heap
+pub fn pal_path_exists(path Ptr[UInt8]) Int {
+    unsafe {
+        if access(path, 0i32) == 0i32 { 1 } else { 0 }
+    }
+}
+
+@target(os = "macos")
+@mem.no_heap
+pub fn pal_unlink(path Ptr[UInt8]) Int {
+    unsafe {
+        if unlink(path) == 0i32 { 1 } else { 0 }
+    }
+}
+
+@target(os = "macos")
+@mem.no_heap
+pub fn pal_mkdir(path Ptr[UInt8]) Int {
+    // 0755 octal = 493 decimal
+    unsafe {
+        if mkdir(path, 493u32) == 0i32 { 1 } else { 0 }
+    }
+}
+
+@target(os = "macos")
+@mem.no_heap
+pub fn pal_fseek_tell(fp MutPtr[UInt8], offset Int, whence Int32) Int {
+    unsafe {
+        if fseeko(fp, offset, whence) == 0i32 {
+            ftello(fp)
+        } else {
+            -1
+        }
+    }
+}
+
+@target(os = "macos")
+@mem.no_heap
+pub fn pal_errno() Int32 {
+    unsafe { ptr_read(__error()) }
+}

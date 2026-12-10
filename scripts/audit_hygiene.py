@@ -277,7 +277,7 @@ def check_batch_b_oop_and_firewall(errors: list[str]) -> None:
             errors.append(
                 f"[H10:oop-builtins] {rel}: retired free SIMD helper; use Float32x4/Float32x8/Float64x4/UInt8x16/Bytes/Text OOP methods"
             )
-        if not rel.startswith("std/"):
+        if not rel.startswith("std/") and not rel.startswith("packages/taut-rt/"):
             m = rx_firewalled.search(txt_ns)
             if m:
                 errors.append(

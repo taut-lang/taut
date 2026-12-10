@@ -1,0 +1,128 @@
+// Direct Windows (`kernel32` + `ucrtbase`) Platform Abstraction Layer (D-36a).
+// Zero intermediate C glue: binds directly to Win32 / UCRT C-ABI symbols.
+
+import std.mem
+
+@target(os = "windows")
+@static_global var g_win_qpc_freq Int = 0
+
+@target(os = "windows")
+extern "C" fn QueryPerformanceCounter(lp MutPtr[Int]) Int32
+
+@target(os = "windows")
+extern "C" fn QueryPerformanceFrequency(lp MutPtr[Int]) Int32
+
+@target(os = "windows")
+extern "C" fn _write(fd Int32, buf Ptr[UInt8], n UInt32) Int32
+
+@target(os = "windows")
+extern "C" fn _putenv_s(name Ptr[UInt8], val Ptr[UInt8]) Int32
+
+@target(os = "windows")
+extern "C" fn _getcwd(buf MutPtr[UInt8], sz Int32) MutPtr[UInt8]
+
+@target(os = "windows")
+extern "C" fn _access(path Ptr[UInt8], mode Int32) Int32
+
+@target(os = "windows")
+extern "C" fn _unlink(path Ptr[UInt8]) Int32
+
+@target(os = "windows")
+extern "C" fn _mkdir(path Ptr[UInt8]) Int32
+
+@target(os = "windows")
+extern "C" fn _fseeki64(fp MutPtr[UInt8], off Int, whence Int32) Int32
+
+@target(os = "windows")
+extern "C" fn _ftelli64(fp MutPtr[UInt8]) Int
+
+@target(os = "windows")
+extern "C" fn _errno() Ptr[Int32]
+
+@target(os = "windows")
+@mem.no_heap
+pub fn pal_time_now_ns() Int {
+    unsafe {
+        let p_freq = static_addr(g_win_qpc_freq)
+        var freq = atomic_load_raw(p_freq, 1)
+        if freq <= 0 {
+            var tmp_f Int = 0
+            discard QueryPerformanceFrequency(mut_ptr_of(tmp_f) as MutPtr[Int])
+            freq = if tmp_f > 0 { tmp_f } else { 1 }
+            atomic_store_raw(p_freq, freq, 2)
+        }
+        var cnt Int = 0
+        discard QueryPerformanceCounter(mut_ptr_of(cnt) as MutPtr[Int])
+        let denom = if freq > 0 { freq } else { 1 }
+        let sec = cnt / denom
+        let rem = cnt % denom
+        sec.wrapping_mul(1000000000).wrapping_add(rem.wrapping_mul(1000000000) / denom)
+    }
+}
+
+@target(os = "windows")
+@mem.no_heap
+pub fn pal_has_reuseport_lb() Int { 0 }
+
+@target(os = "windows")
+@mem.no_heap
+pub fn pal_write_fd(fd Int32, buf Ptr[UInt8], n Int) Int {
+    if n <= 0 { return 0 }
+    unsafe { _write(fd, buf, n as UInt32) as Int }
+}
+
+@target(os = "windows")
+@mem.no_heap
+pub fn pal_set_env(name Ptr[UInt8], val Ptr[UInt8]) Int {
+    unsafe {
+        if _putenv_s(name, val) == 0i32 { 1 } else { 0 }
+    }
+}
+
+@target(os = "windows")
+@mem.no_heap
+pub fn pal_getcwd(buf MutPtr[UInt8], sz Int) MutPtr[UInt8] {
+    unsafe { _getcwd(buf, sz as Int32) }
+}
+
+@target(os = "windows")
+@mem.no_heap
+pub fn pal_path_exists(path Ptr[UInt8]) Int {
+    unsafe {
+        if _access(path, 0i32) == 0i32 { 1 } else { 0 }
+    }
+}
+
+@target(os = "windows")
+@mem.no_heap
+pub fn pal_unlink(path Ptr[UInt8]) Int {
+    unsafe {
+        if _unlink(path) == 0i32 { 1 } else { 0 }
+    }
+}
+
+@target(os = "windows")
+@mem.no_heap
+pub fn pal_mkdir(path Ptr[UInt8]) Int {
+    unsafe {
+        if _mkdir(path) == 0i32 { 1 } else { 0 }
+    }
+}
+
+@target(os = "windows")
+@mem.no_heap
+pub fn pal_fseek_tell(fp MutPtr[UInt8], offset Int, whence Int32) Int {
+    unsafe {
+        if _fseeki64(fp, offset, whence) == 0i32 {
+            _ftelli64(fp)
+        } else {
+            -1
+        }
+    }
+}
+
+@target(os = "windows")
+@mem.no_heap
+pub fn pal_errno() Int32 {
+    unsafe { ptr_read(_errno()) }
+}

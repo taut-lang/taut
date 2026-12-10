@@ -1,0 +1,119 @@
+// Direct Linux (`libc.so.6`) Platform Abstraction Layer (D-36a).
+// Zero intermediate C glue: binds directly to POSIX / glibc C-ABI symbols.
+
+import std.ffi
+import std.mem
+
+@target(os = "linux")
+@ffi.repr(C)
+record LinuxTimespec {
+    tv_sec Int,
+    tv_nsec Int,
+}
+
+@target(os = "linux")
+extern "C" fn clock_gettime(clk_id Int32, ts MutPtr[UInt8]) Int32
+
+@target(os = "linux")
+extern "C" fn write(fd Int32, buf Ptr[UInt8], n USize) ISize
+
+@target(os = "linux")
+extern "C" fn setenv(name Ptr[UInt8], val Ptr[UInt8], overwrite Int32) Int32
+
+@target(os = "linux")
+extern "C" fn getcwd(buf MutPtr[UInt8], sz USize) MutPtr[UInt8]
+
+@target(os = "linux")
+extern "C" fn access(path Ptr[UInt8], mode Int32) Int32
+
+@target(os = "linux")
+extern "C" fn unlink(path Ptr[UInt8]) Int32
+
+@target(os = "linux")
+extern "C" fn mkdir(path Ptr[UInt8], mode UInt32) Int32
+
+@target(os = "linux")
+extern "C" fn fseeko(fp MutPtr[UInt8], off Int, whence Int32) Int32
+
+@target(os = "linux")
+extern "C" fn ftello(fp MutPtr[UInt8]) Int
+
+@target(os = "linux")
+extern "C" fn __errno_location() Ptr[Int32]
+
+@target(os = "linux")
+pub fn pal_time_now_ns() Int {
+    // CLOCK_MONOTONIC = 1 on Linux; `ts` is stack-promoted (`alloca`, 0 heap allocs).
+    var ts = LinuxTimespec { tv_sec = 0, tv_nsec = 0 }
+    unsafe {
+        discard clock_gettime(1i32, mut_ptr_of(ts) as MutPtr[UInt8])
+    }
+    ts.tv_sec.wrapping_mul(1000000000).wrapping_add(ts.tv_nsec)
+}
+
+@target(os = "linux")
+@mem.no_heap
+pub fn pal_has_reuseport_lb() Int { 1 }
+
+@target(os = "linux")
+@mem.no_heap
+pub fn pal_write_fd(fd Int32, buf Ptr[UInt8], n Int) Int {
+    if n <= 0 { return 0 }
+    unsafe { write(fd, buf, n as USize) as Int }
+}
+
+@target(os = "linux")
+@mem.no_heap
+pub fn pal_set_env(name Ptr[UInt8], val Ptr[UInt8]) Int {
+    unsafe {
+        if setenv(name, val, 1i32) == 0i32 { 1 } else { 0 }
+    }
+}
+
+@target(os = "linux")
+@mem.no_heap
+pub fn pal_getcwd(buf MutPtr[UInt8], sz Int) MutPtr[UInt8] {
+    unsafe { getcwd(buf, sz as USize) }
+}
+
+@target(os = "linux")
+@mem.no_heap
+pub fn pal_path_exists(path Ptr[UInt8]) Int {
+    unsafe {
+        if access(path, 0i32) == 0i32 { 1 } else { 0 }
+    }
+}
+
+@target(os = "linux")
+@mem.no_heap
+pub fn pal_unlink(path Ptr[UInt8]) Int {
+    unsafe {
+        if unlink(path) == 0i32 { 1 } else { 0 }
+    }
+}
+
+@target(os = "linux")
+@mem.no_heap
+pub fn pal_mkdir(path Ptr[UInt8]) Int {
+    unsafe {
+        if mkdir(path, 493u32) == 0i32 { 1 } else { 0 }
+    }
+}
+
+@target(os = "linux")
+@mem.no_heap
+pub fn pal_fseek_tell(fp MutPtr[UInt8], offset Int, whence Int32) Int {
+    unsafe {
+        if fseeko(fp, offset, whence) == 0i32 {
+            ftello(fp)
+        } else {
+            -1
+        }
+    }
+}
+
+@target(os = "linux")
+@mem.no_heap
+pub fn pal_errno() Int32 {
+    unsafe { ptr_read(__errno_location()) }
+}
