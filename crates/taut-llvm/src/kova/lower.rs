@@ -33,6 +33,32 @@ pub fn emit_kir_from_mir(
                 ));
             }
         }
+        // Fail closed when `@ffi.repr(C)` / `@ffi.packed` / `@ffi.align` structs cross an `extern "C"`
+        // boundary (by value or pointer), since Kova lays out records in uniform 8-byte word slots
+        // while C expects byte-packed/aligned struct offsets (auto-backend cleanly routes to LLVM).
+        if !meta.c_repr_records.is_empty() {
+            let mentions_c_rec = |ty_name: &str| -> bool {
+                let t = ty_name.trim();
+                let inner = t
+                    .strip_prefix("Ptr[")
+                    .or_else(|| t.strip_prefix("MutPtr["))
+                    .and_then(|s| s.strip_suffix(']'))
+                    .map(str::trim)
+                    .unwrap_or(t);
+                let short = strip_type_generics(inner);
+                meta.c_repr_records.contains(inner) || meta.c_repr_records.contains(&short)
+            };
+            for (ename, (eparams, eret)) in &meta.extern_fns {
+                if eparams.iter().any(|p| mentions_c_rec(p))
+                    || eret.as_deref().is_some_and(mentions_c_rec)
+                {
+                    return Err(format!(
+                        "Kova backend: `extern \"C\" fn {}` crosses a byte-packed `@ffi.repr(C)/@ffi.packed/@ffi.align` struct boundary (requires LLVM backend)",
+                        ename
+                    ));
+                }
+            }
+        }
     }
 
     let uses_taut_rt = detect_uses_taut_rt(&funcs)

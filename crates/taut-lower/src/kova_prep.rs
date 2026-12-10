@@ -45,6 +45,8 @@ pub struct KovaProgramMeta {
     /// All-scalar non-FFI POD records eligible for contiguous unboxed `TAG_LIST_FLAT_POD` storage
     /// (`record_name` -> 8-byte word count `1..=8`).
     pub flat_pod_records: BTreeMap<String, usize>,
+    /// Records with explicit C-ABI byte layout attributes (`@ffi.repr(C)`, `@ffi.packed`, `@ffi.align`).
+    pub c_repr_records: BTreeSet<String>,
 }
 
 pub fn type_expr_base_name(ty: &TypeExpr) -> String {
@@ -108,6 +110,11 @@ pub fn extract_program_meta(prog: &Program, target_os: &str) -> KovaProgramMeta 
                 let is_ffi_layout = r.attrs.iter().any(|a| {
                     matches!(a.name.as_str(), "ffi.repr" | "ffi.packed" | "ffi.align")
                 });
+                if is_ffi_layout {
+                    let short = r.name.rsplit('.').next().unwrap_or(&r.name).to_string();
+                    meta.c_repr_records.insert(r.name.clone());
+                    meta.c_repr_records.insert(short);
+                }
                 let all_scalar = !is_ffi_layout
                     && r.type_params.is_empty()
                     && !fields.is_empty()
