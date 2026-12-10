@@ -6,9 +6,12 @@
 
 use super::prep::KovaProgramMeta;
 use super::types::*;
+pub(crate) use super::validate::{
+    MvsCowInfo, compute_live_local_copies, compute_mvs_cow_info, emit_cow_rc_inc,
+};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
-use taut_mir::{BlockId, MirFunction, MirInst, MirTerminator, MirVal};
+use taut_mir::{MirFunction, MirInst, MirTerminator, MirVal};
 
 /// Compute `FnSig::is_pure_readonly` via a fail-closed fixpoint over reachable MIR functions.
 ///
@@ -981,14 +984,25 @@ pub(crate) fn collect_immutable_record_locals(
             cur = *ft;
         }
     };
+    let entry_id = f.blocks.first().map(|b| b.id);
+    let entry_targeted = entry_id.is_some_and(|eid| {
+        f.blocks.iter().any(|b| match &b.term {
+            MirTerminator::Jump { target, .. } => *target == eid,
+            MirTerminator::Branch { then_bb, else_bb, .. } => *then_bb == eid || *else_bb == eid,
+            _ => false,
+        })
+    });
     let mut field_loaded: BTreeSet<String> = BTreeSet::new();
     for bb in &f.blocks {
+        let is_one_shot_entry = Some(bb.id) == entry_id && !entry_targeted;
         for inst in &bb.insts {
             match inst {
                 MirInst::StoreLocal { name, .. } => {
                     let c = store_counts.entry(name.clone()).or_insert(0);
                     *c += 1;
-                    if *c >= 2 { mutated.insert(name.clone()); }
+                    if *c >= 2 || !is_one_shot_entry {
+                        mutated.insert(name.clone());
+                    }
                 }
                 MirInst::FieldLoad { target, .. } => {
                     if let Some(ln) = val_local_origin.get(target) { field_loaded.insert(ln.clone()); }
@@ -997,7 +1011,15 @@ pub(crate) fn collect_immutable_record_locals(
                 MirInst::Call { callee, args, .. } => {
                     let is_ro = sigs.get(callee).is_some_and(|s| s.is_pure_readonly)
                         || is_readonly_rt_sym(callee)
-                        || matches!(callee.as_str(), "len" | "is_empty" | "byte_at");
+                        || matches!(
+                            callee.as_str(),
+                            "len"
+                                | "is_empty"
+                                | "byte_at"
+                                | "simd_bytes_cmpeq_mask16"
+                                | "ctz"
+                                | "clz"
+                        );
                     if !is_ro {
                         for a in args { mark_mut_val(a, &mut mutated); }
                     }
@@ -1607,385 +1629,6 @@ pub(crate) fn compute_flat_i32_enabled(
         }
     }
     enabled
-}
-
-/// Per-function MVS Copy-on-Write aliasing metadata & dead-value tracking.
-#[derive(Debug, Default)]
-pub(crate) struct MvsCowInfo {
-    /// Values extracted out of an owning container/aggregate (`LoadIndex`, `FieldLoad`,
-    /// `TupleLoad`, `EnumFieldLoad`). Any copy stored into a mutable/escaping local,
-    /// stored into another aggregate, passed to a non-readonly call, or returned MUST
-    /// bump refcount via `@kova_taut_rc_inc` so MVS CoW never mutates the parent in place!
-    pub(crate) val_borrowed_extract: BTreeSet<MirVal>,
-    /// Locals that may be mutated, passed `inout`, passed to non-readonly calls,
-    /// copied to another local/aggregate, passed through block params, or returned.
-    pub(crate) may_mutate_or_escape_locals: BTreeSet<String>,
-    /// `Call` `dst`s (`push`/`bytes_set`/`list_pop_shrink`/`list_clear`/`bytes_append`)
-    /// whose `args[0]` is a `FieldLoad(target, field)` immediately written back to the
-    /// exact same `(target, field)` via `FieldStore` in the same block (in-place RMW!).
-    pub(crate) field_rmw_call_dsts: BTreeSet<MirVal>,
-    /// All `MirVal`s read by at least one instruction or terminator in the function.
-    pub(crate) used_vals: BTreeSet<MirVal>,
-    /// True if the function performs any container/field/memory mutation or non-readonly call.
-    pub(crate) fn_has_mutation: bool,
-}
-
-/// Exact backward local-variable liveness + single-use same-block check for MVS CoW.
-/// A `LoadLocal { dst, name, .. }` is omitted from `val_live_local_copy` (treated as a
-/// zero-refcount last-use move) ONLY when ALL four hold:
-///   1. `name` is not address-taken (`!escaping_locals.contains(name)`),
-///   2. `name` is dead immediately after this `LoadLocal` on all CFG paths (with all
-///      `inout` parameters treated as live-out at `Return`),
-///   3. `dst` has at most one syntactic use (`use_count <= 1`), AND
-///   4. that single use (if any) resides in the SAME basic block as the `LoadLocal`.
-pub(crate) fn compute_live_local_copies(
-    f: &MirFunction,
-    escaping_locals: &BTreeSet<String>,
-) -> BTreeSet<MirVal> {
-    let n = f.blocks.len();
-    let mut bb_idx_map: BTreeMap<BlockId, usize> = BTreeMap::new();
-    for (i, bb) in f.blocks.iter().enumerate() {
-        bb_idx_map.insert(bb.id, i);
-    }
-    let inout_names: BTreeSet<&str> = f
-        .inout_params
-        .iter()
-        .filter_map(|&pi| f.params.get(pi).map(|(nm, _)| nm.as_str()))
-        .collect();
-    let mut val_uses: BTreeMap<MirVal, (usize, BlockId)> = BTreeMap::new();
-    let mut add_use = |v: MirVal, bid: BlockId| {
-        val_uses
-            .entry(v)
-            .and_modify(|(c, b)| { *c += 1; *b = bid; })
-            .or_insert((1, bid));
-    };
-    for bb in &f.blocks {
-        let bid = bb.id;
-        for inst in &bb.insts {
-            match inst {
-                MirInst::StoreLocal { val, .. } => add_use(*val, bid),
-                MirInst::UnaryOp { operand, .. } | MirInst::CastInt { operand, .. } => add_use(*operand, bid),
-                MirInst::BinOp { lhs, rhs, .. } => { add_use(*lhs, bid); add_use(*rhs, bid); }
-                MirInst::LoadIndex { target, index, .. } => { add_use(*target, bid); add_use(*index, bid); }
-                MirInst::StoreIndex { index, val, .. } => { add_use(*index, bid); add_use(*val, bid); }
-                MirInst::AllocRecord { fields, .. } => { for (_, fv) in fields { add_use(*fv, bid); } }
-                MirInst::AllocEnum { fields, .. } => { for fv in fields { add_use(*fv, bid); } }
-                MirInst::EnumTagEq { target, .. }
-                | MirInst::EnumFieldLoad { target, .. }
-                | MirInst::TupleLoad { target, .. }
-                | MirInst::FieldLoad { target, .. } => add_use(*target, bid),
-                MirInst::AllocTuple { elems, .. } | MirInst::AllocList { elems, .. } => {
-                    for e in elems { add_use(*e, bid); }
-                }
-                MirInst::FieldStore { target, val, .. } => { add_use(*target, bid); add_use(*val, bid); }
-                MirInst::Call { args, .. } => { for a in args { add_use(*a, bid); } }
-                MirInst::MethodCall { receiver, args, .. } => {
-                    add_use(*receiver, bid);
-                    for a in args { add_use(*a, bid); }
-                }
-                MirInst::MemLoad { ptr, .. } => add_use(*ptr, bid),
-                MirInst::MemStore { ptr, val, .. } => { add_use(*ptr, bid); add_use(*val, bid); }
-                _ => {}
-            }
-        }
-        match &bb.term {
-            MirTerminator::Return(Some(rv)) => add_use(*rv, bid),
-            MirTerminator::Jump { args, .. } => { for a in args { add_use(*a, bid); } }
-            MirTerminator::Branch { cond, then_args, else_args, .. } => {
-                add_use(*cond, bid);
-                for a in then_args.iter().chain(else_args.iter()) { add_use(*a, bid); }
-            }
-            _ => {}
-        }
-    }
-    let step_back = |inst: &MirInst, live: &mut BTreeSet<String>| match inst {
-        MirInst::StoreLocal { name, .. } => { live.remove(name); }
-        MirInst::LoadLocal { name, .. } | MirInst::AddrOfLocal { name, .. } => { live.insert(name.clone()); }
-        MirInst::StoreIndex { target, .. } => { live.insert(target.clone()); }
-        MirInst::AllocRecord { reuse_from: Some(rn), .. } => { live.insert(rn.clone()); }
-        MirInst::Call { dst, .. } => {
-            if let Some(ps) = f.call_inout_writebacks.get(dst) {
-                for (_, ln) in ps { live.insert(ln.clone()); }
-            }
-        }
-        MirInst::MethodCall { inout_slot, inout_field, .. } => {
-            if let Some(s) = inout_slot { live.insert(s.clone()); }
-            if let Some((s, _)) = inout_field { live.insert(s.clone()); }
-        }
-        _ => {}
-    };
-    let mut live_in: Vec<BTreeSet<String>> = vec![BTreeSet::new(); n];
-    let mut live_out: Vec<BTreeSet<String>> = vec![BTreeSet::new(); n];
-    let mut changed = true;
-    while changed {
-        changed = false;
-        for i in (0..n).rev() {
-            let mut out = BTreeSet::new();
-            match &f.blocks[i].term {
-                MirTerminator::Jump { target, .. } => {
-                    if let Some(&si) = bb_idx_map.get(target) { out.extend(live_in[si].iter().cloned()); }
-                }
-                MirTerminator::Branch { then_bb, else_bb, .. } => {
-                    if let Some(&si) = bb_idx_map.get(then_bb) { out.extend(live_in[si].iter().cloned()); }
-                    if let Some(&si) = bb_idx_map.get(else_bb) { out.extend(live_in[si].iter().cloned()); }
-                }
-                MirTerminator::Return(_) => {
-                    for &nm in &inout_names { out.insert(nm.to_string()); }
-                }
-                MirTerminator::Unreachable => {}
-            }
-            let mut inn = out.clone();
-            for inst in f.blocks[i].insts.iter().rev() {
-                step_back(inst, &mut inn);
-            }
-            if out != live_out[i] || inn != live_in[i] {
-                live_out[i] = out;
-                live_in[i] = inn;
-                changed = true;
-            }
-        }
-    }
-    let mut live_copies = BTreeSet::new();
-    for (i, bb) in f.blocks.iter().enumerate() {
-        let mut live = live_out[i].clone();
-        for inst in bb.insts.iter().rev() {
-            if let MirInst::LoadLocal { dst, name, .. } = inst {
-                let is_dead_move = !escaping_locals.contains(name)
-                    && !live.contains(name)
-                    && match val_uses.get(dst) {
-                        None => true,
-                        Some(&(cnt, use_bb)) => cnt <= 1 && use_bb == bb.id,
-                    };
-                if !is_dead_move {
-                    live_copies.insert(*dst);
-                }
-            }
-            step_back(inst, &mut live);
-        }
-    }
-    live_copies
-}
-
-pub(crate) fn compute_mvs_cow_info(
-    f: &MirFunction,
-    sigs: &BTreeMap<String, FnSig>,
-    val_local_origin: &BTreeMap<MirVal, String>,
-    val_field_origin: &BTreeMap<MirVal, (MirVal, String)>,
-    escaping_locals: &BTreeSet<String>,
-) -> MvsCowInfo {
-    let mut info = MvsCowInfo::default();
-    let mut may_me: BTreeSet<String> = escaping_locals.clone();
-
-    for &pi in &f.inout_params {
-        if let Some((pname, _)) = f.params.get(pi) {
-            may_me.insert(pname.clone());
-        }
-    }
-    for pairs in f.call_inout_writebacks.values() {
-        for (_, ln) in pairs {
-            may_me.insert(ln.clone());
-        }
-    }
-
-    let mark_local_if_val = |v: &MirVal, set: &mut BTreeSet<String>| {
-        if let Some(ln) = val_local_origin.get(v) {
-            set.insert(ln.clone());
-        }
-    };
-
-    for bb in &f.blocks {
-        // Track FieldStore back-edges in this block for in-place `self.f = push(self.f, x)`
-        let mut field_stores_in_bb: Vec<(MirVal, &str, MirVal)> = Vec::new();
-        for inst in &bb.insts {
-            if let MirInst::FieldStore { target, field, val, .. } = inst {
-                field_stores_in_bb.push((*target, field.as_str(), *val));
-            }
-        }
-
-        for inst in &bb.insts {
-            // Collect all value uses for dead-result detection (`discard xs.pop()`)
-            match inst {
-                MirInst::StoreLocal { val, .. } => { info.used_vals.insert(*val); }
-                MirInst::AllocTuple { elems, .. } | MirInst::AllocList { elems, .. } => {
-                    for e in elems { info.used_vals.insert(*e); }
-                }
-                MirInst::AllocRecord { fields, .. } => {
-                    for (_, fv) in fields { info.used_vals.insert(*fv); }
-                }
-                MirInst::AllocEnum { fields, .. } => {
-                    for fv in fields { info.used_vals.insert(*fv); }
-                }
-                MirInst::FieldLoad { dst, target, .. } => {
-                    info.val_borrowed_extract.insert(*dst);
-                    info.used_vals.insert(*target);
-                }
-                MirInst::TupleLoad { dst, target, .. } | MirInst::EnumFieldLoad { dst, target, .. } => {
-                    info.val_borrowed_extract.insert(*dst);
-                    info.used_vals.insert(*target);
-                }
-                MirInst::LoadIndex { dst, target, index, .. } => {
-                    info.val_borrowed_extract.insert(*dst);
-                    info.used_vals.insert(*target);
-                    info.used_vals.insert(*index);
-                }
-                MirInst::FieldStore { target, val, .. } => {
-                    info.used_vals.insert(*target);
-                    info.used_vals.insert(*val);
-                }
-                MirInst::StoreIndex { index, val, .. } => {
-                    info.used_vals.insert(*index);
-                    info.used_vals.insert(*val);
-                }
-                MirInst::EnumTagEq { target, .. } => { info.used_vals.insert(*target); }
-                MirInst::BinOp { lhs, rhs, .. } => {
-                    info.used_vals.insert(*lhs);
-                    info.used_vals.insert(*rhs);
-                }
-                MirInst::UnaryOp { operand, .. } | MirInst::CastInt { operand, .. } => {
-                    info.used_vals.insert(*operand);
-                }
-                MirInst::MemLoad { ptr, .. } => { info.used_vals.insert(*ptr); }
-                MirInst::MemStore { ptr, val, .. } => {
-                    info.used_vals.insert(*ptr);
-                    info.used_vals.insert(*val);
-                }
-                MirInst::Call { args, .. } => {
-                    for a in args { info.used_vals.insert(*a); }
-                }
-                MirInst::MethodCall { receiver, args, .. } => {
-                    info.used_vals.insert(*receiver);
-                    for a in args { info.used_vals.insert(*a); }
-                }
-                _ => {}
-            }
-
-            // Collect locals that may be mutated or escape (fail-closed)
-            match inst {
-                MirInst::StoreIndex { target, val, .. } => {
-                    info.fn_has_mutation = true;
-                    may_me.insert(target.clone());
-                    mark_local_if_val(val, &mut may_me);
-                }
-                MirInst::FieldStore { target, val, .. } => {
-                    info.fn_has_mutation = true;
-                    mark_local_if_val(target, &mut may_me);
-                    mark_local_if_val(val, &mut may_me);
-                }
-                MirInst::StoreLocal { name, val } => {
-                    if let Some(src) = val_local_origin.get(val) {
-                        if src != name {
-                            may_me.insert(src.clone());
-                        }
-                    }
-                }
-                MirInst::AllocList { elems, .. } | MirInst::AllocTuple { elems, .. } => {
-                    for e in elems { mark_local_if_val(e, &mut may_me); }
-                }
-                MirInst::AllocRecord { fields, .. } => {
-                    for (_, fv) in fields { mark_local_if_val(fv, &mut may_me); }
-                }
-                MirInst::AllocEnum { fields, .. } => {
-                    for fv in fields { mark_local_if_val(fv, &mut may_me); }
-                }
-                MirInst::MemStore { val, .. } => {
-                    info.fn_has_mutation = true;
-                    mark_local_if_val(val, &mut may_me);
-                }
-                MirInst::Call { dst, callee, args, .. } => {
-                    if matches!(
-                        callee.as_str(),
-                        "push" | "bytes_set" | "list_pop_shrink" | "list_clear" | "bytes_append"
-                    ) && !args.is_empty()
-                    {
-                        if let Some((ftarget, ffield)) = val_field_origin.get(&args[0]) {
-                            let same_origin = |a: MirVal, b: MirVal| -> bool {
-                                a == b
-                                    || (val_local_origin.get(&a).is_some()
-                                        && val_local_origin.get(&a) == val_local_origin.get(&b))
-                            };
-                            if field_stores_in_bb.iter().any(|(st, sf, sv)| {
-                                *sv == *dst && *sf == ffield.as_str() && same_origin(*st, *ftarget)
-                            }) {
-                                info.field_rmw_call_dsts.insert(*dst);
-                            }
-                        }
-                    }
-                    let is_ro = matches!(callee.as_str(), "len" | "is_empty" | "byte_at" | "simd_bytes_cmpeq_mask16")
-                        || sigs.get(callee).is_some_and(|s| s.is_pure_readonly)
-                        || is_readonly_rt_sym(callee);
-                    if !is_ro {
-                        info.fn_has_mutation = true;
-                        for a in args { mark_local_if_val(a, &mut may_me); }
-                    }
-                }
-                MirInst::MethodCall { inout_slot, inout_field, receiver, method, args, .. } => {
-                    if let Some(s) = inout_slot { may_me.insert(s.clone()); }
-                    if let Some((s, _)) = inout_field { may_me.insert(s.clone()); }
-                    let is_ro = matches!(
-                        method.as_str(),
-                        "len" | "is_empty" | "byte_at" | "wrapping_add" | "wrapping_sub" | "wrapping_mul"
-                    );
-                    if !is_ro {
-                        info.fn_has_mutation = true;
-                        mark_local_if_val(receiver, &mut may_me);
-                        for a in args { mark_local_if_val(a, &mut may_me); }
-                    }
-                }
-                _ => {}
-            }
-        }
-        match &bb.term {
-            MirTerminator::Return(Some(rv)) => {
-                info.used_vals.insert(*rv);
-                mark_local_if_val(rv, &mut may_me);
-            }
-            MirTerminator::Jump { args, .. } => {
-                for a in args {
-                    info.used_vals.insert(*a);
-                    mark_local_if_val(a, &mut may_me);
-                }
-            }
-            MirTerminator::Branch { cond, then_args, else_args, .. } => {
-                info.used_vals.insert(*cond);
-                for a in then_args.iter().chain(else_args.iter()) {
-                    info.used_vals.insert(*a);
-                    mark_local_if_val(a, &mut may_me);
-                }
-            }
-            _ => {}
-        }
-    }
-    info.may_mutate_or_escape_locals = may_me;
-    info
-}
-
-/// Returns `true` when `tn_opt` is a Perceus refcounted COW container (`List[...]` or `Bytes`).
-pub(crate) fn is_cow_rc_ty(
-    tn_opt: Option<&str>,
-    flat_pod_enabled: &BTreeSet<String>,
-    meta: Option<&KovaProgramMeta>,
-) -> bool {
-    is_known_list_ty_name(tn_opt)
-        || flat_pod_list_words_if_enabled(tn_opt, flat_pod_enabled, meta).is_some()
-        || tn_opt.is_some_and(|t| strip_type_generics(t) == "Bytes")
-}
-
-/// Emit `call.void @kova_taut_rc_inc(vreg)` if `vreg` holds a COW container (`List`/`Bytes`).
-pub(crate) fn emit_cow_rc_inc(
-    body_out: &mut String,
-    extern_decls: &mut BTreeMap<String, String>,
-    vreg: &str,
-    tn_opt: Option<&str>,
-    flat_pod_enabled: &BTreeSet<String>,
-    meta: Option<&KovaProgramMeta>,
-) {
-    if is_cow_rc_ty(tn_opt, flat_pod_enabled, meta) {
-        extern_decls.insert(
-            "kova_taut_rc_inc".to_string(),
-            "extern fn @kova_taut_rc_inc(ptr<as0>) -> () cc(c)".to_string(),
-        );
-        let _ = writeln!(body_out, "    call.void @kova_taut_rc_inc({})", vreg);
-    }
 }
 
 /// Emit `LoadIndex` for a 4-byte packed `List[Int32]` / `List[UInt32]` (`TAG_LIST_FLAT_4 = 19`).

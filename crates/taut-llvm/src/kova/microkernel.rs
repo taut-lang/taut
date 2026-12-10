@@ -38,6 +38,7 @@ impl MicrokernelSet {
         extern_decls: &mut BTreeMap<String, String>,
         out: &mut String,
     ) {
+        let mut emitted_slow_pod: BTreeSet<usize> = BTreeSet::new();
         for name in &self.needed {
             match name.as_str() {
                 "__kova_mk_len" => {
@@ -70,7 +71,8 @@ impl MicrokernelSet {
                 "__kova_mk_list_get_f64_chk" => emit_list_get(out, name, "f64", true),
                 "__kova_mk_bytes_get_fast" => emit_bytes_get(out, name, false),
                 "__kova_mk_bytes_get_chk" => emit_bytes_get(out, name, true),
-                "__kova_mk_simd_cmpeq_mask16" => emit_simd_cmpeq_mask16(out, name),
+                "__kova_mk_simd_cmpeq_mask16" => emit_simd_cmpeq_mask16(out, name, false),
+                "__kova_mk_simd_cmpeq_mask16_inv" => emit_simd_cmpeq_mask16(out, name, true),
                 "__kova_mk_bytes_set" => {
                     extern_decls.insert(
                         "kova_taut_index_set_i64".to_string(),
@@ -93,7 +95,15 @@ impl MicrokernelSet {
                         "extern fn @kova_taut_flat_i32_push(ptr<as0>, i64) -> (ptr<as0>) cc(c)"
                             .to_string(),
                     );
-                    emit_flat_i32_push(out, name);
+                    emit_flat_i32_push(out, name, false);
+                }
+                "__kova_mk_flat_i32_push_uniq" => {
+                    extern_decls.insert(
+                        "kova_taut_flat_i32_push".to_string(),
+                        "extern fn @kova_taut_flat_i32_push(ptr<as0>, i64) -> (ptr<as0>) cc(c)"
+                            .to_string(),
+                    );
+                    emit_flat_i32_push(out, name, true);
                 }
                 "__kova_mk_list_set_i64_fast" => {
                     extern_decls.insert(
@@ -149,7 +159,15 @@ impl MicrokernelSet {
                         "extern fn @kova_taut_push_i64(ptr<as0>, i64) -> (ptr<as0>) cc(c)"
                             .to_string(),
                     );
-                    emit_list_push(out, name, "i64", "kova_taut_push_i64");
+                    emit_list_push(out, name, "i64", "kova_taut_push_i64", false);
+                }
+                "__kova_mk_list_push_i64_uniq" => {
+                    extern_decls.insert(
+                        "kova_taut_push_i64".to_string(),
+                        "extern fn @kova_taut_push_i64(ptr<as0>, i64) -> (ptr<as0>) cc(c)"
+                            .to_string(),
+                    );
+                    emit_list_push(out, name, "i64", "kova_taut_push_i64", true);
                 }
                 "__kova_mk_list_push_ptr" => {
                     extern_decls.insert(
@@ -157,7 +175,15 @@ impl MicrokernelSet {
                         "extern fn @kova_taut_push_ptr(ptr<as0>, ptr<as0>) -> (ptr<as0>) cc(c)"
                             .to_string(),
                     );
-                    emit_list_push(out, name, "ptr<as0>", "kova_taut_push_ptr");
+                    emit_list_push(out, name, "ptr<as0>", "kova_taut_push_ptr", false);
+                }
+                "__kova_mk_list_push_ptr_uniq" => {
+                    extern_decls.insert(
+                        "kova_taut_push_ptr".to_string(),
+                        "extern fn @kova_taut_push_ptr(ptr<as0>, ptr<as0>) -> (ptr<as0>) cc(c)"
+                            .to_string(),
+                    );
+                    emit_list_push(out, name, "ptr<as0>", "kova_taut_push_ptr", true);
                 }
                 "__kova_mk_list_push_f64" => {
                     extern_decls.insert(
@@ -165,10 +191,18 @@ impl MicrokernelSet {
                         "extern fn @kova_taut_push_f64(ptr<as0>, f64) -> (ptr<as0>) cc(c)"
                             .to_string(),
                     );
-                    emit_list_push(out, name, "f64", "kova_taut_push_f64");
+                    emit_list_push(out, name, "f64", "kova_taut_push_f64", false);
+                }
+                "__kova_mk_list_push_f64_uniq" => {
+                    extern_decls.insert(
+                        "kova_taut_push_f64".to_string(),
+                        "extern fn @kova_taut_push_f64(ptr<as0>, f64) -> (ptr<as0>) cc(c)"
+                            .to_string(),
+                    );
+                    emit_list_push(out, name, "f64", "kova_taut_push_f64", true);
                 }
                 _ => {
-                    if let Some(rest) = name.strip_prefix("__kova_mk_flat_pod_push_vals_")
+                    if let Some(rest) = name.strip_prefix("__kova_mk_flat_pod_push_vals_uniq_")
                         && let Ok(nwords) = rest.parse::<usize>()
                     {
                         extern_decls.insert(
@@ -176,7 +210,25 @@ impl MicrokernelSet {
                             "extern fn @kova_taut_flat_pod_push(ptr<as0>, i64, ptr<as0>) -> (ptr<as0>) cc(c)"
                                 .to_string(),
                         );
-                        emit_flat_pod_push_vals(out, name, nwords);
+                        emit_flat_pod_push_vals(out, name, nwords, true, &mut emitted_slow_pod);
+                    } else if let Some(rest) = name.strip_prefix("__kova_mk_flat_pod_push_vals_")
+                        && let Ok(nwords) = rest.parse::<usize>()
+                    {
+                        extern_decls.insert(
+                            "kova_taut_flat_pod_push".to_string(),
+                            "extern fn @kova_taut_flat_pod_push(ptr<as0>, i64, ptr<as0>) -> (ptr<as0>) cc(c)"
+                                .to_string(),
+                        );
+                        emit_flat_pod_push_vals(out, name, nwords, false, &mut emitted_slow_pod);
+                    } else if let Some(rest) = name.strip_prefix("__kova_mk_flat_pod_push_uniq_")
+                        && let Ok(nwords) = rest.parse::<usize>()
+                    {
+                        extern_decls.insert(
+                            "kova_taut_flat_pod_push".to_string(),
+                            "extern fn @kova_taut_flat_pod_push(ptr<as0>, i64, ptr<as0>) -> (ptr<as0>) cc(c)"
+                                .to_string(),
+                        );
+                        emit_flat_pod_push(out, name, nwords, true);
                     } else if let Some(rest) = name.strip_prefix("__kova_mk_flat_pod_push_")
                         && let Ok(nwords) = rest.parse::<usize>()
                     {
@@ -185,7 +237,7 @@ impl MicrokernelSet {
                             "extern fn @kova_taut_flat_pod_push(ptr<as0>, i64, ptr<as0>) -> (ptr<as0>) cc(c)"
                                 .to_string(),
                         );
-                        emit_flat_pod_push(out, name, nwords);
+                        emit_flat_pod_push(out, name, nwords, false);
                     } else if let Some(rest) = name.strip_prefix("__kova_mk_flat_pod_set_chk_")
                         && let Ok(nwords) = rest.parse::<usize>()
                     {
@@ -309,20 +361,24 @@ fn emit_list_set(out: &mut String, name: &str, ty: &str, slow_sym: &str, checked
     );
 }
 
-fn emit_list_push(out: &mut String, name: &str, ty: &str, slow_sym: &str) {
+fn emit_list_push(out: &mut String, name: &str, ty: &str, slow_sym: &str, skip_rc_check: bool) {
     let _ = writeln!(
         out,
         "\nfn @{}(ptr<as0>, {}) -> (ptr<as0>) cc(fast) {{",
         name, ty
     );
     let _ = writeln!(out, "entry(ptr<as0> %p, {} %val):", ty);
+    if !skip_rc_check {
+        out.push_str(
+            "    %rc = load.i64 %p, align 8\n\
+                 %c_uniq = const.i64 4294967297\n\
+                 %u1 = icmp.eq.i1 %rc, %c_uniq\n\
+                 br %u1, chk_cap(), slow()\n\
+             chk_cap():\n",
+        );
+    }
     out.push_str(
-        "    %rc = load.i64 %p, align 8\n\
-             %c_uniq = const.i64 4294967297\n\
-             %u1 = icmp.eq.i1 %rc, %c_uniq\n\
-             br %u1, chk_cap(), slow()\n\
-         chk_cap():\n\
-             %c16 = const.i64 16\n\
+        "    %c16 = const.i64 16\n\
              %lp = ptr_add.ptr<as0> %p, %c16\n\
              %ln = load.i64 %lp, align 8\n\
              %c24 = const.i64 24\n\
@@ -352,7 +408,7 @@ fn emit_list_push(out: &mut String, name: &str, ty: &str, slow_sym: &str) {
     );
 }
 
-fn emit_flat_pod_push(out: &mut String, name: &str, nwords: usize) {
+fn emit_flat_pod_push(out: &mut String, name: &str, nwords: usize, skip_rc_check: bool) {
     let elem_bytes = nwords * 8;
     let mul_cap_ir = if nwords.is_power_of_two() {
         format!(
@@ -376,16 +432,20 @@ fn emit_flat_pod_push(out: &mut String, name: &str, nwords: usize) {
             elem_bytes
         )
     };
+    let rc_hdr = if skip_rc_check {
+        ""
+    } else {
+        "    %rc = load.i64 %p, align 8\n\
+             %c_uniq = const.i64 4294967297\n\
+             %u1 = icmp.eq.i1 %rc, %c_uniq\n\
+             br %u1, chk_cap(), slow()\n\
+         chk_cap():\n"
+    };
     let _ = writeln!(
         out,
         "\nfn @{}(ptr<as0>, ptr<as0>) -> (ptr<as0>) cc(fast) {{\n\
          entry(ptr<as0> %p, ptr<as0> %src):\n\
-             %rc = load.i64 %p, align 8\n\
-             %c_uniq = const.i64 4294967297\n\
-             %u1 = icmp.eq.i1 %rc, %c_uniq\n\
-             br %u1, chk_cap(), slow()\n\
-         chk_cap():\n\
-             %c16 = const.i64 16\n\
+         {}    %c16 = const.i64 16\n\
              %lp = ptr_add.ptr<as0> %p, %c16\n\
              %ln = load.i64 %lp, align 8\n\
              %c24 = const.i64 24\n\
@@ -401,7 +461,7 @@ fn emit_flat_pod_push(out: &mut String, name: &str, nwords: usize) {
              %data = ptr_add.ptr<as0> %p, %c64\n\
          {}\n\
              %dst = ptr_add.ptr<as0> %data, %boff",
-        name, mul_cap_ir, mul_off_ir
+        name, rc_hdr, mul_cap_ir, mul_off_ir
     );
     for w in 0..nwords {
         if w == 0 {
@@ -535,7 +595,13 @@ fn emit_bytes_set(out: &mut String, name: &str) {
 /// `xs.data[len]` with ZERO temporary stack slot, ZERO stack writes, and ZERO stack reloads.
 /// The cold capacity-growth slow path delegates to a tiny helper containing the stack buffer
 /// so the fast-path function stays `stack_slot`-free and 100% inlineable by Kova!
-fn emit_flat_pod_push_vals(out: &mut String, name: &str, nwords: usize) {
+fn emit_flat_pod_push_vals(
+    out: &mut String,
+    name: &str,
+    nwords: usize,
+    skip_rc_check: bool,
+    emitted_slow_pod: &mut BTreeSet<usize>,
+) {
     let elem_bytes = nwords * 8;
     let slow_name = format!("__kova_mk_flat_pod_push_slow_{}", nwords);
     let mut param_tys = vec!["ptr<as0>".to_string()];
@@ -547,39 +613,41 @@ fn emit_flat_pod_push_vals(out: &mut String, name: &str, nwords: usize) {
         call_args.push(format!("%f{}", w));
     }
 
-    // 1. Cold growth helper (has local `stack_slot`, intentionally not inlined into hot loops)
-    let _ = writeln!(
-        out,
-        "\nfn @{}({}) -> (ptr<as0>) cc(c) {{\n\
-         entry({}):\n\
-             %buf = stack_slot.ptr<as0> {}, align 8",
-        slow_name,
-        param_tys.join(", "),
-        entry_params.join(", "),
-        elem_bytes
-    );
-    for w in 0..nwords {
-        if w == 0 {
-            out.push_str("    store %buf, %f0, align 8\n");
-        } else {
-            let _ = writeln!(
-                out,
-                "    %so_{w} = const.i64 {off}\n\
-                     %sp_{w} = ptr_add.ptr<as0> %buf, %so_{w}\n\
-                     store %sp_{w}, %f{w}, align 8",
-                w = w,
-                off = w * 8
-            );
+    // 1. Cold growth helper (emit once per nwords; intentionally `cc(c)` with `stack_slot`)
+    if emitted_slow_pod.insert(nwords) {
+        let _ = writeln!(
+            out,
+            "\nfn @{}({}) -> (ptr<as0>) cc(c) {{\n\
+             entry({}):\n\
+                 %buf = stack_slot.ptr<as0> {}, align 8",
+            slow_name,
+            param_tys.join(", "),
+            entry_params.join(", "),
+            elem_bytes
+        );
+        for w in 0..nwords {
+            if w == 0 {
+                out.push_str("    store %buf, %f0, align 8\n");
+            } else {
+                let _ = writeln!(
+                    out,
+                    "    %so_{w} = const.i64 {off}\n\
+                         %sp_{w} = ptr_add.ptr<as0> %buf, %so_{w}\n\
+                         store %sp_{w}, %f{w}, align 8",
+                    w = w,
+                    off = w * 8
+                );
+            }
         }
+        let _ = writeln!(
+            out,
+            "    %eb_s = const.i64 {}\n\
+                 %r = call.ptr<as0> @kova_taut_flat_pod_push(%p, %eb_s, %buf)\n\
+                 ret %r\n\
+             }}",
+            elem_bytes
+        );
     }
-    let _ = writeln!(
-        out,
-        "    %eb_s = const.i64 {}\n\
-             %r = call.ptr<as0> @kova_taut_flat_pod_push(%p, %eb_s, %buf)\n\
-             ret %r\n\
-         }}",
-        elem_bytes
-    );
 
     // 2. Stack-slot-free `cc(fast)` fast-path microkernel (inlined straight into caller loop!)
     let mul_cap_ir = if nwords.is_power_of_two() {
@@ -604,16 +672,20 @@ fn emit_flat_pod_push_vals(out: &mut String, name: &str, nwords: usize) {
             elem_bytes
         )
     };
+    let rc_hdr = if skip_rc_check {
+        ""
+    } else {
+        "    %rc = load.i64 %p, align 8\n\
+             %c_uniq = const.i64 4294967297\n\
+             %u1 = icmp.eq.i1 %rc, %c_uniq\n\
+             br %u1, chk_cap(), slow()\n\
+         chk_cap():\n"
+    };
     let _ = writeln!(
         out,
         "\nfn @{}({}) -> (ptr<as0>) cc(fast) {{\n\
          entry({}):\n\
-             %rc = load.i64 %p, align 8\n\
-             %c_uniq = const.i64 4294967297\n\
-             %u1 = icmp.eq.i1 %rc, %c_uniq\n\
-             br %u1, chk_cap(), slow()\n\
-         chk_cap():\n\
-             %c16 = const.i64 16\n\
+         {}    %c16 = const.i64 16\n\
              %lp = ptr_add.ptr<as0> %p, %c16\n\
              %ln = load.i64 %lp, align 8\n\
              %c24 = const.i64 24\n\
@@ -632,6 +704,7 @@ fn emit_flat_pod_push_vals(out: &mut String, name: &str, nwords: usize) {
         name,
         param_tys.join(", "),
         entry_params.join(", "),
+        rc_hdr,
         mul_cap_ir,
         mul_off_ir
     );
@@ -662,19 +735,22 @@ fn emit_flat_pod_push_vals(out: &mut String, name: &str, nwords: usize) {
     );
 }
 
-fn emit_simd_cmpeq_mask16(out: &mut String, name: &str) {
+fn emit_simd_cmpeq_mask16(out: &mut String, name: &str, is_inv: bool) {
+    let ld_op = if is_inv { "load.invariant.i64" } else { "load.i64" };
     let _ = writeln!(
         out,
         "\nfn @{}(ptr<as0>, i64, i64) -> (i64) cc(fast) {{\n\
          entry(ptr<as0> %p, i64 %off, i64 %needle):\n\
              %c16 = const.i64 16\n\
              %lp = ptr_add.ptr<as0> %p, %c16\n\
-             %ln = load.i64 %lp, align 8\n\
-             %rem = sub.wrap.i64 %ln, %off\n\
+             %ln = {} %lp, align 8\n\
              %ok1 = icmp.ule.i1 %off, %ln\n\
-             %ok2 = icmp.sge.i1 %rem, %c16\n\
-             %ok = and.i1 %ok1, %ok2\n\
-             br %ok, fast(), oob()\n\
+             br %ok1, chk2(%ln), oob()\n\
+         chk2(i64 %ln2):\n\
+             %rem = sub.wrap.i64 %ln2, %off\n\
+             %c16b = const.i64 16\n\
+             %ok2 = icmp.sge.i1 %rem, %c16b\n\
+             br %ok2, fast(), oob()\n\
          fast():\n\
              %c40 = const.i64 40\n\
              %data = ptr_add.ptr<as0> %p, %c40\n\
@@ -685,7 +761,7 @@ fn emit_simd_cmpeq_mask16(out: &mut String, name: &str) {
              %z = const.i64 0\n\
              ret %z\n\
          }}",
-        name
+        name, ld_op
     );
 }
 
@@ -727,17 +803,21 @@ fn emit_list_pop_shrink(out: &mut String, name: &str) {
     );
 }
 
-fn emit_flat_i32_push(out: &mut String, name: &str) {
+fn emit_flat_i32_push(out: &mut String, name: &str, skip_rc_check: bool) {
+    let rc_hdr = if skip_rc_check {
+        ""
+    } else {
+        "    %rc = load.i64 %p, align 8\n\
+             %c_uniq = const.i64 4294967297\n\
+             %u1 = icmp.eq.i1 %rc, %c_uniq\n\
+             br %u1, chk_cap(), slow()\n\
+         chk_cap():\n"
+    };
     let _ = writeln!(
         out,
         "\nfn @{}(ptr<as0>, i64) -> (ptr<as0>) cc(fast) {{\n\
          entry(ptr<as0> %p, i64 %val):\n\
-             %rc = load.i64 %p, align 8\n\
-             %c_uniq = const.i64 4294967297\n\
-             %u1 = icmp.eq.i1 %rc, %c_uniq\n\
-             br %u1, chk_cap(), slow()\n\
-         chk_cap():\n\
-             %c16 = const.i64 16\n\
+         {}    %c16 = const.i64 16\n\
              %lp = ptr_add.ptr<as0> %p, %c16\n\
              %ln = load.i64 %lp, align 8\n\
              %c24 = const.i64 24\n\
@@ -763,6 +843,6 @@ fn emit_flat_i32_push(out: &mut String, name: &str) {
              %r = call.ptr<as0> @kova_taut_flat_i32_push(%p, %val)\n\
              ret %r\n\
          }}",
-        name
+        name, rc_hdr
     );
 }

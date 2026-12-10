@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 use taut_mir::{BasicBlock, MirFunction, MirInst, MirVal};
 
-use super::analysis::{MvsCowInfo, emit_cow_rc_inc};
+use super::validate::{MvsCowInfo, emit_cow_rc_inc, is_non_escaping_readonly_sig};
 use super::microkernel::MicrokernelSet;
 use super::types::*;
 
@@ -16,6 +16,7 @@ pub(crate) struct CallEmitCtx<'a> {
     pub(crate) layouts: &'a mut LayoutTables,
     pub(crate) opts: &'a KirEmitOptions,
     pub(crate) uses_taut_rt: bool,
+    pub(crate) fn_is_pure_readonly: bool,
     pub(crate) val_tys: &'a BTreeMap<MirVal, KirScalar>,
     pub(crate) val_ty_names: &'a BTreeMap<MirVal, String>,
     pub(crate) local_ty_names: &'a BTreeMap<String, String>,
@@ -26,6 +27,7 @@ pub(crate) struct CallEmitCtx<'a> {
     pub(crate) val_live_local_copy: &'a BTreeSet<MirVal>,
     pub(crate) mvs_cow: &'a MvsCowInfo,
     pub(crate) mutated_locals: &'a BTreeSet<String>,
+    pub(crate) unique_local_lists: &'a BTreeSet<String>,
     pub(crate) flat_pod_enabled: &'a BTreeSet<String>,
     pub(crate) flat_i32_enabled: &'a BTreeSet<String>,
     pub(crate) inline_pod_fields: &'a BTreeMap<MirVal, Vec<MirVal>>,
@@ -50,6 +52,7 @@ pub(crate) fn emit_call_or_method(ctx: &mut CallEmitCtx<'_>, inst: &MirInst) -> 
     let layouts = &mut *ctx.layouts;
     let opts = ctx.opts;
     let uses_taut_rt = ctx.uses_taut_rt;
+    let fn_is_pure_readonly = ctx.fn_is_pure_readonly;
     let val_tys = ctx.val_tys;
     let val_ty_names = ctx.val_ty_names;
     let local_ty_names = ctx.local_ty_names;
@@ -60,6 +63,7 @@ pub(crate) fn emit_call_or_method(ctx: &mut CallEmitCtx<'_>, inst: &MirInst) -> 
     let val_live_local_copy = ctx.val_live_local_copy;
     let mvs_cow = ctx.mvs_cow;
     let mutated_locals = ctx.mutated_locals;
+    let unique_local_lists = ctx.unique_local_lists;
     let flat_pod_enabled = ctx.flat_pod_enabled;
     let flat_i32_enabled = ctx.flat_i32_enabled;
     let inline_pod_fields = ctx.inline_pod_fields;
@@ -231,6 +235,9 @@ pub(crate) fn emit_call_or_method(ctx: &mut CallEmitCtx<'_>, inst: &MirInst) -> 
                                     opts.meta.as_ref(),
                                 );
                             }
+                            let is_uniq_push = val_local_origin
+                                .get(&args[0])
+                                .is_some_and(|ln| unique_local_lists.contains(ln));
                             let flat_w = list_tn
                                 .and_then(|tn| extract_generic_arg(tn, "List", 0))
                                 .filter(|e| flat_pod_enabled.contains(e) || flat_pod_enabled.contains(&strip_type_generics(e)))
@@ -243,34 +250,44 @@ pub(crate) fn emit_call_or_method(ctx: &mut CallEmitCtx<'_>, inst: &MirInst) -> 
                                         let ft = emitted_tys.get(fv).copied().unwrap_or(KirScalar::I64);
                                         call_args.push(coerce_reg(&mut body_out, &mut next_tmp, &mut used_bcast, reg_name(*fv), ft, KirScalar::I64));
                                     }
-                                    let mk = microkernels.require(&format!("__kova_mk_flat_pod_push_vals_{}", nw));
+                                    let mkn = if is_uniq_push {
+                                        format!("__kova_mk_flat_pod_push_vals_uniq_{}", nw)
+                                    } else {
+                                        format!("__kova_mk_flat_pod_push_vals_{}", nw)
+                                    };
+                                    let mk = microkernels.require(&mkn);
                                     let _ = writeln!(body_out, "    {} = call.ptr<as0> @{}({})", reg_name(*dst), mk, call_args.join(", "));
                                 } else {
                                     let v0 = coerce_reg(&mut body_out, &mut next_tmp, &mut used_bcast, reg_name(args[1]), emitted_tys.get(&args[1]).copied().unwrap_or(KirScalar::Ptr), KirScalar::Ptr);
-                                    let mk = microkernels.require(&format!("__kova_mk_flat_pod_push_{}", nw));
+                                    let mkn = if is_uniq_push {
+                                        format!("__kova_mk_flat_pod_push_uniq_{}", nw)
+                                    } else {
+                                        format!("__kova_mk_flat_pod_push_{}", nw)
+                                    };
+                                    let mk = microkernels.require(&mkn);
                                     let _ = writeln!(body_out, "    {} = call.ptr<as0> @{}({}, {})", reg_name(*dst), mk, p0, v0);
                                 }
                                 emitted_tys.insert(*dst, KirScalar::Ptr);
                             } else if flat_i32_list_signed_if_enabled(list_tn, flat_i32_enabled).is_some() {
                                 let vty = emitted_tys.get(&args[1]).copied().unwrap_or(KirScalar::I64);
                                 let iv = coerce_reg(&mut body_out, &mut next_tmp, &mut used_bcast, reg_name(args[1]), vty, KirScalar::I64);
-                                let mk = microkernels.require("__kova_mk_flat_i32_push");
+                                let mk = microkernels.require(if is_uniq_push { "__kova_mk_flat_i32_push_uniq" } else { "__kova_mk_flat_i32_push" });
                                 let _ = writeln!(body_out, "    {} = call.ptr<as0> @{}({}, {})", reg_name(*dst), mk, p0, iv);
                                 emitted_tys.insert(*dst, KirScalar::Ptr);
                             } else if is_known_list_ty_name(list_tn) {
                                 let vty = emitted_tys.get(&args[1]).copied().unwrap_or(KirScalar::I64);
                                 match vty {
                                     KirScalar::Ptr => {
-                                        let mk = microkernels.require("__kova_mk_list_push_ptr");
+                                        let mk = microkernels.require(if is_uniq_push { "__kova_mk_list_push_ptr_uniq" } else { "__kova_mk_list_push_ptr" });
                                         let _ = writeln!(body_out, "    {} = call.ptr<as0> @{}({}, {})", reg_name(*dst), mk, p0, reg_name(args[1]));
                                     }
                                     KirScalar::F64 => {
-                                        let mk = microkernels.require("__kova_mk_list_push_f64");
+                                        let mk = microkernels.require(if is_uniq_push { "__kova_mk_list_push_f64_uniq" } else { "__kova_mk_list_push_f64" });
                                         let _ = writeln!(body_out, "    {} = call.ptr<as0> @{}({}, {})", reg_name(*dst), mk, p0, reg_name(args[1]));
                                     }
                                     _ => {
                                         let iv = coerce_reg(&mut body_out, &mut next_tmp, &mut used_bcast, reg_name(args[1]), vty, KirScalar::I64);
-                                        let mk = microkernels.require("__kova_mk_list_push_i64");
+                                        let mk = microkernels.require(if is_uniq_push { "__kova_mk_list_push_i64_uniq" } else { "__kova_mk_list_push_i64" });
                                         let _ = writeln!(body_out, "    {} = call.ptr<as0> @{}({}, {})", reg_name(*dst), mk, p0, iv);
                                     }
                                 }
@@ -705,7 +722,7 @@ pub(crate) fn emit_call_or_method(ctx: &mut CallEmitCtx<'_>, inst: &MirInst) -> 
                                         want,
                                     );
                                     if uses_taut_rt
-                                        && !csig.is_pure_readonly
+                                        && !is_non_escaping_readonly_sig(csig)
                                         && want == KirScalar::Ptr
                                         && (val_live_local_copy.contains(a)
                                             || mvs_cow.val_borrowed_extract.contains(a))
@@ -823,7 +840,11 @@ pub(crate) fn emit_call_or_method(ctx: &mut CallEmitCtx<'_>, inst: &MirInst) -> 
                                 emitted_tys.get(&args[2]).copied().unwrap_or(KirScalar::I64),
                                 KirScalar::I64,
                             );
-                            let mk = microkernels.require("__kova_mk_simd_cmpeq_mask16");
+                            let mk = microkernels.require(if fn_is_pure_readonly {
+                                "__kova_mk_simd_cmpeq_mask16_inv"
+                            } else {
+                                "__kova_mk_simd_cmpeq_mask16"
+                            });
                             let _ = writeln!(
                                 body_out,
                                 "    {} = call.readonly.i64 @{}({}, {}, {})",
@@ -1254,6 +1275,12 @@ pub(crate) fn emit_call_or_method(ctx: &mut CallEmitCtx<'_>, inst: &MirInst) -> 
                                     opts.meta.as_ref(),
                                 );
                             }
+                            let is_uniq_push = inout_slot
+                                .as_ref()
+                                .is_some_and(|s| unique_local_lists.contains(s))
+                                || val_local_origin
+                                    .get(receiver)
+                                    .is_some_and(|ln| unique_local_lists.contains(ln));
                             let flat_w = recv_tn
                                 .and_then(|tn| extract_generic_arg(tn, "List", 0))
                                 .filter(|e| flat_pod_enabled.contains(e) || flat_pod_enabled.contains(&strip_type_generics(e)))
@@ -1268,34 +1295,44 @@ pub(crate) fn emit_call_or_method(ctx: &mut CallEmitCtx<'_>, inst: &MirInst) -> 
                                         let ft = emitted_tys.get(fv).copied().unwrap_or(KirScalar::I64);
                                         call_args.push(coerce_reg(&mut body_out, &mut next_tmp, &mut used_bcast, reg_name(*fv), ft, KirScalar::I64));
                                     }
-                                    let mk = microkernels.require(&format!("__kova_mk_flat_pod_push_vals_{}", nw));
+                                    let mkn = if is_uniq_push {
+                                        format!("__kova_mk_flat_pod_push_vals_uniq_{}", nw)
+                                    } else {
+                                        format!("__kova_mk_flat_pod_push_vals_{}", nw)
+                                    };
+                                    let mk = microkernels.require(&mkn);
                                     let _ = writeln!(body_out, "    {} = call.ptr<as0> @{}({})", upd, mk, call_args.join(", "));
                                 } else {
-                                    let mk = microkernels.require(&format!("__kova_mk_flat_pod_push_{}", nw));
+                                    let mkn = if is_uniq_push {
+                                        format!("__kova_mk_flat_pod_push_uniq_{}", nw)
+                                    } else {
+                                        format!("__kova_mk_flat_pod_push_{}", nw)
+                                    };
+                                    let mk = microkernels.require(&mkn);
                                     let _ = writeln!(body_out, "    {} = call.ptr<as0> @{}({}, {})", upd, mk, rreg, reg_name(args[0]));
                                 }
                             } else if flat_i32_list_signed_if_enabled(recv_tn, flat_i32_enabled).is_some() {
                                 let iv = coerce_reg(&mut body_out, &mut next_tmp, &mut used_bcast, reg_name(args[0]), vty, KirScalar::I64);
-                                let mk = microkernels.require("__kova_mk_flat_i32_push");
+                                let mk = microkernels.require(if is_uniq_push { "__kova_mk_flat_i32_push_uniq" } else { "__kova_mk_flat_i32_push" });
                                 let _ = writeln!(body_out, "    {} = call.ptr<as0> @{}({}, {})", upd, mk, rreg, iv);
                             } else if is_known_list_ty_name(recv_tn) {
                                 match vty {
                                     KirScalar::Ptr => {
-                                        let mk = microkernels.require("__kova_mk_list_push_ptr");
+                                        let mk = microkernels.require(if is_uniq_push { "__kova_mk_list_push_ptr_uniq" } else { "__kova_mk_list_push_ptr" });
                                         let _ = writeln!(body_out, "    {} = call.ptr<as0> @{}({}, {})", upd, mk, rreg, reg_name(args[0]));
                                     }
                                     KirScalar::F64 => {
-                                        let mk = microkernels.require("__kova_mk_list_push_f64");
+                                        let mk = microkernels.require(if is_uniq_push { "__kova_mk_list_push_f64_uniq" } else { "__kova_mk_list_push_f64" });
                                         let _ = writeln!(body_out, "    {} = call.ptr<as0> @{}({}, {})", upd, mk, rreg, reg_name(args[0]));
                                     }
                                     KirScalar::I1 => {
                                         let z = next_tmp("bz");
                                         let _ = writeln!(body_out, "    {} = zext.i64 {}", z, reg_name(args[0]));
-                                        let mk = microkernels.require("__kova_mk_list_push_i64");
+                                        let mk = microkernels.require(if is_uniq_push { "__kova_mk_list_push_i64_uniq" } else { "__kova_mk_list_push_i64" });
                                         let _ = writeln!(body_out, "    {} = call.ptr<as0> @{}({}, {})", upd, mk, rreg, z);
                                     }
                                     KirScalar::I64 => {
-                                        let mk = microkernels.require("__kova_mk_list_push_i64");
+                                        let mk = microkernels.require(if is_uniq_push { "__kova_mk_list_push_i64_uniq" } else { "__kova_mk_list_push_i64" });
                                         let _ = writeln!(body_out, "    {} = call.ptr<as0> @{}({}, {})", upd, mk, rreg, reg_name(args[0]));
                                     }
                                 }
@@ -1594,7 +1631,7 @@ pub(crate) fn emit_call_or_method(ctx: &mut CallEmitCtx<'_>, inst: &MirInst) -> 
                             } else {
                                 let rco = coerce_reg(&mut body_out, &mut next_tmp, &mut used_bcast, rreg.clone(), emitted_tys.get(receiver).copied().unwrap_or(KirScalar::Ptr), msig.params.first().copied().unwrap_or(KirScalar::Ptr));
                                 if uses_taut_rt
-                                    && !msig.is_pure_readonly
+                                    && !is_non_escaping_readonly_sig(msig)
                                     && msig.params.first().copied() == Some(KirScalar::Ptr)
                                     && (val_live_local_copy.contains(receiver)
                                         || mvs_cow.val_borrowed_extract.contains(receiver))
@@ -1608,7 +1645,7 @@ pub(crate) fn emit_call_or_method(ctx: &mut CallEmitCtx<'_>, inst: &MirInst) -> 
                                 let want = msig.params.get(1 + ai).copied().unwrap_or(have);
                                 let aco = coerce_reg(&mut body_out, &mut next_tmp, &mut used_bcast, reg_name(*a), have, want);
                                 if uses_taut_rt
-                                    && !msig.is_pure_readonly
+                                    && !is_non_escaping_readonly_sig(msig)
                                     && want == KirScalar::Ptr
                                     && (val_live_local_copy.contains(a)
                                         || mvs_cow.val_borrowed_extract.contains(a))

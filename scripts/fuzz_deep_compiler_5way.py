@@ -448,6 +448,10 @@ pub pure fn bump_cow_i32_{cid}(inout xs List[Int32], val Int32) {{
     }}
 }}
 
+pub pure fn pick_cow_box_{cid}(a List[CowBox_{cid}], b List[CowBox_{cid}], take_a Bool) List[CowBox_{cid}] {{
+    if take_a {{ a }} else {{ b }}
+}}
+
 pub fn compute_{cid}() Int {{
     var a = [{v0}, {v1}, {v2}, {v3}, {v4}]
     var b = a
@@ -498,6 +502,42 @@ pub fn compute_{cid}() Int {{
     }}
     discard ht.pop()
     discard holder.tags.pop()
+    // Nested `if` / loop `BlockParam` (Phi) + pure Ptr-returning `pick` MVS CoW aliasing
+    var phi_base List[CowBox_{cid}] = [CowBox_{cid} {{ v = {v4 + 50} }}]
+    var phi_envs List[List[CowBox_{cid}]] = [[CowBox_{cid} {{ v = {v0 + 60} }}], []]
+    var phi_i = 0
+    while phi_i < 2
+        invariant 0 <= phi_i && phi_i <= 2
+        decreases 2 - phi_i
+    {{
+        var pe = if phi_i == 0 {{
+            phi_base
+        }} else {{
+            if len(phi_envs[0]) == 1 {{ phi_envs[0] }} else {{ phi_base }}
+        }}
+        bump_cow_box_{cid}(pe, {v1 + 70} + phi_i)
+        if len(pe) >= 1 {{
+            assert pe[0].v == {v1 + 70} + phi_i
+        }} else {{
+            assert false
+        }}
+        phi_i += 1
+    }}
+    let p0 = phi_envs[0]
+    if len(p0) >= 1 && len(phi_base) >= 1 {{
+        assert p0[0].v == {v0 + 60} && phi_base[0].v == {v4 + 50}
+        cow_acc = cow_acc.wrapping_add(p0[0].v.wrapping_mul(29))
+    }} else {{
+        assert false
+    }}
+    var picked = pick_cow_box_{cid}(phi_base, p0, true)
+    bump_cow_box_{cid}(picked, {v2 + 80})
+    if len(picked) >= 1 && len(phi_base) >= 1 {{
+        assert picked[0].v == {v2 + 80} && phi_base[0].v == {v4 + 50}
+        cow_acc = cow_acc.wrapping_add(phi_base[0].v.wrapping_mul(31))
+    }} else {{
+        assert false
+    }}
     s1.wrapping_add(h1.wrapping_mul(3)).wrapping_add(s2.wrapping_mul(5)).wrapping_add(h2.wrapping_mul(7)).wrapping_add(len(b).wrapping_mul(11)).wrapping_add(cow_acc).wrapping_add(len(ht)).wrapping_add(len(holder.tags))
 }}
 

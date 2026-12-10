@@ -16,6 +16,7 @@ use super::microkernel::MicrokernelSet;
 use super::ssa_opt::*;
 pub use super::types::{KirEmitOptions, KirModuleOutput};
 use super::types::*;
+use super::validate::{is_non_escaping_readonly_sig, validate_fn_kir_soundness};
 
 pub fn emit_kir_from_mir(
     mir: &MirProgram,
@@ -262,6 +263,7 @@ pub fn emit_kir_from_mir(
             &val_local_origin,
             &val_field_origin,
             &escaping_locals,
+            &val_live_local_copy,
         );
         let (mut unique_local_lists, mut exit_free_lists) = compute_unique_local_lists(
             f,
@@ -457,30 +459,9 @@ pub fn emit_kir_from_mir(
                 }
             }
         }
-        // Entry-uniquify exclusively indexed `inout` `List` params ONCE at entry AND cache the
-        // returned handle in a pure SSA register (`pinned_inout_handles`) so every `LoadLocal`
-        // and `StoreIndex` in the body uses `%upin` directly (ZERO `[%p0]` reloads inside loops!).
+        // Entry-uniquify handles pinned after `stack_slot` declarations (below) with inline
+        // Biased-RC fast path (`rc == 4294967297` -> zero `bl` and zero `[%p0]` store!).
         let mut pinned_inout_handles: BTreeMap<String, String> = BTreeMap::new();
-        if !entry_unique_inout_lists.is_empty() {
-            extern_decls.insert(
-                "kova_taut_ensure_unique".to_string(),
-                "extern fn @kova_taut_ensure_unique(ptr<as0>) -> (ptr<as0>) cc(c)".to_string(),
-            );
-            for pname in &entry_unique_inout_lists {
-                if let Some((sreg, _)) = slot_regs.get(pname) {
-                    let uraw = next_tmp("uraw");
-                    let upin = next_tmp("upin");
-                    let _ = writeln!(body_out, "    {} = load.ptr<as0> {}, align 8", uraw, sreg);
-                    let _ = writeln!(
-                        body_out,
-                        "    {} = call.ptr<as0> @kova_taut_ensure_unique({})",
-                        upin, uraw
-                    );
-                    let _ = writeln!(body_out, "    store {}, {}, align 8", sreg, upin);
-                    pinned_inout_handles.insert(pname.clone(), upin);
-                }
-            }
-        }
 
         // Pre-allocate entry-block stack slots for POD aggregates when NOT using heap runtime,
         // AND for proven non-escaping `AllocRecord`s / flat-POD `LoadIndex` values even when
@@ -642,6 +623,35 @@ pub fn emit_kir_from_mir(
             }
         }
 
+        if !entry_unique_inout_lists.is_empty() {
+            extern_decls.insert(
+                "kova_taut_ensure_unique".to_string(),
+                "extern fn @kova_taut_ensure_unique(ptr<as0>) -> (ptr<as0>) cc(c)".to_string(),
+            );
+            for (eui, pname) in entry_unique_inout_lists.iter().enumerate() {
+                if let Some((sreg, _)) = slot_regs.get(pname) {
+                    let uraw = next_tmp("uraw");
+                    let urc = next_tmp("urc");
+                    let uc = next_tmp("uc");
+                    let uu = next_tmp("uu");
+                    let ucl = next_tmp("ucl");
+                    let upin = next_tmp("upin");
+                    let ok_lbl = format!("eu_ok_{}", eui);
+                    let slow_lbl = format!("eu_slow_{}", eui);
+                    let _ = writeln!(body_out, "    {} = load.ptr<as0> {}, align 8", uraw, sreg);
+                    let _ = writeln!(body_out, "    {} = load.i64 {}, align 8", urc, uraw);
+                    let _ = writeln!(body_out, "    {} = const.i64 4294967297", uc);
+                    let _ = writeln!(body_out, "    {} = icmp.eq.i1 {}, {}", uu, urc, uc);
+                    let _ = writeln!(body_out, "    br {}, {}({}), {}()", uu, ok_lbl, uraw, slow_lbl);
+                    let _ = writeln!(body_out, "{}():", slow_lbl);
+                    let _ = writeln!(body_out, "    {} = call.ptr<as0> @kova_taut_ensure_unique({})", ucl, uraw);
+                    let _ = writeln!(body_out, "    store {}, {}, align 8", sreg, ucl);
+                    let _ = writeln!(body_out, "    jmp {}({})", ok_lbl, ucl);
+                    let _ = writeln!(body_out, "{}(ptr<as0> {}):", ok_lbl, upin);
+                    pinned_inout_handles.insert(pname.clone(), upin);
+                }
+            }
+        }
         if first_bb_is_targeted {
             let _ = writeln!(body_out, "    jmp {}()", blk_label(first_bb.id));
         }
@@ -741,14 +751,30 @@ pub fn emit_kir_from_mir(
                         for (ai, a) in args.iter().enumerate() {
                             let have = emitted_tys.get(a).copied().unwrap_or(KirScalar::I64);
                             let want = csig.params.get(ai).copied().unwrap_or(have);
-                            arg_s.push(coerce_reg(
+                            let coerced = coerce_reg(
                                 &mut body_out,
                                 &mut next_tmp,
                                 &mut used_bcast,
                                 reg_name(*a),
                                 have,
                                 want,
-                            ));
+                            );
+                            if uses_taut_rt
+                                && !is_non_escaping_readonly_sig(csig)
+                                && want == KirScalar::Ptr
+                                && (val_live_local_copy.contains(a)
+                                    || mvs_cow.val_borrowed_extract.contains(a))
+                            {
+                                emit_cow_rc_inc(
+                                    &mut body_out,
+                                    &mut extern_decls,
+                                    &coerced,
+                                    val_ty_names.get(a).map(String::as_str),
+                                    &flat_pod_enabled,
+                                    opts.meta.as_ref(),
+                                );
+                            }
+                            arg_s.push(coerced);
                         }
                         let _ = writeln!(
                             body_out,
@@ -1461,9 +1487,10 @@ pub fn emit_kir_from_mir(
                             KirScalar::I64,
                         );
                         let target_tn = val_ty_names.get(target).map(String::as_str);
-                        let len_is_inv = val_local_origin
-                            .get(target)
-                            .is_some_and(|ln| !len_mutated_locals.contains(ln));
+                        let len_is_inv = !mvs_cow.fn_has_mutation
+                            || val_local_origin
+                                .get(target)
+                                .is_some_and(|ln| !len_mutated_locals.contains(ln));
                         if let Some(nwords) = flat_pod_list_words_if_enabled(
                             target_tn,
                             &flat_pod_enabled,
@@ -2287,6 +2314,7 @@ pub fn emit_kir_from_mir(
                             layouts: &mut layouts,
                             opts,
                             uses_taut_rt,
+                            fn_is_pure_readonly: sig.is_pure_readonly,
                             val_tys: &val_tys,
                             val_ty_names: &val_ty_names,
                             local_ty_names: &local_ty_names,
@@ -2297,6 +2325,7 @@ pub fn emit_kir_from_mir(
                             val_live_local_copy: &val_live_local_copy,
                             mvs_cow: &mvs_cow,
                             mutated_locals: &len_mutated_locals,
+                            unique_local_lists: &unique_local_lists,
                             flat_pod_enabled: &flat_pod_enabled,
                             flat_i32_enabled: &flat_i32_enabled,
                             inline_pod_fields: &inline_pod_plan.inline_alloc_fields,
@@ -2374,6 +2403,23 @@ pub fn emit_kir_from_mir(
             );
         }
         let _ = writeln!(body_out, "}}");
+        validate_fn_kir_soundness(
+            &body_out[fn_start_pos..],
+            f,
+            &emitted_blocks,
+            &sigs,
+            &val_ty_names,
+            &local_ty_names,
+            &val_local_origin,
+            &val_live_local_copy,
+            &mvs_cow,
+            &flat_pod_enabled,
+            &dead_return_enum_allocs,
+            &inline_pod_plan.inline_alloc_fields,
+            opts.meta.as_ref(),
+            uses_taut_rt,
+            first_bb_is_targeted,
+        )?;
         let cleaned_fn = eliminate_kir_freezes(&body_out[fn_start_pos..]);
         body_out.truncate(fn_start_pos);
         body_out.push_str(&cleaned_fn);

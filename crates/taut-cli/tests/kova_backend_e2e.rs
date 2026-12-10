@@ -1202,7 +1202,8 @@ pub fn main() Int {
     let kir = fs::read_to_string(&kir_path).expect("read pod_facts.kir");
     assert!(
         kir.contains("@kova_taut_flat_pod_list_new")
-            && (kir.contains("@__kova_mk_flat_pod_push_vals_3")
+            && (kir.contains("@__kova_mk_flat_pod_push_vals_uniq_3")
+                || kir.contains("@__kova_mk_flat_pod_push_vals_3")
                 || kir.contains("@__kova_mk_flat_pod_push_3")),
         "expected unboxed flat-POD list & merged microkernel push in KIR:\n{}",
         kir
@@ -1452,6 +1453,9 @@ pure fn mutate_byval(xs List[Box], val Int) Int {
     cp[0] = Box { v = val }
     cp[0].v
 }
+pure fn pick_box_list(a List[Box], b List[Box], take_a Bool) List[Box] {
+    if take_a { a } else { b }
+}
 
 pub fn main() Int {
     // 1. LoadIndex -> StoreLocal -> inout mutation (exact P0 repro)
@@ -1524,6 +1528,35 @@ pub fn main() Int {
     assert saved_ro[0].v == 30 && h2.items[0].v == 99
     discard h2.tags.pop()
     assert len(h2.tags) == 1 && (h2.tags[0] as Int) == 300
+
+    // 9. Kova Stage-1 repro: nested `if` / loop `BlockParam` (Phi) merging live local & `LoadIndex` (rc == 1)!
+    var base_env List[Box] = [Box { v = 99 }]
+    var block_envs List[List[Box]] = [[Box { v = 10 }], [Box { v = 20 }], []]
+    var bi = 0
+    while bi < 3 {
+        var cur = if bi == 0 {
+            base_env
+        } else {
+            let pid = bi - 1
+            if len(block_envs[pid]) == 1 { block_envs[pid] } else { base_env }
+        }
+        bump(cur, 100 + bi)
+        assert cur[0].v == 100 + bi
+        bi += 1
+    }
+    assert base_env[0].v == 99 && block_envs[0][0].v == 10 && block_envs[1][0].v == 20
+
+    // 10. `match` merge & `pick_box_list` (pure readonly Ptr-returning fn) MVS CoW aliasing
+    var sel_m = match bi {
+        3 => block_envs[0]
+        _ => base_env
+    }
+    bump(sel_m, 777)
+    assert sel_m[0].v == 777 && block_envs[0][0].v == 10
+
+    var picked = pick_box_list(base_env, block_envs[0], true)
+    bump(picked, 888)
+    assert picked[0].v == 888 && base_env[0].v == 99
 
     let ans = e2[0].v + h.items[0].v + (h.tags[0] as Int)
     print(ans)
