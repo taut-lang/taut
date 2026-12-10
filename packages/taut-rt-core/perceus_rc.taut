@@ -52,9 +52,9 @@ pub pure fn taut_rt_core_arena_align_up(used Int, align_mask Int) Int
     requires align_mask == 7 || align_mask == 15 || align_mask == 31 || align_mask == 63
     ensures used <= result && result <= used + align_mask
     ensures (align_mask == 7 => result % 8 == 0)
-        && (align_mask == 15 => result % 16 == 0)
-        && (align_mask == 31 => result % 32 == 0)
-        && (align_mask == 63 => result % 64 == 0)
+    && (align_mask == 15 => result % 16 == 0)
+    && (align_mask == 31 => result % 32 == 0)
+    && (align_mask == 63 => result % 64 == 0)
 {
     if align_mask == 7 {
         let rem = used % 8
