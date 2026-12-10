@@ -1014,3 +1014,6 @@ jobs:
           python3 scripts/fuzz_deep_compiler_5way.py --seed "${DAY_SEED}" --cases 80
           python3 scripts/fuzz_deep_compiler_5way.py --seed "$((DAY_SEED + 7919))" --cases 80 --skip-aot
           python3 scripts/fuzz_random_ast_5way.py --seed "${DAY_SEED}" --cases 80
+          if [ -f scripts/fuzz_c_abi_cafe.py ]; then
+            python3 scripts/fuzz_c_abi_cafe.py --seeds 16
+          fi

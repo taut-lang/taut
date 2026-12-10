@@ -459,6 +459,15 @@
     * `CoreTaut.inout_frame_preservation`: exclusive `inout` slot borrowing (`InoutBorrow`) preserves every disjoint frame slot (`j ≠ k → ρ'[j]? = ρ[j]?`), `StoreTyped Γ ρ'` (including all refinements), and whole-store linear resource conservation (`storeLinCount ρ' + d = storeLinCount ρ + c`).
   - Enforced across 4 live CI gates in `scripts/audit_lean4_soundness.py` (Gate 1: 9/9 metatheorems, Gate 2: 31/31 `rt_core` exports, Gate 2b: 8/8 VerifyThis loops / 26 VCs, Gate 3: 8/8 live Rust↔Lean conformance + generic/`inout` instantiations = 15 theorems).
 
+### D-39 · Expanded 11-Family 5-Way Differential Fuzzer (`unsafe`/FFI/Multi-File Packages) & Dedicated Nightly Fuzz Workflow
+- **Expanded 5-Way Differential Compiler Fuzzer (`scripts/fuzz_deep_compiler_5way.py`)**:
+  - Expands procedural differential fuzzing from 8 → **11 generator families** (with per-round rotated sound + fault-injected negative controls across AST `--strict-overflow` ↔ MIR `--mir-verify` ↔ MIR Eval ↔ Cranelift JIT ↔ LLVM AOT `-O0`/`-O2` + `live_objects == 0`):
+    * `unsafe_typed_mem`: exercises D-37 `Ptr.of`/`MutPtr.of`, narrow `Int8..UInt64`/`Bool` `.read()`/`.write()`/`.write_volatile()`, `.add(k)`, `.is_null()`, and byte-punning across all 5 oracles (fault control: raw deref outside `unsafe` rejected with `E0800`).
+    * `ffi_cstruct_mem`: exercises `@ffi.repr(C)`/`@ffi.packed`/`@ffi.align(16)`, `size_of`/`align_of`/`offset_of`, `std.mem` (`alloc`/`memset`/`memcpy`/`memcmp`/`free`), and `c_fn_ptr` + `c_call_ptr` across JIT and LLVM AOT `-O0`/`-O2` (fault control: non-power-of-2 `@ffi.align(12)` rejected with `E0806`).
+    * `multi_file_pkg`: synthesizes multi-file D-26 directory packages (`taut.toml` + `helper.taut` + `main.taut`) with private/public visibility and cross-module `requires`/`ensures` contracts across all 5 oracles (fault control: cross-module `requires` violation rejected fail-closed).
+- **Dedicated Scheduled Nightly Fuzz Workflow (`.github/workflows/nightly-fuzz.yml`)**:
+  - Runs daily (`04:30 UTC`) and on `workflow_dispatch` with zero PR CI latency impact: bounded nightly `cargo-fuzz` libFuzzer campaign on `fuzz_compiler_pipeline`, 220-case 11-family 5-way differential fuzzing, 300-case verifier soundness fuzzing, 100-case random AST fuzzing, and 24-seed `abi-cafe` host-C C-ABI layout/callback fuzzing.
+
 
 
 
