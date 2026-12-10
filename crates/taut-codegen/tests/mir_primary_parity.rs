@@ -491,3 +491,131 @@ fn d26_directory_as_package_isolation_shared_privates_and_file_import_e0110() {
 
     let _ = fs::remove_dir_all(&base);
 }
+
+#[test]
+fn d37_single_source_typed_memory_mir_3way_parity() {
+    let src = r#"
+pub fn write_i32(p MutPtr[Int32], v Int32) Unit {
+    unsafe { p.write(v) }
+}
+
+pub fn ptr_kernel(seed Int) Int {
+    var a Int8 = 10 as Int8
+    let pa = MutPtr.of(a)
+    unsafe { pa.write((-5) as Int8) }
+
+    var b UInt16 = 100 as UInt16
+    let pb = MutPtr.of(b)
+    unsafe { pb.write_volatile(60000 as UInt16) }
+    let bv = unsafe { pb.read_volatile() } as Int
+
+    var c Int32 = 1 as Int32
+    write_i32(MutPtr.of(c), (-12345) as Int32)
+
+    var d Int64 = 0x11223344
+    let pd = MutPtr.of(d) as MutPtr[UInt8]
+    unsafe { pd.write(0xFF as UInt8) }
+    let byte1 = unsafe { pd.add(1).read() } as Int
+
+    var fl Bool = false
+    let pfl = MutPtr.of(fl)
+    unsafe { pfl.write(true) }
+    let fl_n = if fl { 1 } else { 0 }
+
+    var fv Float = 1.5
+    let pfv = MutPtr.of(fv)
+    unsafe { pfv.write(4.5) }
+    let fv_i = (fv * 2.0) as Int
+
+    let np = Ptr.null[Int64]()
+    let null_n = if np.is_null() { 1 } else { 0 }
+
+    (a as Int) + bv + (c as Int) + (d as Int) + byte1 + fl_n + fv_i + null_n + seed
+}
+
+pub fn main() Int {
+    ptr_kernel(7)
+}
+"#;
+    let prog = parse(src).expect("parse D-37 test");
+    let rep = check_program(&prog);
+    assert!(rep.ok, "D-37 test failed verify: {:?}", rep.diagnostics);
+
+    let expected: i64 = -5 + 60000 + (-12345) + 0x112233FF + 0x33 + 1 + 9 + 1 + 7;
+
+    // 1. Canonical MIR lowering & MIR reference evaluation (zero Unsupported)
+    let prepared = prepare_program_for_codegen_with_hir(&prog, None, None, |_| Ok(())).unwrap();
+    let mir_prog = lower_program_to_ssa_mir(&prepared.program, &rep.mir.to_mir_hints());
+    taut_mir::verify_mir_program(&mir_prog).expect("D-37 MIR verify");
+    let f_kern = mir_prog
+        .functions
+        .iter()
+        .find(|f| f.name == "ptr_kernel")
+        .expect("ptr_kernel MIR");
+    assert!(!taut_mir::has_unsupported_inst(f_kern));
+    assert!(taut_mir::has_unsafe_mem_inst(f_kern));
+    let mir_val = eval_mir_fn(&mir_prog, "main", &[]).expect("MIR eval main");
+    assert_eq!(mir_val, taut_mir::MirValue::Int(expected));
+
+    // 2. Cranelift JIT single-source MIR lowering (fixes former AST MutPtr.of scalar divergence!)
+    {
+        let _guard = PERCEUS_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        taut_rt::perceus::reset_stats();
+        let jit = JitProgram::compile(&prog).expect("JIT compile D-37");
+        assert!(
+            jit.mir_lowered_fns.iter().any(|s| s == "write_i32"),
+            "expected write_i32 in JIT mir_lowered_fns: {:?}",
+            jit.mir_lowered_fns
+        );
+        assert!(
+            jit.mir_lowered_fns.iter().any(|s| s == "ptr_kernel"),
+            "expected ptr_kernel in JIT mir_lowered_fns: {:?}",
+            jit.mir_lowered_fns
+        );
+        let jit_val = jit.call_0("main").expect("JIT call main");
+        assert_eq!(jit_val, expected);
+        let stats = taut_rt::perceus::snapshot_stats();
+        assert_eq!(stats.live_objects, 0, "D-37 JIT leaked {} objects", stats.live_objects);
+    }
+
+    // 3. LLVM AOT single-source MIR lowering (-O2)
+    let mut opts = BuildOptions {
+        opt_level: "O2".into(),
+        ..Default::default()
+    };
+    opts.apply_verified_mir(&rep.mir);
+    let (_ir, llvm_stats) = emit_llvm_ir_with_mir_stats(&prog, &opts).unwrap();
+    assert!(
+        llvm_stats.lowered_from_mir.iter().any(|s| s == "write_i32"),
+        "expected write_i32 in LLVM lowered_from_mir: {:?}",
+        llvm_stats
+    );
+    assert!(
+        llvm_stats.lowered_from_mir.iter().any(|s| s == "ptr_kernel"),
+        "expected ptr_kernel in LLVM lowered_from_mir: {:?}",
+        llvm_stats
+    );
+    if has_clang() {
+        let bin = std::env::temp_dir().join(format!("taut_d37_3way_{}", std::process::id()));
+        let (_art, out) = compile_and_run_for_test(&prog, &bin, &opts).expect("LLVM AOT run D-37");
+        assert!(out.status.success(), "LLVM AOT D-37 failed: {:?}", out);
+        // Also verify exact return value via print in a tiny wrapper check
+        let print_src = format!(
+            "{}\n",
+            src.replace("pub fn main() Int {\n    ptr_kernel(7)\n}", "pub fn main() Unit {\n    print(ptr_kernel(7))\n}")
+        );
+        let pprog = parse(&print_src).unwrap();
+        let prep = check_program(&pprog);
+        assert!(prep.ok, "{:?}", prep.diagnostics);
+        let mut popts = BuildOptions {
+            opt_level: "O2".into(),
+            ..Default::default()
+        };
+        popts.apply_verified_mir(&prep.mir);
+        let pbin = std::env::temp_dir().join(format!("taut_d37_3way_p_{}", std::process::id()));
+        let (_part, pout) = compile_and_run_for_test(&pprog, &pbin, &popts).expect("LLVM AOT print");
+        assert!(pout.status.success());
+        let stdout = String::from_utf8_lossy(&pout.stdout);
+        assert_eq!(stdout.lines().next().unwrap_or("").trim(), expected.to_string());
+    }
+}

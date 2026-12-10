@@ -200,6 +200,66 @@ pub fn verify_mir_fn(f: &MirFunction) -> Result<(), Vec<MirVerifyError>> {
             for u in inst_uses(inst) {
                 let _ = check_dom(&mut errs, bi, use_pos, u, "instruction");
             }
+            match inst {
+                MirInst::AddrOfLocal {
+                    width_bytes,
+                    is_float,
+                    ..
+                } => {
+                    if !matches!(*width_bytes, 1 | 2 | 4 | 8)
+                        || (*is_float && !matches!(*width_bytes, 4 | 8))
+                    {
+                        errs.push(MirVerifyError {
+                            fn_name: f.name.clone(),
+                            block: bb.id,
+                            message: format!(
+                                "invalid AddrOfLocal width={} is_float={}",
+                                width_bytes, is_float
+                            ),
+                        });
+                    }
+                }
+                MirInst::MemLoad {
+                    width_bytes,
+                    is_float,
+                    is_bool,
+                    ..
+                } => {
+                    if !matches!(*width_bytes, 1 | 2 | 4 | 8)
+                        || (*is_float && *is_bool)
+                        || (*is_float && !matches!(*width_bytes, 4 | 8))
+                        || (*is_bool && *width_bytes != 1)
+                    {
+                        errs.push(MirVerifyError {
+                            fn_name: f.name.clone(),
+                            block: bb.id,
+                            message: format!(
+                                "invalid MemLoad width={} is_float={} is_bool={}",
+                                width_bytes, is_float, is_bool
+                            ),
+                        });
+                    }
+                }
+                MirInst::MemStore {
+                    width_bytes,
+                    is_float,
+                    ..
+                } => {
+                    if !matches!(*width_bytes, 1 | 2 | 4 | 8)
+                        || (*is_float && !matches!(*width_bytes, 4 | 8))
+                    {
+                        errs.push(MirVerifyError {
+                            fn_name: f.name.clone(),
+                            block: bb.id,
+                            message: format!(
+                                "invalid MemStore width={} is_float={}",
+                                width_bytes, is_float
+                            ),
+                        });
+                    }
+                }
+                _ => {}
+            }
         }
         let term_pos = bb.insts.len() + 1;
         match &bb.term {
@@ -393,6 +453,22 @@ pub fn inst_def(inst: &MirInst) -> Option<(MirVal, MirType)> {
         MirInst::ConstText { dst, .. } => Some((*dst, MirType::Text)),
         MirInst::ConstUnit { dst } => Some((*dst, MirType::Unit)),
         MirInst::LoadLocal { dst, ty, .. } => Some((*dst, *ty)),
+        MirInst::AddrOfLocal { dst, .. } => Some((*dst, MirType::Int)),
+        MirInst::MemLoad {
+            dst,
+            is_float,
+            is_bool,
+            ..
+        } => {
+            let ty = if *is_bool {
+                MirType::Bool
+            } else if *is_float {
+                MirType::Float
+            } else {
+                MirType::Int
+            };
+            Some((*dst, ty))
+        }
         MirInst::UnaryOp { dst, ty, .. } => Some((*dst, *ty)),
         MirInst::BinOp { dst, ty, .. } => Some((*dst, *ty)),
         MirInst::LoadIndex { dst, .. } => Some((*dst, MirType::Any)),
@@ -411,6 +487,7 @@ pub fn inst_def(inst: &MirInst) -> Option<(MirVal, MirType)> {
         MirInst::Unsupported { dst, .. } => Some((*dst, MirType::Any)),
         MirInst::StoreLocal { .. }
         | MirInst::StoreIndex { .. }
+        | MirInst::MemStore { .. }
         | MirInst::RcMove { .. }
         | MirInst::Trap { .. } => None,
     }
@@ -419,6 +496,8 @@ pub fn inst_def(inst: &MirInst) -> Option<(MirVal, MirType)> {
 pub fn inst_uses(inst: &MirInst) -> Vec<MirVal> {
     match inst {
         MirInst::StoreLocal { val, .. } => vec![*val],
+        MirInst::MemLoad { ptr, .. } => vec![*ptr],
+        MirInst::MemStore { ptr, val, .. } => vec![*ptr, *val],
         MirInst::UnaryOp { operand, .. } => vec![*operand],
         MirInst::BinOp { lhs, rhs, .. } => vec![*lhs, *rhs],
         MirInst::LoadIndex { target, index, .. } => vec![*target, *index],
@@ -445,6 +524,7 @@ pub fn inst_uses(inst: &MirInst) -> Vec<MirVal> {
         | MirInst::ConstText { .. }
         | MirInst::ConstUnit { .. }
         | MirInst::LoadLocal { .. }
+        | MirInst::AddrOfLocal { .. }
         | MirInst::RcMove { .. }
         | MirInst::Trap { .. }
         | MirInst::Unsupported { .. } => Vec::new(),

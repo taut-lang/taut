@@ -422,5 +422,18 @@
 - **Verification & Performance Parity Gates (`scripts/audit_rt_pal.py`)**:
   - Zero drift (`scripts/gen_rt_pal.py --check`), 12/12 OS×Arch `clang -O2 -c` clean compiles (PAL + Core ABI across `arm64/x86_64` × `darwin/linux/windows`), 4-thread concurrent `AtomicInt` + lock-free CAS FS + `Bytes`/`BytesSlice` COW + `Text` + `Cell` parity under AOT, Legacy C11 oracle, ASan+UBSan, and TSan (`live=0`), with measured A/B runtime latency **0.90×** (10% faster than legacy C11) and **1.00×** binary size parity.
 
+### D-37 · Single-Source Width-Typed Memory & Pointer MIR (`AddrOfLocal`, `MemLoad`, `MemStore`)
+- **Canonical Width-Typed Raw Memory Instructions in `taut-mir`**:
+  - Elevates scalar/pointer address-taking and width-typed memory access out of divergent per-backend AST handlers into three statically verified MIR instructions (`crates/taut-mir/src/lib.rs`, `verify.rs`, `lower/exprs.rs`):
+    * `MirInst::AddrOfLocal { dst, name, is_mut, width_bytes, signed, is_float }` (`Ptr.of(x)` / `MutPtr.of(x)` on addressable scalar/pointer locals or materialized scalar rvalues, preserving exact slot width/signedness and disabling unsafe RC moves/FBIP reuse).
+    * `MirInst::MemLoad { dst, ptr, width_bytes, signed, is_float, is_bool, volatile }` (`p.read()` / `p.read_volatile()` preserving exact pointee width `1 | 2 | 4 | 8`, signedness, float/bool tag, and volatility before pointer casts vanish).
+    * `MirInst::MemStore { ptr, val, width_bytes, is_float, volatile }` (`p.write(v)` / `p.write_volatile(v)`).
+  - Lowers `ExprKind::Unsafe(blk)`, pointer casts (`as Ptr[T]` / `as MutPtr[T]`), `ptr_is_null`, and `__ptr_add` directly in `taut-mir` without `MirInst::Unsupported`, while keeping buffer/`@ffi.repr(C)` pointers fail-closed on AST paths and raw-pointer aliasing fail-closed in pure M5 SMT (`MirVerifyOutcome::Unsupported`).
+- **Unified Multi-Backend Semantics & Elimination of Cranelift JIT Scalar `MutPtr.of` Divergence**:
+  - **`taut-mir::eval`**: Executes `AddrOfLocal`/`MemLoad`/`MemStore` over a 100% safe byte-addressable little-endian simulated stack (`MirStackMem`) with 8-byte redzones and frame-return deallocation (catching OOB & dangling pointer reads cleanly in safe Rust).
+  - **Cranelift JIT (`crates/taut-codegen/src/jit/mir_lower*.rs`) & LLVM AOT (`crates/taut-llvm/src/llvm_aot/mir_lower*.rs`)**: Both lower `AddrOfLocal`/`MemLoad`/`MemStore` directly from `taut-mir` with explicit stack-slot backing for address-taken locals and narrow `i8/i16/i32` sign/zero-extending `LoadLocal`, eliminating the former Cranelift JIT AST divergence where `MutPtr.of(scalar)` wrote into a detached temporary copy instead of the local variable.
+  - Gated by `taut-mir::passes::tests::d37_typed_memory_pointer_mir_lowering_verify_and_eval` and `taut-codegen/tests/mir_primary_parity.rs::d37_single_source_typed_memory_mir_3way_parity` (asserting 3-way MIR ↔ Cranelift JIT ↔ LLVM AOT `-O2` bit-exact parity, direct MIR lowering in both JIT and LLVM, and `live_objects == 0`).
+
+
 
 

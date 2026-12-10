@@ -1165,7 +1165,7 @@ pub fn classify_expr_kind(ek: &ExprKind) -> CapabilityRow {
         ExprKind::Unsafe(_) => CapabilityRow::new(
             "ExprKind", "Unsafe",
             C::full(), C::full(),
-            C::partial("unsafe FFI operations excluded from pure MIR soundness guarantees"),
+            C::partial("D-37 lowers unsafe blocks & typed memory ops to MIR; raw pointer aliasing excluded from pure M5 SMT"),
             C::na("explicitly marked unsafe boundary"),
             C::full(), C::full(), C::full(),
             C::partial("safe ops inside unsafe block verified"),
@@ -1420,7 +1420,7 @@ pub fn classify_unop(op: UnOp) -> CapabilityRow {
 pub const ALL_UNOPS: [UnOp; 3] = [UnOp::Neg, UnOp::Not, UnOp::BitNot];
 
 // =========================================================================
-// 10. Exhaustive `MirInst` (25 variants) & `MirTerminator` (4 variants)
+// 10. Exhaustive `MirInst` (29 variants) & `MirTerminator` (4 variants)
 // =========================================================================
 
 pub fn classify_mir_inst(inst: &MirInst) -> CapabilityRow {
@@ -1450,6 +1450,9 @@ pub fn classify_mir_inst(inst: &MirInst) -> CapabilityRow {
         MirInst::Call { .. } => CapabilityRow::new("MirInst", "Call", C::na("IR node"), C::full(), C::full(), C::na("IR"), C::full(), C::full(), C::full(), C::full(), C::na("call"), None),
         MirInst::MethodCall { .. } => CapabilityRow::new("MirInst", "MethodCall", C::na("IR node"), C::full(), C::full(), C::na("IR"), C::partial("desugared to Call"), C::partial("desugared to Call"), C::partial("desugared to Call"), C::full(), C::na("method call"), None),
         MirInst::RcMove { .. } => CapabilityRow::new("MirInst", "RcMove", C::na("IR node"), C::full(), C::na("RC lifetime annotation"), C::na("IR"), C::full(), C::full(), C::na("scalar Wasm"), C::na("memory management"), C::na("RC move"), None),
+        MirInst::AddrOfLocal { .. } => CapabilityRow::new("MirInst", "AddrOfLocal (D-37)", C::na("IR node"), C::full(), C::partial("raw stack address outside pure M5 SMT"), C::na("unsafe pointer boundary"), C::full(), C::full(), C::partial("Wasm AST fallback"), C::partial("raw memory outside scalar TV"), C::na("address-of"), None),
+        MirInst::MemLoad { .. } => CapabilityRow::new("MirInst", "MemLoad (D-37 width-typed)", C::na("IR node"), C::full(), C::partial("raw memory load outside pure M5 SMT"), C::na("unsafe pointer boundary"), C::full(), C::full(), C::partial("Wasm AST fallback"), C::partial("raw memory outside scalar TV"), C::na("raw load"), None),
+        MirInst::MemStore { .. } => CapabilityRow::new("MirInst", "MemStore (D-37 width-typed)", C::na("IR node"), C::full(), C::partial("raw memory store outside pure M5 SMT"), C::na("unsafe pointer boundary"), C::full(), C::full(), C::partial("Wasm AST fallback"), C::partial("raw memory outside scalar TV"), C::na("raw store"), None),
         MirInst::Trap { .. } => CapabilityRow::new("MirInst", "Trap (runtime unreachable/match trap)", C::na("IR node"), C::full(), C::full(), C::na("IR"), C::full(), C::full(), C::full(), C::full(), C::na("trap"), None),
         MirInst::Unsupported { .. } => CapabilityRow::new("MirInst", "Unsupported (Fail-Closed sentinel)", C::na("IR sentinel"), C::full(), C::full(), C::na("Fail-Closed sentinel"), C::na("never emitted"), C::na("never emitted"), C::na("never emitted"), C::na("Fail-Closed sentinel"), C::na("Fail-Closed sentinel"), None),
     }
@@ -1482,6 +1485,9 @@ pub(crate) fn all_mir_inst_samples() -> Vec<MirInst> {
         MirInst::Call { dst: v, callee: "f".into(), args: vec![], ty: MirType::Int },
         MirInst::MethodCall { dst: v, receiver: v, method: "m".into(), args: vec![], ty: MirType::Int, inout_slot: None, inout_field: None },
         MirInst::RcMove { var: "x".into(), node_id: Default::default() },
+        MirInst::AddrOfLocal { dst: v, name: "x".into(), is_mut: true, width_bytes: 8, signed: true, is_float: false },
+        MirInst::MemLoad { dst: v, ptr: v, width_bytes: 8, signed: true, is_float: false, is_bool: false, volatile: false },
+        MirInst::MemStore { ptr: v, val: v, width_bytes: 8, is_float: false, volatile: false },
         MirInst::Trap { reason: "trap".into() },
         MirInst::Unsupported { dst: v, reason: "sentinel".into() },
     ]
