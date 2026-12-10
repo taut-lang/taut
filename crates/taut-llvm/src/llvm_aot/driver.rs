@@ -14,6 +14,45 @@ pub fn has_clang() -> bool {
     false
 }
 
+/// Returns true when host-executable per-package `.o` incremental caching is valid.
+/// Both `split_by_package` (multi-unit IR emission) and `use_obj_cache` (clang object-list
+/// link mode) derive from this single predicate so multi-unit IR emission can never skip
+/// writing `tmp_ll` while the downstream link step falls back to `tmp_ll` (e.g. under
+/// `TAUT_SANITIZE` or PGO).
+fn can_use_host_obj_cache(
+    opts: &BuildOptions,
+    is_host_target: bool,
+    is_freestanding: bool,
+    emit_obj_only: bool,
+    sanitize_mode: Option<&str>,
+) -> bool {
+    !emit_obj_only
+        && opts.output_kind == OutputKind::Executable
+        && is_host_target
+        && !is_freestanding
+        && sanitize_mode.is_none()
+        && opts.pgo_gen.is_none()
+        && opts.pgo_use.is_none()
+}
+
+/// Returns true when whole-build `fastbin_v1` caching is sound for `opts` and `sanitize_mode`.
+fn can_use_fastbin_cache(
+    opts: &BuildOptions,
+    is_host_target: bool,
+    is_freestanding: bool,
+    emit_obj_only: bool,
+    sanitize_mode: Option<&str>,
+) -> bool {
+    can_use_host_obj_cache(
+        opts,
+        is_host_target,
+        is_freestanding,
+        emit_obj_only,
+        sanitize_mode,
+    ) && !opts.validate_lowering
+        && opts.emit_ll_path.is_none()
+}
+
 /// Compiles or reuses a cached native executable directly in place from the build cache
 /// (avoiding per-run binary copies and macOS ARM64 AMFI re-validation on warm hits!).
 /// Returns `(executable_path, is_temp_owned, artifact)`.
@@ -45,7 +84,24 @@ pub fn compile_cached_exec_path(
     let prog_bucket = taut_syntax::cache::bucket_slug(prog_stem, prog_primary);
     let fast_opt_tag = fast_opt_flag.trim_start_matches('-').to_ascii_lowercase();
     let exec_ext = if cfg!(windows) { "exe" } else { "out" };
-    if let Some(cd) = resolve_build_cache_dir(opts) {
+    let is_freestanding = opts
+        .resolved_target
+        .as_ref()
+        .is_some_and(|t| t.freestanding);
+    let is_host_target = opts
+        .resolved_target
+        .as_ref()
+        .map(|t| t.is_host())
+        .unwrap_or_else(|| opts.target_triple.is_none());
+    let sanitize_mode = resolve_sanitize_mode();
+    let allow_fastbin = can_use_fastbin_cache(
+        opts,
+        is_host_target,
+        is_freestanding,
+        false,
+        sanitize_mode.as_deref(),
+    );
+    if allow_fastbin && let Some(cd) = resolve_build_cache_dir(opts) {
         let _ = fs::create_dir_all(&cd);
         let fkey = compute_fast_whole_build_key(program, opts, fast_opt_flag);
         let stem = format!("fastbin_v1_{}_{}__{}", prog_bucket, fast_opt_tag, &fkey[..24]);
@@ -166,19 +222,26 @@ pub fn compile_with_options(
         .and_then(|e| e.to_str())
         .is_some_and(|e| e == "o" || e == "obj");
     // Content-addressed SHA-256 incremental object cache (respects TAUT_NO_CACHE=1 / TAUT_NO_DISK_CACHE=1).
-    // Resolve up-front: when caching is disabled (pure cold build), keep a single unified LLVM IR
-    // module with `internal` linkage so LLVM performs full intra-module -O3 inlining and skips
-    // spawning per-package `clang -c` subprocesses.
+    // Resolve up-front: when caching or sanitizers forbid per-package caching, keep a single unified
+    // LLVM IR module with `internal` linkage so LLVM performs full intra-module -O3 inlining and
+    // `tmp_ll` is guaranteed to exist for the single-file clang/sanitizer invocation.
+    let sanitize_mode = resolve_sanitize_mode();
     let cache_dir = resolve_build_cache_dir(opts);
-    let split_by_package = cache_dir.is_some()
-        && !opts.validate_lowering
-        && opts.output_kind == OutputKind::Executable
-        && is_host_target
-        && !is_freestanding
-        && !emit_obj_only_early
-        && opts.emit_ll_path.is_none()
-        && opts.pgo_gen.is_none()
-        && opts.pgo_use.is_none();
+    let allow_obj_cache = can_use_host_obj_cache(
+        opts,
+        is_host_target,
+        is_freestanding,
+        emit_obj_only_early,
+        sanitize_mode.as_deref(),
+    );
+    let allow_fastbin = can_use_fastbin_cache(
+        opts,
+        is_host_target,
+        is_freestanding,
+        emit_obj_only_early,
+        sanitize_mode.as_deref(),
+    );
+    let split_by_package = cache_dir.is_some() && allow_fastbin;
 
     let fast_opt_flag = if opts.optimize_size {
         "-Oz"
@@ -529,10 +592,6 @@ pub fn compile_with_options(
             .is_some_and(|e| e == "m" || e == "mm")
     });
 
-    let sanitize_mode: Option<String> = std::env::var("TAUT_SANITIZE")
-        .ok()
-        .map(|s| s.trim().to_string())
-        .filter(|s| !s.is_empty());
     let has_thin_lto_linker = cfg!(target_os = "macos")
         || (!windows_target
             && Command::new("ld.lld")
@@ -843,12 +902,11 @@ pub fn compile_with_options(
             // inside ONE single `std::thread::scope` so `rt.c` never stalls IR codegen!
             let mut compiled_ir_inputs: Vec<PathBuf> = Vec::new();
             let mut compiled_c_inputs: Vec<PathBuf> = Vec::new();
-            let use_obj_cache = !emit_obj_only
-                && opts.output_kind == OutputKind::Executable
-                && is_host_target
-                && sanitize_mode.is_none()
-                && opts.pgo_gen.is_none()
-                && opts.pgo_use.is_none();
+            let use_obj_cache = allow_obj_cache;
+            debug_assert!(
+                use_obj_cache || ir_units.len() == 1,
+                "multi-unit IR emission requires use_obj_cache=true so tmp_ll fallback is never invoked"
+            );
 
             if use_obj_cache {
                 // Precompute stable per-package logical buckets from canonical source file paths

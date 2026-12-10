@@ -598,9 +598,19 @@ fn run_tests_via_aot(
         let reason = if stderr.is_empty() {
             format!("exited with status {}", out.status)
         } else {
-            stderr.lines().next().unwrap_or("runtime failure").to_string()
+            stderr
+                .lines()
+                .map(str::trim)
+                .find(|l| !l.is_empty() && !l.chars().all(|c| c == '=' || c == '-'))
+                .unwrap_or("runtime failure")
+                .to_string()
         };
         eprintln!("  test {} ... FAILED ({})", selected[fail_idx], reason);
+        if stderr.lines().count() > 1 {
+            for line in stderr.lines().take(40) {
+                eprintln!("    {}", line);
+            }
+        }
         *total_failed += 1;
         start_idx = fail_idx + 1;
     }
