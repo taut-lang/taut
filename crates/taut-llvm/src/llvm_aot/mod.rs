@@ -486,12 +486,20 @@ pub fn compile_to_native_binary(
     compile_with_options(program, output_path, &opts)
 }
 
+pub(super) fn resolve_sanitize_mode() -> Option<String> {
+    std::env::var("TAUT_SANITIZE")
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+}
+
 fn runtime_c_templates_digest() -> &'static str {
     static DIGEST: std::sync::OnceLock<String> = std::sync::OnceLock::new();
     DIGEST.get_or_init(|| {
         sha256_hex_parts(&[
             env!("CARGO_PKG_VERSION").as_bytes(),
             taut_aot_runtime_c().as_bytes(),
+            taut_rt_src::RT_CORE_LLVM_IR_SRC.as_bytes(),
             taut_aot_systems_core_c().as_bytes(),
             TAUT_AOT_SYNC_C.as_bytes(),
             TAUT_AOT_NET_C.as_bytes(),
@@ -505,6 +513,16 @@ fn runtime_c_templates_digest() -> &'static str {
 }
 
 fn compute_fast_whole_build_key(program: &Program, opts: &BuildOptions, opt_flag: &str) -> String {
+    let sanitize_mode = resolve_sanitize_mode();
+    compute_fast_whole_build_key_with_sanitize(program, opts, opt_flag, sanitize_mode.as_deref())
+}
+
+fn compute_fast_whole_build_key_with_sanitize(
+    program: &Program,
+    opts: &BuildOptions,
+    opt_flag: &str,
+    sanitize_mode: Option<&str>,
+) -> String {
     let mut h = Sha256::new();
     h.update(b"fastbin-v1\x00");
     h.update(runtime_c_templates_digest().as_bytes());
@@ -512,7 +530,7 @@ fn compute_fast_whole_build_key(program: &Program, opts: &BuildOptions, opt_flag
     h.update(taut_verify::program_full_hash(program).as_bytes());
     h.update(b"\x00");
     let opts_sig = format!(
-        "opt={}|kind={:?}|dbg={}|size={}|strip={}|chk_ov={}|mir_ll={}|triple={:?}|rt={:?}|sysroot={:?}|linker={:?}|L={:?}|l={:?}|safe={:?}|noov={:?}|nesc={:?}|stack={:?}|lum={:?}|run_main={}|tests={:?}|no_rt={}",
+        "opt={}|kind={:?}|dbg={}|size={}|strip={}|chk_ov={}|mir_ll={}|triple={:?}|rt={:?}|sysroot={:?}|linker={:?}|L={:?}|l={:?}|safe={:?}|noov={:?}|nesc={:?}|stack={:?}|lum={:?}|run_main={}|tests={:?}|no_rt={}|san={}|pgo_gen={:?}|pgo_use={:?}",
         opt_flag,
         opts.output_kind,
         opts.debug_info,
@@ -534,6 +552,9 @@ fn compute_fast_whole_build_key(program: &Program, opts: &BuildOptions, opt_flag
         opts.force_run_stats_main,
         opts.test_harness_fns,
         opts.no_runtime,
+        sanitize_mode.unwrap_or(""),
+        opts.pgo_gen,
+        opts.pgo_use,
     );
     h.update(opts_sig.as_bytes());
     h.update(b"\x00");
@@ -752,5 +773,45 @@ enum DirectCallMode<'a> {
     Sret(&'a str),
     OptUnboxed,
 }
+
+#[cfg(test)]
+mod fastbin_key_tests {
+    use super::*;
+
+    #[test]
+    fn fastbin_key_incorporates_sanitize_mode_and_pgo() {
+        let prog = taut_syntax::parse("pub fn main() Int { 42 }\n").expect("parse");
+        let opts = BuildOptions::default();
+        let k_plain = compute_fast_whole_build_key_with_sanitize(&prog, &opts, "-O2", None);
+        let k_empty = compute_fast_whole_build_key_with_sanitize(&prog, &opts, "-O2", Some(""));
+        let k_asan = compute_fast_whole_build_key_with_sanitize(
+            &prog,
+            &opts,
+            "-O2",
+            Some("address,undefined"),
+        );
+        let k_tsan =
+            compute_fast_whole_build_key_with_sanitize(&prog, &opts, "-O2", Some("thread"));
+        assert_eq!(k_plain, k_empty);
+        assert_ne!(
+            k_plain, k_asan,
+            "fastbin key must change when TAUT_SANITIZE=address,undefined is enabled"
+        );
+        assert_ne!(
+            k_plain, k_tsan,
+            "fastbin key must change when TAUT_SANITIZE=thread is enabled"
+        );
+        assert_ne!(
+            k_asan, k_tsan,
+            "fastbin key must distinguish sanitizer modes"
+        );
+
+        let mut opts_pgo = opts.clone();
+        opts_pgo.pgo_gen = Some(PathBuf::from("/tmp/prof.profraw"));
+        let k_pgo = compute_fast_whole_build_key_with_sanitize(&prog, &opts_pgo, "-O2", None);
+        assert_ne!(k_plain, k_pgo, "fastbin key must distinguish PGO options");
+    }
+}
+
 
 
