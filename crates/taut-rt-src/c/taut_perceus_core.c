@@ -45,6 +45,10 @@
 #  endif
 #endif
 
+#ifndef TAUT_RT_CORE_GEN_H_INCLUDED
+#  include "taut_rt_core_gen.h"
+#endif
+
 #if defined(TAUT_TARGET_WASM32)
 void* memcpy(void* dst, const void* src, size_t n) {
     uint8_t* d = (uint8_t*)dst;
@@ -1781,12 +1785,14 @@ int64_t taut_list_push(int64_t ptr, int64_t val) {
         obj->len = old_len + 1;
         return ptr;
     }
-    int64_t new_cap = (old_len >= obj->cap) ? (obj->cap * 2) : (old_len + 4);
-    if (new_cap < old_len + 1) new_cap = old_len + 1;
-    if (new_cap < 8) new_cap = 8;
+    int64_t new_cap = (old_len >= obj->cap)
+        ? taut_rt_core_next_list_cap(obj->cap, old_len + 1)
+        : taut_rt_core_next_list_cap(0, (old_len + 4) > (old_len + 1) ? (old_len + 4) : (old_len + 1));
 #ifndef TAUT_NO_LIBC
     if (can_realloc) {
-        TautObj* grown = (TautObj*)realloc(obj, sizeof(TautObj) + (size_t)new_cap * sizeof(int64_t));
+        int64_t bytes = taut_rt_core_checked_alloc_bytes((int64_t)sizeof(TautObj), new_cap, (int64_t)sizeof(int64_t));
+        if (bytes < 0) abort();
+        TautObj* grown = (TautObj*)realloc(obj, (size_t)bytes);
         if (!grown) abort();
         grown->cap = new_cap;
         grown->fields[old_len] = val;
@@ -2302,12 +2308,12 @@ int64_t taut_list_extend(int64_t dst, int64_t src) {
 #endif
         return dst;
     }
-    int64_t new_cap = obj->cap * 2;
-    if (new_cap < new_len) new_cap = new_len;
-    if (new_cap < 8) new_cap = 8;
+    int64_t new_cap = taut_rt_core_next_list_cap(obj->cap, new_len);
 #ifndef TAUT_NO_LIBC
     if (can_realloc) {
-        TautObj* grown = (TautObj*)realloc(obj, sizeof(TautObj) + (size_t)new_cap * sizeof(int64_t));
+        int64_t bytes = taut_rt_core_checked_alloc_bytes((int64_t)sizeof(TautObj), new_cap, (int64_t)sizeof(int64_t));
+        if (bytes < 0) abort();
+        TautObj* grown = (TautObj*)realloc(obj, (size_t)bytes);
         if (!grown) abort();
         grown->cap = new_cap;
         grown->rc_mask = mask;

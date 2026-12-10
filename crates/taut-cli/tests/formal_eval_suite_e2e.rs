@@ -287,3 +287,54 @@ fn random_recursive_ast_5way_fuzzer_zero_divergences_and_zero_leaks() {
         stdout
     );
 }
+
+#[test]
+fn verified_rt_core_bootstrap_zero_drift_diff_and_lto_inlining_passes() {
+    let taut_bin = env!("CARGO_BIN_EXE_taut");
+    let root = repo_root();
+    let out = Command::new(python_bin())
+        .current_dir(&root)
+        .args([
+            "scripts/audit_rt_core_bootstrap.py",
+            "--taut-bin",
+            taut_bin,
+        ])
+        .output()
+        .expect("run audit_rt_core_bootstrap.py");
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        out.status.success(),
+        "audit_rt_core_bootstrap.py failed:\nstdout={}\nstderr={}",
+        stdout,
+        stderr
+    );
+    assert!(
+        stdout.contains("RT-Core Bootstrap Audit PASS: 9/9 verified kernels"),
+        "expected RT-Core Bootstrap Audit PASS, got:\n{}",
+        stdout
+    );
+}
+
+#[test]
+fn lean4_core_taut_mechanized_soundness_audit_passes() {
+    let root = repo_root();
+    let out = Command::new(python_bin())
+        .current_dir(&root)
+        .args(["scripts/audit_lean4_soundness.py"])
+        .output()
+        .expect("run audit_lean4_soundness.py");
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        out.status.success(),
+        "audit_lean4_soundness.py failed:\nstdout={}\nstderr={}",
+        stdout,
+        stderr
+    );
+    assert!(
+        stdout.contains("Lean 4 Core Taut Soundness Audit PASS"),
+        "expected Lean 4 Core Taut Soundness Audit PASS, got:\n{}",
+        stdout
+    );
+}

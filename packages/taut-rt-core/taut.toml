@@ -1,0 +1,5 @@
+[package]
+name = "taut-rt-core"
+version = "0.5.0"
+edition = "2026"
+description = "Formally verified zero-allocation (@mem.no_heap + @verify.checkfree + @verify.model_check) Taut runtime microkernel fused into C11 PAL via LLVM IR LTO."

@@ -382,11 +382,15 @@ const TAUT_AOT_FREESTANDING_EXT_C: &str = include_str!("../runtime/c/taut_freest
 pub fn taut_aot_freestanding_rt_c() -> &'static str {
     static COMBINED: std::sync::OnceLock<String> = std::sync::OnceLock::new();
     COMBINED.get_or_init(|| {
+        let rt_core_h = taut_rt_src::RT_CORE_GEN_H_SRC;
         let core = taut_rt_src::PERCEUS_CORE_C_SRC;
         let portable = taut_rt_src::PORTABLE_CORE_C_SRC;
-        let mut s =
-            String::with_capacity(core.len() + portable.len() + TAUT_AOT_FREESTANDING_EXT_C.len() + 192);
+        let mut s = String::with_capacity(
+            rt_core_h.len() + core.len() + portable.len() + TAUT_AOT_FREESTANDING_EXT_C.len() + 208,
+        );
         s.push_str("#define TAUT_TARGET_FREESTANDING 1\n#define TAUT_PERCEUS_CORE_INCLUDED 1\n#define TAUT_PORTABLE_CORE_INCLUDED 1\n");
+        s.push_str(rt_core_h);
+        s.push('\n');
         s.push_str(core);
         s.push_str("\n#define TAUT_PORTABLE_BUF 1\n");
         s.push_str(portable);

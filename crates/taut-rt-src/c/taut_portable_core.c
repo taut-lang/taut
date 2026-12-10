@@ -1134,8 +1134,8 @@ int64_t taut_bytes_push_u64_be(int64_t b, int64_t val) {
 
 int64_t taut_bytes_slice(int64_t owner, int64_t start, int64_t end) {
     int64_t olen = owner == 0 ? 0 : ((TautObj*)(uintptr_t)owner)->len;
-    int64_t st = start < 0 ? 0 : (start > olen ? olen : start);
-    int64_t en = end < st ? st : (end > olen ? olen : end);
+    int64_t st = taut_rt_core_clamp_slice_start(olen, start);
+    int64_t en = taut_rt_core_clamp_slice_end(olen, st, end);
     TautObj* sl = taut_rc_alloc_raw(11, 3, 3);
     sl->rc_mask = 1;
     sl->fields[0] = taut_rc_inc(owner);
@@ -1167,8 +1167,8 @@ int64_t taut_bytes_to_text(int64_t b) {
 int64_t taut_bytes_slice_to_text(int64_t b, int64_t start, int64_t end) {
     if (b == 0) return taut_text_new(0, 0);
     TautObj* hdr = (TautObj*)(uintptr_t)b;
-    int64_t st = start < 0 ? 0 : (start > hdr->len ? hdr->len : start);
-    int64_t en = end < 0 ? 0 : (end > hdr->len ? hdr->len : end);
+    int64_t st = taut_rt_core_clamp_slice_start(hdr->len, start);
+    int64_t en = taut_rt_core_clamp_slice_end(hdr->len, st, end);
     if (en <= st) return taut_text_new(0, 0);
     return taut_text_new((int64_t)(uintptr_t)((const uint8_t*)hdr->fields + st), en - st);
 }

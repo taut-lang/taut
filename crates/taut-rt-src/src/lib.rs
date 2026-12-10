@@ -34,6 +34,14 @@ pub mod abi {
     pub const RC_MASK_OVERFLOW: u64 = u64::MAX - 1;
 }
 
+/// Formally verified (`@mem.no_heap` + `@verify.checkfree` + `@verify.model_check`) Taut runtime
+/// microkernel C11 binding header auto-generated from `packages/taut-rt-core/rt_core.taut` (`D-32`).
+pub const RT_CORE_GEN_H_SRC: &str = include_str!("../c/taut_rt_core_gen.h");
+
+/// Formally verified target-neutral `alwaysinline` LLVM IR microkernel compiled directly from
+/// `packages/taut-rt-core/rt_core.taut` (`D-32`), fused into C11 PAL via ThinLTO with 0-cycle overhead.
+pub const RT_CORE_LLVM_IR_SRC: &str = include_str!("../ir/taut_rt_core.ll");
+
 /// Authoritative C11 Perceus RC core source shared between JIT (`taut-rt`) and LLVM AOT (`taut-llvm`).
 pub const PERCEUS_CORE_C_SRC: &str = include_str!("../c/taut_perceus_core.c");
 
