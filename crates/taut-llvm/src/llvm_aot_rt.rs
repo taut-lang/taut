@@ -6,9 +6,14 @@ const TAUT_AOT_CORE_EXT_C: &str = include_str!("../runtime/c/taut_aot_core.c");
 pub(crate) fn taut_aot_runtime_c() -> &'static str {
     static COMBINED: std::sync::OnceLock<String> = std::sync::OnceLock::new();
     COMBINED.get_or_init(|| {
+        let rt_core_h = taut_rt_src::RT_CORE_GEN_H_SRC;
         let core = taut_rt_src::PERCEUS_CORE_C_SRC;
         let portable = taut_rt_src::PORTABLE_CORE_C_SRC;
-        let mut s = String::with_capacity(core.len() + portable.len() + TAUT_AOT_CORE_EXT_C.len() + 96);
+        let mut s = String::with_capacity(
+            rt_core_h.len() + core.len() + portable.len() + TAUT_AOT_CORE_EXT_C.len() + 112,
+        );
+        s.push_str(rt_core_h);
+        s.push('\n');
         s.push_str(core);
         s.push_str("\n#define TAUT_PORTABLE_TEXT 1\n");
         s.push_str(portable);
@@ -23,8 +28,11 @@ pub(crate) fn taut_aot_runtime_c() -> &'static str {
 pub(crate) fn taut_aot_runtime_core_only_c() -> &'static str {
     static COMBINED: std::sync::OnceLock<String> = std::sync::OnceLock::new();
     COMBINED.get_or_init(|| {
+        let rt_core_h = taut_rt_src::RT_CORE_GEN_H_SRC;
         let core = taut_rt_src::PERCEUS_CORE_C_SRC;
-        let mut s = String::with_capacity(core.len() + TAUT_AOT_CORE_EXT_C.len() + 16);
+        let mut s = String::with_capacity(rt_core_h.len() + core.len() + TAUT_AOT_CORE_EXT_C.len() + 32);
+        s.push_str(rt_core_h);
+        s.push('\n');
         s.push_str(core);
         s.push('\n');
         s.push_str(TAUT_AOT_CORE_EXT_C);

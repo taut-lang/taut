@@ -22,11 +22,15 @@ const TAUT_WASM32_RUNTIME_EXT_C: &str = include_str!("../runtime/c/taut_wasm32_r
 fn taut_wasm32_runtime_c() -> &'static str {
     static COMBINED: std::sync::OnceLock<String> = std::sync::OnceLock::new();
     COMBINED.get_or_init(|| {
+        let rt_core_h = taut_rt_src::RT_CORE_GEN_H_SRC;
         let core = taut_rt_src::PERCEUS_CORE_C_SRC;
         let portable = taut_rt_src::PORTABLE_CORE_C_SRC;
-        let mut s =
-            String::with_capacity(core.len() + portable.len() + TAUT_WASM32_RUNTIME_EXT_C.len() + 160);
+        let mut s = String::with_capacity(
+            rt_core_h.len() + core.len() + portable.len() + TAUT_WASM32_RUNTIME_EXT_C.len() + 176,
+        );
         s.push_str("#define TAUT_TARGET_WASM32 1\n#define TAUT_PERCEUS_CORE_INCLUDED 1\n#define TAUT_PORTABLE_CORE_INCLUDED 1\n");
+        s.push_str(rt_core_h);
+        s.push('\n');
         s.push_str(core);
         s.push('\n');
         s.push_str(portable);

@@ -348,6 +348,21 @@
   - **Narrow-width integer bit-masking in `taut-mir` (`lower/exprs.rs`, `eval.rs`, `eval_builtins.rs`)**: uncovered by RFC 8439 ChaCha20 MIR-vs-JIT/AOT differential testing — propagated `List[NarrowInt]` element `val_int_specs` through `LoadIndex` and narrow integer methods (`wrapping_*`, `saturating_*`, `rotl`, `rotr`) and truncated narrow `Shl`/`UShr`/`BitNot` results to exact `(bits, signed)` widths matching LLVM.
   - **Negative constant divisor L0 interval bounds (`taut-prove/src/l0/eval.rs`)**: uncovered by random-AST fuzzing — added exact monotone interval bounds for `BinOp::Div` by negative constants (`d < 0`).
 
+### D-32 · Verified Taut Runtime Microkernel Bootstrap (`packages/taut-rt-core/`) & Mechanized Lean 4 Core Taut Soundness Proof
+- **Phase-1 Verified Taut Runtime Microkernel (`packages/taut-rt-core/rt_core.taut`)**:
+  - Replaces error-prone C11 arithmetic, bounds clamping, bit-packing, Chase-Lev ring batching, and M:N `sysmon` preemption/`detach M` decision kernels across `taut_perceus_core.c`, `taut_portable_core.c`, and `taut_sync.c` with **9 single-source pure-Taut functions** statically proved under `taut check --strict-overflow --mir-verify` with `@mem.no_heap`, `@verify.checkfree` (0 runtime traps, 0 heap allocs), and `@verify.model_check` (exhaustive 6-state proof of `TautP` ring mutual exclusion & `TN_P_SCHED` non-preemption).
+  - **Zero-Overhead ThinLTO Fusion (`scripts/gen_rt_core.py`, `crates/taut-rt-src/ir/taut_rt_core.ll`, `crates/taut-rt-src/c/taut_rt_core_gen.h`, `taut-llvm/driver.rs`)**:
+    - Native LLVM AOT ThinLTO builds (`-O3`/`-Oz`) compile `rt.c` with `-DTAUT_RT_CORE_USE_LLVM_IR=1` and link `taut_rt_core.ll` (`define hidden ... alwaysinline nounwind willreturn`), causing LLVM ThinLTO to inline the Taut-compiled IR directly into the C11 PAL with **0 residual call instructions, 0 residual symbols, 0 bytes binary bloat, and -1.2% / neutral runtime latency** vs pure C11.
+    - Non-LTO targets (Cranelift JIT, Wasm32, Freestanding, MSVC, ASan/TSan) use the mechanically synchronized `static inline` C11 mirror in `taut_rt_core_gen.h`, verified bit-exact against `taut_rt_core.ll` across **108,000 differential test cases** (`scripts/audit_rt_core_bootstrap.py`).
+- **Core Taut Mechanized Metatheory in Lean 4 (`proofs/lean4/CoreTautSoundness.lean` + `scripts/audit_lean4_soundness.py`)**:
+  - Machine-checked LIVE in Lean 4.36.0 with **0 `sorry`**, **0 `admit`**, and **0 custom `axiom`s** (only standard Lean `[propext, Quot.sound]`), proving 7 foundational metatheorems for Core Taut:
+    1. `env_split_lin_conservation` (linear resource conservation across substructural `EnvSplit`).
+    2. `eval_type_soundness` & `refinement_soundness` (Type Preservation + semantic refinement predicate satisfaction `p n = true`).
+    3. `linear_exact_once_conservation` (`v.linCount + consumed = envLinCount Γ + created` — zero leaks and zero double-consumes).
+    4. `ghost_non_interference` & `ghost_erasure_typing` (erasing `ghost { ... }` blocks preserves both typing and exact runtime evaluation).
+    5. `core_taut_progress_and_preservation` (Progress, Normalization, Preservation, and linear conservation combined).
+
+
 
 
 

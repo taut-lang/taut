@@ -201,7 +201,7 @@ jobs:
           ./target/release/taut check --emit-proofs "$proofs" tests/gpu/bounded_copy.taut
           ./target/release/taut verify-proofs "$proofs" --solver z3
           ./target/release/taut verify-proofs "$proofs" --solver cvc5
-      - name: Run Industry Formal Evaluation Suite (SV-COMP 89, 5-Way AOT & Random-AST Fuzzers, Mariposa, Corpus cvc5 Alethe, C11 Sanitizers D-31)
+      - name: Run Industry Formal Evaluation Suite (SV-COMP 89, 5-Way Fuzzers, Mariposa, Corpus cvc5 Alethe, C11 Sanitizers, RT-Core Bootstrap & Lean 4 D-32)
         run: |
           python3 scripts/eval_formal_benchmarks.py --check
           python3 scripts/fuzz_verify_soundness.py --seed 2026 --cases 60 --check-aot
@@ -210,6 +210,8 @@ jobs:
           python3 scripts/audit_mariposa_stability.py --seeds 42,101,2026,7919,99991
           python3 scripts/audit_alethe_coverage.py
           python3 scripts/audit_rt_sanitizers.py
+          python3 scripts/audit_rt_core_bootstrap.py
+          python3 scripts/audit_lean4_soundness.py
       - name: Execute generated shader cases against independent scalar results
         shell: bash
         run: |
@@ -1004,6 +1006,8 @@ jobs:
           python3 scripts/audit_mariposa_stability.py --seeds 42,101,2026,7919,99991
           python3 scripts/audit_alethe_coverage.py
           python3 scripts/audit_rt_sanitizers.py
+          python3 scripts/audit_rt_core_bootstrap.py
+          python3 scripts/audit_lean4_soundness.py
           python3 scripts/fuzz_verify_soundness.py --seed "${DAY_SEED}" --cases 300 --check-aot
           python3 scripts/fuzz_deep_compiler_5way.py --seed "${DAY_SEED}" --cases 80
           python3 scripts/fuzz_deep_compiler_5way.py --seed "$((DAY_SEED + 7919))" --cases 80 --skip-aot

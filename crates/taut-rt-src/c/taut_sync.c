@@ -1029,10 +1029,10 @@ int64_t taut_chan_select_n_timeout(const int64_t* chans, int64_t n, int64_t time
 #define TN_WAIT_BLOCKING      4
 
 static inline int64_t taut_wait_hint_timer(uint64_t deadline_ms) {
-    return (int64_t)(((uint64_t)TN_WAIT_TIMER << TN_WAIT_SHIFT) | (deadline_ms & TN_WAIT_PAYLOAD_MASK));
+    return taut_rt_core_pack_wait_hint((int64_t)TN_WAIT_TIMER, (int64_t)(deadline_ms & TN_WAIT_PAYLOAD_MASK));
 }
 static inline int64_t taut_wait_hint_blocking(int64_t req_ptr) {
-    return (int64_t)(((uint64_t)TN_WAIT_BLOCKING << TN_WAIT_SHIFT) | ((uint64_t)req_ptr & TN_WAIT_PAYLOAD_MASK));
+    return taut_rt_core_pack_wait_hint((int64_t)TN_WAIT_BLOCKING, (int64_t)((uint64_t)req_ptr & TN_WAIT_PAYLOAD_MASK));
 }
 
 /* 64-byte cache-line aligned unified task: executes BOTH sync closures AND stackless AsyncFrames! */
@@ -1238,7 +1238,7 @@ static inline int tn_deque_push_owner(TautP* w, TautTask* t) {
         w->cached_head = tn_atom_load_i64(&w->head, TN_ATOM_ACQUIRE);
         if (b - w->cached_head >= TN_DEQUE_CAP - 64) return 0;
     }
-    tn_atom_store_ptr(&w->ring[b & TN_DEQUE_MASK], t, TN_ATOM_RELAXED);
+    tn_atom_store_ptr(&w->ring[taut_rt_core_ring_slot(b)], t, TN_ATOM_RELAXED);
     tn_atom_store_i64(&w->tail, b + 1, TN_ATOM_RELEASE);
     return 1;
 }
@@ -1251,18 +1251,11 @@ static inline TautTask* tn_ring_take_batch(TautP* src, TautP* dst, int is_steal)
         if (avail <= 0) return NULL;
         int64_t take = 1;
         if (dst != NULL && avail > 1) {
-            if (is_steal) {
-                take = avail >= 32 ? TN_STEAL_BATCH : (avail > 16 ? 8 : 1);
-            } else {
-                take = avail > TN_STEAL_BATCH ? TN_STEAL_BATCH : avail;
-            }
-            int64_t free_priv = TN_STEAL_BATCH - dst->priv_count;
-            if (take - 1 > free_priv) take = free_priv + 1;
-            if (take < 1) take = 1;
+            take = taut_rt_core_ring_batch_take(avail, is_steal ? 1 : 0, TN_STEAL_BATCH, dst->priv_count);
         }
         TautTask* buf[TN_STEAL_BATCH];
         for (int64_t i = 0; i < take; i++) {
-            buf[i] = tn_atom_load_ptr(TautTask, &src->ring[(top + i) & TN_DEQUE_MASK], TN_ATOM_RELAXED);
+            buf[i] = tn_atom_load_ptr(TautTask, &src->ring[taut_rt_core_ring_slot(top + i)], TN_ATOM_RELAXED);
         }
         if (tn_atom_cas_i64(&src->head, &top, top + take, TN_ATOM_ACQ_REL, TN_ATOM_RELAXED)) {
             if (dst != NULL && take > 1) {
@@ -1983,8 +1976,13 @@ static void* tn_sysmon_loop(void* arg) {
             int32_t st = tn_atom_load_i32(&p->status, TN_ATOM_ACQUIRE);
             if (st == TN_P_SYSCALL) {
                 uint64_t sc_ns = tn_atom_load_u64(&p->syscall_start_ns, TN_ATOM_RELAXED);
-                if (sc_ns != 0 && now > sc_ns && (now - sc_ns) >= TN_ACTIVE_DETACH_NS) {
-                    tn_sysmon_detach_p(p, TN_P_SYSCALL);
+                if (sc_ns != 0 && now > sc_ns) {
+                    int64_t act = taut_rt_core_sysmon_action(
+                        TN_P_SYSCALL, 1, (int64_t)(now - sc_ns),
+                        (int64_t)TN_PREEMPT_QUANTUM_NS, (int64_t)TN_ACTIVE_DETACH_NS, (int64_t)TN_PASSIVE_DETACH_NS);
+                    if (act == TAUT_RT_CORE_SYSMON_DETACH_ACTIVE) {
+                        tn_sysmon_detach_p(p, TN_P_SYSCALL);
+                    }
                 }
             } else if (st == TN_P_USER) {
                 if (tn_atom_load_u32(&p->preempt_flag, TN_ATOM_RELAXED) != 0) {
@@ -1993,13 +1991,16 @@ static void* tn_sysmon_loop(void* arg) {
                 uint64_t ep = tn_atom_load_u64(&p->run_epoch, TN_ATOM_RELAXED);
                 uint64_t rs_ns = tn_atom_load_u64(&p->run_start_ns, TN_ATOM_RELAXED);
                 if (rs_ns != 0 && now > rs_ns) {
-                    uint64_t dur = now - rs_ns;
-                    if (ep == p->last_seen_epoch && dur >= TN_PASSIVE_DETACH_NS) {
+                    int64_t same_ep = (ep == p->last_seen_epoch) ? 1 : 0;
+                    int64_t act = taut_rt_core_sysmon_action(
+                        TN_P_USER, same_ep, (int64_t)(now - rs_ns),
+                        (int64_t)TN_PREEMPT_QUANTUM_NS, (int64_t)TN_ACTIVE_DETACH_NS, (int64_t)TN_PASSIVE_DETACH_NS);
+                    if (act == TAUT_RT_CORE_SYSMON_DETACH_PASSIVE) {
                         tn_sysmon_detach_p(p, TN_P_USER);
-                    } else if (ep == p->last_seen_epoch && dur >= TN_PREEMPT_QUANTUM_NS) {
+                    } else if (act == TAUT_RT_CORE_SYSMON_PREEMPT) {
                         tn_atom_store_u32(&p->preempt_flag, 1, TN_ATOM_RELAXED);
                         any_preempt = 1;
-                    } else if (ep != p->last_seen_epoch) {
+                    } else if (!same_ep) {
                         p->last_seen_epoch = ep;
                     }
                 }

@@ -6,6 +6,7 @@ fn main() {
     // 1. Unified C11 Runtime Core (Perceus RC + Portable Core + Systems Core + OS + Net/Reactor + Sync/M:N + SIMD)
     //    Single source of truth living in `crates/taut-rt-src/c/`, shared with LLVM AOT, Wasm32,
     //    and Bare-Metal Freestanding.
+    let rt_core_gen_h = "../taut-rt-src/c/taut_rt_core_gen.h";
     let perceus_core = "../taut-rt-src/c/taut_perceus_core.c";
     let portable_core = "../taut-rt-src/c/taut_portable_core.c";
     let systems_core = "../taut-rt-src/c/taut_systems_core.c";
@@ -15,6 +16,7 @@ fn main() {
     let simd_core = "../taut-rt-src/c/taut_simd_rt.c";
     let http_core = "../taut-rt-src/c/taut_http.c";
     for src in [
+        rt_core_gen_h,
         perceus_core,
         portable_core,
         systems_core,

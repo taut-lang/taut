@@ -1,0 +1,358 @@
+// Taut Verified Runtime Microkernel (`packages/taut-rt-core/rt_core.taut`, D-32)
+//
+// Single source of truth for Taut's formally verified runtime arithmetic, slice bounds,
+// Chase-Lev SPMC ring batching, wire-level wait-hint bit-packing, and M:N `sysmon`
+// preemption / `detach M` ownership transition decisions.
+//
+// Guarantees enforced statically by `taut check --strict-overflow --mir-verify`:
+//   1. `@mem.no_heap`: ZERO heap allocations across every runtime microkernel helper.
+//   2. `@verify.checkfree`: ZERO runtime overflow/bounds/shift traps emitted in LLVM IR.
+//   3. `@verify.model_check`: Exhaustive safety proof of the `TautP` ownership state machine
+//      (`TN_P_IDLE / SCHED / USER / SYSCALL / HANDOFF`) preventing dual-M ring access.
+//   4. Zero-overhead LTO inlining: compiled directly to `alwaysinline` LLVM IR (`taut_rt_core.ll`)
+//      and a mechanically derived, QF_BV-verified C11 inline mirror (`taut_rt_core_gen.h`).
+//
+// License: MIT (Copyright (c) 2026 cpunion)
+
+import std.verify
+import std.mem
+import std.ffi
+
+pub const MAX_LIST_CAP Int = 268435456
+pub const MAX_ALLOC_BYTES Int = 68719476736
+pub const DEQUE_MASK Int = 4095
+
+pub const P_IDLE Int = 0
+pub const P_SCHED Int = 1
+pub const P_USER Int = 2
+pub const P_SYSCALL Int = 3
+pub const P_HANDOFF Int = 4
+
+pub const SYSMON_NONE Int = 0
+pub const SYSMON_PREEMPT Int = 1
+pub const SYSMON_DETACH_ACTIVE Int = 2
+pub const SYSMON_DETACH_PASSIVE Int = 3
+
+/// CWE-190 overflow-safe List capacity growth (`taut_perceus_core.c`).
+/// Guarantees: `min_needed <= result`, `8 <= result <= MAX_LIST_CAP`, and 0 overflow traps.
+@mem.no_heap
+@verify.checkfree
+@ffi.export
+pub pure fn taut_rt_core_next_list_cap(cur_cap Int, min_needed Int) Int
+    requires 0 <= cur_cap && cur_cap <= 268435456
+    requires 1 <= min_needed && min_needed <= 268435456
+    ensures min_needed <= result && 8 <= result && result <= 268435456
+{
+    let doubled = if cur_cap >= 134217728 { 268435456 } else { cur_cap * 2 }
+    let grown = if doubled < min_needed { min_needed } else { doubled }
+    if grown < 8 { 8 } else { grown }
+}
+
+/// CWE-190 / CWE-680 overflow-safe heap byte-size calculation (`header_bytes + count * elem_size`).
+/// Returns `-1` on negative count or multiplication/addition overflow; never wraps silently.
+@mem.no_heap
+@verify.checkfree
+@ffi.export
+pub pure fn taut_rt_core_checked_alloc_bytes(header_bytes Int, count Int, elem_size Int) Int
+    requires 0 <= header_bytes && header_bytes <= 1024
+    requires 1 <= elem_size && elem_size <= 64
+    ensures result == -1 || (header_bytes <= result && result <= 68719476736)
+{
+    if count < 0 || count > 1073741800 {
+        -1
+    } else {
+        let payload = count * elem_size
+        let total = header_bytes + payload
+        if total > 68719476736 { -1 } else { total }
+    }
+}
+
+/// Bounds-safe start index clamp for `Bytes` / `Text` / `List` slices (`taut_portable_core.c`).
+@mem.no_heap
+@verify.checkfree
+@ffi.export
+pub pure fn taut_rt_core_clamp_slice_start(olen Int, start Int) Int
+    requires 0 <= olen
+    ensures 0 <= result && result <= olen
+{
+    if start < 0 {
+        0
+    } else if start > olen {
+        olen
+    } else {
+        start
+    }
+}
+
+/// Bounds-safe end index clamp for `Bytes` / `Text` / `List` slices (`taut_portable_core.c`).
+/// Guarantees `start_clamped <= result <= olen` so `result - start_clamped >= 0` never underflows.
+@mem.no_heap
+@verify.checkfree
+@ffi.export
+pub pure fn taut_rt_core_clamp_slice_end(olen Int, start_clamped Int, end_idx Int) Int
+    requires 0 <= olen
+    requires 0 <= start_clamped && start_clamped <= olen
+    ensures start_clamped <= result && result <= olen
+{
+    if end_idx < start_clamped {
+        start_clamped
+    } else if end_idx > olen {
+        olen
+    } else {
+        end_idx
+    }
+}
+
+/// Power-of-two ring slot masking for Chase-Lev / SPMC deque (`TN_DEQUE_CAP = 4096`, `taut_sync.c`).
+@mem.no_heap
+@verify.checkfree
+@ffi.export
+pub pure fn taut_rt_core_ring_slot(idx Int) Int
+    ensures 0 <= result && result <= 4095
+{
+    idx & 4095
+}
+
+/// Chase-Lev / SPMC batch take sizing (`tn_ring_take_batch` in `taut_sync.c`).
+/// Proves: `1 <= result <= avail` and `result - 1 <= max_batch - priv_count` (zero priv buffer OOB!).
+@mem.no_heap
+@verify.checkfree
+@ffi.export
+pub pure fn taut_rt_core_ring_batch_take(avail Int, is_steal Int, max_batch Int, priv_count Int) Int
+    requires 1 <= avail && avail <= 65536
+    requires 1 <= max_batch && max_batch <= 256
+    requires 0 <= priv_count && priv_count <= max_batch
+    ensures 1 <= result && result <= avail && result <= max_batch + 1
+    ensures (result - 1) + priv_count <= max_batch
+{
+    let raw = if avail == 1 {
+        1
+    } else if is_steal != 0 {
+        if avail >= 32 {
+            max_batch
+        } else if avail > 16 {
+            if max_batch < 8 { max_batch } else { 8 }
+        } else {
+            1
+        }
+    } else if avail > max_batch {
+        max_batch
+    } else {
+        avail
+    }
+    let free_priv = max_batch - priv_count
+    let capped = if raw - 1 > free_priv { free_priv + 1 } else { raw }
+    let bounded = if capped > avail { avail } else { capped }
+    if bounded < 1 { 1 } else { bounded }
+}
+
+/// Authoritative M:N `sysmon` decision kernel (`tn_sysmon_loop` in `taut_sync.c`).
+/// Statically proves:
+///   - `P_IDLE` (0), `P_SCHED` (1), and `P_HANDOFF` (4) NEVER trigger preempt or detach (`result == 0`)!
+///   - `P_SYSCALL` (3) with `elapsed_ns >= active_ns` triggers `SYSMON_DETACH_ACTIVE` (2).
+///   - `P_USER` (2) with same epoch & `elapsed_ns >= passive_ns` triggers `SYSMON_DETACH_PASSIVE` (3).
+///   - `P_USER` (2) with same epoch & `preempt_ns <= elapsed_ns < passive_ns` triggers `SYSMON_PREEMPT` (1).
+@mem.no_heap
+@verify.checkfree
+@ffi.export
+pub pure fn taut_rt_core_sysmon_action(
+    status Int,
+    same_epoch Int,
+    elapsed_ns Int,
+    preempt_ns Int,
+    active_ns Int,
+    passive_ns Int
+) Int
+    requires 0 <= status && status <= 4
+    requires 0 <= elapsed_ns
+    requires 0 < preempt_ns && preempt_ns < passive_ns
+    requires 0 < active_ns
+    ensures 0 <= result && result <= 3
+    ensures (status == 0 || status == 1 || status == 4) => result == 0
+    ensures (status == 3 && elapsed_ns >= active_ns) => result == 2
+    ensures (status == 2 && same_epoch != 0 && elapsed_ns >= passive_ns) => result == 3
+{
+    if status == 3 {
+        if elapsed_ns >= active_ns { 2 } else { 0 }
+    } else if status == 2 {
+        if same_epoch != 0 {
+            if elapsed_ns >= passive_ns {
+                3
+            } else if elapsed_ns >= preempt_ns {
+                1
+            } else {
+                0
+            }
+        } else {
+            0
+        }
+    } else {
+        0
+    }
+}
+
+/// Wire-compatible 64-bit `TN_WAIT_*` hint packer (`tag` in bits 62..56, `payload` in bits 55..0).
+/// Proves zero bitfield overlap and exact bit-level invertibility via L0Fast `pack_bits`!
+@mem.no_heap
+@verify.checkfree
+@ffi.export
+pub pure fn taut_rt_core_pack_wait_hint(tag Int, payload Int) Int
+    requires 0 <= tag && tag <= 127
+    requires 0 <= payload && payload <= 72057594037927935
+    ensures ((result >> 56) & 127) == tag
+    ensures (result & 72057594037927935) == payload
+{
+    (tag << 56) | payload
+}
+
+@mem.no_heap
+@verify.checkfree
+@ffi.export
+pub pure fn taut_rt_core_unpack_wait_tag(hint Int) Int
+    requires 0 <= hint
+    ensures 0 <= result && result <= 127
+{
+    (hint >> 56) & 127
+}
+
+// =========================================================================
+// Exhaustive Model-Checked Proof of `TautP` Ownership Protocol (`taut_sync.c`)
+// =========================================================================
+// Proves that across ALL possible interleavings of M_old, sysmon, and M_new:
+//   1. Mutual Exclusion of P's Chase-Lev ring: M_old and M_new NEVER both hold ring ownership!
+//   2. Non-Preemption in `P_SCHED`: sysmon NEVER steals P while M_old is mutating P's ring!
+//   3. No dual ownership with `sysmon`: while `sysmon_holds_p`, neither M_old nor M_new owns P's ring!
+
+pub enum PmEv {
+    MOldEnterUser
+    MOldEnterSyscall
+    MOldReclaimFromUser
+    MOldReclaimFromSyscall
+    MOldParkIdle
+    SysmonDetachUser
+    SysmonDetachSyscall
+    SysmonHandoffToMNew
+    MNewParkIdle
+    MOldClaimIdle
+}
+
+pub enum PmRej {
+    Blocked
+}
+
+pub record PmState {
+    status Int
+    m_old_ring Bool
+    m_new_ring Bool
+    sysmon_holds Bool
+    where 0 <= status && status <= 4
+}
+
+pub pure fn init_pm_state() PmState {
+    PmState {
+        status = 1,
+        m_old_ring = true,
+        m_new_ring = false,
+        sysmon_holds = false
+    }
+}
+
+pub pure fn pm_evs(s PmState) List[PmEv] {
+    [
+        MOldEnterUser,
+        MOldEnterSyscall,
+        MOldReclaimFromUser,
+        MOldReclaimFromSyscall,
+        MOldParkIdle,
+        SysmonDetachUser,
+        SysmonDetachSyscall,
+        SysmonHandoffToMNew,
+        MNewParkIdle,
+        MOldClaimIdle
+    ]
+}
+
+pub pure fn inv_pm_ring_mutex(s PmState) Bool {
+    !(s.m_old_ring && s.m_new_ring)
+        && !(s.sysmon_holds && s.m_old_ring)
+        && !(s.sysmon_holds && s.m_new_ring)
+}
+
+pub pure fn inv_pm_sched_exclusivity(s PmState) Bool {
+    (s.status != 1) || ((s.m_old_ring || s.m_new_ring) && !s.sysmon_holds)
+}
+
+@verify.model_check(
+    name = "taut_rt_core_pm_ownership_safety",
+    init = init_pm_state,
+    events = pm_evs,
+    invariants = [inv_pm_ring_mutex, inv_pm_sched_exclusivity],
+    max_states = 256
+)
+impl StateMachine for PmState {
+    type Event = PmEv
+    type Rejection = PmRej
+
+    pub pure fn step(self, ev PmEv) Result[PmState, PmRej] {
+        match ev {
+            MOldEnterUser => if self.status == 1 && self.m_old_ring {
+                Ok(PmState { ..self, status = 2, m_old_ring = false })
+            } else { Err(Blocked) }
+            MOldEnterSyscall => if self.status == 2 && !self.m_old_ring && !self.m_new_ring && !self.sysmon_holds {
+                Ok(PmState { ..self, status = 3 })
+            } else { Err(Blocked) }
+            MOldReclaimFromUser => if self.status == 2 && !self.m_new_ring && !self.sysmon_holds {
+                Ok(PmState { ..self, status = 1, m_old_ring = true })
+            } else { Err(Blocked) }
+            MOldReclaimFromSyscall => if self.status == 3 && !self.m_new_ring && !self.sysmon_holds {
+                Ok(PmState { ..self, status = 1, m_old_ring = true })
+            } else { Err(Blocked) }
+            MOldParkIdle => if self.status == 1 && self.m_old_ring {
+                Ok(PmState { ..self, status = 0, m_old_ring = false })
+            } else { Err(Blocked) }
+            // Mirrors CAS(P_USER -> P_HANDOFF) gated by `taut_rt_core_sysmon_action == 3`
+            SysmonDetachUser => if self.status == 2
+                && taut_rt_core_sysmon_action(2, 1, 10000000, 500000, 2000000, 10000000) == 3 {
+                Ok(PmState { ..self, status = 4, m_old_ring = false, sysmon_holds = true })
+            } else { Err(Blocked) }
+            // Mirrors CAS(P_SYSCALL -> P_HANDOFF) gated by `taut_rt_core_sysmon_action == 2`
+            SysmonDetachSyscall => if self.status == 3
+                && taut_rt_core_sysmon_action(3, 1, 2000000, 500000, 2000000, 10000000) == 2 {
+                Ok(PmState { ..self, status = 4, m_old_ring = false, sysmon_holds = true })
+            } else { Err(Blocked) }
+            // Mirrors `tn_handoff_p_to_m`: transfers exclusive ring ownership from sysmon to M_new
+            SysmonHandoffToMNew => if self.status == 4 && self.sysmon_holds {
+                Ok(PmState { ..self, status = 1, m_new_ring = true, sysmon_holds = false })
+            } else { Err(Blocked) }
+            MNewParkIdle => if self.status == 1 && self.m_new_ring {
+                Ok(PmState { ..self, status = 0, m_new_ring = false })
+            } else { Err(Blocked) }
+            MOldClaimIdle => if self.status == 0 && !self.m_old_ring && !self.m_new_ring && !self.sysmon_holds {
+                Ok(PmState { ..self, status = 1, m_old_ring = true })
+            } else { Err(Blocked) }
+        }
+    }
+}
+
+pub fn main() Int {
+    assert taut_rt_core_next_list_cap(0, 1) == 8
+    assert taut_rt_core_next_list_cap(8, 9) == 16
+    assert taut_rt_core_next_list_cap(200000000, 200000001) == 268435456
+    assert taut_rt_core_checked_alloc_bytes(40, 16, 8) == 168
+    assert taut_rt_core_checked_alloc_bytes(40, -1, 8) == -1
+    assert taut_rt_core_checked_alloc_bytes(40, 2000000000, 64) == -1
+    assert taut_rt_core_clamp_slice_start(10, -5) == 0
+    assert taut_rt_core_clamp_slice_start(10, 99) == 10
+    assert taut_rt_core_clamp_slice_end(10, 4, 2) == 4
+    assert taut_rt_core_clamp_slice_end(10, 4, 99) == 10
+    assert taut_rt_core_ring_slot(4099) == 3
+    assert taut_rt_core_ring_batch_take(64, 1, 32, 0) == 32
+    assert taut_rt_core_ring_batch_take(64, 1, 32, 30) == 3
+    assert taut_rt_core_sysmon_action(1, 1, 99999999, 500000, 2000000, 10000000) == 0
+    assert taut_rt_core_sysmon_action(3, 1, 2000000, 500000, 2000000, 10000000) == 2
+    assert taut_rt_core_sysmon_action(2, 1, 10000000, 500000, 2000000, 10000000) == 3
+    assert taut_rt_core_sysmon_action(2, 1, 600000, 500000, 2000000, 10000000) == 1
+    let h = taut_rt_core_pack_wait_hint(3, 123456)
+    assert taut_rt_core_unpack_wait_tag(h) == 3
+    0
+}

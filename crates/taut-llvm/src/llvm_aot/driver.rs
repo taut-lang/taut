@@ -877,9 +877,11 @@ pub fn compile_with_options(
                     })
                     .collect();
 
-                // Single parallel compilation scope for `rt.c` + all IR units + all companion C/ObjC sources!
-                let (rt_res, ir_results, c_results): (
+                // Single parallel compilation scope for `rt.c` + verified `rt_core.ll` (ThinLTO) + all IR units + all companion C/ObjC sources!
+                let use_rt_core_lto = use_thin_lto && !use_tiny_scalar_rt && !is_freestanding;
+                let (rt_res, rt_core_res, ir_results, c_results): (
                     (PathBuf, bool, bool),
+                    Option<Result<(PathBuf, bool, bool), String>>,
                     Vec<Result<(PathBuf, bool, bool), String>>,
                     Vec<Result<(PathBuf, bool), String>>,
                 ) = std::thread::scope(|s| {
@@ -896,7 +898,8 @@ pub fn compile_with_options(
                     let rt_handle = s.spawn(move || -> (PathBuf, bool, bool) {
                         if let Some(cd) = cache_dir_ref {
                             let rt_key = sha256_hex_parts(&[
-                                b"rt-v3",
+                                b"rt-v4",
+                                if use_rt_core_lto { b"rtcore-lto" } else { b"rtcore-h" },
                                 rt_c_ref.as_bytes(),
                                 flags_sig_ref.as_bytes(),
                             ]);
@@ -913,6 +916,9 @@ pub fn compile_with_options(
                             let rt_tmp_obj = cd.join(format!("rt_tmp_{}_{}.o", pid, seq));
                             let mut crt = Command::new("clang");
                             crt.arg(rt_opt_flag).arg("-c");
+                            if use_rt_core_lto {
+                                crt.arg("-DTAUT_RT_CORE_USE_LLVM_IR=1");
+                            }
                             if use_gc_sections {
                                 crt.args(["-ffunction-sections", "-fdata-sections"]);
                             }
@@ -941,6 +947,9 @@ pub fn compile_with_options(
                             let rt_tmp_obj = std::env::temp_dir().join(format!("taut_rt_obj_{}_{}.o", pid, seq));
                             let mut crt = Command::new("clang");
                             crt.arg(rt_opt_flag).arg("-c");
+                            if use_rt_core_lto {
+                                crt.arg("-DTAUT_RT_CORE_USE_LLVM_IR=1");
+                            }
                             if use_gc_sections {
                                 crt.args(["-ffunction-sections", "-fdata-sections"]);
                             }
@@ -963,6 +972,80 @@ pub fn compile_with_options(
                                 (tmp_rt_ref.clone(), false, false)
                             }
                         }
+                    });
+
+                    let rt_core_handle = use_rt_core_lto.then(|| {
+                        s.spawn(move || -> Result<(PathBuf, bool, bool), String> {
+                            let rc_ir = taut_rt_src::RT_CORE_LLVM_IR_SRC;
+                            let rckey = sha256_hex_parts(&[
+                                b"rtcore-ll-v1",
+                                rc_ir.as_bytes(),
+                                flags_sig_ref.as_bytes(),
+                            ]);
+                            if let Some(cd) = cache_dir_ref {
+                                let cached_o = cd.join(format!(
+                                    "rtcore_{}__{}.o",
+                                    flags_tag_ref,
+                                    &rckey[..24]
+                                ));
+                                if cached_o.is_file() {
+                                    taut_syntax::cache::touch_if_stale(&cached_o);
+                                    return Ok((cached_o, true, false));
+                                }
+                                let tmp_ll_p = cd.join(format!("rtcore_tmp_{}_{}.ll", pid, seq));
+                                let tmp_o_p = cd.join(format!("rtcore_tmp_{}_{}.o", pid, seq));
+                                fs::write(&tmp_ll_p, rc_ir).map_err(|e| e.to_string())?;
+                                let mut cu = Command::new("clang");
+                                cu.arg(opt_flag).arg("-c").arg("-Wno-override-module").arg("-flto=thin");
+                                if use_gc_sections {
+                                    cu.args(["-ffunction-sections", "-fdata-sections"]);
+                                }
+                                for ta in target_args_ref {
+                                    cu.arg(ta);
+                                }
+                                if let Some(sr) = sysroot_ref {
+                                    cu.arg("--sysroot").arg(sr);
+                                }
+                                cu.args([tmp_ll_p.to_str().unwrap(), "-o", tmp_o_p.to_str().unwrap()]);
+                                let ou = cu.output().map_err(|e| format!("failed to invoke LLVM clang -c (rt_core): {}", e))?;
+                                let _ = fs::remove_file(&tmp_ll_p);
+                                if !ou.status.success() {
+                                    let _ = fs::remove_file(&tmp_o_p);
+                                    return Err(format!(
+                                        "LLVM clang -c (verified rt_core.ll) failed:\n{}",
+                                        String::from_utf8_lossy(&ou.stderr)
+                                    ));
+                                }
+                                let _ = fs::rename(&tmp_o_p, &cached_o);
+                                Ok((cached_o, false, false))
+                            } else {
+                                let tmp_ll_p = std::env::temp_dir().join(format!("taut_rtcore_{}_{}.ll", pid, seq));
+                                let tmp_o_p = std::env::temp_dir().join(format!("taut_rtcore_{}_{}.o", pid, seq));
+                                fs::write(&tmp_ll_p, rc_ir).map_err(|e| e.to_string())?;
+                                let mut cu = Command::new("clang");
+                                cu.arg(opt_flag).arg("-c").arg("-Wno-override-module").arg("-flto=thin");
+                                if use_gc_sections {
+                                    cu.args(["-ffunction-sections", "-fdata-sections"]);
+                                }
+                                for ta in target_args_ref {
+                                    cu.arg(ta);
+                                }
+                                if let Some(sr) = sysroot_ref {
+                                    cu.arg("--sysroot").arg(sr);
+                                }
+                                cu.args([tmp_ll_p.to_str().unwrap(), "-o", tmp_o_p.to_str().unwrap()]);
+                                let ou = cu.output().map_err(|e| format!("failed to invoke LLVM clang -c (rt_core): {}", e))?;
+                                let _ = fs::remove_file(&tmp_ll_p);
+                                if !ou.status.success() {
+                                    let _ = fs::remove_file(&tmp_o_p);
+                                    return Err(format!(
+                                        "LLVM clang -c (verified rt_core.ll) failed:\n{}",
+                                        String::from_utf8_lossy(&ou.stderr)
+                                    ));
+                                }
+                                Ok((tmp_o_p, false, true))
+                            }
+                        })
                     });
 
                     let mut ir_handles = Vec::with_capacity(ir_units.len());
@@ -1126,9 +1209,10 @@ pub fn compile_with_options(
                     }
 
                     let rt_r = rt_handle.join().unwrap_or_else(|_| (tmp_rt_ref.clone(), false, false));
+                    let rt_core_r = rt_core_handle.map(|h| h.join().unwrap_or_else(|_| Err("rt_core compile thread panicked".into())));
                     let ir_r = ir_handles.into_iter().map(|h| h.join().unwrap_or_else(|_| Err("unit compile thread panicked".into()))).collect();
                     let c_r = c_handles.into_iter().map(|h| h.join().unwrap_or_else(|_| Err("csrc compile thread panicked".into()))).collect();
-                    (rt_r, ir_r, c_r)
+                    (rt_r, rt_core_r, ir_r, c_r)
                 });
 
                 let (rt_path, rt_was_cached, rt_is_tmp) = rt_res;
@@ -1140,6 +1224,18 @@ pub fn compile_with_options(
                 }
                 if rt_is_tmp {
                     temp_objs_to_clean.push(rt_input_path.clone());
+                }
+                if let Some(rc_item) = rt_core_res {
+                    let (obj_p, was_cached, is_tmp) = rc_item?;
+                    if was_cached {
+                        cached_objects += 1;
+                    } else {
+                        compiled_objects += 1;
+                    }
+                    if is_tmp {
+                        temp_objs_to_clean.push(obj_p.clone());
+                    }
+                    compiled_c_inputs.push(obj_p);
                 }
 
                 for item in ir_results {
