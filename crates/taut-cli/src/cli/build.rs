@@ -957,10 +957,19 @@ pub(crate) fn cmd_build_aot(args: &[String]) -> ExitCode {
         println!("Emitted Go cgo bindings -> `{}`", p.display());
     }
     opts.apply_verified_mir(&report.mir);
-    let t_mir = std::time::Instant::now();
-    let ssa_mir = taut_mir::lower_program_to_ssa_mir(&prog, &report.mir.to_mir_hints());
-    let mir_lower_ms = t_mir.elapsed().as_secs_f64() * 1000.0;
-    opts.apply_ssa_mir(&ssa_mir);
+    // Defer SSA MIR lowering into `ir_module` on `fastbin_cache=MISS` unless explicitly needed up front
+    // (`--emit-mir` or `--export-langs`), avoiding wasted lowering on warm whole-build cache hits
+    // and preventing duplicate lowering on cold builds.
+    let mut mir_lower_ms = 0.0_f64;
+    let eager_ssa_mir = if emit_mir.is_some() || export_langs.is_some() {
+        let t_mir = std::time::Instant::now();
+        let m = taut_mir::lower_program_to_ssa_mir(&prog, &report.mir.to_mir_hints());
+        mir_lower_ms = t_mir.elapsed().as_secs_f64() * 1000.0;
+        opts.apply_ssa_mir(&m);
+        Some(m)
+    } else {
+        None
+    };
 
     if let Some(exp_spec) = &export_langs {
         let out_dir = export_dir
@@ -989,7 +998,8 @@ pub(crate) fn cmd_build_aot(args: &[String]) -> ExitCode {
                 let _ = fs::create_dir_all(parent);
             }
         }
-        let _ = fs::write(p, taut_mir::format_mir(&ssa_mir));
+        let ssa_mir_ref = eager_ssa_mir.as_ref().expect("eager_ssa_mir computed for --emit-mir");
+        let _ = fs::write(p, taut_mir::format_mir(ssa_mir_ref));
         println!("Emitted Taut SSA/CFG MIR -> `{}`", p.display());
     }
     if backend_spec == "kova" {
@@ -1109,20 +1119,26 @@ pub(crate) fn cmd_build_aot(args: &[String]) -> ExitCode {
             p.display()
         );
     }
-    let gpu_analysis = report.mir.gpu_analysis();
-    if [&emit_msl, &emit_cuda, &emit_stablehlo, &emit_wgsl, &emit_webgpu, &emit_spirv_glsl].iter().any(|p| p.is_some()) {
-        if let Err(error) = taut_gpu::gpu_shader::validate_graph_export_precision(&gpu_analysis) {
+    let needs_gpu_export = [&emit_msl, &emit_cuda, &emit_stablehlo, &emit_wgsl, &emit_webgpu, &emit_spirv_glsl]
+        .iter()
+        .any(|p| p.is_some());
+    let gpu_analysis = if needs_gpu_export {
+        let ga = report.mir.gpu_analysis();
+        if let Err(error) = taut_gpu::gpu_shader::validate_graph_export_precision(&ga) {
             eprintln!("{error}");
             return ExitCode::from(1);
         }
-    }
+        Some(ga)
+    } else {
+        None
+    };
     if let Some(p) = &emit_msl {
         if let Some(parent) = p.parent() {
             if !parent.as_os_str().is_empty() {
                 let _ = fs::create_dir_all(parent);
             }
         }
-        let msl = taut_gpu::gpu_shader::emit_msl(&prog, &gpu_analysis);
+        let msl = taut_gpu::gpu_shader::emit_msl(&prog, gpu_analysis.as_ref().unwrap());
         let _ = fs::write(p, &msl);
         println!("Emitted Apple Metal MSL ({} bytes) -> `{}`", msl.len(), p.display());
     }
@@ -1132,7 +1148,7 @@ pub(crate) fn cmd_build_aot(args: &[String]) -> ExitCode {
                 let _ = fs::create_dir_all(parent);
             }
         }
-        let wgsl = match taut_gpu::gpu_shader::emit_wgsl(&prog, &gpu_analysis) {
+        let wgsl = match taut_gpu::gpu_shader::emit_wgsl(&prog, gpu_analysis.as_ref().unwrap()) {
             Ok(source) => source,
             Err(error) => { eprintln!("{error}"); return ExitCode::from(1); }
         };
@@ -1145,7 +1161,7 @@ pub(crate) fn cmd_build_aot(args: &[String]) -> ExitCode {
                 let _ = fs::create_dir_all(parent);
             }
         }
-        let cuda = taut_gpu::gpu_shader::emit_cuda(&prog, &gpu_analysis);
+        let cuda = taut_gpu::gpu_shader::emit_cuda(&prog, gpu_analysis.as_ref().unwrap());
         let _ = fs::write(p, &cuda);
         println!("Emitted NVIDIA CUDA C++/PTX ({} bytes) -> `{}`", cuda.len(), p.display());
     }
@@ -1155,7 +1171,7 @@ pub(crate) fn cmd_build_aot(args: &[String]) -> ExitCode {
                 let _ = fs::create_dir_all(parent);
             }
         }
-        let glsl = taut_gpu::gpu_shader::emit_spirv_glsl(&prog, &gpu_analysis);
+        let glsl = taut_gpu::gpu_shader::emit_spirv_glsl(&prog, gpu_analysis.as_ref().unwrap());
         let _ = fs::write(p, &glsl);
         println!("Emitted Vulkan 1.3 GLSL/SPIR-V ({} bytes) -> `{}`", glsl.len(), p.display());
     }
@@ -1165,7 +1181,7 @@ pub(crate) fn cmd_build_aot(args: &[String]) -> ExitCode {
                 let _ = fs::create_dir_all(parent);
             }
         }
-        let mlir = match taut_gpu::gpu_shader::emit_stablehlo(&prog, &gpu_analysis) {
+        let mlir = match taut_gpu::gpu_shader::emit_stablehlo(&prog, gpu_analysis.as_ref().unwrap()) {
             Ok(mlir) => mlir,
             Err(error) => { eprintln!("{error}"); return ExitCode::from(1); }
         };
@@ -1198,7 +1214,7 @@ pub(crate) fn cmd_build_aot(args: &[String]) -> ExitCode {
                 let _ = fs::create_dir_all(parent);
             }
         }
-        let mjs = match taut_gpu::gpu_shader::emit_webgpu_host_mjs(&prog, &gpu_analysis) {
+        let mjs = match taut_gpu::gpu_shader::emit_webgpu_host_mjs(&prog, gpu_analysis.as_ref().unwrap()) {
             Ok(source) => source,
             Err(error) => { eprintln!("{error}"); return ExitCode::from(1); }
         };

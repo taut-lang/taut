@@ -855,31 +855,11 @@ impl CheckerCtx {
                 inferred_ens.extend(rel_ens);
 
                 if !inferred_ens.is_empty() {
-                    if let Some(af) = Arc::make_mut(&mut self.all_fns).get_mut(&f.name) {
-                        if af.span == f.span {
-                            af.ensures.extend(inferred_ens.clone());
-                        }
-                    }
-                    if let Some(ov) = Arc::make_mut(&mut self.fn_overloads).get_mut(&f.name) {
-                        for cand in ov.iter_mut() {
-                            if cand.span == f.span {
-                                cand.ensures.extend(inferred_ens.clone());
-                            }
-                        }
-                    }
+                    self.cur_inferred_ensures.extend(inferred_ens.clone());
                     // Drop `env` first so `Arc::strong_count == 1` and `Arc::make_mut` mutates in-place (zero clone!).
                     drop(env);
-                    if let Some(pf) = Arc::make_mut(&mut self.pure_fns).get_mut(&f.name) {
-                        if pf.span == f.span {
-                            pf.ensures.extend(inferred_ens.clone());
-                        }
-                    }
-                    if let Some(pov) = Arc::make_mut(&mut self.pure_fn_overloads).get_mut(&f.name) {
-                        for cand in pov.iter_mut() {
-                            if cand.span == f.span {
-                                cand.ensures.extend(inferred_ens.clone());
-                            }
-                        }
+                    if !self.is_worker {
+                        self.apply_phase1_inferred_ensures(f, &inferred_ens);
                     }
                     if let Some((lo, hi)) = inferred_interval {
                         if let Some(sum) = self.fn_summaries.get_mut(&f.name) {

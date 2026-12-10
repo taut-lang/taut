@@ -1056,15 +1056,31 @@ fn collect_direct_callees_block(b: &Block, out: &mut BTreeSet<String>) {
     }
 }
 
-/// Topologically sorts Phase-1 unannotated `pure fn`s bottom-up (callees before callers)
-/// with deterministic source-order tie-breaking so transitive pure summaries compose cleanly.
-pub(super) fn sort_phase1_pure_fns_bottom_up<'a>(fns: Vec<&'a FnDecl>) -> Vec<&'a FnDecl> {
-    let n = fns.len();
+/// Partitions Phase-1 unannotated `pure fn` items into bottom-up acyclic topological waves
+/// (safe to verify & cache-lookup in parallel within each wave because every callee lives
+/// in an earlier wave) plus any remaining cyclic/post-cycle items in deterministic DFS order.
+pub(super) fn group_phase1_pure_fns_into_waves<'a>(
+    items: Vec<&'a Item>,
+) -> (Vec<Vec<&'a Item>>, Vec<&'a Item>) {
+    let n = items.len();
+    if n == 0 {
+        return (Vec::new(), Vec::new());
+    }
+    let fns: Vec<&'a FnDecl> = items
+        .iter()
+        .map(|it| match it {
+            Item::Fn(f) => f,
+            _ => unreachable!("Phase 1 contains only Item::Fn"),
+        })
+        .collect();
     let mut name_to_indices: BTreeMap<&str, Vec<usize>> = BTreeMap::new();
     for (idx, f) in fns.iter().enumerate() {
         name_to_indices.entry(f.name.as_str()).or_default().push(idx);
     }
+    // `deps[u]` = Phase-1 callees that must finish BEFORE `u`.
+    // `rdeps[v]` = callers waiting on `v`.
     let mut deps: Vec<Vec<usize>> = vec![Vec::new(); n];
+    let mut rdeps: Vec<Vec<usize>> = vec![Vec::new(); n];
     for (idx, f) in fns.iter().enumerate() {
         let mut callees = BTreeSet::new();
         collect_direct_callees_block(&f.body, &mut callees);
@@ -1079,24 +1095,61 @@ pub(super) fn sort_phase1_pure_fns_bottom_up<'a>(fns: Vec<&'a FnDecl>) -> Vec<&'
         }
         deps[idx].sort_unstable();
         deps[idx].dedup();
+        for &t in &deps[idx] {
+            rdeps[t].push(idx);
+        }
     }
-    let mut visited = vec![0u8; n]; // 0 = unvisited, 1 = visiting, 2 = done
-    let mut order = Vec::with_capacity(n);
-    fn dfs(u: usize, deps: &[Vec<usize>], visited: &mut [u8], order: &mut Vec<usize>) {
-        if visited[u] != 0 {
+    let mut indeg: Vec<usize> = deps.iter().map(|d| d.len()).collect();
+    let mut assigned = vec![false; n];
+    let mut current: Vec<usize> = (0..n).filter(|&i| indeg[i] == 0).collect();
+    let mut waves: Vec<Vec<&'a Item>> = Vec::new();
+    while !current.is_empty() {
+        current.sort_unstable();
+        let mut next: Vec<usize> = Vec::new();
+        let mut wave_items = Vec::with_capacity(current.len());
+        for &u in &current {
+            assigned[u] = true;
+            wave_items.push(items[u]);
+            for &caller in &rdeps[u] {
+                if indeg[caller] > 0 {
+                    indeg[caller] -= 1;
+                    if indeg[caller] == 0 {
+                        next.push(caller);
+                    }
+                }
+            }
+        }
+        waves.push(wave_items);
+        current = next;
+    }
+    // Any nodes remaining unassigned participate in (or depend on) mutual-recursion cycles.
+    // Emit them in deterministic bottom-up DFS order for sequential verification.
+    let mut rem_visited = vec![0u8; n];
+    let mut rem_order = Vec::new();
+    fn dfs_rem(
+        u: usize,
+        deps: &[Vec<usize>],
+        assigned: &[bool],
+        visited: &mut [u8],
+        order: &mut Vec<usize>,
+    ) {
+        if assigned[u] || visited[u] != 0 {
             return;
         }
         visited[u] = 1;
         for &v in &deps[u] {
-            dfs(v, deps, visited, order);
+            dfs_rem(v, deps, assigned, visited, order);
         }
         visited[u] = 2;
         order.push(u);
     }
     for i in 0..n {
-        dfs(i, &deps, &mut visited, &mut order);
+        if !assigned[i] {
+            dfs_rem(i, &deps, &assigned, &mut rem_visited, &mut rem_order);
+        }
     }
-    order.into_iter().map(|i| fns[i]).collect()
+    let cyclic_seq: Vec<&'a Item> = rem_order.into_iter().map(|i| items[i]).collect();
+    (waves, cyclic_seq)
 }
 
 fn inline_simple_pure_tail(f: &FnDecl) -> Option<Expr> {

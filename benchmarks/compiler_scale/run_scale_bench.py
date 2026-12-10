@@ -192,7 +192,9 @@ def generate_project(root: Path, num_modules: int, funcs_per_mod: int) -> dict[s
     total_files = 0
     for m in range(num_modules):
         src = generate_module(m, funcs_per_mod, edit_variant=0)
-        p = root / f"mod_{m:02d}.taut"
+        mod_dir = root / f"mod_{m:02d}"
+        mod_dir.mkdir(parents=True, exist_ok=True)
+        p = mod_dir / f"mod_{m:02d}.taut"
         p.write_text(src, encoding="utf-8")
         total_lines += src.count("\n")
         total_files += 1
@@ -321,8 +323,8 @@ def main() -> int:
             f"(median of {args.warm_iters}, {warm_speedup:.1f}x vs cold serial)"
         )
 
-        # 5. Single-function span-shifting body edit in mod_10.taut -> fn_v2 incremental re-verify
-        mod10_path = proj / "mod_10.taut"
+        # 5. Single-function span-shifting body edit in mod_10/mod_10.taut -> fn_v24 incremental re-verify
+        mod10_path = proj / "mod_10" / "mod_10.taut"
         mod10_path.write_text(
             generate_module(10, args.funcs_per_mod, edit_variant=1), encoding="utf-8"
         )

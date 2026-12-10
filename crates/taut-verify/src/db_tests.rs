@@ -718,3 +718,127 @@ pub pure fn midpoint_ov(lo Int, hi Int) Int
             rep_strict.diagnostics
         );
     }
+
+    #[test]
+    fn phase1_cached_inferred_ensures_and_user_pkg_cone_isolation() {
+        // 1. Phase-1 pure summary inference (`clamp_idx` without explicit `ensures`) must
+        //    persist its inferred interval/ensures across warm `fn_v24` cache hits so downstream
+        //    callers still elide bounds checks on a 1-line edit elsewhere!
+        let base_src = r#"
+pure fn clamp_idx(x Int) Int {
+    if x < 0 { 0 } else if x > 2 { 2 } else { x }
+}
+
+pub fn pick(xs List[Int], idx Int) Int
+    requires len(xs) == 3
+{
+    xs[clamp_idx(idx)]
+}
+
+pub fn unrelated(a Int) Int {
+    a + 1
+}
+"#;
+        let edited_src = base_src.replace("a + 1", "a + 2");
+        let p1 = taut_syntax::parse(base_src).expect("parse base");
+        let p2 = taut_syntax::parse(&edited_src).expect("parse edited");
+        let r1 = check_program(&p1);
+        assert!(r1.ok, "base check failed: {:?}", r1.diagnostics);
+        assert!(
+            !r1.mir.proved_safe_indices.is_empty(),
+            "expected Phase-1 inferred summary on clamp_idx to prove xs[clamp_idx(idx)] in bounds"
+        );
+        let r2 = check_program(&p2);
+        assert!(r2.ok, "edited check failed: {:?}", r2.diagnostics);
+        assert_eq!(
+            r1.mir.proved_safe_indices.len(),
+            r2.mir.proved_safe_indices.len(),
+            "cached Phase-1 inferred_ensures must preserve exact bounds-check elision on warm hit"
+        );
+
+        // 2. Multi-package user signature cone isolation: adding a new private helper to
+        //    downstream `main.taut` MUST NOT invalidate upstream library `libpkg/math.taut`!
+        let ws = std::env::temp_dir().join(format!(
+            "taut_pkg_cone_iso_{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&ws);
+        let lib_dir = ws.join("libpkg");
+        std::fs::create_dir_all(&lib_dir).unwrap();
+        std::fs::write(
+            ws.join("taut.toml"),
+            "[package]\nname = \"cone_iso\"\nversion = \"0.1.0\"\n",
+        )
+        .unwrap();
+        std::fs::write(
+            lib_dir.join("math.taut"),
+            "pub pure fn add_one(x Int) Int requires x >= 0 && x <= 100 ensures result == x + 1 { x + 1 }\n",
+        )
+        .unwrap();
+        let main_a = "import libpkg\npub fn main() Int { libpkg.add_one(5) }\n";
+        let main_b = "import libpkg\npure fn extra_leaf_helper(z Int) Int { z + 9 }\npub fn main() Int { libpkg.add_one(5) }\n";
+        std::fs::write(ws.join("main.taut"), main_a).unwrap();
+        let prog_a = taut_pkg::load_package_with_overlays(
+            &ws.join("main.taut"),
+            taut_pkg::LoadMode::Production,
+            &BTreeMap::new(),
+            &BTreeMap::new(),
+        )
+        .expect("load prog_a");
+        std::fs::write(ws.join("main.taut"), main_b).unwrap();
+        let prog_b = taut_pkg::load_package_with_overlays(
+            &ws.join("main.taut"),
+            taut_pkg::LoadMode::Production,
+            &BTreeMap::new(),
+            &BTreeMap::new(),
+        )
+        .expect("load prog_b");
+
+        let env_a = compute_fn_env_index(&prog_a, &BTreeMap::new());
+        let env_b = compute_fn_env_index(&prog_b, &BTreeMap::new());
+        let lib_a = prog_a
+            .items
+            .iter()
+            .find(|it| matches!(it, Item::Fn(f) if f.name.ends_with("add_one")))
+            .expect("lib add_one in prog_a");
+        let lib_b = prog_b
+            .items
+            .iter()
+            .find(|it| matches!(it, Item::Fn(f) if f.name.ends_with("add_one")))
+            .expect("lib add_one in prog_b");
+        assert_eq!(
+            compute_fn_item_key(&env_a, lib_a, &prog_a),
+            compute_fn_item_key(&env_b, lib_b, &prog_b),
+            "adding a helper to downstream main.taut must NOT invalidate upstream libpkg item key"
+        );
+        // Editing upstream libpkg signature MUST invalidate downstream `main` item key!
+        std::fs::write(
+            lib_dir.join("math.taut"),
+            "pub pure fn add_one(x Int) Int requires x >= 0 && x <= 100 ensures result == x + 2 { x + 2 }\n",
+        )
+        .unwrap();
+        let prog_c = taut_pkg::load_package_with_overlays(
+            &ws.join("main.taut"),
+            taut_pkg::LoadMode::Production,
+            &BTreeMap::new(),
+            &BTreeMap::new(),
+        )
+        .expect("load prog_c");
+        let env_c = compute_fn_env_index(&prog_c, &BTreeMap::new());
+        let main_fn_b = prog_b
+            .items
+            .iter()
+            .find(|it| matches!(it, Item::Fn(f) if f.name == "main"))
+            .expect("main in prog_b");
+        let main_fn_c = prog_c
+            .items
+            .iter()
+            .find(|it| matches!(it, Item::Fn(f) if f.name == "main"))
+            .expect("main in prog_c");
+        assert_ne!(
+            compute_fn_item_key(&env_b, main_fn_b, &prog_b),
+            compute_fn_item_key(&env_c, main_fn_c, &prog_c),
+            "editing upstream libpkg signature MUST invalidate downstream main item key"
+        );
+        let _ = std::fs::remove_dir_all(&ws);
+    }

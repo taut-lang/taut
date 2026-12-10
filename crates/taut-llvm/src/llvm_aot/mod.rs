@@ -406,20 +406,31 @@ fn extract_sym_decls_from_ir(ir_chunk: &str) -> Vec<(String, String)> {
     decls
 }
 
-fn ir_mentions_sym(ir: &str, sym: &str) -> bool {
+/// Collects every `@<ident>` symbol token (including the leading `@`, e.g. `@taut_fn_foo` or
+/// `@llvm.sadd.with.overflow.i64`) appearing in `ir` in a single O(|ir|) linear scan.
+/// Eliminates O(num_symbols * |ir|) repeated substring scanning during multi-package IR emission.
+fn collect_referenced_at_syms<'a>(
+    ir: &'a str,
+    out: &mut std::collections::HashSet<&'a str>,
+) {
     let bytes = ir.as_bytes();
-    let mut start = 0;
-    while let Some(pos) = ir[start..].find(sym) {
-        let abs = start + pos;
-        let end = abs + sym.len();
-        let boundary_ok = end >= bytes.len()
-            || !matches!(bytes[end], b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' | b'_' | b'.');
-        if boundary_ok {
-            return true;
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'@' {
+            let start = i;
+            i += 1;
+            while i < bytes.len()
+                && matches!(bytes[i], b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' | b'_' | b'.')
+            {
+                i += 1;
+            }
+            if i > start + 1 {
+                out.insert(&ir[start..i]);
+            }
+        } else {
+            i += 1;
         }
-        start = abs + 1;
     }
-    false
 }
 
 fn hash_c_source_tree(csrc: &Path, visited: &mut BTreeSet<PathBuf>, h: &mut Sha256) {
