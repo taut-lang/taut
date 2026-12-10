@@ -1,0 +1,36 @@
+// Track: VerifyThis / VSTTE 2008 — Overflow-Free Binary Search (SAFE)
+// Provenance: Clean-room Taut port of VSTTE 2008 / VerifyThis binary search specification.
+// License: MIT
+
+pub pure fn binary_search(xs List[Int], key Int) Int
+    requires len(xs) <= 1000000
+    ensures result >= -1 && result < len(xs)
+    ensures result >= 0 => xs[result] == key
+{
+    var lo = 0
+    var hi = len(xs)
+    while lo < hi
+        invariant 0 <= lo && lo <= hi && hi <= len(xs)
+        decreases hi - lo
+    {
+        let mid = lo + (hi - lo) / 2
+        let v = xs[mid]
+        if v == key {
+            return mid
+        } else if v < key {
+            lo = mid + 1
+        } else {
+            hi = mid
+        }
+    }
+    -1
+}
+
+pub fn main() Int {
+    let xs = [2, 5, 8, 12, 16, 23, 38]
+    assert binary_search(xs, 16) == 4
+    assert binary_search(xs, 2) == 0
+    assert binary_search(xs, 38) == 6
+    assert binary_search(xs, 13) == -1
+    0
+}

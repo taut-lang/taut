@@ -1,0 +1,36 @@
+// Track: VerifyThis — Boyer-Moore Majority Vote Count Invariant (SAFE)
+// Provenance: Clean-room Taut port of Boyer-Moore majority-vote algorithm specification.
+// License: MIT
+
+pub pure fn boyer_moore_candidate(xs List[Int]) (Int, Int)
+    requires len(xs) >= 1 && len(xs) <= 100000
+    ensures 0 <= result.1 && result.1 <= len(xs)
+{
+    var cand = xs[0]
+    var count = 1
+    var i = 1
+    let n = len(xs)
+    while i < n
+        invariant 1 <= i && i <= n
+        invariant 0 <= count && count <= i
+        decreases n - i
+    {
+        let v = xs[i]
+        if count == 0 {
+            cand = v
+            count = 1
+        } else if v == cand {
+            count += 1
+        } else {
+            count -= 1
+        }
+        i += 1
+    }
+    (cand, count)
+}
+
+pub fn main() Int {
+    let (cand, cnt) = boyer_moore_candidate([2, 2, 1, 1, 1, 2, 2])
+    assert cand == 2 && cnt >= 1
+    0
+}

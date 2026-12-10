@@ -1,0 +1,10 @@
+// Track: SV-COMP `NoOverflows` — Boundary Int8 Overflow at 64 + 64 = 128 (UNSAFE)
+// Provenance: Clean-room Taut port inspired by Apache-2.0 sosy-lab/sv-benchmarks NoOverflows.
+// License: MIT
+
+pub pure fn boundary_i8_overflow(a Int8, b Int8) Int8
+    requires a >= 0 && a <= 64 && b >= 0 && b <= 64
+{
+    // BUG: max sum is 128 > Int8::MAX (127)!
+    a + b
+}

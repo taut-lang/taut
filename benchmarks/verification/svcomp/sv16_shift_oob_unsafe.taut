@@ -1,0 +1,10 @@
+// Track: SV-COMP `BitVectors / Shifts` — Out-of-Width Shift UB `x << 32` on UInt32 (UNSAFE)
+// Provenance: Clean-room Taut port inspired by Apache-2.0 sosy-lab/sv-benchmarks bitvector.
+// License: MIT
+
+pub pure fn oob_shift_u32(val UInt32, sh UInt32) UInt32
+    requires sh <= 32
+{
+    // BUG: `sh == 32` equals target bit-width -> UB / E0412!
+    val << sh
+}

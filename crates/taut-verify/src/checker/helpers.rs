@@ -552,23 +552,15 @@ pub(super) fn collect_pattern_bindings(pat: &Pattern, out: &mut BTreeSet<String>
 }
 
 pub(super) fn block_always_diverges(blk: &Block) -> bool {
-    if blk.stmts.iter().any(|s| {
-        matches!(
-            s,
-            Stmt::Return { .. } | Stmt::Break { .. } | Stmt::Continue { .. }
-        )
+    if blk.stmts.iter().any(|s| match s {
+        Stmt::Return { .. } | Stmt::Break { .. } | Stmt::Continue { .. } => true,
+        Stmt::Expr { expr, .. } => expr_always_diverges(expr),
+        _ => false,
     }) {
         return true;
     }
     if let Some(tail) = &blk.tail {
-        if let ExprKind::If {
-            then_block,
-            else_branch: Some(eb),
-            ..
-        } = &tail.kind
-        {
-            return block_always_diverges(then_block) && expr_always_diverges(eb);
-        }
+        return expr_always_diverges(tail);
     }
     false
 }
@@ -576,6 +568,9 @@ pub(super) fn block_always_diverges(blk: &Block) -> bool {
 pub(super) fn expr_always_diverges(expr: &Expr) -> bool {
     match &expr.kind {
         ExprKind::Block(b) => block_always_diverges(b),
+        ExprKind::Call { callee, .. } => {
+            matches!(&callee.kind, ExprKind::Ident(name) if name == "panic" || name == "unreachable")
+        }
         ExprKind::If {
             then_block,
             else_branch: Some(eb),

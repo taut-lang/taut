@@ -1,0 +1,11 @@
+// Track: VerifyThis / VSTTE 2008 — Classic Midpoint Overflow Bug `(lo + hi) / 2` (UNSAFE)
+// Provenance: Clean-room Taut port of Joshua Bloch / VSTTE 2008 midpoint overflow fault.
+// License: MIT
+
+pub pure fn binary_search_overflow_bug(lo Int, hi Int) Int
+    requires 0 <= lo && lo <= hi
+    ensures result >= lo && result <= hi
+{
+    // BUG: `lo + hi` overflows signed 64-bit Int when `lo, hi > i64::MAX / 2`!
+    (lo + hi) / 2
+}

@@ -144,6 +144,20 @@ impl CheckerCtx {
                     *env = *e_env;
                     *smt_int_vars = e_vars;
                     *smt_premises = e_prems;
+                } else {
+                    let neg_cond = Expr {
+                        kind: ExprKind::Unary {
+                            op: UnOp::Not,
+                            expr: Box::new(cond.clone()),
+                        },
+                        span: cond.span,
+                        id: Default::default(),
+                    };
+                    env.assume_expr(&neg_cond, None);
+                    env.assume_float_expr(&neg_cond, None);
+                    if self.expr_smt_encodable(&neg_cond) {
+                        smt_premises.push((neg_cond, BTreeMap::new()));
+                    }
                 }
             }
             (true, true) => {
@@ -158,6 +172,39 @@ impl CheckerCtx {
                 }
             }
             (false, false) => {
+                // Propagate sound path-survival guards for conditional early exits inside
+                // `then`/`else` branches (e.g. `if c1 { ... } else if c2 { if bad { return }; ... }`),
+                // BEFORE `merge_mutated_targets_after_branches` renames mutated pre-state vars!
+                let mut cond_mut = BTreeSet::new();
+                self.collect_mutated_targets_in_expr(cond, var_types, &mut cond_mut);
+                if cond_mut.is_empty() && self.expr_smt_encodable(cond) {
+                    let mut survival_guards: Vec<Expr> = Vec::new();
+                    self.collect_surviving_early_exit_guards_block(
+                        then_block,
+                        cond,
+                        var_types,
+                        &mut survival_guards,
+                    );
+                    if let Some(eb) = else_branch {
+                        let neg_cond = Expr {
+                            kind: ExprKind::Unary {
+                                op: UnOp::Not,
+                                expr: Box::new(cond.clone()),
+                            },
+                            span: cond.span,
+                            id: Default::default(),
+                        };
+                        self.collect_surviving_early_exit_guards_expr(
+                            eb,
+                            &neg_cond,
+                            var_types,
+                            &mut survival_guards,
+                        );
+                    }
+                    for g in survival_guards {
+                        smt_premises.push((g, BTreeMap::new()));
+                    }
+                }
                 if !mutated.is_empty() {
                     let mut branch_envs = Vec::with_capacity(2);
                     branch_envs.push(*then_env);
@@ -166,8 +213,6 @@ impl CheckerCtx {
                     } else {
                         branch_envs.push(*pre_env);
                     }
-                    let mut cond_mut = BTreeSet::new();
-                    self.collect_mutated_targets_in_expr(cond, var_types, &mut cond_mut);
                     let phi_ctx = if cond_mut.is_empty() && self.expr_smt_encodable(cond) {
                         Some((cond, then_block, else_branch.as_deref()))
                     } else {

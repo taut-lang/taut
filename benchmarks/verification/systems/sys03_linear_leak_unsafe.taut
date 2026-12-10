@@ -1,0 +1,22 @@
+// Track: Rust Verification Challenge / Systems — Linear Resource Leak on Early Return (UNSAFE)
+// Provenance: Clean-room Taut single-fault mutant of linear typestate obligation.
+// License: MIT
+
+pub linear record OpenHandle {
+    fd Int
+}
+
+impl OpenHandle {
+    pub fn close(self) Int {
+        self.fd
+    }
+}
+
+pub fn leaky_session(flag Bool) Int {
+    let h = OpenHandle { fd = 3 }
+    // BUG: early return leaks linear handle `h` without consuming `h.close()`!
+    if flag {
+        return -1
+    }
+    h.close()
+}

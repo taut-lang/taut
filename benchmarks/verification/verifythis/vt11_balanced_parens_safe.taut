@@ -1,0 +1,35 @@
+// Track: VerifyThis 2015 — Balanced Parentheses Depth Invariant (SAFE)
+// Provenance: Clean-room Taut port of VerifyThis balanced-delimiter depth verification.
+// License: MIT
+
+// Encodes '(' as 1 and ')' as -1.
+pub pure fn is_balanced_parens(tokens List[Int]) Bool
+    requires len(tokens) <= 100000
+{
+    var depth = 0
+    var i = 0
+    let n = len(tokens)
+    while i < n
+        invariant 0 <= i && i <= n
+        invariant 0 <= depth && depth <= i
+        decreases n - i
+    {
+        let t = tokens[i]
+        if t == 1 {
+            depth += 1
+        } else if t == -1 {
+            if depth == 0 {
+                return false
+            }
+            depth -= 1
+        }
+        i += 1
+    }
+    depth == 0
+}
+
+pub fn main() Int {
+    assert is_balanced_parens([1, 1, -1, 1, -1, -1])
+    assert !is_balanced_parens([1, -1, -1, 1])
+    0
+}

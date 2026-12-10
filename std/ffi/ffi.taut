@@ -178,6 +178,9 @@ pub fn with_list_i32_slice[R](xs List[Int32], f fn(Ptr[Int32], Int) R) R {
     if n == 0 || list_elem_stride(xs) == 4 {
         return f(list_data_ptr(xs) as Ptr[Int32], n)
     }
+    if n > 1073741823 {
+        panic("ffi slice length exceeds 4 GiB")
+    }
     var buf = bytes_filled(n * 4, 0)
     var i = 0
     while i < n {
@@ -187,7 +190,7 @@ pub fn with_list_i32_slice[R](xs List[Int32], f fn(Ptr[Int32], Int) R) R {
         buf = bytes_set(buf, off + 1, (v >> 8) & 255)
         buf = bytes_set(buf, off + 2, (v >> 16) & 255)
         buf = bytes_set(buf, off + 3, (v >> 24) & 255)
-        i = i + 1
+        i += 1
     }
     f(bytes_ptr(buf) as Ptr[Int32], n)
 }
@@ -197,6 +200,9 @@ pub fn with_list_u32_slice[R](xs List[UInt32], f fn(Ptr[UInt32], Int) R) R {
     if n == 0 || list_elem_stride(xs) == 4 {
         return f(list_data_ptr(xs) as Ptr[UInt32], n)
     }
+    if n > 1073741823 {
+        panic("ffi slice length exceeds 4 GiB")
+    }
     var buf = bytes_filled(n * 4, 0)
     var i = 0
     while i < n {
@@ -206,7 +212,7 @@ pub fn with_list_u32_slice[R](xs List[UInt32], f fn(Ptr[UInt32], Int) R) R {
         buf = bytes_set(buf, off + 1, (v >> 8) & 255)
         buf = bytes_set(buf, off + 2, (v >> 16) & 255)
         buf = bytes_set(buf, off + 3, (v >> 24) & 255)
-        i = i + 1
+        i += 1
     }
     f(bytes_ptr(buf) as Ptr[UInt32], n)
 }
@@ -215,6 +221,9 @@ pub fn with_list_f32_slice[R](xs List[Float32], f fn(Ptr[Float32], Int) R) R {
     let n = len(xs)
     if n == 0 || list_elem_stride(xs) == 4 {
         return f(list_data_ptr(xs) as Ptr[Float32], n)
+    }
+    if n > 1073741823 {
+        panic("ffi slice length exceeds 4 GiB")
     }
     var buf = bytes_filled(n * 4, 0)
     var i = 0
@@ -225,7 +234,7 @@ pub fn with_list_f32_slice[R](xs List[Float32], f fn(Ptr[Float32], Int) R) R {
         buf = bytes_set(buf, off + 1, (v >> 8) & 255)
         buf = bytes_set(buf, off + 2, (v >> 16) & 255)
         buf = bytes_set(buf, off + 3, (v >> 24) & 255)
-        i = i + 1
+        i += 1
     }
     f(bytes_ptr(buf) as Ptr[Float32], n)
 }

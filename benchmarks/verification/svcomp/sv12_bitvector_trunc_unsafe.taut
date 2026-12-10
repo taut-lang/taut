@@ -1,0 +1,11 @@
+// Track: SV-COMP `BitVectors` — Silent High-Bit Truncation in Bitfield Pack (UNSAFE)
+// Provenance: Clean-room Taut port inspired by Apache-2.0 sosy-lab/sv-benchmarks bitvector.
+// License: MIT
+
+pub pure fn bv_pack_truncation_bug(x Int) UInt32
+    requires 0 <= x && x <= 40
+// BUG: `x` up to 40 does NOT fit in 5 bits (`0..=31`); round-trip fails at x = 32!
+    ensures ((result as Int) & 31) == x
+{
+    pack_bits[UInt32](4..0: x)
+}

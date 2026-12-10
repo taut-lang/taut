@@ -1,0 +1,37 @@
+// Track: Systems / Metaprogramming — Comptime Table Match Dispatch With `@verify.strict_match` (SAFE)
+// Provenance: Clean-room Taut port of verified compiler opcode table dispatch (`D-27`).
+// License: MIT
+
+import std.verify
+
+pub enum AluOp {
+    Add
+    Sub
+    Mul
+    Div
+}
+
+const ALU_CYCLES List[(Text, Int)] = [
+    ("Add", 1),
+    ("Sub", 1),
+    ("Mul", 3),
+    ("Div", 8),
+]
+
+@verify.strict_match
+pub pure fn alu_latency(op AluOp) Int
+    ensures result >= 1 && result <= 8
+{
+    match op {
+        comptime for (nm, c) in ALU_CYCLES {
+            AluOp.unquote_ident(nm) => unquote(c)
+        }
+    }
+}
+
+pub fn main() Int {
+    assert alu_latency(AluOp.Add) == 1
+    assert alu_latency(AluOp.Mul) == 3
+    assert alu_latency(AluOp.Div) == 8
+    0
+}

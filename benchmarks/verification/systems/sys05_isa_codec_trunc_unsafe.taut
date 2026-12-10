@@ -1,0 +1,18 @@
+// Track: Systems / Compiler ISA — 8-Bit Enum Truncated Into 7-Bit Bitfield Slot (UNSAFE)
+// Provenance: Clean-room Taut single-fault mutant of ISA encoder bit-width truncation (`D-27`).
+// License: MIT
+
+import std.ffi
+
+@ffi.repr(UInt8)
+pub enum WideOp {
+    Nop = 1
+    Trap = 250
+}
+
+pub pure fn encode_trunc_bug(op WideOp) UInt32
+// BUG: `WideOp.Trap == 250` does NOT fit in 7 bits (`0..=127`)!
+    ensures ((result as Int) & 127) == (op as Int)
+{
+    pack_bits[UInt32](6..0: op)
+}

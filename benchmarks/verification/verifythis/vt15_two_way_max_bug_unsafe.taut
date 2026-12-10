@@ -1,0 +1,24 @@
+// Track: VerifyThis — Two-Way Max Broken Invariant Mutant (UNSAFE)
+// Provenance: Clean-room Taut single-fault mutant of VerifyThis 2011 Challenge 1.
+// License: MIT
+
+pub pure fn two_way_max_buggy(xs List[Int]) Int
+    requires len(xs) >= 1 && len(xs) <= 1000000
+    ensures 0 <= result && result < len(xs)
+    ensures forall k in 0..len(xs): xs[k] <= xs[result]
+{
+    var x = 0
+    var y = len(xs) - 1
+    while x < y
+        invariant 0 <= x && x <= y && y < len(xs)
+        decreases y - x
+    {
+        // BUG: inverted comparison discards the larger element!
+        if xs[x] >= xs[y] {
+            x += 1
+        } else {
+            y -= 1
+        }
+    }
+    x
+}

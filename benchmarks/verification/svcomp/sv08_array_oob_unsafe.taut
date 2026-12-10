@@ -1,0 +1,23 @@
+// Track: SV-COMP `ReachSafety-Arrays` — Off-by-One Upper Bound Access `xs[n]` (UNSAFE)
+// Provenance: Clean-room Taut port inspired by Apache-2.0 sosy-lab/sv-benchmarks array-examples.
+// License: MIT
+
+pub pure fn array_oob_off_by_one(xs List[Int]) Int
+    requires len(xs) >= 1 && len(xs) <= 1000
+{
+    let n = len(xs)
+    var i = 0
+    var last = 0
+    // BUG: `i <= n` reads `xs[n]` on the last iteration (out of bounds)!
+    while i <= n
+        invariant 0 <= i && i <= n + 1
+        decreases n + 1 - i
+    {
+        ghost {
+            assert 0 <= i && i < n
+        }
+        last = xs[i]
+        i += 1
+    }
+    last
+}

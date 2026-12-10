@@ -1378,7 +1378,10 @@ impl SmtQuery {
             self.rlimit
         };
         out.push_str(&format!("(set-option :rlimit {})\n", eff_rlimit));
-        out.push_str("(set-option :smt.random_seed 42)\n");
+        out.push_str(&format!(
+            "(set-option :smt.random_seed {})\n",
+            super::effective_smt_random_seed()
+        ));
 
         // Topologically emit ONLY pure functions referenced by premises or goal;
         // recursive pure functions get sound bounded fuel unrolling (k=4), and ADT pure functions
@@ -1755,6 +1758,26 @@ impl SmtQuery {
     /// Execute Z3 with Sound Monotonicity Cone-of-Influence fast path, Canonical SHA-256 VC
     /// caching (memory + `.taut-cache/vc_cache_v1.json`), and strict Fail-Closed semantics.
     pub fn solve(&self) -> SmtOutcome {
+        // Sound Monotonicity Quantifier-Free Fast Path:
+        // If the goal is quantifier-free and some premises contain `forall`/`exists` (such as
+        // refined `List[RefinedElem]` element axioms), try solving without quantified premises first.
+        // Dropping premises is strictly sound (`Γ_qf ⊢ φ => Γ ⊢ φ`), keeps Z3 inside deterministic
+        // `QF_LIA`/`QF_NIA` (`nlsat`) without MBQI/E-matching seed sensitivity across Z3 versions,
+        // and falls back seamlessly to the full quantified query whenever quantifiers are needed.
+        let goal_has_quant = self.goal.contains("(forall ") || self.goal.contains("(exists ");
+        if !goal_has_quant
+            && self
+                .premises
+                .iter()
+                .any(|p| p.contains("(forall ") || p.contains("(exists "))
+        {
+            let mut qf_q = self.clone();
+            qf_q.premises
+                .retain(|p| !p.contains("(forall ") && !p.contains("(exists "));
+            if qf_q.solve() == SmtOutcome::Proved {
+                return SmtOutcome::Proved;
+            }
+        }
         // Sound Monotonicity COI + Non-FP Fast Path:
         // If `Γ' ⊆ Γ` already proves `φ` (`UNSAT(Γ' ∧ ¬φ)`), then `Γ ⊢ φ` holds mathematically!
         // Prevents unrelated IEEE-754 float premises or distant loop assertions from forcing

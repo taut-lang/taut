@@ -1,0 +1,49 @@
+// Track: VerifyThis 2016 — Flat 2D Matrix Transpose Indexing Bounds (SAFE)
+// Provenance: Clean-room Taut port of VerifyThis 2016 matrix-indexing bounds proof.
+// License: MIT
+
+pub pure fn flat_index_2d(r Int, c Int, rows Int, cols Int) Int
+    requires 1 <= rows && rows <= 4096
+    requires 1 <= cols && cols <= 4096
+    requires 0 <= r && r < rows
+    requires 0 <= c && c < cols
+    ensures 0 <= result && result < rows * cols
+{
+    r * cols + c
+}
+
+pub pure fn transpose_sum(mat List[Int], rows Int, cols Int) Int
+    requires 1 <= rows && rows <= 64
+    requires 1 <= cols && cols <= 64
+    requires len(mat) == rows * cols
+    ensures result >= 0
+{
+    var count = 0
+    var r = 0
+    while r < rows
+        invariant 0 <= r && r <= rows
+        invariant 0 <= count && count <= r * cols
+        decreases rows - r
+    {
+        var c = 0
+        while c < cols
+            invariant 0 <= c && c <= cols
+            invariant 0 <= count && count <= r * cols + c
+            decreases cols - c
+        {
+            let idx = flat_index_2d(r, c, rows, cols)
+            if mat[idx] >= 0 {
+                count += 1
+            }
+            c += 1
+        }
+        r += 1
+    }
+    count
+}
+
+pub fn main() Int {
+    let m = [1, -2, 3, 4, 0, -1]
+    assert transpose_sum(m, 2, 3) == 4
+    0
+}

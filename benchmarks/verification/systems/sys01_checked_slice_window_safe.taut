@@ -1,0 +1,29 @@
+// Track: Rust Verification Challenge / Systems — Checked Slice Windowing (SAFE)
+// Provenance: Clean-room Taut port inspired by MIT/Apache-2.0 Rust std slice bounds challenges.
+// License: MIT
+
+pub type SmallBufElem = Int where 0 <= self && self <= 1000
+
+pub pure fn sum_slice_window(buf List[SmallBufElem], off Int, win Int) Int
+    requires len(buf) <= 100000
+    requires 0 <= off && 0 <= win && off + win <= len(buf)
+    ensures result >= 0 && result <= win * 1000
+{
+    var acc = 0
+    var i = 0
+    while i < win
+        invariant 0 <= i && i <= win
+        invariant 0 <= acc && acc <= i * 1000
+        decreases win - i
+    {
+        acc += buf[off + i]
+        i += 1
+    }
+    acc
+}
+
+pub fn main() Int {
+    let b List[SmallBufElem] = [10, 20, 30, 40, 50]
+    assert sum_slice_window(b, 1, 3) == 90
+    0
+}

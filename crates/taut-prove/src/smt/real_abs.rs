@@ -100,7 +100,10 @@ pub fn try_prove_bounded_ieee_real_abstraction(
             let mut out = String::new();
             out.push_str("(set-logic ALL)\n");
             out.push_str("(set-option :rlimit 500000)\n");
-            out.push_str("(set-option :smt.random_seed 42)\n");
+            out.push_str(&format!(
+                "(set-option :smt.random_seed {})\n",
+                super::effective_smt_random_seed()
+            ));
             out.push_str("(declare-fun rn_ieee (Real) Real)\n");
             out.push_str(&format!("(declare-const {} Real)\n", v_s));
             out.push_str(&format!("(declare-const {} Real)\n", a_s));
@@ -203,7 +206,10 @@ pub fn try_prove_bounded_ieee_real_abstraction(
     let mut base_header = String::new();
     base_header.push_str("(set-logic ALL)\n");
     base_header.push_str("(set-option :rlimit 500000)\n");
-    base_header.push_str("(set-option :smt.random_seed 42)\n");
+    base_header.push_str(&format!(
+        "(set-option :smt.random_seed {})\n",
+        super::effective_smt_random_seed()
+    ));
     for (v, (lo, hi, _)) in float_bounds {
         let vn = smt_ident(v);
         base_header.push_str(&format!("(declare-const {} Real)\n", vn));
