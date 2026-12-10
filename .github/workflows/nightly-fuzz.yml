@@ -1,0 +1,74 @@
+name: Nightly Extended Fuzzing & C-ABI Differential Audit (D-39)
+
+on:
+  schedule:
+    - cron: '30 4 * * *'
+  workflow_dispatch:
+    inputs:
+      cases:
+        description: 'Number of 5-way deep differential fuzzing cases'
+        required: false
+        default: '220'
+      abi_seeds:
+        description: 'Number of abi-cafe C-ABI randomized seeds'
+        required: false
+        default: '24'
+      libfuzzer_seconds:
+        description: 'Seconds to run cargo-fuzz libFuzzer pipeline target'
+        required: false
+        default: '180'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: nightly-fuzz-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  cargo-fuzz-libfuzzer:
+    name: Nightly cargo-fuzz Compiler Pipeline (libFuzzer)
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@nightly
+        with:
+          components: llvm-tools-preview
+      - name: Install cargo-fuzz
+        run: cargo install cargo-fuzz --locked
+      - name: Run bounded libFuzzer campaign on fuzz_compiler_pipeline
+        run: |
+          set -euo pipefail
+          SECS="${{ github.event.inputs.libfuzzer_seconds || '180' }}"
+          cargo +nightly fuzz run fuzz_compiler_pipeline -- -max_total_time="${SECS}" -max_len=2048
+
+  deep-differential-and-abi-cafe:
+    name: Nightly 11-Family 5-Way Deep Fuzzer & abi-cafe C-ABI Audit
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Install Z3, cvc5 & Clang/LLVM
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y z3 cvc5 clang llvm libsqlite3-dev libssl-dev libcurl4-openssl-dev
+      - name: Build release taut CLI
+        run: cargo build --release -p taut-cli
+      - name: Run Extended 11-Family 5-Way Fuzzer, Soundness Fuzzer & abi-cafe C-ABI Fuzzer
+        shell: bash
+        run: |
+          set -euo pipefail
+          DAY_SEED=$(date -u +%Y%j)
+          CASES="${{ github.event.inputs.cases || '220' }}"
+          ABI_SEEDS="${{ github.event.inputs.abi_seeds || '24' }}"
+          echo "Nightly extended fuzzing UTC day seed=${DAY_SEED}, cases=${CASES}, abi_seeds=${ABI_SEEDS}"
+          export TAUT_BIN="$PWD/target/release/taut"
+          python3 scripts/fuzz_deep_compiler_5way.py --taut-bin "$TAUT_BIN" --seed "${DAY_SEED}" --cases "${CASES}"
+          python3 scripts/fuzz_verify_soundness.py --taut-bin "$TAUT_BIN" --seed "${DAY_SEED}" --cases 300 --check-aot
+          python3 scripts/fuzz_random_ast_5way.py --taut-bin "$TAUT_BIN" --seed "${DAY_SEED}" --cases 100
+          if [ -f scripts/fuzz_c_abi_cafe.py ]; then
+            python3 scripts/fuzz_c_abi_cafe.py --taut-bin "$TAUT_BIN" --seeds "${ABI_SEEDS}"
+          fi

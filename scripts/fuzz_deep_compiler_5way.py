@@ -11,6 +11,12 @@ feature interactions across:
   5. `list_cow_aliasing`    — MVS Copy-on-Write List aliasing + `inout List[Int]` + tuple returns
   6. `ieee754_records`      — Mixed Float64/Int/Bool records + finite bounds + IEEE-754 special values
 
+  7. `recursive_adt_tuple`  — Recursive enums + tuple destructuring + structural recursion
+  8. `cert_bitvec_loops`    — Certified bitvector loops + array indexing + L0/L1 proofs
+  9. `unsafe_typed_mem`     — D-37 `Ptr.of`/`MutPtr.of`, narrow `Int8..UInt64`/`Float64`/`Bool`, volatile & byte-punning
+ 10. `ffi_cstruct_mem`      — `@ffi.repr(C)`/`@ffi.packed`, `size_of`/`offset_of`, `std.mem`, `c_fn_ptr` + `c_call_ptr`
+ 11. `multi_file_pkg`       — Multi-file D-26 directory packages (`taut.toml`, cross-file `pub`/private visibility & contracts)
+
 Every generated sound program is checked across **5 independent oracles**:
   1. AST Verifier (`taut check --strict-overflow`)
   2. Exact 2's-Complement MIR CFG Verifier (`taut check --strict-overflow --mir-verify`)
@@ -49,6 +55,7 @@ class DeepCase:
     supports_mir_eval: bool = True
     supports_jit: bool = True
     supports_aot: bool = True
+    extra_files: dict[str, str] | None = None
 
 
 def find_taut_bin(explicit: str | None) -> Path:
@@ -672,6 +679,202 @@ pub fn main() Int {{
     return DeepCase(cid, "cert_bitvec_loops", fault, src)
 
 
+def gen_unsafe_typed_mem(rng: random.Random, cid: int, fault: bool) -> DeepCase:
+    """D-37 / D-39: Width-typed raw pointers (Ptr.of/MutPtr.of, narrow widths, volatile, byte-punning)."""
+    v8 = rng.randint(-60, 60)
+    vu8 = rng.randint(10, 220)
+    v16 = rng.randint(-1500, 1500)
+    v32 = rng.randint(-40000, 40000)
+    v64 = rng.randint(1000, 90000)
+    delta = rng.randint(1, 17)
+    if fault:
+        # Fault: dereferencing a raw pointer outside `unsafe { ... }` MUST fail verification (E0800).
+        read_line = "let bad = Ptr.of(x64).read()"
+    else:
+        read_line = "let bad = unsafe { Ptr.of(x64).read() }"
+    src = f"""
+import std.ffi
+
+pub fn compute_{cid}() Int {{
+    var x8 Int8 = ({v8} as Int8)
+    var xu8 UInt8 = ({vu8} as UInt8)
+    var x16 Int16 = ({v16} as Int16)
+    var x32 Int32 = ({v32} as Int32)
+    var x64 Int = {v64}
+    var flg Bool = true
+    unsafe {{
+        let p8 = MutPtr.of(x8)
+        p8.write((({v8} + {delta}) as Int8))
+        let pu8 = MutPtr.of(xu8)
+        pu8.write_volatile((({vu8} ^ 15) as UInt8))
+        let p16 = MutPtr.of(x16)
+        p16.write((({v16} - {delta}) as Int16))
+        let p32 = MutPtr.of(x32)
+        p32.write_volatile((({v32} + {delta} * 3) as Int32))
+        let p64 = MutPtr.of(x64)
+        let lo_byte = (p64 as Ptr[UInt8]).read() as Int
+        let hi_byte = ((p64 as Ptr[UInt8]).add(1)).read() as Int
+        p64.write(p64.read().wrapping_add(lo_byte).wrapping_add(hi_byte))
+        let pf = MutPtr.of(flg)
+        pf.write(false)
+        assert !p64.is_null()
+    }}
+    {read_line}
+    let b_int = if flg {{ 1 }} else {{ 0 }}
+    (x8 as Int).wrapping_add((xu8 as Int).wrapping_mul(3))
+        .wrapping_add((x16 as Int).wrapping_mul(5))
+        .wrapping_add((x32 as Int).wrapping_mul(7))
+        .wrapping_add(bad.wrapping_mul(11))
+        .wrapping_add(b_int)
+}}
+
+@test
+fn test_deep_{cid}() {{
+    let v = compute_{cid}()
+    assert v == compute_{cid}()
+}}
+
+pub fn main() Int {{
+    print("CHECKSUM=" ++ Text.from_int(compute_{cid}()))
+    0
+}}
+"""
+    return DeepCase(cid, "unsafe_typed_mem", fault, src, supports_mir_eval=True)
+
+
+def gen_ffi_cstruct_mem(rng: random.Random, cid: int, fault: bool) -> DeepCase:
+    """D-39: @ffi.repr(C)/@ffi.packed layout intrinsics + std.mem alloc/memcpy/memset/free + c_call_ptr."""
+    a_val = rng.randint(1, 90)
+    b_val = rng.randint(-3000, 3000)
+    c_val = rng.randint(10, 5000)
+    fill_b = rng.randint(1, 120)
+    align_attr = "@ffi.align(12)" if fault else "@ffi.align(16)"
+    src = f"""
+import std.ffi
+import std.mem
+
+@ffi.packed
+pub record Pack_{cid} {{
+    tag UInt8
+    val Int32
+    seq UInt16
+}}
+
+@ffi.repr(C)
+{align_attr}
+pub record Aligned_{cid} {{
+    hdr UInt8
+    payload Int64
+}}
+
+fn cb_fn_{cid}(x Int, y Int) Int {{
+    x.wrapping_mul(5).wrapping_add(y.wrapping_mul(3)).wrapping_add({a_val})
+}}
+
+pub fn compute_{cid}() Int {{
+    let p = Pack_{cid} {{ tag = ({a_val} as UInt8), val = ({b_val} as Int32), seq = ({c_val} as UInt16) }}
+    let al = Aligned_{cid} {{ hdr = (7 as UInt8), payload = ({c_val} as Int64) }}
+    let layout_sum = (size_of[Pack_{cid}]() as Int)
+        .wrapping_add(align_of[Pack_{cid}]() as Int)
+        .wrapping_add(offset_of(Pack_{cid}, "seq") as Int)
+        .wrapping_add(size_of[Aligned_{cid}]() as Int)
+        .wrapping_add(align_of[Aligned_{cid}]() as Int)
+    var mem_sum = 0
+    unsafe {{
+        let buf1 = mem.alloc(32)
+        let buf2 = mem.alloc(32)
+        discard mem.memset(buf1, {fill_b}, 32)
+        discard mem.memcpy(buf2, buf1 as Ptr[UInt8], 32)
+        let cmp = mem.memcmp(buf1 as Ptr[UInt8], buf2 as Ptr[UInt8], 32)
+        let b0 = (buf2 as Ptr[UInt8]).read() as Int
+        let b31 = ((buf2 as Ptr[UInt8]).add(31)).read() as Int
+        mem_sum = cmp.wrapping_add(b0).wrapping_add(b31)
+        mem.free(buf1, 32)
+        mem.free(buf2, 32)
+    }}
+    let fp = c_fn_ptr(cb_fn_{cid})
+    let cb_res = unsafe {{ c_call_ptr(fp, (p.val as Int), (al.payload as Int)) }}
+    layout_sum.wrapping_add(mem_sum).wrapping_add(cb_res).wrapping_add(p.seq as Int)
+}}
+
+@test
+fn test_deep_{cid}() {{
+    let v = compute_{cid}()
+    assert v == compute_{cid}()
+}}
+
+pub fn main() Int {{
+    print("CHECKSUM=" ++ Text.from_int(compute_{cid}()))
+    0
+}}
+"""
+    return DeepCase(cid, "ffi_cstruct_mem", fault, src, supports_mir_eval=False)
+
+
+def gen_multi_file_pkg(rng: random.Random, cid: int, fault: bool) -> DeepCase:
+    """D-39: Multi-file D-26 directory package with taut.toml, cross-file contracts & helper modules."""
+    scale = rng.randint(2, 13)
+    offset = rng.randint(3, 29)
+    n_iter = rng.randint(4, 9)
+    # Fault: violate helper `requires x >= 0` across module boundary!
+    call_arg = "-5" if fault else str(rng.randint(1, 20))
+    manifest_toml = f'[package]\nname = "deep_pkg_{cid}"\nversion = "0.1.0"\n'
+    helper_taut = f"""
+pure fn priv_step_{cid}(v Int) Int
+    requires 0 <= v && v <= 10000
+    ensures result >= 0 && result <= 200000
+{{
+    v * {scale} + {offset}
+}}
+
+pub pure fn pkg_accum_{cid}(x Int, steps Int) Int
+    requires 0 <= x && x <= 1000
+    requires 1 <= steps && steps <= 10
+    ensures result >= 0
+{{
+    var acc = 0
+    var i = 0
+    while i < steps
+        invariant 0 <= i && i <= steps
+        invariant 0 <= acc && acc <= i * 200000
+    {{
+        acc += priv_step_{cid}(x + i)
+        i += 1
+    }}
+    acc
+}}
+"""
+    main_taut = f"""
+pub fn compute_{cid}() Int {{
+    let a = pkg_accum_{cid}({call_arg}, {n_iter})
+    let b = pkg_accum_{cid}({rng.randint(0, 15)}, {max(1, n_iter - 1)})
+    a.wrapping_add(b.wrapping_mul(3))
+}}
+
+@test
+fn test_deep_{cid}() {{
+    let v = compute_{cid}()
+    assert v == compute_{cid}()
+}}
+
+pub fn main() Int {{
+    print("CHECKSUM=" ++ Text.from_int(compute_{cid}()))
+    0
+}}
+"""
+    return DeepCase(
+        cid,
+        "multi_file_pkg",
+        fault,
+        main_taut,
+        supports_mir_eval=True,
+        extra_files={
+            "taut.toml": manifest_toml,
+            "helper.taut": helper_taut,
+        },
+    )
+
+
 GENERATORS = [
     gen_generic_enum_match,
     gen_linear_rc_pressure,
@@ -681,6 +884,9 @@ GENERATORS = [
     gen_ieee754_records,
     gen_recursive_adt_tuple,
     gen_cert_bitvec_loops,
+    gen_unsafe_typed_mem,
+    gen_ffi_cstruct_mem,
+    gen_multi_file_pkg,
 ]
 
 
@@ -726,8 +932,16 @@ def main() -> int:
             # Rotate fault phase per round so every family exercises BOTH sound & injected-fault cases
             is_fault = ((i + (i // len(GENERATORS))) % 4 == 3)
             case = gen(rng, i, is_fault)
-            fpath = tdir / f"deep_{i}_{case.family}.taut"
-            fpath.write_text(case.source, encoding="utf-8")
+            if case.extra_files:
+                pkg_dir = tdir / f"deep_{i}_{case.family}"
+                pkg_dir.mkdir(parents=True, exist_ok=True)
+                for rel_name, content in case.extra_files.items():
+                    (pkg_dir / rel_name).write_text(content, encoding="utf-8")
+                fpath = pkg_dir / "main.taut"
+                fpath.write_text(case.source, encoding="utf-8")
+            else:
+                fpath = tdir / f"deep_{i}_{case.family}.taut"
+                fpath.write_text(case.source, encoding="utf-8")
 
             # Oracle 1: AST verifier (`taut check --strict-overflow`)
             rc_ast, out_ast, err_ast = run_cmd([str(taut_bin), "check", "--strict-overflow", str(fpath)], env)
