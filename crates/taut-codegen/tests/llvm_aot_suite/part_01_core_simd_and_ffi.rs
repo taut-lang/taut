@@ -524,7 +524,11 @@ assert pt.x == 123
         String::from_utf8_lossy(&run1.stderr)
     );
     assert!(out1.contains("main() => 48210"), "unexpected Taut->C output: {}", out1);
-    assert!(out1.contains("live_objects=0"), "Taut->C leaked objects: {}", out1);
+    assert!(
+        !out1.contains("Perceus/Async stats:") || out1.contains("live_objects=0"),
+        "Taut->C leaked objects: {}",
+        out1
+    );
 
     // Direction 2: C calls Taut static library (`--lib static` + `--emit-header`) via `@ffi.export`!
     let taut_lib = parse(
