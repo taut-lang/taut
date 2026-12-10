@@ -1,0 +1,32 @@
+// Track: Advanced IEEE-754 — Bounded Finite Clamp & Affine Envelope (SAFE)
+// Provenance: Clean-room MIT Taut port inspired by Berkeley TestFloat / FPTaylor bounded finite arithmetic.
+// License: MIT
+
+pub pure fn finite_clamp_unit(x Float64) Float64
+    requires x >= -1000.0 && x <= 1000.0
+    ensures result >= 0.0 && result <= 1.0
+{
+    if x < 0.0 {
+        0.0
+    } else if x > 1.0 {
+        1.0
+    } else {
+        x
+    }
+}
+
+pub pure fn finite_weighted_sum(a Float64, b Float64) Float64
+    requires a >= 0.0 && a <= 100.0
+    requires b >= 0.0 && b <= 100.0
+    ensures result >= 0.0 && result <= 200.0
+{
+    a + b
+}
+
+pub fn main() Int {
+    assert finite_clamp_unit(-5.0) == 0.0
+    assert finite_clamp_unit(0.25) == 0.25
+    assert finite_clamp_unit(9.5) == 1.0
+    assert finite_weighted_sum(12.5, 27.5) == 40.0
+    0
+}

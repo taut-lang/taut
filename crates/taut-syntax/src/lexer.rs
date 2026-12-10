@@ -218,7 +218,7 @@ pub fn lex_with_file_id(src: &str, file_id: u32) -> Result<Vec<Token>, ParseErro
                         });
                     }
                     let s = String::from_utf8_lossy(&raw).into_owned();
-                    let trimmed = s.strip_suffix('\n').unwrap_or(&s);
+                    let trimmed = strip_trailing_closing_indent(&s);
                     let dedented = dedent_multiline(trimmed);
                     tokens.push(Token {
                         kind: TokenKind::Str(dedented),
@@ -473,7 +473,7 @@ pub fn lex_with_file_id(src: &str, file_id: u32) -> Result<Vec<Token>, ParseErro
                         });
                     }
                     let s = String::from_utf8_lossy(&raw).into_owned();
-                    let trimmed = s.strip_suffix('\n').unwrap_or(&s);
+                    let trimmed = strip_trailing_closing_indent(&s);
                     let dedented = dedent_multiline(trimmed);
                     tokens.push(Token {
                         kind: TokenKind::FStr(dedented),
@@ -917,6 +917,18 @@ pub fn lex_with_file_id(src: &str, file_id: u32) -> Result<Vec<Token>, ParseErro
         span: mk_span(i, i, line, col),
     });
     Ok(tokens)
+}
+
+fn strip_trailing_closing_indent(s: &str) -> &str {
+    // Strip the final `\n` (or `\r\n`) plus any horizontal whitespace (` ` / `\t`) on the
+    // closing `"""` line, matching Swift / Kotlin / Java Text Blocks semantics so indented
+    // closing delimiters do not leave a spurious trailing `\n`.
+    let no_hws = s.trim_end_matches(|c| c == ' ' || c == '\t');
+    if let Some(before_nl) = no_hws.strip_suffix('\n') {
+        before_nl.strip_suffix('\r').unwrap_or(before_nl)
+    } else {
+        s
+    }
 }
 
 fn dedent_multiline(s: &str) -> String {

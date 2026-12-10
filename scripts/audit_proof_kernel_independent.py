@@ -690,11 +690,30 @@ def verify_alethe_unsat(step: Dict[str, Any]) -> None:
     if not cmds:
         raise ValueError("alethe_unsat empty script")
 
+    named_terms: Dict[str, Any] = {}
+
+    def expand_named(e: Any, depth: int = 0) -> Any:
+        if depth > 128:
+            raise ValueError("alethe_unsat named-term nesting depth exceeded")
+        if isinstance(e, str):
+            return named_terms.get(e, e)
+        if isinstance(e, tuple):
+            if len(e) == 4 and e[0] == "!" and e[2] == ":named" and isinstance(e[3], str):
+                inner = expand_named(e[1], depth + 1)
+                alias = e[3]
+                if alias in named_terms and named_terms[alias] != inner:
+                    raise ValueError(f"alethe_unsat conflicting :named redefinition `{alias}`")
+                named_terms[alias] = inner
+                return inner
+            return tuple(expand_named(x, depth + 1) for x in e)
+        return e
+
     derived: Dict[str, Tuple[Any, ...]] = {}
     last_clause: Optional[Tuple[Any, ...]] = None
     steps_n = 0
 
-    for cmd in cmds:
+    for raw_cmd in cmds:
+        cmd = expand_named(raw_cmd)
         if not isinstance(cmd, tuple) or not cmd or not isinstance(cmd[0], str):
             raise ValueError(f"alethe_unsat malformed command {cmd!r}")
         head = cmd[0]
@@ -742,7 +761,7 @@ def verify_alethe_unsat(step: Dict[str, Any]) -> None:
             elif rule_name == "false":
                 if concl != (("not", "false"),):
                     raise ValueError(f"step `{sid}` invalid false")
-            elif rule_name == "refl":
+            elif rule_name in ("refl", "eq_reflexive"):
                 eq = as_eq(concl[0]) if len(concl) == 1 else None
                 if not eq or eq[0] != eq[1]:
                     raise ValueError(f"step `{sid}` invalid refl")
@@ -751,7 +770,7 @@ def verify_alethe_unsat(step: Dict[str, Any]) -> None:
                 ceq = as_eq(concl[0]) if len(concl) == 1 else None
                 if not peq or not ceq or ceq != (peq[1], peq[0]):
                     raise ValueError(f"step `{sid}` invalid symm")
-            elif rule_name == "trans":
+            elif rule_name in ("trans", "eq_transitive"):
                 ceq = as_eq(concl[0]) if len(concl) == 1 else None
                 if not ceq or len(p_clauses) < 2:
                     raise ValueError(f"step `{sid}` invalid trans")
@@ -768,7 +787,7 @@ def verify_alethe_unsat(step: Dict[str, Any]) -> None:
                     cur_r = peq[1]
                 if (first_l, cur_r) != ceq:
                     raise ValueError(f"step `{sid}` trans endpoint mismatch")
-            elif rule_name == "cong":
+            elif rule_name in ("cong", "eq_congruent"):
                 ceq = as_eq(concl[0]) if len(concl) == 1 else None
                 if not ceq or not (isinstance(ceq[0], tuple) and isinstance(ceq[1], tuple)):
                     raise ValueError(f"step `{sid}` invalid cong")
@@ -861,6 +880,154 @@ def verify_alethe_unsat(step: Dict[str, Any]) -> None:
                     raise ValueError(f"step `{sid}` la_generic variables did not cancel")
                 if not ((comb_k >= 0) if any_strict else (comb_k > 0)):
                     raise ValueError(f"step `{sid}` la_generic no contradiction")
+            elif rule_name == "la_disequality":
+                if len(concl) != 3:
+                    raise ValueError(f"step `{sid}` la_disequality expects 3 lits")
+                eq = as_eq(concl[0])
+                if not eq:
+                    raise ValueError(f"step `{sid}` la_disequality lit 0 must be eq")
+                a, b = eq
+                le_ab, le_ba = ("<=", a, b), ("<=", b, a)
+                if not ((is_not_of(concl[1], le_ab) and is_not_of(concl[2], le_ba)) or (is_not_of(concl[1], le_ba) and is_not_of(concl[2], le_ab))):
+                    raise ValueError(f"step `{sid}` la_disequality mismatch")
+            elif rule_name == "la_totality":
+                if len(concl) != 2:
+                    raise ValueError(f"step `{sid}` la_totality expects 2 lits")
+                if not (isinstance(concl[0], tuple) and len(concl[0]) == 3 and concl[0][0] == "<=" and isinstance(concl[1], tuple) and len(concl[1]) == 3 and concl[1][0] == "<=" and concl[0][1] == concl[1][2] and concl[0][2] == concl[1][1]):
+                    raise ValueError(f"step `{sid}` la_totality mismatch")
+            elif rule_name == "la_rw_eq":
+                eq = as_eq(concl[0]) if len(concl) == 1 else None
+                lhs_eq = as_eq(eq[0]) if eq else None
+                if not eq or not lhs_eq or eq[1] != ("and", ("<=", lhs_eq[0], lhs_eq[1]), ("<=", lhs_eq[1], lhs_eq[0])):
+                    raise ValueError(f"step `{sid}` la_rw_eq mismatch")
+            elif rule_name == "distinct_elim":
+                eq = as_eq(concl[0]) if len(concl) == 1 else None
+                if not eq or not (isinstance(eq[0], tuple) and len(eq[0]) >= 3 and eq[0][0] == "distinct"):
+                    raise ValueError(f"step `{sid}` distinct_elim shape mismatch")
+                elems = eq[0][1:]
+                if len(elems) == 2:
+                    exp = ("not", ("=", elems[0], elems[1]))
+                else:
+                    exp = ("and",) + tuple(("not", ("=", elems[i], elems[j])) for i in range(len(elems)) for j in range(i + 1, len(elems)))
+                if eq[1] != exp:
+                    raise ValueError(f"step `{sid}` distinct_elim rhs mismatch")
+            elif rule_name in ("eq_simplify", "arith_simplify"):
+                eq = as_eq(concl[0]) if len(concl) == 1 else None
+                if not eq:
+                    raise ValueError(f"step `{sid}` {rule_name} expects unit eq")
+                if eq[0] != eq[1]:
+                    lc, lk = parse_lin(eq[0])
+                    rc, rk = parse_lin(eq[1])
+                    if lc != rc or lk != rk:
+                        raise ValueError(f"step `{sid}` {rule_name} linear equivalence failed")
+            elif rule_name == "and_pos":
+                if len(concl) != 2 or not (isinstance(concl[0], tuple) and len(concl[0]) == 2 and concl[0][0] == "not" and isinstance(concl[0][1], tuple) and concl[0][1] and concl[0][1][0] == "and"):
+                    raise ValueError(f"step `{sid}` invalid and_pos")
+                conj = concl[0][1][1:]
+                if rule_args:
+                    if conj[int(rule_args[0])] != concl[1]:
+                        raise ValueError(f"step `{sid}` and_pos idx mismatch")
+                elif concl[1] not in conj:
+                    raise ValueError(f"step `{sid}` and_pos member mismatch")
+            elif rule_name == "and_neg":
+                if len(concl) < 2 or not (isinstance(concl[0], tuple) and concl[0] and concl[0][0] == "and" and len(concl[0]) == len(concl)):
+                    raise ValueError(f"step `{sid}` invalid and_neg")
+                if not all(is_not_of(c, a) for a, c in zip(concl[0][1:], concl[1:])):
+                    raise ValueError(f"step `{sid}` and_neg mismatch")
+            elif rule_name == "or_pos":
+                if len(concl) < 2 or not (isinstance(concl[0], tuple) and len(concl[0]) == 2 and concl[0][0] == "not" and isinstance(concl[0][1], tuple) and concl[0][1] and concl[0][1][0] == "or" and concl[0][1][1:] == concl[1:]):
+                    raise ValueError(f"step `{sid}` invalid or_pos")
+            elif rule_name == "or_neg":
+                if len(concl) != 2 or not (isinstance(concl[0], tuple) and concl[0] and concl[0][0] == "or"):
+                    raise ValueError(f"step `{sid}` invalid or_neg")
+                disj = concl[0][1:]
+                if rule_args:
+                    if not is_not_of(concl[1], disj[int(rule_args[0])]):
+                        raise ValueError(f"step `{sid}` or_neg idx mismatch")
+                elif not any(is_not_of(concl[1], d) for d in disj):
+                    raise ValueError(f"step `{sid}` or_neg mismatch")
+            elif rule_name == "not_and":
+                p = p_clauses[0][0]
+                if not (isinstance(p, tuple) and len(p) == 2 and p[0] == "not" and isinstance(p[1], tuple) and p[1] and p[1][0] == "and" and len(p[1]) - 1 == len(concl) and all(is_not_of(c, a) for a, c in zip(p[1][1:], concl))):
+                    raise ValueError(f"step `{sid}` invalid not_and")
+            elif rule_name == "and":
+                if not p_clauses or len(concl) != 1 or not (isinstance(concl[0], tuple) and concl[0] and concl[0][0] == "and" and len(concl[0]) - 1 == len(p_clauses) and all(len(pc) == 1 and pc[0] == a for pc, a in zip(p_clauses, concl[0][1:]))):
+                    raise ValueError(f"step `{sid}` invalid and")
+            elif rule_name == "implies":
+                p = p_clauses[0][0]
+                if not (isinstance(p, tuple) and len(p) == 3 and p[0] == "=>" and len(concl) == 2 and is_not_of(concl[0], p[1]) and concl[1] == p[2]):
+                    raise ValueError(f"step `{sid}` invalid implies")
+            elif rule_name in ("not_implies1", "not_implies2"):
+                p = p_clauses[0][0]
+                if not (isinstance(p, tuple) and len(p) == 2 and p[0] == "not" and isinstance(p[1], tuple) and len(p[1]) == 3 and p[1][0] == "=>" and len(concl) == 1):
+                    raise ValueError(f"step `{sid}` invalid {rule_name}")
+                if rule_name == "not_implies1" and concl[0] != p[1][1]:
+                    raise ValueError(f"step `{sid}` not_implies1 mismatch")
+                if rule_name == "not_implies2" and not is_not_of(concl[0], p[1][2]):
+                    raise ValueError(f"step `{sid}` not_implies2 mismatch")
+            elif rule_name in ("equiv1", "equiv2"):
+                peq = as_eq(p_clauses[0][0]) if len(p_clauses) == 1 and len(p_clauses[0]) == 1 else None
+                if not peq or len(concl) != 2:
+                    raise ValueError(f"step `{sid}` invalid {rule_name}")
+                if rule_name == "equiv1" and not (is_not_of(concl[0], peq[0]) and concl[1] == peq[1]):
+                    raise ValueError(f"step `{sid}` equiv1 mismatch")
+                if rule_name == "equiv2" and not (concl[0] == peq[0] and is_not_of(concl[1], peq[1])):
+                    raise ValueError(f"step `{sid}` equiv2 mismatch")
+            elif rule_name in ("not_equiv1", "not_equiv2"):
+                p = p_clauses[0][0] if len(p_clauses) == 1 and len(p_clauses[0]) == 1 else None
+                peq = as_eq(p[1]) if (isinstance(p, tuple) and len(p) == 2 and p[0] == "not") else None
+                if not peq or len(concl) != 2:
+                    raise ValueError(f"step `{sid}` invalid {rule_name}")
+                if rule_name == "not_equiv1" and not (concl[0] == peq[0] and concl[1] == peq[1]):
+                    raise ValueError(f"step `{sid}` not_equiv1 mismatch")
+                if rule_name == "not_equiv2" and not (is_not_of(concl[0], peq[0]) and is_not_of(concl[1], peq[1])):
+                    raise ValueError(f"step `{sid}` not_equiv2 mismatch")
+            elif rule_name in ("ite1", "ite2"):
+                p = p_clauses[0][0] if len(p_clauses) == 1 and len(p_clauses[0]) == 1 else None
+                if not (isinstance(p, tuple) and len(p) == 4 and p[0] == "ite" and len(concl) == 2):
+                    raise ValueError(f"step `{sid}` invalid {rule_name}")
+                c, t, e = p[1], p[2], p[3]
+                if rule_name == "ite1" and not (concl[0] == c and concl[1] == e):
+                    raise ValueError(f"step `{sid}` ite1 mismatch")
+                if rule_name == "ite2" and not (is_not_of(concl[0], c) and concl[1] == t):
+                    raise ValueError(f"step `{sid}` ite2 mismatch")
+            elif rule_name in ("not_ite1", "not_ite2"):
+                p = p_clauses[0][0] if len(p_clauses) == 1 and len(p_clauses[0]) == 1 else None
+                it = p[1] if (isinstance(p, tuple) and len(p) == 2 and p[0] == "not") else None
+                if not (isinstance(it, tuple) and len(it) == 4 and it[0] == "ite" and len(concl) == 2):
+                    raise ValueError(f"step `{sid}` invalid {rule_name}")
+                c, t, e = it[1], it[2], it[3]
+                if rule_name == "not_ite1" and not (concl[0] == c and is_not_of(concl[1], e)):
+                    raise ValueError(f"step `{sid}` not_ite1 mismatch")
+                if rule_name == "not_ite2" and not (is_not_of(concl[0], c) and is_not_of(concl[1], t)):
+                    raise ValueError(f"step `{sid}` not_ite2 mismatch")
+            elif rule_name in ("ite_pos1", "ite_pos2"):
+                if len(concl) != 3 or not (isinstance(concl[0], tuple) and len(concl[0]) == 2 and concl[0][0] == "not"):
+                    raise ValueError(f"step `{sid}` invalid {rule_name}")
+                inner = concl[0][1]
+                eq = as_eq(inner)
+                ok = False
+                if eq and isinstance(eq[0], tuple) and len(eq[0]) == 4 and eq[0][0] == "ite":
+                    c, t, e = eq[0][1], eq[0][2], eq[0][3]
+                    ok = (is_not_of(concl[1], c) and concl[2] == ("=", t, eq[1])) if rule_name == "ite_pos1" else (concl[1] == c and concl[2] == ("=", e, eq[1]))
+                elif isinstance(inner, tuple) and len(inner) == 4 and inner[0] == "ite":
+                    c, t, e = inner[1], inner[2], inner[3]
+                    ok = (is_not_of(concl[1], c) and concl[2] == t) if rule_name == "ite_pos1" else (concl[1] == c and concl[2] == e)
+                if not ok:
+                    raise ValueError(f"step `{sid}` {rule_name} mismatch")
+            elif rule_name in ("ite_neg1", "ite_neg2"):
+                if len(concl) != 3:
+                    raise ValueError(f"step `{sid}` invalid {rule_name}")
+                eq = as_eq(concl[0])
+                ok = False
+                if eq and isinstance(eq[0], tuple) and len(eq[0]) == 4 and eq[0][0] == "ite":
+                    c, t, e = eq[0][1], eq[0][2], eq[0][3]
+                    ok = (is_not_of(concl[1], c) and is_not_of(concl[2], ("=", t, eq[1]))) if rule_name == "ite_neg1" else (concl[1] == c and is_not_of(concl[2], ("=", e, eq[1])))
+                elif isinstance(concl[0], tuple) and len(concl[0]) == 4 and concl[0][0] == "ite":
+                    c, t, e = concl[0][1], concl[0][2], concl[0][3]
+                    ok = (is_not_of(concl[1], c) and is_not_of(concl[2], t)) if rule_name == "ite_neg1" else (concl[1] == c and is_not_of(concl[2], e))
+                if not ok:
+                    raise ValueError(f"step `{sid}` {rule_name} mismatch")
             else:
                 raise ValueError(f"alethe_unsat unsupported rule `{rule_name}` (Fail-Closed)")
             if sid in derived:

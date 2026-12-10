@@ -1,0 +1,57 @@
+// Track: Advanced Graph Algorithms — Bounded Adjacency-Matrix BFS Traversal (SAFE)
+// Provenance: Clean-room MIT Taut port of BFS worklist queue & 2D adjacency-matrix bounds safety.
+// License: MIT
+
+pub pure fn bfs_reachable_count(adj List[Int], n Int, src Int) Int
+    requires 1 <= n && n <= 200
+    requires len(adj) == n * n
+    requires 0 <= src && src < n
+    ensures 1 <= result && result <= n
+{
+    var visited = List.filled(n, 0)
+    var queue = List.filled(n, 0)
+    visited[src] = 1
+    queue[0] = src
+    var head = 0
+    var tail = 1
+    while head < tail
+        invariant 0 <= head && head <= tail && tail <= n
+        invariant len(visited) == n && len(queue) == n
+        decreases n - head
+    {
+        let u = queue[head]
+        head += 1
+        if u < 0 || u >= n {
+            continue
+        }
+        var v = 0
+        while v < n
+            invariant 0 <= v && v <= n
+            invariant head <= tail && tail <= n && tail >= 1
+            invariant len(visited) == n && len(queue) == n
+            decreases n - v
+        {
+            let edge_open = adj[u * n + v] != 0 && visited[v] == 0
+            if edge_open && tail < n {
+                visited[v] = 1
+                queue[tail] = v
+                tail += 1
+            }
+            v += 1
+        }
+    }
+    tail
+}
+
+pub fn main() Int {
+    // 4-node graph: 0 -> 1 -> 2, node 3 isolated
+    let adj = [
+        0, 1, 0, 0,
+        0, 0, 1, 0,
+        0, 0, 0, 0,
+        0, 0, 0, 0,
+    ]
+    assert bfs_reachable_count(adj, 4, 0) == 3
+    assert bfs_reachable_count(adj, 4, 3) == 1
+    0
+}

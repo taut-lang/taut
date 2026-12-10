@@ -1,0 +1,65 @@
+// Track: Advanced Data Structures — Implicit Binary Heap Navigation & Sift-Up (SAFE)
+// Provenance: Clean-room MIT Taut port of array-backed binary heap (`parent`/`left`/`right`) bounds & termination.
+// License: MIT
+
+pub pure fn heap_sift_up(inout h List[Int], start Int) Int
+    requires len(h) >= 1 && len(h) <= 100000
+    requires 0 <= start && start < len(h)
+    ensures len(h) >= 1 && len(h) <= 100000
+    ensures 0 <= result && result <= start
+{
+    var i = start
+    while i > 0
+        invariant 0 <= i && i <= start
+        decreases i
+    {
+        let p = (i - 1) / 2
+        if h[p] <= h[i] {
+            break
+        }
+        let tmp = h[p]
+        h[p] = h[i]
+        h[i] = tmp
+        i = p
+    }
+    i
+}
+
+pub pure fn heap_sift_down(inout h List[Int], start Int) Int
+    requires len(h) >= 1 && len(h) <= 100000
+    requires 0 <= start && start < len(h)
+    ensures len(h) >= 1 && len(h) <= 100000
+    ensures 0 <= result && result < len(h)
+{
+    let n = len(h)
+    var i = start
+    while 2 * i + 1 < n
+        invariant 0 <= i && i < n
+        decreases n - i
+    {
+        let left = 2 * i + 1
+        let right = left + 1
+        var smallest = left
+        if right < n && h[right] < h[left] {
+            smallest = right
+        }
+        if h[i] <= h[smallest] {
+            break
+        }
+        let tmp = h[i]
+        h[i] = h[smallest]
+        h[smallest] = tmp
+        i = smallest
+    }
+    i
+}
+
+pub fn main() Int {
+    var h = [10, 20, 30, 5]
+    let pos = heap_sift_up(h, 3)
+    assert pos == 0 && h[0] == 5
+    h[0] = 40
+    let pos2 = heap_sift_down(h, 0)
+    assert pos2 >= 1 && h[0] == 10
+    0
+}

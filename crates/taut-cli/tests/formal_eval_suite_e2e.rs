@@ -101,8 +101,8 @@ fn formal_eval_svcomp_scoreboard_passes_with_zero_wrong_true() {
         stderr
     );
     assert!(
-        stdout.contains("68/68 (100.0%)"),
-        "expected 68/68 score, got:\n{}",
+        stdout.contains("98/98 (100.0%)"),
+        "expected 98/98 score, got:\n{}",
         stdout
     );
     assert!(
@@ -111,13 +111,13 @@ fn formal_eval_svcomp_scoreboard_passes_with_zero_wrong_true() {
         stdout
     );
     assert!(
-        stdout.contains("Kernel=26/26"),
-        "expected Kernel=26/26, got:\n{}",
+        stdout.contains("Kernel=38/38"),
+        "expected Kernel=38/38, got:\n{}",
         stdout
     );
     assert!(
-        stdout.contains("MIR=26/26"),
-        "expected MIR=26/26, got:\n{}",
+        stdout.contains("MIR=38/38"),
+        "expected MIR=38/38, got:\n{}",
         stdout
     );
 }
@@ -183,13 +183,74 @@ fn mariposa_stability_auditor_has_zero_unstable_tasks() {
         stderr
     );
     assert!(
-        stdout.contains("STABLE_PASS=26/26 (100.0%)"),
-        "expected STABLE_PASS=26/26, got:\n{}",
+        stdout.contains("STABLE_PASS=38/38 (100.0%)"),
+        "expected STABLE_PASS=38/38, got:\n{}",
         stdout
     );
     assert!(
         stdout.contains("UNSTABLE=0"),
         "expected UNSTABLE=0, got:\n{}",
+        stdout
+    );
+}
+
+#[test]
+fn deep_5way_compiler_fuzzer_zero_divergences_and_zero_leaks() {
+    let taut_bin = env!("CARGO_BIN_EXE_taut");
+    let root = repo_root();
+    let out = Command::new(python_bin())
+        .current_dir(&root)
+        .args([
+            "scripts/fuzz_deep_compiler_5way.py",
+            "--taut-bin",
+            taut_bin,
+            "--seed",
+            "202604",
+            "--cases",
+            "12",
+            "--skip-aot",
+        ])
+        .output()
+        .expect("run fuzz_deep_compiler_5way.py");
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        out.status.success(),
+        "fuzz_deep_compiler_5way.py failed:\nstdout={}\nstderr={}",
+        stdout,
+        stderr
+    );
+    assert!(
+        stdout.contains("WrongTrue=0 AstMirDiv=0 BackendMismatch=0 RcLeaks=0"),
+        "expected clean 5-way deep fuzz summary, got:\n{}",
+        stdout
+    );
+}
+
+#[test]
+fn alethe_wave4_dual_kernel_zero_solver_audit_passes() {
+    let taut_bin = env!("CARGO_BIN_EXE_taut");
+    let root = repo_root();
+    let out = Command::new(python_bin())
+        .current_dir(&root)
+        .args([
+            "scripts/audit_alethe_coverage.py",
+            "--taut-bin",
+            taut_bin,
+        ])
+        .output()
+        .expect("run audit_alethe_coverage.py");
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        out.status.success(),
+        "audit_alethe_coverage.py failed:\nstdout={}\nstderr={}",
+        stdout,
+        stderr
+    );
+    assert!(
+        stdout.contains("Alethe Wave-4 Dual-Kernel Audit PASS"),
+        "expected Alethe Wave-4 PASS, got:\n{}",
         stdout
     );
 }

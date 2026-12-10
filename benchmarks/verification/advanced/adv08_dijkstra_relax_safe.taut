@@ -1,0 +1,54 @@
+// Track: Advanced Graph Algorithms — Dijkstra Edge Relaxation Monotonicity (SAFE)
+// Provenance: Clean-room MIT Taut port of Dijkstra shortest-path triangle-inequality relaxation.
+// License: MIT
+
+pub type Dist = Int where 0 <= self && self <= 1000000000
+pub type Weight = Int where 0 <= self && self <= 1000000
+
+pub pure fn dijkstra_relax_edge(du Dist, dv Dist, w Weight) Dist
+    ensures result <= dv
+    ensures result <= du + w
+    ensures result >= 0
+{
+    let cand = du + w
+    if cand < dv {
+        cand
+    } else {
+        dv
+    }
+}
+
+pub pure fn relax_neighbors(inout dist List[Dist], u Int, weights List[Weight]) Int
+    requires len(dist) >= 1 && len(dist) <= 1000
+    requires len(weights) == len(dist)
+    requires 0 <= u && u < len(dist)
+    ensures 0 <= result && result <= len(dist)
+{
+    let n = len(dist)
+    let du = dist[u]
+    var updated = 0
+    var v = 0
+    while v < n
+        invariant 0 <= v && v <= n
+        invariant 0 <= updated && updated <= v
+        decreases n - v
+    {
+        let prev = dist[v]
+        let next = dijkstra_relax_edge(du, prev, weights[v])
+        if next < prev {
+            dist[v] = next
+            updated += 1
+        }
+        v += 1
+    }
+    updated
+}
+
+pub fn main() Int {
+    var d List[Dist] = [0, 100, 100, 100]
+    let w List[Weight] = [0, 7, 15, 200]
+    let u = relax_neighbors(d, 0, w)
+    assert u == 2
+    assert d[1] == 7 && d[2] == 15 && d[3] == 100
+    0
+}

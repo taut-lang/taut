@@ -1,0 +1,718 @@
+#!/usr/bin/env python3
+"""
+YARPGen / Csmith-Style Deep 5-Way Differential Compiler & Verifier Fuzzer (D-29).
+
+Procedurally generates deeply composed multi-function Taut programs exercising complex
+feature interactions across:
+  1. `generic_enum_match`   — Generics [T], closures, payload enums, Option/Result, let..else
+  2. `linear_rc_pressure`   — Multi-field `linear record` + `inout self` + nested loops + List RC
+  3. `deep_cfg_arith`       — Nested if/else-if/match ranges + break/continue + all-width arithmetic
+  4. `pack_bits_comptime`   — `@ffi.repr(UInt8) @derive(FromRepr, Name)` + `pack_bits` + `comptime for` match
+  5. `list_cow_aliasing`    — MVS Copy-on-Write List aliasing + `inout List[Int]` + tuple returns
+  6. `ieee754_records`      — Mixed Float64/Int/Bool records + finite bounds + IEEE-754 special values
+
+Every generated sound program is checked across **5 independent oracles**:
+  1. AST Verifier (`taut check --strict-overflow`)
+  2. Exact 2's-Complement MIR CFG Verifier (`taut check --strict-overflow --mir-verify`)
+  3. MIR Reference Evaluator (`taut run --backend mir`)
+  4. Cranelift JIT (`taut run --backend jit`, asserting `live_objects=0`)
+  5. LLVM AOT `-O0` & `-O2` (`taut build --opt O0` & `taut build --opt O2`, asserting exact checksum
+     parity across MIR == JIT == AOT-O0 == AOT-O2, plus AOT `live_objects=0` via `taut test --backend aot`)
+
+Every fault-injected program MUST be rejected by the verifier (`WrongTrue == 0`).
+"""
+
+from __future__ import annotations
+
+import argparse
+import os
+import random
+import re
+import subprocess
+import sys
+import tempfile
+from dataclasses import dataclass
+from pathlib import Path
+from typing import List, Tuple
+
+ROOT = Path(__file__).resolve().parent.parent
+LIVE_OBJ_RE = re.compile(r"live_objects=(\d+)")
+CHECKSUM_RE = re.compile(r"CHECKSUM=(-?\d+)")
+
+
+@dataclass
+class DeepCase:
+    case_id: int
+    family: str
+    is_fault: bool
+    source: str
+    supports_mir_eval: bool = True
+    supports_jit: bool = True
+    supports_aot: bool = True
+
+
+def find_taut_bin(explicit: str | None) -> Path:
+    if explicit:
+        return Path(explicit).resolve()
+    env_bin = os.environ.get("TAUT_BIN")
+    if env_bin:
+        return Path(env_bin).resolve()
+    rel = ROOT / "target" / "release" / ("taut.exe" if os.name == "nt" else "taut")
+    if rel.is_file():
+        return rel
+    dbg = ROOT / "target" / "debug" / ("taut.exe" if os.name == "nt" else "taut")
+    if dbg.is_file():
+        return dbg
+    return Path("taut")
+
+
+def gen_generic_enum_match(rng: random.Random, cid: int, fault: bool) -> DeepCase:
+    k1 = rng.randint(2, 17)
+    k2 = rng.randint(3, 19)
+    bias = rng.randint(1, 11)
+    # Fault: postcondition claims strictly larger lower bound than actual minimum
+    lo_ens = 1000 if fault else -100000
+    src = f"""
+pub enum Msg_{cid} {{
+    Empty
+    Single(Int)
+    Pair(Int, Int)
+}}
+
+pub pure fn apply_twice_{cid}[T](x T, f fn(T) T) T {{
+    f(f(x))
+}}
+
+pub pure fn eval_msg_{cid}(m Msg_{cid}, scale Int) Int
+    requires 1 <= scale && scale <= 20
+    ensures result >= {lo_ens}
+{{
+    match m {{
+        Empty => {bias}
+        Single(v) => {{
+            if v < -1000 || v > 1000 {{
+                return 0
+            }}
+            v * scale + {k1}
+        }}
+        Pair(a, b) => {{
+            if a < -1000 || a > 1000 || b < -1000 || b > 1000 {{
+                return 0
+            }}
+            a * scale + b + {k2}
+        }}
+    }}
+}}
+
+pub pure fn opt_unwrap_add_{cid}(x Option[Int], fallback Int) Int
+    requires -5000 <= fallback && fallback <= 5000
+{{
+    let Some(v) = x else {{
+        return fallback
+    }}
+    if v < -5000 || v > 5000 {{
+        return fallback
+    }}
+    v + fallback
+}}
+
+pub fn compute_{cid}() Int {{
+    let f = |z Int| z.wrapping_add({k1})
+    let t1 = apply_twice_{cid}(10, f)
+    let m0 = eval_msg_{cid}(Empty, 3)
+    let m1 = eval_msg_{cid}(Single({rng.randint(-50, 50)}), {rng.randint(1, 9)})
+    let m2 = eval_msg_{cid}(Pair({rng.randint(-40, 40)}, {rng.randint(-40, 40)}), {rng.randint(1, 9)})
+    let o1 = opt_unwrap_add_{cid}(Some(t1), {bias})
+    let o2 = opt_unwrap_add_{cid}(None, {k2})
+    t1.wrapping_add(m0.wrapping_mul(3)).wrapping_add(m1.wrapping_mul(5)).wrapping_add(m2.wrapping_mul(7)).wrapping_add(o1.wrapping_mul(11)).wrapping_add(o2.wrapping_mul(13))
+}}
+
+@test
+fn test_deep_{cid}() {{
+    let v = compute_{cid}()
+    assert v == compute_{cid}()
+}}
+
+pub fn main() Int {{
+    print("CHECKSUM=" ++ Text.from_int(compute_{cid}()))
+    0
+}}
+"""
+    return DeepCase(cid, "generic_enum_match", fault, src, supports_mir_eval=False)
+
+
+def gen_linear_rc_pressure(rng: random.Random, cid: int, fault: bool) -> DeepCase:
+    outer = rng.randint(3, 6)
+    inner = rng.randint(4, 9)
+    step_a = rng.randint(1, 5)
+    step_b = rng.randint(2, 7)
+    if fault:
+        # Fault: linear record leaked on early-return branch!
+        seal_branch = """
+            if r == 1 {
+                return acc
+            }
+            acc = acc.wrapping_add(h.seal())
+"""
+    else:
+        seal_branch = """
+            acc = acc.wrapping_add(h.seal())
+"""
+    src = f"""
+pub linear record Lease_{cid} {{
+    id Int
+    budget Int
+    hits Int
+}}
+
+impl Lease_{cid} {{
+    pub fn bump(inout self, d Int)
+        requires 0 <= d && d <= 100
+        requires 0 <= self.budget && self.budget <= 100000
+        requires 0 <= self.hits && self.hits <= 100000
+        ensures self.id == old(self.id)
+        ensures self.budget == old(self.budget) + d
+        ensures self.hits == old(self.hits) + 1
+    {{
+        self.budget += d
+        self.hits += 1
+    }}
+
+    pub fn seal(self) Int
+        requires 0 <= self.id && self.id <= 1000
+        requires 0 <= self.budget && self.budget <= 100000
+        requires 0 <= self.hits && self.hits <= 100000
+        ensures result >= 0 && result <= 201000
+    {{
+        self.id + self.budget + self.hits
+    }}
+}}
+
+pub fn compute_{cid}() Int {{
+    var acc = 0
+    var r = 0
+    while r < {outer}
+        invariant 0 <= r && r <= {outer}
+        decreases {outer} - r
+    {{
+        var h = Lease_{cid} {{ id = r, budget = 0, hits = 0 }}
+        var xs List[Int] = []
+        var j = 0
+        while j < {inner}
+            invariant 0 <= j && j <= {inner}
+            invariant h.id == r
+            invariant 0 <= h.budget && h.budget <= j * 10
+            invariant 0 <= h.hits && h.hits <= j
+            decreases {inner} - j
+        {{
+            let step = if j % 2 == 0 {{ {step_a} }} else {{ {step_b} }}
+            h.bump(step)
+            xs.push(j + step)
+            j += 1
+        }}
+        if len(xs) > 0 {{
+            let last = xs[len(xs) - 1]
+            acc = acc.wrapping_add(last)
+        }}
+        {seal_branch}
+        r += 1
+    }}
+    acc
+}}
+
+@test
+fn test_deep_{cid}() {{
+    let v = compute_{cid}()
+    assert v == compute_{cid}()
+}}
+
+pub fn main() Int {{
+    print("CHECKSUM=" ++ Text.from_int(compute_{cid}()))
+    0
+}}
+"""
+    return DeepCase(cid, "linear_rc_pressure", fault, src)
+
+
+def gen_deep_cfg_arith(rng: random.Random, cid: int, fault: bool) -> DeepCase:
+    n_iter = rng.randint(10, 24)
+    c1 = rng.randint(3, 15)
+    c2 = rng.randint(1, 7)
+    sh = rng.randint(1, 6)
+    if fault:
+        # Fault: Int8 overflow not guarded
+        arith_line = "let bad Int8 = (100 as Int8) + (50 as Int8)\n    acc += bad as Int"
+    else:
+        arith_line = f"""let w8 Int8 = ((i as Int8) + (5 as Int8))
+            let wu16 UInt16 = ((i as UInt16) + ({c1} as UInt16))
+            let mixed = ((w8 as Int) ^ ((wu16 as Int) << {sh})) & 1023
+            acc = acc.wrapping_add(mixed)"""
+    src = f"""
+pub pure fn classify_{cid}(x Int) Int
+    requires 0 <= x && x <= 100
+    ensures result >= 0 && result <= 40
+{{
+    match x {{
+        0..=3 => x + 1
+        4..=9 => x + 5
+        10..=20 => x + 10
+        _ => 35
+    }}
+}}
+
+pub pure fn run_cfg_{cid}(limit Int) Int
+    requires 1 <= limit && limit <= 30
+{{
+    var acc = {c1}
+    var i = 0
+    while i < limit
+        invariant 0 <= i && i <= limit
+        decreases limit - i
+    {{
+        let cls = classify_{cid}(i)
+        if i % 5 == 0 {{
+            acc = acc.wrapping_add(cls + {c2})
+            i += 1
+            continue
+        }} else if i % 7 == 0 {{
+            {arith_line}
+        }} else {{
+            let u UInt32 = (i as UInt32).wrapping_mul({c1} as UInt32)
+            acc = acc.wrapping_add(((u as Int) >> 1) & 511)
+        }}
+        if i == limit - 1 {{
+            break
+        }}
+        i += 1
+    }}
+    acc
+}}
+
+pub fn compute_{cid}() Int {{
+    run_cfg_{cid}({n_iter}).wrapping_add(run_cfg_{cid}({max(2, n_iter // 2)}))
+}}
+
+@test
+fn test_deep_{cid}() {{
+    let v = compute_{cid}()
+    assert v == compute_{cid}()
+}}
+
+pub fn main() Int {{
+    print("CHECKSUM=" ++ Text.from_int(compute_{cid}()))
+    0
+}}
+"""
+    return DeepCase(cid, "deep_cfg_arith", fault, src)
+
+
+def gen_pack_bits_comptime(rng: random.Random, cid: int, fault: bool) -> DeepCase:
+    w_a = rng.randint(4, 7)
+    w_b = rng.randint(5, 8)
+    mask_a = (1 << w_a) - 1
+    mask_b = (1 << w_b) - 1
+    a_hi = w_a - 1
+    b_lo = w_a
+    b_hi = b_lo + w_b - 1
+    flag_bit = b_hi + 1
+    op_lo = flag_bit + 1
+    op_hi = op_lo + 3
+    bad_hi = a_hi - 1 if fault else a_hi
+    src = f"""
+import std.ffi
+
+@ffi.repr(UInt8)
+@derive(FromRepr, Name)
+pub enum Op_{cid} {{
+    Add = 1
+    Sub = 2
+    Mul = 5
+    Xor = 9
+}}
+
+pub type FieldA_{cid} = Int where 0 <= self && self <= {mask_a}
+pub type FieldB_{cid} = Int where 0 <= self && self <= {mask_b}
+
+const OP_WEIGHTS_{cid} List[(Text, Int)] = [
+    ("Add", {rng.randint(1, 5)}),
+    ("Sub", {rng.randint(2, 6)}),
+    ("Mul", {rng.randint(3, 9)}),
+    ("Xor", {rng.randint(4, 11)}),
+]
+
+pub pure fn op_weight_{cid}(op Op_{cid}) Int
+    ensures result >= 1 && result <= 15
+{{
+    match op {{
+        comptime for row in OP_WEIGHTS_{cid} {{
+            Op_{cid}.unquote_ident(row.0) => unquote(row.1)
+        }}
+    }}
+}}
+
+pub pure fn encode_{cid}(op Op_{cid}, flag Bool, b FieldB_{cid}, a FieldA_{cid}) UInt32
+    ensures ((result as Int) & {mask_a}) == a
+    ensures (((result as Int) >> {b_lo}) & {mask_b}) == b
+    ensures (((result as Int) >> {flag_bit}) & 1) == (if flag {{ 1 }} else {{ 0 }})
+    ensures (((result as Int) >> {op_lo}) & 15) == (op as Int)
+{{
+    pack_bits[UInt32](
+        {op_hi}..{op_lo}: op,
+        {flag_bit}: flag,
+        {b_hi}..{b_lo}: b,
+        {bad_hi}..0: a,
+    )
+}}
+
+pub fn compute_{cid}() Int {{
+    let w1 = encode_{cid}(Op_{cid}.Add, true, {rng.randint(0, mask_b)}, {rng.randint(0, mask_a)})
+    let w2 = encode_{cid}(Op_{cid}.Mul, false, {rng.randint(0, mask_b)}, {rng.randint(0, mask_a)})
+    let w3 = encode_{cid}(Op_{cid}.Xor, true, {rng.randint(0, mask_b)}, {rng.randint(0, mask_a)})
+    let dec = match Op_{cid}.from_int(((w2 as Int) >> {op_lo}) & 15) {{
+        Some(op) => op_weight_{cid}(op).wrapping_add(len(op.name()))
+        None => 0
+    }}
+    ((w1 as Int) ^ (w2 as Int) ^ (w3 as Int)).wrapping_add(dec)
+}}
+
+@test
+fn test_deep_{cid}() {{
+    let v = compute_{cid}()
+    assert v == compute_{cid}()
+}}
+
+pub fn main() Int {{
+    print("CHECKSUM=" ++ Text.from_int(compute_{cid}()))
+    0
+}}
+"""
+    return DeepCase(cid, "pack_bits_comptime", fault, src)
+
+
+def gen_list_cow_aliasing(rng: random.Random, cid: int, fault: bool) -> DeepCase:
+    v0, v1, v2, v3, v4 = [rng.randint(1, 50) for _ in range(5)]
+    delta = rng.randint(3, 25)
+    oob_idx = "len(xs)" if fault else "len(xs) - 1"
+    src = f"""
+pub pure fn mutate_and_sum_{cid}(inout xs List[Int], delta Int) (Int, Int)
+    requires len(xs) >= 2 && len(xs) <= 100
+    requires 0 <= delta && delta <= 100
+{{
+    let n = len(xs)
+    let first = xs[0]
+    let last = xs[{oob_idx}]
+    if first >= -10000 && first <= 10000 && last >= -10000 && last <= 10000 {{
+        xs[0] = first + delta
+        xs[n - 1] = last + delta
+    }}
+    var total = 0
+    var i = 0
+    while i < n
+        invariant 0 <= i && i <= n
+        decreases n - i
+    {{
+        let cur = xs[i]
+        if cur >= -100000 && cur <= 100000 {{
+            total = total.wrapping_add(cur)
+        }}
+        i += 1
+    }}
+    (total, xs[0])
+}}
+
+pub fn compute_{cid}() Int {{
+    var a = [{v0}, {v1}, {v2}, {v3}, {v4}]
+    var b = a
+    let (s1, h1) = mutate_and_sum_{cid}(b, {delta})
+    // Value-semantics CoW check: `a` MUST remain unmodified!
+    assert a[0] == {v0}
+    assert a[4] == {v4}
+    assert b[0] == {v0 + delta}
+    b.push(s1 & 255)
+    let (s2, h2) = mutate_and_sum_{cid}(a, {delta + 1})
+    s1.wrapping_add(h1.wrapping_mul(3)).wrapping_add(s2.wrapping_mul(5)).wrapping_add(h2.wrapping_mul(7)).wrapping_add(len(b).wrapping_mul(11))
+}}
+
+@test
+fn test_deep_{cid}() {{
+    let v = compute_{cid}()
+    assert v == compute_{cid}()
+}}
+
+pub fn main() Int {{
+    print("CHECKSUM=" ++ Text.from_int(compute_{cid}()))
+    0
+}}
+"""
+    return DeepCase(cid, "list_cow_aliasing", fault, src)
+
+
+def gen_ieee754_records(rng: random.Random, cid: int, fault: bool) -> DeepCase:
+    lo = rng.randint(1, 5)
+    hi = lo + rng.randint(5, 15)
+    x_num = rng.randint(lo * 10, hi * 10)
+    x_val = x_num / 10.0
+    bad_bound = hi + 50 if fault else hi
+    src = f"""
+pub record Sensor_{cid} {{
+    reading Float64
+    scale Int
+    valid Bool
+}}
+
+pub pure fn clamp_sensor_{cid}(s Sensor_{cid}) Float64
+    requires s.reading >= 0.0 && s.reading <= 100.0
+    ensures result >= {float(lo)} && result <= {float(bad_bound)}
+{{
+    if s.reading < {float(lo)} {{
+        {float(lo)}
+    }} else if s.reading > {float(hi)} {{
+        {float(hi + 100 if fault else hi)}
+    }} else {{
+        s.reading
+    }}
+}}
+
+pub fn compute_{cid}() Int {{
+    let s1 = Sensor_{cid} {{ reading = {x_val}, scale = 10, valid = true }}
+    let s2 = Sensor_{cid} {{ reading = 0.5, scale = 10, valid = true }}
+    let s3 = Sensor_{cid} {{ reading = 99.5, scale = 10, valid = false }}
+    let c1 = clamp_sensor_{cid}(s1)
+    let c2 = clamp_sensor_{cid}(s2)
+    let c3 = clamp_sensor_{cid}(s3)
+    // IEEE-754 special-value parity: -0.0 == 0.0 and NaN != NaN
+    let pz = 0.0
+    let nz = -0.0
+    assert pz == nz
+    let nan_v = pz / pz
+    assert nan_v != nan_v
+    let sum = (c1 + c2 + c3) * 10.0
+    sum as Int
+}}
+
+@test
+fn test_deep_{cid}() {{
+    let v = compute_{cid}()
+    assert v == compute_{cid}()
+}}
+
+pub fn main() Int {{
+    print("CHECKSUM=" ++ Text.from_int(compute_{cid}()))
+    0
+}}
+"""
+    return DeepCase(cid, "ieee754_records", fault, src)
+
+
+GENERATORS = [
+    gen_generic_enum_match,
+    gen_linear_rc_pressure,
+    gen_deep_cfg_arith,
+    gen_pack_bits_comptime,
+    gen_list_cow_aliasing,
+    gen_ieee754_records,
+]
+
+
+def run_cmd(cmd: List[str], env: dict[str, str], timeout: int = 90) -> Tuple[int, str, str]:
+    p = subprocess.run(cmd, cwd=str(ROOT), env=env, capture_output=True, text=True, timeout=timeout)
+    return p.returncode, p.stdout, p.stderr
+
+
+def extract_first_int_line(stdout: str) -> str:
+    m = CHECKSUM_RE.search(stdout)
+    return m.group(1) if m else ""
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser(description="YARPGen/Csmith-style 5-way deep differential compiler fuzzer (D-29).")
+    ap.add_argument("--taut-bin", default=None, help="Path to taut binary")
+    ap.add_argument("--seed", type=int, default=202604, help="PRNG seed")
+    ap.add_argument("--cases", type=int, default=24, help="Total deep cases to generate")
+    ap.add_argument("--skip-aot", action="store_true", help="Skip LLVM AOT -O0/-O2 and AOT leak check")
+    args = ap.parse_args()
+
+    taut_bin = find_taut_bin(args.taut_bin)
+    rng = random.Random(args.seed)
+
+    env = os.environ.copy()
+    env["TAUT_NO_CACHE"] = "1"
+    env["TAUT_NO_DISK_CACHE"] = "1"
+
+    sound_total = 0
+    sound_pass = 0
+    fault_total = 0
+    fault_killed = 0
+    wrong_true = 0
+    ast_mir_div = 0
+    backend_mismatches = 0
+    rc_leaks = 0
+    aot_checked = 0
+
+    with tempfile.TemporaryDirectory(prefix="taut_deep_5way_") as td:
+        tdir = Path(td)
+        for i in range(args.cases):
+            gen = GENERATORS[i % len(GENERATORS)]
+            is_fault = (i % 4 == 3)
+            case = gen(rng, i, is_fault)
+            fpath = tdir / f"deep_{i}_{case.family}.taut"
+            fpath.write_text(case.source, encoding="utf-8")
+
+            # Oracle 1: AST verifier (`taut check --strict-overflow`)
+            rc_ast, out_ast, err_ast = run_cmd([str(taut_bin), "check", "--strict-overflow", str(fpath)], env)
+            ast_passed = rc_ast == 0
+
+            if is_fault:
+                fault_total += 1
+                if not ast_passed:
+                    fault_killed += 1
+                else:
+                    wrong_true += 1
+                    print(
+                        f"  [CRITICAL WRONG-TRUE] case #{i} ({case.family}) accepted injected fault!\n{case.source}",
+                        file=sys.stderr,
+                    )
+                continue
+
+            sound_total += 1
+            if not ast_passed:
+                print(
+                    f"  [FALSE REJECT] sound case #{i} ({case.family}) rejected by AST verifier:\n"
+                    f"{(out_ast + err_ast).strip()}\n--- SOURCE ---\n{case.source}",
+                    file=sys.stderr,
+                )
+                continue
+
+            # Oracle 2: Exact 2's-Complement MIR CFG Verifier (`--mir-verify`)
+            rc_mir_v, out_mir_v, err_mir_v = run_cmd(
+                [str(taut_bin), "check", "--strict-overflow", "--mir-verify", str(fpath)], env
+            )
+            if rc_mir_v != 0:
+                ast_mir_div += 1
+                print(
+                    f"  [AST-MIR DIVERGENCE] case #{i} ({case.family}) passed AST but FAILED --mir-verify:\n"
+                    f"{(out_mir_v + err_mir_v).strip()}",
+                    file=sys.stderr,
+                )
+                continue
+
+            # Oracle 3: MIR Reference Evaluator (when supported by MIR eval subset)
+            mir_val: str | None = None
+            if case.supports_mir_eval:
+                rc_mir, out_mir, err_mir = run_cmd([str(taut_bin), "run", "--backend", "mir", str(fpath)], env)
+                if rc_mir != 0:
+                    backend_mismatches += 1
+                    print(
+                        f"  [MIR EVAL FAIL] case #{i} ({case.family}): rc={rc_mir}\n{(out_mir + err_mir).strip()}",
+                        file=sys.stderr,
+                    )
+                    continue
+                mir_val = extract_first_int_line(out_mir)
+
+            # Oracle 4: Cranelift JIT + Perceus live_objects=0
+            rc_jit, out_jit, err_jit = run_cmd([str(taut_bin), "run", "--backend", "jit", str(fpath)], env)
+            if rc_jit != 0:
+                backend_mismatches += 1
+                print(
+                    f"  [JIT FAIL] case #{i} ({case.family}): rc={rc_jit}\n{(out_jit + err_jit).strip()}",
+                    file=sys.stderr,
+                )
+                continue
+            jit_val = extract_first_int_line(out_jit)
+            if not jit_val:
+                backend_mismatches += 1
+                print(
+                    f"  [JIT MISSING CHECKSUM] case #{i} ({case.family}): out={out_jit!r}",
+                    file=sys.stderr,
+                )
+                continue
+            if mir_val is not None and jit_val != mir_val:
+                backend_mismatches += 1
+                print(
+                    f"  [5-WAY MISMATCH] case #{i} ({case.family}): MIR=`{mir_val}` != JIT=`{jit_val}`",
+                    file=sys.stderr,
+                )
+                continue
+            ref_val = mir_val if mir_val is not None else jit_val
+            m_live = LIVE_OBJ_RE.search(out_jit + "\n" + err_jit)
+            if m_live and int(m_live.group(1)) != 0:
+                rc_leaks += 1
+                print(
+                    f"  [JIT PERCEUS LEAK] case #{i} ({case.family}): live_objects={m_live.group(1)}",
+                    file=sys.stderr,
+                )
+                continue
+
+            # Oracle 5: LLVM AOT -O0 & -O2 + AOT Perceus leak test (`taut test --backend aot`)
+            if not args.skip_aot:
+                aot_ok = True
+                for opt in ("O0", "O2"):
+                    exe = tdir / f"deep_{i}_{opt}"
+                    if os.name == "nt":
+                        exe = exe.with_suffix(".exe")
+                    rc_b, out_b, err_b = run_cmd(
+                        [str(taut_bin), "build", "--opt", opt, "-o", str(exe), str(fpath)], env
+                    )
+                    if rc_b != 0:
+                        backend_mismatches += 1
+                        aot_ok = False
+                        print(
+                            f"  [AOT-{opt} BUILD FAIL] case #{i} ({case.family}):\n{(out_b + err_b).strip()}",
+                            file=sys.stderr,
+                        )
+                        break
+                    rc_e, out_e, err_e = run_cmd([str(exe)], env)
+                    if rc_e != 0:
+                        backend_mismatches += 1
+                        aot_ok = False
+                        print(
+                            f"  [AOT-{opt} RUN FAIL] case #{i} ({case.family}): rc={rc_e}\n{(out_e + err_e).strip()}",
+                            file=sys.stderr,
+                        )
+                        break
+                    aot_val = extract_first_int_line(out_e)
+                    if aot_val != ref_val:
+                        backend_mismatches += 1
+                        aot_ok = False
+                        print(
+                            f"  [5-WAY MISMATCH] case #{i} ({case.family}): REF=`{ref_val}` != AOT-{opt}=`{aot_val}`",
+                            file=sys.stderr,
+                        )
+                        break
+                if not aot_ok:
+                    continue
+
+                # Also verify Perceus `live_objects == 0` on AOT via `taut test --backend aot`
+                rc_t, out_t, err_t = run_cmd([str(taut_bin), "test", "--backend", "aot", str(fpath)], env)
+                if rc_t != 0:
+                    rc_leaks += 1
+                    print(
+                        f"  [AOT TEST/LEAK FAIL] case #{i} ({case.family}):\n{(out_t + err_t).strip()}",
+                        file=sys.stderr,
+                    )
+                    continue
+                aot_checked += 1
+
+            sound_pass += 1
+
+    print(
+        f"Deep 5-Way Fuzzer (seed={args.seed}, cases={args.cases}): "
+        f"sound={sound_pass}/{sound_total} | faults_killed={fault_killed}/{fault_total} | "
+        f"aot_O0_O2_leak={aot_checked}/{sound_total} | "
+        f"WrongTrue={wrong_true} AstMirDiv={ast_mir_div} BackendMismatch={backend_mismatches} RcLeaks={rc_leaks}"
+    )
+
+    if (
+        wrong_true > 0
+        or ast_mir_div > 0
+        or backend_mismatches > 0
+        or rc_leaks > 0
+        or sound_pass != sound_total
+        or fault_killed != fault_total
+    ):
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

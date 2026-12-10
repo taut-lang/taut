@@ -1,0 +1,10 @@
+// Track: Advanced IEEE-754 — Unbounded Float Postcondition Violated by NaN (UNSAFE)
+// Provenance: Clean-room MIT negative control: `x * x >= 0.0` is FALSE when `x = NaN` in IEEE-754!
+// License: MIT
+
+// BUG: no finite precondition on `x`, so `x = NaN` yields `NaN >= 0.0` (FALSE)!
+pub pure fn square_nonneg_missing_nan_guard(x Float64) Float64
+    ensures result >= 0.0
+{
+    x * x
+}

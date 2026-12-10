@@ -1,0 +1,17 @@
+// Track: Advanced Concurrency — Static AB-BA Lock-Order Inversion Deadlock (UNSAFE)
+// Provenance: Clean-room MIT negative control: violates `@lock.lattice` acquisition order (`LockB` -> `LockA`).
+// License: MIT
+
+import std.lock
+
+@lock.lattice
+pub enum BenchLocks {
+    LockA
+    LockB
+}
+
+// BUG: acquires `LockB` then `LockA` against lattice order `LockA < LockB` (AB-BA deadlock risk)!
+@lock.acquires("LockB", "LockA")
+pub fn ab_ba_deadlock_inversion(x Int) Int {
+    x + 1
+}

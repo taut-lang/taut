@@ -955,6 +955,39 @@ impl L0Env {
         {
             return true;
         }
+        fn unwrap_bool_ite(e: &Expr) -> Option<&Expr> {
+            if let ExprKind::If {
+                cond,
+                then_block,
+                else_branch: Some(eb),
+            } = &e.kind
+            {
+                let then_1 = then_block.stmts.is_empty()
+                    && matches!(then_block.tail.as_deref().map(|t| &t.kind), Some(ExprKind::Int(1)));
+                let else_0 = match &eb.kind {
+                    ExprKind::Int(0) => true,
+                    ExprKind::Block(blk) => {
+                        blk.stmts.is_empty()
+                            && matches!(blk.tail.as_deref().map(|t| &t.kind), Some(ExprKind::Int(0)))
+                    }
+                    _ => false,
+                };
+                if then_1 && else_0 {
+                    return Some(cond);
+                }
+            }
+            None
+        }
+        if let Some(ca) = unwrap_bool_ite(a)
+            && self.bit_exprs_equiv_depth(ca, b, self_var, depth + 1)
+        {
+            return true;
+        }
+        if let Some(cb) = unwrap_bool_ite(b)
+            && self.bit_exprs_equiv_depth(a, cb, self_var, depth + 1)
+        {
+            return true;
+        }
         match (&a.kind, &b.kind) {
             (ExprKind::Int(x), ExprKind::Int(y)) => x == y,
             (ExprKind::Bool(x), ExprKind::Bool(y)) => x == y,

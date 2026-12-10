@@ -1,0 +1,12 @@
+// Track: Advanced Algorithms — Broken Swap Violating Element Conservation (UNSAFE)
+// Provenance: Clean-room MIT negative control: overwrites `a` instead of swapping `(a, b)`.
+// License: MIT
+
+pub type SortElem = Int where -100000 <= self && self <= 100000
+
+// BUG: returns `(b, b)` instead of `(b, a)`, breaking multiset/sum conservation!
+pub pure fn broken_swap_corrupts_elem(a SortElem, b SortElem) (Int, Int)
+    ensures result.0 + result.1 == a + b
+{
+    (b, b)
+}

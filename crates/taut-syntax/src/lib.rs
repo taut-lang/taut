@@ -771,4 +771,44 @@ pub pure fn unquote_ident(x Int) Int { x * 2 }
             .expect_err("leaked $unquote_ident$ sentinel MUST fail post-expansion closure");
         assert!(cerr.contains("post-expansion closure violation"));
     }
+
+    #[test]
+    fn triple_quoted_strings_strip_indented_closing_delimiter_line() {
+        let src = r#"
+pub fn f() (Text, Text, Text, Text) {
+    let a = """
+        line1
+        line2
+    """
+    let b = """
+        line1
+        line2
+"""
+    let c = """inline   """
+    let x = 42
+    let d = f"""
+        val={x}
+        ok
+    """
+    (a, b, c, d)
+}
+"#;
+        let toks = lexer::lex(src).expect("lex triple-quoted strings");
+        let strs: Vec<&str> = toks
+            .iter()
+            .filter_map(|t| match &t.kind {
+                lexer::TokenKind::Str(s) => Some(s.as_str()),
+                _ => None,
+            })
+            .collect();
+        let fstrs: Vec<&str> = toks
+            .iter()
+            .filter_map(|t| match &t.kind {
+                lexer::TokenKind::FStr(s) => Some(s.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(strs, vec!["line1\nline2", "line1\nline2", "inline   "]);
+        assert_eq!(fstrs, vec!["val={x}\nok"]);
+    }
 }

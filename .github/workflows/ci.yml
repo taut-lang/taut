@@ -201,11 +201,13 @@ jobs:
           ./target/release/taut check --emit-proofs "$proofs" tests/gpu/bounded_copy.taut
           ./target/release/taut verify-proofs "$proofs" --solver z3
           ./target/release/taut verify-proofs "$proofs" --solver cvc5
-      - name: Run Industry Formal Evaluation Suite (SV-COMP, AOT Fuzzer, Mariposa D-28)
+      - name: Run Industry Formal Evaluation Suite (SV-COMP, 5-Way AOT Fuzzer, Mariposa, Alethe Wave-4 D-28/D-29)
         run: |
           python3 scripts/eval_formal_benchmarks.py --check
           python3 scripts/fuzz_verify_soundness.py --seed 2026 --cases 60 --check-aot
+          python3 scripts/fuzz_deep_compiler_5way.py --seed 202604 --cases 24
           python3 scripts/audit_mariposa_stability.py --seeds 42,101,2026,7919,99991
+          python3 scripts/audit_alethe_coverage.py
       - name: Execute generated shader cases against independent scalar results
         shell: bash
         run: |

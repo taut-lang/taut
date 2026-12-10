@@ -1,0 +1,62 @@
+// Track: Advanced Algorithms — Insertion Sort Swap Conservation & Bounds (SAFE)
+// Provenance: Clean-room MIT Taut port of VerifyThis / Knuth insertion sort shift & conservation.
+// License: MIT
+
+pub type SortElem = Int where -100000 <= self && self <= 100000
+
+pub record SwappedPair {
+    first Int
+    second Int
+}
+
+pub pure fn swap_conserves_sum(a SortElem, b SortElem) SwappedPair
+    ensures result.first == b && result.second == a
+    ensures result.first + result.second == a + b
+{
+    SwappedPair { first = b, second = a }
+}
+
+pub pure fn insertion_sort_verified(inout xs List[SortElem]) Int
+    requires len(xs) <= 1000
+    ensures result == len(xs)
+{
+    let n = len(xs)
+    if n <= 1 {
+        return n
+    }
+    var i = 1
+    while i < n
+        invariant 1 <= i && i <= n
+        decreases n - i
+    {
+        var j = i
+        while j > 0 && xs[j - 1] > xs[j]
+            invariant 0 <= j && j <= i
+            decreases j
+        {
+            let a = xs[j - 1]
+            let b = xs[j]
+            let swapped = swap_conserves_sum(a, b)
+            ghost {
+                assert swapped.first + swapped.second == a + b
+            }
+            xs[j - 1] = b
+            xs[j] = a
+            j -= 1
+        }
+        i += 1
+    }
+    n
+}
+
+pub fn main() Int {
+    var xs List[SortElem] = [5, -2, 9, 1, 5, 0, -7, 3]
+    let sum_before = 5 + (-2) + 9 + 1 + 5 + 0 + (-7) + 3
+    let n = insertion_sort_verified(xs)
+    assert n == 8
+    assert xs[0] == -7 && xs[1] == -2 && xs[2] == 0 && xs[3] == 1
+    assert xs[4] == 3 && xs[5] == 5 && xs[6] == 5 && xs[7] == 9
+    let sum_after = xs[0] + xs[1] + xs[2] + xs[3] + xs[4] + xs[5] + xs[6] + xs[7]
+    assert sum_after == sum_before
+    0
+}

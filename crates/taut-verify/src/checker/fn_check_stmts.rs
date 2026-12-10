@@ -1075,7 +1075,7 @@ impl CheckerCtx {
                 Stmt::Expr { expr, is_discard, span } => {
                     // Snapshot pre-call length for OOP `xs.push(v)` on `List[T]` / `Bytes` so
                     // straight-line pushes advance `__len__<xs>` by `+ 1` identically to `xs = push(xs, v)`!
-                    let oop_push_target: Option<(String, AbsInt)> = if let ExprKind::Call { callee, args } = &expr.kind
+                    let oop_push_target: Option<(String, AbsInt, Vec<(Expr, BTreeMap<String, String>)>)> = if let ExprKind::Call { callee, args } = &expr.kind
                         && args.len() == 1
                         && args[0].name.is_none()
                         && let ExprKind::Field { target, field } = &callee.kind
@@ -1088,7 +1088,20 @@ impl CheckerCtx {
                             )
                         })
                     {
-                        Some((xs.clone(), env.get_int(&format!("__len__{}", xs))))
+                        let lk = format!("__len__{}", xs);
+                        let ak = format!("__arr__{}", xs);
+                        // Preserve pre-push length-relational premises (e.g. `len(out) == i + j`)
+                        // that do not read array elements before `check_expr` widens `xs`.
+                        let saved_len_premises: Vec<(Expr, BTreeMap<String, String>)> = smt_premises
+                            .iter()
+                            .filter(|(p, s)| {
+                                premise_mentions_target(p, s, &lk)
+                                    && !premise_mentions_target(p, s, &ak)
+                                    && !expr_mentions_ident(p, &ak)
+                            })
+                            .cloned()
+                            .collect();
+                        Some((xs.clone(), env.get_int(&lk), saved_len_premises))
                     } else {
                         None
                     };
@@ -1103,7 +1116,7 @@ impl CheckerCtx {
                         active_mutate,
                         saw_return,
                     );
-                    if let Some((vname, old_list_len)) = oop_push_target {
+                    if let Some((vname, old_list_len, mut saved_len_premises)) = oop_push_target {
                         let lk = format!("__len__{}", vname);
                         env.set_int(
                             lk.clone(),
@@ -1113,6 +1126,8 @@ impl CheckerCtx {
                         smt_int_vars.insert(lk.clone());
                         smt_int_vars.insert(prev_l.clone());
                         rename_ident_in_premises(smt_premises, &lk, &prev_l);
+                        rename_ident_in_premises(&mut saved_len_premises, &lk, &prev_l);
+                        smt_premises.extend(saved_len_premises);
                         smt_premises.push((
                             Expr {
                                 kind: ExprKind::Binary {

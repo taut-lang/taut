@@ -559,7 +559,11 @@ impl L0Env {
                     AbsInt::top()
                 }
             }
-            ExprKind::Match { arms, .. } => {
+            ExprKind::Match { scrutinee, arms } => {
+                let sc_ident = match &scrutinee.kind {
+                    ExprKind::Ident(s) => Some(s.as_str()),
+                    _ => None,
+                };
                 let mut joined: Option<AbsInt> = None;
                 for arm in arms {
                     // Skip diverging arm blocks (`{ return ... }`, `{ continue }`, `{ break }`)
@@ -577,12 +581,69 @@ impl L0Env {
                     for pat in &arm.patterns {
                         collect_pattern_bindings(pat, &mut bound);
                     }
-                    let av = if bound.is_empty() {
+                    // Narrow integer scrutinee interval across literal / range patterns when all
+                    // arm patterns are numeric (strictly sound: only tightens inside the matching arm).
+                    let pat_narrow: Option<Interval> = if let Some(sc_name) = sc_ident {
+                        if !bound.contains(sc_name) && !arm.patterns.is_empty() {
+                            let mut acc: Option<Interval> = None;
+                            let mut all_numeric = true;
+                            for pat in &arm.patterns {
+                                let piv = match pat {
+                                    Pattern::Int(n, _) => Some(Interval::exact(*n as i128)),
+                                    Pattern::Range {
+                                        start,
+                                        end,
+                                        inclusive,
+                                        ..
+                                    } => {
+                                        let hi = if *inclusive {
+                                            *end as i128
+                                        } else {
+                                            (*end as i128).saturating_sub(1)
+                                        };
+                                        if (*start as i128) <= hi {
+                                            Some(Interval {
+                                                min: *start as i128,
+                                                max: hi,
+                                            })
+                                        } else {
+                                            None
+                                        }
+                                    }
+                                    _ => None,
+                                };
+                                if let Some(p) = piv {
+                                    acc = Some(match acc {
+                                        Some(prev) => prev.join(p),
+                                        None => p,
+                                    });
+                                } else {
+                                    all_numeric = false;
+                                    break;
+                                }
+                            }
+                            if all_numeric { acc } else { None }
+                        } else {
+                            None
+                        }
+                    } else {
+                        None
+                    };
+                    let av = if bound.is_empty() && pat_narrow.is_none() {
                         self.eval_abs_int(&arm.body, self_var)
                     } else {
                         let mut arm_env = self.clone();
                         for b in &bound {
                             arm_env.remove_var_and_fields(b);
+                        }
+                        if let (Some(sc_name), Some(piv)) = (sc_ident, pat_narrow) {
+                            let prev = arm_env.ints.get(sc_name).copied().unwrap_or_else(AbsInt::top);
+                            let inter = prev.interval.intersect(piv);
+                            if inter.min > inter.max {
+                                // Unreachable arm under current scrutinee bounds
+                                continue;
+                            }
+                            arm_env.set_int(sc_name.to_string(), prev.refine_interval(piv));
                         }
                         arm_env.eval_abs_int(&arm.body, self_var)
                     };

@@ -9,6 +9,7 @@ All `.taut` benchmark files under `benchmarks/verification/` are **original clea
 | **A. VerifyThis & VSTTE** | `verifythis/` | ETAPS VerifyThis (2010–2024) & VSTTE (2008–2012) published algorithmic verification challenges | Public academic problem specifications | Clean-room Taut specifications, loop invariants, termination measures, and paired single-fault mutants |
 | **B. SV-COMP Safety & Overflow** | `svcomp/` | `sosy-lab/sv-benchmarks` (`NoOverflows`, `ReachSafety-Loops`, `ReachSafety-Arrays`, `Termination`, `BitVectors`, `Recursive`) | **Apache-2.0** (strictly permissive categories only; zero GPL tasks) | Clean-room Taut ports of canonical SAFE/UNSAFE safety & overflow patterns across all 8 integer widths |
 | **C. Systems & Protocol Verification** | `systems/` | Rust Verification Challenge (Verus / Kani / Creusot / Flux) & TLA+ state-machine idioms | **MIT / Apache-2.0** | Clean-room Taut ports covering checked slices, linear typestates, `pack_bits` ISA codecs, comptime dispatch tables, double-entry conservation ledgers, and `let ... else` protocol parsing |
+| **D. Advanced Algorithms, Graphs, Concurrency & IEEE-754** | `advanced/` | VerifyThis sorting/graph problems, Loom/TLA+ concurrency protocols, Berkeley TestFloat / IEEE-754-2019 special-value specs | **MIT / BSD-3 / Public Standards** | Clean-room Taut ports covering insertion/selection/merge sort conservation & bounds, Union-Find, binary heap, BFS, Dijkstra relaxation, SPSC/CAS/lock-lattice/epoch concurrency protocols, and IEEE-754 finite/NaN/±0/±Inf/subnormal conformance |
 
 ## Evaluation Methodology References
 
@@ -20,5 +21,6 @@ All `.taut` benchmark files under `benchmarks/verification/` are **original clea
   - `Wrong True` (`UNSAFE` falsely accepted — **soundness violation**): **-32** (hard CI gate requires `Wrong True == 0`)
 - **Mariposa Verification Stability** (Zhou et al., SOSP 2023, MIT methodology):
   - Clean-room Python harness (`scripts/audit_mariposa_stability.py`) applying semantic-preserving perturbations (alpha-renaming, clause/item reordering, Z3 `:smt.random_seed` sweeps via `TAUT_SMT_SEED`).
-- **Differential & Metamorphic Soundness Fuzzing** (Csmith / YinYang / TypeFuzz methodology):
+- **Differential & Metamorphic Soundness Fuzzing** (Csmith / YARPGen / YinYang / TypeFuzz methodology):
   - Clean-room grammar-based generator (`scripts/fuzz_verify_soundness.py`) checking every `Verify=PASS` program against MIR & LLVM AOT execution on boundary + random inputs matching `requires`.
+  - Deep 5-way multi-feature differential compiler fuzzer (`scripts/fuzz_deep_compiler_5way.py`) checking AST verifier, exact 2's-complement MIR verifier (`--mir-verify`), MIR Eval, Cranelift JIT (`live_objects=0`), and LLVM AOT `-O0`/`-O2` (`live_objects=0`).

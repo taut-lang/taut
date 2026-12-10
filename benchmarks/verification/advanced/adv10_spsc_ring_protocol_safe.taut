@@ -1,0 +1,92 @@
+// Track: Advanced Concurrency — Lock-Free SPSC Ring Buffer Protocol Model Check (SAFE)
+// Provenance: Clean-room MIT Taut port of Loom/TLA+ SPSC ring buffer producer/consumer safety.
+// License: MIT
+
+import std.verify
+
+pub enum SpscEv {
+    Produce
+    Consume
+}
+
+pub enum SpscRej {
+    Full
+    Empty
+}
+
+pub record SpscRing {
+    head Int
+    tail Int
+    cap Int
+    produced Int
+    consumed Int
+    where 0 <= head && head <= 1000
+        && 0 <= tail && tail <= 1000
+        && 1 <= cap && cap <= 64
+        && 0 <= produced && produced <= 1000
+        && 0 <= consumed && consumed <= 1000
+}
+
+pub pure fn init_spsc() SpscRing {
+    SpscRing { head = 0, tail = 0, cap = 4, produced = 0, consumed = 0 }
+}
+
+pub pure fn spsc_evs(s SpscRing) List[SpscEv] {
+    [Produce, Consume]
+}
+
+pub pure fn inv_spsc_bounds(s SpscRing) Bool {
+    let diff = s.head - s.tail
+    diff >= 0 && diff <= s.cap && s.produced - s.consumed == diff
+}
+
+@verify.model_check(
+    name = "spsc_ring_safety",
+    init = init_spsc,
+    events = spsc_evs,
+    invariants = [inv_spsc_bounds],
+    max_states = 64
+)
+impl StateMachine for SpscRing {
+    type Event = SpscEv
+    type Rejection = SpscRej
+
+    pub pure fn step(self, ev SpscEv) Result[SpscRing, SpscRej] {
+        match ev {
+            Produce => {
+                if self.head - self.tail < self.cap && self.head < 8 && self.produced < 999 {
+                    Ok(SpscRing {
+                            head = self.head + 1,
+                            tail = self.tail,
+                            cap = self.cap,
+                            produced = self.produced + 1,
+                            consumed = self.consumed,
+                    })
+                } else {
+                    Err(Full)
+                }
+            }
+            Consume => {
+                if self.tail < self.head && self.consumed < 999 {
+                    Ok(SpscRing {
+                            head = self.head,
+                            tail = self.tail + 1,
+                            cap = self.cap,
+                            produced = self.produced,
+                            consumed = self.consumed + 1,
+                    })
+                } else {
+                    Err(Empty)
+                }
+            }
+        }
+    }
+}
+
+pub fn main() Int {
+    let s0 = init_spsc()
+    let s1 = match s0.step(Produce) { Ok(v) => v, Err(_) => s0 }
+    let s2 = match s1.step(Consume) { Ok(v) => v, Err(_) => s1 }
+    assert inv_spsc_bounds(s2) && s2.produced == 1 && s2.consumed == 1
+    0
+}
