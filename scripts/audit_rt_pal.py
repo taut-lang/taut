@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
-"""Pure-Taut Cross-OS Runtime PAL & Core ABI Audit + A/B Performance Parity Gate (D-36a/b).
+"""Pure-Taut Cross-OS Runtime PAL & Core ABI Audit + A/B Performance Parity Gate (D-36a/b/c).
 
 Verifies:
   1. Zero-drift & 3-OS formal check (`gen_rt_pal.py --check`: macos-arm64, linux-x86_64,
-     windows-x86_64 PAL x 52 exports + target-neutral Core ABI x 65 exports).
+     windows-x86_64 PAL x 52 exports + target-neutral Core ABI x 100 exports).
   2. 6-target native object compilation (`arm64/x86_64` x `darwin/linux/windows`) for BOTH
      `taut_rt_pal_*.ll` and `taut_rt_core_abi.ll` (12/12 `.o` targets).
   3. Full functional & concurrency parity across Pure-Taut Core+PAL vs legacy C11 runtime
@@ -267,6 +267,72 @@ fn test_pure_taut_pal_full_surface_and_concurrency() {
     assert bump() == 7
     assert bump() == 14
     assert cap_s == "init!!"
+
+    // 9. Pure-Taut Bitops, Int/Radix/Fixed-Float Formatting & TautBuf (D-36c)
+    assert (0u64).clz() == 64 && (1u64).clz() == 63
+    assert (0u64).ctz() == 64 && (8u64).ctz() == 3
+    assert (0xF0F0u64).popcnt() == 8
+    assert ((0x1234u16).bswap() as Int) == 0x3412
+    assert ((0x12345678u32).bswap() as Int) == 0x78563412
+    assert (1u64).rotl(4) == 16u64 && (16u64).rotr(4) == 1u64
+    let imin = -9223372036854775807 - 1
+    assert imin.to_text() == "-9223372036854775808"
+    assert (0).to_text() == "0" && (-42).to_text() == "-42"
+    assert f"{255:04x}" == "00ff" && f"{255:X}" == "FF" && f"{10:b}" == "1010" && f"{8:o}" == "10"
+    assert f"{3.14159:.2f}" == "3.14" && f"{-0.001:.2f}" == "0.00" && f"{1234.5:.1f}" == "1234.5"
+    // TautBuf SSO (<256B) + heap growth (>256B) + push_int + push_slice
+    var tb = ""
+    var bi = 0
+    while bi < 45 {
+        tb = tb ++ f"k{bi}={bi},"
+        bi += 1
+    }
+    assert len(tb) == 295
+
+    // 10. Pure-Taut Perceus List, Flat-List & Flat-POD-List (D-36c): push, COW, pop, clear, extend, self-extend, slice
+    var xs = List.filled(4, 10)
+    xs.push(20)
+    xs.push(30)
+    assert len(xs) == 6 && xs[0] == 10 && xs[5] == 30
+    let xs_snap = xs
+    xs.push(40)
+    assert len(xs) == 7 && len(xs_snap) == 6
+    let popped = xs.pop()
+    assert popped == Some(40) && len(xs) == 6
+    let xs_dup = xs
+    xs.extend(xs_dup)
+    assert len(xs) == 12 && xs[5] == 30 && xs[11] == 30
+    let sl_xs = xs[4..8]
+    assert len(sl_xs) == 4 && sl_xs[0] == 20 && sl_xs[1] == 30 && sl_xs[2] == 10
+    xs.clear()
+    assert len(xs) == 0 && len(xs_snap) == 6
+
+    // RC-element List (List[Text]) push/extend/slice/clear with zero leaks
+    var ts List[Text] = []
+    ts.push("one")
+    ts.push("two")
+    let ts_snap = ts
+    ts.push("three")
+    ts.extend(ts_snap)
+    assert len(ts) == 5 && ts[2] == "three" && ts[4] == "two"
+    let ts_sl = ts[1..4]
+    assert len(ts_sl) == 3 && ts_sl[0] == "two" && ts_sl[2] == "one"
+    ts.clear()
+    assert len(ts) == 0 && len(ts_snap) == 2
+
+    // Narrow flat List[Int32] push/extend/slice/clear
+    var f32s List[Int32] = []
+    var fi = 0
+    while fi < 32 {
+        f32s.push((fi * 3) as Int32)
+        fi += 1
+    }
+    let f32_sl = f32s[10..15]
+    assert len(f32_sl) == 5 && (f32_sl[0] as Int) == 30 && (f32_sl[4] as Int) == 42
+    f32s.extend(f32_sl)
+    assert len(f32s) == 37 && (f32s[36] as Int) == 42
+    f32s.clear()
+    assert len(f32s) == 0
 }
 """
 
@@ -312,6 +378,21 @@ fn main() Int {
         buf.push_u32_be(m + 1)
         acc = acc + ((buf.read_u32_le(0) as Int) & 7) + ((buf.read_u32_be(4) as Int) & 7)
         m += 1
+    }
+    // D-36c List push/clear + Int formatting benchmark leg
+    var xs List[Int] = []
+    var li = 0
+    while li < 20000 {
+        xs.push(li)
+        li += 1
+    }
+    acc = acc + xs[19999]
+    xs.clear()
+    var fi = 0
+    while fi < 5000 {
+        let s = fi.to_text()
+        acc = acc + len(s)
+        fi += 1
     }
     let elapsed = time.monotonic_ns() - t_start
     if elapsed < 0 || acc < 0 || atom.load(1) != 200000 { return 1 }
@@ -443,8 +524,8 @@ def main() -> int:
             )
 
         print(
-            f"Pure-Taut PAL Audit PASS: 3 OS x 52 exports + 65 Core ABI exports (zero drift) | 12/12 cross-arch .o OK | "
-            f"AOT+4T-CAS+AtomicInt+Bytes+Cell parity=OK | sanitizers={san_runs}/2 (ASan+UBSan+TSan, live=0) | "
+            f"Pure-Taut PAL Audit PASS: 3 OS x 52 exports + 100 Core ABI exports (zero drift) | 12/12 cross-arch .o OK | "
+            f"AOT+4T-CAS+AtomicInt+Bytes+Cell+List+TautBuf+Bitops+Fmt parity=OK | sanitizers={san_runs}/2 (ASan+UBSan+TSan, live=0) | "
             f"PERF pure={pure_ms:.2f}ms vs legacy_c={legacy_ms:.2f}ms ({ratio:.2f}x) | "
             f"SIZE pure={pure_sz}B vs legacy_c={legacy_sz}B ({sz_ratio:.2f}x)"
         )

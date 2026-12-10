@@ -1,0 +1,298 @@
+// Pure-Taut IEEE-754 Scalar Conversions & Zero-Heap Integer/Float Formatting Core (D-36c).
+// Replaces 9 C-ABI functions in `taut_portable_core.c` (`taut_int_to_float`, `taut_float_to_int`,
+// `taut_float_is_nan`, `taut_float_is_finite`, `taut_float_bits`, `taut_float_from_bits`,
+// `taut_int_to_text`, `taut_int_fmt_radix`, `taut_float_fmt_fixed`) with zero heap scratch.
+
+import std.ffi
+import std.mem
+
+extern "C" fn taut_float_fmt_large_abi(bits Int, prec Int) Int
+
+const F64_EXP_MASK Int = 0x7FF0_0000_0000_0000
+const F64_FRAC_MASK Int = 0x000F_FFFF_FFFF_FFFF
+const F64_SIGN_BIT Int = -9223372036854775808
+
+@ffi.repr(C)
+record FmtScratch32 {
+    w0 Int
+    w1 Int
+    w2 Int
+    w3 Int
+}
+
+@ffi.repr(C)
+record FmtScratch96 {
+    w0 Int
+    w1 Int
+    w2 Int
+    w3 Int
+    w4 Int
+    w5 Int
+    w6 Int
+    w7 Int
+    w8 Int
+    w9 Int
+    w10 Int
+    w11 Int
+}
+
+@mem.no_heap
+@ffi.export("taut_int_to_float")
+pub fn rt_int_to_float(v Int) Int {
+    (v as Float).to_bits()
+}
+
+@mem.no_heap
+@ffi.export("taut_float_to_int")
+pub fn rt_float_to_int(bits Int) Int {
+    Float.from_bits(bits) as Int
+}
+
+@mem.no_heap
+@ffi.export("taut_float_is_nan")
+pub fn rt_float_is_nan(bits Int) Int {
+    if (bits & F64_EXP_MASK) == F64_EXP_MASK && (bits & F64_FRAC_MASK) != 0 { 1 } else { 0 }
+}
+
+@mem.no_heap
+@ffi.export("taut_float_is_finite")
+pub fn rt_float_is_finite(bits Int) Int {
+    if (bits & F64_EXP_MASK) != F64_EXP_MASK { 1 } else { 0 }
+}
+
+@mem.no_heap
+@ffi.export("taut_float_bits")
+pub fn rt_float_bits(bits Int) Int {
+    // Normalize -0.0 (0x8000_0000_0000_0000) to +0.0 (0) matching `u.d == 0.0 ? 0 : u.i`.
+    if bits == F64_SIGN_BIT { 0 } else { bits }
+}
+
+@mem.no_heap
+fn rt_digit_byte(d Int, uppercase Int) UInt8 {
+    if d < 10 {
+        (48 + d) as UInt8
+    } else if uppercase != 0 {
+        (55 + d) as UInt8
+    } else {
+        (87 + d) as UInt8
+    }
+}
+
+// Writes signed base-10 representation of `n` backwards into `out[start..24]` and returns `start` (`len = 24 - start`).
+@inline
+@mem.no_heap
+fn rt_fmt_int_back(out MutPtr[UInt8], n Int) Int {
+    var neg = false
+    var uv UInt64 = 0u64
+    if n < 0 {
+        neg = true
+        uv = 0u64.wrapping_sub(n as UInt64)
+    } else {
+        uv = n as UInt64
+    }
+    var pos = 24
+    while true {
+        pos -= 1
+        let q = uv / 10u64
+        let rem = (uv - q * 10u64) as Int
+        unsafe { ptr_write(ptr_add(out, pos), (48 + rem) as UInt8) }
+        uv = q
+        if uv == 0u64 || pos <= 1 { break }
+    }
+    if neg {
+        pos -= 1
+        unsafe { ptr_write(ptr_add(out, pos), 45u8) }
+    }
+    pos
+}
+
+@mem.no_heap
+fn rt_int_to_text_into(out MutPtr[UInt8], n Int) Int {
+    let start = rt_fmt_int_back(out, n)
+    rt_text_new((out as Int) + start, 24 - start)
+}
+
+@ffi.export("taut_int_to_text")
+pub fn rt_int_to_text(n Int) Int {
+    var scratch = FmtScratch32 { w0 = 0, w1 = 0, w2 = 0, w3 = 0 }
+    rt_int_to_text_into(mut_ptr_of(scratch) as MutPtr[UInt8], n)
+}
+
+@mem.no_heap
+fn rt_int_fmt_radix_into(
+    digs MutPtr[UInt8],
+    out MutPtr[UInt8],
+    n Int,
+    radix Int,
+    uppercase Int,
+    min_width Int,
+) Int {
+    let base_i = if radix == 2 || radix == 8 || radix == 10 || radix == 16 {
+        radix
+    } else {
+        10
+    }
+    let base UInt64 = base_i as UInt64
+    if base == 0u64 { return rt_text_new(0, 0) }
+    let mw = if min_width < 0 { 0 } else if min_width > 64 { 64 } else { min_width }
+    var neg = false
+    var uv UInt64 = 0u64
+    if n < 0 {
+        neg = true
+        uv = 0u64.wrapping_sub(n as UInt64)
+    } else {
+        uv = n as UInt64
+    }
+    var dpos = 0
+    while true {
+        let q = uv / base
+        let rem = (uv - q * base) as Int
+        unsafe { ptr_write(ptr_add(digs, dpos), rt_digit_byte(rem, uppercase)) }
+        dpos += 1
+        uv = q
+        if uv == 0u64 || dpos >= 68 { break }
+    }
+    var pos = 0
+    if neg {
+        unsafe { ptr_write(out, 45u8) }
+        pos = 1
+    }
+    var pad_zeros = mw - (dpos + (if neg { 1 } else { 0 }))
+    while pad_zeros > 0 && pos < 76 {
+        unsafe { ptr_write(ptr_add(out, pos), 48u8) }
+        pos += 1
+        pad_zeros -= 1
+    }
+    var i = dpos - 1
+    while i >= 0 && pos < 79 {
+        unsafe {
+            let ch = ptr_read(ptr_add(digs as Ptr[UInt8], i))
+            ptr_write(ptr_add(out, pos), ch)
+        }
+        pos += 1
+        i -= 1
+    }
+    rt_text_new(out as Int, pos)
+}
+
+@ffi.export("taut_int_fmt_radix")
+pub fn rt_int_fmt_radix(n Int, radix Int, uppercase Int, min_width Int) Int {
+    var digs = FmtScratch96 {
+        w0 = 0, w1 = 0, w2 = 0, w3 = 0, w4 = 0, w5 = 0,
+        w6 = 0, w7 = 0, w8 = 0, w9 = 0, w10 = 0, w11 = 0,
+    }
+    var out = FmtScratch96 {
+        w0 = 0, w1 = 0, w2 = 0, w3 = 0, w4 = 0, w5 = 0,
+        w6 = 0, w7 = 0, w8 = 0, w9 = 0, w10 = 0, w11 = 0,
+    }
+    rt_int_fmt_radix_into(
+        mut_ptr_of(digs) as MutPtr[UInt8],
+        mut_ptr_of(out) as MutPtr[UInt8],
+        n,
+        radix,
+        uppercase,
+        min_width,
+    )
+}
+
+@mem.no_heap
+fn rt_float_fmt_fixed_into(scratch MutPtr[UInt8], bits Int, prec Int) Int {
+    let exp_bits = bits & F64_EXP_MASK
+    let frac_bits = bits & F64_FRAC_MASK
+    if exp_bits == F64_EXP_MASK {
+        unsafe {
+            if frac_bits != 0 {
+                ptr_write(ptr_add(scratch, 0), 110u8) // 'n'
+                ptr_write(ptr_add(scratch, 1), 97u8)  // 'a'
+                ptr_write(ptr_add(scratch, 2), 110u8) // 'n'
+                return rt_text_new(scratch as Int, 3)
+            }
+            if (bits & F64_SIGN_BIT) != 0 {
+                ptr_write(ptr_add(scratch, 0), 45u8)  // '-'
+                ptr_write(ptr_add(scratch, 1), 105u8) // 'i'
+                ptr_write(ptr_add(scratch, 2), 110u8) // 'n'
+                ptr_write(ptr_add(scratch, 3), 102u8) // 'f'
+                return rt_text_new(scratch as Int, 4)
+            }
+            ptr_write(ptr_add(scratch, 0), 105u8) // 'i'
+            ptr_write(ptr_add(scratch, 1), 110u8) // 'n'
+            ptr_write(ptr_add(scratch, 2), 102u8) // 'f'
+            return rt_text_new(scratch as Int, 3)
+        }
+    }
+    let p = if prec < 0 { 0 } else if prec > 12 { 12 } else { prec }
+    var d = Float.from_bits(bits)
+    var neg = false
+    if d < 0.0 {
+        neg = true
+        d = 0.0 - d
+    }
+    if d >= 1000000000000000000.0 {
+        return unsafe { taut_float_fmt_large_abi(bits, p) }
+    }
+    var int_part = d as Int
+    let frac = d - (int_part as Float)
+    var scale = 1
+    var si = 0
+    while si < p {
+        scale = scale * 10
+        si += 1
+    }
+    var frac_scaled = (frac * (scale as Float) + 0.5) as Int
+    if frac_scaled >= scale {
+        int_part += 1
+        frac_scaled -= scale
+    }
+    if int_part == 0 && frac_scaled == 0 {
+        neg = false
+    }
+    // Layout in 96-byte scratch: out=[0..64), idigs=[64..88)
+    var pos = 0
+    if neg {
+        unsafe { ptr_write(ptr_add(scratch, pos), 45u8) }
+        pos += 1
+    }
+    var ipos = 0
+    var iv = int_part
+    while true {
+        let q = iv / 10
+        let rem = iv - q * 10
+        unsafe { ptr_write(ptr_add(scratch, 64 + ipos), (48 + rem) as UInt8) }
+        ipos += 1
+        iv = q
+        if iv <= 0 || ipos >= 24 { break }
+    }
+    var i = ipos - 1
+    while i >= 0 {
+        unsafe {
+            let ch = ptr_read(ptr_add(scratch as Ptr[UInt8], 64 + i))
+            ptr_write(ptr_add(scratch, pos), ch)
+        }
+        pos += 1
+        i -= 1
+    }
+    if p > 0 {
+        unsafe { ptr_write(ptr_add(scratch, pos), 46u8) } // '.'
+        pos += 1
+        var fv = frac_scaled
+        var fi = p - 1
+        while fi >= 0 {
+            let q = fv / 10
+            let rem = fv - q * 10
+            unsafe { ptr_write(ptr_add(scratch, pos + fi), (48 + rem) as UInt8) }
+            fv = q
+            fi -= 1
+        }
+        pos += p
+    }
+    rt_text_new(scratch as Int, pos)
+}
+
+@ffi.export("taut_float_fmt_fixed")
+pub fn rt_float_fmt_fixed(bits Int, prec Int) Int {
+    var scratch = FmtScratch96 {
+        w0 = 0, w1 = 0, w2 = 0, w3 = 0, w4 = 0, w5 = 0,
+        w6 = 0, w7 = 0, w8 = 0, w9 = 0, w10 = 0, w11 = 0,
+    }
+    rt_float_fmt_fixed_into(mut_ptr_of(scratch) as MutPtr[UInt8], bits, prec)
+}

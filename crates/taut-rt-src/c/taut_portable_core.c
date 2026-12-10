@@ -74,6 +74,7 @@ extern int64_t taut_str_concat(int64_t a, int64_t b);
 extern int64_t taut_text_cstr_ptr(int64_t s);
 #endif
 
+#ifndef TAUT_RT_PURE_TAUT_CORE
 int64_t taut_int_to_float(int64_t v) {
     union { double d; int64_t i; } u;
     u.d = (double)v;
@@ -100,6 +101,13 @@ int64_t taut_float_bits(int64_t bits) {
     if (u.d == 0.0) { u.d = 0.0; return u.i; }
     return bits;
 }
+#else
+extern int64_t taut_int_to_float(int64_t v);
+extern int64_t taut_float_to_int(int64_t bits);
+extern int64_t taut_float_is_nan(int64_t bits);
+extern int64_t taut_float_is_finite(int64_t bits);
+extern int64_t taut_float_bits(int64_t bits);
+#endif
 
 #ifdef TAUT_NO_LIBC
 /* Zero-libc decimal float formatter matching `snprintf("%.<prec>g")` semantics (prec in 1..15). */
@@ -331,6 +339,7 @@ int64_t taut_parse_float(int64_t s) {
 }
 #endif
 
+#ifndef TAUT_RT_PURE_TAUT_CORE
 int64_t taut_int_to_text(int64_t n) {
     char tmp[32];
     int pos = 0;
@@ -444,6 +453,11 @@ int64_t taut_int_fmt_radix(int64_t n, int64_t radix, int64_t uppercase, int64_t 
     for (int i = dpos - 1; i >= 0 && pos < 79; i--) out[pos++] = digs[i];
     return taut_text_new((int64_t)(uintptr_t)out, (int64_t)pos);
 }
+#else
+extern int64_t taut_int_to_text(int64_t n);
+extern int64_t taut_float_fmt_fixed(int64_t bits, int64_t prec);
+extern int64_t taut_int_fmt_radix(int64_t n, int64_t radix, int64_t uppercase, int64_t min_width);
+#endif
 
 #endif /* TAUT_PORTABLE_TEXT */
 
@@ -454,6 +468,15 @@ int64_t taut_int_fmt_radix(int64_t n, int64_t radix, int64_t uppercase, int64_t 
     && !defined(TAUT_PORTABLE_BUF_DEFINED)
 #define TAUT_PORTABLE_BUF_DEFINED 1
 
+#if defined(TAUT_RT_PURE_TAUT_CORE) && !defined(TAUT_TARGET_FREESTANDING) && !defined(TAUT_TARGET_WASM32)
+extern int64_t taut_buf_new(void);
+extern int64_t taut_buf_finish(int64_t h);
+extern int64_t taut_buf_push_str(int64_t h, int64_t s);
+extern int64_t taut_buf_push_slice(int64_t h, int64_t s, int64_t start, int64_t end);
+extern int64_t taut_buf_push_bytes_range(int64_t h, int64_t bytes_obj, int64_t start, int64_t end);
+extern int64_t taut_buf_push_byte(int64_t h, int64_t byte_val);
+extern int64_t taut_buf_push_int(int64_t h, int64_t v);
+#else
 #if defined(TAUT_TARGET_FREESTANDING)
 typedef struct {
     uint8_t* data;
@@ -656,6 +679,7 @@ int64_t taut_buf_push_int(int64_t h, int64_t v) {
     b->len += n;
     return (int64_t)b->len;
 }
+#endif /* !TAUT_RT_PURE_TAUT_CORE */
 
 #endif /* TAUT_PORTABLE_BUF */
 
@@ -666,6 +690,7 @@ int64_t taut_buf_push_int(int64_t h, int64_t v) {
     && !defined(TAUT_PORTABLE_SYSTEMS_DEFINED)
 #define TAUT_PORTABLE_SYSTEMS_DEFINED 1
 
+#ifndef TAUT_RT_PURE_TAUT_CORE
 int64_t taut_clz(int64_t x) {
     uint64_t u = (uint64_t)x;
     if (u == 0) return 64;
@@ -756,6 +781,16 @@ int64_t taut_rotr64(int64_t x, int64_t n) {
     unsigned k = (unsigned)n & 63u;
     return k == 0 ? x : (int64_t)((u >> k) | (u << (64u - k)));
 }
+#else
+extern int64_t taut_clz(int64_t x);
+extern int64_t taut_ctz(int64_t x);
+extern int64_t taut_popcnt(int64_t x);
+extern int64_t taut_bswap16(int64_t x);
+extern int64_t taut_bswap32(int64_t x);
+extern int64_t taut_bswap64(int64_t x);
+extern int64_t taut_rotl64(int64_t x, int64_t n);
+extern int64_t taut_rotr64(int64_t x, int64_t n);
+#endif
 
 int64_t taut_f32_to_text(int64_t bits) {
     union { float f; uint32_t u; } u;
@@ -1241,6 +1276,7 @@ extern int64_t taut_bytes_ptr(int64_t b);
 extern int64_t taut_list_data_ptr(int64_t xs);
 #endif
 
+#ifndef TAUT_RT_PURE_TAUT_CORE
 int64_t taut_list_elem_stride(int64_t xs) {
     if (xs == 0) return 8;
     TautObj* obj = (TautObj*)(uintptr_t)xs;
@@ -1251,6 +1287,9 @@ int64_t taut_list_elem_stride(int64_t xs) {
     if (obj->tag == 21) return obj->fields[0] > 0 ? obj->fields[0] : 8;
     return 8;
 }
+#else
+extern int64_t taut_list_elem_stride(int64_t xs);
+#endif
 
 /* Portable GPU host stubs & scalar half/bf16/fma helpers (zero libc) */
 int64_t taut_gpu_gid_x(void) { return 0; }

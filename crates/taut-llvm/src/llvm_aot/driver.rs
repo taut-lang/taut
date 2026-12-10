@@ -442,10 +442,24 @@ pub fn compile_with_options(
             .resolved_target
             .as_ref()
             .is_some_and(|t| t.arch.starts_with("wasm"));
+    let is_cross_gpu_bundle = opts.output_kind == OutputKind::Executable
+        && !output_path
+            .extension()
+            .and_then(|e| e.to_str())
+            .is_some_and(|e| e == "o" || e == "obj")
+        && opts.resolved_target.as_ref().is_some_and(|t| {
+            (t.os == "linux" || t.os == "windows")
+                && t.build_tags
+                    .iter()
+                    .any(|b| b == "cuda" || b == "rocm" || b == "vulkan")
+        })
+        && !is_host_target
+        && opts.sysroot.is_none();
     let use_pure_taut_core = std::env::var("TAUT_RT_LEGACY_C_PAL").as_deref() != Ok("1")
         && !use_tiny_scalar_rt
         && !is_freestanding
-        && !is_wasm_target;
+        && !is_wasm_target
+        && !is_cross_gpu_bundle;
     let use_pure_taut_pal = use_pure_taut_core && (uses_sys_core || uses_os || uses_net);
     let mut pure_taut_rt_irs: Vec<(&'static str, &'static str)> = Vec::new();
     if use_pure_taut_core {

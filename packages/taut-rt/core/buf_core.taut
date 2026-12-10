@@ -1,0 +1,181 @@
+// Pure-Taut O(n) Byte Buffer (`TautBuf`) Core (D-36c).
+// Replaces all 7 C11 `taut_buf_*` functions in `taut_portable_core.c` with thread-local
+// 256-byte inline SSO recycling (`@thread_local var g_buf_cache`) and zero Perceus RC overhead.
+
+import std.ffi
+import std.mem
+
+extern "C" fn malloc(n USize) MutPtr[UInt8]
+extern "C" fn realloc(p MutPtr[UInt8], n USize) MutPtr[UInt8]
+extern "C" fn free(p MutPtr[UInt8])
+
+// TautBuf layout (280 bytes):
+//   +0:  data (MutPtr[UInt8] as Int)
+//   +8:  len  (Int)
+//   +16: cap  (Int)
+//   +24: inline_buf[256]
+const BUF_OFF_DATA Int = 0
+const BUF_OFF_LEN Int = 8
+const BUF_OFF_CAP Int = 16
+const BUF_OFF_INLINE Int = 24
+const BUF_INLINE_CAP Int = 256
+const BUF_STRUCT_SIZE Int = 280
+
+@thread_local var g_buf_cache Int = 0
+
+@mem.no_heap
+fn rt_buf_grow(b Int, need Int) {
+    unsafe {
+        let old_data = ptr_read((b + BUF_OFF_DATA) as Ptr[Int])
+        let old_len = ptr_read((b + BUF_OFF_LEN) as Ptr[Int])
+        let old_cap = ptr_read((b + BUF_OFF_CAP) as Ptr[Int])
+        let min_need = if need < 1 { 1 } else { need }
+        let nc = rt_next_bytes_cap(old_cap, min_need)
+        let inline_addr = b + BUF_OFF_INLINE
+        if old_data == inline_addr {
+            let heap = malloc(nc as USize)
+            if old_len > 0 {
+                discard memcpy(heap, inline_addr as Ptr[UInt8], old_len as USize)
+            }
+            ptr_write((b + BUF_OFF_DATA) as MutPtr[Int], heap as Int)
+        } else {
+            let grown = realloc(old_data as MutPtr[UInt8], nc as USize)
+            ptr_write((b + BUF_OFF_DATA) as MutPtr[Int], grown as Int)
+        }
+        ptr_write((b + BUF_OFF_CAP) as MutPtr[Int], nc)
+    }
+}
+
+@mem.no_heap
+@ffi.export("taut_buf_new")
+pub fn rt_buf_new() Int {
+    unsafe {
+        var b = g_buf_cache
+        if b != 0 {
+            g_buf_cache = 0
+        } else {
+            b = malloc(BUF_STRUCT_SIZE as USize) as Int
+        }
+        if b == 0 { return 0 }
+        ptr_write((b + BUF_OFF_DATA) as MutPtr[Int], b + BUF_OFF_INLINE)
+        ptr_write((b + BUF_OFF_LEN) as MutPtr[Int], 0)
+        ptr_write((b + BUF_OFF_CAP) as MutPtr[Int], BUF_INLINE_CAP)
+        b
+    }
+}
+
+@mem.no_heap
+@ffi.export("taut_buf_finish")
+pub fn rt_buf_finish(h Int) Int {
+    if h == 0 { return rt_text_new(0, 0) }
+    unsafe {
+        let data = ptr_read((h + BUF_OFF_DATA) as Ptr[Int])
+        let blen = ptr_read((h + BUF_OFF_LEN) as Ptr[Int])
+        let res = rt_text_new(data, blen)
+        if data != h + BUF_OFF_INLINE && data != 0 {
+            free(data as MutPtr[UInt8])
+        }
+        if g_buf_cache == 0 {
+            g_buf_cache = h
+        } else {
+            free(h as MutPtr[UInt8])
+        }
+        res
+    }
+}
+
+@mem.no_heap
+@ffi.export("taut_buf_push_str")
+pub fn rt_buf_push_str(h Int, s Int) Int {
+    if h == 0 || s == 0 { return 0 }
+    unsafe {
+        let n = ptr_read((s + OFF_LEN) as Ptr[Int])
+        let cur_len = ptr_read((h + BUF_OFF_LEN) as Ptr[Int])
+        if n > 0 {
+            let need = cur_len + n
+            let cur_cap = ptr_read((h + BUF_OFF_CAP) as Ptr[Int])
+            if need > cur_cap {
+                rt_buf_grow(h, need)
+            }
+            let data = ptr_read((h + BUF_OFF_DATA) as Ptr[Int])
+            discard memcpy((data + cur_len) as MutPtr[UInt8], (s + OFF_FIELDS) as Ptr[UInt8], n as USize)
+            ptr_write((h + BUF_OFF_LEN) as MutPtr[Int], need)
+            return need
+        }
+        cur_len
+    }
+}
+
+@mem.no_heap
+@ffi.export("taut_buf_push_slice")
+pub fn rt_buf_push_slice(h Int, s Int, start Int, end Int) Int {
+    if h == 0 || s == 0 { return 0 }
+    unsafe {
+        let slen = ptr_read((s + OFF_LEN) as Ptr[Int])
+        let st = rt_clamp_start(slen, start)
+        let en = rt_clamp_end(slen, st, end)
+        let cur_len = ptr_read((h + BUF_OFF_LEN) as Ptr[Int])
+        if en > st {
+            let n = en - st
+            let need = cur_len + n
+            let cur_cap = ptr_read((h + BUF_OFF_CAP) as Ptr[Int])
+            if need > cur_cap {
+                rt_buf_grow(h, need)
+            }
+            let data = ptr_read((h + BUF_OFF_DATA) as Ptr[Int])
+            discard memcpy((data + cur_len) as MutPtr[UInt8], (s + OFF_FIELDS + st) as Ptr[UInt8], n as USize)
+            ptr_write((h + BUF_OFF_LEN) as MutPtr[Int], need)
+            return need
+        }
+        cur_len
+    }
+}
+
+@mem.no_heap
+@ffi.export("taut_buf_push_bytes_range")
+pub fn rt_buf_push_bytes_range(h Int, bytes_obj Int, start Int, end Int) Int {
+    rt_buf_push_slice(h, bytes_obj, start, end)
+}
+
+@mem.no_heap
+@ffi.export("taut_buf_push_byte")
+pub fn rt_buf_push_byte(h Int, byte_val Int) Int {
+    if h == 0 { return 0 }
+    unsafe {
+        let cur_len = ptr_read((h + BUF_OFF_LEN) as Ptr[Int])
+        let need = cur_len + 1
+        let cur_cap = ptr_read((h + BUF_OFF_CAP) as Ptr[Int])
+        if need > cur_cap {
+            rt_buf_grow(h, need)
+        }
+        let data = ptr_read((h + BUF_OFF_DATA) as Ptr[Int])
+        ptr_write((data + cur_len) as MutPtr[UInt8], (byte_val & 255) as UInt8)
+        ptr_write((h + BUF_OFF_LEN) as MutPtr[Int], need)
+        need
+    }
+}
+
+@mem.no_heap
+fn rt_buf_push_int_into(scratch MutPtr[UInt8], h Int, v Int) Int {
+    let start = rt_fmt_int_back(scratch, v)
+    let n = 24 - start
+    unsafe {
+        let cur_len = ptr_read((h + BUF_OFF_LEN) as Ptr[Int])
+        let need = cur_len + n
+        let cur_cap = ptr_read((h + BUF_OFF_CAP) as Ptr[Int])
+        if need > cur_cap {
+            rt_buf_grow(h, need)
+        }
+        let data = ptr_read((h + BUF_OFF_DATA) as Ptr[Int])
+        discard memcpy((data + cur_len) as MutPtr[UInt8], ((scratch as Int) + start) as Ptr[UInt8], n as USize)
+        ptr_write((h + BUF_OFF_LEN) as MutPtr[Int], need)
+        need
+    }
+}
+
+@ffi.export("taut_buf_push_int")
+pub fn rt_buf_push_int(h Int, v Int) Int {
+    if h == 0 { return 0 }
+    var scratch = FmtScratch32 { w0 = 0, w1 = 0, w2 = 0, w3 = 0 }
+    rt_buf_push_int_into(mut_ptr_of(scratch) as MutPtr[UInt8], h, v)
+}
