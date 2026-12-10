@@ -1,0 +1,1381 @@
+//! Hoare-Logic Loop-Invariant Verification Condition Export & 0-`sorry` Lean 4 Proof Synthesis (D-38).
+//!
+//! For functions containing `while cond invariant I [decreases D] { body }`, synthesizes
+//! three canonical machine-checkable Lean 4 theorems with ZERO `sorry`:
+//!   1. `taut_obl_<fn>_loop<idx>_init`: Precondition ∧ initial bindings → `I ∧ (D ≥ 0)`
+//!   2. `taut_obl_<fn>_loop<idx>_pres`: Precondition ∧ `I ∧ cond` → symbolic path VCs
+//!      (`I' ∧ 0 ≤ D' < D` on normal paths; `ensures[result := ret]` on early-return paths)
+//!   3. `taut_obl_<fn>_ensures_<eidx>`: Precondition ∧ `I ∧ ¬cond` → postcondition on tail return
+
+use super::{
+    Lean4ObligationEntry, RefinedAliasMap, expr_mentions_ident, render_lean_expr,
+    render_lean_expr_ctx, render_lean_type_erased, sanitize_lean_ident, sha256_hex,
+    subst_ident_in_expr,
+};
+use std::collections::{BTreeMap, BTreeSet};
+use taut_syntax::*;
+
+const MAX_SYM_PATHS: usize = 16;
+
+#[derive(Debug, Clone)]
+struct ElemRefinement {
+    param_name: String,
+    hyp_name: String,
+    pred_on_elem: Expr,
+}
+
+#[derive(Debug, Clone)]
+struct SymPath {
+    conds: Vec<Expr>,
+    env: BTreeMap<String, Expr>,
+    reads: Vec<(String, Expr)>,
+    early_ret: Option<Expr>,
+}
+
+/// Attempts to emit Hoare-logic loop-invariant Lean 4 theorems (init, preservation/decreases,
+/// and exit postconditions) for a function containing a single top-level `while` loop with
+/// `invariant` clauses. Returns `true` if loop VCs (including postconditions) were emitted.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn try_emit_loop_invariant_theorems(
+    f: &FnDecl,
+    fn_key: &str,
+    fname: &str,
+    all_binders: &[String],
+    refined_aliases: &RefinedAliasMap,
+    overloaded_names: &BTreeSet<String>,
+    lean: &mut String,
+    obligations: &mut Vec<Lean4ObligationEntry>,
+) -> bool {
+    // Locate top-level `while` statement with invariants.
+    let mut while_indices: Vec<usize> = Vec::new();
+    for (idx, st) in f.body.stmts.iter().enumerate() {
+        if matches!(st, Stmt::While { invariants, .. } if !invariants.is_empty()) {
+            while_indices.push(idx);
+        }
+    }
+    if while_indices.len() != 1 {
+        return false;
+    }
+    let w_idx = while_indices[0];
+    let Stmt::While {
+        cond,
+        invariants,
+        decreases,
+        body,
+        ..
+    } = &f.body.stmts[w_idx]
+    else {
+        return false;
+    };
+
+    // Bail out cleanly on unsupported invariant or body features (quantifiers, nested loops, floats).
+    if invariants.iter().any(expr_has_unsupported_loop_feature)
+        || expr_has_unsupported_loop_feature(cond)
+        || decreases
+            .as_deref()
+            .is_some_and(expr_has_unsupported_loop_feature)
+        || f.ensures.iter().any(expr_has_unsupported_loop_feature)
+        || !block_is_supported_loop_body(body)
+    {
+        return false;
+    }
+
+    // Collect pre-loop bindings (must all be simple `let`/`var` bindings).
+    let mut pre_bindings: Vec<(String, Expr, bool, String)> = Vec::new();
+    for st in &f.body.stmts[..w_idx] {
+        match st {
+            Stmt::Let {
+                name,
+                ty,
+                value,
+                is_mut,
+                ..
+            } => {
+                if expr_has_unsupported_loop_feature(value) {
+                    return false;
+                }
+                let lty = ty
+                    .as_ref()
+                    .map(|t| render_lean_type_erased(t, refined_aliases))
+                    .unwrap_or_else(|| infer_simple_lean_ty(value));
+                pre_bindings.push((name.clone(), value.clone(), *is_mut, lty));
+            }
+            Stmt::Assert { .. } | Stmt::Ghost { .. } => {}
+            _ => return false,
+        }
+    }
+
+    // Collect post-loop return expression (straight-line tail or return, no post-loop mutation).
+    let mut post_env: BTreeMap<String, Expr> = BTreeMap::new();
+    let mut tail_expr: Option<Expr> = None;
+    for st in &f.body.stmts[w_idx + 1..] {
+        match st {
+            Stmt::Let { name, value, .. } => {
+                post_env.insert(name.clone(), subst_env_in_expr(value, &post_env));
+            }
+            Stmt::Return { value: Some(v), .. } => {
+                tail_expr = Some(subst_env_in_expr(v, &post_env));
+                break;
+            }
+            Stmt::Assert { .. } | Stmt::Ghost { .. } => {}
+            _ => return false,
+        }
+    }
+    if tail_expr.is_none()
+        && let Some(t) = &f.body.tail
+    {
+        tail_expr = Some(subst_env_in_expr(t, &post_env));
+    }
+
+    // Detect variables mutated inside loop body + array element writes.
+    let mut mutated_vars: BTreeSet<String> = BTreeSet::new();
+    let mut mutated_arrays: BTreeSet<String> = BTreeSet::new();
+    collect_loop_mutations(body, &mut mutated_vars, &mut mutated_arrays);
+
+    // If an array has element writes (e.g. `xs[lo] = v`), ensure invariants/ensures do not read
+    // its elements (only `len(xs)` is preserved across in-place swaps like Dutch National Flag).
+    for arr in &mutated_arrays {
+        if invariants.iter().any(|e| expr_indexes_ident(e, arr))
+            || f.ensures.iter().any(|e| expr_indexes_ident(e, arr))
+        {
+            return false;
+        }
+    }
+
+    // Build base function hypotheses (param refinements, refined aliases, `requires`, and
+    // element-wise refinements for `List[RefinedAlias]` parameters).
+    let mut base_hyps: Vec<String> = Vec::new();
+    let mut elem_refs: Vec<ElemRefinement> = Vec::new();
+    let mut list_params: Vec<String> = Vec::new();
+    for p in &f.params {
+        let pname = sanitize_lean_ident(&p.name);
+        if let TypeExpr::Named { name, args, .. } = &p.ty {
+            if name == "List" {
+                list_params.push(pname.clone());
+            }
+            if args.is_empty() {
+                let short = name.rsplit('.').next().unwrap_or(name.as_str());
+                if let Some((_, alias_preds)) = refined_aliases
+                    .get(name)
+                    .or_else(|| refined_aliases.get(short))
+                {
+                    for (aidx, apred) in alias_preds.iter().enumerate() {
+                        let s1 = subst_ident_in_expr(apred, "self", &p.name);
+                        let s2 = subst_ident_in_expr(&s1, "value", &p.name);
+                        let hname = if alias_preds.len() == 1 {
+                            format!("h_alias_{}", pname)
+                        } else {
+                            format!("h_alias_{}_{}", pname, aidx)
+                        };
+                        base_hyps.push(format!("({} : {})", hname, render_lean_expr(&s2, true)));
+                    }
+                }
+            } else if name == "List"
+                && let Some(TypeExpr::Named {
+                    name: ename,
+                    args: eargs,
+                    ..
+                }) = args.first()
+                && eargs.is_empty()
+            {
+                let short = ename.rsplit('.').next().unwrap_or(ename.as_str());
+                if let Some((_, alias_preds)) = refined_aliases
+                    .get(ename)
+                    .or_else(|| refined_aliases.get(short))
+                    && !alias_preds.is_empty()
+                {
+                    let combined = conjoin_exprs(alias_preds);
+                    let hyp_name = format!("h_elem_{}", pname);
+                    let idx_var = Expr::new(ExprKind::Ident("k_idx".into()), Span::new(0, 0, 0, 0));
+                    let arr_idx = Expr::new(
+                        ExprKind::Index {
+                            target: Box::new(Expr::new(
+                                ExprKind::Ident(p.name.clone()),
+                                Span::new(0, 0, 0, 0),
+                            )),
+                            index: Box::new(idx_var),
+                        },
+                        Span::new(0, 0, 0, 0),
+                    );
+                    let mut m = BTreeMap::new();
+                    m.insert("self".into(), arr_idx.clone());
+                    m.insert("value".into(), arr_idx);
+                    let pred_on_idx = subst_env_in_expr(&combined, &m);
+                    base_hyps.push(format!(
+                        "({} : ∀ (k_idx : Int), (0 ≤ k_idx ∧ k_idx < (Int.ofNat ({}).length)) → {})",
+                        hyp_name,
+                        pname,
+                        render_lean_expr_ctx(&pred_on_idx, true, overloaded_names)
+                    ));
+                    elem_refs.push(ElemRefinement {
+                        param_name: p.name.clone(),
+                        hyp_name,
+                        pred_on_elem: combined,
+                    });
+                }
+            }
+        }
+        if let Some(pred) = &p.predicate {
+            let s1 = subst_ident_in_expr(pred, "self", &p.name);
+            let s2 = subst_ident_in_expr(&s1, "value", &p.name);
+            base_hyps.push(format!(
+                "(h_ref_{} : {})",
+                pname,
+                render_lean_expr(&s2, true)
+            ));
+        }
+    }
+    for (ridx, req) in f.requires.iter().enumerate() {
+        base_hyps.push(format!(
+            "(h_req_{} : {})",
+            ridx,
+            render_lean_expr_ctx(req, true, overloaded_names)
+        ));
+    }
+
+    // Explore all symbolic execution paths through the loop body.
+    let mut init_sym_env: BTreeMap<String, Expr> = BTreeMap::new();
+    for (name, _, _, _) in &pre_bindings {
+        init_sym_env.insert(name.clone(), Expr::new(ExprKind::Ident(name.clone()), Span::new(0, 0, 0, 0)));
+    }
+    let start_path = SymPath {
+        conds: Vec::new(),
+        env: init_sym_env,
+        reads: Vec::new(),
+        early_ret: None,
+    };
+    let Some(paths) = explore_block_paths(body, vec![start_path]) else {
+        return false;
+    };
+    if paths.is_empty() || paths.len() > MAX_SYM_PATHS {
+        return false;
+    }
+
+    // Identify bilinear invariant products `a * b` (both non-constant) for monotonicity hints.
+    let bilinear_prods = collect_bilinear_products(invariants);
+
+    // Build pre-loop substitution map for the initiation theorem.
+    let mut pre_init_env: BTreeMap<String, Expr> = BTreeMap::new();
+    let mut pre_reads: Vec<(String, Expr)> = Vec::new();
+    for (name, val, _, _) in &pre_bindings {
+        let subst_v = subst_env_in_expr(val, &pre_init_env);
+        collect_array_reads(&subst_v, &mut pre_reads);
+        pre_init_env.insert(name.clone(), subst_v);
+    }
+
+    // -------------------------------------------------------------------------
+    // VC 1: Loop Initiation (`taut_obl_<fn>_loop0_init`)
+    // -------------------------------------------------------------------------
+    let mut init_goals: Vec<Expr> = invariants
+        .iter()
+        .map(|inv| subst_env_in_expr(inv, &pre_init_env))
+        .collect();
+    if let Some(dec) = decreases.as_deref() {
+        let dec_init = subst_env_in_expr(dec, &pre_init_env);
+        init_goals.push(mk_ge_zero(dec_init));
+    }
+    let init_goal_expr = conjoin_exprs(&init_goals);
+    let init_goal_str = render_lean_expr_ctx(&init_goal_expr, true, overloaded_names);
+    let mut init_binders: Vec<String> = all_binders.to_vec();
+    init_binders.extend(base_hyps.clone());
+
+    let init_thm_name = format!("taut_obl_{}_loop0_init", fname);
+    let init_obl_id = format!("{}::loop0_init", fn_key);
+    let init_stmt = format!(
+        "theorem {} {} : {}",
+        init_thm_name,
+        init_binders.join(" "),
+        init_goal_str
+    );
+    let init_proof = build_vc_proof(
+        &init_goal_expr,
+        &list_params,
+        &pre_reads,
+        &elem_refs,
+        &[],
+        &[],
+        &[],
+        &BTreeMap::new(),
+        overloaded_names,
+    );
+    let init_sha = sha256_hex(&init_stmt);
+    lean.push_str(&format!(
+        "-- Taut Loop-Invariant VC: {} [loop_init] sha256={}\n{} := {}\n\n",
+        init_obl_id,
+        &init_sha[..16],
+        init_stmt,
+        init_proof
+    ));
+    obligations.push(Lean4ObligationEntry {
+        obligation_id: init_obl_id,
+        fn_name: f.name.clone(),
+        kind: "loop_init".to_string(),
+        lean_theorem_name: init_thm_name,
+        lean_statement: init_stmt,
+        statement_sha256: init_sha,
+    });
+
+    // Build loop-state binders & invariant hypotheses shared by Preservation and Exit VCs.
+    let mut state_binders: Vec<String> = all_binders.to_vec();
+    let mut state_let_hyps: Vec<String> = Vec::new();
+    let mut immut_env: BTreeMap<String, Expr> = BTreeMap::new();
+    for (name, val, is_mut, lty) in &pre_bindings {
+        let sname = sanitize_lean_ident(name);
+        state_binders.push(format!("({} : {})", sname, lty));
+        if !*is_mut && !mutated_vars.contains(name) {
+            let rhs = subst_env_in_expr(val, &immut_env);
+            state_let_hyps.push(format!(
+                "(h_let_{} : {} = {})",
+                sname,
+                sname,
+                render_lean_expr_ctx(&rhs, false, overloaded_names)
+            ));
+            immut_env.insert(name.clone(), rhs);
+        }
+    }
+    state_binders.extend(base_hyps.clone());
+    state_binders.extend(state_let_hyps);
+
+    let mut inv_hyps: Vec<(String, Expr)> = Vec::new();
+    for (iidx, inv) in invariants.iter().enumerate() {
+        let hname = format!("h_inv_{}", iidx);
+        state_binders.push(format!(
+            "({} : {})",
+            hname,
+            render_lean_expr_ctx(inv, true, overloaded_names)
+        ));
+        inv_hyps.push((hname, inv.clone()));
+    }
+
+    // -------------------------------------------------------------------------
+    // VC 2: Loop Preservation & Decreases (`taut_obl_<fn>_loop0_pres`)
+    // -------------------------------------------------------------------------
+    let mut pres_binders = state_binders.clone();
+    pres_binders.push(format!(
+        "(h_cond : {})",
+        render_lean_expr_ctx(cond, true, overloaded_names)
+    ));
+
+    let mut path_goal_strs: Vec<String> = Vec::new();
+    let mut path_proof_strs: Vec<String> = Vec::new();
+    for (pidx, path) in paths.iter().enumerate() {
+        let mut pgoals: Vec<Expr> = Vec::new();
+        if let Some(ret_e) = &path.early_ret {
+            if f.ensures.is_empty() {
+                pgoals.push(Expr::new(ExprKind::Bool(true), Span::new(0, 0, 0, 0)));
+            } else {
+                let mut rm = BTreeMap::new();
+                rm.insert("result".into(), ret_e.clone());
+                for ens in &f.ensures {
+                    pgoals.push(subst_env_in_expr(ens, &rm));
+                }
+            }
+        } else {
+            for inv in invariants {
+                pgoals.push(subst_env_in_expr(inv, &path.env));
+            }
+            if let Some(dec) = decreases.as_deref() {
+                let dec_after = subst_env_in_expr(dec, &path.env);
+                pgoals.push(mk_ge_zero(dec_after.clone()));
+                pgoals.push(Expr::new(
+                    ExprKind::Binary {
+                        op: BinOp::Lt,
+                        left: Box::new(dec_after),
+                        right: Box::new(dec.clone()),
+                    },
+                    Span::new(0, 0, 0, 0),
+                ));
+            }
+        }
+        let body_goal = conjoin_exprs(&pgoals);
+        let mut wrapped_goal = render_lean_expr_ctx(&body_goal, true, overloaded_names);
+        for pc in path.conds.iter().rev() {
+            wrapped_goal = format!(
+                "({} → {})",
+                render_lean_expr_ctx(pc, true, overloaded_names),
+                wrapped_goal
+            );
+        }
+        path_goal_strs.push(wrapped_goal);
+
+        let mut proof_lines: Vec<String> = Vec::new();
+        let mut pc_names: Vec<(String, Expr)> = Vec::new();
+        for (cidx, pc) in path.conds.iter().enumerate() {
+            let hpc = format!("h_pc_{}_{}", pidx, cidx);
+            proof_lines.push(format!("  intro {}", hpc));
+            pc_names.push((hpc, pc.clone()));
+        }
+        let inner = build_vc_proof_body(
+            &body_goal,
+            &list_params,
+            &path.reads,
+            &elem_refs,
+            &inv_hyps,
+            &pc_names,
+            &bilinear_prods,
+            &path.env,
+            overloaded_names,
+            "  ",
+        );
+        proof_lines.push(inner);
+        path_proof_strs.push(format!("(by\n{})", proof_lines.join("\n")));
+    }
+
+    let pres_goal_str = path_goal_strs.join(" ∧ ");
+    let pres_thm_name = format!("taut_obl_{}_loop0_pres", fname);
+    let pres_obl_id = format!("{}::loop0_pres", fn_key);
+    let pres_stmt = format!(
+        "theorem {} {} : {}",
+        pres_thm_name,
+        pres_binders.join(" "),
+        pres_goal_str
+    );
+    let pres_proof = if path_proof_strs.len() == 1 {
+        format!(
+            "by\n  exact {}",
+            path_proof_strs[0]
+        )
+    } else {
+        format!("by\n  refine ⟨{}⟩", path_proof_strs.join(",\n    "))
+    };
+    let pres_sha = sha256_hex(&pres_stmt);
+    lean.push_str(&format!(
+        "-- Taut Loop-Invariant VC: {} [loop_pres] sha256={}\n{} := {}\n\n",
+        pres_obl_id,
+        &pres_sha[..16],
+        pres_stmt,
+        pres_proof
+    ));
+    obligations.push(Lean4ObligationEntry {
+        obligation_id: pres_obl_id,
+        fn_name: f.name.clone(),
+        kind: "loop_pres".to_string(),
+        lean_theorem_name: pres_thm_name,
+        lean_statement: pres_stmt,
+        statement_sha256: pres_sha,
+    });
+
+    // -------------------------------------------------------------------------
+    // VC 3: Loop Exit Postconditions (`taut_obl_<fn>_ensures_<eidx>`)
+    // -------------------------------------------------------------------------
+    if let Some(ret_tail) = tail_expr {
+        let mut exit_binders = state_binders;
+        exit_binders.push(format!(
+            "(h_exit : ¬ {})",
+            render_lean_expr_ctx(cond, true, overloaded_names)
+        ));
+        let mut exit_reads: Vec<(String, Expr)> = Vec::new();
+        collect_array_reads(&ret_tail, &mut exit_reads);
+
+        for (eidx, ens) in f.ensures.iter().enumerate() {
+            let mut rm = BTreeMap::new();
+            rm.insert("result".into(), ret_tail.clone());
+            let ens_subst = simplify_tuple_projs(subst_env_in_expr(ens, &rm));
+            let obl_id = format!("{}::ensures_{}", fn_key, eidx);
+            let thm_name = format!("taut_obl_{}_ensures_{}", fname, eidx);
+            let raw_goal = render_lean_expr_ctx(ens, true, overloaded_names);
+            let goal = format!(
+                "(let result := {}; {})",
+                render_lean_expr_ctx(&ret_tail, false, overloaded_names),
+                raw_goal
+            );
+            let stmt = format!(
+                "theorem {} {} : {}",
+                thm_name,
+                exit_binders.join(" "),
+                goal
+            );
+            let mut exit_proof = String::from("by\n  dsimp only\n");
+            exit_proof.push_str(&build_vc_proof_body(
+                &ens_subst,
+                &list_params,
+                &exit_reads,
+                &elem_refs,
+                &inv_hyps,
+                &[],
+                &bilinear_prods,
+                &BTreeMap::new(),
+                overloaded_names,
+                "  ",
+            ));
+            let stmt_sha = sha256_hex(&stmt);
+            lean.push_str(&format!(
+                "-- Taut Loop-Exit Obligation: {} [loop_exit] sha256={}\n{} := {}\n\n",
+                obl_id,
+                &stmt_sha[..16],
+                stmt,
+                exit_proof
+            ));
+            obligations.push(Lean4ObligationEntry {
+                obligation_id: obl_id,
+                fn_name: f.name.clone(),
+                kind: "loop_exit".to_string(),
+                lean_theorem_name: thm_name,
+                lean_statement: stmt,
+                statement_sha256: stmt_sha,
+            });
+        }
+    }
+
+    true
+}
+
+#[allow(clippy::too_many_arguments)]
+fn build_vc_proof(
+    goal: &Expr,
+    list_params: &[String],
+    reads: &[(String, Expr)],
+    elem_refs: &[ElemRefinement],
+    inv_hyps: &[(String, Expr)],
+    pc_hyps: &[(String, Expr)],
+    bilinear_prods: &[(String, String)],
+    env: &BTreeMap<String, Expr>,
+    overloaded_names: &BTreeSet<String>,
+) -> String {
+    let body = build_vc_proof_body(
+        goal,
+        list_params,
+        reads,
+        elem_refs,
+        inv_hyps,
+        pc_hyps,
+        bilinear_prods,
+        env,
+        overloaded_names,
+        "  ",
+    );
+    format!("by\n{}", body)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn build_vc_proof_body(
+    goal: &Expr,
+    list_params: &[String],
+    reads: &[(String, Expr)],
+    elem_refs: &[ElemRefinement],
+    inv_hyps: &[(String, Expr)],
+    pc_hyps: &[(String, Expr)],
+    bilinear_prods: &[(String, String)],
+    env: &BTreeMap<String, Expr>,
+    overloaded_names: &BTreeSet<String>,
+    indent: &str,
+) -> String {
+    let mut lines: Vec<String> = Vec::new();
+
+    // 0. Witness non-negativity of `Int.ofNat (xs).length` for every `List` parameter so `omega`
+    //    never explores negative list-length counterexamples.
+    for lp in list_params {
+        lines.push(format!(
+            "{}have _h_len_nn_{} : 0 ≤ (Int.ofNat ({}).length) := Int.natCast_nonneg ({}).length",
+            indent, lp, lp, lp
+        ));
+    }
+
+    // 1. Instantiate refined `List[Alias]` element predicates for every read `xs[idx]`.
+    let mut seen_reads: BTreeSet<(String, String)> = BTreeSet::new();
+    let mut eb_idx = 0usize;
+    for (arr, idx_expr) in reads {
+        if let Some(er) = elem_refs.iter().find(|r| &r.param_name == arr) {
+            let idx_str = render_lean_expr_ctx(idx_expr, false, overloaded_names);
+            if seen_reads.insert((arr.clone(), idx_str.clone())) {
+                let _ = &er.pred_on_elem;
+                lines.push(format!(
+                    "{}have h_eb_{} := {} ({}) (by omega)",
+                    indent, eb_idx, er.hyp_name, idx_str
+                ));
+                eb_idx += 1;
+            }
+        }
+    }
+
+    // 2. Emit Euclidean modulo bounds (`0 ≤ a % b ∧ a % b < b`) for symbolic `%` expressions.
+    let mut mods: Vec<(Expr, Expr)> = Vec::new();
+    collect_symbolic_mods(goal, &mut mods);
+    let mut seen_mods: BTreeSet<(String, String)> = BTreeSet::new();
+    for (midx, (l, r)) in mods.iter().enumerate() {
+        let ls = render_lean_expr_ctx(l, false, overloaded_names);
+        let rs = render_lean_expr_ctx(r, false, overloaded_names);
+        if seen_mods.insert((ls.clone(), rs.clone())) {
+            lines.push(format!(
+                "{}have h_mod_nn_{} : 0 ≤ ({} % {}) := Int.emod_nonneg ({}) (by omega)",
+                indent, midx, ls, rs, ls
+            ));
+            lines.push(format!(
+                "{}have h_mod_lt_{} : ({} % {}) < ({}) := Int.emod_lt_of_pos ({}) (by omega)",
+                indent, midx, ls, rs, rs, ls
+            ));
+        }
+    }
+
+    // 3. Emit bilinear monotonicity + `(i + 1) * m = i * m + m` hints (e.g. `sum <= i * mx`).
+    let mut bidx = 0usize;
+    for (lhs_var, rhs_var) in bilinear_prods {
+        if let (Some(lhs_next), Some(rhs_next)) = (env.get(lhs_var), env.get(rhs_var)) {
+            let lv = sanitize_lean_ident(lhs_var);
+            let rv = sanitize_lean_ident(rhs_var);
+            let rns = render_lean_expr_ctx(rhs_next, false, overloaded_names);
+            let lns = render_lean_expr_ctx(lhs_next, false, overloaded_names);
+            if rns != rv {
+                lines.push(format!(
+                    "{}have h_bm_mono_{} : {} * {} ≤ {} * ({}) := Int.mul_le_mul_of_nonneg_left (by omega) (by omega)",
+                    indent, bidx, lv, rv, lv, rns
+                ));
+            }
+            if is_ident_plus_one(lhs_next, lhs_var) {
+                lines.push(format!(
+                    "{}have h_bm_step_{} : ({}) * ({}) = {} * ({}) + ({}) := by rw [Int.add_mul, Int.one_mul]",
+                    indent, bidx, lns, rns, lv, rns, rns
+                ));
+            }
+            bidx += 1;
+        }
+    }
+    // 3b. At loop exit (empty `env`), rewrite bilinear product operands in the goal to match
+    //     the loop invariant's bilinear product variables (e.g. `xs.length * mx` -> `i * mx`).
+    if env.is_empty() && !bilinear_prods.is_empty() {
+        let mut goal_muls: Vec<(Expr, Expr)> = Vec::new();
+        collect_all_muls(goal, &mut goal_muls);
+        let mut eq_idx = 0usize;
+        for (gl, gr) in &goal_muls {
+            let gls = render_lean_expr_ctx(gl, false, overloaded_names);
+            let grs = render_lean_expr_ctx(gr, false, overloaded_names);
+            for (lv, rv) in bilinear_prods {
+                let lvs = sanitize_lean_ident(lv);
+                let rvs = sanitize_lean_ident(rv);
+                if grs == rvs && gls != lvs {
+                    lines.push(format!(
+                        "{}have h_beq_{} : ({}) = {} := by omega",
+                        indent, eq_idx, gls, lvs
+                    ));
+                    lines.push(format!("{}rw [h_beq_{}]", indent, eq_idx));
+                    eq_idx += 1;
+                } else if gls == lvs && grs != rvs {
+                    lines.push(format!(
+                        "{}have h_beq_{} : ({}) = {} := by omega",
+                        indent, eq_idx, grs, rvs
+                    ));
+                    lines.push(format!("{}rw [h_beq_{}]", indent, eq_idx));
+                    eq_idx += 1;
+                }
+            }
+        }
+    }
+
+    // 4. Recursively decompose conjunctions & implications and close every leaf cleanly.
+    let close = emit_goal_tactic(goal, inv_hyps, pc_hyps, overloaded_names, indent, 0);
+    lines.push(close);
+    lines.join("\n")
+}
+
+fn emit_goal_tactic(
+    goal: &Expr,
+    inv_hyps: &[(String, Expr)],
+    pc_hyps: &[(String, Expr)],
+    overloaded_names: &BTreeSet<String>,
+    indent: &str,
+    depth: usize,
+) -> String {
+    match &goal.kind {
+        ExprKind::Bool(true) => format!("{}trivial", indent),
+        ExprKind::Binary {
+            op: BinOp::And,
+            left,
+            right,
+        } => {
+            if !expr_contains_implies(goal) && !expr_contains_index(goal) {
+                return format!("{}omega", indent);
+            }
+            let sub_indent = format!("{}  ", indent);
+            let l_tac = emit_goal_tactic(left, inv_hyps, pc_hyps, overloaded_names, &sub_indent, depth + 1);
+            let r_tac = emit_goal_tactic(right, inv_hyps, pc_hyps, overloaded_names, &sub_indent, depth + 1);
+            format!(
+                "{}constructor\n{}·\n{}\n{}·\n{}",
+                indent, indent, l_tac, indent, r_tac
+            )
+        }
+        ExprKind::Binary {
+            op: BinOp::Implies,
+            left,
+            right,
+        } => {
+            let hname = format!("h_imp_{}", depth);
+            let mut next_pcs = pc_hyps.to_vec();
+            next_pcs.push((hname.clone(), left.as_ref().clone()));
+            let inner = emit_goal_tactic(right, inv_hyps, &next_pcs, overloaded_names, indent, depth + 1);
+            format!("{}intro {}\n{}", indent, hname, inner)
+        }
+        _ => {
+            let goal_s = render_lean_expr_ctx(goal, true, overloaded_names);
+            // Direct match against a path condition or invariant hypothesis.
+            for (hname, he) in pc_hyps.iter().chain(inv_hyps.iter()) {
+                if render_lean_expr_ctx(he, true, overloaded_names) == goal_s {
+                    return format!("{}exact {}", indent, hname);
+                }
+            }
+            // Match against an implication invariant `P_inv → Q_inv` whose indexed array matches
+            // up to an `omega`-provable index equality (e.g. `vt13_lower_bound`: `lo = hi` at exit).
+            if let Some((arr_g, idx_g)) = first_index_in_expr(goal) {
+                for (hname, he) in inv_hyps {
+                    if let ExprKind::Binary {
+                        op: BinOp::Implies,
+                        right: inv_rhs,
+                        ..
+                    } = &he.kind
+                        && let Some((arr_h, idx_h)) = first_index_in_expr(inv_rhs)
+                        && arr_g == arr_h
+                    {
+                        let ig = render_lean_expr_ctx(&idx_g, false, overloaded_names);
+                        let ih = render_lean_expr_ctx(&idx_h, false, overloaded_names);
+                        if ig == ih {
+                            return format!(
+                                "{}first | omega | exact {} (by omega)",
+                                indent, hname
+                            );
+                        }
+                        return format!(
+                            "{}first | omega | (have h_ieq_{} : ({}) = ({}) := (by omega); rw [h_ieq_{}]; exact {} (by omega))",
+                            indent, depth, ig, ih, depth, hname
+                        );
+                    }
+                }
+            }
+            format!("{}omega", indent)
+        }
+    }
+}
+
+fn explore_block_paths(block: &Block, mut paths: Vec<SymPath>) -> Option<Vec<SymPath>> {
+    for st in &block.stmts {
+        paths = explore_stmt_paths(st, paths)?;
+        if paths.len() > MAX_SYM_PATHS {
+            return None;
+        }
+    }
+    if let Some(tail) = &block.tail {
+        paths = explore_expr_stmt_paths(tail, paths)?;
+        if paths.len() > MAX_SYM_PATHS {
+            return None;
+        }
+    }
+    Some(paths)
+}
+
+fn explore_stmt_paths(st: &Stmt, paths: Vec<SymPath>) -> Option<Vec<SymPath>> {
+    match st {
+        Stmt::Let { name, value, .. } => {
+            let mut out = Vec::with_capacity(paths.len());
+            for mut p in paths {
+                if p.early_ret.is_none() {
+                    let v = subst_env_in_expr(value, &p.env);
+                    collect_array_reads(&v, &mut p.reads);
+                    p.env.insert(name.clone(), v);
+                }
+                out.push(p);
+            }
+            Some(out)
+        }
+        Stmt::Assign {
+            target, op, value, ..
+        } => {
+            let mut out = Vec::with_capacity(paths.len());
+            for mut p in paths {
+                if p.early_ret.is_none() {
+                    let rhs = subst_env_in_expr(value, &p.env);
+                    collect_array_reads(&rhs, &mut p.reads);
+                    match &target.kind {
+                        ExprKind::Ident(vname) => {
+                            let cur = p
+                                .env
+                                .get(vname)
+                                .cloned()
+                                .unwrap_or_else(|| Expr::new(ExprKind::Ident(vname.clone()), Span::new(0, 0, 0, 0)));
+                            let next = match op {
+                                AssignOp::Set => rhs,
+                                AssignOp::AddSet => mk_bin(BinOp::Add, cur, rhs),
+                                AssignOp::SubSet => mk_bin(BinOp::Sub, cur, rhs),
+                                AssignOp::MulSet => mk_bin(BinOp::Mul, cur, rhs),
+                                _ => return None,
+                            };
+                            p.env.insert(vname.clone(), next);
+                        }
+                        ExprKind::Index { index, .. } => {
+                            let idx_s = subst_env_in_expr(index, &p.env);
+                            collect_array_reads(&idx_s, &mut p.reads);
+                        }
+                        _ => return None,
+                    }
+                }
+                out.push(p);
+            }
+            Some(out)
+        }
+        Stmt::Return { value: Some(v), .. } => {
+            let mut out = Vec::with_capacity(paths.len());
+            for mut p in paths {
+                if p.early_ret.is_none() {
+                    let rv = subst_env_in_expr(v, &p.env);
+                    collect_array_reads(&rv, &mut p.reads);
+                    p.early_ret = Some(rv);
+                }
+                out.push(p);
+            }
+            Some(out)
+        }
+        Stmt::Expr { expr, .. } => explore_expr_stmt_paths(expr, paths),
+        Stmt::Assert { .. } | Stmt::Ghost { .. } => Some(paths),
+        _ => None,
+    }
+}
+
+fn explore_expr_stmt_paths(expr: &Expr, paths: Vec<SymPath>) -> Option<Vec<SymPath>> {
+    match &expr.kind {
+        ExprKind::If {
+            cond,
+            then_block,
+            else_branch,
+        } => {
+            let mut out = Vec::new();
+            for p in paths {
+                if p.early_ret.is_some() {
+                    out.push(p);
+                    continue;
+                }
+                let cond_s = subst_env_in_expr(cond, &p.env);
+                let mut p_then = p.clone();
+                collect_array_reads(&cond_s, &mut p_then.reads);
+                p_then.conds.push(cond_s.clone());
+                let then_done = explore_block_paths(then_block, vec![p_then])?;
+                out.extend(then_done);
+
+                let mut p_else = p;
+                collect_array_reads(&cond_s, &mut p_else.reads);
+                p_else.conds.push(Expr::new(
+                    ExprKind::Unary {
+                        op: UnOp::Not,
+                        expr: Box::new(cond_s),
+                    },
+                    Span::new(0, 0, 0, 0),
+                ));
+                match else_branch.as_deref() {
+                    Some(eb) => {
+                        let else_done = explore_else_branch(eb, vec![p_else])?;
+                        out.extend(else_done);
+                    }
+                    None => out.push(p_else),
+                }
+                if out.len() > MAX_SYM_PATHS {
+                    return None;
+                }
+            }
+            Some(out)
+        }
+        ExprKind::Block(b) => explore_block_paths(b, paths),
+        _ => Some(paths),
+    }
+}
+
+fn explore_else_branch(eb: &Expr, paths: Vec<SymPath>) -> Option<Vec<SymPath>> {
+    match &eb.kind {
+        ExprKind::Block(b) => explore_block_paths(b, paths),
+        ExprKind::If { .. } => explore_expr_stmt_paths(eb, paths),
+        _ => Some(paths),
+    }
+}
+
+fn block_is_supported_loop_body(block: &Block) -> bool {
+    for st in &block.stmts {
+        match st {
+            Stmt::Let { value, .. } => {
+                if expr_has_unsupported_loop_feature(value) {
+                    return false;
+                }
+            }
+            Stmt::Assign {
+                target, op, value, ..
+            } => {
+                if !matches!(
+                    op,
+                    AssignOp::Set | AssignOp::AddSet | AssignOp::SubSet | AssignOp::MulSet
+                ) || expr_has_unsupported_loop_feature(value)
+                {
+                    return false;
+                }
+                if !matches!(target.kind, ExprKind::Ident(_) | ExprKind::Index { .. }) {
+                    return false;
+                }
+            }
+            Stmt::Return { value: Some(v), .. } => {
+                if expr_has_unsupported_loop_feature(v) {
+                    return false;
+                }
+            }
+            Stmt::Expr { expr, .. } => {
+                if !expr_stmt_is_supported(expr) {
+                    return false;
+                }
+            }
+            Stmt::Assert { .. } | Stmt::Ghost { .. } => {}
+            _ => return false,
+        }
+    }
+    if let Some(tail) = &block.tail
+        && !expr_stmt_is_supported(tail)
+    {
+        return false;
+    }
+    true
+}
+
+fn expr_stmt_is_supported(expr: &Expr) -> bool {
+    match &expr.kind {
+        ExprKind::If {
+            cond,
+            then_block,
+            else_branch,
+        } => {
+            !expr_has_unsupported_loop_feature(cond)
+                && block_is_supported_loop_body(then_block)
+                && else_branch.as_deref().is_none_or(expr_stmt_is_supported)
+        }
+        ExprKind::Block(b) => block_is_supported_loop_body(b),
+        _ => false,
+    }
+}
+
+fn collect_loop_mutations(
+    block: &Block,
+    vars: &mut BTreeSet<String>,
+    arrays: &mut BTreeSet<String>,
+) {
+    for st in &block.stmts {
+        match st {
+            Stmt::Assign { target, .. } => match &target.kind {
+                ExprKind::Ident(s) => {
+                    vars.insert(s.clone());
+                }
+                ExprKind::Index { target: arr, .. } => {
+                    if let ExprKind::Ident(a) = &arr.kind {
+                        arrays.insert(a.clone());
+                    }
+                }
+                _ => {}
+            },
+            Stmt::Expr { expr, .. } => collect_expr_mutations(expr, vars, arrays),
+            _ => {}
+        }
+    }
+    if let Some(tail) = &block.tail {
+        collect_expr_mutations(tail, vars, arrays);
+    }
+}
+
+fn collect_expr_mutations(
+    expr: &Expr,
+    vars: &mut BTreeSet<String>,
+    arrays: &mut BTreeSet<String>,
+) {
+    match &expr.kind {
+        ExprKind::If {
+            then_block,
+            else_branch,
+            ..
+        } => {
+            collect_loop_mutations(then_block, vars, arrays);
+            if let Some(eb) = else_branch.as_deref() {
+                collect_expr_mutations(eb, vars, arrays);
+            }
+        }
+        ExprKind::Block(b) => collect_loop_mutations(b, vars, arrays),
+        _ => {}
+    }
+}
+
+fn expr_has_unsupported_loop_feature(expr: &Expr) -> bool {
+    match &expr.kind {
+        ExprKind::Quantifier { .. }
+        | ExprKind::Float(_)
+        | ExprKind::Lambda { .. }
+        | ExprKind::Match { .. }
+        | ExprKind::Old(_)
+        | ExprKind::Await(_)
+        | ExprKind::Try(_) => true,
+        ExprKind::Unary { expr: e, .. } | ExprKind::Cast { expr: e, .. } | ExprKind::TryCast { expr: e, .. } => {
+            expr_has_unsupported_loop_feature(e)
+        }
+        ExprKind::Binary { left, right, .. } => {
+            expr_has_unsupported_loop_feature(left) || expr_has_unsupported_loop_feature(right)
+        }
+        ExprKind::Index { target, index } => {
+            expr_has_unsupported_loop_feature(target) || expr_has_unsupported_loop_feature(index)
+        }
+        ExprKind::Field { target, .. } | ExprKind::TupleIndex { target, .. } => {
+            expr_has_unsupported_loop_feature(target)
+        }
+        ExprKind::Call { callee, args } => {
+            // Only allow `len(x)` inside loop VCs so unknown function calls do not break `omega`.
+            let is_len = matches!(&callee.kind, ExprKind::Ident(s) if s == "len" && args.len() == 1);
+            if !is_len {
+                return true;
+            }
+            args.iter().any(|a| expr_has_unsupported_loop_feature(&a.value))
+        }
+        ExprKind::Tuple(es) | ExprKind::List(es) => {
+            es.iter().any(expr_has_unsupported_loop_feature)
+        }
+        ExprKind::If {
+            cond,
+            then_block,
+            else_branch,
+        } => {
+            expr_has_unsupported_loop_feature(cond)
+                || then_block
+                    .tail
+                    .as_deref()
+                    .is_some_and(expr_has_unsupported_loop_feature)
+                || else_branch
+                    .as_deref()
+                    .is_some_and(expr_has_unsupported_loop_feature)
+        }
+        _ => false,
+    }
+}
+
+fn expr_indexes_ident(expr: &Expr, arr_name: &str) -> bool {
+    match &expr.kind {
+        ExprKind::Index { target, index } => {
+            matches!(&target.kind, ExprKind::Ident(s) if s == arr_name)
+                || expr_indexes_ident(target, arr_name)
+                || expr_indexes_ident(index, arr_name)
+        }
+        ExprKind::Unary { expr: e, .. }
+        | ExprKind::Field { target: e, .. }
+        | ExprKind::TupleIndex { target: e, .. } => {
+            expr_indexes_ident(e, arr_name)
+        }
+        ExprKind::Binary { left, right, .. } => {
+            expr_indexes_ident(left, arr_name) || expr_indexes_ident(right, arr_name)
+        }
+        ExprKind::Call { args, .. } => args.iter().any(|a| expr_indexes_ident(&a.value, arr_name)),
+        ExprKind::Tuple(es) | ExprKind::List(es) => es.iter().any(|e| expr_indexes_ident(e, arr_name)),
+        _ => false,
+    }
+}
+
+fn subst_env_in_expr(expr: &Expr, env: &BTreeMap<String, Expr>) -> Expr {
+    if env.is_empty() {
+        return expr.clone();
+    }
+    let kind = match &expr.kind {
+        ExprKind::Ident(s) => {
+            if let Some(rep) = env.get(s) {
+                return rep.clone();
+            }
+            ExprKind::Ident(s.clone())
+        }
+        ExprKind::Unary { op, expr: e } => ExprKind::Unary {
+            op: *op,
+            expr: Box::new(subst_env_in_expr(e, env)),
+        },
+        ExprKind::Binary { op, left, right } => ExprKind::Binary {
+            op: *op,
+            left: Box::new(subst_env_in_expr(left, env)),
+            right: Box::new(subst_env_in_expr(right, env)),
+        },
+        ExprKind::Index { target, index } => ExprKind::Index {
+            target: Box::new(subst_env_in_expr(target, env)),
+            index: Box::new(subst_env_in_expr(index, env)),
+        },
+        ExprKind::Field { target, field } => ExprKind::Field {
+            target: Box::new(subst_env_in_expr(target, env)),
+            field: field.clone(),
+        },
+        ExprKind::TupleIndex { target, index } => ExprKind::TupleIndex {
+            target: Box::new(subst_env_in_expr(target, env)),
+            index: *index,
+        },
+        ExprKind::Call { callee, args } => ExprKind::Call {
+            callee: Box::new(subst_env_in_expr(callee, env)),
+            args: args
+                .iter()
+                .map(|a| CallArg {
+                    name: a.name.clone(),
+                    value: subst_env_in_expr(&a.value, env),
+                })
+                .collect(),
+        },
+        ExprKind::Tuple(es) => {
+            ExprKind::Tuple(es.iter().map(|e| subst_env_in_expr(e, env)).collect())
+        }
+        ExprKind::List(es) => ExprKind::List(es.iter().map(|e| subst_env_in_expr(e, env)).collect()),
+        ExprKind::Cast { expr: e, ty } => ExprKind::Cast {
+            expr: Box::new(subst_env_in_expr(e, env)),
+            ty: ty.clone(),
+        },
+        ExprKind::TryCast { expr: e, ty } => ExprKind::TryCast {
+            expr: Box::new(subst_env_in_expr(e, env)),
+            ty: ty.clone(),
+        },
+        _ => expr.kind.clone(),
+    };
+    Expr::new(kind, expr.span)
+}
+
+fn simplify_tuple_projs(expr: Expr) -> Expr {
+    let span = expr.span;
+    match expr.kind {
+        ExprKind::TupleIndex { target, index } => {
+            let mut t = simplify_tuple_projs(*target);
+            if let ExprKind::Tuple(ref mut elems) = t.kind
+                && index < elems.len()
+            {
+                return elems.swap_remove(index);
+            }
+            Expr::new(
+                ExprKind::TupleIndex {
+                    target: Box::new(t),
+                    index,
+                },
+                span,
+            )
+        }
+        ExprKind::Field { target, field } => {
+            let mut t = simplify_tuple_projs(*target);
+            if let Ok(idx) = field.parse::<usize>()
+                && let ExprKind::Tuple(ref mut elems) = t.kind
+                && idx < elems.len()
+            {
+                return elems.swap_remove(idx);
+            }
+            Expr::new(
+                ExprKind::Field {
+                    target: Box::new(t),
+                    field,
+                },
+                span,
+            )
+        }
+        ExprKind::Binary { op, left, right } => Expr::new(
+            ExprKind::Binary {
+                op,
+                left: Box::new(simplify_tuple_projs(*left)),
+                right: Box::new(simplify_tuple_projs(*right)),
+            },
+            span,
+        ),
+        ExprKind::Unary { op, expr: e } => Expr::new(
+            ExprKind::Unary {
+                op,
+                expr: Box::new(simplify_tuple_projs(*e)),
+            },
+            span,
+        ),
+        other => Expr::new(other, span),
+    }
+}
+
+fn collect_array_reads(expr: &Expr, out: &mut Vec<(String, Expr)>) {
+    match &expr.kind {
+        ExprKind::Index { target, index } => {
+            if let ExprKind::Ident(arr) = &target.kind {
+                out.push((arr.clone(), index.as_ref().clone()));
+            }
+            collect_array_reads(target, out);
+            collect_array_reads(index, out);
+        }
+        ExprKind::Unary { expr: e, .. }
+        | ExprKind::Field { target: e, .. }
+        | ExprKind::TupleIndex { target: e, .. }
+        | ExprKind::Cast { expr: e, .. } => collect_array_reads(e, out),
+        ExprKind::Binary { left, right, .. } => {
+            collect_array_reads(left, out);
+            collect_array_reads(right, out);
+        }
+        ExprKind::Call { args, .. } => {
+            for a in args {
+                collect_array_reads(&a.value, out);
+            }
+        }
+        ExprKind::Tuple(es) | ExprKind::List(es) => {
+            for e in es {
+                collect_array_reads(e, out);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn collect_symbolic_mods(expr: &Expr, out: &mut Vec<(Expr, Expr)>) {
+    match &expr.kind {
+        ExprKind::Binary {
+            op: BinOp::Mod,
+            left,
+            right,
+        } => {
+            if !matches!(right.kind, ExprKind::Int(_)) {
+                out.push((left.as_ref().clone(), right.as_ref().clone()));
+            }
+            collect_symbolic_mods(left, out);
+            collect_symbolic_mods(right, out);
+        }
+        ExprKind::Binary { left, right, .. } => {
+            collect_symbolic_mods(left, out);
+            collect_symbolic_mods(right, out);
+        }
+        ExprKind::Unary { expr: e, .. } => collect_symbolic_mods(e, out),
+        _ => {}
+    }
+}
+
+fn collect_all_muls(expr: &Expr, out: &mut Vec<(Expr, Expr)>) {
+    match &expr.kind {
+        ExprKind::Binary {
+            op: BinOp::Mul,
+            left,
+            right,
+        } => {
+            out.push((left.as_ref().clone(), right.as_ref().clone()));
+            collect_all_muls(left, out);
+            collect_all_muls(right, out);
+        }
+        ExprKind::Binary { left, right, .. } => {
+            collect_all_muls(left, out);
+            collect_all_muls(right, out);
+        }
+        ExprKind::Unary { expr: e, .. } => collect_all_muls(e, out),
+        _ => {}
+    }
+}
+
+fn collect_bilinear_products(invariants: &[Expr]) -> Vec<(String, String)> {
+    let mut out = Vec::new();
+    let mut seen = BTreeSet::new();
+    fn visit(e: &Expr, out: &mut Vec<(String, String)>, seen: &mut BTreeSet<(String, String)>) {
+        match &e.kind {
+            ExprKind::Binary {
+                op: BinOp::Mul,
+                left,
+                right,
+            } => {
+                if let (ExprKind::Ident(a), ExprKind::Ident(b)) = (&left.kind, &right.kind)
+                    && seen.insert((a.clone(), b.clone()))
+                {
+                    out.push((a.clone(), b.clone()));
+                }
+            }
+            ExprKind::Binary { left, right, .. } => {
+                visit(left, out, seen);
+                visit(right, out, seen);
+            }
+            ExprKind::Unary { expr: inner, .. } => visit(inner, out, seen),
+            _ => {}
+        }
+    }
+    for inv in invariants {
+        visit(inv, &mut out, &mut seen);
+    }
+    out
+}
+
+fn is_ident_plus_one(expr: &Expr, var: &str) -> bool {
+    matches!(
+        &expr.kind,
+        ExprKind::Binary {
+            op: BinOp::Add,
+            left,
+            right,
+        } if matches!(&left.kind, ExprKind::Ident(s) if s == var)
+            && matches!(right.kind, ExprKind::Int(1))
+    )
+}
+
+fn expr_contains_implies(expr: &Expr) -> bool {
+    match &expr.kind {
+        ExprKind::Binary {
+            op: BinOp::Implies, ..
+        } => true,
+        ExprKind::Binary { left, right, .. } => {
+            expr_contains_implies(left) || expr_contains_implies(right)
+        }
+        ExprKind::Unary { expr: e, .. } => expr_contains_implies(e),
+        _ => false,
+    }
+}
+
+fn expr_contains_index(expr: &Expr) -> bool {
+    match &expr.kind {
+        ExprKind::Index { .. } => true,
+        ExprKind::Binary { left, right, .. } => {
+            expr_contains_index(left) || expr_contains_index(right)
+        }
+        ExprKind::Unary { expr: e, .. } => expr_contains_index(e),
+        _ => false,
+    }
+}
+
+fn first_index_in_expr(expr: &Expr) -> Option<(String, Expr)> {
+    match &expr.kind {
+        ExprKind::Index { target, index } => {
+            if let ExprKind::Ident(arr) = &target.kind {
+                return Some((arr.clone(), index.as_ref().clone()));
+            }
+            first_index_in_expr(target).or_else(|| first_index_in_expr(index))
+        }
+        ExprKind::Binary { left, right, .. } => {
+            first_index_in_expr(left).or_else(|| first_index_in_expr(right))
+        }
+        ExprKind::Unary { expr: e, .. } => first_index_in_expr(e),
+        _ => None,
+    }
+}
+
+fn conjoin_exprs(exprs: &[Expr]) -> Expr {
+    if exprs.is_empty() {
+        return Expr::new(ExprKind::Bool(true), Span::new(0, 0, 0, 0));
+    }
+    let mut acc = exprs[0].clone();
+    for e in &exprs[1..] {
+        acc = mk_bin(BinOp::And, acc, e.clone());
+    }
+    acc
+}
+
+fn mk_bin(op: BinOp, left: Expr, right: Expr) -> Expr {
+    Expr::new(
+        ExprKind::Binary {
+            op,
+            left: Box::new(left),
+            right: Box::new(right),
+        },
+        Span::new(0, 0, 0, 0),
+    )
+}
+
+fn mk_ge_zero(e: Expr) -> Expr {
+    mk_bin(BinOp::Ge, e, Expr::new(ExprKind::Int(0), Span::new(0, 0, 0, 0)))
+}
+
+fn infer_simple_lean_ty(e: &Expr) -> String {
+    match &e.kind {
+        ExprKind::Bool(_) => "Bool".to_string(),
+        ExprKind::Str(_) => "String".to_string(),
+        ExprKind::Binary {
+            op:
+                BinOp::Eq
+                | BinOp::Ne
+                | BinOp::Lt
+                | BinOp::Le
+                | BinOp::Gt
+                | BinOp::Ge
+                | BinOp::And
+                | BinOp::Or
+                | BinOp::Implies,
+            ..
+        } => "Bool".to_string(),
+        _ => "Int".to_string(),
+    }
+}
+
+#[allow(dead_code)]
+fn _keep_import_used(e: &Expr) -> bool {
+    expr_mentions_ident(e, "result")
+}

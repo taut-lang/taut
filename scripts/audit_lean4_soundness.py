@@ -48,6 +48,19 @@ REQUIRED_THEOREMS = [
     "CoreTaut.ghost_non_interference",
     "CoreTaut.ghost_erasure_typing",
     "CoreTaut.core_taut_progress_and_preservation",
+    "CoreTaut.subst_type_preservation",
+    "CoreTaut.inout_frame_preservation",
+]
+
+VERIFYTHIS_LOOP_BENCHMARKS = [
+    "benchmarks/verification/verifythis/vt01_binary_search_safe.taut",
+    "benchmarks/verification/verifythis/vt03_sum_and_max_safe.taut",
+    "benchmarks/verification/verifythis/vt04_dutch_national_flag_safe.taut",
+    "benchmarks/verification/verifythis/vt09_gcd_euclid_safe.taut",
+    "benchmarks/verification/verifythis/vt10_kadane_max_subarray_safe.taut",
+    "benchmarks/verification/verifythis/vt11_balanced_parens_safe.taut",
+    "benchmarks/verification/verifythis/vt12_majority_vote_safe.taut",
+    "benchmarks/verification/verifythis/vt13_lower_bound_safe.taut",
 ]
 
 ALLOWED_STD_AXIOMS = {"propext", "Quot.sound", "Classical.choice"}
@@ -108,14 +121,14 @@ def gate1_metatheory(lean_bin: str | None) -> tuple[bool, str]:
         if f"#print axioms {thm}" not in code:
             return False, f"missing `#print axioms {thm}` in {PROOF_FILE}"
     if not lean_bin:
-        return True, f"Gate1(static {len(REQUIRED_THEOREMS)}/7 metatheorems)"
+        return True, f"Gate1(static {len(REQUIRED_THEOREMS)}/{len(REQUIRED_THEOREMS)} metatheorems)"
     proc = subprocess.run([lean_bin, str(PROOF_FILE)], capture_output=True, text=True, timeout=120)
     if proc.returncode != 0:
         return False, f"Lean 4 rejected `{PROOF_FILE}`:\n{proc.stdout}\n{proc.stderr}"
     ok, err = check_axioms_stdout(proc.stdout, REQUIRED_THEOREMS)
     if not ok:
         return False, err
-    return True, f"Gate1(live {len(REQUIRED_THEOREMS)}/7 metatheorems)"
+    return True, f"Gate1(live {len(REQUIRED_THEOREMS)}/{len(REQUIRED_THEOREMS)} metatheorems)"
 
 
 def gate2_compiler_export(taut_bin: Path, lean_bin: str | None) -> tuple[bool, str]:
@@ -180,6 +193,70 @@ def gate2_compiler_export(taut_bin: Path, lean_bin: str | None) -> tuple[bool, s
         if not ok:
             return False, f"compiler-exported rt_core axiom violation: {err}"
         return True, f"Gate2(live {len(obls)}/{len(obls)} rt_core compiler-exported)"
+
+
+def gate2b_verifythis_loops(taut_bin: Path, lean_bin: str | None) -> tuple[bool, str]:
+    env = dict(os.environ)
+    env["TAUT_NO_CACHE"] = "1"
+    env["TAUT_NO_DISK_CACHE"] = "1"
+    total_obls = 0
+    with tempfile.TemporaryDirectory(prefix="taut_lean4_loops_") as td:
+        for rel in VERIFYTHIS_LOOP_BENCHMARKS:
+            src = ROOT / rel
+            if not src.is_file():
+                return False, f"missing VerifyThis benchmark `{src}`"
+            out_dir = Path(td) / src.stem
+            exp = subprocess.run(
+                [str(taut_bin), "check", str(src), "--export-lean4", str(out_dir)],
+                cwd=ROOT,
+                env=env,
+                capture_output=True,
+                text=True,
+                timeout=120,
+            )
+            if exp.returncode != 0:
+                return False, f"taut check --export-lean4 failed on `{rel}`:\n{exp.stdout}\n{exp.stderr}"
+            mf_path = out_dir / "lean4_manifest.json"
+            if not mf_path.is_file():
+                return False, f"missing `{mf_path}` for `{rel}`"
+            mf = json.loads(mf_path.read_text(encoding="utf-8"))
+            obls = mf.get("obligations", [])
+            if len(obls) < 2:
+                return False, f"expected >= 2 loop-invariant VCs for `{rel}`, got {len(obls)}"
+            spec_path = out_dir / mf["spec_file"]
+            spec_code = strip_lean_comments(spec_path.read_text(encoding="utf-8"))
+            for forbidden in (r"\bsorry\b", r"\badmit\b", r"^\s*axiom\b"):
+                if re.search(forbidden, spec_code, flags=re.MULTILINE):
+                    return False, f"loop-VC export for `{rel}` contains forbidden `{forbidden}`"
+            vp = subprocess.run(
+                [str(taut_bin), "verify-proofs", str(out_dir), "--solver", "lean4"],
+                cwd=ROOT,
+                env=env,
+                capture_output=True,
+                text=True,
+                timeout=120,
+            )
+            if vp.returncode != 0:
+                return False, f"verify-proofs --solver lean4 failed on `{rel}`:\n{vp.stdout}\n{vp.stderr}"
+            if lean_bin:
+                spec_raw = spec_path.read_text(encoding="utf-8")
+                m_ns = re.search(r"^\s*namespace\s+([A-Za-z0-9_.]+)", spec_raw, flags=re.MULTILINE)
+                ns = m_ns.group(1) if m_ns else mf.get("module_name", "TautSpec")
+                thm_names = [f"{ns}.{o['lean_theorem_name']}" for o in obls]
+                audit_lean = out_dir / "AuditLoopAxioms.lean"
+                audit_lean.write_text(
+                    spec_raw + "\n" + "\n".join(f"#print axioms {t}" for t in thm_names) + "\n",
+                    encoding="utf-8",
+                )
+                proc = subprocess.run([lean_bin, str(audit_lean)], capture_output=True, text=True, timeout=120)
+                if proc.returncode != 0:
+                    return False, f"Lean 4 rejected loop VCs for `{rel}`:\n{proc.stdout}\n{proc.stderr}"
+                ok, err = check_axioms_stdout(proc.stdout, thm_names)
+                if not ok:
+                    return False, f"loop VC axiom violation in `{rel}`: {err}"
+            total_obls += len(obls)
+    mode = "live" if lean_bin else "static"
+    return True, f"Gate2b({mode} {len(VERIFYTHIS_LOOP_BENCHMARKS)}/{len(VERIFYTHIS_LOOP_BENCHMARKS)} VerifyThis loops, {total_obls} VCs)"
 
 
 POSITIVE_CONFORMANCE_CASES = [
@@ -497,6 +574,32 @@ def gate3_live_conformance(taut_bin: Path, lean_bin: str | None) -> tuple[bool, 
                 f"theorem {t_rej} : ¬ ∃ τ, HasType [] .rt ({case['lean_expr']}) τ :=\n"
                 f"  {case['lean_reject_proof']}\n"
             )
+        # D-38 live instantiation checks exercising `subst_type_preservation` and `inout_frame_preservation`
+        thm_names.extend([
+            "CoreTautConformance.conformance_d38_generic_pair_inst",
+            "CoreTautConformance.conformance_d38_inout_frame_step",
+        ])
+        chunks.append(
+            "theorem conformance_d38_generic_pair_inst :\n"
+            "    HasType [some .lin, some .int] .rt (.mkPair (.var 0) (.var 1)) (.pair .lin .int) := by\n"
+            "  have hpoly : PolyHasType (fun k => decide (k = 1)) [some (.tvar 0), some (.tvar 1)] .rt\n"
+            "      (.mkPair (.var 0) (.var 1)) (.pair (.tvar 0) (.tvar 1)) :=\n"
+            "    .mkPair (.left (.right .nil))\n"
+            "      (.var (.zero trivial) (fun h => nomatch h))\n"
+            "      (.var (.succNone (.zero trivial)) (fun h => nomatch h))\n"
+            "  have hkind : SubstRespectsKind (fun k => decide (k = 1)) (fun k => if k = 0 then .lin else .int) := by\n"
+            "    intro k hk; cases k with | zero => simp at hk | succ _ => rfl\n"
+            "  simpa [envSubst, PolyTy.subst] using subst_type_preservation hkind hpoly\n\n"
+            "theorem conformance_d38_inout_frame_step :\n"
+            "    ∃ v' c d,\n"
+            "      Eval [.int 10, .linTok] (.add (.var 0) (.litInt 5)) v' c d ∧\n"
+            "      (∀ j, j ≠ 0 → (storeUpdate [.int 10, .linTok] 0 v')[j]? = ([.int 10, .linTok] : Store)[j]?) ∧\n"
+            "      StoreTyped [some .int, some .lin] (storeUpdate [.int 10, .linTok] 0 v') ∧\n"
+            "      storeLinCount (storeUpdate [.int 10, .linTok] 0 v') + d = storeLinCount [.int 10, .linTok] + c := by\n"
+            "  refine inout_frame_preservation (Γ := [some .int, some .lin]) (k := 0) (τ := .int)\n"
+            "    .zero (.consSome (.int 10) (.consSome .lin .nil)) ?_\n"
+            "  exact .add (.copy rfl (.none .nil)) (.var (.zero trivial) (fun _ => rfl)) (.litInt 5 ⟨rfl, trivial⟩)\n"
+        )
         chunks.append("end CoreTautConformance\n")
         for t in thm_names:
             chunks.append(f"#print axioms {t}\n")
@@ -535,6 +638,12 @@ def main() -> int:
             print(f"FAIL [Gate 2]: {msg2}", file=sys.stderr)
             return 1
         summaries.append(msg2)
+
+        ok2b, msg2b = gate2b_verifythis_loops(taut_bin, lean_bin)
+        if not ok2b:
+            print(f"FAIL [Gate 2b]: {msg2b}", file=sys.stderr)
+            return 1
+        summaries.append(msg2b)
 
         ok3, msg3 = gate3_live_conformance(taut_bin, lean_bin)
         if not ok3:

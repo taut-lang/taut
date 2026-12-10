@@ -446,6 +446,20 @@
   - **Cranelift JIT (`crates/taut-codegen/src/jit/mir_lower*.rs`) & LLVM AOT (`crates/taut-llvm/src/llvm_aot/mir_lower*.rs`)**: Both lower `AddrOfLocal`/`MemLoad`/`MemStore` directly from `taut-mir` with explicit stack-slot backing for address-taken locals and narrow `i8/i16/i32` sign/zero-extending `LoadLocal`, eliminating the former Cranelift JIT AST divergence where `MutPtr.of(scalar)` wrote into a detached temporary copy instead of the local variable.
   - Gated by `taut-mir::passes::tests::d37_typed_memory_pointer_mir_lowering_verify_and_eval` and `taut-codegen/tests/mir_primary_parity.rs::d37_single_source_typed_memory_mir_3way_parity` (asserting 3-way MIR ↔ Cranelift JIT ↔ LLVM AOT `-O2` bit-exact parity, direct MIR lowering in both JIT and LLVM, and `live_objects == 0`).
 
+### D-38 · Formal Verification Expansion (`abi-cafe` C-ABI Fuzzer, Hoare Loop-Invariant Lean 4 Synthesis & Mechanized Generics/`inout` Soundness)
+- **`abi-cafe`-Style Cross-Compiler C-ABI Fuzzer (`scripts/fuzz_c_abi_cafe.py`, `crates/taut-codegen/tests/c_abi_cafe_e2e.rs`)**:
+  - Generates deterministic randomized suites mixing `@ffi.repr(C)`, `@ffi.packed`, `@ffi.align(8|16|32)`, and Homogeneous Floating-Point Aggregate (HFA) structs across all 11 C-ABI scalar types (`Int8..UInt64`, `Float32`, `Float64`, `Bool`), plus bidirectional function-pointer callbacks (`c_fn_ptr` Taut → C and C function pointer → `c_call_ptr`).
+  - Validates exact `sizeof`/`alignof`/`offsetof` and field-by-field roundtrip mutation against the live host C compiler (`clang`/`cc` / MSVC) under LLVM AOT `-O2`, plus Cranelift JIT ↔ LLVM AOT layout and `c_call_ptr` parity with `live_objects == 0`.
+- **Hoare-Logic Loop-Invariant Lean 4 Proof Synthesis (`crates/taut-prove/src/lean4/loops.rs`)**:
+  - Extends `taut check --export-lean4` to synthesize 0-`sorry` Lean 4 Verification Condition theorems for `while cond invariant I [decreases D] { body }` functions: initiation (`*_loop0_init`), symbolic path-split preservation + termination + early-return postconditions (`*_loop0_pres`), and loop-exit postconditions (`*_ensures_*`), including refined `List[Alias]` element bounds, Euclidean modulo bounds, bilinear product monotonicity, and 1-based Lean 4 `Prod` tuple projections (`ExprKind::TupleIndex`).
+  - Machine-checked live in Lean 4 across **8/8 VerifyThis benchmarks** (`vt01`, `vt03`, `vt04`, `vt09`, `vt10`, `vt11`, `vt12`, `vt13` — 26/26 loop VCs, `0 sorryAx`, `0 warnings`, `0 custom axioms`).
+- **Extended Mechanized Core Taut Metatheory (`proofs/lean4/CoreTautSoundness.lean`, `scripts/audit_lean4_soundness.py`)**:
+  - Expands Core Taut's 0-`sorry`, 0-custom-axiom Lean 4 metatheory from 7 → **9 top-level theorems**:
+    * `CoreTaut.subst_type_preservation`: any kind-respecting monomorphizing type substitution `σ : Nat → Ty` preserves typing, refinement soundness, and exact-once linear conservation across polymorphic expressions (`PolyHasType` → `HasType`).
+    * `CoreTaut.inout_frame_preservation`: exclusive `inout` slot borrowing (`InoutBorrow`) preserves every disjoint frame slot (`j ≠ k → ρ'[j]? = ρ[j]?`), `StoreTyped Γ ρ'` (including all refinements), and whole-store linear resource conservation (`storeLinCount ρ' + d = storeLinCount ρ + c`).
+  - Enforced across 4 live CI gates in `scripts/audit_lean4_soundness.py` (Gate 1: 9/9 metatheorems, Gate 2: 31/31 `rt_core` exports, Gate 2b: 8/8 VerifyThis loops / 26 VCs, Gate 3: 8/8 live Rust↔Lean conformance + generic/`inout` instantiations = 15 theorems).
+
+
 
 
 

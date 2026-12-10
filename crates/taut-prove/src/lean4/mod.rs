@@ -14,6 +14,7 @@
 //! - Zero external crate dependencies (100% `wasm32-unknown-unknown` compatible; invokes local
 //!   `lean` binary on native targets if installed and requested).
 
+mod loops;
 mod prelude;
 mod synth;
 
@@ -312,7 +313,7 @@ fn render_lean_type(ty: &TypeExpr) -> String {
     render_lean_type_inner(ty, None)
 }
 
-fn render_lean_type_erased(ty: &TypeExpr, refined_aliases: &RefinedAliasMap) -> String {
+pub(super) fn render_lean_type_erased(ty: &TypeExpr, refined_aliases: &RefinedAliasMap) -> String {
     render_lean_type_inner(ty, Some(refined_aliases))
 }
 
@@ -407,7 +408,7 @@ pub(super) fn render_lean_expr(expr: &Expr, prop_mode: bool) -> String {
     render_lean_expr_ctx(expr, prop_mode, &empty)
 }
 
-fn render_lean_expr_ctx(
+pub(super) fn render_lean_expr_ctx(
     expr: &Expr,
     prop_mode: bool,
     overloaded: &BTreeSet<String>,
@@ -454,6 +455,13 @@ fn render_lean_expr_ctx(
                 "{}.{}",
                 render_lean_expr_ctx(target, false, overloaded),
                 sanitize_lean_ident(field)
+            )
+        }
+        ExprKind::TupleIndex { target, index } => {
+            format!(
+                "{}.{}",
+                render_lean_expr_ctx(target, false, overloaded),
+                index + 1
             )
         }
         ExprKind::Index { target, index } => {
@@ -887,7 +895,7 @@ fn is_simple_pure_body(blk: &Block) -> bool {
             .any(|s| matches!(s, Stmt::Return { value: Some(_), .. }))
 }
 
-fn expr_mentions_ident(expr: &Expr, target: &str) -> bool {
+pub(super) fn expr_mentions_ident(expr: &Expr, target: &str) -> bool {
     match &expr.kind {
         ExprKind::Ident(s) => s == target,
         ExprKind::Binary { left, right, .. }
@@ -1420,7 +1428,7 @@ fn block_uses_bitwise(b: &Block) -> bool {
     }) || b.tail.as_deref().is_some_and(expr_uses_bitwise)
 }
 
-fn subst_ident_in_expr(expr: &Expr, from: &str, to: &str) -> Expr {
+pub(super) fn subst_ident_in_expr(expr: &Expr, from: &str, to: &str) -> Expr {
     let mut out = expr.clone();
     match &mut out.kind {
         ExprKind::Ident(s) if s == from => {
@@ -1989,6 +1997,21 @@ pub fn export_program_to_lean4(program: &Program, module_name: &str) -> Lean4Exp
                     body_str
                 ));
             }
+        }
+
+        if !emitted_def && !is_lemma
+            && loops::try_emit_loop_invariant_theorems(
+                f,
+                fn_key,
+                &fname,
+                &all_binders,
+                &refined_aliases,
+                &overloaded_names,
+                &mut lean,
+                &mut obligations,
+            )
+        {
+            continue;
         }
 
         for (eidx, ens) in f.ensures.iter().enumerate() {
