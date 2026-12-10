@@ -149,6 +149,19 @@ impl CheckerCtx {
             };
             let was_canonicalized = eff_cname.starts_with("__uc_");
             var_types.insert(eff_cname.clone(), cdecl.ty.clone());
+            if cdecl.is_mutable_static() {
+                if self.is_int_ty(&cdecl.ty) {
+                    smt_int_vars.insert(eff_cname.clone());
+                } else if self.is_float_ty(&cdecl.ty) {
+                    let fsort = self
+                        .float_sort_of_ty(&cdecl.ty)
+                        .unwrap_or(crate::smt::SmtSort::Float64);
+                    self.cur_float_sorts.insert(eff_cname.clone(), fsort);
+                } else if self.is_bool_ty(&cdecl.ty) {
+                    self.cur_bool_vars.insert(eff_cname.clone());
+                }
+                continue;
+            }
             if let Some(n) = iv {
                 env.set_int(&eff_cname, AbsInt::exact(n as i128));
                 smt_int_vars.insert(eff_cname.clone());

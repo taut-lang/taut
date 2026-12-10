@@ -542,6 +542,100 @@ pub fn lower_program_to_ssa_mir(program: &Program, hints: &MirProofHints) -> Mir
     lower_program_core(program, hints, true, false)
 }
 
+/// Returns `true` if `blk` references any mutable `@static_global`/`@thread_local`
+/// variable or calls raw-pointer atomic / `static_addr` runtime primitives (`D-35`).
+/// Functions matching this predicate bypass SSA MIR lowering so AST backends emit
+/// direct `@taut_static_*` / native LLVM atomic instructions without constant-folding.
+pub fn block_uses_raw_atomic_or_static(
+    blk: &taut_syntax::Block,
+    mutable_statics: &BTreeSet<String>,
+) -> bool {
+    fn in_expr(e: &Expr, mutable_statics: &BTreeSet<String>) -> bool {
+        match &e.kind {
+            ExprKind::Ident(name) => mutable_statics.contains(name),
+            ExprKind::Call { callee, args } => {
+                if matches!(
+                    &callee.kind,
+                    ExprKind::Ident(f)
+                        if matches!(
+                            f.as_str(),
+                            "atomic_load_raw"
+                                | "atomic_store_raw"
+                                | "atomic_xchg_raw"
+                                | "atomic_fetch_add_raw"
+                                | "atomic_fetch_sub_raw"
+                                | "atomic_cas_raw"
+                                | "atomic_cas_val_raw"
+                                | "atomic_fence"
+                                | "static_addr"
+                        )
+                ) {
+                    return true;
+                }
+                in_expr(callee, mutable_statics)
+                    || args.iter().any(|a| in_expr(&a.value, mutable_statics))
+            }
+            ExprKind::Binary { left, right, .. }
+            | ExprKind::Index { target: left, index: right }
+            | ExprKind::Range { start: left, end: right } => {
+                in_expr(left, mutable_statics) || in_expr(right, mutable_statics)
+            }
+            ExprKind::Unary { expr: x, .. }
+            | ExprKind::Cast { expr: x, .. }
+            | ExprKind::TryCast { expr: x, .. }
+            | ExprKind::Field { target: x, .. }
+            | ExprKind::TupleIndex { target: x, .. } => in_expr(x, mutable_statics),
+            ExprKind::If { cond, then_block, else_branch } => {
+                in_expr(cond, mutable_statics)
+                    || in_blk(then_block, mutable_statics)
+                    || else_branch
+                        .as_deref()
+                        .is_some_and(|e| in_expr(e, mutable_statics))
+            }
+            ExprKind::Match { scrutinee, arms } => {
+                in_expr(scrutinee, mutable_statics)
+                    || arms.iter().any(|a| in_expr(&a.body, mutable_statics))
+            }
+            ExprKind::Block(b) | ExprKind::Unsafe(b) => in_blk(b, mutable_statics),
+            ExprKind::Lambda { body: b, .. } => in_expr(b, mutable_statics),
+            ExprKind::List(es) | ExprKind::Tuple(es) => {
+                es.iter().any(|x| in_expr(x, mutable_statics))
+            }
+            ExprKind::RecordLit { fields, .. } => {
+                fields.iter().any(|(_, v)| in_expr(v, mutable_statics))
+            }
+            _ => false,
+        }
+    }
+    fn in_blk(b: &taut_syntax::Block, mutable_statics: &BTreeSet<String>) -> bool {
+        for s in &b.stmts {
+            let hit = match s {
+                Stmt::Let { value, .. }
+                | Stmt::Expr { expr: value, .. }
+                | Stmt::Assert { cond: value, .. } => in_expr(value, mutable_statics),
+                Stmt::Assign { target, value, .. } => {
+                    in_expr(target, mutable_statics) || in_expr(value, mutable_statics)
+                }
+                Stmt::Return { value: Some(v), .. } => in_expr(v, mutable_statics),
+                Stmt::While { cond, body, .. } => {
+                    in_expr(cond, mutable_statics) || in_blk(body, mutable_statics)
+                }
+                Stmt::For { iter, body, .. } => {
+                    in_expr(iter, mutable_statics) || in_blk(body, mutable_statics)
+                }
+                _ => false,
+            };
+            if hit {
+                return true;
+            }
+        }
+        b.tail
+            .as_deref()
+            .is_some_and(|e| in_expr(e, mutable_statics))
+    }
+    in_blk(blk, mutable_statics)
+}
+
 fn lower_program_core(
     program: &Program,
     hints: &MirProofHints,
@@ -588,6 +682,7 @@ fn lower_program_core(
     let mut record_field_int_specs: BTreeMap<(String, String), (u8, bool)> = BTreeMap::new();
     let mut const_values: BTreeMap<String, MirConst> = BTreeMap::new();
     let mut const_exprs: BTreeMap<String, Expr> = BTreeMap::new();
+    let mut mutable_statics: BTreeSet<String> = BTreeSet::new();
     let mut enum_variants: BTreeMap<String, (String, usize)> = BTreeMap::new();
     let mut known_type_names: BTreeSet<String> = BTreeSet::new();
     // Built-in Option / Result variants & standard collections
@@ -670,6 +765,10 @@ fn lower_program_core(
                 }
             }
             Item::Const(c) => {
+                if c.is_mutable_static() {
+                    mutable_statics.insert(c.name.clone());
+                    continue;
+                }
                 let cv = match &c.value.kind {
                     ExprKind::Int(n) => Some(MirConst::Int(*n)),
                     ExprKind::Unary { op: UnOp::Neg, expr } => match &expr.kind {
@@ -897,6 +996,9 @@ fn lower_program_core(
 
     let mut functions = Vec::new();
     for (full_name, f, self_record_ty) in lower_fn_list {
+        if block_uses_raw_atomic_or_static(&f.body, &mutable_statics) {
+            continue;
+        }
         let cur_ret_ast = f.ret_ty.as_ref().map(|rt| {
             if rt.display_name() == "Self" {
                 if let Some(sr) = &self_record_ty {

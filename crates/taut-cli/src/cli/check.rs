@@ -18,6 +18,7 @@ pub(crate) fn cmd_check(args: &[String]) -> ExitCode {
     let mut export_lean4: Option<PathBuf> = None;
     let mut emit_repro_test: Option<PathBuf> = None;
     let mut receipt_out: Option<PathBuf> = None;
+    let mut target_spec: Option<String> = None;
     let mut format = "text".to_string();
     let as_json = args.iter().any(|a| a == "--json");
     let profile_proofs = args.iter().any(|a| a == "--profile-proofs");
@@ -50,6 +51,10 @@ pub(crate) fn cmd_check(args: &[String]) -> ExitCode {
             }
             "--format" if i + 1 < args.len() => {
                 format = args[i + 1].clone();
+                i += 2;
+            }
+            "--target" if i + 1 < args.len() => {
+                target_spec = Some(args[i + 1].clone());
                 i += 2;
             }
             "--json" | "--profile-proofs" | "--profile-compile" | "--verbose-std" | "--workspace" | "--tests" | "--mir-verify" | "--strict-overflow" => i += 1,
@@ -92,7 +97,7 @@ pub(crate) fn cmd_check(args: &[String]) -> ExitCode {
         let mut j = 0usize;
         while j < args.len() {
             match args[j].as_str() {
-                "--emit-proofs" | "--export-lean4" | "--emit-repro-test" | "--receipt-out" | "--format" if j + 1 < args.len() => {
+                "--emit-proofs" | "--export-lean4" | "--emit-repro-test" | "--receipt-out" | "--format" | "--target" if j + 1 < args.len() => {
                     flag_args.push(args[j].clone());
                     flag_args.push(args[j + 1].clone());
                     j += 2;
@@ -123,13 +128,24 @@ pub(crate) fn cmd_check(args: &[String]) -> ExitCode {
 
     let t_total = std::time::Instant::now();
     let t_load = std::time::Instant::now();
+    if let Some(ref ts) = target_spec {
+        taut_syntax::set_active_target_cfg(Some(taut_syntax::TargetCfg::from_target_str(ts)));
+    }
     let prog = match if include_tests {
         taut_pkg::load_program_for_test(Path::new(file))
     } else {
         load_and_parse(file)
     } {
-        Ok(p) => p,
+        Ok(p) => {
+            if target_spec.is_some() {
+                taut_syntax::set_active_target_cfg(None);
+            }
+            p
+        }
         Err(e) => {
+            if target_spec.is_some() {
+                taut_syntax::set_active_target_cfg(None);
+            }
             eprintln!("error: {}", e);
             return ExitCode::from(1);
         }

@@ -570,7 +570,7 @@ pub(crate) fn all_item_samples() -> Vec<Item> {
         Item::ExternFn(ExternFnDecl { attrs: vec![], is_pub: false, is_pub_pkg: false, abi: "C".into(), name: "ef".into(), params: vec![], ret_ty: None, is_variadic: false, link_lib: None, span: sp }),
         Item::Bitfield(BitfieldDecl { attrs: vec![], is_pub: false, is_pub_pkg: false, name: "B".into(), backing_ty: dummy_ty(), fields: vec![], span: sp }),
         Item::Union(UnionDecl { attrs: vec![], is_pub: false, is_pub_pkg: false, name: "U".into(), fields: vec![], span: sp }),
-        Item::Const(ConstDecl { attrs: vec![], is_pub: false, is_pub_pkg: false, name: "C".into(), ty: dummy_ty(), value: dummy_expr(), span: sp }),
+        Item::Const(ConstDecl { attrs: vec![], is_pub: false, is_pub_pkg: false, storage: taut_syntax::StaticStorage::Const, name: "C".into(), ty: dummy_ty(), value: dummy_expr(), span: sp }),
     ]
 }
 

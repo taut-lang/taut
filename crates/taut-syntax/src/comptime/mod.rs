@@ -170,7 +170,9 @@ impl ComptimeContext {
                     self.aliases.insert(t.name.clone(), t.clone());
                 }
                 Item::Const(c) => {
-                    self.consts.insert(c.name.clone(), c.value.clone());
+                    if !c.is_mutable_static() {
+                        self.consts.insert(c.name.clone(), c.value.clone());
+                    }
                 }
                 Item::Impl(imp) => {
                     let tname = imp.target_ty.display_name();

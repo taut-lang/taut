@@ -985,7 +985,7 @@ pub fn verify_program_via_mir(program: &Program) -> MirVerifyReport {
             Item::TypeAlias(ta) => {
                 type_aliases.insert(ta.name.clone(), ta);
             }
-            Item::Const(c) => {
+            Item::Const(c) if !c.is_mutable_static() => {
                 global_consts.insert(c.name.clone(), c);
             }
             Item::Record(r) => {
@@ -1090,7 +1090,7 @@ pub fn run_mir_hybrid_pass(program: &Program) -> (Vec<crate::diag::Diagnostic>, 
             Item::TypeAlias(ta) => {
                 type_aliases.insert(ta.name.clone(), ta);
             }
-            Item::Const(c) => {
+            Item::Const(c) if !c.is_mutable_static() => {
                 global_consts.insert(c.name.clone(), c);
             }
             Item::Record(r) => {

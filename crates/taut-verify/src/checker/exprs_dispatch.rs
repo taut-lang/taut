@@ -2175,6 +2175,16 @@ impl CheckerCtx {
                             }
                         }
                     }
+                    self.check_runtime_primitive_call(
+                        fname,
+                        args,
+                        cur_fn,
+                        env,
+                        smt_int_vars,
+                        smt_premises,
+                        var_types,
+                        expr.span,
+                    );
                     if fname == "offset_of" && args.len() == 2 {
                         match (&args[0].value.kind, &args[1].value.kind) {
                             (ExprKind::Ident(tname), ExprKind::Str(field_name)) => {

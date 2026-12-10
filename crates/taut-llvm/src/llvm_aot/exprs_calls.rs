@@ -881,6 +881,173 @@ impl<'a> LlvmFnGen<'a> {
                         }
                         return Err("`c_fn_ptr` requires a top-level function identifier".into());
                     }
+                    if fname == "static_addr" && args.len() == 1 {
+                        if let ExprKind::Ident(target) = &args[0].value.kind
+                            && let Some((gsym, _, _, _)) = self.static_globals.get(target)
+                        {
+                            let res = self.fresh_tmp();
+                            self.code.push_str(&format!(
+                                "  {} = ptrtoint ptr @{} to i64\n",
+                                res, gsym
+                            ));
+                            return Ok(res);
+                        }
+                        return Err("`static_addr` requires a `@static_global` or `@thread_local` identifier".into());
+                    }
+                    if fname == "atomic_fence" && args.len() == 1 {
+                        let ord_const = args[0].value.const_int_lit();
+                        let ord_kw = match ord_const {
+                            Some(1) => "acquire",
+                            Some(2) => "release",
+                            Some(3) => "acq_rel",
+                            _ => "seq_cst",
+                        };
+                        if ord_const.is_none() {
+                            let mut temps = Vec::new();
+                            let _ = self.lower_expr_borrowed(&args[0].value, &mut temps)?;
+                            self.flush_temps(&temps);
+                        }
+                        self.code.push_str(&format!("  fence {}\n", ord_kw));
+                        return Ok("0".into());
+                    }
+                    if fname == "atomic_load_raw" && args.len() == 2 {
+                        let mut temps = Vec::new();
+                        let p = self.lower_expr_borrowed(&args[0].value, &mut temps)?;
+                        if self.terminated {
+                            return Ok("0".into());
+                        }
+                        let ord_kw = match args[1].value.const_int_lit() {
+                            Some(0) => "monotonic",
+                            Some(1) => "acquire",
+                            _ => "seq_cst",
+                        };
+                        self.flush_temps(&temps);
+                        let ptr_r = self.fresh_tmp();
+                        let res = self.fresh_tmp();
+                        self.code.push_str(&format!(
+                            "  {} = inttoptr i64 {} to ptr\n  {} = load atomic i64, ptr {} {}, align 8\n",
+                            ptr_r, p, res, ptr_r, ord_kw
+                        ));
+                        return Ok(res);
+                    }
+                    if fname == "atomic_store_raw" && args.len() == 3 {
+                        let mut t1 = Vec::new();
+                        let p = self.lower_expr_borrowed(&args[0].value, &mut t1)?;
+                        if self.terminated {
+                            return Ok("0".into());
+                        }
+                        self.temp_rc_scopes.push(t1);
+                        let mut t2 = Vec::new();
+                        let v = self.lower_expr_borrowed(&args[1].value, &mut t2)?;
+                        let t1 = self.temp_rc_scopes.pop().unwrap();
+                        if self.terminated {
+                            return Ok("0".into());
+                        }
+                        let ord_kw = match args[2].value.const_int_lit() {
+                            Some(0) => "monotonic",
+                            Some(2) => "release",
+                            _ => "seq_cst",
+                        };
+                        self.flush_temps(&t2);
+                        self.flush_temps(&t1);
+                        let ptr_r = self.fresh_tmp();
+                        self.code.push_str(&format!(
+                            "  {} = inttoptr i64 {} to ptr\n  store atomic i64 {}, ptr {} {}, align 8\n",
+                            ptr_r, p, v, ptr_r, ord_kw
+                        ));
+                        return Ok("0".into());
+                    }
+                    if matches!(fname.as_str(), "atomic_xchg_raw" | "atomic_fetch_add_raw" | "atomic_fetch_sub_raw") && args.len() == 3 {
+                        let mut t1 = Vec::new();
+                        let p = self.lower_expr_borrowed(&args[0].value, &mut t1)?;
+                        if self.terminated {
+                            return Ok("0".into());
+                        }
+                        self.temp_rc_scopes.push(t1);
+                        let mut t2 = Vec::new();
+                        let v = self.lower_expr_borrowed(&args[1].value, &mut t2)?;
+                        let t1 = self.temp_rc_scopes.pop().unwrap();
+                        if self.terminated {
+                            return Ok("0".into());
+                        }
+                        let op_kw = match fname.as_str() {
+                            "atomic_xchg_raw" => "xchg",
+                            "atomic_fetch_add_raw" => "add",
+                            _ => "sub",
+                        };
+                        let ord_kw = match args[2].value.const_int_lit() {
+                            Some(0) => "monotonic",
+                            Some(1) => "acquire",
+                            Some(2) => "release",
+                            Some(3) => "acq_rel",
+                            _ => "seq_cst",
+                        };
+                        self.flush_temps(&t2);
+                        self.flush_temps(&t1);
+                        let ptr_r = self.fresh_tmp();
+                        let res = self.fresh_tmp();
+                        self.code.push_str(&format!(
+                            "  {} = inttoptr i64 {} to ptr\n  {} = atomicrmw {} ptr {}, i64 {} {}, align 8\n",
+                            ptr_r, p, res, op_kw, ptr_r, v, ord_kw
+                        ));
+                        return Ok(res);
+                    }
+                    if (fname == "atomic_cas_raw" || fname == "atomic_cas_val_raw") && args.len() == 5 {
+                        let mut t1 = Vec::new();
+                        let p = self.lower_expr_borrowed(&args[0].value, &mut t1)?;
+                        if self.terminated {
+                            return Ok("0".into());
+                        }
+                        self.temp_rc_scopes.push(t1);
+                        let mut t2 = Vec::new();
+                        let exp = self.lower_expr_borrowed(&args[1].value, &mut t2)?;
+                        self.temp_rc_scopes.push(t2);
+                        let mut t3 = Vec::new();
+                        let des = self.lower_expr_borrowed(&args[2].value, &mut t3)?;
+                        let t2 = self.temp_rc_scopes.pop().unwrap();
+                        let t1 = self.temp_rc_scopes.pop().unwrap();
+                        if self.terminated {
+                            return Ok("0".into());
+                        }
+                        let succ_kw = match args[3].value.const_int_lit() {
+                            Some(0) => "monotonic",
+                            Some(1) => "acquire",
+                            Some(2) => "release",
+                            Some(3) => "acq_rel",
+                            _ => "seq_cst",
+                        };
+                        let fail_kw = match args[4].value.const_int_lit() {
+                            Some(0) => "monotonic",
+                            Some(1) => "acquire",
+                            _ => "seq_cst",
+                        };
+                        // Ensure LLVM invariant `fail_ord <= succ_ord` even for dynamic orders
+                        let (eff_succ, eff_fail) = match (succ_kw, fail_kw) {
+                            ("monotonic", "acquire") | ("monotonic", "seq_cst")
+                            | ("acquire", "seq_cst") | ("release", "acquire")
+                            | ("release", "seq_cst") | ("acq_rel", "seq_cst") => ("seq_cst", "seq_cst"),
+                            pair => pair,
+                        };
+                        self.flush_temps(&t3);
+                        self.flush_temps(&t2);
+                        self.flush_temps(&t1);
+                        let ptr_r = self.fresh_tmp();
+                        let pair_r = self.fresh_tmp();
+                        let res = self.fresh_tmp();
+                        if fname == "atomic_cas_raw" {
+                            let ok_b = self.fresh_tmp();
+                            self.code.push_str(&format!(
+                                "  {} = inttoptr i64 {} to ptr\n  {} = cmpxchg ptr {}, i64 {}, i64 {} {} {}, align 8\n  {} = extractvalue {{ i64, i1 }} {}, 1\n  {} = zext i1 {} to i64\n",
+                                ptr_r, p, pair_r, ptr_r, exp, des, eff_succ, eff_fail, ok_b, pair_r, res, ok_b
+                            ));
+                        } else {
+                            self.code.push_str(&format!(
+                                "  {} = inttoptr i64 {} to ptr\n  {} = cmpxchg ptr {}, i64 {}, i64 {} {} {}, align 8\n  {} = extractvalue {{ i64, i1 }} {}, 0\n",
+                                ptr_r, p, pair_r, ptr_r, exp, des, eff_succ, eff_fail, res, pair_r
+                            ));
+                        }
+                        return Ok(res);
+                    }
                     if let Some(ef) = self.extern_fns.get(fname).cloned() {
                         return self.emit_extern_c_call(&ef, args);
                     }

@@ -47,6 +47,7 @@ impl<'a> LlvmFnGen<'a> {
             syscall_map,
             layout_engine,
             extern_fns,
+            static_globals: &EMPTY_STATIC_GLOBALS,
             dyn_interfaces,
             vtable_ifaces,
             proved_safe_indices,

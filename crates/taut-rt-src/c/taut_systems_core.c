@@ -77,4 +77,120 @@ int64_t taut_cstr_to_text(int64_t ptr) {
     return taut_text_new(ptr, (int64_t)strlen(cs));
 }
 
+/* D-35: Raw-pointer atomic helpers & JIT TLS slots (used by Cranelift JIT; LLVM AOT emits native IR) */
+#if defined(_MSC_VER) && !defined(__clang__)
+int64_t taut_raw_atomic_load(int64_t ptr, int64_t ord) {
+    (void)ord;
+    if (ptr == 0) return 0;
+    return (int64_t)_InterlockedCompareExchange64((volatile long long*)(uintptr_t)ptr, 0, 0);
+}
+int64_t taut_raw_atomic_store(int64_t ptr, int64_t val, int64_t ord) {
+    (void)ord;
+    if (ptr != 0) _InterlockedExchange64((volatile long long*)(uintptr_t)ptr, (long long)val);
+    return 0;
+}
+int64_t taut_raw_atomic_xchg(int64_t ptr, int64_t val, int64_t ord) {
+    (void)ord;
+    if (ptr == 0) return 0;
+    return (int64_t)_InterlockedExchange64((volatile long long*)(uintptr_t)ptr, (long long)val);
+}
+int64_t taut_raw_atomic_fetch_add(int64_t ptr, int64_t delta, int64_t ord) {
+    (void)ord;
+    if (ptr == 0) return 0;
+    return (int64_t)_InterlockedExchangeAdd64((volatile long long*)(uintptr_t)ptr, (long long)delta);
+}
+int64_t taut_raw_atomic_fetch_sub(int64_t ptr, int64_t delta, int64_t ord) {
+    (void)ord;
+    if (ptr == 0) return 0;
+    return (int64_t)_InterlockedExchangeAdd64((volatile long long*)(uintptr_t)ptr, -(long long)delta);
+}
+int64_t taut_raw_atomic_cas(int64_t ptr, int64_t expected, int64_t desired, int64_t s_ord, int64_t f_ord) {
+    (void)s_ord; (void)f_ord;
+    if (ptr == 0) return 0;
+    return _InterlockedCompareExchange64((volatile long long*)(uintptr_t)ptr, (long long)desired, (long long)expected) == (long long)expected ? 1 : 0;
+}
+int64_t taut_raw_atomic_cas_val(int64_t ptr, int64_t expected, int64_t desired, int64_t s_ord, int64_t f_ord) {
+    (void)s_ord; (void)f_ord;
+    if (ptr == 0) return 0;
+    return (int64_t)_InterlockedCompareExchange64((volatile long long*)(uintptr_t)ptr, (long long)desired, (long long)expected);
+}
+int64_t taut_raw_atomic_fence(int64_t ord) {
+    (void)ord;
+    volatile long long dummy = 0;
+    (void)_InterlockedOr64(&dummy, 0);
+    return 0;
+}
+#else
+static inline int taut_map_load_ord(int64_t ord) {
+    return ord == 0 ? __ATOMIC_RELAXED : (ord == 1 ? __ATOMIC_ACQUIRE : __ATOMIC_SEQ_CST);
+}
+static inline int taut_map_store_ord(int64_t ord) {
+    return ord == 0 ? __ATOMIC_RELAXED : (ord == 2 ? __ATOMIC_RELEASE : __ATOMIC_SEQ_CST);
+}
+static inline int taut_map_rmw_ord(int64_t ord) {
+    switch (ord) {
+        case 0: return __ATOMIC_RELAXED;
+        case 1: return __ATOMIC_ACQUIRE;
+        case 2: return __ATOMIC_RELEASE;
+        case 3: return __ATOMIC_ACQ_REL;
+        default: return __ATOMIC_SEQ_CST;
+    }
+}
+int64_t taut_raw_atomic_load(int64_t ptr, int64_t ord) {
+    if (ptr == 0) return 0;
+    return __atomic_load_n((int64_t*)(uintptr_t)ptr, taut_map_load_ord(ord));
+}
+int64_t taut_raw_atomic_store(int64_t ptr, int64_t val, int64_t ord) {
+    if (ptr != 0) __atomic_store_n((int64_t*)(uintptr_t)ptr, val, taut_map_store_ord(ord));
+    return 0;
+}
+int64_t taut_raw_atomic_xchg(int64_t ptr, int64_t val, int64_t ord) {
+    if (ptr == 0) return 0;
+    return __atomic_exchange_n((int64_t*)(uintptr_t)ptr, val, taut_map_rmw_ord(ord));
+}
+int64_t taut_raw_atomic_fetch_add(int64_t ptr, int64_t delta, int64_t ord) {
+    if (ptr == 0) return 0;
+    return __atomic_fetch_add((int64_t*)(uintptr_t)ptr, delta, taut_map_rmw_ord(ord));
+}
+int64_t taut_raw_atomic_fetch_sub(int64_t ptr, int64_t delta, int64_t ord) {
+    if (ptr == 0) return 0;
+    return __atomic_fetch_sub((int64_t*)(uintptr_t)ptr, delta, taut_map_rmw_ord(ord));
+}
+int64_t taut_raw_atomic_cas(int64_t ptr, int64_t expected, int64_t desired, int64_t s_ord, int64_t f_ord) {
+    if (ptr == 0) return 0;
+    int64_t exp = expected;
+    int so = taut_map_rmw_ord(s_ord);
+    int fo = taut_map_load_ord(f_ord);
+    if ((fo == __ATOMIC_ACQUIRE && so == __ATOMIC_RELEASE) || fo > so) so = __ATOMIC_SEQ_CST;
+    return __atomic_compare_exchange_n((int64_t*)(uintptr_t)ptr, &exp, desired, 0, so, fo) ? 1 : 0;
+}
+int64_t taut_raw_atomic_cas_val(int64_t ptr, int64_t expected, int64_t desired, int64_t s_ord, int64_t f_ord) {
+    if (ptr == 0) return 0;
+    int64_t exp = expected;
+    int so = taut_map_rmw_ord(s_ord);
+    int fo = taut_map_load_ord(f_ord);
+    if ((fo == __ATOMIC_ACQUIRE && so == __ATOMIC_RELEASE) || fo > so) so = __ATOMIC_SEQ_CST;
+    (void)__atomic_compare_exchange_n((int64_t*)(uintptr_t)ptr, &exp, desired, 0, so, fo);
+    return exp;
+}
+int64_t taut_raw_atomic_fence(int64_t ord) {
+    __atomic_thread_fence(ord == 1 ? __ATOMIC_ACQUIRE : (ord == 2 ? __ATOMIC_RELEASE : (ord == 3 ? __ATOMIC_ACQ_REL : __ATOMIC_SEQ_CST)));
+    return 0;
+}
+#endif
+
+#define TAUT_JIT_TLS_SLOTS 256
+static TAUT_TLS int64_t g_taut_jit_tls_vals[TAUT_JIT_TLS_SLOTS];
+static TAUT_TLS int64_t g_taut_jit_tls_gen[TAUT_JIT_TLS_SLOTS];
+
+int64_t taut_jit_tls_slot_addr(int64_t slot_and_gen, int64_t init_val) {
+    int64_t slot = slot_and_gen & 255LL;
+    int64_t gen = (int64_t)((uint64_t)slot_and_gen >> 8);
+    if (g_taut_jit_tls_gen[slot] != gen) {
+        g_taut_jit_tls_gen[slot] = gen;
+        g_taut_jit_tls_vals[slot] = init_val;
+    }
+    return (int64_t)(uintptr_t)&g_taut_jit_tls_vals[slot];
+}
+
 #endif /* TAUT_SYSTEMS_CORE_INCLUDED */

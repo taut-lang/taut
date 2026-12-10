@@ -431,6 +431,15 @@ unsafe extern "C" {
     // Volatile Memory, IEEE-754 Float16/BFloat16 & SIMD Vector Primitives (`taut_simd_rt.c`)
     pub safe fn taut_volatile_read(ptr: i64, width_signed: i64) -> i64;
     pub safe fn taut_volatile_write(ptr: i64, val: i64, width: i64) -> i64;
+    pub safe fn taut_raw_atomic_load(ptr: i64, ord: i64) -> i64;
+    pub safe fn taut_raw_atomic_store(ptr: i64, val: i64, ord: i64) -> i64;
+    pub safe fn taut_raw_atomic_xchg(ptr: i64, val: i64, ord: i64) -> i64;
+    pub safe fn taut_raw_atomic_fetch_add(ptr: i64, delta: i64, ord: i64) -> i64;
+    pub safe fn taut_raw_atomic_fetch_sub(ptr: i64, delta: i64, ord: i64) -> i64;
+    pub safe fn taut_raw_atomic_cas(ptr: i64, expected: i64, desired: i64, s_ord: i64, f_ord: i64) -> i64;
+    pub safe fn taut_raw_atomic_cas_val(ptr: i64, expected: i64, desired: i64, s_ord: i64, f_ord: i64) -> i64;
+    pub safe fn taut_raw_atomic_fence(ord: i64) -> i64;
+    pub safe fn taut_jit_tls_slot_addr(slot_and_gen: i64, init_val: i64) -> i64;
     pub safe fn taut_f64_to_f16(bits: i64) -> i64;
     pub safe fn taut_f16_to_f64(bits: i64) -> i64;
     pub safe fn taut_f64_to_bf16(bits: i64) -> i64;

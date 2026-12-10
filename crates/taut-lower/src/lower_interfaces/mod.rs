@@ -852,7 +852,9 @@ where
                 ctx.extern_fns.insert(ef.name.clone(), ef.clone());
             }
             Item::Const(c) => {
-                ctx.consts.insert(c.name.clone(), (c.ty.clone(), c.value.clone()));
+                if !c.is_mutable_static() {
+                    ctx.consts.insert(c.name.clone(), (c.ty.clone(), c.value.clone()));
+                }
             }
             Item::Interface(iface) => {
                 ctx.interfaces.insert(iface.name.clone(), iface.clone());
@@ -1154,7 +1156,8 @@ where
     let mut final_items: Vec<Item> = Vec::new();
     for item in &expanded.items {
         match item {
-            Item::Fn(_) | Item::Impl(_) | Item::Bitfield(_) | Item::Const(_) => {} // lowered/inlined
+            Item::Fn(_) | Item::Impl(_) | Item::Bitfield(_) => {} // lowered/inlined
+            Item::Const(c) if !c.is_mutable_static() => {} // immutable const inlined
             other => final_items.push(other.clone()),
         }
     }
