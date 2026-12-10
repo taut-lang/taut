@@ -1,0 +1,120 @@
+// Track: Standards / Distributed Consensus — Broken Multi-Term Raft Stale Leader Violates Leader Completeness (UNSAFE)
+// Provenance: Clean-room MIT negative control: omitting Raft Sec 5.4.1 log up-to-date check lets stale N2 win Term 2!
+// License: MIT
+
+import std.verify
+
+pub enum BadMtEv {
+    N0AppendT1
+    ReplicateN0ToN1
+    CommitSlot0
+    StaleN2ElectT2
+}
+
+pub enum BadMtRej {
+    Blocked
+}
+
+pub record BadMtState {
+    t0_n0 Int
+    v0_n0 Int
+    t0_n1 Int
+    v0_n1 Int
+    t0_n2 Int
+    v0_n2 Int
+    committed_v0 Int
+    leader_t2 Int
+    where 0 <= t0_n0 && t0_n0 <= 2 && 0 <= v0_n0 && v0_n0 <= 2
+        && 0 <= t0_n1 && t0_n1 <= 2 && 0 <= v0_n1 && v0_n1 <= 2
+        && 0 <= t0_n2 && t0_n2 <= 2 && 0 <= v0_n2 && v0_n2 <= 2
+        && 0 <= committed_v0 && committed_v0 <= 2
+        && 0 <= leader_t2 && leader_t2 <= 2
+}
+
+pub pure fn init_bad_mt() BadMtState {
+    BadMtState {
+        t0_n0 = 0,
+        v0_n0 = 0,
+        t0_n1 = 0,
+        v0_n1 = 0,
+        t0_n2 = 0,
+        v0_n2 = 0,
+        committed_v0 = 0,
+        leader_t2 = 0
+    }
+}
+
+pub pure fn bad_mt_evs(s BadMtState) List[BadMtEv] {
+    [N0AppendT1, ReplicateN0ToN1, CommitSlot0, StaleN2ElectT2]
+}
+
+// Violated: committed_v0 == 1 yet Term-2 leader N2 has v0_n2 == 0!
+pub pure fn inv_bad_leader_completeness(s BadMtState) Bool {
+    !(s.committed_v0 > 0 && s.leader_t2 == 2 && s.v0_n2 != s.committed_v0)
+}
+
+@verify.model_check(
+    name = "bad_raft_stale_leader_completeness",
+    init = init_bad_mt,
+    events = bad_mt_evs,
+    invariants = [inv_bad_leader_completeness],
+    max_states = 64
+)
+impl StateMachine for BadMtState {
+    type Event = BadMtEv
+    type Rejection = BadMtRej
+
+    pub pure fn step(self, ev BadMtEv) Result[BadMtState, BadMtRej] {
+        match ev {
+            N0AppendT1 => if self.t0_n0 == 0 {
+                Ok(BadMtState {
+                        t0_n0 = 1,
+                        v0_n0 = 1,
+                        t0_n1 = self.t0_n1,
+                        v0_n1 = self.v0_n1,
+                        t0_n2 = self.t0_n2,
+                        v0_n2 = self.v0_n2,
+                        committed_v0 = self.committed_v0,
+                        leader_t2 = self.leader_t2
+                })
+            } else { Err(Blocked) }
+            ReplicateN0ToN1 => if self.t0_n0 == 1 && self.t0_n1 == 0 {
+                Ok(BadMtState {
+                        t0_n0 = 1,
+                        v0_n0 = 1,
+                        t0_n1 = 1,
+                        v0_n1 = 1,
+                        t0_n2 = self.t0_n2,
+                        v0_n2 = self.v0_n2,
+                        committed_v0 = self.committed_v0,
+                        leader_t2 = self.leader_t2
+                })
+            } else { Err(Blocked) }
+            CommitSlot0 => if self.t0_n0 == 1 && self.t0_n1 == 1 && self.committed_v0 == 0 {
+                Ok(BadMtState {
+                        t0_n0 = 1,
+                        v0_n0 = 1,
+                        t0_n1 = 1,
+                        v0_n1 = 1,
+                        t0_n2 = self.t0_n2,
+                        v0_n2 = self.v0_n2,
+                        committed_v0 = 1,
+                        leader_t2 = self.leader_t2
+                })
+            } else { Err(Blocked) }
+            // BUG: ignores Sec 5.4.1 log up-to-date check and elects stale N2 (`t0_n2 == 0`)!
+            StaleN2ElectT2 => if self.leader_t2 == 0 {
+                Ok(BadMtState {
+                        t0_n0 = self.t0_n0,
+                        v0_n0 = self.v0_n0,
+                        t0_n1 = self.t0_n1,
+                        v0_n1 = self.v0_n1,
+                        t0_n2 = self.t0_n2,
+                        v0_n2 = self.v0_n2,
+                        committed_v0 = self.committed_v0,
+                        leader_t2 = 2
+                })
+            } else { Err(Blocked) }
+        }
+    }
+}

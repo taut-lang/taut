@@ -1,7 +1,7 @@
 //! Systematic AST ↔ MIR Lowering Equivalence & Differential Verification Audit (`D-29`).
 //!
 //! Narrows the frontend lowering TCB by independently verifying:
-//! 1. All 84 industry verification benchmarks (`benchmarks/verification/{verifythis,svcomp,systems,advanced,standards}`)
+//! 1. All 89 industry verification benchmarks (`benchmarks/verification/{verifythis,svcomp,systems,advanced,standards}`)
 //!    through `taut_verify::audit_ast_mir_differential` (AST verifier vs exact 2's-complement MIR CFG verifier M3–M5)
 //!    enforcing **0 `ast_accepted_mir_refuted` soundness divergences**.
 //! 2. An adversarial AST→MIR lowering equivalence corpus exercising tricky desugaring boundaries
@@ -26,13 +26,13 @@ fn repo_root() -> PathBuf {
 }
 
 #[test]
-fn ast_mir_differential_audit_all_84_industry_benchmarks_zero_divergences() {
+fn ast_mir_differential_audit_all_89_industry_benchmarks_zero_divergences() {
     let root = repo_root();
     let manifest_path = root.join("benchmarks/verification/manifest.json");
     let raw = fs::read_to_string(&manifest_path).expect("read benchmark manifest.json");
     let parsed: serde_json::Value = serde_json::from_str(&raw).expect("parse manifest.json");
     let tasks = parsed["tasks"].as_array().expect("tasks array");
-    assert_eq!(tasks.len(), 84, "expected 84 industry verification tasks");
+    assert_eq!(tasks.len(), 89, "expected 89 industry verification tasks");
 
     let mut audited = 0usize;
     let mut mir_proved_total = 0usize;
@@ -60,10 +60,10 @@ fn ast_mir_differential_audit_all_84_industry_benchmarks_zero_divergences() {
         }
     }
 
-    assert_eq!(audited, 84);
+    assert_eq!(audited, 89);
     assert!(
         divergences.is_empty(),
-        "CRITICAL AST↔MIR soundness divergence(s) across 84 benchmarks:\n{}",
+        "CRITICAL AST↔MIR soundness divergence(s) across 89 benchmarks:\n{}",
         divergences.join("\n")
     );
     assert!(

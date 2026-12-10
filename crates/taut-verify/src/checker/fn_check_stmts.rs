@@ -23,7 +23,71 @@ impl CheckerCtx {
                 let cmv = self.cur_closure_mutated_vars.clone();
                 self.widen_mutated_targets(&cmv, env, smt_int_vars, smt_premises, var_types);
             }
-            match stmt {
+            self.check_stmt_in_block(
+                stmt,
+                blk.span,
+                cur_fn,
+                env,
+                smt_int_vars,
+                smt_premises,
+                var_types,
+                mutable_vars,
+                active_mutate,
+                saw_return,
+                &mut block_scope_vars,
+            );
+        }
+        let ret_tail = if let Some(tail) = &blk.tail {
+            self.cur_outer_mutable_vars = mutable_vars.clone();
+            if !self.cur_closure_mutated_vars.is_empty() {
+                let cmv = self.cur_closure_mutated_vars.clone();
+                self.widen_mutated_targets(&cmv, env, smt_int_vars, smt_premises, var_types);
+            }
+            if let ExprKind::Lambda { params, ret_ty, body } = &tail.kind {
+                let exp = match cur_fn.ret_ty.as_ref().map(|t| self.resolve_base_type(t)) {
+                    Some(t @ TypeExpr::Fn { .. }) => Some(t),
+                    _ => None,
+                };
+                self.check_lambda(params, ret_ty.as_ref(), body, exp.as_ref(), var_types, tail.span);
+            } else {
+                self.check_expr(
+                    tail,
+                    cur_fn,
+                    env,
+                    smt_int_vars,
+                    smt_premises,
+                    var_types,
+                    mutable_vars,
+                    active_mutate,
+                    saw_return,
+                );
+            }
+            Some((**tail).clone())
+        } else {
+            None
+        };
+        self.push_semantic_scope(blk.span, block_scope_vars);
+        self.cur_outer_mutable_vars = saved_outer_mut;
+        ret_tail
+    }
+
+    #[inline(never)]
+    #[allow(clippy::too_many_arguments)]
+    fn check_stmt_in_block(
+        &mut self,
+        stmt: &Stmt,
+        blk_span: Span,
+        cur_fn: &FnDecl,
+        env: &mut L0Env,
+        smt_int_vars: &mut BTreeSet<String>,
+        smt_premises: &mut Vec<(Expr, BTreeMap<String, String>)>,
+        var_types: &mut BTreeMap<String, TypeExpr>,
+        mutable_vars: &mut BTreeSet<String>,
+        active_mutate: &mut Option<String>,
+        saw_return: &mut bool,
+        block_scope_vars: &mut BTreeMap<String, String>,
+    ) {
+        match stmt {
                 Stmt::Let {
                     name,
                     ty,
@@ -137,11 +201,11 @@ impl CheckerCtx {
                     // `__call_ret_*` symbol inside `check_expr(value)` -> `apply_call_postconditions`.
                     if name == "_" {
                         let _ = call_ret_sym;
-                        continue;
+                        return;
                     }
 
                     if let Some(clean_name) = unshadow_semantic_name(name) {
-                        self.push_semantic_binding_def(blk.span, clean_name.clone(), *span);
+                        self.push_semantic_binding_def(blk_span, clean_name.clone(), *span);
                         if let Some(disp) = semantic_display_type(&effective_ty) {
                             self.semantic_local_types
                                 .insert(SemanticIndex::span_key(span.file_id, span.start), disp.clone());
@@ -1459,7 +1523,7 @@ impl CheckerCtx {
                                 }
                                 let ety = elems.get(i).cloned().unwrap_or_else(|| named_ty("Any"));
                                 if let Some(clean_name) = unshadow_semantic_name(n) {
-                                    self.push_semantic_binding_def(blk.span, clean_name.clone(), *span);
+                                    self.push_semantic_binding_def(blk_span, clean_name.clone(), *span);
                                     if let Some(disp) = semantic_display_type(&ety) {
                                         block_scope_vars.insert(clean_name, disp);
                                     }
@@ -2235,39 +2299,6 @@ impl CheckerCtx {
                     }
                 }
             }
-        }
-        let ret_tail = if let Some(tail) = &blk.tail {
-            self.cur_outer_mutable_vars = mutable_vars.clone();
-            if !self.cur_closure_mutated_vars.is_empty() {
-                let cmv = self.cur_closure_mutated_vars.clone();
-                self.widen_mutated_targets(&cmv, env, smt_int_vars, smt_premises, var_types);
-            }
-            if let ExprKind::Lambda { params, ret_ty, body } = &tail.kind {
-                let exp = match cur_fn.ret_ty.as_ref().map(|t| self.resolve_base_type(t)) {
-                    Some(t @ TypeExpr::Fn { .. }) => Some(t),
-                    _ => None,
-                };
-                self.check_lambda(params, ret_ty.as_ref(), body, exp.as_ref(), var_types, tail.span);
-            } else {
-                self.check_expr(
-                    tail,
-                    cur_fn,
-                    env,
-                    smt_int_vars,
-                    smt_premises,
-                    var_types,
-                    mutable_vars,
-                    active_mutate,
-                    saw_return,
-                );
-            }
-            Some((**tail).clone())
-        } else {
-            None
-        };
-        self.push_semantic_scope(blk.span, block_scope_vars);
-        self.cur_outer_mutable_vars = saved_outer_mut;
-        ret_tail
     }
 
 }

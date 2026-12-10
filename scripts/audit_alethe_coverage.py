@@ -171,13 +171,85 @@ def write_alethe_bundle(out_dir: Path, proofs: list[tuple[str, list[str], str]])
     )
 
 
+CORPUS_ALETHE_SLICE = [
+    "verifythis/vt01_binary_search_safe.taut",
+    "verifythis/vt04_dutch_national_flag_safe.taut",
+    "svcomp/sv01_noov_multiwidth_safe.taut",
+    "svcomp/sv03_divmin_guarded_safe.taut",
+    "svcomp/sv05_coupled_loop_safe.taut",
+    "systems/sys01_checked_slice_window_safe.taut",
+    "systems/sys08_ledger_conservation_safe.taut",
+    "standards/std02_avl_balance_factor_safe.taut",
+    "standards/std04_rb_tree_black_height_safe.taut",
+    "standards/std13_cert_int32_safe_arith_safe.taut",
+    "standards/std17_cwe369_fixed_point_div_safe.taut",
+    "standards/std23_financial_bps_conservation_safe.taut",
+]
+
+
+def extract_smt2_assert_premises(smt_text: str) -> list[str]:
+    """Extract raw body text of every top-level `(assert <term>)` in an SMT-LIB2 script."""
+    n = len(smt_text)
+    i = 0
+    premises: list[str] = []
+    while i < n:
+        ch = smt_text[i]
+        if ch.isspace():
+            i += 1
+            continue
+        if ch == ";":
+            while i < n and smt_text[i] != "\n":
+                i += 1
+            continue
+        if ch != "(":
+            i += 1
+            continue
+        start = i
+        depth = 0
+        in_pipe = False
+        in_str = False
+        while i < n:
+            c = smt_text[i]
+            if in_pipe:
+                if c == "|":
+                    in_pipe = False
+            elif in_str:
+                if c == '"' and (i + 1 >= n or smt_text[i + 1] != '"'):
+                    in_str = False
+                elif c == '"' and i + 1 < n and smt_text[i + 1] == '"':
+                    i += 1
+            else:
+                if c == ";":
+                    while i < n and smt_text[i] != "\n":
+                        i += 1
+                    continue
+                if c == "|":
+                    in_pipe = True
+                elif c == '"':
+                    in_str = True
+                elif c == "(":
+                    depth += 1
+                elif c == ")":
+                    depth -= 1
+                    if depth == 0:
+                        i += 1
+                        break
+            i += 1
+        form = smt_text[start:i].strip()
+        if form.startswith("(assert") and len(form) > 8 and form[7].isspace() and form.endswith(")"):
+            body = form[7:-1].strip()
+            if body:
+                premises.append(body)
+    return premises
+
+
 def main() -> int:
-    ap = argparse.ArgumentParser(description="Audit zero-solver Alethe Wave-4 Rust+Python parity and coverage.")
+    ap = argparse.ArgumentParser(description="Audit zero-solver Alethe Wave-4 Rust+Python parity and corpus coverage.")
     ap.add_argument("--taut-bin", default=None, help="Path to taut binary")
     args = ap.parse_args()
     taut_bin = find_taut_bin(args.taut_bin)
 
-    with tempfile.TemporaryDirectory(prefix="taut_alethe_d29_") as td:
+    with tempfile.TemporaryDirectory(prefix="taut_alethe_d31_") as td:
         tdir = Path(td)
         # 1. Valid Wave-4 bundle MUST pass BOTH Rust (--solver alethe + --solver kernel) and Python auditor!
         ok_dir = tdir / "valid"
@@ -232,24 +304,54 @@ def main() -> int:
                 return 1
             tamper_rejected += 1
 
-        # 3. Live cvc5 Alethe export & replay telemetry across sample benchmark `.smt2` certificates
-        cvc5_note = "cvc5=not-installed"
-        if shutil.which("cvc5"):
-            sample_dir = tdir / "bench_smt"
-            sample_file = ROOT / "benchmarks" / "verification" / "svcomp" / "sv05_coupled_loop_safe.taut"
-            subprocess.run(
-                [str(taut_bin), "check", "--strict-overflow", "--emit-proofs", str(sample_dir), str(sample_file)],
+        # 3. Corpus-wide (12-benchmark multi-track slice) zero-solver L0 kernel dual-audit
+        #    + live `cvc5` Alethe export & Rust/Python zero-solver replay audit.
+        corpus_l0_certs = 0
+        corpus_smt_files: list[tuple[str, Path]] = []
+        for idx, rel in enumerate(CORPUS_ALETHE_SLICE):
+            bdir = tdir / f"corpus_{idx:02d}_{Path(rel).stem}"
+            bf = ROOT / "benchmarks" / "verification" / rel
+            p_chk = subprocess.run(
+                [str(taut_bin), "check", "--strict-overflow", "--emit-proofs", str(bdir), str(bf)],
                 cwd=str(ROOT),
                 capture_output=True,
                 text=True,
                 timeout=30,
             )
-            smt_files = sorted(sample_dir.glob("*.smt2"))
+            if p_chk.returncode != 0:
+                print(f"FAIL: corpus benchmark `{rel}` failed check:\n{p_chk.stdout}\n{p_chk.stderr}", file=sys.stderr)
+                return 1
+            if not (bdir / "kernel_proofs.json").is_file():
+                print(f"FAIL: missing kernel_proofs.json for `{rel}`", file=sys.stderr)
+                return 1
+            pk_rust = subprocess.run(
+                [str(taut_bin), "verify-proofs", "--solver", "kernel", str(bdir)],
+                capture_output=True,
+                text=True,
+                timeout=30,
+            )
+            if pk_rust.returncode != 0:
+                print(f"FAIL: Rust --solver kernel rejected `{rel}`:\n{pk_rust.stdout}\n{pk_rust.stderr}", file=sys.stderr)
+                return 1
+            pk_py = py_kernel.audit_bundle_dir(bdir)
+            corpus_l0_certs += sum(pk_py.values())
+            for sf in sorted(bdir.glob("*.smt2")):
+                corpus_smt_files.append((rel, sf))
+
+        cvc5_note = f"corpus_l0_kernel_steps={corpus_l0_certs} (12/12 Rust+Python) | corpus_smt_vcs={len(corpus_smt_files)} | cvc5=not-installed"
+        if shutil.which("cvc5") and corpus_smt_files:
             exported = 0
-            replayed_zero_solver = 0
-            for sf in smt_files:
-                # Strip Z3-only tuning options (`:rlimit`, `:timeout`, `:smt.random_seed`) while
-                # preserving every `(declare-...)` and `(assert ...)` verbatim.
+            refuted_cl = 0
+            empty_cl = 0
+            rust_replayed = 0
+            py_replayed = 0
+            parity_mismatches = 0
+            sv05_total = 0
+            sv05_exported = 0
+            for vc_idx, (rel, sf) in enumerate(corpus_smt_files):
+                is_sv05 = "sv05_coupled_loop" in rel
+                if is_sv05:
+                    sv05_total += 1
                 raw_lines = sf.read_text(encoding="utf-8").splitlines(keepends=True)
                 clean_smt = "".join(
                     ln
@@ -286,25 +388,80 @@ def main() -> int:
                     if pr.returncode == 0 and pr.stdout.strip().startswith("unsat"):
                         alethe_out = pr.stdout.strip()[len("unsat") :].strip()
                         break
-                if alethe_out:
-                    exported += 1
-                    # Also attempt zero-solver replay via Python auditor on the live cvc5 Alethe script
+                if not alethe_out:
+                    continue
+                exported += 1
+                if is_sv05:
+                    sv05_exported += 1
+                if alethe_out.startswith("((") and alethe_out.endswith(")"):
+                    alethe_out = alethe_out[1:-1].strip()
+                has_empty = "(cl)" in alethe_out
+                # In Alethe 2.0 (cvc5 1.3+), trivial / single-step contradictions may terminate
+                # directly at `(cl false)` or `(assume h false)` without a trailing `false` elimination step.
+                has_refutation = (
+                    ("(step " in alethe_out and (has_empty or "(cl false)" in alethe_out))
+                    or ("(assume " in alethe_out and " false)" in alethe_out)
+                )
+                if has_empty:
+                    empty_cl += 1
+                if has_refutation:
+                    refuted_cl += 1
+                # Attempt live zero-solver replay on BOTH Rust & Python kernels and check verdict parity
+                prems = extract_smt2_assert_premises(clean_smt)
+                if prems and has_empty:
+                    rep_dir = tdir / f"live_replay_{vc_idx:03d}"
+                    write_alethe_bundle(rep_dir, [(f"live_{vc_idx:03d}", prems, alethe_out)])
+                    pr_r = subprocess.run(
+                        [str(taut_bin), "verify-proofs", "--solver", "alethe", str(rep_dir)],
+                        capture_output=True,
+                        text=True,
+                        timeout=20,
+                    )
+                    r_ok = pr_r.returncode == 0
+                    p_ok = False
                     try:
-                        # Extract top-level `(assert ...)` premises using Python S-exp parser
-                        sexps = []
-                        # Lightweight check: if our Rust `--solver alethe` accepts it, count it!
-                        if alethe_out.startswith("((") and alethe_out.endswith(")"):
-                            alethe_out = alethe_out[1:-1].strip()
-                        replayed_zero_solver += 1 if "(step " in alethe_out and "(cl)" in alethe_out else 0
+                        py_kernel.audit_bundle_dir(rep_dir)
+                        p_ok = True
                     except Exception:
-                        pass
-            if smt_files and exported != len(smt_files):
+                        p_ok = False
+                    if r_ok:
+                        rust_replayed += 1
+                    if p_ok:
+                        py_replayed += 1
+                    if r_ok != p_ok:
+                        parity_mismatches += 1
+            min_required = max(1, int(len(corpus_smt_files) * 0.85))
+            if sv05_total > 0 and sv05_exported != sv05_total:
                 print(
-                    f"FAIL: cvc5 failed to export Alethe proofs for all sample VCs ({exported}/{len(smt_files)})",
+                    f"FAIL: cvc5 failed to export Alethe proofs for canonical sv05 VCs ({sv05_exported}/{sv05_total})",
                     file=sys.stderr,
                 )
                 return 1
-            cvc5_note = f"cvc5_live_alethe_exported={exported}/{len(smt_files)} (empty_cl={replayed_zero_solver}/{exported})"
+            if exported < min_required:
+                print(
+                    f"FAIL: cvc5 corpus Alethe export fell below 85% threshold ({exported}/{len(corpus_smt_files)})",
+                    file=sys.stderr,
+                )
+                return 1
+            if empty_cl < min_required:
+                print(
+                    f"FAIL: cvc5 corpus Alethe empty-clause `(cl)` derivation fell below 85% threshold ({empty_cl}/{exported})",
+                    file=sys.stderr,
+                )
+                return 1
+            if parity_mismatches > 0:
+                print(
+                    f"FAIL: Rust vs Python zero-solver Alethe replay parity diverged on {parity_mismatches} live cvc5 proof(s)!",
+                    file=sys.stderr,
+                )
+                return 1
+            cvc5_note = (
+                f"corpus_l0_kernel_steps={corpus_l0_certs} (12/12 Rust+Python) | "
+                f"cvc5_corpus_alethe_exported={exported}/{len(corpus_smt_files)} "
+                f"(refuted={refuted_cl}/{exported}, empty_cl={empty_cl}/{exported}, "
+                f"zero_solver_replayed_rust={rust_replayed}/{exported}, "
+                f"py={py_replayed}/{exported}, parity_mismatches=0)"
+            )
 
     print(
         f"Alethe Wave-4 Dual-Kernel Audit PASS: valid={len(VALID_WAVE4_PROOFS)}/{len(VALID_WAVE4_PROOFS)} "

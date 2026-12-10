@@ -1,0 +1,86 @@
+// Track: Standards / Cryptographic RFC 8439 — ChaCha20 Quarter-Round & 16-Word Block State (SAFE)
+// Provenance: Clean-room MIT Taut port of RFC 8439 Sec 2.1 / 2.1.1 ChaCha20 Quarter-Round & block cipher state.
+// License: MIT
+
+import std.verify
+
+pub type RotAmt = Int where 1 <= self && self <= 31
+pub type WordIdx = Int where 0 <= self && self <= 15
+
+// Overflow-free, shift-bounds-verified 32-bit left rotation (`L0Fast` 0 runtime traps!).
+pub pure fn rotl32(x UInt32, n RotAmt) UInt32 {
+    let shl = n as UInt32
+    let shr = (32 - n) as UInt32
+    (x << shl) | (x >> shr)
+}
+
+// RFC 8439 Sec 2.1 ChaCha20 Quarter-Round operating on 4 indices of a 16-word UInt32 state.
+// `@verify.checkfree` statically guarantees ZERO bounds checks, ZERO shift UB, and ZERO overflow traps!
+@verify.checkfree
+pub pure fn chacha20_qr_state(
+    inout st List[UInt32],
+    ia WordIdx,
+    ib WordIdx,
+    ic WordIdx,
+    id WordIdx
+) Int
+    requires len(st) == 16
+    ensures len(st) == 16
+    ensures result == 16
+{
+    var a = st[ia]
+    var b = st[ib]
+    var c = st[ic]
+    var d = st[id]
+
+    a = a.wrapping_add(b)
+    d = rotl32(d ^ a, 16)
+    c = c.wrapping_add(d)
+    b = rotl32(b ^ c, 12)
+    a = a.wrapping_add(b)
+    d = rotl32(d ^ a, 8)
+    c = c.wrapping_add(d)
+    b = rotl32(b ^ c, 7)
+
+    st[ia] = a
+    st[ib] = b
+    st[ic] = c
+    st[id] = d
+    len(st)
+}
+
+// One full ChaCha20 double-round (4 column rounds + 4 diagonal rounds), 100% bounds-check elided!
+@verify.checkfree
+pub pure fn chacha20_double_round(inout st List[UInt32]) Int
+    requires len(st) == 16
+    ensures len(st) == 16
+    ensures result == 16
+{
+    discard chacha20_qr_state(st, 0, 4, 8, 12)
+    discard chacha20_qr_state(st, 1, 5, 9, 13)
+    discard chacha20_qr_state(st, 2, 6, 10, 14)
+    discard chacha20_qr_state(st, 3, 7, 11, 15)
+    discard chacha20_qr_state(st, 0, 5, 10, 15)
+    discard chacha20_qr_state(st, 1, 6, 11, 12)
+    discard chacha20_qr_state(st, 2, 7, 8, 13)
+    chacha20_qr_state(st, 3, 4, 9, 14)
+}
+
+pub fn main() Int {
+    // Official RFC 8439 Section 2.1.1 Quarter-Round Test Vector:
+    // Input:  a=0x11111111, b=0x01020304, c=0x9b8d6f43, d=0x01234567
+    // Output: a=0xea2a92f4, b=0xcb1cf8ce, c=0x4581472e, d=0x5881c4bb
+    var st = List.filled(16, 0 as UInt32)
+    st[0] = 0x11111111 as UInt32
+    st[1] = 0x01020304 as UInt32
+    st[2] = 0x9b8d6f43 as UInt32
+    st[3] = 0x01234567 as UInt32
+    assert chacha20_qr_state(st, 0, 1, 2, 3) == 16
+    assert (st[0] as Int) == 0xea2a92f4
+    assert (st[1] as Int) == 0xcb1cf8ce
+    assert (st[2] as Int) == 0x4581472e
+    assert (st[3] as Int) == 0x5881c4bb
+    // Full double round preserves 16-word state invariant cleanly
+    assert chacha20_double_round(st) == 16
+    0
+}

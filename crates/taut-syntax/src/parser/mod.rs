@@ -30,6 +30,7 @@ pub fn parse_with_file_id(src: &str, file_id: u32) -> Result<Program, ParseError
         pos: 0,
         no_struct_lit: false,
         paren_depth: 0,
+        recursion_depth: 0,
         quote_items_depth: 0,
         recover: false,
         errors: Vec::new(),
@@ -69,6 +70,7 @@ pub fn parse_with_recovery(src: &str, file_id: u32) -> (Program, Vec<ParseError>
         pos: 0,
         no_struct_lit: false,
         paren_depth: 0,
+        recursion_depth: 0,
         quote_items_depth: 0,
         recover: true,
         errors: Vec::new(),
@@ -107,6 +109,7 @@ pub fn parse_expr_str(src: &str, file_id: u32) -> Result<Expr, ParseError> {
         pos: 0,
         no_struct_lit: false,
         paren_depth: 0,
+        recursion_depth: 0,
         quote_items_depth: 0,
         recover: false,
         errors: Vec::new(),
@@ -123,6 +126,7 @@ pub fn parse_type_str(src: &str, file_id: u32) -> Result<TypeExpr, ParseError> {
         pos: 0,
         no_struct_lit: false,
         paren_depth: 0,
+        recursion_depth: 0,
         quote_items_depth: 0,
         recover: false,
         errors: Vec::new(),
@@ -140,6 +144,7 @@ pub fn parse_match_arms_str(src: &str, file_id: u32) -> Result<Vec<MatchArm>, Pa
         pos: 0,
         no_struct_lit: false,
         paren_depth: 0,
+        recursion_depth: 0,
         quote_items_depth: 0,
         recover: false,
         errors: Vec::new(),
@@ -161,18 +166,40 @@ fn expr_to_dotted_name(expr: &Expr) -> Option<String> {
     }
 }
 
+const MAX_PARSE_DEPTH: usize = 64;
+
 struct Parser<'a> {
     src: &'a str,
     tokens: Vec<Token>,
     pos: usize,
     no_struct_lit: bool,
     paren_depth: usize,
+    recursion_depth: usize,
     quote_items_depth: usize,
     recover: bool,
     errors: Vec<ParseError>,
 }
 
 impl<'a> Parser<'a> {
+    #[inline]
+    pub(super) fn enter_parse_depth(&mut self) -> Result<(), ParseError> {
+        if self.recursion_depth >= MAX_PARSE_DEPTH {
+            return Err(ParseError {
+                message: format!(
+                    "syntax nesting depth exceeds maximum limit ({})",
+                    MAX_PARSE_DEPTH
+                ),
+                span: self.peek().span,
+            });
+        }
+        self.recursion_depth += 1;
+        Ok(())
+    }
+
+    #[inline]
+    pub(super) fn leave_parse_depth(&mut self) {
+        self.recursion_depth = self.recursion_depth.saturating_sub(1);
+    }
     /// Parses a declaration identifier, or — when inside `quote items { ... }` — an explicit
     /// `unquote_ident(<expr>)` splice in declaration name position (e.g.
     /// `pub pure fn unquote_ident(nm)(x Int) Int`). When `require_following_open` is true (`fn`),

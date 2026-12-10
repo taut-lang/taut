@@ -1,0 +1,139 @@
+// Track: Standards / Weak Memory Model (x86-TSO) — Peterson Mutex WITHOUT Memory Fence (UNSAFE)
+// Provenance: Clean-room MIT Taut port of Sewell et al. (2010) x86-TSO FIFO store-buffer operational semantics breaking unfenced Peterson.
+// License: MIT
+
+import std.verify
+
+// Under x86-TSO weak memory, each core has a FIFO store buffer (`sb0_f`, `sb0_t` for core 0;
+// `sb1_f`, `sb1_t` for core 1). Stores enqueue into the core's buffer and drain to coherent memory
+// in FIFO order (`flag` drains before `turn`), while loads may bypass pending stores to OTHER addresses!
+// Without `MFENCE` between `store turn` and `load peer_flag`, both cores bypass their buffered stores,
+// observe the peer's coherent `mem_f == false`, and enter the critical section simultaneously!
+// pc: 0=idle, 1=flag_buffered, 2=turn_buffered, 3=in_critical_section
+pub enum WmBadEv {
+    T0BufFlag
+    T0BufTurn
+    DrainSB0
+    T0Enter
+    T0Exit
+    T1BufFlag
+    T1BufTurn
+    DrainSB1
+    T1Enter
+    T1Exit
+}
+
+pub enum WmBadRej {
+    Blocked
+}
+
+pub record WmBadState {
+    mem_f0 Bool
+    mem_f1 Bool
+    sb0_f Bool
+    sb1_f Bool
+    sb0_t Int
+    sb1_t Int
+    turn Int
+    pc0 Int
+    pc1 Int
+    where (turn == 0 || turn == 1)
+        && -1 <= sb0_t && sb0_t <= 1
+        && -1 <= sb1_t && sb1_t <= 1
+        && 0 <= pc0 && pc0 <= 3
+        && 0 <= pc1 && pc1 <= 3
+}
+
+pub pure fn init_wm_bad() WmBadState {
+    WmBadState {
+        mem_f0 = false,
+        mem_f1 = false,
+        sb0_f = false,
+        sb1_f = false,
+        sb0_t = -1,
+        sb1_t = -1,
+        turn = 0,
+        pc0 = 0,
+        pc1 = 0
+    }
+}
+
+pub pure fn wm_bad_evs(s WmBadState) List[WmBadEv] {
+    [
+        T0BufFlag,
+        T0BufTurn,
+        DrainSB0,
+        T0Enter,
+        T0Exit,
+        T1BufFlag,
+        T1BufTurn,
+        DrainSB1,
+        T1Enter,
+        T1Exit
+    ]
+}
+
+pub pure fn inv_wm_bad_mutex(s WmBadState) Bool {
+    !(s.pc0 == 3 && s.pc1 == 3)
+}
+
+@verify.model_check(
+    name = "weak_mem_peterson_missing_fence",
+    init = init_wm_bad,
+    events = wm_bad_evs,
+    invariants = [inv_wm_bad_mutex],
+    max_states = 512
+)
+impl StateMachine for WmBadState {
+    type Event = WmBadEv
+    type Rejection = WmBadRej
+
+    pub pure fn step(self, ev WmBadEv) Result[WmBadState, WmBadRej] {
+        match ev {
+            T0BufFlag => if self.pc0 == 0 && !self.sb0_f && self.sb0_t == -1 {
+                Ok(WmBadState { ..self, sb0_f = true, pc0 = 1 })
+            } else { Err(Blocked) }
+            T0BufTurn => if self.pc0 == 1 {
+                Ok(WmBadState { ..self, sb0_t = 1, pc0 = 2 })
+            } else { Err(Blocked) }
+            // FIFO drain: `sb0_f` MUST become globally visible before `sb0_t`
+            DrainSB0 => if self.sb0_f {
+                Ok(WmBadState { ..self, mem_f0 = true, sb0_f = false })
+            } else if self.sb0_t >= 0 {
+                Ok(WmBadState { ..self, turn = self.sb0_t, sb0_t = -1 })
+            } else { Err(Blocked) }
+            // BUG (TSO Store-Load Reordering): T0 reads `mem_f1` & own forwarded `turn` without MFENCE!
+            T0Enter => {
+                let seen_turn = if self.sb0_t >= 0 { self.sb0_t } else { self.turn }
+                if self.pc0 == 2 && (!self.mem_f1 || seen_turn == 0) {
+                    Ok(WmBadState { ..self, pc0 = 3 })
+                } else { Err(Blocked) }
+            }
+            T0Exit => if self.pc0 == 3 {
+                Ok(WmBadState { ..self, mem_f0 = false, sb0_f = false, sb0_t = -1, pc0 = 0 })
+            } else { Err(Blocked) }
+            T1BufFlag => if self.pc1 == 0 && !self.sb1_f && self.sb1_t == -1 {
+                Ok(WmBadState { ..self, sb1_f = true, pc1 = 1 })
+            } else { Err(Blocked) }
+            T1BufTurn => if self.pc1 == 1 {
+                Ok(WmBadState { ..self, sb1_t = 0, pc1 = 2 })
+            } else { Err(Blocked) }
+            DrainSB1 => if self.sb1_f {
+                Ok(WmBadState { ..self, mem_f1 = true, sb1_f = false })
+            } else if self.sb1_t >= 0 {
+                Ok(WmBadState { ..self, turn = self.sb1_t, sb1_t = -1 })
+            } else { Err(Blocked) }
+            T1Enter => {
+                let seen_turn = if self.sb1_t >= 0 { self.sb1_t } else { self.turn }
+                if self.pc1 == 2 && (!self.mem_f0 || seen_turn == 1) {
+                    Ok(WmBadState { ..self, pc1 = 3 })
+                } else { Err(Blocked) }
+            }
+            T1Exit => if self.pc1 == 3 {
+                Ok(WmBadState { ..self, mem_f1 = false, sb1_f = false, sb1_t = -1, pc1 = 0 })
+            } else { Err(Blocked) }
+        }
+    }
+}
+
+pub fn main() Int { 0 }

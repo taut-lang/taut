@@ -1,0 +1,199 @@
+// Track: Standards / Distributed Consensus — Multi-Term Raft Log Matching & Leader Completeness (SAFE)
+// Provenance: Clean-room MIT Taut port of Ongaro & Ousterhout (2014) Raft Sec 5.3/5.4.1 multi-term log safety (TLA+).
+// License: MIT
+
+import std.verify
+
+// 3-node multi-term Raft (Term 1 -> Term 2) with log slot 0:
+// - Leader N0 in Term 1 appends value `1` at slot 0, replicates to N1 (quorum = 2/3), and commits `committed_v0 = 1`.
+// - In Term 2, N2 (stale: log0 = 0) or N1 (up-to-date: log0 = 1) may request votes.
+// - Raft Sec 5.4.1 Up-To-Date Rule: voters reject RequestVote from candidates whose log term < voter's log term!
+// - Safety properties:
+//   1. Leader Completeness: any Term-2 leader MUST contain any committed Term-1 entry (`committed_v0 == 1 => leader_v0 == 1`).
+//   2. Log Matching: any two nodes with the same non-zero term at slot 0 agree on the value at slot 0.
+pub enum MtRaftEv {
+    N0AppendT1
+    ReplicateN0ToN1
+    CommitSlot0
+    N1ElectT2
+    N2ElectT2
+    LeaderT2Append
+}
+
+pub enum MtRaftRej {
+    Blocked
+}
+
+pub record MtRaftState {
+    t0_n0 Int
+    v0_n0 Int
+    t0_n1 Int
+    v0_n1 Int
+    t0_n2 Int
+    v0_n2 Int
+    committed_v0 Int
+    leader_t2 Int
+    where 0 <= t0_n0 && t0_n0 <= 2 && 0 <= v0_n0 && v0_n0 <= 2
+        && 0 <= t0_n1 && t0_n1 <= 2 && 0 <= v0_n1 && v0_n1 <= 2
+        && 0 <= t0_n2 && t0_n2 <= 2 && 0 <= v0_n2 && v0_n2 <= 2
+        && 0 <= committed_v0 && committed_v0 <= 2
+        && 0 <= leader_t2 && leader_t2 <= 2
+}
+
+pub pure fn init_mt_raft() MtRaftState {
+    MtRaftState {
+        t0_n0 = 0,
+        v0_n0 = 0,
+        t0_n1 = 0,
+        v0_n1 = 0,
+        t0_n2 = 0,
+        v0_n2 = 0,
+        committed_v0 = 0,
+        leader_t2 = 0
+    }
+}
+
+pub pure fn mt_raft_evs(s MtRaftState) List[MtRaftEv] {
+    [N0AppendT1, ReplicateN0ToN1, CommitSlot0, N1ElectT2, N2ElectT2, LeaderT2Append]
+}
+
+// Raft Log Matching Property: identical non-zero term at index 0 implies identical value at index 0.
+pub pure fn inv_log_matching(s MtRaftState) Bool {
+    let ok01 = (s.t0_n0 == 0 || s.t0_n0 != s.t0_n1) || s.v0_n0 == s.v0_n1
+    let ok02 = (s.t0_n0 == 0 || s.t0_n0 != s.t0_n2) || s.v0_n0 == s.v0_n2
+    let ok12 = (s.t0_n1 == 0 || s.t0_n1 != s.t0_n2) || s.v0_n1 == s.v0_n2
+    ok01 && ok02 && ok12
+}
+
+// Raft Leader Completeness Property: once slot 0 is committed (`committed_v0 > 0`),
+// any elected Term-2 leader MUST already have that committed value at slot 0.
+pub pure fn inv_leader_completeness(s MtRaftState) Bool {
+    if s.committed_v0 == 0 || s.leader_t2 == 0 {
+        true
+    } else if s.leader_t2 == 1 {
+        s.v0_n1 == s.committed_v0
+    } else {
+        s.v0_n2 == s.committed_v0
+    }
+}
+
+@verify.model_check(
+    name = "raft_multiterm_log_and_leader_completeness",
+    init = init_mt_raft,
+    events = mt_raft_evs,
+    invariants = [inv_log_matching, inv_leader_completeness],
+    max_states = 256
+)
+impl StateMachine for MtRaftState {
+    type Event = MtRaftEv
+    type Rejection = MtRaftRej
+
+    pub pure fn step(self, ev MtRaftEv) Result[MtRaftState, MtRaftRej] {
+        match ev {
+            N0AppendT1 => if self.leader_t2 == 0 && self.t0_n0 == 0 {
+                Ok(MtRaftState {
+                        t0_n0 = 1,
+                        v0_n0 = 1,
+                        t0_n1 = self.t0_n1,
+                        v0_n1 = self.v0_n1,
+                        t0_n2 = self.t0_n2,
+                        v0_n2 = self.v0_n2,
+                        committed_v0 = self.committed_v0,
+                        leader_t2 = 0
+                })
+            } else { Err(Blocked) }
+            ReplicateN0ToN1 => if self.leader_t2 == 0 && self.t0_n0 == 1 && self.t0_n1 == 0 {
+                Ok(MtRaftState {
+                        t0_n0 = self.t0_n0,
+                        v0_n0 = self.v0_n0,
+                        t0_n1 = self.t0_n0,
+                        v0_n1 = self.v0_n0,
+                        t0_n2 = self.t0_n2,
+                        v0_n2 = self.v0_n2,
+                        committed_v0 = self.committed_v0,
+                        leader_t2 = 0
+                })
+            } else { Err(Blocked) }
+            CommitSlot0 => if self.leader_t2 == 0 && self.committed_v0 == 0 && self.t0_n0 == 1 && self.t0_n1 == 1 {
+                Ok(MtRaftState {
+                        t0_n0 = self.t0_n0,
+                        v0_n0 = self.v0_n0,
+                        t0_n1 = self.t0_n1,
+                        v0_n1 = self.v0_n1,
+                        t0_n2 = self.t0_n2,
+                        v0_n2 = self.v0_n2,
+                        committed_v0 = self.v0_n0,
+                        leader_t2 = 0
+                })
+            } else { Err(Blocked) }
+            // N1 seeks Term-2 quorum using Sec 5.4.1 log up-to-date check across {N0, N1, N2}.
+            N1ElectT2 => {
+                let v0 = if self.t0_n1 >= self.t0_n0 { 1 } else { 0 }
+                let v2 = if self.t0_n1 >= self.t0_n2 { 1 } else { 0 }
+                if self.leader_t2 == 0 && (1 + v0 + v2) >= 2 {
+                    Ok(MtRaftState {
+                            t0_n0 = self.t0_n0,
+                            v0_n0 = self.v0_n0,
+                            t0_n1 = self.t0_n1,
+                            v0_n1 = self.v0_n1,
+                            t0_n2 = self.t0_n2,
+                            v0_n2 = self.v0_n2,
+                            committed_v0 = self.committed_v0,
+                            leader_t2 = 1
+                    })
+                } else { Err(Blocked) }
+            }
+            // N2 seeks Term-2 quorum using Sec 5.4.1 log up-to-date check across {N0, N1, N2}.
+            N2ElectT2 => {
+                let v0 = if self.t0_n2 >= self.t0_n0 { 1 } else { 0 }
+                let v1 = if self.t0_n2 >= self.t0_n1 { 1 } else { 0 }
+                if self.leader_t2 == 0 && (1 + v0 + v1) >= 2 {
+                    Ok(MtRaftState {
+                            t0_n0 = self.t0_n0,
+                            v0_n0 = self.v0_n0,
+                            t0_n1 = self.t0_n1,
+                            v0_n1 = self.v0_n1,
+                            t0_n2 = self.t0_n2,
+                            v0_n2 = self.v0_n2,
+                            committed_v0 = self.committed_v0,
+                            leader_t2 = 2
+                    })
+                } else { Err(Blocked) }
+            }
+            // Elected Term-2 leader writes value 2 only if slot 0 is still empty!
+            LeaderT2Append => if self.leader_t2 == 1 && self.t0_n1 == 0 {
+                Ok(MtRaftState {
+                        t0_n0 = self.t0_n0,
+                        v0_n0 = self.v0_n0,
+                        t0_n1 = 2,
+                        v0_n1 = 2,
+                        t0_n2 = self.t0_n2,
+                        v0_n2 = self.v0_n2,
+                        committed_v0 = self.committed_v0,
+                        leader_t2 = 1
+                })
+            } else if self.leader_t2 == 2 && self.t0_n2 == 0 {
+                Ok(MtRaftState {
+                        t0_n0 = self.t0_n0,
+                        v0_n0 = self.v0_n0,
+                        t0_n1 = self.t0_n1,
+                        v0_n1 = self.v0_n1,
+                        t0_n2 = 2,
+                        v0_n2 = 2,
+                        committed_v0 = self.committed_v0,
+                        leader_t2 = 2
+                })
+            } else { Err(Blocked) }
+        }
+    }
+}
+
+pub fn main() Int {
+    let s0 = init_mt_raft()
+    let s1 = match s0.step(N0AppendT1) { Ok(v) => v, Err(_) => s0 }
+    let s2 = match s1.step(ReplicateN0ToN1) { Ok(v) => v, Err(_) => s1 }
+    let s3 = match s2.step(CommitSlot0) { Ok(v) => v, Err(_) => s2 }
+    let s4 = match s3.step(N1ElectT2) { Ok(v) => v, Err(_) => s3 }
+    assert s4.leader_t2 == 1 && inv_log_matching(s4) && inv_leader_completeness(s4)
+    0
+}

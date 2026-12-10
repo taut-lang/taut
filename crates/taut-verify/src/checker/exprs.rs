@@ -583,6 +583,215 @@ impl CheckerCtx {
             }
         }
         match &expr.kind {
+            ExprKind::Call { callee, args } => {
+                self.check_expr_call(
+                    expr,
+                    callee,
+                    args,
+                    cur_fn,
+                    env,
+                    smt_int_vars,
+                    smt_premises,
+                    var_types,
+                    mutable_vars,
+                    active_mutate,
+                    saw_return,
+                );
+            }
+            ExprKind::If {
+                cond,
+                then_block,
+                else_branch,
+            } => {
+                self.check_expr_if(
+                    cond,
+                    then_block,
+                    else_branch,
+                    cur_fn,
+                    env,
+                    smt_int_vars,
+                    smt_premises,
+                    var_types,
+                    mutable_vars,
+                    active_mutate,
+                    saw_return,
+                );
+            }
+            ExprKind::Match { scrutinee, arms } => {
+                self.check_expr_match(
+                    expr,
+                    scrutinee,
+                    arms,
+                    cur_fn,
+                    env,
+                    smt_int_vars,
+                    smt_premises,
+                    var_types,
+                    mutable_vars,
+                    active_mutate,
+                    saw_return,
+                );
+            }
+            ExprKind::Block(blk) => {
+                let mut b_vars = var_types.clone();
+                let mut b_mut = mutable_vars.clone();
+                let mut m = active_mutate.clone();
+                self.check_block(
+                    blk,
+                    cur_fn,
+                    env,
+                    smt_int_vars,
+                    smt_premises,
+                    &mut b_vars,
+                    &mut b_mut,
+                    &mut m,
+                    saw_return,
+                );
+            }
+            ExprKind::GenericInst { expr: inner, .. }
+            | ExprKind::Await(inner)
+            | ExprKind::Old(inner) => {
+                self.check_expr(
+                    inner,
+                    cur_fn,
+                    env,
+                    smt_int_vars,
+                    smt_premises,
+                    var_types,
+                    mutable_vars,
+                    active_mutate,
+                    saw_return,
+                );
+            }
+            ExprKind::Unary { op, expr: inner } => {
+                self.check_expr_unary(
+                    expr,
+                    *op,
+                    inner,
+                    cur_fn,
+                    env,
+                    smt_int_vars,
+                    smt_premises,
+                    var_types,
+                    mutable_vars,
+                    active_mutate,
+                    saw_return,
+                );
+            }
+            ExprKind::Ident(name) => {
+                if !self.cur_shadowed_consts.contains(name) {
+                    if let Some((cdecl, _, _)) = self.consts.get(name) {
+                        let def_fid = cdecl.span.file_id;
+                        self.check_symbol_visible(name, def_fid, expr.span);
+                    }
+                }
+                if !var_types.contains_key(name) {
+                    if let Some(cands) = self.fn_overloads.get(name) {
+                        let any_vis = cands
+                            .iter()
+                            .any(|c| self.is_symbol_visible_quiet(name, c.span.file_id, expr.span));
+                        if !any_vis {
+                            if let Some(pub_c) = cands.iter().find(|c| c.is_pub) {
+                                let def_fid = pub_c.span.file_id;
+                                self.check_symbol_visible(name, def_fid, expr.span);
+                            }
+                        }
+                    }
+                }
+            }
+            _ => {
+                self.check_expr_other(
+                    expr,
+                    cur_fn,
+                    env,
+                    smt_int_vars,
+                    smt_premises,
+                    var_types,
+                    mutable_vars,
+                    active_mutate,
+                    saw_return,
+                );
+            }
+        }
+    }
+
+    #[inline(never)]
+    #[allow(clippy::too_many_arguments)]
+    fn check_expr_unary(
+        &mut self,
+        expr: &Expr,
+        op: UnOp,
+        inner: &Expr,
+        cur_fn: &FnDecl,
+        env: &mut L0Env,
+        smt_int_vars: &mut BTreeSet<String>,
+        smt_premises: &mut Vec<(Expr, BTreeMap<String, String>)>,
+        var_types: &BTreeMap<String, TypeExpr>,
+        mutable_vars: &BTreeSet<String>,
+        active_mutate: &Option<String>,
+        saw_return: &mut bool,
+    ) {
+        self.check_expr(
+            inner,
+            cur_fn,
+            env,
+            smt_int_vars,
+            smt_premises,
+            var_types,
+            mutable_vars,
+            active_mutate,
+            saw_return,
+        );
+        if op == UnOp::Neg {
+            let raw_it = self.infer_expr_type(inner, var_types);
+            if let Some(om) = self.resolve_op_method(&raw_it, "neg") {
+                self.check_method_call_contract(
+                    &format!("{}.neg", raw_it.display_name()),
+                    &om,
+                    Some(inner),
+                    &[],
+                    cur_fn,
+                    env,
+                    smt_int_vars,
+                    smt_premises,
+                    var_types,
+                    mutable_vars,
+                    active_mutate,
+                    expr.span,
+                );
+            } else if self.is_int_ty(&raw_it) && !self.is_float_ty(&raw_it) {
+                let sk = self.scalar_kind_of_ty(&raw_it);
+                let ty_dep = self.type_depends_on_active_tparam(&raw_it);
+                self.check_signed_neg_overflow_safety(
+                    expr.id,
+                    inner,
+                    sk,
+                    ty_dep,
+                    cur_fn,
+                    env,
+                    smt_int_vars,
+                    smt_premises,
+                    expr.span,
+                );
+            }
+        }
+    }
+
+    #[inline(never)]
+    #[allow(clippy::too_many_arguments)]
+    fn check_expr_other(
+        &mut self,
+        expr: &Expr,
+        cur_fn: &FnDecl,
+        env: &mut L0Env,
+        smt_int_vars: &mut BTreeSet<String>,
+        smt_premises: &mut Vec<(Expr, BTreeMap<String, String>)>,
+        var_types: &BTreeMap<String, TypeExpr>,
+        mutable_vars: &BTreeSet<String>,
+        active_mutate: &Option<String>,
+        saw_return: &mut bool,
+    ) {
+        match &expr.kind {
             ExprKind::Binary { op, left, right } => {
                 self.check_expr(
                     left,
@@ -596,8 +805,8 @@ impl CheckerCtx {
                     saw_return,
                 );
                 if matches!(op, BinOp::And | BinOp::Or | BinOp::Implies) {
-                    let pre_env = env.clone();
-                    let mut r_env = env.clone();
+                    let pre_env = Box::new(env.clone());
+                    let mut r_env = Box::new(env.clone());
                     let mut r_smt_vars = smt_int_vars.clone();
                     let mut r_premises = smt_premises.clone();
                     if matches!(op, BinOp::And | BinOp::Implies) {
@@ -632,7 +841,7 @@ impl CheckerCtx {
                     if !r_mutated.is_empty() {
                         self.merge_mutated_targets_after_branches(
                             &r_mutated,
-                            &[pre_env, r_env],
+                            &[*pre_env, *r_env],
                             None,
                             env,
                             smt_int_vars,
@@ -1029,7 +1238,7 @@ impl CheckerCtx {
                     .unwrap_or_else(|| named_ty("Int"));
                 let mut q_vars = var_types.clone();
                 q_vars.insert(var.clone(), q_ty.clone());
-                let mut q_env = env.clone();
+                let mut q_env = Box::new(env.clone());
                 let mut q_smt_vars = smt_int_vars.clone();
                 let prev_gv = self.cur_ghost_view_sorts.clone();
                 if let Some(gvs) = self.ghost_view_sort_of_ty(&q_ty) {
@@ -1043,65 +1252,6 @@ impl CheckerCtx {
                 }
                 self.check_expr(body, cur_fn, &mut q_env, &mut q_smt_vars, &mut q_premises, &q_vars, mutable_vars, active_mutate, saw_return);
                 self.cur_ghost_view_sorts = prev_gv;
-            }
-            ExprKind::Unary { op, expr: inner } => {
-                self.check_expr(
-                    inner,
-                    cur_fn,
-                    env,
-                    smt_int_vars,
-                    smt_premises,
-                    var_types,
-                    mutable_vars,
-                    active_mutate,
-                    saw_return,
-                );
-                if *op == UnOp::Neg {
-                    let raw_it = self.infer_expr_type(inner, var_types);
-                    if let Some(om) = self.resolve_op_method(&raw_it, "neg") {
-                        self.check_method_call_contract(
-                            &format!("{}.neg", raw_it.display_name()),
-                            &om,
-                            Some(inner),
-                            &[],
-                            cur_fn,
-                            env,
-                            smt_int_vars,
-                            smt_premises,
-                            var_types,
-                            mutable_vars,
-                            active_mutate,
-                            expr.span,
-                        );
-                    } else if self.is_int_ty(&raw_it) && !self.is_float_ty(&raw_it) {
-                        let sk = self.scalar_kind_of_ty(&raw_it);
-                        let ty_dep = self.type_depends_on_active_tparam(&raw_it);
-                        self.check_signed_neg_overflow_safety(
-                            expr.id,
-                            inner,
-                            sk,
-                            ty_dep,
-                            cur_fn,
-                            env,
-                            smt_int_vars,
-                            smt_premises,
-                            expr.span,
-                        );
-                    }
-                }
-            }
-            ExprKind::Await(inner) | ExprKind::Old(inner) => {
-                self.check_expr(
-                    inner,
-                    cur_fn,
-                    env,
-                    smt_int_vars,
-                    smt_premises,
-                    var_types,
-                    mutable_vars,
-                    active_mutate,
-                    saw_return,
-                );
             }
             ExprKind::Try(inner) => {
                 self.check_expr(
@@ -1950,105 +2100,6 @@ impl CheckerCtx {
                                 notes: vec![],
                                 counterexample: BTreeMap::new(),
                             });
-                        }
-                    }
-                }
-            }
-            ExprKind::Call { callee, args } => {
-                self.check_expr_call(
-                    expr,
-                    callee,
-                    args,
-                    cur_fn,
-                    env,
-                    smt_int_vars,
-                    smt_premises,
-                    var_types,
-                    mutable_vars,
-                    active_mutate,
-                    saw_return,
-                );
-            }
-            ExprKind::If {
-                cond,
-                then_block,
-                else_branch,
-            } => {
-                self.check_expr_if(
-                    cond,
-                    then_block,
-                    else_branch,
-                    cur_fn,
-                    env,
-                    smt_int_vars,
-                    smt_premises,
-                    var_types,
-                    mutable_vars,
-                    active_mutate,
-                    saw_return,
-                );
-            }
-            ExprKind::Match { scrutinee, arms } => {
-                self.check_expr_match(
-                    expr,
-                    scrutinee,
-                    arms,
-                    cur_fn,
-                    env,
-                    smt_int_vars,
-                    smt_premises,
-                    var_types,
-                    mutable_vars,
-                    active_mutate,
-                    saw_return,
-                );
-            }
-            ExprKind::Block(blk) => {
-                let mut b_vars = var_types.clone();
-                let mut b_mut = mutable_vars.clone();
-                let mut m = active_mutate.clone();
-                self.check_block(
-                    blk,
-                    cur_fn,
-                    env,
-                    smt_int_vars,
-                    smt_premises,
-                    &mut b_vars,
-                    &mut b_mut,
-                    &mut m,
-                    saw_return,
-                );
-            }
-            ExprKind::GenericInst { expr: inner, .. } => {
-                self.check_expr(
-                    inner,
-                    cur_fn,
-                    env,
-                    smt_int_vars,
-                    smt_premises,
-                    var_types,
-                    mutable_vars,
-                    active_mutate,
-                    saw_return,
-                );
-            }
-            ExprKind::Ident(name) => {
-                if !self.cur_shadowed_consts.contains(name) {
-                    if let Some((cdecl, _, _)) = self.consts.get(name) {
-                        let def_fid = cdecl.span.file_id;
-                        self.check_symbol_visible(name, def_fid, expr.span);
-                    }
-                }
-                if !var_types.contains_key(name) {
-                    if let Some(cands) = self.fn_overloads.get(name) {
-                        let any_vis = cands
-                            .iter()
-                            .any(|c| self.is_symbol_visible_quiet(name, c.span.file_id, expr.span));
-                        if !any_vis {
-                            if let Some(pub_c) = cands.iter().find(|c| c.is_pub) {
-                                let def_fid = pub_c.span.file_id;
-                                self.check_symbol_visible(name, def_fid, expr.span);
-                            }
                         }
                     }
                 }

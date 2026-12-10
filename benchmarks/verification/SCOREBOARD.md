@@ -7,15 +7,15 @@
 
 | Metric | Result | Gate |
 |---|---:|---|
-| **Total Tasks (`SAFE` / `UNSAFE`)** | **84** (54 SAFE / 30 UNSAFE) | 100% evaluated |
-| **SV-COMP Score** | **138 / 138** (100.0%) | 100% |
+| **Total Tasks (`SAFE` / `UNSAFE`)** | **89** (57 SAFE / 32 UNSAFE) | 100% evaluated |
+| **SV-COMP Score** | **146 / 146** (100.0%) | 100% |
 | **`Wrong True` (Soundness Escapes, -32 each)** | **0** | **MUST == 0** |
 | **`Wrong False` (False Rejections, -16 each)** | **0** | 0 |
-| **`Correct True` / `Correct False`** | **54** / **30** | 100% |
-| **`L0Fast` Deterministic Offload Rate** | **76.0%** (741 L0 vs 234 L1-Z3) | Deterministic fast path |
-| **Dual-Kernel Proof Audit (Rust + Python)** | **54/54 PASS** (1170 certs) | 100% independent replay |
-| **MIR Reference Execution Parity (`main()`)** | **54/54 PASS** | 100% runtime oracle match |
-| **Median Proof-to-Code Annotation Ratio (`SAFE`)** | **0.53:1** (mean 0.57:1) | Low-overhead ergonomics |
+| **`Correct True` / `Correct False`** | **57** / **32** | 100% |
+| **`L0Fast` Deterministic Offload Rate** | **77.0%** (836 L0 vs 250 L1-Z3) | Deterministic fast path |
+| **Dual-Kernel Proof Audit (Rust + Python)** | **57/57 PASS** (1290 certs) | 100% independent replay |
+| **MIR Reference Execution Parity (`main()`)** | **57/57 PASS** | 100% runtime oracle match |
+| **Median Proof-to-Code Annotation Ratio (`SAFE`)** | **0.52:1** (mean 0.54:1) | Low-overhead ergonomics |
 
 ## Track Breakdown
 
@@ -25,7 +25,7 @@
 | `svcomp` | 16 (8/8) | 24 / 24 | 0 | 76.0% | 0.64:1 |
 | `systems` | 10 (6/4) | 16 / 16 | 0 | 81.8% | 0.46:1 |
 | `advanced` | 18 (12/6) | 30 / 30 | 0 | 85.1% | 0.51:1 |
-| `standards` | 24 (16/8) | 40 / 40 | 0 | 72.0% | 0.57:1 |
+| `standards` | 29 (19/10) | 48 / 48 | 0 | 75.1% | 0.49:1 |
 
 ## Per-Task Matrix
 
@@ -115,3 +115,8 @@
 | `std22` | `standards` | IEEE-754-2019 | `UNSAFE` | `CORRECT_FALSE` | +1 | 0 / 0 | 1.50:1 | - | - |
 | `std23` | `standards` | Financial-FIX | `SAFE` | `CORRECT_TRUE` | +2 | 25 / 8 | 0.76:1 | PASS | PASS |
 | `std24` | `standards` | Crypto-CT | `SAFE` | `CORRECT_TRUE` | +2 | 16 / 2 | 2.00:1 | PASS | PASS |
+| `std25` | `standards` | Consensus-Raft | `SAFE` | `CORRECT_TRUE` | +2 | 14 / 1 | 0.01:1 | PASS | PASS |
+| `std26` | `standards` | Consensus-Raft | `UNSAFE` | `CORRECT_FALSE` | +1 | 7 / 0 | 0.01:1 | - | - |
+| `std27` | `standards` | Crypto-RFC8439 | `SAFE` | `CORRECT_TRUE` | +2 | 77 / 0 | 0.20:1 | PASS | PASS |
+| `std28` | `standards` | Weak-Memory-TSO | `UNSAFE` | `CORRECT_FALSE` | +1 | 3 / 12 | 0.01:1 | - | - |
+| `std29` | `standards` | Weak-Memory-TSO | `SAFE` | `CORRECT_TRUE` | +2 | 4 / 15 | 0.01:1 | PASS | PASS |

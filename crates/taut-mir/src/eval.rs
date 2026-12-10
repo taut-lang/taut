@@ -5,7 +5,9 @@
 //! tuples, lists, and canonical value-semantic `Map`/`Set` operations share ONE semantics across
 //! Cranelift JIT, LLVM AOT, and the executable `StateMachine` model checker.
 
-use crate::eval_builtins::{eval_binop_with_width, eval_method_call, try_eval_builtin_call};
+use crate::eval_builtins::{
+    eval_binop_with_width, eval_method_call, truncate_to_int_width, try_eval_builtin_call,
+};
 use crate::{MirFunction, MirInst, MirProgram, MirTerminator, MirVal};
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet};
@@ -548,7 +550,15 @@ pub(crate) fn eval_mir_fn_bounded_inout(
                         }
                         ("Neg", MirValue::Float(x)) => MirValue::Float(-x),
                         ("Not", MirValue::Bool(b)) => MirValue::Bool(!b),
-                        ("BitNot", MirValue::Int(n)) => MirValue::Int(!n),
+                        ("BitNot", MirValue::Int(n)) => {
+                            let v = match f.val_int_widths.get(dst).copied() {
+                                Some((bits, signed)) if bits < 64 => {
+                                    truncate_to_int_width(!n, bits, signed)
+                                }
+                                _ => !n,
+                            };
+                            MirValue::Int(v)
+                        }
                         (other, v) => {
                             return Err(format!("unsupported MIR unary op `{}` on {:?}", other, v));
                         }
@@ -564,12 +574,8 @@ pub(crate) fn eval_mir_fn_bounded_inout(
                         .get(rhs)
                         .cloned()
                         .ok_or_else(|| format!("undefined SSA value %{} in binop rhs", rhs.0))?;
-                    let width = if mir_checked_overflow() {
-                        f.val_int_widths.get(dst).copied()
-                    } else {
-                        None
-                    };
-                    let res = eval_binop_with_width(op, lv, rv, width)?;
+                    let width = f.val_int_widths.get(dst).copied();
+                    let res = eval_binop_with_width(op, lv, rv, width, mir_checked_overflow())?;
                     vals.insert(*dst, res);
                 }
                 MirInst::CastInt { dst, operand, bits, signed } => {
@@ -619,7 +625,7 @@ pub(crate) fn eval_mir_fn_bounded_inout(
                             vals.insert(*dst, v);
                         }
                         (t @ MirValue::Record { .. }, key) => {
-                            let (rv, _) = eval_method_call(prog, t, "index", &[key], steps_left, output, bufs)?;
+                            let (rv, _) = eval_method_call(prog, t, "index", &[key], None, steps_left, output, bufs)?;
                             vals.insert(*dst, rv);
                         }
                         (t, i) => {
@@ -660,7 +666,7 @@ pub(crate) fn eval_mir_fn_bounded_inout(
                         }
                         (t @ MirValue::Record { .. }, key) => {
                             let (_, updated) =
-                                eval_method_call(prog, t, "index_set", &[key, nv], steps_left, output, bufs)?;
+                                eval_method_call(prog, t, "index_set", &[key, nv], None, steps_left, output, bufs)?;
                             if let Some(new_r) = updated {
                                 locals.insert(target.clone(), new_r);
                             }
@@ -858,8 +864,13 @@ pub(crate) fn eval_mir_fn_bounded_inout(
                                 .ok_or_else(|| format!("undefined SSA value %{} in method arg", a.0))?,
                         );
                     }
+                    let int_width = f
+                        .val_int_widths
+                        .get(dst)
+                        .or_else(|| f.val_int_widths.get(receiver))
+                        .copied();
                     let (ret_val, updated_recv) =
-                        eval_method_call(prog, rv, method, &margs, steps_left, output, bufs)?;
+                        eval_method_call(prog, rv, method, &margs, int_width, steps_left, output, bufs)?;
                     if let Some(new_r) = updated_recv {
                         if let Some(slot) = inout_slot {
                             locals.insert(slot.clone(), new_r);
