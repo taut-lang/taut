@@ -211,6 +211,7 @@ jobs:
           python3 scripts/audit_alethe_coverage.py
           python3 scripts/audit_rt_sanitizers.py
           python3 scripts/audit_rt_core_bootstrap.py
+          python3 scripts/audit_rt_pal.py
           python3 scripts/audit_lean4_soundness.py
       - name: Execute generated shader cases against independent scalar results
         shell: bash
@@ -1007,6 +1008,7 @@ jobs:
           python3 scripts/audit_alethe_coverage.py
           python3 scripts/audit_rt_sanitizers.py
           python3 scripts/audit_rt_core_bootstrap.py
+          python3 scripts/audit_rt_pal.py
           python3 scripts/audit_lean4_soundness.py
           python3 scripts/fuzz_verify_soundness.py --seed "${DAY_SEED}" --cases 300 --check-aot
           python3 scripts/fuzz_deep_compiler_5way.py --seed "${DAY_SEED}" --cases 80

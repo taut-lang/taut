@@ -62,6 +62,7 @@ static _Atomic int taut_last_eagain = 0;
 static TAUT_TLS int taut_last_eagain = 0;
 #endif
 
+#ifndef TAUT_RT_PURE_TAUT_PAL
 int64_t taut_time_now_ns(void) {
 #if defined(_WIN32)
     static LARGE_INTEGER freq = {0};
@@ -81,11 +82,15 @@ int64_t taut_time_now_ns(void) {
 int64_t taut_time_now_ms(void) {
     return taut_time_now_ns() / 1000000LL;
 }
+#else
+extern int64_t taut_time_now_ns(void);
+#endif
 
 int64_t taut_net_last_would_block(void) {
     return taut_last_eagain ? 1 : 0;
 }
 
+#ifndef TAUT_RT_PURE_TAUT_PAL
 int64_t taut_net_has_reuseport_lb(void) {
 #if defined(__linux__) && defined(SO_REUSEPORT)
     return 1;
@@ -93,6 +98,7 @@ int64_t taut_net_has_reuseport_lb(void) {
     return 0;
 #endif
 }
+#endif
 
 static int taut_parse_ipv4_port(int64_t addr_text, struct sockaddr_in* sa) {
     if (addr_text == 0) return 0;

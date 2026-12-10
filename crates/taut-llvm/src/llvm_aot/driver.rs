@@ -423,6 +423,42 @@ pub fn compile_with_options(
         Vec::new()
     };
 
+    let apple_target = opts.resolved_target.as_ref().map(|t| t.is_apple()).unwrap_or_else(||
+        opts.target_triple.as_deref().map_or(cfg!(target_vendor = "apple"), |t| t.contains("-apple-")));
+    let windows_target = opts.resolved_target.as_ref().map(|t| t.is_windows()).unwrap_or_else(||
+        opts.target_triple.as_deref().map_or(cfg!(target_os = "windows"), |t| t.contains("windows")));
+    let target_os_tag = if apple_target {
+        "macos"
+    } else if windows_target {
+        "windows"
+    } else {
+        "linux"
+    };
+    let is_wasm_target = opts
+        .target_triple
+        .as_deref()
+        .is_some_and(|t| t.starts_with("wasm"))
+        || opts
+            .resolved_target
+            .as_ref()
+            .is_some_and(|t| t.arch.starts_with("wasm"));
+    let use_pure_taut_pal = std::env::var("TAUT_RT_LEGACY_C_PAL").as_deref() != Ok("1")
+        && !use_tiny_scalar_rt
+        && !is_freestanding
+        && !is_wasm_target
+        && (uses_sys_core || uses_os || uses_net);
+    let pure_taut_pal_ir: Option<(&'static str, &'static str)> = if use_pure_taut_pal {
+        if apple_target {
+            Some(("darwin", taut_rt_src::RT_PAL_DARWIN_LLVM_IR_SRC))
+        } else if windows_target {
+            Some(("windows", taut_rt_src::RT_PAL_WINDOWS_LLVM_IR_SRC))
+        } else {
+            Some(("linux", taut_rt_src::RT_PAL_LINUX_LLVM_IR_SRC))
+        }
+    } else {
+        None
+    };
+
     let mut rt_c = String::with_capacity(if use_tiny_scalar_rt { 4096 } else { 98304 });
     if is_freestanding {
         rt_c.push_str(taut_aot_freestanding_rt_c());
@@ -441,6 +477,9 @@ pub fn compile_with_options(
             rt_c.push_str(TAUT_AOT_MAIN_STATS_C);
         }
     } else {
+        if use_pure_taut_pal {
+            rt_c.push_str("#define TAUT_RT_PURE_TAUT_PAL 1\n");
+        }
         if opts.optimize_size && !opts.debug_info {
             rt_c.push_str("#define TAUT_RT_MINIMAL_SIZE 1\n");
         }
@@ -522,18 +561,6 @@ pub fn compile_with_options(
     let use_gc_sections = !is_freestanding
         && (opts.optimize_size || (!opts.debug_info && opt_flag != "-O0"));
     let do_strip = opts.strip_symbols || (opts.optimize_size && !opts.debug_info);
-
-    let apple_target = opts.resolved_target.as_ref().map(|t| t.is_apple()).unwrap_or_else(||
-        opts.target_triple.as_deref().map_or(cfg!(target_vendor = "apple"), |t| t.contains("-apple-")));
-    let windows_target = opts.resolved_target.as_ref().map(|t| t.is_windows()).unwrap_or_else(||
-        opts.target_triple.as_deref().map_or(cfg!(target_os = "windows"), |t| t.contains("windows")));
-    let target_os_tag = if apple_target {
-        "macos"
-    } else if windows_target {
-        "windows"
-    } else {
-        "linux"
-    };
 
     // Collect `@ffi.link("lib")`, `@ffi.link(framework = "Metal")`, and `@ffi.c_src("companion.m")` attributes
     let mut all_link_libs: Vec<String> = Vec::new();
@@ -727,6 +754,40 @@ pub fn compile_with_options(
                         "LLVM clang -c (RT) failed:\n{}",
                         String::from_utf8_lossy(&o2.stderr)
                     ));
+                }
+                if let Some((pal_os, pal_ir)) = pure_taut_pal_ir {
+                    let tmp_pal_ll = std::env::temp_dir().join(format!("taut_pal_{}_{}_{}.ll", pal_os, pid, seq));
+                    let tmp_pal_o = std::env::temp_dir().join(format!("taut_pal_{}_{}_{}.o", pal_os, pid, seq));
+                    fs::write(&tmp_pal_ll, pal_ir).map_err(|e| e.to_string())?;
+                    let mut cp = Command::new("clang");
+                    cp.arg(opt_flag).arg("-c").arg("-Wno-override-module");
+                    if !windows_target && !is_freestanding {
+                        cp.arg("-fPIC");
+                    }
+                    for ta in &target_clang_args {
+                        cp.arg(ta);
+                    }
+                    if let Some(sr) = &opts.sysroot {
+                        cp.arg("--sysroot").arg(sr);
+                    }
+                    if opts.debug_info {
+                        cp.arg("-g");
+                    }
+                    cp.args([tmp_pal_ll.to_str().unwrap(), "-o", tmp_pal_o.to_str().unwrap()]);
+                    let op = cp.output().map_err(|e| format!("clang failed (pure-Taut PAL): {}", e))?;
+                    let _ = fs::remove_file(&tmp_pal_ll);
+                    if !op.status.success() {
+                        let _ = fs::remove_file(&tmp_ll);
+                        let _ = fs::remove_file(&tmp_rt);
+                        let _ = fs::remove_file(&tmp_obj_ll);
+                        let _ = fs::remove_file(&tmp_obj_rt);
+                        return Err(format!(
+                            "LLVM clang -c (pure-Taut PAL {}) failed:\n{}",
+                            pal_os,
+                            String::from_utf8_lossy(&op.stderr)
+                        ));
+                    }
+                    extra_objs.push(tmp_pal_o);
                 }
             }
 
@@ -935,10 +996,11 @@ pub fn compile_with_options(
                     })
                     .collect();
 
-                // Single parallel compilation scope for `rt.c` + verified `rt_core.ll` (ThinLTO) + all IR units + all companion C/ObjC sources!
+                // Single parallel compilation scope for `rt.c` + verified `rt_core.ll` (ThinLTO) + pure-Taut `rt_pal_*.ll` + all IR units + all companion C/ObjC sources!
                 let use_rt_core_lto = use_thin_lto && !use_tiny_scalar_rt && !is_freestanding;
-                let (rt_res, rt_core_res, ir_results, c_results): (
+                let (rt_res, rt_core_res, rt_pal_res, ir_results, c_results): (
                     (PathBuf, bool, bool),
+                    Option<Result<(PathBuf, bool, bool), String>>,
                     Option<Result<(PathBuf, bool, bool), String>>,
                     Vec<Result<(PathBuf, bool, bool), String>>,
                     Vec<Result<(PathBuf, bool), String>>,
@@ -1098,6 +1160,95 @@ pub fn compile_with_options(
                                     let _ = fs::remove_file(&tmp_o_p);
                                     return Err(format!(
                                         "LLVM clang -c (verified rt_core.ll) failed:\n{}",
+                                        String::from_utf8_lossy(&ou.stderr)
+                                    ));
+                                }
+                                Ok((tmp_o_p, false, true))
+                            }
+                        })
+                    });
+
+                    let rt_pal_handle = pure_taut_pal_ir.map(|(pal_os, pal_ir)| {
+                        s.spawn(move || -> Result<(PathBuf, bool, bool), String> {
+                            let pkey = sha256_hex_parts(&[
+                                b"rtpal-ll-v1",
+                                pal_os.as_bytes(),
+                                pal_ir.as_bytes(),
+                                flags_sig_ref.as_bytes(),
+                            ]);
+                            if let Some(cd) = cache_dir_ref {
+                                let cached_o = cd.join(format!(
+                                    "rtpal_{}_{}__{}.o",
+                                    pal_os,
+                                    flags_tag_ref,
+                                    &pkey[..24]
+                                ));
+                                if cached_o.is_file() {
+                                    taut_syntax::cache::touch_if_stale(&cached_o);
+                                    return Ok((cached_o, true, false));
+                                }
+                                let tmp_ll_p = cd.join(format!("rtpal_{}_tmp_{}_{}.ll", pal_os, pid, seq));
+                                let tmp_o_p = cd.join(format!("rtpal_{}_tmp_{}_{}.o", pal_os, pid, seq));
+                                fs::write(&tmp_ll_p, pal_ir).map_err(|e| e.to_string())?;
+                                let mut cu = Command::new("clang");
+                                cu.arg(opt_flag).arg("-c").arg("-Wno-override-module");
+                                if use_thin_lto {
+                                    cu.arg("-flto=thin");
+                                }
+                                if use_gc_sections {
+                                    cu.args(["-ffunction-sections", "-fdata-sections"]);
+                                }
+                                for ta in target_args_ref {
+                                    cu.arg(ta);
+                                }
+                                if let Some(sr) = sysroot_ref {
+                                    cu.arg("--sysroot").arg(sr);
+                                }
+                                if debug_info {
+                                    cu.arg("-g");
+                                }
+                                cu.args([tmp_ll_p.to_str().unwrap(), "-o", tmp_o_p.to_str().unwrap()]);
+                                let ou = cu.output().map_err(|e| format!("failed to invoke LLVM clang -c (rt_pal): {}", e))?;
+                                let _ = fs::remove_file(&tmp_ll_p);
+                                if !ou.status.success() {
+                                    let _ = fs::remove_file(&tmp_o_p);
+                                    return Err(format!(
+                                        "LLVM clang -c (pure-Taut PAL {}) failed:\n{}",
+                                        pal_os,
+                                        String::from_utf8_lossy(&ou.stderr)
+                                    ));
+                                }
+                                let _ = fs::rename(&tmp_o_p, &cached_o);
+                                Ok((cached_o, false, false))
+                            } else {
+                                let tmp_ll_p = std::env::temp_dir().join(format!("taut_rtpal_{}_{}_{}.ll", pal_os, pid, seq));
+                                let tmp_o_p = std::env::temp_dir().join(format!("taut_rtpal_{}_{}_{}.o", pal_os, pid, seq));
+                                fs::write(&tmp_ll_p, pal_ir).map_err(|e| e.to_string())?;
+                                let mut cu = Command::new("clang");
+                                cu.arg(opt_flag).arg("-c").arg("-Wno-override-module");
+                                if use_thin_lto {
+                                    cu.arg("-flto=thin");
+                                }
+                                if use_gc_sections {
+                                    cu.args(["-ffunction-sections", "-fdata-sections"]);
+                                }
+                                for ta in target_args_ref {
+                                    cu.arg(ta);
+                                }
+                                if let Some(sr) = sysroot_ref {
+                                    cu.arg("--sysroot").arg(sr);
+                                }
+                                if debug_info {
+                                    cu.arg("-g");
+                                }
+                                cu.args([tmp_ll_p.to_str().unwrap(), "-o", tmp_o_p.to_str().unwrap()]);
+                                let ou = cu.output().map_err(|e| format!("failed to invoke LLVM clang -c (rt_pal): {}", e))?;
+                                let _ = fs::remove_file(&tmp_ll_p);
+                                if !ou.status.success() {
+                                    let _ = fs::remove_file(&tmp_o_p);
+                                    return Err(format!(
+                                        "LLVM clang -c (pure-Taut PAL {}) failed:\n{}",
+                                        pal_os,
                                         String::from_utf8_lossy(&ou.stderr)
                                     ));
                                 }
@@ -1268,9 +1419,10 @@ pub fn compile_with_options(
 
                     let rt_r = rt_handle.join().unwrap_or_else(|_| (tmp_rt_ref.clone(), false, false));
                     let rt_core_r = rt_core_handle.map(|h| h.join().unwrap_or_else(|_| Err("rt_core compile thread panicked".into())));
+                    let rt_pal_r = rt_pal_handle.map(|h| h.join().unwrap_or_else(|_| Err("rt_pal compile thread panicked".into())));
                     let ir_r = ir_handles.into_iter().map(|h| h.join().unwrap_or_else(|_| Err("unit compile thread panicked".into()))).collect();
                     let c_r = c_handles.into_iter().map(|h| h.join().unwrap_or_else(|_| Err("csrc compile thread panicked".into()))).collect();
-                    (rt_r, rt_core_r, ir_r, c_r)
+                    (rt_r, rt_core_r, rt_pal_r, ir_r, c_r)
                 });
 
                 let (rt_path, rt_was_cached, rt_is_tmp) = rt_res;
@@ -1285,6 +1437,18 @@ pub fn compile_with_options(
                 }
                 if let Some(rc_item) = rt_core_res {
                     let (obj_p, was_cached, is_tmp) = rc_item?;
+                    if was_cached {
+                        cached_objects += 1;
+                    } else {
+                        compiled_objects += 1;
+                    }
+                    if is_tmp {
+                        temp_objs_to_clean.push(obj_p.clone());
+                    }
+                    compiled_c_inputs.push(obj_p);
+                }
+                if let Some(rp_item) = rt_pal_res {
+                    let (obj_p, was_cached, is_tmp) = rp_item?;
                     if was_cached {
                         cached_objects += 1;
                     } else {
@@ -1438,6 +1602,12 @@ pub fn compile_with_options(
                         tmp_ll.to_str().unwrap(),
                         rt_input_path.to_str().unwrap(),
                     ]);
+                    if let Some((pal_os, pal_ir)) = pure_taut_pal_ir {
+                        let tmp_pal_ll = std::env::temp_dir().join(format!("taut_pal_direct_{}_{}_{}.ll", pal_os, pid, seq));
+                        fs::write(&tmp_pal_ll, pal_ir).map_err(|e| e.to_string())?;
+                        cmd.arg(tmp_pal_ll.to_str().unwrap());
+                        temp_objs_to_clean.push(tmp_pal_ll);
+                    }
                     for csrc in &all_c_sources {
                         cmd.arg(csrc.to_str().unwrap());
                     }
@@ -1458,7 +1628,7 @@ pub fn compile_with_options(
                     } else if (uses_sync || matches!(opts.output_kind, OutputKind::StaticLib | OutputKind::SharedLib) || is_target_gpu_bundle) && !is_freestanding {
                         cmd.arg("-lpthread");
                     }
-                    if ((cfg!(target_os = "linux") && is_host_target) || is_target_gpu_bundle) && !is_freestanding {
+                    if ((cfg!(target_os = "linux") && is_host_target) || is_target_gpu_bundle || (use_pure_taut_pal && !apple_target)) && !is_freestanding {
                         cmd.args(["-lm", "-ldl"]);
                     }
                 }

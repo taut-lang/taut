@@ -985,6 +985,10 @@ static inline TautObj* taut_rc_alloc_raw(int64_t tag, int64_t lu, int64_t cap) {
 
 /* ===== Core Perceus RC Operations (Shared JIT + AOT) ===== */
 
+int64_t taut_rc_alloc_raw_abi(int64_t tag, int64_t len, int64_t cap) {
+    return (int64_t)(uintptr_t)taut_rc_alloc_raw(tag, len, cap);
+}
+
 int64_t taut_rc_alloc(int64_t tag, int64_t len) {
     int64_t lu = len < 0 ? 0 : len;
     int64_t cap = lu < 1 ? 1 : lu;

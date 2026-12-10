@@ -1,0 +1,318 @@
+// Pure-Taut Native Host Systems Core (D-36a).
+// Replaces 100% of `taut_systems_core.c` in native LLVM AOT binaries with
+// formally verified pure-Taut code calling OS libc/libm & native LLVM atomics directly.
+
+import std.ffi
+import std.mem
+
+extern "C" fn calloc(count USize, size USize) MutPtr[UInt8]
+extern "C" fn free(p MutPtr[UInt8])
+extern "C" fn memcpy(dst MutPtr[UInt8], src Ptr[UInt8], n USize) MutPtr[UInt8]
+extern "C" fn memset(dst MutPtr[UInt8], ch Int32, n USize) MutPtr[UInt8]
+extern "C" fn memcmp(a Ptr[UInt8], b Ptr[UInt8], n USize) Int32
+extern "C" fn strlen(s Ptr[UInt8]) USize
+
+extern "C" fn sqrt(x Float) Float
+extern "C" fn exp(x Float) Float
+extern "C" fn log(x Float) Float
+extern "C" fn sin(x Float) Float
+extern "C" fn cos(x Float) Float
+extern "C" fn tanh(x Float) Float
+extern "C" fn pow(a Float, b Float) Float
+extern "C" fn fma(a Float, b Float, c Float) Float
+
+extern "C" fn expf(x Float32) Float32
+extern "C" fn sqrtf(x Float32) Float32
+extern "C" fn cosf(x Float32) Float32
+extern "C" fn sinf(x Float32) Float32
+extern "C" fn powf(a Float32, b Float32) Float32
+extern "C" fn tanhf(x Float32) Float32
+
+extern "C" fn taut_text_new(ptr Int, n Int) Int
+
+const RAW_ALLOC_MAX_BYTES Int = 68719476736
+
+@mem.no_heap
+@ffi.export("taut_raw_alloc")
+pub fn rt_raw_alloc(byte_size Int) Int {
+    let clamped = if byte_size <= 0 {
+        1
+    } else if byte_size > RAW_ALLOC_MAX_BYTES {
+        RAW_ALLOC_MAX_BYTES
+    } else {
+        byte_size
+    }
+    unsafe { calloc(1u64 as USize, clamped as USize) as Int }
+}
+
+@mem.no_heap
+@ffi.export("taut_raw_free")
+pub fn rt_raw_free(ptr Int, byte_size Int) Int {
+    discard byte_size
+    if ptr != 0 {
+        unsafe { free(ptr as MutPtr[UInt8]) }
+    }
+    0
+}
+
+@mem.no_heap
+@ffi.export("taut_raw_memcpy")
+pub fn rt_raw_memcpy(dst Int, src Int, n Int) Int {
+    if dst != 0 && src != 0 && n > 0 {
+        unsafe { discard memcpy(dst as MutPtr[UInt8], src as Ptr[UInt8], n as USize) }
+    }
+    dst
+}
+
+@mem.no_heap
+@ffi.export("taut_raw_memset")
+pub fn rt_raw_memset(dst Int, val Int, n Int) Int {
+    if dst != 0 && n > 0 {
+        unsafe { discard memset(dst as MutPtr[UInt8], (val & 255) as Int32, n as USize) }
+    }
+    dst
+}
+
+@mem.no_heap
+@ffi.export("taut_raw_memcmp")
+pub fn rt_raw_memcmp(a Int, b Int, n Int) Int {
+    if a == b || n <= 0 { return 0 }
+    if a == 0 { return -1 }
+    if b == 0 { return 1 }
+    let c = unsafe { memcmp(a as Ptr[UInt8], b as Ptr[UInt8], n as USize) as Int }
+    if c < 0 { -1 } else if c > 0 { 1 } else { 0 }
+}
+
+@mem.no_heap
+@ffi.export("taut_cstr_to_text")
+pub fn rt_cstr_to_text(ptr Int) Int {
+    if ptr == 0 {
+        return unsafe { taut_text_new(0, 0) }
+    }
+    let n = unsafe { strlen(ptr as Ptr[UInt8]) as Int }
+    unsafe { taut_text_new(ptr, n) }
+}
+
+// Host libm Float64 math (bit-exact i64 payload ABI matching Taut AOT/JIT calling convention)
+@mem.no_heap
+@ffi.export("taut_math_sqrt")
+pub fn rt_math_sqrt(x Int) Int { f64_to_bits(unsafe { sqrt(f64_from_bits(x)) }) }
+
+@mem.no_heap
+@ffi.export("taut_math_exp")
+pub fn rt_math_exp(x Int) Int { f64_to_bits(unsafe { exp(f64_from_bits(x)) }) }
+
+@mem.no_heap
+@ffi.export("taut_math_log")
+pub fn rt_math_log(x Int) Int { f64_to_bits(unsafe { log(f64_from_bits(x)) }) }
+
+@mem.no_heap
+@ffi.export("taut_math_sin")
+pub fn rt_math_sin(x Int) Int { f64_to_bits(unsafe { sin(f64_from_bits(x)) }) }
+
+@mem.no_heap
+@ffi.export("taut_math_cos")
+pub fn rt_math_cos(x Int) Int { f64_to_bits(unsafe { cos(f64_from_bits(x)) }) }
+
+@mem.no_heap
+@ffi.export("taut_math_tanh")
+pub fn rt_math_tanh(x Int) Int { f64_to_bits(unsafe { tanh(f64_from_bits(x)) }) }
+
+@mem.no_heap
+@ffi.export("taut_math_pow")
+pub fn rt_math_pow(a Int, b Int) Int {
+    f64_to_bits(unsafe { pow(f64_from_bits(a), f64_from_bits(b)) })
+}
+
+@mem.no_heap
+@ffi.export("taut_math_fma")
+pub fn rt_math_fma(a Int, b Int, c Int) Int {
+    f64_to_bits(unsafe { fma(f64_from_bits(a), f64_from_bits(b), f64_from_bits(c)) })
+}
+
+// Host libm Float32 GPU-fallback math (low 32 bits of i64 payload)
+@mem.no_heap
+@ffi.export("taut_gpu_exp")
+pub fn rt_gpu_exp(x Int) Int { f32_to_bits(unsafe { expf(f32_from_bits(x)) }) }
+
+@mem.no_heap
+@ffi.export("taut_gpu_sqrt")
+pub fn rt_gpu_sqrt(x Int) Int { f32_to_bits(unsafe { sqrtf(f32_from_bits(x)) }) }
+
+@mem.no_heap
+@ffi.export("taut_gpu_rsqrt")
+pub fn rt_gpu_rsqrt(x Int) Int {
+    let s = unsafe { sqrtf(f32_from_bits(x)) }
+    f32_to_bits(1.0f32 / s)
+}
+
+@mem.no_heap
+@ffi.export("taut_gpu_cos")
+pub fn rt_gpu_cos(x Int) Int { f32_to_bits(unsafe { cosf(f32_from_bits(x)) }) }
+
+@mem.no_heap
+@ffi.export("taut_gpu_sin")
+pub fn rt_gpu_sin(x Int) Int { f32_to_bits(unsafe { sinf(f32_from_bits(x)) }) }
+
+@mem.no_heap
+@ffi.export("taut_gpu_pow")
+pub fn rt_gpu_pow(a Int, b Int) Int {
+    f32_to_bits(unsafe { powf(f32_from_bits(a), f32_from_bits(b)) })
+}
+
+@mem.no_heap
+@ffi.export("taut_gpu_tanh")
+pub fn rt_gpu_tanh(x Int) Int { f32_to_bits(unsafe { tanhf(f32_from_bits(x)) }) }
+
+// Verified raw-pointer atomic C-ABI exports (native LLVM IR atomics, 0 C glue)
+@mem.no_heap
+@ffi.export("taut_raw_atomic_load")
+pub fn rt_raw_atomic_load(ptr Int, ord Int) Int {
+    if ptr == 0 { return 0 }
+    let p = ptr as MutPtr[Int]
+    unsafe {
+        match ord {
+            0 => atomic_load_raw(p, 0),
+            1 => atomic_load_raw(p, 1),
+            _ => atomic_load_raw(p, 4),
+        }
+    }
+}
+
+@mem.no_heap
+@ffi.export("taut_raw_atomic_store")
+pub fn rt_raw_atomic_store(ptr Int, val Int, ord Int) Int {
+    if ptr == 0 { return 0 }
+    let p = ptr as MutPtr[Int]
+    unsafe {
+        match ord {
+            0 => atomic_store_raw(p, val, 0),
+            2 => atomic_store_raw(p, val, 2),
+            _ => atomic_store_raw(p, val, 4),
+        }
+    }
+    0
+}
+
+@mem.no_heap
+@ffi.export("taut_raw_atomic_xchg")
+pub fn rt_raw_atomic_xchg(ptr Int, val Int, ord Int) Int {
+    if ptr == 0 { return 0 }
+    let p = ptr as MutPtr[Int]
+    unsafe {
+        match ord {
+            0 => atomic_xchg_raw(p, val, 0),
+            1 => atomic_xchg_raw(p, val, 1),
+            2 => atomic_xchg_raw(p, val, 2),
+            3 => atomic_xchg_raw(p, val, 3),
+            _ => atomic_xchg_raw(p, val, 4),
+        }
+    }
+}
+
+@mem.no_heap
+@ffi.export("taut_raw_atomic_fetch_add")
+pub fn rt_raw_atomic_fetch_add(ptr Int, delta Int, ord Int) Int {
+    if ptr == 0 { return 0 }
+    let p = ptr as MutPtr[Int]
+    unsafe {
+        match ord {
+            0 => atomic_fetch_add_raw(p, delta, 0),
+            1 => atomic_fetch_add_raw(p, delta, 1),
+            2 => atomic_fetch_add_raw(p, delta, 2),
+            3 => atomic_fetch_add_raw(p, delta, 3),
+            _ => atomic_fetch_add_raw(p, delta, 4),
+        }
+    }
+}
+
+@mem.no_heap
+@ffi.export("taut_raw_atomic_fetch_sub")
+pub fn rt_raw_atomic_fetch_sub(ptr Int, delta Int, ord Int) Int {
+    if ptr == 0 { return 0 }
+    let p = ptr as MutPtr[Int]
+    unsafe {
+        match ord {
+            0 => atomic_fetch_sub_raw(p, delta, 0),
+            1 => atomic_fetch_sub_raw(p, delta, 1),
+            2 => atomic_fetch_sub_raw(p, delta, 2),
+            3 => atomic_fetch_sub_raw(p, delta, 3),
+            _ => atomic_fetch_sub_raw(p, delta, 4),
+        }
+    }
+}
+
+@mem.no_heap
+@ffi.export("taut_raw_atomic_cas")
+pub fn rt_raw_atomic_cas(ptr Int, expected Int, desired Int, s_ord Int, f_ord Int) Int {
+    if ptr == 0 { return 0 }
+    let p = ptr as MutPtr[Int]
+    let ok = unsafe {
+        match s_ord {
+            0 => atomic_cas_raw(p, expected, desired, 0, 0),
+            1 => if f_ord == 1 {
+                atomic_cas_raw(p, expected, desired, 1, 1)
+            } else {
+                atomic_cas_raw(p, expected, desired, 1, 0)
+            },
+            2 => atomic_cas_raw(p, expected, desired, 2, 0),
+            3 => if f_ord == 1 {
+                atomic_cas_raw(p, expected, desired, 3, 1)
+            } else {
+                atomic_cas_raw(p, expected, desired, 3, 0)
+            },
+            _ => if f_ord == 0 {
+                atomic_cas_raw(p, expected, desired, 4, 0)
+            } else if f_ord == 1 {
+                atomic_cas_raw(p, expected, desired, 4, 1)
+            } else {
+                atomic_cas_raw(p, expected, desired, 4, 4)
+            },
+        }
+    }
+    if ok { 1 } else { 0 }
+}
+
+@mem.no_heap
+@ffi.export("taut_raw_atomic_cas_val")
+pub fn rt_raw_atomic_cas_val(ptr Int, expected Int, desired Int, s_ord Int, f_ord Int) Int {
+    if ptr == 0 { return 0 }
+    let p = ptr as MutPtr[Int]
+    unsafe {
+        match s_ord {
+            0 => atomic_cas_val_raw(p, expected, desired, 0, 0),
+            1 => if f_ord == 1 {
+                atomic_cas_val_raw(p, expected, desired, 1, 1)
+            } else {
+                atomic_cas_val_raw(p, expected, desired, 1, 0)
+            },
+            2 => atomic_cas_val_raw(p, expected, desired, 2, 0),
+            3 => if f_ord == 1 {
+                atomic_cas_val_raw(p, expected, desired, 3, 1)
+            } else {
+                atomic_cas_val_raw(p, expected, desired, 3, 0)
+            },
+            _ => if f_ord == 0 {
+                atomic_cas_val_raw(p, expected, desired, 4, 0)
+            } else if f_ord == 1 {
+                atomic_cas_val_raw(p, expected, desired, 4, 1)
+            } else {
+                atomic_cas_val_raw(p, expected, desired, 4, 4)
+            },
+        }
+    }
+}
+
+@mem.no_heap
+@ffi.export("taut_raw_atomic_fence")
+pub fn rt_raw_atomic_fence(ord Int) Int {
+    unsafe {
+        match ord {
+            1 => atomic_fence(1),
+            2 => atomic_fence(2),
+            3 => atomic_fence(3),
+            _ => atomic_fence(4),
+        }
+    }
+    0
+}

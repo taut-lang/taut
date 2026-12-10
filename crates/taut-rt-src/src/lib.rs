@@ -42,6 +42,12 @@ pub const RT_CORE_GEN_H_SRC: &str = include_str!("../c/taut_rt_core_gen.h");
 /// `packages/taut-rt-core/rt_core.taut` (`D-32`), fused into C11 PAL via ThinLTO with 0-cycle overhead.
 pub const RT_CORE_LLVM_IR_SRC: &str = include_str!("../ir/taut_rt_core.ll");
 
+/// Pure-Taut cross-OS runtime PAL LLVM IR (`packages/taut-rt/`, `D-36a`): 52 exported C-ABI runtime
+/// symbols mapping directly to OS system libraries (`libSystem` / `libc` / `kernel32+ucrtbase`).
+pub const RT_PAL_DARWIN_LLVM_IR_SRC: &str = include_str!("../ir/taut_rt_pal_darwin.ll");
+pub const RT_PAL_LINUX_LLVM_IR_SRC: &str = include_str!("../ir/taut_rt_pal_linux.ll");
+pub const RT_PAL_WINDOWS_LLVM_IR_SRC: &str = include_str!("../ir/taut_rt_pal_windows.ll");
+
 /// Authoritative C11 Perceus RC core source shared between JIT (`taut-rt`) and LLVM AOT (`taut-llvm`).
 pub const PERCEUS_CORE_C_SRC: &str = include_str!("../c/taut_perceus_core.c");
 

@@ -731,8 +731,19 @@ impl<'a> LlvmFnGen<'a> {
                         let is_buf = self.is_c_value_type(&abase)
                             || matches!(&abase, TypeExpr::Named { name, .. } if name == "Bytes" || name == "Text");
                         if is_buf {
+                            if let Some(vname) = arg.as_ident()
+                                && let Some((stk_arr, nwords)) = self.stack_cstruct_allocas.get(vname).cloned()
+                            {
+                                let dp_ptr = self.fresh_tmp();
+                                let dp = self.fresh_tmp();
+                                self.code.push_str(&format!(
+                                    "  {} = getelementptr inbounds [{} x i64], ptr {}, i64 0, i64 5\n  {} = ptrtoint ptr {} to i64\n",
+                                    dp_ptr, nwords, stk_arr, dp, dp_ptr
+                                ));
+                                return Ok(dp);
+                            }
                             if fname == "mut_ptr_of" {
-                                if let ExprKind::Ident(vname) = &arg.kind {
+                                if let Some(vname) = arg.as_ident() {
                                     let cur = self.load_ident_val(vname)?;
                                     let uniq = self.fresh_tmp();
                                     let dp = self.fresh_tmp();

@@ -16,6 +16,7 @@
 #ifndef TAUT_SYSTEMS_CORE_INCLUDED
 #define TAUT_SYSTEMS_CORE_INCLUDED 1
 
+#ifndef TAUT_RT_PURE_TAUT_PAL
 int64_t taut_raw_alloc(int64_t byte_size) {
     size_t bs = (size_t)taut_rt_core_raw_alloc_size(byte_size);
     void* p = calloc(1, bs);
@@ -178,6 +179,7 @@ int64_t taut_raw_atomic_fence(int64_t ord) {
     return 0;
 }
 #endif
+#endif /* !TAUT_RT_PURE_TAUT_PAL */
 
 #define TAUT_JIT_TLS_SLOTS 256
 static TAUT_TLS int64_t g_taut_jit_tls_vals[TAUT_JIT_TLS_SLOTS];

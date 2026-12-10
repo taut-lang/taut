@@ -1,0 +1,14 @@
+// Taut Pure-Taut Runtime Entry Package (D-36a).
+//
+// Package modules (all part of `taut_rt` per D-26):
+//   - `pal_darwin.taut`  : @target(os = "macos")   direct libSystem.B.dylib PAL
+//   - `pal_linux.taut`   : @target(os = "linux")   direct libc.so.6 PAL
+//   - `pal_windows.taut` : @target(os = "windows") direct kernel32 + ucrtbase PAL
+//   - `systems.taut`     : 100% pure-Taut Systems Core (raw mem, libm, GPU math, native atomics)
+//   - `os_pal.taut`      : pure-Taut clock, stdout/stderr, env, cwd, & lock-free filesystem PAL
+//
+// Verified across macOS, Linux, and Windows via `taut check --target <os-arch>` and compiled
+// directly into target LLVM IR (`crates/taut-rt-src/ir/taut_rt_pal_{darwin,linux,windows}.ll`)
+// linked live into native LLVM AOT binaries (eliminating intermediate C11 glue).
+
+pub fn rt_pal_version() Int { 36 }

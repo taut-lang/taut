@@ -2046,40 +2046,57 @@ impl<'a> LlvmFnGen<'a> {
         tail: Option<&Expr>,
         name: &str,
     ) -> bool {
-        fn expr_ok(e: &Expr, name: &str) -> bool {
+        fn expr_ok(e: &Expr, name: &str, allow_ptr_borrow: bool) -> bool {
             match &e.kind {
                 ExprKind::Ident(v) => v != name,
                 ExprKind::Field { target, .. } => {
-                    if matches!(&target.kind, ExprKind::Ident(v) if v == name) {
+                    if target.as_ident() == Some(name) {
                         true
                     } else {
-                        expr_ok(target, name)
+                        expr_ok(target, name, false)
                     }
                 }
-                ExprKind::Binary { left, right, .. } => expr_ok(left, name) && expr_ok(right, name),
-                ExprKind::Unary { expr, .. } | ExprKind::Cast { expr, .. } => expr_ok(expr, name),
+                ExprKind::Binary { left, right, .. } => {
+                    expr_ok(left, name, false) && expr_ok(right, name, false)
+                }
+                ExprKind::Unary { expr, .. } | ExprKind::Cast { expr, .. } => {
+                    expr_ok(expr, name, allow_ptr_borrow)
+                }
                 ExprKind::Call { callee, args } => {
                     let is_method_on_name = matches!(
                         &callee.kind,
-                        ExprKind::Field { target, .. } if matches!(&target.kind, ExprKind::Ident(v) if v == name)
+                        ExprKind::Field { target, .. } if target.as_ident() == Some(name)
                     );
+                    let is_ptr_of_name = matches!(callee.as_ident(), Some("ptr_of" | "mut_ptr_of"))
+                        && args.len() == 1
+                        && args[0].value.as_ident() == Some(name);
+                    if is_ptr_of_name {
+                        return allow_ptr_borrow;
+                    }
+                    // Allow borrowing `ptr_of(name)` / `mut_ptr_of(name)` strictly as a call arg
+                    // (never returned or stored into a container/variable).
                     !is_method_on_name
-                        && expr_ok(callee, name)
-                        && args.iter().all(|a| expr_ok(&a.value, name))
+                        && expr_ok(callee, name, false)
+                        && args.iter().all(|a| expr_ok(&a.value, name, true))
                 }
-                ExprKind::Index { target, index } => expr_ok(target, name) && expr_ok(index, name),
-                ExprKind::List(xs) => xs.iter().all(|x| expr_ok(x, name)),
-                ExprKind::RecordLit { fields, .. } => fields.iter().all(|(_, f)| expr_ok(f, name)),
+                ExprKind::Index { target, index } => {
+                    expr_ok(target, name, false) && expr_ok(index, name, false)
+                }
+                ExprKind::List(xs) => xs.iter().all(|x| expr_ok(x, name, false)),
+                ExprKind::RecordLit { fields, .. } => {
+                    fields.iter().all(|(_, f)| expr_ok(f, name, false))
+                }
                 ExprKind::Block(b) | ExprKind::Unsafe(b) | ExprKind::Comptime(b) => {
                     LlvmFnGen::stmts_allow_stack_cstruct(&b.stmts, b.tail.as_deref(), name)
                 }
                 ExprKind::If { cond, then_block, else_branch } => {
-                    expr_ok(cond, name)
+                    expr_ok(cond, name, false)
                         && LlvmFnGen::stmts_allow_stack_cstruct(&then_block.stmts, then_block.tail.as_deref(), name)
-                        && else_branch.as_deref().is_none_or(|eb| expr_ok(eb, name))
+                        && else_branch.as_deref().is_none_or(|eb| expr_ok(eb, name, false))
                 }
                 ExprKind::Match { scrutinee, arms } => {
-                    expr_ok(scrutinee, name) && arms.iter().all(|a| expr_ok(&a.body, name))
+                    expr_ok(scrutinee, name, false)
+                        && arms.iter().all(|a| expr_ok(&a.body, name, false))
                 }
                 _ => true,
             }
@@ -2087,42 +2104,38 @@ impl<'a> LlvmFnGen<'a> {
         for s in stmts {
             match s {
                 Stmt::Let { value, .. } => {
-                    if !expr_ok(value, name) {
+                    if !expr_ok(value, name, false) {
                         return false;
                     }
                 }
                 Stmt::Assign { target, value, .. } => {
                     let target_ok = match &target.kind {
-                        ExprKind::Field { target: obj, .. }
-                            if matches!(&obj.kind, ExprKind::Ident(v) if v == name) =>
-                        {
-                            true
-                        }
-                        _ => expr_ok(target, name),
+                        ExprKind::Field { target: obj, .. } if obj.as_ident() == Some(name) => true,
+                        _ => expr_ok(target, name, false),
                     };
-                    if !target_ok || !expr_ok(value, name) {
+                    if !target_ok || !expr_ok(value, name, false) {
                         return false;
                     }
                 }
                 Stmt::Expr { expr, .. } => {
-                    if !expr_ok(expr, name) {
+                    if !expr_ok(expr, name, false) {
                         return false;
                     }
                 }
                 Stmt::Return { value: Some(v), .. } => {
-                    if !expr_ok(v, name) {
+                    if !expr_ok(v, name, false) {
                         return false;
                     }
                 }
                 Stmt::While { cond, body, .. } => {
-                    if !expr_ok(cond, name)
+                    if !expr_ok(cond, name, false)
                         || !Self::stmts_allow_stack_cstruct(&body.stmts, body.tail.as_deref(), name)
                     {
                         return false;
                     }
                 }
                 Stmt::For { iter, body, .. } => {
-                    if !expr_ok(iter, name)
+                    if !expr_ok(iter, name, false)
                         || !Self::stmts_allow_stack_cstruct(&body.stmts, body.tail.as_deref(), name)
                     {
                         return false;
@@ -2136,7 +2149,7 @@ impl<'a> LlvmFnGen<'a> {
                 _ => {}
             }
         }
-        tail.is_none_or(|t| expr_ok(t, name))
+        tail.is_none_or(|t| expr_ok(t, name, false))
     }
 
     pub(super) fn block_rebinds_whole_var(blk: &Block, name: &str) -> bool {
