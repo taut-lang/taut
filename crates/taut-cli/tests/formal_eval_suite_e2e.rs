@@ -101,8 +101,8 @@ fn formal_eval_svcomp_scoreboard_passes_with_zero_wrong_true() {
         stderr
     );
     assert!(
-        stdout.contains("138/138 (100.0%)"),
-        "expected 138/138 score, got:\n{}",
+        stdout.contains("146/146 (100.0%)"),
+        "expected 146/146 score, got:\n{}",
         stdout
     );
     assert!(
@@ -111,13 +111,13 @@ fn formal_eval_svcomp_scoreboard_passes_with_zero_wrong_true() {
         stdout
     );
     assert!(
-        stdout.contains("Kernel=54/54"),
-        "expected Kernel=54/54, got:\n{}",
+        stdout.contains("Kernel=57/57"),
+        "expected Kernel=57/57, got:\n{}",
         stdout
     );
     assert!(
-        stdout.contains("MIR=54/54"),
-        "expected MIR=54/54, got:\n{}",
+        stdout.contains("MIR=57/57"),
+        "expected MIR=57/57, got:\n{}",
         stdout
     );
 }
@@ -183,8 +183,8 @@ fn mariposa_stability_auditor_has_zero_unstable_tasks() {
         stderr
     );
     assert!(
-        stdout.contains("STABLE_PASS=54/54 (100.0%)"),
-        "expected STABLE_PASS=54/54, got:\n{}",
+        stdout.contains("STABLE_PASS=57/57 (100.0%)"),
+        "expected STABLE_PASS=57/57, got:\n{}",
         stdout
     );
     assert!(
@@ -251,6 +251,39 @@ fn alethe_wave4_dual_kernel_zero_solver_audit_passes() {
     assert!(
         stdout.contains("Alethe Wave-4 Dual-Kernel Audit PASS"),
         "expected Alethe Wave-4 PASS, got:\n{}",
+        stdout
+    );
+}
+
+#[test]
+fn random_recursive_ast_5way_fuzzer_zero_divergences_and_zero_leaks() {
+    let taut_bin = env!("CARGO_BIN_EXE_taut");
+    let root = repo_root();
+    let out = Command::new(python_bin())
+        .current_dir(&root)
+        .args([
+            "scripts/fuzz_random_ast_5way.py",
+            "--taut-bin",
+            taut_bin,
+            "--seed",
+            "202631",
+            "--cases",
+            "16",
+            "--skip-aot",
+        ])
+        .output()
+        .expect("run fuzz_random_ast_5way.py");
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        out.status.success(),
+        "fuzz_random_ast_5way.py failed:\nstdout={}\nstderr={}",
+        stdout,
+        stderr
+    );
+    assert!(
+        stdout.contains("WrongTrue=0 AstMirDiv=0 BackendMismatch=0 RcLeaks=0"),
+        "expected clean random recursive-AST 5-way fuzz summary, got:\n{}",
         stdout
     );
 }

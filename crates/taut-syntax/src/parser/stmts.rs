@@ -2,6 +2,79 @@ use super::*;
 
 impl<'a> Parser<'a> {
     pub(super) fn parse_block(&mut self) -> Result<Block, ParseError> {
+        self.enter_parse_depth()?;
+        let res = self.parse_block_inner();
+        self.leave_parse_depth();
+        res
+    }
+
+    #[inline(never)]
+    fn parse_ghost_or_proof_stmt(&mut self) -> Result<Stmt, ParseError> {
+        if matches!(&self.peek().kind, TokenKind::Ident(s) if s == "ghost") {
+            let start = self.bump().span;
+            self.skip_newlines();
+            if self.peek().kind != TokenKind::LBrace {
+                return Err(ParseError {
+                    message: "single-statement `ghost let` / `ghost assert` is deprecated; use a `ghost { ... }` block".into(),
+                    span: start,
+                });
+            }
+            let body = self.parse_block()?;
+            let span = start.merge(body.span);
+            return Ok(Stmt::Ghost {
+                body,
+                proof_steps: None,
+                span,
+            });
+        }
+        let start = self.bump().span;
+        self.skip_newlines();
+        let (steps, end_span) = self.parse_proof_tactic_block()?;
+        let span = start.merge(end_span);
+        Ok(Stmt::Ghost {
+            body: Block {
+                stmts: Vec::new(),
+                tail: None,
+                span,
+            },
+            proof_steps: Some(steps),
+            span,
+        })
+    }
+
+    #[inline(never)]
+    fn parse_assign_after_lhs(&mut self, expr: Expr) -> Result<Stmt, ParseError> {
+        let op = match self.bump().kind {
+            TokenKind::Eq => AssignOp::Set,
+            TokenKind::PlusEq => AssignOp::AddSet,
+            TokenKind::MinusEq => AssignOp::SubSet,
+            TokenKind::StarEq => AssignOp::MulSet,
+            TokenKind::SlashEq => AssignOp::DivSet,
+            TokenKind::AmpEq => AssignOp::BitAndSet,
+            TokenKind::PipeEq => AssignOp::BitOrSet,
+            TokenKind::CaretEq => AssignOp::BitXorSet,
+            TokenKind::ShlEq => AssignOp::ShlSet,
+            TokenKind::ShrEq => AssignOp::ShrSet,
+            _ => unreachable!(),
+        };
+        let value = self.parse_expr()?;
+        let span = expr.span.merge(value.span);
+        if op == AssignOp::Set && matches!(&expr.kind, ExprKind::Ident(s) if s == "_") {
+            return Err(ParseError {
+                message: "standalone `_ = <expr>` is deprecated; use `discard <expr>` instead".into(),
+                span,
+            });
+        }
+        Ok(Stmt::Assign {
+            target: expr,
+            op,
+            value,
+            span,
+            id: Default::default(),
+        })
+    }
+
+    fn parse_block_inner(&mut self) -> Result<Block, ParseError> {
         let start = self.expect(TokenKind::LBrace)?.span;
         let mut stmts = Vec::new();
         let mut tail = None;
@@ -27,46 +100,15 @@ impl<'a> Parser<'a> {
                     span: start.merge(end),
                 });
             }
-            if matches!(&self.peek().kind, TokenKind::Ident(s) if s == "ghost")
+            if (matches!(&self.peek().kind, TokenKind::Ident(s) if s == "ghost")
                 && matches!(
                     self.peek_ahead_non_nl(1).kind,
                     TokenKind::LBrace | TokenKind::Let | TokenKind::Assert
-                )
+                ))
+                || (matches!(&self.peek().kind, TokenKind::Ident(s) if s == "proof" || s == "by")
+                    && self.peek_ahead_non_nl(1).kind == TokenKind::LBrace)
             {
-                let start = self.bump().span;
-                self.skip_newlines();
-                if self.peek().kind != TokenKind::LBrace {
-                    return Err(ParseError {
-                        message: "single-statement `ghost let` / `ghost assert` is deprecated; use a `ghost { ... }` block".into(),
-                        span: start,
-                    });
-                }
-                let body = self.parse_block()?;
-                let span = start.merge(body.span);
-                stmts.push(Stmt::Ghost {
-                    body,
-                    proof_steps: None,
-                    span,
-                });
-                self.eat_sep();
-                continue;
-            }
-            if matches!(&self.peek().kind, TokenKind::Ident(s) if s == "proof" || s == "by")
-                && self.peek_ahead_non_nl(1).kind == TokenKind::LBrace
-            {
-                let start = self.bump().span;
-                self.skip_newlines();
-                let (steps, end_span) = self.parse_proof_tactic_block()?;
-                let span = start.merge(end_span);
-                stmts.push(Stmt::Ghost {
-                    body: Block {
-                        stmts: Vec::new(),
-                        tail: None,
-                        span,
-                    },
-                    proof_steps: Some(steps),
-                    span,
-                });
+                stmts.push(self.parse_ghost_or_proof_stmt()?);
                 self.eat_sep();
                 continue;
             }
@@ -130,33 +172,7 @@ impl<'a> Parser<'a> {
                     | TokenKind::ShlEq
                     | TokenKind::ShrEq
             ) {
-                let op = match self.bump().kind {
-                    TokenKind::Eq => AssignOp::Set,
-                    TokenKind::PlusEq => AssignOp::AddSet,
-                    TokenKind::MinusEq => AssignOp::SubSet,
-                    TokenKind::StarEq => AssignOp::MulSet,
-                    TokenKind::SlashEq => AssignOp::DivSet,
-                    TokenKind::AmpEq => AssignOp::BitAndSet,
-                    TokenKind::PipeEq => AssignOp::BitOrSet,
-                    TokenKind::CaretEq => AssignOp::BitXorSet,
-                    TokenKind::ShlEq => AssignOp::ShlSet,
-                    TokenKind::ShrEq => AssignOp::ShrSet,
-                    _ => unreachable!(),
-                };
-                let value = self.parse_expr()?;
-                let span = expr.span.merge(value.span);
-                if op == AssignOp::Set && matches!(&expr.kind, ExprKind::Ident(s) if s == "_") {
-                    return Err(ParseError {
-                        message: "standalone `_ = <expr>` is deprecated; use `discard <expr>` instead".into(),
-                        span,
-                    });
-                }
-                stmts.push(Stmt::Assign {
-                    target: expr,
-                    op,
-                    value,
-                    span,
-                 id: Default::default() });
+                stmts.push(self.parse_assign_after_lhs(expr)?);
                 self.eat_sep();
                 continue;
             }

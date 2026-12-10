@@ -231,6 +231,46 @@ impl CheckerCtx {
                 }
                 named_ty("Any")
             }
+            ExprKind::Unary { op, expr: inner } => match op {
+                UnOp::Neg | UnOp::BitNot => {
+                    let it = self.infer_expr_type_expected(inner, expected, var_types);
+                    if matches!(op, UnOp::Neg) {
+                        if let Some(m) = self.resolve_op_method(&it, "neg") {
+                            return m.ret_ty.unwrap_or(it);
+                        }
+                    }
+                    if self.scalar_kind_of_ty(&it).is_some() {
+                        self.resolve_base_type(&it)
+                    } else if matches!(op, UnOp::Neg) && self.is_float_ty(&it) {
+                        named_ty("Float")
+                    } else {
+                        named_ty("Int")
+                    }
+                }
+                UnOp::Not => named_ty("Bool"),
+            },
+            ExprKind::Block(b) => {
+                if let Some(t) = &b.tail {
+                    self.infer_expr_type_expected(t, expected, var_types)
+                } else if block_always_diverges(b) {
+                    named_ty("Any")
+                } else {
+                    named_ty("Unit")
+                }
+            }
+            ExprKind::Await(inner) => self.infer_expr_type(inner, var_types),
+            _ => self.infer_expr_type_expected_complex(expr, expected, var_types),
+        }
+    }
+
+    #[inline(never)]
+    fn infer_expr_type_expected_complex(
+        &self,
+        expr: &Expr,
+        expected: Option<&TypeExpr>,
+        var_types: &BTreeMap<String, TypeExpr>,
+    ) -> TypeExpr {
+        match &expr.kind {
             ExprKind::RecordLit { name, fields, .. } => {
                 if let Some(rec) = self.records.get(name) {
                     if !rec.type_params.is_empty() {
@@ -396,24 +436,6 @@ impl CheckerCtx {
                     span: expr.span,
                 }
             }
-            ExprKind::Unary { op, expr: inner } => match op {
-                UnOp::Neg | UnOp::BitNot => {
-                    let it = self.infer_expr_type_expected(inner, expected, var_types);
-                    if matches!(op, UnOp::Neg) {
-                        if let Some(m) = self.resolve_op_method(&it, "neg") {
-                            return m.ret_ty.unwrap_or(it);
-                        }
-                    }
-                    if self.scalar_kind_of_ty(&it).is_some() {
-                        self.resolve_base_type(&it)
-                    } else if matches!(op, UnOp::Neg) && self.is_float_ty(&it) {
-                        named_ty("Float")
-                    } else {
-                        named_ty("Int")
-                    }
-                }
-                UnOp::Not => named_ty("Bool"),
-            },
             ExprKind::Binary { op, left, right } => match op {
                 BinOp::Concat => named_ty("Text"),
                 BinOp::Add
@@ -990,16 +1012,6 @@ impl CheckerCtx {
                 }
                 named_ty("Any")
             }
-            ExprKind::Block(b) => {
-                if let Some(t) = &b.tail {
-                    self.infer_expr_type_expected(t, expected, var_types)
-                } else if block_always_diverges(b) {
-                    named_ty("Any")
-                } else {
-                    named_ty("Unit")
-                }
-            }
-            ExprKind::Await(inner) => self.infer_expr_type(inner, var_types),
             _ => named_ty("Any"),
         }
     }

@@ -1502,6 +1502,13 @@ impl<'a> Parser<'a> {
     }
 
     pub(super) fn parse_type_expr(&mut self) -> Result<TypeExpr, ParseError> {
+        self.enter_parse_depth()?;
+        let res = self.parse_type_expr_inner();
+        self.leave_parse_depth();
+        res
+    }
+
+    fn parse_type_expr_inner(&mut self) -> Result<TypeExpr, ParseError> {
         self.skip_newlines();
         if self.peek().kind == TokenKind::Fn {
             let start = self.bump().span;

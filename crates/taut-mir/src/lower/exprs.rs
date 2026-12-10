@@ -264,6 +264,25 @@ impl<'a> FnLowerer<'a> {
                 }
                 let i = self.lower_expr(index, None)?;
                 let d = self.fresh_val(MirType::Any);
+                if let Some(target_ast) = self.val_ast_types.get(&t).cloned() {
+                    let elem_ty = match &target_ast {
+                        TypeExpr::Named { name, args, .. }
+                            if matches!(name.as_str(), "List" | "Array") && args.len() == 1 =>
+                        {
+                            Some(args[0].clone())
+                        }
+                        TypeExpr::Array { elem, .. } => Some((**elem).clone()),
+                        _ => None,
+                    };
+                    if let Some(et) = elem_ty {
+                        if let Some(spec) =
+                            resolve_int_cast_spec(&et, self.aliases, self.refined_aliases)
+                        {
+                            self.val_int_specs.insert(d, spec);
+                        }
+                        self.val_ast_types.insert(d, et);
+                    }
+                }
                 let safe = self
                     .hints
                     .proved_safe_indices
@@ -797,6 +816,20 @@ impl<'a> FnLowerer<'a> {
                         }
                         if let Some(at) = self.fn_ret_ast.get(q).cloned() {
                             self.val_ast_types.insert(d, at);
+                        }
+                    } else if matches!(
+                        field.as_str(),
+                        "wrapping_add"
+                            | "wrapping_sub"
+                            | "wrapping_mul"
+                            | "saturating_add"
+                            | "saturating_sub"
+                            | "saturating_mul"
+                            | "rotl"
+                            | "rotr"
+                    ) {
+                        if let Some(&spec) = self.val_int_specs.get(&recv) {
+                            self.val_int_specs.insert(d, spec);
                         }
                     }
                     self.emit(MirInst::MethodCall {

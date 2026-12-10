@@ -186,20 +186,23 @@ impl L0Env {
                         }
                     }
                     BinOp::Div => {
-                        if r.interval.min == r.interval.max && r.interval.min > 0 {
+                        if r.interval.min == r.interval.max && r.interval.min != 0 {
                             let d = r.interval.min;
-                            return AbsInt {
-                                interval: Interval {
-                                    min: l.interval.min / d,
-                                    max: l.interval.max / d,
-                                },
-                                cong: if l.interval.min == l.interval.max {
-                                    Congruence::exact(l.interval.min / d)
-                                } else {
-                                    Congruence::TOP
-                                },
-                                non_zero: (l.interval.min / d) > 0 || (l.interval.max / d) < 0,
-                            };
+                            if !(d == -1 && l.interval.min == i128::MIN) {
+                                let q1 = l.interval.min / d;
+                                let q2 = l.interval.max / d;
+                                let lo = q1.min(q2);
+                                let hi = q1.max(q2);
+                                return AbsInt {
+                                    interval: Interval { min: lo, max: hi },
+                                    cong: if l.interval.min == l.interval.max {
+                                        Congruence::exact(q1)
+                                    } else {
+                                        Congruence::TOP
+                                    },
+                                    non_zero: lo > 0 || hi < 0,
+                                };
+                            }
                         }
                         AbsInt::top()
                     }

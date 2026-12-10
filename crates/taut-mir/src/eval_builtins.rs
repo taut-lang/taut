@@ -925,12 +925,44 @@ pub(crate) fn try_eval_builtin_call(
     }
 }
 
+/// Truncate/sign-extend a 64-bit integer to exact narrow width `(bits, signed)` matching LLVM.
+pub(crate) fn truncate_to_int_width(v: i64, bits: u8, signed: bool) -> i64 {
+    if bits >= 64 {
+        return v;
+    }
+    if signed {
+        let shift = 64 - (bits as u32);
+        (v << shift) >> shift
+    } else {
+        let mask = (1u64 << (bits as u32)) - 1;
+        ((v as u64) & mask) as i64
+    }
+}
+
+fn saturate_to_int_width(v: i128, bits: u8, signed: bool) -> i64 {
+    if bits >= 64 {
+        if signed {
+            return v.clamp(i64::MIN as i128, i64::MAX as i128) as i64;
+        }
+        return (v.clamp(0, u64::MAX as i128) as u64) as i64;
+    }
+    if signed {
+        let min_v = -(1i128 << (bits - 1));
+        let max_v = (1i128 << (bits - 1)) - 1;
+        v.clamp(min_v, max_v) as i64
+    } else {
+        let max_v = (1i128 << bits) - 1;
+        v.clamp(0, max_v) as i64
+    }
+}
+
 /// Evaluates `recv.method(args)`. Returns `(return_value, Option<updated_receiver>)`.
 pub(crate) fn eval_method_call(
     prog: &MirProgram,
     recv: MirValue,
     method: &str,
     args: &[MirValue],
+    int_width: Option<(u8, bool)>,
     steps_left: &mut usize,
     output: &mut Vec<String>,
     bufs: &mut Vec<Vec<u8>>,
@@ -1279,40 +1311,82 @@ pub(crate) fn eval_method_call(
             full_args.extend(args.iter().cloned());
             eval_mir_fn_bounded_out(prog, &qname, &full_args, steps_left, output, bufs)
         }
-        MirValue::Int(n) => match method {
-            "display" | "to_text" if args.is_empty() => Ok((MirValue::Text(n.to_string()), None)),
-            "clz" if args.is_empty() => Ok((MirValue::Int((n as u64).leading_zeros() as i64), None)),
-            "ctz" if args.is_empty() => Ok((MirValue::Int((n as u64).trailing_zeros() as i64), None)),
-            "popcnt" if args.is_empty() => Ok((MirValue::Int((n as u64).count_ones() as i64), None)),
-            "bswap" if args.is_empty() => Ok((MirValue::Int((n as u64).swap_bytes() as i64), None)),
-            "rotl" if args.len() == 1 => {
-                let k = (args[0].as_i64()? as u32) & 63;
-                Ok((MirValue::Int((n as u64).rotate_left(k) as i64), None))
+        MirValue::Int(n) => {
+            let (bits, signed) = int_width.unwrap_or((64, true));
+            match method {
+                "display" | "to_text" if args.is_empty() => Ok((MirValue::Text(n.to_string()), None)),
+                "clz" if args.is_empty() => Ok((MirValue::Int((n as u64).leading_zeros() as i64), None)),
+                "ctz" if args.is_empty() => Ok((MirValue::Int((n as u64).trailing_zeros() as i64), None)),
+                "popcnt" if args.is_empty() => Ok((MirValue::Int((n as u64).count_ones() as i64), None)),
+                "bswap" if args.is_empty() => Ok((MirValue::Int((n as u64).swap_bytes() as i64), None)),
+                "rotl" if args.len() == 1 => {
+                    let raw_k = args[0].as_i64()? as u32;
+                    let res = match bits {
+                        8 => truncate_to_int_width((n as u8).rotate_left(raw_k & 7) as i64, 8, signed),
+                        16 => truncate_to_int_width((n as u16).rotate_left(raw_k & 15) as i64, 16, signed),
+                        32 => truncate_to_int_width((n as u32).rotate_left(raw_k & 31) as i64, 32, signed),
+                        _ => (n as u64).rotate_left(raw_k & 63) as i64,
+                    };
+                    Ok((MirValue::Int(res), None))
+                }
+                "rotr" if args.len() == 1 => {
+                    let raw_k = args[0].as_i64()? as u32;
+                    let res = match bits {
+                        8 => truncate_to_int_width((n as u8).rotate_right(raw_k & 7) as i64, 8, signed),
+                        16 => truncate_to_int_width((n as u16).rotate_right(raw_k & 15) as i64, 16, signed),
+                        32 => truncate_to_int_width((n as u32).rotate_right(raw_k & 31) as i64, 32, signed),
+                        _ => (n as u64).rotate_right(raw_k & 63) as i64,
+                    };
+                    Ok((MirValue::Int(res), None))
+                }
+                "wrapping_add" if args.len() == 1 => {
+                    let b = args[0].as_i64()?;
+                    Ok((MirValue::Int(truncate_to_int_width(n.wrapping_add(b), bits, signed)), None))
+                }
+                "wrapping_sub" if args.len() == 1 => {
+                    let b = args[0].as_i64()?;
+                    Ok((MirValue::Int(truncate_to_int_width(n.wrapping_sub(b), bits, signed)), None))
+                }
+                "wrapping_mul" if args.len() == 1 => {
+                    let b = args[0].as_i64()?;
+                    Ok((MirValue::Int(truncate_to_int_width(n.wrapping_mul(b), bits, signed)), None))
+                }
+                "saturating_add" if args.len() == 1 => {
+                    let b = args[0].as_i64()?;
+                    let res = if !signed && bits == 64 {
+                        ((n as u64).saturating_add(b as u64)) as i64
+                    } else {
+                        let a128 = if signed { n as i128 } else { (n as u64) as i128 };
+                        let b128 = if signed { b as i128 } else { (b as u64) as i128 };
+                        saturate_to_int_width(a128 + b128, bits, signed)
+                    };
+                    Ok((MirValue::Int(res), None))
+                }
+                "saturating_sub" if args.len() == 1 => {
+                    let b = args[0].as_i64()?;
+                    let res = if !signed && bits == 64 {
+                        ((n as u64).saturating_sub(b as u64)) as i64
+                    } else {
+                        let a128 = if signed { n as i128 } else { (n as u64) as i128 };
+                        let b128 = if signed { b as i128 } else { (b as u64) as i128 };
+                        saturate_to_int_width(a128 - b128, bits, signed)
+                    };
+                    Ok((MirValue::Int(res), None))
+                }
+                "saturating_mul" if args.len() == 1 => {
+                    let b = args[0].as_i64()?;
+                    let res = if !signed && bits == 64 {
+                        ((n as u64).saturating_mul(b as u64)) as i64
+                    } else {
+                        let a128 = if signed { n as i128 } else { (n as u64) as i128 };
+                        let b128 = if signed { b as i128 } else { (b as u64) as i128 };
+                        saturate_to_int_width(a128 * b128, bits, signed)
+                    };
+                    Ok((MirValue::Int(res), None))
+                }
+                _ => Err(format!("unsupported method call `.{}` on Int", method)),
             }
-            "rotr" if args.len() == 1 => {
-                let k = (args[0].as_i64()? as u32) & 63;
-                Ok((MirValue::Int((n as u64).rotate_right(k) as i64), None))
-            }
-            "wrapping_add" if args.len() == 1 => {
-                Ok((MirValue::Int(n.wrapping_add(args[0].as_i64()?)), None))
-            }
-            "wrapping_sub" if args.len() == 1 => {
-                Ok((MirValue::Int(n.wrapping_sub(args[0].as_i64()?)), None))
-            }
-            "wrapping_mul" if args.len() == 1 => {
-                Ok((MirValue::Int(n.wrapping_mul(args[0].as_i64()?)), None))
-            }
-            "saturating_add" if args.len() == 1 => {
-                Ok((MirValue::Int(n.saturating_add(args[0].as_i64()?)), None))
-            }
-            "saturating_sub" if args.len() == 1 => {
-                Ok((MirValue::Int(n.saturating_sub(args[0].as_i64()?)), None))
-            }
-            "saturating_mul" if args.len() == 1 => {
-                Ok((MirValue::Int(n.saturating_mul(args[0].as_i64()?)), None))
-            }
-            _ => Err(format!("unsupported method call `.{}` on Int", method)),
-        },
+        }
         MirValue::Float(x) => match method {
             "display" | "to_text" if args.is_empty() => {
                 let clean = if x == 0.0 { 0.0 } else { x };
@@ -1575,11 +1649,12 @@ pub(crate) fn eval_binop_with_width(
     lhs: MirValue,
     rhs: MirValue,
     width: Option<(u8, bool)>,
+    checked: bool,
 ) -> Result<MirValue, String> {
     if let (MirValue::Int(a), MirValue::Int(b)) = (&lhs, &rhs) {
         let (a, b) = (*a, *b);
         match (op, width) {
-            ("Add" | "Sub" | "Mul", Some((64, false))) => {
+            ("Add" | "Sub" | "Mul", Some((64, false))) if checked => {
                 let (ua, ub) = (a as u64, b as u64);
                 let out = match op {
                     "Add" => ua.checked_add(ub),
@@ -1595,7 +1670,7 @@ pub(crate) fn eval_binop_with_width(
                         )
                     });
             }
-            ("Add" | "Sub" | "Mul", Some((bits @ (8 | 16 | 32), true))) => {
+            ("Add" | "Sub" | "Mul", Some((bits @ (8 | 16 | 32), true))) if checked => {
                 let lo = -(1i128 << (bits - 1));
                 let hi = (1i128 << (bits - 1)) - 1;
                 let res = match op {
@@ -1611,7 +1686,7 @@ pub(crate) fn eval_binop_with_width(
                 }
                 return Ok(MirValue::Int(res as i64));
             }
-            ("Add" | "Sub" | "Mul", Some((bits @ (8 | 16 | 32), false))) => {
+            ("Add" | "Sub" | "Mul", Some((bits @ (8 | 16 | 32), false))) if checked => {
                 let hi = (1u128 << bits) - 1;
                 let (ua, ub) = (a as u64 as u128, b as u64 as u128);
                 let res = match op {
@@ -1643,7 +1718,7 @@ pub(crate) fn eval_binop_with_width(
                     a.wrapping_div(b)
                 }));
             }
-            ("Shl" | "Shr" | "UShr", Some((bits, _))) if bits < 64 => {
+            ("Shl" | "Shr" | "UShr", Some((bits, signed))) if bits < 64 => {
                 let limit = bits as i64;
                 if !(0..limit).contains(&b) {
                     return Err(format!(
@@ -1652,9 +1727,12 @@ pub(crate) fn eval_binop_with_width(
                     ));
                 }
                 let out = match op {
-                    "Shl" => a.wrapping_shl(b as u32),
-                    "UShr" => ((a as u64).wrapping_shr(b as u32)) as i64,
-                    _ => a.wrapping_shr(b as u32),
+                    "Shl" => truncate_to_int_width(a.wrapping_shl(b as u32), bits, signed),
+                    "UShr" => {
+                        let mask = (1u64 << (bits as u32)) - 1;
+                        (((a as u64) & mask).wrapping_shr(b as u32)) as i64
+                    }
+                    _ => truncate_to_int_width(a, bits, signed).wrapping_shr(b as u32),
                 };
                 return Ok(MirValue::Int(out));
             }

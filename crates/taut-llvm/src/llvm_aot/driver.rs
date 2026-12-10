@@ -529,6 +529,10 @@ pub fn compile_with_options(
             .is_some_and(|e| e == "m" || e == "mm")
     });
 
+    let sanitize_mode: Option<String> = std::env::var("TAUT_SANITIZE")
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
     let has_thin_lto_linker = cfg!(target_os = "macos")
         || (!windows_target
             && Command::new("ld.lld")
@@ -538,6 +542,7 @@ pub fn compile_with_options(
     let use_thin_lto = opts.output_kind == OutputKind::Executable
         && (opt_flag == "-O3" || opts.optimize_size)
         && !opts.debug_info
+        && sanitize_mode.is_none()
         && opts.target_triple.is_none()
         && !has_objc_sources
         && has_thin_lto_linker;
@@ -546,11 +551,12 @@ pub fn compile_with_options(
         let _ = fs::create_dir_all(cd);
     }
     let flags_sig = format!(
-        "opt={}|dbg={}|lto={}|gc={}|triple={}|args={}|sysroot={}",
+        "opt={}|dbg={}|lto={}|gc={}|san={}|triple={}|args={}|sysroot={}",
         opt_flag,
         opts.debug_info,
         use_thin_lto,
         use_gc_sections,
+        sanitize_mode.as_deref().unwrap_or(""),
         opts.target_triple.as_deref().unwrap_or("host"),
         target_clang_args.join(" "),
         opts.sysroot
@@ -840,6 +846,7 @@ pub fn compile_with_options(
             let use_obj_cache = !emit_obj_only
                 && opts.output_kind == OutputKind::Executable
                 && is_host_target
+                && sanitize_mode.is_none()
                 && opts.pgo_gen.is_none()
                 && opts.pgo_use.is_none();
 
@@ -1177,8 +1184,15 @@ pub fn compile_with_options(
             if let Some(pu) = &opts.pgo_use {
                 cmd.arg(format!("-fprofile-instr-use={}", pu.display()));
             }
-            if opts.debug_info {
+            if opts.debug_info || sanitize_mode.is_some() {
                 cmd.arg("-g");
+            }
+            if let Some(san) = &sanitize_mode {
+                cmd.arg(format!("-fsanitize={}", san));
+                cmd.arg("-fno-omit-frame-pointer");
+                if san.contains("undefined") {
+                    cmd.arg("-fno-sanitize-recover=all");
+                }
             }
             if emit_obj_only {
                 cmd.args(["-c", "-Wno-override-module", tmp_ll.to_str().unwrap()]);
@@ -1249,7 +1263,7 @@ pub fn compile_with_options(
                         cmd.arg("-Wl,--gc-sections");
                     }
                 }
-                if do_strip {
+                if do_strip && sanitize_mode.is_none() {
                     if apple_target {
                         cmd.args(["-Wl,-x", "-Wl,-S"]);
                     } else if !windows_target {

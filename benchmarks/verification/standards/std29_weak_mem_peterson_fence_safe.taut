@@ -1,0 +1,157 @@
+// Track: Standards / Weak Memory Model (x86-TSO) — Peterson Mutex WITH MFENCE (SAFE)
+// Provenance: Clean-room MIT Taut port of Sewell et al. (2010) x86-TSO FIFO store-buffer operational semantics with SeqCst MFENCE.
+// License: MIT
+
+import std.verify
+
+// Exact same x86-TSO FIFO store-buffer model as `std28`, adding `T0Fence` / `T1Fence` (`MFENCE` / `DMB ISH`)
+// after `store turn` and before `load peer_flag`: the fence flushes each core's entire FIFO store buffer
+// (`flag` then `turn`) to coherent memory BEFORE loading the peer's flag, restoring strict mutual exclusion!
+// pc: 0=idle, 1=flag_buffered, 2=turn_buffered, 3=fenced(sb_empty), 4=in_critical_section
+pub enum WmSafeEv {
+    T0BufFlag
+    T0BufTurn
+    DrainSB0
+    T0Fence
+    T0Enter
+    T0Exit
+    T1BufFlag
+    T1BufTurn
+    DrainSB1
+    T1Fence
+    T1Enter
+    T1Exit
+}
+
+pub enum WmSafeRej {
+    Blocked
+}
+
+pub record WmSafeState {
+    mem_f0 Bool
+    mem_f1 Bool
+    sb0_f Bool
+    sb1_f Bool
+    sb0_t Int
+    sb1_t Int
+    turn Int
+    pc0 Int
+    pc1 Int
+    where (turn == 0 || turn == 1)
+        && -1 <= sb0_t && sb0_t <= 1
+        && -1 <= sb1_t && sb1_t <= 1
+        && 0 <= pc0 && pc0 <= 4
+        && 0 <= pc1 && pc1 <= 4
+}
+
+pub pure fn init_wm_safe() WmSafeState {
+    WmSafeState {
+        mem_f0 = false,
+        mem_f1 = false,
+        sb0_f = false,
+        sb1_f = false,
+        sb0_t = -1,
+        sb1_t = -1,
+        turn = 0,
+        pc0 = 0,
+        pc1 = 0
+    }
+}
+
+pub pure fn wm_safe_evs(s WmSafeState) List[WmSafeEv] {
+    [
+        T0BufFlag,
+        T0BufTurn,
+        DrainSB0,
+        T0Fence,
+        T0Enter,
+        T0Exit,
+        T1BufFlag,
+        T1BufTurn,
+        DrainSB1,
+        T1Fence,
+        T1Enter,
+        T1Exit
+    ]
+}
+
+pub pure fn inv_wm_fenced_mutex(s WmSafeState) Bool {
+    !(s.pc0 == 4 && s.pc1 == 4)
+}
+
+@verify.model_check(
+    name = "weak_mem_peterson_fenced_safe",
+    init = init_wm_safe,
+    events = wm_safe_evs,
+    invariants = [inv_wm_fenced_mutex],
+    max_states = 512
+)
+impl StateMachine for WmSafeState {
+    type Event = WmSafeEv
+    type Rejection = WmSafeRej
+
+    pub pure fn step(self, ev WmSafeEv) Result[WmSafeState, WmSafeRej] {
+        match ev {
+            T0BufFlag => if self.pc0 == 0 && !self.sb0_f && self.sb0_t == -1 {
+                Ok(WmSafeState { ..self, sb0_f = true, pc0 = 1 })
+            } else { Err(Blocked) }
+            T0BufTurn => if self.pc0 == 1 {
+                Ok(WmSafeState { ..self, sb0_t = 1, pc0 = 2 })
+            } else { Err(Blocked) }
+            DrainSB0 => if self.sb0_f {
+                Ok(WmSafeState { ..self, mem_f0 = true, sb0_f = false })
+            } else if self.sb0_t >= 0 {
+                Ok(WmSafeState { ..self, turn = self.sb0_t, sb0_t = -1 })
+            } else { Err(Blocked) }
+            // Full SeqCst memory fence (`MFENCE`/`DMB ISH`): cannot cross until core 0's store buffer is completely empty!
+            T0Fence => if self.pc0 == 2 && !self.sb0_f && self.sb0_t == -1 {
+                Ok(WmSafeState { ..self, pc0 = 3 })
+            } else { Err(Blocked) }
+            T0Enter => if self.pc0 == 3 && (!self.mem_f1 || self.turn == 0) {
+                Ok(WmSafeState { ..self, pc0 = 4 })
+            } else { Err(Blocked) }
+            T0Exit => if self.pc0 == 4 {
+                Ok(WmSafeState { ..self, mem_f0 = false, sb0_f = false, sb0_t = -1, pc0 = 0 })
+            } else { Err(Blocked) }
+            T1BufFlag => if self.pc1 == 0 && !self.sb1_f && self.sb1_t == -1 {
+                Ok(WmSafeState { ..self, sb1_f = true, pc1 = 1 })
+            } else { Err(Blocked) }
+            T1BufTurn => if self.pc1 == 1 {
+                Ok(WmSafeState { ..self, sb1_t = 0, pc1 = 2 })
+            } else { Err(Blocked) }
+            DrainSB1 => if self.sb1_f {
+                Ok(WmSafeState { ..self, mem_f1 = true, sb1_f = false })
+            } else if self.sb1_t >= 0 {
+                Ok(WmSafeState { ..self, turn = self.sb1_t, sb1_t = -1 })
+            } else { Err(Blocked) }
+            T1Fence => if self.pc1 == 2 && !self.sb1_f && self.sb1_t == -1 {
+                Ok(WmSafeState { ..self, pc1 = 3 })
+            } else { Err(Blocked) }
+            T1Enter => if self.pc1 == 3 && (!self.mem_f0 || self.turn == 1) {
+                Ok(WmSafeState { ..self, pc1 = 4 })
+            } else { Err(Blocked) }
+            T1Exit => if self.pc1 == 4 {
+                Ok(WmSafeState { ..self, mem_f1 = false, sb1_f = false, sb1_t = -1, pc1 = 0 })
+            } else { Err(Blocked) }
+        }
+    }
+}
+
+pub pure fn step_ok(s WmSafeState, ev WmSafeEv) WmSafeState {
+    match s.step(ev) {
+        Ok(nxt) => nxt
+        Err(_) => s
+    }
+}
+
+pub fn main() Int {
+    let s0 = init_wm_safe()
+    let s1 = step_ok(s0, T0BufFlag)
+    let s2 = step_ok(s1, T0BufTurn)
+    let s3 = step_ok(s2, DrainSB0)
+    let s4 = step_ok(s3, DrainSB0)
+    let s5 = step_ok(s4, T0Fence)
+    let s6 = step_ok(s5, T0Enter)
+    assert s6.pc0 == 4 && inv_wm_fenced_mutex(s6)
+    0
+}
