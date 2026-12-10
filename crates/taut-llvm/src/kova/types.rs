@@ -643,8 +643,13 @@ pub(crate) fn infer_func_types(
         }
     }
     for ((pname, pty_name), pty) in f.params.iter().zip(f.param_types.iter()) {
-        local_tys.insert(pname.clone(), mir_ty_to_kir_scalar(*pty));
         let clean = pty_name.trim().to_string();
+        let init_scalar = if *pty == MirType::Any && !clean.is_empty() {
+            layouts.scalar_for_type_name(&clean)
+        } else {
+            mir_ty_to_kir_scalar(*pty)
+        };
+        local_tys.insert(pname.clone(), init_scalar);
         if !clean.is_empty() {
             merge_ty_name(&mut local_ty_names, pname.clone(), &clean);
         }
@@ -704,8 +709,9 @@ pub(crate) fn infer_func_types(
                         merge_ty_name(&mut val_ty_names, *dst, "Text");
                     }
                     MirInst::AllocRecord { dst, record, .. } => {
-                        val_tys.insert(*dst, KirScalar::Ptr);
-                        merge_ty_name(&mut val_ty_names, *dst, record.trim());
+                        let rclean = record.trim();
+                        val_tys.insert(*dst, layouts.scalar_for_type_name(rclean));
+                        merge_ty_name(&mut val_ty_names, *dst, rclean);
                     }
                     MirInst::AllocEnum { dst, enum_name, .. } => {
                         val_tys.insert(*dst, KirScalar::Ptr);
@@ -751,8 +757,12 @@ pub(crate) fn infer_func_types(
                         }
                     }
                     MirInst::FieldStore { dst, target, .. } => {
-                        val_tys.insert(*dst, KirScalar::Ptr);
-                        val_tys.entry(*target).or_insert(KirScalar::Ptr);
+                        let rec_sc = val_ty_names
+                            .get(target)
+                            .map(|tn| layouts.scalar_for_type_name(tn))
+                            .unwrap_or(KirScalar::Ptr);
+                        val_tys.insert(*dst, rec_sc);
+                        val_tys.entry(*target).or_insert(rec_sc);
                         if let Some(tn) = val_ty_names.get(target).cloned() {
                             merge_ty_name(&mut val_ty_names, *dst, &tn);
                         }
@@ -795,7 +805,11 @@ pub(crate) fn infer_func_types(
                         }
                         let recv_tn = val_ty_names.get(receiver).cloned();
                         if !matches!(method.as_str(), "wrapping_add" | "wrapping_sub" | "wrapping_mul" | "to_bits") {
-                            val_tys.entry(*receiver).or_insert(KirScalar::Ptr);
+                            let recv_sc = recv_tn
+                                .as_deref()
+                                .map(|tn| layouts.scalar_for_type_name(tn))
+                                .unwrap_or(KirScalar::Ptr);
+                            val_tys.entry(*receiver).or_insert(recv_sc);
                         }
                         let kt = match method.as_str() {
                             "len" | "byte_at" | "read_u16_le" | "read_u32_le" | "read_u64_le"
@@ -875,8 +889,11 @@ pub(crate) fn infer_func_types(
                             .or_insert(if *is_float { KirScalar::F64 } else { KirScalar::I64 });
                     }
                     MirInst::FieldLoad { dst, target, field, ty, .. } => {
-                        val_tys.entry(*target).or_insert(KirScalar::Ptr);
                         let target_tn = val_ty_names.get(target).map(|s| s.as_str());
+                        let rec_sc = target_tn
+                            .map(|tn| layouts.scalar_for_type_name(tn))
+                            .unwrap_or(KirScalar::Ptr);
+                        val_tys.entry(*target).or_insert(rec_sc);
                         if let Some(ftn) = layouts.field_type_name(target_tn, field) {
                             if !ftn.is_empty() {
                                 merge_ty_name(&mut val_ty_names, *dst, &ftn);

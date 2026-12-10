@@ -25,6 +25,7 @@ pub(crate) struct CallEmitCtx<'a> {
     pub(crate) val_live_local_copy: &'a BTreeSet<MirVal>,
     pub(crate) mutated_locals: &'a BTreeSet<String>,
     pub(crate) flat_pod_enabled: &'a BTreeSet<String>,
+    pub(crate) inline_pod_fields: &'a BTreeMap<MirVal, Vec<MirVal>>,
     pub(crate) inline_int_ord_cmp: bool,
     pub(crate) int_cmp_origins: &'a mut BTreeMap<MirVal, (MirVal, MirVal)>,
     pub(crate) slot_regs: &'a BTreeMap<String, (String, KirScalar)>,
@@ -56,6 +57,7 @@ pub(crate) fn emit_call_or_method(ctx: &mut CallEmitCtx<'_>, inst: &MirInst) -> 
     let val_live_local_copy = ctx.val_live_local_copy;
     let mutated_locals = ctx.mutated_locals;
     let flat_pod_enabled = ctx.flat_pod_enabled;
+    let inline_pod_fields = ctx.inline_pod_fields;
     let inline_int_ord_cmp = ctx.inline_int_ord_cmp;
     let int_cmp_origins = &mut *ctx.int_cmp_origins;
     let slot_regs = ctx.slot_regs;
@@ -206,9 +208,20 @@ pub(crate) fn emit_call_or_method(ctx: &mut CallEmitCtx<'_>, inst: &MirInst) -> 
                                 .and_then(|_| flat_pod_list_words(list_tn, opts.meta.as_ref()));
                             if let Some(nw) = flat_w {
                                 let p0 = coerce_reg(&mut body_out, &mut next_tmp, &mut used_bcast, reg_name(args[0]), emitted_tys.get(&args[0]).copied().unwrap_or(KirScalar::Ptr), KirScalar::Ptr);
-                                let v0 = coerce_reg(&mut body_out, &mut next_tmp, &mut used_bcast, reg_name(args[1]), emitted_tys.get(&args[1]).copied().unwrap_or(KirScalar::Ptr), KirScalar::Ptr);
-                                let mk = microkernels.require(&format!("__kova_mk_flat_pod_push_{}", nw));
-                                let _ = writeln!(body_out, "    {} = call.ptr<as0> @{}({}, {})", reg_name(*dst), mk, p0, v0);
+                                if let Some(fvals) = inline_pod_fields.get(&args[1]) && fvals.len() == nw {
+                                    let mut call_args = Vec::with_capacity(1 + nw);
+                                    call_args.push(p0);
+                                    for fv in fvals {
+                                        let ft = emitted_tys.get(fv).copied().unwrap_or(KirScalar::I64);
+                                        call_args.push(coerce_reg(&mut body_out, &mut next_tmp, &mut used_bcast, reg_name(*fv), ft, KirScalar::I64));
+                                    }
+                                    let mk = microkernels.require(&format!("__kova_mk_flat_pod_push_vals_{}", nw));
+                                    let _ = writeln!(body_out, "    {} = call.ptr<as0> @{}({})", reg_name(*dst), mk, call_args.join(", "));
+                                } else {
+                                    let v0 = coerce_reg(&mut body_out, &mut next_tmp, &mut used_bcast, reg_name(args[1]), emitted_tys.get(&args[1]).copied().unwrap_or(KirScalar::Ptr), KirScalar::Ptr);
+                                    let mk = microkernels.require(&format!("__kova_mk_flat_pod_push_{}", nw));
+                                    let _ = writeln!(body_out, "    {} = call.ptr<as0> @{}({}, {})", reg_name(*dst), mk, p0, v0);
+                                }
                                 emitted_tys.insert(*dst, KirScalar::Ptr);
                             } else if is_known_list_ty_name(list_tn) {
                                 let p0 = coerce_reg(&mut body_out, &mut next_tmp, &mut used_bcast, reg_name(args[0]), emitted_tys.get(&args[0]).copied().unwrap_or(KirScalar::Ptr), KirScalar::Ptr);
@@ -357,7 +370,12 @@ pub(crate) fn emit_call_or_method(ctx: &mut CallEmitCtx<'_>, inst: &MirInst) -> 
                         } else if callee == "bytes_filled" && args.len() == 2 {
                             emit_ext_call(&mut body_out, &mut next_tmp, &mut used_bcast, &mut extern_decls, &mut emitted_tys, *dst, "kova_taut_bytes_filled", &[KirScalar::I64, KirScalar::I64], KirRet::Scalar(KirScalar::Ptr), args);
                         } else if callee == "bytes_set" && args.len() == 3 {
-                            emit_ext_call(&mut body_out, &mut next_tmp, &mut used_bcast, &mut extern_decls, &mut emitted_tys, *dst, "kova_taut_index_set_i64", &[KirScalar::Ptr, KirScalar::I64, KirScalar::I64], KirRet::Scalar(KirScalar::Ptr), args);
+                            let bp = coerce_reg(&mut body_out, &mut next_tmp, &mut used_bcast, reg_name(args[0]), emitted_tys.get(&args[0]).copied().unwrap_or(KirScalar::Ptr), KirScalar::Ptr);
+                            let bi = coerce_reg(&mut body_out, &mut next_tmp, &mut used_bcast, reg_name(args[1]), emitted_tys.get(&args[1]).copied().unwrap_or(KirScalar::I64), KirScalar::I64);
+                            let bv = coerce_reg(&mut body_out, &mut next_tmp, &mut used_bcast, reg_name(args[2]), emitted_tys.get(&args[2]).copied().unwrap_or(KirScalar::I64), KirScalar::I64);
+                            let mk = microkernels.require("__kova_mk_bytes_set");
+                            let _ = writeln!(body_out, "    {} = call.ptr<as0> @{}({}, {}, {})", reg_name(*dst), mk, bp, bi, bv);
+                            emitted_tys.insert(*dst, KirScalar::Ptr);
                         } else if matches!(callee.as_str(), "chan_bounded" | "taut_chan_bounded") && args.len() == 2 {
                             emit_ext_call(&mut body_out, &mut next_tmp, &mut used_bcast, &mut extern_decls, &mut emitted_tys, *dst, "kova_taut_chan_bounded", &[KirScalar::I64, KirScalar::I64], KirRet::Scalar(KirScalar::Ptr), args);
                         } else if matches!(callee.as_str(), "chan_new" | "taut_chan_new") && args.len() == 1 {
@@ -1073,8 +1091,19 @@ pub(crate) fn emit_call_or_method(ctx: &mut CallEmitCtx<'_>, inst: &MirInst) -> 
                             let vty = val_tys.get(&args[0]).copied().unwrap_or(KirScalar::I64);
                             let upd = next_tmp("pushr");
                             if let Some(nw) = flat_w {
-                                let mk = microkernels.require(&format!("__kova_mk_flat_pod_push_{}", nw));
-                                let _ = writeln!(body_out, "    {} = call.ptr<as0> @{}({}, {})", upd, mk, rreg, reg_name(args[0]));
+                                if let Some(fvals) = inline_pod_fields.get(&args[0]) && fvals.len() == nw {
+                                    let mut call_args = Vec::with_capacity(1 + nw);
+                                    call_args.push(rreg.clone());
+                                    for fv in fvals {
+                                        let ft = emitted_tys.get(fv).copied().unwrap_or(KirScalar::I64);
+                                        call_args.push(coerce_reg(&mut body_out, &mut next_tmp, &mut used_bcast, reg_name(*fv), ft, KirScalar::I64));
+                                    }
+                                    let mk = microkernels.require(&format!("__kova_mk_flat_pod_push_vals_{}", nw));
+                                    let _ = writeln!(body_out, "    {} = call.ptr<as0> @{}({})", upd, mk, call_args.join(", "));
+                                } else {
+                                    let mk = microkernels.require(&format!("__kova_mk_flat_pod_push_{}", nw));
+                                    let _ = writeln!(body_out, "    {} = call.ptr<as0> @{}({}, {})", upd, mk, rreg, reg_name(args[0]));
+                                }
                             } else if is_known_list_ty_name(recv_tn) {
                                 match vty {
                                     KirScalar::Ptr => {

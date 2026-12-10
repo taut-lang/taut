@@ -69,6 +69,14 @@ impl MicrokernelSet {
                 "__kova_mk_list_get_f64_chk" => emit_list_get(out, name, "f64", true),
                 "__kova_mk_bytes_get_fast" => emit_bytes_get(out, name, false),
                 "__kova_mk_bytes_get_chk" => emit_bytes_get(out, name, true),
+                "__kova_mk_bytes_set" => {
+                    extern_decls.insert(
+                        "kova_taut_index_set_i64".to_string(),
+                        "extern fn @kova_taut_index_set_i64(ptr<as0>, i64, i64) -> (ptr<as0>) cc(c)"
+                            .to_string(),
+                    );
+                    emit_bytes_set(out, name);
+                }
                 "__kova_mk_list_set_i64_fast" => {
                     extern_decls.insert(
                         "kova_taut_index_set_i64".to_string(),
@@ -142,7 +150,16 @@ impl MicrokernelSet {
                     emit_list_push(out, name, "f64", "kova_taut_push_f64");
                 }
                 _ => {
-                    if let Some(rest) = name.strip_prefix("__kova_mk_flat_pod_push_")
+                    if let Some(rest) = name.strip_prefix("__kova_mk_flat_pod_push_vals_")
+                        && let Ok(nwords) = rest.parse::<usize>()
+                    {
+                        extern_decls.insert(
+                            "kova_taut_flat_pod_push".to_string(),
+                            "extern fn @kova_taut_flat_pod_push(ptr<as0>, i64, ptr<as0>) -> (ptr<as0>) cc(c)"
+                                .to_string(),
+                        );
+                        emit_flat_pod_push_vals(out, name, nwords);
+                    } else if let Some(rest) = name.strip_prefix("__kova_mk_flat_pod_push_")
                         && let Ok(nwords) = rest.parse::<usize>()
                     {
                         extern_decls.insert(
@@ -460,5 +477,169 @@ fn emit_flat_pod_set(out: &mut String, name: &str, nwords: usize, checked: bool)
              ret %r\n\
          }}",
         elem_bytes
+    );
+}
+
+fn emit_bytes_set(out: &mut String, name: &str) {
+    let _ = writeln!(
+        out,
+        "\nfn @{}(ptr<as0>, i64, i64) -> (ptr<as0>) cc(fast) {{\n\
+         entry(ptr<as0> %p, i64 %idx, i64 %val):\n\
+             %rc = load.i64 %p, align 8\n\
+             %c1 = const.i64 1\n\
+             %u1 = icmp.eq.i1 %rc, %c1\n\
+             br %u1, chk_oob(), slow()\n\
+         chk_oob():\n\
+             %c16 = const.i64 16\n\
+             %lp = ptr_add.ptr<as0> %p, %c16\n\
+             %ln = load.i64 %lp, align 8\n\
+             %ok = icmp.ult.i1 %idx, %ln\n\
+             br %ok, fast(), slow()\n\
+         fast():\n\
+             %c40 = const.i64 40\n\
+             %data = ptr_add.ptr<as0> %p, %c40\n\
+             %ep = ptr_add.ptr<as0> %data, %idx\n\
+             %b = trunc.i8 %val\n\
+             store %ep, %b, align 1\n\
+             ret %p\n\
+         slow():\n\
+             %r = call.ptr<as0> @kova_taut_index_set_i64(%p, %idx, %val)\n\
+             ret %r\n\
+         }}",
+        name
+    );
+}
+
+/// Register-passing flat-POD push microkernel (`__kova_mk_flat_pod_push_vals_<N>`):
+/// takes `N` word values directly in CPU registers so the hot fast-path writes straight into
+/// `xs.data[len]` with ZERO temporary stack slot, ZERO stack writes, and ZERO stack reloads.
+/// The cold capacity-growth slow path delegates to a tiny helper containing the stack buffer
+/// so the fast-path function stays `stack_slot`-free and 100% inlineable by Kova!
+fn emit_flat_pod_push_vals(out: &mut String, name: &str, nwords: usize) {
+    let elem_bytes = nwords * 8;
+    let slow_name = format!("__kova_mk_flat_pod_push_slow_{}", nwords);
+    let mut param_tys = vec!["ptr<as0>".to_string()];
+    let mut entry_params = vec!["ptr<as0> %p".to_string()];
+    let mut call_args = vec!["%p".to_string()];
+    for w in 0..nwords {
+        param_tys.push("i64".to_string());
+        entry_params.push(format!("i64 %f{}", w));
+        call_args.push(format!("%f{}", w));
+    }
+
+    // 1. Cold growth helper (has local `stack_slot`, intentionally not inlined into hot loops)
+    let _ = writeln!(
+        out,
+        "\nfn @{}({}) -> (ptr<as0>) cc(c) {{\n\
+         entry({}):\n\
+             %buf = stack_slot.ptr<as0> {}, align 8",
+        slow_name,
+        param_tys.join(", "),
+        entry_params.join(", "),
+        elem_bytes
+    );
+    for w in 0..nwords {
+        if w == 0 {
+            out.push_str("    store %buf, %f0, align 8\n");
+        } else {
+            let _ = writeln!(
+                out,
+                "    %so_{w} = const.i64 {off}\n\
+                     %sp_{w} = ptr_add.ptr<as0> %buf, %so_{w}\n\
+                     store %sp_{w}, %f{w}, align 8",
+                w = w,
+                off = w * 8
+            );
+        }
+    }
+    let _ = writeln!(
+        out,
+        "    %eb_s = const.i64 {}\n\
+             %r = call.ptr<as0> @kova_taut_flat_pod_push(%p, %eb_s, %buf)\n\
+             ret %r\n\
+         }}",
+        elem_bytes
+    );
+
+    // 2. Stack-slot-free `cc(fast)` fast-path microkernel (inlined straight into caller loop!)
+    let mul_cap_ir = if nwords.is_power_of_two() {
+        format!(
+            "    %sh_w = const.i64 {}\n    %need = shl.i64 %nln, %sh_w",
+            nwords.trailing_zeros()
+        )
+    } else {
+        format!(
+            "    %nw = const.i64 {}\n    %need = mul.nsw.i64 %nln, %nw",
+            nwords
+        )
+    };
+    let mul_off_ir = if elem_bytes.is_power_of_two() {
+        format!(
+            "    %sh_b = const.i64 {}\n    %boff = shl.i64 %ln2, %sh_b",
+            elem_bytes.trailing_zeros()
+        )
+    } else {
+        format!(
+            "    %eb = const.i64 {}\n    %boff = mul.nsw.i64 %ln2, %eb",
+            elem_bytes
+        )
+    };
+    let _ = writeln!(
+        out,
+        "\nfn @{}({}) -> (ptr<as0>) cc(fast) {{\n\
+         entry({}):\n\
+             %rc = load.i64 %p, align 8\n\
+             %c1 = const.i64 1\n\
+             %u1 = icmp.eq.i1 %rc, %c1\n\
+             br %u1, chk_cap(), slow()\n\
+         chk_cap():\n\
+             %c16 = const.i64 16\n\
+             %lp = ptr_add.ptr<as0> %p, %c16\n\
+             %ln = load.i64 %lp, align 8\n\
+             %c24 = const.i64 24\n\
+             %cp = ptr_add.ptr<as0> %p, %c24\n\
+             %cap = load.i64 %cp, align 8\n\
+             %nln = add.nsw.i64 %ln, %c1\n\
+         {}\n\
+             %room = icmp.sle.i1 %need, %cap\n\
+             br %room, fast(%ln), slow()\n\
+         fast(i64 %ln2):\n\
+             %c64 = const.i64 64\n\
+             %data = ptr_add.ptr<as0> %p, %c64\n\
+         {}\n\
+             %dst = ptr_add.ptr<as0> %data, %boff",
+        name,
+        param_tys.join(", "),
+        entry_params.join(", "),
+        mul_cap_ir,
+        mul_off_ir
+    );
+    for w in 0..nwords {
+        if w == 0 {
+            out.push_str("    store %dst, %f0, align 8\n");
+        } else {
+            let _ = writeln!(
+                out,
+                "    %wo_{w} = const.i64 {off}\n\
+                     %dp_{w} = ptr_add.ptr<as0> %dst, %wo_{w}\n\
+                     store %dp_{w}, %f{w}, align 8",
+                w = w,
+                off = w * 8
+            );
+        }
+    }
+    let _ = writeln!(
+        out,
+        "    %c16_f = const.i64 16\n\
+             %lp_f = ptr_add.ptr<as0> %p, %c16_f\n\
+             %nln_f = add.nsw.i64 %ln2, %c1\n\
+             store %lp_f, %nln_f, align 8\n\
+             ret %p\n\
+         slow():\n\
+             %r = call.ptr<as0> @{}({})\n\
+             ret %r\n\
+         }}",
+        slow_name,
+        call_args.join(", ")
     );
 }

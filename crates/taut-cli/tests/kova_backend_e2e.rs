@@ -1202,8 +1202,14 @@ pub fn main() Int {
     let kir = fs::read_to_string(&kir_path).expect("read pod_facts.kir");
     assert!(
         kir.contains("@kova_taut_flat_pod_list_new")
-            && kir.contains("@__kova_mk_flat_pod_push_3"),
+            && (kir.contains("@__kova_mk_flat_pod_push_vals_3")
+                || kir.contains("@__kova_mk_flat_pod_push_3")),
         "expected unboxed flat-POD list & merged microkernel push in KIR:\n{}",
+        kir
+    );
+    assert!(
+        !kir.contains(" = freeze."),
+        "expected zero redundant `freeze` copy instructions in KIR:\n{}",
         kir
     );
     assert!(
@@ -1250,6 +1256,175 @@ pub fn main() Int {
         .unwrap_or("")
         .to_string();
     assert_eq!(kline, lline, "Kova vs LLVM parity mismatch on flat-POD + inline containers");
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn cli_kova_ssa_diamond_unboxed_scalar_rec_dead_return_and_field_reclaim() {
+    if taut_llvm::kova::find_kova_binary().is_err() {
+        return;
+    }
+    let dir = temp_dir("kova_ssa_opt");
+    let src_path = dir.join("ssa_opt_check.taut");
+    let kir_path = dir.join("ssa_opt_check.kir");
+    let kova_bin = dir.join("ssa_opt_kova");
+    let llvm_bin = dir.join("ssa_opt_llvm");
+    fs::write(
+        &src_path,
+        r#"
+record Counter {
+    state Int
+}
+
+impl Counter {
+    pub pure fn new(s Int) Counter {
+        Counter { state = s }
+    }
+    pub pure fn step(inout self) Int {
+        let nxt = self.state.wrapping_add(17)
+        mutate self { self.state = nxt }
+        nxt
+    }
+}
+
+record Holder {
+    buf List[Int]
+}
+
+impl Holder {
+    pub pure fn reset(inout self, n Int) Option[Int] {
+        var fresh = List.filled(n, 7)
+        fresh[0] = n
+        mutate self { self.buf = fresh }
+        Some(n)
+    }
+}
+
+pure fn sort3_branchless(inout xs List[Int]) {
+    if len(xs) < 3 {
+        return
+    }
+    var a = xs[0]
+    var b = xs[1]
+    var c = xs[2]
+    if b < a {
+        let t = a
+        a = b
+        b = t
+    }
+    if c < a {
+        let t = a
+        a = c
+        c = t
+    }
+    if c < b {
+        let t = b
+        b = c
+        c = t
+    }
+    xs[0] = a
+    xs[1] = b
+    xs[2] = c
+}
+
+pub fn main() Int {
+    var ctr = Counter.new(10)
+    var acc = 0
+    var i = 0
+    while i < 8 {
+        acc = acc.wrapping_add(ctr.step())
+        i += 1
+    }
+    var h = Holder { buf = List.filled(4, 1) }
+    discard h.reset(6)
+    var xs = [9, 2, 5]
+    sort3_branchless(xs)
+    let out = acc + h.buf[0] + h.buf[1] + xs[0] * 100 + xs[1] * 10 + xs[2]
+    print(out)
+    0
+}
+"#,
+    )
+    .expect("write ssa_opt_check.taut");
+
+    let kb = Command::new(taut_bin())
+        .env("TAUT_NO_CACHE", "1")
+        .args([
+            "build",
+            src_path.to_str().unwrap(),
+            "--backend",
+            "kova",
+            "--opt",
+            "O2",
+            "--emit-kir",
+            kir_path.to_str().unwrap(),
+            "-o",
+            kova_bin.to_str().unwrap(),
+        ])
+        .output()
+        .expect("build ssa_opt_check with kova");
+    assert!(
+        kb.status.success(),
+        "kova ssa_opt_check build failed:\n{}\n{}",
+        String::from_utf8_lossy(&kb.stdout),
+        String::from_utf8_lossy(&kb.stderr)
+    );
+
+    let kir = fs::read_to_string(&kir_path).expect("read ssa_opt_check.kir");
+    assert!(
+        kir.contains("select.i64"),
+        "expected branchless KIR `select.i64` diamond if-conversion in KIR:\n{}",
+        kir
+    );
+    assert!(
+        kir.contains("fn @taut_fn___m__Counter__new(i64) -> (i64)"),
+        "expected 1-word `Counter` record unboxed to pure `i64` in KIR:\n{}",
+        kir
+    );
+    assert!(
+        !kir.contains(" = freeze."),
+        "expected zero redundant `freeze` instructions in KIR:\n{}",
+        kir
+    );
+    // `Holder.reset` returns `Option[Int]` which is discarded by `main`, AND replaces `self.buf`
+    // with a fresh list -> expect zero `kova_taut_alloc_words` inside `reset` and `rc_dec` of old `self.buf`!
+    let reset_idx = kir.find("fn @taut_fn___m__Holder__reset").expect("Holder.reset in KIR");
+    let reset_end = kir[reset_idx..].find("\n}\n").map(|o| reset_idx + o + 3).unwrap_or(kir.len());
+    let reset_kir = &kir[reset_idx..reset_end];
+    assert!(
+        !reset_kir.contains("@kova_taut_alloc_words"),
+        "expected dead-return `Some(n)` allocation elided in `Holder.reset`:\n{}",
+        reset_kir
+    );
+    assert!(
+        reset_kir.contains("@kova_taut_rc_dec"),
+        "expected old `self.buf` reclaimed via `@kova_taut_rc_dec` in `Holder.reset`:\n{}",
+        reset_kir
+    );
+
+    let lb = Command::new(taut_bin())
+        .env("TAUT_NO_CACHE", "1")
+        .args([
+            "build",
+            src_path.to_str().unwrap(),
+            "--backend",
+            "llvm",
+            "--opt",
+            "O2",
+            "-o",
+            llvm_bin.to_str().unwrap(),
+        ])
+        .output()
+        .expect("build ssa_opt_check with llvm");
+    assert!(lb.status.success(), "llvm build failed");
+
+    let krun = Command::new(&kova_bin).output().expect("run kova ssa_opt_check");
+    let lrun = Command::new(&llvm_bin).output().expect("run llvm ssa_opt_check");
+    assert!(krun.status.success() && lrun.status.success());
+    let kline = String::from_utf8_lossy(&krun.stdout).lines().next().unwrap_or("").to_string();
+    let lline = String::from_utf8_lossy(&lrun.stdout).lines().next().unwrap_or("").to_string();
+    assert_eq!(kline, lline, "Kova vs LLVM parity mismatch on ssa_opt_check");
 
     let _ = fs::remove_dir_all(&dir);
 }

@@ -1449,3 +1449,176 @@ pub(crate) fn compute_borrowed_flat_loads(
     }
     borrowed
 }
+
+/// Emit the outgoing KIR terminator for a fused `BlockChain` (override jump, jump-table `switch`,
+/// `jmp`, `br`, `ret` with scope-exit frees, or `unreachable`).
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn emit_chain_terminator(
+    body_out: &mut String,
+    next_tmp: &mut dyn FnMut(&str) -> String,
+    used_bcast: &mut bool,
+    extern_decls: &mut BTreeMap<String, String>,
+    switches: &mut usize,
+    chain: &super::ssa_opt::BlockChain,
+    switch_plans: &BTreeMap<taut_mir::BlockId, SwitchPlan>,
+    blk_by_id: &BTreeMap<taut_mir::BlockId, &taut_mir::BasicBlock>,
+    val_tys: &BTreeMap<MirVal, KirScalar>,
+    emitted_tys: &BTreeMap<MirVal, KirScalar>,
+    slot_regs: &BTreeMap<String, (String, KirScalar)>,
+    exit_free_lists: &BTreeSet<String>,
+    sig_ret: KirRet,
+) {
+    let tail_blk = blk_by_id[&chain.tail_block];
+    if let Some(ov_target) = chain.override_jump {
+        let _ = writeln!(body_out, "    jmp {}()", blk_label(ov_target));
+    } else if let Some(sp) = switch_plans.get(&chain.tail_block) {
+        let sreg = coerce_reg(
+            body_out,
+            &mut |p| next_tmp(p),
+            used_bcast,
+            reg_name(sp.scrut),
+            emitted_tys.get(&sp.scrut).copied().unwrap_or(KirScalar::I64),
+            KirScalar::I64,
+        );
+        let case_parts: Vec<String> = sp
+            .cases
+            .iter()
+            .map(|(cv, tb)| format!("{} => {}()", cv, blk_label(*tb)))
+            .collect();
+        let _ = writeln!(
+            body_out,
+            "    switch {}, {}(), [{}]",
+            sreg,
+            blk_label(sp.default_bb),
+            case_parts.join(", ")
+        );
+        *switches += 1;
+    } else {
+        match &tail_blk.term {
+            MirTerminator::Jump { target, args } => {
+                let tparams = blk_by_id.get(target).map(|b| &b.params);
+                let mut a = Vec::with_capacity(args.len());
+                for (ai, v) in args.iter().enumerate() {
+                    let have = emitted_tys.get(v).copied().unwrap_or(KirScalar::I64);
+                    let want = tparams
+                        .and_then(|ps| ps.get(ai))
+                        .and_then(|p| val_tys.get(&p.val).copied())
+                        .unwrap_or(have);
+                    a.push(coerce_reg(
+                        body_out,
+                        &mut |p| next_tmp(p),
+                        used_bcast,
+                        reg_name(*v),
+                        have,
+                        want,
+                    ));
+                }
+                let _ = writeln!(body_out, "    jmp {}({})", blk_label(*target), a.join(", "));
+            }
+            MirTerminator::Branch {
+                cond,
+                then_bb,
+                then_args,
+                else_bb,
+                else_args,
+            } => {
+                let creg = coerce_reg(
+                    body_out,
+                    &mut |p| next_tmp(p),
+                    used_bcast,
+                    reg_name(*cond),
+                    emitted_tys.get(cond).copied().unwrap_or(KirScalar::I1),
+                    KirScalar::I1,
+                );
+                let tparams = blk_by_id.get(then_bb).map(|b| &b.params);
+                let mut ta = Vec::with_capacity(then_args.len());
+                for (ai, v) in then_args.iter().enumerate() {
+                    let have = emitted_tys.get(v).copied().unwrap_or(KirScalar::I64);
+                    let want = tparams
+                        .and_then(|ps| ps.get(ai))
+                        .and_then(|p| val_tys.get(&p.val).copied())
+                        .unwrap_or(have);
+                    ta.push(coerce_reg(
+                        body_out,
+                        &mut |p| next_tmp(p),
+                        used_bcast,
+                        reg_name(*v),
+                        have,
+                        want,
+                    ));
+                }
+                let eparams = blk_by_id.get(else_bb).map(|b| &b.params);
+                let mut ea = Vec::with_capacity(else_args.len());
+                for (ai, v) in else_args.iter().enumerate() {
+                    let have = emitted_tys.get(v).copied().unwrap_or(KirScalar::I64);
+                    let want = eparams
+                        .and_then(|ps| ps.get(ai))
+                        .and_then(|p| val_tys.get(&p.val).copied())
+                        .unwrap_or(have);
+                    ea.push(coerce_reg(
+                        body_out,
+                        &mut |p| next_tmp(p),
+                        used_bcast,
+                        reg_name(*v),
+                        have,
+                        want,
+                    ));
+                }
+                let _ = writeln!(
+                    body_out,
+                    "    br {}, {}({}), {}({})",
+                    creg,
+                    blk_label(*then_bb),
+                    ta.join(", "),
+                    blk_label(*else_bb),
+                    ea.join(", ")
+                );
+            }
+            MirTerminator::Return(opt_val) => {
+                let emit_exit_frees = |out: &mut String,
+                                       nt: &mut dyn FnMut(&str) -> String,
+                                       ext: &mut BTreeMap<String, String>| {
+                    if !exit_free_lists.is_empty() {
+                        ext.insert(
+                            "kova_taut_rc_dec".to_string(),
+                            "extern fn @kova_taut_rc_dec(ptr<as0>) -> () cc(c)".to_string(),
+                        );
+                        for lname in exit_free_lists {
+                            if let Some((sreg, _)) = slot_regs.get(lname) {
+                                let fp = nt("freep");
+                                let _ = writeln!(out, "    {} = load.ptr<as0> {}, align 8", fp, sreg);
+                                let _ = writeln!(out, "    call.void @kova_taut_rc_dec({})", fp);
+                            }
+                        }
+                    }
+                };
+                match sig_ret {
+                    KirRet::Void => {
+                        emit_exit_frees(body_out, next_tmp, extern_decls);
+                        let _ = writeln!(body_out, "    ret");
+                    }
+                    KirRet::Scalar(want_s) => {
+                        if let Some(rv) = opt_val {
+                            let have = emitted_tys.get(rv).copied().unwrap_or(want_s);
+                            let rco = coerce_reg(
+                                body_out,
+                                &mut |p| next_tmp(p),
+                                used_bcast,
+                                reg_name(*rv),
+                                have,
+                                want_s,
+                            );
+                            emit_exit_frees(body_out, next_tmp, extern_decls);
+                            let _ = writeln!(body_out, "    ret {}", rco);
+                        } else {
+                            let _ = writeln!(body_out, "    trap 2");
+                        }
+                    }
+                }
+            }
+            MirTerminator::Unreachable => {
+                let _ = writeln!(body_out, "    unreachable");
+            }
+        }
+    }
+}
