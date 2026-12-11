@@ -131,6 +131,7 @@ pub fn verify_mir_fn(f: &MirFunction) -> Result<(), Vec<MirVerifyError>> {
     // 3. Collect unique SSA definitions `(block_idx, pos, MirType)` across reachable blocks.
     //    Block parameters have `pos = 0`; instruction `ii` has `pos = ii + 1`.
     let mut defs: BTreeMap<MirVal, (usize, usize, MirType)> = BTreeMap::new();
+    let mut const_int_vals: BTreeSet<MirVal> = BTreeSet::new();
     for (bi, bb) in f.blocks.iter().enumerate() {
         if !reachable[bi] {
             continue;
@@ -145,6 +146,9 @@ pub fn verify_mir_fn(f: &MirFunction) -> Result<(), Vec<MirVerifyError>> {
             }
         }
         for (ii, inst) in bb.insts.iter().enumerate() {
+            if let MirInst::ConstInt { dst, .. } = inst {
+                const_int_vals.insert(*dst);
+            }
             if let Some((dst, base_ty)) = inst_def(inst) {
                 let ty = f
                     .val_types
@@ -213,7 +217,9 @@ pub fn verify_mir_fn(f: &MirFunction) -> Result<(), Vec<MirVerifyError>> {
                     let bad_u64 = if op == "Shr" {
                         lty == MirType::UInt64
                     } else if matches!(op.as_str(), "Lt" | "Le" | "Gt" | "Ge" | "Div" | "Mod") {
-                        lty == MirType::UInt64 || rty == MirType::UInt64
+                        lty == MirType::UInt64
+                            || (rty == MirType::UInt64
+                                && (lty == MirType::Any || const_int_vals.contains(lhs)))
                     } else {
                         false
                     };

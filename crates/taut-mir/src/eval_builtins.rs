@@ -215,6 +215,11 @@ pub(crate) fn try_eval_builtin_call(
             MirValue::Int(n) => Ok(Some(MirValue::Float((*n as f32) as f64))),
             other => Err(format!("`float_to_f32` expects Float, got {:?}", other)),
         },
+        "f32_to_f64" if args.len() == 1 => match &args[0] {
+            MirValue::Float(x) => Ok(Some(MirValue::Float((*x as f32) as f64))),
+            MirValue::Int(n) => Ok(Some(MirValue::Float((*n as f32) as f64))),
+            other => Err(format!("`f32_to_f64` expects Float32, got {:?}", other)),
+        },
         "float_to_int" if args.len() == 1 => match &args[0] {
             MirValue::Float(x) => Ok(Some(MirValue::Int(*x as i64))),
             other => Err(format!("`float_to_int` expects Float, got {:?}", other)),

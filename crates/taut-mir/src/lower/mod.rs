@@ -287,13 +287,11 @@ impl<'a> FnLowerer<'a> {
             } else {
                 MirType::Int
             }
-        } else if self.val_is_int_lit.contains(&l) && r_ty.is_int_like() && r_ty != MirType::Int {
+        } else if self.val_is_int_lit.contains(&l) && r_ty.is_int_like() {
             r_ty
-        } else if self.val_is_int_lit.contains(&r) && l_ty.is_int_like() && l_ty != MirType::Int {
+        } else if l_ty.is_int_like() {
             l_ty
-        } else if l_ty.is_int_like() && l_ty != MirType::Int {
-            l_ty
-        } else if r_ty.is_int_like() && r_ty != MirType::Int {
+        } else if r_ty.is_int_like() {
             r_ty
         } else {
             l_ty.unify(r_ty)
@@ -302,18 +300,25 @@ impl<'a> FnLowerer<'a> {
 
     pub(crate) fn unify_merge_vals_ty(&self, vals: &[MirVal]) -> MirType {
         let mut acc = MirType::Any;
+        let mut acc_is_int_lit = false;
         for &v in vals {
             let vt = self.val_ty(v);
+            let v_is_lit = self.val_is_int_lit.contains(&v);
             if acc == MirType::Any {
                 acc = vt;
+                acc_is_int_lit = vt == MirType::Int && v_is_lit;
             } else if vt == MirType::Any {
                 continue;
-            } else if acc == MirType::Int && vt.is_int_like() && vt != MirType::Int {
-                acc = vt;
-            } else if vt == MirType::Int && acc.is_int_like() && acc != MirType::Int {
-                continue;
+            } else if acc.is_int_like() && vt.is_int_like() {
+                if acc_is_int_lit && vt != MirType::Int {
+                    acc = vt;
+                    acc_is_int_lit = false;
+                } else if acc_is_int_lit && !v_is_lit {
+                    acc_is_int_lit = false;
+                }
             } else {
                 acc = acc.unify(vt);
+                acc_is_int_lit = false;
             }
         }
         acc

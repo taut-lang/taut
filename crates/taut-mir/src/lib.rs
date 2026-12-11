@@ -639,6 +639,7 @@ pub fn check_mir_exec_eligibility_for_entries<S: AsRef<str>>(
                                     | "u64_to_f32"
                                     | "u64_to_f64"
                                     | "float_to_f32"
+                                    | "f32_to_f64"
                                     | "float_to_uint"
                                     | "parse_int"
                                     | "float_is_finite"
