@@ -2,6 +2,27 @@
 
 All notable changes to **Taut** are documented in this file.
 
+## [v0.6.1] — 2026-12-11
+
+Multi-platform release fix, Pure-Taut runtime Phase 5 expansion (`D-40`), 4-way Wasm32 memory MIR convergence & `H15 <= 2,400` ratchet (`D-41`), 11-theorem Lean 4 Core Taut metatheory (`D-42`), O(Δ) SMT cache speedup, and full 9-target PR release gate (PR #219).
+
+### Highlights
+- **Pure-Taut Verified Runtime Phase 5 (`D-40`, 176 → 211+ Exports) & Shared Kova Runtime**:
+  - Added 35 verified Pure-Taut C-ABI exports (`perceus_core.taut` +4 FIP reuse/CoW, `async_core.taut` 5 Stackless AsyncFrame exports, `gpu_host_core.taut` 26 GPU host & O(1) F16/FMA codecs) for **211+ Pure-Taut runtime functions** (12/12 cross-arch compiles, ASan+UBSan+TSan `live=0`, `1.02×` latency / `1.01×` size).
+  - Unified `--backend kova` (`crates/taut-llvm/src/kova/driver.rs`) to link the exact same verified `taut_rt_core_abi.ll` + `taut_rt_pal_<os>.ll` as LLVM AOT.
+- **Single-Source MIR Convergence & `H15 <= 2,400` Ratchet (`D-41`)**:
+  - Implemented `MirInst::{AddrOfLocal, MemLoad, MemStore}` directly in `crates/taut-wasm/src/wasm_general/mir_lower.rs` for 4-way bit-exact parity across MIR, Cranelift JIT, LLVM AOT `-O2`, and Standalone Wasm32 Direct on V8 (`0` AST fallback).
+  - Promoted `Stmt::Phase` to full MIR + M5 (`Stmt` 100%, `Wasm Direct` 93.8%, `PARTIAL` reduced `120 → 115`).
+  - Decomposed all 11 workspace `.rs` files exceeding 2,400 lines into cohesive submodules and tightened `H15:arch-monolith` to **`<= 2,400`** LOC.
+- **Extended Lean 4 Core Taut Metatheory (`D-42`, 9 → 11 Theorems, 0 `sorry`) & Upgraded `taut skill`**:
+  - Added mechanized `StateMachine` inductive invariant + zero-byte ghost-erasure bisimulation (`0` axioms) and `Biased-RC` ownership, irreversible promotion & exact-once-free soundness in `proofs/lean4/CoreTautSoundness.lean` (11/11 live Lean 4.36.0 machine-checked).
+  - Upgraded all 4 embedded Vericoding agent skills (`taut skill`) to `v0.6.1` (`D-26`–`D-42`, `--strict-overflow --mir-verify`, `--export-lean4`, `--backend kova`, `taut receipt`).
+- **Multi-Platform Release, CI & Performance Fixes**:
+  - Fixed 32-bit Windows x86 (`i686-pc-windows-msvc`) unresolved `_Interlocked*64` externals in `crates/taut-rt-src/c/taut_systems_core.c`, restoring 9/9 green multi-platform release builds (`.tar.gz`, `.zip`, `.deb`, `.rpm`).
+  - Enabled full 9-target Release build verification on every PR in `.github/workflows/release.yml`.
+  - Converted SMT VC disk cache persistence (`crates/taut-prove/src/smt/mod.rs`) from O(N²) full-file rewrites to O(Δ) append-only persistence (7.6× speedup on `ast_mir_lowering_audit`).
+  - Added once-per-process macOS ThinLTO linker compatibility probing in `crates/taut-llvm/src/llvm_aot/driver.rs`, aligned SplitMix64/FNV wrapping arithmetic in 4 CPU benchmarks, and refreshed `benchmarks/latest_perf.json` (**0.942× vs C, 0.936× vs Rust, 0.552× vs Go, 34.7 KB median**) & website charts.
+
 ## [v0.6.0] — 2026-12-11
 
 Major formal-verification, pure-Taut runtime, language ergonomics, single-source MIR, and multi-backend codegen release spanning **41 merged PRs (#178–#218)** plus **full-language Kova native backend integration**: **176 verified Pure-Taut runtime C-ABI functions (`D-32`–`D-36c`)** replacing legacy C11 glue at **0.90×–0.97× latency** and **2.16× faster Float16**, **zero-split-brain Lean 4 live proof export + 9-theorem mechanized Core Taut metatheory (`0 sorry`, `0 custom axioms`, `D-32`/`D-33`/`D-38`)**, **150-task Industry Verification Corpus (`253/253 = 100%` SV-COMP score, `0 WrongTrue`) + Official SV-COMP 2,027-task evaluator (`+254`, `100.00%` precision)**, **Anneal-inspired Two-Surface Verification Receipts & TCB Boundary (`H16`, `D-24`)**, **Go-style Pure Directory-as-Package (`D-26`)**, **`pack_bits` + `quote match_arms` + `@derive(FromRepr, Name)` + `@ffi.repr(IntTy)` + complete `const`-pattern `match` (`D-27`)**, **4-backend Single-Source `taut-mir` convergence + width-typed raw memory MIR (`D-25`/`D-37`)**, **11-family 5/6-way deep differential & `abi-cafe` C-ABI fuzzing (`D-29`–`D-31`/`D-38`/`D-39`)**, **3-node k3s Jepsen Raft chaos / Windows MSVC / Linux `io_uring` validation**, and **optional full-language Kova backend (`--backend kova` / `--emit-kir` / static `libkova.a`) with compile-time KIR MVS/RC soundness validation**.

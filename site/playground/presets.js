@@ -756,8 +756,8 @@ pub fn add_succ_right(a Int, b Int)
     title: "pack_bits & Comptime Match (v0.6)",
     pillar: "Systems & Metaprogramming",
     defaultAction: "run",
-    description: "v0.6.0 systems showcase: zero-alloc `@ffi.repr(UInt8)` unit enum + `@derive(FromRepr, Name)` + `pack_bits[UInt32]` 100% L0Fast mutual-inverse proofs + `comptime for` exhaustive match arms.",
-    source: `// v0.6.0 Systems & Metaprogramming Showcase (100% L0Fast in-browser — ZERO Z3!)
+    description: "v0.6.1 systems showcase: zero-alloc `@ffi.repr(UInt8)` unit enum + `@derive(FromRepr, Name)` + `pack_bits[UInt32]` 100% L0Fast mutual-inverse proofs + `comptime for` exhaustive match arms.",
+    source: `// v0.6.1 Systems & Metaprogramming Showcase (100% L0Fast in-browser — ZERO Z3!)
 // Try overlapping two bitfields (e.g. 12..10: flag) or dropping an entry from OP_CYCLES!
 
 import std.ffi

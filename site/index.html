@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="description" content="Taut v0.6.0 is a zero-GC systems, GPU, and AI programming language with progressive formal verification, a 211-export Pure-Taut verified runtime, 11-theorem 0-sorry Lean 4 metatheory, 253/253 SV-COMP benchmarks, and single-source MIR across Cranelift JIT, LLVM AOT, Wasm32, Kova, and 6 GPU backends.">
+  <meta name="description" content="Taut v0.6.1 is a zero-GC systems, GPU, and AI programming language with progressive formal verification, a 211-export Pure-Taut verified runtime, 11-theorem 0-sorry Lean 4 metatheory, 253/253 SV-COMP benchmarks, and single-source MIR across Cranelift JIT, LLVM AOT, Wasm32, Kova, and 6 GPU backends.">
   <meta name="theme-color" content="#f8f7f3">
   <title>Taut — Code-as-Verification Systems, GPU &amp; AI Language</title>
   <link rel="icon" href="./mark.png" type="image/png">
@@ -49,7 +49,7 @@
     <section class="hero">
       <div class="container hero-inner">
         <div class="hero-copy">
-          <p class="eyebrow" data-zh="v0.6.0 · 代码即验证的系统、GPU 与 AI 编程语言 · Taut（饕餮）">v0.6.0 &middot; Code-as-Verification Systems Language</p>
+          <p class="eyebrow" data-zh="v0.6.1 · 代码即验证的系统、GPU 与 AI 编程语言 · Taut（饕餮）">v0.6.1 &middot; Code-as-Verification Systems Language</p>
           <h1 data-zh="像日常代码一样书写。<br>在运行前由机器<br><em>严格证明。</em>">Ordinary code.<br>Machine-checked<br><em>before runtime.</em></h1>
           <p class="hero-summary" data-zh="Taut（中文名：<strong>饕餮</strong>）在一个编译器中统一了零 GC 系统性能（211 项纯 Taut 验证运行时导出，LLVM AOT 与 Kova 共享）、6 后端单源码 GPU 内核与渐进式形式化验证（150 项行业基准 253/253 零假阳性 + 11 定理 0-<code>sorry</code> Lean 4 实时导出）。日常开发零额外心智负担——按需引入精化类型、可执行 <code>StateMachine</code> 模型检测、SHA-256 审查凭证与零字节擦除 <code>ghost</code> 证明，全部共享同一份 <code>taut-mir</code>。">Taut unifies zero-GC systems performance (211 verified Pure-Taut runtime exports shared across LLVM AOT &amp; Kova), 6-backend single-source GPU kernels, and industry-evaluated formal verification (253/253 SV-COMP + 11-theorem 0-<code>sorry</code> Lean 4) in one compiler. Write clean everyday code with zero ceremony &mdash; then opt into refinement types, <code>pack_bits</code> codecs, executable <code>StateMachine</code> model checking, and SHA-256 verification receipts on the exact same <code>taut-mir</code> that compiles to native machine code.</p>
           <p class="hero-etymology" data-zh="<strong>为什么叫 <em>Taut</em>（饕餮）？</strong> 英文 <em>taut</em> 意为“紧绷、零松弛”（无 GC、C -O3 级性能），也是 <em>tautology</em>（永真式：不变量在所有可达状态下恒为真）的缩写；中文补充名<strong>饕餮</strong>（<em>Tāotiè</em>）取其谐音与“吞吐万象、稳如磐石”之意。默认统一使用英文名 <strong>Taut</strong>。"><strong>Why <em>Taut</em>?</strong> <em>Tight, zero-slack execution</em> (no GC, C-class speed) &mdash; and short for <em>tautology</em> (invariants proved true in every reachable state). Chinese name: <strong>饕餮</strong> (<em>Tāotiè</em>; default name: <strong>Taut</strong>).</p>
@@ -59,7 +59,7 @@
             <a class="button button-ghost" href="./spec/" data-zh="语言规范">Language Spec</a>
           </div>
           <p class="hero-meta">
-            v0.6.0 &middot; MIT licensed <span class="dot" aria-hidden="true"></span>
+            v0.6.1 &middot; MIT licensed <span class="dot" aria-hidden="true"></span>
             211 Pure-Taut RT exports <span class="dot" aria-hidden="true"></span>
             253/253 SV-COMP &middot; 0-sorry Lean 4 <span class="dot" aria-hidden="true"></span>
             Stage-3/4 self-hosted
@@ -180,7 +180,7 @@
           </article>
         </div>
 
-        <div class="stats-strip" aria-label="Taut v0.6.0 key engineering metrics">
+        <div class="stats-strip" aria-label="Taut v0.6.1 key engineering metrics">
           <div class="stat-box"><strong>253 / 253</strong><span>150 industry verification tasks (<code>0 WrongTrue</code>) + 2,027 Official SV-COMP tasks (<code>+254</code>, 100% precision)</span></div>
           <div class="stat-box"><strong>211 Exports</strong><span>Verified Pure-Taut runtime C-ABI shared by LLVM &amp; Kova (<code>2.16&times;</code> Float16, 31/31 Lean 4)</span></div>
           <div class="stat-box"><strong>0 sorry</strong><span>11-theorem Core Taut Lean 4 metatheory + live <code>--export-lean4</code> Hoare loop &amp; bitpack proofs</span></div>

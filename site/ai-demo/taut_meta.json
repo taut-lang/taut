@@ -1,5 +1,5 @@
 {
-  "compiler_version": "taut 0.6.0",
+  "compiler_version": "taut 0.6.1",
   "wasm_bytes": 85106,
   "wasm_mjs_bytes": 9827,
   "wgsl_bytes": 25539,
