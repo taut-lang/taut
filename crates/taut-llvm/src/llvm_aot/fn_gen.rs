@@ -103,6 +103,8 @@ impl<'a> LlvmFnGen<'a> {
             cur_fn_preemptible: false,
             async_preempt_ctx: None,
             cur_fn_name: String::new(),
+            cur_fn_musttail: false,
+            cur_fn_param_count: 0,
             source_files: &[],
             drop_tags: &EMPTY_DROP_TAGS,
             has_drops: false,
@@ -115,6 +117,105 @@ impl<'a> LlvmFnGen<'a> {
             target_cpu_attr: false,
             terminated: false,
         }
+    }
+
+    pub(super) fn try_emit_musttail_call_ret(&mut self, expr: &Expr) -> Result<bool, String> {
+        if !self.cur_fn_musttail
+            || self.sret_out.is_some()
+            || self.opt_unboxed_ret
+            || self.active_arena_mark.is_some()
+            || self.trace_active
+        {
+            return Ok(false);
+        }
+        let ExprKind::Call { callee, args } = &expr.kind else {
+            return Ok(false);
+        };
+        let ExprKind::Ident(fname) = &callee.kind else {
+            return Ok(false);
+        };
+        if args.len() != self.cur_fn_param_count
+            || self.extern_fns.contains_key(fname)
+            || self.syscall_map.contains_key(fname)
+            || self.sret_pod_fns.contains_key(fname)
+            || self.opt_unboxed_fns.contains(fname)
+            || self.var_ptrs.contains_key(fname)
+        {
+            return Ok(false);
+        }
+        let Some(meta) = self.fn_metas.get(fname).cloned() else {
+            return Ok(false);
+        };
+        if meta.params_inout.len() != args.len() || meta.returns_rc != self.fn_returns_rc {
+            return Ok(false);
+        }
+        // Every `inout` argument must be a direct pass-through of a caller `inout` parameter
+        // (never an `alloca` pointer from the current stack frame, which LLVM `musttail` forbids).
+        for (idx, a) in args.iter().enumerate() {
+            if meta.params_inout[idx] {
+                match &a.value.kind {
+                    ExprKind::Ident(vname) if self.inout_vars.contains(vname) => {}
+                    _ => return Ok(false),
+                }
+            }
+        }
+        // Perceus soundness gate: if caller has any pending owned RC locals/temps to drop,
+        // only emit `musttail` when all value arguments are non-RC scalars (otherwise a
+        // borrowed RC arg could be freed by pre-call cleanup before the callee reads it).
+        let has_pending_rc_cleanup = self.rc_scopes.iter().any(|s| !s.is_empty())
+            || self.temp_rc_scopes.iter().any(|s| !s.is_empty())
+            || self.stack_rc_scopes.iter().any(|s| !s.is_empty());
+        if has_pending_rc_cleanup {
+            for (idx, a) in args.iter().enumerate() {
+                if !meta.params_inout[idx] {
+                    let aty = self.infer_expr_type(&a.value);
+                    if self.type_is_rc(&aty) {
+                        return Ok(false);
+                    }
+                }
+            }
+        }
+
+        let mut arg_regs: Vec<String> = Vec::with_capacity(args.len());
+        let mut arg_temps: Vec<String> = Vec::new();
+        for (idx, a) in args.iter().enumerate() {
+            if meta.params_inout[idx] {
+                if let ExprKind::Ident(vname) = &a.value.kind {
+                    let slot = self.var_ptrs[vname].clone();
+                    let ptr_i64 = self.fresh_tmp();
+                    self.code
+                        .push_str(&format!("  {} = load i64, ptr {}\n", ptr_i64, slot));
+                    arg_regs.push(ptr_i64);
+                }
+            } else {
+                let v = self.lower_expr_borrowed(&a.value, &mut arg_temps)?;
+                if self.terminated {
+                    return Ok(true);
+                }
+                arg_regs.push(v);
+            }
+        }
+        self.flush_temps(&arg_temps);
+        self.emit_cleanup_temp_scopes_from(0);
+        self.emit_cleanup_scopes_from(0, None);
+        let arg_list = arg_regs
+            .iter()
+            .map(|r| format!("i64 {}", r))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let res = self.fresh_tmp();
+        let dbg = self.dbg_suffix(expr.span);
+        self.code.push_str(&format!(
+            "  {} = musttail call i64 @taut_fn_{}({}){}\n  ret i64 {}{}\n",
+            res,
+            sanitize(fname),
+            arg_list,
+            dbg,
+            res,
+            dbg
+        ));
+        self.terminated = true;
+        Ok(true)
     }
 
     #[inline]
@@ -560,9 +661,11 @@ impl<'a> LlvmFnGen<'a> {
             let obj = self.fresh_tmp();
             let dst_i = self.fresh_tmp();
             let dst_p = self.fresh_tmp();
+            let mc = self.c_abi_arch.memcpy_intrinsic();
+            let sz_ty = self.c_abi_arch.size_t_ty();
             self.code.push_str(&format!(
-                "  {} = call i64 @taut_cstruct_alloc(i64 {})\n  {} = call i64 @__tn_cstruct_data_ptr(i64 {})\n  {} = inttoptr i64 {} to ptr\n  call void @llvm.memcpy.p0.p0.i64(ptr {}, ptr {}, i64 {}, i1 false)\n",
-                obj, sz, dst_i, obj, dst_p, dst_i, dst_p, ptr, sz
+                "  {} = call i64 @taut_cstruct_alloc(i64 {})\n  {} = call i64 @__tn_cstruct_data_ptr(i64 {})\n  {} = inttoptr i64 {} to ptr\n  call void @{}(ptr {}, ptr {}, {} {}, i1 false)\n",
+                obj, sz, dst_i, obj, dst_p, dst_i, mc, dst_p, ptr, sz_ty, sz
             ));
             return Ok(obj);
         }
@@ -633,9 +736,11 @@ impl<'a> LlvmFnGen<'a> {
             let (sz, _) = self.layout_engine.size_and_align(&resolved);
             let src_i = self.fresh_tmp();
             let src_p = self.fresh_tmp();
+            let mc = self.c_abi_arch.memcpy_intrinsic();
+            let sz_ty = self.c_abi_arch.size_t_ty();
             self.code.push_str(&format!(
-                "  {} = call i64 @__tn_cstruct_data_ptr(i64 {})\n  {} = inttoptr i64 {} to ptr\n  call void @llvm.memcpy.p0.p0.i64(ptr {}, ptr {}, i64 {}, i1 false)\n",
-                src_i, val_i64, src_p, src_i, ptr, src_p, sz
+                "  {} = call i64 @__tn_cstruct_data_ptr(i64 {})\n  {} = inttoptr i64 {} to ptr\n  call void @{}(ptr {}, ptr {}, {} {}, i1 false)\n",
+                src_i, val_i64, src_p, src_i, mc, ptr, src_p, sz_ty, sz
             ));
             return Ok(());
         }
@@ -971,6 +1076,8 @@ impl<'a> LlvmFnGen<'a> {
                         "  {} = call i64 @taut_cstruct_data_ptr(i64 {})\n  {} = inttoptr i64 {} to ptr\n",
                         dpi, raw, dp, dpi
                     ));
+                    let mc = self.c_abi_arch.memcpy_intrinsic();
+                    let sz_ty = self.c_abi_arch.size_t_ty();
                     match mode {
                         CAbiStructMode::Direct { llvm_ty, slot_bytes } => {
                             let alloc_sz = slot_bytes.max(lay.size).max(8);
@@ -984,8 +1091,8 @@ impl<'a> LlvmFnGen<'a> {
                             ));
                             let val = self.fresh_tmp();
                             self.code.push_str(&format!(
-                                "  store [{} x i8] zeroinitializer, ptr {}\n  call void @llvm.memcpy.p0.p0.i64(ptr {}, ptr {}, i64 {}, i1 false)\n  {} = load {}, ptr {}\n",
-                                alloc_sz, tmp, tmp, dp, lay.size, val, llvm_ty, tmp
+                                "  store [{} x i8] zeroinitializer, ptr {}\n  call void @{}(ptr {}, ptr {}, {} {}, i1 false)\n  {} = load {}, ptr {}\n",
+                                alloc_sz, tmp, mc, tmp, dp, sz_ty, lay.size, val, llvm_ty, tmp
                             ));
                             c_args.push(format!("{} {}", llvm_ty, val));
                         }
@@ -1000,8 +1107,8 @@ impl<'a> LlvmFnGen<'a> {
                             let p1 = self.fresh_tmp();
                             let v1 = self.fresh_tmp();
                             self.code.push_str(&format!(
-                                "  store [16 x i8] zeroinitializer, ptr {}\n  call void @llvm.memcpy.p0.p0.i64(ptr {}, ptr {}, i64 {}, i1 false)\n  {} = load {}, ptr {}\n  {} = getelementptr i8, ptr {}, i64 8\n  {} = load {}, ptr {}\n",
-                                tmp, tmp, dp, lay.size, v0, eb0, tmp, p1, tmp, v1, eb1, p1
+                                "  store [16 x i8] zeroinitializer, ptr {}\n  call void @{}(ptr {}, ptr {}, {} {}, i1 false)\n  {} = load {}, ptr {}\n  {} = getelementptr i8, ptr {}, i64 8\n  {} = load {}, ptr {}\n",
+                                tmp, mc, tmp, dp, sz_ty, lay.size, v0, eb0, tmp, p1, tmp, v1, eb1, p1
                             ));
                             c_args.push(format!("{} {}", eb0, v0));
                             c_args.push(format!("{} {}", eb1, v1));
@@ -1014,8 +1121,8 @@ impl<'a> LlvmFnGen<'a> {
                                 tmp, size, align
                             ));
                             self.code.push_str(&format!(
-                                "  call void @llvm.memcpy.p0.p0.i64(ptr {}, ptr {}, i64 {}, i1 false)\n",
-                                tmp, dp, lay.size
+                                "  call void @{}(ptr {}, ptr {}, {} {}, i1 false)\n",
+                                mc, tmp, dp, sz_ty, lay.size
                             ));
                             if use_byval {
                                 c_args.push(format!("ptr byval([{} x i8]) align {} {}", size, align, tmp));
@@ -1028,11 +1135,11 @@ impl<'a> LlvmFnGen<'a> {
                 }
             }
             let cty = if let Some(p) = ef.params.get(i) {
-                llvm_c_abi_type(&p.ty, self.alias_bases)
+                llvm_c_abi_type_for_arch(&p.ty, self.alias_bases, self.c_abi_arch)
             } else {
                 // Variadic extra argument: promote C default promotions
                 let aty = self.infer_expr_type(&a.value);
-                match llvm_c_abi_type(&aty, self.alias_bases) {
+                match llvm_c_abi_type_for_arch(&aty, self.alias_bases, self.c_abi_arch) {
                     "float" => "double",
                     "i8" | "i16" | "i1" => "i32",
                     other => other,
@@ -1087,6 +1194,9 @@ impl<'a> LlvmFnGen<'a> {
             ret_llvm.clone()
         };
 
+        let c_sym = ef.link_symbol();
+        let mc = self.c_abi_arch.memcpy_intrinsic();
+        let sz_ty = self.c_abi_arch.size_t_ty();
         let out = if let Some((lay, mode)) = ret_struct {
             let res_obj = self.fresh_tmp();
             let dst_dpi = self.fresh_tmp();
@@ -1104,13 +1214,13 @@ impl<'a> LlvmFnGen<'a> {
                         lay.align.max(8)
                     ));
                     self.code.push_str(&format!(
-                        "  {} = call {} @{}({})\n  store {} {}, ptr {}\n  {} = call i64 @taut_cstruct_alloc(i64 {})\n  {} = call i64 @taut_cstruct_data_ptr(i64 {})\n  {} = inttoptr i64 {} to ptr\n  call void @llvm.memcpy.p0.p0.i64(ptr {}, ptr {}, i64 {}, i1 false)\n",
-                        rv, sig_str, ef.name, c_args.join(", "),
+                        "  {} = call {} @{}({})\n  store {} {}, ptr {}\n  {} = call i64 @taut_cstruct_alloc(i64 {})\n  {} = call i64 @taut_cstruct_data_ptr(i64 {})\n  {} = inttoptr i64 {} to ptr\n  call void @{}(ptr {}, ptr {}, {} {}, i1 false)\n",
+                        rv, sig_str, c_sym, c_args.join(", "),
                         llvm_ty, rv, tmp,
                         res_obj, lay.size,
                         dst_dpi, res_obj,
                         dst_dp, dst_dpi,
-                        dst_dp, tmp, lay.size
+                        mc, dst_dp, tmp, sz_ty, lay.size
                     ));
                     res_obj
                 }
@@ -1126,8 +1236,8 @@ impl<'a> LlvmFnGen<'a> {
                         tmp
                     ));
                     self.code.push_str(&format!(
-                        "  {} = call {} @{}({})\n  {} = extractvalue {{ {}, {} }} {}, 0\n  {} = extractvalue {{ {}, {} }} {}, 1\n  store {} {}, ptr {}\n  {} = getelementptr i8, ptr {}, i64 8\n  store {} {}, ptr {}\n  {} = call i64 @taut_cstruct_alloc(i64 {})\n  {} = call i64 @taut_cstruct_data_ptr(i64 {})\n  {} = inttoptr i64 {} to ptr\n  call void @llvm.memcpy.p0.p0.i64(ptr {}, ptr {}, i64 {}, i1 false)\n",
-                        rv, sig_str, ef.name, c_args.join(", "),
+                        "  {} = call {} @{}({})\n  {} = extractvalue {{ {}, {} }} {}, 0\n  {} = extractvalue {{ {}, {} }} {}, 1\n  store {} {}, ptr {}\n  {} = getelementptr i8, ptr {}, i64 8\n  store {} {}, ptr {}\n  {} = call i64 @taut_cstruct_alloc(i64 {})\n  {} = call i64 @taut_cstruct_data_ptr(i64 {})\n  {} = inttoptr i64 {} to ptr\n  call void @{}(ptr {}, ptr {}, {} {}, i1 false)\n",
+                        rv, sig_str, c_sym, c_args.join(", "),
                         r0, eb0, eb1, rv,
                         r1, eb0, eb1, rv,
                         eb0, r0, tmp,
@@ -1136,19 +1246,19 @@ impl<'a> LlvmFnGen<'a> {
                         res_obj, lay.size,
                         dst_dpi, res_obj,
                         dst_dp, dst_dpi,
-                        dst_dp, tmp, lay.size
+                        mc, dst_dp, tmp, sz_ty, lay.size
                     ));
                     res_obj
                 }
                 CAbiStructMode::Indirect { .. } => {
                     let (sret_p, copy_sz) = sret_slot.unwrap();
                     self.code.push_str(&format!(
-                        "  call {} @{}({})\n  {} = call i64 @taut_cstruct_alloc(i64 {})\n  {} = call i64 @taut_cstruct_data_ptr(i64 {})\n  {} = inttoptr i64 {} to ptr\n  call void @llvm.memcpy.p0.p0.i64(ptr {}, ptr {}, i64 {}, i1 false)\n",
-                        sig_str, ef.name, c_args.join(", "),
+                        "  call {} @{}({})\n  {} = call i64 @taut_cstruct_alloc(i64 {})\n  {} = call i64 @taut_cstruct_data_ptr(i64 {})\n  {} = inttoptr i64 {} to ptr\n  call void @{}(ptr {}, ptr {}, {} {}, i1 false)\n",
+                        sig_str, c_sym, c_args.join(", "),
                         res_obj, copy_sz,
                         dst_dpi, res_obj,
                         dst_dp, dst_dpi,
-                        dst_dp, sret_p, copy_sz
+                        mc, dst_dp, sret_p, sz_ty, copy_sz
                     ));
                     res_obj
                 }
@@ -1157,7 +1267,7 @@ impl<'a> LlvmFnGen<'a> {
             self.code.push_str(&format!(
                 "  call {} @{}({})\n",
                 sig_str,
-                ef.name,
+                c_sym,
                 c_args.join(", ")
             ));
             "0".to_string()
@@ -1167,16 +1277,16 @@ impl<'a> LlvmFnGen<'a> {
                 "  {} = call {} @{}({})\n",
                 rv,
                 sig_str,
-                ef.name,
+                c_sym,
                 c_args.join(", ")
             ));
-            let sk = ef
+            let unsigned = ef
                 .ret_ty
                 .as_ref()
-                .and_then(|t| scalar_kind_of_ty(t, self.alias_bases));
+                .is_some_and(|t| is_unsigned_c_int_ty(t, self.alias_bases));
             match ret_llvm.as_str() {
                 "i8" | "i16" | "i32" => {
-                    let ext = if sk.is_some_and(|k| k.is_unsigned()) { "zext" } else { "sext" };
+                    let ext = if unsigned { "zext" } else { "sext" };
                     let o = self.fresh_tmp();
                     self.code.push_str(&format!("  {} = {} {} {} to i64\n", o, ext, ret_llvm, rv));
                     o

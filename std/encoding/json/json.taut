@@ -478,6 +478,13 @@ pure fn json_push_codepoint_utf8(b builder.TextBuilder, cp types.NonNegative) {
         b.push_byte(224 + (cp / 4096))
         b.push_byte(128 + ((cp / 64) % 64))
         b.push_byte(128 + (cp % 64))
+        return
+    }
+    if cp <= 1114111 {
+        b.push_byte(240 + (cp / 262144))
+        b.push_byte(128 + ((cp / 4096) % 64))
+        b.push_byte(128 + ((cp / 64) % 64))
+        b.push_byte(128 + (cp % 64))
     }
 }
 
@@ -534,8 +541,37 @@ pure fn json_unescape_range(raw Text, start Int, end Int) Text {
                 let h3 = types.parse_hex_digit_raw(byte_at(raw, i + 5))
                 if h0 >= 0 && h1 >= 0 && h2 >= 0 && h3 >= 0 {
                     let cp = types.clamp_non_neg((h0 << 12) | (h1 << 8) | (h2 << 4) | h3)
-                    json_push_codepoint_utf8(b, cp)
-                    i += 6
+                    if cp >= 55296 && cp <= 56319 {
+                        // RFC 8259 UTF-16 surrogate pair (`\uD800..\uDBFF` followed by `\uDC00..\uDFFF`)
+                        var decoded_pair = false
+                        if i + 11 < end && byte_at(raw, i + 6) == 92 && byte_at(raw, i + 7) == 117 {
+                            let l0 = types.parse_hex_digit_raw(byte_at(raw, i + 8))
+                            let l1 = types.parse_hex_digit_raw(byte_at(raw, i + 9))
+                            let l2 = types.parse_hex_digit_raw(byte_at(raw, i + 10))
+                            let l3 = types.parse_hex_digit_raw(byte_at(raw, i + 11))
+                            if l0 >= 0 && l1 >= 0 && l2 >= 0 && l3 >= 0 {
+                                let lo = types.clamp_non_neg((l0 << 12) | (l1 << 8) | (l2 << 4) | l3)
+                                if lo >= 56320 && lo <= 57343 {
+                                    let scalar = types.clamp_non_neg(65536 + (cp - 55296) * 1024 + (lo - 56320))
+                                    json_push_codepoint_utf8(b, scalar)
+                                    i += 12
+                                    decoded_pair = true
+                                }
+                            }
+                        }
+                        if !decoded_pair {
+                            // Unpaired high surrogate -> U+FFFD replacement character
+                            json_push_codepoint_utf8(b, 65533)
+                            i += 6
+                        }
+                    } else if cp >= 56320 && cp <= 57343 {
+                        // Unpaired low surrogate -> U+FFFD replacement character
+                        json_push_codepoint_utf8(b, 65533)
+                        i += 6
+                    } else {
+                        json_push_codepoint_utf8(b, cp)
+                        i += 6
+                    }
                 } else {
                     if esc >= 0 && esc <= 255 {
                         b.push_byte(esc)

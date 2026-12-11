@@ -1,7 +1,7 @@
 {
   "name": "taut-language",
   "displayName": "Taut",
-  "description": "Taut language support: syntax highlighting, L0/L1 formal verification diagnostics, @ffi.repr(C) byte layout hover, go-to-definition, completion, outline, and formatting via `taut lsp`.",
+  "description": "Taut language support: syntax highlighting, L0/L1 formal verification diagnostics, inlay type/parameter/proof hints, one-click Run & native Test Explorer, D-26 cross-package go-to-definition, completion, outline, and formatting via `taut lsp`.",
   "version": "0.6.1",
   "publisher": "cpunion",
   "license": "MIT",
@@ -16,28 +16,42 @@
   "categories": [
     "Programming Languages",
     "Formatters",
-    "Linters"
+    "Linters",
+    "Testing"
   ],
   "extensionKind": [
     "workspace"
   ],
   "main": "./client.js",
   "activationEvents": [
-    "onLanguage:taut"
+    "onLanguage:taut",
+    "workspaceContains:**/*.taut"
   ],
   "contributes": {
     "commands": [
       {
-        "command": "taut.restartServer",
-        "title": "Taut: Restart Language Server"
-      },
-      {
-        "command": "taut.debugFile",
-        "title": "Taut: Build & Debug Active File (DWARF -g)"
+        "command": "taut.runFile",
+        "title": "Taut: Run Active File",
+        "icon": "$(play)"
       },
       {
         "command": "taut.runTest",
-        "title": "Taut: Run Test"
+        "title": "Taut: Run Test",
+        "icon": "$(beaker)"
+      },
+      {
+        "command": "taut.runAllTests",
+        "title": "Taut: Run All Tests in File",
+        "icon": "$(testing-run-all-icon)"
+      },
+      {
+        "command": "taut.debugFile",
+        "title": "Taut: Build & Debug Active File (DWARF -g)",
+        "icon": "$(debug-alt)"
+      },
+      {
+        "command": "taut.emitRepro",
+        "title": "Taut: Emit @test Repro from Counterexample"
       },
       {
         "command": "taut.expandMacro",
@@ -46,9 +60,33 @@
       {
         "command": "taut.showProofGoals",
         "title": "Taut: Open Live Proof Goal Panel (Layer-3)"
+      },
+      {
+        "command": "taut.restartServer",
+        "title": "Taut: Restart Language Server"
       }
     ],
+    "menus": {
+      "editor/title": [
+        {
+          "command": "taut.runFile",
+          "when": "editorLangId == taut",
+          "group": "navigation@1"
+        },
+        {
+          "command": "taut.runAllTests",
+          "when": "editorLangId == taut && resourceFilename =~ /_test\\.taut$/",
+          "group": "navigation@2"
+        }
+      ]
+    },
     "keybindings": [
+      {
+        "command": "taut.runFile",
+        "key": "ctrl+alt+r",
+        "mac": "cmd+alt+r",
+        "when": "editorLangId == taut"
+      },
       {
         "command": "taut.debugFile",
         "key": "f5",
@@ -88,7 +126,56 @@
           "type": "string",
           "default": "taut",
           "scope": "resource",
-          "description": "Path to the `taut` compiler executable (runs `taut lsp`)."
+          "description": "Path to the `taut` compiler executable (runs `taut lsp`, `taut run`, and `taut test`)."
+        },
+        "taut.run.backend": {
+          "type": "string",
+          "enum": [
+            "auto",
+            "jit",
+            "aot",
+            "mir",
+            "kova"
+          ],
+          "default": "auto",
+          "description": "Execution backend passed to `taut run --backend <backend>`."
+        },
+        "taut.test.backend": {
+          "type": "string",
+          "enum": [
+            "auto",
+            "jit",
+            "aot",
+            "mir",
+            "kova"
+          ],
+          "default": "auto",
+          "description": "Execution backend passed to `taut test --backend <backend>`."
+        },
+        "taut.inlayHints.types": {
+          "type": "boolean",
+          "default": true,
+          "description": "Show inferred type inlay hints for `let`/`var`, `refine_cast`, and tensor shapes."
+        },
+        "taut.inlayHints.parameters": {
+          "type": "boolean",
+          "default": true,
+          "description": "Show parameter name inlay hints at function and method call sites."
+        },
+        "taut.inlayHints.proofBadges": {
+          "type": "boolean",
+          "default": true,
+          "description": "Show inline per-function static verification proof badges (`L0`/`Z3`, `bounds`, `nsw`)."
+        },
+        "taut.codeLens.enabled": {
+          "type": "boolean",
+          "default": true,
+          "description": "Enable CodeLens actions (`▶ Run`, `🐞 Debug`, `▶ Run Test`, `@derive` expansion, proof summaries)."
+        },
+        "taut.codeLens.proofSummary": {
+          "type": "boolean",
+          "default": true,
+          "description": "Show static proof & verification summary CodeLens above functions and methods."
         },
         "taut.trace.server": {
           "type": "string",
@@ -104,6 +191,7 @@
     }
   },
   "scripts": {
+    "build:wasm": "taut build --target wasm32 --opt O2 -o taut_vscode_core.wasm ../../packages/taut-vscode/vscode_core.taut",
     "check": "node --check client.js && node --check scripts/build_vsix.mjs",
     "package": "node scripts/build_vsix.mjs",
     "test": "node --check client.js && node --check scripts/build_vsix.mjs && node --test test/smoke.test.js"

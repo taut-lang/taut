@@ -1,4 +1,6 @@
-// Taut Standard Library — OS Multi-Threading, Explicit-Ordering Atomics, Mutex & Channel
+// Taut Standard Library — OS Multi-Threading, Explicit-Ordering Atomics, Mutex, Condvar, Futex & Channel
+
+import std.core as ops
 
 pub const ORDER_RELAXED Int = 0
 pub const ORDER_ACQUIRE Int = 1
@@ -386,4 +388,124 @@ impl LinearTaskScope {
         atomic_store(self.cancelled, 1, ORDER_RELEASE)
         self.join_all()
     }
+}
+
+// =========================================================================
+// Condvar (with nanosecond timeout), Cross-Thread Futex & Atomic Memory Ops
+// =========================================================================
+
+/// Condition variable supporting indefinite wait and nanosecond-precision timed wait.
+/// Backed by Perceus RC + RAII `Drop` so shared references across threads free cleanly once RC reaches 0.
+pub record Condvar {
+    handle     Int
+    open_state AtomicInt
+}
+
+impl Condvar {
+    pub fn new() Condvar {
+        Condvar { handle = sys_condvar_new(), open_state = atomic_new(1) }
+    }
+
+    /// Atomically unlocks `m`, blocks until notified, then re-locks `m`.
+    pub fn wait[T](self, m Mutex[T]) {
+        if self.handle != 0 && atomic_load(self.open_state, ORDER_ACQUIRE) != 0 {
+            discard sys_condvar_wait(self.handle, m)
+        }
+    }
+
+    /// Atomically unlocks `m`, blocks up to `timeout_ns` nanoseconds (`< 0` waits indefinitely),
+    /// then re-locks `m`. Returns `true` if woken/notified, `false` if timed out.
+    pub fn wait_timeout_ns[T](self, m Mutex[T], timeout_ns Int) Bool {
+        if self.handle == 0 || atomic_load(self.open_state, ORDER_ACQUIRE) == 0 {
+            return false
+        }
+        sys_condvar_wait_timeout_ns(self.handle, m, timeout_ns)
+    }
+
+    /// Wakes one thread waiting on this condition variable.
+    pub fn notify_one(self) {
+        if self.handle != 0 && atomic_load(self.open_state, ORDER_ACQUIRE) != 0 {
+            discard sys_condvar_notify_one(self.handle)
+        }
+    }
+
+    /// Wakes all threads waiting on this condition variable.
+    pub fn notify_all(self) {
+        if self.handle != 0 && atomic_load(self.open_state, ORDER_ACQUIRE) != 0 {
+            discard sys_condvar_notify_all(self.handle)
+        }
+    }
+
+    /// Explicitly destroys the underlying OS condition variable (idempotent).
+    pub fn close(self) {
+        if self.handle != 0 && atomic_swap(self.open_state, 0, ORDER_ACQ_REL) != 0 {
+            discard sys_condvar_free(self.handle)
+        }
+    }
+}
+
+impl ops.Drop for Condvar {
+    fn drop(inout self) {
+        if self.handle != 0 && atomic_swap(self.open_state, 0, ORDER_ACQ_REL) != 0 {
+            discard sys_condvar_free(self.handle)
+        }
+    }
+}
+
+/// Return codes for `atomic_wait32` / `atomic_wait64` (aligns with Wasm `memory.atomic.wait*`).
+pub const WAIT_OK        Int = 0
+pub const WAIT_NOT_EQUAL Int = 1
+pub const WAIT_TIMED_OUT Int = 2
+
+/// Operation codes for `atomic_mem_rmw`.
+pub const RMW_ADD  Int = 0
+pub const RMW_SUB  Int = 1
+pub const RMW_AND  Int = 2
+pub const RMW_OR   Int = 3
+pub const RMW_XOR  Int = 4
+pub const RMW_XCHG Int = 5
+
+/// Blocks if the 32-bit word at `addr` equals `expected`, waiting up to `timeout_ns` (`< 0` = infinite).
+/// Returns `WAIT_OK` (0), `WAIT_NOT_EQUAL` (1), or `WAIT_TIMED_OUT` (2).
+pub unsafe fn atomic_wait32(addr MutPtr[UInt8], expected Int, timeout_ns Int) Int {
+    sys_atomic_wait32(addr, expected, timeout_ns)
+}
+
+/// Blocks if the 64-bit word at `addr` equals `expected`, waiting up to `timeout_ns` (`< 0` = infinite).
+/// Returns `WAIT_OK` (0), `WAIT_NOT_EQUAL` (1), or `WAIT_TIMED_OUT` (2).
+pub unsafe fn atomic_wait64(addr MutPtr[UInt8], expected Int, timeout_ns Int) Int {
+    sys_atomic_wait64(addr, expected, timeout_ns)
+}
+
+/// Wakes up to `max_count` threads parked in `atomic_wait32`/`atomic_wait64` on `addr` (`< 0` wakes all).
+/// Returns the exact number of waiters woken.
+pub unsafe fn atomic_notify(addr MutPtr[UInt8], max_count Int) Int {
+    sys_atomic_notify(addr, max_count)
+}
+
+/// Cross-thread sequentially-consistent atomic load of `width` bytes (`1`, `2`, `4`, or `8`).
+pub unsafe fn atomic_mem_load(addr Ptr[UInt8], width Int) Int {
+    sys_atomic_mem_load(addr, width)
+}
+
+/// Cross-thread sequentially-consistent atomic store of `width` bytes (`1`, `2`, `4`, or `8`).
+pub unsafe fn atomic_mem_store(addr MutPtr[UInt8], width Int, val Int) {
+    discard sys_atomic_mem_store(addr, width, val)
+}
+
+/// Cross-thread sequentially-consistent atomic RMW (`RMW_ADD`..`RMW_XCHG`) of `width` bytes (`1`, `2`, `4`, or `8`).
+/// Returns the previous value stored at `addr`.
+pub unsafe fn atomic_mem_rmw(addr MutPtr[UInt8], width Int, op Int, rhs Int) Int {
+    sys_atomic_mem_rmw(addr, width, op, rhs)
+}
+
+/// Cross-thread sequentially-consistent atomic compare-exchange of `width` bytes (`1`, `2`, `4`, or `8`).
+/// Returns the previous value stored at `addr` (succeeded iff `result == expected`).
+pub unsafe fn atomic_mem_cas(addr MutPtr[UInt8], width Int, expected Int, desired Int) Int {
+    sys_atomic_mem_cas(addr, width, expected, desired)
+}
+
+/// Cross-thread hardware memory fence with ordering (`ORDER_ACQUIRE`..`ORDER_SEQ_CST`).
+pub unsafe fn atomic_mem_fence(ord Int) {
+    discard sys_atomic_mem_fence(ord)
 }

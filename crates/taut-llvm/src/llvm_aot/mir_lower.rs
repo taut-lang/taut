@@ -1546,7 +1546,9 @@ pub(super) fn try_emit_sync_fn_from_mir(
 ) -> Result<Option<String>, String> {
     if f.is_async
         || cg.debug_sp_id.is_some()
-        || f.attrs.iter().any(|a| a.name == "mem.arena")
+        || f.attrs.iter().any(|a| {
+            matches!(a.name.as_str(), "mem.arena" | "codegen.musttail" | "musttail")
+        })
         || llvm_fn_is_preemptible(f)
         || ((f.name == "main" || f.is_test) && cg.has_drops)
         || cg.sret_pod_fns.contains_key(&f.name)

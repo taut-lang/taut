@@ -13,7 +13,8 @@ function findTautBin() {
   if (process.env.TAUT_BIN && fs.existsSync(process.env.TAUT_BIN)) {
     return process.env.TAUT_BIN;
   }
-  const candidates = ['target/release/taut', 'target/debug/taut']
+  const exe = process.platform === 'win32' ? '.exe' : '';
+  const candidates = [`target/release/taut${exe}`, `target/debug/taut${exe}`]
     .map((rel) => path.join(REPO_ROOT, rel))
     .filter((p) => fs.existsSync(p))
     .sort((a, b) => fs.statSync(b).mtimeMs - fs.statSync(a).mtimeMs);
@@ -364,8 +365,96 @@ test('real `taut lsp` process handles initialize, diagnostics, hover, definition
       assert.ok(buf.includes(Buffer.from('[Content_Types].xml')), 'VSIX must contain [Content_Types].xml');
       assert.ok(buf.includes(Buffer.from('extension.vsixmanifest')), 'VSIX must contain extension.vsixmanifest');
       assert.ok(buf.includes(Buffer.from('extension/client.js')), 'VSIX must contain extension/client.js');
+      assert.ok(
+        buf.includes(Buffer.from('extension/taut_vscode_core.wasm')),
+        'VSIX must contain formally verified Taut Wasm32 core (extension/taut_vscode_core.wasm)'
+      );
     } finally {
       if (fs.existsSync(tmpVsix)) fs.unlinkSync(tmpVsix);
+    }
+
+    // Wave 2 LSP providers: typeDefinition, declaration, prepareRename, selectionRange, documentLink, taut/listTests
+    assert.equal(initResp.result.capabilities.typeDefinitionProvider, true);
+    assert.equal(initResp.result.capabilities.declarationProvider, true);
+    assert.equal(initResp.result.capabilities.selectionRangeProvider, true);
+    assert.equal(initResp.result.capabilities.renameProvider.prepareProvider, true);
+    assert.ok(initResp.result.capabilities.documentLinkProvider);
+
+    const ideUri = 'file:///tmp/vscode_smoke_ide_wave2.taut';
+    const ideText = [
+      'pub record Counter { count Int }',
+      'pub pure fn bump(c Counter, delta Int) Int { c.count + delta }',
+      'pub fn main() Int {',
+      '    let c = Counter { count = 1 }',
+      '    bump(c, 2)',
+      '}',
+      '@test fn test_one() { assert 1 == 1 }',
+      '@test fn test_one_extra() { assert 2 == 2 }',
+      '',
+    ].join('\n');
+    const ideDiagP = rpc.waitFor((m) => m.method === 'textDocument/publishDiagnostics' && m.params.uri === ideUri);
+    rpc.send({
+      jsonrpc: '2.0',
+      method: 'textDocument/didOpen',
+      params: { textDocument: { uri: ideUri, languageId: 'taut', version: 1, text: ideText } },
+    });
+    await ideDiagP;
+
+    const listP = rpc.waitFor((m) => m.id === 50);
+    rpc.send({ jsonrpc: '2.0', id: 50, method: 'taut/listTests', params: { textDocument: { uri: ideUri } } });
+    const listResp = await listP;
+    assert.deepEqual(
+      listResp.result.tests.map((t) => t.name),
+      ['test_one', 'test_one_extra']
+    );
+
+    const clP = rpc.waitFor((m) => m.id === 51);
+    rpc.send({ jsonrpc: '2.0', id: 51, method: 'textDocument/codeLens', params: { textDocument: { uri: ideUri } } });
+    const clResp = await clP;
+    assert.ok(clResp.result.some((l) => l.command.command === 'taut.runFile'));
+    assert.ok(clResp.result.some((l) => l.command.command === 'taut.runAllTests'));
+    assert.ok(clResp.result.some((l) => l.command.command === 'taut.runTest' && l.command.arguments[1] === 'test_one'));
+
+    const tdP = rpc.waitFor((m) => m.id === 52);
+    rpc.send({
+      jsonrpc: '2.0',
+      id: 52,
+      method: 'textDocument/typeDefinition',
+      params: { textDocument: { uri: ideUri }, position: { line: 4, character: 9 } },
+    });
+    const tdResp = await tdP;
+    assert.equal(tdResp.result.range.start.line, 0, `expected Counter at line 0, got: ${JSON.stringify(tdResp.result)}`);
+
+    const prP = rpc.waitFor((m) => m.id === 53);
+    rpc.send({
+      jsonrpc: '2.0',
+      id: 53,
+      method: 'textDocument/prepareRename',
+      params: { textDocument: { uri: ideUri }, position: { line: 4, character: 5 } },
+    });
+    const prResp = await prP;
+    assert.equal(prResp.result.placeholder, 'bump');
+
+    const srP = rpc.waitFor((m) => m.id === 54);
+    rpc.send({
+      jsonrpc: '2.0',
+      id: 54,
+      method: 'textDocument/selectionRange',
+      params: { textDocument: { uri: ideUri }, positions: [{ line: 4, character: 9 }] },
+    });
+    const srResp = await srP;
+    assert.ok(Array.isArray(srResp.result) && srResp.result[0] && srResp.result[0].parent);
+
+    // Verify `--exact` test filtering on the real `taut` CLI
+    const tmpTestFile = path.join(os.tmpdir(), `taut-exact-filter-${process.pid}.taut`);
+    try {
+      fs.writeFileSync(tmpTestFile, '@test fn test_one() { assert true }\n@test fn test_one_extra() { assert false }\n');
+      const exactOut = execFileSync(tautBin, ['test', tmpTestFile, '--filter', 'test_one', '--exact'], {
+        encoding: 'utf8',
+      });
+      assert.ok(exactOut.includes('1 passed; 0 failed'), `expected --exact to run only test_one: ${exactOut}`);
+    } finally {
+      if (fs.existsSync(tmpTestFile)) fs.unlinkSync(tmpTestFile);
     }
 
     // Shutdown + exit
@@ -381,4 +470,68 @@ test('real `taut lsp` process handles initialize, diagnostics, hover, definition
       rpc.child.kill();
     }
   }
+});
+
+test('formally verified Taut Wasm32 core powers VS Code extension helpers with liveObjects === 0', () => {
+  const { execFileSync } = require('node:child_process');
+  const wasmPath = path.join(EXT_DIR, 'taut_vscode_core.wasm');
+  if (!fs.existsSync(wasmPath)) {
+    execFileSync(findTautBin(), [
+      'build',
+      '--target',
+      'wasm32',
+      '--opt',
+      'O2',
+      '-o',
+      wasmPath,
+      path.join(REPO_ROOT, 'packages/taut-vscode/vscode_core.taut'),
+    ]);
+  }
+  const client = require('../client.js');
+  const before = client.getWasmCoreStatus();
+  assert.equal(before.loaded, true, 'expected taut_vscode_core.wasm to load cleanly');
+  assert.equal(before.liveObjects, 0);
+
+  assert.equal(client.shellQuote('plain/path.taut'), 'plain/path.taut');
+  if (process.platform !== 'win32') {
+    assert.equal(client.shellQuote("my dir/a'b.taut"), "'my dir/a'\\''b.taut'");
+    assert.equal(
+      client.buildRunCommand('taut', '/tmp/my app.taut', 'kova'),
+      "taut run '/tmp/my app.taut' --backend kova"
+    );
+    assert.equal(
+      client.buildTestCommand('taut', '/tmp/a_test.taut', 'test_one', 'auto', true),
+      'taut test /tmp/a_test.taut --filter test_one --exact'
+    );
+  }
+
+  const parsed = client.parseTestOutput(
+    [
+      '  test alpha ... ok (2.50ms, allocs=3, live=0)',
+      '  test beta ... FAILED (assertion failed)',
+      '    detail line',
+      'test result: FAILED. 1 passed; 1 failed',
+    ].join('\n'),
+    'FAIL-CLOSED: E0201 boom\n'
+  );
+  assert.deepEqual(parsed.results.get('alpha'), { passed: true, durationMs: 2.5, message: '' });
+  assert.deepEqual(parsed.results.get('beta'), {
+    passed: false,
+    durationMs: 0,
+    message: 'assertion failed\ndetail line',
+  });
+  assert.equal(parsed.summary, 'test result: FAILED. 1 passed; 1 failed');
+  assert.equal(parsed.globalError, 'FAIL-CLOSED: E0201 boom');
+
+  const discovered = client.discoverTestsFallback(
+    '// @test fn ignored() {}\n@test fn inline_t() {}\n@test\npub fn multi_t() {}\npub test fn kw_t() {}\n'
+  );
+  assert.deepEqual(
+    discovered.map((t) => t.name),
+    ['inline_t', 'multi_t', 'kw_t']
+  );
+
+  const after = client.getWasmCoreStatus();
+  assert.equal(after.loaded, true);
+  assert.equal(after.liveObjects, 0, 'expected 0 leaked Perceus objects in taut_vscode_core.wasm');
 });

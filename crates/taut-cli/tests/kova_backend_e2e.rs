@@ -1202,10 +1202,11 @@ pub fn main() Int {
     let kir = fs::read_to_string(&kir_path).expect("read pod_facts.kir");
     assert!(
         kir.contains("@kova_taut_flat_pod_list_new")
-            && (kir.contains("@__kova_mk_flat_pod_push_vals_uniq_3")
+            && (kir.contains("@__kova_mk_flat_pod_push_slow_3")
+                || kir.contains("@__kova_mk_flat_pod_push_vals_uniq_3")
                 || kir.contains("@__kova_mk_flat_pod_push_vals_3")
                 || kir.contains("@__kova_mk_flat_pod_push_3")),
-        "expected unboxed flat-POD list & merged microkernel push in KIR:\n{}",
+        "expected unboxed flat-POD list & merged/promoted push in KIR:\n{}",
         kir
     );
     assert!(

@@ -1040,6 +1040,17 @@ impl<'a> MirLlvmLowerer<'a> {
         code: &mut String,
         cur_lbl: &mut String,
     ) -> Result<(), String> {
+        if callee == "math_sqrt" && args.len() == 1 {
+            let xr = self.val_reg(args[0]);
+            let dv = self.fresh_tmp();
+            let sq = self.fresh_tmp();
+            let dr = self.val_reg(*dst);
+            code.push_str(&format!(
+                "  {} = bitcast i64 {} to double\n  {} = call double @llvm.sqrt.f64(double {})\n  {} = bitcast double {} to i64\n",
+                dv, xr, sq, dv, dr, sq
+            ));
+            return Ok(());
+        }
         if callee == "__mir_assert" && args.len() == 1 {
             let cr = self.val_reg(args[0]);
             let line = self.val_line(*dst);

@@ -894,9 +894,7 @@ impl CheckerCtx {
                             BTreeMap::new(),
                         ));
                         let mut q = self.new_smt_query();
-                        for v in &local_vars {
-                            q.declare_int(v.clone());
-                        }
+                        self.declare_query_vars(&mut q, &local_vars);
                         for (p, sm) in &local_premises {
                             let _ = q.add_premise_expr(p, sm);
                         }
@@ -968,6 +966,9 @@ impl CheckerCtx {
     ) {
         let mut local_env = env.clone();
         let mut local_vars = smt_int_vars.clone();
+        let mut local_bool_vars: BTreeSet<String> = BTreeSet::new();
+        let mut local_float_sorts: BTreeMap<String, crate::smt::SmtSort> = BTreeMap::new();
+        let mut local_adt_vars: BTreeMap<String, String> = BTreeMap::new();
         let mut local_premises = smt_premises.to_vec();
         let mut field_exprs: BTreeMap<String, Expr> = BTreeMap::new();
 
@@ -998,27 +999,55 @@ impl CheckerCtx {
                     local_env.proved_calls.insert(e);
                 }
             }
-            local_vars.insert(f.name.clone());
-            let eq = Expr {
-                kind: ExprKind::Binary {
-                    op: BinOp::Eq,
-                    left: Box::new(Expr {
-                        kind: ExprKind::Ident(f.name.clone()),
-                        span: val_expr.span,
-                     id: Default::default() }),
-                    right: Box::new(val_expr.clone()),
-                },
-                span: val_expr.span,
-             id: Default::default() };
-            local_premises.push((eq, BTreeMap::new()));
+            let is_smt_scalar_field = if self.is_bool_ty(&f.ty) {
+                local_vars.remove(&f.name);
+                local_bool_vars.insert(f.name.clone());
+                if let ExprKind::Bool(b) = &val_expr.kind {
+                    local_env.bools.insert(f.name.clone(), *b);
+                }
+                true
+            } else if let Some(fsort) = self.float_sort_of_ty(&f.ty) {
+                local_vars.remove(&f.name);
+                local_float_sorts.insert(f.name.clone(), fsort);
+                true
+            } else if let TypeExpr::Named { name: ename, args, .. } = self.resolve_base_type(&f.ty)
+                && args.is_empty()
+                && self.adt_registry.enums.contains_key(&ename)
+            {
+                local_vars.remove(&f.name);
+                local_adt_vars.insert(f.name.clone(), ename);
+                true
+            } else if self.is_int_ty(&f.ty) {
+                local_vars.insert(f.name.clone());
+                true
+            } else {
+                false
+            };
+            if is_smt_scalar_field {
+                let eq = Expr {
+                    kind: ExprKind::Binary {
+                        op: BinOp::Eq,
+                        left: Box::new(Expr {
+                            kind: ExprKind::Ident(f.name.clone()),
+                            span: val_expr.span,
+                            id: Default::default(),
+                        }),
+                        right: Box::new(val_expr.clone()),
+                    },
+                    span: val_expr.span,
+                    id: Default::default(),
+                };
+                local_premises.push((eq, BTreeMap::new()));
+            }
             if self.is_int_ty(&f.ty) {
                 local_env.apply_linear_assign(&f.name, val_expr, None);
             }
-            // Propagate list/text length equality (`len(field) == len(val_var)`) for record invariants
+            // Propagate list/text/array length equality (`len(field) == len(val_var)`) for record invariants
             if matches!(
                 self.resolve_base_type(&f.ty),
                 TypeExpr::Named { ref name, .. } if name == "List" || name == "Text" || name == "Bytes"
-            ) {
+            ) || matches!(self.resolve_base_type(&f.ty), TypeExpr::Array { .. })
+            {
                 let mk_len = |arg: Expr| Expr {
                     kind: ExprKind::Call {
                         callee: Box::new(Expr {
@@ -1041,7 +1070,11 @@ impl CheckerCtx {
                         local_env.diffs.insert((src_len.clone(), dst_len.clone()), 0);
                         let src_lk = format!("__len__{}", src_var.replace('.', "__"));
                         let dst_lk = format!("__len__{}", f.name);
-                        local_env.set_int(dst_lk, local_env.get_int(&src_lk));
+                        local_env.set_int(dst_lk.clone(), local_env.get_int(&src_lk));
+                        local_env.diffs.insert((dst_lk.clone(), src_lk.clone()), 0);
+                        local_env.diffs.insert((src_lk.clone(), dst_lk.clone()), 0);
+                        local_vars.insert(src_lk);
+                        local_vars.insert(dst_lk);
                         local_premises.push((
                             Expr {
                                 kind: ExprKind::Binary {
@@ -1057,6 +1090,27 @@ impl CheckerCtx {
                             BTreeMap::new(),
                         ));
                     }
+                } else if let ExprKind::ArrayRepeat { len, .. } = &val_expr.kind {
+                    let n = *len as i64;
+                    local_env.set_int(format!("len({})", f.name), AbsInt::exact(n as i128));
+                    local_env.set_int(format!("__len__{}", f.name), AbsInt::exact(n as i128));
+                    local_vars.insert(format!("__len__{}", f.name));
+                    local_premises.push((
+                        Expr {
+                            kind: ExprKind::Binary {
+                                op: BinOp::Eq,
+                                left: Box::new(mk_len(Expr {
+                                    kind: ExprKind::Ident(f.name.clone()),
+                                    span: val_expr.span,
+                                    id: Default::default(),
+                                })),
+                                right: Box::new(Expr { kind: ExprKind::Int(n), span: val_expr.span, id: Default::default() }),
+                            },
+                            span: val_expr.span,
+                            id: Default::default(),
+                        },
+                        BTreeMap::new(),
+                    ));
                 } else if let ExprKind::List(elems) = &val_expr.kind {
                     let n = elems.len() as i64;
                     local_env.set_int(format!("len({})", f.name), AbsInt::exact(n as i128));
@@ -1214,8 +1268,18 @@ impl CheckerCtx {
                     }
                     L0Result::Unknown => {
                         let mut q = self.new_smt_query();
-                        for v in &local_vars {
-                            q.declare_int(v.clone());
+                        self.declare_query_vars(&mut q, &local_vars);
+                        for bv in &local_bool_vars {
+                            q.declare_bool(bv.clone());
+                        }
+                        for (fv, fs) in &local_float_sorts {
+                            match fs {
+                                crate::smt::SmtSort::Float32 => q.declare_f32(fv.clone()),
+                                _ => q.declare_f64(fv.clone()),
+                            }
+                        }
+                        for (av, an) in &local_adt_vars {
+                            q.declare_adt(av.clone(), an.clone());
                         }
                         for (p, s) in &local_premises {
                             let _ = q.add_premise_expr(p, s);
@@ -1311,6 +1375,18 @@ impl CheckerCtx {
                 L0Result::Unknown => {
                     let mut q = self.new_smt_query();
                     self.declare_query_vars(&mut q, &local_vars);
+                    for bv in &local_bool_vars {
+                        q.declare_bool(bv.clone());
+                    }
+                    for (fv, fs) in &local_float_sorts {
+                        match fs {
+                            crate::smt::SmtSort::Float32 => q.declare_f32(fv.clone()),
+                            _ => q.declare_f64(fv.clone()),
+                        }
+                    }
+                    for (av, an) in &local_adt_vars {
+                        q.declare_adt(av.clone(), an.clone());
+                    }
                     for (p, s) in &local_premises {
                         let _ = q.add_premise_expr(p, s);
                     }

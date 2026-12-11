@@ -1132,18 +1132,28 @@ impl<'a> Evaluator<'a> {
                 let b = expect_int(&self.eval_expr_env(&args[0].value, env)?)?;
                 return Ok(Some(CtVal::Float(f32::from_bits(b as u32) as f64)));
             }
-            if let Some(ed) = self.ctx.enums.get(ename) {
+            if let Some(ed) = self.ctx.lookup_enum(ename) {
                 if ed.variants.iter().any(|v| v.name == field) {
                     let mut vals = Vec::new();
                     for a in args {
                         vals.push(self.eval_expr_env(&a.value, env)?);
                     }
                     return Ok(Some(CtVal::Enum {
-                        name: ename.clone(),
+                        name: ed.name.clone(),
                         variant: field.to_string(),
                         payload: vals,
                     }));
                 }
+            }
+            // Associated static methods on user-defined records/enums (`MyRec.new(...)`, `MyEnum.from_int(...)`)
+            if !env.contains_key(ename)
+                && let Some(m) = self.ctx.lookup_method(ename, field, false)
+            {
+                let mut vals = Vec::with_capacity(args.len());
+                for a in args {
+                    vals.push(self.eval_expr_env(&a.value, env)?);
+                }
+                return Ok(Some(self.call_fn(m, vals).map_err(Flow::Err)?));
             }
             // Mutating `List` methods in comptime (`xs.push(v)`, `xs.extend(other)`, `xs.pop()`)
             if field == "push" && args.len() == 1 && matches!(env.get(ename), Some(CtVal::List(_))) {
@@ -1177,6 +1187,29 @@ impl<'a> Evaluator<'a> {
                         },
                     }));
                 }
+            }
+        }
+        // Module-qualified enum variant constructor or static type method (`pkg.MyEnum.Add(x)`, `pkg.MyRec.new(...)`)
+        if let ExprKind::Field { field: tname, .. } = &target.kind {
+            if let Some(ed) = self.ctx.lookup_enum(tname) {
+                if ed.variants.iter().any(|v| v.name == field) {
+                    let mut vals = Vec::with_capacity(args.len());
+                    for a in args {
+                        vals.push(self.eval_expr_env(&a.value, env)?);
+                    }
+                    return Ok(Some(CtVal::Enum {
+                        name: ed.name.clone(),
+                        variant: field.to_string(),
+                        payload: vals,
+                    }));
+                }
+            }
+            if let Some(m) = self.ctx.lookup_method(tname, field, false) {
+                let mut vals = Vec::with_capacity(args.len());
+                for a in args {
+                    vals.push(self.eval_expr_env(&a.value, env)?);
+                }
+                return Ok(Some(self.call_fn(m, vals).map_err(Flow::Err)?));
             }
         }
         let recv = self.eval_expr_env(target, env)?;
@@ -1300,6 +1333,25 @@ impl<'a> Evaluator<'a> {
                 return Ok(Some(CtVal::Text(s)));
             }
             _ => {}
+        }
+        // User-defined `impl` instance methods on custom `Record` and `Enum` values in comptime
+        let custom_ty_name = match &recv {
+            CtVal::Record { name, .. } | CtVal::Enum { name, .. } => Some(name.as_str()),
+            _ => None,
+        };
+        if let Some(tname) = custom_ty_name {
+            if let Some(m) = self.ctx.lookup_method(tname, field, true) {
+                let mut full_args = Vec::with_capacity(1 + vals.len());
+                full_args.push(recv);
+                full_args.extend(vals);
+                return Ok(Some(self.call_fn(m, full_args).map_err(Flow::Err)?));
+            }
+            if let CtVal::Enum { variant, .. } = &recv
+                && matches!(field, "name" | "display")
+                && vals.is_empty()
+            {
+                return Ok(Some(CtVal::Text(variant.clone())));
+            }
         }
         Ok(None)
     }

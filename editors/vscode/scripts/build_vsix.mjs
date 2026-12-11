@@ -13,11 +13,30 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import zlib from 'node:zlib';
+import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const EXT_DIR = path.resolve(__dirname, '..');
+const REPO_ROOT = path.resolve(EXT_DIR, '..', '..');
+
+function ensureWasmCoreBuilt() {
+  const wasmPath = path.join(EXT_DIR, 'taut_vscode_core.wasm');
+  if (fs.existsSync(wasmPath)) return;
+  const srcPath = path.join(REPO_ROOT, 'packages', 'taut-vscode', 'vscode_core.taut');
+  if (!fs.existsSync(srcPath)) return;
+  const exe = process.platform === 'win32' ? '.exe' : '';
+  const candidates = [
+    process.env.TAUT_BIN,
+    path.join(REPO_ROOT, 'target', 'release', `taut${exe}`),
+    path.join(REPO_ROOT, 'target', 'debug', `taut${exe}`),
+  ].filter((p) => p && fs.existsSync(p));
+  const tautBin = candidates[0] || `taut${exe}`;
+  execFileSync(tautBin, ['build', '--target', 'wasm32', '--opt', 'O2', '-o', wasmPath, srcPath], {
+    stdio: 'inherit',
+  });
+}
 
 function crc32(buf) {
   let c = 0xffffffff;
@@ -101,6 +120,7 @@ function escapeXml(s) {
 }
 
 function main() {
+  ensureWasmCoreBuilt();
   const pkg = JSON.parse(fs.readFileSync(path.join(EXT_DIR, 'package.json'), 'utf8'));
   let outPath = path.join(EXT_DIR, `${pkg.name}-${pkg.version}.vsix`);
   const outIdx = process.argv.indexOf('--out');
@@ -114,6 +134,7 @@ function main() {
   <Default Extension=".js" ContentType="application/javascript"/>
   <Default Extension=".md" ContentType="text/markdown"/>
   <Default Extension=".txt" ContentType="text/plain"/>
+  <Default Extension=".wasm" ContentType="application/wasm"/>
   <Default Extension=".vsixmanifest" ContentType="text/xml"/>
 </Types>
 `;
@@ -141,6 +162,7 @@ function main() {
   const relFiles = [
     'package.json',
     'client.js',
+    'taut_vscode_core.wasm',
     'language-configuration.json',
     'LICENSE',
     'README.md',

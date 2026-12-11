@@ -83,6 +83,7 @@ pub struct KovaBuildOptions {
     pub extra_c_sources: Vec<PathBuf>,
     pub link_libs: Vec<String>,
     pub link_dirs: Vec<String>,
+    pub shared_soname: Option<String>,
     pub meta: Option<KovaProgramMeta>,
 }
 
@@ -102,8 +103,17 @@ impl Default for KovaBuildOptions {
             extra_c_sources: Vec::new(),
             link_libs: Vec::new(),
             link_dirs: Vec::new(),
+            shared_soname: None,
             meta: None,
         }
+    }
+}
+
+fn host_c_compiler() -> &'static str {
+    if cfg!(windows) {
+        "clang"
+    } else {
+        "cc"
     }
 }
 
@@ -688,7 +698,7 @@ pub fn compile_mir_with_kova(
             );
             fs::write(&entry_c, ret_stub)
                 .map_err(|e| format!("failed to write Kova entry stub: {e}"))?;
-            let mut cc_cmd = Command::new("cc");
+            let mut cc_cmd = Command::new(host_c_compiler());
             cc_cmd.arg("-O2").arg(&obj_p);
             for robj in &rt_objs {
                 cc_cmd.arg(robj);
@@ -724,6 +734,9 @@ pub fn compile_mir_with_kova(
             }
             if !cfg!(windows) {
                 cc_cmd.arg("-lpthread");
+                cc_cmd.arg("-lm");
+            } else {
+                cc_cmd.args(["-lws2_32", "-lbcrypt"]);
             }
             if cfg!(target_os = "macos") {
                 cc_cmd.arg("-Wl,-dead_strip");
@@ -731,11 +744,10 @@ pub fn compile_mir_with_kova(
                 cc_cmd.arg("-Wl,--gc-sections");
             }
             let status = cc_cmd
-                .arg("-lm")
                 .arg("-o")
                 .arg(out_path)
                 .output()
-                .map_err(|e| format!("failed to invoke `cc` for Kova Perceus runtime link: {e}"))?;
+                .map_err(|e| format!("failed to invoke `{}` for Kova Perceus runtime link: {e}", host_c_compiler()))?;
             link_ms = t_link.elapsed().as_secs_f64() * 1000.0;
             let _ = fs::remove_file(&obj_p);
             let _ = fs::remove_file(&entry_c);
@@ -746,32 +758,44 @@ pub fn compile_mir_with_kova(
                 ));
             }
         } else {
-            let status = if wants_static {
-                let _ = fs::remove_file(out_path);
-                Command::new("ar")
-                    .args(["rcs", out_path.to_str().unwrap(), obj_p.to_str().unwrap()])
-                    .output()
-                    .map_err(|e| format!("failed to execute `ar`: {e}"))?
+            if wants_static {
+                crate::llvm_aot::driver::run_static_archiver(
+                    out_path,
+                    &[obj_p.as_path()],
+                    true,
+                    cfg!(windows),
+                )?;
+                link_ms = t_link.elapsed().as_secs_f64() * 1000.0;
+                let _ = fs::remove_file(&obj_p);
             } else {
-                let mut cc = Command::new("cc");
+                let mut cc = Command::new(host_c_compiler());
                 if cfg!(target_os = "macos") {
                     cc.arg("-dynamiclib");
+                    if let Some(soname) = &opts.shared_soname {
+                        cc.arg(format!("-Wl,-install_name,{}", soname));
+                    }
                 } else {
                     cc.arg("-shared");
+                    if !cfg!(windows) {
+                        if let Some(soname) = &opts.shared_soname {
+                            cc.arg(format!("-Wl,-soname,{}", soname));
+                        }
+                    }
                 }
-                cc.arg(&obj_p)
+                let status = cc
+                    .arg(&obj_p)
                     .arg("-o")
                     .arg(out_path)
                     .output()
-                    .map_err(|e| format!("failed to execute `cc` for shared lib: {e}"))?
-            };
-            link_ms = t_link.elapsed().as_secs_f64() * 1000.0;
-            let _ = fs::remove_file(&obj_p);
-            if !status.status.success() {
-                return Err(format!(
-                    "library packaging failed:\n{}",
-                    String::from_utf8_lossy(&status.stderr)
-                ));
+                    .map_err(|e| format!("failed to execute `{}` for shared lib: {e}", host_c_compiler()))?;
+                link_ms = t_link.elapsed().as_secs_f64() * 1000.0;
+                let _ = fs::remove_file(&obj_p);
+                if !status.status.success() {
+                    return Err(format!(
+                        "library packaging failed:\n{}",
+                        String::from_utf8_lossy(&status.stderr)
+                    ));
+                }
             }
         }
     }
@@ -1036,6 +1060,59 @@ void* kova_taut_flat_i32_set(void* obj_ptr, int64_t idx, int64_t val) {
         exit(1);
     }
     ((int32_t*)u->fields)[idx] = (int32_t)val;
+    return (void*)u;
+}
+
+void* kova_taut_flat_i16_list_new(int64_t cap) {
+    (void)cap;
+    return (void*)(uintptr_t)taut_flat_list_filled(0, 2, NULL);
+}
+
+void* kova_taut_flat_i16_filled(int64_t len, int64_t val) {
+    int16_t v = (int16_t)val;
+    return (void*)(uintptr_t)taut_flat_list_filled(len, 2, &v);
+}
+
+void* kova_taut_flat_i16_push(void* obj_ptr, int64_t val) {
+    int16_t v = (int16_t)val;
+    return (void*)(uintptr_t)taut_flat_list_push((int64_t)(uintptr_t)obj_ptr, 2, &v);
+}
+
+void* kova_taut_flat_i16_set(void* obj_ptr, int64_t idx, int64_t val) {
+    TautObj* o = (TautObj*)obj_ptr;
+    if (!o) return obj_ptr;
+    int64_t uniq = taut_rc_ensure_unique((int64_t)(uintptr_t)obj_ptr);
+    TautObj* u = (TautObj*)(uintptr_t)uniq;
+    if (idx < 0 || idx >= u->len) {
+        fprintf(stderr, "KOVA FLAT I16 STORE OUT OF BOUNDS: %lld (len=%lld)\n", (long long)idx, (long long)u->len);
+        exit(1);
+    }
+    ((int16_t*)u->fields)[idx] = (int16_t)val;
+    return (void*)u;
+}
+
+void* kova_taut_flat_u8_list_new(int64_t cap) {
+    return (void*)(uintptr_t)taut_bytes_new(cap);
+}
+
+void* kova_taut_flat_u8_filled(int64_t len, int64_t val) {
+    return (void*)(uintptr_t)taut_bytes_filled(len, val & 0xff);
+}
+
+void* kova_taut_flat_u8_push(void* obj_ptr, int64_t val) {
+    return (void*)(uintptr_t)taut_bytes_push((int64_t)(uintptr_t)obj_ptr, val & 0xff);
+}
+
+void* kova_taut_flat_u8_set(void* obj_ptr, int64_t idx, int64_t val) {
+    TautObj* o = (TautObj*)obj_ptr;
+    if (!o) return obj_ptr;
+    int64_t uniq = taut_rc_ensure_unique((int64_t)(uintptr_t)obj_ptr);
+    TautObj* u = (TautObj*)(uintptr_t)uniq;
+    if (idx < 0 || idx >= u->len) {
+        fprintf(stderr, "KOVA FLAT U8 STORE OUT OF BOUNDS: %lld (len=%lld)\n", (long long)idx, (long long)u->len);
+        exit(1);
+    }
+    ((uint8_t*)u->fields)[idx] = (uint8_t)val;
     return (void*)u;
 }
 
@@ -1386,6 +1463,14 @@ int64_t kova_taut_bytes_read_u64_le(void* b, int64_t off) {
 }
 
 void* kova_taut_list_pop_shrink(void* obj_ptr) {
+    if (!obj_ptr) return NULL;
+    TautObj* o = (TautObj*)obj_ptr;
+    if (o->tag == 10) {
+        int64_t uniq = taut_rc_ensure_unique((int64_t)(uintptr_t)obj_ptr);
+        TautObj* hdr = (TautObj*)(uintptr_t)uniq;
+        if (hdr->len > 0) hdr->len -= 1;
+        return (void*)hdr;
+    }
     return (void*)(uintptr_t)taut_list_pop_shrink((int64_t)(uintptr_t)obj_ptr);
 }
 
@@ -1398,7 +1483,12 @@ int64_t kova_taut_list_last_i64(void* obj_ptr) {
 void* kova_taut_list_clear(void* obj_ptr) {
     TautObj* o = (TautObj*)obj_ptr;
     if (!o) return obj_ptr;
-    if (o->tag == 10) return (void*)(uintptr_t)taut_bytes_new(0);
+    if (o->tag == 10) {
+        int64_t uniq = taut_rc_ensure_unique((int64_t)(uintptr_t)obj_ptr);
+        TautObj* hdr = (TautObj*)(uintptr_t)uniq;
+        hdr->len = 0;
+        return (void*)hdr;
+    }
     return (void*)(uintptr_t)taut_list_clear((int64_t)(uintptr_t)obj_ptr);
 }
 
@@ -1758,7 +1848,7 @@ pub fn build_test_harness_with_kova(
     fs::write(&harness_c, build_c_test_harness(&test_syms))
         .map_err(|e| format!("failed to write Kova test harness C: {e}"))?;
 
-    let mut cc_cmd = Command::new("cc");
+    let mut cc_cmd = Command::new(host_c_compiler());
     cc_cmd.arg("-O2").arg(&tmp_obj);
     for robj in &rt_objs {
         cc_cmd.arg(robj);
@@ -1785,6 +1875,9 @@ pub fn build_test_harness_with_kova(
     }
     if !cfg!(windows) {
         cc_cmd.arg("-lpthread");
+        cc_cmd.arg("-lm");
+    } else {
+        cc_cmd.args(["-lws2_32", "-lbcrypt"]);
     }
     if cfg!(target_os = "macos") {
         cc_cmd.arg("-Wl,-dead_strip");
@@ -1792,11 +1885,10 @@ pub fn build_test_harness_with_kova(
         cc_cmd.arg("-Wl,--gc-sections");
     }
     let status = cc_cmd
-        .arg("-lm")
         .arg("-o")
         .arg(out_path)
         .output()
-        .map_err(|e| format!("failed to invoke `cc` for Kova test harness: {e}"))?;
+        .map_err(|e| format!("failed to invoke `{}` for Kova test harness: {e}", host_c_compiler()))?;
     let link_ms = t_link.elapsed().as_secs_f64() * 1000.0;
     let _ = fs::remove_file(&tmp_obj);
     let _ = fs::remove_file(&harness_c);
@@ -1942,7 +2034,7 @@ fn ensure_kova_taut_rt_bridge_objs() -> Result<Vec<PathBuf>, String> {
         full_c.push_str(simd_c);
         full_c.push_str(KOVA_TAUT_RT_BRIDGE_EXT_C);
         fs::write(&tmp_c, full_c).map_err(|e| format!("failed to write Kova RT bridge C: {e}"))?;
-        let mut cc_cmd = Command::new("cc");
+        let mut cc_cmd = Command::new(host_c_compiler());
         cc_cmd.args(["-O2", "-c", "-Wno-unused-function", "-Wno-unused-parameter"]);
         if !cfg!(windows) {
             cc_cmd.args(["-ffunction-sections", "-fdata-sections"]);
@@ -1995,7 +2087,7 @@ fn ensure_kova_taut_http_bridge_obj() -> Result<PathBuf, String> {
     );
     full_c.push_str(taut_rt_src::HTTP_C_SRC);
     fs::write(&tmp_c, full_c).map_err(|e| format!("failed to write Kova HTTP bridge C: {e}"))?;
-    let mut cc_cmd = Command::new("cc");
+    let mut cc_cmd = Command::new(host_c_compiler());
     cc_cmd.args(["-O2", "-c", "-Wno-unused-function", "-Wno-unused-parameter"]);
     if !cfg!(windows) {
         cc_cmd.args(["-ffunction-sections", "-fdata-sections"]);

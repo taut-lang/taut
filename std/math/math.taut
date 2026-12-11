@@ -277,16 +277,16 @@ pub pure fn rad_to_deg(rad Float) Float {
     rad * (180.0 / PI)
 }
 
-/// Pure-Taut Newton-Raphson square root statically guarded against negative/NaN inputs (`NonNegFloat`).
+/// IEEE-754 hardware square root (`FSQRT` / `llvm.sqrt.f64`) statically guarded against negative/NaN inputs (`NonNegFloat`).
 @mem.no_heap
 pub pure fn sqrt(x NonNegFloat) Float {
-    sqrt_nonnegative_float(x)
+    math_sqrt(x)
 }
 
-/// Overloaded square root for non-negative integers (`NonNegative`).
+/// Overloaded IEEE-754 hardware square root for non-negative integers (`NonNegative`).
 @mem.no_heap
 pub pure fn sqrt(n NonNegative) Float {
-    sqrt_nonnegative_float((n as Float))
+    math_sqrt((n as Float))
 }
 
 @mem.no_heap

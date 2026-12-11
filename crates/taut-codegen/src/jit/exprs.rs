@@ -1386,6 +1386,17 @@ impl<'a, 'b> FnLower<'a, 'b> {
                         let eq = self.builder.ins().icmp(IntCC::Equal, p, z);
                         return Ok(self.builder.ins().uextend(types::I64, eq));
                     }
+                    if fname == "math_sqrt" && args.len() == 1 {
+                        let mut temps = Vec::new();
+                        let v = self.lower_expr_borrowed(&args[0].value, &mut temps)?;
+                        if self.terminated {
+                            return Ok(v);
+                        }
+                        self.flush_temps(&temps);
+                        let fv = self.builder.ins().bitcast(types::F64, MemFlags::new(), v);
+                        let sq = self.builder.ins().sqrt(fv);
+                        return Ok(self.builder.ins().bitcast(types::I64, MemFlags::new(), sq));
+                    }
                     if matches!(
                         fname.as_str(),
                         "f32_from_bits" | "f32_to_bits" | "f64_from_bits" | "f64_to_bits"

@@ -9,12 +9,14 @@
 #define TAUT_OS_INCLUDED 1
 
 #include <errno.h>
+#include <fcntl.h>
 #include <sys/stat.h>
 #if defined(_WIN32)
 #  ifndef WIN32_LEAN_AND_MEAN
 #    define WIN32_LEAN_AND_MEAN
 #  endif
 #  include <direct.h>
+#  include <io.h>
 #  include <windows.h>
 #  define taut_os_getcwd(buf, sz) _getcwd((buf), (int)(sz))
 #  define taut_os_popen(cmd, m)   _popen((cmd), (m))
@@ -43,6 +45,7 @@ static TAUT_TLS int g_stdin_eof = 0;
 static TAUT_TLS int64_t g_exec_exit_code = 0;
 static TAUT_TLS char* g_exec_stderr_buf = NULL;
 static TAUT_TLS size_t g_exec_stderr_len = 0;
+static TAUT_TLS int64_t g_fs_last_errno = 0;
 
 #ifndef TAUT_RT_PURE_TAUT_PAL
 static TAUT_TLS int g_file_ok = 1;
@@ -68,7 +71,6 @@ static char* taut_os_strdup(const char* s) {
     return out;
 }
 
-#ifndef TAUT_RT_PURE_TAUT_PAL
 static int64_t taut_os_make_bytes(const uint8_t* data, size_t n) {
     int64_t words = ((int64_t)n + 7) / 8;
     if (words < 1) words = 1;
@@ -76,7 +78,6 @@ static int64_t taut_os_make_bytes(const uint8_t* data, size_t n) {
     if (n > 0 && data) memcpy(obj->fields, data, n);
     return (int64_t)(uintptr_t)obj;
 }
-#endif
 
 static char* taut_cstr_copy(int64_t s) {
     if (s == 0) {
@@ -745,6 +746,482 @@ int64_t taut_sys_fs_read_dir(int64_t path) {
     }
     free(names);
     return (int64_t)(uintptr_t)list;
+}
+
+/* =========================================================================
+ * POSIX `*at` Capability-Safe Filesystem Primitives, Nanosecond Metadata & Errno
+ * Always compiled (outside TAUT_RT_PURE_TAUT_PAL) for JIT, LLVM AOT, and Kova.
+ * Portable flag bitmasks match `std/os/fs/fs.taut`:
+ *   AT_FDCWD = -100, AT_SYMLINK_NOFOLLOW = 1, AT_REMOVEDIR = 2, AT_SYMLINK_FOLLOW = 4
+ *   O_RDONLY = 0, O_WRONLY = 1, O_RDWR = 2, O_CREAT = 4, O_TRUNC = 8,
+ *   O_APPEND = 16, O_EXCL = 32, O_DIRECTORY = 64, O_NOFOLLOW = 128, O_NONBLOCK = 256
+ *   UTIME_OMIT = -1, UTIME_NOW = -2
+ * ========================================================================= */
+
+int64_t taut_sys_fs_last_errno(void) {
+    return g_fs_last_errno;
+}
+
+int64_t taut_sys_fs_errno_kind(int64_t err) {
+    int e = (int)err;
+    if (e == 0) return 0;
+#ifdef ENOENT
+    if (e == ENOENT) return 1;
+#endif
+#ifdef EACCES
+    if (e == EACCES) return 2;
+#endif
+#ifdef EEXIST
+    if (e == EEXIST) return 3;
+#endif
+#ifdef EISDIR
+    if (e == EISDIR) return 4;
+#endif
+#ifdef ENOTDIR
+    if (e == ENOTDIR) return 5;
+#endif
+#ifdef ENOTEMPTY
+    if (e == ENOTEMPTY) return 6;
+#endif
+#ifdef ELOOP
+    if (e == ELOOP) return 7;
+#endif
+#ifdef EINVAL
+    if (e == EINVAL) return 8;
+#endif
+#ifdef EBADF
+    if (e == EBADF) return 9;
+#endif
+#ifdef EPERM
+    if (e == EPERM) return 10;
+#endif
+#ifdef ENOSYS
+    if (e == ENOSYS) return 11;
+#endif
+#ifdef ENAMETOOLONG
+    if (e == ENAMETOOLONG) return 12;
+#endif
+#ifdef EXDEV
+    if (e == EXDEV) return 13;
+#endif
+#ifdef EROFS
+    if (e == EROFS) return 14;
+#endif
+#ifdef ESPIPE
+    if (e == ESPIPE) return 15;
+#endif
+    return 16; /* EIO / other */
+}
+
+static int64_t taut_os_stat_to_list(int ok, const TAUT_STAT_STRUCT* st) {
+    TautObj* list = taut_rc_alloc_raw(4, 10, 10);
+    if (!ok || !st) {
+        for (int i = 0; i < 10; i++) list->fields[i] = 0;
+        return (int64_t)(uintptr_t)list;
+    }
+    int64_t ftype = 0;
+    if (S_ISREG(st->st_mode)) ftype = 1;
+    else if (S_ISDIR(st->st_mode)) ftype = 2;
+#if !defined(_WIN32) && defined(S_ISLNK)
+    else if (S_ISLNK(st->st_mode)) ftype = 3;
+#endif
+    int64_t atime_ns = 0, mtime_ns = 0, ctime_ns = 0;
+#if defined(__APPLE__)
+    atime_ns = (int64_t)st->st_atimespec.tv_sec * 1000000000LL + (int64_t)st->st_atimespec.tv_nsec;
+    mtime_ns = (int64_t)st->st_mtimespec.tv_sec * 1000000000LL + (int64_t)st->st_mtimespec.tv_nsec;
+    ctime_ns = (int64_t)st->st_ctimespec.tv_sec * 1000000000LL + (int64_t)st->st_ctimespec.tv_nsec;
+#elif defined(_WIN32)
+    atime_ns = (int64_t)st->st_atime * 1000000000LL;
+    mtime_ns = (int64_t)st->st_mtime * 1000000000LL;
+    ctime_ns = (int64_t)st->st_ctime * 1000000000LL;
+#else
+    atime_ns = (int64_t)st->st_atim.tv_sec * 1000000000LL + (int64_t)st->st_atim.tv_nsec;
+    mtime_ns = (int64_t)st->st_mtim.tv_sec * 1000000000LL + (int64_t)st->st_mtim.tv_nsec;
+    ctime_ns = (int64_t)st->st_ctim.tv_sec * 1000000000LL + (int64_t)st->st_ctim.tv_nsec;
+#endif
+    list->fields[0] = 1;
+    list->fields[1] = (int64_t)st->st_dev;
+    list->fields[2] = (int64_t)st->st_ino;
+    list->fields[3] = (int64_t)st->st_nlink;
+    list->fields[4] = (int64_t)st->st_mode;
+    list->fields[5] = (int64_t)st->st_size;
+    list->fields[6] = atime_ns;
+    list->fields[7] = mtime_ns;
+    list->fields[8] = ctime_ns;
+    list->fields[9] = ftype;
+    return (int64_t)(uintptr_t)list;
+}
+
+#if !defined(_WIN32)
+static inline int taut_decode_dirfd(int64_t dir_fd) {
+    return (dir_fd == -100) ? AT_FDCWD : (int)dir_fd;
+}
+#endif
+
+int64_t taut_sys_fs_openat(int64_t dir_fd, int64_t path, int64_t flags, int64_t mode) {
+    char* p = taut_cstr_copy(path);
+#if !defined(_WIN32)
+    int oflags = 0;
+    int64_t acc = flags & 3;
+    if (acc == 1) oflags |= O_WRONLY;
+    else if (acc == 2) oflags |= O_RDWR;
+    else oflags |= O_RDONLY;
+    if (flags & 4) oflags |= O_CREAT;
+    if (flags & 8) oflags |= O_TRUNC;
+    if (flags & 16) oflags |= O_APPEND;
+    if (flags & 32) oflags |= O_EXCL;
+#  ifdef O_DIRECTORY
+    if (flags & 64) oflags |= O_DIRECTORY;
+#  endif
+#  ifdef O_NOFOLLOW
+    if (flags & 128) oflags |= O_NOFOLLOW;
+#  endif
+#  ifdef O_NONBLOCK
+    if (flags & 256) oflags |= O_NONBLOCK;
+#  endif
+    int fd = openat(taut_decode_dirfd(dir_fd), p, oflags, (mode_t)(mode > 0 ? mode : 0644));
+    int e = (fd < 0) ? errno : 0;
+    free(p);
+    g_fs_last_errno = (int64_t)e;
+    return (int64_t)fd;
+#else
+    if (dir_fd != -100 || (flags & (64 | 128))) {
+        free(p);
+        g_fs_last_errno = ENOSYS;
+        return -1;
+    }
+    int oflags = _O_BINARY;
+    int64_t acc = flags & 3;
+    if (acc == 1) oflags |= _O_WRONLY;
+    else if (acc == 2) oflags |= _O_RDWR;
+    else oflags |= _O_RDONLY;
+    if (flags & 4) oflags |= _O_CREAT;
+    if (flags & 8) oflags |= _O_TRUNC;
+    if (flags & 16) oflags |= _O_APPEND;
+    if (flags & 32) oflags |= _O_EXCL;
+    int pmode = (mode & 0200) ? (_S_IREAD | _S_IWRITE) : _S_IREAD;
+    if (mode <= 0) pmode = _S_IREAD | _S_IWRITE;
+    int fd = _open(p, oflags, pmode);
+    int e = (fd < 0) ? errno : 0;
+    free(p);
+    g_fs_last_errno = (int64_t)e;
+    return (int64_t)fd;
+#endif
+}
+
+int64_t taut_sys_fs_close_fd(int64_t fd) {
+#if !defined(_WIN32)
+    int rc = close((int)fd);
+#else
+    int rc = _close((int)fd);
+#endif
+    g_fs_last_errno = (rc < 0) ? (int64_t)errno : 0;
+    return (int64_t)rc;
+}
+
+int64_t taut_sys_fs_read_fd(int64_t fd, int64_t max_bytes) {
+    if (fd < 0 || max_bytes <= 0) {
+        g_fs_last_errno = (fd < 0) ? EBADF : 0;
+        return taut_os_make_bytes(NULL, 0);
+    }
+    size_t cap = (size_t)(max_bytes > 16777216 ? 16777216 : max_bytes);
+    uint8_t* buf = (uint8_t*)malloc(cap);
+    if (!buf) {
+        g_fs_last_errno = ENOMEM;
+        return taut_os_make_bytes(NULL, 0);
+    }
+#if !defined(_WIN32)
+    ssize_t n = read((int)fd, buf, cap);
+#else
+    int n = _read((int)fd, buf, (unsigned int)cap);
+#endif
+    if (n < 0) {
+        g_fs_last_errno = (int64_t)errno;
+        free(buf);
+        return taut_os_make_bytes(NULL, 0);
+    }
+    g_fs_last_errno = 0;
+    int64_t out = taut_os_make_bytes(buf, (size_t)n);
+    free(buf);
+    return out;
+}
+
+int64_t taut_sys_fs_write_fd(int64_t fd, int64_t data_obj) {
+    if (fd < 0 || data_obj == 0) {
+        g_fs_last_errno = (fd < 0) ? EBADF : EINVAL;
+        return -1;
+    }
+    TautObj* hdr = (TautObj*)(uintptr_t)data_obj;
+    if (hdr->len <= 0) {
+        g_fs_last_errno = 0;
+        return 0;
+    }
+#if !defined(_WIN32)
+    ssize_t n = write((int)fd, (const void*)hdr->fields, (size_t)hdr->len);
+#else
+    int n = _write((int)fd, (const void*)hdr->fields, (unsigned int)hdr->len);
+#endif
+    if (n < 0) {
+        g_fs_last_errno = (int64_t)errno;
+        return -1;
+    }
+    g_fs_last_errno = 0;
+    return (int64_t)n;
+}
+
+int64_t taut_sys_fs_lseek_fd(int64_t fd, int64_t offset, int64_t whence) {
+    int w = (whence == 0) ? SEEK_SET : ((whence == 1) ? SEEK_CUR : ((whence == 2) ? SEEK_END : -1));
+    if (fd < 0 || w < 0) {
+        g_fs_last_errno = (fd < 0) ? EBADF : EINVAL;
+        return -1;
+    }
+#if !defined(_WIN32)
+    off_t pos = lseek((int)fd, (off_t)offset, w);
+#else
+    int64_t pos = _lseeki64((int)fd, offset, w);
+#endif
+    if (pos < 0) {
+        g_fs_last_errno = (int64_t)errno;
+        return -1;
+    }
+    g_fs_last_errno = 0;
+    return (int64_t)pos;
+}
+
+int64_t taut_sys_fs_fstatat_raw(int64_t dir_fd, int64_t path, int64_t flags) {
+    char* p = taut_cstr_copy(path);
+    TAUT_STAT_STRUCT st;
+    memset(&st, 0, sizeof(st));
+#if !defined(_WIN32)
+    int at_flags = (flags & 1) ? AT_SYMLINK_NOFOLLOW : 0;
+    int rc = fstatat(taut_decode_dirfd(dir_fd), p, &st, at_flags);
+#else
+    (void)flags;
+    int rc = (dir_fd == -100) ? _stat64(p, &st) : -1;
+    if (dir_fd != -100) errno = ENOSYS;
+#endif
+    int e = (rc < 0) ? errno : 0;
+    free(p);
+    g_fs_last_errno = (int64_t)e;
+    return taut_os_stat_to_list(rc == 0, &st);
+}
+
+int64_t taut_sys_fs_fstat_raw(int64_t fd) {
+    TAUT_STAT_STRUCT st;
+    memset(&st, 0, sizeof(st));
+#if !defined(_WIN32)
+    int rc = fstat((int)fd, &st);
+#else
+    int rc = _fstat64((int)fd, &st);
+#endif
+    g_fs_last_errno = (rc < 0) ? (int64_t)errno : 0;
+    return taut_os_stat_to_list(rc == 0, &st);
+}
+
+int64_t taut_sys_fs_symlinkat(int64_t target, int64_t dir_fd, int64_t linkpath) {
+#if !defined(_WIN32)
+    char* tgt = taut_cstr_copy(target);
+    char* lp = taut_cstr_copy(linkpath);
+    int rc = symlinkat(tgt, taut_decode_dirfd(dir_fd), lp);
+    int e = (rc < 0) ? errno : 0;
+    free(tgt);
+    free(lp);
+    g_fs_last_errno = (int64_t)e;
+    return (int64_t)rc;
+#else
+    (void)target; (void)dir_fd; (void)linkpath;
+    g_fs_last_errno = ENOSYS;
+    return -1;
+#endif
+}
+
+int64_t taut_sys_fs_readlinkat(int64_t dir_fd, int64_t path) {
+#if !defined(_WIN32)
+    char* p = taut_cstr_copy(path);
+    char buf[4096];
+    ssize_t n = readlinkat(taut_decode_dirfd(dir_fd), p, buf, sizeof(buf) - 1);
+    int e = (n < 0) ? errno : 0;
+    free(p);
+    g_fs_last_errno = (int64_t)e;
+    if (n < 0) return taut_text_new(0, 0);
+    return taut_text_new((int64_t)(uintptr_t)buf, (int64_t)n);
+#else
+    (void)dir_fd; (void)path;
+    g_fs_last_errno = ENOSYS;
+    return taut_text_new(0, 0);
+#endif
+}
+
+int64_t taut_sys_fs_linkat(int64_t old_dir_fd, int64_t old_path, int64_t new_dir_fd, int64_t new_path, int64_t flags) {
+#if !defined(_WIN32)
+    char* op = taut_cstr_copy(old_path);
+    char* np = taut_cstr_copy(new_path);
+    int at_flags = (flags & 4) ? AT_SYMLINK_FOLLOW : 0;
+    int rc = linkat(taut_decode_dirfd(old_dir_fd), op, taut_decode_dirfd(new_dir_fd), np, at_flags);
+    int e = (rc < 0) ? errno : 0;
+    free(op);
+    free(np);
+    g_fs_last_errno = (int64_t)e;
+    return (int64_t)rc;
+#else
+    (void)old_dir_fd; (void)old_path; (void)new_dir_fd; (void)new_path; (void)flags;
+    g_fs_last_errno = ENOSYS;
+    return -1;
+#endif
+}
+
+int64_t taut_sys_fs_unlinkat(int64_t dir_fd, int64_t path, int64_t flags) {
+    char* p = taut_cstr_copy(path);
+#if !defined(_WIN32)
+    int at_flags = (flags & 2) ? AT_REMOVEDIR : 0;
+    int rc = unlinkat(taut_decode_dirfd(dir_fd), p, at_flags);
+    int e = (rc < 0) ? errno : 0;
+#else
+    int rc = -1;
+    int e = ENOSYS;
+    if (dir_fd == -100) {
+        rc = (flags & 2) ? _rmdir(p) : _unlink(p);
+        e = (rc < 0) ? errno : 0;
+    }
+#endif
+    free(p);
+    g_fs_last_errno = (int64_t)e;
+    return (int64_t)rc;
+}
+
+int64_t taut_sys_fs_mkdirat(int64_t dir_fd, int64_t path, int64_t mode) {
+    char* p = taut_cstr_copy(path);
+#if !defined(_WIN32)
+    int rc = mkdirat(taut_decode_dirfd(dir_fd), p, (mode_t)(mode > 0 ? mode : 0755));
+    int e = (rc < 0) ? errno : 0;
+#else
+    (void)mode;
+    int rc = -1;
+    int e = ENOSYS;
+    if (dir_fd == -100) {
+        rc = _mkdir(p);
+        e = (rc < 0) ? errno : 0;
+    }
+#endif
+    free(p);
+    g_fs_last_errno = (int64_t)e;
+    return (int64_t)rc;
+}
+
+int64_t taut_sys_fs_renameat(int64_t old_dir_fd, int64_t old_path, int64_t new_dir_fd, int64_t new_path) {
+    char* op = taut_cstr_copy(old_path);
+    char* np = taut_cstr_copy(new_path);
+#if !defined(_WIN32)
+    int rc = renameat(taut_decode_dirfd(old_dir_fd), op, taut_decode_dirfd(new_dir_fd), np);
+    int e = (rc < 0) ? errno : 0;
+#else
+    int rc = -1;
+    int e = ENOSYS;
+    if (old_dir_fd == -100 && new_dir_fd == -100) {
+        rc = rename(op, np);
+        e = (rc < 0) ? errno : 0;
+    }
+#endif
+    free(op);
+    free(np);
+    g_fs_last_errno = (int64_t)e;
+    return (int64_t)rc;
+}
+
+int64_t taut_sys_fs_utimensat(int64_t dir_fd, int64_t path, int64_t atime_ns, int64_t mtime_ns, int64_t flags) {
+#if !defined(_WIN32)
+    char* p = taut_cstr_copy(path);
+    struct timespec times[2];
+    if (atime_ns == -1) {
+        times[0].tv_sec = 0; times[0].tv_nsec = UTIME_OMIT;
+    } else if (atime_ns == -2) {
+        times[0].tv_sec = 0; times[0].tv_nsec = UTIME_NOW;
+    } else {
+        times[0].tv_sec = (time_t)(atime_ns / 1000000000LL);
+        times[0].tv_nsec = (long)(atime_ns % 1000000000LL);
+    }
+    if (mtime_ns == -1) {
+        times[1].tv_sec = 0; times[1].tv_nsec = UTIME_OMIT;
+    } else if (mtime_ns == -2) {
+        times[1].tv_sec = 0; times[1].tv_nsec = UTIME_NOW;
+    } else {
+        times[1].tv_sec = (time_t)(mtime_ns / 1000000000LL);
+        times[1].tv_nsec = (long)(mtime_ns % 1000000000LL);
+    }
+    int at_flags = (flags & 1) ? AT_SYMLINK_NOFOLLOW : 0;
+    int rc = utimensat(taut_decode_dirfd(dir_fd), p, times, at_flags);
+    int e = (rc < 0) ? errno : 0;
+    free(p);
+    g_fs_last_errno = (int64_t)e;
+    return (int64_t)rc;
+#else
+    (void)dir_fd; (void)path; (void)atime_ns; (void)mtime_ns; (void)flags;
+    g_fs_last_errno = ENOSYS;
+    return -1;
+#endif
+}
+
+int64_t taut_sys_fs_ftruncate(int64_t fd, int64_t size) {
+    if (fd < 0 || size < 0) {
+        g_fs_last_errno = (fd < 0) ? EBADF : EINVAL;
+        return -1;
+    }
+#if !defined(_WIN32)
+    int rc = ftruncate((int)fd, (off_t)size);
+    g_fs_last_errno = (rc < 0) ? (int64_t)errno : 0;
+    return (int64_t)rc;
+#else
+    errno_t rc = _chsize_s((int)fd, size);
+    g_fs_last_errno = (rc != 0) ? (int64_t)rc : 0;
+    return (rc == 0) ? 0 : -1;
+#endif
+}
+
+int64_t taut_sys_fs_readdir_fd(int64_t dir_fd) {
+#if !defined(_WIN32)
+    int dup_fd = dup((int)dir_fd);
+    if (dup_fd < 0) {
+        g_fs_last_errno = (int64_t)errno;
+        TautObj* empty = taut_rc_alloc_raw(4, 0, 1);
+        empty->rc_mask = UINT64_MAX;
+        return (int64_t)(uintptr_t)empty;
+    }
+    DIR* d = fdopendir(dup_fd);
+    if (!d) {
+        int e = errno;
+        close(dup_fd);
+        g_fs_last_errno = (int64_t)e;
+        TautObj* empty = taut_rc_alloc_raw(4, 0, 1);
+        empty->rc_mask = UINT64_MAX;
+        return (int64_t)(uintptr_t)empty;
+    }
+    rewinddir(d);
+    size_t cap = 16, n = 0;
+    char** names = (char**)malloc(sizeof(char*) * cap);
+    struct dirent* ent;
+    while ((ent = readdir(d)) != NULL) {
+        if (strcmp(ent->d_name, ".") == 0 || strcmp(ent->d_name, "..") == 0) continue;
+        if (n == cap) { cap *= 2; names = (char**)realloc(names, sizeof(char*) * cap); }
+        names[n++] = taut_os_strdup(ent->d_name);
+    }
+    closedir(d);
+    g_fs_last_errno = 0;
+    if (n > 1) qsort(names, n, sizeof(char*), taut_cstr_cmp);
+    TautObj* list = taut_rc_alloc_raw(4, (int64_t)n, (int64_t)(n > 0 ? n : 1));
+    list->rc_mask = UINT64_MAX;
+    for (size_t i = 0; i < n; i++) {
+        list->fields[i] = taut_text_new((int64_t)(uintptr_t)names[i], (int64_t)strlen(names[i]));
+        free(names[i]);
+    }
+    free(names);
+    return (int64_t)(uintptr_t)list;
+#else
+    (void)dir_fd;
+    g_fs_last_errno = ENOSYS;
+    TautObj* empty = taut_rc_alloc_raw(4, 0, 1);
+    empty->rc_mask = UINT64_MAX;
+    return (int64_t)(uintptr_t)empty;
+#endif
 }
 
 #endif /* TAUT_OS_INCLUDED */

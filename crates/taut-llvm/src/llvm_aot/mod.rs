@@ -93,6 +93,9 @@ pub struct BuildOptions {
     /// When building `--lib static`, omit bundling `taut_rt_*.o` so multiple Taut static libraries
     /// or a Taut host binary can share a single runtime without duplicate symbol collisions.
     pub no_runtime: bool,
+    /// Optional shared-library install name (`-Wl,-install_name,<name>` on macOS,
+    /// `-Wl,-soname,<name>` on Linux/ELF) for `--lib shared`.
+    pub shared_soname: Option<String>,
 }
 
 impl Default for BuildOptions {
@@ -128,6 +131,7 @@ impl Default for BuildOptions {
             ssa_mir: None,
             use_mir_llvm_lowering: true,
             no_runtime: false,
+            shared_soname: None,
         }
     }
 }
@@ -182,6 +186,7 @@ fn ir_uses_sync_runtime(ir: &str) -> bool {
     ir.contains("call i64 @taut_thread_")
         || ir.contains("call i64 @taut_atomic_")
         || ir.contains("call i64 @taut_mutex_")
+        || ir.contains("call i64 @taut_condvar_")
         || ir.contains("call i64 @taut_chan_")
         || ir.contains("call i64 @taut_sched_")
         || ir.contains("call void @taut_sched_")
@@ -504,11 +509,30 @@ pub(super) fn resolve_sanitize_mode() -> Option<String> {
         .filter(|s| !s.is_empty())
 }
 
+pub(super) fn host_clang_version_sig() -> &'static str {
+    static SIG: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    SIG.get_or_init(|| {
+        Command::new("clang")
+            .arg("--version")
+            .output()
+            .ok()
+            .filter(|o| o.status.success())
+            .and_then(|o| {
+                String::from_utf8_lossy(&o.stdout)
+                    .lines()
+                    .next()
+                    .map(|l| l.trim().to_string())
+            })
+            .unwrap_or_else(|| "clang-unknown".to_string())
+    })
+}
+
 fn runtime_c_templates_digest() -> &'static str {
     static DIGEST: std::sync::OnceLock<String> = std::sync::OnceLock::new();
     DIGEST.get_or_init(|| {
         sha256_hex_parts(&[
             env!("CARGO_PKG_VERSION").as_bytes(),
+            host_clang_version_sig().as_bytes(),
             taut_aot_runtime_c().as_bytes(),
             taut_rt_src::RT_CORE_LLVM_IR_SRC.as_bytes(),
             taut_rt_src::RT_CORE_ABI_LLVM_IR_SRC.as_bytes(),
@@ -546,7 +570,7 @@ fn compute_fast_whole_build_key_with_sanitize(
     h.update(b"\x00");
     let legacy_c_pal = std::env::var("TAUT_RT_LEGACY_C_PAL").as_deref() == Ok("1");
     let opts_sig = format!(
-        "opt={}|kind={:?}|dbg={}|size={}|strip={}|chk_ov={}|mir_ll={}|triple={:?}|rt={:?}|sysroot={:?}|linker={:?}|L={:?}|l={:?}|safe={:?}|noov={:?}|nesc={:?}|stack={:?}|lum={:?}|run_main={}|tests={:?}|no_rt={}|san={}|pal={}|pgo_gen={:?}|pgo_use={:?}",
+        "opt={}|kind={:?}|dbg={}|size={}|strip={}|chk_ov={}|mir_ll={}|triple={:?}|rt={:?}|sysroot={:?}|linker={:?}|L={:?}|l={:?}|safe={:?}|noov={:?}|nesc={:?}|stack={:?}|lum={:?}|run_main={}|tests={:?}|no_rt={}|soname={:?}|san={}|pal={}|pgo_gen={:?}|pgo_use={:?}",
         opt_flag,
         opts.output_kind,
         opts.debug_info,
@@ -568,6 +592,7 @@ fn compute_fast_whole_build_key_with_sanitize(
         opts.force_run_stats_main,
         opts.test_harness_fns,
         opts.no_runtime,
+        opts.shared_soname,
         sanitize_mode.unwrap_or(""),
         if legacy_c_pal { "legacy-c" } else { "pure-taut-d36b" },
         opts.pgo_gen,
@@ -627,7 +652,7 @@ fn compute_fast_whole_build_key_with_sanitize(
 
 mod analysis;
 mod c_abi;
-mod driver;
+pub(crate) mod driver;
 mod exprs;
 mod exprs_calls;
 mod exprs_fresh;
@@ -769,6 +794,8 @@ struct LlvmFnGen<'a> {
     cur_fn_preemptible: bool,
     async_preempt_ctx: Option<AsyncPreemptCtx>,
     cur_fn_name: String,
+    cur_fn_musttail: bool,
+    cur_fn_param_count: usize,
     source_files: &'a [String],
     drop_tags: &'a BTreeSet<i64>,
     has_drops: bool,

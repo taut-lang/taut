@@ -333,6 +333,17 @@ pub fn emit_kir_from_mir(
             opts.checked_overflow,
             uses_taut_rt,
         );
+        let stack_arrays = super::containers::compute_stack_arrays(
+            f,
+            &chain_plan,
+            &escaping_locals,
+            opts.meta.as_ref(),
+        );
+        let stack_array_locals: BTreeSet<String> = stack_arrays.locals.keys().cloned().collect();
+        for ln in &stack_array_locals {
+            unique_local_lists.remove(ln);
+            exit_free_lists.remove(ln);
+        }
         let mut all_absorbed = switch_absorbed;
         for &ab in &chain_plan.absorbed_blocks {
             all_absorbed.insert(ab);
@@ -360,7 +371,7 @@ pub fn emit_kir_from_mir(
         if first_bb_is_targeted {
             exit_free_lists.clear();
         }
-        let ssa_locals = compute_ssa_locals(
+        let mut ssa_locals = compute_ssa_locals(
             f,
             &chain_plan,
             &switch_plans,
@@ -370,6 +381,9 @@ pub fn emit_kir_from_mir(
             &exit_free_lists,
             &sigs,
         );
+        for ln in &stack_array_locals {
+            ssa_locals.remove(ln);
+        }
         let dead_return_enum_allocs =
             compute_dead_return_enum_allocs(f, dead_return_fns.contains(&f.name));
         let field_store_reclaim_sites = compute_field_store_reclaim_sites(
@@ -413,7 +427,16 @@ pub fn emit_kir_from_mir(
 
         let mut slot_regs: BTreeMap<String, (String, KirScalar)> = BTreeMap::new();
         for (slot_idx, (lname, &lty)) in local_tys.iter().enumerate() {
-            if let Some(&pi) = inout_param_map.get(lname) {
+            if let Some(&spec) = stack_arrays.locals.get(lname) {
+                let sreg = format!("%sarr_{}", slot_idx);
+                let _ = writeln!(
+                    body_out,
+                    "    {} = stack_slot.noescape.ptr<as0> {}, align 8",
+                    sreg,
+                    spec.aligned_bytes()
+                );
+                slot_regs.insert(lname.clone(), (sreg, KirScalar::Ptr));
+            } else if let Some(&pi) = inout_param_map.get(lname) {
                 slot_regs.insert(lname.clone(), (format!("%p{}", pi), lty));
             } else if ssa_locals.contains_key(lname) {
                 // Pure SSA local (ReadOnlyParam / SingleChain / DominatedSingleStore / ArmPrivate):
@@ -625,16 +648,13 @@ pub fn emit_kir_from_mir(
         }
 
         if !entry_unique_inout_lists.is_empty() {
-            extern_decls.insert(
-                "kova_taut_ensure_unique".to_string(),
-                "extern fn @kova_taut_ensure_unique(ptr<as0>) -> (ptr<as0>) cc(c)".to_string(),
-            );
+            let cold_eu = microkernels.require("__kova_cold_ensure_unique");
             for (eui, pname) in entry_unique_inout_lists.iter().enumerate() {
                 if let Some((sreg, _)) = slot_regs.get(pname) {
                     let uraw = next_tmp("uraw");
                     let urc = next_tmp("urc");
                     let uc = next_tmp("uc");
-                    let uu = next_tmp("uu");
+                    let unot = next_tmp("unot");
                     let ucl = next_tmp("ucl");
                     let upin = next_tmp("upin");
                     let ok_lbl = format!("eu_ok_{}", eui);
@@ -642,10 +662,10 @@ pub fn emit_kir_from_mir(
                     let _ = writeln!(body_out, "    {} = load.ptr<as0> {}, align 8", uraw, sreg);
                     let _ = writeln!(body_out, "    {} = load.i64 {}, align 8", urc, uraw);
                     let _ = writeln!(body_out, "    {} = const.i64 4294967297", uc);
-                    let _ = writeln!(body_out, "    {} = icmp.eq.i1 {}, {}", uu, urc, uc);
-                    let _ = writeln!(body_out, "    br {}, {}({}), {}()", uu, ok_lbl, uraw, slow_lbl);
+                    let _ = writeln!(body_out, "    {} = icmp.ne.i1 {}, {}", unot, urc, uc);
+                    let _ = writeln!(body_out, "    br.cold {}, {}(), {}({})", unot, slow_lbl, ok_lbl, uraw);
                     let _ = writeln!(body_out, "{}():", slow_lbl);
-                    let _ = writeln!(body_out, "    {} = call.ptr<as0> @kova_taut_ensure_unique({})", ucl, uraw);
+                    let _ = writeln!(body_out, "    {} = call.ptr<as0> @{}({})", ucl, cold_eu, uraw);
                     let _ = writeln!(body_out, "    store {}, {}, align 8", sreg, ucl);
                     let _ = writeln!(body_out, "    jmp {}({})", ok_lbl, ucl);
                     let _ = writeln!(body_out, "{}(ptr<as0> {}):", ok_lbl, upin);
@@ -653,6 +673,24 @@ pub fn emit_kir_from_mir(
                 }
             }
         }
+        let pinned_handle_names: BTreeSet<String> = pinned_inout_handles.keys().cloned().collect();
+        let push_loops = super::containers::compute_unique_push_loops(
+            f,
+            &chain_plan,
+            &switch_plans,
+            &blk_by_id,
+            &val_tys,
+            &local_ty_names,
+            &unique_local_lists,
+            &pinned_handle_names,
+            &slot_regs,
+            &flat_pod_enabled,
+            &flat_i32_enabled,
+            opts.meta.as_ref(),
+            uses_taut_rt,
+        );
+        let mut promoted_push_cur: BTreeMap<(taut_mir::BlockId, usize), (String, String, String)> =
+            BTreeMap::new();
         if first_bb_is_targeted {
             let _ = writeln!(body_out, "    jmp {}()", blk_label(first_bb.id));
         }
@@ -670,7 +708,7 @@ pub fn emit_kir_from_mir(
         for chain in &chain_plan.chains {
             let head_blk = blk_by_id[&chain.head_bb];
             if first_bb_is_targeted || chain.head_bb != first_bb.id {
-                let bparams: Vec<String> = head_blk
+                let mut bparams: Vec<String> = head_blk
                     .params
                     .iter()
                     .map(|bp| {
@@ -678,6 +716,13 @@ pub fn emit_kir_from_mir(
                         format!("{} {}", kt.kir_name(), reg_name(bp.val))
                     })
                     .collect();
+                if let Some(ploop) = push_loops.by_hdr.get(&chain.head_bb) {
+                    for pl in &ploop.lists {
+                        bparams.push(format!("ptr<as0> {}", pl.p_param));
+                        bparams.push(format!("i64 {}", pl.len_param));
+                        bparams.push(format!("i64 {}", pl.cap_param));
+                    }
+                }
                 let _ = writeln!(body_out, "{}({}):", blk_label(chain.head_bb), bparams.join(", "));
             }
             let mut local_cmp_origin: BTreeMap<String, (MirVal, MirVal)> = BTreeMap::new();
@@ -858,7 +903,14 @@ pub fn emit_kir_from_mir(
                         let _ = writeln!(body_out, "    {} = const.i64 0", reg_name(*dst));
                     }
                     MirInst::LoadLocal { dst, name, .. } => {
-                        if let Some(upin) = pinned_inout_handles.get(name) {
+                        if stack_arrays.locals.contains_key(name) {
+                            let sreg = &slot_regs[name].0;
+                            let _ = writeln!(body_out, "    {} = freeze.ptr<as0> {}", reg_name(*dst), sreg);
+                            emitted_tys.insert(*dst, KirScalar::Ptr);
+                        } else if let Some(pl_p) = push_loops.load_aliases.get(dst) {
+                            let _ = writeln!(body_out, "    {} = freeze.ptr<as0> {}", reg_name(*dst), pl_p);
+                            emitted_tys.insert(*dst, KirScalar::Ptr);
+                        } else if let Some(upin) = pinned_inout_handles.get(name) {
                             let dty = val_tys.get(dst).copied().unwrap_or(KirScalar::Ptr);
                             let co = coerce_reg(&mut body_out, &mut next_tmp, &mut used_bcast, upin.clone(), KirScalar::Ptr, dty);
                             let _ = writeln!(body_out, "    {} = freeze.{} {}", reg_name(*dst), dty.kir_name(), co);
@@ -973,6 +1025,29 @@ pub fn emit_kir_from_mir(
                         }
                     }
                     MirInst::StoreLocal { name, val } => {
+                        if push_loops.skip_store_locals.contains(&(bb.id, ii)) {
+                            continue;
+                        }
+                        if let Some(&spec) = stack_arrays.locals.get(name) {
+                            if !stack_arrays.init_allocs.contains_key(val)
+                                && !stack_arrays.init_fills.contains_key(val)
+                                && let Some(src_ln) = stack_arrays.val_to_local.get(val)
+                                && src_ln != name
+                            {
+                                let dst_sreg = &slot_regs[name].0;
+                                let src_sreg = &slot_regs[src_ln].0;
+                                super::containers::emit_stack_array_copy(
+                                    &mut body_out,
+                                    &mut next_tmp,
+                                    &mut split_counter,
+                                    bb.id.0,
+                                    dst_sreg,
+                                    src_sreg,
+                                    spec,
+                                );
+                            }
+                            continue;
+                        }
                         let is_aliased_cow = uses_taut_rt
                             && ((val_live_local_copy.contains(val)
                                 && val_local_origin.get(val).is_some_and(|src| src != name))
@@ -1351,6 +1426,7 @@ pub fn emit_kir_from_mir(
                             flat_pod_enabled: &flat_pod_enabled,
                             flat_i32_enabled: &flat_i32_enabled,
                             inline_pod_plan: &inline_pod_plan,
+                            stack_arrays: &stack_arrays,
                             borrowed_flat_loads: &borrowed_flat_loads,
                             flat_load_slots: &flat_load_slots,
                             pinned_inout_handles: &pinned_inout_handles,
@@ -1754,6 +1830,7 @@ pub fn emit_kir_from_mir(
                         let mut cctx = CallEmitCtx {
                             f,
                             bb,
+                            ii,
                             sigs: &sigs,
                             layouts: &mut layouts,
                             opts,
@@ -1773,6 +1850,9 @@ pub fn emit_kir_from_mir(
                             flat_pod_enabled: &flat_pod_enabled,
                             flat_i32_enabled: &flat_i32_enabled,
                             inline_pod_fields: &inline_pod_plan.inline_alloc_fields,
+                            push_loops: &push_loops,
+                            stack_arrays: &stack_arrays,
+                            promoted_push_cur: &mut promoted_push_cur,
                             inline_int_ord_cmp,
                             int_cmp_origins: &mut int_cmp_origins,
                             slot_regs: &slot_regs,
@@ -1836,6 +1916,8 @@ pub fn emit_kir_from_mir(
                     opts.meta.as_ref(),
                     uses_taut_rt,
                     sig.ret,
+                    &push_loops,
+                    &promoted_push_cur,
                 );
             }
         }
@@ -1860,6 +1942,7 @@ pub fn emit_kir_from_mir(
             &flat_pod_enabled,
             &dead_return_enum_allocs,
             &inline_pod_plan.inline_alloc_fields,
+            &stack_array_locals,
             opts.meta.as_ref(),
             uses_taut_rt,
             first_bb_is_targeted,

@@ -58,6 +58,62 @@ impl CheckerCtx {
         if let Some(rt) = &f.ret_ty {
             self.check_type_bounds(rt, f.span);
         }
+        if let Some(mt_attr) = f
+            .attrs
+            .iter()
+            .find(|a| matches!(a.name.as_str(), "codegen.musttail" | "musttail"))
+        {
+            fn block_contains_defer(b: &Block) -> bool {
+                b.stmts.iter().any(|s| match s {
+                    Stmt::Defer { .. } => true,
+                    Stmt::While { body, .. }
+                    | Stmt::For { body, .. }
+                    | Stmt::Mutate { body, .. }
+                    | Stmt::Phase { body, .. } => block_contains_defer(body),
+                    Stmt::Expr { expr, .. } | Stmt::Let { value: expr, .. } => {
+                        expr_contains_defer(expr)
+                    }
+                    _ => false,
+                }) || b.tail.as_deref().is_some_and(expr_contains_defer)
+            }
+            fn expr_contains_defer(e: &Expr) -> bool {
+                match &e.kind {
+                    ExprKind::Block(b) | ExprKind::Unsafe(b) => block_contains_defer(b),
+                    ExprKind::If { then_block, else_branch, .. } => {
+                        block_contains_defer(then_block)
+                            || else_branch.as_deref().is_some_and(expr_contains_defer)
+                    }
+                    ExprKind::Match { arms, .. } => {
+                        arms.iter().any(|a| expr_contains_defer(&a.body))
+                    }
+                    _ => false,
+                }
+            }
+            if f.is_async {
+                self.diagnostics.push(Diagnostic {
+                    code: "E0218".into(),
+                    message: format!(
+                        "`@codegen.musttail` cannot be applied to `async fn {}`",
+                        f.name
+                    ),
+                    span: mt_attr.span,
+                    notes: vec!["async state machines cannot perform guaranteed `musttail` frame replacement".into()],
+                    counterexample: BTreeMap::new(),
+                });
+            }
+            if block_contains_defer(&f.body) {
+                self.diagnostics.push(Diagnostic {
+                    code: "E0218".into(),
+                    message: format!(
+                        "`@codegen.musttail` cannot be applied to `{}` because its body contains `defer`",
+                        f.name
+                    ),
+                    span: mt_attr.span,
+                    notes: vec!["`defer` cleanup blocks must run after the tail expression, preventing `musttail`".into()],
+                    counterexample: BTreeMap::new(),
+                });
+            }
+        }
 
         // Pre-populate `cur_used_idents` BEFORE creating ANY verifier-synthesized symbols
         // (`old__*`, `__len__*`, `__arr__*`, `__up_*`, `__uc_*`, `__sh_*`, `__ssa_*`, `__call_ret_*`)!

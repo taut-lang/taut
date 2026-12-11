@@ -9,7 +9,14 @@ use super::hints::{collect_call_sites_block, guess_var_type_in_source};
 use super::protocol::{
     collect_workspace_tn_files, extract_text_doc_pos, find_word_occurrences, line_col_to_offset,
     line_prefix_before_cursor, line_start_offset, make_doc_symbol, path_to_uri, span_file_uri,
-    word_at_position,
+    span_to_lsp_range, word_at_position,
+};
+use super::resolve::{
+    format_enum_variant_hover, format_member_hover_enhanced, format_namespace_hover,
+    format_qualified_item_hover, item_name_and_span, item_pkg_id, resolve_bare_enum_variant,
+    resolve_import_line_definition, resolve_local_ast_fallback, resolve_member_span_enhanced,
+    resolve_namespace_location, resolve_qualified_item, resolve_record_lit_field,
+    resolve_unqualified_item, strip_pkg_mangle,
 };
 use super::{AnalyzedDoc, LspServer};
 use serde_json::{Value, json};
@@ -288,17 +295,48 @@ impl LspServer {
 
         if let Some(prog) = prog {
             let layout = LayoutEngine::from_program(prog);
+            let active_fid = analyzed.map(|a| a.active_file_id).unwrap_or(0);
+            let raw_prog = analyzed.and_then(|a| a.raw_program.as_ref());
+            let cursor_off = line_col_to_offset(&doc.text, line, ch);
+
+            // 0. Record literal / update / pattern field hover (`Point { x = 1 }`)
+            if tok.dot_offset.is_none() && tok.qual_prefix.is_none() {
+                if let Some((rdecl, fdecl)) =
+                    resolve_record_lit_field(raw_prog, prog, active_fid, cursor_off, &tok.word)
+                {
+                    let rname = strip_pkg_mangle(&rdecl.name);
+                    return json!({
+                        "contents": {
+                            "kind": "markdown",
+                            "value": format!(
+                                "```taut\n{}.{} {}\n```\n\nField of record `{}`.",
+                                rname,
+                                fdecl.name,
+                                fdecl.ty.display_name(),
+                                rname
+                            )
+                        }
+                    });
+                }
+            }
+
             if tok.dot_offset.is_some() || tok.qual_prefix.is_some() {
-                // 1. Qualified package symbol (`math.add` -> `math__add`)
+                // 1. D-26 package-qualified symbol (`a64.enc_add`, `collections.sort`, `math.add`)
                 if let Some(pref) = &tok.qual_prefix {
-                    let mangled = format!("{}__{}", pref, tok.word);
-                    if let Some(md) = format_item_hover(prog, &layout, report, &mangled) {
+                    if let Some(md) = format_qualified_item_hover(
+                        prog,
+                        &layout,
+                        report,
+                        active_fid,
+                        cursor_off,
+                        pref,
+                        &tok.word,
+                    ) {
                         return json!({ "contents": { "kind": "markdown", "value": md } });
                     }
                 }
                 // 2. HIR-driven authoritative method call hover (`x.foo(...)`, `Box[Int].new(...)`)
                 if let (Some(an), Some(rep)) = (analyzed, report) {
-                    let cursor_off = line_col_to_offset(&doc.text, line as usize, ch as usize);
                     let fid = an.active_file_id;
                     if let Some(mc) = rep
                         .semantic
@@ -308,7 +346,18 @@ impl LspServer {
                     {
                         if mc.method_name == tok.word {
                             let rty_str = mc.receiver_ty.display_name();
-                            if let Some(mut md) = format_member_hover(prog, &rty_str, &mc.method_name, report) {
+                            if let Some(mut md) = format_member_hover(prog, &rty_str, &mc.method_name, report)
+                                .or_else(|| {
+                                    format_member_hover_enhanced(
+                                        prog,
+                                        active_fid,
+                                        tok.grand_prefix.as_deref(),
+                                        &rty_str,
+                                        &mc.method_name,
+                                        report,
+                                    )
+                                })
+                            {
                                 if !mc.type_args.is_empty() || mc.ret_ty.display_name() != "Any" {
                                     let ta_str = if mc.type_args.is_empty() {
                                         String::new()
@@ -349,7 +398,7 @@ impl LspServer {
                         }
                     }
                 }
-                // 3. Receiver type member (`ctx.json_raw`, `b.doubled`, `wrap(21).describe`, `HttpResponse.text`)
+                // 3. Receiver type member (`ctx.json_raw`, `b.doubled`, `wrap(21).describe`, `Op.Add`, `ir.Op.Add`)
                 let recv_ty = tok
                     .dot_offset
                     .and_then(|doff| Self::semantic_receiver_type_before_dot(analyzed, &doc.text, doff))
@@ -360,13 +409,28 @@ impl LspServer {
                         })
                     });
                 if let Some(rty) = &recv_ty {
-                    if let Some(md) = format_member_hover(prog, rty, &tok.word, report) {
+                    if let Some(md) = format_member_hover(prog, rty, &tok.word, report)
+                        .or_else(|| {
+                            format_member_hover_enhanced(
+                                prog,
+                                active_fid,
+                                tok.grand_prefix.as_deref(),
+                                rty,
+                                &tok.word,
+                                report,
+                            )
+                        })
+                    {
                         return json!({ "contents": { "kind": "markdown", "value": md } });
                     }
                 }
-                // 3. Fallback: package symbol without prefix mangling, or any impl method matching name
-                if let Some(md) = format_item_hover(prog, &layout, report, &tok.word) {
-                    return json!({ "contents": { "kind": "markdown", "value": md } });
+                // 4. Fallback: in-scope package symbol or any impl method matching name
+                if let Some(it) = resolve_unqualified_item(prog, raw_prog, active_fid, &tok.word) {
+                    if let Some((actual, _)) = item_name_and_span(it) {
+                        if let Some(md) = format_item_hover(prog, &layout, report, actual) {
+                            return json!({ "contents": { "kind": "markdown", "value": md } });
+                        }
+                    }
                 }
                 for item in &prog.items {
                     if let Item::Impl(im) = item {
@@ -382,7 +446,6 @@ impl LspServer {
             } else {
                 // HIR-driven authoritative generic/direct call hover (`id[Int](x)`, overloaded `foo(...)`)
                 if let (Some(an), Some(rep)) = (analyzed, report) {
-                    let cursor_off = line_col_to_offset(&doc.text, line as usize, ch as usize);
                     let fid = an.active_file_id;
                     if let Some(gc) = rep
                         .semantic
@@ -391,6 +454,7 @@ impl LspServer {
                         .or_else(|| rep.semantic.hir.lookup_generic_call_at(0, cursor_off))
                     {
                         let matches_name = gc.callee_name == tok.word
+                            || strip_pkg_mangle(&gc.callee_name) == tok.word
                             || gc.callee_name.ends_with(&format!("__{}", tok.word));
                         if matches_name && !gc.type_args.is_empty() {
                             if let Some(mut md) = format_item_hover(prog, &layout, report, &gc.callee_name) {
@@ -398,7 +462,7 @@ impl LspServer {
                                     gc.type_args.iter().map(|t| t.display_name()).collect();
                                 md.push_str(&format!(
                                     "\n\nInstantiated via Typed HIR: `{}[{}] -> {}`",
-                                    gc.callee_name,
+                                    strip_pkg_mangle(&gc.callee_name),
                                     parts.join(", "),
                                     gc.ret_ty.display_name()
                                 ));
@@ -407,9 +471,26 @@ impl LspServer {
                         }
                     }
                 }
-                // Unqualified symbol: only match top-level items (never unrelated impl methods)
-                if let Some(md) = format_item_hover(prog, &layout, report, &tok.word) {
+                // Imported namespace hover (`a64` in `a64.enc_add`)
+                if let Some(md) = format_namespace_hover(prog, active_fid, &tok.word) {
                     return json!({ "contents": { "kind": "markdown", "value": md } });
+                }
+                // Unqualified symbol respecting D-26 package visibility
+                if let Some(it) = resolve_unqualified_item(prog, raw_prog, active_fid, &tok.word) {
+                    if let Some((actual, _)) = item_name_and_span(it) {
+                        if let Some(md) = format_item_hover(prog, &layout, report, actual) {
+                            return json!({ "contents": { "kind": "markdown", "value": md } });
+                        }
+                    }
+                }
+                // Bare enum variant hover (`Add` in `match op { Add => ... }`)
+                if let Some((e, v)) = resolve_bare_enum_variant(prog, active_fid, &tok.word) {
+                    return json!({
+                        "contents": {
+                            "kind": "markdown",
+                            "value": format_enum_variant_hover(e, v)
+                        }
+                    });
                 }
             }
         }
@@ -586,8 +667,41 @@ impl LspServer {
             return Value::Null;
         }
 
-        let cursor_off = line_col_to_offset(&doc.text, line as usize, ch as usize);
+        let cursor_off = line_col_to_offset(&doc.text, line, ch);
         let active_fid = analyzed.active_file_id;
+        let raw_prog = analyzed.raw_program.as_ref();
+
+        // 0. `import pkg.sub [as alias]` / `import pkg.{Sym}` click-to-jump!
+        if let Some(loc) = resolve_import_line_definition(
+            doc.path.as_deref(),
+            &uri,
+            &doc.text,
+            raw_prog,
+            prog,
+            active_fid,
+            line,
+            &tok.word,
+        ) {
+            return loc;
+        }
+
+        // 0b. Record literal / update / pattern field jump (`Point { x = 1 }` -> `FieldDecl`)
+        if tok.dot_offset.is_none() && tok.qual_prefix.is_none() {
+            if let Some((_, fdecl)) =
+                resolve_record_lit_field(raw_prog, prog, active_fid, cursor_off, &tok.word)
+            {
+                let target_uri = span_file_uri(prog, fdecl.span, &uri);
+                let range = span_to_lsp_range(
+                    prog,
+                    &uri,
+                    &doc.text,
+                    fdecl.span,
+                    tok.word.encode_utf16().count(),
+                );
+                return json!({ "uri": target_uri, "range": range });
+            }
+        }
+
         let hir_def_span = analyzed.report.as_ref().and_then(|rep| {
             if tok.dot_offset.is_some() || tok.qual_prefix.is_some() {
                 rep.semantic
@@ -603,49 +717,87 @@ impl LspServer {
                     .or_else(|| rep.semantic.hir.lookup_generic_call_at(0, cursor_off))
                     .filter(|gc| {
                         gc.callee_name == tok.word
+                            || strip_pkg_mangle(&gc.callee_name) == tok.word
                             || gc.callee_name.ends_with(&format!("__{}", tok.word))
                     })
                     .and_then(|gc| gc.callee_def_span)
             }
         });
 
-        let found_span = hir_def_span.or_else(|| if tok.dot_offset.is_some() || tok.qual_prefix.is_some() {
-            let recv_ty = tok
-                .dot_offset
-                .and_then(|doff| Self::semantic_receiver_type_before_dot(Some(analyzed), &doc.text, doff))
+        let found_span = if tok.dot_offset.is_some() || tok.qual_prefix.is_some() {
+            // 1. D-26 package-qualified lookup (`a64.enc_add`, `ir.KirModule`, `collections.sort`)
+            let pkg_span = tok.qual_prefix.as_deref().and_then(|pref| {
+                resolve_qualified_item(prog, active_fid, cursor_off, pref, &tok.word)
+                    .and_then(|it| item_name_and_span(it).map(|(_, sp)| sp))
+            });
+            pkg_span
+                .or(hir_def_span)
                 .or_else(|| {
-                    tok.qual_prefix.as_deref().and_then(|pref| {
-                        Self::semantic_var_type(Some(analyzed), &doc.text, line, ch, pref)
-                            .or_else(|| infer_receiver_type(&doc.text, pref, prog))
+                    let recv_ty = tok
+                        .dot_offset
+                        .and_then(|doff| Self::semantic_receiver_type_before_dot(Some(analyzed), &doc.text, doff))
+                        .or_else(|| {
+                            tok.qual_prefix.as_deref().and_then(|pref| {
+                                Self::semantic_var_type(Some(analyzed), &doc.text, line, ch, pref)
+                                    .or_else(|| infer_receiver_type(&doc.text, pref, prog))
+                            })
+                        });
+                    recv_ty.as_deref().and_then(|rty| {
+                        resolve_member_span_enhanced(
+                            prog,
+                            active_fid,
+                            tok.grand_prefix.as_deref(),
+                            rty,
+                            &tok.word,
+                        )
+                        .or_else(|| find_member_span(prog, rty, &tok.word))
                     })
-                });
-            tok.qual_prefix
-                .as_deref()
-                .and_then(|pref| find_top_level_item_span(prog, &format!("{}__{}", pref, tok.word)))
-                .or_else(|| {
-                    recv_ty
-                        .as_deref()
-                        .and_then(|rty| find_member_span(prog, rty, &tok.word))
                 })
                 .or_else(|| find_any_impl_method_span(prog, &tok.word))
+                .or_else(|| {
+                    resolve_unqualified_item(prog, raw_prog, active_fid, &tok.word)
+                        .and_then(|it| item_name_and_span(it).map(|(_, sp)| sp))
+                })
                 .or_else(|| find_top_level_item_span(prog, &tok.word))
         } else {
-            // Unqualified symbol: prefer enclosing local/parameter binding definition, then top-level items
-            Self::semantic_binding_def(Some(analyzed), &doc.text, line, ch, &tok.word)
+            // Unqualified symbol:
+            // 1. Enclosing local/parameter binding definition (SemanticIndex, then AST fallback)
+            // 2. HIR-resolved direct/generic call
+            // 3. In-scope top-level item (own package -> selective -> wildcard -> fallback)
+            // 4. Bare enum variant (`Add`, `Some`, `Ok`, ...)
+            // 5. Imported namespace alias itself (`a64` in `a64.enc_add`) -> package primary file!
+            let local_or_item = Self::semantic_binding_def(Some(analyzed), &doc.text, line, ch, &tok.word)
                 .map(|d| d.def_span)
-                .or_else(|| find_top_level_item_span(prog, &tok.word))
-        });
+                .or(hir_def_span)
+                .or_else(|| {
+                    resolve_unqualified_item(prog, raw_prog, active_fid, &tok.word)
+                        .and_then(|it| item_name_and_span(it).map(|(_, sp)| sp))
+                })
+                .or_else(|| resolve_local_ast_fallback(raw_prog, cursor_off, &tok.word))
+                .or_else(|| {
+                    resolve_bare_enum_variant(prog, active_fid, &tok.word).map(|(_, v)| v.span)
+                })
+                .or_else(|| find_top_level_item_span(prog, &tok.word));
+            if local_or_item.is_none() {
+                if let Some(ns_loc) = resolve_namespace_location(prog, active_fid, &tok.word) {
+                    return ns_loc;
+                }
+            }
+            local_or_item
+        };
 
         if let Some(span) = found_span {
             let target_uri = span_file_uri(prog, span, &uri);
-            let l0 = span.line.saturating_sub(1);
-            let c0 = span.col.saturating_sub(1);
+            let range = span_to_lsp_range(
+                prog,
+                &uri,
+                &doc.text,
+                span,
+                tok.word.encode_utf16().count(),
+            );
             return json!({
                 "uri": target_uri,
-                "range": {
-                    "start": { "line": l0, "character": c0 },
-                    "end": { "line": l0, "character": c0 + tok.word.len() }
-                }
+                "range": range
             });
         }
 
@@ -852,6 +1004,7 @@ impl LspServer {
                     ("cfg(os = \"macos\")", "Conditional compilation attribute"),
                     ("inline(always)", "Inline optimization hint"),
                     ("cold", "Cold-path optimization hint"),
+                    ("codegen.musttail", "Guaranteed tail-call dispatch (`musttail call` / `tailcall`)"),
                     ("doc(\"...\")", "Documentation / JSON Schema description metadata"),
                 ] {
                     let key = attr.split('(').next().unwrap_or(attr);
@@ -907,10 +1060,30 @@ impl LspServer {
                             }
 
                             if pkg_aliases.contains(&receiver_ident) {
+                                let active_fid = analyzed.map(|a| a.active_file_id).unwrap_or(0);
+                                let allowed_pids: Option<&[u32]> = prog
+                                    .file_visibility
+                                    .get(active_fid as usize)
+                                    .and_then(|vis| vis.imported_namespaces.get(&receiver_ident))
+                                    .map(|(pids, _)| pids.as_slice());
                                 let prefix_mangled = format!("{}__", receiver_ident);
                                 for it in &prog.items {
                                     if let Some((name, kind_num, detail)) = item_completion_info(it) {
-                                        if let Some(short) = name.strip_prefix(&prefix_mangled) {
+                                        if let Some(pids) = allowed_pids {
+                                            let in_pkg = item_name_and_span(it)
+                                                .and_then(|(_, sp)| item_pkg_id(prog, sp))
+                                                .is_some_and(|p| pids.contains(&p));
+                                            if in_pkg && is_item_pub(it) {
+                                                let short = strip_pkg_mangle(&name).to_string();
+                                                if seen.insert(short.clone()) {
+                                                    items.push(json!({
+                                                        "label": short,
+                                                        "kind": kind_num,
+                                                        "detail": detail
+                                                    }));
+                                                }
+                                            }
+                                        } else if let Some(short) = name.strip_prefix(&prefix_mangled) {
                                             if seen.insert(short.to_string()) {
                                                 items.push(json!({
                                                     "label": short,
@@ -1050,26 +1223,19 @@ impl LspServer {
             }
         }
 
-        for kw in [
-            "fn", "pure", "comptime", "macro", "quote", "record", "enum", "interface", "impl",
-            "type", "const", "union", "import", "as", "pub", "unsafe", "defer", "test",
-            "where", "requires", "ensures", "invariant", "decreases", "match", "if", "else",
-            "while", "for", "in", "break", "continue", "return", "let", "var", "assert", "mutate",
-            "inout", "dyn", "async", "await", "extern", "true", "false",
-        ] {
+        for kw in taut_syntax::lang_inventory::CORE_KEYWORDS
+            .iter()
+            .chain(taut_syntax::lang_inventory::CONTEXTUAL_KEYWORDS.iter())
+            .chain(taut_syntax::lang_inventory::GHOST_KEYWORDS.iter())
+            .copied()
+        {
             if seen.insert(kw.into()) {
                 items.push(json!({ "label": kw, "kind": 14, "detail": "keyword" }));
             }
         }
 
-        for ty in [
-            "Int", "Int8", "Int16", "Int32", "Int64", "UInt8", "UInt16", "UInt32", "UInt64",
-            "ISize", "USize", "Float", "Float16", "BFloat16", "Float32", "Float64", "Bool", "Text", "Bytes", "BytesSlice",
-            "List", "Map", "Option", "Result", "Store", "Channel", "Mutex", "AtomicInt", "Ptr",
-            "MutPtr", "Float16x8", "Float32x4", "Float32x8", "Float64x4", "Int32x4", "Int64x4", "UInt8x16",
-            "Tensor", "Matrix", "Tensor3D", "Tensor4D", "Shape",
-        ] {
-            if seen.insert(ty.into()) {
+        for ty in taut_syntax::lang_inventory::BUILTIN_TYPES {
+            if seen.insert((*ty).into()) {
                 items.push(json!({ "label": ty, "kind": 22, "detail": "built-in type" }));
             }
         }

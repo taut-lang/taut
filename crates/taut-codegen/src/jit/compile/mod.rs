@@ -159,6 +159,24 @@ impl JitProgram {
         jit_builder.symbol("taut_sys_fs_remove_dir_all", syscalls::taut_sys_fs_remove_dir_all as *const u8);
         jit_builder.symbol("taut_sys_fs_rename", syscalls::taut_sys_fs_rename as *const u8);
         jit_builder.symbol("taut_sys_fs_read_dir", syscalls::taut_sys_fs_read_dir as *const u8);
+        jit_builder.symbol("taut_sys_fs_last_errno", syscalls::taut_sys_fs_last_errno as *const u8);
+        jit_builder.symbol("taut_sys_fs_errno_kind", syscalls::taut_sys_fs_errno_kind as *const u8);
+        jit_builder.symbol("taut_sys_fs_openat", syscalls::taut_sys_fs_openat as *const u8);
+        jit_builder.symbol("taut_sys_fs_close_fd", syscalls::taut_sys_fs_close_fd as *const u8);
+        jit_builder.symbol("taut_sys_fs_read_fd", syscalls::taut_sys_fs_read_fd as *const u8);
+        jit_builder.symbol("taut_sys_fs_write_fd", syscalls::taut_sys_fs_write_fd as *const u8);
+        jit_builder.symbol("taut_sys_fs_lseek_fd", syscalls::taut_sys_fs_lseek_fd as *const u8);
+        jit_builder.symbol("taut_sys_fs_fstatat_raw", syscalls::taut_sys_fs_fstatat_raw as *const u8);
+        jit_builder.symbol("taut_sys_fs_fstat_raw", syscalls::taut_sys_fs_fstat_raw as *const u8);
+        jit_builder.symbol("taut_sys_fs_symlinkat", syscalls::taut_sys_fs_symlinkat as *const u8);
+        jit_builder.symbol("taut_sys_fs_readlinkat", syscalls::taut_sys_fs_readlinkat as *const u8);
+        jit_builder.symbol("taut_sys_fs_linkat", syscalls::taut_sys_fs_linkat as *const u8);
+        jit_builder.symbol("taut_sys_fs_unlinkat", syscalls::taut_sys_fs_unlinkat as *const u8);
+        jit_builder.symbol("taut_sys_fs_mkdirat", syscalls::taut_sys_fs_mkdirat as *const u8);
+        jit_builder.symbol("taut_sys_fs_renameat", syscalls::taut_sys_fs_renameat as *const u8);
+        jit_builder.symbol("taut_sys_fs_utimensat", syscalls::taut_sys_fs_utimensat as *const u8);
+        jit_builder.symbol("taut_sys_fs_ftruncate", syscalls::taut_sys_fs_ftruncate as *const u8);
+        jit_builder.symbol("taut_sys_fs_readdir_fd", syscalls::taut_sys_fs_readdir_fd as *const u8);
         jit_builder.symbol("taut_sys_http_open", syscalls::taut_sys_http_open as *const u8);
         jit_builder.symbol("taut_sys_http_sse_open", syscalls::taut_sys_http_sse_open as *const u8);
         jit_builder.symbol("taut_sys_http_sse_next_line", syscalls::taut_sys_http_sse_next_line as *const u8);
@@ -334,6 +352,20 @@ impl JitProgram {
         jit_builder.symbol("taut_chan_recv", systems::taut_chan_recv as *const u8);
         jit_builder.symbol("taut_chan_try_recv", systems::taut_chan_try_recv as *const u8);
         jit_builder.symbol("taut_chan_close", systems::taut_chan_close as *const u8);
+        jit_builder.symbol("taut_condvar_new", systems::taut_condvar_new as *const u8);
+        jit_builder.symbol("taut_condvar_free", systems::taut_condvar_free as *const u8);
+        jit_builder.symbol("taut_condvar_wait", systems::taut_condvar_wait as *const u8);
+        jit_builder.symbol("taut_condvar_wait_timeout_ns", systems::taut_condvar_wait_timeout_ns as *const u8);
+        jit_builder.symbol("taut_condvar_notify_one", systems::taut_condvar_notify_one as *const u8);
+        jit_builder.symbol("taut_condvar_notify_all", systems::taut_condvar_notify_all as *const u8);
+        jit_builder.symbol("taut_atomic_wait32", systems::taut_atomic_wait32 as *const u8);
+        jit_builder.symbol("taut_atomic_wait64", systems::taut_atomic_wait64 as *const u8);
+        jit_builder.symbol("taut_atomic_notify", systems::taut_atomic_notify as *const u8);
+        jit_builder.symbol("taut_atomic_mem_load", systems::taut_atomic_mem_load as *const u8);
+        jit_builder.symbol("taut_atomic_mem_store", systems::taut_atomic_mem_store as *const u8);
+        jit_builder.symbol("taut_atomic_mem_rmw", systems::taut_atomic_mem_rmw as *const u8);
+        jit_builder.symbol("taut_atomic_mem_cas", systems::taut_atomic_mem_cas as *const u8);
+        jit_builder.symbol("taut_atomic_mem_fence", systems::taut_atomic_mem_fence as *const u8);
         jit_builder.symbol("taut_net_tcp_listen", systems::taut_net_tcp_listen as *const u8);
         jit_builder.symbol("taut_net_tcp_local_port", systems::taut_net_tcp_local_port as *const u8);
         jit_builder.symbol("taut_net_tcp_accept", systems::taut_net_tcp_accept as *const u8);
@@ -426,19 +458,20 @@ impl JitProgram {
         for item in &program.items {
             if let Item::ExternFn(ef) = item {
                 extern_fns.insert(ef.name.clone(), ef.clone());
-                let mut resolved_addr = match ef.name.as_str() {
+                let c_sym = ef.link_symbol();
+                let mut resolved_addr = match c_sym {
                     "tn_linear_backend_status" => Some(systems::tn_linear_backend_status as *const u8),
                     "tn_linear_graph_run" => Some(systems::tn_linear_graph_run as *const u8),
                     "tn_linear_relu_last" => Some(systems::tn_linear_relu_last as *const u8),
                     "tn_linear_relu_record" => Some(systems::tn_linear_relu_record as *const u8),
                     "tn_linear_relu_metal_status" => Some(systems::tn_linear_relu_metal_status as *const u8),
                     "tn_linear_relu_metal_run" => Some(systems::tn_linear_relu_metal_run as *const u8),
-                    _ => systems::lookup_c_symbol_with_lib(&ef.name, ef.link_lib.as_deref()),
+                    _ => systems::lookup_c_symbol_with_lib(c_sym, ef.link_lib.as_deref()),
                 };
                 if resolved_addr.is_none() {
                     for lib in taut_syntax::layout::extract_link_libs(&ef.attrs) {
                         if let Some(addr) =
-                            systems::lookup_c_symbol_with_lib(&ef.name, Some(lib.as_str()))
+                            systems::lookup_c_symbol_with_lib(c_sym, Some(lib.as_str()))
                         {
                             resolved_addr = Some(addr);
                             break;
@@ -636,17 +669,19 @@ impl JitProgram {
                 .declare_function(&f.name, Linkage::Export, &sig)
                 .map_err(|e| e.to_string())?;
             func_ids.insert(f.name.clone(), id);
-            fn_metas.insert(
-                f.name.clone(),
-                FnMeta {
-                    params_inout,
-                    param_tys: f.params.iter().map(|p| p.ty.clone()).collect(),
-                    ret_ty: f.ret_ty.clone(),
-                    returns_rc: f.ret_ty.as_ref().is_some_and(|t| {
-                        is_rc_type_expr(t, &alias_bases, &record_names, &enum_names)
-                    }),
-                },
-            );
+            if !extern_fns.contains_key(&f.name) {
+                fn_metas.insert(
+                    f.name.clone(),
+                    FnMeta {
+                        params_inout,
+                        param_tys: f.params.iter().map(|p| p.ty.clone()).collect(),
+                        ret_ty: f.ret_ty.clone(),
+                        returns_rc: f.ret_ty.as_ref().is_some_and(|t| {
+                            is_rc_type_expr(t, &alias_bases, &record_names, &enum_names)
+                        }),
+                    },
+                );
+            }
         }
 
         let mut derived_parsers = Vec::new();

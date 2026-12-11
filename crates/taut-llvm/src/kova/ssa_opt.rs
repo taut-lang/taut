@@ -1671,7 +1671,7 @@ fn inst_dst(inst: &MirInst) -> Option<MirVal> {
     }
 }
 
-fn visit_inst_uses(inst: &MirInst, mut f: impl FnMut(MirVal)) {
+pub(crate) fn visit_inst_uses(inst: &MirInst, mut f: impl FnMut(MirVal)) {
     match inst {
         MirInst::StoreLocal { val, .. } => f(*val),
         MirInst::AllocTuple { elems, .. } | MirInst::AllocList { elems, .. } => {
@@ -1730,7 +1730,7 @@ fn visit_inst_uses(inst: &MirInst, mut f: impl FnMut(MirVal)) {
     }
 }
 
-fn visit_term_uses(term: &MirTerminator, mut f: impl FnMut(MirVal)) {
+pub(crate) fn visit_term_uses(term: &MirTerminator, mut f: impl FnMut(MirVal)) {
     match term {
         MirTerminator::Jump { args, .. } => {
             for a in args {

@@ -544,6 +544,24 @@ pub(super) fn subst_ctval_in_block(blk: &mut Block, binding: &str, val: &CtVal) 
     }
 }
 
+fn resolve_ctval_field_chain<'a>(
+    expr: &Expr,
+    binding: &str,
+    val: &'a CtVal,
+) -> Option<&'a CtVal> {
+    match &expr.kind {
+        ExprKind::Ident(b) if b == binding => Some(val),
+        ExprKind::Field { target, field } => {
+            let parent = resolve_ctval_field_chain(target, binding, val)?;
+            match parent {
+                CtVal::Record { fields, .. } => fields.get(field),
+                _ => None,
+            }
+        }
+        _ => None,
+    }
+}
+
 pub(super) fn subst_ctval_in_expr(expr: &mut Expr, binding: &str, val: &CtVal) {
     // Support `get_field(obj, f)` -> `obj.<f.name>` inside `comptime for f in fields_of[T]()`!
     if let ExprKind::Call { callee, args } = &expr.kind {
@@ -567,18 +585,12 @@ pub(super) fn subst_ctval_in_expr(expr: &mut Expr, binding: &str, val: &CtVal) {
             }
         }
     }
-    // Support `f.name`, `f.ty`, `f.index`, `f.has_refinement` -> direct constant literal!
-    if let ExprKind::Field { target, field } = &expr.kind {
-        if let ExprKind::Ident(b) = &target.kind {
-            if b == binding {
-                if let CtVal::Record { fields, .. } = val {
-                    if let Some(fv) = fields.get(field) {
-                        if let Ok(lit) = ctval_to_ast_expr(fv, expr.span) {
-                            *expr = lit;
-                            return;
-                        }
-                    }
-                }
+    // Support arbitrary nested field access `row.field` / `row.sub.field` -> direct constant literal!
+    if matches!(&expr.kind, ExprKind::Field { .. }) {
+        if let Some(fv) = resolve_ctval_field_chain(expr, binding, val) {
+            if let Ok(lit) = ctval_to_ast_expr(fv, expr.span) {
+                *expr = lit;
+                return;
             }
         }
     }

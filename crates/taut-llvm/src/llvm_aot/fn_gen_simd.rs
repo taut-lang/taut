@@ -103,13 +103,25 @@ impl<'a> LlvmFnGen<'a> {
         let tboff = self.fresh_tmp();
         let tep = self.fresh_tmp();
         let out = self.fresh_tmp();
+        let memcpy_stmt = if self.c_abi_arch.pointer_bits() == 32 {
+            let ab32 = self.fresh_tmp();
+            format!(
+                "  {} = trunc i64 {} to i32\n  call void @llvm.memcpy.p0.p0.i32(ptr {}, ptr {}, i32 {}, i1 false)\n",
+                ab32, abytes, rslot, tep, ab32
+            )
+        } else {
+            format!(
+                "  call void @llvm.memcpy.p0.p0.i64(ptr {}, ptr {}, i64 {}, i1 false)\n",
+                rslot, tep, abytes
+            )
+        };
         self.code.push_str(&format!(
-            "  {} = icmp ne i64 {}, 0\n  {} = icmp sge i64 {}, 0\n  {} = and i1 {}, {}\n  br i1 {}, label %{}, label %{}\n{}:\n  {} = inttoptr i64 {} to ptr\n  {} = getelementptr inbounds i8, ptr {}, i64 16\n  {} = load i64, ptr {}, align 8, !tbaa !8\n  {} = add i64 {}, {}\n  {} = icmp ule i64 {}, {}\n  br i1 {}, label %{}, label %{}\n{}:\n  {} = getelementptr inbounds i8, ptr {}, i64 40\n  {} = mul i64 {}, {}\n  {} = getelementptr inbounds i8, ptr {}, i64 {}\n  {} = load {}, ptr {}, align {}\n  store {} {}, ptr {}, align {}\n  br label %{}\n{}:\n  {} = icmp ult i64 {}, {}\n  br i1 {}, label %{}, label %{}\n{}:\n  store {} zeroinitializer, ptr {}, align {}\n  {} = sub i64 {}, {}\n  {} = mul i64 {}, {}\n  {} = getelementptr inbounds i8, ptr {}, i64 40\n  {} = mul i64 {}, {}\n  {} = getelementptr inbounds i8, ptr {}, i64 {}\n  call void @llvm.memcpy.p0.p0.i64(ptr {}, ptr {}, i64 {}, i1 false)\n  br label %{}\n{}:\n  store {} zeroinitializer, ptr {}, align {}\n  br label %{}\n{}:\n  {} = load {}, ptr {}, align {}\n",
+            "  {} = icmp ne i64 {}, 0\n  {} = icmp sge i64 {}, 0\n  {} = and i1 {}, {}\n  br i1 {}, label %{}, label %{}\n{}:\n  {} = inttoptr i64 {} to ptr\n  {} = getelementptr inbounds i8, ptr {}, i64 16\n  {} = load i64, ptr {}, align 8, !tbaa !8\n  {} = add i64 {}, {}\n  {} = icmp ule i64 {}, {}\n  br i1 {}, label %{}, label %{}\n{}:\n  {} = getelementptr inbounds i8, ptr {}, i64 40\n  {} = mul i64 {}, {}\n  {} = getelementptr inbounds i8, ptr {}, i64 {}\n  {} = load {}, ptr {}, align {}\n  store {} {}, ptr {}, align {}\n  br label %{}\n{}:\n  {} = icmp ult i64 {}, {}\n  br i1 {}, label %{}, label %{}\n{}:\n  store {} zeroinitializer, ptr {}, align {}\n  {} = sub i64 {}, {}\n  {} = mul i64 {}, {}\n  {} = getelementptr inbounds i8, ptr {}, i64 40\n  {} = mul i64 {}, {}\n  {} = getelementptr inbounds i8, ptr {}, i64 {}\n{}  br label %{}\n{}:\n  store {} zeroinitializer, ptr {}, align {}\n  br label %{}\n{}:\n  {} = load {}, ptr {}, align {}\n",
             nz, buf, ge0, off, pre_ok, nz, ge0, pre_ok, chk_l, oob_l,
             chk_l, base, buf, lp, base, len_v, lp, end_off, off, lanes, full_ok, end_off, len_v, full_ok, full_l, tail_chk_l,
             full_l, data, base, boff, off, elem_bytes, ep, data, boff, fv, vec_ty, ep, align, vec_ty, fv, rslot, align.max(8), end_l,
             tail_chk_l, has_tail, off, len_v, has_tail, tail_l, oob_l,
-            tail_l, vec_ty, rslot, align.max(8), avail, len_v, off, abytes, avail, elem_bytes, tdata, base, tboff, off, elem_bytes, tep, tdata, tboff, rslot, tep, abytes, end_l,
+            tail_l, vec_ty, rslot, align.max(8), avail, len_v, off, abytes, avail, elem_bytes, tdata, base, tboff, off, elem_bytes, tep, tdata, tboff, memcpy_stmt, end_l,
             oob_l, vec_ty, rslot, align.max(8), end_l,
             end_l, out, vec_ty, rslot, align.max(8)
         ));

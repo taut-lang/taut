@@ -735,6 +735,18 @@ pub(crate) fn cmd_build_aot(args: &[String]) -> ExitCode {
                 opts.no_runtime = true;
                 i += 1;
             }
+            "--soname" | "--install-name" if i + 1 < args.len() => {
+                opts.shared_soname = Some(args[i + 1].clone());
+                i += 2;
+            }
+            s if s.starts_with("--soname=") => {
+                opts.shared_soname = Some(s["--soname=".len()..].to_string());
+                i += 1;
+            }
+            s if s.starts_with("--install-name=") => {
+                opts.shared_soname = Some(s["--install-name=".len()..].to_string());
+                i += 1;
+            }
             "--report-size" => {
                 report_size = true;
                 i += 1;
@@ -1105,6 +1117,7 @@ pub(crate) fn cmd_build_aot(args: &[String]) -> ExitCode {
                     extra_c_sources: opts.extra_c_sources.clone(),
                     link_libs: opts.link_libs.clone(),
                     link_dirs: opts.link_dirs.clone(),
+                    shared_soname: opts.shared_soname.clone(),
                     meta: Some(kova_meta),
                 };
                 taut_llvm::kova::compile_mir_with_kova(&kova_mir, Path::new(&out_bin), &kova_opts)

@@ -856,7 +856,28 @@ impl CheckerCtx {
                         if let Some(mdecl) = resolved_mdecl {
                             let has_self = mdecl.params.first().is_some_and(|p| p.name == "self");
                             if has_self && mdecl.params[0].is_inout {
-                                record_target(target, out);
+                                let is_len_preserving_bytes_write = matches!(
+                                    field.as_str(),
+                                    "set"
+                                        | "write_u16_le"
+                                        | "write_u16_be"
+                                        | "write_u32_le"
+                                        | "write_u32_be"
+                                        | "write_u64_le"
+                                        | "write_u64_be"
+                                ) && var_types.is_some_and(|vt| {
+                                    matches!(
+                                        self.resolve_base_type(&self.infer_expr_type(target, vt)),
+                                        TypeExpr::Named { name, .. } if name == "Bytes"
+                                    )
+                                });
+                                if is_len_preserving_bytes_write
+                                    && let Some(lp) = expr_simple_path(target)
+                                {
+                                    out.insert(format!("__arr__{}", lp.replace('.', "__")));
+                                } else {
+                                    record_target(target, out);
+                                }
                             }
                             let exp_params = if has_self { &mdecl.params[1..] } else { &mdecl.params[..] };
                             for (p, a) in exp_params.iter().zip(args.iter()) {

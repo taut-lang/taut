@@ -82,6 +82,7 @@ impl ResolvedTarget {
             || (host_os == "windows" && self.os == "windows");
         let same_arch = (host_arch == "aarch64" && (self.arch == "arm64" || self.arch == "aarch64"))
             || (host_arch == "x86_64" && self.arch == "x86_64")
+            || (host_arch == "x86" && matches!(self.arch.as_str(), "x86" | "i686" | "i386"))
             || (host_arch == "riscv64" && self.arch == "riscv64");
         same_os && same_arch && !self.freestanding
     }
@@ -137,6 +138,7 @@ const BUILTIN_TARGETS: &[(&str, &'static str, &str)] = &[
     ("linux-arm", "desktop", include_str!("../../../targets/linux-arm.json")),
     ("linux-arm64", "desktop", include_str!("../../../targets/linux-arm64.json")),
     ("linux-riscv64", "desktop", include_str!("../../../targets/linux-riscv64.json")),
+    ("windows-x86", "desktop", include_str!("../../../targets/windows-x86.json")),
     ("windows-x86_64", "desktop", include_str!("../../../targets/windows-x86_64.json")),
     ("windows-x86_64-cuda", "gpu-server", include_str!("../../../targets/windows-x86_64-cuda.json")),
     ("windows-x86_64-rocm", "gpu-server", include_str!("../../../targets/windows-x86_64-rocm.json")),
@@ -257,6 +259,7 @@ pub fn resolve_target(spec: &str) -> Result<ResolvedTarget, String> {
         "darwin-arm64" => "macos-arm64",
         "darwin-x86_64" => "macos-x86_64",
         "android-aarch64" => "android-arm64",
+        "windows-i686" | "win32" | "x86-windows" => "windows-x86",
         "windows-aarch64" => "windows-arm64",
         other => other,
     };
@@ -451,6 +454,19 @@ mod tests {
         let x86 = resolve_target("x86").expect("resolve x86");
         assert_eq!(x86.llvm_target, "i686-unknown-linux-gnu");
         assert_eq!(x86.pointer_bits, 32);
+
+        let win_x86 = resolve_target("windows-x86").expect("resolve windows-x86");
+        assert_eq!(win_x86.llvm_target, "i686-pc-windows-msvc");
+        assert_eq!(win_x86.os, "windows");
+        assert_eq!(win_x86.arch, "x86");
+        assert_eq!(win_x86.pointer_bits, 32);
+        assert!(win_x86.is_windows());
+        assert!(!win_x86.freestanding);
+        for alias in ["windows-i686", "win32", "x86-windows"] {
+            let a = resolve_target(alias).unwrap_or_else(|e| panic!("resolve {}: {}", alias, e));
+            assert_eq!(a.llvm_target, "i686-pc-windows-msvc");
+            assert_eq!(a.pointer_bits, 32);
+        }
 
         let amd64 = resolve_target("amd64").expect("resolve amd64");
         assert_eq!(amd64.llvm_target, "x86_64-unknown-linux-gnu");

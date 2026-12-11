@@ -1,0 +1,7 @@
+// Standard Codegen Hint Attributes (`import std.codegen` -> `@codegen.musttail`)
+
+/// Requests guaranteed tail-call dispatch (`musttail call` in LLVM IR / `tailcall` in Kova KIR)
+/// for tail-position calls to compatible-signature functions (ideal for threaded-code / register
+/// VM interpreters). Statically rejects `async fn` and functions containing `defer`.
+@builtin_attr("codegen.musttail")
+pub attr musttail()

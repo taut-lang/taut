@@ -6,6 +6,7 @@
     { "include": "#comments" },
     { "include": "#attributes" },
     { "include": "#strings" },
+    { "include": "#labels" },
     { "include": "#numbers" },
     { "include": "#keywords" },
     { "include": "#types" },
@@ -35,8 +36,38 @@
         }
       ]
     },
+    "labels": {
+      "patterns": [
+        {
+          "name": "entity.name.label.taut",
+          "match": "'[a-zA-Z_][a-zA-Z0-9_]*"
+        }
+      ]
+    },
     "strings": {
       "patterns": [
+        {
+          "name": "string.quoted.triple.fstring.taut",
+          "begin": "f\"\"\"",
+          "end": "\"\"\"",
+          "patterns": [
+            {
+              "name": "constant.character.escape.taut",
+              "match": "\\\\."
+            }
+          ]
+        },
+        {
+          "name": "string.quoted.double.fstring.taut",
+          "begin": "f\"",
+          "end": "\"",
+          "patterns": [
+            {
+              "name": "constant.character.escape.taut",
+              "match": "\\\\."
+            }
+          ]
+        },
         {
           "name": "string.quoted.triple.taut",
           "begin": "\"\"\"",
@@ -85,11 +116,11 @@
       "patterns": [
         {
           "name": "keyword.control.taut",
-          "match": "\\b(if|else|match|while|for|in|return|break|continue|defer|discard|await|assert|mutate|phase)\\b"
+          "match": "\\b(if|else|match|while|for|in|return|break|continue|defer|discard|await|assert|mutate|phase|by)\\b"
         },
         {
           "name": "keyword.declaration.taut",
-          "match": "\\b(fn|pure|comptime|record|enum|interface|impl|type|const|union|import|as|extern|let|var)\\b"
+          "match": "\\b(fn|pure|comptime|record|enum|interface|impl|type|const|union|import|as|extern|let|var|test|lemma)\\b"
         },
         {
           "name": "keyword.other.contextual.taut",
@@ -97,7 +128,7 @@
         },
         {
           "name": "storage.modifier.taut",
-          "match": "\\b(pub|unsafe|inout|dyn|async|linear)\\b"
+          "match": "\\b(pub|unsafe|inout|dyn|async|linear|static)\\b"
         },
         {
           "name": "keyword.other.contract.taut",
@@ -117,7 +148,7 @@
         },
         {
           "name": "support.type.simd.taut",
-          "match": "\\b(Float16x8|Float32x4|Float32x8|Float64x4|Int32x4|Int64x4|UInt8x16)\\b"
+          "match": "\\b(Float16x8|Float32x4|Float32x8|Float64x4|Int32x4|Int64x4|UInt8x16|Tensor|Matrix|Tensor3D|Tensor4D|Shape)\\b"
         },
         {
           "name": "support.type.container.taut",
@@ -149,7 +180,7 @@
       "patterns": [
         {
           "name": "keyword.operator.taut",
-          "match": "(\\+\\+|==|!=|<=|>=|&&|\\|\\||<<|>>|=>|->|\\?|[=+\\-*/%&|^!<>:])"
+          "match": "(\\+\\+|==|!=|<=|>=|&&|\\|\\||<<|>>|=>|->|\\?\\?|\\.\\.=|\\.\\.|\\?|[=+\\-*/%&|^!<>:])"
         }
       ]
     }

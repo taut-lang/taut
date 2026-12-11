@@ -204,7 +204,8 @@ pub(crate) fn mir_ty_to_kir_ret(ty: MirType) -> KirRet {
 
 pub(crate) fn strip_type_generics(raw: &str) -> String {
     let trimmed = raw.trim();
-    let base = trimmed.split('[').next().unwrap_or(trimmed).trim();
+    let no_dyn = trimmed.strip_prefix("dyn ").unwrap_or(trimmed).trim();
+    let base = no_dyn.split('[').next().unwrap_or(no_dyn).trim();
     base.rsplit('.').next().unwrap_or(base).to_string()
 }
 
@@ -339,21 +340,130 @@ pub(crate) fn flat_pod_list_words(
     })
 }
 
-/// Returns `Some(true)` for `List[Int32]`, `Some(false)` for `List[UInt32]` when that
-/// 4-byte packed scalar list representation (`TAG_LIST_FLAT_4 = 19`) passed module-wide
-/// fail-closed eligibility analysis.
-pub(crate) fn flat_i32_list_signed_if_enabled(
+/// Compact layout metadata for 1-, 2-, and 4-byte flat scalar lists (`TAG_BYTES=10`,
+/// `TAG_LIST_FLAT_2=20`, `TAG_LIST_FLAT_4=19`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct FlatScalarSpec {
+    pub(crate) elem_bytes: u8,
+    pub(crate) shift: u8,
+    pub(crate) cap_shift: u8,
+    pub(crate) is_signed: bool,
+    pub(crate) kir_ty: &'static str,
+    pub(crate) align: u8,
+    pub(crate) key: &'static str, // "u8", "i16", "i32"
+}
+
+impl FlatScalarSpec {
+    pub(crate) fn rt_list_new(self) -> &'static str {
+        match self.key {
+            "u8" => "kova_taut_flat_u8_list_new",
+            "i16" => "kova_taut_flat_i16_list_new",
+            _ => "kova_taut_flat_i32_list_new",
+        }
+    }
+
+    pub(crate) fn rt_filled(self) -> &'static str {
+        match self.key {
+            "u8" => "kova_taut_flat_u8_filled",
+            "i16" => "kova_taut_flat_i16_filled",
+            _ => "kova_taut_flat_i32_filled",
+        }
+    }
+
+    pub(crate) fn mk_push(self, uniq: bool) -> &'static str {
+        match (self.key, uniq) {
+            ("u8", false) => "__kova_mk_flat_u8_push",
+            ("u8", true) => "__kova_mk_flat_u8_push_uniq",
+            ("i16", false) => "__kova_mk_flat_i16_push",
+            ("i16", true) => "__kova_mk_flat_i16_push_uniq",
+            (_, false) => "__kova_mk_flat_i32_push",
+            (_, true) => "__kova_mk_flat_i32_push_uniq",
+        }
+    }
+
+    pub(crate) fn cold_push(self) -> &'static str {
+        match self.key {
+            "u8" => "__kova_cold_flat_u8_push",
+            "i16" => "__kova_cold_flat_i16_push",
+            _ => "__kova_cold_flat_i32_push",
+        }
+    }
+
+    pub(crate) fn cold_set(self) -> &'static str {
+        match self.key {
+            "u8" => "__kova_cold_flat_u8_set",
+            "i16" => "__kova_cold_flat_i16_set",
+            _ => "__kova_cold_flat_i32_set",
+        }
+    }
+}
+
+/// Returns `Some(FlatScalarSpec)` for `List[Int8|UInt8|Int16|UInt16|Int32|UInt32]` when that
+/// compact packed scalar list representation passed module-wide fail-closed eligibility analysis.
+pub(crate) fn flat_scalar_list_if_enabled(
     ty_name: Option<&str>,
-    flat_i32_enabled: &BTreeSet<String>,
-) -> Option<bool> {
+    flat_scalar_enabled: &BTreeSet<String>,
+) -> Option<FlatScalarSpec> {
     let tn = ty_name?;
     let elem = extract_generic_arg(tn, "List", 0)?;
-    if !flat_i32_enabled.contains(&elem) {
+    if !flat_scalar_enabled.contains(&elem) {
         return None;
     }
     match elem.as_str() {
-        "Int32" => Some(true),
-        "UInt32" => Some(false),
+        "Int8" => Some(FlatScalarSpec {
+            elem_bytes: 1,
+            shift: 0,
+            cap_shift: 3,
+            is_signed: true,
+            kir_ty: "i8",
+            align: 1,
+            key: "u8",
+        }),
+        "UInt8" => Some(FlatScalarSpec {
+            elem_bytes: 1,
+            shift: 0,
+            cap_shift: 3,
+            is_signed: false,
+            kir_ty: "i8",
+            align: 1,
+            key: "u8",
+        }),
+        "Int16" => Some(FlatScalarSpec {
+            elem_bytes: 2,
+            shift: 1,
+            cap_shift: 2,
+            is_signed: true,
+            kir_ty: "i16",
+            align: 2,
+            key: "i16",
+        }),
+        "UInt16" => Some(FlatScalarSpec {
+            elem_bytes: 2,
+            shift: 1,
+            cap_shift: 2,
+            is_signed: false,
+            kir_ty: "i16",
+            align: 2,
+            key: "i16",
+        }),
+        "Int32" => Some(FlatScalarSpec {
+            elem_bytes: 4,
+            shift: 2,
+            cap_shift: 1,
+            is_signed: true,
+            kir_ty: "i32",
+            align: 4,
+            key: "i32",
+        }),
+        "UInt32" => Some(FlatScalarSpec {
+            elem_bytes: 4,
+            shift: 2,
+            cap_shift: 1,
+            is_signed: false,
+            kir_ty: "i32",
+            align: 4,
+            key: "i32",
+        }),
         _ => None,
     }
 }
@@ -656,6 +766,10 @@ pub(crate) fn infer_func_types(
 ) {
     let mut local_tys: BTreeMap<String, KirScalar> = BTreeMap::new();
     let mut local_ty_names: BTreeMap<String, String> = BTreeMap::new();
+    // Seed exact per-slot alpha-renamed MIR types FIRST (`ev` vs `ev$0` never collide).
+    for (lname, tname) in &f.local_type_names {
+        merge_ty_name(&mut local_ty_names, lname.clone(), tname);
+    }
     if let Some(m_locals) = meta.and_then(|m| m.fn_local_tys.get(&f.name)) {
         for (lname, tname) in m_locals {
             merge_ty_name(&mut local_ty_names, lname.clone(), tname);
@@ -1540,7 +1654,7 @@ pub(crate) fn reg_name(v: MirVal) -> String {
     format!("%m{}", v.0)
 }
 
-pub(crate) fn coerce_reg<F: FnMut(&str) -> String>(
+pub(crate) fn coerce_reg<F: FnMut(&str) -> String + ?Sized>(
     out: &mut String,
     fresh: &mut F,
     used_bcast: &mut bool,

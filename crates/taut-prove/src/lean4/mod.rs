@@ -15,6 +15,7 @@
 //!   `lean` binary on native targets if installed and requested).
 
 mod loops;
+mod pkg_export;
 mod prelude;
 mod synth;
 
@@ -1818,48 +1819,21 @@ pub fn export_program_to_lean4(program: &Program, module_name: &str) -> Lean4Exp
         lean.push('\n');
     }
 
-    // 4. Collect pure function candidates (disambiguating multi-package arity overloads like
-    //    `enc_b(rel_insts)` vs `enc_b(imm13, rs2, rs1, funct3)`), run dependency-closed
-    //    fixed-point pruning, and emit in topological order (callees before callers).
-    let mut name_arities: BTreeMap<String, BTreeSet<usize>> = BTreeMap::new();
-    for item in &program.items {
-        let Item::Fn(f) = item else { continue };
-        if f.name == "main"
-            || exported_layer3_names.contains(&f.name)
-            || is_imported_std_fid(f.span.file_id)
-        {
-            continue;
-        }
-        name_arities
-            .entry(f.name.clone())
-            .or_default()
-            .insert(f.params.len());
-    }
-    let overloaded_names: BTreeSet<String> = name_arities
-        .into_iter()
-        .filter_map(|(k, arities)| if arities.len() > 1 { Some(k) } else { None })
+    // 4. Collect pure function & `impl` method candidates across all user package files
+    //    (disambiguating both multi-arity overloads and cross-package collisions), run
+    //    dependency-closed fixed-point pruning, and emit in topological order.
+    let (fn_entries, overloaded_names) = pkg_export::collect_package_export_fns(
+        program,
+        &exported_layer3_names,
+        &is_imported_std_fid,
+    );
+    let fn_list: Vec<&FnDecl> = fn_entries.iter().map(|e| &e.decl).collect();
+    let fn_keys: Vec<String> = fn_entries.iter().map(|e| e.key.clone()).collect();
+    let fn_index: BTreeMap<String, usize> = fn_keys
+        .iter()
+        .enumerate()
+        .map(|(idx, k)| (k.clone(), idx))
         .collect();
-
-    let mut fn_list: Vec<&FnDecl> = Vec::new();
-    let mut fn_keys: Vec<String> = Vec::new();
-    let mut fn_index: BTreeMap<String, usize> = BTreeMap::new();
-    for item in &program.items {
-        let Item::Fn(f) = item else { continue };
-        if f.name == "main"
-            || exported_layer3_names.contains(&f.name)
-            || is_imported_std_fid(f.span.file_id)
-        {
-            continue;
-        }
-        let key = disambiguate_fn_key(&f.name, f.params.len(), &overloaded_names);
-        if fn_index.contains_key(&key) {
-            continue;
-        }
-        let idx = fn_list.len();
-        fn_index.insert(key.clone(), idx);
-        fn_keys.push(key);
-        fn_list.push(f);
-    }
 
     let mut fn_deps: Vec<BTreeSet<String>> = vec![BTreeSet::new(); fn_list.len()];
     let mut can_emit_def: Vec<bool> = vec![false; fn_list.len()];

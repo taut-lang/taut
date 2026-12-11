@@ -168,6 +168,7 @@ fn subcommand_help(subcmd: &str) -> Option<&'static str> {
                --backend <auto|kova|llvm>  Codegen backend (`auto` = Kova-first default; `kova` strict; `llvm` escape hatch)\n  \
                --opt <O0|O1|O2|O3|Os|Oz>   Optimization level (default: O3)\n  \
                --lib <static|shared|obj>   Build a C-ABI library (`--lib shared` hides internal runtime symbols)\n  \
+               --soname / --install-name   Set shared-library SONAME (Linux) / install_name (macOS, e.g. `@rpath/libfoo.dylib`)\n  \
                --no-runtime                With `--lib static`, omit bundling `taut_rt` for multi-lib co-linking\n  \
                --target <name|triple|json> Cross-compilation target (see `taut targets`)\n  \
                --sysroot <dir>             Cross-compilation sysroot directory\n  \
@@ -199,10 +200,13 @@ fn subcommand_help(subcmd: &str) -> Option<&'static str> {
         "test" => Some(
             "taut test — Verify and execute `@test fn` suites with Perceus zero-leak checks\n\n\
              USAGE:\n  \
-               taut test [file.taut|pkg_dir] [OPTIONS]\n\n\
+               taut test [file.taut|pkg_dir]... [OPTIONS]\n  \
+               taut test --workspace [dir] [OPTIONS]\n\n\
              OPTIONS:\n  \
                --backend <auto|jit|aot|mir|kova>  Execution backend (default: auto)\n  \
+               --workspace                   Run tests across all workspace members (or all packages under root `taut.toml`)\n  \
                --filter <substr>             Run only tests whose name contains `<substr>`\n  \
+               --exact                       Match `--filter` against the full test function name\n  \
                -r, --recursive               Discover and run tests recursively\n  \
                --no-leak-check               Skip per-test Perceus `live_objects == 0` assertion\n  \
                -h, --help                    Print this help message",

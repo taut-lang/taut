@@ -108,11 +108,13 @@ pub fn compile_program_to_wasm32_llvm(
     let t_ir = std::time::Instant::now();
     let (mut ir, prepared) = emit_llvm_ir_and_prepared(program, &wopts)?;
     let ir_emit_ms = t_ir.elapsed().as_secs_f64() * 1000.0;
-    // On wasm32, C `memcmp` takes 32-bit `size_t` (i32), while `__tn_text_eq` passes `i64 %la`.
-    // Route through `taut_memcmp_i64(ptr, ptr, i64)` so wasm-ld has zero signature mismatches!
-    ir = ir
-        .replace("declare i32 @memcmp(ptr, ptr, i64)", "declare i32 @taut_memcmp_i64(ptr, ptr, i64)")
-        .replace("call i32 @memcmp(ptr %ba, ptr %bb, i64 %la)", "call i32 @taut_memcmp_i64(ptr %ba, ptr %bb, i64 %la)");
+    // On wasm32, `ir_module.rs` now emits native 32-bit `declare i32 @memcmp(ptr, ptr, i32)` directly;
+    // keep the `i64 -> taut_memcmp_i64` safeguard for any remaining 64-bit `memcmp` references.
+    if !is_wasm64 {
+        ir = ir
+            .replace("declare i32 @memcmp(ptr, ptr, i64)", "declare i32 @taut_memcmp_i64(ptr, ptr, i64)")
+            .replace("call i32 @memcmp(ptr %ba, ptr %bb, i64 %la)", "call i32 @taut_memcmp_i64(ptr %ba, ptr %bb, i64 %la)");
+    }
 
     // Collect exported `pub fn`s from the root package (and `main` / explicit `@ffi.export`)
     // so imported stdlib helpers stay internal and can be dead-stripped by `wasm-ld --gc-sections`.

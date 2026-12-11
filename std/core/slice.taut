@@ -1,0 +1,156 @@
+// std/core/slice.taut — Zero-Copy Value-Semantics `Slice[T]` Views over `List[T]`
+//
+// Provides O(1) zero-copy sub-range views (`owner`, `start`, `count`) with statically
+// verified bounds invariants (`start >= 0 && count >= 0 && start + count <= len(owner)`).
+// Because Taut uses Perceus MVS (Copy-on-Write), creating or subslicing a `Slice[T]`
+// performs zero element copies (`cow_clones == 0`), while subsequent mutation of the
+// original `List[T]` automatically preserves full value isolation of existing slices.
+
+/// Zero-copy borrowed window `[start, start + count)` into a `List[T]`.
+pub record Slice[T] {
+    owner List[T]
+    start Int
+    count Int
+    where start >= 0 && count >= 0 && start + count <= len(owner)
+}
+
+impl[T] Slice[T] {
+    /// Creates a zero-copy view spanning all elements of `xs`.
+    pub pure fn all(xs List[T]) Slice[T]
+        ensures result.start == 0 && result.count == len(xs)
+    {
+        Slice { owner = xs, start = 0, count = len(xs) }
+    }
+
+    /// Creates a clamped zero-copy view `[start, end)` into `xs` (O(1), zero element copy).
+    pub pure fn from_list(xs List[T], start Int, end Int) Slice[T]
+        ensures result.start >= 0 && result.count >= 0
+    {
+        let n = len(xs)
+        let st = if start < 0 { 0 } else if start > n { n } else { start }
+        let en = if end < st { st } else if end > n { n } else { end }
+        Slice { owner = xs, start = st, count = en - st }
+    }
+
+    /// Creates an exact zero-copy view `[start, start + count)` with statically checked bounds.
+    pub pure fn from_range(xs List[T], start Int, count Int) Slice[T]
+        requires start >= 0 && count >= 0 && start + count <= len(xs)
+        ensures result.start == start && result.count == count
+    {
+        Slice { owner = xs, start = start, count = count }
+    }
+
+    /// Number of elements visible in this slice.
+    pub pure fn len(self) Int
+        ensures result == self.count && result >= 0
+    {
+        self.count
+    }
+
+    /// Returns `true` when the slice contains zero elements.
+    pub pure fn is_empty(self) Bool
+        ensures result == (self.count == 0)
+    {
+        self.count == 0
+    }
+
+    /// Reads the element at relative index `idx` with statically verified in-bounds access.
+    pub pure fn get(self, idx Int) T
+        requires idx >= 0 && idx < self.count
+    {
+        self.owner[self.start + idx]
+    }
+
+    /// Bounds-checked element lookup returning `None` if `idx` is outside `0..self.count`.
+    pub pure fn get_opt(self, idx Int) Option[T] {
+        if idx < 0 || idx >= self.count {
+            return None
+        }
+        Some(self.owner[self.start + idx])
+    }
+
+    /// Returns the first element of the slice, or `None` if empty.
+    pub pure fn first(self) Option[T] {
+        if self.count == 0 {
+            return None
+        }
+        Some(self.owner[self.start])
+    }
+
+    /// Returns the last element of the slice, or `None` if empty.
+    pub pure fn last(self) Option[T] {
+        if self.count == 0 {
+            return None
+        }
+        Some(self.owner[self.start + self.count - 1])
+    }
+
+    /// Creates a clamped zero-copy sub-slice `[start, end)` relative to `self`.
+    pub pure fn subslice(self, start Int, end Int) Slice[T]
+        ensures result.count >= 0 && result.count <= self.count
+    {
+        let st = if start < 0 { 0 } else if start > self.count { self.count } else { start }
+        let en = if end < st { st } else if end > self.count { self.count } else { end }
+        Slice { owner = self.owner, start = self.start + st, count = en - st }
+    }
+
+    /// Creates an exact zero-copy sub-slice `[start, start + count)` with statically checked bounds.
+    pub pure fn subrange(self, start Int, count Int) Slice[T]
+        requires start >= 0 && count >= 0 && start + count <= self.count
+        ensures result.start == self.start + start && result.count == count
+    {
+        Slice { owner = self.owner, start = self.start + start, count = count }
+    }
+
+    /// Returns a zero-copy prefix of at most `n` elements.
+    pub pure fn take(self, n Int) Slice[T]
+        ensures result.count >= 0 && result.count <= self.count
+    {
+        self.subslice(0, n)
+    }
+
+    /// Returns a zero-copy suffix skipping the first `n` elements.
+    pub pure fn skip(self, n Int) Slice[T]
+        ensures result.count >= 0 && result.count <= self.count
+    {
+        self.subslice(n, self.count)
+    }
+
+    /// Splits the slice at `mid` (clamped to `0..=self.count`) into two zero-copy views.
+    pub pure fn split_at(self, mid Int) (Slice[T], Slice[T]) {
+        let m = if mid < 0 { 0 } else if mid > self.count { self.count } else { mid }
+        let left = Slice { owner = self.owner, start = self.start, count = m }
+        let right = Slice { owner = self.owner, start = self.start + m, count = self.count - m }
+        (left, right)
+    }
+
+    /// Materializes this slice into a new owned `List[T]`.
+    pub pure fn to_list(self) List[T] {
+        var out List[T] = []
+        var i = 0
+        while i < self.count {
+            out = push(out, self.owner[self.start + i])
+            i += 1
+        }
+        out
+    }
+}
+
+impl[T] Index for Slice[T] {
+    type Key = Int
+    type Output = T
+
+    pub pure fn index(self, key Int) T {
+        if key < 0 || key >= self.count {
+            panic("slice index out of bounds")
+        }
+        self.owner[self.start + key]
+    }
+}
+
+/// Creates a clamped zero-copy view `[start, end)` into `xs` (mirrors `bytes_view`).
+pub pure fn slice_view[T](xs List[T], start Int, end Int) Slice[T]
+    ensures result.start >= 0 && result.count >= 0
+{
+    Slice.from_list(xs, start, end)
+}

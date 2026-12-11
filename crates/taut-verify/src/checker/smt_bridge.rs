@@ -318,10 +318,10 @@ impl CheckerCtx {
             | ExprKind::Ident(_) => true,
             ExprKind::Old(inner) => self.expr_smt_encodable(inner),
             ExprKind::Field { target, .. } | ExprKind::TupleIndex { target, .. } => {
-                matches!(&target.kind, ExprKind::Ident(_))
+                expr_simple_path(target).is_some()
             }
             ExprKind::Index { target, index } => {
-                matches!(&target.kind, ExprKind::Ident(_)) && self.expr_smt_encodable(index)
+                expr_simple_path(target).is_some() && self.expr_smt_encodable(index)
             }
             ExprKind::Quantifier { lo, hi, body, .. } => {
                 self.expr_smt_encodable(lo)
@@ -363,13 +363,24 @@ impl CheckerCtx {
             }
             ExprKind::Call { callee, args } => {
                 if let ExprKind::Field { target, field } = &callee.kind {
-                    if matches!(field.as_str(), "len" | "byte_len")
+                    if matches!(field.as_str(), "len" | "byte_len" | "is_empty")
                         && args.is_empty()
-                        && (matches!(&target.kind, ExprKind::Ident(_) | ExprKind::List(_) | ExprKind::Str(_))
-                            || matches!(
-                                &target.kind,
-                                ExprKind::Field { target: inner, .. } if matches!(&inner.kind, ExprKind::Ident(_))
-                            ))
+                        && (expr_simple_path(target).is_some()
+                            || matches!(&target.kind, ExprKind::List(_) | ExprKind::Str(_)))
+                    {
+                        return true;
+                    }
+                    if matches!(
+                        field.as_str(),
+                        "read_u16_le"
+                            | "read_u16_be"
+                            | "read_u32_le"
+                            | "read_u32_be"
+                            | "read_u64_le"
+                            | "read_u64_be"
+                    ) && args.len() == 1
+                        && expr_simple_path(target).is_some()
+                        && self.expr_smt_encodable(&args[0].value)
                     {
                         return true;
                     }
@@ -429,11 +440,38 @@ impl CheckerCtx {
                 };
                 if fname == "len"
                     && args.len() == 1
-                    && (matches!(&args[0].value.kind, ExprKind::Ident(_))
-                        || matches!(
-                            &args[0].value.kind,
-                            ExprKind::Field { target, .. } if matches!(&target.kind, ExprKind::Ident(_))
-                        ))
+                    && expr_simple_path(&args[0].value).is_some()
+                {
+                    return true;
+                }
+                if matches!(
+                    fname.as_str(),
+                    "bytes_read_u16_le"
+                        | "bytes_read_u16_be"
+                        | "bytes_read_u32_le"
+                        | "bytes_read_u32_be"
+                        | "bytes_read_u64_le"
+                        | "bytes_read_u64_be"
+                        | "bytes_get"
+                ) && args.len() == 2
+                    && self.bytes_expr_smt_encodable(&args[0].value)
+                    && self.expr_smt_encodable(&args[1].value)
+                {
+                    return true;
+                }
+                if matches!(
+                    fname.as_str(),
+                    "bytes_write_u16_le"
+                        | "bytes_write_u16_be"
+                        | "bytes_write_u32_le"
+                        | "bytes_write_u32_be"
+                        | "bytes_write_u64_le"
+                        | "bytes_write_u64_be"
+                        | "bytes_set"
+                ) && args.len() == 3
+                    && self.bytes_expr_smt_encodable(&args[0].value)
+                    && self.expr_smt_encodable(&args[1].value)
+                    && self.expr_smt_encodable(&args[2].value)
                 {
                     return true;
                 }
@@ -444,6 +482,36 @@ impl CheckerCtx {
             }
             _ => false,
         }
+    }
+
+    pub(super) fn bytes_expr_smt_encodable(&self, expr: &Expr) -> bool {
+        if expr_simple_path(expr).is_some() {
+            return true;
+        }
+        if let ExprKind::Call { callee, args } = &expr.kind
+            && let ExprKind::Ident(fname) = &callee.kind
+        {
+            if matches!(
+                fname.as_str(),
+                "bytes_write_u16_le"
+                    | "bytes_write_u16_be"
+                    | "bytes_write_u32_le"
+                    | "bytes_write_u32_be"
+                    | "bytes_write_u64_le"
+                    | "bytes_write_u64_be"
+                    | "bytes_set"
+            ) && args.len() == 3
+            {
+                return self.bytes_expr_smt_encodable(&args[0].value)
+                    && self.expr_smt_encodable(&args[1].value)
+                    && self.expr_smt_encodable(&args[2].value);
+            }
+            if fname == "bytes_filled" && args.len() == 2 {
+                return self.expr_smt_encodable(&args[0].value)
+                    && self.expr_smt_encodable(&args[1].value);
+            }
+        }
+        false
     }
 
     pub(super) fn is_in_same_rec_cycle(&self, callee: &FnDecl) -> bool {

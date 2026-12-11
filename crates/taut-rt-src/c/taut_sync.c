@@ -2554,3 +2554,446 @@ int64_t taut_sched_tasks_completed(void) {
     }
     return sum;
 }
+
+/* =========================================================================
+ * Condvar (with nanosecond timeout), Sharded Futex Wait/Notify (32/64-bit),
+ * and Width-Parameterized Cross-Thread Atomic Memory Primitives (1/2/4/8B)
+ * ========================================================================= */
+
+static int taut_cond_timedwait_ns_impl(pthread_cond_t* cv, pthread_mutex_t* mu, int64_t timeout_ns) {
+    if (timeout_ns < 0) {
+        pthread_cond_wait(cv, mu);
+        return 0;
+    }
+    if (timeout_ns == 0) {
+        return 1;
+    }
+#if defined(_WIN32)
+    int64_t ms64 = (timeout_ns + 999999LL) / 1000000LL;
+    if (ms64 <= 0) ms64 = 1;
+    DWORD ms = (ms64 > (int64_t)(INFINITE - 1)) ? (INFINITE - 1) : (DWORD)ms64;
+    BOOL ok = SleepConditionVariableSRW(cv, mu, ms, 0);
+    return ok ? 0 : 1;
+#else
+    struct timespec abs_dl;
+    clock_gettime(CLOCK_REALTIME, &abs_dl);
+    int64_t add_sec = timeout_ns / 1000000000LL;
+    int64_t add_ns  = timeout_ns % 1000000000LL;
+    if (add_sec > 3153600000LL) add_sec = 3153600000LL;
+    abs_dl.tv_sec += (time_t)add_sec;
+    abs_dl.tv_nsec += (long)add_ns;
+    if (abs_dl.tv_nsec >= 1000000000L) {
+        abs_dl.tv_sec += 1;
+        abs_dl.tv_nsec -= 1000000000L;
+    }
+    int rc = pthread_cond_timedwait(cv, mu, &abs_dl);
+    return (rc == ETIMEDOUT) ? 1 : 0;
+#endif
+}
+
+int64_t taut_condvar_new(void) {
+    pthread_cond_t* cv = (pthread_cond_t*)malloc(sizeof(pthread_cond_t));
+    if (!cv) return 0;
+    pthread_cond_init(cv, NULL);
+    return (int64_t)(uintptr_t)cv;
+}
+
+int64_t taut_condvar_free(int64_t handle) {
+    if (handle != 0) {
+        pthread_cond_t* cv = (pthread_cond_t*)(uintptr_t)handle;
+        pthread_cond_destroy(cv);
+        free(cv);
+    }
+    return 0;
+}
+
+int64_t taut_condvar_wait(int64_t handle, int64_t mutex_obj) {
+    if (handle == 0 || mutex_obj == 0) return 0;
+    pthread_cond_t* cv = (pthread_cond_t*)(uintptr_t)handle;
+    pthread_mutex_t* mu = (pthread_mutex_t*)(uintptr_t)((TautObj*)(uintptr_t)mutex_obj)->fields[0];
+    TAUT_ENTER_BLOCKING();
+    pthread_cond_wait(cv, mu);
+    TAUT_EXIT_BLOCKING();
+    return 0;
+}
+
+int64_t taut_condvar_wait_timeout_ns(int64_t handle, int64_t mutex_obj, int64_t timeout_ns) {
+    if (handle == 0 || mutex_obj == 0) return 0;
+    pthread_cond_t* cv = (pthread_cond_t*)(uintptr_t)handle;
+    pthread_mutex_t* mu = (pthread_mutex_t*)(uintptr_t)((TautObj*)(uintptr_t)mutex_obj)->fields[0];
+    TAUT_ENTER_BLOCKING();
+    int timed_out = taut_cond_timedwait_ns_impl(cv, mu, timeout_ns);
+    TAUT_EXIT_BLOCKING();
+    return timed_out ? 0 : 1;
+}
+
+int64_t taut_condvar_notify_one(int64_t handle) {
+    if (handle != 0) {
+        pthread_cond_signal((pthread_cond_t*)(uintptr_t)handle);
+    }
+    return 0;
+}
+
+int64_t taut_condvar_notify_all(int64_t handle) {
+    if (handle != 0) {
+        pthread_cond_broadcast((pthread_cond_t*)(uintptr_t)handle);
+    }
+    return 0;
+}
+
+#define TAUT_FUTEX_BUCKETS 64
+
+typedef struct TautFutexWaiter {
+    uintptr_t addr;
+    pthread_cond_t cv;
+    int woken;
+    struct TautFutexWaiter* prev;
+    struct TautFutexWaiter* next;
+} TautFutexWaiter;
+
+typedef struct {
+    pthread_mutex_t mu;
+    TautFutexWaiter* head;
+    TautFutexWaiter* tail;
+} TautFutexBucket;
+
+static TautFutexBucket g_futex_buckets[TAUT_FUTEX_BUCKETS];
+static volatile int32_t g_futex_init_state = 0;
+
+static void taut_futex_ensure_init(void) {
+    if (TAUT_LIKELY(tn_atom_load_i32(&g_futex_init_state, TN_ATOM_ACQUIRE) == 2)) return;
+    int32_t expected = 0;
+    if (tn_atom_cas_i32(&g_futex_init_state, &expected, 1, TN_ATOM_ACQ_REL, TN_ATOM_ACQUIRE)) {
+        for (int i = 0; i < TAUT_FUTEX_BUCKETS; i++) {
+            pthread_mutex_init(&g_futex_buckets[i].mu, NULL);
+            g_futex_buckets[i].head = NULL;
+            g_futex_buckets[i].tail = NULL;
+        }
+        tn_atom_store_i32(&g_futex_init_state, 2, TN_ATOM_RELEASE);
+    } else {
+        while (tn_atom_load_i32(&g_futex_init_state, TN_ATOM_ACQUIRE) != 2) {
+            TAUT_CPU_PAUSE();
+        }
+    }
+}
+
+static inline size_t taut_futex_hash(uintptr_t addr) {
+    return (size_t)(((addr >> 2) ^ (addr >> 9) ^ (addr >> 16)) & (TAUT_FUTEX_BUCKETS - 1));
+}
+
+static inline void taut_futex_unlink(TautFutexBucket* b, TautFutexWaiter* w) {
+    if (w->prev) w->prev->next = w->next;
+    else b->head = w->next;
+    if (w->next) w->next->prev = w->prev;
+    else b->tail = w->prev;
+    w->prev = NULL;
+    w->next = NULL;
+}
+
+static int64_t taut_atomic_wait_common(uintptr_t addr, int is64, uint64_t expected, int64_t timeout_ns) {
+    if (addr == 0) return 1;
+    taut_futex_ensure_init();
+    TautFutexBucket* b = &g_futex_buckets[taut_futex_hash(addr)];
+    pthread_mutex_lock(&b->mu);
+    int eq = 0;
+    if (is64) {
+        uint64_t cur = tn_atom_load_u64((volatile uint64_t*)addr, TN_ATOM_SEQ_CST);
+        eq = (cur == expected);
+    } else {
+        uint32_t cur = tn_atom_load_u32((volatile uint32_t*)addr, TN_ATOM_SEQ_CST);
+        eq = (cur == (uint32_t)expected);
+    }
+    if (!eq) {
+        pthread_mutex_unlock(&b->mu);
+        return 1; /* WAIT_NOT_EQUAL */
+    }
+    if (timeout_ns == 0) {
+        pthread_mutex_unlock(&b->mu);
+        return 2; /* WAIT_TIMED_OUT */
+    }
+    TautFutexWaiter w;
+    w.addr = addr;
+    w.woken = 0;
+    w.prev = b->tail;
+    w.next = NULL;
+    pthread_cond_init(&w.cv, NULL);
+    if (b->tail) b->tail->next = &w;
+    else b->head = &w;
+    b->tail = &w;
+
+    TAUT_ENTER_BLOCKING();
+    if (timeout_ns < 0) {
+        while (!w.woken) {
+            pthread_cond_wait(&w.cv, &b->mu);
+        }
+    } else {
+#if defined(_WIN32)
+        ULONGLONG start_ms = GetTickCount64();
+        int64_t total_ms = (timeout_ns + 999999LL) / 1000000LL;
+        if (total_ms <= 0) total_ms = 1;
+        while (!w.woken) {
+            ULONGLONG elapsed = GetTickCount64() - start_ms;
+            if ((int64_t)elapsed >= total_ms) break;
+            int64_t rem = total_ms - (int64_t)elapsed;
+            DWORD ms = (rem > (int64_t)(INFINITE - 1)) ? (INFINITE - 1) : (DWORD)rem;
+            BOOL ok = SleepConditionVariableSRW(&w.cv, &b->mu, ms, 0);
+            if (!ok && !w.woken) break;
+        }
+#else
+        struct timespec abs_dl;
+        clock_gettime(CLOCK_REALTIME, &abs_dl);
+        int64_t add_sec = timeout_ns / 1000000000LL;
+        int64_t add_ns  = timeout_ns % 1000000000LL;
+        if (add_sec > 3153600000LL) add_sec = 3153600000LL;
+        abs_dl.tv_sec += (time_t)add_sec;
+        abs_dl.tv_nsec += (long)add_ns;
+        if (abs_dl.tv_nsec >= 1000000000L) {
+            abs_dl.tv_sec += 1;
+            abs_dl.tv_nsec -= 1000000000L;
+        }
+        while (!w.woken) {
+            int rc = pthread_cond_timedwait(&w.cv, &b->mu, &abs_dl);
+            if (rc == ETIMEDOUT) break;
+        }
+#endif
+    }
+    TAUT_EXIT_BLOCKING();
+
+    int woken = w.woken;
+    if (!woken) {
+        taut_futex_unlink(b, &w);
+    }
+    pthread_mutex_unlock(&b->mu);
+    pthread_cond_destroy(&w.cv);
+    return woken ? 0 : 2; /* 0 = WAIT_OK, 2 = WAIT_TIMED_OUT */
+}
+
+int64_t taut_atomic_wait32(int64_t addr_raw, int64_t expected, int64_t timeout_ns) {
+    return taut_atomic_wait_common((uintptr_t)addr_raw, 0, (uint64_t)(uint32_t)expected, timeout_ns);
+}
+
+int64_t taut_atomic_wait64(int64_t addr_raw, int64_t expected, int64_t timeout_ns) {
+    return taut_atomic_wait_common((uintptr_t)addr_raw, 1, (uint64_t)expected, timeout_ns);
+}
+
+int64_t taut_atomic_notify(int64_t addr_raw, int64_t max_count) {
+    if (addr_raw == 0 || max_count == 0) return 0;
+    taut_futex_ensure_init();
+    uintptr_t addr = (uintptr_t)addr_raw;
+    TautFutexBucket* b = &g_futex_buckets[taut_futex_hash(addr)];
+    pthread_mutex_lock(&b->mu);
+    int64_t woken = 0;
+    TautFutexWaiter* cur = b->head;
+    while (cur && (max_count < 0 || woken < max_count)) {
+        TautFutexWaiter* nxt = cur->next;
+        if (cur->addr == addr) {
+            taut_futex_unlink(b, cur);
+            cur->woken = 1;
+            pthread_cond_signal(&cur->cv);
+            woken++;
+        }
+        cur = nxt;
+    }
+    pthread_mutex_unlock(&b->mu);
+    return woken;
+}
+
+#if defined(_MSC_VER) && !defined(__clang__)
+static inline uint64_t taut_rmw_apply(uint64_t cur, int64_t op, uint64_t rhs) {
+    switch (op) {
+        case 0: return cur + rhs;
+        case 1: return cur - rhs;
+        case 2: return cur & rhs;
+        case 3: return cur | rhs;
+        case 4: return cur ^ rhs;
+        default: return rhs;
+    }
+}
+#endif
+
+int64_t taut_atomic_mem_load(int64_t addr_raw, int64_t width) {
+    if (addr_raw == 0) return 0;
+    uintptr_t a = (uintptr_t)addr_raw;
+#if defined(_MSC_VER) && !defined(__clang__)
+    if (width == 1) return (int64_t)(uint8_t)_InterlockedCompareExchange8((volatile char*)a, 0, 0);
+    if (width == 2) return (int64_t)(uint16_t)_InterlockedCompareExchange16((volatile short*)a, 0, 0);
+    if (width == 4) return (int64_t)(uint32_t)_InterlockedCompareExchange((volatile long*)a, 0, 0);
+    return (int64_t)tn_atom_load_u64((volatile uint64_t*)a, TN_ATOM_SEQ_CST);
+#else
+    if (width == 1) return (int64_t)__atomic_load_n((volatile uint8_t*)a, __ATOMIC_SEQ_CST);
+    if (width == 2) return (int64_t)__atomic_load_n((volatile uint16_t*)a, __ATOMIC_SEQ_CST);
+    if (width == 4) return (int64_t)__atomic_load_n((volatile uint32_t*)a, __ATOMIC_SEQ_CST);
+    return (int64_t)__atomic_load_n((volatile uint64_t*)a, __ATOMIC_SEQ_CST);
+#endif
+}
+
+int64_t taut_atomic_mem_store(int64_t addr_raw, int64_t width, int64_t val) {
+    if (addr_raw == 0) return 0;
+    uintptr_t a = (uintptr_t)addr_raw;
+#if defined(_MSC_VER) && !defined(__clang__)
+    if (width == 1) {
+        volatile char* p = (volatile char*)a;
+        char old = *p;
+        for (;;) {
+            char prev = _InterlockedCompareExchange8(p, (char)(uint8_t)val, old);
+            if (prev == old) break;
+            old = prev;
+        }
+    } else if (width == 2) {
+        (void)_InterlockedExchange16((volatile short*)a, (short)(uint16_t)val);
+    } else if (width == 4) {
+        (void)_InterlockedExchange((volatile long*)a, (long)(uint32_t)val);
+    } else {
+        tn_atom_store_u64((volatile uint64_t*)a, (uint64_t)val, TN_ATOM_SEQ_CST);
+    }
+#else
+    if (width == 1) __atomic_store_n((volatile uint8_t*)a, (uint8_t)val, __ATOMIC_SEQ_CST);
+    else if (width == 2) __atomic_store_n((volatile uint16_t*)a, (uint16_t)val, __ATOMIC_SEQ_CST);
+    else if (width == 4) __atomic_store_n((volatile uint32_t*)a, (uint32_t)val, __ATOMIC_SEQ_CST);
+    else __atomic_store_n((volatile uint64_t*)a, (uint64_t)val, __ATOMIC_SEQ_CST);
+#endif
+    return 0;
+}
+
+int64_t taut_atomic_mem_rmw(int64_t addr_raw, int64_t width, int64_t op, int64_t rhs) {
+    if (addr_raw == 0) return 0;
+    uintptr_t a = (uintptr_t)addr_raw;
+    uint64_t r = (uint64_t)rhs;
+#if defined(_MSC_VER) && !defined(__clang__)
+    if (width == 1) {
+        volatile char* p = (volatile char*)a;
+        char old = _InterlockedCompareExchange8(p, 0, 0);
+        for (;;) {
+            char next = (char)(uint8_t)taut_rmw_apply((uint8_t)old, op, r);
+            char prev = _InterlockedCompareExchange8(p, next, old);
+            if (prev == old) return (int64_t)(uint8_t)old;
+            old = prev;
+        }
+    } else if (width == 2) {
+        volatile short* p = (volatile short*)a;
+        short old = _InterlockedCompareExchange16(p, 0, 0);
+        for (;;) {
+            short next = (short)(uint16_t)taut_rmw_apply((uint16_t)old, op, r);
+            short prev = _InterlockedCompareExchange16(p, next, old);
+            if (prev == old) return (int64_t)(uint16_t)old;
+            old = prev;
+        }
+    } else if (width == 4) {
+        volatile long* p = (volatile long*)a;
+        long old = _InterlockedCompareExchange(p, 0, 0);
+        for (;;) {
+            long next = (long)(uint32_t)taut_rmw_apply((uint32_t)old, op, r);
+            long prev = _InterlockedCompareExchange(p, next, old);
+            if (prev == old) return (int64_t)(uint32_t)old;
+            old = prev;
+        }
+    } else {
+        volatile int64_t* p = (volatile int64_t*)a;
+        int64_t old = tn_atom_load_i64(p, TN_ATOM_SEQ_CST);
+        for (;;) {
+            int64_t next = (int64_t)taut_rmw_apply((uint64_t)old, op, r);
+            int64_t exp = old;
+            if (tn_atom_cas_i64(p, &exp, next, TN_ATOM_SEQ_CST, TN_ATOM_SEQ_CST)) return old;
+            old = exp;
+        }
+    }
+#else
+    if (width == 1) {
+        volatile uint8_t* p = (volatile uint8_t*)a;
+        uint8_t v = (uint8_t)r;
+        switch (op) {
+            case 0: return (int64_t)__atomic_fetch_add(p, v, __ATOMIC_SEQ_CST);
+            case 1: return (int64_t)__atomic_fetch_sub(p, v, __ATOMIC_SEQ_CST);
+            case 2: return (int64_t)__atomic_fetch_and(p, v, __ATOMIC_SEQ_CST);
+            case 3: return (int64_t)__atomic_fetch_or(p, v, __ATOMIC_SEQ_CST);
+            case 4: return (int64_t)__atomic_fetch_xor(p, v, __ATOMIC_SEQ_CST);
+            default: return (int64_t)__atomic_exchange_n(p, v, __ATOMIC_SEQ_CST);
+        }
+    } else if (width == 2) {
+        volatile uint16_t* p = (volatile uint16_t*)a;
+        uint16_t v = (uint16_t)r;
+        switch (op) {
+            case 0: return (int64_t)__atomic_fetch_add(p, v, __ATOMIC_SEQ_CST);
+            case 1: return (int64_t)__atomic_fetch_sub(p, v, __ATOMIC_SEQ_CST);
+            case 2: return (int64_t)__atomic_fetch_and(p, v, __ATOMIC_SEQ_CST);
+            case 3: return (int64_t)__atomic_fetch_or(p, v, __ATOMIC_SEQ_CST);
+            case 4: return (int64_t)__atomic_fetch_xor(p, v, __ATOMIC_SEQ_CST);
+            default: return (int64_t)__atomic_exchange_n(p, v, __ATOMIC_SEQ_CST);
+        }
+    } else if (width == 4) {
+        volatile uint32_t* p = (volatile uint32_t*)a;
+        uint32_t v = (uint32_t)r;
+        switch (op) {
+            case 0: return (int64_t)__atomic_fetch_add(p, v, __ATOMIC_SEQ_CST);
+            case 1: return (int64_t)__atomic_fetch_sub(p, v, __ATOMIC_SEQ_CST);
+            case 2: return (int64_t)__atomic_fetch_and(p, v, __ATOMIC_SEQ_CST);
+            case 3: return (int64_t)__atomic_fetch_or(p, v, __ATOMIC_SEQ_CST);
+            case 4: return (int64_t)__atomic_fetch_xor(p, v, __ATOMIC_SEQ_CST);
+            default: return (int64_t)__atomic_exchange_n(p, v, __ATOMIC_SEQ_CST);
+        }
+    } else {
+        volatile uint64_t* p = (volatile uint64_t*)a;
+        switch (op) {
+            case 0: return (int64_t)__atomic_fetch_add(p, r, __ATOMIC_SEQ_CST);
+            case 1: return (int64_t)__atomic_fetch_sub(p, r, __ATOMIC_SEQ_CST);
+            case 2: return (int64_t)__atomic_fetch_and(p, r, __ATOMIC_SEQ_CST);
+            case 3: return (int64_t)__atomic_fetch_or(p, r, __ATOMIC_SEQ_CST);
+            case 4: return (int64_t)__atomic_fetch_xor(p, r, __ATOMIC_SEQ_CST);
+            default: return (int64_t)__atomic_exchange_n(p, r, __ATOMIC_SEQ_CST);
+        }
+    }
+#endif
+}
+
+int64_t taut_atomic_mem_cas(int64_t addr_raw, int64_t width, int64_t expected, int64_t desired) {
+    if (addr_raw == 0) return 0;
+    uintptr_t a = (uintptr_t)addr_raw;
+#if defined(_MSC_VER) && !defined(__clang__)
+    if (width == 1) {
+        return (int64_t)(uint8_t)_InterlockedCompareExchange8(
+            (volatile char*)a, (char)(uint8_t)desired, (char)(uint8_t)expected);
+    } else if (width == 2) {
+        return (int64_t)(uint16_t)_InterlockedCompareExchange16(
+            (volatile short*)a, (short)(uint16_t)desired, (short)(uint16_t)expected);
+    } else if (width == 4) {
+        return (int64_t)(uint32_t)_InterlockedCompareExchange(
+            (volatile long*)a, (long)(uint32_t)desired, (long)(uint32_t)expected);
+    } else {
+        int64_t exp = expected;
+        (void)tn_atom_cas_i64((volatile int64_t*)a, &exp, desired, TN_ATOM_SEQ_CST, TN_ATOM_SEQ_CST);
+        return exp;
+    }
+#else
+    if (width == 1) {
+        uint8_t exp = (uint8_t)expected;
+        (void)__atomic_compare_exchange_n((volatile uint8_t*)a, &exp, (uint8_t)desired, 0, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST);
+        return (int64_t)exp;
+    } else if (width == 2) {
+        uint16_t exp = (uint16_t)expected;
+        (void)__atomic_compare_exchange_n((volatile uint16_t*)a, &exp, (uint16_t)desired, 0, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST);
+        return (int64_t)exp;
+    } else if (width == 4) {
+        uint32_t exp = (uint32_t)expected;
+        (void)__atomic_compare_exchange_n((volatile uint32_t*)a, &exp, (uint32_t)desired, 0, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST);
+        return (int64_t)exp;
+    } else {
+        uint64_t exp = (uint64_t)expected;
+        (void)__atomic_compare_exchange_n((volatile uint64_t*)a, &exp, (uint64_t)desired, 0, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST);
+        return (int64_t)exp;
+    }
+#endif
+}
+
+int64_t taut_atomic_mem_fence(int64_t ord) {
+#if defined(_MSC_VER) && !defined(__clang__)
+    (void)ord;
+    MemoryBarrier();
+#else
+    int mo = __ATOMIC_SEQ_CST;
+    if (ord == 1) mo = __ATOMIC_ACQUIRE;
+    else if (ord == 2) mo = __ATOMIC_RELEASE;
+    else if (ord == 3) mo = __ATOMIC_ACQ_REL;
+    __atomic_thread_fence(mo);
+#endif
+    return 0;
+}

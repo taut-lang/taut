@@ -564,6 +564,16 @@ impl PartialOrd for {ty} {{
                 out
             }
 
+            /// Creates a clamped zero-copy `Slice[T]` window `[start, end)` without copying elements.
+            pub pure fn as_slice(self, start Int, end Int) Slice[T] {
+                Slice.from_list(self, start, end)
+            }
+
+            /// Creates a zero-copy `Slice[T]` covering all elements of `self`.
+            pub pure fn as_full_slice(self) Slice[T] {
+                Slice.all(self)
+            }
+
             pub pure fn take(self, count NonNegative) List[T] {
                 self.slice(0, count)
             }

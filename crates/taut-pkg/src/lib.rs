@@ -667,6 +667,7 @@ pub(crate) struct ProjectLoader {
     /// merge cleanly without mangling!
     pub(crate) global_fn_sigs: BTreeMap<String, BTreeSet<String>>,
     pub(crate) global_const_names: BTreeSet<String>,
+    pub(crate) global_extern_names: BTreeSet<String>,
     pub(crate) global_type_aliases: BTreeMap<String, TypeAliasDecl>,
     pub(crate) global_type_alias_names: BTreeSet<String>,
     pub(crate) global_type_names: BTreeSet<String>,
@@ -752,6 +753,7 @@ pub fn load_package_with_overlays(
         next_package_id: 1,
         global_fn_sigs: BTreeMap::new(),
         global_const_names: BTreeSet::new(),
+        global_extern_names: BTreeSet::new(),
         global_type_aliases: BTreeMap::new(),
         global_type_alias_names: BTreeSet::new(),
         global_type_names: BTreeSet::new(),

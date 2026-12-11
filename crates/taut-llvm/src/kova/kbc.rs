@@ -8,6 +8,9 @@ use std::collections::HashMap;
 
 pub const KBC_MAGIC: u32 = 0x0043_424B; // "KBC\0" LE
 pub const KBC_VERSION: u32 = 1;
+const KBC_FLAG_HAS_EXT_META: u32 = 1;
+const SYM_PRESERVE_MOST: u32 = 1 << 6;
+const SYM_PRESERVE_ALL: u32 = 1 << 7;
 
 // TypeId constants matching `kova/ir/types.taut`
 const TY_VOID: u16 = 0;
@@ -175,6 +178,7 @@ struct BlockData {
 struct KbcFunc<'a> {
     name: &'a str,
     cc: u16,
+    sym_flags: u32,
     is_extern: bool,
     param_tys: Vec<u16>,
     ret_tys: Vec<u16>,
@@ -185,10 +189,18 @@ struct KbcFunc<'a> {
 }
 
 impl<'a> KbcFunc<'a> {
-    fn new(name: &'a str, cc: u16, is_extern: bool, param_tys: Vec<u16>, ret_tys: Vec<u16>) -> Self {
+    fn new(
+        name: &'a str,
+        cc: u16,
+        sym_flags: u32,
+        is_extern: bool,
+        param_tys: Vec<u16>,
+        ret_tys: Vec<u16>,
+    ) -> Self {
         Self {
             name,
             cc,
+            sym_flags,
             is_extern,
             param_tys,
             ret_tys,
@@ -774,16 +786,34 @@ pub fn encode_kir_text_to_kbc(src: &str) -> Result<Vec<u8>, String> {
             expect_tok(&toks, &mut pos, TokKind::RParen, "`)`")?;
         }
 
+        let mut sym_flags = 0u32;
+        if tok_at(&toks, pos).kind == TokKind::Ident && tok_at(&toks, pos).text == "preserve" {
+            pos += 1;
+            expect_tok(&toks, &mut pos, TokKind::LParen, "`(`")?;
+            let pt = expect_tok(&toks, &mut pos, TokKind::Ident, "`most` or `all`")?;
+            match pt.text {
+                "most" => sym_flags |= SYM_PRESERVE_MOST,
+                "all" => sym_flags |= SYM_PRESERVE_ALL,
+                other => {
+                    return Err(format!(
+                        "kbc line {}: unknown preserve mode `{}`",
+                        pt.line, other
+                    ));
+                }
+            }
+            expect_tok(&toks, &mut pos, TokKind::RParen, "`)`")?;
+        }
+
         if is_extern {
             let fi = funcs.len();
             fn_index.entry(fn_name_tok.text).or_insert(fi);
-            funcs.push(KbcFunc::new(fn_name_tok.text, cc, true, param_tys, ret_tys));
+            funcs.push(KbcFunc::new(fn_name_tok.text, cc, sym_flags, true, param_tys, ret_tys));
             continue;
         }
 
         expect_tok(&toks, &mut pos, TokKind::LBrace, "`{`")?;
         let fn_idx = funcs.len();
-        let mut f = KbcFunc::new(fn_name_tok.text, cc, false, param_tys, ret_tys);
+        let mut f = KbcFunc::new(fn_name_tok.text, cc, sym_flags, false, param_tys, ret_tys);
         let mut reg_map: HashMap<&str, i32> = HashMap::new();
         let mut blk_map: HashMap<&str, usize> = HashMap::new();
         // (inst_idx, is_br_pool, pool_pos, blk_name, line)
@@ -1323,10 +1353,11 @@ pub fn encode_kir_text_to_kbc(src: &str) -> Result<Vec<u8>, String> {
     }
 
     // Serialize into exact `.kbc` v1 binary format matching `kova/ir/binary.taut`
+    let has_ext = funcs.iter().any(|f| f.sym_flags != 0);
     let mut out = Vec::with_capacity(src.len() / 2 + 256);
     push_u32(&mut out, KBC_MAGIC);
     push_u32(&mut out, KBC_VERSION);
-    push_u32(&mut out, 0); // flags
+    push_u32(&mut out, if has_ext { KBC_FLAG_HAS_EXT_META } else { 0 });
     push_u32(&mut out, funcs.len() as u32);
     push_lp_str(&mut out, mod_name);
 
@@ -1372,7 +1403,7 @@ pub fn encode_kir_text_to_kbc(src: &str) -> Result<Vec<u8>, String> {
         }
     }
 
-    if !data_blobs.is_empty() {
+    if !data_blobs.is_empty() || has_ext {
         push_u32(&mut out, data_blobs.len() as u32);
         for db in &data_blobs {
             push_lp_str(&mut out, db.name);
@@ -1385,6 +1416,20 @@ pub fn encode_kir_text_to_kbc(src: &str) -> Result<Vec<u8>, String> {
                 out.extend_from_slice(&db.bytes);
             }
         }
+    }
+
+    if has_ext {
+        push_u32(&mut out, 0); // pinned_reg_count
+        for f in &funcs {
+            push_u32(&mut out, f.sym_flags);
+            push_u32(&mut out, (-1i32) as u32); // fixed_param_count = -1 (non-variadic)
+            push_u32(&mut out, 0); // param_attrs len
+            push_u32(&mut out, 0); // ret_attrs len
+        }
+        for _ in &data_blobs {
+            push_u32(&mut out, 0); // relocs len
+        }
+        push_u32(&mut out, 0); // target_op_names len
     }
 
     Ok(out)

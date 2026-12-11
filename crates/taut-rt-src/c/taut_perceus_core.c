@@ -2279,7 +2279,7 @@ int64_t taut_list_pop_shrink(int64_t ptr) {
     int64_t uniq = taut_rc_ensure_unique(ptr);
     TautObj* hdr = (TautObj*)(uintptr_t)uniq;
     if (hdr->len > 0) {
-        if (hdr->tag == 17 || hdr->tag == 18 || hdr->tag == 19 || hdr->tag == 20 || hdr->tag == 21) {
+        if (hdr->tag == 10 || hdr->tag == 17 || hdr->tag == 18 || hdr->tag == 19 || hdr->tag == 20 || hdr->tag == 21) {
             hdr->len -= 1;
             return uniq;
         }
@@ -2303,7 +2303,7 @@ int64_t taut_list_clear(int64_t ptr) {
 #else
     int is_uniq = (obj->rc == 1);
 #endif
-    int is_flat = (obj->tag == 17 || obj->tag == 18 || obj->tag == 19 || obj->tag == 20 || obj->tag == 21);
+    int is_flat = (obj->tag == 10 || obj->tag == 17 || obj->tag == 18 || obj->tag == 19 || obj->tag == 20 || obj->tag == 21);
     if (!is_uniq) {
         TautObj* fresh = taut_rc_alloc_raw(obj->tag, 0, is_flat ? 4 : 1);
         fresh->rc_mask = obj->rc_mask;

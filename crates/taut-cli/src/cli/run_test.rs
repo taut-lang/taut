@@ -643,8 +643,9 @@ fn run_tests_via_aot(
 }
 
 pub(crate) fn cmd_test(args: &[String]) -> ExitCode {
-    let mut target: Option<String> = None;
+    let mut targets: Vec<(String, bool)> = Vec::new();
     let mut filter = String::new();
+    let mut exact = false;
     let mut recursive = false;
     let mut workspace_mode = false;
     let mut check_leaks = true;
@@ -695,6 +696,10 @@ pub(crate) fn cmd_test(args: &[String]) -> ExitCode {
                     return ExitCode::from(2);
                 }
             }
+            "--exact" => {
+                exact = true;
+                i += 1;
+            }
             "--no-leak-check" => {
                 check_leaks = false;
                 i += 1;
@@ -704,56 +709,106 @@ pub(crate) fn cmd_test(args: &[String]) -> ExitCode {
                 i += 1;
             }
             "./..." => {
-                recursive = true;
-                target = Some(".".into());
+                targets.push((".".into(), true));
                 i += 1;
             }
             other if !other.starts_with('-') => {
                 if let Some(prefix) = other.strip_suffix("/...") {
-                    recursive = true;
-                    target = Some(if prefix.is_empty() { ".".into() } else { prefix.into() });
+                    targets.push((
+                        if prefix.is_empty() { ".".into() } else { prefix.into() },
+                        true,
+                    ));
                 } else {
-                    target = Some(other.to_string());
+                    targets.push((other.to_string(), false));
                 }
                 i += 1;
             }
             other => {
                 eprintln!("unknown option `{}` for `taut test`", other);
-                eprintln!("usage: taut test [file.taut|pkg_dir] [--backend auto|jit|aot|mir] [--workspace] [--filter <substr>] [-r|--recursive]");
+                eprintln!("usage: taut test [file.taut|pkg_dir]... [--backend auto|jit|aot|mir|kova] [--workspace] [--filter <substr>] [--exact] [-r|--recursive]");
                 return ExitCode::from(2);
             }
         }
     }
 
-    let root_str = target.unwrap_or_else(|| ".".to_string());
-    let root_path = Path::new(&root_str);
-    let packages: Vec<PathBuf> = if workspace_mode {
-        match taut_pkg::resolve_workspace_member_dirs(root_path) {
-            Ok(ps) if !ps.is_empty() => ps,
-            Ok(_) => {
-                eprintln!("No workspace members found under `{}`.", root_str);
-                return ExitCode::from(1);
-            }
-            Err(e) => {
-                eprintln!("error: {}", e);
-                return ExitCode::from(1);
-            }
+    if targets.is_empty() {
+        targets.push((".".to_string(), recursive));
+    }
+
+    let mut packages: Vec<PathBuf> = Vec::new();
+    let mut seen_canon: std::collections::BTreeSet<PathBuf> = std::collections::BTreeSet::new();
+    let mut push_unique = |p: PathBuf| {
+        let canon = fs::canonicalize(&p).unwrap_or_else(|_| p.clone());
+        if seen_canon.insert(canon) {
+            packages.push(p);
         }
-    } else if recursive {
-        match discover_test_packages(root_path) {
-            Ok(ps) if !ps.is_empty() => ps,
-            Ok(_) => {
-                eprintln!("No Taut packages found under `{}`.", root_str);
-                return ExitCode::from(1);
-            }
-            Err(e) => {
-                eprintln!("error: {}", e);
-                return ExitCode::from(1);
-            }
-        }
-    } else {
-        vec![root_path.to_path_buf()]
     };
+
+    for (target_str, target_rec) in &targets {
+        let root_path = Path::new(target_str);
+        if workspace_mode {
+            let discovered: Vec<PathBuf> = match taut_pkg::find_enclosing_workspace(root_path) {
+                Ok(Some(_)) => match taut_pkg::resolve_workspace_member_dirs(root_path) {
+                    Ok(members) => {
+                        let mut expanded = Vec::new();
+                        for m in members {
+                            match discover_test_packages(&m) {
+                                Ok(ps) if !ps.is_empty() => expanded.extend(ps),
+                                _ => expanded.push(m),
+                            }
+                        }
+                        expanded
+                    }
+                    Err(e) => {
+                        eprintln!("error: {}", e);
+                        return ExitCode::from(1);
+                    }
+                },
+                Ok(None) => {
+                    let ws_root = match taut_pkg::find_enclosing_manifest(root_path) {
+                        Ok(Some(m)) => m.root_dir,
+                        _ => root_path.to_path_buf(),
+                    };
+                    match discover_test_packages(&ws_root) {
+                        Ok(ps) => ps,
+                        Err(e) => {
+                            eprintln!("error: {}", e);
+                            return ExitCode::from(1);
+                        }
+                    }
+                }
+                Err(e) => {
+                    eprintln!("error: {}", e);
+                    return ExitCode::from(1);
+                }
+            };
+            if discovered.is_empty() {
+                eprintln!("No workspace test packages found under `{}`.", target_str);
+                return ExitCode::from(1);
+            }
+            for p in discovered {
+                push_unique(p);
+            }
+        } else if recursive || *target_rec {
+            match discover_test_packages(root_path) {
+                Ok(ps) if !ps.is_empty() => {
+                    for p in ps {
+                        push_unique(p);
+                    }
+                }
+                Ok(_) => {
+                    eprintln!("No Taut packages found under `{}`.", target_str);
+                    return ExitCode::from(1);
+                }
+                Err(e) => {
+                    eprintln!("error: {}", e);
+                    return ExitCode::from(1);
+                }
+            }
+        } else {
+            push_unique(root_path.to_path_buf());
+        }
+    }
 
     let mut total_passed = 0usize;
     let mut total_failed = 0usize;
@@ -795,7 +850,7 @@ pub(crate) fn cmd_test(args: &[String]) -> ExitCode {
             })
             .collect();
         if all_tests.is_empty() {
-            if !recursive {
+            if !recursive && !workspace_mode && packages.len() == 1 {
                 println!("No `test fn` items found in `{}`.", pkg.display());
             }
             continue;
@@ -803,7 +858,15 @@ pub(crate) fn cmd_test(args: &[String]) -> ExitCode {
 
         let selected: Vec<String> = all_tests
             .iter()
-            .filter(|n| filter.is_empty() || n.contains(&filter))
+            .filter(|n| {
+                if filter.is_empty() {
+                    true
+                } else if exact {
+                    n.as_str() == filter.as_str()
+                } else {
+                    n.contains(&filter)
+                }
+            })
             .cloned()
             .collect();
         total_filtered += all_tests.len() - selected.len();

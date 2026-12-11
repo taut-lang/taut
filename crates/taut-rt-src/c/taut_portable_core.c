@@ -480,6 +480,9 @@ extern int64_t taut_buf_push_int(int64_t h, int64_t v);
 #if defined(TAUT_TARGET_FREESTANDING)
 typedef struct {
     uint8_t* data;
+#if UINTPTR_MAX <= 0xFFFFFFFFU
+    uint32_t _pad0;
+#endif
     uint64_t len;
     uint64_t cap;
 } TautBuf;
@@ -552,8 +555,11 @@ int64_t taut_buf_finish(int64_t h) {
 #else
 typedef struct {
     uint8_t* data;
-    size_t len;
-    size_t cap;
+#if UINTPTR_MAX <= 0xFFFFFFFFU
+    uint32_t _pad0;
+#endif
+    uint64_t len;
+    uint64_t cap;
     uint8_t inline_buf[256];
 } TautBuf;
 

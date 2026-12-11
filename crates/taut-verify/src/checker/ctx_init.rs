@@ -34,6 +34,7 @@ impl CheckerCtx {
         let mut init_diagnostics: Vec<Diagnostic> = Vec::new();
         async_fns.insert("yield_val".into());
 
+        let mut extern_fn_decls: Vec<ExternFnDecl> = Vec::new();
         for item in &program.items {
             match item {
                 Item::TypeAlias(t) => {
@@ -74,6 +75,7 @@ impl CheckerCtx {
                     unions.insert(u.name.clone(), u.clone());
                 }
                 Item::ExternFn(ef) => {
+                    extern_fn_decls.push(ef.clone());
                     extern_fns.insert(ef.name.clone(), ef.clone());
                 }
                 Item::Const(c) => {
@@ -112,6 +114,57 @@ impl CheckerCtx {
             ) {
                 if let Some(Item::Interface(iface)) = prelude.items.into_iter().next() {
                     interfaces.insert("StateMachine".into(), iface);
+                }
+            }
+        }
+
+        // Formal symbol-ownership uniqueness check:
+        // 1. An `extern "C" fn` must never collide with a Taut `fn` under the same unmangled name
+        //    (prevents Perceus RC ownership confusion such as `extern "C" fn open(...) Int32` vs
+        //    `std.os.fs.open(...) Result[File, FsError]`).
+        // 2. Duplicate `extern "C" fn` declarations under the same name must agree on parameter & return types.
+        {
+            let mut seen_externs: BTreeMap<String, &ExternFnDecl> = BTreeMap::new();
+            for ef in &extern_fn_decls {
+                if let Some(f) = all_fns.get(&ef.name) {
+                    init_diagnostics.push(Diagnostic {
+                        code: "E0202".into(),
+                        message: format!(
+                            "duplicate declaration: `extern \"{}\" fn {}` collides with Taut function `{}` in the same namespace",
+                            ef.abi, ef.name, f.name
+                        ),
+                        span: ef.span,
+                        notes: vec![
+                            "extern C declarations and Taut functions cannot share an unmangled name in the same package because their calling conventions and Perceus RC ownership differ".into(),
+                        ],
+                        counterexample: BTreeMap::new(),
+                    });
+                }
+                if let Some(prev) = seen_externs.get(&ef.name) {
+                    let prev_psig = overload_sig_key(&prev.params, &[], &type_aliases);
+                    let cur_psig = overload_sig_key(&ef.params, &[], &type_aliases);
+                    let prev_ret = prev.ret_ty.as_ref().map(|t| t.display_name());
+                    let cur_ret = ef.ret_ty.as_ref().map(|t| t.display_name());
+                    if prev_psig != cur_psig || prev_ret != cur_ret || prev.is_variadic != ef.is_variadic {
+                        init_diagnostics.push(Diagnostic {
+                            code: "E0202".into(),
+                            message: format!(
+                                "conflicting `extern \"{}\" fn {}` declarations with incompatible signatures",
+                                ef.abi, ef.name
+                            ),
+                            span: ef.span,
+                            notes: vec![
+                                format!(
+                                    "previous declaration had params `{}` -> `{}`",
+                                    format_overload_param_sig(&prev.params),
+                                    prev_ret.as_deref().unwrap_or("Unit")
+                                ),
+                            ],
+                            counterexample: BTreeMap::new(),
+                        });
+                    }
+                } else {
+                    seen_externs.insert(ef.name.clone(), ef);
                 }
             }
         }

@@ -990,6 +990,37 @@ impl LowerCtx {
                                     args: lowered_args,
                                 }
                             }
+                            TypeExpr::Array { len, .. } if args.is_empty() && matches!(field.as_str(), "len" | "is_empty") => {
+                                let folded = if field == "len" {
+                                    Expr {
+                                        kind: ExprKind::Int(*len as i64),
+                                        span: sp,
+                                        id: Default::default(),
+                                    }
+                                } else {
+                                    Expr {
+                                        kind: ExprKind::Bool(*len == 0),
+                                        span: sp,
+                                        id: Default::default(),
+                                    }
+                                };
+                                if matches!(lowered_target.kind, ExprKind::Ident(_) | ExprKind::Field { .. }) {
+                                    return folded;
+                                }
+                                return Expr {
+                                    kind: ExprKind::Block(Block {
+                                        stmts: vec![Stmt::Expr {
+                                            expr: lowered_target,
+                                            is_discard: false,
+                                            span: sp,
+                                        }],
+                                        tail: Some(Box::new(folded)),
+                                        span: sp,
+                                    }),
+                                    span: sp,
+                                    id: Default::default(),
+                                };
+                            }
                             TypeExpr::Named { name, args: rargs, .. } => {
                                 if field == "raw" && args.is_empty() {
                                     if let Some(bl) = self.bitfields.get(name).cloned() {

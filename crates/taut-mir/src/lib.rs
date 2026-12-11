@@ -307,6 +307,10 @@ pub struct MirFunction {
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub proved_no_overflow_vals: BTreeSet<MirVal>,
     pub local_types: BTreeMap<String, MirType>,
+    /// Exact nominal AST type names keyed by alpha-renamed MIR slot (e.g. `ev` vs `ev$0`) so
+    /// shadowed or reused lexical names in disjoint scopes never alias each other's types.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub local_type_names: BTreeMap<String, String>,
     /// Exact `NodeId`s of identifier reads proved to be Last-Use Moves (zero `rc_inc`/`rc_dec`).
     /// Keyed by `NodeId` (never raw byte offset `span.start`), so multi-file, macro-expanded,
     /// and synthetic AST nodes can never alias.
@@ -1195,6 +1199,11 @@ fn lower_program_core(
             val_origins: lowerer.val_origins,
             proved_no_overflow_vals: lowerer.proved_no_overflow_vals,
             local_types: lowerer.local_types,
+            local_type_names: lowerer
+                .local_ast_types
+                .iter()
+                .map(|(k, t)| (k.clone(), t.display_name()))
+                .collect(),
             last_use_move_nodes: BTreeSet::new(),
             stack_promoted_locals: lowerer.stack_promoted,
             fbip_reuse_pairs: BTreeMap::new(),

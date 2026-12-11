@@ -78,6 +78,14 @@ impl CheckerCtx {
             span: Span::default(),
         };
         match type_name {
+            "Array" => {
+                let self_ty = type_args.first().cloned().unwrap_or_else(|| named_ty("Any"));
+                match method_name {
+                    "len" => Some(mk_nh_fn("len", vec![mk_param("self", self_ty, false)], Some(named_ty("Int")))),
+                    "is_empty" => Some(mk_nh_fn("is_empty", vec![mk_param("self", self_ty, false)], Some(named_ty("Bool")))),
+                    _ => None,
+                }
+            }
             "List" => {
                 let elem = type_args.first().cloned().unwrap_or_else(|| named_ty("Any"));
                 let self_ty = generic_ty("List", vec![elem.clone()]);

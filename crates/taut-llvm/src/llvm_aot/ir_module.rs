@@ -81,7 +81,10 @@ fn emit_llvm_ir_units_inner(
     let stack_promotable_vars = &opts.stack_promotable_vars;
     let last_use_move_nodes = &opts.last_use_move_nodes;
     let checked_overflow = opts.checked_overflow;
-    let target_triple = opts.target_triple.as_deref();
+    let target_triple = opts
+        .target_triple
+        .as_deref()
+        .or_else(|| opts.resolved_target.as_ref().map(|t| t.llvm_target.as_str()));
     let fallback_rep = if opts.verified_mir.is_none() {
         Some(taut_verify::check_program(program))
     } else {
@@ -270,22 +273,23 @@ fn emit_llvm_ir_units_inner(
     } else {
         None
     };
-    for (ename, ef) in &extern_fns {
-        let ret_is_cstruct = ef
-            .ret_ty
-            .as_ref()
-            .is_some_and(|rt| c_struct_layout_of_ty(rt, &alias_bases, &records).is_some());
-        fn_metas.insert(
-            ename.clone(),
-            LlvmFnMeta {
-                params_inout: vec![false; ef.params.len()],
-                param_tys: ef.params.iter().map(|p| p.ty.clone()).collect(),
-                ret_ty: ef.ret_ty.clone(),
-                returns_rc: ret_is_cstruct,
-            },
-        );
-    }
     for f in &sync_fns {
+        if let Some(ef) = extern_fns.get(&f.name) {
+            let f_rc = f
+                .ret_ty
+                .as_ref()
+                .is_some_and(|t| is_rc_type_expr(t, &alias_bases, &record_names, &enum_names));
+            let ef_rc = ef
+                .ret_ty
+                .as_ref()
+                .is_some_and(|rt| c_struct_layout_of_ty(rt, &alias_bases, &records).is_some());
+            if f_rc != ef_rc {
+                return Err(format!(
+                    "FAIL-CLOSED: Perceus RC ownership collision between `extern \"C\" fn {}` (rc={}) and Taut `fn {}` (rc={}); isolate them in separate packages or rename one declaration",
+                    ef.name, ef_rc, f.name, f_rc
+                ));
+            }
+        }
         fn_metas.insert(
             f.name.clone(),
             LlvmFnMeta {
@@ -306,6 +310,21 @@ fn emit_llvm_ir_units_inner(
                 param_tys: f.params.iter().map(|p| p.ty.clone()).collect(),
                 ret_ty: f.ret_ty.clone(),
                 returns_rc: true,
+            },
+        );
+    }
+    for (ename, ef) in &extern_fns {
+        let ret_is_cstruct = ef
+            .ret_ty
+            .as_ref()
+            .is_some_and(|rt| c_struct_layout_of_ty(rt, &alias_bases, &records).is_some());
+        fn_metas.insert(
+            ename.clone(),
+            LlvmFnMeta {
+                params_inout: vec![false; ef.params.len()],
+                param_tys: ef.params.iter().map(|p| p.ty.clone()).collect(),
+                ret_ty: ef.ret_ty.clone(),
+                returns_rc: ret_is_cstruct,
             },
         );
     }
@@ -1069,6 +1088,8 @@ fn emit_llvm_ir_units_inner(
         ("@llvm.ssub.sat.i64", "declare i64 @llvm.ssub.sat.i64(i64, i64)\n"),
         ("@llvm.usub.sat.i64", "declare i64 @llvm.usub.sat.i64(i64, i64)\n"),
         ("@llvm.fma.v4f32", "declare <4 x float> @llvm.fma.v4f32(<4 x float>, <4 x float>, <4 x float>)\n"),
+        ("@llvm.sqrt.f64", "declare double @llvm.sqrt.f64(double)\n"),
+        ("@llvm.sqrt.f32", "declare float @llvm.sqrt.f32(float)\n"),
         ("@llvm.fma.v8f32", "declare <8 x float> @llvm.fma.v8f32(<8 x float>, <8 x float>, <8 x float>)\n"),
         ("@llvm.fma.v4f64", "declare <4 x double> @llvm.fma.v4f64(<4 x double>, <4 x double>, <4 x double>)\n"),
         ("@llvm.minnum.v4f32", "declare <4 x float> @llvm.minnum.v4f32(<4 x float>, <4 x float>)\n"),
@@ -1154,9 +1175,12 @@ fn emit_llvm_ir_units_inner(
         .filter_map(|f| extract_export_name(&f.attrs, &f.name))
         .collect();
     let mut extern_decl_block = String::new();
+    let mut emitted_extern_c_syms: std::collections::HashSet<String> = std::collections::HashSet::new();
     for ef in extern_fns.values() {
-        if predeclared_runtime_syms.contains(ef.name.as_str())
-            || exported_c_defs.contains(&ef.name)
+        let c_sym = ef.link_symbol();
+        if predeclared_runtime_syms.contains(c_sym)
+            || exported_c_defs.contains(c_sym)
+            || !emitted_extern_c_syms.insert(c_sym.to_string())
         {
             continue;
         }
@@ -1171,7 +1195,7 @@ fn emit_llvm_ir_units_inner(
         extern_decl_block.push_str(&format!(
             "declare {} @{}({})\n",
             ret_llvm,
-            ef.name,
+            c_sym,
             ptypes.join(", ")
         ));
     }
@@ -1181,6 +1205,7 @@ fn emit_llvm_ir_units_inner(
             !s.c_symbol.is_empty()
                 && !predeclared_runtime_syms.contains(s.c_symbol)
                 && !exported_c_defs.contains(s.c_symbol)
+                && !emitted_extern_c_syms.contains(s.c_symbol)
                 && !extern_fns.contains_key(s.c_symbol)
         })
         .map(|s| {
@@ -1192,6 +1217,18 @@ fn emit_llvm_ir_units_inner(
         })
         .collect();
 
+    let target_ptr_bits = opts
+        .resolved_target
+        .as_ref()
+        .map(|t| t.pointer_bits)
+        .unwrap_or_else(|| c_abi_arch.pointer_bits());
+    let size_t_ty = if target_ptr_bits == 32 { "i32" } else { "i64" };
+    let memcpy_decl = if target_ptr_bits == 32 {
+        "declare void @llvm.memcpy.p0.p0.i32(ptr, ptr, i32, i1)\n"
+    } else {
+        "declare void @llvm.memcpy.p0.p0.i64(ptr, ptr, i64, i1)\n"
+    };
+
     let assemble_unit = |uid: u32, acc: &IrUnitAcc| -> (u32, String) {
         let mut ir = String::with_capacity(acc.fn_defs.len() + 8192);
         ir.push_str("; Generated by Taut LLVM 22 AOT Release Backend\n");
@@ -1200,8 +1237,8 @@ fn emit_llvm_ir_units_inner(
         }
         ir.push('\n');
         ir.push_str("declare void @llvm.assume(i1)\n");
-        ir.push_str("declare void @llvm.memcpy.p0.p0.i64(ptr, ptr, i64, i1)\n");
-        ir.push_str("declare i32 @memcmp(ptr, ptr, i64)\n");
+        ir.push_str(memcpy_decl);
+        ir.push_str(&format!("declare i32 @memcmp(ptr, ptr, {})\n", size_t_ty));
 
         // Compute on-demand inline helper IR (`@__tn_*`) first, then collect EVERY `@symbol`
         // referenced in `acc.fn_defs`, `needed_helpers`, and `unit_extra` in ONE O(|IR|) scan!
@@ -1210,7 +1247,8 @@ fn emit_llvm_ir_units_inner(
         } else {
             ""
         };
-        let needed_helpers = collect_needed_inline_helpers(uses_sync, &acc.fn_defs, unit_extra);
+        let needed_helpers =
+            collect_needed_inline_helpers(uses_sync, target_ptr_bits, &acc.fn_defs, unit_extra);
         let mut unit_refs: std::collections::HashSet<&str> = std::collections::HashSet::with_capacity(512);
         collect_referenced_at_syms(&acc.fn_defs, &mut unit_refs);
         collect_referenced_at_syms(&needed_helpers, &mut unit_refs);
@@ -1551,7 +1589,12 @@ fn parse_helper_ir(rc_helpers: &str, inline_helpers: &str) -> ParsedHelperIr {
     ParsedHelperIr { globals, defs }
 }
 
-fn collect_needed_inline_helpers(uses_sync: bool, fn_defs: &str, extra_defs: &str) -> String {
+fn collect_needed_inline_helpers(
+    uses_sync: bool,
+    target_ptr_bits: u32,
+    fn_defs: &str,
+    extra_defs: &str,
+) -> String {
     static NONATOMIC: std::sync::OnceLock<ParsedHelperIr> = std::sync::OnceLock::new();
     static ATOMIC: std::sync::OnceLock<ParsedHelperIr> = std::sync::OnceLock::new();
     let parsed = if uses_sync {
@@ -1586,7 +1629,20 @@ fn collect_needed_inline_helpers(uses_sync: bool, fn_defs: &str, extra_defs: &st
     let mut emitted_blocks = String::new();
     for (name, block, _) in &parsed.defs {
         if needed.contains(name) {
-            emitted_blocks.push_str(block);
+            if target_ptr_bits == 32 {
+                let adapted = block
+                    .replace(
+                        "%mc = call i32 @memcmp(ptr %ba, ptr %bb, i64 %la)",
+                        "%la32 = trunc i64 %la to i32\n  %mc = call i32 @memcmp(ptr %ba, ptr %bb, i32 %la32)",
+                    )
+                    .replace(
+                        "call void @llvm.memcpy.p0.p0.i64(ptr %dst, ptr %src, i64 %n, i1 false)",
+                        "%n32 = trunc i64 %n to i32\n  call void @llvm.memcpy.p0.p0.i32(ptr %dst, ptr %src, i32 %n32, i1 false)",
+                    );
+                emitted_blocks.push_str(&adapted);
+            } else {
+                emitted_blocks.push_str(block);
+            }
             emitted_blocks.push('\n');
         }
     }

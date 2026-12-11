@@ -572,7 +572,7 @@ pub(crate) fn is_cow_rc_ty(
 ) -> bool {
     is_known_list_ty_name(tn_opt)
         || flat_pod_list_words_if_enabled(tn_opt, flat_pod_enabled, meta).is_some()
-        || tn_opt.is_some_and(|t| strip_type_generics(t) == "Bytes")
+        || tn_opt.is_some_and(|t| matches!(strip_type_generics(t).as_str(), "Bytes" | "Array"))
 }
 
 /// Emit `call.void @kova_taut_rc_inc(vreg)` if `vreg` holds a COW container (`List`/`Bytes`).
@@ -629,6 +629,7 @@ pub(crate) fn validate_fn_kir_soundness(
     flat_pod_enabled: &BTreeSet<String>,
     dead_return_enum_allocs: &BTreeSet<MirVal>,
     inline_pod_allocs: &BTreeMap<MirVal, Vec<MirVal>>,
+    stack_array_locals: &BTreeSet<String>,
     meta: Option<&KovaProgramMeta>,
     uses_taut_rt: bool,
     first_bb_is_targeted: bool,
@@ -842,6 +843,11 @@ pub(crate) fn validate_fn_kir_soundness(
         for inst in &bb.insts {
             match inst {
                 MirInst::StoreLocal { name, val } => {
+                    if stack_array_locals.contains(name) {
+                        // Value-semantics stack-allocated `[T; N]`: copied word-by-word on stack,
+                        // never shares a heap Perceus COW buffer.
+                        continue;
+                    }
                     let needs = (val_live_local_copy.contains(val)
                         && val_local_origin.get(val).is_some_and(|src| src != name))
                         || (mvs_cow.val_borrowed_extract.contains(val)
@@ -1012,6 +1018,7 @@ mod tests {
             val_origins: BTreeMap::new(),
             proved_no_overflow_vals: BTreeSet::new(),
             local_types: BTreeMap::new(),
+            local_type_names: BTreeMap::new(),
             last_use_move_nodes: BTreeSet::new(),
             stack_promoted_locals: BTreeSet::new(),
             fbip_reuse_pairs: BTreeMap::new(),
@@ -1119,6 +1126,7 @@ mod tests {
             &BTreeSet::new(),
             &BTreeSet::new(),
             &BTreeMap::new(),
+            &BTreeSet::new(),
             None,
             true,
             false,
@@ -1147,6 +1155,7 @@ mod tests {
             &BTreeSet::new(),
             &BTreeSet::new(),
             &BTreeMap::new(),
+            &BTreeSet::new(),
             None,
             true,
             false,
@@ -1180,6 +1189,7 @@ mod tests {
             &BTreeSet::new(),
             &BTreeSet::new(),
             &BTreeMap::new(),
+            &BTreeSet::new(),
             None,
             false,
             false,

@@ -283,3 +283,117 @@ pub fn collect_call_sites_block(blk: &Block, out: &mut Vec<(String, Span)>) {
         collect_call_sites_expr(t, out);
     }
 }
+
+/// Pushes `Stmt::Return` down through trailing `Block` / `If` / `Match` arms so every
+/// tail-position call in a `@codegen.musttail` dispatcher lowers via `musttail call`.
+pub fn rewrite_block_tail_return_for_musttail(body: &Block) -> Block {
+    fn wrap_expr_with_return(e: Expr) -> Block {
+        let sp = e.span;
+        match e.kind {
+            ExprKind::Block(mut b) => {
+                if let Some(t) = b.tail.take() {
+                    b.stmts.push(stmt_return_tail(*t));
+                }
+                b
+            }
+            other => Block {
+                stmts: vec![stmt_return_tail(Expr { kind: other, span: sp, id: e.id })],
+                tail: None,
+                span: sp,
+            },
+        }
+    }
+
+    fn stmt_return_tail(e: Expr) -> Stmt {
+        let sp = e.span;
+        match e.kind {
+            ExprKind::If { cond, mut then_block, else_branch: Some(eb) } => {
+                if let Some(t) = then_block.tail.take() {
+                    then_block.stmts.push(stmt_return_tail(*t));
+                }
+                let new_else = match eb.kind {
+                    ExprKind::If { .. } => {
+                        let eb_sp = eb.span;
+                        Expr {
+                            kind: ExprKind::Block(Block {
+                                stmts: vec![stmt_return_tail(*eb)],
+                                tail: None,
+                                span: eb_sp,
+                            }),
+                            span: eb_sp,
+                            id: Default::default(),
+                        }
+                    }
+                    _ => {
+                        let eb_sp = eb.span;
+                        Expr {
+                            kind: ExprKind::Block(wrap_expr_with_return(*eb)),
+                            span: eb_sp,
+                            id: Default::default(),
+                        }
+                    }
+                };
+                Stmt::Expr {
+                    expr: Expr {
+                        kind: ExprKind::If {
+                            cond,
+                            then_block,
+                            else_branch: Some(Box::new(new_else)),
+                        },
+                        span: sp,
+                        id: e.id,
+                    },
+                    is_discard: false,
+                    span: sp,
+                }
+            }
+            ExprKind::Match { scrutinee, arms } => {
+                let new_arms = arms
+                    .into_iter()
+                    .map(|mut arm| {
+                        let asp = arm.body.span;
+                        arm.body = Expr {
+                            kind: ExprKind::Block(wrap_expr_with_return(arm.body)),
+                            span: asp,
+                            id: Default::default(),
+                        };
+                        arm
+                    })
+                    .collect();
+                Stmt::Expr {
+                    expr: Expr {
+                        kind: ExprKind::Match { scrutinee, arms: new_arms },
+                        span: sp,
+                        id: e.id,
+                    },
+                    is_discard: false,
+                    span: sp,
+                }
+            }
+            ExprKind::Block(mut b) => {
+                if let Some(t) = b.tail.take() {
+                    b.stmts.push(stmt_return_tail(*t));
+                }
+                Stmt::Expr {
+                    expr: Expr {
+                        kind: ExprKind::Block(b),
+                        span: sp,
+                        id: e.id,
+                    },
+                    is_discard: false,
+                    span: sp,
+                }
+            }
+            other => Stmt::Return {
+                value: Some(Expr { kind: other, span: sp, id: e.id }),
+                span: sp,
+            },
+        }
+    }
+
+    let mut pushed_body = body.clone();
+    if let Some(tail) = pushed_body.tail.take() {
+        pushed_body.stmts.push(stmt_return_tail(*tail));
+    }
+    pushed_body
+}

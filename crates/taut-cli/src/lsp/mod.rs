@@ -23,12 +23,17 @@ use taut_verify::{CheckReport, IncrementalDb};
 
 mod actions;
 mod analysis;
+mod completeness;
 mod format;
 mod hints;
+mod ide_extra;
 mod nav;
 mod protocol;
+mod resolve;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod tests_ide;
 
 use protocol::{read_lsp_message, uri_to_path, write_lsp_message};
 
@@ -62,10 +67,57 @@ struct AnalyzedDoc {
     parse_error: Option<(usize, usize, String)>,
 }
 
+#[derive(Debug, Clone)]
+pub(super) struct LspConfig {
+    pub(super) inlay_types: bool,
+    pub(super) inlay_parameters: bool,
+    pub(super) inlay_proof_badges: bool,
+    pub(super) code_lens_enabled: bool,
+    pub(super) code_lens_proof_summary: bool,
+}
+
+impl Default for LspConfig {
+    fn default() -> Self {
+        Self {
+            inlay_types: true,
+            inlay_parameters: true,
+            inlay_proof_badges: true,
+            code_lens_enabled: true,
+            code_lens_proof_summary: true,
+        }
+    }
+}
+
+impl LspConfig {
+    fn apply_json(&mut self, v: &Value) {
+        let root = v.get("taut").unwrap_or(v);
+        if let Some(ih) = root.get("inlayHints") {
+            if let Some(b) = ih.get("types").and_then(|x| x.as_bool()) {
+                self.inlay_types = b;
+            }
+            if let Some(b) = ih.get("parameters").and_then(|x| x.as_bool()) {
+                self.inlay_parameters = b;
+            }
+            if let Some(b) = ih.get("proofBadges").and_then(|x| x.as_bool()) {
+                self.inlay_proof_badges = b;
+            }
+        }
+        if let Some(cl) = root.get("codeLens") {
+            if let Some(b) = cl.get("enabled").and_then(|x| x.as_bool()) {
+                self.code_lens_enabled = b;
+            }
+            if let Some(b) = cl.get("proofSummary").and_then(|x| x.as_bool()) {
+                self.code_lens_proof_summary = b;
+            }
+        }
+    }
+}
+
 struct LspServer {
     docs: BTreeMap<String, OpenDoc>,
     analysis: BTreeMap<String, AnalyzedDoc>,
     workspace_roots: Vec<PathBuf>,
+    config: LspConfig,
     db: IncrementalDb,
     shutdown_requested: bool,
 }
@@ -76,6 +128,7 @@ impl LspServer {
             docs: BTreeMap::new(),
             analysis: BTreeMap::new(),
             workspace_roots: Vec::new(),
+            config: LspConfig::default(),
             db: IncrementalDb::new(),
             shutdown_requested: false,
         }
@@ -119,6 +172,9 @@ impl LspServer {
                             self.workspace_roots.push(p);
                         }
                     }
+                    if let Some(init_opts) = params.get("initializationOptions") {
+                        self.config.apply_json(init_opts);
+                    }
                     let resp = json!({
                         "jsonrpc": "2.0",
                         "id": id.unwrap_or(Value::Null),
@@ -131,6 +187,8 @@ impl LspServer {
                                 },
                                 "hoverProvider": true,
                                 "definitionProvider": true,
+                                "typeDefinitionProvider": true,
+                                "declarationProvider": true,
                                 "implementationProvider": true,
                                 "callHierarchyProvider": true,
                                 "completionProvider": {
@@ -139,11 +197,17 @@ impl LspServer {
                                 "documentSymbolProvider": true,
                                 "documentFormattingProvider": true,
                                 "documentHighlightProvider": true,
+                                "documentLinkProvider": {
+                                    "resolveProvider": false
+                                },
                                 "foldingRangeProvider": true,
+                                "selectionRangeProvider": true,
                                 "inlayHintProvider": true,
                                 "codeActionProvider": true,
                                 "referencesProvider": true,
-                                "renameProvider": true,
+                                "renameProvider": {
+                                    "prepareProvider": true
+                                },
                                 "signatureHelpProvider": {
                                     "triggerCharacters": ["(", ","]
                                 },
@@ -173,6 +237,11 @@ impl LspServer {
                     }
                 }
                 "initialized" => {}
+                "workspace/didChangeConfiguration" => {
+                    if let Some(settings) = params.get("settings") {
+                        self.config.apply_json(settings);
+                    }
+                }
                 "shutdown" => {
                     self.shutdown_requested = true;
                     let resp = json!({
@@ -277,6 +346,28 @@ impl LspServer {
                         return false;
                     }
                 }
+                "textDocument/typeDefinition" => {
+                    let result = self.handle_type_definition(&params);
+                    let resp = json!({
+                        "jsonrpc": "2.0",
+                        "id": id.unwrap_or(Value::Null),
+                        "result": result
+                    });
+                    if write_lsp_message(writer, &resp).is_err() {
+                        return false;
+                    }
+                }
+                "textDocument/declaration" => {
+                    let result = self.handle_declaration(&params);
+                    let resp = json!({
+                        "jsonrpc": "2.0",
+                        "id": id.unwrap_or(Value::Null),
+                        "result": result
+                    });
+                    if write_lsp_message(writer, &resp).is_err() {
+                        return false;
+                    }
+                }
                 "textDocument/completion" => {
                     let result = self.handle_completion(&params);
                     let resp = json!({
@@ -343,8 +434,41 @@ impl LspServer {
                         return false;
                     }
                 }
+                "textDocument/prepareRename" => {
+                    let result = self.handle_prepare_rename(&params);
+                    let resp = json!({
+                        "jsonrpc": "2.0",
+                        "id": id.unwrap_or(Value::Null),
+                        "result": result
+                    });
+                    if write_lsp_message(writer, &resp).is_err() {
+                        return false;
+                    }
+                }
                 "textDocument/rename" => {
                     let result = self.handle_rename(&params);
+                    let resp = json!({
+                        "jsonrpc": "2.0",
+                        "id": id.unwrap_or(Value::Null),
+                        "result": result
+                    });
+                    if write_lsp_message(writer, &resp).is_err() {
+                        return false;
+                    }
+                }
+                "textDocument/selectionRange" => {
+                    let result = self.handle_selection_range(&params);
+                    let resp = json!({
+                        "jsonrpc": "2.0",
+                        "id": id.unwrap_or(Value::Null),
+                        "result": result
+                    });
+                    if write_lsp_message(writer, &resp).is_err() {
+                        return false;
+                    }
+                }
+                "textDocument/documentLink" => {
+                    let result = self.handle_document_link(&params);
                     let resp = json!({
                         "jsonrpc": "2.0",
                         "id": id.unwrap_or(Value::Null),
@@ -477,6 +601,17 @@ impl LspServer {
                 }
                 "taut/proofGoals" => {
                     let result = self.handle_proof_goals(&params);
+                    let resp = json!({
+                        "jsonrpc": "2.0",
+                        "id": id.unwrap_or(Value::Null),
+                        "result": result
+                    });
+                    if write_lsp_message(writer, &resp).is_err() {
+                        return false;
+                    }
+                }
+                "taut/listTests" => {
+                    let result = self.handle_list_tests(&params);
                     let resp = json!({
                         "jsonrpc": "2.0",
                         "id": id.unwrap_or(Value::Null),
