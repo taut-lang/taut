@@ -1273,6 +1273,24 @@ extern int64_t taut_bytes_new(int64_t cap_bytes);
 extern int64_t taut_bytes_filled(int64_t len_bytes, int64_t fill_byte);
 extern int64_t taut_bytes_len(int64_t b);
 extern int64_t taut_bytes_ptr(int64_t b);
+extern int64_t taut_bytes_get(int64_t b, int64_t idx);
+extern int64_t taut_bytes_set(int64_t b, int64_t idx, int64_t byte_val);
+extern int64_t taut_bytes_push(int64_t b, int64_t byte_val);
+extern int64_t taut_bytes_append(int64_t dst, int64_t src);
+extern int64_t taut_bytes_slice_view(int64_t b, int64_t start, int64_t end);
+extern int64_t taut_bytes_push_u16_le(int64_t b, int64_t v);
+extern int64_t taut_bytes_push_u32_le(int64_t b, int64_t v);
+extern int64_t taut_bytes_push_u64_le(int64_t b, int64_t v);
+extern int64_t taut_bytes_write_u16_le(int64_t b, int64_t off, int64_t v);
+extern int64_t taut_bytes_write_u32_le(int64_t b, int64_t off, int64_t v);
+extern int64_t taut_bytes_write_u64_le(int64_t b, int64_t off, int64_t v);
+extern int64_t taut_bytes_read_u16_le(int64_t b, int64_t off);
+extern int64_t taut_bytes_read_u32_le(int64_t b, int64_t off);
+extern int64_t taut_bytes_read_u64_le(int64_t b, int64_t off);
+extern int64_t taut_bytes_read_u16_be(int64_t b, int64_t off);
+extern int64_t taut_bytes_read_u32_be(int64_t b, int64_t off);
+extern int64_t taut_bytes_read_u64_be(int64_t b, int64_t off);
+extern int64_t taut_text_to_bytes(int64_t s);
 extern int64_t taut_list_data_ptr(int64_t xs);
 #endif
 
@@ -1292,6 +1310,7 @@ extern int64_t taut_list_elem_stride(int64_t xs);
 #endif
 
 /* Portable GPU host stubs & scalar half/bf16/fma helpers (zero libc) */
+#ifndef TAUT_RT_PURE_TAUT_CORE
 int64_t taut_gpu_gid_x(void) { return 0; }
 int64_t taut_gpu_gid_y(void) { return 0; }
 int64_t taut_gpu_gid_z(void) { return 0; }
@@ -1369,6 +1388,40 @@ int64_t taut_gpu_shared_u32(int64_t n) { int64_t z = 0; return taut_flat_list_fi
 int64_t taut_gpu_target_has_subgroups(void) { return 0; }
 int64_t taut_gpu_target_has_f16(void) { return 0; }
 int64_t taut_gpu_target_is_wgsl(void) { return 0; }
+#else
+extern int64_t taut_gpu_gid_x(void);
+extern int64_t taut_gpu_gid_y(void);
+extern int64_t taut_gpu_gid_z(void);
+extern int64_t taut_gpu_lid_x(void);
+extern int64_t taut_gpu_lid_y(void);
+extern int64_t taut_gpu_lid_z(void);
+extern int64_t taut_gpu_wgid_x(void);
+extern int64_t taut_gpu_wgid_y(void);
+extern int64_t taut_gpu_wgid_z(void);
+extern int64_t taut_gpu_lane_id(void);
+extern int64_t taut_gpu_sg_id(void);
+extern int64_t taut_gpu_simd_sum(int64_t x);
+extern int64_t taut_gpu_simd_max(int64_t x);
+extern int64_t taut_gpu_mma_zero(int64_t s);
+extern int64_t taut_gpu_mma_load_a(int64_t r, int64_t b, int64_t o, int64_t st, int64_t tr);
+extern int64_t taut_gpu_mma_load_b(int64_t r, int64_t b, int64_t o, int64_t st, int64_t tr);
+extern int64_t taut_gpu_mma_load_c(int64_t c, int64_t b, int64_t o, int64_t st);
+extern int64_t taut_gpu_mma_mad(int64_t c, int64_t a, int64_t b);
+extern int64_t taut_gpu_mma_store_sh(int64_t c, int64_t b, int64_t o, int64_t st);
+extern int64_t taut_gpu_simd_barrier(void);
+extern int64_t taut_gpu_u16_bits_to_f32(int64_t u);
+extern int64_t taut_gpu_u16_bits_to_f16(int64_t u);
+extern int64_t taut_gpu_u8_to_i8_f32(int64_t b);
+extern int64_t taut_gpu_fma(int64_t a, int64_t b, int64_t c);
+extern int64_t taut_gpu_barrier(void);
+extern int64_t taut_gpu_shared_f32(int64_t n);
+extern int64_t taut_gpu_shared_f16(int64_t n);
+extern int64_t taut_gpu_shared_i32(int64_t n);
+extern int64_t taut_gpu_shared_u32(int64_t n);
+extern int64_t taut_gpu_target_has_subgroups(void);
+extern int64_t taut_gpu_target_has_f16(void);
+extern int64_t taut_gpu_target_is_wgsl(void);
+#endif
 
 #endif /* TAUT_PORTABLE_SYSTEMS */
 

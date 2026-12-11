@@ -1,0 +1,80 @@
+// Pure-Taut Stackless AsyncFrame Core Runtime (D-40, Phase 5).
+// Replaces 5 C-ABI async-frame functions in `taut_perceus_core.c` for native LLVM AOT & Kova.
+
+import std.ffi
+import std.mem
+
+extern "C" fn taut_async_yield_poll_ptr_abi() Int
+
+const TAG_ASYNC_FRAME Int = 6
+
+@mem.no_heap
+@ffi.export("taut_async_frame_alloc")
+pub fn rt_async_frame_alloc(total_slots Int, poll_fn_ptr Int) Int {
+    let slots = if total_slots < 4 { 4 } else { total_slots }
+    unsafe {
+        let f = taut_rc_alloc(TAG_ASYNC_FRAME, slots)
+        rt_rc_set_field(f, 0, 0)
+        rt_rc_set_field(f, 1, poll_fn_ptr)
+        rt_rc_set_field(f, 2, 0)
+        rt_rc_set_field(f, 3, 0)
+        f
+    }
+}
+
+@mem.no_heap
+@ffi.export("taut_async_frame_alloc_overflow")
+pub fn rt_async_frame_alloc_overflow(total_slots Int, poll_fn_ptr Int, bitmap_ptr Int) Int {
+    let slots = if total_slots < 4 { 4 } else { total_slots }
+    unsafe {
+        let f = taut_rc_alloc_overflow(TAG_ASYNC_FRAME, slots, bitmap_ptr)
+        rt_rc_set_field_raw(f, 0, 0)
+        rt_rc_set_field_raw(f, 1, poll_fn_ptr)
+        rt_rc_set_field_raw(f, 2, 0)
+        rt_rc_set_field_raw(f, 3, 0)
+        f
+    }
+}
+
+@mem.no_heap
+@ffi.export("taut_async_yield_create")
+pub fn rt_async_yield_create(val Int) Int {
+    unsafe {
+        let poll_ptr = taut_async_yield_poll_ptr_abi()
+        let f = rt_async_frame_alloc(5, poll_ptr)
+        rt_rc_set_field(f, 4, val)
+        f
+    }
+}
+
+@mem.no_heap
+@ffi.export("taut_async_take_result")
+pub fn rt_async_take_result(frame Int) Int {
+    if frame == 0 { return 0 }
+    let res = rt_rc_get_field(frame, 2)
+    rt_rc_set_field_raw(frame, 2, 0)
+    res
+}
+
+@mem.no_heap
+@ffi.export("taut_async_wait_hint")
+pub fn rt_async_wait_hint(frame Int) Int {
+    unsafe {
+        let yield_ptr = taut_async_yield_poll_ptr_abi()
+        var cur = frame
+        var depth = 0
+        while depth < 64 && cur != 0 {
+            let tag = ptr_read((cur + OFF_TAG) as Ptr[Int])
+            if tag != TAG_ASYNC_FRAME { return 0 }
+            let poll_p = ptr_read((cur + OFF_FIELDS + 8) as Ptr[Int])
+            if poll_p == yield_ptr {
+                return ptr_read((cur + OFF_FIELDS + 32) as Ptr[Int])
+            }
+            let child = ptr_read((cur + OFF_FIELDS + 24) as Ptr[Int])
+            if child == 0 || child == cur { return 0 }
+            cur = child
+            depth += 1
+        }
+        0
+    }
+}

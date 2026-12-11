@@ -14,20 +14,20 @@
 - **GPU Subset × 6 Backends**: `6` capability families × 6 GPU targets (`MSL`, `CUDA`, `WGSL`, `SPIR-V`, `ROCm HIP`, `StableHLO`)
 - **Layer-2 MIR 2-Way Pairwise Covering Array**: `146/146` legal 2-way pairs covered (`100.0%`) in `37` executable functions + `10` explicit mutual-exclusion negative controls
 - **Cross-Cutting Verification Properties**: `19` property families × 8 proof/audit tiers
-- **Explicitly Tracked Open Items**: `0` `GAP`, `120` `PARTIAL` (zero silent omissions)
+- **Explicitly Tracked Open Items**: `0` `GAP`, `115` `PARTIAL` (zero silent omissions)
 
 ### Coverage by Pipeline Layer
 
 | Layer | Full | Partial | Gap | N/A | Full / Applicable |
 | :--- | ---: | ---: | ---: | ---: | ---: |
 | AST Verify | 147 | 2 | 0 | 33 | 98.7% (147/149) |
-| MIR Lower | 132 | 19 | 0 | 31 | 87.4% (132/151) |
-| MIR M5 Verify | 122 | 21 | 0 | 39 | 85.3% (122/143) |
+| MIR Lower | 133 | 18 | 0 | 31 | 88.1% (133/151) |
+| MIR M5 Verify | 123 | 20 | 0 | 39 | 86.0% (123/143) |
 | L0 Kernel Cert | 111 | 1 | 0 | 70 | 99.1% (111/112) |
 | LLVM AOT | 149 | 1 | 0 | 32 | 99.3% (149/150) |
 | Cranelift JIT | 149 | 1 | 0 | 32 | 99.3% (149/150) |
-| Wasm Direct | 133 | 12 | 0 | 37 | 91.7% (133/145) |
-| LLVM TV | 119 | 16 | 0 | 47 | 88.1% (119/135) |
+| Wasm Direct | 136 | 9 | 0 | 37 | 93.8% (136/145) |
+| LLVM TV | 120 | 16 | 0 | 46 | 88.2% (120/136) |
 | Overflow Guard | 40 | 0 | 0 | 142 | 100.0% (40/40) |
 
 ### Coverage by Language / IR / SIMD / Proof Enum Family
@@ -39,12 +39,12 @@
 | `ExprKind` | 217 | 18 | 0 | 98 | 92.3% (217/235) |
 | `Item` | 71 | 7 | 0 | 57 | 91.0% (71/78) |
 | `KernelRule` | 28 | 0 | 0 | 98 | 100.0% (28/28) |
-| `MirInst` | 155 | 14 | 0 | 92 | 91.7% (155/169) |
+| `MirInst` | 158 | 11 | 0 | 92 | 93.5% (158/169) |
 | `MirTerminator` | 24 | 0 | 0 | 12 | 100.0% (24/24) |
 | `Pattern` | 85 | 2 | 0 | 12 | 97.7% (85/87) |
 | `ScalarKind` | 92 | 8 | 0 | 8 | 92.0% (92/100) |
 | `SimdKind` | 24 | 11 | 0 | 28 | 68.6% (24/35) |
-| `Stmt` | 100 | 2 | 0 | 24 | 98.0% (100/102) |
+| `Stmt` | 103 | 0 | 0 | 23 | 100.0% (103/103) |
 | `TypeExpr` | 32 | 8 | 0 | 5 | 80.0% (32/40) |
 | `UnOp` | 25 | 0 | 0 | 2 | 100.0% (25/25) |
 
@@ -164,7 +164,7 @@
 | `Stmt` | `Return` | FULL | FULL | FULL | FULL | FULL | FULL | FULL | FULL | N/A |
 | `Stmt` | `Assert` | FULL | FULL | FULL | FULL | N/A | N/A | N/A | N/A | N/A |
 | `Stmt` | `Mutate` | FULL | FULL | FULL | FULL | FULL | FULL | FULL | FULL | FULL |
-| `Stmt` | `Phase` | FULL | PARTIAL | PARTIAL | N/A | FULL | FULL | FULL | N/A | N/A |
+| `Stmt` | `Phase` | FULL | FULL | FULL | N/A | FULL | FULL | FULL | FULL | N/A |
 | `Stmt` | `While` | FULL | FULL | FULL | FULL | FULL | FULL | FULL | FULL | FULL |
 | `Stmt` | `For` | FULL | FULL | FULL | FULL | FULL | FULL | FULL | FULL | FULL |
 | `Stmt` | `Break` | FULL | FULL | FULL | N/A | FULL | FULL | FULL | FULL | N/A |
@@ -278,9 +278,9 @@
 | `MirInst` | `Call` | N/A | FULL | FULL | N/A | FULL | FULL | FULL | FULL | N/A |
 | `MirInst` | `MethodCall` | N/A | FULL | FULL | N/A | PARTIAL | PARTIAL | PARTIAL | FULL | N/A |
 | `MirInst` | `RcMove` | N/A | FULL | N/A | N/A | FULL | FULL | N/A | N/A | N/A |
-| `MirInst` | `AddrOfLocal (D-37)` | N/A | FULL | PARTIAL | N/A | FULL | FULL | PARTIAL | PARTIAL | N/A |
-| `MirInst` | `MemLoad (D-37 width-typed)` | N/A | FULL | PARTIAL | N/A | FULL | FULL | PARTIAL | PARTIAL | N/A |
-| `MirInst` | `MemStore (D-37 width-typed)` | N/A | FULL | PARTIAL | N/A | FULL | FULL | PARTIAL | PARTIAL | N/A |
+| `MirInst` | `AddrOfLocal (D-37)` | N/A | FULL | PARTIAL | N/A | FULL | FULL | FULL | PARTIAL | N/A |
+| `MirInst` | `MemLoad (D-37 width-typed)` | N/A | FULL | PARTIAL | N/A | FULL | FULL | FULL | PARTIAL | N/A |
+| `MirInst` | `MemStore (D-37 width-typed)` | N/A | FULL | PARTIAL | N/A | FULL | FULL | FULL | PARTIAL | N/A |
 | `MirInst` | `Trap (runtime unreachable/match trap)` | N/A | FULL | FULL | N/A | FULL | FULL | FULL | FULL | N/A |
 | `MirInst` | `Unsupported (Fail-Closed sentinel)` | N/A | FULL | FULL | N/A | N/A | N/A | N/A | N/A | N/A |
 | `MirTerminator` | `Jump` | N/A | FULL | FULL | N/A | FULL | FULL | FULL | FULL | N/A |
@@ -342,89 +342,84 @@ Every single non-`FULL`, non-`N/A` cell is listed verbatim below so no blind spo
 | 32 | **PARTIAL** | `SimdKind` | `I64x4` | MIR Lower | SIMD vector intrinsics lower via LLVM/JIT vector ops |
 | 33 | **PARTIAL** | `SimdKind` | `I64x4` | Wasm Direct | 256-bit vector splits to 2x128-bit in Wasm SIMD128 |
 | 34 | **PARTIAL** | `SimdKind` | `U8x16` | MIR Lower | SIMD vector intrinsics lower via LLVM/JIT vector ops |
-| 35 | **PARTIAL** | `Stmt` | `Phase` | MIR Lower | protocol phase transitions verified by AST + L2 model checker |
-| 36 | **PARTIAL** | `Stmt` | `Phase` | MIR M5 Verify | AST + L2 state-machine verifier covers phase transitions |
-| 37 | **PARTIAL** | `ExprKind` | `Str` | MIR M5 Verify | AST checks Text refinements; MIR M5 treats Text opaquely |
-| 38 | **PARTIAL** | `ExprKind` | `Str` | LLVM TV | scalar/List/Enum TV subset omits heap strings |
-| 39 | **PARTIAL** | `ExprKind` | `GenericInst` | MIR Lower | monomorphized before codegen; un-monomorphized MIR generic call uses fallback |
-| 40 | **PARTIAL** | `ExprKind` | `GenericInst` | MIR M5 Verify | generic monomorph M5 expansion planned in P2-7 |
-| 41 | **PARTIAL** | `ExprKind` | `GenericInst` | LLVM TV | verified after monomorphization |
-| 42 | **PARTIAL** | `ExprKind` | `Range (..)` | MIR M5 Verify | used in for-loops, slices, quantifiers |
-| 43 | **PARTIAL** | `ExprKind` | `Lambda` | MIR Lower | pure local capture-by-value closures lower directly to SSA MIR; escaping higher-order closures fail-closed to Unsupported |
-| 44 | **PARTIAL** | `ExprKind` | `Lambda` | MIR M5 Verify | M5 verifies pure local capture-by-value closures; escaping higher-order closures checked by AST |
-| 45 | **PARTIAL** | `ExprKind` | `Lambda` | Wasm Direct | MVP WasmDirect omits closures (use LLVM wasm32 AOT) |
-| 46 | **PARTIAL** | `ExprKind` | `Lambda` | LLVM TV | closures outside scalar TV |
-| 47 | **PARTIAL** | `ExprKind` | `TryCast (as?)` | MIR M5 Verify | AST proves infallible casts statically |
-| 48 | **PARTIAL** | `ExprKind` | `TryCast (as?)` | LLVM TV | infallible casts verified as Cast |
-| 49 | **PARTIAL** | `ExprKind` | `Unsafe` | MIR M5 Verify | D-37 lowers unsafe blocks & typed memory ops to MIR; raw pointer aliasing excluded from pure M5 SMT |
-| 50 | **PARTIAL** | `ExprKind` | `Unsafe` | LLVM TV | safe ops inside unsafe block verified |
-| 51 | **PARTIAL** | `ExprKind` | `Await` | MIR Lower | async coroutine suspension excluded from synchronous MIR |
-| 52 | **PARTIAL** | `ExprKind` | `Await` | MIR M5 Verify | structured concurrency checked by AST + L2 DPOR model checker |
-| 53 | **PARTIAL** | `ExprKind` | `Quantifier (forall/exists)` | MIR M5 Verify | bounded integer quantifiers supported in AST L0/L1 SMT; MIR M5 quantifier lifting planned |
-| 54 | **PARTIAL** | `ExprKind` | `Quantifier (forall/exists)` | L0 Kernel Cert | unrolled bounded quantifiers produce L0 witnesses; unbounded quantifiers go to L1 SMT |
-| 55 | **PARTIAL** | `Pattern` | `Str` | MIR M5 Verify | MIR M5 treats Text opaquely |
-| 56 | **PARTIAL** | `Pattern` | `Str` | LLVM TV | string match outside scalar TV |
-| 57 | **PARTIAL** | `BinOp` | `MatMul (@)` | MIR Lower | Matrix/Tensor GPU operator lowered via runtime/GPU pipeline |
-| 58 | **PARTIAL** | `BinOp` | `Concat (++)` | MIR M5 Verify | MIR lowers Concat; M5 models strings/lists opaquely |
-| 59 | **PARTIAL** | `BinOp` | `Concat (++)` | LLVM TV | heap concat outside scalar TV |
-| 60 | **PARTIAL** | `MirInst` | `ConstText` | MIR M5 Verify | opaque in M5 |
-| 61 | **PARTIAL** | `MirInst` | `ConstText` | LLVM TV | scalar TV |
-| 62 | **PARTIAL** | `MirInst` | `MethodCall` | LLVM AOT | desugared to Call |
-| 63 | **PARTIAL** | `MirInst` | `MethodCall` | Cranelift JIT | desugared to Call |
-| 64 | **PARTIAL** | `MirInst` | `MethodCall` | Wasm Direct | desugared to Call |
-| 65 | **PARTIAL** | `MirInst` | `AddrOfLocal (D-37)` | MIR M5 Verify | raw stack address outside pure M5 SMT |
-| 66 | **PARTIAL** | `MirInst` | `AddrOfLocal (D-37)` | Wasm Direct | Wasm AST fallback |
-| 67 | **PARTIAL** | `MirInst` | `AddrOfLocal (D-37)` | LLVM TV | raw memory outside scalar TV |
-| 68 | **PARTIAL** | `MirInst` | `MemLoad (D-37 width-typed)` | MIR M5 Verify | raw memory load outside pure M5 SMT |
-| 69 | **PARTIAL** | `MirInst` | `MemLoad (D-37 width-typed)` | Wasm Direct | Wasm AST fallback |
-| 70 | **PARTIAL** | `MirInst` | `MemLoad (D-37 width-typed)` | LLVM TV | raw memory outside scalar TV |
-| 71 | **PARTIAL** | `MirInst` | `MemStore (D-37 width-typed)` | MIR M5 Verify | raw memory store outside pure M5 SMT |
-| 72 | **PARTIAL** | `MirInst` | `MemStore (D-37 width-typed)` | Wasm Direct | Wasm AST fallback |
-| 73 | **PARTIAL** | `MirInst` | `MemStore (D-37 width-typed)` | LLVM TV | raw memory outside scalar TV |
-| 74 | **PARTIAL** | `ScalarKind × Op` | `F16 +` | AST Verify | F16/BF16 uses F32 promotion in QF_FP SMT |
-| 75 | **PARTIAL** | `ScalarKind × Op` | `F16 +` | MIR Oracle | promoted to f64 in MIR |
-| 76 | **PARTIAL** | `ScalarKind × Op` | `F16 -` | AST Verify | F16/BF16 uses F32 promotion in QF_FP SMT |
-| 77 | **PARTIAL** | `ScalarKind × Op` | `F16 -` | MIR Oracle | promoted to f64 in MIR |
-| 78 | **PARTIAL** | `ScalarKind × Op` | `F16 *` | AST Verify | F16/BF16 uses F32 promotion in QF_FP SMT |
-| 79 | **PARTIAL** | `ScalarKind × Op` | `F16 *` | MIR Oracle | promoted to f64 in MIR |
-| 80 | **PARTIAL** | `ScalarKind × Op` | `F16 /` | AST Verify | F16/BF16 uses F32 promotion in QF_FP SMT |
-| 81 | **PARTIAL** | `ScalarKind × Op` | `F16 /` | MIR Oracle | promoted to f64 in MIR |
-| 82 | **PARTIAL** | `ScalarKind × Op` | `F16 ==` | AST Verify | F16/BF16 uses F32 promotion in QF_FP SMT |
-| 83 | **PARTIAL** | `ScalarKind × Op` | `F16 ==` | MIR Oracle | promoted to f64 in MIR |
-| 84 | **PARTIAL** | `ScalarKind × Op` | `F16 !=` | AST Verify | F16/BF16 uses F32 promotion in QF_FP SMT |
-| 85 | **PARTIAL** | `ScalarKind × Op` | `F16 !=` | MIR Oracle | promoted to f64 in MIR |
-| 86 | **PARTIAL** | `ScalarKind × Op` | `F16 <` | AST Verify | F16/BF16 uses F32 promotion in QF_FP SMT |
-| 87 | **PARTIAL** | `ScalarKind × Op` | `F16 <` | MIR Oracle | promoted to f64 in MIR |
-| 88 | **PARTIAL** | `ScalarKind × Op` | `F16 <=` | AST Verify | F16/BF16 uses F32 promotion in QF_FP SMT |
-| 89 | **PARTIAL** | `ScalarKind × Op` | `F16 <=` | MIR Oracle | promoted to f64 in MIR |
-| 90 | **PARTIAL** | `ScalarKind × Op` | `F16 >` | AST Verify | F16/BF16 uses F32 promotion in QF_FP SMT |
-| 91 | **PARTIAL** | `ScalarKind × Op` | `F16 >` | MIR Oracle | promoted to f64 in MIR |
-| 92 | **PARTIAL** | `ScalarKind × Op` | `F16 >=` | AST Verify | F16/BF16 uses F32 promotion in QF_FP SMT |
-| 93 | **PARTIAL** | `ScalarKind × Op` | `F16 >=` | MIR Oracle | promoted to f64 in MIR |
-| 94 | **PARTIAL** | `ScalarKind × Op` | `F16 unary -` | AST Verify | F16/BF16 uses F32 promotion in QF_FP SMT |
-| 95 | **PARTIAL** | `ScalarKind × Op` | `F16 unary -` | MIR Oracle | promoted to f64 in MIR |
-| 96 | **PARTIAL** | `ScalarKind × Op` | `BF16 +` | AST Verify | F16/BF16 uses F32 promotion in QF_FP SMT |
-| 97 | **PARTIAL** | `ScalarKind × Op` | `BF16 +` | MIR Oracle | promoted to f64 in MIR |
-| 98 | **PARTIAL** | `ScalarKind × Op` | `BF16 -` | AST Verify | F16/BF16 uses F32 promotion in QF_FP SMT |
-| 99 | **PARTIAL** | `ScalarKind × Op` | `BF16 -` | MIR Oracle | promoted to f64 in MIR |
-| 100 | **PARTIAL** | `ScalarKind × Op` | `BF16 *` | AST Verify | F16/BF16 uses F32 promotion in QF_FP SMT |
-| 101 | **PARTIAL** | `ScalarKind × Op` | `BF16 *` | MIR Oracle | promoted to f64 in MIR |
-| 102 | **PARTIAL** | `ScalarKind × Op` | `BF16 /` | AST Verify | F16/BF16 uses F32 promotion in QF_FP SMT |
-| 103 | **PARTIAL** | `ScalarKind × Op` | `BF16 /` | MIR Oracle | promoted to f64 in MIR |
-| 104 | **PARTIAL** | `ScalarKind × Op` | `BF16 ==` | AST Verify | F16/BF16 uses F32 promotion in QF_FP SMT |
-| 105 | **PARTIAL** | `ScalarKind × Op` | `BF16 ==` | MIR Oracle | promoted to f64 in MIR |
-| 106 | **PARTIAL** | `ScalarKind × Op` | `BF16 !=` | AST Verify | F16/BF16 uses F32 promotion in QF_FP SMT |
-| 107 | **PARTIAL** | `ScalarKind × Op` | `BF16 !=` | MIR Oracle | promoted to f64 in MIR |
-| 108 | **PARTIAL** | `ScalarKind × Op` | `BF16 <` | AST Verify | F16/BF16 uses F32 promotion in QF_FP SMT |
-| 109 | **PARTIAL** | `ScalarKind × Op` | `BF16 <` | MIR Oracle | promoted to f64 in MIR |
-| 110 | **PARTIAL** | `ScalarKind × Op` | `BF16 <=` | AST Verify | F16/BF16 uses F32 promotion in QF_FP SMT |
-| 111 | **PARTIAL** | `ScalarKind × Op` | `BF16 <=` | MIR Oracle | promoted to f64 in MIR |
-| 112 | **PARTIAL** | `ScalarKind × Op` | `BF16 >` | AST Verify | F16/BF16 uses F32 promotion in QF_FP SMT |
-| 113 | **PARTIAL** | `ScalarKind × Op` | `BF16 >` | MIR Oracle | promoted to f64 in MIR |
-| 114 | **PARTIAL** | `ScalarKind × Op` | `BF16 >=` | AST Verify | F16/BF16 uses F32 promotion in QF_FP SMT |
-| 115 | **PARTIAL** | `ScalarKind × Op` | `BF16 >=` | MIR Oracle | promoted to f64 in MIR |
-| 116 | **PARTIAL** | `ScalarKind × Op` | `BF16 unary -` | AST Verify | F16/BF16 uses F32 promotion in QF_FP SMT |
-| 117 | **PARTIAL** | `ScalarKind × Op` | `BF16 unary -` | MIR Oracle | promoted to f64 in MIR |
-| 118 | **PARTIAL** | `Verification Property` | `IEEE-754 Floating Point (`Float32`, `Float64`, `is_finite`)` | L0 Kernel Cert | constant/interval bounds certified; full IEEE-754 uses L1 QF_FP |
-| 119 | **PARTIAL** | `Verification Property` | `IEEE-754 Floating Point (`Float32`, `Float64`, `is_finite`)` | L1 Alethe | Alethe zero-solver checker covers QF_LIA/EUF/Prop; IEEE-754 QF_FP uses Z3/cvc5 L1 |
-| 120 | **PARTIAL** | `Verification Property` | `Single-Source MIR -> LLVM AOT Codegen` | LLVM TV | live by default for pure scalar, control-flow, float, stack-record, stack-tuple, stack-enum & local-list fns; RC/async/FFI fail-closed to AST emitter |
+| 35 | **PARTIAL** | `ExprKind` | `Str` | MIR M5 Verify | AST checks Text refinements; MIR M5 treats Text opaquely |
+| 36 | **PARTIAL** | `ExprKind` | `Str` | LLVM TV | scalar/List/Enum TV subset omits heap strings |
+| 37 | **PARTIAL** | `ExprKind` | `GenericInst` | MIR Lower | monomorphized before codegen; un-monomorphized MIR generic call uses fallback |
+| 38 | **PARTIAL** | `ExprKind` | `GenericInst` | MIR M5 Verify | generic monomorph M5 expansion planned in P2-7 |
+| 39 | **PARTIAL** | `ExprKind` | `GenericInst` | LLVM TV | verified after monomorphization |
+| 40 | **PARTIAL** | `ExprKind` | `Range (..)` | MIR M5 Verify | used in for-loops, slices, quantifiers |
+| 41 | **PARTIAL** | `ExprKind` | `Lambda` | MIR Lower | pure local capture-by-value closures lower directly to SSA MIR; escaping higher-order closures fail-closed to Unsupported |
+| 42 | **PARTIAL** | `ExprKind` | `Lambda` | MIR M5 Verify | M5 verifies pure local capture-by-value closures; escaping higher-order closures checked by AST |
+| 43 | **PARTIAL** | `ExprKind` | `Lambda` | Wasm Direct | MVP WasmDirect omits closures (use LLVM wasm32 AOT) |
+| 44 | **PARTIAL** | `ExprKind` | `Lambda` | LLVM TV | closures outside scalar TV |
+| 45 | **PARTIAL** | `ExprKind` | `TryCast (as?)` | MIR M5 Verify | AST proves infallible casts statically |
+| 46 | **PARTIAL** | `ExprKind` | `TryCast (as?)` | LLVM TV | infallible casts verified as Cast |
+| 47 | **PARTIAL** | `ExprKind` | `Unsafe` | MIR M5 Verify | D-37 lowers unsafe blocks & typed memory ops to MIR; raw pointer aliasing excluded from pure M5 SMT |
+| 48 | **PARTIAL** | `ExprKind` | `Unsafe` | LLVM TV | safe ops inside unsafe block verified |
+| 49 | **PARTIAL** | `ExprKind` | `Await` | MIR Lower | async coroutine suspension excluded from synchronous MIR |
+| 50 | **PARTIAL** | `ExprKind` | `Await` | MIR M5 Verify | structured concurrency checked by AST + L2 DPOR model checker |
+| 51 | **PARTIAL** | `ExprKind` | `Quantifier (forall/exists)` | MIR M5 Verify | bounded integer quantifiers supported in AST L0/L1 SMT; MIR M5 quantifier lifting planned |
+| 52 | **PARTIAL** | `ExprKind` | `Quantifier (forall/exists)` | L0 Kernel Cert | unrolled bounded quantifiers produce L0 witnesses; unbounded quantifiers go to L1 SMT |
+| 53 | **PARTIAL** | `Pattern` | `Str` | MIR M5 Verify | MIR M5 treats Text opaquely |
+| 54 | **PARTIAL** | `Pattern` | `Str` | LLVM TV | string match outside scalar TV |
+| 55 | **PARTIAL** | `BinOp` | `MatMul (@)` | MIR Lower | Matrix/Tensor GPU operator lowered via runtime/GPU pipeline |
+| 56 | **PARTIAL** | `BinOp` | `Concat (++)` | MIR M5 Verify | MIR lowers Concat; M5 models strings/lists opaquely |
+| 57 | **PARTIAL** | `BinOp` | `Concat (++)` | LLVM TV | heap concat outside scalar TV |
+| 58 | **PARTIAL** | `MirInst` | `ConstText` | MIR M5 Verify | opaque in M5 |
+| 59 | **PARTIAL** | `MirInst` | `ConstText` | LLVM TV | scalar TV |
+| 60 | **PARTIAL** | `MirInst` | `MethodCall` | LLVM AOT | desugared to Call |
+| 61 | **PARTIAL** | `MirInst` | `MethodCall` | Cranelift JIT | desugared to Call |
+| 62 | **PARTIAL** | `MirInst` | `MethodCall` | Wasm Direct | desugared to Call |
+| 63 | **PARTIAL** | `MirInst` | `AddrOfLocal (D-37)` | MIR M5 Verify | raw stack address outside pure M5 SMT |
+| 64 | **PARTIAL** | `MirInst` | `AddrOfLocal (D-37)` | LLVM TV | raw memory outside scalar TV |
+| 65 | **PARTIAL** | `MirInst` | `MemLoad (D-37 width-typed)` | MIR M5 Verify | raw memory load outside pure M5 SMT |
+| 66 | **PARTIAL** | `MirInst` | `MemLoad (D-37 width-typed)` | LLVM TV | raw memory outside scalar TV |
+| 67 | **PARTIAL** | `MirInst` | `MemStore (D-37 width-typed)` | MIR M5 Verify | raw memory store outside pure M5 SMT |
+| 68 | **PARTIAL** | `MirInst` | `MemStore (D-37 width-typed)` | LLVM TV | raw memory outside scalar TV |
+| 69 | **PARTIAL** | `ScalarKind × Op` | `F16 +` | AST Verify | F16/BF16 uses F32 promotion in QF_FP SMT |
+| 70 | **PARTIAL** | `ScalarKind × Op` | `F16 +` | MIR Oracle | promoted to f64 in MIR |
+| 71 | **PARTIAL** | `ScalarKind × Op` | `F16 -` | AST Verify | F16/BF16 uses F32 promotion in QF_FP SMT |
+| 72 | **PARTIAL** | `ScalarKind × Op` | `F16 -` | MIR Oracle | promoted to f64 in MIR |
+| 73 | **PARTIAL** | `ScalarKind × Op` | `F16 *` | AST Verify | F16/BF16 uses F32 promotion in QF_FP SMT |
+| 74 | **PARTIAL** | `ScalarKind × Op` | `F16 *` | MIR Oracle | promoted to f64 in MIR |
+| 75 | **PARTIAL** | `ScalarKind × Op` | `F16 /` | AST Verify | F16/BF16 uses F32 promotion in QF_FP SMT |
+| 76 | **PARTIAL** | `ScalarKind × Op` | `F16 /` | MIR Oracle | promoted to f64 in MIR |
+| 77 | **PARTIAL** | `ScalarKind × Op` | `F16 ==` | AST Verify | F16/BF16 uses F32 promotion in QF_FP SMT |
+| 78 | **PARTIAL** | `ScalarKind × Op` | `F16 ==` | MIR Oracle | promoted to f64 in MIR |
+| 79 | **PARTIAL** | `ScalarKind × Op` | `F16 !=` | AST Verify | F16/BF16 uses F32 promotion in QF_FP SMT |
+| 80 | **PARTIAL** | `ScalarKind × Op` | `F16 !=` | MIR Oracle | promoted to f64 in MIR |
+| 81 | **PARTIAL** | `ScalarKind × Op` | `F16 <` | AST Verify | F16/BF16 uses F32 promotion in QF_FP SMT |
+| 82 | **PARTIAL** | `ScalarKind × Op` | `F16 <` | MIR Oracle | promoted to f64 in MIR |
+| 83 | **PARTIAL** | `ScalarKind × Op` | `F16 <=` | AST Verify | F16/BF16 uses F32 promotion in QF_FP SMT |
+| 84 | **PARTIAL** | `ScalarKind × Op` | `F16 <=` | MIR Oracle | promoted to f64 in MIR |
+| 85 | **PARTIAL** | `ScalarKind × Op` | `F16 >` | AST Verify | F16/BF16 uses F32 promotion in QF_FP SMT |
+| 86 | **PARTIAL** | `ScalarKind × Op` | `F16 >` | MIR Oracle | promoted to f64 in MIR |
+| 87 | **PARTIAL** | `ScalarKind × Op` | `F16 >=` | AST Verify | F16/BF16 uses F32 promotion in QF_FP SMT |
+| 88 | **PARTIAL** | `ScalarKind × Op` | `F16 >=` | MIR Oracle | promoted to f64 in MIR |
+| 89 | **PARTIAL** | `ScalarKind × Op` | `F16 unary -` | AST Verify | F16/BF16 uses F32 promotion in QF_FP SMT |
+| 90 | **PARTIAL** | `ScalarKind × Op` | `F16 unary -` | MIR Oracle | promoted to f64 in MIR |
+| 91 | **PARTIAL** | `ScalarKind × Op` | `BF16 +` | AST Verify | F16/BF16 uses F32 promotion in QF_FP SMT |
+| 92 | **PARTIAL** | `ScalarKind × Op` | `BF16 +` | MIR Oracle | promoted to f64 in MIR |
+| 93 | **PARTIAL** | `ScalarKind × Op` | `BF16 -` | AST Verify | F16/BF16 uses F32 promotion in QF_FP SMT |
+| 94 | **PARTIAL** | `ScalarKind × Op` | `BF16 -` | MIR Oracle | promoted to f64 in MIR |
+| 95 | **PARTIAL** | `ScalarKind × Op` | `BF16 *` | AST Verify | F16/BF16 uses F32 promotion in QF_FP SMT |
+| 96 | **PARTIAL** | `ScalarKind × Op` | `BF16 *` | MIR Oracle | promoted to f64 in MIR |
+| 97 | **PARTIAL** | `ScalarKind × Op` | `BF16 /` | AST Verify | F16/BF16 uses F32 promotion in QF_FP SMT |
+| 98 | **PARTIAL** | `ScalarKind × Op` | `BF16 /` | MIR Oracle | promoted to f64 in MIR |
+| 99 | **PARTIAL** | `ScalarKind × Op` | `BF16 ==` | AST Verify | F16/BF16 uses F32 promotion in QF_FP SMT |
+| 100 | **PARTIAL** | `ScalarKind × Op` | `BF16 ==` | MIR Oracle | promoted to f64 in MIR |
+| 101 | **PARTIAL** | `ScalarKind × Op` | `BF16 !=` | AST Verify | F16/BF16 uses F32 promotion in QF_FP SMT |
+| 102 | **PARTIAL** | `ScalarKind × Op` | `BF16 !=` | MIR Oracle | promoted to f64 in MIR |
+| 103 | **PARTIAL** | `ScalarKind × Op` | `BF16 <` | AST Verify | F16/BF16 uses F32 promotion in QF_FP SMT |
+| 104 | **PARTIAL** | `ScalarKind × Op` | `BF16 <` | MIR Oracle | promoted to f64 in MIR |
+| 105 | **PARTIAL** | `ScalarKind × Op` | `BF16 <=` | AST Verify | F16/BF16 uses F32 promotion in QF_FP SMT |
+| 106 | **PARTIAL** | `ScalarKind × Op` | `BF16 <=` | MIR Oracle | promoted to f64 in MIR |
+| 107 | **PARTIAL** | `ScalarKind × Op` | `BF16 >` | AST Verify | F16/BF16 uses F32 promotion in QF_FP SMT |
+| 108 | **PARTIAL** | `ScalarKind × Op` | `BF16 >` | MIR Oracle | promoted to f64 in MIR |
+| 109 | **PARTIAL** | `ScalarKind × Op` | `BF16 >=` | AST Verify | F16/BF16 uses F32 promotion in QF_FP SMT |
+| 110 | **PARTIAL** | `ScalarKind × Op` | `BF16 >=` | MIR Oracle | promoted to f64 in MIR |
+| 111 | **PARTIAL** | `ScalarKind × Op` | `BF16 unary -` | AST Verify | F16/BF16 uses F32 promotion in QF_FP SMT |
+| 112 | **PARTIAL** | `ScalarKind × Op` | `BF16 unary -` | MIR Oracle | promoted to f64 in MIR |
+| 113 | **PARTIAL** | `Verification Property` | `IEEE-754 Floating Point (`Float32`, `Float64`, `is_finite`)` | L0 Kernel Cert | constant/interval bounds certified; full IEEE-754 uses L1 QF_FP |
+| 114 | **PARTIAL** | `Verification Property` | `IEEE-754 Floating Point (`Float32`, `Float64`, `is_finite`)` | L1 Alethe | Alethe zero-solver checker covers QF_LIA/EUF/Prop; IEEE-754 QF_FP uses Z3/cvc5 L1 |
+| 115 | **PARTIAL** | `Verification Property` | `Single-Source MIR -> LLVM AOT Codegen` | LLVM TV | live by default for pure scalar, control-flow, float, stack-record, stack-tuple, stack-enum & local-list fns; RC/async/FFI fail-closed to AST emitter |

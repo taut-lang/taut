@@ -101,8 +101,8 @@ fn formal_eval_svcomp_scoreboard_passes_with_zero_wrong_true() {
         stderr
     );
     assert!(
-        stdout.contains("151/151 (100.0%)"),
-        "expected 151/151 score, got:\n{}",
+        stdout.contains("253/253 (100.0%)"),
+        "expected 253/253 score, got:\n{}",
         stdout
     );
     assert!(
@@ -111,13 +111,13 @@ fn formal_eval_svcomp_scoreboard_passes_with_zero_wrong_true() {
         stdout
     );
     assert!(
-        stdout.contains("Kernel=59/59"),
-        "expected Kernel=59/59, got:\n{}",
+        stdout.contains("Kernel=103/103"),
+        "expected Kernel=103/103, got:\n{}",
         stdout
     );
     assert!(
-        stdout.contains("MIR=59/59"),
-        "expected MIR=59/59, got:\n{}",
+        stdout.contains("MIR=103/103"),
+        "expected MIR=103/103, got:\n{}",
         stdout
     );
 }
@@ -183,8 +183,8 @@ fn mariposa_stability_auditor_has_zero_unstable_tasks() {
         stderr
     );
     assert!(
-        stdout.contains("STABLE_PASS=59/59 (100.0%)"),
-        "expected STABLE_PASS=59/59, got:\n{}",
+        stdout.contains("STABLE_PASS=103/103 (100.0%)"),
+        "expected STABLE_PASS=103/103, got:\n{}",
         stdout
     );
     assert!(
@@ -334,8 +334,8 @@ fn pure_taut_pal_zero_drift_cross_arch_concurrency_and_perf_parity() {
         stderr
     );
     assert!(
-        stdout.contains("Pure-Taut PAL Audit PASS: 3 OS x 52 exports + 100 Core ABI exports"),
-        "expected Pure-Taut PAL Audit PASS (3 OS x 52 + 100 Core ABI exports), got:\n{}",
+        stdout.contains("Pure-Taut PAL Audit PASS: 3 OS x 52 exports + 135 Core ABI exports"),
+        "expected Pure-Taut PAL Audit PASS (3 OS x 52 + 135 Core ABI exports), got:\n{}",
         stdout
     );
 }

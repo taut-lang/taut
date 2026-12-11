@@ -1,6 +1,8 @@
 name: Release Multi-Platform Packages
 
 on:
+  pull_request:
+    branches: [main]
   push:
     tags:
       - 'v*'
@@ -16,6 +18,10 @@ on:
         default: true
         type: boolean
 
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 permissions:
   contents: write
 
@@ -26,6 +32,7 @@ jobs:
   build-archives:
     name: Build (${{ matrix.target }})
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
@@ -103,6 +110,9 @@ jobs:
         run: |
           if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
             TAG="${{ github.event.inputs.tag }}"
+          elif [ "${{ github.event_name }}" = "pull_request" ]; then
+            BASE_VER="$(grep -E '^version = "' Cargo.toml | head -n 1 | cut -d'"' -f2)"
+            TAG="v${BASE_VER}-pr.${{ github.event.pull_request.number }}"
           else
             TAG="${GITHUB_REF_NAME}"
           fi
@@ -205,6 +215,7 @@ jobs:
             "dist"
 
       - name: Upload built artifacts
+        if: github.event_name != 'pull_request'
         uses: actions/upload-artifact@v4
         with:
           name: dist-${{ matrix.target }}
@@ -214,6 +225,7 @@ jobs:
   publish-release:
     name: Publish GitHub Release & Checksums
     needs: build-archives
+    if: github.event_name != 'pull_request'
     runs-on: ubuntu-24.04
     steps:
       - name: Checkout repository

@@ -669,7 +669,7 @@ pub fn compile_mir_with_kova(
     if let Some(obj_p) = tmp_obj {
         let t_link = Instant::now();
         if needs_rt_link {
-            let rt_obj = ensure_kova_taut_rt_bridge_obj()?;
+            let rt_objs = ensure_kova_taut_rt_bridge_objs()?;
             let uses_http = kir.kir_text.contains("taut_sys_http");
             let http_obj = if uses_http {
                 Some(ensure_kova_taut_http_bridge_obj()?)
@@ -689,10 +689,10 @@ pub fn compile_mir_with_kova(
             fs::write(&entry_c, ret_stub)
                 .map_err(|e| format!("failed to write Kova entry stub: {e}"))?;
             let mut cc_cmd = Command::new("cc");
-            cc_cmd
-                .arg("-O2")
-                .arg(&obj_p)
-                .arg(&rt_obj);
+            cc_cmd.arg("-O2").arg(&obj_p);
+            for robj in &rt_objs {
+                cc_cmd.arg(robj);
+            }
             if let Some(hobj) = &http_obj {
                 cc_cmd.arg(hobj);
             }
@@ -1743,7 +1743,7 @@ pub fn build_test_harness_with_kova(
     }
 
     let t_link = Instant::now();
-    let rt_obj = ensure_kova_taut_rt_bridge_obj()?;
+    let rt_objs = ensure_kova_taut_rt_bridge_objs()?;
     let uses_http = kir.kir_text.contains("taut_sys_http");
     let http_obj = if uses_http {
         Some(ensure_kova_taut_http_bridge_obj()?)
@@ -1759,7 +1759,10 @@ pub fn build_test_harness_with_kova(
         .map_err(|e| format!("failed to write Kova test harness C: {e}"))?;
 
     let mut cc_cmd = Command::new("cc");
-    cc_cmd.arg("-O2").arg(&tmp_obj).arg(&rt_obj);
+    cc_cmd.arg("-O2").arg(&tmp_obj);
+    for robj in &rt_objs {
+        cc_cmd.arg(robj);
+    }
     if let Some(hobj) = &http_obj {
         cc_cmd.arg(hobj);
     }
@@ -1821,69 +1824,153 @@ pub fn build_test_harness_with_kova(
     })
 }
 
-fn ensure_kova_taut_rt_bridge_obj() -> Result<PathBuf, String> {
-    let mut bh = Sha256::new();
-    bh.update(b"kova_taut_perceus_bridge_v11\0");
-    bh.update(KOVA_TAUT_RT_BRIDGE_EXT_C.as_bytes());
-    let bdig = bh.finalize();
-    let btag: String = bdig[..6].iter().map(|b| format!("{:02x}", b)).collect();
-    let cache_obj = env::temp_dir().join(format!("kova_taut_perceus_bridge_v11_{}.o", btag));
+fn compile_cached_pure_taut_ir_obj(tag: &str, ir_src: &str) -> Result<Option<PathBuf>, String> {
+    let mut h = Sha256::new();
+    h.update(b"kova_pure_taut_rt_v1\0");
+    h.update(tag.as_bytes());
+    h.update(b"\0");
+    h.update(ir_src.as_bytes());
+    let dig = h.finalize();
+    let hex: String = dig[..8].iter().map(|b| format!("{:02x}", b)).collect();
+    let cache_obj = env::temp_dir().join(format!("kova_pure_taut_{}_{}.o", tag, hex));
     if cache_obj.is_file() {
-        return Ok(cache_obj);
+        return Ok(Some(cache_obj));
     }
-    let tmp_c = unique_temp_path("kova_rt_bridge", "c");
-    let tmp_o = unique_temp_path("kova_rt_bridge", "o");
+    let tmp_ll = unique_temp_path(&format!("kova_pure_{}", tag), "ll");
+    let tmp_o = unique_temp_path(&format!("kova_pure_{}", tag), "o");
+    fs::write(&tmp_ll, ir_src)
+        .map_err(|e| format!("failed to write Pure-Taut RT IR ({}): {e}", tag))?;
+    let mut cmd = Command::new("clang");
+    cmd.args(["-O2", "-c", "-Wno-override-module"]);
+    if !cfg!(windows) {
+        cmd.args(["-fPIC", "-ffunction-sections", "-fdata-sections"]);
+    }
+    let out = match cmd.arg(&tmp_ll).arg("-o").arg(&tmp_o).output() {
+        Ok(o) => o,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            let _ = fs::remove_file(&tmp_ll);
+            return Ok(None);
+        }
+        Err(e) => {
+            let _ = fs::remove_file(&tmp_ll);
+            return Err(format!("failed to invoke `clang` for Pure-Taut RT ({}): {e}", tag));
+        }
+    };
+    let _ = fs::remove_file(&tmp_ll);
+    if !out.status.success() {
+        let _ = fs::remove_file(&tmp_o);
+        return Err(format!(
+            "compiling Pure-Taut RT IR ({}) for Kova failed:\n{}",
+            tag,
+            String::from_utf8_lossy(&out.stderr)
+        ));
+    }
+    let _ = fs::rename(&tmp_o, &cache_obj);
+    if cache_obj.is_file() {
+        Ok(Some(cache_obj))
+    } else {
+        Ok(Some(tmp_o))
+    }
+}
+
+fn ensure_kova_taut_rt_bridge_objs() -> Result<Vec<PathBuf>, String> {
+    let want_pure_taut = env::var("TAUT_RT_LEGACY_C_PAL").as_deref() != Ok("1");
+    let mut pure_objs: Vec<PathBuf> = Vec::new();
+    let mut use_pure_taut = false;
+    if want_pure_taut {
+        let pal_pair: (&str, &str) = if cfg!(target_os = "macos") {
+            ("pal_darwin", taut_rt_src::RT_PAL_DARWIN_LLVM_IR_SRC)
+        } else if cfg!(windows) {
+            ("pal_windows", taut_rt_src::RT_PAL_WINDOWS_LLVM_IR_SRC)
+        } else {
+            ("pal_linux", taut_rt_src::RT_PAL_LINUX_LLVM_IR_SRC)
+        };
+        if let Some(core_o) =
+            compile_cached_pure_taut_ir_obj("core_abi", taut_rt_src::RT_CORE_ABI_LLVM_IR_SRC)?
+        {
+            if let Some(pal_o) = compile_cached_pure_taut_ir_obj(pal_pair.0, pal_pair.1)? {
+                pure_objs.push(core_o);
+                pure_objs.push(pal_o);
+                use_pure_taut = true;
+            }
+        }
+    }
+
     let base_rt = crate::llvm_aot_rt::taut_aot_runtime_c();
     let sys_core = crate::llvm_runtime::taut_aot_systems_core_c();
     let sync_c = crate::llvm_runtime::TAUT_AOT_SYNC_C;
     let net_c = crate::llvm_runtime::TAUT_AOT_NET_C;
     let os_c = crate::llvm_aot_rt::TAUT_AOT_OS_C;
     let simd_c = taut_rt_src::SIMD_RT_C_SRC;
-    let mut full_c = String::with_capacity(
-        base_rt.len()
-            + sys_core.len()
-            + sync_c.len()
-            + net_c.len()
-            + os_c.len()
-            + simd_c.len()
-            + KOVA_TAUT_RT_BRIDGE_EXT_C.len()
-            + 256,
-    );
-    full_c.push_str("#define TAUT_THREAD_SAFE 1\n#define TAUT_USE_SYNC 1\n");
-    full_c.push_str(base_rt);
-    full_c.push_str("\n#undef TAUT_PORTABLE_CORE_INCLUDED\n");
-    full_c.push_str(sys_core);
-    full_c.push_str(sync_c);
-    full_c.push_str(net_c);
-    full_c.push_str(os_c);
-    full_c.push_str(simd_c);
-    full_c.push_str(KOVA_TAUT_RT_BRIDGE_EXT_C);
-    fs::write(&tmp_c, full_c).map_err(|e| format!("failed to write Kova RT bridge C: {e}"))?;
-    let mut cc_cmd = Command::new("cc");
-    cc_cmd.args(["-O2", "-c", "-Wno-unused-function", "-Wno-unused-parameter"]);
-    if !cfg!(windows) {
-        cc_cmd.args(["-ffunction-sections", "-fdata-sections"]);
+
+    let mut bh = Sha256::new();
+    bh.update(b"kova_taut_perceus_bridge_v12\0");
+    bh.update(if use_pure_taut { b"pure\0" } else { b"legc\0" });
+    bh.update(base_rt.as_bytes());
+    bh.update(sys_core.as_bytes());
+    bh.update(sync_c.as_bytes());
+    bh.update(net_c.as_bytes());
+    bh.update(os_c.as_bytes());
+    bh.update(simd_c.as_bytes());
+    bh.update(KOVA_TAUT_RT_BRIDGE_EXT_C.as_bytes());
+    let bdig = bh.finalize();
+    let btag: String = bdig[..8].iter().map(|b| format!("{:02x}", b)).collect();
+    let cache_obj = env::temp_dir().join(format!("kova_taut_perceus_bridge_v12_{}.o", btag));
+    if !cache_obj.is_file() {
+        let tmp_c = unique_temp_path("kova_rt_bridge", "c");
+        let tmp_o = unique_temp_path("kova_rt_bridge", "o");
+        let mut full_c = String::with_capacity(
+            base_rt.len()
+                + sys_core.len()
+                + sync_c.len()
+                + net_c.len()
+                + os_c.len()
+                + simd_c.len()
+                + KOVA_TAUT_RT_BRIDGE_EXT_C.len()
+                + 512,
+        );
+        if use_pure_taut {
+            full_c.push_str("#define TAUT_RT_PURE_TAUT_CORE 1\n#define TAUT_RT_PURE_TAUT_PAL 1\n");
+        }
+        full_c.push_str("#define TAUT_THREAD_SAFE 1\n#define TAUT_USE_SYNC 1\n");
+        full_c.push_str(base_rt);
+        full_c.push_str("\n#undef TAUT_PORTABLE_CORE_INCLUDED\n");
+        full_c.push_str(sys_core);
+        full_c.push_str(sync_c);
+        full_c.push_str(net_c);
+        full_c.push_str(os_c);
+        full_c.push_str(simd_c);
+        full_c.push_str(KOVA_TAUT_RT_BRIDGE_EXT_C);
+        fs::write(&tmp_c, full_c).map_err(|e| format!("failed to write Kova RT bridge C: {e}"))?;
+        let mut cc_cmd = Command::new("cc");
+        cc_cmd.args(["-O2", "-c", "-Wno-unused-function", "-Wno-unused-parameter"]);
+        if !cfg!(windows) {
+            cc_cmd.args(["-ffunction-sections", "-fdata-sections"]);
+        }
+        let out = cc_cmd
+            .arg(&tmp_c)
+            .arg("-o")
+            .arg(&tmp_o)
+            .output()
+            .map_err(|e| format!("failed to compile Kova Perceus RT bridge: {e}"))?;
+        let _ = fs::remove_file(&tmp_c);
+        if !out.status.success() {
+            let _ = fs::remove_file(&tmp_o);
+            return Err(format!(
+                "compiling Kova Perceus RT bridge failed:\n{}",
+                String::from_utf8_lossy(&out.stderr)
+            ));
+        }
+        let _ = fs::rename(&tmp_o, &cache_obj);
+        if !cache_obj.is_file() {
+            let mut objs = vec![tmp_o];
+            objs.extend(pure_objs);
+            return Ok(objs);
+        }
     }
-    let out = cc_cmd
-        .arg(&tmp_c)
-        .arg("-o")
-        .arg(&tmp_o)
-        .output()
-        .map_err(|e| format!("failed to compile Kova Perceus RT bridge: {e}"))?;
-    let _ = fs::remove_file(&tmp_c);
-    if !out.status.success() {
-        let _ = fs::remove_file(&tmp_o);
-        return Err(format!(
-            "compiling Kova Perceus RT bridge failed:\n{}",
-            String::from_utf8_lossy(&out.stderr)
-        ));
-    }
-    let _ = fs::rename(&tmp_o, &cache_obj);
-    if cache_obj.is_file() {
-        Ok(cache_obj)
-    } else {
-        Ok(tmp_o)
-    }
+    let mut objs = vec![cache_obj];
+    objs.extend(pure_objs);
+    Ok(objs)
 }
 
 fn ensure_kova_taut_http_bridge_obj() -> Result<PathBuf, String> {

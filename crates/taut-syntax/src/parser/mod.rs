@@ -1,6 +1,7 @@
 mod exprs;
 mod items;
 mod match_and_bits;
+mod patterns;
 mod stmts;
 
 use crate::ast::*;

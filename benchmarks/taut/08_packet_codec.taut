@@ -21,7 +21,7 @@ pub fn run_codec(iters Int) Int {
     var acc = 0
     var i = 0
     while i < iters {
-        s = (s + 1140071481932319848) & 9223372036854775807
+        s = s.wrapping_add(1140071481932319848) & 9223372036854775807
         let fc = FrameCtrl {
             ver = (s & 15) as UInt16,
             kind = ((s >> 4) & 15) as UInt16,
@@ -32,7 +32,7 @@ pub fn run_codec(iters Int) Int {
         hdr.payload_len = ((s >> 48) & 65535) as UInt16
         let dec = FrameCtrl.from_raw(hdr.ctrl)
         let mixed = ((dec.ver as Int) << 24) ^ ((dec.kind as Int) << 16) ^ ((dec.flags as Int) << 8) ^ (hdr.seq as Int) ^ (hdr.payload_len as Int)
-        acc = ((acc ^ mixed) * 16777619) & 9223372036854775807
+        acc = (acc ^ mixed).wrapping_mul(16777619) & 9223372036854775807
         i += 1
     }
     acc

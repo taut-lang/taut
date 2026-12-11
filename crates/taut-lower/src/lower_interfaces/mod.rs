@@ -620,6 +620,7 @@ struct LowerCtx {
 
 
 mod exprs;
+mod exprs_call;
 mod exprs_builtins;
 mod exprs_builtins_ops;
 mod exprs_generics;

@@ -367,7 +367,7 @@ pub fn rt_flat_pod_list_push(ptr Int, elem_bytes Int, val_ptr Int) Int {
 pub fn rt_list_pop_shrink(ptr Int) Int {
     if ptr == 0 { return 0 }
     unsafe {
-        let uniq = taut_rc_ensure_unique(ptr)
+        let uniq = rt_rc_ensure_unique(ptr)
         let cur_len = ptr_read((uniq + OFF_LEN) as Ptr[Int])
         if cur_len > 0 {
             let tag = ptr_read((uniq + OFF_TAG) as Ptr[Int])

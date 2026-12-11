@@ -468,6 +468,35 @@
 - **Dedicated Scheduled Nightly Fuzz Workflow (`.github/workflows/nightly-fuzz.yml`)**:
   - Runs daily (`04:30 UTC`) and on `workflow_dispatch` with zero PR CI latency impact: bounded nightly `cargo-fuzz` libFuzzer campaign on `fuzz_compiler_pipeline`, 220-case 11-family 5-way differential fuzzing, 300-case verifier soundness fuzzing, 100-case random AST fuzzing, and 24-seed `abi-cafe` host-C C-ABI layout/callback fuzzing.
 
+### D-40 · Pure-Taut Runtime Phase 5 (211 Verified Runtime C-ABI Exports) & Shared Pure-Taut Runtime for Kova Backend
+- **35 Additional Target-Neutral Pure-Taut Runtime C-ABI Exports in `packages/taut-rt/core/` (100 → 135 Required / 141 Total Core ABI Exports; Cumulative 211+ Pure-Taut Runtime Functions)**:
+  - Expands `packages/taut-rt/core/` with 2 new modular D-26 files plus Perceus FIP/CoW completions (`taut_rt_core_abi.ll`, 100% `L0Fast` verified, zero `Z3` drift):
+    * **`perceus_core.taut` (+4 exports)**: replaces `taut_text_data_ptr`, `taut_obj_fields_ptr`, `taut_rc_ensure_unique` (in-place uniqueness fast path + `taut_rc_cow_clone_slow_abi` fallback), and `taut_rc_drop_reuse` (full Perceus FIP in-place memory reuse loop + `taut_rc_stat_reuse_abi`), allowing sibling `bytes_core.taut` and `list_core.taut` to invoke `rt_rc_ensure_unique` directly inside the same D-26 package.
+    * **`async_core.taut` (5 exports)**: replaces `taut_async_frame_alloc`, `taut_async_frame_alloc_overflow`, `taut_async_yield_create`, `taut_async_take_result`, and cycle-safe 64-hop `taut_async_wait_hint` in `taut_perceus_core.c` (with zero-symbol-drift `TAUT_SKIP_ASYNC` stub).
+    * **`gpu_host_core.taut` (26 exports)**: replaces all 26 `taut_gpu_*` host fallbacks and O(1) branchless IEEE-754 F16/FMA scalar codecs in `taut_portable_core.c`.
+- **Unified Pure-Taut Runtime Linkage Across LLVM AOT & Kova (`crates/taut-llvm/src/kova/driver.rs`)**:
+  - Upgrades `ensure_kova_taut_rt_bridge_objs()` to compile and content-hash cache the exact same verified `taut_rt_core_abi.ll` + host `taut_rt_pal_<os>.ll` alongside a thin `#define TAUT_RT_PURE_TAUT_CORE 1` / `#define TAUT_RT_PURE_TAUT_PAL 1` C bridge (with automatic `TAUT_RT_LEGACY_C_PAL=1` or no-`clang` fallback), eliminating runtime behavioral drift between LLVM AOT and Kova.
+- **Verification Gates**:
+  - `scripts/audit_rt_pal.py` (12/12 OS×Arch `.o` compiles, ASan+UBSan+TSan `live=0`, A/B latency & binary-size parity), `multicore_concurrency_stress_e2e` (`live=0`), and `kova_backend_e2e` (10/10 PASS linking the shared Pure-Taut runtime).
+
+### D-41 · Single-Source MIR Convergence (4-Way Wasm32 D-37 Memory Parity, `Stmt::Phase` Full MIR) & `H15 <= 2,400` Ratchet
+- **Wasm32 Direct Single-Source D-37 Memory MIR Lowering (`crates/taut-wasm/src/wasm_general/mir_lower.rs`)**:
+  - Lowers `MirInst::AddrOfLocal`, `MirInst::MemLoad`, and `MirInst::MemStore` (1/2/4/8-byte signed/unsigned integers, bools, and `f32`/`f64`) directly into Wasm 1.0 MVP linear-memory instructions using entry-allocated 8-byte linear-memory slots for address-taken locals, plus `float_to_int`/`int_to_float` cast builtins.
+  - Extends `d37_single_source_typed_memory_mir_3way_parity` to full **4-way bit-exact parity** (MIR Oracle ↔ Cranelift JIT ↔ LLVM AOT `-O2` ↔ Standalone Wasm32 Direct on V8) with zero Wasm AST fallback.
+- **Completeness Matrix Convergence (`crates/taut-verify/src/completeness.rs`, `docs/completeness-matrix.md`)**:
+  - Promotes `Stmt::Phase` (`MIR Lower` & `MIR M5 Verify`) with a live executable probe (`Stmt` reaches **100.0% = 102/102**) and `MirInst::{AddrOfLocal, MemLoad, MemStore}` (`Wasm Direct` reaches **93.8% = 136/145**), reducing open `PARTIAL` entries from `120` → **`115`** (`0 GAP`).
+- **Top-11 Monolith Decomposition & `H15` Ratchet (`2,500 → 2,400` LOC)**:
+  - Decomposed all 11 workspace `.rs` files exceeding 2,400 lines into cohesive submodules (`dep_kernel_tests.rs`, `tensor_graph_wgsl.rs`, `expand_specialize.rs`, `parser/patterns.rs`, `exprs_call_dispatch.rs`, `exprs_type_check.rs`, `fn_gen_flat.rs`, `lower_interfaces/exprs_call.rs`, `kova/containers.rs`, `part_07_concurrency_and_build.rs`, `part_08_systems_and_l0_loops.rs`) while keeping all `H16` TCB kernel paths intact, and tightened `H15:arch-monolith` in `scripts/audit_hygiene.py` to `<= 2,400` lines.
+
+### D-42 · Mechanized `StateMachine` Ghost-Erasure Bisimulation & Biased-RC Ownership/Promotion Soundness in Lean 4 (11 Theorems, 0 `sorry`)
+- **Extended Core Taut Metatheory (`proofs/lean4/CoreTautSoundness.lean`, `scripts/audit_lean4_soundness.py`)**:
+  - Expands Core Taut's 0-`sorry`, 0-custom-axiom mechanized Lean 4 metatheory from 9 → **11 top-level theorems**, machine-checked live in Lean 4.36.0 (`#print axioms` verifies zero `sorryAx`, zero `Classical.choice`, zero custom axioms):
+    * **`CoreTaut.state_machine_inductive_and_ghost_erasure_soundness`** (0 axioms!): formalizes `StateMachine` inductive invariant preservation across arbitrarily long finite traces AND proves reachability bisimulation (`(∃ g, SMReach sm (r, g)) ↔ ObsReach (EraseSM sm) r`) and projected safety invariant preservation under zero-byte `ghost` erasure.
+    * **`CoreTaut.biased_rc_ownership_and_promotion_soundness`**: formalizes Taut's `D-11`/`D-34` Biased-RC state machine (`Local(owner, n)` / `Promoted(n)` / `Freed`), proving exact-once deallocation (`frees ≤ 1`), absorbing `.freed` terminal state (zero UAF / zero double-free), irreversible promotion monotonicity (promoted handles never revert to non-atomic thread-local RC), and owner-exclusive unique in-place CoW mutation (`mutInPlace tid`).
+- **Upgraded Built-in Vericoding Agent Skills (`skills/taut-*/SKILL.md`, `taut skill`)**:
+  - Updated all 4 embedded agent skills (`taut-core`, `taut-vericoding`, `taut-metaprogramming`, `taut-boundary-audit`) for `v0.6.0` (`D-26` directory packages, `pack_bits`, `quote match_arms`, `@derive(FromRepr, Name)`, `--strict-overflow --mir-verify`, `--export-lean4`, `--backend kova`, and turnkey `taut receipt` + `taut verify-proofs --solver all` + `--validate-lowering` review pipelines).
+
+
 
 
 

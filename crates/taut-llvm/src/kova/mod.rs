@@ -5,6 +5,7 @@
 
 pub mod analysis;
 pub mod calls;
+pub mod containers;
 pub mod driver;
 pub mod ffi_bridge;
 pub mod kbc;
