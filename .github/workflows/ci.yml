@@ -509,8 +509,8 @@ jobs:
   macos-metal-pr:
     needs: [changes]
     if: github.event_name == 'pull_request' && needs.changes.outputs.macos_native == 'true'
-    name: macOS Metal, Runtime & Native Apps (macos-15)
-    runs-on: macos-15
+    name: macOS Metal, Runtime & Native Apps (macos-latest)
+    runs-on: macos-latest
     timeout-minutes: 25
     steps:
       - uses: actions/checkout@v4
@@ -518,9 +518,9 @@ jobs:
         uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
         with:
-          # Share main's warm `rust-tests-macos-15` dev cache so PRs avoid cold-rebuilding 150+ deps
+          # Share main's warm `rust-tests-macos-latest` dev cache so PRs avoid cold-rebuilding 150+ deps
           # and share one profile between `taut` and `taut-rt --lib` (with opt-level=2 hot-path deps).
-          key: rust-tests-macos-15
+          key: rust-tests-macos-latest
       - name: Install Z3 (macOS; Xcode CLT already provides clang & swift)
         env:
           HOMEBREW_NO_AUTO_UPDATE: "1"
@@ -566,8 +566,8 @@ jobs:
 
   rust-tests-macos:
     if: github.event_name != 'pull_request'
-    name: Cargo Workspace & Doc Tests (macos-15)
-    runs-on: macos-15
+    name: Cargo Workspace & Doc Tests (macos-latest)
+    runs-on: macos-latest
     timeout-minutes: 25
     steps:
       - uses: actions/checkout@v4
@@ -577,7 +577,7 @@ jobs:
         uses: taiki-e/install-action@nextest
       - uses: Swatinem/rust-cache@v2
         with:
-          key: rust-tests-macos-15
+          key: rust-tests-macos-latest
       - name: Install missing Z3, LLVM & LLD (macOS)
         run: |
           missing=()
@@ -601,8 +601,8 @@ jobs:
 
   build-release-macos:
     if: github.event_name != 'pull_request'
-    name: Build Release Binaries (macos-15)
-    runs-on: macos-15
+    name: Build Release Binaries (macos-latest)
+    runs-on: macos-latest
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
@@ -610,7 +610,7 @@ jobs:
         uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
         with:
-          key: release-build-macos-15
+          key: release-build-macos-latest
       - name: Build release taut compiler
         run: |
           cargo build --release --bin taut
@@ -618,22 +618,22 @@ jobs:
       - name: Upload release binary
         uses: actions/upload-artifact@v4
         with:
-          name: taut-release-macos-15
+          name: taut-release-macos-latest
           path: target/release/taut
           retention-days: 1
 
   metal-and-stdlib-macos:
     if: github.event_name != 'pull_request'
-    name: Metal Shaders, Stdlib, Benchmarks & Stage-3 Bootstrap (macos-15)
+    name: Metal Shaders, Stdlib, Benchmarks & Stage-3 Bootstrap (macos-latest)
     needs: [build-release-macos]
-    runs-on: macos-15
+    runs-on: macos-latest
     timeout-minutes: 25
     steps:
       - uses: actions/checkout@v4
       - name: Download release binaries
         uses: actions/download-artifact@v4
         with:
-          name: taut-release-macos-15
+          name: taut-release-macos-latest
           path: target/release
       - name: Mark binary executable
         run: chmod +x target/release/taut
@@ -757,9 +757,9 @@ jobs:
 
   ecosystem-apps-and-site-macos:
     if: github.event_name != 'pull_request'
-    name: Ecosystem, Metal/Pure-Taut AI Apps, Polyglot, LSP & Site (macos-15)
+    name: Ecosystem, Metal/Pure-Taut AI Apps, Polyglot, LSP & Site (macos-latest)
     needs: [build-release-macos]
-    runs-on: macos-15
+    runs-on: macos-latest
     timeout-minutes: 25
     steps:
       - uses: actions/checkout@v4
@@ -769,11 +769,11 @@ jobs:
           targets: wasm32-unknown-unknown
       - uses: Swatinem/rust-cache@v2
         with:
-          key: ecosystem-wasm-macos-15
+          key: ecosystem-wasm-macos-latest
       - name: Download release binaries
         uses: actions/download-artifact@v4
         with:
-          name: taut-release-macos-15
+          name: taut-release-macos-latest
           path: target/release
       - name: Mark binary executable
         run: chmod +x target/release/taut
@@ -866,7 +866,7 @@ jobs:
     name: Compile ROCm kernels with HIPRTC
     needs: [changes]
     if: needs.changes.outputs.gpu_rocm == 'true'
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-latest
     timeout-minutes: 20
     permissions:
       contents: read
