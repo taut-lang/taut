@@ -2094,6 +2094,27 @@ impl CheckerCtx {
                     }
                     for f in &r.fields {
                         self.check_type_bounds(&f.ty, f.span);
+                        if let Some(def) = &f.default
+                            && !self.type_depends_on_active_tparam(&f.ty)
+                        {
+                            let actual_ty =
+                                self.infer_expr_type_expected(def, Some(&f.ty), &BTreeMap::new());
+                            if !self.types_compatible(&f.ty, &actual_ty) {
+                                self.diagnostics.push(Diagnostic {
+                                    code: "E0205".into(),
+                                    message: format!(
+                                        "default value for field `{}` of `{}` expects `{}`, found `{}`",
+                                        f.name,
+                                        r.name,
+                                        f.ty.display_name(),
+                                        actual_ty.display_name()
+                                    ),
+                                    span: def.span,
+                                    notes: vec![],
+                                    counterexample: BTreeMap::new(),
+                                });
+                            }
+                        }
                     }
                     self.cur_type_params = prev_tp;
                     self.cur_type_param_bounds = prev_bounds;

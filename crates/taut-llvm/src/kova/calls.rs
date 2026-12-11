@@ -8,7 +8,10 @@ use taut_mir::{BasicBlock, MirFunction, MirInst, MirVal};
 use super::containers::{
     StackArrayPlan, UniquePushLoopPlan, emit_promoted_push_in_loop, emit_stack_array_init_fill,
 };
-use super::validate::{MvsCowInfo, emit_cow_rc_inc, is_non_escaping_readonly_sig};
+use super::validate::{
+    MvsCowInfo, emit_cow_rc_inc, emit_ensure_unique_record, emit_mark_record_shared,
+    is_non_escaping_readonly_sig,
+};
 use super::microkernel::MicrokernelSet;
 use super::types::*;
 
@@ -32,6 +35,9 @@ pub(crate) struct CallEmitCtx<'a> {
     pub(crate) mvs_cow: &'a MvsCowInfo,
     pub(crate) mutated_locals: &'a BTreeSet<String>,
     pub(crate) unique_local_lists: &'a BTreeSet<String>,
+    pub(crate) unique_local_records: &'a BTreeSet<String>,
+    pub(crate) unboxed_scalar_records: &'a BTreeSet<String>,
+    pub(crate) borrowed_flat_loads: &'a BTreeSet<MirVal>,
     pub(crate) flat_pod_enabled: &'a BTreeSet<String>,
     pub(crate) flat_i32_enabled: &'a BTreeSet<String>,
     pub(crate) inline_pod_fields: &'a BTreeMap<MirVal, Vec<MirVal>>,
@@ -72,6 +78,9 @@ pub(crate) fn emit_call_or_method(ctx: &mut CallEmitCtx<'_>, inst: &MirInst) -> 
     let mvs_cow = ctx.mvs_cow;
     let mutated_locals = ctx.mutated_locals;
     let unique_local_lists = ctx.unique_local_lists;
+    let unique_local_records = ctx.unique_local_records;
+    let unboxed_scalar_records = ctx.unboxed_scalar_records;
+    let borrowed_flat_loads = ctx.borrowed_flat_loads;
     let flat_pod_enabled = ctx.flat_pod_enabled;
     let flat_i32_enabled = ctx.flat_i32_enabled;
     let inline_pod_fields = ctx.inline_pod_fields;
@@ -265,17 +274,33 @@ pub(crate) fn emit_call_or_method(ctx: &mut CallEmitCtx<'_>, inst: &MirInst) -> 
                             }
                             if uses_taut_rt
                                 && emitted_tys.get(&args[1]).copied() == Some(KirScalar::Ptr)
-                                && (val_live_local_copy.contains(&args[1])
-                                    || mvs_cow.val_borrowed_extract.contains(&args[1]))
                             {
-                                emit_cow_rc_inc(
-                                    &mut body_out,
-                                    &mut extern_decls,
-                                    &reg_name(args[1]),
-                                    val_ty_names.get(&args[1]).map(String::as_str),
-                                    flat_pod_enabled,
-                                    opts.meta.as_ref(),
-                                );
+                                let vtn = val_ty_names.get(&args[1]).map(String::as_str);
+                                if val_live_local_copy.contains(&args[1])
+                                    || mvs_cow.val_borrowed_extract.contains(&args[1])
+                                {
+                                    emit_cow_rc_inc(
+                                        &mut body_out,
+                                        &mut extern_decls,
+                                        &reg_name(args[1]),
+                                        vtn,
+                                        flat_pod_enabled,
+                                        opts.meta.as_ref(),
+                                    );
+                                }
+                                if !borrowed_flat_loads.contains(&args[1])
+                                    && !inline_pod_fields.contains_key(&args[1])
+                                {
+                                    emit_mark_record_shared(
+                                        &mut body_out,
+                                        &mut next_tmp,
+                                        &reg_name(args[1]),
+                                        vtn,
+                                        layouts,
+                                        unboxed_scalar_records,
+                                        uses_taut_rt,
+                                    );
+                                }
                             }
                             let is_uniq_push = val_local_origin
                                 .get(&args[0])
@@ -694,7 +719,7 @@ pub(crate) fn emit_call_or_method(ctx: &mut CallEmitCtx<'_>, inst: &MirInst) -> 
                                 } else if let Some((ftarget, fname)) = val_field_origin.get(&args[0]) {
                                     let rec_tn = val_ty_names.get(ftarget).map(|s| s.as_str());
                                     let fslot = layouts.field_slot_checked(&f.name, rec_tn, fname)?;
-                                    let base_p = coerce_reg(
+                                    let mut base_p = coerce_reg(
                                         &mut body_out,
                                         &mut next_tmp,
                                         &mut used_bcast,
@@ -702,6 +727,35 @@ pub(crate) fn emit_call_or_method(ctx: &mut CallEmitCtx<'_>, inst: &MirInst) -> 
                                         emitted_tys.get(ftarget).copied().unwrap_or(KirScalar::Ptr),
                                         KirScalar::Ptr,
                                     );
+                                    let parent_uniq = val_local_origin
+                                        .get(ftarget)
+                                        .is_some_and(|ln| unique_local_records.contains(ln));
+                                    if !parent_uniq
+                                        && let Some((nw, ftys)) =
+                                            layouts.record_layout_for_clone(rec_tn, Some(fname))
+                                    {
+                                        let psreg = val_local_origin
+                                            .get(ftarget)
+                                            .and_then(|pln| slot_regs.get(pln))
+                                            .map(|(r, _)| r.as_str());
+                                        base_p = emit_ensure_unique_record(
+                                            &mut body_out,
+                                            &mut extern_decls,
+                                            &mut next_tmp,
+                                            &mut split_counter,
+                                            bb.id.0,
+                                            &base_p,
+                                            nw,
+                                            &ftys,
+                                            None,
+                                            psreg,
+                                            layouts,
+                                            unboxed_scalar_records,
+                                            flat_pod_enabled,
+                                            opts.meta.as_ref(),
+                                            uses_taut_rt,
+                                        );
+                                    }
                                     let off = next_tmp("ioff");
                                     let fptr = next_tmp("ifptr");
                                     let _ = writeln!(body_out, "    {} = const.i64 {}", off, fslot * 8);
@@ -734,11 +788,40 @@ pub(crate) fn emit_call_or_method(ctx: &mut CallEmitCtx<'_>, inst: &MirInst) -> 
                                         let (sreg, _) = slot_regs.get(slot_name).ok_or_else(|| {
                                             format!("Kova backend: unknown inout slot `{}` in `{}`", slot_name, f.name)
                                         })?;
+                                        let slot_tn = local_ty_names
+                                            .get(slot_name)
+                                            .or_else(|| val_ty_names.get(a))
+                                            .map(String::as_str);
+                                        if !unique_local_records.contains(slot_name)
+                                            && layouts.is_known_heap_record(slot_tn, unboxed_scalar_records)
+                                            && let Some((nw, ftys)) =
+                                                layouts.record_layout_for_clone(slot_tn, None)
+                                        {
+                                            let cur = next_tmp("iorec");
+                                            let _ = writeln!(body_out, "    {} = load.ptr<as0> {}, align 8", cur, sreg);
+                                            let _ = emit_ensure_unique_record(
+                                                &mut body_out,
+                                                &mut extern_decls,
+                                                &mut next_tmp,
+                                                &mut split_counter,
+                                                bb.id.0,
+                                                &cur,
+                                                nw,
+                                                &ftys,
+                                                None,
+                                                Some(sreg.as_str()),
+                                                layouts,
+                                                unboxed_scalar_records,
+                                                flat_pod_enabled,
+                                                opts.meta.as_ref(),
+                                                uses_taut_rt,
+                                            );
+                                        }
                                         arg_s.push(sreg.clone());
                                     } else if let Some((ftarget, fname)) = val_field_origin.get(a) {
                                         let rec_tn = val_ty_names.get(ftarget).map(|s| s.as_str());
                                         let fslot = layouts.field_slot_checked(&f.name, rec_tn, fname)?;
-                                        let base_p = coerce_reg(
+                                        let mut base_p = coerce_reg(
                                             &mut body_out,
                                             &mut next_tmp,
                                             &mut used_bcast,
@@ -746,6 +829,35 @@ pub(crate) fn emit_call_or_method(ctx: &mut CallEmitCtx<'_>, inst: &MirInst) -> 
                                             emitted_tys.get(ftarget).copied().unwrap_or(KirScalar::Ptr),
                                             KirScalar::Ptr,
                                         );
+                                        let parent_uniq = val_local_origin
+                                            .get(ftarget)
+                                            .is_some_and(|ln| unique_local_records.contains(ln));
+                                        if !parent_uniq
+                                            && let Some((nw, ftys)) =
+                                                layouts.record_layout_for_clone(rec_tn, Some(fname))
+                                        {
+                                            let psreg = val_local_origin
+                                                .get(ftarget)
+                                                .and_then(|pln| slot_regs.get(pln))
+                                                .map(|(r, _)| r.as_str());
+                                            base_p = emit_ensure_unique_record(
+                                                &mut body_out,
+                                                &mut extern_decls,
+                                                &mut next_tmp,
+                                                &mut split_counter,
+                                                bb.id.0,
+                                                &base_p,
+                                                nw,
+                                                &ftys,
+                                                None,
+                                                psreg,
+                                                layouts,
+                                                unboxed_scalar_records,
+                                                flat_pod_enabled,
+                                                opts.meta.as_ref(),
+                                                uses_taut_rt,
+                                            );
+                                        }
                                         let off = next_tmp("ioff");
                                         let fptr = next_tmp("ifptr");
                                         let _ = writeln!(body_out, "    {} = const.i64 {}", off, fslot * 8);
@@ -756,6 +868,33 @@ pub(crate) fn emit_call_or_method(ctx: &mut CallEmitCtx<'_>, inst: &MirInst) -> 
                                             base_p,
                                             off
                                         );
+                                        let sub_tn = layouts
+                                            .field_type_name(rec_tn, fname)
+                                            .or_else(|| val_ty_names.get(a).cloned());
+                                        if layouts.is_known_heap_record(sub_tn.as_deref(), unboxed_scalar_records)
+                                            && let Some((snw, sftys)) =
+                                                layouts.record_layout_for_clone(sub_tn.as_deref(), None)
+                                        {
+                                            let cur_sub = next_tmp("iosub");
+                                            let _ = writeln!(body_out, "    {} = load.ptr<as0> {}, align 8", cur_sub, fptr);
+                                            let _ = emit_ensure_unique_record(
+                                                &mut body_out,
+                                                &mut extern_decls,
+                                                &mut next_tmp,
+                                                &mut split_counter,
+                                                bb.id.0,
+                                                &cur_sub,
+                                                snw,
+                                                &sftys,
+                                                None,
+                                                Some(fptr.as_str()),
+                                                layouts,
+                                                unboxed_scalar_records,
+                                                flat_pod_enabled,
+                                                opts.meta.as_ref(),
+                                                uses_taut_rt,
+                                            );
+                                        }
                                         arg_s.push(fptr);
                                     } else if let Some(sp) = inout_spill_slots.get(&(*dst, ai)) {
                                         let aty = val_tys.get(a).copied().unwrap_or(KirScalar::I64);
@@ -787,14 +926,28 @@ pub(crate) fn emit_call_or_method(ctx: &mut CallEmitCtx<'_>, inst: &MirInst) -> 
                                         && (val_live_local_copy.contains(a)
                                             || mvs_cow.val_borrowed_extract.contains(a))
                                     {
+                                        let atn = val_ty_names.get(a).map(String::as_str);
                                         emit_cow_rc_inc(
                                             &mut body_out,
                                             &mut extern_decls,
                                             &coerced,
-                                            val_ty_names.get(a).map(String::as_str),
+                                            atn,
                                             flat_pod_enabled,
                                             opts.meta.as_ref(),
                                         );
+                                        if !borrowed_flat_loads.contains(a)
+                                            && !inline_pod_fields.contains_key(a)
+                                        {
+                                            emit_mark_record_shared(
+                                                &mut body_out,
+                                                &mut next_tmp,
+                                                &coerced,
+                                                atn,
+                                                layouts,
+                                                unboxed_scalar_records,
+                                                uses_taut_rt,
+                                            );
+                                        }
                                     }
                                     arg_s.push(coerced);
                                 }
@@ -1324,22 +1477,123 @@ pub(crate) fn emit_call_or_method(ctx: &mut CallEmitCtx<'_>, inst: &MirInst) -> 
                     } => {
                         let rreg = reg_name(*receiver);
                         let mut updated_recv: Option<String> = None;
+                        // MVS Record CoW: if a mutating method (`inout_field` or field-origin
+                        // receiver on a mutating builtin) targets a field of a non-unique record,
+                        // clone the parent record FIRST (also `rc_inc`ing its COW List/Bytes
+                        // fields so `push`/`pop`/`bytes_set` triggers Perceus CoW cleanly!).
+                        let mut cloned_field_parent: Option<String> = None;
+                        if let Some((slot_name, fname)) = inout_field
+                            && !unique_local_records.contains(slot_name)
+                            && let Some((sreg, _)) = slot_regs.get(slot_name)
+                        {
+                            let slot_tn = local_ty_names.get(slot_name).map(String::as_str);
+                            if let Some((nw, ftys)) =
+                                layouts.record_layout_for_clone(slot_tn, Some(fname))
+                            {
+                                let cur = next_tmp("mfrec");
+                                let _ = writeln!(body_out, "    {} = load.ptr<as0> {}, align 8", cur, sreg);
+                                let _ = emit_ensure_unique_record(
+                                    &mut body_out,
+                                    &mut extern_decls,
+                                    &mut next_tmp,
+                                    &mut split_counter,
+                                    bb.id.0,
+                                    &cur,
+                                    nw,
+                                    &ftys,
+                                    None,
+                                    Some(sreg.as_str()),
+                                    layouts,
+                                    unboxed_scalar_records,
+                                    flat_pod_enabled,
+                                    opts.meta.as_ref(),
+                                    uses_taut_rt,
+                                );
+                            }
+                        } else if inout_slot.is_none()
+                            && inout_field.is_none()
+                            && let Some((ftarget, fname)) = val_field_origin.get(receiver)
+                            && !val_local_origin
+                                .get(ftarget)
+                                .is_some_and(|ln| unique_local_records.contains(ln))
+                            && (matches!(
+                                method.as_str(),
+                                "push" | "pop" | "clear" | "bytes_set" | "append"
+                            ) || resolve_method_sig(
+                                sigs,
+                                val_ty_names.get(receiver).map(String::as_str),
+                                method,
+                            )
+                            .is_some_and(|ms| ms.inout_indices.contains(&0)))
+                        {
+                            let rec_tn = val_ty_names.get(ftarget).map(String::as_str);
+                            if let Some((nw, ftys)) =
+                                layouts.record_layout_for_clone(rec_tn, Some(fname))
+                            {
+                                let base_p = coerce_reg(
+                                    &mut body_out,
+                                    &mut next_tmp,
+                                    &mut used_bcast,
+                                    reg_name(*ftarget),
+                                    emitted_tys.get(ftarget).copied().unwrap_or(KirScalar::Ptr),
+                                    KirScalar::Ptr,
+                                );
+                                let psreg = val_local_origin
+                                    .get(ftarget)
+                                    .and_then(|pln| slot_regs.get(pln))
+                                    .map(|(r, _)| r.as_str());
+                                let uniq = emit_ensure_unique_record(
+                                    &mut body_out,
+                                    &mut extern_decls,
+                                    &mut next_tmp,
+                                    &mut split_counter,
+                                    bb.id.0,
+                                    &base_p,
+                                    nw,
+                                    &ftys,
+                                    None,
+                                    psreg,
+                                    layouts,
+                                    unboxed_scalar_records,
+                                    flat_pod_enabled,
+                                    opts.meta.as_ref(),
+                                    uses_taut_rt,
+                                );
+                                cloned_field_parent = Some(uniq);
+                            }
+                        }
 
                         if method == "push" && args.len() == 1 {
                             let recv_tn = val_ty_names.get(receiver).map(String::as_str);
                             if uses_taut_rt
                                 && emitted_tys.get(&args[0]).copied() == Some(KirScalar::Ptr)
-                                && (val_live_local_copy.contains(&args[0])
-                                    || mvs_cow.val_borrowed_extract.contains(&args[0]))
                             {
-                                emit_cow_rc_inc(
-                                    &mut body_out,
-                                    &mut extern_decls,
-                                    &reg_name(args[0]),
-                                    val_ty_names.get(&args[0]).map(String::as_str),
-                                    flat_pod_enabled,
-                                    opts.meta.as_ref(),
-                                );
+                                let vtn = val_ty_names.get(&args[0]).map(String::as_str);
+                                if val_live_local_copy.contains(&args[0])
+                                    || mvs_cow.val_borrowed_extract.contains(&args[0])
+                                {
+                                    emit_cow_rc_inc(
+                                        &mut body_out,
+                                        &mut extern_decls,
+                                        &reg_name(args[0]),
+                                        vtn,
+                                        flat_pod_enabled,
+                                        opts.meta.as_ref(),
+                                    );
+                                }
+                                if !borrowed_flat_loads.contains(&args[0])
+                                    && !inline_pod_fields.contains_key(&args[0])
+                                {
+                                    emit_mark_record_shared(
+                                        &mut body_out,
+                                        &mut next_tmp,
+                                        &reg_name(args[0]),
+                                        vtn,
+                                        layouts,
+                                        unboxed_scalar_records,
+                                        uses_taut_rt,
+                                    );
+                                }
                             }
                             if let Some(&(hdr_bb, li)) = push_loops.push_sites.get(&(bb.id, ii))
                                 && let Some(ploop) = push_loops.by_hdr.get(&hdr_bb)
@@ -1684,6 +1938,35 @@ pub(crate) fn emit_call_or_method(ctx: &mut CallEmitCtx<'_>, inst: &MirInst) -> 
                                     let (sreg, _) = slot_regs.get(slot_name).ok_or_else(|| {
                                         format!("Kova backend: unknown inout_slot `{}`", slot_name)
                                     })?;
+                                    let slot_tn = local_ty_names
+                                        .get(slot_name)
+                                        .or_else(|| val_ty_names.get(receiver))
+                                        .map(String::as_str);
+                                    if !unique_local_records.contains(slot_name)
+                                        && layouts.is_known_heap_record(slot_tn, unboxed_scalar_records)
+                                        && let Some((nw, ftys)) =
+                                            layouts.record_layout_for_clone(slot_tn, None)
+                                    {
+                                        let cur = next_tmp("msrec");
+                                        let _ = writeln!(body_out, "    {} = load.ptr<as0> {}, align 8", cur, sreg);
+                                        let _ = emit_ensure_unique_record(
+                                            &mut body_out,
+                                            &mut extern_decls,
+                                            &mut next_tmp,
+                                            &mut split_counter,
+                                            bb.id.0,
+                                            &cur,
+                                            nw,
+                                            &ftys,
+                                            None,
+                                            Some(sreg.as_str()),
+                                            layouts,
+                                            unboxed_scalar_records,
+                                            flat_pod_enabled,
+                                            opts.meta.as_ref(),
+                                            uses_taut_rt,
+                                        );
+                                    }
                                     call_args.push(sreg.clone());
                                 } else if let Some((slot_name, fname)) = inout_field {
                                     let (sreg, _) = slot_regs.get(slot_name).ok_or_else(|| {
@@ -1697,22 +1980,80 @@ pub(crate) fn emit_call_or_method(ctx: &mut CallEmitCtx<'_>, inst: &MirInst) -> 
                                     let _ = writeln!(body_out, "    {} = load.ptr<as0> {}, align 8", rec_p, sreg);
                                     let _ = writeln!(body_out, "    {} = const.i64 {}", foff, fslot * 8);
                                     let _ = writeln!(body_out, "    {} = ptr_add.ptr<as0> {}, {}", fptr, rec_p, foff);
+                                    let sub_tn = layouts
+                                        .field_type_name(slot_tn, fname)
+                                        .or_else(|| val_ty_names.get(receiver).cloned());
+                                    if layouts.is_known_heap_record(sub_tn.as_deref(), unboxed_scalar_records)
+                                        && let Some((snw, sftys)) =
+                                            layouts.record_layout_for_clone(sub_tn.as_deref(), None)
+                                    {
+                                        let cur_sub = next_tmp("msub");
+                                        let _ = writeln!(body_out, "    {} = load.ptr<as0> {}, align 8", cur_sub, fptr);
+                                        let _ = emit_ensure_unique_record(
+                                            &mut body_out,
+                                            &mut extern_decls,
+                                            &mut next_tmp,
+                                            &mut split_counter,
+                                            bb.id.0,
+                                            &cur_sub,
+                                            snw,
+                                            &sftys,
+                                            None,
+                                            Some(fptr.as_str()),
+                                            layouts,
+                                            unboxed_scalar_records,
+                                            flat_pod_enabled,
+                                            opts.meta.as_ref(),
+                                            uses_taut_rt,
+                                        );
+                                    }
                                     call_args.push(fptr);
                                 } else if let Some((ftarget, fname)) = val_field_origin.get(receiver) {
                                     let rec_tn = val_ty_names.get(ftarget).map(|s| s.as_str());
                                     let fslot = layouts.field_slot_checked(&f.name, rec_tn, fname)?;
-                                    let base_p = coerce_reg(
-                                        &mut body_out,
-                                        &mut next_tmp,
-                                        &mut used_bcast,
-                                        reg_name(*ftarget),
-                                        emitted_tys.get(ftarget).copied().unwrap_or(KirScalar::Ptr),
-                                        KirScalar::Ptr,
-                                    );
+                                    let base_p = if let Some(ref cp) = cloned_field_parent {
+                                        cp.clone()
+                                    } else {
+                                        coerce_reg(
+                                            &mut body_out,
+                                            &mut next_tmp,
+                                            &mut used_bcast,
+                                            reg_name(*ftarget),
+                                            emitted_tys.get(ftarget).copied().unwrap_or(KirScalar::Ptr),
+                                            KirScalar::Ptr,
+                                        )
+                                    };
                                     let off = next_tmp("ioff");
                                     let fptr = next_tmp("ifptr");
                                     let _ = writeln!(body_out, "    {} = const.i64 {}", off, fslot * 8);
                                     let _ = writeln!(body_out, "    {} = ptr_add.ptr<as0> {}, {}", fptr, base_p, off);
+                                    let sub_tn = layouts
+                                        .field_type_name(rec_tn, fname)
+                                        .or_else(|| val_ty_names.get(receiver).cloned());
+                                    if layouts.is_known_heap_record(sub_tn.as_deref(), unboxed_scalar_records)
+                                        && let Some((snw, sftys)) =
+                                            layouts.record_layout_for_clone(sub_tn.as_deref(), None)
+                                    {
+                                        let cur_sub = next_tmp("msub");
+                                        let _ = writeln!(body_out, "    {} = load.ptr<as0> {}, align 8", cur_sub, fptr);
+                                        let _ = emit_ensure_unique_record(
+                                            &mut body_out,
+                                            &mut extern_decls,
+                                            &mut next_tmp,
+                                            &mut split_counter,
+                                            bb.id.0,
+                                            &cur_sub,
+                                            snw,
+                                            &sftys,
+                                            None,
+                                            Some(fptr.as_str()),
+                                            layouts,
+                                            unboxed_scalar_records,
+                                            flat_pod_enabled,
+                                            opts.meta.as_ref(),
+                                            uses_taut_rt,
+                                        );
+                                    }
                                     call_args.push(fptr);
                                 } else {
                                     call_args.push(rreg.clone());
@@ -1726,6 +2067,11 @@ pub(crate) fn emit_call_or_method(ctx: &mut CallEmitCtx<'_>, inst: &MirInst) -> 
                                         || mvs_cow.val_borrowed_extract.contains(receiver))
                                 {
                                     emit_cow_rc_inc(&mut body_out, &mut extern_decls, &rco, recv_tn, flat_pod_enabled, opts.meta.as_ref());
+                                    if !borrowed_flat_loads.contains(receiver)
+                                        && !inline_pod_fields.contains_key(receiver)
+                                    {
+                                        emit_mark_record_shared(&mut body_out, &mut next_tmp, &rco, recv_tn, layouts, unboxed_scalar_records, uses_taut_rt);
+                                    }
                                 }
                                 call_args.push(rco);
                             }
@@ -1739,14 +2085,28 @@ pub(crate) fn emit_call_or_method(ctx: &mut CallEmitCtx<'_>, inst: &MirInst) -> 
                                     && (val_live_local_copy.contains(a)
                                         || mvs_cow.val_borrowed_extract.contains(a))
                                 {
+                                    let atn = val_ty_names.get(a).map(String::as_str);
                                     emit_cow_rc_inc(
                                         &mut body_out,
                                         &mut extern_decls,
                                         &aco,
-                                        val_ty_names.get(a).map(String::as_str),
+                                        atn,
                                         flat_pod_enabled,
                                         opts.meta.as_ref(),
                                     );
+                                    if !borrowed_flat_loads.contains(a)
+                                        && !inline_pod_fields.contains_key(a)
+                                    {
+                                        emit_mark_record_shared(
+                                            &mut body_out,
+                                            &mut next_tmp,
+                                            &aco,
+                                            atn,
+                                            layouts,
+                                            unboxed_scalar_records,
+                                            uses_taut_rt,
+                                        );
+                                    }
                                 }
                                 call_args.push(aco);
                             }
@@ -1793,14 +2153,18 @@ pub(crate) fn emit_call_or_method(ctx: &mut CallEmitCtx<'_>, inst: &MirInst) -> 
                             } else if let Some((ftarget, fname)) = val_field_origin.get(receiver) {
                                 let rec_tn = val_ty_names.get(ftarget).map(|s| s.as_str());
                                 let fslot = layouts.field_slot_checked(&f.name, rec_tn, fname)?;
-                                let base_p = coerce_reg(
-                                    &mut body_out,
-                                    &mut next_tmp,
-                                    &mut used_bcast,
-                                    reg_name(*ftarget),
-                                    emitted_tys.get(ftarget).copied().unwrap_or(KirScalar::Ptr),
-                                    KirScalar::Ptr,
-                                );
+                                let base_p = if let Some(ref cp) = cloned_field_parent {
+                                    cp.clone()
+                                } else {
+                                    coerce_reg(
+                                        &mut body_out,
+                                        &mut next_tmp,
+                                        &mut used_bcast,
+                                        reg_name(*ftarget),
+                                        emitted_tys.get(ftarget).copied().unwrap_or(KirScalar::Ptr),
+                                        KirScalar::Ptr,
+                                    )
+                                };
                                 let off = next_tmp("ioff");
                                 let fptr = next_tmp("ifptr");
                                 let _ = writeln!(body_out, "    {} = const.i64 {}", off, fslot * 8);

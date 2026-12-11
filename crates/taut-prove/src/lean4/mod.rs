@@ -1170,7 +1170,7 @@ fn collect_block_call_deps(
         .is_none_or(|t| collect_expr_call_deps(t, known_globals, overloaded, &cur_locals, deps))
 }
 
-fn collect_type_named_refs(ty: &TypeExpr, out: &mut BTreeSet<String>) {
+pub(super) fn collect_type_named_refs(ty: &TypeExpr, out: &mut BTreeSet<String>) {
     match ty {
         TypeExpr::Named { name, args, .. } => {
             let short = name.rsplit('.').next().unwrap_or(name.as_str());
@@ -1612,7 +1612,24 @@ pub fn export_program_to_lean4(program: &Program, module_name: &str) -> Lean4Exp
         }
     }
 
-    // 1. Export scalar constants & refined type aliases (skipping unrelated imported `std/` decls)
+    // Pre-collect exportable functions & pure `impl` methods so transitive type dependencies
+    // (including imported `std/` records/enums/aliases like `Handle`) are emitted before use.
+    let (fn_entries, overloaded_names) = pkg_export::collect_package_export_fns(
+        program,
+        &exported_layer3_names,
+        &is_imported_std_fid,
+    );
+    let needed_types =
+        pkg_export::collect_referenced_type_closure(program, &fn_entries, &is_imported_std_fid);
+    let should_emit_type = |name: &str, fid: u32| -> bool {
+        if !is_imported_std_fid(fid) {
+            return true;
+        }
+        pkg_export::type_in_closure(name, &needed_types)
+            && !pkg_export::is_lean4_prelude_builtin_type(name)
+    };
+
+    // 1. Export scalar constants & refined type aliases (including transitively referenced `std/` types)
     for item in &program.items {
         if let Item::Const(c) = item {
             if c.is_mutable_static()
@@ -1647,7 +1664,8 @@ pub fn export_program_to_lean4(program: &Program, module_name: &str) -> Lean4Exp
     }
     for item in &program.items {
         if let Item::TypeAlias(ta) = item {
-            if is_imported_std_fid(ta.span.file_id) || !emitted_types.insert(ta.name.clone()) {
+            if !should_emit_type(&ta.name, ta.span.file_id) || !emitted_types.insert(ta.name.clone())
+            {
                 continue;
             }
             let lname = sanitize_lean_ident(&ta.name);
@@ -1670,7 +1688,8 @@ pub fn export_program_to_lean4(program: &Program, module_name: &str) -> Lean4Exp
     // 2. Export enums as Lean 4 inductive types BEFORE structures so record fields can reference them.
     for item in &program.items {
         if let Item::Enum(en) = item {
-            if is_imported_std_fid(en.span.file_id) || !emitted_types.insert(en.name.clone()) {
+            if !should_emit_type(&en.name, en.span.file_id) || !emitted_types.insert(en.name.clone())
+            {
                 continue;
             }
             let ename = sanitize_lean_ident(&en.name);
@@ -1729,7 +1748,9 @@ pub fn export_program_to_lean4(program: &Program, module_name: &str) -> Lean4Exp
     let mut rec_index: BTreeMap<String, usize> = BTreeMap::new();
     for item in &program.items {
         if let Item::Record(rec) = item {
-            if is_imported_std_fid(rec.span.file_id) || !emitted_types.insert(rec.name.clone()) {
+            if !should_emit_type(&rec.name, rec.span.file_id)
+                || !emitted_types.insert(rec.name.clone())
+            {
                 continue;
             }
             let idx = records.len();
@@ -1819,14 +1840,8 @@ pub fn export_program_to_lean4(program: &Program, module_name: &str) -> Lean4Exp
         lean.push('\n');
     }
 
-    // 4. Collect pure function & `impl` method candidates across all user package files
-    //    (disambiguating both multi-arity overloads and cross-package collisions), run
-    //    dependency-closed fixed-point pruning, and emit in topological order.
-    let (fn_entries, overloaded_names) = pkg_export::collect_package_export_fns(
-        program,
-        &exported_layer3_names,
-        &is_imported_std_fid,
-    );
+    // 4. Run dependency-closed fixed-point pruning on pre-collected package `fn` & `impl` methods
+    //    and emit in topological order.
     let fn_list: Vec<&FnDecl> = fn_entries.iter().map(|e| &e.decl).collect();
     let fn_keys: Vec<String> = fn_entries.iter().map(|e| e.key.clone()).collect();
     let fn_index: BTreeMap<String, usize> = fn_keys

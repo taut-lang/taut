@@ -975,6 +975,13 @@ impl CheckerCtx {
         for (fname, fexpr) in provided {
             field_exprs.insert(fname.clone(), fexpr.clone());
         }
+        for f in &rec.fields {
+            if !field_exprs.contains_key(&f.name)
+                && let Some(def) = &f.default
+            {
+                field_exprs.insert(f.name.clone(), def.clone());
+            }
+        }
 
         for f in &rec.fields {
             let Some(val_expr) = field_exprs.get(&f.name) else {
@@ -1108,6 +1115,7 @@ impl CheckerCtx {
                     let n = elems.len() as i64;
                     local_env.set_int(format!("len({})", f.name), AbsInt::exact(n as i128));
                     local_env.set_int(format!("__len__{}", f.name), AbsInt::exact(n as i128));
+                    local_vars.insert(format!("__len__{}", f.name));
                     local_premises.push((
                         Expr {
                             kind: ExprKind::Binary {

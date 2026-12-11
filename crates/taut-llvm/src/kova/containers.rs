@@ -9,7 +9,7 @@ use super::analysis::*;
 use super::ssa_opt::*;
 use super::microkernel::MicrokernelSet;
 use super::types::*;
-use super::validate::MvsCowInfo;
+use super::validate::{MvsCowInfo, emit_mark_record_shared};
 
 pub(crate) struct ContainerEmitCtx<'a> {
     pub(crate) f: &'a MirFunction,
@@ -26,6 +26,7 @@ pub(crate) struct ContainerEmitCtx<'a> {
     pub(crate) mvs_cow: &'a MvsCowInfo,
     pub(crate) len_mutated_locals: &'a BTreeSet<String>,
     pub(crate) unique_local_lists: &'a BTreeSet<String>,
+    pub(crate) unboxed_scalar_records: &'a BTreeSet<String>,
     pub(crate) flat_pod_enabled: &'a BTreeSet<String>,
     pub(crate) flat_i32_enabled: &'a BTreeSet<String>,
     pub(crate) inline_pod_plan: &'a InlinePodPlan,
@@ -74,7 +75,7 @@ pub(crate) fn emit_container_inst(ctx: &mut ContainerEmitCtx<'_>, inst: &MirInst
     let mut next_tmp = |p: &str| (ctx.next_tmp)(p);
     let split_counter = &mut *ctx.split_counter;
     let used_bcast = &mut *ctx.used_bcast;
-    let _ = (layouts, val_tys, val_live_local_copy, mvs_cow, inline_pod_plan, val_local_origin);
+    let _ = (val_tys, val_live_local_copy, mvs_cow, inline_pod_plan, val_local_origin);
     match inst {
         MirInst::AllocList { dst, elems } => {
             if let Some((lname, spec)) = stack_arrays.init_allocs.get(dst) {
@@ -174,10 +175,16 @@ pub(crate) fn emit_container_inst(ctx: &mut ContainerEmitCtx<'_>, inst: &MirInst
                     let nxt = next_tmp("lst");
                     match ety {
                         KirScalar::Ptr => {
-                            if uses_taut_rt
-                                && (val_live_local_copy.contains(ev) || mvs_cow.val_borrowed_extract.contains(ev))
-                            {
-                                emit_cow_rc_inc(body_out, extern_decls, &reg_name(*ev), val_ty_names.get(ev).map(String::as_str), &flat_pod_enabled, opts.meta.as_ref());
+                            if uses_taut_rt {
+                                let etn = val_ty_names.get(ev).map(String::as_str);
+                                if val_live_local_copy.contains(ev) || mvs_cow.val_borrowed_extract.contains(ev) {
+                                    emit_cow_rc_inc(body_out, extern_decls, &reg_name(*ev), etn, &flat_pod_enabled, opts.meta.as_ref());
+                                }
+                                if !borrowed_flat_loads.contains(ev)
+                                    && !inline_pod_plan.inline_alloc_fields.contains_key(ev)
+                                {
+                                    emit_mark_record_shared(body_out, &mut next_tmp, &reg_name(*ev), etn, layouts, ctx.unboxed_scalar_records, uses_taut_rt);
+                                }
                             }
                             let mk = microkernels.require("__kova_mk_list_push_ptr");
                             let _ = writeln!(
@@ -544,12 +551,18 @@ pub(crate) fn emit_container_inst(ctx: &mut ContainerEmitCtx<'_>, inst: &MirInst
             let target_tn = local_ty_names.get(target).map(String::as_str);
             let len_is_inv = !len_mutated_locals.contains(target);
             let is_unique_owned = unique_local_lists.contains(target);
-            if uses_taut_rt
-                && vty == KirScalar::Ptr
-                && !val_local_origin.get(val).is_some_and(|s| s.starts_with("__mir_rmw_"))
-                && (val_live_local_copy.contains(val) || mvs_cow.val_borrowed_extract.contains(val))
-            {
-                emit_cow_rc_inc(body_out, extern_decls, &reg_name(*val), val_ty_names.get(val).map(String::as_str), &flat_pod_enabled, opts.meta.as_ref());
+            if uses_taut_rt && vty == KirScalar::Ptr {
+                let vtn = val_ty_names.get(val).map(String::as_str);
+                if !val_local_origin.get(val).is_some_and(|s| s.starts_with("__mir_rmw_"))
+                    && (val_live_local_copy.contains(val) || mvs_cow.val_borrowed_extract.contains(val))
+                {
+                    emit_cow_rc_inc(body_out, extern_decls, &reg_name(*val), vtn, &flat_pod_enabled, opts.meta.as_ref());
+                }
+                if !borrowed_flat_loads.contains(val)
+                    && !inline_pod_plan.inline_alloc_fields.contains_key(val)
+                {
+                    emit_mark_record_shared(body_out, &mut next_tmp, &reg_name(*val), vtn, layouts, ctx.unboxed_scalar_records, uses_taut_rt);
+                }
             }
             if let Some(nwords) = flat_pod_list_words_if_enabled(
                 target_tn,

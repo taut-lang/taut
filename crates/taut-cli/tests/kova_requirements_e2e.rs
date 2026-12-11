@@ -926,3 +926,467 @@ pure fn bad_slice(xs List[Int]) Slice[Int] {
 
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn kova_pr220_lean4_export_std_arena_handle_and_transitive_types() {
+    let dir = temp_dir("pr220_lean4_handle");
+
+    // Case A: Imports `std.collections` (which has `@derive(Eq, Hash) pub record Handle`), without
+    // referencing `Handle` in user code -> synthetic `Handle_eq` MUST NOT leak into TautSpec.lean!
+    let case_a = dir.join("case_a.taut");
+    fs::write(
+        &case_a,
+        r#"
+import std.collections
+
+pub pure fn inc_safe(x Int) Int
+    requires x >= 0 && x <= 100
+    ensures result == x + 1
+{
+    x + 1
+}
+"#,
+    )
+    .expect("write case_a.taut");
+    let out_a = dir.join("lean_a");
+    let cmd_a = Command::new(taut_bin())
+        .args([
+            "check",
+            case_a.to_str().unwrap(),
+            "--export-lean4",
+            out_a.to_str().unwrap(),
+        ])
+        .output()
+        .expect("export lean4 case_a");
+    assert!(
+        cmd_a.status.success(),
+        "case_a --export-lean4 failed:\n{}\n{}",
+        String::from_utf8_lossy(&cmd_a.stdout),
+        String::from_utf8_lossy(&cmd_a.stderr)
+    );
+    let spec_a = fs::read_to_string(out_a.join("TautSpec.lean")).expect("read case_a TautSpec.lean");
+    assert!(
+        !spec_a.contains("def Handle_eq"),
+        "stdlib @derive(Eq) for unused Handle must NOT leak into TautSpec.lean:\n{}",
+        spec_a
+    );
+
+    // Case B: User pure function & record explicitly reference imported `std.collections.Handle`
+    // -> `structure Handle` MUST be automatically emitted before any user decl referencing it!
+    let case_b = dir.join("case_b.taut");
+    fs::write(
+        &case_b,
+        r#"
+import std.collections.{Handle}
+
+pub record NodeRef {
+    h Handle
+    tag Int
+}
+
+pub pure fn node_idx(n NodeRef) Int
+    requires n.h.index >= 0 && n.h.index <= 1000
+    ensures result == n.h.index + 1
+{
+    n.h.index + 1
+}
+"#,
+    )
+    .expect("write case_b.taut");
+    let out_b = dir.join("lean_b");
+    let cmd_b = Command::new(taut_bin())
+        .args([
+            "check",
+            case_b.to_str().unwrap(),
+            "--export-lean4",
+            out_b.to_str().unwrap(),
+        ])
+        .output()
+        .expect("export lean4 case_b");
+    assert!(
+        cmd_b.status.success(),
+        "case_b --export-lean4 failed:\n{}\n{}",
+        String::from_utf8_lossy(&cmd_b.stdout),
+        String::from_utf8_lossy(&cmd_b.stderr)
+    );
+    let spec_b = fs::read_to_string(out_b.join("TautSpec.lean")).expect("read case_b TautSpec.lean");
+    let pos_handle = spec_b
+        .find("structure Handle where")
+        .unwrap_or_else(|| panic!("expected `structure Handle where` in TautSpec.lean:\n{}", spec_b));
+    let pos_noderef = spec_b
+        .find("structure NodeRef where")
+        .unwrap_or_else(|| panic!("expected `structure NodeRef where` in TautSpec.lean:\n{}", spec_b));
+    assert!(
+        pos_handle < pos_noderef,
+        "structure Handle must be emitted BEFORE structure NodeRef:\n{}",
+        spec_b
+    );
+
+    // If Lean 4 is installed locally, machine-check BOTH exported TautSpec.lean files!
+    if Command::new("lean").arg("--version").output().is_ok_and(|o| o.status.success()) {
+        for (label, path) in [
+            ("case_a", out_a.join("TautSpec.lean")),
+            ("case_b", out_b.join("TautSpec.lean")),
+        ] {
+            let lchk = Command::new("lean").arg(&path).output().expect("run lean");
+            assert!(
+                lchk.status.success(),
+                "lean4 machine-check failed for {}:\n{}\n{}",
+                label,
+                String::from_utf8_lossy(&lchk.stdout),
+                String::from_utf8_lossy(&lchk.stderr)
+            );
+        }
+    }
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn kova_pr220_record_default_fields_verified_and_parity_across_all_backends() {
+    let dir = temp_dir("pr220_rec_defaults");
+    let ok_path = dir.join("rec_defaults.taut");
+    let ok_src = r#"
+pub record VRegInfo {
+    id Int
+    reg_num Int = -1
+    inlined_sites List[Int] = []
+    active Bool = true
+    label Text = "unassigned"
+    weight Float = -2.5
+} where reg_num >= -1
+
+pub pure fn make_default_vreg(id Int) VRegInfo
+    ensures result.id == id && result.reg_num == -1 && len(result.inlined_sites) == 0
+{
+    VRegInfo { id = id }
+}
+
+pub fn main() Int {
+    var v = make_default_vreg(7)
+    let before_len = len(v.inlined_sites)
+    v.inlined_sites.push(42)
+    v.inlined_sites.push(58)
+    let after_len = len(v.inlined_sites)
+    let site_sum = v.inlined_sites[0] + v.inlined_sites[1]
+    let lbl_ok = if v.label == "unassigned" && v.active && v.weight < -2.0 { 1000 } else { 0 }
+    // Expected: id(7) + reg_num(-1) + before_len(0) + after_len(2) + site_sum(100) + lbl_ok(1000) = 1108
+    let ans = v.id + v.reg_num + before_len + after_len + site_sum + lbl_ok
+    print(ans)
+    ans
+}
+"#;
+    fs::write(&ok_path, ok_src).expect("write rec_defaults.taut");
+
+    // 1. Verifier MUST prove `ensures result.reg_num == -1 && len(result.inlined_sites) == 0`
+    //    AND `where reg_num >= -1`!
+    let chk = Command::new(taut_bin())
+        .args(["check", ok_path.to_str().unwrap()])
+        .output()
+        .expect("check rec_defaults");
+    assert!(
+        chk.status.success(),
+        "rec_defaults verification failed:\n{}\n{}",
+        String::from_utf8_lossy(&chk.stdout),
+        String::from_utf8_lossy(&chk.stderr)
+    );
+
+    // 2. Exact parity across MIR, JIT, and LLVM AOT (with live_objects=0)!
+    for backend in ["mir", "jit", "aot"] {
+        let out = Command::new(taut_bin())
+            .args(["run", "--backend", backend, ok_path.to_str().unwrap()])
+            .output()
+            .expect("run rec_defaults");
+        assert!(
+            out.status.success(),
+            "backend `{}` failed on rec_defaults:\n{}\n{}",
+            backend,
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        assert!(
+            stdout.contains("1108"),
+            "backend `{}` wrong output (expected 1108):\n{}",
+            backend,
+            stdout
+        );
+        if backend == "aot" {
+            assert!(
+                stdout.contains("live_objects=0"),
+                "LLVM AOT leaked objects:\n{}",
+                stdout
+            );
+        }
+    }
+
+    // 3. Exact parity on Kova native backend!
+    if taut_llvm::kova::find_kova_binary().is_ok() {
+        let kova_bin = dir.join("rec_defaults_kova");
+        let bout = Command::new(taut_bin())
+            .args([
+                "build",
+                ok_path.to_str().unwrap(),
+                "--backend",
+                "kova",
+                "-o",
+                kova_bin.to_str().unwrap(),
+            ])
+            .output()
+            .expect("build kova rec_defaults");
+        assert!(
+            bout.status.success(),
+            "Kova build failed on rec_defaults:\n{}\n{}",
+            String::from_utf8_lossy(&bout.stdout),
+            String::from_utf8_lossy(&bout.stderr)
+        );
+        let run = Command::new(&kova_bin).output().expect("exec kova rec_defaults");
+        assert!(run.status.success());
+        let kout = String::from_utf8_lossy(&run.stdout);
+        assert!(
+            kout.contains("1108"),
+            "Kova rec_defaults mismatch (expected 1108):\n{}",
+            kout
+        );
+    }
+
+    // 4. Fail-Closed negative test: bad default violating record `where` invariant MUST fail `taut check`!
+    let bad_path = dir.join("rec_defaults_bad.taut");
+    fs::write(
+        &bad_path,
+        r#"
+record PositiveRec {
+    x Int = -5
+} where x >= 0
+
+pub fn bad() PositiveRec {
+    PositiveRec {}
+}
+"#,
+    )
+    .expect("write rec_defaults_bad.taut");
+    let bad_chk = Command::new(taut_bin())
+        .args(["check", bad_path.to_str().unwrap()])
+        .output()
+        .expect("check rec_defaults_bad");
+    assert!(
+        !bad_chk.status.success(),
+        "Record literal using a default value violating `where` invariant MUST fail check!\n{}",
+        String::from_utf8_lossy(&bad_chk.stdout)
+    );
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn kova_pr220_record_mvs_cow_nested_list_inout_and_unique_loop_zero_alloc() {
+    let dir = temp_dir("pr220_rec_mvs");
+    let src_path = dir.join("rec_mvs.taut");
+    let kir_path = dir.join("rec_mvs.kir");
+    let src = r#"
+pub record Inner {
+    x Int
+}
+
+impl Inner {
+    pub fn bump(inout self, delta Int) {
+        self.x += delta
+    }
+}
+
+pub record FuncItem {
+    name Text
+    score Int
+    tags List[Int]
+    sub Inner
+}
+
+pub record ModItem {
+    funcs List[FuncItem]
+}
+
+fn bump_func(inout f FuncItem) {
+    f.score += 100
+    f.tags.push(77)
+}
+
+fn sneaky_inout(inout f FuncItem) Int {
+    let snap = f
+    f.score = 777
+    snap.score
+}
+
+pure fn hot_unique_loop(n Int) Int
+    requires n >= 0 && n <= 1000
+{
+    var st = Inner { x = 0 }
+    var i = 0
+    while i < n {
+        st.x += 1
+        i += 1
+    }
+    st.x
+}
+
+pub fn main() Int {
+    // 1. Exact Kova thinlto repro: extract record from nested List[ModItem] -> funcs[j], mutate fields + nested List
+    let f0 = FuncItem { name = "orig", score = 10, tags = [1, 2], sub = Inner { x = 5 } }
+    let m0 = ModItem { funcs = [f0] }
+    var mods List[ModItem] = [m0]
+    var copy_f = mods[0].funcs[0]
+    copy_f.name = "renamed"
+    copy_f.score = 99
+    copy_f.tags.push(99)
+    copy_f.sub.bump(20)
+    let c1 = if mods[0].funcs[0].name == "orig"
+        && mods[0].funcs[0].score == 10
+        && len(mods[0].funcs[0].tags) == 2
+        && mods[0].funcs[0].sub.x == 5
+        && copy_f.name == "renamed"
+        && copy_f.score == 99
+        && len(copy_f.tags) == 3
+        && copy_f.sub.x == 25
+    { 1 } else { 0 }
+
+    // 2. Local record copy + inout free function mutation
+    var r1 = FuncItem { name = "a", score = 10, tags = [3], sub = Inner { x = 1 } }
+    var r2 = r1
+    bump_func(r2)
+    let c2 = if r1.score == 10 && len(r1.tags) == 1 && r2.score == 110 && len(r2.tags) == 2 {
+        10
+    } else {
+        0
+    }
+
+    // 3. Sneaky inout function that snapshots `self` internally before mutating
+    var r3 = FuncItem { name = "b", score = 42, tags = [8], sub = Inner { x = 2 } }
+    let old_s = sneaky_inout(r3)
+    let c3 = if old_s == 42 && r3.score == 777 { 100 } else { 0 }
+
+    // 4. Record mutated & pushed into a list on every loop iteration (must keep distinct snapshots!)
+    var st = Inner { x = 0 }
+    var hist List[Inner] = []
+    var i = 0
+    while i < 4 {
+        st.x += 1
+        hist.push(st)
+        i += 1
+    }
+    let c4 = if hist[0].x == 1 && hist[1].x == 2 && hist[2].x == 3 && hist[3].x == 4 {
+        1000
+    } else {
+        0
+    }
+
+    // 5. Aliased record extracted from nested List mutated 5,000 times in a loop:
+    //    MUST clone ONCE on iteration 0 (`O(N)` total time, zero `O(N^2)` CoW blowup) while keeping `mods[0].funcs[0]` untouched!
+    var loop_f = mods[0].funcs[0]
+    var k = 0
+    while k < 5000 {
+        loop_f.tags.push(k)
+        k += 1
+    }
+    let c_loop_alias = if len(mods[0].funcs[0].tags) == 2 && len(loop_f.tags) == 5002 && loop_f.tags[5001] == 4999 {
+        100000
+    } else {
+        0
+    }
+
+    // 6. Local List copy MVS CoW (`var lb = la; la[0] = 99` must leave `lb[0]` untouched!)
+    var la List[Int] = [11, 22]
+    var lb = la
+    la[0] = 99
+    let c_list = if lb[0] == 11 && la[0] == 99 { 10000 } else { 0 }
+
+    // 7. Uniquely-owned hot record loop stays fast & exact
+    let c5 = hot_unique_loop(50)
+    let ans = c1 + c2 + c3 + c4 + c5 + c_list + c_loop_alias
+    print(ans)
+    ans
+}
+"#;
+    fs::write(&src_path, src).expect("write rec_mvs.taut");
+
+    // 1. Emit KIR and verify `hot_unique_loop` stays ZERO-ALLOC in-place (no `kova_taut_alloc_words` inside)!
+    let dummy_obj = dir.join("rec_mvs.o");
+    let emit = Command::new(taut_bin())
+        .args([
+            "build",
+            src_path.to_str().unwrap(),
+            "--lib",
+            "obj",
+            "--emit-kir",
+            kir_path.to_str().unwrap(),
+            "-o",
+            dummy_obj.to_str().unwrap(),
+        ])
+        .output()
+        .expect("emit kir rec_mvs");
+    assert!(
+        emit.status.success(),
+        "--emit-kir rec_mvs failed:\n{}\n{}",
+        String::from_utf8_lossy(&emit.stdout),
+        String::from_utf8_lossy(&emit.stderr)
+    );
+    let kir = fs::read_to_string(&kir_path).expect("read rec_mvs.kir");
+    if let Some(fn_start) = kir.find("fn @taut_fn_hot_unique_loop(") {
+        let rest = &kir[fn_start..];
+        let fn_end = rest.find("\n}\n").unwrap_or(rest.len());
+        let fn_body = &rest[..fn_end];
+        assert!(
+            !fn_body.contains("@kova_taut_alloc_words"),
+            "hot_unique_loop MUST mutate uniquely-owned record in-place with ZERO heap allocations:\n{}",
+            fn_body
+        );
+    }
+
+    // 2. Run on LLVM AOT (expected 1 + 10 + 100 + 1000 + 50 + 10000 + 100000 = 111161, live_objects=0)
+    let aot = Command::new(taut_bin())
+        .args(["run", "--backend", "aot", src_path.to_str().unwrap()])
+        .output()
+        .expect("run aot rec_mvs");
+    assert!(
+        aot.status.success(),
+        "LLVM AOT rec_mvs failed:\n{}\n{}",
+        String::from_utf8_lossy(&aot.stdout),
+        String::from_utf8_lossy(&aot.stderr)
+    );
+    let aot_out = String::from_utf8_lossy(&aot.stdout);
+    assert!(
+        aot_out.contains("111161") && aot_out.contains("live_objects=0"),
+        "LLVM AOT rec_mvs unexpected output:\n{}",
+        aot_out
+    );
+
+    // 3. Build & run on Kova native backend (must match 111161 identically!)
+    if taut_llvm::kova::find_kova_binary().is_ok() {
+        let kova_bin = dir.join("rec_mvs_kova");
+        let bout = Command::new(taut_bin())
+            .args([
+                "build",
+                src_path.to_str().unwrap(),
+                "--backend",
+                "kova",
+                "-o",
+                kova_bin.to_str().unwrap(),
+            ])
+            .output()
+            .expect("build kova rec_mvs");
+        assert!(
+            bout.status.success(),
+            "Kova build rec_mvs failed:\n{}\n{}",
+            String::from_utf8_lossy(&bout.stdout),
+            String::from_utf8_lossy(&bout.stderr)
+        );
+        let run = Command::new(&kova_bin).output().expect("exec kova rec_mvs");
+        assert!(run.status.success());
+        let kout = String::from_utf8_lossy(&run.stdout);
+        assert!(
+            kout.contains("111161"),
+            "Kova rec_mvs mismatch (expected 111161):\n{}",
+            kout
+        );
+    }
+
+    let _ = fs::remove_dir_all(&dir);
+}

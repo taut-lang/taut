@@ -646,6 +646,101 @@ impl LayoutTables {
         None
     }
 
+    /// Returns `true` when `ty_name` is a known heap-allocated record (not an unboxed scalar
+    /// record and not a built-in container/scalar type).
+    pub(crate) fn is_known_heap_record(
+        &self,
+        ty_name: Option<&str>,
+        unboxed_scalar_records: &BTreeSet<String>,
+    ) -> bool {
+        let Some(rn) = ty_name else {
+            return false;
+        };
+        let clean = strip_type_generics(rn);
+        if matches!(
+            clean.as_str(),
+            "" | "Any"
+                | "Int"
+                | "Int8"
+                | "Int16"
+                | "Int32"
+                | "Int64"
+                | "UInt8"
+                | "UInt16"
+                | "UInt32"
+                | "UInt64"
+                | "ISize"
+                | "USize"
+                | "Byte"
+                | "Bool"
+                | "Float"
+                | "Float32"
+                | "Float64"
+                | "Text"
+                | "String"
+                | "Unit"
+                | "Bytes"
+                | "List"
+                | "Array"
+                | "Tuple"
+                | "Option"
+                | "Result"
+        ) {
+            return false;
+        }
+        if unboxed_scalar_records.contains(&clean) || unboxed_scalar_records.contains(rn.trim()) {
+            return false;
+        }
+        self.record_fields.contains_key(&clean)
+    }
+
+    /// Returns `(nwords, field_type_names_by_slot)` for MVS cloning of a heap record.
+    /// Resolves by exact `rec_name` first; falls back to `hint_field` ONLY when unambiguous.
+    pub(crate) fn record_layout_for_clone(
+        &self,
+        rec_name: Option<&str>,
+        hint_field: Option<&str>,
+    ) -> Option<(usize, Vec<String>)> {
+        if let Some(rn) = rec_name {
+            let clean = strip_type_generics(rn);
+            if let Some(fields) = self.record_fields.get(&clean) {
+                let nwords = fields.len().max(1);
+                let tys = fields.iter().map(|(_, ty)| ty.clone()).collect();
+                return Some((nwords, tys));
+            }
+        }
+        if let Some(hf) = hint_field {
+            let mut matches: Vec<&Vec<(String, String)>> = Vec::new();
+            for fields in self.record_fields.values() {
+                if fields.iter().any(|(n, _)| n == hf) {
+                    matches.push(fields);
+                }
+            }
+            if matches.len() == 1 {
+                let fields = matches[0];
+                return Some((
+                    fields.len().max(1),
+                    fields.iter().map(|(_, ty)| ty.clone()).collect(),
+                ));
+            }
+            if matches.len() > 1 {
+                let first = matches[0];
+                if matches.iter().all(|m| {
+                    m.len() == first.len()
+                        && m.iter()
+                            .zip(first.iter())
+                            .all(|((_, t1), (_, t2))| t1 == t2)
+                }) {
+                    return Some((
+                        first.len().max(1),
+                        first.iter().map(|(_, ty)| ty.clone()).collect(),
+                    ));
+                }
+            }
+        }
+        None
+    }
+
     pub(crate) fn field_slot(&mut self, field: &str) -> usize {
         if let Some(&idx) = self.field_index.get(field) {
             return idx;

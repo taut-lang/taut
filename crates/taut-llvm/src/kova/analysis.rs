@@ -816,6 +816,7 @@ pub(crate) fn compute_unique_local_lists(
                             }
                             _ => {
                                 disqualified.insert(name.clone());
+                                check_disqualify_val(val, &mut disqualified);
                             }
                         }
                     } else {

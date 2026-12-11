@@ -968,7 +968,10 @@ const KOVA_TAUT_RT_BRIDGE_EXT_C: &str = r#"
 
 void* kova_taut_alloc_words(int64_t nwords) {
     if (nwords < 1) nwords = 1;
-    return calloc((size_t)nwords, sizeof(int64_t));
+    int64_t* raw = (int64_t*)calloc((size_t)(nwords + 1), sizeof(int64_t));
+    if (!raw) return NULL;
+    raw[0] = 1; // MVS record uniqueness header: 1 = uniquely owned, 2 = shared/aliased
+    return (void*)(raw + 1);
 }
 
 // Genuine TautObj (TAG_CLOSURE = 11) closure helpers so `taut_thread_spawn` / `LinearTaskScope`
@@ -1001,7 +1004,7 @@ void* kova_taut_chan_new(int64_t _elem_is_rc) {
 }
 
 static void* kova_taut_unwrap_taut_option(int64_t raw_opt) {
-    int64_t* box = (int64_t*)calloc(2, sizeof(int64_t));
+    int64_t* box = (int64_t*)kova_taut_alloc_words(2);
     if (!box) return NULL;
     if (raw_opt != 0) {
         TautObj* o = (TautObj*)(uintptr_t)raw_opt;

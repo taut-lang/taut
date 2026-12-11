@@ -900,7 +900,7 @@ impl LowerCtx {
                     }
                 }
                 let union_opt = self.unions.get(name).cloned();
-                let new_fields = fields
+                let mut new_fields: Vec<(String, Expr)> = fields
                     .iter()
                     .filter(|(k, _)| {
                         !rec_opt
@@ -932,6 +932,33 @@ impl LowerCtx {
                         (k.clone(), lv)
                     })
                     .collect();
+                if let Some(rec) = &rec_opt {
+                    let provided: BTreeSet<String> =
+                        new_fields.iter().map(|(k, _)| k.clone()).collect();
+                    let empty_vars = BTreeMap::new();
+                    for fd in &rec.fields {
+                        if fd.is_ghost || provided.contains(&fd.name) {
+                            continue;
+                        }
+                        if let Some(def_expr) = &fd.default {
+                            let f_expected = if rec_subst.is_empty() {
+                                fd.ty.clone()
+                            } else {
+                                subst_type(&fd.ty, &rec_subst)
+                            };
+                            let def_sub = if rec_subst.is_empty() {
+                                def_expr.clone()
+                            } else {
+                                subst_expr_types(def_expr, &rec_subst)
+                            };
+                            let mut lv =
+                                self.lower_expr(&def_sub, &empty_vars, None, Some(&f_expected));
+                            let aty = self.infer_expr_ty(&lv, &empty_vars);
+                            lv = self.maybe_box_dyn(lv, &f_expected, &aty);
+                            new_fields.push((fd.name.clone(), lv));
+                        }
+                    }
+                }
                 ExprKind::RecordLit {
                     name: name.clone(),
                     version: version.clone(),

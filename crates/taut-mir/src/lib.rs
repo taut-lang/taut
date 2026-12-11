@@ -734,6 +734,7 @@ fn lower_program_core(
     let mut c_value_records: BTreeSet<String> = BTreeSet::new();
     let mut record_field_types: BTreeMap<(String, String), MirType> = BTreeMap::new();
     let mut record_field_int_specs: BTreeMap<(String, String), (u8, bool)> = BTreeMap::new();
+    let mut record_field_defaults: BTreeMap<String, Vec<(String, Expr)>> = BTreeMap::new();
     let mut const_values: BTreeMap<String, MirConst> = BTreeMap::new();
     let mut const_exprs: BTreeMap<String, Expr> = BTreeMap::new();
     let mut mutable_statics: BTreeSet<String> = BTreeSet::new();
@@ -804,6 +805,7 @@ fn lower_program_core(
                 }
                 if r.type_params.is_empty() {
                     known_records.insert(r.name.clone());
+                    let mut defs: Vec<(String, Expr)> = Vec::new();
                     for fl in &r.fields {
                         let mty = resolve_mir_type(&fl.ty, &aliases);
                         record_field_types.insert((r.name.clone(), fl.name.clone()), mty);
@@ -813,6 +815,14 @@ fn lower_program_core(
                             record_field_int_specs
                                 .insert((r.name.clone(), fl.name.clone()), spec);
                         }
+                        if !fl.is_ghost
+                            && let Some(def_e) = &fl.default
+                        {
+                            defs.push((fl.name.clone(), def_e.clone()));
+                        }
+                    }
+                    if !defs.is_empty() {
+                        record_field_defaults.insert(r.name.clone(), defs);
                     }
                 }
             }
@@ -1082,6 +1092,7 @@ fn lower_program_core(
             &c_value_records,
             &record_field_types,
             &record_field_int_specs,
+            &record_field_defaults,
             &fn_ret_types,
             &fn_ret_int_specs,
             &fn_ret_records,

@@ -8,12 +8,309 @@
 use std::collections::{BTreeMap, BTreeSet};
 use taut_syntax::*;
 
-use super::{disambiguate_fn_key, sanitize_lean_ident};
+use super::{collect_type_named_refs, disambiguate_fn_key, sanitize_lean_ident};
 
 /// Owned or borrowed candidate function ready for Lean 4 dependency analysis and export.
 pub(super) struct ExportFnEntry {
     pub(super) key: String,
     pub(super) decl: FnDecl,
+}
+
+/// Returns `true` for primitive or `LEAN4_CORE_PRELUDE` built-in type names that MUST NOT
+/// be re-emitted from imported `std/` declarations (would collide with Lean 4 core / prelude).
+pub(super) fn is_lean4_prelude_builtin_type(name: &str) -> bool {
+    let short = name.rsplit('.').next().unwrap_or(name);
+    matches!(
+        short,
+        "Int"
+            | "Int8"
+            | "Int16"
+            | "Int32"
+            | "Int64"
+            | "ISize"
+            | "UInt8"
+            | "UInt16"
+            | "UInt32"
+            | "UInt64"
+            | "USize"
+            | "Byte"
+            | "Bool"
+            | "Float"
+            | "Float32"
+            | "Float64"
+            | "Text"
+            | "String"
+            | "Unit"
+            | "List"
+            | "Bytes"
+            | "BytesSlice"
+            | "Map"
+            | "Set"
+            | "Option"
+            | "Result"
+            | "TautResult"
+            | "GhostSeq"
+            | "GhostMap"
+            | "GhostSet"
+            | "GhostMultiset"
+    )
+}
+
+/// Returns `true` if `name` (or its unqualified tail) is in `needed_types`.
+pub(super) fn type_in_closure(name: &str, needed_types: &BTreeSet<String>) -> bool {
+    let short = name.rsplit('.').next().unwrap_or(name);
+    needed_types.contains(name) || needed_types.contains(short)
+}
+
+fn collect_expr_type_refs(expr: &Expr, out: &mut BTreeSet<String>) {
+    match &expr.kind {
+        ExprKind::RecordLit { name, fields, .. } => {
+            let short = name.rsplit('.').next().unwrap_or(name.as_str());
+            out.insert(short.to_string());
+            for (_, v) in fields {
+                collect_expr_type_refs(v, out);
+            }
+        }
+        ExprKind::RecordUpdate { name, base, fields, .. } => {
+            let short = name.rsplit('.').next().unwrap_or(name.as_str());
+            out.insert(short.to_string());
+            collect_expr_type_refs(base, out);
+            for (_, v) in fields {
+                collect_expr_type_refs(v, out);
+            }
+        }
+        ExprKind::Cast { expr: inner, ty } => {
+            collect_type_named_refs(ty, out);
+            collect_expr_type_refs(inner, out);
+        }
+        ExprKind::Binary { left, right, .. } => {
+            collect_expr_type_refs(left, out);
+            collect_expr_type_refs(right, out);
+        }
+        ExprKind::Unary { expr: inner, .. }
+        | ExprKind::Try(inner)
+        | ExprKind::Old(inner)
+        | ExprKind::Await(inner) => collect_expr_type_refs(inner, out),
+        ExprKind::Call { callee, args } => {
+            collect_expr_type_refs(callee, out);
+            for a in args {
+                collect_expr_type_refs(&a.value, out);
+            }
+        }
+        ExprKind::Field { target, .. } | ExprKind::TupleIndex { target, .. } => {
+            collect_expr_type_refs(target, out);
+        }
+        ExprKind::Index { target, index } => {
+            collect_expr_type_refs(target, out);
+            collect_expr_type_refs(index, out);
+        }
+        ExprKind::Tuple(es) | ExprKind::List(es) => {
+            for e in es {
+                collect_expr_type_refs(e, out);
+            }
+        }
+        ExprKind::ArrayRepeat { value, .. } => collect_expr_type_refs(value, out),
+        ExprKind::If {
+            cond,
+            then_block,
+            else_branch,
+        } => {
+            collect_expr_type_refs(cond, out);
+            collect_block_type_refs(then_block, out);
+            if let Some(eb) = else_branch {
+                collect_expr_type_refs(eb, out);
+            }
+        }
+        ExprKind::Match { scrutinee, arms } => {
+            collect_expr_type_refs(scrutinee, out);
+            for a in arms {
+                if let Some(g) = &a.guard {
+                    collect_expr_type_refs(g, out);
+                }
+                collect_expr_type_refs(&a.body, out);
+            }
+        }
+        ExprKind::Block(b) | ExprKind::Unsafe(b) => {
+            collect_block_type_refs(b, out);
+        }
+        ExprKind::Quantifier {
+            var_ty,
+            lo,
+            hi,
+            body,
+            ..
+        } => {
+            if let Some(ty) = var_ty {
+                collect_type_named_refs(ty, out);
+            }
+            collect_expr_type_refs(lo, out);
+            collect_expr_type_refs(hi, out);
+            collect_expr_type_refs(body, out);
+        }
+        ExprKind::Lambda {
+            params,
+            ret_ty,
+            body,
+        } => {
+            for p in params {
+                if let Some(t) = &p.ty {
+                    collect_type_named_refs(t, out);
+                }
+            }
+            if let Some(rt) = ret_ty {
+                collect_type_named_refs(rt, out);
+            }
+            collect_expr_type_refs(body, out);
+        }
+        _ => {}
+    }
+}
+
+fn collect_block_type_refs(blk: &Block, out: &mut BTreeSet<String>) {
+    for st in &blk.stmts {
+        match st {
+            Stmt::Let { ty, value, .. } => {
+                if let Some(t) = ty {
+                    collect_type_named_refs(t, out);
+                }
+                collect_expr_type_refs(value, out);
+            }
+            Stmt::LetTuple { value, .. }
+            | Stmt::Expr { expr: value, .. }
+            | Stmt::Assert { cond: value, .. } => collect_expr_type_refs(value, out),
+            Stmt::Assign { value, .. } => collect_expr_type_refs(value, out),
+            Stmt::Return { value: Some(v), .. } => collect_expr_type_refs(v, out),
+            Stmt::While {
+                cond,
+                invariants,
+                decreases,
+                body,
+                ..
+            } => {
+                collect_expr_type_refs(cond, out);
+                for inv in invariants {
+                    collect_expr_type_refs(inv, out);
+                }
+                if let Some(dec) = decreases {
+                    collect_expr_type_refs(dec, out);
+                }
+                collect_block_type_refs(body, out);
+            }
+            Stmt::For {
+                iter,
+                invariants,
+                body,
+                ..
+            } => {
+                collect_expr_type_refs(iter, out);
+                for inv in invariants {
+                    collect_expr_type_refs(inv, out);
+                }
+                collect_block_type_refs(body, out);
+            }
+            _ => {}
+        }
+    }
+    if let Some(t) = &blk.tail {
+        collect_expr_type_refs(t, out);
+    }
+}
+
+/// Computes the transitive closure of all type names (`Record`, `Enum`, `TypeAlias`) referenced
+/// by non-stdlib items and `fn_entries`, so any imported `std/` type (e.g. `Handle` from
+/// `std.core.arena`) used in exported signatures, records, or bodies is emitted in `TautSpec.lean`.
+pub(super) fn collect_referenced_type_closure(
+    program: &Program,
+    fn_entries: &[ExportFnEntry],
+    is_imported_std_fid: &impl Fn(u32) -> bool,
+) -> BTreeSet<String> {
+    let mut needed: BTreeSet<String> = BTreeSet::new();
+
+    for item in &program.items {
+        match item {
+            Item::TypeAlias(ta) if !is_imported_std_fid(ta.span.file_id) => {
+                collect_type_named_refs(&ta.base, &mut needed);
+                if let Some(p) = &ta.predicate {
+                    collect_expr_type_refs(p, &mut needed);
+                }
+            }
+            Item::Enum(en) if !is_imported_std_fid(en.span.file_id) => {
+                for v in &en.variants {
+                    for f in &v.fields {
+                        collect_type_named_refs(&f.ty, &mut needed);
+                    }
+                }
+            }
+            Item::Record(rec) if !is_imported_std_fid(rec.span.file_id) => {
+                for f in &rec.fields {
+                    collect_type_named_refs(&f.ty, &mut needed);
+                }
+                for w in &rec.where_clauses {
+                    collect_expr_type_refs(w, &mut needed);
+                }
+            }
+            Item::Const(c) if !is_imported_std_fid(c.span.file_id) => {
+                collect_type_named_refs(&c.ty, &mut needed);
+            }
+            _ => {}
+        }
+    }
+
+    for entry in fn_entries {
+        let f = &entry.decl;
+        for p in &f.params {
+            collect_type_named_refs(&p.ty, &mut needed);
+            if let Some(pr) = &p.predicate {
+                collect_expr_type_refs(pr, &mut needed);
+            }
+        }
+        if let Some(rt) = &f.ret_ty {
+            collect_type_named_refs(rt, &mut needed);
+        }
+        for r in &f.requires {
+            collect_expr_type_refs(r, &mut needed);
+        }
+        for e in &f.ensures {
+            collect_expr_type_refs(e, &mut needed);
+        }
+        collect_block_type_refs(&f.body, &mut needed);
+    }
+
+    // Fixed-point closure over all declarations in `program.items` (including imported `std/` types).
+    loop {
+        let before = needed.len();
+        for item in &program.items {
+            match item {
+                Item::TypeAlias(ta) if type_in_closure(&ta.name, &needed) => {
+                    collect_type_named_refs(&ta.base, &mut needed);
+                    if let Some(p) = &ta.predicate {
+                        collect_expr_type_refs(p, &mut needed);
+                    }
+                }
+                Item::Enum(en) if type_in_closure(&en.name, &needed) => {
+                    for v in &en.variants {
+                        for f in &v.fields {
+                            collect_type_named_refs(&f.ty, &mut needed);
+                        }
+                    }
+                }
+                Item::Record(rec) if type_in_closure(&rec.name, &needed) => {
+                    for f in &rec.fields {
+                        collect_type_named_refs(&f.ty, &mut needed);
+                    }
+                    for w in &rec.where_clauses {
+                        collect_expr_type_refs(w, &mut needed);
+                    }
+                }
+                _ => {}
+            }
+        }
+        if needed.len() == before {
+            break;
+        }
+    }
+
+    needed
 }
 
 /// Collect all non-stdlib `Item::Fn` AND pure `Item::Impl` methods across all files in `program`,
@@ -23,6 +320,27 @@ pub(super) fn collect_package_export_fns(
     exported_layer3_names: &BTreeSet<String>,
     is_imported_std_fid: &impl Fn(u32) -> bool,
 ) -> (Vec<ExportFnEntry>, BTreeSet<String>) {
+    // Track whether a nominal type is defined exclusively in imported `std/` files, so synthetic
+    // `@derive` impls (if ever parsed with file_id 0) are never spuriously lifted as user methods.
+    let mut std_defined_types: BTreeSet<String> = BTreeSet::new();
+    let mut user_defined_types: BTreeSet<String> = BTreeSet::new();
+    for item in &program.items {
+        let (tname, fid) = match item {
+            Item::Record(r) => (&r.name, r.span.file_id),
+            Item::Enum(e) => (&e.name, e.span.file_id),
+            Item::TypeAlias(t) => (&t.name, t.span.file_id),
+            _ => continue,
+        };
+        let short = tname.rsplit('.').next().unwrap_or(tname.as_str());
+        if is_imported_std_fid(fid) {
+            std_defined_types.insert(tname.clone());
+            std_defined_types.insert(short.to_string());
+        } else {
+            user_defined_types.insert(tname.clone());
+            user_defined_types.insert(short.to_string());
+        }
+    }
+
     // 1. Gather raw candidates: top-level functions + pure inherent/interface impl methods.
     let mut raw: Vec<FnDecl> = Vec::new();
     for item in &program.items {
@@ -50,6 +368,38 @@ pub(super) fn collect_package_export_fns(
                     .next()
                     .unwrap_or("Self")
                     .to_string();
+                let expanded_from_std = imp.methods.iter().any(|m| {
+                    let tail_std = m
+                        .body
+                        .tail
+                        .as_ref()
+                        .and_then(|e| program.node_provenance.get(&e.id))
+                        .and_then(|p| p.expansion_call_span)
+                        .is_some_and(|s| is_imported_std_fid(s.file_id));
+                    let stmt_std = m.body.stmts.iter().any(|st| {
+                        let e_opt = match st {
+                            Stmt::Let { value, .. }
+                            | Stmt::LetTuple { value, .. }
+                            | Stmt::Assign { value, .. }
+                            | Stmt::Expr { expr: value, .. } => Some(value),
+                            Stmt::Return { value, .. } => value.as_ref(),
+                            _ => None,
+                        };
+                        e_opt
+                            .and_then(|e| program.node_provenance.get(&e.id))
+                            .and_then(|p| p.expansion_call_span)
+                            .is_some_and(|s| is_imported_std_fid(s.file_id))
+                    });
+                    tail_std || stmt_std
+                });
+                let is_synthetic_std_derive = expanded_from_std
+                    || (imp.span.file_id == 0
+                        && imp.span.start == 0
+                        && std_defined_types.contains(&target_base)
+                        && !user_defined_types.contains(&target_base));
+                if is_synthetic_std_derive {
+                    continue;
+                }
                 let target_san = sanitize_lean_ident(&target_base);
                 for m in &imp.methods {
                     if !m.is_pure || m.ensures.is_empty() && m.requires.is_empty() {

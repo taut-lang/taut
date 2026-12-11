@@ -6,7 +6,21 @@ impl CheckerCtx {
     /// so L0 & SMT `ensures` / `let` / `assign` checks see all `result.field == base.field` equalities.
     pub(super) fn unwrap_record_lit_or_update(&self, te: &Expr) -> Option<(String, Vec<(String, Expr)>)> {
         match &te.kind {
-            ExprKind::RecordLit { name, fields, .. } => Some((name.clone(), fields.clone())),
+            ExprKind::RecordLit { name, fields, .. } => {
+                let mut out = fields.clone();
+                if let Some(rec) = self.records.get(name) {
+                    let provided: BTreeSet<&str> =
+                        fields.iter().map(|(k, _)| k.as_str()).collect();
+                    for fd in &rec.fields {
+                        if !provided.contains(fd.name.as_str())
+                            && let Some(def) = &fd.default
+                        {
+                            out.push((fd.name.clone(), def.clone()));
+                        }
+                    }
+                }
+                Some((name.clone(), out))
+            }
             ExprKind::RecordUpdate { name, base, fields, .. } => {
                 let mut out = fields.clone();
                 if let Some(rec) = self.records.get(name) {
@@ -163,6 +177,16 @@ impl CheckerCtx {
                                 check_env.record_product_lb(rlk.clone(), a, b);
                             }
                         }
+                    } else if let ExprKind::List(elems) = &fexpr.kind {
+                        let n = elems.len() as i128;
+                        let rlk = format!("__len__{}__{}", ret_sym, fname);
+                        check_env.set_int(rlk, AbsInt::exact(n));
+                        check_env.set_int(format!("len({}.{})", ret_sym, fname), AbsInt::exact(n));
+                    } else if let ExprKind::ArrayRepeat { len, .. } = &fexpr.kind {
+                        let n = *len as i128;
+                        let rlk = format!("__len__{}__{}", ret_sym, fname);
+                        check_env.set_int(rlk, AbsInt::exact(n));
+                        check_env.set_int(format!("len({}.{})", ret_sym, fname), AbsInt::exact(n));
                     }
                 }
             } else if let ExprKind::Tuple(elems) = &te.kind {
@@ -347,6 +371,14 @@ impl CheckerCtx {
                         q.declare_int(rlk.clone());
                         q.declare_int(slk.clone());
                         q.premises.push(format!("(= {} {})", rlk, slk));
+                    } else if let ExprKind::List(elems) = &fexpr.kind {
+                        let rlk = format!("__len__{}__{}", ret_sym, fname);
+                        q.declare_int(rlk.clone());
+                        q.premises.push(format!("(= {} {})", rlk, elems.len()));
+                    } else if let ExprKind::ArrayRepeat { len, .. } = &fexpr.kind {
+                        let rlk = format!("__len__{}__{}", ret_sym, fname);
+                        q.declare_int(rlk.clone());
+                        q.premises.push(format!("(= {} {})", rlk, len));
                     }
                 }
             } else if let ExprKind::Tuple(elems) = &te.kind {

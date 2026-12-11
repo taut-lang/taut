@@ -19,6 +19,7 @@ use std::fmt::Write as _;
 use taut_mir::{BasicBlock, BlockId, MirFunction, MirInst, MirTerminator, MirVal};
 
 use super::analysis::flat_pod_list_words_if_enabled;
+use super::ssa_opt::is_unboxed_scalar_rec;
 use super::prep::KovaProgramMeta;
 use super::types::*;
 
@@ -269,6 +270,7 @@ pub(crate) fn compute_mvs_cow_info(
     val_field_origin: &BTreeMap<MirVal, (MirVal, String)>,
     escaping_locals: &BTreeSet<String>,
     val_live_local_copy: &BTreeSet<MirVal>,
+    unique_local_records: &BTreeSet<String>,
 ) -> MvsCowInfo {
     let mut info = MvsCowInfo::default();
     let mut may_me: BTreeSet<String> = escaping_locals.clone();
@@ -427,11 +429,16 @@ pub(crate) fn compute_mvs_cow_info(
                                     || (val_local_origin.get(&a).is_some()
                                         && val_local_origin.get(&a) == val_local_origin.get(&b))
                             };
-                            if field_stores_in_bb.iter().any(|(st, sf, sv)| {
-                                *sv == *dst
-                                    && *sf == ffield.as_str()
-                                    && same_origin(*st, *ftarget)
-                            }) {
+                            let target_is_unique_rec = val_local_origin
+                                .get(ftarget)
+                                .is_some_and(|ln| unique_local_records.contains(ln));
+                            if target_is_unique_rec
+                                && field_stores_in_bb.iter().any(|(st, sf, sv)| {
+                                    *sv == *dst
+                                        && *sf == ffield.as_str()
+                                        && same_origin(*st, *ftarget)
+                                })
+                            {
                                 info.field_rmw_call_dsts.insert(*dst);
                             }
                         }
@@ -593,6 +600,682 @@ pub(crate) fn emit_cow_rc_inc(
     }
 }
 
+/// Mark a heap record pointer's 1-word pre-header (`ptr[-8]`) as shared (`2`), so any subsequent
+/// non-unique mutation clones ONCE (`O(1)` amortized) while read-only accesses pay 0 allocations.
+pub(crate) fn emit_mark_record_shared(
+    body_out: &mut String,
+    next_tmp: &mut impl FnMut(&str) -> String,
+    vreg: &str,
+    tn_opt: Option<&str>,
+    layouts: &LayoutTables,
+    unboxed_scalar_records: &BTreeSet<String>,
+    uses_taut_rt: bool,
+) {
+    if !uses_taut_rt || !layouts.is_known_heap_record(tn_opt, unboxed_scalar_records) {
+        return;
+    }
+    let m8 = next_tmp("rm8");
+    let hp = next_tmp("rhp");
+    let c2 = next_tmp("rc2");
+    let _ = writeln!(body_out, "    {} = const.i64 -8", m8);
+    let _ = writeln!(body_out, "    {} = ptr_add.ptr<as0> {}, {}", hp, vreg, m8);
+    let _ = writeln!(body_out, "    {} = const.i64 2", c2);
+    let _ = writeln!(body_out, "    store {}, {}, align 8", hp, c2);
+}
+
+/// Emit a fresh heap clone of a record (`@kova_taut_alloc_words(nwords)` with header `[-8] == 1`),
+/// copying every non-`skip_slot` word, emitting `@kova_taut_rc_inc` on every copied COW
+/// `List`/`Bytes` field, and marking every copied nested heap-record field as shared (`[-8] = 2`).
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn emit_clone_record(
+    body_out: &mut String,
+    extern_decls: &mut BTreeMap<String, String>,
+    next_tmp: &mut impl FnMut(&str) -> String,
+    src_ptr: &str,
+    nwords: usize,
+    field_tys: &[String],
+    skip_slot: Option<usize>,
+    layouts: &LayoutTables,
+    unboxed_scalar_records: &BTreeSet<String>,
+    flat_pod_enabled: &BTreeSet<String>,
+    meta: Option<&KovaProgramMeta>,
+    uses_taut_rt: bool,
+) -> String {
+    extern_decls.insert(
+        "kova_taut_alloc_words".to_string(),
+        "extern fn @kova_taut_alloc_words(i64) -> (ptr<as0>) cc(c)".to_string(),
+    );
+    let nw = next_tmp("cnw");
+    let cloned = next_tmp("rcl");
+    let _ = writeln!(body_out, "    {} = const.i64 {}", nw, nwords.max(1));
+    let _ = writeln!(
+        body_out,
+        "    {} = call.ptr<as0> @kova_taut_alloc_words({})",
+        cloned, nw
+    );
+    for w in 0..nwords.max(1) {
+        if skip_slot == Some(w) {
+            continue;
+        }
+        let coff = next_tmp("coff");
+        let sptr = next_tmp("csptr");
+        let dptr = next_tmp("cdptr");
+        let cval = next_tmp("cw");
+        let _ = writeln!(body_out, "    {} = const.i64 {}", coff, w * 8);
+        let _ = writeln!(body_out, "    {} = ptr_add.ptr<as0> {}, {}", sptr, src_ptr, coff);
+        let _ = writeln!(body_out, "    {} = ptr_add.ptr<as0> {}, {}", dptr, cloned, coff);
+        let fty_opt = field_tys
+            .get(w)
+            .map(|s| s.as_str())
+            .filter(|s| !s.is_empty());
+        let is_cow = uses_taut_rt && is_cow_rc_ty(fty_opt, flat_pod_enabled, meta);
+        let is_nested_rec =
+            uses_taut_rt && !is_cow && layouts.is_known_heap_record(fty_opt, unboxed_scalar_records);
+        if is_cow {
+            let _ = writeln!(body_out, "    {} = load.ptr<as0> {}, align 8", cval, sptr);
+            extern_decls.insert(
+                "kova_taut_rc_inc".to_string(),
+                "extern fn @kova_taut_rc_inc(ptr<as0>) -> () cc(c)".to_string(),
+            );
+            let _ = writeln!(body_out, "    call.void @kova_taut_rc_inc({})", cval);
+            let _ = writeln!(body_out, "    store {}, {}, align 8", dptr, cval);
+        } else if is_nested_rec {
+            let _ = writeln!(body_out, "    {} = load.ptr<as0> {}, align 8", cval, sptr);
+            emit_mark_record_shared(
+                body_out,
+                next_tmp,
+                &cval,
+                fty_opt,
+                layouts,
+                unboxed_scalar_records,
+                uses_taut_rt,
+            );
+            let _ = writeln!(body_out, "    store {}, {}, align 8", dptr, cval);
+        } else {
+            let _ = writeln!(body_out, "    {} = load.i64 {}, align 8", cval, sptr);
+            let _ = writeln!(body_out, "    store {}, {}, align 8", dptr, cval);
+        }
+    }
+    cloned
+}
+
+/// Runtime MVS uniqueness check + cold-path one-time CoW clone for a non-unique heap record.
+///
+/// Fast path (`src_ptr[-8] == 1`): 0 allocations, 0 `rc_inc`s, direct fallthrough (`O(1)`).
+/// Cold path (`src_ptr[-8] != 1`): clones once via `emit_clone_record` (`cloned[-8] == 1`),
+/// optionally updates `update_slot` (`store sreg, %cloned`), and merges via `rclone_done_K`.
+/// Eliminates `O(N^2)` cloning/CoW blowups when an aliased record is mutated inside a loop!
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn emit_ensure_unique_record(
+    body_out: &mut String,
+    extern_decls: &mut BTreeMap<String, String>,
+    next_tmp: &mut impl FnMut(&str) -> String,
+    split_counter: &mut usize,
+    bb_id: u32,
+    src_ptr: &str,
+    nwords: usize,
+    field_tys: &[String],
+    skip_slot: Option<usize>,
+    update_slot: Option<&str>,
+    layouts: &LayoutTables,
+    unboxed_scalar_records: &BTreeSet<String>,
+    flat_pod_enabled: &BTreeSet<String>,
+    meta: Option<&KovaProgramMeta>,
+    uses_taut_rt: bool,
+) -> String {
+    let sid = *split_counter;
+    *split_counter += 1;
+    let slow_lbl = format!("rclone_slow_{}_{}", bb_id, sid);
+    let done_lbl = format!("rclone_done_{}_{}", bb_id, sid);
+    let m8 = next_tmp("rm8");
+    let hp = next_tmp("rhp");
+    let rc = next_tmp("rrc");
+    let c1 = next_tmp("rc1");
+    let shared = next_tmp("rsh");
+    let uniq = next_tmp("runiq");
+    let _ = writeln!(body_out, "    {} = const.i64 -8", m8);
+    let _ = writeln!(body_out, "    {} = ptr_add.ptr<as0> {}, {}", hp, src_ptr, m8);
+    let _ = writeln!(body_out, "    {} = load.i64 {}, align 8", rc, hp);
+    let _ = writeln!(body_out, "    {} = const.i64 1", c1);
+    let _ = writeln!(body_out, "    {} = icmp.ne.i1 {}, {}", shared, rc, c1);
+    let _ = writeln!(
+        body_out,
+        "    br.cold {}, {}(), {}({})",
+        shared, slow_lbl, done_lbl, src_ptr
+    );
+    let _ = writeln!(body_out, "{}():", slow_lbl);
+    let cloned = emit_clone_record(
+        body_out,
+        extern_decls,
+        next_tmp,
+        src_ptr,
+        nwords,
+        field_tys,
+        skip_slot,
+        layouts,
+        unboxed_scalar_records,
+        flat_pod_enabled,
+        meta,
+        uses_taut_rt,
+    );
+    if let Some(sreg) = update_slot {
+        let _ = writeln!(body_out, "    store {}, {}, align 8", sreg, cloned);
+    }
+    let _ = writeln!(body_out, "    jmp {}({})", done_lbl, cloned);
+    let _ = writeln!(body_out, "{}(ptr<as0> {}):", done_lbl, uniq);
+    uniq
+}
+
+/// Fail-closed uniqueness analysis for locally owned (and uniquely-owned `inout`) heap records.
+///
+/// A local `L` is in `unique_local_records` iff:
+/// - `L` is NOT a by-value parameter and NOT address-taken (`escaping_locals`).
+/// - Every `StoreLocal(L, val)` stores ONLY a fresh single-use `AllocRecord`, a self-updating
+///   `FieldStore` on `L`, or a fresh single-use return from `fresh_record_return_fns`.
+/// - `L` NEVER escapes into another local, container/aggregate, `BlockParam`, or escaping call
+///   (and if `L` is an `inout` param, `L` is never returned either).
+/// - Under the Unique-Inout Record Invariant (callers clone non-unique records before passing
+///   them as `inout`), an `inout` param satisfying these rules is guaranteed uniquely owned!
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn compute_unique_local_records(
+    f: &MirFunction,
+    sigs: &BTreeMap<String, FnSig>,
+    val_ty_names: &BTreeMap<MirVal, String>,
+    local_ty_names: &BTreeMap<String, String>,
+    val_local_origin: &BTreeMap<MirVal, String>,
+    escaping_locals: &BTreeSet<String>,
+    inout_param_map: &BTreeMap<String, usize>,
+    fresh_record_return_fns: &BTreeSet<String>,
+    layouts: &LayoutTables,
+    unboxed_scalar_records: &BTreeSet<String>,
+) -> BTreeSet<String> {
+    let mut unique = BTreeSet::new();
+    let by_val_params: BTreeSet<&str> = f
+        .params
+        .iter()
+        .enumerate()
+        .filter(|(pi, _)| !f.inout_params.contains(pi))
+        .map(|(_, (n, _))| n.as_str())
+        .collect();
+
+    let mut candidates: BTreeSet<String> = BTreeSet::new();
+    for (lname, tn) in local_ty_names {
+        if by_val_params.contains(lname.as_str()) || escaping_locals.contains(lname) {
+            continue;
+        }
+        if layouts.is_known_heap_record(Some(tn.as_str()), unboxed_scalar_records) {
+            candidates.insert(lname.clone());
+        }
+    }
+    // Also consider non-by-val locals mutated via `FieldStore` when local type name was erased to `Any`.
+    for bb in &f.blocks {
+        for inst in &bb.insts {
+            if let MirInst::FieldStore { target, .. } = inst
+                && let Some(ln) = val_local_origin.get(target)
+                && !by_val_params.contains(ln.as_str())
+                && !escaping_locals.contains(ln)
+            {
+                let tn = local_ty_names.get(ln).map(String::as_str);
+                if tn.is_none()
+                    || tn == Some("Any")
+                    || layouts.is_known_heap_record(tn, unboxed_scalar_records)
+                {
+                    candidates.insert(ln.clone());
+                }
+            }
+        }
+    }
+    if candidates.is_empty() {
+        return unique;
+    }
+
+    // Count uses of each SSA value so fresh `AllocRecord` / fresh-return values cannot be
+    // simultaneously stored into two locals or an aggregate AND a candidate local.
+    let mut val_uses: BTreeMap<MirVal, usize> = BTreeMap::new();
+    for bb in &f.blocks {
+        for inst in &bb.insts {
+            match inst {
+                MirInst::StoreLocal { val, .. } => *val_uses.entry(*val).or_insert(0) += 1,
+                MirInst::FieldLoad { target, .. }
+                | MirInst::TupleLoad { target, .. }
+                | MirInst::EnumFieldLoad { target, .. }
+                | MirInst::EnumTagEq { target, .. } => *val_uses.entry(*target).or_insert(0) += 1,
+                MirInst::FieldStore { target, val, .. } => {
+                    *val_uses.entry(*target).or_insert(0) += 1;
+                    *val_uses.entry(*val).or_insert(0) += 1;
+                }
+                MirInst::LoadIndex { target, index, .. } => {
+                    *val_uses.entry(*target).or_insert(0) += 1;
+                    *val_uses.entry(*index).or_insert(0) += 1;
+                }
+                MirInst::StoreIndex { index, val, .. } => {
+                    *val_uses.entry(*index).or_insert(0) += 1;
+                    *val_uses.entry(*val).or_insert(0) += 1;
+                }
+                MirInst::AllocList { elems, .. } | MirInst::AllocTuple { elems, .. } => {
+                    for e in elems {
+                        *val_uses.entry(*e).or_insert(0) += 1;
+                    }
+                }
+                MirInst::AllocRecord { fields, .. } => {
+                    for (_, fv) in fields {
+                        *val_uses.entry(*fv).or_insert(0) += 1;
+                    }
+                }
+                MirInst::AllocEnum { fields, .. } => {
+                    for fv in fields {
+                        *val_uses.entry(*fv).or_insert(0) += 1;
+                    }
+                }
+                MirInst::Call { args, .. } => {
+                    for a in args {
+                        *val_uses.entry(*a).or_insert(0) += 1;
+                    }
+                }
+                MirInst::MethodCall { receiver, args, .. } => {
+                    *val_uses.entry(*receiver).or_insert(0) += 1;
+                    for a in args {
+                        *val_uses.entry(*a).or_insert(0) += 1;
+                    }
+                }
+                MirInst::BinOp { lhs, rhs, .. } => {
+                    *val_uses.entry(*lhs).or_insert(0) += 1;
+                    *val_uses.entry(*rhs).or_insert(0) += 1;
+                }
+                MirInst::UnaryOp { operand, .. } | MirInst::CastInt { operand, .. } => {
+                    *val_uses.entry(*operand).or_insert(0) += 1;
+                }
+                MirInst::MemLoad { ptr, .. } => *val_uses.entry(*ptr).or_insert(0) += 1,
+                MirInst::MemStore { ptr, val, .. } => {
+                    *val_uses.entry(*ptr).or_insert(0) += 1;
+                    *val_uses.entry(*val).or_insert(0) += 1;
+                }
+                _ => {}
+            }
+        }
+        match &bb.term {
+            MirTerminator::Return(Some(v)) => *val_uses.entry(*v).or_insert(0) += 1,
+            MirTerminator::Jump { args, .. } => {
+                for a in args {
+                    *val_uses.entry(*a).or_insert(0) += 1;
+                }
+            }
+            MirTerminator::Branch {
+                cond,
+                then_args,
+                else_args,
+                ..
+            } => {
+                *val_uses.entry(*cond).or_insert(0) += 1;
+                for a in then_args.iter().chain(else_args.iter()) {
+                    *val_uses.entry(*a).or_insert(0) += 1;
+                }
+            }
+            _ => {}
+        }
+    }
+
+    enum RecSrc {
+        FreshSingle,
+        SelfFieldStore(String),
+    }
+    let mut val_rec_src: BTreeMap<MirVal, RecSrc> = BTreeMap::new();
+    let mut fs_dst_to_local: BTreeMap<MirVal, String> = BTreeMap::new();
+    for bb in &f.blocks {
+        for inst in &bb.insts {
+            match inst {
+                MirInst::AllocRecord { dst, .. } => {
+                    if val_uses.get(dst).copied().unwrap_or(0) <= 1 {
+                        val_rec_src.insert(*dst, RecSrc::FreshSingle);
+                    }
+                }
+                MirInst::FieldStore { dst, target, .. } => {
+                    if let Some(ln) = val_local_origin.get(target) {
+                        val_rec_src.insert(*dst, RecSrc::SelfFieldStore(ln.clone()));
+                        fs_dst_to_local.insert(*dst, ln.clone());
+                    }
+                }
+                MirInst::Call { dst, callee, .. } => {
+                    if fresh_record_return_fns.contains(callee)
+                        && val_uses.get(dst).copied().unwrap_or(0) <= 1
+                    {
+                        val_rec_src.insert(*dst, RecSrc::FreshSingle);
+                    }
+                }
+                MirInst::MethodCall {
+                    dst,
+                    receiver,
+                    method,
+                    ..
+                } => {
+                    let recv_tn = val_ty_names.get(receiver).map(String::as_str);
+                    if let Some(msig) = resolve_method_sig(sigs, recv_tn, method)
+                        && sigs
+                            .iter()
+                            .find(|(_, s)| s.kir_name == msig.kir_name)
+                            .is_some_and(|(orig, _)| fresh_record_return_fns.contains(orig))
+                        && val_uses.get(dst).copied().unwrap_or(0) <= 1
+                    {
+                        val_rec_src.insert(*dst, RecSrc::FreshSingle);
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
+    let mut disqualified: BTreeSet<String> = BTreeSet::new();
+    let mut initialized: BTreeSet<String> = BTreeSet::new();
+    for pname in inout_param_map.keys() {
+        if candidates.contains(pname) {
+            initialized.insert(pname.clone());
+        }
+    }
+    // Disqualify any local passed TWICE as inout to the exact same call (`foo(r, r)`).
+    for pairs in f.call_inout_writebacks.values() {
+        let mut seen: BTreeSet<&str> = BTreeSet::new();
+        for (_, ln) in pairs {
+            if !seen.insert(ln.as_str()) {
+                disqualified.insert(ln.clone());
+            }
+        }
+    }
+    let disq_val = |v: &MirVal, disq: &mut BTreeSet<String>| {
+        if let Some(ln) = val_local_origin.get(v) {
+            disq.insert(ln.clone());
+        }
+        if let Some(ln) = fs_dst_to_local.get(v) {
+            disq.insert(ln.clone());
+        }
+    };
+
+    let mut fs_stored_to_self: BTreeSet<MirVal> = BTreeSet::new();
+    for bb in &f.blocks {
+        for inst in &bb.insts {
+            match inst {
+                MirInst::StoreLocal { name, val } => {
+                    if candidates.contains(name) {
+                        match val_rec_src.get(val) {
+                            Some(RecSrc::FreshSingle) => {
+                                initialized.insert(name.clone());
+                            }
+                            Some(RecSrc::SelfFieldStore(src_ln)) if src_ln == name => {
+                                fs_stored_to_self.insert(*val);
+                            }
+                            _ => {
+                                disqualified.insert(name.clone());
+                                disq_val(val, &mut disqualified);
+                            }
+                        }
+                    } else {
+                        disq_val(val, &mut disqualified);
+                    }
+                }
+                MirInst::FieldLoad { .. } => {}
+                MirInst::FieldStore { dst: _, target: _, val, .. } => {
+                    disq_val(val, &mut disqualified);
+                }
+                MirInst::TupleLoad { target, .. }
+                | MirInst::EnumFieldLoad { target, .. }
+                | MirInst::EnumTagEq { target, .. } => {
+                    disq_val(target, &mut disqualified);
+                }
+                MirInst::LoadIndex { target, index, .. } => {
+                    disq_val(target, &mut disqualified);
+                    disq_val(index, &mut disqualified);
+                }
+                MirInst::StoreIndex { index, val, .. } => {
+                    disq_val(index, &mut disqualified);
+                    disq_val(val, &mut disqualified);
+                }
+                MirInst::AllocList { elems, .. } | MirInst::AllocTuple { elems, .. } => {
+                    for e in elems {
+                        disq_val(e, &mut disqualified);
+                    }
+                }
+                MirInst::AllocRecord { fields, .. } => {
+                    for (_, fv) in fields {
+                        disq_val(fv, &mut disqualified);
+                    }
+                }
+                MirInst::AllocEnum { fields, .. } => {
+                    for fv in fields {
+                        disq_val(fv, &mut disqualified);
+                    }
+                }
+                MirInst::MemLoad { ptr, .. } => disq_val(ptr, &mut disqualified),
+                MirInst::MemStore { ptr, val, .. } => {
+                    disq_val(ptr, &mut disqualified);
+                    disq_val(val, &mut disqualified);
+                }
+                MirInst::BinOp { lhs, rhs, .. } => {
+                    disq_val(lhs, &mut disqualified);
+                    disq_val(rhs, &mut disqualified);
+                }
+                MirInst::UnaryOp { operand, .. } | MirInst::CastInt { operand, .. } => {
+                    disq_val(operand, &mut disqualified);
+                }
+                MirInst::Call { dst, callee, args, .. } => {
+                    let wb_map: BTreeMap<usize, String> = f
+                        .call_inout_writebacks
+                        .get(dst)
+                        .map(|ps| ps.iter().cloned().collect())
+                        .unwrap_or_default();
+                    let is_ro_non_esc = sigs
+                        .get(callee)
+                        .is_some_and(is_non_escaping_readonly_sig);
+                    let inout_indices = sigs.get(callee).map(|s| &s.inout_indices);
+                    for (ai, a) in args.iter().enumerate() {
+                        let is_inout_slot = inout_indices.is_some_and(|s| s.contains(&ai))
+                            && wb_map.get(&ai).is_some_and(|sn| {
+                                val_local_origin.get(a).is_some_and(|ln| ln == sn)
+                            });
+                        if !is_inout_slot && !is_ro_non_esc {
+                            disq_val(a, &mut disqualified);
+                        }
+                    }
+                }
+                MirInst::MethodCall {
+                    receiver,
+                    method,
+                    args,
+                    inout_slot,
+                    ..
+                } => {
+                    let recv_tn = val_ty_names.get(receiver).map(String::as_str);
+                    let msig = resolve_method_sig(sigs, recv_tn, method);
+                    let is_ro_non_esc = msig.is_some_and(is_non_escaping_readonly_sig);
+                    let recv_is_inout_slot = msig.is_some_and(|s| s.inout_indices.contains(&0))
+                        && inout_slot.as_ref().is_some_and(|sn| {
+                            val_local_origin.get(receiver).is_some_and(|ln| ln == sn)
+                        });
+                    if !recv_is_inout_slot && !is_ro_non_esc {
+                        disq_val(receiver, &mut disqualified);
+                    }
+                    if !is_ro_non_esc {
+                        for a in args {
+                            disq_val(a, &mut disqualified);
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        match &bb.term {
+            MirTerminator::Return(Some(v)) => {
+                // Returning a non-inout unique local at exit is safe (no post-return mutations),
+                // but returning an `inout` parameter would alias the caller's slot!
+                if let Some(ln) = val_local_origin.get(v)
+                    && inout_param_map.contains_key(ln)
+                {
+                    disqualified.insert(ln.clone());
+                }
+                if let Some(ln) = fs_dst_to_local.get(v) {
+                    disqualified.insert(ln.clone());
+                }
+            }
+            MirTerminator::Jump { args, .. } => {
+                for a in args {
+                    disq_val(a, &mut disqualified);
+                }
+            }
+            MirTerminator::Branch {
+                cond,
+                then_args,
+                else_args,
+                ..
+            } => {
+                disq_val(cond, &mut disqualified);
+                for a in then_args.iter().chain(else_args.iter()) {
+                    disq_val(a, &mut disqualified);
+                }
+            }
+            _ => {}
+        }
+    }
+    // Any `FieldStore` on a candidate local whose result was NOT stored back into that same local
+    // (e.g. stored into another local or used elsewhere) disqualifies the local.
+    for (fs_dst, ln) in &fs_dst_to_local {
+        if !fs_stored_to_self.contains(fs_dst) {
+            disqualified.insert(ln.clone());
+        }
+    }
+
+    for ln in candidates {
+        if initialized.contains(&ln) && !disqualified.contains(&ln) {
+            unique.insert(ln);
+        }
+    }
+    unique
+}
+
+/// Module-wide fixed-point identifying functions whose EVERY `Return(Some(rv))` returns a
+/// freshly allocated, unaliased heap record (e.g. `Map.new`, `State.new`, builders).
+pub(crate) fn compute_fresh_record_return_fns(
+    funcs: &[&MirFunction],
+    inferred_funcs: &[(
+        BTreeMap<MirVal, KirScalar>,
+        BTreeMap<String, KirScalar>,
+        BTreeMap<MirVal, String>,
+        BTreeMap<String, String>,
+    )],
+    sigs: &BTreeMap<String, FnSig>,
+    layouts: &LayoutTables,
+    unboxed_scalar_records: &BTreeSet<String>,
+) -> BTreeSet<String> {
+    let mut fresh_fns: BTreeSet<String> = BTreeSet::new();
+    let mut per_fn_info: Vec<(
+        BTreeMap<MirVal, String>,
+        BTreeSet<String>,
+        BTreeMap<String, usize>,
+        BTreeSet<MirVal>,
+        BTreeMap<MirVal, String>,
+    )> = Vec::with_capacity(funcs.len());
+
+    for (idx, f) in funcs.iter().enumerate() {
+        let (_, _, val_ty_names, _) = &inferred_funcs[idx];
+        let mut val_local_origin: BTreeMap<MirVal, String> = BTreeMap::new();
+        let mut escaping: BTreeSet<String> = BTreeSet::new();
+        let mut alloc_vals: BTreeSet<MirVal> = BTreeSet::new();
+        let mut call_callee: BTreeMap<MirVal, String> = BTreeMap::new();
+        for bb in &f.blocks {
+            for inst in &bb.insts {
+                match inst {
+                    MirInst::LoadLocal { dst, name, .. } => {
+                        val_local_origin.insert(*dst, name.clone());
+                    }
+                    MirInst::AllocRecord { dst, .. } => {
+                        alloc_vals.insert(*dst);
+                    }
+                    MirInst::Call { dst, callee, args, .. } => {
+                        if matches!(callee.as_str(), "ptr_of" | "mut_ptr_of")
+                            && !args.is_empty()
+                            && let Some(ln) = val_local_origin.get(&args[0])
+                        {
+                            escaping.insert(ln.clone());
+                        }
+                        call_callee.insert(*dst, callee.clone());
+                    }
+                    MirInst::MethodCall {
+                        dst,
+                        receiver,
+                        method,
+                        ..
+                    } => {
+                        let recv_tn = val_ty_names.get(receiver).map(String::as_str);
+                        if let Some(msig) = resolve_method_sig(sigs, recv_tn, method)
+                            && let Some((orig, _)) =
+                                sigs.iter().find(|(_, s)| s.kir_name == msig.kir_name)
+                        {
+                            call_callee.insert(*dst, orig.clone());
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+        let mut inout_map = BTreeMap::new();
+        for &pi in &f.inout_params {
+            if let Some((pn, _)) = f.params.get(pi) {
+                inout_map.insert(pn.clone(), pi);
+            }
+        }
+        per_fn_info.push((val_local_origin, escaping, inout_map, alloc_vals, call_callee));
+    }
+
+    loop {
+        let before = fresh_fns.len();
+        for (idx, f) in funcs.iter().enumerate() {
+            if fresh_fns.contains(&f.name) {
+                continue;
+            }
+            let sig = &sigs[&f.name];
+            if sig.ret != KirRet::Scalar(KirScalar::Ptr) {
+                continue;
+            }
+            let (_, _, val_ty_names, local_ty_names) = &inferred_funcs[idx];
+            let (val_local_origin, escaping, inout_map, alloc_vals, call_callee) = &per_fn_info[idx];
+            let uniq_recs = compute_unique_local_records(
+                f,
+                sigs,
+                val_ty_names,
+                local_ty_names,
+                val_local_origin,
+                escaping,
+                inout_map,
+                &fresh_fns,
+                layouts,
+                unboxed_scalar_records,
+            );
+            let mut saw_ret = false;
+            let mut all_fresh = true;
+            for bb in &f.blocks {
+                if let MirTerminator::Return(Some(rv)) = &bb.term {
+                    saw_ret = true;
+                    let is_ok = alloc_vals.contains(rv)
+                        || call_callee
+                            .get(rv)
+                            .is_some_and(|c| fresh_fns.contains(c))
+                        || val_local_origin.get(rv).is_some_and(|ln| {
+                            uniq_recs.contains(ln) && !inout_map.contains_key(ln)
+                        });
+                    if !is_ok {
+                        all_fresh = false;
+                        break;
+                    }
+                }
+            }
+            if saw_ret && all_fresh {
+                fresh_fns.insert(f.name.clone());
+            }
+        }
+        if fresh_fns.len() == before {
+            break;
+        }
+    }
+    fresh_fns
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum PtrOff {
     Exact(i64),
@@ -615,6 +1298,9 @@ fn offsets_may_alias(a: PtrOff, b: PtrOff) -> bool {
 ///    covering its KIR SSA register (or `freeze`/`bitcast`/`select` alias) in `fn_kir`.
 /// 2. **`load.invariant` Aliasing Soundness**: verifies no emitted `load.invariant` aliases
 ///    any post-init `store` or mutable `call` argument on the same base pointer & offset.
+/// 3. **Record MVS Mutation Conservation**: verifies every reachable non-unique heap
+///    `MirInst::FieldStore` clones into a fresh `@kova_taut_alloc_words` buffer rather than
+///    mutating a shared/borrowed record in-place.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn validate_fn_kir_soundness(
     fn_kir: &str,
@@ -626,6 +1312,8 @@ pub(crate) fn validate_fn_kir_soundness(
     val_local_origin: &BTreeMap<MirVal, String>,
     val_live_local_copy: &BTreeSet<MirVal>,
     mvs_cow: &MvsCowInfo,
+    unique_local_records: &BTreeSet<String>,
+    unboxed_scalar_records: &BTreeSet<String>,
     flat_pod_enabled: &BTreeSet<String>,
     dead_return_enum_allocs: &BTreeSet<MirVal>,
     inline_pod_allocs: &BTreeMap<MirVal, Vec<MirVal>>,
@@ -641,6 +1329,8 @@ pub(crate) fn validate_fn_kir_soundness(
     let mut consts: BTreeMap<String, i64> = BTreeMap::new();
     let mut ptr_origins: BTreeMap<String, (String, PtrOff)> = BTreeMap::new();
     let mut fresh_heap_bases: BTreeSet<String> = BTreeSet::new();
+    let mut rclone_done_params: BTreeMap<String, String> = BTreeMap::new();
+    let mut rclone_slow_jumps: Vec<(String, String)> = Vec::new();
     let mut blk_start_line: BTreeMap<String, usize> = BTreeMap::new();
     let mut loop_spans: Vec<(usize, usize)> = Vec::new();
     let mut inv_loads: Vec<(usize, String, PtrOff)> = Vec::new();
@@ -648,6 +1338,7 @@ pub(crate) fn validate_fn_kir_soundness(
     let mut mut_sites: Vec<(usize, bool, bool, String, PtrOff)> = Vec::new();
     let mut store_counts: BTreeMap<(String, Option<i64>), usize> = BTreeMap::new();
     let mut in_entry = true;
+    let mut cur_blk_lbl = String::new();
 
     for (line_idx, raw) in fn_kir.lines().enumerate() {
         let line = raw.trim();
@@ -656,11 +1347,32 @@ pub(crate) fn validate_fn_kir_soundness(
         }
         if line.ends_with(':') {
             let lbl = line.split('(').next().unwrap_or("").trim().to_string();
-            blk_start_line.insert(lbl, line_idx);
-            in_entry = line.starts_with("entry(") || line.starts_with("eu_slow_");
+            cur_blk_lbl = lbl.clone();
+            blk_start_line.insert(lbl.clone(), line_idx);
+            in_entry = line.starts_with("entry(")
+                || line.starts_with("eu_slow_")
+                || line.starts_with("rclone_slow_");
+            if lbl.starts_with("rclone_done_")
+                && let Some(lp) = line.find('(')
+                && let Some(rp) = line.rfind(')')
+            {
+                let ptext = line[lp + 1..rp].trim();
+                if let Some(pname) = ptext.split_whitespace().last() {
+                    rclone_done_params.insert(lbl, pname.to_string());
+                }
+            }
             continue;
         }
-        if line.starts_with("jmp ") || line.starts_with("br ") {
+        if line.starts_with("jmp ") || line.starts_with("br ") || line.starts_with("br.cold ") {
+            if cur_blk_lbl.starts_with("rclone_slow_")
+                && let Some(rest) = line.strip_prefix("jmp ")
+                && let Some(lp) = rest.find('(')
+                && let Some(rp) = rest.rfind(')')
+            {
+                let tgt = rest[..lp].trim().to_string();
+                let arg = rest[lp + 1..rp].trim().to_string();
+                rclone_slow_jumps.push((tgt, arg));
+            }
             for tok in line.split(|c: char| !c.is_alphanumeric() && c != '_') {
                 if let Some(&target_line) = blk_start_line.get(tok)
                     && target_line <= line_idx
@@ -793,6 +1505,60 @@ pub(crate) fn validate_fn_kir_soundness(
                 mut_line,
                 mut_off
             ));
+        }
+    }
+
+    // ── Check 3: Record MVS mutation conservation (non-unique FieldStore MUST clone/guard) ───
+    let mut fresh_cloned_regs = fresh_heap_bases.clone();
+    let mut fc_changed = true;
+    while fc_changed {
+        fc_changed = false;
+        for (tgt_lbl, arg) in &rclone_slow_jumps {
+            if fresh_cloned_regs.contains(arg)
+                && let Some(param) = rclone_done_params.get(tgt_lbl)
+                && fresh_cloned_regs.insert(param.clone())
+            {
+                fc_changed = true;
+            }
+        }
+        for (dst, src) in &ptr_aliases {
+            if fresh_cloned_regs.contains(src) && fresh_cloned_regs.insert(dst.clone()) {
+                fc_changed = true;
+            }
+        }
+    }
+    let mut local_alloc_recs: BTreeSet<MirVal> = BTreeSet::new();
+    for &bb in emitted_blocks {
+        for inst in &bb.insts {
+            if let MirInst::AllocRecord { dst, .. } = inst {
+                local_alloc_recs.insert(*dst);
+            }
+        }
+    }
+    for &bb in emitted_blocks {
+        for inst in &bb.insts {
+            if let MirInst::FieldStore { dst, target, field, .. } = inst {
+                let rec_tn = val_ty_names.get(target).map(String::as_str);
+                if rec_tn.is_some_and(|tn| is_unboxed_scalar_rec(tn, unboxed_scalar_records)) {
+                    continue;
+                }
+                let target_unique = local_alloc_recs.contains(target)
+                    || val_local_origin
+                        .get(target)
+                        .is_some_and(|ln| unique_local_records.contains(ln));
+                if !target_unique {
+                    let dr = reg_name(*dst);
+                    if !fresh_cloned_regs.contains(&dr) {
+                        return Err(format!(
+                            "Kova KIR Record MVS validation failed in `{}`: aliased FieldStore `.{}` (`{}` from `{}`) mutated shared record in-place without cloning",
+                            f.name,
+                            field,
+                            dr,
+                            reg_name(*target)
+                        ));
+                    }
+                }
+            }
         }
     }
 
@@ -1100,6 +1866,7 @@ mod tests {
             &val_field_origin,
             &escaping,
             &live_copies,
+            &BTreeSet::new(),
         );
         assert!(
             mvs_cow.val_borrowed_extract.contains(&MirVal(3)),
@@ -1123,6 +1890,8 @@ mod tests {
             &val_local_origin,
             &live_copies,
             &mvs_cow,
+            &BTreeSet::new(),
+            &BTreeSet::new(),
             &BTreeSet::new(),
             &BTreeSet::new(),
             &BTreeMap::new(),
@@ -1152,6 +1921,8 @@ mod tests {
             &val_local_origin,
             &live_copies,
             &mvs_cow,
+            &BTreeSet::new(),
+            &BTreeSet::new(),
             &BTreeSet::new(),
             &BTreeSet::new(),
             &BTreeMap::new(),
@@ -1188,6 +1959,8 @@ mod tests {
             &MvsCowInfo::default(),
             &BTreeSet::new(),
             &BTreeSet::new(),
+            &BTreeSet::new(),
+            &BTreeSet::new(),
             &BTreeMap::new(),
             &BTreeSet::new(),
             None,
@@ -1196,5 +1969,118 @@ mod tests {
         )
         .expect_err("validator MUST reject load.invariant aliased with mutable call arg");
         assert!(err.contains("load.invariant"), "unexpected err: {}", err);
+    }
+
+    #[test]
+    fn validator_rejects_uncloned_aliased_field_store() {
+        let f = test_mir_fn(
+            "test_rec_mvs",
+            vec![("funcs".to_string(), "List[KirFunc]".to_string())],
+            vec![BasicBlock {
+                id: BlockId(0),
+                label: "bb0".to_string(),
+                params: vec![],
+                insts: vec![
+                    MirInst::LoadLocal {
+                        dst: MirVal(0),
+                        name: "funcs".to_string(),
+                        ty: MirType::Any,
+                        is_last_use_move: false,
+                        node_id: taut_syntax::NodeId(0),
+                    },
+                    MirInst::ConstInt { dst: MirVal(1), val: 0 },
+                    MirInst::LoadIndex {
+                        dst: MirVal(2),
+                        target: MirVal(0),
+                        index: MirVal(1),
+                        proved_in_bounds: true,
+                    },
+                    MirInst::StoreLocal {
+                        name: "copy_f".to_string(),
+                        val: MirVal(2),
+                    },
+                    MirInst::LoadLocal {
+                        dst: MirVal(3),
+                        name: "copy_f".to_string(),
+                        ty: MirType::Any,
+                        is_last_use_move: false,
+                        node_id: taut_syntax::NodeId(0),
+                    },
+                    MirInst::FieldStore {
+                        dst: MirVal(4),
+                        target: MirVal(3),
+                        field: "name".to_string(),
+                        val: MirVal(1),
+                    },
+                ],
+                term: MirTerminator::Return(Some(MirVal(1))),
+            }],
+        );
+        let emitted: Vec<&BasicBlock> = f.blocks.iter().collect();
+        let mut val_ty_names = BTreeMap::new();
+        val_ty_names.insert(MirVal(2), "KirFunc".to_string());
+        val_ty_names.insert(MirVal(3), "KirFunc".to_string());
+        let mut val_local_origin = BTreeMap::new();
+        val_local_origin.insert(MirVal(0), "funcs".to_string());
+        val_local_origin.insert(MirVal(3), "copy_f".to_string());
+
+        let bad_kir = "fn @test_rec_mvs(ptr<as0>) -> (i64) cc(c) {\n\
+            entry(ptr<as0> %p0):\n\
+                store %fptr, %m1, align 8\n\
+                %m4 = freeze.ptr<as0> %m3\n\
+                ret %m1\n\
+            }\n";
+        let err = validate_fn_kir_soundness(
+            bad_kir,
+            &f,
+            &emitted,
+            &BTreeMap::new(),
+            &val_ty_names,
+            &BTreeMap::new(),
+            &val_local_origin,
+            &BTreeSet::new(),
+            &MvsCowInfo::default(),
+            &BTreeSet::new(),
+            &BTreeSet::new(),
+            &BTreeSet::new(),
+            &BTreeSet::new(),
+            &BTreeMap::new(),
+            &BTreeSet::new(),
+            None,
+            true,
+            false,
+        )
+        .expect_err("validator MUST reject uncloned aliased FieldStore fail-closed");
+        assert!(err.contains("Record MVS validation failed"), "unexpected err: {}", err);
+
+        let good_kir = "fn @test_rec_mvs(ptr<as0>) -> (i64) cc(c) {\n\
+            entry(ptr<as0> %p0):\n\
+                %cnw = const.i64 2\n\
+                %rcl = call.ptr<as0> @kova_taut_alloc_words(%cnw)\n\
+                store %fptr, %m1, align 8\n\
+                %m4 = freeze.ptr<as0> %rcl\n\
+                ret %m1\n\
+            }\n";
+        validate_fn_kir_soundness(
+            good_kir,
+            &f,
+            &emitted,
+            &BTreeMap::new(),
+            &val_ty_names,
+            &BTreeMap::new(),
+            &val_local_origin,
+            &BTreeSet::new(),
+            &MvsCowInfo::default(),
+            &BTreeSet::new(),
+            &BTreeSet::new(),
+            &BTreeSet::new(),
+            &BTreeSet::new(),
+            &BTreeMap::new(),
+            &BTreeSet::new(),
+            None,
+            true,
+            false,
+        )
+        .expect("validator should accept cloned FieldStore backed by @kova_taut_alloc_words");
     }
 }

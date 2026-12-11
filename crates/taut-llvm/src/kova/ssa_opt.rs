@@ -630,6 +630,7 @@ pub(crate) fn compute_field_store_reclaim_sites(
     local_ty_names: &BTreeMap<String, String>,
     val_local_origin: &BTreeMap<MirVal, String>,
     inout_param_map: &BTreeMap<String, usize>,
+    unique_local_records: &BTreeSet<String>,
     flat_pod_enabled: &BTreeSet<String>,
     meta: Option<&KovaProgramMeta>,
     uses_taut_rt: bool,
@@ -705,10 +706,12 @@ pub(crate) fn compute_field_store_reclaim_sites(
                 if loaded_fields.contains(field) {
                     continue;
                 }
-                let target_is_inout = val_local_origin
+                let target_is_unique_inout = val_local_origin
                     .get(target)
-                    .is_some_and(|ln| inout_param_map.contains_key(ln));
-                if !target_is_inout {
+                    .is_some_and(|ln| {
+                        inout_param_map.contains_key(ln) && unique_local_records.contains(ln)
+                    });
+                if !target_is_unique_inout {
                     continue;
                 }
                 let val_is_fresh = fresh_vals.contains(val)

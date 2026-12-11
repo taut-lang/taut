@@ -358,12 +358,31 @@ impl<'a> FnLowerer<'a> {
                     name.clone()
                 };
                 let mut fvs = Vec::with_capacity(fields.len());
+                let mut provided_names: BTreeSet<&str> = BTreeSet::new();
                 for (fnm, fex) in fields {
+                    provided_names.insert(fnm.as_str());
                     let mut fv = self.lower_expr(fex, None)?;
                     if let Some(&spec) = self.record_field_int_specs.get(&(eff_name.clone(), fnm.clone())) {
                         fv = self.maybe_normalize_int(fv, spec);
                     }
                     fvs.push((fnm.clone(), fv));
+                }
+                if let Some(defs) = self.record_field_defaults.get(&eff_name) {
+                    let saved_var_map = std::mem::take(&mut self.var_map);
+                    for (fnm, def_e) in defs {
+                        if provided_names.contains(fnm.as_str()) {
+                            continue;
+                        }
+                        let mut fv = self.lower_expr(def_e, None)?;
+                        if let Some(&spec) = self
+                            .record_field_int_specs
+                            .get(&(eff_name.clone(), fnm.clone()))
+                        {
+                            fv = self.maybe_normalize_int(fv, spec);
+                        }
+                        fvs.push((fnm.clone(), fv));
+                    }
+                    self.var_map = saved_var_map;
                 }
                 let d = self.fresh_val(MirType::Any);
                 self.val_records.insert(d, eff_name.clone());
@@ -392,14 +411,23 @@ impl<'a> FnLowerer<'a> {
                 } else {
                     name.clone()
                 };
-                let _bv = self.lower_expr(base, None)?;
+                let bv = self.lower_expr(base, None)?;
                 let mut fvs = Vec::with_capacity(fields.len());
+                let mut overridden: BTreeSet<&str> = BTreeSet::new();
                 for (fnm, fex) in fields {
+                    overridden.insert(fnm.as_str());
                     let mut fv = self.lower_expr(fex, None)?;
                     if let Some(&spec) = self.record_field_int_specs.get(&(eff_name.clone(), fnm.clone())) {
                         fv = self.maybe_normalize_int(fv, spec);
                     }
                     fvs.push((fnm.clone(), fv));
+                }
+                for ((rn, fnm), &fty) in self.record_field_types {
+                    if rn == &eff_name && !overridden.contains(fnm.as_str()) {
+                        let fv = self.fresh_val(fty);
+                        self.emit(MirInst::FieldLoad { dst: fv, target: bv, field: fnm.clone(), ty: fty });
+                        fvs.push((fnm.clone(), fv));
+                    }
                 }
                 let d = self.fresh_val(MirType::Any);
                 self.val_records.insert(d, eff_name.clone());
