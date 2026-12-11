@@ -602,20 +602,31 @@ pub(crate) fn compute_fresh_enum_return_fns(
     fresh_fns
 }
 
-/// Compute exact `(BlockId, inst_idx)` `EnumFieldLoad` sites where a freshly heap-allocated enum
-/// (`AllocEnum` or call to `fresh_enum_return_fns`) has zero escaping uses and is provably dead on
-/// every forward path not passing through its defining block `def_bb`. Safe to emit
-/// `call.void @kova_taut_free_words(target)` immediately after the `EnumFieldLoad`.
-pub(crate) fn compute_freeable_enum_load_sites(
+/// Complete fail-closed reclamation plan for non-escaping freshly heap-allocated enums (`Option` /
+/// `Result` from `AllocEnum` or `fresh_enum_return_fns`):
+/// - `after_field_load`: free enum shell right after its last `EnumFieldLoad` (e.g. `Some(v)`/`Err(e)`).
+/// - `after_tag_eq`: free enum shell right after its last `EnumTagEq` when no payload load is reachable.
+/// - `on_branch_entry`: free enum shell at entry to a sole-predecessor branch target where the enum is
+///   dead (e.g. `Ok(())` or `None` arm when the sibling arm unwraps via `EnumFieldLoad`).
+#[derive(Debug, Default)]
+pub(crate) struct FreeableEnumPlan {
+    pub(crate) after_field_load: BTreeSet<(BlockId, usize)>,
+    pub(crate) after_tag_eq: BTreeSet<(BlockId, usize)>,
+    pub(crate) on_branch_entry: BTreeMap<BlockId, Vec<MirVal>>,
+}
+
+/// Compute exact reclamation sites for non-escaping freshly heap-allocated enums across both
+/// payload-unwrapping (`EnumFieldLoad`) and tag-only (`EnumTagEq` / `Ok(())` / `None`) paths.
+pub(crate) fn compute_freeable_enum_plan(
     f: &MirFunction,
     val_ty_names: &BTreeMap<MirVal, String>,
     dead_return_enum_allocs: &BTreeSet<MirVal>,
     fresh_enum_return_fns: &BTreeSet<String>,
     uses_taut_rt: bool,
-) -> BTreeSet<(BlockId, usize)> {
-    let mut sites = BTreeSet::new();
+) -> FreeableEnumPlan {
+    let mut plan = FreeableEnumPlan::default();
     if !uses_taut_rt {
-        return sites;
+        return plan;
     }
     let mut def_bb_of: BTreeMap<MirVal, BlockId> = BTreeMap::new();
     for bb in &f.blocks {
@@ -641,7 +652,7 @@ pub(crate) fn compute_freeable_enum_load_sites(
         }
     }
     if def_bb_of.is_empty() {
-        return sites;
+        return plan;
     }
 
     // Track only candidates whose EVERY use is `EnumTagEq` or `EnumFieldLoad` (zero escapes!).
@@ -673,6 +684,7 @@ pub(crate) fn compute_freeable_enum_load_sites(
         });
     }
 
+    let mut pred_count: BTreeMap<BlockId, usize> = BTreeMap::new();
     let succs: BTreeMap<BlockId, Vec<BlockId>> = f
         .blocks
         .iter()
@@ -682,42 +694,86 @@ pub(crate) fn compute_freeable_enum_load_sites(
                 MirTerminator::Branch { then_bb, else_bb, .. } => vec![*then_bb, *else_bb],
                 _ => Vec::new(),
             };
+            for &s in &ss {
+                *pred_count.entry(s).or_insert(0) += 1;
+            }
             (b.id, ss)
         })
         .collect();
 
+    let is_live_from = |starts: &[BlockId], def_bb: BlockId, ubs: &BTreeSet<BlockId>| -> bool {
+        let mut visited: BTreeSet<BlockId> = BTreeSet::new();
+        let mut stack: Vec<BlockId> = starts.to_vec();
+        while let Some(cur) = stack.pop() {
+            if cur == def_bb || !visited.insert(cur) {
+                continue;
+            }
+            if ubs.contains(&cur) {
+                return true;
+            }
+            if let Some(ns) = succs.get(&cur) {
+                stack.extend(ns.iter().copied());
+            }
+        }
+        false
+    };
+
     for bb in &f.blocks {
+        let mut freed_in_bb: BTreeSet<MirVal> = BTreeSet::new();
         for (ii, inst) in bb.insts.iter().enumerate() {
-            if let MirInst::EnumFieldLoad { target, .. } = inst
-                && let Some(&def_bb) = def_bb_of.get(target)
-                && !bad.contains(target)
-                && last_use_in_bb.get(&(*target, bb.id)) == Some(&ii)
-            {
-                // Verify no block reachable from `bb`'s successors (without passing through `def_bb`,
-                // which redefines `target` on loop back-edges) contains any use of `target`.
-                let ubs = &use_blocks[target];
-                let mut visited: BTreeSet<BlockId> = BTreeSet::new();
-                let mut stack: Vec<BlockId> = succs.get(&bb.id).cloned().unwrap_or_default();
-                let mut live_after = false;
-                while let Some(cur) = stack.pop() {
-                    if cur == def_bb || !visited.insert(cur) {
-                        continue;
-                    }
-                    if ubs.contains(&cur) {
-                        live_after = true;
-                        break;
-                    }
-                    if let Some(ns) = succs.get(&cur) {
-                        stack.extend(ns.iter().copied());
+            match inst {
+                MirInst::EnumFieldLoad { target, .. } => {
+                    if let Some(&def_bb) = def_bb_of.get(target)
+                        && !bad.contains(target)
+                        && last_use_in_bb.get(&(*target, bb.id)) == Some(&ii)
+                    {
+                        let ss = succs.get(&bb.id).map(Vec::as_slice).unwrap_or(&[]);
+                        if !is_live_from(ss, def_bb, &use_blocks[target]) {
+                            plan.after_field_load.insert((bb.id, ii));
+                            freed_in_bb.insert(*target);
+                        }
                     }
                 }
-                if !live_after {
-                    sites.insert((bb.id, ii));
+                MirInst::EnumTagEq { target, .. } => {
+                    if let Some(&def_bb) = def_bb_of.get(target)
+                        && !bad.contains(target)
+                        && last_use_in_bb.get(&(*target, bb.id)) == Some(&ii)
+                    {
+                        let ss = succs.get(&bb.id).map(Vec::as_slice).unwrap_or(&[]);
+                        if !is_live_from(ss, def_bb, &use_blocks[target]) {
+                            plan.after_tag_eq.insert((bb.id, ii));
+                            freed_in_bb.insert(*target);
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        // Asymmetric branch reclamation: e.g. `match res { Ok(()) => ..., Err(e) => ... }` where
+        // `bb` checks `EnumTagEq(res, Ok)`, `err_bb` unwraps via `EnumFieldLoad` (freeing `res`),
+        // and `ok_bb` has sole predecessor `bb` with zero uses of `res`!
+        if let MirTerminator::Branch { then_bb, else_bb, .. } = &bb.term
+            && then_bb != else_bb
+        {
+            for (&(target, ub), _) in &last_use_in_bb {
+                if ub != bb.id || bad.contains(&target) || freed_in_bb.contains(&target) {
+                    continue;
+                }
+                let Some(&def_bb) = def_bb_of.get(&target) else {
+                    continue;
+                };
+                let ubs = &use_blocks[&target];
+                let then_live = is_live_from(&[*then_bb], def_bb, ubs);
+                let else_live = is_live_from(&[*else_bb], def_bb, ubs);
+                if then_live && !else_live && pred_count.get(else_bb) == Some(&1) {
+                    plan.on_branch_entry.entry(*else_bb).or_default().push(target);
+                } else if else_live && !then_live && pred_count.get(then_bb) == Some(&1) {
+                    plan.on_branch_entry.entry(*then_bb).or_default().push(target);
                 }
             }
         }
     }
-    sites
+    plan
 }
 
 /// Fail-closed per-site analysis identifying `FieldStore` instructions that overwrite a

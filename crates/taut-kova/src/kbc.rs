@@ -118,6 +118,9 @@ const OP_V128_ADD_I32: u16 = 81;
 const OP_V128_MUL_I32: u16 = 82;
 const OP_V128_ADD_F32: u16 = 83;
 const OP_V128_EXTRACT_I32: u16 = 84;
+const OP_UITOFP: u16 = 85;
+const OP_FPTOUI: u16 = 86;
+const OP_BITCAST: u16 = 87;
 
 const OP_ATOMIC_LOAD: u16 = 90;
 const OP_ATOMIC_STORE: u16 = 91;
@@ -920,16 +923,19 @@ pub fn encode_kir_text_to_kbc(src: &str) -> Result<Vec<u8>, String> {
                         let v1 = resolve_reg(&reg_map, r1.text, r1.line)?;
                         vid = f.emit(make_inst(OP_FCMP, 0, ty, pred, v0, v1));
                     }
-                    "sitofp" | "fptosi" | "fext" | "ftrunc" => {
+                    "sitofp" | "uitofp" | "fptosi" | "fptoui" | "fext" | "ftrunc" | "bitcast" => {
                         if nparts != 2 { return Err(format!("kbc line {}: expected {}.<ty>", op_tok.line, head)); }
                         let ty = parse_type_name(parts[1]).ok_or_else(|| format!("kbc line {}: unknown cast ty", op_tok.line))?;
                         let r0 = expect_tok(&toks, &mut pos, TokKind::Reg, "operand")?;
                         let v0 = resolve_reg(&reg_map, r0.text, r0.line)?;
                         let cop = match head {
                             "sitofp" => OP_SITOFP,
+                            "uitofp" => OP_UITOFP,
                             "fptosi" => OP_FPTOSI,
+                            "fptoui" => OP_FPTOUI,
                             "fext" => OP_FEXT,
-                            _ => OP_FTRUNC,
+                            "ftrunc" => OP_FTRUNC,
+                            _ => OP_BITCAST,
                         };
                         vid = f.emit(make_inst(cop, 0, ty, 0, v0, 0));
                     }

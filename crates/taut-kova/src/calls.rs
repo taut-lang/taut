@@ -473,14 +473,57 @@ pub(crate) fn emit_call_or_method(ctx: &mut CallEmitCtx<'_>, inst: &MirInst) -> 
                             emit_ext_call(&mut body_out, &mut next_tmp, &mut used_bcast, &mut extern_decls, &mut emitted_tys, *dst, "kova_taut_bytes_filled", &[KirScalar::I64, KirScalar::I64], KirRet::Scalar(KirScalar::Ptr), args);
                         } else if matches!(callee.as_str(), "Text.from_int" | "int_to_text") && args.len() == 1 {
                             emit_ext_call(&mut body_out, &mut next_tmp, &mut used_bcast, &mut extern_decls, &mut emitted_tys, *dst, "kova_taut_int_to_text", &[KirScalar::I64], KirRet::Scalar(KirScalar::Ptr), args);
+                        } else if matches!(callee.as_str(), "bytes_read_u16_le" | "__m__Bytes__read_u16_le" | "bytes_read_u32_le" | "__m__Bytes__read_u32_le" | "bytes_read_u64_le" | "__m__Bytes__read_u64_le") && args.len() == 2 {
+                            let mk_name = if callee.ends_with("u16_le") {
+                                "__kova_mk_bytes_read_u16_le"
+                            } else if callee.ends_with("u32_le") {
+                                "__kova_mk_bytes_read_u32_le"
+                            } else {
+                                "__kova_mk_bytes_read_u64_le"
+                            };
+                            let mk = microkernels.require(mk_name);
+                            let p0 = coerce_reg(&mut body_out, &mut next_tmp, &mut used_bcast, reg_name(args[0]), emitted_tys.get(&args[0]).copied().unwrap_or(KirScalar::Ptr), KirScalar::Ptr);
+                            let p1 = coerce_reg(&mut body_out, &mut next_tmp, &mut used_bcast, reg_name(args[1]), emitted_tys.get(&args[1]).copied().unwrap_or(KirScalar::I64), KirScalar::I64);
+                            let _ = writeln!(body_out, "    {} = call.readonly.i64 @{}({}, {})", reg_name(*dst), mk, p0, p1);
+                            emitted_tys.insert(*dst, KirScalar::I64);
+                        } else if matches!(callee.as_str(), "bytes_write_u16_le" | "bytes_write_u32_le" | "bytes_write_u64_le") && args.len() == 3 {
+                            let mk_name = if callee.ends_with("u16_le") {
+                                "__kova_mk_bytes_write_u16_le"
+                            } else if callee.ends_with("u32_le") {
+                                "__kova_mk_bytes_write_u32_le"
+                            } else {
+                                "__kova_mk_bytes_write_u64_le"
+                            };
+                            let mk = microkernels.require(mk_name);
+                            let p0 = coerce_reg(&mut body_out, &mut next_tmp, &mut used_bcast, reg_name(args[0]), emitted_tys.get(&args[0]).copied().unwrap_or(KirScalar::Ptr), KirScalar::Ptr);
+                            let p1 = coerce_reg(&mut body_out, &mut next_tmp, &mut used_bcast, reg_name(args[1]), emitted_tys.get(&args[1]).copied().unwrap_or(KirScalar::I64), KirScalar::I64);
+                            let p2 = coerce_reg(&mut body_out, &mut next_tmp, &mut used_bcast, reg_name(args[2]), emitted_tys.get(&args[2]).copied().unwrap_or(KirScalar::I64), KirScalar::I64);
+                            let _ = writeln!(body_out, "    {} = call.ptr<as0> @{}({}, {}, {})", reg_name(*dst), mk, p0, p1, p2);
+                            emitted_tys.insert(*dst, KirScalar::Ptr);
                         } else if callee == "f32_to_bits" && args.len() == 1 {
-                            emit_ext_call(&mut body_out, &mut next_tmp, &mut used_bcast, &mut extern_decls, &mut emitted_tys, *dst, "kova_taut_f32_to_bits", &[KirScalar::F64], KirRet::Scalar(KirScalar::I64), args);
+                            let ac = coerce_reg(&mut body_out, &mut next_tmp, &mut used_bcast, reg_name(args[0]), emitted_tys.get(&args[0]).copied().unwrap_or(KirScalar::F64), KirScalar::F64);
+                            let f32t = next_tmp("f32b");
+                            let i32t = next_tmp("i32b");
+                            let _ = writeln!(body_out, "    {} = ftrunc.f32 {}", f32t, ac);
+                            let _ = writeln!(body_out, "    {} = bitcast.i32 {}", i32t, f32t);
+                            let _ = writeln!(body_out, "    {} = zext.i64 {}", reg_name(*dst), i32t);
+                            emitted_tys.insert(*dst, KirScalar::I64);
                         } else if matches!(callee.as_str(), "f64_to_bits" | "float_bits") && args.len() == 1 {
-                            emit_ext_call(&mut body_out, &mut next_tmp, &mut used_bcast, &mut extern_decls, &mut emitted_tys, *dst, "kova_taut_f64_to_bits", &[KirScalar::F64], KirRet::Scalar(KirScalar::I64), args);
+                            let ac = coerce_reg(&mut body_out, &mut next_tmp, &mut used_bcast, reg_name(args[0]), emitted_tys.get(&args[0]).copied().unwrap_or(KirScalar::F64), KirScalar::F64);
+                            let _ = writeln!(body_out, "    {} = bitcast.i64 {}", reg_name(*dst), ac);
+                            emitted_tys.insert(*dst, KirScalar::I64);
                         } else if matches!(callee.as_str(), "Float.from_bits" | "f64_from_bits") && args.len() == 1 {
-                            emit_ext_call(&mut body_out, &mut next_tmp, &mut used_bcast, &mut extern_decls, &mut emitted_tys, *dst, "kova_taut_f64_from_bits", &[KirScalar::I64], KirRet::Scalar(KirScalar::F64), args);
+                            let ac = coerce_reg(&mut body_out, &mut next_tmp, &mut used_bcast, reg_name(args[0]), emitted_tys.get(&args[0]).copied().unwrap_or(KirScalar::I64), KirScalar::I64);
+                            let _ = writeln!(body_out, "    {} = bitcast.f64 {}", reg_name(*dst), ac);
+                            emitted_tys.insert(*dst, KirScalar::F64);
                         } else if matches!(callee.as_str(), "Float32.from_bits" | "f32_from_bits") && args.len() == 1 {
-                            emit_ext_call(&mut body_out, &mut next_tmp, &mut used_bcast, &mut extern_decls, &mut emitted_tys, *dst, "kova_taut_f32_from_bits", &[KirScalar::I64], KirRet::Scalar(KirScalar::F64), args);
+                            let ac = coerce_reg(&mut body_out, &mut next_tmp, &mut used_bcast, reg_name(args[0]), emitted_tys.get(&args[0]).copied().unwrap_or(KirScalar::I64), KirScalar::I64);
+                            let i32t = next_tmp("u32b");
+                            let f32t = next_tmp("f32v");
+                            let _ = writeln!(body_out, "    {} = trunc.i32 {}", i32t, ac);
+                            let _ = writeln!(body_out, "    {} = bitcast.f32 {}", f32t, i32t);
+                            let _ = writeln!(body_out, "    {} = fext.f64 {}", reg_name(*dst), f32t);
+                            emitted_tys.insert(*dst, KirScalar::F64);
                         } else if callee == "float_to_f32" && args.len() == 1 {
                             let ac = coerce_reg(&mut body_out, &mut next_tmp, &mut used_bcast, reg_name(args[0]), emitted_tys.get(&args[0]).copied().unwrap_or(KirScalar::F64), KirScalar::F64);
                             let f32t = next_tmp("f32t");
@@ -503,9 +546,15 @@ pub(crate) fn emit_call_or_method(ctx: &mut CallEmitCtx<'_>, inst: &MirInst) -> 
                             let _ = writeln!(body_out, "    {} = fext.f64 {}", reg_name(*dst), f32t);
                             emitted_tys.insert(*dst, KirScalar::F64);
                         } else if callee == "u64_to_f32" && args.len() == 1 {
-                            emit_ext_call(&mut body_out, &mut next_tmp, &mut used_bcast, &mut extern_decls, &mut emitted_tys, *dst, "kova_taut_u64_to_f32", &[KirScalar::I64], KirRet::Scalar(KirScalar::F64), args);
+                            let ac = coerce_reg(&mut body_out, &mut next_tmp, &mut used_bcast, reg_name(args[0]), emitted_tys.get(&args[0]).copied().unwrap_or(KirScalar::I64), KirScalar::I64);
+                            let f32t = next_tmp("uf32");
+                            let _ = writeln!(body_out, "    {} = uitofp.f32 {}", f32t, ac);
+                            let _ = writeln!(body_out, "    {} = fext.f64 {}", reg_name(*dst), f32t);
+                            emitted_tys.insert(*dst, KirScalar::F64);
                         } else if callee == "u64_to_f64" && args.len() == 1 {
-                            emit_ext_call(&mut body_out, &mut next_tmp, &mut used_bcast, &mut extern_decls, &mut emitted_tys, *dst, "kova_taut_u64_to_f64", &[KirScalar::I64], KirRet::Scalar(KirScalar::F64), args);
+                            let ac = coerce_reg(&mut body_out, &mut next_tmp, &mut used_bcast, reg_name(args[0]), emitted_tys.get(&args[0]).copied().unwrap_or(KirScalar::I64), KirScalar::I64);
+                            let _ = writeln!(body_out, "    {} = uitofp.f64 {}", reg_name(*dst), ac);
+                            emitted_tys.insert(*dst, KirScalar::F64);
                         } else if callee == "float_to_uint" && args.len() == 1 {
                             emit_ext_call(&mut body_out, &mut next_tmp, &mut used_bcast, &mut extern_decls, &mut emitted_tys, *dst, "kova_taut_f64_to_u64", &[KirScalar::F64], KirRet::Scalar(KirScalar::I64), args);
                         } else if matches!(callee.as_str(), "__mir_to_f16" | "__mir_to_bf16") && args.len() == 1 {
@@ -1293,10 +1342,6 @@ pub(crate) fn emit_call_or_method(ctx: &mut CallEmitCtx<'_>, inst: &MirInst) -> 
                                 );
                                 emitted_tys.insert(*dst, KirScalar::I1);
                             } else if spec.returns_float {
-                                extern_decls.insert(
-                                    "kova_taut_f64_from_bits".to_string(),
-                                    "extern fn @kova_taut_f64_from_bits(i64) -> (f64) cc(c)".to_string(),
-                                );
                                 let raw_r = next_tmp("csf");
                                 let _ = writeln!(
                                     body_out,
@@ -1308,7 +1353,7 @@ pub(crate) fn emit_call_or_method(ctx: &mut CallEmitCtx<'_>, inst: &MirInst) -> 
                                 );
                                 let _ = writeln!(
                                     body_out,
-                                    "    {} = call.readonly.f64 @kova_taut_f64_from_bits({})",
+                                    "    {} = bitcast.f64 {}",
                                     reg_name(*dst),
                                     raw_r
                                 );
@@ -1969,56 +2014,32 @@ pub(crate) fn emit_call_or_method(ctx: &mut CallEmitCtx<'_>, inst: &MirInst) -> 
                             updated_recv = Some(upd);
                             let _ = writeln!(body_out, "    {} = const.i64 0", reg_name(*dst));
                         } else if method == "write_u16_le" && args.len() == 2 {
-                            extern_decls.insert(
-                                "kova_taut_bytes_write_u16_le".to_string(),
-                                "extern fn @kova_taut_bytes_write_u16_le(ptr<as0>, i64, i64) -> (ptr<as0>) cc(c)".to_string(),
-                            );
+                            let mk = microkernels.require("__kova_mk_bytes_write_u16_le");
                             let upd = next_tmp("wu16");
-                            let _ = writeln!(body_out, "    {} = call.ptr<as0> @kova_taut_bytes_write_u16_le({}, {}, {})", upd, rreg, reg_name(args[0]), reg_name(args[1]));
+                            let _ = writeln!(body_out, "    {} = call.ptr<as0> @{}({}, {}, {})", upd, mk, rreg, reg_name(args[0]), reg_name(args[1]));
                             updated_recv = Some(upd);
                             let _ = writeln!(body_out, "    {} = const.i64 0", reg_name(*dst));
                         } else if method == "write_u32_le" && args.len() == 2 {
-                            extern_decls.insert(
-                                "kova_taut_bytes_write_u32_le".to_string(),
-                                "extern fn @kova_taut_bytes_write_u32_le(ptr<as0>, i64, i64) -> (ptr<as0>) cc(c)".to_string(),
-                            );
+                            let mk = microkernels.require("__kova_mk_bytes_write_u32_le");
                             let upd = next_tmp("wu32");
-                            let _ = writeln!(body_out, "    {} = call.ptr<as0> @kova_taut_bytes_write_u32_le({}, {}, {})", upd, rreg, reg_name(args[0]), reg_name(args[1]));
+                            let _ = writeln!(body_out, "    {} = call.ptr<as0> @{}({}, {}, {})", upd, mk, rreg, reg_name(args[0]), reg_name(args[1]));
                             updated_recv = Some(upd);
                             let _ = writeln!(body_out, "    {} = const.i64 0", reg_name(*dst));
                         } else if method == "write_u64_le" && args.len() == 2 {
-                            extern_decls.insert(
-                                "kova_taut_bytes_write_u64_le".to_string(),
-                                "extern fn @kova_taut_bytes_write_u64_le(ptr<as0>, i64, i64) -> (ptr<as0>) cc(c)".to_string(),
-                            );
+                            let mk = microkernels.require("__kova_mk_bytes_write_u64_le");
                             let upd = next_tmp("wu64");
-                            let _ = writeln!(body_out, "    {} = call.ptr<as0> @kova_taut_bytes_write_u64_le({}, {}, {})", upd, rreg, reg_name(args[0]), reg_name(args[1]));
+                            let _ = writeln!(body_out, "    {} = call.ptr<as0> @{}({}, {}, {})", upd, mk, rreg, reg_name(args[0]), reg_name(args[1]));
                             updated_recv = Some(upd);
                             let _ = writeln!(body_out, "    {} = const.i64 0", reg_name(*dst));
                         } else if method == "read_u16_le" && args.len() == 1 {
-                            extern_decls.insert(
-                                "kova_taut_bytes_read_u16_le".to_string(),
-                                "extern fn @kova_taut_bytes_read_u16_le(ptr<as0>, i64) -> (i64) cc(c)".to_string(),
-                            );
-                            let _ = writeln!(body_out, "    {} = call.i64 @kova_taut_bytes_read_u16_le({}, {})", reg_name(*dst), rreg, reg_name(args[0]));
+                            let mk = microkernels.require("__kova_mk_bytes_read_u16_le");
+                            let _ = writeln!(body_out, "    {} = call.readonly.i64 @{}({}, {})", reg_name(*dst), mk, rreg, reg_name(args[0]));
                         } else if method == "read_u32_le" && args.len() == 1 {
-                            extern_decls.insert(
-                                "kova_taut_bytes_read_u32_le".to_string(),
-                                "extern fn @kova_taut_bytes_read_u32_le(ptr<as0>, i64) -> (i64) cc(c)".to_string(),
-                            );
-                            let _ = writeln!(
-                                body_out,
-                                "    {} = call.i64 @kova_taut_bytes_read_u32_le({}, {})",
-                                reg_name(*dst),
-                                rreg,
-                                reg_name(args[0])
-                            );
+                            let mk = microkernels.require("__kova_mk_bytes_read_u32_le");
+                            let _ = writeln!(body_out, "    {} = call.readonly.i64 @{}({}, {})", reg_name(*dst), mk, rreg, reg_name(args[0]));
                         } else if method == "read_u64_le" && args.len() == 1 {
-                            extern_decls.insert(
-                                "kova_taut_bytes_read_u64_le".to_string(),
-                                "extern fn @kova_taut_bytes_read_u64_le(ptr<as0>, i64) -> (i64) cc(c)".to_string(),
-                            );
-                            let _ = writeln!(body_out, "    {} = call.i64 @kova_taut_bytes_read_u64_le({}, {})", reg_name(*dst), rreg, reg_name(args[0]));
+                            let mk = microkernels.require("__kova_mk_bytes_read_u64_le");
+                            let _ = writeln!(body_out, "    {} = call.readonly.i64 @{}({}, {})", reg_name(*dst), mk, rreg, reg_name(args[0]));
                         } else if method == "pop" && args.is_empty() {
                             let upd = next_tmp("popr");
                             if !mvs_cow.used_vals.contains(dst) {
@@ -2058,11 +2079,15 @@ pub(crate) fn emit_call_or_method(ctx: &mut CallEmitCtx<'_>, inst: &MirInst) -> 
                             let _ = writeln!(body_out, "    {} = call.i64 @{}({}, {})", reg_name(*dst), sym, rreg, reg_name(args[0]));
                             emitted_tys.insert(*dst, KirScalar::I64);
                         } else if method == "to_bits" && args.is_empty() {
-                            extern_decls.insert(
-                                "kova_taut_f64_to_bits".to_string(),
-                                "extern fn @kova_taut_f64_to_bits(f64) -> (i64) cc(c)".to_string(),
-                            );
-                            let _ = writeln!(body_out, "    {} = call.i64 @kova_taut_f64_to_bits({})", reg_name(*dst), rreg);
+                            if val_ty_names.get(receiver).is_some_and(|t| t == "Float32") {
+                                let f32t = next_tmp("f32m");
+                                let i32t = next_tmp("i32m");
+                                let _ = writeln!(body_out, "    {} = ftrunc.f32 {}", f32t, rreg);
+                                let _ = writeln!(body_out, "    {} = bitcast.i32 {}", i32t, f32t);
+                                let _ = writeln!(body_out, "    {} = zext.i64 {}", reg_name(*dst), i32t);
+                            } else {
+                                let _ = writeln!(body_out, "    {} = bitcast.i64 {}", reg_name(*dst), rreg);
+                            }
                         } else if method == "byte_at" && args.len() == 1 {
                             let mk = microkernels.require("__kova_mk_bytes_get_chk");
                             let _ = writeln!(

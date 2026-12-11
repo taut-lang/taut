@@ -189,6 +189,8 @@ pub fn map_target_to_kova(target_spec: Option<&str>, out_path: &Path) -> Result<
                 "x86_64-linux".to_string()
             } else if cfg!(all(target_os = "windows", target_arch = "x86_64")) {
                 "x86_64-windows".to_string()
+            } else if cfg!(all(target_os = "windows", target_arch = "aarch64")) {
+                "aarch64-windows".to_string()
             } else {
                 "aarch64".to_string()
             }
@@ -230,6 +232,15 @@ pub fn map_target_to_kova(target_spec: Option<&str>, out_path: &Path) -> Result<
             is_wasm: false,
             supports_direct_exe: true,
         }),
+        "aarch64-windows" | "windows-arm64" | "windows-aarch64" | "aarch64-pc-windows-msvc" => {
+            Ok(KovaTarget {
+                kova_name: "aarch64-windows",
+                display_name: "aarch64-windows (PE-COFF)",
+                obj_ext: "obj",
+                is_wasm: false,
+                supports_direct_exe: true,
+            })
+        }
         "riscv32" | "riscv32im" | "esp32c3" => Ok(KovaTarget {
             kova_name: "riscv32",
             display_name: "riscv32im (ELF32)",
@@ -771,8 +782,11 @@ pub fn compile_mir_with_kova(
             if !cfg!(windows) {
                 cc_cmd.arg("-lpthread");
                 cc_cmd.arg("-lm");
+                if cfg!(target_os = "linux") {
+                    cc_cmd.arg("-ldl");
+                }
             } else {
-                cc_cmd.args(["-lws2_32", "-lbcrypt"]);
+                cc_cmd.args(["-lws2_32", "-lbcrypt", "-Wl,/OPT:REF"]);
             }
             if cfg!(target_os = "macos") {
                 cc_cmd.arg("-Wl,-dead_strip");
@@ -2123,7 +2137,7 @@ fn compile_cached_pure_taut_ir_obj(tag: &str, ir_src: &str) -> Result<Option<Pat
     }
 }
 
-fn ensure_kova_taut_rt_bridge_objs() -> Result<Vec<PathBuf>, String> {
+pub(crate) fn ensure_kova_taut_rt_bridge_objs() -> Result<Vec<PathBuf>, String> {
     let want_pure_taut = env::var("TAUT_RT_LEGACY_C_PAL").as_deref() != Ok("1");
     let mut pure_objs: Vec<PathBuf> = Vec::new();
     let mut use_pure_taut = false;
@@ -2202,7 +2216,7 @@ fn ensure_kova_taut_rt_bridge_objs() -> Result<Vec<PathBuf>, String> {
         let mut cc_cmd = Command::new(host_c_compiler());
         cc_cmd.args(["-O2", "-c", "-Wno-unused-function", "-Wno-unused-parameter"]);
         if !cfg!(windows) {
-            cc_cmd.args(["-ffunction-sections", "-fdata-sections"]);
+            cc_cmd.args(["-fPIC", "-ffunction-sections", "-fdata-sections"]);
         }
         let out = cc_cmd
             .arg(&tmp_c)

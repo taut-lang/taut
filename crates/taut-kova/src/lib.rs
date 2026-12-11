@@ -332,8 +332,8 @@ pub fn main() Int {
             kir.kir_text
         );
         assert!(
-            kir.kir_text.contains("@kova_taut_f64_to_bits"),
-            "expected float bitcast bridge:\n{}",
+            kir.kir_text.contains("bitcast.i64") && kir.kir_text.contains("bitcast.f64"),
+            "expected native KIR float bitcast instructions:\n{}",
             kir.kir_text
         );
 
@@ -587,6 +587,273 @@ pub fn main() Int {
                 run.stdout.starts_with("1062252\n"),
                 "expected 1062252 output, got: {:?}",
                 run.stdout
+            );
+        }
+    }
+
+    #[test]
+    fn kova_p0_bytes_unaligned_microkernels_and_native_float_bitcast_parity() {
+        let src = r#"
+pub fn main() Int {
+    var buf = Bytes.new()
+    buf.push_u64_le(0)
+    buf.push_u64_le(0)
+    buf.push_u64_le(0)
+    buf.push_u64_le(0)
+    // Unaligned writes across offsets 1, 3, 7 + copy-on-write snapshot isolation
+    buf = bytes_write_u16_le(buf, 1, 0xBEEF)
+    buf = bytes_write_u32_le(buf, 3, 0x12345678)
+    buf = bytes_write_u64_le(buf, 7, 0x0102030405060708)
+    let snap = buf
+    buf = bytes_write_u32_le(buf, 3, 0x76543210)
+    let r16 = bytes_read_u16_le(buf, 1) as Int
+    let r32 = bytes_read_u32_le(buf, 3) as Int
+    let s32 = bytes_read_u32_le(snap, 3) as Int
+    let r64 = bytes_read_u64_le(buf, 7) as Int
+    // Native bitcast roundtrip for f64 and f32 (single-instruction fmov/bitcast, 0 C calls)
+    let pi = 3.141592653589793
+    let pi_bits = f64_to_bits(pi)
+    let pi_rt = f64_from_bits(pi_bits)
+    let f32_bits = f32_to_bits(1.5)
+    let f32_rt = f32_from_bits(f32_bits)
+    let ok = if r16 == 0xBEEF && r32 == 0x76543210 && s32 == 0x12345678
+        && r64 == 0x0102030405060708 && pi_rt == pi && f32_bits == 1069547520 && f32_rt == 1.5
+    {
+        1
+    } else {
+        0
+    }
+    print(ok)
+    0
+}
+"#;
+        let (prog, _report, mir) = lower_and_verify(src);
+        let meta = extract_program_meta(&prog, current_target_os_tag(None));
+        let kir = emit_kir_from_mir(
+            &mir,
+            &KirEmitOptions {
+                module_name: "p0_bytes_bitcast_test".into(),
+                meta: Some(meta.clone()),
+                ..KirEmitOptions::default()
+            },
+        )
+        .expect("emit kir");
+
+        // Verify P0 unaligned inline microkernels (align 1) and native bitcast/ftrunc lowering
+        assert!(
+            kir.kir_text.contains("fn @__kova_mk_bytes_read_u16_le(")
+                && kir.kir_text.contains("load.i16 ")
+                && kir.kir_text.contains("align 1"),
+            "expected inline align-1 __kova_mk_bytes_read_u16_le microkernel"
+        );
+        assert!(
+            kir.kir_text.contains("fn @__kova_mk_bytes_write_u32_le(")
+                && kir.kir_text.contains("fn @__kova_mk_bytes_write_u64_le(")
+                && kir.kir_text.contains("fn @__kova_mk_bytes_read_u64_le("),
+            "expected inline align-1 write/read u32/u64 microkernels"
+        );
+        assert!(
+            kir.kir_text.contains("bitcast.i64 ")
+                && kir.kir_text.contains("bitcast.f64 ")
+                && kir.kir_text.contains("bitcast.i32 ")
+                && kir.kir_text.contains("bitcast.f32 "),
+            "expected native KIR bitcast instructions for f64/f32_to/from_bits"
+        );
+        assert!(
+            !kir.kir_text.contains("call.i64 @kova_taut_f64_to_bits")
+                && !kir.kir_text.contains("call.f64 @kova_taut_f64_from_bits")
+                && !kir.kir_text.contains("call.i64 @kova_taut_f32_to_bits"),
+            "must not emit legacy C bridge calls for f64/f32 bitcast"
+        );
+        // Verify KBC binary encoder supports OP_BITCAST / OP_UITOFP / align 1 cleanly
+        let kbc = encode_kir_text_to_kbc(&kir.kir_text).expect("encode kbc");
+        assert!(kbc.len() > 64, "expected non-empty kbc output");
+
+        if find_kova_binary().is_ok() {
+            let run = run_mir_with_kova_with_meta(&mir, "p0_bytes_bitcast_test", false, Some(meta))
+                .expect("run kova");
+            assert_eq!(run.exit_code, 0, "stdout: {}", run.stdout);
+            assert!(
+                run.stdout.starts_with("1\n"),
+                "expected 1 output, got: {:?}",
+                run.stdout
+            );
+        }
+    }
+
+    #[test]
+    fn kova_p1_loop_reclamation_for_options_results_and_flat_records() {
+        let src = r#"
+record Pair {
+    a Int
+    b Int
+}
+
+fn step_opt(i Int) Option[Int] {
+    if (i & 3) == 0 {
+        None
+    } else {
+        Some(i + 1)
+    }
+}
+
+fn step_res(i Int) Result[Int, Int] {
+    if (i & 7) == 0 {
+        Err(i)
+    } else {
+        Ok(i * 2)
+    }
+}
+
+fn step_unit_res(i Int) Result[(), Int] {
+    if (i & 15) == 0 {
+        Err(1)
+    } else {
+        Ok(())
+    }
+}
+
+fn run_loop(n Int) Int {
+    var acc = 0
+    var i = 0
+    var saved Option[Int] = Some(10)
+    while i < n {
+        // 1. Short-lived Result[Int, Int] & Option[Int] in loop (reclaimed per iteration)
+        let o = step_opt(i)
+        match o {
+            Some(v) => { acc = acc + (v & 7) }
+            None => { acc = acc + 1 }
+        }
+        let r = step_res(i)
+        match r {
+            Ok(v) => { acc = acc + (v & 3) }
+            Err(e) => { acc = acc + (e & 1) }
+        }
+        // 2. Unit-Ok Result (asymmetric branch reclamation + .rodata [0, tag] safe no-op)
+        match step_unit_res(i) {
+            Ok(_) => { acc = acc + 1 }
+            Err(e) => { acc = acc + e }
+        }
+        // 3. Pure-scalar heap Record local reassigned per iteration (@__kova_drop_flat_shell)
+        let p = Pair { a = i, b = i + 1 }
+        acc = acc + ((p.a + p.b) & 3)
+        // 4. Escaping live-copied Option must NOT be freed prematurely
+        let keep = saved
+        match keep {
+            Some(v) => { acc = acc + (v & 1) }
+            None => {}
+        }
+        i += 1
+    }
+    match saved {
+        Some(v) => acc + v
+        None => acc
+    }
+}
+
+pub fn main() Int {
+    print(run_loop(50000))
+    0
+}
+"#;
+        let (prog, _report, mir) = lower_and_verify(src);
+        let meta = extract_program_meta(&prog, current_target_os_tag(None));
+        let kir = emit_kir_from_mir(
+            &mir,
+            &KirEmitOptions {
+                module_name: "p1_loop_reclaim_test".into(),
+                meta: Some(meta.clone()),
+                ..KirEmitOptions::default()
+            },
+        )
+        .expect("emit kir");
+
+        assert!(
+            kir.kir_text.contains("fn @__kova_drop_flat_shell(")
+                || kir.kir_text.contains("call.void @kova_taut_free_words("),
+            "expected loop-body flat-shell drop or immediate enum reclamation in KIR"
+        );
+        // Fieldless enum .rodata singletons must carry 16-byte `[0, tag]` header for safe free_words no-op
+        assert!(
+            kir.kir_text
+                .contains("data @__kova_enum_tag_1 = \"\\x00\\x00\\x00\\x00\\x00\\x00\\x00\\x00")
+                || kir
+                    .kir_text
+                    .contains("data @__kova_enum_tag_0 = \"\\x00\\x00\\x00\\x00\\x00\\x00\\x00\\x00"),
+            "expected 16-byte [0, tag] header on rodata enum singleton:\n{}",
+            kir.kir_text
+                .lines()
+                .filter(|l| l.contains("__kova_enum_tag"))
+                .collect::<Vec<_>>()
+                .join("\n")
+        );
+        let _kbc = encode_kir_text_to_kbc(&kir.kir_text).expect("encode kbc");
+
+        if find_kova_binary().is_ok() {
+            let run = run_mir_with_kova_with_meta(&mir, "p1_loop_reclaim_test", false, Some(meta))
+                .expect("run kova");
+            assert_eq!(run.exit_code, 0, "stdout: {}", run.stdout);
+            // Verify exact deterministic accumulator value (zero UAF / zero corruption across 50k iters)
+            let mut expected: i64 = 0;
+            for i in 0..50_000i64 {
+                if (i & 3) == 0 {
+                    expected += 1;
+                } else {
+                    expected += (i + 1) & 7;
+                }
+                if (i & 7) == 0 {
+                    expected += i & 1;
+                } else {
+                    expected += (i * 2) & 3;
+                }
+                expected += 1;
+                expected += (2 * i + 1) & 3;
+            }
+            expected += 10;
+            assert!(
+                run.stdout.starts_with(&format!("{expected}\n")),
+                "loop reclamation parity mismatch: got {:?}, expected prefix {expected}",
+                run.stdout
+            );
+        }
+    }
+
+    #[test]
+    fn kova_cross_platform_targets_kbc_and_pure_taut_rt_bridge_compile() {
+        let out_dummy = std::path::PathBuf::from("out.o");
+        for (spec, expected_kova, expected_ext) in [
+            ("aarch64", "aarch64", "o"),
+            ("aarch64-linux", "aarch64-linux", "o"),
+            ("x86_64-linux", "x86_64-linux", "o"),
+            ("x86_64-windows", "x86_64-windows", "obj"),
+            ("aarch64-windows", "aarch64-windows", "obj"),
+            ("windows-arm64", "aarch64-windows", "obj"),
+            ("riscv32", "riscv32", "o"),
+            ("riscv64", "riscv64", "o"),
+            ("xtensa", "xtensa", "o"),
+            ("wasm32", "wasm32", "wasm"),
+        ] {
+            let kt = map_target_to_kova(Some(spec), &out_dummy)
+                .unwrap_or_else(|e| panic!("target `{spec}` failed: {e}"));
+            assert_eq!(kt.kova_name, expected_kova);
+            assert_eq!(kt.obj_ext, expected_ext);
+        }
+        // Host default target resolves cleanly on macOS, Linux, and Windows
+        let host_kt = map_target_to_kova(None, &out_dummy).expect("host target");
+        assert!(!host_kt.kova_name.is_empty());
+
+        // Cross-platform Pure-Taut RT + Kova bridge object compilation (runs on macOS, Linux, Windows CI)
+        let bridge_objs = crate::driver::ensure_kova_taut_rt_bridge_objs()
+            .expect("Kova Pure-Taut RT + bridge objects must compile on every host OS");
+        assert!(
+            !bridge_objs.is_empty(),
+            "expected at least one compiled Kova RT bridge object"
+        );
+        for obj in &bridge_objs {
+            assert!(
+                obj.exists() && std::fs::metadata(obj).map(|m| m.len()).unwrap_or(0) > 0,
+                "missing or empty bridge object: {}",
+                obj.display()
             );
         }
     }
