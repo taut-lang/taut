@@ -977,11 +977,11 @@ impl<'a> FnLowerer<'a> {
                         }
                     }
                 }
+                let is_poly_int_bi = raw_ident.as_deref().is_some_and(|n| {
+                    matches!(n, "wrapping_add" | "wrapping_sub" | "wrapping_mul" | "saturating_add" | "saturating_sub" | "saturating_mul" | "rotl" | "rotr")
+                });
                 let ret_ty = if raw_ident.is_some() {
-                    self.fn_ret_types
-                        .get(&cname)
-                        .copied()
-                        .unwrap_or(MirType::Any)
+                    self.fn_ret_types.get(&cname).copied().unwrap_or(if is_poly_int_bi { MirType::Int } else { MirType::Any })
                 } else {
                     MirType::Any
                 };
@@ -1004,6 +1004,13 @@ impl<'a> FnLowerer<'a> {
                     }
                     if let Some(&spec) = self.fn_ret_int_specs.get(&cname) {
                         self.val_int_specs.insert(d, spec);
+                    } else if is_poly_int_bi && let Some(&a0) = avs.first() {
+                        if let Some(&spec) = self.val_int_specs.get(&a0) {
+                            self.val_int_specs.insert(d, spec);
+                        }
+                        if let Some(at) = self.val_ast_types.get(&a0).cloned() {
+                            self.val_ast_types.insert(d, at);
+                        }
                     }
                     if let Some(rn) = self.fn_ret_records.get(&cname).cloned() {
                         self.val_records.insert(d, rn);

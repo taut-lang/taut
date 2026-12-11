@@ -831,7 +831,7 @@ pub(crate) fn cmd_build_aot(args: &[String]) -> ExitCode {
     if let Some(ref ts) = target_spec {
         taut_syntax::set_active_target_cfg(Some(taut_syntax::TargetCfg::from_target_str(ts)));
     }
-    let kova_target_supported = taut_llvm::kova::map_target_to_kova(
+    let kova_target_supported = taut_kova::map_target_to_kova(
         target_spec.as_deref(),
         Path::new(&out_bin),
     )
@@ -875,7 +875,7 @@ pub(crate) fn cmd_build_aot(args: &[String]) -> ExitCode {
         );
     let try_kova_first = backend_spec == "kova"
         || (backend_spec == "auto"
-            && taut_llvm::kova::is_kova_available()
+            && taut_kova::is_kova_available()
             && !has_llvm_exclusive_flags
             && kova_target_supported);
 
@@ -1079,27 +1079,27 @@ pub(crate) fn cmd_build_aot(args: &[String]) -> ExitCode {
         let strict_kova = backend_spec == "kova";
         let t_kmir = std::time::Instant::now();
         let kova_prep =
-            taut_llvm::kova::prepare_ssa_mir_and_meta_for_kova(&prog, &report, target_spec.as_deref());
+            taut_kova::prepare_ssa_mir_and_meta_for_kova(&prog, &report, target_spec.as_deref());
         let kmir_ms = t_kmir.elapsed().as_secs_f64() * 1000.0;
         let kova_build_res = match kova_prep {
             Ok((kova_mir, kova_meta)) => {
                 let kova_out_kind = match opts.output_kind {
                     taut_llvm::llvm_aot::OutputKind::Object => {
-                        taut_llvm::kova::KovaOutputKind::Object
+                        taut_kova::KovaOutputKind::Object
                     }
                     taut_llvm::llvm_aot::OutputKind::StaticLib => {
-                        taut_llvm::kova::KovaOutputKind::StaticLib
+                        taut_kova::KovaOutputKind::StaticLib
                     }
                     taut_llvm::llvm_aot::OutputKind::SharedLib => {
-                        taut_llvm::kova::KovaOutputKind::SharedLib
+                        taut_kova::KovaOutputKind::SharedLib
                     }
                     taut_llvm::llvm_aot::OutputKind::Executable => {
-                        taut_llvm::kova::KovaOutputKind::Executable
+                        taut_kova::KovaOutputKind::Executable
                     }
                 };
                 let disk_cache_enabled = env::var("TAUT_NO_CACHE").as_deref() != Ok("1")
                     && env::var("TAUT_NO_DISK_CACHE").as_deref() != Ok("1");
-                let kova_opts = taut_llvm::kova::KovaBuildOptions {
+                let kova_opts = taut_kova::KovaBuildOptions {
                     module_name: mod_stem.clone(),
                     opt_level: opts.opt_level.clone(),
                     checked_overflow: opts.checked_overflow,
@@ -1120,7 +1120,7 @@ pub(crate) fn cmd_build_aot(args: &[String]) -> ExitCode {
                     shared_soname: opts.shared_soname.clone(),
                     meta: Some(kova_meta),
                 };
-                taut_llvm::kova::compile_mir_with_kova(&kova_mir, Path::new(&out_bin), &kova_opts)
+                taut_kova::compile_mir_with_kova(&kova_mir, Path::new(&out_bin), &kova_opts)
             }
             Err(e) => Err(format!("Kova MIR lowering error: {}", e)),
         };
@@ -1182,16 +1182,16 @@ pub(crate) fn cmd_build_aot(args: &[String]) -> ExitCode {
     }
     if let Some(p) = &emit_kir {
         let (kova_mir, kova_meta) =
-            match taut_llvm::kova::prepare_ssa_mir_and_meta_for_kova(&prog, &report, target_spec.as_deref()) {
+            match taut_kova::prepare_ssa_mir_and_meta_for_kova(&prog, &report, target_spec.as_deref()) {
                 Ok(v) => v,
                 Err(e) => {
                     eprintln!("KIR lowering error: {}", e);
                     return ExitCode::from(1);
                 }
             };
-        let kir = match taut_llvm::kova::emit_kir_from_mir(
+        let kir = match taut_kova::emit_kir_from_mir(
             &kova_mir,
-            &taut_llvm::kova::KirEmitOptions {
+            &taut_kova::KirEmitOptions {
                 module_name: mod_stem.clone(),
                 checked_overflow: opts.checked_overflow,
                 rename_main_for_c_entry: false,

@@ -98,7 +98,7 @@ fn run_via_mir(prog: &Program, report: &taut_verify::CheckReport) -> ExitCode {
 }
 
 fn run_via_kova(prog: &Program, report: &taut_verify::CheckReport, file: &str) -> ExitCode {
-    let (mir, meta) = match taut_llvm::kova::prepare_ssa_mir_and_meta_for_kova(prog, report, None) {
+    let (mir, meta) = match taut_kova::prepare_ssa_mir_and_meta_for_kova(prog, report, None) {
         Ok(m) => m,
         Err(e) => {
             eprintln!("Kova MIR lowering error: {}", e);
@@ -110,7 +110,7 @@ fn run_via_kova(prog: &Program, report: &taut_verify::CheckReport, file: &str) -
         .and_then(|s| s.to_str())
         .unwrap_or("taut_run");
     let checked_overflow = std::env::var("TAUT_UNCHECKED_OVERFLOW").as_deref() != Ok("1");
-    match taut_llvm::kova::run_mir_with_kova_with_meta(&mir, stem, checked_overflow, Some(meta)) {
+    match taut_kova::run_mir_with_kova_with_meta(&mir, stem, checked_overflow, Some(meta)) {
         Ok(res) => {
             let mode = if res.used_map_jit { "MAP_JIT" } else { "AOT-link" };
             println!(
@@ -373,7 +373,7 @@ fn run_tests_via_kova(
     total_passed: &mut usize,
     total_failed: &mut usize,
 ) {
-    if !taut_llvm::kova::is_kova_available() {
+    if !taut_kova::is_kova_available() {
         eprintln!(
             "FAIL `{}`: Kova backend unavailable (no static `libkova.a`, `libkova.dylib`, or `kova` binary found)",
             pkg.display()
@@ -381,7 +381,7 @@ fn run_tests_via_kova(
         *total_failed += selected.len();
         return;
     }
-    let (mir, meta) = match taut_llvm::kova::prepare_ssa_mir_and_meta_for_kova(prog, report, None) {
+    let (mir, meta) = match taut_kova::prepare_ssa_mir_and_meta_for_kova(prog, report, None) {
         Ok(v) => v,
         Err(e) => {
             eprintln!("FAIL `{}` Kova MIR lowering error: {}", pkg.display(), e);
@@ -394,11 +394,11 @@ fn run_tests_via_kova(
         .and_then(|s| s.to_str())
         .unwrap_or("taut_test");
     let checked_overflow = std::env::var("TAUT_UNCHECKED_OVERFLOW").as_deref() != Ok("1");
-    let opts = taut_llvm::kova::KovaBuildOptions {
+    let opts = taut_kova::KovaBuildOptions {
         module_name: stem.to_string(),
         opt_level: "O0".to_string(),
         checked_overflow,
-        output_kind: taut_llvm::kova::KovaOutputKind::Executable,
+        output_kind: taut_kova::KovaOutputKind::Executable,
         meta: Some(meta),
         ..Default::default()
     };
@@ -407,7 +407,7 @@ fn run_tests_via_kova(
         stem,
         std::process::id()
     ));
-    if let Err(e) = taut_llvm::kova::build_test_harness_with_kova(&mir, &bin_path, selected, &opts) {
+    if let Err(e) = taut_kova::build_test_harness_with_kova(&mir, &bin_path, selected, &opts) {
         eprintln!("FAIL `{}` Kova test build error: {}", pkg.display(), e);
         *total_failed += selected.len();
         return;

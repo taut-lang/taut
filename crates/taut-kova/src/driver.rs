@@ -759,7 +759,7 @@ pub fn compile_mir_with_kova(
             }
         } else {
             if wants_static {
-                crate::llvm_aot::driver::run_static_archiver(
+                taut_rt_src::run_static_archiver(
                     out_path,
                     &[obj_p.as_path()],
                     true,
@@ -972,6 +972,12 @@ void* kova_taut_alloc_words(int64_t nwords) {
     if (!raw) return NULL;
     raw[0] = 1; // MVS record uniqueness header: 1 = uniquely owned, 2 = shared/aliased
     return (void*)(raw + 1);
+}
+
+void kova_taut_free_words(void* p) {
+    if (!p) return;
+    int64_t* base = ((int64_t*)p) - 1;
+    if (*base == 1) { *base = 0; free(base); }
 }
 
 // Genuine TautObj (TAG_CLOSURE = 11) closure helpers so `taut_thread_spawn` / `LinearTaskScope`
@@ -1517,8 +1523,13 @@ void kova_taut_rc_dec(void* obj_ptr) {
     if (obj_ptr) taut_rc_dec((int64_t)(uintptr_t)obj_ptr);
 }
 
+void kova_taut_rc_inc_if_rec_shared(void* rec, void* cow_val) {
+    if (!rec || !cow_val) return;
+    if ((((int64_t*)rec)[-1] & 1) == 0) taut_rc_inc((int64_t)(uintptr_t)cow_val);
+}
+
 void kova_taut_rc_dec_if_rec_unique(void* rec, void* old_p, void* new_p) {
-    if (rec && ((int64_t*)rec)[-1] != 1) return;
+    if (rec && ((((int64_t*)rec)[-1] & 1) == 0)) return;
     if (old_p && old_p != new_p) taut_rc_dec((int64_t)(uintptr_t)old_p);
 }
 
@@ -1537,7 +1548,7 @@ void kova_taut_drop_exclusive_rec_cows(void* old_rec, void* new_rec, int64_t cow
 }
 
 void kova_taut_drop_parent_rec_cows(void* parent_rec, void* old_rec, void* new_rec, int64_t cow_slot_mask) {
-    if (parent_rec && ((int64_t*)parent_rec)[-1] != 1) return;
+    if (parent_rec && ((((int64_t*)parent_rec)[-1] & 1) == 0)) return;
     kova_taut_drop_exclusive_rec_cows(old_rec, new_rec, cow_slot_mask);
 }
 
@@ -1555,6 +1566,21 @@ void kova_taut_mark_rec_slot_owned(void* p) {
     if (!p) return;
     int64_t* hdr = &((int64_t*)p)[-1];
     *hdr = (*hdr == 1) ? 3 : 2;
+}
+
+void kova_taut_mark_rec_slot_owned_rmw(void* p) {
+    if (!p) return;
+    int64_t* hdr = &((int64_t*)p)[-1];
+    if (*hdr == 1) *hdr = 3;
+}
+
+void kova_taut_mark_rec_shared_if_container_shared(void* parent_rec, void* list_obj, void* elem) {
+    if (!elem) return;
+    int parent_shared = parent_rec && ((((int64_t*)parent_rec)[-1] & 1) == 0);
+    int list_shared = list_obj && ((((TautObj*)list_obj)->rc & 0xFFFFFFFFULL) > 1ULL);
+    if (parent_shared || list_shared) {
+        ((int64_t*)elem)[-1] = 2;
+    }
 }
 
 void kova_taut_promote_rec_to_local(void* p) {
@@ -2050,11 +2076,11 @@ fn ensure_kova_taut_rt_bridge_objs() -> Result<Vec<PathBuf>, String> {
         }
     }
 
-    let base_rt = crate::llvm_aot_rt::taut_aot_runtime_c();
-    let sys_core = crate::llvm_runtime::taut_aot_systems_core_c();
-    let sync_c = crate::llvm_runtime::TAUT_AOT_SYNC_C;
-    let net_c = crate::llvm_runtime::TAUT_AOT_NET_C;
-    let os_c = crate::llvm_aot_rt::TAUT_AOT_OS_C;
+    let base_rt = taut_rt_src::taut_aot_runtime_c();
+    let sys_core = taut_rt_src::taut_aot_systems_core_c();
+    let sync_c = taut_rt_src::SYNC_C_SRC;
+    let net_c = taut_rt_src::NET_C_SRC;
+    let os_c = taut_rt_src::OS_C_SRC;
     let simd_c = taut_rt_src::SIMD_RT_C_SRC;
 
     let mut bh = Sha256::new();

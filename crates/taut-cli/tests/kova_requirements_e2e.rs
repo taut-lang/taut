@@ -125,7 +125,7 @@ pub pure fn demo_add(a Int, b Int) Int
     }
 
     // 3. Kova `--lib shared` with `--install-name` / `--soname` (if kova is installed)
-    if taut_llvm::kova::find_kova_binary().is_ok() {
+    if taut_kova::find_kova_binary().is_ok() {
         let shared_kova = dir.join(format!("libdemo_kova.{}", shared_ext));
         let kout = Command::new(taut_bin())
             .args([
@@ -262,7 +262,7 @@ pub fn main() Int {
     );
 
     // Kova execution parity (both in-process `.kbc` FFI and `KOVA_NO_FFI=1` CLI path)
-    if taut_llvm::kova::find_kova_binary().is_ok() {
+    if taut_kova::find_kova_binary().is_ok() {
         for no_ffi in ["0", "1"] {
             let kova_bin = dir.join(format!("flat_push_kova_{}", no_ffi));
             let mut build_cmd = Command::new(taut_bin());
@@ -768,7 +768,7 @@ pub fn main() Int {
     );
 
     // 4. Execute on Kova native backend (if installed) and assert exact parity!
-    if taut_llvm::kova::find_kova_binary().is_ok() {
+    if taut_kova::find_kova_binary().is_ok() {
         let kova_bin = dir.join("stack_arr_kova");
         let bout = Command::new(taut_bin())
             .args([
@@ -879,7 +879,7 @@ pub fn main() Int {
         llvm_out
     );
 
-    if taut_llvm::kova::find_kova_binary().is_ok() {
+    if taut_kova::find_kova_binary().is_ok() {
         let kova_bin = dir.join("slice_ok_kova");
         let bout = Command::new(taut_bin())
             .args([
@@ -1121,7 +1121,7 @@ pub fn main() Int {
     }
 
     // 3. Exact parity on Kova native backend!
-    if taut_llvm::kova::find_kova_binary().is_ok() {
+    if taut_kova::find_kova_binary().is_ok() {
         let kova_bin = dir.join("rec_defaults_kova");
         let bout = Command::new(taut_bin())
             .args([
@@ -1359,7 +1359,7 @@ pub fn main() Int {
     );
 
     // 3. Build & run on Kova native backend (must match 111161 identically!)
-    if taut_llvm::kova::find_kova_binary().is_ok() {
+    if taut_kova::find_kova_binary().is_ok() {
         let kova_bin = dir.join("rec_mvs_kova");
         let bout = Command::new(taut_bin())
             .args([
@@ -1477,7 +1477,7 @@ pub fn main() Int {
         );
     }
 
-    if taut_llvm::kova::find_kova_binary().is_ok() {
+    if taut_kova::find_kova_binary().is_ok() {
         let kova_bin = dir.join("u64_prop_kova");
         let bout = Command::new(taut_bin())
             .args([
@@ -1583,7 +1583,7 @@ pub fn main() Int {
         aot_out
     );
 
-    if taut_llvm::kova::find_kova_binary().is_ok() {
+    if taut_kova::find_kova_binary().is_ok() {
         let kova_bin = dir.join("f32_prec_kova");
         let bout = Command::new(taut_bin())
             .args([
@@ -1779,7 +1779,7 @@ pub fn main() Int {
     );
 
     // 3. Build & run on Kova native backend and assert both exact result AND true RC==1 speed (<0.5s for 1M 64KiB writes)!
-    if taut_llvm::kova::find_kova_binary().is_ok() {
+    if taut_kova::find_kova_binary().is_ok() {
         let kova_bin = dir.join("swap_cow_kova");
         let bout = Command::new(taut_bin())
             .args([
@@ -1920,7 +1920,7 @@ fn kova_loop_mutable_closure_cell_parity() {
         );
     }
 
-    if taut_llvm::kova::find_kova_binary().is_ok() {
+    if taut_kova::find_kova_binary().is_ok() {
         let kova_bin = dir.join("loop_cell_kova");
         let bout = Command::new(taut_bin())
             .args([
@@ -2251,7 +2251,7 @@ pub fn main() Int {
         let aout = String::from_utf8_lossy(&aot.stdout);
         assert!(aout.contains(expected), "aot {} mismatch (expected {}):\n{}", tag, expected, aout);
 
-        if taut_llvm::kova::find_kova_binary().is_ok() {
+        if taut_kova::find_kova_binary().is_ok() {
             let kbin = dir.join(format!("{}_kova", tag));
             let kb = Command::new(taut_bin())
                 .args(["build", src_p.to_str().unwrap(), "--backend", "kova", "-o", kbin.to_str().unwrap()])
@@ -2263,6 +2263,114 @@ pub fn main() Int {
             let kout = String::from_utf8_lossy(&kr.stdout);
             assert!(kout.contains(expected), "kova {} mismatch (expected {}):\n{}", tag, expected, kout);
         }
+    }
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn kova_wide_arith_u64_wrapping_and_non_escaping_result_free() {
+    let dir = temp_dir("kova_wide_arith_result_free");
+    let src_path = dir.join("wide_and_mem.taut");
+    fs::write(
+        &src_path,
+        r#"import std.collections
+
+pub pure fn i64_mul_wide_u(a UInt64, b UInt64) (UInt64, UInt64) {
+    let a0 = a & 0xFFFFFFFFu64
+    let a1 = a >> 32
+    let b0 = b & 0xFFFFFFFFu64
+    let b1 = b >> 32
+    let p00 = a0.wrapping_mul(b0)
+    let p01 = a0.wrapping_mul(b1)
+    let p10 = a1.wrapping_mul(b0)
+    let p11 = a1.wrapping_mul(b1)
+    let mid1 = (p00 >> 32).wrapping_add(p01 & 0xFFFFFFFFu64).wrapping_add(p10 & 0xFFFFFFFFu64)
+    let lo = (p00 & 0xFFFFFFFFu64) | (mid1 << 32)
+    let hi = p11.wrapping_add(p01 >> 32).wrapping_add(p10 >> 32).wrapping_add(mid1 >> 32)
+    (lo, hi)
+}
+
+record Mem {
+    data Bytes
+    cap Int
+}
+
+impl Mem {
+    fn byte_len(self) Int { self.data.len() }
+    fn check_range(self, off Int) Result[Int, Text] {
+        if off < 0 || off >= self.byte_len() { return Err("oob") }
+        Ok(off)
+    }
+    fn store_u8(inout self, off Int, val UInt8) Result[Int, Text] {
+        let idx = self.check_range(off)?
+        self.data.set(idx, val)
+        Ok(idx)
+    }
+}
+
+pub fn main() Int {
+    // 1. High-bit UInt64 wrapping_mul/wrapping_add followed by `>> 32` must use UShr!
+    //    Pass operands through a list so runtime `mul.wrap` + `lshr` execute (not constant-folded).
+    let xs List[UInt64] = [0xFFFFFFFFFFFFFFFFu64, 0x80000000FFFFFFFFu64, 0xFFFFFFFF80000001u64]
+    let (lo1, hi1) = i64_mul_wide_u(xs[0], xs[0])
+    let (lo2, hi2) = i64_mul_wide_u(xs[1], xs[2])
+    let ok_w = if lo1 == 1u64 && hi1 == 0xFFFFFFFFFFFFFFFEu64 && lo2 == 0x000000017FFFFFFFu64 && hi2 == 0x80000000BFFFFFFFu64 { 1 } else { 0 }
+
+    // 2. Non-escaping Result-returning `check_range` must NOT poison `Mem` CoW & frees `Ok(idx)`!
+    var m = Mem { data = Bytes.zeroed(65536), cap = 65536 }
+    var i = 0
+    while i < 20000 {
+        discard m.store_u8(i & 65535, (i & 255) as UInt8)
+        i += 1
+    }
+    let ans = ok_w * 1000 + (m.data.get(123) as Int)
+    print(ans)
+    ans
+}
+"#,
+    )
+    .expect("write wide_and_mem.taut");
+
+    let kir_path = dir.join("wide_and_mem.kir");
+    let obj_path = dir.join("wide_and_mem.o");
+    let emit = Command::new(taut_bin())
+        .args(["build", src_path.to_str().unwrap(), "--lib", "obj", "--emit-kir", kir_path.to_str().unwrap(), "-o", obj_path.to_str().unwrap()])
+        .output()
+        .expect("emit kir");
+    assert!(emit.status.success(), "emit kir failed:\n{}", String::from_utf8_lossy(&emit.stderr));
+    let kir = fs::read_to_string(&kir_path).expect("read kir");
+    let su8_start = kir.find("fn @taut_fn___m__Mem__store_u8(").expect("store_u8 in KIR");
+    let su8_end = kir[su8_start..].find("\n}\n").map(|n| su8_start + n).unwrap_or(kir.len());
+    let su8 = &kir[su8_start..su8_end];
+    assert!(
+        su8.contains("@kova_taut_free_words"),
+        "expected @kova_taut_free_words on moving Result unwrap in Mem.store_u8:\n{}",
+        su8
+    );
+    assert!(
+        !su8.contains("const.i64 2\n    store %rhp"),
+        "non-escaping check_range must NOT poison Mem[-8] = 2 (shared) in store_u8:\n{}",
+        su8
+    );
+
+    let aot = Command::new(taut_bin())
+        .args(["run", "--backend", "aot", src_path.to_str().unwrap()])
+        .output()
+        .expect("run aot");
+    assert!(aot.status.success(), "aot failed:\n{}", String::from_utf8_lossy(&aot.stderr));
+    assert!(String::from_utf8_lossy(&aot.stdout).contains("1123"), "aot mismatch:\n{}", String::from_utf8_lossy(&aot.stdout));
+
+    if taut_kova::find_kova_binary().is_ok() {
+        let kbin = dir.join("wide_and_mem_kova");
+        let kb = Command::new(taut_bin())
+            .args(["build", src_path.to_str().unwrap(), "--backend", "kova", "-o", kbin.to_str().unwrap()])
+            .output()
+            .expect("build kova");
+        assert!(kb.status.success(), "kova build failed:\n{}", String::from_utf8_lossy(&kb.stderr));
+        let kr = Command::new(&kbin).output().expect("exec kova");
+        assert!(kr.status.success(), "kova exec failed:\n{}", String::from_utf8_lossy(&kr.stderr));
+        assert!(String::from_utf8_lossy(&kr.stdout).contains("1123"), "kova mismatch:\n{}", String::from_utf8_lossy(&kr.stdout));
     }
 
     let _ = fs::remove_dir_all(&dir);

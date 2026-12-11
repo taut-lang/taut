@@ -7,14 +7,12 @@
 //!    into pure `i64` scalars with zero heap allocations.
 //! 2. `compute_dead_return_fns`: identifies internal functions whose boxed return values
 //!    (e.g. `Map.remove -> Option[V]`) are unused at every reachable callsite.
-//! 3. `compute_field_store_reclaim_sites`: detects fresh-buffer overwrites on `inout` record
-//!    fields (e.g. `Map.rehash` replacing `self.ctrl`/`self.buckets`) for safe `rc_dec`.
-//! 4. `compute_inline_pod_allocs`: eliminates temporary stack slots on `AllocRecord`s flowing
+//! 3. `compute_inline_pod_allocs`: eliminates temporary stack slots on `AllocRecord`s flowing
 //!    solely into `flat_pod_push` or uniquely owned flat-POD `StoreIndex` (plus dead self-copy
 //!    field elision when writing back unchanged fields from a borrowed flat-POD load).
-//! 5. `build_block_chains`: absorbs pure non-trapping `if`/`if-else` diamonds into branchless
+//! 4. `build_block_chains`: absorbs pure non-trapping `if`/`if-else` diamonds into branchless
 //!    KIR `select` instructions and chains single-predecessor linear continuations.
-//! 6. `compute_ssa_locals`: promotes read-only params, arm-private temps, single-chain locals,
+//! 5. `compute_ssa_locals`: promotes read-only params, arm-private temps, single-chain locals,
 //!    and textually-ordered dominated single-store locals directly to KIR SSA registers
 //!    (avoiding redundant `stack_slot`s in large functions).
 
@@ -25,7 +23,6 @@ use taut_mir::{BasicBlock, BlockId, MirFunction, MirInst, MirTerminator, MirVal}
 use super::analysis::flat_pod_list_words_if_enabled;
 use super::prep::KovaProgramMeta;
 use super::types::*;
-use super::validate::is_non_escaping_readonly_sig;
 
 /// One step in a fused linear emission chain produced by `build_block_chains`.
 #[derive(Debug, Clone)]
@@ -621,207 +618,6 @@ pub(crate) fn compute_dead_return_enum_allocs(
     out
 }
 
-/// Fail-closed per-site analysis identifying `FieldStore` instructions that overwrite a
-/// `List` / `Bytes` record field where no un-`rc_inc`'d `FieldLoad` of that field can remain
-/// live across the `FieldStore` (and the store is not an RMW writeback that already consumed
-/// the old buffer). Safe to emit `kova_taut_rc_dec_if_rec_unique(orig_rec, oldf, new_val)`.
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn compute_field_store_reclaim_sites(
-    f: &MirFunction,
-    layouts: &LayoutTables,
-    sigs: &BTreeMap<String, FnSig>,
-    val_ty_names: &BTreeMap<MirVal, String>,
-    local_ty_names: &BTreeMap<String, String>,
-    val_local_origin: &BTreeMap<MirVal, String>,
-    field_rmw_call_dsts: &BTreeSet<MirVal>,
-    flat_pod_enabled: &BTreeSet<String>,
-    meta: Option<&KovaProgramMeta>,
-    uses_taut_rt: bool,
-) -> BTreeSet<MirVal> {
-    let mut out = BTreeSet::new();
-    if !uses_taut_rt {
-        return out;
-    }
-    let is_rc_buf = |tn: Option<&str>| -> bool {
-        is_known_list_ty_name(tn)
-            || flat_pod_list_words_if_enabled(tn, flat_pod_enabled, meta).is_some()
-            || tn.is_some_and(|t| strip_type_generics(t) == "Bytes")
-    };
-
-    // 1. Collect every `FieldLoad` def site and every `__mir_rmw_*` local's live block/index span.
-    let mut fl_defs: BTreeMap<MirVal, (BlockId, usize, String)> = BTreeMap::new();
-    let mut rmw_spans: BTreeMap<String, (Option<BlockId>, usize, usize)> = BTreeMap::new();
-    let mut record_rmw = |nm: &str, bid: BlockId, ii: usize| {
-        if !nm.starts_with("__mir_rmw_") {
-            return;
-        }
-        rmw_spans
-            .entry(nm.to_string())
-            .and_modify(|(bopt, lo, hi)| {
-                if *bopt != Some(bid) {
-                    *bopt = None;
-                }
-                *lo = (*lo).min(ii);
-                *hi = (*hi).max(ii);
-            })
-            .or_insert((Some(bid), ii, ii));
-    };
-    for bb in &f.blocks {
-        for (ii, inst) in bb.insts.iter().enumerate() {
-            match inst {
-                MirInst::FieldLoad { dst, field, .. } => {
-                    fl_defs.insert(*dst, (bb.id, ii, field.clone()));
-                }
-                MirInst::StoreLocal { name, .. }
-                | MirInst::LoadLocal { name, .. }
-                | MirInst::StoreIndex { target: name, .. } => record_rmw(name, bb.id, ii),
-                MirInst::MethodCall { inout_slot: Some(name), .. } => record_rmw(name, bb.id, ii),
-                _ => {}
-            }
-        }
-    }
-
-    // 2. Classify each `FieldLoad` into:
-    //    - always safe (exclusively consumed by non-`__mir_rmw_` RC-buf `StoreLocal`, which
-    //      guaranteed `kova_taut_rc_inc` since `f` contains `FieldStore` -> `fn_has_mutation`),
-    //    - block-locally unsafe on `(def_bb, field)` over `(def_ii, max_use_ii]` (strictly
-    //      block-local read-only uses or block-local `__mir_rmw_*` update), or
-    //    - globally unsafe for `field` across `f` (fail-closed fallback).
-    let mut globally_unsafe_fields: BTreeSet<String> = BTreeSet::new();
-    let mut block_unsafe_spans: BTreeMap<(BlockId, String), Vec<(usize, usize)>> = BTreeMap::new();
-    // Per-FieldLoad tracking: (any_non_rc_store, block_local_ok, max_use_ii)
-    let mut fl_state: BTreeMap<MirVal, (bool, bool, usize)> = BTreeMap::new();
-    for (&fl, &(_, def_ii, _)) in &fl_defs {
-        fl_state.insert(fl, (false, true, def_ii));
-    }
-
-    let mut note_fl_use = |v: MirVal, use_bb: BlockId, use_ii: usize, ro_ok: bool, rc_store_ok: bool, rmw_end: Option<usize>| {
-        let Some(&(def_bb, _, _)) = fl_defs.get(&v) else {
-            return;
-        };
-        let st = fl_state.get_mut(&v).unwrap();
-        if rc_store_ok {
-            return;
-        }
-        st.0 = true;
-        if use_bb != def_bb || (!ro_ok && rmw_end.is_none()) {
-            st.1 = false;
-        } else {
-            let end_i = rmw_end.unwrap_or(use_ii);
-            st.2 = st.2.max(end_i);
-        }
-    };
-
-    for bb in &f.blocks {
-        for (ii, inst) in bb.insts.iter().enumerate() {
-            match inst {
-                MirInst::StoreLocal { name, val } => {
-                    if fl_defs.contains_key(val) {
-                        let tn = local_ty_names
-                            .get(name)
-                            .or_else(|| val_ty_names.get(val))
-                            .map(String::as_str);
-                        if !name.starts_with("__mir_rmw_") && is_rc_buf(tn) {
-                            note_fl_use(*val, bb.id, ii, false, true, None);
-                        } else if name.starts_with("__mir_rmw_") {
-                            let rmw_end = rmw_spans.get(name).and_then(|&(bopt, _, hi)| {
-                                if bopt == Some(bb.id) { Some(hi) } else { None }
-                            });
-                            note_fl_use(*val, bb.id, ii, false, false, rmw_end);
-                        } else {
-                            note_fl_use(*val, bb.id, ii, false, false, None);
-                        }
-                    }
-                }
-                MirInst::LoadIndex { target, index, .. } => {
-                    note_fl_use(*target, bb.id, ii, true, false, None);
-                    note_fl_use(*index, bb.id, ii, true, false, None);
-                }
-                MirInst::FieldLoad { target, .. }
-                | MirInst::TupleLoad { target, .. }
-                | MirInst::EnumFieldLoad { target, .. }
-                | MirInst::EnumTagEq { target, .. } => {
-                    note_fl_use(*target, bb.id, ii, true, false, None);
-                }
-                MirInst::BinOp { lhs, rhs, .. } => {
-                    note_fl_use(*lhs, bb.id, ii, true, false, None);
-                    note_fl_use(*rhs, bb.id, ii, true, false, None);
-                }
-                MirInst::UnaryOp { operand, .. } | MirInst::CastInt { operand, .. } => {
-                    note_fl_use(*operand, bb.id, ii, true, false, None);
-                }
-                MirInst::Call { callee, args, .. } => {
-                    let ro = is_readonly_builtin_name(callee)
-                        || sigs.get(callee).is_some_and(is_non_escaping_readonly_sig);
-                    for a in args {
-                        note_fl_use(*a, bb.id, ii, ro, false, None);
-                    }
-                }
-                MirInst::MethodCall { receiver, method, args, inout_slot, inout_field, .. } => {
-                    let ro = inout_slot.is_none()
-                        && inout_field.is_none()
-                        && is_readonly_method_name(method);
-                    note_fl_use(*receiver, bb.id, ii, ro, false, None);
-                    for a in args {
-                        note_fl_use(*a, bb.id, ii, ro, false, None);
-                    }
-                }
-                _ => {
-                    visit_inst_uses(inst, |v| note_fl_use(v, bb.id, ii, false, false, None));
-                }
-            }
-        }
-        visit_term_uses(&bb.term, |v| note_fl_use(v, bb.id, bb.insts.len(), false, false, None));
-    }
-
-    for (fl, &(non_rc_store, block_local_ok, max_use_ii)) in &fl_state {
-        if !non_rc_store {
-            continue;
-        }
-        let (def_bb, def_ii, ref field) = fl_defs[fl];
-        if block_local_ok {
-            block_unsafe_spans
-                .entry((def_bb, field.clone()))
-                .or_default()
-                .push((def_ii, max_use_ii));
-        } else {
-            globally_unsafe_fields.insert(field.clone());
-        }
-    }
-
-    // 3. Authorize every non-RMW `FieldStore` on a known RC COW field that has no live raw alias.
-    for bb in &f.blocks {
-        for (ii, inst) in bb.insts.iter().enumerate() {
-            if let MirInst::FieldStore { dst, target, field, val } = inst {
-                if globally_unsafe_fields.contains(field) {
-                    continue;
-                }
-                if block_unsafe_spans
-                    .get(&(bb.id, field.clone()))
-                    .is_some_and(|spans| spans.iter().any(|&(d, u)| d < ii && ii <= u))
-                {
-                    continue;
-                }
-                if val_local_origin.get(val).is_some_and(|s| s.starts_with("__mir_rmw_"))
-                    || field_rmw_call_dsts.contains(val)
-                {
-                    continue;
-                }
-                let rec_tn = val_ty_names.get(target).map(String::as_str);
-                let field_tn = layouts.field_type_name(rec_tn, field);
-                let val_tn = val_ty_names
-                    .get(val)
-                    .or_else(|| val_local_origin.get(val).and_then(|ln| local_ty_names.get(ln)))
-                    .map(String::as_str);
-                if is_rc_buf(field_tn.as_deref()) || (field_tn.is_none() && is_rc_buf(val_tn)) {
-                    out.insert(*dst);
-                }
-            }
-        }
-    }
-    out
-}
-
 /// Identify single-use non-escaping `AllocRecord`s whose ONLY consumer is a flat-POD `push`
 /// (with `1 <= nwords <= 6`) or a uniquely owned flat-POD `StoreIndex` in the SAME basic block,
 /// plus dead self-copy field indices on `StoreIndex` writing back unchanged fields from a
@@ -1090,7 +886,11 @@ fn is_pure_diamond_arm(
                     _ => return false,
                 }
             }
-            MirInst::CastInt { .. } => {}
+            MirInst::CastInt { operand, .. } => {
+                if val_tys.get(operand) == Some(&KirScalar::F64) {
+                    return false;
+                }
+            }
             _ => return false,
         }
     }
@@ -2034,10 +1834,18 @@ pub(crate) fn emit_select_diamond(
                             em_tys.insert(*dst, KirScalar::I1);
                         }
                         "Eq" | "Ne" | "Lt" | "Le" | "Gt" | "Ge" if is_fp => {
-                            let p = match op.as_str() { "Eq" => "oeq", "Ne" => "one", "Lt" => "olt", "Le" => "ole", "Gt" => "ogt", _ => "oge" };
                             let lc = coerce_reg(out, &mut |p| nt(p), ub, reg_name(*lhs), lt, KirScalar::F64);
                             let rc = coerce_reg(out, &mut |p| nt(p), ub, reg_name(*rhs), rt, KirScalar::F64);
-                            let _ = writeln!(out, "    {} = fcmp.{}.i1 {}, {}", dreg, p, lc, rc);
+                            if op == "Ne" {
+                                let eq_r = nt("feq");
+                                let one = nt("one");
+                                let _ = writeln!(out, "    {} = fcmp.oeq.i1 {}, {}", eq_r, lc, rc);
+                                let _ = writeln!(out, "    {} = const.i1 1", one);
+                                let _ = writeln!(out, "    {} = xor.i1 {}, {}", dreg, eq_r, one);
+                            } else {
+                                let p = match op.as_str() { "Eq" => "oeq", "Lt" => "olt", "Le" => "ole", "Gt" => "ogt", _ => "oge" };
+                                let _ = writeln!(out, "    {} = fcmp.{}.i1 {}, {}", dreg, p, lc, rc);
+                            }
                             em_tys.insert(*dst, KirScalar::I1);
                         }
                         "Eq" | "Ne" | "Lt" | "Le" | "Gt" | "Ge" | "ULt" | "ULe" | "UGt" | "UGe" => {

@@ -12,6 +12,7 @@ pub mod kbc;
 pub mod lower;
 pub mod microkernel;
 pub use taut_lower::kova_prep as prep;
+pub mod reclaim;
 pub mod ssa_opt;
 pub mod types;
 pub mod validate;

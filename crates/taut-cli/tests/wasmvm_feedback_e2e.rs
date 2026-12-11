@@ -855,7 +855,7 @@ pub fn main() Int {
         String::from_utf8_lossy(&emit.stderr)
     );
 
-    if taut_llvm::kova::is_kova_available() {
+    if taut_kova::is_kova_available() {
         let run = Command::new(taut_bin())
             .args(["run", "--backend", "kova", src_path.to_str().unwrap()])
             .output()

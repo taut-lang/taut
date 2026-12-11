@@ -14,6 +14,7 @@ use super::analysis::*;
 use super::calls::{emit_call_or_method, CallEmitCtx};
 use super::containers::{emit_container_inst, ContainerEmitCtx};
 use super::microkernel::MicrokernelSet;
+use super::reclaim::*;
 use super::ssa_opt::*;
 pub use super::types::{KirEmitOptions, KirModuleOutput};
 use super::types::*;
@@ -128,6 +129,7 @@ pub fn emit_kir_from_mir(
                 ret,
                 ret_ty_name,
                 is_pure_readonly: false,
+                non_escaping_ro_param_mask: 0,
             },
         );
     }
@@ -291,6 +293,8 @@ pub fn emit_kir_from_mir(
         opts.meta.as_ref(),
         uses_taut_rt,
     );
+    compute_params_non_escaping_ro(&funcs, &inferred_funcs, &mut sigs);
+    let fresh_enum_return_fns = compute_fresh_enum_return_fns(&funcs, &sigs, &dead_return_fns);
     let inline_int_ord_cmp = funcs.iter().any(|f| is_standard_int_ord_cmp(f));
 
     let mut extern_decls: BTreeMap<String, String> = BTreeMap::new();
@@ -390,6 +394,11 @@ pub fn emit_kir_from_mir(
                 }
             }
         }
+        let dead_return_enum_allocs =
+            compute_dead_return_enum_allocs(f, dead_return_fns.contains(&f.name));
+        let freeable_enum_load_sites = compute_freeable_enum_load_sites(
+            f, &val_ty_names, &dead_return_enum_allocs, &fresh_enum_return_fns, uses_taut_rt,
+        );
         let mvs_cow = compute_mvs_cow_info(
             f,
             &sigs,
@@ -398,6 +407,7 @@ pub fn emit_kir_from_mir(
             &escaping_locals,
             &val_live_local_copy,
             &unique_local_records,
+            &freeable_enum_load_sites,
         );
         let (mut unique_local_lists, mut exit_free_lists) = compute_unique_local_lists(
             f,
@@ -511,17 +521,26 @@ pub fn emit_kir_from_mir(
         for ln in &stack_array_locals {
             ssa_locals.remove(ln);
         }
-        let dead_return_enum_allocs =
-            compute_dead_return_enum_allocs(f, dead_return_fns.contains(&f.name));
+        let (rmw_cell_store_origins, rmw_cell_locals) = compute_rmw_cell_origins(
+            f, &val_local_origin, &val_field_origin, uses_taut_rt,
+        );
         let field_store_reclaim_sites = compute_field_store_reclaim_sites(
             f, &layouts, &sigs, &val_ty_names, &local_ty_names, &val_local_origin,
-            &mvs_cow.field_rmw_call_dsts, &flat_pod_enabled, opts.meta.as_ref(), uses_taut_rt,
+            &mvs_cow.field_rmw_call_dsts, &mvs_cow.field_rmw_guarded_parent,
+            &flat_pod_enabled, opts.meta.as_ref(), uses_taut_rt,
         );
-        let overwrite_reclaim = super::containers::compute_reclaim_overwrite_locals(
+        let overwrite_reclaim = compute_reclaim_overwrite_locals(
             f, &sigs, &chain_plan, &local_tys, &local_ty_names, &ssa_locals, &stack_arrays,
             &escaping_locals, &inout_param_map, &unique_local_lists, &entry_unique_inout_lists,
             &val_live_local_copy, &mvs_cow, &flat_pod_enabled, opts.meta.as_ref(), uses_taut_rt,
         );
+        if !first_bb_is_targeted {
+            for lname in &overwrite_reclaim.locals {
+                if !inout_param_map.contains_key(lname) {
+                    exit_free_lists.insert(lname.clone());
+                }
+            }
+        }
 
         let param_list: Vec<&str> = sig.params.iter().map(|s| s.kir_name()).collect();
         let ret_str = match sig.ret {
@@ -1238,7 +1257,11 @@ pub fn emit_kir_from_mir(
                                     && (val_live_local_copy.contains(val)
                                         || !mvs_cow.dead_ro_rec_locals.contains(name))
                                 {
-                                    emit_mark_record_shared(&mut body_out, &mut next_tmp, &vreg, tn_opt, &layouts, &unboxed_scalar_records, uses_taut_rt);
+                                    emit_store_local_record_share_guard(
+                                        &mut body_out, &mut extern_decls, &mut next_tmp, &mut used_bcast,
+                                        rmw_cell_store_origins.get(&(bb.id, ii)).copied(),
+                                        &vreg, tn_opt, &layouts, &unboxed_scalar_records, uses_taut_rt,
+                                    );
                                 }
                             }
                             ssa_local_vals.insert(name.clone(), (vreg, lty));
@@ -1285,7 +1308,11 @@ pub fn emit_kir_from_mir(
                                     && (val_live_local_copy.contains(val)
                                         || !mvs_cow.dead_ro_rec_locals.contains(name))
                                 {
-                                    emit_mark_record_shared(&mut body_out, &mut next_tmp, &vreg, tn_opt, &layouts, &unboxed_scalar_records, uses_taut_rt);
+                                    emit_store_local_record_share_guard(
+                                        &mut body_out, &mut extern_decls, &mut next_tmp, &mut used_bcast,
+                                        rmw_cell_store_origins.get(&(bb.id, ii)).copied(),
+                                        &vreg, tn_opt, &layouts, &unboxed_scalar_records, uses_taut_rt,
+                                    );
                                 }
                             }
                             if overwrite_reclaim.locals.contains(name)
@@ -1720,6 +1747,7 @@ pub fn emit_kir_from_mir(
                             emitted_tys: &mut emitted_tys,
                             val_live_local_copy: &val_live_local_copy,
                             mvs_cow: &mvs_cow,
+                            rmw_cell_locals: &rmw_cell_locals,
                             len_mutated_locals: &len_mutated_locals,
                             unique_local_lists: &unique_local_lists,
                             unboxed_scalar_records: &unboxed_scalar_records,
@@ -1802,6 +1830,13 @@ pub fn emit_kir_from_mir(
                                 opts.meta.as_ref(),
                                 uses_taut_rt,
                             );
+                        }
+                        if uses_taut_rt && freeable_enum_load_sites.contains(&(bb.id, ii)) {
+                            extern_decls.insert(
+                                "kova_taut_free_words".to_string(),
+                                "extern fn @kova_taut_free_words(ptr<as0>) -> () cc(c)".to_string(),
+                            );
+                            let _ = writeln!(body_out, "    call.void @kova_taut_free_words({})", treg);
                         }
                         emitted_tys.insert(*dst, dty);
                     }
@@ -2210,6 +2245,7 @@ pub fn emit_kir_from_mir(
                             flat_pod_enabled: &flat_pod_enabled,
                             flat_i32_enabled: &flat_i32_enabled,
                             inline_pod_fields: &inline_pod_plan.inline_alloc_fields,
+                            fresh_enum_return_fns: &fresh_enum_return_fns,
                             push_loops: &push_loops,
                             stack_arrays: &stack_arrays,
                             promoted_push_cur: &mut promoted_push_cur,

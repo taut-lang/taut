@@ -24,6 +24,7 @@ pub(crate) struct ContainerEmitCtx<'a> {
     pub(crate) emitted_tys: &'a mut BTreeMap<MirVal, KirScalar>,
     pub(crate) val_live_local_copy: &'a BTreeSet<MirVal>,
     pub(crate) mvs_cow: &'a MvsCowInfo,
+    pub(crate) rmw_cell_locals: &'a BTreeSet<String>,
     pub(crate) len_mutated_locals: &'a BTreeSet<String>,
     pub(crate) unique_local_lists: &'a BTreeSet<String>,
     pub(crate) unboxed_scalar_records: &'a BTreeSet<String>,
@@ -572,6 +573,15 @@ pub(crate) fn emit_container_inst(ctx: &mut ContainerEmitCtx<'_>, inst: &MirInst
                 {
                     if is_aliased || is_rmw {
                         emit_mark_record_shared(body_out, &mut next_tmp, &reg_name(*val), vtn, layouts, ctx.unboxed_scalar_records, uses_taut_rt);
+                    } else if val_local_origin.get(val).is_some_and(|s| ctx.rmw_cell_locals.contains(s))
+                        && layouts.is_known_heap_record(vtn, ctx.unboxed_scalar_records)
+                        && record_cow_mask_from_meta(vtn, &flat_pod_enabled, opts.meta.as_ref()).is_some()
+                    {
+                        extern_decls.insert(
+                            "kova_taut_mark_rec_slot_owned_rmw".to_string(),
+                            "extern fn @kova_taut_mark_rec_slot_owned_rmw(ptr<as0>) -> () cc(c)".to_string(),
+                        );
+                        let _ = writeln!(body_out, "    call.void @kova_taut_mark_rec_slot_owned_rmw({})", reg_name(*val));
                     } else {
                         emit_mark_record_slot_owned(body_out, extern_decls, &mut next_tmp, &reg_name(*val), vtn, layouts, ctx.unboxed_scalar_records, &flat_pod_enabled, opts.meta.as_ref(), uses_taut_rt);
                     }
@@ -2199,167 +2209,4 @@ pub(crate) fn emit_drop_exclusive_rec_cows(
             oldr, slot_ptr, cm, cow_mask as i64, oldr, new_val, cm
         );
     }
-}
-
-/// Plan for safely reclaiming overwritten COW `List`/`Bytes` slots (`StoreLocal` `rc_dec` of the
-/// previous owned buffer, paired with null-zeroing the slot on ownership-transferring dead moves).
-#[derive(Debug, Default)]
-pub(crate) struct OverwriteReclaimPlan {
-    pub(crate) locals: BTreeSet<String>,
-    pub(crate) readonly_only_loads: BTreeSet<MirVal>,
-}
-
-/// Identify local / `inout` COW `List`/`Bytes` slots that are reassigned and satisfy the strict
-/// slot-ownership invariant (slot always holds either `NULL` or a +1 owned Perceus handle).
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn compute_reclaim_overwrite_locals(
-    f: &MirFunction,
-    sigs: &BTreeMap<String, FnSig>,
-    chain_plan: &BlockChainPlan,
-    local_tys: &BTreeMap<String, KirScalar>,
-    local_ty_names: &BTreeMap<String, String>,
-    ssa_locals: &BTreeMap<String, super::ssa_opt::SsaLocalMode>,
-    stack_arrays: &StackArrayPlan,
-    escaping_locals: &BTreeSet<String>,
-    inout_param_map: &BTreeMap<String, usize>,
-    unique_local_lists: &BTreeSet<String>,
-    entry_unique_inout_lists: &BTreeSet<String>,
-    val_live_local_copy: &BTreeSet<MirVal>,
-    mvs_cow: &super::validate::MvsCowInfo,
-    flat_pod_enabled: &BTreeSet<String>,
-    meta: Option<&super::prep::KovaProgramMeta>,
-    uses_taut_rt: bool,
-) -> OverwriteReclaimPlan {
-    let mut plan = OverwriteReclaimPlan::default();
-    if !uses_taut_rt {
-        return plan;
-    }
-    let is_rc_buf = |tn: Option<&str>| -> bool {
-        is_known_list_ty_name(tn)
-            || flat_pod_list_words_if_enabled(tn, flat_pod_enabled, meta).is_some()
-            || tn.is_some_and(|t| strip_type_generics(t) == "Bytes")
-    };
-    let param_names: BTreeSet<&str> = f.params.iter().map(|(n, _)| n.as_str()).collect();
-    let entry_bid = f.blocks.first().map(|b| b.id);
-    let mut diamond_written: BTreeSet<String> = BTreeSet::new();
-    for ch in &chain_plan.chains {
-        for step in &ch.steps {
-            if let super::ssa_opt::ChainStep::SelectDiamond { live_written, .. } = step {
-                diamond_written.extend(live_written.iter().cloned());
-            }
-        }
-    }
-    let mut store_counts: BTreeMap<String, usize> = BTreeMap::new();
-    let mut has_non_entry_store: BTreeSet<String> = BTreeSet::new();
-    for bb in &f.blocks {
-        for inst in &bb.insts {
-            if let MirInst::StoreLocal { name, .. } = inst {
-                *store_counts.entry(name.clone()).or_insert(0) += 1;
-                if Some(bb.id) != entry_bid {
-                    has_non_entry_store.insert(name.clone());
-                }
-            }
-        }
-    }
-    for (name, &lty) in local_tys {
-        if lty != KirScalar::Ptr
-            || name.starts_with("__mir_rmw_")
-            || ssa_locals.contains_key(name)
-            || stack_arrays.locals.contains_key(name)
-            || escaping_locals.contains(name)
-            || unique_local_lists.contains(name)
-            || entry_unique_inout_lists.contains(name)
-            || diamond_written.contains(name)
-        {
-            continue;
-        }
-        if !is_rc_buf(local_ty_names.get(name).map(String::as_str)) {
-            continue;
-        }
-        let is_inout = inout_param_map.contains_key(name);
-        if !is_inout && param_names.contains(name.as_str()) {
-            continue;
-        }
-        let sc = store_counts.get(name).copied().unwrap_or(0);
-        if is_inout {
-            if sc == 0 {
-                continue;
-            }
-        } else if sc < 2 && !has_non_entry_store.contains(name) {
-            continue;
-        }
-        if !mvs_cow.fn_has_mutation && !mvs_cow.may_mutate_or_escape_locals.contains(name) {
-            continue;
-        }
-        plan.locals.insert(name.clone());
-    }
-    if plan.locals.is_empty() {
-        return plan;
-    }
-
-    // Track dead-move `LoadLocal`s on `plan.locals` that are ONLY read (never move ownership).
-    let mut cand_loads: BTreeSet<MirVal> = BTreeSet::new();
-    for bb in &f.blocks {
-        for inst in &bb.insts {
-            if let MirInst::LoadLocal { dst, name, .. } = inst
-                && plan.locals.contains(name)
-                && !val_live_local_copy.contains(dst)
-            {
-                cand_loads.insert(*dst);
-            }
-        }
-    }
-    let mut non_ro: BTreeSet<MirVal> = BTreeSet::new();
-    let mut used_any: BTreeSet<MirVal> = BTreeSet::new();
-    let mut note = |v: MirVal, ro: bool| {
-        if cand_loads.contains(&v) {
-            used_any.insert(v);
-            if !ro {
-                non_ro.insert(v);
-            }
-        }
-    };
-    for bb in &f.blocks {
-        for inst in &bb.insts {
-            match inst {
-                MirInst::LoadIndex { target, index, .. } => {
-                    note(*target, true);
-                    note(*index, true);
-                }
-                MirInst::BinOp { lhs, rhs, .. } => {
-                    note(*lhs, true);
-                    note(*rhs, true);
-                }
-                MirInst::UnaryOp { operand, .. } | MirInst::CastInt { operand, .. } => {
-                    note(*operand, true);
-                }
-                MirInst::Call { callee, args, .. } => {
-                    let ro = is_readonly_builtin_name(callee)
-                        || sigs.get(callee).is_some_and(super::validate::is_non_escaping_readonly_sig);
-                    for a in args {
-                        note(*a, ro);
-                    }
-                }
-                MirInst::MethodCall { receiver, method, args, inout_slot, inout_field, .. } => {
-                    let ro = inout_slot.is_none()
-                        && inout_field.is_none()
-                        && is_readonly_method_name(method);
-                    note(*receiver, ro);
-                    for a in args {
-                        note(*a, ro);
-                    }
-                }
-                _ => {
-                    visit_inst_uses(inst, &mut |v| note(v, false));
-                }
-            }
-        }
-        visit_term_uses(&bb.term, &mut |v| note(v, false));
-    }
-    for v in cand_loads {
-        if used_any.contains(&v) && !non_ro.contains(&v) {
-            plan.readonly_only_loads.insert(v);
-        }
-    }
-    plan
 }

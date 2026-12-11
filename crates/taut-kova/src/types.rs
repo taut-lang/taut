@@ -321,6 +321,16 @@ pub(crate) struct FnSig {
     pub(crate) ret: KirRet,
     pub(crate) ret_ty_name: String,
     pub(crate) is_pure_readonly: bool,
+    /// Per-parameter bitmask: bit `i` is set iff non-`inout` pointer param `i` is provably
+    /// never mutated, stored into any heap/inout slot, passed to an escaping arg, or returned.
+    pub(crate) non_escaping_ro_param_mask: u64,
+}
+
+impl FnSig {
+    #[inline]
+    pub(crate) fn param_is_non_escaping_ro(&self, idx: usize) -> bool {
+        idx < 64 && ((self.non_escaping_ro_param_mask >> idx) & 1) != 0
+    }
 }
 
 /// Returns `Some(word_count)` if `ty_name` is `List[PodRec]` where `PodRec` is an all-scalar

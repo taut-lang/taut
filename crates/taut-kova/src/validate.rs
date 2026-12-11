@@ -37,6 +37,10 @@ pub(crate) struct MvsCowInfo {
     /// whose `args[0]` is a `FieldLoad(target, field)` immediately written back to the
     /// exact same `(target, field)` via `FieldStore` in the same block (in-place RMW!).
     pub(crate) field_rmw_call_dsts: BTreeSet<MirVal>,
+    /// Same-block field RMW calls on non-static-unique records: maps call `dst` -> parent record
+    /// `MirVal` so `calls.rs` guards `rc_inc` with `@kova_taut_rc_inc_if_rec_shared(parent, field)`
+    /// (zero CoW/leak when `parent` is unique at runtime, full CoW when `parent` is shared).
+    pub(crate) field_rmw_guarded_parent: BTreeMap<MirVal, MirVal>,
     /// All `MirVal`s read by at least one instruction or terminator in the function.
     pub(crate) used_vals: BTreeSet<MirVal>,
     /// True if the function performs any container/field/memory mutation or non-readonly call.
@@ -268,10 +272,12 @@ pub(crate) fn compute_live_local_copies(
     live_copies
 }
 
-/// True if `csig` is guaranteed neither to mutate nor to return/escape any passed COW pointer.
+/// True if `csig` has zero `inout` params and every pointer parameter is provably non-escaping RO.
 #[inline]
 pub(crate) fn is_non_escaping_readonly_sig(csig: &FnSig) -> bool {
-    csig.is_pure_readonly && csig.ret != KirRet::Scalar(KirScalar::Ptr)
+    (csig.inout_indices.is_empty()
+        && csig.params.iter().enumerate().all(|(i, p)| *p != KirScalar::Ptr || csig.param_is_non_escaping_ro(i)))
+        || (csig.is_pure_readonly && csig.ret != KirRet::Scalar(KirScalar::Ptr))
 }
 
 pub(crate) fn compute_mvs_cow_info(
@@ -282,6 +288,7 @@ pub(crate) fn compute_mvs_cow_info(
     escaping_locals: &BTreeSet<String>,
     val_live_local_copy: &BTreeSet<MirVal>,
     unique_local_records: &BTreeSet<String>,
+    freeable_enum_load_sites: &BTreeSet<(BlockId, usize)>,
 ) -> MvsCowInfo {
     let mut info = MvsCowInfo::default();
     let mut may_me: BTreeSet<String> = escaping_locals.clone();
@@ -308,6 +315,8 @@ pub(crate) fn compute_mvs_cow_info(
     let mut enum_bad_use: BTreeSet<MirVal> = BTreeSet::new();
     let mut enum_non_ret_loads: BTreeMap<MirVal, usize> = BTreeMap::new();
     let mut enum_load_cands: Vec<(MirVal, MirVal)> = Vec::new();
+    let mut freeable_unwrap_cands: Vec<MirVal> = Vec::new();
+    let mut val_use_counts: BTreeMap<MirVal, usize> = BTreeMap::new();
     let mut rmw_slot_parent: BTreeMap<String, Option<(BlockId, MirVal)>> = BTreeMap::new();
     let mut fl_defs: BTreeMap<MirVal, (BlockId, usize)> = BTreeMap::new();
     let mut fl_raw_uses: BTreeMap<MirVal, Vec<(BlockId, usize)>> = BTreeMap::new();
@@ -360,15 +369,23 @@ pub(crate) fn compute_mvs_cow_info(
                 }
             }
             let mut note_use = |v: MirVal, raw: bool| {
+                *val_use_counts.entry(v).or_insert(0) += 1;
                 enum_bad_use.insert(v);
                 if raw {
                     fl_raw_uses.entry(v).or_default().push((bb.id, ii));
                 }
             };
             match inst {
-                MirInst::EnumTagEq { target, .. } => fl_raw_uses.entry(*target).or_default().push((bb.id, ii)),
-                MirInst::EnumFieldLoad { dst, target, index, .. } => {
+                MirInst::EnumTagEq { target, .. } => {
+                    *val_use_counts.entry(*target).or_insert(0) += 1;
                     fl_raw_uses.entry(*target).or_default().push((bb.id, ii));
+                }
+                MirInst::EnumFieldLoad { dst, target, index, .. } => {
+                    *val_use_counts.entry(*target).or_insert(0) += 1;
+                    fl_raw_uses.entry(*target).or_default().push((bb.id, ii));
+                    if freeable_enum_load_sites.contains(&(bb.id, ii)) {
+                        freeable_unwrap_cands.push(*dst);
+                    }
                     if !ends_in_ret {
                         *enum_non_ret_loads.entry(*target).or_insert(0) += 1;
                         if *index == 0 { enum_load_cands.push((*dst, *target)); }
@@ -402,10 +419,14 @@ pub(crate) fn compute_mvs_cow_info(
         }
         let tidx = bb.insts.len();
         match &bb.term {
-            MirTerminator::Return(Some(rv)) => fl_raw_uses.entry(*rv).or_default().push((bb.id, tidx)),
-            MirTerminator::Jump { args, .. } => for a in args { enum_bad_use.insert(*a); fl_raw_uses.entry(*a).or_default().push((bb.id, tidx)); },
+            MirTerminator::Return(Some(rv)) => {
+                *val_use_counts.entry(*rv).or_insert(0) += 1;
+                fl_raw_uses.entry(*rv).or_default().push((bb.id, tidx));
+            }
+            MirTerminator::Jump { args, .. } => for a in args { *val_use_counts.entry(*a).or_insert(0) += 1; enum_bad_use.insert(*a); fl_raw_uses.entry(*a).or_default().push((bb.id, tidx)); },
             MirTerminator::Branch { cond, then_args, else_args, .. } => {
                 for a in std::iter::once(cond).chain(then_args).chain(else_args) {
+                    *val_use_counts.entry(*a).or_insert(0) += 1;
                     enum_bad_use.insert(*a);
                     fl_raw_uses.entry(*a).or_default().push((bb.id, tidx));
                 }
@@ -418,6 +439,11 @@ pub(crate) fn compute_mvs_cow_info(
             && !enum_bad_use.contains(&target)
             && enum_non_ret_loads.get(&target).copied().unwrap_or(0) == 1
         {
+            info.moving_enum_unwraps.insert(dst);
+        }
+    }
+    for dst in freeable_unwrap_cands {
+        if val_use_counts.get(&dst).copied().unwrap_or(0) <= 1 {
             info.moving_enum_unwraps.insert(dst);
         }
     }
@@ -609,14 +635,16 @@ pub(crate) fn compute_mvs_cow_info(
                             let target_is_unique_rec = val_local_origin
                                 .get(ftarget)
                                 .is_some_and(|ln| unique_local_records.contains(ln));
-                            if target_is_unique_rec
-                                && field_stores_in_bb.iter().any(|(st, sf, sv)| {
-                                    *sv == *dst
-                                        && *sf == ffield.as_str()
-                                        && same_origin(*st, *ftarget)
-                                })
-                            {
-                                info.field_rmw_call_dsts.insert(*dst);
+                            if field_stores_in_bb.iter().any(|(st, sf, sv)| {
+                                *sv == *dst
+                                    && *sf == ffield.as_str()
+                                    && same_origin(*st, *ftarget)
+                            }) {
+                                if target_is_unique_rec {
+                                    info.field_rmw_call_dsts.insert(*dst);
+                                } else if val_use_counts.get(&args[0]).copied().unwrap_or(0) == 1 {
+                                    info.field_rmw_guarded_parent.insert(*dst, *ftarget);
+                                }
                             }
                         }
                     }
@@ -927,13 +955,17 @@ pub(crate) fn emit_ensure_unique_record(
     let hp = next_tmp("rhp");
     let rc = next_tmp("rrc");
     let c1 = next_tmp("rc1");
+    let rbit = next_tmp("rbit");
+    let c0 = next_tmp("rc0");
     let shared = next_tmp("rsh");
     let uniq = next_tmp("runiq");
     let _ = writeln!(body_out, "    {} = const.i64 -8", m8);
     let _ = writeln!(body_out, "    {} = ptr_add.ptr<as0> {}, {}", hp, src_ptr, m8);
     let _ = writeln!(body_out, "    {} = load.i64 {}, align 8", rc, hp);
     let _ = writeln!(body_out, "    {} = const.i64 1", c1);
-    let _ = writeln!(body_out, "    {} = icmp.ne.i1 {}, {}", shared, rc, c1);
+    let _ = writeln!(body_out, "    {} = and.i64 {}, {}", rbit, rc, c1);
+    let _ = writeln!(body_out, "    {} = const.i64 0", c0);
+    let _ = writeln!(body_out, "    {} = icmp.eq.i1 {}, {}", shared, rbit, c0);
     let _ = writeln!(
         body_out,
         "    br.cold {}, {}(), {}({})",
@@ -1611,6 +1643,13 @@ pub(crate) fn validate_fn_kir_soundness(
             inced_regs.insert(arg.trim().to_string());
             continue;
         }
+        if let Some(rest) = line.strip_prefix("call.void @kova_taut_rc_inc_if_rec_shared(")
+            && let Some(inner) = rest.strip_suffix(')')
+            && let Some((_, arg)) = inner.split_once(',')
+        {
+            inced_regs.insert(arg.trim().to_string());
+            continue;
+        }
         if let Some((lhs, rhs)) = line.split_once(" = ") {
             let dst = lhs.trim();
             let rhs = rhs.trim();
@@ -1893,6 +1932,7 @@ pub(crate) fn validate_fn_kir_soundness(
                         if !is_non_escaping_readonly_sig(csig) {
                             for (ai, a) in args.iter().enumerate() {
                                 if !csig.inout_indices.contains(&ai)
+                                    && !csig.param_is_non_escaping_ro(ai)
                                     && is_aliased(a)
                                     && is_cow_val(a, None)
                                 {
@@ -1946,12 +1986,16 @@ fn record_mut_call_args(
     if matches!(
         callee,
         "kova_taut_rc_inc"
+            | "kova_taut_rc_inc_if_rec_shared"
             | "kova_taut_rc_dec"
+            | "kova_taut_free_words"
             | "kova_taut_rc_dec_if_rec_unique"
             | "kova_taut_drop_exclusive_rec_cows"
             | "kova_taut_drop_parent_rec_cows"
             | "kova_taut_mark_list_records_shared"
             | "kova_taut_mark_rec_slot_owned"
+            | "kova_taut_mark_rec_slot_owned_rmw"
+            | "kova_taut_mark_rec_shared_if_container_shared"
             | "kova_taut_promote_rec_to_local"
             | "kova_taut_ensure_unique"
             | "kova_taut_print_i64"
@@ -2095,6 +2139,7 @@ mod tests {
             &val_field_origin,
             &escaping,
             &live_copies,
+            &BTreeSet::new(),
             &BTreeSet::new(),
         );
         assert!(

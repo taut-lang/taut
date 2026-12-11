@@ -28,7 +28,8 @@ The workspace is strictly layered to preserve fast incremental rebuilds and clea
 | | `taut-lower` | `[taut-syntax]` (`taut-mir` in `dev-dependencies` only; **NEVER** `taut-verify`) |
 | | `taut-rt` (host JIT adapter) | `[taut-rt-src]` |
 | | `taut-codegen` (Cranelift JIT) | `[taut-syntax, taut-rt, taut-lower]` (**NEVER** `taut-verify`) |
-| | `taut-llvm` (LLVM AOT & Wasm) | `[taut-syntax, taut-mir, taut-rt-src, taut-lower, taut-verify, taut-gpu]` (**NEVER** `taut-rt`) |
+| | `taut-kova` (Kova KIR Native/Cross/Wasm) | `[taut-syntax, taut-mir, taut-rt-src, taut-lower, taut-verify, taut-gpu]` (+ optional `taut-rt` behind `kova-static`; **NEVER** `taut-llvm`, `taut-codegen`) |
+| | `taut-llvm` (LLVM AOT & Wasm) | `[taut-syntax, taut-mir, taut-rt-src, taut-lower, taut-verify, taut-gpu]` (**NEVER** `taut-rt`, `taut-kova`) |
 | **Tools & Entrypoints** | `taut-wasm-playground` | `[taut-syntax, taut-mir, taut-verify]` (**NEVER** `taut-pkg`; stdlib loads purely in-memory via `taut_syntax::virtual_std`) |
 | | `taut-evolve`, `taut-dist`, `taut-cli` | `taut-cli` gates Cranelift behind `default = ["jit"]` (`dep:taut-codegen`, `dep:taut-rt`) so `--no-default-features` always builds cleanly without Cranelift or host C11 builds. |
 

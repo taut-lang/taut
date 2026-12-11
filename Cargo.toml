@@ -15,6 +15,7 @@ members = [
     "crates/taut-wasm-client",
     "crates/taut-polyglot",
     "crates/taut-wasm",
+    "crates/taut-kova",
     "crates/taut-llvm",
     "crates/taut-codegen",
     "crates/taut-dist",
@@ -38,6 +39,7 @@ default-members = [
     "crates/taut-wasm-client",
     "crates/taut-polyglot",
     "crates/taut-wasm",
+    "crates/taut-kova",
     "crates/taut-llvm",
     "crates/taut-codegen",
     "crates/taut-dist",
@@ -131,5 +133,6 @@ taut-gpu = { path = "crates/taut-gpu" }
 taut-wasm-client = { path = "crates/taut-wasm-client" }
 taut-polyglot = { path = "crates/taut-polyglot" }
 taut-wasm = { path = "crates/taut-wasm" }
+taut-kova = { path = "crates/taut-kova" }
 taut-llvm = { path = "crates/taut-llvm" }
 taut-codegen = { path = "crates/taut-codegen" }

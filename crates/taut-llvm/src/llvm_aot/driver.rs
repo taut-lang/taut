@@ -16,106 +16,15 @@ fn find_on_path(exe_name: &str) -> Option<PathBuf> {
     None
 }
 
-/// Package object files into a static library archive across macOS/Linux/Windows (host & cross).
-/// Falls back cleanly `ar` -> `llvm-ar` (PATH, clang sibling dir, Homebrew LLVM) -> `lld-link /lib`
-/// -> MSVC `lib.exe` so Windows `--lib static` never fails on missing Unix `ar`.
+/// Package object files into a static library archive across macOS/Linux/Windows (host & cross),
+/// delegating to the single-source archiver helper in `taut_rt_src`.
 pub(crate) fn run_static_archiver(
     output_path: &Path,
     objs: &[&Path],
     is_host_target: bool,
     windows_target: bool,
 ) -> Result<(), String> {
-    let _ = fs::remove_file(output_path);
-    let mut ar_candidates: Vec<PathBuf> = Vec::new();
-    let ar_exe = if cfg!(windows) { "ar.exe" } else { "ar" };
-    let llvm_ar_exe = if cfg!(windows) { "llvm-ar.exe" } else { "llvm-ar" };
-
-    if is_host_target && !windows_target && !cfg!(windows) {
-        if let Some(p) = find_on_path(ar_exe) {
-            ar_candidates.push(p);
-        }
-    }
-    if let Some(p) = find_on_path(llvm_ar_exe) {
-        if !ar_candidates.contains(&p) {
-            ar_candidates.push(p);
-        }
-    }
-    if let Some(clang_p) = find_on_path(if cfg!(windows) { "clang.exe" } else { "clang" }) {
-        if let Some(dir) = clang_p.parent() {
-            let sib = dir.join(llvm_ar_exe);
-            if sib.is_file() && !ar_candidates.contains(&sib) {
-                ar_candidates.push(sib);
-            }
-        }
-    }
-    let hb = PathBuf::from("/opt/homebrew/opt/llvm/bin/llvm-ar");
-    if hb.is_file() && !ar_candidates.contains(&hb) {
-        ar_candidates.push(hb);
-    }
-    if let Some(p) = find_on_path(ar_exe) {
-        if !ar_candidates.contains(&p) {
-            ar_candidates.push(p);
-        }
-    }
-
-    if let Some(ar_bin) = ar_candidates.first() {
-        let mut ar = Command::new(ar_bin);
-        ar.arg("rcs").arg(output_path);
-        for o in objs {
-            ar.arg(o);
-        }
-        let oar = ar
-            .output()
-            .map_err(|e| format!("{} rcs failed: {}", ar_bin.display(), e))?;
-        if !oar.status.success() {
-            return Err(format!(
-                "{} rcs failed:\n{}",
-                ar_bin.display(),
-                String::from_utf8_lossy(&oar.stderr)
-            ));
-        }
-        return Ok(());
-    }
-
-    // Windows MSVC fallback when neither `llvm-ar` nor `ar` is installed: `lld-link /lib` or `lib.exe`.
-    if cfg!(windows) || windows_target {
-        if let Some(lld) = find_on_path(if cfg!(windows) { "lld-link.exe" } else { "lld-link" }) {
-            let mut cmd = Command::new(&lld);
-            cmd.arg("/lib").arg(format!("/OUT:{}", output_path.display()));
-            for o in objs {
-                cmd.arg(o);
-            }
-            let out = cmd
-                .output()
-                .map_err(|e| format!("lld-link /lib failed: {}", e))?;
-            if !out.status.success() {
-                return Err(format!(
-                    "lld-link /lib failed:\n{}",
-                    String::from_utf8_lossy(&out.stderr)
-                ));
-            }
-            return Ok(());
-        }
-        if let Some(lib_exe) = find_on_path("lib.exe") {
-            let mut cmd = Command::new(&lib_exe);
-            cmd.arg("/NOLOGO").arg(format!("/OUT:{}", output_path.display()));
-            for o in objs {
-                cmd.arg(o);
-            }
-            let out = cmd
-                .output()
-                .map_err(|e| format!("lib.exe failed: {}", e))?;
-            if !out.status.success() {
-                return Err(format!(
-                    "lib.exe failed:\n{}",
-                    String::from_utf8_lossy(&out.stderr)
-                ));
-            }
-            return Ok(());
-        }
-    }
-
-    Err("no static archiver found (tried `ar`, `llvm-ar`, `lld-link /lib`, `lib.exe`)".into())
+    taut_rt_src::run_static_archiver(output_path, objs, is_host_target, windows_target)
 }
 
 /// Returns true when the current 64-bit host OS has local multilib / 32-bit SDK support to directly
