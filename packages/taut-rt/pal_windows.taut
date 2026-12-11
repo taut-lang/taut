@@ -220,7 +220,14 @@ pub fn pal_readlinkat(dir_fd Int, path Ptr[UInt8], buf MutPtr[UInt8], cap Int, o
 
 @target(os = "windows")
 @mem.no_heap
-pub fn pal_linkat(old_dir_fd Int, old_path Ptr[UInt8], new_dir_fd Int, new_path Ptr[UInt8], flags Int, out_err MutPtr[Int]) Int {
+pub fn pal_linkat(
+    old_dir_fd Int,
+    old_path Ptr[UInt8],
+    new_dir_fd Int,
+    new_path Ptr[UInt8],
+    flags Int,
+    out_err MutPtr[Int]
+) Int {
     unsafe { ptr_write(out_err, 40) } // ENOSYS
     -1
 }

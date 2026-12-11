@@ -230,7 +230,8 @@ impl StateMachine for ChanState {
 
     pub pure fn step(self, ev ChanEv) Result[ChanState, ChanRej] {
         match ev {
-            SendItem => if self.sent < 4 && taut_rt_core_chan_can_send(if self.closed { 1 } else { 0 }, self.cap, self.len) == 1 {
+            SendItem => if self.sent < 4
+                && taut_rt_core_chan_can_send(if self.closed { 1 } else { 0 }, self.cap, self.len) == 1 {
                 Ok(ChanState { ..self, len = self.len + 1, sent = self.sent + 1 })
             } else {
                 Err(ChanBlocked)

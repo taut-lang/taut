@@ -247,7 +247,14 @@ pub fn pal_readlinkat(dir_fd Int, path Ptr[UInt8], buf MutPtr[UInt8], cap Int, o
 
 @target(os = "linux")
 @mem.no_heap
-pub fn pal_linkat(old_dir_fd Int, old_path Ptr[UInt8], new_dir_fd Int, new_path Ptr[UInt8], flags Int, out_err MutPtr[Int]) Int {
+pub fn pal_linkat(
+    old_dir_fd Int,
+    old_path Ptr[UInt8],
+    new_dir_fd Int,
+    new_path Ptr[UInt8],
+    flags Int,
+    out_err MutPtr[Int]
+) Int {
     // AT_SYMLINK_FOLLOW = 0x400 (1024) on Linux
     let at_flags = if (flags & 4) != 0 { 1024i32 } else { 0i32 }
     let rc = unsafe { linkat(linux_decode_dirfd(old_dir_fd), old_path, linux_decode_dirfd(new_dir_fd), new_path, at_flags) }

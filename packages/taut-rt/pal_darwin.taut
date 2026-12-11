@@ -238,7 +238,14 @@ pub fn pal_readlinkat(dir_fd Int, path Ptr[UInt8], buf MutPtr[UInt8], cap Int, o
 
 @target(os = "macos")
 @mem.no_heap
-pub fn pal_linkat(old_dir_fd Int, old_path Ptr[UInt8], new_dir_fd Int, new_path Ptr[UInt8], flags Int, out_err MutPtr[Int]) Int {
+pub fn pal_linkat(
+    old_dir_fd Int,
+    old_path Ptr[UInt8],
+    new_dir_fd Int,
+    new_path Ptr[UInt8],
+    flags Int,
+    out_err MutPtr[Int]
+) Int {
     // AT_SYMLINK_FOLLOW = 0x40 (64) on macOS
     let at_flags = if (flags & 4) != 0 { 64i32 } else { 0i32 }
     let rc = unsafe { linkat(darwin_decode_dirfd(old_dir_fd), old_path, darwin_decode_dirfd(new_dir_fd), new_path, at_flags) }
