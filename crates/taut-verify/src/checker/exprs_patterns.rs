@@ -1024,20 +1024,13 @@ impl CheckerCtx {
                 false
             };
             if is_smt_scalar_field {
-                let eq = Expr {
-                    kind: ExprKind::Binary {
-                        op: BinOp::Eq,
-                        left: Box::new(Expr {
-                            kind: ExprKind::Ident(f.name.clone()),
-                            span: val_expr.span,
-                            id: Default::default(),
-                        }),
-                        right: Box::new(val_expr.clone()),
-                    },
-                    span: val_expr.span,
-                    id: Default::default(),
-                };
-                local_premises.push((eq, BTreeMap::new()));
+                // Use SMT structural binding (`__smt_bind_eq` -> `(= field val)`), NEVER `BinOp::Eq`:
+                // for IEEE-754 floats, `BinOp::Eq` lowers to `fp.eq`, which is false on `NaN` and
+                // would unsoundly exclude `NaN` from record invariants like `where lo <= hi`!
+                local_premises.push((
+                    Self::make_bind_eq(f.name.clone(), val_expr.clone(), val_expr.span),
+                    BTreeMap::new(),
+                ));
             }
             if self.is_int_ty(&f.ty) {
                 local_env.apply_linear_assign(&f.name, val_expr, None);

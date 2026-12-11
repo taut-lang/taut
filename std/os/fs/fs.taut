@@ -327,17 +327,17 @@ fn decode_posix_stat(raw List[Int]) Result[PosixStat, PosixError] {
     }
     let ftype = raw[9]
     Ok(PosixStat {
-        dev = raw[1],
-        ino = raw[2],
-        nlink = raw[3],
-        mode = raw[4],
-        size = raw[5],
-        atime_ns = raw[6],
-        mtime_ns = raw[7],
-        ctime_ns = raw[8],
-        is_file = ftype == 1,
-        is_dir = ftype == 2,
-        is_symlink = ftype == 3
+            dev = raw[1],
+            ino = raw[2],
+            nlink = raw[3],
+            mode = raw[4],
+            size = raw[5],
+            atime_ns = raw[6],
+            mtime_ns = raw[7],
+            ctime_ns = raw[8],
+            is_file = ftype == 1,
+            is_dir = ftype == 2,
+            is_symlink = ftype == 3
     })
 }
 
