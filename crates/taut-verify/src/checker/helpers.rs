@@ -174,6 +174,42 @@ pub(super) fn rename_ident_in_expr_checked(expr: &mut Expr, old_name: &str, new_
                             return true;
                         }
                     }
+                } else if let Some(helper) = match field.as_str() {
+                    "read_u16_le" => Some("__smt_bytes_read_u16_le"),
+                    "read_u16_be" => Some("__smt_bytes_read_u16_be"),
+                    "read_u32_le" => Some("__smt_bytes_read_u32_le"),
+                    "read_u32_be" => Some("__smt_bytes_read_u32_be"),
+                    "read_u64_le" => Some("__smt_bytes_read_u64_le"),
+                    "read_u64_be" => Some("__smt_bytes_read_u64_be"),
+                    _ => None,
+                } && args.len() == 1
+                    && let Some(lpath) = expr_simple_path(target)
+                {
+                    let flat = lpath.replace('.', "__");
+                    let ak = format!("__arr__{}", flat);
+                    let lk = format!("__len__{}", flat);
+                    if ak == old_name || lk == old_name {
+                        if !rename_ident_in_expr_checked(&mut args[0].value, old_name, new_name) {
+                            return false;
+                        }
+                        let off_val = args[0].value.clone();
+                        let sp = expr.span;
+                        let arr_sym = if ak == old_name { new_name.to_string() } else { ak };
+                        let len_sym = if lk == old_name { new_name.to_string() } else { lk };
+                        expr.kind = ExprKind::Call {
+                            callee: Box::new(Expr {
+                                kind: ExprKind::Ident(helper.into()),
+                                span: sp,
+                                id: Default::default(),
+                            }),
+                            args: vec![
+                                CallArg { name: None, value: Expr { kind: ExprKind::Ident(arr_sym), span: sp, id: Default::default() } },
+                                CallArg { name: None, value: Expr { kind: ExprKind::Ident(len_sym), span: sp, id: Default::default() } },
+                                CallArg { name: None, value: off_val },
+                            ],
+                        };
+                        return true;
+                    }
                 } else if !rename_ident_in_expr_checked(callee, old_name, new_name) {
                     return false;
                 }
@@ -1702,6 +1738,22 @@ pub(super) fn collect_expr_var_refs(
                 if matches!(field.as_str(), "len" | "byte_len") && args.is_empty() {
                     if let Some(lp) = expr_simple_path(target) {
                         out.insert(format!("__len__{}", lp.replace('.', "__")));
+                    }
+                } else if matches!(
+                    field.as_str(),
+                    "read_u16_le"
+                        | "read_u16_be"
+                        | "read_u32_le"
+                        | "read_u32_be"
+                        | "read_u64_le"
+                        | "read_u64_be"
+                        | "get"
+                ) && args.len() == 1
+                {
+                    if let Some(lp) = expr_simple_path(target) {
+                        let flat = lp.replace('.', "__");
+                        out.insert(format!("__arr__{}", flat));
+                        out.insert(format!("__len__{}", flat));
                     }
                 }
                 collect_expr_var_refs(callee, subst, out);

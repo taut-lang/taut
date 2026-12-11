@@ -1,0 +1,16 @@
+{
+  "llvm-target": "i686-pc-windows-msvc",
+  "cpu": "pentium4",
+  "os": "windows",
+  "arch": "x86",
+  "pointer-bits": 32,
+  "freestanding": false,
+  "binary-format": "pe-coff",
+  "build-tags": [
+    "windows",
+    "x86",
+    "i686",
+    "msvc"
+  ],
+  "description": "Windows 32-bit x86 (i686 PE/COFF MSVC ABI)"
+}

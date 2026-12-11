@@ -12,7 +12,7 @@
 | **`Wrong True` (Soundness Escapes, -32 each)** | **0** | **MUST == 0** |
 | **`Wrong False` (False Rejections, -16 each)** | **0** | 0 |
 | **`Correct True` / `Correct False`** | **103** / **47** | 100% |
-| **`L0Fast` Deterministic Offload Rate** | **71.5%** (1521 L0 vs 605 L1-Z3) | Deterministic fast path |
+| **`L0Fast` Deterministic Offload Rate** | **71.6%** (1522 L0 vs 604 L1-Z3) | Deterministic fast path |
 | **Dual-Kernel Proof Audit (Rust + Python)** | **103/103 PASS** (2498 certs) | 100% independent replay |
 | **MIR Reference Execution Parity (`main()`)** | **103/103 PASS** | 100% runtime oracle match |
 | **Median Proof-to-Code Annotation Ratio (`SAFE`)** | **0.48:1** (mean 0.47:1) | Low-overhead ergonomics |
@@ -26,7 +26,7 @@
 | `systems` | 10 (6/4) | 16 / 16 | 0 | 81.8% | 0.46:1 |
 | `advanced` | 18 (12/6) | 30 / 30 | 0 | 85.1% | 0.51:1 |
 | `standards` | 32 (21/11) | 53 / 53 | 0 | 74.7% | 0.44:1 |
-| `verifythis_archive` | 38 (32/6) | 70 / 70 | 0 | 65.9% | 0.47:1 |
+| `verifythis_archive` | 38 (32/6) | 70 / 70 | 0 | 66.0% | 0.47:1 |
 | `svcomp_heap_wmm` | 20 (12/8) | 32 / 32 | 0 | 65.4% | 0.18:1 |
 
 ## Per-Task Matrix
@@ -136,7 +136,7 @@
 | `vta09` | `verifythis_archive` | VT-2017 | `SAFE` | `CORRECT_TRUE` | +2 | 53 / 5 | 0.63:1 | PASS | PASS |
 | `vta10` | `verifythis_archive` | VT-2017 | `SAFE` | `CORRECT_TRUE` | +2 | 20 / 5 | 0.48:1 | PASS | PASS |
 | `vta11` | `verifythis_archive` | VT-2017 | `SAFE` | `CORRECT_TRUE` | +2 | 20 / 3 | 0.57:1 | PASS | PASS |
-| `vta12` | `verifythis_archive` | VT-2018 | `SAFE` | `CORRECT_TRUE` | +2 | 79 / 77 | 0.67:1 | PASS | PASS |
+| `vta12` | `verifythis_archive` | VT-2018 | `SAFE` | `CORRECT_TRUE` | +2 | 80 / 76 | 0.67:1 | PASS | PASS |
 | `vta13` | `verifythis_archive` | VT-2018 | `SAFE` | `CORRECT_TRUE` | +2 | 14 / 2 | 0.46:1 | PASS | PASS |
 | `vta14` | `verifythis_archive` | VT-2018 | `SAFE` | `CORRECT_TRUE` | +2 | 3 / 11 | 0.02:1 | PASS | PASS |
 | `vta15` | `verifythis_archive` | VT-2019 | `SAFE` | `CORRECT_TRUE` | +2 | 20 / 6 | 0.58:1 | PASS | PASS |
@@ -168,7 +168,7 @@
 | `hw03` | `svcomp_heap_wmm` | Heap-Alias | `SAFE` | `CORRECT_TRUE` | +2 | 13 / 11 | 0.94:1 | PASS | PASS |
 | `hw04` | `svcomp_heap_wmm` | Heap-Alias | `UNSAFE` | `CORRECT_FALSE` | +1 | 3 / 1 | 0.62:1 | - | - |
 | `hw05` | `svcomp_heap_wmm` | Heap-SepLogic | `SAFE` | `CORRECT_TRUE` | +2 | 13 / 12 | 0.63:1 | PASS | PASS |
-| `hw06` | `svcomp_heap_wmm` | Heap-SepLogic | `UNSAFE` | `CORRECT_FALSE` | +1 | 4 / 2 | 0.47:1 | - | - |
+| `hw06` | `svcomp_heap_wmm` | Heap-SepLogic | `UNSAFE` | `CORRECT_FALSE` | +1 | 4 / 3 | 0.47:1 | - | - |
 | `hw07` | `svcomp_heap_wmm` | Heap-LockFree | `SAFE` | `CORRECT_TRUE` | +2 | 8 / 1 | 0.02:1 | PASS | PASS |
 | `hw08` | `svcomp_heap_wmm` | Heap-LockFree | `UNSAFE` | `CORRECT_FALSE` | +1 | 7 / 0 | 0.02:1 | - | - |
 | `hw09` | `svcomp_heap_wmm` | Heap-LockFree | `SAFE` | `CORRECT_TRUE` | +2 | 3 / 5 | 0.03:1 | PASS | PASS |

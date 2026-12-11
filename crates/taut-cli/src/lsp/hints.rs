@@ -1,9 +1,18 @@
-use super::protocol::{offset_to_line_col, push_sem_tok};
-use super::LspServer;
+use super::protocol::{
+    byte_col_to_utf16_col, line_start_offset, line_utf16_len, offset_to_line_col, path_to_uri,
+    push_sem_tok, uri_to_path,
+};
+use super::resolve::{resolve_call_target_fn, split_tuple_type_display};
+use super::{LspConfig, LspServer};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
-use taut_syntax::{Block, Expr, ExprKind, Item, Program, ScalarKind, Span, Stmt, TypeExpr};
-use taut_verify::{ProofTier, SemanticIndex};
+use std::path::Path;
+use taut_syntax::{
+    Block, CallArg, Expr, ExprKind, FnDecl, Item, Program, ScalarKind, Span, TypeExpr,
+    ide_ast::{InlayHintVisitor, should_show_param_hint_for_expr, walk_block_for_inlay_hints},
+    parse_with_recovery,
+};
+use taut_verify::{CheckReport, ProofTier, SemanticIndex};
 
 impl LspServer {
     pub(super) fn handle_inlay_hint(&self, params: &Value) -> Value {
@@ -23,43 +32,73 @@ impl LspServer {
         let Some(rep) = analyzed.report.as_ref() else {
             return json!([]);
         };
+        let (range_start_line, range_end_line) = params
+            .get("range")
+            .and_then(|r| {
+                let s = r.pointer("/start/line")?.as_u64()? as u32;
+                let e = r.pointer("/end/line")?.as_u64()? as u32;
+                Some((s, e))
+            })
+            .unwrap_or((0, u32::MAX));
+        let in_range = |ln: u32| ln >= range_start_line && ln <= range_end_line;
+
         let mut hints: Vec<Value> = Vec::new();
         let lines: Vec<&str> = doc.text.lines().collect();
+        let active_is_multi = analyzed
+            .full_program
+            .as_ref()
+            .is_some_and(|fp| {
+                fp.source_files.len() > 1
+                    && fp.source_files.first().is_some_and(|s| !s.starts_with('<'))
+            });
+        let span_in_active_file = |fid: u32| -> bool {
+            fid == analyzed.active_file_id || (fid == 0 && !active_is_multi)
+        };
 
         // 1. Subtype-dependent `refine_cast[T](x)` resolved return type hints (`-> Range[2, 6]` vs `-> Result[Range[2, 4], Text]`)
-        for (nid, resolved_ty) in &rep.mir.refine_cast_types {
-            let Some(sp) = rep.mir.node_spans.get(nid) else {
-                continue;
-            };
-            if sp.file_id != analyzed.active_file_id && sp.file_id != 0 {
-                continue;
-            }
-            let (l, _) = offset_to_line_col(&doc.text, sp.start);
-            if let Some(line_str) = lines.get(l as usize) {
-                let end_col = line_str.len() as u32;
-                hints.push(json!({
-                    "position": { "line": l, "character": end_col },
-                    "label": format!(" -> {}", resolved_ty),
-                    "kind": 1,
-                    "paddingLeft": true,
-                    "tooltip": format!("Subtype-dependent `refine_cast` statically resolved to `{}`", resolved_ty)
-                }));
+        if self.config.inlay_types {
+            for (nid, resolved_ty) in &rep.mir.refine_cast_types {
+                let Some(sp) = rep.mir.node_spans.get(nid) else {
+                    continue;
+                };
+                if !span_in_active_file(sp.file_id) {
+                    continue;
+                }
+                let (l, _) = offset_to_line_col(&doc.text, sp.start);
+                if !in_range(l) {
+                    continue;
+                }
+                if let Some(line_str) = lines.get(l as usize) {
+                    let end_col = line_utf16_len(line_str);
+                    hints.push(json!({
+                        "position": { "line": l, "character": end_col },
+                        "label": format!(" -> {}", resolved_ty),
+                        "kind": 1,
+                        "paddingLeft": true,
+                        "tooltip": format!("Subtype-dependent `refine_cast` statically resolved to `{}`", resolved_ty)
+                    }));
+                }
             }
         }
 
-        // 2. Per-function static verification badges (`✓ L0/Z3`, `⚡ bounds`, `⚡ nsw`, `🛡 Farkas`, `⚡ @mem.fip`)
+        // 2. Per-function static verification badges, tensor shapes, inferred types, and call parameter hints
         if let Some(prog) = analyzed.raw_program.as_ref() {
-            let emit_fn_proof_hint = |f: &taut_syntax::FnDecl,
-                                      fn_key: &str,
-                                      hints: &mut Vec<Value>| {
+            let full_prog = analyzed.full_program.as_ref().unwrap_or(prog);
+            let emit_fn_proof_hint = |f: &FnDecl, fn_key: &str, hints: &mut Vec<Value>| {
+                if !self.config.inlay_proof_badges {
+                    return;
+                }
                 let fn_line = f.span.line.saturating_sub(1) as u32;
+                if !in_range(fn_line) {
+                    return;
+                }
                 let fn_start = f.span.start;
                 let fn_end = f.body.span.end.max(f.span.end);
                 let fn_l0 = rep
                     .proofs
                     .iter()
                     .filter(|p| {
-                        p.span.file_id == analyzed.active_file_id
+                        span_in_active_file(p.span.file_id)
                             && p.span.start >= fn_start
                             && p.span.start <= fn_end
                             && p.tier == ProofTier::L0Fast
@@ -69,7 +108,7 @@ impl LspServer {
                     .proofs
                     .iter()
                     .filter(|p| {
-                        p.span.file_id == analyzed.active_file_id
+                        span_in_active_file(p.span.file_id)
                             && p.span.start >= fn_start
                             && p.span.start <= fn_end
                             && p.tier == ProofTier::L1Smt
@@ -88,7 +127,8 @@ impl LspServer {
                     fn_end,
                 );
                 let is_fip = rep.mir.fip_verified_fns.contains(fn_key);
-                let has_farkas = (fn_bounds > 0 || fn_no_ov > 0) && rep.summary.farkas_kernel_audited > 0;
+                let has_farkas =
+                    (fn_bounds > 0 || fn_no_ov > 0) && rep.summary.farkas_kernel_audited > 0;
                 if fn_l0 + fn_l1 + fn_bounds + fn_no_ov > 0 || is_fip {
                     let mut parts = Vec::new();
                     if fn_l0 + fn_l1 > 0 {
@@ -108,7 +148,7 @@ impl LspServer {
                     }
                     if let Some(line_str) = lines.get(fn_line as usize) {
                         hints.push(json!({
-                            "position": { "line": fn_line, "character": line_str.len() as u32 },
+                            "position": { "line": fn_line, "character": line_utf16_len(line_str) },
                             "label": format!("  [{}]", parts.join(" · ")),
                             "kind": 2,
                             "paddingLeft": true,
@@ -118,56 +158,27 @@ impl LspServer {
                 }
             };
 
+            let ctx = BodyHintCtx {
+                text: &doc.text,
+                lines: &lines,
+                raw_prog: prog,
+                full_prog,
+                semantic: Some(&rep.semantic),
+                active_file_id: analyzed.active_file_id,
+                config: &self.config,
+                range_start_line,
+                range_end_line,
+            };
+
             for item in &prog.items {
                 if let Item::Fn(f) = item {
                     emit_fn_proof_hint(f, &f.name, &mut hints);
-                    // 3. LSP 2.0 Tensor/Matrix static shape & compact byte-size inlay hints!
-                    //    e.g. `Tensor[1, 1, 2, 3, 4, DType = Float16]` -> ` // rank=5, numel=24, 48B Float16`
-                    fn collect_tensor_hints(
-                        blk: &Block,
-                        lines: &[&str],
-                        hints: &mut Vec<Value>,
-                    ) {
-                        for stmt in &blk.stmts {
-                            if let Stmt::Let { ty: Some(t), span, .. } = stmt {
-                                if let Some(summary) = format_tensor_shape_hint(t) {
-                                    let ln = span.line.saturating_sub(1) as u32;
-                                    if let Some(line_str) = lines.get(ln as usize) {
-                                        hints.push(json!({
-                                            "position": { "line": ln, "character": line_str.len() as u32 },
-                                            "label": format!("  // {}", summary),
-                                            "kind": 1,
-                                            "paddingLeft": true,
-                                            "tooltip": format!("Static dependent-shape tensor layout: {}", summary)
-                                        }));
-                                    }
-                                }
-                            }
-                            if let Stmt::While { body, .. } | Stmt::For { body, .. } = stmt {
-                                collect_tensor_hints(body, lines, hints);
-                            }
-                        }
-                    }
-                    collect_tensor_hints(&f.body, &lines, &mut hints);
-
-                    // 4. Inferred local variable type inlay hints for untyped `let x = ...` / `var x = ...`
-                    //    Authoritative compiler `SemanticIndex` first; AST heuristic fallback only if missing.
                     let mut locals: BTreeMap<String, String> = BTreeMap::new();
                     for p in &f.params {
                         locals.insert(p.name.clone(), p.ty.display_name());
                     }
-                    let full_prog = analyzed.full_program.as_ref().unwrap_or(prog);
-                    collect_inferred_let_hints(
-                        &f.body,
-                        full_prog,
-                        Some(&rep.semantic),
-                        analyzed.active_file_id,
-                        &mut locals,
-                        &lines,
-                        &mut hints,
-                    );
+                    collect_body_inlay_hints(&f.body, &ctx, &mut locals, &mut hints);
                 } else if let Item::Impl(im) = item {
-                    let full_prog = analyzed.full_program.as_ref().unwrap_or(prog);
                     let target_disp = im.target_ty.display_name();
                     let target_base = target_disp.split('[').next().unwrap_or(&target_disp);
                     for m in &im.methods {
@@ -182,15 +193,7 @@ impl LspServer {
                             };
                             locals.insert(p.name.clone(), pty);
                         }
-                        collect_inferred_let_hints(
-                            &m.body,
-                            full_prog,
-                            Some(&rep.semantic),
-                            analyzed.active_file_id,
-                            &mut locals,
-                            &lines,
-                            &mut hints,
-                        );
+                        collect_body_inlay_hints(&m.body, &ctx, &mut locals, &mut hints);
                     }
                 }
             }
@@ -198,8 +201,10 @@ impl LspServer {
         json!(hints)
     }
 
-
     pub(super) fn handle_code_lens(&self, params: &Value) -> Value {
+        if !self.config.code_lens_enabled {
+            return Value::Array(Vec::new());
+        }
         let Some(uri) = params.get("textDocument").and_then(|t| t.get("uri")).and_then(|u| u.as_str()) else {
             return Value::Array(Vec::new());
         };
@@ -215,7 +220,177 @@ impl LspServer {
             .and_then(|d| d.path.as_ref())
             .map(|p| p.display().to_string())
             .unwrap_or_else(|| uri.to_string());
+        let total_tests = prog
+            .items
+            .iter()
+            .filter(|it| matches!(it, Item::Fn(f) if f.is_test))
+            .count();
+        let mut emitted_run_all = false;
         let mut lenses = Vec::new();
+
+        let emit_fn_lenses = |f: &FnDecl,
+                              rep: Option<&CheckReport>,
+                              active_fid: u32,
+                              verify_ms: u64,
+                              show_proofs: bool,
+                              file_path: &str,
+                              lenses: &mut Vec<Value>| {
+            let ln = f.span.line.saturating_sub(1);
+            let range = json!({
+                "start": { "line": ln, "character": 0 },
+                "end": { "line": ln, "character": 0 }
+            });
+            if let Some(rep) = rep {
+                let fn_start = f.span.start;
+                let fn_end = f.body.span.end.max(f.span.end);
+                let has_cex = rep.diagnostics.iter().any(|d| {
+                    d.span.file_id == active_fid
+                        && d.span.start >= fn_start
+                        && d.span.start <= fn_end
+                        && !d.counterexample.is_empty()
+                });
+                if has_cex {
+                    lenses.push(json!({
+                        "range": range,
+                        "command": {
+                            "title": "🧪 Emit @test Repro",
+                            "command": "taut.emitRepro",
+                            "arguments": [file_path, f.name]
+                        }
+                    }));
+                }
+                if !show_proofs {
+                    return;
+                }
+                let mut l0_count = 0usize;
+                let mut l1_count = 0usize;
+                for p in &rep.proofs {
+                    if p.span.file_id == active_fid
+                        && p.span.start >= fn_start
+                        && p.span.start <= fn_end
+                    {
+                        match p.tier {
+                            ProofTier::L0Fast => l0_count += 1,
+                            ProofTier::L1Smt => l1_count += 1,
+                        }
+                    }
+                }
+                let proof_count = l0_count + l1_count;
+                let bounds_elided = rep.mir.proved_safe_indices.count_in_span_range(
+                    &rep.mir.node_spans,
+                    active_fid,
+                    fn_start,
+                    fn_end,
+                );
+                let no_ov_proved = rep.mir.proved_no_overflow.count_in_span_range(
+                    &rep.mir.node_spans,
+                    active_fid,
+                    fn_start,
+                    fn_end,
+                );
+                let mut badges = Vec::new();
+                if proof_count > 0 {
+                    badges.push(format!(
+                        "✓ {} proof{} (L0:{}, L1:{})",
+                        proof_count,
+                        if proof_count == 1 { "" } else { "s" },
+                        l0_count,
+                        l1_count
+                    ));
+                }
+                if bounds_elided > 0 {
+                    badges.push(format!(
+                        "⚡ {} bounds check{} elided",
+                        bounds_elided,
+                        if bounds_elided == 1 { "" } else { "s" }
+                    ));
+                }
+                if no_ov_proved > 0 {
+                    badges.push(format!("⚡ {} nsw", no_ov_proved));
+                }
+                if (bounds_elided > 0 || no_ov_proved > 0) && rep.summary.farkas_kernel_audited > 0
+                {
+                    badges.push("🛡 Farkas-audited".into());
+                }
+                if f.attrs.iter().any(|a| a.name == "gpu.kernel") {
+                    let has_barrier_err = rep.diagnostics.iter().any(|d| {
+                        d.code == "E0842" && d.span.start >= fn_start && d.span.start <= fn_end
+                    });
+                    let has_barrier_proof = rep.proofs.iter().any(|p| {
+                        p.span.start >= fn_start
+                            && p.span.start <= fn_end
+                            && p.obligation.contains("barrier-uniformity")
+                    });
+                    let write_error = rep.diagnostics.iter().find(|d| {
+                        d.code == "E0843"
+                            && d.span.file_id == active_fid
+                            && (fn_start..=fn_end).contains(&d.span.start)
+                    });
+                    let write_proof = rep.proofs.iter().find(|p| {
+                        p.span.file_id == active_fid
+                            && p.span.start == f.span.start
+                            && p.obligation.starts_with("E0843 disjoint-write")
+                    });
+                    let barrier_lbl = if has_barrier_err {
+                        "E0842 barrier-divergent"
+                    } else if has_barrier_proof {
+                        "E0842 barrier-uniform"
+                    } else {
+                        "E0842 barrier-unproved"
+                    };
+                    let write_lbl = if let Some(p) = write_proof {
+                        &p.obligation
+                    } else if write_error.is_some_and(|d| !d.message.contains("unproved")) {
+                        "E0843 write-conflict"
+                    } else {
+                        "E0843 write-disjoint unproved"
+                    };
+                    badges.push(format!(
+                        "⚡ @gpu.kernel: {} · {} (MSL + WGSL)",
+                        barrier_lbl, write_lbl
+                    ));
+                }
+                if let Some(plan) = rep.mir.gpu_graphs.iter().find(|g| g.fn_name == f.name) {
+                    let fused_summary = if plan.fusions.is_empty() {
+                        "0 fused".to_string()
+                    } else {
+                        let names: Vec<&str> = plan
+                            .fusions
+                            .iter()
+                            .map(|fu| fu.fused_name.as_str())
+                            .collect();
+                        format!("{} fused ({})", plan.fusions.len(), names.join(", "))
+                    };
+                    badges.push(format!(
+                        "⚡ @gpu.graph: {} pass(es) · {} · {} barrier(s) · {} VRAM slot(s)",
+                        plan.nodes.len(),
+                        fused_summary,
+                        plan.barriers,
+                        plan.vram_slots_used
+                    ));
+                }
+                if rep.mir.checkfree_verified_fns.contains(&f.name) {
+                    badges.push("⚡ @verify.checkfree".into());
+                }
+                if rep.mir.fip_verified_fns.contains(&f.name) {
+                    badges.push("♻ @mem.fip".into());
+                }
+                if rep.mir.arena_verified_fns.contains(&f.name) {
+                    badges.push("⛁ @mem.arena".into());
+                }
+                if !badges.is_empty() {
+                    badges.push(format!("⏱ {}ms", verify_ms));
+                    lenses.push(json!({
+                        "range": range,
+                        "command": {
+                            "title": badges.join(" · "),
+                            "command": ""
+                        }
+                    }));
+                }
+            }
+        };
+
         for item in &prog.items {
             if let Item::Fn(f) = item {
                 let ln = f.span.line.saturating_sub(1);
@@ -224,6 +399,17 @@ impl LspServer {
                     "end": { "line": ln, "character": 0 }
                 });
                 if f.is_test {
+                    if total_tests >= 2 && !emitted_run_all {
+                        emitted_run_all = true;
+                        lenses.push(json!({
+                            "range": range,
+                            "command": {
+                                "title": format!("▶▶ Run All Tests ({})", total_tests),
+                                "command": "taut.runAllTests",
+                                "arguments": [file_path]
+                            }
+                        }));
+                    }
                     lenses.push(json!({
                         "range": range,
                         "command": {
@@ -237,151 +423,40 @@ impl LspServer {
                     lenses.push(json!({
                         "range": range,
                         "command": {
+                            "title": "▶ Run",
+                            "command": "taut.runFile",
+                            "arguments": [file_path]
+                        }
+                    }));
+                    lenses.push(json!({
+                        "range": range,
+                        "command": {
                             "title": "🐞 Debug",
                             "command": "taut.debugFile",
                             "arguments": [file_path]
                         }
                     }));
                 }
-                if let Some(rep) = &an.report {
-                    let fn_start = f.span.start;
-                    let fn_end = f.body.span.end.max(f.span.end);
-                    let has_cex = rep.diagnostics.iter().any(|d| {
-                        d.span.file_id == an.active_file_id
-                            && d.span.start >= fn_start
-                            && d.span.start <= fn_end
-                            && !d.counterexample.is_empty()
-                    });
-                    if has_cex {
-                        lenses.push(json!({
-                            "range": range,
-                            "command": {
-                                "title": "🧪 Emit @test Repro",
-                                "command": "taut.emitRepro",
-                                "arguments": [file_path, f.name]
-                            }
-                        }));
-                    }
-                    let mut l0_count = 0usize;
-                    let mut l1_count = 0usize;
-                    for p in &rep.proofs {
-                        if p.span.file_id == an.active_file_id
-                            && p.span.start >= fn_start
-                            && p.span.start <= fn_end
-                        {
-                            match p.tier {
-                                ProofTier::L0Fast => l0_count += 1,
-                                ProofTier::L1Smt => l1_count += 1,
-                            }
-                        }
-                    }
-                    let proof_count = l0_count + l1_count;
-                    let bounds_elided = rep.mir.proved_safe_indices.count_in_span_range(
-                        &rep.mir.node_spans,
+                emit_fn_lenses(
+                    f,
+                    an.report.as_ref(),
+                    an.active_file_id,
+                    an.verify_ms,
+                    self.config.code_lens_proof_summary,
+                    &file_path,
+                    &mut lenses,
+                );
+            } else if let Item::Impl(im) = item {
+                for m in &im.methods {
+                    emit_fn_lenses(
+                        m,
+                        an.report.as_ref(),
                         an.active_file_id,
-                        fn_start,
-                        fn_end,
+                        an.verify_ms,
+                        self.config.code_lens_proof_summary,
+                        &file_path,
+                        &mut lenses,
                     );
-                    let no_ov_proved = rep.mir.proved_no_overflow.count_in_span_range(
-                        &rep.mir.node_spans,
-                        an.active_file_id,
-                        fn_start,
-                        fn_end,
-                    );
-                    let mut badges = Vec::new();
-                    if proof_count > 0 {
-                        badges.push(format!(
-                            "✓ {} proof{} (L0:{}, L1:{})",
-                            proof_count,
-                            if proof_count == 1 { "" } else { "s" },
-                            l0_count,
-                            l1_count
-                        ));
-                    }
-                    if bounds_elided > 0 {
-                        badges.push(format!(
-                            "⚡ {} bounds check{} elided",
-                            bounds_elided,
-                            if bounds_elided == 1 { "" } else { "s" }
-                        ));
-                    }
-                    if no_ov_proved > 0 {
-                        badges.push(format!("⚡ {} nsw", no_ov_proved));
-                    }
-                    if (bounds_elided > 0 || no_ov_proved > 0) && rep.summary.farkas_kernel_audited > 0 {
-                        badges.push("🛡 Farkas-audited".into());
-                    }
-                    if f.attrs.iter().any(|a| a.name == "gpu.kernel") {
-                        let has_barrier_err = rep.diagnostics.iter().any(|d| {
-                            d.code == "E0842"
-                                && d.span.start >= fn_start
-                                && d.span.start <= fn_end
-                        });
-                        let has_barrier_proof = rep.proofs.iter().any(|p| {
-                            p.span.start >= fn_start
-                                && p.span.start <= fn_end
-                                && p.obligation.contains("barrier-uniformity")
-                        });
-                        let write_error = rep.diagnostics.iter().find(|d| {
-                            d.code == "E0843" && d.span.file_id == f.span.file_id
-                                && (fn_start..=fn_end).contains(&d.span.start)
-                        });
-                        let write_proof = rep.proofs.iter().find(|p| {
-                            p.span == f.span && p.obligation.starts_with("E0843 disjoint-write")
-                        });
-                        let barrier_lbl = if has_barrier_err {
-                            "E0842 barrier-divergent"
-                        } else if has_barrier_proof {
-                            "E0842 barrier-uniform"
-                        } else {
-                            "E0842 barrier-unproved"
-                        };
-                        let write_lbl = if let Some(p) = write_proof {
-                            &p.obligation
-                        } else if write_error.is_some_and(|d| !d.message.contains("unproved")) {
-                            "E0843 write-conflict"
-                        } else {
-                            "E0843 write-disjoint unproved"
-                        };
-                        badges.push(format!(
-                            "⚡ @gpu.kernel: {} · {} (MSL + WGSL)",
-                            barrier_lbl, write_lbl
-                        ));
-                    }
-                    if let Some(plan) = rep.mir.gpu_graphs.iter().find(|g| g.fn_name == f.name) {
-                        let fused_summary = if plan.fusions.is_empty() {
-                            "0 fused".to_string()
-                        } else {
-                            let names: Vec<&str> = plan.fusions.iter().map(|fu| fu.fused_name.as_str()).collect();
-                            format!("{} fused ({})", plan.fusions.len(), names.join(", "))
-                        };
-                        badges.push(format!(
-                            "⚡ @gpu.graph: {} pass(es) · {} · {} barrier(s) · {} VRAM slot(s)",
-                            plan.nodes.len(),
-                            fused_summary,
-                            plan.barriers,
-                            plan.vram_slots_used
-                        ));
-                    }
-                    if rep.mir.checkfree_verified_fns.contains(&f.name) {
-                        badges.push("⚡ @verify.checkfree".into());
-                    }
-                    if rep.mir.fip_verified_fns.contains(&f.name) {
-                        badges.push("♻ @mem.fip".into());
-                    }
-                    if rep.mir.arena_verified_fns.contains(&f.name) {
-                        badges.push("⛁ @mem.arena".into());
-                    }
-                    if !badges.is_empty() {
-                        badges.push(format!("⏱ {}ms", an.verify_ms));
-                        lenses.push(json!({
-                            "range": range,
-                            "command": {
-                                "title": badges.join(" · "),
-                                "command": ""
-                            }
-                        }));
-                    }
                 }
             } else if let Item::Record(r) = item {
                 if let Some(dattr) = r.attrs.iter().find(|a| a.name == "derive") {
@@ -482,6 +557,80 @@ impl LspServer {
         Value::Array(lenses)
     }
 
+    pub(super) fn handle_list_tests(&self, params: &Value) -> Value {
+        let uri_opt = params
+            .get("textDocument")
+            .and_then(|t| t.get("uri"))
+            .and_then(|u| u.as_str())
+            .map(|s| s.to_string());
+        let path_opt = params
+            .get("path")
+            .and_then(|p| p.as_str())
+            .map(|s| s.to_string());
+
+        let (resolved_uri, text_owned, cached_prog) = if let Some(uri) = uri_opt {
+            if let Some(doc) = self.docs.get(&uri) {
+                let raw = self.analysis.get(&uri).and_then(|a| a.raw_program.clone());
+                (uri, doc.text.clone(), raw)
+            } else if let Some(p) = uri_to_path(&uri) {
+                let txt = std::fs::read_to_string(&p).unwrap_or_default();
+                (uri, txt, None)
+            } else {
+                return json!({ "tests": [] });
+            }
+        } else if let Some(pstr) = path_opt {
+            let p = Path::new(&pstr);
+            let uri = path_to_uri(p);
+            if let Some(doc) = self.docs.get(&uri) {
+                let raw = self.analysis.get(&uri).and_then(|a| a.raw_program.clone());
+                (uri, doc.text.clone(), raw)
+            } else {
+                let txt = std::fs::read_to_string(p).unwrap_or_default();
+                (uri, txt, None)
+            }
+        } else {
+            return json!({ "tests": [] });
+        };
+
+        let prog = cached_prog.unwrap_or_else(|| parse_with_recovery(&text_owned, 0).0);
+        let mut tests = Vec::new();
+        for item in &prog.items {
+            if let Item::Fn(f) = item {
+                if !f.is_test {
+                    continue;
+                }
+                let (start_line, start_col) = offset_to_line_col(&text_owned, f.span.start);
+                let end_byte = f.body.span.end.max(f.span.end);
+                let (end_line, end_col) = offset_to_line_col(&text_owned, end_byte);
+                let fn_line_idx = f.span.line.saturating_sub(1);
+                let (sel_start_col, sel_end_col) = text_owned
+                    .lines()
+                    .nth(fn_line_idx)
+                    .and_then(|ln| {
+                        find_ident_after_keyword(ln, 0, "fn", &f.name).map(|(sb, eb)| {
+                            (
+                                byte_col_to_utf16_col(ln, sb),
+                                byte_col_to_utf16_col(ln, eb),
+                            )
+                        })
+                    })
+                    .unwrap_or((start_col, start_col + f.name.encode_utf16().count() as u32));
+                tests.push(json!({
+                    "name": f.name,
+                    "range": {
+                        "start": { "line": start_line, "character": start_col },
+                        "end": { "line": end_line, "character": end_col }
+                    },
+                    "selectionRange": {
+                        "start": { "line": fn_line_idx as u32, "character": sel_start_col },
+                        "end": { "line": fn_line_idx as u32, "character": sel_end_col }
+                    }
+                }));
+            }
+        }
+        json!({ "uri": resolved_uri, "tests": tests })
+    }
+
     pub(super) fn handle_semantic_tokens(&self, params: &Value) -> Value {
         let Some(uri) = params
             .get("textDocument")
@@ -517,7 +666,9 @@ impl LspServer {
                     if i < bytes.len() {
                         i += 1;
                     }
-                    push_sem_tok(&mut data, &mut prev_line, &mut prev_col, l_idx as u32, start as u32, (i - start) as u32, 5, 0);
+                    let start_u16 = byte_col_to_utf16_col(line, start);
+                    let len_u16 = line[start..i].encode_utf16().count() as u32;
+                    push_sem_tok(&mut data, &mut prev_line, &mut prev_col, l_idx as u32, start_u16, len_u16, 5, 0);
                     continue;
                 }
                 if bytes[i].is_ascii_digit() {
@@ -525,7 +676,8 @@ impl LspServer {
                     while i < bytes.len() && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'_' || bytes[i] == b'.') {
                         i += 1;
                     }
-                    push_sem_tok(&mut data, &mut prev_line, &mut prev_col, l_idx as u32, start as u32, (i - start) as u32, 4, 0);
+                    let start_u16 = byte_col_to_utf16_col(line, start);
+                    push_sem_tok(&mut data, &mut prev_line, &mut prev_col, l_idx as u32, start_u16, (i - start) as u32, 4, 0);
                     continue;
                 }
                 if bytes[i].is_ascii_alphabetic() || bytes[i] == b'_' {
@@ -534,27 +686,21 @@ impl LspServer {
                         i += 1;
                     }
                     let word = &line[start..i];
+                    let start_u16 = byte_col_to_utf16_col(line, start);
                     let is_macro = i < bytes.len() && bytes[i] == b'!';
                     if is_macro {
                         i += 1;
-                        push_sem_tok(&mut data, &mut prev_line, &mut prev_col, l_idx as u32, start as u32, (i - start) as u32, 7, 0);
-                    } else if matches!(
-                        word,
-                        "pub" | "fn" | "pure" | "async" | "await" | "unsafe" | "comptime" | "macro"
-                            | "quote" | "attr" | "record" | "enum" | "interface" | "impl" | "type"
-                            | "const" | "extern" | "union" | "test" | "let" | "var"
-                            | "if" | "else" | "match" | "while" | "for" | "in" | "return" | "break"
-                            | "continue" | "defer" | "assert" | "mutate" | "import" | "as" | "where"
-                            | "requires" | "ensures" | "invariant" | "decreases" | "old" | "forall"
-                            | "exists" | "inout" | "dyn" | "true" | "false"
-                    ) {
-                        push_sem_tok(&mut data, &mut prev_line, &mut prev_col, l_idx as u32, start as u32, word.len() as u32, 0, 0);
-                    } else if matches!(word, "ghost" | "lemma") {
-                        push_sem_tok(&mut data, &mut prev_line, &mut prev_col, l_idx as u32, start as u32, word.len() as u32, 0, 4);
+                        push_sem_tok(&mut data, &mut prev_line, &mut prev_col, l_idx as u32, start_u16, (i - start) as u32, 7, 0);
+                    } else if taut_syntax::lang_inventory::GHOST_KEYWORDS.contains(&word) {
+                        push_sem_tok(&mut data, &mut prev_line, &mut prev_col, l_idx as u32, start_u16, word.len() as u32, 0, 4);
+                    } else if taut_syntax::lang_inventory::CORE_KEYWORDS.contains(&word)
+                        || taut_syntax::lang_inventory::CONTEXTUAL_KEYWORDS.contains(&word)
+                    {
+                        push_sem_tok(&mut data, &mut prev_line, &mut prev_col, l_idx as u32, start_u16, word.len() as u32, 0, 0);
                     } else if word.chars().next().is_some_and(|c| c.is_ascii_uppercase()) {
-                        push_sem_tok(&mut data, &mut prev_line, &mut prev_col, l_idx as u32, start as u32, word.len() as u32, 1, 0);
+                        push_sem_tok(&mut data, &mut prev_line, &mut prev_col, l_idx as u32, start_u16, word.len() as u32, 1, 0);
                     } else if i < bytes.len() && (bytes[i] == b'(' || bytes[i] == b'[') {
-                        push_sem_tok(&mut data, &mut prev_line, &mut prev_col, l_idx as u32, start as u32, word.len() as u32, 2, 0);
+                        push_sem_tok(&mut data, &mut prev_line, &mut prev_col, l_idx as u32, start_u16, word.len() as u32, 2, 0);
                     }
                     continue;
                 }
@@ -599,69 +745,288 @@ fn infer_let_inlay_type(
     taut_syntax::infer_expr_display_type(expr, prog, locals)
 }
 
-fn collect_inferred_let_hints(
-    blk: &Block,
-    prog: &Program,
-    semantic: Option<&SemanticIndex>,
+struct BodyHintCtx<'a> {
+    text: &'a str,
+    lines: &'a [&'a str],
+    raw_prog: &'a Program,
+    full_prog: &'a Program,
+    semantic: Option<&'a SemanticIndex>,
     active_file_id: u32,
-    locals: &mut BTreeMap<String, String>,
-    lines: &[&str],
-    hints: &mut Vec<Value>,
-) {
-    for stmt in &blk.stmts {
-        match stmt {
-            Stmt::Let { name, ty, value, span, .. } => {
-                if let Some(t) = ty {
-                    locals.insert(name.clone(), t.display_name());
-                } else if name != "_" {
-                    let from_semantic = semantic.and_then(|s| {
-                        s.local_type(active_file_id, span.start)
-                            .or_else(|| s.local_type(span.file_id, span.start))
-                            .map(|st| st.to_string())
-                    });
-                    if let Some(inferred) =
-                        from_semantic.or_else(|| infer_let_inlay_type(value, prog, locals))
-                    {
-                        locals.insert(name.clone(), inferred.clone());
-                        let ln = span.line.saturating_sub(1) as u32;
-                        if let Some(line_str) = lines.get(ln as usize) {
-                            let pat_let = format!("let {}", name);
-                            let pat_var = format!("var {}", name);
-                            let col_opt = line_str
-                                .find(&pat_let)
-                                .map(|i| i + pat_let.len())
-                                .or_else(|| line_str.find(&pat_var).map(|i| i + pat_var.len()));
-                            if let Some(col) = col_opt {
-                                hints.push(json!({
-                                    "position": { "line": ln, "character": col as u32 },
-                                    "label": format!(": {}", inferred),
-                                    "kind": 1,
-                                    "paddingLeft": false,
-                                    "paddingRight": false,
-                                    "tooltip": format!("Inferred type `{}` for `{}`", inferred, name)
-                                }));
+    config: &'a LspConfig,
+    range_start_line: u32,
+    range_end_line: u32,
+}
+
+impl BodyHintCtx<'_> {
+    #[inline]
+    fn in_range(&self, line: u32) -> bool {
+        line >= self.range_start_line && line <= self.range_end_line
+    }
+}
+
+/// Locate exact identifier byte range `(start, end)` following `kw` (`let`/`var`/`fn`) on `line`,
+/// starting search at `from_byte` (skipping partial prefix matches like `let xy` when searching `x`).
+fn find_ident_after_keyword(
+    line: &str,
+    from_byte: usize,
+    kw: &str,
+    ident: &str,
+) -> Option<(usize, usize)> {
+    let bytes = line.as_bytes();
+    let mut i = from_byte.min(line.len());
+    while !line.is_char_boundary(i) && i > 0 {
+        i -= 1;
+    }
+    while i + kw.len() <= bytes.len() {
+        if line.is_char_boundary(i)
+            && line.is_char_boundary(i + kw.len())
+            && &line[i..i + kw.len()] == kw
+        {
+            let left_ok = i == 0 || !(bytes[i - 1].is_ascii_alphanumeric() || bytes[i - 1] == b'_');
+            let after_kw = i + kw.len();
+            let right_ok = after_kw < bytes.len() && bytes[after_kw].is_ascii_whitespace();
+            if left_ok && right_ok {
+                let mut j = after_kw;
+                while j < bytes.len() && bytes[j].is_ascii_whitespace() {
+                    j += 1;
+                }
+                if j + ident.len() <= bytes.len()
+                    && line.is_char_boundary(j)
+                    && line.is_char_boundary(j + ident.len())
+                    && &line[j..j + ident.len()] == ident
+                {
+                    let end = j + ident.len();
+                    let end_ok = end == bytes.len()
+                        || !(bytes[end].is_ascii_alphanumeric() || bytes[end] == b'_');
+                    if end_ok {
+                        return Some((j, end));
+                    }
+                }
+            }
+        }
+        i += 1;
+    }
+    None
+}
+
+/// Find the byte end of `name` inside a `let (a, b) = ...` destructuring pattern starting at `from_byte`.
+fn find_tuple_binding_end_byte(line: &str, from_byte: usize, name: &str) -> Option<usize> {
+    let bytes = line.as_bytes();
+    let mut i = from_byte.min(line.len());
+    while i < bytes.len() && bytes[i] != b'(' {
+        i += 1;
+    }
+    if i >= bytes.len() {
+        return None;
+    }
+    let paren_start = i + 1;
+    let mut j = paren_start;
+    while j < bytes.len() && bytes[j] != b')' {
+        if j + name.len() <= bytes.len()
+            && line.is_char_boundary(j)
+            && line.is_char_boundary(j + name.len())
+            && &line[j..j + name.len()] == name
+        {
+            let left_ok = j == paren_start
+                || !(bytes[j - 1].is_ascii_alphanumeric() || bytes[j - 1] == b'_');
+            let end = j + name.len();
+            let right_ok = end == bytes.len()
+                || !(bytes[end].is_ascii_alphanumeric() || bytes[end] == b'_');
+            if left_ok && right_ok {
+                return Some(end);
+            }
+        }
+        j += 1;
+    }
+    None
+}
+
+struct LspHintEmitter<'a> {
+    ctx: &'a BodyHintCtx<'a>,
+    hints: &'a mut Vec<Value>,
+}
+
+impl InlayHintVisitor for LspHintEmitter<'_> {
+    fn on_call(&mut self, callee: &Expr, args: &[CallArg], locals: &BTreeMap<String, String>) {
+        if !self.ctx.config.inlay_parameters || args.is_empty() {
+            return;
+        }
+        let Some((fdecl, skip_self)) = resolve_call_target_fn(
+            callee,
+            self.ctx.full_prog,
+            Some(self.ctx.raw_prog),
+            self.ctx.active_file_id,
+            locals,
+        ) else {
+            return;
+        };
+        let params: Vec<&taut_syntax::ParamDecl> = fdecl
+            .params
+            .iter()
+            .skip(if skip_self { 1 } else { 0 })
+            .collect();
+        let total_params = params.len();
+        for (idx, arg) in args.iter().enumerate() {
+            if arg.name.is_some() {
+                continue;
+            }
+            let Some(p) = params.get(idx) else {
+                break;
+            };
+            if !should_show_param_hint_for_expr(&p.name, &arg.value, total_params) {
+                continue;
+            }
+            let (ln, col) = offset_to_line_col(self.ctx.text, arg.value.span.start);
+            if self.ctx.in_range(ln) {
+                self.hints.push(json!({
+                    "position": { "line": ln, "character": col },
+                    "label": format!("{}:", p.name),
+                    "kind": 2,
+                    "paddingLeft": false,
+                    "paddingRight": true,
+                    "tooltip": format!("Parameter `{}: {}` of `{}`", p.name, p.ty.display_name(), fdecl.name)
+                }));
+            }
+        }
+    }
+
+    fn on_let(
+        &mut self,
+        name: &str,
+        ty: Option<&TypeExpr>,
+        value: &Expr,
+        is_mut: bool,
+        span: Span,
+        locals: &mut BTreeMap<String, String>,
+    ) {
+        if let Some(t) = ty {
+            locals.insert(name.to_string(), t.display_name());
+            if self.ctx.config.inlay_types {
+                if let Some(summary) = format_tensor_shape_hint(t) {
+                    let ln = span.line.saturating_sub(1) as u32;
+                    if self.ctx.in_range(ln) {
+                        if let Some(line_str) = self.ctx.lines.get(ln as usize) {
+                            self.hints.push(json!({
+                                "position": { "line": ln, "character": line_utf16_len(line_str) },
+                                "label": format!("  // {}", summary),
+                                "kind": 1,
+                                "paddingLeft": true,
+                                "tooltip": format!("Static dependent-shape tensor layout: {}", summary)
+                            }));
+                        }
+                    }
+                }
+            }
+        } else if name != "_" {
+            let from_semantic = self.ctx.semantic.and_then(|s| {
+                s.local_type(self.ctx.active_file_id, span.start)
+                    .or_else(|| {
+                        if self.ctx.active_file_id != 0 {
+                            s.local_type(span.file_id, span.start)
+                        } else {
+                            None
+                        }
+                    })
+                    .map(|st| st.to_string())
+            });
+            if let Some(inferred) =
+                from_semantic.or_else(|| infer_let_inlay_type(value, self.ctx.full_prog, locals))
+            {
+                locals.insert(name.to_string(), inferred.clone());
+                let ln = span.line.saturating_sub(1) as u32;
+                if self.ctx.config.inlay_types && self.ctx.in_range(ln) {
+                    if let Some(line_str) = self.ctx.lines.get(ln as usize) {
+                        let lstart = line_start_offset(self.ctx.text, ln as usize);
+                        let from_byte = span.start.saturating_sub(lstart);
+                        let kw = if is_mut { "var" } else { "let" };
+                        let end_byte = find_ident_after_keyword(line_str, from_byte, kw, name)
+                            .or_else(|| {
+                                find_ident_after_keyword(
+                                    line_str,
+                                    0,
+                                    if is_mut { "let" } else { "var" },
+                                    name,
+                                )
+                            })
+                            .map(|(_, eb)| eb);
+                        if let Some(eb) = end_byte {
+                            let col_u16 = byte_col_to_utf16_col(line_str, eb);
+                            self.hints.push(json!({
+                                "position": { "line": ln, "character": col_u16 },
+                                "label": format!(": {}", inferred),
+                                "kind": 1,
+                                "paddingLeft": false,
+                                "paddingRight": false,
+                                "tooltip": format!("Inferred type `{}` for `{}`", inferred, name)
+                            }));
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    fn on_let_tuple(
+        &mut self,
+        names: &[String],
+        ty: Option<&TypeExpr>,
+        value: &Expr,
+        span: Span,
+        locals: &mut BTreeMap<String, String>,
+    ) {
+        if let Some(t) = ty {
+            if let Some(parts) = split_tuple_type_display(&t.display_name()) {
+                for (n, pty) in names.iter().zip(parts.into_iter()) {
+                    if n != "_" {
+                        locals.insert(n.clone(), pty);
+                    }
+                }
+            }
+        } else {
+            let inferred = self
+                .ctx
+                .semantic
+                .and_then(|s| s.local_type(self.ctx.active_file_id, span.start).map(|st| st.to_string()))
+                .or_else(|| infer_let_inlay_type(value, self.ctx.full_prog, locals));
+            if let Some(tup_ty) = inferred {
+                if let Some(parts) = split_tuple_type_display(&tup_ty) {
+                    let ln = span.line.saturating_sub(1) as u32;
+                    let lstart = line_start_offset(self.ctx.text, ln as usize);
+                    let from_byte = span.start.saturating_sub(lstart);
+                    for (n, pty) in names.iter().zip(parts.into_iter()) {
+                        if n == "_" {
+                            continue;
+                        }
+                        locals.insert(n.clone(), pty.clone());
+                        if self.ctx.config.inlay_types && self.ctx.in_range(ln) {
+                            if let Some(line_str) = self.ctx.lines.get(ln as usize) {
+                                if let Some(eb) = find_tuple_binding_end_byte(line_str, from_byte, n) {
+                                    self.hints.push(json!({
+                                        "position": { "line": ln, "character": byte_col_to_utf16_col(line_str, eb) },
+                                        "label": format!(": {}", pty),
+                                        "kind": 1,
+                                        "paddingLeft": false,
+                                        "paddingRight": false,
+                                        "tooltip": format!("Inferred type `{}` for `{}`", pty, n)
+                                    }));
+                                }
                             }
                         }
                     }
                 }
             }
-            Stmt::While { body, .. }
-            | Stmt::For { body, .. }
-            | Stmt::Mutate { body, .. }
-            | Stmt::Phase { body, .. } => {
-                collect_inferred_let_hints(
-                    body,
-                    prog,
-                    semantic,
-                    active_file_id,
-                    locals,
-                    lines,
-                    hints,
-                );
-            }
-            _ => {}
         }
     }
+}
+
+fn collect_body_inlay_hints(
+    blk: &Block,
+    ctx: &BodyHintCtx<'_>,
+    locals: &mut BTreeMap<String, String>,
+    hints: &mut Vec<Value>,
+) {
+    let mut emitter = LspHintEmitter { ctx, hints };
+    walk_block_for_inlay_hints(blk, locals, &mut emitter);
 }
 
 fn format_tensor_shape_hint(ty: &TypeExpr) -> Option<String> {

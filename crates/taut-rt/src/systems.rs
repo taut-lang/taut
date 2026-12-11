@@ -390,6 +390,20 @@ unsafe extern "C" {
     pub safe fn taut_chan_recv(ch: i64) -> i64;
     pub safe fn taut_chan_try_recv(ch: i64) -> i64;
     pub safe fn taut_chan_close(ch: i64) -> i64;
+    pub safe fn taut_condvar_new() -> i64;
+    pub safe fn taut_condvar_free(handle: i64) -> i64;
+    pub safe fn taut_condvar_wait(handle: i64, mutex_obj: i64) -> i64;
+    pub safe fn taut_condvar_wait_timeout_ns(handle: i64, mutex_obj: i64, timeout_ns: i64) -> i64;
+    pub safe fn taut_condvar_notify_one(handle: i64) -> i64;
+    pub safe fn taut_condvar_notify_all(handle: i64) -> i64;
+    pub safe fn taut_atomic_wait32(addr: i64, expected: i64, timeout_ns: i64) -> i64;
+    pub safe fn taut_atomic_wait64(addr: i64, expected: i64, timeout_ns: i64) -> i64;
+    pub safe fn taut_atomic_notify(addr: i64, max_count: i64) -> i64;
+    pub safe fn taut_atomic_mem_load(addr: i64, width: i64) -> i64;
+    pub safe fn taut_atomic_mem_store(addr: i64, width: i64, val: i64) -> i64;
+    pub safe fn taut_atomic_mem_rmw(addr: i64, width: i64, op: i64, rhs: i64) -> i64;
+    pub safe fn taut_atomic_mem_cas(addr: i64, width: i64, expected: i64, desired: i64) -> i64;
+    pub safe fn taut_atomic_mem_fence(ord: i64) -> i64;
 
     // Cross-OS Non-Blocking Sockets, Event Reactor & Clocks (`taut_net.c`)
     pub safe fn taut_net_tcp_listen(addr_text: i64) -> i64;

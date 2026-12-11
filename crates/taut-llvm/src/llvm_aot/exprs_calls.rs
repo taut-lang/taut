@@ -500,6 +500,35 @@ impl<'a> LlvmFnGen<'a> {
                     if let Some(simd_res) = self.try_emit_simd_builtin(fname, args, expected_ty)? {
                         return Ok(simd_res);
                     }
+                    // Zero-cost hardware IEEE-754 square root (`FSQRT` / `SQRTSD` / `f64.sqrt`, exact 0.5-ULP)
+                    if fname == "math_sqrt" && args.len() == 1 {
+                        let is_f32 = self.scalar_kind_of_expr(&args[0].value) == Some(ScalarKind::F32);
+                        let mut temps = Vec::new();
+                        let v = self.lower_expr_borrowed(&args[0].value, &mut temps)?;
+                        if self.terminated {
+                            return Ok("0".into());
+                        }
+                        self.flush_temps(&temps);
+                        let res = self.fresh_tmp();
+                        if is_f32 {
+                            let i32v = self.fresh_tmp();
+                            let fv = self.fresh_tmp();
+                            let sq = self.fresh_tmp();
+                            let out32 = self.fresh_tmp();
+                            self.code.push_str(&format!(
+                                "  {} = trunc i64 {} to i32\n  {} = bitcast i32 {} to float\n  {} = call float @llvm.sqrt.f32(float {})\n  {} = bitcast float {} to i32\n  {} = zext i32 {} to i64\n",
+                                i32v, v, fv, i32v, sq, fv, out32, sq, res, out32
+                            ));
+                        } else {
+                            let dv = self.fresh_tmp();
+                            let sq = self.fresh_tmp();
+                            self.code.push_str(&format!(
+                                "  {} = bitcast i64 {} to double\n  {} = call double @llvm.sqrt.f64(double {})\n  {} = bitcast double {} to i64\n",
+                                dv, v, sq, dv, res, sq
+                            ));
+                        }
+                        return Ok(res);
+                    }
                     // Zero-cost IEEE-754 float bitcast intrinsics (all targets: Native/Wasm32/Freestanding)
                     if matches!(
                         fname.as_str(),

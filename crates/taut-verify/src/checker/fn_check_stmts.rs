@@ -427,6 +427,30 @@ impl CheckerCtx {
                                          id: Default::default() },
                                         BTreeMap::new(),
                                     ));
+                                    let is_int_seq = match self.resolve_base_type(&fty) {
+                                        TypeExpr::Named { name: tn, args: ta, .. } if tn == "List" => {
+                                            ta.first().is_some_and(|e| self.is_int_ty(e))
+                                        }
+                                        TypeExpr::Named { name: tn, .. } if tn == "Bytes" => true,
+                                        TypeExpr::Array { elem, .. } => self.is_int_ty(&elem),
+                                        _ => false,
+                                    };
+                                    if is_int_seq {
+                                        let dst_ak = format!("__arr__{}__{}", name, fname);
+                                        let src_ak = format!("__arr__{}", fp.replace('.', "__"));
+                                        smt_premises.push((
+                                            Expr {
+                                                kind: ExprKind::Binary {
+                                                    op: BinOp::Eq,
+                                                    left: Box::new(Expr { kind: ExprKind::Ident(dst_ak), span: fexpr.span, id: Default::default() }),
+                                                    right: Box::new(Expr { kind: ExprKind::Ident(src_ak), span: fexpr.span, id: Default::default() }),
+                                                },
+                                                span: fexpr.span,
+                                                id: Default::default(),
+                                            },
+                                            BTreeMap::new(),
+                                        ));
+                                    }
                                 }
                             } else if let ExprKind::List(elems) = &fexpr.kind {
                                 let dst_lk = format!("__len__{}__{}", name, fname);
@@ -444,6 +468,48 @@ impl CheckerCtx {
                                      id: Default::default() },
                                     BTreeMap::new(),
                                 ));
+                                if elems.len() <= 16 {
+                                    for (ei, ee) in elems.iter().enumerate() {
+                                        let ety = self.infer_expr_type(ee, var_types);
+                                        if self.is_int_ty(&ety) && self.expr_smt_encodable(ee) {
+                                            let sel = Expr {
+                                                kind: ExprKind::Index {
+                                                    target: Box::new(Expr {
+                                                        kind: ExprKind::Field {
+                                                            target: Box::new(Expr {
+                                                                kind: ExprKind::Ident(name.clone()),
+                                                                span: ee.span,
+                                                                id: Default::default(),
+                                                            }),
+                                                            field: fname.clone(),
+                                                        },
+                                                        span: ee.span,
+                                                        id: Default::default(),
+                                                    }),
+                                                    index: Box::new(Expr {
+                                                        kind: ExprKind::Int(ei as i64),
+                                                        span: ee.span,
+                                                        id: Default::default(),
+                                                    }),
+                                                },
+                                                span: ee.span,
+                                                id: Default::default(),
+                                            };
+                                            smt_premises.push((
+                                                Expr {
+                                                    kind: ExprKind::Binary {
+                                                        op: BinOp::Eq,
+                                                        left: Box::new(sel),
+                                                        right: Box::new(ee.clone()),
+                                                    },
+                                                    span: ee.span,
+                                                    id: Default::default(),
+                                                },
+                                                BTreeMap::new(),
+                                            ));
+                                        }
+                                    }
+                                }
                             }
                             if allow_smt_bind_eq
                                 && (self.is_int_ty(&fty)
@@ -1137,49 +1203,10 @@ impl CheckerCtx {
                     }
                 }
                 Stmt::Expr { expr, is_discard, span } => {
-                    // Snapshot pre-call length & array premises for OOP `xs.push(v)` on `List[T]` / `Bytes`
-                    // so straight-line pushes advance BOTH `__len__<xs>` and `__arr__<xs>` identically to
-                    // `xs = push(xs, v)` while preserving quantified element invariants on `0..old_len`!
-                    let oop_push_target: Option<(
-                        String,
-                        AbsInt,
-                        Expr,
-                        Vec<(Expr, BTreeMap<String, String>)>,
-                    )> = if let ExprKind::Call { callee, args } = &expr.kind
-                        && args.len() == 1
-                        && args[0].name.is_none()
-                        && let ExprKind::Field { target, field } = &callee.kind
-                        && field == "push"
-                        && let ExprKind::Ident(xs) = &target.kind
-                        && var_types.get(xs).is_some_and(|ty| {
-                            matches!(
-                                self.resolve_base_type(ty),
-                                TypeExpr::Named { name, .. } if name == "List" || name == "Bytes"
-                            )
-                        })
-                    {
-                        let lk = format!("__len__{}", xs);
-                        let ak = format!("__arr__{}", xs);
-                        let saved_xs_premises: Vec<(Expr, BTreeMap<String, String>)> = smt_premises
-                            .iter()
-                            .filter(|(p, s)| {
-                                premise_mentions_target(p, s, &lk)
-                                    || premise_mentions_target(p, s, &ak)
-                                    || premise_mentions_target(p, s, xs)
-                                    || expr_mentions_ident(p, &ak)
-                                    || expr_mentions_ident(p, xs)
-                            })
-                            .cloned()
-                            .collect();
-                        Some((
-                            xs.clone(),
-                            env.get_int(&lk),
-                            args[0].value.clone(),
-                            saved_xs_premises,
-                        ))
-                    } else {
-                        None
-                    };
+                    // Snapshot pre-call length & array premises for OOP sequence/Bytes mutations
+                    // (`xs.push`, `arena.ops.push`, `b.push_u*`, `b.write_u*`, `b.set`) so straight-line
+                    // & loop mutations advance `__len__`/`__arr__` with exact frame preservation!
+                    let oop_seq_snap = self.snapshot_oop_seq_mut(expr, env, smt_premises, var_types);
                     self.check_expr(
                         expr,
                         cur_fn,
@@ -1191,114 +1218,15 @@ impl CheckerCtx {
                         active_mutate,
                         saw_return,
                     );
-                    if let Some((vname, old_list_len, push_val, mut saved_xs_premises)) =
-                        oop_push_target
-                    {
-                        let lk = format!("__len__{}", vname);
-                        let ak = format!("__arr__{}", vname);
-                        env.set_int(
-                            lk.clone(),
-                            AbsInt::top()
-                                .refine_interval(old_list_len.interval.add(Interval::exact(1))),
+                    if let Some(snap) = oop_seq_snap {
+                        self.apply_oop_seq_mut(
+                            snap,
+                            *span,
+                            env,
+                            smt_int_vars,
+                            smt_premises,
+                            var_types,
                         );
-                        let prev_ak = self.fresh_internal_name(&format!("__arr__ssa_{}", vname));
-                        let prev_l = self.fresh_internal_name(&format!("__ssa_{}", lk));
-                        smt_int_vars.insert(lk.clone());
-                        smt_int_vars.insert(prev_l.clone());
-                        // Rename array accesses (`xs[i]` -> `__smt_list_get(prev_ak, __len__xs, i)`)
-                        // FIRST, then rename `__len__xs` -> `prev_l`, so saved element premises refer
-                        // cleanly to `(prev_ak, prev_l)`!
-                        rename_ident_in_premises(smt_premises, &ak, &prev_ak);
-                        rename_ident_in_premises(&mut saved_xs_premises, &ak, &prev_ak);
-                        rename_ident_in_premises(smt_premises, &lk, &prev_l);
-                        rename_ident_in_premises(&mut saved_xs_premises, &lk, &prev_l);
-                        smt_premises.extend(saved_xs_premises);
-                        smt_premises.push((
-                            Expr {
-                                kind: ExprKind::Binary {
-                                    op: BinOp::Eq,
-                                    left: Box::new(Expr {
-                                        kind: ExprKind::Ident(lk.clone()),
-                                        span: *span,
-                                        id: Default::default(),
-                                    }),
-                                    right: Box::new(Expr {
-                                        kind: ExprKind::Binary {
-                                            op: BinOp::Add,
-                                            left: Box::new(Expr {
-                                                kind: ExprKind::Ident(prev_l.clone()),
-                                                span: *span,
-                                                id: Default::default(),
-                                            }),
-                                            right: Box::new(Expr {
-                                                kind: ExprKind::Int(1),
-                                                span: *span,
-                                                id: Default::default(),
-                                            }),
-                                        },
-                                        span: *span,
-                                        id: Default::default(),
-                                    }),
-                                },
-                                span: *span,
-                                id: Default::default(),
-                            },
-                            BTreeMap::new(),
-                        ));
-                        let push_val_ty = self.infer_expr_type(&push_val, var_types);
-                        if self.is_int_ty(&push_val_ty) && self.expr_smt_encodable(&push_val) {
-                            let mut val_ren = push_val;
-                            rename_ident_in_expr(&mut val_ren, &ak, &prev_ak);
-                            rename_ident_in_expr(&mut val_ren, &lk, &prev_l);
-                            smt_premises.push((
-                                Expr {
-                                    kind: ExprKind::Binary {
-                                        op: BinOp::Eq,
-                                        left: Box::new(Expr {
-                                            kind: ExprKind::Ident(ak),
-                                            span: *span,
-                                            id: Default::default(),
-                                        }),
-                                        right: Box::new(Expr {
-                                            kind: ExprKind::Call {
-                                                callee: Box::new(Expr {
-                                                    kind: ExprKind::Ident("__smt_store".into()),
-                                                    span: *span,
-                                                    id: Default::default(),
-                                                }),
-                                                args: vec![
-                                                    CallArg {
-                                                        name: None,
-                                                        value: Expr {
-                                                            kind: ExprKind::Ident(prev_ak),
-                                                            span: *span,
-                                                            id: Default::default(),
-                                                        },
-                                                    },
-                                                    CallArg {
-                                                        name: None,
-                                                        value: Expr {
-                                                            kind: ExprKind::Ident(prev_l),
-                                                            span: *span,
-                                                            id: Default::default(),
-                                                        },
-                                                    },
-                                                    CallArg {
-                                                        name: None,
-                                                        value: val_ren,
-                                                    },
-                                                ],
-                                            },
-                                            span: *span,
-                                            id: Default::default(),
-                                        }),
-                                    },
-                                    span: *span,
-                                    id: Default::default(),
-                                },
-                                BTreeMap::new(),
-                            ));
-                        }
                     }
                     if !*is_discard {
                         self.check_unused_must_use_expr(expr, &cur_fn.name, var_types, *span);

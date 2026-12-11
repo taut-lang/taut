@@ -11,7 +11,7 @@ path = "src/main.rs"
 [features]
 default = ["jit", "kova-static"]
 jit = ["dep:taut-codegen", "dep:taut-rt"]
-kova-static = ["dep:taut-rt", "taut-llvm/kova-static"]
+kova-static = ["dep:taut-rt", "taut-kova/kova-static"]
 
 [dependencies]
 taut-syntax = { workspace = true }
@@ -25,6 +25,7 @@ taut-gpu = { workspace = true }
 taut-wasm-client = { workspace = true }
 taut-polyglot = { workspace = true }
 taut-wasm = { workspace = true }
+taut-kova = { workspace = true }
 taut-llvm = { workspace = true }
 taut-codegen = { workspace = true, optional = true }
 serde_json = { workspace = true }

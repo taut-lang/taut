@@ -325,6 +325,41 @@ impl SmtQuery {
                 | "__smt_const_array"
                 | "__smt_store"
                 | "__smt_list_get"
+                | "__smt_bytes_read_u16_le"
+                | "__smt_bytes_read_u16_be"
+                | "__smt_bytes_read_u32_le"
+                | "__smt_bytes_read_u32_be"
+                | "__smt_bytes_read_u64_le"
+                | "__smt_bytes_read_u64_be"
+                | "__smt_bytes_write_u16_le"
+                | "__smt_bytes_write_u16_be"
+                | "__smt_bytes_write_u32_le"
+                | "__smt_bytes_write_u32_be"
+                | "__smt_bytes_write_u64_le"
+                | "__smt_bytes_write_u64_be"
+                | "__smt_bytes_push_u8"
+                | "__smt_bytes_push_u16_le"
+                | "__smt_bytes_push_u16_be"
+                | "__smt_bytes_push_u32_le"
+                | "__smt_bytes_push_u32_be"
+                | "__smt_bytes_push_u64_le"
+                | "__smt_bytes_push_u64_be"
+                | "__smt_bytes_set_guarded"
+                | "bytes_read_u16_le"
+                | "bytes_read_u16_be"
+                | "bytes_read_u32_le"
+                | "bytes_read_u32_be"
+                | "bytes_read_u64_le"
+                | "bytes_read_u64_be"
+                | "bytes_write_u16_le"
+                | "bytes_write_u16_be"
+                | "bytes_write_u32_le"
+                | "bytes_write_u32_be"
+                | "bytes_write_u64_le"
+                | "bytes_write_u64_be"
+                | "bytes_get"
+                | "bytes_set"
+                | "bytes_filled"
                 | "Some"
                 | "Ok"
                 | "Err"
@@ -364,7 +399,7 @@ impl SmtQuery {
                         }
                         return None;
                     }
-                    if matches!(field.as_str(), "len" | "byte_len")
+                    if matches!(field.as_str(), "len" | "byte_len" | "is_empty")
                         && args.is_empty()
                         && matches!(
                             &target.kind,
@@ -375,6 +410,20 @@ impl SmtQuery {
                         )
                     {
                         return None;
+                    }
+                    if matches!(
+                        field.as_str(),
+                        "read_u16_le"
+                            | "read_u16_be"
+                            | "read_u32_le"
+                            | "read_u32_be"
+                            | "read_u64_le"
+                            | "read_u64_be"
+                            | "get"
+                    ) && args.len() == 1
+                        && matches!(&target.kind, ExprKind::Ident(_) | ExprKind::Field { .. })
+                    {
+                        return self.find_undefined_callee(&args[0].value);
                     }
                 }
                 if let ExprKind::Ident(fname) = &callee.kind {
@@ -1302,7 +1351,7 @@ impl SmtQuery {
                                 .iter()
                                 .all(|a| self.expr_vars_declared(&a.value, subst, bound));
                     }
-                    if matches!(field.as_str(), "len" | "byte_len")
+                    if matches!(field.as_str(), "len" | "byte_len" | "is_empty")
                         && args.is_empty()
                         && matches!(
                             &target.kind,
@@ -1313,6 +1362,20 @@ impl SmtQuery {
                         )
                     {
                         return true;
+                    }
+                    if matches!(
+                        field.as_str(),
+                        "read_u16_le"
+                            | "read_u16_be"
+                            | "read_u32_le"
+                            | "read_u32_be"
+                            | "read_u64_le"
+                            | "read_u64_be"
+                            | "get"
+                    ) && args.len() == 1
+                        && matches!(&target.kind, ExprKind::Ident(_) | ExprKind::Field { .. })
+                    {
+                        return self.expr_vars_declared(&args[0].value, subst, bound);
                     }
                 }
                 if let ExprKind::Ident(fname) = &callee.kind {
@@ -1330,11 +1393,59 @@ impl SmtQuery {
                     }
                     if matches!(
                         fname.as_str(),
+                        "bytes_read_u16_le"
+                            | "bytes_read_u16_be"
+                            | "bytes_read_u32_le"
+                            | "bytes_read_u32_be"
+                            | "bytes_read_u64_le"
+                            | "bytes_read_u64_be"
+                            | "bytes_get"
+                            | "bytes_write_u16_le"
+                            | "bytes_write_u16_be"
+                            | "bytes_write_u32_le"
+                            | "bytes_write_u32_be"
+                            | "bytes_write_u64_le"
+                            | "bytes_write_u64_be"
+                            | "bytes_set"
+                            | "bytes_filled"
+                    ) && !args.is_empty()
+                    {
+                        // First arg of bytes_* (except bytes_filled) is a Bytes expression/ident
+                        // whose SMT representation uses `__arr__*`/`__len__*` rather than the raw var.
+                        let skip_first = fname != "bytes_filled"
+                            && matches!(&args[0].value.kind, ExprKind::Ident(_) | ExprKind::Field { .. });
+                        return args
+                            .iter()
+                            .skip(if skip_first { 1 } else { 0 })
+                            .all(|a| self.expr_vars_declared(&a.value, subst, bound));
+                    }
+                    if matches!(
+                        fname.as_str(),
                         "is_finite"
                             | "__smt_bind_eq"
                             | "__smt_const_array"
                             | "__smt_store"
                             | "__smt_list_get"
+                            | "__smt_bytes_read_u16_le"
+                            | "__smt_bytes_read_u16_be"
+                            | "__smt_bytes_read_u32_le"
+                            | "__smt_bytes_read_u32_be"
+                            | "__smt_bytes_read_u64_le"
+                            | "__smt_bytes_read_u64_be"
+                            | "__smt_bytes_write_u16_le"
+                            | "__smt_bytes_write_u16_be"
+                            | "__smt_bytes_write_u32_le"
+                            | "__smt_bytes_write_u32_be"
+                            | "__smt_bytes_write_u64_le"
+                            | "__smt_bytes_write_u64_be"
+                            | "__smt_bytes_push_u8"
+                            | "__smt_bytes_push_u16_le"
+                            | "__smt_bytes_push_u16_be"
+                            | "__smt_bytes_push_u32_le"
+                            | "__smt_bytes_push_u32_be"
+                            | "__smt_bytes_push_u64_le"
+                            | "__smt_bytes_push_u64_be"
+                            | "__smt_bytes_set_guarded"
                             | "Some"
                             | "Ok"
                             | "Err"

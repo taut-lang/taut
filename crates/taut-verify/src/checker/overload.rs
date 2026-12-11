@@ -279,6 +279,12 @@ impl CheckerCtx {
                 }
                 Vec::new()
             }
+            TypeExpr::Array { .. } => {
+                if let Some(m) = self.builtin_core_container_method("Array", &[base.clone()], method_name) {
+                    return vec![m];
+                }
+                Vec::new()
+            }
             _ => Vec::new(),
         }
     }

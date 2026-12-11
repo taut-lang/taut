@@ -343,6 +343,12 @@ impl<'a> LlvmFnGen<'a> {
                     {
                         return self.infer_expr_type_with(&args[0].value, extra_vars);
                     }
+                    if let Some(ef) = self.extern_fns.get(f) {
+                        if let Some(rt) = &ef.ret_ty {
+                            return rt.clone();
+                        }
+                        return named_ty("Int");
+                    }
                     if let Some(meta) = self.fn_metas.get(f) {
                         if let Some(rt) = &meta.ret_ty {
                             return rt.clone();
@@ -597,6 +603,12 @@ impl<'a> LlvmFnGen<'a> {
                             }
                         }
                         return false;
+                    }
+                    if let Some(ef) = self.extern_fns.get(f) {
+                        return ef
+                            .ret_ty
+                            .as_ref()
+                            .is_some_and(|rt| c_struct_layout_of_ty(rt, self.alias_bases, self.records).is_some());
                     }
                     matches!(
                         f.as_str(),
@@ -1140,6 +1152,11 @@ impl<'a> LlvmFnGen<'a> {
             .unwrap_or_default();
         self.cur_fn_preemptible = llvm_fn_is_preemptible(f);
         self.cur_fn_name = f.name.clone();
+        self.cur_fn_musttail = f
+            .attrs
+            .iter()
+            .any(|a| matches!(a.name.as_str(), "codegen.musttail" | "musttail"));
+        self.cur_fn_param_count = f.params.len();
         if f.attrs.iter().any(|a| a.name == "mem.arena") {
             let am = self.fresh_tmp();
             self.code
@@ -1149,7 +1166,10 @@ impl<'a> LlvmFnGen<'a> {
             self.active_arena_mark = None;
         }
         let skip_trace_attr = f.attrs.iter().any(|a| {
-            matches!(a.name.as_str(), "mem.no_heap" | "mem.fip" | "inline")
+            matches!(
+                a.name.as_str(),
+                "mem.no_heap" | "mem.fip" | "inline" | "codegen.musttail" | "musttail"
+            )
         });
         self.trace_active = self.enable_trace && !f.name.starts_with("__") && !skip_trace_attr;
         if self.trace_active {
@@ -1165,7 +1185,12 @@ impl<'a> LlvmFnGen<'a> {
             self.code.push_str("  call void @__taut_init_drops()\n");
         }
 
-        let ret_val = self.lower_block(&f.body, self.fn_returns_rc, f.ret_ty.as_ref())?;
+        let ret_val = if self.cur_fn_musttail && f.body.tail.is_some() {
+            let body_only = taut_syntax::ast_helpers::rewrite_block_tail_return_for_musttail(&f.body);
+            self.lower_block(&body_only, self.fn_returns_rc, f.ret_ty.as_ref())?
+        } else {
+            self.lower_block(&f.body, self.fn_returns_rc, f.ret_ty.as_ref())?
+        };
         if !self.terminated {
             if let Some(am) = &self.active_arena_mark {
                 self.code
@@ -1293,6 +1318,11 @@ impl<'a> LlvmFnGen<'a> {
             .unwrap_or_default();
         self.cur_fn_preemptible = llvm_fn_is_preemptible(f);
         self.cur_fn_name = f.name.clone();
+        self.cur_fn_musttail = f
+            .attrs
+            .iter()
+            .any(|a| matches!(a.name.as_str(), "codegen.musttail" | "musttail"));
+        self.cur_fn_param_count = f.params.len();
         self.active_arena_mark = None;
 
         let mut synth_stmts = f.body.stmts.clone();
@@ -1382,6 +1412,11 @@ impl<'a> LlvmFnGen<'a> {
             .unwrap_or_default();
         self.cur_fn_preemptible = llvm_fn_is_preemptible(f);
         self.cur_fn_name = f.name.clone();
+        self.cur_fn_musttail = f
+            .attrs
+            .iter()
+            .any(|a| matches!(a.name.as_str(), "codegen.musttail" | "musttail"));
+        self.cur_fn_param_count = f.params.len();
         self.active_arena_mark = None;
 
         let mut synth_stmts = f.body.stmts.clone();

@@ -288,7 +288,7 @@ def check_batch_b_oop_and_firewall(errors: list[str]) -> None:
 def check_batch_d_single_source_rt_and_bpe(errors: list[str]) -> None:
     """Enforce single-source C11 runtime files in `crates/taut-rt-src/c/` and zero duplicate
     FNV-1a / GPT-2 BPE tables outside `std/`."""
-    for retired in ("taut_systems_core.c", "taut_aot_os.c", "taut_net.c", "taut_sync.c", "taut_aot_http.c"):
+    for retired in ("taut_aot_core.c", "taut_systems_core.c", "taut_aot_os.c", "taut_net.c", "taut_sync.c", "taut_aot_http.c"):
         p = ROOT / "crates/taut-llvm/runtime/c" / retired
         if p.exists():
             errors.append(
@@ -464,10 +464,22 @@ def check_arch_modularity_ratchets(errors: list[str]) -> None:
             f"[H15:crate-dag] `taut-polyglot` unauthorized [dependencies]: {sorted(polyglot_deps - polyglot_allowed)}"
         )
     wasm_deps = _parse_cargo_deps_section(ROOT / "crates/taut-wasm/Cargo.toml")
-    for forbidden_dep in ("taut-llvm", "taut-codegen", "taut-polyglot"):
+    for forbidden_dep in ("taut-llvm", "taut-kova", "taut-codegen", "taut-polyglot"):
         if forbidden_dep in wasm_deps:
             errors.append(
                 f"[H15:crate-dag] `taut-wasm` must stay independent of `{forbidden_dep}`"
+            )
+    kova_deps = _parse_cargo_deps_section(ROOT / "crates/taut-kova/Cargo.toml")
+    for forbidden_dep in ("taut-llvm", "taut-codegen", "taut-polyglot", "taut-wasm"):
+        if forbidden_dep in kova_deps:
+            errors.append(
+                f"[H15:crate-dag] `taut-kova` must stay independent of `{forbidden_dep}`"
+            )
+    llvm_deps = _parse_cargo_deps_section(ROOT / "crates/taut-llvm/Cargo.toml")
+    for forbidden_dep in ("taut-kova", "taut-rt", "taut-codegen"):
+        if forbidden_dep in llvm_deps:
+            errors.append(
+                f"[H15:crate-dag] `taut-llvm` must stay independent of `{forbidden_dep}`"
             )
 
 

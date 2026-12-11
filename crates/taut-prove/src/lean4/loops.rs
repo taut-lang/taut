@@ -9,8 +9,8 @@
 
 use super::{
     Lean4ObligationEntry, RefinedAliasMap, expr_mentions_ident, render_lean_expr,
-    render_lean_expr_ctx, render_lean_type_erased, sanitize_lean_ident, sha256_hex,
-    subst_ident_in_expr,
+    render_lean_expr_ctx, render_lean_type_erased, sanitize_lean_ident, sanitize_lean_ident_raw,
+    sha256_hex, subst_ident_in_expr,
 };
 use std::collections::{BTreeMap, BTreeSet};
 use taut_syntax::*;
@@ -149,6 +149,7 @@ pub(super) fn try_emit_loop_invariant_theorems(
     let mut list_params: Vec<String> = Vec::new();
     for p in &f.params {
         let pname = sanitize_lean_ident(&p.name);
+        let pname_raw = sanitize_lean_ident_raw(&p.name);
         if let TypeExpr::Named { name, args, .. } = &p.ty {
             if name == "List" {
                 list_params.push(pname.clone());
@@ -163,9 +164,9 @@ pub(super) fn try_emit_loop_invariant_theorems(
                         let s1 = subst_ident_in_expr(apred, "self", &p.name);
                         let s2 = subst_ident_in_expr(&s1, "value", &p.name);
                         let hname = if alias_preds.len() == 1 {
-                            format!("h_alias_{}", pname)
+                            format!("h_alias_{}", pname_raw)
                         } else {
-                            format!("h_alias_{}_{}", pname, aidx)
+                            format!("h_alias_{}_{}", pname_raw, aidx)
                         };
                         base_hyps.push(format!("({} : {})", hname, render_lean_expr(&s2, true)));
                     }
@@ -185,7 +186,7 @@ pub(super) fn try_emit_loop_invariant_theorems(
                     && !alias_preds.is_empty()
                 {
                     let combined = conjoin_exprs(alias_preds);
-                    let hyp_name = format!("h_elem_{}", pname);
+                    let hyp_name = format!("h_elem_{}", pname_raw);
                     let idx_var = Expr::new(ExprKind::Ident("k_idx".into()), Span::new(0, 0, 0, 0));
                     let arr_idx = Expr::new(
                         ExprKind::Index {
@@ -220,7 +221,7 @@ pub(super) fn try_emit_loop_invariant_theorems(
             let s2 = subst_ident_in_expr(&s1, "value", &p.name);
             base_hyps.push(format!(
                 "(h_ref_{} : {})",
-                pname,
+                pname_raw,
                 render_lean_expr(&s2, true)
             ));
         }
@@ -279,7 +280,9 @@ pub(super) fn try_emit_loop_invariant_theorems(
     let mut init_binders: Vec<String> = all_binders.to_vec();
     init_binders.extend(base_hyps.clone());
 
-    let init_thm_name = format!("taut_obl_{}_loop0_init", fname);
+    let _ = fname;
+    let fn_raw = sanitize_lean_ident_raw(fn_key);
+    let init_thm_name = format!("taut_obl_{}_loop0_init", fn_raw);
     let init_obl_id = format!("{}::loop0_init", fn_key);
     let init_stmt = format!(
         "theorem {} {} : {}",
@@ -422,7 +425,7 @@ pub(super) fn try_emit_loop_invariant_theorems(
     }
 
     let pres_goal_str = path_goal_strs.join(" ∧ ");
-    let pres_thm_name = format!("taut_obl_{}_loop0_pres", fname);
+    let pres_thm_name = format!("taut_obl_{}_loop0_pres", fn_raw);
     let pres_obl_id = format!("{}::loop0_pres", fn_key);
     let pres_stmt = format!(
         "theorem {} {} : {}",
@@ -472,7 +475,7 @@ pub(super) fn try_emit_loop_invariant_theorems(
             rm.insert("result".into(), ret_tail.clone());
             let ens_subst = simplify_tuple_projs(subst_env_in_expr(ens, &rm));
             let obl_id = format!("{}::ensures_{}", fn_key, eidx);
-            let thm_name = format!("taut_obl_{}_ensures_{}", fname, eidx);
+            let thm_name = format!("taut_obl_{}_ensures_{}", fn_raw, eidx);
             let raw_goal = render_lean_expr_ctx(ens, true, overloaded_names);
             let goal = format!(
                 "(let result := {}; {})",

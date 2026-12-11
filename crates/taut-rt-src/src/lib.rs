@@ -1,8 +1,12 @@
-//! Target-side single-source C11 runtime sources & Perceus ABI tag constants (`taut-rt-src`).
+//! Target-side single-source C11 runtime sources, Perceus ABI tag constants, and static archive
+//! packaging helpers (`taut-rt-src`).
 //!
-//! Zero build scripts, zero host C compilation, and zero host FFI linkage: compilers (`taut-llvm`)
-//! read these target C11 sources and ABI constants directly, while the Cranelift JIT host adapter
-//! (`taut-rt`) compiles them for the host process via `cc`.
+//! Zero build scripts, zero host C compilation, and zero host FFI linkage: AOT backends
+//! (`taut-llvm`, `taut-kova`) read these target C11 sources and ABI constants directly, while the
+//! Cranelift JIT host adapter (`taut-rt`) compiles them for the host process via `cc`.
+
+use std::path::{Path, PathBuf};
+use std::process::Command;
 
 /// Shared Perceus `TautObj` runtime tag & `rc_mask` ABI constants.
 pub mod abi {
@@ -82,3 +86,172 @@ pub const SIMD_RT_C_SRC: &str = include_str!("../c/taut_simd_rt.c");
 
 /// Authoritative cross-OS HTTP/SSE line-stream transport C source shared between Cranelift JIT and Native LLVM AOT.
 pub const HTTP_C_SRC: &str = include_str!("../c/taut_http.c");
+
+/// Authoritative AOT core C extensions shared between LLVM AOT (`taut-llvm`) and Kova (`taut-kova`).
+pub const AOT_CORE_EXT_C_SRC: &str = include_str!("../c/taut_aot_core.c");
+
+/// Composes the complete AOT core C runtime (`RT_CORE_GEN_H` + Perceus core + portable text/float
+/// core + AOT core extensions) shared by `taut-llvm` and `taut-kova`.
+pub fn taut_aot_runtime_c() -> &'static str {
+    static COMBINED: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    COMBINED.get_or_init(|| {
+        let mut s = String::with_capacity(
+            RT_CORE_GEN_H_SRC.len()
+                + PERCEUS_CORE_C_SRC.len()
+                + PORTABLE_CORE_C_SRC.len()
+                + AOT_CORE_EXT_C_SRC.len()
+                + 112,
+        );
+        s.push_str(RT_CORE_GEN_H_SRC);
+        s.push('\n');
+        s.push_str(PERCEUS_CORE_C_SRC);
+        s.push_str("\n#define TAUT_PORTABLE_TEXT 1\n");
+        s.push_str(PORTABLE_CORE_C_SRC);
+        s.push_str("\n#undef TAUT_PORTABLE_TEXT\n");
+        s.push_str(AOT_CORE_EXT_C_SRC);
+        s
+    })
+}
+
+/// Composes Perceus core + AOT extensions WITHOUT `TAUT_PORTABLE_TEXT` (~635 LOC smaller)
+/// for heap/list/record programs that do not call portable text/float-formatting/TautBuf ops.
+pub fn taut_aot_runtime_core_only_c() -> &'static str {
+    static COMBINED: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    COMBINED.get_or_init(|| {
+        let mut s = String::with_capacity(
+            RT_CORE_GEN_H_SRC.len() + PERCEUS_CORE_C_SRC.len() + AOT_CORE_EXT_C_SRC.len() + 32,
+        );
+        s.push_str(RT_CORE_GEN_H_SRC);
+        s.push('\n');
+        s.push_str(PERCEUS_CORE_C_SRC);
+        s.push('\n');
+        s.push_str(AOT_CORE_EXT_C_SRC);
+        s
+    })
+}
+
+/// Composes the AOT systems runtime from the unified portable systems core (`TAUT_PORTABLE_SYSTEMS`)
+/// plus native host extensions (`SYSTEMS_CORE_C_SRC`), shared by `taut-llvm` and `taut-kova`.
+pub fn taut_aot_systems_core_c() -> &'static str {
+    static COMBINED: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    COMBINED.get_or_init(|| {
+        let mut s = String::with_capacity(PORTABLE_CORE_C_SRC.len() + SYSTEMS_CORE_C_SRC.len() + 96);
+        s.push_str("\n#define TAUT_PORTABLE_SYSTEMS 1\n");
+        s.push_str(PORTABLE_CORE_C_SRC);
+        s.push_str("\n#undef TAUT_PORTABLE_SYSTEMS\n");
+        s.push_str(SYSTEMS_CORE_C_SRC);
+        s
+    })
+}
+
+fn find_exe_on_path(exe_name: &str) -> Option<PathBuf> {
+    let paths = std::env::var_os("PATH")?;
+    for dir in std::env::split_paths(&paths) {
+        let cand = dir.join(exe_name);
+        if cand.is_file() {
+            return Some(cand);
+        }
+    }
+    None
+}
+
+/// Package object files into a static library archive across macOS/Linux/Windows (host & cross).
+/// Falls back cleanly `ar` -> `llvm-ar` (PATH, clang sibling dir, Homebrew LLVM) -> `lld-link /lib`
+/// -> MSVC `lib.exe` so Windows `--lib static` never fails on missing Unix `ar`.
+pub fn run_static_archiver(
+    output_path: &Path,
+    objs: &[&Path],
+    is_host_target: bool,
+    windows_target: bool,
+) -> Result<(), String> {
+    let _ = std::fs::remove_file(output_path);
+    let mut ar_candidates: Vec<PathBuf> = Vec::new();
+    let ar_exe = if cfg!(windows) { "ar.exe" } else { "ar" };
+    let llvm_ar_exe = if cfg!(windows) { "llvm-ar.exe" } else { "llvm-ar" };
+
+    if is_host_target && !windows_target && !cfg!(windows) {
+        if let Some(p) = find_exe_on_path(ar_exe) {
+            ar_candidates.push(p);
+        }
+    }
+    if let Some(p) = find_exe_on_path(llvm_ar_exe) {
+        if !ar_candidates.contains(&p) {
+            ar_candidates.push(p);
+        }
+    }
+    if let Some(clang_p) = find_exe_on_path(if cfg!(windows) { "clang.exe" } else { "clang" }) {
+        if let Some(dir) = clang_p.parent() {
+            let sib = dir.join(llvm_ar_exe);
+            if sib.is_file() && !ar_candidates.contains(&sib) {
+                ar_candidates.push(sib);
+            }
+        }
+    }
+    let hb = PathBuf::from("/opt/homebrew/opt/llvm/bin/llvm-ar");
+    if hb.is_file() && !ar_candidates.contains(&hb) {
+        ar_candidates.push(hb);
+    }
+    if let Some(p) = find_exe_on_path(ar_exe) {
+        if !ar_candidates.contains(&p) {
+            ar_candidates.push(p);
+        }
+    }
+
+    if let Some(ar_bin) = ar_candidates.first() {
+        let mut ar = Command::new(ar_bin);
+        ar.arg("rcs").arg(output_path);
+        for o in objs {
+            ar.arg(o);
+        }
+        let oar = ar
+            .output()
+            .map_err(|e| format!("{} rcs failed: {}", ar_bin.display(), e))?;
+        if !oar.status.success() {
+            return Err(format!(
+                "{} rcs failed:\n{}",
+                ar_bin.display(),
+                String::from_utf8_lossy(&oar.stderr)
+            ));
+        }
+        return Ok(());
+    }
+
+    if cfg!(windows) || windows_target {
+        if let Some(lld) = find_exe_on_path(if cfg!(windows) { "lld-link.exe" } else { "lld-link" }) {
+            let mut cmd = Command::new(&lld);
+            cmd.arg("/lib").arg(format!("/OUT:{}", output_path.display()));
+            for o in objs {
+                cmd.arg(o);
+            }
+            let out = cmd
+                .output()
+                .map_err(|e| format!("lld-link /lib failed: {}", e))?;
+            if !out.status.success() {
+                return Err(format!(
+                    "lld-link /lib failed:\n{}",
+                    String::from_utf8_lossy(&out.stderr)
+                ));
+            }
+            return Ok(());
+        }
+        if let Some(lib_exe) = find_exe_on_path("lib.exe") {
+            let mut cmd = Command::new(&lib_exe);
+            cmd.arg("/NOLOGO").arg(format!("/OUT:{}", output_path.display()));
+            for o in objs {
+                cmd.arg(o);
+            }
+            let out = cmd
+                .output()
+                .map_err(|e| format!("lib.exe failed: {}", e))?;
+            if !out.status.success() {
+                return Err(format!(
+                    "lib.exe failed:\n{}",
+                    String::from_utf8_lossy(&out.stderr)
+                ));
+            }
+            return Ok(());
+        }
+    }
+
+    Err("no static archiver found (tried `ar`, `llvm-ar`, `lld-link /lib`, `lib.exe`)".into())
+}

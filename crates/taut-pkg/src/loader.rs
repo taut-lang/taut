@@ -563,11 +563,12 @@ impl ProjectLoader {
                     {
                         let sig = canonical_fn_sig(f, bindings);
                         let collides_const = self.global_const_names.contains(&f.name);
+                        let collides_extern = self.global_extern_names.contains(&f.name);
                         let collides_fn = self
                             .global_fn_sigs
                             .get(&f.name)
                             .is_some_and(|sigs| sigs.contains(&sig));
-                        if collides_const || collides_fn {
+                        if collides_const || collides_extern || collides_fn {
                             colliding_fn_names.insert(f.name.clone());
                         }
                     }
@@ -577,6 +578,7 @@ impl ProjectLoader {
 
         let mut newly_claimed_fns: Vec<(String, String)> = Vec::new();
         let mut newly_claimed_consts: Vec<String> = Vec::new();
+        let mut newly_claimed_externs: Vec<String> = Vec::new();
         let mut newly_claimed_type_aliases: Vec<(String, TypeAliasDecl)> = Vec::new();
         let mut newly_claimed_types: Vec<String> = Vec::new();
 
@@ -659,15 +661,26 @@ impl ProjectLoader {
                     }
                     Item::ExternFn(ef) => {
                         exports.all_symbols.insert(ef.name.clone());
+                        let collides = self.global_fn_sigs.contains_key(&ef.name)
+                            || self.global_const_names.contains(&ef.name)
+                            || self.global_extern_names.contains(&ef.name);
+                        let actual = if collides {
+                            let mangled = format!("__p{}__{}", pkg_id, ef.name);
+                            pkg_renames.insert(ef.name.clone(), mangled.clone());
+                            mangled
+                        } else {
+                            ef.name.clone()
+                        };
+                        newly_claimed_externs.push(actual.clone());
                         if ef.is_pub && !pf.is_test {
-                            exports.pub_symbols.insert(ef.name.clone(), ef.name.clone());
+                            exports.pub_symbols.insert(ef.name.clone(), actual);
                             exports
                                 .pub_symbol_pkgs
                                 .entry(ef.name.clone())
                                 .or_default()
                                 .insert(pkg_id);
                         } else if ef.is_pub_pkg && !pf.is_test {
-                            exports.pkg_symbols.insert(ef.name.clone(), ef.name.clone());
+                            exports.pkg_symbols.insert(ef.name.clone(), actual);
                             exports
                                 .pub_symbol_pkgs
                                 .entry(ef.name.clone())
@@ -893,6 +906,9 @@ impl ProjectLoader {
         for cname in newly_claimed_consts {
             self.global_const_names.insert(cname);
         }
+        for ename in newly_claimed_externs {
+            self.global_extern_names.insert(ename);
+        }
         for (tname, ta) in newly_claimed_type_aliases {
             self.global_type_alias_names.insert(tname.clone());
             self.global_type_aliases.insert(tname, ta);
@@ -958,6 +974,13 @@ impl ProjectLoader {
                 } else if let Item::Fn(f) = item {
                     if let Some(mangled) = pkg_renames.get(&f.name) {
                         f.name = mangled.clone();
+                    }
+                } else if let Item::ExternFn(ef) = item {
+                    if let Some(mangled) = pkg_renames.get(&ef.name) {
+                        if ef.c_symbol.is_none() {
+                            ef.c_symbol = Some(ef.name.clone());
+                        }
+                        ef.name = mangled.clone();
                     }
                 } else if let Item::Const(c) = item {
                     if let Some(mangled) = pkg_renames.get(&c.name) {

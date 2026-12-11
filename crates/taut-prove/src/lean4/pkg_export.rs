@@ -1,0 +1,536 @@
+//! Multi-File Package & `impl` Method Collector for Lean 4 Export (`taut check --export-lean4`).
+//!
+//! Resolves cross-file name collisions across subpackages (using `program.file_packages`) and
+//! lifts pure `Item::Impl` methods (`impl MyRec { pure fn foo(self, ...) ... }`) into exportable
+//! top-level `FnDecl` entries (`MyRec_foo`) so multi-file packages export 100% of their pure
+//! verified contracts without silently dropping overloaded or impl-scoped theorems.
+
+use std::collections::{BTreeMap, BTreeSet};
+use taut_syntax::*;
+
+use super::{collect_type_named_refs, disambiguate_fn_key};
+
+/// Sanitizes an arbitrary Taut identifier into an ASCII Lean 4 identifier stem suitable for
+/// composing compound names (`{stem}_old`, `taut_obl_{stem}_ensures_0`, `h_ref_{stem}`) without
+/// embedding French guillemets (`«...»`) in the middle of an identifier.
+pub(crate) fn sanitize_lean_ident_raw(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for (i, ch) in s.chars().enumerate() {
+        if ch.is_ascii_alphanumeric() || ch == '_' {
+            if i == 0 && ch.is_ascii_digit() {
+                out.push('_');
+            }
+            out.push(ch);
+        } else {
+            out.push('_');
+        }
+    }
+    if out.is_empty() {
+        return "_anon".to_string();
+    }
+    out
+}
+
+/// Sanitizes a Taut identifier for standalone use in Lean 4 code.
+///
+/// - Lean 4 soundness-auditor forbidden tokens (`sorry`, `admit`, `axiom`, `unsafe`,
+///   `implemented_by`, `extern`, `native_decide`) receive a `_taut` suffix so the fail-closed
+///   word-boundary auditor never false-positives on a user field/variable name.
+/// - All other Lean 4 reserved keywords/tokens (including `attribute`, `section`, `open`,
+///   `class`, `instance`, `def`, `theorem`, `where`, `match`, `with`, etc.) are escaped with
+///   Lean 4 French guillemets `«...»`.
+pub(crate) fn sanitize_lean_ident(s: &str) -> String {
+    let out = sanitize_lean_ident_raw(s);
+    match out.as_str() {
+        "sorry" | "admit" | "axiom" | "unsafe" | "implemented_by" | "extern" | "native_decide" => {
+            format!("{}_taut", out)
+        }
+        "def" | "theorem" | "lemma" | "abbrev" | "opaque" | "constant" | "structure"
+        | "inductive" | "coinductive" | "class" | "instance" | "example" | "mutual" | "where"
+        | "extends" | "deriving" | "extending" | "rec" | "import" | "export" | "open"
+        | "namespace" | "section" | "end" | "prelude" | "module" | "public" | "private"
+        | "protected" | "noncomputable" | "partial" | "local" | "scoped" | "meta" | "expose"
+        | "variable" | "variables" | "universe" | "universes" | "attribute" | "renaming"
+        | "hiding" | "set_option" | "initialize" | "builtin_initialize" | "init_quot" | "let"
+        | "in" | "fun" | "match" | "with" | "nomatch" | "nofun" | "if" | "then" | "else"
+        | "do" | "return" | "for" | "while" | "repeat" | "break" | "continue" | "mut" | "try"
+        | "catch" | "finally" | "unless" | "by" | "have" | "show" | "from" | "suffices"
+        | "calc" | "forall" | "exists" | "syntax" | "macro" | "macro_rules" | "elab"
+        | "elab_rules" | "infix" | "infixl" | "infixr" | "prefix" | "postfix" | "notation"
+        | "declare_syntax_cat" | "builtin_syntax" | "type" | "Prop" | "Type" | "Sort" | "true"
+        | "false" => format!("«{}»", out),
+        _ => out,
+    }
+}
+
+/// Owned or borrowed candidate function ready for Lean 4 dependency analysis and export.
+pub(super) struct ExportFnEntry {
+    pub(super) key: String,
+    pub(super) decl: FnDecl,
+}
+
+/// Returns `true` for primitive or `LEAN4_CORE_PRELUDE` built-in type names that MUST NOT
+/// be re-emitted from imported `std/` declarations (would collide with Lean 4 core / prelude).
+pub(super) fn is_lean4_prelude_builtin_type(name: &str) -> bool {
+    let short = name.rsplit('.').next().unwrap_or(name);
+    matches!(
+        short,
+        "Int"
+            | "Int8"
+            | "Int16"
+            | "Int32"
+            | "Int64"
+            | "ISize"
+            | "UInt8"
+            | "UInt16"
+            | "UInt32"
+            | "UInt64"
+            | "USize"
+            | "Byte"
+            | "Bool"
+            | "Float"
+            | "Float32"
+            | "Float64"
+            | "Text"
+            | "String"
+            | "Unit"
+            | "List"
+            | "Bytes"
+            | "BytesSlice"
+            | "Map"
+            | "Set"
+            | "Option"
+            | "Result"
+            | "TautResult"
+            | "GhostSeq"
+            | "GhostMap"
+            | "GhostSet"
+            | "GhostMultiset"
+    )
+}
+
+/// Returns `true` if `name` (or its unqualified tail) is in `needed_types`.
+pub(super) fn type_in_closure(name: &str, needed_types: &BTreeSet<String>) -> bool {
+    let short = name.rsplit('.').next().unwrap_or(name);
+    needed_types.contains(name) || needed_types.contains(short)
+}
+
+fn collect_expr_type_refs(expr: &Expr, out: &mut BTreeSet<String>) {
+    match &expr.kind {
+        ExprKind::RecordLit { name, fields, .. } => {
+            let short = name.rsplit('.').next().unwrap_or(name.as_str());
+            out.insert(short.to_string());
+            for (_, v) in fields {
+                collect_expr_type_refs(v, out);
+            }
+        }
+        ExprKind::RecordUpdate { name, base, fields, .. } => {
+            let short = name.rsplit('.').next().unwrap_or(name.as_str());
+            out.insert(short.to_string());
+            collect_expr_type_refs(base, out);
+            for (_, v) in fields {
+                collect_expr_type_refs(v, out);
+            }
+        }
+        ExprKind::Cast { expr: inner, ty } => {
+            collect_type_named_refs(ty, out);
+            collect_expr_type_refs(inner, out);
+        }
+        ExprKind::Binary { left, right, .. } => {
+            collect_expr_type_refs(left, out);
+            collect_expr_type_refs(right, out);
+        }
+        ExprKind::Unary { expr: inner, .. }
+        | ExprKind::Try(inner)
+        | ExprKind::Old(inner)
+        | ExprKind::Await(inner) => collect_expr_type_refs(inner, out),
+        ExprKind::Call { callee, args } => {
+            collect_expr_type_refs(callee, out);
+            for a in args {
+                collect_expr_type_refs(&a.value, out);
+            }
+        }
+        ExprKind::Field { target, .. } | ExprKind::TupleIndex { target, .. } => {
+            collect_expr_type_refs(target, out);
+        }
+        ExprKind::Index { target, index } => {
+            collect_expr_type_refs(target, out);
+            collect_expr_type_refs(index, out);
+        }
+        ExprKind::Tuple(es) | ExprKind::List(es) => {
+            for e in es {
+                collect_expr_type_refs(e, out);
+            }
+        }
+        ExprKind::ArrayRepeat { value, .. } => collect_expr_type_refs(value, out),
+        ExprKind::If {
+            cond,
+            then_block,
+            else_branch,
+        } => {
+            collect_expr_type_refs(cond, out);
+            collect_block_type_refs(then_block, out);
+            if let Some(eb) = else_branch {
+                collect_expr_type_refs(eb, out);
+            }
+        }
+        ExprKind::Match { scrutinee, arms } => {
+            collect_expr_type_refs(scrutinee, out);
+            for a in arms {
+                if let Some(g) = &a.guard {
+                    collect_expr_type_refs(g, out);
+                }
+                collect_expr_type_refs(&a.body, out);
+            }
+        }
+        ExprKind::Block(b) | ExprKind::Unsafe(b) => {
+            collect_block_type_refs(b, out);
+        }
+        ExprKind::Quantifier {
+            var_ty,
+            lo,
+            hi,
+            body,
+            ..
+        } => {
+            if let Some(ty) = var_ty {
+                collect_type_named_refs(ty, out);
+            }
+            collect_expr_type_refs(lo, out);
+            collect_expr_type_refs(hi, out);
+            collect_expr_type_refs(body, out);
+        }
+        ExprKind::Lambda {
+            params,
+            ret_ty,
+            body,
+        } => {
+            for p in params {
+                if let Some(t) = &p.ty {
+                    collect_type_named_refs(t, out);
+                }
+            }
+            if let Some(rt) = ret_ty {
+                collect_type_named_refs(rt, out);
+            }
+            collect_expr_type_refs(body, out);
+        }
+        _ => {}
+    }
+}
+
+fn collect_block_type_refs(blk: &Block, out: &mut BTreeSet<String>) {
+    for st in &blk.stmts {
+        match st {
+            Stmt::Let { ty, value, .. } => {
+                if let Some(t) = ty {
+                    collect_type_named_refs(t, out);
+                }
+                collect_expr_type_refs(value, out);
+            }
+            Stmt::LetTuple { value, .. }
+            | Stmt::Expr { expr: value, .. }
+            | Stmt::Assert { cond: value, .. } => collect_expr_type_refs(value, out),
+            Stmt::Assign { value, .. } => collect_expr_type_refs(value, out),
+            Stmt::Return { value: Some(v), .. } => collect_expr_type_refs(v, out),
+            Stmt::While {
+                cond,
+                invariants,
+                decreases,
+                body,
+                ..
+            } => {
+                collect_expr_type_refs(cond, out);
+                for inv in invariants {
+                    collect_expr_type_refs(inv, out);
+                }
+                if let Some(dec) = decreases {
+                    collect_expr_type_refs(dec, out);
+                }
+                collect_block_type_refs(body, out);
+            }
+            Stmt::For {
+                iter,
+                invariants,
+                body,
+                ..
+            } => {
+                collect_expr_type_refs(iter, out);
+                for inv in invariants {
+                    collect_expr_type_refs(inv, out);
+                }
+                collect_block_type_refs(body, out);
+            }
+            _ => {}
+        }
+    }
+    if let Some(t) = &blk.tail {
+        collect_expr_type_refs(t, out);
+    }
+}
+
+/// Computes the transitive closure of all type names (`Record`, `Enum`, `TypeAlias`) referenced
+/// by non-stdlib items and `fn_entries`, so any imported `std/` type (e.g. `Handle` from
+/// `std.core.arena`) used in exported signatures, records, or bodies is emitted in `TautSpec.lean`.
+pub(super) fn collect_referenced_type_closure(
+    program: &Program,
+    fn_entries: &[ExportFnEntry],
+    is_imported_std_fid: &impl Fn(u32) -> bool,
+) -> BTreeSet<String> {
+    let mut needed: BTreeSet<String> = BTreeSet::new();
+
+    for item in &program.items {
+        match item {
+            Item::TypeAlias(ta) if !is_imported_std_fid(ta.span.file_id) => {
+                collect_type_named_refs(&ta.base, &mut needed);
+                if let Some(p) = &ta.predicate {
+                    collect_expr_type_refs(p, &mut needed);
+                }
+            }
+            Item::Enum(en) if !is_imported_std_fid(en.span.file_id) => {
+                for v in &en.variants {
+                    for f in &v.fields {
+                        collect_type_named_refs(&f.ty, &mut needed);
+                    }
+                }
+            }
+            Item::Record(rec) if !is_imported_std_fid(rec.span.file_id) => {
+                for f in &rec.fields {
+                    collect_type_named_refs(&f.ty, &mut needed);
+                }
+                for w in &rec.where_clauses {
+                    collect_expr_type_refs(w, &mut needed);
+                }
+            }
+            Item::Const(c) if !is_imported_std_fid(c.span.file_id) => {
+                collect_type_named_refs(&c.ty, &mut needed);
+            }
+            _ => {}
+        }
+    }
+
+    for entry in fn_entries {
+        let f = &entry.decl;
+        for p in &f.params {
+            collect_type_named_refs(&p.ty, &mut needed);
+            if let Some(pr) = &p.predicate {
+                collect_expr_type_refs(pr, &mut needed);
+            }
+        }
+        if let Some(rt) = &f.ret_ty {
+            collect_type_named_refs(rt, &mut needed);
+        }
+        for r in &f.requires {
+            collect_expr_type_refs(r, &mut needed);
+        }
+        for e in &f.ensures {
+            collect_expr_type_refs(e, &mut needed);
+        }
+        collect_block_type_refs(&f.body, &mut needed);
+    }
+
+    // Fixed-point closure over all declarations in `program.items` (including imported `std/` types).
+    loop {
+        let before = needed.len();
+        for item in &program.items {
+            match item {
+                Item::TypeAlias(ta) if type_in_closure(&ta.name, &needed) => {
+                    collect_type_named_refs(&ta.base, &mut needed);
+                    if let Some(p) = &ta.predicate {
+                        collect_expr_type_refs(p, &mut needed);
+                    }
+                }
+                Item::Enum(en) if type_in_closure(&en.name, &needed) => {
+                    for v in &en.variants {
+                        for f in &v.fields {
+                            collect_type_named_refs(&f.ty, &mut needed);
+                        }
+                    }
+                }
+                Item::Record(rec) if type_in_closure(&rec.name, &needed) => {
+                    for f in &rec.fields {
+                        collect_type_named_refs(&f.ty, &mut needed);
+                    }
+                    for w in &rec.where_clauses {
+                        collect_expr_type_refs(w, &mut needed);
+                    }
+                }
+                _ => {}
+            }
+        }
+        if needed.len() == before {
+            break;
+        }
+    }
+
+    needed
+}
+
+/// Collect all non-stdlib `Item::Fn` AND pure `Item::Impl` methods across all files in `program`,
+/// disambiguating both multi-arity overloads and same-name/same-arity functions in distinct subpackages.
+pub(super) fn collect_package_export_fns(
+    program: &Program,
+    exported_layer3_names: &BTreeSet<String>,
+    is_imported_std_fid: &impl Fn(u32) -> bool,
+) -> (Vec<ExportFnEntry>, BTreeSet<String>) {
+    // Track whether a nominal type is defined exclusively in imported `std/` files, so synthetic
+    // `@derive` impls (if ever parsed with file_id 0) are never spuriously lifted as user methods.
+    let mut std_defined_types: BTreeSet<String> = BTreeSet::new();
+    let mut user_defined_types: BTreeSet<String> = BTreeSet::new();
+    for item in &program.items {
+        let (tname, fid) = match item {
+            Item::Record(r) => (&r.name, r.span.file_id),
+            Item::Enum(e) => (&e.name, e.span.file_id),
+            Item::TypeAlias(t) => (&t.name, t.span.file_id),
+            _ => continue,
+        };
+        let short = tname.rsplit('.').next().unwrap_or(tname.as_str());
+        if is_imported_std_fid(fid) {
+            std_defined_types.insert(tname.clone());
+            std_defined_types.insert(short.to_string());
+        } else {
+            user_defined_types.insert(tname.clone());
+            user_defined_types.insert(short.to_string());
+        }
+    }
+
+    // 1. Gather raw candidates: top-level functions + pure inherent/interface impl methods.
+    let mut raw: Vec<FnDecl> = Vec::new();
+    for item in &program.items {
+        match item {
+            Item::Fn(f) => {
+                if f.name == "main"
+                    || exported_layer3_names.contains(&f.name)
+                    || is_imported_std_fid(f.span.file_id)
+                {
+                    continue;
+                }
+                raw.push(f.clone());
+            }
+            Item::Impl(imp) => {
+                if is_imported_std_fid(imp.span.file_id) {
+                    continue;
+                }
+                let target_base = imp
+                    .target_ty
+                    .display_name()
+                    .split('[')
+                    .next()
+                    .unwrap_or("Self")
+                    .rsplit('.')
+                    .next()
+                    .unwrap_or("Self")
+                    .to_string();
+                let expanded_from_std = imp.methods.iter().any(|m| {
+                    let tail_std = m
+                        .body
+                        .tail
+                        .as_ref()
+                        .and_then(|e| program.node_provenance.get(&e.id))
+                        .and_then(|p| p.expansion_call_span)
+                        .is_some_and(|s| is_imported_std_fid(s.file_id));
+                    let stmt_std = m.body.stmts.iter().any(|st| {
+                        let e_opt = match st {
+                            Stmt::Let { value, .. }
+                            | Stmt::LetTuple { value, .. }
+                            | Stmt::Assign { value, .. }
+                            | Stmt::Expr { expr: value, .. } => Some(value),
+                            Stmt::Return { value, .. } => value.as_ref(),
+                            _ => None,
+                        };
+                        e_opt
+                            .and_then(|e| program.node_provenance.get(&e.id))
+                            .and_then(|p| p.expansion_call_span)
+                            .is_some_and(|s| is_imported_std_fid(s.file_id))
+                    });
+                    tail_std || stmt_std
+                });
+                let is_synthetic_std_derive = expanded_from_std
+                    || (imp.span.file_id == 0
+                        && imp.span.start == 0
+                        && std_defined_types.contains(&target_base)
+                        && !user_defined_types.contains(&target_base));
+                if is_synthetic_std_derive {
+                    continue;
+                }
+                let target_san = sanitize_lean_ident_raw(&target_base);
+                for m in &imp.methods {
+                    if !m.is_pure || m.ensures.is_empty() && m.requires.is_empty() {
+                        // Still include pure helper methods without contracts if they don't use `inout`
+                        // so caller theorems referencing them can resolve dependencies.
+                        if !m.is_pure || m.params.iter().any(|p| p.is_inout) {
+                            continue;
+                        }
+                    }
+                    let mut lifted = m.clone();
+                    lifted.name = format!("{}_{}", target_san, m.name);
+                    for p in &mut lifted.params {
+                        if p.name == "self" {
+                            if matches!(&p.ty, TypeExpr::Named { name, .. } if name == "Self") {
+                                p.ty = imp.target_ty.clone();
+                            }
+                        }
+                    }
+                    if let Some(TypeExpr::Named { name, .. }) = &lifted.ret_ty
+                        && name == "Self"
+                    {
+                        lifted.ret_ty = Some(imp.target_ty.clone());
+                    }
+                    raw.push(lifted);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    // 2. Detect arity overloads AND same-(name, arity) cross-package collisions.
+    let mut name_arities: BTreeMap<String, BTreeSet<usize>> = BTreeMap::new();
+    let mut name_arity_counts: BTreeMap<(String, usize), usize> = BTreeMap::new();
+    for f in &raw {
+        name_arities
+            .entry(f.name.clone())
+            .or_default()
+            .insert(f.params.len());
+        *name_arity_counts
+            .entry((f.name.clone(), f.params.len()))
+            .or_insert(0) += 1;
+    }
+    let overloaded_names: BTreeSet<String> = name_arities
+        .into_iter()
+        .filter_map(|(k, arities)| if arities.len() > 1 { Some(k) } else { None })
+        .collect();
+
+    // 3. Assign unique deterministic Lean keys across all subpackages.
+    let mut entries: Vec<ExportFnEntry> = Vec::with_capacity(raw.len());
+    let mut seen_keys: BTreeSet<String> = BTreeSet::new();
+    for f in raw {
+        let base_key = disambiguate_fn_key(&f.name, f.params.len(), &overloaded_names);
+        let key = if name_arity_counts
+            .get(&(f.name.clone(), f.params.len()))
+            .copied()
+            .unwrap_or(0)
+            > 1
+        {
+            let pkg_tag = program
+                .source_files
+                .get(f.span.file_id as usize)
+                .and_then(|p| std::path::Path::new(p).file_stem().and_then(|s| s.to_str()))
+                .filter(|s| !s.is_empty())
+                .map(sanitize_lean_ident_raw)
+                .unwrap_or_else(|| format!("pkg{}", f.span.file_id));
+            let mut cand = format!("{}_{}", pkg_tag, base_key);
+            if seen_keys.contains(&cand) {
+                cand = format!("{}_f{}", cand, f.span.file_id);
+            }
+            cand
+        } else {
+            base_key
+        };
+        if !seen_keys.insert(key.clone()) {
+            continue;
+        }
+        entries.push(ExportFnEntry { key, decl: f });
+    }
+
+    (entries, overloaded_names)
+}

@@ -1,0 +1,5 @@
+[package]
+name = "taut-vscode"
+version = "0.6.1"
+edition = "2026"
+description = "Formally verified pure-Taut WebAssembly core for the Taut VS Code extension (shell quoting, command construction, test output parsing, and fallback test discovery)."

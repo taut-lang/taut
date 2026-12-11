@@ -9,6 +9,8 @@ pub mod fmt;
 pub mod gpu_ir;
 pub mod graph_calls;
 pub mod hir;
+pub mod ide_ast;
+pub mod lang_inventory;
 pub mod layout;
 pub mod lexer;
 pub mod literate;
@@ -119,6 +121,8 @@ pub fn is_builtin_attr_name(name: &str) -> bool {
             | "thread_local"
             | "inline"
             | "cold"
+            | "musttail"
+            | "codegen.musttail"
             | "doc"
             | "builtin_attr"
             | "comptime.check"

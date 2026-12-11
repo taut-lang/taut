@@ -204,6 +204,12 @@ pub(crate) fn try_eval_builtin_call(
         "int_to_f32" if args.len() == 1 => {
             Ok(Some(MirValue::Float((args[0].as_i64()? as f32) as f64)))
         }
+        "u64_to_f32" if args.len() == 1 => {
+            Ok(Some(MirValue::Float(((args[0].as_i64()? as u64) as f32) as f64)))
+        }
+        "u64_to_f64" if args.len() == 1 => {
+            Ok(Some(MirValue::Float((args[0].as_i64()? as u64) as f64)))
+        }
         "float_to_f32" if args.len() == 1 => match &args[0] {
             MirValue::Float(x) => Ok(Some(MirValue::Float((*x as f32) as f64))),
             MirValue::Int(n) => Ok(Some(MirValue::Float((*n as f32) as f64))),
@@ -212,6 +218,10 @@ pub(crate) fn try_eval_builtin_call(
         "float_to_int" if args.len() == 1 => match &args[0] {
             MirValue::Float(x) => Ok(Some(MirValue::Int(*x as i64))),
             other => Err(format!("`float_to_int` expects Float, got {:?}", other)),
+        },
+        "float_to_uint" if args.len() == 1 => match &args[0] {
+            MirValue::Float(x) => Ok(Some(MirValue::Int((*x as u64) as i64))),
+            other => Err(format!("`float_to_uint` expects Float, got {:?}", other)),
         },
         "int_to_text" if args.len() == 1 => Ok(Some(MirValue::Text(args[0].as_i64()?.to_string()))),
         "int_fmt_radix" if args.len() == 4 => {

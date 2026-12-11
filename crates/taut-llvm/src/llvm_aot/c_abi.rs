@@ -5,12 +5,22 @@ pub(super) enum CAbiArch {
     Aarch64,
     X86_64SysV,
     X86_64Win64,
+    X86_32,
 }
 
 impl CAbiArch {
     pub(super) fn from_triple(triple: Option<&str>) -> Self {
         if let Some(t) = triple {
             let tl = t.to_ascii_lowercase();
+            let first = tl.split('-').next().unwrap_or(&tl);
+            if matches!(first, "i386" | "i486" | "i586" | "i686" | "x86")
+                || first.starts_with("riscv32")
+                || first.starts_with("wasm32")
+                || (first.starts_with("arm") && !first.starts_with("arm64"))
+                || first.starts_with("thumb")
+            {
+                return Self::X86_32;
+            }
             if tl.contains("aarch64") || tl.contains("arm64") {
                 return Self::Aarch64;
             }
@@ -21,12 +31,36 @@ impl CAbiArch {
                 return Self::X86_64SysV;
             }
         }
-        if cfg!(target_arch = "aarch64") {
+        if cfg!(target_pointer_width = "32") {
+            Self::X86_32
+        } else if cfg!(target_arch = "aarch64") {
             Self::Aarch64
         } else if cfg!(target_os = "windows") {
             Self::X86_64Win64
         } else {
             Self::X86_64SysV
+        }
+    }
+
+    #[inline]
+    pub(super) fn pointer_bits(self) -> u32 {
+        match self {
+            Self::X86_32 => 32,
+            _ => 64,
+        }
+    }
+
+    #[inline]
+    pub(super) fn size_t_ty(self) -> &'static str {
+        if self.pointer_bits() == 32 { "i32" } else { "i64" }
+    }
+
+    #[inline]
+    pub(super) fn memcpy_intrinsic(self) -> &'static str {
+        if self.pointer_bits() == 32 {
+            "llvm.memcpy.p0.p0.i32"
+        } else {
+            "llvm.memcpy.p0.p0.i64"
         }
     }
 }
@@ -212,7 +246,7 @@ pub(super) fn classify_c_struct_abi(
                 CAbiStructMode::Pair { eb0, eb1 }
             }
         }
-        CAbiArch::X86_64Win64 => match sz {
+        CAbiArch::X86_64Win64 | CAbiArch::X86_32 => match sz {
             1 => CAbiStructMode::Direct { llvm_ty: "i8".into(), slot_bytes: 1 },
             2 => CAbiStructMode::Direct { llvm_ty: "i16".into(), slot_bytes: 2 },
             4 => CAbiStructMode::Direct { llvm_ty: "i32".into(), slot_bytes: 4 },
@@ -222,22 +256,38 @@ pub(super) fn classify_c_struct_abi(
     }
 }
 
-pub(super) fn llvm_c_abi_type(ty: &TypeExpr, aliases: &BTreeMap<String, TypeExpr>) -> &'static str {
+pub(super) fn is_unsigned_c_int_ty(ty: &TypeExpr, aliases: &BTreeMap<String, TypeExpr>) -> bool {
+    if scalar_kind_of_ty(ty, aliases).is_some_and(|k| k.is_unsigned()) {
+        return true;
+    }
+    matches!(resolve_alias_ty(ty, aliases), TypeExpr::Named { name, .. } if name == "USize")
+}
+
+pub(super) fn llvm_c_abi_type_for_arch(
+    ty: &TypeExpr,
+    aliases: &BTreeMap<String, TypeExpr>,
+    arch: CAbiArch,
+) -> &'static str {
     match resolve_alias_ty(ty, aliases) {
-        TypeExpr::Named { name, .. } => match ScalarKind::from_name(&name) {
-            Some(ScalarKind::I8 | ScalarKind::U8) => "i8",
-            Some(ScalarKind::I16 | ScalarKind::U16 | ScalarKind::F16 | ScalarKind::BF16) => "i16",
-            Some(ScalarKind::I32 | ScalarKind::U32) => "i32",
-            Some(ScalarKind::I64 | ScalarKind::U64) => "i64",
-            Some(ScalarKind::F32) => "float",
-            Some(ScalarKind::F64) => "double",
-            None => match name.as_str() {
-                "Bool" => "i1",
-                "CVoid" => "void",
-                "Ptr" | "MutPtr" | "CStr" => "ptr",
-                _ => "i64",
-            },
-        },
+        TypeExpr::Named { name, .. } => {
+            if matches!(name.as_str(), "USize" | "ISize") {
+                return arch.size_t_ty();
+            }
+            match ScalarKind::from_name(&name) {
+                Some(ScalarKind::I8 | ScalarKind::U8) => "i8",
+                Some(ScalarKind::I16 | ScalarKind::U16 | ScalarKind::F16 | ScalarKind::BF16) => "i16",
+                Some(ScalarKind::I32 | ScalarKind::U32) => "i32",
+                Some(ScalarKind::I64 | ScalarKind::U64) => "i64",
+                Some(ScalarKind::F32) => "float",
+                Some(ScalarKind::F64) => "double",
+                None => match name.as_str() {
+                    "Bool" => "i1",
+                    "CVoid" => "void",
+                    "Ptr" | "MutPtr" | "CStr" => "ptr",
+                    _ => "i64",
+                },
+            }
+        }
         _ => "i64",
     }
 }
@@ -262,7 +312,7 @@ pub(super) fn llvm_c_decl_sig(
                 }
             }
         } else {
-            llvm_c_abi_type(rt, aliases).to_string()
+            llvm_c_abi_type_for_arch(rt, aliases, arch).to_string()
         }
     } else {
         "void".to_string()
@@ -284,7 +334,7 @@ pub(super) fn llvm_c_decl_sig(
                 }
             }
         } else {
-            ptypes.push(llvm_c_abi_type(&p.ty, aliases).to_string());
+            ptypes.push(llvm_c_abi_type_for_arch(&p.ty, aliases, arch).to_string());
         }
     }
     if is_variadic {
@@ -329,13 +379,15 @@ pub(super) fn emit_c_abi_wrapper(
         }
         None => (
             match &f.ret_ty {
-                Some(rt) => llvm_c_abi_type(rt, aliases).to_string(),
+                Some(rt) => llvm_c_abi_type_for_arch(rt, aliases, arch).to_string(),
                 None => "void".to_string(),
             },
             false,
         ),
     };
 
+    let mc = arch.memcpy_intrinsic();
+    let sz_ty = arch.size_t_ty();
     for (i, p) in f.params.iter().enumerate() {
         if let Some(lay) = c_struct_layout_of_ty(&p.ty, aliases, records) {
             let mode = classify_c_struct_abi(arch, &lay, aliases, records);
@@ -353,8 +405,8 @@ pub(super) fn emit_c_abi_wrapper(
                     let tmp = format!("%c_tmp_{}", i);
                     let alloc_sz = slot_bytes.max(lay.size).max(8);
                     conv_lines.push_str(&format!(
-                        "  {} = alloca [{} x i8], align {}\n  store {} {}, ptr {}\n  call void @llvm.memcpy.p0.p0.i64(ptr {}, ptr {}, i64 {}, i1 false)\n",
-                        tmp, alloc_sz, lay.align.max(8), llvm_ty, arg, tmp, dp, tmp, lay.size
+                        "  {} = alloca [{} x i8], align {}\n  store {} {}, ptr {}\n  call void @{}(ptr {}, ptr {}, {} {}, i1 false)\n",
+                        tmp, alloc_sz, lay.align.max(8), llvm_ty, arg, tmp, mc, dp, tmp, sz_ty, lay.size
                     ));
                 }
                 CAbiStructMode::Pair { eb0, eb1 } => {
@@ -365,8 +417,8 @@ pub(super) fn emit_c_abi_wrapper(
                     let tmp = format!("%c_tmp_{}", i);
                     let p1 = format!("%c_tmp1_{}", i);
                     conv_lines.push_str(&format!(
-                        "  {} = alloca [16 x i8], align 8\n  store {} {}, ptr {}\n  {} = getelementptr i8, ptr {}, i64 8\n  store {} {}, ptr {}\n  call void @llvm.memcpy.p0.p0.i64(ptr {}, ptr {}, i64 {}, i1 false)\n",
-                        tmp, eb0, a0, tmp, p1, tmp, eb1, a1, p1, dp, tmp, lay.size
+                        "  {} = alloca [16 x i8], align 8\n  store {} {}, ptr {}\n  {} = getelementptr i8, ptr {}, i64 8\n  store {} {}, ptr {}\n  call void @{}(ptr {}, ptr {}, {} {}, i1 false)\n",
+                        tmp, eb0, a0, tmp, p1, tmp, eb1, a1, p1, mc, dp, tmp, sz_ty, lay.size
                     ));
                 }
                 CAbiStructMode::Indirect { size, align, use_byval } => {
@@ -377,8 +429,8 @@ pub(super) fn emit_c_abi_wrapper(
                         sig_params.push(format!("ptr {}", arg));
                     }
                     conv_lines.push_str(&format!(
-                        "  call void @llvm.memcpy.p0.p0.i64(ptr {}, ptr {}, i64 {}, i1 false)\n",
-                        dp, arg, lay.size
+                        "  call void @{}(ptr {}, ptr {}, {} {}, i1 false)\n",
+                        mc, dp, arg, sz_ty, lay.size
                     ));
                 }
             }
@@ -386,14 +438,13 @@ pub(super) fn emit_c_abi_wrapper(
             temp_objs.push(obj);
             continue;
         }
-        let cty = llvm_c_abi_type(&p.ty, aliases);
+        let cty = llvm_c_abi_type_for_arch(&p.ty, aliases, arch);
         let arg = format!("%c_arg_{}", i);
         sig_params.push(format!("{} {}", cty, arg));
-        let sk = scalar_kind_of_ty(&p.ty, aliases);
         let tn_val = format!("%tn_arg_{}", i);
         match cty {
             "i8" | "i16" | "i32" => {
-                let ext = if sk.is_some_and(|k| k.is_unsigned()) { "zext" } else { "sext" };
+                let ext = if is_unsigned_c_int_ty(&p.ty, aliases) { "zext" } else { "sext" };
                 conv_lines.push_str(&format!("  {} = {} {} {} to i64\n", tn_val, ext, cty, arg));
             }
             "i1" => {
@@ -438,21 +489,21 @@ pub(super) fn emit_c_abi_wrapper(
             CAbiStructMode::Direct { llvm_ty, slot_bytes } => {
                 let alloc_sz = slot_bytes.max(lay.size).max(8);
                 body.push_str(&format!(
-                    "  %ret_tmp = alloca [{} x i8], align {}\n  store [{} x i8] zeroinitializer, ptr %ret_tmp\n  call void @llvm.memcpy.p0.p0.i64(ptr %ret_tmp, ptr %ret_dp, i64 {}, i1 false)\n  %out = load {}, ptr %ret_tmp\n  call void @__tn_rc_dec(i64 %raw_ret)\n  ret {} %out\n",
-                    alloc_sz, lay.align.max(8), alloc_sz, lay.size, llvm_ty, llvm_ty
+                    "  %ret_tmp = alloca [{} x i8], align {}\n  store [{} x i8] zeroinitializer, ptr %ret_tmp\n  call void @{}(ptr %ret_tmp, ptr %ret_dp, {} {}, i1 false)\n  %out = load {}, ptr %ret_tmp\n  call void @__tn_rc_dec(i64 %raw_ret)\n  ret {} %out\n",
+                    alloc_sz, lay.align.max(8), alloc_sz, mc, sz_ty, lay.size, llvm_ty, llvm_ty
                 ));
             }
             CAbiStructMode::Pair { eb0, eb1 } => {
                 body.push_str(&format!(
-                    "  %ret_tmp = alloca [16 x i8], align 8\n  store [16 x i8] zeroinitializer, ptr %ret_tmp\n  call void @llvm.memcpy.p0.p0.i64(ptr %ret_tmp, ptr %ret_dp, i64 {}, i1 false)\n  %r0 = load {}, ptr %ret_tmp\n  %ret_p1 = getelementptr i8, ptr %ret_tmp, i64 8\n  %r1 = load {}, ptr %ret_p1\n  %agg0 = insertvalue {{ {}, {} }} undef, {} %r0, 0\n  %agg1 = insertvalue {{ {}, {} }} %agg0, {} %r1, 1\n  call void @__tn_rc_dec(i64 %raw_ret)\n  ret {{ {}, {} }} %agg1\n",
-                    lay.size, eb0, eb1, eb0, eb1, eb0, eb0, eb1, eb1, eb0, eb1
+                    "  %ret_tmp = alloca [16 x i8], align 8\n  store [16 x i8] zeroinitializer, ptr %ret_tmp\n  call void @{}(ptr %ret_tmp, ptr %ret_dp, {} {}, i1 false)\n  %r0 = load {}, ptr %ret_tmp\n  %ret_p1 = getelementptr i8, ptr %ret_tmp, i64 8\n  %r1 = load {}, ptr %ret_p1\n  %agg0 = insertvalue {{ {}, {} }} undef, {} %r0, 0\n  %agg1 = insertvalue {{ {}, {} }} %agg0, {} %r1, 1\n  call void @__tn_rc_dec(i64 %raw_ret)\n  ret {{ {}, {} }} %agg1\n",
+                    mc, sz_ty, lay.size, eb0, eb1, eb0, eb1, eb0, eb0, eb1, eb1, eb0, eb1
                 ));
             }
             CAbiStructMode::Indirect { .. } => {
                 let _ = has_sret;
                 body.push_str(&format!(
-                    "  call void @llvm.memcpy.p0.p0.i64(ptr %c_sret, ptr %ret_dp, i64 {}, i1 false)\n  call void @__tn_rc_dec(i64 %raw_ret)\n  ret void\n",
-                    lay.size
+                    "  call void @{}(ptr %c_sret, ptr %ret_dp, {} {}, i1 false)\n  call void @__tn_rc_dec(i64 %raw_ret)\n  ret void\n",
+                    mc, sz_ty, lay.size
                 ));
             }
         }

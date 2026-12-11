@@ -569,6 +569,7 @@ impl<'a> Parser<'a> {
             is_pub_pkg: false,
             abi: abi.to_string(),
             name,
+            c_symbol: None,
             params,
             ret_ty,
             is_variadic,

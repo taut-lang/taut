@@ -377,6 +377,34 @@ impl<'a> Parser<'a> {
                             span,
                             id: Default::default(),
                         };
+                    } else if let ExprKind::Cast { expr: inner, ty } = &expr.kind
+                        && let ExprKind::Int(n) = inner.kind
+                        && let TypeExpr::Named { name: tname, args, .. } = ty
+                        && args.is_empty()
+                        && matches!(
+                            (tname.as_str(), n),
+                            ("Int8", 0..=128)
+                                | ("Int16", 0..=32768)
+                                | ("Int32", 0..=2147483648)
+                                | ("Int64" | "Int" | "ISize", 0..=i64::MAX)
+                                | ("Int64" | "Int" | "ISize", i64::MIN)
+                        )
+                    {
+                        // Fold `-2147483648i32`, `-9223372036854775808i64`, `-128i8`, `-32768i16`,
+                        // and other signed typed negative literals directly into `Cast(Int(-n), T)`
+                        // so `-INT_MIN` never traps on checked unary negation.
+                        expr = Expr {
+                            kind: ExprKind::Cast {
+                                expr: Box::new(Expr {
+                                    kind: ExprKind::Int(n.wrapping_neg()),
+                                    span,
+                                    id: Default::default(),
+                                }),
+                                ty: ty.clone(),
+                            },
+                            span,
+                            id: Default::default(),
+                        };
                     } else {
                         expr = Expr {
                             kind: ExprKind::Unary {
@@ -943,6 +971,7 @@ impl<'a> Parser<'a> {
             "u32" if !is_float => "UInt32",
             "u64" if !is_float => "UInt64",
             "usize" if !is_float => "USize",
+            "isize" if !is_float => "ISize",
             _ => return None,
         };
         let span = self.bump().span;

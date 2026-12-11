@@ -11,9 +11,9 @@
     "svcomp_score": 253,
     "svcomp_max_score": 253,
     "svcomp_pct": 100.0,
-    "total_l0": 1521,
-    "total_l1": 605,
-    "l0_offload_pct": 71.5,
+    "total_l0": 1522,
+    "total_l1": 604,
+    "l0_offload_pct": 71.6,
     "median_annotation_ratio": 0.48,
     "mean_annotation_ratio": 0.47,
     "kernel_checked": 103,
@@ -85,7 +85,7 @@
         "max_score": 70,
         "wrong_true": 0,
         "wrong_false": 0,
-        "l0_offload_pct": 65.9,
+        "l0_offload_pct": 66.0,
         "mean_annotation_ratio": 0.47
       },
       "svcomp_heap_wmm": {
@@ -2137,8 +2137,8 @@
       "expected": "SAFE",
       "outcome": "correct_true",
       "score": 2,
-      "l0_proved": 79,
-      "l1_proved": 77,
+      "l0_proved": 80,
+      "l1_proved": 76,
       "spec_lines": 24,
       "code_lines": 36,
       "annotation_ratio": 0.67,
@@ -2764,7 +2764,7 @@
       "outcome": "correct_false",
       "score": 1,
       "l0_proved": 4,
-      "l1_proved": 2,
+      "l1_proved": 3,
       "spec_lines": 7,
       "code_lines": 15,
       "annotation_ratio": 0.47,
@@ -2772,7 +2772,6 @@
       "kernel_certs": 0,
       "mir_ok": null,
       "diag_codes": [
-        "E0431",
         "E0432"
       ],
       "error_snippet": ""

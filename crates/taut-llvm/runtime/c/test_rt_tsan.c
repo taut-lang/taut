@@ -19,7 +19,7 @@
 #define TAUT_USE_SYNC 1
 #include "../../../taut-rt-src/c/taut_perceus_core.c"
 #include "../../../taut-rt-src/c/taut_portable_core.c"
-#include "taut_aot_core.c"
+#include "../../../taut-rt-src/c/taut_aot_core.c"
 #include "../../../taut-rt-src/c/taut_systems_core.c"
 #include "../../../taut-rt-src/c/taut_sync.c"
 #include "../../../taut-rt-src/c/taut_net.c"

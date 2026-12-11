@@ -61,6 +61,12 @@ struct RcCfgState {
     may_released: std::collections::BTreeSet<String>,
     /// Minimum guaranteed extra `rc_inc` retention balance across all paths reaching this point.
     min_retained: BTreeMap<String, usize>,
+    /// SSA values statically proven to be non-RC scalar results (`sext`/`zext` from narrow int/bool,
+    /// `bitcast double`, `fptosi`, etc.) — passing these to `rc_dec`/`rc_inc` is a fatal ownership bug
+    /// (e.g. `extern "C" fn open(...) Int32` colliding with `std.os.fs.open`).
+    known_scalar: std::collections::BTreeSet<String>,
+    /// Stack `alloca` slots whose current stored value is statically proven to be a non-RC scalar.
+    scalar_slots: std::collections::BTreeSet<String>,
 }
 
 /// Audits emitted LLVM IR across the FULL inter-block CFG for Perceus reference-count safety:
@@ -93,6 +99,16 @@ pub fn audit_llvm_ir_rc_balance(llvm_ir: &str) -> RcBalanceReport {
             {
                 if record_violations {
                     *rc_ops += 1;
+                    if st.known_scalar.contains(&reg) {
+                        out_viols.push(RcBalanceViolation {
+                            fn_name: fname.to_string(),
+                            block: lbl.to_string(),
+                            reason: format!(
+                                "type-unsound Perceus retain: `@__tn_rc_inc(i64 {})` called on proven non-RC scalar value",
+                                reg
+                            ),
+                        });
+                    }
                     if st.may_released.contains(&reg) {
                         out_viols.push(RcBalanceViolation {
                             fn_name: fname.to_string(),
@@ -113,6 +129,16 @@ pub fn audit_llvm_ir_rc_balance(llvm_ir: &str) -> RcBalanceReport {
             {
                 if record_violations {
                     *rc_ops += 1;
+                    if st.known_scalar.contains(&reg) {
+                        out_viols.push(RcBalanceViolation {
+                            fn_name: fname.to_string(),
+                            block: lbl.to_string(),
+                            reason: format!(
+                                "type-unsound Perceus release: `@__tn_rc_dec(i64 {})` called on proven non-RC scalar value (possible extern/fn name collision)",
+                                reg
+                            ),
+                        });
+                    }
                 }
                 if let Some(cnt) = st.min_retained.get_mut(&reg) {
                     if *cnt > 0 {
@@ -154,10 +180,46 @@ pub fn audit_llvm_ir_rc_balance(llvm_ir: &str) -> RcBalanceReport {
                 }
             }
 
+            // 2b. Track proven-scalar propagation through stack `store` / `load` slots.
+            if let Some(rest) = line.strip_prefix("store i64 ") {
+                let mut parts = rest.split(',');
+                let val_tok = parts.next().unwrap_or("").trim();
+                let ptr_part = parts.next().unwrap_or("").trim();
+                if let Some(slot) = ptr_part.strip_prefix("ptr ").map(|s| s.trim()) {
+                    if st.known_scalar.contains(val_tok) {
+                        st.scalar_slots.insert(slot.to_string());
+                    } else {
+                        st.scalar_slots.remove(slot);
+                    }
+                }
+            }
+
             // 3. SSA redefinition `%dst = ...` creates a fresh value (e.g. inside a loop body).
-            if let Some((lhs, _)) = line.split_once(" = ") {
+            if let Some((lhs, rhs)) = line.split_once(" = ") {
                 let dst = lhs.trim();
                 if dst.starts_with('%') {
+                    let r = rhs.trim();
+                    let loaded_from_scalar_slot = r
+                        .strip_prefix("load i64, ptr ")
+                        .and_then(|s| s.split(',').next())
+                        .map(|s| s.trim())
+                        .is_some_and(|slot| st.scalar_slots.contains(slot));
+                    let is_proven_scalar = loaded_from_scalar_slot
+                        || r.starts_with("sext i32 ")
+                        || r.starts_with("sext i16 ")
+                        || r.starts_with("sext i8 ")
+                        || r.starts_with("zext i1 ")
+                        || r.starts_with("zext i8 ")
+                        || r.starts_with("zext i16 ")
+                        || r.starts_with("zext i32 ")
+                        || r.starts_with("bitcast double ")
+                        || r.starts_with("fptosi ")
+                        || r.starts_with("fptoui ");
+                    if is_proven_scalar {
+                        st.known_scalar.insert(dst.to_string());
+                    } else {
+                        st.known_scalar.remove(dst);
+                    }
                     st.may_released.remove(dst);
                     st.min_retained.remove(dst);
                 }
@@ -228,6 +290,16 @@ pub fn audit_llvm_ir_rc_balance(llvm_ir: &str) -> RcBalanceReport {
                                 }
                             }
                         }
+                        let ks_before = cur_in.known_scalar.len();
+                        cur_in.known_scalar.retain(|r| st_out.known_scalar.contains(r));
+                        if cur_in.known_scalar.len() != ks_before {
+                            changed = true;
+                        }
+                        let ss_before = cur_in.scalar_slots.len();
+                        cur_in.scalar_slots.retain(|s| st_out.scalar_slots.contains(s));
+                        if cur_in.scalar_slots.len() != ss_before {
+                            changed = true;
+                        }
                         if changed {
                             worklist.push_back(succ.clone());
                         }
@@ -265,6 +337,53 @@ pub fn audit_llvm_ir_rc_balance(llvm_ir: &str) -> RcBalanceReport {
         functions_audited,
         rc_ops_checked,
         violations,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rc_audit_rule3_rejects_scalar_from_extern_i32_passed_to_rc_dec() {
+        let bad_ir = r#"
+declare i32 @open(ptr, i32)
+declare void @__tn_rc_dec(i64)
+
+define internal i64 @taut_fn_bad_fd_leak(i64 %p) {
+entry:
+  %fd_slot = alloca i64, align 8
+  %raw = call i32 @open(ptr null, i32 0)
+  %ext = sext i32 %raw to i64
+  store i64 %ext, ptr %fd_slot, align 8
+  %reloaded = load i64, ptr %fd_slot, align 8
+  call void @__tn_rc_dec(i64 %reloaded)
+  ret i64 %reloaded
+}
+"#;
+        let rep = audit_llvm_ir_rc_balance(bad_ir);
+        assert!(
+            !rep.ok
+                && rep
+                    .violations
+                    .iter()
+                    .any(|v| v.reason.contains("proven non-RC scalar")),
+            "expected proven non-RC scalar violation, got: {:?}",
+            rep
+        );
+
+        let clean_ir = r#"
+declare i32 @open(ptr, i32)
+
+define internal i64 @taut_fn_clean_fd() {
+entry:
+  %raw = call i32 @open(ptr null, i32 0)
+  %ext = sext i32 %raw to i64
+  ret i64 %ext
+}
+"#;
+        let ok_rep = audit_llvm_ir_rc_balance(clean_ir);
+        assert!(ok_rep.ok, "expected clean scalar extern IR to pass, got: {:?}", ok_rep);
     }
 }
 

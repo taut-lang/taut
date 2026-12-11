@@ -15,6 +15,7 @@
 //!   `lean` binary on native targets if installed and requested).
 
 mod loops;
+mod pkg_export;
 mod prelude;
 mod synth;
 
@@ -101,29 +102,7 @@ pub fn compute_lean4_proof_sha256(
     format!("{:x}", h.finalize())
 }
 
-pub(super) fn sanitize_lean_ident(s: &str) -> String {
-    let mut out = String::with_capacity(s.len());
-    for (i, ch) in s.chars().enumerate() {
-        if ch.is_ascii_alphanumeric() || ch == '_' {
-            if i == 0 && ch.is_ascii_digit() {
-                out.push('_');
-            }
-            out.push(ch);
-        } else {
-            out.push('_');
-        }
-    }
-    if out.is_empty() {
-        return "_anon".to_string();
-    }
-    match out.as_str() {
-        "def" | "theorem" | "lemma" | "where" | "match" | "with" | "if" | "then" | "else"
-        | "let" | "in" | "fun" | "forall" | "exists" | "structure" | "inductive" | "import"
-        | "namespace" | "end" | "by" | "do" | "return" | "have" | "show" | "from" | "type"
-        | "Prop" | "Type" | "Sort" => format!("{}_taut", out),
-        _ => out,
-    }
-}
+pub(crate) use pkg_export::{sanitize_lean_ident, sanitize_lean_ident_raw};
 
 fn build_refined_alias_map(program: &Program) -> RefinedAliasMap {
     let mut raw: BTreeMap<String, (&TypeExpr, Option<&Expr>)> = BTreeMap::new();
@@ -440,13 +419,13 @@ pub(super) fn render_lean_expr_ctx(
             }
         }
         ExprKind::Old(inner) => match &inner.kind {
-            ExprKind::Ident(s) => format!("{}_old", sanitize_lean_ident(s)),
+            ExprKind::Ident(s) => format!("{}_old", sanitize_lean_ident_raw(s)),
             ExprKind::Field { target, field } => {
-                format!(
-                    "({}_old.{})",
-                    render_lean_expr_ctx(target, false, overloaded),
-                    sanitize_lean_ident(field)
-                )
+                let target_old = match &target.kind {
+                    ExprKind::Ident(s) => format!("{}_old", sanitize_lean_ident_raw(s)),
+                    _ => format!("{}_old", render_lean_expr_ctx(target, false, overloaded)),
+                };
+                format!("({}.{})", target_old, sanitize_lean_ident(field))
             }
             _ => format!("(/* old */ {})", render_lean_expr_ctx(inner, false, overloaded)),
         },
@@ -1169,7 +1148,7 @@ fn collect_block_call_deps(
         .is_none_or(|t| collect_expr_call_deps(t, known_globals, overloaded, &cur_locals, deps))
 }
 
-fn collect_type_named_refs(ty: &TypeExpr, out: &mut BTreeSet<String>) {
+pub(super) fn collect_type_named_refs(ty: &TypeExpr, out: &mut BTreeSet<String>) {
     match ty {
         TypeExpr::Named { name, args, .. } => {
             let short = name.rsplit('.').next().unwrap_or(name.as_str());
@@ -1266,7 +1245,7 @@ fn render_kernel_term_to_lean4(term: &Term, bvars: &[String]) -> String {
             let base = if name == "_" || name.is_empty() {
                 "x".to_string()
             } else {
-                sanitize_lean_ident(name)
+                sanitize_lean_ident_raw(name)
             };
             let fresh = format!("_v{}_{}", bvars.len(), base);
             let dom_s = render_kernel_term_to_lean4(dom, bvars);
@@ -1287,7 +1266,7 @@ fn render_kernel_term_to_lean4(term: &Term, bvars: &[String]) -> String {
                 let base = if name == "_" || name.is_empty() {
                     "x".to_string()
                 } else {
-                    sanitize_lean_ident(name)
+                    sanitize_lean_ident_raw(name)
                 };
                 let fresh = format!("_v{}_{}", bvars.len(), base);
                 let mut next = bvars.to_vec();
@@ -1300,7 +1279,7 @@ fn render_kernel_term_to_lean4(term: &Term, bvars: &[String]) -> String {
             let base = if name == "_" || name.is_empty() {
                 "x".to_string()
             } else {
-                sanitize_lean_ident(name)
+                sanitize_lean_ident_raw(name)
             };
             let fresh = format!("_v{}_{}", bvars.len(), base);
             let ty_s = render_kernel_term_to_lean4(ty, bvars);
@@ -1611,7 +1590,24 @@ pub fn export_program_to_lean4(program: &Program, module_name: &str) -> Lean4Exp
         }
     }
 
-    // 1. Export scalar constants & refined type aliases (skipping unrelated imported `std/` decls)
+    // Pre-collect exportable functions & pure `impl` methods so transitive type dependencies
+    // (including imported `std/` records/enums/aliases like `Handle`) are emitted before use.
+    let (fn_entries, overloaded_names) = pkg_export::collect_package_export_fns(
+        program,
+        &exported_layer3_names,
+        &is_imported_std_fid,
+    );
+    let needed_types =
+        pkg_export::collect_referenced_type_closure(program, &fn_entries, &is_imported_std_fid);
+    let should_emit_type = |name: &str, fid: u32| -> bool {
+        if !is_imported_std_fid(fid) {
+            return true;
+        }
+        pkg_export::type_in_closure(name, &needed_types)
+            && !pkg_export::is_lean4_prelude_builtin_type(name)
+    };
+
+    // 1. Export scalar constants & refined type aliases (including transitively referenced `std/` types)
     for item in &program.items {
         if let Item::Const(c) = item {
             if c.is_mutable_static()
@@ -1646,7 +1642,8 @@ pub fn export_program_to_lean4(program: &Program, module_name: &str) -> Lean4Exp
     }
     for item in &program.items {
         if let Item::TypeAlias(ta) = item {
-            if is_imported_std_fid(ta.span.file_id) || !emitted_types.insert(ta.name.clone()) {
+            if !should_emit_type(&ta.name, ta.span.file_id) || !emitted_types.insert(ta.name.clone())
+            {
                 continue;
             }
             let lname = sanitize_lean_ident(&ta.name);
@@ -1669,7 +1666,8 @@ pub fn export_program_to_lean4(program: &Program, module_name: &str) -> Lean4Exp
     // 2. Export enums as Lean 4 inductive types BEFORE structures so record fields can reference them.
     for item in &program.items {
         if let Item::Enum(en) = item {
-            if is_imported_std_fid(en.span.file_id) || !emitted_types.insert(en.name.clone()) {
+            if !should_emit_type(&en.name, en.span.file_id) || !emitted_types.insert(en.name.clone())
+            {
                 continue;
             }
             let ename = sanitize_lean_ident(&en.name);
@@ -1728,7 +1726,9 @@ pub fn export_program_to_lean4(program: &Program, module_name: &str) -> Lean4Exp
     let mut rec_index: BTreeMap<String, usize> = BTreeMap::new();
     for item in &program.items {
         if let Item::Record(rec) = item {
-            if is_imported_std_fid(rec.span.file_id) || !emitted_types.insert(rec.name.clone()) {
+            if !should_emit_type(&rec.name, rec.span.file_id)
+                || !emitted_types.insert(rec.name.clone())
+            {
                 continue;
             }
             let idx = records.len();
@@ -1818,48 +1818,15 @@ pub fn export_program_to_lean4(program: &Program, module_name: &str) -> Lean4Exp
         lean.push('\n');
     }
 
-    // 4. Collect pure function candidates (disambiguating multi-package arity overloads like
-    //    `enc_b(rel_insts)` vs `enc_b(imm13, rs2, rs1, funct3)`), run dependency-closed
-    //    fixed-point pruning, and emit in topological order (callees before callers).
-    let mut name_arities: BTreeMap<String, BTreeSet<usize>> = BTreeMap::new();
-    for item in &program.items {
-        let Item::Fn(f) = item else { continue };
-        if f.name == "main"
-            || exported_layer3_names.contains(&f.name)
-            || is_imported_std_fid(f.span.file_id)
-        {
-            continue;
-        }
-        name_arities
-            .entry(f.name.clone())
-            .or_default()
-            .insert(f.params.len());
-    }
-    let overloaded_names: BTreeSet<String> = name_arities
-        .into_iter()
-        .filter_map(|(k, arities)| if arities.len() > 1 { Some(k) } else { None })
+    // 4. Run dependency-closed fixed-point pruning on pre-collected package `fn` & `impl` methods
+    //    and emit in topological order.
+    let fn_list: Vec<&FnDecl> = fn_entries.iter().map(|e| &e.decl).collect();
+    let fn_keys: Vec<String> = fn_entries.iter().map(|e| e.key.clone()).collect();
+    let fn_index: BTreeMap<String, usize> = fn_keys
+        .iter()
+        .enumerate()
+        .map(|(idx, k)| (k.clone(), idx))
         .collect();
-
-    let mut fn_list: Vec<&FnDecl> = Vec::new();
-    let mut fn_keys: Vec<String> = Vec::new();
-    let mut fn_index: BTreeMap<String, usize> = BTreeMap::new();
-    for item in &program.items {
-        let Item::Fn(f) = item else { continue };
-        if f.name == "main"
-            || exported_layer3_names.contains(&f.name)
-            || is_imported_std_fid(f.span.file_id)
-        {
-            continue;
-        }
-        let key = disambiguate_fn_key(&f.name, f.params.len(), &overloaded_names);
-        if fn_index.contains_key(&key) {
-            continue;
-        }
-        let idx = fn_list.len();
-        fn_index.insert(key.clone(), idx);
-        fn_keys.push(key);
-        fn_list.push(f);
-    }
 
     let mut fn_deps: Vec<BTreeSet<String>> = vec![BTreeSet::new(); fn_list.len()];
     let mut can_emit_def: Vec<bool> = vec![false; fn_list.len()];
@@ -2023,14 +1990,14 @@ pub fn export_program_to_lean4(program: &Program, module_name: &str) -> Lean4Exp
                 continue;
             }
             let obl_id = format!("{}::ensures_{}", fn_key, eidx);
-            let thm_name = format!("taut_obl_{}_ensures_{}", fname, eidx);
+            let thm_name = format!("taut_obl_{}_ensures_{}", sanitize_lean_ident_raw(fn_key), eidx);
             let mut thm_binders = all_binders.clone();
             if expr_uses_old_recursive(ens) {
                 for p in &f.params {
                     if p.is_inout {
                         thm_binders.push(format!(
                             "({}_old : {})",
-                            sanitize_lean_ident(&p.name),
+                            sanitize_lean_ident_raw(&p.name),
                             render_lean_type_erased(&p.ty, &refined_aliases)
                         ));
                     }
@@ -2054,7 +2021,7 @@ pub fn export_program_to_lean4(program: &Program, module_name: &str) -> Lean4Exp
 
             let mut hyps = Vec::new();
             for p in &f.params {
-                let pname = sanitize_lean_ident(&p.name);
+                let pname_raw = sanitize_lean_ident_raw(&p.name);
                 // Inject predicates from refined type aliases (e.g. `rd : Reg5` -> `0 ≤ rd ∧ rd ≤ 31`)
                 if let TypeExpr::Named { name, args, .. } = &p.ty
                     && args.is_empty()
@@ -2067,9 +2034,9 @@ pub fn export_program_to_lean4(program: &Program, module_name: &str) -> Lean4Exp
                             let s1 = subst_ident_in_expr(apred, "self", &p.name);
                             let s2 = subst_ident_in_expr(&s1, "value", &p.name);
                             let hname = if alias_preds.len() == 1 {
-                                format!("h_alias_{}", pname)
+                                format!("h_alias_{}", pname_raw)
                             } else {
-                                format!("h_alias_{}_{}", pname, aidx)
+                                format!("h_alias_{}_{}", pname_raw, aidx)
                             };
                             hyps.push(format!("({} : {})", hname, render_lean_expr(&s2, true)));
                         }
@@ -2080,7 +2047,7 @@ pub fn export_program_to_lean4(program: &Program, module_name: &str) -> Lean4Exp
                     let subst_pred = subst_ident_in_expr(&subst_pred, "value", &p.name);
                     hyps.push(format!(
                         "(h_ref_{} : {})",
-                        pname,
+                        pname_raw,
                         render_lean_expr(&subst_pred, true)
                     ));
                 }

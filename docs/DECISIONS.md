@@ -474,7 +474,7 @@
     * **`perceus_core.taut` (+4 exports)**: replaces `taut_text_data_ptr`, `taut_obj_fields_ptr`, `taut_rc_ensure_unique` (in-place uniqueness fast path + `taut_rc_cow_clone_slow_abi` fallback), and `taut_rc_drop_reuse` (full Perceus FIP in-place memory reuse loop + `taut_rc_stat_reuse_abi`), allowing sibling `bytes_core.taut` and `list_core.taut` to invoke `rt_rc_ensure_unique` directly inside the same D-26 package.
     * **`async_core.taut` (5 exports)**: replaces `taut_async_frame_alloc`, `taut_async_frame_alloc_overflow`, `taut_async_yield_create`, `taut_async_take_result`, and cycle-safe 64-hop `taut_async_wait_hint` in `taut_perceus_core.c` (with zero-symbol-drift `TAUT_SKIP_ASYNC` stub).
     * **`gpu_host_core.taut` (26 exports)**: replaces all 26 `taut_gpu_*` host fallbacks and O(1) branchless IEEE-754 F16/FMA scalar codecs in `taut_portable_core.c`.
-- **Unified Pure-Taut Runtime Linkage Across LLVM AOT & Kova (`crates/taut-llvm/src/kova/driver.rs`)**:
+- **Unified Pure-Taut Runtime Linkage Across LLVM AOT & Kova (`crates/taut-kova/src/driver.rs`)**:
   - Upgrades `ensure_kova_taut_rt_bridge_objs()` to compile and content-hash cache the exact same verified `taut_rt_core_abi.ll` + host `taut_rt_pal_<os>.ll` alongside a thin `#define TAUT_RT_PURE_TAUT_CORE 1` / `#define TAUT_RT_PURE_TAUT_PAL 1` C bridge (with automatic `TAUT_RT_LEGACY_C_PAL=1` or no-`clang` fallback), eliminating runtime behavioral drift between LLVM AOT and Kova.
 - **Verification Gates**:
   - `scripts/audit_rt_pal.py` (12/12 OS×Arch `.o` compiles, ASan+UBSan+TSan `live=0`, A/B latency & binary-size parity), `multicore_concurrency_stress_e2e` (`live=0`), and `kova_backend_e2e` (10/10 PASS linking the shared Pure-Taut runtime).

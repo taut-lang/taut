@@ -2,16 +2,89 @@ use super::*;
 
 /// Fast `PATH` scan verifying whether `clang` is available for native AOT compilation.
 pub fn has_clang() -> bool {
-    let exe_name = if cfg!(windows) { "clang.exe" } else { "clang" };
-    if let Some(paths) = std::env::var_os("PATH") {
-        for dir in std::env::split_paths(&paths) {
-            let cand = dir.join(exe_name);
-            if cand.is_file() {
+    find_on_path(if cfg!(windows) { "clang.exe" } else { "clang" }).is_some()
+}
+
+fn find_on_path(exe_name: &str) -> Option<PathBuf> {
+    let paths = std::env::var_os("PATH")?;
+    for dir in std::env::split_paths(&paths) {
+        let cand = dir.join(exe_name);
+        if cand.is_file() {
+            return Some(cand);
+        }
+    }
+    None
+}
+
+/// Package object files into a static library archive across macOS/Linux/Windows (host & cross),
+/// delegating to the single-source archiver helper in `taut_rt_src`.
+pub(crate) fn run_static_archiver(
+    output_path: &Path,
+    objs: &[&Path],
+    is_host_target: bool,
+    windows_target: bool,
+) -> Result<(), String> {
+    taut_rt_src::run_static_archiver(output_path, objs, is_host_target, windows_target)
+}
+
+/// Returns true when the current 64-bit host OS has local multilib / 32-bit SDK support to directly
+/// link a same-OS 32-bit target (`x86_64-linux -> i686-linux`, `x86_64-windows -> i686-windows`)
+/// without degrading to a `cross_os_bundle`.
+pub(crate) fn can_direct_link_same_os_cross_arch(rt: &crate::targets::ResolvedTarget) -> bool {
+    if rt.freestanding {
+        return false;
+    }
+    let host_os = std::env::consts::OS;
+    let host_arch = std::env::consts::ARCH;
+    if host_os == "linux" && host_arch == "x86_64" && rt.os == "linux" && rt.arch == "x86" {
+        if Path::new("/usr/lib32/crt1.o").is_file()
+            || Path::new("/usr/lib/i386-linux-gnu/crt1.o").is_file()
+            || Path::new("/usr/i686-linux-gnu/lib/crt1.o").is_file()
+        {
+            return true;
+        }
+        if let Ok(out) = Command::new("clang")
+            .args(["--target=i686-unknown-linux-gnu", "-print-file-name=crt1.o"])
+            .output()
+        {
+            let p = String::from_utf8_lossy(&out.stdout).trim().to_string();
+            if !p.is_empty() && p != "crt1.o" && Path::new(&p).is_file() {
+                return true;
+            }
+        }
+    }
+    if host_os == "windows" && host_arch == "x86_64" && rt.os == "windows" && rt.arch == "x86" {
+        if let Ok(lib_env) = std::env::var("LIB") {
+            let lower = lib_env.to_ascii_lowercase();
+            if lower.contains("\\x86") || lower.contains("/x86") {
+                return true;
+            }
+        }
+        if let Ok(vs_dir) = std::env::var("VCToolsInstallDir") {
+            if Path::new(&vs_dir).join("lib").join("x86").is_dir() {
                 return true;
             }
         }
     }
     false
+}
+
+/// Forward `--sysroot` to `clang` except when `--sysroot=/` is used on Windows MSVC purely as an
+/// opt-in signal for local SDK direct linking (MSVC clang rejects POSIX `/` as a sysroot).
+fn clang_sysroot_arg(sysroot: Option<&PathBuf>, windows_target: bool) -> Option<&Path> {
+    let sr = sysroot?.as_path();
+    if windows_target && sr == Path::new("/") {
+        None
+    } else {
+        Some(sr)
+    }
+}
+
+fn resolve_target_pointer_bits(opts: &BuildOptions) -> u32 {
+    if let Some(rt) = &opts.resolved_target {
+        return rt.pointer_bits;
+    }
+    CAbiArch::from_triple(opts.target_triple.as_deref()).pointer_bits()
 }
 
 /// Returns true when host-executable per-package `.o` incremental caching is valid.
@@ -442,6 +515,12 @@ pub fn compile_with_options(
             .resolved_target
             .as_ref()
             .is_some_and(|t| t.arch.starts_with("wasm"));
+    let target_ptr_bits = resolve_target_pointer_bits(opts);
+    let can_same_os_cross_link = opts
+        .resolved_target
+        .as_ref()
+        .is_some_and(can_direct_link_same_os_cross_arch);
+    let can_native_link = is_host_target || opts.sysroot.is_some() || can_same_os_cross_link;
     let is_cross_os_bundle = opts.output_kind == OutputKind::Executable
         && !output_path
             .extension()
@@ -451,9 +530,9 @@ pub fn compile_with_options(
             .resolved_target
             .as_ref()
             .is_some_and(|t| t.os == "linux" || t.os == "windows")
-        && !is_host_target
-        && opts.sysroot.is_none();
+        && !can_native_link;
     let use_pure_taut_core = std::env::var("TAUT_RT_LEGACY_C_PAL").as_deref() != Ok("1")
+        && target_ptr_bits == 64
         && !use_tiny_scalar_rt
         && !is_freestanding
         && !is_wasm_target
@@ -637,26 +716,56 @@ pub fn compile_with_options(
     });
 
     let has_thin_lto_linker = if cfg!(target_os = "macos") {
-        // Probe once whether the active host `clang` + `ld` pair can actually link ThinLTO bitcode
-        // (Apple Clang + ld64 succeeds; Homebrew LLVM 22+ paired with older Apple ld64 fails on
-        // module summary version mismatch and must gracefully fall back to standard `-O3` objects).
+        // Probe once whether the active host `clang` + linker pair can actually link multi-TU
+        // ThinLTO bitcode (`.c` + `.ll` compiled at `-O3 -flto=thin` and linked together).
+        // Apple Clang + ld64 succeeds; Homebrew LLVM 22+ paired with Apple ld64 fails on
+        // summary version 14 vs [1-12], and ld64.lld 23.x can SIGBUS/Bus error 10 — in both
+        // cases we gracefully fall back to native `-O3` objects + Apple ld64!
         static MACOS_THIN_LTO_OK: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-        *MACOS_THIN_LTO_OK.get_or_init(|| {
+        let probe_ok = *MACOS_THIN_LTO_OK.get_or_init(|| {
             let pid = std::process::id();
             let tc = std::env::temp_dir().join(format!("taut_lto_probe_{}.c", pid));
+            let tco = std::env::temp_dir().join(format!("taut_lto_probe_{}_c.o", pid));
+            let tll = std::env::temp_dir().join(format!("taut_lto_probe_{}.ll", pid));
+            let tlo = std::env::temp_dir().join(format!("taut_lto_probe_{}_ll.o", pid));
             let to = std::env::temp_dir().join(format!("taut_lto_probe_{}.out", pid));
-            let ok = fs::write(&tc, "int main(void){return 0;}\n").is_ok()
+            let ok = fs::write(&tc, "extern long taut_p(void); int main(void){return (int)taut_p();}\n").is_ok()
+                && fs::write(&tll, "define i64 @taut_p() { ret i64 0 }\n").is_ok()
                 && Command::new("clang")
-                    .args(["-O2", "-flto=thin"])
+                    .args(["-O3", "-flto=thin", "-c"])
                     .arg(&tc)
+                    .arg("-o")
+                    .arg(&tco)
+                    .output()
+                    .is_ok_and(|o| o.status.success())
+                && Command::new("clang")
+                    .args(["-O3", "-flto=thin", "-Wno-override-module", "-c"])
+                    .arg(&tll)
+                    .arg("-o")
+                    .arg(&tlo)
+                    .output()
+                    .is_ok_and(|o| o.status.success())
+                && Command::new("clang")
+                    .args(["-O3", "-flto=thin"])
+                    .arg(&tco)
+                    .arg(&tlo)
                     .arg("-o")
                     .arg(&to)
                     .output()
                     .is_ok_and(|o| o.status.success());
             let _ = fs::remove_file(&tc);
+            let _ = fs::remove_file(&tco);
+            let _ = fs::remove_file(&tll);
+            let _ = fs::remove_file(&tlo);
             let _ = fs::remove_file(&to);
             ok
-        })
+        });
+        // Never enable ThinLTO with ld64.lld on macOS (known ld64.lld 23.x SIGBUS on Mach-O ThinLTO).
+        let is_lld_override = opts
+            .linker
+            .as_deref()
+            .is_some_and(|l| l.contains("lld"));
+        probe_ok && !is_lld_override
     } else {
         !windows_target
             && Command::new("ld.lld")
@@ -676,7 +785,8 @@ pub fn compile_with_options(
         let _ = fs::create_dir_all(cd);
     }
     let flags_sig = format!(
-        "opt={}|dbg={}|lto={}|gc={}|san={}|triple={}|args={}|sysroot={}",
+        "cc={}|opt={}|dbg={}|lto={}|gc={}|san={}|triple={}|args={}|sysroot={}",
+        host_clang_version_sig(),
         opt_flag,
         opts.debug_info,
         use_thin_lto,
@@ -720,7 +830,7 @@ pub fn compile_with_options(
             for ta in &target_clang_args {
                 c1.arg(ta);
             }
-            if let Some(sr) = &opts.sysroot {
+            if let Some(sr) = clang_sysroot_arg(opts.sysroot.as_ref(), windows_target) {
                 c1.arg("--sysroot").arg(sr);
             }
             if opts.debug_info {
@@ -750,7 +860,7 @@ pub fn compile_with_options(
             for ta in &target_clang_args {
                 c1.arg(ta);
             }
-            if let Some(sr) = &opts.sysroot {
+            if let Some(sr) = clang_sysroot_arg(opts.sysroot.as_ref(), windows_target) {
                 c1.arg("--sysroot").arg(sr);
             }
             if opts.debug_info {
@@ -767,7 +877,7 @@ pub fn compile_with_options(
                 ));
             }
 
-            let compile_rt = !opts.no_runtime && (is_host_target || is_freestanding || opts.sysroot.is_some());
+            let compile_rt = !opts.no_runtime && (can_native_link || is_freestanding);
             if compile_rt {
                 let mut c2 = Command::new("clang");
                 c2.arg(opt_flag).arg("-c");
@@ -777,7 +887,7 @@ pub fn compile_with_options(
                 for ta in &target_clang_args {
                     c2.arg(ta);
                 }
-                if let Some(sr) = &opts.sysroot {
+                if let Some(sr) = clang_sysroot_arg(opts.sysroot.as_ref(), windows_target) {
                     c2.arg("--sysroot").arg(sr);
                 }
                 if opts.debug_info {
@@ -806,7 +916,7 @@ pub fn compile_with_options(
                     for ta in &target_clang_args {
                         cp.arg(ta);
                     }
-                    if let Some(sr) = &opts.sysroot {
+                    if let Some(sr) = clang_sysroot_arg(opts.sysroot.as_ref(), windows_target) {
                         cp.arg("--sysroot").arg(sr);
                     }
                     if opts.debug_info {
@@ -840,7 +950,7 @@ pub fn compile_with_options(
                 for ta in &target_clang_args {
                     ce.arg(ta);
                 }
-                if let Some(sr) = &opts.sysroot {
+                if let Some(sr) = clang_sysroot_arg(opts.sysroot.as_ref(), windows_target) {
                     ce.arg("--sysroot").arg(sr);
                 }
                 if apple_target && csrc.extension().and_then(|e| e.to_str()).is_some_and(|e| e == "m" || e == "mm") {
@@ -861,37 +971,20 @@ pub fn compile_with_options(
                 extra_objs.push(eo);
             }
 
-            let _ = fs::remove_file(output_path);
-            let ar_tool = if !is_host_target {
-                if Command::new("llvm-ar").arg("--version").output().is_ok_and(|o| o.status.success()) {
-                    "llvm-ar"
-                } else if Path::new("/opt/homebrew/opt/llvm/bin/llvm-ar").exists() {
-                    "/opt/homebrew/opt/llvm/bin/llvm-ar"
-                } else {
-                    "ar"
-                }
-            } else {
-                "ar"
-            };
-            let mut ar = Command::new(ar_tool);
-            ar.args(["rcs", output_path.to_str().unwrap(), tmp_obj_ll.to_str().unwrap()]);
+            let mut ar_objs: Vec<&Path> = vec![tmp_obj_ll.as_path()];
             if compile_rt {
-                ar.arg(tmp_obj_rt.to_str().unwrap());
+                ar_objs.push(tmp_obj_rt.as_path());
             }
             for eo in &extra_objs {
-                ar.arg(eo.to_str().unwrap());
+                ar_objs.push(eo.as_path());
             }
-            let oar = ar.output().map_err(|e| format!("ar rcs failed: {}", e))?;
+            let ar_res = run_static_archiver(output_path, &ar_objs, is_host_target, windows_target);
             let _ = fs::remove_file(&tmp_obj_ll);
             let _ = fs::remove_file(&tmp_obj_rt);
             for eo in &extra_objs {
                 let _ = fs::remove_file(eo);
             }
-            if !oar.status.success() {
-                Err(format!("ar rcs failed:\n{}", String::from_utf8_lossy(&oar.stderr)))
-            } else {
-                Ok(())
-            }
+            ar_res
         }
         OutputKind::SharedLib | OutputKind::Executable => {
             let emit_obj_only = output_path
@@ -915,8 +1008,7 @@ pub fn compile_with_options(
             let cross_os_bundle = opts.output_kind == OutputKind::Executable
                 && !emit_obj_only
                 && is_target_cross_os
-                && !is_host_target
-                && opts.sysroot.is_none();
+                && !can_native_link;
             if cross_os_bundle {
                 // Cross-compiling a standalone Zero-Rust Linux/Windows GPU (CUDA/ROCm/Vulkan) binary without a target sysroot:
                 // emit target-compiled object (`<out>.o`/`.obj`), cross-OS C runtime `<out>_rt.c`, and 1-command link script!
@@ -1052,7 +1144,7 @@ pub fn compile_with_options(
                     let flags_tag_ref = flags_tag.as_str();
                     let cache_dir_ref = cache_dir.as_ref();
                     let target_args_ref = &target_clang_args;
-                    let sysroot_ref = opts.sysroot.as_ref();
+                    let sysroot_ref = clang_sysroot_arg(opts.sysroot.as_ref(), windows_target);
                     let debug_info = opts.debug_info;
                     let tmp_rt_ref = &tmp_rt;
                     let rt_c_ref = rt_c.as_str();
@@ -1534,7 +1626,7 @@ pub fn compile_with_options(
             for ta in &target_clang_args {
                 cmd.arg(ta);
             }
-            if let Some(sr) = &opts.sysroot {
+            if let Some(sr) = clang_sysroot_arg(opts.sysroot.as_ref(), windows_target) {
                 cmd.arg("--sysroot").arg(sr);
             }
             if let Some(ld) = &opts.linker {
@@ -1564,6 +1656,13 @@ pub fn compile_with_options(
                     if !windows_target {
                         cmd.arg("-fPIC");
                         cmd.arg("-fvisibility=hidden");
+                    }
+                    if let Some(soname) = &opts.shared_soname {
+                        if apple_target {
+                            cmd.arg(format!("-Wl,-install_name,{}", soname));
+                        } else if !windows_target {
+                            cmd.arg(format!("-Wl,-soname,{}", soname));
+                        }
                     }
                     let mut exported_c_symbols: Vec<String> = Vec::new();
                     for item in &program.items {
@@ -1672,7 +1771,7 @@ pub fn compile_with_options(
                     } else if (uses_sync || matches!(opts.output_kind, OutputKind::StaticLib | OutputKind::SharedLib) || is_target_gpu_bundle) && !is_freestanding {
                         cmd.arg("-lpthread");
                     }
-                    if ((cfg!(target_os = "linux") && is_host_target) || is_target_gpu_bundle || (use_pure_taut_pal && !apple_target)) && !is_freestanding {
+                    if ((cfg!(target_os = "linux") && can_native_link) || is_target_gpu_bundle || (use_pure_taut_pal && !apple_target)) && !is_freestanding {
                         cmd.args(["-lm", "-ldl"]);
                     }
                 }

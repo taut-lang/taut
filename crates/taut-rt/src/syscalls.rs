@@ -73,6 +73,24 @@ unsafe extern "C" {
     pub safe fn taut_sys_fs_remove_dir_all(path: i64) -> i64;
     pub safe fn taut_sys_fs_rename(src: i64, dst: i64) -> i64;
     pub safe fn taut_sys_fs_read_dir(path: i64) -> i64;
+    pub safe fn taut_sys_fs_last_errno() -> i64;
+    pub safe fn taut_sys_fs_errno_kind(err: i64) -> i64;
+    pub safe fn taut_sys_fs_openat(dir_fd: i64, path: i64, flags: i64, mode: i64) -> i64;
+    pub safe fn taut_sys_fs_close_fd(fd: i64) -> i64;
+    pub safe fn taut_sys_fs_read_fd(fd: i64, max_bytes: i64) -> i64;
+    pub safe fn taut_sys_fs_write_fd(fd: i64, data_obj: i64) -> i64;
+    pub safe fn taut_sys_fs_lseek_fd(fd: i64, offset: i64, whence: i64) -> i64;
+    pub safe fn taut_sys_fs_fstatat_raw(dir_fd: i64, path: i64, flags: i64) -> i64;
+    pub safe fn taut_sys_fs_fstat_raw(fd: i64) -> i64;
+    pub safe fn taut_sys_fs_symlinkat(target: i64, dir_fd: i64, linkpath: i64) -> i64;
+    pub safe fn taut_sys_fs_readlinkat(dir_fd: i64, path: i64) -> i64;
+    pub safe fn taut_sys_fs_linkat(old_dir_fd: i64, old_path: i64, new_dir_fd: i64, new_path: i64, flags: i64) -> i64;
+    pub safe fn taut_sys_fs_unlinkat(dir_fd: i64, path: i64, flags: i64) -> i64;
+    pub safe fn taut_sys_fs_mkdirat(dir_fd: i64, path: i64, mode: i64) -> i64;
+    pub safe fn taut_sys_fs_renameat(old_dir_fd: i64, old_path: i64, new_dir_fd: i64, new_path: i64) -> i64;
+    pub safe fn taut_sys_fs_utimensat(dir_fd: i64, path: i64, atime_ns: i64, mtime_ns: i64, flags: i64) -> i64;
+    pub safe fn taut_sys_fs_ftruncate(fd: i64, size: i64) -> i64;
+    pub safe fn taut_sys_fs_readdir_fd(dir_fd: i64) -> i64;
 }
 
 // =========================================================================

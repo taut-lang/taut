@@ -193,6 +193,83 @@ impl ComptimeContext {
         }
     }
 
+    pub fn lookup_enum(&self, name: &str) -> Option<&EnumDecl> {
+        if let Some(e) = self.enums.get(name) {
+            return Some(e);
+        }
+        let leaf = name.rsplit('.').next().unwrap_or(name);
+        if let Some(e) = self.enums.get(leaf) {
+            return Some(e);
+        }
+        let suffix = format!("__{}", leaf);
+        self.enums
+            .iter()
+            .find(|(k, _)| k.ends_with(&suffix))
+            .map(|(_, e)| e)
+    }
+
+    pub fn lookup_record(&self, name: &str) -> Option<&RecordDecl> {
+        if let Some(r) = self.records.get(name) {
+            return Some(r);
+        }
+        let leaf = name.rsplit('.').next().unwrap_or(name);
+        if let Some(r) = self.records.get(leaf) {
+            return Some(r);
+        }
+        let suffix = format!("__{}", leaf);
+        self.records
+            .iter()
+            .find(|(k, _)| k.ends_with(&suffix))
+            .map(|(_, r)| r)
+    }
+
+    pub fn enum_variant_discriminant(&self, ed: &EnumDecl, variant_name: &str) -> Option<i64> {
+        let mut next_disc: i64 = 0;
+        for v in &ed.variants {
+            let d = v.discriminant.unwrap_or(next_disc);
+            if v.name == variant_name {
+                return Some(d);
+            }
+            next_disc = d.wrapping_add(1);
+        }
+        None
+    }
+
+    pub fn lookup_method(
+        &self,
+        type_name: &str,
+        method_name: &str,
+        expects_self: bool,
+    ) -> Option<&FnDecl> {
+        let leaf = type_name
+            .split('[')
+            .next()
+            .unwrap_or(type_name)
+            .rsplit('.')
+            .next()
+            .unwrap_or(type_name);
+        let suffix = format!("__{}", leaf);
+        for (tname, m) in &self.all_methods_ordered {
+            if m.name != method_name {
+                continue;
+            }
+            let tbase = tname.split('[').next().unwrap_or(tname);
+            let tleaf = tbase.rsplit('.').next().unwrap_or(tbase);
+            let matched_ty = tbase == type_name
+                || tleaf == leaf
+                || tbase.ends_with(&suffix)
+                || type_name.ends_with(&format!("__{}", tleaf));
+            if !matched_ty {
+                continue;
+            }
+            let has_self = m.params.first().is_some_and(|p| p.name == "self");
+            if has_self == expects_self {
+                return Some(m);
+            }
+        }
+        None
+    }
+
     pub fn type_implements(&self, ty: &TypeExpr, iface: &str) -> bool {
         let full = ty.display_name();
         if self.impls.contains(&(full.clone(), iface.to_string())) {

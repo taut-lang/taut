@@ -243,3 +243,268 @@ pub fn remove_file(path Text) Bool { sys_fs_remove_file(path) }
 pub fn remove_dir_all(path Text) Bool { sys_fs_remove_dir_all(path) }
 pub fn rename(src Text, dst Text) Bool { sys_fs_rename(src, dst) }
 pub fn read_dir(path Text) List[Text] { sys_fs_read_dir(path) }
+
+// =========================================================================
+// POSIX `*at` Capability-Safe Filesystem Operations, Metadata & Errno
+// =========================================================================
+
+pub const AT_FDCWD            Int = -100
+pub const AT_SYMLINK_NOFOLLOW Int = 1
+pub const AT_REMOVEDIR        Int = 2
+pub const AT_SYMLINK_FOLLOW   Int = 4
+
+pub const O_RDONLY    Int = 0
+pub const O_WRONLY    Int = 1
+pub const O_RDWR      Int = 2
+pub const O_CREAT     Int = 4
+pub const O_TRUNC     Int = 8
+pub const O_APPEND    Int = 16
+pub const O_EXCL      Int = 32
+pub const O_DIRECTORY Int = 64
+pub const O_NOFOLLOW  Int = 128
+pub const O_NONBLOCK  Int = 256
+
+pub const UTIME_OMIT Int = -1
+pub const UTIME_NOW  Int = -2
+
+pub const ERR_OK           Int = 0
+pub const ERR_ENOENT       Int = 1
+pub const ERR_EACCES       Int = 2
+pub const ERR_EEXIST       Int = 3
+pub const ERR_EISDIR       Int = 4
+pub const ERR_ENOTDIR      Int = 5
+pub const ERR_ENOTEMPTY    Int = 6
+pub const ERR_ELOOP        Int = 7
+pub const ERR_EINVAL       Int = 8
+pub const ERR_EBADF        Int = 9
+pub const ERR_EPERM        Int = 10
+pub const ERR_ENOSYS       Int = 11
+pub const ERR_ENAMETOOLONG Int = 12
+pub const ERR_EXDEV        Int = 13
+pub const ERR_EROFS        Int = 14
+pub const ERR_ESPIPE       Int = 15
+pub const ERR_EIO          Int = 16
+
+/// Preserved OS POSIX `errno` together with its cross-OS portable `kind` (`ERR_*`).
+pub record PosixError {
+    errno Int
+    kind  Int
+}
+
+/// Full POSIX stat metadata with nanosecond timestamps and symlink classification.
+pub record PosixStat {
+    dev        Int
+    ino        Int
+    nlink      Int
+    mode       Int
+    size       Int
+    atime_ns   Int
+    mtime_ns   Int
+    ctime_ns   Int
+    is_file    Bool
+    is_dir     Bool
+    is_symlink Bool
+}
+
+/// Returns the thread-local POSIX `errno` recorded by the most recent `*at` / metadata call (`0` on success).
+pub fn last_errno() Int {
+    sys_fs_last_errno()
+}
+
+/// Maps a platform-native POSIX `errno` value to a portable `ERR_*` constant.
+pub pure fn errno_kind(err Int) Int {
+    sys_fs_errno_kind(err)
+}
+
+fn last_posix_error() PosixError {
+    let e = sys_fs_last_errno()
+    PosixError { errno = e, kind = sys_fs_errno_kind(e) }
+}
+
+fn decode_posix_stat(raw List[Int]) Result[PosixStat, PosixError] {
+    if len(raw) < 10 || raw[0] == 0 {
+        return Err(last_posix_error())
+    }
+    let ftype = raw[9]
+    Ok(PosixStat {
+            dev = raw[1],
+            ino = raw[2],
+            nlink = raw[3],
+            mode = raw[4],
+            size = raw[5],
+            atime_ns = raw[6],
+            mtime_ns = raw[7],
+            ctime_ns = raw[8],
+            is_file = ftype == 1,
+            is_dir = ftype == 2,
+            is_symlink = ftype == 3
+    })
+}
+
+/// Opens a file or directory relative to `dir_fd` (use `AT_FDCWD` for current working directory).
+pub fn openat(dir_fd Int, path Text, flags Int, mode Int = 420) Result[Int, PosixError] {
+    let fd = sys_fs_openat(dir_fd, path, flags, mode)
+    if fd < 0 {
+        return Err(last_posix_error())
+    }
+    Ok(fd)
+}
+
+/// Closes a raw OS file descriptor returned by `openat`.
+pub fn close_fd(fd Int) Result[Int, PosixError] {
+    if sys_fs_close_fd(fd) < 0 {
+        return Err(last_posix_error())
+    }
+    Ok(0)
+}
+
+/// Reads up to `max_bytes` from a raw OS file descriptor returned by `openat`.
+pub fn read_fd(fd Int, max_bytes Int) Result[Bytes, PosixError] {
+    let data = sys_fs_read_fd(fd, max_bytes)
+    let e = sys_fs_last_errno()
+    if e != 0 {
+        return Err(PosixError { errno = e, kind = sys_fs_errno_kind(e) })
+    }
+    Ok(data)
+}
+
+/// Writes `data` to a raw OS file descriptor returned by `openat`, returning bytes written.
+pub fn write_fd(fd Int, data Bytes) Result[Int, PosixError] {
+    let n = sys_fs_write_fd(fd, data)
+    if n < 0 {
+        return Err(last_posix_error())
+    }
+    Ok(n)
+}
+
+/// Repositions the offset of a raw OS file descriptor (`SEEK_START`, `SEEK_CURRENT`, `SEEK_END`).
+pub fn lseek_fd(fd Int, offset Int, whence Int) Result[Int, PosixError] {
+    let pos = sys_fs_lseek_fd(fd, offset, whence)
+    if pos < 0 {
+        return Err(last_posix_error())
+    }
+    Ok(pos)
+}
+
+/// Retrieves full POSIX metadata relative to `dir_fd` (`flags = 0` or `AT_SYMLINK_NOFOLLOW`).
+pub fn fstatat(dir_fd Int, path Text, flags Int = 0) Result[PosixStat, PosixError] {
+    decode_posix_stat(sys_fs_fstatat_raw(dir_fd, path, flags))
+}
+
+/// Retrieves full POSIX metadata for an open raw OS file descriptor.
+pub fn fstat(fd Int) Result[PosixStat, PosixError] {
+    decode_posix_stat(sys_fs_fstat_raw(fd))
+}
+
+/// Retrieves full POSIX metadata for `path` without following a trailing symlink.
+pub fn lstat(path Text) Result[PosixStat, PosixError] {
+    fstatat(AT_FDCWD, path, AT_SYMLINK_NOFOLLOW)
+}
+
+/// Retrieves full POSIX metadata for `path`, following symlinks.
+pub fn stat_posix(path Text) Result[PosixStat, PosixError] {
+    fstatat(AT_FDCWD, path, 0)
+}
+
+/// Creates a symbolic link `linkpath` (relative to `dir_fd`) pointing to `target`.
+pub fn symlinkat(target Text, dir_fd Int, linkpath Text) Result[Int, PosixError] {
+    if sys_fs_symlinkat(target, dir_fd, linkpath) < 0 {
+        return Err(last_posix_error())
+    }
+    Ok(0)
+}
+
+/// Creates a symbolic link `linkpath` pointing to `target`.
+pub fn symlink(target Text, linkpath Text) Result[Int, PosixError] {
+    symlinkat(target, AT_FDCWD, linkpath)
+}
+
+/// Reads the target of a symbolic link relative to `dir_fd`.
+pub fn readlinkat(dir_fd Int, path Text) Result[Text, PosixError] {
+    let out = sys_fs_readlinkat(dir_fd, path)
+    let e = sys_fs_last_errno()
+    if e != 0 {
+        return Err(PosixError { errno = e, kind = sys_fs_errno_kind(e) })
+    }
+    Ok(out)
+}
+
+/// Reads the target of a symbolic link at `path`.
+pub fn readlink(path Text) Result[Text, PosixError] {
+    readlinkat(AT_FDCWD, path)
+}
+
+/// Creates a hard link (`flags = 0` or `AT_SYMLINK_FOLLOW`).
+pub fn linkat(
+    old_dir_fd Int,
+    old_path Text,
+    new_dir_fd Int,
+    new_path Text,
+    flags Int = 0
+) Result[Int, PosixError] {
+    if sys_fs_linkat(old_dir_fd, old_path, new_dir_fd, new_path, flags) < 0 {
+        return Err(last_posix_error())
+    }
+    Ok(0)
+}
+
+/// Creates a hard link `dst` referring to `src`.
+pub fn hard_link(src Text, dst Text) Result[Int, PosixError] {
+    linkat(AT_FDCWD, src, AT_FDCWD, dst, 0)
+}
+
+/// Removes a file (`flags = 0`) or empty directory (`flags = AT_REMOVEDIR`) relative to `dir_fd`.
+pub fn unlinkat(dir_fd Int, path Text, flags Int = 0) Result[Int, PosixError] {
+    if sys_fs_unlinkat(dir_fd, path, flags) < 0 {
+        return Err(last_posix_error())
+    }
+    Ok(0)
+}
+
+/// Creates a directory relative to `dir_fd`.
+pub fn mkdirat(dir_fd Int, path Text, mode Int = 493) Result[Int, PosixError] {
+    if sys_fs_mkdirat(dir_fd, path, mode) < 0 {
+        return Err(last_posix_error())
+    }
+    Ok(0)
+}
+
+/// Atomically renames a file or directory relative to directory FDs.
+pub fn renameat(old_dir_fd Int, old_path Text, new_dir_fd Int, new_path Text) Result[Int, PosixError] {
+    if sys_fs_renameat(old_dir_fd, old_path, new_dir_fd, new_path) < 0 {
+        return Err(last_posix_error())
+    }
+    Ok(0)
+}
+
+/// Updates nanosecond timestamps relative to `dir_fd` (`UTIME_OMIT` / `UTIME_NOW` supported).
+pub fn utimensat(
+    dir_fd Int,
+    path Text,
+    atime_ns Int,
+    mtime_ns Int,
+    flags Int = 0
+) Result[Int, PosixError] {
+    if sys_fs_utimensat(dir_fd, path, atime_ns, mtime_ns, flags) < 0 {
+        return Err(last_posix_error())
+    }
+    Ok(0)
+}
+
+/// Truncates or extends an open raw OS file descriptor to `size` bytes.
+pub fn ftruncate(fd Int, size Int) Result[Int, PosixError] {
+    if sys_fs_ftruncate(fd, size) < 0 {
+        return Err(last_posix_error())
+    }
+    Ok(0)
+}
+
+/// Lists sorted directory entry names from an open directory file descriptor without closing `dir_fd`.
+pub fn readdir_fd(dir_fd Int) Result[List[Text], PosixError] {
+    let entries = sys_fs_readdir_fd(dir_fd)
+    let e = sys_fs_last_errno()
+    if e != 0 {
+        return Err(PosixError { errno = e, kind = sys_fs_errno_kind(e) })
+    }
+    Ok(entries)
+}

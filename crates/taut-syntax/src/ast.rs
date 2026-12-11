@@ -462,12 +462,22 @@ pub struct ExternFnDecl {
     pub is_pub_pkg: bool,
     pub abi: String,
     pub name: String,
+    /// Original C link symbol name preserved when package-isolation mangles `name` (e.g. `__p2__open` -> `"open"`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub c_symbol: Option<String>,
     pub params: Vec<ParamDecl>,
     pub ret_ty: Option<TypeExpr>,
     #[serde(default)]
     pub is_variadic: bool,
     pub link_lib: Option<String>,
     pub span: Span,
+}
+
+impl ExternFnDecl {
+    #[inline]
+    pub fn link_symbol(&self) -> &str {
+        self.c_symbol.as_deref().unwrap_or(&self.name)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

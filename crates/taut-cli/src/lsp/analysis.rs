@@ -1,10 +1,12 @@
-use super::protocol::{collect_workspace_tn_files, path_to_uri, uri_to_path, write_lsp_message};
+use super::protocol::{
+    collect_workspace_tn_files, path_to_uri, span_line_utf16_col, uri_to_path, write_lsp_message,
+};
 use super::{AnalyzedDoc, LspServer};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::Write;
 use std::path::PathBuf;
-use taut_syntax::{parse_with_recovery};
+use taut_syntax::{Item, parse_with_recovery};
 use taut_pkg::{LoadMode, load_package_with_overlays};
 
 impl LspServer {
@@ -53,7 +55,10 @@ impl LspServer {
             let overlays = self.overlays();
             let loaded = if let Some(path) = &doc.path {
                 if path.exists() || path.parent().is_some_and(|p| p.exists()) {
-                    let mode = if taut_pkg::is_test_source_file(path) {
+                    let has_inline_tests = analyzed.raw_program.as_ref().is_some_and(|rp| {
+                        rp.items.iter().any(|it| matches!(it, Item::Fn(f) if f.is_test))
+                    });
+                    let mode = if taut_pkg::is_test_source_file(path) || has_inline_tests {
                         LoadMode::Test
                     } else {
                         LoadMode::Production
@@ -125,7 +130,7 @@ impl LspServer {
         if !parse_errs.is_empty() {
             for pe in &parse_errs {
                 let l0 = pe.span.line.saturating_sub(1);
-                let c0 = pe.span.col.saturating_sub(1);
+                let c0 = span_line_utf16_col(&doc.text, l0, pe.span.col);
                 lsp_diags.push(json!({
                     "range": {
                         "start": { "line": l0, "character": c0 },
@@ -139,7 +144,7 @@ impl LspServer {
             }
         } else if let Some((line, col, msg)) = &analyzed.parse_error {
             let l0 = line.saturating_sub(1);
-            let c0 = col.saturating_sub(1);
+            let c0 = span_line_utf16_col(&doc.text, l0, *col);
             lsp_diags.push(json!({
                 "range": {
                     "start": { "line": l0, "character": c0 },
@@ -151,17 +156,34 @@ impl LspServer {
                 "message": msg
             }));
         } else if let Some(rep) = &analyzed.report {
+            let is_multi_file = analyzed
+                .full_program
+                .as_ref()
+                .is_some_and(|fp| fp.source_files.len() > 1);
             for d in &rep.diagnostics {
-                // Only attach diagnostics belonging to this file (or fallback file_id 0 when active_file_id == 0)
-                if analyzed.active_file_id != 0 && d.span.file_id != 0 && d.span.file_id != analyzed.active_file_id {
+                // Only attach diagnostics belonging to this file.
+                // In multi-file packages (`active_file_id > 0`), `file_id == 0` is `<inline>` (synthetic/macro),
+                // never a sibling file unless `source_files[0]` is a real file path.
+                let fid_is_other_file = d.span.file_id != analyzed.active_file_id
+                    && !(d.span.file_id == 0
+                        && (!is_multi_file
+                            || analyzed
+                                .full_program
+                                .as_ref()
+                                .and_then(|fp| fp.source_files.first())
+                                .is_some_and(|s| s.starts_with('<'))));
+                if fid_is_other_file {
                     continue;
                 }
                 let l0 = d.span.line.saturating_sub(1);
-                let c0 = d.span.col.saturating_sub(1);
-                let len = if d.span.end > d.span.start {
-                    (d.span.end - d.span.start).min(80)
+                let c0 = span_line_utf16_col(&doc.text, l0, d.span.col);
+                let end_c = if d.span.end > d.span.start {
+                    let span_bytes = (d.span.end - d.span.start).min(80);
+                    let end_byte_col = d.span.col.saturating_sub(1).saturating_add(span_bytes);
+                    let c1 = span_line_utf16_col(&doc.text, l0, end_byte_col + 1);
+                    c1.max(c0 + 1)
                 } else {
-                    1
+                    c0 + 1
                 };
                 let mut full_msg = d.message.clone();
                 if d.span.file_id == analyzed.active_file_id
@@ -207,7 +229,7 @@ impl LspServer {
                 let mut diag_obj = json!({
                     "range": {
                         "start": { "line": l0, "character": c0 },
-                        "end": { "line": l0, "character": c0 + len }
+                        "end": { "line": l0, "character": end_c }
                     },
                     "severity": 1,
                     "code": d.code,

@@ -133,6 +133,9 @@ pub fn std_intrinsic_replacement_hint(name: &str) -> &'static str {
         s if s.starts_with("net_") => "import `std.os.net` instead",
         s if s.starts_with("reactor_") => "import `std.net.reactor` instead",
         s if s.starts_with("time_") => "import `std.time` and use `time.*` APIs instead",
+        s if s.starts_with("sys_condvar_") || s.starts_with("sys_atomic_") => {
+            "import `std.sync` and use `sync.Condvar` / `sync.atomic_wait32` / `sync.atomic_wait64` / `sync.atomic_notify` / `sync.atomic_mem_*` instead"
+        }
         s if s.starts_with("thread_") => "import `std.sync` and use `sync.thread_start` / `sync.sleep_ms` / `sync.hw_concurrency` instead",
         s if s.starts_with("task_") || s.starts_with("sched_") => "import `std.sync.sched` and use `sched.*` APIs instead",
         s if s.starts_with("simd_") => "import `std.simd` and use `Float32x4`/`Float32x8`/`Float64x4`/`Int32x4`/`Int64x4`/`UInt8x16` OOP methods instead",

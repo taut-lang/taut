@@ -204,7 +204,8 @@ pub(crate) fn mir_ty_to_kir_ret(ty: MirType) -> KirRet {
 
 pub(crate) fn strip_type_generics(raw: &str) -> String {
     let trimmed = raw.trim();
-    let base = trimmed.split('[').next().unwrap_or(trimmed).trim();
+    let no_dyn = trimmed.strip_prefix("dyn ").unwrap_or(trimmed).trim();
+    let base = no_dyn.split('[').next().unwrap_or(no_dyn).trim();
     base.rsplit('.').next().unwrap_or(base).to_string()
 }
 
@@ -320,6 +321,16 @@ pub(crate) struct FnSig {
     pub(crate) ret: KirRet,
     pub(crate) ret_ty_name: String,
     pub(crate) is_pure_readonly: bool,
+    /// Per-parameter bitmask: bit `i` is set iff non-`inout` pointer param `i` is provably
+    /// never mutated, stored into any heap/inout slot, passed to an escaping arg, or returned.
+    pub(crate) non_escaping_ro_param_mask: u64,
+}
+
+impl FnSig {
+    #[inline]
+    pub(crate) fn param_is_non_escaping_ro(&self, idx: usize) -> bool {
+        idx < 64 && ((self.non_escaping_ro_param_mask >> idx) & 1) != 0
+    }
 }
 
 /// Returns `Some(word_count)` if `ty_name` is `List[PodRec]` where `PodRec` is an all-scalar
@@ -339,21 +350,130 @@ pub(crate) fn flat_pod_list_words(
     })
 }
 
-/// Returns `Some(true)` for `List[Int32]`, `Some(false)` for `List[UInt32]` when that
-/// 4-byte packed scalar list representation (`TAG_LIST_FLAT_4 = 19`) passed module-wide
-/// fail-closed eligibility analysis.
-pub(crate) fn flat_i32_list_signed_if_enabled(
+/// Compact layout metadata for 1-, 2-, and 4-byte flat scalar lists (`TAG_BYTES=10`,
+/// `TAG_LIST_FLAT_2=20`, `TAG_LIST_FLAT_4=19`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct FlatScalarSpec {
+    pub(crate) elem_bytes: u8,
+    pub(crate) shift: u8,
+    pub(crate) cap_shift: u8,
+    pub(crate) is_signed: bool,
+    pub(crate) kir_ty: &'static str,
+    pub(crate) align: u8,
+    pub(crate) key: &'static str, // "u8", "i16", "i32"
+}
+
+impl FlatScalarSpec {
+    pub(crate) fn rt_list_new(self) -> &'static str {
+        match self.key {
+            "u8" => "kova_taut_flat_u8_list_new",
+            "i16" => "kova_taut_flat_i16_list_new",
+            _ => "kova_taut_flat_i32_list_new",
+        }
+    }
+
+    pub(crate) fn rt_filled(self) -> &'static str {
+        match self.key {
+            "u8" => "kova_taut_flat_u8_filled",
+            "i16" => "kova_taut_flat_i16_filled",
+            _ => "kova_taut_flat_i32_filled",
+        }
+    }
+
+    pub(crate) fn mk_push(self, uniq: bool) -> &'static str {
+        match (self.key, uniq) {
+            ("u8", false) => "__kova_mk_flat_u8_push",
+            ("u8", true) => "__kova_mk_flat_u8_push_uniq",
+            ("i16", false) => "__kova_mk_flat_i16_push",
+            ("i16", true) => "__kova_mk_flat_i16_push_uniq",
+            (_, false) => "__kova_mk_flat_i32_push",
+            (_, true) => "__kova_mk_flat_i32_push_uniq",
+        }
+    }
+
+    pub(crate) fn cold_push(self) -> &'static str {
+        match self.key {
+            "u8" => "__kova_cold_flat_u8_push",
+            "i16" => "__kova_cold_flat_i16_push",
+            _ => "__kova_cold_flat_i32_push",
+        }
+    }
+
+    pub(crate) fn cold_set(self) -> &'static str {
+        match self.key {
+            "u8" => "__kova_cold_flat_u8_set",
+            "i16" => "__kova_cold_flat_i16_set",
+            _ => "__kova_cold_flat_i32_set",
+        }
+    }
+}
+
+/// Returns `Some(FlatScalarSpec)` for `List[Int8|UInt8|Int16|UInt16|Int32|UInt32]` when that
+/// compact packed scalar list representation passed module-wide fail-closed eligibility analysis.
+pub(crate) fn flat_scalar_list_if_enabled(
     ty_name: Option<&str>,
-    flat_i32_enabled: &BTreeSet<String>,
-) -> Option<bool> {
+    flat_scalar_enabled: &BTreeSet<String>,
+) -> Option<FlatScalarSpec> {
     let tn = ty_name?;
     let elem = extract_generic_arg(tn, "List", 0)?;
-    if !flat_i32_enabled.contains(&elem) {
+    if !flat_scalar_enabled.contains(&elem) {
         return None;
     }
     match elem.as_str() {
-        "Int32" => Some(true),
-        "UInt32" => Some(false),
+        "Int8" => Some(FlatScalarSpec {
+            elem_bytes: 1,
+            shift: 0,
+            cap_shift: 3,
+            is_signed: true,
+            kir_ty: "i8",
+            align: 1,
+            key: "u8",
+        }),
+        "UInt8" => Some(FlatScalarSpec {
+            elem_bytes: 1,
+            shift: 0,
+            cap_shift: 3,
+            is_signed: false,
+            kir_ty: "i8",
+            align: 1,
+            key: "u8",
+        }),
+        "Int16" => Some(FlatScalarSpec {
+            elem_bytes: 2,
+            shift: 1,
+            cap_shift: 2,
+            is_signed: true,
+            kir_ty: "i16",
+            align: 2,
+            key: "i16",
+        }),
+        "UInt16" => Some(FlatScalarSpec {
+            elem_bytes: 2,
+            shift: 1,
+            cap_shift: 2,
+            is_signed: false,
+            kir_ty: "i16",
+            align: 2,
+            key: "i16",
+        }),
+        "Int32" => Some(FlatScalarSpec {
+            elem_bytes: 4,
+            shift: 2,
+            cap_shift: 1,
+            is_signed: true,
+            kir_ty: "i32",
+            align: 4,
+            key: "i32",
+        }),
+        "UInt32" => Some(FlatScalarSpec {
+            elem_bytes: 4,
+            shift: 2,
+            cap_shift: 1,
+            is_signed: false,
+            kir_ty: "i32",
+            align: 4,
+            key: "i32",
+        }),
         _ => None,
     }
 }
@@ -536,6 +656,101 @@ impl LayoutTables {
         None
     }
 
+    /// Returns `true` when `ty_name` is a known heap-allocated record (not an unboxed scalar
+    /// record and not a built-in container/scalar type).
+    pub(crate) fn is_known_heap_record(
+        &self,
+        ty_name: Option<&str>,
+        unboxed_scalar_records: &BTreeSet<String>,
+    ) -> bool {
+        let Some(rn) = ty_name else {
+            return false;
+        };
+        let clean = strip_type_generics(rn);
+        if matches!(
+            clean.as_str(),
+            "" | "Any"
+                | "Int"
+                | "Int8"
+                | "Int16"
+                | "Int32"
+                | "Int64"
+                | "UInt8"
+                | "UInt16"
+                | "UInt32"
+                | "UInt64"
+                | "ISize"
+                | "USize"
+                | "Byte"
+                | "Bool"
+                | "Float"
+                | "Float32"
+                | "Float64"
+                | "Text"
+                | "String"
+                | "Unit"
+                | "Bytes"
+                | "List"
+                | "Array"
+                | "Tuple"
+                | "Option"
+                | "Result"
+        ) {
+            return false;
+        }
+        if unboxed_scalar_records.contains(&clean) || unboxed_scalar_records.contains(rn.trim()) {
+            return false;
+        }
+        self.record_fields.contains_key(&clean)
+    }
+
+    /// Returns `(nwords, field_type_names_by_slot)` for MVS cloning of a heap record.
+    /// Resolves by exact `rec_name` first; falls back to `hint_field` ONLY when unambiguous.
+    pub(crate) fn record_layout_for_clone(
+        &self,
+        rec_name: Option<&str>,
+        hint_field: Option<&str>,
+    ) -> Option<(usize, Vec<String>)> {
+        if let Some(rn) = rec_name {
+            let clean = strip_type_generics(rn);
+            if let Some(fields) = self.record_fields.get(&clean) {
+                let nwords = fields.len().max(1);
+                let tys = fields.iter().map(|(_, ty)| ty.clone()).collect();
+                return Some((nwords, tys));
+            }
+        }
+        if let Some(hf) = hint_field {
+            let mut matches: Vec<&Vec<(String, String)>> = Vec::new();
+            for fields in self.record_fields.values() {
+                if fields.iter().any(|(n, _)| n == hf) {
+                    matches.push(fields);
+                }
+            }
+            if matches.len() == 1 {
+                let fields = matches[0];
+                return Some((
+                    fields.len().max(1),
+                    fields.iter().map(|(_, ty)| ty.clone()).collect(),
+                ));
+            }
+            if matches.len() > 1 {
+                let first = matches[0];
+                if matches.iter().all(|m| {
+                    m.len() == first.len()
+                        && m.iter()
+                            .zip(first.iter())
+                            .all(|((_, t1), (_, t2))| t1 == t2)
+                }) {
+                    return Some((
+                        first.len().max(1),
+                        first.iter().map(|(_, ty)| ty.clone()).collect(),
+                    ));
+                }
+            }
+        }
+        None
+    }
+
     pub(crate) fn field_slot(&mut self, field: &str) -> usize {
         if let Some(&idx) = self.field_index.get(field) {
             return idx;
@@ -656,6 +871,10 @@ pub(crate) fn infer_func_types(
 ) {
     let mut local_tys: BTreeMap<String, KirScalar> = BTreeMap::new();
     let mut local_ty_names: BTreeMap<String, String> = BTreeMap::new();
+    // Seed exact per-slot alpha-renamed MIR types FIRST (`ev` vs `ev$0` never collide).
+    for (lname, tname) in &f.local_type_names {
+        merge_ty_name(&mut local_ty_names, lname.clone(), tname);
+    }
     if let Some(m_locals) = meta.and_then(|m| m.fn_local_tys.get(&f.name)) {
         for (lname, tname) in m_locals {
             merge_ty_name(&mut local_ty_names, lname.clone(), tname);
@@ -699,6 +918,7 @@ pub(crate) fn infer_func_types(
 
     let mut val_tys: BTreeMap<MirVal, KirScalar> = BTreeMap::new();
     let mut val_ty_names: BTreeMap<MirVal, String> = BTreeMap::new();
+    let mut const_texts: BTreeMap<MirVal, String> = BTreeMap::new();
     for (v, ty) in &f.val_types {
         if *ty != MirType::Any {
             val_tys.insert(*v, mir_ty_to_kir_scalar(*ty));
@@ -723,9 +943,10 @@ pub(crate) fn infer_func_types(
                     MirInst::ConstBool { dst, .. } | MirInst::EnumTagEq { dst, .. } => {
                         val_tys.insert(*dst, KirScalar::I1);
                     }
-                    MirInst::ConstText { dst, .. } => {
+                    MirInst::ConstText { dst, val } => {
                         val_tys.insert(*dst, KirScalar::Ptr);
                         merge_ty_name(&mut val_ty_names, *dst, "Text");
+                        const_texts.insert(*dst, val.clone());
                     }
                     MirInst::AllocRecord { dst, record, fields, .. } => {
                         let rclean = record.trim();
@@ -1008,6 +1229,9 @@ pub(crate) fn infer_func_types(
                             KirScalar::I64
                         };
                         val_tys.insert(*dst, kt);
+                        if op == "Neg" && val_ty_names.get(operand).is_some_and(|t| t == "Float32") {
+                            merge_ty_name(&mut val_ty_names, *dst, "Float32");
+                        }
                     }
                     MirInst::BinOp { dst, op, lhs, rhs, ty, .. } => {
                         if op == "Concat" {
@@ -1039,6 +1263,19 @@ pub(crate) fn infer_func_types(
                             } else if is_fp {
                                 val_tys.entry(*lhs).or_insert(KirScalar::F64);
                                 val_tys.entry(*rhs).or_insert(KirScalar::F64);
+                                if kt == KirScalar::F64 {
+                                    let l_f32 = val_ty_names.get(lhs).is_some_and(|t| t == "Float32");
+                                    let r_f32 = val_ty_names.get(rhs).is_some_and(|t| t == "Float32");
+                                    let l_f64 = val_ty_names
+                                        .get(lhs)
+                                        .is_some_and(|t| matches!(t.as_str(), "Float" | "Float64"));
+                                    let r_f64 = val_ty_names
+                                        .get(rhs)
+                                        .is_some_and(|t| matches!(t.as_str(), "Float" | "Float64"));
+                                    if (l_f32 && !r_f64) || (r_f32 && !l_f64) {
+                                        merge_ty_name(&mut val_ty_names, *dst, "Float32");
+                                    }
+                                }
                             } else if !matches!(op.as_str(), "Eq" | "Ne") {
                                 val_tys.entry(*lhs).or_insert(KirScalar::I64);
                                 val_tys.entry(*rhs).or_insert(KirScalar::I64);
@@ -1126,10 +1363,41 @@ pub(crate) fn infer_func_types(
                                     merge_ty_name(&mut val_ty_names, *dst, &inner);
                                 }
                             }
+                        } else if callee == "__make_closure" && !args.is_empty() {
+                            if let Some(csym) = const_texts.get(&args[0]) {
+                                merge_ty_name(&mut val_ty_names, *dst, &format!("Closure[{}]", csym));
+                            }
+                        } else if callee == "__call_closure" && !args.is_empty() {
+                            if let Some(tn) = val_ty_names.get(&args[0]).cloned()
+                                && let Some(csym) = extract_generic_arg(&tn, "Closure", 0)
+                                && let Some(sig) = sigs.get(&csym)
+                            {
+                                if let KirRet::Scalar(rs) = sig.ret {
+                                    val_tys.insert(*dst, rs);
+                                }
+                                if !sig.ret_ty_name.is_empty() {
+                                    merge_ty_name(&mut val_ty_names, *dst, &sig.ret_ty_name);
+                                }
+                            }
+                        } else if callee == "__cell_new" && !args.is_empty() {
+                            if let Some(etn) = val_ty_names.get(&args[0]).cloned() {
+                                merge_ty_name(&mut val_ty_names, *dst, &format!("Cell[{}]", etn));
+                            } else if let Some(&et) = val_tys.get(&args[0]) {
+                                let ct = match et {
+                                    KirScalar::F64 => "Cell[Float]",
+                                    KirScalar::I1 => "Cell[Bool]",
+                                    KirScalar::Ptr => "Cell[Any]",
+                                    KirScalar::I64 => "Cell[Int]",
+                                };
+                                merge_ty_name(&mut val_ty_names, *dst, ct);
+                            }
                         } else if matches!(callee.as_str(), "cell_get" | "__cell_get") && !args.is_empty() {
                             if let Some(tn) = val_ty_names.get(&args[0]).cloned() {
                                 if let Some(inner) = extract_generic_arg(&tn, "Cell", 0) {
                                     merge_ty_name(&mut val_ty_names, *dst, &inner);
+                                    if inner != "Any" {
+                                        val_tys.insert(*dst, ty_name_to_kir_scalar(&inner));
+                                    }
                                 }
                             }
                         } else if matches!(callee.as_str(), "ptr_of" | "mut_ptr_of") && args.len() == 1 {
@@ -1225,6 +1493,8 @@ pub(crate) fn infer_func_types(
                                 | "int_to_float"
                                 | "int_to_f32"
                                 | "__mir_to_f32"
+                                | "u64_to_f32"
+                                | "u64_to_f64"
                                 | "__mir_f16_to_f64"
                                 | "__mir_bf16_to_f64"
                                 | "float_to_f32"
@@ -1237,6 +1507,28 @@ pub(crate) fn infer_func_types(
                                 | "parse_f32"
                         ) {
                             val_tys.insert(*dst, KirScalar::F64);
+                            if matches!(
+                                callee.as_str(),
+                                "int_to_f32"
+                                    | "__mir_to_f32"
+                                    | "u64_to_f32"
+                                    | "float_to_f32"
+                                    | "Float32.from_bits"
+                                    | "f32_from_bits"
+                                    | "parse_f32"
+                            ) {
+                                merge_ty_name(&mut val_ty_names, *dst, "Float32");
+                            } else if matches!(
+                                callee.as_str(),
+                                "int_to_float"
+                                    | "u64_to_f64"
+                                    | "f32_to_f64"
+                                    | "Float.from_bits"
+                                    | "f64_from_bits"
+                                    | "parse_float"
+                            ) {
+                                merge_ty_name(&mut val_ty_names, *dst, "Float");
+                            }
                         } else if matches!(callee.as_str(), "float_is_nan" | "is_finite" | "ptr_is_null" | "future_poll") {
                             val_tys.insert(*dst, KirScalar::I1);
                         } else if matches!(
@@ -1323,6 +1615,7 @@ pub(crate) fn infer_func_types(
                                 | "future_result"
                                 | "__mir_to_int"
                                 | "float_to_int"
+                                | "float_to_uint"
                                 | "f32_to_bits"
                                 | "f64_to_bits"
                                 | "float_bits"
@@ -1336,6 +1629,17 @@ pub(crate) fn infer_func_types(
                                 | "__cell_set"
                         ) {
                             val_tys.insert(*dst, KirScalar::I64);
+                        } else if matches!(
+                            callee.as_str(),
+                            "__cell_get" | "cell_get" | "__closure_get" | "__call_closure"
+                        ) {
+                            if let Some(tn) = val_ty_names.get(dst)
+                                && tn != "Any"
+                            {
+                                val_tys.insert(*dst, ty_name_to_kir_scalar(tn));
+                            } else if *ty != MirType::Any {
+                                val_tys.entry(*dst).or_insert(mir_ty_to_kir_scalar(*ty));
+                            }
                         } else if let Some(spec) = taut_lower::common::CORE_SYSCALLS
                             .iter()
                             .find(|s| s.taut_name == callee.as_str() && !s.c_symbol.is_empty())
@@ -1540,7 +1844,7 @@ pub(crate) fn reg_name(v: MirVal) -> String {
     format!("%m{}", v.0)
 }
 
-pub(crate) fn coerce_reg<F: FnMut(&str) -> String>(
+pub(crate) fn coerce_reg<F: FnMut(&str) -> String + ?Sized>(
     out: &mut String,
     fresh: &mut F,
     used_bcast: &mut bool,
@@ -1616,13 +1920,45 @@ pub(crate) fn is_readonly_rt_sym(sym: &str) -> bool {
             | "kova_taut_bytes_read_u16_le"
             | "kova_taut_bytes_read_u32_le"
             | "kova_taut_bytes_read_u64_le"
+            | "taut_bytes_len"
+            | "taut_bytes_get"
+            | "taut_bytes_read_u16_le"
+            | "taut_bytes_read_u16_be"
+            | "taut_bytes_read_u32_le"
+            | "taut_bytes_read_u32_be"
+            | "taut_bytes_read_u64_le"
+            | "taut_bytes_read_u64_be"
+            | "taut_bytes_eq_range"
+            | "taut_bytes_eq_text_range"
+            | "taut_bytes_ptr"
+            | "taut_slice_len"
+            | "taut_slice_get"
+            | "taut_list_elem_stride"
+            | "taut_list_data_ptr"
+            | "taut_text_len"
+            | "taut_text_byte_at"
+            | "taut_text_eq"
+            | "taut_text_cmp"
+            | "taut_text_starts_with"
+            | "taut_text_ends_with"
+            | "taut_text_contains"
+            | "taut_text_index_of"
+            | "taut_text_last_index_of"
+            | "taut_text_hash"
+            | "taut_text_parse_int"
+            | "taut_text_parse_float"
             | "kova_taut_ptr_eq"
             | "kova_taut_f32_to_bits"
             | "kova_taut_f64_to_bits"
             | "kova_taut_f32_from_bits"
             | "kova_taut_f64_from_bits"
             | "kova_taut_f32_round"
+            | "kova_taut_u64_to_f32"
+            | "kova_taut_u64_to_f64"
+            | "kova_taut_f64_to_u64"
             | "taut_simd_bytes_cmpeq_mask16"
+            | "taut_simd_bytes_cmplt_mask16"
+            | "taut_simd_bytes_cmpgt_mask16"
             | "taut_ctz"
             | "taut_clz"
             | "taut_popcount"
@@ -1632,6 +1968,100 @@ pub(crate) fn is_readonly_rt_sym(sym: &str) -> bool {
             | "kova_taut_bf16_to_f64"
             | "kova_taut_saturating_add_i64"
             | "kova_taut_saturating_sub_i64"
+    )
+}
+
+/// True iff `callee` is a pure read-only, non-escaping Taut builtin or runtime intrinsic
+/// (zero heap mutation, zero pointer escape). Used by purity analysis and MVS RC elision.
+pub(crate) fn is_readonly_builtin_name(callee: &str) -> bool {
+    is_readonly_rt_sym(callee)
+        || matches!(
+            callee,
+            "len"
+                | "is_empty"
+                | "byte_at"
+                | "list_len"
+                | "list_elem_stride"
+                | "bytes_len"
+                | "bytes_get"
+                | "bytes_read_u16_le"
+                | "bytes_read_u16_be"
+                | "bytes_read_u32_le"
+                | "bytes_read_u32_be"
+                | "bytes_read_u64_le"
+                | "bytes_read_u64_be"
+                | "bytes_eq_range"
+                | "bytes_eq_text_range"
+                | "slice_len"
+                | "slice_get"
+                | "text_len"
+                | "text_byte_at"
+                | "text_eq"
+                | "text_cmp"
+                | "text_starts_with"
+                | "text_ends_with"
+                | "text_contains"
+                | "text_index_of"
+                | "text_last_index_of"
+                | "text_hash"
+                | "text_parse_int"
+                | "text_parse_float"
+                | "simd_bytes_cmpeq_mask16"
+                | "simd_bytes_cmplt_mask16"
+                | "simd_bytes_cmpgt_mask16"
+                | "ctz"
+                | "clz"
+                | "popcnt"
+                | "__mir_assert"
+                | "wrapping_add"
+                | "wrapping_sub"
+                | "wrapping_mul"
+                | "saturating_add"
+                | "saturating_sub"
+                | "__mir_to_float"
+                | "int_to_float"
+                | "int_to_f32"
+                | "__mir_to_f32"
+                | "u64_to_f32"
+                | "u64_to_f64"
+                | "float_to_f32"
+                | "f32_to_f64"
+                | "__mir_to_int"
+                | "float_to_int"
+                | "float_to_uint"
+                | "f32_to_bits"
+                | "f32_from_bits"
+                | "f64_to_bits"
+                | "f64_from_bits"
+                | "f32_round"
+                | "f64_to_f16"
+                | "f64_to_bf16"
+                | "f16_to_f64"
+                | "bf16_to_f64"
+        )
+}
+
+/// True iff `method` is a pure read-only, non-escaping builtin/container method.
+pub(crate) fn is_readonly_method_name(method: &str) -> bool {
+    matches!(
+        method,
+        "len"
+            | "is_empty"
+            | "byte_at"
+            | "equals"
+            | "read_u16_le"
+            | "read_u16_be"
+            | "read_u32_le"
+            | "read_u32_be"
+            | "read_u64_le"
+            | "read_u64_be"
+            | "starts_with"
+            | "ends_with"
+            | "contains"
+            | "index_of"
+            | "wrapping_add"
+            | "wrapping_sub"
+            | "wrapping_mul"
     )
 }
 
@@ -1740,6 +2170,9 @@ pub(crate) fn detect_uses_taut_rt(funcs: &[&MirFunction]) -> bool {
                                 | "Float32.from_bits"
                                 | "f32_from_bits"
                                 | "float_to_f32"
+                                | "u64_to_f32"
+                                | "u64_to_f64"
+                                | "float_to_uint"
                                 | "ctz"
                                 | "popcnt"
                                 | "__mir_slice"
@@ -1764,6 +2197,12 @@ pub(crate) fn detect_uses_taut_rt(funcs: &[&MirFunction]) -> bool {
                     {
                         return true;
                     }
+                    MirInst::CastInt {
+                        operand,
+                        bits: 64,
+                        signed: false,
+                        ..
+                    } if f.val_types.get(operand) == Some(&MirType::Float) => return true,
                     MirInst::AllocRecord { .. }
                     | MirInst::AllocTuple { .. }
                     | MirInst::AllocEnum { .. }

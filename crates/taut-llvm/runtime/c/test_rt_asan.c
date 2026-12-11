@@ -15,7 +15,7 @@ int64_t taut_jit_lookup_drop(int64_t tag, int64_t* out_is_inout) {
 }
 int64_t taut_rt_has_host_error(void) { return 0; }
 #endif
-#include "taut_aot_core.c"
+#include "../../../taut-rt-src/c/taut_aot_core.c"
 #include "../../../taut-rt-src/c/taut_systems_core.c"
 #include "../../../taut-rt-src/c/taut_os.c"
 

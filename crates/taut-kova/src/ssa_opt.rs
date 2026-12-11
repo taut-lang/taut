@@ -7,14 +7,12 @@
 //!    into pure `i64` scalars with zero heap allocations.
 //! 2. `compute_dead_return_fns`: identifies internal functions whose boxed return values
 //!    (e.g. `Map.remove -> Option[V]`) are unused at every reachable callsite.
-//! 3. `compute_field_store_reclaim_sites`: detects fresh-buffer overwrites on `inout` record
-//!    fields (e.g. `Map.rehash` replacing `self.ctrl`/`self.buckets`) for safe `rc_dec`.
-//! 4. `compute_inline_pod_allocs`: eliminates temporary stack slots on `AllocRecord`s flowing
+//! 3. `compute_inline_pod_allocs`: eliminates temporary stack slots on `AllocRecord`s flowing
 //!    solely into `flat_pod_push` or uniquely owned flat-POD `StoreIndex` (plus dead self-copy
 //!    field elision when writing back unchanged fields from a borrowed flat-POD load).
-//! 5. `build_block_chains`: absorbs pure non-trapping `if`/`if-else` diamonds into branchless
+//! 4. `build_block_chains`: absorbs pure non-trapping `if`/`if-else` diamonds into branchless
 //!    KIR `select` instructions and chains single-predecessor linear continuations.
-//! 6. `compute_ssa_locals`: promotes read-only params, arm-private temps, single-chain locals,
+//! 5. `compute_ssa_locals`: promotes read-only params, arm-private temps, single-chain locals,
 //!    and textually-ordered dominated single-store locals directly to KIR SSA registers
 //!    (avoiding redundant `stack_slot`s in large functions).
 
@@ -620,120 +618,6 @@ pub(crate) fn compute_dead_return_enum_allocs(
     out
 }
 
-/// Fail-closed analysis identifying `FieldStore` instructions on `inout` record parameters
-/// that overwrite a `List` / `Bytes` field with a **strictly freshly allocated** buffer while
-/// the field is NEVER read (`FieldLoad`) anywhere in `f` (e.g., `Map.rehash` replacing
-/// `self.ctrl` and `self.buckets`). Safe to emit `kova_taut_rc_dec(old_field_ptr)` before store.
-pub(crate) fn compute_field_store_reclaim_sites(
-    f: &MirFunction,
-    val_ty_names: &BTreeMap<MirVal, String>,
-    local_ty_names: &BTreeMap<String, String>,
-    val_local_origin: &BTreeMap<MirVal, String>,
-    inout_param_map: &BTreeMap<String, usize>,
-    flat_pod_enabled: &BTreeSet<String>,
-    meta: Option<&KovaProgramMeta>,
-    uses_taut_rt: bool,
-) -> BTreeSet<MirVal> {
-    let mut out = BTreeSet::new();
-    if !uses_taut_rt || inout_param_map.is_empty() {
-        return out;
-    }
-
-    // Collect every field name read by any `FieldLoad` in `f`.
-    let mut loaded_fields: BTreeSet<String> = BTreeSet::new();
-    for bb in &f.blocks {
-        for inst in &bb.insts {
-            if let MirInst::FieldLoad { field, .. } = inst {
-                loaded_fields.insert(field.clone());
-            }
-        }
-    }
-
-    // Determine locals that exclusively hold a freshly allocated `List` / `Bytes` buffer
-    // (initialized by `AllocList` / `list_filled` / `bytes_new` / `bytes_filled` and updated
-    // only via self-`bytes_set` / self-`push` / `StoreIndex`).
-    let mut fresh_vals: BTreeSet<MirVal> = BTreeSet::new();
-    let mut self_update_vals: BTreeMap<MirVal, String> = BTreeMap::new();
-    for bb in &f.blocks {
-        for inst in &bb.insts {
-            match inst {
-                MirInst::AllocList { dst, .. } => {
-                    fresh_vals.insert(*dst);
-                }
-                MirInst::Call { dst, callee, args, .. } => {
-                    if matches!(
-                        callee.as_str(),
-                        "List.filled" | "list_filled" | "Bytes.new" | "bytes_new" | "Bytes.filled" | "bytes_filled"
-                    ) {
-                        fresh_vals.insert(*dst);
-                    } else if matches!(callee.as_str(), "bytes_set" | "push") && !args.is_empty() {
-                        if let Some(ln) = val_local_origin.get(&args[0]) {
-                            self_update_vals.insert(*dst, ln.clone());
-                        }
-                    }
-                }
-                _ => {}
-            }
-        }
-    }
-    let mut fresh_locals: BTreeSet<String> = BTreeSet::new();
-    let mut bad_locals: BTreeSet<String> = BTreeSet::new();
-    for bb in &f.blocks {
-        for inst in &bb.insts {
-            if let MirInst::StoreLocal { name, val } = inst {
-                if fresh_vals.contains(val) {
-                    fresh_locals.insert(name.clone());
-                } else if self_update_vals.get(val).is_some_and(|src| src == name) {
-                    // Self-updating `new_ctrl = bytes_set(new_ctrl, ...)` preserves freshness.
-                } else {
-                    bad_locals.insert(name.clone());
-                }
-            }
-        }
-    }
-    fresh_locals.retain(|ln| !bad_locals.contains(ln));
-
-    let is_rc_buf = |tn: Option<&str>| -> bool {
-        is_known_list_ty_name(tn)
-            || flat_pod_list_words_if_enabled(tn, flat_pod_enabled, meta).is_some()
-            || tn.is_some_and(|t| strip_type_generics(t) == "Bytes")
-    };
-
-    for bb in &f.blocks {
-        for inst in &bb.insts {
-            if let MirInst::FieldStore { dst, target, field, val } = inst {
-                if loaded_fields.contains(field) {
-                    continue;
-                }
-                let target_is_inout = val_local_origin
-                    .get(target)
-                    .is_some_and(|ln| inout_param_map.contains_key(ln));
-                if !target_is_inout {
-                    continue;
-                }
-                let val_is_fresh = fresh_vals.contains(val)
-                    || val_local_origin
-                        .get(val)
-                        .is_some_and(|ln| fresh_locals.contains(ln));
-                if !val_is_fresh {
-                    continue;
-                }
-                // `fresh_vals` / `fresh_locals` exclusively track fresh `List` / `Bytes` heap buffers
-                // (`AllocList` / `list_filled` / `bytes_new` / `bytes_filled`), so type-name fallback
-                // is only an extra check when known.
-                let val_tn = val_ty_names
-                    .get(val)
-                    .or_else(|| val_local_origin.get(val).and_then(|ln| local_ty_names.get(ln)))
-                    .map(String::as_str);
-                if val_tn.is_none() || is_rc_buf(val_tn) || val_tn == Some("Any") {
-                    out.insert(*dst);
-                }
-            }
-        }
-    }
-    out
-}
-
 /// Identify single-use non-escaping `AllocRecord`s whose ONLY consumer is a flat-POD `push`
 /// (with `1 <= nwords <= 6`) or a uniquely owned flat-POD `StoreIndex` in the SAME basic block,
 /// plus dead self-copy field indices on `StoreIndex` writing back unchanged fields from a
@@ -1002,7 +886,11 @@ fn is_pure_diamond_arm(
                     _ => return false,
                 }
             }
-            MirInst::CastInt { .. } => {}
+            MirInst::CastInt { operand, .. } => {
+                if val_tys.get(operand) == Some(&KirScalar::F64) {
+                    return false;
+                }
+            }
             _ => return false,
         }
     }
@@ -1671,7 +1559,7 @@ fn inst_dst(inst: &MirInst) -> Option<MirVal> {
     }
 }
 
-fn visit_inst_uses(inst: &MirInst, mut f: impl FnMut(MirVal)) {
+pub(crate) fn visit_inst_uses(inst: &MirInst, mut f: impl FnMut(MirVal)) {
     match inst {
         MirInst::StoreLocal { val, .. } => f(*val),
         MirInst::AllocTuple { elems, .. } | MirInst::AllocList { elems, .. } => {
@@ -1730,7 +1618,7 @@ fn visit_inst_uses(inst: &MirInst, mut f: impl FnMut(MirVal)) {
     }
 }
 
-fn visit_term_uses(term: &MirTerminator, mut f: impl FnMut(MirVal)) {
+pub(crate) fn visit_term_uses(term: &MirTerminator, mut f: impl FnMut(MirVal)) {
     match term {
         MirTerminator::Jump { args, .. } => {
             for a in args {
@@ -1946,10 +1834,18 @@ pub(crate) fn emit_select_diamond(
                             em_tys.insert(*dst, KirScalar::I1);
                         }
                         "Eq" | "Ne" | "Lt" | "Le" | "Gt" | "Ge" if is_fp => {
-                            let p = match op.as_str() { "Eq" => "oeq", "Ne" => "one", "Lt" => "olt", "Le" => "ole", "Gt" => "ogt", _ => "oge" };
                             let lc = coerce_reg(out, &mut |p| nt(p), ub, reg_name(*lhs), lt, KirScalar::F64);
                             let rc = coerce_reg(out, &mut |p| nt(p), ub, reg_name(*rhs), rt, KirScalar::F64);
-                            let _ = writeln!(out, "    {} = fcmp.{}.i1 {}, {}", dreg, p, lc, rc);
+                            if op == "Ne" {
+                                let eq_r = nt("feq");
+                                let one = nt("one");
+                                let _ = writeln!(out, "    {} = fcmp.oeq.i1 {}, {}", eq_r, lc, rc);
+                                let _ = writeln!(out, "    {} = const.i1 1", one);
+                                let _ = writeln!(out, "    {} = xor.i1 {}, {}", dreg, eq_r, one);
+                            } else {
+                                let p = match op.as_str() { "Eq" => "oeq", "Lt" => "olt", "Le" => "ole", "Gt" => "ogt", _ => "oge" };
+                                let _ = writeln!(out, "    {} = fcmp.{}.i1 {}, {}", dreg, p, lc, rc);
+                            }
                             em_tys.insert(*dst, KirScalar::I1);
                         }
                         "Eq" | "Ne" | "Lt" | "Le" | "Gt" | "Ge" | "ULt" | "ULe" | "UGt" | "UGe" => {

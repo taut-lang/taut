@@ -71,39 +71,13 @@ pub(crate) fn compute_pure_readonly_sigs(
                                     safe = false;
                                     break 'check_fn;
                                 }
-                            } else if !matches!(
-                                callee.as_str(),
-                                "len"
-                                    | "__mir_assert"
-                                    | "wrapping_add"
-                                    | "wrapping_sub"
-                                    | "wrapping_mul"
-                                    | "__mir_to_float"
-                                    | "int_to_float"
-                                    | "__mir_to_int"
-                                    | "float_to_int"
-                                    | "byte_at"
-                                    | "f32_to_bits"
-                                    | "f32_from_bits"
-                                    | "f64_to_bits"
-                                    | "f64_from_bits"
-                                    | "f32_round"
-                            ) && !is_readonly_rt_sym(callee)
-                            {
+                            } else if !is_readonly_builtin_name(callee) {
                                 safe = false;
                                 break 'check_fn;
                             }
                         }
                         MirInst::MethodCall { method, .. } => {
-                            if !matches!(
-                                method.as_str(),
-                                "len"
-                                    | "is_empty"
-                                    | "byte_at"
-                                    | "wrapping_add"
-                                    | "wrapping_sub"
-                                    | "wrapping_mul"
-                            ) {
+                            if !is_readonly_method_name(method) {
                                 safe = false;
                                 break 'check_fn;
                             }
@@ -816,6 +790,7 @@ pub(crate) fn compute_unique_local_lists(
                             }
                             _ => {
                                 disqualified.insert(name.clone());
+                                check_disqualify_val(val, &mut disqualified);
                             }
                         }
                     } else {
@@ -1455,8 +1430,9 @@ pub(crate) fn compute_borrowed_flat_loads(
     borrowed
 }
 
-/// Module-wide fail-closed analysis deciding which 4-byte scalar element types (`Int32` / `UInt32`)
-/// can safely store `List[E]` in contiguous 4-byte packed `TAG_LIST_FLAT_4` (`tag = 19`) memory.
+/// Module-wide fail-closed analysis deciding which compact scalar element types
+/// (`Int8`/`UInt8` -> 1B `TAG_BYTES=10`, `Int16`/`UInt16` -> 2B `TAG_LIST_FLAT_2=20`,
+/// `Int32`/`UInt32` -> 4B `TAG_LIST_FLAT_4=19`) can safely use contiguous packed storage.
 pub(crate) fn compute_flat_i32_enabled(
     funcs: &[&MirFunction],
     inferred_funcs: &[(
@@ -1476,12 +1452,19 @@ pub(crate) fn compute_flat_i32_enabled(
         let elem = extract_generic_arg(tn, "List", 0)?;
         if en.contains(&elem) { Some(elem) } else { None }
     };
-    let all_i32: BTreeSet<String> = ["Int32".to_string(), "UInt32".to_string()]
-        .into_iter()
-        .collect();
+    let all_compact: BTreeSet<String> = [
+        "Int8".to_string(),
+        "UInt8".to_string(),
+        "Int16".to_string(),
+        "UInt16".to_string(),
+        "Int32".to_string(),
+        "UInt32".to_string(),
+    ]
+    .into_iter()
+    .collect();
     for (_, _, val_ty_names, local_ty_names) in inferred_funcs {
         for tn in val_ty_names.values().chain(local_ty_names.values()) {
-            if let Some(k) = elem_key(tn, &all_i32) {
+            if let Some(k) = elem_key(tn, &all_compact) {
                 enabled.insert(k);
             }
         }
@@ -1631,9 +1614,9 @@ pub(crate) fn compute_flat_i32_enabled(
     enabled
 }
 
-/// Emit `LoadIndex` for a 4-byte packed `List[Int32]` / `List[UInt32]` (`TAG_LIST_FLAT_4 = 19`).
+/// Emit `LoadIndex` for a 1-, 2-, or 4-byte packed scalar list (`Int8`/`UInt8`, `Int16`/`UInt16`, `Int32`/`UInt32`).
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn emit_flat_i32_load_index(
+pub(crate) fn emit_flat_scalar_load_index(
     body_out: &mut String,
     next_tmp: &mut dyn FnMut(&str) -> String,
     split_counter: &mut usize,
@@ -1641,7 +1624,7 @@ pub(crate) fn emit_flat_i32_load_index(
     dst: MirVal,
     treg: &str,
     ireg: &str,
-    is_signed: bool,
+    spec: FlatScalarSpec,
     proved_in_bounds: bool,
     len_is_inv: bool,
 ) {
@@ -1651,137 +1634,138 @@ pub(crate) fn emit_flat_i32_load_index(
         let c16 = next_tmp("c16");
         let lp = next_tmp("lp");
         let ln = next_tmp("ln");
-        let ok = next_tmp("ok");
-        let ok_lbl = format!("fi32g_ok_{}_{}", bb_id, sid);
-        let oob_lbl = format!("fi32g_oob_{}_{}", bb_id, sid);
+        let oob = next_tmp("oob");
+        let ok_lbl = format!("fsg_ok_{}_{}", bb_id, sid);
+        let oob_lbl = format!("fsg_oob_{}_{}", bb_id, sid);
         let ld_op = if len_is_inv { "load.invariant.i64" } else { "load.i64" };
         let _ = writeln!(body_out, "    {} = const.i64 16", c16);
         let _ = writeln!(body_out, "    {} = ptr_add.ptr<as0> {}, {}", lp, treg, c16);
         let _ = writeln!(body_out, "    {} = {} {}, align 8", ln, ld_op, lp);
-        let _ = writeln!(body_out, "    {} = icmp.ult.i1 {}, {}", ok, ireg, ln);
-        let _ = writeln!(body_out, "    br {}, {}(), {}()", ok, ok_lbl, oob_lbl);
+        let _ = writeln!(body_out, "    {} = icmp.uge.i1 {}, {}", oob, ireg, ln);
+        let _ = writeln!(body_out, "    br.cold {}, {}(), {}()", oob, oob_lbl, ok_lbl);
         let _ = writeln!(body_out, "{}():", oob_lbl);
         let _ = writeln!(body_out, "    trap 2");
         let _ = writeln!(body_out, "{}():", ok_lbl);
     }
     let c40 = next_tmp("c40");
-    let data = next_tmp("i32d");
-    let c2 = next_tmp("c2");
-    let sh = next_tmp("i32sh");
-    let ep = next_tmp("i32p");
-    let raw = next_tmp("i32v");
-    let ext_op = if is_signed { "sext" } else { "zext" };
+    let data = next_tmp("fsd");
+    let ep = next_tmp("fsp");
+    let raw = next_tmp("fsv");
+    let ext_op = if spec.is_signed { "sext" } else { "zext" };
     let _ = writeln!(body_out, "    {} = const.i64 40", c40);
     let _ = writeln!(body_out, "    {} = ptr_add.ptr<as0> {}, {}", data, treg, c40);
-    let _ = writeln!(body_out, "    {} = const.i64 2", c2);
-    let _ = writeln!(body_out, "    {} = shl.i64 {}, {}", sh, ireg, c2);
-    let _ = writeln!(body_out, "    {} = ptr_add.ptr<as0> {}, {}", ep, data, sh);
-    let _ = writeln!(body_out, "    {} = load.i32 {}, align 4", raw, ep);
+    if spec.shift == 0 {
+        let _ = writeln!(body_out, "    {} = ptr_add.ptr<as0> {}, {}", ep, data, ireg);
+    } else {
+        let cs = next_tmp("fcs");
+        let sh = next_tmp("fsh");
+        let _ = writeln!(body_out, "    {} = const.i64 {}", cs, spec.shift);
+        let _ = writeln!(body_out, "    {} = shl.i64 {}, {}", sh, ireg, cs);
+        let _ = writeln!(body_out, "    {} = ptr_add.ptr<as0> {}, {}", ep, data, sh);
+    }
+    let _ = writeln!(
+        body_out,
+        "    {} = load.{} {}, align {}",
+        raw, spec.kir_ty, ep, spec.align
+    );
     let _ = writeln!(body_out, "    {} = {}.i64 {}", reg_name(dst), ext_op, raw);
 }
 
-/// Emit `StoreIndex` for a 4-byte packed `List[Int32]` / `List[UInt32]` (`TAG_LIST_FLAT_4 = 19`).
+/// Emit `StoreIndex` for a 1-, 2-, or 4-byte packed scalar list (`Int8`/`UInt8`, `Int16`/`UInt16`, `Int32`/`UInt32`).
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn emit_flat_i32_store_index(
+pub(crate) fn emit_flat_scalar_store_index(
     body_out: &mut String,
     next_tmp: &mut dyn FnMut(&str) -> String,
-    extern_decls: &mut BTreeMap<String, String>,
+    microkernels: &mut super::microkernel::MicrokernelSet,
     split_counter: &mut usize,
     bb_id: u32,
     sreg: &str,
     cur_p: &str,
     ireg: &str,
     val_reg: &str,
+    spec: FlatScalarSpec,
     proved_in_bounds: bool,
     len_is_inv: bool,
     is_unique_owned: bool,
 ) {
+    let emit_store_elem = |out: &mut String, nt: &mut dyn FnMut(&str) -> String| {
+        let c40 = nt("c40");
+        let data = nt("fsd");
+        let ep = nt("fsp");
+        let vt = nt("fsv");
+        let _ = writeln!(out, "    {} = const.i64 40", c40);
+        let _ = writeln!(out, "    {} = ptr_add.ptr<as0> {}, {}", data, cur_p, c40);
+        if spec.shift == 0 {
+            let _ = writeln!(out, "    {} = ptr_add.ptr<as0> {}, {}", ep, data, ireg);
+        } else {
+            let cs = nt("fcs");
+            let sh = nt("fsh");
+            let _ = writeln!(out, "    {} = const.i64 {}", cs, spec.shift);
+            let _ = writeln!(out, "    {} = shl.i64 {}, {}", sh, ireg, cs);
+            let _ = writeln!(out, "    {} = ptr_add.ptr<as0> {}, {}", ep, data, sh);
+        }
+        let _ = writeln!(out, "    {} = trunc.{} {}", vt, spec.kir_ty, val_reg);
+        let _ = writeln!(out, "    store {}, {}, align {}", ep, vt, spec.align);
+    };
     if is_unique_owned {
         if !proved_in_bounds {
             let sid = *split_counter;
             *split_counter += 1;
-            let ok_lbl = format!("fi32s_ok_{}_{}", bb_id, sid);
-            let oob_lbl = format!("fi32s_oob_{}_{}", bb_id, sid);
+            let ok_lbl = format!("fss_ok_{}_{}", bb_id, sid);
+            let oob_lbl = format!("fss_oob_{}_{}", bb_id, sid);
             let c16 = next_tmp("c16");
             let lp = next_tmp("lp");
             let ln = next_tmp("ln");
-            let ok = next_tmp("ok");
+            let oob = next_tmp("oob");
             let ld_op = if len_is_inv { "load.invariant.i64" } else { "load.i64" };
             let _ = writeln!(body_out, "    {} = const.i64 16", c16);
             let _ = writeln!(body_out, "    {} = ptr_add.ptr<as0> {}, {}", lp, cur_p, c16);
             let _ = writeln!(body_out, "    {} = {} {}, align 8", ln, ld_op, lp);
-            let _ = writeln!(body_out, "    {} = icmp.ult.i1 {}, {}", ok, ireg, ln);
-            let _ = writeln!(body_out, "    br {}, {}(), {}()", ok, ok_lbl, oob_lbl);
+            let _ = writeln!(body_out, "    {} = icmp.uge.i1 {}, {}", oob, ireg, ln);
+            let _ = writeln!(body_out, "    br.cold {}, {}(), {}()", oob, oob_lbl, ok_lbl);
             let _ = writeln!(body_out, "{}():", oob_lbl);
             let _ = writeln!(body_out, "    trap 2");
             let _ = writeln!(body_out, "{}():", ok_lbl);
         }
-        let c40 = next_tmp("c40");
-        let data = next_tmp("i32d");
-        let c2 = next_tmp("c2");
-        let sh = next_tmp("i32sh");
-        let ep = next_tmp("i32p");
-        let v32 = next_tmp("v32");
-        let _ = writeln!(body_out, "    {} = const.i64 40", c40);
-        let _ = writeln!(body_out, "    {} = ptr_add.ptr<as0> {}, {}", data, cur_p, c40);
-        let _ = writeln!(body_out, "    {} = const.i64 2", c2);
-        let _ = writeln!(body_out, "    {} = shl.i64 {}, {}", sh, ireg, c2);
-        let _ = writeln!(body_out, "    {} = ptr_add.ptr<as0> {}, {}", ep, data, sh);
-        let _ = writeln!(body_out, "    {} = trunc.i32 {}", v32, val_reg);
-        let _ = writeln!(body_out, "    store {}, {}, align 4", ep, v32);
+        emit_store_elem(body_out, next_tmp);
     } else {
-        extern_decls.insert(
-            "kova_taut_flat_i32_set".to_string(),
-            "extern fn @kova_taut_flat_i32_set(ptr<as0>, i64, i64) -> (ptr<as0>) cc(c)".to_string(),
-        );
+        let cold_sym = microkernels.require(spec.cold_set());
         let sid = *split_counter;
         *split_counter += 1;
-        let fast_lbl = format!("fi32s_fast_{}_{}", bb_id, sid);
-        let slow_lbl = format!("fi32s_slow_{}_{}", bb_id, sid);
-        let done_lbl = format!("fi32s_done_{}_{}", bb_id, sid);
+        let fast_lbl = format!("fss_fast_{}_{}", bb_id, sid);
+        let slow_lbl = format!("fss_slow_{}_{}", bb_id, sid);
+        let done_lbl = format!("fss_done_{}_{}", bb_id, sid);
         let rc = next_tmp("rc");
         let c1 = next_tmp("c_uniq");
-        let u1 = next_tmp("u1");
+        let not_u = next_tmp("notu");
         let _ = writeln!(body_out, "    {} = load.i64 {}, align 8", rc, cur_p);
         let _ = writeln!(body_out, "    {} = const.i64 4294967297", c1);
-        let _ = writeln!(body_out, "    {} = icmp.eq.i1 {}, {}", u1, rc, c1);
+        let _ = writeln!(body_out, "    {} = icmp.ne.i1 {}, {}", not_u, rc, c1);
         if proved_in_bounds {
-            let _ = writeln!(body_out, "    br {}, {}(), {}()", u1, fast_lbl, slow_lbl);
+            let _ = writeln!(body_out, "    br.cold {}, {}(), {}()", not_u, slow_lbl, fast_lbl);
         } else {
             let c16 = next_tmp("c16");
             let lp = next_tmp("lp");
             let ln = next_tmp("ln");
-            let ok = next_tmp("ok");
-            let go = next_tmp("go");
+            let oob = next_tmp("oob");
+            let need_slow = next_tmp("nslow");
             let ld_op = if len_is_inv { "load.invariant.i64" } else { "load.i64" };
             let _ = writeln!(body_out, "    {} = const.i64 16", c16);
             let _ = writeln!(body_out, "    {} = ptr_add.ptr<as0> {}, {}", lp, cur_p, c16);
             let _ = writeln!(body_out, "    {} = {} {}, align 8", ln, ld_op, lp);
-            let _ = writeln!(body_out, "    {} = icmp.ult.i1 {}, {}", ok, ireg, ln);
-            let _ = writeln!(body_out, "    {} = and.i1 {}, {}", go, u1, ok);
-            let _ = writeln!(body_out, "    br {}, {}(), {}()", go, fast_lbl, slow_lbl);
+            let _ = writeln!(body_out, "    {} = icmp.uge.i1 {}, {}", oob, ireg, ln);
+            let _ = writeln!(body_out, "    {} = or.i1 {}, {}", need_slow, not_u, oob);
+            let _ = writeln!(body_out, "    br.cold {}, {}(), {}()", need_slow, slow_lbl, fast_lbl);
         }
         let _ = writeln!(body_out, "{}():", fast_lbl);
-        let c40 = next_tmp("c40");
-        let data = next_tmp("i32d");
-        let c2 = next_tmp("c2");
-        let sh = next_tmp("i32sh");
-        let ep = next_tmp("i32p");
-        let v32 = next_tmp("v32");
-        let _ = writeln!(body_out, "    {} = const.i64 40", c40);
-        let _ = writeln!(body_out, "    {} = ptr_add.ptr<as0> {}, {}", data, cur_p, c40);
-        let _ = writeln!(body_out, "    {} = const.i64 2", c2);
-        let _ = writeln!(body_out, "    {} = shl.i64 {}, {}", sh, ireg, c2);
-        let _ = writeln!(body_out, "    {} = ptr_add.ptr<as0> {}, {}", ep, data, sh);
-        let _ = writeln!(body_out, "    {} = trunc.i32 {}", v32, val_reg);
-        let _ = writeln!(body_out, "    store {}, {}, align 4", ep, v32);
+        emit_store_elem(body_out, next_tmp);
         let _ = writeln!(body_out, "    jmp {}()", done_lbl);
         let _ = writeln!(body_out, "{}():", slow_lbl);
         let upd_p = next_tmp("updp");
         let _ = writeln!(
             body_out,
-            "    {} = call.ptr<as0> @kova_taut_flat_i32_set({}, {}, {})",
-            upd_p, cur_p, ireg, val_reg
+            "    {} = call.ptr<as0> @{}({}, {}, {})",
+            upd_p, cold_sym, cur_p, ireg, val_reg
         );
         let _ = writeln!(body_out, "    store {}, {}, align 8", sreg, upd_p);
         let _ = writeln!(body_out, "    jmp {}()", done_lbl);
@@ -1793,8 +1777,9 @@ pub(crate) fn emit_flat_i32_store_index(
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn emit_std_list_store_index(
     body_out: &mut String,
-    next_tmp: &mut dyn FnMut(&str) -> String,
     extern_decls: &mut BTreeMap<String, String>,
+    next_tmp: &mut dyn FnMut(&str) -> String,
+    microkernels: &mut super::microkernel::MicrokernelSet,
     split_counter: &mut usize,
     bb_id: u32,
     sreg: &str,
@@ -1805,32 +1790,17 @@ pub(crate) fn emit_std_list_store_index(
     proved_in_bounds: bool,
     len_is_inv: bool,
     is_unique_owned: bool,
+    drop_rec_cow: Option<(Option<String>, u64)>,
 ) {
-    let (slow_sym, slow_sig, val_coerced) = match vty {
-        KirScalar::Ptr => (
-            "kova_taut_index_set_ptr",
-            "extern fn @kova_taut_index_set_ptr(ptr<as0>, i64, ptr<as0>) -> (ptr<as0>) cc(c)",
-            reg_name(val),
-        ),
-        KirScalar::F64 => (
-            "kova_taut_index_set_f64",
-            "extern fn @kova_taut_index_set_f64(ptr<as0>, i64, f64) -> (ptr<as0>) cc(c)",
-            reg_name(val),
-        ),
+    let (cold_name, val_coerced) = match vty {
+        KirScalar::Ptr => ("__kova_cold_index_set_ptr", reg_name(val)),
+        KirScalar::F64 => ("__kova_cold_index_set_f64", reg_name(val)),
         KirScalar::I1 => {
             let z = next_tmp("bz");
             let _ = writeln!(body_out, "    {} = zext.i64 {}", z, reg_name(val));
-            (
-                "kova_taut_index_set_i64",
-                "extern fn @kova_taut_index_set_i64(ptr<as0>, i64, i64) -> (ptr<as0>) cc(c)",
-                z,
-            )
+            ("__kova_cold_index_set_i64", z)
         }
-        KirScalar::I64 => (
-            "kova_taut_index_set_i64",
-            "extern fn @kova_taut_index_set_i64(ptr<as0>, i64, i64) -> (ptr<as0>) cc(c)",
-            reg_name(val),
-        ),
+        KirScalar::I64 => ("__kova_cold_index_set_i64", reg_name(val)),
     };
     if is_unique_owned {
         if !proved_in_bounds {
@@ -1841,13 +1811,13 @@ pub(crate) fn emit_std_list_store_index(
             let c16 = next_tmp("c16");
             let lp = next_tmp("lp");
             let ln = next_tmp("ln");
-            let ok = next_tmp("ok");
+            let oob = next_tmp("oob");
             let ld_op = if len_is_inv { "load.invariant.i64" } else { "load.i64" };
             let _ = writeln!(body_out, "    {} = const.i64 16", c16);
             let _ = writeln!(body_out, "    {} = ptr_add.ptr<as0> {}, {}", lp, cur_p, c16);
             let _ = writeln!(body_out, "    {} = {} {}, align 8", ln, ld_op, lp);
-            let _ = writeln!(body_out, "    {} = icmp.ult.i1 {}, {}", ok, ireg, ln);
-            let _ = writeln!(body_out, "    br {}, {}(), {}()", ok, ok_lbl, oob_lbl);
+            let _ = writeln!(body_out, "    {} = icmp.uge.i1 {}, {}", oob, ireg, ln);
+            let _ = writeln!(body_out, "    br.cold {}, {}(), {}()", oob, oob_lbl, ok_lbl);
             let _ = writeln!(body_out, "{}():", oob_lbl);
             let _ = writeln!(body_out, "    trap 2");
             let _ = writeln!(body_out, "{}():", ok_lbl);
@@ -1862,9 +1832,20 @@ pub(crate) fn emit_std_list_store_index(
         let _ = writeln!(body_out, "    {} = const.i64 3", c3);
         let _ = writeln!(body_out, "    {} = shl.i64 {}, {}", sh, ireg, c3);
         let _ = writeln!(body_out, "    {} = ptr_add.ptr<as0> {}, {}", ep, data, sh);
+        if let Some((ref parent_rec, mask)) = drop_rec_cow {
+            super::validate::emit_drop_exclusive_rec_cows(
+                body_out,
+                extern_decls,
+                next_tmp,
+                parent_rec.as_deref(),
+                &ep,
+                &val_coerced,
+                mask,
+            );
+        }
         let _ = writeln!(body_out, "    store {}, {}, align 8", ep, val_coerced);
     } else {
-        extern_decls.insert(slow_sym.to_string(), slow_sig.to_string());
+        let cold_sym = microkernels.require(cold_name);
         let sid = *split_counter;
         *split_counter += 1;
         let fast_lbl = format!("lset_fast_{}_{}", bb_id, sid);
@@ -1872,25 +1853,25 @@ pub(crate) fn emit_std_list_store_index(
         let done_lbl = format!("lset_done_{}_{}", bb_id, sid);
         let rc = next_tmp("rc");
         let c1 = next_tmp("c_uniq");
-        let u1 = next_tmp("u1");
+        let not_u = next_tmp("notu");
         let _ = writeln!(body_out, "    {} = load.i64 {}, align 8", rc, cur_p);
         let _ = writeln!(body_out, "    {} = const.i64 4294967297", c1);
-        let _ = writeln!(body_out, "    {} = icmp.eq.i1 {}, {}", u1, rc, c1);
+        let _ = writeln!(body_out, "    {} = icmp.ne.i1 {}, {}", not_u, rc, c1);
         if proved_in_bounds {
-            let _ = writeln!(body_out, "    br {}, {}(), {}()", u1, fast_lbl, slow_lbl);
+            let _ = writeln!(body_out, "    br.cold {}, {}(), {}()", not_u, slow_lbl, fast_lbl);
         } else {
             let c16 = next_tmp("c16");
             let lp = next_tmp("lp");
             let ln = next_tmp("ln");
-            let ok = next_tmp("ok");
-            let go = next_tmp("go");
+            let oob = next_tmp("oob");
+            let need_slow = next_tmp("nslow");
             let ld_op = if len_is_inv { "load.invariant.i64" } else { "load.i64" };
             let _ = writeln!(body_out, "    {} = const.i64 16", c16);
             let _ = writeln!(body_out, "    {} = ptr_add.ptr<as0> {}, {}", lp, cur_p, c16);
             let _ = writeln!(body_out, "    {} = {} {}, align 8", ln, ld_op, lp);
-            let _ = writeln!(body_out, "    {} = icmp.ult.i1 {}, {}", ok, ireg, ln);
-            let _ = writeln!(body_out, "    {} = and.i1 {}, {}", go, u1, ok);
-            let _ = writeln!(body_out, "    br {}, {}(), {}()", go, fast_lbl, slow_lbl);
+            let _ = writeln!(body_out, "    {} = icmp.uge.i1 {}, {}", oob, ireg, ln);
+            let _ = writeln!(body_out, "    {} = or.i1 {}, {}", need_slow, not_u, oob);
+            let _ = writeln!(body_out, "    br.cold {}, {}(), {}()", need_slow, slow_lbl, fast_lbl);
         }
         let _ = writeln!(body_out, "{}():", fast_lbl);
         let c40 = next_tmp("c40");
@@ -1903,6 +1884,17 @@ pub(crate) fn emit_std_list_store_index(
         let _ = writeln!(body_out, "    {} = const.i64 3", c3);
         let _ = writeln!(body_out, "    {} = shl.i64 {}, {}", sh, ireg, c3);
         let _ = writeln!(body_out, "    {} = ptr_add.ptr<as0> {}, {}", ep, data, sh);
+        if let Some((ref parent_rec, mask)) = drop_rec_cow {
+            super::validate::emit_drop_exclusive_rec_cows(
+                body_out,
+                extern_decls,
+                next_tmp,
+                parent_rec.as_deref(),
+                &ep,
+                &val_coerced,
+                mask,
+            );
+        }
         let _ = writeln!(body_out, "    store {}, {}, align 8", ep, val_coerced);
         let _ = writeln!(body_out, "    jmp {}()", done_lbl);
         let _ = writeln!(body_out, "{}():", slow_lbl);
@@ -1910,7 +1902,7 @@ pub(crate) fn emit_std_list_store_index(
         let _ = writeln!(
             body_out,
             "    {} = call.ptr<as0> @{}({}, {}, {})",
-            upd_p, slow_sym, cur_p, ireg, val_coerced
+            upd_p, cold_sym, cur_p, ireg, val_coerced
         );
         let _ = writeln!(body_out, "    store {}, {}, align 8", sreg, upd_p);
         let _ = writeln!(body_out, "    jmp {}()", done_lbl);
@@ -1941,10 +1933,33 @@ pub(crate) fn emit_chain_terminator(
     meta: Option<&KovaProgramMeta>,
     uses_taut_rt: bool,
     sig_ret: KirRet,
+    push_loops: &super::containers::UniquePushLoopPlan,
+    promoted_push_cur: &BTreeMap<(taut_mir::BlockId, usize), (String, String, String)>,
 ) {
     let tail_blk = blk_by_id[&chain.tail_block];
     if let Some(ov_target) = chain.override_jump {
-        let _ = writeln!(body_out, "    jmp {}()", blk_label(ov_target));
+        let mut extra_args: Vec<String> = Vec::new();
+        if let Some(ploop) = push_loops.by_hdr.get(&ov_target) {
+            if push_loops.body_tail_to_hdr.get(&chain.tail_block) == Some(&ov_target) {
+                for li in 0..ploop.lists.len() {
+                    let (p, l, c) = promoted_push_cur
+                        .get(&(ov_target, li))
+                        .cloned()
+                        .unwrap_or_else(|| {
+                            let pl = &ploop.lists[li];
+                            (pl.p_param.clone(), pl.len_param.clone(), pl.cap_param.clone())
+                        });
+                    extra_args.push(p);
+                    extra_args.push(l);
+                    extra_args.push(c);
+                }
+            } else {
+                extra_args = super::containers::emit_promoted_loop_entry_loads(
+                    body_out, next_tmp, ploop, slot_regs,
+                );
+            }
+        }
+        let _ = writeln!(body_out, "    jmp {}({})", blk_label(ov_target), extra_args.join(", "));
     } else if let Some(sp) = switch_plans.get(&chain.tail_block) {
         let sreg = coerce_reg(
             body_out,
@@ -1986,6 +2001,27 @@ pub(crate) fn emit_chain_terminator(
                         have,
                         want,
                     ));
+                }
+                if let Some(ploop) = push_loops.by_hdr.get(target) {
+                    if push_loops.body_tail_to_hdr.get(&chain.tail_block) == Some(target) {
+                        for li in 0..ploop.lists.len() {
+                            let (p, l, c) = promoted_push_cur
+                                .get(&(*target, li))
+                                .cloned()
+                                .unwrap_or_else(|| {
+                                    let pl = &ploop.lists[li];
+                                    (pl.p_param.clone(), pl.len_param.clone(), pl.cap_param.clone())
+                                });
+                            a.push(p);
+                            a.push(l);
+                            a.push(c);
+                        }
+                    } else {
+                        let extra = super::containers::emit_promoted_loop_entry_loads(
+                            body_out, next_tmp, ploop, slot_regs,
+                        );
+                        a.extend(extra);
+                    }
                 }
                 let _ = writeln!(body_out, "    jmp {}({})", blk_label(*target), a.join(", "));
             }
@@ -2038,15 +2074,53 @@ pub(crate) fn emit_chain_terminator(
                         want,
                     ));
                 }
-                let _ = writeln!(
-                    body_out,
-                    "    br {}, {}({}), {}({})",
-                    creg,
-                    blk_label(*then_bb),
-                    ta.join(", "),
-                    blk_label(*else_bb),
-                    ea.join(", ")
-                );
+                if let Some(ploop) = push_loops.by_hdr.get(&chain.head_bb) {
+                    if *then_bb == ploop.exit_bb {
+                        let _ = writeln!(
+                            body_out,
+                            "    br {}, {}(), {}({})",
+                            creg,
+                            ploop.exit_flush_lbl,
+                            blk_label(*else_bb),
+                            ea.join(", ")
+                        );
+                        super::containers::emit_promoted_loop_exit_flush(
+                            body_out, next_tmp, ploop, &ta,
+                        );
+                    } else if *else_bb == ploop.exit_bb {
+                        let _ = writeln!(
+                            body_out,
+                            "    br {}, {}({}), {}()",
+                            creg,
+                            blk_label(*then_bb),
+                            ta.join(", "),
+                            ploop.exit_flush_lbl
+                        );
+                        super::containers::emit_promoted_loop_exit_flush(
+                            body_out, next_tmp, ploop, &ea,
+                        );
+                    } else {
+                        let _ = writeln!(
+                            body_out,
+                            "    br {}, {}({}), {}({})",
+                            creg,
+                            blk_label(*then_bb),
+                            ta.join(", "),
+                            blk_label(*else_bb),
+                            ea.join(", ")
+                        );
+                    }
+                } else {
+                    let _ = writeln!(
+                        body_out,
+                        "    br {}, {}({}), {}({})",
+                        creg,
+                        blk_label(*then_bb),
+                        ta.join(", "),
+                        blk_label(*else_bb),
+                        ea.join(", ")
+                    );
+                }
             }
             MirTerminator::Return(opt_val) => {
                 let emit_exit_frees = |out: &mut String,

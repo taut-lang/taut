@@ -1286,9 +1286,15 @@ impl LowerCtx {
                     {
                         return named_ty("Text");
                     }
-                    if let TypeExpr::Named { name: rname, args: rargs, .. } =
-                        self.resolve_alias(&self.infer_expr_ty(target, var_types))
-                    {
+                    let resolved_recv = self.resolve_alias(&self.infer_expr_ty(target, var_types));
+                    if let TypeExpr::Array { .. } = &resolved_recv {
+                        match (field.as_str(), args.len()) {
+                            ("len", 0) => return named_ty("Int"),
+                            ("is_empty", 0) => return named_ty("Bool"),
+                            _ => {}
+                        }
+                    }
+                    if let TypeExpr::Named { name: rname, args: rargs, .. } = resolved_recv {
                         match (rname.as_str(), field.as_str(), args.len()) {
                             ("List", "len", 0) => return named_ty("Int"),
                             ("List", "is_empty", 0) => return named_ty("Bool"),

@@ -1749,6 +1749,21 @@ impl CheckerCtx {
                             tier: ProofTier::L0Fast,
                             span: index.span,
                         });
+                    } else if expr_simple_path(target).is_some() {
+                        if let Some(tier) = self.try_prove_list_index_in_bounds(
+                            target,
+                            index,
+                            env,
+                            smt_int_vars,
+                            smt_premises,
+                        ) {
+                            self.record_proved_safe_index(expr.id);
+                            self.proofs.push(ProofRecord {
+                                obligation: format!("array index in bounds 0..{} (elided)", len),
+                                tier,
+                                span: index.span,
+                            });
+                        }
                     }
                 } else if matches!(&tty, TypeExpr::Named { name, .. } if name == "List" || name == "Bytes") {
                     if let Some(lpath) = expr_simple_path(target) {

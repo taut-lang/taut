@@ -21,8 +21,9 @@ mod registry_parity_tests {
         let sync_c = std::fs::read_to_string(rt_c_dir.join("taut_sync.c")).unwrap();
         let http_c = std::fs::read_to_string(rt_c_dir.join("taut_http.c")).unwrap();
         let simd_c = std::fs::read_to_string(rt_c_dir.join("taut_simd_rt.c")).unwrap();
+        let aot_core_c = std::fs::read_to_string(rt_c_dir.join("taut_aot_core.c")).unwrap();
         let mut all_aot_c = format!(
-            "{perceus_c}\n{portable_c}\n{systems_c}\n{os_c}\n{net_c}\n{sync_c}\n{http_c}\n{simd_c}\n"
+            "{perceus_c}\n{portable_c}\n{systems_c}\n{os_c}\n{net_c}\n{sync_c}\n{http_c}\n{simd_c}\n{aot_core_c}\n"
         );
         for entry in std::fs::read_dir(&rt_dir).expect("read taut-llvm/runtime/c") {
             let p = entry.unwrap().path();
@@ -57,8 +58,12 @@ mod registry_parity_tests {
             defs
         };
         let portable_defs = collect_c_defs(&portable_c);
-        for shell_name in ["taut_aot_core.c", "taut_wasm32_rt.c", "taut_freestanding_rt.c"] {
-            let shell_src = std::fs::read_to_string(rt_dir.join(shell_name)).unwrap();
+        for (shell_name, shell_path) in [
+            ("taut_aot_core.c", rt_c_dir.join("taut_aot_core.c")),
+            ("taut_wasm32_rt.c", rt_dir.join("taut_wasm32_rt.c")),
+            ("taut_freestanding_rt.c", rt_dir.join("taut_freestanding_rt.c")),
+        ] {
+            let shell_src = std::fs::read_to_string(&shell_path).unwrap();
             for def in &portable_defs {
                 let sig = format!("int64_t {def}(");
                 assert!(

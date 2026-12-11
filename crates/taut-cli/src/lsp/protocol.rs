@@ -3,11 +3,38 @@ use std::io::{self, BufRead, Write};
 use std::path::{Path, PathBuf};
 use taut_syntax::{Program, Span};
 
+pub(super) fn line_utf16_len(line: &str) -> u32 {
+    line.encode_utf16().count() as u32
+}
+
+pub(super) fn byte_col_to_utf16_col(line: &str, byte_col: usize) -> u32 {
+    let mut clamped = byte_col.min(line.len());
+    while clamped > 0 && !line.is_char_boundary(clamped) {
+        clamped -= 1;
+    }
+    line[..clamped].encode_utf16().count() as u32
+}
+
+pub(super) fn utf16_col_to_byte_col(line: &str, utf16_col: usize) -> usize {
+    let mut u16_acc = 0usize;
+    for (byte_idx, ch) in line.char_indices() {
+        if u16_acc >= utf16_col {
+            return byte_idx;
+        }
+        u16_acc += ch.len_utf16();
+    }
+    line.len()
+}
+
 pub(super) fn offset_to_line_col(text: &str, byte_off: usize) -> (u32, u32) {
-    let clamped = byte_off.min(text.len());
+    let mut clamped = byte_off.min(text.len());
+    while clamped > 0 && !text.is_char_boundary(clamped) {
+        clamped -= 1;
+    }
     let prefix = &text[..clamped];
     let line = prefix.bytes().filter(|&b| b == b'\n').count() as u32;
-    let col = prefix.rsplit('\n').next().map(|s| s.len()).unwrap_or(0) as u32;
+    let line_prefix = prefix.rsplit('\n').next().unwrap_or("");
+    let col = line_prefix.encode_utf16().count() as u32;
     (line, col)
 }
 
@@ -22,11 +49,52 @@ pub(super) fn line_start_offset(text: &str, line: usize) -> usize {
     text.len()
 }
 
-pub(super) fn line_col_to_offset(text: &str, line: usize, col: usize) -> usize {
+pub(super) fn line_col_to_offset(text: &str, line: usize, utf16_col: usize) -> usize {
     let lstart = line_start_offset(text, line);
     let rest = &text[lstart..];
-    let line_len = rest.split('\n').next().map(|s| s.len()).unwrap_or(0);
-    (lstart + col.min(line_len)).min(text.len())
+    let line_str = rest.split('\n').next().unwrap_or("").trim_end_matches('\r');
+    let byte_col = utf16_col_to_byte_col(line_str, utf16_col);
+    (lstart + byte_col).min(text.len())
+}
+
+pub(super) fn span_line_utf16_col(text: &str, line0: usize, span_col_1based: usize) -> u32 {
+    let byte_col = span_col_1based.saturating_sub(1);
+    if let Some(line_str) = text.lines().nth(line0) {
+        byte_col_to_utf16_col(line_str, byte_col)
+    } else {
+        byte_col as u32
+    }
+}
+
+pub(super) fn span_to_lsp_range(
+    prog: &Program,
+    active_uri: &str,
+    active_text: &str,
+    span: Span,
+    fallback_utf16_len: usize,
+) -> Value {
+    let target_uri = span_file_uri(prog, span, active_uri);
+    let l0 = span.line.saturating_sub(1);
+    let len_u16 = fallback_utf16_len.max(1) as u32;
+    let c0 = if target_uri == active_uri {
+        span_line_utf16_col(active_text, l0, span.col)
+    } else if let Some(path_str) = prog.source_files.get(span.file_id as usize) {
+        if !path_str.starts_with('<') {
+            if let Ok(src) = std::fs::read_to_string(path_str) {
+                span_line_utf16_col(&src, l0, span.col)
+            } else {
+                span.col.saturating_sub(1) as u32
+            }
+        } else {
+            span.col.saturating_sub(1) as u32
+        }
+    } else {
+        span.col.saturating_sub(1) as u32
+    };
+    json!({
+        "start": { "line": l0, "character": c0 },
+        "end": { "line": l0, "character": c0 + len_u16 }
+    })
 }
 
 pub(super) fn find_word_occurrences(text: &str, word: &str) -> Vec<(u32, u32, u32)> {
@@ -34,17 +102,19 @@ pub(super) fn find_word_occurrences(text: &str, word: &str) -> Vec<(u32, u32, u3
     if word.is_empty() {
         return out;
     }
+    let word_u16_len = word.encode_utf16().count() as u32;
     for (l_idx, line) in text.lines().enumerate() {
         let bytes = line.as_bytes();
         let wlen = word.len();
         let mut i = 0usize;
         while i + wlen <= bytes.len() {
-            if &line[i..i + wlen] == word {
+            if line.is_char_boundary(i) && line.is_char_boundary(i + wlen) && &line[i..i + wlen] == word {
                 let left_ok = i == 0 || !(bytes[i - 1].is_ascii_alphanumeric() || bytes[i - 1] == b'_');
                 let right_ok = i + wlen == bytes.len()
                     || !(bytes[i + wlen].is_ascii_alphanumeric() || bytes[i + wlen] == b'_');
                 if left_ok && right_ok {
-                    out.push((l_idx as u32, i as u32, (i + wlen) as u32));
+                    let start_u16 = byte_col_to_utf16_col(line, i);
+                    out.push((l_idx as u32, start_u16, start_u16 + word_u16_len));
                     i += wlen;
                     continue;
                 }
@@ -179,11 +249,8 @@ pub(super) fn path_to_uri(path: &Path) -> String {
 }
 
 pub(super) fn span_file_uri(prog: &Program, span: Span, fallback_uri: &str) -> String {
-    if span.file_id == 0 {
-        return fallback_uri.to_string();
-    }
     if let Some(p) = prog.source_files.get(span.file_id as usize) {
-        if !p.starts_with('<') {
+        if !p.is_empty() && !p.starts_with('<') {
             return path_to_uri(Path::new(p));
         }
     }
@@ -202,17 +269,20 @@ pub(super) fn extract_text_doc_pos(params: &Value) -> Option<(String, usize, usi
     Some((uri, line, ch))
 }
 
-pub(super) fn line_prefix_before_cursor(text: &str, line: usize, ch: usize) -> String {
+pub(super) fn line_prefix_before_cursor(text: &str, line: usize, utf16_ch: usize) -> String {
     let Some(ln) = text.lines().nth(line) else {
         return String::new();
     };
-    ln.chars().take(ch).collect()
+    let byte_col = utf16_col_to_byte_col(ln, utf16_ch);
+    ln[..byte_col].to_string()
 }
 
 #[derive(Debug, Clone)]
 pub(super) struct CursorToken {
     pub(super) word: String,
     pub(super) qual_prefix: Option<String>,
+    /// Optional grandparent qualifier for 2-level chains like `ir.KirOp.Add` (`grand_prefix = Some("ir")`, `qual_prefix = Some("KirOp")`, `word = "Add"`).
+    pub(super) grand_prefix: Option<String>,
     /// Exact byte offset of the `.` immediately preceding `word`, if any (supports chained
     /// expressions like `wrap(21).describe` where `qual_prefix` is `None`).
     pub(super) dot_offset: Option<usize>,
@@ -220,13 +290,15 @@ pub(super) struct CursorToken {
     pub(super) is_string_lit: bool,
 }
 
-pub(super) fn word_at_position(text: &str, line: usize, ch: usize) -> Option<CursorToken> {
+pub(super) fn word_at_position(text: &str, line: usize, utf16_ch: usize) -> Option<CursorToken> {
     let ln = text.lines().nth(line)?;
     let chars: Vec<char> = ln.chars().collect();
     if chars.is_empty() {
         return None;
     }
-    let idx = ch.min(chars.len().saturating_sub(1));
+    let byte_pos = utf16_col_to_byte_col(ln, utf16_ch);
+    let char_pos = ln[..byte_pos].chars().count();
+    let idx = char_pos.min(chars.len().saturating_sub(1));
     let is_ident = |c: char| c.is_alphanumeric() || c == '_';
     let pivot = if is_ident(chars[idx]) {
         idx
@@ -268,7 +340,7 @@ pub(super) fn word_at_position(text: &str, line: usize, ch: usize) -> Option<Cur
         }
     }
     let is_attr = !in_str && attr_start > 0 && chars[attr_start - 1] == '@';
-    let (word, qual_prefix) = if is_attr {
+    let (word, qual_prefix, grand_prefix) = if is_attr {
         let mut attr_end = end;
         while attr_end + 1 < chars.len() && chars[attr_end] == '.' && is_ident(chars[attr_end + 1]) {
             attr_end += 1;
@@ -276,22 +348,36 @@ pub(super) fn word_at_position(text: &str, line: usize, ch: usize) -> Option<Cur
                 attr_end += 1;
             }
         }
-        (chars[attr_start..attr_end].iter().collect(), None)
+        (chars[attr_start..attr_end].iter().collect(), None, None)
     } else {
-        let qual_prefix = if !in_str && start >= 2 && chars[start - 1] == '.' {
+        let (qual_prefix, grand_prefix) = if !in_str && start >= 2 && chars[start - 1] == '.' {
             let mut pstart = start - 1;
             while pstart > 0 && is_ident(chars[pstart - 1]) {
                 pstart -= 1;
             }
             if pstart < start - 1 {
-                Some(chars[pstart..start - 1].iter().collect())
+                let qp: String = chars[pstart..start - 1].iter().collect();
+                let gp = if pstart >= 2 && chars[pstart - 1] == '.' {
+                    let mut gstart = pstart - 1;
+                    while gstart > 0 && is_ident(chars[gstart - 1]) {
+                        gstart -= 1;
+                    }
+                    if gstart < pstart - 1 {
+                        Some(chars[gstart..pstart - 1].iter().collect())
+                    } else {
+                        None
+                    }
+                } else {
+                    None
+                };
+                (Some(qp), gp)
             } else {
-                None
+                (None, None)
             }
         } else {
-            None
+            (None, None)
         };
-        (word, qual_prefix)
+        (word, qual_prefix, grand_prefix)
     };
     let dot_offset = if !is_attr && !in_str && start >= 1 && chars[start - 1] == '.' {
         let lstart = line_start_offset(text, line);
@@ -303,6 +389,7 @@ pub(super) fn word_at_position(text: &str, line: usize, ch: usize) -> Option<Cur
     Some(CursorToken {
         word,
         qual_prefix,
+        grand_prefix,
         dot_offset,
         is_attr,
         is_string_lit: in_str,

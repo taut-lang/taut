@@ -247,6 +247,7 @@ pub fn program_signature_hash(prog: &Program) -> String {
                 is_pub_pkg,
                 abi,
                 name,
+                c_symbol,
                 params,
                 ret_ty,
                 is_variadic,
@@ -254,8 +255,8 @@ pub fn program_signature_hash(prog: &Program) -> String {
                 span: _,
             }) => {
                 sig_buf.push_str(&format!(
-                    "ext:{}:{}:{}:{}:{}:{:?}:{:?}:{:?}:{:?}\n",
-                    is_pub, is_pub_pkg, abi, name, is_variadic, link_lib, attrs, params, ret_ty
+                    "ext:{}:{}:{}:{}:{:?}:{}:{:?}:{:?}:{:?}:{:?}\n",
+                    is_pub, is_pub_pkg, abi, name, c_symbol, is_variadic, link_lib, attrs, params, ret_ty
                 ));
             }
             Item::Const(taut_syntax::ConstDecl {

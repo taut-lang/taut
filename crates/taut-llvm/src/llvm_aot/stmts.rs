@@ -739,6 +739,11 @@ impl<'a> LlvmFnGen<'a> {
                     let _ = self.lower_block(body, false, None)?;
                 }
                 Stmt::Return { value, .. } => {
+                    if let Some(e) = value {
+                        if self.try_emit_musttail_call_ret(e)? {
+                            break;
+                        }
+                    }
                     if let Some((sret_ptr, sret_lay)) = self.sret_out.clone() {
                         if let Some(e) = value {
                             self.emit_eval_pod_into_fields_ptr(e, &sret_ptr, &sret_lay)?;

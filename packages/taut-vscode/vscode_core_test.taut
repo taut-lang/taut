@@ -1,0 +1,45 @@
+// Formal + Runtime Unit Tests for `packages/taut-vscode/vscode_core.taut`.
+
+@test
+fn test_shell_quote_and_commands() {
+    assert is_safe_shell_byte(97, 0) == 1
+    assert is_safe_shell_byte(32, 0) == 0
+    assert shell_quote("simple/path.taut", 0) == "simple/path.taut"
+    assert shell_quote("dir with space/a'b.taut", 0) == "'dir with space/a'\\''b.taut'"
+    assert shell_quote("dir with space/a.taut", 1) == "\"dir with space/a.taut\""
+    assert shell_quote("", 0) == "''"
+
+    let rc = build_run_command("taut", "/tmp/my app.taut", "kova", 0)
+    assert rc == "taut run '/tmp/my app.taut' --backend kova"
+
+    let tc = build_test_command("taut", "/tmp/a_test.taut", "test_one", "auto", 1, 0)
+    assert tc == "taut test /tmp/a_test.taut --filter test_one --exact"
+    assert is_test_filename("/tmp/a_test.taut") == 1
+    assert is_test_filename("/tmp/main.taut") == 0
+}
+
+@test
+fn test_classify_and_parse_test_lines() {
+    let ok_line = "  test math_add ... ok (1.25ms, live=0)"
+    assert classify_test_line(ok_line) == 1
+    assert extract_test_name(ok_line) == "math_add"
+    assert extract_test_duration_us(ok_line) == 1250
+
+    let fail_line = "  test math_fail ... FAILED (assertion failed at line 42)"
+    assert classify_test_line(fail_line) == 2
+    assert extract_test_name(fail_line) == "math_fail"
+    assert extract_failure_reason(fail_line) == "assertion failed at line 42"
+
+    assert classify_test_line("test result: FAILED. 1 passed; 1 failed") == 3
+    assert classify_test_line("    expected 10, got 9") == 4
+    assert classify_test_line("FAIL-CLOSED: E0201 undefined symbol") == 5
+    assert classify_test_line("error[V1001]: counterexample found") == 5
+    assert classify_test_line("running 2 tests") == 0
+}
+
+@test
+fn test_discover_tests_tsv() {
+    let src = "// @test fn commented_out() {}\n@test fn inline_t() {}\n\n@test\n@verify.checkfree\npub pure fn multi_line_t() {}\n\npub test fn kw_test() {}\n"
+    let tsv = discover_tests_tsv(src)
+    assert tsv == "inline_t\t1\t9\t22\nmulti_line_t\t5\t12\t29\nkw_test\t7\t12\t24"
+}

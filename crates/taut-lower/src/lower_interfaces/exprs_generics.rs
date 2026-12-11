@@ -95,6 +95,9 @@ impl LowerCtx {
                 for f in &mut spec.fields {
                     let st = subst_type(&f.ty, &subst);
                     f.ty = self.rewrite_generic_record_ty(&st);
+                    if let Some(def) = &mut f.default {
+                        *def = subst_expr_types(def, &subst);
+                    }
                 }
                 self.records.insert(mono_name.clone(), spec.clone());
                 self.mono_records.push(spec);

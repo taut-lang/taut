@@ -1,43 +1,11 @@
-const TAUT_AOT_CORE_EXT_C: &str = include_str!("../runtime/c/taut_aot_core.c");
-
-/// Composes the complete LLVM AOT core C runtime by prepending the single shared
-/// C11 Perceus core (`taut_rt_src::PERCEUS_CORE_C_SRC`) and portable text/float core
-/// (`taut_rt_src::PORTABLE_CORE_C_SRC` with `TAUT_PORTABLE_TEXT`) before AOT extensions.
+/// Composes the complete LLVM AOT core C runtime (delegating to single-source `taut_rt_src`).
 pub(crate) fn taut_aot_runtime_c() -> &'static str {
-    static COMBINED: std::sync::OnceLock<String> = std::sync::OnceLock::new();
-    COMBINED.get_or_init(|| {
-        let rt_core_h = taut_rt_src::RT_CORE_GEN_H_SRC;
-        let core = taut_rt_src::PERCEUS_CORE_C_SRC;
-        let portable = taut_rt_src::PORTABLE_CORE_C_SRC;
-        let mut s = String::with_capacity(
-            rt_core_h.len() + core.len() + portable.len() + TAUT_AOT_CORE_EXT_C.len() + 112,
-        );
-        s.push_str(rt_core_h);
-        s.push('\n');
-        s.push_str(core);
-        s.push_str("\n#define TAUT_PORTABLE_TEXT 1\n");
-        s.push_str(portable);
-        s.push_str("\n#undef TAUT_PORTABLE_TEXT\n");
-        s.push_str(TAUT_AOT_CORE_EXT_C);
-        s
-    })
+    taut_rt_src::taut_aot_runtime_c()
 }
 
-/// Composes the Perceus core + AOT extensions WITHOUT `TAUT_PORTABLE_TEXT` (~635 LOC smaller)
-/// for heap/list/record programs that do not call portable text/float-formatting/TautBuf ops.
+/// Composes the Perceus core + AOT extensions WITHOUT `TAUT_PORTABLE_TEXT`.
 pub(crate) fn taut_aot_runtime_core_only_c() -> &'static str {
-    static COMBINED: std::sync::OnceLock<String> = std::sync::OnceLock::new();
-    COMBINED.get_or_init(|| {
-        let rt_core_h = taut_rt_src::RT_CORE_GEN_H_SRC;
-        let core = taut_rt_src::PERCEUS_CORE_C_SRC;
-        let mut s = String::with_capacity(rt_core_h.len() + core.len() + TAUT_AOT_CORE_EXT_C.len() + 32);
-        s.push_str(rt_core_h);
-        s.push('\n');
-        s.push_str(core);
-        s.push('\n');
-        s.push_str(TAUT_AOT_CORE_EXT_C);
-        s
-    })
+    taut_rt_src::taut_aot_runtime_core_only_c()
 }
 
 /// Ultra-minimal ~75-line C11 runtime for pure scalar/static-text executables with zero heap/RC,

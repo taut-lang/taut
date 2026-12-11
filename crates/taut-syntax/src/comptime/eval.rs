@@ -388,6 +388,15 @@ impl<'a> Evaluator<'a> {
             }
             ExprKind::RecordLit { name, fields, .. } => {
                 let mut m = BTreeMap::new();
+                if let Some(rd) = self.ctx.lookup_record(name) {
+                    for fd in &rd.fields {
+                        if let Some(def_e) = &fd.default {
+                            if !fields.iter().any(|(k, _)| k == &fd.name) {
+                                m.insert(fd.name.clone(), self.eval_expr_env(def_e, env)?);
+                            }
+                        }
+                    }
+                }
                 for (k, v) in fields {
                     m.insert(k.clone(), self.eval_expr_env(v, env)?);
                 }
@@ -416,11 +425,16 @@ impl<'a> Evaluator<'a> {
                 })
             }
             ExprKind::Field { target, field } => {
-                if let ExprKind::Ident(ename) = &target.kind {
-                    if let Some(ed) = self.ctx.enums.get(ename) {
+                let enum_target_name = match &target.kind {
+                    ExprKind::Ident(ename) => Some(ename.as_str()),
+                    ExprKind::Field { field: ename, .. } => Some(ename.as_str()),
+                    _ => None,
+                };
+                if let Some(ename) = enum_target_name {
+                    if let Some(ed) = self.ctx.lookup_enum(ename) {
                         if ed.variants.iter().any(|v| v.name == *field) {
                             return Ok(CtVal::Enum {
-                                name: ename.clone(),
+                                name: ed.name.clone(),
                                 variant: field.clone(),
                                 payload: Vec::new(),
                             });
@@ -494,8 +508,27 @@ impl<'a> Evaluator<'a> {
                 let v = self.eval_expr_env(inner, env)?;
                 match (&v, ty.display_name().as_str()) {
                     (CtVal::Int(n), "Float" | "Float64" | "Float32") => Ok(CtVal::Float(*n as f64)),
-                    (CtVal::Float(x), "Int" | "Int64" | "Int32" | "UInt8" | "UInt32" | "UInt64" | "USize") => {
-                        Ok(CtVal::Int(*x as i64))
+                    (
+                        CtVal::Float(x),
+                        "Int" | "Int64" | "Int32" | "Int16" | "Int8" | "ISize"
+                        | "UInt8" | "UInt16" | "UInt32" | "UInt64" | "USize",
+                    ) => Ok(CtVal::Int(*x as i64)),
+                    (
+                        CtVal::Enum {
+                            name,
+                            variant,
+                            payload,
+                        },
+                        "Int" | "Int64" | "Int32" | "Int16" | "Int8" | "ISize"
+                        | "UInt8" | "UInt16" | "UInt32" | "UInt64" | "USize",
+                    ) if payload.is_empty() => {
+                        if let Some(ed) = self.ctx.lookup_enum(name)
+                            && let Some(d) = self.ctx.enum_variant_discriminant(ed, variant)
+                        {
+                            Ok(CtVal::Int(d))
+                        } else {
+                            Ok(v)
+                        }
                     }
                     _ => Ok(v),
                 }
@@ -957,20 +990,15 @@ impl<'a> Evaluator<'a> {
                             "comptime for inside quote expects List".into(),
                         ));
                     };
-                    let prev = env.get(binding).cloned();
                     for x in xs {
-                        env.insert(binding.clone(), x);
-                        let sub = self.splice_quoted_block(body, env)?;
+                        let mut child = env.clone();
+                        bind_comptime_for_pattern(&mut child, binding, x)?;
+                        let sub = self.splice_quoted_block(body, &mut child)?;
                         stmts.extend(sub.stmts);
                         if let Some(t) = sub.tail {
                             let sp = t.span;
                             stmts.push(Stmt::Expr { expr: *t, is_discard: false, span: sp });
                         }
-                    }
-                    if let Some(p) = prev {
-                        env.insert(binding.clone(), p);
-                    } else {
-                        env.remove(binding);
                     }
                 }
                 Stmt::Expr {
@@ -1409,17 +1437,42 @@ pub(super) fn ctval_eq(a: &CtVal, b: &CtVal) -> bool {
             x.len() == y.len() && x.iter().zip(y.iter()).all(|(u, v)| ctval_eq(u, v))
         }
         (
+            CtVal::Record {
+                name: n1,
+                fields: f1,
+            },
+            CtVal::Record {
+                name: n2,
+                fields: f2,
+            },
+        ) => {
+            let l1 = n1.rsplit('.').next().unwrap_or(n1);
+            let l2 = n2.rsplit('.').next().unwrap_or(n2);
+            l1 == l2
+                && f1.len() == f2.len()
+                && f1
+                    .iter()
+                    .all(|(k, v1)| f2.get(k).is_some_and(|v2| ctval_eq(v1, v2)))
+        }
+        (
             CtVal::Enum {
+                name: n1,
                 variant: v1,
                 payload: p1,
-                ..
             },
             CtVal::Enum {
+                name: n2,
                 variant: v2,
                 payload: p2,
-                ..
             },
-        ) => v1 == v2 && p1.len() == p2.len() && p1.iter().zip(p2.iter()).all(|(u, v)| ctval_eq(u, v)),
+        ) => {
+            let l1 = n1.rsplit('.').next().unwrap_or(n1);
+            let l2 = n2.rsplit('.').next().unwrap_or(n2);
+            (l1.is_empty() || l2.is_empty() || l1 == l2)
+                && v1 == v2
+                && p1.len() == p2.len()
+                && p1.iter().zip(p2.iter()).all(|(u, v)| ctval_eq(u, v))
+        }
         _ => false,
     }
 }
@@ -1540,10 +1593,33 @@ pub(super) fn ctval_to_ast_expr(val: &CtVal, span: Span) -> Result<Expr, String>
             }
         }
         CtVal::Enum {
-            variant, payload, ..
+            name,
+            variant,
+            payload,
         } => {
+            let use_bare = name.is_empty() || name == "Option" || name == "Result";
+            let ctor_expr = if use_bare {
+                Expr {
+                    kind: ExprKind::Ident(variant.clone()),
+                    span,
+                    id: Default::default(),
+                }
+            } else {
+                Expr {
+                    kind: ExprKind::Field {
+                        target: Box::new(Expr {
+                            kind: ExprKind::Ident(name.clone()),
+                            span,
+                            id: Default::default(),
+                        }),
+                        field: variant.clone(),
+                    },
+                    span,
+                    id: Default::default(),
+                }
+            };
             if payload.is_empty() {
-                ExprKind::Ident(variant.clone())
+                ctor_expr.kind
             } else {
                 let mut args = Vec::with_capacity(payload.len());
                 for p in payload {
@@ -1553,10 +1629,7 @@ pub(super) fn ctval_to_ast_expr(val: &CtVal, span: Span) -> Result<Expr, String>
                     });
                 }
                 ExprKind::Call {
-                    callee: Box::new(Expr {
-                        kind: ExprKind::Ident(variant.clone()),
-                        span,
-                     id: Default::default() }),
+                    callee: Box::new(ctor_expr),
                     args,
                 }
             }
@@ -1731,11 +1804,42 @@ pub(super) fn ctval_to_ast_pattern(val: &CtVal, span: Span) -> Result<Pattern, S
             name,
             variant,
             payload,
-        } if payload.is_empty() => Ok(Pattern::Variant {
-            name: format!("{}.{}", name, variant),
-            binding: None,
-            span,
-        }),
+        } => {
+            let full = if name.is_empty() || name == "Option" || name == "Result" {
+                variant.clone()
+            } else {
+                format!("{}.{}", name, variant)
+            };
+            if payload.is_empty() {
+                Ok(Pattern::Variant {
+                    name: full,
+                    binding: None,
+                    span,
+                })
+            } else {
+                let mut pats = Vec::with_capacity(payload.len());
+                for p in payload {
+                    pats.push(ctval_to_ast_pattern(p, span)?);
+                }
+                Ok(Pattern::VariantMulti {
+                    name: full,
+                    patterns: pats,
+                    span,
+                })
+            }
+        }
+        CtVal::Record { name, fields } => {
+            let mut pfields = Vec::with_capacity(fields.len());
+            for (k, v) in fields {
+                pfields.push((k.clone(), ctval_to_ast_pattern(v, span)?));
+            }
+            Ok(Pattern::Record {
+                name: name.clone(),
+                fields: pfields,
+                has_rest: false,
+                span,
+            })
+        }
         CtVal::Tuple(elems) => {
             let mut pats = Vec::with_capacity(elems.len());
             for e in elems {

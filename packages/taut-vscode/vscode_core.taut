@@ -1,0 +1,451 @@
+// Taut VS Code Extension — Formally Verified Pure-Taut Wasm32 Core
+//
+// Compiled via `taut build --target wasm32 --opt O2 -o editors/vscode/taut_vscode_core.wasm packages/taut-vscode/vscode_core.taut`
+// and executed directly inside VS Code's Node extension host via built-in `WebAssembly` with zero npm dependencies
+// and Perceus `live_objects == 0` deterministic memory management.
+
+import std.text
+
+pure fn find_idx(s Text, needle Text) Int {
+    match s.find(needle) {
+        Some(pos) => pos
+        None => -1
+    }
+}
+
+/// Byte-level shell-safety classifier (POSIX when `is_win == 0`, Windows when `is_win == 1`).
+pub pure fn is_safe_shell_byte(b Int, is_win Int) Int
+    requires 0 <= b && b <= 255
+    requires 0 <= is_win && is_win <= 1
+    ensures result == 0 || result == 1
+{
+    let is_upper = b >= 65 && b <= 90
+    let is_lower = b >= 97 && b <= 122
+    let is_digit = b >= 48 && b <= 57
+    let is_common = b == 95 || b == 46 || b == 47 || b == 58 || b == 61 || b == 45
+    if is_upper || is_lower || is_digit || is_common {
+        1
+    } else if is_win == 1 && b == 92 {
+        1
+    } else if is_win == 0 && b == 64 {
+        1
+    } else {
+        0
+    }
+}
+
+/// Returns `1` iff `arg` requires shell quoting on the target platform.
+pub pure fn needs_shell_quote(arg Text, is_win Int) Int
+    requires 0 <= is_win && is_win <= 1
+    ensures result == 0 || result == 1
+{
+    let n = len(arg)
+    if n == 0 {
+        return 1
+    }
+    var i = 0
+    while i < n
+        invariant 0 <= i && i <= n
+    {
+        let b = arg.byte_at(i)
+        if b < 0 || b > 255 || is_safe_shell_byte(b, is_win) == 0 {
+            return 1
+        }
+        i += 1
+    }
+    0
+}
+
+/// Shell-quotes a single CLI argument for POSIX (`is_win == 0`) or Windows (`is_win == 1`).
+pub pure fn shell_quote(arg Text, is_win Int) Text
+    requires 0 <= is_win && is_win <= 1
+{
+    if needs_shell_quote(arg, is_win) == 0 {
+        return arg
+    }
+    if is_win == 1 {
+        let escaped = arg.replace_all("\"", "\\\"")
+        "\"" ++ escaped ++ "\""
+    } else {
+        let escaped = arg.replace_all("'", "'\\''")
+        "'" ++ escaped ++ "'"
+    }
+}
+
+/// Builds a shell-safe `taut run <file> [--backend <backend>]` command string.
+pub pure fn build_run_command(taut_bin Text, file_path Text, backend Text, is_win Int) Text
+    requires 0 <= is_win && is_win <= 1
+{
+    var cmd = shell_quote(taut_bin, is_win) ++ " run " ++ shell_quote(file_path, is_win)
+    if len(backend) > 0 && backend != "auto" {
+        cmd = cmd ++ " --backend " ++ shell_quote(backend, is_win)
+    }
+    cmd
+}
+
+/// Builds a shell-safe `taut test <file> [--filter <name> [--exact]] [--backend <backend>]` command string.
+pub pure fn build_test_command(
+    taut_bin Text,
+    file_path Text,
+    test_name Text,
+    backend Text,
+    exact Int,
+    is_win Int,
+) Text
+    requires 0 <= exact && exact <= 1
+    requires 0 <= is_win && is_win <= 1
+{
+    var cmd = shell_quote(taut_bin, is_win) ++ " test " ++ shell_quote(file_path, is_win)
+    if len(test_name) > 0 {
+        cmd = cmd ++ " --filter " ++ shell_quote(test_name, is_win)
+        if exact == 1 {
+            cmd = cmd ++ " --exact"
+        }
+    }
+    if len(backend) > 0 && backend != "auto" {
+        cmd = cmd ++ " --backend " ++ shell_quote(backend, is_win)
+    }
+    cmd
+}
+
+/// Returns `1` iff `file_path` ends with `_test.taut`.
+pub pure fn is_test_filename(file_path Text) Int
+    ensures result == 0 || result == 1
+{
+    if file_path.ends_with("_test.taut") { 1 } else { 0 }
+}
+
+pure fn count_leading_spaces(s Text) Int
+    ensures 0 <= result && result <= len(s)
+{
+    let n = len(s)
+    var i = 0
+    while i < n
+        invariant 0 <= i && i <= n
+    {
+        let b = s.byte_at(i)
+        if b == 32 || b == 9 {
+            i += 1
+        } else {
+            return i
+        }
+    }
+    i
+}
+
+pure fn is_ident_start_byte(b Int) Int
+    requires 0 <= b && b <= 255
+    ensures result == 0 || result == 1
+{
+    if (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || b == 95 { 1 } else { 0 }
+}
+
+pure fn is_ident_cont_byte(b Int) Int
+    requires 0 <= b && b <= 255
+    ensures result == 0 || result == 1
+{
+    if is_ident_start_byte(b) == 1 || (b >= 48 && b <= 57) { 1 } else { 0 }
+}
+
+/// Classifies a single line of `taut test` output:
+/// - `0`: neutral / ignored
+/// - `1`: passing test (`test <name> ... ok`)
+/// - `2`: failing test (`test <name> ... FAILED`)
+/// - `3`: summary line (`test result: ...`)
+/// - `4`: indented failure detail line (`    <non-space>...`)
+/// - `5`: global verification / compiler error (`FAIL-CLOSED:`, `FAIL \``, `error[`, `error:`)
+pub pure fn classify_test_line(line Text) Int
+    ensures 0 <= result && result <= 5
+{
+    let n = len(line)
+    if n == 0 {
+        return 0
+    }
+    let lead = count_leading_spaces(line)
+    let trimmed = line.trim()
+    let tlen = len(trimmed)
+    if tlen == 0 {
+        return 0
+    }
+    if trimmed.starts_with("test result:") {
+        return 3
+    }
+    if trimmed.starts_with("test ") && tlen >= 5 {
+        let rest = trimmed.slice(5, tlen)
+        let rlen = len(rest)
+        let sep = find_idx(rest, " ... ")
+        if sep > 0 {
+            let status_start = sep + 5
+            if status_start <= rlen {
+                let status = rest.slice(status_start, rlen)
+                if status.starts_with("ok") {
+                    return 1
+                }
+                if status.starts_with("FAILED") {
+                    return 2
+                }
+            }
+        }
+    }
+    if line.starts_with("FAIL-CLOSED:")
+        || line.starts_with("FAIL `")
+        || trimmed.starts_with("error[")
+        || line.starts_with("error:")
+    {
+        return 5
+    }
+    if lead >= 4 {
+        return 4
+    }
+    0
+}
+
+/// Extracts `<name>` from a `test <name> ... ok` or `test <name> ... FAILED` line.
+pub pure fn extract_test_name(line Text) Text {
+    let trimmed = line.trim()
+    let tlen = len(trimmed)
+    if !trimmed.starts_with("test ") || tlen < 5 {
+        return ""
+    }
+    let rest = trimmed.slice(5, tlen)
+    let sep = find_idx(rest, " ... ")
+    if sep <= 0 || sep > len(rest) {
+        return ""
+    }
+    rest.slice(0, sep).trim()
+}
+
+/// Extracts the parenthesized failure detail from `test <name> ... FAILED (reason)`.
+pub pure fn extract_failure_reason(line Text) Text {
+    let trimmed = line.trim()
+    let tlen = len(trimmed)
+    let fidx = find_idx(trimmed, " ... FAILED")
+    if fidx < 0 {
+        return "Test failed"
+    }
+    let after_start = fidx + 11
+    if after_start >= tlen {
+        return "Test failed"
+    }
+    let tail = trimmed.slice(after_start, tlen).trim()
+    let tail_len = len(tail)
+    let open_p = find_idx(tail, "(")
+    if open_p < 0 {
+        return "Test failed"
+    }
+    let inner_start = open_p + 1
+    if inner_start >= tail_len {
+        return "Test failed"
+    }
+    let inner_end = if tail.byte_at(tail_len - 1) == 41 { tail_len - 1 } else { tail_len }
+    if inner_end <= inner_start || inner_end > tail_len {
+        return "Test failed"
+    }
+    let msg = tail.slice(inner_start, inner_end).trim()
+    if len(msg) == 0 { "Test failed" } else { msg }
+}
+
+/// Extracts duration in microseconds (`0..=3600000000`) from `... ok (12.34ms ...)`.
+pub pure fn extract_test_duration_us(line Text) Int
+    ensures 0 <= result && result <= 3600000000
+{
+    let ok_idx = find_idx(line, " ... ok")
+    if ok_idx < 0 {
+        return 0
+    }
+    let tail_start = ok_idx + 7
+    let n = len(line)
+    if tail_start >= n {
+        return 0
+    }
+    let tail = line.slice(tail_start, n)
+    let lp = find_idx(tail, "(")
+    if lp < 0 {
+        return 0
+    }
+    let ms_idx = find_idx(tail, "ms")
+    let num_start = lp + 1
+    if ms_idx <= num_start || ms_idx > len(tail) {
+        return 0
+    }
+    let num_s = tail.slice(num_start, ms_idx).trim()
+    let m = len(num_s)
+    if m == 0 {
+        return 0
+    }
+    var int_part = 0
+    var frac_part = 0
+    var frac_digits = 0
+    var seen_dot = false
+    var i = 0
+    while i < m
+        invariant 0 <= i && i <= m
+        invariant 0 <= int_part && int_part <= 3600000
+        invariant 0 <= frac_digits && frac_digits <= 3
+        invariant 0 <= frac_part && frac_part <= 999
+    {
+        let b = num_s.byte_at(i)
+        if b == 46 {
+            if seen_dot {
+                return 0
+            }
+            seen_dot = true
+        } else if b >= 48 && b <= 57 {
+            let d = b - 48
+            if !seen_dot {
+                if int_part < 360000 {
+                    int_part = int_part * 10 + d
+                } else {
+                    int_part = 3600000
+                }
+            } else if frac_digits < 3 {
+                let next_f = frac_part * 10 + d
+                frac_part = if next_f <= 999 { next_f } else { 999 }
+                frac_digits += 1
+            }
+        } else {
+            return 0
+        }
+        i += 1
+    }
+    var scaled_frac = frac_part
+    if frac_digits == 1 {
+        let sf = frac_part * 100
+        scaled_frac = if sf <= 999 { sf } else { 999 }
+    } else if frac_digits == 2 {
+        let sf = frac_part * 10
+        scaled_frac = if sf <= 999 { sf } else { 999 }
+    }
+    let total = int_part * 1000 + scaled_frac
+    if total > 3600000000 { 3600000000 } else { total }
+}
+
+pure fn extract_fn_name_after_kw(line Text, from_idx Int) Text {
+    let n = len(line)
+    if from_idx < 0 || from_idx >= n {
+        return ""
+    }
+    let tail = line.slice(from_idx, n)
+    let fn_pos = find_idx(tail, "fn ")
+    if fn_pos < 0 {
+        return ""
+    }
+    if fn_pos > 0 {
+        let prev = tail.byte_at(fn_pos - 1)
+        if prev >= 0 && prev <= 255 && is_ident_cont_byte(prev) == 1 {
+            return ""
+        }
+    }
+    var pos = from_idx + fn_pos + 3
+    if pos > n {
+        return ""
+    }
+    while pos < n && (line.byte_at(pos) == 32 || line.byte_at(pos) == 9)
+        invariant 0 <= pos && pos <= n
+    {
+        pos += 1
+    }
+    if pos >= n {
+        return ""
+    }
+    let first = line.byte_at(pos)
+    if first < 0 || first > 255 || is_ident_start_byte(first) == 0 {
+        return ""
+    }
+    let start = pos
+    pos += 1
+    while pos < n
+        invariant 0 <= start && start < pos && pos <= n
+    {
+        let b = line.byte_at(pos)
+        if b >= 0 && b <= 255 && is_ident_cont_byte(b) == 1 {
+            pos += 1
+        } else {
+            break
+        }
+    }
+    let end_name = pos
+    while pos < n && (line.byte_at(pos) == 32 || line.byte_at(pos) == 9)
+        invariant end_name <= pos && pos <= n
+    {
+        pos += 1
+    }
+    if pos < n && line.byte_at(pos) == 40 && 0 <= start && start <= end_name && end_name <= n {
+        line.slice(start, end_name)
+    } else {
+        ""
+    }
+}
+
+pure fn has_standalone_test_kw(trimmed Text) Bool {
+    if trimmed.starts_with("test ") {
+        return true
+    }
+    if trimmed.contains(" test ") {
+        let idx = find_idx(trimmed, " test ")
+        let fn_idx = find_idx(trimmed, "fn ")
+        return idx >= 0 && fn_idx > idx
+    }
+    false
+}
+
+/// Discovers `@test fn ...` / `@test\nfn ...` / `test fn ...` declarations in `source`
+/// and returns compact newline-separated records `<name>\t<line>\t<col>\t<line_len>`.
+pub pure fn discover_tests_tsv(source Text) Text {
+    let lines = source.split("\n")
+    let num_lines = len(lines)
+    var out = ""
+    var pending_test = false
+    var i = 0
+    while i < num_lines
+        invariant 0 <= i && i <= num_lines
+    {
+        let raw_line = lines[i]
+        let rlen = len(raw_line)
+        let line = if raw_line.ends_with("\r") && rlen > 0 {
+            raw_line.slice(0, rlen - 1)
+        } else {
+            raw_line
+        }
+        let trimmed = line.trim()
+        let tlen = len(trimmed)
+        if tlen > 0 && !trimmed.starts_with("//") {
+            let mut_handled = if trimmed.starts_with("@test") {
+                let after_at = if tlen > 5 { trimmed.byte_at(5) } else { 32 }
+                if after_at < 0 || after_at > 255 || is_ident_cont_byte(after_at) == 0 {
+                    let inline_name = extract_fn_name_after_kw(line, 0)
+                    if len(inline_name) > 0 {
+                        let col = find_idx(line, inline_name)
+                        let row = f"{inline_name}\t{i}\t{col}\t{len(line)}"
+                        out = if len(out) == 0 { row } else { out ++ "\n" ++ row }
+                        pending_test = false
+                    } else {
+                        pending_test = true
+                    }
+                    true
+                } else {
+                    false
+                }
+            } else {
+                false
+            }
+            if !mut_handled && !trimmed.starts_with("@") {
+                if has_standalone_test_kw(trimmed) || pending_test {
+                    let nm = extract_fn_name_after_kw(line, 0)
+                    if len(nm) > 0 {
+                        let col = find_idx(line, nm)
+                        let row = f"{nm}\t{i}\t{col}\t{len(line)}"
+                        out = if len(out) == 0 { row } else { out ++ "\n" ++ row }
+                    }
+                    pending_test = false
+                }
+            }
+        }
+        i += 1
+    }
+    out
+}
+
+pub fn main() Int {
+    0
+}

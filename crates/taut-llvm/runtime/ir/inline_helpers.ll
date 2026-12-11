@@ -217,7 +217,7 @@ chk:
   %ok = icmp ult i64 %len, %cap
   br i1 %ok, label %fast, label %slow
 fast:
-  %dp = load ptr, ptr %bp, align 8
+  %dp = load ptr, ptr %bp, align 4
   %dst = getelementptr inbounds i8, ptr %dp, i64 %len
   %b8 = trunc i64 %byte_val to i8
   store i8 %b8, ptr %dst, align 1
@@ -342,7 +342,7 @@ chk_cap:
   %ok = icmp ule i64 %nlen, %cap
   br i1 %ok, label %fast, label %slow
 fast:
-  %dp = load ptr, ptr %bp, align 8
+  %dp = load ptr, ptr %bp, align 4
   %dst = getelementptr inbounds i8, ptr %dp, i64 %len
   %src = getelementptr inbounds i8, ptr %sobj, i64 40
   call void @llvm.memcpy.p0.p0.i64(ptr %dst, ptr %src, i64 %n, i1 false)
@@ -384,7 +384,7 @@ chk_cap:
   %ok = icmp ule i64 %nlen, %cap
   br i1 %ok, label %fast, label %slow
 fast:
-  %dp = load ptr, ptr %bp, align 8
+  %dp = load ptr, ptr %bp, align 4
   %dst = getelementptr inbounds i8, ptr %dp, i64 %len
   %base = getelementptr inbounds i8, ptr %sobj, i64 40
   %src = getelementptr inbounds i8, ptr %base, i64 %start

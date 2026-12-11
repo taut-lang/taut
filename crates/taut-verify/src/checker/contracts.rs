@@ -6,7 +6,21 @@ impl CheckerCtx {
     /// so L0 & SMT `ensures` / `let` / `assign` checks see all `result.field == base.field` equalities.
     pub(super) fn unwrap_record_lit_or_update(&self, te: &Expr) -> Option<(String, Vec<(String, Expr)>)> {
         match &te.kind {
-            ExprKind::RecordLit { name, fields, .. } => Some((name.clone(), fields.clone())),
+            ExprKind::RecordLit { name, fields, .. } => {
+                let mut out = fields.clone();
+                if let Some(rec) = self.records.get(name) {
+                    let provided: BTreeSet<&str> =
+                        fields.iter().map(|(k, _)| k.as_str()).collect();
+                    for fd in &rec.fields {
+                        if !provided.contains(fd.name.as_str())
+                            && let Some(def) = &fd.default
+                        {
+                            out.push((fd.name.clone(), def.clone()));
+                        }
+                    }
+                }
+                Some((name.clone(), out))
+            }
             ExprKind::RecordUpdate { name, base, fields, .. } => {
                 let mut out = fields.clone();
                 if let Some(rec) = self.records.get(name) {
@@ -163,6 +177,16 @@ impl CheckerCtx {
                                 check_env.record_product_lb(rlk.clone(), a, b);
                             }
                         }
+                    } else if let ExprKind::List(elems) = &fexpr.kind {
+                        let n = elems.len() as i128;
+                        let rlk = format!("__len__{}__{}", ret_sym, fname);
+                        check_env.set_int(rlk, AbsInt::exact(n));
+                        check_env.set_int(format!("len({}.{})", ret_sym, fname), AbsInt::exact(n));
+                    } else if let ExprKind::ArrayRepeat { len, .. } = &fexpr.kind {
+                        let n = *len as i128;
+                        let rlk = format!("__len__{}__{}", ret_sym, fname);
+                        check_env.set_int(rlk, AbsInt::exact(n));
+                        check_env.set_int(format!("len({}.{})", ret_sym, fname), AbsInt::exact(n));
                     }
                 }
             } else if let ExprKind::Tuple(elems) = &te.kind {
@@ -186,9 +210,12 @@ impl CheckerCtx {
                     check_env.diffs.insert((st, rt), 0);
                 }
             } else {
-                // Propagate symbolic length `__len__<ret_sym>` for direct List/Text/Bytes returns!
+                // Propagate symbolic length `__len__<ret_sym>` for direct List/Text/Bytes/Array returns!
                 let rlk = format!("__len__{}", ret_sym);
                 match &te.kind {
+                    ExprKind::ArrayRepeat { len, .. } => {
+                        check_env.set_int(rlk, AbsInt::exact(*len as i128));
+                    }
                     ExprKind::List(elems) => {
                         check_env.set_int(rlk, AbsInt::exact(elems.len() as i128));
                     }
@@ -344,6 +371,14 @@ impl CheckerCtx {
                         q.declare_int(rlk.clone());
                         q.declare_int(slk.clone());
                         q.premises.push(format!("(= {} {})", rlk, slk));
+                    } else if let ExprKind::List(elems) = &fexpr.kind {
+                        let rlk = format!("__len__{}__{}", ret_sym, fname);
+                        q.declare_int(rlk.clone());
+                        q.premises.push(format!("(= {} {})", rlk, elems.len()));
+                    } else if let ExprKind::ArrayRepeat { len, .. } = &fexpr.kind {
+                        let rlk = format!("__len__{}__{}", ret_sym, fname);
+                        q.declare_int(rlk.clone());
+                        q.premises.push(format!("(= {} {})", rlk, len));
                     }
                 }
             } else if let ExprKind::Tuple(elems) = &te.kind {
@@ -401,9 +436,13 @@ impl CheckerCtx {
                     }
                 }
             } else {
-                // Propagate symbolic length `__len__<ret_sym>` into SMT premises for direct List/Text/Bytes returns!
+                // Propagate symbolic length `__len__<ret_sym>` into SMT premises for direct List/Text/Bytes/Array returns!
                 let rlk = format!("__len__{}", ret_sym);
                 match &te.kind {
+                    ExprKind::ArrayRepeat { len, .. } => {
+                        q.declare_int(rlk.clone());
+                        q.premises.push(format!("(= {} {})", rlk, len));
+                    }
                     ExprKind::List(elems) => {
                         q.declare_int(rlk.clone());
                         q.premises.push(format!("(= {} {})", rlk, elems.len()));
@@ -488,6 +527,10 @@ impl CheckerCtx {
                                             if self.is_int_ty(&fld.ty) {
                                                 q.declare_int(r_fld.clone());
                                                 q.declare_int(c_fld.clone());
+                                                q.premises.push(format!("(= {} {})", r_fld, c_fld));
+                                            } else if self.is_bool_ty(&fld.ty) {
+                                                q.declare_bool(r_fld.clone());
+                                                q.declare_bool(c_fld.clone());
                                                 q.premises.push(format!("(= {} {})", r_fld, c_fld));
                                             }
                                             let r_flk = format!("__len__{}__{}", ret_sym, fld.name);
@@ -1023,6 +1066,54 @@ impl CheckerCtx {
         var_types: &BTreeMap<String, TypeExpr>,
     ) {
         match &value.kind {
+            ExprKind::ArrayRepeat { value: elem_v, len } => {
+                let lk = format!("__len__{}", name);
+                let n = *len as i64;
+                env.set_int(lk.clone(), AbsInt::exact(n as i128));
+                smt_int_vars.insert(lk.clone());
+                smt_premises.push((
+                    Expr {
+                        kind: ExprKind::Binary {
+                            op: BinOp::Eq,
+                            left: Box::new(Expr { kind: ExprKind::Ident(lk), span, id: Default::default() }),
+                            right: Box::new(Expr { kind: ExprKind::Int(n), span, id: Default::default() }),
+                        },
+                        span,
+                        id: Default::default(),
+                    },
+                    BTreeMap::new(),
+                ));
+                let elem_ty = self.infer_expr_type(elem_v, var_types);
+                if self.is_int_ty(&elem_ty) && self.expr_smt_encodable(elem_v) {
+                    let ak = format!("__arr__{}", name);
+                    smt_premises.push((
+                        Expr {
+                            kind: ExprKind::Binary {
+                                op: BinOp::Eq,
+                                left: Box::new(Expr { kind: ExprKind::Ident(ak), span, id: Default::default() }),
+                                right: Box::new(Expr {
+                                    kind: ExprKind::Call {
+                                        callee: Box::new(Expr {
+                                            kind: ExprKind::Ident("__smt_const_array".into()),
+                                            span,
+                                            id: Default::default(),
+                                        }),
+                                        args: vec![CallArg {
+                                            name: None,
+                                            value: (**elem_v).clone(),
+                                        }],
+                                    },
+                                    span,
+                                    id: Default::default(),
+                                }),
+                            },
+                            span,
+                            id: Default::default(),
+                        },
+                        BTreeMap::new(),
+                    ));
+                }
+            }
             ExprKind::List(elems) => {
                 let lk = format!("__len__{}", name);
                 let n = elems.len() as i64;
@@ -1104,11 +1195,24 @@ impl CheckerCtx {
                         ));
                     }
                     let fill_elem_ty = self.infer_expr_type(&args[1].value, var_types);
-                    if is_list_filled_callee(callee)
+                    if (is_list_filled_callee(callee) || is_bytes_filled_callee(callee))
                         && self.is_int_ty(&fill_elem_ty)
                         && self.expr_smt_encodable(&args[1].value)
                     {
                         let ak = format!("__arr__{}", name);
+                        let fill_val = if is_bytes_filled_callee(callee) {
+                            Expr {
+                                kind: ExprKind::Binary {
+                                    op: BinOp::BitAnd,
+                                    left: Box::new(args[1].value.clone()),
+                                    right: Box::new(Expr { kind: ExprKind::Int(255), span, id: Default::default() }),
+                                },
+                                span,
+                                id: Default::default(),
+                            }
+                        } else {
+                            args[1].value.clone()
+                        };
                         smt_premises.push((
                             Expr {
                                 kind: ExprKind::Binary {
@@ -1122,7 +1226,7 @@ impl CheckerCtx {
                                              id: Default::default() }),
                                             args: vec![CallArg {
                                                 name: None,
-                                                value: args[1].value.clone(),
+                                                value: fill_val,
                                             }],
                                         },
                                         span,
@@ -1211,10 +1315,14 @@ impl CheckerCtx {
                 if let Some(sp_src) = expr_simple_path(value) {
                     let eff_name = effective_ty.display_name();
                     if sp_src != name
-                        && (eff_name.starts_with("List[") || eff_name == "Text" || eff_name == "Bytes")
+                        && (eff_name.starts_with("List[")
+                            || eff_name.starts_with("Array[")
+                            || eff_name == "Text"
+                            || eff_name == "Bytes")
                     {
                         let lk = format!("__len__{}", name);
-                        let slk = format!("__len__{}", sp_src.replace('.', "__"));
+                        let src_flat = sp_src.replace('.', "__");
+                        let slk = format!("__len__{}", src_flat);
                         env.set_int(lk.clone(), env.get_int(&slk));
                         env.diffs.insert((lk.clone(), slk.clone()), 0);
                         env.diffs.insert((slk.clone(), lk.clone()), 0);
@@ -1236,6 +1344,30 @@ impl CheckerCtx {
                              id: Default::default() },
                             BTreeMap::new(),
                         ));
+                        let copy_int_arr = match effective_ty {
+                            TypeExpr::Array { elem, .. } => self.is_int_ty(elem),
+                            TypeExpr::Named { name: tn, args: ta, .. } if tn == "List" => {
+                                ta.first().is_some_and(|e| self.is_int_ty(e))
+                            }
+                            TypeExpr::Named { name: tn, .. } if tn == "Bytes" => true,
+                            _ => false,
+                        };
+                        if copy_int_arr {
+                            let ak = format!("__arr__{}", name);
+                            let sak = format!("__arr__{}", src_flat);
+                            smt_premises.push((
+                                Expr {
+                                    kind: ExprKind::Binary {
+                                        op: BinOp::Eq,
+                                        left: Box::new(Expr { kind: ExprKind::Ident(ak), span, id: Default::default() }),
+                                        right: Box::new(Expr { kind: ExprKind::Ident(sak), span, id: Default::default() }),
+                                    },
+                                    span,
+                                    id: Default::default(),
+                                },
+                                BTreeMap::new(),
+                            ));
+                        }
                     }
                 }
             }
@@ -1522,6 +1654,31 @@ impl CheckerCtx {
                                     preserved_frame_eqs.push((fk.clone(), prev_fk.clone()));
                                 }
                                 inout_prev_map.insert(fk, prev_fk);
+                            } else if matches!(
+                                self.resolve_base_type(&fld.ty),
+                                TypeExpr::Named { name, .. } if name == "List" || name == "Bytes"
+                            ) {
+                                // SoA Multi-List / Bytes field frame preservation: snapshot `__len__v__fld`
+                                // and `__arr__v__fld` before wiping `v`, and emit exact frame equalities
+                                // whenever `precise_mod_fields` proves this field is untouched by the callee!
+                                let flat = format!("{}__{}", v.replace('.', "__"), fld.name);
+                                let lk = format!("__len__{}", flat);
+                                let ak = format!("__arr__{}", flat);
+                                let prev_lk = self.fresh_internal_name(&format!("__ssa_{}", lk));
+                                let prev_ak = self.fresh_internal_name(&format!("__arr__ssa_{}", flat));
+                                smt_int_vars.insert(lk.clone());
+                                smt_int_vars.insert(prev_lk.clone());
+                                rename_ident_in_premises(smt_premises, &ak, &prev_ak);
+                                rename_ident_in_premises(smt_premises, &lk, &prev_lk);
+                                let is_unmodified = precise_mod_fields
+                                    .as_ref()
+                                    .is_some_and(|mfs| !mfs.contains(&fld.name));
+                                if is_unmodified {
+                                    preserved_frame_eqs.push((lk.clone(), prev_lk.clone()));
+                                    preserved_frame_eqs.push((ak.clone(), prev_ak.clone()));
+                                }
+                                inout_prev_map.insert(lk, prev_lk);
+                                inout_prev_map.insert(ak, prev_ak);
                             }
                         }
                     }
@@ -1890,4 +2047,261 @@ impl CheckerCtx {
         out
     }
 
+    /// Snapshot pre-call length & array facts before an in-place OOP sequence/Bytes mutation
+    /// (`xs.push`, `arena.ops.push`, `b.push_u{16,32,64}_{le,be}`, `b.write_u{16,32,64}_{le,be}`, `b.set`).
+    pub(super) fn snapshot_oop_seq_mut(
+        &self,
+        expr: &Expr,
+        env: &L0Env,
+        smt_premises: &[(Expr, BTreeMap<String, String>)],
+        var_types: &BTreeMap<String, TypeExpr>,
+    ) -> Option<OopSeqMutSnap> {
+        let ExprKind::Call { callee, args } = &expr.kind else {
+            return None;
+        };
+        let ExprKind::Field { target, field } = &callee.kind else {
+            return None;
+        };
+        if !args.iter().all(|a| a.name.is_none()) {
+            return None;
+        }
+        let lpath = expr_simple_path(target)?;
+        let recv_ty = self.resolve_base_type(&self.infer_expr_type(target, var_types));
+        let is_bytes = matches!(&recv_ty, TypeExpr::Named { name, .. } if name == "Bytes");
+        let is_list = matches!(&recv_ty, TypeExpr::Named { name, .. } if name == "List");
+        if !is_list && !is_bytes {
+            return None;
+        }
+        let kind = match (field.as_str(), args.len(), is_bytes) {
+            ("push", 1, false) => OopSeqMutKind::ListPush(args[0].value.clone()),
+            ("push", 1, true) => OopSeqMutKind::BytesPush {
+                width: 1,
+                helper: "__smt_bytes_push_u8",
+                val: args[0].value.clone(),
+            },
+            ("push_u16_le", 1, true) => OopSeqMutKind::BytesPush { width: 2, helper: "__smt_bytes_push_u16_le", val: args[0].value.clone() },
+            ("push_u16_be", 1, true) => OopSeqMutKind::BytesPush { width: 2, helper: "__smt_bytes_push_u16_be", val: args[0].value.clone() },
+            ("push_u32_le", 1, true) => OopSeqMutKind::BytesPush { width: 4, helper: "__smt_bytes_push_u32_le", val: args[0].value.clone() },
+            ("push_u32_be", 1, true) => OopSeqMutKind::BytesPush { width: 4, helper: "__smt_bytes_push_u32_be", val: args[0].value.clone() },
+            ("push_u64_le", 1, true) => OopSeqMutKind::BytesPush { width: 8, helper: "__smt_bytes_push_u64_le", val: args[0].value.clone() },
+            ("push_u64_be", 1, true) => OopSeqMutKind::BytesPush { width: 8, helper: "__smt_bytes_push_u64_be", val: args[0].value.clone() },
+            ("write_u16_le", 2, true) => OopSeqMutKind::BytesWrite { helper: "__smt_bytes_write_u16_le", off: args[0].value.clone(), val: args[1].value.clone() },
+            ("write_u16_be", 2, true) => OopSeqMutKind::BytesWrite { helper: "__smt_bytes_write_u16_be", off: args[0].value.clone(), val: args[1].value.clone() },
+            ("write_u32_le", 2, true) => OopSeqMutKind::BytesWrite { helper: "__smt_bytes_write_u32_le", off: args[0].value.clone(), val: args[1].value.clone() },
+            ("write_u32_be", 2, true) => OopSeqMutKind::BytesWrite { helper: "__smt_bytes_write_u32_be", off: args[0].value.clone(), val: args[1].value.clone() },
+            ("write_u64_le", 2, true) => OopSeqMutKind::BytesWrite { helper: "__smt_bytes_write_u64_le", off: args[0].value.clone(), val: args[1].value.clone() },
+            ("write_u64_be", 2, true) => OopSeqMutKind::BytesWrite { helper: "__smt_bytes_write_u64_be", off: args[0].value.clone(), val: args[1].value.clone() },
+            ("set", 2, true) => OopSeqMutKind::BytesWrite { helper: "__smt_bytes_set_guarded", off: args[0].value.clone(), val: args[1].value.clone() },
+            _ => return None,
+        };
+        let flat = lpath.replace('.', "__");
+        let lk = format!("__len__{}", flat);
+        let ak = format!("__arr__{}", flat);
+        let saved_premises: Vec<(Expr, BTreeMap<String, String>)> = smt_premises
+            .iter()
+            .filter(|(p, s)| {
+                premise_mentions_target(p, s, &lk)
+                    || premise_mentions_target(p, s, &ak)
+                    || premise_mentions_target(p, s, &lpath)
+                    || expr_mentions_ident(p, &ak)
+            })
+            .cloned()
+            .collect();
+        Some(OopSeqMutSnap {
+            flat,
+            old_len: env.get_int(&lk),
+            kind,
+            saved_premises,
+        })
+    }
+
+    /// Apply exact SSA length & array update after an in-place OOP sequence/Bytes mutation,
+    /// preserving all sibling SoA record fields and pre-mutation quantified invariants.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn apply_oop_seq_mut(
+        &mut self,
+        snap: OopSeqMutSnap,
+        span: Span,
+        env: &mut L0Env,
+        smt_int_vars: &mut BTreeSet<String>,
+        smt_premises: &mut Vec<(Expr, BTreeMap<String, String>)>,
+        var_types: &BTreeMap<String, TypeExpr>,
+    ) {
+        let OopSeqMutSnap {
+            flat,
+            old_len,
+            kind,
+            mut saved_premises,
+        } = snap;
+        let lk = format!("__len__{}", flat);
+        let ak = format!("__arr__{}", flat);
+        let prev_ak = self.fresh_internal_name(&format!("__arr__ssa_{}", flat));
+
+        match kind {
+            OopSeqMutKind::ListPush(push_val) => {
+                env.set_int(
+                    lk.clone(),
+                    AbsInt::top().refine_interval(old_len.interval.add(Interval::exact(1))),
+                );
+                let prev_l = self.fresh_internal_name(&format!("__ssa_{}", lk));
+                smt_int_vars.insert(lk.clone());
+                smt_int_vars.insert(prev_l.clone());
+                rename_ident_in_premises(smt_premises, &ak, &prev_ak);
+                rename_ident_in_premises(&mut saved_premises, &ak, &prev_ak);
+                rename_ident_in_premises(smt_premises, &lk, &prev_l);
+                rename_ident_in_premises(&mut saved_premises, &lk, &prev_l);
+                smt_premises.extend(saved_premises);
+                smt_premises.push((
+                    Expr {
+                        kind: ExprKind::Binary {
+                            op: BinOp::Eq,
+                            left: Box::new(Expr { kind: ExprKind::Ident(lk.clone()), span, id: Default::default() }),
+                            right: Box::new(Expr {
+                                kind: ExprKind::Binary {
+                                    op: BinOp::Add,
+                                    left: Box::new(Expr { kind: ExprKind::Ident(prev_l.clone()), span, id: Default::default() }),
+                                    right: Box::new(Expr { kind: ExprKind::Int(1), span, id: Default::default() }),
+                                },
+                                span,
+                                id: Default::default(),
+                            }),
+                        },
+                        span,
+                        id: Default::default(),
+                    },
+                    BTreeMap::new(),
+                ));
+                let push_val_ty = self.infer_expr_type(&push_val, var_types);
+                if self.is_int_ty(&push_val_ty) && self.expr_smt_encodable(&push_val) {
+                    let mut val_ren = push_val;
+                    rename_ident_in_expr(&mut val_ren, &ak, &prev_ak);
+                    rename_ident_in_expr(&mut val_ren, &lk, &prev_l);
+                    smt_premises.push((
+                        Self::make_bind_eq(
+                            ak,
+                            Expr {
+                                kind: ExprKind::Call {
+                                    callee: Box::new(Expr { kind: ExprKind::Ident("__smt_store".into()), span, id: Default::default() }),
+                                    args: vec![
+                                        CallArg { name: None, value: Expr { kind: ExprKind::Ident(prev_ak), span, id: Default::default() } },
+                                        CallArg { name: None, value: Expr { kind: ExprKind::Ident(prev_l), span, id: Default::default() } },
+                                        CallArg { name: None, value: val_ren },
+                                    ],
+                                },
+                                span,
+                                id: Default::default(),
+                            },
+                            span,
+                        ),
+                        BTreeMap::new(),
+                    ));
+                }
+            }
+            OopSeqMutKind::BytesPush { width, helper, val } => {
+                env.set_int(
+                    lk.clone(),
+                    AbsInt::top().refine_interval(old_len.interval.add(Interval::exact(width as i128))),
+                );
+                let prev_l = self.fresh_internal_name(&format!("__ssa_{}", lk));
+                smt_int_vars.insert(lk.clone());
+                smt_int_vars.insert(prev_l.clone());
+                rename_ident_in_premises(smt_premises, &ak, &prev_ak);
+                rename_ident_in_premises(&mut saved_premises, &ak, &prev_ak);
+                rename_ident_in_premises(smt_premises, &lk, &prev_l);
+                rename_ident_in_premises(&mut saved_premises, &lk, &prev_l);
+                smt_premises.extend(saved_premises);
+                smt_premises.push((
+                    Expr {
+                        kind: ExprKind::Binary {
+                            op: BinOp::Eq,
+                            left: Box::new(Expr { kind: ExprKind::Ident(lk.clone()), span, id: Default::default() }),
+                            right: Box::new(Expr {
+                                kind: ExprKind::Binary {
+                                    op: BinOp::Add,
+                                    left: Box::new(Expr { kind: ExprKind::Ident(prev_l.clone()), span, id: Default::default() }),
+                                    right: Box::new(Expr { kind: ExprKind::Int(width as i64), span, id: Default::default() }),
+                                },
+                                span,
+                                id: Default::default(),
+                            }),
+                        },
+                        span,
+                        id: Default::default(),
+                    },
+                    BTreeMap::new(),
+                ));
+                if self.expr_smt_encodable(&val) {
+                    let mut val_ren = val;
+                    rename_ident_in_expr(&mut val_ren, &ak, &prev_ak);
+                    rename_ident_in_expr(&mut val_ren, &lk, &prev_l);
+                    smt_premises.push((
+                        Self::make_bind_eq(
+                            ak,
+                            Expr {
+                                kind: ExprKind::Call {
+                                    callee: Box::new(Expr { kind: ExprKind::Ident(helper.into()), span, id: Default::default() }),
+                                    args: vec![
+                                        CallArg { name: None, value: Expr { kind: ExprKind::Ident(prev_ak), span, id: Default::default() } },
+                                        CallArg { name: None, value: Expr { kind: ExprKind::Ident(prev_l), span, id: Default::default() } },
+                                        CallArg { name: None, value: val_ren },
+                                    ],
+                                },
+                                span,
+                                id: Default::default(),
+                            },
+                            span,
+                        ),
+                        BTreeMap::new(),
+                    ));
+                }
+            }
+            OopSeqMutKind::BytesWrite { helper, off, val } => {
+                // Length-preserving in-place Bytes write: restore exact L0 length & rename ONLY `__arr__`.
+                env.set_int(lk.clone(), old_len);
+                smt_int_vars.insert(lk.clone());
+                rename_ident_in_premises(smt_premises, &ak, &prev_ak);
+                rename_ident_in_premises(&mut saved_premises, &ak, &prev_ak);
+                smt_premises.extend(saved_premises);
+                if self.expr_smt_encodable(&off) && self.expr_smt_encodable(&val) {
+                    let mut off_ren = off;
+                    let mut val_ren = val;
+                    rename_ident_in_expr(&mut off_ren, &ak, &prev_ak);
+                    rename_ident_in_expr(&mut val_ren, &ak, &prev_ak);
+                    smt_premises.push((
+                        Self::make_bind_eq(
+                            ak,
+                            Expr {
+                                kind: ExprKind::Call {
+                                    callee: Box::new(Expr { kind: ExprKind::Ident(helper.into()), span, id: Default::default() }),
+                                    args: vec![
+                                        CallArg { name: None, value: Expr { kind: ExprKind::Ident(prev_ak), span, id: Default::default() } },
+                                        CallArg { name: None, value: Expr { kind: ExprKind::Ident(lk), span, id: Default::default() } },
+                                        CallArg { name: None, value: off_ren },
+                                        CallArg { name: None, value: val_ren },
+                                    ],
+                                },
+                                span,
+                                id: Default::default(),
+                            },
+                            span,
+                        ),
+                        BTreeMap::new(),
+                    ));
+                }
+            }
+        }
+    }
+}
+
+pub(super) enum OopSeqMutKind {
+    ListPush(Expr),
+    BytesPush { width: usize, helper: &'static str, val: Expr },
+    BytesWrite { helper: &'static str, off: Expr, val: Expr },
+}
+
+pub(super) struct OopSeqMutSnap {
+    flat: String,
+    old_len: AbsInt,
+    kind: OopSeqMutKind,
+    saved_premises: Vec<(Expr, BTreeMap<String, String>)>,
 }

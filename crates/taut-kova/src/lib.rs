@@ -12,6 +12,7 @@ pub mod kbc;
 pub mod lower;
 pub mod microkernel;
 pub use taut_lower::kova_prep as prep;
+pub mod reclaim;
 pub mod ssa_opt;
 pub mod types;
 pub mod validate;
@@ -445,6 +446,55 @@ pub fn main() Int {
             }
             for p in [tmp_kbc, tmp_kir, out_ffi, out_cli, out_rv64] {
                 let _ = std::fs::remove_file(p);
+            }
+        }
+    }
+
+    #[test]
+    fn core_syscalls_readonly_purity_coverage_audit() {
+        // Exhaustively audit every non-allocating, non-mutating scalar read builtin in
+        // `CORE_SYSCALLS` so future stdlib read builtins can never silently lose `is_pure_readonly`
+        // and trigger unpaired `@kova_taut_rc_inc` leaks in multi-package Kova builds.
+        for spec in taut_lower::common::CORE_SYSCALLS {
+            if spec.returns_rc || spec.returns_text || spec.c_symbol.is_empty() {
+                continue;
+            }
+            let n = spec.taut_name;
+            let must_be_ro = n.starts_with("bytes_read_")
+                || n.starts_with("bytes_eq_")
+                || matches!(
+                    n,
+                    "bytes_len"
+                        | "bytes_get"
+                        | "slice_len"
+                        | "slice_get"
+                        | "list_elem_stride"
+                        | "text_len"
+                        | "text_byte_at"
+                        | "text_eq"
+                        | "text_cmp"
+                        | "text_starts_with"
+                        | "text_ends_with"
+                        | "text_contains"
+                        | "text_index_of"
+                        | "text_last_index_of"
+                        | "text_hash"
+                        | "simd_bytes_cmpeq_mask16"
+                        | "simd_bytes_cmplt_mask16"
+                        | "simd_bytes_cmpgt_mask16"
+                );
+            if must_be_ro {
+                assert!(
+                    types::is_readonly_builtin_name(n),
+                    "CORE_SYSCALLS read builtin `{}` missing from `kova::types::is_readonly_builtin_name`!",
+                    n
+                );
+                assert!(
+                    types::is_readonly_rt_sym(spec.c_symbol),
+                    "CORE_SYSCALLS read C symbol `{}` (for `{}`) missing from `kova::types::is_readonly_rt_sym`!",
+                    spec.c_symbol,
+                    n
+                );
             }
         }
     }

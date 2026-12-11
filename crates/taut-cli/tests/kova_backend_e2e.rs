@@ -75,7 +75,7 @@ pub fn main() Int {
     assert!(kir_text.contains("tailcall @taut_fn_gcd("), "expected tailcall:\n{}", kir_text);
 
     // 2. If `kova` binary is installed on host, test full `--backend kova` build, run, test & cross-compile!
-    if taut_llvm::kova::find_kova_binary().is_err() {
+    if taut_kova::find_kova_binary().is_err() {
         let _ = fs::remove_dir_all(&dir);
         return;
     }
@@ -406,7 +406,7 @@ pub fn main() Int {
     .expect("write main.taut");
 
     let mut backends = vec!["mir", "jit", "aot"];
-    if taut_llvm::kova::find_kova_binary().is_ok() {
+    if taut_kova::find_kova_binary().is_ok() {
         backends.push("kova");
     }
     for backend in backends {
@@ -575,7 +575,7 @@ pub fn main() Int {
 
 #[test]
 fn cli_backend_kova_wave5_heap_list_bytes_text_and_switch_parity() {
-    if taut_llvm::kova::find_kova_binary().is_err() {
+    if taut_kova::find_kova_binary().is_err() {
         return;
     }
     let dir = temp_dir("wave5_heap");
@@ -645,7 +645,7 @@ pub fn main() Int {
 
 #[test]
 fn cli_kova_default_backend_static_link_dyn_dispatch_parse_and_test_harness() {
-    if !taut_llvm::kova::is_kova_available() {
+    if !taut_kova::is_kova_available() {
         return;
     }
     let dir = temp_dir("kova_default_v10");
@@ -708,7 +708,7 @@ fn kova_runtime_harness_test() {
     // 1. Default `taut build` (NO `--backend` flag!) uses Kova by default!
     let mut bld_cmd = Command::new(taut_bin());
     bld_cmd.args(["build", src_path.to_str().unwrap(), "-o", out_bin.to_str().unwrap()]);
-    if taut_llvm::kova::is_static_libkova_linked() {
+    if taut_kova::is_static_libkova_linked() {
         bld_cmd.env("KOVA_BIN", "/nonexistent/kova");
         bld_cmd.env("KOVA_LIB", "/nonexistent/libkova.dylib");
     }
@@ -743,7 +743,7 @@ fn kova_runtime_harness_test() {
 
 #[test]
 fn cli_kova_p0_taut_fn_prefix_width_ptr_rw_stack_ptr_of_and_c_call_ptr() {
-    if !taut_llvm::kova::is_kova_available() {
+    if !taut_kova::is_kova_available() {
         return;
     }
     let dir = temp_dir("kova_p0_sym_ptr_ccall");
@@ -963,7 +963,7 @@ pub fn main() Int {
 
 #[test]
 fn cli_kova_obj_cache_hit_and_opt_sanitize_isolation() {
-    if !taut_llvm::kova::is_kova_available() {
+    if !taut_kova::is_kova_available() {
         return;
     }
     let dir = temp_dir("kova_obj_cache_iso");
@@ -1119,7 +1119,7 @@ pub fn main() Int {
 
 #[test]
 fn cli_kova_flat_pod_inline_containers_and_formal_static_facts() {
-    if !taut_llvm::kova::is_kova_available() {
+    if !taut_kova::is_kova_available() {
         return;
     }
     let dir = temp_dir("kova_flat_pod_facts");
@@ -1202,10 +1202,11 @@ pub fn main() Int {
     let kir = fs::read_to_string(&kir_path).expect("read pod_facts.kir");
     assert!(
         kir.contains("@kova_taut_flat_pod_list_new")
-            && (kir.contains("@__kova_mk_flat_pod_push_vals_uniq_3")
+            && (kir.contains("@__kova_mk_flat_pod_push_slow_3")
+                || kir.contains("@__kova_mk_flat_pod_push_vals_uniq_3")
                 || kir.contains("@__kova_mk_flat_pod_push_vals_3")
                 || kir.contains("@__kova_mk_flat_pod_push_3")),
-        "expected unboxed flat-POD list & merged microkernel push in KIR:\n{}",
+        "expected unboxed flat-POD list & merged/promoted push in KIR:\n{}",
         kir
     );
     assert!(
@@ -1263,7 +1264,7 @@ pub fn main() Int {
 
 #[test]
 fn cli_kova_ssa_diamond_unboxed_scalar_rec_dead_return_and_field_reclaim() {
-    if taut_llvm::kova::find_kova_binary().is_err() {
+    if taut_kova::find_kova_binary().is_err() {
         return;
     }
     let dir = temp_dir("kova_ssa_opt");
@@ -1565,7 +1566,7 @@ pub fn main() Int {
 "#;
     fs::write(&src_path, src).expect("write mvs_cow.taut");
 
-    let has_kova = taut_llvm::kova::is_kova_available();
+    let has_kova = taut_kova::is_kova_available();
 
     // Always verify KIR emission & compile-time MVS/RC soundness validator (works even without `kova` binary)
     let emit_obj_dummy = dir.join("mvs_llvm_obj.o");

@@ -1519,13 +1519,93 @@ impl CheckerCtx {
                                 }
                                 _ => {}
                             }
-                            if let TypeExpr::Named { name: ln, args: la, .. } = &list_ty {
-                                let ln = ln.as_str();
-                                if (ln == "List" || ln == "Bytes")
-                                    && expr_simple_path(list_expr).is_some()
+                            let index_write_kind: Option<(&str, Option<usize>)> = match &list_ty {
+                                TypeExpr::Named { name: ln, .. }
+                                    if matches!(ln.as_str(), "List" | "Bytes") =>
                                 {
+                                    Some((ln.as_str(), None))
+                                }
+                                TypeExpr::Array { len, .. } => Some(("Array", Some(*len))),
+                                _ => None,
+                            };
+                            if let Some((ln, fixed_arr_len)) = index_write_kind {
+                                if expr_simple_path(list_expr).is_some() {
                                     let lpath = expr_simple_path(list_expr).unwrap();
-                                    let idx_proved_in_bounds = if let Some(tier) = self
+                                    let idx_proved_in_bounds = if let Some(alen) = fixed_arr_len {
+                                        let idx_abs = env.eval_abs_int(index, None);
+                                        if idx_abs.interval.max < 0
+                                            || idx_abs.interval.min >= alen as i128
+                                        {
+                                            self.diagnostics.push(Diagnostic {
+                                                code: "E0410".into(),
+                                                message: format!(
+                                                    "fixed array index out of bounds for length {}",
+                                                    alen
+                                                ),
+                                                span: index.span,
+                                                notes: vec![format!(
+                                                    "index interval [{}, {}] outside 0..{}",
+                                                    idx_abs.interval.min,
+                                                    idx_abs.interval.max,
+                                                    alen
+                                                )],
+                                                counterexample: BTreeMap::new(),
+                                            });
+                                            false
+                                        } else if idx_abs.interval.min >= 0
+                                            && idx_abs.interval.max < alen as i128
+                                        {
+                                            self.record_proved_safe_index(target.id);
+                                            if let Some(rule) =
+                                                self.try_audit_list_bounds_farkas(&lpath, index, env)
+                                            {
+                                                self.record_farkas_audit(
+                                                    format!(
+                                                        "in-bounds array index write `{}[...]`",
+                                                        lpath
+                                                    ),
+                                                    rule,
+                                                );
+                                            }
+                                            self.proofs.push(ProofRecord {
+                                                obligation: format!(
+                                                    "array index write in bounds 0..{} (elided)",
+                                                    alen
+                                                ),
+                                                tier: ProofTier::L0Fast,
+                                                span: target.span,
+                                            });
+                                            true
+                                        } else if let Some(tier) = self
+                                            .try_prove_list_index_in_bounds(
+                                                list_expr,
+                                                index,
+                                                env,
+                                                smt_int_vars,
+                                                smt_premises,
+                                            )
+                                        {
+                                            self.record_proved_safe_index(target.id);
+                                            self.proofs.push(ProofRecord {
+                                                obligation: format!(
+                                                    "in-bounds array index write `{}[...]`",
+                                                    lpath
+                                                ),
+                                                tier,
+                                                span: target.span,
+                                            });
+                                            true
+                                        } else {
+                                            self.check_list_index_guaranteed_oob(
+                                                list_expr,
+                                                &lpath,
+                                                index,
+                                                cur_fn,
+                                                env,
+                                            );
+                                            false
+                                        }
+                                    } else if let Some(tier) = self
                                         .try_prove_list_index_in_bounds(
                                             list_expr,
                                             index,
@@ -1592,13 +1672,25 @@ impl CheckerCtx {
                                             span: *span,
                                          id: Default::default() },
                                     };
-                                    if ln == "List"
+                                    if (ln == "List" || ln == "Bytes" || ln == "Array")
                                         && self.is_int_ty(&store_val_ty)
                                         && self.expr_smt_encodable(index)
                                         && self.expr_smt_encodable(&eff_val)
                                     {
                                         let mut idx_ren = index.clone();
-                                        let mut val_ren = eff_val;
+                                        let mut val_ren = if ln == "Bytes" {
+                                            Expr {
+                                                kind: ExprKind::Binary {
+                                                    op: BinOp::BitAnd,
+                                                    left: Box::new(eff_val),
+                                                    right: Box::new(Expr { kind: ExprKind::Int(255), span: *span, id: Default::default() }),
+                                                },
+                                                span: *span,
+                                                id: Default::default(),
+                                            }
+                                        } else {
+                                            eff_val
+                                        };
                                         let idx_ok = rename_ident_in_expr_checked(&mut idx_ren, &ak, &prev_ak);
                                         let val_ok = rename_ident_in_expr_checked(&mut val_ren, &ak, &prev_ak);
                                         if idx_ok && val_ok {
@@ -1671,6 +1763,9 @@ impl CheckerCtx {
                                         }
                                     }
                                 }
+                            }
+                            if let TypeExpr::Named { name: ln, args: la, .. } = &list_ty {
+                                let ln = ln.as_str();
                                 if ln == "List" && la.len() == 1 {
                                     let rhs_ty = self.infer_expr_type_expected(value, Some(&la[0]), var_types);
                                     if let TypeExpr::Dyn { interface, .. } = &la[0] {
