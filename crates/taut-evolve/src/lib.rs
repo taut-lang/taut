@@ -1,9 +1,11 @@
 mod lens_laws;
+mod lens_meta;
 mod policies;
 mod sym_eval;
 
-pub use lens_laws::{EvolutionLockEntry, append_evolution_lock, emit_expand_contract_sql};
+pub use lens_meta::{EvolutionLockEntry, append_evolution_lock, emit_expand_contract_sql};
 use lens_laws::*;
+use lens_meta::*;
 use policies::*;
 use sym_eval::*;
 

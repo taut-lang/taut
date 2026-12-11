@@ -3,6 +3,7 @@ pub(crate) mod checker_builtins;
 pub mod completeness;
 pub(crate) mod completeness_report;
 pub mod db;
+pub(crate) mod db_disk;
 pub mod gpu_graph;
 pub(crate) mod gpu_graph_sym;
 pub mod gpu_writes;

@@ -1,4 +1,8 @@
 use super::*;
+pub(super) use taut_syntax::ast_helpers::{
+    collect_fn_return_exprs, count_ident_occurrences_expr, expr_has_no_return_or_break,
+    pattern_binds_name as pattern_mentions_name, visit_std_compound_expr_children,
+};
 
 #[derive(Default)]
 pub(super) struct InterprocUniqueness {
@@ -42,95 +46,6 @@ fn is_fresh_alloc_expr(
         ),
         _ => false,
     }
-}
-
-pub(super) fn count_ident_occurrences_expr(e: &Expr, name: &str) -> usize {
-    match &e.kind {
-        ExprKind::Ident(s) => usize::from(s == name),
-        ExprKind::Int(_) | ExprKind::Float(_) | ExprKind::Bool(_) | ExprKind::Str(_) => 0,
-        ExprKind::Unary { expr: inner, .. }
-        | ExprKind::Cast { expr: inner, .. }
-        | ExprKind::TryCast { expr: inner, .. }
-        | ExprKind::ArrayRepeat { value: inner, .. }
-        | ExprKind::Await(inner)
-        | ExprKind::Field { target: inner, .. }
-        | ExprKind::TupleIndex { target: inner, .. } => count_ident_occurrences_expr(inner, name),
-        ExprKind::Binary { left, right, .. }
-        | ExprKind::Index { target: left, index: right } => {
-            count_ident_occurrences_expr(left, name) + count_ident_occurrences_expr(right, name)
-        }
-        ExprKind::Call { callee, args } => {
-            count_ident_occurrences_expr(callee, name)
-                + args
-                    .iter()
-                    .map(|a| count_ident_occurrences_expr(&a.value, name))
-                    .sum::<usize>()
-        }
-        ExprKind::RecordLit { fields, .. } => fields
-            .iter()
-            .map(|(_, v)| count_ident_occurrences_expr(v, name))
-            .sum(),
-        ExprKind::List(es) | ExprKind::Tuple(es) => es
-            .iter()
-            .map(|v| count_ident_occurrences_expr(v, name))
-            .sum(),
-        ExprKind::If {
-            cond,
-            then_block,
-            else_branch,
-        } => {
-            count_ident_occurrences_expr(cond, name)
-                + count_ident_occurrences_block(then_block, name)
-                + else_branch
-                    .as_deref()
-                    .map_or(0, |eb| count_ident_occurrences_expr(eb, name))
-        }
-        ExprKind::Match { scrutinee, arms } => {
-            count_ident_occurrences_expr(scrutinee, name)
-                + arms
-                    .iter()
-                    .map(|a| {
-                        a.guard
-                            .as_ref()
-                            .map_or(0, |g| count_ident_occurrences_expr(g, name))
-                            + count_ident_occurrences_expr(&a.body, name)
-                    })
-                    .sum::<usize>()
-        }
-        ExprKind::Block(b) | ExprKind::Unsafe(b) => count_ident_occurrences_block(b, name),
-        _ => 1,
-    }
-}
-
-fn count_ident_occurrences_block(blk: &Block, name: &str) -> usize {
-    let mut n = 0;
-    for s in &blk.stmts {
-        n += match s {
-            Stmt::Let { value, .. }
-            | Stmt::LetTuple { value, .. }
-            | Stmt::Expr { expr: value, .. }
-            | Stmt::Assert { cond: value, .. } => count_ident_occurrences_expr(value, name),
-            Stmt::Assign { target, value, .. } => {
-                count_ident_occurrences_expr(target, name) + count_ident_occurrences_expr(value, name)
-            }
-            Stmt::Return { value: Some(v), .. } => count_ident_occurrences_expr(v, name),
-            Stmt::While { cond, body, .. } => {
-                count_ident_occurrences_expr(cond, name) + count_ident_occurrences_block(body, name)
-            }
-            Stmt::For { iter, body, .. } => {
-                count_ident_occurrences_expr(iter, name) + count_ident_occurrences_block(body, name)
-            }
-            Stmt::Mutate { body, .. }
-            | Stmt::Phase { body, .. }
-            | Stmt::Defer { body, .. }
-            | Stmt::Ghost { body, .. } => count_ident_occurrences_block(body, name),
-            _ => 0,
-        };
-    }
-    if let Some(t) = &blk.tail {
-        n += count_ident_occurrences_expr(t, name);
-    }
-    n
 }
 
 /// Collects local vars in `body` that are initialized to a fresh unique allocation and ONLY
@@ -232,46 +147,6 @@ fn collect_fresh_single_consume_locals(
         }
     }
     out
-}
-
-fn collect_fn_return_exprs<'a>(blk: &'a Block, out: &mut Vec<Option<&'a Expr>>) {
-    for s in &blk.stmts {
-        match s {
-            Stmt::Return { value, .. } => out.push(value.as_ref()),
-            Stmt::While { body, .. }
-            | Stmt::For { body, .. }
-            | Stmt::Mutate { body, .. }
-            | Stmt::Phase { body, .. }
-            | Stmt::Defer { body, .. } => collect_fn_return_exprs(body, out),
-            Stmt::Expr { expr, .. } => collect_expr_return_exprs(expr, out),
-            _ => {}
-        }
-    }
-    if let Some(t) = &blk.tail {
-        collect_expr_return_exprs(t, out);
-    }
-}
-
-fn collect_expr_return_exprs<'a>(e: &'a Expr, out: &mut Vec<Option<&'a Expr>>) {
-    match &e.kind {
-        ExprKind::If {
-            then_block,
-            else_branch,
-            ..
-        } => {
-            collect_fn_return_exprs(then_block, out);
-            if let Some(eb) = else_branch {
-                collect_expr_return_exprs(eb, out);
-            }
-        }
-        ExprKind::Match { arms, .. } => {
-            for a in arms {
-                collect_expr_return_exprs(&a.body, out);
-            }
-        }
-        ExprKind::Block(b) | ExprKind::Unsafe(b) => collect_fn_return_exprs(b, out),
-        _ => {}
-    }
 }
 
 pub(super) fn fn_returns_only_record_lit_or_sret(
@@ -717,30 +592,6 @@ fn expr_keeps_unique_with_callees(
             }
             true
         }
-        ExprKind::Unary { expr: inner, .. } => {
-            expr_keeps_unique_with_callees(inner, name, non_escaping_params)
-        }
-        ExprKind::Binary { left, right, .. } => {
-            expr_keeps_unique_with_callees(left, name, non_escaping_params)
-                && expr_keeps_unique_with_callees(right, name, non_escaping_params)
-        }
-        ExprKind::RecordLit { fields, .. } => fields
-            .iter()
-            .all(|(_, e)| expr_keeps_unique_with_callees(e, name, non_escaping_params)),
-        ExprKind::List(es) | ExprKind::Tuple(es) => es
-            .iter()
-            .all(|e| expr_keeps_unique_with_callees(e, name, non_escaping_params)),
-        ExprKind::If {
-            cond,
-            then_block,
-            else_branch,
-        } => {
-            expr_keeps_unique_with_callees(cond, name, non_escaping_params)
-                && block_keeps_unique_with_callees(then_block, name, non_escaping_params)
-                && else_branch
-                    .as_deref()
-                    .is_none_or(|e| expr_keeps_unique_with_callees(e, name, non_escaping_params))
-        }
         ExprKind::Match { scrutinee, arms } => {
             if !expr_keeps_unique_with_callees(scrutinee, name, non_escaping_params) {
                 return false;
@@ -754,14 +605,12 @@ fn expr_keeps_unique_with_callees(
                     && expr_keeps_unique_with_callees(&a.body, name, non_escaping_params)
             })
         }
-        ExprKind::Block(blk) | ExprKind::Unsafe(blk) => {
-            block_keeps_unique_with_callees(blk, name, non_escaping_params)
-        }
-        ExprKind::Cast { expr: e, .. }
-        | ExprKind::TryCast { expr: e, .. }
-        | ExprKind::ArrayRepeat { value: e, .. }
-        | ExprKind::Await(e) => expr_keeps_unique_with_callees(e, name, non_escaping_params),
-        _ => false,
+        _ => visit_std_compound_expr_children(
+            expr,
+            |e| expr_keeps_unique_with_callees(e, name, non_escaping_params),
+            |b| block_keeps_unique_with_callees(b, name, non_escaping_params),
+        )
+        .unwrap_or(false),
     }
 }
 
@@ -1032,55 +881,6 @@ fn field_keeps_unique_interproc_expr(
             }
             true
         }
-        ExprKind::Unary { expr: e, .. }
-        | ExprKind::Cast { expr: e, .. }
-        | ExprKind::TryCast { expr: e, .. }
-        | ExprKind::ArrayRepeat { value: e, .. }
-        | ExprKind::Await(e) => {
-            field_keeps_unique_interproc_expr(e, owner, field, fresh_locals, interproc, records)
-        }
-        ExprKind::Binary { left, right, .. } => {
-            field_keeps_unique_interproc_expr(left, owner, field, fresh_locals, interproc, records)
-                && field_keeps_unique_interproc_expr(
-                    right,
-                    owner,
-                    field,
-                    fresh_locals,
-                    interproc,
-                    records,
-                )
-        }
-        ExprKind::RecordLit { fields, .. } => fields.iter().all(|(_, e)| {
-            field_keeps_unique_interproc_expr(e, owner, field, fresh_locals, interproc, records)
-        }),
-        ExprKind::List(es) | ExprKind::Tuple(es) => es.iter().all(|e| {
-            field_keeps_unique_interproc_expr(e, owner, field, fresh_locals, interproc, records)
-        }),
-        ExprKind::If {
-            cond,
-            then_block,
-            else_branch,
-        } => {
-            field_keeps_unique_interproc_expr(cond, owner, field, fresh_locals, interproc, records)
-                && field_keeps_unique_interproc_block(
-                    then_block,
-                    owner,
-                    field,
-                    fresh_locals,
-                    interproc,
-                    records,
-                )
-                && else_branch.as_deref().is_none_or(|e| {
-                    field_keeps_unique_interproc_expr(
-                        e,
-                        owner,
-                        field,
-                        fresh_locals,
-                        interproc,
-                        records,
-                    )
-                })
-        }
         ExprKind::Match { scrutinee, arms } => {
             field_keeps_unique_interproc_expr(
                 scrutinee,
@@ -1111,10 +911,12 @@ fn field_keeps_unique_interproc_expr(
                     )
             })
         }
-        ExprKind::Block(b) | ExprKind::Unsafe(b) => {
-            field_keeps_unique_interproc_block(b, owner, field, fresh_locals, interproc, records)
-        }
-        _ => false,
+        _ => visit_std_compound_expr_children(
+            expr,
+            |e| field_keeps_unique_interproc_expr(e, owner, field, fresh_locals, interproc, records),
+            |b| field_keeps_unique_interproc_block(b, owner, field, fresh_locals, interproc, records),
+        )
+        .unwrap_or(false),
     }
 }
 
@@ -1185,25 +987,9 @@ pub(super) fn stmt_keeps_unique(stmt: &Stmt, name: &str) -> bool {
     }
 }
 
-pub(super) fn pattern_mentions_name(pat: &Pattern, name: &str) -> bool {
-    match pat {
-        Pattern::Ident(s, _) => s == name,
-        Pattern::Variant { binding: Some(b), .. } => b == name,
-        Pattern::VariantMulti { patterns, .. } | Pattern::Tuple(patterns, _) => {
-            patterns.iter().any(|p| pattern_mentions_name(p, name))
-        }
-        Pattern::Record { fields, .. } => {
-            fields.iter().any(|(_, p)| pattern_mentions_name(p, name))
-        }
-        Pattern::Bind { name: bn, pat, .. } => bn == name || pattern_mentions_name(pat, name),
-        _ => false,
-    }
-}
-
 pub(super) fn expr_keeps_unique(expr: &Expr, name: &str) -> bool {
     match &expr.kind {
         ExprKind::Ident(s) => s != name,
-        ExprKind::Int(_) | ExprKind::Float(_) | ExprKind::Bool(_) | ExprKind::Str(_) => true,
         ExprKind::Index { target, index } => {
             let t_ok = matches!(&target.kind, ExprKind::Ident(s) if s == name)
                 || expr_keeps_unique(target, name);
@@ -1223,25 +1009,6 @@ pub(super) fn expr_keeps_unique(expr: &Expr, name: &str) -> bool {
             expr_keeps_unique(callee, name)
                 && args.iter().all(|a| expr_keeps_unique(&a.value, name))
         }
-        ExprKind::Unary { expr: inner, .. } => expr_keeps_unique(inner, name),
-        ExprKind::Binary { left, right, .. } => {
-            expr_keeps_unique(left, name) && expr_keeps_unique(right, name)
-        }
-        ExprKind::RecordLit { fields, .. } => {
-            fields.iter().all(|(_, e)| expr_keeps_unique(e, name))
-        }
-        ExprKind::List(es) | ExprKind::Tuple(es) => es.iter().all(|e| expr_keeps_unique(e, name)),
-        ExprKind::If {
-            cond,
-            then_block,
-            else_branch,
-        } => {
-            expr_keeps_unique(cond, name)
-                && block_keeps_unique(then_block, name)
-                && else_branch
-                    .as_deref()
-                    .is_none_or(|e| expr_keeps_unique(e, name))
-        }
         ExprKind::Match { scrutinee, arms } => {
             if !expr_keeps_unique(scrutinee, name) {
                 return false;
@@ -1253,12 +1020,12 @@ pub(super) fn expr_keeps_unique(expr: &Expr, name: &str) -> bool {
                     && expr_keeps_unique(&a.body, name)
             })
         }
-        ExprKind::Block(blk) | ExprKind::Unsafe(blk) => block_keeps_unique(blk, name),
-        ExprKind::Cast { expr: e, .. }
-        | ExprKind::TryCast { expr: e, .. }
-        | ExprKind::ArrayRepeat { value: e, .. }
-        | ExprKind::Await(e) => expr_keeps_unique(e, name),
-        _ => false,
+        _ => visit_std_compound_expr_children(
+            expr,
+            |e| expr_keeps_unique(e, name),
+            |b| block_keeps_unique(b, name),
+        )
+        .unwrap_or(false),
     }
 }
 
@@ -1336,70 +1103,6 @@ pub(super) fn collect_loop_index_mutated_targets(
     if let Some(t) = &blk.tail {
         visit_expr(t, vars, fields);
     }
-}
-
-fn expr_has_no_return_or_break(e: &Expr) -> bool {
-    match &e.kind {
-        ExprKind::Ident(_)
-        | ExprKind::Int(_)
-        | ExprKind::Float(_)
-        | ExprKind::Bool(_)
-        | ExprKind::Str(_) => true,
-        ExprKind::Unary { expr: inner, .. }
-        | ExprKind::Cast { expr: inner, .. }
-        | ExprKind::TryCast { expr: inner, .. }
-        | ExprKind::ArrayRepeat { value: inner, .. }
-        | ExprKind::Await(inner)
-        | ExprKind::Field { target: inner, .. }
-        | ExprKind::TupleIndex { target: inner, .. } => expr_has_no_return_or_break(inner),
-        ExprKind::Binary { left, right, .. }
-        | ExprKind::Index { target: left, index: right } => {
-            expr_has_no_return_or_break(left) && expr_has_no_return_or_break(right)
-        }
-        ExprKind::Call { callee, args } => {
-            expr_has_no_return_or_break(callee)
-                && args.iter().all(|a| expr_has_no_return_or_break(&a.value))
-        }
-        ExprKind::RecordLit { fields, .. } => {
-            fields.iter().all(|(_, v)| expr_has_no_return_or_break(v))
-        }
-        ExprKind::List(es) | ExprKind::Tuple(es) => es.iter().all(expr_has_no_return_or_break),
-        ExprKind::If { cond, then_block, else_branch } => {
-            expr_has_no_return_or_break(cond)
-                && block_has_no_return_or_break(then_block)
-                && else_branch.as_deref().is_none_or(expr_has_no_return_or_break)
-        }
-        ExprKind::Match { scrutinee, arms } => {
-            expr_has_no_return_or_break(scrutinee)
-                && arms.iter().all(|a| {
-                    a.guard.as_ref().is_none_or(expr_has_no_return_or_break)
-                        && expr_has_no_return_or_break(&a.body)
-                })
-        }
-        ExprKind::Block(b) | ExprKind::Unsafe(b) => block_has_no_return_or_break(b),
-        _ => false,
-    }
-}
-
-fn block_has_no_return_or_break(blk: &Block) -> bool {
-    blk.stmts.iter().all(|s| match s {
-        Stmt::Return { .. } | Stmt::Break { .. } => false,
-        Stmt::Continue { .. } => true,
-        Stmt::Let { value, .. }
-        | Stmt::LetTuple { value, .. }
-        | Stmt::Expr { expr: value, .. }
-        | Stmt::Assert { cond: value, .. } => expr_has_no_return_or_break(value),
-        Stmt::Assign { target, value, .. } => {
-            expr_has_no_return_or_break(target) && expr_has_no_return_or_break(value)
-        }
-        Stmt::While { cond, body, .. } => {
-            expr_has_no_return_or_break(cond) && block_has_no_return_or_break(body)
-        }
-        Stmt::Mutate { body, .. } | Stmt::Phase { body, .. } => {
-            block_has_no_return_or_break(body)
-        }
-        Stmt::For { .. } | Stmt::Defer { .. } | Stmt::Ghost { .. } => false,
-    }) && blk.tail.as_deref().is_none_or(expr_has_no_return_or_break)
 }
 
 /// Returns whether `blk` uses `name` EXCLUSIVELY in direct flat-POD push statements
@@ -1583,26 +1286,6 @@ pub(super) fn field_keeps_unique_in_expr(expr: &Expr, owner: &str, field: &str) 
             field_keeps_unique_in_expr(callee, owner, field)
                 && args.iter().all(|a| field_keeps_unique_in_expr(&a.value, owner, field))
         }
-        ExprKind::Unary { expr: e, .. }
-        | ExprKind::Cast { expr: e, .. }
-        | ExprKind::TryCast { expr: e, .. }
-        | ExprKind::ArrayRepeat { value: e, .. }
-        | ExprKind::Await(e) => field_keeps_unique_in_expr(e, owner, field),
-        ExprKind::Binary { left, right, .. } => {
-            field_keeps_unique_in_expr(left, owner, field)
-                && field_keeps_unique_in_expr(right, owner, field)
-        }
-        ExprKind::RecordLit { fields, .. } => {
-            fields.iter().all(|(_, e)| field_keeps_unique_in_expr(e, owner, field))
-        }
-        ExprKind::List(es) | ExprKind::Tuple(es) => {
-            es.iter().all(|e| field_keeps_unique_in_expr(e, owner, field))
-        }
-        ExprKind::If { cond, then_block, else_branch } => {
-            field_keeps_unique_in_expr(cond, owner, field)
-                && field_keeps_unique_in_block(then_block, owner, field)
-                && else_branch.as_deref().is_none_or(|e| field_keeps_unique_in_expr(e, owner, field))
-        }
         ExprKind::Match { scrutinee, arms } => {
             field_keeps_unique_in_expr(scrutinee, owner, field)
                 && arms.iter().all(|a| {
@@ -1611,8 +1294,12 @@ pub(super) fn field_keeps_unique_in_expr(expr: &Expr, owner: &str, field: &str) 
                         && field_keeps_unique_in_expr(&a.body, owner, field)
                 })
         }
-        ExprKind::Block(b) | ExprKind::Unsafe(b) => field_keeps_unique_in_block(b, owner, field),
-        _ => false,
+        _ => visit_std_compound_expr_children(
+            expr,
+            |e| field_keeps_unique_in_expr(e, owner, field),
+            |b| field_keeps_unique_in_block(b, owner, field),
+        )
+        .unwrap_or(false),
     }
 }
 

@@ -5,8 +5,10 @@
 
 pub mod analysis;
 pub mod calls;
+pub mod calls_method;
 pub mod containers;
 pub mod driver;
+pub mod driver_bridge;
 pub mod drop_ir;
 pub mod ffi_bridge;
 pub mod kbc;
@@ -17,8 +19,10 @@ pub use taut_lower::kova_prep as prep;
 pub mod reclaim;
 pub mod record_cow;
 pub mod ssa_opt;
+pub mod stack_arrays;
 pub mod translation_validation;
 pub mod types;
+pub mod types_infer;
 pub mod validate;
 
 pub use driver::{

@@ -1,4 +1,8 @@
 use super::*;
+pub(super) use taut_syntax::ast_helpers::{
+    block_mentions_ident, expr_mentions_ident, fn_is_small_non_recursive_leaf, pattern_binds_name,
+    visit_ext_compound_expr_children,
+};
 
 /// Bundles companion `@ffi.c_src` files and all recursively referenced local `#include "..."` headers
 /// into `bundle_dir`, preserving their relative directory layout from their common ancestor root.
@@ -135,21 +139,6 @@ pub(super) fn option_scalar_elem_ty(
             }
         }
         _ => None,
-    }
-}
-
-pub(super) fn pattern_binds_name(pat: &Pattern, name: &str) -> bool {
-    match pat {
-        Pattern::Ident(s, _) => s == name,
-        Pattern::Variant { binding: Some(b), .. } => b == name,
-        Pattern::VariantMulti { patterns, .. } | Pattern::Tuple(patterns, _) => {
-            patterns.iter().any(|p| pattern_binds_name(p, name))
-        }
-        Pattern::Record { fields, .. } => {
-            fields.iter().any(|(_, p)| pattern_binds_name(p, name))
-        }
-        Pattern::Bind { name: bn, pat, .. } => bn == name || pattern_binds_name(pat, name),
-        _ => false,
     }
 }
 
@@ -328,25 +317,6 @@ pub(super) fn expr_pod_var_safe(
             }
             expr_pod_var_safe(var, target, non_escaping_pod_params, var_types, records, alias_bases)
         }
-        ExprKind::Int(_) | ExprKind::Float(_) | ExprKind::Bool(_) | ExprKind::Str(_)
-        | ExprKind::UnitValue { .. } => true,
-        ExprKind::Unary { expr: e, .. }
-        | ExprKind::TupleIndex { target: e, .. }
-        | ExprKind::Cast { expr: e, .. }
-        | ExprKind::TryCast { expr: e, .. }
-        | ExprKind::Try(e)
-        | ExprKind::Await(e)
-        | ExprKind::GenericInst { expr: e, .. }
-        | ExprKind::Old(e)
-        | ExprKind::ArrayRepeat { value: e, .. } => {
-            expr_pod_var_safe(var, e, non_escaping_pod_params, var_types, records, alias_bases)
-        }
-        ExprKind::Binary { left, right, .. }
-        | ExprKind::Index { target: left, index: right }
-        | ExprKind::Range { start: left, end: right } => {
-            expr_pod_var_safe(var, left, non_escaping_pod_params, var_types, records, alias_bases)
-                && expr_pod_var_safe(var, right, non_escaping_pod_params, var_types, records, alias_bases)
-        }
         ExprKind::Call { callee, args } => {
             if !expr_pod_var_safe(var, callee, non_escaping_pod_params, var_types, records, alias_bases) {
                 return false;
@@ -368,37 +338,6 @@ pub(super) fn expr_pod_var_safe(
             }
             true
         }
-        ExprKind::RecordLit { fields, .. } => fields
-            .iter()
-            .all(|(_, v)| expr_pod_var_safe(var, v, non_escaping_pod_params, var_types, records, alias_bases)),
-        ExprKind::List(es) | ExprKind::Tuple(es) | ExprKind::MacroCall { args: es, .. } => es
-            .iter()
-            .all(|e| expr_pod_var_safe(var, e, non_escaping_pod_params, var_types, records, alias_bases)),
-        ExprKind::If { cond, then_block, else_branch }
-        | ExprKind::ComptimeIf { cond, then_block, else_branch } => {
-            expr_pod_var_safe(var, cond, non_escaping_pod_params, var_types, records, alias_bases)
-                && local_pod_is_stack_safe(
-                    var,
-                    &then_block.stmts,
-                    then_block.tail.as_deref(),
-                    non_escaping_pod_params,
-                    var_types,
-                    records,
-                    alias_bases,
-                )
-                && else_branch.as_deref().is_none_or(|eb| {
-                    expr_pod_var_safe(var, eb, non_escaping_pod_params, var_types, records, alias_bases)
-                })
-        }
-        ExprKind::Block(b) | ExprKind::Unsafe(b) | ExprKind::Comptime(b) => local_pod_is_stack_safe(
-            var,
-            &b.stmts,
-            b.tail.as_deref(),
-            non_escaping_pod_params,
-            var_types,
-            records,
-            alias_bases,
-        ),
         ExprKind::Match { scrutinee, arms } => {
             if !expr_pod_var_safe(var, scrutinee, non_escaping_pod_params, var_types, records, alias_bases) {
                 return false;
@@ -426,81 +365,23 @@ pub(super) fn expr_pod_var_safe(
                 !expr_mentions_ident(var, body)
             }
         }
-        _ => false,
+        _ => visit_ext_compound_expr_children(
+            expr,
+            |e| expr_pod_var_safe(var, e, non_escaping_pod_params, var_types, records, alias_bases),
+            |b| {
+                local_pod_is_stack_safe(
+                    var,
+                    &b.stmts,
+                    b.tail.as_deref(),
+                    non_escaping_pod_params,
+                    var_types,
+                    records,
+                    alias_bases,
+                )
+            },
+        )
+        .unwrap_or(false),
     }
-}
-
-pub(super) fn expr_mentions_ident(name: &str, expr: &Expr) -> bool {
-    match &expr.kind {
-        ExprKind::Ident(s) => s == name,
-        ExprKind::Binary { left, right, .. }
-        | ExprKind::Index { target: left, index: right }
-        | ExprKind::Range { start: left, end: right } => {
-            expr_mentions_ident(name, left) || expr_mentions_ident(name, right)
-        }
-        ExprKind::Unary { expr: e, .. }
-        | ExprKind::Field { target: e, .. }
-        | ExprKind::TupleIndex { target: e, .. }
-        | ExprKind::Cast { expr: e, .. }
-        | ExprKind::TryCast { expr: e, .. }
-        | ExprKind::Try(e)
-        | ExprKind::Await(e)
-        | ExprKind::GenericInst { expr: e, .. }
-        | ExprKind::Old(e)
-        | ExprKind::ArrayRepeat { value: e, .. } => expr_mentions_ident(name, e),
-        ExprKind::Call { callee, args } => {
-            expr_mentions_ident(name, callee)
-                || args.iter().any(|a| expr_mentions_ident(name, &a.value))
-        }
-        ExprKind::RecordLit { fields, .. } => {
-            fields.iter().any(|(_, v)| expr_mentions_ident(name, v))
-        }
-        ExprKind::List(es) | ExprKind::Tuple(es) | ExprKind::MacroCall { args: es, .. } => {
-            es.iter().any(|e| expr_mentions_ident(name, e))
-        }
-        ExprKind::If { cond, then_block, else_branch } => {
-            expr_mentions_ident(name, cond)
-                || block_mentions_ident(name, then_block)
-                || else_branch
-                    .as_deref()
-                    .is_some_and(|e| expr_mentions_ident(name, e))
-        }
-        ExprKind::Block(b) | ExprKind::Unsafe(b) | ExprKind::Comptime(b) => {
-            block_mentions_ident(name, b)
-        }
-        ExprKind::Match { scrutinee, arms } => {
-            expr_mentions_ident(name, scrutinee)
-                || arms.iter().any(|a| {
-                    a.guard.as_ref().is_some_and(|g| expr_mentions_ident(name, g))
-                        || expr_mentions_ident(name, &a.body)
-                })
-        }
-        ExprKind::Lambda { body, .. } => expr_mentions_ident(name, body),
-        _ => false,
-    }
-}
-
-pub(super) fn block_mentions_ident(name: &str, blk: &Block) -> bool {
-    blk.stmts.iter().any(|s| match s {
-        Stmt::Let { value, .. } | Stmt::LetTuple { value, .. } => expr_mentions_ident(name, value),
-        Stmt::Assign { target, value, .. } => {
-            expr_mentions_ident(name, target) || expr_mentions_ident(name, value)
-        }
-        Stmt::Return { value: Some(v), .. } | Stmt::Expr { expr: v, .. } | Stmt::Assert { cond: v, .. } => {
-            expr_mentions_ident(name, v)
-        }
-        Stmt::While { cond, body, .. } => {
-            expr_mentions_ident(name, cond) || block_mentions_ident(name, body)
-        }
-        Stmt::For { iter, body, .. } => {
-            expr_mentions_ident(name, iter) || block_mentions_ident(name, body)
-        }
-        Stmt::Mutate { target, body, .. } | Stmt::Phase { target, body, .. } => {
-            target == name || block_mentions_ident(name, body)
-        }
-        Stmt::Defer { body, .. } => block_mentions_ident(name, body),
-        _ => false,
-    }) || blk.tail.as_deref().is_some_and(|t| expr_mentions_ident(name, t))
 }
 
 pub(super) fn llvm_sret_symbol(fname: &str) -> String {
@@ -543,80 +424,6 @@ pub(super) fn llvm_specialized_fn_attrs(f: &FnDecl) -> String {
         fn_attrs.push_str(" alwaysinline");
     }
     fn_attrs
-}
-
-pub(super) fn fn_is_small_non_recursive_leaf(f: &FnDecl) -> bool {
-    fn count_block(b: &Block, fname: &str, count: &mut usize) -> bool {
-        for s in &b.stmts {
-            *count += 1;
-            if *count > 32 {
-                return false;
-            }
-            match s {
-                Stmt::While { .. } | Stmt::For { .. } | Stmt::Defer { .. } => return false,
-                Stmt::Let { value, .. }
-                | Stmt::LetTuple { value, .. }
-                | Stmt::Return { value: Some(value), .. }
-                | Stmt::Expr { expr: value, .. }
-                | Stmt::Assert { cond: value, .. } => {
-                    if !count_expr(value, fname, count) {
-                        return false;
-                    }
-                }
-                Stmt::Assign { target, value, .. } => {
-                    if !count_expr(target, fname, count) || !count_expr(value, fname, count) {
-                        return false;
-                    }
-                }
-                Stmt::Mutate { body, .. } | Stmt::Phase { body, .. } => {
-                    if !count_block(body, fname, count) {
-                        return false;
-                    }
-                }
-                _ => {}
-            }
-        }
-        if let Some(t) = &b.tail {
-            return count_expr(t, fname, count);
-        }
-        true
-    }
-    fn count_expr(e: &Expr, fname: &str, count: &mut usize) -> bool {
-        *count += 1;
-        if *count > 32 {
-            return false;
-        }
-        match &e.kind {
-            ExprKind::Call { callee, args } => {
-                if matches!(&callee.kind, ExprKind::Ident(c) if c == fname) {
-                    return false;
-                }
-                count_expr(callee, fname, count)
-                    && args.iter().all(|a| count_expr(&a.value, fname, count))
-            }
-            ExprKind::Binary { left, right, .. }
-            | ExprKind::Index { target: left, index: right } => {
-                count_expr(left, fname, count) && count_expr(right, fname, count)
-            }
-            ExprKind::Unary { expr: inner, .. }
-            | ExprKind::Field { target: inner, .. }
-            | ExprKind::TupleIndex { target: inner, .. } => count_expr(inner, fname, count),
-            ExprKind::RecordLit { fields, .. } => {
-                fields.iter().all(|(_, v)| count_expr(v, fname, count))
-            }
-            ExprKind::If { cond, then_block, else_branch } => {
-                count_expr(cond, fname, count)
-                    && count_block(then_block, fname, count)
-                    && else_branch
-                        .as_deref()
-                        .is_none_or(|eb| count_expr(eb, fname, count))
-            }
-            ExprKind::Block(b) => count_block(b, fname, count),
-            _ => true,
-        }
-    }
-    let mut c = 0usize;
-    count_block(&f.body, &f.name, &mut c)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

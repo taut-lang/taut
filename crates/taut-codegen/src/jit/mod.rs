@@ -19,6 +19,7 @@ use taut_syntax::*;
 
 mod compile;
 mod exprs;
+mod exprs_simd;
 mod mir_lower;
 mod mir_lower_emit;
 mod stmts;

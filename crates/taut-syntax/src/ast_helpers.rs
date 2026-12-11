@@ -397,3 +397,454 @@ pub fn rewrite_block_tail_return_for_musttail(body: &Block) -> Block {
     }
     pushed_body
 }
+
+/// Returns true iff `pat` introduces a binding named `name`.
+pub fn pattern_binds_name(pat: &Pattern, name: &str) -> bool {
+    match pat {
+        Pattern::Ident(s, _) => s == name,
+        Pattern::Variant { binding: Some(b), .. } => b == name,
+        Pattern::VariantMulti { patterns, .. } | Pattern::Tuple(patterns, _) => {
+            patterns.iter().any(|p| pattern_binds_name(p, name))
+        }
+        Pattern::Record { fields, .. } => {
+            fields.iter().any(|(_, p)| pattern_binds_name(p, name))
+        }
+        Pattern::Bind { name: bn, pat, .. } => bn == name || pattern_binds_name(pat, name),
+        _ => false,
+    }
+}
+
+/// Visits direct child expressions/blocks of standard compound expression forms.
+///
+/// - Returns `Ok(true)` if all children satisfied `on_expr`/`on_block`.
+/// - Returns `Ok(false)` on short-circuit failure.
+/// - Returns `Err(())` for leaf or specialized forms (`Ident`, `Call`, `Field`, `Index`, `Match`,
+///   `Lambda`, `Try`, etc.) so callers handle domain-specific semantics explicitly.
+pub fn visit_std_compound_expr_children<FExpr, FBlock>(
+    expr: &Expr,
+    mut on_expr: FExpr,
+    mut on_block: FBlock,
+) -> Result<bool, ()>
+where
+    FExpr: FnMut(&Expr) -> bool,
+    FBlock: FnMut(&Block) -> bool,
+{
+    match &expr.kind {
+        ExprKind::Int(_)
+        | ExprKind::Float(_)
+        | ExprKind::Bool(_)
+        | ExprKind::Str(_)
+        | ExprKind::UnitValue { .. } => Ok(true),
+        ExprKind::Unary { expr: e, .. }
+        | ExprKind::Cast { expr: e, .. }
+        | ExprKind::TryCast { expr: e, .. }
+        | ExprKind::ArrayRepeat { value: e, .. }
+        | ExprKind::Await(e) => Ok(on_expr(e)),
+        ExprKind::Binary { left, right, .. } => Ok(on_expr(left) && on_expr(right)),
+        ExprKind::RecordLit { fields, .. } => Ok(fields.iter().all(|(_, e)| on_expr(e))),
+        ExprKind::List(es) | ExprKind::Tuple(es) => Ok(es.iter().all(on_expr)),
+        ExprKind::If {
+            cond,
+            then_block,
+            else_branch,
+        } => Ok(on_expr(cond)
+            && on_block(then_block)
+            && else_branch.as_deref().is_none_or(on_expr)),
+        ExprKind::Block(b) | ExprKind::Unsafe(b) => Ok(on_block(b)),
+        _ => Err(()),
+    }
+}
+
+/// Extended variant of `visit_std_compound_expr_children` that also traverses `TupleIndex`,
+/// `Try`, `GenericInst`, `Old`, `Range`, `MacroCall`, `ComptimeIf`, and `Comptime`.
+pub fn visit_ext_compound_expr_children<FExpr, FBlock>(
+    expr: &Expr,
+    mut on_expr: FExpr,
+    mut on_block: FBlock,
+) -> Result<bool, ()>
+where
+    FExpr: FnMut(&Expr) -> bool,
+    FBlock: FnMut(&Block) -> bool,
+{
+    match &expr.kind {
+        ExprKind::TupleIndex { target: e, .. }
+        | ExprKind::Try(e)
+        | ExprKind::GenericInst { expr: e, .. }
+        | ExprKind::Old(e) => Ok(on_expr(e)),
+        ExprKind::Index { target: left, index: right }
+        | ExprKind::Range { start: left, end: right } => Ok(on_expr(left) && on_expr(right)),
+        ExprKind::MacroCall { args: es, .. } => Ok(es.iter().all(on_expr)),
+        ExprKind::ComptimeIf {
+            cond,
+            then_block,
+            else_branch,
+        } => Ok(on_expr(cond)
+            && on_block(then_block)
+            && else_branch.as_deref().is_none_or(on_expr)),
+        ExprKind::Comptime(b) => Ok(on_block(b)),
+        _ => visit_std_compound_expr_children(expr, on_expr, on_block),
+    }
+}
+
+/// Counts identifier occurrences of `name` inside `e` (conservatively returns `1` on unknown forms).
+pub fn count_ident_occurrences_expr(e: &Expr, name: &str) -> usize {
+    match &e.kind {
+        ExprKind::Ident(s) => usize::from(s == name),
+        ExprKind::Int(_) | ExprKind::Float(_) | ExprKind::Bool(_) | ExprKind::Str(_) => 0,
+        ExprKind::Unary { expr: inner, .. }
+        | ExprKind::Cast { expr: inner, .. }
+        | ExprKind::TryCast { expr: inner, .. }
+        | ExprKind::ArrayRepeat { value: inner, .. }
+        | ExprKind::Await(inner)
+        | ExprKind::Field { target: inner, .. }
+        | ExprKind::TupleIndex { target: inner, .. } => count_ident_occurrences_expr(inner, name),
+        ExprKind::Binary { left, right, .. }
+        | ExprKind::Index { target: left, index: right } => {
+            count_ident_occurrences_expr(left, name) + count_ident_occurrences_expr(right, name)
+        }
+        ExprKind::Call { callee, args } => {
+            count_ident_occurrences_expr(callee, name)
+                + args
+                    .iter()
+                    .map(|a| count_ident_occurrences_expr(&a.value, name))
+                    .sum::<usize>()
+        }
+        ExprKind::RecordLit { fields, .. } => fields
+            .iter()
+            .map(|(_, v)| count_ident_occurrences_expr(v, name))
+            .sum(),
+        ExprKind::List(es) | ExprKind::Tuple(es) => es
+            .iter()
+            .map(|v| count_ident_occurrences_expr(v, name))
+            .sum(),
+        ExprKind::If {
+            cond,
+            then_block,
+            else_branch,
+        } => {
+            count_ident_occurrences_expr(cond, name)
+                + count_ident_occurrences_block(then_block, name)
+                + else_branch
+                    .as_deref()
+                    .map_or(0, |eb| count_ident_occurrences_expr(eb, name))
+        }
+        ExprKind::Match { scrutinee, arms } => {
+            count_ident_occurrences_expr(scrutinee, name)
+                + arms
+                    .iter()
+                    .map(|a| {
+                        a.guard
+                            .as_ref()
+                            .map_or(0, |g| count_ident_occurrences_expr(g, name))
+                            + count_ident_occurrences_expr(&a.body, name)
+                    })
+                    .sum::<usize>()
+        }
+        ExprKind::Block(b) | ExprKind::Unsafe(b) => count_ident_occurrences_block(b, name),
+        _ => 1,
+    }
+}
+
+/// Counts identifier occurrences of `name` inside `blk`.
+pub fn count_ident_occurrences_block(blk: &Block, name: &str) -> usize {
+    let mut n = 0;
+    for s in &blk.stmts {
+        n += match s {
+            Stmt::Let { value, .. }
+            | Stmt::LetTuple { value, .. }
+            | Stmt::Expr { expr: value, .. }
+            | Stmt::Assert { cond: value, .. } => count_ident_occurrences_expr(value, name),
+            Stmt::Assign { target, value, .. } => {
+                count_ident_occurrences_expr(target, name)
+                    + count_ident_occurrences_expr(value, name)
+            }
+            Stmt::Return { value: Some(v), .. } => count_ident_occurrences_expr(v, name),
+            Stmt::While { cond, body, .. } => {
+                count_ident_occurrences_expr(cond, name)
+                    + count_ident_occurrences_block(body, name)
+            }
+            Stmt::For { iter, body, .. } => {
+                count_ident_occurrences_expr(iter, name)
+                    + count_ident_occurrences_block(body, name)
+            }
+            Stmt::Mutate { body, .. }
+            | Stmt::Phase { body, .. }
+            | Stmt::Defer { body, .. }
+            | Stmt::Ghost { body, .. } => count_ident_occurrences_block(body, name),
+            _ => 0,
+        };
+    }
+    if let Some(t) = &blk.tail {
+        n += count_ident_occurrences_expr(t, name);
+    }
+    n
+}
+
+/// Returns true iff `expr` mentions identifier `name`.
+pub fn expr_mentions_ident(name: &str, expr: &Expr) -> bool {
+    match &expr.kind {
+        ExprKind::Ident(s) => s == name,
+        ExprKind::Binary { left, right, .. }
+        | ExprKind::Index { target: left, index: right }
+        | ExprKind::Range { start: left, end: right } => {
+            expr_mentions_ident(name, left) || expr_mentions_ident(name, right)
+        }
+        ExprKind::Unary { expr: e, .. }
+        | ExprKind::Field { target: e, .. }
+        | ExprKind::TupleIndex { target: e, .. }
+        | ExprKind::Cast { expr: e, .. }
+        | ExprKind::TryCast { expr: e, .. }
+        | ExprKind::Try(e)
+        | ExprKind::Await(e)
+        | ExprKind::GenericInst { expr: e, .. }
+        | ExprKind::Old(e)
+        | ExprKind::ArrayRepeat { value: e, .. } => expr_mentions_ident(name, e),
+        ExprKind::Call { callee, args } => {
+            expr_mentions_ident(name, callee)
+                || args.iter().any(|a| expr_mentions_ident(name, &a.value))
+        }
+        ExprKind::RecordLit { fields, .. } => {
+            fields.iter().any(|(_, v)| expr_mentions_ident(name, v))
+        }
+        ExprKind::List(es) | ExprKind::Tuple(es) | ExprKind::MacroCall { args: es, .. } => {
+            es.iter().any(|e| expr_mentions_ident(name, e))
+        }
+        ExprKind::If {
+            cond,
+            then_block,
+            else_branch,
+        } => {
+            expr_mentions_ident(name, cond)
+                || block_mentions_ident(name, then_block)
+                || else_branch
+                    .as_deref()
+                    .is_some_and(|e| expr_mentions_ident(name, e))
+        }
+        ExprKind::Block(b) | ExprKind::Unsafe(b) | ExprKind::Comptime(b) => {
+            block_mentions_ident(name, b)
+        }
+        ExprKind::Match { scrutinee, arms } => {
+            expr_mentions_ident(name, scrutinee)
+                || arms.iter().any(|a| {
+                    a.guard.as_ref().is_some_and(|g| expr_mentions_ident(name, g))
+                        || expr_mentions_ident(name, &a.body)
+                })
+        }
+        ExprKind::Lambda { body, .. } => expr_mentions_ident(name, body),
+        _ => false,
+    }
+}
+
+/// Returns true iff `blk` mentions identifier `name`.
+pub fn block_mentions_ident(name: &str, blk: &Block) -> bool {
+    blk.stmts.iter().any(|s| match s {
+        Stmt::Let { value, .. } | Stmt::LetTuple { value, .. } => expr_mentions_ident(name, value),
+        Stmt::Assign { target, value, .. } => {
+            expr_mentions_ident(name, target) || expr_mentions_ident(name, value)
+        }
+        Stmt::Return { value: Some(v), .. }
+        | Stmt::Expr { expr: v, .. }
+        | Stmt::Assert { cond: v, .. } => expr_mentions_ident(name, v),
+        Stmt::While { cond, body, .. } => {
+            expr_mentions_ident(name, cond) || block_mentions_ident(name, body)
+        }
+        Stmt::For { iter, body, .. } => {
+            expr_mentions_ident(name, iter) || block_mentions_ident(name, body)
+        }
+        Stmt::Mutate { target, body, .. } | Stmt::Phase { target, body, .. } => {
+            target == name || block_mentions_ident(name, body)
+        }
+        Stmt::Defer { body, .. } => block_mentions_ident(name, body),
+        _ => false,
+    }) || blk.tail.as_deref().is_some_and(|t| expr_mentions_ident(name, t))
+}
+
+/// Returns true iff `e` contains no `return` or `break` control transfer (fail-closed on exotic forms).
+pub fn expr_has_no_return_or_break(e: &Expr) -> bool {
+    match &e.kind {
+        ExprKind::Ident(_)
+        | ExprKind::Int(_)
+        | ExprKind::Float(_)
+        | ExprKind::Bool(_)
+        | ExprKind::Str(_) => true,
+        ExprKind::Unary { expr: inner, .. }
+        | ExprKind::Cast { expr: inner, .. }
+        | ExprKind::TryCast { expr: inner, .. }
+        | ExprKind::ArrayRepeat { value: inner, .. }
+        | ExprKind::Await(inner)
+        | ExprKind::Field { target: inner, .. }
+        | ExprKind::TupleIndex { target: inner, .. } => expr_has_no_return_or_break(inner),
+        ExprKind::Binary { left, right, .. }
+        | ExprKind::Index { target: left, index: right } => {
+            expr_has_no_return_or_break(left) && expr_has_no_return_or_break(right)
+        }
+        ExprKind::Call { callee, args } => {
+            expr_has_no_return_or_break(callee)
+                && args.iter().all(|a| expr_has_no_return_or_break(&a.value))
+        }
+        ExprKind::RecordLit { fields, .. } => {
+            fields.iter().all(|(_, v)| expr_has_no_return_or_break(v))
+        }
+        ExprKind::List(es) | ExprKind::Tuple(es) => es.iter().all(expr_has_no_return_or_break),
+        ExprKind::If {
+            cond,
+            then_block,
+            else_branch,
+        } => {
+            expr_has_no_return_or_break(cond)
+                && block_has_no_return_or_break(then_block)
+                && else_branch
+                    .as_deref()
+                    .is_none_or(expr_has_no_return_or_break)
+        }
+        ExprKind::Match { scrutinee, arms } => {
+            expr_has_no_return_or_break(scrutinee)
+                && arms.iter().all(|a| {
+                    a.guard.as_ref().is_none_or(expr_has_no_return_or_break)
+                        && expr_has_no_return_or_break(&a.body)
+                })
+        }
+        ExprKind::Block(b) | ExprKind::Unsafe(b) => block_has_no_return_or_break(b),
+        _ => false,
+    }
+}
+
+/// Returns true iff `blk` contains no `return` or `break` control transfer.
+pub fn block_has_no_return_or_break(blk: &Block) -> bool {
+    blk.stmts.iter().all(|s| match s {
+        Stmt::Return { .. } | Stmt::Break { .. } => false,
+        Stmt::Continue { .. } => true,
+        Stmt::Let { value, .. }
+        | Stmt::LetTuple { value, .. }
+        | Stmt::Expr { expr: value, .. }
+        | Stmt::Assert { cond: value, .. } => expr_has_no_return_or_break(value),
+        Stmt::Assign { target, value, .. } => {
+            expr_has_no_return_or_break(target) && expr_has_no_return_or_break(value)
+        }
+        Stmt::While { cond, body, .. } => {
+            expr_has_no_return_or_break(cond) && block_has_no_return_or_break(body)
+        }
+        Stmt::Mutate { body, .. } | Stmt::Phase { body, .. } => block_has_no_return_or_break(body),
+        Stmt::For { .. } | Stmt::Defer { .. } | Stmt::Ghost { .. } => false,
+    }) && blk.tail.as_deref().is_none_or(expr_has_no_return_or_break)
+}
+
+/// Collects every explicit `return` expression inside `blk` (descending into blocks/ifs/matches).
+pub fn collect_fn_return_exprs<'a>(blk: &'a Block, out: &mut Vec<Option<&'a Expr>>) {
+    for s in &blk.stmts {
+        match s {
+            Stmt::Return { value, .. } => out.push(value.as_ref()),
+            Stmt::While { body, .. }
+            | Stmt::For { body, .. }
+            | Stmt::Mutate { body, .. }
+            | Stmt::Phase { body, .. }
+            | Stmt::Defer { body, .. } => collect_fn_return_exprs(body, out),
+            Stmt::Expr { expr, .. } => collect_expr_return_exprs(expr, out),
+            _ => {}
+        }
+    }
+    if let Some(t) = &blk.tail {
+        collect_expr_return_exprs(t, out);
+    }
+}
+
+fn collect_expr_return_exprs<'a>(e: &'a Expr, out: &mut Vec<Option<&'a Expr>>) {
+    match &e.kind {
+        ExprKind::If {
+            then_block,
+            else_branch,
+            ..
+        } => {
+            collect_fn_return_exprs(then_block, out);
+            if let Some(eb) = else_branch {
+                collect_expr_return_exprs(eb, out);
+            }
+        }
+        ExprKind::Match { arms, .. } => {
+            for a in arms {
+                collect_expr_return_exprs(&a.body, out);
+            }
+        }
+        ExprKind::Block(b) | ExprKind::Unsafe(b) => collect_fn_return_exprs(b, out),
+        _ => {}
+    }
+}
+
+/// Returns true iff `f` has <= 32 AST nodes, no loops/defers, and no direct self-recursion.
+pub fn fn_is_small_non_recursive_leaf(f: &FnDecl) -> bool {
+    fn count_block(b: &Block, fname: &str, count: &mut usize) -> bool {
+        for s in &b.stmts {
+            *count += 1;
+            if *count > 32 {
+                return false;
+            }
+            match s {
+                Stmt::While { .. } | Stmt::For { .. } | Stmt::Defer { .. } => return false,
+                Stmt::Let { value, .. }
+                | Stmt::LetTuple { value, .. }
+                | Stmt::Return { value: Some(value), .. }
+                | Stmt::Expr { expr: value, .. }
+                | Stmt::Assert { cond: value, .. } => {
+                    if !count_expr(value, fname, count) {
+                        return false;
+                    }
+                }
+                Stmt::Assign { target, value, .. } => {
+                    if !count_expr(target, fname, count) || !count_expr(value, fname, count) {
+                        return false;
+                    }
+                }
+                Stmt::Mutate { body, .. } | Stmt::Phase { body, .. } => {
+                    if !count_block(body, fname, count) {
+                        return false;
+                    }
+                }
+                _ => {}
+            }
+        }
+        if let Some(t) = &b.tail {
+            return count_expr(t, fname, count);
+        }
+        true
+    }
+    fn count_expr(e: &Expr, fname: &str, count: &mut usize) -> bool {
+        *count += 1;
+        if *count > 32 {
+            return false;
+        }
+        match &e.kind {
+            ExprKind::Call { callee, args } => {
+                if matches!(&callee.kind, ExprKind::Ident(c) if c == fname) {
+                    return false;
+                }
+                count_expr(callee, fname, count)
+                    && args.iter().all(|a| count_expr(&a.value, fname, count))
+            }
+            ExprKind::Binary { left, right, .. }
+            | ExprKind::Index { target: left, index: right } => {
+                count_expr(left, fname, count) && count_expr(right, fname, count)
+            }
+            ExprKind::Unary { expr: inner, .. }
+            | ExprKind::Field { target: inner, .. }
+            | ExprKind::TupleIndex { target: inner, .. } => count_expr(inner, fname, count),
+            ExprKind::RecordLit { fields, .. } => {
+                fields.iter().all(|(_, v)| count_expr(v, fname, count))
+            }
+            ExprKind::If {
+                cond,
+                then_block,
+                else_branch,
+            } => {
+                count_expr(cond, fname, count)
+                    && count_block(then_block, fname, count)
+                    && else_branch
+                        .as_deref()
+                        .is_none_or(|eb| count_expr(eb, fname, count))
+            }
+            ExprKind::Block(b) => count_block(b, fname, count),
+            _ => true,
+        }
+    }
+    let mut c = 0usize;
+    count_block(&f.body, &f.name, &mut c)
+}
