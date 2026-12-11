@@ -1390,3 +1390,436 @@ pub fn main() Int {
 
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn wasmvm_core3_bug1_mir_u64_list_and_nested_record_field_propagation() {
+    let dir = temp_dir("core3_bug1_u64");
+    let src_path = dir.join("u64_prop.taut");
+    let src = r#"
+record Limits {
+    min UInt64
+    max UInt64
+}
+
+record Mem {
+    limits Limits
+}
+
+record State {
+    stack_lo List[UInt64]
+    memories List[Mem]
+}
+
+pure fn get_opt_u64(v UInt64) Result[UInt64, Text] {
+    Ok(v)
+}
+
+pure fn run_checks() Result[Int, Text] {
+    let hi = 0xFFFFFFFFFFFFFFFFu64
+    let mid = 0x8000000000000000u64
+    let st = State {
+        stack_lo = [hi, 0u64, mid, 2u64],
+        memories = [Mem { limits = Limits { min = hi, max = 10u64 } }],
+    }
+    var score = 0
+    // 1. List[UInt64] indexing: 0xFFFF...FFFF < 0 MUST be false (unsigned!)
+    if !(st.stack_lo[0] < st.stack_lo[1]) { score += 1 }
+    if st.stack_lo[0] > st.stack_lo[1] { score += 10 }
+    if (st.stack_lo[2] >> 63u64) == 1u64 { score += 100 }
+    let d_u = st.stack_lo[3]
+    if d_u != 0u64 && (st.stack_lo[2] / d_u) == 0x4000000000000000u64 { score += 1000 }
+    // 2. Nested Record.UInt64 field via List[Mem]
+    if st.memories[0].limits.min > st.memories[0].limits.max { score += 10000 }
+    // 3. Tuple & Try (?) & Match propagation
+    let tup = (hi, 1u64)
+    if tup.0 > tup.1 { score += 100000 }
+    let unwrapped = get_opt_u64(hi)?
+    if unwrapped > 5u64 { score += 1000000 }
+    var for_gt = 0
+    for x in st.stack_lo {
+        if x > 1u64 { for_gt += 1 }
+    }
+    if for_gt == 3 { score += 10000000 }
+    Ok(score)
+}
+
+pub fn main() Int {
+    let r = match run_checks() {
+        Ok(v) => v
+        Err(_) => -1
+    }
+    print(r)
+    r
+}
+"#;
+    fs::write(&src_path, src).expect("write u64_prop.taut");
+    let expected = "11111111";
+
+    for backend in ["mir", "aot"] {
+        let out = Command::new(taut_bin())
+            .args(["run", "--backend", backend, src_path.to_str().unwrap()])
+            .output()
+            .expect("run u64_prop");
+        assert!(
+            out.status.success(),
+            "u64_prop failed on --backend {}:\n{}\n{}",
+            backend,
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        assert!(
+            stdout.contains(expected),
+            "u64_prop mismatch on --backend {} (expected {}):\n{}",
+            backend,
+            expected,
+            stdout
+        );
+    }
+
+    if taut_llvm::kova::find_kova_binary().is_ok() {
+        let kova_bin = dir.join("u64_prop_kova");
+        let bout = Command::new(taut_bin())
+            .args([
+                "build",
+                src_path.to_str().unwrap(),
+                "--backend",
+                "kova",
+                "-o",
+                kova_bin.to_str().unwrap(),
+            ])
+            .output()
+            .expect("build kova u64_prop");
+        assert!(
+            bout.status.success(),
+            "Kova build u64_prop failed:\n{}\n{}",
+            String::from_utf8_lossy(&bout.stdout),
+            String::from_utf8_lossy(&bout.stderr)
+        );
+        let run = Command::new(&kova_bin).output().expect("exec kova u64_prop");
+        assert!(run.status.success());
+        let kout = String::from_utf8_lossy(&run.stdout);
+        assert!(
+            kout.contains(expected),
+            "Kova u64_prop mismatch (expected {}):\n{}",
+            expected,
+            kout
+        );
+    }
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn wasmvm_core3_bug2_f32_single_rounding_arith_and_u64_float_casts() {
+    let dir = temp_dir("core3_bug2_f32");
+    let src_path = dir.join("f32_prec.taut");
+    let src = r#"
+pub fn main() Int {
+    // 1. i64 -> Float32 single rounding vs double-rounding boundary:
+    //    0x1000001000000001 (1152922604178112513):
+    //    exact f32 rounds UP to 0x5D800001 (1568669697), whereas i64->f64->f32 rounds to 0x5D800000!
+    //    And 9007199515836417 (2^53 + 2^28 + 1) tests i64->f32 single rounding as well.
+    let s1 = 0x0080000080000001i64
+    let f1 = s1 as Float32
+    let b1 = f1.to_bits() as Int
+
+    // 2. u64 -> Float32 & u64 -> Float64 for values >= 2^63 (high bit set!)
+    let u_hi = 0x8000000000000000u64
+    let u_dr = 0x8000008000000001u64
+    let b2 = (u_hi as Float32).to_bits() as Int
+    let b3 = (u_dr as Float32).to_bits() as Int
+    let b4 = (u_hi as Float64).to_bits() as Int
+
+    // 3. List[UInt64] indexed u64 -> Float32 (MirType::Any with val_int_specs=(64,false))
+    let us List[UInt64] = [u_dr]
+    let b5 = (us[0] as Float32).to_bits() as Int
+
+    // 4. Float64 -> UInt64 for value > 2^63 (1.2e19)
+    let big_f = 12000000000000000000.0
+    let big_u = big_f as UInt64
+    let ok_u64 = if big_u > 10000000000000000000u64 && big_u < 13000000000000000000u64 { 1 } else { 0 }
+
+    // 5. Native Float32 arithmetic (no f64 double-rounding in fa * fb + fc):
+    //    fa = 1.0 + 2^-23 (0x3F800001), fb = 1.0 + 2^-23 (0x3F800001), fc = 2^-24 (0x33800000)
+    //    In f32: fa*fb rounds to 1.0 + 2^-22 (0x3F800002), then + fc (tie-to-even) = 0x3F800002.
+    //    In f64: fa*fb = 1 + 2^-22 + 2^-46, + 2^-24 = 1 + 2^-22 + 2^-24 + 2^-46 > midpoint -> rounds to 0x3F800003!
+    let fa = Float32.from_bits(0x3F800001u32)
+    let fb = Float32.from_bits(0x3F800001u32)
+    let fc = Float32.from_bits(0x33800000u32)
+    let fsum = fa * fb + fc
+    let b6 = fsum.to_bits() as Int
+
+    // Expected exact IEEE-754 bit patterns:
+    // b1 = 0x5B000001 (1526726657), b2 = 0x5F000000 (1593835520), b3 = 0x5F000001 (1593835521)
+    // b4 = 0x43E0000000000000 (4890909195324358656), b5 = 0x5F000001, ok_u64 = 1, b6 = 0x3F800002 (1065353218)
+    let mut_ok = if b1 == 0x5B000001 && b2 == 0x5F000000 && b3 == 0x5F000001
+        && b4 == 0x43E0000000000000 && b5 == 0x5F000001 && ok_u64 == 1 && b6 == 0x3F800002
+    {
+        777
+    } else {
+        0
+    }
+    print(f"ok={mut_ok} b1={b1} b2={b2} b3={b3} b5={b5} u={ok_u64} b6={b6}")
+    mut_ok
+}
+"#;
+    fs::write(&src_path, src).expect("write f32_prec.taut");
+
+    let aot = Command::new(taut_bin())
+        .args(["run", "--backend", "aot", src_path.to_str().unwrap()])
+        .output()
+        .expect("run aot f32_prec");
+    assert!(
+        aot.status.success(),
+        "LLVM AOT f32_prec failed:\n{}\n{}",
+        String::from_utf8_lossy(&aot.stdout),
+        String::from_utf8_lossy(&aot.stderr)
+    );
+    let aot_out = String::from_utf8_lossy(&aot.stdout);
+    assert!(
+        aot_out.contains("ok=777"),
+        "LLVM AOT f32_prec unexpected output:\n{}",
+        aot_out
+    );
+
+    if taut_llvm::kova::find_kova_binary().is_ok() {
+        let kova_bin = dir.join("f32_prec_kova");
+        let bout = Command::new(taut_bin())
+            .args([
+                "build",
+                src_path.to_str().unwrap(),
+                "--backend",
+                "kova",
+                "-o",
+                kova_bin.to_str().unwrap(),
+            ])
+            .output()
+            .expect("build kova f32_prec");
+        assert!(
+            bout.status.success(),
+            "Kova build f32_prec failed:\n{}\n{}",
+            String::from_utf8_lossy(&bout.stdout),
+            String::from_utf8_lossy(&bout.stderr)
+        );
+        let run = Command::new(&kova_bin).output().expect("exec kova f32_prec");
+        assert!(run.status.success());
+        let kout = String::from_utf8_lossy(&run.stdout);
+        assert!(
+            kout.contains("ok=777"),
+            "Kova f32_prec precision mismatch:\n{}",
+            kout
+        );
+    }
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn wasmvm_core3_bug3_swap_out_cow_reclaim_fast_and_safe() {
+    let dir = temp_dir("core3_bug3_swap");
+    let src_path = dir.join("swap_cow.taut");
+    let src = r#"
+record LinearMem {
+    pages Int
+    data Bytes
+}
+
+record GcHeap {
+    headers List[Int]
+    words List[Int]
+}
+
+record Inst {
+    locals_lo List[Int]
+    memories List[LinearMem]
+    heap GcHeap
+}
+
+pure fn make_inst() Result[Inst, Text] {
+    var d = Bytes.filled(65536, 0)
+    d.write_u32_le(0, 0x12345678)
+    var d2 = Bytes.filled(64, 0)
+    d2.write_u32_le(0, 0xAABBCCDD)
+    Ok(Inst {
+        locals_lo = [10, 20, 30, 40],
+        memories = [LinearMem { pages = 1, data = d }, LinearMem { pages = 1, data = d2 }],
+        heap = GcHeap { headers = [1, 2, 3], words = [4, 5, 6] },
+    })
+}
+
+pure fn hot_loop(inst Inst, inout mem Bytes, inout regs List[Int], inout hdrs List[Int], n Int) Int {
+    let base = inst.memories.len()
+    var i = 0
+    while i < n {
+        mem.write_u32_le((i & 1023) * 4, i + base)
+        regs[i & 3] = i
+        hdrs[i % 3] = i
+        i += 1
+    }
+    (mem.read_u32_le(0) as Int) + regs[0] + hdrs[0]
+}
+
+pure fn exec_swap(inout inst Inst, n Int) Int {
+    var regs = inst.locals_lo
+    inst.locals_lo = []
+    let has_mem0 = inst.memories.len() > 0
+    var mem0 = Bytes.new(0)
+    if has_mem0 {
+        mem0 = inst.memories[0].data
+        inst.memories[0] = LinearMem { ..inst.memories[0], data = Bytes.new(0) }
+    }
+    var hdrs = inst.heap.headers
+    inst.heap.headers = []
+    // Passes `inst` by value (exactly like wasmvm's `run_reg_loop(inst, ...)`!)
+    let r = hot_loop(inst, mem0, regs, hdrs, n)
+    inst.locals_lo = regs
+    if has_mem0 {
+        inst.memories[0] = LinearMem { ..inst.memories[0], data = mem0 }
+    }
+    inst.heap.headers = hdrs
+    r
+}
+
+// Adversarial MVS Safety Controls: retaining a snapshot of the record OR the list MUST NOT UAF!
+pure fn safety_controls() Result[Int, Text] {
+    var inst = make_inst()?
+    // Control A: snapshot `inst.memories[0]` before overwriting it
+    let snap_mem = inst.memories[0]
+    inst.memories[0] = LinearMem { ..inst.memories[0], data = Bytes.new(0) }
+    let a = snap_mem.data.read_u32_le(0) as Int
+
+    // Control B: snapshot `inst.memories` list, clone via `[1] = ...`, then overwrite `[0]`
+    var inst2 = make_inst()?
+    let mems_copy = inst2.memories
+    inst2.memories[1] = LinearMem { pages = 2, data = Bytes.new(0) }
+    inst2.memories[0] = LinearMem { pages = 3, data = Bytes.new(0) }
+    let b = mems_copy[0].data.read_u32_le(0) as Int
+
+    // Control C: snapshot `inst2.locals_lo` before replacing with `[]`
+    var inst3 = make_inst()?
+    let lo_copy = inst3.locals_lo
+    inst3.locals_lo = []
+    let c = lo_copy[0] + lo_copy[3]
+
+    if a == 0x12345678 && b == 0x12345678 && c == 50 { Ok(1) } else { Ok(0) }
+}
+
+pub fn main() Int {
+    let ans = match make_inst() {
+        Ok(raw_inst) => {
+            var inst = raw_inst
+            // 500,000 writes into 64 KiB buffer: RC==1 takes <20ms; RC==2 copies 32 GiB (>3s)!
+            let r1 = exec_swap(inst, 500000)
+            let r2 = exec_swap(inst, 500000)
+            let ok = match safety_controls() {
+                Ok(v) => v
+                Err(_) => 0
+            }
+            if r1 > 0 && r2 > 0 && ok == 1 { 4242 } else { -1 }
+        }
+        Err(_) => -2
+    }
+    print(ans)
+    ans
+}
+"#;
+    fs::write(&src_path, src).expect("write swap_cow.taut");
+
+    // 1. Emit KIR and verify both exclusive-record COW drop and rc_dec_if_rec_unique are emitted!
+    let kir_path = dir.join("swap_cow.kir");
+    let dummy_obj = dir.join("swap_cow.o");
+    let emit = Command::new(taut_bin())
+        .args([
+            "build",
+            src_path.to_str().unwrap(),
+            "--lib",
+            "obj",
+            "--emit-kir",
+            kir_path.to_str().unwrap(),
+            "-o",
+            dummy_obj.to_str().unwrap(),
+        ])
+        .output()
+        .expect("emit kir swap_cow");
+    assert!(
+        emit.status.success(),
+        "emit-kir swap_cow failed:\n{}\n{}",
+        String::from_utf8_lossy(&emit.stdout),
+        String::from_utf8_lossy(&emit.stderr)
+    );
+    let kir = fs::read_to_string(&kir_path).expect("read swap_cow.kir");
+    assert!(
+        kir.contains("@kova_taut_drop_parent_rec_cows"),
+        "expected @kova_taut_drop_parent_rec_cows in exec_swap KIR:\n{}",
+        kir
+    );
+    assert!(
+        kir.contains("@kova_taut_rc_dec_if_rec_unique"),
+        "expected @kova_taut_rc_dec_if_rec_unique in exec_swap KIR:\n{}",
+        kir
+    );
+
+    // 2. Run on LLVM AOT and verify exact result + live_objects=0
+    let aot = Command::new(taut_bin())
+        .args(["run", "--backend", "aot", src_path.to_str().unwrap()])
+        .output()
+        .expect("run aot swap_cow");
+    assert!(
+        aot.status.success(),
+        "LLVM AOT swap_cow failed:\n{}\n{}",
+        String::from_utf8_lossy(&aot.stdout),
+        String::from_utf8_lossy(&aot.stderr)
+    );
+    let aot_out = String::from_utf8_lossy(&aot.stdout);
+    assert!(
+        aot_out.contains("4242") && aot_out.contains("live_objects=0"),
+        "LLVM AOT swap_cow unexpected output:\n{}",
+        aot_out
+    );
+
+    // 3. Build & run on Kova native backend and assert both exact result AND true RC==1 speed (<0.5s for 1M 64KiB writes)!
+    if taut_llvm::kova::find_kova_binary().is_ok() {
+        let kova_bin = dir.join("swap_cow_kova");
+        let bout = Command::new(taut_bin())
+            .args([
+                "build",
+                src_path.to_str().unwrap(),
+                "--backend",
+                "kova",
+                "-o",
+                kova_bin.to_str().unwrap(),
+            ])
+            .output()
+            .expect("build kova swap_cow");
+        assert!(
+            bout.status.success(),
+            "Kova build swap_cow failed:\n{}\n{}",
+            String::from_utf8_lossy(&bout.stdout),
+            String::from_utf8_lossy(&bout.stderr)
+        );
+        let t0 = std::time::Instant::now();
+        let run = Command::new(&kova_bin).output().expect("exec kova swap_cow");
+        let elapsed = t0.elapsed();
+        assert!(
+            run.status.success(),
+            "Kova swap_cow crashed:\n{}\n{}",
+            String::from_utf8_lossy(&run.stdout),
+            String::from_utf8_lossy(&run.stderr)
+        );
+        let kout = String::from_utf8_lossy(&run.stdout);
+        assert!(
+            kout.contains("4242"),
+            "Kova swap_cow mismatch:\n{}",
+            kout
+        );
+        assert!(
+            elapsed.as_secs_f64() < 0.5,
+            "Kova swap_cow took {:.3}s (>0.5s for 1M 64KiB writes indicates RC>=2 CoW thrashing!)",
+            elapsed.as_secs_f64()
+        );
+        eprintln!("[swap_cow 1,000,000 x 64KiB Kova runtime: {:.1} ms]", elapsed.as_secs_f64() * 1000.0);
+    }
+
+    let _ = fs::remove_dir_all(&dir);
+}

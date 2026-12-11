@@ -9,7 +9,7 @@ use super::analysis::*;
 use super::ssa_opt::*;
 use super::microkernel::MicrokernelSet;
 use super::types::*;
-use super::validate::{MvsCowInfo, emit_mark_record_shared};
+use super::validate::{MvsCowInfo, emit_mark_record_shared, is_cow_rc_ty};
 
 pub(crate) struct ContainerEmitCtx<'a> {
     pub(crate) f: &'a MirFunction,
@@ -177,13 +177,20 @@ pub(crate) fn emit_container_inst(ctx: &mut ContainerEmitCtx<'_>, inst: &MirInst
                         KirScalar::Ptr => {
                             if uses_taut_rt {
                                 let etn = val_ty_names.get(ev).map(String::as_str);
-                                if val_live_local_copy.contains(ev) || mvs_cow.val_borrowed_extract.contains(ev) {
+                                let is_aliased = val_live_local_copy.contains(ev) || mvs_cow.val_borrowed_extract.contains(ev);
+                                if is_aliased {
                                     emit_cow_rc_inc(body_out, extern_decls, &reg_name(*ev), etn, &flat_pod_enabled, opts.meta.as_ref());
+                                } else {
+                                    emit_mark_list_records_shared_if_needed(body_out, extern_decls, &reg_name(*ev), etn, &flat_pod_enabled, opts.meta.as_ref());
                                 }
                                 if !borrowed_flat_loads.contains(ev)
                                     && !inline_pod_plan.inline_alloc_fields.contains_key(ev)
                                 {
-                                    emit_mark_record_shared(body_out, &mut next_tmp, &reg_name(*ev), etn, layouts, ctx.unboxed_scalar_records, uses_taut_rt);
+                                    if is_aliased {
+                                        emit_mark_record_shared(body_out, &mut next_tmp, &reg_name(*ev), etn, layouts, ctx.unboxed_scalar_records, uses_taut_rt);
+                                    } else {
+                                        emit_mark_record_slot_owned(body_out, extern_decls, &mut next_tmp, &reg_name(*ev), etn, layouts, ctx.unboxed_scalar_records, &flat_pod_enabled, opts.meta.as_ref(), uses_taut_rt);
+                                    }
                                 }
                             }
                             let mk = microkernels.require("__kova_mk_list_push_ptr");
@@ -553,15 +560,21 @@ pub(crate) fn emit_container_inst(ctx: &mut ContainerEmitCtx<'_>, inst: &MirInst
             let is_unique_owned = unique_local_lists.contains(target);
             if uses_taut_rt && vty == KirScalar::Ptr {
                 let vtn = val_ty_names.get(val).map(String::as_str);
-                if !val_local_origin.get(val).is_some_and(|s| s.starts_with("__mir_rmw_"))
-                    && (val_live_local_copy.contains(val) || mvs_cow.val_borrowed_extract.contains(val))
-                {
+                let is_rmw = val_local_origin.get(val).is_some_and(|s| s.starts_with("__mir_rmw_"));
+                let is_aliased = !is_rmw && (val_live_local_copy.contains(val) || mvs_cow.val_borrowed_extract.contains(val));
+                if is_aliased {
                     emit_cow_rc_inc(body_out, extern_decls, &reg_name(*val), vtn, &flat_pod_enabled, opts.meta.as_ref());
+                } else if !is_rmw {
+                    emit_mark_list_records_shared_if_needed(body_out, extern_decls, &reg_name(*val), vtn, &flat_pod_enabled, opts.meta.as_ref());
                 }
                 if !borrowed_flat_loads.contains(val)
                     && !inline_pod_plan.inline_alloc_fields.contains_key(val)
                 {
-                    emit_mark_record_shared(body_out, &mut next_tmp, &reg_name(*val), vtn, layouts, ctx.unboxed_scalar_records, uses_taut_rt);
+                    if is_aliased || is_rmw {
+                        emit_mark_record_shared(body_out, &mut next_tmp, &reg_name(*val), vtn, layouts, ctx.unboxed_scalar_records, uses_taut_rt);
+                    } else {
+                        emit_mark_record_slot_owned(body_out, extern_decls, &mut next_tmp, &reg_name(*val), vtn, layouts, ctx.unboxed_scalar_records, &flat_pod_enabled, opts.meta.as_ref(), uses_taut_rt);
+                    }
                 }
             }
             if let Some(nwords) = flat_pod_list_words_if_enabled(
@@ -708,8 +721,28 @@ pub(crate) fn emit_container_inst(ctx: &mut ContainerEmitCtx<'_>, inst: &MirInst
                     is_unique_owned,
                 );
             } else if uses_taut_rt && is_known_list_ty_name(target_tn) {
+                let drop_rec_cow = if vty == KirScalar::Ptr
+                    && mvs_cow.safe_cow_overwrite_sites.contains(&(bb.id, ctx.ii))
+                {
+                    let parent_guard = if target.starts_with("__mir_rmw_") {
+                        mvs_cow.rmw_list_parent_val.get(target).map(|pv| Some(reg_name(*pv)))
+                    } else {
+                        Some(None)
+                    };
+                    parent_guard.and_then(|pg| {
+                        list_elem_cow_rec_mask_from_meta(
+                            target_tn,
+                            &flat_pod_enabled,
+                            opts.meta.as_ref(),
+                        )
+                        .map(|m| (pg, m))
+                    })
+                } else {
+                    None
+                };
                 emit_std_list_store_index(
                     body_out,
+                    extern_decls,
                     &mut next_tmp,
                     microkernels,
                     split_counter,
@@ -722,6 +755,7 @@ pub(crate) fn emit_container_inst(ctx: &mut ContainerEmitCtx<'_>, inst: &MirInst
                     *proved_in_bounds,
                     len_is_inv,
                     is_unique_owned,
+                    drop_rec_cow,
                 );
             } else {
                 let upd_p = next_tmp("updp");
@@ -2017,4 +2051,152 @@ pub(crate) fn emit_stack_array_store(
     let vreg = prepare_stack_array_store_val(body_out, next_tmp, used_bcast, val, val_ty, spec);
     let ep = emit_stack_array_elem_ptr(body_out, next_tmp, base_reg, idx_reg, spec);
     emit_stack_array_store_prepared(body_out, next_tmp, &ep, &vreg, spec);
+}
+
+/// Returns a bitmask of slot indices (`slot < 64`) holding Perceus COW `List`/`Bytes` fields
+/// for a known heap record `rec_tn` (returns `None` if not a record or has zero COW fields).
+pub(crate) fn record_cow_mask_from_meta(
+    rec_tn: Option<&str>,
+    flat_pod_enabled: &BTreeSet<String>,
+    meta: Option<&super::prep::KovaProgramMeta>,
+) -> Option<u64> {
+    let tn = rec_tn?.trim();
+    let m = meta?;
+    let fields = m.record_fields.get(tn).or_else(|| {
+        let base = strip_type_generics(tn);
+        m.record_fields.get(&base)
+    })?;
+    let mut mask = 0u64;
+    for (slot, (_, fty)) in fields.iter().enumerate() {
+        if slot < 64 && is_cow_rc_ty(Some(fty.as_str()), flat_pod_enabled, meta) {
+            mask |= 1u64 << slot;
+        }
+    }
+    (mask != 0).then_some(mask)
+}
+
+/// If `list_tn` is `List[Rec]` where `Rec` is a heap record with COW `List`/`Bytes` fields,
+/// returns `Some(cow_slot_mask)` for `Rec`.
+pub(crate) fn list_elem_cow_rec_mask_from_meta(
+    list_tn: Option<&str>,
+    flat_pod_enabled: &BTreeSet<String>,
+    meta: Option<&super::prep::KovaProgramMeta>,
+) -> Option<u64> {
+    let tn = list_tn?;
+    let elem = extract_generic_arg(tn, "List", 0)?;
+    record_cow_mask_from_meta(Some(elem.as_str()), flat_pod_enabled, meta)
+}
+
+/// Emit `call.void @kova_taut_mark_list_records_shared(vreg)` when `tn_opt` is a `List[Rec]`
+/// whose element record has COW `List`/`Bytes` fields, preventing stale `ptr[-8] == 3` markers.
+pub(crate) fn emit_mark_list_records_shared_if_needed(
+    body_out: &mut String,
+    extern_decls: &mut BTreeMap<String, String>,
+    vreg: &str,
+    tn_opt: Option<&str>,
+    flat_pod_enabled: &BTreeSet<String>,
+    meta: Option<&super::prep::KovaProgramMeta>,
+) {
+    if list_elem_cow_rec_mask_from_meta(tn_opt, flat_pod_enabled, meta).is_some() {
+        extern_decls.insert(
+            "kova_taut_mark_list_records_shared".to_string(),
+            "extern fn @kova_taut_mark_list_records_shared(ptr<as0>) -> () cc(c)".to_string(),
+        );
+        let _ = writeln!(body_out, "    call.void @kova_taut_mark_list_records_shared({})", vreg);
+    }
+}
+
+/// Mark a heap record pointer's 1-word pre-header (`ptr[-8]`) as exclusively owned by a single
+/// container/record/enum slot (`1 -> 3`, `{2, 3} -> 2` absorbing) when it holds COW fields.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn emit_mark_record_slot_owned(
+    body_out: &mut String,
+    extern_decls: &mut BTreeMap<String, String>,
+    next_tmp: &mut impl FnMut(&str) -> String,
+    vreg: &str,
+    tn_opt: Option<&str>,
+    layouts: &LayoutTables,
+    unboxed_scalar_records: &BTreeSet<String>,
+    flat_pod_enabled: &BTreeSet<String>,
+    meta: Option<&super::prep::KovaProgramMeta>,
+    uses_taut_rt: bool,
+) {
+    if !uses_taut_rt || !layouts.is_known_heap_record(tn_opt, unboxed_scalar_records) {
+        return;
+    }
+    if record_cow_mask_from_meta(tn_opt, flat_pod_enabled, meta).is_none() {
+        emit_mark_record_shared(body_out, next_tmp, vreg, tn_opt, layouts, unboxed_scalar_records, uses_taut_rt);
+        return;
+    }
+    extern_decls.insert(
+        "kova_taut_mark_rec_slot_owned".to_string(),
+        "extern fn @kova_taut_mark_rec_slot_owned(ptr<as0>) -> () cc(c)".to_string(),
+    );
+    let _ = writeln!(body_out, "    call.void @kova_taut_mark_rec_slot_owned({})", vreg);
+}
+
+/// Promote an exclusive slot-owned heap record (`ptr[-8] == 3`) back to local-unique (`1`)
+/// when moving it out of a dying single-use enum (`Ok(v)` / `Some(v)`), leaving shared (`2`) unchanged.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn emit_promote_record_slot_to_local(
+    body_out: &mut String,
+    extern_decls: &mut BTreeMap<String, String>,
+    vreg: &str,
+    tn_opt: Option<&str>,
+    layouts: &LayoutTables,
+    unboxed_scalar_records: &BTreeSet<String>,
+    flat_pod_enabled: &BTreeSet<String>,
+    meta: Option<&super::prep::KovaProgramMeta>,
+    uses_taut_rt: bool,
+) {
+    if !uses_taut_rt
+        || !layouts.is_known_heap_record(tn_opt, unboxed_scalar_records)
+        || record_cow_mask_from_meta(tn_opt, flat_pod_enabled, meta).is_none()
+    {
+        return;
+    }
+    extern_decls.insert(
+        "kova_taut_promote_rec_to_local".to_string(),
+        "extern fn @kova_taut_promote_rec_to_local(ptr<as0>) -> () cc(c)".to_string(),
+    );
+    let _ = writeln!(body_out, "    call.void @kova_taut_promote_rec_to_local({})", vreg);
+}
+
+/// Before overwriting a slot holding a heap record with COW fields, release the overwritten
+/// record's COW fields iff `old != NULL && old != new && old[-8] == 3` (and when `parent_rec`
+/// is provided, also guarded by `parent_rec[-8] == 1`).
+pub(crate) fn emit_drop_exclusive_rec_cows(
+    body_out: &mut String,
+    extern_decls: &mut BTreeMap<String, String>,
+    next_tmp: &mut dyn FnMut(&str) -> String,
+    parent_rec: Option<&str>,
+    slot_ptr: &str,
+    new_val: &str,
+    cow_mask: u64,
+) {
+    let oldr = next_tmp("oldr");
+    let cm = next_tmp("cmask");
+    if let Some(parent) = parent_rec {
+        extern_decls.insert(
+            "kova_taut_drop_parent_rec_cows".to_string(),
+            "extern fn @kova_taut_drop_parent_rec_cows(ptr<as0>, ptr<as0>, ptr<as0>, i64) -> () cc(c)"
+                .to_string(),
+        );
+        let _ = writeln!(
+            body_out,
+            "    {} = load.ptr<as0> {}, align 8\n    {} = const.i64 {}\n    call.void @kova_taut_drop_parent_rec_cows({}, {}, {}, {})",
+            oldr, slot_ptr, cm, cow_mask as i64, parent, oldr, new_val, cm
+        );
+    } else {
+        extern_decls.insert(
+            "kova_taut_drop_exclusive_rec_cows".to_string(),
+            "extern fn @kova_taut_drop_exclusive_rec_cows(ptr<as0>, ptr<as0>, i64) -> () cc(c)"
+                .to_string(),
+        );
+        let _ = writeln!(
+            body_out,
+            "    {} = load.ptr<as0> {}, align 8\n    {} = const.i64 {}\n    call.void @kova_taut_drop_exclusive_rec_cows({}, {}, {})",
+            oldr, slot_ptr, cm, cow_mask as i64, oldr, new_val, cm
+        );
+    }
 }

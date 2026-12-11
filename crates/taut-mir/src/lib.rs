@@ -521,7 +521,10 @@ pub fn check_mir_exec_eligibility_for_entries<S: AsRef<str>>(
                             || matches!(
                                 callee.as_str(),
                                 "int_to_f32"
+                                    | "u64_to_f32"
+                                    | "u64_to_f64"
                                     | "float_to_f32"
+                                    | "float_to_uint"
                                     | "parse_int"
                                     | "float_is_finite"
                                     | "display"
@@ -733,6 +736,7 @@ fn lower_program_core(
     let mut known_records: BTreeSet<String> = BTreeSet::new();
     let mut c_value_records: BTreeSet<String> = BTreeSet::new();
     let mut record_field_types: BTreeMap<(String, String), MirType> = BTreeMap::new();
+    let mut record_field_ast_types: BTreeMap<(String, String), TypeExpr> = BTreeMap::new();
     let mut record_field_int_specs: BTreeMap<(String, String), (u8, bool)> = BTreeMap::new();
     let mut record_field_defaults: BTreeMap<String, Vec<(String, Expr)>> = BTreeMap::new();
     let mut const_values: BTreeMap<String, MirConst> = BTreeMap::new();
@@ -809,6 +813,8 @@ fn lower_program_core(
                     for fl in &r.fields {
                         let mty = resolve_mir_type(&fl.ty, &aliases);
                         record_field_types.insert((r.name.clone(), fl.name.clone()), mty);
+                        record_field_ast_types
+                            .insert((r.name.clone(), fl.name.clone()), fl.ty.clone());
                         if let Some(spec) =
                             resolve_int_cast_spec(&fl.ty, &aliases, &refined_aliases)
                         {
@@ -1091,6 +1097,7 @@ fn lower_program_core(
             &known_records,
             &c_value_records,
             &record_field_types,
+            &record_field_ast_types,
             &record_field_int_specs,
             &record_field_defaults,
             &fn_ret_types,

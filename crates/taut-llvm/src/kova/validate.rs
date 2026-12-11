@@ -41,6 +41,17 @@ pub(crate) struct MvsCowInfo {
     pub(crate) used_vals: BTreeSet<MirVal>,
     /// True if the function performs any container/field/memory mutation or non-readonly call.
     pub(crate) fn_has_mutation: bool,
+    /// `EnumFieldLoad` `dst` values performing a moving unwrap out of a single-use fresh enum.
+    pub(crate) moving_enum_unwraps: BTreeSet<MirVal>,
+    /// `__mir_rmw_*` temp list slots whose sole `StoreLocal` comes from `FieldLoad(parent, _)`
+    /// in the same block, mapped to that `parent` record `MirVal` (guarded by `parent[-8] == 1`).
+    pub(crate) rmw_list_parent_val: BTreeMap<String, MirVal>,
+    /// `(BlockId, inst_idx)` of `StoreIndex` / `FieldStore` sites across which ZERO raw
+    /// un-`rc_inc`'d borrowed COW `FieldLoad`/`LoadIndex` SSA values remain live in registers.
+    pub(crate) safe_cow_overwrite_sites: BTreeSet<(BlockId, usize)>,
+    /// Single-def read-only record borrow locals (e.g. `RecordUpdate` base temp) whose uses all
+    /// occur in the same block with zero intervening mutations/calls (never need `mark_record_shared`).
+    pub(crate) dead_ro_rec_locals: BTreeSet<String>,
 }
 
 /// Exact backward local-variable liveness + single-use same-block check for MVS CoW.
@@ -292,6 +303,166 @@ pub(crate) fn compute_mvs_cow_info(
         }
     };
 
+    // Identify moving single-use enum unwraps, `__mir_rmw_` parent records, and overwrite safety.
+    let mut fresh_enum_vals: BTreeSet<MirVal> = BTreeSet::new();
+    let mut enum_bad_use: BTreeSet<MirVal> = BTreeSet::new();
+    let mut enum_non_ret_loads: BTreeMap<MirVal, usize> = BTreeMap::new();
+    let mut enum_load_cands: Vec<(MirVal, MirVal)> = Vec::new();
+    let mut rmw_slot_parent: BTreeMap<String, Option<(BlockId, MirVal)>> = BTreeMap::new();
+    let mut fl_defs: BTreeMap<MirVal, (BlockId, usize)> = BTreeMap::new();
+    let mut fl_raw_uses: BTreeMap<MirVal, Vec<(BlockId, usize)>> = BTreeMap::new();
+    let mut local_stores: BTreeMap<String, Vec<(BlockId, usize)>> = BTreeMap::new();
+    let mut local_loads: BTreeMap<String, Vec<(BlockId, usize)>> = BTreeMap::new();
+    let mut mut_indices: BTreeMap<BlockId, Vec<usize>> = BTreeMap::new();
+    for bb in &f.blocks {
+        let ends_in_ret = matches!(bb.term, MirTerminator::Return(_));
+        for (ii, inst) in bb.insts.iter().enumerate() {
+            match inst {
+                MirInst::Call { dst, .. }
+                | MirInst::MethodCall { dst, .. }
+                | MirInst::AllocEnum { dst, .. } => {
+                    fresh_enum_vals.insert(*dst);
+                }
+                MirInst::FieldLoad { dst, .. } | MirInst::LoadIndex { dst, .. } => {
+                    fl_defs.insert(*dst, (bb.id, ii));
+                }
+                MirInst::LoadLocal { name, .. } => {
+                    local_loads.entry(name.clone()).or_default().push((bb.id, ii));
+                }
+                _ => {}
+            }
+            let is_mut_barrier = match inst {
+                MirInst::StoreIndex { .. } | MirInst::FieldStore { .. } | MirInst::MemStore { .. } => true,
+                MirInst::Call { callee, .. } => {
+                    let is_ro = matches!(callee.as_str(), "len" | "is_empty" | "byte_at" | "Bytes.new" | "bytes_new")
+                        || is_readonly_rt_sym(callee)
+                        || sigs.get(callee).is_some_and(|s| s.is_pure_readonly);
+                    !is_ro
+                }
+                MirInst::MethodCall { method, .. } => {
+                    !matches!(method.as_str(), "len" | "is_empty" | "byte_at" | "wrapping_add" | "wrapping_sub" | "wrapping_mul")
+                }
+                _ => false,
+            };
+            if is_mut_barrier {
+                mut_indices.entry(bb.id).or_default().push(ii);
+            }
+            if let MirInst::StoreLocal { name, val } = inst {
+                local_stores.entry(name.clone()).or_default().push((bb.id, ii));
+                if name.starts_with("__mir_rmw_") {
+                    let parent = val_field_origin.get(val).map(|(p, _)| (bb.id, *p));
+                    rmw_slot_parent
+                        .entry(name.clone())
+                        .and_modify(|cur| {
+                            if *cur != parent {
+                                *cur = None;
+                            }
+                        })
+                        .or_insert(parent);
+                }
+            }
+            let mut note_use = |v: MirVal, raw: bool| {
+                enum_bad_use.insert(v);
+                if raw {
+                    fl_raw_uses.entry(v).or_default().push((bb.id, ii));
+                }
+            };
+            match inst {
+                MirInst::EnumTagEq { target, .. } => fl_raw_uses.entry(*target).or_default().push((bb.id, ii)),
+                MirInst::EnumFieldLoad { dst, target, index, .. } => {
+                    fl_raw_uses.entry(*target).or_default().push((bb.id, ii));
+                    if !ends_in_ret {
+                        *enum_non_ret_loads.entry(*target).or_insert(0) += 1;
+                        if *index == 0 { enum_load_cands.push((*dst, *target)); }
+                    } else {
+                        enum_bad_use.insert(*dst);
+                    }
+                }
+                // `StoreLocal` (non-`__mir_rmw_`) and `AllocRecord` already `rc_inc` borrowed COW fields!
+                MirInst::StoreLocal { name, val } => note_use(*val, name.starts_with("__mir_rmw_")),
+                MirInst::AllocRecord { fields, .. } => { for (_, v) in fields { note_use(*v, false); } }
+                MirInst::MemLoad { ptr: v, .. }
+                | MirInst::FieldLoad { target: v, .. }
+                | MirInst::TupleLoad { target: v, .. }
+                | MirInst::UnaryOp { operand: v, .. }
+                | MirInst::CastInt { operand: v, .. } => note_use(*v, true),
+                MirInst::LoadIndex { target: a, index: b, .. }
+                | MirInst::FieldStore { target: a, val: b, .. }
+                | MirInst::StoreIndex { index: a, val: b, .. }
+                | MirInst::BinOp { lhs: a, rhs: b, .. }
+                | MirInst::MemStore { ptr: a, val: b, .. } => { note_use(*a, true); note_use(*b, true); }
+                MirInst::AllocTuple { elems: vs, .. }
+                | MirInst::AllocList { elems: vs, .. }
+                | MirInst::AllocEnum { fields: vs, .. }
+                | MirInst::Call { args: vs, .. } => { for v in vs { note_use(*v, true); } }
+                MirInst::MethodCall { receiver, args, .. } => {
+                    note_use(*receiver, true);
+                    for a in args { note_use(*a, true); }
+                }
+                _ => {}
+            }
+        }
+        let tidx = bb.insts.len();
+        match &bb.term {
+            MirTerminator::Return(Some(rv)) => fl_raw_uses.entry(*rv).or_default().push((bb.id, tidx)),
+            MirTerminator::Jump { args, .. } => for a in args { enum_bad_use.insert(*a); fl_raw_uses.entry(*a).or_default().push((bb.id, tidx)); },
+            MirTerminator::Branch { cond, then_args, else_args, .. } => {
+                for a in std::iter::once(cond).chain(then_args).chain(else_args) {
+                    enum_bad_use.insert(*a);
+                    fl_raw_uses.entry(*a).or_default().push((bb.id, tidx));
+                }
+            }
+            _ => {}
+        }
+    }
+    for (dst, target) in enum_load_cands {
+        if fresh_enum_vals.contains(&target)
+            && !enum_bad_use.contains(&target)
+            && enum_non_ret_loads.get(&target).copied().unwrap_or(0) == 1
+        {
+            info.moving_enum_unwraps.insert(dst);
+        }
+    }
+    for (slot, p_opt) in rmw_slot_parent {
+        if let Some((def_bb, parent_v)) = p_opt {
+            let same_bb_only = local_loads
+                .get(&slot)
+                .is_none_or(|ls| ls.iter().all(|&(b, _)| b == def_bb));
+            if same_bb_only {
+                info.rmw_list_parent_val.insert(slot, parent_v);
+            }
+        }
+    }
+    let mut cross_bb_raw_fl: BTreeSet<BlockId> = BTreeSet::new();
+    let mut same_bb_spans: BTreeMap<BlockId, Vec<(usize, usize)>> = BTreeMap::new();
+    for (v, &(def_bb, def_ii)) in &fl_defs {
+        if let Some(uses) = fl_raw_uses.get(v) {
+            let mut max_ii = def_ii;
+            for &(u_bb, u_ii) in uses {
+                if u_bb != def_bb {
+                    cross_bb_raw_fl.insert(u_bb);
+                    cross_bb_raw_fl.insert(def_bb);
+                } else if u_ii > max_ii {
+                    max_ii = u_ii;
+                }
+            }
+            if max_ii > def_ii {
+                same_bb_spans.entry(def_bb).or_default().push((def_ii, max_ii));
+            }
+        }
+    }
+    for bb in &f.blocks {
+        let spans = same_bb_spans.get(&bb.id);
+        for (ii, inst) in bb.insts.iter().enumerate() {
+            if matches!(inst, MirInst::StoreIndex { .. } | MirInst::FieldStore { .. })
+                && !cross_bb_raw_fl.contains(&bb.id)
+                && !spans.is_some_and(|list| list.iter().any(|&(d, u)| d < ii && u > ii))
+            {
+                info.safe_cow_overwrite_sites.insert((bb.id, ii));
+            }
+        }
+    }
+
     for bb in &f.blocks {
         let mut field_stores_in_bb: Vec<(MirVal, &str, MirVal)> = Vec::new();
         for inst in &bb.insts {
@@ -327,9 +498,14 @@ pub(crate) fn compute_mvs_cow_info(
                     info.val_borrowed_extract.insert(*dst);
                     info.used_vals.insert(*target);
                 }
-                MirInst::TupleLoad { dst, target, .. }
-                | MirInst::EnumFieldLoad { dst, target, .. } => {
+                MirInst::TupleLoad { dst, target, .. } => {
                     info.val_borrowed_extract.insert(*dst);
+                    info.used_vals.insert(*target);
+                }
+                MirInst::EnumFieldLoad { dst, target, .. } => {
+                    if !info.moving_enum_unwraps.contains(dst) {
+                        info.val_borrowed_extract.insert(*dst);
+                    }
                     info.used_vals.insert(*target);
                 }
                 MirInst::LoadIndex {
@@ -567,6 +743,24 @@ pub(crate) fn compute_mvs_cow_info(
         }
     }
 
+    for (lname, stores) in &local_stores {
+        if stores.len() == 1 && !may_me.contains(lname) {
+            let (def_bb, def_ii) = stores[0];
+            if let Some(loads) = local_loads.get(lname)
+                && !loads.is_empty()
+                && loads.iter().all(|&(b, u)| b == def_bb && u > def_ii)
+            {
+                let max_u = loads.iter().map(|&(_, u)| u).max().unwrap_or(def_ii);
+                let has_barrier = mut_indices
+                    .get(&def_bb)
+                    .is_some_and(|ms| ms.iter().any(|&m| m > def_ii && m < max_u));
+                if !has_barrier {
+                    info.dead_ro_rec_locals.insert(lname.clone());
+                }
+            }
+        }
+    }
+
     info.may_mutate_or_escape_locals = may_me;
     info
 }
@@ -582,7 +776,13 @@ pub(crate) fn is_cow_rc_ty(
         || tn_opt.is_some_and(|t| matches!(strip_type_generics(t).as_str(), "Bytes" | "Array"))
 }
 
-/// Emit `call.void @kova_taut_rc_inc(vreg)` if `vreg` holds a COW container (`List`/`Bytes`).
+pub(crate) use super::containers::{
+    emit_drop_exclusive_rec_cows, emit_mark_list_records_shared_if_needed,
+    emit_mark_record_slot_owned, emit_promote_record_slot_to_local, record_cow_mask_from_meta,
+};
+
+/// Emit `call.void @kova_taut_rc_inc(vreg)` if `vreg` holds a COW container (`List`/`Bytes`),
+/// and mark any COW-bearing heap records inside a `List[Rec]` as shared (`ptr[-8] = 2`).
 pub(crate) fn emit_cow_rc_inc(
     body_out: &mut String,
     extern_decls: &mut BTreeMap<String, String>,
@@ -597,6 +797,14 @@ pub(crate) fn emit_cow_rc_inc(
             "extern fn @kova_taut_rc_inc(ptr<as0>) -> () cc(c)".to_string(),
         );
         let _ = writeln!(body_out, "    call.void @kova_taut_rc_inc({})", vreg);
+        emit_mark_list_records_shared_if_needed(
+            body_out,
+            extern_decls,
+            vreg,
+            tn_opt,
+            flat_pod_enabled,
+            meta,
+        );
     }
 }
 
@@ -673,11 +881,14 @@ pub(crate) fn emit_clone_record(
             uses_taut_rt && !is_cow && layouts.is_known_heap_record(fty_opt, unboxed_scalar_records);
         if is_cow {
             let _ = writeln!(body_out, "    {} = load.ptr<as0> {}, align 8", cval, sptr);
-            extern_decls.insert(
-                "kova_taut_rc_inc".to_string(),
-                "extern fn @kova_taut_rc_inc(ptr<as0>) -> () cc(c)".to_string(),
+            emit_cow_rc_inc(
+                body_out,
+                extern_decls,
+                &cval,
+                fty_opt,
+                flat_pod_enabled,
+                meta,
             );
-            let _ = writeln!(body_out, "    call.void @kova_taut_rc_inc({})", cval);
             let _ = writeln!(body_out, "    store {}, {}, align 8", dptr, cval);
         } else if is_nested_rec {
             let _ = writeln!(body_out, "    {} = load.ptr<as0> {}, align 8", cval, sptr);
@@ -1724,6 +1935,12 @@ fn record_mut_call_args(
         callee,
         "kova_taut_rc_inc"
             | "kova_taut_rc_dec"
+            | "kova_taut_rc_dec_if_rec_unique"
+            | "kova_taut_drop_exclusive_rec_cows"
+            | "kova_taut_drop_parent_rec_cows"
+            | "kova_taut_mark_list_records_shared"
+            | "kova_taut_mark_rec_slot_owned"
+            | "kova_taut_promote_rec_to_local"
             | "kova_taut_ensure_unique"
             | "kova_taut_print_i64"
             | "kova_taut_println_i64"

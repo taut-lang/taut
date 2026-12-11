@@ -1361,6 +1361,19 @@ double kova_taut_f32_round(double v) {
     return (double)f;
 }
 
+double kova_taut_u64_to_f32(uint64_t x) {
+    float f = (float)x;
+    return (double)f;
+}
+
+double kova_taut_u64_to_f64(uint64_t x) {
+    return (double)x;
+}
+
+int64_t kova_taut_f64_to_u64(double x) {
+    return (int64_t)(uint64_t)x;
+}
+
 void* kova_taut_float_fmt_fixed(double v, int64_t prec) {
     int64_t b = kova_taut_f64_to_bits(v);
     return (void*)(uintptr_t)taut_float_fmt_fixed(b, prec);
@@ -1502,6 +1515,52 @@ void kova_taut_rc_inc(void* obj_ptr) {
 
 void kova_taut_rc_dec(void* obj_ptr) {
     if (obj_ptr) taut_rc_dec((int64_t)(uintptr_t)obj_ptr);
+}
+
+void kova_taut_rc_dec_if_rec_unique(void* rec, void* old_p, void* new_p) {
+    if (rec && ((int64_t*)rec)[-1] != 1) return;
+    if (old_p && old_p != new_p) taut_rc_dec((int64_t)(uintptr_t)old_p);
+}
+
+void kova_taut_drop_exclusive_rec_cows(void* old_rec, void* new_rec, int64_t cow_slot_mask) {
+    if (!old_rec || old_rec == new_rec) return;
+    int64_t* hdr = &((int64_t*)old_rec)[-1];
+    if (*hdr != 3) return;
+    *hdr = 0;
+    uint64_t mask = (uint64_t)cow_slot_mask;
+    void** fields = (void**)old_rec;
+    for (int slot = 0; mask != 0; slot++, mask >>= 1) {
+        if ((mask & 1u) && fields[slot]) {
+            taut_rc_dec((int64_t)(uintptr_t)fields[slot]);
+        }
+    }
+}
+
+void kova_taut_drop_parent_rec_cows(void* parent_rec, void* old_rec, void* new_rec, int64_t cow_slot_mask) {
+    if (parent_rec && ((int64_t*)parent_rec)[-1] != 1) return;
+    kova_taut_drop_exclusive_rec_cows(old_rec, new_rec, cow_slot_mask);
+}
+
+void kova_taut_mark_list_records_shared(void* p) {
+    if (!p || *(int64_t*)((char*)p + 8) != 4) return;
+    int64_t len = *(int64_t*)((char*)p + 16);
+    void** data = (void**)((char*)p + 40);
+    for (int64_t i = 0; i < len; i++) {
+        void* elem = data[i];
+        if (elem) ((int64_t*)elem)[-1] = 2;
+    }
+}
+
+void kova_taut_mark_rec_slot_owned(void* p) {
+    if (!p) return;
+    int64_t* hdr = &((int64_t*)p)[-1];
+    *hdr = (*hdr == 1) ? 3 : 2;
+}
+
+void kova_taut_promote_rec_to_local(void* p) {
+    if (!p) return;
+    int64_t* hdr = &((int64_t*)p)[-1];
+    if (*hdr == 3) *hdr = 1;
 }
 
 // Dynamic interface boxing (`TAG_DYN = 7`) + saturating arithmetic + raw pointer bridges

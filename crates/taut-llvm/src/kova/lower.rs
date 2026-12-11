@@ -18,8 +18,10 @@ use super::ssa_opt::*;
 pub use super::types::{KirEmitOptions, KirModuleOutput};
 use super::types::*;
 use super::validate::{
-    compute_fresh_record_return_fns, compute_unique_local_records, emit_ensure_unique_record,
-    emit_mark_record_shared, is_non_escaping_readonly_sig, validate_fn_kir_soundness,
+    compute_fresh_record_return_fns, compute_unique_local_records, emit_drop_exclusive_rec_cows,
+    emit_ensure_unique_record, emit_mark_list_records_shared_if_needed, emit_mark_record_shared,
+    emit_mark_record_slot_owned, emit_promote_record_slot_to_local, is_non_escaping_readonly_sig,
+    record_cow_mask_from_meta, validate_fn_kir_soundness,
 };
 
 pub fn emit_kir_from_mir(
@@ -1222,6 +1224,8 @@ pub fn emit_kir_from_mir(
                                 emit_cow_rc_inc(&mut body_out, &mut extern_decls, &vreg, tn_opt, &flat_pod_enabled, opts.meta.as_ref());
                                 if !borrowed_flat_loads.contains(val)
                                     && !inline_pod_plan.inline_alloc_fields.contains_key(val)
+                                    && (val_live_local_copy.contains(val)
+                                        || !mvs_cow.dead_ro_rec_locals.contains(name))
                                 {
                                     emit_mark_record_shared(&mut body_out, &mut next_tmp, &vreg, tn_opt, &layouts, &unboxed_scalar_records, uses_taut_rt);
                                 }
@@ -1267,6 +1271,8 @@ pub fn emit_kir_from_mir(
                                 emit_cow_rc_inc(&mut body_out, &mut extern_decls, &vreg, tn_opt, &flat_pod_enabled, opts.meta.as_ref());
                                 if !borrowed_flat_loads.contains(val)
                                     && !inline_pod_plan.inline_alloc_fields.contains_key(val)
+                                    && (val_live_local_copy.contains(val)
+                                        || !mvs_cow.dead_ro_rec_locals.contains(name))
                                 {
                                     emit_mark_record_shared(&mut body_out, &mut next_tmp, &vreg, tn_opt, &layouts, &unboxed_scalar_records, uses_taut_rt);
                                 }
@@ -1402,13 +1408,18 @@ pub fn emit_kir_from_mir(
                             let fty = val_tys.get(fv).copied().unwrap_or(KirScalar::I64);
                             if uses_taut_rt && fty == KirScalar::Ptr {
                                 let ftn = val_ty_names.get(fv).map(String::as_str);
-                                if val_live_local_copy.contains(fv) || mvs_cow.val_borrowed_extract.contains(fv) {
+                                let is_aliased = val_live_local_copy.contains(fv) || mvs_cow.val_borrowed_extract.contains(fv);
+                                if is_aliased {
                                     emit_cow_rc_inc(&mut body_out, &mut extern_decls, &reg_name(*fv), ftn, &flat_pod_enabled, opts.meta.as_ref());
                                 }
                                 if !borrowed_flat_loads.contains(fv)
                                     && !inline_pod_plan.inline_alloc_fields.contains_key(fv)
                                 {
-                                    emit_mark_record_shared(&mut body_out, &mut next_tmp, &reg_name(*fv), ftn, &layouts, &unboxed_scalar_records, uses_taut_rt);
+                                    if is_aliased {
+                                        emit_mark_record_shared(&mut body_out, &mut next_tmp, &reg_name(*fv), ftn, &layouts, &unboxed_scalar_records, uses_taut_rt);
+                                    } else {
+                                        emit_mark_record_slot_owned(&mut body_out, &mut extern_decls, &mut next_tmp, &reg_name(*fv), ftn, &layouts, &unboxed_scalar_records, &flat_pod_enabled, opts.meta.as_ref(), uses_taut_rt);
+                                    }
                                 }
                             }
                             let _ = writeln!(body_out, "    {} = const.i64 {}", off, slot * 8);
@@ -1489,6 +1500,7 @@ pub fn emit_kir_from_mir(
                             emitted_tys.get(target).copied().unwrap_or(KirScalar::Ptr),
                             KirScalar::Ptr,
                         );
+                        let orig_treg = treg.clone();
                         let is_unique_in_place = local_alloc_recs.contains(target)
                             || val_local_origin
                                 .get(target)
@@ -1526,26 +1538,52 @@ pub fn emit_kir_from_mir(
                         let ptr = next_tmp("fptr");
                         let _ = writeln!(body_out, "    {} = const.i64 {}", off, slot * 8);
                         let _ = writeln!(body_out, "    {} = ptr_add.ptr<as0> {}, {}", ptr, base_reg, off);
-                        if is_unique_in_place && field_store_reclaim_sites.contains(dst) {
+                        if uses_taut_rt && field_store_reclaim_sites.contains(dst) {
                             extern_decls.insert(
-                                "kova_taut_rc_dec".to_string(),
-                                "extern fn @kova_taut_rc_dec(ptr<as0>) -> () cc(c)".to_string(),
+                                "kova_taut_rc_dec_if_rec_unique".to_string(),
+                                "extern fn @kova_taut_rc_dec_if_rec_unique(ptr<as0>, ptr<as0>, ptr<as0>) -> () cc(c)".to_string(),
                             );
                             let oldf = next_tmp("oldf");
                             let _ = writeln!(body_out, "    {} = load.ptr<as0> {}, align 8", oldf, ptr);
-                            let _ = writeln!(body_out, "    call.void @kova_taut_rc_dec({})", oldf);
+                            let _ = writeln!(body_out, "    call.void @kova_taut_rc_dec_if_rec_unique({}, {}, {})", orig_treg, oldf, reg_name(*val));
+                        } else if uses_taut_rt
+                            && vty == KirScalar::Ptr
+                            && mvs_cow.safe_cow_overwrite_sites.contains(&(bb.id, ii))
+                        {
+                            let field_tn = layouts
+                                .field_type_name(rec_tn, field)
+                                .or_else(|| val_ty_names.get(val).cloned());
+                            if let Some(mask) = record_cow_mask_from_meta(
+                                field_tn.as_deref(),
+                                &flat_pod_enabled,
+                                opts.meta.as_ref(),
+                            ) {
+                                emit_drop_exclusive_rec_cows(
+                                    &mut body_out,
+                                    &mut extern_decls,
+                                    &mut next_tmp,
+                                    Some(&orig_treg),
+                                    &ptr,
+                                    &reg_name(*val),
+                                    mask,
+                                );
+                            }
                         }
                         if uses_taut_rt && vty == KirScalar::Ptr {
                             let vtn = val_ty_names.get(val).map(String::as_str);
-                            if !val_local_origin.get(val).is_some_and(|s| s.starts_with("__mir_rmw_"))
-                                && (val_live_local_copy.contains(val) || mvs_cow.val_borrowed_extract.contains(val))
-                            {
+                            let is_rmw = val_local_origin.get(val).is_some_and(|s| s.starts_with("__mir_rmw_"));
+                            let is_aliased = !is_rmw && (val_live_local_copy.contains(val) || mvs_cow.val_borrowed_extract.contains(val));
+                            if is_aliased {
                                 emit_cow_rc_inc(&mut body_out, &mut extern_decls, &reg_name(*val), vtn, &flat_pod_enabled, opts.meta.as_ref());
                             }
                             if !borrowed_flat_loads.contains(val)
                                 && !inline_pod_plan.inline_alloc_fields.contains_key(val)
                             {
-                                emit_mark_record_shared(&mut body_out, &mut next_tmp, &reg_name(*val), vtn, &layouts, &unboxed_scalar_records, uses_taut_rt);
+                                if is_aliased || is_rmw {
+                                    emit_mark_record_shared(&mut body_out, &mut next_tmp, &reg_name(*val), vtn, &layouts, &unboxed_scalar_records, uses_taut_rt);
+                                } else {
+                                    emit_mark_record_slot_owned(&mut body_out, &mut extern_decls, &mut next_tmp, &reg_name(*val), vtn, &layouts, &unboxed_scalar_records, &flat_pod_enabled, opts.meta.as_ref(), uses_taut_rt);
+                                }
                             }
                         }
                         let _ = writeln!(
@@ -1608,13 +1646,20 @@ pub fn emit_kir_from_mir(
                                 let ety = val_tys.get(ev).copied().unwrap_or(KirScalar::I64);
                                 if uses_taut_rt && ety == KirScalar::Ptr {
                                     let etn = val_ty_names.get(ev).map(String::as_str);
-                                    if val_live_local_copy.contains(ev) || mvs_cow.val_borrowed_extract.contains(ev) {
+                                    let is_aliased = val_live_local_copy.contains(ev) || mvs_cow.val_borrowed_extract.contains(ev);
+                                    if is_aliased {
                                         emit_cow_rc_inc(&mut body_out, &mut extern_decls, &reg_name(*ev), etn, &flat_pod_enabled, opts.meta.as_ref());
+                                    } else {
+                                        emit_mark_list_records_shared_if_needed(&mut body_out, &mut extern_decls, &reg_name(*ev), etn, &flat_pod_enabled, opts.meta.as_ref());
                                     }
                                     if !borrowed_flat_loads.contains(ev)
                                         && !inline_pod_plan.inline_alloc_fields.contains_key(ev)
                                     {
-                                        emit_mark_record_shared(&mut body_out, &mut next_tmp, &reg_name(*ev), etn, &layouts, &unboxed_scalar_records, uses_taut_rt);
+                                        if is_aliased {
+                                            emit_mark_record_shared(&mut body_out, &mut next_tmp, &reg_name(*ev), etn, &layouts, &unboxed_scalar_records, uses_taut_rt);
+                                        } else {
+                                            emit_mark_record_slot_owned(&mut body_out, &mut extern_decls, &mut next_tmp, &reg_name(*ev), etn, &layouts, &unboxed_scalar_records, &flat_pod_enabled, opts.meta.as_ref(), uses_taut_rt);
+                                        }
                                     }
                                 }
                                 let _ = writeln!(body_out, "    {} = const.i64 {}", off, (ei + 1) * 8);
@@ -1719,6 +1764,23 @@ pub fn emit_kir_from_mir(
                             ptr,
                             dty.align()
                         );
+                        if uses_taut_rt
+                            && dty == KirScalar::Ptr
+                            && mvs_cow.moving_enum_unwraps.contains(dst)
+                        {
+                            let dtn = val_ty_names.get(dst).map(String::as_str);
+                            emit_promote_record_slot_to_local(
+                                &mut body_out,
+                                &mut extern_decls,
+                                &reg_name(*dst),
+                                dtn,
+                                &layouts,
+                                &unboxed_scalar_records,
+                                &flat_pod_enabled,
+                                opts.meta.as_ref(),
+                                uses_taut_rt,
+                            );
+                        }
                         emitted_tys.insert(*dst, dty);
                     }
                     MirInst::UnaryOp { dst, op, operand, .. } => match op.as_str() {
@@ -1776,21 +1838,31 @@ pub fn emit_kir_from_mir(
                         let is_fp = lt_em == KirScalar::F64 || rt_em == KirScalar::F64;
                         let use_nsw = !opts.checked_overflow || *proved_no_overflow;
                         match op.as_str() {
-                            "Add" | "Sub" | "Mul" if is_fp => {
+                            "Add" | "Sub" | "Mul" | "Div" if is_fp => {
                                 let mnem = match op.as_str() {
                                     "Add" => "fadd",
                                     "Sub" => "fsub",
-                                    _ => "fmul",
+                                    "Mul" => "fmul",
+                                    _ => "fdiv",
                                 };
                                 let lc = coerce_reg(&mut body_out, &mut next_tmp, &mut used_bcast, lreg, lt_em, KirScalar::F64);
                                 let rc = coerce_reg(&mut body_out, &mut next_tmp, &mut used_bcast, rreg, rt_em, KirScalar::F64);
-                                let _ = writeln!(body_out, "    {} = {}.f64 {}, {}", dreg, mnem, lc, rc);
-                                emitted_tys.insert(*dst, KirScalar::F64);
-                            }
-                            "Div" if is_fp => {
-                                let lc = coerce_reg(&mut body_out, &mut next_tmp, &mut used_bcast, lreg, lt_em, KirScalar::F64);
-                                let rc = coerce_reg(&mut body_out, &mut next_tmp, &mut used_bcast, rreg, rt_em, KirScalar::F64);
-                                let _ = writeln!(body_out, "    {} = fdiv.f64 {}, {}", dreg, lc, rc);
+                                let is_f32 = val_ty_names.get(dst).is_some_and(|t| t == "Float32")
+                                    || (val_ty_names.get(lhs).is_some_and(|t| t == "Float32")
+                                        && !val_ty_names.get(rhs).is_some_and(|t| matches!(t.as_str(), "Float" | "Float64")))
+                                    || (val_ty_names.get(rhs).is_some_and(|t| t == "Float32")
+                                        && !val_ty_names.get(lhs).is_some_and(|t| matches!(t.as_str(), "Float" | "Float64")));
+                                if is_f32 {
+                                    let lf = next_tmp("f32l");
+                                    let rf = next_tmp("f32r");
+                                    let df = next_tmp("f32d");
+                                    let _ = writeln!(body_out, "    {} = ftrunc.f32 {}", lf, lc);
+                                    let _ = writeln!(body_out, "    {} = ftrunc.f32 {}", rf, rc);
+                                    let _ = writeln!(body_out, "    {} = {}.f32 {}, {}", df, mnem, lf, rf);
+                                    let _ = writeln!(body_out, "    {} = fext.f64 {}", dreg, df);
+                                } else {
+                                    let _ = writeln!(body_out, "    {} = {}.f64 {}, {}", dreg, mnem, lc, rc);
+                                }
                                 emitted_tys.insert(*dst, KirScalar::F64);
                             }
                             "Eq" | "Ne" | "Lt" | "Le" | "Gt" | "Ge" if is_fp => {
@@ -1982,7 +2054,27 @@ pub fn emit_kir_from_mir(
                         let dreg = reg_name(*dst);
                         let oty = emitted_tys.get(operand).copied().unwrap_or(KirScalar::I64);
                         if oty == KirScalar::F64 {
-                            let _ = writeln!(body_out, "    {} = fptosi.i64 {}", dreg, reg_name(*operand));
+                            if !*signed && *bits == 64 {
+                                extern_decls.insert(
+                                    "kova_taut_f64_to_u64".to_string(),
+                                    "extern fn @kova_taut_f64_to_u64(f64) -> (i64) cc(c)".to_string(),
+                                );
+                                let _ = writeln!(
+                                    body_out,
+                                    "    {} = call.readonly.i64 @kova_taut_f64_to_u64({})",
+                                    dreg,
+                                    reg_name(*operand)
+                                );
+                            } else if *bits == 64 {
+                                let _ = writeln!(body_out, "    {} = fptosi.i64 {}", dreg, reg_name(*operand));
+                            } else {
+                                let fi = next_tmp("f2i");
+                                let tr = next_tmp("tr");
+                                let ext_op = if *signed { "sext" } else { "zext" };
+                                let _ = writeln!(body_out, "    {} = fptosi.i64 {}", fi, reg_name(*operand));
+                                let _ = writeln!(body_out, "    {} = trunc.i{} {}", tr, bits, fi);
+                                let _ = writeln!(body_out, "    {} = {}.i64 {}", dreg, ext_op, tr);
+                            }
                         } else {
                             let oreg = coerce_reg(&mut body_out, &mut next_tmp, &mut used_bcast, reg_name(*operand), oty, KirScalar::I64);
                             match *bits {

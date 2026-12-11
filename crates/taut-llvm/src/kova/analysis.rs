@@ -80,8 +80,15 @@ pub(crate) fn compute_pure_readonly_sigs(
                                     | "wrapping_mul"
                                     | "__mir_to_float"
                                     | "int_to_float"
+                                    | "int_to_f32"
+                                    | "__mir_to_f32"
+                                    | "u64_to_f32"
+                                    | "u64_to_f64"
+                                    | "float_to_f32"
+                                    | "f32_to_f64"
                                     | "__mir_to_int"
                                     | "float_to_int"
+                                    | "float_to_uint"
                                     | "byte_at"
                                     | "f32_to_bits"
                                     | "f32_from_bits"
@@ -1803,6 +1810,7 @@ pub(crate) fn emit_flat_scalar_store_index(
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn emit_std_list_store_index(
     body_out: &mut String,
+    extern_decls: &mut BTreeMap<String, String>,
     next_tmp: &mut dyn FnMut(&str) -> String,
     microkernels: &mut super::microkernel::MicrokernelSet,
     split_counter: &mut usize,
@@ -1815,6 +1823,7 @@ pub(crate) fn emit_std_list_store_index(
     proved_in_bounds: bool,
     len_is_inv: bool,
     is_unique_owned: bool,
+    drop_rec_cow: Option<(Option<String>, u64)>,
 ) {
     let (cold_name, val_coerced) = match vty {
         KirScalar::Ptr => ("__kova_cold_index_set_ptr", reg_name(val)),
@@ -1856,6 +1865,17 @@ pub(crate) fn emit_std_list_store_index(
         let _ = writeln!(body_out, "    {} = const.i64 3", c3);
         let _ = writeln!(body_out, "    {} = shl.i64 {}, {}", sh, ireg, c3);
         let _ = writeln!(body_out, "    {} = ptr_add.ptr<as0> {}, {}", ep, data, sh);
+        if let Some((ref parent_rec, mask)) = drop_rec_cow {
+            super::validate::emit_drop_exclusive_rec_cows(
+                body_out,
+                extern_decls,
+                next_tmp,
+                parent_rec.as_deref(),
+                &ep,
+                &val_coerced,
+                mask,
+            );
+        }
         let _ = writeln!(body_out, "    store {}, {}, align 8", ep, val_coerced);
     } else {
         let cold_sym = microkernels.require(cold_name);
@@ -1897,6 +1917,17 @@ pub(crate) fn emit_std_list_store_index(
         let _ = writeln!(body_out, "    {} = const.i64 3", c3);
         let _ = writeln!(body_out, "    {} = shl.i64 {}, {}", sh, ireg, c3);
         let _ = writeln!(body_out, "    {} = ptr_add.ptr<as0> {}, {}", ep, data, sh);
+        if let Some((ref parent_rec, mask)) = drop_rec_cow {
+            super::validate::emit_drop_exclusive_rec_cows(
+                body_out,
+                extern_decls,
+                next_tmp,
+                parent_rec.as_deref(),
+                &ep,
+                &val_coerced,
+                mask,
+            );
+        }
         let _ = writeln!(body_out, "    store {}, {}, align 8", ep, val_coerced);
         let _ = writeln!(body_out, "    jmp {}()", done_lbl);
         let _ = writeln!(body_out, "{}():", slow_lbl);

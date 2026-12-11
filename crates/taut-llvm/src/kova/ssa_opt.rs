@@ -629,24 +629,115 @@ pub(crate) fn compute_field_store_reclaim_sites(
     val_ty_names: &BTreeMap<MirVal, String>,
     local_ty_names: &BTreeMap<String, String>,
     val_local_origin: &BTreeMap<MirVal, String>,
-    inout_param_map: &BTreeMap<String, usize>,
+    _inout_param_map: &BTreeMap<String, usize>,
     unique_local_records: &BTreeSet<String>,
     flat_pod_enabled: &BTreeSet<String>,
     meta: Option<&KovaProgramMeta>,
     uses_taut_rt: bool,
 ) -> BTreeSet<MirVal> {
     let mut out = BTreeSet::new();
-    if !uses_taut_rt || inout_param_map.is_empty() {
+    if !uses_taut_rt {
         return out;
     }
 
-    // Collect every field name read by any `FieldLoad` in `f`.
-    let mut loaded_fields: BTreeSet<String> = BTreeSet::new();
+    let is_rc_buf = |tn: Option<&str>| -> bool {
+        is_known_list_ty_name(tn)
+            || flat_pod_list_words_if_enabled(tn, flat_pod_enabled, meta).is_some()
+            || tn.is_some_and(|t| strip_type_generics(t) == "Bytes")
+    };
+
+    // Map every `FieldLoad { dst, field }` and verify whether ALL loads of `field` are consumed
+    // EXCLUSIVELY by non-`__mir_rmw_` `StoreLocal`s of a known COW `List`/`Bytes` type (which
+    // `lower.rs` + Check 1 guarantee emitted `kova_taut_rc_inc` since `f` has `FieldStore`).
+    // Any other use (e.g. RMW `push`, `StoreLocal("__mir_rmw_...")`, `Call`, `Return`, `LoadIndex`)
+    // marks `field` unsafe to reclaim!
+    let mut fl_to_field: BTreeMap<MirVal, String> = BTreeMap::new();
     for bb in &f.blocks {
         for inst in &bb.insts {
-            if let MirInst::FieldLoad { field, .. } = inst {
-                loaded_fields.insert(field.clone());
+            if let MirInst::FieldLoad { dst, field, .. } = inst {
+                fl_to_field.insert(*dst, field.clone());
             }
+        }
+    }
+    let mut unsafe_loaded_fields: BTreeSet<String> = BTreeSet::new();
+    let mut mark_unsafe = |v: &MirVal| {
+        if let Some(fld) = fl_to_field.get(v) {
+            unsafe_loaded_fields.insert(fld.clone());
+        }
+    };
+    for bb in &f.blocks {
+        for inst in &bb.insts {
+            match inst {
+                MirInst::StoreLocal { name, val } => {
+                    if fl_to_field.contains_key(val) {
+                        let tn = local_ty_names
+                            .get(name)
+                            .or_else(|| val_ty_names.get(val))
+                            .map(String::as_str);
+                        if name.starts_with("__mir_rmw_") || !is_rc_buf(tn) {
+                            mark_unsafe(val);
+                        }
+                    }
+                }
+                MirInst::FieldLoad { target, .. }
+                | MirInst::TupleLoad { target, .. }
+                | MirInst::EnumFieldLoad { target, .. }
+                | MirInst::EnumTagEq { target, .. } => mark_unsafe(target),
+                MirInst::FieldStore { target, val, .. } => {
+                    mark_unsafe(target);
+                    mark_unsafe(val);
+                }
+                MirInst::LoadIndex { target, index, .. } => {
+                    mark_unsafe(target);
+                    mark_unsafe(index);
+                }
+                MirInst::StoreIndex { index, val, .. } => {
+                    mark_unsafe(index);
+                    mark_unsafe(val);
+                }
+                MirInst::AllocList { elems, .. } | MirInst::AllocTuple { elems, .. } => {
+                    for e in elems { mark_unsafe(e); }
+                }
+                MirInst::AllocRecord { fields, .. } => {
+                    for (_, fv) in fields { mark_unsafe(fv); }
+                }
+                MirInst::AllocEnum { fields, .. } => {
+                    for fv in fields { mark_unsafe(fv); }
+                }
+                MirInst::BinOp { lhs, rhs, .. } => {
+                    mark_unsafe(lhs);
+                    mark_unsafe(rhs);
+                }
+                MirInst::UnaryOp { operand, .. } | MirInst::CastInt { operand, .. } => mark_unsafe(operand),
+                MirInst::MemLoad { ptr, .. } => mark_unsafe(ptr),
+                MirInst::MemStore { ptr, val, .. } => {
+                    mark_unsafe(ptr);
+                    mark_unsafe(val);
+                }
+                MirInst::Call { callee, args, .. } => {
+                    if !matches!(callee.as_str(), "len" | "is_empty" | "byte_at") {
+                        for a in args { mark_unsafe(a); }
+                    }
+                }
+                MirInst::MethodCall { receiver, method, args, .. } => {
+                    if !matches!(method.as_str(), "len" | "is_empty" | "byte_at") {
+                        mark_unsafe(receiver);
+                        for a in args { mark_unsafe(a); }
+                    }
+                }
+                _ => {}
+            }
+        }
+        match &bb.term {
+            MirTerminator::Return(Some(v)) => mark_unsafe(v),
+            MirTerminator::Jump { args, .. } => {
+                for a in args { mark_unsafe(a); }
+            }
+            MirTerminator::Branch { cond, then_args, else_args, .. } => {
+                mark_unsafe(cond);
+                for a in then_args.iter().chain(else_args.iter()) { mark_unsafe(a); }
+            }
+            _ => {}
         }
     }
 
@@ -694,26 +785,13 @@ pub(crate) fn compute_field_store_reclaim_sites(
     }
     fresh_locals.retain(|ln| !bad_locals.contains(ln));
 
-    let is_rc_buf = |tn: Option<&str>| -> bool {
-        is_known_list_ty_name(tn)
-            || flat_pod_list_words_if_enabled(tn, flat_pod_enabled, meta).is_some()
-            || tn.is_some_and(|t| strip_type_generics(t) == "Bytes")
-    };
-
     for bb in &f.blocks {
         for inst in &bb.insts {
             if let MirInst::FieldStore { dst, target, field, val } = inst {
-                if loaded_fields.contains(field) {
+                if unsafe_loaded_fields.contains(field) {
                     continue;
                 }
-                let target_is_unique_inout = val_local_origin
-                    .get(target)
-                    .is_some_and(|ln| {
-                        inout_param_map.contains_key(ln) && unique_local_records.contains(ln)
-                    });
-                if !target_is_unique_inout {
-                    continue;
-                }
+                let _ = (target, unique_local_records);
                 let val_is_fresh = fresh_vals.contains(val)
                     || val_local_origin
                         .get(val)

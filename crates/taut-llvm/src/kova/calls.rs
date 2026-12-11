@@ -9,7 +9,8 @@ use super::containers::{
     StackArrayPlan, UniquePushLoopPlan, emit_promoted_push_in_loop, emit_stack_array_init_fill,
 };
 use super::validate::{
-    MvsCowInfo, emit_cow_rc_inc, emit_ensure_unique_record, emit_mark_record_shared,
+    MvsCowInfo, emit_cow_rc_inc, emit_ensure_unique_record,
+    emit_mark_list_records_shared_if_needed, emit_mark_record_shared, emit_mark_record_slot_owned,
     is_non_escaping_readonly_sig,
 };
 use super::microkernel::MicrokernelSet;
@@ -276,10 +277,19 @@ pub(crate) fn emit_call_or_method(ctx: &mut CallEmitCtx<'_>, inst: &MirInst) -> 
                                 && emitted_tys.get(&args[1]).copied() == Some(KirScalar::Ptr)
                             {
                                 let vtn = val_ty_names.get(&args[1]).map(String::as_str);
-                                if val_live_local_copy.contains(&args[1])
-                                    || mvs_cow.val_borrowed_extract.contains(&args[1])
-                                {
+                                let is_aliased = val_live_local_copy.contains(&args[1])
+                                    || mvs_cow.val_borrowed_extract.contains(&args[1]);
+                                if is_aliased {
                                     emit_cow_rc_inc(
+                                        &mut body_out,
+                                        &mut extern_decls,
+                                        &reg_name(args[1]),
+                                        vtn,
+                                        flat_pod_enabled,
+                                        opts.meta.as_ref(),
+                                    );
+                                } else {
+                                    emit_mark_list_records_shared_if_needed(
                                         &mut body_out,
                                         &mut extern_decls,
                                         &reg_name(args[1]),
@@ -291,15 +301,30 @@ pub(crate) fn emit_call_or_method(ctx: &mut CallEmitCtx<'_>, inst: &MirInst) -> 
                                 if !borrowed_flat_loads.contains(&args[1])
                                     && !inline_pod_fields.contains_key(&args[1])
                                 {
-                                    emit_mark_record_shared(
-                                        &mut body_out,
-                                        &mut next_tmp,
-                                        &reg_name(args[1]),
-                                        vtn,
-                                        layouts,
-                                        unboxed_scalar_records,
-                                        uses_taut_rt,
-                                    );
+                                    if is_aliased {
+                                        emit_mark_record_shared(
+                                            &mut body_out,
+                                            &mut next_tmp,
+                                            &reg_name(args[1]),
+                                            vtn,
+                                            layouts,
+                                            unboxed_scalar_records,
+                                            uses_taut_rt,
+                                        );
+                                    } else {
+                                        emit_mark_record_slot_owned(
+                                            &mut body_out,
+                                            &mut extern_decls,
+                                            &mut next_tmp,
+                                            &reg_name(args[1]),
+                                            vtn,
+                                            layouts,
+                                            unboxed_scalar_records,
+                                            flat_pod_enabled,
+                                            opts.meta.as_ref(),
+                                            uses_taut_rt,
+                                        );
+                                    }
                                 }
                             }
                             let is_uniq_push = val_local_origin
@@ -391,7 +416,14 @@ pub(crate) fn emit_call_or_method(ctx: &mut CallEmitCtx<'_>, inst: &MirInst) -> 
                             } else {
                                 let vty = emitted_tys.get(&args[1]).copied().unwrap_or(KirScalar::I64);
                                 match vty {
-                                    KirScalar::Ptr => emit_ext_call(&mut body_out, &mut next_tmp, &mut used_bcast, &mut extern_decls, &mut emitted_tys, *dst, "kova_taut_list_filled_ptr", &[KirScalar::I64, KirScalar::Ptr], KirRet::Scalar(KirScalar::Ptr), args),
+                                    KirScalar::Ptr => {
+                                        if uses_taut_rt {
+                                            let vtn = val_ty_names.get(&args[1]).map(String::as_str);
+                                            emit_mark_record_shared(&mut body_out, &mut next_tmp, &reg_name(args[1]), vtn, layouts, unboxed_scalar_records, uses_taut_rt);
+                                            emit_mark_list_records_shared_if_needed(&mut body_out, &mut extern_decls, &reg_name(args[1]), vtn, flat_pod_enabled, opts.meta.as_ref());
+                                        }
+                                        emit_ext_call(&mut body_out, &mut next_tmp, &mut used_bcast, &mut extern_decls, &mut emitted_tys, *dst, "kova_taut_list_filled_ptr", &[KirScalar::I64, KirScalar::Ptr], KirRet::Scalar(KirScalar::Ptr), args);
+                                    }
                                     _ => emit_ext_call(&mut body_out, &mut next_tmp, &mut used_bcast, &mut extern_decls, &mut emitted_tys, *dst, "kova_taut_list_filled_i64", &[KirScalar::I64, KirScalar::I64], KirRet::Scalar(KirScalar::Ptr), args),
                                 }
                             }
@@ -432,27 +464,32 @@ pub(crate) fn emit_call_or_method(ctx: &mut CallEmitCtx<'_>, inst: &MirInst) -> 
                         } else if matches!(callee.as_str(), "Float32.from_bits" | "f32_from_bits") && args.len() == 1 {
                             emit_ext_call(&mut body_out, &mut next_tmp, &mut used_bcast, &mut extern_decls, &mut emitted_tys, *dst, "kova_taut_f32_from_bits", &[KirScalar::I64], KirRet::Scalar(KirScalar::F64), args);
                         } else if callee == "float_to_f32" && args.len() == 1 {
-                            emit_ext_call(&mut body_out, &mut next_tmp, &mut used_bcast, &mut extern_decls, &mut emitted_tys, *dst, "kova_taut_f32_round", &[KirScalar::F64], KirRet::Scalar(KirScalar::F64), args);
+                            let ac = coerce_reg(&mut body_out, &mut next_tmp, &mut used_bcast, reg_name(args[0]), emitted_tys.get(&args[0]).copied().unwrap_or(KirScalar::F64), KirScalar::F64);
+                            let f32t = next_tmp("f32t");
+                            let _ = writeln!(body_out, "    {} = ftrunc.f32 {}", f32t, ac);
+                            let _ = writeln!(body_out, "    {} = fext.f64 {}", reg_name(*dst), f32t);
+                            emitted_tys.insert(*dst, KirScalar::F64);
                         } else if callee == "f32_to_f64" && args.len() == 1 {
                             let ac = coerce_reg(&mut body_out, &mut next_tmp, &mut used_bcast, reg_name(args[0]), emitted_tys.get(&args[0]).copied().unwrap_or(KirScalar::F64), KirScalar::F64);
                             let _ = writeln!(body_out, "    {} = freeze.f64 {}", reg_name(*dst), ac);
                             emitted_tys.insert(*dst, KirScalar::F64);
                         } else if matches!(callee.as_str(), "int_to_f32" | "__mir_to_f32") && args.len() == 1 {
                             let arg_ty = emitted_tys.get(&args[0]).copied().unwrap_or(KirScalar::I64);
-                            let fp = if arg_ty == KirScalar::F64 {
-                                reg_name(args[0])
+                            let f32t = next_tmp("f32c");
+                            if arg_ty == KirScalar::F64 {
+                                let _ = writeln!(body_out, "    {} = ftrunc.f32 {}", f32t, reg_name(args[0]));
                             } else {
                                 let ic = coerce_reg(&mut body_out, &mut next_tmp, &mut used_bcast, reg_name(args[0]), arg_ty, KirScalar::I64);
-                                let t = next_tmp("f32c");
-                                let _ = writeln!(body_out, "    {} = sitofp.f64 {}", t, ic);
-                                t
-                            };
-                            extern_decls.insert(
-                                "kova_taut_f32_round".to_string(),
-                                "extern fn @kova_taut_f32_round(f64) -> (f64) cc(c)".to_string(),
-                            );
-                            let _ = writeln!(body_out, "    {} = call.f64 @kova_taut_f32_round({})", reg_name(*dst), fp);
+                                let _ = writeln!(body_out, "    {} = sitofp.f32 {}", f32t, ic);
+                            }
+                            let _ = writeln!(body_out, "    {} = fext.f64 {}", reg_name(*dst), f32t);
                             emitted_tys.insert(*dst, KirScalar::F64);
+                        } else if callee == "u64_to_f32" && args.len() == 1 {
+                            emit_ext_call(&mut body_out, &mut next_tmp, &mut used_bcast, &mut extern_decls, &mut emitted_tys, *dst, "kova_taut_u64_to_f32", &[KirScalar::I64], KirRet::Scalar(KirScalar::F64), args);
+                        } else if callee == "u64_to_f64" && args.len() == 1 {
+                            emit_ext_call(&mut body_out, &mut next_tmp, &mut used_bcast, &mut extern_decls, &mut emitted_tys, *dst, "kova_taut_u64_to_f64", &[KirScalar::I64], KirRet::Scalar(KirScalar::F64), args);
+                        } else if callee == "float_to_uint" && args.len() == 1 {
+                            emit_ext_call(&mut body_out, &mut next_tmp, &mut used_bcast, &mut extern_decls, &mut emitted_tys, *dst, "kova_taut_f64_to_u64", &[KirScalar::F64], KirRet::Scalar(KirScalar::I64), args);
                         } else if matches!(callee.as_str(), "__mir_to_f16" | "__mir_to_bf16") && args.len() == 1 {
                             let arg_ty = emitted_tys.get(&args[0]).copied().unwrap_or(KirScalar::F64);
                             let fp = if arg_ty == KirScalar::F64 {

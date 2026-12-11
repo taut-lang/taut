@@ -97,6 +97,9 @@ impl<'a> FnLowerer<'a> {
                     if let Some(rn) = self.val_records.get(&val).cloned() {
                         self.local_records.insert(slot.clone(), rn);
                     }
+                    if let Some(at) = self.val_ast_types.get(&val).cloned() {
+                        self.local_ast_types.insert(slot.clone(), at);
+                    }
                     self.emit(MirInst::StoreLocal { name: slot, val });
                 }
             }
@@ -106,7 +109,7 @@ impl<'a> FnLowerer<'a> {
                 self.emit(MirInst::EnumTagEq {
                     dst: eq,
                     target: val,
-                    variant: vname,
+                    variant: vname.clone(),
                 });
                 let ok_bb = self.new_block("pat_v_ok");
                 self.set_term(MirTerminator::Branch {
@@ -119,14 +122,50 @@ impl<'a> FnLowerer<'a> {
                 self.switch_to(ok_bb);
                 if let Some(b) = binding {
                     if b != "_" {
-                        let fv = self.fresh_val(MirType::Any);
+                        let payload_ast = self.val_ast_types.get(&val).cloned().and_then(|at| {
+                            match self.resolve_alias_ast(&at) {
+                                TypeExpr::Named { name: en, args, .. }
+                                    if en == "Option" && vname == "Some" =>
+                                {
+                                    args.first().cloned()
+                                }
+                                TypeExpr::Named { name: en, args, .. }
+                                    if en == "Result" && vname == "Ok" =>
+                                {
+                                    args.first().cloned()
+                                }
+                                TypeExpr::Named { name: en, args, .. }
+                                    if en == "Result" && vname == "Err" =>
+                                {
+                                    args.get(1).cloned()
+                                }
+                                _ => None,
+                            }
+                        });
+                        let fty = payload_ast
+                            .as_ref()
+                            .map(|t| resolve_mir_type(t, self.aliases))
+                            .unwrap_or(MirType::Any);
+                        let fv = self.fresh_val(fty);
+                        if let Some(pt) = payload_ast {
+                            self.record_val_ast_type(fv, pt);
+                        }
                         self.emit(MirInst::EnumFieldLoad {
                             dst: fv,
                             target: val,
                             index: 0,
-                            ty: MirType::Any,
+                            ty: fty,
                         });
-                        let slot = self.alloc_local_slot(b, MirType::Any);
+                        let slot = self.alloc_local_slot(b, fty);
+                        if let Some(&spec) = self.val_int_specs.get(&fv) {
+                            self.local_int_specs.insert(slot.clone(), spec);
+                        }
+                        if let Some(rn) = self.val_records.get(&fv).cloned() {
+                            self.local_records.insert(slot.clone(), rn);
+                        }
+                        if let Some(at) = self.val_ast_types.get(&fv).cloned() {
+                            self.local_ast_types.insert(slot.clone(), at);
+                        }
                         self.emit(MirInst::StoreLocal { name: slot, val: fv });
                     }
                 }
@@ -137,7 +176,7 @@ impl<'a> FnLowerer<'a> {
                 self.emit(MirInst::EnumTagEq {
                     dst: eq,
                     target: val,
-                    variant: vname,
+                    variant: vname.clone(),
                 });
                 let ok_bb = self.new_block("pat_vm_ok");
                 self.set_term(MirTerminator::Branch {
@@ -148,37 +187,95 @@ impl<'a> FnLowerer<'a> {
                     else_args: Vec::new(),
                 });
                 self.switch_to(ok_bb);
+                let payload_ast_0 = self.val_ast_types.get(&val).cloned().and_then(|at| {
+                    match self.resolve_alias_ast(&at) {
+                        TypeExpr::Named { name: en, args, .. }
+                            if en == "Option" && vname == "Some" =>
+                        {
+                            args.first().cloned()
+                        }
+                        TypeExpr::Named { name: en, args, .. }
+                            if en == "Result" && vname == "Ok" =>
+                        {
+                            args.first().cloned()
+                        }
+                        TypeExpr::Named { name: en, args, .. }
+                            if en == "Result" && vname == "Err" =>
+                        {
+                            args.get(1).cloned()
+                        }
+                        _ => None,
+                    }
+                });
                 for (idx, sp) in patterns.iter().enumerate() {
-                    let fv = self.fresh_val(MirType::Any);
+                    let pt = if idx == 0 { payload_ast_0.clone() } else { None };
+                    let fty = pt
+                        .as_ref()
+                        .map(|t| resolve_mir_type(t, self.aliases))
+                        .unwrap_or(MirType::Any);
+                    let fv = self.fresh_val(fty);
+                    if let Some(at) = pt {
+                        self.record_val_ast_type(fv, at);
+                    }
                     self.emit(MirInst::EnumFieldLoad {
                         dst: fv,
                         target: val,
                         index: idx,
-                        ty: MirType::Any,
+                        ty: fty,
                     });
                     self.lower_pattern_test_and_bind(fv, sp, fail_bb);
                 }
             }
             Pattern::Tuple(pats, _) => {
+                let tuple_elems = self.val_ast_types.get(&val).cloned().and_then(|at| {
+                    match self.resolve_alias_ast(&at) {
+                        TypeExpr::Tuple(ts, _) => Some(ts),
+                        _ => None,
+                    }
+                });
                 for (idx, sp) in pats.iter().enumerate() {
-                    let ev = self.fresh_val(MirType::Any);
+                    let et = tuple_elems.as_ref().and_then(|ts| ts.get(idx)).cloned();
+                    let mty = et
+                        .as_ref()
+                        .map(|t| resolve_mir_type(t, self.aliases))
+                        .unwrap_or(MirType::Any);
+                    let ev = self.fresh_val(mty);
+                    if let Some(at) = et {
+                        self.record_val_ast_type(ev, at);
+                    }
                     self.emit(MirInst::TupleLoad {
                         dst: ev,
                         target: val,
                         index: idx,
-                        ty: MirType::Any,
+                        ty: mty,
                     });
                     self.lower_pattern_test_and_bind(ev, sp, fail_bb);
                 }
             }
             Pattern::Record { fields, .. } => {
+                let rname = self.resolve_val_record_name(val);
                 for (fname, sp) in fields {
-                    let fv = self.fresh_val(MirType::Any);
+                    let fty = rname
+                        .as_ref()
+                        .and_then(|rn| {
+                            self.record_field_types
+                                .get(&(rn.clone(), fname.clone()))
+                                .copied()
+                        })
+                        .unwrap_or(MirType::Any);
+                    let fv = self.fresh_val(fty);
+                    if let Some(f_ast) = rname.as_ref().and_then(|rn| {
+                        self.record_field_ast_types
+                            .get(&(rn.clone(), fname.clone()))
+                            .cloned()
+                    }) {
+                        self.record_val_ast_type(fv, f_ast);
+                    }
                     self.emit(MirInst::FieldLoad {
                         dst: fv,
                         target: val,
                         field: fname.clone(),
-                        ty: MirType::Any,
+                        ty: fty,
                     });
                     self.lower_pattern_test_and_bind(fv, sp, fail_bb);
                 }
@@ -188,10 +285,11 @@ impl<'a> FnLowerer<'a> {
                 self.emit(MirInst::ConstInt { dst: lo, val: *start });
                 let hi = self.fresh_val(MirType::Int);
                 self.emit(MirInst::ConstInt { dst: hi, val: *end });
+                let is_u64 = self.val_int_specs.get(&val).copied() == Some((64, false));
                 let c_lo = self.fresh_val(MirType::Bool);
                 self.emit(MirInst::BinOp {
                     dst: c_lo,
-                    op: "Ge".into(),
+                    op: if is_u64 { "UGe" } else { "Ge" }.into(),
                     lhs: val,
                     rhs: lo,
                     ty: MirType::Bool,
@@ -200,7 +298,13 @@ impl<'a> FnLowerer<'a> {
                 let c_hi = self.fresh_val(MirType::Bool);
                 self.emit(MirInst::BinOp {
                     dst: c_hi,
-                    op: if *inclusive { "Le" } else { "Lt" }.into(),
+                    op: match (is_u64, *inclusive) {
+                        (true, true) => "ULe",
+                        (true, false) => "ULt",
+                        (false, true) => "Le",
+                        (false, false) => "Lt",
+                    }
+                    .into(),
                     lhs: val,
                     rhs: hi,
                     ty: MirType::Bool,
@@ -235,6 +339,9 @@ impl<'a> FnLowerer<'a> {
                     }
                     if let Some(rn) = self.val_records.get(&val).cloned() {
                         self.local_records.insert(slot.clone(), rn);
+                    }
+                    if let Some(at) = self.val_ast_types.get(&val).cloned() {
+                        self.local_ast_types.insert(slot.clone(), at);
                     }
                     self.emit(MirInst::StoreLocal { name: slot, val });
                 }
@@ -1066,13 +1173,7 @@ impl<'a> FnLowerer<'a> {
                     args: vec![arg],
                 };
             }
-            if let Some(first) = arm_vals.first() {
-                if let Some(rn) = self.val_records.get(first).cloned() {
-                    if arm_vals.iter().all(|v| self.val_records.get(v) == Some(&rn)) {
-                        self.val_records.insert(merge_param, rn);
-                    }
-                }
-            }
+            self.propagate_merge_meta(merge_param, &arm_vals);
             self.switch_to(merge_bb);
             Some(merge_param)
         }
@@ -1117,10 +1218,6 @@ pub(crate) fn can_lower_scalar_match(sv_ty: MirType, arms: &[MatchArm]) -> bool 
         }
     }
     true
-}
-
-pub(crate) fn assign_op_name(op: AssignOp) -> &'static str {
-    assign_op_mir_name(op, false)
 }
 
 pub(crate) fn assign_op_mir_name(op: AssignOp, is_u64: bool) -> &'static str {

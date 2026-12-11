@@ -1217,6 +1217,9 @@ pub(crate) fn infer_func_types(
                             KirScalar::I64
                         };
                         val_tys.insert(*dst, kt);
+                        if op == "Neg" && val_ty_names.get(operand).is_some_and(|t| t == "Float32") {
+                            merge_ty_name(&mut val_ty_names, *dst, "Float32");
+                        }
                     }
                     MirInst::BinOp { dst, op, lhs, rhs, ty, .. } => {
                         if op == "Concat" {
@@ -1248,6 +1251,19 @@ pub(crate) fn infer_func_types(
                             } else if is_fp {
                                 val_tys.entry(*lhs).or_insert(KirScalar::F64);
                                 val_tys.entry(*rhs).or_insert(KirScalar::F64);
+                                if kt == KirScalar::F64 {
+                                    let l_f32 = val_ty_names.get(lhs).is_some_and(|t| t == "Float32");
+                                    let r_f32 = val_ty_names.get(rhs).is_some_and(|t| t == "Float32");
+                                    let l_f64 = val_ty_names
+                                        .get(lhs)
+                                        .is_some_and(|t| matches!(t.as_str(), "Float" | "Float64"));
+                                    let r_f64 = val_ty_names
+                                        .get(rhs)
+                                        .is_some_and(|t| matches!(t.as_str(), "Float" | "Float64"));
+                                    if (l_f32 && !r_f64) || (r_f32 && !l_f64) {
+                                        merge_ty_name(&mut val_ty_names, *dst, "Float32");
+                                    }
+                                }
                             } else if !matches!(op.as_str(), "Eq" | "Ne") {
                                 val_tys.entry(*lhs).or_insert(KirScalar::I64);
                                 val_tys.entry(*rhs).or_insert(KirScalar::I64);
@@ -1434,6 +1450,8 @@ pub(crate) fn infer_func_types(
                                 | "int_to_float"
                                 | "int_to_f32"
                                 | "__mir_to_f32"
+                                | "u64_to_f32"
+                                | "u64_to_f64"
                                 | "__mir_f16_to_f64"
                                 | "__mir_bf16_to_f64"
                                 | "float_to_f32"
@@ -1446,6 +1464,28 @@ pub(crate) fn infer_func_types(
                                 | "parse_f32"
                         ) {
                             val_tys.insert(*dst, KirScalar::F64);
+                            if matches!(
+                                callee.as_str(),
+                                "int_to_f32"
+                                    | "__mir_to_f32"
+                                    | "u64_to_f32"
+                                    | "float_to_f32"
+                                    | "Float32.from_bits"
+                                    | "f32_from_bits"
+                                    | "parse_f32"
+                            ) {
+                                merge_ty_name(&mut val_ty_names, *dst, "Float32");
+                            } else if matches!(
+                                callee.as_str(),
+                                "int_to_float"
+                                    | "u64_to_f64"
+                                    | "f32_to_f64"
+                                    | "Float.from_bits"
+                                    | "f64_from_bits"
+                                    | "parse_float"
+                            ) {
+                                merge_ty_name(&mut val_ty_names, *dst, "Float");
+                            }
                         } else if matches!(callee.as_str(), "float_is_nan" | "is_finite" | "ptr_is_null" | "future_poll") {
                             val_tys.insert(*dst, KirScalar::I1);
                         } else if matches!(
@@ -1532,6 +1572,7 @@ pub(crate) fn infer_func_types(
                                 | "future_result"
                                 | "__mir_to_int"
                                 | "float_to_int"
+                                | "float_to_uint"
                                 | "f32_to_bits"
                                 | "f64_to_bits"
                                 | "float_bits"
@@ -1831,6 +1872,9 @@ pub(crate) fn is_readonly_rt_sym(sym: &str) -> bool {
             | "kova_taut_f32_from_bits"
             | "kova_taut_f64_from_bits"
             | "kova_taut_f32_round"
+            | "kova_taut_u64_to_f32"
+            | "kova_taut_u64_to_f64"
+            | "kova_taut_f64_to_u64"
             | "taut_simd_bytes_cmpeq_mask16"
             | "taut_ctz"
             | "taut_clz"
@@ -1949,6 +1993,9 @@ pub(crate) fn detect_uses_taut_rt(funcs: &[&MirFunction]) -> bool {
                                 | "Float32.from_bits"
                                 | "f32_from_bits"
                                 | "float_to_f32"
+                                | "u64_to_f32"
+                                | "u64_to_f64"
+                                | "float_to_uint"
                                 | "ctz"
                                 | "popcnt"
                                 | "__mir_slice"
@@ -1973,6 +2020,12 @@ pub(crate) fn detect_uses_taut_rt(funcs: &[&MirFunction]) -> bool {
                     {
                         return true;
                     }
+                    MirInst::CastInt {
+                        operand,
+                        bits: 64,
+                        signed: false,
+                        ..
+                    } if f.val_types.get(operand) == Some(&MirType::Float) => return true,
                     MirInst::AllocRecord { .. }
                     | MirInst::AllocTuple { .. }
                     | MirInst::AllocEnum { .. }
