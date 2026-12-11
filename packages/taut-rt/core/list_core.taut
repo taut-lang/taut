@@ -17,36 +17,8 @@ const TAG_LIST Int = 4
 const HDR_SIZE Int = 40
 const MAX_LIST_CAP Int = 268435456
 
-@mem.no_heap
-fn rt_is_flat_tag(tag Int) Bool {
-    tag == TAG_LIST_FLAT_16
-        || tag == TAG_LIST_FLAT_32
-        || tag == TAG_LIST_FLAT_4
-        || tag == TAG_LIST_FLAT_2
-        || tag == TAG_LIST_FLAT_POD
-}
-
-@mem.no_heap
-fn rt_flat_pad_words(tag Int) Int {
-    if tag == TAG_LIST_FLAT_16 || tag == TAG_LIST_FLAT_32 || tag == TAG_LIST_FLAT_POD { 3 } else { 0 }
-}
-
-@mem.no_heap
-fn rt_next_list_cap(cur_cap Int, min_needed Int) Int {
-    var c = if cur_cap < 4 { 4 } else { cur_cap }
-    while c < min_needed {
-        if c >= MAX_LIST_CAP { return min_needed }
-        c = c * 2
-    }
-    c
-}
-
-@mem.no_heap
-fn rt_checked_alloc_bytes(hdr_bytes Int, count Int, elem_bytes Int) Int {
-    if count < 0 || elem_bytes <= 0 || hdr_bytes < 0 { return -1 }
-    if count > 1073741824 / elem_bytes { return -1 }
-    hdr_bytes + count * elem_bytes
-}
+// Verified flat-tag, growth, and overflow-safe byte-sizing helpers (`rt_is_flat_tag`,
+// `rt_flat_pad_words`, `rt_next_list_cap`, `rt_checked_alloc_bytes`) live in `verified_math.taut`.
 
 @mem.no_heap
 @ffi.export("taut_list_push")
@@ -163,17 +135,9 @@ pub fn rt_list_filled(len_arg Int, init_val Int, elem_is_rc Int) Int {
 @mem.no_heap
 @ffi.export("taut_flat_list_filled")
 pub fn rt_flat_list_filled(len_arg Int, elem_bytes Int, init_ptr Int) Int {
-    let n = if len_arg < 0 { 0 } else { len_arg }
-    let stride = if elem_bytes <= 0 { 8 } else { elem_bytes }
-    let tag = if stride == 2 {
-        TAG_LIST_FLAT_2
-    } else if stride == 4 {
-        TAG_LIST_FLAT_4
-    } else if stride == 16 {
-        TAG_LIST_FLAT_16
-    } else {
-        TAG_LIST_FLAT_32
-    }
+    let n = rt_nonneg_len(len_arg)
+    let stride = rt_flat_stride_positive(elem_bytes)
+    let tag = rt_flat_tag_for_stride(stride)
     let pad = rt_flat_pad_words(tag)
     let total_bytes = n * stride
     let w = (total_bytes + 7) / 8
@@ -199,16 +163,8 @@ pub fn rt_flat_list_filled(len_arg Int, elem_bytes Int, init_ptr Int) Int {
 @mem.no_heap
 @ffi.export("taut_flat_list_push")
 pub fn rt_flat_list_push(ptr Int, elem_bytes Int, val_ptr Int) Int {
-    let stride = if elem_bytes <= 0 { 8 } else { elem_bytes }
-    let tag = if stride == 2 {
-        TAG_LIST_FLAT_2
-    } else if stride == 4 {
-        TAG_LIST_FLAT_4
-    } else if stride == 16 {
-        TAG_LIST_FLAT_16
-    } else {
-        TAG_LIST_FLAT_32
-    }
+    let stride = rt_flat_stride_positive(elem_bytes)
+    let tag = rt_flat_tag_for_stride(stride)
     let pad = rt_flat_pad_words(tag)
     if ptr == 0 {
         return rt_flat_list_filled(1, stride, val_ptr)

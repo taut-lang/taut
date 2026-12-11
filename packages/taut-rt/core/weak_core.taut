@@ -1,0 +1,206 @@
+// Pure-Taut Weak Reference Registry Core (D-44 Phase 7).
+// Replaces all 6 C11 weak-reference registry functions in `taut_perceus_core.c`
+// (`taut_weak_invalidate_target`, `taut_weak_release_cb`, `taut_weak_retain_cb`,
+// `taut_weak_new`, `taut_weak_upgrade`, `taut_weak_is_alive`).
+// Protocol lifecycle is exhaustively model-checked in `packages/taut-rt-core/protocols.taut`
+// (`WeakState :: taut_rt_core_weak_lifecycle_safety`, zero UAF / zero double-free / exact-once CB free).
+
+import std.ffi
+import std.mem
+
+extern "C" fn calloc(nmemb USize, size USize) MutPtr[UInt8]
+extern "C" fn taut_weak_lock_abi()
+extern "C" fn taut_weak_unlock_abi()
+
+// TautWeakCB 32-byte layout:
+//   +0:  target     (Int)
+//   +8:  alive      (Int, 0 or 1)
+//   +16: weak_count (Int)
+//   +24: next       (Int, pointer to next TautWeakCB)
+const WCB_OFF_TARGET Int = 0
+const WCB_OFF_ALIVE Int = 8
+const WCB_OFF_COUNT Int = 16
+const WCB_OFF_NEXT Int = 24
+const WCB_SIZE Int = 32
+const WEAK_BUCKETS Int = 1024
+
+const TAG_NONE Int = 2
+const TAG_SOME Int = 3
+const TAG_WEAK Int = 25
+
+@static_global var g_weak_table_ptr Int = 0
+@static_global var g_weak_active Int = 0
+
+@inline
+@mem.no_heap
+fn rt_weak_bucket(target Int) Int {
+    let h = ((target as UInt64).wrapping_mul(11400714819323198485u64) >> 54) as Int
+    rt_weak_bucket_index(h)
+}
+
+@mem.no_heap
+fn rt_weak_ensure_table_locked() Int {
+    let cur = unsafe { g_weak_table_ptr }
+    if cur != 0 {
+        return cur
+    }
+    let tbl = unsafe { calloc(WEAK_BUCKETS as USize, 8 as USize) as Int }
+    unsafe { g_weak_table_ptr = tbl }
+    tbl
+}
+
+@mem.no_heap
+@ffi.export("taut_weak_invalidate_target")
+pub fn rt_weak_invalidate_target(target Int) {
+    let active = unsafe { atomic_load_raw(static_addr(g_weak_active), 1) }
+    if active <= 0 || target == 0 {
+        return
+    }
+    unsafe { taut_weak_lock_abi() }
+    let tbl = unsafe { g_weak_table_ptr }
+    if tbl != 0 {
+        let b = rt_weak_bucket(target)
+        var prev_slot = tbl + b * 8
+        var cur = rt_rd_i64(prev_slot)
+        while cur != 0 {
+            let nxt = rt_rd_i64(cur + WCB_OFF_NEXT)
+            if rt_rd_i64(cur + WCB_OFF_TARGET) == target {
+                rt_wr_i64(prev_slot, nxt)
+                rt_wr_i64(cur + WCB_OFF_NEXT, 0)
+                rt_wr_i64(cur + WCB_OFF_ALIVE, 0)
+                rt_wr_i64(cur + WCB_OFF_TARGET, 0)
+                unsafe { discard atomic_fetch_sub_raw(static_addr(g_weak_active), 1, 3) }
+                if rt_rd_i64(cur + WCB_OFF_COUNT) <= 0 {
+                    unsafe { free(cur as MutPtr[UInt8]) }
+                }
+                break
+            }
+            prev_slot = cur + WCB_OFF_NEXT
+            cur = nxt
+        }
+    }
+    unsafe { taut_weak_unlock_abi() }
+}
+
+@mem.no_heap
+@ffi.export("taut_weak_release_cb")
+pub fn rt_weak_release_cb(cb_addr Int) {
+    if cb_addr == 0 { return }
+    unsafe { taut_weak_lock_abi() }
+    var wc = rt_rd_i64(cb_addr + WCB_OFF_COUNT)
+    if wc > 0 {
+        wc -= 1
+        rt_wr_i64(cb_addr + WCB_OFF_COUNT, wc)
+    }
+    if wc <= 0 {
+        let alive = rt_rd_i64(cb_addr + WCB_OFF_ALIVE)
+        let tgt = rt_rd_i64(cb_addr + WCB_OFF_TARGET)
+        let tbl = unsafe { g_weak_table_ptr }
+        if alive != 0 && tgt != 0 && tbl != 0 {
+            let b = rt_weak_bucket(tgt)
+            var prev_slot = tbl + b * 8
+            var cur = rt_rd_i64(prev_slot)
+            while cur != 0 {
+                let nxt = rt_rd_i64(cur + WCB_OFF_NEXT)
+                if cur == cb_addr {
+                    rt_wr_i64(prev_slot, nxt)
+                    unsafe { discard atomic_fetch_sub_raw(static_addr(g_weak_active), 1, 3) }
+                    break
+                }
+                prev_slot = cur + WCB_OFF_NEXT
+                cur = nxt
+            }
+        }
+        unsafe { free(cb_addr as MutPtr[UInt8]) }
+    }
+    unsafe { taut_weak_unlock_abi() }
+}
+
+@mem.no_heap
+@ffi.export("taut_weak_retain_cb")
+pub fn rt_weak_retain_cb(cb_addr Int) {
+    if cb_addr == 0 { return }
+    unsafe { taut_weak_lock_abi() }
+    let wc = rt_rd_i64(cb_addr + WCB_OFF_COUNT)
+    rt_wr_i64(cb_addr + WCB_OFF_COUNT, wc + 1)
+    unsafe { taut_weak_unlock_abi() }
+}
+
+@mem.no_heap
+@ffi.export("taut_weak_new")
+pub fn rt_weak_new(target Int) Int {
+    let w = rt_rc_alloc(TAG_WEAK, 1)
+    if target == 0 || w == 0 { return w }
+    unsafe { taut_weak_lock_abi() }
+    let tbl = rt_weak_ensure_table_locked()
+    var found = 0
+    if tbl != 0 {
+        let b = rt_weak_bucket(target)
+        let head_slot = tbl + b * 8
+        var cur = rt_rd_i64(head_slot)
+        while cur != 0 {
+            if rt_rd_i64(cur + WCB_OFF_TARGET) == target {
+                let wc = rt_rd_i64(cur + WCB_OFF_COUNT)
+                rt_wr_i64(cur + WCB_OFF_COUNT, wc + 1)
+                found = cur
+                break
+            }
+            cur = rt_rd_i64(cur + WCB_OFF_NEXT)
+        }
+        if found == 0 {
+            let fresh = unsafe { malloc(WCB_SIZE as USize) as Int }
+            if fresh != 0 {
+                rt_wr_i64(fresh + WCB_OFF_TARGET, target)
+                rt_wr_i64(fresh + WCB_OFF_ALIVE, 1)
+                rt_wr_i64(fresh + WCB_OFF_COUNT, 1)
+                rt_wr_i64(fresh + WCB_OFF_NEXT, rt_rd_i64(head_slot))
+                rt_wr_i64(head_slot, fresh)
+                unsafe { discard atomic_fetch_add_raw(static_addr(g_weak_active), 1, 3) }
+                found = fresh
+            }
+        }
+    }
+    unsafe { taut_weak_unlock_abi() }
+    rt_wr_i64(w + OFF_FIELDS, found)
+    w
+}
+
+@mem.no_heap
+@ffi.export("taut_weak_upgrade")
+pub fn rt_weak_upgrade(weak_obj Int) Int {
+    if weak_obj == 0 { return rt_rc_alloc(TAG_NONE, 0) }
+    let cb_addr = rt_rd_i64(weak_obj + OFF_FIELDS)
+    if cb_addr == 0 { return rt_rc_alloc(TAG_NONE, 0) }
+    var target = 0
+    unsafe { taut_weak_lock_abi() }
+    if rt_rd_i64(cb_addr + WCB_OFF_ALIVE) != 0 {
+        let tgt = rt_rd_i64(cb_addr + WCB_OFF_TARGET)
+        if tgt != 0 {
+            target = tgt
+            unsafe { discard taut_rc_inc(target) }
+        }
+    }
+    unsafe { taut_weak_unlock_abi() }
+    if target != 0 {
+        let opt = rt_rc_alloc(TAG_SOME, 1)
+        rt_wr_i64(opt + OFF_MASK, 1)
+        rt_wr_i64(opt + OFF_FIELDS, target)
+        return opt
+    }
+    rt_rc_alloc(TAG_NONE, 0)
+}
+
+@mem.no_heap
+@ffi.export("taut_weak_is_alive")
+pub fn rt_weak_is_alive(weak_obj Int) Int {
+    if weak_obj == 0 { return 0 }
+    let cb_addr = rt_rd_i64(weak_obj + OFF_FIELDS)
+    if cb_addr == 0 { return 0 }
+    var alive = 0
+    unsafe { taut_weak_lock_abi() }
+    if rt_rd_i64(cb_addr + WCB_OFF_ALIVE) != 0 && rt_rd_i64(cb_addr + WCB_OFF_TARGET) != 0 {
+        alive = 1
+    }
+    unsafe { taut_weak_unlock_abi() }
+    alive
+}

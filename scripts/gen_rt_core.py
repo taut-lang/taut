@@ -64,6 +64,19 @@ EXPORTED_FNS = [
     "taut_rt_core_biased_rc_count",
     "taut_rt_core_arena_align_up",
     "taut_rt_core_flat_elem_bytes",
+    # Phase 3 (D-44): Weak-Ref, MPMC Channel, FIP Reuse, Flat-List, Buffer & Net Bounds (12 kernels)
+    "taut_rt_core_weak_bucket",
+    "taut_rt_core_chan_bounded_cap",
+    "taut_rt_core_chan_select_slot",
+    "taut_rt_core_chan_can_send",
+    "taut_rt_core_fip_can_reuse",
+    "taut_rt_core_flat_pad_words",
+    "taut_rt_core_flat_tag_for_stride",
+    "taut_rt_core_list_shrink_cap",
+    "taut_rt_core_buf_need_grow",
+    "taut_rt_core_ipv4_octet_valid",
+    "taut_rt_core_port_valid",
+    "taut_rt_core_blocking_q_next",
 ]
 
 FORBIDDEN_IR_CALLS = (
@@ -216,6 +229,18 @@ extern int64_t taut_rt_core_biased_rc_owner(int64_t rc_word);
 extern int64_t taut_rt_core_biased_rc_count(int64_t rc_word);
 extern int64_t taut_rt_core_arena_align_up(int64_t used, int64_t align_mask);
 extern int64_t taut_rt_core_flat_elem_bytes(int64_t tag);
+extern int64_t taut_rt_core_weak_bucket(int64_t hash_val);
+extern int64_t taut_rt_core_chan_bounded_cap(int64_t req);
+extern int64_t taut_rt_core_chan_select_slot(int64_t start, int64_t k, int64_t n);
+extern int64_t taut_rt_core_chan_can_send(int64_t closed, int64_t cap, int64_t len);
+extern int64_t taut_rt_core_fip_can_reuse(int64_t is_uniq, int64_t cap, int64_t req_len, int64_t cur_tag, int64_t cur_mask);
+extern int64_t taut_rt_core_flat_pad_words(int64_t tag);
+extern int64_t taut_rt_core_flat_tag_for_stride(int64_t stride);
+extern int64_t taut_rt_core_list_shrink_cap(int64_t old_len, int64_t old_cap);
+extern int64_t taut_rt_core_buf_need_grow(int64_t cur_len, int64_t add_len, int64_t cur_cap);
+extern int64_t taut_rt_core_ipv4_octet_valid(int64_t v);
+extern int64_t taut_rt_core_port_valid(int64_t p);
+extern int64_t taut_rt_core_blocking_q_next(int64_t idx);
 #else
 static inline int64_t taut_rt_core_next_list_cap(int64_t cur_cap, int64_t min_needed) {{
     int64_t doubled = (cur_cap >= 134217728LL) ? 268435456LL : (cur_cap * 2LL);
@@ -438,6 +463,66 @@ static inline int64_t taut_rt_core_flat_elem_bytes(int64_t tag) {{
     if (tag == 19LL) return 4LL;
     if (tag == 17LL) return 16LL;
     return 32LL;
+}}
+
+static inline int64_t taut_rt_core_weak_bucket(int64_t hash_val) {{
+    return hash_val & 1023LL;
+}}
+
+static inline int64_t taut_rt_core_chan_bounded_cap(int64_t req) {{
+    if (req < 1LL) return 1LL;
+    if (req > 1073741824LL) return 1073741824LL;
+    return req;
+}}
+
+static inline int64_t taut_rt_core_chan_select_slot(int64_t start, int64_t k, int64_t n) {{
+    int64_t sum = start + k;
+    return (sum >= n) ? (sum - n) : sum;
+}}
+
+static inline int64_t taut_rt_core_chan_can_send(int64_t closed, int64_t cap, int64_t len) {{
+    if (closed != 0LL) return 0LL;
+    if (cap > 0LL && len >= cap) return 0LL;
+    return 1LL;
+}}
+
+static inline int64_t taut_rt_core_fip_can_reuse(int64_t is_uniq, int64_t cap, int64_t req_len, int64_t cur_tag, int64_t cur_mask) {{
+    return (is_uniq != 0LL && cap >= req_len && cur_tag != 11LL && cur_tag != 12LL && cur_mask != -2LL) ? 1LL : 0LL;
+}}
+
+static inline int64_t taut_rt_core_flat_pad_words(int64_t tag) {{
+    return (tag == 17LL || tag == 18LL || tag == 21LL) ? 3LL : 0LL;
+}}
+
+static inline int64_t taut_rt_core_flat_tag_for_stride(int64_t stride) {{
+    if (stride == 2LL) return 20LL;
+    if (stride == 4LL) return 19LL;
+    if (stride == 16LL) return 17LL;
+    return 18LL;
+}}
+
+static inline int64_t taut_rt_core_list_shrink_cap(int64_t old_len, int64_t old_cap) {{
+    if (old_cap > 32LL && old_len * 4LL < old_cap) {{
+        int64_t half = old_cap / 2LL;
+        return (half < old_len) ? old_len : half;
+    }}
+    return old_cap;
+}}
+
+static inline int64_t taut_rt_core_buf_need_grow(int64_t cur_len, int64_t add_len, int64_t cur_cap) {{
+    return (cur_len + add_len > cur_cap) ? 1LL : 0LL;
+}}
+
+static inline int64_t taut_rt_core_ipv4_octet_valid(int64_t v) {{
+    return (0LL <= v && v <= 255LL) ? 1LL : 0LL;
+}}
+
+static inline int64_t taut_rt_core_port_valid(int64_t p) {{
+    return (0LL <= p && p <= 65535LL) ? 1LL : 0LL;
+}}
+
+static inline int64_t taut_rt_core_blocking_q_next(int64_t idx) {{
+    return (idx + 1LL) & 4095LL;
 }}
 #endif
 

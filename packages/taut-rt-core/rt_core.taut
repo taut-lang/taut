@@ -377,5 +377,24 @@ pub fn main() Int {
     assert taut_rt_core_arena_align_up(64, 63) == 64
     assert taut_rt_core_flat_elem_bytes(17) == 16
     assert taut_rt_core_flat_elem_bytes(20) == 2
+    // Stage 3 (D-44) verified channel, weak-ref, FIP-reuse, flat-list & net bounds kernels
+    assert taut_rt_core_weak_bucket(2049) == 1
+    assert taut_rt_core_chan_bounded_cap(0) == 1
+    assert taut_rt_core_chan_bounded_cap(16) == 16
+    assert taut_rt_core_chan_select_slot(3, 2, 4) == 1
+    assert taut_rt_core_chan_can_send(0, 4, 2) == 1
+    assert taut_rt_core_chan_can_send(1, 4, 2) == 0
+    assert taut_rt_core_fip_can_reuse(1, 8, 4, 4, 0) == 1
+    assert taut_rt_core_fip_can_reuse(0, 8, 4, 4, 0) == 0
+    assert taut_rt_core_flat_pad_words(17) == 3
+    assert taut_rt_core_flat_pad_words(19) == 0
+    assert taut_rt_core_flat_tag_for_stride(4) == 19
+    assert taut_rt_core_list_shrink_cap(4, 64) == 32
+    assert taut_rt_core_buf_need_grow(10, 5, 16) == 0
+    assert taut_rt_core_buf_need_grow(10, 8, 16) == 1
+    assert taut_rt_core_ipv4_octet_valid(255) == 1
+    assert taut_rt_core_ipv4_octet_valid(256) == 0
+    assert taut_rt_core_port_valid(8080) == 1
+    assert taut_rt_core_blocking_q_next(4095) == 0
     0
 }

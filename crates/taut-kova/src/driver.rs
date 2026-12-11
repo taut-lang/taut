@@ -2138,10 +2138,15 @@ fn ensure_kova_taut_rt_bridge_objs() -> Result<Vec<PathBuf>, String> {
         if let Some(core_o) =
             compile_cached_pure_taut_ir_obj("core_abi", taut_rt_src::RT_CORE_ABI_LLVM_IR_SRC)?
         {
-            if let Some(pal_o) = compile_cached_pure_taut_ir_obj(pal_pair.0, pal_pair.1)? {
-                pure_objs.push(core_o);
-                pure_objs.push(pal_o);
-                use_pure_taut = true;
+            if let Some(sync_o) =
+                compile_cached_pure_taut_ir_obj("sync_abi", taut_rt_src::RT_SYNC_ABI_LLVM_IR_SRC)?
+            {
+                if let Some(pal_o) = compile_cached_pure_taut_ir_obj(pal_pair.0, pal_pair.1)? {
+                    pure_objs.push(core_o);
+                    pure_objs.push(sync_o);
+                    pure_objs.push(pal_o);
+                    use_pure_taut = true;
+                }
             }
         }
     }
@@ -2154,7 +2159,7 @@ fn ensure_kova_taut_rt_bridge_objs() -> Result<Vec<PathBuf>, String> {
     let simd_c = taut_rt_src::SIMD_RT_C_SRC;
 
     let mut bh = Sha256::new();
-    bh.update(b"kova_taut_perceus_bridge_v12\0");
+    bh.update(b"kova_taut_perceus_bridge_v13\0");
     bh.update(if use_pure_taut { b"pure\0" } else { b"legc\0" });
     bh.update(base_rt.as_bytes());
     bh.update(sys_core.as_bytes());
@@ -2165,7 +2170,7 @@ fn ensure_kova_taut_rt_bridge_objs() -> Result<Vec<PathBuf>, String> {
     bh.update(KOVA_TAUT_RT_BRIDGE_EXT_C.as_bytes());
     let bdig = bh.finalize();
     let btag: String = bdig[..8].iter().map(|b| format!("{:02x}", b)).collect();
-    let cache_obj = env::temp_dir().join(format!("kova_taut_perceus_bridge_v12_{}.o", btag));
+    let cache_obj = env::temp_dir().join(format!("kova_taut_perceus_bridge_v13_{}.o", btag));
     if !cache_obj.is_file() {
         let tmp_c = unique_temp_path("kova_rt_bridge", "c");
         let tmp_o = unique_temp_path("kova_rt_bridge", "o");
@@ -2180,7 +2185,9 @@ fn ensure_kova_taut_rt_bridge_objs() -> Result<Vec<PathBuf>, String> {
                 + 512,
         );
         if use_pure_taut {
-            full_c.push_str("#define TAUT_RT_PURE_TAUT_CORE 1\n#define TAUT_RT_PURE_TAUT_PAL 1\n");
+            full_c.push_str(
+                "#define TAUT_RT_PURE_TAUT_CORE 1\n#define TAUT_RT_PURE_TAUT_SYNC 1\n#define TAUT_RT_PURE_TAUT_PAL 1\n",
+            );
         }
         full_c.push_str("#define TAUT_THREAD_SAFE 1\n#define TAUT_USE_SYNC 1\n");
         full_c.push_str(base_rt);

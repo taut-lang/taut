@@ -45,6 +45,48 @@ extern "C" fn __errno_location() Ptr[Int32]
 extern "C" fn time(t MutPtr[Int]) Int
 
 @target(os = "linux")
+extern "C" fn close(fd Int32) Int32
+
+@target(os = "linux")
+extern "C" fn read(fd Int32, buf MutPtr[UInt8], n USize) ISize
+
+@target(os = "linux")
+extern "C" fn lseek(fd Int32, off Int, whence Int32) Int
+
+@target(os = "linux")
+extern "C" fn ftruncate(fd Int32, len Int) Int32
+
+@target(os = "linux")
+extern "C" fn symlinkat(target Ptr[UInt8], fd Int32, linkpath Ptr[UInt8]) Int32
+
+@target(os = "linux")
+extern "C" fn readlinkat(fd Int32, path Ptr[UInt8], buf MutPtr[UInt8], bufsiz USize) ISize
+
+@target(os = "linux")
+extern "C" fn linkat(fd1 Int32, path1 Ptr[UInt8], fd2 Int32, path2 Ptr[UInt8], flag Int32) Int32
+
+@target(os = "linux")
+extern "C" fn unlinkat(fd Int32, path Ptr[UInt8], flag Int32) Int32
+
+@target(os = "linux")
+extern "C" fn mkdirat(fd Int32, path Ptr[UInt8], mode UInt32) Int32
+
+@target(os = "linux")
+extern "C" fn renameat(fromfd Int32, from Ptr[UInt8], tofd Int32, to Ptr[UInt8]) Int32
+
+@target(os = "linux")
+extern "C" fn utimensat(fd Int32, path Ptr[UInt8], times Ptr[UInt8], flag Int32) Int32
+
+@target(os = "linux")
+@ffi.repr(C)
+record LinuxTimespec2 {
+    s0 Int,
+    ns0 Int,
+    s1 Int,
+    ns1 Int,
+}
+
+@target(os = "linux")
 pub fn pal_time_now_ns() Int {
     // CLOCK_MONOTONIC = 1 on Linux; `ts` is stack-promoted (`alloca`, 0 heap allocs).
     var ts = LinuxTimespec { tv_sec = 0, tv_nsec = 0 }
@@ -151,4 +193,106 @@ pub pure fn pal_errno_kind(err Int) Int
         29 => 15, // ESPIPE
         _ => 16,
     }
+}
+
+@target(os = "linux")
+@mem.no_heap
+fn linux_decode_dirfd(dir_fd Int) Int32 {
+    // AT_FDCWD on Linux = -100
+    if dir_fd == -100 { -100i32 } else { dir_fd as Int32 }
+}
+
+@target(os = "linux")
+@mem.no_heap
+pub fn pal_close_fd(fd Int32) Int32 {
+    unsafe { close(fd) }
+}
+
+@target(os = "linux")
+@mem.no_heap
+pub fn pal_read_fd(fd Int32, buf MutPtr[UInt8], n Int) Int {
+    if n <= 0 { return 0 }
+    unsafe { read(fd, buf, n as USize) as Int }
+}
+
+@target(os = "linux")
+@mem.no_heap
+pub fn pal_lseek_fd(fd Int32, offset Int, whence Int32) Int {
+    unsafe { lseek(fd, offset, whence) }
+}
+
+@target(os = "linux")
+@mem.no_heap
+pub fn pal_ftruncate_fd(fd Int32, size Int, out_err MutPtr[Int]) Int {
+    let rc = unsafe { ftruncate(fd, size) }
+    unsafe { ptr_write(out_err, if rc < 0i32 { pal_errno() as Int } else { 0 }) }
+    rc as Int
+}
+
+@target(os = "linux")
+@mem.no_heap
+pub fn pal_symlinkat(target Ptr[UInt8], dir_fd Int, linkpath Ptr[UInt8], out_err MutPtr[Int]) Int {
+    let rc = unsafe { symlinkat(target, linux_decode_dirfd(dir_fd), linkpath) }
+    unsafe { ptr_write(out_err, if rc < 0i32 { pal_errno() as Int } else { 0 }) }
+    rc as Int
+}
+
+@target(os = "linux")
+@mem.no_heap
+pub fn pal_readlinkat(dir_fd Int, path Ptr[UInt8], buf MutPtr[UInt8], cap Int, out_err MutPtr[Int]) Int {
+    let n = unsafe { readlinkat(linux_decode_dirfd(dir_fd), path, buf, cap as USize) as Int }
+    unsafe { ptr_write(out_err, if n < 0 { pal_errno() as Int } else { 0 }) }
+    n
+}
+
+@target(os = "linux")
+@mem.no_heap
+pub fn pal_linkat(old_dir_fd Int, old_path Ptr[UInt8], new_dir_fd Int, new_path Ptr[UInt8], flags Int, out_err MutPtr[Int]) Int {
+    // AT_SYMLINK_FOLLOW = 0x400 (1024) on Linux
+    let at_flags = if (flags & 4) != 0 { 1024i32 } else { 0i32 }
+    let rc = unsafe { linkat(linux_decode_dirfd(old_dir_fd), old_path, linux_decode_dirfd(new_dir_fd), new_path, at_flags) }
+    unsafe { ptr_write(out_err, if rc < 0i32 { pal_errno() as Int } else { 0 }) }
+    rc as Int
+}
+
+@target(os = "linux")
+@mem.no_heap
+pub fn pal_unlinkat(dir_fd Int, path Ptr[UInt8], flags Int, out_err MutPtr[Int]) Int {
+    // AT_REMOVEDIR = 0x200 (512) on Linux
+    let at_flags = if (flags & 2) != 0 { 512i32 } else { 0i32 }
+    let rc = unsafe { unlinkat(linux_decode_dirfd(dir_fd), path, at_flags) }
+    unsafe { ptr_write(out_err, if rc < 0i32 { pal_errno() as Int } else { 0 }) }
+    rc as Int
+}
+
+@target(os = "linux")
+@mem.no_heap
+pub fn pal_mkdirat(dir_fd Int, path Ptr[UInt8], mode Int, out_err MutPtr[Int]) Int {
+    let m = if mode > 0 { mode } else { 493 }
+    let rc = unsafe { mkdirat(linux_decode_dirfd(dir_fd), path, m as UInt32) }
+    unsafe { ptr_write(out_err, if rc < 0i32 { pal_errno() as Int } else { 0 }) }
+    rc as Int
+}
+
+@target(os = "linux")
+@mem.no_heap
+pub fn pal_renameat(old_dir_fd Int, old_path Ptr[UInt8], new_dir_fd Int, new_path Ptr[UInt8], out_err MutPtr[Int]) Int {
+    let rc = unsafe { renameat(linux_decode_dirfd(old_dir_fd), old_path, linux_decode_dirfd(new_dir_fd), new_path) }
+    unsafe { ptr_write(out_err, if rc < 0i32 { pal_errno() as Int } else { 0 }) }
+    rc as Int
+}
+
+@target(os = "linux")
+pub fn pal_utimensat(dir_fd Int, path Ptr[UInt8], atime_ns Int, mtime_ns Int, flags Int, out_err MutPtr[Int]) Int {
+    // Linux: UTIME_NOW = 0x3fffffff (1073741823), UTIME_OMIT = 0x3ffffffe (1073741822)
+    let s0 = if atime_ns == -1 || atime_ns == -2 { 0 } else { atime_ns / 1000000000 }
+    let ns0 = if atime_ns == -1 { 1073741822 } else if atime_ns == -2 { 1073741823 } else { atime_ns % 1000000000 }
+    let s1 = if mtime_ns == -1 || mtime_ns == -2 { 0 } else { mtime_ns / 1000000000 }
+    let ns1 = if mtime_ns == -1 { 1073741822 } else if mtime_ns == -2 { 1073741823 } else { mtime_ns % 1000000000 }
+    var ts = LinuxTimespec2 { s0 = s0, ns0 = ns0, s1 = s1, ns1 = ns1 }
+    // AT_SYMLINK_NOFOLLOW = 0x100 (256) on Linux
+    let at_flags = if (flags & 1) != 0 { 256i32 } else { 0i32 }
+    let rc = unsafe { utimensat(linux_decode_dirfd(dir_fd), path, mut_ptr_of(ts) as Ptr[UInt8], at_flags) }
+    unsafe { ptr_write(out_err, if rc < 0i32 { pal_errno() as Int } else { 0 }) }
+    rc as Int
 }

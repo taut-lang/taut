@@ -43,6 +43,21 @@ extern "C" fn _errno() Ptr[Int32]
 extern "C" fn _time64(t MutPtr[Int]) Int
 
 @target(os = "windows")
+extern "C" fn _close(fd Int32) Int32
+
+@target(os = "windows")
+extern "C" fn _read(fd Int32, buf MutPtr[UInt8], n UInt32) Int32
+
+@target(os = "windows")
+extern "C" fn _lseeki64(fd Int32, off Int, whence Int32) Int
+
+@target(os = "windows")
+extern "C" fn _chsize_s(fd Int32, size Int) Int32
+
+@target(os = "windows")
+extern "C" fn _rmdir(path Ptr[UInt8]) Int32
+
+@target(os = "windows")
 @mem.no_heap
 pub fn pal_time_now_ns() Int {
     unsafe {
@@ -160,4 +175,97 @@ pub pure fn pal_errno_kind(err Int) Int
         29 => 15,  // ESPIPE
         _ => 16,
     }
+}
+
+@target(os = "windows")
+@mem.no_heap
+pub fn pal_close_fd(fd Int32) Int32 {
+    unsafe { _close(fd) }
+}
+
+@target(os = "windows")
+@mem.no_heap
+pub fn pal_read_fd(fd Int32, buf MutPtr[UInt8], n Int) Int {
+    if n <= 0 { return 0 }
+    unsafe { _read(fd, buf, n as UInt32) as Int }
+}
+
+@target(os = "windows")
+@mem.no_heap
+pub fn pal_lseek_fd(fd Int32, offset Int, whence Int32) Int {
+    unsafe { _lseeki64(fd, offset, whence) }
+}
+
+@target(os = "windows")
+@mem.no_heap
+pub fn pal_ftruncate_fd(fd Int32, size Int, out_err MutPtr[Int]) Int {
+    let rc = unsafe { _chsize_s(fd, size) }
+    unsafe { ptr_write(out_err, if rc != 0i32 { rc as Int } else { 0 }) }
+    if rc == 0i32 { 0 } else { -1 }
+}
+
+@target(os = "windows")
+@mem.no_heap
+pub fn pal_symlinkat(target Ptr[UInt8], dir_fd Int, linkpath Ptr[UInt8], out_err MutPtr[Int]) Int {
+    unsafe { ptr_write(out_err, 40) } // ENOSYS
+    -1
+}
+
+@target(os = "windows")
+@mem.no_heap
+pub fn pal_readlinkat(dir_fd Int, path Ptr[UInt8], buf MutPtr[UInt8], cap Int, out_err MutPtr[Int]) Int {
+    unsafe { ptr_write(out_err, 40) } // ENOSYS
+    -1
+}
+
+@target(os = "windows")
+@mem.no_heap
+pub fn pal_linkat(old_dir_fd Int, old_path Ptr[UInt8], new_dir_fd Int, new_path Ptr[UInt8], flags Int, out_err MutPtr[Int]) Int {
+    unsafe { ptr_write(out_err, 40) } // ENOSYS
+    -1
+}
+
+@target(os = "windows")
+@mem.no_heap
+pub fn pal_unlinkat(dir_fd Int, path Ptr[UInt8], flags Int, out_err MutPtr[Int]) Int {
+    if dir_fd != -100 {
+        unsafe { ptr_write(out_err, 40) }
+        return -1
+    }
+    let rc = unsafe {
+        if (flags & 2) != 0 { _rmdir(path) } else { _unlink(path) }
+    }
+    unsafe { ptr_write(out_err, if rc < 0i32 { pal_errno() as Int } else { 0 }) }
+    rc as Int
+}
+
+@target(os = "windows")
+@mem.no_heap
+pub fn pal_mkdirat(dir_fd Int, path Ptr[UInt8], mode Int, out_err MutPtr[Int]) Int {
+    if dir_fd != -100 {
+        unsafe { ptr_write(out_err, 40) }
+        return -1
+    }
+    let rc = unsafe { _mkdir(path) }
+    unsafe { ptr_write(out_err, if rc < 0i32 { pal_errno() as Int } else { 0 }) }
+    rc as Int
+}
+
+@target(os = "windows")
+@mem.no_heap
+pub fn pal_renameat(old_dir_fd Int, old_path Ptr[UInt8], new_dir_fd Int, new_path Ptr[UInt8], out_err MutPtr[Int]) Int {
+    if old_dir_fd != -100 || new_dir_fd != -100 {
+        unsafe { ptr_write(out_err, 40) }
+        return -1
+    }
+    let rc = unsafe { rename(old_path, new_path) }
+    unsafe { ptr_write(out_err, if rc < 0i32 { pal_errno() as Int } else { 0 }) }
+    rc as Int
+}
+
+@target(os = "windows")
+@mem.no_heap
+pub fn pal_utimensat(dir_fd Int, path Ptr[UInt8], atime_ns Int, mtime_ns Int, flags Int, out_err MutPtr[Int]) Int {
+    unsafe { ptr_write(out_err, 40) } // ENOSYS
+    -1
 }

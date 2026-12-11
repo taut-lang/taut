@@ -1,0 +1,455 @@
+// Taut Verified Runtime Microkernel — Channel, Weak-Ref, FIP-Reuse, Flat-List & Net Bounds + Protocol Model Checks (D-44)
+// All 12 pure kernels are `@mem.no_heap` + `@verify.checkfree` + live Lean 4 machine-checked (0 `sorry`).
+// All 3 runtime protocol state machines are exhaustively verified by `@verify.model_check`.
+// License: MIT (Copyright (c) 2026 cpunion)
+
+import std.verify
+import std.mem
+import std.ffi
+
+/// Hash bucket index for Weak Reference Registry (`1024` buckets, zero out-of-bounds!).
+@mem.no_heap
+@verify.checkfree
+@ffi.export
+pub pure fn taut_rt_core_weak_bucket(hash_val Int) Int
+    requires 0 <= hash_val
+    ensures 0 <= result && result <= 1023
+{
+    hash_val & 1023
+}
+
+/// Safe bounded MPMC channel capacity normalization (`1 <= result <= 1 GiB`).
+@mem.no_heap
+@verify.checkfree
+@ffi.export
+pub pure fn taut_rt_core_chan_bounded_cap(req Int) Int
+    ensures 1 <= result && result <= 1073741824
+{
+    if req < 1 {
+        1
+    } else if req > 1073741824 {
+        1073741824
+    } else {
+        req
+    }
+}
+
+/// Fair round-robin N-way channel `select` slot index (`(start + k) % n`, zero OOB, zero div-by-zero!).
+@mem.no_heap
+@verify.checkfree
+@ffi.export
+pub pure fn taut_rt_core_chan_select_slot(start Int, k Int, n Int) Int
+    requires 1 <= n && n <= 65536
+    requires 0 <= start && start < n
+    requires 0 <= k && k < n
+    ensures 0 <= result && result < n
+{
+    let sum = start + k
+    if sum >= n { sum - n } else { sum }
+}
+
+/// Authoritative MPMC channel immediate-send predicate (`1` iff open and space available).
+@mem.no_heap
+@verify.checkfree
+@ffi.export
+pub pure fn taut_rt_core_chan_can_send(closed Int, cap Int, len Int) Int
+    requires 0 <= cap && 0 <= len
+    ensures result == 0 || result == 1
+    ensures (closed != 0) => result == 0
+    ensures (cap > 0 && len >= cap) => result == 0
+{
+    if closed != 0 {
+        0
+    } else if cap > 0 && len >= cap {
+        0
+    } else {
+        1
+    }
+}
+
+/// Authoritative Perceus FIP `drop_reuse` eligibility gate (matches `taut_rc_drop_reuse`!).
+/// Proves: returns `1` ONLY if uniquely owned, `cap >= req_len`, and tag/mask permit safe reuse.
+@mem.no_heap
+@verify.checkfree
+@ffi.export
+pub pure fn taut_rt_core_fip_can_reuse(
+    is_uniq Int,
+    cap Int,
+    req_len Int,
+    cur_tag Int,
+    cur_mask Int
+) Int
+    requires 0 <= cap && 0 <= req_len
+    ensures result == 0 || result == 1
+    ensures (result == 1) => (is_uniq != 0 && cap >= req_len && cur_tag != 11 && cur_tag != 12 && cur_mask != -2)
+{
+    if is_uniq != 0 && cap >= req_len && cur_tag != 11 && cur_tag != 12 && cur_mask != -2 {
+        1
+    } else {
+        0
+    }
+}
+
+/// 64-byte SIMD alignment header padding words (`0` or `3`) for flat list tags.
+@mem.no_heap
+@verify.checkfree
+@ffi.export
+pub pure fn taut_rt_core_flat_pad_words(tag Int) Int
+    ensures result == 0 || result == 3
+{
+    if tag == 17 || tag == 18 || tag == 21 { 3 } else { 0 }
+}
+
+/// Canonical flat list tag selection for element byte stride (`2 -> 20, 4 -> 19, 16 -> 17, else -> 18`).
+@mem.no_heap
+@verify.checkfree
+@ffi.export
+pub pure fn taut_rt_core_flat_tag_for_stride(stride Int) Int
+    ensures 17 <= result && result <= 20
+{
+    if stride == 2 {
+        20
+    } else if stride == 4 {
+        19
+    } else if stride == 16 {
+        17
+    } else {
+        18
+    }
+}
+
+/// Hysteresis shrink capacity for `taut_list_pop_shrink`: shrinks to `old_cap / 2` only when `old_cap > 32 && 4 * old_len < old_cap`.
+@mem.no_heap
+@verify.checkfree
+@ffi.export
+pub pure fn taut_rt_core_list_shrink_cap(old_len Int, old_cap Int) Int
+    requires 0 <= old_len && old_len <= 268435456
+    requires old_len <= old_cap && old_cap <= 268435456
+    ensures old_len <= result && result <= old_cap
+{
+    if old_cap > 32 && old_len * 4 < old_cap {
+        let half = old_cap / 2
+        if half < old_len { old_len } else { half }
+    } else {
+        old_cap
+    }
+}
+
+/// Overflow-safe buffer growth check (`1` if `cur_len + add_len > cur_cap`, else `0`).
+@mem.no_heap
+@verify.checkfree
+@ffi.export
+pub pure fn taut_rt_core_buf_need_grow(cur_len Int, add_len Int, cur_cap Int) Int
+    requires 0 <= cur_len && cur_len <= 1073741824
+    requires 0 <= add_len && add_len <= 1073741824
+    requires 0 <= cur_cap && cur_cap <= 1073741824
+    ensures result == 0 || result == 1
+    ensures (result == 0) => (cur_len + add_len <= cur_cap)
+{
+    if cur_len + add_len > cur_cap { 1 } else { 0 }
+}
+
+/// Valid IPv4 decimal octet predicate (`0..=255`).
+@mem.no_heap
+@verify.checkfree
+@ffi.export
+pub pure fn taut_rt_core_ipv4_octet_valid(v Int) Int
+    ensures result == 0 || result == 1
+    ensures (result == 1) => (0 <= v && v <= 255)
+{
+    if 0 <= v && v <= 255 { 1 } else { 0 }
+}
+
+/// Valid TCP/UDP port predicate (`0..=65535`).
+@mem.no_heap
+@verify.checkfree
+@ffi.export
+pub pure fn taut_rt_core_port_valid(p Int) Int
+    ensures result == 0 || result == 1
+    ensures (result == 1) => (0 <= p && p <= 65535)
+{
+    if 0 <= p && p <= 65535 { 1 } else { 0 }
+}
+
+/// Ring wraparound index for `AsyncBlockingPool` 4096-slot queue (`(idx + 1) & 4095`).
+@mem.no_heap
+@verify.checkfree
+@ffi.export
+pub pure fn taut_rt_core_blocking_q_next(idx Int) Int
+    requires 0 <= idx && idx <= 4095
+    ensures 0 <= result && result <= 4095
+{
+    (idx + 1) & 4095
+}
+
+// =========================================================================
+// Model-Checked Runtime Protocol #2: Bounded MPMC Channel Safety & Conservation
+// =========================================================================
+
+pub enum ChanEv {
+    SendItem
+    RecvItem
+    CloseChan
+}
+
+pub enum ChanRej {
+    ChanBlocked
+}
+
+pub record ChanState {
+    cap Int
+    len Int
+    closed Bool
+    sent Int
+    recvd Int
+    where cap == 2 && 0 <= len && len <= cap && 0 <= sent && sent <= 4 && 0 <= recvd && recvd <= 4
+}
+
+pub pure fn init_chan_state() ChanState {
+    ChanState { cap = 2, len = 0, closed = false, sent = 0, recvd = 0 }
+}
+
+pub pure fn mpmc_evs(s ChanState) List[ChanEv] {
+    [SendItem, RecvItem, CloseChan]
+}
+
+pub pure fn inv_chan_bounds_and_conservation(s ChanState) Bool {
+    0 <= s.len && s.len <= s.cap && (s.sent - s.recvd == s.len)
+}
+
+@verify.model_check(
+    name = "taut_rt_core_mpmc_chan_safety",
+    init = init_chan_state,
+    events = mpmc_evs,
+    invariants = [inv_chan_bounds_and_conservation],
+    max_states = 256
+)
+impl StateMachine for ChanState {
+    type Event = ChanEv
+    type Rejection = ChanRej
+
+    pub pure fn step(self, ev ChanEv) Result[ChanState, ChanRej] {
+        match ev {
+            SendItem => if self.sent < 4 && taut_rt_core_chan_can_send(if self.closed { 1 } else { 0 }, self.cap, self.len) == 1 {
+                Ok(ChanState { ..self, len = self.len + 1, sent = self.sent + 1 })
+            } else {
+                Err(ChanBlocked)
+            }
+            RecvItem => if self.len > 0 && self.recvd < 4 {
+                Ok(ChanState { ..self, len = self.len - 1, recvd = self.recvd + 1 })
+            } else {
+                Err(ChanBlocked)
+            }
+            CloseChan => if !self.closed {
+                Ok(ChanState { ..self, closed = true })
+            } else {
+                Err(ChanBlocked)
+            }
+        }
+    }
+}
+
+// =========================================================================
+// Model-Checked Runtime Protocol #3: Weak Reference Control-Block Lifecycle
+// =========================================================================
+
+pub enum WeakEv {
+    CreateWeak
+    CloneWeak
+    DropWeak
+    UpgradeWeak
+    IncStrong
+    DecStrong
+}
+
+pub enum WeakRej {
+    WeakBlocked
+}
+
+pub record WeakState {
+    strong_rc Int
+    alive Bool
+    weak_count Int
+    cb_allocated Bool
+    cb_freed Bool
+    uaf Bool
+    double_free Bool
+    where 0 <= strong_rc && strong_rc <= 3 && 0 <= weak_count && weak_count <= 3
+}
+
+pub pure fn init_weak_state() WeakState {
+    WeakState {
+        strong_rc = 1,
+        alive = true,
+        weak_count = 0,
+        cb_allocated = false,
+        cb_freed = false,
+        uaf = false,
+        double_free = false
+    }
+}
+
+pub pure fn cb_evs(s WeakState) List[WeakEv] {
+    [CreateWeak, CloneWeak, DropWeak, UpgradeWeak, IncStrong, DecStrong]
+}
+
+pub pure fn inv_weak_no_uaf_or_double_free(s WeakState) Bool {
+    !s.uaf && !s.double_free && (s.alive => s.strong_rc > 0) && (s.cb_freed => (!s.alive && s.weak_count == 0))
+}
+
+@verify.model_check(
+    name = "taut_rt_core_weak_lifecycle_safety",
+    init = init_weak_state,
+    events = cb_evs,
+    invariants = [inv_weak_no_uaf_or_double_free],
+    max_states = 256
+)
+impl StateMachine for WeakState {
+    type Event = WeakEv
+    type Rejection = WeakRej
+
+    pub pure fn step(self, ev WeakEv) Result[WeakState, WeakRej] {
+        match ev {
+            CreateWeak => if self.alive && !self.cb_allocated && !self.cb_freed && self.weak_count < 3 {
+                Ok(WeakState { ..self, weak_count = self.weak_count + 1, cb_allocated = true })
+            } else {
+                Err(WeakBlocked)
+            }
+            CloneWeak => if self.cb_allocated && !self.cb_freed && self.weak_count > 0 && self.weak_count < 3 {
+                Ok(WeakState { ..self, weak_count = self.weak_count + 1 })
+            } else {
+                Err(WeakBlocked)
+            }
+            DropWeak => if self.cb_allocated && !self.cb_freed && self.weak_count > 0 {
+                let nw = self.weak_count - 1
+                let free_now = nw == 0 && !self.alive
+                Ok(WeakState { ..self, weak_count = nw, cb_freed = free_now })
+            } else {
+                Err(WeakBlocked)
+            }
+            UpgradeWeak => if self.cb_allocated && !self.cb_freed && self.weak_count > 0 && self.strong_rc < 3 {
+                if self.alive {
+                    Ok(WeakState { ..self, strong_rc = self.strong_rc + 1 })
+                } else {
+                    // Returns None without touching target (zero UAF)
+                    Ok(self)
+                }
+            } else {
+                Err(WeakBlocked)
+            }
+            IncStrong => if self.alive && self.strong_rc > 0 && self.strong_rc < 3 {
+                Ok(WeakState { ..self, strong_rc = self.strong_rc + 1 })
+            } else {
+                Err(WeakBlocked)
+            }
+            DecStrong => if self.alive && self.strong_rc > 0 {
+                let ns = self.strong_rc - 1
+                if ns == 0 {
+                    let free_cb = self.cb_allocated && !self.cb_freed && self.weak_count == 0
+                    Ok(WeakState { ..self, strong_rc = 0, alive = false, cb_freed = self.cb_freed || free_cb })
+                } else {
+                    Ok(WeakState { ..self, strong_rc = ns })
+                }
+            } else {
+                Err(WeakBlocked)
+            }
+        }
+    }
+}
+
+// =========================================================================
+// Model-Checked Runtime Protocol #4: Perceus FIP Reuse & Biased-RC Safety
+// =========================================================================
+
+pub enum FipEv {
+    ShareHandle
+    PromoteShared
+    DecHandle
+    TryDropReuseSmall
+    TryDropReuseBig
+}
+
+pub enum FipRej {
+    FipBlocked
+}
+
+pub record FipState {
+    rc Int
+    cap Int
+    promoted Bool
+    freed Bool
+    shared_mut_bug Bool
+    freed_mut_bug Bool
+    where 0 <= rc && rc <= 3 && cap == 4
+}
+
+pub pure fn init_fip_state() FipState {
+    FipState { rc = 1, cap = 4, promoted = false, freed = false, shared_mut_bug = false, freed_mut_bug = false }
+}
+
+pub pure fn fip_evs(s FipState) List[FipEv] {
+    [ShareHandle, PromoteShared, DecHandle, TryDropReuseSmall, TryDropReuseBig]
+}
+
+pub pure fn inv_fip_memory_safety(s FipState) Bool {
+    !s.shared_mut_bug && !s.freed_mut_bug && (s.freed => s.rc == 0)
+}
+
+@verify.model_check(
+    name = "taut_rt_core_fip_reuse_safety",
+    init = init_fip_state,
+    events = fip_evs,
+    invariants = [inv_fip_memory_safety],
+    max_states = 256
+)
+impl StateMachine for FipState {
+    type Event = FipEv
+    type Rejection = FipRej
+
+    pub pure fn step(self, ev FipEv) Result[FipState, FipRej] {
+        match ev {
+            ShareHandle => if !self.freed && self.rc > 0 && self.rc < 3 {
+                Ok(FipState { ..self, rc = self.rc + 1 })
+            } else {
+                Err(FipBlocked)
+            }
+            PromoteShared => if !self.freed && !self.promoted && self.rc > 0 {
+                Ok(FipState { ..self, promoted = true })
+            } else {
+                Err(FipBlocked)
+            }
+            DecHandle => if !self.freed && self.rc > 0 {
+                let nr = self.rc - 1
+                Ok(FipState { ..self, rc = nr, freed = nr == 0 })
+            } else {
+                Err(FipBlocked)
+            }
+            TryDropReuseSmall => if !self.freed && self.rc > 0 {
+                let is_uniq = if self.rc == 1 { 1 } else { 0 }
+                if taut_rt_core_fip_can_reuse(is_uniq, self.cap, 3, 4, 0) == 1 {
+                    // Reused in place: uniquely owned, rc stays 1
+                    let bad_shared = self.rc > 1
+                    Ok(FipState { ..self, shared_mut_bug = self.shared_mut_bug || bad_shared })
+                } else {
+                    // Shared: dec old and allocate fresh unique object
+                    let nr = self.rc - 1
+                    Ok(FipState { ..self, rc = nr, freed = nr == 0 })
+                }
+            } else {
+                Err(FipBlocked)
+            }
+            TryDropReuseBig => if !self.freed && self.rc > 0 {
+                let is_uniq = if self.rc == 1 { 1 } else { 0 }
+                if taut_rt_core_fip_can_reuse(is_uniq, self.cap, 8, 4, 0) == 1 {
+                    // Unreachable because cap(4) < req_len(8)
+                    Ok(FipState { ..self, freed_mut_bug = true })
+                } else {
+                    let nr = self.rc - 1
+                    Ok(FipState { ..self, rc = nr, freed = nr == 0 })
+                }
+            } else {
+                Err(FipBlocked)
+            }
+        }
+    }
+}

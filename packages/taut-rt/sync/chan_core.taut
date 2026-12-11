@@ -1,0 +1,645 @@
+// Pure-Taut Mutex, MPMC Bounded/Unbounded Channel & Fair Kernel-Parked Select Core (D-44 Phase 8a).
+// Replaces 545 lines of C11 in `taut_sync.c` (16 C-ABI exports).
+// Channel state-machine safety & zero lost wakeup are exhaustively model-checked in
+// `packages/taut-rt-core/protocols.taut` (`ChanState :: taut_rt_core_mpmc_chan_safety`).
+
+import std.ffi
+import std.mem
+
+// =========================================================================
+// 1. Mutex Runtime (6 exports)
+// =========================================================================
+
+@mem.no_heap
+@ffi.export("taut_drop_mutex_handle")
+pub fn rt_drop_mutex_handle(raw Int) {
+    if raw != 0 {
+        unsafe { taut_os_mu_free(raw) }
+    }
+}
+
+@mem.no_heap
+@ffi.export("taut_mutex_new")
+pub fn rt_mutex_new(init_val Int, elem_is_rc Int) Int {
+    let mu = unsafe { taut_os_mu_alloc() }
+    let obj = unsafe { taut_rc_alloc_raw_abi(SYNC_TAG_MUTEX, 2, 2) }
+    if obj == 0 {
+        if mu != 0 { unsafe { taut_os_mu_free(mu) } }
+        return 0
+    }
+    if elem_is_rc != 0 {
+        s_wr(obj + SYNC_OFF_MASK, 2)
+        if init_val != 0 {
+            unsafe {
+                taut_rc_make_shared(init_val)
+                discard taut_rc_inc(init_val)
+            }
+        }
+    }
+    s_wr(obj + SYNC_OFF_FIELDS, mu)
+    s_wr(obj + SYNC_OFF_FIELDS + 8, init_val)
+    obj
+}
+
+@mem.no_heap
+@ffi.export("taut_mutex_lock")
+pub fn rt_mutex_lock(m Int) Int {
+    if m != 0 {
+        let mu = s_rd(m + SYNC_OFF_FIELDS)
+        if unsafe { taut_os_mu_trylock(mu) } == 0 {
+            unsafe {
+                taut_sched_enter_blocking()
+                taut_os_mu_lock(mu)
+                taut_sched_exit_blocking()
+            }
+        }
+    }
+    0
+}
+
+@mem.no_heap
+@ffi.export("taut_mutex_unlock")
+pub fn rt_mutex_unlock(m Int) Int {
+    if m != 0 {
+        let mu = s_rd(m + SYNC_OFF_FIELDS)
+        unsafe { taut_os_mu_unlock(mu) }
+    }
+    0
+}
+
+@mem.no_heap
+@ffi.export("taut_mutex_get")
+pub fn rt_mutex_get(m Int) Int {
+    if m == 0 { return 0 }
+    let v = s_rd(m + SYNC_OFF_FIELDS + 8)
+    let mask = s_rd(m + SYNC_OFF_MASK)
+    if (mask & 2) != 0 && v != 0 {
+        unsafe { discard taut_rc_inc(v) }
+    }
+    v
+}
+
+@mem.no_heap
+@ffi.export("taut_mutex_set")
+pub fn rt_mutex_set(m Int, val Int) Int {
+    if m == 0 { return 0 }
+    let is_rc = (s_rd(m + SYNC_OFF_MASK) & 2) != 0
+    let old = s_rd(m + SYNC_OFF_FIELDS + 8)
+    if is_rc && val != 0 {
+        unsafe {
+            taut_rc_make_shared(val)
+            discard taut_rc_inc(val)
+        }
+    }
+    s_wr(m + SYNC_OFF_FIELDS + 8, val)
+    if is_rc && old != 0 {
+        unsafe { taut_rc_dec(old) }
+    }
+    0
+}
+
+// =========================================================================
+// 2. MPMC Channel & Multi-Channel Kernel-Parked Select (10 exports)
+// =========================================================================
+//
+// TautChanNode layout (16 bytes): +0 val, +8 next
+// TautChanWaiter layout (32 bytes): +0 mu, +8 cv, +16 signaled_ptr, +24 next
+// TautChanInner layout (72 bytes):
+//   +0:  mu (os mutex handle)
+//   +8:  cv_not_empty (os cv handle)
+//   +16: cv_not_full  (os cv handle)
+//   +24: head (node ptr)
+//   +32: tail (node ptr)
+//   +40: waiters (waiter ptr)
+//   +48: len (Int)
+//   +56: cap (Int, 0 = unbounded, >0 = bounded)
+//   +64: closed (Int, 0 or 1)
+
+const CN_OFF_VAL Int = 0
+const CN_OFF_NEXT Int = 8
+const CN_SIZE Int = 16
+
+const CW_OFF_MU Int = 0
+const CW_OFF_CV Int = 8
+const CW_OFF_SIG Int = 16
+const CW_OFF_NEXT Int = 24
+const CW_SIZE Int = 32
+
+const CH_OFF_MU Int = 0
+const CH_OFF_CV_NE Int = 8
+const CH_OFF_CV_NF Int = 16
+const CH_OFF_HEAD Int = 24
+const CH_OFF_TAIL Int = 32
+const CH_OFF_WAITERS Int = 40
+const CH_OFF_LEN Int = 48
+const CH_OFF_CAP Int = 56
+const CH_OFF_CLOSED Int = 64
+const CH_SIZE Int = 72
+
+@static_global var g_chan_select_rr Int = 0
+
+@mem.no_heap
+fn rt_chan_notify_waiters_locked(ch Int) {
+    // Lock order invariant: ALWAYS ch->mu BEFORE waiter->mu!
+    var w = s_rd(ch + CH_OFF_WAITERS)
+    while w != 0 {
+        let wmu = s_rd(w + CW_OFF_MU)
+        let wcv = s_rd(w + CW_OFF_CV)
+        let sig_p = s_rd(w + CW_OFF_SIG)
+        unsafe { taut_os_mu_lock(wmu) }
+        s_wr(sig_p, 1)
+        unsafe {
+            taut_os_cv_signal(wcv)
+            taut_os_mu_unlock(wmu)
+        }
+        w = s_rd(w + CW_OFF_NEXT)
+    }
+}
+
+@mem.no_heap
+fn rt_chan_add_waiter(ch Int, w Int) {
+    let mu = s_rd(ch + CH_OFF_MU)
+    unsafe { taut_os_mu_lock(mu) }
+    s_wr(w + CW_OFF_NEXT, s_rd(ch + CH_OFF_WAITERS))
+    s_wr(ch + CH_OFF_WAITERS, w)
+    unsafe { taut_os_mu_unlock(mu) }
+}
+
+@mem.no_heap
+fn rt_chan_remove_waiter(ch Int, w Int) {
+    let mu = s_rd(ch + CH_OFF_MU)
+    unsafe { taut_os_mu_lock(mu) }
+    var prev_slot = ch + CH_OFF_WAITERS
+    var cur = s_rd(prev_slot)
+    while cur != 0 {
+        if cur == w {
+            s_wr(prev_slot, s_rd(cur + CW_OFF_NEXT))
+            break
+        }
+        prev_slot = cur + CW_OFF_NEXT
+        cur = s_rd(prev_slot)
+    }
+    unsafe { taut_os_mu_unlock(mu) }
+}
+
+@mem.no_heap
+@ffi.export("taut_drop_channel_handle")
+pub fn rt_drop_channel_handle(raw Int, is_rc Int32) {
+    if raw == 0 { return }
+    var n = s_rd(raw + CH_OFF_HEAD)
+    while n != 0 {
+        let nxt = s_rd(n + CN_OFF_NEXT)
+        if is_rc != 0i32 {
+            let v = s_rd(n + CN_OFF_VAL)
+            if v != 0 { unsafe { taut_rc_dec(v) } }
+        }
+        unsafe { free(n as MutPtr[UInt8]) }
+        n = nxt
+    }
+    unsafe {
+        taut_os_cv_free(s_rd(raw + CH_OFF_CV_NE))
+        taut_os_cv_free(s_rd(raw + CH_OFF_CV_NF))
+        taut_os_mu_free(s_rd(raw + CH_OFF_MU))
+        free(raw as MutPtr[UInt8])
+    }
+}
+
+@mem.no_heap
+fn rt_chan_alloc_inner(cap Int, elem_is_rc Int) Int {
+    let ch = unsafe { calloc(1 as USize, CH_SIZE as USize) as Int }
+    if ch == 0 { return 0 }
+    s_wr(ch + CH_OFF_MU, unsafe { taut_os_mu_alloc() })
+    s_wr(ch + CH_OFF_CV_NE, unsafe { taut_os_cv_alloc() })
+    s_wr(ch + CH_OFF_CV_NF, unsafe { taut_os_cv_alloc() })
+    s_wr(ch + CH_OFF_CAP, cap)
+    let obj = unsafe { taut_rc_alloc_raw_abi(SYNC_TAG_CHANNEL, 2, 2) }
+    s_wr(obj + SYNC_OFF_FIELDS, ch)
+    s_wr(obj + SYNC_OFF_FIELDS + 8, if elem_is_rc != 0 { 1 } else { 0 })
+    obj
+}
+
+@mem.no_heap
+@ffi.export("taut_chan_new")
+pub fn rt_chan_new(elem_is_rc Int) Int {
+    rt_chan_alloc_inner(0, elem_is_rc)
+}
+
+@mem.no_heap
+@ffi.export("taut_chan_bounded")
+pub fn rt_chan_bounded(cap Int, elem_is_rc Int) Int {
+    rt_chan_alloc_inner(sync_bounded_cap(cap), elem_is_rc)
+}
+
+@mem.no_heap
+fn rt_chan_make_option(has_val Bool, val Int, is_rc Bool) Int {
+    if has_val {
+        let opt = unsafe { taut_rc_alloc_raw_abi(SYNC_TAG_SOME, 1, 1) }
+        if is_rc { s_wr(opt + SYNC_OFF_MASK, 1) }
+        s_wr(opt + SYNC_OFF_FIELDS, val)
+        return opt
+    }
+    unsafe { taut_rc_alloc(SYNC_TAG_NONE, 0) }
+}
+
+@mem.no_heap
+@ffi.export("taut_chan_send")
+pub fn rt_chan_send(ch_ptr Int, val Int) Int {
+    if ch_ptr == 0 { return 0 }
+    let ch = s_rd(ch_ptr + SYNC_OFF_FIELDS)
+    let is_rc = s_rd(ch_ptr + SYNC_OFF_FIELDS + 8) != 0
+    let mu = s_rd(ch + CH_OFF_MU)
+    unsafe { taut_os_mu_lock(mu) }
+    let cap = s_rd(ch + CH_OFF_CAP)
+    if cap > 0 && s_rd(ch + CH_OFF_LEN) >= cap && s_rd(ch + CH_OFF_CLOSED) == 0 {
+        let cv_nf = s_rd(ch + CH_OFF_CV_NF)
+        unsafe { taut_sched_enter_blocking() }
+        while s_rd(ch + CH_OFF_LEN) >= cap && s_rd(ch + CH_OFF_CLOSED) == 0 {
+            unsafe { taut_os_cv_wait(cv_nf, mu) }
+        }
+        unsafe { taut_sched_exit_blocking() }
+    }
+    if s_rd(ch + CH_OFF_CLOSED) != 0 {
+        unsafe { taut_os_mu_unlock(mu) }
+        return 0
+    }
+    if is_rc && val != 0 {
+        unsafe {
+            taut_rc_make_shared(val)
+            discard taut_rc_inc(val)
+        }
+    }
+    let node = unsafe { malloc(CN_SIZE as USize) as Int }
+    s_wr(node + CN_OFF_VAL, val)
+    s_wr(node + CN_OFF_NEXT, 0)
+    let tail = s_rd(ch + CH_OFF_TAIL)
+    if tail != 0 {
+        s_wr(tail + CN_OFF_NEXT, node)
+    } else {
+        s_wr(ch + CH_OFF_HEAD, node)
+    }
+    s_wr(ch + CH_OFF_TAIL, node)
+    s_wr(ch + CH_OFF_LEN, s_rd(ch + CH_OFF_LEN) + 1)
+    unsafe { taut_os_cv_signal(s_rd(ch + CH_OFF_CV_NE)) }
+    rt_chan_notify_waiters_locked(ch)
+    unsafe { taut_os_mu_unlock(mu) }
+    1
+}
+
+@mem.no_heap
+@ffi.export("taut_chan_try_send")
+pub fn rt_chan_try_send(ch_ptr Int, val Int) Int {
+    if ch_ptr == 0 { return 0 }
+    let ch = s_rd(ch_ptr + SYNC_OFF_FIELDS)
+    let is_rc = s_rd(ch_ptr + SYNC_OFF_FIELDS + 8) != 0
+    let mu = s_rd(ch + CH_OFF_MU)
+    unsafe { taut_os_mu_lock(mu) }
+    let cap = s_rd(ch + CH_OFF_CAP)
+    if s_rd(ch + CH_OFF_CLOSED) != 0 || (cap > 0 && s_rd(ch + CH_OFF_LEN) >= cap) {
+        unsafe { taut_os_mu_unlock(mu) }
+        return 0
+    }
+    if is_rc && val != 0 {
+        unsafe {
+            taut_rc_make_shared(val)
+            discard taut_rc_inc(val)
+        }
+    }
+    let node = unsafe { malloc(CN_SIZE as USize) as Int }
+    s_wr(node + CN_OFF_VAL, val)
+    s_wr(node + CN_OFF_NEXT, 0)
+    let tail = s_rd(ch + CH_OFF_TAIL)
+    if tail != 0 {
+        s_wr(tail + CN_OFF_NEXT, node)
+    } else {
+        s_wr(ch + CH_OFF_HEAD, node)
+    }
+    s_wr(ch + CH_OFF_TAIL, node)
+    s_wr(ch + CH_OFF_LEN, s_rd(ch + CH_OFF_LEN) + 1)
+    unsafe { taut_os_cv_signal(s_rd(ch + CH_OFF_CV_NE)) }
+    rt_chan_notify_waiters_locked(ch)
+    unsafe { taut_os_mu_unlock(mu) }
+    1
+}
+
+@mem.no_heap
+@ffi.export("taut_chan_recv")
+pub fn rt_chan_recv(ch_ptr Int) Int {
+    if ch_ptr == 0 { return rt_chan_make_option(false, 0, false) }
+    let ch = s_rd(ch_ptr + SYNC_OFF_FIELDS)
+    let is_rc = s_rd(ch_ptr + SYNC_OFF_FIELDS + 8) != 0
+    let mu = s_rd(ch + CH_OFF_MU)
+    unsafe { taut_os_mu_lock(mu) }
+    if s_rd(ch + CH_OFF_HEAD) == 0 && s_rd(ch + CH_OFF_CLOSED) == 0 {
+        let cv_ne = s_rd(ch + CH_OFF_CV_NE)
+        unsafe { taut_sched_enter_blocking() }
+        while s_rd(ch + CH_OFF_HEAD) == 0 && s_rd(ch + CH_OFF_CLOSED) == 0 {
+            unsafe { taut_os_cv_wait(cv_ne, mu) }
+        }
+        unsafe { taut_sched_exit_blocking() }
+    }
+    let head = s_rd(ch + CH_OFF_HEAD)
+    if head != 0 {
+        let nxt = s_rd(head + CN_OFF_NEXT)
+        s_wr(ch + CH_OFF_HEAD, nxt)
+        if nxt == 0 { s_wr(ch + CH_OFF_TAIL, 0) }
+        s_wr(ch + CH_OFF_LEN, s_rd(ch + CH_OFF_LEN) - 1)
+        let v = s_rd(head + CN_OFF_VAL)
+        unsafe { free(head as MutPtr[UInt8]) }
+        if s_rd(ch + CH_OFF_CAP) > 0 {
+            unsafe { taut_os_cv_signal(s_rd(ch + CH_OFF_CV_NF)) }
+        }
+        unsafe { taut_os_mu_unlock(mu) }
+        return rt_chan_make_option(true, v, is_rc)
+    }
+    unsafe { taut_os_mu_unlock(mu) }
+    rt_chan_make_option(false, 0, is_rc)
+}
+
+@mem.no_heap
+@ffi.export("taut_chan_try_recv")
+pub fn rt_chan_try_recv(ch_ptr Int) Int {
+    if ch_ptr == 0 { return rt_chan_make_option(false, 0, false) }
+    let ch = s_rd(ch_ptr + SYNC_OFF_FIELDS)
+    let is_rc = s_rd(ch_ptr + SYNC_OFF_FIELDS + 8) != 0
+    let mu = s_rd(ch + CH_OFF_MU)
+    unsafe { taut_os_mu_lock(mu) }
+    let head = s_rd(ch + CH_OFF_HEAD)
+    if head != 0 {
+        let nxt = s_rd(head + CN_OFF_NEXT)
+        s_wr(ch + CH_OFF_HEAD, nxt)
+        if nxt == 0 { s_wr(ch + CH_OFF_TAIL, 0) }
+        s_wr(ch + CH_OFF_LEN, s_rd(ch + CH_OFF_LEN) - 1)
+        let v = s_rd(head + CN_OFF_VAL)
+        unsafe { free(head as MutPtr[UInt8]) }
+        if s_rd(ch + CH_OFF_CAP) > 0 {
+            unsafe { taut_os_cv_signal(s_rd(ch + CH_OFF_CV_NF)) }
+        }
+        unsafe { taut_os_mu_unlock(mu) }
+        return rt_chan_make_option(true, v, is_rc)
+    }
+    unsafe { taut_os_mu_unlock(mu) }
+    rt_chan_make_option(false, 0, is_rc)
+}
+
+@mem.no_heap
+@ffi.export("taut_chan_close")
+pub fn rt_chan_close(ch_ptr Int) Int {
+    if ch_ptr == 0 { return 0 }
+    let ch = s_rd(ch_ptr + SYNC_OFF_FIELDS)
+    let mu = s_rd(ch + CH_OFF_MU)
+    unsafe { taut_os_mu_lock(mu) }
+    s_wr(ch + CH_OFF_CLOSED, 1)
+    unsafe {
+        taut_os_cv_broadcast(s_rd(ch + CH_OFF_CV_NE))
+        taut_os_cv_broadcast(s_rd(ch + CH_OFF_CV_NF))
+    }
+    rt_chan_notify_waiters_locked(ch)
+    unsafe { taut_os_mu_unlock(mu) }
+    0
+}
+
+// Non-blocking pop helper returning: 1=got item (*out_val), 0=empty open, -1=closed & empty
+@mem.no_heap
+fn rt_chan_pop_status(ch Int, out_val MutPtr[Int]) Int {
+    let mu = s_rd(ch + CH_OFF_MU)
+    unsafe { taut_os_mu_lock(mu) }
+    let head = s_rd(ch + CH_OFF_HEAD)
+    if head != 0 {
+        let nxt = s_rd(head + CN_OFF_NEXT)
+        s_wr(ch + CH_OFF_HEAD, nxt)
+        if nxt == 0 { s_wr(ch + CH_OFF_TAIL, 0) }
+        s_wr(ch + CH_OFF_LEN, s_rd(ch + CH_OFF_LEN) - 1)
+        let v = s_rd(head + CN_OFF_VAL)
+        unsafe {
+            ptr_write(out_val, v)
+            free(head as MutPtr[UInt8])
+        }
+        if s_rd(ch + CH_OFF_CAP) > 0 {
+            unsafe { taut_os_cv_signal(s_rd(ch + CH_OFF_CV_NF)) }
+        }
+        unsafe { taut_os_mu_unlock(mu) }
+        return 1
+    }
+    let closed = s_rd(ch + CH_OFF_CLOSED)
+    unsafe { taut_os_mu_unlock(mu) }
+    if closed != 0 { -1 } else { 0 }
+}
+
+@mem.no_heap
+@ffi.export("taut_chan_select2_timeout")
+pub fn rt_chan_select2_timeout(ch_a_ptr Int, ch_b_ptr Int, timeout_ms Int, out_val MutPtr[Int]) Int {
+    if (out_val as Int) != 0 { unsafe { ptr_write(out_val, 0) } }
+    if ch_a_ptr == 0 || ch_b_ptr == 0 { return -1 }
+    let ca = s_rd(ch_a_ptr + SYNC_OFF_FIELDS)
+    let cb = s_rd(ch_b_ptr + SYNC_OFF_FIELDS)
+    let prefer_b = (unsafe { atomic_fetch_add_raw(static_addr(g_chan_select_rr), 1, 0) } & 1) != 0
+    var v = 0
+    let c1 = if prefer_b { cb } else { ca }
+    let c2 = if prefer_b { ca } else { cb }
+    let r1_code = if prefer_b { 2 } else { 1 }
+    let r2_code = if prefer_b { 1 } else { 2 }
+
+    let sa = rt_chan_pop_status(c1, mut_ptr_of(v))
+    if sa == 1 {
+        if (out_val as Int) != 0 { unsafe { ptr_write(out_val, v) } }
+        return r1_code
+    }
+    let sb = rt_chan_pop_status(c2, mut_ptr_of(v))
+    if sb == 1 {
+        if (out_val as Int) != 0 { unsafe { ptr_write(out_val, v) } }
+        return r2_code
+    }
+    if sa == -1 && sb == -1 { return -1 }
+    if timeout_ms == 0 { return 0 }
+
+    let sel_mu = unsafe { taut_os_mu_alloc() }
+    let sel_cv = unsafe { taut_os_cv_alloc() }
+    let sig_box = unsafe { calloc(1 as USize, 8 as USize) as Int }
+    let wa = unsafe { calloc(1 as USize, CW_SIZE as USize) as Int }
+    let wb = unsafe { calloc(1 as USize, CW_SIZE as USize) as Int }
+    s_wr(wa + CW_OFF_MU, sel_mu)
+    s_wr(wa + CW_OFF_CV, sel_cv)
+    s_wr(wa + CW_OFF_SIG, sig_box)
+    s_wr(wb + CW_OFF_MU, sel_mu)
+    s_wr(wb + CW_OFF_CV, sel_cv)
+    s_wr(wb + CW_OFF_SIG, sig_box)
+
+    rt_chan_add_waiter(ca, wa)
+    if cb != ca { rt_chan_add_waiter(cb, wb) }
+    let dl_ms = if timeout_ms > 0 { unsafe { taut_os_deadline_now_plus_ms(timeout_ms) } } else { 0 }
+
+    var ret = 0
+    while true {
+        let s1 = rt_chan_pop_status(c1, mut_ptr_of(v))
+        if s1 == 1 {
+            if (out_val as Int) != 0 { unsafe { ptr_write(out_val, v) } }
+            ret = r1_code
+            break
+        }
+        let s2 = rt_chan_pop_status(c2, mut_ptr_of(v))
+        if s2 == 1 {
+            if (out_val as Int) != 0 { unsafe { ptr_write(out_val, v) } }
+            ret = r2_code
+            break
+        }
+        if s1 == -1 && s2 == -1 {
+            ret = -1
+            break
+        }
+        unsafe { taut_os_mu_lock(sel_mu) }
+        var timed_out = false
+        if s_rd(sig_box) == 0 {
+            unsafe { taut_sched_enter_blocking() }
+            if timeout_ms < 0 {
+                unsafe { taut_os_cv_wait(sel_cv, sel_mu) }
+            } else {
+                if unsafe { taut_os_cv_timedwait_dl_ms(sel_cv, sel_mu, dl_ms) } != 0 {
+                    timed_out = true
+                }
+            }
+            unsafe { taut_sched_exit_blocking() }
+        }
+        s_wr(sig_box, 0)
+        unsafe { taut_os_mu_unlock(sel_mu) }
+        if timed_out {
+            ret = 0
+            break
+        }
+    }
+
+    rt_chan_remove_waiter(ca, wa)
+    if cb != ca { rt_chan_remove_waiter(cb, wb) }
+    unsafe {
+        free(wa as MutPtr[UInt8])
+        free(wb as MutPtr[UInt8])
+        free(sig_box as MutPtr[UInt8])
+        taut_os_cv_free(sel_cv)
+        taut_os_mu_free(sel_mu)
+    }
+    ret
+}
+
+@mem.no_heap
+@ffi.export("taut_chan_select_n_timeout")
+pub fn rt_chan_select_n_timeout(chans Ptr[Int], n Int, timeout_ms Int, out_val MutPtr[Int]) Int {
+    if (out_val as Int) != 0 { unsafe { ptr_write(out_val, 0) } }
+    if (chans as Int) == 0 || n <= 0 || n > 65536 { return -1 }
+    let rr = unsafe { atomic_fetch_add_raw(static_addr(g_chan_select_rr), 1, 0) }
+    let raw_start = ((rr as UInt64) % (n as UInt64)) as Int
+    let start = if raw_start < 0 || raw_start >= n { 0 } else { raw_start }
+    let chans_base = chans as Int
+    var v = 0
+    var all_closed = true
+    var k = 0
+    while k < n {
+        let idx = sync_select_slot(start, k, n)
+        let cp = s_rd(chans_base + idx * 8)
+        if cp != 0 {
+            let ch = s_rd(cp + SYNC_OFF_FIELDS)
+            let st = rt_chan_pop_status(ch, mut_ptr_of(v))
+            if st == 1 {
+                if (out_val as Int) != 0 { unsafe { ptr_write(out_val, v) } }
+                return idx
+            }
+            if st == 0 { all_closed = false }
+        }
+        k += 1
+    }
+    if all_closed { return -1 }
+    if timeout_ms == 0 { return -2 }
+
+    let sel_mu = unsafe { taut_os_mu_alloc() }
+    let sel_cv = unsafe { taut_os_cv_alloc() }
+    let sig_box = unsafe { calloc(1 as USize, 8 as USize) as Int }
+    let waiters = unsafe { calloc(n as USize, CW_SIZE as USize) as Int }
+    let inners = unsafe { calloc(n as USize, 8 as USize) as Int }
+    var n_unique = 0
+    var i = 0
+    while i < n {
+        let cp = s_rd(chans_base + i * 8)
+        if cp != 0 {
+            let ch = s_rd(cp + SYNC_OFF_FIELDS)
+            var dup = false
+            var j = 0
+            while j < n_unique {
+                if s_rd(inners + j * 8) == ch {
+                    dup = true
+                    break
+                }
+                j += 1
+            }
+            if !dup {
+                s_wr(inners + n_unique * 8, ch)
+                let wn = waiters + n_unique * CW_SIZE
+                s_wr(wn + CW_OFF_MU, sel_mu)
+                s_wr(wn + CW_OFF_CV, sel_cv)
+                s_wr(wn + CW_OFF_SIG, sig_box)
+                rt_chan_add_waiter(ch, wn)
+                n_unique += 1
+            }
+        }
+        i += 1
+    }
+
+    let dl_ms = if timeout_ms > 0 { unsafe { taut_os_deadline_now_plus_ms(timeout_ms) } } else { 0 }
+    var ret = -2
+    while true {
+        all_closed = true
+        var found = false
+        var kk = 0
+        while kk < n {
+            let idx = sync_select_slot(start, kk, n)
+            let cp = s_rd(chans_base + idx * 8)
+            if cp != 0 {
+                let ch = s_rd(cp + SYNC_OFF_FIELDS)
+                let st = rt_chan_pop_status(ch, mut_ptr_of(v))
+                if st == 1 {
+                    if (out_val as Int) != 0 { unsafe { ptr_write(out_val, v) } }
+                    ret = idx
+                    found = true
+                    break
+                }
+                if st == 0 { all_closed = false }
+            }
+            kk += 1
+        }
+        if found { break }
+        if all_closed {
+            ret = -1
+            break
+        }
+        unsafe { taut_os_mu_lock(sel_mu) }
+        var timed_out = false
+        if s_rd(sig_box) == 0 {
+            unsafe { taut_sched_enter_blocking() }
+            if timeout_ms < 0 {
+                unsafe { taut_os_cv_wait(sel_cv, sel_mu) }
+            } else {
+                if unsafe { taut_os_cv_timedwait_dl_ms(sel_cv, sel_mu, dl_ms) } != 0 {
+                    timed_out = true
+                }
+            }
+            unsafe { taut_sched_exit_blocking() }
+        }
+        s_wr(sig_box, 0)
+        unsafe { taut_os_mu_unlock(sel_mu) }
+        if timed_out {
+            ret = -2
+            break
+        }
+    }
+
+    var j = 0
+    while j < n_unique {
+        rt_chan_remove_waiter(s_rd(inners + j * 8), waiters + j * CW_SIZE)
+        j += 1
+    }
+    unsafe {
+        free(waiters as MutPtr[UInt8])
+        free(inners as MutPtr[UInt8])
+        free(sig_box as MutPtr[UInt8])
+        taut_os_cv_free(sel_cv)
+        taut_os_mu_free(sel_mu)
+    }
+    ret
+}

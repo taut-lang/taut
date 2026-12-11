@@ -1,6 +1,7 @@
 // Direct macOS (`libSystem.B.dylib`) Platform Abstraction Layer (D-36a).
 // Zero intermediate C glue: binds directly to Apple libSystem C-ABI symbols.
 
+import std.ffi
 import std.mem
 
 @target(os = "macos")
@@ -35,6 +36,48 @@ extern "C" fn __error() Ptr[Int32]
 
 @target(os = "macos")
 extern "C" fn time(t MutPtr[Int]) Int
+
+@target(os = "macos")
+extern "C" fn close(fd Int32) Int32
+
+@target(os = "macos")
+extern "C" fn read(fd Int32, buf MutPtr[UInt8], n USize) ISize
+
+@target(os = "macos")
+extern "C" fn lseek(fd Int32, off Int, whence Int32) Int
+
+@target(os = "macos")
+extern "C" fn ftruncate(fd Int32, len Int) Int32
+
+@target(os = "macos")
+extern "C" fn symlinkat(target Ptr[UInt8], fd Int32, linkpath Ptr[UInt8]) Int32
+
+@target(os = "macos")
+extern "C" fn readlinkat(fd Int32, path Ptr[UInt8], buf MutPtr[UInt8], bufsiz USize) ISize
+
+@target(os = "macos")
+extern "C" fn linkat(fd1 Int32, path1 Ptr[UInt8], fd2 Int32, path2 Ptr[UInt8], flag Int32) Int32
+
+@target(os = "macos")
+extern "C" fn unlinkat(fd Int32, path Ptr[UInt8], flag Int32) Int32
+
+@target(os = "macos")
+extern "C" fn mkdirat(fd Int32, path Ptr[UInt8], mode UInt32) Int32
+
+@target(os = "macos")
+extern "C" fn renameat(fromfd Int32, from Ptr[UInt8], tofd Int32, to Ptr[UInt8]) Int32
+
+@target(os = "macos")
+extern "C" fn utimensat(fd Int32, path Ptr[UInt8], times Ptr[UInt8], flag Int32) Int32
+
+@target(os = "macos")
+@ffi.repr(C)
+record DarwinTimespec2 {
+    s0 Int,
+    ns0 Int,
+    s1 Int,
+    ns1 Int,
+}
 
 @target(os = "macos")
 @mem.no_heap
@@ -141,4 +184,106 @@ pub pure fn pal_errno_kind(err Int) Int
         29 => 15, // ESPIPE
         _ => 16,
     }
+}
+
+@target(os = "macos")
+@mem.no_heap
+fn darwin_decode_dirfd(dir_fd Int) Int32 {
+    // AT_FDCWD on macOS = -2
+    if dir_fd == -100 { -2i32 } else { dir_fd as Int32 }
+}
+
+@target(os = "macos")
+@mem.no_heap
+pub fn pal_close_fd(fd Int32) Int32 {
+    unsafe { close(fd) }
+}
+
+@target(os = "macos")
+@mem.no_heap
+pub fn pal_read_fd(fd Int32, buf MutPtr[UInt8], n Int) Int {
+    if n <= 0 { return 0 }
+    unsafe { read(fd, buf, n as USize) as Int }
+}
+
+@target(os = "macos")
+@mem.no_heap
+pub fn pal_lseek_fd(fd Int32, offset Int, whence Int32) Int {
+    unsafe { lseek(fd, offset, whence) }
+}
+
+@target(os = "macos")
+@mem.no_heap
+pub fn pal_ftruncate_fd(fd Int32, size Int, out_err MutPtr[Int]) Int {
+    let rc = unsafe { ftruncate(fd, size) }
+    unsafe { ptr_write(out_err, if rc < 0i32 { pal_errno() as Int } else { 0 }) }
+    rc as Int
+}
+
+@target(os = "macos")
+@mem.no_heap
+pub fn pal_symlinkat(target Ptr[UInt8], dir_fd Int, linkpath Ptr[UInt8], out_err MutPtr[Int]) Int {
+    let rc = unsafe { symlinkat(target, darwin_decode_dirfd(dir_fd), linkpath) }
+    unsafe { ptr_write(out_err, if rc < 0i32 { pal_errno() as Int } else { 0 }) }
+    rc as Int
+}
+
+@target(os = "macos")
+@mem.no_heap
+pub fn pal_readlinkat(dir_fd Int, path Ptr[UInt8], buf MutPtr[UInt8], cap Int, out_err MutPtr[Int]) Int {
+    let n = unsafe { readlinkat(darwin_decode_dirfd(dir_fd), path, buf, cap as USize) as Int }
+    unsafe { ptr_write(out_err, if n < 0 { pal_errno() as Int } else { 0 }) }
+    n
+}
+
+@target(os = "macos")
+@mem.no_heap
+pub fn pal_linkat(old_dir_fd Int, old_path Ptr[UInt8], new_dir_fd Int, new_path Ptr[UInt8], flags Int, out_err MutPtr[Int]) Int {
+    // AT_SYMLINK_FOLLOW = 0x40 (64) on macOS
+    let at_flags = if (flags & 4) != 0 { 64i32 } else { 0i32 }
+    let rc = unsafe { linkat(darwin_decode_dirfd(old_dir_fd), old_path, darwin_decode_dirfd(new_dir_fd), new_path, at_flags) }
+    unsafe { ptr_write(out_err, if rc < 0i32 { pal_errno() as Int } else { 0 }) }
+    rc as Int
+}
+
+@target(os = "macos")
+@mem.no_heap
+pub fn pal_unlinkat(dir_fd Int, path Ptr[UInt8], flags Int, out_err MutPtr[Int]) Int {
+    // AT_REMOVEDIR = 0x80 (128) on macOS
+    let at_flags = if (flags & 2) != 0 { 128i32 } else { 0i32 }
+    let rc = unsafe { unlinkat(darwin_decode_dirfd(dir_fd), path, at_flags) }
+    unsafe { ptr_write(out_err, if rc < 0i32 { pal_errno() as Int } else { 0 }) }
+    rc as Int
+}
+
+@target(os = "macos")
+@mem.no_heap
+pub fn pal_mkdirat(dir_fd Int, path Ptr[UInt8], mode Int, out_err MutPtr[Int]) Int {
+    let m = if mode > 0 { mode } else { 493 }
+    let rc = unsafe { mkdirat(darwin_decode_dirfd(dir_fd), path, m as UInt32) }
+    unsafe { ptr_write(out_err, if rc < 0i32 { pal_errno() as Int } else { 0 }) }
+    rc as Int
+}
+
+@target(os = "macos")
+@mem.no_heap
+pub fn pal_renameat(old_dir_fd Int, old_path Ptr[UInt8], new_dir_fd Int, new_path Ptr[UInt8], out_err MutPtr[Int]) Int {
+    let rc = unsafe { renameat(darwin_decode_dirfd(old_dir_fd), old_path, darwin_decode_dirfd(new_dir_fd), new_path) }
+    unsafe { ptr_write(out_err, if rc < 0i32 { pal_errno() as Int } else { 0 }) }
+    rc as Int
+}
+
+@target(os = "macos")
+pub fn pal_utimensat(dir_fd Int, path Ptr[UInt8], atime_ns Int, mtime_ns Int, flags Int, out_err MutPtr[Int]) Int {
+    // macOS: UTIME_NOW = -1, UTIME_OMIT = -2; Taut portable: -1 = OMIT, -2 = NOW.
+    let s0 = if atime_ns == -1 || atime_ns == -2 { 0 } else { atime_ns / 1000000000 }
+    let ns0 = if atime_ns == -1 { -2 } else if atime_ns == -2 { -1 } else { atime_ns % 1000000000 }
+    let s1 = if mtime_ns == -1 || mtime_ns == -2 { 0 } else { mtime_ns / 1000000000 }
+    let ns1 = if mtime_ns == -1 { -2 } else if mtime_ns == -2 { -1 } else { mtime_ns % 1000000000 }
+    var ts = DarwinTimespec2 { s0 = s0, ns0 = ns0, s1 = s1, ns1 = ns1 }
+    // AT_SYMLINK_NOFOLLOW = 0x20 (32) on macOS
+    let at_flags = if (flags & 1) != 0 { 32i32 } else { 0i32 }
+    let rc = unsafe { utimensat(darwin_decode_dirfd(dir_fd), path, mut_ptr_of(ts) as Ptr[UInt8], at_flags) }
+    unsafe { ptr_write(out_err, if rc < 0i32 { pal_errno() as Int } else { 0 }) }
+    rc as Int
 }

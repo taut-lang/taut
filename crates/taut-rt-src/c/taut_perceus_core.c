@@ -745,6 +745,10 @@ static inline int taut_rc_is_unique_mt(TautObj* obj) {
 }
 
 void taut_rc_mark_shared(int64_t ptr) {
+#ifdef TAUT_RT_PURE_TAUT_CORE
+    extern void taut_rc_make_shared(int64_t ptr);
+    taut_rc_make_shared(ptr);
+#else
     if (TAUT_UNLIKELY(ptr == 0)) return;
     TautObj* obj = (TautObj*)(uintptr_t)ptr;
     int64_t r = TAUT_ATOMIC_LOAD64_RLX(&obj->rc);
@@ -772,6 +776,7 @@ void taut_rc_mark_shared(int64_t ptr) {
             }
         }
     }
+#endif
 }
 
 static void taut_mt_central_push(int cap, TautObj* head, int count) {
@@ -1114,7 +1119,19 @@ static int taut_is_currently_dropping(int64_t ptr) {
     return 0;
 }
 
-#if defined(TAUT_TARGET_FREESTANDING)
+#ifdef TAUT_THREAD_SAFE
+static pthread_mutex_t g_drops_mu = PTHREAD_MUTEX_INITIALIZER;
+void taut_drops_lock_abi(void) { pthread_mutex_lock(&g_drops_mu); }
+void taut_drops_unlock_abi(void) { pthread_mutex_unlock(&g_drops_mu); }
+#else
+void taut_drops_lock_abi(void) {}
+void taut_drops_unlock_abi(void) {}
+#endif
+
+#if defined(TAUT_RT_PURE_TAUT_CORE)
+extern void taut_rc_register_drop(int64_t tag, int64_t fn_ptr, int64_t is_inout);
+extern int64_t taut_rc_lookup_drop_abi(int64_t tag, int64_t* out_is_inout);
+#elif defined(TAUT_TARGET_FREESTANDING)
 void taut_rc_register_drop(int64_t tag, int64_t fn_ptr, int64_t is_inout) {
     (void)tag; (void)fn_ptr; (void)is_inout;
 }
@@ -1132,10 +1149,6 @@ static int g_drop_count = 0;
 static TautDropEntry* g_drops = NULL;
 static int g_drop_count = 0;
 static int g_drop_cap = 0;
-#  endif
-
-#  ifdef TAUT_THREAD_SAFE
-static pthread_mutex_t g_drops_mu = PTHREAD_MUTEX_INITIALIZER;
 #  endif
 
 void taut_rc_register_drop(int64_t tag, int64_t fn_ptr, int64_t is_inout) {
@@ -1178,7 +1191,23 @@ void taut_rc_register_drop(int64_t tag, int64_t fn_ptr, int64_t is_inout) {
 #endif
 
 /* ===== Weak Reference Registry (Shared JIT + AOT + Wasm32) ===== */
-#if defined(TAUT_TARGET_FREESTANDING) || defined(TAUT_SKIP_WEAK)
+#ifdef TAUT_THREAD_SAFE
+static pthread_mutex_t g_weak_mu = PTHREAD_MUTEX_INITIALIZER;
+void taut_weak_lock_abi(void) { pthread_mutex_lock(&g_weak_mu); }
+void taut_weak_unlock_abi(void) { pthread_mutex_unlock(&g_weak_mu); }
+#else
+void taut_weak_lock_abi(void) {}
+void taut_weak_unlock_abi(void) {}
+#endif
+
+#if defined(TAUT_RT_PURE_TAUT_CORE)
+extern void taut_weak_invalidate_target(int64_t target);
+extern void taut_weak_release_cb(int64_t cb_addr);
+extern void taut_weak_retain_cb(int64_t cb_addr);
+extern int64_t taut_weak_new(int64_t target);
+extern int64_t taut_weak_upgrade(int64_t weak_obj);
+extern int64_t taut_weak_is_alive(int64_t weak_obj);
+#elif defined(TAUT_TARGET_FREESTANDING) || defined(TAUT_SKIP_WEAK)
 static inline void taut_weak_invalidate_target(int64_t target) { (void)target; }
 static inline void taut_weak_release_cb(int64_t cb_addr) { (void)cb_addr; }
 static inline void taut_weak_retain_cb(int64_t cb_addr) { (void)cb_addr; }
@@ -1218,7 +1247,6 @@ static inline void taut_weak_cb_free(TautWeakCB* cb) { free(cb); }
 static TautWeakCB* g_weak_buckets[TAUT_WEAK_BUCKETS];
 static int64_t g_weak_active = 0;
 #  ifdef TAUT_THREAD_SAFE
-static pthread_mutex_t g_weak_mu = PTHREAD_MUTEX_INITIALIZER;
 #    define TAUT_WEAK_LOCK()       pthread_mutex_lock(&g_weak_mu)
 #    define TAUT_WEAK_UNLOCK()     pthread_mutex_unlock(&g_weak_mu)
 #    define TAUT_WEAK_HAS_ANY()    (TAUT_ATOMIC_LOAD64(&g_weak_active) > 0)
@@ -1365,6 +1393,10 @@ static void taut_rc_free_slow(TautObj* obj) {
 #ifdef TAUT_JIT_RUNTIME
         int64_t inout_flag = 0;
         drop_fn_ptr = taut_jit_lookup_drop(obj->tag, &inout_flag);
+        drop_is_inout = (inout_flag != 0) ? 1 : 0;
+#elif defined(TAUT_RT_PURE_TAUT_CORE)
+        int64_t inout_flag = 0;
+        drop_fn_ptr = taut_rc_lookup_drop_abi(obj->tag, &inout_flag);
         drop_is_inout = (inout_flag != 0) ? 1 : 0;
 #elif !defined(TAUT_TARGET_FREESTANDING)
         if (TAUT_UNLIKELY(g_drop_count > 0)) {
@@ -1540,6 +1572,10 @@ void taut_rc_make_shared(int64_t ptr) {
             break;
         }
     }
+#ifdef TAUT_RT_PURE_TAUT_CORE
+    extern void taut_rc_make_shared_children_abi(int64_t ptr);
+    taut_rc_make_shared_children_abi(ptr);
+#else
     uint64_t mask = obj->rc_mask;
     if (mask == UINT64_MAX) {
         for (int64_t i = 0; i < obj->len; i++) {
@@ -1562,6 +1598,7 @@ void taut_rc_make_shared(int64_t ptr) {
             }
         }
     }
+#endif
 #else
     (void)ptr;
 #endif
@@ -1602,6 +1639,7 @@ void taut_rc_dec(int64_t ptr) {
 #endif
 }
 
+#ifndef TAUT_RT_PURE_TAUT_CORE
 TAUT_NOINLINE
 static int64_t taut_rc_cow_clone_slow(TautObj* obj) {
 #ifdef TAUT_THREAD_SAFE
@@ -1676,6 +1714,9 @@ int64_t taut_rc_cow_clone_slow_abi(int64_t ptr) {
     if (TAUT_UNLIKELY(ptr == 0)) return 0;
     return taut_rc_cow_clone_slow((TautObj*)(uintptr_t)ptr);
 }
+#else
+extern int64_t taut_rc_cow_clone_slow_abi(int64_t ptr);
+#endif
 
 #ifndef TAUT_RT_PURE_TAUT_CORE
 int64_t taut_rc_ensure_unique(int64_t ptr) {
@@ -2591,17 +2632,38 @@ extern int64_t taut_list_slice(int64_t ptr, int64_t start, int64_t end);
 #endif /* TAUT_SKIP_EXT_LIST */
 
 /* ===== Cell & Stackless AsyncFrame Runtime (Shared JIT + AOT) ===== */
+#if defined(TAUT_INCLUDE_SYNC) || defined(TAUT_USE_SYNC)
+extern int64_t taut_sched_should_preempt(void);
+extern void taut_sched_consume_poll_budget(void);
+#endif
+
+void taut_async_on_suspend_abi(void) {
+#ifdef TAUT_THREAD_SAFE
+    TAUT_ATOMIC_ADD64(&g_suspends, 1);
+#else
+    g_suspends++;
+#endif
+}
+
+void taut_async_on_poll_abi(void) {
+#ifdef TAUT_THREAD_SAFE
+    TAUT_ATOMIC_ADD64(&g_polls, 1);
+#else
+    g_polls++;
+#endif
+#if defined(TAUT_INCLUDE_SYNC) || defined(TAUT_USE_SYNC)
+    taut_sched_consume_poll_budget();
+#endif
+}
+
 #ifndef TAUT_SKIP_ASYNC
 
+#ifndef TAUT_RT_PURE_TAUT_CORE
 static int64_t taut_async_yield_poll(int64_t frame) {
     int64_t st = taut_rc_get_field(frame, 0);
     if (st == 0) {
         taut_rc_set_field(frame, 0, 1);
-#ifdef TAUT_THREAD_SAFE
-        TAUT_ATOMIC_ADD64(&g_suspends, 1);
-#else
-        g_suspends++;
-#endif
+        taut_async_on_suspend_abi();
         return 0;
     } else {
         int64_t val = taut_rc_get_field(frame, 4);
@@ -2615,7 +2677,6 @@ int64_t taut_async_yield_poll_ptr_abi(void) {
     return (int64_t)(uintptr_t)&taut_async_yield_poll;
 }
 
-#ifndef TAUT_RT_PURE_TAUT_CORE
 int64_t taut_async_frame_alloc(int64_t total_slots, int64_t poll_fn_ptr) {
     int64_t slots = total_slots < 4 ? 4 : total_slots;
     int64_t f = taut_rc_alloc(6, slots);
@@ -2641,32 +2702,23 @@ int64_t taut_async_yield_create(int64_t val) {
     taut_rc_set_field(f, 4, val);
     return f;
 }
-#else
-extern int64_t taut_async_frame_alloc(int64_t total_slots, int64_t poll_fn_ptr);
-extern int64_t taut_async_frame_alloc_overflow(int64_t total_slots, int64_t poll_fn_ptr, int64_t bitmap_ptr);
-extern int64_t taut_async_yield_create(int64_t val);
-#endif
-
-#if defined(TAUT_INCLUDE_SYNC) || defined(TAUT_USE_SYNC)
-extern int64_t taut_sched_should_preempt(void);
-extern void taut_sched_consume_poll_budget(void);
-#endif
 
 int64_t taut_async_poll_frame(int64_t frame) {
     if (frame == 0) return 1;
-#ifdef TAUT_THREAD_SAFE
-    TAUT_ATOMIC_ADD64(&g_polls, 1);
-#else
-    g_polls++;
-#endif
-#if defined(TAUT_INCLUDE_SYNC) || defined(TAUT_USE_SYNC)
-    taut_sched_consume_poll_budget();
-#endif
+    taut_async_on_poll_abi();
     int64_t pp = taut_rc_get_field(frame, 1);
     if (pp == 0) return 1;
     int64_t (*poll_fn)(int64_t) = (int64_t (*)(int64_t))(uintptr_t)pp;
     return poll_fn(frame);
 }
+#else
+extern int64_t taut_async_yield_poll(int64_t frame);
+extern int64_t taut_async_yield_poll_ptr_abi(void);
+extern int64_t taut_async_frame_alloc(int64_t total_slots, int64_t poll_fn_ptr);
+extern int64_t taut_async_frame_alloc_overflow(int64_t total_slots, int64_t poll_fn_ptr, int64_t bitmap_ptr);
+extern int64_t taut_async_yield_create(int64_t val);
+extern int64_t taut_async_poll_frame(int64_t frame);
+#endif
 
 #ifndef TAUT_RT_PURE_TAUT_CORE
 int64_t taut_cell_new(int64_t init_val, int64_t elem_is_rc) {
@@ -2785,7 +2837,9 @@ int64_t taut_async_block_on(int64_t frame) {
 #endif
 }
 #else
+#ifndef TAUT_RT_PURE_TAUT_CORE
 int64_t taut_async_yield_poll_ptr_abi(void) { return 0; }
+#endif
 #endif /* TAUT_SKIP_ASYNC */
 
 /* Global preemption hint flag (written by M:N sysmon / Coop Poll Budget;

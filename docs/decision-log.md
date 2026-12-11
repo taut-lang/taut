@@ -211,6 +211,23 @@ Real-world compiler engineering probes (Kova Phase 0.5 Host Readiness Spikes 1�
    - `CoreTautSoundness.lean`: expanded to **14/14** live machine-checked Lean 4.36.0 metatheorems (`0 sorryAx`, `0` custom axioms).
    - `five_way_differential_fuzz.rs`: deterministic 5-way oracle parity (MIR ↔ Cranelift JIT ↔ LLVM AOT `-O2` ↔ Kova `-O2` + `--validate-lowering` ↔ Wasm32 V8).
 
+---
+
+## 2026-12-11 · Formally Verified Pure-Taut Runtime Core & C11 Runtime Reduction Phases 7–8 (`D-44`)
+
+### Engineering Outcomes & Measured Evidence
+1. **Formal Verification Coverage of the Runtime Itself**:
+   - Expanded `packages/taut-rt-core/protocols.taut` from 24 → **36** `@mem.no_heap @verify.checkfree @ffi.export` zero-trap kernels and 1 → **4** exhaustive `@verify.model_check` runtime protocols (`PmState`, `ChanState`, `WeakState`, `FipState`).
+   - Built `packages/taut-rt/core/verified_math.taut`: 39 pure runtime math/index/growth/bit-packing functions with **0 `unsafe` blocks** and **60/60 live Lean 4.36.0 machine-checked theorems** (`0 sorryAx`, `0` custom axioms) — enforced permanently by `Gate 2c` in `scripts/audit_lean4_soundness.py` (total live Lean 4 theorems: `14 + 49 + 26 + 60 + 15 = 164`).
+   - During verification of `packages/taut-rt/sync/chan_core.taut`, Taut's L1 Z3 verifier caught a real signed-wraparound precondition bug in `rt_chan_select_n_timeout` (`rr = -1 => start = -1` violating `0 <= start < n`), demonstrating direct bug prevention in production runtime code.
+2. **Modular Optional Sync IR Architecture (`taut_rt_sync_abi.ll`)**:
+   - Placing Mutex/Channel/Select/Condvar/Futex/AsyncBlockingPool (29 exports) in a dedicated `RT_SYNC_ABI_LLVM_IR_SRC` module linked only when `uses_sync == true` avoided pulling threading symbols or binary bloat into single-threaded scalar binaries.
+   - Kept arch-dependent `struct stat`, `struct dirent`, and `O_DIRECTORY`/`O_NOFOLLOW` flags in thin C11 shims in `taut_os.c`, while migrating all 14 arch-invariant POSIX `*at`/fd syscalls directly onto OS libc/UCRT in `packages/taut-rt/pal_{darwin,linux,windows}.taut`.
+3. **Measured C11 Reduction & Performance/Sanitizer Parity**:
+   - Hand-written active hosted AOT C11 dropped from **5,471 → 3,779 LOC** (**-1,692 LOC / -30.9%**).
+   - `scripts/audit_rt_pal.py`: `3 OS x 70 PAL + 219 Core ABI + 29 Sync ABI = 318` C-ABI exports (`+ 36` `rt_core` = **354 total**), `18/18` cross-arch `.o` compiles, ASan+UBSan+TSan `live=0`, runtime latency **`7.75ms vs 7.72ms (1.00×)`**, binary size **`55,976B vs 54,816B (1.02×)`**.
+   - `scripts/audit_rt_core_bootstrap.py`: `36/36` verified kernels, `460,400` differential checks vs C11, `0` residual calls after `llvm-link + opt -O2`, F16 microbenchmark **`2.25ms vs 4.73ms (2.10× faster)`**.
+
 
 
 

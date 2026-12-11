@@ -310,8 +310,8 @@ fn verified_rt_core_bootstrap_zero_drift_diff_and_lto_inlining_passes() {
         stderr
     );
     assert!(
-        stdout.contains("RT-Core Bootstrap Audit PASS: 24/24 verified kernels"),
-        "expected RT-Core Bootstrap Audit PASS (24/24), got:\n{}",
+        stdout.contains("RT-Core Bootstrap Audit PASS: 36/36 verified kernels"),
+        "expected RT-Core Bootstrap Audit PASS (36/36), got:\n{}",
         stdout
     );
 }
@@ -334,8 +334,8 @@ fn pure_taut_pal_zero_drift_cross_arch_concurrency_and_perf_parity() {
         stderr
     );
     assert!(
-        stdout.contains("Pure-Taut PAL Audit PASS: 3 OS x 56 exports + 204 Core ABI exports"),
-        "expected Pure-Taut PAL Audit PASS (3 OS x 56 + 204 Core ABI exports), got:\n{}",
+        stdout.contains("Pure-Taut PAL Audit PASS: 3 OS x 70 exports + 219 Core ABI + 29 Sync ABI"),
+        "expected Pure-Taut PAL Audit PASS (3 OS x 70 + 219 Core ABI + 29 Sync ABI exports), got:\n{}",
         stdout
     );
 }

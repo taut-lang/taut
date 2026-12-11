@@ -68,6 +68,18 @@ extern int64_t ir_taut_rt_core_biased_rc_owner(int64_t);
 extern int64_t ir_taut_rt_core_biased_rc_count(int64_t);
 extern int64_t ir_taut_rt_core_arena_align_up(int64_t, int64_t);
 extern int64_t ir_taut_rt_core_flat_elem_bytes(int64_t);
+extern int64_t ir_taut_rt_core_weak_bucket(int64_t);
+extern int64_t ir_taut_rt_core_chan_bounded_cap(int64_t);
+extern int64_t ir_taut_rt_core_chan_select_slot(int64_t, int64_t, int64_t);
+extern int64_t ir_taut_rt_core_chan_can_send(int64_t, int64_t, int64_t);
+extern int64_t ir_taut_rt_core_fip_can_reuse(int64_t, int64_t, int64_t, int64_t, int64_t);
+extern int64_t ir_taut_rt_core_flat_pad_words(int64_t);
+extern int64_t ir_taut_rt_core_flat_tag_for_stride(int64_t);
+extern int64_t ir_taut_rt_core_list_shrink_cap(int64_t, int64_t);
+extern int64_t ir_taut_rt_core_buf_need_grow(int64_t, int64_t, int64_t);
+extern int64_t ir_taut_rt_core_ipv4_octet_valid(int64_t);
+extern int64_t ir_taut_rt_core_port_valid(int64_t);
+extern int64_t ir_taut_rt_core_blocking_q_next(int64_t);
 
 /* Independent legacy C11 IEEE-754 binary16 -> binary32 reference (subnormal while-loop) */
 static uint32_t legacy_ref_f16_to_f32(uint16_t h) {
@@ -219,7 +231,28 @@ int main(void) {
 
         int64_t ftag = 17 + (int64_t)(next_u64() & 3ULL);
         CHECK_EQ("flat_elem_bytes", taut_rt_core_flat_elem_bytes(ftag), ir_taut_rt_core_flat_elem_bytes(ftag));
-        total_checks += 21;
+
+        int64_t wh = (int64_t)(next_u64() & 0x7FFFFFFFFFFFFFFFULL);
+        CHECK_EQ("weak_bucket", taut_rt_core_weak_bucket(wh), ir_taut_rt_core_weak_bucket(wh));
+        int64_t ccap = (int64_t)(next_u64() % 2000000000ULL) - 100LL;
+        CHECK_EQ("chan_bounded_cap", taut_rt_core_chan_bounded_cap(ccap), ir_taut_rt_core_chan_bounded_cap(ccap));
+        int64_t sn = 1 + (int64_t)(next_u64() % 64ULL);
+        int64_t sst = (int64_t)(next_u64() % (uint64_t)sn);
+        int64_t sk = (int64_t)(next_u64() % (uint64_t)sn);
+        CHECK_EQ("chan_select_slot", taut_rt_core_chan_select_slot(sst, sk, sn), ir_taut_rt_core_chan_select_slot(sst, sk, sn));
+        CHECK_EQ("chan_can_send", taut_rt_core_chan_can_send(idx & 1, sk, sst), ir_taut_rt_core_chan_can_send(idx & 1, sk, sst));
+        CHECK_EQ("fip_can_reuse", taut_rt_core_fip_can_reuse(idx & 1, cap, need, 4 + (idx & 15), (idx & 3) == 0 ? -2 : 0), ir_taut_rt_core_fip_can_reuse(idx & 1, cap, need, 4 + (idx & 15), (idx & 3) == 0 ? -2 : 0));
+        CHECK_EQ("flat_pad_words", taut_rt_core_flat_pad_words(15 + (idx & 7)), ir_taut_rt_core_flat_pad_words(15 + (idx & 7)));
+        CHECK_EQ("flat_tag_for_stride", taut_rt_core_flat_tag_for_stride(1 << (1 + (idx & 3))), ir_taut_rt_core_flat_tag_for_stride(1 << (1 + (idx & 3))));
+        int64_t slen = (int64_t)(next_u64() % (uint64_t)(cap + 1));
+        CHECK_EQ("list_shrink_cap", taut_rt_core_list_shrink_cap(slen, cap), ir_taut_rt_core_list_shrink_cap(slen, cap));
+        CHECK_EQ("buf_need_grow", taut_rt_core_buf_need_grow(slen, sk, cap), ir_taut_rt_core_buf_need_grow(slen, sk, cap));
+        int64_t oct = (int64_t)(next_u64() % 300ULL) - 10LL;
+        CHECK_EQ("ipv4_octet_valid", taut_rt_core_ipv4_octet_valid(oct), ir_taut_rt_core_ipv4_octet_valid(oct));
+        int64_t prt = (int64_t)(next_u64() % 70000ULL) - 10LL;
+        CHECK_EQ("port_valid", taut_rt_core_port_valid(prt), ir_taut_rt_core_port_valid(prt));
+        CHECK_EQ("blocking_q_next", taut_rt_core_blocking_q_next(idx & 4095), ir_taut_rt_core_blocking_q_next(idx & 4095));
+        total_checks += 33;
     }
     printf("RT_CORE_DIFF_OK checks=%lld\n", (long long)total_checks);
     return 0;
@@ -276,7 +309,19 @@ int64_t hot_caller_probe(int64_t cap, int64_t need, int64_t olen, int64_t st, in
     int64_t brn = taut_rt_core_biased_rc_count(brc);
     int64_t au = taut_rt_core_arena_align_up(olen & 1023, 63);
     int64_t fe = taut_rt_core_flat_elem_bytes(17 + (idx & 3));
-    return bytes + (ce - cs) + sl + tk + sy + tg + f32 + bf32 + fin + isn + bw + bc + u8 + ra + bro + brn + au + fe;
+    int64_t wb = taut_rt_core_weak_bucket(idx & 4095);
+    int64_t cc = taut_rt_core_chan_bounded_cap(need);
+    int64_t cs2 = taut_rt_core_chan_select_slot(1, 2, 4);
+    int64_t ccs = taut_rt_core_chan_can_send(0, 4, 2);
+    int64_t fip = taut_rt_core_fip_can_reuse(1, 8, 4, 4, 0);
+    int64_t fp = taut_rt_core_flat_pad_words(17);
+    int64_t ft = taut_rt_core_flat_tag_for_stride(4);
+    int64_t ls = taut_rt_core_list_shrink_cap(4, 64);
+    int64_t bg = taut_rt_core_buf_need_grow(10, 5, 16);
+    int64_t ip = taut_rt_core_ipv4_octet_valid(127);
+    int64_t pt = taut_rt_core_port_valid(8080);
+    int64_t bq = taut_rt_core_blocking_q_next(idx & 4095);
+    return bytes + (ce - cs) + sl + tk + sy + tg + f32 + bf32 + fin + isn + bw + bc + u8 + ra + bro + brn + au + fe + wb + cc + cs2 + ccs + fip + fp + ft + ls + bg + ip + pt + bq;
 }
 
 int main(void) {
@@ -492,7 +537,7 @@ def main() -> int:
                     return 1
             inline_mode = "clang-O3-ThinLTO(0 residual symbols)"
 
-    print(f"RT-Core Bootstrap Audit PASS: 24/24 verified kernels | {diff_summary} | inlining={inline_mode}{perf_summary}")
+    print(f"RT-Core Bootstrap Audit PASS: 36/36 verified kernels | {diff_summary} | inlining={inline_mode}{perf_summary}")
     return 0
 
 

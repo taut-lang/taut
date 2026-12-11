@@ -1,0 +1,101 @@
+// Pure-Taut Target-Neutral Concurrency Runtime Package (D-44 Phase 8a).
+//
+// Linked into native LLVM AOT & Kova builds whenever `uses_sync == true` (zero bloat on
+// single-threaded / scalar binaries!). Replaces ~865 active C11 lines in `taut_sync.c`:
+//   - `chan_core.taut`          : Mutex + Bounded/Unbounded MPMC Channel + Fair 2-Way & N-Way Select (16 exports)
+//   - `cond_futex_core.taut`    : Condvar (ns timeout) + 64-Bucket Sharded Futex wait32/wait64/notify (9 exports)
+//   - `blocking_pool_core.taut` : Lazy AsyncBlockingPool worker queue & coroutine parking (4 exports)
+//
+// Verified protocol state machines (`ChanState`, `PmState`) live in `packages/taut-rt-core/protocols.taut`.
+
+import std.ffi
+import std.mem
+
+extern "C" fn malloc(n USize) MutPtr[UInt8]
+extern "C" fn calloc(nmemb USize, size USize) MutPtr[UInt8]
+extern "C" fn free(p MutPtr[UInt8])
+
+extern "C" fn taut_rc_alloc(tag Int, len Int) Int
+extern "C" fn taut_rc_alloc_raw_abi(tag Int, len Int, cap_words Int) Int
+extern "C" fn taut_rc_inc(ptr Int) Int
+extern "C" fn taut_rc_dec(ptr Int)
+extern "C" fn taut_rc_make_shared(ptr Int)
+extern "C" fn taut_sched_enter_blocking()
+extern "C" fn taut_sched_exit_blocking()
+extern "C" fn taut_sched_wake_async_task_abi(task_ptr Int)
+extern "C" fn taut_atomic_mem_load(addr Int, width Int) Int
+
+// Thin cross-OS (POSIX pthread + Win32 SRWLOCK/CV) synchronization hooks in `taut_sync.c` (~45 LOC total).
+extern "C" fn taut_os_mu_alloc() Int
+extern "C" fn taut_os_mu_free(mu Int)
+extern "C" fn taut_os_mu_lock(mu Int)
+extern "C" fn taut_os_mu_trylock(mu Int) Int
+extern "C" fn taut_os_mu_unlock(mu Int)
+extern "C" fn taut_os_cv_alloc() Int
+extern "C" fn taut_os_cv_free(cv Int)
+extern "C" fn taut_os_cv_signal(cv Int)
+extern "C" fn taut_os_cv_broadcast(cv Int)
+extern "C" fn taut_os_cv_wait(cv Int, mu Int)
+extern "C" fn taut_os_cv_timedwait_ns(cv Int, mu Int, timeout_ns Int) Int
+extern "C" fn taut_os_cv_timedwait_dl_ms(cv Int, mu Int, deadline_ms Int) Int
+extern "C" fn taut_os_deadline_now_plus_ms(timeout_ms Int) Int
+extern "C" fn taut_os_spawn_detached_abi(fn_ptr Int, arg Int) Int
+extern "C" fn taut_os_yield_abi()
+
+const SYNC_OFF_MASK Int = 32
+const SYNC_OFF_FIELDS Int = 40
+const SYNC_TAG_NONE Int = 2
+const SYNC_TAG_SOME Int = 3
+const SYNC_TAG_MUTEX Int = 14
+const SYNC_TAG_CHANNEL Int = 15
+
+// --- Minimal Audited Leaf Memory Helpers ---
+
+@inline
+@mem.no_heap
+fn s_rd(addr Int) Int {
+    unsafe { ptr_read(addr as Ptr[Int]) }
+}
+
+@inline
+@mem.no_heap
+fn s_wr(addr Int, val Int) {
+    unsafe { ptr_write(addr as MutPtr[Int], val) }
+}
+
+// --- Verified Pure Sync Index & Capacity Helpers ---
+
+@mem.no_heap
+pub pure fn sync_bounded_cap(req Int) Int
+    ensures 1 <= result && result <= 1073741824
+{
+    if req < 1 { 1 } else if req > 1073741824 { 1073741824 } else { req }
+}
+
+@mem.no_heap
+pub pure fn sync_select_slot(start Int, k Int, n Int) Int
+    requires 1 <= n && n <= 65536
+    requires 0 <= start && start < n
+    requires 0 <= k && k < n
+    ensures 0 <= result && result < n
+{
+    let sum = start + k
+    if sum >= n { sum - n } else { sum }
+}
+
+@mem.no_heap
+pub pure fn sync_futex_bucket(addr Int) Int
+    ensures 0 <= result && result <= 63
+{
+    (((addr >> 2) ^ (addr >> 9) ^ (addr >> 16)) & 63)
+}
+
+@mem.no_heap
+pub pure fn sync_blk_q_next(idx Int) Int
+    requires 0 <= idx && idx <= 4095
+    ensures 0 <= result && result <= 4095
+{
+    (idx + 1) & 4095
+}
+
+pub fn rt_sync_abi_version() Int { 44 }

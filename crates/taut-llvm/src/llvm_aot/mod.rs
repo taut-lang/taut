@@ -536,6 +536,7 @@ fn runtime_c_templates_digest() -> &'static str {
             taut_aot_runtime_c().as_bytes(),
             taut_rt_src::RT_CORE_LLVM_IR_SRC.as_bytes(),
             taut_rt_src::RT_CORE_ABI_LLVM_IR_SRC.as_bytes(),
+            taut_rt_src::RT_SYNC_ABI_LLVM_IR_SRC.as_bytes(),
             taut_rt_src::RT_PAL_DARWIN_LLVM_IR_SRC.as_bytes(),
             taut_rt_src::RT_PAL_LINUX_LLVM_IR_SRC.as_bytes(),
             taut_rt_src::RT_PAL_WINDOWS_LLVM_IR_SRC.as_bytes(),

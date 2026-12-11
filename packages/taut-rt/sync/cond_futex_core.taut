@@ -1,0 +1,248 @@
+// Pure-Taut Condvar & 64-Bucket Sharded Futex Core (D-44 Phase 8a).
+// Replaces 205 lines of C11 in `taut_sync.c` (9 C-ABI exports:
+// `taut_condvar_{new,free,wait,wait_timeout_ns,notify_one,notify_all}`,
+// `taut_atomic_wait32`, `taut_atomic_wait64`, `taut_atomic_notify`).
+
+import std.ffi
+import std.mem
+
+// =========================================================================
+// 1. Condvar Runtime (6 exports)
+// =========================================================================
+
+@mem.no_heap
+@ffi.export("taut_condvar_new")
+pub fn rt_condvar_new() Int {
+    unsafe { taut_os_cv_alloc() }
+}
+
+@mem.no_heap
+@ffi.export("taut_condvar_free")
+pub fn rt_condvar_free(handle Int) Int {
+    if handle != 0 {
+        unsafe { taut_os_cv_free(handle) }
+    }
+    0
+}
+
+@mem.no_heap
+@ffi.export("taut_condvar_wait")
+pub fn rt_condvar_wait(handle Int, mutex_obj Int) Int {
+    if handle == 0 || mutex_obj == 0 { return 0 }
+    let mu = s_rd(mutex_obj + SYNC_OFF_FIELDS)
+    unsafe {
+        taut_sched_enter_blocking()
+        taut_os_cv_wait(handle, mu)
+        taut_sched_exit_blocking()
+    }
+    0
+}
+
+@mem.no_heap
+@ffi.export("taut_condvar_wait_timeout_ns")
+pub fn rt_condvar_wait_timeout_ns(handle Int, mutex_obj Int, timeout_ns Int) Int {
+    if handle == 0 || mutex_obj == 0 { return 0 }
+    let mu = s_rd(mutex_obj + SYNC_OFF_FIELDS)
+    unsafe { taut_sched_enter_blocking() }
+    let timed_out = unsafe { taut_os_cv_timedwait_ns(handle, mu, timeout_ns) }
+    unsafe { taut_sched_exit_blocking() }
+    if timed_out != 0 { 0 } else { 1 }
+}
+
+@mem.no_heap
+@ffi.export("taut_condvar_notify_one")
+pub fn rt_condvar_notify_one(handle Int) Int {
+    if handle != 0 {
+        unsafe { taut_os_cv_signal(handle) }
+    }
+    0
+}
+
+@mem.no_heap
+@ffi.export("taut_condvar_notify_all")
+pub fn rt_condvar_notify_all(handle Int) Int {
+    if handle != 0 {
+        unsafe { taut_os_cv_broadcast(handle) }
+    }
+    0
+}
+
+// =========================================================================
+// 2. 64-Bucket Sharded Futex Wait32 / Wait64 / Notify (3 exports)
+// =========================================================================
+//
+// Bucket layout (24 bytes each, 64 buckets = 1536 bytes):
+//   +0:  mu   (os mutex handle)
+//   +8:  head (waiter ptr)
+//   +16: tail (waiter ptr)
+//
+// FutexWaiter layout (40 bytes):
+//   +0:  addr
+//   +8:  cv (os cv handle)
+//   +16: woken (0 or 1)
+//   +24: prev
+//   +32: next
+
+const FB_OFF_MU Int = 0
+const FB_OFF_HEAD Int = 8
+const FB_OFF_TAIL Int = 16
+const FB_SIZE Int = 24
+const FUTEX_BUCKETS Int = 64
+
+const FW_OFF_ADDR Int = 0
+const FW_OFF_CV Int = 8
+const FW_OFF_WOKEN Int = 16
+const FW_OFF_PREV Int = 24
+const FW_OFF_NEXT Int = 32
+const FW_SIZE Int = 40
+
+@static_global var g_futex_init_state Int = 0
+@static_global var g_futex_buckets_ptr Int = 0
+
+@mem.no_heap
+fn rt_futex_ensure_init() Int {
+    if unsafe { atomic_load_raw(static_addr(g_futex_init_state), 1) } == 2 {
+        return unsafe { g_futex_buckets_ptr }
+    }
+    let won = unsafe { atomic_cas_raw(static_addr(g_futex_init_state), 0, 1, 3, 1) }
+    if won {
+        let tbl = unsafe { calloc(FUTEX_BUCKETS as USize, FB_SIZE as USize) as Int }
+        var i = 0
+        while i < FUTEX_BUCKETS {
+            s_wr(tbl + i * FB_SIZE + FB_OFF_MU, unsafe { taut_os_mu_alloc() })
+            i += 1
+        }
+        unsafe {
+            g_futex_buckets_ptr = tbl
+            atomic_store_raw(static_addr(g_futex_init_state), 2, 2)
+        }
+        return tbl
+    }
+    while unsafe { atomic_load_raw(static_addr(g_futex_init_state), 1) } != 2 {
+        unsafe { taut_os_yield_abi() }
+    }
+    unsafe { g_futex_buckets_ptr }
+}
+
+@mem.no_heap
+fn rt_futex_unlink(b Int, w Int) {
+    let prev = s_rd(w + FW_OFF_PREV)
+    let next = s_rd(w + FW_OFF_NEXT)
+    if prev != 0 {
+        s_wr(prev + FW_OFF_NEXT, next)
+    } else {
+        s_wr(b + FB_OFF_HEAD, next)
+    }
+    if next != 0 {
+        s_wr(next + FW_OFF_PREV, prev)
+    } else {
+        s_wr(b + FB_OFF_TAIL, prev)
+    }
+    s_wr(w + FW_OFF_PREV, 0)
+    s_wr(w + FW_OFF_NEXT, 0)
+}
+
+@mem.no_heap
+fn rt_atomic_wait_common(addr Int, is64 Bool, expected Int, timeout_ns Int) Int {
+    if addr == 0 { return 1 }
+    let tbl = rt_futex_ensure_init()
+    let b = tbl + sync_futex_bucket(addr) * FB_SIZE
+    let mu = s_rd(b + FB_OFF_MU)
+    unsafe { taut_os_mu_lock(mu) }
+    let eq = if is64 {
+        unsafe { atomic_load_raw(addr as MutPtr[Int], 4) } == expected
+    } else {
+        let cur32 = unsafe { taut_atomic_mem_load(addr, 4) }
+        (cur32 & 4294967295) == (expected & 4294967295)
+    }
+    if !eq {
+        unsafe { taut_os_mu_unlock(mu) }
+        return 1
+    }
+    if timeout_ns == 0 {
+        unsafe { taut_os_mu_unlock(mu) }
+        return 2
+    }
+    let w = unsafe { calloc(1 as USize, FW_SIZE as USize) as Int }
+    let cv = unsafe { taut_os_cv_alloc() }
+    s_wr(w + FW_OFF_ADDR, addr)
+    s_wr(w + FW_OFF_CV, cv)
+    let old_tail = s_rd(b + FB_OFF_TAIL)
+    s_wr(w + FW_OFF_PREV, old_tail)
+    if old_tail != 0 {
+        s_wr(old_tail + FW_OFF_NEXT, w)
+    } else {
+        s_wr(b + FB_OFF_HEAD, w)
+    }
+    s_wr(b + FB_OFF_TAIL, w)
+
+    unsafe { taut_sched_enter_blocking() }
+    if timeout_ns < 0 {
+        while s_rd(w + FW_OFF_WOKEN) == 0 {
+            unsafe { taut_os_cv_wait(cv, mu) }
+        }
+    } else if timeout_ns < 1000000 {
+        while s_rd(w + FW_OFF_WOKEN) == 0 {
+            if unsafe { taut_os_cv_timedwait_ns(cv, mu, timeout_ns) } != 0 {
+                break
+            }
+        }
+    } else {
+        let clamped_ns = if timeout_ns > 3153600000000000000 { 3153600000000000000 } else { timeout_ns }
+        let total_ms = (clamped_ns + 999999) / 1000000
+        let dl_ms = unsafe { taut_os_deadline_now_plus_ms(if total_ms <= 0 { 1 } else { total_ms }) }
+        while s_rd(w + FW_OFF_WOKEN) == 0 {
+            if unsafe { taut_os_cv_timedwait_dl_ms(cv, mu, dl_ms) } != 0 {
+                break
+            }
+        }
+    }
+    unsafe { taut_sched_exit_blocking() }
+
+    let woken = s_rd(w + FW_OFF_WOKEN)
+    if woken == 0 {
+        rt_futex_unlink(b, w)
+    }
+    unsafe {
+        taut_os_mu_unlock(mu)
+        taut_os_cv_free(cv)
+        free(w as MutPtr[UInt8])
+    }
+    if woken != 0 { 0 } else { 2 }
+}
+
+@mem.no_heap
+@ffi.export("taut_atomic_wait32")
+pub fn rt_atomic_wait32(addr_raw Int, expected Int, timeout_ns Int) Int {
+    rt_atomic_wait_common(addr_raw, false, expected & 4294967295, timeout_ns)
+}
+
+@mem.no_heap
+@ffi.export("taut_atomic_wait64")
+pub fn rt_atomic_wait64(addr_raw Int, expected Int, timeout_ns Int) Int {
+    rt_atomic_wait_common(addr_raw, true, expected, timeout_ns)
+}
+
+@mem.no_heap
+@ffi.export("taut_atomic_notify")
+pub fn rt_atomic_notify(addr_raw Int, max_count Int) Int {
+    if addr_raw == 0 || max_count == 0 { return 0 }
+    let tbl = rt_futex_ensure_init()
+    let b = tbl + sync_futex_bucket(addr_raw) * FB_SIZE
+    let mu = s_rd(b + FB_OFF_MU)
+    unsafe { taut_os_mu_lock(mu) }
+    var woken = 0
+    var cur = s_rd(b + FB_OFF_HEAD)
+    while cur != 0 && (max_count < 0 || woken < max_count) {
+        let nxt = s_rd(cur + FW_OFF_NEXT)
+        if s_rd(cur + FW_OFF_ADDR) == addr_raw {
+            rt_futex_unlink(b, cur)
+            s_wr(cur + FW_OFF_WOKEN, 1)
+            unsafe { taut_os_cv_signal(s_rd(cur + FW_OFF_CV)) }
+            woken += 1
+        }
+        cur = nxt
+    }
+    unsafe { taut_os_mu_unlock(mu) }
+    woken
+}

@@ -308,6 +308,7 @@ int64_t taut_parse_float(int64_t s) {
     return u.i;
 }
 #else
+#ifndef TAUT_RT_PURE_TAUT_CORE
 int64_t taut_float_to_text(int64_t bits) {
     union { double d; int64_t i; } u;
     u.i = bits;
@@ -318,6 +319,9 @@ int64_t taut_float_to_text(int64_t bits) {
     if (n >= (int)sizeof(buf)) n = (int)sizeof(buf) - 1;
     return taut_text_new((int64_t)(uintptr_t)buf, (int64_t)n);
 }
+#else
+extern int64_t taut_float_to_text(int64_t bits);
+#endif
 
 #ifndef TAUT_RT_PURE_TAUT_CORE
 int64_t taut_parse_float(int64_t s) {
@@ -802,6 +806,7 @@ extern int64_t taut_rotl64(int64_t x, int64_t n);
 extern int64_t taut_rotr64(int64_t x, int64_t n);
 #endif
 
+#ifndef TAUT_RT_PURE_TAUT_CORE
 int64_t taut_f32_to_text(int64_t bits) {
     union { float f; uint32_t u; } u;
     u.u = (uint32_t)bits;
@@ -818,6 +823,9 @@ int64_t taut_f32_to_text(int64_t bits) {
     return taut_text_new((int64_t)(uintptr_t)buf, (int64_t)n);
 #endif
 }
+#else
+extern int64_t taut_f32_to_text(int64_t bits);
+#endif
 
 #ifndef TAUT_RT_PURE_TAUT_CORE
 int64_t taut_parse_f32(int64_t s) {
