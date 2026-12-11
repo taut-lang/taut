@@ -11,7 +11,7 @@ pub record ShiftOp { k Int }
 
 impl Op for AddOp {
     pub pure fn apply(self, x Int) Int {
-        (x + self.k) & 9223372036854775807
+        x.wrapping_add(self.k) & 9223372036854775807
     }
 }
 
@@ -23,7 +23,7 @@ impl Op for XorOp {
 
 impl Op for MulOp {
     pub pure fn apply(self, x Int) Int {
-        (x * self.k) & 9223372036854775807
+        x.wrapping_mul(self.k) & 9223372036854775807
     }
 }
 

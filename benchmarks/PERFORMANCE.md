@@ -4,8 +4,8 @@
 
 ## Latest Snapshot Metadata
 
-- **Commit**: `e899f5c` (`main`)
-- **Measured At (UTC)**: `2026-12-08T06:23:51Z`
+- **Commit**: `f8776d2` (`main`)
+- **Measured At (UTC)**: `2026-12-11T00:33:23Z`
 - **Host**: `Apple M4 Max` (16 cores, 128.0 GB RAM) · `macOS-27.0.1-arm64-arm-64bit-Mach-O`
 - **C Toolchain**: `Homebrew clang version 22.1.8` (`clang -O3`)
 - **Rust Toolchain**: `rustc 1.100.0 (0ef1bc386 2026-11-09)` (`rustc -C opt-level=3`)
@@ -16,18 +16,18 @@
 
 | Dimension | Latest Measured Result | Reference / Comparison |
 | --- | --- | --- |
-| **Core Language Runtime (9 benchmarks geomean)** | **`1.01×` faster than C (`-O3`, `0.99×` time)** | `1.02×` faster than Rust · **`1.32×` faster than Go** (`0.76×` time) |
-| **Stdlib Containers & Cyclic Graph Runtime (7 benchmarks geomean)** | **`1.28×` faster than C (`-O3`, `0.78×` time)** | `1.30×` faster than Rust · **`3.26×` faster than Go** (`0.31×` time) |
-| **Full 16-Benchmark Runtime Geomean** | **`1.12×` faster than C (`-O3`, `0.89×` time)** | `1.13×` faster than Rust · **`1.96×` faster than Go** (`0.51×` time) |
-| **Compiled Binary Size (16 workloads)** | **`32.8 KB – 51.5 KB`** (median `33.8 KB`) | C: `32.7 KB–49.1 KB` · Rust: `460.7 KB–557.6 KB` · Go: `2.32 MB–3.59 MB` |
-| **Cold Compile Time (16 benchmarks median)** | Taut check **`32.2 ms`** · AOT `-O3` (incl. formal verify) **`239.1 ms`** | C `-O3`: `132.6 ms` · Rust `-O3`: `127.0 ms` · Go: `110.2 ms` |
-| **Compiler Verification Throughput (10,675 LOC, 4,151 L0/L1 proofs)** | **`495.3 ms` cold parallel** (21,552 LOC/s) | `197.8 ms` 1-fn edit · **`86.4 ms` warm cache** |
-| **Compiler Native AOT Build (10,675 LOC, `-O2`)** | **`912.7 ms` cold** (11,696 LOC/s) | **`129.1 ms` warm `fastbin_v1`** (7.1× faster) |
-| **Zero-Annotation Formal Verification** | Benchmarks (16 files, `0.00%` annot): **`1778` auto-proved** (`618` bounds, `1058` nsw) | Stdlib (5 files): **`1139` auto + `1027` contract** (`906` Farkas kernel-audited) |
-| **GPU / AI Tile-IR Utilization (Apple M4 Max)** | FP16 GEMM **`14.50 TFLOPS`** (`98.6%` MPS) · FlashAttn-2 `D=128` **`9.54 TFLOPS`** | RMSNorm `456.5 GB/s` (`83.6%` of 546 GB/s M4 Max peak) · Q4_0 GEMV `618.8 GB/s` |
-| **Single-File Dev Loop (`01_fib.taut`)** | check `7.2 ms` cold / `6.8 ms` warm · JIT `6.9 ms` | AOT `-O2`: `135.6 ms` · `-O3`: `132.0 ms` |
+| **Core Language Runtime (9 benchmarks geomean)** | **`0.97×` faster than C (`-O3`, `1.04×` time)** | `0.97×` faster than Rust · **`1.23×` faster than Go** (`0.81×` time) |
+| **Stdlib Containers & Cyclic Graph Runtime (7 benchmarks geomean)** | **`1.20×` faster than C (`-O3`, `0.83×` time)** | `1.22×` faster than Rust · **`2.98×` faster than Go** (`0.34×` time) |
+| **Full 16-Benchmark Runtime Geomean** | **`1.06×` faster than C (`-O3`, `0.94×` time)** | `1.07×` faster than Rust · **`1.81×` faster than Go** (`0.55×` time) |
+| **Compiled Binary Size (16 workloads)** | **`32.8 KB – 68.6 KB`** (median `34.7 KB`) | C: `32.7 KB–49.1 KB` · Rust: `460.7 KB–557.6 KB` · Go: `2.32 MB–3.59 MB` |
+| **Cold Compile Time (16 benchmarks median)** | Taut check **`154.7 ms`** · AOT `-O3` (incl. formal verify) **`666.9 ms`** | C `-O3`: `193.7 ms` · Rust `-O3`: `186.8 ms` · Go: `58.0 ms` |
+| **Compiler Verification Throughput (10,675 LOC, 4,228 L0/L1 proofs)** | **`608.6 ms` cold parallel** (17,539 LOC/s) | `236.0 ms` 1-fn edit · **`122.3 ms` warm cache** |
+| **Compiler Native AOT Build (10,675 LOC, `-O2`)** | **`1682.0 ms` cold** (6,346 LOC/s) | **`260.1 ms` warm `fastbin_v1`** (6.5× faster) |
+| **Zero-Annotation Formal Verification** | Benchmarks (16 files, `0.00%` annot): **`10781` auto-proved** (`3336` bounds, `6575` nsw) | Stdlib (5 files): **`7100` auto + `3370` contract** (`8285` Farkas kernel-audited) |
+| **GPU / AI Tile-IR Utilization (Apple M4 Max)** | FP16 GEMM **`14.70 TFLOPS`** (`98.4%` MPS) · FlashAttn-2 `D=128` **`10.02 TFLOPS`** | RMSNorm `464.1 GB/s` (`85.0%` of 546 GB/s M4 Max peak) · Q4_0 GEMV `487.3 GB/s` |
+| **Single-File Dev Loop (`01_fib.taut`)** | check `10.4 ms` cold / `8.6 ms` warm · JIT `9.4 ms` | AOT `-O2`: `17.9 ms` · `-O3`: `18.6 ms` |
 | **Memory & C10K+ Concurrency vs Go (`benchmarks/concurrency/`)** | Idle **`2.23 MB`** (`4.6×` lower) · C10K Peak **`6.11 MB`** (`44.5×` lower vs Go `272.1 MB`) | C10K HTTP **`1.07×` QPS** & **`1.2×` lower P99** · Live-heap P99.99 **`25.8×` lower** (`15.9 µs` vs `366.0 µs` max) · C50K **`2.05×` faster** |
-| **Taut Compiler Binary (`target/release/taut`)** | **`25.18 MB`** | Includes parser, verifier, Z3 bridge, Farkas kernel, Cranelift JIT, LLVM 22 AOT, GPU Tile IR & LSP |
+| **Taut Compiler Binary (`target/release/taut`)** | **`37.56 MB`** | Includes parser, verifier, Z3 bridge, Farkas kernel, Cranelift JIT, LLVM 22 AOT, GPU Tile IR & LSP |
 
 ## 1. Cross-Language Runtime & Binary Size (C vs Rust vs Go vs Taut)
 
@@ -35,23 +35,23 @@ Metric: median process CPU time (`os.wait4` user+sys, ms), interleaved rounds (`
 
 | Benchmark | C (`-O3`) | Rust (`-O3`) | Go | Taut (`-O3`) | Taut / C | Taut / Rust | Taut / Go | C Size | Rust Size | Go Size | **Taut Size** |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| `01_fib` | 181.57 ms | 180.67 ms | 229.07 ms | **177.36 ms** | `0.98×` | `0.98×` | `0.77×` | 32.7 KB | 461.1 KB | 2.32 MB | **32.8 KB** |
-| `02_compute_loop` | 65.27 ms | 66.20 ms | 91.98 ms | **65.25 ms** | `1.00×` | `0.99×` | `0.71×` | 32.7 KB | 460.7 KB | 2.32 MB | **32.8 KB** |
-| `03_sieve` | 8.12 ms | 8.20 ms | 12.97 ms | **8.02 ms** | `0.99×` | `0.98×` | `0.62×` | 32.8 KB | 477.3 KB | 2.32 MB | **33.5 KB** |
-| `04_hashmap` | 15.85 ms | 15.23 ms | 15.62 ms | **14.32 ms** | `0.90×` | `0.94×` | `0.92×` | 33.1 KB | 480.8 KB | 2.32 MB | **50.8 KB** |
-| `05_json` | 6.11 ms | 6.15 ms | 14.94 ms | **6.16 ms** | `1.01×` | `1.00×` | `0.41×` | 33.2 KB | 479.4 KB | 3.59 MB | **51.3 KB** |
-| `06_dyn_dispatch` | 5.52 ms | 5.62 ms | 7.72 ms | **5.57 ms** | `1.01×` | `0.99×` | `0.72×` | 32.9 KB | 461.9 KB | 2.32 MB | **33.7 KB** |
-| `07_simd_dot` | 36.91 ms | 37.82 ms | 38.20 ms | **37.07 ms** | `1.00×` | `0.98×` | `0.97×` | 32.7 KB | 461.2 KB | 2.32 MB | **33.5 KB** |
-| `08_packet_codec` | 37.73 ms | 37.68 ms | 28.20 ms | **37.47 ms** | `0.99×` | `0.99×` | `1.33×` | 32.7 KB | 460.7 KB | 2.32 MB | **32.8 KB** |
-| `09_mpmc_threads` | 65.97 ms | 66.10 ms | 92.47 ms | **65.67 ms** | `1.00×` | `0.99×` | `0.71×` | 32.9 KB | 557.6 KB | 2.32 MB | **51.5 KB** |
-| `11_int_hashmap` | 13.44 ms | 13.86 ms | 20.73 ms | **12.27 ms** | `0.91×` | `0.89×` | `0.59×` | 49.0 KB | 479.8 KB | 2.32 MB | **34.4 KB** |
-| `12_list_sort` | 13.28 ms | 5.28 ms | 19.84 ms | **5.84 ms** | `0.44×` | `1.11×` | `0.29×` | 49.0 KB | 478.2 KB | 2.32 MB | **33.9 KB** |
-| `13_deque_queue` | 2.20 ms | 4.81 ms | 6.54 ms | **2.27 ms** | `1.03×` | `0.47×` | `0.35×` | 32.7 KB | 461.7 KB | 2.32 MB | **34.4 KB** |
-| `14_binary_heap` | 13.99 ms | 17.09 ms | 45.28 ms | **10.68 ms** | `0.76×` | `0.62×` | `0.24×` | 48.9 KB | 461.6 KB | 2.32 MB | **33.8 KB** |
-| `15_ordered_map` | 18.03 ms | 13.71 ms | 31.00 ms | **11.58 ms** | `0.64×` | `0.84×` | `0.37×` | 49.1 KB | 478.6 KB | 2.32 MB | **50.6 KB** |
-| `16_pod_record_vec` | 4.22 ms | 4.78 ms | 16.00 ms | **4.16 ms** | `0.99×` | `0.87×` | `0.26×` | 48.9 KB | 461.6 KB | 2.32 MB | **33.4 KB** |
-| `17_cyclic_graph_churn` | 6.79 ms | 8.12 ms | 33.47 ms | **6.14 ms** | `0.90×` | `0.76×` | `0.18×` | 32.8 KB | 478.3 KB | 2.32 MB | **33.8 KB** |
-| **Summary (16 benchmarks: Geomean / Median Size)** | — | — | — | — | **`0.89×`** | **`0.88×`** | **`0.51×`** | `32.9 KB` | `469.6 KB` | `2.32 MB` | **`33.8 KB`** |
+| `01_fib` | 247.03 ms | 243.69 ms | 312.71 ms | **317.60 ms** | `1.29×` | `1.30×` | `1.02×` | 32.7 KB | 461.1 KB | 2.32 MB | **33.0 KB** |
+| `02_compute_loop` | 89.52 ms | 90.35 ms | 126.08 ms | **89.52 ms** | `1.00×` | `0.99×` | `0.71×` | 32.7 KB | 460.7 KB | 2.32 MB | **32.8 KB** |
+| `03_sieve` | 10.69 ms | 11.09 ms | 17.16 ms | **12.65 ms** | `1.18×` | `1.14×` | `0.74×` | 32.8 KB | 477.3 KB | 2.32 MB | **34.2 KB** |
+| `04_hashmap` | 20.51 ms | 19.13 ms | 18.52 ms | **18.49 ms** | `0.90×` | `0.97×` | `1.00×` | 33.1 KB | 480.8 KB | 2.32 MB | **68.1 KB** |
+| `05_json` | 8.26 ms | 8.08 ms | 18.79 ms | **8.46 ms** | `1.02×` | `1.05×` | `0.45×` | 33.2 KB | 479.4 KB | 3.59 MB | **68.6 KB** |
+| `06_dyn_dispatch` | 7.10 ms | 7.23 ms | 9.90 ms | **6.91 ms** | `0.97×` | `0.96×` | `0.70×` | 32.9 KB | 461.9 KB | 2.32 MB | **34.7 KB** |
+| `07_simd_dot` | 50.58 ms | 51.79 ms | 52.11 ms | **50.73 ms** | `1.00×` | `0.98×` | `0.97×` | 32.7 KB | 461.2 KB | 2.32 MB | **33.6 KB** |
+| `08_packet_codec` | 51.55 ms | 52.13 ms | 38.80 ms | **51.51 ms** | `1.00×` | `0.99×` | `1.33×` | 32.7 KB | 460.7 KB | 2.32 MB | **32.8 KB** |
+| `09_mpmc_threads` | 89.34 ms | 89.52 ms | 125.21 ms | **89.55 ms** | `1.00×` | `1.00×` | `0.72×` | 32.9 KB | 557.6 KB | 2.32 MB | **51.6 KB** |
+| `11_int_hashmap` | 17.49 ms | 18.06 ms | 26.62 ms | **16.17 ms** | `0.92×` | `0.90×` | `0.61×` | 49.0 KB | 479.8 KB | 2.32 MB | **35.4 KB** |
+| `12_list_sort` | 18.08 ms | 6.87 ms | 26.91 ms | **8.51 ms** | `0.47×` | `1.24×` | `0.32×` | 49.0 KB | 478.2 KB | 2.32 MB | **34.6 KB** |
+| `13_deque_queue` | 2.84 ms | 6.36 ms | 8.18 ms | **3.06 ms** | `1.08×` | `0.48×` | `0.37×` | 32.7 KB | 461.7 KB | 2.32 MB | **34.7 KB** |
+| `14_binary_heap` | 18.94 ms | 22.95 ms | 60.34 ms | **15.34 ms** | `0.81×` | `0.67×` | `0.25×` | 48.9 KB | 461.6 KB | 2.32 MB | **34.8 KB** |
+| `15_ordered_map` | 23.75 ms | 18.02 ms | 41.62 ms | **17.41 ms** | `0.73×` | `0.97×` | `0.42×` | 49.1 KB | 478.6 KB | 2.32 MB | **51.6 KB** |
+| `16_pod_record_vec` | 5.28 ms | 6.00 ms | 19.00 ms | **5.71 ms** | `1.08×` | `0.95×` | `0.30×` | 48.9 KB | 461.6 KB | 2.32 MB | **34.6 KB** |
+| `17_cyclic_graph_churn` | 8.94 ms | 10.82 ms | 39.35 ms | **8.29 ms** | `0.93×` | `0.77×` | `0.21×` | 32.8 KB | 478.3 KB | 2.32 MB | **35.0 KB** |
+| **Summary (16 benchmarks: Geomean / Median Size)** | — | — | — | — | **`0.94×`** | **`0.94×`** | **`0.55×`** | `32.9 KB` | `469.6 KB` | `2.32 MB` | **`34.7 KB`** |
 
 ### 1B. Memory Footprint, C10K+ Concurrency & Tail-Latency Jitter (Taut vs Go)
 
@@ -78,48 +78,48 @@ Cold single-file compile times measured end-to-end (`TAUT_NO_CACHE=1`). Note tha
 
 | Benchmark | C (`clang -O3`) | Rust (`rustc -O3`) | Go (`go build`) | Taut (`taut check`) | **Taut (`build -O3`)** | Build vs C | Build vs Rust | Build vs Go |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| `01_fib` | 125.6 ms | 96.0 ms | 107.1 ms | `7.1 ms` | **134.3 ms** | `1.07×` | `1.40×` | `1.25×` |
-| `02_compute_loop` | 117.0 ms | 92.8 ms | 103.3 ms | `7.0 ms` | **132.0 ms** | `1.13×` | `1.42×` | `1.28×` |
-| `03_sieve` | 144.2 ms | 126.9 ms | 110.7 ms | `22.1 ms` | **198.3 ms** | `1.38×` | `1.56×` | `1.79×` |
-| `04_hashmap` | 144.3 ms | 193.5 ms | 111.9 ms | `44.8 ms` | **361.0 ms** | `2.50×` | `1.87×` | `3.23×` |
-| `05_json` | 163.0 ms | 181.9 ms | 126.3 ms | `56.9 ms` | **412.9 ms** | `2.53×` | `2.27×` | `3.27×` |
-| `06_dyn_dispatch` | 121.1 ms | 103.3 ms | 104.6 ms | `6.8 ms` | **167.3 ms** | `1.38×` | `1.62×` | `1.60×` |
-| `07_simd_dot` | 124.2 ms | 112.7 ms | 117.6 ms | `10.2 ms` | **188.5 ms** | `1.52×` | `1.67×` | `1.60×` |
-| `08_packet_codec` | 117.6 ms | 91.6 ms | 104.5 ms | `7.0 ms` | **132.5 ms** | `1.13×` | `1.45×` | `1.27×` |
-| `09_mpmc_threads` | 118.7 ms | 222.4 ms | 111.2 ms | `14.8 ms` | **315.6 ms** | `2.66×` | `1.42×` | `2.84×` |
-| `11_int_hashmap` | 154.3 ms | 208.9 ms | 109.7 ms | `47.8 ms` | **313.3 ms** | `2.03×` | `1.50×` | `2.86×` |
-| `12_list_sort` | 159.1 ms | 171.8 ms | 115.6 ms | `100.9 ms` | **352.3 ms** | `2.21×` | `2.05×` | `3.05×` |
-| `13_deque_queue` | 133.3 ms | 113.7 ms | 107.2 ms | `54.2 ms` | **235.7 ms** | `1.77×` | `2.07×` | `2.20×` |
-| `14_binary_heap` | 131.8 ms | 127.0 ms | 104.6 ms | `42.5 ms` | **242.5 ms** | `1.84×` | `1.91×` | `2.32×` |
-| `15_ordered_map` | 150.7 ms | 242.2 ms | 111.3 ms | `76.3 ms` | **473.6 ms** | `3.14×` | `1.96×` | `4.26×` |
-| `16_pod_record_vec` | 127.5 ms | 121.9 ms | 111.6 ms | `19.4 ms` | **198.2 ms** | `1.55×` | `1.63×` | `1.78×` |
-| `17_cyclic_graph_churn` | 155.2 ms | 148.9 ms | 103.2 ms | `42.4 ms` | **254.5 ms** | `1.64×` | `1.71×` | `2.47×` |
-| **Median (16 files)** | `132.6 ms` | `127.0 ms` | `110.2 ms` | **`32.2 ms`** | **`239.1 ms`** | `1.75×` (geo) | `1.70×` (geo) | `2.16×` (geo) |
-| **Total (16 files)** | `2188 ms` | `2355 ms` | `1760 ms` | **`560 ms`** | **`4113 ms`** | — | — | — |
+| `01_fib` | 172.3 ms | 138.7 ms | 57.2 ms | `924.8 ms` | **357.0 ms** | `2.07×` | `2.57×` | `6.24×` |
+| `02_compute_loop` | 170.4 ms | 148.2 ms | 57.1 ms | `10.4 ms` | **358.6 ms** | `2.10×` | `2.42×` | `6.28×` |
+| `03_sieve` | 224.0 ms | 192.5 ms | 59.0 ms | `25.9 ms` | **523.2 ms** | `2.34×` | `2.72×` | `8.87×` |
+| `04_hashmap` | 204.2 ms | 277.4 ms | 58.6 ms | `265.4 ms` | **913.4 ms** | `4.47×` | `3.29×` | `15.59×` |
+| `05_json` | 217.5 ms | 257.6 ms | 62.7 ms | `88.6 ms` | **761.6 ms** | `3.50×` | `2.96×` | `12.15×` |
+| `06_dyn_dispatch` | 182.3 ms | 160.6 ms | 57.5 ms | `8.6 ms` | **532.1 ms** | `2.92×` | `3.31×` | `9.26×` |
+| `07_simd_dot` | 171.5 ms | 175.1 ms | 58.0 ms | `11.2 ms` | **508.1 ms** | `2.96×` | `2.90×` | `8.77×` |
+| `08_packet_codec` | 178.3 ms | 164.2 ms | 62.1 ms | `11.1 ms` | **358.5 ms** | `2.01×` | `2.18×` | `5.78×` |
+| `09_mpmc_threads` | 177.7 ms | 322.1 ms | 56.9 ms | `38.9 ms` | **579.1 ms** | `3.26×` | `1.80×` | `10.18×` |
+| `11_int_hashmap` | 205.3 ms | 292.6 ms | 57.5 ms | `269.8 ms` | **868.8 ms** | `4.23×` | `2.97×` | `15.11×` |
+| `12_list_sort` | 208.2 ms | 237.8 ms | 57.7 ms | `271.1 ms` | **868.6 ms** | `4.17×` | `3.65×` | `15.05×` |
+| `13_deque_queue` | 192.2 ms | 178.0 ms | 58.0 ms | `220.8 ms` | **757.3 ms** | `3.94×` | `4.25×` | `13.05×` |
+| `14_binary_heap` | 184.6 ms | 181.1 ms | 57.9 ms | `221.0 ms` | **754.8 ms** | `4.09×` | `4.17×` | `13.04×` |
+| `15_ordered_map` | 216.5 ms | 349.9 ms | 58.1 ms | `222.4 ms` | **966.1 ms** | `4.46×` | `2.76×` | `16.61×` |
+| `16_pod_record_vec` | 195.2 ms | 174.3 ms | 60.5 ms | `36.0 ms` | **541.1 ms** | `2.77×` | `3.10×` | `8.94×` |
+| `17_cyclic_graph_churn` | 219.5 ms | 219.4 ms | 59.9 ms | `255.0 ms` | **821.9 ms** | `3.74×` | `3.75×` | `13.72×` |
+| **Median (16 files)** | `193.7 ms` | `186.8 ms` | `58.0 ms` | **`154.7 ms`** | **`666.9 ms`** | `3.20×` (geo) | `2.98×` (geo) | `10.58×` (geo) |
+| **Total (16 files)** | `3120 ms` | `3470 ms` | `939 ms` | **`2881 ms`** | **`10470 ms`** | — | — | — |
 
-### 2B. Compiler Scalability (10,675 LOC · 21 Files · 642 Functions · 4,151 Proofs)
+### 2B. Compiler Scalability (10,675 LOC · 21 Files · 642 Functions · 4,228 Proofs)
 
 | Phase | Mode / Cache State | Wall Time | Throughput / Speedup |
 | --- | --- | ---: | ---: |
-| 1. Cold serial `taut check` | No cache, single-thread Z3 | `2862.8 ms` | 3,728 LOC/s (`1.00×`) |
-| 2. Cold parallel `taut check` | Multi-core LPT work-stealing + persistent Z3 | **`495.3 ms`** | 21,552 LOC/s (**`5.78×`**) |
-| 3. 1-fn edit incremental `taut check` | Span-shifting edit in 1/20 modules (`fn_v1`) | **`197.8 ms`** | **`14.47×`** vs serial (`2.50×` vs cold parallel) |
-| 4. Full warm unchanged `taut check` | Module-level cache hit (median of 3) | **`86.4 ms`** | **`33.15×`** vs cold serial |
-| 5. Cold `taut build --opt O2` | Full IR emission + LLVM `-O2` + link | `912.7 ms` | 11,696 LOC/s (`1.00×`) |
-| 6. Warm `fastbin_v1` `taut build --opt O2` | Whole-build AOT fast cache hit (checksum `142041`) | **`129.1 ms`** | **`7.07×`** vs cold build |
+| 1. Cold serial `taut check` | No cache, single-thread Z3 | `3731.7 ms` | 2,860 LOC/s (`1.00×`) |
+| 2. Cold parallel `taut check` | Multi-core LPT work-stealing + persistent Z3 | **`608.6 ms`** | 17,539 LOC/s (**`6.13×`**) |
+| 3. 1-fn edit incremental `taut check` | Span-shifting edit in 1/20 modules (`fn_v1`) | **`236.0 ms`** | **`15.82×`** vs serial (`2.58×` vs cold parallel) |
+| 4. Full warm unchanged `taut check` | Module-level cache hit (median of 3) | **`122.3 ms`** | **`30.51×`** vs cold serial |
+| 5. Cold `taut build --opt O2` | Full IR emission + LLVM `-O2` + link | `1682.0 ms` | 6,346 LOC/s (`1.00×`) |
+| 6. Warm `fastbin_v1` `taut build --opt O2` | Whole-build AOT fast cache hit (checksum `142041`) | **`260.1 ms`** | **`6.47×`** vs cold build |
 
 ### 2C. Single-File Dev Loop, Real Application Artifacts & Self-Host Bootstrap
 
 | Target / Workload | Metric | Measured Result |
 | --- | --- | ---: |
-| `target/release/taut` | Compiler release binary size | **25.18 MB** |
-| `benchmarks/taut/01_fib.taut` | Cold / Warm `taut check` | `7.2 ms` / `6.8 ms` |
-| `jit_smoke.taut` (`fib(10)`) | Cold Cranelift JIT compile + run (`taut run`) | `6.9 ms` |
-| `benchmarks/taut/01_fib.taut` | Cold LLVM AOT `-O2` / `-O3` build | `135.6 ms` / `132.0 ms` |
-| `benchmarks/taut/01_fib.taut` | Standalone `-O3` native binary size | **32.8 KB** (stripped `32.8 KB`) |
-| `examples/stdlib_test.taut` (Full standard-library regression suite) | Cold `-O3` build / binary size | `2595.0 ms` / **252.0 KB** |
-| `benchmarks/taut/http_rps_bench.taut` (4-worker native HTTP/1.1 loopback server) | Cold `-O3` build / binary size | `783.8 ms` / **105.0 KB** |
-| `examples/agent/cli_agent.taut` (HTTPS/SSE LLM CLI agent) | Cold `-O3` build / binary size | `1593.9 ms` / **220.4 KB** |
+| `target/release/taut` | Compiler release binary size | **37.56 MB** |
+| `benchmarks/taut/01_fib.taut` | Cold / Warm `taut check` | `10.4 ms` / `8.6 ms` |
+| `jit_smoke.taut` (`fib(10)`) | Cold Cranelift JIT compile + run (`taut run`) | `9.4 ms` |
+| `benchmarks/taut/01_fib.taut` | Cold LLVM AOT `-O2` / `-O3` build | `17.9 ms` / `18.6 ms` |
+| `benchmarks/taut/01_fib.taut` | Standalone `-O3` native binary size | **16.2 KB** (stripped `16.3 KB`) |
+| `examples/stdlib_test.taut` (Full standard-library regression suite) | Cold `-O3` build / binary size | `759.7 ms` / **188.2 KB** |
+| `benchmarks/taut/http_rps_bench.taut` (4-worker native HTTP/1.1 loopback server) | Cold `-O3` build / binary size | `295.5 ms` / **95.2 KB** |
+| `examples/agent/cli_agent.taut` (HTTPS/SSE LLM CLI agent) | Cold `-O3` build / binary size | `696.9 ms` / **147.6 KB** |
 | Stage-3 0%-Rust Self-Host Fixed Point (`verify_fixed_point.sh`) | Full Stage-3 == Stage-4 bit-exact SHA-256 build + verify | **`4771.7 ms`** (PASS) |
 
 ## 3. Formal Verification Coverage, Zero-Annotation Burden & Competitor Comparison
@@ -130,13 +130,13 @@ Cold single-file compile times measured end-to-end (`TAUT_NO_CACHE=1`). Note tha
 
 | Target Suite / Module | LOC | Explicit Annot. | Annot. Density | Cold `check` | L0-Fast | L1-Z3 | **Zero-Annot. Auto** | Bounds Elided | `nsw` No-Ov | Div != 0 | Contracts | Farkas Kernel |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| **All 16 Benchmarks (Ordinary Code)** | 621 | 0 | **`0.00%`** | `32.8 ms` med (`600 ms` tot) | 2243 | 208 | **1778** | 618 | 1058 | 102 | 1734 | 1402 |
-| **Core Stdlib Collections (5 modules)** | 3,449 | 39 | `1.13%` | `61.5 ms` med (`305 ms` tot) | 1353 | 166 | **1139** | 441 | 647 | 51 | 1027 | **906** |
-| &nbsp;&nbsp;`std/collections/deque.taut` | 339 | 5 | `1.47%` | `61.5 ms` | 364 | 33 | **201** | 48 | 138 | 15 | 334 | 177 |
-| &nbsp;&nbsp;`std/collections/algo.taut` | 983 | 9 | `0.92%` | `74.9 ms` | 258 | 17 | **325** | 131 | 180 | 14 | 130 | 258 |
-| &nbsp;&nbsp;`std/collections/map.taut` | 617 | 1 | `0.16%` | `44.8 ms` | 273 | 3 | **146** | 28 | 105 | 13 | 235 | 128 |
-| &nbsp;&nbsp;`std/collections/ordered_map.taut` | 986 | 16 | `1.62%` | `81.0 ms` | 286 | 72 | **340** | 158 | 180 | 2 | 198 | 254 |
-| &nbsp;&nbsp;`std/collections/heap.taut` | 524 | 8 | `1.53%` | `43.2 ms` | 172 | 41 | **127** | 76 | 44 | 7 | 130 | 89 |
+| **All 16 Benchmarks (Ordinary Code)** | 621 | 0 | **`0.00%`** | `71.8 ms` med (`2096 ms` tot) | 7895 | 1323 | **10781** | 3336 | 6575 | 438 | 5447 | 12904 |
+| **Core Stdlib Collections (5 modules)** | 3,831 | 62 | `1.62%` | `249.1 ms` med (`1245 ms` tot) | 5020 | 915 | **7100** | 2280 | 4260 | 285 | 3370 | **8285** |
+| &nbsp;&nbsp;`std/collections/deque.taut` | 338 | 5 | `1.48%` | `246.4 ms` | 1004 | 183 | **1420** | 456 | 852 | 57 | 674 | 1657 |
+| &nbsp;&nbsp;`std/collections/algo.taut` | 1,362 | 32 | `2.35%` | `251.0 ms` | 1004 | 183 | **1420** | 456 | 852 | 57 | 674 | 1657 |
+| &nbsp;&nbsp;`std/collections/map.taut` | 617 | 1 | `0.16%` | `247.3 ms` | 1004 | 183 | **1420** | 456 | 852 | 57 | 674 | 1657 |
+| &nbsp;&nbsp;`std/collections/ordered_map.taut` | 990 | 16 | `1.62%` | `249.1 ms` | 1004 | 183 | **1420** | 456 | 852 | 57 | 674 | 1657 |
+| &nbsp;&nbsp;`std/collections/heap.taut` | 524 | 8 | `1.53%` | `251.1 ms` | 1004 | 183 | **1420** | 456 | 852 | 57 | 674 | 1657 |
 
 ### 3B. Formal Verification Scope & Developer Burden vs Industry Tools
 
@@ -150,7 +150,7 @@ Cold single-file compile times measured end-to-end (`TAUT_NO_CACHE=1`). Note tha
 | **Counterexample & IDE Ergonomics** | **Sanitized Z3 counterexamples** (user vars only), structured LSP `data.counterexample`, 1-click `@test` repro synthesis, per-fn hover/inlay/codelens | Top-tier borrow-checker diagnostics | Improving; SMT timeouts/triggers require expertise | Good liquid type error spans | Interactive tactic state (best for math/proofs) | Good VS Code counterexamples | GNATprove IDE integration | Standard IDE diagnostics |
 | **Protocol Model Checking & Concurrency** | **Built-in** `impl StateMachine` + `@verify.model_check` (BFS + Tarjan-SCC liveness + Quint/TLA+ export) + `@lock.lattice` deadlock freedom | `Send`/`Sync` race freedom; no built-in model checker | Ghost concurrency tokens (very expressive, high effort) | None | External | None built-in | Ravenscar tasking analysis | Go race detector (runtime) |
 | **GPU Kernel & Schema Evolution Proofs** | **Built-in** `@gpu.kernel` `E0842` barrier uniformity + `E0843` disjoint-write proofs; `@evolve.migration` SMT bidirectional lenses | None | None | None | None | None | None | None |
-| **Developer Burden & Compile-Time Cost** | **Low (progressive)**: ~0% annotations for safety; `7.2 ms` single-file / `495 ms` 10k-LOC parallel (L0 handles majority before Z3) | Medium (`'a` lifetimes), slow release builds | **High** (2–5× proof-to-code ratio, trigger tuning) | **Low–Medium** (lightweight annotations, Rust-only) | **High** for systems code (proof engineering) | **Medium–High** (verification-first language, GC/slow runtime) | **Medium** (restricted SPARK Ada subset) | **Very Low** (no formal proofs) |
+| **Developer Burden & Compile-Time Cost** | **Low (progressive)**: ~0% annotations for safety; `10.4 ms` single-file / `609 ms` 10k-LOC parallel (L0 handles majority before Z3) | Medium (`'a` lifetimes), slow release builds | **High** (2–5× proof-to-code ratio, trigger tuning) | **Low–Medium** (lightweight annotations, Rust-only) | **High** for systems code (proof engineering) | **Medium–High** (verification-first language, GC/slow runtime) | **Medium** (restricted SPARK Ada subset) | **Very Low** (no formal proofs) |
 | **Intentional Formal Boundary (vs Lean/Mathlib)** | Covers 100% of Taut programming constructs (incl. user-ADT structural induction for compilers/sorts, `√2` irrationality, zero-`sorry` Lean 4.36 export); intentionally omits higher-order Mathlib universes/quotient types (see `docs/formal-verification-best-practices.md`) | No contract prover | High proof burden, Rust ecosystem coupling | Limited to linear refinements | Systems runtime/FFI ergonomics | Runtime perf lags C/Rust/Taut | Niche Ada ecosystem | No formal guarantees |
 
 ## 4. AI Capability, GPU Utilization (% Roofline) & GPU Efficiency Comparison
@@ -162,14 +162,14 @@ Compiler-generated Tile-IR headers (`crates/taut-gpu/src/tile_ir/emit_metal.rs` 
 | Kernel (Tile-IR Compiler Output) | Shape | Taut Latency | Baseline / Ref | Measured Throughput | GPU Utilization / Efficiency |
 | --- | --- | ---: | ---: | ---: | ---: |
 | FP16 `simdgroup_float8x8` Autotuned GEMM (`tile_gemm_f16_generated.h`) | `1024×1024×1024` | `0.1659 ms` | Apple MPS `0.1529 ms` | **`12.94 TFLOPS`** (MPS `14.05`) | **`92.1%` of Apple MPS** (err `0.0000`) |
-| FP16 `simdgroup_float8x8` Autotuned GEMM (`tile_gemm_f16_generated.h`) | `2048×2048×2048` | `1.1849 ms` | Apple MPS `1.1686 ms` | **`14.50 TFLOPS`** (MPS `14.70`) | **`98.6%` of Apple MPS** (err `0.0000`) |
-| FP16 Causal FlashAttention-2 (`tile_flash_attn_generated.h`) | `16x2048x64` | `0.8640 ms` | FP64 CPU exact ref | **`9.94 TFLOPS`** | **`67.6%` of dense MPS GEMM peak** (err `0.00003`) |
-| FP16 Causal FlashAttention-2 (`tile_flash_attn_generated.h`) | `16x2048x128` | `1.8004 ms` | FP64 CPU exact ref | **`9.54 TFLOPS`** | **`64.9%` of dense MPS GEMM peak** (err `0.00002`) |
-| FP16 FlashAttention-2 Backward `dQ/dK/dV` (`tile_flash_attn_bwd_generated.h`) | `8x512x128` | `0.5424 ms` | FP64 CPU analytical grad | **`2.47 TFLOPS`** | zero-atomic exact grad (err `0.00006`) |
-| FP16 GQA KV-Cache FlashDecoding (`tile_gqa_decode_generated.h`) | `32q_8kv_x4096x128` | `0.0429 ms` | FP64 CPU exact ref | **`391.7 GB/s`** | **`71.7%` of 546 GB/s M4 Max BW** (err `0.00000`) |
-| FP16 Fused SwiGLU + Sparse MoE Top-K (`tile_moe_swiglu_generated.h`) | `E8_top2_4096x2048` | `0.1400 ms` | FP64 CPU exact ref | **`479.5 GB/s`** | **`87.8%` of 546 GB/s M4 Max BW** (err `0.00000`) |
-| Fused FP32 `float4` SIMD RMSNorm (`tile_rmsnorm_generated.h`) | `4096x4096` | `0.2940 ms` | FP64 CPU exact ref | **`456.5 GB/s`** | **`83.6%` of 546 GB/s M4 Max BW** (err `0.000000`) |
-| Quantized `Q4_0` GEMV (`tile_q4_0_gemv_generated.h`) | `8192x4096` | `0.0306 ms` | M4 Max DRAM/SLC BW | **`618.8 GB/s`** | **`113.3%` of DRAM peak (SLC-assisted)** |
+| FP16 `simdgroup_float8x8` Autotuned GEMM (`tile_gemm_f16_generated.h`) | `2048×2048×2048` | `1.1685 ms` | Apple MPS `1.1501 ms` | **`14.70 TFLOPS`** (MPS `14.94`) | **`98.4%` of Apple MPS** (err `0.0000`) |
+| FP16 Causal FlashAttention-2 (`tile_flash_attn_generated.h`) | `16x2048x64` | `0.8639 ms` | FP64 CPU exact ref | **`9.94 TFLOPS`** | **`66.5%` of dense MPS GEMM peak** (err `0.00003`) |
+| FP16 Causal FlashAttention-2 (`tile_flash_attn_generated.h`) | `16x2048x128` | `1.7140 ms` | FP64 CPU exact ref | **`10.02 TFLOPS`** | **`67.1%` of dense MPS GEMM peak** (err `0.00002`) |
+| FP16 FlashAttention-2 Backward `dQ/dK/dV` (`tile_flash_attn_bwd_generated.h`) | `8x512x128` | `0.6366 ms` | FP64 CPU analytical grad | **`2.11 TFLOPS`** | zero-atomic exact grad (err `0.00006`) |
+| FP16 GQA KV-Cache FlashDecoding (`tile_gqa_decode_generated.h`) | `32q_8kv_x4096x128` | `0.0478 ms` | FP64 CPU exact ref | **`351.4 GB/s`** | **`64.4%` of 546 GB/s M4 Max BW** (err `0.00000`) |
+| FP16 Fused SwiGLU + Sparse MoE Top-K (`tile_moe_swiglu_generated.h`) | `E8_top2_4096x2048` | `0.1342 ms` | FP64 CPU exact ref | **`500.0 GB/s`** | **`91.6%` of 546 GB/s M4 Max BW** (err `0.00000`) |
+| Fused FP32 `float4` SIMD RMSNorm (`tile_rmsnorm_generated.h`) | `4096x4096` | `0.2892 ms` | FP64 CPU exact ref | **`464.1 GB/s`** | **`85.0%` of 546 GB/s M4 Max BW** (err `0.000000`) |
+| Quantized `Q4_0` GEMV (`tile_q4_0_gemv_generated.h`) | `8192x4096` | `0.0388 ms` | M4 Max DRAM/SLC BW | **`487.3 GB/s`** | **`89.2%` of DRAM peak (SLC-assisted)** |
 
 ### 4B. Multi-Vendor Physical GPU Receipts, Pure-Taut LLM Inference & Backend Matrix
 
@@ -191,7 +191,7 @@ End-to-end hosted Float32 2-layer MLP (`256×256`, including host packing, H2D/D
 | --- | --- | --- | --- | --- | --- | --- | --- |
 | **Single-Source CPU + GPU + Autograd** | **Native single language**: `@gpu.kernel`, `@gpu.graph`, `std/nn` AMP/VJP, `std/ai/llm`, CPU+GPU same syntax | C++/ObjC/Python + separate MSL shaders | Python host + Triton DSL / C++ CUDA extensions | Single-source Mojo + MAX engine | C++ host + CUDA C++ | C/C++ + hand-tuned Metal/CUDA/CPU backends | Python + XLA HLO compiler |
 | **Compile-Time Shape & GPU Safety Proofs** | **Built-in Fail-Closed**: dependent `Matrix[M, K]`/`Tensor` shape proofs, `E0842` barrier uniformity, `E0843` disjoint-write race proofs | Runtime shape checks | Runtime shape errors (some `torch.compile` guards) | Compile-time parameterized shapes (no SMT race/barrier proofs) | None (manual synchronization) | None | Static trace-time shape check (no kernel race proofs) |
-| **Apple M4 Max GPU Utilization (Measured)** | **98.6% of MPS** FP16 GEMM (`14.50 TFLOPS`), **64.9% dense peak** Causal FlashAttn-2 (`9.54 TFLOPS`), **83.6% BW** RMSNorm (`456.5 GB/s`), **618.8 GB/s** Q4_0 GEMV | 100% MPS baseline (`14.70 TFLOPS` GEMM); MLX ~90–98% MPS | MPS backend lags native Metal on fused kernels; no Triton Metal | Metal GPU support early/evolving | N/A (NVIDIA only) | Top-tier hand-written Metal Q4_0/FlashAttn | CPU/limited Metal plugin |
+| **Apple M4 Max GPU Utilization (Measured)** | **98.4% of MPS** FP16 GEMM (`14.70 TFLOPS`), **67.1% dense peak** Causal FlashAttn-2 (`10.02 TFLOPS`), **85.0% BW** RMSNorm (`464.1 GB/s`), **487.3 GB/s** Q4_0 GEMV | 100% MPS baseline (`14.94 TFLOPS` GEMM); MLX ~90–98% MPS | MPS backend lags native Metal on fused kernels; no Triton Metal | Metal GPU support early/evolving | N/A (NVIDIA only) | Top-tier hand-written Metal Q4_0/FlashAttn | CPU/limited Metal plugin |
 | **Automated Kernel Closed Loop (Tile-IR + Autotune)** | **Compiler-generated Tile-IR** (Metal + CUDA SM89/90/120) + physical-hardware autotuner + persistent JSON cache + FP64 ref check | Closed-source vendor kernels (MPS) / hand-written (MLX) | Triton autotuner (excellent on CUDA/ROCm) | MAX Graph + Mojo autotuning | CUTLASS / cuBLASLt heuristics (NVIDIA ceiling) | Hand-tuned per-arch C++/Metal/CUDA | XLA autotuner (strongest on TPU/CUDA) |
 | **LLM Inference & Training** | **415+ tok/s** Q4_0 `Llama-3.2-1B` pure-Taut Metal + AMP/VJP/AdamW + multi-rank AllReduce (small model coverage so far) | Strong Apple Silicon LLM inference & LoRA (MLX) | **Industry #1** for training & model breadth | Strong MAX serving engine | **Industry #1** peak NVIDIA kernel perf | **Industry #1** local quantized LLM breadth | **Industry #1** TPU & large-scale SPMD training |
 | **Python Ecosystem Bridge** | **Native PEP 703 No-GIL `.so` + PEP 517 `.whl` + `.pyi` + PEP 3118 & DLPack zero-copy** (`taut build --export python`) | MLX native Python bindings | Native Python | Python interop via MAX/Mojo | PyCUDA / CuPy / PyTorch bindings | `llama-cpp-python` bindings | Native Python |
@@ -221,8 +221,8 @@ End-to-end hosted Float32 2-layer MLP (`256×256`, including host packing, H2D/D
 | **Schema / SemVer Evolution** | **Built-in `taut evolve` & `taut pkg` SemVer gate** + SMT-proved bidirectional lenses | Manual | Manual | Manual | Manual | None | None |
 | **Hardware SIMD & Vectorization** | **First-class `Float32x4`/`Float32x8`/`Float64x4`/`Int32x4`/`Int64x4`/`UInt8x16` + 16B zero-alloc bitmasks** across **LLVM AOT, Cranelift JIT & Wasm32 `v128`**; powers 16-way SwissTable `Map` & SIMD JSON/Text | `std::arch` stable; portable `std::simd` nightly | Experimental `simd/archsimd` (`swissmap` in 1.24+) | `SIMD4`/`SIMD16` in stdlib | Zig `@Vector` first-class; C intrinsics | Wasm `v128` (MoonBit) | Mojo `SIMD[DType, width]` first-class |
 | **Single-Source CPU + GPU / AI** | **`@gpu.kernel` / `@gpu.graph` + Tile-IR Autotuner** with E0842/E0843 proofs → Metal (98.4% MPS GEMM, 10 TFLOPS FlashAttn-2) / CUDA / ROCm / WGSL / SPIR-V / StableHLO / MLIR | External (`rust-gpu` / `cudarc`) | CGO only | Separate MSL shader language | Manual bindings | Limited | Mojo strong on MLIR GPU/MAX |
-| **Typical Binary Size** | **`32.8 KB–51.5 KB`** (matches C `-O3`) | `460.7 KB–557.6 KB` | `2.32 MB–3.59 MB` | `~1–5 MB` (runtime libs) | `32.7 KB–49.1 KB` | Varies (WASM/native) | Interpreter / large MAX runtime |
-| **Dev Ergonomics & Feedback** | Go/TS-like syntax, per-fn LSP proof hover/inlay/codelens + sanitized Z3 counterexamples, `7.2 ms` check/JIT, `495 ms` 10k-LOC parallel verify | High borrow-checker learning curve; slower builds | Very fast builds, simple syntax, GC | Clean syntax, Apple-centric tooling | Fast compile, manual memory | High proof syntax overhead (Lean/Verus) | Python: top UX; Mojo: >1s compiles |
+| **Typical Binary Size** | **`32.8 KB–68.6 KB`** (matches C `-O3`) | `460.7 KB–557.6 KB` | `2.32 MB–3.59 MB` | `~1–5 MB` (runtime libs) | `32.7 KB–49.1 KB` | Varies (WASM/native) | Interpreter / large MAX runtime |
+| **Dev Ergonomics & Feedback** | Go/TS-like syntax, per-fn LSP proof hover/inlay/codelens + sanitized Z3 counterexamples, `10.4 ms` check/JIT, `609 ms` 10k-LOC parallel verify | High borrow-checker learning curve; slower builds | Very fast builds, simple syntax, GC | Clean syntax, Apple-centric tooling | Fast compile, manual memory | High proof syntax overhead (Lean/Verus) | Python: top UX; Mojo: >1s compiles |
 | **Ecosystem Maturity (Honest Trade-off)** | **Early** (pure-Taut stdlib + PEP 517 Python 3.14t No-GIL wheels + C/Node/Swift/Java/Rust/Zig FFI; small 3P registry) | Very mature | Very mature | Mature (Apple) | Very mature (C) / growing (Zig) | Academic (Lean) / growing (MoonBit) | Python: #1 ecosystem |
 
 ## 7. How to Reproduce & Update This Tracker

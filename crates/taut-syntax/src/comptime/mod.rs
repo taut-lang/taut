@@ -889,9 +889,11 @@ impl ComptimeContext {
 mod eval;
 mod eval_builtins;
 mod expand;
+mod expand_specialize;
 mod hygiene;
 
 pub use expand::{eval_comptime_in_fn, expand_comptime_and_macros, expand_local_comptime_blocks};
 use eval::*;
 use expand::*;
+use expand_specialize::*;
 use hygiene::*;

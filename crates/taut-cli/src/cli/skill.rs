@@ -9,22 +9,22 @@ struct EmbeddedSkill {
 const SKILLS: &[EmbeddedSkill] = &[
     EmbeddedSkill {
         name: "taut-core",
-        summary: "Core syntax (36 keywords), MVS/Perceus, checked arithmetic, @ffi.repr unit enums & OOP style",
+        summary: "Core syntax (36 keywords), D-26 directory packages, MVS/Biased-RC, pack_bits, @derive(FromRepr,Name) & Kova/LLVM builds",
         content: include_str!("../../../../skills/taut-core/SKILL.md"),
     },
     EmbeddedSkill {
         name: "taut-vericoding",
-        summary: "L0/L1/L2/L3 proofs, refinements, bitfields, loop invariants & proof certificate auditing",
+        summary: "L0/L1/L2/L3 proofs, --strict-overflow --mir-verify, --export-lean4, live cvc5 Alethe 2.0 & 11 Lean 4 theorems",
         content: include_str!("../../../../skills/taut-vericoding/SKILL.md"),
     },
     EmbeddedSkill {
         name: "taut-metaprogramming",
-        summary: "Hygienic quote expr/items, unquote_ident(expr), Stage-1 comptime & @comptime.check guards",
+        summary: "Hygienic quote expr/items/match_arms, unquote_ident(expr), pack_bits, Stage-1 comptime & @comptime.check guards",
         content: include_str!("../../../../skills/taut-metaprogramming/SKILL.md"),
     },
     EmbeddedSkill {
         name: "taut-boundary-audit",
-        summary: "Two-surface bounded human review via Verification Receipts, Spec Cone Hash & receipt diff",
+        summary: "Two-surface bounded human review via Verification Receipts, Spec Cone Hash, receipt diff & --validate-lowering",
         content: include_str!("../../../../skills/taut-boundary-audit/SKILL.md"),
     },
 ];

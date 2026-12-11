@@ -416,33 +416,37 @@ pub(super) fn disk_cache_path() -> Option<PathBuf> {
     }
 }
 
+fn encode_vc_entry(out: &mut String, k: &str, v: &SmtOutcome) {
+    match v {
+        SmtOutcome::Proved => {
+            out.push_str(k);
+            out.push_str("\tP\n");
+        }
+        SmtOutcome::Unknown(reason) => {
+            out.push_str(k);
+            out.push_str("\tK\t");
+            out.push_str(&reason.replace(['\t', '\n', '\r'], " "));
+            out.push('\n');
+        }
+        SmtOutcome::Counterexample(model) => {
+            out.push_str(k);
+            out.push_str("\tC\t");
+            if let Ok(js) = serde_json::to_string(model) {
+                out.push_str(&js);
+            } else {
+                out.push_str("{}");
+            }
+            out.push('\n');
+        }
+    }
+}
+
 pub(super) fn encode_vc_tsv(map: &BTreeMap<String, SmtOutcome>) -> String {
     let mut out = String::with_capacity(map.len() * 72);
     // Keep at most MAX_VC_DISK_ENTRIES deterministic entries to bound disk footprint.
     let skip = map.len().saturating_sub(MAX_VC_DISK_ENTRIES);
     for (k, v) in map.iter().skip(skip) {
-        match v {
-            SmtOutcome::Proved => {
-                out.push_str(k);
-                out.push_str("\tP\n");
-            }
-            SmtOutcome::Unknown(reason) => {
-                out.push_str(k);
-                out.push_str("\tK\t");
-                out.push_str(&reason.replace(['\t', '\n', '\r'], " "));
-                out.push('\n');
-            }
-            SmtOutcome::Counterexample(model) => {
-                out.push_str(k);
-                out.push_str("\tC\t");
-                if let Ok(js) = serde_json::to_string(model) {
-                    out.push_str(&js);
-                } else {
-                    out.push_str("{}");
-                }
-                out.push('\n');
-            }
-        }
+        encode_vc_entry(&mut out, k, v);
     }
     out
 }
@@ -484,11 +488,19 @@ pub(super) fn prune_stale_vc_cache_files(dir: &std::path::Path) {
     }
 }
 
+static VC_DISK_LINES: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+static VC_PENDING_APPEND: OnceLock<Mutex<Vec<(String, SmtOutcome)>>> = OnceLock::new();
+
+fn pending_append() -> &'static Mutex<Vec<(String, SmtOutcome)>> {
+    VC_PENDING_APPEND.get_or_init(|| Mutex::new(Vec::new()))
+}
+
 pub(super) fn cache() -> &'static Mutex<BTreeMap<String, SmtOutcome>> {
     VC_CACHE.get_or_init(|| {
         let mut map = BTreeMap::new();
         if let Some(p) = disk_cache_path() {
             if let Ok(text) = std::fs::read_to_string(&p) {
+                VC_DISK_LINES.store(text.lines().count(), std::sync::atomic::Ordering::Relaxed);
                 map = decode_vc_tsv(&text);
             }
         }
@@ -512,36 +524,76 @@ pub(super) fn persist_disk_cache(map: &BTreeMap<String, SmtOutcome>) {
     let tmp = parent.join(format!("vc_cache_v8.{}.tmp", std::process::id()));
     if std::fs::write(&tmp, payload.as_bytes()).is_ok() {
         let _ = std::fs::rename(&tmp, &path);
+        VC_DISK_LINES.store(
+            map.len().min(MAX_VC_DISK_ENTRIES),
+            std::sync::atomic::Ordering::Relaxed,
+        );
         prune_stale_vc_cache_files(parent);
     }
 }
 
-/// Inserts a newly solved VC into the in-memory cache and marks the disk cache dirty,
-/// batching disk persistence every 64 misses instead of O(N^2) per-query rewrites.
+fn append_delta_or_compact(delta: &[(String, SmtOutcome)]) {
+    if delta.is_empty() {
+        return;
+    }
+    let Some(path) = disk_cache_path() else {
+        return;
+    };
+    let Some(parent) = path.parent() else {
+        return;
+    };
+    let cur_lines = VC_DISK_LINES.load(std::sync::atomic::Ordering::Relaxed);
+    // Append-only O(delta) fast path when the on-disk TSV is already initialized and within budget.
+    if path.is_file() && cur_lines + delta.len() <= MAX_VC_DISK_ENTRIES + 512 {
+        let mut buf = String::with_capacity(delta.len() * 72);
+        for (k, v) in delta {
+            encode_vc_entry(&mut buf, k, v);
+        }
+        if let Ok(mut f) = std::fs::OpenOptions::new().append(true).open(&path) {
+            use std::io::Write as _;
+            if f.write_all(buf.as_bytes()).is_ok() {
+                VC_DISK_LINES.fetch_add(delta.len(), std::sync::atomic::Ordering::Relaxed);
+                return;
+            }
+        }
+    }
+    let _ = std::fs::create_dir_all(parent);
+    let snapshot = cache().lock().unwrap().clone();
+    persist_disk_cache(&snapshot);
+}
+
+/// Inserts a newly solved VC into the in-memory cache and queues it for O(delta) append-only
+/// persistence, avoiding O(N^2) full-cache re-serialization on every verification pass.
 pub(super) fn insert_vc_cache(hash: String, outcome: SmtOutcome) {
-    let snapshot = {
+    let batch = {
         let mut guard = cache().lock().unwrap();
-        guard.insert(hash, outcome);
+        guard.insert(hash.clone(), outcome.clone());
+        drop(guard);
+        let mut pend = pending_append().lock().unwrap();
+        pend.push((hash, outcome));
         let dirty = VC_CACHE_DIRTY.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
         if dirty >= 64 {
             VC_CACHE_DIRTY.store(0, std::sync::atomic::Ordering::Relaxed);
-            Some(guard.clone())
+            Some(std::mem::take(&mut *pend))
         } else {
             None
         }
     };
-    if let Some(map) = snapshot {
-        persist_disk_cache(&map);
+    if let Some(delta) = batch {
+        append_delta_or_compact(&delta);
     }
 }
 
-/// Flushes any buffered VC cache entries to `.taut-cache/vc_cache_v7.json` atomically.
+/// Flushes any buffered VC cache entries to disk incrementally (O(delta) append with bounded compaction).
 pub fn flush_vc_disk_cache() {
     if VC_CACHE_DIRTY.swap(0, std::sync::atomic::Ordering::AcqRel) == 0 {
         return;
     }
-    let snapshot = cache().lock().unwrap().clone();
-    persist_disk_cache(&snapshot);
+    let delta = {
+        let mut pend = pending_append().lock().unwrap();
+        std::mem::take(&mut *pend)
+    };
+    append_delta_or_compact(&delta);
 }
 
 pub fn vc_cache_len() -> usize {

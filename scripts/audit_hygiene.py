@@ -422,8 +422,8 @@ def _parse_cargo_deps_section(cargo_path: Path) -> set[str]:
 
 
 def check_arch_modularity_ratchets(errors: list[str]) -> None:
-    """Enforce architectural modularity, crate DAG isolation, and AST-sprawl ratchets (`H15`, D-23)."""
-    max_rs_lines = 2500
+    """Enforce architectural modularity, crate DAG isolation, and AST-sprawl ratchets (`H15`, D-23/D-41)."""
+    max_rs_lines = 2400
     for p in sorted((ROOT / "crates").rglob("*.rs")):
         rel = str(p.relative_to(ROOT))
         n_lines = len(p.read_text(encoding="utf-8").splitlines())

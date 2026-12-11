@@ -158,7 +158,7 @@ def build_all(
         tn_out = BIN_DIR / f"{name}_taut"
         compile_ms[name]["taut_check"] = timed_cmd([str(taut_bin), "check", str(tn_src)], env=taut_cold_env)
         compile_ms[name]["taut"] = timed_cmd(
-            [str(taut_bin), "build", str(tn_src), "-o", str(tn_out), "--opt", "O3"],
+            [str(taut_bin), "build", str(tn_src), "-o", str(tn_out), "--opt", "O3", "--backend", "llvm"],
             env=taut_cold_env,
         )
         bins[name]["taut"] = tn_out

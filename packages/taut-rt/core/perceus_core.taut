@@ -10,10 +10,13 @@ extern "C" fn memmove(dst MutPtr[UInt8], src Ptr[UInt8], n USize) MutPtr[UInt8]
 extern "C" fn memcmp(a Ptr[UInt8], b Ptr[UInt8], n USize) Int32
 
 extern "C" fn taut_rc_alloc(tag Int, len Int) Int
+extern "C" fn taut_rc_alloc_overflow(tag Int, len Int, bitmap_ptr Int) Int
 extern "C" fn taut_rc_inc(ptr Int) Int
 extern "C" fn taut_rc_dec(ptr Int)
-extern "C" fn taut_rc_ensure_unique(ptr Int) Int
 extern "C" fn taut_rc_is_unique_abi(ptr Int) Int
+extern "C" fn taut_rc_cow_clone_slow_abi(ptr Int) Int
+
+@static_global var g_rt_empty_cstr UInt8 = 0u8
 
 // TautObj 40-byte header ABI:
 //   +0: rc, +8: tag, +16: len, +24: cap, +32: rc_mask, +40: fields[0..]
@@ -241,5 +244,77 @@ pub fn rt_list_data_ptr(xs Int) Int {
         let tag = ptr_read((xs + OFF_TAG) as Ptr[Int])
         let pad_bytes = if tag == 17 || tag == 18 || tag == 21 { 24 } else { 0 }
         xs + OFF_FIELDS + pad_bytes
+    }
+}
+
+@mem.no_heap
+@ffi.export("taut_text_data_ptr")
+pub fn rt_text_data_ptr(ptr Int) Ptr[UInt8] {
+    unsafe {
+        if ptr == 0 {
+            return static_addr(g_rt_empty_cstr) as Ptr[UInt8]
+        }
+        (ptr + OFF_FIELDS) as Ptr[UInt8]
+    }
+}
+
+@mem.no_heap
+@ffi.export("taut_obj_fields_ptr")
+pub fn rt_obj_fields_ptr(ptr Int) Ptr[UInt8] {
+    if ptr == 0 { return 0 as Ptr[UInt8] }
+    (ptr + OFF_FIELDS) as Ptr[UInt8]
+}
+
+@mem.no_heap
+@ffi.export("taut_rc_ensure_unique")
+pub fn rt_rc_ensure_unique(ptr Int) Int {
+    if ptr == 0 { return 0 }
+    unsafe {
+        if taut_rc_is_unique_abi(ptr) != 0 {
+            return ptr
+        }
+        taut_rc_cow_clone_slow_abi(ptr)
+    }
+}
+
+@mem.no_heap
+@ffi.export("taut_rc_drop_reuse")
+pub fn rt_rc_drop_reuse(ptr Int, tag Int, len Int, rc_mask Int) Int {
+    unsafe {
+        if ptr != 0 {
+            let uniq = taut_rc_is_unique_abi(ptr) != 0
+            let cap = ptr_read((ptr + OFF_CAP) as Ptr[Int])
+            let cur_tag = ptr_read((ptr + OFF_TAG) as Ptr[Int])
+            let cur_mask = ptr_read((ptr + OFF_MASK) as Ptr[Int])
+            if uniq && cap >= len && cur_tag != TAG_SLICE && cur_tag != TAG_CSTRUCT && cur_mask != RC_MASK_OVERFLOW {
+                let old_len = ptr_read((ptr + OFF_LEN) as Ptr[Int])
+                var i = 0
+                while i < old_len {
+                    if rt_slot_is_rc(ptr, i) {
+                        let slot_p = (ptr + OFF_FIELDS + i * 8) as MutPtr[Int]
+                        let child = ptr_read(slot_p as Ptr[Int])
+                        ptr_write(slot_p, 0)
+                        if child != 0 {
+                            taut_rc_dec(child)
+                        }
+                    }
+                    i += 1
+                }
+                ptr_write((ptr + OFF_TAG) as MutPtr[Int], tag)
+                ptr_write((ptr + OFF_LEN) as MutPtr[Int], len)
+                ptr_write((ptr + OFF_MASK) as MutPtr[Int], rc_mask)
+                var j = 0
+                while j < len {
+                    ptr_write((ptr + OFF_FIELDS + j * 8) as MutPtr[Int], 0)
+                    j += 1
+                }
+                taut_rc_stat_reuse_abi()
+                return ptr
+            }
+            taut_rc_dec(ptr)
+        }
+        let fresh = taut_rc_alloc(tag, len)
+        rt_rc_set_rc_mask(fresh, rc_mask)
+        fresh
     }
 }

@@ -81,6 +81,9 @@ struct MirWasmLowerer<'a> {
     val_locals: BTreeMap<MirVal, (u32, WasmTy)>,
     slot_locals: BTreeMap<String, (u32, WasmTy)>,
     inout_param_slots: BTreeMap<String, (u32, WasmTy)>,
+    /// D-37/D-41: Address-taken non-`inout` locals backed by an 8-byte linear-memory slot:
+    /// `name -> (ptr_i64_local, width_bytes, signed, is_float)`.
+    addr_backed_locals: BTreeMap<String, (u32, u8, bool, bool)>,
     code: Vec<u8>,
 }
 
@@ -182,6 +185,69 @@ impl<'a> MirWasmLowerer<'a> {
         });
         self.code.push(0x00);
         push_uleb(&mut self.code, byte_off);
+    }
+
+    /// Emit width-typed Wasm linear-memory load with `i32` byte address already on stack.
+    /// Leaves an `i64` (integers/pointers) or `f64` (floats) on the operand stack.
+    fn emit_raw_mem_load_from_i32_addr(
+        &mut self,
+        width_bytes: u8,
+        signed: bool,
+        is_float: bool,
+    ) -> Result<WasmTy, String> {
+        if is_float {
+            match width_bytes {
+                4 => {
+                    self.code.extend_from_slice(&[0x2A, 0x00, 0x00, 0xBB]); // f32.load + f64.promote_f32
+                    Ok(WasmTy::F64)
+                }
+                8 => {
+                    self.code.extend_from_slice(&[0x2B, 0x00, 0x00]); // f64.load
+                    Ok(WasmTy::F64)
+                }
+                w => Err(format!("unsupported Wasm float MemLoad width {}", w)),
+            }
+        } else {
+            let op = match (width_bytes, signed) {
+                (1, true) => 0x30,  // i64.load8_s
+                (1, false) => 0x31, // i64.load8_u
+                (2, true) => 0x32,  // i64.load16_s
+                (2, false) => 0x33, // i64.load16_u
+                (4, true) => 0x34,  // i64.load32_s
+                (4, false) => 0x35, // i64.load32_u
+                (8, _) => 0x29,     // i64.load
+                (w, _) => return Err(format!("unsupported Wasm int MemLoad width {}", w)),
+            };
+            self.code.extend_from_slice(&[op, 0x00, 0x00]);
+            Ok(WasmTy::I64)
+        }
+    }
+
+    /// Emit width-typed Wasm linear-memory store with `i32` address and `i64`/`f64` value already on stack.
+    fn emit_raw_mem_store_op(&mut self, width_bytes: u8, is_float: bool) -> Result<(), String> {
+        if is_float {
+            match width_bytes {
+                4 => {
+                    self.code.extend_from_slice(&[0xB6, 0x38, 0x00, 0x00]); // f32.demote_f64 + f32.store
+                    Ok(())
+                }
+                8 => {
+                    self.code.extend_from_slice(&[0x39, 0x00, 0x00]); // f64.store
+                    Ok(())
+                }
+                w => Err(format!("unsupported Wasm float MemStore width {}", w)),
+            }
+        } else {
+            let op = match width_bytes {
+                1 => 0x3C, // i64.store8
+                2 => 0x3D, // i64.store16
+                4 => 0x3E, // i64.store32
+                8 => 0x37, // i64.store
+                w => return Err(format!("unsupported Wasm int MemStore width {}", w)),
+            };
+            self.code.extend_from_slice(&[op, 0x00, 0x00]);
+            Ok(())
+        }
     }
 
     fn emit_pack_to_i64_bits(&mut self, ty: WasmTy) {
@@ -574,6 +640,17 @@ impl<'a> MirWasmLowerer<'a> {
                                 changed = true;
                             }
                         }
+                        MirInst::AddrOfLocal { dst, .. } => {
+                            if self.inferred_val_ty.insert(*dst, MirType::Int) != Some(MirType::Int) {
+                                changed = true;
+                            }
+                        }
+                        MirInst::MemLoad { dst, is_float, .. } => {
+                            let mt = if *is_float { MirType::Float } else { MirType::Int };
+                            if self.inferred_val_ty.insert(*dst, mt) != Some(mt) {
+                                changed = true;
+                            }
+                        }
                         MirInst::Call { dst, callee, args, ty } => {
                             if callee == "push" && args.len() == 2 {
                                 if self.val_is_list.insert(*dst) {
@@ -591,14 +668,14 @@ impl<'a> MirWasmLowerer<'a> {
                                 }
                             } else if matches!(
                                 callee.as_str(),
-                                "len" | "text_eq" | "__mir_to_int" | "buf_new" | "buf_push_str"
+                                "len" | "text_eq" | "__mir_to_int" | "float_to_int" | "buf_new" | "buf_push_str"
                             ) {
                                 if self.inferred_val_ty.insert(*dst, MirType::Int)
                                     != Some(MirType::Int)
                                 {
                                     changed = true;
                                 }
-                            } else if callee == "__mir_to_float" {
+                            } else if matches!(callee.as_str(), "__mir_to_float" | "int_to_float") {
                                 if self.inferred_val_ty.insert(*dst, MirType::Float)
                                     != Some(MirType::Float)
                                 {
@@ -811,6 +888,18 @@ impl<'a> MirWasmLowerer<'a> {
                     | MirInst::Trap { .. }
                     | MirInst::LoadLocal { .. }
                     | MirInst::StoreLocal { .. } => {}
+                    MirInst::AddrOfLocal { width_bytes, is_float, .. }
+                    | MirInst::MemLoad { width_bytes, is_float, .. }
+                    | MirInst::MemStore { width_bytes, is_float, .. } => {
+                        let ok = if *is_float {
+                            matches!(*width_bytes, 4 | 8)
+                        } else {
+                            matches!(*width_bytes, 1 | 2 | 4 | 8)
+                        };
+                        if !ok {
+                            return false;
+                        }
+                    }
                     MirInst::ConstText { val, .. } => {
                         if !self.meta.string_offsets.contains_key(val) {
                             return false;
@@ -982,8 +1071,10 @@ impl<'a> MirWasmLowerer<'a> {
                         {
                             continue;
                         }
-                        if matches!(callee.as_str(), "__mir_to_int" | "__mir_to_float")
-                            && args.len() == 1
+                        if matches!(
+                            callee.as_str(),
+                            "__mir_to_int" | "float_to_int" | "__mir_to_float" | "int_to_float"
+                        ) && args.len() == 1
                         {
                             continue;
                         }
@@ -1221,7 +1312,12 @@ impl<'a> MirWasmLowerer<'a> {
                 self.code.push(0x00); // unreachable
             }
             MirInst::LoadLocal { dst, name, .. } => {
-                if let Some(&(ptr_idx, vty)) = self.inout_param_slots.get(name) {
+                if let Some(&(ptr_idx, wb, signed, is_float)) = self.addr_backed_locals.get(name) {
+                    self.emit_lget(ptr_idx);
+                    self.code.push(0xA7); // i32.wrap_i64
+                    let vty = self.emit_raw_mem_load_from_i32_addr(wb, signed, is_float)?;
+                    self.emit_set_val(*dst, vty)?;
+                } else if let Some(&(ptr_idx, vty)) = self.inout_param_slots.get(name) {
                     self.emit_load_slot_from_ptr_local(ptr_idx, 0, vty);
                     self.emit_set_val(*dst, vty)?;
                 } else {
@@ -1234,7 +1330,13 @@ impl<'a> MirWasmLowerer<'a> {
                 }
             }
             MirInst::StoreLocal { name, val } => {
-                if let Some(&(ptr_idx, vty)) = self.inout_param_slots.get(name) {
+                if let Some(&(ptr_idx, wb, _, is_float)) = self.addr_backed_locals.get(name) {
+                    let vty = if is_float { WasmTy::F64 } else { WasmTy::I64 };
+                    self.emit_lget(ptr_idx);
+                    self.code.push(0xA7); // i32.wrap_i64
+                    self.emit_get_val_as(*val, vty)?;
+                    self.emit_raw_mem_store_op(wb, is_float)?;
+                } else if let Some(&(ptr_idx, vty)) = self.inout_param_slots.get(name) {
                     self.emit_get_val_as(*val, vty)?;
                     self.emit_store_slot_to_ptr_local(ptr_idx, 0, vty);
                 } else {
@@ -1245,6 +1347,35 @@ impl<'a> MirWasmLowerer<'a> {
                     self.emit_get_val_as(*val, vty)?;
                     self.emit_lset(slot_idx);
                 }
+            }
+            MirInst::AddrOfLocal { dst, name, .. } => {
+                if let Some(&(ptr_idx, _, _, _)) = self.addr_backed_locals.get(name) {
+                    self.emit_lget(ptr_idx);
+                    self.emit_set_val(*dst, WasmTy::I64)?;
+                } else if let Some(&(ptr_idx, _)) = self.inout_param_slots.get(name) {
+                    self.emit_lget(ptr_idx);
+                    self.emit_set_val(*dst, WasmTy::I64)?;
+                } else {
+                    return Err(format!("MIR Wasm missing address-backed slot `{}`", name));
+                }
+            }
+            MirInst::MemLoad { dst, ptr, width_bytes, signed, is_float, is_bool, .. } => {
+                self.emit_get_val_as(*ptr, WasmTy::I64)?;
+                self.code.push(0xA7); // i32.wrap_i64
+                let vty = self.emit_raw_mem_load_from_i32_addr(*width_bytes, *signed, *is_float)?;
+                if *is_bool {
+                    self.emit_i64_const(0);
+                    self.code.push(0x52); // i64.ne -> i32 (0/1)
+                    self.code.push(0xAD); // i64.extend_i32_u
+                }
+                self.emit_set_val(*dst, vty)?;
+            }
+            MirInst::MemStore { ptr, val, width_bytes, is_float, .. } => {
+                let vty = if *is_float { WasmTy::F64 } else { WasmTy::I64 };
+                self.emit_get_val_as(*ptr, WasmTy::I64)?;
+                self.code.push(0xA7); // i32.wrap_i64
+                self.emit_get_val_as(*val, vty)?;
+                self.emit_raw_mem_store_op(*width_bytes, *is_float)?;
             }
             MirInst::CastInt { dst, operand, bits, signed } => {
                 self.emit_get_val_as(*operand, WasmTy::I64)?;
@@ -1737,7 +1868,7 @@ impl<'a> MirWasmLowerer<'a> {
                     self.emit_set_val(*dst, WasmTy::I64)?;
                     return Ok(());
                 }
-                if callee == "__mir_to_int" && args.len() == 1 {
+                if matches!(callee.as_str(), "__mir_to_int" | "float_to_int") && args.len() == 1 {
                     let got = self.emit_get_val(args[0])?;
                     if got == WasmTy::F64 {
                         self.code.push(0xB0); // i64.trunc_f64_s
@@ -1745,7 +1876,7 @@ impl<'a> MirWasmLowerer<'a> {
                     self.emit_set_val(*dst, WasmTy::I64)?;
                     return Ok(());
                 }
-                if callee == "__mir_to_float" && args.len() == 1 {
+                if matches!(callee.as_str(), "__mir_to_float" | "int_to_float") && args.len() == 1 {
                     let got = self.emit_get_val(args[0])?;
                     if got == WasmTy::I64 {
                         self.code.push(0xB9); // f64.convert_i64_s
@@ -1794,7 +1925,20 @@ impl<'a> MirWasmLowerer<'a> {
                 }
                 for (slot_name, cell, val_ty) in writebacks {
                     self.emit_load_slot_from_ptr_local(cell, 0, val_ty);
-                    if let Some(&(ptr_idx, _)) = self.inout_param_slots.get(&slot_name) {
+                    if let Some(&(ptr_idx, wb, _, is_float)) = self.addr_backed_locals.get(&slot_name) {
+                        let target_ty = if is_float { WasmTy::F64 } else { WasmTy::I64 };
+                        if val_ty != target_ty {
+                            if let Some(conv) = conversion(val_ty, target_ty) {
+                                self.code.push(conv);
+                            }
+                        }
+                        let vtmp = self.alloc_temp(target_ty);
+                        self.emit_lset(vtmp);
+                        self.emit_lget(ptr_idx);
+                        self.code.push(0xA7); // i32.wrap_i64
+                        self.emit_lget(vtmp);
+                        self.emit_raw_mem_store_op(wb, is_float)?;
+                    } else if let Some(&(ptr_idx, _)) = self.inout_param_slots.get(&slot_name) {
                         self.emit_store_slot_to_ptr_local(ptr_idx, 0, val_ty);
                     } else if let Some(&(slot_idx, sty)) = self.slot_locals.get(&slot_name) {
                         if val_ty != sty {
@@ -1947,6 +2091,7 @@ pub(super) fn try_compile_wasm_fn_from_mir(
         val_locals: BTreeMap::new(),
         slot_locals: BTreeMap::new(),
         inout_param_slots: BTreeMap::new(),
+        addr_backed_locals: BTreeMap::new(),
         code: Vec::new(),
     };
 
@@ -1962,6 +2107,7 @@ pub(super) fn try_compile_wasm_fn_from_mir(
 
     // Allocate Wasm locals for all MIR local slots (except `inout` params, which use their ptr param).
     let mut all_slots: BTreeSet<String> = mfn.local_types.keys().cloned().collect();
+    let mut addr_specs: BTreeMap<String, (u8, bool, bool)> = BTreeMap::new();
     for p in &f.params {
         all_slots.insert(p.name.clone());
     }
@@ -1970,6 +2116,10 @@ pub(super) fn try_compile_wasm_fn_from_mir(
             match inst {
                 MirInst::LoadLocal { name, .. } | MirInst::StoreLocal { name, .. } => {
                     all_slots.insert(name.clone());
+                }
+                MirInst::AddrOfLocal { name, width_bytes, signed, is_float, .. } => {
+                    all_slots.insert(name.clone());
+                    addr_specs.entry(name.clone()).or_insert((*width_bytes, *signed, *is_float));
                 }
                 MirInst::StoreIndex { target, .. } => {
                     all_slots.insert(target.clone());
@@ -1993,6 +2143,13 @@ pub(super) fn try_compile_wasm_fn_from_mir(
     }
     for name in &all_slots {
         if lowerer.inout_param_slots.contains_key(name) {
+            continue;
+        }
+        if let Some(&(wb, signed, is_float)) = addr_specs.get(name) {
+            let ptr_idx = lowerer.alloc_temp(WasmTy::I64);
+            lowerer
+                .addr_backed_locals
+                .insert(name.clone(), (ptr_idx, wb, signed, is_float));
             continue;
         }
         let wty = if lowerer.local_scalar_tys.get(name) == Some(&MirType::Float)
@@ -2023,12 +2180,37 @@ pub(super) fn try_compile_wasm_fn_from_mir(
         }
     }
 
-    // Entry prologue: copy non-inout parameters into their local slots.
+    // Entry prologue: allocate & zero-init linear-memory slots for address-taken locals.
+    let addr_inits: Vec<u32> = lowerer
+        .addr_backed_locals
+        .values()
+        .map(|&(ptr_idx, _, _, _)| ptr_idx)
+        .collect();
+    for ptr_idx in addr_inits {
+        lowerer.emit_alloc_bytes(8);
+        lowerer.emit_lset(ptr_idx);
+        lowerer.emit_i64_const(0);
+        lowerer.emit_store_slot_to_ptr_local(ptr_idx, 0, WasmTy::I64);
+    }
+
+    // Entry prologue: copy non-inout parameters into their local slots (or address-backed slots).
     for (idx, p) in f.params.iter().enumerate() {
         if p.is_inout {
             continue;
         }
-        if let Some(&(slot_idx, slot_ty)) = lowerer.slot_locals.get(&p.name) {
+        if let Some(&(ptr_idx, wb, _, is_float)) = lowerer.addr_backed_locals.get(&p.name) {
+            let pty = sig.params[idx];
+            let target_ty = if is_float { WasmTy::F64 } else { WasmTy::I64 };
+            lowerer.emit_lget(ptr_idx);
+            lowerer.code.push(0xA7); // i32.wrap_i64
+            lowerer.emit_lget(idx as u32);
+            if pty != target_ty {
+                if let Some(conv) = conversion(pty, target_ty) {
+                    lowerer.code.push(conv);
+                }
+            }
+            lowerer.emit_raw_mem_store_op(wb, is_float)?;
+        } else if let Some(&(slot_idx, slot_ty)) = lowerer.slot_locals.get(&p.name) {
             let pty = sig.params[idx];
             lowerer.emit_lget(idx as u32);
             if pty != slot_ty {

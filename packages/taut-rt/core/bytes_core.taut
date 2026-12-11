@@ -152,7 +152,7 @@ pub fn rt_bytes_get(b Int, idx Int) Int {
 pub fn rt_bytes_set(b Int, idx Int, byte_val Int) Int {
     if b == 0 || idx < 0 { return b }
     unsafe {
-        let uniq = taut_rc_ensure_unique(b)
+        let uniq = rt_rc_ensure_unique(b)
         let blen = ptr_read((uniq + OFF_LEN) as Ptr[Int])
         if idx < blen {
             ptr_write(ptr_add((uniq + OFF_FIELDS) as MutPtr[UInt8], idx), (byte_val & 255) as UInt8)
@@ -402,7 +402,7 @@ pub fn rt_bytes_read_u64_be(b Int, off Int) Int {
 pub fn rt_bytes_write_u16_le(b Int, off Int, val Int) Int {
     if b == 0 || off < 0 { return b }
     unsafe {
-        let u = taut_rc_ensure_unique(b)
+        let u = rt_rc_ensure_unique(b)
         let blen = ptr_read((u + OFF_LEN) as Ptr[Int])
         if off + 2 <= blen {
             let p = (u + OFF_FIELDS + off) as MutPtr[UInt8]
@@ -418,7 +418,7 @@ pub fn rt_bytes_write_u16_le(b Int, off Int, val Int) Int {
 pub fn rt_bytes_write_u16_be(b Int, off Int, val Int) Int {
     if b == 0 || off < 0 { return b }
     unsafe {
-        let u = taut_rc_ensure_unique(b)
+        let u = rt_rc_ensure_unique(b)
         let blen = ptr_read((u + OFF_LEN) as Ptr[Int])
         if off + 2 <= blen {
             let p = (u + OFF_FIELDS + off) as MutPtr[UInt8]
@@ -434,7 +434,7 @@ pub fn rt_bytes_write_u16_be(b Int, off Int, val Int) Int {
 pub fn rt_bytes_write_u32_le(b Int, off Int, val Int) Int {
     if b == 0 || off < 0 { return b }
     unsafe {
-        let u = taut_rc_ensure_unique(b)
+        let u = rt_rc_ensure_unique(b)
         let blen = ptr_read((u + OFF_LEN) as Ptr[Int])
         if off + 4 <= blen {
             let p = (u + OFF_FIELDS + off) as MutPtr[UInt8]
@@ -452,7 +452,7 @@ pub fn rt_bytes_write_u32_le(b Int, off Int, val Int) Int {
 pub fn rt_bytes_write_u32_be(b Int, off Int, val Int) Int {
     if b == 0 || off < 0 { return b }
     unsafe {
-        let u = taut_rc_ensure_unique(b)
+        let u = rt_rc_ensure_unique(b)
         let blen = ptr_read((u + OFF_LEN) as Ptr[Int])
         if off + 4 <= blen {
             let p = (u + OFF_FIELDS + off) as MutPtr[UInt8]
@@ -470,7 +470,7 @@ pub fn rt_bytes_write_u32_be(b Int, off Int, val Int) Int {
 pub fn rt_bytes_write_u64_le(b Int, off Int, val Int) Int {
     if b == 0 || off < 0 { return b }
     unsafe {
-        let u = taut_rc_ensure_unique(b)
+        let u = rt_rc_ensure_unique(b)
         let blen = ptr_read((u + OFF_LEN) as Ptr[Int])
         if off + 8 <= blen {
             let p = (u + OFF_FIELDS + off) as MutPtr[UInt8]
@@ -489,7 +489,7 @@ pub fn rt_bytes_write_u64_le(b Int, off Int, val Int) Int {
 pub fn rt_bytes_write_u64_be(b Int, off Int, val Int) Int {
     if b == 0 || off < 0 { return b }
     unsafe {
-        let u = taut_rc_ensure_unique(b)
+        let u = rt_rc_ensure_unique(b)
         let blen = ptr_read((u + OFF_LEN) as Ptr[Int])
         if off + 8 <= blen {
             let p = (u + OFF_FIELDS + off) as MutPtr[UInt8]
@@ -659,7 +659,7 @@ pub fn rt_bytes_eq_text_range(b Int, off Int, n Int, s Int) Int {
 pub fn rt_bytes_copy_range(dst Int, dst_off Int, src Int, src_off Int, n Int) Int {
     if dst == 0 || src == 0 || n <= 0 || dst_off < 0 || src_off < 0 { return dst }
     unsafe {
-        let uniq = taut_rc_ensure_unique(dst)
+        let uniq = rt_rc_ensure_unique(dst)
         let dlen = ptr_read((uniq + OFF_LEN) as Ptr[Int])
         let slen = ptr_read((src + OFF_LEN) as Ptr[Int])
         if dst_off + n <= dlen && src_off + n <= slen {

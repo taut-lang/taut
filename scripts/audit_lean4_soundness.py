@@ -50,6 +50,8 @@ REQUIRED_THEOREMS = [
     "CoreTaut.core_taut_progress_and_preservation",
     "CoreTaut.subst_type_preservation",
     "CoreTaut.inout_frame_preservation",
+    "CoreTaut.state_machine_inductive_and_ghost_erasure_soundness",
+    "CoreTaut.biased_rc_ownership_and_promotion_soundness",
 ]
 
 VERIFYTHIS_LOOP_BENCHMARKS = [

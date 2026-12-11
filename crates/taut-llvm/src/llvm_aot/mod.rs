@@ -632,6 +632,7 @@ mod exprs;
 mod exprs_calls;
 mod exprs_fresh;
 mod fn_gen;
+mod fn_gen_flat;
 mod fn_gen_infer;
 mod fn_gen_simd;
 mod ir_module;

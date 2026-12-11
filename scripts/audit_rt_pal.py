@@ -524,8 +524,8 @@ def main() -> int:
             )
 
         print(
-            f"Pure-Taut PAL Audit PASS: 3 OS x 52 exports + 100 Core ABI exports (zero drift) | 12/12 cross-arch .o OK | "
-            f"AOT+4T-CAS+AtomicInt+Bytes+Cell+List+TautBuf+Bitops+Fmt parity=OK | sanitizers={san_runs}/2 (ASan+UBSan+TSan, live=0) | "
+            f"Pure-Taut PAL Audit PASS: 3 OS x 52 exports + 135 Core ABI exports (141 total, zero drift) | 12/12 cross-arch .o OK | "
+            f"AOT+4T-CAS+AtomicInt+Bytes+Cell+List+TautBuf+Bitops+Fmt+Async+GpuHost parity=OK | sanitizers={san_runs}/2 (ASan+UBSan+TSan, live=0) | "
             f"PERF pure={pure_ms:.2f}ms vs legacy_c={legacy_ms:.2f}ms ({ratio:.2f}x) | "
             f"SIZE pure={pure_sz}B vs legacy_c={legacy_sz}B ({sz_ratio:.2f}x)"
         )

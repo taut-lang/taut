@@ -636,12 +636,34 @@ pub fn compile_with_options(
             .is_some_and(|e| e == "m" || e == "mm")
     });
 
-    let has_thin_lto_linker = cfg!(target_os = "macos")
-        || (!windows_target
+    let has_thin_lto_linker = if cfg!(target_os = "macos") {
+        // Probe once whether the active host `clang` + `ld` pair can actually link ThinLTO bitcode
+        // (Apple Clang + ld64 succeeds; Homebrew LLVM 22+ paired with older Apple ld64 fails on
+        // module summary version mismatch and must gracefully fall back to standard `-O3` objects).
+        static MACOS_THIN_LTO_OK: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        *MACOS_THIN_LTO_OK.get_or_init(|| {
+            let pid = std::process::id();
+            let tc = std::env::temp_dir().join(format!("taut_lto_probe_{}.c", pid));
+            let to = std::env::temp_dir().join(format!("taut_lto_probe_{}.out", pid));
+            let ok = fs::write(&tc, "int main(void){return 0;}\n").is_ok()
+                && Command::new("clang")
+                    .args(["-O2", "-flto=thin"])
+                    .arg(&tc)
+                    .arg("-o")
+                    .arg(&to)
+                    .output()
+                    .is_ok_and(|o| o.status.success());
+            let _ = fs::remove_file(&tc);
+            let _ = fs::remove_file(&to);
+            ok
+        })
+    } else {
+        !windows_target
             && Command::new("ld.lld")
                 .arg("--version")
                 .output()
-                .is_ok_and(|o| o.status.success()));
+                .is_ok_and(|o| o.status.success())
+    };
     let use_thin_lto = opts.output_kind == OutputKind::Executable
         && (opt_flag == "-O3" || opts.optimize_size)
         && !opts.debug_info

@@ -80,6 +80,24 @@ int64_t taut_cstr_to_text(int64_t ptr) {
 
 /* D-35: Raw-pointer atomic helpers & JIT TLS slots (used by Cranelift JIT; LLVM AOT emits native IR) */
 #if defined(_MSC_VER) && !defined(__clang__)
+#  if defined(_M_IX86)
+static __inline long long taut_sys_msvc_x86_xchg64(volatile long long* p, long long v) {
+    long long old = _InterlockedCompareExchange64(p, 0, 0);
+    for (;;) {
+        long long prev = _InterlockedCompareExchange64(p, v, old);
+        if (prev == old) return old;
+        old = prev;
+    }
+}
+static __inline long long taut_sys_msvc_x86_xadd64(volatile long long* p, long long d) {
+    long long old = _InterlockedCompareExchange64(p, 0, 0);
+    for (;;) {
+        long long prev = _InterlockedCompareExchange64(p, old + d, old);
+        if (prev == old) return old;
+        old = prev;
+    }
+}
+#  endif
 int64_t taut_raw_atomic_load(int64_t ptr, int64_t ord) {
     (void)ord;
     if (ptr == 0) return 0;
@@ -87,23 +105,41 @@ int64_t taut_raw_atomic_load(int64_t ptr, int64_t ord) {
 }
 int64_t taut_raw_atomic_store(int64_t ptr, int64_t val, int64_t ord) {
     (void)ord;
-    if (ptr != 0) _InterlockedExchange64((volatile long long*)(uintptr_t)ptr, (long long)val);
+    if (ptr != 0) {
+#  if defined(_M_IX86)
+        (void)taut_sys_msvc_x86_xchg64((volatile long long*)(uintptr_t)ptr, (long long)val);
+#  else
+        _InterlockedExchange64((volatile long long*)(uintptr_t)ptr, (long long)val);
+#  endif
+    }
     return 0;
 }
 int64_t taut_raw_atomic_xchg(int64_t ptr, int64_t val, int64_t ord) {
     (void)ord;
     if (ptr == 0) return 0;
+#  if defined(_M_IX86)
+    return (int64_t)taut_sys_msvc_x86_xchg64((volatile long long*)(uintptr_t)ptr, (long long)val);
+#  else
     return (int64_t)_InterlockedExchange64((volatile long long*)(uintptr_t)ptr, (long long)val);
+#  endif
 }
 int64_t taut_raw_atomic_fetch_add(int64_t ptr, int64_t delta, int64_t ord) {
     (void)ord;
     if (ptr == 0) return 0;
+#  if defined(_M_IX86)
+    return (int64_t)taut_sys_msvc_x86_xadd64((volatile long long*)(uintptr_t)ptr, (long long)delta);
+#  else
     return (int64_t)_InterlockedExchangeAdd64((volatile long long*)(uintptr_t)ptr, (long long)delta);
+#  endif
 }
 int64_t taut_raw_atomic_fetch_sub(int64_t ptr, int64_t delta, int64_t ord) {
     (void)ord;
     if (ptr == 0) return 0;
+#  if defined(_M_IX86)
+    return (int64_t)taut_sys_msvc_x86_xadd64((volatile long long*)(uintptr_t)ptr, -(long long)delta);
+#  else
     return (int64_t)_InterlockedExchangeAdd64((volatile long long*)(uintptr_t)ptr, -(long long)delta);
+#  endif
 }
 int64_t taut_raw_atomic_cas(int64_t ptr, int64_t expected, int64_t desired, int64_t s_ord, int64_t f_ord) {
     (void)s_ord; (void)f_ord;
@@ -117,8 +153,8 @@ int64_t taut_raw_atomic_cas_val(int64_t ptr, int64_t expected, int64_t desired, 
 }
 int64_t taut_raw_atomic_fence(int64_t ord) {
     (void)ord;
-    volatile long long dummy = 0;
-    (void)_InterlockedOr64(&dummy, 0);
+    volatile long dummy = 0;
+    (void)_InterlockedOr(&dummy, 0);
     return 0;
 }
 #else

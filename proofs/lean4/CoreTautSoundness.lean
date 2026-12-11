@@ -1233,6 +1233,277 @@ theorem inout_frame_preservation {Γ Γf : TyEnv} {k : Nat} {τ : Ty} {e : Expr}
   refine ⟨v', c, d, hev, fun j hne => storeUpdate_ne ρ k j v' hne, ht', ?_⟩
   omega
 
+/-!
+## 10. `StateMachine` Inductive Invariant & Zero-Byte Ghost-Erasure Bisimulation (`D-42`)
+
+Models Taut's `@verify.model_check` / `StateMachine` verification (`D-11`/`D-21`/`D-33`),
+where each machine state pairs an observable runtime component `R` with an erased ghost
+component `G`. We mechanize:
+  (1) Inductive invariant soundness across all arbitrarily long reachable traces;
+  (2) Zero-byte ghost-erasure simulation: under ghost non-interference (runtime transitions
+      depend only on observable `R`), every reachable full execution projects onto a valid
+      erased runtime trace carrying the exact same observable states and projected safety
+      invariant `∃ g, Inv (r, g)`.
+-/
+
+structure StateMachine (R G Act : Type) where
+  init : R × G → Prop
+  step : Act → R × G → R × G → Prop
+
+inductive SMReach {R G Act : Type} (sm : StateMachine R G Act) : R × G → Prop where
+  | init {s} : sm.init s → SMReach sm s
+  | step {a s s'} : SMReach sm s → sm.step a s s' → SMReach sm s'
+
+structure ErasedMachine (R Act : Type) where
+  init : R → Prop
+  step : Act → R → R → Prop
+
+inductive ObsReach {R Act : Type} (em : ErasedMachine R Act) : R → Prop where
+  | init {r} : em.init r → ObsReach em r
+  | step {a r r'} : ObsReach em r → em.step a r r' → ObsReach em r'
+
+def EraseSM {R G Act : Type} (sm : StateMachine R G Act) : ErasedMachine R Act where
+  init r := ∃ g, sm.init (r, g)
+  step a r r' := ∃ g g', sm.step a (r, g) (r', g')
+
+/-- Ghost non-interference: observable runtime transitions are independent of ghost state `G`. -/
+def GhostNonInterfering {R G Act : Type} (sm : StateMachine R G Act) : Prop :=
+  ∀ a r g₁ g₂ r' g', sm.step a (r, g₁) (r', g') → ∃ g₂', sm.step a (r, g₂) (r', g₂')
+
+theorem sm_reach_implies_obs_reach {R G Act : Type} {sm : StateMachine R G Act}
+    {r : R} {g : G} (hr : SMReach sm (r, g)) : ObsReach (EraseSM sm) r := by
+  generalize hs : (r, g) = s at hr
+  induction hr generalizing r g with
+  | init h0 =>
+      subst hs
+      exact .init ⟨g, h0⟩
+  | @step a s₁ s₂ _ hst ih =>
+      rcases s₁ with ⟨r₁, g₁⟩
+      subst hs
+      exact .step (ih rfl) ⟨g₁, g, hst⟩
+
+theorem obs_reach_lifts_under_non_interference {R G Act : Type} {sm : StateMachine R G Act}
+    (hni : GhostNonInterfering sm) {r : R} (ho : ObsReach (EraseSM sm) r) :
+    ∃ g, SMReach sm (r, g) := by
+  induction ho with
+  | init h0 =>
+      rcases h0 with ⟨g, hg⟩
+      exact ⟨g, .init hg⟩
+  | @step a r₁ r₂ _ hst ih =>
+      rcases ih with ⟨g₁, hreach⟩
+      rcases hst with ⟨g_any, g', hstep_any⟩
+      rcases hni a r₁ g_any g₁ r₂ g' hstep_any with ⟨g₂, hstep₂⟩
+      exact ⟨g₂, .step hreach hstep₂⟩
+
+/-- Theorem 8 (D-42): `StateMachine` Inductive Invariant & Zero-Byte Ghost-Erasure Bisimulation.
+    For any `StateMachine` whose transitions satisfy `GhostNonInterfering` and any inductive
+    invariant `Inv : R × G → Prop`:
+      (1) `Inv` holds on every reachable full state `(r, g)`;
+      (2) Reachability is bisimilar between the full state machine and its zero-byte ghost-erased
+          runtime projection (`(∃ g, SMReach sm (r, g)) ↔ ObsReach (EraseSM sm) r`);
+      (3) Every erased runtime reachable state `r` satisfies the projected invariant `∃ g, Inv (r, g)`. -/
+theorem state_machine_inductive_and_ghost_erasure_soundness
+    {R G Act : Type} (sm : StateMachine R G Act) (Inv : R × G → Prop)
+    (h_init : ∀ s, sm.init s → Inv s)
+    (h_ind : ∀ a s s', Inv s → sm.step a s s' → Inv s')
+    (h_ni : GhostNonInterfering sm) :
+    (∀ s, SMReach sm s → Inv s) ∧
+    (∀ r, (∃ g, SMReach sm (r, g)) ↔ ObsReach (EraseSM sm) r) ∧
+    (∀ r, ObsReach (EraseSM sm) r → ∃ g, Inv (r, g)) := by
+  have h_inv : ∀ s, SMReach sm s → Inv s := by
+    intro s hr
+    induction hr with
+    | init h0 => exact h_init _ h0
+    | step _ hst ih => exact h_ind _ _ _ ih hst
+  have h_bisim : ∀ r, (∃ g, SMReach sm (r, g)) ↔ ObsReach (EraseSM sm) r := by
+    intro r
+    constructor
+    · rintro ⟨g, hr⟩
+      exact sm_reach_implies_obs_reach hr
+    · intro ho
+      exact obs_reach_lifts_under_non_interference h_ni ho
+  refine ⟨h_inv, h_bisim, ?_⟩
+  intro r ho
+  rcases (h_bisim r).mpr ho with ⟨g, hr⟩
+  exact ⟨g, h_inv (r, g) hr⟩
+
+/-!
+## 11. Biased-RC Ownership, Irreversible Promotion & Exact-Once Free Soundness (`D-42`)
+
+Models Taut's `D-11`/`D-34` Biased Reference Counting (`TautObj.rc = (owner_tid << 32) | local_rc`
+on thread-local objects vs promoted atomic RC after cross-thread send):
+  - Thread-local `inc`/`dec` executes lock-free only on the owning thread `owner`.
+  - Sending across threads performs a one-way `promote` to atomic RC (`promoted n`).
+  - Mutable in-place CoW reuse (`mutInPlace tid`) is permitted ONLY when `state = .local tid 1`
+    (owner-exclusive unique) or `state = .promoted 1` (globally unique atomic RC).
+  - Deallocation occurs at most once (`frees ≤ 1`), strictly when `rc` drops from `1` to `0`,
+    and `.freed` is an absorbing terminal state (zero UAF, zero double-free).
+-/
+
+inductive RcState where
+  | local (owner : Nat) (cnt : Nat)
+  | promoted (cnt : Nat)
+  | freed
+  deriving DecidableEq
+
+structure HeapObj where
+  state : RcState
+  frees : Nat
+  deriving DecidableEq
+
+def HeapObj.liveCount : HeapObj → Nat
+  | ⟨.local _ n, _⟩ => n
+  | ⟨.promoted n, _⟩ => n
+  | ⟨.freed, _⟩ => 0
+
+def HeapObj.isLocal : HeapObj → Prop
+  | ⟨.local _ _, _⟩ => True
+  | _ => False
+
+def HeapObj.isPromoted : HeapObj → Prop
+  | ⟨.promoted _, _⟩ => True
+  | _ => False
+
+def allocObj (owner : Nat) : HeapObj :=
+  ⟨.local owner 1, 0⟩
+
+inductive RcOp where
+  | incLocal (tid : Nat)
+  | decLocal (tid : Nat)
+  | promote
+  | incAtomic
+  | decAtomic
+  | mutInPlace (tid : Nat)
+  deriving DecidableEq
+
+inductive RcStep : HeapObj → RcOp → HeapObj → Prop where
+  | incLocal {owner n f} (hpos : n ≥ 1) :
+      RcStep ⟨.local owner n, f⟩ (.incLocal owner) ⟨.local owner (n + 1), f⟩
+  | decLocalKeep {owner n f} (hpos : n ≥ 1) :
+      RcStep ⟨.local owner (n + 1), f⟩ (.decLocal owner) ⟨.local owner n, f⟩
+  | decLocalFree {owner f} :
+      RcStep ⟨.local owner 1, f⟩ (.decLocal owner) ⟨.freed, f + 1⟩
+  | promote {owner n f} (hpos : n ≥ 1) :
+      RcStep ⟨.local owner n, f⟩ .promote ⟨.promoted n, f⟩
+  | incAtomic {n f} (hpos : n ≥ 1) :
+      RcStep ⟨.promoted n, f⟩ .incAtomic ⟨.promoted (n + 1), f⟩
+  | decAtomicKeep {n f} (hpos : n ≥ 1) :
+      RcStep ⟨.promoted (n + 1), f⟩ .decAtomic ⟨.promoted n, f⟩
+  | decAtomicFree {f} :
+      RcStep ⟨.promoted 1, f⟩ .decAtomic ⟨.freed, f + 1⟩
+  | mutLocalUnique {owner f} :
+      RcStep ⟨.local owner 1, f⟩ (.mutInPlace owner) ⟨.local owner 1, f⟩
+  | mutPromotedUnique {tid f} :
+      RcStep ⟨.promoted 1, f⟩ (.mutInPlace tid) ⟨.promoted 1, f⟩
+
+inductive RcReach : HeapObj → HeapObj → Prop where
+  | refl (o : HeapObj) : RcReach o o
+  | step {o₁ o₂ o₃ : HeapObj} {op : RcOp} :
+      RcReach o₁ o₂ → RcStep o₂ op o₃ → RcReach o₁ o₃
+
+def RcWellFormed (o : HeapObj) : Prop :=
+  (o.state = .freed ∧ o.frees = 1) ∨ (o.liveCount ≥ 1 ∧ o.frees = 0)
+
+theorem rc_step_preserves_wf {o o' : HeapObj} {op : RcOp}
+    (hwf : RcWellFormed o) (hst : RcStep o op o') : RcWellFormed o' := by
+  cases hst with
+  | incLocal hpos =>
+      rcases hwf with ⟨hfreed, _⟩ | ⟨_, hf0⟩
+      · cases hfreed
+      · right; exact ⟨by simp [HeapObj.liveCount], hf0⟩
+  | decLocalKeep hpos =>
+      rcases hwf with ⟨hfreed, _⟩ | ⟨_, hf0⟩
+      · cases hfreed
+      · right; exact ⟨by simp [HeapObj.liveCount]; omega, hf0⟩
+  | decLocalFree =>
+      rcases hwf with ⟨hfreed, _⟩ | ⟨_, hf0⟩
+      · cases hfreed
+      · left; exact ⟨rfl, congrArg (· + 1) hf0⟩
+  | promote hpos =>
+      rcases hwf with ⟨hfreed, _⟩ | ⟨_, hf0⟩
+      · cases hfreed
+      · right; exact ⟨by simp [HeapObj.liveCount]; omega, hf0⟩
+  | incAtomic hpos =>
+      rcases hwf with ⟨hfreed, _⟩ | ⟨_, hf0⟩
+      · cases hfreed
+      · right; exact ⟨by simp [HeapObj.liveCount], hf0⟩
+  | decAtomicKeep hpos =>
+      rcases hwf with ⟨hfreed, _⟩ | ⟨_, hf0⟩
+      · cases hfreed
+      · right; exact ⟨by simp [HeapObj.liveCount]; omega, hf0⟩
+  | decAtomicFree =>
+      rcases hwf with ⟨hfreed, _⟩ | ⟨_, hf0⟩
+      · cases hfreed
+      · left; exact ⟨rfl, congrArg (· + 1) hf0⟩
+  | mutLocalUnique => exact hwf
+  | mutPromotedUnique => exact hwf
+
+theorem rc_freed_absorbing {o' : HeapObj} {f : Nat} {op : RcOp}
+    (hst : RcStep ⟨.freed, f⟩ op o') : False := by
+  cases hst
+
+theorem rc_promoted_never_reverts {o₁ o₂ : HeapObj}
+    (hp : o₁.isPromoted) (hr : RcReach o₁ o₂) : ¬ o₂.isLocal := by
+  have hstep_not_local : ∀ {a b : HeapObj} {op : RcOp}, ¬ a.isLocal → RcStep a op b → ¬ b.isLocal := by
+    intro a b op hnl hst
+    cases hst with
+    | incLocal _ => exact absurd trivial hnl
+    | decLocalKeep _ => exact absurd trivial hnl
+    | decLocalFree => exact absurd trivial hnl
+    | promote _ => exact absurd trivial hnl
+    | incAtomic _ => simp [HeapObj.isLocal]
+    | decAtomicKeep _ => simp [HeapObj.isLocal]
+    | decAtomicFree => simp [HeapObj.isLocal]
+    | mutLocalUnique => exact absurd trivial hnl
+    | mutPromotedUnique => simp [HeapObj.isLocal]
+  have h1 : ¬ o₁.isLocal := by
+    cases o₁ with
+    | mk st f =>
+        cases st <;> simp [HeapObj.isPromoted, HeapObj.isLocal] at hp ⊢
+  induction hr with
+  | refl => exact h1
+  | step _ hst ih => exact hstep_not_local ih hst
+
+/-- Theorem 9 (D-42): Biased-RC Ownership, Irreversible Promotion & Exact-Once Free Soundness.
+    Starting from any freshly allocated thread-local object `allocObj owner`:
+      (1) Every reachable object state satisfies `RcWellFormed`: either live with `liveCount ≥ 1`
+          and `frees = 0`, or `.freed` with `frees = 1` (exact-once deallocation, zero double-free);
+      (2) `.freed` is strictly absorbing — no operation can read, mutate, or re-free a freed slot
+          (zero use-after-free);
+      (3) Promotion to atomic RC is monotone and irreversible — no promoted object ever reverts
+          to thread-local non-atomic RC;
+      (4) Any in-place mutable CoW step `mutInPlace tid` requires unique ownership (`liveCount = 1`)
+          and, if unpromoted (`state = .local owner n`), strictly `tid = owner`. -/
+theorem biased_rc_ownership_and_promotion_soundness (owner : Nat) :
+    (∀ o, RcReach (allocObj owner) o → RcWellFormed o) ∧
+    (∀ f op o', ¬ RcStep ⟨.freed, f⟩ op o') ∧
+    (∀ o₁ o₂, o₁.isPromoted → RcReach o₁ o₂ → ¬ o₂.isLocal) ∧
+    (∀ o tid o', RcStep o (.mutInPlace tid) o' →
+      o.liveCount = 1 ∧ (∀ own n, o.state = .local own n → tid = own)) := by
+  refine ⟨?_, ?_, ?_, ?_⟩
+  · intro o hr
+    induction hr with
+    | refl =>
+        right
+        exact ⟨by simp [allocObj, HeapObj.liveCount], rfl⟩
+    | step _ hst ih =>
+        exact rc_step_preserves_wf ih hst
+  · intro f op o' hst
+    exact rc_freed_absorbing hst
+  · intro o₁ o₂ hp hr
+    exact rc_promoted_never_reverts hp hr
+  · intro o tid o' hst
+    cases hst with
+    | mutLocalUnique =>
+        refine ⟨rfl, ?_⟩
+        intro own n heq
+        cases heq
+        rfl
+    | mutPromotedUnique =>
+        refine ⟨rfl, ?_⟩
+        intro own n heq
+        cases heq
+
 end CoreTaut
 
 -- Print axioms of every top-level metatheorem so CI can verify ZERO `sorryAx` and ZERO custom axioms!
@@ -1245,3 +1516,5 @@ end CoreTaut
 #print axioms CoreTaut.core_taut_progress_and_preservation
 #print axioms CoreTaut.subst_type_preservation
 #print axioms CoreTaut.inout_frame_preservation
+#print axioms CoreTaut.state_machine_inductive_and_ghost_erasure_soundness
+#print axioms CoreTaut.biased_rc_ownership_and_promotion_soundness

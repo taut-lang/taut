@@ -618,4 +618,43 @@ pub fn main() Int {
         let stdout = String::from_utf8_lossy(&pout.stdout);
         assert_eq!(stdout.lines().next().unwrap_or("").trim(), expected.to_string());
     }
+
+    // 4. Standalone Wasm32 Direct single-source MIR lowering (D-41: 4-way D-37 raw memory parity!)
+    let (wasm_bytes, wasm_stats) =
+        compile_program_to_wasm_with_mir_stats(&prog).expect("Wasm32 D-37 compile");
+    assert!(
+        wasm_stats.lowered_from_mir.iter().any(|s| s == "write_i32"),
+        "expected write_i32 in Wasm lowered_from_mir: {:?}",
+        wasm_stats
+    );
+    assert!(
+        wasm_stats.lowered_from_mir.iter().any(|s| s == "ptr_kernel"),
+        "expected ptr_kernel in Wasm lowered_from_mir: {:?}",
+        wasm_stats
+    );
+    assert!(
+        wasm_stats.fallback_to_ast.is_empty(),
+        "unexpected Wasm AST fallback on D-37 kernel: {:?}",
+        wasm_stats.fallback_to_ast
+    );
+    if has_node() {
+        let wasm_path = std::env::temp_dir().join(format!(
+            "taut_d37_4way_{}.wasm",
+            std::process::id()
+        ));
+        fs::write(&wasm_path, &wasm_bytes).expect("write D-37 wasm");
+        let js = format!(
+            "const fs=require('fs');(async()=>{{const {{instance}}=await WebAssembly.instantiate(fs.readFileSync({:?}),{{}});console.log(Number(instance.exports.main()));}})();",
+            wasm_path.to_string_lossy()
+        );
+        let out = Command::new("node").args(["-e", &js]).output().expect("node");
+        let _ = fs::remove_file(&wasm_path);
+        assert!(
+            out.status.success(),
+            "Node Wasm32 D-37 execution failed:\n{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let got: i64 = String::from_utf8_lossy(&out.stdout).trim().parse().expect("parse wasm int");
+        assert_eq!(got, expected, "Wasm32 Direct D-37 MIR parity mismatch");
+    }
 }
