@@ -1,0 +1,444 @@
+// Pure-Taut Runtime Formally Verified Mathematical & State-Machine Kernels (D-44).
+//
+// ZERO `unsafe` blocks. Every function in this module is:
+//   1. `@mem.no_heap` (zero heap allocations)
+//   2. Statically proved via `taut check` (L0Fast / L1-Z3) across `requires` / `ensures` / `invariant`
+//   3. Live machine-checked in Lean 4 (`scripts/audit_lean4_soundness.py` Gate 2c, 0 `sorryAx`).
+//
+// Called directly by `perceus_core.taut`, `bytes_core.taut`, `list_core.taut`, `buf_core.taut`,
+// `text_fmt_core.taut`, `simd_core.taut`, `weak_core.taut`, `chan_core.taut`, and `os_pal.taut`.
+
+import std.mem
+import std.verify
+
+// =========================================================================
+// 1. Perceus TautObj Layout, Allocation & FIP Reuse Verified Kernels
+// =========================================================================
+
+@mem.no_heap
+pub pure fn rt_nonneg_len(len Int) Int
+    ensures 0 <= result
+{
+    if len < 0 { 0 } else { len }
+}
+
+@mem.no_heap
+pub pure fn rt_alloc_cap_safe(len Int) Int
+    ensures 1 <= result
+    ensures len <= result
+{
+    if len < 1 { 1 } else { len }
+}
+
+@mem.no_heap
+pub pure fn rt_alloc_overflow_cap(len Int) Int
+    requires 0 <= len && len <= 1073741824
+    ensures 1 <= result && result == len + 1
+{
+    len + 1
+}
+
+@mem.no_heap
+pub pure fn rt_text_words_safe(byte_len Int) Int
+    requires byte_len <= 1073741824
+    ensures 1 <= result && result <= 134217730
+{
+    let bl = if byte_len < 0 { 0 } else { byte_len }
+    let w = (bl + 8) / 8
+    if w < 1 { 1 } else { w }
+}
+
+@mem.no_heap
+pub pure fn rt_cstruct_words_safe(byte_size Int) Int
+    requires byte_size <= 1073741824
+    ensures 1 <= result && result <= 134217729
+{
+    let bs = if byte_size < 0 { 0 } else { byte_size }
+    let w = (bs + 7) / 8
+    if w < 1 { 1 } else { w }
+}
+
+@mem.no_heap
+pub pure fn rt_obj_field_offset(idx Int) Int
+    requires 0 <= idx && idx <= 268435456
+    ensures 40 <= result && result == 40 + idx * 8
+{
+    40 + idx * 8
+}
+
+@mem.no_heap
+pub pure fn rt_slot_word_idx(idx Int) Int
+    requires 0 <= idx
+    ensures 0 <= result && result * 64 <= idx
+{
+    idx / 64
+}
+
+@mem.no_heap
+pub pure fn rt_slot_bit_idx(idx Int) Int
+    requires 0 <= idx
+    ensures 0 <= result && result <= 63
+{
+    idx & 63
+}
+
+@mem.no_heap
+pub pure fn rt_fip_reuse_eligible(
+    is_uniq Bool,
+    cap Int,
+    req_len Int,
+    cur_tag Int,
+    cur_mask Int
+) Bool
+    ensures result => (is_uniq && cap >= req_len && cur_tag != 11 && cur_tag != 12 && cur_mask != -2)
+{
+    is_uniq && cap >= req_len && cur_tag != 11 && cur_tag != 12 && cur_mask != -2
+}
+
+@mem.no_heap
+pub pure fn rt_list_pad_bytes_for_tag(tag Int) Int
+    ensures result == 0 || result == 24
+{
+    if tag == 17 || tag == 18 || tag == 21 { 24 } else { 0 }
+}
+
+// =========================================================================
+// 2. Bytes, BytesSlice & Text Slicing / Endian Verified Kernels
+// =========================================================================
+
+@mem.no_heap
+pub pure fn rt_bytes_words(n Int, extra Int) Int
+    requires 0 <= extra && extra <= 8
+    ensures 1 <= result
+{
+    let s = if n < 0 { 0 } else if n > 1073741824 { 1073741824 } else { n }
+    let w = (s + extra + 7) / 8
+    if w < 1 { 1 } else { w }
+}
+
+@mem.no_heap
+pub pure fn rt_next_bytes_cap(cap_bytes Int, min_needed Int) Int
+    ensures 16 <= result
+    ensures (min_needed <= 1073741824) => min_needed <= result
+{
+    let target = if min_needed < 16 { 16 } else if min_needed > 1073741824 { 1073741824 } else { min_needed }
+    var c = if cap_bytes < 16 { 16 } else if cap_bytes > 1073741824 { 1073741824 } else { cap_bytes }
+    while c < target
+        invariant 16 <= c && c <= 1073741824
+    {
+        if c >= 536870912 {
+            c = target
+        } else {
+            c = c * 2
+        }
+    }
+    if min_needed > 1073741824 { min_needed } else { c }
+}
+
+@mem.no_heap
+pub pure fn rt_clamp_start(n Int, start Int) Int
+    ensures (n >= 0) => (0 <= result && result <= n)
+{
+    let nn = if n < 0 { 0 } else { n }
+    if start <= 0 { 0 } else if start >= nn { nn } else { start }
+}
+
+@mem.no_heap
+pub pure fn rt_clamp_end(n Int, st Int, end Int) Int
+    ensures (0 <= st && st <= n) => (st <= result && result <= n)
+{
+    let nn = if n < 0 { 0 } else { n }
+    let s0 = if st < 0 { 0 } else if st > nn { nn } else { st }
+    if end <= s0 { s0 } else if end >= nn { nn } else { end }
+}
+
+@mem.no_heap
+pub pure fn rt_slice_span_len(st Int, en Int) Int
+    requires 0 <= st && 0 <= en
+    ensures 0 <= result
+    ensures (en > st) => result == en - st
+{
+    if en > st { en - st } else { 0 }
+}
+
+@mem.no_heap
+pub pure fn rt_bytes_range_valid(blen Int, off Int, width Int) Bool
+    requires 1 <= width && width <= 8
+    ensures result => (0 <= off && off + width <= blen)
+{
+    off >= 0 && blen >= width && off <= blen - width
+}
+
+@mem.no_heap
+pub pure fn rt_pack_u16_le(b0 Int, b1 Int) Int
+    requires 0 <= b0 && b0 <= 255
+    requires 0 <= b1 && b1 <= 255
+    ensures (result & 255) == b0
+    ensures ((result >> 8) & 255) == b1
+{
+    b0 | (b1 << 8)
+}
+
+@mem.no_heap
+pub pure fn rt_pack_u16_be(b0 Int, b1 Int) Int
+    requires 0 <= b0 && b0 <= 255
+    requires 0 <= b1 && b1 <= 255
+    ensures ((result >> 8) & 255) == b0
+    ensures (result & 255) == b1
+{
+    (b0 << 8) | b1
+}
+
+@mem.no_heap
+pub pure fn rt_pack_u32_le(b0 Int, b1 Int, b2 Int, b3 Int) Int
+    requires 0 <= b0 && b0 <= 255
+    requires 0 <= b1 && b1 <= 255
+    requires 0 <= b2 && b2 <= 255
+    requires 0 <= b3 && b3 <= 255
+    ensures (result & 255) == b0
+    ensures ((result >> 8) & 255) == b1
+    ensures ((result >> 16) & 255) == b2
+    ensures ((result >> 24) & 255) == b3
+{
+    b0 | (b1 << 8) | (b2 << 16) | (b3 << 24)
+}
+
+@mem.no_heap
+pub pure fn rt_pack_u32_be(b0 Int, b1 Int, b2 Int, b3 Int) Int
+    requires 0 <= b0 && b0 <= 255
+    requires 0 <= b1 && b1 <= 255
+    requires 0 <= b2 && b2 <= 255
+    requires 0 <= b3 && b3 <= 255
+    ensures ((result >> 24) & 255) == b0
+    ensures ((result >> 16) & 255) == b1
+    ensures ((result >> 8) & 255) == b2
+    ensures (result & 255) == b3
+{
+    (b0 << 24) | (b1 << 16) | (b2 << 8) | b3
+}
+
+// =========================================================================
+// 3. List, Flat-List & Flat-POD-List Verified Kernels
+// =========================================================================
+
+@mem.no_heap
+pub pure fn rt_is_flat_tag(tag Int) Bool
+    ensures result == (tag == 17 || tag == 18 || tag == 19 || tag == 20 || tag == 21)
+{
+    tag == 17 || tag == 18 || tag == 19 || tag == 20 || tag == 21
+}
+
+@mem.no_heap
+pub pure fn rt_flat_pad_words(tag Int) Int
+    ensures result == 0 || result == 3
+{
+    if tag == 17 || tag == 18 || tag == 21 { 3 } else { 0 }
+}
+
+@mem.no_heap
+pub pure fn rt_flat_tag_for_stride(stride Int) Int
+    ensures 17 <= result && result <= 20
+{
+    if stride == 2 {
+        20
+    } else if stride == 4 {
+        19
+    } else if stride == 16 {
+        17
+    } else {
+        18
+    }
+}
+
+@mem.no_heap
+pub pure fn rt_flat_stride_positive(elem_bytes Int) Int
+    ensures 1 <= result
+{
+    if elem_bytes <= 0 { 8 } else { elem_bytes }
+}
+
+@mem.no_heap
+pub pure fn rt_next_list_cap(cur_cap Int, min_needed Int) Int
+    ensures 4 <= result
+    ensures (min_needed <= 268435456) => min_needed <= result
+{
+    let target = if min_needed < 4 { 4 } else if min_needed > 268435456 { 268435456 } else { min_needed }
+    var c = if cur_cap < 4 { 4 } else if cur_cap > 268435456 { 268435456 } else { cur_cap }
+    while c < target
+        invariant 4 <= c && c <= 268435456
+    {
+        if c >= 134217728 {
+            c = target
+        } else {
+            c = c * 2
+        }
+    }
+    if min_needed > 268435456 { min_needed } else { c }
+}
+
+@mem.no_heap
+pub pure fn rt_checked_alloc_bytes(hdr_bytes Int, count Int, elem_bytes Int) Int
+    ensures result == -1 || (hdr_bytes <= result && result <= 68719476736)
+{
+    if count < 0 || elem_bytes <= 0 || hdr_bytes < 0 || hdr_bytes > 1024 || elem_bytes > 65536 || count > 1048576 {
+        -1
+    } else {
+        let total = hdr_bytes + count * elem_bytes
+        if total > 68719476736 { -1 } else { total }
+    }
+}
+
+@mem.no_heap
+pub pure fn rt_list_f32_words(n Int) Int
+    requires 0 <= n && n <= 268435456
+    ensures 2 <= result && result <= 134217729
+{
+    let total_bytes = n * 4
+    let w = (total_bytes + 7) / 8
+    if w < 2 { 2 } else { w }
+}
+
+@mem.no_heap
+pub pure fn rt_list_shrink_target(old_len Int, old_cap Int) Int
+    requires 0 <= old_len && old_len <= 268435456
+    requires old_len <= old_cap && old_cap <= 268435456
+    ensures old_len <= result && result <= old_cap
+{
+    if old_cap > 32 && old_len * 4 < old_cap {
+        let half = old_cap / 2
+        if half < old_len { old_len } else { half }
+    } else {
+        old_cap
+    }
+}
+
+// =========================================================================
+// 4. Text Formatting, Radix, SIMD Lane & Protocol Verified Kernels
+// =========================================================================
+
+@mem.no_heap
+pub pure fn rt_radix_norm(radix Int) Int
+    ensures result == 2 || result == 8 || result == 10 || result == 16
+{
+    if radix == 2 || radix == 8 || radix == 10 || radix == 16 { radix } else { 10 }
+}
+
+@mem.no_heap
+pub pure fn rt_min_width_norm(min_width Int) Int
+    ensures 0 <= result && result <= 64
+{
+    if min_width < 0 { 0 } else if min_width > 64 { 64 } else { min_width }
+}
+
+@mem.no_heap
+pub pure fn rt_digit_ascii(d Int, uppercase Int) Int
+    requires 0 <= d && d <= 15
+    ensures (48 <= result && result <= 57) || (65 <= result && result <= 70) || (97 <= result && result <= 102)
+{
+    if d < 10 {
+        48 + d
+    } else if uppercase != 0 {
+        55 + d
+    } else {
+        87 + d
+    }
+}
+
+@mem.no_heap
+pub pure fn rt_fmt_prec_norm(prec Int) Int
+    ensures 0 <= result && result <= 18
+{
+    if prec < 0 { 0 } else if prec > 18 { 18 } else { prec }
+}
+
+@mem.no_heap
+pub pure fn rt_lane4_valid(lane Int) Bool
+    ensures result == (0 <= lane && lane <= 3)
+{
+    0 <= lane && lane <= 3
+}
+
+@mem.no_heap
+pub pure fn rt_lane8_valid(lane Int) Bool
+    ensures result == (0 <= lane && lane <= 7)
+{
+    0 <= lane && lane <= 7
+}
+
+@mem.no_heap
+pub pure fn rt_lane16_valid(lane Int) Bool
+    ensures result == (0 <= lane && lane <= 15)
+{
+    0 <= lane && lane <= 15
+}
+
+@mem.no_heap
+pub pure fn rt_mask16_bit_val(cond Bool, lane Int) Int
+    requires 0 <= lane && lane <= 15
+    ensures 0 <= result && result <= 32768
+{
+    if !cond {
+        0
+    } else if lane == 0 { 1 }
+    else if lane == 1 { 2 }
+    else if lane == 2 { 4 }
+    else if lane == 3 { 8 }
+    else if lane == 4 { 16 }
+    else if lane == 5 { 32 }
+    else if lane == 6 { 64 }
+    else if lane == 7 { 128 }
+    else if lane == 8 { 256 }
+    else if lane == 9 { 512 }
+    else if lane == 10 { 1024 }
+    else if lane == 11 { 2048 }
+    else if lane == 12 { 4096 }
+    else if lane == 13 { 8192 }
+    else if lane == 14 { 16384 }
+    else { 32768 }
+}
+
+@mem.no_heap
+pub pure fn rt_weak_bucket_index(target_hash Int) Int
+    ensures 0 <= result && result <= 1023
+{
+    target_hash & 1023
+}
+
+@mem.no_heap
+pub pure fn rt_chan_norm_cap(cap Int) Int
+    ensures 1 <= result && result <= 1073741824
+{
+    if cap < 1 { 1 } else if cap > 1073741824 { 1073741824 } else { cap }
+}
+
+@mem.no_heap
+pub pure fn rt_chan_select_idx(start Int, k Int, n Int) Int
+    requires 1 <= n && n <= 65536
+    requires 0 <= start && start < n
+    requires 0 <= k && k < n
+    ensures 0 <= result && result < n
+{
+    let sum = start + k
+    if sum >= n { sum - n } else { sum }
+}
+
+@mem.no_heap
+pub pure fn rt_chan_can_send_now(closed Int, cap Int, len Int) Bool
+    ensures result => (closed == 0 && (cap <= 0 || len < cap))
+{
+    closed == 0 && (cap <= 0 || len < cap)
+}
+
+@mem.no_heap
+pub pure fn rt_ipv4_pack_be(o0 Int, o1 Int, o2 Int, o3 Int) Int
+    requires 0 <= o0 && o0 <= 255
+    requires 0 <= o1 && o1 <= 255
+    requires 0 <= o2 && o2 <= 255
+    requires 0 <= o3 && o3 <= 255
+    ensures ((result >> 24) & 255) == o0
+    ensures ((result >> 16) & 255) == o1
+    ensures ((result >> 8) & 255) == o2
+    ensures (result & 255) == o3
+{
+    (o0 << 24) | (o1 << 16) | (o2 << 8) | o3
+}

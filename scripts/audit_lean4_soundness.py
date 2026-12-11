@@ -39,6 +39,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 PROOF_FILE = ROOT / "proofs" / "lean4" / "CoreTautSoundness.lean"
 RT_CORE_FILE = ROOT / "packages" / "taut-rt-core" / "rt_core.taut"
+RT_VERIFIED_MATH_FILE = ROOT / "packages" / "taut-rt" / "core" / "verified_math.taut"
 
 REQUIRED_THEOREMS = [
     "CoreTaut.env_split_lin_conservation",
@@ -159,8 +160,8 @@ def gate2_compiler_export(taut_bin: Path, lean_bin: str | None) -> tuple[bool, s
             return False, f"missing `{manifest_path}` after --export-lean4"
         manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
         obls = manifest.get("obligations", [])
-        if len(obls) < 31:
-            return False, f"expected >= 31 exported rt_core obligations, got {len(obls)}"
+        if len(obls) < 49:
+            return False, f"expected >= 49 exported rt_core obligations, got {len(obls)}"
         spec_path = out_dir / manifest["spec_file"]
         spec_code = strip_lean_comments(spec_path.read_text(encoding="utf-8"))
         for forbidden in (r"\bsorry\b", r"\badmit\b", r"^\s*axiom\b"):
@@ -198,6 +199,72 @@ def gate2_compiler_export(taut_bin: Path, lean_bin: str | None) -> tuple[bool, s
         if not ok:
             return False, f"compiler-exported rt_core axiom violation: {err}"
         return True, f"Gate2(live {len(obls)}/{len(obls)} rt_core compiler-exported)"
+
+
+def gate2c_verified_rt_math(taut_bin: Path, lean_bin: str | None) -> tuple[bool, str]:
+    if not RT_VERIFIED_MATH_FILE.is_file():
+        return False, f"missing `{RT_VERIFIED_MATH_FILE}`"
+    vm_src = RT_VERIFIED_MATH_FILE.read_text(encoding="utf-8")
+    if "unsafe {" in vm_src or "unsafe{" in vm_src:
+        return False, f"`{RT_VERIFIED_MATH_FILE}` must contain ZERO unsafe blocks"
+    env = dict(os.environ)
+    env["TAUT_NO_CACHE"] = "1"
+    env["TAUT_NO_DISK_CACHE"] = "1"
+    with tempfile.TemporaryDirectory(prefix="taut_lean4_rt_math_") as td:
+        td_path = Path(td)
+        standalone = td_path / "verified_math_standalone.taut"
+        standalone.write_text(vm_src, encoding="utf-8")
+        out_dir = td_path / "lean4"
+        exp = subprocess.run(
+            [str(taut_bin), "check", str(standalone), "--export-lean4", str(out_dir)],
+            cwd=ROOT,
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=120,
+        )
+        if exp.returncode != 0:
+            return False, f"taut check --export-lean4 failed on verified_math.taut:\n{exp.stdout}\n{exp.stderr}"
+        mf_path = out_dir / "lean4_manifest.json"
+        if not mf_path.is_file():
+            return False, f"missing `{mf_path}` for verified_math.taut"
+        mf = json.loads(mf_path.read_text(encoding="utf-8"))
+        obls = mf.get("obligations", [])
+        if len(obls) < 60:
+            return False, f"expected >= 60 verified_math obligations, got {len(obls)}"
+        spec_path = out_dir / mf["spec_file"]
+        spec_code = strip_lean_comments(spec_path.read_text(encoding="utf-8"))
+        for forbidden in (r"\bsorry\b", r"\badmit\b", r"^\s*axiom\b"):
+            if re.search(forbidden, spec_code, flags=re.MULTILINE):
+                return False, f"verified_math export contains forbidden `{forbidden}`"
+        vp = subprocess.run(
+            [str(taut_bin), "verify-proofs", str(out_dir), "--solver", "lean4"],
+            cwd=ROOT,
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=120,
+        )
+        if vp.returncode != 0:
+            return False, f"verify-proofs --solver lean4 failed on verified_math.taut:\n{vp.stdout}\n{vp.stderr}"
+        if not lean_bin:
+            return True, f"Gate2c(static {len(obls)}/{len(obls)} rt_math)"
+        spec_raw = spec_path.read_text(encoding="utf-8")
+        m_ns = re.search(r"^\s*namespace\s+([A-Za-z0-9_.]+)", spec_raw, flags=re.MULTILINE)
+        ns = m_ns.group(1) if m_ns else mf.get("module_name", "TautSpec")
+        thm_names = [f"{ns}.{o['lean_theorem_name']}" for o in obls]
+        audit_lean = out_dir / "AuditRtMathAxioms.lean"
+        audit_lean.write_text(
+            spec_raw + "\n" + "\n".join(f"#print axioms {t}" for t in thm_names) + "\n",
+            encoding="utf-8",
+        )
+        proc = subprocess.run([lean_bin, str(audit_lean)], capture_output=True, text=True, timeout=120)
+        if proc.returncode != 0:
+            return False, f"Lean 4 rejected verified_math.taut:\n{proc.stdout}\n{proc.stderr}"
+        ok, err = check_axioms_stdout(proc.stdout, thm_names)
+        if not ok:
+            return False, f"verified_math axiom violation: {err}"
+        return True, f"Gate2c(live {len(obls)}/{len(obls)} rt_math)"
 
 
 def gate2b_verifythis_loops(taut_bin: Path, lean_bin: str | None) -> tuple[bool, str]:
@@ -649,6 +716,12 @@ def main() -> int:
             print(f"FAIL [Gate 2b]: {msg2b}", file=sys.stderr)
             return 1
         summaries.append(msg2b)
+
+        ok2c, msg2c = gate2c_verified_rt_math(taut_bin, lean_bin)
+        if not ok2c:
+            print(f"FAIL [Gate 2c]: {msg2c}", file=sys.stderr)
+            return 1
+        summaries.append(msg2c)
 
         ok3, msg3 = gate3_live_conformance(taut_bin, lean_bin)
         if not ok3:

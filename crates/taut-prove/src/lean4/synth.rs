@@ -1342,7 +1342,7 @@ pub(super) fn synthesize_lean4_proof(
         collect_nonconst_muls_block(&f.body, &mut muls);
         if muls.is_empty() {
             return Some(format!(
-                "by\n  dsimp only [{}]\n  repeat (first | omega | split | decide)",
+                "by\n  dsimp only [{}]\n  try simp only [Bool.and_eq_true, Bool.or_eq_true, Bool.not_eq_true', decide_eq_true_eq, beq_iff_eq, bne_iff_ne, and_true, true_and] at *\n  repeat (first | omega | split | decide | (intro _h; exact _h) | trivial)",
                 fname
             ));
         } else if muls.len() == 1 {

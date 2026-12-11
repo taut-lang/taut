@@ -6,34 +6,8 @@ import std.mem
 
 @static_global var g_empty_cstr_nul Int = 0
 
-@mem.no_heap
-fn rt_bytes_words(n Int, extra Int) Int {
-    let s = if n < 0 { 0 } else { n }
-    let w = (s + extra + 7) / 8
-    if w < 1 { 1 } else { w }
-}
-
-@mem.no_heap
-fn rt_next_bytes_cap(cap_bytes Int, min_needed Int) Int {
-    var c = if cap_bytes < 16 { 16 } else { cap_bytes }
-    while c < min_needed {
-        if c >= 1073741824 {
-            return min_needed
-        }
-        c = c * 2
-    }
-    c
-}
-
-@mem.no_heap
-fn rt_clamp_start(n Int, start Int) Int {
-    if start <= 0 { 0 } else if start >= n { n } else { start }
-}
-
-@mem.no_heap
-fn rt_clamp_end(n Int, st Int, end Int) Int {
-    if end <= st { st } else if end >= n { n } else { end }
-}
+// Verified sizing, growth (`rt_bytes_words`, `rt_next_bytes_cap`), and slice clamping
+// (`rt_clamp_start`, `rt_clamp_end`) are supplied by `verified_math.taut` (60/60 Lean 4 proved).
 
 // --- Text Core Operations (5 exports) ---
 

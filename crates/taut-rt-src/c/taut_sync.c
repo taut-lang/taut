@@ -425,6 +425,7 @@ int64_t taut_atomic_swap(int64_t a, int64_t val, int64_t ord) {
 }
 #endif
 
+#ifndef TAUT_RT_PURE_TAUT_SYNC
 void taut_drop_mutex_handle(int64_t raw) {
     if (raw != 0) {
         pthread_mutex_t* mu = (pthread_mutex_t*)(uintptr_t)raw;
@@ -970,6 +971,24 @@ int64_t taut_chan_select_n_timeout(const int64_t* chans, int64_t n, int64_t time
     pthread_mutex_destroy(&sel_mu);
     return ret;
 }
+#else
+extern void taut_drop_mutex_handle(int64_t raw);
+extern int64_t taut_mutex_new(int64_t init_val, int64_t elem_is_rc);
+extern int64_t taut_mutex_lock(int64_t m);
+extern int64_t taut_mutex_unlock(int64_t m);
+extern int64_t taut_mutex_get(int64_t m);
+extern int64_t taut_mutex_set(int64_t m, int64_t val);
+extern void taut_drop_channel_handle(int64_t raw, int is_rc);
+extern int64_t taut_chan_new(int64_t elem_is_rc);
+extern int64_t taut_chan_bounded(int64_t cap, int64_t elem_is_rc);
+extern int64_t taut_chan_send(int64_t ch_ptr, int64_t val);
+extern int64_t taut_chan_try_send(int64_t ch_ptr, int64_t val);
+extern int64_t taut_chan_recv(int64_t ch_ptr);
+extern int64_t taut_chan_try_recv(int64_t ch_ptr);
+extern int64_t taut_chan_close(int64_t ch_ptr);
+extern int64_t taut_chan_select2_timeout(int64_t ch_a_ptr, int64_t ch_b_ptr, int64_t timeout_ms, int64_t* out_val);
+extern int64_t taut_chan_select_n_timeout(const int64_t* chans, int64_t n, int64_t timeout_ms, int64_t* out_val);
+#endif
 
 /* ===== Taut Unified M:N Async + P/M Detach Preemptive Work-Stealing Scheduler =====
  *
@@ -1363,6 +1382,7 @@ static void tn_sched_wake_async_task(TautTask* t) {
 }
 
 /* ===== Built-in Lazy AsyncBlockingPool (Offloads blocking libc/DNS/File I/O off M:N workers) ===== */
+#ifndef TAUT_RT_PURE_TAUT_SYNC
 #define TN_BLOCKING_MAX_THREADS 64
 #define TN_BLOCKING_Q_CAP       4096
 #define TN_BLOCKING_Q_MASK      (TN_BLOCKING_Q_CAP - 1)
@@ -1476,6 +1496,19 @@ static void tn_blocking_park_task(TautBlockingReq* req, TautTask* t) {
         tn_sched_wake_async_task(t);
     }
 }
+#else
+typedef struct TautBlockingReq TautBlockingReq;
+extern int64_t taut_sched_submit_blocking(int64_t (*fn)(int64_t), int64_t arg);
+extern int64_t taut_sched_blocking_is_done(int64_t req_ptr);
+extern int64_t taut_sched_blocking_take(int64_t req_ptr);
+extern void taut_sched_blocking_park_abi(int64_t req_ptr, int64_t task_ptr);
+void taut_sched_wake_async_task_abi(int64_t task_ptr) {
+    if (task_ptr != 0) tn_sched_wake_async_task((TautTask*)(uintptr_t)task_ptr);
+}
+static inline void tn_blocking_park_task(TautBlockingReq* req, TautTask* t) {
+    taut_sched_blocking_park_abi((int64_t)(uintptr_t)req, (int64_t)(uintptr_t)t);
+}
+#endif
 
 /* ===== Built-in Lazy Shared Netpoller + Timer Thread (kqueue / epoll / condvar timer wheel) ===== */
 static pthread_mutex_t g_poller_mu = PTHREAD_MUTEX_INITIALIZER;
@@ -2591,6 +2624,7 @@ static int taut_cond_timedwait_ns_impl(pthread_cond_t* cv, pthread_mutex_t* mu, 
 #endif
 }
 
+#ifndef TAUT_RT_PURE_TAUT_SYNC
 int64_t taut_condvar_new(void) {
     pthread_cond_t* cv = (pthread_cond_t*)malloc(sizeof(pthread_cond_t));
     if (!cv) return 0;
@@ -2797,6 +2831,96 @@ int64_t taut_atomic_notify(int64_t addr_raw, int64_t max_count) {
     pthread_mutex_unlock(&b->mu);
     return woken;
 }
+#else
+/* Thin cross-OS (POSIX + Win32) mutex/condvar/thread ABI hooks consumed by `packages/taut-rt/sync/`. */
+int64_t taut_os_mu_alloc(void) {
+    pthread_mutex_t* mu = (pthread_mutex_t*)malloc(sizeof(pthread_mutex_t));
+    if (!mu) return 0;
+    pthread_mutex_init(mu, NULL);
+    return (int64_t)(uintptr_t)mu;
+}
+void taut_os_mu_free(int64_t h) {
+    if (!h) return;
+    pthread_mutex_t* mu = (pthread_mutex_t*)(uintptr_t)h;
+    pthread_mutex_destroy(mu);
+    free(mu);
+}
+void taut_os_mu_lock(int64_t h) { if (h) pthread_mutex_lock((pthread_mutex_t*)(uintptr_t)h); }
+int64_t taut_os_mu_trylock(int64_t h) { return (h && pthread_mutex_trylock((pthread_mutex_t*)(uintptr_t)h) == 0) ? 1 : 0; }
+void taut_os_mu_unlock(int64_t h) { if (h) pthread_mutex_unlock((pthread_mutex_t*)(uintptr_t)h); }
+int64_t taut_os_cv_alloc(void) {
+    pthread_cond_t* cv = (pthread_cond_t*)malloc(sizeof(pthread_cond_t));
+    if (!cv) return 0;
+    pthread_cond_init(cv, NULL);
+    return (int64_t)(uintptr_t)cv;
+}
+void taut_os_cv_free(int64_t h) {
+    if (!h) return;
+    pthread_cond_t* cv = (pthread_cond_t*)(uintptr_t)h;
+    pthread_cond_destroy(cv);
+    free(cv);
+}
+void taut_os_cv_signal(int64_t h) { if (h) pthread_cond_signal((pthread_cond_t*)(uintptr_t)h); }
+void taut_os_cv_broadcast(int64_t h) { if (h) pthread_cond_broadcast((pthread_cond_t*)(uintptr_t)h); }
+void taut_os_cv_wait(int64_t cv, int64_t mu) { if (cv && mu) pthread_cond_wait((pthread_cond_t*)(uintptr_t)cv, (pthread_mutex_t*)(uintptr_t)mu); }
+int64_t taut_os_cv_timedwait_ns(int64_t cv, int64_t mu, int64_t ns) {
+    if (!cv || !mu) return 1;
+    return (int64_t)taut_cond_timedwait_ns_impl((pthread_cond_t*)(uintptr_t)cv, (pthread_mutex_t*)(uintptr_t)mu, ns);
+}
+int64_t taut_os_deadline_now_plus_ms(int64_t timeout_ms) {
+    if (timeout_ms < 0) timeout_ms = 0;
+#if defined(_WIN32)
+    return (int64_t)(GetTickCount64() + (ULONGLONG)timeout_ms);
+#else
+    struct timespec ts;
+    clock_gettime(CLOCK_REALTIME, &ts);
+    return (int64_t)ts.tv_sec * 1000LL + (int64_t)((ts.tv_nsec + 999999L) / 1000000L) + timeout_ms;
+#endif
+}
+int64_t taut_os_cv_timedwait_dl_ms(int64_t cv_h, int64_t mu_h, int64_t dl_ms) {
+    if (!cv_h || !mu_h) return 1;
+    pthread_cond_t* cv = (pthread_cond_t*)(uintptr_t)cv_h;
+    pthread_mutex_t* mu = (pthread_mutex_t*)(uintptr_t)mu_h;
+#if defined(_WIN32)
+    ULONGLONG now = GetTickCount64();
+    if (now >= (ULONGLONG)dl_ms) return 1;
+    BOOL ok = SleepConditionVariableSRW(cv, mu, (DWORD)((ULONGLONG)dl_ms - now), 0);
+    return (!ok && GetLastError() == ERROR_TIMEOUT) ? 1 : 0;
+#else
+    struct timespec abs_dl;
+    abs_dl.tv_sec = (time_t)(dl_ms / 1000LL);
+    abs_dl.tv_nsec = (long)((dl_ms % 1000LL) * 1000000L);
+    return (pthread_cond_timedwait(cv, mu, &abs_dl) == ETIMEDOUT) ? 1 : 0;
+#endif
+}
+typedef struct { int64_t (*fn)(int64_t); int64_t arg; } TautOsDetachArg;
+static void* taut_os_detach_trampoline(void* p) {
+    TautOsDetachArg* a = (TautOsDetachArg*)p;
+    int64_t (*fn)(int64_t) = a->fn; int64_t arg = a->arg;
+    free(a);
+    if (fn) (void)fn(arg);
+    return NULL;
+}
+int64_t taut_os_spawn_detached_abi(int64_t fn_ptr, int64_t arg) {
+    TautOsDetachArg* a = (TautOsDetachArg*)malloc(sizeof(TautOsDetachArg));
+    if (!a) return 0;
+    a->fn = (int64_t (*)(int64_t))(uintptr_t)fn_ptr; a->arg = arg;
+    pthread_t th;
+    if (pthread_create(&th, NULL, taut_os_detach_trampoline, a) != 0) { free(a); return 0; }
+    pthread_detach(th);
+    return 1;
+}
+void taut_os_yield_abi(void) { sched_yield(); }
+extern int64_t taut_condvar_new(void);
+extern int64_t taut_condvar_free(int64_t handle);
+extern int64_t taut_condvar_wait(int64_t handle, int64_t mutex_obj);
+extern int64_t taut_condvar_wait_timeout_ns(int64_t handle, int64_t mutex_obj, int64_t timeout_ns);
+extern int64_t taut_condvar_notify_one(int64_t handle);
+extern int64_t taut_condvar_notify_all(int64_t handle);
+extern int64_t taut_atomic_wait32(int64_t addr_raw, int64_t expected, int64_t timeout_ns);
+extern int64_t taut_atomic_wait64(int64_t addr_raw, int64_t expected, int64_t timeout_ns);
+extern int64_t taut_atomic_notify(int64_t addr_raw, int64_t max_count);
+#endif
 
 #if defined(_MSC_VER) && !defined(__clang__)
 static inline uint64_t taut_rmw_apply(uint64_t cur, int64_t op, uint64_t rhs) {

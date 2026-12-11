@@ -33,8 +33,46 @@ RT_PAL_DIR = ROOT / "packages" / "taut-rt"
 RT_PAL_ENTRY = RT_PAL_DIR / "rt_pal.taut"
 RT_CORE_ABI_DIR = RT_PAL_DIR / "core"
 RT_CORE_ABI_ENTRY = RT_CORE_ABI_DIR / "rt_core_abi.taut"
+RT_SYNC_ABI_DIR = RT_PAL_DIR / "sync"
+RT_SYNC_ABI_ENTRY = RT_SYNC_ABI_DIR / "rt_sync_abi.taut"
 IR_DIR = ROOT / "crates" / "taut-rt-src" / "ir"
 OUT_CORE_ABI_LL = IR_DIR / "taut_rt_core_abi.ll"
+OUT_SYNC_ABI_LL = IR_DIR / "taut_rt_sync_abi.ll"
+
+REQUIRED_SYNC_ABI_EXPORTS = [
+    # Mutex + Bounded/Unbounded MPMC Channel + Fair 2-Way & N-Way Select (16 exports, D-44 Phase 8a)
+    "taut_drop_mutex_handle",
+    "taut_mutex_new",
+    "taut_mutex_lock",
+    "taut_mutex_unlock",
+    "taut_mutex_get",
+    "taut_mutex_set",
+    "taut_drop_channel_handle",
+    "taut_chan_new",
+    "taut_chan_bounded",
+    "taut_chan_send",
+    "taut_chan_try_send",
+    "taut_chan_recv",
+    "taut_chan_try_recv",
+    "taut_chan_close",
+    "taut_chan_select2_timeout",
+    "taut_chan_select_n_timeout",
+    # Condvar (ns timeout) + 64-Bucket Sharded Futex wait32/wait64/notify (9 exports, D-44 Phase 8a)
+    "taut_condvar_new",
+    "taut_condvar_free",
+    "taut_condvar_wait",
+    "taut_condvar_wait_timeout_ns",
+    "taut_condvar_notify_one",
+    "taut_condvar_notify_all",
+    "taut_atomic_wait32",
+    "taut_atomic_wait64",
+    "taut_atomic_notify",
+    # Lazy AsyncBlockingPool worker queue & coroutine parking (4 exports, D-44 Phase 8a)
+    "taut_sched_submit_blocking",
+    "taut_sched_blocking_is_done",
+    "taut_sched_blocking_take",
+    "taut_sched_blocking_park_abi",
+]
 
 TARGETS = [
     ("macos-arm64", IR_DIR / "taut_rt_pal_darwin.ll", "darwin"),
@@ -259,6 +297,22 @@ REQUIRED_CORE_ABI_EXPORTS = [
     "taut_rt_print_bool",
     "taut_rt_print_int_part",
     "taut_rt_print_bool_part",
+    # Phase 7 (D-44): Zero-libc Float/F32 decimal formatters, Weak Registry, CoW-Clone, Drop-Registry, Make-Shared & Async Poll (15 exports)
+    "taut_float_to_text",
+    "taut_f32_to_text",
+    "taut_weak_invalidate_target",
+    "taut_weak_release_cb",
+    "taut_weak_retain_cb",
+    "taut_weak_new",
+    "taut_weak_upgrade",
+    "taut_weak_is_alive",
+    "taut_rc_cow_clone_slow_abi",
+    "taut_rc_register_drop",
+    "taut_rc_lookup_drop_abi",
+    "taut_rc_make_shared_children_abi",
+    "taut_async_yield_poll",
+    "taut_async_yield_poll_ptr_abi",
+    "taut_async_poll_frame",
 ]
 
 REQUIRED_EXPORTS = [
@@ -322,6 +376,21 @@ REQUIRED_EXPORTS = [
     "taut_sys_fs_errno_kind",
     "taut_sys_read_line",
     "taut_sys_is_eof",
+    # Direct OS fd & POSIX *at capability PAL (14 exports, D-44 Phase 8b)
+    "taut_sys_fs_last_errno",
+    "taut_sys_fs_set_errno_abi",
+    "taut_sys_fs_close_fd",
+    "taut_sys_fs_read_fd",
+    "taut_sys_fs_write_fd",
+    "taut_sys_fs_lseek_fd",
+    "taut_sys_fs_symlinkat",
+    "taut_sys_fs_readlinkat",
+    "taut_sys_fs_linkat",
+    "taut_sys_fs_unlinkat",
+    "taut_sys_fs_mkdirat",
+    "taut_sys_fs_renameat",
+    "taut_sys_fs_utimensat",
+    "taut_sys_fs_ftruncate",
 ]
 
 FORBIDDEN_CLOCK_CALLS = (
@@ -533,6 +602,25 @@ def main() -> int:
     taut = find_taut_bin(args.taut_bin)
     pal_sha256 = compute_dir_sha256(RT_PAL_DIR)
     core_sha256 = compute_dir_sha256(RT_CORE_ABI_DIR)
+    sync_sha256 = compute_dir_sha256(RT_SYNC_ABI_DIR)
+
+    # Fail-closed formal verification & unsafe minimization invariants on packages/taut-rt/
+    vm_src = (RT_CORE_ABI_DIR / "verified_math.taut").read_text(encoding="utf-8")
+    if "unsafe {" in vm_src or "unsafe{" in vm_src:
+        print("FAIL-CLOSED: packages/taut-rt/core/verified_math.taut must contain ZERO unsafe blocks", file=sys.stderr)
+        return 1
+    contract_clauses = 0
+    for tf in RT_PAL_DIR.rglob("*.taut"):
+        for ln in tf.read_text(encoding="utf-8").splitlines():
+            s = ln.strip()
+            if s.startswith(("requires ", "ensures ", "invariant ")):
+                contract_clauses += 1
+    if contract_clauses < 100:
+        print(
+            f"FAIL-CLOSED: packages/taut-rt/ formal contract ratchet requires >= 100 clauses, found {contract_clauses}",
+            file=sys.stderr,
+        )
+        return 1
     env = os.environ.copy()
     env["TAUT_NO_CACHE"] = "1"
     env["TAUT_NO_DISK_CACHE"] = "1"
@@ -621,11 +709,52 @@ def main() -> int:
             OUT_CORE_ABI_LL.write_text(clean_core_ir, encoding="utf-8")
             print(f"Generated {OUT_CORE_ABI_LL.relative_to(ROOT)} ({len(clean_core_ir)}B, {len(REQUIRED_CORE_ABI_EXPORTS)} exports, sha256={core_sha256[:12]})")
 
+        # Generate target-neutral Pure-Taut Sync ABI IR (Mutex + Channel + Select + Condvar + Futex + AsyncBlockingPool)
+        chk_sync = subprocess.run(
+            [str(taut), "check", "--target", "linux-x86_64", str(RT_SYNC_ABI_ENTRY)],
+            cwd=ROOT, env=env, text=True, capture_output=True,
+        )
+        if chk_sync.returncode != 0:
+            print(f"FAIL: taut check packages/taut-rt/sync/rt_sync_abi.taut:\n{chk_sync.stdout}\n{chk_sync.stderr}", file=sys.stderr)
+            return 1
+        raw_sync_ll = Path(td) / "sync_abi.ll"
+        tmp_sync_o = Path(td) / "sync_abi.o"
+        bld_sync = subprocess.run(
+            [
+                str(taut), "build", str(RT_SYNC_ABI_ENTRY),
+                "--target", "linux-x86_64", "--opt", "O2", "--unchecked-overflow", "--lib", "obj",
+                "--emit-llvm", str(raw_sync_ll), "-o", str(tmp_sync_o),
+            ],
+            cwd=ROOT, env=env, text=True, capture_output=True,
+        )
+        if bld_sync.returncode != 0:
+            print(f"FAIL: taut build packages/taut-rt/sync/rt_sync_abi.taut:\n{bld_sync.stdout}\n{bld_sync.stderr}", file=sys.stderr)
+            return 1
+        clean_sync_ir = sanitize_ir_module(
+            raw_sync_ll.read_text(encoding="utf-8"),
+            "target-neutral",
+            sync_sha256,
+            REQUIRED_SYNC_ABI_EXPORTS,
+            "packages/taut-rt/sync/",
+            check_clock_no_heap=False,
+        )
+        if args.check:
+            if not OUT_SYNC_ABI_LL.is_file() or OUT_SYNC_ABI_LL.read_text(encoding="utf-8") != clean_sync_ir:
+                print(
+                    f"DRIFT: `{OUT_SYNC_ABI_LL}` is out of sync with `packages/taut-rt/sync/`; run `python3 scripts/gen_rt_pal.py`",
+                    file=sys.stderr,
+                )
+                return 1
+        else:
+            OUT_SYNC_ABI_LL.write_text(clean_sync_ir, encoding="utf-8")
+            print(f"Generated {OUT_SYNC_ABI_LL.relative_to(ROOT)} ({len(clean_sync_ir)}B, {len(REQUIRED_SYNC_ABI_EXPORTS)} exports, sha256={sync_sha256[:12]})")
+
     if args.check:
         print(
             f"Pure-Taut Runtime Drift Check PASS: 3 OS PAL x {len(REQUIRED_EXPORTS)} exports + "
-            f"Core ABI x {len(REQUIRED_CORE_ABI_EXPORTS)} exports "
-            f"(pal={pal_sha256[:12]}, core={core_sha256[:12]})"
+            f"Core ABI x {len(REQUIRED_CORE_ABI_EXPORTS)} exports + "
+            f"Sync ABI x {len(REQUIRED_SYNC_ABI_EXPORTS)} exports | contracts={contract_clauses} "
+            f"(pal={pal_sha256[:12]}, core={core_sha256[:12]}, sync={sync_sha256[:12]})"
         )
     return 0
 

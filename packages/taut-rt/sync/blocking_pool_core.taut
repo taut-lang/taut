@@ -1,0 +1,186 @@
+// Pure-Taut Lazy AsyncBlockingPool Runtime Core (D-44 Phase 8a).
+// Replaces 114 lines of C11 in `taut_sync.c` (`taut_sched_submit_blocking`,
+// `taut_sched_blocking_is_done`, `taut_sched_blocking_take`, `taut_sched_blocking_park_abi`).
+
+import std.ffi
+import std.mem
+
+// BlockingReq layout (48 bytes):
+//   +0:  fn_ptr (int64_t (*)(int64_t))
+//   +8:  arg
+//   +16: result
+//   +24: mu (os mutex handle)
+//   +32: done (0 or 1)
+//   +40: waker (TautTask* as Int)
+const BR_OFF_FN Int = 0
+const BR_OFF_ARG Int = 8
+const BR_OFF_RES Int = 16
+const BR_OFF_MU Int = 24
+const BR_OFF_DONE Int = 32
+const BR_OFF_WAKER Int = 40
+const BR_SIZE Int = 48
+
+const BLK_MAX_THREADS Int = 64
+const BLK_Q_CAP Int = 4096
+
+@static_global var g_blk_init Int = 0
+@static_global var g_blk_mu Int = 0
+@static_global var g_blk_cv Int = 0
+@static_global var g_blk_q_ptr Int = 0
+@static_global var g_blk_head Int = 0
+@static_global var g_blk_tail Int = 0
+@static_global var g_blk_count Int = 0
+@static_global var g_blk_threads Int = 0
+@static_global var g_blk_idle Int = 0
+
+@mem.no_heap
+fn rt_blk_ensure_init() {
+    if unsafe { atomic_load_raw(static_addr(g_blk_init), 1) } == 2 {
+        return
+    }
+    if unsafe { atomic_cas_raw(static_addr(g_blk_init), 0, 1, 3, 1) } {
+        let mu = unsafe { taut_os_mu_alloc() }
+        let cv = unsafe { taut_os_cv_alloc() }
+        let q = unsafe { calloc(BLK_Q_CAP as USize, 8 as USize) as Int }
+        unsafe {
+            g_blk_mu = mu
+            g_blk_cv = cv
+            g_blk_q_ptr = q
+            atomic_store_raw(static_addr(g_blk_init), 2, 2)
+        }
+        return
+    }
+    while unsafe { atomic_load_raw(static_addr(g_blk_init), 1) } != 2 {
+        unsafe { taut_os_yield_abi() }
+    }
+}
+
+@mem.no_heap
+pub fn rt_blocking_worker_loop(unused_arg Int) Int {
+    let mu = unsafe { g_blk_mu }
+    let cv = unsafe { g_blk_cv }
+    let q = unsafe { g_blk_q_ptr }
+    while true {
+        unsafe { taut_os_mu_lock(mu) }
+        while unsafe { g_blk_count } == 0 {
+            unsafe {
+                g_blk_idle = g_blk_idle + 1
+                taut_os_cv_wait(cv, mu)
+                g_blk_idle = g_blk_idle - 1
+            }
+        }
+        let head = unsafe { g_blk_head }
+        let req = s_rd(q + head * 8)
+        let clamped_h = if head < 0 { 0 } else if head > 4095 { 4095 } else { head }
+        unsafe {
+            g_blk_head = sync_blk_q_next(clamped_h)
+            g_blk_count = g_blk_count - 1
+            taut_os_mu_unlock(mu)
+        }
+        let fn_ptr = s_rd(req + BR_OFF_FN)
+        let arg = s_rd(req + BR_OFF_ARG)
+        let res = if fn_ptr != 0 {
+            unsafe { c_call_ptr(fn_ptr as Ptr[CVoid], arg) }
+        } else {
+            0
+        }
+        let rmu = s_rd(req + BR_OFF_MU)
+        unsafe { taut_os_mu_lock(rmu) }
+        s_wr(req + BR_OFF_RES, res)
+        s_wr(req + BR_OFF_DONE, 1)
+        let to_wake = s_rd(req + BR_OFF_WAKER)
+        s_wr(req + BR_OFF_WAKER, 0)
+        unsafe { taut_os_mu_unlock(rmu) }
+        if to_wake != 0 {
+            unsafe { taut_sched_wake_async_task_abi(to_wake) }
+        }
+    }
+    0
+}
+
+@mem.no_heap
+@ffi.export("taut_sched_submit_blocking")
+pub fn rt_sched_submit_blocking(fn_ptr Int, arg Int) Int {
+    rt_blk_ensure_init()
+    let req = unsafe { calloc(1 as USize, BR_SIZE as USize) as Int }
+    s_wr(req + BR_OFF_FN, fn_ptr)
+    s_wr(req + BR_OFF_ARG, arg)
+    s_wr(req + BR_OFF_MU, unsafe { taut_os_mu_alloc() })
+
+    let mu = unsafe { g_blk_mu }
+    let cv = unsafe { g_blk_cv }
+    let q = unsafe { g_blk_q_ptr }
+    unsafe { taut_os_mu_lock(mu) }
+    while unsafe { g_blk_count } >= BLK_Q_CAP {
+        unsafe {
+            taut_os_mu_unlock(mu)
+            taut_os_yield_abi()
+            taut_os_mu_lock(mu)
+        }
+    }
+    let tail = unsafe { g_blk_tail }
+    s_wr(q + tail * 8, req)
+    let clamped_t = if tail < 0 { 0 } else if tail > 4095 { 4095 } else { tail }
+    unsafe {
+        g_blk_tail = sync_blk_q_next(clamped_t)
+        g_blk_count = g_blk_count + 1
+    }
+    if unsafe { g_blk_idle } == 0 && unsafe { g_blk_threads } < BLK_MAX_THREADS {
+        let entry = unsafe { c_fn_ptr(rt_blocking_worker_loop) as Int }
+        if unsafe { taut_os_spawn_detached_abi(entry, 0) } != 0 {
+            unsafe { g_blk_threads = g_blk_threads + 1 }
+        }
+    }
+    unsafe {
+        taut_os_cv_signal(cv)
+        taut_os_mu_unlock(mu)
+    }
+    req
+}
+
+@mem.no_heap
+@ffi.export("taut_sched_blocking_is_done")
+pub fn rt_sched_blocking_is_done(req_ptr Int) Int {
+    if req_ptr == 0 { return 1 }
+    let rmu = s_rd(req_ptr + BR_OFF_MU)
+    unsafe { taut_os_mu_lock(rmu) }
+    let d = s_rd(req_ptr + BR_OFF_DONE)
+    unsafe { taut_os_mu_unlock(rmu) }
+    d
+}
+
+@mem.no_heap
+@ffi.export("taut_sched_blocking_take")
+pub fn rt_sched_blocking_take(req_ptr Int) Int {
+    if req_ptr == 0 { return 0 }
+    let rmu = s_rd(req_ptr + BR_OFF_MU)
+    unsafe { taut_os_mu_lock(rmu) }
+    let res = s_rd(req_ptr + BR_OFF_RES)
+    unsafe {
+        taut_os_mu_unlock(rmu)
+        taut_os_mu_free(rmu)
+        free(req_ptr as MutPtr[UInt8])
+    }
+    res
+}
+
+@mem.no_heap
+@ffi.export("taut_sched_blocking_park_abi")
+pub fn rt_sched_blocking_park_abi(req_ptr Int, task_ptr Int) {
+    if req_ptr == 0 {
+        unsafe { taut_sched_wake_async_task_abi(task_ptr) }
+        return
+    }
+    let rmu = s_rd(req_ptr + BR_OFF_MU)
+    var already_done = false
+    unsafe { taut_os_mu_lock(rmu) }
+    if s_rd(req_ptr + BR_OFF_DONE) != 0 {
+        already_done = true
+    } else {
+        s_wr(req_ptr + BR_OFF_WAKER, task_ptr)
+    }
+    unsafe { taut_os_mu_unlock(rmu) }
+    if already_done {
+        unsafe { taut_sched_wake_async_task_abi(task_ptr) }
+    }
+}

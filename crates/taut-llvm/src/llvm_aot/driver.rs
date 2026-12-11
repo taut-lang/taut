@@ -538,9 +538,13 @@ pub fn compile_with_options(
         && !is_wasm_target
         && !is_cross_os_bundle;
     let use_pure_taut_pal = use_pure_taut_core && (uses_sys_core || uses_os || uses_net);
+    let use_pure_taut_sync = use_pure_taut_core && uses_sync;
     let mut pure_taut_rt_irs: Vec<(&'static str, &'static str)> = Vec::new();
     if use_pure_taut_core {
         pure_taut_rt_irs.push(("core_abi", taut_rt_src::RT_CORE_ABI_LLVM_IR_SRC));
+    }
+    if use_pure_taut_sync {
+        pure_taut_rt_irs.push(("sync_abi", taut_rt_src::RT_SYNC_ABI_LLVM_IR_SRC));
     }
     if use_pure_taut_pal {
         if apple_target {
@@ -572,6 +576,9 @@ pub fn compile_with_options(
     } else {
         if use_pure_taut_core {
             rt_c.push_str("#define TAUT_RT_PURE_TAUT_CORE 1\n");
+        }
+        if use_pure_taut_sync {
+            rt_c.push_str("#define TAUT_RT_PURE_TAUT_SYNC 1\n");
         }
         if use_pure_taut_pal {
             rt_c.push_str("#define TAUT_RT_PURE_TAUT_PAL 1\n");

@@ -367,6 +367,146 @@ fn test_pure_taut_pal_full_surface_and_concurrency() {
     let probe_b = Bytes.from_text("0123456789abcdef")
     assert probe_b.cmpeq_mask16(0, 97) == 1024
     unsafe { atomic_fence(4) }
+
+    // 12. Pure-Taut Phases 7 & 8 (D-44): Zero-libc Float/F32 formatting, Mutex, Bounded/Unbounded Channel,
+    //     Fair 2-way & N-way Select, Condvar timeout/wake, and POSIX fd/*at syscalls (all live=0 under TSan!)
+    assert (3.25).to_text() == "3.25"
+    assert (0.0).to_text() == "0"
+    assert (-42.5).to_text() == "-42.5"
+    assert (2.5f32).to_text() == "2.5"
+
+    // Mutex[Int] & Mutex[Text] across 2 threads
+    let mu_int = Mutex.new(0)
+    let mu_txt = Mutex.new("seed")
+    let mh1 = sync.spawn(|| {
+        var i = 0
+        while i < 200 {
+            mu_int.lock()
+            mu_int.set(mu_int.get() + 1)
+            mu_int.unlock()
+            i += 1
+        }
+        mu_txt.lock()
+        mu_txt.set(mu_txt.get() ++ "-A")
+        mu_txt.unlock()
+        1
+    })
+    let mh2 = sync.spawn(|| {
+        var i = 0
+        while i < 200 {
+            mu_int.lock()
+            mu_int.set(mu_int.get() + 1)
+            mu_int.unlock()
+            i += 1
+        }
+        mu_txt.lock()
+        mu_txt.set(mu_txt.get() ++ "-B")
+        mu_txt.unlock()
+        1
+    })
+    assert sync.join(mh1) + sync.join(mh2) == 2
+    mu_int.lock()
+    assert mu_int.get() == 400
+    mu_int.unlock()
+    mu_txt.lock()
+    assert len(mu_txt.get()) == 8
+    mu_txt.unlock()
+
+    // Bounded MPMC Channel[Int] + Unbounded Channel[Text] + select2 + select_n
+    let bch = Channel.bounded[Int](4)
+    let bprod = sync.spawn(|| {
+        var i = 1
+        while i <= 40 {
+            assert bch.send(i)
+            i += 1
+        }
+        bch.close()
+        1
+    })
+    var bsum = 0
+    while true {
+        match bch.recv() {
+            Some(v) => { bsum += v }
+            None => { break }
+        }
+    }
+    assert sync.join(bprod) == 1
+    assert bsum == 820
+
+    let ch_a = Channel.new[Text]()
+    let ch_b = Channel.new[Text]()
+    assert ch_b.try_send("from-b")
+    match sync.select2_recv_timeout(ch_a, ch_b, 50) {
+        Some(Err(v)) => { assert v == "from-b" }
+        _ => { assert false }
+    }
+    assert ch_a.try_send("from-a")
+    match sync.select_recv_any_timeout([ch_a, ch_b], 50) {
+        Some(ev) => { assert ev.index == 0 && ev.value == "from-a" }
+        None => { assert false }
+    }
+    ch_a.close()
+    ch_b.close()
+
+    // Condvar timeout + cross-thread notify
+    let cv_mu = Mutex.new(0)
+    let cv = sync.Condvar.new()
+    cv_mu.lock()
+    assert !cv.wait_timeout_ns(cv_mu, 1000000)
+    cv_mu.unlock()
+    let cv_t = sync.spawn(|| {
+        sync.sleep_ms(10)
+        cv_mu.lock()
+        cv_mu.set(1)
+        cv.notify_one()
+        cv_mu.unlock()
+        1
+    })
+    cv_mu.lock()
+    while cv_mu.get() == 0 {
+        discard cv.wait_timeout_ns(cv_mu, 500000000)
+    }
+    assert cv_mu.get() == 1
+    cv_mu.unlock()
+    assert sync.join(cv_t) == 1
+    cv.close()
+
+    // Direct OS fd & POSIX *at syscalls (Pure-Taut Phase 8b)
+    let fd_path = sub ++ "/fd_probe.bin"
+    match fs.openat(fs.AT_FDCWD, fd_path, fs.O_RDWR | fs.O_CREAT | fs.O_TRUNC, 420) {
+        Ok(fd) => {
+            match fs.write_fd(fd, Bytes.from_text("abcdef0123")) {
+                Ok(n) => { assert n == 10 }
+                Err(_) => { assert false }
+            }
+            match fs.ftruncate(fd, 6) {
+                Ok(_) => { assert true }
+                Err(_) => { assert false }
+            }
+            match fs.lseek_fd(fd, 2, 0) {
+                Ok(pos) => { assert pos == 2 }
+                Err(_) => { assert false }
+            }
+            match fs.read_fd(fd, 16) {
+                Ok(rb) => { assert rb.to_text() == "cdef" }
+                Err(_) => { assert false }
+            }
+            match fs.close_fd(fd) {
+                Ok(_) => { assert true }
+                Err(_) => { assert false }
+            }
+        }
+        Err(_) => { assert false }
+    }
+    let fd_path2 = sub ++ "/fd_probe_renamed.bin"
+    match fs.renameat(fs.AT_FDCWD, fd_path, fs.AT_FDCWD, fd_path2) {
+        Ok(_) => { assert true }
+        Err(_) => { assert false }
+    }
+    match fs.unlinkat(fs.AT_FDCWD, fd_path2, 0) {
+        Ok(_) => { assert true }
+        Err(_) => { assert false }
+    }
 }
 """
 
@@ -500,14 +640,17 @@ def main() -> int:
     with tempfile.TemporaryDirectory(prefix="taut_audit_pal_") as td_str:
         td = Path(td_str)
 
-        # 2. Cross-compile all 6 OS x Arch targets cleanly with clang (PAL + target-neutral Core ABI = 12/12 .o)
+        # 2. Cross-compile all 6 OS x Arch targets cleanly with clang (PAL + Core ABI + Sync ABI = 18/18 .o)
         core_abi_ll = IR_DIR / "taut_rt_core_abi.ll"
+        sync_abi_ll = IR_DIR / "taut_rt_sync_abi.ll"
         for triple, os_tag in CROSS_TARGETS:
             ll_path = IR_DIR / f"taut_rt_pal_{os_tag}.ll"
             obj_path = td / f"pal_{triple}.o"
             run(["clang", "-O2", "-c", "-Wno-override-module", "-target", triple, str(ll_path), "-o", str(obj_path)], base_env, f"clang -c pal {triple}")
             core_obj = td / f"core_{triple}.o"
             run(["clang", "-O2", "-c", "-Wno-override-module", "-target", triple, str(core_abi_ll), "-o", str(core_obj)], base_env, f"clang -c core {triple}")
+            sync_obj = td / f"sync_{triple}.o"
+            run(["clang", "-O2", "-c", "-Wno-override-module", "-target", triple, str(sync_abi_ll), "-o", str(sync_obj)], base_env, f"clang -c sync {triple}")
 
         # 3. Full functional & concurrency test across Pure-Taut PAL, Legacy C11 PAL, ASan+UBSan, and TSan
         test_file = td / "pal_full_test.taut"
@@ -567,8 +710,8 @@ def main() -> int:
             )
 
         print(
-            f"Pure-Taut PAL Audit PASS: 3 OS x 56 exports + 204 Core ABI exports (260 total, zero drift) | 12/12 cross-arch .o OK | "
-            f"AOT+4T-CAS+AtomicInt+Bytes+Cell+List+TautBuf+Bitops+Fmt+Async+GpuHost+Simd+F16+ParseFloat parity=OK | sanitizers={san_runs}/2 (ASan+UBSan+TSan, live=0) | "
+            f"Pure-Taut PAL Audit PASS: 3 OS x 70 exports + 219 Core ABI + 29 Sync ABI (318 total, zero drift) | 18/18 cross-arch .o OK | "
+            f"AOT+4T-CAS+AtomicInt+Mutex+Channel+Select+Condvar+PosixFd+Bytes+Cell+List+TautBuf+Bitops+Fmt+FloatFmt+Async+GpuHost+Simd+F16 parity=OK | sanitizers={san_runs}/2 (ASan+UBSan+TSan, live=0) | "
             f"PERF pure={pure_ms:.2f}ms vs legacy_c={legacy_ms:.2f}ms ({ratio:.2f}x) | "
             f"SIZE pure={pure_sz}B vs legacy_c={legacy_sz}B ({sz_ratio:.2f}x)"
         )

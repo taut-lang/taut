@@ -711,3 +711,249 @@ pub fn rt_sys_read_line() Int {
 pub fn rt_sys_is_eof() Int {
     if unsafe { tls_pal_stdin_eof } != 0 { 1 } else { 0 }
 }
+
+// =========================================================================
+// Direct OS File-Descriptor & POSIX `*at` Capability Layer (D-44 Phase 8b)
+// Replaces ~255 lines of C11 in `taut_os.c` with zero intermediate C glue.
+// =========================================================================
+
+@thread_local var tls_fs_last_errno Int = 0
+
+@mem.no_heap
+@ffi.export("taut_sys_fs_last_errno")
+pub fn rt_sys_fs_last_errno() Int {
+    unsafe { tls_fs_last_errno }
+}
+
+@mem.no_heap
+@ffi.export("taut_sys_fs_set_errno_abi")
+pub fn rt_sys_fs_set_errno_abi(err Int) {
+    unsafe { tls_fs_last_errno = err }
+}
+
+@mem.no_heap
+@ffi.export("taut_sys_fs_close_fd")
+pub fn rt_sys_fs_close_fd(fd Int) Int {
+    let rc = pal_close_fd(fd as Int32)
+    unsafe { tls_fs_last_errno = if rc < 0i32 { pal_errno() as Int } else { 0 } }
+    rc as Int
+}
+
+@mem.no_heap
+@ffi.export("taut_sys_fs_read_fd")
+pub fn rt_sys_fs_read_fd(fd Int, max_bytes Int) Int {
+    if fd < 0 || max_bytes <= 0 {
+        unsafe { tls_fs_last_errno = if fd < 0 { 9 } else { 0 } }
+        return rt_make_bytes(0 as Ptr[UInt8], 0)
+    }
+    let cap = if max_bytes > 16777216 { 16777216 } else { max_bytes }
+    let buf = unsafe { malloc(cap as USize) }
+    if (buf as Int) == 0 {
+        unsafe { tls_fs_last_errno = 12 } // ENOMEM
+        return rt_make_bytes(0 as Ptr[UInt8], 0)
+    }
+    let n = pal_read_fd(fd as Int32, buf, cap)
+    if n < 0 {
+        let e = pal_errno() as Int
+        unsafe {
+            tls_fs_last_errno = e
+            free(buf)
+        }
+        return rt_make_bytes(0 as Ptr[UInt8], 0)
+    }
+    unsafe { tls_fs_last_errno = 0 }
+    let out = rt_make_bytes(buf as Ptr[UInt8], n)
+    unsafe { free(buf) }
+    out
+}
+
+@mem.no_heap
+@ffi.export("taut_sys_fs_write_fd")
+pub fn rt_sys_fs_write_fd(fd Int, data_obj Int) Int {
+    if fd < 0 || data_obj == 0 {
+        unsafe { tls_fs_last_errno = if fd < 0 { 9 } else { 22 } }
+        return -1
+    }
+    let n = rt_obj_len(data_obj)
+    if n <= 0 {
+        unsafe { tls_fs_last_errno = 0 }
+        return 0
+    }
+    let written = pal_write_fd(fd as Int32, rt_obj_data(data_obj) as Ptr[UInt8], n)
+    if written < 0 {
+        unsafe { tls_fs_last_errno = pal_errno() as Int }
+        return -1
+    }
+    unsafe { tls_fs_last_errno = 0 }
+    written
+}
+
+@mem.no_heap
+@ffi.export("taut_sys_fs_lseek_fd")
+pub fn rt_sys_fs_lseek_fd(fd Int, offset Int, whence Int) Int {
+    if fd < 0 || whence < 0 || whence > 2 {
+        unsafe { tls_fs_last_errno = if fd < 0 { 9 } else { 22 } }
+        return -1
+    }
+    let pos = pal_lseek_fd(fd as Int32, offset, whence as Int32)
+    if pos < 0 {
+        unsafe { tls_fs_last_errno = pal_errno() as Int }
+        return -1
+    }
+    unsafe { tls_fs_last_errno = 0 }
+    pos
+}
+
+@mem.no_heap
+@ffi.export("taut_sys_fs_symlinkat")
+pub fn rt_sys_fs_symlinkat(target Int, dir_fd Int, linkpath Int) Int {
+    let tgt = unsafe { rt_cstr_copy(target) }
+    let lp = unsafe { rt_cstr_copy(linkpath) }
+    var err = 0
+    let rc = if (tgt as Int) != 0 && (lp as Int) != 0 {
+        pal_symlinkat(tgt as Ptr[UInt8], dir_fd, lp as Ptr[UInt8], mut_ptr_of(err))
+    } else {
+        err = 12
+        -1
+    }
+    unsafe {
+        if (tgt as Int) != 0 { free(tgt) }
+        if (lp as Int) != 0 { free(lp) }
+        tls_fs_last_errno = err
+    }
+    rc
+}
+
+@mem.no_heap
+@ffi.export("taut_sys_fs_readlinkat")
+pub fn rt_sys_fs_readlinkat(dir_fd Int, path Int) Int {
+    let p = unsafe { rt_cstr_copy(path) }
+    let buf = unsafe { malloc(4096 as USize) }
+    var err = 0
+    if (p as Int) == 0 || (buf as Int) == 0 {
+        unsafe {
+            if (p as Int) != 0 { free(p) }
+            if (buf as Int) != 0 { free(buf) }
+            tls_fs_last_errno = 12
+        }
+        return unsafe { taut_text_new(0, 0) }
+    }
+    let n = pal_readlinkat(dir_fd, p as Ptr[UInt8], buf, 4095, mut_ptr_of(err))
+    unsafe {
+        free(p)
+        tls_fs_last_errno = err
+    }
+    let out = if n < 0 {
+        unsafe { taut_text_new(0, 0) }
+    } else {
+        unsafe { taut_text_new(buf as Int, n) }
+    }
+    unsafe { free(buf) }
+    out
+}
+
+@mem.no_heap
+@ffi.export("taut_sys_fs_linkat")
+pub fn rt_sys_fs_linkat(old_dir_fd Int, old_path Int, new_dir_fd Int, new_path Int, flags Int) Int {
+    let op = unsafe { rt_cstr_copy(old_path) }
+    let np = unsafe { rt_cstr_copy(new_path) }
+    var err = 0
+    let rc = if (op as Int) != 0 && (np as Int) != 0 {
+        pal_linkat(old_dir_fd, op as Ptr[UInt8], new_dir_fd, np as Ptr[UInt8], flags, mut_ptr_of(err))
+    } else {
+        err = 12
+        -1
+    }
+    unsafe {
+        if (op as Int) != 0 { free(op) }
+        if (np as Int) != 0 { free(np) }
+        tls_fs_last_errno = err
+    }
+    rc
+}
+
+@mem.no_heap
+@ffi.export("taut_sys_fs_unlinkat")
+pub fn rt_sys_fs_unlinkat(dir_fd Int, path Int, flags Int) Int {
+    let p = unsafe { rt_cstr_copy(path) }
+    var err = 0
+    let rc = if (p as Int) != 0 {
+        pal_unlinkat(dir_fd, p as Ptr[UInt8], flags, mut_ptr_of(err))
+    } else {
+        err = 12
+        -1
+    }
+    unsafe {
+        if (p as Int) != 0 { free(p) }
+        tls_fs_last_errno = err
+    }
+    rc
+}
+
+@mem.no_heap
+@ffi.export("taut_sys_fs_mkdirat")
+pub fn rt_sys_fs_mkdirat(dir_fd Int, path Int, mode Int) Int {
+    let p = unsafe { rt_cstr_copy(path) }
+    var err = 0
+    let rc = if (p as Int) != 0 {
+        pal_mkdirat(dir_fd, p as Ptr[UInt8], mode, mut_ptr_of(err))
+    } else {
+        err = 12
+        -1
+    }
+    unsafe {
+        if (p as Int) != 0 { free(p) }
+        tls_fs_last_errno = err
+    }
+    rc
+}
+
+@mem.no_heap
+@ffi.export("taut_sys_fs_renameat")
+pub fn rt_sys_fs_renameat(old_dir_fd Int, old_path Int, new_dir_fd Int, new_path Int) Int {
+    let op = unsafe { rt_cstr_copy(old_path) }
+    let np = unsafe { rt_cstr_copy(new_path) }
+    var err = 0
+    let rc = if (op as Int) != 0 && (np as Int) != 0 {
+        pal_renameat(old_dir_fd, op as Ptr[UInt8], new_dir_fd, np as Ptr[UInt8], mut_ptr_of(err))
+    } else {
+        err = 12
+        -1
+    }
+    unsafe {
+        if (op as Int) != 0 { free(op) }
+        if (np as Int) != 0 { free(np) }
+        tls_fs_last_errno = err
+    }
+    rc
+}
+
+@ffi.export("taut_sys_fs_utimensat")
+pub fn rt_sys_fs_utimensat(dir_fd Int, path Int, atime_ns Int, mtime_ns Int, flags Int) Int {
+    let p = unsafe { rt_cstr_copy(path) }
+    var err = 0
+    let rc = if (p as Int) != 0 {
+        pal_utimensat(dir_fd, p as Ptr[UInt8], atime_ns, mtime_ns, flags, mut_ptr_of(err))
+    } else {
+        err = 12
+        -1
+    }
+    unsafe {
+        if (p as Int) != 0 { free(p) }
+        tls_fs_last_errno = err
+    }
+    rc
+}
+
+@mem.no_heap
+@ffi.export("taut_sys_fs_ftruncate")
+pub fn rt_sys_fs_ftruncate(fd Int, size Int) Int {
+    if fd < 0 || size < 0 {
+        unsafe { tls_fs_last_errno = if fd < 0 { 9 } else { 22 } }
+        return -1
+    }
+    var err = 0
+    let rc = pal_ftruncate_fd(fd as Int32, size, mut_ptr_of(err))
+    unsafe { tls_fs_last_errno = err }
+    rc
+}

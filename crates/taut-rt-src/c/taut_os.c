@@ -44,7 +44,13 @@
 static TAUT_TLS int64_t g_exec_exit_code = 0;
 static TAUT_TLS char* g_exec_stderr_buf = NULL;
 static TAUT_TLS size_t g_exec_stderr_len = 0;
+#ifdef TAUT_RT_PURE_TAUT_PAL
+extern void taut_sys_fs_set_errno_abi(int64_t err);
+#  define TAUT_SET_FS_ERRNO(v) taut_sys_fs_set_errno_abi((int64_t)(v))
+#else
 static TAUT_TLS int64_t g_fs_last_errno = 0;
+#  define TAUT_SET_FS_ERRNO(v) (g_fs_last_errno = (int64_t)(v))
+#endif
 
 #ifndef TAUT_RT_PURE_TAUT_PAL
 static TAUT_TLS int g_stdin_eof = 0;
@@ -760,9 +766,11 @@ int64_t taut_sys_fs_read_dir(int64_t path) {
  *   UTIME_OMIT = -1, UTIME_NOW = -2
  * ========================================================================= */
 
+#ifndef TAUT_RT_PURE_TAUT_PAL
 int64_t taut_sys_fs_last_errno(void) {
     return g_fs_last_errno;
 }
+#endif
 
 #ifndef TAUT_RT_PURE_TAUT_PAL
 int64_t taut_sys_fs_errno_kind(int64_t err) {
@@ -886,12 +894,12 @@ int64_t taut_sys_fs_openat(int64_t dir_fd, int64_t path, int64_t flags, int64_t 
     int fd = openat(taut_decode_dirfd(dir_fd), p, oflags, (mode_t)(mode > 0 ? mode : 0644));
     int e = (fd < 0) ? errno : 0;
     free(p);
-    g_fs_last_errno = (int64_t)e;
+    TAUT_SET_FS_ERRNO(e);
     return (int64_t)fd;
 #else
     if (dir_fd != -100 || (flags & (64 | 128))) {
         free(p);
-        g_fs_last_errno = ENOSYS;
+        TAUT_SET_FS_ERRNO(ENOSYS);
         return -1;
     }
     int oflags = _O_BINARY;
@@ -908,11 +916,12 @@ int64_t taut_sys_fs_openat(int64_t dir_fd, int64_t path, int64_t flags, int64_t 
     int fd = _open(p, oflags, pmode);
     int e = (fd < 0) ? errno : 0;
     free(p);
-    g_fs_last_errno = (int64_t)e;
+    TAUT_SET_FS_ERRNO(e);
     return (int64_t)fd;
 #endif
 }
 
+#ifndef TAUT_RT_PURE_TAUT_PAL
 int64_t taut_sys_fs_close_fd(int64_t fd) {
 #if !defined(_WIN32)
     int rc = close((int)fd);
@@ -991,6 +1000,7 @@ int64_t taut_sys_fs_lseek_fd(int64_t fd, int64_t offset, int64_t whence) {
     g_fs_last_errno = 0;
     return (int64_t)pos;
 }
+#endif
 
 int64_t taut_sys_fs_fstatat_raw(int64_t dir_fd, int64_t path, int64_t flags) {
     char* p = taut_cstr_copy(path);
@@ -1006,7 +1016,7 @@ int64_t taut_sys_fs_fstatat_raw(int64_t dir_fd, int64_t path, int64_t flags) {
 #endif
     int e = (rc < 0) ? errno : 0;
     free(p);
-    g_fs_last_errno = (int64_t)e;
+    TAUT_SET_FS_ERRNO(e);
     return taut_os_stat_to_list(rc == 0, &st);
 }
 
@@ -1018,10 +1028,11 @@ int64_t taut_sys_fs_fstat_raw(int64_t fd) {
 #else
     int rc = _fstat64((int)fd, &st);
 #endif
-    g_fs_last_errno = (rc < 0) ? (int64_t)errno : 0;
+    TAUT_SET_FS_ERRNO((rc < 0) ? (int64_t)errno : 0);
     return taut_os_stat_to_list(rc == 0, &st);
 }
 
+#ifndef TAUT_RT_PURE_TAUT_PAL
 int64_t taut_sys_fs_symlinkat(int64_t target, int64_t dir_fd, int64_t linkpath) {
 #if !defined(_WIN32)
     char* tgt = taut_cstr_copy(target);
@@ -1180,12 +1191,13 @@ int64_t taut_sys_fs_ftruncate(int64_t fd, int64_t size) {
     return (rc == 0) ? 0 : -1;
 #endif
 }
+#endif
 
 int64_t taut_sys_fs_readdir_fd(int64_t dir_fd) {
 #if !defined(_WIN32)
     int dup_fd = dup((int)dir_fd);
     if (dup_fd < 0) {
-        g_fs_last_errno = (int64_t)errno;
+        TAUT_SET_FS_ERRNO(errno);
         TautObj* empty = taut_rc_alloc_raw(4, 0, 1);
         empty->rc_mask = UINT64_MAX;
         return (int64_t)(uintptr_t)empty;
@@ -1194,7 +1206,7 @@ int64_t taut_sys_fs_readdir_fd(int64_t dir_fd) {
     if (!d) {
         int e = errno;
         close(dup_fd);
-        g_fs_last_errno = (int64_t)e;
+        TAUT_SET_FS_ERRNO(e);
         TautObj* empty = taut_rc_alloc_raw(4, 0, 1);
         empty->rc_mask = UINT64_MAX;
         return (int64_t)(uintptr_t)empty;
@@ -1209,7 +1221,7 @@ int64_t taut_sys_fs_readdir_fd(int64_t dir_fd) {
         names[n++] = taut_os_strdup(ent->d_name);
     }
     closedir(d);
-    g_fs_last_errno = 0;
+    TAUT_SET_FS_ERRNO(0);
     if (n > 1) qsort(names, n, sizeof(char*), taut_cstr_cmp);
     TautObj* list = taut_rc_alloc_raw(4, (int64_t)n, (int64_t)(n > 0 ? n : 1));
     list->rc_mask = UINT64_MAX;
@@ -1221,7 +1233,7 @@ int64_t taut_sys_fs_readdir_fd(int64_t dir_fd) {
     return (int64_t)(uintptr_t)list;
 #else
     (void)dir_fd;
-    g_fs_last_errno = ENOSYS;
+    TAUT_SET_FS_ERRNO(ENOSYS);
     TautObj* empty = taut_rc_alloc_raw(4, 0, 1);
     empty->rc_mask = UINT64_MAX;
     return (int64_t)(uintptr_t)empty;
