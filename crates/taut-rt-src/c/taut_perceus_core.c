@@ -1036,6 +1036,7 @@ int64_t taut_rc_is_unique_abi(int64_t ptr) {
 #endif
 }
 
+#ifndef TAUT_RT_PURE_TAUT_CORE
 int64_t taut_rc_alloc(int64_t tag, int64_t len) {
     int64_t lu = len < 0 ? 0 : len;
     int64_t cap = lu < 1 ? 1 : lu;
@@ -1062,6 +1063,10 @@ int64_t taut_rc_alloc_overflow(int64_t tag, int64_t len, int64_t bitmap_ptr) {
     obj->rc_mask = TAUT_RC_MASK_OVERFLOW;
     return (int64_t)(uintptr_t)obj;
 }
+#else
+extern int64_t taut_rc_alloc(int64_t tag, int64_t len);
+extern int64_t taut_rc_alloc_overflow(int64_t tag, int64_t len, int64_t bitmap_ptr);
+#endif
 
 #ifndef TAUT_RT_PURE_TAUT_CORE
 void taut_rc_set_rc_mask(int64_t ptr, int64_t mask) {

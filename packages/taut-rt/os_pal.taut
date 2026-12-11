@@ -15,6 +15,7 @@ extern "C" fn fread(dst MutPtr[UInt8], elem_sz USize, count USize, fp MutPtr[UIn
 extern "C" fn fwrite(src Ptr[UInt8], elem_sz USize, count USize, fp MutPtr[UInt8]) USize
 extern "C" fn fflush(fp MutPtr[UInt8]) Int32
 extern "C" fn fclose(fp MutPtr[UInt8]) Int32
+extern "C" fn getchar() Int32
 extern "C" fn strerror(err Int32) Ptr[UInt8]
 extern "C" fn taut_rc_alloc_raw_abi(tag Int, len Int, cap_words Int) Int
 
@@ -38,6 +39,7 @@ const CMODE_RPB Int = 6433650
 const CMODE_WPB Int = 6433655
 
 @thread_local var tls_file_ok Int = 1
+@thread_local var tls_pal_stdin_eof Int = 0
 @static_global var g_open_files_tbl Int = 0
 
 @mem.no_heap
@@ -645,4 +647,67 @@ pub fn rt_sys_fs_mkdir_all(path Int) Int {
         free(p)
         ok
     }
+}
+
+@mem.no_heap
+@ffi.export("taut_time_unix_secs")
+pub fn rt_time_unix_secs() Int {
+    pal_time_unix_secs()
+}
+
+@mem.no_heap
+@ffi.export("taut_sys_fs_errno_kind")
+pub pure fn rt_sys_fs_errno_kind(err Int) Int
+    ensures 0 <= result && result <= 16
+{
+    pal_errno_kind(err)
+}
+
+@mem.no_heap
+@ffi.export("taut_sys_read_line")
+pub fn rt_sys_read_line() Int {
+    unsafe {
+        var cap = 256
+        var len = 0
+        var buf = malloc(cap as USize)
+        if (buf as Int) == 0 {
+            tls_pal_stdin_eof = 1
+            return taut_text_new(0, 0)
+        }
+        var ch = getchar() as Int
+        while ch != -1 {
+            if ch == 10 { break }
+            if len + 1 >= cap {
+                cap = cap * 2
+                let next = realloc(buf, cap as USize)
+                if (next as Int) == 0 {
+                    free(buf)
+                    tls_pal_stdin_eof = 1
+                    return taut_text_new(0, 0)
+                }
+                buf = next
+            }
+            ptr_write(ptr_add(buf, len), (ch & 255) as UInt8)
+            len += 1
+            ch = getchar() as Int
+        }
+        if ch == -1 && len == 0 {
+            tls_pal_stdin_eof = 1
+            free(buf)
+            return taut_text_new(0, 0)
+        }
+        tls_pal_stdin_eof = 0
+        if len > 0 && ptr_read(ptr_add(buf as Ptr[UInt8], len - 1)) == 13u8 {
+            len -= 1
+        }
+        let res = taut_text_new(buf as Int, len)
+        free(buf)
+        res
+    }
+}
+
+@mem.no_heap
+@ffi.export("taut_sys_is_eof")
+pub fn rt_sys_is_eof() Int {
+    if unsafe { tls_pal_stdin_eof } != 0 { 1 } else { 0 }
 }

@@ -1926,7 +1926,9 @@ pub(crate) fn emit_chain_terminator(
     val_ty_names: &BTreeMap<MirVal, String>,
     emitted_tys: &BTreeMap<MirVal, KirScalar>,
     slot_regs: &BTreeMap<String, (String, KirScalar)>,
-    exit_free_lists: &BTreeSet<String>,
+    exit_drops: &BTreeMap<String, taut_mir::perceus::MirOwnKind>,
+    record_drop_graph: &super::drop_ir::RecordDropGraph,
+    needed_rec_drop_helpers: &mut BTreeSet<String>,
     val_live_local_copy: &BTreeSet<MirVal>,
     mvs_cow: &MvsCowInfo,
     flat_pod_enabled: &BTreeSet<String>,
@@ -2125,24 +2127,36 @@ pub(crate) fn emit_chain_terminator(
             MirTerminator::Return(opt_val) => {
                 let emit_exit_frees = |out: &mut String,
                                        nt: &mut dyn FnMut(&str) -> String,
-                                       ext: &mut BTreeMap<String, String>| {
-                    if !exit_free_lists.is_empty() {
-                        ext.insert(
-                            "kova_taut_rc_dec".to_string(),
-                            "extern fn @kova_taut_rc_dec(ptr<as0>) -> () cc(c)".to_string(),
-                        );
-                        for lname in exit_free_lists {
-                            if let Some((sreg, _)) = slot_regs.get(lname) {
-                                let fp = nt("freep");
-                                let _ = writeln!(out, "    {} = load.ptr<as0> {}, align 8", fp, sreg);
-                                let _ = writeln!(out, "    call.void @kova_taut_rc_dec({})", fp);
-                            }
+                                       ub: &mut bool,
+                                       ext: &mut BTreeMap<String, String>,
+                                       needed_drops: &mut BTreeSet<String>,
+                                       keep_reg: Option<&str>| {
+                    for (lname, kind) in exit_drops {
+                        if let Some((sreg, _)) = slot_regs.get(lname) {
+                            super::drop_ir::emit_drop_managed_slot(
+                                out,
+                                nt,
+                                ub,
+                                ext,
+                                needed_drops,
+                                record_drop_graph,
+                                sreg,
+                                kind,
+                                keep_reg,
+                            );
                         }
                     }
                 };
                 match sig_ret {
                     KirRet::Void => {
-                        emit_exit_frees(body_out, next_tmp, extern_decls);
+                        emit_exit_frees(
+                            body_out,
+                            next_tmp,
+                            used_bcast,
+                            extern_decls,
+                            needed_rec_drop_helpers,
+                            None,
+                        );
                         let _ = writeln!(body_out, "    ret");
                     }
                     KirRet::Scalar(want_s) => {
@@ -2173,7 +2187,15 @@ pub(crate) fn emit_chain_terminator(
                                     meta,
                                 );
                             }
-                            emit_exit_frees(body_out, next_tmp, extern_decls);
+                            let keep = (want_s == KirScalar::Ptr).then_some(rco.as_str());
+                            emit_exit_frees(
+                                body_out,
+                                next_tmp,
+                                used_bcast,
+                                extern_decls,
+                                needed_rec_drop_helpers,
+                                keep,
+                            );
                             let _ = writeln!(body_out, "    ret {}", rco);
                         } else {
                             let _ = writeln!(body_out, "    trap 2");

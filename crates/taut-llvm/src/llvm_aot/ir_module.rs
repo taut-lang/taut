@@ -1271,15 +1271,15 @@ fn emit_llvm_ir_units_inner(
         ir.push_str("declare i64 @taut_rt_panic(i64, i64, i64) cold noreturn\n");
         ir.push_str("declare void @taut_trace_push(i64, i64, i64)\n");
         ir.push_str("declare void @taut_trace_pop()\n");
-        ir.push_str("declare i64 @taut_rt_print_int(i64)\n");
-        ir.push_str("declare i64 @taut_rt_print_float(i64)\n");
-        ir.push_str("declare i64 @taut_rt_print_bool(i64)\n");
-        ir.push_str("declare i64 @taut_rt_print_text(i64)\n");
-        ir.push_str("declare i64 @taut_rt_print_int_part(i64)\n");
-        ir.push_str("declare i64 @taut_rt_print_float_part(i64)\n");
-        ir.push_str("declare i64 @taut_rt_print_bool_part(i64)\n");
-        ir.push_str("declare i64 @taut_rt_print_text_part(i64)\n");
         for (sym, decl) in [
+            ("taut_rt_print_int", "declare i64 @taut_rt_print_int(i64)\n"),
+            ("taut_rt_print_float", "declare i64 @taut_rt_print_float(i64)\n"),
+            ("taut_rt_print_bool", "declare i64 @taut_rt_print_bool(i64)\n"),
+            ("taut_rt_print_text", "declare i64 @taut_rt_print_text(i64)\n"),
+            ("taut_rt_print_int_part", "declare i64 @taut_rt_print_int_part(i64)\n"),
+            ("taut_rt_print_float_part", "declare i64 @taut_rt_print_float_part(i64)\n"),
+            ("taut_rt_print_bool_part", "declare i64 @taut_rt_print_bool_part(i64)\n"),
+            ("taut_rt_print_text_part", "declare i64 @taut_rt_print_text_part(i64)\n"),
             ("taut_rc_alloc", "declare i64 @taut_rc_alloc(i64, i64)\n"),
             ("taut_rc_alloc_overflow", "declare i64 @taut_rc_alloc_overflow(i64, i64, i64)\n"),
             ("taut_rc_set_rc_mask", "declare void @taut_rc_set_rc_mask(i64, i64)\n"),

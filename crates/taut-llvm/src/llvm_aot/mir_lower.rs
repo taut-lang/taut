@@ -428,15 +428,15 @@ impl<'a> MirLlvmLowerer<'a> {
     pub(super) fn eff_val_ty(&self, v: MirVal, fallback: MirType) -> MirType {
         if let Some(&t) = self.inferred_val_ty.get(&v) {
             if t != MirType::Any {
-                return t;
+                return t.base_kind();
             }
         }
         if let Some(&t) = self.mfn.val_types.get(&v) {
             if t != MirType::Any {
-                return t;
+                return t.base_kind();
             }
         }
-        fallback
+        fallback.base_kind()
     }
 
     pub(super) fn fresh_tmp(&mut self) -> String {
@@ -660,7 +660,7 @@ impl<'a> MirLlvmLowerer<'a> {
                             }
                         }
                         MirInst::EnumFieldLoad { dst, ty, .. } => {
-                            let fty = if *ty != MirType::Any { *ty } else { MirType::Int };
+                            let fty = if *ty != MirType::Any { ty.base_kind() } else { MirType::Int };
                             if self.inferred_val_ty.insert(*dst, fty) != Some(fty) {
                                 changed = true;
                             }
@@ -724,7 +724,8 @@ impl<'a> MirLlvmLowerer<'a> {
                                         changed = true;
                                     }
                                 } else if *ty != MirType::Any
-                                    && self.inferred_val_ty.insert(*dst, *ty) != Some(*ty)
+                                    && self.inferred_val_ty.insert(*dst, ty.base_kind())
+                                        != Some(ty.base_kind())
                                 {
                                     changed = true;
                                 }
@@ -1236,7 +1237,12 @@ impl<'a> MirLlvmLowerer<'a> {
                     }
                     MirInst::LoadIndex { target, index, .. } => {
                         if !self.val_is_list.contains(target)
-                            || self.mfn.val_types.get(index).copied() != Some(MirType::Int)
+                            || !self
+                                .mfn
+                                .val_types
+                                .get(index)
+                                .copied()
+                                .is_some_and(MirType::is_int_like)
                         {
                             return false;
                         }
@@ -1255,7 +1261,12 @@ impl<'a> MirLlvmLowerer<'a> {
                             _ => matches!(vt, MirType::Int | MirType::Bool),
                         };
                         if !self.owned_list_locals.contains(target)
-                            || self.mfn.val_types.get(index).copied() != Some(MirType::Int)
+                            || !self
+                                .mfn
+                                .val_types
+                                .get(index)
+                                .copied()
+                                .is_some_and(MirType::is_int_like)
                             || !val_ok
                         {
                             return false;

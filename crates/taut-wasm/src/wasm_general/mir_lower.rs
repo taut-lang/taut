@@ -91,15 +91,15 @@ impl<'a> MirWasmLowerer<'a> {
     fn eff_val_ty(&self, v: MirVal, fallback: MirType) -> MirType {
         if let Some(&t) = self.inferred_val_ty.get(&v) {
             if t != MirType::Any {
-                return t;
+                return t.base_kind();
             }
         }
         if let Some(&t) = self.mfn.val_types.get(&v) {
             if t != MirType::Any {
-                return t;
+                return t.base_kind();
             }
         }
-        fallback
+        fallback.base_kind()
     }
 
     fn val_wasm_ty(&self, v: MirVal) -> WasmTy {
@@ -575,7 +575,7 @@ impl<'a> MirWasmLowerer<'a> {
                             }
                         }
                         MirInst::EnumFieldLoad { dst, ty, .. } => {
-                            let fty = if *ty != MirType::Any { *ty } else { MirType::Int };
+                            let fty = if *ty != MirType::Any { ty.base_kind() } else { MirType::Int };
                             if self.inferred_val_ty.insert(*dst, fty) != Some(fty) {
                                 changed = true;
                             }
@@ -2152,8 +2152,8 @@ pub(super) fn try_compile_wasm_fn_from_mir(
                 .insert(name.clone(), (ptr_idx, wb, signed, is_float));
             continue;
         }
-        let wty = if lowerer.local_scalar_tys.get(name) == Some(&MirType::Float)
-            || mfn.local_types.get(name) == Some(&MirType::Float)
+        let wty = if lowerer.local_scalar_tys.get(name).copied().is_some_and(MirType::is_float_like)
+            || mfn.local_types.get(name).copied().is_some_and(MirType::is_float_like)
         {
             WasmTy::F64
         } else {

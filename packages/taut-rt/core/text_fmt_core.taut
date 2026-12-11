@@ -7,6 +7,8 @@ import std.ffi
 import std.mem
 
 extern "C" fn taut_float_fmt_large_abi(bits Int, prec Int) Int
+extern "C" fn strtod(s Ptr[UInt8], endptr MutPtr[Int]) Float
+extern "C" fn strtof(s Ptr[UInt8], endptr MutPtr[Int]) Float32
 
 const F64_EXP_MASK Int = 0x7FF0_0000_0000_0000
 const F64_FRAC_MASK Int = 0x000F_FFFF_FFFF_FFFF
@@ -295,4 +297,105 @@ pub fn rt_float_fmt_fixed(bits Int, prec Int) Int {
         w6 = 0, w7 = 0, w8 = 0, w9 = 0, w10 = 0, w11 = 0,
     }
     rt_float_fmt_fixed_into(mut_ptr_of(scratch) as MutPtr[UInt8], bits, prec)
+}
+
+@ffi.repr(C)
+record FmtScratch128 {
+    w0 Int
+    w1 Int
+    w2 Int
+    w3 Int
+    w4 Int
+    w5 Int
+    w6 Int
+    w7 Int
+    w8 Int
+    w9 Int
+    w10 Int
+    w11 Int
+    w12 Int
+    w13 Int
+    w14 Int
+    w15 Int
+}
+
+const F64_QNAN_BITS Int = 9221120237041090560
+const F32_QNAN_BITS Int = 2143289344
+
+@inline
+@mem.no_heap
+pure fn rt_is_ascii_ws(ch UInt8) Bool {
+    ch == 32u8 || ch == 9u8 || ch == 10u8 || ch == 13u8
+}
+
+@mem.no_heap
+fn rt_parse_float_into(tmp MutPtr[UInt8], s Int) Int {
+    if s == 0 { return F64_QNAN_BITS }
+    let n = unsafe { ptr_read((s + OFF_LEN) as Ptr[Int]) }
+    if n <= 0 { return F64_QNAN_BITS }
+    let heap = n >= 128
+    let buf = if heap {
+        unsafe { malloc((n + 1) as USize) }
+    } else {
+        tmp
+    }
+    if (buf as Int) == 0 { return F64_QNAN_BITS }
+    unsafe {
+        discard memcpy(buf, (s + OFF_FIELDS) as Ptr[UInt8], n as USize)
+        ptr_write(ptr_add(buf, n), 0u8)
+        var end_addr Int = 0
+        let v = strtod(buf as Ptr[UInt8], mut_ptr_of(end_addr))
+        var ep = end_addr
+        while ep != 0 && rt_is_ascii_ws(ptr_read(ep as Ptr[UInt8])) {
+            ep += 1
+        }
+        let ok = ep != 0 && ep != (buf as Int) && ptr_read(ep as Ptr[UInt8]) == 0u8
+        if heap { free(buf) }
+        if ok { f64_to_bits(v) } else { F64_QNAN_BITS }
+    }
+}
+
+@ffi.export("taut_parse_float")
+pub fn rt_parse_float(s Int) Int {
+    var scratch = FmtScratch128 {
+        w0 = 0, w1 = 0, w2 = 0, w3 = 0, w4 = 0, w5 = 0, w6 = 0, w7 = 0,
+        w8 = 0, w9 = 0, w10 = 0, w11 = 0, w12 = 0, w13 = 0, w14 = 0, w15 = 0,
+    }
+    rt_parse_float_into(mut_ptr_of(scratch) as MutPtr[UInt8], s)
+}
+
+@mem.no_heap
+fn rt_parse_f32_into(tmp MutPtr[UInt8], s Int) Int {
+    if s == 0 { return F32_QNAN_BITS }
+    let n = unsafe { ptr_read((s + OFF_LEN) as Ptr[Int]) }
+    if n <= 0 { return F32_QNAN_BITS }
+    let heap = n >= 128
+    let buf = if heap {
+        unsafe { malloc((n + 1) as USize) }
+    } else {
+        tmp
+    }
+    if (buf as Int) == 0 { return F32_QNAN_BITS }
+    unsafe {
+        discard memcpy(buf, (s + OFF_FIELDS) as Ptr[UInt8], n as USize)
+        ptr_write(ptr_add(buf, n), 0u8)
+        var end_addr Int = 0
+        let v = strtof(buf as Ptr[UInt8], mut_ptr_of(end_addr))
+        var ep = end_addr
+        while ep != 0 && rt_is_ascii_ws(ptr_read(ep as Ptr[UInt8])) {
+            ep += 1
+        }
+        let ok = ep != 0 && ep != (buf as Int) && ptr_read(ep as Ptr[UInt8]) == 0u8
+        if heap { free(buf) }
+        if ok { (f32_to_bits(v) as UInt32) as Int } else { F32_QNAN_BITS }
+    }
+}
+
+@ffi.export("taut_parse_f32")
+pub fn rt_parse_f32(s Int) Int {
+    var scratch = FmtScratch128 {
+        w0 = 0, w1 = 0, w2 = 0, w3 = 0, w4 = 0, w5 = 0, w6 = 0, w7 = 0,
+        w8 = 0, w9 = 0, w10 = 0, w11 = 0, w12 = 0, w13 = 0, w14 = 0, w15 = 0,
+    }
+    rt_parse_f32_into(mut_ptr_of(scratch) as MutPtr[UInt8], s)
 }

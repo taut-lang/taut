@@ -14,11 +14,10 @@ use std::collections::{BTreeMap, BTreeSet};
 use taut_mir::{BlockId, MirFunction, MirInst, MirTerminator, MirVal};
 
 use super::analysis::flat_pod_list_words_if_enabled;
-use super::containers::StackArrayPlan;
 use super::prep::KovaProgramMeta;
-use super::ssa_opt::{BlockChainPlan, ChainStep, SsaLocalMode, visit_inst_uses, visit_term_uses};
+use super::ssa_opt::{visit_inst_uses, visit_term_uses};
 use super::types::*;
-use super::validate::{MvsCowInfo, is_non_escaping_readonly_sig};
+use super::validate::is_non_escaping_readonly_sig;
 
 /// True if builtin `callee` neither mutates nor escapes argument `arg_idx` (read-only borrow,
 /// e.g. `src` in `bytes_append_range(dst, src, start, count)` or `bytes_push_text(dst, s)`).
@@ -537,6 +536,7 @@ pub(crate) fn compute_fresh_enum_return_fns(
             let mut local_fresh: BTreeSet<MirVal> = BTreeSet::new();
             let mut escaped: BTreeSet<MirVal> = BTreeSet::new();
             let mut has_ret = false;
+            let mut method_callees: BTreeMap<MirVal, String> = BTreeMap::new();
             for bb in &f.blocks {
                 for inst in &bb.insts {
                     match inst {
@@ -546,6 +546,30 @@ pub(crate) fn compute_fresh_enum_return_fns(
                         MirInst::Call { dst, callee, .. } if fresh_fns.contains(callee) => {
                             local_fresh.insert(*dst);
                         }
+                        MirInst::MethodCall { dst, method, .. } => {
+                            // Conservatively match unique method suffix `__<method>` if every
+                            // matching method in `sigs` is in `fresh_fns`.
+                            let suffix = format!("__{}", method);
+                            let mut any = false;
+                            let mut all_fresh = true;
+                            for sname in sigs.keys() {
+                                if sname.starts_with("__m__") && sname.ends_with(&suffix) {
+                                    any = true;
+                                    if !fresh_fns.contains(sname) {
+                                        all_fresh = false;
+                                        break;
+                                    }
+                                }
+                            }
+                            if any && all_fresh {
+                                local_fresh.insert(*dst);
+                                method_callees.insert(*dst, method.clone());
+                            }
+                            visit_inst_uses(inst, |v| {
+                                escaped.insert(v);
+                            });
+                        }
+                        MirInst::EnumTagEq { .. } => {}
                         _ => {
                             visit_inst_uses(inst, |v| {
                                 escaped.insert(v);
@@ -554,6 +578,7 @@ pub(crate) fn compute_fresh_enum_return_fns(
                     }
                 }
             }
+            let _ = &method_callees;
             let mut ok = true;
             for bb in &f.blocks {
                 if let MirTerminator::Return(opt) = &bb.term {
@@ -896,190 +921,4 @@ pub(crate) fn compute_field_store_reclaim_sites(
         }
     }
     out
-}
-
-/// Plan for safely reclaiming overwritten COW `List`/`Bytes` slots (`StoreLocal` `rc_dec` of the
-/// previous owned buffer, paired with null-zeroing the slot on ownership-transferring dead moves).
-#[derive(Debug, Default)]
-pub(crate) struct OverwriteReclaimPlan {
-    pub(crate) locals: BTreeSet<String>,
-    pub(crate) readonly_only_loads: BTreeSet<MirVal>,
-}
-
-/// Identify local / `inout` COW `List`/`Bytes` slots that are reassigned and satisfy the strict
-/// slot-ownership invariant (slot always holds either `NULL` or a +1 owned Perceus handle).
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn compute_reclaim_overwrite_locals(
-    f: &MirFunction,
-    sigs: &BTreeMap<String, FnSig>,
-    chain_plan: &BlockChainPlan,
-    local_tys: &BTreeMap<String, KirScalar>,
-    local_ty_names: &BTreeMap<String, String>,
-    ssa_locals: &BTreeMap<String, SsaLocalMode>,
-    stack_arrays: &StackArrayPlan,
-    escaping_locals: &BTreeSet<String>,
-    inout_param_map: &BTreeMap<String, usize>,
-    unique_local_lists: &BTreeSet<String>,
-    entry_unique_inout_lists: &BTreeSet<String>,
-    val_live_local_copy: &BTreeSet<MirVal>,
-    mvs_cow: &MvsCowInfo,
-    flat_pod_enabled: &BTreeSet<String>,
-    meta: Option<&KovaProgramMeta>,
-    uses_taut_rt: bool,
-) -> OverwriteReclaimPlan {
-    let mut plan = OverwriteReclaimPlan::default();
-    if !uses_taut_rt {
-        return plan;
-    }
-    let is_rc_buf = |tn: Option<&str>| -> bool {
-        is_known_list_ty_name(tn)
-            || flat_pod_list_words_if_enabled(tn, flat_pod_enabled, meta).is_some()
-            || tn.is_some_and(|t| strip_type_generics(t) == "Bytes")
-    };
-    let param_names: BTreeSet<&str> = f.params.iter().map(|(n, _)| n.as_str()).collect();
-    let entry_bid = f.blocks.first().map(|b| b.id);
-    let mut diamond_written: BTreeSet<String> = BTreeSet::new();
-    for ch in &chain_plan.chains {
-        for step in &ch.steps {
-            if let ChainStep::SelectDiamond { live_written, .. } = step {
-                diamond_written.extend(live_written.iter().cloned());
-            }
-        }
-    }
-    let mut block_param_vals: BTreeSet<MirVal> = BTreeSet::new();
-    let mut unowned_borrowed_loads: BTreeSet<MirVal> = BTreeSet::new();
-    for bb in &f.blocks {
-        for bp in &bb.params {
-            block_param_vals.insert(bp.val);
-        }
-        for inst in &bb.insts {
-            if let MirInst::LoadLocal { dst, name, .. } = inst
-                && !val_live_local_copy.contains(dst)
-                && ((param_names.contains(name.as_str()) && !inout_param_map.contains_key(name))
-                    || unique_local_lists.contains(name))
-            {
-                unowned_borrowed_loads.insert(*dst);
-            }
-        }
-    }
-    let mut store_counts: BTreeMap<String, usize> = BTreeMap::new();
-    let mut has_non_entry_store: BTreeSet<String> = BTreeSet::new();
-    let mut unsafe_store_locals: BTreeSet<String> = BTreeSet::new();
-    for bb in &f.blocks {
-        for inst in &bb.insts {
-            if let MirInst::StoreLocal { name, val } = inst {
-                *store_counts.entry(name.clone()).or_insert(0) += 1;
-                if Some(bb.id) != entry_bid {
-                    has_non_entry_store.insert(name.clone());
-                }
-                if unowned_borrowed_loads.contains(val)
-                    || (block_param_vals.contains(val) && !mvs_cow.val_borrowed_extract.contains(val))
-                {
-                    unsafe_store_locals.insert(name.clone());
-                }
-            }
-        }
-    }
-    for (name, &lty) in local_tys {
-        if lty != KirScalar::Ptr
-            || name.starts_with("__mir_rmw_")
-            || ssa_locals.contains_key(name)
-            || stack_arrays.locals.contains_key(name)
-            || escaping_locals.contains(name)
-            || unique_local_lists.contains(name)
-            || entry_unique_inout_lists.contains(name)
-            || diamond_written.contains(name)
-            || unsafe_store_locals.contains(name)
-        {
-            continue;
-        }
-        if !is_rc_buf(local_ty_names.get(name).map(String::as_str)) {
-            continue;
-        }
-        let is_inout = inout_param_map.contains_key(name);
-        if !is_inout && param_names.contains(name.as_str()) {
-            continue;
-        }
-        let sc = store_counts.get(name).copied().unwrap_or(0);
-        if is_inout {
-            if sc == 0 {
-                continue;
-            }
-        } else if sc < 2 && !has_non_entry_store.contains(name) {
-            continue;
-        }
-        if !mvs_cow.fn_has_mutation && !mvs_cow.may_mutate_or_escape_locals.contains(name) {
-            continue;
-        }
-        plan.locals.insert(name.clone());
-    }
-    if plan.locals.is_empty() {
-        return plan;
-    }
-
-    // Track dead-move `LoadLocal`s on `plan.locals` that are ONLY read (never move ownership).
-    let mut cand_loads: BTreeSet<MirVal> = BTreeSet::new();
-    for bb in &f.blocks {
-        for inst in &bb.insts {
-            if let MirInst::LoadLocal { dst, name, .. } = inst
-                && plan.locals.contains(name)
-                && !val_live_local_copy.contains(dst)
-            {
-                cand_loads.insert(*dst);
-            }
-        }
-    }
-    let mut non_ro: BTreeSet<MirVal> = BTreeSet::new();
-    let mut used_any: BTreeSet<MirVal> = BTreeSet::new();
-    let mut note = |v: MirVal, ro: bool| {
-        if cand_loads.contains(&v) {
-            used_any.insert(v);
-            if !ro {
-                non_ro.insert(v);
-            }
-        }
-    };
-    for bb in &f.blocks {
-        for inst in &bb.insts {
-            match inst {
-                MirInst::LoadIndex { target, index, .. } => {
-                    note(*target, true);
-                    note(*index, true);
-                }
-                MirInst::BinOp { lhs, rhs, .. } => {
-                    note(*lhs, true);
-                    note(*rhs, true);
-                }
-                MirInst::UnaryOp { operand, .. } | MirInst::CastInt { operand, .. } => {
-                    note(*operand, true);
-                }
-                MirInst::Call { callee, args, .. } => {
-                    let ro = is_readonly_builtin_name(callee)
-                        || sigs.get(callee).is_some_and(is_non_escaping_readonly_sig);
-                    for a in args {
-                        note(*a, ro);
-                    }
-                }
-                MirInst::MethodCall { receiver, method, args, inout_slot, inout_field, .. } => {
-                    let ro = inout_slot.is_none()
-                        && inout_field.is_none()
-                        && is_readonly_method_name(method);
-                    note(*receiver, ro);
-                    for a in args {
-                        note(*a, ro);
-                    }
-                }
-                _ => {
-                    visit_inst_uses(inst, &mut |v| note(v, false));
-                }
-            }
-        }
-        visit_term_uses(&bb.term, &mut |v| note(v, false));
-    }
-    for v in cand_loads {
-        if used_any.contains(&v) && !non_ro.contains(&v) {
-            plan.readonly_only_loads.insert(v);
-        }
-    }
-    plan
 }

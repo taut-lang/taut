@@ -2063,6 +2063,52 @@ pub(crate) fn emit_stack_array_store(
     emit_stack_array_store_prepared(body_out, next_tmp, &ep, &vreg, spec);
 }
 
+/// Returns `true` if heap record `rec_tn` directly OR transitively holds Perceus COW
+/// `List`/`Bytes` fields (e.g. `HttpRequest -> AsyncByteStream -> Bytes`).
+pub(crate) fn record_has_transitive_cow_from_meta(
+    rec_tn: Option<&str>,
+    flat_pod_enabled: &BTreeSet<String>,
+    meta: Option<&super::prep::KovaProgramMeta>,
+) -> bool {
+    let Some(start) = rec_tn.map(str::trim).filter(|s| !s.is_empty()) else {
+        return false;
+    };
+    let Some(m) = meta else {
+        return false;
+    };
+    let mut visited: BTreeSet<String> = BTreeSet::new();
+    let mut stack: Vec<String> = vec![start.to_string()];
+    while let Some(cur) = stack.pop() {
+        let key = if m.record_fields.contains_key(&cur) {
+            cur
+        } else {
+            let base = strip_type_generics(&cur);
+            if m.record_fields.contains_key(&base) {
+                base
+            } else {
+                continue;
+            }
+        };
+        if !visited.insert(key.clone()) {
+            continue;
+        }
+        if let Some(fields) = m.record_fields.get(&key) {
+            for (_, fty) in fields {
+                let fty_s = fty.trim();
+                if is_cow_rc_ty(Some(fty_s), flat_pod_enabled, Some(m)) {
+                    return true;
+                }
+                if m.record_fields.contains_key(fty_s)
+                    || m.record_fields.contains_key(&strip_type_generics(fty_s))
+                {
+                    stack.push(fty_s.to_string());
+                }
+            }
+        }
+    }
+    false
+}
+
 /// Returns a bitmask of slot indices (`slot < 64`) holding Perceus COW `List`/`Bytes` fields
 /// for a known heap record `rec_tn` (returns `None` if not a record or has zero COW fields).
 pub(crate) fn record_cow_mask_from_meta(
@@ -2134,7 +2180,7 @@ pub(crate) fn emit_mark_record_slot_owned(
     if !uses_taut_rt || !layouts.is_known_heap_record(tn_opt, unboxed_scalar_records) {
         return;
     }
-    if record_cow_mask_from_meta(tn_opt, flat_pod_enabled, meta).is_none() {
+    if !record_has_transitive_cow_from_meta(tn_opt, flat_pod_enabled, meta) {
         emit_mark_record_shared(body_out, next_tmp, vreg, tn_opt, layouts, unboxed_scalar_records, uses_taut_rt);
         return;
     }
@@ -2161,7 +2207,7 @@ pub(crate) fn emit_promote_record_slot_to_local(
 ) {
     if !uses_taut_rt
         || !layouts.is_known_heap_record(tn_opt, unboxed_scalar_records)
-        || record_cow_mask_from_meta(tn_opt, flat_pod_enabled, meta).is_none()
+        || !record_has_transitive_cow_from_meta(tn_opt, flat_pod_enabled, meta)
     {
         return;
     }

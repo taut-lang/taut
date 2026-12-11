@@ -1,17 +1,19 @@
 // Taut Pure-Taut Target-Neutral Core Runtime Entry Package (D-36b / D-36c / D-40).
 //
 // Package modules (all part of `taut_rt_core_abi` per D-26):
-//   - `sync_core.taut`     : 100% pure-Taut `AtomicInt` (7 exports, native LLVM atomics)
-//   - `perceus_core.taut`  : pure-Taut Perceus `TautObj`, `Text`, `CStruct`, `Cell`, FIP `drop_reuse` & `ensure_unique` (19 exports)
-//   - `bytes_core.taut`    : 100% pure-Taut `Bytes`, `BytesSlice`, `Text` slice/concat (43 exports)
-//   - `bitops_core.taut`   : 100% pure-Taut Bitops + `List` element stride (9 exports)
-//   - `text_fmt_core.taut` : pure-Taut IEEE-754 scalar conversions & int/radix/fixed formatting (8 exports)
-//   - `buf_core.taut`      : 100% pure-Taut O(n) `TautBuf` with TLS SSO cache (7 exports)
-//   - `list_core.taut`     : 100% pure-Taut Perceus `List`, Flat-List & Flat-POD-List (11 exports)
-//   - `async_core.taut`    : pure-Taut Stackless `AsyncFrame` allocation, yield, result & wait-hint (5 exports)
-//   - `gpu_host_core.taut` : 100% pure-Taut GPU host stubs & O(1) branchless F16/FMA helpers (26 exports)
+//   - `sync_core.taut`      : 100% pure-Taut `AtomicInt` + `atomic_mem_fence` (8 exports, native LLVM atomics)
+//   - `perceus_core.taut`   : pure-Taut Perceus `TautObj`, `rc_alloc`, `Text`, `CStruct`, `Cell`, FIP `drop_reuse` & `ensure_unique` (21 exports)
+//   - `bytes_core.taut`     : 100% pure-Taut `Bytes`, `BytesSlice`, `Text` slice/concat (43 exports)
+//   - `bitops_core.taut`    : 100% pure-Taut Bitops + `List` element stride (9 exports)
+//   - `text_fmt_core.taut`  : pure-Taut IEEE-754 conversions, float parsing & int/radix/fixed formatting (10 exports)
+//   - `buf_core.taut`       : 100% pure-Taut O(n) `TautBuf` with TLS SSO cache (7 exports)
+//   - `list_core.taut`      : 100% pure-Taut Perceus `List`, Flat-List & Flat-POD-List (11 exports)
+//   - `async_core.taut`     : pure-Taut Stackless `AsyncFrame` allocation, yield, result & wait-hint (5 exports)
+//   - `gpu_host_core.taut`  : 100% pure-Taut GPU host stubs & O(1) branchless F16/FMA helpers (26 exports)
+//   - `simd_core.taut`      : 100% pure-Taut IEEE-754 F16/BF16 & 50 SIMD vector runtime ops (54 exports, D-43)
+//   - `aot_print_core.taut` : pure-Taut zero-heap scalar int/bool print primitives (4 exports, D-43)
 //
 // Compiled once into target-neutral LLVM IR (`crates/taut-rt-src/ir/taut_rt_core_abi.ll`) and
 // linked live into every native LLVM AOT & Kova build across macOS, Linux, and Windows.
 
-pub fn rt_core_abi_version() Int { 40 }
+pub fn rt_core_abi_version() Int { 43 }

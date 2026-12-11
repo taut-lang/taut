@@ -46,6 +46,7 @@ import std.collections
 import std.mem
 import std.os.env
 import std.os.fs
+import std.simd
 import std.sync
 import std.time
 
@@ -333,6 +334,39 @@ fn test_pure_taut_pal_full_surface_and_concurrency() {
     assert len(f32s) == 37 && (f32s[36] as Int) == 42
     f32s.clear()
     assert len(f32s) == 0
+
+    // 11. Pure-Taut Phase 6 (D-43): Float/Float32.parse, wall-clock unix_secs, Float16/BFloat16, SIMD & atomic fence
+    assert time.now_unix_secs() > 1700000000
+    assert Float.parse("3.25") == Ok(3.25)
+    assert Float.parse("  -1.5e2  ") == Ok(-150.0)
+    match Float.parse("not-a-float") {
+        Ok(_) => { assert false }
+        Err(_) => { assert true }
+    }
+    match Float32.parse("2.5") {
+        Ok(v) => { assert (v as Float) == 2.5 }
+        Err(_) => { assert false }
+    }
+    let h16 = (1.5 as Float16) as Float
+    assert h16 == 1.5
+    let bf = (3.5 as BFloat16) as Float
+    assert bf == 3.5
+    let v4 = Float32x4.new(1.0f32, 2.0f32, 3.0f32, 4.0f32)
+    let v4b = Float32x4.splat(2.0f32)
+    let v4c = v4.fma(v4b, Float32x4.splat(1.0f32))
+    assert (v4c.lane(0) as Float) == 3.0 && (v4c.lane(3) as Float) == 9.0
+    let d4 = Float64x4.new(1.0, 2.0, 3.0, 4.0)
+    assert d4.dot(d4) == 30.0
+    let i4 = Int32x4.new(10i32, 20i32, 30i32, 40i32)
+    assert (i4.reduce_sum() as Int) == 100
+    let q4 = Int64x4.new(1, 2, 3, 4)
+    assert q4.add(q4).reduce_sum() == 20
+    var u16 = UInt8x16.splat(5u8)
+    u16.set_lane(3, 9u8)
+    assert (u16.lane(3) as Int) == 9 && u16.reduce_sum() == 84
+    let probe_b = Bytes.from_text("0123456789abcdef")
+    assert probe_b.cmpeq_mask16(0, 97) == 1024
+    unsafe { atomic_fence(4) }
 }
 """
 
@@ -533,8 +567,8 @@ def main() -> int:
             )
 
         print(
-            f"Pure-Taut PAL Audit PASS: 3 OS x 52 exports + 135 Core ABI exports (141 total, zero drift) | 12/12 cross-arch .o OK | "
-            f"AOT+4T-CAS+AtomicInt+Bytes+Cell+List+TautBuf+Bitops+Fmt+Async+GpuHost parity=OK | sanitizers={san_runs}/2 (ASan+UBSan+TSan, live=0) | "
+            f"Pure-Taut PAL Audit PASS: 3 OS x 56 exports + 204 Core ABI exports (260 total, zero drift) | 12/12 cross-arch .o OK | "
+            f"AOT+4T-CAS+AtomicInt+Bytes+Cell+List+TautBuf+Bitops+Fmt+Async+GpuHost+Simd+F16+ParseFloat parity=OK | sanitizers={san_runs}/2 (ASan+UBSan+TSan, live=0) | "
             f"PERF pure={pure_ms:.2f}ms vs legacy_c={legacy_ms:.2f}ms ({ratio:.2f}x) | "
             f"SIZE pure={pure_sz}B vs legacy_c={legacy_sz}B ({sz_ratio:.2f}x)"
         )

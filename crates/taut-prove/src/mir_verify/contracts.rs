@@ -1,8 +1,10 @@
 use super::*;
 
 pub(super) fn mir_ty_to_scalar_spec(ty: MirType) -> Result<ScalarSpec, String> {
+    if let Some((bits, signed)) = ty.int_spec() {
+        return Ok(ScalarSpec::Int { bits, signed });
+    }
     match ty {
-        MirType::Int => Ok(ScalarSpec::Int { bits: 64, signed: true }),
         MirType::Bool => Ok(ScalarSpec::Bool),
         other => Err(format!(
             "MIR type `{:?}` is outside Milestone-3 scalar subset",

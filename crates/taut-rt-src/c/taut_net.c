@@ -734,9 +734,11 @@ int64_t taut_net_unix_connect(int64_t path_text) {
 #endif
 }
 
+#ifndef TAUT_RT_PURE_TAUT_PAL
 int64_t taut_time_unix_secs(void) {
     return (int64_t)time(NULL);
 }
+#endif
 
 int64_t taut_time_local_offset_secs(void) {
 #if defined(_WIN32)

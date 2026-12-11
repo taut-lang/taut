@@ -19,6 +19,7 @@
 pub mod cfg_audit;
 pub mod eval;
 mod eval_builtins;
+pub mod perceus;
 pub mod verify;
 
 pub use cfg_audit::{CfgAuditDiagnostic, CfgAuditSpec, audit_mir_function_cfg, audit_program_cfg};
@@ -41,16 +42,101 @@ pub struct BlockId(pub u32);
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub enum MirType {
     Int,
+    UInt64,
+    Int8,
+    UInt8,
+    Int16,
+    UInt16,
+    Int32,
+    UInt32,
     Bool,
     Float,
+    Float32,
     Text,
     Unit,
     Any,
 }
 
 impl MirType {
+    /// True for any native integer scalar (`Int`, `UInt64`, or narrow `Int8..UInt32`).
+    #[inline]
+    pub fn is_int_like(self) -> bool {
+        matches!(
+            self,
+            MirType::Int
+                | MirType::UInt64
+                | MirType::Int8
+                | MirType::UInt8
+                | MirType::Int16
+                | MirType::UInt16
+                | MirType::Int32
+                | MirType::UInt32
+        )
+    }
+
+    #[inline]
+    pub fn is_u64(self) -> bool {
+        matches!(self, MirType::UInt64)
+    }
+
+    /// Exact `(bits, signed)` specification for native integer types.
+    #[inline]
+    pub fn int_spec(self) -> Option<(u8, bool)> {
+        match self {
+            MirType::Int => Some((64, true)),
+            MirType::UInt64 => Some((64, false)),
+            MirType::Int8 => Some((8, true)),
+            MirType::UInt8 => Some((8, false)),
+            MirType::Int16 => Some((16, true)),
+            MirType::UInt16 => Some((16, false)),
+            MirType::Int32 => Some((32, true)),
+            MirType::UInt32 => Some((32, false)),
+            _ => None,
+        }
+    }
+
+    #[inline]
+    pub fn from_int_spec(bits: u8, signed: bool) -> Self {
+        match (bits, signed) {
+            (8, true) => MirType::Int8,
+            (8, false) => MirType::UInt8,
+            (16, true) => MirType::Int16,
+            (16, false) => MirType::UInt16,
+            (32, true) => MirType::Int32,
+            (32, false) => MirType::UInt32,
+            (64, false) => MirType::UInt64,
+            _ => MirType::Int,
+        }
+    }
+
+    #[inline]
+    pub fn is_float_like(self) -> bool {
+        matches!(self, MirType::Float | MirType::Float32)
+    }
+
+    #[inline]
+    pub fn is_f32(self) -> bool {
+        matches!(self, MirType::Float32)
+    }
+
+    /// Coarser ABI bucket (`Int` for all ints, `Float` for `Float`/`Float32`).
+    #[inline]
+    pub fn base_kind(self) -> MirType {
+        if self.is_int_like() {
+            MirType::Int
+        } else if self.is_float_like() {
+            MirType::Float
+        } else {
+            self
+        }
+    }
+
     pub fn compatible_with(self, other: MirType) -> bool {
-        self == other || self == MirType::Any || other == MirType::Any
+        self == other
+            || self == MirType::Any
+            || other == MirType::Any
+            || (self.is_int_like() && other.is_int_like())
+            || (self.is_float_like() && other.is_float_like())
     }
 
     pub fn unify(self, other: MirType) -> MirType {
@@ -60,6 +146,23 @@ impl MirType {
             other
         } else if other == MirType::Any {
             self
+        } else if self.is_int_like() && other.is_int_like() {
+            // Specific width/unsignedness takes precedence over generic `Int` literals.
+            if self == MirType::Int {
+                other
+            } else if other == MirType::Int {
+                self
+            } else if self == MirType::UInt64 || other == MirType::UInt64 {
+                MirType::UInt64
+            } else {
+                MirType::Int
+            }
+        } else if self.is_float_like() && other.is_float_like() {
+            if self == MirType::Float32 || other == MirType::Float32 {
+                MirType::Float32
+            } else {
+                MirType::Float
+            }
         } else {
             MirType::Any
         }
@@ -68,8 +171,16 @@ impl MirType {
     pub fn display_str(self) -> &'static str {
         match self {
             MirType::Int => "Int",
+            MirType::UInt64 => "UInt64",
+            MirType::Int8 => "Int8",
+            MirType::UInt8 => "UInt8",
+            MirType::Int16 => "Int16",
+            MirType::UInt16 => "UInt16",
+            MirType::Int32 => "Int32",
+            MirType::UInt32 => "UInt32",
             MirType::Bool => "Bool",
             MirType::Float => "Float",
+            MirType::Float32 => "Float32",
             MirType::Text => "Text",
             MirType::Unit => "Unit",
             MirType::Any => "Any",
@@ -405,13 +516,17 @@ fn resolve_mir_type(ty: &TypeExpr, aliases: &BTreeMap<String, TypeExpr>) -> MirT
     for _ in 0..16 {
         match cur {
             TypeExpr::Named { name, .. } => match name.as_str() {
-                "Int" | "Int8" | "Int16" | "Int32" | "Int64" | "ISize" | "UInt8" | "UInt16"
-                | "UInt32" | "UInt64" | "USize" | "Byte" | "CInt" | "CUInt" | "CSize"
-                | "Ptr" | "MutPtr" | "CStr" => {
-                    return MirType::Int;
-                }
+                "Int" | "Int64" | "ISize" | "Ptr" | "MutPtr" | "CStr" => return MirType::Int,
+                "UInt64" | "USize" | "CSize" => return MirType::UInt64,
+                "Int8" => return MirType::Int8,
+                "UInt8" | "Byte" => return MirType::UInt8,
+                "Int16" => return MirType::Int16,
+                "UInt16" => return MirType::UInt16,
+                "Int32" | "CInt" => return MirType::Int32,
+                "UInt32" | "CUInt" => return MirType::UInt32,
                 "Bool" => return MirType::Bool,
-                "Float" | "Float16" | "BFloat16" | "Float32" | "Float64" => return MirType::Float,
+                "Float32" => return MirType::Float32,
+                "Float" | "Float16" | "BFloat16" | "Float64" => return MirType::Float,
                 "Text" | "String" => return MirType::Text,
                 "Unit" => return MirType::Unit,
                 other => {
@@ -737,7 +852,6 @@ fn lower_program_core(
     let mut c_value_records: BTreeSet<String> = BTreeSet::new();
     let mut record_field_types: BTreeMap<(String, String), MirType> = BTreeMap::new();
     let mut record_field_ast_types: BTreeMap<(String, String), TypeExpr> = BTreeMap::new();
-    let mut record_field_int_specs: BTreeMap<(String, String), (u8, bool)> = BTreeMap::new();
     let mut record_field_defaults: BTreeMap<String, Vec<(String, Expr)>> = BTreeMap::new();
     let mut const_values: BTreeMap<String, MirConst> = BTreeMap::new();
     let mut const_exprs: BTreeMap<String, Expr> = BTreeMap::new();
@@ -815,12 +929,6 @@ fn lower_program_core(
                         record_field_types.insert((r.name.clone(), fl.name.clone()), mty);
                         record_field_ast_types
                             .insert((r.name.clone(), fl.name.clone()), fl.ty.clone());
-                        if let Some(spec) =
-                            resolve_int_cast_spec(&fl.ty, &aliases, &refined_aliases)
-                        {
-                            record_field_int_specs
-                                .insert((r.name.clone(), fl.name.clone()), spec);
-                        }
                         if !fl.is_ghost
                             && let Some(def_e) = &fl.default
                         {
@@ -920,7 +1028,6 @@ fn lower_program_core(
         fn_ret_types.insert(int_bi.into(), MirType::Int);
     }
     fn_ret_types.insert("print".into(), MirType::Unit);
-    let mut fn_ret_int_specs: BTreeMap<String, (u8, bool)> = BTreeMap::new();
     let mut fn_ret_records: BTreeMap<String, String> = BTreeMap::new();
     let mut fn_ret_ast: BTreeMap<String, TypeExpr> = BTreeMap::new();
     let mut from_impls: BTreeMap<(String, String), String> = BTreeMap::new();
@@ -974,9 +1081,6 @@ fn lower_program_core(
                 }
                 if let Some(ret_ast) = &f.ret_ty {
                     fn_ret_ast.insert(mir_name.clone(), ret_ast.clone());
-                    if let Some(spec) = resolve_int_cast_spec(ret_ast, &aliases, &refined_aliases) {
-                        fn_ret_int_specs.insert(mir_name.clone(), spec);
-                    }
                     if let Some(rn) = resolve_record_name_ty(ret_ast, &aliases, &known_records) {
                         fn_ret_records.insert(mir_name.clone(), rn);
                     }
@@ -1012,11 +1116,6 @@ fn lower_program_core(
                             ret_ast.clone()
                         };
                         fn_ret_ast.insert(qname.clone(), eff_ret_ast);
-                        if let Some(spec) =
-                            resolve_int_cast_spec(ret_ast, &aliases, &refined_aliases)
-                        {
-                            fn_ret_int_specs.insert(qname.clone(), spec);
-                        }
                         if ret_ast.display_name() == "Self" && known_records.contains(&tname) {
                             fn_ret_records.insert(qname.clone(), tname.clone());
                         } else if let Some(rn) =
@@ -1098,10 +1197,8 @@ fn lower_program_core(
             &c_value_records,
             &record_field_types,
             &record_field_ast_types,
-            &record_field_int_specs,
             &record_field_defaults,
             &fn_ret_types,
-            &fn_ret_int_specs,
             &fn_ret_records,
             &fn_overloads,
             &fn_variadic,
@@ -1124,9 +1221,6 @@ fn lower_program_core(
             param_types.push(pty);
             let slot = lowerer.alloc_local_slot(&p.name, pty);
             if !p.is_variadic {
-                if let Some(spec) = resolve_int_cast_spec(&p.ty, &aliases, &refined_aliases) {
-                    lowerer.local_int_specs.insert(slot.clone(), spec);
-                }
                 let p_ast = if p.ty.display_name() == "Self" {
                     if let Some(sr) = &self_record_ty {
                         TypeExpr::Named {
@@ -1180,6 +1274,11 @@ fn lower_program_core(
                 lowerer.inst_spans,
                 lowerer.term_spans,
             );
+        let val_int_widths: BTreeMap<MirVal, (u8, bool)> = lowerer
+            .val_types
+            .iter()
+            .filter_map(|(&v, &ty)| ty.int_spec().map(|spec| (v, spec)))
+            .collect();
         let mut mf = MirFunction {
             name: full_name.clone(),
             params: f
@@ -1209,7 +1308,7 @@ fn lower_program_core(
             blocks: pruned_blocks,
             loops: pruned_loops,
             val_types: lowerer.val_types,
-            val_int_widths: lowerer.val_int_specs,
+            val_int_widths,
             val_lines: lowerer.val_lines,
             val_spans: lowerer.val_spans,
             inst_spans: pruned_inst_spans,
@@ -1246,4 +1345,35 @@ fn lower_program_core(
     }
     MirProgram { functions }
 }
+
+/// Backend-agnostic scalar loop-invariant expression decoded from `MirLoopInfo.invariants`,
+/// shared by `taut-llvm` and `taut-kova` Translation Validation without duplicating AST matching.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum MirScalarExpr {
+    Int(i64),
+    Bool(bool),
+    Var(String),
+    Unary(UnOp, Box<MirScalarExpr>),
+    Binary(BinOp, Box<MirScalarExpr>, Box<MirScalarExpr>),
+}
+
+impl MirScalarExpr {
+    pub fn from_ast(expr: &Expr) -> Option<Self> {
+        match &expr.kind {
+            ExprKind::Int(n) => Some(Self::Int(*n)),
+            ExprKind::Bool(b) => Some(Self::Bool(*b)),
+            ExprKind::Ident(name) => Some(Self::Var(name.clone())),
+            ExprKind::Unary { op, expr: inner } => {
+                Some(Self::Unary(*op, Box::new(Self::from_ast(inner)?)))
+            }
+            ExprKind::Binary { op, left, right } => Some(Self::Binary(
+                *op,
+                Box::new(Self::from_ast(left)?),
+                Box::new(Self::from_ast(right)?),
+            )),
+            _ => None,
+        }
+    }
+}
+
 

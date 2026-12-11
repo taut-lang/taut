@@ -41,13 +41,13 @@
 #  define TAUT_STAT_FN(p, s) stat((p), (s))
 #endif
 
-static TAUT_TLS int g_stdin_eof = 0;
 static TAUT_TLS int64_t g_exec_exit_code = 0;
 static TAUT_TLS char* g_exec_stderr_buf = NULL;
 static TAUT_TLS size_t g_exec_stderr_len = 0;
 static TAUT_TLS int64_t g_fs_last_errno = 0;
 
 #ifndef TAUT_RT_PURE_TAUT_PAL
+static TAUT_TLS int g_stdin_eof = 0;
 static TAUT_TLS int g_file_ok = 1;
 #define TAUT_MAX_OPEN_FILES 1024
 static FILE* g_open_files[TAUT_MAX_OPEN_FILES];
@@ -152,6 +152,7 @@ int64_t taut_sys_write_stdout(int64_t s) {
 }
 #endif
 
+#ifndef TAUT_RT_PURE_TAUT_PAL
 int64_t taut_sys_read_line(void) {
     size_t cap = 256, len = 0;
     char* buf = (char*)malloc(cap);
@@ -177,6 +178,7 @@ int64_t taut_sys_read_line(void) {
 }
 
 int64_t taut_sys_is_eof(void) { return g_stdin_eof ? 1 : 0; }
+#endif
 
 #ifndef TAUT_RT_PURE_TAUT_PAL
 int64_t taut_sys_env(int64_t key) {
@@ -762,6 +764,7 @@ int64_t taut_sys_fs_last_errno(void) {
     return g_fs_last_errno;
 }
 
+#ifndef TAUT_RT_PURE_TAUT_PAL
 int64_t taut_sys_fs_errno_kind(int64_t err) {
     int e = (int)err;
     if (e == 0) return 0;
@@ -812,6 +815,7 @@ int64_t taut_sys_fs_errno_kind(int64_t err) {
 #endif
     return 16; /* EIO / other */
 }
+#endif
 
 static int64_t taut_os_stat_to_list(int ok, const TAUT_STAT_STRUCT* st) {
     TautObj* list = taut_rc_alloc_raw(4, 10, 10);

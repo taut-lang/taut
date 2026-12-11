@@ -319,6 +319,7 @@ int64_t taut_float_to_text(int64_t bits) {
     return taut_text_new((int64_t)(uintptr_t)buf, (int64_t)n);
 }
 
+#ifndef TAUT_RT_PURE_TAUT_CORE
 int64_t taut_parse_float(int64_t s) {
     union { uint64_t u; double d; } qnan = { .u = 0x7FF8000000000000ULL };
     union { double d; int64_t i; } u;
@@ -337,6 +338,9 @@ int64_t taut_parse_float(int64_t s) {
     u.d = ok ? v : qnan.d;
     return u.i;
 }
+#else
+extern int64_t taut_parse_float(int64_t s);
+#endif
 #endif
 
 #ifndef TAUT_RT_PURE_TAUT_CORE
@@ -815,6 +819,7 @@ int64_t taut_f32_to_text(int64_t bits) {
 #endif
 }
 
+#ifndef TAUT_RT_PURE_TAUT_CORE
 int64_t taut_parse_f32(int64_t s) {
 #ifdef TAUT_NO_LIBC
     union { double d; int64_t i; } ud;
@@ -841,6 +846,9 @@ int64_t taut_parse_f32(int64_t s) {
     return (int64_t)u.u;
 #endif
 }
+#else
+extern int64_t taut_parse_f32(int64_t s);
+#endif
 
 #ifndef TAUT_RT_PURE_TAUT_CORE
 int64_t taut_bytes_new(int64_t cap_bytes) {

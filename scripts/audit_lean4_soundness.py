@@ -52,6 +52,9 @@ REQUIRED_THEOREMS = [
     "CoreTaut.inout_frame_preservation",
     "CoreTaut.state_machine_inductive_and_ghost_erasure_soundness",
     "CoreTaut.biased_rc_ownership_and_promotion_soundness",
+    "CoreTaut.perceus_fip_reuse_and_recursive_drop_soundness",
+    "CoreTaut.generic_monomorphization_soundness",
+    "CoreTaut.comptime_hygienic_expansion_soundness",
 ]
 
 VERIFYTHIS_LOOP_BENCHMARKS = [

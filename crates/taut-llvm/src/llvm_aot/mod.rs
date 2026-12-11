@@ -651,6 +651,7 @@ fn compute_fast_whole_build_key_with_sanitize(
 
 
 mod analysis;
+mod analysis_pod;
 mod c_abi;
 pub(crate) mod driver;
 mod exprs;
@@ -678,6 +679,7 @@ pub use ir_module::{
 };
 pub(crate) use ir_module::emit_llvm_ir_and_prepared;
 use analysis::*;
+use analysis_pod::*;
 use c_abi::*;
 
 struct LlvmLoopCtx {

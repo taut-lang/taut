@@ -2984,6 +2984,7 @@ int64_t taut_atomic_mem_cas(int64_t addr_raw, int64_t width, int64_t expected, i
 #endif
 }
 
+#ifndef TAUT_RT_PURE_TAUT_CORE
 int64_t taut_atomic_mem_fence(int64_t ord) {
 #if defined(_MSC_VER) && !defined(__clang__)
     (void)ord;
@@ -2997,3 +2998,6 @@ int64_t taut_atomic_mem_fence(int64_t ord) {
 #endif
     return 0;
 }
+#else
+extern int64_t taut_atomic_mem_fence(int64_t ord);
+#endif

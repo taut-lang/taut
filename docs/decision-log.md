@@ -183,6 +183,35 @@ Real-world compiler engineering probes (Kova Phase 0.5 Host Readiness Spikes 1�
 4. **Wave D (`#177` — `D-23` Governance & Permanent `H15` Ratchets)**:
    - Added `H15` in `scripts/audit_hygiene.py` enforcing `<= 3,500 LOC` per `.rs` file under `crates/` and `<= 5` `ExprKind::` matches in `crates/taut-cli/src/`, and recorded finalized normative architecture rules in `docs/DECISIONS.md` (`D-23`).
 
+---
+
+## 2026-12-11 · Native Typed MIR, Unified MIR Perceus, MIR↔KIR TV, 14-Theorem Lean 4 Metatheory & Pure-Taut Runtime Phase 6 (`D-43`)
+
+### Engineering Root-Cause Findings Driving `D-43`
+1. **Why `UInt64` wrapping/index bugs slipped into Kova (`wide-arithmetic` 103/109)**:
+   - `taut-mir` previously erased `Int8..UInt64` to `MirType::Int` and relied on 4 ad-hoc side tables (`val_int_specs`, `local_int_specs`, `record_field_int_specs`, `fn_ret_int_specs`). Any expression path that forgot to mirror an entry silently degraded `UInt64` `>>` / `<` / `/` into signed `Shr`/`Lt`/`Div`.
+   - **Fix**: First-class native scalar `MirType` variants (`UInt64`, `Int8..UInt32`, `Float32`, etc.) + fail-closed `verify_mir_fn` rejection of signed ops on `UInt64` operands eliminates the entire bug class by construction.
+2. **Why `wasmvm` Kova `bench-p3` leaked memory on 20k–100k streaming HTTP requests (1.93 GB RSS)**:
+   - Four interacting gaps were uncovered via direct KIR inspection of `@taut_main` and `@taut_fn___m__WasiWorldState__handle_http_echo`:
+     1. Kova's ad-hoc `reclaim.rs` only handled depth-1 records, missing nested `HttpRequest/HttpResponse -> AsyncByteStream -> Bytes` (depth 2).
+     2. `validate.rs` counted `enum_non_ret_loads == 1` globally across mutually exclusive `match Ok(resp) / Err(e)` arms (`count == 2`), marking `HttpResponse` permanently shared (`hdr = 2`) instead of a moving unwrap.
+     3. `compute_fresh_enum_return_fns` missed `MirInst::MethodCall` returns.
+     4. `taut_mir::perceus` conservatively treated all non-borrowed `BlockParam`s as `unsafe_store_locals`, causing `?`-unwrapped `let chunk = req.body.read_chunk(16384)?` (`Bytes`) to be SSA-promoted and never dropped.
+   - **Measured Result on Read-Only `wasmvm` (`cmd/wasmvm`, Kova `-O3`, 809 fns, 9,273 proofs)**:
+     * `bench-p3 --payload-bytes 65536 --requests 20000`: Peak RSS dropped **1,929.9 MB → 83.7 MB (-23.0×)**; throughput jumped **123,193 → 200,195 req/s (+62.5%)** (`8,117 → 4,995 ns/req`).
+     * `bench-p3 --payload-bytes 65536 --requests 100000` (6.55 GB streamed): Peak RSS stayed flat at **93.8 MB** at **200,522 req/s** (**13.1 GB/s**).
+     * `core/memory-load-store` interpreter: **28.4 ns/iter** (1.66× faster than LLVM `-O2` 47.3 ns/iter).
+3. **Pure-Taut Runtime Phase 6 C11 Reduction**:
+   - Migrated +67 runtime C-ABI exports (`193 → 260` total: 204 target-neutral Core ABI + 56 × 3-OS PAL), including **54/56 functions (92.9% of LOC)** of `taut_simd_rt.c`, `taut_rc_alloc`/`taut_rc_alloc_overflow`, `taut_parse_float`/`taut_parse_f32`, `taut_atomic_mem_fence`, zero-heap `taut_rt_print_{int,bool}*`, `taut_time_unix_secs`, `taut_sys_fs_errno_kind`, and `taut_sys_read_line`/`taut_sys_is_eof`.
+   - Active native C11 LOC in `crates/taut-rt-src/c/` dropped by **-808 LOC** (`8,711 → 7,943` active C11; `3,112` C11 LOC now guarded/replaced by `5,428` LOC of formally verified Pure-Taut in `packages/taut-rt/`).
+   - Verified via `scripts/audit_rt_pal.py`: 12/12 OS×Arch `.o` compiles, ASan+UBSan+TSan `live=0`, parity runtime latency (`0.95×–1.05×`), and `1.01×` binary size.
+4. **Formal Verification Coverage Expansion**:
+   - `taut-kova` MIR ↔ KIR `QF_BV`/`QF_FPBV` TV (`--validate-lowering`): proves 5 core + unbounded-loop functions and catches 5/5 injected semantic bugs with concrete Z3 counterexamples.
+   - `taut-llvm` invariant-guarded unbounded loop cutpoint TV: verifies base + inductive step in `QF_BV` and proves `sdiv i, 2 == lshr i, 1` under `invariant i >= 0` while rejecting `lshr i, 2`.
+   - `CoreTautSoundness.lean`: expanded to **14/14** live machine-checked Lean 4.36.0 metatheorems (`0 sorryAx`, `0` custom axioms).
+   - `five_way_differential_fuzz.rs`: deterministic 5-way oracle parity (MIR ↔ Cranelift JIT ↔ LLVM AOT `-O2` ↔ Kova `-O2` + `--validate-lowering` ↔ Wasm32 V8).
+
+
 
 
 

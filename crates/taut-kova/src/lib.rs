@@ -7,13 +7,17 @@ pub mod analysis;
 pub mod calls;
 pub mod containers;
 pub mod driver;
+pub mod drop_ir;
 pub mod ffi_bridge;
 pub mod kbc;
 pub mod lower;
+pub mod lower_ops;
 pub mod microkernel;
 pub use taut_lower::kova_prep as prep;
 pub mod reclaim;
+pub mod record_cow;
 pub mod ssa_opt;
+pub mod translation_validation;
 pub mod types;
 pub mod validate;
 
@@ -30,6 +34,9 @@ pub use ffi_bridge::{
 pub use kbc::encode_kir_text_to_kbc;
 pub use lower::{KirEmitOptions, KirModuleOutput, emit_kir_from_mir};
 pub use prep::{KovaProgramMeta, current_target_os_tag, extract_program_meta};
+pub use translation_validation::{
+    KirTranslationValidationReport, KirTvFnResult, KirTvStatus, validate_mir_to_kir,
+};
 
 #[cfg(test)]
 mod tests {
@@ -496,6 +503,91 @@ pub fn main() Int {
                     n
                 );
             }
+        }
+    }
+
+    #[test]
+    fn kova_mir_perceus_recursive_nested_record_drop_and_mvs_isolation() {
+        let src = r#"
+record Stream {
+    buf Bytes
+    tag Int
+}
+record HttpReq {
+    code Int
+    body Stream
+}
+fn make_req(i Int) HttpReq {
+    let b = Bytes.filled(65536, (i & 127) as UInt8)
+    let s = Stream { buf = b, tag = i }
+    HttpReq { code = i + 1, body = s }
+}
+fn check_cow_isolation() Int {
+    var r1 = make_req(7)
+    var r2 = r1
+    r2.body.buf[0] = 99u8
+    r2.code = 555
+    let orig_b = r1.body.buf[0] as Int
+    let copy_b = r2.body.buf[0] as Int
+    if orig_b == 7 && copy_b == 99 && r1.code == 8 && r2.code == 555 {
+        1
+    } else {
+        0
+    }
+}
+fn run_nested_loop(n Int) Int {
+    var acc = 0
+    var i = 0
+    while i < n {
+        let req = make_req(i)
+        acc += req.body.buf[0] as Int
+        i += 1
+    }
+    acc
+}
+pub fn main() Int {
+    let ok = check_cow_isolation()
+    let sum = run_nested_loop(1000)
+    print(ok * 1000000 + sum)
+    0
+}
+"#;
+        let (prog, _report, mir) = lower_and_verify(src);
+        let meta = extract_program_meta(&prog, current_target_os_tag(None));
+        let kir = emit_kir_from_mir(
+            &mir,
+            &KirEmitOptions {
+                module_name: "nested_drop_test".into(),
+                meta: Some(meta.clone()),
+                ..KirEmitOptions::default()
+            },
+        )
+        .expect("emit kir");
+        assert!(
+            kir.kir_text.contains("fn @__kova_drop_rec_HttpReq("),
+            "expected pure-KIR recursive drop helper for HttpReq"
+        );
+        assert!(
+            kir.kir_text.contains("fn @__kova_drop_rec_Stream("),
+            "expected pure-KIR recursive drop helper for nested Stream"
+        );
+        assert!(
+            kir.kir_text.contains("call.void @__kova_drop_rec_Stream("),
+            "HttpReq drop helper must recursively invoke Stream drop helper"
+        );
+
+        if find_kova_binary().is_ok() {
+            let run =
+                run_mir_with_kova_with_meta(&mir, "nested_drop_test", false, Some(meta))
+                    .expect("run kova");
+            // sum of (i & 127) for i in 0..1000:
+            // 7 full cycles of 0..127 (7 * 8128 = 56896) + 0..103 (5356) = 62252
+            assert_eq!(run.exit_code, 0, "stdout: {}", run.stdout);
+            assert!(
+                run.stdout.starts_with("1062252\n"),
+                "expected 1062252 output, got: {:?}",
+                run.stdout
+            );
         }
     }
 }

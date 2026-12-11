@@ -1504,6 +1504,304 @@ theorem biased_rc_ownership_and_promotion_soundness (owner : Nat) :
         intro own n heq
         cases heq
 
+/-!
+  ## Section 6: Perceus FIP In-Place Reuse & 3-Bit Recursive Record Drop Soundness (D-43)
+
+  Formalizes the 3-bit record pre-header state machine (`ptr[-8]`) used by `taut-mir::perceus`
+  and `taut-kova::drop_ir` (`@__kova_drop_rec_*`):
+    - `0` (`dropped`): already released (strictly absorbing idempotent no-op)
+    - `1` (`heapUnique`): heap-allocated, locally unique (drops children + frees shell once)
+    - `2` (`shared`): aliased across >= 2 owners (no-op on drop; triggers CoW clone on write)
+    - `3` (`heapSlotOwned`): heap-allocated, exclusively owned by 1 parent slot (drops + frees once)
+    - `5` (`stackUnique`): stack-allocated `agg_slots` (drops children, NEVER calls `free`!)
+-/
+
+inductive RecHdr where
+  | dropped       -- 0b000 = 0
+  | heapUnique    -- 0b001 = 1
+  | shared        -- 0b010 = 2
+  | heapSlotOwned -- 0b011 = 3
+  | stackUnique   -- 0b101 = 5
+  deriving DecidableEq
+
+def RecHdr.code : RecHdr → Nat
+  | .dropped       => 0
+  | .heapUnique    => 1
+  | .shared        => 2
+  | .heapSlotOwned => 3
+  | .stackUnique   => 5
+
+def RecHdr.isUniqueBit (h : RecHdr) : Bool := (h.code % 2) == 1
+def RecHdr.isStackBit  (h : RecHdr) : Bool := ((h.code / 4) % 2) == 1
+
+structure RecNode where
+  hdr          : RecHdr
+  cowChildren  : Nat
+  frees        : Nat
+  cowsReleased : Nat
+  deriving DecidableEq
+
+/-- Exact transition of `@__kova_drop_rec_<Rec>(p, keep)` when `p ≠ NULL ∧ p ≠ keep`. -/
+def dropRecNode (r : RecNode) : RecNode :=
+  if r.hdr.isUniqueBit then
+    let shellFree := if r.hdr.isStackBit then 0 else 1
+    { hdr := .dropped
+      cowChildren := 0
+      frees := r.frees + shellFree
+      cowsReleased := r.cowsReleased + r.cowChildren }
+  else
+    r
+
+/-- FBIP in-place reuse (`reuse_from`) on a unique heap cell: 0 net allocations. -/
+def fipReuseCell (r : RecNode) (newCows : Nat) : Option (RecNode × Nat) :=
+  if r.hdr.isUniqueBit && !r.hdr.isStackBit then
+    some ({ hdr := .heapUnique
+            cowChildren := newCows
+            frees := r.frees
+            cowsReleased := r.cowsReleased + r.cowChildren }, 0)
+  else
+    none
+
+/-- Theorem 10 (D-43): Perceus FIP In-Place Reuse & 3-Bit Recursive Record Drop Soundness.
+    Proves all four operational safety invariants of `@__kova_drop_rec_*` and FBIP reuse:
+      (1) Stack-slot safety: dropping a `stackUnique` (5) record releases all `cowChildren`
+          and marks `dropped` (0) while performing ZERO `free` calls (`frees` unchanged);
+      (2) Shared isolation: dropping a `shared` (2) record is an exact no-op;
+      (3) Idempotent exact-once free: dropping a fresh `heapUnique` (1) or `heapSlotOwned` (3)
+          record frees its shell exactly once (`frees = 1`), releases all `cowChildren`, and
+          dropping again is an exact no-op (`dropRecNode (dropRecNode r) = dropRecNode r`);
+      (4) FBIP reuse conservation: reusing any unique heap cell (`1` or `3`) incurs `0` net
+          heap allocations and yields a fresh `heapUnique` (1) cell. -/
+theorem perceus_fip_reuse_and_recursive_drop_soundness :
+    (∀ k f cr,
+      let r : RecNode := ⟨.stackUnique, k, f, cr⟩
+      (dropRecNode r).hdr = .dropped ∧
+      (dropRecNode r).frees = f ∧
+      (dropRecNode r).cowsReleased = cr + k) ∧
+    (∀ k f cr,
+      let r : RecNode := ⟨.shared, k, f, cr⟩
+      dropRecNode r = r) ∧
+    (∀ r : RecNode, dropRecNode (dropRecNode r) = dropRecNode r) ∧
+    (∀ h k, (h = .heapUnique ∨ h = .heapSlotOwned) →
+      let r : RecNode := ⟨h, k, 0, 0⟩
+      (dropRecNode r).hdr = .dropped ∧
+      (dropRecNode r).frees = 1 ∧
+      (dropRecNode r).cowsReleased = k) ∧
+    (∀ h k newK, (h = .heapUnique ∨ h = .heapSlotOwned) →
+      let r : RecNode := ⟨h, k, 0, 0⟩
+      ∃ r', fipReuseCell r newK = some (r', 0) ∧ r'.hdr = .heapUnique ∧ r'.frees = 0) := by
+  refine ⟨?_, ?_, ?_, ?_, ?_⟩
+  · intro k f cr
+    simp [dropRecNode, RecHdr.isUniqueBit, RecHdr.isStackBit, RecHdr.code]
+  · intro k f cr
+    simp [dropRecNode, RecHdr.isUniqueBit, RecHdr.code]
+  · intro r
+    cases r with
+    | mk h k f cr =>
+        cases h <;> simp [dropRecNode, RecHdr.isUniqueBit, RecHdr.isStackBit, RecHdr.code]
+  · intro h k hh
+    rcases hh with rfl | rfl <;>
+      simp [dropRecNode, RecHdr.isUniqueBit, RecHdr.isStackBit, RecHdr.code]
+  · intro h k newK hh
+    rcases hh with rfl | rfl <;>
+      exact ⟨{ hdr := .heapUnique, cowChildren := newK, frees := 0, cowsReleased := k },
+        by simp [fipReuseCell, RecHdr.isUniqueBit, RecHdr.isStackBit, RecHdr.code], rfl, rfl⟩
+
+/-!
+  ## Section 7: Generic Monomorphization Typing & Big-Step Evaluation Preservation (D-43)
+-/
+
+/-- Theorem 11 (D-43): Generic Monomorphization Soundness.
+    Every kind-respecting monomorphization `σ : Nat → Ty` of a well-typed polymorphic runtime
+    expression `PolyHasType Δ Γ .rt e τ` preserves BOTH concrete typing AND terminating big-step
+    operational evaluation with canonical value typing and exact-once linear resource conservation. -/
+theorem generic_monomorphization_soundness
+    {Δ : Nat → Bool} {σ : Nat → Ty} {Γ : PolyTyEnv} {e : Expr} {τ : PolyTy} {ρ : Store}
+    (hkind : SubstRespectsKind Δ σ)
+    (ht : PolyHasType Δ Γ .rt e τ)
+    (hρ : StoreTyped (envSubst σ Γ) ρ) :
+    HasType (envSubst σ Γ) .rt e (τ.subst σ) ∧
+    ∃ v c d,
+      Eval ρ e v c d ∧
+      ValHasType v (τ.subst σ) ∧
+      v.linCount + d = envLinCount (envSubst σ Γ) + c := by
+  have hmono : HasType (envSubst σ Γ) .rt e (τ.subst σ) :=
+    subst_type_preservation hkind ht
+  exact ⟨hmono, core_taut_progress_and_preservation hmono hρ⟩
+
+/-!
+  ## Section 8: Comptime Hygienic Expansion Alpha-Equivalence & Non-Capture Soundness (D-43)
+
+  Formalizes hygienic `quote expr` / `comptime` expansion via De Bruijn index lifting
+  `shiftExpr cutoff delta e`: splicing a macro body inside an arbitrary caller scope with
+  `ρ_caller` fresh local bindings shifts free indices above `cutoff` by `ρ_caller.length` while
+  leaving macro-internal binders (`i < cutoff`) invariant. Proves exact operational equivalence
+  (`Eval (ρ_caller ++ ρ_def) (shiftExpr 0 ρ_caller.length e) v c d ↔ Eval ρ_def e v c d`) — zero
+  accidental variable capture!
+-/
+
+def shiftExpr (cutoff delta : Nat) : Expr → Expr
+  | .litInt n       => .litInt n
+  | .litBool b      => .litBool b
+  | .var i          => .var (if i < cutoff then i else i + delta)
+  | .add a b        => .add (shiftExpr cutoff delta a) (shiftExpr cutoff delta b)
+  | .lt a b         => .lt (shiftExpr cutoff delta a) (shiftExpr cutoff delta b)
+  | .ite c t f      => .ite (shiftExpr cutoff delta c) (shiftExpr cutoff delta t) (shiftExpr cutoff delta f)
+  | .mkLin          => .mkLin
+  | .consumeLin e   => .consumeLin (shiftExpr cutoff delta e)
+  | .mkPair a b     => .mkPair (shiftExpr cutoff delta a) (shiftExpr cutoff delta b)
+  | .letPair e1 e2  => .letPair (shiftExpr cutoff delta e1) (shiftExpr (cutoff + 2) delta e2)
+  | .letIn e1 e2    => .letIn (shiftExpr cutoff delta e1) (shiftExpr (cutoff + 1) delta e2)
+  | .refine p e     => .refine p (shiftExpr cutoff delta e)
+  | .unrefine e     => .unrefine (shiftExpr cutoff delta e)
+  | .ghostBlock g b => .ghostBlock (shiftExpr cutoff delta g) (shiftExpr cutoff delta b)
+
+theorem list_getElem?_insert_shift (ρ₁ ρ_ins ρ₂ : Store) (i : Nat) :
+    (ρ₁ ++ ρ_ins ++ ρ₂)[if i < ρ₁.length then i else i + ρ_ins.length]? = (ρ₁ ++ ρ₂)[i]? := by
+  by_cases hlt : i < ρ₁.length
+  · simp only [hlt, ↓reduceIte]
+    rw [List.append_assoc, List.getElem?_append_left hlt, List.getElem?_append_left hlt]
+  · simp only [hlt, ↓reduceIte]
+    have hge : ρ₁.length ≤ i := Nat.le_of_not_lt hlt
+    have hge2 : (ρ₁ ++ ρ_ins).length ≤ i + ρ_ins.length := by
+      simp only [List.length_append]; omega
+    rw [List.getElem?_append_right hge2, List.getElem?_append_right hge]
+    congr 1
+    simp only [List.length_append]
+    omega
+
+theorem eval_shift_forward {e : Expr} {ρ₁ ρ_ins ρ₂ : Store} {v : Val} {c d : Nat}
+    (he : Eval (ρ₁ ++ ρ₂) e v c d) :
+    Eval (ρ₁ ++ ρ_ins ++ ρ₂) (shiftExpr ρ₁.length ρ_ins.length e) v c d := by
+  generalize hρ : ρ₁ ++ ρ₂ = ρ at he
+  induction he generalizing ρ₁ ρ₂ with
+  | litInt _ n => exact .litInt _ n
+  | litBool _ b => exact .litBool _ b
+  | var hget =>
+      subst hρ
+      apply Eval.var
+      rw [list_getElem?_insert_shift]
+      exact hget
+  | add _ _ ih1 ih2 => exact .add (ih1 hρ) (ih2 hρ)
+  | lt _ _ ih1 ih2 => exact .lt (ih1 hρ) (ih2 hρ)
+  | iteTrue _ _ ihc iht => exact .iteTrue (ihc hρ) (iht hρ)
+  | iteFalse _ _ ihc ihf => exact .iteFalse (ihc hρ) (ihf hρ)
+  | mkLin _ => exact .mkLin _
+  | consumeLin _ ih => exact .consumeLin (ih hρ)
+  | mkPair _ _ ih1 ih2 => exact .mkPair (ih1 hρ) (ih2 hρ)
+  | @letPair _ e1 e2 v1 v2 _ _ _ _ _ _ _ ih1 ih2 =>
+      subst hρ
+      have h1 := ih1 rfl
+      have h2 := ih2 (ρ₁ := v2 :: v1 :: ρ₁) (ρ₂ := ρ₂) rfl
+      simpa [shiftExpr, List.length_cons, Nat.add_assoc] using Eval.letPair h1 h2
+  | @letIn _ e1 e2 v1 _ _ _ _ _ _ _ ih1 ih2 =>
+      subst hρ
+      have h1 := ih1 rfl
+      have h2 := ih2 (ρ₁ := v1 :: ρ₁) (ρ₂ := ρ₂) rfl
+      simpa [shiftExpr, List.length_cons] using Eval.letIn h1 h2
+  | refine _ ih => exact .refine (ih hρ)
+  | unrefine _ ih => exact .unrefine (ih hρ)
+  | ghostBlock _ ih => exact .ghostBlock (ih hρ)
+
+theorem eval_shift_backward :
+    ∀ (e : Expr) (ρ₁ ρ_ins ρ₂ : Store) (v : Val) (c d : Nat),
+      Eval (ρ₁ ++ ρ_ins ++ ρ₂) (shiftExpr ρ₁.length ρ_ins.length e) v c d →
+      Eval (ρ₁ ++ ρ₂) e v c d
+  | .litInt n, _, _, _, _, _, _, he => by cases he; exact .litInt _ n
+  | .litBool b, _, _, _, _, _, _, he => by cases he; exact .litBool _ b
+  | .var i, ρ₁, ρ_ins, ρ₂, v, c, d, he => by
+      cases he with
+      | var hget =>
+          rw [list_getElem?_insert_shift] at hget
+          exact .var hget
+  | .add a b, ρ₁, ρ_ins, ρ₂, v, c, d, he => by
+      cases he with
+      | add h1 h2 => exact .add (eval_shift_backward a _ _ _ _ _ _ h1) (eval_shift_backward b _ _ _ _ _ _ h2)
+  | .lt a b, ρ₁, ρ_ins, ρ₂, v, c, d, he => by
+      cases he with
+      | lt h1 h2 => exact .lt (eval_shift_backward a _ _ _ _ _ _ h1) (eval_shift_backward b _ _ _ _ _ _ h2)
+  | .ite ec et ef, ρ₁, ρ_ins, ρ₂, v, c, d, he => by
+      cases he with
+      | iteTrue hc ht =>
+          exact .iteTrue (eval_shift_backward ec _ _ _ _ _ _ hc) (eval_shift_backward et _ _ _ _ _ _ ht)
+      | iteFalse hc hf =>
+          exact .iteFalse (eval_shift_backward ec _ _ _ _ _ _ hc) (eval_shift_backward ef _ _ _ _ _ _ hf)
+  | .mkLin, _, _, _, _, _, _, he => by cases he; exact .mkLin _
+  | .consumeLin e, ρ₁, ρ_ins, ρ₂, v, c, d, he => by
+      cases he with
+      | consumeLin h1 => exact .consumeLin (eval_shift_backward e _ _ _ _ _ _ h1)
+  | .mkPair a b, ρ₁, ρ_ins, ρ₂, v, c, d, he => by
+      cases he with
+      | mkPair h1 h2 => exact .mkPair (eval_shift_backward a _ _ _ _ _ _ h1) (eval_shift_backward b _ _ _ _ _ _ h2)
+  | .letPair e1 e2, ρ₁, ρ_ins, ρ₂, v, _, _, he => by
+      cases he with
+      | @letPair _ _ _ v1 v2 _ c1 d1 c2 d2 h1 h2 =>
+          have h1' := eval_shift_backward e1 ρ₁ ρ_ins ρ₂ (.pair v1 v2) c1 d1 h1
+          have h2_norm : Eval ((v2 :: v1 :: ρ₁) ++ ρ_ins ++ ρ₂)
+              (shiftExpr (v2 :: v1 :: ρ₁).length ρ_ins.length e2) v c2 d2 := by
+            simpa [List.length_cons, Nat.add_assoc] using h2
+          exact .letPair h1' (eval_shift_backward e2 (v2 :: v1 :: ρ₁) ρ_ins ρ₂ v c2 d2 h2_norm)
+  | .letIn e1 e2, ρ₁, ρ_ins, ρ₂, v, _, _, he => by
+      cases he with
+      | @letIn _ _ _ v1 _ c1 d1 c2 d2 h1 h2 =>
+          have h1' := eval_shift_backward e1 ρ₁ ρ_ins ρ₂ v1 c1 d1 h1
+          have h2_norm : Eval ((v1 :: ρ₁) ++ ρ_ins ++ ρ₂)
+              (shiftExpr (v1 :: ρ₁).length ρ_ins.length e2) v c2 d2 := by
+            simpa [List.length_cons] using h2
+          exact .letIn h1' (eval_shift_backward e2 (v1 :: ρ₁) ρ_ins ρ₂ v c2 d2 h2_norm)
+  | .refine p e, ρ₁, ρ_ins, ρ₂, v, c, d, he => by
+      cases he with
+      | refine h1 => exact .refine (eval_shift_backward e _ _ _ _ _ _ h1)
+  | .unrefine e, ρ₁, ρ_ins, ρ₂, v, c, d, he => by
+      cases he with
+      | unrefine h1 => exact .unrefine (eval_shift_backward e _ _ _ _ _ _ h1)
+  | .ghostBlock g b, ρ₁, ρ_ins, ρ₂, v, c, d, he => by
+      cases he with
+      | ghostBlock h1 => exact .ghostBlock (eval_shift_backward b _ _ _ _ _ _ h1)
+
+theorem shift_eraseGhost_comm (cutoff delta : Nat) :
+    ∀ e : Expr, shiftExpr cutoff delta (eraseGhost e) = eraseGhost (shiftExpr cutoff delta e)
+  | .litInt _ => rfl
+  | .litBool _ => rfl
+  | .var _ => rfl
+  | .add a b => by simp [shiftExpr, eraseGhost, shift_eraseGhost_comm cutoff delta a, shift_eraseGhost_comm cutoff delta b]
+  | .lt a b => by simp [shiftExpr, eraseGhost, shift_eraseGhost_comm cutoff delta a, shift_eraseGhost_comm cutoff delta b]
+  | .ite c t f => by
+      simp [shiftExpr, eraseGhost,
+        shift_eraseGhost_comm cutoff delta c,
+        shift_eraseGhost_comm cutoff delta t,
+        shift_eraseGhost_comm cutoff delta f]
+  | .mkLin => rfl
+  | .consumeLin e => by simp [shiftExpr, eraseGhost, shift_eraseGhost_comm cutoff delta e]
+  | .mkPair a b => by simp [shiftExpr, eraseGhost, shift_eraseGhost_comm cutoff delta a, shift_eraseGhost_comm cutoff delta b]
+  | .letPair e1 e2 => by
+      simp [shiftExpr, eraseGhost,
+        shift_eraseGhost_comm cutoff delta e1,
+        shift_eraseGhost_comm (cutoff + 2) delta e2]
+  | .letIn e1 e2 => by
+      simp [shiftExpr, eraseGhost,
+        shift_eraseGhost_comm cutoff delta e1,
+        shift_eraseGhost_comm (cutoff + 1) delta e2]
+  | .refine _ e => by simp [shiftExpr, eraseGhost, shift_eraseGhost_comm cutoff delta e]
+  | .unrefine e => by simp [shiftExpr, eraseGhost, shift_eraseGhost_comm cutoff delta e]
+  | .ghostBlock _ b => by simp [shiftExpr, eraseGhost, shift_eraseGhost_comm cutoff delta b]
+
+/-- Theorem 12 (D-43): Comptime Hygienic Expansion Non-Capture & Ghost-Erasure Commutation.
+    Splicing any macro body `e` into a caller scope containing arbitrary local bindings `ρ_caller`
+    via hygienic lifting `shiftExpr 0 ρ_caller.length e`:
+      (1) Never captures caller-scope bindings and preserves exact big-step operational evaluation
+          `(v, created, consumed)` bi-directionally;
+      (2) Commutes strictly with ghost erasure (`eraseGhost`). -/
+theorem comptime_hygienic_expansion_soundness
+    (e : Expr) (ρ_caller ρ_def : Store) (v : Val) (c d : Nat) :
+    (Eval (ρ_caller ++ ρ_def) (shiftExpr 0 ρ_caller.length e) v c d ↔ Eval ρ_def e v c d) ∧
+    (shiftExpr 0 ρ_caller.length (eraseGhost e) = eraseGhost (shiftExpr 0 ρ_caller.length e)) := by
+  refine ⟨⟨?_, ?_⟩, shift_eraseGhost_comm 0 ρ_caller.length e⟩
+  · intro h
+    exact eval_shift_backward e [] ρ_caller ρ_def v c d h
+  · intro h
+    exact eval_shift_forward (ρ₁ := []) (ρ_ins := ρ_caller) (ρ₂ := ρ_def) h
+
 end CoreTaut
 
 -- Print axioms of every top-level metatheorem so CI can verify ZERO `sorryAx` and ZERO custom axioms!
@@ -1518,3 +1816,6 @@ end CoreTaut
 #print axioms CoreTaut.inout_frame_preservation
 #print axioms CoreTaut.state_machine_inductive_and_ghost_erasure_soundness
 #print axioms CoreTaut.biased_rc_ownership_and_promotion_soundness
+#print axioms CoreTaut.perceus_fip_reuse_and_recursive_drop_soundness
+#print axioms CoreTaut.generic_monomorphization_soundness
+#print axioms CoreTaut.comptime_hygienic_expansion_soundness
