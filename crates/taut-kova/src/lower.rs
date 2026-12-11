@@ -578,6 +578,14 @@ pub fn emit_kir_from_mir(
             }
         }
 
+        let exit_drop_liveness = super::drop_ir::ExitDropLiveness::compute(
+            f,
+            &exit_drops,
+            &perceus_plan.overwrite_drop_locals,
+            &inout_param_map,
+            &perceus_plan.dead_move_zero_sites,
+        );
+
         let param_list: Vec<&str> = sig.params.iter().map(|s| s.kir_name()).collect();
         let ret_str = match sig.ret {
             KirRet::Void => String::new(),
@@ -1023,7 +1031,7 @@ pub fn emit_kir_from_mir(
                             if let MirInst::Call { dst, callee, args, .. } = &bb.insts[idx] {
                                 args.len() <= 8
                                     && sig.inout_indices.is_empty()
-                                    && exit_drops.is_empty()
+                                    && exit_drop_liveness.is_empty_at(bb.id)
                                     && !(callee == "__i__Int__Ord__cmp" && inline_int_ord_cmp)
                                     && sigs.get(callee).is_some_and(|csig| {
                                         csig.inout_indices.is_empty()
@@ -1418,6 +1426,7 @@ pub fn emit_kir_from_mir(
                             if let Some(drop_kind) = perceus_plan.overwrite_drop_locals.get(name)
                                 && *lty == KirScalar::Ptr
                                 && val_local_origin.get(val).map(String::as_str) != Some(name.as_str())
+                                && exit_drop_liveness.overwrite_may_be_live(bb.id, ii)
                             {
                                 emit_drop_managed_slot(
                                     &mut body_out,
@@ -2085,6 +2094,7 @@ pub fn emit_kir_from_mir(
                     &emitted_tys,
                     &slot_regs,
                     &exit_drops,
+                    &exit_drop_liveness,
                     &record_drop_graph,
                     &mut needed_rec_drop_helpers,
                     &val_live_local_copy,

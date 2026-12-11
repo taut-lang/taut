@@ -230,6 +230,18 @@ fn compute_unowned_borrowed_vals(f: &MirFunction, env: &MirPerceusEnv) -> BTreeS
                             changed = true;
                         }
                     }
+                    MirInst::AllocRecord { dst, fields, .. } => {
+                        // If a heap record embeds an unowned borrowed value without an `rc_inc`
+                        // copy, dropping the record's fields would free the caller's object.
+                        if fields.iter().any(|(_, fv)| {
+                            unowned.contains(fv)
+                                && !env.live_local_copies.contains(fv)
+                                && !env.borrowed_extracts.contains(fv)
+                        }) && unowned.insert(*dst)
+                        {
+                            changed = true;
+                        }
+                    }
                     MirInst::FieldLoad { dst, target, .. }
                     | MirInst::TupleLoad { dst, target, .. }
                     | MirInst::EnumFieldLoad { dst, target, .. }

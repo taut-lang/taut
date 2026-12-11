@@ -1927,6 +1927,7 @@ pub(crate) fn emit_chain_terminator(
     emitted_tys: &BTreeMap<MirVal, KirScalar>,
     slot_regs: &BTreeMap<String, (String, KirScalar)>,
     exit_drops: &BTreeMap<String, taut_mir::perceus::MirOwnKind>,
+    exit_drop_liveness: &super::drop_ir::ExitDropLiveness,
     record_drop_graph: &super::drop_ir::RecordDropGraph,
     needed_rec_drop_helpers: &mut BTreeSet<String>,
     val_live_local_copy: &BTreeSet<MirVal>,
@@ -2132,7 +2133,9 @@ pub(crate) fn emit_chain_terminator(
                                        needed_drops: &mut BTreeSet<String>,
                                        keep_reg: Option<&str>| {
                     for (lname, kind) in exit_drops {
-                        if let Some((sreg, _)) = slot_regs.get(lname) {
+                        if exit_drop_liveness.is_live_at(tail_blk.id, lname)
+                            && let Some((sreg, _)) = slot_regs.get(lname)
+                        {
                             super::drop_ir::emit_drop_managed_slot(
                                 out,
                                 nt,

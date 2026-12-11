@@ -551,3 +551,154 @@ pub fn main() Int {
 
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn kova_readdir_fd_list_text_push_into_inout_record_zero_uaf_and_param_aggregate_soundness() {
+    let dir = temp_dir("kova_text_rc_uaf");
+    let sub = dir.join("entries_dir");
+    fs::create_dir_all(&sub).expect("create entries_dir");
+    for name in [
+        "alpha_entry_01.txt",
+        "beta_entry_02.txt",
+        "gamma_entry_03.txt",
+        "delta_entry_04.txt",
+    ] {
+        fs::write(sub.join(name), "payload").expect("write dir entry");
+    }
+    let src_path = dir.join("text_rc_uaf.taut");
+    let sub_escaped = sub.to_string_lossy().replace('\\', "\\\\");
+    fs::write(
+        &src_path,
+        format!(
+            r#"
+import std.os.fs
+
+record DirState {{
+    entries List[Text]
+}}
+
+record ListBox {{
+    xs List[Int]
+}}
+
+// Soundness check: borrowed non-inout param embedded in local Record whose exit_drop runs
+// must NOT free the caller's list!
+fn read_box_len(xs List[Int]) Int {{
+    let b = ListBox {{ xs = xs }}
+    len(b.xs)
+}}
+
+// Exact UAF repro: helper copies Text elements from `fs.readdir_fd` (rc_mask=UINT64_MAX)
+// into a fresh `List[Text]` and stores into `inout` Record; `raw` is dropped on return.
+fn load_entries(inout st DirState, dir_path Text) Int {{
+    let fd = match fs.openat(fs.AT_FDCWD, dir_path, fs.O_RDONLY | fs.O_DIRECTORY, 0) {{
+        Ok(v) => v,
+        Err(_) => {{ return -1 }}
+    }}
+    let raw = match fs.readdir_fd(fd) {{
+        Ok(v) => v,
+        Err(_) => {{
+            discard fs.close_fd(fd)
+            return -2
+        }}
+    }}
+    discard fs.close_fd(fd)
+    var out List[Text] = []
+    var i = 0
+    while i < len(raw) {{
+        out.push(raw[i])
+        i += 1
+    }}
+    st.entries = out
+    len(st.entries)
+}}
+
+pub fn main() Int {{
+    var st = DirState {{ entries = [] }}
+    var nums List[Int] = [10, 20, 30, 40]
+    var round = 0
+    var total = 0
+    while round < 40 {{
+        let n = load_entries(st, "{sub_escaped}")
+        if n != 4 {{ return 10 }}
+        // Allocation churn to surface any premature free / UAF immediately
+        var junk List[Text] = []
+        var j = 0
+        while j < 64 {{
+            junk.push("ZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZ")
+            j += 1
+        }}
+        var k = 0
+        while k < len(st.entries) {{
+            let s = st.entries[k]
+            if !s.ends_with(".txt") {{
+                return 20 + k
+            }}
+            total += len(s)
+            k += 1
+        }}
+        total += read_box_len(nums)
+        if nums[0] != 10 || nums[3] != 40 {{
+            return 30
+        }}
+        round += 1
+    }}
+    print(total)
+    0
+}}
+"#
+        ),
+    )
+    .expect("write text_rc_uaf.taut");
+
+    // 1. Verify LLVM AOT oracle
+    let lbin = dir.join(if cfg!(windows) { "text_rc_llvm.exe" } else { "text_rc_llvm" });
+    let lb = Command::new(taut_bin())
+        .args(["build", src_path.to_str().unwrap(), "--backend", "llvm", "--opt", "O2", "-o", lbin.to_str().unwrap()])
+        .output()
+        .expect("build llvm");
+    assert!(lb.status.success(), "llvm build failed:\n{}", String::from_utf8_lossy(&lb.stderr));
+    let lr = Command::new(&lbin).output().expect("exec llvm");
+    assert!(lr.status.success(), "llvm exec failed:\n{}", String::from_utf8_lossy(&lr.stderr));
+    let expected = String::from_utf8_lossy(&lr.stdout).trim().to_string();
+    // 40 * (18 + 17 + 18 + 18 + 4) = 40 * 75 = 3000
+    assert_eq!(expected, "3000", "unexpected llvm output: {expected}");
+
+    // 2. Verify Kova -O2 parity (and ASan+UBSan on Unix!)
+    if taut_kova::find_kova_binary().is_ok() {
+        let kbin = dir.join(if cfg!(windows) { "text_rc_kova.exe" } else { "text_rc_kova" });
+        let kb = Command::new(taut_bin())
+            .args(["build", src_path.to_str().unwrap(), "--backend", "kova", "--opt", "O2", "-o", kbin.to_str().unwrap()])
+            .output()
+            .expect("build kova");
+        assert!(kb.status.success(), "kova build failed:\n{}", String::from_utf8_lossy(&kb.stderr));
+        let kr = Command::new(&kbin).output().expect("exec kova");
+        assert!(kr.status.success(), "kova exec failed:\n{}", String::from_utf8_lossy(&kr.stderr));
+        assert_eq!(
+            String::from_utf8_lossy(&kr.stdout).trim(),
+            expected,
+            "kova output mismatch vs llvm"
+        );
+
+        #[cfg(unix)]
+        {
+            let ksan = dir.join("text_rc_kova_asan");
+            let sb = Command::new(taut_bin())
+                .env("TAUT_SANITIZE", "address,undefined")
+                .args(["build", src_path.to_str().unwrap(), "--backend", "kova", "--opt", "O2", "-o", ksan.to_str().unwrap()])
+                .output()
+                .expect("build kova asan");
+            assert!(sb.status.success(), "kova asan build failed:\n{}", String::from_utf8_lossy(&sb.stderr));
+            let sr = Command::new(&ksan).output().expect("exec kova asan");
+            assert!(
+                sr.status.success(),
+                "kova ASan+UBSan detected UAF/UB:\nstdout:\n{}\nstderr:\n{}",
+                String::from_utf8_lossy(&sr.stdout),
+                String::from_utf8_lossy(&sr.stderr)
+            );
+            assert_eq!(String::from_utf8_lossy(&sr.stdout).trim(), expected);
+        }
+    }
+
+    let _ = fs::remove_dir_all(&dir);
+}

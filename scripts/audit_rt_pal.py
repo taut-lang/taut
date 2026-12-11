@@ -654,6 +654,22 @@ def time_binary_pair_min_ms(
     return min(wall_a), min(wall_b), min_cpu_a, min_cpu_b
 
 
+def _macho_text_section_bytes(bp: Path) -> int | None:
+    """Return exact unpadded Mach-O `Section __text` byte count on macOS (immune to 16 KiB page steps)."""
+    if platform.system() != "Darwin":
+        return None
+    r = subprocess.run(["size", "-m", str(bp)], capture_output=True, text=True)
+    if r.returncode != 0:
+        return None
+    for line in r.stdout.splitlines():
+        s = line.strip()
+        if s.startswith("Section __text:"):
+            parts = s.split(":", 1)[1].strip().split()
+            if parts and parts[0].isdigit():
+                return int(parts[0])
+    return None
+
+
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--taut-bin", default=None)
@@ -749,9 +765,26 @@ def main() -> int:
                 f"Pure-Taut PAL performance regression: pure={pure_ms:.2f}ms vs legacy_c={legacy_ms:.2f}ms (wall={wall_ratio:.2f}x{cpu_info} > {max_perf_ratio:.2f}x)"
             )
         if sz_ratio > 1.25:
-            raise RuntimeError(
-                f"Pure-Taut PAL binary size regression: pure={pure_sz}B vs legacy_c={legacy_sz}B (ratio={sz_ratio:.2f}x > 1.25x)"
+            # On Apple Silicon Mach-O, segments are 16 KiB page-aligned so a small (~1-2 KiB)
+            # delta crossing one page boundary jumps file size by ~16-18 KiB (e.g. 55KB -> 73KB).
+            # Check exact unpadded `Section __text` bytes so genuine code bloat still fails closed.
+            t_pure = _macho_text_section_bytes(bin_pure)
+            t_legacy = _macho_text_section_bytes(bin_legacy)
+            page_step_ok = (
+                t_pure is not None
+                and t_legacy is not None
+                and (t_pure / max(t_legacy, 1)) <= 1.25
+                and (pure_sz - legacy_sz) <= 18432
             )
+            if not page_step_ok:
+                text_info = (
+                    f", __text={t_pure}B vs {t_legacy}B ({t_pure / max(t_legacy, 1):.2f}x)"
+                    if (t_pure is not None and t_legacy is not None)
+                    else ""
+                )
+                raise RuntimeError(
+                    f"Pure-Taut PAL binary size regression: pure={pure_sz}B vs legacy_c={legacy_sz}B (ratio={sz_ratio:.2f}x{text_info} > 1.25x)"
+                )
 
         print(
             f"Pure-Taut PAL Audit PASS: 3 OS x 70 exports + 219 Core ABI + 29 Sync ABI (318 total, zero drift) | 18/18 cross-arch .o OK | "

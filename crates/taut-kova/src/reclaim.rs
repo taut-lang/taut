@@ -151,26 +151,25 @@ pub(crate) fn compute_params_non_escaping_ro(
                                         break 'scan;
                                     }
                                 }
-                                MirInst::AllocRecord { dst, fields, .. } => {
-                                    if fields.iter().any(|(_, fv)| tainted_vals.contains(fv))
-                                        && tainted_vals.insert(*dst)
-                                    {
-                                        tchanged = true;
+                                MirInst::AllocRecord { fields, .. } => {
+                                    // Embedding a borrowed param into an owned heap aggregate lets
+                                    // the aggregate's drop/CoW graph decrement the field -> not RO.
+                                    if fields.iter().any(|(_, fv)| tainted_vals.contains(fv)) {
+                                        safe = false;
+                                        break 'scan;
                                     }
                                 }
-                                MirInst::AllocEnum { dst, fields, .. } => {
-                                    if fields.iter().any(|fv| tainted_vals.contains(fv))
-                                        && tainted_vals.insert(*dst)
-                                    {
-                                        tchanged = true;
+                                MirInst::AllocEnum { fields, .. } => {
+                                    if fields.iter().any(|fv| tainted_vals.contains(fv)) {
+                                        safe = false;
+                                        break 'scan;
                                     }
                                 }
-                                MirInst::AllocList { dst, elems, .. }
-                                | MirInst::AllocTuple { dst, elems, .. } => {
-                                    if elems.iter().any(|ev| tainted_vals.contains(ev))
-                                        && tainted_vals.insert(*dst)
-                                    {
-                                        tchanged = true;
+                                MirInst::AllocList { elems, .. }
+                                | MirInst::AllocTuple { elems, .. } => {
+                                    if elems.iter().any(|ev| tainted_vals.contains(ev)) {
+                                        safe = false;
+                                        break 'scan;
                                     }
                                 }
                                 MirInst::Call { dst, callee, args, .. } => {

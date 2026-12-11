@@ -558,6 +558,235 @@ pub(crate) fn build_kova_perceus_plan(
     Ok(plan)
 }
 
+/// Compact forward may-be-initialized bitset dataflow over `exit_drops` locals.
+/// For every block `b`, `out[b]` tracks the exact subset of `exit_drops` locals that MAY hold
+/// a non-NULL pointer at `b`'s terminator (handling `StoreLocal`, `MethodCall` `inout_slot`
+/// writebacks, and `dead_move_zero_sites` slot zeroing). Eliminates O(|locals| × |returns|)
+/// drop-call explosion in large multi-arm match dispatchers while preserving exact reclamation.
+#[derive(Debug, Default)]
+pub(crate) struct ExitDropLiveness {
+    name_to_idx: BTreeMap<String, usize>,
+    bid_to_out: BTreeMap<taut_mir::BlockId, Vec<u64>>,
+    live_overwrite_stores: BTreeSet<(taut_mir::BlockId, usize)>,
+}
+
+impl ExitDropLiveness {
+    pub(crate) fn compute(
+        f: &MirFunction,
+        exit_drops: &BTreeMap<String, MirOwnKind>,
+        overwrite_drops: &BTreeMap<String, MirOwnKind>,
+        inout_param_names: &BTreeMap<String, usize>,
+        dead_move_zero_sites: &BTreeSet<MirVal>,
+    ) -> Self {
+        let mut res = Self::default();
+        if (exit_drops.is_empty() && overwrite_drops.is_empty()) || f.blocks.is_empty() {
+            return res;
+        }
+        for name in exit_drops.keys().chain(overwrite_drops.keys()) {
+            if !res.name_to_idx.contains_key(name) {
+                let idx = res.name_to_idx.len();
+                res.name_to_idx.insert(name.clone(), idx);
+            }
+        }
+        let n_bits = res.name_to_idx.len();
+        let words = (n_bits + 63) / 64;
+        let n_blks = f.blocks.len();
+        let mut bid_to_pos: BTreeMap<taut_mir::BlockId, usize> = BTreeMap::new();
+        for (i, bb) in f.blocks.iter().enumerate() {
+            bid_to_pos.insert(bb.id, i);
+        }
+
+        let mut entry_init = vec![0u64; words];
+        for pname in inout_param_names.keys() {
+            if let Some(&idx) = res.name_to_idx.get(pname) {
+                entry_init[idx >> 6] |= 1u64 << (idx & 63);
+            }
+        }
+
+        let mut preds: Vec<Vec<usize>> = vec![Vec::new(); n_blks];
+        let mut gen_bits: Vec<Vec<u64>> = vec![vec![0u64; words]; n_blks];
+        let mut kill_bits: Vec<Vec<u64>> = vec![vec![0u64; words]; n_blks];
+
+        let set_gen = |g: &mut [u64], k: &mut [u64], idx: usize| {
+            let w = idx >> 6;
+            let mask = 1u64 << (idx & 63);
+            g[w] |= mask;
+            k[w] &= !mask;
+        };
+        let set_kill = |g: &mut [u64], k: &mut [u64], idx: usize| {
+            let w = idx >> 6;
+            let mask = 1u64 << (idx & 63);
+            k[w] |= mask;
+            g[w] &= !mask;
+        };
+
+        for (bi, bb) in f.blocks.iter().enumerate() {
+            for inst in &bb.insts {
+                match inst {
+                    MirInst::StoreLocal { name, .. } => {
+                        if let Some(&idx) = res.name_to_idx.get(name) {
+                            set_gen(&mut gen_bits[bi], &mut kill_bits[bi], idx);
+                        }
+                    }
+                    MirInst::MethodCall {
+                        inout_slot,
+                        inout_field,
+                        ..
+                    } => {
+                        if let Some(name) = inout_slot.as_deref()
+                            && let Some(&idx) = res.name_to_idx.get(name)
+                        {
+                            set_gen(&mut gen_bits[bi], &mut kill_bits[bi], idx);
+                        }
+                        if let Some((name, _)) = inout_field.as_ref()
+                            && let Some(&idx) = res.name_to_idx.get(name)
+                        {
+                            set_gen(&mut gen_bits[bi], &mut kill_bits[bi], idx);
+                        }
+                    }
+                    MirInst::LoadLocal { dst, name, .. }
+                        if dead_move_zero_sites.contains(dst) =>
+                    {
+                        if let Some(&idx) = res.name_to_idx.get(name) {
+                            set_kill(&mut gen_bits[bi], &mut kill_bits[bi], idx);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            match &bb.term {
+                taut_mir::MirTerminator::Jump { target, .. } => {
+                    if let Some(&ti) = bid_to_pos.get(target) {
+                        preds[ti].push(bi);
+                    }
+                }
+                taut_mir::MirTerminator::Branch {
+                    then_bb, else_bb, ..
+                } => {
+                    if let Some(&ti) = bid_to_pos.get(then_bb) {
+                        preds[ti].push(bi);
+                    }
+                    if let Some(&ei) = bid_to_pos.get(else_bb) {
+                        preds[ei].push(bi);
+                    }
+                }
+                _ => {}
+            }
+        }
+
+        let mut out_bits: Vec<Vec<u64>> = gen_bits.clone();
+        for w in 0..words {
+            out_bits[0][w] = (entry_init[w] & !kill_bits[0][w]) | gen_bits[0][w];
+        }
+        let mut changed = true;
+        while changed {
+            changed = false;
+            for bi in 0..n_blks {
+                for w in 0..words {
+                    let mut in_w = if bi == 0 { entry_init[w] } else { 0u64 };
+                    for &p in &preds[bi] {
+                        in_w |= out_bits[p][w];
+                    }
+                    let new_out = (in_w & !kill_bits[bi][w]) | gen_bits[bi][w];
+                    if new_out != out_bits[bi][w] {
+                        out_bits[bi][w] = new_out;
+                        changed = true;
+                    }
+                }
+            }
+        }
+
+        // Compute exact per-StoreLocal overwrite liveness: skip redundant overwrite drops when
+        // the slot is guaranteed NULL along every path reaching this instruction!
+        let mut cur = vec![0u64; words];
+        for (bi, bb) in f.blocks.iter().enumerate() {
+            for w in 0..words {
+                let mut in_w = if bi == 0 { entry_init[w] } else { 0u64 };
+                for &p in &preds[bi] {
+                    in_w |= out_bits[p][w];
+                }
+                cur[w] = in_w;
+            }
+            for (ii, inst) in bb.insts.iter().enumerate() {
+                match inst {
+                    MirInst::StoreLocal { name, .. } => {
+                        if let Some(&idx) = res.name_to_idx.get(name) {
+                            let w = idx >> 6;
+                            let mask = 1u64 << (idx & 63);
+                            if (cur[w] & mask) != 0 {
+                                res.live_overwrite_stores.insert((bb.id, ii));
+                            }
+                            cur[w] |= mask;
+                        }
+                    }
+                    MirInst::MethodCall {
+                        inout_slot,
+                        inout_field,
+                        ..
+                    } => {
+                        if let Some(name) = inout_slot.as_deref()
+                            && let Some(&idx) = res.name_to_idx.get(name)
+                        {
+                            cur[idx >> 6] |= 1u64 << (idx & 63);
+                        }
+                        if let Some((name, _)) = inout_field.as_ref()
+                            && let Some(&idx) = res.name_to_idx.get(name)
+                        {
+                            cur[idx >> 6] |= 1u64 << (idx & 63);
+                        }
+                    }
+                    MirInst::LoadLocal { dst, name, .. }
+                        if dead_move_zero_sites.contains(dst) =>
+                    {
+                        if let Some(&idx) = res.name_to_idx.get(name) {
+                            cur[idx >> 6] &= !(1u64 << (idx & 63));
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+
+        // Restrict `is_empty_at` mask to actual `exit_drops` bits so overwrite-only `inout` params
+        // never block tailcalls in return blocks!
+        let mut exit_mask = vec![0u64; words];
+        for name in exit_drops.keys() {
+            if let Some(&idx) = res.name_to_idx.get(name) {
+                exit_mask[idx >> 6] |= 1u64 << (idx & 63);
+            }
+        }
+        for (bi, bb) in f.blocks.iter().enumerate() {
+            let mut bits = std::mem::take(&mut out_bits[bi]);
+            for w in 0..words {
+                bits[w] &= exit_mask[w];
+            }
+            res.bid_to_out.insert(bb.id, bits);
+        }
+        res
+    }
+
+    pub(crate) fn is_live_at(&self, bid: taut_mir::BlockId, name: &str) -> bool {
+        let Some(&idx) = self.name_to_idx.get(name) else {
+            return false;
+        };
+        let Some(bits) = self.bid_to_out.get(&bid) else {
+            return true;
+        };
+        let w = idx >> 6;
+        bits.get(w).is_some_and(|&word| (word & (1u64 << (idx & 63))) != 0)
+    }
+
+    pub(crate) fn is_empty_at(&self, bid: taut_mir::BlockId) -> bool {
+        self.bid_to_out
+            .get(&bid)
+            .is_none_or(|bits| bits.iter().all(|&w| w == 0))
+    }
+
+    pub(crate) fn overwrite_may_be_live(&self, bid: taut_mir::BlockId, ii: usize) -> bool {
+        self.live_overwrite_stores.contains(&(bid, ii))
+    }
+}
+
 /// Emits a drop call for a managed slot (`CowContainer` -> `@kova_taut_rc_dec`; `OwnedRecord` ->
 /// `@__kova_drop_rec_<Rec>(old_s, keep_reg)`), registering the needed helper in
 /// `needed_rec_drop_helpers`.

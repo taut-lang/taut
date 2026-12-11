@@ -10,7 +10,8 @@ use super::prep::KovaProgramMeta;
 use super::types::*;
 use super::validate::is_non_escaping_readonly_sig;
 
-/// Returns `true` when `tn_opt` is a Perceus refcounted COW container (`List[...]` or `Bytes`).
+/// Returns `true` when `tn_opt` is a Perceus refcounted COW/immutable heap value
+/// (`List[...]`, `Bytes`, `Array`, or `Text`).
 pub(crate) fn is_cow_rc_ty(
     tn_opt: Option<&str>,
     flat_pod_enabled: &BTreeSet<String>,
@@ -18,7 +19,7 @@ pub(crate) fn is_cow_rc_ty(
 ) -> bool {
     is_known_list_ty_name(tn_opt)
         || flat_pod_list_words_if_enabled(tn_opt, flat_pod_enabled, meta).is_some()
-        || tn_opt.is_some_and(|t| matches!(strip_type_generics(t).as_str(), "Bytes" | "Array"))
+        || tn_opt.is_some_and(|t| matches!(strip_type_generics(t).as_str(), "Bytes" | "Array" | "Text"))
 }
 
 pub(crate) use super::containers::{
