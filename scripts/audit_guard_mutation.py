@@ -112,7 +112,7 @@ MUTATIONS: tuple[GuardMutation, ...] = (
             "taut-verify",
             "--test",
             "verifier_suite",
-            "part_06_proofs_and_bitfields::scope_leak_undefined_ident_and_field_compound_assign_soundness_matrix",
+            "part_09_bitfields_and_round5::scope_leak_undefined_ident_and_field_compound_assign_soundness_matrix",
         ),
     ),
     GuardMutation(
@@ -127,7 +127,7 @@ MUTATIONS: tuple[GuardMutation, ...] = (
             "taut-verify",
             "--test",
             "verifier_suite",
-            "part_06_proofs_and_bitfields::scope_leak_undefined_ident_and_field_compound_assign_soundness_matrix",
+            "part_09_bitfields_and_round5::scope_leak_undefined_ident_and_field_compound_assign_soundness_matrix",
         ),
     ),
     GuardMutation(
@@ -142,7 +142,7 @@ MUTATIONS: tuple[GuardMutation, ...] = (
             "taut-verify",
             "--test",
             "verifier_suite",
-            "part_06_proofs_and_bitfields::standalone_resolve_pass_rejects_unknown_types_record_lits_and_unit_as_int",
+            "part_09_bitfields_and_round5::standalone_resolve_pass_rejects_unknown_types_record_lits_and_unit_as_int",
         ),
     ),
     GuardMutation(
