@@ -9,8 +9,6 @@ extern "C" fn memset(dst MutPtr[UInt8], ch Int32, n USize) MutPtr[UInt8]
 extern "C" fn memmove(dst MutPtr[UInt8], src Ptr[UInt8], n USize) MutPtr[UInt8]
 extern "C" fn memcmp(a Ptr[UInt8], b Ptr[UInt8], n USize) Int32
 
-extern "C" fn taut_rc_alloc(tag Int, len Int) Int
-extern "C" fn taut_rc_alloc_overflow(tag Int, len Int, bitmap_ptr Int) Int
 extern "C" fn taut_rc_inc(ptr Int) Int
 extern "C" fn taut_rc_dec(ptr Int)
 extern "C" fn taut_rc_is_unique_abi(ptr Int) Int
@@ -51,6 +49,45 @@ fn rt_slot_is_rc(obj Int, idx Int) Bool {
         }
         if idx >= 64 { return false }
         ((mask >> idx) & 1) != 0
+    }
+}
+
+@mem.no_heap
+@ffi.export("taut_rc_alloc")
+pub fn rt_rc_alloc(tag Int, len Int) Int {
+    let lu = if len < 0 { 0 } else { len }
+    let cap = if lu < 1 { 1 } else { lu }
+    unsafe {
+        let obj = taut_rc_alloc_raw_abi(tag, lu, cap)
+        if obj != 0 {
+            if cap == 1 {
+                ptr_write((obj + OFF_FIELDS) as MutPtr[Int], 0)
+            } else if cap == 2 {
+                ptr_write((obj + OFF_FIELDS) as MutPtr[Int], 0)
+                ptr_write((obj + OFF_FIELDS + 8) as MutPtr[Int], 0)
+            } else {
+                discard memset((obj + OFF_FIELDS) as MutPtr[UInt8], 0i32, (cap * 8) as USize)
+            }
+        }
+        obj
+    }
+}
+
+@mem.no_heap
+@ffi.export("taut_rc_alloc_overflow")
+pub fn rt_rc_alloc_overflow(tag Int, len Int, bitmap_ptr Int) Int {
+    let lu = if len < 0 { 0 } else { len }
+    let cap = lu + 1
+    unsafe {
+        let obj = taut_rc_alloc_raw_abi(tag, lu, cap)
+        if obj != 0 {
+            if lu > 0 {
+                discard memset((obj + OFF_FIELDS) as MutPtr[UInt8], 0i32, (lu * 8) as USize)
+            }
+            ptr_write((obj + OFF_FIELDS + lu * 8) as MutPtr[Int], bitmap_ptr)
+            ptr_write((obj + OFF_MASK) as MutPtr[Int], RC_MASK_OVERFLOW)
+        }
+        obj
     }
 }
 
@@ -189,7 +226,7 @@ pub fn rt_cstruct_data_ptr(obj Int) Int {
 @ffi.export("taut_cell_new")
 pub fn rt_cell_new(init_val Int, elem_is_rc Int) Int {
     unsafe {
-        let obj = taut_rc_alloc(TAG_CELL, 1)
+        let obj = rt_rc_alloc(TAG_CELL, 1)
         if obj == 0 { return 0 }
         if elem_is_rc != 0 {
             ptr_write((obj + OFF_MASK) as MutPtr[Int], 1)
@@ -313,7 +350,7 @@ pub fn rt_rc_drop_reuse(ptr Int, tag Int, len Int, rc_mask Int) Int {
             }
             taut_rc_dec(ptr)
         }
-        let fresh = taut_rc_alloc(tag, len)
+        let fresh = rt_rc_alloc(tag, len)
         rt_rc_set_rc_mask(fresh, rc_mask)
         fresh
     }

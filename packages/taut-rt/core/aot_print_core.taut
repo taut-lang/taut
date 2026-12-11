@@ -1,0 +1,104 @@
+// Pure-Taut Zero-Heap Scalar Print Core (D-43, Phase 6).
+// Replaces `taut_rt_print_int`, `taut_rt_print_bool`, `taut_rt_print_int_part`,
+// and `taut_rt_print_bool_part` in `crates/taut-rt-src/c/taut_aot_core.c`
+// using C89 `puts` / `putchar` / `fflush(NULL)` (sharing `FILE* stdout` across all OSes).
+
+import std.ffi
+import std.mem
+
+extern "C" fn puts(s Ptr[UInt8]) Int32
+extern "C" fn putchar(ch Int32) Int32
+extern "C" fn fflush(fp MutPtr[UInt8]) Int32
+
+@mem.no_heap
+fn rt_print_int_into(out MutPtr[UInt8], v Int) Int {
+    let start = rt_fmt_int_back(out, v)
+    unsafe {
+        ptr_write(ptr_add(out, 24), 0u8)
+        discard puts(ptr_add(out as Ptr[UInt8], start))
+        discard fflush(0 as MutPtr[UInt8])
+    }
+    v
+}
+
+@ffi.export("taut_rt_print_int")
+pub fn rt_print_int(v Int) Int {
+    var scratch = FmtScratch32 { w0 = 0, w1 = 0, w2 = 0, w3 = 0 }
+    rt_print_int_into(mut_ptr_of(scratch) as MutPtr[UInt8], v)
+}
+
+@mem.no_heap
+fn rt_print_int_part_into(out MutPtr[UInt8], v Int) Int {
+    let start = rt_fmt_int_back(out, v)
+    unsafe {
+        ptr_write(ptr_add(out, 24), 32u8) // ' '
+        var i = start
+        while i <= 24 {
+            let ch = ptr_read(ptr_add(out as Ptr[UInt8], i))
+            discard putchar(ch as Int32)
+            i += 1
+        }
+    }
+    v
+}
+
+@ffi.export("taut_rt_print_int_part")
+pub fn rt_print_int_part(v Int) Int {
+    var scratch = FmtScratch32 { w0 = 0, w1 = 0, w2 = 0, w3 = 0 }
+    rt_print_int_part_into(mut_ptr_of(scratch) as MutPtr[UInt8], v)
+}
+
+@mem.no_heap
+fn rt_print_bool_into(out MutPtr[UInt8], v Int, newline Bool) Int {
+    unsafe {
+        if v != 0 {
+            ptr_write(out, 116u8) // 't'
+            ptr_write(ptr_add(out, 1), 114u8) // 'r'
+            ptr_write(ptr_add(out, 2), 117u8) // 'u'
+            ptr_write(ptr_add(out, 3), 101u8) // 'e'
+            if newline {
+                ptr_write(ptr_add(out, 4), 0u8)
+                discard puts(out as Ptr[UInt8])
+                discard fflush(0 as MutPtr[UInt8])
+            } else {
+                ptr_write(ptr_add(out, 4), 32u8)
+                var i = 0
+                while i < 5 {
+                    discard putchar(ptr_read(ptr_add(out as Ptr[UInt8], i)) as Int32)
+                    i += 1
+                }
+            }
+        } else {
+            ptr_write(out, 102u8) // 'f'
+            ptr_write(ptr_add(out, 1), 97u8) // 'a'
+            ptr_write(ptr_add(out, 2), 108u8) // 'l'
+            ptr_write(ptr_add(out, 3), 115u8) // 's'
+            ptr_write(ptr_add(out, 4), 101u8) // 'e'
+            if newline {
+                ptr_write(ptr_add(out, 5), 0u8)
+                discard puts(out as Ptr[UInt8])
+                discard fflush(0 as MutPtr[UInt8])
+            } else {
+                ptr_write(ptr_add(out, 5), 32u8)
+                var i = 0
+                while i < 6 {
+                    discard putchar(ptr_read(ptr_add(out as Ptr[UInt8], i)) as Int32)
+                    i += 1
+                }
+            }
+        }
+    }
+    0
+}
+
+@ffi.export("taut_rt_print_bool")
+pub fn rt_print_bool(v Int) Int {
+    var scratch = FmtScratch32 { w0 = 0, w1 = 0, w2 = 0, w3 = 0 }
+    rt_print_bool_into(mut_ptr_of(scratch) as MutPtr[UInt8], v, true)
+}
+
+@ffi.export("taut_rt_print_bool_part")
+pub fn rt_print_bool_part(v Int) Int {
+    var scratch = FmtScratch32 { w0 = 0, w1 = 0, w2 = 0, w3 = 0 }
+    rt_print_bool_into(mut_ptr_of(scratch) as MutPtr[UInt8], v, false)
+}

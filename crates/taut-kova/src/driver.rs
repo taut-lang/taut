@@ -84,6 +84,7 @@ pub struct KovaBuildOptions {
     pub link_libs: Vec<String>,
     pub link_dirs: Vec<String>,
     pub shared_soname: Option<String>,
+    pub validate_lowering: bool,
     pub meta: Option<KovaProgramMeta>,
 }
 
@@ -104,6 +105,7 @@ impl Default for KovaBuildOptions {
             link_libs: Vec::new(),
             link_dirs: Vec::new(),
             shared_soname: None,
+            validate_lowering: false,
             meta: None,
         }
     }
@@ -128,6 +130,9 @@ pub struct KovaBuildArtifact {
     pub ovf_ops: usize,
     pub tailcalls: usize,
     pub kir_emit_ms: f64,
+    pub tv_ms: f64,
+    pub tv_proved: usize,
+    pub tv_skipped: usize,
     pub kova_compile_ms: f64,
     pub link_ms: f64,
     pub cache_hit: bool,
@@ -417,6 +422,34 @@ pub fn compile_mir_with_kova(
             Some(cdir.join(format!("fastbin_v1_kova_{}__{}.out", bucket, hex)))
         })
     };
+    let mut tv_ms = 0.0f64;
+    let mut tv_proved = 0usize;
+    let mut tv_skipped = 0usize;
+    if opts.validate_lowering {
+        let t_tv = Instant::now();
+        let tv = crate::translation_validation::validate_mir_to_kir(mir, &kir.kir_text)?;
+        tv_ms = t_tv.elapsed().as_secs_f64() * 1000.0;
+        tv_proved = tv.proved;
+        tv_skipped = tv.skipped;
+        if !tv.ok {
+            let mut details = String::new();
+            for fr in &tv.functions {
+                if let crate::translation_validation::KirTvStatus::Mismatch { counterexample } =
+                    &fr.status
+                {
+                    details.push_str(&format!(
+                        "\n  - `{}` (@{}): counterexample: {}",
+                        fr.fn_name, fr.kir_symbol, counterexample
+                    ));
+                }
+            }
+            return Err(format!(
+                "FAIL-CLOSED: MIR -> Kova KIR translation validation failed ({} mismatch(es)):{}",
+                tv.failed, details
+            ));
+        }
+    }
+
     if let Some(cp) = &fastbin_cache_path {
         if cp.is_file() && fs::copy(cp, out_path).is_ok() {
             #[cfg(unix)]
@@ -439,6 +472,9 @@ pub fn compile_mir_with_kova(
                 ovf_ops: kir.ovf_ops,
                 tailcalls: kir.tailcalls,
                 kir_emit_ms,
+                tv_ms,
+                tv_proved,
+                tv_skipped,
                 kova_compile_ms: 0.0,
                 link_ms: 0.0,
                 cache_hit: true,
@@ -800,6 +836,34 @@ pub fn compile_mir_with_kova(
         }
     }
 
+    let mut tv_ms = 0.0f64;
+    let mut tv_proved = 0usize;
+    let mut tv_skipped = 0usize;
+    if opts.validate_lowering {
+        let t_tv = Instant::now();
+        let tv = crate::translation_validation::validate_mir_to_kir(mir, &kir.kir_text)?;
+        tv_ms = t_tv.elapsed().as_secs_f64() * 1000.0;
+        tv_proved = tv.proved;
+        tv_skipped = tv.skipped;
+        if !tv.ok {
+            let mut details = String::new();
+            for fr in &tv.functions {
+                if let crate::translation_validation::KirTvStatus::Mismatch { counterexample } =
+                    &fr.status
+                {
+                    details.push_str(&format!(
+                        "\n  - `{}` (@{}): counterexample: {}",
+                        fr.fn_name, fr.kir_symbol, counterexample
+                    ));
+                }
+            }
+            return Err(format!(
+                "FAIL-CLOSED: MIR -> Kova KIR translation validation failed ({} mismatch(es)):{}",
+                tv.failed, details
+            ));
+        }
+    }
+
     if let Some(cp) = &fastbin_cache_path {
         let tmp_cp = unique_temp_path("kova_fb", "tmp");
         if fs::copy(out_path, &tmp_cp).is_ok() {
@@ -819,6 +883,9 @@ pub fn compile_mir_with_kova(
         ovf_ops: kir.ovf_ops,
         tailcalls: kir.tailcalls,
         kir_emit_ms,
+        tv_ms,
+        tv_proved,
+        tv_skipped,
         kova_compile_ms,
         link_ms,
         cache_hit: obj_cache_hit && is_direct_obj,
@@ -1998,6 +2065,9 @@ pub fn build_test_harness_with_kova(
         ovf_ops: kir.ovf_ops,
         tailcalls: kir.tailcalls,
         kir_emit_ms,
+        tv_ms: 0.0,
+        tv_proved: 0,
+        tv_skipped: 0,
         kova_compile_ms,
         link_ms,
         cache_hit: false,

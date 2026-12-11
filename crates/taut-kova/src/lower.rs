@@ -14,6 +14,8 @@ use super::analysis::*;
 use super::calls::{emit_call_or_method, CallEmitCtx};
 use super::containers::{emit_container_inst, ContainerEmitCtx};
 use super::microkernel::MicrokernelSet;
+use super::drop_ir::{RecordDropGraph, build_kova_perceus_plan, emit_drop_managed_slot};
+use super::lower_ops::{emit_scalar_or_mem_inst, ScalarOpCtx};
 use super::reclaim::*;
 use super::ssa_opt::*;
 pub use super::types::{KirEmitOptions, KirModuleOutput};
@@ -297,6 +299,13 @@ pub fn emit_kir_from_mir(
     let fresh_enum_return_fns = compute_fresh_enum_return_fns(&funcs, &sigs, &dead_return_fns);
     let inline_int_ord_cmp = funcs.iter().any(|f| is_standard_int_ord_cmp(f));
 
+    let record_drop_graph = RecordDropGraph::build(
+        opts.meta.as_ref(),
+        &flat_pod_enabled,
+        &layouts,
+        &unboxed_scalar_records,
+    );
+    let mut needed_rec_drop_helpers: BTreeSet<String> = BTreeSet::new();
     let mut extern_decls: BTreeMap<String, String> = BTreeMap::new();
     let mut microkernels = MicrokernelSet::default();
     let mut data_blobs: Vec<(String, Vec<u8>)> = Vec::new();
@@ -508,6 +517,33 @@ pub fn emit_kir_from_mir(
         if first_bb_is_targeted {
             exit_free_lists.clear();
         }
+        let perceus_plan = build_kova_perceus_plan(
+            f,
+            &sigs,
+            &chain_plan,
+            &local_tys,
+            &local_ty_names,
+            &val_ty_names,
+            &stack_arrays,
+            &escaping_locals,
+            &unique_local_lists,
+            &entry_unique_inout_lists,
+            &val_live_local_copy,
+            &mvs_cow,
+            &flat_pod_enabled,
+            &record_drop_graph,
+            first_bb_is_targeted,
+            opts.meta.as_ref(),
+            uses_taut_rt,
+        )?;
+        let managed_perceus_locals = perceus_plan.all_managed_locals();
+        let has_managed_record_drops = perceus_plan
+            .overwrite_drop_locals
+            .values()
+            .chain(perceus_plan.exit_drop_locals.values())
+            .any(|k| matches!(k, taut_mir::perceus::MirOwnKind::OwnedRecord(_)));
+        let mut no_ssa_locals = exit_free_lists.clone();
+        no_ssa_locals.extend(managed_perceus_locals.iter().cloned());
         let mut ssa_locals = compute_ssa_locals(
             f,
             &chain_plan,
@@ -515,7 +551,7 @@ pub fn emit_kir_from_mir(
             &local_tys,
             &escaping_locals,
             &inout_param_map,
-            &exit_free_lists,
+            &no_ssa_locals,
             &sigs,
         );
         for ln in &stack_array_locals {
@@ -529,15 +565,14 @@ pub fn emit_kir_from_mir(
             &mvs_cow.field_rmw_call_dsts, &mvs_cow.field_rmw_guarded_parent,
             &flat_pod_enabled, opts.meta.as_ref(), uses_taut_rt,
         );
-        let overwrite_reclaim = compute_reclaim_overwrite_locals(
-            f, &sigs, &chain_plan, &local_tys, &local_ty_names, &ssa_locals, &stack_arrays,
-            &escaping_locals, &inout_param_map, &unique_local_lists, &entry_unique_inout_lists,
-            &val_live_local_copy, &mvs_cow, &flat_pod_enabled, opts.meta.as_ref(), uses_taut_rt,
-        );
+        let mut exit_drops: BTreeMap<String, taut_mir::perceus::MirOwnKind> = BTreeMap::new();
+        for lname in &exit_free_lists {
+            exit_drops.insert(lname.clone(), taut_mir::perceus::MirOwnKind::CowContainer);
+        }
         if !first_bb_is_targeted {
-            for lname in &overwrite_reclaim.locals {
+            for (lname, kind) in &perceus_plan.exit_drop_locals {
                 if !inout_param_map.contains_key(lname) {
-                    exit_free_lists.insert(lname.clone());
+                    exit_drops.insert(lname.clone(), kind.clone());
                 }
             }
         }
@@ -606,7 +641,7 @@ pub fn emit_kir_from_mir(
             format!("%{}_{}", prefix, id)
         };
         let mut ssa_local_vals: BTreeMap<String, (String, KirScalar)> = BTreeMap::new();
-        for lname in &overwrite_reclaim.locals {
+        for lname in &managed_perceus_locals {
             if !inout_param_map.contains_key(lname) && let Some((sreg, _)) = slot_regs.get(lname) {
                 let zr = next_tmp("orz");
                 let _ = writeln!(body_out, "    {} = const.i64 0\n    store {}, {}, align 8", zr, sreg, zr);
@@ -943,7 +978,7 @@ pub fn emit_kir_from_mir(
                             if let MirInst::Call { dst, callee, args, .. } = &bb.insts[idx] {
                                 args.len() <= 8
                                     && sig.inout_indices.is_empty()
-                                    && exit_free_lists.is_empty()
+                                    && exit_drops.is_empty()
                                     && !(callee == "__i__Int__Ord__cmp" && inline_int_ord_cmp)
                                     && sigs.get(callee).is_some_and(|csig| {
                                         csig.inout_indices.is_empty()
@@ -1205,10 +1240,7 @@ pub fn emit_kir_from_mir(
                             );
                             emitted_tys.insert(*dst, dty);
                         }
-                        if overwrite_reclaim.locals.contains(name)
-                            && !val_live_local_copy.contains(dst)
-                            && !overwrite_reclaim.readonly_only_loads.contains(dst)
-                        {
+                        if perceus_plan.dead_move_zero_sites.contains(dst) {
                             let zr = next_tmp("dmz");
                             let _ = writeln!(body_out, "    {} = const.i64 0\n    store {}, {}, align 8", zr, sreg, zr);
                         }
@@ -1244,7 +1276,8 @@ pub fn emit_kir_from_mir(
                                 || (mvs_cow.val_borrowed_extract.contains(val)
                                     && !name.starts_with("__mir_rmw_")
                                     && (mvs_cow.may_mutate_or_escape_locals.contains(name)
-                                        || mvs_cow.fn_has_mutation)));
+                                        || mvs_cow.fn_has_mutation
+                                        || has_managed_record_drops)));
                         if ssa_locals.contains_key(name) {
                             let lty = local_tys.get(name).copied().unwrap_or(KirScalar::I64);
                             let have = emitted_tys.get(val).copied().unwrap_or(KirScalar::I64);
@@ -1315,16 +1348,21 @@ pub fn emit_kir_from_mir(
                                     );
                                 }
                             }
-                            if overwrite_reclaim.locals.contains(name)
+                            if let Some(drop_kind) = perceus_plan.overwrite_drop_locals.get(name)
                                 && *lty == KirScalar::Ptr
                                 && val_local_origin.get(val).map(String::as_str) != Some(name.as_str())
                             {
-                                extern_decls.insert(
-                                    "kova_taut_rc_dec".to_string(),
-                                    "extern fn @kova_taut_rc_dec(ptr<as0>) -> () cc(c)".to_string(),
+                                emit_drop_managed_slot(
+                                    &mut body_out,
+                                    &mut next_tmp,
+                                    &mut used_bcast,
+                                    &mut extern_decls,
+                                    &mut needed_rec_drop_helpers,
+                                    &record_drop_graph,
+                                    sreg,
+                                    drop_kind,
+                                    Some(&vreg),
                                 );
-                                let old_s = next_tmp("olds");
-                                let _ = writeln!(body_out, "    {} = load.ptr<as0> {}, align 8\n    call.void @kova_taut_rc_dec({})", old_s, sreg, old_s);
                             }
                             let _ = writeln!(
                                 body_out,
@@ -1428,13 +1466,13 @@ pub fn emit_kir_from_mir(
                         let from_slot = agg_slots.contains_key(dst);
                         let sname = if let Some(slot) = agg_slots.get(dst) {
                             if uses_taut_rt {
-                                // Reset pre-header uniqueness flag on slot reuse (e.g. inside loops).
+                                // Reset pre-header uniqueness flag on slot reuse (5 = unique | stack_slot).
                                 let rm8 = next_tmp("rm8");
                                 let rhp = next_tmp("rhp");
                                 let rc1 = next_tmp("rc1");
                                 let _ = writeln!(body_out, "    {} = const.i64 -8", rm8);
                                 let _ = writeln!(body_out, "    {} = ptr_add.ptr<as0> {}, {}", rhp, slot, rm8);
-                                let _ = writeln!(body_out, "    {} = const.i64 1", rc1);
+                                let _ = writeln!(body_out, "    {} = const.i64 5", rc1);
                                 let _ = writeln!(body_out, "    store {}, {}, align 8", rhp, rc1);
                             }
                             slot.clone()
@@ -1840,383 +1878,30 @@ pub fn emit_kir_from_mir(
                         }
                         emitted_tys.insert(*dst, dty);
                     }
-                    MirInst::UnaryOp { dst, op, operand, .. } => match op.as_str() {
-                        "Neg" => {
-                            let is_fp = val_tys.get(dst) == Some(&KirScalar::F64)
-                                || emitted_tys.get(operand) == Some(&KirScalar::F64);
-                            if is_fp {
-                                let oreg = coerce_reg(&mut body_out, &mut next_tmp, &mut used_bcast, reg_name(*operand), emitted_tys.get(operand).copied().unwrap_or(KirScalar::F64), KirScalar::F64);
-                                let _ = writeln!(body_out, "    {} = fneg.f64 {}", reg_name(*dst), oreg);
-                                emitted_tys.insert(*dst, KirScalar::F64);
-                            } else {
-                                let oreg = coerce_reg(&mut body_out, &mut next_tmp, &mut used_bcast, reg_name(*operand), emitted_tys.get(operand).copied().unwrap_or(KirScalar::I64), KirScalar::I64);
-                                let use_nsw = !opts.checked_overflow || f.proved_no_overflow_vals.contains(dst);
-                                if use_nsw {
-                                    nsw_ops += 1;
-                                    let _ = writeln!(body_out, "    {} = neg.nsw.i64 {}", reg_name(*dst), oreg);
-                                } else {
-                                    ovf_ops += 1;
-                                    let _ = writeln!(body_out, "    {} = neg.ovf.i64 {}", reg_name(*dst), oreg);
-                                }
-                                emitted_tys.insert(*dst, KirScalar::I64);
-                            }
-                        }
-                        "Not" => {
-                            let oreg = coerce_reg(&mut body_out, &mut next_tmp, &mut used_bcast, reg_name(*operand), emitted_tys.get(operand).copied().unwrap_or(KirScalar::I1), KirScalar::I1);
-                            let one = next_tmp("one");
-                            let _ = writeln!(body_out, "    {} = const.i1 1", one);
-                            let _ = writeln!(body_out, "    {} = xor.i1 {}, {}", reg_name(*dst), oreg, one);
-                            emitted_tys.insert(*dst, KirScalar::I1);
-                        }
-                        "BitNot" => {
-                            let oreg = coerce_reg(&mut body_out, &mut next_tmp, &mut used_bcast, reg_name(*operand), emitted_tys.get(operand).copied().unwrap_or(KirScalar::I64), KirScalar::I64);
-                            let m1 = next_tmp("m1");
-                            let _ = writeln!(body_out, "    {} = const.i64 -1", m1);
-                            let _ = writeln!(body_out, "    {} = xor.i64 {}, {}", reg_name(*dst), oreg, m1);
-                            emitted_tys.insert(*dst, KirScalar::I64);
-                        }
-                        other => {
-                            return Err(format!("Kova backend: unsupported unary op `{}` in `{}`", other, f.name));
-                        }
-                    },
-                    MirInst::BinOp {
-                        dst,
-                        op,
-                        lhs,
-                        rhs,
-                        proved_no_overflow,
-                        ..
-                    } => {
-                        let lreg = reg_name(*lhs);
-                        let rreg = reg_name(*rhs);
-                        let dreg = reg_name(*dst);
-                        let lt_em = emitted_tys.get(lhs).copied().unwrap_or(KirScalar::I64);
-                        let rt_em = emitted_tys.get(rhs).copied().unwrap_or(KirScalar::I64);
-                        let is_fp = lt_em == KirScalar::F64 || rt_em == KirScalar::F64;
-                        let use_nsw = !opts.checked_overflow || *proved_no_overflow;
-                        match op.as_str() {
-                            "Add" | "Sub" | "Mul" | "Div" if is_fp => {
-                                let mnem = match op.as_str() {
-                                    "Add" => "fadd",
-                                    "Sub" => "fsub",
-                                    "Mul" => "fmul",
-                                    _ => "fdiv",
-                                };
-                                let lc = coerce_reg(&mut body_out, &mut next_tmp, &mut used_bcast, lreg, lt_em, KirScalar::F64);
-                                let rc = coerce_reg(&mut body_out, &mut next_tmp, &mut used_bcast, rreg, rt_em, KirScalar::F64);
-                                let is_f32 = val_ty_names.get(dst).is_some_and(|t| t == "Float32")
-                                    || (val_ty_names.get(lhs).is_some_and(|t| t == "Float32")
-                                        && !val_ty_names.get(rhs).is_some_and(|t| matches!(t.as_str(), "Float" | "Float64")))
-                                    || (val_ty_names.get(rhs).is_some_and(|t| t == "Float32")
-                                        && !val_ty_names.get(lhs).is_some_and(|t| matches!(t.as_str(), "Float" | "Float64")));
-                                if is_f32 {
-                                    let lf = next_tmp("f32l");
-                                    let rf = next_tmp("f32r");
-                                    let df = next_tmp("f32d");
-                                    let _ = writeln!(body_out, "    {} = ftrunc.f32 {}", lf, lc);
-                                    let _ = writeln!(body_out, "    {} = ftrunc.f32 {}", rf, rc);
-                                    let _ = writeln!(body_out, "    {} = {}.f32 {}, {}", df, mnem, lf, rf);
-                                    let _ = writeln!(body_out, "    {} = fext.f64 {}", dreg, df);
-                                } else {
-                                    let _ = writeln!(body_out, "    {} = {}.f64 {}, {}", dreg, mnem, lc, rc);
-                                }
-                                emitted_tys.insert(*dst, KirScalar::F64);
-                            }
-                            "Eq" | "Ne" | "Lt" | "Le" | "Gt" | "Ge" if is_fp => {
-                                let lc = coerce_reg(&mut body_out, &mut next_tmp, &mut used_bcast, lreg, lt_em, KirScalar::F64);
-                                let rc = coerce_reg(&mut body_out, &mut next_tmp, &mut used_bcast, rreg, rt_em, KirScalar::F64);
-                                if op == "Ne" {
-                                    // IEEE-754 `!=` is unordered (`une`), i.e. `NaN != x` is `true`.
-                                    // Kova KIR `fcmp` only encodes ordered predicates (`oeq/one/olt/...`),
-                                    // so lower `!=` as `!(oeq(lc, rc))`, exact for all finite/Inf/NaN pairs.
-                                    let eq_r = next_tmp("feq");
-                                    let one_r = next_tmp("fone");
-                                    let _ = writeln!(body_out, "    {} = fcmp.oeq.i1 {}, {}", eq_r, lc, rc);
-                                    let _ = writeln!(body_out, "    {} = const.i1 1", one_r);
-                                    let _ = writeln!(body_out, "    {} = xor.i1 {}, {}", dreg, eq_r, one_r);
-                                } else {
-                                    let pred = match op.as_str() {
-                                        "Eq" => "oeq",
-                                        "Lt" => "olt",
-                                        "Le" => "ole",
-                                        "Gt" => "ogt",
-                                        _ => "oge",
-                                    };
-                                    let _ = writeln!(body_out, "    {} = fcmp.{}.i1 {}, {}", dreg, pred, lc, rc);
-                                }
-                                emitted_tys.insert(*dst, KirScalar::I1);
-                            }
-                            "Add" | "Sub" | "Mul" => {
-                                let mnem = match op.as_str() {
-                                    "Add" => "add",
-                                    "Sub" => "sub",
-                                    _ => "mul",
-                                };
-                                let flag = if use_nsw { nsw_ops += 1; "nsw" } else { ovf_ops += 1; "ovf" };
-                                let lc = coerce_reg(&mut body_out, &mut next_tmp, &mut used_bcast, lreg, lt_em, KirScalar::I64);
-                                let rc = coerce_reg(&mut body_out, &mut next_tmp, &mut used_bcast, rreg, rt_em, KirScalar::I64);
-                                let _ = writeln!(body_out, "    {} = {}.{}.i64 {}, {}", dreg, mnem, flag, lc, rc);
-                                emitted_tys.insert(*dst, KirScalar::I64);
-                            }
-                            "Div" | "UDiv" | "Mod" | "UMod" | "Shl" | "Shr" | "UShr" => {
-                                let mnem = match op.as_str() {
-                                    "Div" => "sdiv",
-                                    "UDiv" => "udiv",
-                                    "Mod" => "srem",
-                                    "UMod" => "urem",
-                                    "Shl" => "shl",
-                                    "Shr" => "ashr",
-                                    _ => "lshr",
-                                };
-                                let lc = coerce_reg(&mut body_out, &mut next_tmp, &mut used_bcast, lreg, lt_em, KirScalar::I64);
-                                let rc = coerce_reg(&mut body_out, &mut next_tmp, &mut used_bcast, rreg, rt_em, KirScalar::I64);
-                                let _ = writeln!(body_out, "    {} = {}.i64 {}, {}", dreg, mnem, lc, rc);
-                                emitted_tys.insert(*dst, KirScalar::I64);
-                            }
-                            "BitAnd" | "BitOr" | "BitXor" => {
-                                let mnem = match op.as_str() {
-                                    "BitAnd" => "and",
-                                    "BitOr" => "or",
-                                    _ => "xor",
-                                };
-                                let bty = if lt_em == KirScalar::I1 && rt_em == KirScalar::I1 { KirScalar::I1 } else { KirScalar::I64 };
-                                let lc = coerce_reg(&mut body_out, &mut next_tmp, &mut used_bcast, lreg, lt_em, bty);
-                                let rc = coerce_reg(&mut body_out, &mut next_tmp, &mut used_bcast, rreg, rt_em, bty);
-                                let _ = writeln!(body_out, "    {} = {}.{} {}, {}", dreg, mnem, bty.kir_name(), lc, rc);
-                                emitted_tys.insert(*dst, bty);
-                            }
-                            "And" | "Or" => {
-                                let mnem = if op == "And" { "and" } else { "or" };
-                                let lc = coerce_reg(&mut body_out, &mut next_tmp, &mut used_bcast, lreg, lt_em, KirScalar::I1);
-                                let rc = coerce_reg(&mut body_out, &mut next_tmp, &mut used_bcast, rreg, rt_em, KirScalar::I1);
-                                let _ = writeln!(body_out, "    {} = {}.i1 {}, {}", dreg, mnem, lc, rc);
-                                emitted_tys.insert(*dst, KirScalar::I1);
-                            }
-                            "Implies" => {
-                                let lc = coerce_reg(&mut body_out, &mut next_tmp, &mut used_bcast, lreg, lt_em, KirScalar::I1);
-                                let rc = coerce_reg(&mut body_out, &mut next_tmp, &mut used_bcast, rreg, rt_em, KirScalar::I1);
-                                let one = next_tmp("one");
-                                let nl = next_tmp("notl");
-                                let _ = writeln!(body_out, "    {} = const.i1 1", one);
-                                let _ = writeln!(body_out, "    {} = xor.i1 {}, {}", nl, lc, one);
-                                let _ = writeln!(body_out, "    {} = or.i1 {}, {}", dreg, nl, rc);
-                                emitted_tys.insert(*dst, KirScalar::I1);
-                            }
-                            "Concat" => {
-                                extern_decls.insert(
-                                    "kova_taut_text_concat".to_string(),
-                                    "extern fn @kova_taut_text_concat(ptr<as0>, ptr<as0>) -> (ptr<as0>) cc(c)".to_string(),
-                                );
-                                let lco = coerce_reg(&mut body_out, &mut next_tmp, &mut used_bcast, lreg, emitted_tys.get(lhs).copied().unwrap_or(KirScalar::Ptr), KirScalar::Ptr);
-                                let rco = coerce_reg(&mut body_out, &mut next_tmp, &mut used_bcast, rreg, emitted_tys.get(rhs).copied().unwrap_or(KirScalar::Ptr), KirScalar::Ptr);
-                                let _ = writeln!(
-                                    body_out,
-                                    "    {} = call.ptr<as0> @kova_taut_text_concat({}, {})",
-                                    dreg, lco, rco
-                                );
-                                emitted_tys.insert(*dst, KirScalar::Ptr);
-                            }
-                            "Eq" | "Ne"
-                                if uses_taut_rt
-                                    && emitted_tys.get(lhs) == Some(&KirScalar::Ptr)
-                                    && emitted_tys.get(rhs) == Some(&KirScalar::Ptr) =>
-                            {
-                                extern_decls.insert(
-                                    "kova_taut_ptr_eq".to_string(),
-                                    "extern fn @kova_taut_ptr_eq(ptr<as0>, ptr<as0>) -> (i64) cc(c)".to_string(),
-                                );
-                                let lco = coerce_reg(&mut body_out, &mut next_tmp, &mut used_bcast, lreg, emitted_tys.get(lhs).copied().unwrap_or(KirScalar::Ptr), KirScalar::Ptr);
-                                let rco = coerce_reg(&mut body_out, &mut next_tmp, &mut used_bcast, rreg, emitted_tys.get(rhs).copied().unwrap_or(KirScalar::Ptr), KirScalar::Ptr);
-                                let eq_v = next_tmp("peq");
-                                let zero = next_tmp("pz");
-                                let _ = writeln!(body_out, "    {} = call.readonly.i64 @kova_taut_ptr_eq({}, {})", eq_v, lco, rco);
-                                let _ = writeln!(body_out, "    {} = const.i64 0", zero);
-                                let pred = if op == "Eq" { "ne" } else { "eq" };
-                                let _ = writeln!(body_out, "    {} = icmp.{}.i1 {}, {}", dreg, pred, eq_v, zero);
-                                emitted_tys.insert(*dst, KirScalar::I1);
-                            }
-                            "Eq" | "Ne" | "Lt" | "Le" | "Gt" | "Ge" | "ULt" | "ULe" | "UGt"
-                            | "UGe" => {
-                                // Direct `Int::Ord::cmp(a, b) <op> 0` -> single `icmp.<pred>.i1 a, b` fusion!
-                                let fused_cmp = if matches!(op.as_str(), "Eq" | "Ne" | "Lt" | "Le" | "Gt" | "Ge") {
-                                    if let Some(&(ca, cb)) = int_cmp_origins.get(lhs)
-                                        && val_const_ints.get(rhs) == Some(&0)
-                                    {
-                                        let p = match op.as_str() {
-                                            "Eq" => "eq",
-                                            "Ne" => "ne",
-                                            "Lt" => "slt",
-                                            "Le" => "sle",
-                                            "Gt" => "sgt",
-                                            _ => "sge",
-                                        };
-                                        Some((ca, cb, p))
-                                    } else if let Some(&(ca, cb)) = int_cmp_origins.get(rhs)
-                                        && val_const_ints.get(lhs) == Some(&0)
-                                    {
-                                        let p = match op.as_str() {
-                                            "Eq" => "eq",
-                                            "Ne" => "ne",
-                                            "Lt" => "sgt",
-                                            "Le" => "sge",
-                                            "Gt" => "slt",
-                                            _ => "sle",
-                                        };
-                                        Some((ca, cb, p))
-                                    } else {
-                                        None
-                                    }
-                                } else {
-                                    None
-                                };
-                                if let Some((ca, cb, pred)) = fused_cmp {
-                                    let ca_r = coerce_reg(&mut body_out, &mut next_tmp, &mut used_bcast, reg_name(ca), emitted_tys.get(&ca).copied().unwrap_or(KirScalar::I64), KirScalar::I64);
-                                    let cb_r = coerce_reg(&mut body_out, &mut next_tmp, &mut used_bcast, reg_name(cb), emitted_tys.get(&cb).copied().unwrap_or(KirScalar::I64), KirScalar::I64);
-                                    let _ = writeln!(body_out, "    {} = icmp.{}.i1 {}, {}", dreg, pred, ca_r, cb_r);
-                                    emitted_tys.insert(*dst, KirScalar::I1);
-                                } else {
-                                    let pred = match op.as_str() {
-                                        "Eq" => "eq",
-                                        "Ne" => "ne",
-                                        "Lt" => "slt",
-                                        "Le" => "sle",
-                                        "Gt" => "sgt",
-                                        "Ge" => "sge",
-                                        "ULt" => "ult",
-                                        "ULe" => "ule",
-                                        "UGt" => "ugt",
-                                        _ => "uge",
-                                    };
-                                    let lt = emitted_tys.get(lhs).copied().unwrap_or(KirScalar::I64);
-                                    let rt = emitted_tys.get(rhs).copied().unwrap_or(KirScalar::I64);
-                                    let cmp_ty = if lt == KirScalar::I1 && rt == KirScalar::I1 && matches!(op.as_str(), "Eq" | "Ne") {
-                                        KirScalar::I1
-                                    } else {
-                                        KirScalar::I64
-                                    };
-                                    let lco = coerce_reg(&mut body_out, &mut next_tmp, &mut used_bcast, lreg, lt, cmp_ty);
-                                    let rco = coerce_reg(&mut body_out, &mut next_tmp, &mut used_bcast, rreg, rt, cmp_ty);
-                                    let _ = writeln!(
-                                        body_out,
-                                        "    {} = icmp.{}.i1 {}, {}",
-                                        dreg, pred, lco, rco
-                                    );
-                                    emitted_tys.insert(*dst, KirScalar::I1);
-                                }
-                            }
-                            other => {
-                                return Err(format!(
-                                    "Kova backend: unsupported binop `{}` in `{}`",
-                                    other, f.name
-                                ));
-                            }
-                        }
-                    }
-                    MirInst::CastInt {
-                        dst,
-                        operand,
-                        bits,
-                        signed,
-                    } => {
-                        let dreg = reg_name(*dst);
-                        let oty = emitted_tys.get(operand).copied().unwrap_or(KirScalar::I64);
-                        if oty == KirScalar::F64 {
-                            if !*signed && *bits == 64 {
-                                extern_decls.insert(
-                                    "kova_taut_f64_to_u64".to_string(),
-                                    "extern fn @kova_taut_f64_to_u64(f64) -> (i64) cc(c)".to_string(),
-                                );
-                                let _ = writeln!(
-                                    body_out,
-                                    "    {} = call.readonly.i64 @kova_taut_f64_to_u64({})",
-                                    dreg,
-                                    reg_name(*operand)
-                                );
-                            } else if *bits == 64 {
-                                let _ = writeln!(body_out, "    {} = fptosi.i64 {}", dreg, reg_name(*operand));
-                            } else {
-                                let fi = next_tmp("f2i");
-                                let tr = next_tmp("tr");
-                                let ext_op = if *signed { "sext" } else { "zext" };
-                                let _ = writeln!(body_out, "    {} = fptosi.i64 {}", fi, reg_name(*operand));
-                                let _ = writeln!(body_out, "    {} = trunc.i{} {}", tr, bits, fi);
-                                let _ = writeln!(body_out, "    {} = {}.i64 {}", dreg, ext_op, tr);
-                            }
-                        } else {
-                            let oreg = coerce_reg(&mut body_out, &mut next_tmp, &mut used_bcast, reg_name(*operand), oty, KirScalar::I64);
-                            match *bits {
-                                64 => {
-                                    let _ = writeln!(body_out, "    {} = freeze.i64 {}", dreg, oreg);
-                                }
-                                8 | 16 | 32 => {
-                                    let tr = next_tmp("tr");
-                                    let ext_op = if *signed { "sext" } else { "zext" };
-                                    let _ = writeln!(body_out, "    {} = trunc.i{} {}", tr, bits, oreg);
-                                    let _ = writeln!(body_out, "    {} = {}.i64 {}", dreg, ext_op, tr);
-                                }
-                                other => {
-                                    return Err(format!("Kova backend: unsupported CastInt bit width {} in `{}`", other, f.name));
-                                }
-                            }
-                        }
-                        emitted_tys.insert(*dst, KirScalar::I64);
-                    }
-                    MirInst::AddrOfLocal { dst, name, .. } => {
-                        let Some((sreg, _)) = slot_regs.get(name) else {
-                            return Err(format!(
-                                "Kova backend: AddrOfLocal on unknown local `{}` in `{}`",
-                                name, f.name
-                            ));
+                    MirInst::UnaryOp { .. }
+                    | MirInst::BinOp { .. }
+                    | MirInst::CastInt { .. }
+                    | MirInst::AddrOfLocal { .. }
+                    | MirInst::MemLoad { .. }
+                    | MirInst::MemStore { .. } => {
+                        let mut sctx = ScalarOpCtx {
+                            f,
+                            opts,
+                            uses_taut_rt,
+                            val_tys: &val_tys,
+                            val_ty_names: &val_ty_names,
+                            val_const_ints: &val_const_ints,
+                            int_cmp_origins: &int_cmp_origins,
+                            slot_regs: &slot_regs,
+                            emitted_tys: &mut emitted_tys,
+                            extern_decls: &mut extern_decls,
+                            body_out: &mut body_out,
+                            next_tmp: &mut next_tmp,
+                            used_bcast: &mut used_bcast,
+                            nsw_ops: &mut nsw_ops,
+                            ovf_ops: &mut ovf_ops,
                         };
-                        let _ = writeln!(
-                            body_out,
-                            "    {} = freeze.ptr<as0> {}",
-                            reg_name(*dst),
-                            sreg
-                        );
-                        emitted_tys.insert(*dst, KirScalar::Ptr);
-                    }
-                    MirInst::MemLoad {
-                        dst,
-                        ptr,
-                        width_bytes,
-                        signed,
-                        is_float,
-                        is_bool,
-                        volatile,
-                    } => {
-                        emit_mem_load_kir(
-                            &mut body_out,
-                            &mut next_tmp,
-                            &mut used_bcast,
-                            &mut emitted_tys,
-                            *dst,
-                            *ptr,
-                            *width_bytes,
-                            *signed,
-                            *is_float,
-                            *is_bool,
-                            *volatile,
-                        );
-                    }
-                    MirInst::MemStore {
-                        ptr,
-                        val,
-                        width_bytes,
-                        is_float,
-                        volatile,
-                    } => {
-                        emit_mem_store_kir(
-                            &mut body_out,
-                            &mut next_tmp,
-                            &mut used_bcast,
-                            &emitted_tys,
-                            *ptr,
-                            *val,
-                            *width_bytes,
-                            *is_float,
-                            *volatile,
-                        );
+                        emit_scalar_or_mem_inst(&mut sctx, inst)?;
                     }
                     MirInst::Call { .. } | MirInst::MethodCall { .. } => {
                         let mut cctx = CallEmitCtx {
@@ -2305,7 +1990,9 @@ pub fn emit_kir_from_mir(
                     &val_ty_names,
                     &emitted_tys,
                     &slot_regs,
-                    &exit_free_lists,
+                    &exit_drops,
+                    &record_drop_graph,
+                    &mut needed_rec_drop_helpers,
                     &val_live_local_copy,
                     &mvs_cow,
                     &flat_pod_enabled,
@@ -2351,8 +2038,9 @@ pub fn emit_kir_from_mir(
         emitted_fns.push(sig.kir_name);
     }
 
-    // Emit all referenced `cc(fast)` merged KIR runtime microkernels and register their slow-path externs
-    // BEFORE assembling the module header (`extern_decls`).
+    // Emit all referenced `cc(fast)` merged KIR runtime microkernels and pure-KIR recursive
+    // record drop helpers BEFORE assembling the module header (`extern_decls`).
+    record_drop_graph.emit_needed_helpers(&needed_rec_drop_helpers, &mut extern_decls, &mut body_out);
     microkernels.emit_definitions(&mut extern_decls, &mut body_out);
 
     let mut kir_text = String::with_capacity(body_out.len() + 256);

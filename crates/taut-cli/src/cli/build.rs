@@ -1118,6 +1118,7 @@ pub(crate) fn cmd_build_aot(args: &[String]) -> ExitCode {
                     link_libs: opts.link_libs.clone(),
                     link_dirs: opts.link_dirs.clone(),
                     shared_soname: opts.shared_soname.clone(),
+                    validate_lowering: opts.validate_lowering,
                     meta: Some(kova_meta),
                 };
                 taut_kova::compile_mir_with_kova(&kova_mir, Path::new(&out_bin), &kova_opts)
@@ -1160,6 +1161,12 @@ pub(crate) fn cmd_build_aot(args: &[String]) -> ExitCode {
                     );
                     println!("  SSA MIR lower         : {:>8.2} ms", kmir_ms);
                     println!("  KIR emit              : {:>8.2} ms", art.kir_emit_ms);
+                    if opts.validate_lowering || art.tv_ms > 0.0 {
+                        println!(
+                            "  KIR translation valid.: {:>8.2} ms  (proved={}, skipped={})",
+                            art.tv_ms, art.tv_proved, art.tv_skipped
+                        );
+                    }
                     println!("  kova compile          : {:>8.2} ms", art.kova_compile_ms);
                     if art.link_ms > 0.0 {
                         println!("  cc link (shim)        : {:>8.2} ms", art.link_ms);

@@ -131,8 +131,8 @@ fn eval_mir_until(
                     .get(operand)
                     .cloned()
                     .ok_or_else(|| format!("missing MIR operand {:?}", operand))?;
-                let is_fp =
-                    *ty == MirType::Float || f.val_types.get(operand) == Some(&MirType::Float);
+                let is_fp = ty.is_float_like()
+                    || f.val_types.get(operand).copied().is_some_and(MirType::is_float_like);
                 let res = match op.as_str() {
                     "-" | "Neg" if is_fp => BvExpr::FpNeg(Box::new(v)),
                     "-" | "Neg" => BvExpr::Neg(Box::new(v)),
@@ -151,9 +151,9 @@ fn eval_mir_until(
                     .get(rhs)
                     .cloned()
                     .ok_or_else(|| format!("missing MIR rhs {:?}", rhs))?;
-                let is_fp = *ty == MirType::Float
-                    || f.val_types.get(lhs) == Some(&MirType::Float)
-                    || f.val_types.get(rhs) == Some(&MirType::Float);
+                let is_fp = ty.is_float_like()
+                    || f.val_types.get(lhs).copied().is_some_and(MirType::is_float_like)
+                    || f.val_types.get(rhs).copied().is_some_and(MirType::is_float_like);
                 let res = if is_fp {
                     match op.as_str() {
                         "+" | "Add" => BvExpr::FpBin("fp.add", Box::new(l), Box::new(r)),
@@ -622,8 +622,8 @@ fn eval_mir_header_cond(
             }
             MirInst::UnaryOp { dst, op, operand, ty } => {
                 let v = vals.get(operand).cloned().ok_or("missing operand")?;
-                let is_fp =
-                    *ty == MirType::Float || f.val_types.get(operand) == Some(&MirType::Float);
+                let is_fp = ty.is_float_like()
+                    || f.val_types.get(operand).copied().is_some_and(MirType::is_float_like);
                 let r = match op.as_str() {
                     "-" | "Neg" if is_fp => BvExpr::FpNeg(Box::new(v)),
                     "-" | "Neg" => BvExpr::Neg(Box::new(v)),
@@ -636,9 +636,9 @@ fn eval_mir_header_cond(
             MirInst::BinOp { dst, op, lhs, rhs, ty, .. } => {
                 let l = vals.get(lhs).cloned().ok_or("missing lhs")?;
                 let r = vals.get(rhs).cloned().ok_or("missing rhs")?;
-                let is_fp = *ty == MirType::Float
-                    || f.val_types.get(lhs) == Some(&MirType::Float)
-                    || f.val_types.get(rhs) == Some(&MirType::Float);
+                let is_fp = ty.is_float_like()
+                    || f.val_types.get(lhs).copied().is_some_and(MirType::is_float_like)
+                    || f.val_types.get(rhs).copied().is_some_and(MirType::is_float_like);
                 let res = if is_fp {
                     match op.as_str() {
                         "+" | "Add" => BvExpr::FpBin("fp.add", Box::new(l), Box::new(r)),
@@ -1376,6 +1376,93 @@ fn eval_llvm_segment_block(
     Err(format!("LLVM cutpoint block `%{}` lacked terminator", label))
 }
 
+/// Encodes a pure scalar AST loop invariant expression (`0 <= i && i <= n`, `i >= 0`, etc.)
+/// into an exact 64-bit `BvExpr` boolean predicate evaluated against `state`.
+fn encode_loop_inv_scalar(
+    expr: &taut_mir::MirScalarExpr,
+    state: &BTreeMap<String, BvExpr>,
+    entry_var_map: &BTreeMap<String, String>,
+) -> Option<BvExpr> {
+    use taut_mir::MirScalarExpr;
+    use taut_syntax::{BinOp, UnOp};
+    match expr {
+        MirScalarExpr::Int(n) => Some(BvExpr::Const(*n)),
+        MirScalarExpr::Bool(b) => Some(BvExpr::Const(if *b { 1 } else { 0 })),
+        MirScalarExpr::Var(name) => {
+            let slot = entry_var_map.get(name).unwrap_or(name);
+            state.get(slot).cloned().or_else(|| state.get(name).cloned())
+        }
+        MirScalarExpr::Unary(op, inner) => {
+            let v = encode_loop_inv_scalar(inner, state, entry_var_map)?;
+            match op {
+                UnOp::Neg => Some(BvExpr::Neg(Box::new(v)).simplify()),
+                UnOp::BitNot => Some(BvExpr::BitNot(Box::new(v)).simplify()),
+                UnOp::Not => Some(BvExpr::BoolNot(Box::new(v)).simplify()),
+            }
+        }
+        MirScalarExpr::Binary(op, left, right) => {
+            let l = encode_loop_inv_scalar(left, state, entry_var_map)?;
+            let r = encode_loop_inv_scalar(right, state, entry_var_map)?;
+            let e = match op {
+                BinOp::Add => BvExpr::Bin("bvadd", Box::new(l), Box::new(r)),
+                BinOp::Sub => BvExpr::Bin("bvsub", Box::new(l), Box::new(r)),
+                BinOp::Mul => BvExpr::Bin("bvmul", Box::new(l), Box::new(r)),
+                BinOp::Div => BvExpr::Bin("bvsdiv", Box::new(l), Box::new(r)),
+                BinOp::Mod => BvExpr::Bin("bvsrem", Box::new(l), Box::new(r)),
+                BinOp::BitAnd => BvExpr::Bin("bvand", Box::new(l), Box::new(r)),
+                BinOp::BitOr => BvExpr::Bin("bvor", Box::new(l), Box::new(r)),
+                BinOp::BitXor => BvExpr::Bin("bvxor", Box::new(l), Box::new(r)),
+                BinOp::Shl => BvExpr::Bin("bvshl", Box::new(l), Box::new(r)),
+                BinOp::Shr => BvExpr::Bin("bvashr", Box::new(l), Box::new(r)),
+                BinOp::Eq => BvExpr::Cmp("eq", Box::new(l), Box::new(r)),
+                BinOp::Ne => BvExpr::Cmp("ne", Box::new(l), Box::new(r)),
+                BinOp::Lt => BvExpr::Cmp("bvslt", Box::new(l), Box::new(r)),
+                BinOp::Le => BvExpr::Cmp("bvsle", Box::new(l), Box::new(r)),
+                BinOp::Gt => BvExpr::Cmp("bvsgt", Box::new(l), Box::new(r)),
+                BinOp::Ge => BvExpr::Cmp("bvsge", Box::new(l), Box::new(r)),
+                BinOp::And => BvExpr::Ite(
+                    Box::new(l),
+                    Box::new(BvExpr::Cmp("ne", Box::new(r), Box::new(BvExpr::Const(0)))),
+                    Box::new(BvExpr::Const(0)),
+                ),
+                BinOp::Or => BvExpr::Ite(
+                    Box::new(l),
+                    Box::new(BvExpr::Const(1)),
+                    Box::new(BvExpr::Cmp("ne", Box::new(r), Box::new(BvExpr::Const(0)))),
+                ),
+                BinOp::Implies => BvExpr::Ite(
+                    Box::new(l),
+                    Box::new(BvExpr::Cmp("ne", Box::new(r), Box::new(BvExpr::Const(0)))),
+                    Box::new(BvExpr::Const(1)),
+                ),
+                _ => return None,
+            };
+            Some(e.simplify())
+        }
+    }
+}
+
+fn encode_loop_inv_conjunction(
+    invariants: &[taut_syntax::Expr],
+    state: &BTreeMap<String, BvExpr>,
+    entry_var_map: &BTreeMap<String, String>,
+) -> Option<String> {
+    if invariants.is_empty() {
+        return None;
+    }
+    let mut parts = Vec::with_capacity(invariants.len());
+    for inv in invariants {
+        let se = taut_mir::MirScalarExpr::from_ast(inv)?;
+        let bv = encode_loop_inv_scalar(&se, state, entry_var_map)?;
+        parts.push(format!("(not (= {} #x0000000000000000))", bv.to_smt()));
+    }
+    if parts.len() == 1 {
+        Some(parts.remove(0))
+    } else {
+        Some(format!("(and {})", parts.join(" ")))
+    }
+}
+
 /// Attempts inductive loop-cutpoint `QF_BV` equivalence validation for a single-loop or
 /// nested (bounded inner loop inside unbounded outer loop) function.
 /// Proves Base Entry + Guard Parity + 1-Step Transition + Post-Loop Exit across all `2^64` trip counts!
@@ -1388,11 +1475,10 @@ pub(super) fn try_validate_unbounded_loop_cutpoint(
     if mfn
         .param_types
         .iter()
-        .any(|t| !matches!(t, MirType::Int | MirType::Bool | MirType::Float))
-        || !matches!(
-            mfn.ret_mir_ty,
-            MirType::Int | MirType::Bool | MirType::Float | MirType::Unit
-        )
+        .any(|t| !(t.is_int_like() || t.is_float_like() || *t == MirType::Bool))
+        || !(mfn.ret_mir_ty.is_int_like()
+            || mfn.ret_mir_ty.is_float_like()
+            || matches!(mfn.ret_mir_ty, MirType::Bool | MirType::Unit))
         || mfn.blocks.is_empty()
     {
         return Ok(None);
@@ -1592,7 +1678,7 @@ pub(super) fn try_validate_unbounded_loop_cutpoint(
         mir_exit_bb,
         None,
         None,
-        sym_mir_state,
+        sym_mir_state.clone(),
         BTreeMap::new(),
         &mut exit_recs,
         &mut exit_enums,
@@ -1661,6 +1747,25 @@ pub(super) fn try_validate_unbounded_loop_cutpoint(
     for i in 0..total_syms {
         smt.push_str(&format!("(declare-const arg_{} (_ BitVec 64))\n", i));
     }
+
+    // Optional inductive loop invariant (`MirLoopInfo.invariants`):
+    // Verified soundly inside the SAME `QF_BV` proof (Base `inv(pre)` AND Step
+    // `inv(s) && mir_cond && !mir_brk => inv(next)`) before guarding cutpoint parity!
+    let loop_inv_clauses: Option<(String, String, Option<String>)> = mfn
+        .loops
+        .iter()
+        .find(|l| l.hdr_bb.0 == mir_hdr && !l.invariants.is_empty())
+        .and_then(|linfo| {
+            let inv_pre = encode_loop_inv_conjunction(&linfo.invariants, &mir_pre, &linfo.entry_var_map)?;
+            let inv_cur =
+                encode_loop_inv_conjunction(&linfo.invariants, &sym_mir_state, &linfo.entry_var_map)?;
+            let inv_next = mir_step
+                .loop_locals
+                .as_ref()
+                .and_then(|mn| encode_loop_inv_conjunction(&linfo.invariants, mn, &linfo.entry_var_map));
+            Some((inv_pre, inv_cur, inv_next))
+        });
+
     let mut disjuncts: Vec<String> = Vec::new();
     // (a) Base entry state parity
     for vname in &var_names {
@@ -1679,7 +1784,26 @@ pub(super) fn try_validate_unbounded_loop_cutpoint(
         "(define-fun llvm_cond () Bool (not (= {} #x0000000000000000)))\n",
         llvm_cond.to_smt()
     ));
-    disjuncts.push("(not (= mir_cond llvm_cond))".into());
+    let has_inv = if let Some((ref inv_pre, ref inv_cur, ref inv_next)) = loop_inv_clauses {
+        smt.push_str(&format!("(define-fun inv_pre () Bool {})\n", inv_pre));
+        smt.push_str(&format!("(define-fun inv_cur () Bool {})\n", inv_cur));
+        // Prove base invariant holds unconditionally on entry!
+        disjuncts.push("(not inv_pre)".into());
+        if let Some(inext) = inv_next {
+            smt.push_str(&format!("(define-fun inv_next () Bool {})\n", inext));
+        }
+        true
+    } else {
+        false
+    };
+    let guard_inv = |cond_expr: String| -> String {
+        if has_inv {
+            format!("(and inv_cur {})", cond_expr)
+        } else {
+            cond_expr
+        }
+    };
+    disjuncts.push(guard_inv("(not (= mir_cond llvm_cond))".into()));
 
     // (c1) Break-vs-Continue parity under `mir_cond`
     let has_break = mir_step.break_locals.is_some() || llvm_step.break_mem.is_some();
@@ -1691,8 +1815,12 @@ pub(super) fn try_validate_unbounded_loop_cutpoint(
         "(define-fun llvm_brk () Bool (not (= {} #x0000000000000000)))\n",
         llvm_step.did_break.to_smt()
     ));
+    if has_inv && loop_inv_clauses.as_ref().is_some_and(|(_, _, n)| n.is_some()) {
+        // Prove inductive preservation of invariant across 1 loop step!
+        disjuncts.push("(and inv_cur mir_cond (not mir_brk) (not inv_next))".into());
+    }
     if mir_step.did_break != llvm_step.did_break {
-        disjuncts.push("(and mir_cond (not (= mir_brk llvm_brk)))".into());
+        disjuncts.push(guard_inv("(and mir_cond (not (= mir_brk llvm_brk)))".into()));
     }
 
     // (c2) Loop-back (latch/continue) state parity under `mir_cond && !mir_brk`
@@ -1701,15 +1829,15 @@ pub(super) fn try_validate_unbounded_loop_cutpoint(
             let mn = &mir_next[vname];
             let ln = &llvm_next_mem.slots[&var_to_alloca[vname]];
             if mn != ln {
-                disjuncts.push(format!(
+                disjuncts.push(guard_inv(format!(
                     "(and mir_cond (not mir_brk) (not (= {} {})))",
                     mn.to_smt(),
                     ln.to_smt()
-                ));
+                )));
             }
         }
     } else if mir_step.loop_locals.is_some() != llvm_step.loop_mem.is_some() {
-        disjuncts.push("(and mir_cond (not mir_brk))".into());
+        disjuncts.push(guard_inv("(and mir_cond (not mir_brk))".into()));
     }
 
     // (c3) Break-out state parity under `mir_cond && mir_brk`
@@ -1718,15 +1846,15 @@ pub(super) fn try_validate_unbounded_loop_cutpoint(
             let mb = &mir_brk_st[vname];
             let lb = &llvm_brk_mem.slots[&var_to_alloca[vname]];
             if mb != lb {
-                disjuncts.push(format!(
+                disjuncts.push(guard_inv(format!(
                     "(and mir_cond mir_brk (not (= {} {})))",
                     mb.to_smt(),
                     lb.to_smt()
-                ));
+                )));
             }
         }
     } else if mir_step.break_locals.is_some() != llvm_step.break_mem.is_some() {
-        disjuncts.push("(and mir_cond mir_brk)".into());
+        disjuncts.push(guard_inv("(and mir_cond mir_brk)".into()));
     }
 
     // (d) Post-loop exit parity: under `(not mir_cond)` when no break exists, or unconditionally
@@ -1735,9 +1863,9 @@ pub(super) fn try_validate_unbounded_loop_cutpoint(
     smt.push_str(&format!("(define-fun llvm_ret () (_ BitVec 64) {})\n", llvm_exit.to_smt()));
     if mir_exit != llvm_exit {
         if has_break {
-            disjuncts.push("(not (= mir_ret llvm_ret))".into());
+            disjuncts.push(guard_inv("(not (= mir_ret llvm_ret))".into()));
         } else {
-            disjuncts.push("(and (not mir_cond) (not (= mir_ret llvm_ret)))".into());
+            disjuncts.push(guard_inv("(and (not mir_cond) (not (= mir_ret llvm_ret)))".into()));
         }
     }
 

@@ -9,3 +9,4 @@ mod part_05_generics_and_traits;
 mod part_06_proofs_and_bitfields;
 mod part_07_extended;
 mod part_08_systems_and_l0_loops;
+mod part_09_bitfields_and_round5;

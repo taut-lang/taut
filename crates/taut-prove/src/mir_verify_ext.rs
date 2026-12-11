@@ -1314,7 +1314,13 @@ pub(crate) fn verify_single_fn_via_mir_ext(
                         ));
                     }
                     enc.has_approx = true;
-                    let elem = match mf.val_types.get(dst).copied().unwrap_or(taut_mir::MirType::Any) {
+                    let elem = match mf
+                        .val_types
+                        .get(dst)
+                        .copied()
+                        .unwrap_or(taut_mir::MirType::Any)
+                        .base_kind()
+                    {
                         taut_mir::MirType::Float => ExtSym::Float(enc.fresh_real("elem")),
                         taut_mir::MirType::Bool => ExtSym::Bool(enc.fresh_bool("elem")),
                         taut_mir::MirType::Int => ExtSym::Int(enc.fresh_int("elem")),
@@ -1546,7 +1552,7 @@ pub(crate) fn verify_single_fn_via_mir_ext(
                             } else {
                                 // Unknown/builtin helper: approximate return value by MIR type
                                 enc.has_approx = true;
-                                let approx = match ty {
+                                let approx = match ty.base_kind() {
                                     taut_mir::MirType::Int => ExtSym::Int(enc.fresh_int("ext_call")),
                                     taut_mir::MirType::Float => ExtSym::Float(enc.fresh_real("ext_call")),
                                     taut_mir::MirType::Bool => ExtSym::Bool(enc.fresh_bool("ext_call")),

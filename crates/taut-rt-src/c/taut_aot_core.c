@@ -112,11 +112,13 @@ int64_t taut_tg_host_unsupported(int64_t op_name_obj) {
     return 0;
 }
 
+#ifndef TAUT_RT_PURE_TAUT_CORE
 int64_t taut_rt_print_int(int64_t v) {
     printf("%lld\n", (long long)v);
     fflush(stdout);
     return v;
 }
+#endif
 
 int64_t taut_rt_print_float(int64_t bits) {
     union { double d; int64_t i; } u;
@@ -127,11 +129,13 @@ int64_t taut_rt_print_float(int64_t bits) {
     return 0;
 }
 
+#ifndef TAUT_RT_PURE_TAUT_CORE
 int64_t taut_rt_print_bool(int64_t v) {
     fputs(v ? "true\n" : "false\n", stdout);
     fflush(stdout);
     return 0;
 }
+#endif
 
 int64_t taut_rt_print_text(int64_t s) {
     if (s != 0) {
@@ -145,10 +149,12 @@ int64_t taut_rt_print_text(int64_t s) {
     return 0;
 }
 
+#ifndef TAUT_RT_PURE_TAUT_CORE
 int64_t taut_rt_print_int_part(int64_t v) {
     printf("%lld ", (long long)v);
     return v;
 }
+#endif
 
 int64_t taut_rt_print_float_part(int64_t bits) {
     union { double d; int64_t i; } u;
@@ -158,10 +164,12 @@ int64_t taut_rt_print_float_part(int64_t bits) {
     return 0;
 }
 
+#ifndef TAUT_RT_PURE_TAUT_CORE
 int64_t taut_rt_print_bool_part(int64_t v) {
     fputs(v ? "true " : "false ", stdout);
     return 0;
 }
+#endif
 
 int64_t taut_rt_print_text_part(int64_t s) {
     if (s != 0) {

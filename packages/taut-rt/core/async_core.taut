@@ -13,7 +13,7 @@ const TAG_ASYNC_FRAME Int = 6
 pub fn rt_async_frame_alloc(total_slots Int, poll_fn_ptr Int) Int {
     let slots = if total_slots < 4 { 4 } else { total_slots }
     unsafe {
-        let f = taut_rc_alloc(TAG_ASYNC_FRAME, slots)
+        let f = rt_rc_alloc(TAG_ASYNC_FRAME, slots)
         rt_rc_set_field(f, 0, 0)
         rt_rc_set_field(f, 1, poll_fn_ptr)
         rt_rc_set_field(f, 2, 0)
@@ -27,7 +27,7 @@ pub fn rt_async_frame_alloc(total_slots Int, poll_fn_ptr Int) Int {
 pub fn rt_async_frame_alloc_overflow(total_slots Int, poll_fn_ptr Int, bitmap_ptr Int) Int {
     let slots = if total_slots < 4 { 4 } else { total_slots }
     unsafe {
-        let f = taut_rc_alloc_overflow(TAG_ASYNC_FRAME, slots, bitmap_ptr)
+        let f = rt_rc_alloc_overflow(TAG_ASYNC_FRAME, slots, bitmap_ptr)
         rt_rc_set_field_raw(f, 0, 0)
         rt_rc_set_field_raw(f, 1, poll_fn_ptr)
         rt_rc_set_field_raw(f, 2, 0)

@@ -35,8 +35,11 @@ int64_t taut_volatile_write(int64_t ptr, int64_t val, int64_t width) {
 }
 
 /* =========================================================================
- * 2. Exact IEEE-754 Float16 (binary16) & BFloat16 Conversions
+ * 2. Exact IEEE-754 Float16 (binary16) & BFloat16 Conversions + SIMD Runtime
+ *    Replaced by verified Pure-Taut `packages/taut-rt/core/simd_core.taut`
+ *    under `TAUT_RT_PURE_TAUT_CORE` (D-43, Phase 6).
  * ========================================================================= */
+#ifndef TAUT_RT_PURE_TAUT_CORE
 
 static inline uint32_t taut_f32_to_bits(float x) {
     uint32_t u = 0;
@@ -653,3 +656,9 @@ int64_t taut_simd_f32x8_select(int64_t mask, int64_t a, int64_t b) {
     TAUT_MEMCPY(out->fields, uo, 32);
     return (int64_t)(uintptr_t)out;
 }
+#else
+extern int64_t taut_f64_to_f16(int64_t bits);
+extern int64_t taut_f16_to_f64(int64_t bits);
+extern int64_t taut_f64_to_bf16(int64_t bits);
+extern int64_t taut_bf16_to_f64(int64_t bits);
+#endif /* !TAUT_RT_PURE_TAUT_CORE */

@@ -43,7 +43,7 @@ TARGETS = [
 ]
 
 REQUIRED_CORE_ABI_EXPORTS = [
-    # 100% of AtomicInt runtime (7 exports)
+    # 100% of AtomicInt runtime + atomic_mem_fence (8 exports)
     "taut_atomic_new",
     "taut_atomic_load",
     "taut_atomic_store",
@@ -51,7 +51,10 @@ REQUIRED_CORE_ABI_EXPORTS = [
     "taut_atomic_fetch_sub",
     "taut_atomic_cas",
     "taut_atomic_swap",
-    # Perceus TautObj, Text, CStruct, Cell & ListDataPtr (15 exports)
+    "taut_atomic_mem_fence",
+    # Perceus TautObj, rc_alloc, Text, CStruct, Cell & ListDataPtr (17 exports)
+    "taut_rc_alloc",
+    "taut_rc_alloc_overflow",
     "taut_rc_set_rc_mask",
     "taut_rc_get_field",
     "taut_rc_set_field",
@@ -121,7 +124,7 @@ REQUIRED_CORE_ABI_EXPORTS = [
     "taut_rotl64",
     "taut_rotr64",
     "taut_list_elem_stride",
-    # IEEE-754 scalar conversions & int/radix/fixed formatting (8 exports, D-36c)
+    # IEEE-754 scalar conversions, float parsing & int/radix/fixed formatting (10 exports, D-36c/D-43)
     "taut_int_to_float",
     "taut_float_to_int",
     "taut_float_is_nan",
@@ -130,6 +133,8 @@ REQUIRED_CORE_ABI_EXPORTS = [
     "taut_int_to_text",
     "taut_int_fmt_radix",
     "taut_float_fmt_fixed",
+    "taut_parse_float",
+    "taut_parse_f32",
     # 100% of O(n) TautBuf byte buffer with TLS SSO recycling (7 exports, D-36c)
     "taut_buf_new",
     "taut_buf_finish",
@@ -194,6 +199,66 @@ REQUIRED_CORE_ABI_EXPORTS = [
     "taut_gpu_target_has_subgroups",
     "taut_gpu_target_has_f16",
     "taut_gpu_target_is_wgsl",
+    # Exact IEEE-754 Float16/BFloat16 & 50 SIMD Vector Runtime Primitives (54 exports, D-43 Phase 6)
+    "taut_f64_to_f16",
+    "taut_f16_to_f64",
+    "taut_f64_to_bf16",
+    "taut_bf16_to_f64",
+    "taut_simd_f32x4_new",
+    "taut_simd_f32x4_splat",
+    "taut_simd_f32x4_lane",
+    "taut_simd_f32x4_binop",
+    "taut_simd_f32x4_fma",
+    "taut_simd_f32x4_reduce_sum",
+    "taut_simd_f32x4_dot",
+    "taut_simd_f32x4_load",
+    "taut_simd_f32x4_select",
+    "taut_simd_f64x4_new",
+    "taut_simd_f64x4_splat",
+    "taut_simd_f64x4_lane",
+    "taut_simd_f64x4_binop",
+    "taut_simd_f64x4_fma",
+    "taut_simd_f64x4_reduce_sum",
+    "taut_simd_f64x4_dot",
+    "taut_simd_f64x4_load",
+    "taut_simd_f64x4_select",
+    "taut_simd_i32x4_new",
+    "taut_simd_i32x4_splat",
+    "taut_simd_i32x4_lane",
+    "taut_simd_i32x4_binop",
+    "taut_simd_i32x4_reduce_sum",
+    "taut_simd_i64x4_new",
+    "taut_simd_i64x4_splat",
+    "taut_simd_i64x4_lane",
+    "taut_simd_i64x4_binop",
+    "taut_simd_i64x4_reduce_sum",
+    "taut_simd_u8x16_splat",
+    "taut_simd_u8x16_lane",
+    "taut_simd_u8x16_set_lane",
+    "taut_simd_u8x16_binop",
+    "taut_simd_u8x16_reduce_sum",
+    "taut_simd_bytes_cmpeq_mask16",
+    "taut_simd_bytes_cmplt_mask16",
+    "taut_simd_bytes_cmpgt_mask16",
+    "taut_simd_u8x16_load_bytes",
+    "taut_simd_u8x16_cmpeq_mask",
+    "taut_simd_u8x16_cmpeq_vec_mask",
+    "taut_simd_u8x16_cmplt_mask",
+    "taut_simd_u8x16_shuffle",
+    "taut_simd_f32x8_splat",
+    "taut_simd_f32x8_from_halves",
+    "taut_simd_f32x8_load",
+    "taut_simd_f32x8_lane",
+    "taut_simd_f32x8_binop",
+    "taut_simd_f32x8_fma",
+    "taut_simd_f32x8_reduce_sum",
+    "taut_simd_f32x8_dot",
+    "taut_simd_f32x8_select",
+    # Zero-heap scalar int/bool print core (4 exports, D-43 Phase 6)
+    "taut_rt_print_int",
+    "taut_rt_print_bool",
+    "taut_rt_print_int_part",
+    "taut_rt_print_bool_part",
 ]
 
 REQUIRED_EXPORTS = [
@@ -252,6 +317,11 @@ REQUIRED_EXPORTS = [
     "taut_sys_fs_remove_file",
     "taut_sys_fs_rename",
     "taut_sys_fs_mkdir_all",
+    # Wall clock, portable errno kind & stdin line reader PAL (4 exports, D-43 Phase 6)
+    "taut_time_unix_secs",
+    "taut_sys_fs_errno_kind",
+    "taut_sys_read_line",
+    "taut_sys_is_eof",
 ]
 
 FORBIDDEN_CLOCK_CALLS = (

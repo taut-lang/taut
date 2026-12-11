@@ -131,6 +131,7 @@ pub fn verify_mir_fn(f: &MirFunction) -> Result<(), Vec<MirVerifyError>> {
     // 3. Collect unique SSA definitions `(block_idx, pos, MirType)` across reachable blocks.
     //    Block parameters have `pos = 0`; instruction `ii` has `pos = ii + 1`.
     let mut defs: BTreeMap<MirVal, (usize, usize, MirType)> = BTreeMap::new();
+    let mut const_int_vals: BTreeSet<MirVal> = BTreeSet::new();
     for (bi, bb) in f.blocks.iter().enumerate() {
         if !reachable[bi] {
             continue;
@@ -145,7 +146,16 @@ pub fn verify_mir_fn(f: &MirFunction) -> Result<(), Vec<MirVerifyError>> {
             }
         }
         for (ii, inst) in bb.insts.iter().enumerate() {
-            if let Some((dst, ty)) = inst_def(inst) {
+            if let MirInst::ConstInt { dst, .. } = inst {
+                const_int_vals.insert(*dst);
+            }
+            if let Some((dst, base_ty)) = inst_def(inst) {
+                let ty = f
+                    .val_types
+                    .get(&dst)
+                    .copied()
+                    .filter(|&t| t != MirType::Any && (base_ty == MirType::Any || base_ty == MirType::Int || base_ty == MirType::Float))
+                    .unwrap_or(base_ty);
                 if defs.insert(dst, (bi, ii + 1, ty)).is_some() {
                     errs.push(MirVerifyError {
                         fn_name: f.name.clone(),
@@ -201,6 +211,29 @@ pub fn verify_mir_fn(f: &MirFunction) -> Result<(), Vec<MirVerifyError>> {
                 let _ = check_dom(&mut errs, bi, use_pos, u, "instruction");
             }
             match inst {
+                MirInst::BinOp { op, lhs, rhs, .. } => {
+                    let lty = defs.get(lhs).map(|d| d.2).unwrap_or(MirType::Any);
+                    let rty = defs.get(rhs).map(|d| d.2).unwrap_or(MirType::Any);
+                    let bad_u64 = if op == "Shr" {
+                        lty == MirType::UInt64
+                    } else if matches!(op.as_str(), "Lt" | "Le" | "Gt" | "Ge" | "Div" | "Mod") {
+                        lty == MirType::UInt64
+                            || (rty == MirType::UInt64
+                                && (lty == MirType::Any || const_int_vals.contains(lhs)))
+                    } else {
+                        false
+                    };
+                    if bad_u64 {
+                        errs.push(MirVerifyError {
+                            fn_name: f.name.clone(),
+                            block: bb.id,
+                            message: format!(
+                                "signed BinOp `{}` applied to UInt64 operand (lhs={:?}, rhs={:?}); must use unsigned variant",
+                                op, lty, rty
+                            ),
+                        });
+                    }
+                }
                 MirInst::AddrOfLocal {
                     width_bytes,
                     is_float,
@@ -456,6 +489,8 @@ pub fn inst_def(inst: &MirInst) -> Option<(MirVal, MirType)> {
         MirInst::AddrOfLocal { dst, .. } => Some((*dst, MirType::Int)),
         MirInst::MemLoad {
             dst,
+            width_bytes,
+            signed,
             is_float,
             is_bool,
             ..
@@ -463,16 +498,16 @@ pub fn inst_def(inst: &MirInst) -> Option<(MirVal, MirType)> {
             let ty = if *is_bool {
                 MirType::Bool
             } else if *is_float {
-                MirType::Float
+                if *width_bytes == 4 { MirType::Float32 } else { MirType::Float }
             } else {
-                MirType::Int
+                MirType::from_int_spec(width_bytes.saturating_mul(8), *signed)
             };
             Some((*dst, ty))
         }
         MirInst::UnaryOp { dst, ty, .. } => Some((*dst, *ty)),
         MirInst::BinOp { dst, ty, .. } => Some((*dst, *ty)),
         MirInst::LoadIndex { dst, .. } => Some((*dst, MirType::Any)),
-        MirInst::CastInt { dst, .. } => Some((*dst, MirType::Int)),
+        MirInst::CastInt { dst, bits, signed, .. } => Some((*dst, MirType::from_int_spec(*bits, *signed))),
         MirInst::AllocRecord { dst, .. }
         | MirInst::AllocEnum { dst, .. }
         | MirInst::AllocTuple { dst, .. }
@@ -528,5 +563,92 @@ pub fn inst_uses(inst: &MirInst) -> Vec<MirVal> {
         | MirInst::RcMove { .. }
         | MirInst::Trap { .. }
         | MirInst::Unsupported { .. } => Vec::new(),
+    }
+}
+
+#[cfg(test)]
+mod typed_scalar_tests {
+    use super::*;
+    use crate::{lower_program_to_mir, verify_mir_program};
+
+    #[test]
+    fn mir_verifier_rejects_signed_ops_on_uint64_and_preserves_native_scalar_types() {
+        let src = r#"
+record Limits {
+    min UInt64
+    max UInt64
+}
+fn check_u64(xs List[UInt64], lim Limits, flag Bool) UInt64 {
+    let a = xs[0]
+    let b = lim.min
+    let m = if flag { a } else { 0 }
+    let p = m.wrapping_mul(b)
+    let hi = p >> 32
+    if hi < lim.max { hi } else { lim.max }
+}
+fn check_f32(x Int, u UInt64) Float32 {
+    let a = x as Float32
+    let b = u as Float32
+    a + b
+}
+"#;
+        let prog = taut_syntax::parse(src).expect("parse");
+        let mir = lower_program_to_mir(&prog);
+        verify_mir_program(&mir).expect("lowered MIR must pass verifier");
+
+        let f_u64 = mir
+            .functions
+            .iter()
+            .find(|f| f.name == "check_u64")
+            .expect("check_u64");
+        assert_eq!(f_u64.ret_mir_ty, MirType::UInt64);
+        let mut saw_ushr = false;
+        let mut saw_ult = false;
+        for bb in &f_u64.blocks {
+            for inst in &bb.insts {
+                if let MirInst::BinOp { op, .. } = inst {
+                    if op == "UShr" {
+                        saw_ushr = true;
+                    }
+                    if op == "ULt" {
+                        saw_ult = true;
+                    }
+                }
+            }
+        }
+        assert!(saw_ushr, "expected UShr after wrapping_mul on UInt64");
+        assert!(saw_ult, "expected ULt on UInt64 field comparison");
+
+        // Fault injection: corrupt UShr -> signed Shr on UInt64 and assert fail-closed rejection!
+        let mut broken = f_u64.clone();
+        let mut corrupted = false;
+        for bb in &mut broken.blocks {
+            for inst in &mut bb.insts {
+                if let MirInst::BinOp { op, .. } = inst {
+                    if op == "UShr" {
+                        *op = "Shr".into();
+                        corrupted = true;
+                    }
+                }
+            }
+        }
+        assert!(corrupted);
+        let err = verify_mir_fn(&broken).expect_err("signed Shr on UInt64 must fail closed");
+        assert!(
+            err.iter().any(|e| e.message.contains("signed BinOp `Shr`")),
+            "unexpected error: {:?}",
+            err
+        );
+
+        let f_f32 = mir
+            .functions
+            .iter()
+            .find(|f| f.name == "check_f32")
+            .expect("check_f32");
+        assert_eq!(f_f32.ret_mir_ty, MirType::Float32);
+        assert!(
+            f_f32.val_types.values().any(|&t| t == MirType::Float32),
+            "Float32 values must be tracked natively in MirType"
+        );
     }
 }

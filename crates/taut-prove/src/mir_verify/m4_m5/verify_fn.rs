@@ -819,7 +819,7 @@ pub(in crate::mir_verify) fn verify_single_fn_m5(
                         if matching.len() > 1 {
                             let ty_filtered: Vec<(usize, M5Sym)> = matching
                                 .iter()
-                                .filter(|(_, s)| match (ty, s) {
+                                .filter(|(_, s)| match (ty.base_kind(), s) {
                                     (taut_mir::MirType::Bool, M5Sym::Bool(_)) => true,
                                     (taut_mir::MirType::Int, M5Sym::Int { .. }) => true,
                                     (taut_mir::MirType::Float, M5Sym::Float { .. }) => true,

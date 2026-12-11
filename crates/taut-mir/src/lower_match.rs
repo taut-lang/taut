@@ -91,9 +91,6 @@ impl<'a> FnLowerer<'a> {
                 } else if name != "_" {
                     let ty = self.val_ty(val);
                     let slot = self.alloc_local_slot(name, ty);
-                    if let Some(&spec) = self.val_int_specs.get(&val) {
-                        self.local_int_specs.insert(slot.clone(), spec);
-                    }
                     if let Some(rn) = self.val_records.get(&val).cloned() {
                         self.local_records.insert(slot.clone(), rn);
                     }
@@ -157,9 +154,6 @@ impl<'a> FnLowerer<'a> {
                             ty: fty,
                         });
                         let slot = self.alloc_local_slot(b, fty);
-                        if let Some(&spec) = self.val_int_specs.get(&fv) {
-                            self.local_int_specs.insert(slot.clone(), spec);
-                        }
                         if let Some(rn) = self.val_records.get(&fv).cloned() {
                             self.local_records.insert(slot.clone(), rn);
                         }
@@ -285,7 +279,7 @@ impl<'a> FnLowerer<'a> {
                 self.emit(MirInst::ConstInt { dst: lo, val: *start });
                 let hi = self.fresh_val(MirType::Int);
                 self.emit(MirInst::ConstInt { dst: hi, val: *end });
-                let is_u64 = self.val_int_specs.get(&val).copied() == Some((64, false));
+                let is_u64 = self.val_ty(val).is_u64();
                 let c_lo = self.fresh_val(MirType::Bool);
                 self.emit(MirInst::BinOp {
                     dst: c_lo,
@@ -334,9 +328,6 @@ impl<'a> FnLowerer<'a> {
                 if name != "_" {
                     let vty = self.val_types.get(&val).copied().unwrap_or(MirType::Any);
                     let slot = self.alloc_local_slot(name, vty);
-                    if let Some(&spec) = self.val_int_specs.get(&val) {
-                        self.local_int_specs.insert(slot.clone(), spec);
-                    }
                     if let Some(rn) = self.val_records.get(&val).cloned() {
                         self.local_records.insert(slot.clone(), rn);
                     }
@@ -1182,7 +1173,7 @@ impl<'a> FnLowerer<'a> {
 
 
 pub(crate) fn can_lower_scalar_match(sv_ty: MirType, arms: &[MatchArm]) -> bool {
-    if !matches!(sv_ty, MirType::Int | MirType::Bool) || arms.is_empty() {
+    if !(sv_ty.is_int_like() || sv_ty == MirType::Bool) || arms.is_empty() {
         return false;
     }
     for arm in arms {
@@ -1190,12 +1181,10 @@ pub(crate) fn can_lower_scalar_match(sv_ty: MirType, arms: &[MatchArm]) -> bool 
             return false;
         }
         if arm.patterns.len() == 1 {
-            let ok = match (&arm.patterns[0], sv_ty) {
-                (Pattern::Wildcard(_), _) => true,
-                (Pattern::Ident(_, _), _) => true,
-                (Pattern::Int(_, _), MirType::Int) => true,
-                (Pattern::Range { .. }, MirType::Int) => true,
-                (Pattern::Bool(_, _), MirType::Bool) => true,
+            let ok = match &arm.patterns[0] {
+                Pattern::Wildcard(_) | Pattern::Ident(_, _) => true,
+                Pattern::Int(_, _) | Pattern::Range { .. } => sv_ty.is_int_like(),
+                Pattern::Bool(_, _) => sv_ty == MirType::Bool,
                 _ => false,
             };
             if !ok {
@@ -1204,11 +1193,10 @@ pub(crate) fn can_lower_scalar_match(sv_ty: MirType, arms: &[MatchArm]) -> bool 
         } else {
             // Multi-patterns (`p1 | p2`) support only scalar literals and wildcards (no bindings).
             for p in &arm.patterns {
-                let ok = match (p, sv_ty) {
-                    (Pattern::Wildcard(_), _) => true,
-                    (Pattern::Int(_, _), MirType::Int) => true,
-                    (Pattern::Range { .. }, MirType::Int) => true,
-                    (Pattern::Bool(_, _), MirType::Bool) => true,
+                let ok = match p {
+                    Pattern::Wildcard(_) => true,
+                    Pattern::Int(_, _) | Pattern::Range { .. } => sv_ty.is_int_like(),
+                    Pattern::Bool(_, _) => sv_ty == MirType::Bool,
                     _ => false,
                 };
                 if !ok {

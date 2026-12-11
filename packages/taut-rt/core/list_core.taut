@@ -53,7 +53,7 @@ fn rt_checked_alloc_bytes(hdr_bytes Int, count Int, elem_bytes Int) Int {
 pub fn rt_list_push(ptr Int, val Int) Int {
     unsafe {
         if ptr == 0 {
-            let f = taut_rc_alloc(TAG_LIST, 1)
+            let f = rt_rc_alloc(TAG_LIST, 1)
             rt_rc_set_field(f, 0, val)
             return f
         }
@@ -84,7 +84,7 @@ pub fn rt_list_push(ptr Int, val Int) Int {
             taut_rc_stat_reuse_abi()
             return grown
         }
-        let fp = taut_rc_alloc(TAG_LIST, new_cap)
+        let fp = rt_rc_alloc(TAG_LIST, new_cap)
         ptr_write((fp + OFF_LEN) as MutPtr[Int], old_len + 1)
         ptr_write((fp + OFF_MASK) as MutPtr[Int], mask)
         var i = 0
@@ -575,7 +575,7 @@ pub fn rt_list_extend(dst Int, src Int) Int {
             taut_rc_stat_reuse_abi()
             return grown
         }
-        let fp = taut_rc_alloc(TAG_LIST, new_cap)
+        let fp = rt_rc_alloc(TAG_LIST, new_cap)
         ptr_write((fp + OFF_LEN) as MutPtr[Int], new_len)
         ptr_write((fp + OFF_MASK) as MutPtr[Int], mask)
         var i = 0
@@ -607,7 +607,7 @@ pub fn rt_list_extend(dst Int, src Int) Int {
 @ffi.export("taut_list_slice")
 pub fn rt_list_slice(ptr Int, start Int, end Int) Int {
     unsafe {
-        if ptr == 0 { return taut_rc_alloc(TAG_LIST, 0) }
+        if ptr == 0 { return rt_rc_alloc(TAG_LIST, 0) }
         let n = ptr_read((ptr + OFF_LEN) as Ptr[Int])
         let st = rt_clamp_start(n, start)
         let en = rt_clamp_end(n, st, end)

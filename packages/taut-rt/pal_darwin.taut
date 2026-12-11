@@ -34,6 +34,9 @@ extern "C" fn ftello(fp MutPtr[UInt8]) Int
 extern "C" fn __error() Ptr[Int32]
 
 @target(os = "macos")
+extern "C" fn time(t MutPtr[Int]) Int
+
+@target(os = "macos")
 @mem.no_heap
 pub fn pal_time_now_ns() Int {
     // CLOCK_UPTIME_RAW = 8 on macOS (monotonic, matches taut_net.c & taut_sync.c)
@@ -106,4 +109,36 @@ pub fn pal_fseek_tell(fp MutPtr[UInt8], offset Int, whence Int32) Int {
 @mem.no_heap
 pub fn pal_errno() Int32 {
     unsafe { ptr_read(__error()) }
+}
+
+@target(os = "macos")
+@mem.no_heap
+pub fn pal_time_unix_secs() Int {
+    unsafe { time(0 as MutPtr[Int]) }
+}
+
+@target(os = "macos")
+@mem.no_heap
+pub pure fn pal_errno_kind(err Int) Int
+    ensures 0 <= result && result <= 16
+{
+    match err {
+        0 => 0,
+        2 => 1,   // ENOENT
+        13 => 2,  // EACCES
+        17 => 3,  // EEXIST
+        21 => 4,  // EISDIR
+        20 => 5,  // ENOTDIR
+        66 => 6,  // ENOTEMPTY
+        62 => 7,  // ELOOP
+        22 => 8,  // EINVAL
+        9 => 9,   // EBADF
+        1 => 10,  // EPERM
+        78 => 11, // ENOSYS
+        63 => 12, // ENAMETOOLONG
+        18 => 13, // EXDEV
+        30 => 14, // EROFS
+        29 => 15, // ESPIPE
+        _ => 16,
+    }
 }

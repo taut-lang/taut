@@ -69,14 +69,14 @@ pub(super) fn encode_mir_fn_with_state(
     if call_depth == 0 {
         if f.param_types
             .iter()
-            .any(|t| !matches!(t, MirType::Int | MirType::Bool | MirType::Float))
+            .any(|t| !(t.is_int_like() || t.is_float_like() || *t == MirType::Bool))
         {
             return Err("non-scalar parameter type".into());
         }
-        if !matches!(
-            f.ret_mir_ty,
-            MirType::Int | MirType::Bool | MirType::Float | MirType::Unit
-        ) {
+        if !(f.ret_mir_ty.is_int_like()
+            || f.ret_mir_ty.is_float_like()
+            || matches!(f.ret_mir_ty, MirType::Bool | MirType::Unit))
+        {
             return Err("non-scalar return type".into());
         }
     }
@@ -197,8 +197,8 @@ pub(super) fn eval_mir_block(
                     .get(operand)
                     .cloned()
                     .ok_or_else(|| format!("missing MIR operand {:?}", operand))?;
-                let is_fp =
-                    *ty == MirType::Float || f.val_types.get(operand) == Some(&MirType::Float);
+                let is_fp = ty.is_float_like()
+                    || f.val_types.get(operand).copied().is_some_and(MirType::is_float_like);
                 let res = match op.as_str() {
                     "-" | "Neg" if is_fp => BvExpr::FpNeg(Box::new(v)),
                     "-" | "Neg" => BvExpr::Neg(Box::new(v)),
@@ -217,9 +217,9 @@ pub(super) fn eval_mir_block(
                     .get(rhs)
                     .cloned()
                     .ok_or_else(|| format!("missing MIR rhs {:?}", rhs))?;
-                let is_fp = *ty == MirType::Float
-                    || f.val_types.get(lhs) == Some(&MirType::Float)
-                    || f.val_types.get(rhs) == Some(&MirType::Float);
+                let is_fp = ty.is_float_like()
+                    || f.val_types.get(lhs).copied().is_some_and(MirType::is_float_like)
+                    || f.val_types.get(rhs).copied().is_some_and(MirType::is_float_like);
                 let res = if is_fp {
                     match op.as_str() {
                         "+" | "Add" => BvExpr::FpBin("fp.add", Box::new(l), Box::new(r)),

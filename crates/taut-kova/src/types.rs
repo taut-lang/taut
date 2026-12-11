@@ -187,11 +187,17 @@ pub(crate) fn escape_kir_bytes(raw: &[u8]) -> String {
 }
 
 pub(crate) fn mir_ty_to_kir_scalar(ty: MirType) -> KirScalar {
+    if ty.is_int_like() {
+        return KirScalar::I64;
+    }
+    if ty.is_float_like() {
+        return KirScalar::F64;
+    }
     match ty {
-        MirType::Int | MirType::Unit => KirScalar::I64,
+        MirType::Unit => KirScalar::I64,
         MirType::Bool => KirScalar::I1,
-        MirType::Float => KirScalar::F64,
         MirType::Text | MirType::Any => KirScalar::Ptr,
+        _ => KirScalar::I64,
     }
 }
 
@@ -1221,7 +1227,7 @@ pub(crate) fn infer_func_types(
                     MirInst::UnaryOp { dst, op, operand, ty } => {
                         let kt = if op == "Not" {
                             KirScalar::I1
-                        } else if *ty == MirType::Float
+                        } else if ty.is_float_like()
                             || val_tys.get(operand) == Some(&KirScalar::F64)
                         {
                             KirScalar::F64
@@ -1246,7 +1252,7 @@ pub(crate) fn infer_func_types(
                                 merge_ty_name(&mut val_ty_names, *dst, "Text");
                             }
                         } else {
-                            let is_fp = *ty == MirType::Float
+                            let is_fp = ty.is_float_like()
                                 || val_tys.get(lhs) == Some(&KirScalar::F64)
                                 || val_tys.get(rhs) == Some(&KirScalar::F64);
                             let is_logic = matches!(op.as_str(), "And" | "Or" | "Implies");
@@ -2202,7 +2208,7 @@ pub(crate) fn detect_uses_taut_rt(funcs: &[&MirFunction]) -> bool {
                         bits: 64,
                         signed: false,
                         ..
-                    } if f.val_types.get(operand) == Some(&MirType::Float) => return true,
+                    } if f.val_types.get(operand).copied().is_some_and(MirType::is_float_like) => return true,
                     MirInst::AllocRecord { .. }
                     | MirInst::AllocTuple { .. }
                     | MirInst::AllocEnum { .. }

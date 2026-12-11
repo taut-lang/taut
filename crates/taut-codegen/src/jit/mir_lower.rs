@@ -411,15 +411,15 @@ impl<'a> MirJitPlan<'a> {
     pub(super) fn eff_val_ty(&self, v: MirVal, fallback: MirType) -> MirType {
         if let Some(&t) = self.inferred_val_ty.get(&v) {
             if t != MirType::Any {
-                return t;
+                return t.base_kind();
             }
         }
         if let Some(&t) = self.mfn.val_types.get(&v) {
             if t != MirType::Any {
-                return t;
+                return t.base_kind();
             }
         }
-        fallback
+        fallback.base_kind()
     }
 
     fn val_is_aggregate(&self, v: &MirVal) -> bool {
@@ -663,7 +663,7 @@ impl<'a> MirJitPlan<'a> {
                         }
                         MirInst::EnumFieldLoad { dst, ty, .. } => {
                             let fty = if *ty != MirType::Any {
-                                *ty
+                                ty.base_kind()
                             } else {
                                 MirType::Int
                             };
@@ -744,7 +744,8 @@ impl<'a> MirJitPlan<'a> {
                                         changed = true;
                                     }
                                 } else if *ty != MirType::Any
-                                    && self.inferred_val_ty.insert(*dst, *ty) != Some(*ty)
+                                    && self.inferred_val_ty.insert(*dst, ty.base_kind())
+                                        != Some(ty.base_kind())
                                 {
                                     changed = true;
                                 }

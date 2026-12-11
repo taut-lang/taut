@@ -1098,3 +1098,51 @@ pub fn main() Int {
         rep_bad
     );
 }
+
+#[test]
+fn translation_validation_proves_invariant_guarded_unbounded_loop_and_rejects_broken_opt() {
+    let src = r#"
+pub pure fn sum_halves_nonneg(n Int) Int {
+    var i = 0
+    var acc = 0
+    while i < n
+        invariant i >= 0
+    {
+        acc += i / 2
+        i += 1
+    }
+    acc
+}
+"#;
+    let prog = taut_syntax::parse(src).expect("parse");
+    let ir = emit_llvm_ir_with_options(&prog, false).expect("emit llvm ir");
+    let rep = validate_program_lowering(&prog, &ir).expect("run TV");
+    assert!(rep.ok, "valid invariant-guarded loop must pass TV: {:?}", rep);
+    assert_eq!(
+        rep.functions[0].status,
+        TvStatus::ProvedEquivalent,
+        "expected sum_halves_nonneg ProvedEquivalent, got {:?}",
+        rep
+    );
+
+    // Optimization valid ONLY under `invariant i >= 0`: replacing `sdiv i64 %x, 2` with `lshr i64 %x, 1`!
+    // Unconstrained TV would reject on i = -1, whereas invariant-guarded cutpoint TV proves BOTH
+    // `inv_pre: 0 >= 0`, `inv_step: i >= 0 && i < n => i + 1 >= 0`, AND `sdiv(i, 2) == lshr(i, 1)`!
+    let opt_ir = ir.replacen("sdiv i64", "lshr i64", 1).replacen(", 2", ", 1", 1);
+    assert_ne!(opt_ir, ir, "expected sdiv i64 ..., 2 in IR");
+    let rep_opt = validate_program_lowering(&prog, &opt_ir).expect("run TV on invariant-guarded opt");
+    assert!(
+        rep_opt.ok && rep_opt.functions[0].status == TvStatus::ProvedEquivalent,
+        "invariant-guarded sdiv->lshr opt must be proved equivalent under `i >= 0`: {:?}",
+        rep_opt
+    );
+
+    // Fault injection: replacing `sdiv i64 %x, 2` with `lshr i64 %x, 2` (wrong shift!) MUST fail closed!
+    let bad_ir = ir.replacen("sdiv i64", "lshr i64", 1);
+    let rep_bad = validate_program_lowering(&prog, &bad_ir).expect("run TV on wrong shift");
+    assert!(
+        !rep_bad.ok && matches!(rep_bad.functions[0].status, TvStatus::Mismatch { .. }),
+        "wrong shift `lshr 2` for `sdiv 2` must fail closed even with invariant: {:?}",
+        rep_bad
+    );
+}
