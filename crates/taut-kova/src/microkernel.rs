@@ -76,6 +76,45 @@ impl MicrokernelSet {
                 "__kova_mk_list_get_f64_chk" => emit_list_get(out, name, "f64", true),
                 "__kova_mk_bytes_get_fast" => emit_bytes_get(out, name, false),
                 "__kova_mk_bytes_get_chk" => emit_bytes_get(out, name, true),
+                "__kova_mk_bytes_read_u16_le" => emit_bytes_read_le(out, name, 2, "i16"),
+                "__kova_mk_bytes_read_u32_le" => emit_bytes_read_le(out, name, 4, "i32"),
+                "__kova_mk_bytes_read_u64_le" => emit_bytes_read_le(out, name, 8, "i64"),
+                "__kova_mk_bytes_write_u16_le" => {
+                    let cold = emit_cold_trampoline(
+                        out,
+                        extern_decls,
+                        &mut emitted_cold,
+                        "__kova_cold_bytes_write_u16_le",
+                        "kova_taut_bytes_write_u16_le",
+                        &["ptr<as0>", "i64", "i64"],
+                        "ptr<as0>",
+                    );
+                    emit_bytes_write_le(out, name, 2, "i16", &cold);
+                }
+                "__kova_mk_bytes_write_u32_le" => {
+                    let cold = emit_cold_trampoline(
+                        out,
+                        extern_decls,
+                        &mut emitted_cold,
+                        "__kova_cold_bytes_write_u32_le",
+                        "kova_taut_bytes_write_u32_le",
+                        &["ptr<as0>", "i64", "i64"],
+                        "ptr<as0>",
+                    );
+                    emit_bytes_write_le(out, name, 4, "i32", &cold);
+                }
+                "__kova_mk_bytes_write_u64_le" => {
+                    let cold = emit_cold_trampoline(
+                        out,
+                        extern_decls,
+                        &mut emitted_cold,
+                        "__kova_cold_bytes_write_u64_le",
+                        "kova_taut_bytes_write_u64_le",
+                        &["ptr<as0>", "i64", "i64"],
+                        "ptr<as0>",
+                    );
+                    emit_bytes_write_le(out, name, 8, "i64", &cold);
+                }
                 "__kova_mk_simd_cmpeq_mask16" => emit_simd_cmpeq_mask16(out, name, false),
                 "__kova_mk_simd_cmpeq_mask16_inv" => emit_simd_cmpeq_mask16(out, name, true),
                 "__kova_mk_bytes_set" => {
@@ -469,6 +508,85 @@ fn emit_bytes_get(out: &mut String, name: &str, checked: bool) {
              %v = zext.i64 %b\n\
              ret %v\n\
          }\n",
+    );
+}
+
+fn emit_bytes_read_le(out: &mut String, name: &str, width_bytes: u64, load_ty: &str) {
+    let _ = writeln!(out, "\nfn @{}(ptr<as0>, i64) -> (i64) cc(fast) {{", name);
+    let _ = writeln!(
+        out,
+        "entry(ptr<as0> %p, i64 %off):\n\
+             %c0 = const.i64 0\n\
+             %c16 = const.i64 16\n\
+             %lp = ptr_add.ptr<as0> %p, %c16\n\
+             %ln = load.i64 %lp, align 8\n\
+             %cw = const.i64 {}\n\
+             %neg = icmp.slt.i1 %off, %c0\n\
+             %end = add.wrap.i64 %off, %cw\n\
+             %over = icmp.ugt.i1 %end, %ln\n\
+             %oob = or.i1 %neg, %over\n\
+             br.cold %oob, oob(), ok()\n\
+         oob():\n\
+             ret %c0\n\
+         ok():\n\
+             %c40 = const.i64 40\n\
+             %data = ptr_add.ptr<as0> %p, %c40\n\
+             %ep = ptr_add.ptr<as0> %data, %off\n\
+             %raw = load.{} %ep, align 1",
+        width_bytes, load_ty
+    );
+    if load_ty == "i64" {
+        out.push_str("    ret %raw\n}\n");
+    } else {
+        out.push_str("    %v = zext.i64 %raw\n    ret %v\n}\n");
+    }
+}
+
+fn emit_bytes_write_le(
+    out: &mut String,
+    name: &str,
+    width_bytes: u64,
+    store_ty: &str,
+    cold_sym: &str,
+) {
+    let _ = writeln!(
+        out,
+        "\nfn @{}(ptr<as0>, i64, i64) -> (ptr<as0>) cc(fast) {{\n\
+         entry(ptr<as0> %p, i64 %off, i64 %val):\n\
+             %rc = load.i64 %p, align 8\n\
+             %c_uniq = const.i64 4294967297\n\
+             %not_u = icmp.ne.i1 %rc, %c_uniq\n\
+             br.cold %not_u, slow(), chk_oob()\n\
+         chk_oob():\n\
+             %c0 = const.i64 0\n\
+             %c16 = const.i64 16\n\
+             %lp = ptr_add.ptr<as0> %p, %c16\n\
+             %ln = load.i64 %lp, align 8\n\
+             %cw = const.i64 {}\n\
+             %neg = icmp.slt.i1 %off, %c0\n\
+             %end = add.wrap.i64 %off, %cw\n\
+             %over = icmp.ugt.i1 %end, %ln\n\
+             %oob = or.i1 %neg, %over\n\
+             br.cold %oob, slow(), fast()\n\
+         fast():\n\
+             %c40 = const.i64 40\n\
+             %data = ptr_add.ptr<as0> %p, %c40\n\
+             %ep = ptr_add.ptr<as0> %data, %off",
+        name, width_bytes
+    );
+    if store_ty == "i64" {
+        out.push_str("    store %ep, %val, align 1\n");
+    } else {
+        let _ = writeln!(out, "    %w = trunc.{} %val\n    store %ep, %w, align 1", store_ty);
+    }
+    let _ = writeln!(
+        out,
+        "    ret %p\n\
+         slow():\n\
+             %r = call.ptr<as0> @{}(%p, %off, %val)\n\
+             ret %r\n\
+         }}",
+        cold_sym
     );
 }
 

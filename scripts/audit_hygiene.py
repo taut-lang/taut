@@ -423,7 +423,7 @@ def _parse_cargo_deps_section(cargo_path: Path) -> set[str]:
 
 def check_arch_modularity_ratchets(errors: list[str]) -> None:
     """Enforce architectural modularity, crate DAG isolation, and AST-sprawl ratchets (`H15`, D-23/D-41)."""
-    max_rs_lines = 2400
+    max_rs_lines = 2250
     for p in sorted((ROOT / "crates").rglob("*.rs")):
         rel = str(p.relative_to(ROOT))
         n_lines = len(p.read_text(encoding="utf-8").splitlines())
@@ -439,7 +439,7 @@ def check_arch_modularity_ratchets(errors: list[str]) -> None:
         ("crates/taut-polyglot/src", 5, 0, "keep polyglot binding emission strictly declarative over signatures"),
         ("crates/taut-wasm/src", 110, 30, "route new Wasm32 codegen through single-source taut-mir lowering"),
         ("crates/taut-codegen/src", 260, 45, "route new Cranelift JIT codegen through single-source taut-mir lowering"),
-        ("crates/taut-llvm/src", 760, 260, "route new LLVM AOT codegen through single-source taut-mir lowering"),
+        ("crates/taut-llvm/src", 610, 210, "route new LLVM AOT codegen through single-source taut-mir lowering"),
     ]
     for rel_dir, ek_cap, st_cap, hint in ast_caps:
         ek = 0

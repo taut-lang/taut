@@ -30,23 +30,21 @@ env:
 
 jobs:
   build-archives:
-    name: Build (${{ matrix.target }})
+    name: Build (${{ matrix.label || matrix.target }})
     runs-on: ${{ matrix.os }}
     timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
         include:
-          # macOS (64-bit ARM64 & AMD64)
+          # macOS (64-bit ARM64 & AMD64 built sequentially on 1 macOS ARM64 runner
+          # to halve scarce GitHub macos-latest pool contention & share Cargo cache)
           - target: aarch64-apple-darwin
+            extra_targets: x86_64-apple-darwin
+            label: aarch64 + x86_64-apple-darwin
             os: macos-latest
             ext: tar.gz
             cross: false
-            linux_pkg: false
-          - target: x86_64-apple-darwin
-            os: macos-latest
-            ext: tar.gz
-            cross: true
             linux_pkg: false
           # Linux (64-bit AMD64 & ARM64, 32-bit x86 & ARMv7)
           - target: x86_64-unknown-linux-gnu
@@ -123,7 +121,7 @@ jobs:
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@stable
         with:
-          targets: ${{ matrix.target }}
+          targets: ${{ matrix.extra_targets && format('{0},{1}', matrix.target, matrix.extra_targets) || matrix.target }}
 
       - name: Cache Cargo artifacts
         uses: Swatinem/rust-cache@v2
@@ -141,7 +139,7 @@ jobs:
             sudo apt-get install -y -qq libcurl4-openssl-dev libssl-dev pkg-config
           fi
 
-      - name: Build release binaries (${{ matrix.target }})
+      - name: Build release binaries (${{ matrix.label || matrix.target }})
         shell: bash
         run: |
           if [ "${{ runner.os }}" = "Linux" ] && [ "${{ matrix.cross }}" = "true" ]; then
@@ -152,6 +150,9 @@ jobs:
             export "AR_${TARGET_UNDER}=${{ matrix.cross_ar }}"
           fi
           cargo build --release --target "${{ matrix.target }}" -p taut-cli -p taut-llm -p taut-dist --bin taut --bin taut-llm --bin taut-dist
+          for EXTRA_TARGET in ${{ matrix.extra_targets }}; do
+            cargo build --release --target "${EXTRA_TARGET}" -p taut-cli -p taut-llm -p taut-dist --bin taut --bin taut-llm --bin taut-dist
+          done
 
       - name: Package archive (Unix)
         if: runner.os != 'Windows'
@@ -159,24 +160,36 @@ jobs:
         run: |
           set -euo pipefail
           TAG="${{ steps.meta.outputs.tag }}"
-          TARGET="${{ matrix.target }}"
-          PKG_DIR="taut-${TAG}-${TARGET}"
-          mkdir -p "dist" "${PKG_DIR}/bin" "${PKG_DIR}/share/taut"
+          package_one() {
+            local TARGET="$1"
+            local RUN_SMOKE="$2"
+            local PKG_DIR="taut-${TAG}-${TARGET}"
+            mkdir -p "dist" "${PKG_DIR}/bin" "${PKG_DIR}/share/taut"
 
-          cp "target/${TARGET}/release/taut" "${PKG_DIR}/bin/"
-          cp "target/${TARGET}/release/taut-llm" "${PKG_DIR}/bin/"
-          cp "target/${TARGET}/release/taut-dist" "${PKG_DIR}/bin/"
-          chmod +x "${PKG_DIR}/bin/taut" "${PKG_DIR}/bin/taut-llm" "${PKG_DIR}/bin/taut-dist"
-          cp -R std "${PKG_DIR}/share/taut/std"
-          cp LICENSE README.md "${PKG_DIR}/"
+            cp "target/${TARGET}/release/taut" "${PKG_DIR}/bin/"
+            cp "target/${TARGET}/release/taut-llm" "${PKG_DIR}/bin/"
+            cp "target/${TARGET}/release/taut-dist" "${PKG_DIR}/bin/"
+            chmod +x "${PKG_DIR}/bin/taut" "${PKG_DIR}/bin/taut-llm" "${PKG_DIR}/bin/taut-dist"
+            cp -R std "${PKG_DIR}/share/taut/std"
+            cp LICENSE README.md "${PKG_DIR}/"
 
+            if [ "${RUN_SMOKE}" = "true" ]; then
+              "${PKG_DIR}/bin/taut" --version
+              "${PKG_DIR}/bin/taut" check examples/refinements/percent.taut
+            fi
+
+            tar -czf "dist/${PKG_DIR}.tar.gz" "${PKG_DIR}"
+            ls -lh "dist/${PKG_DIR}.tar.gz"
+          }
+
+          PRIMARY_SMOKE="false"
           if [ "${{ matrix.cross }}" = "false" ]; then
-            "${PKG_DIR}/bin/taut" --version
-            "${PKG_DIR}/bin/taut" check examples/refinements/percent.taut
+            PRIMARY_SMOKE="true"
           fi
-
-          tar -czf "dist/${PKG_DIR}.tar.gz" "${PKG_DIR}"
-          ls -lh "dist/${PKG_DIR}.tar.gz"
+          package_one "${{ matrix.target }}" "${PRIMARY_SMOKE}"
+          for EXTRA_TARGET in ${{ matrix.extra_targets }}; do
+            package_one "${EXTRA_TARGET}" "false"
+          done
 
       - name: Package archive (Windows)
         if: runner.os == 'Windows'

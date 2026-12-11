@@ -1,0 +1,884 @@
+//! Call Postcondition Instantiation, Termination Decreases & OOP Sequence Mutation Snapshots.
+//! Split from `contracts.rs` (`H15`).
+
+use super::*;
+
+impl CheckerCtx {
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn apply_call_postconditions(
+        &mut self,
+        label: &str,
+        fdecl: &FnDecl,
+        ret_ty: Option<&TypeExpr>,
+        arity_ok: bool,
+        inout_param_names: &BTreeSet<String>,
+        mutated_inout_targets: &[(String, TypeExpr)],
+        param_arg_map: &BTreeMap<String, Expr>,
+        env: &mut L0Env,
+        smt_int_vars: &mut BTreeSet<String>,
+        smt_premises: &mut Vec<(Expr, BTreeMap<String, String>)>,
+        span: Span,
+    ) {
+        // Explicit recursive `decreases` verification BEFORE widening `inout` targets so
+        // pre-call argument values remain intact in `env` / `smt_premises`.
+        let is_rec_call = self.is_in_same_rec_cycle(fdecl);
+        let explicit_rec_ok = if arity_ok && is_rec_call && !self.cur_fn_decreases.is_empty() {
+            let is_direct_self = self.cur_fn_name.as_deref() == Some(fdecl.name.as_str());
+            let callee_measures: Option<Vec<Expr>> = if is_direct_self {
+                Some(self.cur_fn_decreases.iter().map(|(e, _)| e.clone()).collect())
+            } else {
+                let cm = Self::flatten_decreases(&fdecl.decreases);
+                if cm.len() == self.cur_fn_decreases.len() {
+                    Some(cm)
+                } else {
+                    None
+                }
+            };
+            if let Some(cmeasures) = callee_measures {
+                let diag_before = self.diagnostics.len();
+                let mut call_measures = Vec::with_capacity(cmeasures.len());
+                for m in &cmeasures {
+                    let cm = substitute_expr_idents(m, param_arg_map);
+                    let ge0 = Expr {
+                        kind: ExprKind::Binary {
+                            op: BinOp::Ge,
+                            left: Box::new(cm.clone()),
+                            right: Box::new(Expr {
+                                kind: ExprKind::Int(0),
+                                span,
+                                id: Default::default(),
+                            }),
+                        },
+                        span,
+                        id: Default::default(),
+                    };
+                    self.check_predicate_obligation(
+                        &ge0,
+                        None,
+                        env,
+                        smt_int_vars,
+                        smt_premises,
+                        &format!("recursive call to `{}` `decreases` measure >= 0", label),
+                        "E0433",
+                        "E0433",
+                        span,
+                    );
+                    call_measures.push(cm);
+                }
+                // Build lexicographic strict-decrease predicate:
+                // (c_0 < s_0) || (c_0 == s_0 && c_1 < s_1) || ...
+                let mut lex_pred: Option<Expr> = None;
+                for i in 0..call_measures.len() {
+                    let lt_i = Expr {
+                        kind: ExprKind::Binary {
+                            op: BinOp::Lt,
+                            left: Box::new(call_measures[i].clone()),
+                            right: Box::new(Expr {
+                                kind: ExprKind::Ident(self.cur_fn_decreases[i].1.clone()),
+                                span,
+                                id: Default::default(),
+                            }),
+                        },
+                        span,
+                        id: Default::default(),
+                    };
+                    let mut clause = lt_i;
+                    for j in (0..i).rev() {
+                        let eq_j = Expr {
+                            kind: ExprKind::Binary {
+                                op: BinOp::Eq,
+                                left: Box::new(call_measures[j].clone()),
+                                right: Box::new(Expr {
+                                    kind: ExprKind::Ident(self.cur_fn_decreases[j].1.clone()),
+                                    span,
+                                    id: Default::default(),
+                                }),
+                            },
+                            span,
+                            id: Default::default(),
+                        };
+                        clause = Expr {
+                            kind: ExprKind::Binary {
+                                op: BinOp::And,
+                                left: Box::new(eq_j),
+                                right: Box::new(clause),
+                            },
+                            span,
+                            id: Default::default(),
+                        };
+                    }
+                    lex_pred = Some(match lex_pred {
+                        None => clause,
+                        Some(acc) => Expr {
+                            kind: ExprKind::Binary {
+                                op: BinOp::Or,
+                                left: Box::new(acc),
+                                right: Box::new(clause),
+                            },
+                            span,
+                            id: Default::default(),
+                        },
+                    });
+                }
+                if let Some(lp) = lex_pred {
+                    self.check_predicate_obligation(
+                        &lp,
+                        None,
+                        env,
+                        smt_int_vars,
+                        smt_premises,
+                        &format!("recursive call to `{}` strictly decreases termination measure", label),
+                        "E0433",
+                        "E0433",
+                        span,
+                    );
+                }
+                Some(self.diagnostics.len() == diag_before)
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+
+        let mut inout_prev_map: BTreeMap<String, String> = BTreeMap::new();
+        for (v, pty) in mutated_inout_targets {
+            // Automatic precise `modifies` frame inference (F5): look up the conservatively
+            // inferred mutated field set for this `inout` parameter so unmodified record fields
+            // preserve BOTH L0 bounds and exact SMT frame equalities (`v.f == old(v.f)`)!
+            let matching_param_name = param_arg_map.iter().find_map(|(pn, arg_e)| {
+                if inout_param_names.contains(pn)
+                    && expr_simple_path(arg_e).as_deref() == Some(v.as_str())
+                {
+                    Some(pn.clone())
+                } else {
+                    None
+                }
+            });
+            let precise_mod_fields: Option<BTreeSet<String>> = matching_param_name.as_ref().and_then(|pn| {
+                let fn_map = self
+                    .fn_modifies
+                    .get(label)
+                    .or_else(|| self.fn_modifies.get(&fdecl.name))?;
+                match fn_map.get(pn) {
+                    Some(ParamModifies::Fields(fs)) => Some(fs.clone()),
+                    _ => None,
+                }
+            });
+
+            let is_scalar = self.is_int_ty(pty)
+                || self.is_float_ty(pty)
+                || self.is_bool_ty(pty)
+                || self.ghost_view_sort_of_ty(pty).is_some();
+            if is_scalar {
+                env.remove_var_and_fields(v);
+                let prev = self.fresh_internal_name(&format!("__ssa_{}", v.replace('.', "_")));
+                if let Some(fsort) = self.float_sort_of_ty(pty) {
+                    self.cur_float_sorts.insert(prev.clone(), fsort);
+                } else if self.is_bool_ty(pty) {
+                    self.cur_bool_vars.insert(prev.clone());
+                } else if let Some(gvs) = self.ghost_view_sort_of_ty(pty) {
+                    self.cur_ghost_view_sorts.insert(prev.clone(), gvs);
+                    self.cur_ghost_view_sorts.insert(v.clone(), gvs);
+                } else {
+                    smt_int_vars.insert(prev.clone());
+                }
+                rename_ident_in_premises(smt_premises, v, &prev);
+                inout_prev_map.insert(v.clone(), prev);
+            } else {
+                // For records, snapshot scalar & ghost-view field pre-states for `old(r.field)`.
+                // When `precise_mod_fields` proves a field is NOT modified by the callee, keep its
+                // L0 facts intact and emit an exact SMT frame preservation equality `v.fld == prev_fk`!
+                let mut preserved_frame_eqs: Vec<(String, String)> = Vec::new();
+                if let Some(ref mod_fs) = precise_mod_fields {
+                    for mf in mod_fs {
+                        env.remove_var_and_fields(&format!("{}.{}", v, mf));
+                    }
+                } else {
+                    env.remove_var_and_fields(v);
+                }
+                if let TypeExpr::Named { name: rname, .. } = self.resolve_base_type(pty) {
+                    if let Some(rec) = self.records.get(&rname).cloned() {
+                        for fld in &rec.fields {
+                            let fk = format!("{}.{}", v, fld.name);
+                            let gv_sort = self.ghost_view_sort_of_ty(&fld.ty);
+                            if self.is_int_ty(&fld.ty)
+                                || self.is_float_ty(&fld.ty)
+                                || self.is_bool_ty(&fld.ty)
+                                || gv_sort.is_some()
+                            {
+                                let prev_fk = self.fresh_internal_name(&format!(
+                                    "__ssa_{}_{}",
+                                    v.replace('.', "_"),
+                                    fld.name
+                                ));
+                                if let Some(fsort) = self.float_sort_of_ty(&fld.ty) {
+                                    self.cur_float_sorts.insert(prev_fk.clone(), fsort);
+                                } else if self.is_bool_ty(&fld.ty) {
+                                    self.cur_bool_vars.insert(prev_fk.clone());
+                                } else if let Some(gvs) = gv_sort {
+                                    self.cur_ghost_view_sorts.insert(prev_fk.clone(), gvs);
+                                    self.cur_ghost_view_sorts.insert(fk.clone(), gvs);
+                                } else {
+                                    smt_int_vars.insert(prev_fk.clone());
+                                }
+                                rename_ident_in_premises(smt_premises, &fk, &prev_fk);
+                                let is_unmodified = precise_mod_fields
+                                    .as_ref()
+                                    .is_some_and(|mfs| !mfs.contains(&fld.name));
+                                if is_unmodified {
+                                    preserved_frame_eqs.push((fk.clone(), prev_fk.clone()));
+                                }
+                                inout_prev_map.insert(fk, prev_fk);
+                            } else if matches!(
+                                self.resolve_base_type(&fld.ty),
+                                TypeExpr::Named { name, .. } if name == "List" || name == "Bytes"
+                            ) {
+                                // SoA Multi-List / Bytes field frame preservation: snapshot `__len__v__fld`
+                                // and `__arr__v__fld` before wiping `v`, and emit exact frame equalities
+                                // whenever `precise_mod_fields` proves this field is untouched by the callee!
+                                let flat = format!("{}__{}", v.replace('.', "__"), fld.name);
+                                let lk = format!("__len__{}", flat);
+                                let ak = format!("__arr__{}", flat);
+                                let prev_lk = self.fresh_internal_name(&format!("__ssa_{}", lk));
+                                let prev_ak = self.fresh_internal_name(&format!("__arr__ssa_{}", flat));
+                                smt_int_vars.insert(lk.clone());
+                                smt_int_vars.insert(prev_lk.clone());
+                                rename_ident_in_premises(smt_premises, &ak, &prev_ak);
+                                rename_ident_in_premises(smt_premises, &lk, &prev_lk);
+                                let is_unmodified = precise_mod_fields
+                                    .as_ref()
+                                    .is_some_and(|mfs| !mfs.contains(&fld.name));
+                                if is_unmodified {
+                                    preserved_frame_eqs.push((lk.clone(), prev_lk.clone()));
+                                    preserved_frame_eqs.push((ak.clone(), prev_ak.clone()));
+                                }
+                                inout_prev_map.insert(lk, prev_lk);
+                                inout_prev_map.insert(ak, prev_ak);
+                            }
+                        }
+                    }
+                }
+                smt_premises.retain(|(p, s)| !premise_mentions_target(p, s, v));
+                for (fk, prev_fk) in preserved_frame_eqs {
+                    smt_premises.push((
+                        Self::make_bind_eq(
+                            fk,
+                            Expr {
+                                kind: ExprKind::Ident(prev_fk),
+                                span,
+                                id: Default::default(),
+                            },
+                            span,
+                        ),
+                        BTreeMap::new(),
+                    ));
+                }
+            }
+            if precise_mod_fields.is_none() || is_scalar {
+                self.assume_type_facts(v, pty, env, smt_int_vars, smt_premises);
+            }
+        }
+        // Unified single-point postcondition instantiation for ALL verified calls:
+        // - Allocates an isolated fresh per-call return symbol `__call_ret_*`
+        // - Binds `"result"` LAST so a callee parameter named `result` can NEVER overwrite it
+        // - Rewrites `old(...)` to this call's pre-call SSA snapshots and drops any unresolved `old(...)`
+        //   (so caller entry `old__x` is NEVER conflated with callee `old(x)`)!
+        // Soundness gate for recursive / mutually-recursive calls:
+        // A call inside a recursive cycle (`f -> f` or `f -> g -> f`) may assume `fdecl.ensures`
+        // as an inductive hypothesis ONLY when well-founded termination (natural-number descent
+        // `0 <= arg_p < p` OR strict ADT structural subterm descent) is statically proved!
+        // Prevents circular unsound proofs like `fn bad(n Int) ensures false { bad(n) }`.
+        // Layer-3 `proof fn` -> Layer-1/business-code soundness bridge:
+        // 1. Fail-Closed gate: ONLY kernel-verified Layer-3 `proof fn` theorems (`res.ok == true`)
+        //    may inject their `ensures` into Layer-0/1 callers.
+        // 2. Peano Nat domain gate: Layer-3 `proof fn` encodes `Int`/`Int64` parameters as Peano
+        //    `Nat` (`>= 0`), so every signed-integer argument at the call site MUST be proved `>= 0`
+        //    (`E0752`) before the theorem's postcondition is instantiated!
+        let is_layer3_proof_fn = fdecl.attrs.iter().any(|a| a.name == "proof.fn");
+        let layer3_bridge_ok = if is_layer3_proof_fn {
+            if !self.verified_layer3_proof_fns.contains(&fdecl.name) {
+                false
+            } else {
+                let diag_before = self.diagnostics.len();
+                for p in &fdecl.params {
+                    let base = self.resolve_base_type(&p.ty);
+                    let is_signed_int = matches!(
+                        base,
+                        TypeExpr::Named { ref name, .. }
+                            if matches!(name.as_str(), "Int" | "Int64" | "Int32" | "Int16" | "Int8" | "ISize")
+                    );
+                    if is_signed_int {
+                        if let Some(arg_e) = param_arg_map.get(&p.name) {
+                            let ge0 = Expr {
+                                kind: ExprKind::Binary {
+                                    op: BinOp::Ge,
+                                    left: Box::new(arg_e.clone()),
+                                    right: Box::new(Expr {
+                                        kind: ExprKind::Int(0),
+                                        span: arg_e.span,
+                                        id: Default::default(),
+                                    }),
+                                },
+                                span: arg_e.span,
+                                id: Default::default(),
+                            };
+                            self.check_predicate_obligation(
+                                &ge0,
+                                None,
+                                env,
+                                smt_int_vars,
+                                smt_premises,
+                                &format!(
+                                    "Layer-3 Peano Nat domain (`{} >= 0`) for theorem `{}`",
+                                    p.name, label
+                                ),
+                                "E0752",
+                                "E0752",
+                                arg_e.span,
+                            );
+                        }
+                    }
+                }
+                self.diagnostics.len() == diag_before
+            }
+        } else {
+            true
+        };
+
+        // Single Total/Partial Soundness Chokepoint (`E0433`):
+        // Inside ANY erased `ghost` / `assert { ... }` / `assert ... by { ... }` proof context,
+        // calling a potentially non-terminating (`Div`) function (one with an unguarded `while`,
+        // unbounded `loop`, unguarded recursion, or transitive call to one) is strictly forbidden!
+        // Prevents partial-correctness `while x >= 0 invariant x >= 0 { x = 0 }` from leaking
+        // `ensures false` into an erased proof block and falsifying runtime `ensures`!
+        let non_total_in_ghost = self.in_ghost
+            && !fdecl.attrs.iter().any(|a| a.name == "proof.fn")
+            && (self.non_total_fns.contains(&fdecl.name)
+                || block_has_unguarded_loop(&fdecl.body));
+        if non_total_in_ghost {
+            self.diagnostics.push(Diagnostic {
+                code: "E0433".into(),
+                message: format!(
+                    "cannot call potentially non-terminating function `{}` inside `ghost`/proof context (total correctness required)",
+                    label
+                ),
+                span,
+                notes: vec![
+                    "erased proof/ghost contexts require provably terminating (`Tot`) callees so partial correctness cannot leak `false` into runtime postconditions".into(),
+                    format!("add explicit `decreases` clauses to all loops/recursion in `{}`", label),
+                ],
+                counterexample: BTreeMap::new(),
+            });
+        }
+
+        let allow_ensures_injection = if non_total_in_ghost || !layer3_bridge_ok {
+            false
+        } else if !is_rec_call {
+            true
+        } else if let Some(ok) = explicit_rec_ok {
+            ok
+        } else {
+            self.prove_recursive_call_decreases(fdecl, param_arg_map, env, smt_int_vars, smt_premises, span)
+        };
+
+        let ret_has_refinement = ret_ty.is_some_and(|rt| match rt {
+            TypeExpr::Named { name, .. } => {
+                self.type_aliases
+                    .get(name)
+                    .is_some_and(|a| a.predicate.is_some())
+                    || self.records.get(name).is_some_and(|r| {
+                        !r.where_clauses.is_empty() || r.fields.iter().any(|f| f.predicate.is_some())
+                    })
+            }
+            _ => false,
+        });
+        if arity_ok && allow_ensures_injection && (!fdecl.ensures.is_empty() || ret_has_refinement) {
+            let call_ret = self.fresh_internal_name("__call_ret");
+            if let Some(rt) = ret_ty {
+                self.assume_type_facts(&call_ret, rt, env, smt_int_vars, smt_premises);
+            }
+            let mut ens_map: BTreeMap<String, Expr> = BTreeMap::new();
+            for (pname, arg_expr) in param_arg_map {
+                let mut val = arg_expr.clone();
+                if !inout_param_names.contains(pname) && !inout_prev_map.is_empty() {
+                    for (mut_t, prev_sym) in &inout_prev_map {
+                        let _ = rename_ident_in_expr_checked(&mut val, mut_t, prev_sym);
+                    }
+                }
+                ens_map.insert(pname.clone(), val);
+            }
+            ens_map.insert(
+                "result".to_string(),
+                Expr {
+                    kind: ExprKind::Ident(call_ret.clone()),
+                    span,
+                 id: Default::default() },
+            );
+            for ens in &fdecl.ensures {
+                let norm_ens = if is_layer3_proof_fn {
+                    Self::normalize_peano_expr_for_l1(ens)
+                } else {
+                    ens.clone()
+                };
+                let mut inst = substitute_expr_idents(&norm_ens, &ens_map);
+                if !inout_prev_map.is_empty() {
+                    rewrite_old_to_prev_in_expr(&mut inst, &inout_prev_map);
+                }
+                if expr_contains_old(&inst) {
+                    continue;
+                }
+                env.assume_expr(&inst, None);
+                env.assume_float_expr(&inst, None);
+                smt_premises.push((inst, BTreeMap::new()));
+                if is_layer3_proof_fn {
+                    let ob = format!("Layer-3 LCF theorem `{}` bridged into L0/L1", label);
+                    let rule = taut_prove::proof_kernel::KernelRule::EqualSubst {
+                        lhs: "theorem".into(),
+                        rhs: label.to_string(),
+                        template: "L3::theorem".into(),
+                        substituted: format!("L3::{}", label),
+                    };
+                    if taut_prove::proof_kernel::verify_kernel_rule(&rule, None).is_ok() {
+                        self.record_farkas_audit(ob.clone(), rule);
+                    }
+                    self.proofs.push(ProofRecord {
+                        obligation: ob,
+                        tier: ProofTier::L0Fast,
+                        span,
+                    });
+                } else if fdecl.is_ghost {
+                    let ob = format!("lemma `{}` postcondition applied", label);
+                    let rule = taut_prove::proof_kernel::KernelRule::EqualSubst {
+                        lhs: "lemma".into(),
+                        rhs: label.to_string(),
+                        template: "postcondition(lemma)".into(),
+                        substituted: format!("postcondition({})", label),
+                    };
+                    if taut_prove::proof_kernel::verify_kernel_rule(&rule, None).is_ok() {
+                        self.record_farkas_audit(ob.clone(), rule);
+                    }
+                    self.proofs.push(ProofRecord {
+                        obligation: ob,
+                        tier: ProofTier::L0Fast,
+                        span,
+                    });
+                }
+            }
+            self.cur_call_ret_syms
+                .insert((span.start, span.end), call_ret);
+        }
+    }
+
+    /// Unpacks explicit `decreases` clauses into a flat lexicographic measure vector:
+    /// both `decreases m, n` and `decreases (m, n)` produce `[m, n]`.
+    pub(super) fn flatten_decreases(decs: &[Expr]) -> Vec<Expr> {
+        if decs.len() == 1 {
+            if let ExprKind::Tuple(elems) = &decs[0].kind {
+                return elems.clone();
+            }
+        }
+        decs.to_vec()
+    }
+
+    /// Proves that a recursive call strictly decreases a well-founded termination measure
+    /// (either `0 <= arg_p < p` on an integer parameter, or strict ADT structural subterm descent).
+    /// Strictly Fail-Closed: returns `false` if no decreasing measure is proved.
+    fn prove_recursive_call_decreases(
+        &self,
+        callee: &FnDecl,
+        param_arg_map: &BTreeMap<String, Expr>,
+        env: &L0Env,
+        smt_int_vars: &BTreeSet<String>,
+        smt_premises: &[(Expr, BTreeMap<String, String>)],
+        span: Span,
+    ) -> bool {
+        let is_direct_self = self.cur_fn_name.as_deref() == Some(callee.name.as_str());
+        for p in &callee.params {
+            let Some(arg_e) = param_arg_map.get(&p.name) else {
+                continue;
+            };
+            // 1. Structural ADT subterm descent: `arg_e` is a strict subterm of `p` extracted in `match p { ... }`
+            if self
+                .adt_registry
+                .adt_name_for_type(&p.ty, &self.type_aliases)
+                .is_some()
+            {
+                if let ExprKind::Ident(arg_v) = &arg_e.kind {
+                    if is_direct_self && self.is_strict_adt_subterm(arg_v, &p.name) {
+                        return true;
+                    }
+                }
+                continue;
+            }
+            // 2. Well-founded Nat descent: `0 <= arg_e && arg_e < p`
+            if !self.is_int_ty(&p.ty) {
+                continue;
+            }
+            if !is_direct_self && !smt_int_vars.contains(&p.name) {
+                continue;
+            }
+            let ge_zero = Expr {
+                kind: ExprKind::Binary {
+                    op: BinOp::Ge,
+                    left: Box::new(arg_e.clone()),
+                    right: Box::new(Expr {
+                        kind: ExprKind::Int(0),
+                        span,
+                        id: Default::default(),
+                    }),
+                },
+                span,
+                id: Default::default(),
+            };
+            let lt_param = Expr {
+                kind: ExprKind::Binary {
+                    op: BinOp::Lt,
+                    left: Box::new(arg_e.clone()),
+                    right: Box::new(Expr {
+                        kind: ExprKind::Ident(p.name.clone()),
+                        span,
+                        id: Default::default(),
+                    }),
+                },
+                span,
+                id: Default::default(),
+            };
+            let descent = Expr {
+                kind: ExprKind::Binary {
+                    op: BinOp::And,
+                    left: Box::new(ge_zero),
+                    right: Box::new(lt_param),
+                },
+                span,
+                id: Default::default(),
+            };
+            if matches!(env.check_predicate(&descent, None), L0Result::Proved) {
+                return true;
+            }
+            let mut q = self.new_smt_query();
+            self.declare_query_vars(&mut q, smt_int_vars);
+            for (pr, s) in smt_premises {
+                let _ = q.add_premise_expr(pr, s);
+            }
+            if q.set_goal_expr(&descent, &BTreeMap::new()).is_ok()
+                && matches!(q.solve(), SmtOutcome::Proved)
+            {
+                return true;
+            }
+        }
+        false
+    }
+
+    /// Replaces subexpressions whose span matches a recorded call return symbol in
+    /// `self.cur_call_ret_syms` with `ExprKind::Ident(crs)` so `verify_ensures` can bind
+    /// branch/control-flow tail expressions (e.g. `if ok { p.commit() } else { p.cancel() }`)
+    /// directly to their already-constrained call return symbols.
+    pub(super) fn replace_call_ret_syms(&self, expr: &Expr) -> Expr {
+        if let Some(crs) = self
+            .cur_call_ret_syms
+            .get(&(expr.span.start, expr.span.end))
+        {
+            return Expr {
+                kind: ExprKind::Ident(crs.clone()),
+                span: expr.span,
+                id: expr.id,
+            };
+        }
+        let mut out = expr.clone();
+        match &mut out.kind {
+            ExprKind::If {
+                cond,
+                then_block,
+                else_branch,
+            } => {
+                *cond = Box::new(self.replace_call_ret_syms(cond));
+                if let Some(tail) = &mut then_block.tail {
+                    *tail = Box::new(self.replace_call_ret_syms(tail));
+                }
+                if let Some(eb) = else_branch {
+                    *eb = Box::new(self.replace_call_ret_syms(eb));
+                }
+            }
+            ExprKind::Block(b) => {
+                if let Some(tail) = &mut b.tail {
+                    *tail = Box::new(self.replace_call_ret_syms(tail));
+                }
+            }
+            ExprKind::Match { scrutinee, arms } => {
+                *scrutinee = Box::new(self.replace_call_ret_syms(scrutinee));
+                for arm in arms {
+                    arm.body = self.replace_call_ret_syms(&arm.body);
+                }
+            }
+            ExprKind::Binary { left, right, .. } => {
+                *left = Box::new(self.replace_call_ret_syms(left));
+                *right = Box::new(self.replace_call_ret_syms(right));
+            }
+            ExprKind::Unary { expr: inner, .. } => {
+                *inner = Box::new(self.replace_call_ret_syms(inner));
+            }
+            _ => {}
+        }
+        out
+    }
+
+    /// Snapshot pre-call length & array facts before an in-place OOP sequence/Bytes mutation
+    /// (`xs.push`, `arena.ops.push`, `b.push_u{16,32,64}_{le,be}`, `b.write_u{16,32,64}_{le,be}`, `b.set`).
+    pub(super) fn snapshot_oop_seq_mut(
+        &self,
+        expr: &Expr,
+        env: &L0Env,
+        smt_premises: &[(Expr, BTreeMap<String, String>)],
+        var_types: &BTreeMap<String, TypeExpr>,
+    ) -> Option<OopSeqMutSnap> {
+        let ExprKind::Call { callee, args } = &expr.kind else {
+            return None;
+        };
+        let ExprKind::Field { target, field } = &callee.kind else {
+            return None;
+        };
+        if !args.iter().all(|a| a.name.is_none()) {
+            return None;
+        }
+        let lpath = expr_simple_path(target)?;
+        let recv_ty = self.resolve_base_type(&self.infer_expr_type(target, var_types));
+        let is_bytes = matches!(&recv_ty, TypeExpr::Named { name, .. } if name == "Bytes");
+        let is_list = matches!(&recv_ty, TypeExpr::Named { name, .. } if name == "List");
+        if !is_list && !is_bytes {
+            return None;
+        }
+        let kind = match (field.as_str(), args.len(), is_bytes) {
+            ("push", 1, false) => OopSeqMutKind::ListPush(args[0].value.clone()),
+            ("push", 1, true) => OopSeqMutKind::BytesPush {
+                width: 1,
+                helper: "__smt_bytes_push_u8",
+                val: args[0].value.clone(),
+            },
+            ("push_u16_le", 1, true) => OopSeqMutKind::BytesPush { width: 2, helper: "__smt_bytes_push_u16_le", val: args[0].value.clone() },
+            ("push_u16_be", 1, true) => OopSeqMutKind::BytesPush { width: 2, helper: "__smt_bytes_push_u16_be", val: args[0].value.clone() },
+            ("push_u32_le", 1, true) => OopSeqMutKind::BytesPush { width: 4, helper: "__smt_bytes_push_u32_le", val: args[0].value.clone() },
+            ("push_u32_be", 1, true) => OopSeqMutKind::BytesPush { width: 4, helper: "__smt_bytes_push_u32_be", val: args[0].value.clone() },
+            ("push_u64_le", 1, true) => OopSeqMutKind::BytesPush { width: 8, helper: "__smt_bytes_push_u64_le", val: args[0].value.clone() },
+            ("push_u64_be", 1, true) => OopSeqMutKind::BytesPush { width: 8, helper: "__smt_bytes_push_u64_be", val: args[0].value.clone() },
+            ("write_u16_le", 2, true) => OopSeqMutKind::BytesWrite { helper: "__smt_bytes_write_u16_le", off: args[0].value.clone(), val: args[1].value.clone() },
+            ("write_u16_be", 2, true) => OopSeqMutKind::BytesWrite { helper: "__smt_bytes_write_u16_be", off: args[0].value.clone(), val: args[1].value.clone() },
+            ("write_u32_le", 2, true) => OopSeqMutKind::BytesWrite { helper: "__smt_bytes_write_u32_le", off: args[0].value.clone(), val: args[1].value.clone() },
+            ("write_u32_be", 2, true) => OopSeqMutKind::BytesWrite { helper: "__smt_bytes_write_u32_be", off: args[0].value.clone(), val: args[1].value.clone() },
+            ("write_u64_le", 2, true) => OopSeqMutKind::BytesWrite { helper: "__smt_bytes_write_u64_le", off: args[0].value.clone(), val: args[1].value.clone() },
+            ("write_u64_be", 2, true) => OopSeqMutKind::BytesWrite { helper: "__smt_bytes_write_u64_be", off: args[0].value.clone(), val: args[1].value.clone() },
+            ("set", 2, true) => OopSeqMutKind::BytesWrite { helper: "__smt_bytes_set_guarded", off: args[0].value.clone(), val: args[1].value.clone() },
+            _ => return None,
+        };
+        let flat = lpath.replace('.', "__");
+        let lk = format!("__len__{}", flat);
+        let ak = format!("__arr__{}", flat);
+        let saved_premises: Vec<(Expr, BTreeMap<String, String>)> = smt_premises
+            .iter()
+            .filter(|(p, s)| {
+                premise_mentions_target(p, s, &lk)
+                    || premise_mentions_target(p, s, &ak)
+                    || premise_mentions_target(p, s, &lpath)
+                    || expr_mentions_ident(p, &ak)
+            })
+            .cloned()
+            .collect();
+        Some(OopSeqMutSnap {
+            flat,
+            old_len: env.get_int(&lk),
+            kind,
+            saved_premises,
+        })
+    }
+
+    /// Apply exact SSA length & array update after an in-place OOP sequence/Bytes mutation,
+    /// preserving all sibling SoA record fields and pre-mutation quantified invariants.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn apply_oop_seq_mut(
+        &mut self,
+        snap: OopSeqMutSnap,
+        span: Span,
+        env: &mut L0Env,
+        smt_int_vars: &mut BTreeSet<String>,
+        smt_premises: &mut Vec<(Expr, BTreeMap<String, String>)>,
+        var_types: &BTreeMap<String, TypeExpr>,
+    ) {
+        let OopSeqMutSnap {
+            flat,
+            old_len,
+            kind,
+            mut saved_premises,
+        } = snap;
+        let lk = format!("__len__{}", flat);
+        let ak = format!("__arr__{}", flat);
+        let prev_ak = self.fresh_internal_name(&format!("__arr__ssa_{}", flat));
+
+        match kind {
+            OopSeqMutKind::ListPush(push_val) => {
+                env.set_int(
+                    lk.clone(),
+                    AbsInt::top().refine_interval(old_len.interval.add(Interval::exact(1))),
+                );
+                let prev_l = self.fresh_internal_name(&format!("__ssa_{}", lk));
+                smt_int_vars.insert(lk.clone());
+                smt_int_vars.insert(prev_l.clone());
+                rename_ident_in_premises(smt_premises, &ak, &prev_ak);
+                rename_ident_in_premises(&mut saved_premises, &ak, &prev_ak);
+                rename_ident_in_premises(smt_premises, &lk, &prev_l);
+                rename_ident_in_premises(&mut saved_premises, &lk, &prev_l);
+                smt_premises.extend(saved_premises);
+                smt_premises.push((
+                    Expr {
+                        kind: ExprKind::Binary {
+                            op: BinOp::Eq,
+                            left: Box::new(Expr { kind: ExprKind::Ident(lk.clone()), span, id: Default::default() }),
+                            right: Box::new(Expr {
+                                kind: ExprKind::Binary {
+                                    op: BinOp::Add,
+                                    left: Box::new(Expr { kind: ExprKind::Ident(prev_l.clone()), span, id: Default::default() }),
+                                    right: Box::new(Expr { kind: ExprKind::Int(1), span, id: Default::default() }),
+                                },
+                                span,
+                                id: Default::default(),
+                            }),
+                        },
+                        span,
+                        id: Default::default(),
+                    },
+                    BTreeMap::new(),
+                ));
+                let push_val_ty = self.infer_expr_type(&push_val, var_types);
+                if self.is_int_ty(&push_val_ty) && self.expr_smt_encodable(&push_val) {
+                    let mut val_ren = push_val;
+                    rename_ident_in_expr(&mut val_ren, &ak, &prev_ak);
+                    rename_ident_in_expr(&mut val_ren, &lk, &prev_l);
+                    smt_premises.push((
+                        Self::make_bind_eq(
+                            ak,
+                            Expr {
+                                kind: ExprKind::Call {
+                                    callee: Box::new(Expr { kind: ExprKind::Ident("__smt_store".into()), span, id: Default::default() }),
+                                    args: vec![
+                                        CallArg { name: None, value: Expr { kind: ExprKind::Ident(prev_ak), span, id: Default::default() } },
+                                        CallArg { name: None, value: Expr { kind: ExprKind::Ident(prev_l), span, id: Default::default() } },
+                                        CallArg { name: None, value: val_ren },
+                                    ],
+                                },
+                                span,
+                                id: Default::default(),
+                            },
+                            span,
+                        ),
+                        BTreeMap::new(),
+                    ));
+                }
+            }
+            OopSeqMutKind::BytesPush { width, helper, val } => {
+                env.set_int(
+                    lk.clone(),
+                    AbsInt::top().refine_interval(old_len.interval.add(Interval::exact(width as i128))),
+                );
+                let prev_l = self.fresh_internal_name(&format!("__ssa_{}", lk));
+                smt_int_vars.insert(lk.clone());
+                smt_int_vars.insert(prev_l.clone());
+                rename_ident_in_premises(smt_premises, &ak, &prev_ak);
+                rename_ident_in_premises(&mut saved_premises, &ak, &prev_ak);
+                rename_ident_in_premises(smt_premises, &lk, &prev_l);
+                rename_ident_in_premises(&mut saved_premises, &lk, &prev_l);
+                smt_premises.extend(saved_premises);
+                smt_premises.push((
+                    Expr {
+                        kind: ExprKind::Binary {
+                            op: BinOp::Eq,
+                            left: Box::new(Expr { kind: ExprKind::Ident(lk.clone()), span, id: Default::default() }),
+                            right: Box::new(Expr {
+                                kind: ExprKind::Binary {
+                                    op: BinOp::Add,
+                                    left: Box::new(Expr { kind: ExprKind::Ident(prev_l.clone()), span, id: Default::default() }),
+                                    right: Box::new(Expr { kind: ExprKind::Int(width as i64), span, id: Default::default() }),
+                                },
+                                span,
+                                id: Default::default(),
+                            }),
+                        },
+                        span,
+                        id: Default::default(),
+                    },
+                    BTreeMap::new(),
+                ));
+                if self.expr_smt_encodable(&val) {
+                    let mut val_ren = val;
+                    rename_ident_in_expr(&mut val_ren, &ak, &prev_ak);
+                    rename_ident_in_expr(&mut val_ren, &lk, &prev_l);
+                    smt_premises.push((
+                        Self::make_bind_eq(
+                            ak,
+                            Expr {
+                                kind: ExprKind::Call {
+                                    callee: Box::new(Expr { kind: ExprKind::Ident(helper.into()), span, id: Default::default() }),
+                                    args: vec![
+                                        CallArg { name: None, value: Expr { kind: ExprKind::Ident(prev_ak), span, id: Default::default() } },
+                                        CallArg { name: None, value: Expr { kind: ExprKind::Ident(prev_l), span, id: Default::default() } },
+                                        CallArg { name: None, value: val_ren },
+                                    ],
+                                },
+                                span,
+                                id: Default::default(),
+                            },
+                            span,
+                        ),
+                        BTreeMap::new(),
+                    ));
+                }
+            }
+            OopSeqMutKind::BytesWrite { helper, off, val } => {
+                // Length-preserving in-place Bytes write: restore exact L0 length & rename ONLY `__arr__`.
+                env.set_int(lk.clone(), old_len);
+                smt_int_vars.insert(lk.clone());
+                rename_ident_in_premises(smt_premises, &ak, &prev_ak);
+                rename_ident_in_premises(&mut saved_premises, &ak, &prev_ak);
+                smt_premises.extend(saved_premises);
+                if self.expr_smt_encodable(&off) && self.expr_smt_encodable(&val) {
+                    let mut off_ren = off;
+                    let mut val_ren = val;
+                    rename_ident_in_expr(&mut off_ren, &ak, &prev_ak);
+                    rename_ident_in_expr(&mut val_ren, &ak, &prev_ak);
+                    smt_premises.push((
+                        Self::make_bind_eq(
+                            ak,
+                            Expr {
+                                kind: ExprKind::Call {
+                                    callee: Box::new(Expr { kind: ExprKind::Ident(helper.into()), span, id: Default::default() }),
+                                    args: vec![
+                                        CallArg { name: None, value: Expr { kind: ExprKind::Ident(prev_ak), span, id: Default::default() } },
+                                        CallArg { name: None, value: Expr { kind: ExprKind::Ident(lk), span, id: Default::default() } },
+                                        CallArg { name: None, value: off_ren },
+                                        CallArg { name: None, value: val_ren },
+                                    ],
+                                },
+                                span,
+                                id: Default::default(),
+                            },
+                            span,
+                        ),
+                        BTreeMap::new(),
+                    ));
+                }
+            }
+        }
+    }
+}
+
+
+pub(super) enum OopSeqMutKind {
+    ListPush(Expr),
+    BytesPush { width: usize, helper: &'static str, val: Expr },
+    BytesWrite { helper: &'static str, off: Expr, val: Expr },
+}
+
+pub(super) struct OopSeqMutSnap {
+    flat: String,
+    old_len: AbsInt,
+    kind: OopSeqMutKind,
+    saved_premises: Vec<(Expr, BTreeMap<String, String>)>,
+}

@@ -228,6 +228,33 @@ Real-world compiler engineering probes (Kova Phase 0.5 Host Readiness Spikes 1�
    - `scripts/audit_rt_pal.py`: `3 OS x 70 PAL + 219 Core ABI + 29 Sync ABI = 318` C-ABI exports (`+ 36` `rt_core` = **354 total**), `18/18` cross-arch `.o` compiles, ASan+UBSan+TSan `live=0`, runtime latency **`7.75ms vs 7.72ms (1.00×)`**, binary size **`55,976B vs 54,816B (1.02×)`**.
    - `scripts/audit_rt_core_bootstrap.py`: `36/36` verified kernels, `460,400` differential checks vs C11, `0` residual calls after `llvm-link + opt -O2`, F16 microbenchmark **`2.25ms vs 4.73ms (2.10× faster)`**.
 
+---
+
+## 2026-12-11 · Kova P0/P1 & Cross-Platform Alignment, AST-Sprawl & `H15 <= 2,250`, Compiler-Native Houdini & Parallel LLVM Cold/Edit-1L Acceleration (`D-45`)
+
+### Engineering Outcomes & Measured Evidence
+1. **`taut-kova` P0/P1 Lowering & Cross-Platform Alignment**:
+   - Implemented KBC opcodes `OP_UITOFP(85)`, `OP_FPTOUI(86)`, `OP_BITCAST(87)`, 6 inline `align 1` `Bytes.{read,write}_u{16,32,64}_le` KIR microkernels, and native KIR `bitcast`/`uitofp` lowering for `f64`/`f32_{to,from}_bits` and `u64_to_f{32,64}`.
+   - Implemented P1 loop-body reclamation for 0-COW-field flat heap records (`@__kova_drop_flat_shell`), non-escaping fresh `Option`/`Result` locals (with fail-closed `enum_local_live_copy_escapes` UAF guard), 16-byte `[0, tag]` `.rodata` enum singletons, and stack-promoted `AllocEnum`/`AllocTuple` (`hdr = 5`).
+   - Added `aarch64-windows` target, Linux `-ldl`/`-fPIC`, Windows `-Wl,/OPT:REF`, and cross-OS bridge unit tests (`16/16` `taut-kova --lib`, `17/17` `kova_requirements_e2e`, `5-way differential fuzz` PASS).
+2. **AST-Sprawl Consolidation & `H15` Ratchet (`2,400 → 2,250` LOC)**:
+   - Deduplicated 555 LOC of AST walkers from `taut-llvm/src/llvm_aot/{analysis,analysis_pod}.rs` into `crates/taut-syntax/src/ast_helpers.rs`, dropping `taut-llvm/src` `ExprKind::` `756 → 595` and `Stmt::` `256 → 196`.
+   - Split all 18 workspace `.rs` files exceeding `2,250` LOC into cohesive submodules (largest workspace `.rs` file is now `2,245` LOC) and tightened `H15` permanently in `scripts/audit_hygiene.py`.
+3. **Compiler-Native Houdini Inductive Loop-Invariant Synthesis & Official SV-COMP**:
+   - Built sound Flanagan–Leino greatest-fixpoint Houdini engine directly inside `crates/taut-verify/src/checker/helpers_loops_houdini.rs` (zero user annotations needed for linear/octagonal/affine scalar loops; strict fail-closed on non-convergence or circular assertions).
+   - **Bonus Production Win**: Houdini automatically proved an extra `sub nsw` no-signed-overflow subtraction in Taut's own production runtime `taut_rt_core_abi.ll` (`taut_float_to_text`), verified zero-drift by `audit_rt_pal.py`.
+   - **Official SV-COMP (`sosy-lab/sv-benchmarks`, 29 Apache-2.0/BSD dirs, 2,027 `.yml` tasks, 2,434 obligations)**: jumped from `197` decided (`CT=57`, `CF=140`, Score `+254`) → **`256` decided (`CT=104`, `CF=152`, Score `+360`, +41.7%)** with **`WrongTrue=0`, `WrongFalse=0`, Precision `100.00%`** in `73.1s`.
+   - All formal soundness gates passed 100%: `eval_formal_benchmarks` **253/253 (100.0%)**, `audit_mariposa_stability` **103/103 (515 perturbed runs, 0 unstable)**, `fuzz_verify_soundness` **40/40 + 20/20 faults killed (`WrongTrue=0`)**, `audit_lean4_soundness` **164/164 live Lean 4.36.0 theorems (`0 sorryAx`, `0` custom axioms)**.
+4. **LLVM Cold-Compile & Edit-1L Latency Breakthrough**:
+   - Root cause profiled: `driver.rs` previously ran a 3-process `clang -O3 -flto=thin` macOS ThinLTO probe (~175 ms) unconditionally on every `-O0`/`-O2` build, and compiled the monolithic 709 KB `taut_rt_core_abi.ll` (including 123 KB unused SIMD) serially.
+   - Partitioned `taut_rt_core_abi.ll` in `rt_parallel.rs` into 4 parallel chunks (`core_a..d`) + optional 5th `core_simd` (omitted on non-SIMD builds), gated and disk-cached `host_supports_thin_lto` behind `wants_thin_lto`, and added single-invocation `clang` direct-link for warm-RT 1-unit Edit-1L builds.
+   - **Measured Latency (Darwin arm64, 3–5 trials median)**:
+     * Single-pkg stdlib app LLVM `-O2`: warm-check cold AOT **`969.7 ms → 257.9 ms (-73.4%, 3.76× faster)`**; Edit-1L **`294.2 ms → 154.7 ms (-47.4%, 1.90× faster)`** (`-O0` cold `174.0 ms`, Edit-1L `152.3 ms`; `-O3` cold `386.0 ms`, Edit-1L `192.3 ms`).
+     * Multi-pkg stdlib app (`std.encoding.json` + `std.collections.Map`) LLVM `-O2`: warm-check cold AOT **`383.9 ms`** (`-O0` `302.8 ms`, `-O3` `531.9 ms`).
+     * `fib` LLVM build: `-O0` cold **`160.8 ms`**, Edit-1L **`146.4 ms`**; `-O2` cold **`163.9 ms`**, Edit-1L **`146.2 ms`**.
+     * `audit_rt_pal.py`: **18/18** cross-arch `.o`, ASan+UBSan+TSan `live=0`, runtime latency **`8.44 ms vs 8.46 ms (1.00×)`**, binary size **`56,184 B vs 54,816 B (1.02×)`**.
+
+
 
 
 

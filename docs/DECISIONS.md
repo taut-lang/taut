@@ -527,6 +527,22 @@
   - **Phase 8b (`taut_rt_pal_{darwin,linux,windows}.ll`, 56 → 70 exports)**: migrates 14 direct OS file-descriptor & POSIX `*at` capability syscalls (`last_errno`, `set_errno_abi`, `close_fd`, `read_fd`, `write_fd`, `lseek_fd`, `symlinkat`, `readlinkat`, `linkat`, `unlinkat`, `mkdirat`, `renameat`, `utimensat`, `ftruncate`).
   - Reduces hand-written active hosted AOT C11 in `crates/taut-rt-src/c/` from `5,471` → **`3,779` LOC (-30.9%, -1,692 LOC)** while maintaining **18/18** OS×Arch `.o` compilation, ASan+UBSan+TSan `live=0`, `1.00×` runtime latency parity, and `1.02×` binary-size parity (`scripts/audit_rt_pal.py`).
 
+### D-45 · Kova P0/P1 Lowering & Cross-Platform Alignment, AST-Sprawl & `H15 <= 2,250` Consolidation, Compiler-Native Houdini Inductive Synthesis & Parallel LLVM Cold/Edit-1L Acceleration
+- **Kova P0/P1 Lowering, Loop Reclamation & Cross-Platform Parity (`crates/taut-kova/src/{kbc,microkernel,calls,calls_method,drop_ir,reclaim,lower,driver,driver_bridge}.rs`)**:
+  - **P0 Unaligned `Bytes` & Hardware Bitcast/Float Lowering**: adds KBC opcodes `OP_UITOFP(85)`, `OP_FPTOUI(86)`, `OP_BITCAST(87)`; lowers `Bytes.{read,write}_u{16,32,64}_le` to 6 inline `align 1` KIR microkernels (`__kova_mk_bytes_{read,write}_u{16,32,64}_le`) and lowers `f64`/`f32_{to,from}_bits` and `u64_to_f{32,64}` directly to native KIR `bitcast`/`uitofp`.
+  - **P1 Constant-Memory Loop Reclamation**: adds `FLAT_SHELL_DROP_KEY` (`@__kova_drop_flat_shell`) for 0-COW-field heap records and non-escaping fresh `Option`/`Result` locals (guarded fail-closed by `enum_local_live_copy_escapes`), `compute_freeable_enum_plan` (`after_field_load`, `after_tag_eq`, `on_branch_entry`), 16-byte `[0, tag]` `.rodata` enum singletons, and stack-promoted `AllocEnum`/`AllocTuple` (`hdr = 5`).
+  - **Cross-Platform Parity**: enables `aarch64-windows` target lowering, Linux `-ldl`/`-fPIC`, Windows `-Wl,/OPT:REF`, and cross-OS bridge unit tests (`ensure_kova_taut_rt_bridge_objs`).
+- **AST-Sprawl Consolidation & `H15` Structural Ratchets (`crates/taut-syntax/src/ast_helpers.rs`, `scripts/audit_hygiene.py`)**:
+  - Consolidates shared AST traversal/analysis helpers (`pattern_binds_name`, `visit_{std,ext}_compound_expr_children`, `count_ident_occurrences_*`, `expr_mentions_ident`, `block_mentions_ident`, `expr_has_no_return_or_break`, `collect_fn_return_exprs`, `fn_is_small_non_recursive_leaf`) in `taut-syntax`, reducing `taut-llvm/src` `ExprKind::` (`756` → `595`) and `Stmt::` (`256` → `196`).
+  - Decomposes all 18 workspace `.rs` files exceeding `2,250` LOC into cohesive submodules and ratchets `scripts/audit_hygiene.py` permanently to `H15:arch-monolith <= 2,250` LOC and `H15:ast-sprawl` `taut-llvm <= (610, 210)`.
+- **Compiler-Native Houdini Inductive Loop-Invariant Synthesis (`crates/taut-verify/src/checker/helpers_loops_houdini.rs`)**:
+  - Implements a sound Flanagan–Leino greatest-fixpoint Houdini synthesizer inside `taut-verify` over exact bounded symbolic paths of pure scalar `Int` loops (never assuming unproved `assert`/`ghost` statements; soundly over-approximating opaque/nondeterministic guards and assignments; failing closed on non-convergence).
+  - Automatically synthesizes inductive linear/octagonal/affine invariants for unannotated loops (including proving an additional `sub nsw` inside production `taut_rt_core_abi.ll`) and raises official permissive SV-COMP (`sosy-lab/sv-benchmarks`, 29 Apache-2.0/BSD dirs, 2,027 `.yml` tasks) from `197` decided (`+254`) → **`256` decided (`CT=104`, `CF=152`, Score `+360`, `WrongTrue=0`, `WrongFalse=0`, Precision `100.00%`)**.
+- **Parallel Pure-Taut Runtime IR Compilation & Zero-Probe Edit-1L Fast Path (`crates/taut-llvm/src/llvm_aot/{rt_parallel.rs, driver.rs}`)**:
+  - Partitions the 709 KB `taut_rt_core_abi.ll` into 4 parallel semantic chunks (`core_a..d`) plus an optional 5th SIMD chunk (`core_simd`, 123 KB, omitted on non-SIMD builds) compiled concurrently with user IR units and cached individually.
+  - Defers and disk-caches the macOS ThinLTO host probe (`host_supports_thin_lto`) behind `wants_thin_lto` (0 ms probe overhead on `-O0`/`-O2`) and adds a single-invocation `clang` Edit-1L direct-link path when runtime `.o` caches are warm, reducing stdlib cold `-O2` AOT build latency (`969.7 ms` → `257.9 ms`, `-73.4%`) and Edit-1L latency (`294.2 ms` → `154.7 ms`, `-47.4%`) while preserving `1.00×` runtime latency parity (`audit_rt_pal.py`).
+
+
 
 
 

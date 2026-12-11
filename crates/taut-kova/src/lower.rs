@@ -405,7 +405,7 @@ pub fn emit_kir_from_mir(
         }
         let dead_return_enum_allocs =
             compute_dead_return_enum_allocs(f, dead_return_fns.contains(&f.name));
-        let freeable_enum_load_sites = compute_freeable_enum_load_sites(
+        let freeable_enum_plan = compute_freeable_enum_plan(
             f, &val_ty_names, &dead_return_enum_allocs, &fresh_enum_return_fns, uses_taut_rt,
         );
         let mvs_cow = compute_mvs_cow_info(
@@ -416,7 +416,7 @@ pub fn emit_kir_from_mir(
             &escaping_locals,
             &val_live_local_copy,
             &unique_local_records,
-            &freeable_enum_load_sites,
+            &freeable_enum_plan.after_field_load,
         );
         let (mut unique_local_lists, mut exit_free_lists) = compute_unique_local_lists(
             f,
@@ -532,6 +532,7 @@ pub fn emit_kir_from_mir(
             &mvs_cow,
             &flat_pod_enabled,
             &record_drop_graph,
+            &fresh_enum_return_fns,
             first_bb_is_targeted,
             opts.meta.as_ref(),
             uses_taut_rt,
@@ -762,7 +763,51 @@ pub fn emit_kir_from_mir(
                                 raw,
                                 (words + 1) * 8
                             );
-                            let _ = writeln!(body_out, "    %agg1_{} = const.i64 1", dst.0);
+                            let _ = writeln!(body_out, "    %agg1_{} = const.i64 5", dst.0);
+                            let _ = writeln!(body_out, "    store {}, %agg1_{}, align 8", raw, dst.0);
+                            let _ = writeln!(body_out, "    %agg8_{} = const.i64 8", dst.0);
+                            let _ = writeln!(
+                                body_out,
+                                "    {} = ptr_add.ptr<as0> {}, %agg8_{}",
+                                sname, raw, dst.0
+                            );
+                            agg_slots.insert(*dst, sname);
+                        }
+                        MirInst::AllocEnum { dst, fields, .. }
+                            if !escaped_vals.contains(dst)
+                                && !dead_return_enum_allocs.contains(dst)
+                                && !fields.is_empty() =>
+                        {
+                            let words = fields.len() + 1;
+                            let raw = format!("%aggraw_{}", dst.0);
+                            let sname = reg_name(*dst);
+                            let _ = writeln!(
+                                body_out,
+                                "    {} = stack_slot.noescape.ptr<as0> {}, align 8",
+                                raw,
+                                (words + 1) * 8
+                            );
+                            let _ = writeln!(body_out, "    %agg1_{} = const.i64 5", dst.0);
+                            let _ = writeln!(body_out, "    store {}, %agg1_{}, align 8", raw, dst.0);
+                            let _ = writeln!(body_out, "    %agg8_{} = const.i64 8", dst.0);
+                            let _ = writeln!(
+                                body_out,
+                                "    {} = ptr_add.ptr<as0> {}, %agg8_{}",
+                                sname, raw, dst.0
+                            );
+                            agg_slots.insert(*dst, sname);
+                        }
+                        MirInst::AllocTuple { dst, elems } if !escaped_vals.contains(dst) => {
+                            let words = elems.len().max(1);
+                            let raw = format!("%aggraw_{}", dst.0);
+                            let sname = reg_name(*dst);
+                            let _ = writeln!(
+                                body_out,
+                                "    {} = stack_slot.noescape.ptr<as0> {}, align 8",
+                                raw,
+                                (words + 1) * 8
+                            );
+                            let _ = writeln!(body_out, "    %agg1_{} = const.i64 5", dst.0);
                             let _ = writeln!(body_out, "    store {}, %agg1_{}, align 8", raw, dst.0);
                             let _ = writeln!(body_out, "    %agg8_{} = const.i64 8", dst.0);
                             let _ = writeln!(
@@ -992,6 +1037,28 @@ pub fn emit_kir_from_mir(
                 } else {
                     None
                 };
+
+                if uses_taut_rt
+                    && let Some(to_free) = freeable_enum_plan.on_branch_entry.get(&bb.id)
+                {
+                    for &fv in to_free {
+                        if !agg_slots.contains_key(&fv) {
+                            extern_decls.insert(
+                                "kova_taut_free_words".to_string(),
+                                "extern fn @kova_taut_free_words(ptr<as0>) -> () cc(c)".to_string(),
+                            );
+                            let freg = coerce_reg(
+                                &mut body_out,
+                                &mut next_tmp,
+                                &mut used_bcast,
+                                reg_name(fv),
+                                emitted_tys.get(&fv).copied().unwrap_or(KirScalar::Ptr),
+                                KirScalar::Ptr,
+                            );
+                            let _ = writeln!(body_out, "    call.void @kova_taut_free_words({})", freg);
+                        }
+                    }
+                }
 
             for (ii, inst) in bb.insts.iter().enumerate() {
                 if tailcall_idx == Some(ii) {
@@ -1380,7 +1447,10 @@ pub fn emit_kir_from_mir(
                         }
                     }
                     MirInst::AllocTuple { dst, elems } => {
-                        let sname = if uses_taut_rt {
+                        let from_slot = agg_slots.contains_key(dst);
+                        let sname = if let Some(slot) = agg_slots.get(dst) {
+                            slot.clone()
+                        } else {
                             extern_decls.insert(
                                 "kova_taut_alloc_words".to_string(),
                                 "extern fn @kova_taut_alloc_words(i64) -> (ptr<as0>) cc(c)".to_string(),
@@ -1390,8 +1460,6 @@ pub fn emit_kir_from_mir(
                             let _ = writeln!(body_out, "    {} = const.i64 {}", nw, elems.len().max(1));
                             let _ = writeln!(body_out, "    {} = call.ptr<as0> @kova_taut_alloc_words({})", base, nw);
                             base
-                        } else {
-                            agg_slots[dst].clone()
                         };
                         for (ei, ev) in elems.iter().enumerate() {
                             let off = next_tmp("toff");
@@ -1422,7 +1490,7 @@ pub fn emit_kir_from_mir(
                                 ety.align()
                             );
                         }
-                        if uses_taut_rt {
+                        if !from_slot {
                             let _ = writeln!(body_out, "    {} = freeze.ptr<as0> {}", reg_name(*dst), sname);
                         }
                         emitted_tys.insert(*dst, KirScalar::Ptr);
@@ -1693,25 +1761,37 @@ pub fn emit_kir_from_mir(
                         let tag = layouts.tag_for(variant);
                         if uses_taut_rt && (fields.is_empty() || dead_return_enum_allocs.contains(dst)) {
                             let use_tag = if dead_return_enum_allocs.contains(dst) { 0 } else { tag };
-                            // Zero-allocation immutable static `.rodata` singleton for fieldless enum variants
-                            // (or payload enums returned to callers that discard the return value)!
+                            // Zero-allocation immutable static `.rodata` singleton with an 8-byte
+                            // zero pre-header (`ptr[-8] == 0`) so `kova_taut_free_words` / flat-shell
+                            // drops safely ignore fieldless singletons on any path!
                             let sym = if let Some(existing) = enum_tag_blob_cache.get(&use_tag) {
                                 existing.clone()
                             } else {
                                 let name = format!("__kova_enum_tag_{}", use_tag);
-                                data_blobs.push((name.clone(), use_tag.to_le_bytes().to_vec()));
+                                let mut blob = Vec::with_capacity(16);
+                                blob.extend_from_slice(&0i64.to_le_bytes());
+                                blob.extend_from_slice(&use_tag.to_le_bytes());
+                                data_blobs.push((name.clone(), blob));
                                 enum_tag_blob_cache.insert(use_tag, name.clone());
                                 name
                             };
+                            let raw_s = next_tmp("etraw");
+                            let c8 = next_tmp("et8");
+                            let _ = writeln!(body_out, "    {} = sym_addr.ptr<as0> @{}", raw_s, sym);
+                            let _ = writeln!(body_out, "    {} = const.i64 8", c8);
                             let _ = writeln!(
                                 body_out,
-                                "    {} = sym_addr.ptr<as0> @{}",
+                                "    {} = ptr_add.ptr<as0> {}, {}",
                                 reg_name(*dst),
-                                sym
+                                raw_s,
+                                c8
                             );
                             emitted_tys.insert(*dst, KirScalar::Ptr);
                         } else {
-                            let sname = if uses_taut_rt {
+                            let from_slot = agg_slots.contains_key(dst);
+                            let sname = if let Some(slot) = agg_slots.get(dst) {
+                                slot.clone()
+                            } else {
                                 extern_decls.insert(
                                     "kova_taut_alloc_words".to_string(),
                                     "extern fn @kova_taut_alloc_words(i64) -> (ptr<as0>) cc(c)".to_string(),
@@ -1721,8 +1801,6 @@ pub fn emit_kir_from_mir(
                                 let _ = writeln!(body_out, "    {} = const.i64 {}", nw, fields.len() + 1);
                                 let _ = writeln!(body_out, "    {} = call.ptr<as0> @kova_taut_alloc_words({})", base, nw);
                                 base
-                            } else {
-                                agg_slots[dst].clone()
                             };
                             let tag_reg = next_tmp("etag");
                             let _ = writeln!(body_out, "    {} = const.i64 {}", tag_reg, tag);
@@ -1763,7 +1841,7 @@ pub fn emit_kir_from_mir(
                                     ety.align()
                                 );
                             }
-                            if uses_taut_rt {
+                            if !from_slot {
                                 let _ = writeln!(body_out, "    {} = freeze.ptr<as0> {}", reg_name(*dst), sname);
                             }
                             emitted_tys.insert(*dst, KirScalar::Ptr);
@@ -1819,7 +1897,8 @@ pub fn emit_kir_from_mir(
                         );
                         let loaded = next_tmp("ltag");
                         let want = next_tmp("wtag");
-                        let _ = writeln!(body_out, "    {} = load.invariant.i64 {}, align 8", loaded, treg);
+                        let inv_flag = if agg_slots.contains_key(target) { "" } else { ".invariant" };
+                        let _ = writeln!(body_out, "    {} = load{}.i64 {}, align 8", loaded, inv_flag, treg);
                         let _ = writeln!(body_out, "    {} = const.i64 {}", want, tag);
                         let _ = writeln!(
                             body_out,
@@ -1828,6 +1907,16 @@ pub fn emit_kir_from_mir(
                             loaded,
                             want
                         );
+                        if uses_taut_rt
+                            && !agg_slots.contains_key(target)
+                            && freeable_enum_plan.after_tag_eq.contains(&(bb.id, ii))
+                        {
+                            extern_decls.insert(
+                                "kova_taut_free_words".to_string(),
+                                "extern fn @kova_taut_free_words(ptr<as0>) -> () cc(c)".to_string(),
+                            );
+                            let _ = writeln!(body_out, "    call.void @kova_taut_free_words({})", treg);
+                        }
                         emitted_tys.insert(*dst, KirScalar::I1);
                     }
                     MirInst::EnumFieldLoad { dst, target, index, .. } => {
@@ -1842,12 +1931,14 @@ pub fn emit_kir_from_mir(
                         );
                         let off = next_tmp("eoff");
                         let ptr = next_tmp("eptr");
+                        let inv_flag = if agg_slots.contains_key(target) { "" } else { ".invariant" };
                         let _ = writeln!(body_out, "    {} = const.i64 {}", off, (index + 1) * 8);
                         let _ = writeln!(body_out, "    {} = ptr_add.ptr<as0> {}, {}", ptr, treg, off);
                         let _ = writeln!(
                             body_out,
-                            "    {} = load.invariant.{} {}, align {}",
+                            "    {} = load{}.{} {}, align {}",
                             reg_name(*dst),
+                            inv_flag,
                             dty.kir_name(),
                             ptr,
                             dty.align()
@@ -1869,7 +1960,10 @@ pub fn emit_kir_from_mir(
                                 uses_taut_rt,
                             );
                         }
-                        if uses_taut_rt && freeable_enum_load_sites.contains(&(bb.id, ii)) {
+                        if uses_taut_rt
+                            && !agg_slots.contains_key(target)
+                            && freeable_enum_plan.after_field_load.contains(&(bb.id, ii))
+                        {
                             extern_decls.insert(
                                 "kova_taut_free_words".to_string(),
                                 "extern fn @kova_taut_free_words(ptr<as0>) -> () cc(c)".to_string(),

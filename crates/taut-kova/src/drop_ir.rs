@@ -38,10 +38,14 @@ pub(crate) struct RecordDropDescriptor {
     pub(crate) nested_rec_slots: Vec<(usize, String)>,
 }
 
+pub(crate) const FLAT_SHELL_DROP_KEY: &str = "__kova_flat_shell";
+
 /// Program-wide transitive record drop graph built once per module from `KovaProgramMeta`.
 #[derive(Debug, Default)]
 pub(crate) struct RecordDropGraph {
     pub(crate) descriptors: BTreeMap<String, RecordDropDescriptor>,
+    /// Known heap records with zero direct or transitive COW fields (reclaim shell via `@__kova_drop_flat_shell`).
+    pub(crate) flat_shell_records: BTreeSet<String>,
 }
 
 fn sanitize_drop_ident(raw: &str) -> String {
@@ -133,7 +137,35 @@ impl RecordDropGraph {
                 },
             );
         }
+        // 4. Register every 0-COW-field heap record into `flat_shell_records` and provide a single
+        //    shared `@__kova_drop_flat_shell` helper so pure-scalar heap records & fresh-enum shells
+        //    allocated inside loops are reclaimed deterministically on overwrite & scope exit.
+        for rname in direct_cow.keys() {
+            if !needs_drop.contains(rname) {
+                graph.flat_shell_records.insert(rname.clone());
+            }
+        }
+        graph.descriptors.insert(
+            FLAT_SHELL_DROP_KEY.to_string(),
+            RecordDropDescriptor {
+                canonical_name: FLAT_SHELL_DROP_KEY.to_string(),
+                helper_name: "__kova_drop_flat_shell".to_string(),
+                cow_slots: Vec::new(),
+                nested_rec_slots: Vec::new(),
+            },
+        );
         graph
+    }
+
+    pub(crate) fn is_flat_shell_record(&self, rec_tn: Option<&str>) -> bool {
+        let Some(tn) = rec_tn.map(str::trim) else {
+            return false;
+        };
+        if self.flat_shell_records.contains(tn) {
+            return true;
+        }
+        let base = strip_type_generics(tn);
+        self.flat_shell_records.contains(&base)
     }
 
     pub(crate) fn descriptor_for(&self, rec_tn: Option<&str>) -> Option<&RecordDropDescriptor> {
@@ -287,6 +319,7 @@ pub(crate) fn build_kova_perceus_plan(
     mvs_cow: &MvsCowInfo,
     flat_pod_enabled: &BTreeSet<String>,
     record_drop_graph: &RecordDropGraph,
+    fresh_enum_return_fns: &BTreeSet<String>,
     first_bb_is_targeted: bool,
     meta: Option<&KovaProgramMeta>,
     uses_taut_rt: bool,
@@ -303,13 +336,48 @@ pub(crate) fn build_kova_perceus_plan(
     // Track whether a record local ever receives a non-borrowed-extract value (e.g. `AllocRecord`,
     // `Call`, `MethodCall`, `FieldStore`, `EnumFieldLoad`). Borrow-only record aliases (like
     // `let x = arr[i]`) are left to their owner so we never spuriously share nested fields.
-    let mut rec_has_owned_store: BTreeSet<String> = BTreeSet::new();
+    // Also track `Option`/`Result` locals whose EVERY store is a fresh unaliased enum allocation.
+    let mut fresh_enum_vals: BTreeSet<MirVal> = BTreeSet::new();
     for bb in &f.blocks {
         for inst in &bb.insts {
-            if let MirInst::StoreLocal { name, val } = inst
-                && !mvs_cow.val_borrowed_extract.contains(val)
-            {
-                rec_has_owned_store.insert(name.clone());
+            match inst {
+                MirInst::AllocEnum { dst, .. } => {
+                    fresh_enum_vals.insert(*dst);
+                }
+                MirInst::Call { dst, callee, .. } if fresh_enum_return_fns.contains(callee) => {
+                    fresh_enum_vals.insert(*dst);
+                }
+                MirInst::MethodCall { dst, receiver, method, .. } => {
+                    if let Some(rname) = val_ty_names.get(receiver).map(|s| strip_type_generics(s))
+                        && fresh_enum_return_fns.contains(&format!("__m__{}__{}", rname, method))
+                    {
+                        fresh_enum_vals.insert(*dst);
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    let mut rec_has_owned_store: BTreeSet<String> = BTreeSet::new();
+    let mut enum_local_has_store: BTreeSet<String> = BTreeSet::new();
+    let mut enum_local_non_fresh_store: BTreeSet<String> = BTreeSet::new();
+    let mut live_copy_local_of: BTreeMap<MirVal, String> = BTreeMap::new();
+    for bb in &f.blocks {
+        for inst in &bb.insts {
+            match inst {
+                MirInst::StoreLocal { name, val } => {
+                    if !mvs_cow.val_borrowed_extract.contains(val) {
+                        rec_has_owned_store.insert(name.clone());
+                    }
+                    enum_local_has_store.insert(name.clone());
+                    if !fresh_enum_vals.contains(val) {
+                        enum_local_non_fresh_store.insert(name.clone());
+                    }
+                }
+                MirInst::LoadLocal { dst, name, .. } if val_live_local_copy.contains(dst) => {
+                    live_copy_local_of.insert(*dst, name.clone());
+                }
+                _ => {}
             }
         }
     }
@@ -336,25 +404,9 @@ pub(crate) fn build_kova_perceus_plan(
     env.excluded_locals
         .extend(entry_unique_inout_lists.iter().cloned());
 
-    for (name, &lty) in local_tys {
-        if lty != KirScalar::Ptr || name.starts_with("__mir_rmw_") {
-            continue;
-        }
-        let tn = local_ty_names.get(name).map(String::as_str);
-        if is_rc_buf(tn) {
-            env.local_own_kind
-                .insert(name.clone(), MirOwnKind::CowContainer);
-        } else if let Some(desc) = record_drop_graph.descriptor_for(tn)
-            && rec_has_owned_store.contains(name)
-        {
-            env.local_own_kind.insert(
-                name.clone(),
-                MirOwnKind::OwnedRecord(desc.canonical_name.clone()),
-            );
-        }
-    }
-
-    // Populate exact per-call-site non-escaping read-only borrow positions from `sigs` & builtins.
+    // Populate exact per-call-site non-escaping read-only borrow positions from `sigs` & builtins
+    // BEFORE deciding `Option`/`Result` shell ownership so we can fail-closed on any live copy
+    // that escapes without a `mark_shared` header update.
     for bb in &f.blocks {
         for (ii, inst) in bb.insts.iter().enumerate() {
             match inst {
@@ -406,6 +458,92 @@ pub(crate) fn build_kova_perceus_plan(
                 }
                 _ => {}
             }
+        }
+    }
+
+    // Unlike heap records, `Option`/`Result` enums never execute `emit_mark_record_shared` (since
+    // fieldless singletons live in `.rodata`). Fail-closed: exclude any enum local whose live copy
+    // is ever consumed by a non-read-only instruction or terminator.
+    let mut enum_local_live_copy_escapes: BTreeSet<String> = BTreeSet::new();
+    let mut note_live_escape = |v: MirVal| {
+        if let Some(ln) = live_copy_local_of.get(&v) {
+            enum_local_live_copy_escapes.insert(ln.clone());
+        }
+    };
+    for bb in &f.blocks {
+        for (ii, inst) in bb.insts.iter().enumerate() {
+            match inst {
+                MirInst::EnumTagEq { .. }
+                | MirInst::EnumFieldLoad { .. }
+                | MirInst::FieldLoad { .. }
+                | MirInst::TupleLoad { .. }
+                | MirInst::LoadIndex { .. }
+                | MirInst::BinOp { .. }
+                | MirInst::UnaryOp { .. }
+                | MirInst::CastInt { .. } => {}
+                MirInst::Call { args, .. } => {
+                    for (ai, a) in args.iter().enumerate() {
+                        if !env.non_escaping_ro_call_args.contains(&(bb.id, ii, ai)) {
+                            note_live_escape(*a);
+                        }
+                    }
+                }
+                MirInst::MethodCall {
+                    receiver,
+                    args,
+                    inout_slot,
+                    inout_field,
+                    ..
+                } => {
+                    if inout_slot.is_some()
+                        || inout_field.is_some()
+                        || !env.non_escaping_ro_call_args.contains(&(bb.id, ii, 0))
+                    {
+                        note_live_escape(*receiver);
+                    }
+                    for (ai, a) in args.iter().enumerate() {
+                        if !env.non_escaping_ro_call_args.contains(&(bb.id, ii, 1 + ai)) {
+                            note_live_escape(*a);
+                        }
+                    }
+                }
+                _ => {
+                    super::ssa_opt::visit_inst_uses(inst, |v| note_live_escape(v));
+                }
+            }
+        }
+        super::ssa_opt::visit_term_uses(&bb.term, |v| note_live_escape(v));
+    }
+
+    for (name, &lty) in local_tys {
+        if lty != KirScalar::Ptr || name.starts_with("__mir_rmw_") {
+            continue;
+        }
+        let tn = local_ty_names.get(name).map(String::as_str);
+        if is_rc_buf(tn) {
+            env.local_own_kind
+                .insert(name.clone(), MirOwnKind::CowContainer);
+        } else if let Some(desc) = record_drop_graph.descriptor_for(tn)
+            && rec_has_owned_store.contains(name)
+        {
+            env.local_own_kind.insert(
+                name.clone(),
+                MirOwnKind::OwnedRecord(desc.canonical_name.clone()),
+            );
+        } else if record_drop_graph.is_flat_shell_record(tn) && rec_has_owned_store.contains(name) {
+            env.local_own_kind.insert(
+                name.clone(),
+                MirOwnKind::OwnedRecord(FLAT_SHELL_DROP_KEY.to_string()),
+            );
+        } else if tn.is_some_and(|t| matches!(strip_type_generics(t).as_str(), "Option" | "Result"))
+            && enum_local_has_store.contains(name)
+            && !enum_local_non_fresh_store.contains(name)
+            && !enum_local_live_copy_escapes.contains(name)
+        {
+            env.local_own_kind.insert(
+                name.clone(),
+                MirOwnKind::OwnedRecord(FLAT_SHELL_DROP_KEY.to_string()),
+            );
         }
     }
 
