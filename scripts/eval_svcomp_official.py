@@ -311,9 +311,13 @@ class CTautLowerer:
         self.loops_with_decreases = 0
         self.has_loop = False
         self.has_nondet_in_loop = False
+        self.loop_nondet_oracles: list[tuple[str, int, int]] = []  # (fn_name, lo, hi)
+        self.uses_nd_step = False
+        self.witness_seed_param: str | None = None
         self.has_recursion = False
         self.uses_reach_error = False
         self.user_fns: dict[str, dict[str, Any]] = {}
+        self.global_vars: list[dict[str, Any]] = []
         self.var_types: dict[str, tuple[bool, int]] = {}  # taut_name -> (signed, bits)
         self.var_map: dict[str, str] = {}  # c_id -> taut_name
         self.used_names: set[str] = set()
@@ -440,16 +444,12 @@ class CTautLowerer:
                     spec = (True, 64)
                 else:
                     raise UnsupportedC(f"literal {val} out of {spec}")
-            t = self.fresh_tmp("lit")
-            self.emit(indent, f"let {t} = {val}")
-            return (t, spec)
+            return (str(val), spec)
 
         if kind == "CharacterLiteral":
             spec = self.parse_qual_type(node)
             val = int(node["value"])
-            t = self.fresh_tmp("chr")
-            self.emit(indent, f"let {t} = {val}")
-            return (t, spec)
+            return (str(val), spec)
 
         if kind == "DeclRefExpr":
             ref = node.get("referencedDecl") or {}
@@ -519,6 +519,11 @@ class CTautLowerer:
             if op == "+":
                 return (v, spec)
             if op == "-":
+                if spec[0] and inner.get("kind") == "IntegerLiteral":
+                    neg_val = -int(inner["value"])
+                    lo, hi = c_bounds(True, spec[1])
+                    if lo <= neg_val <= hi:
+                        return (f"({neg_val})", spec)
                 if spec[0]:
                     self.emit(indent, f"let {t} = 0 - {v}")
                     self.emit_overflow_check(indent, t, spec)
@@ -734,12 +739,28 @@ class CTautLowerer:
                 spec = nondet_map[cname]
                 if spec is None:
                     raise UnsupportedC("nondet_ulong LP64")
-                if self.loop_depth > 0:
-                    self.has_nondet_in_loop = True
-                    raise UnsupportedC("nondet inside loop body")
                 if self.current_fn != "main":
                     raise UnsupportedC("nondet inside non-main helper")
                 lo, hi = c_bounds(spec[0], spec[1])
+                if self.loop_depth > 0:
+                    self.has_nondet_in_loop = True
+                    # In termination witness mode, seeded nondet cannot soundly prove non-termination.
+                    if self.mode == "witness" and self.prop == "termination.prp":
+                        raise UnsupportedC("nondet inside loop body")
+                    idx_o = len(self.loop_nondet_oracles)
+                    oname = f"_sv_nd_{idx_o}"
+                    self.loop_nondet_oracles.append((oname, lo, hi))
+                    self.uses_nd_step = True
+                    self.emit(indent, "_nd_step = _nd_step.wrapping_add(1)")
+                    t = self.fresh_tmp("nd")
+                    if self.mode == "proof":
+                        self.emit(indent, f"let {t} = {oname}(_nd_step)")
+                    else:
+                        if self.witness_seed_param is None:
+                            self.witness_seed_param = f"nd_{len(self.nondet_params)}"
+                            self.nondet_params.append((self.witness_seed_param, 0, 1000))
+                        self.emit(indent, f"let {t} = {oname}(_nd_step, {self.witness_seed_param})")
+                    return (t, spec)
                 pname = f"nd_{len(self.nondet_params)}"
                 self.nondet_params.append((pname, lo, hi))
                 return (pname, spec)
@@ -817,7 +838,36 @@ class CTautLowerer:
             return any(self.is_reach_error_stmt(c) for c in (node.get("inner") or []))
         return False
 
+    def is_safe_eager_cond(self, node: dict[str, Any]) -> bool:
+        """True iff evaluating `node` eagerly cannot trap, divide by zero, overflow, or mutate."""
+        cur = self.unwrap_parens_and_bool_casts(node)
+        k = cur.get("kind", "")
+        if k in ("IntegerLiteral", "CharacterLiteral", "DeclRefExpr"):
+            return True
+        if k == "UnaryOperator":
+            return cur.get("opcode") in ("!", "+", "-") and self.is_safe_eager_cond(cur["inner"][0])
+        if k == "BinaryOperator":
+            op = cur.get("opcode", "")
+            if op in ("==", "!=", "<", "<=", ">", ">=", "&&", "||"):
+                return self.is_safe_eager_cond(cur["inner"][0]) and self.is_safe_eager_cond(cur["inner"][1])
+        return False
+
     def lower_cond(self, indent: int, node: dict[str, Any]) -> str:
+        cur = self.unwrap_parens_and_bool_casts(node)
+        k = cur.get("kind", "")
+        if k == "UnaryOperator" and cur.get("opcode") == "!":
+            sub = self.lower_cond(indent, cur["inner"][0])
+            return f"(!({sub}))"
+        if k == "BinaryOperator":
+            op = cur.get("opcode", "")
+            if op in ("==", "!=", "<", "<=", ">", ">="):
+                lv, _ = self.lower_expr(indent, cur["inner"][0])
+                rv, _ = self.lower_expr(indent, cur["inner"][1])
+                return f"({lv} {op} {rv})"
+            if op in ("&&", "||") and self.is_safe_eager_cond(cur["inner"][1]):
+                ls = self.lower_cond(indent, cur["inner"][0])
+                rs = self.lower_cond(indent, cur["inner"][1])
+                return f"({ls} {op} {rs})"
         v, _ = self.lower_expr(indent, node)
         return f"({v} != 0)"
 
@@ -842,8 +892,11 @@ class CTautLowerer:
             for d in node.get("inner") or []:
                 if d.get("kind") != "VarDecl":
                     raise UnsupportedC(f"decl {d.get('kind')}")
-                if d.get("storageClass") in ("static", "extern"):
-                    raise UnsupportedC(f"storageClass {d.get('storageClass')}")
+                sc = d.get("storageClass")
+                if sc == "extern":
+                    raise UnsupportedC("storageClass extern")
+                if sc == "static" and (self.current_fn != "main" or self.loop_depth > 0):
+                    raise UnsupportedC("storageClass static")
                 spec = self.parse_qual_type(d)
                 vname = self.alloc_var(d.get("name", "v"), spec)
                 self.var_map[d["id"]] = vname
@@ -852,6 +905,9 @@ class CTautLowerer:
                     iv, ispec = self.lower_expr(indent, init_nodes[0])
                     iv = self.lower_cast(indent, iv, ispec, spec)
                     self.emit(indent, f"var {vname} Int = {iv}")
+                elif sc == "static":
+                    # C99 §6.7.8/10: static storage duration variables zero-initialize.
+                    self.emit(indent, f"var {vname} Int = 0")
                 else:
                     # Uninitialized local variable: treat as fresh nondet if outside loops
                     if self.loop_depth > 0 or self.current_fn != "main":
@@ -925,25 +981,56 @@ class CTautLowerer:
                 self.lower_stmt(indent + 1, else_n)
             self.emit(indent, "}")
             return
+        if kind == "DoStmt":
+            inner = node.get("inner") or []
+            if len(inner) != 2 or self.loop_depth > 0 or self.stmt_has_break_or_continue(inner[0]):
+                raise UnsupportedC("DoStmt unsupported shape")
+            body_n, cond_n = inner[0], inner[1]
+            # Exact C semantics: execute body once, then loop while cond holds.
+            self.lower_stmt(indent, body_n)
+            synth_while = {"kind": "WhileStmt", "inner": [cond_n, body_n]}
+            self.lower_stmt(indent, synth_while, loop_hint=loop_hint)
+            return
         if kind == "WhileStmt":
             self.has_loop = True
             self.loop_count += 1
             inner = node.get("inner") or []
             cond_n, body_n = inner[0], inner[1]
-            # Support `while (__VERIFIER_nondet_*())` for safety properties (NEVER termination!)
+            # Support `while (__VERIFIER_nondet_*())` (even wrapped in casts/parens) and
+            # `while (pure_cond && __VERIFIER_nondet_*())` for safety properties (NEVER termination!)
             nondet_guard_var: str | None = None
+            unwrapped_cond = self.unwrap_parens_and_bool_casts(cond_n)
             if (
-                cond_n.get("kind") == "CallExpr"
-                and self.prop != "termination.prp"
+                self.prop != "termination.prp"
                 and self.loop_depth == 0
                 and self.current_fn == "main"
-                and (self.extract_callee_name((cond_n.get("inner") or [{}])[0]) or "").startswith("__VERIFIER_nondet_")
+                and self.is_nondet_call_node(unwrapped_cond)
             ):
                 pname = f"nd_{len(self.nondet_params)}"
                 self.nondet_params.append((pname, 0, 2147483647))
                 nondet_guard_var = self.fresh_tmp("it")
                 self.emit(indent, f"var {nondet_guard_var} Int = 0")
                 cond_expr = f"({nondet_guard_var} < {pname})"
+            elif (
+                self.prop != "termination.prp"
+                and self.loop_depth == 0
+                and self.current_fn == "main"
+                and unwrapped_cond.get("kind") == "BinaryOperator"
+                and unwrapped_cond.get("opcode") == "&&"
+                and (
+                    self.is_nondet_call_node(self.unwrap_parens_and_bool_casts(unwrapped_cond["inner"][0]))
+                    or self.is_nondet_call_node(self.unwrap_parens_and_bool_casts(unwrapped_cond["inner"][1]))
+                )
+            ):
+                lhs_u = self.unwrap_parens_and_bool_casts(unwrapped_cond["inner"][0])
+                rhs_u = self.unwrap_parens_and_bool_casts(unwrapped_cond["inner"][1])
+                other_n = rhs_u if self.is_nondet_call_node(lhs_u) else lhs_u
+                other_cond = self.lower_pure_cond(other_n)
+                pname = f"nd_{len(self.nondet_params)}"
+                self.nondet_params.append((pname, 0, 2147483647))
+                nondet_guard_var = self.fresh_tmp("it")
+                self.emit(indent, f"var {nondet_guard_var} Int = 0")
+                cond_expr = f"({other_cond} && ({nondet_guard_var} < {pname}))"
             else:
                 # Only lower while loops whose condition is a pure side-effect-free expression!
                 cond_expr = self.lower_pure_cond(cond_n)
@@ -1134,13 +1221,53 @@ class CTautLowerer:
                 if lb or rb:
                     raise UnsupportedC("bool cmp in pure cond")
                 return (f"({l} {op} {r})", True)
-            if op in ("+", "-"):
+            if op in ("+", "-", "*"):
                 spec = self.parse_qual_type(node)
                 if not spec[0]:
                     raise UnsupportedC("unsigned arith in pure cond")
                 return (f"({l} {op} {r})", False)
             raise UnsupportedC(f"pure cond binop {op}")
         raise UnsupportedC(f"pure cond kind {k}")
+
+    def unwrap_parens_and_bool_casts(self, node: dict[str, Any]) -> dict[str, Any]:
+        cur = node
+        while isinstance(cur, dict):
+            k = cur.get("kind", "")
+            inner = cur.get("inner") or []
+            if k == "ParenExpr" and len(inner) == 1:
+                cur = inner[0]
+                continue
+            if k == "ImplicitCastExpr" and cur.get("castKind") in ("IntegralToBoolean", "NoOp", "IntegralCast", "LValueToRValue") and len(inner) == 1:
+                cur = inner[0]
+                continue
+            break
+        return cur
+
+    def is_nondet_call_node(self, node: dict[str, Any]) -> bool:
+        if node.get("kind") != "CallExpr":
+            return False
+        inner = node.get("inner") or []
+        if not inner:
+            return False
+        cname = self.extract_callee_name(inner[0]) or ""
+        return cname.startswith("__VERIFIER_nondet_")
+
+    def stmt_has_break_or_continue(self, node: dict[str, Any]) -> bool:
+        k = node.get("kind", "")
+        if k in ("BreakStmt", "ContinueStmt"):
+            return True
+        if k in ("WhileStmt", "ForStmt", "DoStmt"):
+            return False
+        return any(self.stmt_has_break_or_continue(c) for c in (node.get("inner") or []) if isinstance(c, dict))
+
+    def collect_decl_ref_ids(self, node: dict[str, Any], out: set[str]) -> None:
+        if node.get("kind") == "DeclRefExpr":
+            cid = (node.get("referencedDecl") or {}).get("id", "")
+            if cid:
+                out.add(cid)
+        for c in node.get("inner") or []:
+            if isinstance(c, dict):
+                self.collect_decl_ref_ids(c, out)
 
     def collect_error_label_ids(self, node: dict[str, Any]) -> None:
         if node.get("kind") == "LabelStmt":
@@ -1157,7 +1284,9 @@ class CTautLowerer:
 
     def lower_program(self, loop_hint: tuple[str, str] | None = None) -> tuple[str, list[tuple[str, int, int]]]:
         top_inner = self.ast.get("inner") or []
-        # Reject any file with non-const global variables (except harmless external decls)
+        # Collect file-scope scalar VarDecls; allow them ONLY when zero helper functions reference them
+        # (so lowering into `main()` preserves 100% exact C99 semantics including zero-initialization).
+        candidate_globals: list[dict[str, Any]] = []
         for n in top_inner:
             if n.get("kind") == "VarDecl":
                 loc = n.get("loc") or {}
@@ -1165,12 +1294,25 @@ class CTautLowerer:
                 if f and ("/usr/" in f or "/Library/" in f or "/opt/homebrew/" in f):
                     continue
                 if n.get("storageClass") != "extern":
-                    raise UnsupportedC("global mutable variable")
+                    candidate_globals.append(n)
             if is_user_decl(n, ""):
                 self.user_fns[n["name"]] = n
 
         if "main" not in self.user_fns:
             raise UnsupportedC("no main()")
+
+        if candidate_globals:
+            global_ids = {g.get("id", "") for g in candidate_globals}
+            helper_refs: set[str] = set()
+            for fname, fdecl in self.user_fns.items():
+                if fname != "main":
+                    self.collect_decl_ref_ids(fdecl, helper_refs)
+            if global_ids & helper_refs:
+                raise UnsupportedC("global mutable variable")
+            # Validate every global has a supported scalar integer type
+            for g in candidate_globals:
+                self.parse_qual_type(g)
+            self.global_vars = candidate_globals
 
         # Collect ERROR label ids across user functions
         for fn in self.user_fns.values():
@@ -1192,14 +1334,51 @@ class CTautLowerer:
         self.var_types = {}
         self.used_names = set()
         self.nondet_params = []
+        self.loop_nondet_oracles = []
+        self.uses_nd_step = False
+        self.witness_seed_param = None
         self.lines = []
         if self.mode == "witness":
             self.emit(1, "var _step_guard Int = 0")
+        # Initialize main-only file-scope scalar globals (C99 §6.7.8/10 zero-init when no initializer)
+        for g in self.global_vars:
+            gspec = self.parse_qual_type(g)
+            vname = self.alloc_var(g.get("name", "g"), gspec)
+            self.var_map[g["id"]] = vname
+            g_inits = g.get("inner") or []
+            if g_inits:
+                iv, ispec = self.lower_expr(1, g_inits[0])
+                iv = self.lower_cast(1, iv, ispec, gspec)
+                self.emit(1, f"var {vname} Int = {iv}")
+            else:
+                self.emit(1, f"var {vname} Int = 0")
         self.lower_stmt(1, main_body, loop_hint=loop_hint)
+        if self.uses_nd_step:
+            self.lines.insert(0, "    var _nd_step Int = 0")
         self.emit(1, "0")
 
         # Assemble Taut source
         out: list[str] = []
+        if self.mode == "proof" and self.loop_nondet_oracles:
+            out.append("import std.verify")
+            out.append("")
+        for oname, lo, hi in self.loop_nondet_oracles:
+            if self.mode == "proof":
+                out.append("@verify.opaque")
+                out.append(f"pure fn {oname}(step Int) Int")
+                out.append(f"    ensures {lo} <= result && result <= {hi}")
+                out.append("{ 0 }")
+                out.append("")
+            else:
+                span = min(hi - lo + 1, 256)
+                mid = 0 if (lo <= 0 <= hi) else lo
+                base_lo = max(lo, mid - span // 2)
+                base_span = max(1, min(hi - base_lo + 1, span))
+                out.append(f"fn {oname}(step Int, seed Int) Int {{")
+                out.append(f"    let h = ((seed * 31 + step * 17) % {base_span} + {base_span}) % {base_span}")
+                out.append(f"    {base_lo} + h")
+                out.append("}")
+                out.append("")
         for hb in helper_blocks:
             out.append(hb)
             out.append("")
@@ -1288,14 +1467,19 @@ def extract_loop_hints(taut_src: str, prop: str) -> list[tuple[str, str]]:
         else:
             hints.append(("", f"if {a} >= {b} {{ {a} - {b} + 1 }} else {{ 0 }}"))
             hints.append((f"{b} <= {a} + 1", f"{a} - {b} + 1"))
-    if prop == "termination.prp" and len(vars_found) <= 3:
-        for v in vars_found[:3]:
+    if prop == "termination.prp" and len(vars_found) <= 4:
+        # Filter out synthetic helper counters
+        real_vars = [v for v in vars_found if not v.startswith(("_nd_", "_it_", "_step_"))][:4]
+        for v in real_vars[:3]:
             hints.append(("", f"if {v} >= 0 {{ {v} }} else {{ 0 - {v} }}"))
-        if len(vars_found) >= 2:
-            a, b = vars_found[0], vars_found[1]
+            hints.append(("", f"if {v} >= 0 {{ {v} + 1 }} else {{ 0 }}"))
+        if len(real_vars) >= 2:
+            a, b = real_vars[0], real_vars[1]
             hints.append(("", f"if {a} + {b} >= 0 {{ {a} + {b} }} else {{ 0 }}"))
             hints.append(("", f"if {a} - {b} >= 0 {{ {a} - {b} }} else {{ 0 }}"))
             hints.append(("", f"if {b} - {a} >= 0 {{ {b} - {a} }} else {{ 0 }}"))
+            hints.append(("", f"if 2 * {a} + {b} >= 0 {{ 2 * {a} + {b} }} else {{ 0 }}"))
+            hints.append(("", f"if {a} + 2 * {b} >= 0 {{ {a} + 2 * {b} }} else {{ 0 }}"))
     # Deduplicate preserving order
     seen: set[tuple[str, str]] = set()
     uniq: list[tuple[str, str]] = []
@@ -1303,7 +1487,7 @@ def extract_loop_hints(taut_src: str, prop: str) -> list[tuple[str, str]]:
         if h not in seen:
             seen.add(h)
             uniq.append(h)
-    return uniq[:6]
+    return uniq[:10] if prop == "termination.prp" else uniq[:5]
 
 
 def parse_z3_counterexample(output: str, params: list[tuple[str, int, int]]) -> list[int] | None:

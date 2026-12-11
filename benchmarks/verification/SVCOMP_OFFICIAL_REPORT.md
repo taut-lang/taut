@@ -11,20 +11,20 @@
 | **Audited Permissive Directories** | **29** (Apache-2.0 / BSD only, 0 GPL) | 100% permissive |
 | **Official `.yml` Benchmark Tasks Scanned** | **2027** | >= 1,000 official tasks |
 | **Official `(Task, Property)` Obligations Evaluated** | **2434** | `unreach-call` / `no-overflow` / `termination` |
-| **Decided Tasks (`TRUE` + `FALSE`)** | **197** (57 Correct True + 140 Correct False) | Sound decisions |
-| **Honest Fail-Closed `UNKNOWN`** | **2237** | Unsupported C constructs / unannotated loops |
+| **Decided Tasks (`TRUE` + `FALSE`)** | **256** (104 Correct True + 152 Correct False) | Sound decisions |
+| **Honest Fail-Closed `UNKNOWN`** | **2178** | Unsupported C constructs / unannotated loops |
 | **`Wrong True` (Soundness Escapes, -32 each)** | **0** | **HARD GATE: MUST == 0** |
 | **`Wrong False` (False Rejections, -16 each)** | **0** | **MUST == 0** |
-| **Official SV-COMP Score** | **+254** (Precision: **100.00%**) | Positive & 100% sound |
-| **Total Wall-Clock Time** | **17.7 s** | Parallel 8-worker run |
+| **Official SV-COMP Score** | **+360** (Precision: **100.00%**) | Positive & 100% sound |
+| **Total Wall-Clock Time** | **73.2 s** | Parallel 8-worker run |
 
 ## Per-Property Breakdown
 
 | Property | Obligations | Correct True (+2) | Correct False (+1) | Unknown (0) | Wrong True (-32) | Wrong False (-16) | SV-COMP Score |
 |---|---:|---:|---:|---:|---:|---:|---:|
-| `no-overflow.prp` | 417 | 32 | 67 | 318 | 0 | 0 | +131 |
-| `termination.prp` | 466 | 20 | 31 | 415 | 0 | 0 | +71 |
-| `unreach-call.prp` | 1551 | 5 | 42 | 1504 | 0 | 0 | +52 |
+| `no-overflow.prp` | 417 | 60 | 76 | 281 | 0 | 0 | +196 |
+| `termination.prp` | 466 | 30 | 31 | 405 | 0 | 0 | +91 |
+| `unreach-call.prp` | 1551 | 14 | 45 | 1492 | 0 | 0 | +73 |
 
 ## Per-Directory Breakdown (29 Audited Apache-2.0 / BSD Directories)
 
@@ -37,25 +37,25 @@
 | `array-patterns` | `Apache-2.0` | 30 | 0 | 0 | 30 | 0 | 0 | +0 |
 | `array-tiling` | `Apache-2.0` | 29 | 0 | 0 | 29 | 0 | 0 | +0 |
 | `bitvector-loops` | `BSD-2` | 4 | 0 | 1 | 3 | 0 | 0 | +1 |
-| `bitvector-regression` | `Apache-2.0` | 20 | 7 | 3 | 10 | 0 | 0 | +17 |
+| `bitvector-regression` | `Apache-2.0` | 20 | 9 | 3 | 8 | 0 | 0 | +21 |
 | `floats-cbmc-regression` | `BSD-4-CBMC` | 47 | 0 | 0 | 47 | 0 | 0 | +0 |
 | `floats-esbmc-regression` | `Apache-2.0` | 44 | 0 | 0 | 44 | 0 | 0 | +0 |
 | `heap-data` | `BSD-4-CBMC` | 10 | 0 | 0 | 10 | 0 | 0 | +0 |
 | `list-simple` | `Apache-2.0` | 40 | 0 | 0 | 40 | 0 | 0 | +0 |
-| `loop-acceleration` | `BSD-2` | 61 | 3 | 4 | 54 | 0 | 0 | +10 |
+| `loop-acceleration` | `BSD-2` | 61 | 5 | 4 | 52 | 0 | 0 | +14 |
 | `loop-crafted` | `Apache-2.0` | 16 | 0 | 0 | 16 | 0 | 0 | +0 |
 | `loop-industry-pattern` | `Apache-2.0` | 18 | 0 | 0 | 18 | 0 | 0 | +0 |
-| `loop-invariants` | `Apache-2.0` | 27 | 0 | 0 | 27 | 0 | 0 | +0 |
-| `loop-lit` | `Apache-2.0` | 37 | 0 | 0 | 37 | 0 | 0 | +0 |
-| `loop-new` | `Apache-2.0` | 19 | 2 | 0 | 17 | 0 | 0 | +4 |
+| `loop-invariants` | `Apache-2.0` | 27 | 4 | 1 | 22 | 0 | 0 | +9 |
+| `loop-lit` | `Apache-2.0` | 37 | 5 | 1 | 31 | 0 | 0 | +11 |
+| `loop-new` | `Apache-2.0` | 19 | 4 | 0 | 15 | 0 | 0 | +8 |
 | `loop-simple` | `Apache-2.0` | 16 | 3 | 1 | 12 | 0 | 0 | +7 |
-| `loops-crafted-1` | `Apache-2.0` | 52 | 0 | 0 | 52 | 0 | 0 | +0 |
+| `loops-crafted-1` | `Apache-2.0` | 52 | 1 | 1 | 50 | 0 | 0 | +3 |
 | `pthread` | `Apache-2.0` | 38 | 0 | 0 | 38 | 0 | 0 | +0 |
 | `pthread-lit` | `Apache-2.0` | 11 | 0 | 0 | 11 | 0 | 0 | +0 |
 | `pthread-wmm` | `BSD-4-CBMC` | 898 | 0 | 0 | 898 | 0 | 0 | +0 |
-| `recursive` | `BSD-3` | 71 | 0 | 4 | 67 | 0 | 0 | +4 |
+| `recursive` | `BSD-3` | 71 | 1 | 4 | 66 | 0 | 0 | +6 |
 | `recursive-simple` | `Apache-2.0` | 151 | 10 | 30 | 111 | 0 | 0 | +50 |
 | `signedintegeroverflow-regression` | `BSD-3` | 20 | 10 | 10 | 0 | 0 | 0 | +30 |
-| `termination-crafted` | `BSD-3` | 149 | 1 | 25 | 123 | 0 | 0 | +27 |
-| `termination-crafted-lit` | `BSD-3` | 225 | 5 | 37 | 183 | 0 | 0 | +47 |
-| `termination-restricted-15` | `BSD-3` | 205 | 16 | 25 | 164 | 0 | 0 | +57 |
+| `termination-crafted` | `BSD-3` | 149 | 5 | 29 | 115 | 0 | 0 | +39 |
+| `termination-crafted-lit` | `BSD-3` | 225 | 14 | 42 | 169 | 0 | 0 | +70 |
+| `termination-restricted-15` | `BSD-3` | 205 | 33 | 25 | 147 | 0 | 0 | +91 |

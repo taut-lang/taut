@@ -1022,6 +1022,11 @@ impl CheckerCtx {
                     } else {
                         Vec::new()
                     };
+                    if invariants.is_empty() && cond_muts.is_empty() {
+                        auto_invariants.extend(self.synthesize_houdini_loop_invariants(
+                            cur_fn, cond, body, &mutated, env, smt_int_vars, smt_premises, &auto_invariants, var_types,
+                        ));
+                    }
                     let mono_len_invs = self.synthesize_monotonic_list_len_invariants(
                         Some(cond),
                         body,

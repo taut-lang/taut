@@ -21,6 +21,7 @@ mod helpers;
 mod helpers_idents;
 mod helpers_loops;
 mod helpers_loops_analysis;
+mod helpers_loops_houdini;
 mod layer3;
 mod modifies;
 mod overload;

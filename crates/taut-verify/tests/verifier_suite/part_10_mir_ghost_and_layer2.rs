@@ -864,3 +864,128 @@ pub fn double_consumed_token(sku Int, qty Int) {
             rep_double.diagnostics
         );
     }
+
+    #[test]
+    fn d45_houdini_compiler_native_inductive_loop_invariants_positive_and_fail_closed() {
+        // 1. Positive: 5 classic zero-annotation multi-variable / branching / piecewise loops
+        //    (`cggmp2005`, `gsv2008`, `jm2006`, `bhmr2007`, `gj2007`) proved purely by Houdini!
+        let ok_src = r#"
+import std.verify
+
+@verify.opaque
+pure fn oracle(step Int) Int { step }
+
+pub pure fn cggmp2005() Int {
+    var i Int = 1
+    var j Int = 10
+    while j >= i {
+        i = i + 2
+        j = j - 1
+    }
+    ghost { assert j == 6 }
+    j
+}
+
+pub pure fn gsv2008(y0 Int) Int
+    requires -1000 <= y0 && y0 <= 1000
+{
+    var x Int = -50
+    var y Int = y0
+    while x < 0 {
+        x = x + y
+        y = y + 1
+    }
+    ghost { assert y > 0 }
+    y
+}
+
+pub pure fn jm2006(i Int, j Int) Int
+    requires 0 <= i && i <= 1000 && 0 <= j && j <= 1000
+{
+    var x Int = i
+    var y Int = j
+    while x != 0 {
+        x = x - 1
+        y = y - 1
+    }
+    if i == j {
+        ghost { assert y == 0 }
+    }
+    y
+}
+
+pub pure fn bhmr2007(n Int) Int
+    requires 0 <= n && n <= 1000
+{
+    var i Int = 0
+    var a Int = 0
+    var b Int = 0
+    while i < n {
+        if oracle(i) != 0 {
+            a = a + 1
+            b = b + 2
+        } else {
+            a = a + 2
+            b = b + 1
+        }
+        i = i + 1
+    }
+    ghost { assert a + b == 3 * n }
+    a + b
+}
+
+pub pure fn gj2007() Int {
+    var x Int = 0
+    var y Int = 50
+    while x < 100 {
+        if x < 50 {
+            x = x + 1
+        } else {
+            x = x + 1
+            y = y + 1
+        }
+    }
+    ghost { assert y == 100 }
+    y
+}
+"#;
+        let prog_ok = parse(ok_src).expect("parse houdini ok");
+        let rep_ok = check_program(&prog_ok);
+        assert!(
+            rep_ok.ok,
+            "Houdini should prove all 5 classic unannotated loops, got: {:?}",
+            rep_ok.diagnostics
+        );
+
+        // 2. Negative (Fail-Closed Soundness): false post-loop assertion & circular inside-loop assert MUST FAIL!
+        let bad_post = r#"
+pub pure fn cggmp2005_bug() Int {
+    var i Int = 1
+    var j Int = 10
+    while j >= i {
+        i = i + 2
+        j = j - 1
+    }
+    ghost { assert j == 5 }
+    j
+}
+"#;
+        let rep_bad1 = check_program(&parse(bad_post).expect("parse bad1"));
+        assert!(!rep_bad1.ok, "Houdini MUST reject false post-loop assertion j == 5");
+
+        let bad_circular = r#"
+pub pure fn circular_assert_must_fail(n Int) Int
+    requires 0 <= n && n <= 100
+{
+    var i Int = 0
+    var x Int = 0
+    while i < n {
+        ghost { assert x == 42 }
+        i = i + 1
+    }
+    x
+}
+"#;
+        let rep_bad2 = check_program(&parse(bad_circular).expect("parse bad2"));
+        assert!(!rep_bad2.ok, "Houdini MUST never circularly assume in-loop assert");
+    }

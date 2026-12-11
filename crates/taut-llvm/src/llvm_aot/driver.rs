@@ -539,20 +539,40 @@ pub fn compile_with_options(
         && !is_cross_os_bundle;
     let use_pure_taut_pal = use_pure_taut_core && (uses_sys_core || uses_os || uses_net);
     let use_pure_taut_sync = use_pure_taut_core && uses_sync;
-    let mut pure_taut_rt_irs: Vec<(&'static str, &'static str)> = Vec::new();
+    let include_core_simd = is_lib_export
+        || ir_units
+            .iter()
+            .any(|(_, u)| u.contains("@taut_simd_") || u.contains("simd_"));
+    let mut pure_taut_rt_irs: Vec<(String, std::borrow::Cow<'static, str>)> = Vec::new();
     if use_pure_taut_core {
-        pure_taut_rt_irs.push(("core_abi", taut_rt_src::RT_CORE_ABI_LLVM_IR_SRC));
+        for (chunk_tag, chunk_ir) in
+            rt_parallel::split_pure_rt_core_ir(taut_rt_src::RT_CORE_ABI_LLVM_IR_SRC, include_core_simd)
+        {
+            pure_taut_rt_irs.push((chunk_tag, std::borrow::Cow::Owned(chunk_ir)));
+        }
     }
     if use_pure_taut_sync {
-        pure_taut_rt_irs.push(("sync_abi", taut_rt_src::RT_SYNC_ABI_LLVM_IR_SRC));
+        pure_taut_rt_irs.push((
+            "sync_abi".to_string(),
+            std::borrow::Cow::Borrowed(taut_rt_src::RT_SYNC_ABI_LLVM_IR_SRC),
+        ));
     }
     if use_pure_taut_pal {
         if apple_target {
-            pure_taut_rt_irs.push(("pal_darwin", taut_rt_src::RT_PAL_DARWIN_LLVM_IR_SRC));
+            pure_taut_rt_irs.push((
+                "pal_darwin".to_string(),
+                std::borrow::Cow::Borrowed(taut_rt_src::RT_PAL_DARWIN_LLVM_IR_SRC),
+            ));
         } else if windows_target {
-            pure_taut_rt_irs.push(("pal_windows", taut_rt_src::RT_PAL_WINDOWS_LLVM_IR_SRC));
+            pure_taut_rt_irs.push((
+                "pal_windows".to_string(),
+                std::borrow::Cow::Borrowed(taut_rt_src::RT_PAL_WINDOWS_LLVM_IR_SRC),
+            ));
         } else {
-            pure_taut_rt_irs.push(("pal_linux", taut_rt_src::RT_PAL_LINUX_LLVM_IR_SRC));
+            pure_taut_rt_irs.push((
+                "pal_linux".to_string(),
+                std::borrow::Cow::Borrowed(taut_rt_src::RT_PAL_LINUX_LLVM_IR_SRC),
+            ));
         }
     }
 
@@ -722,78 +742,27 @@ pub fn compile_with_options(
             .is_some_and(|e| e == "m" || e == "mm")
     });
 
-    let has_thin_lto_linker = if cfg!(target_os = "macos") {
-        // Probe once whether the active host `clang` + linker pair can actually link multi-TU
-        // ThinLTO bitcode (`.c` + `.ll` compiled at `-O3 -flto=thin` and linked together).
-        // Apple Clang + ld64 succeeds; Homebrew LLVM 22+ paired with Apple ld64 fails on
-        // summary version 14 vs [1-12], and ld64.lld 23.x can SIGBUS/Bus error 10 — in both
-        // cases we gracefully fall back to native `-O3` objects + Apple ld64!
-        static MACOS_THIN_LTO_OK: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-        let probe_ok = *MACOS_THIN_LTO_OK.get_or_init(|| {
-            let pid = std::process::id();
-            let tc = std::env::temp_dir().join(format!("taut_lto_probe_{}.c", pid));
-            let tco = std::env::temp_dir().join(format!("taut_lto_probe_{}_c.o", pid));
-            let tll = std::env::temp_dir().join(format!("taut_lto_probe_{}.ll", pid));
-            let tlo = std::env::temp_dir().join(format!("taut_lto_probe_{}_ll.o", pid));
-            let to = std::env::temp_dir().join(format!("taut_lto_probe_{}.out", pid));
-            let ok = fs::write(&tc, "extern long taut_p(void); int main(void){return (int)taut_p();}\n").is_ok()
-                && fs::write(&tll, "define i64 @taut_p() { ret i64 0 }\n").is_ok()
-                && Command::new("clang")
-                    .args(["-O3", "-flto=thin", "-c"])
-                    .arg(&tc)
-                    .arg("-o")
-                    .arg(&tco)
-                    .output()
-                    .is_ok_and(|o| o.status.success())
-                && Command::new("clang")
-                    .args(["-O3", "-flto=thin", "-Wno-override-module", "-c"])
-                    .arg(&tll)
-                    .arg("-o")
-                    .arg(&tlo)
-                    .output()
-                    .is_ok_and(|o| o.status.success())
-                && Command::new("clang")
-                    .args(["-O3", "-flto=thin"])
-                    .arg(&tco)
-                    .arg(&tlo)
-                    .arg("-o")
-                    .arg(&to)
-                    .output()
-                    .is_ok_and(|o| o.status.success());
-            let _ = fs::remove_file(&tc);
-            let _ = fs::remove_file(&tco);
-            let _ = fs::remove_file(&tll);
-            let _ = fs::remove_file(&tlo);
-            let _ = fs::remove_file(&to);
-            ok
-        });
-        // Never enable ThinLTO with ld64.lld on macOS (known ld64.lld 23.x SIGBUS on Mach-O ThinLTO).
-        let is_lld_override = opts
-            .linker
-            .as_deref()
-            .is_some_and(|l| l.contains("lld"));
-        probe_ok && !is_lld_override
-    } else {
-        !windows_target
-            && Command::new("ld.lld")
-                .arg("--version")
-                .output()
-                .is_ok_and(|o| o.status.success())
-    };
-    let use_thin_lto = opts.output_kind == OutputKind::Executable
+    if let Some(cd) = &cache_dir {
+        let _ = fs::create_dir_all(cd);
+    }
+    let clang_ver_sig = host_clang_version_sig();
+    let wants_thin_lto = opts.output_kind == OutputKind::Executable
         && (opt_flag == "-O3" || opts.optimize_size)
         && !opts.debug_info
         && sanitize_mode.is_none()
         && opts.target_triple.is_none()
-        && !has_objc_sources
-        && has_thin_lto_linker;
+        && !has_objc_sources;
+    let use_thin_lto = wants_thin_lto
+        && rt_parallel::host_supports_thin_lto(
+            clang_ver_sig,
+            opts.linker.as_deref(),
+            windows_target,
+            cache_dir.as_ref(),
+        );
 
-    if let Some(cd) = &cache_dir {
-        let _ = fs::create_dir_all(cd);
-    }
     let flags_sig = format!(
         "cc={}|opt={}|dbg={}|lto={}|gc={}|san={}|triple={}|args={}|sysroot={}",
-        host_clang_version_sig(),
+        clang_ver_sig,
         opt_flag,
         opts.debug_info,
         use_thin_lto,
@@ -911,10 +880,10 @@ pub fn compile_with_options(
                         String::from_utf8_lossy(&o2.stderr)
                     ));
                 }
-                for &(rt_tag, rt_ir) in &pure_taut_rt_irs {
+                for (rt_tag, rt_ir) in &pure_taut_rt_irs {
                     let tmp_pal_ll = std::env::temp_dir().join(format!("taut_rtpure_{}_{}_{}.ll", rt_tag, pid, seq));
                     let tmp_pal_o = std::env::temp_dir().join(format!("taut_rtpure_{}_{}_{}.o", rt_tag, pid, seq));
-                    fs::write(&tmp_pal_ll, rt_ir).map_err(|e| e.to_string())?;
+                    fs::write(&tmp_pal_ll, rt_ir.as_ref()).map_err(|e| e.to_string())?;
                     let mut cp = Command::new("clang");
                     cp.arg(opt_flag).arg("-c").arg("-Wno-override-module");
                     if !windows_target && !is_freestanding {
@@ -1138,8 +1107,47 @@ pub fn compile_with_options(
                     })
                     .collect();
 
-                // Single parallel compilation scope for `rt.c` + verified `rt_core.ll` (ThinLTO) + pure-Taut `rt_core_abi.ll`/`rt_pal_*.ll` + all IR units + all companion C/ObjC sources!
+                // Edit-1L Single-Invocation `clang` Fast Path:
+                // When building a 1-unit executable without ThinLTO and ALL runtime `.o` objects
+                // are already warm in disk cache, skip spawning a separate `clang -c unit.ll`
+                // process and feed `unit.ll` straight into the single link `clang` invocation
+                // (saves ~120-140ms of redundant clang process startup on every Edit-1L!).
                 let use_rt_core_lto = use_thin_lto && !use_tiny_scalar_rt && !is_freestanding;
+                let direct_link_single_ir = ir_units.len() == 1
+                    && !use_thin_lto
+                    && !emit_obj_only
+                    && opts.output_kind == OutputKind::Executable
+                    && !is_freestanding
+                    && all_c_sources.is_empty()
+                    && cache_dir.as_ref().is_some_and(|cd| {
+                        let rt_key = sha256_hex_parts(&[
+                            b"rt-v4",
+                            if use_rt_core_lto { b"rtcore-lto" } else { b"rtcore-h" },
+                            rt_c.as_bytes(),
+                            flags_sig.as_bytes(),
+                        ]);
+                        let rt_ok = cd
+                            .join(format!(
+                                "rt_f{:03x}_{}__{}.o",
+                                rt_feat_mask,
+                                flags_tag,
+                                &rt_key[..24]
+                            ))
+                            .is_file();
+                        rt_ok
+                            && pure_taut_rt_irs.iter().all(|(tag, ir_s)| {
+                                rt_parallel::pure_taut_rt_chunk_cache_path(
+                                    cd,
+                                    tag,
+                                    ir_s.as_ref(),
+                                    &flags_sig,
+                                    &flags_tag,
+                                )
+                                .is_file()
+                            })
+                    });
+
+                // Single parallel compilation scope for `rt.c` + verified `rt_core.ll` (ThinLTO) + parallel pure-Taut `core_{a,b,c,d,simd}`/`sync_abi`/`pal_*` + all IR units + all companion C/ObjC sources!
                 let (rt_res, rt_core_res, rt_pure_results, ir_results, c_results): (
                     (PathBuf, bool, bool),
                     Option<Result<(PathBuf, bool, bool), String>>,
@@ -1311,92 +1319,25 @@ pub fn compile_with_options(
                     });
 
                     let mut rt_pure_handles = Vec::with_capacity(pure_taut_rt_irs.len());
-                    for &(rt_tag, rt_ir) in &pure_taut_rt_irs {
+                    for (rt_tag, rt_ir) in &pure_taut_rt_irs {
+                        let rt_tag = rt_tag.as_str();
+                        let rt_ir = rt_ir.as_ref();
                         rt_pure_handles.push(s.spawn(move || -> Result<(PathBuf, bool, bool), String> {
-                            let pkey = sha256_hex_parts(&[
-                                b"rtpure-ll-v1",
-                                rt_tag.as_bytes(),
-                                rt_ir.as_bytes(),
-                                flags_sig_ref.as_bytes(),
-                            ]);
-                            if let Some(cd) = cache_dir_ref {
-                                let cached_o = cd.join(format!(
-                                    "rtpure_{}_{}__{}.o",
-                                    rt_tag,
-                                    flags_tag_ref,
-                                    &pkey[..24]
-                                ));
-                                if cached_o.is_file() {
-                                    taut_syntax::cache::touch_if_stale(&cached_o);
-                                    return Ok((cached_o, true, false));
-                                }
-                                let tmp_ll_p = cd.join(format!("rtpure_{}_tmp_{}_{}.ll", rt_tag, pid, seq));
-                                let tmp_o_p = cd.join(format!("rtpure_{}_tmp_{}_{}.o", rt_tag, pid, seq));
-                                fs::write(&tmp_ll_p, rt_ir).map_err(|e| e.to_string())?;
-                                let mut cu = Command::new("clang");
-                                cu.arg(opt_flag).arg("-c").arg("-Wno-override-module");
-                                if use_thin_lto {
-                                    cu.arg("-flto=thin");
-                                }
-                                if use_gc_sections {
-                                    cu.args(["-ffunction-sections", "-fdata-sections"]);
-                                }
-                                for ta in target_args_ref {
-                                    cu.arg(ta);
-                                }
-                                if let Some(sr) = sysroot_ref {
-                                    cu.arg("--sysroot").arg(sr);
-                                }
-                                if debug_info {
-                                    cu.arg("-g");
-                                }
-                                cu.args([tmp_ll_p.to_str().unwrap(), "-o", tmp_o_p.to_str().unwrap()]);
-                                let ou = cu.output().map_err(|e| format!("failed to invoke LLVM clang -c (rt_{}): {}", rt_tag, e))?;
-                                let _ = fs::remove_file(&tmp_ll_p);
-                                if !ou.status.success() {
-                                    let _ = fs::remove_file(&tmp_o_p);
-                                    return Err(format!(
-                                        "LLVM clang -c (pure-Taut RT {}) failed:\n{}",
-                                        rt_tag,
-                                        String::from_utf8_lossy(&ou.stderr)
-                                    ));
-                                }
-                                let _ = fs::rename(&tmp_o_p, &cached_o);
-                                Ok((cached_o, false, false))
-                            } else {
-                                let tmp_ll_p = std::env::temp_dir().join(format!("taut_rtpure_{}_{}_{}.ll", rt_tag, pid, seq));
-                                let tmp_o_p = std::env::temp_dir().join(format!("taut_rtpure_{}_{}_{}.o", rt_tag, pid, seq));
-                                fs::write(&tmp_ll_p, rt_ir).map_err(|e| e.to_string())?;
-                                let mut cu = Command::new("clang");
-                                cu.arg(opt_flag).arg("-c").arg("-Wno-override-module");
-                                if use_thin_lto {
-                                    cu.arg("-flto=thin");
-                                }
-                                if use_gc_sections {
-                                    cu.args(["-ffunction-sections", "-fdata-sections"]);
-                                }
-                                for ta in target_args_ref {
-                                    cu.arg(ta);
-                                }
-                                if let Some(sr) = sysroot_ref {
-                                    cu.arg("--sysroot").arg(sr);
-                                }
-                                if debug_info {
-                                    cu.arg("-g");
-                                }
-                                cu.args([tmp_ll_p.to_str().unwrap(), "-o", tmp_o_p.to_str().unwrap()]);
-                                let ou = cu.output().map_err(|e| format!("failed to invoke LLVM clang -c (rt_{}): {}", rt_tag, e))?;
-                                let _ = fs::remove_file(&tmp_ll_p);
-                                if !ou.status.success() {
-                                    let _ = fs::remove_file(&tmp_o_p);
-                                    return Err(format!(
-                                        "LLVM clang -c (pure-Taut RT {}) failed:\n{}",
-                                        rt_tag,
-                                        String::from_utf8_lossy(&ou.stderr)
-                                    ));
-                                }
-                                Ok((tmp_o_p, false, true))
-                            }
+                            rt_parallel::compile_pure_taut_rt_chunk_obj(
+                                rt_tag,
+                                rt_ir,
+                                opt_flag,
+                                use_thin_lto,
+                                use_gc_sections,
+                                target_args_ref,
+                                sysroot_ref,
+                                debug_info,
+                                cache_dir_ref,
+                                flags_sig_ref,
+                                flags_tag_ref,
+                                pid,
+                                seq,
+                            )
                         }));
                     }
 
@@ -1422,6 +1363,11 @@ pub fn compile_with_options(
                                 if cached_o.is_file() {
                                     taut_syntax::cache::touch_if_stale(&cached_o);
                                     return Ok((cached_o, true, false));
+                                }
+                                if direct_link_single_ir {
+                                    let tmp_u_ll = std::env::temp_dir().join(format!("taut_direct_{}_{}.ll", pid, seq));
+                                    fs::write(&tmp_u_ll, unit_ir).map_err(|e| e.to_string())?;
+                                    return Ok((tmp_u_ll, false, true));
                                 }
                                 let tmp_u_ll = cd.join(format!("unit_tmp_{}_{}_{}.ll", pid, seq, u_idx));
                                 let tmp_u_o = cd.join(format!("unit_tmp_{}_{}_{}.o", pid, seq, u_idx));
@@ -1752,9 +1698,9 @@ pub fn compile_with_options(
                         tmp_ll.to_str().unwrap(),
                         rt_input_path.to_str().unwrap(),
                     ]);
-                    for &(rt_tag, rt_ir) in &pure_taut_rt_irs {
+                    for (rt_tag, rt_ir) in &pure_taut_rt_irs {
                         let tmp_pal_ll = std::env::temp_dir().join(format!("taut_rtpure_direct_{}_{}_{}.ll", rt_tag, pid, seq));
-                        fs::write(&tmp_pal_ll, rt_ir).map_err(|e| e.to_string())?;
+                        fs::write(&tmp_pal_ll, rt_ir.as_ref()).map_err(|e| e.to_string())?;
                         cmd.arg(tmp_pal_ll.to_str().unwrap());
                         temp_objs_to_clean.push(tmp_pal_ll);
                     }

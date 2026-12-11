@@ -20780,7 +20780,7 @@ then_25:
   store i64 %t171, ptr %v_int_part_16
   %t172 = load i64, ptr %v_scale_18
   %t173 = load i64, ptr %v_frac_scaled_20
-  %t174 = sub i64 %t173, %t172
+  %t174 = sub nsw i64 %t173, %t172
   store i64 %t174, ptr %v_frac_scaled_20
   store i64 0, ptr %ifres_21
   br label %endif_27

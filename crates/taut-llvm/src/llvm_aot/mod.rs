@@ -665,6 +665,7 @@ mod fn_gen_simd;
 mod ir_module;
 mod mir_lower;
 mod mir_lower_emit;
+mod rt_parallel;
 mod stmts;
 mod stmts_assign;
 
