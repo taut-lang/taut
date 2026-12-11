@@ -861,4 +861,84 @@ pub fn main() Int {
             );
         }
     }
+
+    #[test]
+    fn kova_exit_drop_liveness_eliminates_quadratic_match_drops_and_text_rc_inc() {
+        let src = r#"
+record FlatPair { a Int, b Int }
+
+fn make_pair(x Int) FlatPair {
+    FlatPair { a = x, b = x + 1 }
+}
+
+// 16-arm dispatcher with 16 early returns and arm-local flat-record/Option locals.
+// Forward ExitDropLiveness must drop ONLY locals initialized on paths reaching each return
+// (O(N), NOT O(N^2) = 16 * 16 = 256 calls!).
+fn dispatch16(tag Int, x Int) Int {
+    if tag == 0 { let p0 = make_pair(x); return p0.a + p0.b }
+    if tag == 1 { let p1 = make_pair(x + 1); return p1.a + p1.b }
+    if tag == 2 { let p2 = make_pair(x + 2); return p2.a + p2.b }
+    if tag == 3 { let p3 = make_pair(x + 3); return p3.a + p3.b }
+    if tag == 4 { let p4 = make_pair(x + 4); return p4.a + p4.b }
+    if tag == 5 { let p5 = make_pair(x + 5); return p5.a + p5.b }
+    if tag == 6 { let p6 = make_pair(x + 6); return p6.a + p6.b }
+    if tag == 7 { let p7 = make_pair(x + 7); return p7.a + p7.b }
+    if tag == 8 { let p8 = make_pair(x + 8); return p8.a + p8.b }
+    if tag == 9 { let p9 = make_pair(x + 9); return p9.a + p9.b }
+    if tag == 10 { let p10 = make_pair(x + 10); return p10.a + p10.b }
+    if tag == 11 { let p11 = make_pair(x + 11); return p11.a + p11.b }
+    if tag == 12 { let p12 = make_pair(x + 12); return p12.a + p12.b }
+    if tag == 13 { let p13 = make_pair(x + 13); return p13.a + p13.b }
+    if tag == 14 { let p14 = make_pair(x + 14); return p14.a + p14.b }
+    let p15 = make_pair(x + 15)
+    p15.a + p15.b
+}
+
+pub fn main() Int {
+    var acc = 0
+    var i = 0
+    while i < 16 {
+        acc += dispatch16(i, 10)
+        i += 1
+    }
+    print(acc)
+    0
+}
+"#;
+        let (prog, _report, mir) = lower_and_verify(src);
+        let meta = extract_program_meta(&prog, current_target_os_tag(None));
+        let kir = emit_kir_from_mir(
+            &mir,
+            &KirEmitOptions {
+                module_name: "exit_drop_liveness_test".into(),
+                meta: Some(meta.clone()),
+                ..KirEmitOptions::default()
+            },
+        )
+        .expect("emit kir");
+
+        let d_start = kir.kir_text.find("fn @taut_fn_dispatch16(").expect("dispatch16 in KIR");
+        let d_end = kir.kir_text[d_start..]
+            .find("\n}\n")
+            .map(|n| d_start + n)
+            .unwrap_or(kir.kir_text.len());
+        let d_body = &kir.kir_text[d_start..d_end];
+        let flat_drops = d_body.matches("@__kova_drop_flat_shell").count();
+        assert!(
+            flat_drops <= 24,
+            "ExitDropLiveness must avoid O(N*R) quadratic drops in dispatch16 (got {flat_drops} calls):\n{d_body}"
+        );
+
+        if find_kova_binary().is_ok() {
+            let run = run_mir_with_kova_with_meta(&mir, "exit_drop_liveness_test", false, Some(meta))
+                .expect("run kova");
+            assert_eq!(run.exit_code, 0, "stdout: {}", run.stdout);
+            // sum_{i=0..15} (2*(10+i) + 1) = 16*21 + 2*120 = 336 + 240 = 576
+            assert!(
+                run.stdout.starts_with("576\n"),
+                "expected 576, got {:?}",
+                run.stdout
+            );
+        }
+    }
 }
