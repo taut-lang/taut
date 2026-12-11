@@ -1944,6 +1944,7 @@ static void tn_sched_run_task(TautTask* t, TautM* m) {
         } else {
             /* Detached by sysmon! Safely abandon old P reference with zero races. */
             m->p = NULL;
+            if (!task_completed) was_preempted = 1;
         }
     } else if (task_completed) {
         tn_atom_fetch_add_i64(&g_workers[g_num_workers + TN_INJ_SHARDS].local_completed, 1, TN_ATOM_RELAXED);
@@ -1993,6 +1994,10 @@ static void tn_sched_run_task(TautTask* t, TautM* m) {
 /* Go-style background sysmon watchdog (0.5ms quantum): Per-P preemption + 2ms/10ms M-detach! */
 static void* tn_sysmon_loop(void* arg) {
     (void)arg;
+#ifdef __APPLE__
+    /* Match worker QoS so Apple Silicon never priority-inverts sysmon behind CPU-hog workers. */
+    pthread_set_qos_class_self_np(QOS_CLASS_USER_INTERACTIVE, 0);
+#endif
 #if !defined(_WIN32)
     struct timespec ts;
     ts.tv_sec = 0;
@@ -2037,6 +2042,12 @@ static void* tn_sysmon_loop(void* arg) {
                         any_preempt = 1;
                     } else if (!same_ep) {
                         p->last_seen_epoch = ep;
+                        /* If sysmon was delayed past the preemption quantum on a loaded host,
+                         * flag preemption immediately on first observation instead of waiting another tick. */
+                        if ((now - rs_ns) >= TN_PREEMPT_QUANTUM_NS) {
+                            tn_atom_store_u32(&p->preempt_flag, 1, TN_ATOM_RELAXED);
+                            any_preempt = 1;
+                        }
                     }
                 }
             } else if (st == TN_P_IDLE && tn_sched_any_work()) {
@@ -2383,6 +2394,8 @@ int64_t taut_async_should_preempt(void) {
         if (m->p != NULL) {
             return (int64_t)(tn_atom_load_u32(&m->p->preempt_flag, TN_ATOM_RELAXED) != 0);
         }
+        /* P was already detached by sysmon while this async task ran long; yield cleanly. */
+        return 1;
     }
     return 0;
 }

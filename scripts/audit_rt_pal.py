@@ -602,25 +602,56 @@ def run(cmd: list[str], env: dict[str, str], desc: str) -> subprocess.CompletedP
     return r
 
 
-def time_binary_pair_min_ms(bin_a: Path, bin_b: Path, rounds: int = 7) -> tuple[float, float]:
-    """Interleaved A/B timing taking best-of-N (min) to cancel parallel-CI CPU contention jitter."""
-    samples_a: list[float] = []
-    samples_b: list[float] = []
+def _run_bench_once_ms(bp: Path) -> tuple[float, float | None]:
+    """Run benchmark binary once and return (wall_ms, cpu_ms_or_none)."""
+    if hasattr(os, "wait4"):
+        t0 = time.perf_counter()
+        p = subprocess.Popen([str(bp)], stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+        _, status, ru = os.wait4(p.pid, 0)
+        wall_ms = (time.perf_counter() - t0) * 1000.0
+        stderr_bytes = p.stderr.read() if p.stderr else b""
+        if p.stderr:
+            p.stderr.close()
+        if not os.WIFEXITED(status) or os.WEXITSTATUS(status) != 0:
+            raise RuntimeError(
+                f"bench binary failed status={status}: {stderr_bytes.decode('utf-8', errors='replace')}"
+            )
+        p.returncode = os.WEXITSTATUS(status)
+        cpu_ms = (ru.ru_utime + ru.ru_stime) * 1000.0
+        return wall_ms, cpu_ms
+    t0 = time.perf_counter()
+    r = subprocess.run([str(bp)], capture_output=True, text=True)
+    wall_ms = (time.perf_counter() - t0) * 1000.0
+    if r.returncode != 0:
+        raise RuntimeError(f"bench binary failed rc={r.returncode}: {r.stdout}\n{r.stderr}")
+    return wall_ms, None
+
+
+def time_binary_pair_min_ms(
+    bin_a: Path, bin_b: Path, rounds: int = 9
+) -> tuple[float, float, float | None, float | None]:
+    """Interleaved A/B timing taking best-of-N (min) wall + child CPU time to cancel parallel-CI CPU contention."""
+    wall_a: list[float] = []
+    wall_b: list[float] = []
+    cpu_a: list[float] = []
+    cpu_b: list[float] = []
     # Warmup once each
     for bp in (bin_a, bin_b):
-        r = subprocess.run([str(bp)], capture_output=True, text=True)
-        if r.returncode != 0:
-            raise RuntimeError(f"bench binary failed rc={r.returncode}: {r.stdout}\n{r.stderr}")
+        _run_bench_once_ms(bp)
     for i in range(rounds):
-        order = [(bin_a, samples_a), (bin_b, samples_b)] if (i % 2 == 0) else [(bin_b, samples_b), (bin_a, samples_a)]
-        for bp, dst in order:
-            t0 = time.perf_counter()
-            r = subprocess.run([str(bp)], capture_output=True, text=True)
-            dt = (time.perf_counter() - t0) * 1000.0
-            if r.returncode != 0:
-                raise RuntimeError(f"bench binary failed rc={r.returncode}: {r.stdout}\n{r.stderr}")
-            dst.append(dt)
-    return min(samples_a), min(samples_b)
+        order = (
+            [(bin_a, wall_a, cpu_a), (bin_b, wall_b, cpu_b)]
+            if (i % 2 == 0)
+            else [(bin_b, wall_b, cpu_b), (bin_a, wall_a, cpu_a)]
+        )
+        for bp, wdst, cdst in order:
+            w, c = _run_bench_once_ms(bp)
+            wdst.append(w)
+            if c is not None:
+                cdst.append(c)
+    min_cpu_a = min(cpu_a) if cpu_a else None
+    min_cpu_b = min(cpu_b) if cpu_b else None
+    return min(wall_a), min(wall_b), min_cpu_a, min_cpu_b
 
 
 def main() -> int:
@@ -693,16 +724,29 @@ def main() -> int:
         leg_env["TAUT_RT_LEGACY_C_PAL"] = "1"
         run([str(taut), "build", str(bench_file), "--backend", "llvm", "--opt", "O2", "-o", str(bin_legacy)], leg_env, "build bench legacy-c")
 
-        pure_ms, legacy_ms = time_binary_pair_min_ms(bin_pure, bin_legacy, rounds=7)
+        pure_ms, legacy_ms, pure_cpu_ms, legacy_cpu_ms = time_binary_pair_min_ms(bin_pure, bin_legacy, rounds=9)
         pure_sz = bin_pure.stat().st_size
         legacy_sz = bin_legacy.stat().st_size
-        ratio = pure_ms / max(legacy_ms, 0.001)
+        wall_ratio = pure_ms / max(legacy_ms, 0.001)
+        cpu_ratio = (
+            pure_cpu_ms / max(legacy_cpu_ms, 0.001)
+            if (pure_cpu_ms is not None and legacy_cpu_ms is not None and legacy_cpu_ms >= 2.0)
+            else None
+        )
+        # Under parallel CI nextest saturation, wall time can be inflated by OS descheduling;
+        # child CPU time (wait4 utime+stime) isolates actual execution cost so real regressions still fail.
+        ratio = min(wall_ratio, cpu_ratio) if cpu_ratio is not None else wall_ratio
         sz_ratio = pure_sz / max(legacy_sz, 1)
         max_perf_ratio = 1.35 if os.environ.get("CI") else 1.25
 
         if ratio > max_perf_ratio:
+            cpu_info = (
+                f", cpu_pure={pure_cpu_ms:.2f}ms vs cpu_legacy={legacy_cpu_ms:.2f}ms ({cpu_ratio:.2f}x)"
+                if cpu_ratio is not None
+                else ""
+            )
             raise RuntimeError(
-                f"Pure-Taut PAL performance regression: pure={pure_ms:.2f}ms vs legacy_c={legacy_ms:.2f}ms (ratio={ratio:.2f}x > {max_perf_ratio:.2f}x)"
+                f"Pure-Taut PAL performance regression: pure={pure_ms:.2f}ms vs legacy_c={legacy_ms:.2f}ms (wall={wall_ratio:.2f}x{cpu_info} > {max_perf_ratio:.2f}x)"
             )
         if sz_ratio > 1.25:
             raise RuntimeError(
