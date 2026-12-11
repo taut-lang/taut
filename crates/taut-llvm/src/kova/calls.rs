@@ -617,6 +617,29 @@ pub(crate) fn emit_call_or_method(ctx: &mut CallEmitCtx<'_>, inst: &MirInst) -> 
                             for (ki, cap) in caps.iter().enumerate() {
                                 let ci_r = next_tmp("cidx");
                                 let cty = emitted_tys.get(cap).copied().unwrap_or(KirScalar::I64);
+                                if cty == KirScalar::Ptr
+                                    && (val_live_local_copy.contains(cap)
+                                        || mvs_cow.val_borrowed_extract.contains(cap))
+                                {
+                                    let ctn = val_ty_names.get(cap).map(String::as_str);
+                                    emit_cow_rc_inc(
+                                        &mut body_out,
+                                        &mut extern_decls,
+                                        &reg_name(*cap),
+                                        ctn,
+                                        flat_pod_enabled,
+                                        opts.meta.as_ref(),
+                                    );
+                                    emit_mark_record_shared(
+                                        &mut body_out,
+                                        &mut next_tmp,
+                                        &reg_name(*cap),
+                                        ctn,
+                                        layouts,
+                                        unboxed_scalar_records,
+                                        uses_taut_rt,
+                                    );
+                                }
                                 let cv_i64 = coerce_reg(&mut body_out, &mut next_tmp, &mut used_bcast, reg_name(*cap), cty, KirScalar::I64);
                                 let _ = writeln!(body_out, "    {} = const.i64 {}", ci_r, ki + 1);
                                 let _ = writeln!(body_out, "    call.void @kova_taut_closure_set({}, {}, {})", clo, ci_r, cv_i64);
@@ -662,7 +685,7 @@ pub(crate) fn emit_call_or_method(ctx: &mut CallEmitCtx<'_>, inst: &MirInst) -> 
                                 call_args_s.join(", ")
                             );
                             emitted_tys.insert(*dst, dty);
-                        } else if callee == "__cell_new" && args.len() == 1 {
+                        } else if callee == "__cell_new" && (1..=2).contains(&args.len()) {
                             extern_decls.insert(
                                 "kova_taut_alloc_words".to_string(),
                                 "extern fn @kova_taut_alloc_words(i64) -> (ptr<as0>) cc(c)".to_string(),
@@ -670,20 +693,84 @@ pub(crate) fn emit_call_or_method(ctx: &mut CallEmitCtx<'_>, inst: &MirInst) -> 
                             let nw = next_tmp("cnw");
                             let cell = next_tmp("cell");
                             let vty = emitted_tys.get(&args[0]).copied().unwrap_or(KirScalar::I64);
+                            if vty == KirScalar::Ptr
+                                && (val_live_local_copy.contains(&args[0])
+                                    || mvs_cow.val_borrowed_extract.contains(&args[0]))
+                            {
+                                let vtn = val_ty_names.get(&args[0]).map(String::as_str);
+                                emit_cow_rc_inc(
+                                    &mut body_out,
+                                    &mut extern_decls,
+                                    &reg_name(args[0]),
+                                    vtn,
+                                    flat_pod_enabled,
+                                    opts.meta.as_ref(),
+                                );
+                                emit_mark_record_shared(
+                                    &mut body_out,
+                                    &mut next_tmp,
+                                    &reg_name(args[0]),
+                                    vtn,
+                                    layouts,
+                                    unboxed_scalar_records,
+                                    uses_taut_rt,
+                                );
+                            }
+                            let stored = if vty == KirScalar::I1 {
+                                coerce_reg(&mut body_out, &mut next_tmp, &mut used_bcast, reg_name(args[0]), KirScalar::I1, KirScalar::I64)
+                            } else {
+                                reg_name(args[0])
+                            };
                             let _ = writeln!(body_out, "    {} = const.i64 1", nw);
                             let _ = writeln!(body_out, "    {} = call.ptr<as0> @kova_taut_alloc_words({})", cell, nw);
-                            let _ = writeln!(body_out, "    store {}, {}, align {}", cell, reg_name(args[0]), vty.align());
+                            let _ = writeln!(body_out, "    store {}, {}, align 8", cell, stored);
                             let _ = writeln!(body_out, "    {} = freeze.ptr<as0> {}", reg_name(*dst), cell);
                             emitted_tys.insert(*dst, KirScalar::Ptr);
                         } else if callee == "__cell_get" && args.len() == 1 {
                             let dty = val_tys.get(dst).copied().unwrap_or(KirScalar::I64);
                             let cp = coerce_reg(&mut body_out, &mut next_tmp, &mut used_bcast, reg_name(args[0]), emitted_tys.get(&args[0]).copied().unwrap_or(KirScalar::Ptr), KirScalar::Ptr);
-                            let _ = writeln!(body_out, "    {} = load.{} {}, align {}", reg_name(*dst), dty.kir_name(), cp, dty.align());
+                            if dty == KirScalar::I1 {
+                                let raw = next_tmp("cgraw");
+                                let z0 = next_tmp("cgz");
+                                let _ = writeln!(body_out, "    {} = load.i64 {}, align 8", raw, cp);
+                                let _ = writeln!(body_out, "    {} = const.i64 0", z0);
+                                let _ = writeln!(body_out, "    {} = icmp.ne.i1 {}, {}", reg_name(*dst), raw, z0);
+                            } else {
+                                let _ = writeln!(body_out, "    {} = load.{} {}, align 8", reg_name(*dst), dty.kir_name(), cp);
+                            }
                             emitted_tys.insert(*dst, dty);
                         } else if callee == "__cell_set" && args.len() == 2 {
                             let cp = coerce_reg(&mut body_out, &mut next_tmp, &mut used_bcast, reg_name(args[0]), emitted_tys.get(&args[0]).copied().unwrap_or(KirScalar::Ptr), KirScalar::Ptr);
                             let vty = emitted_tys.get(&args[1]).copied().unwrap_or(KirScalar::I64);
-                            let _ = writeln!(body_out, "    store {}, {}, align {}", cp, reg_name(args[1]), vty.align());
+                            if vty == KirScalar::Ptr
+                                && (val_live_local_copy.contains(&args[1])
+                                    || mvs_cow.val_borrowed_extract.contains(&args[1]))
+                            {
+                                let vtn = val_ty_names.get(&args[1]).map(String::as_str);
+                                emit_cow_rc_inc(
+                                    &mut body_out,
+                                    &mut extern_decls,
+                                    &reg_name(args[1]),
+                                    vtn,
+                                    flat_pod_enabled,
+                                    opts.meta.as_ref(),
+                                );
+                                emit_mark_record_shared(
+                                    &mut body_out,
+                                    &mut next_tmp,
+                                    &reg_name(args[1]),
+                                    vtn,
+                                    layouts,
+                                    unboxed_scalar_records,
+                                    uses_taut_rt,
+                                );
+                            }
+                            let stored = if vty == KirScalar::I1 {
+                                coerce_reg(&mut body_out, &mut next_tmp, &mut used_bcast, reg_name(args[1]), KirScalar::I1, KirScalar::I64)
+                            } else {
+                                reg_name(args[1])
+                            };
+                            let _ = writeln!(body_out, "    store {}, {}, align 8", cp, stored);
                             let _ = writeln!(body_out, "    {} = const.i64 0", reg_name(*dst));
                             emitted_tys.insert(*dst, KirScalar::I64);
                         } else if callee == "__kova_fn_ptr" && args.len() == 1 {

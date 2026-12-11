@@ -8,7 +8,60 @@
 use std::collections::{BTreeMap, BTreeSet};
 use taut_syntax::*;
 
-use super::{collect_type_named_refs, disambiguate_fn_key, sanitize_lean_ident};
+use super::{collect_type_named_refs, disambiguate_fn_key};
+
+/// Sanitizes an arbitrary Taut identifier into an ASCII Lean 4 identifier stem suitable for
+/// composing compound names (`{stem}_old`, `taut_obl_{stem}_ensures_0`, `h_ref_{stem}`) without
+/// embedding French guillemets (`«...»`) in the middle of an identifier.
+pub(crate) fn sanitize_lean_ident_raw(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for (i, ch) in s.chars().enumerate() {
+        if ch.is_ascii_alphanumeric() || ch == '_' {
+            if i == 0 && ch.is_ascii_digit() {
+                out.push('_');
+            }
+            out.push(ch);
+        } else {
+            out.push('_');
+        }
+    }
+    if out.is_empty() {
+        return "_anon".to_string();
+    }
+    out
+}
+
+/// Sanitizes a Taut identifier for standalone use in Lean 4 code.
+///
+/// - Lean 4 soundness-auditor forbidden tokens (`sorry`, `admit`, `axiom`, `unsafe`,
+///   `implemented_by`, `extern`, `native_decide`) receive a `_taut` suffix so the fail-closed
+///   word-boundary auditor never false-positives on a user field/variable name.
+/// - All other Lean 4 reserved keywords/tokens (including `attribute`, `section`, `open`,
+///   `class`, `instance`, `def`, `theorem`, `where`, `match`, `with`, etc.) are escaped with
+///   Lean 4 French guillemets `«...»`.
+pub(crate) fn sanitize_lean_ident(s: &str) -> String {
+    let out = sanitize_lean_ident_raw(s);
+    match out.as_str() {
+        "sorry" | "admit" | "axiom" | "unsafe" | "implemented_by" | "extern" | "native_decide" => {
+            format!("{}_taut", out)
+        }
+        "def" | "theorem" | "lemma" | "abbrev" | "opaque" | "constant" | "structure"
+        | "inductive" | "coinductive" | "class" | "instance" | "example" | "mutual" | "where"
+        | "extends" | "deriving" | "extending" | "rec" | "import" | "export" | "open"
+        | "namespace" | "section" | "end" | "prelude" | "module" | "public" | "private"
+        | "protected" | "noncomputable" | "partial" | "local" | "scoped" | "meta" | "expose"
+        | "variable" | "variables" | "universe" | "universes" | "attribute" | "renaming"
+        | "hiding" | "set_option" | "initialize" | "builtin_initialize" | "init_quot" | "let"
+        | "in" | "fun" | "match" | "with" | "nomatch" | "nofun" | "if" | "then" | "else"
+        | "do" | "return" | "for" | "while" | "repeat" | "break" | "continue" | "mut" | "try"
+        | "catch" | "finally" | "unless" | "by" | "have" | "show" | "from" | "suffices"
+        | "calc" | "forall" | "exists" | "syntax" | "macro" | "macro_rules" | "elab"
+        | "elab_rules" | "infix" | "infixl" | "infixr" | "prefix" | "postfix" | "notation"
+        | "declare_syntax_cat" | "builtin_syntax" | "type" | "Prop" | "Type" | "Sort" | "true"
+        | "false" => format!("«{}»", out),
+        _ => out,
+    }
+}
 
 /// Owned or borrowed candidate function ready for Lean 4 dependency analysis and export.
 pub(super) struct ExportFnEntry {
@@ -400,7 +453,7 @@ pub(super) fn collect_package_export_fns(
                 if is_synthetic_std_derive {
                     continue;
                 }
-                let target_san = sanitize_lean_ident(&target_base);
+                let target_san = sanitize_lean_ident_raw(&target_base);
                 for m in &imp.methods {
                     if !m.is_pure || m.ensures.is_empty() && m.requires.is_empty() {
                         // Still include pure helper methods without contracts if they don't use `inout`
@@ -463,7 +516,7 @@ pub(super) fn collect_package_export_fns(
                 .get(f.span.file_id as usize)
                 .and_then(|p| std::path::Path::new(p).file_stem().and_then(|s| s.to_str()))
                 .filter(|s| !s.is_empty())
-                .map(sanitize_lean_ident)
+                .map(sanitize_lean_ident_raw)
                 .unwrap_or_else(|| format!("pkg{}", f.span.file_id));
             let mut cand = format!("{}_{}", pkg_tag, base_key);
             if seen_keys.contains(&cand) {

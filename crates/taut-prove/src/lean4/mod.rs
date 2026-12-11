@@ -102,29 +102,7 @@ pub fn compute_lean4_proof_sha256(
     format!("{:x}", h.finalize())
 }
 
-pub(super) fn sanitize_lean_ident(s: &str) -> String {
-    let mut out = String::with_capacity(s.len());
-    for (i, ch) in s.chars().enumerate() {
-        if ch.is_ascii_alphanumeric() || ch == '_' {
-            if i == 0 && ch.is_ascii_digit() {
-                out.push('_');
-            }
-            out.push(ch);
-        } else {
-            out.push('_');
-        }
-    }
-    if out.is_empty() {
-        return "_anon".to_string();
-    }
-    match out.as_str() {
-        "def" | "theorem" | "lemma" | "where" | "match" | "with" | "if" | "then" | "else"
-        | "let" | "in" | "fun" | "forall" | "exists" | "structure" | "inductive" | "import"
-        | "namespace" | "end" | "by" | "do" | "return" | "have" | "show" | "from" | "type"
-        | "Prop" | "Type" | "Sort" => format!("{}_taut", out),
-        _ => out,
-    }
-}
+pub(crate) use pkg_export::{sanitize_lean_ident, sanitize_lean_ident_raw};
 
 fn build_refined_alias_map(program: &Program) -> RefinedAliasMap {
     let mut raw: BTreeMap<String, (&TypeExpr, Option<&Expr>)> = BTreeMap::new();
@@ -441,13 +419,13 @@ pub(super) fn render_lean_expr_ctx(
             }
         }
         ExprKind::Old(inner) => match &inner.kind {
-            ExprKind::Ident(s) => format!("{}_old", sanitize_lean_ident(s)),
+            ExprKind::Ident(s) => format!("{}_old", sanitize_lean_ident_raw(s)),
             ExprKind::Field { target, field } => {
-                format!(
-                    "({}_old.{})",
-                    render_lean_expr_ctx(target, false, overloaded),
-                    sanitize_lean_ident(field)
-                )
+                let target_old = match &target.kind {
+                    ExprKind::Ident(s) => format!("{}_old", sanitize_lean_ident_raw(s)),
+                    _ => format!("{}_old", render_lean_expr_ctx(target, false, overloaded)),
+                };
+                format!("({}.{})", target_old, sanitize_lean_ident(field))
             }
             _ => format!("(/* old */ {})", render_lean_expr_ctx(inner, false, overloaded)),
         },
@@ -1267,7 +1245,7 @@ fn render_kernel_term_to_lean4(term: &Term, bvars: &[String]) -> String {
             let base = if name == "_" || name.is_empty() {
                 "x".to_string()
             } else {
-                sanitize_lean_ident(name)
+                sanitize_lean_ident_raw(name)
             };
             let fresh = format!("_v{}_{}", bvars.len(), base);
             let dom_s = render_kernel_term_to_lean4(dom, bvars);
@@ -1288,7 +1266,7 @@ fn render_kernel_term_to_lean4(term: &Term, bvars: &[String]) -> String {
                 let base = if name == "_" || name.is_empty() {
                     "x".to_string()
                 } else {
-                    sanitize_lean_ident(name)
+                    sanitize_lean_ident_raw(name)
                 };
                 let fresh = format!("_v{}_{}", bvars.len(), base);
                 let mut next = bvars.to_vec();
@@ -1301,7 +1279,7 @@ fn render_kernel_term_to_lean4(term: &Term, bvars: &[String]) -> String {
             let base = if name == "_" || name.is_empty() {
                 "x".to_string()
             } else {
-                sanitize_lean_ident(name)
+                sanitize_lean_ident_raw(name)
             };
             let fresh = format!("_v{}_{}", bvars.len(), base);
             let ty_s = render_kernel_term_to_lean4(ty, bvars);
@@ -2012,14 +1990,14 @@ pub fn export_program_to_lean4(program: &Program, module_name: &str) -> Lean4Exp
                 continue;
             }
             let obl_id = format!("{}::ensures_{}", fn_key, eidx);
-            let thm_name = format!("taut_obl_{}_ensures_{}", fname, eidx);
+            let thm_name = format!("taut_obl_{}_ensures_{}", sanitize_lean_ident_raw(fn_key), eidx);
             let mut thm_binders = all_binders.clone();
             if expr_uses_old_recursive(ens) {
                 for p in &f.params {
                     if p.is_inout {
                         thm_binders.push(format!(
                             "({}_old : {})",
-                            sanitize_lean_ident(&p.name),
+                            sanitize_lean_ident_raw(&p.name),
                             render_lean_type_erased(&p.ty, &refined_aliases)
                         ));
                     }
@@ -2043,7 +2021,7 @@ pub fn export_program_to_lean4(program: &Program, module_name: &str) -> Lean4Exp
 
             let mut hyps = Vec::new();
             for p in &f.params {
-                let pname = sanitize_lean_ident(&p.name);
+                let pname_raw = sanitize_lean_ident_raw(&p.name);
                 // Inject predicates from refined type aliases (e.g. `rd : Reg5` -> `0 ≤ rd ∧ rd ≤ 31`)
                 if let TypeExpr::Named { name, args, .. } = &p.ty
                     && args.is_empty()
@@ -2056,9 +2034,9 @@ pub fn export_program_to_lean4(program: &Program, module_name: &str) -> Lean4Exp
                             let s1 = subst_ident_in_expr(apred, "self", &p.name);
                             let s2 = subst_ident_in_expr(&s1, "value", &p.name);
                             let hname = if alias_preds.len() == 1 {
-                                format!("h_alias_{}", pname)
+                                format!("h_alias_{}", pname_raw)
                             } else {
-                                format!("h_alias_{}_{}", pname, aidx)
+                                format!("h_alias_{}_{}", pname_raw, aidx)
                             };
                             hyps.push(format!("({} : {})", hname, render_lean_expr(&s2, true)));
                         }
@@ -2069,7 +2047,7 @@ pub fn export_program_to_lean4(program: &Program, module_name: &str) -> Lean4Exp
                     let subst_pred = subst_ident_in_expr(&subst_pred, "value", &p.name);
                     hyps.push(format!(
                         "(h_ref_{} : {})",
-                        pname,
+                        pname_raw,
                         render_lean_expr(&subst_pred, true)
                     ));
                 }

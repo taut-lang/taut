@@ -908,6 +908,7 @@ pub(crate) fn infer_func_types(
 
     let mut val_tys: BTreeMap<MirVal, KirScalar> = BTreeMap::new();
     let mut val_ty_names: BTreeMap<MirVal, String> = BTreeMap::new();
+    let mut const_texts: BTreeMap<MirVal, String> = BTreeMap::new();
     for (v, ty) in &f.val_types {
         if *ty != MirType::Any {
             val_tys.insert(*v, mir_ty_to_kir_scalar(*ty));
@@ -932,9 +933,10 @@ pub(crate) fn infer_func_types(
                     MirInst::ConstBool { dst, .. } | MirInst::EnumTagEq { dst, .. } => {
                         val_tys.insert(*dst, KirScalar::I1);
                     }
-                    MirInst::ConstText { dst, .. } => {
+                    MirInst::ConstText { dst, val } => {
                         val_tys.insert(*dst, KirScalar::Ptr);
                         merge_ty_name(&mut val_ty_names, *dst, "Text");
+                        const_texts.insert(*dst, val.clone());
                     }
                     MirInst::AllocRecord { dst, record, fields, .. } => {
                         let rclean = record.trim();
@@ -1351,10 +1353,41 @@ pub(crate) fn infer_func_types(
                                     merge_ty_name(&mut val_ty_names, *dst, &inner);
                                 }
                             }
+                        } else if callee == "__make_closure" && !args.is_empty() {
+                            if let Some(csym) = const_texts.get(&args[0]) {
+                                merge_ty_name(&mut val_ty_names, *dst, &format!("Closure[{}]", csym));
+                            }
+                        } else if callee == "__call_closure" && !args.is_empty() {
+                            if let Some(tn) = val_ty_names.get(&args[0]).cloned()
+                                && let Some(csym) = extract_generic_arg(&tn, "Closure", 0)
+                                && let Some(sig) = sigs.get(&csym)
+                            {
+                                if let KirRet::Scalar(rs) = sig.ret {
+                                    val_tys.insert(*dst, rs);
+                                }
+                                if !sig.ret_ty_name.is_empty() {
+                                    merge_ty_name(&mut val_ty_names, *dst, &sig.ret_ty_name);
+                                }
+                            }
+                        } else if callee == "__cell_new" && !args.is_empty() {
+                            if let Some(etn) = val_ty_names.get(&args[0]).cloned() {
+                                merge_ty_name(&mut val_ty_names, *dst, &format!("Cell[{}]", etn));
+                            } else if let Some(&et) = val_tys.get(&args[0]) {
+                                let ct = match et {
+                                    KirScalar::F64 => "Cell[Float]",
+                                    KirScalar::I1 => "Cell[Bool]",
+                                    KirScalar::Ptr => "Cell[Any]",
+                                    KirScalar::I64 => "Cell[Int]",
+                                };
+                                merge_ty_name(&mut val_ty_names, *dst, ct);
+                            }
                         } else if matches!(callee.as_str(), "cell_get" | "__cell_get") && !args.is_empty() {
                             if let Some(tn) = val_ty_names.get(&args[0]).cloned() {
                                 if let Some(inner) = extract_generic_arg(&tn, "Cell", 0) {
                                     merge_ty_name(&mut val_ty_names, *dst, &inner);
+                                    if inner != "Any" {
+                                        val_tys.insert(*dst, ty_name_to_kir_scalar(&inner));
+                                    }
                                 }
                             }
                         } else if matches!(callee.as_str(), "ptr_of" | "mut_ptr_of") && args.len() == 1 {
@@ -1586,6 +1619,17 @@ pub(crate) fn infer_func_types(
                                 | "__cell_set"
                         ) {
                             val_tys.insert(*dst, KirScalar::I64);
+                        } else if matches!(
+                            callee.as_str(),
+                            "__cell_get" | "cell_get" | "__closure_get" | "__call_closure"
+                        ) {
+                            if let Some(tn) = val_ty_names.get(dst)
+                                && tn != "Any"
+                            {
+                                val_tys.insert(*dst, ty_name_to_kir_scalar(tn));
+                            } else if *ty != MirType::Any {
+                                val_tys.entry(*dst).or_insert(mir_ty_to_kir_scalar(*ty));
+                            }
                         } else if let Some(spec) = taut_lower::common::CORE_SYSCALLS
                             .iter()
                             .find(|s| s.taut_name == callee.as_str() && !s.c_symbol.is_empty())

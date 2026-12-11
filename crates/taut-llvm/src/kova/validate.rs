@@ -540,7 +540,10 @@ pub(crate) fn compute_mvs_cow_info(
                     info.used_vals.insert(*ptr);
                     info.used_vals.insert(*val);
                 }
-                MirInst::Call { args, .. } => {
+                MirInst::Call { dst, callee, args, .. } => {
+                    if matches!(callee.as_str(), "__cell_get" | "cell_get" | "__closure_get") {
+                        info.val_borrowed_extract.insert(*dst);
+                    }
                     for a in args {
                         info.used_vals.insert(*a);
                     }

@@ -1823,3 +1823,281 @@ pub fn main() Int {
 
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn kova_loop_mutable_closure_cell_parity() {
+    let dir = temp_dir("kova_loop_cell_closure");
+    let src_path = dir.join("loop_cell.taut");
+    let src = r#"pub fn main() Int {
+    // 1. Exact repro: loop-captured mutable `var i Int` (`__cell_new` 2-arg)
+    var i = 0
+    var acc = 0
+    while i < 5 {
+        let f = || i * 10
+        acc += f()
+        i += 1
+    }
+
+    // 2. Mutable Bool & Float captured across loop iterations
+    var flag = true
+    var fsum Float = 0.0
+    var k = 0
+    while k < 4 {
+        let g = || if flag { 2.5 } else { 1.0 }
+        fsum = fsum + g()
+        flag = !flag
+        k += 1
+    }
+
+    // 3. Mutable List captured by closure with MVS CoW snapshot isolation
+    var xs List[Int] = [10, 20]
+    let reader = || xs[0]
+    var snap = xs
+    snap[0] = 99
+    let kept = reader()
+
+    let total = acc * 1000 + (fsum as Int) * 100 + kept
+    print(total)
+    total
+}
+"#;
+    fs::write(&src_path, src).expect("write loop_cell.taut");
+
+    // 1. Verify KIR emits `@kova_taut_alloc_words` (not mismatched `@taut_cell_new`)
+    let kir_path = dir.join("loop_cell.kir");
+    let dummy_obj = dir.join("loop_cell.o");
+    let emit = Command::new(taut_bin())
+        .args([
+            "build",
+            src_path.to_str().unwrap(),
+            "--lib",
+            "obj",
+            "--emit-kir",
+            kir_path.to_str().unwrap(),
+            "-o",
+            dummy_obj.to_str().unwrap(),
+        ])
+        .output()
+        .expect("emit kir loop_cell");
+    assert!(
+        emit.status.success(),
+        "emit-kir loop_cell failed:\n{}\n{}",
+        String::from_utf8_lossy(&emit.stdout),
+        String::from_utf8_lossy(&emit.stderr)
+    );
+    let kir = fs::read_to_string(&kir_path).expect("read loop_cell.kir");
+    assert!(
+        !kir.contains("@taut_cell_new"),
+        "Kova KIR must NOT fall through to incompatible `@taut_cell_new`:\n{}",
+        kir
+    );
+    assert!(
+        kir.contains("@kova_taut_alloc_words"),
+        "Kova KIR must allocate cell via `@kova_taut_alloc_words`:\n{}",
+        kir
+    );
+
+    // Expected: acc = 0+10+20+30+40 = 100; fsum = 2.5+1.0+2.5+1.0 = 7.0; kept = 10
+    // total = 100*1000 + 7*100 + 10 = 100710
+    for backend in ["jit", "aot"] {
+        let out = Command::new(taut_bin())
+            .args(["run", "--backend", backend, src_path.to_str().unwrap()])
+            .output()
+            .expect("run loop_cell");
+        assert!(
+            out.status.success(),
+            "{} loop_cell failed:\n{}\n{}",
+            backend,
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        assert!(
+            stdout.contains("100710"),
+            "{} loop_cell mismatch (expected 100710):\n{}",
+            backend,
+            stdout
+        );
+    }
+
+    if taut_llvm::kova::find_kova_binary().is_ok() {
+        let kova_bin = dir.join("loop_cell_kova");
+        let bout = Command::new(taut_bin())
+            .args([
+                "build",
+                src_path.to_str().unwrap(),
+                "--backend",
+                "kova",
+                "-o",
+                kova_bin.to_str().unwrap(),
+            ])
+            .output()
+            .expect("build kova loop_cell");
+        assert!(
+            bout.status.success(),
+            "Kova build loop_cell failed:\n{}\n{}",
+            String::from_utf8_lossy(&bout.stdout),
+            String::from_utf8_lossy(&bout.stderr)
+        );
+        let run = Command::new(&kova_bin).output().expect("exec kova loop_cell");
+        assert!(
+            run.status.success(),
+            "Kova exec loop_cell failed:\n{}\n{}",
+            String::from_utf8_lossy(&run.stdout),
+            String::from_utf8_lossy(&run.stderr)
+        );
+        let kout = String::from_utf8_lossy(&run.stdout);
+        assert!(
+            kout.contains("100710"),
+            "Kova loop_cell mismatch (expected 100710):\n{}",
+            kout
+        );
+    }
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn lean4_export_escapes_reserved_keywords_and_machine_checks() {
+    let dir = temp_dir("lean4_reserved_words");
+    let src_path = dir.join("tag_type.taut");
+    let lean_out = dir.join("lean_out");
+    let src = r#"pub record TagType {
+    attribute Int
+    section Int
+    class Int
+    open Int
+    axiom Int
+}
+
+pub pure fn tag_sum(t TagType, attribute Int) Int
+    ensures result == t.attribute + t.section + t.class + t.open + t.axiom + attribute
+{
+    t.attribute + t.section + t.class + t.open + t.axiom + attribute
+}
+
+pub pure fn mk_tag(a Int) TagType
+    ensures result.attribute == a
+{
+    TagType { attribute = a, section = 1, class = 2, open = 3, axiom = 4 }
+}
+
+pub pure fn section(attribute Int) Int
+    requires attribute >= 0
+    ensures result == attribute + 1
+{
+    attribute + 1
+}
+"#;
+    fs::write(&src_path, src).expect("write tag_type.taut");
+
+    let chk = Command::new(taut_bin())
+        .args([
+            "check",
+            src_path.to_str().unwrap(),
+            "--export-lean4",
+            lean_out.to_str().unwrap(),
+        ])
+        .output()
+        .expect("export lean4 reserved words");
+    assert!(
+        chk.status.success(),
+        "taut check --export-lean4 failed:\n{}\n{}",
+        String::from_utf8_lossy(&chk.stdout),
+        String::from_utf8_lossy(&chk.stderr)
+    );
+
+    let spec_path = lean_out.join("TautSpec.lean");
+    let spec = fs::read_to_string(&spec_path).expect("read TautSpec.lean");
+    assert!(
+        spec.contains("«attribute» : Int")
+            && spec.contains("«section» : Int")
+            && spec.contains("«class» : Int")
+            && spec.contains("«open» : Int")
+            && spec.contains("axiom_taut : Int"),
+        "expected guillemet-escaped reserved fields and soundness-safe `axiom_taut` in TautSpec.lean:\n{}",
+        spec
+    );
+    assert!(
+        spec.contains("t.«attribute»")
+            && spec.contains("«attribute» := a")
+            && spec.contains("def «section»")
+            && spec.contains("theorem taut_obl_section_ensures_0"),
+        "expected valid escaped field/def/theorem identifiers in TautSpec.lean:\n{}",
+        spec
+    );
+    assert!(
+        !spec.contains("taut_obl_«"),
+        "compound theorem names must never embed guillemets:\n{}",
+        spec
+    );
+
+    // If `lean` is installed locally, machine-check the exported TautSpec.lean directly!
+    let has_lean = Command::new("lean").arg("--version").output().is_ok_and(|o| o.status.success());
+    if has_lean {
+        let lean_out_res = Command::new("lean").arg(&spec_path).output().expect("run lean");
+        assert!(
+            lean_out_res.status.success(),
+            "lean failed to check reserved-keyword TautSpec.lean:\n{}\n{}\n--- TautSpec.lean ---\n{}",
+            String::from_utf8_lossy(&lean_out_res.stdout),
+            String::from_utf8_lossy(&lean_out_res.stderr),
+            spec
+        );
+    }
+
+    // Also test a 0-sorry module using reserved names (`section`, `attribute`, `axiom`) through
+    // BOTH `taut verify-proofs --solver lean4` (confirming `axiom_taut` never trips the soundness
+    // token auditor) AND real `lean` (with zero `sorry` warnings).
+    let src2_path = dir.join("zero_sorry_reserved.taut");
+    let lean_out2 = dir.join("lean_out2");
+    let src2 = r#"pub record TagType {
+    attribute Int
+    axiom Int
+}
+
+pub pure fn section(attribute Int, axiom Int) Int
+    requires attribute >= 0
+    ensures result == attribute + axiom + 1
+{
+    attribute + axiom + 1
+}
+"#;
+    fs::write(&src2_path, src2).expect("write zero_sorry_reserved.taut");
+    let chk2 = Command::new(taut_bin())
+        .args([
+            "check",
+            src2_path.to_str().unwrap(),
+            "--export-lean4",
+            lean_out2.to_str().unwrap(),
+        ])
+        .output()
+        .expect("export lean4 zero_sorry_reserved");
+    assert!(
+        chk2.status.success(),
+        "taut check --export-lean4 zero_sorry_reserved failed:\n{}\n{}",
+        String::from_utf8_lossy(&chk2.stdout),
+        String::from_utf8_lossy(&chk2.stderr)
+    );
+    let vp = Command::new(taut_bin())
+        .args(["verify-proofs", lean_out2.to_str().unwrap(), "--solver", "lean4"])
+        .output()
+        .expect("verify-proofs lean4");
+    assert!(
+        vp.status.success(),
+        "verify-proofs --solver lean4 failed:\n{}\n{}",
+        String::from_utf8_lossy(&vp.stdout),
+        String::from_utf8_lossy(&vp.stderr)
+    );
+    if has_lean {
+        let spec2_path = lean_out2.join("TautSpec.lean");
+        let lean_res2 = Command::new("lean").arg(&spec2_path).output().expect("run lean 2");
+        assert!(
+            lean_res2.status.success(),
+            "lean failed on zero_sorry_reserved TautSpec.lean:\n{}\n{}",
+            String::from_utf8_lossy(&lean_res2.stdout),
+            String::from_utf8_lossy(&lean_res2.stderr)
+        );
+    }
+
+    let _ = fs::remove_dir_all(&dir);
+}
