@@ -334,14 +334,12 @@ pub(crate) fn compute_mvs_cow_info(
             let is_mut_barrier = match inst {
                 MirInst::StoreIndex { .. } | MirInst::FieldStore { .. } | MirInst::MemStore { .. } => true,
                 MirInst::Call { callee, .. } => {
-                    let is_ro = matches!(callee.as_str(), "len" | "is_empty" | "byte_at" | "Bytes.new" | "bytes_new")
-                        || is_readonly_rt_sym(callee)
+                    let is_ro = matches!(callee.as_str(), "Bytes.new" | "bytes_new")
+                        || is_readonly_builtin_name(callee)
                         || sigs.get(callee).is_some_and(|s| s.is_pure_readonly);
                     !is_ro
                 }
-                MirInst::MethodCall { method, .. } => {
-                    !matches!(method.as_str(), "len" | "is_empty" | "byte_at" | "wrapping_add" | "wrapping_sub" | "wrapping_mul")
-                }
+                MirInst::MethodCall { method, .. } => !is_readonly_method_name(method),
                 _ => false,
             };
             if is_mut_barrier {
@@ -622,15 +620,7 @@ pub(crate) fn compute_mvs_cow_info(
                             }
                         }
                     }
-                    let is_builtin_ro = matches!(
-                        callee.as_str(),
-                        "len"
-                            | "is_empty"
-                            | "byte_at"
-                            | "simd_bytes_cmpeq_mask16"
-                            | "ctz"
-                            | "clz"
-                    ) || is_readonly_rt_sym(callee);
+                    let is_builtin_ro = is_readonly_builtin_name(callee);
                     let is_ro_mut = is_builtin_ro
                         || sigs.get(callee).is_some_and(|s| s.is_pure_readonly);
                     let is_ro_non_esc = is_builtin_ro
@@ -658,15 +648,7 @@ pub(crate) fn compute_mvs_cow_info(
                     if let Some((s, _)) = inout_field {
                         may_me.insert(s.clone());
                     }
-                    let is_ro = matches!(
-                        method.as_str(),
-                        "len"
-                            | "is_empty"
-                            | "byte_at"
-                            | "wrapping_add"
-                            | "wrapping_sub"
-                            | "wrapping_mul"
-                    );
+                    let is_ro = is_readonly_method_name(method);
                     if !is_ro {
                         info.fn_has_mutation = true;
                         mark_local_if_val(receiver, &mut may_me);
@@ -1536,6 +1518,33 @@ pub(crate) fn validate_fn_kir_soundness(
     uses_taut_rt: bool,
     first_bb_is_targeted: bool,
 ) -> Result<(), String> {
+    // Check 4 (IEEE-754 float `!=` semantic invariant): bare `fcmp.one` returns `false` on NaN,
+    // violating IEEE-754 `NaN != x == true`. Reject fail-closed even for pure scalar functions!
+    if fn_kir.contains("= fcmp.one.") {
+        return Err(format!(
+            "Kova KIR IEEE-754 validation failed in `{}`: bare `fcmp.one` emitted (must lower `!=` via `!(fcmp.oeq)`)",
+            f.name
+        ));
+    }
+    // Check 5 (Perceus RC conservation): reject spurious `@kova_taut_rc_inc(%r)` immediately
+    // preceding a scalar-returning `call.readonly` on `%r` (permanent unpaired retain / leak).
+    if uses_taut_rt {
+        let lines: Vec<&str> = fn_kir.lines().map(str::trim).filter(|l| !l.is_empty()).collect();
+        for pair in lines.windows(2) {
+            if let Some(rest) = pair[0].strip_prefix("call.void @kova_taut_rc_inc(")
+                && let Some(reg) = rest.strip_suffix(')')
+                && let Some((_, rhs)) = pair[1].split_once(" = call.readonly.")
+                && !rhs.starts_with("ptr<")
+                && rhs.contains(reg.trim())
+            {
+                return Err(format!(
+                    "Kova KIR RC-conservation validation failed in `{}`: spurious `@kova_taut_rc_inc({})` immediately before scalar-returning `call.readonly`",
+                    f.name,
+                    reg.trim()
+                ));
+            }
+        }
+    }
     // ── Parse actual emitted KIR once for BOTH checks ────────────────────────────────────────
     let mut inced_regs: BTreeSet<String> = BTreeSet::new();
     let mut ptr_aliases: Vec<(String, String)> = Vec::new();
@@ -2302,5 +2311,38 @@ mod tests {
             false,
         )
         .expect("validator should accept cloned FieldStore backed by @kova_taut_alloc_words");
+    }
+
+    #[test]
+    fn validator_rejects_fcmp_one_and_spurious_rc_inc_before_readonly() {
+        let f = test_mir_fn("test_checks_4_5", vec![], vec![]);
+        let bad_fcmp = "fn @test_checks_4_5(f64, f64) -> (i1) cc(c) {\n\
+            entry(f64 %p0, f64 %p1):\n\
+                %m0 = fcmp.one.i1 %p0, %p1\n\
+                ret %m0\n\
+            }\n";
+        let err4 = validate_fn_kir_soundness(
+            bad_fcmp, &f, &[], &BTreeMap::new(), &BTreeMap::new(), &BTreeMap::new(),
+            &BTreeMap::new(), &BTreeSet::new(), &MvsCowInfo::default(), &BTreeSet::new(),
+            &BTreeSet::new(), &BTreeSet::new(), &BTreeSet::new(), &BTreeMap::new(),
+            &BTreeSet::new(), None, false, false,
+        )
+        .expect_err("Check 4 MUST reject bare fcmp.one");
+        assert!(err4.contains("IEEE-754 validation failed"), "unexpected: {}", err4);
+
+        let bad_rc = "fn @test_checks_4_5(ptr<as0>, i64) -> (i64) cc(c) {\n\
+            entry(ptr<as0> %p0, i64 %p1):\n\
+                call.void @kova_taut_rc_inc(%p0)\n\
+                %m0 = call.readonly.i64 @taut_fn___m__Bytes__read_u32_le(%p0, %p1)\n\
+                ret %m0\n\
+            }\n";
+        let err5 = validate_fn_kir_soundness(
+            bad_rc, &f, &[], &BTreeMap::new(), &BTreeMap::new(), &BTreeMap::new(),
+            &BTreeMap::new(), &BTreeSet::new(), &MvsCowInfo::default(), &BTreeSet::new(),
+            &BTreeSet::new(), &BTreeSet::new(), &BTreeSet::new(), &BTreeMap::new(),
+            &BTreeSet::new(), None, true, false,
+        )
+        .expect_err("Check 5 MUST reject spurious rc_inc before scalar call.readonly");
+        assert!(err5.contains("RC-conservation validation failed"), "unexpected: {}", err5);
     }
 }

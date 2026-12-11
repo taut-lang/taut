@@ -71,46 +71,13 @@ pub(crate) fn compute_pure_readonly_sigs(
                                     safe = false;
                                     break 'check_fn;
                                 }
-                            } else if !matches!(
-                                callee.as_str(),
-                                "len"
-                                    | "__mir_assert"
-                                    | "wrapping_add"
-                                    | "wrapping_sub"
-                                    | "wrapping_mul"
-                                    | "__mir_to_float"
-                                    | "int_to_float"
-                                    | "int_to_f32"
-                                    | "__mir_to_f32"
-                                    | "u64_to_f32"
-                                    | "u64_to_f64"
-                                    | "float_to_f32"
-                                    | "f32_to_f64"
-                                    | "__mir_to_int"
-                                    | "float_to_int"
-                                    | "float_to_uint"
-                                    | "byte_at"
-                                    | "f32_to_bits"
-                                    | "f32_from_bits"
-                                    | "f64_to_bits"
-                                    | "f64_from_bits"
-                                    | "f32_round"
-                            ) && !is_readonly_rt_sym(callee)
-                            {
+                            } else if !is_readonly_builtin_name(callee) {
                                 safe = false;
                                 break 'check_fn;
                             }
                         }
                         MirInst::MethodCall { method, .. } => {
-                            if !matches!(
-                                method.as_str(),
-                                "len"
-                                    | "is_empty"
-                                    | "byte_at"
-                                    | "wrapping_add"
-                                    | "wrapping_sub"
-                                    | "wrapping_mul"
-                            ) {
+                            if !is_readonly_method_name(method) {
                                 safe = false;
                                 break 'check_fn;
                             }

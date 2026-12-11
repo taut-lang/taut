@@ -514,15 +514,13 @@ pub fn emit_kir_from_mir(
         let dead_return_enum_allocs =
             compute_dead_return_enum_allocs(f, dead_return_fns.contains(&f.name));
         let field_store_reclaim_sites = compute_field_store_reclaim_sites(
-            f,
-            &val_ty_names,
-            &local_ty_names,
-            &val_local_origin,
-            &inout_param_map,
-            &unique_local_records,
-            &flat_pod_enabled,
-            opts.meta.as_ref(),
-            uses_taut_rt,
+            f, &layouts, &sigs, &val_ty_names, &local_ty_names, &val_local_origin,
+            &mvs_cow.field_rmw_call_dsts, &flat_pod_enabled, opts.meta.as_ref(), uses_taut_rt,
+        );
+        let overwrite_reclaim = super::containers::compute_reclaim_overwrite_locals(
+            f, &sigs, &chain_plan, &local_tys, &local_ty_names, &ssa_locals, &stack_arrays,
+            &escaping_locals, &inout_param_map, &unique_local_lists, &entry_unique_inout_lists,
+            &val_live_local_copy, &mvs_cow, &flat_pod_enabled, opts.meta.as_ref(), uses_taut_rt,
         );
 
         let param_list: Vec<&str> = sig.params.iter().map(|s| s.kir_name()).collect();
@@ -589,6 +587,12 @@ pub fn emit_kir_from_mir(
             format!("%{}_{}", prefix, id)
         };
         let mut ssa_local_vals: BTreeMap<String, (String, KirScalar)> = BTreeMap::new();
+        for lname in &overwrite_reclaim.locals {
+            if !inout_param_map.contains_key(lname) && let Some((sreg, _)) = slot_regs.get(lname) {
+                let zr = next_tmp("orz");
+                let _ = writeln!(body_out, "    {} = const.i64 0\n    store {}, {}, align 8", zr, sreg, zr);
+            }
+        }
         for (pi, (pname, _)) in f.params.iter().enumerate() {
             if !sig.inout_indices.contains(&pi) {
                 if ssa_locals.get(pname) == Some(&SsaLocalMode::ReadOnlyParam(pi)) {
@@ -1182,6 +1186,13 @@ pub fn emit_kir_from_mir(
                             );
                             emitted_tys.insert(*dst, dty);
                         }
+                        if overwrite_reclaim.locals.contains(name)
+                            && !val_live_local_copy.contains(dst)
+                            && !overwrite_reclaim.readonly_only_loads.contains(dst)
+                        {
+                            let zr = next_tmp("dmz");
+                            let _ = writeln!(body_out, "    {} = const.i64 0\n    store {}, {}, align 8", zr, sreg, zr);
+                        }
                         }
                     }
                     MirInst::StoreLocal { name, val } => {
@@ -1276,6 +1287,17 @@ pub fn emit_kir_from_mir(
                                 {
                                     emit_mark_record_shared(&mut body_out, &mut next_tmp, &vreg, tn_opt, &layouts, &unboxed_scalar_records, uses_taut_rt);
                                 }
+                            }
+                            if overwrite_reclaim.locals.contains(name)
+                                && *lty == KirScalar::Ptr
+                                && val_local_origin.get(val).map(String::as_str) != Some(name.as_str())
+                            {
+                                extern_decls.insert(
+                                    "kova_taut_rc_dec".to_string(),
+                                    "extern fn @kova_taut_rc_dec(ptr<as0>) -> () cc(c)".to_string(),
+                                );
+                                let old_s = next_tmp("olds");
+                                let _ = writeln!(body_out, "    {} = load.ptr<as0> {}, align 8\n    call.void @kova_taut_rc_dec({})", old_s, sreg, old_s);
                             }
                             let _ = writeln!(
                                 body_out,
@@ -1538,6 +1560,23 @@ pub fn emit_kir_from_mir(
                         let ptr = next_tmp("fptr");
                         let _ = writeln!(body_out, "    {} = const.i64 {}", off, slot * 8);
                         let _ = writeln!(body_out, "    {} = ptr_add.ptr<as0> {}, {}", ptr, base_reg, off);
+                        if uses_taut_rt && vty == KirScalar::Ptr {
+                            let vtn = val_ty_names.get(val).map(String::as_str);
+                            let is_rmw = val_local_origin.get(val).is_some_and(|s| s.starts_with("__mir_rmw_"));
+                            let is_aliased = !is_rmw && (val_live_local_copy.contains(val) || mvs_cow.val_borrowed_extract.contains(val));
+                            if is_aliased {
+                                emit_cow_rc_inc(&mut body_out, &mut extern_decls, &reg_name(*val), vtn, &flat_pod_enabled, opts.meta.as_ref());
+                            }
+                            if !borrowed_flat_loads.contains(val)
+                                && !inline_pod_plan.inline_alloc_fields.contains_key(val)
+                            {
+                                if is_aliased || is_rmw {
+                                    emit_mark_record_shared(&mut body_out, &mut next_tmp, &reg_name(*val), vtn, &layouts, &unboxed_scalar_records, uses_taut_rt);
+                                } else {
+                                    emit_mark_record_slot_owned(&mut body_out, &mut extern_decls, &mut next_tmp, &reg_name(*val), vtn, &layouts, &unboxed_scalar_records, &flat_pod_enabled, opts.meta.as_ref(), uses_taut_rt);
+                                }
+                            }
+                        }
                         if uses_taut_rt && field_store_reclaim_sites.contains(dst) {
                             extern_decls.insert(
                                 "kova_taut_rc_dec_if_rec_unique".to_string(),
@@ -1567,23 +1606,6 @@ pub fn emit_kir_from_mir(
                                     &reg_name(*val),
                                     mask,
                                 );
-                            }
-                        }
-                        if uses_taut_rt && vty == KirScalar::Ptr {
-                            let vtn = val_ty_names.get(val).map(String::as_str);
-                            let is_rmw = val_local_origin.get(val).is_some_and(|s| s.starts_with("__mir_rmw_"));
-                            let is_aliased = !is_rmw && (val_live_local_copy.contains(val) || mvs_cow.val_borrowed_extract.contains(val));
-                            if is_aliased {
-                                emit_cow_rc_inc(&mut body_out, &mut extern_decls, &reg_name(*val), vtn, &flat_pod_enabled, opts.meta.as_ref());
-                            }
-                            if !borrowed_flat_loads.contains(val)
-                                && !inline_pod_plan.inline_alloc_fields.contains_key(val)
-                            {
-                                if is_aliased || is_rmw {
-                                    emit_mark_record_shared(&mut body_out, &mut next_tmp, &reg_name(*val), vtn, &layouts, &unboxed_scalar_records, uses_taut_rt);
-                                } else {
-                                    emit_mark_record_slot_owned(&mut body_out, &mut extern_decls, &mut next_tmp, &reg_name(*val), vtn, &layouts, &unboxed_scalar_records, &flat_pod_enabled, opts.meta.as_ref(), uses_taut_rt);
-                                }
                             }
                         }
                         let _ = writeln!(
@@ -1866,17 +1888,27 @@ pub fn emit_kir_from_mir(
                                 emitted_tys.insert(*dst, KirScalar::F64);
                             }
                             "Eq" | "Ne" | "Lt" | "Le" | "Gt" | "Ge" if is_fp => {
-                                let pred = match op.as_str() {
-                                    "Eq" => "oeq",
-                                    "Ne" => "one",
-                                    "Lt" => "olt",
-                                    "Le" => "ole",
-                                    "Gt" => "ogt",
-                                    _ => "oge",
-                                };
                                 let lc = coerce_reg(&mut body_out, &mut next_tmp, &mut used_bcast, lreg, lt_em, KirScalar::F64);
                                 let rc = coerce_reg(&mut body_out, &mut next_tmp, &mut used_bcast, rreg, rt_em, KirScalar::F64);
-                                let _ = writeln!(body_out, "    {} = fcmp.{}.i1 {}, {}", dreg, pred, lc, rc);
+                                if op == "Ne" {
+                                    // IEEE-754 `!=` is unordered (`une`), i.e. `NaN != x` is `true`.
+                                    // Kova KIR `fcmp` only encodes ordered predicates (`oeq/one/olt/...`),
+                                    // so lower `!=` as `!(oeq(lc, rc))`, exact for all finite/Inf/NaN pairs.
+                                    let eq_r = next_tmp("feq");
+                                    let one_r = next_tmp("fone");
+                                    let _ = writeln!(body_out, "    {} = fcmp.oeq.i1 {}, {}", eq_r, lc, rc);
+                                    let _ = writeln!(body_out, "    {} = const.i1 1", one_r);
+                                    let _ = writeln!(body_out, "    {} = xor.i1 {}, {}", dreg, eq_r, one_r);
+                                } else {
+                                    let pred = match op.as_str() {
+                                        "Eq" => "oeq",
+                                        "Lt" => "olt",
+                                        "Le" => "ole",
+                                        "Gt" => "ogt",
+                                        _ => "oge",
+                                    };
+                                    let _ = writeln!(body_out, "    {} = fcmp.{}.i1 {}, {}", dreg, pred, lc, rc);
+                                }
                                 emitted_tys.insert(*dst, KirScalar::I1);
                             }
                             "Add" | "Sub" | "Mul" => {

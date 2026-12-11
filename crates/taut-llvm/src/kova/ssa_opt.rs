@@ -25,6 +25,7 @@ use taut_mir::{BasicBlock, BlockId, MirFunction, MirInst, MirTerminator, MirVal}
 use super::analysis::flat_pod_list_words_if_enabled;
 use super::prep::KovaProgramMeta;
 use super::types::*;
+use super::validate::is_non_escaping_readonly_sig;
 
 /// One step in a fused linear emission chain produced by `build_block_chains`.
 #[derive(Debug, Clone)]
@@ -620,17 +621,19 @@ pub(crate) fn compute_dead_return_enum_allocs(
     out
 }
 
-/// Fail-closed analysis identifying `FieldStore` instructions on `inout` record parameters
-/// that overwrite a `List` / `Bytes` field with a **strictly freshly allocated** buffer while
-/// the field is NEVER read (`FieldLoad`) anywhere in `f` (e.g., `Map.rehash` replacing
-/// `self.ctrl` and `self.buckets`). Safe to emit `kova_taut_rc_dec(old_field_ptr)` before store.
+/// Fail-closed per-site analysis identifying `FieldStore` instructions that overwrite a
+/// `List` / `Bytes` record field where no un-`rc_inc`'d `FieldLoad` of that field can remain
+/// live across the `FieldStore` (and the store is not an RMW writeback that already consumed
+/// the old buffer). Safe to emit `kova_taut_rc_dec_if_rec_unique(orig_rec, oldf, new_val)`.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn compute_field_store_reclaim_sites(
     f: &MirFunction,
+    layouts: &LayoutTables,
+    sigs: &BTreeMap<String, FnSig>,
     val_ty_names: &BTreeMap<MirVal, String>,
     local_ty_names: &BTreeMap<String, String>,
     val_local_origin: &BTreeMap<MirVal, String>,
-    _inout_param_map: &BTreeMap<String, usize>,
-    unique_local_records: &BTreeSet<String>,
+    field_rmw_call_dsts: &BTreeSet<MirVal>,
     flat_pod_enabled: &BTreeSet<String>,
     meta: Option<&KovaProgramMeta>,
     uses_taut_rt: bool,
@@ -639,174 +642,178 @@ pub(crate) fn compute_field_store_reclaim_sites(
     if !uses_taut_rt {
         return out;
     }
-
     let is_rc_buf = |tn: Option<&str>| -> bool {
         is_known_list_ty_name(tn)
             || flat_pod_list_words_if_enabled(tn, flat_pod_enabled, meta).is_some()
             || tn.is_some_and(|t| strip_type_generics(t) == "Bytes")
     };
 
-    // Map every `FieldLoad { dst, field }` and verify whether ALL loads of `field` are consumed
-    // EXCLUSIVELY by non-`__mir_rmw_` `StoreLocal`s of a known COW `List`/`Bytes` type (which
-    // `lower.rs` + Check 1 guarantee emitted `kova_taut_rc_inc` since `f` has `FieldStore`).
-    // Any other use (e.g. RMW `push`, `StoreLocal("__mir_rmw_...")`, `Call`, `Return`, `LoadIndex`)
-    // marks `field` unsafe to reclaim!
-    let mut fl_to_field: BTreeMap<MirVal, String> = BTreeMap::new();
+    // 1. Collect every `FieldLoad` def site and every `__mir_rmw_*` local's live block/index span.
+    let mut fl_defs: BTreeMap<MirVal, (BlockId, usize, String)> = BTreeMap::new();
+    let mut rmw_spans: BTreeMap<String, (Option<BlockId>, usize, usize)> = BTreeMap::new();
+    let mut record_rmw = |nm: &str, bid: BlockId, ii: usize| {
+        if !nm.starts_with("__mir_rmw_") {
+            return;
+        }
+        rmw_spans
+            .entry(nm.to_string())
+            .and_modify(|(bopt, lo, hi)| {
+                if *bopt != Some(bid) {
+                    *bopt = None;
+                }
+                *lo = (*lo).min(ii);
+                *hi = (*hi).max(ii);
+            })
+            .or_insert((Some(bid), ii, ii));
+    };
     for bb in &f.blocks {
-        for inst in &bb.insts {
-            if let MirInst::FieldLoad { dst, field, .. } = inst {
-                fl_to_field.insert(*dst, field.clone());
+        for (ii, inst) in bb.insts.iter().enumerate() {
+            match inst {
+                MirInst::FieldLoad { dst, field, .. } => {
+                    fl_defs.insert(*dst, (bb.id, ii, field.clone()));
+                }
+                MirInst::StoreLocal { name, .. }
+                | MirInst::LoadLocal { name, .. }
+                | MirInst::StoreIndex { target: name, .. } => record_rmw(name, bb.id, ii),
+                MirInst::MethodCall { inout_slot: Some(name), .. } => record_rmw(name, bb.id, ii),
+                _ => {}
             }
         }
     }
-    let mut unsafe_loaded_fields: BTreeSet<String> = BTreeSet::new();
-    let mut mark_unsafe = |v: &MirVal| {
-        if let Some(fld) = fl_to_field.get(v) {
-            unsafe_loaded_fields.insert(fld.clone());
+
+    // 2. Classify each `FieldLoad` into:
+    //    - always safe (exclusively consumed by non-`__mir_rmw_` RC-buf `StoreLocal`, which
+    //      guaranteed `kova_taut_rc_inc` since `f` contains `FieldStore` -> `fn_has_mutation`),
+    //    - block-locally unsafe on `(def_bb, field)` over `(def_ii, max_use_ii]` (strictly
+    //      block-local read-only uses or block-local `__mir_rmw_*` update), or
+    //    - globally unsafe for `field` across `f` (fail-closed fallback).
+    let mut globally_unsafe_fields: BTreeSet<String> = BTreeSet::new();
+    let mut block_unsafe_spans: BTreeMap<(BlockId, String), Vec<(usize, usize)>> = BTreeMap::new();
+    // Per-FieldLoad tracking: (any_non_rc_store, block_local_ok, max_use_ii)
+    let mut fl_state: BTreeMap<MirVal, (bool, bool, usize)> = BTreeMap::new();
+    for (&fl, &(_, def_ii, _)) in &fl_defs {
+        fl_state.insert(fl, (false, true, def_ii));
+    }
+
+    let mut note_fl_use = |v: MirVal, use_bb: BlockId, use_ii: usize, ro_ok: bool, rc_store_ok: bool, rmw_end: Option<usize>| {
+        let Some(&(def_bb, _, _)) = fl_defs.get(&v) else {
+            return;
+        };
+        let st = fl_state.get_mut(&v).unwrap();
+        if rc_store_ok {
+            return;
+        }
+        st.0 = true;
+        if use_bb != def_bb || (!ro_ok && rmw_end.is_none()) {
+            st.1 = false;
+        } else {
+            let end_i = rmw_end.unwrap_or(use_ii);
+            st.2 = st.2.max(end_i);
         }
     };
+
     for bb in &f.blocks {
-        for inst in &bb.insts {
+        for (ii, inst) in bb.insts.iter().enumerate() {
             match inst {
                 MirInst::StoreLocal { name, val } => {
-                    if fl_to_field.contains_key(val) {
+                    if fl_defs.contains_key(val) {
                         let tn = local_ty_names
                             .get(name)
                             .or_else(|| val_ty_names.get(val))
                             .map(String::as_str);
-                        if name.starts_with("__mir_rmw_") || !is_rc_buf(tn) {
-                            mark_unsafe(val);
+                        if !name.starts_with("__mir_rmw_") && is_rc_buf(tn) {
+                            note_fl_use(*val, bb.id, ii, false, true, None);
+                        } else if name.starts_with("__mir_rmw_") {
+                            let rmw_end = rmw_spans.get(name).and_then(|&(bopt, _, hi)| {
+                                if bopt == Some(bb.id) { Some(hi) } else { None }
+                            });
+                            note_fl_use(*val, bb.id, ii, false, false, rmw_end);
+                        } else {
+                            note_fl_use(*val, bb.id, ii, false, false, None);
                         }
                     }
+                }
+                MirInst::LoadIndex { target, index, .. } => {
+                    note_fl_use(*target, bb.id, ii, true, false, None);
+                    note_fl_use(*index, bb.id, ii, true, false, None);
                 }
                 MirInst::FieldLoad { target, .. }
                 | MirInst::TupleLoad { target, .. }
                 | MirInst::EnumFieldLoad { target, .. }
-                | MirInst::EnumTagEq { target, .. } => mark_unsafe(target),
-                MirInst::FieldStore { target, val, .. } => {
-                    mark_unsafe(target);
-                    mark_unsafe(val);
-                }
-                MirInst::LoadIndex { target, index, .. } => {
-                    mark_unsafe(target);
-                    mark_unsafe(index);
-                }
-                MirInst::StoreIndex { index, val, .. } => {
-                    mark_unsafe(index);
-                    mark_unsafe(val);
-                }
-                MirInst::AllocList { elems, .. } | MirInst::AllocTuple { elems, .. } => {
-                    for e in elems { mark_unsafe(e); }
-                }
-                MirInst::AllocRecord { fields, .. } => {
-                    for (_, fv) in fields { mark_unsafe(fv); }
-                }
-                MirInst::AllocEnum { fields, .. } => {
-                    for fv in fields { mark_unsafe(fv); }
+                | MirInst::EnumTagEq { target, .. } => {
+                    note_fl_use(*target, bb.id, ii, true, false, None);
                 }
                 MirInst::BinOp { lhs, rhs, .. } => {
-                    mark_unsafe(lhs);
-                    mark_unsafe(rhs);
+                    note_fl_use(*lhs, bb.id, ii, true, false, None);
+                    note_fl_use(*rhs, bb.id, ii, true, false, None);
                 }
-                MirInst::UnaryOp { operand, .. } | MirInst::CastInt { operand, .. } => mark_unsafe(operand),
-                MirInst::MemLoad { ptr, .. } => mark_unsafe(ptr),
-                MirInst::MemStore { ptr, val, .. } => {
-                    mark_unsafe(ptr);
-                    mark_unsafe(val);
+                MirInst::UnaryOp { operand, .. } | MirInst::CastInt { operand, .. } => {
+                    note_fl_use(*operand, bb.id, ii, true, false, None);
                 }
                 MirInst::Call { callee, args, .. } => {
-                    if !matches!(callee.as_str(), "len" | "is_empty" | "byte_at") {
-                        for a in args { mark_unsafe(a); }
+                    let ro = is_readonly_builtin_name(callee)
+                        || sigs.get(callee).is_some_and(is_non_escaping_readonly_sig);
+                    for a in args {
+                        note_fl_use(*a, bb.id, ii, ro, false, None);
                     }
                 }
-                MirInst::MethodCall { receiver, method, args, .. } => {
-                    if !matches!(method.as_str(), "len" | "is_empty" | "byte_at") {
-                        mark_unsafe(receiver);
-                        for a in args { mark_unsafe(a); }
+                MirInst::MethodCall { receiver, method, args, inout_slot, inout_field, .. } => {
+                    let ro = inout_slot.is_none()
+                        && inout_field.is_none()
+                        && is_readonly_method_name(method);
+                    note_fl_use(*receiver, bb.id, ii, ro, false, None);
+                    for a in args {
+                        note_fl_use(*a, bb.id, ii, ro, false, None);
                     }
                 }
-                _ => {}
+                _ => {
+                    visit_inst_uses(inst, |v| note_fl_use(v, bb.id, ii, false, false, None));
+                }
             }
         }
-        match &bb.term {
-            MirTerminator::Return(Some(v)) => mark_unsafe(v),
-            MirTerminator::Jump { args, .. } => {
-                for a in args { mark_unsafe(a); }
-            }
-            MirTerminator::Branch { cond, then_args, else_args, .. } => {
-                mark_unsafe(cond);
-                for a in then_args.iter().chain(else_args.iter()) { mark_unsafe(a); }
-            }
-            _ => {}
+        visit_term_uses(&bb.term, |v| note_fl_use(v, bb.id, bb.insts.len(), false, false, None));
+    }
+
+    for (fl, &(non_rc_store, block_local_ok, max_use_ii)) in &fl_state {
+        if !non_rc_store {
+            continue;
+        }
+        let (def_bb, def_ii, ref field) = fl_defs[fl];
+        if block_local_ok {
+            block_unsafe_spans
+                .entry((def_bb, field.clone()))
+                .or_default()
+                .push((def_ii, max_use_ii));
+        } else {
+            globally_unsafe_fields.insert(field.clone());
         }
     }
 
-    // Determine locals that exclusively hold a freshly allocated `List` / `Bytes` buffer
-    // (initialized by `AllocList` / `list_filled` / `bytes_new` / `bytes_filled` and updated
-    // only via self-`bytes_set` / self-`push` / `StoreIndex`).
-    let mut fresh_vals: BTreeSet<MirVal> = BTreeSet::new();
-    let mut self_update_vals: BTreeMap<MirVal, String> = BTreeMap::new();
+    // 3. Authorize every non-RMW `FieldStore` on a known RC COW field that has no live raw alias.
     for bb in &f.blocks {
-        for inst in &bb.insts {
-            match inst {
-                MirInst::AllocList { dst, .. } => {
-                    fresh_vals.insert(*dst);
-                }
-                MirInst::Call { dst, callee, args, .. } => {
-                    if matches!(
-                        callee.as_str(),
-                        "List.filled" | "list_filled" | "Bytes.new" | "bytes_new" | "Bytes.filled" | "bytes_filled"
-                    ) {
-                        fresh_vals.insert(*dst);
-                    } else if matches!(callee.as_str(), "bytes_set" | "push") && !args.is_empty() {
-                        if let Some(ln) = val_local_origin.get(&args[0]) {
-                            self_update_vals.insert(*dst, ln.clone());
-                        }
-                    }
-                }
-                _ => {}
-            }
-        }
-    }
-    let mut fresh_locals: BTreeSet<String> = BTreeSet::new();
-    let mut bad_locals: BTreeSet<String> = BTreeSet::new();
-    for bb in &f.blocks {
-        for inst in &bb.insts {
-            if let MirInst::StoreLocal { name, val } = inst {
-                if fresh_vals.contains(val) {
-                    fresh_locals.insert(name.clone());
-                } else if self_update_vals.get(val).is_some_and(|src| src == name) {
-                    // Self-updating `new_ctrl = bytes_set(new_ctrl, ...)` preserves freshness.
-                } else {
-                    bad_locals.insert(name.clone());
-                }
-            }
-        }
-    }
-    fresh_locals.retain(|ln| !bad_locals.contains(ln));
-
-    for bb in &f.blocks {
-        for inst in &bb.insts {
+        for (ii, inst) in bb.insts.iter().enumerate() {
             if let MirInst::FieldStore { dst, target, field, val } = inst {
-                if unsafe_loaded_fields.contains(field) {
+                if globally_unsafe_fields.contains(field) {
                     continue;
                 }
-                let _ = (target, unique_local_records);
-                let val_is_fresh = fresh_vals.contains(val)
-                    || val_local_origin
-                        .get(val)
-                        .is_some_and(|ln| fresh_locals.contains(ln));
-                if !val_is_fresh {
+                if block_unsafe_spans
+                    .get(&(bb.id, field.clone()))
+                    .is_some_and(|spans| spans.iter().any(|&(d, u)| d < ii && ii <= u))
+                {
                     continue;
                 }
-                // `fresh_vals` / `fresh_locals` exclusively track fresh `List` / `Bytes` heap buffers
-                // (`AllocList` / `list_filled` / `bytes_new` / `bytes_filled`), so type-name fallback
-                // is only an extra check when known.
+                if val_local_origin.get(val).is_some_and(|s| s.starts_with("__mir_rmw_"))
+                    || field_rmw_call_dsts.contains(val)
+                {
+                    continue;
+                }
+                let rec_tn = val_ty_names.get(target).map(String::as_str);
+                let field_tn = layouts.field_type_name(rec_tn, field);
                 let val_tn = val_ty_names
                     .get(val)
                     .or_else(|| val_local_origin.get(val).and_then(|ln| local_ty_names.get(ln)))
                     .map(String::as_str);
-                if val_tn.is_none() || is_rc_buf(val_tn) || val_tn == Some("Any") {
+                if is_rc_buf(field_tn.as_deref()) || (field_tn.is_none() && is_rc_buf(val_tn)) {
                     out.insert(*dst);
                 }
             }

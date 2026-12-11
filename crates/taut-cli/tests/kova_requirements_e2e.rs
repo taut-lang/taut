@@ -2101,3 +2101,169 @@ pub pure fn section(attribute Int, axiom Int) Int
 
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn kova_wasmvm_3_bridge_fixes_nan_ne_multipkg_bytes_ro_and_swap_loop_reclaim() {
+    let dir = temp_dir("kova_3_bridge_fixes");
+
+    // 1. IEEE-754 float `!=` (f64 & f32 NaN != x must be true via !(fcmp.oeq), never bare fcmp.one)
+    let p1 = dir.join("nan_ne.taut");
+    fs::write(
+        &p1,
+        r#"pub fn main() Int {
+    let nan = 0.0 / 0.0
+    let zero = 0.0
+    let nz = -0.0
+    let f32_nan = (0.0 as Float32) / (0.0 as Float32)
+    let f32_z = 0.0 as Float32
+    var r = 0
+    if nan != nan { r = r * 10 + 1 } else { r = r * 10 + 9 }
+    if nan != zero { r = r * 10 + 1 } else { r = r * 10 + 9 }
+    if zero != nan { r = r * 10 + 1 } else { r = r * 10 + 9 }
+    if zero != nz { r = r * 10 + 9 } else { r = r * 10 + 1 }
+    if f32_nan != f32_nan { r = r * 10 + 1 } else { r = r * 10 + 9 }
+    if f32_nan != f32_z { r = r * 10 + 1 } else { r = r * 10 + 9 }
+    if 1.0 != 2.0 { r = r * 10 + 1 } else { r = r * 10 + 9 }
+    if 2.0 != 2.0 { r = r * 10 + 9 } else { r = r * 10 + 1 }
+    print(r)
+    r
+}
+"#,
+    )
+    .expect("write nan_ne.taut");
+
+    // 2. Multi-package `Bytes.read_u32_le` + `write_u32_le` must emit ZERO `@kova_taut_rc_inc` in loop
+    let pkg2 = dir.join("pkg2");
+    fs::create_dir_all(&pkg2).expect("mkdir pkg2");
+    fs::write(pkg2.join("taut.toml"), "[package]\nname = \"pkg2\"\nversion = \"0.1.0\"\n")
+        .expect("write taut.toml");
+    let p2 = pkg2.join("main.taut");
+    fs::write(
+        &p2,
+        r#"import std.collections
+
+fn rw_loop(inout mem Bytes, n Int) Int {
+    var acc = 0
+    var i = 0
+    while i < n {
+        let off = (i & 16383) * 4
+        mem.write_u32_le(off, (i as UInt32))
+        let v = mem.read_u32_le(off) as Int
+        acc = acc + (v & 7)
+        i += 1
+    }
+    acc
+}
+
+pub fn main() Int {
+    var mem = Bytes.zeroed(65536)
+    let ans = rw_loop(mem, 20000)
+    print(ans)
+    ans
+}
+"#,
+    )
+    .expect("write pkg2/main.taut");
+
+    // 3. Swap-out loop (both direct `FieldStore` + `?`-fallible `inout` overwrite) with ZERO CoW/leak
+    let p3 = dir.join("swap_loop.taut");
+    fs::write(
+        &p3,
+        r#"record Inst { stack_lo List[UInt64] }
+fn helper(inout inst Inst, i Int) { inst.stack_lo[i & 4095] = i as UInt64 }
+fn helper_fallible(inout inst Inst, i Int) Result[Int, Int] {
+    inst.stack_lo[i & 4095] = i as UInt64
+    Ok(i)
+}
+fn run_loop(inout inst Inst, n Int) Int {
+    var slo = inst.stack_lo
+    inst.stack_lo = []
+    var i = 0
+    while i < n {
+        inst.stack_lo = slo
+        helper(inst, i)
+        slo = inst.stack_lo
+        inst.stack_lo = []
+        i += 1
+    }
+    inst.stack_lo = slo
+    inst.stack_lo[16] as Int
+}
+fn run_fallible(inout inst Inst, inout slo List[UInt64], n Int) Result[Int, Int] {
+    var i = 0
+    while i < n {
+        inst.stack_lo = slo
+        discard helper_fallible(inst, i)?
+        slo = inst.stack_lo
+        inst.stack_lo = []
+        i += 1
+    }
+    Ok(slo[16] as Int)
+}
+pub fn main() Int {
+    var inst = Inst { stack_lo = List.filled(4096, 0u64) }
+    let a = run_loop(inst, 2000)
+    var slo = inst.stack_lo
+    inst.stack_lo = []
+    let b = match run_fallible(inst, slo, 2000) { Ok(v) => v, Err(e) => e }
+    inst.stack_lo = slo
+    let total = a + b
+    print(total)
+    total
+}
+"#,
+    )
+    .expect("write swap_loop.taut");
+
+    // Emit KIR for pkg2 & swap_loop and assert static properties
+    let kir2 = dir.join("p2.kir");
+    let o2 = dir.join("p2.o");
+    let e2 = Command::new(taut_bin())
+        .args(["build", p2.to_str().unwrap(), "--lib", "obj", "--emit-kir", kir2.to_str().unwrap(), "-o", o2.to_str().unwrap()])
+        .output()
+        .expect("emit kir pkg2");
+    assert!(e2.status.success(), "emit kir pkg2 failed:\n{}", String::from_utf8_lossy(&e2.stderr));
+    let k2 = fs::read_to_string(&kir2).expect("read p2.kir");
+    let rw_start = k2.find("fn @taut_fn_rw_loop").expect("rw_loop in KIR");
+    let rw_end = k2[rw_start..].find("\n}\n").map(|n| rw_start + n).unwrap_or(k2.len());
+    let rw_body = &k2[rw_start..rw_end];
+    assert!(!rw_body.contains("@kova_taut_rc_inc"), "spurious rc_inc in rw_loop:\n{}", rw_body);
+    assert!(rw_body.contains("call.readonly"), "expected call.readonly for Bytes.read_u32_le:\n{}", rw_body);
+
+    let kir3 = dir.join("p3.kir");
+    let o3 = dir.join("p3.o");
+    let e3 = Command::new(taut_bin())
+        .args(["build", p3.to_str().unwrap(), "--lib", "obj", "--emit-kir", kir3.to_str().unwrap(), "-o", o3.to_str().unwrap()])
+        .output()
+        .expect("emit kir swap_loop");
+    assert!(e3.status.success(), "emit kir swap_loop failed:\n{}", String::from_utf8_lossy(&e3.stderr));
+    let k3 = fs::read_to_string(&kir3).expect("read p3.kir");
+    assert!(k3.contains("@kova_taut_rc_dec_if_rec_unique"), "expected FieldStore reclaim in swap_loop KIR");
+    assert!(k3.contains("@kova_taut_rc_dec("), "expected StoreLocal overwrite reclaim in swap_loop KIR");
+
+    // Parity across LLVM AOT and Kova native binaries (if kova installed)
+    for (tag, src_p, expected) in [("nan_ne", &p1, "11111111"), ("pkg2", &p2, "70000"), ("swap_loop", &p3, "32")] {
+        let aot = Command::new(taut_bin())
+            .args(["run", "--backend", "aot", src_p.to_str().unwrap()])
+            .output()
+            .expect("run aot");
+        assert!(aot.status.success(), "aot {} failed:\n{}", tag, String::from_utf8_lossy(&aot.stderr));
+        let aout = String::from_utf8_lossy(&aot.stdout);
+        assert!(aout.contains(expected), "aot {} mismatch (expected {}):\n{}", tag, expected, aout);
+
+        if taut_llvm::kova::find_kova_binary().is_ok() {
+            let kbin = dir.join(format!("{}_kova", tag));
+            let kb = Command::new(taut_bin())
+                .args(["build", src_p.to_str().unwrap(), "--backend", "kova", "-o", kbin.to_str().unwrap()])
+                .output()
+                .expect("build kova");
+            assert!(kb.status.success(), "kova build {} failed:\n{}", tag, String::from_utf8_lossy(&kb.stderr));
+            let kr = Command::new(&kbin).output().expect("exec kova");
+            assert!(kr.status.success(), "kova exec {} failed:\n{}", tag, String::from_utf8_lossy(&kr.stderr));
+            let kout = String::from_utf8_lossy(&kr.stdout);
+            assert!(kout.contains(expected), "kova {} mismatch (expected {}):\n{}", tag, expected, kout);
+        }
+    }
+
+    let _ = fs::remove_dir_all(&dir);
+}
