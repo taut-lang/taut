@@ -632,6 +632,7 @@ pub fn compile_owned_mir_with_kova(
         rename_main_for_c_entry: rename_main,
         root_fns: lib_roots,
         meta: opts.meta.take(),
+        max_tailcall_args: super::types::max_tailcall_args_for_kova_target(target.kova_name),
     };
 
     let t_kir = Instant::now();
@@ -1538,6 +1539,13 @@ pub fn run_mir_with_kova_with_meta(
 
     // First emit pure KIR to check whether we can take the ZERO-linker MAP_JIT fast path!
     let t_kir = Instant::now();
+    let host_max_tc = if cfg!(all(target_os = "windows", target_arch = "x86_64")) {
+        4
+    } else if cfg!(target_arch = "x86_64") {
+        6
+    } else {
+        8
+    };
     let kir_pure = emit_kir_from_mir(
         mir,
         &KirEmitOptions {
@@ -1546,6 +1554,7 @@ pub fn run_mir_with_kova_with_meta(
             rename_main_for_c_entry: false,
             root_fns: Some(vec!["main".to_string()]),
             meta: meta.clone(),
+            max_tailcall_args: host_max_tc,
         },
     )?;
     let kir_emit_ms = t_kir.elapsed().as_secs_f64() * 1000.0;

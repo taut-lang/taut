@@ -312,12 +312,14 @@ record WinSockAddr16 {
 }
 
 @target(os = "windows")
+@mem.no_heap
 fn win_load_library_cstr16(w0 Int, w1 Int) Int {
     var cs = WinCStr16 { w0 = w0, w1 = w1 }
     unsafe { LoadLibraryA(mut_ptr_of(cs) as Ptr[UInt8]) }
 }
 
 @target(os = "windows")
+@mem.no_heap
 fn win_get_proc_cstr16(hmod Int, w0 Int, w1 Int) Int {
     var cs = WinCStr16 { w0 = w0, w1 = w1 }
     unsafe { GetProcAddress(hmod, mut_ptr_of(cs) as Ptr[UInt8]) }
@@ -329,6 +331,7 @@ fn win_get_proc_cstr16(hmod Int, w0 Int, w1 Int) Int {
 //  12: WSAGetLastError, 13: inet_pton, 14: getaddrinfo, 15: freeaddrinfo,
 //  16: recvfrom, 17: inet_ntop, 18: ioctlsocket, 19: WSAPoll
 @target(os = "windows")
+@mem.no_heap
 fn win_ws2_table() Int {
     unsafe {
         let p_tbl = static_addr(g_win_ws2_tbl)
@@ -379,6 +382,7 @@ fn win_ws2_table() Int {
 
 @target(os = "windows")
 @inline
+@mem.no_heap
 fn win_ws2_fn(slot Int) Int {
     let tbl = win_ws2_table()
     if tbl == 0 { return 0 }
@@ -732,6 +736,7 @@ pub fn pal_net_recvfrom(fd Int, buf MutPtr[UInt8], cap Int, peer_sa MutPtr[UInt8
 }
 
 @target(os = "windows")
+@mem.no_heap
 pub fn pal_net_getaddrinfo(host Ptr[UInt8], hints Ptr[UInt8], out_res MutPtr[Int]) Int {
     let f = win_ws2_fn(14)
     if f == 0 { return -1 }
@@ -744,6 +749,7 @@ pub fn pal_net_getaddrinfo(host Ptr[UInt8], hints Ptr[UInt8], out_res MutPtr[Int
 }
 
 @target(os = "windows")
+@mem.no_heap
 pub fn pal_net_freeaddrinfo(res Int) {
     if res != 0 {
         let f = win_ws2_fn(15)
@@ -849,6 +855,7 @@ pub fn pal_net_poll_fd(fd Int, want_write Bool, timeout_ms Int) Int {
 }
 
 @target(os = "windows")
+@mem.no_heap
 pub fn pal_net_inet_pton(af Int, src Ptr[UInt8], dst MutPtr[UInt8]) Int {
     let f = win_ws2_fn(13)
     if f == 0 { return 0 }

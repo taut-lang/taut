@@ -142,6 +142,33 @@ impl CheckerCtx {
                 self.check_spawn_closure_send(&arg0.value, label, var_types);
             }
         }
+        if label.starts_with("Channel")
+            && (label.ends_with(".new") || label.ends_with(".bounded"))
+            && let Some(ret_ty) = &mdecl.ret_ty
+            && let TypeExpr::Named { name, args: ca, .. } = self.resolve_base_type(ret_ty)
+            && name == "Channel"
+            && let Some(elem_ty) = ca.first()
+        {
+            self.check_channel_send_type(elem_ty, label, span);
+        }
+        if label.starts_with("Channel")
+            && (label.ends_with(".send") || label.ends_with(".try_send"))
+        {
+            let mut checked_via_chan = false;
+            if let Some(p_val) = mdecl.params.get(1) {
+                let pbase = self.resolve_base_type(&p_val.ty);
+                if !matches!(&pbase, TypeExpr::Named { name, .. } if name == "Any") {
+                    self.check_channel_send_type(&p_val.ty, label, span);
+                    checked_via_chan = true;
+                }
+            }
+            if !checked_via_chan
+                && let Some(arg0) = args.first()
+            {
+                let aty = self.infer_expr_type(&arg0.value, var_types);
+                self.check_channel_send_type(&aty, label, arg0.value.span);
+            }
+        }
         if mdecl.is_unsafe && !self.in_unsafe {
             self.diagnostics.push(Diagnostic {
                 code: "E0800".into(),

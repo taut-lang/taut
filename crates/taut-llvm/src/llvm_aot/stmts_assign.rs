@@ -41,6 +41,40 @@ impl<'a> LlvmFnGen<'a> {
                         let target_ty = self.var_types.get(name).cloned().or_else(|| {
                             self.static_globals.get(name).map(|(_, ty, _, _)| ty.clone())
                         });
+                        if *op == AssignOp::Set
+                            && let Some((stka, elem_ir, arr_count, stride)) =
+                                self.stack_array_allocas.get(name).cloned()
+                            && let Some(tty) = target_ty.as_ref()
+                            && let Some((elem_ty, alen, _, false)) = self.array_layout(tty)
+                        {
+                            let agg_ty = format!("{{ [5 x i64], [{} x {}] }}", arr_count, elem_ir);
+                            let dp = self.fresh_tmp();
+                            self.code.push_str(&format!(
+                                "  {} = getelementptr inbounds {}, ptr {}, i64 0, i32 1, i64 0\n",
+                                dp, agg_ty, stka
+                            ));
+                            self.emit_init_fixed_array_into_ptr(&dp, value, &elem_ty, alen, stride)?;
+                            return Ok(());
+                        }
+                        if *op == AssignOp::Set
+                            && self.inout_vars.contains(name)
+                            && let Some(tty) = target_ty.as_ref()
+                            && let Some((elem_ty, alen, stride, false)) = self.array_layout(tty)
+                        {
+                            let cur_arr = self.load_ident_val(name)?;
+                            let uniq_arr = self.emit_ensure_unique_cstruct_or_stack(&cur_arr);
+                            let vslot = self.var_ptrs[name].clone();
+                            let ai = self.fresh_tmp();
+                            let ap = self.fresh_tmp();
+                            let di = self.fresh_tmp();
+                            let dp = self.fresh_tmp();
+                            self.code.push_str(&format!(
+                                "  {} = load i64, ptr {}\n  {} = inttoptr i64 {} to ptr\n  store i64 {}, ptr {}, align 8, !tbaa !14\n  {} = add i64 {}, 40\n  {} = inttoptr i64 {} to ptr\n",
+                                ai, vslot, ap, ai, uniq_arr, ap, di, uniq_arr, dp, di
+                            ));
+                            self.emit_init_fixed_array_into_ptr(&dp, value, &elem_ty, alen, stride)?;
+                            return Ok(());
+                        }
                         let is_inout = self.inout_vars.contains(name);
                         let target_is_rc = self.owned_rc_vars.contains(name);
                         let inout_is_rc = is_inout
@@ -1038,49 +1072,77 @@ impl<'a> LlvmFnGen<'a> {
                                     .get(vname)
                                     .cloned()
                                     .and_then(|t| self.array_layout(&t));
-                                if let Some((elem_ty, _len, stride, false)) = arr_info {
+                                if let Some((elem_ty, alen, stride, false)) = arr_info {
                                     let mut temps = Vec::new();
                                     let rhs = self.lower_expr_borrowed(value, &mut temps)?;
                                     if self.terminated {
                                         return Ok(());
                                     }
-                                    let cur_arr = self.load_ident_val(vname)?;
-                                    let uniq_arr = self.fresh_tmp();
-                                    self.code.push_str(&format!(
-                                        "  {} = call i64 @__tn_rc_ensure_unique(i64 {})\n",
-                                        uniq_arr, cur_arr
-                                    ));
-                                    let vslot = self.var_ptrs[vname].clone();
-                                    if self.inout_vars.contains(vname) {
-                                        let ai = self.fresh_tmp();
-                                        let ap = self.fresh_tmp();
-                                        self.code.push_str(&format!(
-                                            "  {} = load i64, ptr {}\n  {} = inttoptr i64 {} to ptr\n  store i64 {}, ptr {}, align 8, !tbaa !14\n",
-                                            ai, vslot, ap, ai, uniq_arr, ap
-                                        ));
-                                    } else {
-                                        self.code.push_str(&format!(
-                                            "  store i64 {}, ptr {}\n",
-                                            uniq_arr, vslot
-                                        ));
-                                    }
-                                    let base = self.fresh_tmp();
-                                    let boff = self.fresh_tmp();
-                                    let eptr = self.fresh_tmp();
-                                    self.code.push_str(&format!(
-                                        "  {} = call i64 @__tn_cstruct_data_ptr(i64 {})\n  {} = mul i64 {}, {}\n  {} = add i64 {}, {}\n",
-                                        base, uniq_arr, boff, idx_v, stride, eptr, base, boff
-                                    ));
+                                    self.emit_fixed_array_bounds_check(&idx_v, alen, target.id);
                                     let sk = scalar_kind_of_ty(&elem_ty, self.alias_bases);
                                     let is_flt = is_float_type_expr(&elem_ty, self.alias_bases) || self.is_float_expr(value);
-                                    let new_val = if *op == AssignOp::Set {
-                                        rhs
+                                    if let Some((stka, elem_ir, arr_count, _)) =
+                                        self.stack_array_allocas.get(vname).cloned()
+                                    {
+                                        let agg_ty = format!("{{ [5 x i64], [{} x {}] }}", arr_count, elem_ir);
+                                        let ep = if self.llvm_stack_array_elem_ty(&elem_ty).is_some() {
+                                            let g = self.fresh_tmp();
+                                            self.code.push_str(&format!(
+                                                "  {} = getelementptr inbounds {}, ptr {}, i64 0, i32 1, i64 {}\n",
+                                                g, agg_ty, stka, idx_v
+                                            ));
+                                            g
+                                        } else {
+                                            let boff = self.fresh_tmp();
+                                            let dp = self.fresh_tmp();
+                                            let g = self.fresh_tmp();
+                                            self.code.push_str(&format!(
+                                                "  {} = mul i64 {}, {}\n  {} = getelementptr inbounds {}, ptr {}, i64 0, i32 1, i64 0\n  {} = getelementptr inbounds i8, ptr {}, i64 {}\n",
+                                                boff, idx_v, stride, dp, agg_ty, stka, g, dp, boff
+                                            ));
+                                            g
+                                        };
+                                        let new_val = if *op == AssignOp::Set {
+                                            rhs
+                                        } else {
+                                            let ce = self.emit_mem_load_ptr(&ep, 0, &elem_ty, false)?;
+                                            self.emit_compound_op_nsw(&ce, &rhs, *op, is_flt, sk, self.is_op_proved_no_overflow(*stmt_id), assign_span.line)
+                                        };
+                                        self.emit_mem_store_ptr(&ep, 0, &new_val, &elem_ty, false)?;
+                                        self.flush_temps(&temps);
                                     } else {
-                                        let ce = self.emit_mem_load(&eptr, 0, &elem_ty, false)?;
-                                        self.emit_compound_op_nsw(&ce, &rhs, *op, is_flt, sk, self.is_op_proved_no_overflow(*stmt_id), assign_span.line)
-                                    };
-                                    self.emit_mem_store(&eptr, 0, &new_val, &elem_ty, false)?;
-                                    self.flush_temps(&temps);
+                                        let cur_arr = self.load_ident_val(vname)?;
+                                        let uniq_arr = self.emit_ensure_unique_cstruct_or_stack(&cur_arr);
+                                        let vslot = self.var_ptrs[vname].clone();
+                                        if self.inout_vars.contains(vname) {
+                                            let ai = self.fresh_tmp();
+                                            let ap = self.fresh_tmp();
+                                            self.code.push_str(&format!(
+                                                "  {} = load i64, ptr {}\n  {} = inttoptr i64 {} to ptr\n  store i64 {}, ptr {}, align 8, !tbaa !14\n",
+                                                ai, vslot, ap, ai, uniq_arr, ap
+                                            ));
+                                        } else {
+                                            self.code.push_str(&format!(
+                                                "  store i64 {}, ptr {}\n",
+                                                uniq_arr, vslot
+                                            ));
+                                        }
+                                        let base = self.fresh_tmp();
+                                        let boff = self.fresh_tmp();
+                                        let eptr = self.fresh_tmp();
+                                        self.code.push_str(&format!(
+                                            "  {} = add i64 {}, 40\n  {} = mul i64 {}, {}\n  {} = add i64 {}, {}\n",
+                                            base, uniq_arr, boff, idx_v, stride, eptr, base, boff
+                                        ));
+                                        let new_val = if *op == AssignOp::Set {
+                                            rhs
+                                        } else {
+                                            let ce = self.emit_mem_load(&eptr, 0, &elem_ty, false)?;
+                                            self.emit_compound_op_nsw(&ce, &rhs, *op, is_flt, sk, self.is_op_proved_no_overflow(*stmt_id), assign_span.line)
+                                        };
+                                        self.emit_mem_store(&eptr, 0, &new_val, &elem_ty, false)?;
+                                        self.flush_temps(&temps);
+                                    }
                                 } else if let Some((vec_ty, elem_bytes, _)) = self
                                     .var_types
                                     .get(vname)
@@ -1407,6 +1469,80 @@ impl<'a> LlvmFnGen<'a> {
                                 let ExprKind::Ident(vname) = &obj.kind else {
                                     unreachable!()
                                 };
+                                let c_arr_field = match resolve_alias_ty(&self.infer_expr_type(obj), self.alias_bases) {
+                                    TypeExpr::Named { name: rname, .. } => self
+                                        .records
+                                        .get(&rname)
+                                        .and_then(|rl| rl.c_layout.as_ref())
+                                        .and_then(|cl| cl.fields.iter().find(|f| f.name == *field))
+                                        .and_then(|cfl| {
+                                            self.array_layout(&cfl.ty).and_then(|(et, alen, stride, is_rc)| {
+                                                (!is_rc).then_some((cfl.byte_offset, et, alen, stride))
+                                            })
+                                        }),
+                                    _ => None,
+                                };
+                                if let Some((fld_off, elem_ty, alen, stride)) = c_arr_field {
+                                    let mut temps = Vec::new();
+                                    let rhs = self.lower_expr_borrowed(value, &mut temps)?;
+                                    if self.terminated {
+                                        return Ok(());
+                                    }
+                                    self.emit_fixed_array_bounds_check(&idx_v, alen, target.id);
+                                    let sk = scalar_kind_of_ty(&elem_ty, self.alias_bases);
+                                    let is_flt = is_float_type_expr(&elem_ty, self.alias_bases) || self.is_float_expr(value);
+                                    if let Some((stk_arr, nwords)) = self.stack_cstruct_allocas.get(vname).cloned() {
+                                        let dp = self.fresh_tmp();
+                                        let boff = self.fresh_tmp();
+                                        let foff = self.fresh_tmp();
+                                        let ep = self.fresh_tmp();
+                                        self.code.push_str(&format!(
+                                            "  {} = getelementptr inbounds [{} x i64], ptr {}, i64 0, i64 5\n  {} = mul i64 {}, {}\n  {} = add i64 {}, {}\n  {} = getelementptr inbounds i8, ptr {}, i64 {}\n",
+                                            dp, nwords, stk_arr, boff, idx_v, stride, foff, boff, fld_off, ep, dp, foff
+                                        ));
+                                        let new_val = if *op == AssignOp::Set {
+                                            rhs
+                                        } else {
+                                            let ce = self.emit_mem_load_ptr(&ep, 0, &elem_ty, false)?;
+                                            self.emit_compound_op_nsw(&ce, &rhs, *op, is_flt, sk, self.is_op_proved_no_overflow(*stmt_id), assign_span.line)
+                                        };
+                                        self.emit_mem_store_ptr(&ep, 0, &new_val, &elem_ty, false)?;
+                                    } else {
+                                        let cur_obj = self.load_ident_val(vname)?;
+                                        let uniq_obj = self.emit_ensure_unique_cstruct_or_stack(&cur_obj);
+                                        let vslot = self.var_ptrs[vname].clone();
+                                        if self.inout_vars.contains(vname) {
+                                            let ai = self.fresh_tmp();
+                                            let ap = self.fresh_tmp();
+                                            self.code.push_str(&format!(
+                                                "  {} = load i64, ptr {}\n  {} = inttoptr i64 {} to ptr\n  store i64 {}, ptr {}, align 8, !tbaa !14\n",
+                                                ai, vslot, ap, ai, uniq_obj, ap
+                                            ));
+                                        } else {
+                                            self.code.push_str(&format!(
+                                                "  store i64 {}, ptr {}\n",
+                                                uniq_obj, vslot
+                                            ));
+                                        }
+                                        let base = self.fresh_tmp();
+                                        let boff = self.fresh_tmp();
+                                        let foff = self.fresh_tmp();
+                                        let eptr = self.fresh_tmp();
+                                        self.code.push_str(&format!(
+                                            "  {} = add i64 {}, 40\n  {} = mul i64 {}, {}\n  {} = add i64 {}, {}\n  {} = add i64 {}, {}\n",
+                                            base, uniq_obj, boff, idx_v, stride, foff, boff, fld_off, eptr, base, foff
+                                        ));
+                                        let new_val = if *op == AssignOp::Set {
+                                            rhs
+                                        } else {
+                                            let ce = self.emit_mem_load(&eptr, 0, &elem_ty, false)?;
+                                            self.emit_compound_op_nsw(&ce, &rhs, *op, is_flt, sk, self.is_op_proved_no_overflow(*stmt_id), assign_span.line)
+                                        };
+                                        self.emit_mem_store(&eptr, 0, &new_val, &elem_ty, false)?;
+                                    }
+                                    self.flush_temps(&temps);
+                                    return Ok(());
+                                }
                                 let (fidx, fl) = self.resolve_field_layout(obj, field)?;
                                 let ensure_unique_owner_and_list = |this: &mut Self| -> Result<String, String> {
                                     let cur_obj = this.load_ident_val(vname)?;

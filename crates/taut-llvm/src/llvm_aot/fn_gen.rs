@@ -48,6 +48,7 @@ impl<'a> LlvmFnGen<'a> {
             layout_engine,
             extern_fns,
             static_globals: &EMPTY_STATIC_GLOBALS,
+            const_str_lits: &EMPTY_CONST_STRS,
             dyn_interfaces,
             vtable_ifaces,
             proved_safe_indices,
@@ -87,6 +88,7 @@ impl<'a> LlvmFnGen<'a> {
             stack_promoted_locals: BTreeSet::new(),
             stack_record_allocas: BTreeMap::new(),
             stack_cstruct_allocas: BTreeMap::new(),
+            stack_array_allocas: BTreeMap::new(),
             interproc_uniqueness: &EMPTY_INTERPROC_UNIQUENESS,
             cur_stack_promotable: BTreeSet::new(),
             fn_calls_freeze: false,
@@ -260,6 +262,7 @@ impl<'a> LlvmFnGen<'a> {
             known_flat_pod_list_vars: self.known_flat_pod_list_vars.clone(),
             stack_record_allocas: self.stack_record_allocas.clone(),
             stack_cstruct_allocas: self.stack_cstruct_allocas.clone(),
+            stack_array_allocas: self.stack_array_allocas.clone(),
         }
     }
 
@@ -271,6 +274,7 @@ impl<'a> LlvmFnGen<'a> {
         self.known_flat_pod_list_vars = saved.known_flat_pod_list_vars;
         self.stack_record_allocas = saved.stack_record_allocas;
         self.stack_cstruct_allocas = saved.stack_cstruct_allocas;
+        self.stack_array_allocas = saved.stack_array_allocas;
     }
 
     pub(super) fn fresh_tmp(&mut self) -> String {
@@ -291,6 +295,7 @@ impl<'a> LlvmFnGen<'a> {
         self.var_ptrs.insert(name.to_string(), slot.clone());
         self.stack_record_allocas.remove(name);
         self.stack_cstruct_allocas.remove(name);
+        self.stack_array_allocas.remove(name);
         slot
     }
 
@@ -564,6 +569,224 @@ impl<'a> LlvmFnGen<'a> {
             TypeExpr::Array { elem, .. } => !self.type_is_rc(&elem) || self.is_c_value_type(&elem),
             _ => false,
         }
+    }
+
+    /// LLVM scalar element type for a stack-allocated `[T; N]` (`alloca { [5 x i64], [N x elem_ty] }`).
+    /// Returns `None` when `elem_ty` is a composite C-value struct/nested array (backed by `[total_bytes x i8]`).
+    pub(super) fn llvm_stack_array_elem_ty(&self, elem_ty: &TypeExpr) -> Option<&'static str> {
+        let resolved = resolve_alias_ty(elem_ty, self.alias_bases);
+        if self.is_c_value_type(&resolved) {
+            return None;
+        }
+        match scalar_kind_of_ty(&resolved, self.alias_bases) {
+            Some(ScalarKind::I8 | ScalarKind::U8) => Some("i8"),
+            Some(ScalarKind::I16 | ScalarKind::U16 | ScalarKind::F16 | ScalarKind::BF16) => {
+                Some("i16")
+            }
+            Some(ScalarKind::I32 | ScalarKind::U32 | ScalarKind::F32) => Some("i32"),
+            None if matches!(&resolved, TypeExpr::Named { name, .. } if name == "Bool") => {
+                Some("i8")
+            }
+            _ => Some("i64"),
+        }
+    }
+
+    /// Allocates a zero-heap stack fixed-size array `{ [5 x i64], [N x elem_ty] }` (or
+    /// `{ [5 x i64], [total_bytes x i8] }` for composite POD elements) with Perceus stack header
+    /// (`rc = -2, tag = 12, len = total_bytes`), returning `(alloca_reg, data_ptr, obj_i64, payload_ty_ir)`.
+    pub(super) fn emit_stack_array_alloca(
+        &mut self,
+        elem_ty: &TypeExpr,
+        alen: usize,
+        stride: usize,
+    ) -> (String, String, String, &'static str) {
+        let total_bytes = alen * stride;
+        let payload_words = (total_bytes + 7).div_ceil(8).max(1);
+        let elem_ir = self.llvm_stack_array_elem_ty(elem_ty).unwrap_or("i8");
+        let arr_count = if self.llvm_stack_array_elem_ty(elem_ty).is_some() {
+            alen
+        } else {
+            total_bytes.max(1)
+        };
+        let agg_ty = format!("{{ [5 x i64], [{} x {}] }}", arr_count, elem_ir);
+        self.slot_id += 1;
+        let stka = format!("%stka_{}", self.slot_id);
+        let (_, elem_align) = self.layout_engine.size_and_align(elem_ty);
+        let align = elem_align.max(8);
+        self.entry_allocas
+            .push_str(&format!("  {} = alloca {}, align {}\n", stka, agg_ty, align));
+        let p_rc = self.fresh_tmp();
+        let p_tag = self.fresh_tmp();
+        let p_len = self.fresh_tmp();
+        let p_cap = self.fresh_tmp();
+        let p_mask = self.fresh_tmp();
+        let data_ptr = self.fresh_tmp();
+        let obj = self.fresh_tmp();
+        self.code.push_str(&format!(
+            "  {} = getelementptr inbounds {}, ptr {}, i64 0, i32 0, i64 0\n  store i64 -2, ptr {}, align 8\n  {} = getelementptr inbounds {}, ptr {}, i64 0, i32 0, i64 1\n  store i64 12, ptr {}, align 8\n  {} = getelementptr inbounds {}, ptr {}, i64 0, i32 0, i64 2\n  store i64 {}, ptr {}, align 8\n  {} = getelementptr inbounds {}, ptr {}, i64 0, i32 0, i64 3\n  store i64 {}, ptr {}, align 8\n  {} = getelementptr inbounds {}, ptr {}, i64 0, i32 0, i64 4\n  store i64 0, ptr {}, align 8\n  {} = getelementptr inbounds {}, ptr {}, i64 0, i32 1, i64 0\n  {} = ptrtoint ptr {} to i64\n",
+            p_rc, agg_ty, stka, p_rc,
+            p_tag, agg_ty, stka, p_tag,
+            p_len, agg_ty, stka, total_bytes, p_len,
+            p_cap, agg_ty, stka, payload_words, p_cap,
+            p_mask, agg_ty, stka, p_mask,
+            data_ptr, agg_ty, stka,
+            obj, stka
+        ));
+        (stka, data_ptr, obj, elem_ir)
+    }
+
+    /// Emits a zero-cost bounds check for `[T; N]` ONLY when L0Fast did not statically prove
+    /// `0 <= idx < N` (`!self.is_index_proved_safe(node_id)`).
+    pub(super) fn emit_fixed_array_bounds_check(&mut self, idx_val: &str, alen: usize, node_id: NodeId) {
+        if self.is_index_proved_safe(node_id) {
+            return;
+        }
+        let g = self.intern_string_global("index out of bounds");
+        let oob_cmp = self.fresh_tmp();
+        let ok_lbl = self.fresh_lbl("ab_ok");
+        let oob_lbl = self.fresh_lbl("ab_oob");
+        let msg_i = self.fresh_tmp();
+        let _trap = self.fresh_tmp();
+        self.code.push_str(&format!(
+            "  {} = icmp ult i64 {}, {}\n  br i1 {}, label %{}, label %{}\n{}:\n  {} = ptrtoint ptr @{} to i64\n  {} = call i64 @taut_rt_panic(i64 {}, i64 0, i64 0)\n  unreachable\n{}:\n",
+            oob_cmp, idx_val, alen, oob_cmp, ok_lbl, oob_lbl, oob_lbl, msg_i, g, _trap, msg_i, ok_lbl
+        ));
+    }
+
+    /// Ensures an `inout` or heap `[T; N]` / C-struct handle is writable in-place WITHOUT heap
+    /// allocation when stack-backed (`rc == -2`) or uniquely owned (`rc == 1`); falls back to
+    /// `@__tn_rc_ensure_unique` only if `rc > 1`.
+    pub(super) fn emit_ensure_unique_cstruct_or_stack(&mut self, obj_val: &str) -> String {
+        let p = self.fresh_tmp();
+        let rc = self.fresh_tmp();
+        let is_shared = self.fresh_tmp();
+        let cow_lbl = self.fresh_lbl("cs_cow");
+        let done_lbl = self.fresh_lbl("cs_uniq");
+        let cur_lbl = self.fresh_lbl("cs_chk");
+        let cloned = self.fresh_tmp();
+        let res = self.fresh_tmp();
+        self.code.push_str(&format!(
+            "  br label %{}\n{}:\n  {} = inttoptr i64 {} to ptr\n  {} = load i64, ptr {}, align 8\n  {} = icmp sgt i64 {}, 1\n  br i1 {}, label %{}, label %{}\n{}:\n  {} = call i64 @__tn_rc_ensure_unique(i64 {})\n  br label %{}\n{}:\n  {} = phi i64 [ {}, %{} ], [ {}, %{} ]\n",
+            cur_lbl, cur_lbl, p, obj_val, rc, p, is_shared, rc, is_shared, cow_lbl, done_lbl,
+            cow_lbl, cloned, obj_val, done_lbl,
+            done_lbl, res, obj_val, cur_lbl, cloned, cow_lbl
+        ));
+        res
+    }
+
+    /// Materializes a stack-backed (`rc < 0`) C-value `[T; N]` / C-struct into a fresh heap
+    /// `taut_cstruct_alloc` when escaping a function return or heap container; otherwise increments RC.
+    pub(super) fn emit_materialize_if_stack_cstruct(&mut self, obj_val: &str, total_bytes: usize) -> String {
+        let p = self.fresh_tmp();
+        let rc = self.fresh_tmp();
+        let is_stk = self.fresh_tmp();
+        let chk_lbl = self.fresh_lbl("mat_chk");
+        let stk_lbl = self.fresh_lbl("mat_stk");
+        let heap_lbl = self.fresh_lbl("mat_hp");
+        let done_lbl = self.fresh_lbl("mat_ok");
+        let fresh = self.fresh_tmp();
+        let dst_i = self.fresh_tmp();
+        let dst_p = self.fresh_tmp();
+        let src_i = self.fresh_tmp();
+        let src_p = self.fresh_tmp();
+        let inc = self.fresh_tmp();
+        let res = self.fresh_tmp();
+        let mc = self.c_abi_arch.memcpy_intrinsic();
+        let sz_ty = self.c_abi_arch.size_t_ty();
+        self.code.push_str(&format!(
+            "  br label %{}\n{}:\n  {} = inttoptr i64 {} to ptr\n  {} = load i64, ptr {}, align 8\n  {} = icmp slt i64 {}, 0\n  br i1 {}, label %{}, label %{}\n{}:\n  {} = call i64 @taut_cstruct_alloc(i64 {})\n  {} = add i64 {}, 40\n  {} = inttoptr i64 {} to ptr\n  {} = add i64 {}, 40\n  {} = inttoptr i64 {} to ptr\n  call void @{}(ptr {}, ptr {}, {} {}, i1 false)\n  br label %{}\n{}:\n  {} = call i64 @__tn_rc_inc(i64 {})\n  br label %{}\n{}:\n  {} = phi i64 [ {}, %{} ], [ {}, %{} ]\n",
+            chk_lbl, chk_lbl, p, obj_val, rc, p, is_stk, rc, is_stk, stk_lbl, heap_lbl,
+            stk_lbl, fresh, total_bytes, dst_i, fresh, dst_p, dst_i, src_i, obj_val, src_p, src_i,
+            mc, dst_p, src_p, sz_ty, total_bytes, done_lbl,
+            heap_lbl, inc, obj_val, done_lbl,
+            done_lbl, res, fresh, stk_lbl, inc, heap_lbl
+        ));
+        res
+    }
+
+    /// Initializes a fixed-size POD `[T; N]` directly into `dst_ptr` (a stack `alloca` or inline
+    /// C-struct field byte pointer) with ZERO heap `taut_cstruct_alloc` calls.
+    pub(super) fn emit_init_fixed_array_into_ptr(
+        &mut self,
+        dst_ptr: &str,
+        value: &Expr,
+        elem_ty: &TypeExpr,
+        alen: usize,
+        stride: usize,
+    ) -> Result<(), String> {
+        let total_bytes = alen * stride;
+        if let Some((rep_val, _)) = taut_syntax::ast_helpers::expr_as_array_repeat(value) {
+            let mut temps = Vec::new();
+            let val = self.lower_expr_borrowed_expected(rep_val, Some(elem_ty), &mut temps)?;
+            if self.terminated {
+                return Ok(());
+            }
+            if alen <= 16 {
+                for idx in 0..alen {
+                    self.emit_mem_store_ptr(dst_ptr, (idx * stride) as i64, &val, elem_ty, false)?;
+                }
+            } else {
+                self.slot_id += 1;
+                let islot = format!("%stkarrep_{}", self.slot_id);
+                self.entry_allocas
+                    .push_str(&format!("  {} = alloca i64\n", islot));
+                let hdr = self.fresh_lbl("stkarr_hdr");
+                let bdy = self.fresh_lbl("stkarr_bdy");
+                let end = self.fresh_lbl("stkarr_end");
+                self.code.push_str(&format!(
+                    "  store i64 0, ptr {}\n  br label %{}\n{}:\n",
+                    islot, hdr, hdr
+                ));
+                let cur = self.fresh_tmp();
+                let cmp = self.fresh_tmp();
+                self.code.push_str(&format!(
+                    "  {} = load i64, ptr {}\n  {} = icmp slt i64 {}, {}\n  br i1 {}, label %{}, label %{}\n{}:\n",
+                    cur, islot, cmp, cur, alen, cmp, bdy, end, bdy
+                ));
+                let boff = self.fresh_tmp();
+                let eptr = self.fresh_tmp();
+                self.code.push_str(&format!(
+                    "  {} = mul i64 {}, {}\n  {} = getelementptr inbounds i8, ptr {}, i64 {}\n",
+                    boff, cur, stride, eptr, dst_ptr, boff
+                ));
+                self.emit_mem_store_ptr(&eptr, 0, &val, elem_ty, false)?;
+                let nxt = self.fresh_tmp();
+                self.code.push_str(&format!(
+                    "  {} = add i64 {}, 1\n  store i64 {}, ptr {}\n  br label %{}\n{}:\n",
+                    nxt, cur, nxt, islot, hdr, end
+                ));
+            }
+            self.flush_temps(&temps);
+            return Ok(());
+        }
+        if let Some(elems) = taut_syntax::ast_helpers::expr_as_list_elems(value) {
+            let mut temps = Vec::new();
+            for (idx, el) in elems.iter().enumerate() {
+                let v = self.lower_expr_borrowed_expected(el, Some(elem_ty), &mut temps)?;
+                if self.terminated {
+                    return Ok(());
+                }
+                self.emit_mem_store_ptr(dst_ptr, (idx * stride) as i64, &v, elem_ty, false)?;
+            }
+            self.flush_temps(&temps);
+            return Ok(());
+        }
+        // Value-semantics copy from another `[T; N]` expression (`let b = a`, `let b = rec.arr`, etc.)
+        let mut temps = Vec::new();
+        let src_obj = self.lower_expr_borrowed(value, &mut temps)?;
+        if self.terminated {
+            return Ok(());
+        }
+        let src_i = self.fresh_tmp();
+        let src_p = self.fresh_tmp();
+        let mc = self.c_abi_arch.memcpy_intrinsic();
+        let sz_ty = self.c_abi_arch.size_t_ty();
+        self.code.push_str(&format!(
+            "  {} = add i64 {}, 40\n  {} = inttoptr i64 {} to ptr\n  call void @{}(ptr {}, ptr {}, {} {}, i1 false)\n",
+            src_i, src_obj, src_p, src_i, mc, dst_ptr, src_p, sz_ty, total_bytes
+        ));
+        self.flush_temps(&temps);
+        Ok(())
     }
 
     pub(super) fn ptr_pointee_ty(&self, ty: &TypeExpr) -> Option<TypeExpr> {

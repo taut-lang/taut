@@ -844,6 +844,7 @@ fn rewrite_repr_enum_expr(
 pub fn has_packed_attr(attrs: &[Attr]) -> bool {
     attrs.iter().any(|a| {
         a.name == "ffi.packed"
+            || a.name == "mem.packed"
             || (a.name == "ffi.repr"
                 && a.args.iter().any(|arg| {
                     matches!(&arg.value.kind, ExprKind::Ident(s) | ExprKind::Str(s) if s == "packed")
@@ -853,7 +854,7 @@ pub fn has_packed_attr(attrs: &[Attr]) -> bool {
 
 pub fn explicit_align_attr(attrs: &[Attr]) -> Option<usize> {
     for a in attrs {
-        if a.name == "ffi.align" {
+        if a.name == "ffi.align" || a.name == "mem.align" {
             if let Some(arg) = a.args.first() {
                 if let ExprKind::Int(n) = arg.value.kind {
                     if n > 0 && (n as usize).is_power_of_two() {
@@ -889,6 +890,39 @@ pub fn is_c_layout_attrs(attrs: &[Attr]) -> bool {
         || has_packed_attr(attrs)
         || explicit_align_attr(attrs).is_some()
         || has_gpu_struct(attrs)
+}
+
+pub fn has_thread_local_type_attr(attrs: &[Attr]) -> bool {
+    attrs.iter().any(|a| a.name == "mem.thread_local")
+}
+
+pub fn is_valid_link_section_name(s: &str) -> bool {
+    !s.is_empty()
+        && s.bytes()
+            .all(|b| b.is_ascii_graphic() && b != b'"' && b != b'\\')
+}
+
+pub fn codegen_link_section_attr(attrs: &[Attr]) -> Option<&str> {
+    for a in attrs {
+        if a.name == "codegen.link_section" {
+            if let Some(arg) = a.args.first() {
+                if let ExprKind::Str(s) = &arg.value.kind {
+                    if is_valid_link_section_name(s) {
+                        return Some(s.as_str());
+                    }
+                }
+            }
+        }
+    }
+    None
+}
+
+pub fn has_codegen_naked_attr(attrs: &[Attr]) -> bool {
+    attrs.iter().any(|a| a.name == "codegen.naked")
+}
+
+pub fn has_codegen_used_attr(attrs: &[Attr]) -> bool {
+    attrs.iter().any(|a| a.name == "codegen.used")
 }
 
 pub fn extract_export_name(attrs: &[Attr], default_name: &str) -> Option<String> {

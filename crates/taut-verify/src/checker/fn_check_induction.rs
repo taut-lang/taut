@@ -14,7 +14,24 @@ impl CheckerCtx {
         let mut lock_depth = 0usize;
         for s in &blk.stmts {
             match s {
-                Stmt::Let { value, .. } | Stmt::LetTuple { value, .. } => {
+                Stmt::Let { ty, value, .. } => {
+                    let is_stack_pod_array_lit = ty.as_ref().is_some_and(|t| {
+                        matches!(
+                            self.resolve_base_type(t),
+                            TypeExpr::Array { ref elem, .. } if self.is_pod_stack_type(elem, 0)
+                        )
+                    }) && matches!(&value.kind, ExprKind::List(_));
+                    if is_stack_pod_array_lit {
+                        if let ExprKind::List(elems) = &value.kind {
+                            for e in elems {
+                                self.check_expr_effects(e, in_async, in_pure, no_heap, fn_name, inside_block_on);
+                            }
+                        }
+                    } else {
+                        self.check_expr_effects(value, in_async, in_pure, no_heap, fn_name, inside_block_on);
+                    }
+                }
+                Stmt::LetTuple { value, .. } => {
                     self.check_expr_effects(value, in_async, in_pure, no_heap, fn_name, inside_block_on);
                 }
                 Stmt::Assign { target, value, span, .. } => {
@@ -160,7 +177,11 @@ impl CheckerCtx {
                 self.check_expr_effects(inner, in_async, in_pure, no_heap, fn_name, true);
             }
             ExprKind::RecordLit { name, fields, .. } => {
-                if no_heap {
+                let is_stack_pod_c_record = self.records.get(name).is_some_and(|rec| {
+                    taut_syntax::is_c_layout_attrs(&rec.attrs)
+                        && rec.fields.iter().all(|f| self.is_pod_stack_type(&f.ty, 0))
+                });
+                if no_heap && !is_stack_pod_c_record {
                     self.diagnostics.push(Diagnostic {
                         code: "E0701".into(),
                         message: format!(
@@ -172,9 +193,33 @@ impl CheckerCtx {
                         counterexample: BTreeMap::new(),
                     });
                 }
-                for (_, v) in fields {
-                    self.check_expr_effects(v, in_async, in_pure, no_heap, fn_name, inside_block_on);
+                for (fname_field, v) in fields {
+                    let is_pod_arr_field = is_stack_pod_c_record
+                        && matches!(&v.kind, ExprKind::List(_))
+                        && self.records.get(name).is_some_and(|rec| {
+                            rec.fields.iter().any(|f| {
+                                f.name == *fname_field
+                                    && matches!(
+                                        self.resolve_base_type(&f.ty),
+                                        TypeExpr::Array { ref elem, .. } if self.is_pod_stack_type(elem, 0)
+                                    )
+                            })
+                        });
+                    if is_pod_arr_field {
+                        if let ExprKind::List(elems) = &v.kind {
+                            for e in elems {
+                                self.check_expr_effects(e, in_async, in_pure, no_heap, fn_name, inside_block_on);
+                            }
+                        }
+                    } else {
+                        self.check_expr_effects(v, in_async, in_pure, no_heap, fn_name, inside_block_on);
+                    }
                 }
+            }
+            ExprKind::ArrayRepeat { value, .. } => {
+                // Scalar/POD `[T; N]` repeat literals live on the stack (zero heap alloc);
+                // recursively checking `value` still catches heap element allocations like `["hi"; 4]`.
+                self.check_expr_effects(value, in_async, in_pure, no_heap, fn_name, inside_block_on);
             }
             ExprKind::List(elems) => {
                 if no_heap {
@@ -390,7 +435,14 @@ impl CheckerCtx {
                         });
                     }
                 }
+                let skip_const_str_arg = matches!(
+                    &callee.kind,
+                    ExprKind::Ident(n) if n == "raw_asm" || n == "offset_of" || n == "text_cstr_ptr"
+                );
                 for a in args {
+                    if skip_const_str_arg && matches!(a.value.kind, ExprKind::Str(_)) {
+                        continue;
+                    }
                     self.check_expr_effects(
                         &a.value,
                         in_async,
@@ -437,8 +489,15 @@ impl CheckerCtx {
                     self.check_expr_effects(&a.body, in_async, in_pure, no_heap, fn_name, inside_block_on);
                 }
             }
-            ExprKind::Block(b) => {
+            ExprKind::Block(b) | ExprKind::Unsafe(b) => {
                 self.check_block_effects(b, in_async, in_pure, no_heap, fn_name, inside_block_on);
+            }
+            ExprKind::Index { target, index } => {
+                self.check_expr_effects(target, in_async, in_pure, no_heap, fn_name, inside_block_on);
+                self.check_expr_effects(index, in_async, in_pure, no_heap, fn_name, inside_block_on);
+            }
+            ExprKind::Field { target, .. } | ExprKind::Cast { expr: target, .. } | ExprKind::TryCast { expr: target, .. } => {
+                self.check_expr_effects(target, in_async, in_pure, no_heap, fn_name, inside_block_on);
             }
             ExprKind::Tuple(elems) => {
                 if no_heap {

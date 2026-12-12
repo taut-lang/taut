@@ -245,6 +245,56 @@ impl CheckerCtx {
         var_types: &BTreeMap<String, TypeExpr>,
         span: Span,
     ) {
+        if fname == "raw_asm" {
+            if cur_fn.is_pure {
+                self.diagnostics.push(Diagnostic {
+                    code: "E0610".into(),
+                    message: format!(
+                        "purity violation: `pure fn {}` cannot call `raw_asm`",
+                        cur_fn.name
+                    ),
+                    span,
+                    notes: vec![],
+                    counterexample: BTreeMap::new(),
+                });
+            }
+            if let Some(arg0) = args.first() {
+                let is_const_str = match &arg0.value.kind {
+                    ExprKind::Str(_) => true,
+                    ExprKind::Ident(cn) => self.consts.get(cn).is_some_and(|(cd, _, _)| {
+                        !cd.is_mutable_static() && matches!(cd.value.kind, ExprKind::Str(_))
+                    }),
+                    _ => false,
+                };
+                if !is_const_str {
+                    self.diagnostics.push(Diagnostic {
+                        code: "E0806".into(),
+                        message: "`raw_asm(tmpl)` requires a compile-time constant string literal template".into(),
+                        span: arg0.value.span,
+                        notes: vec![
+                            "pass a string literal directly (e.g. `raw_asm(\"nop\")`) or a `const` `Text` template".into(),
+                        ],
+                        counterexample: BTreeMap::new(),
+                    });
+                }
+            }
+            return;
+        }
+        if fname == "asm_memory_barrier" {
+            if cur_fn.is_pure {
+                self.diagnostics.push(Diagnostic {
+                    code: "E0610".into(),
+                    message: format!(
+                        "purity violation: `pure fn {}` cannot call `asm_memory_barrier`",
+                        cur_fn.name
+                    ),
+                    span,
+                    notes: vec![],
+                    counterexample: BTreeMap::new(),
+                });
+            }
+            return;
+        }
         if fname == "static_addr" && args.len() == 1 {
             if cur_fn.is_pure {
                 self.diagnostics.push(Diagnostic {
@@ -545,6 +595,156 @@ impl CheckerCtx {
                     notes: vec![],
                     counterexample: BTreeMap::new(),
                 });
+            }
+        }
+    }
+
+    /// Wave 7A fail-closed validation for `@mem.align`, `@mem.packed`, `@mem.thread_local`,
+    /// `@codegen.link_section`, `@codegen.naked`, and `@codegen.used`.
+    pub(super) fn validate_wave7_systems_attrs(&mut self, item: &Item) {
+        let (attrs, kind_label, is_fn, is_async_fn, is_rec_or_union, is_rec_or_enum, is_static_global) =
+            match item {
+                Item::Fn(d) => (&d.attrs[..], "function", true, d.is_async, false, false, false),
+                Item::Record(d) => (&d.attrs[..], "record", false, false, true, true, false),
+                Item::Union(d) => (&d.attrs[..], "union", false, false, true, false, false),
+                Item::Enum(d) => (&d.attrs[..], "enum", false, false, false, true, false),
+                Item::Const(d) => (
+                    &d.attrs[..],
+                    if d.is_mutable_static() {
+                        "`@static_global var`"
+                    } else {
+                        "const"
+                    },
+                    false,
+                    false,
+                    false,
+                    false,
+                    matches!(d.storage, StaticStorage::StaticGlobal),
+                ),
+                Item::Interface(d) => (&d.attrs[..], "interface", false, false, false, false, false),
+                Item::Impl(d) => (&d.attrs[..], "impl", false, false, false, false, false),
+                Item::TypeAlias(d) => (&d.attrs[..], "type alias", false, false, false, false, false),
+                Item::ExternFn(d) => (&d.attrs[..], "extern fn", false, false, false, false, false),
+                Item::Bitfield(d) => (&d.attrs[..], "bitfield", false, false, true, false, false),
+                Item::AttrDecl(d) => (&d.attrs[..], "attr", false, false, false, false, false),
+                _ => return,
+            };
+
+        for attr in attrs {
+            match attr.name.as_str() {
+                "mem.align" | "ffi.align" => {
+                    if !is_rec_or_union {
+                        self.diagnostics.push(Diagnostic {
+                            code: "E0806".into(),
+                            message: format!(
+                                "`@{}` is only valid on `record` or `union` declarations, not {}",
+                                attr.display_name(),
+                                kind_label
+                            ),
+                            span: attr.span,
+                            notes: vec![],
+                            counterexample: BTreeMap::new(),
+                        });
+                        continue;
+                    }
+                    let valid = attr.args.len() == 1
+                        && matches!(
+                            attr.args[0].value.kind,
+                            ExprKind::Int(n) if n > 0 && (n as usize).is_power_of_two()
+                        );
+                    if !valid && attr.name == "mem.align" {
+                        self.diagnostics.push(Diagnostic {
+                            code: "E0806".into(),
+                            message: "`@mem.align(N)` requires exactly 1 positive power-of-two integer argument (e.g. 1, 2, 4, 8, 16, 32, 64)".into(),
+                            span: attr.span,
+                            notes: vec![],
+                            counterexample: BTreeMap::new(),
+                        });
+                    }
+                }
+                "mem.packed" => {
+                    if !is_rec_or_union || !attr.args.is_empty() {
+                        self.diagnostics.push(Diagnostic {
+                            code: "E0806".into(),
+                            message: format!(
+                                "`@mem.packed` takes no arguments and is only valid on `record` or `union`, not {}",
+                                kind_label
+                            ),
+                            span: attr.span,
+                            notes: vec![],
+                            counterexample: BTreeMap::new(),
+                        });
+                    }
+                }
+                "mem.thread_local" => {
+                    if !is_rec_or_enum || !attr.args.is_empty() {
+                        self.diagnostics.push(Diagnostic {
+                            code: "E0806".into(),
+                            message: format!(
+                                "`@mem.thread_local` takes no arguments and is only valid on `record` or `enum`, not {}",
+                                kind_label
+                            ),
+                            span: attr.span,
+                            notes: vec![],
+                            counterexample: BTreeMap::new(),
+                        });
+                    }
+                }
+                "codegen.link_section" => {
+                    if !is_fn && !is_static_global {
+                        self.diagnostics.push(Diagnostic {
+                            code: "E0806".into(),
+                            message: format!(
+                                "`@codegen.link_section(\"...\")` is only valid on `fn` or `@static_global var`, not {}",
+                                kind_label
+                            ),
+                            span: attr.span,
+                            notes: vec![],
+                            counterexample: BTreeMap::new(),
+                        });
+                        continue;
+                    }
+                    let valid = attr.args.len() == 1
+                        && matches!(
+                            &attr.args[0].value.kind,
+                            ExprKind::Str(s) if taut_syntax::is_valid_link_section_name(s)
+                        );
+                    if !valid {
+                        self.diagnostics.push(Diagnostic {
+                            code: "E0806".into(),
+                            message: "`@codegen.link_section(...)` requires a single non-empty printable ASCII section name string literal (e.g. \".text.boot\")".into(),
+                            span: attr.span,
+                            notes: vec![],
+                            counterexample: BTreeMap::new(),
+                        });
+                    }
+                }
+                "codegen.naked" => {
+                    if !is_fn || is_async_fn || !attr.args.is_empty() {
+                        self.diagnostics.push(Diagnostic {
+                            code: "E0806".into(),
+                            message: "`@codegen.naked` takes no arguments and is only valid on synchronous `fn` declarations".into(),
+                            span: attr.span,
+                            notes: vec![],
+                            counterexample: BTreeMap::new(),
+                        });
+                    }
+                }
+                "codegen.used" => {
+                    if (!is_fn && !is_static_global) || !attr.args.is_empty() {
+                        self.diagnostics.push(Diagnostic {
+                            code: "E0806".into(),
+                            message: format!(
+                                "`@codegen.used` takes no arguments and is only valid on `fn` or `@static_global var`, not {}",
+                                kind_label
+                            ),
+                            span: attr.span,
+                            notes: vec![],
+                            counterexample: BTreeMap::new(),
+                        });
+                    }
+                }
+                _ => {}
             }
         }
     }

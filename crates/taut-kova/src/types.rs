@@ -24,6 +24,9 @@ pub struct KirEmitOptions {
     pub root_fns: Option<Vec<String>>,
     /// Optional AST metadata (per-record layouts, user `extern "C"` signatures).
     pub meta: Option<KovaProgramMeta>,
+    /// Maximum argument count eligible for `tailcall` on the target ABI
+    /// (Win64 = 4, SysV x86_64 = 6, AArch64/RISC-V = 8).
+    pub max_tailcall_args: usize,
 }
 
 impl Default for KirEmitOptions {
@@ -34,7 +37,27 @@ impl Default for KirEmitOptions {
             rename_main_for_c_entry: false,
             root_fns: None,
             meta: None,
+            max_tailcall_args: 8,
         }
+    }
+}
+
+/// Target ABI GPR argument register ceiling for Kova `tailcall` emission.
+pub fn max_tailcall_args_for_kova_target(target_name: &str) -> usize {
+    let t = target_name.to_ascii_lowercase();
+    if t.contains("x86_64-windows")
+        || t.contains("win64")
+        || t.contains("windows-x86_64")
+        || t.contains("windows-x64")
+        || t.contains("x86_64-pc-windows")
+        || t.contains("arm32")
+        || t.contains("thumb")
+    {
+        4
+    } else if t.contains("x86_64") || t.contains("amd64") || t.contains("x64") || t.contains("xtensa") {
+        6
+    } else {
+        8
     }
 }
 
@@ -789,6 +812,10 @@ pub(crate) fn resolve_method_sig<'a>(
         }
         let exact2 = format!("{}__{}", clean, method);
         if let Some(s) = sigs.get(&exact2) {
+            return Some(s);
+        }
+        let exact3 = format!("{}.{}", clean, method);
+        if let Some(s) = sigs.get(&exact3) {
             return Some(s);
         }
     }

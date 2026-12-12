@@ -771,15 +771,33 @@ impl<'a> LlvmFnGen<'a> {
                                 ));
                                 return Ok(dp);
                             }
+                            if let Some(vname) = arg.as_ident()
+                                && let Some((stka, elem_ir, alen, _stride)) =
+                                    self.stack_array_allocas.get(vname).cloned()
+                            {
+                                let agg_ty = format!("{{ [5 x i64], [{} x {}] }}", alen, elem_ir);
+                                let dp_ptr = self.fresh_tmp();
+                                let dp = self.fresh_tmp();
+                                self.code.push_str(&format!(
+                                    "  {} = getelementptr inbounds {}, ptr {}, i64 0, i32 1, i64 0\n  {} = ptrtoint ptr {} to i64\n",
+                                    dp_ptr, agg_ty, stka, dp, dp_ptr
+                                ));
+                                return Ok(dp);
+                            }
                             if fname == "mut_ptr_of" {
                                 if let Some(vname) = arg.as_ident() {
                                     let cur = self.load_ident_val(vname)?;
-                                    let uniq = self.fresh_tmp();
+                                    let uniq = if self.is_c_value_type(&abase) {
+                                        self.emit_ensure_unique_cstruct_or_stack(&cur)
+                                    } else {
+                                        let u = self.fresh_tmp();
+                                        self.code.push_str(&format!(
+                                            "  {} = call i64 @__tn_rc_ensure_unique(i64 {})\n",
+                                            u, cur
+                                        ));
+                                        u
+                                    };
                                     let dp = self.fresh_tmp();
-                                    self.code.push_str(&format!(
-                                        "  {} = call i64 @__tn_rc_ensure_unique(i64 {})\n",
-                                        uniq, cur
-                                    ));
                                     let vslot = self.var_ptrs[vname].clone();
                                     if self.inout_vars.contains(vname) {
                                         let ai = self.fresh_tmp();
@@ -1006,6 +1024,30 @@ impl<'a> LlvmFnGen<'a> {
                             self.flush_temps(&temps);
                         }
                         self.code.push_str(&format!("  fence {}\n", ord_kw));
+                        return Ok("0".into());
+                    }
+                    if fname == "asm_memory_barrier" && args.is_empty() {
+                        self.code
+                            .push_str("  call void asm sideeffect \"\", \"~{memory}\"()\n");
+                        return Ok("0".into());
+                    }
+                    if fname == "raw_asm" && args.len() == 1 {
+                        let tmpl_opt = taut_syntax::ast_helpers::expr_as_str_lit(&args[0].value)
+                            .map(str::to_string)
+                            .or_else(|| {
+                                args[0]
+                                    .value
+                                    .as_ident()
+                                    .and_then(|n| self.const_str_lits.get(n).cloned())
+                            });
+                        let Some(tmpl) = tmpl_opt else {
+                            return Err("`raw_asm(tmpl)` requires a compile-time constant string template".into());
+                        };
+                        let escaped = super::ir_module::escape_llvm_bytes(tmpl.as_bytes());
+                        self.code.push_str(&format!(
+                            "  call void asm sideeffect \"{}\", \"~{{memory}}\"()\n",
+                            escaped
+                        ));
                         return Ok("0".into());
                     }
                     if fname == "atomic_load_raw" && args.len() == 2 {

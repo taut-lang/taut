@@ -1,0 +1,115 @@
+// Live unit tests for `std.collections.FixedVec[T]` (Wave 7B Allocator C:
+// fallible zero-implicit-heap capacity-bounded vector).
+
+import std.mem as mem
+
+@test
+fn test_fixed_vec_scalar_and_rc_zero_growth() {
+    // Fallible constructor validation
+    match FixedVec[Int].try_with_capacity(-1) {
+        Err(mem.AllocErr.InvalidLayout) => {}
+        _ => { assert false }
+    }
+
+    // Zero-capacity FixedVec rejects first push cleanly
+    var zvec = FixedVec[Int].with_capacity(0)
+    assert zvec.len() == 0 && zvec.cap() == 0 && zvec.is_empty() && zvec.is_full()
+    match zvec.try_push(1) {
+        Err(mem.AllocErr.CapacityExceeded) => {}
+        _ => { assert false }
+    }
+
+    // Scalar FixedVec[Int] bounded to 4 elements
+    var v = FixedVec[Int].with_capacity(4)
+    assert v.len() == 0 && v.cap() == 4 && v.remaining() == 4 && v.is_empty() && !v.is_full()
+
+    match v.try_push(10) {
+        Ok(_) => {}
+        Err(_) => { assert false }
+    }
+    match v.try_push(20) {
+        Ok(_) => {}
+        Err(_) => { assert false }
+    }
+    match v.try_push(30) {
+        Ok(_) => {}
+        Err(_) => { assert false }
+    }
+    match v.try_push(40) {
+        Ok(_) => {}
+        Err(_) => { assert false }
+    }
+    assert v.len() == 4 && v.remaining() == 0 && v.is_full()
+
+    // 5th push fails with CapacityExceeded (zero implicit growth)
+    match v.try_push(50) {
+        Err(mem.AllocErr.CapacityExceeded) => {}
+        _ => { assert false }
+    }
+    assert v.len() == 4 && v.cap() == 4
+    if v.count == 4 {
+        assert v.get(0) == 10 && v.get(1) == 20 && v.get(2) == 30 && v.get(3) == 40
+        v.set(2, 300)
+        assert v.get(2) == 300
+    } else {
+        assert false
+    }
+    match v.get_opt(2) {
+        Some(x) => { assert x == 300 }
+        None => { assert false }
+    }
+    match v.get_opt(4) {
+        None => {}
+        Some(_) => { assert false }
+    }
+
+    // Pop & re-push in-place
+    match v.pop() {
+        Some(x) => { assert x == 40 }
+        None => { assert false }
+    }
+    assert v.len() == 3 && !v.is_full()
+    match v.try_push(400) {
+        Ok(_) => {}
+        Err(_) => { assert false }
+    }
+    if v.count == 4 {
+        assert v.get(3) == 400
+    } else {
+        assert false
+    }
+
+    // Clear retains capacity for reuse
+    v.clear()
+    assert v.len() == 0 && v.cap() == 4 && v.is_empty()
+    match v.try_push(77) {
+        Ok(_) => {}
+        Err(_) => { assert false }
+    }
+    if v.count == 1 {
+        assert v.get(0) == 77
+    } else {
+        assert false
+    }
+
+    // RC-managed FixedVec[Text]: zero leaks on pop/clear/drop
+    var tv = FixedVec[Text].with_capacity(3)
+    discard tv.try_push("alpha-" ++ "1")
+    discard tv.try_push("beta-" ++ "2")
+    discard tv.try_push("gamma-" ++ "3")
+    match tv.try_push("overflow") {
+        Err(mem.AllocErr.CapacityExceeded) => {}
+        _ => { assert false }
+    }
+    if tv.count == 3 {
+        assert tv.get(0) == "alpha-1" && tv.get(2) == "gamma-3"
+    } else {
+        assert false
+    }
+    match tv.pop() {
+        Some(s) => { assert s == "gamma-3" }
+        None => { assert false }
+    }
+    tv.clear()
+    assert tv.is_empty()
+}

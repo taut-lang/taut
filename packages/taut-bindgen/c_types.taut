@@ -1,0 +1,1040 @@
+// packages/taut-bindgen/c_types.taut
+// C99/C11 Header Importer AST, Single-Source `comptime` C-to-Taut Type Table (`C_TO_TAUT_SCALAR_TABLE`),
+// Formally Verified Pointer-Width & Alignment Contracts, and `taut fmt`-Compliant Taut FFI Emitter.
+
+import std.text
+
+/// Canonical C scalar type kinds mapped via `C_TO_TAUT_SCALAR_TABLE`.
+pub enum CScalarKind {
+    CVoid
+    CBool
+    CChar
+    CI8
+    CU8
+    CI16
+    CU16
+    CI32
+    CU32
+    CI64
+    CU64
+    CISize
+    CUSize
+    CF32
+    CF64
+}
+
+/// Single-source compile-time C-to-Taut scalar type mapping table (matching `abi.taut`'s `ABI_SCALAR_TABLE`).
+/// Tuple layout:
+///   0: VariantName   1: CanonicalCType   2: TautType64   3: TautType32   4: Align64   5: Align32
+pub const C_TO_TAUT_SCALAR_TABLE List[(Text, Text, Text, Text, Int, Int)] = [
+    ("CVoid", "void", "Unit", "Unit", 1, 1),
+    ("CBool", "bool", "Bool", "Bool", 1, 1),
+    ("CChar", "char", "UInt8", "UInt8", 1, 1),
+    ("CI8", "int8_t", "Int8", "Int8", 1, 1),
+    ("CU8", "uint8_t", "UInt8", "UInt8", 1, 1),
+    ("CI16", "int16_t", "Int16", "Int16", 2, 2),
+    ("CU16", "uint16_t", "UInt16", "UInt16", 2, 2),
+    ("CI32", "int32_t", "Int32", "Int32", 4, 4),
+    ("CU32", "uint32_t", "UInt32", "UInt32", 4, 4),
+    ("CI64", "int64_t", "Int64", "Int64", 8, 8),
+    ("CU64", "uint64_t", "UInt64", "UInt64", 8, 8),
+    ("CISize", "ssize_t", "Int64", "Int32", 8, 4),
+    ("CUSize", "size_t", "UInt64", "UInt32", 8, 4),
+    ("CF32", "float", "Float32", "Float32", 4, 4),
+    ("CF64", "double", "Float64", "Float64", 8, 8),
+]
+
+/// Resolved C type mapped deterministically to Taut FFI syntax.
+pub record CType {
+    taut_type Text
+    c_repr    Text
+    is_void   Bool
+    is_char   Bool
+    is_fn_ptr Bool
+    is_const  Bool
+    ptr_depth Int
+    array_len Int
+    where ptr_depth >= 0 && array_len >= -1
+}
+
+/// Single `enum` constant entry.
+pub record CEnumConst {
+    name  Text
+    value Int
+    line  Int
+    where line >= 1
+}
+
+/// Parsed C `enum` declaration.
+pub record CEnumDecl {
+    name   Text
+    values List[CEnumConst]
+    line   Int
+    where line >= 1
+}
+
+/// Single field inside a C `struct` or `union`.
+pub record CFieldDecl {
+    name      Text
+    c_name    Text
+    ty        CType
+    bit_width Int
+    line      Int
+    where bit_width >= 0 && line >= 1
+}
+
+/// Parsed C `struct` declaration.
+pub record CStructDecl {
+    name      Text
+    is_packed Bool
+    is_opaque Bool
+    fields    List[CFieldDecl]
+    line      Int
+    where line >= 1
+}
+
+/// Parsed C `union` declaration.
+pub record CUnionDecl {
+    name   Text
+    fields List[CFieldDecl]
+    line   Int
+    where line >= 1
+}
+
+/// Parsed non-aggregate `typedef` alias (`pub type Alias = Target`).
+pub record CTypedefDecl {
+    name   Text
+    target CType
+    line   Int
+    where line >= 1
+}
+
+/// Single C function prototype parameter.
+pub record CParamDecl {
+    name   Text
+    c_name Text
+    ty     CType
+}
+
+/// Parsed C function prototype.
+pub record CFuncDecl {
+    name        Text
+    ret_ty      CType
+    params      List[CParamDecl]
+    is_variadic Bool
+    line        Int
+    where line >= 1
+}
+
+/// Structured fail-closed diagnostic emitted during C header import.
+pub record CImportDiagnostic {
+    severity Text
+    line     Int
+    message  Text
+    where line >= 1
+}
+
+/// Configuration options for `CImporter` / `import-c`.
+pub record CImportOptions {
+    module_name    Text
+    header_name    Text
+    link_lib       Text
+    c_src          Text
+    ptr_width_bits Int
+    use_cstr       Bool
+    where ptr_width_bits == 32 || ptr_width_bits == 64
+}
+
+/// Parsed C99/C11 header AST ready for Taut FFI code generation.
+pub record CHeaderModule {
+    module_name Text
+    header_name Text
+    defines     List[CDefine]
+    enums       List[CEnumDecl]
+    typedefs    List[CTypedefDecl]
+    structs     List[CStructDecl]
+    unions      List[CUnionDecl]
+    funcs       List[CFuncDecl]
+    diagnostics List[CImportDiagnostic]
+}
+
+/// Complete result of `CImporter.import_header`.
+pub record CImportResult {
+    ok          Bool
+    taut_source Text
+    module      CHeaderModule
+    diagnostics List[CImportDiagnostic]
+}
+
+/// Pure OOP facade for importing C99/C11 headers into Taut FFI bindings.
+pub record CImporter {
+    options CImportOptions
+}
+
+// =========================================================================
+// 1. Formally Verified Single-Source Comptime C-to-Taut Type Mapping
+// =========================================================================
+
+/// Maps a `CScalarKind` to its Taut type name for `ptr_bits` (`64` or `32`) via `C_TO_TAUT_SCALAR_TABLE`.
+pub pure fn c_scalar_to_taut(kind CScalarKind, ptr_bits Int) Text
+    requires ptr_bits == 32 || ptr_bits == 64
+{
+    if ptr_bits == 32 {
+        match kind {
+            comptime for row in C_TO_TAUT_SCALAR_TABLE {
+                CScalarKind.unquote_ident(row.0) => unquote(row.3)
+            }
+        }
+    } else {
+        match kind {
+            comptime for row in C_TO_TAUT_SCALAR_TABLE {
+                CScalarKind.unquote_ident(row.0) => unquote(row.2)
+            }
+        }
+    }
+}
+
+/// Returns the canonical C type spelling for `kind` via `C_TO_TAUT_SCALAR_TABLE`.
+pub pure fn c_scalar_canonical_c(kind CScalarKind) Text {
+    match kind {
+        comptime for row in C_TO_TAUT_SCALAR_TABLE {
+            CScalarKind.unquote_ident(row.0) => unquote(row.1)
+        }
+    }
+}
+
+/// Returns the required power-of-two alignment in bytes (`1`, `2`, `4`, or `8`) for `kind`.
+pub pure fn c_scalar_align_bytes(kind CScalarKind, ptr_bits Int) Int
+    requires ptr_bits == 32 || ptr_bits == 64
+    ensures result >= 1 && result <= 8
+    ensures result == 1 || result == 2 || result == 4 || result == 8
+{
+    if ptr_bits == 32 {
+        match kind {
+            comptime for row in C_TO_TAUT_SCALAR_TABLE {
+                CScalarKind.unquote_ident(row.0) => unquote(row.5)
+            }
+        }
+    } else {
+        match kind {
+            comptime for row in C_TO_TAUT_SCALAR_TABLE {
+                CScalarKind.unquote_ident(row.0) => unquote(row.4)
+            }
+        }
+    }
+}
+
+/// Returns the pointer byte size (`4` for 32-bit, `8` for 64-bit) for target pointer width.
+pub pure fn c_ptr_byte_size(ptr_bits Int) Int
+    requires ptr_bits == 32 || ptr_bits == 64
+    ensures result == 4 || result == 8
+    ensures result * 8 == ptr_bits
+{
+    if ptr_bits == 32 { 4 } else { 8 }
+}
+
+/// Proves pointer-width alignment scaling (`size_t`/`ssize_t` align matches target pointer byte width).
+pub ghost pure fn theorem_c_ptr_width_alignment(ptr_bits Int) Bool
+requires ptr_bits == 32 || ptr_bits == 64
+ensures result
+{
+    let ptr_bytes = c_ptr_byte_size(ptr_bits)
+    let u_al = c_scalar_align_bytes(CScalarKind.CUSize, ptr_bits)
+    let i_al = c_scalar_align_bytes(CScalarKind.CISize, ptr_bits)
+    u_al == ptr_bytes && i_al == ptr_bytes && is_pow2_align(u_al) && is_pow2_align(i_al)
+}
+
+/// Proves fixed-width C integer/float scalar alignments remain target-independent across 32/64-bit ABIs.
+pub ghost pure fn theorem_c_fixed_width_target_invariant() Bool
+ensures result
+{
+    c_scalar_align_bytes(CScalarKind.CI8, 32) == c_scalar_align_bytes(CScalarKind.CI8, 64)
+        && c_scalar_align_bytes(CScalarKind.CI16, 32) == c_scalar_align_bytes(CScalarKind.CI16, 64)
+        && c_scalar_align_bytes(CScalarKind.CI32, 32) == c_scalar_align_bytes(CScalarKind.CI32, 64)
+        && c_scalar_align_bytes(CScalarKind.CI64, 32) == c_scalar_align_bytes(CScalarKind.CI64, 64)
+        && c_scalar_align_bytes(CScalarKind.CF32, 32) == c_scalar_align_bytes(CScalarKind.CF32, 64)
+        && c_scalar_align_bytes(CScalarKind.CF64, 32) == c_scalar_align_bytes(CScalarKind.CF64, 64)
+}
+
+impl CType {
+    pub pure fn from_scalar(kind CScalarKind, is_const Bool, ptr_bits Int) CType
+        requires ptr_bits == 32 || ptr_bits == 64
+    {
+        let tname = c_scalar_to_taut(kind, ptr_bits)
+        let cname = c_scalar_canonical_c(kind)
+        let is_void = match kind { CScalarKind.CVoid => true, _ => false }
+        let is_char = match kind { CScalarKind.CChar => true, _ => false }
+        let crepr = if is_const { "const " ++ cname } else { cname }
+        CType {
+            taut_type = tname,
+            c_repr = crepr,
+            is_void,
+            is_char,
+            is_fn_ptr = false,
+            is_const,
+            ptr_depth = 0,
+            array_len = -1,
+        }
+    }
+
+    pub pure fn named(name Text, c_repr Text, is_const Bool) CType {
+        let repr = if is_const && !c_repr.starts_with("const ") {
+            "const " ++ c_repr
+        } else {
+            c_repr
+        }
+        CType {
+            taut_type = name,
+            c_repr = repr,
+            is_void = false,
+            is_char = false,
+            is_fn_ptr = false,
+            is_const,
+            ptr_depth = 0,
+            array_len = -1,
+        }
+    }
+
+    pub pure fn fn_ptr(c_sig Text) CType {
+        CType {
+            taut_type = "Ptr[UInt8]",
+            c_repr = c_sig,
+            is_void = false,
+            is_char = false,
+            is_fn_ptr = true,
+            is_const = false,
+            ptr_depth = 1,
+            array_len = -1,
+        }
+    }
+
+    /// Wraps `self` in one pointer indirection (`*`), honoring `const` pointee qualifiers,
+    /// `void*` -> `MutPtr[UInt8]` / `const void*` -> `Ptr[UInt8]`, and `const char*` -> `Ptr[UInt8]` (or `CStr`).
+    pub pure fn wrap_ptr(self, ptr_is_const Bool, use_cstr Bool) CType
+        ensures result.ptr_depth == self.ptr_depth + 1
+    {
+        let next_depth = self.ptr_depth + 1
+        let repr = if ptr_is_const {
+            self.c_repr ++ " * const"
+        } else {
+            self.c_repr ++ " *"
+        }
+        if self.ptr_depth == 0 && self.is_void {
+            let tt = if self.is_const { "Ptr[UInt8]" } else { "MutPtr[UInt8]" }
+            return CType {
+                taut_type = tt,
+                c_repr = repr,
+                is_void = false,
+                is_char = false,
+                is_fn_ptr = false,
+                is_const = ptr_is_const,
+                ptr_depth = next_depth,
+                array_len = -1,
+            }
+        }
+        if self.ptr_depth == 0 && self.is_char {
+            let tt = if self.is_const {
+                if use_cstr { "CStr" } else { "Ptr[UInt8]" }
+            } else {
+                "MutPtr[UInt8]"
+            }
+            return CType {
+                taut_type = tt,
+                c_repr = repr,
+                is_void = false,
+                is_char = false,
+                is_fn_ptr = false,
+                is_const = ptr_is_const,
+                ptr_depth = next_depth,
+                array_len = -1,
+            }
+        }
+        let prefix = if self.is_const { "Ptr[" } else { "MutPtr[" }
+        CType {
+            taut_type = prefix ++ self.taut_type ++ "]",
+            c_repr = repr,
+            is_void = false,
+            is_char = false,
+            is_fn_ptr = false,
+            is_const = ptr_is_const,
+            ptr_depth = next_depth,
+            array_len = -1,
+        }
+    }
+
+    /// Wraps `self` as a fixed-size C array `[T; N]` for struct/union fields.
+    pub pure fn wrap_fixed_array(self, count Int) CType
+        requires count >= 1
+        ensures result.array_len == count
+    {
+        CType {
+            taut_type = "[" ++ self.taut_type ++ "; " ++ count.to_text() ++ "]",
+            c_repr = self.c_repr ++ "[" ++ count.to_text() ++ "]",
+            is_void = false,
+            is_char = false,
+            is_fn_ptr = self.is_fn_ptr,
+            is_const = self.is_const,
+            ptr_depth = self.ptr_depth,
+            array_len = count,
+        }
+    }
+
+    pub pure fn with_const(self) CType {
+        CType {
+            taut_type = self.taut_type,
+            c_repr = if self.c_repr.starts_with("const ") { self.c_repr } else { "const " ++ self.c_repr },
+            is_void = self.is_void,
+            is_char = self.is_char,
+            is_fn_ptr = self.is_fn_ptr,
+            is_const = true,
+            ptr_depth = self.ptr_depth,
+            array_len = self.array_len,
+        }
+    }
+}
+
+impl CImportOptions {
+    pub pure fn default(header_name Text) CImportOptions {
+        let stem = derive_module_from_header(header_name)
+        CImportOptions {
+            module_name = stem,
+            header_name,
+            link_lib = "",
+            c_src = "",
+            ptr_width_bits = 64,
+            use_cstr = false,
+        }
+    }
+
+    pub pure fn with_module(self, name Text) CImportOptions {
+        CImportOptions {
+            module_name = name,
+            header_name = self.header_name,
+            link_lib = self.link_lib,
+            c_src = self.c_src,
+            ptr_width_bits = self.ptr_width_bits,
+            use_cstr = self.use_cstr,
+        }
+    }
+
+    pub pure fn with_link_lib(self, lib Text) CImportOptions {
+        CImportOptions {
+            module_name = self.module_name,
+            header_name = self.header_name,
+            link_lib = lib,
+            c_src = self.c_src,
+            ptr_width_bits = self.ptr_width_bits,
+            use_cstr = self.use_cstr,
+        }
+    }
+
+    pub pure fn with_c_src(self, path Text) CImportOptions {
+        CImportOptions {
+            module_name = self.module_name,
+            header_name = self.header_name,
+            link_lib = self.link_lib,
+            c_src = path,
+            ptr_width_bits = self.ptr_width_bits,
+            use_cstr = self.use_cstr,
+        }
+    }
+
+    pub pure fn with_ptr_width(self, bits Int) CImportOptions
+        requires bits == 32 || bits == 64
+    {
+        CImportOptions {
+            module_name = self.module_name,
+            header_name = self.header_name,
+            link_lib = self.link_lib,
+            c_src = self.c_src,
+            ptr_width_bits = bits,
+            use_cstr = self.use_cstr,
+        }
+    }
+
+    pub pure fn with_cstr(self, enabled Bool) CImportOptions {
+        CImportOptions {
+            module_name = self.module_name,
+            header_name = self.header_name,
+            link_lib = self.link_lib,
+            c_src = self.c_src,
+            ptr_width_bits = self.ptr_width_bits,
+            use_cstr = enabled,
+        }
+    }
+}
+
+// =========================================================================
+// 2. Identifier Sanitization & Naming Helpers
+// =========================================================================
+
+pub pure fn is_taut_keyword(name Text) Bool {
+    name == "fn" || name == "pure" || name == "ghost" || name == "let" || name == "var"
+        || name == "if" || name == "else" || name == "match" || name == "while" || name == "for"
+        || name == "in" || name == "return" || name == "break" || name == "continue"
+        || name == "record" || name == "enum" || name == "union" || name == "type" || name == "pub"
+        || name == "import" || name == "impl" || name == "interface" || name == "extern"
+        || name == "unsafe" || name == "true" || name == "false" || name == "as" || name == "is"
+        || name == "where" || name == "self" || name == "Self" || name == "inout"
+        || name == "comptime" || name == "requires" || name == "ensures" || name == "invariant"
+        || name == "assert" || name == "assume" || name == "discard" || name == "defer"
+        || name == "async" || name == "await" || name == "spawn" || name == "const"
+        || name == "static" || name == "linear" || name == "effect" || name == "proof"
+        || name == "mutate" || name == "reveal" || name == "forall" || name == "exists"
+        || name == "dyn"
+}
+
+pub pure fn sanitize_c_param_name(raw Text, idx Int) Text
+    requires idx >= 0
+{
+    if len(raw) == 0 {
+        return "arg" ++ idx.to_text()
+    }
+    if is_taut_keyword(raw) {
+        return "p_" ++ raw
+    }
+    raw
+}
+
+pub pure fn sanitize_c_field_name(raw Text, idx Int) Text
+    requires idx >= 0
+{
+    if len(raw) == 0 {
+        return "field_" ++ idx.to_text()
+    }
+    if is_taut_keyword(raw) {
+        return "f_" ++ raw
+    }
+    raw
+}
+
+/// Extracts a clean Taut module stem from a header path (e.g. `include/sample_api.h` -> `sample_api`).
+pub pure fn derive_module_from_header(header_path Text) Text {
+    let n = len(header_path)
+    if n == 0 {
+        return "c_bindings"
+    }
+    var slash = -1
+    var i = 0
+    while i < n
+        invariant 0 <= i && i <= n
+        invariant -1 <= slash && slash < n
+    {
+        let b = header_path.byte_at(i)
+        if b == 47 || b == 92 {
+            slash = i
+        }
+        i += 1
+    }
+    let base = header_path[slash + 1..n]
+    let bn = len(base)
+    var dot = bn
+    var j = 0
+    while j < bn
+        invariant 0 <= j && j <= bn
+        invariant 0 <= dot && dot <= bn
+    {
+        if base.byte_at(j) == 46 {
+            dot = j
+            break
+        }
+        j += 1
+    }
+    let stem = lower_pkg_ident(base[0..dot])
+    if len(stem) == 0 { "c_bindings" } else { stem }
+}
+
+// =========================================================================
+// 3. `taut fmt`-Compliant Taut FFI Binding Emitter & Importer Facade
+// =========================================================================
+
+pub pure fn has_error_diagnostics(diags List[CImportDiagnostic]) Bool {
+    let n = len(diags)
+    var i = 0
+    while i < n
+        invariant 0 <= i && i <= n
+    {
+        if diags[i].severity == "error" {
+            return true
+        }
+        i += 1
+    }
+    false
+}
+
+impl CHeaderModule {
+    pub pure fn has_errors(self) Bool {
+        has_error_diagnostics(self.diagnostics)
+    }
+
+    pub pure fn const_count(self) Int
+        ensures result >= 0
+    {
+        var total = len(self.defines)
+        let ne = len(self.enums)
+        var i = 0
+        while i < ne
+            invariant 0 <= i && i <= ne
+            invariant total >= 0
+        {
+            total += len(self.enums[i].values)
+            i += 1
+        }
+        total
+    }
+
+    /// Emits deterministic, `taut fmt --check`-compliant Taut FFI bindings for this C header.
+    pub pure fn emit_taut(self, opts CImportOptions) Text {
+        let b = text.TextBuilder.new()
+        let hdr = if len(self.header_name) > 0 { self.header_name } else { "header.h" }
+        b.push_line("// Auto-generated by `taut-bindgen import-c` (100% pure Taut) from `" ++ hdr ++ "`")
+        b.push_line("// Module: " ++ self.module_name ++ " | Pointer width: " ++ opts.ptr_width_bits.to_text() ++ "-bit")
+        b.push_line("")
+        b.push_line("import std.ffi")
+
+        let nd = len(self.defines)
+        let ne = len(self.enums)
+        if nd > 0 || ne > 0 {
+            b.push_line("")
+            b.push_line("// Constants (#define & enum)")
+            var di = 0
+            while di < nd
+                invariant 0 <= di && di <= nd
+            {
+                let d = self.defines[di]
+                b.push_line("pub const " ++ d.name ++ " Int = " ++ d.value.to_text())
+                di += 1
+            }
+            var ei = 0
+            while ei < ne
+                invariant 0 <= ei && ei <= ne
+            {
+                let en = self.enums[ei]
+                if len(en.name) > 0 {
+                    b.push_line("// enum " ++ en.name)
+                }
+                let nv = len(en.values)
+                var vi = 0
+                while vi < nv
+                    invariant 0 <= vi && vi <= nv
+                {
+                    let ev = en.values[vi]
+                    b.push_line("pub const " ++ ev.name ++ " Int32 = " ++ ev.value.to_text())
+                    vi += 1
+                }
+                ei += 1
+            }
+        }
+
+        let ntd = len(self.typedefs)
+        if ntd > 0 {
+            b.push_line("")
+            b.push_line("// Type Aliases")
+            var ti = 0
+            while ti < ntd
+                invariant 0 <= ti && ti <= ntd
+            {
+                let td = self.typedefs[ti]
+                if td.target.is_fn_ptr {
+                    b.push_line("/// C fn ptr typedef: `" ++ td.target.c_repr ++ "`")
+                }
+                b.push_line("pub type " ++ td.name ++ " = " ++ td.target.taut_type)
+                ti += 1
+            }
+        }
+
+        let ns = len(self.structs)
+        if ns > 0 {
+            var si = 0
+            while si < ns
+                invariant 0 <= si && si <= ns
+            {
+                let st = self.structs[si]
+                b.push_line("")
+                if st.is_opaque {
+                    b.push_line("/// Opaque forward-declared C struct `" ++ st.name ++ "`")
+                }
+                b.push_line("@ffi.repr(C)")
+                if st.is_packed {
+                    b.push_line("@ffi.packed")
+                }
+                b.push_line("pub record " ++ st.name ++ " {")
+                let nf = len(st.fields)
+                var fi = 0
+                while fi < nf
+                    invariant 0 <= fi && fi <= nf
+                {
+                    let f = st.fields[fi]
+                    if f.ty.is_fn_ptr {
+                        b.push_line("    /// C fn ptr: `" ++ f.ty.c_repr ++ "`")
+                    }
+                    if f.bit_width > 0 {
+                        b.push_line("    " ++ f.name ++ " " ++ f.ty.taut_type ++ " : " ++ f.bit_width.to_text())
+                    } else if f.name != f.c_name && len(f.c_name) > 0 {
+                        b.push_line("    " ++ f.name ++ " " ++ f.ty.taut_type ++ " // C field: " ++ f.c_name)
+                    } else {
+                        b.push_line("    " ++ f.name ++ " " ++ f.ty.taut_type)
+                    }
+                    fi += 1
+                }
+                b.push_line("}")
+                si += 1
+            }
+        }
+
+        let nu = len(self.unions)
+        if nu > 0 {
+            var ui = 0
+            while ui < nu
+                invariant 0 <= ui && ui <= nu
+            {
+                let un = self.unions[ui]
+                b.push_line("")
+                b.push_line("pub union " ++ un.name ++ " {")
+                let nf = len(un.fields)
+                var fi = 0
+                while fi < nf
+                    invariant 0 <= fi && fi <= nf
+                {
+                    let f = un.fields[fi]
+                    if f.ty.is_fn_ptr {
+                        b.push_line("    /// C fn ptr: `" ++ f.ty.c_repr ++ "`")
+                    }
+                    b.push_line("    " ++ f.name ++ " " ++ f.ty.taut_type)
+                    fi += 1
+                }
+                b.push_line("}")
+                ui += 1
+            }
+        }
+
+        let nfn = len(self.funcs)
+        if nfn > 0 {
+            b.push_line("")
+            b.push_line("// Foreign C Functions")
+            var ki = 0
+            while ki < nfn
+                invariant 0 <= ki && ki <= nfn
+            {
+                let f = self.funcs[ki]
+                if f.is_variadic {
+                    b.push_line("/// Note: C variadic function (`...`).")
+                }
+                let np = len(f.params)
+                var pi = 0
+                while pi < np
+                    invariant 0 <= pi && pi <= np
+                {
+                    let p = f.params[pi]
+                    if p.ty.is_fn_ptr {
+                        b.push_line("/// Param `" ++ p.name ++ "`: C fn ptr `" ++ p.ty.c_repr ++ "`")
+                    }
+                    pi += 1
+                }
+                if len(opts.link_lib) > 0 {
+                    b.push_line("@ffi.link(\"" ++ opts.link_lib ++ "\")")
+                }
+                if len(opts.c_src) > 0 {
+                    b.push_line("@ffi.c_src(\"" ++ opts.c_src ++ "\")")
+                }
+                b.push("pub extern \"C\" fn " ++ f.name ++ "(")
+                var pj = 0
+                while pj < np
+                    invariant 0 <= pj && pj <= np
+                {
+                    if pj > 0 {
+                        b.push(", ")
+                    }
+                    let p = f.params[pj]
+                    b.push(p.name ++ " " ++ p.ty.taut_type)
+                    pj += 1
+                }
+                if f.is_variadic {
+                    if np > 0 {
+                        b.push(", ")
+                    }
+                    b.push("...")
+                }
+                b.push(")")
+                if !f.ret_ty.is_void {
+                    b.push(" " ++ f.ret_ty.taut_type)
+                }
+                b.push_byte(10)
+                ki += 1
+            }
+        }
+
+        b.finish()
+    }
+}
+
+impl CImporter {
+    pub pure fn new(opts CImportOptions) CImporter {
+        CImporter { options = opts }
+    }
+
+    /// Parses a C99/C11 header and emits Taut FFI bindings, failing closed if any diagnostic error occurs.
+    pub pure fn import_header(self, src Text) CImportResult {
+        let empty_mod = CHeaderModule {
+            module_name = self.options.module_name,
+            header_name = self.options.header_name,
+            defines = [],
+            enums = [],
+            typedefs = [],
+            structs = [],
+            unions = [],
+            funcs = [],
+            diagnostics = [],
+        }
+        let parsed = match CHeaderModule.parse(src, self.options) {
+            Ok(m) => m
+            Err(e) => {
+                let diag = CImportDiagnostic { severity = "error", line = 1, message = e }
+                return CImportResult {
+                    ok = false,
+                    taut_source = "",
+                    module = empty_mod,
+                    diagnostics = [diag],
+                }
+            }
+        }
+        if parsed.has_errors() {
+            return CImportResult {
+                ok = false,
+                taut_source = "",
+                module = parsed,
+                diagnostics = parsed.diagnostics,
+            }
+        }
+        let taut_src = parsed.emit_taut(self.options)
+        CImportResult {
+            ok = true,
+            taut_source = taut_src,
+            module = parsed,
+            diagnostics = parsed.diagnostics,
+        }
+    }
+}
+
+// =========================================================================
+// 4. Token Cursor, Qualifier, and Attribute Helpers (shared with `import_c.taut`)
+// =========================================================================
+
+pub record CAttrOut {
+    is_packed Bool
+    next_pos  Int
+    where next_pos >= 0
+}
+
+pub pure fn tok_at(toks List[CToken], pos Int) CToken {
+    let n = len(toks)
+    if n == 0 {
+        return CToken { kind = CTokenKind.TokEof, text = "", int_val = 0, line = 1 }
+    }
+    let idx = clamp_pos(pos, n - 1)
+    toks[idx]
+}
+
+pub pure fn tok_line_at(toks List[CToken], pos Int) Int
+    ensures result >= 1
+{
+    safe_line(tok_at(toks, pos).line)
+}
+
+pub pure fn is_ident_text(toks List[CToken], pos Int, expected Text) Bool {
+    let t = tok_at(toks, pos)
+    c_token_kind_eq(t.kind, CTokenKind.TokIdent) && t.text == expected
+}
+
+pub pure fn is_c_qualifier_kw(w Text) Bool {
+    w == "const" || w == "__const" || w == "volatile" || w == "__volatile"
+        || w == "restrict" || w == "__restrict" || w == "__restrict__"
+        || w == "extern" || w == "static" || w == "inline" || w == "__inline" || w == "__inline__"
+        || w == "__extension__" || w == "register"
+}
+
+pub pure fn lookup_builtin_scalar(name Text) Option[CScalarKind] {
+    if name == "void" { return Some(CScalarKind.CVoid) }
+    if name == "bool" || name == "_Bool" { return Some(CScalarKind.CBool) }
+    if name == "char" { return Some(CScalarKind.CChar) }
+    if name == "int8_t" { return Some(CScalarKind.CI8) }
+    if name == "uint8_t" { return Some(CScalarKind.CU8) }
+    if name == "int16_t" { return Some(CScalarKind.CI16) }
+    if name == "uint16_t" { return Some(CScalarKind.CU16) }
+    if name == "int32_t" { return Some(CScalarKind.CI32) }
+    if name == "uint32_t" { return Some(CScalarKind.CU32) }
+    if name == "int64_t" { return Some(CScalarKind.CI64) }
+    if name == "uint64_t" { return Some(CScalarKind.CU64) }
+    if name == "size_t" || name == "uintptr_t" { return Some(CScalarKind.CUSize) }
+    if name == "ssize_t" || name == "intptr_t" || name == "ptrdiff_t" { return Some(CScalarKind.CISize) }
+    if name == "float" { return Some(CScalarKind.CF32) }
+    if name == "double" { return Some(CScalarKind.CF64) }
+    None
+}
+
+pub pure fn is_unsupported_c_scalar(name Text) Bool {
+    name == "__int128" || name == "__uint128_t" || name == "__int128_t"
+        || name == "_Complex" || name == "__float128" || name == "_Float128"
+}
+
+/// Skips zero or more `__attribute__((...))`, `__declspec(...)`, or `_Alignas(...)` annotations,
+/// returning whether `packed` / `__packed__` was observed.
+pub pure fn parse_c_attributes(toks List[CToken], start Int) CAttrOut {
+    let n = len(toks)
+    var pos = clamp_pos(start, n)
+    var is_packed = false
+    while pos < n
+        invariant 0 <= pos && pos <= n
+    {
+        let t = toks[pos]
+        if c_token_kind_eq(t.kind, CTokenKind.TokIdent)
+            && (t.text == "__attribute__" || t.text == "__attribute"
+            || t.text == "__declspec" || t.text == "_Alignas")
+        {
+            pos += 1
+            if pos < n && c_token_kind_eq(toks[pos].kind, CTokenKind.TokLParen) {
+                var depth = 0
+                while pos < n
+                    invariant 0 <= pos && pos <= n
+                    invariant depth >= 0
+                {
+                    let cur = toks[pos]
+                    var done = false
+                    if c_token_kind_eq(cur.kind, CTokenKind.TokLParen) {
+                        depth += 1
+                    } else if c_token_kind_eq(cur.kind, CTokenKind.TokRParen) {
+                        if depth > 0 {
+                            depth -= 1
+                        }
+                        if depth == 0 {
+                            done = true
+                        }
+                    } else if c_token_kind_eq(cur.kind, CTokenKind.TokIdent)
+                        && (cur.text == "packed" || cur.text == "__packed__")
+                    {
+                        is_packed = true
+                    }
+                    pos += 1
+                    if done {
+                        break
+                    }
+                }
+                continue
+            }
+            continue
+        }
+        break
+    }
+    CAttrOut { is_packed, next_pos = pos }
+}
+
+/// Skips balanced `{ ... }` block (starting on `{`).
+pub pure fn skip_balanced_braces(toks List[CToken], start Int) Int
+    ensures 0 <= result && result <= len(toks)
+{
+    let n = len(toks)
+    let p0 = clamp_pos(start, n)
+    if p0 >= n || !c_token_kind_eq(toks[p0].kind, CTokenKind.TokLBrace) {
+        return p0
+    }
+    var pos = p0
+    var depth = 0
+    while pos < n
+        invariant 0 <= pos && pos <= n
+        invariant depth >= 0
+    {
+        var done = false
+        if c_token_kind_eq(toks[pos].kind, CTokenKind.TokLBrace) {
+            depth += 1
+        } else if c_token_kind_eq(toks[pos].kind, CTokenKind.TokRBrace) {
+            if depth > 0 {
+                depth -= 1
+            }
+            if depth == 0 {
+                done = true
+            }
+        }
+        pos += 1
+        if done {
+            return pos
+        }
+    }
+    pos
+}
+
+/// Advances to the next top-level `;` or `}` for fail-closed error recovery.
+pub pure fn skip_to_sync(toks List[CToken], start Int) Int
+    ensures 0 <= result && result <= len(toks)
+{
+    let n = len(toks)
+    var pos = clamp_pos(start, n)
+    var brace_depth = 0
+    while pos < n
+        invariant 0 <= pos && pos <= n
+        invariant brace_depth >= 0
+    {
+        let k = toks[pos].kind
+        if c_token_kind_eq(k, CTokenKind.TokEof) {
+            return pos
+        }
+        if c_token_kind_eq(k, CTokenKind.TokLBrace) {
+            brace_depth += 1
+            pos += 1
+            continue
+        }
+        if c_token_kind_eq(k, CTokenKind.TokRBrace) {
+            if brace_depth > 0 {
+                brace_depth -= 1
+                pos += 1
+                continue
+            }
+            return pos + 1
+        }
+        if c_token_kind_eq(k, CTokenKind.TokSemi) && brace_depth == 0 {
+            return pos + 1
+        }
+        pos += 1
+    }
+    pos
+}
+
+/// Finds the end token index of a constant expression terminated by `,`, `}`, `]`, or `;` at paren depth 0.
+pub pure fn scan_const_expr_end(toks List[CToken], start Int) Int
+    ensures 0 <= result && result <= len(toks)
+{
+    let n = len(toks)
+    var pos = clamp_pos(start, n)
+    var pdepth = 0
+    while pos < n
+        invariant 0 <= pos && pos <= n
+        invariant pdepth >= 0
+    {
+        let k = toks[pos].kind
+        if c_token_kind_eq(k, CTokenKind.TokEof) {
+            return pos
+        }
+        if c_token_kind_eq(k, CTokenKind.TokLParen) {
+            pdepth += 1
+            pos += 1
+            continue
+        }
+        if c_token_kind_eq(k, CTokenKind.TokRParen) {
+            if pdepth == 0 {
+                return pos
+            }
+            pdepth -= 1
+            pos += 1
+            continue
+        }
+        if pdepth == 0
+            && (c_token_kind_eq(k, CTokenKind.TokComma)
+            || c_token_kind_eq(k, CTokenKind.TokRBrace)
+            || c_token_kind_eq(k, CTokenKind.TokRBracket)
+            || c_token_kind_eq(k, CTokenKind.TokSemi))
+        {
+            return pos
+        }
+        pos += 1
+    }
+    pos
+}

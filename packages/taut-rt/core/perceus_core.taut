@@ -932,6 +932,108 @@ pub fn rt_arena_exit(mark Int) {
     }
 }
 
+// --- Pure-Taut Scoped Context Bump Allocator (`taut_alloc_scope_*`, Wave 7B) ---
+// Extends TautArenaState ABI (+1040: arena_paused_depth) with a 2-phase prepare/commit
+// handshake so `AllocScope.enter` constructs its linear handle + `Result` on the normal
+// Perceus heap before activating bump mode (zero UAF, zero hot-path branch, backend-agnostic).
+
+@mem.no_heap
+@ffi.export("taut_alloc_scope_prepare")
+pub fn rt_alloc_scope_prepare(cap_bytes Int) Int {
+    if cap_bytes <= 0 || cap_bytes > 1073741824 {
+        return -1
+    }
+    let st = unsafe { taut_arena_state_ptr_abi() }
+    let idx = rt_rd_i64(st + 8)
+    if !rt_arena_mark_valid(idx) {
+        return -2
+    }
+    let cur_slab = rt_rd_i64(st)
+    let cur_used = if cur_slab != 0 { rt_rd_i64(cur_slab + 8) } else { 0 }
+    let cur_cap = if cur_slab != 0 { rt_rd_i64(cur_slab + 16) } else { 0 }
+    let mbase = st + 16 + idx * 16
+    rt_wr_i64(mbase, cur_slab)
+    rt_wr_i64(mbase + 8, cur_used)
+    let avail = if cur_slab != 0 && cur_cap > cur_used { cur_cap - cur_used } else { 0 }
+    if avail < cap_bytes {
+        let alloc_cap = rt_scope_norm_cap(cap_bytes)
+        let new_slab = unsafe { malloc((64 + alloc_cap) as USize) as Int }
+        if new_slab == 0 {
+            return -3
+        }
+        rt_wr_i64(new_slab, cur_slab)
+        rt_wr_i64(new_slab + 8, 0)
+        rt_wr_i64(new_slab + 16, alloc_cap)
+        rt_wr_i64(st, new_slab)
+    }
+    rt_wr_i64(st + 1040, idx + 1)
+    rt_wr_i64(st + 8, 0)
+    idx
+}
+
+@mem.no_heap
+@ffi.export("taut_alloc_scope_commit")
+pub fn rt_alloc_scope_commit() {
+    let st = unsafe { taut_arena_state_ptr_abi() }
+    let target_depth = rt_rd_i64(st + 1040)
+    if target_depth > 0 {
+        rt_wr_i64(st + 1040, 0)
+        rt_wr_i64(st + 8, target_depth)
+    }
+}
+
+@mem.no_heap
+@ffi.export("taut_alloc_scope_enter")
+pub fn rt_alloc_scope_enter(cap_bytes Int) Int {
+    let mark = rt_alloc_scope_prepare(cap_bytes)
+    if mark >= 0 {
+        rt_alloc_scope_commit()
+    }
+    mark
+}
+
+@mem.no_heap
+@ffi.export("taut_alloc_scope_exit")
+pub fn rt_alloc_scope_exit(mark Int) {
+    rt_arena_exit(mark)
+}
+
+@mem.no_heap
+@ffi.export("taut_alloc_scope_used")
+pub fn rt_alloc_scope_used() Int {
+    let st = unsafe { taut_arena_state_ptr_abi() }
+    let depth = rt_rd_i64(st + 8)
+    if depth <= 0 { return 0 }
+    let idx = depth - 1
+    if !rt_arena_mark_valid(idx) { return 0 }
+    let mbase = st + 16 + idx * 16
+    let target = rt_rd_i64(mbase)
+    let saved_used = rt_rd_i64(mbase + 8)
+    var total = 0
+    var slab = rt_rd_i64(st)
+    while slab != 0 && slab != target {
+        let u = rt_rd_i64(slab + 8)
+        if u > 0 {
+            total = wrapping_add(total, u)
+        }
+        slab = rt_rd_i64(slab)
+    }
+    if slab != 0 && slab == target {
+        let u = rt_rd_i64(slab + 8)
+        if u > 0 && saved_used >= 0 {
+            total = wrapping_add(total, rt_scope_used_delta(u, saved_used))
+        }
+    }
+    total
+}
+
+@mem.no_heap
+@ffi.export("taut_alloc_scope_active")
+pub fn rt_alloc_scope_active() Int {
+    let st = unsafe { taut_arena_state_ptr_abi() }
+    if rt_rd_i64(st + 8) > 0 { 1 } else { 0 }
+}
+
 // TautDropWorklist ABI (64-bit): +0 inline_buf[64], +512 heap_buf, +520 len, +528 cap.
 @mem.no_heap
 @ffi.export("taut_drop_wl_push_slow_abi")

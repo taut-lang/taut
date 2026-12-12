@@ -1001,6 +1001,14 @@ pub(crate) fn try_eval_builtin_call(
         },
         "rc_freeze_immortal" if args.len() == 1 => Ok(Some(args[0].clone())),
         "rc_is_immortal" if args.len() == 1 => Ok(Some(MirValue::Bool(true))),
+        "raw_asm" if args.len() == 1 => {
+            std::sync::atomic::fence(std::sync::atomic::Ordering::SeqCst);
+            Ok(Some(MirValue::Unit))
+        }
+        "asm_memory_barrier" if args.is_empty() => {
+            std::sync::atomic::fence(std::sync::atomic::Ordering::SeqCst);
+            Ok(Some(MirValue::Unit))
+        }
         _ => Ok(None),
     }
 }

@@ -324,6 +324,9 @@ impl<'a> LlvmFnGen<'a> {
                     ) {
                         return named_ty("Int");
                     }
+                    if matches!(f.as_str(), "raw_asm" | "asm_memory_barrier") {
+                        return named_ty("Unit");
+                    }
                     if (f == "ptr_read" || f == "volatile_read") && args.len() == 1 {
                         let pty = self.infer_expr_type_with(&args[0].value, extra_vars);
                         if let Some(elem) = self.ptr_pointee_ty(&pty) {
@@ -1122,6 +1125,7 @@ impl<'a> LlvmFnGen<'a> {
         self.stack_promoted_locals.clear();
         self.stack_record_allocas.clear();
         self.stack_cstruct_allocas.clear();
+        self.stack_array_allocas.clear();
         // Hoist a single `@__tn_rc_ensure_unique` + `@__tn_assume_unique` for non-escaping
         // index-mutated `inout List/Bytes` parameters right after leading pure early-return guards.
         for (pidx, p) in f.params.iter().enumerate() {
@@ -1175,38 +1179,45 @@ impl<'a> LlvmFnGen<'a> {
             .iter()
             .any(|a| matches!(a.name.as_str(), "codegen.musttail" | "musttail"));
         self.cur_fn_param_count = f.params.len();
-        if f.attrs.iter().any(|a| a.name == "mem.arena") {
-            let am = self.fresh_tmp();
-            self.code
-                .push_str(&format!("  {} = call i64 @taut_arena_enter()\n", am));
-            self.active_arena_mark = Some(am);
-        } else {
+        let is_naked = taut_syntax::has_codegen_naked_attr(&f.attrs);
+        if is_naked {
             self.active_arena_mark = None;
-        }
-        self.no_cow_active = f.attrs.iter().any(|a| a.name == "mem.no_cow");
-        if self.no_cow_active {
-            let fn_p = self.emit_cstr_ptr_i64(&f.name);
-            self.code
-                .push_str(&format!("  call void @taut_no_cow_enter(i64 {})\n", fn_p));
-        }
-        let skip_trace_attr = f.attrs.iter().any(|a| {
-            matches!(
-                a.name.as_str(),
-                "mem.no_heap" | "mem.fip" | "inline" | "codegen.musttail" | "musttail"
-            )
-        });
-        self.trace_active = self.enable_trace && !f.name.starts_with("__") && !skip_trace_attr;
-        if self.trace_active {
-            let fn_p = self.emit_cstr_ptr_i64(&f.name);
-            let file_s = self.source_file_for_span(f.span);
-            let file_p = self.emit_cstr_ptr_i64(&file_s);
-            self.code.push_str(&format!(
-                "  call void @taut_trace_push(i64 {}, i64 {}, i64 {})\n",
-                fn_p, file_p, f.span.line
-            ));
-        }
-        if (f.name == "main" || f.is_test) && self.has_drops {
-            self.code.push_str("  call void @__taut_init_drops()\n");
+            self.no_cow_active = false;
+            self.trace_active = false;
+        } else {
+            if f.attrs.iter().any(|a| a.name == "mem.arena") {
+                let am = self.fresh_tmp();
+                self.code
+                    .push_str(&format!("  {} = call i64 @taut_arena_enter()\n", am));
+                self.active_arena_mark = Some(am);
+            } else {
+                self.active_arena_mark = None;
+            }
+            self.no_cow_active = f.attrs.iter().any(|a| a.name == "mem.no_cow");
+            if self.no_cow_active {
+                let fn_p = self.emit_cstr_ptr_i64(&f.name);
+                self.code
+                    .push_str(&format!("  call void @taut_no_cow_enter(i64 {})\n", fn_p));
+            }
+            let skip_trace_attr = f.attrs.iter().any(|a| {
+                matches!(
+                    a.name.as_str(),
+                    "mem.no_heap" | "mem.fip" | "inline" | "codegen.musttail" | "musttail"
+                )
+            });
+            self.trace_active = self.enable_trace && !f.name.starts_with("__") && !skip_trace_attr;
+            if self.trace_active {
+                let fn_p = self.emit_cstr_ptr_i64(&f.name);
+                let file_s = self.source_file_for_span(f.span);
+                let file_p = self.emit_cstr_ptr_i64(&file_s);
+                self.code.push_str(&format!(
+                    "  call void @taut_trace_push(i64 {}, i64 {}, i64 {})\n",
+                    fn_p, file_p, f.span.line
+                ));
+            }
+            if (f.name == "main" || f.is_test) && self.has_drops {
+                self.code.push_str("  call void @__taut_init_drops()\n");
+            }
         }
 
         let ret_val = if self.cur_fn_musttail && f.body.tail.is_some() {
@@ -1216,18 +1227,22 @@ impl<'a> LlvmFnGen<'a> {
             self.lower_block(&f.body, self.fn_returns_rc, f.ret_ty.as_ref())?
         };
         if !self.terminated {
-            if let Some(am) = &self.active_arena_mark {
-                self.code
-                    .push_str(&format!("  call void @taut_arena_exit(i64 {})\n", am));
+            if is_naked {
+                self.code.push_str("  unreachable\n");
+            } else {
+                if let Some(am) = &self.active_arena_mark {
+                    self.code
+                        .push_str(&format!("  call void @taut_arena_exit(i64 {})\n", am));
+                }
+                if self.no_cow_active {
+                    self.code.push_str("  call void @taut_no_cow_exit()\n");
+                }
+                if self.trace_active {
+                    self.code.push_str("  call void @taut_trace_pop()\n");
+                }
+                let dbg = self.dbg_suffix(f.body.span);
+                self.code.push_str(&format!("  ret i64 {}{}\n", ret_val, dbg));
             }
-            if self.no_cow_active {
-                self.code.push_str("  call void @taut_no_cow_exit()\n");
-            }
-            if self.trace_active {
-                self.code.push_str("  call void @taut_trace_pop()\n");
-            }
-            let dbg = self.dbg_suffix(f.body.span);
-            self.code.push_str(&format!("  ret i64 {}{}\n", ret_val, dbg));
         }
 
         let linkage = if (f.name == "main" && !self.lib_export_mode) || f.is_test || export_external {
@@ -1252,8 +1267,13 @@ impl<'a> LlvmFnGen<'a> {
                 }
             } else if attr.name == "cold" {
                 fn_attrs.push_str(" cold");
+            } else if attr.name == "codegen.naked" {
+                fn_attrs.push_str(" naked");
             }
         }
+        let sec_attr = taut_syntax::codegen_link_section_attr(&f.attrs)
+            .map(|s| format!(" section \"{}\"", s))
+            .unwrap_or_default();
         let sp_dbg = self
             .debug_sp_id
             .map(|id| format!(" !dbg !{}", id))
@@ -1279,15 +1299,17 @@ impl<'a> LlvmFnGen<'a> {
             self.code = fixed;
         }
         let cpu_attr = if self.target_cpu_attr { " #0" } else { "" };
+        let allocas_body = if is_naked { "" } else { self.entry_allocas.as_str() };
         Ok(format!(
-            "define {}i64 @taut_fn_{}({}){}{}{} {{\nentry:\n{}{}}}\n",
+            "define {}i64 @taut_fn_{}({}){}{}{}{} {{\nentry:\n{}{}}}\n",
             linkage,
             sanitize(&f.name),
             param_list.join(", "),
             fn_attrs,
             cpu_attr,
+            sec_attr,
             sp_dbg,
-            self.entry_allocas,
+            allocas_body,
             self.code
         ))
     }
@@ -1330,6 +1352,7 @@ impl<'a> LlvmFnGen<'a> {
         self.stack_promoted_locals.clear();
         self.stack_record_allocas.clear();
         self.stack_cstruct_allocas.clear();
+        self.stack_array_allocas.clear();
         if let Some(ne) = self.non_escaping_vars.get(&f.name) {
             self.always_unique_vars.extend(ne.iter().cloned());
         }
@@ -1439,6 +1462,7 @@ impl<'a> LlvmFnGen<'a> {
         self.stack_promoted_locals.clear();
         self.stack_record_allocas.clear();
         self.stack_cstruct_allocas.clear();
+        self.stack_array_allocas.clear();
         if let Some(ne) = self.non_escaping_vars.get(&f.name) {
             self.always_unique_vars.extend(ne.iter().cloned());
         }

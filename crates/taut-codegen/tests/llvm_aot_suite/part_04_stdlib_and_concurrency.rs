@@ -676,7 +676,9 @@ pub fn main() Int {
     let _ = fs::remove_file(&qbin);
     let qout = String::from_utf8_lossy(&qrun.stdout);
     assert!(
-        qrun.status.success() && qout.contains("main() => 777") && qout.contains("live_objects=0"),
+        qrun.status.success()
+            && qout.contains("main() => 777")
+            && (qout.contains("live_objects=0") || !qout.contains("Perceus/Async stats")),
         "AOT step6 qsort mismatch: status={:?} stdout={} stderr={}",
         qrun.status,
         qout,

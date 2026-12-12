@@ -22,7 +22,7 @@ pub(crate) struct StackArraySpec {
 
 impl StackArraySpec {
     pub(crate) fn from_elem_ty(elem_ty: &str, len: usize) -> Option<Self> {
-        if len == 0 || len > 256 {
+        if len == 0 || len > 1024 {
             return None;
         }
         let short = elem_ty.rsplit('.').next().unwrap_or(elem_ty);
@@ -42,7 +42,7 @@ impl StackArraySpec {
             }
             _ => return None,
         };
-        if spec.aligned_bytes() > 2048 {
+        if spec.aligned_bytes() > 8192 {
             return None;
         }
         Some(spec)
@@ -79,9 +79,18 @@ pub(crate) fn compute_stack_arrays(
     escaping_locals: &BTreeSet<String>,
     meta: Option<&super::prep::KovaProgramMeta>,
 ) -> StackArrayPlan {
-    let Some(fn_arrs) = meta.and_then(|m| m.local_fixed_arrays.get(&f.name)) else {
+    let mut fn_arrs: BTreeMap<String, (String, usize)> = meta
+        .and_then(|m| m.local_fixed_arrays.get(&f.name))
+        .cloned()
+        .unwrap_or_default();
+    for (lname, arr_meta) in &f.local_stack_arrays {
+        fn_arrs
+            .entry(lname.clone())
+            .or_insert_with(|| (arr_meta.elem_ty_name.clone(), arr_meta.len));
+    }
+    if fn_arrs.is_empty() {
         return StackArrayPlan::default();
-    };
+    }
     let param_names: BTreeSet<&str> = f.params.iter().map(|(n, _)| n.as_str()).collect();
     let mut diamond_locals: BTreeSet<&str> = BTreeSet::new();
     for ch in &chain_plan.chains {
@@ -94,7 +103,7 @@ pub(crate) fn compute_stack_arrays(
         }
     }
     let mut eligible: BTreeMap<String, StackArraySpec> = BTreeMap::new();
-    for (lname, (elem_ty, len)) in fn_arrs {
+    for (lname, (elem_ty, len)) in &fn_arrs {
         if param_names.contains(lname.as_str())
             || escaping_locals.contains(lname)
             || diamond_locals.contains(lname.as_str())

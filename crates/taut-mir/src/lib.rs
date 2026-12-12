@@ -376,6 +376,76 @@ pub struct MirLoopInfo {
     pub decreases: Option<Expr>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MirStackArrayMeta {
+    pub elem_ty_name: String,
+    pub elem_mir_ty: MirType,
+    pub elem_bytes: u8,
+    pub elem_signed: bool,
+    pub len: usize,
+}
+
+pub fn resolve_mir_stack_array_meta(
+    ty: &TypeExpr,
+    aliases: &BTreeMap<String, TypeExpr>,
+) -> Option<MirStackArrayMeta> {
+    let mut cur = ty;
+    for _ in 0..16 {
+        match cur {
+            TypeExpr::Named { name, args, .. } if args.is_empty() => {
+                if let Some(base) = aliases.get(name) {
+                    cur = base;
+                } else {
+                    return None;
+                }
+            }
+            TypeExpr::Array { elem, len, .. } => {
+                let mut ecur = elem.as_ref();
+                for _ in 0..16 {
+                    if let TypeExpr::Named { name, args, .. } = ecur
+                        && args.is_empty()
+                        && let Some(base) = aliases.get(name)
+                    {
+                        ecur = base;
+                    } else {
+                        break;
+                    }
+                }
+                let TypeExpr::Named { name, args, .. } = ecur else {
+                    return None;
+                };
+                if !args.is_empty() && !matches!(name.as_str(), "Ptr" | "MutPtr") {
+                    return None;
+                }
+                let (elem_mir_ty, elem_bytes, elem_signed) = match name.as_str() {
+                    "Int8" => (MirType::Int8, 1, true),
+                    "UInt8" | "Byte" => (MirType::UInt8, 1, false),
+                    "Bool" => (MirType::Bool, 1, false),
+                    "Int16" => (MirType::Int16, 2, true),
+                    "UInt16" => (MirType::UInt16, 2, false),
+                    "Int32" | "CInt" => (MirType::Int32, 4, true),
+                    "UInt32" | "CUInt" => (MirType::UInt32, 4, false),
+                    "Float32" => (MirType::Float32, 4, false),
+                    "Int" | "Int64" | "ISize" => (MirType::Int, 8, true),
+                    "UInt64" | "USize" | "CSize" => (MirType::UInt64, 8, false),
+                    "Float" | "Float64" => (MirType::Float, 8, false),
+                    "Ptr" | "MutPtr" | "CStr" => (MirType::Int, 8, false),
+                    _ => return None,
+                };
+                return Some(MirStackArrayMeta {
+                    elem_ty_name: name.clone(),
+                    elem_mir_ty,
+                    elem_bytes,
+                    elem_signed,
+                    len: *len,
+                });
+            }
+            _ => return None,
+        }
+    }
+    None
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct MirFunction {
     pub name: String,
@@ -401,6 +471,12 @@ pub struct MirFunction {
     #[serde(default)]
     pub is_no_cow: bool,
     pub is_checkfree: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub link_section: Option<String>,
+    #[serde(default)]
+    pub is_naked: bool,
+    #[serde(default)]
+    pub is_used: bool,
     pub blocks: Vec<BasicBlock>,
     pub loops: Vec<MirLoopInfo>,
     pub val_types: BTreeMap<MirVal, MirType>,
@@ -430,6 +506,12 @@ pub struct MirFunction {
     /// shadowed or reused lexical names in disjoint scopes never alias each other's types.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub local_type_names: BTreeMap<String, String>,
+    /// Fixed-size scalar/POD stack array metadata keyed by MIR local slot name (`[T; N]`).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub local_stack_arrays: BTreeMap<String, MirStackArrayMeta>,
+    /// Fixed-size scalar/POD stack array metadata keyed by SSA `MirVal`.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub val_stack_arrays: BTreeMap<MirVal, MirStackArrayMeta>,
     /// Exact `NodeId`s of identifier reads proved to be Last-Use Moves (zero `rc_inc`/`rc_dec`).
     /// Keyed by `NodeId` (never raw byte offset `span.start`), so multi-file, macro-expanded,
     /// and synthetic AST nodes can never alias.
@@ -940,8 +1022,10 @@ fn lower_program_core(
             Item::Record(r) => {
                 known_type_names.insert(r.name.clone());
                 let is_c_layout = r.attrs.iter().any(|a| {
-                    matches!(a.name.as_str(), "ffi.repr" | "ffi.packed" | "ffi.align")
-                        || a.name == "repr"
+                    matches!(
+                        a.name.as_str(),
+                        "ffi.repr" | "ffi.packed" | "ffi.align" | "mem.packed" | "mem.align"
+                    ) || a.name == "repr"
                 });
                 if is_c_layout {
                     c_value_records.insert(r.name.clone());
@@ -1053,6 +1137,8 @@ fn lower_program_core(
         fn_ret_types.insert(int_bi.into(), MirType::Int);
     }
     fn_ret_types.insert("print".into(), MirType::Unit);
+    fn_ret_types.insert("raw_asm".into(), MirType::Unit);
+    fn_ret_types.insert("asm_memory_barrier".into(), MirType::Unit);
     fn_ret_types.insert("rc_is_immortal".into(), MirType::Bool);
     let mut fn_ret_records: BTreeMap<String, String> = BTreeMap::new();
     let mut fn_ret_ast: BTreeMap<String, TypeExpr> = BTreeMap::new();
@@ -1344,6 +1430,9 @@ fn lower_program_core(
             is_no_heap_alloc: f.attrs.iter().any(|a| a.name == "mem.no_heap"),
             is_no_cow: f.attrs.iter().any(|a| a.name == "mem.no_cow"),
             is_checkfree: f.attrs.iter().any(|a| a.name == "verify.checkfree"),
+            link_section: taut_syntax::codegen_link_section_attr(&f.attrs).map(str::to_string),
+            is_naked: taut_syntax::has_codegen_naked_attr(&f.attrs),
+            is_used: taut_syntax::has_codegen_used_attr(&f.attrs),
             blocks: pruned_blocks,
             loops: pruned_loops,
             val_types: lowerer.val_types,
@@ -1359,6 +1448,18 @@ fn lower_program_core(
                 .local_ast_types
                 .iter()
                 .map(|(k, t)| (k.clone(), t.display_name()))
+                .collect(),
+            local_stack_arrays: lowerer
+                .local_ast_types
+                .iter()
+                .filter_map(|(k, t)| {
+                    resolve_mir_stack_array_meta(t, &aliases).map(|m| (k.clone(), m))
+                })
+                .collect(),
+            val_stack_arrays: lowerer
+                .val_ast_types
+                .iter()
+                .filter_map(|(v, t)| resolve_mir_stack_array_meta(t, &aliases).map(|m| (*v, m)))
                 .collect(),
             last_use_move_nodes: BTreeSet::new(),
             stack_promoted_locals: lowerer.stack_promoted,

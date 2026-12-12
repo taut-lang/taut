@@ -798,6 +798,18 @@ pub(crate) fn emit_call_or_method(ctx: &mut CallEmitCtx<'_>, inst: &MirInst) -> 
                             let mk = microkernels.require("__kova_mk_bytes_set");
                             let _ = writeln!(body_out, "    {} = call.ptr<as0> @{}({}, {}, {})", reg_name(*dst), mk, bp, bi, bv);
                             emitted_tys.insert(*dst, KirScalar::Ptr);
+                        } else if callee == "raw_asm" && args.len() == 1 {
+                            extern_decls.insert(
+                                "__kova_asm_barrier".to_string(),
+                                "extern fn @__kova_asm_barrier() -> () cc(c)".to_string(),
+                            );
+                            let _ = writeln!(body_out, "    call.void @__kova_asm_barrier()");
+                            let _ = writeln!(body_out, "    {} = const.i64 0", reg_name(*dst));
+                            emitted_tys.insert(*dst, KirScalar::I64);
+                        } else if callee == "asm_memory_barrier" && args.is_empty() {
+                            let _ = writeln!(body_out, "    barrier.system");
+                            let _ = writeln!(body_out, "    {} = const.i64 0", reg_name(*dst));
+                            emitted_tys.insert(*dst, KirScalar::I64);
                         } else if matches!(callee.as_str(), "chan_bounded" | "taut_chan_bounded") && args.len() == 2 {
                             emit_ext_call(&mut body_out, &mut next_tmp, &mut used_bcast, &mut extern_decls, &mut emitted_tys, *dst, "kova_taut_chan_bounded", &[KirScalar::I64, KirScalar::I64], KirRet::Scalar(KirScalar::Ptr), args);
                         } else if matches!(callee.as_str(), "chan_new" | "taut_chan_new") && args.len() == 1 {

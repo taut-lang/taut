@@ -19,6 +19,7 @@ pub(crate) fn cmd_check(args: &[String]) -> ExitCode {
     let mut export_lean4: Option<PathBuf> = None;
     let mut emit_repro_test: Option<PathBuf> = None;
     let mut receipt_out: Option<PathBuf> = None;
+    let mut emit_meta: Option<PathBuf> = None;
     let mut target_spec: Option<String> = None;
     let mut format = "text".to_string();
     let as_json = args.iter().any(|a| a == "--json");
@@ -49,6 +50,10 @@ pub(crate) fn cmd_check(args: &[String]) -> ExitCode {
             }
             "--receipt-out" if i + 1 < args.len() => {
                 receipt_out = Some(PathBuf::from(&args[i + 1]));
+                i += 2;
+            }
+            "--emit-meta" if i + 1 < args.len() => {
+                emit_meta = Some(PathBuf::from(&args[i + 1]));
                 i += 2;
             }
             "--format" if i + 1 < args.len() => {
@@ -99,7 +104,7 @@ pub(crate) fn cmd_check(args: &[String]) -> ExitCode {
         let mut j = 0usize;
         while j < args.len() {
             match args[j].as_str() {
-                "--emit-proofs" | "--export-lean4" | "--emit-repro-test" | "--receipt-out" | "--format" | "--target" if j + 1 < args.len() => {
+                "--emit-proofs" | "--export-lean4" | "--emit-repro-test" | "--receipt-out" | "--emit-meta" | "--format" | "--target" if j + 1 < args.len() => {
                     flag_args.push(args[j].clone());
                     flag_args.push(args[j + 1].clone());
                     j += 2;
@@ -140,7 +145,7 @@ pub(crate) fn cmd_check(args: &[String]) -> ExitCode {
             cur_args.extend(args.iter().cloned());
             return cmd_check(&cur_args);
         }
-        eprintln!("usage: taut check [file.taut|pkg_dir]... [--tests] [--workspace] [--json] [--print-dep-graph] [--profile-proofs] [--profile-compile] [--verbose-std] [--format text|json|sarif] [--emit-proofs <dir>] [--export-lean4 <dir>] [--emit-repro-test <out.taut>]");
+        eprintln!("usage: taut check [file.taut|pkg_dir]... [--tests] [--workspace] [--json] [--print-dep-graph] [--profile-proofs] [--profile-compile] [--verbose-std] [--format text|json|sarif] [--emit-proofs <dir>] [--export-lean4 <dir>] [--emit-repro-test <out.taut>] [--emit-meta <out.tautmeta>]");
         return ExitCode::from(2);
     };
 
@@ -296,6 +301,24 @@ pub(crate) fn cmd_check(args: &[String]) -> ExitCode {
         if let Err(e) = fs::write(&tmp_path, &json).and_then(|_| fs::rename(&tmp_path, rec_path)) {
             eprintln!("error: failed to write verification receipt `{}`: {}", rec_path.display(), e);
             return ExitCode::from(1);
+        }
+    }
+    if report.ok && (emit_meta.is_some() || (!target_is_std && disk_cache_enabled())) {
+        let pkg_name = Path::new(file)
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .filter(|s| !s.is_empty() && *s != ".")
+            .unwrap_or("main");
+        let meta = taut_verify::build_pkg_meta(&prog, pkg_name, Some(&report));
+        if disk_cache_enabled() {
+            let meta_dir = taut_verify::pkg_meta_cache_dir();
+            let _ = taut_verify::store_pkg_meta_cached(&meta_dir, &meta);
+        }
+        if let Some(ref mpath) = emit_meta {
+            if let Err(e) = taut_verify::write_pkg_meta(mpath, &meta) {
+                eprintln!("error: {}", e);
+                return ExitCode::from(1);
+            }
         }
     }
     if format == "sarif" {

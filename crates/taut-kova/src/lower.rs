@@ -796,6 +796,15 @@ pub fn emit_kir_from_mir(
             KirRet::Scalar(s) => s.kir_name().to_string(),
         };
         let fn_start_pos = body_out.len();
+        if let Some(sec) = &f.link_section {
+            let _ = writeln!(body_out, "\n; @codegen.link_section(\"{}\")", sec);
+        }
+        if f.is_naked {
+            let _ = writeln!(body_out, "; @codegen.naked");
+        }
+        if f.is_used {
+            let _ = writeln!(body_out, "; @codegen.used");
+        }
         let _ = writeln!(
             body_out,
             "\nfn @{}({}) -> ({}) cc(c) {{",
@@ -1283,7 +1292,7 @@ pub fn emit_kir_from_mir(
                         .rposition(|inst| !matches!(inst, MirInst::RcMove { .. }))
                         .filter(|&idx| {
                             if let MirInst::Call { dst, callee, args, .. } = &bb.insts[idx] {
-                                args.len() <= 8
+                                args.len() <= opts.max_tailcall_args
                                     && sig.inout_indices.is_empty()
                                     && exit_drop_liveness.is_empty_at(bb.id)
                                     && !(callee == "__i__Int__Ord__cmp" && inline_int_ord_cmp)

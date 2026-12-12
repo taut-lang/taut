@@ -26,6 +26,15 @@ impl<'a> LlvmFnGen<'a> {
                     }
                 }
                 let v = self.load_ident_val(s)?;
+                if let Some(vt) = self.var_types.get(s).cloned()
+                    && self.is_c_value_type(&vt)
+                    && (self.stack_array_allocas.contains_key(s)
+                        || self.stack_cstruct_allocas.contains_key(s)
+                        || !self.owned_rc_vars.contains(s))
+                {
+                    let (sz, _) = self.layout_engine.size_and_align(&vt);
+                    return Ok(self.emit_materialize_if_stack_cstruct(&v, sz));
+                }
                 let any_into_rc = self
                     .var_types
                     .get(s)
@@ -134,16 +143,85 @@ impl<'a> LlvmFnGen<'a> {
             }
             ExprKind::Index { target, index } => {
                 let target_ty = self.infer_expr_type(target);
-                if let Some((elem_ty, _len, stride, false)) = self.array_layout(&target_ty) {
-                    let mut ttemps = Vec::new();
-                    let t = self.lower_expr_borrowed(target, &mut ttemps)?;
+                if let Some((elem_ty, alen, stride, false)) = self.array_layout(&target_ty) {
+                    let mut itemps = Vec::new();
+                    let i = self.lower_expr_borrowed(index, &mut itemps)?;
                     if self.terminated {
                         return Ok("0".into());
                     }
-                    self.temp_rc_scopes.push(ttemps);
-                    let mut itemps = Vec::new();
-                    let i = self.lower_expr_borrowed(index, &mut itemps)?;
-                    let ttemps = self.temp_rc_scopes.pop().unwrap();
+                    self.emit_fixed_array_bounds_check(&i, alen, expr.id);
+                    if let Some(vname) = target.as_ident()
+                        && let Some((stka, elem_ir, arr_count, _)) =
+                            self.stack_array_allocas.get(vname).cloned()
+                    {
+                        let agg_ty = format!("{{ [5 x i64], [{} x {}] }}", arr_count, elem_ir);
+                        let ep = if self.llvm_stack_array_elem_ty(&elem_ty).is_some() {
+                            let g = self.fresh_tmp();
+                            self.code.push_str(&format!(
+                                "  {} = getelementptr inbounds {}, ptr {}, i64 0, i32 1, i64 {}\n",
+                                g, agg_ty, stka, i
+                            ));
+                            g
+                        } else {
+                            let boff = self.fresh_tmp();
+                            let dp = self.fresh_tmp();
+                            let g = self.fresh_tmp();
+                            self.code.push_str(&format!(
+                                "  {} = mul i64 {}, {}\n  {} = getelementptr inbounds {}, ptr {}, i64 0, i32 1, i64 0\n  {} = getelementptr inbounds i8, ptr {}, i64 {}\n",
+                                boff, i, stride, dp, agg_ty, stka, g, dp, boff
+                            ));
+                            g
+                        };
+                        let res = self.emit_mem_load_ptr(&ep, 0, &elem_ty, false)?;
+                        self.flush_temps(&itemps);
+                        return Ok(res);
+                    }
+                    if let Some((rec_e, fld_name)) = taut_syntax::ast_helpers::expr_as_field_access(target)
+                        && let TypeExpr::Named { name: rname, .. } =
+                            resolve_alias_ty(&self.infer_expr_type(rec_e), self.alias_bases)
+                        && let Some(cfl) = self
+                            .records
+                            .get(&rname)
+                            .and_then(|rl| rl.c_layout.as_ref())
+                            .and_then(|cl| cl.fields.iter().find(|f| f.name == fld_name))
+                            .cloned()
+                    {
+                        if let Some(vname) = rec_e.as_ident()
+                            && let Some((stk_arr, nwords)) =
+                                self.stack_cstruct_allocas.get(vname).cloned()
+                        {
+                            let dp = self.fresh_tmp();
+                            let boff = self.fresh_tmp();
+                            let foff = self.fresh_tmp();
+                            let ep = self.fresh_tmp();
+                            self.code.push_str(&format!(
+                                "  {} = getelementptr inbounds [{} x i64], ptr {}, i64 0, i64 5\n  {} = mul i64 {}, {}\n  {} = add i64 {}, {}\n  {} = getelementptr inbounds i8, ptr {}, i64 {}\n",
+                                dp, nwords, stk_arr, boff, i, stride, foff, boff, cfl.byte_offset, ep, dp, foff
+                            ));
+                            let res = self.emit_mem_load_ptr(&ep, 0, &elem_ty, false)?;
+                            self.flush_temps(&itemps);
+                            return Ok(res);
+                        }
+                        let mut ttemps = Vec::new();
+                        let rec_obj = self.lower_expr_borrowed(rec_e, &mut ttemps)?;
+                        if self.terminated {
+                            return Ok("0".into());
+                        }
+                        let base = self.fresh_tmp();
+                        let boff = self.fresh_tmp();
+                        let foff = self.fresh_tmp();
+                        let eptr = self.fresh_tmp();
+                        self.code.push_str(&format!(
+                            "  {} = add i64 {}, 40\n  {} = mul i64 {}, {}\n  {} = add i64 {}, {}\n  {} = add i64 {}, {}\n",
+                            base, rec_obj, boff, i, stride, foff, boff, cfl.byte_offset, eptr, base, foff
+                        ));
+                        let res = self.emit_mem_load(&eptr, 0, &elem_ty, false)?;
+                        self.flush_temps(&itemps);
+                        self.flush_temps(&ttemps);
+                        return Ok(res);
+                    }
+                    let mut ttemps = Vec::new();
+                    let t = self.lower_expr_borrowed(target, &mut ttemps)?;
                     if self.terminated {
                         return Ok("0".into());
                     }
@@ -151,7 +229,7 @@ impl<'a> LlvmFnGen<'a> {
                     let boff = self.fresh_tmp();
                     let eptr = self.fresh_tmp();
                     self.code.push_str(&format!(
-                        "  {} = call i64 @__tn_cstruct_data_ptr(i64 {})\n  {} = mul i64 {}, {}\n  {} = add i64 {}, {}\n",
+                        "  {} = add i64 {}, 40\n  {} = mul i64 {}, {}\n  {} = add i64 {}, {}\n",
                         base, t, boff, i, stride, eptr, base, boff
                     ));
                     let res = self.emit_mem_load(&eptr, 0, &elem_ty, false)?;
@@ -605,16 +683,94 @@ impl<'a> LlvmFnGen<'a> {
             }
             ExprKind::Index { target, index } => {
                 let target_ty = self.infer_expr_type(target);
-                if let Some((elem_ty, _len, stride, false)) = self.array_layout(&target_ty) {
-                    let mut ttemps = Vec::new();
-                    let t = self.lower_expr_borrowed(target, &mut ttemps)?;
+                if let Some((elem_ty, alen, stride, false)) = self.array_layout(&target_ty) {
+                    let mut itemps = Vec::new();
+                    let i = self.lower_expr_borrowed(index, &mut itemps)?;
                     if self.terminated {
                         return Ok("0".into());
                     }
-                    self.temp_rc_scopes.push(ttemps);
-                    let mut itemps = Vec::new();
-                    let i = self.lower_expr_borrowed(index, &mut itemps)?;
-                    let ttemps = self.temp_rc_scopes.pop().unwrap();
+                    self.emit_fixed_array_bounds_check(&i, alen, expr.id);
+                    if let Some(vname) = target.as_ident()
+                        && let Some((stka, elem_ir, arr_count, _)) =
+                            self.stack_array_allocas.get(vname).cloned()
+                    {
+                        let agg_ty = format!("{{ [5 x i64], [{} x {}] }}", arr_count, elem_ir);
+                        let ep = if self.llvm_stack_array_elem_ty(&elem_ty).is_some() {
+                            let g = self.fresh_tmp();
+                            self.code.push_str(&format!(
+                                "  {} = getelementptr inbounds {}, ptr {}, i64 0, i32 1, i64 {}\n",
+                                g, agg_ty, stka, i
+                            ));
+                            g
+                        } else {
+                            let boff = self.fresh_tmp();
+                            let dp = self.fresh_tmp();
+                            let g = self.fresh_tmp();
+                            self.code.push_str(&format!(
+                                "  {} = mul i64 {}, {}\n  {} = getelementptr inbounds {}, ptr {}, i64 0, i32 1, i64 0\n  {} = getelementptr inbounds i8, ptr {}, i64 {}\n",
+                                boff, i, stride, dp, agg_ty, stka, g, dp, boff
+                            ));
+                            g
+                        };
+                        let val = self.emit_mem_load_ptr(&ep, 0, &elem_ty, false)?;
+                        temps.extend(itemps);
+                        if self.is_c_value_type(&elem_ty) {
+                            temps.push(val.clone());
+                        }
+                        return Ok(val);
+                    }
+                    if let Some((rec_e, fld_name)) = taut_syntax::ast_helpers::expr_as_field_access(target)
+                        && let TypeExpr::Named { name: rname, .. } =
+                            resolve_alias_ty(&self.infer_expr_type(rec_e), self.alias_bases)
+                        && let Some(cfl) = self
+                            .records
+                            .get(&rname)
+                            .and_then(|rl| rl.c_layout.as_ref())
+                            .and_then(|cl| cl.fields.iter().find(|f| f.name == fld_name))
+                            .cloned()
+                    {
+                        if let Some(vname) = rec_e.as_ident()
+                            && let Some((stk_arr, nwords)) =
+                                self.stack_cstruct_allocas.get(vname).cloned()
+                        {
+                            let dp = self.fresh_tmp();
+                            let boff = self.fresh_tmp();
+                            let foff = self.fresh_tmp();
+                            let ep = self.fresh_tmp();
+                            self.code.push_str(&format!(
+                                "  {} = getelementptr inbounds [{} x i64], ptr {}, i64 0, i64 5\n  {} = mul i64 {}, {}\n  {} = add i64 {}, {}\n  {} = getelementptr inbounds i8, ptr {}, i64 {}\n",
+                                dp, nwords, stk_arr, boff, i, stride, foff, boff, cfl.byte_offset, ep, dp, foff
+                            ));
+                            let val = self.emit_mem_load_ptr(&ep, 0, &elem_ty, false)?;
+                            temps.extend(itemps);
+                            if self.is_c_value_type(&elem_ty) {
+                                temps.push(val.clone());
+                            }
+                            return Ok(val);
+                        }
+                        let mut ttemps = Vec::new();
+                        let rec_obj = self.lower_expr_borrowed(rec_e, &mut ttemps)?;
+                        if self.terminated {
+                            return Ok("0".into());
+                        }
+                        temps.extend(ttemps);
+                        temps.extend(itemps);
+                        let base = self.fresh_tmp();
+                        let boff = self.fresh_tmp();
+                        let foff = self.fresh_tmp();
+                        let eptr = self.fresh_tmp();
+                        self.code.push_str(&format!(
+                            "  {} = add i64 {}, 40\n  {} = mul i64 {}, {}\n  {} = add i64 {}, {}\n  {} = add i64 {}, {}\n",
+                            base, rec_obj, boff, i, stride, foff, boff, cfl.byte_offset, eptr, base, foff
+                        ));
+                        let val = self.emit_mem_load(&eptr, 0, &elem_ty, false)?;
+                        if self.is_c_value_type(&elem_ty) {
+                            temps.push(val.clone());
+                        }
+                        return Ok(val);
+                    }
+                    let mut ttemps = Vec::new();
+                    let t = self.lower_expr_borrowed(target, &mut ttemps)?;
                     if self.terminated {
                         return Ok("0".into());
                     }
@@ -624,7 +780,7 @@ impl<'a> LlvmFnGen<'a> {
                     let boff = self.fresh_tmp();
                     let eptr = self.fresh_tmp();
                     self.code.push_str(&format!(
-                        "  {} = call i64 @__tn_cstruct_data_ptr(i64 {})\n  {} = mul i64 {}, {}\n  {} = add i64 {}, {}\n",
+                        "  {} = add i64 {}, 40\n  {} = mul i64 {}, {}\n  {} = add i64 {}, {}\n",
                         base, t, boff, i, stride, eptr, base, boff
                     ));
                     let val = self.emit_mem_load(&eptr, 0, &elem_ty, false)?;

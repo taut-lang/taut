@@ -715,6 +715,7 @@ struct LlvmSavedLexical {
     known_flat_pod_list_vars: BTreeSet<String>,
     stack_record_allocas: BTreeMap<String, (String, usize)>,
     stack_cstruct_allocas: BTreeMap<String, (String, usize)>,
+    stack_array_allocas: BTreeMap<String, (String, &'static str, usize, usize)>,
 }
 
 struct AsyncPreemptCtx {
@@ -741,6 +742,7 @@ pub(super) struct FlatPodLayout {
 
 static EMPTY_STATIC_GLOBALS: BTreeMap<String, (String, TypeExpr, StaticStorage, i64)> =
     BTreeMap::new();
+static EMPTY_CONST_STRS: BTreeMap<String, String> = BTreeMap::new();
 
 struct LlvmFnGen<'a> {
     alias_bases: &'a BTreeMap<String, TypeExpr>,
@@ -755,6 +757,7 @@ struct LlvmFnGen<'a> {
     layout_engine: &'a LayoutEngine,
     extern_fns: &'a BTreeMap<String, ExternFnDecl>,
     static_globals: &'a BTreeMap<String, (String, TypeExpr, StaticStorage, i64)>,
+    const_str_lits: &'a BTreeMap<String, String>,
     dyn_interfaces: &'a BTreeMap<String, DynInterfaceLayout>,
     vtable_ifaces: &'a BTreeMap<String, String>,
     proved_safe_indices: &'a ProofSet,
@@ -794,6 +797,7 @@ struct LlvmFnGen<'a> {
     stack_promoted_locals: BTreeSet<String>,
     stack_record_allocas: BTreeMap<String, (String, usize)>,
     stack_cstruct_allocas: BTreeMap<String, (String, usize)>,
+    stack_array_allocas: BTreeMap<String, (String, &'static str, usize, usize)>,
     interproc_uniqueness: &'a InterprocUniqueness,
     cur_stack_promotable: BTreeSet<String>,
     fn_calls_freeze: bool,

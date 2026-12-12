@@ -149,17 +149,28 @@ fn emit_llvm_ir_units_inner(
         .iter()
         .map(|v| (v.sym_name.clone(), v.interface.clone()))
         .collect();
+    let mut static_global_sections: BTreeMap<String, String> = BTreeMap::new();
+    let mut llvm_used_syms: Vec<String> = Vec::new();
+    let mut const_str_lits: BTreeMap<String, String> = BTreeMap::new();
     let static_globals: BTreeMap<String, (String, TypeExpr, StaticStorage, i64)> = {
         let mut m = BTreeMap::new();
         for item in &program.items {
-            if let Item::Const(c) = item
-                && c.is_mutable_static()
-            {
-                let sym = format!("taut_static_{}", sanitize(&c.name));
-                m.insert(
-                    c.name.clone(),
-                    (sym, c.ty.clone(), c.storage, c.value.eval_static_init_bits()),
-                );
+            if let Item::Const(c) = item {
+                if c.is_mutable_static() {
+                    let sym = format!("taut_static_{}", sanitize(&c.name));
+                    if let Some(sec) = taut_syntax::codegen_link_section_attr(&c.attrs) {
+                        static_global_sections.insert(sym.clone(), sec.to_string());
+                    }
+                    if taut_syntax::has_codegen_used_attr(&c.attrs) {
+                        llvm_used_syms.push(format!("@{}", sym));
+                    }
+                    m.insert(
+                        c.name.clone(),
+                        (sym, c.ty.clone(), c.storage, c.value.eval_static_init_bits()),
+                    );
+                } else if let Some(s) = taut_syntax::ast_helpers::expr_as_str_lit(&c.value) {
+                    const_str_lits.insert(c.name.clone(), s.to_string());
+                }
             }
         }
         m
@@ -218,7 +229,9 @@ fn emit_llvm_ir_units_inner(
             roots.insert(cb.clone());
         }
         for f in sync_fns.iter().chain(async_fns.iter()) {
-            if extract_export_name(&f.attrs, &f.name).is_some() {
+            if extract_export_name(&f.attrs, &f.name).is_some()
+                || taut_syntax::has_codegen_used_attr(&f.attrs)
+            {
                 roots.insert(f.name.clone());
             }
         }
@@ -624,6 +637,7 @@ fn emit_llvm_ir_units_inner(
         );
         cg.source_files = &program.source_files;
         cg.static_globals = &static_globals;
+        cg.const_str_lits = &const_str_lits;
         cg.drop_tags = &drop_tags;
         cg.has_drops = !drop_registrations.is_empty();
         cg.c_abi_arch = c_abi_arch;
@@ -699,6 +713,7 @@ fn emit_llvm_ir_units_inner(
                 &mut acc.next_md_id,
             );
             cg_sret.static_globals = &static_globals;
+            cg_sret.const_str_lits = &const_str_lits;
             cg_sret.drop_tags = &drop_tags;
             cg_sret.c_abi_arch = c_abi_arch;
             cg_sret.cross_unit_linkage = multi_unit;
@@ -743,6 +758,7 @@ fn emit_llvm_ir_units_inner(
                 &mut acc.next_md_id,
             );
             cg_opt.static_globals = &static_globals;
+            cg_opt.const_str_lits = &const_str_lits;
             cg_opt.drop_tags = &drop_tags;
             cg_opt.c_abi_arch = c_abi_arch;
             cg_opt.cross_unit_linkage = multi_unit;
@@ -911,6 +927,7 @@ fn emit_llvm_ir_units_inner(
             &mut acc.next_md_id,
         );
         cg.static_globals = &static_globals;
+        cg.const_str_lits = &const_str_lits;
         cg.drop_tags = &drop_tags;
         cg.has_drops = !drop_registrations.is_empty();
         cg.c_abi_arch = c_abi_arch;
@@ -1367,12 +1384,16 @@ fn emit_llvm_ir_units_inner(
             } else {
                 ""
             };
+            let sec = static_global_sections
+                .get(gsym)
+                .map(|s| format!(", section \"{}\"", s))
+                .unwrap_or_default();
             let at_sym = format!("@{}", gsym);
             if uid == root_pkg_id {
                 let link = if multi_unit { "hidden " } else { "internal " };
                 ir.push_str(&format!(
-                    "@{} = {}{}global i64 {}, align 8\n",
-                    gsym, link, tls, init_bits
+                    "@{} = {}{}global i64 {}{}, align 8\n",
+                    gsym, link, tls, init_bits, sec
                 ));
             } else if unit_refs.contains(at_sym.as_str()) {
                 ir.push_str(&format!(
@@ -1459,6 +1480,23 @@ fn emit_llvm_ir_units_inner(
 
         if uid == root_pkg_id {
             ir.push_str(&root_extra_defs);
+            let mut all_used = llvm_used_syms.clone();
+            for f in sync_fns.iter().chain(async_fns.iter()) {
+                if taut_syntax::has_codegen_used_attr(&f.attrs) {
+                    all_used.push(format!("@taut_fn_{}", sanitize(&f.name)));
+                }
+            }
+            if !all_used.is_empty() {
+                let ptr_elems: Vec<String> = all_used
+                    .iter()
+                    .map(|s| format!("ptr {}", s))
+                    .collect();
+                ir.push_str(&format!(
+                    "@llvm.used = appending global [{} x ptr] [{}], section \"llvm.metadata\"\n\n",
+                    ptr_elems.len(),
+                    ptr_elems.join(", ")
+                ));
+            }
         }
 
         ir.push_str(&acc.fn_defs);

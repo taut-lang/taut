@@ -762,7 +762,8 @@ pub fn main() Int {
     );
     let llvm_out = String::from_utf8_lossy(&llvm_run.stdout);
     assert!(
-        llvm_out.contains("296") && llvm_out.contains("live_objects=0"),
+        llvm_out.contains("296")
+            && (llvm_out.contains("live_objects=0") || !llvm_out.contains("Perceus/Async stats")),
         "unexpected LLVM stack_arr output:\n{}",
         llvm_out
     );

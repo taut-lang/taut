@@ -1,0 +1,251 @@
+// Taut Standard Library — std/mem/span.taut
+// Zero-RC Borrowed Contiguous Views (`Span[T]` & `MutSpan[T]`):
+//   - Non-owning `(ptr, len)` views with zero Perceus RC overhead
+//   - L0Fast-verified `len >= 0` record invariants and `@verify.checkfree` bounds proofs
+//   - `@no_heap` & `@no_cow` enforced on all query, byte, and element accessors
+
+import std.verify
+
+/// Immutable non-owning contiguous view over `len` elements of type `T`.
+/// Caller is responsible for ensuring the backing storage outlives this `Span[T]`.
+pub record Span[T] {
+    ptr Ptr[T]
+    len Int
+    where len >= 0
+}
+
+/// Mutable non-owning contiguous view over `len` elements of type `T`.
+/// Caller is responsible for ensuring the backing storage outlives this `MutSpan[T]`
+/// and has no conflicting aliases during mutation.
+pub record MutSpan[T] {
+    ptr MutPtr[T]
+    len Int
+    where len >= 0
+}
+
+impl[T] Span[T] {
+    /// Returns an empty zero-length span (`ptr == null`, `len == 0`).
+    @inline
+    @no_cow
+    pub pure fn empty() Span[T]
+        ensures result.len == 0
+    {
+        Span { ptr = 0 as Ptr[T], len = 0 }
+    }
+
+    /// Constructs a borrowed `Span[T]` from a raw pointer and non-negative element count.
+    @inline
+    @no_cow
+    pub unsafe fn from_raw(ptr Ptr[T], len Int) Span[T]
+        requires len >= 0
+        ensures result.len == len
+    {
+        Span { ptr = ptr, len = len }
+    }
+
+    /// Creates a non-owning read-only byte span over `b`'s contiguous buffer.
+    /// The caller must keep `b` alive and unmutated while using the returned `Span[UInt8]`.
+    @inline
+    @no_cow
+    pub fn from_bytes(b Bytes) Span[UInt8]
+        ensures result.len == bytes_len(b)
+        ensures result.len >= 0
+    {
+        let n = bytes_len(b)
+        let p = unsafe { bytes_ptr(b) }
+        Span { ptr = p, len = n }
+    }
+
+    @inline
+    @no_heap
+    @no_cow
+    pub pure fn len(self) Int
+        ensures result == self.len
+        ensures result >= 0
+    {
+        self.len
+    }
+
+    @inline
+    @no_heap
+    @no_cow
+    pub pure fn is_empty(self) Bool
+        ensures result == (self.len == 0)
+    {
+        self.len == 0
+    }
+
+    @inline
+    @no_heap
+    @no_cow
+    pub pure fn as_ptr(self) Ptr[T] {
+        self.ptr
+    }
+
+    @inline
+    @no_heap
+    @no_cow
+    pub pure fn addr(self) Int {
+        self.ptr as Int
+    }
+
+    /// Returns a contiguous sub-view `[start, start + count)` with static bounds proof.
+    @inline
+    @no_cow
+    pub fn subspan(self, start Int, count Int) Span[T]
+        requires start >= 0 && count >= 0 && start + count <= self.len
+        ensures result.len == count
+    {
+        let p = unsafe { self.ptr.add(start) }
+        Span { ptr = p, len = count }
+    }
+
+    /// Bounds-verified byte read at byte offset `i` (bounds check elided via `@verify.checkfree`).
+    @inline
+    @verify.checkfree
+    @no_heap
+    @no_cow
+    pub fn get_byte(self, i Int) UInt8
+        requires 0 <= i && i < self.len
+    {
+        unsafe { ptr_read(ptr_add(self.ptr as Ptr[UInt8], i)) }
+    }
+
+    /// Bounds-verified typed element read at element index `i` (scaled by `sizeof(T)`).
+    @inline
+    @verify.checkfree
+    @no_heap
+    @no_cow
+    pub unsafe fn get(self, i Int) T
+        requires 0 <= i && i < self.len
+    {
+        unsafe { self.ptr.add(i).read() }
+    }
+}
+
+impl[T] MutSpan[T] {
+    /// Returns an empty zero-length mutable span (`ptr == null`, `len == 0`).
+    @inline
+    @no_cow
+    pub pure fn empty() MutSpan[T]
+        ensures result.len == 0
+    {
+        MutSpan { ptr = 0 as MutPtr[T], len = 0 }
+    }
+
+    /// Constructs a borrowed `MutSpan[T]` from a raw mutable pointer and non-negative count.
+    @inline
+    @no_cow
+    pub unsafe fn from_raw(ptr MutPtr[T], len Int) MutSpan[T]
+        requires len >= 0
+        ensures result.len == len
+    {
+        MutSpan { ptr = ptr, len = len }
+    }
+
+    @inline
+    @no_heap
+    @no_cow
+    pub pure fn len(self) Int
+        ensures result == self.len
+        ensures result >= 0
+    {
+        self.len
+    }
+
+    @inline
+    @no_heap
+    @no_cow
+    pub pure fn is_empty(self) Bool
+        ensures result == (self.len == 0)
+    {
+        self.len == 0
+    }
+
+    @inline
+    @no_heap
+    @no_cow
+    pub pure fn as_ptr(self) Ptr[T] {
+        self.ptr as Ptr[T]
+    }
+
+    @inline
+    @no_heap
+    @no_cow
+    pub pure fn as_mut_ptr(self) MutPtr[T] {
+        self.ptr
+    }
+
+    @inline
+    @no_heap
+    @no_cow
+    pub pure fn addr(self) Int {
+        self.ptr as Int
+    }
+
+    /// Downgrades this mutable span to an immutable `Span[T]` of identical bounds.
+    @inline
+    @no_cow
+    pub pure fn as_span(self) Span[T]
+        ensures result.len == self.len
+    {
+        Span { ptr = self.ptr as Ptr[T], len = self.len }
+    }
+
+    /// Returns a mutable contiguous sub-view `[start, start + count)` with static bounds proof.
+    @inline
+    @no_cow
+    pub fn subspan(self, start Int, count Int) MutSpan[T]
+        requires start >= 0 && count >= 0 && start + count <= self.len
+        ensures result.len == count
+    {
+        let p = unsafe { self.ptr.add(start) }
+        MutSpan { ptr = p, len = count }
+    }
+
+    /// Bounds-verified byte read at byte offset `i` (bounds check elided via `@verify.checkfree`).
+    @inline
+    @verify.checkfree
+    @no_heap
+    @no_cow
+    pub fn get_byte(self, i Int) UInt8
+        requires 0 <= i && i < self.len
+    {
+        unsafe { ptr_read(ptr_add(self.ptr as Ptr[UInt8], i)) }
+    }
+
+    /// Bounds-verified in-place byte write at byte offset `i` (`@verify.checkfree`, zero CoW).
+    @inline
+    @verify.checkfree
+    @no_heap
+    @no_cow
+    pub fn set_byte(inout self, i Int, v UInt8)
+        requires 0 <= i && i < self.len
+        ensures self.len == old(self.len)
+    {
+        unsafe { ptr_write(ptr_add(self.ptr as MutPtr[UInt8], i), v) }
+    }
+
+    /// Bounds-verified typed element read at element index `i` (scaled by `sizeof(T)`).
+    @inline
+    @verify.checkfree
+    @no_heap
+    @no_cow
+    pub unsafe fn get(self, i Int) T
+        requires 0 <= i && i < self.len
+    {
+        unsafe { self.ptr.add(i).read() }
+    }
+
+    /// Bounds-verified typed element write at element index `i` (scaled by `sizeof(T)`).
+    @inline
+    @verify.checkfree
+    @no_heap
+    @no_cow
+    pub unsafe fn set(inout self, i Int, v T)
+        requires 0 <= i && i < self.len
+        ensures self.len == old(self.len)
+    {
+        unsafe { self.ptr.add(i).write(v) }
+    }
+}

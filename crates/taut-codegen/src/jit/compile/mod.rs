@@ -1,5 +1,14 @@
 use super::*;
 
+unsafe extern "C" {
+    fn taut_alloc_scope_prepare(cap_bytes: i64) -> i64;
+    fn taut_alloc_scope_commit();
+    fn taut_alloc_scope_enter(cap_bytes: i64) -> i64;
+    fn taut_alloc_scope_exit(mark: i64);
+    fn taut_alloc_scope_used() -> i64;
+    fn taut_alloc_scope_active() -> i64;
+}
+
 impl JitProgram {
     pub fn compile(program: &Program) -> Result<Self, String> {
         Self::compile_with_hir(program, None, None)
@@ -465,6 +474,12 @@ impl JitProgram {
         jit_builder.symbol("taut_simd_f32x8_reduce_sum", systems::taut_simd_f32x8_reduce_sum as *const u8);
         jit_builder.symbol("taut_simd_f32x8_dot", systems::taut_simd_f32x8_dot as *const u8);
         jit_builder.symbol("taut_simd_f32x8_select", systems::taut_simd_f32x8_select as *const u8);
+        jit_builder.symbol("taut_alloc_scope_prepare", taut_alloc_scope_prepare as *const u8);
+        jit_builder.symbol("taut_alloc_scope_commit", taut_alloc_scope_commit as *const u8);
+        jit_builder.symbol("taut_alloc_scope_enter", taut_alloc_scope_enter as *const u8);
+        jit_builder.symbol("taut_alloc_scope_exit", taut_alloc_scope_exit as *const u8);
+        jit_builder.symbol("taut_alloc_scope_used", taut_alloc_scope_used as *const u8);
+        jit_builder.symbol("taut_alloc_scope_active", taut_alloc_scope_active as *const u8);
 
         // Register dynamic C `extern "C"` symbols via dlsym / lazy `@ffi.link` dlopen!
         let mut extern_fns: BTreeMap<String, ExternFnDecl> = BTreeMap::new();
@@ -494,6 +509,12 @@ impl JitProgram {
                     "taut_no_cow_exit" => Some(perceus::taut_no_cow_exit as *const u8),
                     "taut_cow_count" => Some(perceus::taut_cow_count as *const u8),
                     "taut_reset_cow_count" => Some(perceus::taut_reset_cow_count as *const u8),
+                    "taut_alloc_scope_prepare" => Some(taut_alloc_scope_prepare as *const u8),
+                    "taut_alloc_scope_commit" => Some(taut_alloc_scope_commit as *const u8),
+                    "taut_alloc_scope_enter" => Some(taut_alloc_scope_enter as *const u8),
+                    "taut_alloc_scope_exit" => Some(taut_alloc_scope_exit as *const u8),
+                    "taut_alloc_scope_used" => Some(taut_alloc_scope_used as *const u8),
+                    "taut_alloc_scope_active" => Some(taut_alloc_scope_active as *const u8),
                     _ => systems::lookup_c_symbol_with_lib(c_sym, ef.link_lib.as_deref()),
                 };
                 if resolved_addr.is_none() {
@@ -1072,6 +1093,7 @@ impl JitProgram {
                     inout_vars,
                     owned_rc_vars: BTreeSet::new(),
                     borrowed_rc_vars,
+                    stack_array_slots: BTreeMap::new(),
                     rc_scopes: Vec::new(),
                     temp_rc_scopes: Vec::new(),
                     loop_stack: Vec::new(),
@@ -1177,6 +1199,7 @@ impl JitProgram {
                     inout_vars: BTreeSet::new(),
                     owned_rc_vars: BTreeSet::new(),
                     borrowed_rc_vars,
+                    stack_array_slots: BTreeMap::new(),
                     rc_scopes: Vec::new(),
                     temp_rc_scopes: Vec::new(),
                     loop_stack: Vec::new(),
@@ -1400,6 +1423,7 @@ impl JitProgram {
                     inout_vars: BTreeSet::new(),
                     owned_rc_vars: cfg.rc_vars.clone(),
                     borrowed_rc_vars: BTreeSet::new(),
+                    stack_array_slots: BTreeMap::new(),
                     rc_scopes: Vec::new(),
                     temp_rc_scopes: Vec::new(),
                     loop_stack: Vec::new(),

@@ -21,6 +21,24 @@ impl<'a, 'b> FnLower<'a, 'b> {
                     name, ty, value, is_mut, ..
                 } => {
                     let effective_ty = ty.clone().unwrap_or_else(|| self.infer_expr_type(value));
+                    if name != "_"
+                        && let Some((elem_ty, alen, stride, false)) = self.array_layout(&effective_ty)
+                        && alen > 0
+                        && alen * stride <= 65536
+                    {
+                        let (ss, obj, data_ptr) = self.emit_jit_stack_array_slot(alen, stride);
+                        self.emit_jit_init_fixed_array_into_ptr(data_ptr, value, &elem_ty, alen, stride)?;
+                        if self.terminated {
+                            break;
+                        }
+                        let var = self.declare_fresh_var(name, types::I64);
+                        self.builder.def_var(var, obj);
+                        self.var_types.insert(name.clone(), effective_ty);
+                        self.owned_rc_vars.remove(name);
+                        self.borrowed_rc_vars.insert(name.clone());
+                        self.stack_array_slots.insert(name.clone(), (ss, alen, stride));
+                        continue;
+                    }
                     let produces_rc = self.type_is_rc(&effective_ty) || self.expr_produces_rc(value);
                     let mut v = if produces_rc {
                         if *is_mut
@@ -101,6 +119,30 @@ impl<'a, 'b> FnLower<'a, 'b> {
                                 | JitStaticBinding::ThreadLocal { ty, .. } => ty.clone(),
                             })
                         });
+                        if *op == AssignOp::Set
+                            && let Some((ss, _, stride)) = self.stack_array_slots.get(name).copied()
+                            && let Some(tty) = target_ty.as_ref()
+                            && let Some((elem_ty, alen, _, false)) = self.array_layout(tty)
+                        {
+                            let dp = self.builder.ins().stack_addr(types::I64, ss, 40);
+                            self.emit_jit_init_fixed_array_into_ptr(dp, value, &elem_ty, alen, stride)?;
+                            continue;
+                        }
+                        if *op == AssignOp::Set
+                            && self.inout_vars.contains(name)
+                            && let Some(tty) = target_ty.as_ref()
+                            && let Some((elem_ty, alen, stride, false)) = self.array_layout(tty)
+                        {
+                            let cur_arr = self.load_ident_val(name)?;
+                            let uniq_arr = self.emit_jit_ensure_unique_cstruct_or_stack(cur_arr);
+                            let var = self.vars[name];
+                            let slot_ptr = self.builder.use_var(var);
+                            self.builder.ins().store(MemFlags::new(), uniq_arr, slot_ptr, 0);
+                            let c40 = self.builder.ins().iconst(types::I64, 40);
+                            let dp = self.builder.ins().iadd(uniq_arr, c40);
+                            self.emit_jit_init_fixed_array_into_ptr(dp, value, &elem_ty, alen, stride)?;
+                            continue;
+                        }
                         let is_inout = self.inout_vars.contains(name);
                         let target_is_rc = self.owned_rc_vars.contains(name);
                         let inout_is_rc = is_inout
@@ -563,16 +605,21 @@ impl<'a, 'b> FnLower<'a, 'b> {
                                     if self.terminated {
                                         break;
                                     }
-                                    let cur_arr = self.load_ident_val(vname)?;
-                                    let uniq_arr = self.call_rt_1(self.rt.rc_ensure_unique, cur_arr);
-                                    let var = self.vars[vname];
-                                    if self.inout_vars.contains(vname) {
-                                        let slot_ptr = self.builder.use_var(var);
-                                        self.builder.ins().store(MemFlags::new(), uniq_arr, slot_ptr, 0);
+                                    let base = if let Some((ss, _, _)) = self.stack_array_slots.get(vname).copied() {
+                                        self.builder.ins().stack_addr(types::I64, ss, 40)
                                     } else {
-                                        self.builder.def_var(var, uniq_arr);
-                                    }
-                                    let base = self.call_rt_1(self.rt.cstruct_data_ptr, uniq_arr);
+                                        let cur_arr = self.load_ident_val(vname)?;
+                                        let uniq_arr = self.emit_jit_ensure_unique_cstruct_or_stack(cur_arr);
+                                        let var = self.vars[vname];
+                                        if self.inout_vars.contains(vname) {
+                                            let slot_ptr = self.builder.use_var(var);
+                                            self.builder.ins().store(MemFlags::new(), uniq_arr, slot_ptr, 0);
+                                        } else {
+                                            self.builder.def_var(var, uniq_arr);
+                                        }
+                                        let c40 = self.builder.ins().iconst(types::I64, 40);
+                                        self.builder.ins().iadd(uniq_arr, c40)
+                                    };
                                     let sv = self.builder.ins().iconst(types::I64, stride as i64);
                                     let boff = self.builder.ins().imul(idx_v, sv);
                                     let eptr = self.builder.ins().iadd(base, boff);
@@ -646,6 +693,12 @@ impl<'a, 'b> FnLower<'a, 'b> {
                                 let ExprKind::Ident(vname) = &obj.kind else {
                                     unreachable!()
                                 };
+                                if let TypeExpr::Named { name: rname, .. } = resolve_alias_ty(&self.infer_expr_type(obj), self.alias_bases)
+                                    && let Some((fld_off, elem_ty, stride)) = self.records.get(&rname).and_then(|rl| rl.c_layout.as_ref()).and_then(|cl| cl.fields.iter().find(|f| f.name == *field)).and_then(|cfl| self.array_layout(&cfl.ty).and_then(|(et, _, st, is_rc)| (!is_rc).then_some((cfl.byte_offset, et, st))))
+                                {
+                                    self.emit_jit_cstruct_field_array_elem_store(vname, fld_off, &elem_ty, stride, idx_v, *op, value, *stmt_id, assign_span.line)?;
+                                    continue;
+                                }
                                 let (fidx, fl) = self.resolve_field_layout(obj, field)?;
                                 let elem_ty = fl.as_ref().and_then(|f| self.list_elem_ty(&f.ty));
                                 let elem_is_rc = elem_ty
@@ -1065,6 +1118,13 @@ impl<'a, 'b> FnLower<'a, 'b> {
                     }
                 }
                 let val = self.load_ident_val(s)?;
+                if let Some(vt) = self.var_types.get(s).cloned()
+                    && self.is_c_value_type(&vt)
+                    && (self.stack_array_slots.contains_key(s) || !self.owned_rc_vars.contains(s))
+                {
+                    let (sz, _) = self.layout_engine.size_and_align(&vt);
+                    return Ok(self.emit_jit_materialize_if_stack_cstruct(val, sz));
+                }
                 let any_into_rc = self
                     .var_types
                     .get(s)

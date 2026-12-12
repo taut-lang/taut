@@ -46,7 +46,7 @@
   <main id="main">
     <section class="section" style="padding-bottom:1.5rem;">
       <div class="container">
-        <p class="eyebrow">Standard Library Reference &middot; <!-- BEGIN AUTO-GENERATED:STDLIB_COUNTS -->30 namespaces &middot; 130 modules<!-- END AUTO-GENERATED:STDLIB_COUNTS --></p>
+        <p class="eyebrow">Standard Library Reference &middot; <!-- BEGIN AUTO-GENERATED:STDLIB_COUNTS -->30 namespaces &middot; 134 modules<!-- END AUTO-GENERATED:STDLIB_COUNTS --></p>
         <h1>Pure-Taut Standard Library</h1>
         <p class="lead">Zero-GC modules written in Taut and verified with Perceus <code>live_objects = 0</code> (auto-generated from <code>std/</code> via <code>scripts/sync_site.py</code> and guarded in CI). Import any module via <code>import std.&lt;namespace&gt;.&lt;module&gt;</code> (default-qualified <code>module.symbol</code>, or explicit <code>.*</code> / <code>.{Name}</code>) — click any module chip below to open its source.</p>
       </div>
@@ -95,10 +95,10 @@
               <a class="mod-pill" href="https://github.com/taut-lang/taut/blob/main/std/freestanding/freestanding.taut">freestanding</a>
             </div>
           </article>
-          <article class="stdlib-card" data-filter-item data-category="core" data-search="std/collections collections algo binary_search contains_item dedup index_of_item is_sorted is_sorted_by list_all_in_range list_clamp_all list_filter list_is_nondecreasing list_map list_slice lower_bound max_item min_item sort sort_by upper_bound bitvec all and_with any clear_all clear_bit count_ones count_zeros filled first_set get is_empty len new not_in_place or_with push_bit set set_all to_indices toggle with_bits xor_with bytes append append_range append_text as_ptr clear equals find_byte from_hex from_text push push_text push_u16_be push_u16_le push_u32_be push_u32_le push_u64_be push_u64_le read_u16_be read_u16_le read_u32_be cyclic_graph CyclicGraph EdgeSlot NodeId NodeSlot add_edge add_node compact_node_edges edge_count get_or handle_to_node_id is_valid node_count node_gen node_id_to_handle node_slot pack_node_id remove_node set_val sum_2hop_from deque DequeIter back back_or capacity from_list front front_or iter next pop_back pop_back_or pop_front pop_front_or push_back push_front rotate_left rotate_right heap MaxHeap MinHeap into_sorted_list into_sorted_list_desc peek pop replace lru LruCache contains_key keys_mru put remove map extend for_each has insert keys keys_iter map_mix_hash map_next_pow2_cap map_random_seed rehash reserve retain ordered_map OrderedMap OrderedMapIter ceil_key floor_key max_entry min_entry range_keys values ordered_set OrderedSet OrderedSetIter ceil contains difference floor intersection range to_list union_with is_disjoint is_subset is_superset items symmetric_difference store Handle get_dense resolve_dense set_dense">
+          <article class="stdlib-card" data-filter-item data-category="core" data-search="std/collections collections algo binary_search contains_item dedup index_of_item is_sorted is_sorted_by list_all_in_range list_clamp_all list_filter list_is_nondecreasing list_map list_slice lower_bound max_item min_item sort sort_by upper_bound bitvec all and_with any clear_all clear_bit count_ones count_zeros filled first_set get is_empty len new not_in_place or_with push_bit set set_all to_indices toggle with_bits xor_with bytes append append_range append_text as_ptr clear equals find_byte from_hex from_text push push_text push_u16_be push_u16_le push_u32_be push_u32_le push_u64_be push_u64_le read_u16_be read_u16_le read_u32_be cyclic_graph CyclicGraph EdgeSlot NodeId NodeSlot add_edge add_node compact_node_edges edge_count get_or handle_to_node_id is_valid node_count node_gen node_id_to_handle node_slot pack_node_id remove_node set_val sum_2hop_from deque DequeIter back back_or capacity from_list front front_or iter next pop_back pop_back_or pop_front pop_front_or push_back push_front rotate_left rotate_right fixed_vec FixedVec cap get_opt is_full pop remaining try_push try_with_capacity with_capacity heap MaxHeap MinHeap into_sorted_list into_sorted_list_desc peek replace lru LruCache contains_key keys_mru put remove map extend for_each has insert keys keys_iter map_mix_hash map_next_pow2_cap map_random_seed rehash reserve retain ordered_map OrderedMap OrderedMapIter ceil_key floor_key max_entry min_entry range_keys values ordered_set OrderedSet OrderedSetIter ceil contains difference floor intersection range to_list union_with is_disjoint is_subset is_superset items symmetric_difference store Handle get_dense resolve_dense set_dense">
             <div class="stdlib-head">
               <span class="language-token">std/collections</span>
-              <a href="https://github.com/taut-lang/taut/tree/main/std/collections">12 modules &rarr;</a>
+              <a href="https://github.com/taut-lang/taut/tree/main/std/collections">13 modules &rarr;</a>
             </div>
             <h3>Value-Semantic Collections &amp; Cyclic Graph</h3>
             <p class="stdlib-summary">Zero-GC 16-way SwissTable <code>Map</code>, 32-way flat-arena B-Tree <code>OrderedMap</code>, 4-ary <code>Heap</code>, ring-buffer <code>Deque</code>, generational <code>Store</code>, and flat-POD <code>CyclicGraph</code>.</p>
@@ -108,6 +108,7 @@
               <a class="mod-pill" href="https://github.com/taut-lang/taut/blob/main/std/collections/bytes.taut">bytes</a>
               <a class="mod-pill" href="https://github.com/taut-lang/taut/blob/main/std/collections/cyclic_graph.taut">cyclic_graph</a>
               <a class="mod-pill" href="https://github.com/taut-lang/taut/blob/main/std/collections/deque.taut">deque</a>
+              <a class="mod-pill" href="https://github.com/taut-lang/taut/blob/main/std/collections/fixed_vec.taut">fixed_vec</a>
               <a class="mod-pill" href="https://github.com/taut-lang/taut/blob/main/std/collections/heap.taut">heap</a>
               <a class="mod-pill" href="https://github.com/taut-lang/taut/blob/main/std/collections/lru.taut">lru</a>
               <a class="mod-pill" href="https://github.com/taut-lang/taut/blob/main/std/collections/map.taut">map</a>
@@ -260,15 +261,18 @@
               <a class="mod-pill" href="https://github.com/taut-lang/taut/blob/main/std/evolve/evolve.taut">evolve</a>
             </div>
           </article>
-          <article class="stdlib-card" data-filter-item data-category="verify" data-search="std/mem mem ArenaSlice alloc alloc_zeroed arena borrow capacity consume copy_from_bytes cow_count fip free immortal_count memcmp memcpy memset no_cow no_heap read_u32_le read_u64_le read_u8 release reset reset_cow_count swap">
+          <article class="stdlib-card" data-filter-item data-category="verify" data-search="std/mem mem allocator AllocErr capacity current_used_bytes enter is_active release try_alloc try_alloc_aligned try_alloc_zeroed try_with_capacity used_bytes with_bump_scope ArenaSlice align alloc alloc_zeroed arena borrow consume copy_from_bytes cow_count fip free immortal_count memcmp memcpy memset no_cow no_heap packed read_u32_le read_u64_le read_u8 reset span MutSpan addr as_mut_ptr as_ptr as_span empty from_bytes from_raw get get_byte is_empty len set set_byte subspan volatile at from_ptr is_null read update write">
             <div class="stdlib-head">
               <span class="language-token">std/mem</span>
-              <a href="https://github.com/taut-lang/taut/tree/main/std/mem">1 module &rarr;</a>
+              <a href="https://github.com/taut-lang/taut/tree/main/std/mem">4 modules &rarr;</a>
             </div>
             <h3>Memory &amp; Reuse Contracts</h3>
             <p class="stdlib-summary">Importable <code>@mem.no_heap</code>, <code>@mem.arena</code>, <code>@mem.fip</code>, <code>@mem.borrow</code>, and <code>@mem.consume</code> static allocation, reuse, and linear-resource contracts.</p>
             <div class="mod-pills">
+              <a class="mod-pill" href="https://github.com/taut-lang/taut/blob/main/std/mem/allocator.taut">allocator</a>
               <a class="mod-pill" href="https://github.com/taut-lang/taut/blob/main/std/mem/mem.taut">mem</a>
+              <a class="mod-pill" href="https://github.com/taut-lang/taut/blob/main/std/mem/span.taut">span</a>
+              <a class="mod-pill" href="https://github.com/taut-lang/taut/blob/main/std/mem/volatile.taut">volatile</a>
             </div>
           </article>
           <article class="stdlib-card" data-filter-item data-category="verify" data-search="std/ffi ffi align c_src export link packed repr verify_ffi_metadata with_bytes_slice with_list_f32_slice with_list_f64_slice with_list_i32_slice with_list_i64_slice with_list_int_slice with_list_raw_slice with_list_u32_slice with_list_u64_slice with_text_cstr">

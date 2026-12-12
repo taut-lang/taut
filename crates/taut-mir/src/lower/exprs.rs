@@ -560,8 +560,20 @@ impl<'a> FnLowerer<'a> {
             }
             ExprKind::ArrayRepeat { value, len } => {
                 let v = self.lower_expr(value, None)?;
+                let elem_ast = self.val_ast_types.get(&v).cloned().unwrap_or_else(|| TypeExpr::Named {
+                    name: self.val_ty(v).display_str().into(),
+                    version: None,
+                    args: Vec::new(),
+                    span: value.span,
+                });
+                let arr_ast = TypeExpr::Array {
+                    elem: Box::new(elem_ast),
+                    len: *len,
+                    span: expr.span,
+                };
                 if *len <= 64 {
                     let d = self.fresh_val(MirType::Any);
+                    self.val_ast_types.insert(d, arr_ast);
                     self.emit(MirInst::AllocList {
                         dst: d,
                         elems: vec![v; *len],
@@ -571,6 +583,7 @@ impl<'a> FnLowerer<'a> {
                 let n = self.fresh_val(MirType::Int);
                 self.emit(MirInst::ConstInt { dst: n, val: *len as i64 });
                 let d = self.fresh_val(MirType::Any);
+                self.val_ast_types.insert(d, arr_ast);
                 self.emit(MirInst::Call {
                     dst: d,
                     callee: "list_filled".into(),

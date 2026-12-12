@@ -1,0 +1,161 @@
+// Taut Standard Library — Layer 1: std/collections/fixed_vec.taut
+// Fallible Zero-Implicit-Heap Capacity-Bounded Vector `FixedVec[T]`:
+//   - Pre-allocates exact capacity `max_cap` once; NEVER implicitly grows or aborts on OOM
+//   - Returns `Err(mem.AllocErr.CapacityExceeded)` when `len == cap`
+//   - Works for ANY element type `T` (no `Default` bound required)
+//   - Formal `where` invariants: `0 <= count <= max_cap` and `len(buf) == count`
+//   - `@mem.no_cow` enforced on all read-only query/indexing methods
+
+import std.core as types
+import std.mem
+
+pub record FixedVec[T] {
+    buf      List[T]
+    count    types.NonNegative
+    max_cap  types.NonNegative
+    reserved Bool
+    where count <= max_cap
+    where len(buf) == count
+}
+
+@inline
+pure fn fixed_vec_clear_buf[T](b List[T]) List[T]
+    ensures len(result) == 0
+{
+    let c = list_clear(b)
+    if len(c) == 0 {
+        c
+    } else {
+        let empty List[T] = []
+        empty
+    }
+}
+
+impl[T] FixedVec[T] {
+    /// Creates an empty capacity-bounded vector that will never exceed `cap` elements.
+    pub pure fn with_capacity(cap types.NonNegative) FixedVec[T]
+        ensures result.count == 0
+        ensures result.max_cap == cap
+    {
+        let empty List[T] = []
+        FixedVec {
+            buf = empty,
+            count = 0,
+            max_cap = cap,
+            reserved = cap == 0
+        }
+    }
+
+    /// Fallibly creates a capacity-bounded vector, validating `0 <= cap <= 1073741824`.
+    pub pure fn try_with_capacity(cap Int) Result[FixedVec[T], mem.AllocErr] {
+        if cap < 0 || cap > 1073741824 {
+            return Err(mem.AllocErr.InvalidLayout)
+        }
+        Ok(FixedVec[T].with_capacity(cap))
+    }
+
+    @inline
+    @mem.no_cow
+    pub pure fn len(self) types.NonNegative
+        ensures result == self.count
+        ensures result <= self.max_cap
+    {
+        self.count
+    }
+
+    @inline
+    @mem.no_cow
+    pub pure fn cap(self) types.NonNegative
+        ensures result == self.max_cap
+    {
+        self.max_cap
+    }
+
+    @inline
+    @mem.no_cow
+    pub pure fn remaining(self) types.NonNegative
+        ensures result == self.max_cap - self.count
+    {
+        self.max_cap - self.count
+    }
+
+    @inline
+    @mem.no_cow
+    pub pure fn is_empty(self) Bool
+        ensures result == (self.count == 0)
+    {
+        self.count == 0
+    }
+
+    @inline
+    @mem.no_cow
+    pub pure fn is_full(self) Bool
+        ensures result == (self.count == self.max_cap)
+    {
+        self.count == self.max_cap
+    }
+
+    @inline
+    @mem.no_cow
+    pub pure fn get(self, i Int) T
+        requires 0 <= i && i < self.count
+    {
+        self.buf[i]
+    }
+
+    @mem.no_cow
+    pub pure fn get_opt(self, i Int) Option[T] {
+        if i < 0 || i >= self.count {
+            return None
+        }
+        Some(self.buf[i])
+    }
+
+    /// Appends `v` if `len < cap`, pre-allocating exact capacity `cap` once on first push.
+    /// NEVER grows past `cap`: returns `Err(mem.AllocErr.CapacityExceeded)` when full.
+    pub fn try_push(inout self, v T) Result[Unit, mem.AllocErr] {
+        if self.count >= self.max_cap {
+            return Err(mem.AllocErr.CapacityExceeded)
+        }
+        if !self.reserved && self.count == 0 {
+            let pre = list_filled(self.max_cap, v)
+            var cleared = fixed_vec_clear_buf(pre)
+            cleared.push(v)
+            self.buf = cleared
+            self.count = 1
+            self.reserved = true
+            return Ok(())
+        }
+        self.buf.push(v)
+        self.count = self.count + 1
+        Ok(())
+    }
+
+    /// Removes and returns the last element, retaining pre-allocated capacity.
+    pub fn pop(inout self) Option[T] {
+        if self.count <= 0 {
+            return None
+        }
+        let last_idx = self.count - 1
+        let item = self.buf.pop()
+        self.count = last_idx
+        item
+    }
+
+    /// Overwrites element `i` in-place (bounds statically checked via `requires`).
+    pub fn set(inout self, i Int, v T)
+        requires 0 <= i && i < self.count
+        ensures self.count == old(self.count)
+        ensures self.max_cap == old(self.max_cap)
+    {
+        self.buf[i] = v
+    }
+
+    /// Clears all elements in O(len) while retaining pre-allocated capacity for zero-malloc reuse.
+    pub fn clear(inout self)
+        ensures self.count == 0
+    {
+        self.buf = fixed_vec_clear_buf(self.buf)
+        self.count = 0
+    }
+}

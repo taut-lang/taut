@@ -114,7 +114,8 @@ pub(crate) const ALL_KIR_BRIDGE_HELPERS: &[&str] = &[
     "kova_taut_volatile_write_i64",
     "kova_taut_volatile_write_f32",
     "kova_taut_volatile_write_f64",
-    // Group D: Container, closure, dyn box, RC, Wave-5 guards & thin `taut_*` thunks
+    // Group D: Container, closure, dyn box, RC, Wave-5/7 guards & thin `taut_*` thunks
+    "__kova_asm_barrier",
     "kova_taut_box_dyn",
     "kova_taut_closure_alloc",
     "kova_taut_closure_set",
@@ -223,6 +224,15 @@ fn emit_one_kir_bridge_helper(
                      call.void @free(%hp)\n\
                      jmp done()\n\
                  done():\n\
+                     ret\n\
+                 }\n",
+            );
+        }
+        "__kova_asm_barrier" => {
+            out.push_str(
+                "\nfn @__kova_asm_barrier() -> () cc(c) {\n\
+                 entry():\n\
+                     barrier.system\n\
                      ret\n\
                  }\n",
             );

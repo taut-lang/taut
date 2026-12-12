@@ -1,7 +1,7 @@
 use cranelift_codegen::ir::condcodes::{FloatCC, IntCC};
 use cranelift_codegen::ir::{
-    AbiParam, ArgumentPurpose, Block as ClifBlock, InstBuilder, MemFlags, StackSlotData,
-    StackSlotKind, TrapCode, Type, Value, types,
+    AbiParam, ArgumentPurpose, Block as ClifBlock, BlockArg, InstBuilder, MemFlags, StackSlot,
+    StackSlotData, StackSlotKind, TrapCode, Type, Value, types,
 };
 use cranelift_codegen::settings::{self, Configurable};
 use cranelift_frontend::{FunctionBuilder, FunctionBuilderContext, Variable};
@@ -158,6 +158,7 @@ struct SavedLexical {
     var_types: BTreeMap<String, TypeExpr>,
     owned_rc_vars: BTreeSet<String>,
     borrowed_rc_vars: BTreeSet<String>,
+    stack_array_slots: BTreeMap<String, (StackSlot, usize, usize)>,
 }
 
 struct JitAsyncPreemptCtx {
@@ -200,6 +201,7 @@ struct FnLower<'a, 'b> {
     inout_vars: BTreeSet<String>,
     owned_rc_vars: BTreeSet<String>,
     borrowed_rc_vars: BTreeSet<String>,
+    stack_array_slots: BTreeMap<String, (StackSlot, usize, usize)>,
     rc_scopes: Vec<Vec<(String, Variable)>>,
     temp_rc_scopes: Vec<Vec<Value>>,
     loop_stack: Vec<LoopCtx>,

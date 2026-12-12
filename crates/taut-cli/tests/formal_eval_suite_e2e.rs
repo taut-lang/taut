@@ -334,8 +334,8 @@ fn pure_taut_pal_zero_drift_cross_arch_concurrency_and_perf_parity() {
         stderr
     );
     assert!(
-        stdout.contains("Pure-Taut PAL Audit PASS: 3 OS x 120 exports + 248 Core ABI + 68 Sync ABI"),
-        "expected Pure-Taut PAL Audit PASS (3 OS x 120 + 248 Core ABI + 68 Sync ABI exports), got:\n{}",
+        stdout.contains("Pure-Taut PAL Audit PASS: 3 OS x 120 exports + 254 Core ABI + 68 Sync ABI"),
+        "expected Pure-Taut PAL Audit PASS (3 OS x 120 + 254 Core ABI + 68 Sync ABI exports), got:\n{}",
         stdout
     );
 }

@@ -470,15 +470,48 @@ impl<'a> LlvmFnGen<'a> {
                             }
                         }
                     }
-                    // Stack-promote non-escaping C-layout (`@ffi.repr(C)` / `@ffi.packed`) locals
-                    // whose only uses are direct field reads/writes or direct `ptr_of`/`mut_ptr_of`
+                    // True Zero-Heap Stack `[T; N]` for scalar/POD fixed-size arrays (`alloca { [5 x i64], [N x elem_ty] }`):
+                    // ZERO Perceus heap `malloc`, ZERO RC traffic, full value semantics (memcpy on value copy),
+                    // safe automatic materialization on function return/escape!
+                    if name != "_"
+                        && let Some((elem_ty, alen, stride, false)) = self.array_layout(&effective_ty)
+                        && alen > 0
+                        && alen * stride <= 65536
+                    {
+                        let (stka, data_ptr, obj, elem_ir) =
+                            self.emit_stack_array_alloca(&elem_ty, alen, stride);
+                        self.emit_init_fixed_array_into_ptr(&data_ptr, value, &elem_ty, alen, stride)?;
+                        if self.terminated {
+                            break;
+                        }
+                        let slot = self.fresh_var_slot(name);
+                        let dbg = self.dbg_suffix(*span);
+                        self.code.push_str(&format!(
+                            "  store i64 {}, ptr {}{}\n",
+                            obj, slot, dbg
+                        ));
+                        self.var_types.insert(name.clone(), effective_ty);
+                        self.owned_rc_vars.remove(name);
+                        self.borrowed_rc_vars.insert(name.clone());
+                        self.stack_promoted_locals.insert(name.clone());
+                        let arr_count = if self.llvm_stack_array_elem_ty(&elem_ty).is_some() {
+                            alen
+                        } else {
+                            (alen * stride).max(1)
+                        };
+                        self.stack_array_allocas
+                            .insert(name.clone(), (stka, elem_ir, arr_count, stride));
+                        continue;
+                    }
+                    // Stack-promote non-escaping C-layout (`@ffi.repr(C)` / `@ffi.packed` / `@mem.align` / `@mem.packed`) locals
+                    // whose only uses are direct field reads/writes, inline array element accesses, or direct `ptr_of`/`mut_ptr_of`
                     // call arguments -> 0 heap allocations, 0 Perceus traffic, 100% LLVM stack alloca!
                     if name != "_" && matches!(&value.kind, ExprKind::RecordLit { .. }) {
                         let base_ty = resolve_alias_ty(&effective_ty, self.alias_bases);
                         if let TypeExpr::Named { name: rname, .. } = base_ty
                             && let Some(layout) = self.records.get(&rname).cloned()
                             && let Some(c_lay) = &layout.c_layout
-                            && c_lay.size <= 256
+                            && c_lay.size <= 4096
                             && layout.rc_mask == 0
                             && !layout.has_drop
                             && Self::stmts_allow_stack_cstruct(
@@ -492,9 +525,10 @@ impl<'a> LlvmFnGen<'a> {
                             let nwords = 5 + payload_words;
                             self.slot_id += 1;
                             let stk_arr = format!("%stkc_{}", self.slot_id);
+                            let alloca_align = c_lay.align.max(8);
                             self.entry_allocas.push_str(&format!(
-                                "  {} = alloca [{} x i64], align 8\n",
-                                stk_arr, nwords
+                                "  {} = alloca [{} x i64], align {}\n",
+                                stk_arr, nwords, alloca_align
                             ));
                             let p_rc = self.fresh_tmp();
                             let p_tag = self.fresh_tmp();
@@ -522,6 +556,23 @@ impl<'a> LlvmFnGen<'a> {
                             }
                             for (fname, fexpr) in fields {
                                 if let Some(cfl) = c_lay.fields.iter().find(|f| f.name == *fname) {
+                                    if let Some((elem_ty, alen, stride, false)) = self.array_layout(&cfl.ty) {
+                                        let fp = if cfl.byte_offset == 0 {
+                                            data_ptr.clone()
+                                        } else {
+                                            let gp = self.fresh_tmp();
+                                            self.code.push_str(&format!(
+                                                "  {} = getelementptr inbounds i8, ptr {}, i64 {}\n",
+                                                gp, data_ptr, cfl.byte_offset
+                                            ));
+                                            gp
+                                        };
+                                        self.emit_init_fixed_array_into_ptr(&fp, fexpr, &elem_ty, alen, stride)?;
+                                        if self.terminated {
+                                            break;
+                                        }
+                                        continue;
+                                    }
                                     let mut temps = Vec::new();
                                     let v = self.lower_expr_borrowed(fexpr, &mut temps)?;
                                     if self.terminated {
@@ -977,6 +1028,8 @@ impl<'a> LlvmFnGen<'a> {
                         collect_loop_index_mutated_targets(body, &mut cand_vars, &mut cand_fields);
                         for v in cand_vars {
                             if !self.always_unique_vars.contains(&v)
+                                && !self.stack_array_allocas.contains_key(&v)
+                                && !self.stack_promoted_locals.contains(&v)
                                 && self.var_ptrs.contains_key(&v)
                                 && self.var_types.get(&v).is_some_and(|t| self.list_elem_ty(t).is_some())
                                 && expr_keeps_unique(cond, &v)
