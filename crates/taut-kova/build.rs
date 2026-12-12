@@ -3,6 +3,7 @@ use std::path::PathBuf;
 
 fn main() {
     println!("cargo::rustc-check-cfg=cfg(has_static_libkova)");
+    println!("cargo::rustc-check-cfg=cfg(has_static_libkova_abi710)");
     println!("cargo:rerun-if-env-changed=KOVA_STATIC_LIB_DIR");
     println!("cargo:rerun-if-env-changed=TAUT_NO_STATIC_KOVA");
 
@@ -43,6 +44,17 @@ fn main() {
         if cand.is_file() {
             println!("cargo:rerun-if-changed={}", cand.display());
             println!("cargo:rustc-cfg=has_static_libkova");
+            if let Ok(bytes) = std::fs::read(&cand) {
+                let has_mem = bytes
+                    .windows(b"kova_compile_kbc_mem".len())
+                    .any(|w| w == b"kova_compile_kbc_mem");
+                let has_free = bytes
+                    .windows(b"kova_free_buf".len())
+                    .any(|w| w == b"kova_free_buf");
+                if has_mem && has_free {
+                    println!("cargo:rustc-cfg=has_static_libkova_abi710");
+                }
+            }
             println!("cargo:rustc-link-search=native={}", dir.display());
             println!("cargo:rustc-link-lib=static=kova");
             return;

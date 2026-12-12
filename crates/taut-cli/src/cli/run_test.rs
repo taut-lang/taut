@@ -367,8 +367,8 @@ pub(crate) fn cmd_run(args: &[String]) -> ExitCode {
 
 fn run_tests_via_kova(
     pkg: &Path,
-    prog: &Program,
-    report: &taut_verify::CheckReport,
+    prog: Program,
+    report: taut_verify::CheckReport,
     selected: &[String],
     total_passed: &mut usize,
     total_failed: &mut usize,
@@ -381,25 +381,39 @@ fn run_tests_via_kova(
         *total_failed += selected.len();
         return;
     }
-    let (mir, meta) = match taut_kova::prepare_ssa_mir_and_meta_for_kova(prog, report, None) {
-        Ok(v) => v,
-        Err(e) => {
-            eprintln!("FAIL `{}` Kova MIR lowering error: {}", pkg.display(), e);
-            *total_failed += selected.len();
-            return;
-        }
-    };
+    let proofs_len = report.proofs.len();
+    let (mir, meta, pkg_map) =
+        match taut_kova::prepare_owned_ssa_mir_meta_and_pkgs_for_kova(prog, report, None) {
+            Ok(v) => v,
+            Err(e) => {
+                eprintln!("FAIL `{}` Kova MIR lowering error: {}", pkg.display(), e);
+                *total_failed += selected.len();
+                return;
+            }
+        };
     let stem = pkg
         .file_stem()
         .and_then(|s| s.to_str())
         .unwrap_or("taut_test");
     let checked_overflow = std::env::var("TAUT_UNCHECKED_OVERFLOW").as_deref() != Ok("1");
+    let disk_cache_enabled = std::env::var("TAUT_NO_CACHE").as_deref() != Ok("1")
+        && std::env::var("TAUT_NO_DISK_CACHE").as_deref() != Ok("1");
     let opts = taut_kova::KovaBuildOptions {
         module_name: stem.to_string(),
         opt_level: "O0".to_string(),
         checked_overflow,
         output_kind: taut_kova::KovaOutputKind::Executable,
         meta: Some(meta),
+        pkg_map: if pkg_map.fn_packages.is_empty() {
+            None
+        } else {
+            Some(pkg_map)
+        },
+        build_cache_dir: if disk_cache_enabled {
+            Some(taut_syntax::cache::build_cache_dir())
+        } else {
+            None
+        },
         ..Default::default()
     };
     let bin_path = std::env::temp_dir().join(format!(
@@ -407,7 +421,7 @@ fn run_tests_via_kova(
         stem,
         std::process::id()
     ));
-    if let Err(e) = taut_kova::build_test_harness_with_kova(&mir, &bin_path, selected, &opts) {
+    if let Err(e) = taut_kova::build_owned_test_harness_with_kova(mir, &bin_path, selected, opts) {
         eprintln!("FAIL `{}` Kova test build error: {}", pkg.display(), e);
         *total_failed += selected.len();
         return;
@@ -416,7 +430,7 @@ fn run_tests_via_kova(
         "running {} test(s) in `{}` ({} proofs verified, backend=kova)",
         selected.len(),
         pkg.display(),
-        report.proofs.len()
+        proofs_len
     );
     let mut start_idx = 0usize;
     while start_idx < selected.len() {
@@ -880,7 +894,7 @@ pub(crate) fn cmd_test(args: &[String]) -> ExitCode {
                 continue;
             }
             ExecBackend::Kova => {
-                run_tests_via_kova(pkg, &prog, &report, &selected, &mut total_passed, &mut total_failed);
+                run_tests_via_kova(pkg, prog, report, &selected, &mut total_passed, &mut total_failed);
                 continue;
             }
             ExecBackend::Aot => {

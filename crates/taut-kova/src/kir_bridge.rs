@@ -47,6 +47,7 @@ pub(crate) const ALL_KIR_BRIDGE_HELPERS: &[&str] = &[
     "kova_taut_mark_rec_slot_owned",
     "kova_taut_mark_rec_slot_owned_rmw",
     "kova_taut_mark_rec_slot_owned_field",
+    "kova_taut_mark_rec_slot_owned_list",
     "kova_taut_promote_rec_to_local",
     "kova_taut_rec_is_immortal",
     "kova_taut_mark_rec_shared",
@@ -142,6 +143,7 @@ pub(crate) const ALL_KIR_BRIDGE_HELPERS: &[&str] = &[
     "kova_taut_bytes_clear",
     "kova_taut_list_clear",
     "kova_taut_list_pop_shrink",
+    "kova_taut_list_pop_shrink_cow",
     "kova_taut_bytes_push_u16_le",
     "kova_taut_bytes_push_u32_le",
     "kova_taut_bytes_push_u64_le",
@@ -431,6 +433,74 @@ fn emit_one_kir_bridge_helper(
                  upd():\n\
                      %nh = select.i64 %is1, %c3, %c2\n\
                      store %hp, %nh, align 8\n\
+                     jmp done()\n\
+                 done():\n\
+                     ret\n\
+                 }\n",
+            );
+        }
+        "kova_taut_mark_rec_slot_owned_list" => {
+            out.push_str(
+                "\nfn @kova_taut_mark_rec_slot_owned_list(ptr<as0>, i64, ptr<as0>) -> () cc(c) {\n\
+                 entry(ptr<as0> %lst, i64 %idx, ptr<as0> %nv):\n\
+                     %b = stack_slot.noescape.ptr<as0> 8, align 8\n\
+                     store %b, %nv, align 8\n\
+                     %nvi = load.i64 %b, align 8\n\
+                     %z = const.i64 0\n\
+                     %isn = icmp.eq.i1 %nvi, %z\n\
+                     br %isn, done(), chk()\n\
+                 chk():\n\
+                     %m8 = const.i64 -8\n\
+                     %hp = ptr_add.ptr<as0> %nv, %m8\n\
+                     %h = load.i64 %hp, align 8\n\
+                     %cm4 = const.i64 -4\n\
+                     %c2 = const.i64 2\n\
+                     %im = icmp.eq.i1 %h, %cm4\n\
+                     %sh = icmp.eq.i1 %h, %c2\n\
+                     %skip = or.i1 %im, %sh\n\
+                     br %skip, done(), chk1()\n\
+                 chk1():\n\
+                     %c1 = const.i64 1\n\
+                     %is1 = icmp.eq.i1 %h, %c1\n\
+                     br %is1, set3(), chk_lst()\n\
+                 set3():\n\
+                     %c3 = const.i64 3\n\
+                     store %hp, %c3, align 8\n\
+                     jmp done()\n\
+                 chk_lst():\n\
+                     store %b, %lst, align 8\n\
+                     %li = load.i64 %b, align 8\n\
+                     %ln = icmp.eq.i1 %li, %z\n\
+                     br %ln, set2(), chk_rc()\n\
+                 chk_rc():\n\
+                     %rc = load.i64 %lst, align 8\n\
+                     %cuniq = const.i64 4294967297\n\
+                     %isu = icmp.eq.i1 %rc, %cuniq\n\
+                     br %isu, chk_tag(), set2()\n\
+                 chk_tag():\n\
+                     %c8 = const.i64 8\n\
+                     %tp = ptr_add.ptr<as0> %lst, %c8\n\
+                     %tag = load.i64 %tp, align 8\n\
+                     %c4 = const.i64 4\n\
+                     %ist = icmp.eq.i1 %tag, %c4\n\
+                     br %ist, chk_ib(), set2()\n\
+                 chk_ib():\n\
+                     %c16 = const.i64 16\n\
+                     %lp = ptr_add.ptr<as0> %lst, %c16\n\
+                     %len = load.i64 %lp, align 8\n\
+                     %oob = icmp.uge.i1 %idx, %len\n\
+                     br %oob, set2(), chk_eq()\n\
+                 chk_eq():\n\
+                     %c40 = const.i64 40\n\
+                     %data = ptr_add.ptr<as0> %lst, %c40\n\
+                     %sh3 = const.i64 3\n\
+                     %off = shl.i64 %idx, %sh3\n\
+                     %ep = ptr_add.ptr<as0> %data, %off\n\
+                     %old = load.i64 %ep, align 8\n\
+                     %same = icmp.eq.i1 %old, %nvi\n\
+                     br %same, done(), set2()\n\
+                 set2():\n\
+                     store %hp, %c2, align 8\n\
                      jmp done()\n\
                  done():\n\
                      ret\n\
@@ -898,7 +968,16 @@ fn emit_one_kir_bridge_helper(
                      %ehp = ptr_add.ptr<as0> %val, %m8\n\
                      %eh = load.i64 %ehp, align 8\n\
                      %is3 = icmp.eq.i1 %eh, %c3\n\
-                     br %is3, do_take_promote(), slow()\n\
+                     br %is3, do_take_promote(), chk_eh_tb()\n\
+                 chk_eh_tb():\n\
+                     %c7 = const.i64 7\n\
+                     %c2tb = const.i64 2\n\
+                     %tbw = and.i64 %eh, %c7\n\
+                     %tbis2 = icmp.eq.i1 %tbw, %c2tb\n\
+                     %tbk = ashr.i64 %eh, %c3\n\
+                     %tbpos = icmp.sgt.i1 %tbk, %z\n\
+                     %istb = and.i1 %tbis2, %tbpos\n\
+                     br %istb, ret_val(), slow()\n\
                  do_take_promote():\n\
                      store %ep, %z, align 8\n\
                      store %ehp, %c1, align 8\n\
@@ -1043,6 +1122,64 @@ fn emit_one_kir_bridge_helper(
                      jmp done()\n\
                  done():\n\
                      ret\n\
+                 }\n",
+            );
+        }
+        "kova_taut_list_pop_shrink_cow" => {
+            decl(
+                extern_decls,
+                "kova_taut_rc_dec",
+                "extern fn @kova_taut_rc_dec(ptr<as0>) -> () cc(c)",
+            );
+            decl(
+                extern_decls,
+                "kova_taut_list_pop_shrink",
+                "extern fn @kova_taut_list_pop_shrink(ptr<as0>) -> (ptr<as0>) cc(c)",
+            );
+            out.push_str(
+                "\nfn @kova_taut_list_pop_shrink_cow(ptr<as0>) -> (ptr<as0>) cc(c) {\n\
+                 entry(ptr<as0> %p):\n\
+                     %b = stack_slot.noescape.ptr<as0> 8, align 8\n\
+                     store %b, %p, align 8\n\
+                     %pi = load.i64 %b, align 8\n\
+                     %z = const.i64 0\n\
+                     %isn = icmp.eq.i1 %pi, %z\n\
+                     br %isn, slow(), chk_rc()\n\
+                 chk_rc():\n\
+                     %rc = load.i64 %p, align 8\n\
+                     %pos = icmp.sgt.i1 %rc, %z\n\
+                     %m32 = const.i64 4294967295\n\
+                     %low = and.i64 %rc, %m32\n\
+                     %c1 = const.i64 1\n\
+                     %is1 = icmp.eq.i1 %low, %c1\n\
+                     %c8 = const.i64 8\n\
+                     %tp = ptr_add.ptr<as0> %p, %c8\n\
+                     %tag = load.i64 %tp, align 8\n\
+                     %c4 = const.i64 4\n\
+                     %is4 = icmp.eq.i1 %tag, %c4\n\
+                     %c16 = const.i64 16\n\
+                     %lp = ptr_add.ptr<as0> %p, %c16\n\
+                     %ln = load.i64 %lp, align 8\n\
+                     %has = icmp.sgt.i1 %ln, %z\n\
+                     %a1 = and.i1 %pos, %is1\n\
+                     %a2 = and.i1 %is4, %has\n\
+                     %ok = and.i1 %a1, %a2\n\
+                     br %ok, fast(), slow()\n\
+                 fast():\n\
+                     %idx = sub.wrap.i64 %ln, %c1\n\
+                     %c40 = const.i64 40\n\
+                     %data = ptr_add.ptr<as0> %p, %c40\n\
+                     %c3 = const.i64 3\n\
+                     %off = shl.i64 %idx, %c3\n\
+                     %ep = ptr_add.ptr<as0> %data, %off\n\
+                     %el = load.ptr<as0> %ep, align 8\n\
+                     store %ep, %z, align 8\n\
+                     store %lp, %idx, align 8\n\
+                     call.void @kova_taut_rc_dec(%el)\n\
+                     ret %p\n\
+                 slow():\n\
+                     %r = call.ptr<as0> @kova_taut_list_pop_shrink(%p)\n\
+                     ret %r\n\
                  }\n",
             );
         }
@@ -1537,6 +1674,259 @@ fn emit_ptr_write(out: &mut String, name: &str, suffix: &str, volatile: bool) {
         );
     }
     out.push_str("done():\n    ret\n}\n");
+}
+
+/// Emit pure-KIR helper `@__kova_drop_pop_list_<ElemRec>(ptr<as0>) -> (ptr<as0>)` for
+/// `discard xs.pop()` on `List[BoxedRec]`: when `xs` is uniquely owned (`rc == 1`, `tag == 4`)
+/// and non-empty, zeroes & pops the tail slot and drops the popped record with `is_child = 1`
+/// (honoring tracked borrows!). When shared (`rc > 1`) or empty, delegates to
+/// `@kova_taut_list_pop_shrink` (CoW-cloning the prefix while leaving the shared original intact).
+pub(crate) fn emit_pop_drop_list_helper(
+    out: &mut String,
+    extern_decls: &mut BTreeMap<String, String>,
+    pop_helper_name: &str,
+    elem_drop_helper_name: &str,
+) {
+    decl(
+        extern_decls,
+        "kova_taut_list_pop_shrink",
+        "extern fn @kova_taut_list_pop_shrink(ptr<as0>) -> (ptr<as0>) cc(c)",
+    );
+    let _ = writeln!(
+        out,
+        "\nfn @{}(ptr<as0>) -> (ptr<as0>) cc(c) {{\n\
+         entry(ptr<as0> %p):\n\
+             %b = stack_slot.noescape.ptr<as0> 8, align 8\n\
+             store %b, %p, align 8\n\
+             %pi = load.i64 %b, align 8\n\
+             %z = const.i64 0\n\
+             %isn = icmp.eq.i1 %pi, %z\n\
+             br %isn, slow(), chk_rc()\n\
+         chk_rc():\n\
+             %rc = load.i64 %p, align 8\n\
+             %pos = icmp.sgt.i1 %rc, %z\n\
+             %m32 = const.i64 4294967295\n\
+             %low = and.i64 %rc, %m32\n\
+             %c1 = const.i64 1\n\
+             %is1 = icmp.eq.i1 %low, %c1\n\
+             %c8 = const.i64 8\n\
+             %tp = ptr_add.ptr<as0> %p, %c8\n\
+             %tag = load.i64 %tp, align 8\n\
+             %c4 = const.i64 4\n\
+             %is4 = icmp.eq.i1 %tag, %c4\n\
+             %c16 = const.i64 16\n\
+             %lp = ptr_add.ptr<as0> %p, %c16\n\
+             %ln = load.i64 %lp, align 8\n\
+             %has = icmp.sgt.i1 %ln, %z\n\
+             %a1 = and.i1 %pos, %is1\n\
+             %a2 = and.i1 %is4, %has\n\
+             %ok = and.i1 %a1, %a2\n\
+             br %ok, fast(), slow()\n\
+         fast():\n\
+             %idx = sub.wrap.i64 %ln, %c1\n\
+             %c40 = const.i64 40\n\
+             %data = ptr_add.ptr<as0> %p, %c40\n\
+             %c3 = const.i64 3\n\
+             %off = shl.i64 %idx, %c3\n\
+             %ep = ptr_add.ptr<as0> %data, %off\n\
+             %el = load.ptr<as0> %ep, align 8\n\
+             store %ep, %z, align 8\n\
+             store %lp, %idx, align 8\n\
+             store %b, %z, align 8\n\
+             %np = load.ptr<as0> %b, align 8\n\
+             call.void @{}(%el, %np, %c1)\n\
+             ret %p\n\
+         slow():\n\
+             %r = call.ptr<as0> @kova_taut_list_pop_shrink(%p)\n\
+             ret %r\n\
+         }}",
+        pop_helper_name, elem_drop_helper_name
+    );
+}
+
+/// Emit a fail-closed drop for a discarded (`!used_vals`) heap-record call return value:
+/// drops ONLY when `val_reg != null && val_reg[-8] == 1` (strictly freshly owned local heap
+/// record, never touching shared `2`, slot-owned `3`, tracked-borrowed `(k<<3)|2`, stack `5`,
+/// or immortal `-4` records).
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn emit_drop_discarded_rec_return(
+    body_out: &mut String,
+    next_tmp: &mut impl FnMut(&str) -> String,
+    split_counter: &mut usize,
+    bb_id: u32,
+    used_bcast: &mut bool,
+    needed_rec_drop_helpers: &mut std::collections::BTreeSet<String>,
+    record_drop_graph: &super::drop_ir::RecordDropGraph,
+    rec_tn: &str,
+    val_reg: &str,
+) {
+    let helper = if let Some(desc) = record_drop_graph.descriptor_for(Some(rec_tn)) {
+        needed_rec_drop_helpers.insert(desc.canonical_name.clone());
+        desc.helper_name.as_str()
+    } else if record_drop_graph.is_flat_shell_record(Some(rec_tn)) {
+        needed_rec_drop_helpers.insert(super::drop_ir::FLAT_SHELL_DROP_KEY.to_string());
+        "__kova_drop_flat_shell"
+    } else {
+        return;
+    };
+    let sid = *split_counter;
+    *split_counter += 1;
+    let chk_lbl = format!("drret_chk_{}_{}", bb_id, sid);
+    let do_lbl = format!("drret_do_{}_{}", bb_id, sid);
+    let done_lbl = format!("drret_done_{}_{}", bb_id, sid);
+    let pi = next_tmp("dri");
+    let z = next_tmp("drz");
+    let isn = next_tmp("drn");
+    let m8 = next_tmp("drm8");
+    let hp = next_tmp("drhp");
+    let hdr = next_tmp("drh");
+    let c1 = next_tmp("dr1");
+    let is1 = next_tmp("dris1");
+    let np = next_tmp("drnp");
+    *used_bcast = true;
+    let _ = writeln!(
+        body_out,
+        "    store %bcast, {}, align 8\n\
+             {} = load.i64 %bcast, align 8\n\
+             {} = const.i64 0\n\
+             {} = icmp.eq.i1 {}, {}\n\
+             br {}, {}(), {}()\n\
+         {}():\n\
+             {} = const.i64 -8\n\
+             {} = ptr_add.ptr<as0> {}, {}\n\
+             {} = load.i64 {}, align 8\n\
+             {} = const.i64 1\n\
+             {} = icmp.eq.i1 {}, {}\n\
+             br {}, {}(), {}()\n\
+         {}():\n\
+             store %bcast, {}, align 8\n\
+             {} = load.ptr<as0> %bcast, align 8\n\
+             call.void @{}({}, {}, {})\n\
+             jmp {}()\n\
+         {}():",
+        val_reg,
+        pi,
+        z,
+        isn,
+        pi,
+        z,
+        isn,
+        done_lbl,
+        chk_lbl,
+        chk_lbl,
+        m8,
+        hp,
+        val_reg,
+        m8,
+        hdr,
+        hp,
+        c1,
+        is1,
+        hdr,
+        c1,
+        is1,
+        do_lbl,
+        done_lbl,
+        do_lbl,
+        z,
+        np,
+        helper,
+        val_reg,
+        np,
+        z,
+        done_lbl,
+        done_lbl
+    );
+}
+
+/// Emits a concise, ownership-preserving KIR body for `List.pop` on `List[BoxedRec]`:
+/// pops via `@kova_taut_list_pop_rec(%p0)` so unique-list pops transfer `ptr[-8] == 3`
+/// (`SLOT_OWNED`) directly into `Option.Some(elem)` without poisoning the element to `2`,
+/// while shared-list pops mark `elem[-8] = 2` and CoW-shrink the list.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn try_emit_list_pop_rec_fn(
+    f: &taut_mir::MirFunction,
+    sig: &super::types::FnSig,
+    layouts: &super::types::LayoutTables,
+    record_drop_graph: &super::drop_ir::RecordDropGraph,
+    flat_pod_enabled: &BTreeSet<String>,
+    enum_tag_blob_cache: &mut BTreeMap<i64, String>,
+    data_blobs: &mut Vec<(String, Vec<u8>)>,
+    extern_decls: &mut BTreeMap<String, String>,
+    body_out: &mut String,
+    uses_taut_rt: bool,
+) -> bool {
+    if !uses_taut_rt
+        || !(f.name.starts_with("__m__List__pop__") || f.name.starts_with("__tn_bi_List_pop__"))
+        || sig.params.len() != 1
+        || sig.params[0] != super::types::KirScalar::Ptr
+        || !sig.inout_indices.contains(&0)
+        || sig.ret != super::types::KirRet::Scalar(super::types::KirScalar::Ptr)
+        || super::types::strip_type_generics(&sig.ret_ty_name) != "Option"
+    {
+        return false;
+    }
+    let list_tn = sig.param_ty_names.first().map(String::as_str);
+    if record_drop_graph
+        .list_elem_rec_key(list_tn, flat_pod_enabled)
+        .is_none()
+    {
+        return false;
+    }
+    let (Some(&none_tag), Some(&some_tag)) = (
+        layouts.variant_tag.get("None"),
+        layouts.variant_tag.get("Some"),
+    ) else {
+        return false;
+    };
+    let none_sym = if let Some(existing) = enum_tag_blob_cache.get(&none_tag) {
+        existing.clone()
+    } else {
+        let name = format!("__kova_enum_tag_{}", none_tag);
+        let mut blob = Vec::with_capacity(16);
+        blob.extend_from_slice(&0i64.to_le_bytes());
+        blob.extend_from_slice(&none_tag.to_le_bytes());
+        data_blobs.push((name.clone(), blob));
+        enum_tag_blob_cache.insert(none_tag, name.clone());
+        name
+    };
+    extern_decls.insert(
+        "kova_taut_list_pop_rec".to_string(),
+        "extern fn @kova_taut_list_pop_rec(ptr<as0>) -> (ptr<as0>) cc(c)".to_string(),
+    );
+    extern_decls.insert(
+        "kova_taut_alloc_words".to_string(),
+        "extern fn @kova_taut_alloc_words(i64) -> (ptr<as0>) cc(c)".to_string(),
+    );
+    let _ = writeln!(
+        body_out,
+        "\nfn @{}(ptr<as0>) -> (ptr<as0>) cc(c) {{\n\
+         entry(noalias ptr<as0> %p0):\n\
+         \x20   %elem = call.ptr<as0> @kova_taut_list_pop_rec(%p0)\n\
+         \x20   %b = stack_slot.noescape.ptr<as0> 8, align 8\n\
+         \x20   store %b, %elem, align 8\n\
+         \x20   %ei = load.i64 %b, align 8\n\
+         \x20   %z = const.i64 0\n\
+         \x20   %isn = icmp.eq.i1 %ei, %z\n\
+         \x20   br %isn, none_bb(), some_bb()\n\
+         none_bb():\n\
+         \x20   %etraw = sym_addr.ptr<as0> @{}\n\
+         \x20   %c8 = const.i64 8\n\
+         \x20   %nonep = ptr_add.ptr<as0> %etraw, %c8\n\
+         \x20   ret %nonep\n\
+         some_bb():\n\
+         \x20   %nw = const.i64 2\n\
+         \x20   %box = call.ptr<as0> @kova_taut_alloc_words(%nw)\n\
+         \x20   %stag = const.i64 {}\n\
+         \x20   store %box, %stag, align 8\n\
+         \x20   %o8 = const.i64 8\n\
+         \x20   %ep = ptr_add.ptr<as0> %box, %o8\n\
+         \x20   store %ep, %elem, align 8\n\
+         \x20   ret %box\n\
+         }}",
+        sig.kir_name, none_sym, some_tag
+    );
+    true
 }
 
 #[cfg(test)]

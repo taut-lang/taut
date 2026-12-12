@@ -953,8 +953,8 @@ pub(crate) fn emit_one_rt_bridge_helper(
         "kova_taut_flat_pod_list_new" => {
             decl(
                 extern_decls,
-                "taut_flat_pod_list_filled",
-                "extern fn @taut_flat_pod_list_filled(i64, i64, ptr<as0>) -> (i64) cc(c)",
+                "taut_rc_alloc_raw_abi",
+                "extern fn @taut_rc_alloc_raw_abi(i64, i64, i64) -> (i64) cc(c)",
             );
             out.push_str(
                 "\nfn @kova_taut_flat_pod_list_new(i64) -> (ptr<as0>) cc(c) {\n\
@@ -965,12 +965,14 @@ pub(crate) fn emit_one_rt_bridge_helper(
                      %n = select.i64 %lt1, %c1, %nw\n\
                      %c3 = const.i64 3\n\
                      %eb = shl.i64 %n, %c3\n\
+                     %tag = const.i64 21\n\
                      %z = const.i64 0\n\
-                     store %b, %z, align 8\n\
-                     %np = load.ptr<as0> %b, align 8\n\
-                     %h = call.i64 @taut_flat_pod_list_filled(%z, %eb, %np)\n\
+                     %h = call.i64 @taut_rc_alloc_raw_abi(%tag, %z, %z)\n\
                      store %b, %h, align 8\n\
                      %rp = load.ptr<as0> %b, align 8\n\
+                     %c40 = const.i64 40\n\
+                     %sp = ptr_add.ptr<as0> %rp, %c40\n\
+                     store %sp, %eb, align 8\n\
                      ret %rp\n\
                  }\n",
             );
@@ -1345,26 +1347,30 @@ fn emit_flat_scalar_list_new(
     name: &str,
     elem_bytes: usize,
 ) {
+    let tag: i64 = match elem_bytes {
+        2 => 20,
+        4 => 19,
+        16 => 17,
+        _ => 18,
+    };
     decl(
         extern_decls,
-        "taut_flat_list_filled",
-        "extern fn @taut_flat_list_filled(i64, i64, ptr<as0>) -> (i64) cc(c)",
+        "taut_rc_alloc_raw_abi",
+        "extern fn @taut_rc_alloc_raw_abi(i64, i64, i64) -> (i64) cc(c)",
     );
     let _ = write!(
         out,
         "\nfn @{}(i64) -> (ptr<as0>) cc(c) {{\n\
          entry(i64 %_cap):\n\
              %b = stack_slot.noescape.ptr<as0> 8, align 8\n\
+             %tag = const.i64 {}\n\
              %z = const.i64 0\n\
-             %eb = const.i64 {}\n\
-             store %b, %z, align 8\n\
-             %np = load.ptr<as0> %b, align 8\n\
-             %h = call.i64 @taut_flat_list_filled(%z, %eb, %np)\n\
+             %h = call.i64 @taut_rc_alloc_raw_abi(%tag, %z, %z)\n\
              store %b, %h, align 8\n\
              %rp = load.ptr<as0> %b, align 8\n\
              ret %rp\n\
          }}\n",
-        name, elem_bytes
+        name, tag
     );
 }
 

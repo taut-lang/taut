@@ -294,15 +294,20 @@ pub(crate) fn is_non_escaping_readonly_sig(csig: &FnSig) -> bool {
         || (csig.is_pure_readonly && csig.ret != KirRet::Scalar(KirScalar::Ptr))
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn compute_mvs_cow_info(
     f: &MirFunction,
     sigs: &BTreeMap<String, FnSig>,
+    val_ty_names: &BTreeMap<MirVal, String>,
     val_local_origin: &BTreeMap<MirVal, String>,
     val_field_origin: &BTreeMap<MirVal, (MirVal, String)>,
     escaping_locals: &BTreeSet<String>,
     val_live_local_copy: &BTreeSet<MirVal>,
     unique_local_records: &BTreeSet<String>,
     freeable_enum_load_sites: &BTreeSet<(BlockId, usize)>,
+    flat_pod_enabled: &BTreeSet<String>,
+    flat_enums: &super::flat_enum::FlatEnumRegistry,
+    meta: Option<&KovaProgramMeta>,
 ) -> MvsCowInfo {
     let mut info = MvsCowInfo::default();
     let mut may_me: BTreeSet<String> = escaping_locals.clone();
@@ -735,16 +740,24 @@ pub(crate) fn compute_mvs_cow_info(
                         }
                     }
                     let is_builtin_ro = is_readonly_builtin_name(callee);
+                    let csig = sigs.get(callee);
                     let is_ro_mut = is_builtin_ro
-                        || sigs.get(callee).is_some_and(|s| s.is_pure_readonly);
+                        || csig.is_some_and(|s| s.is_pure_readonly);
                     let is_ro_non_esc = is_builtin_ro
-                        || sigs.get(callee).is_some_and(is_non_escaping_readonly_sig);
+                        || csig.is_some_and(is_non_escaping_readonly_sig);
                     if !is_ro_mut {
                         info.fn_has_mutation = true;
                     }
                     if !is_ro_non_esc {
-                        for a in args {
-                            mark_local_if_val(a, &mut may_me);
+                        for (ai, a) in args.iter().enumerate() {
+                            let arg_ro = csig.is_some_and(|s| {
+                                super::reclaim::call_arg_is_non_escaping_ro(
+                                    s, ai, *a, args, val_local_origin, val_field_origin,
+                                )
+                            }) || super::reclaim::builtin_arg_is_non_escaping_ro(callee, ai);
+                            if !arg_ro {
+                                mark_local_if_val(a, &mut may_me);
+                            }
                         }
                     }
                 }
@@ -763,17 +776,43 @@ pub(crate) fn compute_mvs_cow_info(
                     if let Some((s, _)) = inout_field {
                         may_me.insert(s.clone());
                     }
+                    let mut wb_map: BTreeMap<usize, String> = BTreeMap::new();
                     if let Some(ps) = f.call_inout_writebacks.get(dst) {
-                        for (_, ln) in ps {
+                        for &(pidx, ref ln) in ps {
                             may_me.insert(ln.clone());
+                            wb_map.insert(pidx, ln.clone());
                         }
                     }
                     let is_ro = is_readonly_method_name(method);
                     if !is_ro {
                         info.fn_has_mutation = true;
-                        mark_local_if_val(receiver, &mut may_me);
-                        for a in args {
-                            mark_local_if_val(a, &mut may_me);
+                        let msig = resolve_method_sig(
+                            sigs,
+                            val_ty_names.get(receiver).map(String::as_str),
+                            method,
+                        );
+                        let io_f = inout_field.as_ref().map(|(s, f)| (s.as_str(), f.as_str()));
+                        let recv_ro = inout_slot.is_none()
+                            && inout_field.is_none()
+                            && msig.is_some_and(|s| {
+                                super::reclaim::method_arg_is_non_escaping_ro(
+                                    s, 0, *receiver, *receiver, args, inout_slot.as_deref(), io_f,
+                                    &wb_map, val_local_origin, val_field_origin,
+                                )
+                            });
+                        if !recv_ro {
+                            mark_local_if_val(receiver, &mut may_me);
+                        }
+                        for (ai, a) in args.iter().enumerate() {
+                            let arg_ro = msig.is_some_and(|s| {
+                                super::reclaim::method_arg_is_non_escaping_ro(
+                                    s, 1 + ai, *a, *receiver, args, inout_slot.as_deref(), io_f,
+                                    &wb_map, val_local_origin, val_field_origin,
+                                )
+                            });
+                            if !arg_ro {
+                                mark_local_if_val(a, &mut may_me);
+                            }
                         }
                     }
                 }
@@ -870,7 +909,21 @@ pub(crate) fn compute_mvs_cow_info(
         f,
         escaping_locals,
         &may_me,
+        val_ty_names,
+        flat_pod_enabled,
+        flat_enums,
+        meta,
     );
+    info.param_borrowed_ro_locals
+        .extend(super::borrow_release::compute_ro_local_aliases(
+            f,
+            escaping_locals,
+            &may_me,
+            val_local_origin,
+            val_live_local_copy,
+            sigs,
+            val_ty_names,
+        ));
     info.may_mutate_or_escape_locals = may_me;
     info
 }
@@ -1532,13 +1585,13 @@ pub(crate) fn validate_fn_kir_soundness(
                         // never shares a heap Perceus COW buffer.
                         continue;
                     }
-                    let needs = (val_live_local_copy.contains(val)
-                        && val_local_origin.get(val).is_some_and(|src| src != name))
-                        || (mvs_cow.val_borrowed_extract.contains(val)
-                            && !name.starts_with("__mir_rmw_")
-                            && !mvs_cow.param_borrowed_ro_locals.contains(name)
-                            && (mvs_cow.may_mutate_or_escape_locals.contains(name)
-                                || mvs_cow.fn_has_mutation));
+                    let needs = !mvs_cow.param_borrowed_ro_locals.contains(name)
+                        && ((val_live_local_copy.contains(val)
+                            && val_local_origin.get(val).is_some_and(|src| src != name))
+                            || (mvs_cow.val_borrowed_extract.contains(val)
+                                && !name.starts_with("__mir_rmw_")
+                                && (mvs_cow.may_mutate_or_escape_locals.contains(name)
+                                    || mvs_cow.fn_has_mutation)));
                     let tn = local_ty_names
                         .get(name)
                         .or_else(|| val_ty_names.get(val))
@@ -1731,6 +1784,7 @@ fn record_mut_call_args(
             | "kova_taut_mark_rec_slot_owned"
             | "kova_taut_mark_rec_slot_owned_rmw"
             | "kova_taut_mark_rec_slot_owned_field"
+            | "kova_taut_mark_rec_slot_owned_list"
             | "kova_taut_mark_rec_shared_if_container_shared"
             | "kova_taut_borrow_slot_rec"
             | "kova_taut_release_rec_borrow"

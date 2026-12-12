@@ -782,6 +782,95 @@ pub fn split_kir_by_package(
     }
 }
 
+/// Scopes module-defined internal KIR helpers (`fn @kova_taut_*`, `fn @__kova_mk_*`,
+/// `fn @__kova_cold_*`, `fn @__kova_drop_*`, `fn @__kova_freeze_*`, `data @str_*`,
+/// `data @__kova_enum_*`) with a deterministic module-content hash prefix so multiple
+/// `--lib static` / `--lib static --no-runtime` archives can be co-linked into the same
+/// host binary with zero duplicate symbols, while leaving `extern fn` declarations and
+/// `@ffi.export` symbols completely untouched.
+pub(crate) fn scope_static_lib_internal_symbols(kir_text: &str, module_name: &str) -> String {
+    let mut h = Sha256::new();
+    h.update(b"kova-static-lib-scope-v1\0");
+    h.update(module_name.as_bytes());
+    h.update(b"\0");
+    h.update(kir_text.as_bytes());
+    let dig = h.finalize();
+    let tag: String = dig.iter().take(4).map(|b| format!("{:02x}", b)).collect();
+
+    let mut renames: HashMap<String, String> = HashMap::new();
+    for line in kir_text.lines() {
+        let trimmed = line.trim_start();
+        if let Some(at_pos) = parse_fn_header_at_pos(trimmed)
+            && let Some(sym) = parse_at_symbol(&trimmed[at_pos + 1..])
+        {
+            if let Some(rest) = sym.strip_prefix("kova_taut_") {
+                renames.insert(sym.to_string(), format!("__ksl_{}_{}", tag, rest));
+            } else if sym.starts_with("__kova_mk_")
+                || sym.starts_with("__kova_cold_")
+                || sym.starts_with("__kova_drop_")
+                || sym.starts_with("__kova_freeze_")
+            {
+                renames.insert(sym.to_string(), format!("__ksl_{}_{}", tag, sym));
+            }
+        } else if trimmed.starts_with("data @")
+            && let Some(at_pos) = trimmed.find('@')
+            && let Some(sym) = parse_at_symbol(&trimmed[at_pos + 1..])
+            && (sym.starts_with("str_") || sym.starts_with("__kova_enum_"))
+        {
+            renames.insert(sym.to_string(), format!("__ksl_{}_{}", tag, sym));
+        }
+    }
+    if renames.is_empty() {
+        return kir_text.to_string();
+    }
+
+    let bytes = kir_text.as_bytes();
+    let len = bytes.len();
+    let mut out = String::with_capacity(len + renames.len() * 24);
+    let mut i = 0usize;
+    let mut copy_from = 0usize;
+    let mut in_str = false;
+    while i < len {
+        let b = bytes[i];
+        if in_str {
+            if b == b'\\' && i + 1 < len {
+                i += 2;
+                continue;
+            }
+            if b == b'"' {
+                in_str = false;
+            }
+            i += 1;
+            continue;
+        }
+        if b == b'"' {
+            in_str = true;
+            i += 1;
+            continue;
+        }
+        if b == b'@' {
+            let start = i + 1;
+            let mut end = start;
+            while end < len && is_kir_sym_cont(bytes[end]) {
+                end += 1;
+            }
+            if end > start {
+                let sym = &kir_text[start..end];
+                if let Some(new_sym) = renames.get(sym) {
+                    out.push_str(&kir_text[copy_from..start]);
+                    out.push_str(new_sym);
+                    copy_from = end;
+                }
+                i = end;
+                continue;
+            }
+        }
+        i += 1;
+    }
+    out.push_str(&kir_text[copy_from..]);
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

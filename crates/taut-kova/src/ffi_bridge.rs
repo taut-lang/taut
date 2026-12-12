@@ -279,6 +279,19 @@ mod static_kova {
         fn kova_jit_eval_0_i64(in_path: *const u8, fn_name: *const u8) -> i64;
     }
 
+    #[cfg(has_static_libkova_abi710)]
+    unsafe extern "C" {
+        fn kova_compile_kbc_mem(
+            kbc_ptr: *const u8,
+            kbc_len: i64,
+            target_cstr: *const u8,
+            opt_level: i64,
+            out_ptr_slot: *mut *mut u8,
+            out_len_slot: *mut i64,
+        ) -> i64;
+        fn kova_free_buf(ptr: *mut u8, len: i64);
+    }
+
     #[inline(never)]
     fn keep_taut_rt_linked() {
         // Ensure Cargo retains `taut-rt` symbols required by `--no-runtime` `libkova.a`.
@@ -398,7 +411,21 @@ mod static_kova {
         if debug || cache_dir.is_some() || !super::supports_kbc_mem_api(abi_version()) {
             return None;
         }
-        #[cfg(unix)]
+        #[cfg(has_static_libkova_abi710)]
+        {
+            keep_taut_rt_linked();
+            return super::invoke_kbc_mem_api(
+                kova_compile_kbc_mem,
+                kova_free_buf,
+                None,
+                kbc_bytes,
+                target_name,
+                opt_level,
+                debug,
+                cache_dir,
+            );
+        }
+        #[cfg(all(not(has_static_libkova_abi710), unix))]
         {
             use std::ffi::{CStr, c_char, c_void};
             use std::sync::OnceLock;
@@ -450,7 +477,7 @@ mod static_kova {
                 cache_dir,
             )
         }
-        #[cfg(not(unix))]
+        #[cfg(all(not(has_static_libkova_abi710), not(unix)))]
         {
             let _ = (kbc_bytes, target_name, opt_level, debug, cache_dir);
             None
@@ -709,6 +736,12 @@ mod unix_dl {
         )
     }
 
+    pub fn supports_kbc_mem(lib_path: &Path) -> bool {
+        load_once(lib_path).is_some_and(|lib| {
+            super::supports_kbc_mem_api(lib.abi_version) && lib.compile_kbc_mem.is_some()
+        })
+    }
+
     pub fn try_jit_eval_0(
         lib_path: &Path,
         in_path: &Path,
@@ -771,9 +804,37 @@ pub fn try_compile_file_ex_in_process(
     }
 }
 
+/// Returns `true` when in-process `libkova` is available with ABI 710+ `kova_compile_kbc_mem`.
+pub fn can_use_kbc_mem_in_process(kova_bin: Option<&Path>) -> bool {
+    if std::env::var("KOVA_NO_FFI").ok().as_deref() == Some("1") {
+        return false;
+    }
+    #[cfg(has_static_libkova)]
+    {
+        if check_static_libkova_abi().is_some_and(|r| r.is_ok_and(supports_kbc_mem_api)) {
+            #[cfg(has_static_libkova_abi710)]
+            {
+                return true;
+            }
+        }
+    }
+    #[cfg(unix)]
+    {
+        if let Some(lib_path) = find_libkova_path(kova_bin) {
+            return unix_dl::supports_kbc_mem(&lib_path);
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = kova_bin;
+    }
+    false
+}
+
 /// Forward-compatible ABI 710+ zero-temp-file in-memory `.kbc` -> object compilation hook.
-/// Dynamically probes `kova_compile_kbc_mem` + `kova_free_buf` ONLY when `kova_abi_version() >= 710`;
-/// returns `None` cleanly on ABI 700 so callers fall back transparently to `kova_compile_file[_ex]`.
+/// Calls `kova_compile_kbc_mem` + `kova_free_buf` ONLY when `kova_abi_version() >= 710` and
+/// `!debug && cache_dir.is_none()`; returns `None` cleanly otherwise so callers fall back
+/// transparently to `kova_compile_file[_ex]`.
 pub fn try_compile_kbc_mem_in_process(
     kova_bin: Option<&Path>,
     kbc_bytes: &[u8],

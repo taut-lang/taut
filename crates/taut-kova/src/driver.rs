@@ -1,11 +1,12 @@
 //! Kova CLI Toolchain Driver: locates `kova`, invokes `kova compile` / `kova jit`,
 //! and links tiny C11 host entry/print shims when producing standalone host executables.
 
-pub use super::driver_bridge::build_test_harness_with_kova;
+pub use super::driver_bridge::{build_owned_test_harness_with_kova, build_test_harness_with_kova};
 pub(crate) use super::driver_bridge::{
     build_c_entry_stub, ensure_kova_taut_http_bridge_obj, ensure_kova_taut_rt_bridge_objs,
 };
 use super::ffi_bridge::{
+    can_use_kbc_mem_in_process, check_static_libkova_abi, find_libkova_path,
     try_build_exe_from_file_in_process, try_compile_file_ex_in_process,
     try_compile_kbc_mem_in_process, try_jit_eval_0_in_process,
 };
@@ -757,7 +758,7 @@ pub fn compile_owned_mir_with_kova(
         } else {
         opts.build_cache_dir.as_ref().and_then(|cdir| {
             let mut h = Sha256::new();
-            h.update(b"kova-fastbin-v7\0");
+            h.update(b"kova-fastbin-v9\0");
             h.update(kova_fp.as_bytes());
             h.update(b"\0");
             h.update(sanitize_env.as_bytes());
@@ -854,7 +855,11 @@ pub fn compile_owned_mir_with_kova(
     }
 
     // Move `kir_text` out and drop the rest of `KirModuleOutput`.
-    let kir_text = kir.kir_text;
+    let kir_text = if wants_static {
+        super::split::scope_static_lib_internal_symbols(&kir.kir_text, &opts.module_name)
+    } else {
+        kir.kir_text
+    };
     drop(kir.emitted_fns);
     drop(kir.extern_fns);
 
@@ -865,276 +870,48 @@ pub fn compile_owned_mir_with_kova(
     let mut is_direct_output = false;
 
     // Stream multi-package KIR into per-package units ONE unit at a time (never holding all
-    // unit KIR/KBC buffers in memory simultaneously!), hashing, resolving `.o` cache hits, and
-    // serializing uncached units to compact `.kbc` wire files before dropping `kir_text`!
-    struct PendingSplitJob {
-        idx: usize,
-        bucket: String,
-        wire_path: PathBuf,
-        remove_wire: bool,
-        tmp_obj_path: PathBuf,
-        cache_path: Option<PathBuf>,
-    }
-    let pkg_cache_dir = if !can_split || no_cache {
-        None
-    } else {
-        opts.build_cache_dir.as_ref().map(|d| {
-            let sub = d.join("kova_pkg_v1");
-            let _ = fs::create_dir_all(&sub);
-            sub
-        })
-    };
-    let opt_tag = opts
-        .opt_level
-        .trim()
-        .trim_start_matches('-')
-        .to_ascii_lowercase();
-    let mut obj_slots: Vec<Option<(PathBuf, bool)>> = Vec::new();
-    let mut pending_jobs: Vec<PendingSplitJob> = Vec::new();
-    let streamed_total = if can_split {
-        for_each_split_kir_unit(
-            &kir_text,
+    // unit KIR text buffers in memory simultaneously!), hashing, resolving `.o` cache hits, and
+    // encoding uncached units into compact `.kbc` buffers (ABI 710 zero-temp-file) or temp wire
+    // files before dropping `kir_text`!
+    let split_outcome = if can_split {
+        compile_split_kir_units_to_objs(
+            kir_text,
             &opts.module_name,
             &kir_fn_to_pkg,
             &pkg_buckets,
             inline_leaf_max_insts,
-            |idx, total, unit| {
-                if obj_slots.len() < total {
-                    obj_slots.resize(total, None);
-                }
-                let unit_cache_path = pkg_cache_dir.as_ref().map(|pcd| {
-                    let mut h = Sha256::new();
-                    h.update(b"kova-pkg-obj-v1\0");
-                    h.update(kova_fp.as_bytes());
-                    h.update(b"\0");
-                    h.update(sanitize_env.as_bytes());
-                    h.update(b"\0");
-                    h.update(target.kova_name.as_bytes());
-                    h.update(b"\0");
-                    h.update(opts.opt_level.as_bytes());
-                    h.update([opts.debug_info as u8]);
-                    h.update(unit.kir_text.as_bytes());
-                    let digest = h.finalize();
-                    let hex: String = digest.iter().take(16).map(|b| format!("{:02x}", b)).collect();
-                    pcd.join(format!(
-                        "pkg_{}_{}__{}.{}",
-                        unit.bucket, opt_tag, hex, target.obj_ext
-                    ))
-                });
-
-                if let Some(cp) = &unit_cache_path
-                    && cp.is_file()
-                {
-                    taut_syntax::cache::touch_if_stale(cp);
-                    obj_slots[idx] = Some((cp.clone(), false));
-                    cache_hits += 1;
-                    drop(unit);
-                    return Ok(());
-                }
-
-                let unit_tag = unit.unit_tag;
-                let (wire_path, remove_wire) =
-                    write_kir_or_kbc_wire_owned(unit.kir_text, &unit_tag, None)?;
-                let tmp_obj_path = if let Some(pcd) = &pkg_cache_dir {
-                    pcd.join(format!(
-                        "tmp_{}_{}_{}.{}",
-                        unit_tag,
-                        std::process::id(),
-                        idx,
-                        target.obj_ext
-                    ))
-                } else {
-                    unique_temp_path(&unit_tag, target.obj_ext)
-                };
-                pending_jobs.push(PendingSplitJob {
-                    idx,
-                    bucket: unit.bucket,
-                    wire_path,
-                    remove_wire,
-                    tmp_obj_path,
-                    cache_path: unit_cache_path,
-                });
-                Ok(())
-            },
+            kova_bin.as_deref(),
+            &target,
+            &opts.opt_level,
+            opts.debug_info,
+            opts.build_cache_dir.as_deref(),
+            no_cache,
+            &kova_fp,
+            &sanitize_env,
         )?
     } else {
-        None
+        SplitCompileOutcome::FallbackSingle(kir_text)
     };
-
     drop(kir_fn_to_pkg);
     drop(pkg_buckets);
 
-    if let Some(total_units) = streamed_total {
-        // Free monolithic KIR text IMMEDIATELY before compiling any split unit!
-        drop(kir_text);
-        cache_total = total_units;
-
-        // Prefer isolated `kova compile` subprocesses for multi-package split units when `kova`
-        // CLI is present (and debug info is off): each child starts with a clean heap and returns
-        // 100% of its pages to the OS on exit, avoiding in-process heap high-water accumulation
-        // AND enabling bounded multi-unit parallelism (`TAUT_KOVA_JOBS`, default `min(cpus, 2)`).
-        let use_isolated_subproc = kova_bin.is_some()
-            && !opts.debug_info
-            && env::var("KOVA_FORCE_INPROC").as_deref() != Ok("1");
-
-        if !pending_jobs.is_empty() && use_isolated_subproc {
-            let bin_ref = kova_bin.as_deref().unwrap();
-            let opt_flag = kova_opt_flag(&opts.opt_level);
-            let target_name = target.kova_name;
-            let max_workers = env::var("TAUT_KOVA_JOBS")
-                .ok()
-                .and_then(|s| s.trim().parse::<usize>().ok())
-                .filter(|&n| n >= 1)
-                .unwrap_or_else(|| {
-                    std::thread::available_parallelism()
-                        .map(|n| n.get())
-                        .unwrap_or(2)
-                        .min(2)
-                        .max(1)
-                })
-                .min(pending_jobs.len());
-
-            let next_job = std::sync::atomic::AtomicUsize::new(0);
-            let results: std::sync::Mutex<Vec<Result<(usize, PathBuf, bool), String>>> =
-                std::sync::Mutex::new(Vec::with_capacity(pending_jobs.len()));
-
-            std::thread::scope(|s| {
-                let jobs_ref = &pending_jobs;
-                let next_ref = &next_job;
-                let res_ref = &results;
-                for _ in 0..max_workers {
-                    s.spawn(move || {
-                        loop {
-                            let ji = next_ref.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                            if ji >= jobs_ref.len() {
-                                break;
-                            }
-                            let job = &jobs_ref[ji];
-                            let mut cmd = Command::new(bin_ref);
-                            cmd.arg("compile")
-                                .arg(&job.wire_path)
-                                .arg(target_name)
-                                .arg(&job.tmp_obj_path);
-                            if let Some(fl) = opt_flag {
-                                cmd.arg(fl);
-                            }
-                            let out = cmd.output();
-                            if job.remove_wire {
-                                let _ = fs::remove_file(&job.wire_path);
-                            }
-                            let item_res = match out {
-                                Ok(o) if o.status.success() => {
-                                    if let Some(cp) = &job.cache_path {
-                                        if fs::rename(&job.tmp_obj_path, cp).is_ok() {
-                                            Ok((job.idx, cp.clone(), false))
-                                        } else if fs::copy(&job.tmp_obj_path, cp).is_ok() {
-                                            let _ = fs::remove_file(&job.tmp_obj_path);
-                                            Ok((job.idx, cp.clone(), false))
-                                        } else {
-                                            Ok((job.idx, job.tmp_obj_path.clone(), true))
-                                        }
-                                    } else {
-                                        Ok((job.idx, job.tmp_obj_path.clone(), true))
-                                    }
-                                }
-                                Ok(o) => {
-                                    let _ = fs::remove_file(&job.tmp_obj_path);
-                                    Err(format!(
-                                        "split unit `{}` failed (`kova compile` exit {:?}):\n{}\n{}",
-                                        job.bucket,
-                                        o.status.code(),
-                                        String::from_utf8_lossy(&o.stdout),
-                                        String::from_utf8_lossy(&o.stderr)
-                                    ))
-                                }
-                                Err(e) => {
-                                    let _ = fs::remove_file(&job.tmp_obj_path);
-                                    Err(format!(
-                                        "split unit `{}` failed to execute `{}`: {e}",
-                                        job.bucket,
-                                        bin_ref.display()
-                                    ))
-                                }
-                            };
-                            res_ref.lock().unwrap_or_else(|e| e.into_inner()).push(item_res);
-                        }
-                    });
-                }
-            });
-
-            let mut first_err: Option<String> = None;
-            for item in results.into_inner().unwrap_or_else(|e| e.into_inner()) {
-                match item {
-                    Ok((idx, p, is_tmp)) => obj_slots[idx] = Some((p, is_tmp)),
-                    Err(e) => {
-                        if first_err.is_none() {
-                            first_err = Some(e);
-                        }
-                    }
-                }
-            }
-            if let Some(err) = first_err {
-                for slot in obj_slots.into_iter().flatten() {
-                    if slot.1 {
-                        let _ = fs::remove_file(&slot.0);
-                    }
-                }
-                return Err(err);
-            }
-        } else {
-            // Sequential in-process `libkova` fallback (static-only builds or `--debug`).
-            for job in pending_jobs {
-                let res = invoke_kova_compile_wire(
-                    kova_bin.as_deref(),
-                    &job.wire_path,
-                    &target,
-                    &opts.opt_level,
-                    opts.debug_info,
-                    None,
-                    false,
-                    false,
-                    &job.tmp_obj_path,
-                );
-                if job.remove_wire {
-                    let _ = fs::remove_file(&job.wire_path);
-                }
-                if let Err(err) = res {
-                    let _ = fs::remove_file(&job.tmp_obj_path);
-                    for slot in obj_slots.into_iter().flatten() {
-                        if slot.1 {
-                            let _ = fs::remove_file(&slot.0);
-                        }
-                    }
-                    return Err(format!("split unit `{}` failed: {}", job.bucket, err));
-                }
-                if let Some(cp) = job.cache_path {
-                    if fs::rename(&job.tmp_obj_path, &cp).is_ok() {
-                        obj_slots[job.idx] = Some((cp, false));
-                    } else if fs::copy(&job.tmp_obj_path, &cp).is_ok() {
-                        let _ = fs::remove_file(&job.tmp_obj_path);
-                        obj_slots[job.idx] = Some((cp, false));
-                    } else {
-                        obj_slots[job.idx] = Some((job.tmp_obj_path, true));
-                    }
-                } else {
-                    obj_slots[job.idx] = Some((job.tmp_obj_path, true));
-                }
-            }
-        }
-
-        for slot in obj_slots {
-            if let Some(entry) = slot {
-                compiled_objs.push(entry);
-            }
-        }
-    } else {
+    if let SplitCompileOutcome::Compiled {
+        objs,
+        hits,
+        total,
+    } = split_outcome
+    {
+        cache_hits = hits;
+        cache_total = total;
+        compiled_objs.extend(objs);
+    } else if let SplitCompileOutcome::FallbackSingle(kir_text) = split_outcome {
         // Single-unit path (1-package, `--lib obj`, `--target wasm32`, `--emit-kir`, Tier A `direct_exe`, or `TAUT_KOVA_NO_SPLIT=1`).
         let obj_cache_path: Option<PathBuf> = if no_cache || direct_exe {
             None
         } else {
             opts.build_cache_dir.as_ref().map(|cdir| {
                 let mut h = Sha256::new();
-                h.update(b"kova-obj-v3\0");
+                h.update(b"kova-obj-v4\0");
                 h.update(kova_fp.as_bytes());
                 h.update(b"\0");
                 h.update(sanitize_env.as_bytes());
@@ -1752,4 +1529,436 @@ pub fn run_mir_with_kova_with_meta(
         kova_exec_ms: art.kova_compile_ms + art.link_ms + run_ms,
     })
 }
+
+/// Outcome of attempting per-package split KIR compilation.
+pub(crate) enum SplitCompileOutcome {
+    Compiled {
+        objs: Vec<(PathBuf, bool)>,
+        hits: usize,
+        total: usize,
+    },
+    /// Monolithic KIR text returned untouched when fewer than 2 split units exist.
+    FallbackSingle(String),
+}
+
+/// Streams a multi-package KIR module into per-package split units, resolves content-addressed
+/// `.o` cache hits, drops the monolithic `kir_text` BEFORE compiling any missing unit, and
+/// schedules compilation with memory-aware bounded concurrency (`TAUT_KOVA_JOBS`).
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn compile_split_kir_units_to_objs(
+    kir_text: String,
+    module_name: &str,
+    kir_fn_to_pkg: &BTreeMap<String, u32>,
+    pkg_buckets: &BTreeMap<u32, String>,
+    inline_leaf_max_insts: usize,
+    kova_bin: Option<&Path>,
+    target: &KovaTarget,
+    opt_level: &str,
+    debug_info: bool,
+    build_cache_dir: Option<&Path>,
+    no_cache: bool,
+    kova_fp: &str,
+    sanitize_env: &str,
+) -> Result<SplitCompileOutcome, String> {
+    struct PendingSplitJob {
+        idx: usize,
+        bucket: String,
+        kir_bytes: usize,
+        kbc_bytes: Option<Vec<u8>>,
+        wire_path: Option<PathBuf>,
+        remove_wire: bool,
+        tmp_obj_path: PathBuf,
+        cache_path: Option<PathBuf>,
+    }
+    let has_static_libkova = env::var("KOVA_NO_FFI").ok().as_deref() != Some("1")
+        && check_static_libkova_abi().is_some_and(|r| r.is_ok());
+    let has_inproc_libkova = has_static_libkova || find_libkova_path(kova_bin).is_some();
+    let force_subproc = env::var("TAUT_KOVA_SUBPROC").ok().as_deref() == Some("1");
+    let use_isolated_subproc = force_subproc || (!has_inproc_libkova && kova_bin.is_some());
+    let use_inproc_kbc_mem = !use_isolated_subproc
+        && has_inproc_libkova
+        && !debug_info
+        && can_use_kbc_mem_in_process(kova_bin);
+
+    let pkg_cache_dir = if no_cache {
+        None
+    } else {
+        build_cache_dir.map(|d| {
+            let sub = d.join("kova_pkg_v1");
+            let _ = fs::create_dir_all(&sub);
+            sub
+        })
+    };
+    let opt_tag = opt_level.trim().trim_start_matches('-').to_ascii_lowercase();
+    let mut obj_slots: Vec<Option<(PathBuf, bool)>> = Vec::new();
+    let mut pending_jobs: Vec<PendingSplitJob> = Vec::new();
+    let mut cache_hits = 0usize;
+
+    let streamed_total = for_each_split_kir_unit(
+        &kir_text,
+        module_name,
+        kir_fn_to_pkg,
+        pkg_buckets,
+        inline_leaf_max_insts,
+        |idx, total, unit| {
+            if obj_slots.len() < total {
+                obj_slots.resize(total, None);
+            }
+            let unit_cache_path = pkg_cache_dir.as_ref().map(|pcd| {
+                let mut h = Sha256::new();
+                h.update(b"kova-pkg-obj-v1\0");
+                h.update(kova_fp.as_bytes());
+                h.update(b"\0");
+                h.update(sanitize_env.as_bytes());
+                h.update(b"\0");
+                h.update(target.kova_name.as_bytes());
+                h.update(b"\0");
+                h.update(opt_level.as_bytes());
+                h.update([debug_info as u8]);
+                h.update(unit.kir_text.as_bytes());
+                let digest = h.finalize();
+                let hex: String = digest.iter().take(16).map(|b| format!("{:02x}", b)).collect();
+                pcd.join(format!(
+                    "pkg_{}_{}__{}.{}",
+                    unit.bucket, opt_tag, hex, target.obj_ext
+                ))
+            });
+
+            if let Some(cp) = &unit_cache_path
+                && cp.is_file()
+            {
+                taut_syntax::cache::touch_if_stale(cp);
+                obj_slots[idx] = Some((cp.clone(), false));
+                cache_hits += 1;
+                drop(unit);
+                return Ok(());
+            }
+
+            let unit_tag = unit.unit_tag;
+            let kir_len = unit.kir_text.len();
+            let (kbc_bytes, wire_path, remove_wire) = if use_inproc_kbc_mem {
+                match encode_kir_text_to_kbc(&unit.kir_text) {
+                    Ok(kbc) => {
+                        drop(unit.kir_text);
+                        (Some(kbc), None, false)
+                    }
+                    Err(_) => {
+                        let (wp, rm) = write_kir_or_kbc_wire_owned(unit.kir_text, &unit_tag, None)?;
+                        (None, Some(wp), rm)
+                    }
+                }
+            } else {
+                let (wp, rm) = write_kir_or_kbc_wire_owned(unit.kir_text, &unit_tag, None)?;
+                (None, Some(wp), rm)
+            };
+            let tmp_obj_path = if let Some(pcd) = &pkg_cache_dir {
+                pcd.join(format!(
+                    "tmp_{}_{}_{}.{}",
+                    unit_tag,
+                    std::process::id(),
+                    idx,
+                    target.obj_ext
+                ))
+            } else {
+                unique_temp_path(&unit_tag, target.obj_ext)
+            };
+            pending_jobs.push(PendingSplitJob {
+                idx,
+                bucket: unit.bucket,
+                kir_bytes: kir_len,
+                kbc_bytes,
+                wire_path,
+                remove_wire,
+                tmp_obj_path,
+                cache_path: unit_cache_path,
+            });
+            Ok(())
+        },
+    )?;
+
+    let Some(total_units) = streamed_total else {
+        return Ok(SplitCompileOutcome::FallbackSingle(kir_text));
+    };
+    drop(kir_text);
+
+    let compile_one_job = |mut job: PendingSplitJob| -> Result<(usize, PathBuf, bool), String> {
+        let res: Result<(), String> = if use_isolated_subproc {
+            let bin_ref = kova_bin
+                .ok_or_else(|| "Kova CLI binary unavailable for subprocess build".to_string())?;
+            let wp = job
+                .wire_path
+                .as_deref()
+                .ok_or_else(|| format!("split unit `{}` missing wire file", job.bucket))?;
+            let mut cmd = Command::new(bin_ref);
+            cmd.arg("compile")
+                .arg(wp)
+                .arg(target.kova_name)
+                .arg(&job.tmp_obj_path);
+            if let Some(fl) = kova_opt_flag(opt_level) {
+                cmd.arg(fl);
+            }
+            let out = cmd.output();
+            if job.remove_wire {
+                let _ = fs::remove_file(wp);
+            }
+            match out {
+                Ok(o) if o.status.success() => Ok(()),
+                Ok(o) => Err(format!(
+                    "`kova compile` exit {:?}:\n{}\n{}",
+                    o.status.code(),
+                    String::from_utf8_lossy(&o.stdout),
+                    String::from_utf8_lossy(&o.stderr)
+                )),
+                Err(e) => Err(format!("failed to execute `{}`: {e}", bin_ref.display())),
+            }
+        } else if let Some(kbc) = job.kbc_bytes.take() {
+            let mem_res = try_compile_kbc_mem_in_process(
+                kova_bin,
+                &kbc,
+                target.kova_name,
+                opt_level,
+                debug_info,
+                None,
+            );
+            match mem_res {
+                Some(Ok(obj_bytes)) => {
+                    drop(kbc);
+                    let wr = fs::write(&job.tmp_obj_path, &obj_bytes).map_err(|e| {
+                        format!(
+                            "failed to write in-memory Kova output `{}`: {e}",
+                            job.tmp_obj_path.display()
+                        )
+                    });
+                    drop(obj_bytes);
+                    wr
+                }
+                Some(Err(err)) => {
+                    drop(kbc);
+                    Err(err)
+                }
+                None => {
+                    let wp = unique_temp_path(&job.bucket, "kbc");
+                    fs::write(&wp, &kbc).map_err(|e| format!("failed to write temp KBC: {e}"))?;
+                    drop(kbc);
+                    let r = invoke_kova_compile_wire(
+                        kova_bin,
+                        &wp,
+                        target,
+                        opt_level,
+                        debug_info,
+                        None,
+                        false,
+                        false,
+                        &job.tmp_obj_path,
+                    );
+                    let _ = fs::remove_file(&wp);
+                    r
+                }
+            }
+        } else {
+            let wp = job
+                .wire_path
+                .as_deref()
+                .ok_or_else(|| format!("split unit `{}` missing wire file", job.bucket))?;
+            let r = invoke_kova_compile_wire(
+                kova_bin,
+                wp,
+                target,
+                opt_level,
+                debug_info,
+                None,
+                false,
+                false,
+                &job.tmp_obj_path,
+            );
+            if job.remove_wire {
+                let _ = fs::remove_file(wp);
+            }
+            r
+        };
+
+        if let Err(err) = res {
+            let _ = fs::remove_file(&job.tmp_obj_path);
+            return Err(format!("split unit `{}` failed: {}", job.bucket, err));
+        }
+        if let Some(cp) = job.cache_path {
+            if fs::rename(&job.tmp_obj_path, &cp).is_ok() {
+                Ok((job.idx, cp, false))
+            } else if fs::copy(&job.tmp_obj_path, &cp).is_ok() {
+                let _ = fs::remove_file(&job.tmp_obj_path);
+                Ok((job.idx, cp, false))
+            } else {
+                Ok((job.idx, job.tmp_obj_path, true))
+            }
+        } else {
+            Ok((job.idx, job.tmp_obj_path, true))
+        }
+    };
+
+    let mut giant_jobs: Vec<PendingSplitJob> = Vec::new();
+    let mut normal_jobs: Vec<PendingSplitJob> = Vec::new();
+    for job in pending_jobs {
+        let kbc_len = job.kbc_bytes.as_ref().map_or(0, Vec::len);
+        if is_giant_kova_split_unit(job.kir_bytes, kbc_len) {
+            giant_jobs.push(job);
+        } else {
+            normal_jobs.push(job);
+        }
+    }
+
+    let mut first_err: Option<String> = None;
+    for job in giant_jobs {
+        match compile_one_job(job) {
+            Ok((idx, p, is_tmp)) => obj_slots[idx] = Some((p, is_tmp)),
+            Err(e) => {
+                first_err = Some(e);
+                break;
+            }
+        }
+    }
+
+    if first_err.is_none() && !normal_jobs.is_empty() {
+        let max_workers = resolve_kova_split_workers(
+            has_static_libkova,
+            use_isolated_subproc,
+            normal_jobs.len(),
+        );
+        if max_workers <= 1 {
+            for job in normal_jobs {
+                match compile_one_job(job) {
+                    Ok((idx, p, is_tmp)) => obj_slots[idx] = Some((p, is_tmp)),
+                    Err(e) => {
+                        first_err = Some(e);
+                        break;
+                    }
+                }
+            }
+        } else {
+            let queue = std::sync::Mutex::new(normal_jobs);
+            let results: std::sync::Mutex<Vec<Result<(usize, PathBuf, bool), String>>> =
+                std::sync::Mutex::new(Vec::new());
+            std::thread::scope(|s| {
+                let q_ref = &queue;
+                let res_ref = &results;
+                let compile_ref = &compile_one_job;
+                for _ in 0..max_workers {
+                    s.spawn(move || loop {
+                        let next = q_ref.lock().unwrap_or_else(|e| e.into_inner()).pop();
+                        let Some(job) = next else {
+                            break;
+                        };
+                        let item = compile_ref(job);
+                        res_ref.lock().unwrap_or_else(|e| e.into_inner()).push(item);
+                    });
+                }
+            });
+            for item in results.into_inner().unwrap_or_else(|e| e.into_inner()) {
+                match item {
+                    Ok((idx, p, is_tmp)) => obj_slots[idx] = Some((p, is_tmp)),
+                    Err(e) => {
+                        if first_err.is_none() {
+                            first_err = Some(e);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if let Some(err) = first_err {
+        for slot in obj_slots.into_iter().flatten() {
+            if slot.1 {
+                let _ = fs::remove_file(&slot.0);
+            }
+        }
+        return Err(err);
+    }
+
+    let objs: Vec<(PathBuf, bool)> = obj_slots.into_iter().flatten().collect();
+    Ok(SplitCompileOutcome::Compiled {
+        objs,
+        hits: cache_hits,
+        total: total_units,
+    })
+}
+
+/// Threshold above which a Kova split unit is scheduled sequentially so two giant compiler
+/// heaps never overlap in peak RSS (`1 MiB` KIR text or `256 KiB` encoded KBC).
+pub(crate) const GIANT_KOVA_SPLIT_KIR_BYTES: usize = 1_048_576;
+pub(crate) const GIANT_KOVA_SPLIT_KBC_BYTES: usize = 262_144;
+
+pub(crate) fn is_giant_kova_split_unit(kir_bytes: usize, kbc_bytes: usize) -> bool {
+    kir_bytes >= GIANT_KOVA_SPLIT_KIR_BYTES || kbc_bytes >= GIANT_KOVA_SPLIT_KBC_BYTES
+}
+
+pub(crate) fn resolve_kova_split_workers_with_override(
+    has_static_libkova: bool,
+    use_isolated_subproc: bool,
+    num_jobs: usize,
+    env_override: Option<usize>,
+    available_cpus: usize,
+) -> usize {
+    if num_jobs <= 1 {
+        return num_jobs.max(1);
+    }
+    // Dynamic `dlopen` `libkova.{dylib,so}` may have been built single-threaded; serialize it.
+    if !use_isolated_subproc && !has_static_libkova {
+        return 1;
+    }
+    // Static in-process `libkova` shares one process allocator & atomic RC bus, so sequential
+    // compilation is BOTH lower peak RSS and slightly faster by default; isolated subprocesses
+    // default to `min(cpus, 2)`. Both respect explicit `TAUT_KOVA_JOBS=N`.
+    let default_workers = if use_isolated_subproc {
+        available_cpus.clamp(1, 2)
+    } else {
+        1
+    };
+    let desired = env_override.filter(|&n| n >= 1).unwrap_or(default_workers);
+    desired.min(num_jobs).max(1)
+}
+
+fn resolve_kova_split_workers(
+    has_static_libkova: bool,
+    use_isolated_subproc: bool,
+    num_jobs: usize,
+) -> usize {
+    let env_override = env::var("TAUT_KOVA_JOBS")
+        .ok()
+        .and_then(|s| s.trim().parse::<usize>().ok())
+        .filter(|&n| n >= 1);
+    let cpus = std::thread::available_parallelism()
+        .map(|n| n.get())
+        .unwrap_or(2);
+    resolve_kova_split_workers_with_override(
+        has_static_libkova,
+        use_isolated_subproc,
+        num_jobs,
+        env_override,
+        cpus,
+    )
+}
+
+#[cfg(test)]
+mod split_schedule_tests {
+    use super::*;
+
+    #[test]
+    fn giant_unit_threshold_and_worker_bounds() {
+        assert!(!is_giant_kova_split_unit(100_000, 20_000));
+        assert!(is_giant_kova_split_unit(GIANT_KOVA_SPLIT_KIR_BYTES, 10_000));
+        assert!(is_giant_kova_split_unit(500_000, GIANT_KOVA_SPLIT_KBC_BYTES));
+
+        // Default static libkova runs sequentially (`1` worker) for minimal peak RSS & zero
+        // allocator contention; subprocess mode defaults to `2` workers on multi-core hosts.
+        assert_eq!(resolve_kova_split_workers_with_override(true, false, 30, None, 16), 1);
+        assert_eq!(resolve_kova_split_workers_with_override(false, true, 30, None, 16), 2);
+        // Explicit `TAUT_KOVA_JOBS` override is respected for static libkova and subprocesses.
+        assert_eq!(resolve_kova_split_workers_with_override(true, false, 30, Some(4), 16), 4);
+        assert_eq!(resolve_kova_split_workers_with_override(false, true, 30, Some(3), 16), 3);
+        // Dynamic `dlopen` `libkova` is always serialized for thread safety.
+        assert_eq!(resolve_kova_split_workers_with_override(false, false, 30, Some(4), 16), 1);
+        assert_eq!(resolve_kova_split_workers_with_override(true, false, 1, Some(4), 16), 1);
+    }
+}
+
 

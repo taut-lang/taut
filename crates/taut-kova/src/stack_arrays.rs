@@ -593,13 +593,15 @@ pub(crate) fn list_elem_is_boxed_heap_record(
     if flat_pod_enabled.contains(e) || flat_pod_enabled.contains(&base) {
         return false;
     }
-    let Some(fields) = m.record_fields.get(e).or_else(|| m.record_fields.get(&base)) else {
-        return false;
-    };
-    // Match `is_known_heap_record` / exclude single-field unboxed scalar records if needed:
-    // marking list elements shared is a harmless no-op if `tag != 4`, and for any heap record
-    // with `len >= 2` or non-scalar field it guarantees `3 -> 2` before list aliasing!
-    !(fields.len() == 1 && ty_name_to_kir_scalar(&fields[0].1) != KirScalar::Ptr)
+    if m.record_fields.contains_key(e) || m.record_fields.contains_key(&base) {
+        // `compute_unboxed_scalar_records` strictly excludes any record inside `List[R]`, and
+        // `@kova_taut_mark_list_records_shared` also verifies `tag == 4` (`TAG_LIST_PTR`) before
+        // traversing elements; therefore EVERY non-flat-POD `List[Rec]` (including 1-field scalar
+        // boxed records like `record Box { v Int }`) MUST transition elements `3 -> 2` on aliasing!
+        true
+    } else {
+        false
+    }
 }
 
 /// Emit `call.void @kova_taut_mark_list_records_shared(vreg)` when `tn_opt` is a `List[Rec]`

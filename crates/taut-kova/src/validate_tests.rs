@@ -111,15 +111,21 @@ fn validator_rejects_missing_rc_inc_after_block_param_merge() {
     let val_field_origin = BTreeMap::new();
     let escaping = BTreeSet::new();
     let live_copies = compute_live_local_copies(&f, &escaping);
+    let empty_fe = crate::flat_enum::FlatEnumRegistry::default();
+    let empty_fp = BTreeSet::new();
     let mvs_cow = compute_mvs_cow_info(
         &f,
         &sigs,
+        &val_ty_names,
         &val_local_origin,
         &val_field_origin,
         &escaping,
         &live_copies,
         &BTreeSet::new(),
         &BTreeSet::new(),
+        &empty_fp,
+        &empty_fe,
+        None,
     );
     assert!(
         mvs_cow.val_borrowed_extract.contains(&MirVal(3)),
@@ -749,15 +755,20 @@ fn validator_enforces_rmw_store_index_shared_parent_cow_guard() {
     let empty_s = BTreeSet::new();
     let empty_v = BTreeSet::new();
     let empty_m = BTreeMap::new();
+    let empty_fe = crate::flat_enum::FlatEnumRegistry::default();
     let mvs_cow = compute_mvs_cow_info(
         &f,
         &sigs,
+        &val_ty_names,
         &val_local_origin,
         &val_field_origin,
         &empty_s,
         &empty_v,
         &empty_s,
         &BTreeSet::new(),
+        &empty_s,
+        &empty_fe,
+        None,
     );
     let run = |kir: &str| {
         validate_fn_kir_soundness(
