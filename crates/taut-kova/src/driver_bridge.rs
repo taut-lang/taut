@@ -669,7 +669,7 @@ pub(crate) fn ensure_kova_taut_rt_bridge_objs() -> Result<Vec<PathBuf>, String> 
 }
 
 pub(crate) fn ensure_kova_taut_http_bridge_obj() -> Result<PathBuf, String> {
-    let cache_obj = env::temp_dir().join("kova_taut_http_bridge_v7.o");
+    let cache_obj = env::temp_dir().join("kova_taut_http_bridge_v8.o");
     if cache_obj.is_file() {
         return Ok(cache_obj);
     }
@@ -677,7 +677,8 @@ pub(crate) fn ensure_kova_taut_http_bridge_obj() -> Result<PathBuf, String> {
     let tmp_o = unique_temp_path("kova_http_bridge", "o");
     let mut full_c = String::with_capacity(taut_rt_src::HTTP_C_SRC.len() + 1024);
     full_c.push_str(
-        "#include <stdint.h>\n#include <stddef.h>\n#include <stdlib.h>\n#include <string.h>\n\
+        "#ifndef _POSIX_C_SOURCE\n#define _POSIX_C_SOURCE 200809L\n#endif\n\
+         #include <stdint.h>\n#include <stddef.h>\n#include <stdio.h>\n#include <stdlib.h>\n#include <string.h>\n\
          typedef struct { int64_t rc; int64_t tag; int64_t len; int64_t cap; uint64_t rc_mask; int64_t fields[]; } TautObj;\n\
          extern int64_t taut_text_new(int64_t ptr, int64_t len);\n\
          extern int64_t taut_bytes_new(int64_t cap);\n\

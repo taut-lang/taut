@@ -1028,6 +1028,8 @@ impl<'a> LlvmFnGen<'a> {
                         collect_loop_index_mutated_targets(body, &mut cand_vars, &mut cand_fields);
                         for v in cand_vars {
                             if !self.always_unique_vars.contains(&v)
+                                && !self.stack_array_allocas.contains_key(&v)
+                                && !self.stack_promoted_locals.contains(&v)
                                 && self.var_ptrs.contains_key(&v)
                                 && self.var_types.get(&v).is_some_and(|t| self.list_elem_ty(t).is_some())
                                 && expr_keeps_unique(cond, &v)

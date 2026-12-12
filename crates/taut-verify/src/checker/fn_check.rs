@@ -749,8 +749,18 @@ impl CheckerCtx {
                 );
                 if no_cow_diags.is_empty() {
                     self.no_cow_fns.insert(f.name.clone());
+                    let ob = format!("@mem.no_cow zero-CoW uniqueness proof for `{}`", f.name);
+                    let rule = taut_prove::proof_kernel::KernelRule::EqualSubst {
+                        lhs: "cow_sites".into(),
+                        rhs: "0".into(),
+                        template: format!("no_cow({}): cow_sites", f.name),
+                        substituted: format!("no_cow({}): 0", f.name),
+                    };
+                    if taut_prove::proof_kernel::verify_kernel_rule(&rule, None).is_ok() {
+                        self.record_farkas_audit(ob.clone(), rule);
+                    }
                     self.proofs.push(ProofRecord {
-                        obligation: format!("@mem.no_cow zero-CoW uniqueness proof for `{}`", f.name),
+                        obligation: ob,
                         tier: ProofTier::L0Fast,
                         span: f.span,
                     });
@@ -1058,8 +1068,18 @@ impl CheckerCtx {
                 );
                 if cf_diags.is_empty() {
                     self.checkfree_verified_fns.insert(f.name.clone());
+                    let ob = format!("@verify.checkfree zero-runtime-checks proof for `{}`", f.name);
+                    let rule = taut_prove::proof_kernel::KernelRule::EqualSubst {
+                        lhs: "unproved_checks".into(),
+                        rhs: "0".into(),
+                        template: format!("checkfree({}): unproved_checks", f.name),
+                        substituted: format!("checkfree({}): 0", f.name),
+                    };
+                    if taut_prove::proof_kernel::verify_kernel_rule(&rule, None).is_ok() {
+                        self.record_farkas_audit(ob.clone(), rule);
+                    }
                     self.proofs.push(ProofRecord {
-                        obligation: format!("@verify.checkfree zero-runtime-checks proof for `{}`", f.name),
+                        obligation: ob,
                         tier: ProofTier::L0Fast,
                         span: f.span,
                     });
