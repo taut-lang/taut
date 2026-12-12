@@ -113,6 +113,7 @@ pub fn emit_kir_from_mir(
                 ret_ty_name,
                 is_pure_readonly: false,
                 non_escaping_ro_param_mask: 0,
+                shell_non_escaping_ro_mask: 0,
             },
         );
     }
@@ -174,6 +175,8 @@ pub fn emit_kir_from_mir(
                 sig.ret = KirRet::Scalar(KirScalar::I64);
             }
         }
+        inferred_funcs.clear();
+        inferred_funcs.shrink_to_fit();
         inferred_funcs = funcs
             .iter()
             .map(|f| infer_func_types(f, &sigs, &layouts, opts.meta.as_ref()))
@@ -351,7 +354,7 @@ pub fn emit_kir_from_mir(
 
     for (f_idx, f) in funcs.iter().enumerate() {
         let sig = sigs[&f.name].clone();
-        if super::drop_ir::try_emit_list_pop_rec_fn(
+        if super::kir_bridge::try_emit_list_pop_rec_fn(
             f,
             &sig,
             &layouts,
@@ -366,7 +369,8 @@ pub fn emit_kir_from_mir(
             emitted_fns.push(sig.kir_name);
             continue;
         }
-        let (val_tys, local_tys, val_ty_names, local_ty_names) = inferred_funcs[f_idx].clone();
+        let (val_tys, local_tys, val_ty_names, local_ty_names) =
+            std::mem::take(&mut inferred_funcs[f_idx]);
         let const_str_only_meta_vals = collect_const_str_only_meta_vals(f);
         let mut const_text_vals: BTreeMap<MirVal, String> = BTreeMap::new();
         let mut val_field_origin: BTreeMap<MirVal, (MirVal, String)> = BTreeMap::new();
@@ -463,12 +467,16 @@ pub fn emit_kir_from_mir(
         let mut mvs_cow = compute_mvs_cow_info(
             f,
             &sigs,
+            &val_ty_names,
             &val_local_origin,
             &val_field_origin,
             &escaping_locals,
             &val_live_local_copy,
             &unique_local_records,
             &freeable_enum_plan.after_field_load,
+            &flat_pod_enabled,
+            &flat_enums,
+            opts.meta.as_ref(),
         );
         super::record_cow::apply_kova_move_out_loads(
             &mut mvs_cow,
@@ -709,7 +717,8 @@ pub fn emit_kir_from_mir(
             f, &val_local_origin, &val_field_origin, uses_taut_rt,
         );
         let field_store_reclaim_sites = compute_field_store_reclaim_sites(
-            f, &layouts, &sigs, &val_ty_names, &local_ty_names, &val_local_origin,
+            f, &layouts, &sigs, &val_tys, &val_ty_names, &local_ty_names, &val_local_origin,
+            &mvs_cow.val_borrowed_extract, &mvs_cow.param_borrowed_ro_locals,
             &mvs_cow.field_rmw_call_dsts, &mvs_cow.field_rmw_guarded_parent,
             &flat_pod_enabled, opts.meta.as_ref(), uses_taut_rt,
         );
@@ -746,79 +755,22 @@ pub fn emit_kir_from_mir(
             &inout_param_map,
             &perceus_plan.dead_move_zero_sites,
         );
-        let direct_slot_extract_vals: BTreeSet<MirVal> = f
-            .blocks
-            .iter()
-            .flat_map(|bb| bb.insts.iter())
-            .filter_map(|inst| match inst {
-                MirInst::LoadIndex { dst, .. } | MirInst::FieldLoad { dst, .. }
-                    if !mvs_cow.kova_move_out_loads.contains_key(dst) =>
-                {
-                    Some(*dst)
-                }
-                _ => None,
-            })
-            .collect();
-        let tracked_borrow_locals: BTreeSet<String> = exit_drops
-            .iter()
-            .filter_map(|(ln, k)| {
-                let is_rec = matches!(
-                    k,
-                    taut_mir::perceus::MirOwnKind::OwnedRecord(rn)
-                        if rn != super::drop_ir::FLAT_SHELL_DROP_KEY
-                );
-                if !is_rec {
-                    return None;
-                }
-                let has_non_move_out_slot_store = f.blocks.iter().any(|bb| {
-                    bb.insts.iter().any(|inst| {
-                        matches!(inst, MirInst::StoreLocal { name, val }
-                            if name == ln && direct_slot_extract_vals.contains(val))
-                    })
-                });
-                if !has_non_move_out_slot_store {
-                    return None;
-                }
-                let has_live_exit = f.blocks.iter().any(|bb| {
-                    matches!(bb.term, MirTerminator::Return(_))
-                        && exit_drop_liveness.is_live_at(bb.id, ln)
-                });
-                let has_live_overwrite = f.blocks.iter().any(|bb| {
-                    bb.insts.iter().enumerate().any(|(ii, inst)| {
-                        matches!(inst, MirInst::StoreLocal { name, .. } if name == ln)
-                            && exit_drop_liveness.overwrite_may_be_live(bb.id, ii)
-                    })
-                });
-                let has_rec_mut = f.blocks.iter().any(|bb| {
-                    bb.insts.iter().any(|inst| match inst {
-                        MirInst::MethodCall { dst, receiver, method, args, inout_slot, inout_field, .. } => {
-                            let mut hit = inout_slot.as_deref() == Some(ln.as_str())
-                                || inout_field.as_ref().is_some_and(|(s, _)| s == ln);
-                            if !hit {
-                                for_each_method_extra_inout_local(
-                                    f, *dst, *receiver, method, args, &sigs, &val_ty_names, &val_local_origin,
-                                    |_, s| {
-                                        if s == ln.as_str() {
-                                            hit = true;
-                                        }
-                                    },
-                                );
-                            }
-                            hit
-                        }
-                        MirInst::Call { dst, .. } => f
-                            .call_inout_writebacks
-                            .get(dst)
-                            .is_some_and(|ps| ps.iter().any(|(_, s)| s == ln)),
-                        MirInst::FieldStore { target, .. } => {
-                            val_local_origin.get(target).map(String::as_str) == Some(ln.as_str())
-                        }
-                        _ => false,
-                    })
-                });
-                (has_live_exit || has_live_overwrite || has_rec_mut).then(|| ln.clone())
-            })
-            .collect();
+        let (direct_slot_extract_vals, tracked_borrow_locals) =
+            super::borrow_release::compute_tracked_borrow_locals(
+                f,
+                &sigs,
+                &val_ty_names,
+                &local_ty_names,
+                &val_local_origin,
+                &mvs_cow,
+                &flat_pod_enabled,
+                &flat_pod_boxed_loads,
+                &borrowed_flat_loads,
+                &record_drop_graph,
+                &exit_drops,
+                &exit_drop_liveness,
+                opts.meta.as_ref(),
+            );
 
         let param_list: Vec<&str> = sig.params.iter().map(|s| s.kir_name()).collect();
         let ret_str = match sig.ret {
@@ -1136,7 +1088,7 @@ pub fn emit_kir_from_mir(
                                     raw,
                                     (nw + 1) * 8
                                 );
-                                let _ = writeln!(body_out, "    %fl1_{} = const.i64 1", dst.0);
+                                let _ = writeln!(body_out, "    %fl1_{} = const.i64 5", dst.0);
                                 let _ = writeln!(body_out, "    store {}, %fl1_{}, align 8", raw, dst.0);
                                 let _ = writeln!(body_out, "    %fl8_{} = const.i64 8", dst.0);
                                 let _ = writeln!(
@@ -1153,9 +1105,9 @@ pub fn emit_kir_from_mir(
             }
         }
 
-        let val_use_counts = super::drop_ir::compute_val_use_counts(f);
+        let val_use_counts = super::record_cow::compute_val_use_counts(f);
         let (fresh_temp_recs, fresh_temp_lists, fresh_temp_enums) =
-            super::drop_ir::compute_fresh_temp_vals(
+            super::record_cow::compute_fresh_temp_vals(
                 f,
                 &val_ty_names,
                 &val_local_origin,
@@ -1163,6 +1115,7 @@ pub fn emit_kir_from_mir(
                 &val_live_local_copy,
                 &mvs_cow,
                 &borrowed_flat_loads,
+                &flat_pod_boxed_loads,
                 &inline_pod_plan.inline_alloc_fields,
                 &agg_slots,
                 &stack_arrays,
@@ -1178,7 +1131,7 @@ pub fn emit_kir_from_mir(
             &agg_slots,
             uses_taut_rt,
         );
-        let unused_owned_block_params = super::drop_ir::compute_unused_owned_block_params(
+        let unused_owned_block_params = super::record_cow::compute_unused_owned_block_params(
             f,
             &val_tys,
             &val_ty_names,
@@ -1311,6 +1264,24 @@ pub fn emit_kir_from_mir(
             }
         }
 
+        let tb_release_plan = super::borrow_release::compute_tracked_borrow_early_releases(
+            f,
+            &chain_plan,
+            &sigs,
+            &val_tys,
+            &val_ty_names,
+            &val_local_origin,
+            &tracked_borrow_locals,
+            &exit_drops,
+            &exit_drop_liveness,
+            &perceus_plan.dead_move_zero_sites,
+            &mvs_cow,
+            &escaping_locals,
+            &inout_param_map,
+            &slot_regs,
+            uses_taut_rt,
+        );
+
         for chain in &chain_plan.chains {
             let head_blk = blk_by_id[&chain.head_bb];
             if first_bb_is_targeted || chain.head_bb != first_bb.id {
@@ -1442,6 +1413,24 @@ pub fn emit_kir_from_mir(
                             let _ = writeln!(body_out, "    call.void @kova_taut_free_words({})", freg);
                         }
                     }
+                }
+
+                if uses_taut_rt
+                    && let Some(tb_entry_locals) = tb_release_plan.at_block_entry.get(&bb.id)
+                {
+                    super::borrow_release::emit_early_release_tracked_borrows(
+                        &mut body_out,
+                        &mut next_tmp,
+                        &mut used_bcast,
+                        &mut extern_decls,
+                        &mut needed_rec_drop_helpers,
+                        &record_drop_graph,
+                        &slot_regs,
+                        &local_ty_names,
+                        &flat_pod_enabled,
+                        &exit_drops,
+                        tb_entry_locals,
+                    );
                 }
 
             for (ii, inst) in bb.insts.iter().enumerate() {
@@ -1731,12 +1720,12 @@ pub fn emit_kir_from_mir(
                             .is_some_and(|src| src != name && tracked_borrow_locals.contains(src))
                             && !perceus_plan.dead_move_zero_sites.contains(val);
                         let is_aliased_cow = uses_taut_rt
+                            && !mvs_cow.param_borrowed_ro_locals.contains(name)
                             && (((val_live_local_copy.contains(val) || is_unzeroed_tracked_copy)
                                 && val_local_origin.get(val).is_some_and(|src| src != name))
                                 || (mvs_cow.val_borrowed_extract.contains(val)
                                     && !flat_pod_boxed_loads.contains(val)
                                     && !name.starts_with("__mir_rmw_")
-                                    && !mvs_cow.param_borrowed_ro_locals.contains(name)
                                     && (mvs_cow.may_mutate_or_escape_locals.contains(name)
                                         || mvs_cow.fn_has_mutation
                                         || has_managed_record_drops)));
@@ -1748,6 +1737,7 @@ pub fn emit_kir_from_mir(
                                 let tn_opt = local_ty_names.get(name).or_else(|| val_ty_names.get(val)).map(String::as_str);
                                 emit_cow_rc_inc(&mut body_out, &mut extern_decls, &vreg, tn_opt, &flat_pod_enabled, opts.meta.as_ref());
                                 if !borrowed_flat_loads.contains(val)
+                                    && !flat_load_slots.contains_key(val)
                                     && !inline_pod_plan.inline_alloc_fields.contains_key(val)
                                     && (val_live_local_copy.contains(val)
                                         || is_unzeroed_tracked_copy
@@ -1800,6 +1790,7 @@ pub fn emit_kir_from_mir(
                                 let tn_opt = local_ty_names.get(name).or_else(|| val_ty_names.get(val)).map(String::as_str);
                                 emit_cow_rc_inc(&mut body_out, &mut extern_decls, &vreg, tn_opt, &flat_pod_enabled, opts.meta.as_ref());
                                 if !borrowed_flat_loads.contains(val)
+                                    && !flat_load_slots.contains_key(val)
                                     && !inline_pod_plan.inline_alloc_fields.contains_key(val)
                                     && (val_live_local_copy.contains(val)
                                         || is_unzeroed_tracked_copy
@@ -1928,6 +1919,7 @@ pub fn emit_kir_from_mir(
                             flat_load_slots: &flat_load_slots,
                             fresh_temp_recs: &fresh_temp_recs,
                             fresh_temp_enums: &fresh_temp_enums,
+                            dead_move_zero_sites: &perceus_plan.dead_move_zero_sites,
                             pinned_inout_handles: &pinned_inout_handles,
                             val_local_origin: &val_local_origin,
                             slot_regs: &slot_regs,
@@ -2041,6 +2033,24 @@ pub fn emit_kir_from_mir(
                         ));
                     }
                 }
+                if uses_taut_rt
+                    && !emitted_tail
+                    && let Some(tb_after_locals) = tb_release_plan.after_inst.get(&(bb.id, ii))
+                {
+                    super::borrow_release::emit_early_release_tracked_borrows(
+                        &mut body_out,
+                        &mut next_tmp,
+                        &mut used_bcast,
+                        &mut extern_decls,
+                        &mut needed_rec_drop_helpers,
+                        &record_drop_graph,
+                        &slot_regs,
+                        &local_ty_names,
+                        &flat_pod_enabled,
+                        &exit_drops,
+                        tb_after_locals,
+                    );
+                }
                 }
                 if emitted_tail {
                     break;
@@ -2121,6 +2131,7 @@ pub fn emit_kir_from_mir(
         }
         emitted_fns.push(sig.kir_name);
     }
+    drop(inferred_funcs);
 
     // Emit all referenced `cc(fast)` merged KIR runtime microkernels, pure-KIR recursive
     // record drop/freeze helpers, on-demand pure-KIR runtime bridge shims (Wave 6C De-C),
@@ -2131,23 +2142,26 @@ pub fn emit_kir_from_mir(
     microkernels.emit_definitions(&mut extern_decls, &mut body_out);
     super::kir_bridge::emit_needed_kir_bridge_helpers(&mut extern_decls, &mut body_out);
 
-    let mut kir_text = String::with_capacity(body_out.len() + 256);
-    let _ = writeln!(kir_text, "module \"{}\"", opts.module_name);
+    let mut header = String::with_capacity(4096);
+    let _ = writeln!(header, "module \"{}\"", opts.module_name);
     let has_rodata = !data_blobs.is_empty();
     for (dname, payload) in &data_blobs {
         let _ = writeln!(
-            kir_text,
+            header,
             "data @{} = \"{}\", align 8",
             dname,
             escape_kir_bytes(payload)
         );
     }
-    let mut extern_fns = Vec::new();
-    for (name, decl) in &extern_decls {
-        let _ = writeln!(kir_text, "{}", decl);
-        extern_fns.push(name.clone());
+    drop(data_blobs);
+    let mut extern_fns = Vec::with_capacity(extern_decls.len());
+    for (name, decl) in extern_decls {
+        let _ = writeln!(header, "{}", decl);
+        extern_fns.push(name);
     }
-    kir_text.push_str(&body_out);
+    body_out.insert_str(0, &header);
+    drop(header);
+    let kir_text = body_out;
 
     Ok(KirModuleOutput {
         kir_text,

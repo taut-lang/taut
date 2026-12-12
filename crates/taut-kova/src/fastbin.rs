@@ -116,7 +116,7 @@ pub fn resolve_pre_mir_fastbin_entry(
     let min_abi_env = env::var("TAUT_KOVA_MIN_ABI_VERSION").unwrap_or_default();
 
     let mut h = Sha256::new();
-    h.update(b"kova-pre-mir-fastbin-v1\0");
+    h.update(b"kova-pre-mir-fastbin-v2\0");
     h.update(taut_verify::program_full_hash(prog).as_bytes());
     h.update(b"\0");
     h.update((report.proofs.len() as u64).to_le_bytes());

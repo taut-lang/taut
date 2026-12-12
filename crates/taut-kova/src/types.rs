@@ -359,12 +359,21 @@ pub(crate) struct FnSig {
     /// Per-parameter bitmask: bit `i` is set iff non-`inout` pointer param `i` is provably
     /// never mutated, stored into any heap/inout slot, passed to an escaping arg, or returned.
     pub(crate) non_escaping_ro_param_mask: u64,
+    /// Per-parameter bitmask: bit `i` is set iff non-`inout` pointer param `i`'s own shell
+    /// handle never escapes or mutates, even if its loaded sub-fields escape (sub-fields are
+    /// independently `rc_inc`'d / `mark_rec_shared`'d by `val_borrowed_extract` on escape).
+    pub(crate) shell_non_escaping_ro_mask: u64,
 }
 
 impl FnSig {
     #[inline]
     pub(crate) fn param_is_non_escaping_ro(&self, idx: usize) -> bool {
         idx < 64 && ((self.non_escaping_ro_param_mask >> idx) & 1) != 0
+    }
+
+    #[inline]
+    pub(crate) fn param_is_shell_non_escaping_ro(&self, idx: usize) -> bool {
+        idx < 64 && ((self.shell_non_escaping_ro_mask >> idx) & 1) != 0
     }
 }
 

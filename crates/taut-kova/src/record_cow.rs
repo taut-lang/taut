@@ -1562,3 +1562,182 @@ pub(crate) fn emit_rmw_parent_cow_guard(
     }
 }
 
+/// Computes exact per-`MirVal` syntactic use counts across all instructions and terminators.
+pub(crate) fn compute_val_use_counts(f: &MirFunction) -> BTreeMap<MirVal, usize> {
+    let mut counts: BTreeMap<MirVal, usize> = BTreeMap::new();
+    for bb in &f.blocks {
+        for inst in &bb.insts {
+            super::ssa_opt::visit_inst_uses(inst, |v| {
+                *counts.entry(v).or_insert(0) += 1;
+            });
+        }
+        super::ssa_opt::visit_term_uses(&bb.term, |v| {
+            *counts.entry(v).or_insert(0) += 1;
+        });
+    }
+    counts
+}
+
+/// Identifies fresh single-use temporary `MirVal`s that are NEVER stored into a local slot and
+/// can be safely reclaimed immediately after a read-only call or flat-POD value-copy push:
+/// - `fresh_temp_recs`: `AllocRecord` (not stack-slotted) or `Call`/`MethodCall` returning a
+///   boxed heap record (whose runtime `ptr[-8] & 3 == 1` guard fails closed if ever shared).
+/// - `fresh_temp_lists`: `AllocList` (not stack-array) guaranteed to hold `rc == 1`.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn compute_fresh_temp_vals(
+    f: &MirFunction,
+    val_ty_names: &BTreeMap<MirVal, String>,
+    val_local_origin: &BTreeMap<MirVal, String>,
+    val_use_counts: &BTreeMap<MirVal, usize>,
+    val_live_local_copy: &BTreeSet<MirVal>,
+    mvs_cow: &crate::validate::MvsCowInfo,
+    borrowed_flat_loads: &BTreeSet<MirVal>,
+    flat_pod_boxed_loads: &BTreeSet<MirVal>,
+    inline_pod_fields: &BTreeMap<MirVal, Vec<MirVal>>,
+    agg_slots: &BTreeMap<MirVal, String>,
+    stack_arrays: &super::containers::StackArrayPlan,
+    layouts: &LayoutTables,
+    unboxed_scalar_records: &BTreeSet<String>,
+    uses_taut_rt: bool,
+) -> (BTreeSet<MirVal>, BTreeSet<MirVal>, BTreeSet<MirVal>) {
+    let mut recs = BTreeSet::new();
+    let mut lists = BTreeSet::new();
+    let mut enums = BTreeSet::new();
+    if !uses_taut_rt {
+        return (recs, lists, enums);
+    }
+    for bb in &f.blocks {
+        for inst in &bb.insts {
+            match inst {
+                MirInst::AllocRecord { dst, .. }
+                | MirInst::Call { dst, .. }
+                | MirInst::MethodCall { dst, .. }
+                | MirInst::LoadIndex { dst, .. } => {
+                    let is_flat_box = matches!(inst, MirInst::LoadIndex { .. });
+                    if (!is_flat_box || flat_pod_boxed_loads.contains(dst))
+                        && val_use_counts.get(dst).copied().unwrap_or(0) == 1
+                        && !val_local_origin.contains_key(dst)
+                        && !val_live_local_copy.contains(dst)
+                        && (is_flat_box || !mvs_cow.val_borrowed_extract.contains(dst))
+                        && !borrowed_flat_loads.contains(dst)
+                        && !inline_pod_fields.contains_key(dst)
+                        && !agg_slots.contains_key(dst)
+                    {
+                        let tn = val_ty_names.get(dst).map(String::as_str);
+                        if layouts.is_known_heap_record(tn, unboxed_scalar_records) {
+                            recs.insert(*dst);
+                        }
+                    }
+                }
+                MirInst::AllocEnum { dst, fields, .. } if !fields.is_empty() => {
+                    if val_use_counts.get(dst).copied().unwrap_or(0) == 1
+                        && !val_local_origin.contains_key(dst)
+                        && !val_live_local_copy.contains(dst)
+                        && !mvs_cow.val_borrowed_extract.contains(dst)
+                        && !agg_slots.contains_key(dst)
+                    {
+                        enums.insert(*dst);
+                    }
+                }
+                MirInst::AllocList { dst, .. } => {
+                    if val_use_counts.get(dst).copied().unwrap_or(0) == 1
+                        && !val_local_origin.contains_key(dst)
+                        && !val_live_local_copy.contains(dst)
+                        && !mvs_cow.val_borrowed_extract.contains(dst)
+                        && !stack_arrays.init_allocs.contains_key(dst)
+                    {
+                        lists.insert(*dst);
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    (recs, lists, enums)
+}
+
+/// Identifies unused (`!used_vals.contains(param.val)`) pointer `BlockParam`s (such as the
+/// discarded `?` unwrap merge value in `discard pop_expect(...)?`) whose EVERY incoming edge
+/// transfers exclusive ownership (`dead_move_zero_sites` or `fresh_temp_recs`).
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn compute_unused_owned_block_params(
+    f: &MirFunction,
+    val_tys: &BTreeMap<MirVal, KirScalar>,
+    val_ty_names: &BTreeMap<MirVal, String>,
+    val_live_local_copy: &BTreeSet<MirVal>,
+    mvs_cow: &crate::validate::MvsCowInfo,
+    perceus_plan: &taut_mir::perceus::MirPerceusPlan,
+    fresh_temp_recs: &BTreeSet<MirVal>,
+    record_drop_graph: &super::drop_ir::RecordDropGraph,
+    flat_pod_enabled: &BTreeSet<String>,
+    uses_taut_rt: bool,
+) -> BTreeMap<taut_mir::BlockId, Vec<(MirVal, String)>> {
+    let mut res: BTreeMap<taut_mir::BlockId, Vec<(MirVal, String)>> = BTreeMap::new();
+    if !uses_taut_rt || f.blocks.len() <= 1 {
+        return res;
+    }
+    let mut incoming: BTreeMap<(taut_mir::BlockId, usize), Vec<MirVal>> = BTreeMap::new();
+    for bb in &f.blocks {
+        match &bb.term {
+            taut_mir::MirTerminator::Jump { target, args } => {
+                for (pi, a) in args.iter().enumerate() {
+                    incoming.entry((*target, pi)).or_default().push(*a);
+                }
+            }
+            taut_mir::MirTerminator::Branch {
+                then_bb,
+                then_args,
+                else_bb,
+                else_args,
+                ..
+            } => {
+                for (pi, a) in then_args.iter().enumerate() {
+                    incoming.entry((*then_bb, pi)).or_default().push(*a);
+                }
+                for (pi, a) in else_args.iter().enumerate() {
+                    incoming.entry((*else_bb, pi)).or_default().push(*a);
+                }
+            }
+            _ => {}
+        }
+    }
+    for bb in f.blocks.iter().skip(1) {
+        for (pi, p) in bb.params.iter().enumerate() {
+            if mvs_cow.used_vals.contains(&p.val)
+                || val_tys.get(&p.val).copied() != Some(KirScalar::Ptr)
+            {
+                continue;
+            }
+            let Some(args) = incoming.get(&(bb.id, pi)) else {
+                continue;
+            };
+            if args.is_empty() {
+                continue;
+            }
+            let all_moved_owned = args.iter().all(|a| {
+                !val_live_local_copy.contains(a)
+                    && !mvs_cow.val_borrowed_extract.contains(a)
+                    && (perceus_plan.dead_move_zero_sites.contains(a)
+                        || fresh_temp_recs.contains(a))
+            });
+            if !all_moved_owned {
+                continue;
+            }
+            let tn = val_ty_names.get(&p.val).map(String::as_str);
+            let drop_key = if let Some(ek) = record_drop_graph.list_elem_rec_key(tn, flat_pod_enabled) {
+                Some(super::drop_ir::RecordDropGraph::list_drop_root_key(&ek))
+            } else if let Some(desc) = record_drop_graph.descriptor_for(tn) {
+                Some(desc.canonical_name.clone())
+            } else if record_drop_graph.is_flat_shell_record(tn) {
+                Some(super::drop_ir::FLAT_SHELL_DROP_KEY.to_string())
+            } else {
+                None
+            };
+            if let Some(dk) = drop_key {
+                res.entry(bb.id).or_default().push((p.val, dk));
+            }
+        }
+    }
+    res
+}
+

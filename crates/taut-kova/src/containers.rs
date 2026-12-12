@@ -46,6 +46,7 @@ pub(crate) struct ContainerEmitCtx<'a> {
     pub(crate) flat_load_slots: &'a BTreeMap<MirVal, (String, usize)>,
     pub(crate) fresh_temp_recs: &'a BTreeSet<MirVal>,
     pub(crate) fresh_temp_enums: &'a BTreeSet<MirVal>,
+    pub(crate) dead_move_zero_sites: &'a BTreeSet<MirVal>,
     pub(crate) pinned_inout_handles: &'a BTreeMap<String, String>,
     pub(crate) val_local_origin: &'a BTreeMap<MirVal, String>,
     pub(crate) slot_regs: &'a BTreeMap<String, (String, KirScalar)>,
@@ -159,6 +160,16 @@ pub(crate) fn emit_container_inst(ctx: &mut ContainerEmitCtx<'_>, inst: &MirInst
                         if uses_taut_rt && ctx.fresh_temp_recs.contains(ev) {
                             extern_decls.insert("kova_taut_free_words".to_string(), "extern fn @kova_taut_free_words(ptr<as0>) -> () cc(c)".to_string());
                             let _ = writeln!(body_out, "    call.void @kova_taut_free_words({})", evp);
+                        } else if uses_taut_rt && ctx.dead_move_zero_sites.contains(ev) {
+                            needed_rec_drop_helpers.insert(super::drop_ir::FLAT_SHELL_DROP_KEY.to_string());
+                            *used_bcast = true;
+                            let z = next_tmp("fpz");
+                            let np = next_tmp("fpnp");
+                            let _ = writeln!(
+                                body_out,
+                                "    {} = const.i64 0\n    store %bcast, {}, align 8\n    {} = load.ptr<as0> %bcast, align 8\n    call.void @__kova_drop_flat_shell({}, {}, {})",
+                                z, z, np, evp, np, z
+                            );
                         }
                         cur = nxt;
                     }
@@ -720,6 +731,18 @@ pub(crate) fn emit_container_inst(ctx: &mut ContainerEmitCtx<'_>, inst: &MirInst
                             "extern fn @kova_taut_mark_rec_slot_owned_rmw(ptr<as0>) -> () cc(c)".to_string(),
                         );
                         let _ = writeln!(body_out, "    call.void @kova_taut_mark_rec_slot_owned_rmw({})", reg_name(*val));
+                    } else if is_known_list_ty_name(target_tn)
+                        && layouts.is_known_heap_record(vtn, ctx.unboxed_scalar_records)
+                    {
+                        extern_decls.insert(
+                            "kova_taut_mark_rec_slot_owned_list".to_string(),
+                            "extern fn @kova_taut_mark_rec_slot_owned_list(ptr<as0>, i64, ptr<as0>) -> () cc(c)".to_string(),
+                        );
+                        let _ = writeln!(
+                            body_out,
+                            "    call.void @kova_taut_mark_rec_slot_owned_list({}, {}, {})",
+                            cur_p, ireg, reg_name(*val)
+                        );
                     } else {
                         emit_mark_record_slot_owned(body_out, extern_decls, &mut next_tmp, &reg_name(*val), vtn, layouts, ctx.unboxed_scalar_records, &flat_pod_enabled, opts.meta.as_ref(), uses_taut_rt);
                     }
@@ -813,6 +836,16 @@ pub(crate) fn emit_container_inst(ctx: &mut ContainerEmitCtx<'_>, inst: &MirInst
                         if uses_taut_rt && ctx.fresh_temp_recs.contains(val) {
                             extern_decls.insert("kova_taut_free_words".to_string(), "extern fn @kova_taut_free_words(ptr<as0>) -> () cc(c)".to_string());
                             let _ = writeln!(body_out, "    call.void @kova_taut_free_words({})", vreg);
+                        } else if uses_taut_rt && ctx.dead_move_zero_sites.contains(val) {
+                            needed_rec_drop_helpers.insert(super::drop_ir::FLAT_SHELL_DROP_KEY.to_string());
+                            *used_bcast = true;
+                            let z = next_tmp("fpz");
+                            let np = next_tmp("fpnp");
+                            let _ = writeln!(
+                                body_out,
+                                "    {} = const.i64 0\n    store %bcast, {}, align 8\n    {} = load.ptr<as0> %bcast, align 8\n    call.void @__kova_drop_flat_shell({}, {}, {})",
+                                z, z, np, vreg, np, z
+                            );
                         }
                     }
                 } else {
@@ -882,6 +915,16 @@ pub(crate) fn emit_container_inst(ctx: &mut ContainerEmitCtx<'_>, inst: &MirInst
                     if uses_taut_rt && ctx.fresh_temp_recs.contains(val) {
                         extern_decls.insert("kova_taut_free_words".to_string(), "extern fn @kova_taut_free_words(ptr<as0>) -> () cc(c)".to_string());
                         let _ = writeln!(body_out, "    call.void @kova_taut_free_words({})", vreg);
+                    } else if uses_taut_rt && ctx.dead_move_zero_sites.contains(val) {
+                        needed_rec_drop_helpers.insert(super::drop_ir::FLAT_SHELL_DROP_KEY.to_string());
+                        *used_bcast = true;
+                        let z = next_tmp("fpz");
+                        let np = next_tmp("fpnp");
+                        let _ = writeln!(
+                            body_out,
+                            "    {} = const.i64 0\n    store %bcast, {}, align 8\n    {} = load.ptr<as0> %bcast, align 8\n    call.void @__kova_drop_flat_shell({}, {}, {})",
+                            z, z, np, vreg, np, z
+                        );
                     }
                 }
             } else if let Some(fe_kind) = flat_enums.lookup_list_elem(target_tn).cloned() {
@@ -938,8 +981,10 @@ pub(crate) fn emit_container_inst(ctx: &mut ContainerEmitCtx<'_>, inst: &MirInst
                     if matches!(parent_guard, Some(None))
                         && let Some(ek) = record_drop_graph.list_elem_rec_key(target_tn, flat_pod_enabled)
                     {
-                        if let Some(desc) = record_drop_graph.descriptors.get(&ek) {
-                            needed_rec_drop_helpers.insert(ek);
+                        if let Some(dk) = record_drop_graph.elem_drop_descriptor_key(&ek)
+                            && let Some(desc) = record_drop_graph.descriptors.get(dk)
+                        {
+                            needed_rec_drop_helpers.insert(dk.to_string());
                             drop_rec_helper = Some(desc.helper_name.clone());
                         }
                     }

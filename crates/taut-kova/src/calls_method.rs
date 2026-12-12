@@ -598,9 +598,47 @@ pub(crate) fn emit_method_call(ctx: &mut CallEmitCtx<'_>, inst: &MirInst) -> Res
                         } else if method == "pop" && args.is_empty() {
                             let upd = next_tmp("popr");
                             if !mvs_cow.used_vals.contains(dst) {
-                                // `discard xs.pop()` fast path: shrink length directly without loading element!
-                                let mk = microkernels.require("__kova_mk_list_pop_shrink");
-                                let _ = writeln!(body_out, "    {} = call.ptr<as0> @{}({})", upd, mk, rreg);
+                                // `discard xs.pop()` fast path: drop popped boxed-rec/COW tail
+                                // element when unique so discarded pops never leak heap items!
+                                let pop_recv_tn = val_ty_names
+                                    .get(receiver)
+                                    .or_else(|| inout_slot.as_ref().and_then(|s| local_ty_names.get(s)))
+                                    .map(String::as_str);
+                                if uses_taut_rt
+                                    && let Some(elem_key) =
+                                        record_drop_graph.list_elem_rec_key(pop_recv_tn, flat_pod_enabled)
+                                {
+                                    needed_rec_drop_helpers.insert(
+                                        super::drop_ir::RecordDropGraph::pop_drop_list_root_key(&elem_key),
+                                    );
+                                    let phelper =
+                                        super::drop_ir::RecordDropGraph::pop_drop_list_helper_name(&elem_key);
+                                    let _ = writeln!(body_out, "    {} = call.ptr<as0> @{}({})", upd, phelper, rreg);
+                                } else if uses_taut_rt
+                                    && pop_recv_tn
+                                        .and_then(|t| extract_generic_arg(t, "List", 0))
+                                        .is_some_and(|e| {
+                                            super::validate::is_cow_rc_ty(
+                                                Some(e.trim()),
+                                                flat_pod_enabled,
+                                                opts.meta.as_ref(),
+                                            )
+                                        })
+                                {
+                                    extern_decls.insert(
+                                        "kova_taut_list_pop_shrink_cow".to_string(),
+                                        "extern fn @kova_taut_list_pop_shrink_cow(ptr<as0>) -> (ptr<as0>) cc(c)"
+                                            .to_string(),
+                                    );
+                                    let _ = writeln!(
+                                        body_out,
+                                        "    {} = call.ptr<as0> @kova_taut_list_pop_shrink_cow({})",
+                                        upd, rreg
+                                    );
+                                } else {
+                                    let mk = microkernels.require("__kova_mk_list_pop_shrink");
+                                    let _ = writeln!(body_out, "    {} = call.ptr<as0> @{}({})", upd, mk, rreg);
+                                }
                                 let _ = writeln!(body_out, "    {} = const.i64 0", reg_name(*dst));
                             } else {
                                 extern_decls.insert(
@@ -692,10 +730,48 @@ pub(crate) fn emit_method_call(ctx: &mut CallEmitCtx<'_>, inst: &MirInst) -> Res
                                 && !mvs_cow.used_vals.contains(dst)
                             {
                                 // `discard xs.pop()` / `discard self.keys.pop()` fast path:
-                                // bypass `Option` wrapper and call inline `@__kova_mk_list_pop_shrink` directly!
+                                // bypass `Option` wrapper while dropping popped boxed-record or
+                                // COW elements when `xs` is uniquely owned (`rc == 1`).
                                 let upd = next_tmp("popr");
-                                let mk = microkernels.require("__kova_mk_list_pop_shrink");
-                                let _ = writeln!(body_out, "    {} = call.ptr<as0> @{}({})", upd, mk, rreg);
+                                let pop_recv_tn = recv_tn.or_else(|| {
+                                    inout_slot
+                                        .as_ref()
+                                        .and_then(|s| local_ty_names.get(s))
+                                        .map(String::as_str)
+                                });
+                                if let Some(elem_key) =
+                                    record_drop_graph.list_elem_rec_key(pop_recv_tn, flat_pod_enabled)
+                                {
+                                    needed_rec_drop_helpers.insert(
+                                        super::drop_ir::RecordDropGraph::pop_drop_list_root_key(&elem_key),
+                                    );
+                                    let phelper =
+                                        super::drop_ir::RecordDropGraph::pop_drop_list_helper_name(&elem_key);
+                                    let _ = writeln!(body_out, "    {} = call.ptr<as0> @{}({})", upd, phelper, rreg);
+                                } else if pop_recv_tn
+                                    .and_then(|t| extract_generic_arg(t, "List", 0))
+                                    .is_some_and(|e| {
+                                        super::validate::is_cow_rc_ty(
+                                            Some(e.trim()),
+                                            flat_pod_enabled,
+                                            opts.meta.as_ref(),
+                                        )
+                                    })
+                                {
+                                    extern_decls.insert(
+                                        "kova_taut_list_pop_shrink_cow".to_string(),
+                                        "extern fn @kova_taut_list_pop_shrink_cow(ptr<as0>) -> (ptr<as0>) cc(c)"
+                                            .to_string(),
+                                    );
+                                    let _ = writeln!(
+                                        body_out,
+                                        "    {} = call.ptr<as0> @kova_taut_list_pop_shrink_cow({})",
+                                        upd, rreg
+                                    );
+                                } else {
+                                    let mk = microkernels.require("__kova_mk_list_pop_shrink");
+                                    let _ = writeln!(body_out, "    {} = call.ptr<as0> @{}({})", upd, mk, rreg);
+                                }
                                 updated_recv = Some(upd);
                                 let _ = writeln!(body_out, "    {} = const.i64 0", reg_name(*dst));
                                 emitted_tys.insert(*dst, KirScalar::I64);
@@ -863,7 +939,13 @@ pub(crate) fn emit_method_call(ctx: &mut CallEmitCtx<'_>, inst: &MirInst) -> Res
                                         || mvs_cow.val_borrowed_extract.contains(receiver))
                                 {
                                     emit_cow_rc_inc(&mut body_out, &mut extern_decls, &rco, recv_tn, flat_pod_enabled, opts.meta.as_ref());
-                                    if !borrowed_flat_loads.contains(receiver)
+                                    let recv_shell_ro = super::reclaim::method_arg_is_shell_non_escaping_ro(
+                                        msig, 0, *receiver, *receiver, args, inout_slot.as_deref(),
+                                        inout_field.as_ref().map(|(s, f)| (s.as_str(), f.as_str())),
+                                        &wb_map, val_local_origin, val_field_origin,
+                                    );
+                                    if !recv_shell_ro
+                                        && !borrowed_flat_loads.contains(receiver)
                                         && !inline_pod_fields.contains_key(receiver)
                                     {
                                         emit_mark_record_shared(&mut body_out, &mut extern_decls, &rco, recv_tn, layouts, unboxed_scalar_records, uses_taut_rt);
@@ -1039,7 +1121,12 @@ pub(crate) fn emit_method_call(ctx: &mut CallEmitCtx<'_>, inst: &MirInst) -> Res
                                         flat_pod_enabled,
                                         opts.meta.as_ref(),
                                     );
-                                    if !borrowed_flat_loads.contains(a)
+                                    let arg_shell_ro = super::reclaim::method_arg_is_shell_non_escaping_ro(
+                                        msig, pidx, *a, *receiver, args, inout_slot.as_deref(), io_f,
+                                        &wb_map, val_local_origin, val_field_origin,
+                                    );
+                                    if !arg_shell_ro
+                                        && !borrowed_flat_loads.contains(a)
                                         && !inline_pod_fields.contains_key(a)
                                     {
                                         emit_mark_record_shared(
@@ -1095,17 +1182,38 @@ pub(crate) fn emit_method_call(ctx: &mut CallEmitCtx<'_>, inst: &MirInst) -> Res
                                             &msig.ret_ty_name,
                                             &reg_name(*dst),
                                         );
+                                    } else if uses_taut_rt
+                                        && s == KirScalar::Ptr
+                                        && !mvs_cow.used_vals.contains(dst)
+                                        && layouts.is_known_heap_record(
+                                            Some(&msig.ret_ty_name),
+                                            unboxed_scalar_records,
+                                        )
+                                    {
+                                        super::kir_bridge::emit_drop_discarded_rec_return(
+                                            &mut body_out,
+                                            &mut next_tmp,
+                                            &mut split_counter,
+                                            bb.id.0,
+                                            &mut used_bcast,
+                                            needed_rec_drop_helpers,
+                                            record_drop_graph,
+                                            &msig.ret_ty_name,
+                                            &reg_name(*dst),
+                                        );
                                     }
                                 }
                             }
                             if uses_taut_rt {
-                                let recv_ro = inout_slot.is_none()
+                                let recv_can = inout_slot.is_none()
                                     && inout_field.is_none()
-                                    && !msig.inout_indices.contains(&0)
-                                    && (is_non_escaping_readonly_sig(msig) || msig.param_is_non_escaping_ro(0));
-                                if recv_ro {
-                                    let is_tr = ctx.fresh_temp_recs.contains(receiver);
-                                    let is_tl = ctx.fresh_temp_lists.contains(receiver);
+                                    && !msig.inout_indices.contains(&0);
+                                if recv_can {
+                                    let full_ro = is_non_escaping_readonly_sig(msig)
+                                        || msig.param_is_non_escaping_ro(0);
+                                    let is_tr = ctx.fresh_temp_recs.contains(receiver)
+                                        && (full_ro || msig.param_is_shell_non_escaping_ro(0));
+                                    let is_tl = ctx.fresh_temp_lists.contains(receiver) && full_ro;
                                     if is_tr || is_tl {
                                         super::drop_ir::emit_drop_dead_ro_temp_val(
                                             &mut body_out, &mut next_tmp, &mut used_bcast, &mut extern_decls,
@@ -1115,11 +1223,12 @@ pub(crate) fn emit_method_call(ctx: &mut CallEmitCtx<'_>, inst: &MirInst) -> Res
                                     }
                                 }
                                 for (ai, a) in args.iter().enumerate() {
-                                    if !msig.inout_indices.contains(&(1 + ai))
-                                        && (is_non_escaping_readonly_sig(msig) || msig.param_is_non_escaping_ro(1 + ai))
-                                    {
-                                        let is_tr = ctx.fresh_temp_recs.contains(a);
-                                        let is_tl = ctx.fresh_temp_lists.contains(a);
+                                    if !msig.inout_indices.contains(&(1 + ai)) {
+                                        let full_ro = is_non_escaping_readonly_sig(msig)
+                                            || msig.param_is_non_escaping_ro(1 + ai);
+                                        let is_tr = ctx.fresh_temp_recs.contains(a)
+                                            && (full_ro || msig.param_is_shell_non_escaping_ro(1 + ai));
+                                        let is_tl = ctx.fresh_temp_lists.contains(a) && full_ro;
                                         if is_tr || is_tl {
                                             super::drop_ir::emit_drop_dead_ro_temp_val(
                                                 &mut body_out, &mut next_tmp, &mut used_bcast, &mut extern_decls,

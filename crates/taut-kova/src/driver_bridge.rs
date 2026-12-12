@@ -345,11 +345,36 @@ pub fn build_test_harness_with_kova(
     test_fns: &[String],
     opts: &KovaBuildOptions,
 ) -> Result<KovaBuildArtifact, String> {
+    build_owned_test_harness_with_kova(mir.clone(), out_path, test_fns, opts.clone())
+}
+
+/// Owned variant of `build_test_harness_with_kova`: drops `MirProgram` right after KIR emission,
+/// drops `kir_text` right after compact `.kbc` encoding, and uses ABI 710 `kova_compile_kbc_mem`
+/// (zero temp `.kbc` file) when available so workspace/recursive `taut test --backend kova` runs
+/// stay low-RSS across packages.
+pub fn build_owned_test_harness_with_kova(
+    mir: MirProgram,
+    out_path: &Path,
+    test_fns: &[String],
+    mut opts: KovaBuildOptions,
+) -> Result<KovaBuildArtifact, String> {
     let kova_bin = find_kova_binary().ok();
     let target = map_target_to_kova(opts.target_spec.as_deref(), out_path)?;
+    let pkg_map = opts.pkg_map.take();
+    let mut kir_fn_to_pkg: std::collections::BTreeMap<String, u32> = std::collections::BTreeMap::new();
+    let pkg_buckets: std::collections::BTreeMap<u32, String> = if let Some(pm) = pkg_map {
+        for f in &mir.functions {
+            let ksym = super::types::kir_fn_symbol_name(&f.name, true, opts.meta.as_ref());
+            let pid = pm.fn_packages.get(&f.name).copied().unwrap_or(0);
+            kir_fn_to_pkg.insert(ksym, pid);
+        }
+        pm.pkg_buckets
+    } else {
+        std::collections::BTreeMap::new()
+    };
     let t_kir = Instant::now();
     let kir = emit_kir_from_mir(
-        mir,
+        &mir,
         &KirEmitOptions {
             module_name: opts.module_name.clone(),
             checked_overflow: opts.checked_overflow,
@@ -361,88 +386,110 @@ pub fn build_test_harness_with_kova(
             target_is_x86_64: target.kova_name.starts_with("x86_64"),
         },
     )?;
+    drop(mir);
     let kir_emit_ms = t_kir.elapsed().as_secs_f64() * 1000.0;
-
-    let wire_path = match encode_kir_text_to_kbc(&kir.kir_text) {
-        Ok(b) => {
-            let p = unique_temp_path(&opts.module_name, "test.kbc");
-            fs::write(&p, &b).map_err(|e| format!("failed to write temp test KBC: {e}"))?;
-            p
-        }
-        Err(_) => {
-            let p = unique_temp_path(&opts.module_name, "test.kir");
-            fs::write(&p, &kir.kir_text)
-                .map_err(|e| format!("failed to write temp test KIR: {e}"))?;
-            p
-        }
+    let uses_http = kir.kir_text.contains("taut_sys_http");
+    let kir_bytes = kir.kir_text.len();
+    let emitted_fns_len = kir.emitted_fns.len();
+    let nsw_ops = kir.nsw_ops;
+    let ovf_ops = kir.ovf_ops;
+    let tailcalls = kir.tailcalls;
+    let test_syms: Vec<String> = test_fns
+        .iter()
+        .map(|n| super::types::kir_fn_symbol_name(n, false, opts.meta.as_ref()))
+        .collect();
+    let (meta_c_sources, meta_link_libs, meta_link_frameworks) = match opts.meta.take() {
+        Some(m) => (m.c_sources, m.link_libs, m.link_frameworks),
+        None => (Vec::new(), Vec::new(), Vec::new()),
     };
 
-    let tmp_obj = unique_temp_path(&opts.module_name, target.obj_ext);
+    let distinct_user_pkgs: usize = if kir_fn_to_pkg.is_empty() {
+        1
+    } else {
+        kir.emitted_fns
+            .iter()
+            .map(|ksym| kir_fn_to_pkg.get(ksym).copied().unwrap_or(0))
+            .collect::<std::collections::BTreeSet<u32>>()
+            .len()
+    };
+    let no_split = std::env::var("TAUT_KOVA_NO_SPLIT").as_deref() == Ok("1");
+    let no_cache = std::env::var("TAUT_NO_CACHE").as_deref() == Ok("1");
+    let sanitize_env = std::env::var("TAUT_SANITIZE").unwrap_or_default();
+    let can_split = distinct_user_pkgs >= 2 && !target.is_wasm && !no_split;
+    let kir_text = kir.kir_text;
+    drop(kir.emitted_fns);
+    drop(kir.extern_fns);
+
     let t_kova = Instant::now();
-    let in_proc = try_compile_file_ex_in_process(
-        kova_bin.as_deref(),
-        &wire_path,
-        target.kova_name,
-        &opts.opt_level,
-        false,
-        None,
-        &tmp_obj,
-    );
-    let comp_res: Result<(), String> = match in_proc {
-        Some(Ok(_)) => Ok(()),
-        Some(Err(e)) => Err(e),
-        None => {
-            let bin = match &kova_bin {
-                Some(b) => b.clone(),
-                None => find_kova_binary()?,
-            };
-            let mut cmd = Command::new(&bin);
-            cmd.arg("compile")
-                .arg(&wire_path)
-                .arg(target.kova_name)
-                .arg(&tmp_obj);
-            if let Some(flag) = kova_opt_flag(&opts.opt_level) {
-                cmd.arg(flag);
+    let mut cache_hits = 0usize;
+    let mut cache_total = 1usize;
+    let compiled_objs: Vec<(PathBuf, bool)> = if can_split {
+        let kova_fp = super::driver::kova_bin_fingerprint(kova_bin.as_deref());
+        match super::driver::compile_split_kir_units_to_objs(
+            kir_text,
+            &opts.module_name,
+            &kir_fn_to_pkg,
+            &pkg_buckets,
+            0,
+            kova_bin.as_deref(),
+            &target,
+            &opts.opt_level,
+            false,
+            opts.build_cache_dir.as_deref(),
+            no_cache,
+            &kova_fp,
+            &sanitize_env,
+        )? {
+            super::driver::SplitCompileOutcome::Compiled { objs, hits, total } => {
+                cache_hits = hits;
+                cache_total = total;
+                objs
             }
-            let out = cmd
-                .output()
-                .map_err(|e| format!("failed to execute `{}`: {e}", bin.display()))?;
-            if out.status.success() {
-                Ok(())
-            } else {
-                Err(format!(
-                    "`kova compile` failed:\n{}\n{}",
-                    String::from_utf8_lossy(&out.stdout),
-                    String::from_utf8_lossy(&out.stderr)
-                ))
+            super::driver::SplitCompileOutcome::FallbackSingle(kir_text) => {
+                vec![(
+                    compile_single_test_kir_to_obj(
+                        kir_text,
+                        &opts.module_name,
+                        &opts.opt_level,
+                        kova_bin.as_deref(),
+                        &target,
+                    )?,
+                    true,
+                )]
             }
         }
+    } else {
+        vec![(
+            compile_single_test_kir_to_obj(
+                kir_text,
+                &opts.module_name,
+                &opts.opt_level,
+                kova_bin.as_deref(),
+                &target,
+            )?,
+            true,
+        )]
     };
+    drop(kir_fn_to_pkg);
+    drop(pkg_buckets);
     let kova_compile_ms = t_kova.elapsed().as_secs_f64() * 1000.0;
-    let _ = fs::remove_file(&wire_path);
-    if let Err(e) = comp_res {
-        let _ = fs::remove_file(&tmp_obj);
-        return Err(e);
-    }
 
     let t_link = Instant::now();
     let (rt_objs, use_pure_taut_pal) = ensure_kova_taut_rt_bridge_objs()?;
-    let uses_http = kir.kir_text.contains("taut_sys_http");
     let http_obj = if uses_http && !use_pure_taut_pal {
         Some(ensure_kova_taut_http_bridge_obj()?)
     } else {
         None
     };
-    let test_syms: Vec<String> = test_fns
-        .iter()
-        .map(|n| super::types::kir_fn_symbol_name(n, false, opts.meta.as_ref()))
-        .collect();
     let harness_c = unique_temp_path(&opts.module_name, "test_harness.c");
     fs::write(&harness_c, build_c_test_harness(&test_syms))
         .map_err(|e| format!("failed to write Kova test harness C: {e}"))?;
 
     let mut cc_cmd = Command::new(host_c_compiler());
-    cc_cmd.arg("-O2").arg(&tmp_obj);
+    cc_cmd.arg("-O2");
+    for (obj, _) in &compiled_objs {
+        cc_cmd.arg(obj);
+    }
     for robj in &rt_objs {
         cc_cmd.arg(robj);
     }
@@ -450,17 +497,15 @@ pub fn build_test_harness_with_kova(
         cc_cmd.arg(hobj);
     }
     cc_cmd.arg(&harness_c);
-    if let Some(meta) = &opts.meta {
-        for csrc in &meta.c_sources {
-            cc_cmd.arg(csrc);
-        }
-        for lib in &meta.link_libs {
-            cc_cmd.arg(format!("-l{}", lib));
-        }
-        if cfg!(target_os = "macos") {
-            for fw in &meta.link_frameworks {
-                cc_cmd.arg("-framework").arg(fw);
-            }
+    for csrc in &meta_c_sources {
+        cc_cmd.arg(csrc);
+    }
+    for lib in &meta_link_libs {
+        cc_cmd.arg(format!("-l{}", lib));
+    }
+    if cfg!(target_os = "macos") {
+        for fw in &meta_link_frameworks {
+            cc_cmd.arg("-framework").arg(fw);
         }
     }
     if uses_http && !use_pure_taut_pal && !cfg!(windows) {
@@ -486,7 +531,11 @@ pub fn build_test_harness_with_kova(
         .output()
         .map_err(|e| format!("failed to invoke `{}` for Kova test harness: {e}", host_c_compiler()))?;
     let link_ms = t_link.elapsed().as_secs_f64() * 1000.0;
-    let _ = fs::remove_file(&tmp_obj);
+    for (obj, is_tmp) in &compiled_objs {
+        if *is_tmp {
+            let _ = fs::remove_file(obj);
+        }
+    }
     let _ = fs::remove_file(&harness_c);
     if !status.status.success() {
         return Err(format!(
@@ -500,11 +549,11 @@ pub fn build_test_harness_with_kova(
         output_path: out_path.display().to_string(),
         target_name: target.display_name.to_string(),
         binary_bytes,
-        kir_bytes: kir.kir_text.len(),
-        emitted_fns: kir.emitted_fns.len(),
-        nsw_ops: kir.nsw_ops,
-        ovf_ops: kir.ovf_ops,
-        tailcalls: kir.tailcalls,
+        kir_bytes,
+        emitted_fns: emitted_fns_len,
+        nsw_ops,
+        ovf_ops,
+        tailcalls,
         kir_emit_ms,
         tv_ms: 0.0,
         tv_proved: 0,
@@ -512,9 +561,142 @@ pub fn build_test_harness_with_kova(
         kova_compile_ms,
         link_ms,
         cache_hit: false,
-        cache_hits: 0,
-        cache_total: 1,
+        cache_hits,
+        cache_total,
     })
+}
+
+fn compile_single_test_kir_to_obj(
+    kir_text: String,
+    module_name: &str,
+    opt_level: &str,
+    kova_bin: Option<&Path>,
+    target: &super::driver::KovaTarget,
+) -> Result<PathBuf, String> {
+    let tmp_obj = unique_temp_path(module_name, target.obj_ext);
+    let comp_res: Result<(), String> = match encode_kir_text_to_kbc(&kir_text) {
+        Ok(kbc_bytes) => {
+            drop(kir_text);
+            let mem_res = super::ffi_bridge::try_compile_kbc_mem_in_process(
+                kova_bin,
+                &kbc_bytes,
+                target.kova_name,
+                opt_level,
+                false,
+                None,
+            );
+            match mem_res {
+                Some(Ok(obj_bytes)) => {
+                    drop(kbc_bytes);
+                    let wr = fs::write(&tmp_obj, &obj_bytes)
+                        .map_err(|e| format!("failed to write in-memory test object: {e}"));
+                    drop(obj_bytes);
+                    wr
+                }
+                Some(Err(e)) => {
+                    drop(kbc_bytes);
+                    Err(e)
+                }
+                None => {
+                    let wire_path = unique_temp_path(module_name, "test.kbc");
+                    fs::write(&wire_path, &kbc_bytes)
+                        .map_err(|e| format!("failed to write temp test KBC: {e}"))?;
+                    drop(kbc_bytes);
+                    let r = match try_compile_file_ex_in_process(
+                        kova_bin,
+                        &wire_path,
+                        target.kova_name,
+                        opt_level,
+                        false,
+                        None,
+                        &tmp_obj,
+                    ) {
+                        Some(Ok(_)) => Ok(()),
+                        Some(Err(e)) => Err(e),
+                        None => {
+                            let bin = match kova_bin {
+                                Some(b) => b.to_path_buf(),
+                                None => find_kova_binary()?,
+                            };
+                            let mut cmd = Command::new(&bin);
+                            cmd.arg("compile")
+                                .arg(&wire_path)
+                                .arg(target.kova_name)
+                                .arg(&tmp_obj);
+                            if let Some(flag) = kova_opt_flag(opt_level) {
+                                cmd.arg(flag);
+                            }
+                            let out = cmd
+                                .output()
+                                .map_err(|e| format!("failed to execute `{}`: {e}", bin.display()))?;
+                            if out.status.success() {
+                                Ok(())
+                            } else {
+                                Err(format!(
+                                    "`kova compile` failed:\n{}\n{}",
+                                    String::from_utf8_lossy(&out.stdout),
+                                    String::from_utf8_lossy(&out.stderr)
+                                ))
+                            }
+                        }
+                    };
+                    let _ = fs::remove_file(&wire_path);
+                    r
+                }
+            }
+        }
+        Err(_) => {
+            let wire_path = unique_temp_path(module_name, "test.kir");
+            fs::write(&wire_path, &kir_text)
+                .map_err(|e| format!("failed to write temp test KIR: {e}"))?;
+            drop(kir_text);
+            let r = match try_compile_file_ex_in_process(
+                kova_bin,
+                &wire_path,
+                target.kova_name,
+                opt_level,
+                false,
+                None,
+                &tmp_obj,
+            ) {
+                Some(Ok(_)) => Ok(()),
+                Some(Err(e)) => Err(e),
+                None => {
+                    let bin = match kova_bin {
+                        Some(b) => b.to_path_buf(),
+                        None => find_kova_binary()?,
+                    };
+                    let mut cmd = Command::new(&bin);
+                    cmd.arg("compile")
+                        .arg(&wire_path)
+                        .arg(target.kova_name)
+                        .arg(&tmp_obj);
+                    if let Some(flag) = kova_opt_flag(opt_level) {
+                        cmd.arg(flag);
+                    }
+                    let out = cmd
+                        .output()
+                        .map_err(|e| format!("failed to execute `{}`: {e}", bin.display()))?;
+                    if out.status.success() {
+                        Ok(())
+                    } else {
+                        Err(format!(
+                            "`kova compile` failed:\n{}\n{}",
+                            String::from_utf8_lossy(&out.stdout),
+                            String::from_utf8_lossy(&out.stderr)
+                        ))
+                    }
+                }
+            };
+            let _ = fs::remove_file(&wire_path);
+            r
+        }
+    };
+    if let Err(e) = comp_res {
+        let _ = fs::remove_file(&tmp_obj);
+        return Err(e);
+    }
+    Ok(tmp_obj)
 }
 
 fn compile_cached_pure_taut_ir_obj(tag: &str, ir_src: &str) -> Result<Option<PathBuf>, String> {

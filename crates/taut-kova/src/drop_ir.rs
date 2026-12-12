@@ -42,6 +42,7 @@ pub(crate) struct RecordDropDescriptor {
 
 pub(crate) const FLAT_SHELL_DROP_KEY: &str = "__kova_flat_shell";
 pub(crate) const LIST_DROP_KEY_PREFIX: &str = "__list__";
+pub(crate) const POP_DROP_LIST_KEY_PREFIX: &str = "__pop_drop_list__";
 
 /// Program-wide transitive record drop graph built once per module from `KovaProgramMeta`.
 #[derive(Debug, Default)]
@@ -190,6 +191,14 @@ impl RecordDropGraph {
         format!("{}{}", LIST_DROP_KEY_PREFIX, elem_key)
     }
 
+    pub(crate) fn pop_drop_list_helper_name(elem_key: &str) -> String {
+        format!("__kova_drop_pop_list_{}", sanitize_drop_ident(elem_key))
+    }
+
+    pub(crate) fn pop_drop_list_root_key(elem_key: &str) -> String {
+        format!("{}{}", POP_DROP_LIST_KEY_PREFIX, elem_key)
+    }
+
     /// If `list_tn` is `List[ElemRec]` where `ElemRec` is a boxed heap record (not flat-POD),
     /// returns `Some(canonical_elem_key)` whose drop helper is `@__kova_drop_list_<ElemRec>`.
     pub(crate) fn list_elem_rec_key(
@@ -257,9 +266,16 @@ impl RecordDropGraph {
         }
         let mut closed_recs: BTreeSet<String> = BTreeSet::new();
         let mut closed_lists: BTreeSet<String> = BTreeSet::new();
+        let mut closed_pop_lists: BTreeSet<String> = BTreeSet::new();
         let mut work: Vec<String> = needed_roots.iter().cloned().collect();
         while let Some(item) = work.pop() {
-            if let Some(elem_key) = item.strip_prefix(LIST_DROP_KEY_PREFIX) {
+            if let Some(elem_key) = item.strip_prefix(POP_DROP_LIST_KEY_PREFIX) {
+                if closed_pop_lists.insert(elem_key.to_string()) {
+                    if let Some(dk) = self.elem_drop_descriptor_key(elem_key) {
+                        work.push(dk.to_string());
+                    }
+                }
+            } else if let Some(elem_key) = item.strip_prefix(LIST_DROP_KEY_PREFIX) {
                 if closed_lists.insert(elem_key.to_string()) {
                     if let Some(dk) = self.elem_drop_descriptor_key(elem_key) {
                         work.push(dk.to_string());
@@ -475,6 +491,19 @@ impl RecordDropGraph {
                  }}",
                 lhelper, edesc.helper_name
             );
+        }
+        for elem_key in &closed_pop_lists {
+            if let Some(dk) = self.elem_drop_descriptor_key(elem_key)
+                && let Some(edesc) = self.descriptors.get(dk)
+            {
+                let phelper = Self::pop_drop_list_helper_name(elem_key);
+                super::kir_bridge::emit_pop_drop_list_helper(
+                    out,
+                    extern_decls,
+                    &phelper,
+                    &edesc.helper_name,
+                );
+            }
         }
         if need_rc_dec {
             extern_decls.insert(
@@ -778,9 +807,11 @@ pub(crate) fn build_kova_perceus_plan(
     }
     let is_cow_rec_local = |ln: &str| {
         !param_names.contains(ln)
-            && record_drop_graph
+            && (record_drop_graph
                 .descriptor_for(local_ty_names.get(ln).map(String::as_str))
                 .is_some()
+                || record_drop_graph
+                    .is_flat_shell_record(local_ty_names.get(ln).map(String::as_str)))
     };
     for bb in &f.blocks {
         for inst in &bb.insts {
@@ -876,12 +907,44 @@ pub(crate) fn build_kova_perceus_plan(
     // Populate exact per-call-site non-escaping read-only borrow positions from `sigs` & builtins
     // BEFORE deciding `Option`/`Result` shell ownership so we can fail-closed on any live copy
     // that escapes without a `mark_shared` header update.
+    let is_known_rec_arg = |v: MirVal| -> bool {
+        load_local_of
+            .get(&v)
+            .and_then(|ln| local_ty_names.get(ln))
+            .or_else(|| val_ty_names.get(&v))
+            .map(String::as_str)
+            .is_some_and(|tn| {
+                record_drop_graph.descriptor_for(Some(tn)).is_some()
+                    || record_drop_graph.is_flat_shell_record(Some(tn))
+            })
+    };
     for bb in &f.blocks {
         for (ii, inst) in bb.insts.iter().enumerate() {
             match inst {
-                MirInst::Call { callee, args, .. } => {
-                    for ai in 0..args.len() {
+                MirInst::Call { dst, callee, args, .. } => {
+                    let is_flat_val_copy_push = callee == "push"
+                        && args.len() == 2
+                        && val_ty_names.get(&args[0]).map(String::as_str).is_some_and(|lt| {
+                            flat_pod_list_words_if_enabled(Some(lt), flat_pod_enabled, meta).is_some()
+                                || flat_enums.is_flat_enum_list(Some(lt))
+                        });
+                    let wb_locals: BTreeSet<&str> = f
+                        .call_inout_writebacks
+                        .get(dst)
+                        .map(|ps| ps.iter().map(|(_, s)| s.as_str()).collect())
+                        .unwrap_or_default();
+                    for (ai, a) in args.iter().enumerate() {
+                        let shell_ro = is_known_rec_arg(*a)
+                            && sigs.get(callee).is_some_and(|csig| {
+                                !csig.inout_indices.contains(&ai)
+                                    && csig.param_is_shell_non_escaping_ro(ai)
+                            })
+                            && load_local_of
+                                .get(a)
+                                .is_none_or(|ln| !wb_locals.contains(ln.as_str()));
                         let ro = is_readonly_builtin_name(callee)
+                            || (is_flat_val_copy_push && ai == 1)
+                            || shell_ro
                             || sigs.get(callee).is_some_and(|csig| {
                                 super::validate::is_non_escaping_readonly_sig(csig)
                                     || csig.param_is_non_escaping_ro(ai)
@@ -892,6 +955,7 @@ pub(crate) fn build_kova_perceus_plan(
                     }
                 }
                 MirInst::MethodCall {
+                    dst,
                     receiver,
                     method,
                     args,
@@ -904,9 +968,30 @@ pub(crate) fn build_kova_perceus_plan(
                         val_ty_names.get(receiver).map(String::as_str),
                         method,
                     );
+                    let mut wb_locals: BTreeSet<&str> = f
+                        .call_inout_writebacks
+                        .get(dst)
+                        .map(|ps| ps.iter().map(|(_, s)| s.as_str()).collect())
+                        .unwrap_or_default();
+                    if let Some(s) = inout_slot {
+                        wb_locals.insert(s.as_str());
+                    }
+                    if let Some((s, _)) = inout_field {
+                        wb_locals.insert(s.as_str());
+                    }
+                    let recv_shell_ro = inout_slot.is_none()
+                        && inout_field.is_none()
+                        && is_known_rec_arg(*receiver)
+                        && msig.is_some_and(|s| {
+                            !s.inout_indices.contains(&0) && s.param_is_shell_non_escaping_ro(0)
+                        })
+                        && load_local_of
+                            .get(receiver)
+                            .is_none_or(|ln| !wb_locals.contains(ln.as_str()));
                     let recv_ro = inout_slot.is_none()
                         && inout_field.is_none()
                         && (is_readonly_method_name(method)
+                            || recv_shell_ro
                             || msig.is_some_and(|s| {
                                 super::validate::is_non_escaping_readonly_sig(s)
                                     || s.param_is_non_escaping_ro(0)
@@ -914,8 +999,24 @@ pub(crate) fn build_kova_perceus_plan(
                     if recv_ro {
                         env.non_escaping_ro_call_args.insert((bb.id, ii, 0));
                     }
-                    for ai in 0..args.len() {
+                    let is_flat_val_copy_push = method == "push"
+                        && args.len() == 1
+                        && val_ty_names.get(receiver).map(String::as_str).is_some_and(|lt| {
+                            flat_pod_list_words_if_enabled(Some(lt), flat_pod_enabled, meta).is_some()
+                                || flat_enums.is_flat_enum_list(Some(lt))
+                        });
+                    for (ai, a) in args.iter().enumerate() {
+                        let arg_shell_ro = is_known_rec_arg(*a)
+                            && msig.is_some_and(|s| {
+                                !s.inout_indices.contains(&(1 + ai))
+                                    && s.param_is_shell_non_escaping_ro(1 + ai)
+                            })
+                            && load_local_of
+                                .get(a)
+                                .is_none_or(|ln| !wb_locals.contains(ln.as_str()));
                         let aro = is_readonly_method_name(method)
+                            || (is_flat_val_copy_push && ai == 0)
+                            || arg_shell_ro
                             || msig.is_some_and(|s| {
                                 super::validate::is_non_escaping_readonly_sig(s)
                                     || s.param_is_non_escaping_ro(1 + ai)
@@ -1512,270 +1613,6 @@ pub(crate) fn emit_drop_discarded_fresh_enum(
     let _ = writeln!(body_out, "    call.void @kova_taut_free_words({})", enum_reg);
 }
 
-/// Emits a concise, ownership-preserving KIR body for `List.pop` on `List[BoxedRec]`:
-/// pops via `@kova_taut_list_pop_rec(%p0)` so unique-list pops transfer `ptr[-8] == 3`
-/// (`SLOT_OWNED`) directly into `Option.Some(elem)` without poisoning the element to `2`,
-/// while shared-list pops mark `elem[-8] = 2` and CoW-shrink the list.
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn try_emit_list_pop_rec_fn(
-    f: &MirFunction,
-    sig: &FnSig,
-    layouts: &LayoutTables,
-    record_drop_graph: &RecordDropGraph,
-    flat_pod_enabled: &BTreeSet<String>,
-    enum_tag_blob_cache: &mut BTreeMap<i64, String>,
-    data_blobs: &mut Vec<(String, Vec<u8>)>,
-    extern_decls: &mut BTreeMap<String, String>,
-    body_out: &mut String,
-    uses_taut_rt: bool,
-) -> bool {
-    if !uses_taut_rt
-        || !(f.name.starts_with("__m__List__pop__") || f.name.starts_with("__tn_bi_List_pop__"))
-        || sig.params.len() != 1
-        || sig.params[0] != KirScalar::Ptr
-        || !sig.inout_indices.contains(&0)
-        || sig.ret != KirRet::Scalar(KirScalar::Ptr)
-        || strip_type_generics(&sig.ret_ty_name) != "Option"
-    {
-        return false;
-    }
-    let list_tn = sig.param_ty_names.first().map(String::as_str);
-    if record_drop_graph
-        .list_elem_rec_key(list_tn, flat_pod_enabled)
-        .is_none()
-    {
-        return false;
-    }
-    let (Some(&none_tag), Some(&some_tag)) = (
-        layouts.variant_tag.get("None"),
-        layouts.variant_tag.get("Some"),
-    ) else {
-        return false;
-    };
-    let none_sym = if let Some(existing) = enum_tag_blob_cache.get(&none_tag) {
-        existing.clone()
-    } else {
-        let name = format!("__kova_enum_tag_{}", none_tag);
-        let mut blob = Vec::with_capacity(16);
-        blob.extend_from_slice(&0i64.to_le_bytes());
-        blob.extend_from_slice(&none_tag.to_le_bytes());
-        data_blobs.push((name.clone(), blob));
-        enum_tag_blob_cache.insert(none_tag, name.clone());
-        name
-    };
-    extern_decls.insert(
-        "kova_taut_list_pop_rec".to_string(),
-        "extern fn @kova_taut_list_pop_rec(ptr<as0>) -> (ptr<as0>) cc(c)".to_string(),
-    );
-    extern_decls.insert(
-        "kova_taut_alloc_words".to_string(),
-        "extern fn @kova_taut_alloc_words(i64) -> (ptr<as0>) cc(c)".to_string(),
-    );
-    let _ = writeln!(
-        body_out,
-        "\nfn @{}(ptr<as0>) -> (ptr<as0>) cc(c) {{\n\
-         entry(noalias ptr<as0> %p0):\n\
-         \x20   %elem = call.ptr<as0> @kova_taut_list_pop_rec(%p0)\n\
-         \x20   %b = stack_slot.noescape.ptr<as0> 8, align 8\n\
-         \x20   store %b, %elem, align 8\n\
-         \x20   %ei = load.i64 %b, align 8\n\
-         \x20   %z = const.i64 0\n\
-         \x20   %isn = icmp.eq.i1 %ei, %z\n\
-         \x20   br %isn, none_bb(), some_bb()\n\
-         none_bb():\n\
-         \x20   %etraw = sym_addr.ptr<as0> @{}\n\
-         \x20   %c8 = const.i64 8\n\
-         \x20   %nonep = ptr_add.ptr<as0> %etraw, %c8\n\
-         \x20   ret %nonep\n\
-         some_bb():\n\
-         \x20   %nw = const.i64 2\n\
-         \x20   %box = call.ptr<as0> @kova_taut_alloc_words(%nw)\n\
-         \x20   %stag = const.i64 {}\n\
-         \x20   store %box, %stag, align 8\n\
-         \x20   %o8 = const.i64 8\n\
-         \x20   %ep = ptr_add.ptr<as0> %box, %o8\n\
-         \x20   store %ep, %elem, align 8\n\
-         \x20   ret %box\n\
-         }}",
-        sig.kir_name, none_sym, some_tag
-    );
-    true
-}
-
-/// Computes exact per-`MirVal` syntactic use counts across all instructions and terminators.
-pub(crate) fn compute_val_use_counts(f: &MirFunction) -> BTreeMap<MirVal, usize> {
-    let mut counts: BTreeMap<MirVal, usize> = BTreeMap::new();
-    for bb in &f.blocks {
-        for inst in &bb.insts {
-            super::ssa_opt::visit_inst_uses(inst, |v| {
-                *counts.entry(v).or_insert(0) += 1;
-            });
-        }
-        super::ssa_opt::visit_term_uses(&bb.term, |v| {
-            *counts.entry(v).or_insert(0) += 1;
-        });
-    }
-    counts
-}
-
-/// Identifies fresh single-use temporary `MirVal`s that are NEVER stored into a local slot and
-/// can be safely reclaimed immediately after a read-only call or flat-POD value-copy push:
-/// - `fresh_temp_recs`: `AllocRecord` (not stack-slotted) or `Call`/`MethodCall` returning a
-///   boxed heap record (whose runtime `ptr[-8] & 3 == 1` guard fails closed if ever shared).
-/// - `fresh_temp_lists`: `AllocList` (not stack-array) guaranteed to hold `rc == 1`.
-pub(crate) fn compute_fresh_temp_vals(
-    f: &MirFunction,
-    val_ty_names: &BTreeMap<MirVal, String>,
-    val_local_origin: &BTreeMap<MirVal, String>,
-    val_use_counts: &BTreeMap<MirVal, usize>,
-    val_live_local_copy: &BTreeSet<MirVal>,
-    mvs_cow: &MvsCowInfo,
-    borrowed_flat_loads: &BTreeSet<MirVal>,
-    inline_pod_fields: &BTreeMap<MirVal, Vec<MirVal>>,
-    agg_slots: &BTreeMap<MirVal, String>,
-    stack_arrays: &StackArrayPlan,
-    layouts: &LayoutTables,
-    unboxed_scalar_records: &BTreeSet<String>,
-    uses_taut_rt: bool,
-) -> (BTreeSet<MirVal>, BTreeSet<MirVal>, BTreeSet<MirVal>) {
-    let mut recs = BTreeSet::new();
-    let mut lists = BTreeSet::new();
-    let mut enums = BTreeSet::new();
-    if !uses_taut_rt {
-        return (recs, lists, enums);
-    }
-    for bb in &f.blocks {
-        for inst in &bb.insts {
-            match inst {
-                MirInst::AllocRecord { dst, .. }
-                | MirInst::Call { dst, .. }
-                | MirInst::MethodCall { dst, .. } => {
-                    if val_use_counts.get(dst).copied().unwrap_or(0) == 1
-                        && !val_local_origin.contains_key(dst)
-                        && !val_live_local_copy.contains(dst)
-                        && !mvs_cow.val_borrowed_extract.contains(dst)
-                        && !borrowed_flat_loads.contains(dst)
-                        && !inline_pod_fields.contains_key(dst)
-                        && !agg_slots.contains_key(dst)
-                    {
-                        let tn = val_ty_names.get(dst).map(String::as_str);
-                        if layouts.is_known_heap_record(tn, unboxed_scalar_records) {
-                            recs.insert(*dst);
-                        }
-                    }
-                }
-                MirInst::AllocEnum { dst, fields, .. } if !fields.is_empty() => {
-                    if val_use_counts.get(dst).copied().unwrap_or(0) == 1
-                        && !val_local_origin.contains_key(dst)
-                        && !val_live_local_copy.contains(dst)
-                        && !mvs_cow.val_borrowed_extract.contains(dst)
-                        && !agg_slots.contains_key(dst)
-                    {
-                        enums.insert(*dst);
-                    }
-                }
-                MirInst::AllocList { dst, .. } => {
-                    if val_use_counts.get(dst).copied().unwrap_or(0) == 1
-                        && !val_local_origin.contains_key(dst)
-                        && !val_live_local_copy.contains(dst)
-                        && !mvs_cow.val_borrowed_extract.contains(dst)
-                        && !stack_arrays.init_allocs.contains_key(dst)
-                    {
-                        lists.insert(*dst);
-                    }
-                }
-                _ => {}
-            }
-        }
-    }
-    (recs, lists, enums)
-}
-
-/// Identifies unused (`!used_vals.contains(param.val)`) pointer `BlockParam`s (such as the
-/// discarded `?` unwrap merge value in `discard pop_expect(...)?`) whose EVERY incoming edge
-/// transfers exclusive ownership (`dead_move_zero_sites` or `fresh_temp_recs`).
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn compute_unused_owned_block_params(
-    f: &MirFunction,
-    val_tys: &BTreeMap<MirVal, KirScalar>,
-    val_ty_names: &BTreeMap<MirVal, String>,
-    val_live_local_copy: &BTreeSet<MirVal>,
-    mvs_cow: &MvsCowInfo,
-    perceus_plan: &MirPerceusPlan,
-    fresh_temp_recs: &BTreeSet<MirVal>,
-    record_drop_graph: &RecordDropGraph,
-    flat_pod_enabled: &BTreeSet<String>,
-    uses_taut_rt: bool,
-) -> BTreeMap<taut_mir::BlockId, Vec<(MirVal, String)>> {
-    let mut res: BTreeMap<taut_mir::BlockId, Vec<(MirVal, String)>> = BTreeMap::new();
-    if !uses_taut_rt || f.blocks.len() <= 1 {
-        return res;
-    }
-    let mut incoming: BTreeMap<(taut_mir::BlockId, usize), Vec<MirVal>> = BTreeMap::new();
-    for bb in &f.blocks {
-        match &bb.term {
-            taut_mir::MirTerminator::Jump { target, args } => {
-                for (pi, a) in args.iter().enumerate() {
-                    incoming.entry((*target, pi)).or_default().push(*a);
-                }
-            }
-            taut_mir::MirTerminator::Branch {
-                then_bb,
-                then_args,
-                else_bb,
-                else_args,
-                ..
-            } => {
-                for (pi, a) in then_args.iter().enumerate() {
-                    incoming.entry((*then_bb, pi)).or_default().push(*a);
-                }
-                for (pi, a) in else_args.iter().enumerate() {
-                    incoming.entry((*else_bb, pi)).or_default().push(*a);
-                }
-            }
-            _ => {}
-        }
-    }
-    for bb in f.blocks.iter().skip(1) {
-        for (pi, p) in bb.params.iter().enumerate() {
-            if mvs_cow.used_vals.contains(&p.val)
-                || val_tys.get(&p.val).copied() != Some(KirScalar::Ptr)
-            {
-                continue;
-            }
-            let Some(args) = incoming.get(&(bb.id, pi)) else {
-                continue;
-            };
-            if args.is_empty() {
-                continue;
-            }
-            let all_moved_owned = args.iter().all(|a| {
-                !val_live_local_copy.contains(a)
-                    && !mvs_cow.val_borrowed_extract.contains(a)
-                    && (perceus_plan.dead_move_zero_sites.contains(a)
-                        || fresh_temp_recs.contains(a))
-            });
-            if !all_moved_owned {
-                continue;
-            }
-            let tn = val_ty_names.get(&p.val).map(String::as_str);
-            let drop_key = if let Some(ek) = record_drop_graph.list_elem_rec_key(tn, flat_pod_enabled) {
-                Some(RecordDropGraph::list_drop_root_key(&ek))
-            } else if let Some(desc) = record_drop_graph.descriptor_for(tn) {
-                Some(desc.canonical_name.clone())
-            } else if record_drop_graph.is_flat_shell_record(tn) {
-                Some(FLAT_SHELL_DROP_KEY.to_string())
-            } else {
-                None
-            };
-            if let Some(dk) = drop_key {
-                res.entry(bb.id).or_default().push((p.val, dk));
-            }
-        }
-    }
-    res
-}
-
 /// Drops a single unstored fresh temporary value (`fresh_temp_recs` / `fresh_temp_lists`) passed
 /// to a verified non-escaping read-only call argument position.
 #[allow(clippy::too_many_arguments)]
@@ -1864,13 +1701,38 @@ pub(crate) fn collect_safe_non_escaping_record_exit_drops(
             continue;
         }
         let mut lvals: BTreeSet<MirVal> = BTreeSet::new();
+        let mut fs_dsts: BTreeSet<MirVal> = BTreeSet::new();
         for bb in &f.blocks {
             for inst in &bb.insts {
                 if let MirInst::LoadLocal { dst, name, .. } = inst
                     && name == lname
                 {
                     lvals.insert(*dst);
+                } else if let MirInst::FieldStore { dst, .. } = inst {
+                    fs_dsts.insert(*dst);
                 }
+            }
+        }
+        let mut fs_non_self_store: BTreeSet<MirVal> = BTreeSet::new();
+        if !fs_dsts.is_empty() {
+            for bb in &f.blocks {
+                for inst in &bb.insts {
+                    if let MirInst::StoreLocal { name, .. } = inst
+                        && name == lname
+                    {
+                        continue;
+                    }
+                    super::ssa_opt::visit_inst_uses(inst, |v| {
+                        if fs_dsts.contains(&v) {
+                            fs_non_self_store.insert(v);
+                        }
+                    });
+                }
+                super::ssa_opt::visit_term_uses(&bb.term, |v| {
+                    if fs_dsts.contains(&v) {
+                        fs_non_self_store.insert(v);
+                    }
+                });
             }
         }
         let mut safe = true;
@@ -1887,8 +1749,10 @@ pub(crate) fn collect_safe_non_escaping_record_exit_drops(
                             && target == lname
                             && !lvals.contains(index)
                             && !lvals.contains(val) => {}
-                    MirInst::FieldStore { target, val, .. } => {
-                        if lvals.contains(val) || lvals.contains(target) {
+                    MirInst::FieldStore { dst, target, val, .. } => {
+                        if lvals.contains(val)
+                            || (lvals.contains(target) && fs_non_self_store.contains(dst))
+                        {
                             safe = false;
                             break 'blk;
                         }
@@ -1904,10 +1768,12 @@ pub(crate) fn collect_safe_non_escaping_record_exit_drops(
                                 continue;
                             }
                             let is_self_wb = wb_map.get(&ai) == Some(&lname.as_str());
+                            let is_cow_rec = matches!(kind, MirOwnKind::OwnedRecord(rn) if rn != FLAT_SHELL_DROP_KEY);
                             let is_ro = is_readonly_builtin_name(callee)
                                 || sigs.get(callee).is_some_and(|csig| {
                                     super::validate::is_non_escaping_readonly_sig(csig)
                                         || csig.param_is_non_escaping_ro(ai)
+                                        || (is_cow_rec && csig.param_is_shell_non_escaping_ro(ai))
                                 });
                             if !is_self_wb && !is_ro {
                                 safe = false;
@@ -1939,12 +1805,14 @@ pub(crate) fn collect_safe_non_escaping_record_exit_drops(
                                 || inout_field
                                     .as_ref()
                                     .is_some_and(|(s, _)| s == lname.as_str());
+                            let is_cow_rec = matches!(kind, MirOwnKind::OwnedRecord(rn) if rn != FLAT_SHELL_DROP_KEY);
                             let is_ro = inout_slot.is_none()
                                 && inout_field.is_none()
                                 && (is_readonly_method_name(method)
                                     || msig.is_some_and(|s| {
                                         super::validate::is_non_escaping_readonly_sig(s)
                                             || s.param_is_non_escaping_ro(0)
+                                            || (is_cow_rec && s.param_is_shell_non_escaping_ro(0))
                                     }));
                             if !is_self_io && !is_ro {
                                 safe = false;
@@ -1956,10 +1824,12 @@ pub(crate) fn collect_safe_non_escaping_record_exit_drops(
                                 continue;
                             }
                             let is_self_wb = wb_map.get(&(1 + ai)) == Some(&lname.as_str());
+                            let is_cow_rec = matches!(kind, MirOwnKind::OwnedRecord(rn) if rn != FLAT_SHELL_DROP_KEY);
                             let is_ro = is_readonly_method_name(method)
                                 || msig.is_some_and(|s| {
                                     super::validate::is_non_escaping_readonly_sig(s)
                                         || s.param_is_non_escaping_ro(1 + ai)
+                                        || (is_cow_rec && s.param_is_shell_non_escaping_ro(1 + ai))
                                 });
                             if !is_self_wb && !is_ro {
                                 safe = false;
