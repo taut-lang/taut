@@ -941,4 +941,218 @@ pub fn main() Int {
             );
         }
     }
+
+    #[test]
+    fn kova_nested_field_store_tracked_borrow_sync_closure_ro_and_flat_pod10() {
+        let src = r#"
+record Hdr10 {
+    f0 Int
+    f1 Int
+    f2 Int
+    f3 Int
+    f4 Int
+    f5 Int
+    f6 Int
+    f7 Int
+    f8 Int
+    f9 Int
+}
+
+record InnerHeap {
+    headers List[Hdr10]
+    count Int
+}
+
+record OuterInst {
+    heap InnerHeap
+    tag Int
+}
+
+fn run_sync(f fn() Int) Int {
+    f()
+}
+
+record MemBuf {
+    data List[Int]
+    limit Int
+}
+
+impl MemBuf {
+    fn read_via_closure(self, idx Int) Int {
+        run_sync(|| self.data[idx])
+    }
+    fn write_at(inout self, idx Int, v Int) {
+        self.data[idx] = v
+    }
+}
+
+fn reset_and_push(inout inst OuterInst, n Int) Int {
+    inst.heap.headers = []
+    var i = 0
+    while i < n {
+        inst.heap.headers.push(Hdr10 {
+            f0 = i, f1 = i + 1, f2 = 2, f3 = 3, f4 = 4,
+            f5 = 5, f6 = 6, f7 = 7, f8 = 8, f9 = i * 2
+        })
+        i += 1
+    }
+    inst.heap.count = len(inst.heap.headers)
+    inst.heap.headers[n - 1].f9
+}
+
+fn step_mem(inout mems List[MemBuf], idx Int, v Int) Int {
+    var m = mems[0]
+    let prev = m.read_via_closure(idx)
+    m.write_at(idx, v)
+    mems[0] = m
+    prev
+}
+
+pub fn main() Int {
+    var inst = OuterInst {
+        heap = InnerHeap { headers = [], count = 0 },
+        tag = 7
+    }
+    let last1 = reset_and_push(inst, 8)
+    // Snapshot MVS isolation: mutating `inst` must NOT mutate `snap`
+    let snap = inst
+    let last2 = reset_and_push(inst, 4)
+
+    var mems List[MemBuf] = [MemBuf { data = [0, 0, 0, 0, 0, 0, 0, 0], limit = 8 }]
+    let p0 = step_mem(mems, 5, 42)
+    let p1 = step_mem(mems, 5, 99)
+
+    // Expected: last1=14, snap.heap.count=8, last2=6, inst.heap.count=4, p0=0, p1=42, cur=99
+    let ans = last1 * 100000 + snap.heap.count * 10000 + last2 * 1000 + inst.heap.count * 100 + p0 + p1 + mems[0].data[5]
+    print(ans)
+    0
+}
+"#;
+        let (prog, _report, mir) = lower_and_verify(src);
+        let meta = extract_program_meta(&prog, current_target_os_tag(None));
+        let kir = emit_kir_from_mir(
+            &mir,
+            &KirEmitOptions {
+                module_name: "nested_cow_sync_ro_pod10".into(),
+                meta: Some(meta.clone()),
+                ..KirEmitOptions::default()
+            },
+        )
+        .expect("emit kir");
+
+        // 1. Nested FieldStore (`inst.heap.headers = []`) must use slot-preserving mark helper
+        assert!(
+            kir.kir_text.contains("@kova_taut_mark_rec_slot_owned_field("),
+            "expected @kova_taut_mark_rec_slot_owned_field for nested FieldStore"
+        );
+        // 2. 10-field POD record in a record field uses flat unboxed 10-word microkernel
+        assert!(
+            kir.kir_text.contains("@__kova_mk_flat_pod_push_10("),
+            "expected @__kova_mk_flat_pod_push_10 for 10-field POD record inside record field"
+        );
+        // 3. Synchronous closure-capturing RO method (`read_via_closure`) must NOT poison `m[-8] = 2`
+        let sm_start = kir.kir_text.find("fn @taut_fn_step_mem(").expect("step_mem in KIR");
+        let sm_end = kir.kir_text[sm_start..]
+            .find("\n}\n")
+            .map(|n| sm_start + n)
+            .unwrap_or(kir.kir_text.len());
+        let sm_body = &kir.kir_text[sm_start..sm_end];
+        assert!(
+            sm_body.contains("@kova_taut_borrow_slot_rec("),
+            "expected tracked borrow @kova_taut_borrow_slot_rec in step_mem:\n{sm_body}"
+        );
+        assert!(
+            !sm_body.contains("const.i64 2\n    store %rhp"),
+            "sync closure-capturing RO method must NOT poison MemBuf header to 2:\n{sm_body}"
+        );
+
+        let _kbc = encode_kir_text_to_kbc(&kir.kir_text).expect("encode kbc");
+
+        if find_kova_binary().is_ok() {
+            let run = run_mir_with_kova_with_meta(&mir, "nested_cow_sync_ro_pod10", false, Some(meta))
+                .expect("run kova");
+            assert_eq!(run.exit_code, 0, "stdout: {}", run.stdout);
+            // 14*100000 + 8*10000 + 6*1000 + 4*100 + 0 + 42 + 99 = 1486541
+            assert!(
+                run.stdout.starts_with("1486541\n"),
+                "expected 1486541, got {:?}",
+                run.stdout
+            );
+        }
+    }
+
+    #[test]
+    fn kova_discarded_fresh_enum_with_try_reclaimed_in_loop() {
+        let src = r#"
+record Payload {
+    buf List[Int]
+    code Int
+}
+
+fn check_pos(x Int) Result[Int, Text] {
+    if x < 0 { return Err("neg") }
+    Ok(x)
+}
+
+fn make_resp(x Int) Result[Payload, Text] {
+    let v = check_pos(x)?
+    var b List[Int] = [v, v + 1, v + 2, v + 3]
+    Ok(Payload { buf = b, code = v })
+}
+
+fn run_discards(n Int) Int {
+    var i = 0
+    while i < n {
+        discard make_resp(i)
+        discard make_resp(-1)
+        i += 1
+    }
+    n
+}
+
+pub fn main() Int {
+    print(run_discards(200))
+    0
+}
+"#;
+        let (prog, _report, mir) = lower_and_verify(src);
+        let meta = extract_program_meta(&prog, current_target_os_tag(None));
+        let kir = emit_kir_from_mir(
+            &mir,
+            &KirEmitOptions {
+                module_name: "discarded_try_enum_reclaim".into(),
+                meta: Some(meta.clone()),
+                ..KirEmitOptions::default()
+            },
+        )
+        .expect("emit kir");
+
+        let rd_start = kir.kir_text.find("fn @taut_fn_run_discards(").expect("run_discards in KIR");
+        let rd_end = kir.kir_text[rd_start..]
+            .find("\n}\n")
+            .map(|n| rd_start + n)
+            .unwrap_or(kir.kir_text.len());
+        let rd_body = &kir.kir_text[rd_start..rd_end];
+        assert!(
+            rd_body.contains("@kova_taut_free_words("),
+            "expected discarded fresh Result from `?`-using callee to reclaim enum shell:\n{rd_body}"
+        );
+        assert!(
+            rd_body.contains("@__kova_drop_rec_") || rd_body.contains("@kova_taut_rc_dec("),
+            "expected discarded fresh Result payload COW fields to be dropped:\n{rd_body}"
+        );
+
+        let _kbc = encode_kir_text_to_kbc(&kir.kir_text).expect("encode kbc");
+
+        if find_kova_binary().is_ok() {
+            let run = run_mir_with_kova_with_meta(&mir, "discarded_try_enum_reclaim", false, Some(meta))
+                .expect("run kova");
+            assert_eq!(run.exit_code, 0, "stdout: {}", run.stdout);
+            assert!(
+                run.stdout.starts_with("200\n"),
+                "expected 200, got {:?}",
+                run.stdout
+            );
+        }
+    }
 }

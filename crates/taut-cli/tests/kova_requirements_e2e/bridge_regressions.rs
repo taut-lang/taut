@@ -702,3 +702,200 @@ pub fn main() Int {{
 
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn kova_tracked_borrow_nested_cow_discarded_try_result_and_flat_pod10_asan_parity() {
+    let dir = temp_dir("kova_tracked_borrow_asan");
+    let src_path = dir.join("tracked_borrow_asan.taut");
+    fs::write(
+        &src_path,
+        r#"import std.collections
+
+record Hdr10 {
+    f0 Int
+    f1 Int
+    f2 Int
+    f3 Int
+    f4 Int
+    f5 Int
+    f6 Int
+    f7 Int
+    f8 Int
+    f9 Int
+}
+
+record HeapState {
+    headers List[Hdr10]
+    next_id Int
+}
+
+record VmInst {
+    heap HeapState
+    mems List[LinearMem]
+}
+
+fn run_sync_ro(f fn() Int) Int {
+    f()
+}
+
+record LinearMem {
+    data Bytes
+    pages Int
+}
+
+impl LinearMem {
+    fn read_byte_sync(self, off Int) Int {
+        run_sync_ro(|| self.data.get(off) as Int)
+    }
+    fn write_byte(inout self, off Int, v UInt8) {
+        self.data.set(off, v)
+    }
+}
+
+record HttpResp {
+    body Bytes
+    status Int
+}
+
+fn validate_req(x Int) Result[Int, Text] {
+    if (x & 3) == 3 { return Err("bad_req") }
+    Ok(x)
+}
+
+fn handle_echo(x Int) Result[HttpResp, Text] {
+    let v = validate_req(x)?
+    var b = Bytes.zeroed(4096)
+    b.set(0, (v & 255) as UInt8)
+    b.set(4095, ((v * 3) & 255) as UInt8)
+    Ok(HttpResp { body = b, status = 200 })
+}
+
+fn exercise_nested_pod10(inout vm VmInst, rounds Int) Int {
+    var checksum = 0
+    var r = 0
+    while r < rounds {
+        vm.heap.headers = []
+        var i = 0
+        while i < 16 {
+            vm.heap.headers.push(Hdr10 {
+                f0 = r, f1 = i, f2 = 2, f3 = 3, f4 = 4,
+                f5 = 5, f6 = 6, f7 = 7, f8 = 8, f9 = r + i
+            })
+            i += 1
+        }
+        vm.heap.next_id = len(vm.heap.headers)
+        checksum += vm.heap.headers[15].f9
+        r += 1
+    }
+    checksum
+}
+
+fn exercise_tracked_borrow(inout vm VmInst, rounds Int) Int {
+    var sum = 0
+    var r = 0
+    while r < rounds {
+        // 1. Tracked borrow + sync closure RO read + in-place mutation + write-back
+        var m = vm.mems[0]
+        sum += m.read_byte_sync(r & 63)
+        m.write_byte(r & 63, ((r + 7) & 255) as UInt8)
+        vm.mems[0] = m
+        r += 1
+    }
+    // 2. Single live borrow promoted to LOCAL_UNIQUE(1) when slot overwritten
+    let ro_borrow = vm.mems[0]
+    vm.mems[0] = LinearMem { data = Bytes.zeroed(64), pages = 2 }
+    sum += ro_borrow.read_byte_sync(10)
+    // 3. Double live borrow fails closed to SHARED(2) when slot overwritten (zero UAF)
+    let b1 = vm.mems[0]
+    let b2 = vm.mems[0]
+    vm.mems[0] = LinearMem { data = Bytes.zeroed(64), pages = 3 }
+    sum += b1.pages + b2.pages + vm.mems[0].pages
+    sum
+}
+
+pub fn main() Int {
+    var vm = VmInst {
+        heap = HeapState { headers = [], next_id = 0 },
+        mems = [LinearMem { data = Bytes.zeroed(64), pages = 1 }]
+    }
+    let c1 = exercise_nested_pod10(vm, 64)
+    // MVS snapshot isolation on nested record + flat POD list
+    let vm_snap = vm
+    let c2 = exercise_nested_pod10(vm, 8)
+    let snap_ok = if len(vm_snap.heap.headers) == 16 && vm_snap.heap.headers[0].f0 == 63 { 1 } else { 0 }
+
+    let c3 = exercise_tracked_borrow(vm, 128)
+
+    // Discarded `?`-using Result[HttpResp, Text] in loop (both Ok & Err reclaimed)
+    var i = 0
+    while i < 256 {
+        discard handle_echo(i)
+        i += 1
+    }
+
+    let total = c1 + c2 + c3 + snap_ok * 100000
+    print(total)
+    0
+}
+"#,
+    )
+    .expect("write tracked_borrow_asan.taut");
+
+    // 1. LLVM -O2 oracle
+    let lbin = dir.join(if cfg!(windows) { "tb_llvm.exe" } else { "tb_llvm" });
+    let lb = Command::new(taut_bin())
+        .args(["build", src_path.to_str().unwrap(), "--backend", "llvm", "--opt", "O2", "-o", lbin.to_str().unwrap()])
+        .output()
+        .expect("build llvm");
+    assert!(lb.status.success(), "llvm build failed:\n{}", String::from_utf8_lossy(&lb.stderr));
+    let lr = Command::new(&lbin).output().expect("exec llvm");
+    assert!(lr.status.success(), "llvm exec failed:\n{}", String::from_utf8_lossy(&lr.stderr));
+    let first_line = |buf: &[u8]| {
+        String::from_utf8_lossy(buf)
+            .lines()
+            .next()
+            .unwrap_or("")
+            .trim()
+            .to_string()
+    };
+    let expected = first_line(&lr.stdout);
+    assert!(!expected.is_empty(), "empty llvm output");
+
+    // 2. Kova -O3 parity + ASan/UBSan memory safety check on Unix
+    if taut_kova::find_kova_binary().is_ok() {
+        let kbin = dir.join(if cfg!(windows) { "tb_kova.exe" } else { "tb_kova" });
+        let kb = Command::new(taut_bin())
+            .args(["build", src_path.to_str().unwrap(), "--backend", "kova", "--opt", "O3", "-o", kbin.to_str().unwrap()])
+            .output()
+            .expect("build kova -O3");
+        assert!(kb.status.success(), "kova -O3 build failed:\n{}", String::from_utf8_lossy(&kb.stderr));
+        let kr = Command::new(&kbin).output().expect("exec kova -O3");
+        assert!(kr.status.success(), "kova -O3 exec failed:\n{}", String::from_utf8_lossy(&kr.stderr));
+        assert_eq!(
+            first_line(&kr.stdout),
+            expected,
+            "kova -O3 output mismatch vs llvm -O2"
+        );
+
+        #[cfg(unix)]
+        {
+            let ksan = dir.join("tb_kova_asan");
+            let sb = Command::new(taut_bin())
+                .env("TAUT_SANITIZE", "address,undefined")
+                .args(["build", src_path.to_str().unwrap(), "--backend", "kova", "--opt", "O2", "-o", ksan.to_str().unwrap()])
+                .output()
+                .expect("build kova asan");
+            assert!(sb.status.success(), "kova asan build failed:\n{}", String::from_utf8_lossy(&sb.stderr));
+            let sr = Command::new(&ksan).output().expect("exec kova asan");
+            assert!(
+                sr.status.success(),
+                "kova ASan+UBSan detected UAF/double-free/UB:\nstdout:\n{}\nstderr:\n{}",
+                String::from_utf8_lossy(&sr.stdout),
+                String::from_utf8_lossy(&sr.stderr)
+            );
+            assert_eq!(first_line(&sr.stdout), expected);
+        }
+    }
+
+    let _ = fs::remove_dir_all(&dir);
+}

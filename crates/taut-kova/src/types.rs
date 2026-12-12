@@ -1085,10 +1085,19 @@ pub(crate) fn is_readonly_rt_sym(sym: &str) -> bool {
 /// (zero heap mutation, zero pointer escape). Used by purity analysis and MVS RC elision.
 pub(crate) fn is_readonly_builtin_name(callee: &str) -> bool {
     is_readonly_rt_sym(callee)
+        || callee.starts_with("__m__List__len__mono__")
+        || callee.starts_with("__m__List__is_empty__mono__")
+        || callee.starts_with("__tn_bi_List_len__")
+        || callee.starts_with("__tn_bi_List_is_empty__")
         || matches!(
             callee,
             "len"
                 | "is_empty"
+                | "__m__Bytes__len"
+                | "__m__Bytes__is_empty"
+                | "__m__Bytes__read_u16_le"
+                | "__m__Bytes__read_u32_le"
+                | "__m__Bytes__read_u64_le"
                 | "byte_at"
                 | "list_len"
                 | "list_elem_stride"

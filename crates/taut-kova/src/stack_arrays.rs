@@ -656,6 +656,45 @@ pub(crate) fn emit_mark_record_slot_owned(
     let _ = writeln!(body_out, "    call.void @kova_taut_mark_rec_slot_owned({})", vreg);
 }
 
+/// Same as `emit_mark_record_slot_owned` for `FieldStore`, preserving `ptr[-8] == 3` (`SLOT_OWNED`)
+/// when an in-place nested mutation (`a.b.c = v`) writes the exact same child record pointer back
+/// into the exact same slot of an uncloned unique parent (`orig_parent == new_parent && prev == new_val`).
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn emit_mark_record_slot_owned_field(
+    body_out: &mut String,
+    extern_decls: &mut BTreeMap<String, String>,
+    next_tmp: &mut impl FnMut(&str) -> String,
+    orig_parent: &str,
+    new_parent: &str,
+    field_ptr: &str,
+    vreg: &str,
+    tn_opt: Option<&str>,
+    layouts: &LayoutTables,
+    unboxed_scalar_records: &BTreeSet<String>,
+    flat_pod_enabled: &BTreeSet<String>,
+    meta: Option<&super::prep::KovaProgramMeta>,
+    uses_taut_rt: bool,
+) {
+    if !uses_taut_rt || !layouts.is_known_heap_record(tn_opt, unboxed_scalar_records) {
+        return;
+    }
+    if !record_has_transitive_cow_from_meta(tn_opt, flat_pod_enabled, meta) {
+        emit_mark_record_shared(body_out, next_tmp, vreg, tn_opt, layouts, unboxed_scalar_records, uses_taut_rt);
+        return;
+    }
+    extern_decls.insert(
+        "kova_taut_mark_rec_slot_owned_field".to_string(),
+        "extern fn @kova_taut_mark_rec_slot_owned_field(ptr<as0>, ptr<as0>, ptr<as0>, ptr<as0>) -> () cc(c)".to_string(),
+    );
+    let prev = next_tmp("prevf");
+    let _ = writeln!(body_out, "    {} = load.ptr<as0> {}, align 8", prev, field_ptr);
+    let _ = writeln!(
+        body_out,
+        "    call.void @kova_taut_mark_rec_slot_owned_field({}, {}, {}, {})",
+        orig_parent, new_parent, prev, vreg
+    );
+}
+
 /// Promote an exclusive slot-owned heap record (`ptr[-8] == 3`) back to local-unique (`1`)
 /// when moving it out of a dying single-use enum (`Ok(v)` / `Some(v)`), leaving shared (`2`) unchanged.
 #[allow(clippy::too_many_arguments)]

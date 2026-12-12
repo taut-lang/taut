@@ -45,7 +45,7 @@ pub struct KovaProgramMeta {
     /// Pure functions with zero `inout` params (safe to annotate `call.readonly` in KIR).
     pub pure_fns: BTreeSet<String>,
     /// All-scalar non-FFI POD records eligible for contiguous unboxed `TAG_LIST_FLAT_POD` storage
-    /// (`record_name` -> 8-byte word count `1..=8`).
+    /// (`record_name` -> 8-byte word count `1..=12`).
     pub flat_pod_records: BTreeMap<String, usize>,
     /// Records with explicit C-ABI byte layout attributes (`@ffi.repr(C)`, `@ffi.packed`, `@ffi.align`).
     pub c_repr_records: BTreeSet<String>,
@@ -122,7 +122,7 @@ pub fn extract_program_meta(prog: &Program, target_os: &str) -> KovaProgramMeta 
                 let all_scalar = !is_ffi_layout
                     && r.type_params.is_empty()
                     && !fields.is_empty()
-                    && fields.len() <= 8
+                    && fields.len() <= 12
                     && fields.iter().all(|(_, tn)| {
                         let s = tn.rsplit('.').next().unwrap_or(tn.as_str());
                         matches!(

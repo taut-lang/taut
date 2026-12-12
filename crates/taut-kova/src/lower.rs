@@ -23,8 +23,8 @@ use super::types::*;
 use super::validate::{
     compute_fresh_record_return_fns, compute_unique_local_records, emit_drop_exclusive_rec_cows,
     emit_ensure_unique_record, emit_mark_list_records_shared_if_needed, emit_mark_record_shared,
-    emit_mark_record_slot_owned, emit_promote_record_slot_to_local, is_non_escaping_readonly_sig,
-    record_cow_mask_from_meta, validate_fn_kir_soundness,
+    emit_mark_record_slot_owned, emit_mark_record_slot_owned_field, emit_promote_record_slot_to_local,
+    is_non_escaping_readonly_sig, record_cow_mask_from_meta, validate_fn_kir_soundness,
 };
 
 pub fn emit_kir_from_mir(
@@ -585,6 +585,22 @@ pub fn emit_kir_from_mir(
             &inout_param_map,
             &perceus_plan.dead_move_zero_sites,
         );
+        let tracked_borrow_locals: BTreeSet<String> = exit_drops
+            .iter()
+            .filter_map(|(ln, k)| {
+                matches!(k, taut_mir::perceus::MirOwnKind::OwnedRecord(rn) if rn != super::drop_ir::FLAT_SHELL_DROP_KEY)
+                    .then(|| ln.clone())
+            })
+            .collect();
+        let direct_slot_extract_vals: BTreeSet<MirVal> = f
+            .blocks
+            .iter()
+            .flat_map(|bb| bb.insts.iter())
+            .filter_map(|inst| match inst {
+                MirInst::LoadIndex { dst, .. } | MirInst::FieldLoad { dst, .. } => Some(*dst),
+                _ => None,
+            })
+            .collect();
 
         let param_list: Vec<&str> = sig.params.iter().map(|s| s.kir_name()).collect();
         let ret_str = match sig.ret {
@@ -1345,11 +1361,16 @@ pub fn emit_kir_from_mir(
                             }
                             continue;
                         }
+                        let is_unzeroed_tracked_copy = val_local_origin
+                            .get(val)
+                            .is_some_and(|src| src != name && tracked_borrow_locals.contains(src))
+                            && !perceus_plan.dead_move_zero_sites.contains(val);
                         let is_aliased_cow = uses_taut_rt
-                            && ((val_live_local_copy.contains(val)
+                            && (((val_live_local_copy.contains(val) || is_unzeroed_tracked_copy)
                                 && val_local_origin.get(val).is_some_and(|src| src != name))
                                 || (mvs_cow.val_borrowed_extract.contains(val)
                                     && !name.starts_with("__mir_rmw_")
+                                    && !mvs_cow.param_borrowed_ro_locals.contains(name)
                                     && (mvs_cow.may_mutate_or_escape_locals.contains(name)
                                         || mvs_cow.fn_has_mutation
                                         || has_managed_record_drops)));
@@ -1363,11 +1384,12 @@ pub fn emit_kir_from_mir(
                                 if !borrowed_flat_loads.contains(val)
                                     && !inline_pod_plan.inline_alloc_fields.contains_key(val)
                                     && (val_live_local_copy.contains(val)
+                                        || is_unzeroed_tracked_copy
                                         || !mvs_cow.dead_ro_rec_locals.contains(name))
                                 {
                                     emit_store_local_record_share_guard(
                                         &mut body_out, &mut extern_decls, &mut next_tmp, &mut used_bcast,
-                                        rmw_cell_store_origins.get(&(bb.id, ii)).copied(),
+                                        rmw_cell_store_origins.get(&(bb.id, ii)).copied(), false,
                                         &vreg, tn_opt, &layouts, &unboxed_scalar_records, uses_taut_rt,
                                     );
                                 }
@@ -1414,11 +1436,16 @@ pub fn emit_kir_from_mir(
                                 if !borrowed_flat_loads.contains(val)
                                     && !inline_pod_plan.inline_alloc_fields.contains_key(val)
                                     && (val_live_local_copy.contains(val)
+                                        || is_unzeroed_tracked_copy
                                         || !mvs_cow.dead_ro_rec_locals.contains(name))
                                 {
+                                    let use_tb = !val_live_local_copy.contains(val)
+                                        && !is_unzeroed_tracked_copy
+                                        && direct_slot_extract_vals.contains(val)
+                                        && tracked_borrow_locals.contains(name);
                                     emit_store_local_record_share_guard(
                                         &mut body_out, &mut extern_decls, &mut next_tmp, &mut used_bcast,
-                                        rmw_cell_store_origins.get(&(bb.id, ii)).copied(),
+                                        rmw_cell_store_origins.get(&(bb.id, ii)).copied(), use_tb,
                                         &vreg, tn_opt, &layouts, &unboxed_scalar_records, uses_taut_rt,
                                     );
                                 }
@@ -1680,6 +1707,10 @@ pub fn emit_kir_from_mir(
                                         field, f.name, rec_tn
                                     )
                                 })?;
+                            let rel_tb = !val_live_local_copy.contains(target)
+                                && val_local_origin
+                                    .get(target)
+                                    .is_some_and(|ln| tracked_borrow_locals.contains(ln));
                             emit_ensure_unique_record(
                                 &mut body_out,
                                 &mut extern_decls,
@@ -1691,6 +1722,7 @@ pub fn emit_kir_from_mir(
                                 &field_tys,
                                 Some(slot),
                                 None,
+                                rel_tb,
                                 &layouts,
                                 &unboxed_scalar_records,
                                 &flat_pod_enabled,
@@ -1715,7 +1747,7 @@ pub fn emit_kir_from_mir(
                                 if is_aliased || is_rmw {
                                     emit_mark_record_shared(&mut body_out, &mut next_tmp, &reg_name(*val), vtn, &layouts, &unboxed_scalar_records, uses_taut_rt);
                                 } else {
-                                    emit_mark_record_slot_owned(&mut body_out, &mut extern_decls, &mut next_tmp, &reg_name(*val), vtn, &layouts, &unboxed_scalar_records, &flat_pod_enabled, opts.meta.as_ref(), uses_taut_rt);
+                                    emit_mark_record_slot_owned_field(&mut body_out, &mut extern_decls, &mut next_tmp, &orig_treg, &base_reg, &ptr, &reg_name(*val), vtn, &layouts, &unboxed_scalar_records, &flat_pod_enabled, opts.meta.as_ref(), uses_taut_rt);
                                 }
                             }
                         }
@@ -2028,6 +2060,9 @@ pub fn emit_kir_from_mir(
                             mutated_locals: &len_mutated_locals,
                             unique_local_lists: &unique_local_lists,
                             unique_local_records: &unique_local_records,
+                            tracked_borrow_locals: &tracked_borrow_locals,
+                            record_drop_graph: &record_drop_graph,
+                            needed_rec_drop_helpers: &mut needed_rec_drop_helpers,
                             unboxed_scalar_records: &unboxed_scalar_records,
                             borrowed_flat_loads: &borrowed_flat_loads,
                             flat_pod_enabled: &flat_pod_enabled,
@@ -2110,10 +2145,14 @@ pub fn emit_kir_from_mir(
         }
 
         if used_bcast {
-            body_out.insert_str(
-                bcast_insert_pos,
-                "    %bcast = stack_slot.noescape.ptr<as0> 8, align 8\n",
-            );
+            // When any local has its address taken (`Ptr.of`/`MutPtr.of`), `%bcast` carries that
+            // escaping pointer across `Ptr <-> I64`; omit `.noescape` to keep slot alias edges intact.
+            let bcast_decl = if escaping_locals.is_empty() {
+                "    %bcast = stack_slot.noescape.ptr<as0> 8, align 8\n"
+            } else {
+                "    %bcast = stack_slot.ptr<as0> 8, align 8\n"
+            };
+            body_out.insert_str(bcast_insert_pos, bcast_decl);
         }
         let _ = writeln!(body_out, "}}");
         validate_fn_kir_soundness(

@@ -24,7 +24,8 @@ pub(crate) fn is_cow_rc_ty(
 
 pub(crate) use super::containers::{
     emit_drop_exclusive_rec_cows, emit_mark_list_records_shared_if_needed,
-    emit_mark_record_slot_owned, emit_promote_record_slot_to_local, record_cow_mask_from_meta,
+    emit_mark_record_slot_owned, emit_mark_record_slot_owned_field,
+    emit_promote_record_slot_to_local, record_cow_mask_from_meta,
 };
 
 /// Emit `call.void @kova_taut_rc_inc(vreg)` if `vreg` holds a COW container (`List`/`Bytes`),
@@ -174,6 +175,7 @@ pub(crate) fn emit_ensure_unique_record(
     field_tys: &[String],
     skip_slot: Option<usize>,
     update_slot: Option<&str>,
+    release_borrow_on_clone: bool,
     layouts: &LayoutTables,
     unboxed_scalar_records: &BTreeSet<String>,
     flat_pod_enabled: &BTreeSet<String>,
@@ -221,6 +223,13 @@ pub(crate) fn emit_ensure_unique_record(
     );
     if let Some(sreg) = update_slot {
         let _ = writeln!(body_out, "    store {}, {}, align 8", sreg, cloned);
+    }
+    if release_borrow_on_clone && uses_taut_rt {
+        extern_decls.insert(
+            "kova_taut_release_rec_borrow".to_string(),
+            "extern fn @kova_taut_release_rec_borrow(ptr<as0>) -> () cc(c)".to_string(),
+        );
+        let _ = writeln!(body_out, "    call.void @kova_taut_release_rec_borrow({})", src_ptr);
     }
     let _ = writeln!(body_out, "    jmp {}({})", done_lbl, cloned);
     let _ = writeln!(body_out, "{}(ptr<as0> {}):", done_lbl, uniq);
@@ -708,9 +717,13 @@ pub(crate) fn compute_fresh_record_return_fns(
                 layouts,
                 unboxed_scalar_records,
             );
+            let reachable = super::reclaim::compute_reachable_block_ids(f);
             let mut saw_ret = false;
             let mut all_fresh = true;
             for bb in &f.blocks {
+                if !reachable.contains(&bb.id) || super::reclaim::block_always_traps(bb) {
+                    continue;
+                }
                 if let MirTerminator::Return(Some(rv)) = &bb.term {
                     saw_ret = true;
                     let is_ok = alloc_vals.contains(rv)

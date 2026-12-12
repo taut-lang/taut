@@ -592,14 +592,45 @@ void kova_taut_rc_dec_if_rec_unique(void* rec, void* old_p, void* new_p) {
 void kova_taut_drop_exclusive_rec_cows(void* old_rec, void* new_rec, int64_t cow_slot_mask) {
     if (!old_rec || old_rec == new_rec) return;
     int64_t* hdr = &((int64_t*)old_rec)[-1];
-    if (*hdr != 3) return;
-    *hdr = 0;
-    uint64_t mask = (uint64_t)cow_slot_mask;
-    void** fields = (void**)old_rec;
-    for (int slot = 0; mask != 0; slot++, mask >>= 1) {
-        if ((mask & 1u) && fields[slot]) {
-            taut_rc_dec((int64_t)(uintptr_t)fields[slot]);
+    int64_t h = *hdr;
+    if (h == 3) {
+        *hdr = 0;
+        uint64_t mask = (uint64_t)cow_slot_mask;
+        void** fields = (void**)old_rec;
+        for (int slot = 0; mask != 0; slot++, mask >>= 1) {
+            if ((mask & 1u) && fields[slot]) {
+                taut_rc_dec((int64_t)(uintptr_t)fields[slot]);
+            }
         }
+        free(hdr);
+    } else if ((h & 7LL) == 2LL && (h >> 3) > 0) {
+        // Container slot is releasing `old_rec` while `k = h >> 3` tracked local(s) hold it:
+        // k == 1 -> sole remaining local now owns `old_rec` exclusively (`1` = LOCAL_UNIQUE);
+        // k >= 2 -> multiple locals still alias `old_rec` -> fail closed (`2` = SHARED_FOREVER).
+        *hdr = ((h >> 3) == 1LL) ? 1LL : 2LL;
+    }
+}
+
+void kova_taut_borrow_slot_rec(void* p) {
+    if (!p) return;
+    int64_t* hdr = &((int64_t*)p)[-1];
+    int64_t h = *hdr;
+    if (h == 3) {
+        *hdr = (1LL << 3) | 2LL; // SLOT_OWNED + 1 tracked local borrow (even => shared on CoW check)
+    } else if ((h & 7LL) == 2LL && (h >> 3) > 0 && (h >> 3) < 0x10000000LL) {
+        *hdr = (((h >> 3) + 1LL) << 3) | 2LL;
+    } else if (h != 0) {
+        *hdr = 2;
+    }
+}
+
+void kova_taut_release_rec_borrow(void* p) {
+    if (!p) return;
+    int64_t* hdr = &((int64_t*)p)[-1];
+    int64_t h = *hdr;
+    if ((h & 7LL) == 2LL && (h >> 3) > 0) {
+        int64_t k = (h >> 3) - 1LL;
+        *hdr = (k == 0) ? 3LL : ((k << 3) | 2LL);
     }
 }
 
@@ -628,6 +659,16 @@ void kova_taut_mark_rec_slot_owned_rmw(void* p) {
     if (!p) return;
     int64_t* hdr = &((int64_t*)p)[-1];
     if (*hdr == 1) *hdr = 3;
+}
+
+void kova_taut_mark_rec_slot_owned_field(void* orig_parent, void* new_parent, void* old_slot_val, void* new_val) {
+    if (!new_val) return;
+    int64_t* hdr = &((int64_t*)new_val)[-1];
+    if (orig_parent == new_parent && old_slot_val == new_val) {
+        if (*hdr == 1) *hdr = 3;
+        return;
+    }
+    *hdr = (*hdr == 1) ? 3 : 2;
 }
 
 void kova_taut_mark_rec_shared_if_container_shared(void* parent_rec, void* list_obj, void* elem) {
