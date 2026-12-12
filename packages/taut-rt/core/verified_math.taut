@@ -794,3 +794,25 @@ pub pure fn rt_sched_poll_budget_next(budget Int) Int
 {
     if budget > 0 { budget - 1 } else { 0 }
 }
+
+// =========================================================================
+// 7. Scoped Bump Allocator Math (`AllocScope` / `taut_alloc_scope_*`, Wave 7B)
+// =========================================================================
+
+@mem.no_heap
+pub pure fn rt_scope_norm_cap(cap_bytes Int) Int
+    requires 1 <= cap_bytes && cap_bytes <= 1073741824
+    ensures 4096 <= result && result <= 1073741824
+    ensures cap_bytes <= result
+{
+    let aligned = ((cap_bytes + 7) / 8) * 8
+    if aligned < 4096 { 4096 } else { aligned }
+}
+
+@mem.no_heap
+pub pure fn rt_scope_used_delta(cur_used Int, saved_used Int) Int
+    requires 0 <= cur_used && 0 <= saved_used
+    ensures 0 <= result && result <= cur_used
+{
+    if cur_used > saved_used { cur_used - saved_used } else { 0 }
+}

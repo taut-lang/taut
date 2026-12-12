@@ -1291,6 +1291,18 @@ pub(crate) fn cmd_build_aot(args: &[String]) -> ExitCode {
                     return ExitCode::from(1);
                 }
             };
+        let max_tc = target_spec
+            .as_deref()
+            .map(taut_kova::max_tailcall_args_for_kova_target)
+            .unwrap_or_else(|| {
+                if cfg!(all(target_os = "windows", target_arch = "x86_64")) {
+                    4
+                } else if cfg!(target_arch = "x86_64") {
+                    6
+                } else {
+                    8
+                }
+            });
         let kir = match taut_kova::emit_kir_from_mir(
             &kova_mir,
             &taut_kova::KirEmitOptions {
@@ -1299,6 +1311,7 @@ pub(crate) fn cmd_build_aot(args: &[String]) -> ExitCode {
                 rename_main_for_c_entry: false,
                 root_fns: None,
                 meta: Some(kova_meta),
+                max_tailcall_args: max_tc,
             },
         ) {
             Ok(k) => k,

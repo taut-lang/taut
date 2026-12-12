@@ -533,6 +533,7 @@ impl CheckerCtx {
                 Item::AttrDecl(d) => self.validate_attr_list(&d.attrs, &attr_decls, &already_reported_spans),
                 _ => {}
             }
+            self.validate_wave7_systems_attrs(item);
             match item {
                 Item::Record(r) => {
                     let prev_fid = self.cur_file_id;

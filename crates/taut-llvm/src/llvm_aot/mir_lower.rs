@@ -1559,7 +1559,15 @@ pub(super) fn try_emit_sync_fn_from_mir(
     if f.is_async
         || cg.debug_sp_id.is_some()
         || f.attrs.iter().any(|a| {
-            matches!(a.name.as_str(), "mem.arena" | "codegen.musttail" | "musttail")
+            matches!(
+                a.name.as_str(),
+                "mem.arena"
+                    | "codegen.musttail"
+                    | "musttail"
+                    | "codegen.link_section"
+                    | "codegen.naked"
+                    | "codegen.used"
+            )
         })
         || llvm_fn_is_preemptible(f)
         || ((f.name == "main" || f.is_test) && cg.has_drops)

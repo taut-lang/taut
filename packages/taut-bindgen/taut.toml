@@ -2,4 +2,4 @@
 name = "taut_bindgen"
 version = "0.6.1"
 edition = "2026"
-description = "100% pure-Taut multi-language C-ABI binding generator emitting C99 headers, Python ctypes, Rust extern-C FFI, and TypeScript declarations from JSON ABI specs."
+description = "100% pure-Taut multi-language C-ABI binding generator (7 export targets) and C99/C11 header importer (`import-c`)."

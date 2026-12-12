@@ -129,6 +129,13 @@ impl CheckerCtx {
                     let effective_ty = if let Some(t) = ty {
                         self.check_dyn_type_valid(t, *span);
                         self.check_type_bounds(t, *span);
+                        if let TypeExpr::Named { name: tn, args: ta, .. } = self.resolve_base_type(t)
+                            && tn == "Channel"
+                            && let Some(elem_ty) = ta.first()
+                            && matches!(&value.kind, ExprKind::Call { callee, .. } if matches!(&callee.kind, ExprKind::Field { target, field } if matches!(&target.kind, ExprKind::Ident(s) if s == "Channel") && matches!(field.as_str(), "new" | "bounded")))
+                        {
+                            self.check_channel_send_type(elem_ty, "Channel creation", *span);
+                        }
                         if let TypeExpr::Dyn { interface, .. } = t {
                             if !self.type_implements(&inferred, interface) {
                                 self.diagnostics.push(Diagnostic {
@@ -1362,6 +1369,13 @@ impl CheckerCtx {
                     let effective_ty = if let Some(t) = ty {
                         self.check_dyn_type_valid(t, *span);
                         self.check_type_bounds(t, *span);
+                        if let TypeExpr::Named { name: tn, args: ta, .. } = self.resolve_base_type(t)
+                            && tn == "Channel"
+                            && let Some(elem_ty) = ta.first()
+                            && matches!(&value.kind, ExprKind::Call { callee, .. } if matches!(&callee.kind, ExprKind::Field { target, field } if matches!(&target.kind, ExprKind::Ident(s) if s == "Channel") && matches!(field.as_str(), "new" | "bounded")))
+                        {
+                            self.check_channel_send_type(elem_ty, "Channel creation", *span);
+                        }
                         if !self.types_compatible(t, &inferred) {
                             self.diagnostics.push(Diagnostic {
                                 code: "E0205".into(),

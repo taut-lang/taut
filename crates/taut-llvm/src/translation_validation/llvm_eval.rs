@@ -296,6 +296,28 @@ where
     }
 }
 
+/// Splits a comma-separated LLVM operand list at top-level commas (outside `{...}` / `[...]`).
+fn split_top_level_commas(s: &str) -> Vec<&str> {
+    let mut out = Vec::new();
+    let mut depth: i32 = 0;
+    let mut start = 0usize;
+    for (i, b) in s.bytes().enumerate() {
+        match b {
+            b'{' | b'[' | b'(' => depth += 1,
+            b'}' | b']' | b')' => depth = (depth - 1).max(0),
+            b',' if depth == 0 => {
+                out.push(s[start..i].trim());
+                start = i + 1;
+            }
+            _ => {}
+        }
+    }
+    if start <= s.len() {
+        out.push(s[start..].trim());
+    }
+    out
+}
+
 /// Evaluates an LLVM `getelementptr [inbounds] <ty>, ptr %base, ...` into `(base, word_offset)`.
 pub(super) fn eval_llvm_gep(rhs: &str, mem: &LlvmMemState, regs: &BTreeMap<String, BvExpr>) -> Result<(String, i64), String> {
     let rest = rhs
@@ -303,7 +325,7 @@ pub(super) fn eval_llvm_gep(rhs: &str, mem: &LlvmMemState, regs: &BTreeMap<Strin
         .ok_or_else(|| format!("not a gep: `{}`", rhs))?
         .trim();
     let rest = rest.strip_prefix("inbounds").unwrap_or(rest).trim();
-    let parts: Vec<&str> = rest.split(',').map(|s| s.trim()).collect();
+    let parts = split_top_level_commas(rest);
     if parts.len() < 3 {
         return Err(format!("malformed gep: `{}`", rhs));
     }
@@ -323,7 +345,20 @@ pub(super) fn eval_llvm_gep(rhs: &str, mem: &LlvmMemState, regs: &BTreeMap<Strin
             _ => Err(format!("non-constant gep index `{}`", part)),
         }
     };
-    if elem_ty.starts_with('[') && elem_ty.contains("x i64]") && parts.len() >= 4 {
+    if elem_ty.starts_with("{ [5 x i64], [") && elem_ty.ends_with("x i64] }") && parts.len() >= 4 {
+        let i0 = idx_const(parts[2])?;
+        let i1 = idx_const(parts[3])?;
+        if i0 != 0 {
+            return Err(format!("non-zero outer struct gep index {}", i0));
+        }
+        let field_word_base = match i1 {
+            0 => 0i64,
+            1 => 5i64,
+            _ => return Err(format!("unsupported stack-array struct field index {}", i1)),
+        };
+        let i2 = if parts.len() >= 5 { idx_const(parts[4])? } else { 0 };
+        Ok((base, base_off + field_word_base + i2))
+    } else if elem_ty.starts_with('[') && elem_ty.contains("x i64]") && parts.len() >= 4 {
         let i0 = idx_const(parts[2])?;
         let i1 = idx_const(parts[3])?;
         if i0 != 0 {

@@ -558,6 +558,9 @@ pub fn let_early_ret() Int {
             is_no_heap_alloc: false,
             is_no_cow: false,
             is_checkfree: false,
+            link_section: None,
+            is_naked: false,
+            is_used: false,
             blocks: vec![
                 BasicBlock {
                     id: BlockId(0),
@@ -611,6 +614,8 @@ pub fn let_early_ret() Int {
             proved_no_overflow_vals: BTreeSet::new(),
             local_types: BTreeMap::new(),
             local_type_names: BTreeMap::new(),
+            local_stack_arrays: BTreeMap::new(),
+            val_stack_arrays: BTreeMap::new(),
             last_use_move_nodes: BTreeSet::new(),
             stack_promoted_locals: BTreeSet::new(),
             fbip_reuse_pairs: BTreeMap::new(),
@@ -639,6 +644,9 @@ pub fn let_early_ret() Int {
             is_no_heap_alloc: false,
             is_no_cow: false,
             is_checkfree: false,
+            link_section: None,
+            is_naked: false,
+            is_used: false,
             blocks: vec![
                 BasicBlock {
                     id: BlockId(0),
@@ -693,6 +701,8 @@ pub fn let_early_ret() Int {
             proved_no_overflow_vals: BTreeSet::new(),
             local_types: BTreeMap::new(),
             local_type_names: BTreeMap::new(),
+            local_stack_arrays: BTreeMap::new(),
+            val_stack_arrays: BTreeMap::new(),
             last_use_move_nodes: BTreeSet::new(),
             stack_promoted_locals: BTreeSet::new(),
             fbip_reuse_pairs: BTreeMap::new(),

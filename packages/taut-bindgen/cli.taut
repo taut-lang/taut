@@ -1,9 +1,11 @@
 // packages/taut-bindgen/cli.taut
-// Pure-Taut Multi-Language Binding Generator CLI & Target Dispatcher:
-// Supports `--lang c|python|rust|ts|go|swift|kotlin|all` + deterministic `GeneratedArtifact` output.
+// Pure-Taut Multi-Language Binding Generator & C Header Importer CLI:
+//   - Export mode: `--lang c|python|rust|ts|go|swift|kotlin|all` -> deterministic `GeneratedArtifact`s
+//   - Import mode: `import-c <header.h> [--out <out.taut>] [--module <name>] [--lib <name>] [--c-src <file.c>] [--ptr-bits 32|64] [--cstr]`
 
-import std.text
 import std.os.args
+import std.os.fs
+import std.text
 
 /// Supported output language targets (matching & preparing retirement of Rust `crates/taut-polyglot`).
 pub enum TargetLang {
@@ -24,7 +26,7 @@ pub record GeneratedArtifact {
     content  Text
 }
 
-/// Structured result returned by `BindgenCli.run_args`.
+/// Structured result returned by `BindgenCli.run_args` and `BindgenCli.run_import_c`.
 pub record BindgenCliResult {
     ok        Bool
     exit_code Int
@@ -110,19 +112,160 @@ pub pure fn emit_artifacts_for_lang(mod AbiModule, lang TargetLang) List[Generat
     }
 }
 
+pure fn format_import_errors(diags List[CImportDiagnostic]) Text {
+    let b = text.TextBuilder.new()
+    let n = len(diags)
+    var count = 0
+    var i = 0
+    while i < n
+        invariant 0 <= i && i <= n
+    {
+        if diags[i].severity == "error" {
+            if count > 0 {
+                b.push("; ")
+            }
+            b.push(diags[i].message)
+            count += 1
+        }
+        i += 1
+    }
+    b.finish()
+}
+
 impl BindgenCli {
     pub pure fn new() BindgenCli {
         BindgenCli { default_lang = TargetLang.LangAll }
     }
 
     pub pure fn usage() Text {
-        "taut-bindgen — Pure-Taut Multi-Language C-ABI Binding Generator\n"
+        "taut-bindgen — Pure-Taut Multi-Language C-ABI Binding Generator & C Header Importer\n"
             ++ "USAGE:\n"
             ++ "  taut-bindgen --lang <c|python|rust|ts|go|swift|kotlin|all> [--help]\n"
+            ++ "  taut-bindgen import-c <header.h> [--out <out.taut>] [--module <name>] [--lib <name>] [--c-src <file.c>] [--ptr-bits 32|64] [--cstr]\n"
     }
 
-    /// Executes CLI argument parsing + JSON ABI loading + target code emission purely (zero I/O).
-    pub pure fn run_args(self, argv List[Text], raw_json Text) BindgenCliResult {
+    /// Executes `import-c <header.h> [--out <out.taut>] [--module <name>] ...` purely (zero I/O).
+    pub pure fn run_import_c(self, argv List[Text], header_src Text) BindgenCliResult {
+        let parsed = args.parse_args(argv, ["out", "o", "module", "m", "lib", "c-src", "ptr-bits"])
+        let empty List[GeneratedArtifact] = []
+        if parsed.has_flag("help") || parsed.has_flag("h") {
+            return BindgenCliResult {
+                ok = true,
+                exit_code = 0,
+                artifacts = empty,
+                message = BindgenCli.usage(),
+            }
+        }
+        let pos = parsed.positionals()
+        // Accept either `["import-c", "foo.h", ...]` or `["foo.h", ...]`
+        var header_path = ""
+        if len(pos) >= 2 && pos[0] == "import-c" {
+            header_path = pos[1]
+        } else if len(pos) >= 1 && pos[0] != "import-c" {
+            header_path = pos[0]
+        } else {
+            return BindgenCliResult {
+                ok = false,
+                exit_code = 2,
+                artifacts = empty,
+                message = "missing required `<header.h>` argument for `import-c`",
+            }
+        }
+
+        var opts = CImportOptions.default(header_path)
+        match parsed.get_opt("module") {
+            Some(m) => { opts = opts.with_module(m) }
+            None => match parsed.get_opt("m") {
+                Some(m2) => { opts = opts.with_module(m2) }
+                None => {}
+            }
+        }
+        match parsed.get_opt("lib") {
+            Some(lib) => { opts = opts.with_link_lib(lib) }
+            None => {}
+        }
+        match parsed.get_opt("c-src") {
+            Some(cs) => { opts = opts.with_c_src(cs) }
+            None => {}
+        }
+        if parsed.has_flag("cstr") {
+            opts = opts.with_cstr(true)
+        }
+        match parsed.get_opt("ptr-bits") {
+            Some(pb) => {
+                if pb == "32" {
+                    opts = opts.with_ptr_width(32)
+                } else if pb == "64" {
+                    opts = opts.with_ptr_width(64)
+                } else {
+                    return BindgenCliResult {
+                        ok = false,
+                        exit_code = 2,
+                        artifacts = empty,
+                        message = "invalid --ptr-bits `" ++ pb ++ "` (expected: 32 or 64)",
+                    }
+                }
+            }
+            None => {}
+        }
+
+        let out_filename = match parsed.get_opt("out") {
+            Some(o) => o
+            None => match parsed.get_opt("o") {
+                Some(o2) => o2
+                None => opts.module_name ++ ".taut"
+            }
+        }
+
+        let res = CImporter.new(opts).import_header(header_src)
+        if !res.ok {
+            return BindgenCliResult {
+                ok = false,
+                exit_code = 1,
+                artifacts = empty,
+                message = format_import_errors(res.diagnostics),
+            }
+        }
+        let art = GeneratedArtifact.new("taut", out_filename, res.taut_source)
+        let msg = "imported " ++ header_path ++ " -> " ++ out_filename
+            ++ " (" ++ res.module.const_count().to_text() ++ " consts, "
+            ++ len(res.module.structs).to_text() ++ " structs, "
+            ++ len(res.module.unions).to_text() ++ " unions, "
+            ++ len(res.module.funcs).to_text() ++ " extern fns)"
+        BindgenCliResult {
+            ok = true,
+            exit_code = 0,
+            artifacts = [art],
+            message = msg,
+        }
+    }
+
+    /// Reads `<header_path>` from disk, parses & emits Taut FFI bindings, and writes `<out_path>`.
+    pub fn import_c_file(
+        self,
+        header_path Text,
+        out_path Text,
+        opts CImportOptions
+    ) Result[CImportResult, Text] {
+        let src = match fs.OsFs.read(header_path) {
+            Ok(text_src) => text_src
+            Err(e) => { return Err(e.message()) }
+        }
+        let res = CImporter.new(opts).import_header(src)
+        if !res.ok {
+            return Err(format_import_errors(res.diagnostics))
+        }
+        match fs.OsFs.write(out_path, res.taut_source) {
+            Ok(_) => Ok(res)
+            Err(e) => Err(e.message())
+        }
+    }
+
+    /// Executes CLI argument parsing + either `import-c` or JSON ABI export purely (zero I/O).
+    pub pure fn run_args(self, argv List[Text], input_src Text) BindgenCliResult {
+        if len(argv) > 0 && argv[0] == "import-c" {
+            return self.run_import_c(argv, input_src)
+        }
         let parsed = args.parse_args(argv, ["lang", "l", "out", "o"])
         let empty List[GeneratedArtifact] = []
         if parsed.has_flag("help") || parsed.has_flag("h") {
@@ -132,6 +275,10 @@ impl BindgenCli {
                 artifacts = empty,
                 message = BindgenCli.usage(),
             }
+        }
+        let pos = parsed.positionals()
+        if len(pos) > 0 && pos[0] == "import-c" {
+            return self.run_import_c(argv, input_src)
         }
         let raw_lang = match parsed.get_opt("lang") {
             Some(v) => v
@@ -151,7 +298,7 @@ impl BindgenCli {
                 }
             }
         }
-        let mod = match AbiModule.from_json(raw_json) {
+        let mod = match AbiModule.from_json(input_src) {
             Ok(m) => m
             Err(e) => {
                 return BindgenCliResult {

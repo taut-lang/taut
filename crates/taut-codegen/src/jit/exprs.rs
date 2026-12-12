@@ -149,6 +149,20 @@ impl<'a, 'b> FnLower<'a, 'b> {
                     self.temp_rc_scopes.push(vec![obj]);
                     for (fname, fexpr) in fields {
                         if let Some(cfl) = c_lay.fields.iter().find(|f| f.name == *fname) {
+                            if let Some((elem_ty, alen, stride, false)) = self.array_layout(&cfl.ty) {
+                                let fp = if cfl.byte_offset == 0 {
+                                    base
+                                } else {
+                                    let ov = self.builder.ins().iconst(types::I64, cfl.byte_offset as i64);
+                                    self.builder.ins().iadd(base, ov)
+                                };
+                                self.emit_jit_init_fixed_array_into_ptr(fp, fexpr, &elem_ty, alen, stride)?;
+                                if self.terminated {
+                                    self.temp_rc_scopes.pop();
+                                    return Ok(obj);
+                                }
+                                continue;
+                            }
                             let mut temps = Vec::new();
                             let v = self.lower_expr_borrowed_expected(fexpr, Some(&cfl.ty), &mut temps)?;
                             if self.terminated {
@@ -1421,10 +1435,19 @@ impl<'a, 'b> FnLower<'a, 'b> {
                         let is_buf = self.is_c_value_type(&abase)
                             || matches!(&abase, TypeExpr::Named { name, .. } if name == "Bytes" || name == "Text");
                         if is_buf {
+                            if let ExprKind::Ident(vname) = &arg.kind
+                                && let Some((ss, _, _)) = self.stack_array_slots.get(vname).copied()
+                            {
+                                return Ok(self.builder.ins().stack_addr(types::I64, ss, 40));
+                            }
                             if fname == "mut_ptr_of" {
                                 if let ExprKind::Ident(vname) = &arg.kind {
                                     let cur = self.load_ident_val(vname)?;
-                                    let uniq = self.call_rt_1(self.rt.rc_ensure_unique, cur);
+                                    let uniq = if self.is_c_value_type(&abase) {
+                                        self.emit_jit_ensure_unique_cstruct_or_stack(cur)
+                                    } else {
+                                        self.call_rt_1(self.rt.rc_ensure_unique, cur)
+                                    };
                                     let var = self.vars[vname];
                                     if self.inout_vars.contains(vname) {
                                         let slot_ptr = self.builder.use_var(var);
@@ -1593,6 +1616,16 @@ impl<'a, 'b> FnLower<'a, 'b> {
                         let ord = self.lower_expr_borrowed(&args[0].value, &mut temps)?;
                         self.flush_temps(&temps);
                         return Ok(self.call_rt_1(self.rt.raw_atomic_fence, ord));
+                    }
+                    if fname == "asm_memory_barrier" && args.is_empty() {
+                        let ord = self.builder.ins().iconst(types::I64, 4);
+                        let _ = self.call_rt_1(self.rt.raw_atomic_fence, ord);
+                        return Ok(self.builder.ins().iconst(types::I64, 0));
+                    }
+                    if fname == "raw_asm" && args.len() == 1 {
+                        let ord = self.builder.ins().iconst(types::I64, 4);
+                        let _ = self.call_rt_1(self.rt.raw_atomic_fence, ord);
+                        return Ok(self.builder.ins().iconst(types::I64, 0));
                     }
                     if fname == "atomic_load_raw" && args.len() == 2 {
                         let mut t1 = Vec::new();

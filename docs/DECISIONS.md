@@ -609,6 +609,23 @@
   - Hardens 8 `std/collections` and `std/encoding` modules (`Bytes`, `BitVec`, `Store`, `LruCache`, `base64`, `url`, `wire`, `csv`) to zero own-file `--strict-overflow` diagnostics with `record ... where`, `@mem.no_cow`, `pack_bits`, and `comptime` lookup/tag proofs, and adds contracts/`@mem.no_cow`/`linear record` across `apps/`.
   - Brings pure-Taut `packages/taut-bindgen` (`2,737` LOC, `comptime` single-source `ABI_SCALAR_TABLE`, 7 target languages C99/C++17/Python/Rust/TypeScript/Go `cgo`/Swift/Kotlin JNA) and `packages/taut-evolve` (`3,801` LOC, multi-version `MigrationChain`, 3-phase SQL `MigrationPlan`, SHA-256 `EvolutionLedger`, JSON CLI, `8/8` `@verify.model_check`) to full feature parity with legacy Rust crates (`live=0` on LLVM AOT + Kova).
 
+### D-51 · Wave 7 Systems Programming Capabilities (Zero-Heap Stack `[T; N]`, Bare-Metal `@codegen.*` & Inline Asm, Allocator B+C, Zero-RC `Span[T]`, `Volatile[T]`, Single-Rule MVS `@mem.thread_local`, `.tautmeta` & Pure-Taut `taut-bindgen import-c`)
+- **True Zero-Heap Stack `[T; N]` & Layout Controls (`crates/taut-{syntax,verify,mir,llvm,kova,codegen}/`, `std/mem/mem.taut`)**:
+  - Lowers scalar/POD `[T; N]` literals (`ArrayRepeat` and typed `[e0, ...]`) directly onto the stack across LLVM AOT (`alloca { [5 x i64], [N x elem_ty] }`, `rc = -2`, zero `taut_cstruct_alloc`, zero RC traffic, QF_BV translation-validated), Kova AOT (`stack_slot.noescape.ptr<as0>`, up to `1024` elements / `8192` bytes), and Cranelift JIT (`StackSlot`, `live_objects == 0`), preserving MVS value-copy semantics, in-place `inout`/`mut_ptr_of`, L0Fast bounds-check elision, and `@mem.no_heap` acceptance.
+  - Exposes `@mem.align(N)` (power-of-two `E0806` validated) and `@mem.packed` layout attributes alongside `@ffi.repr(C)`/`@ffi.align`/`@ffi.packed` with zero new lexer keywords (`D-01`).
+- **Bare-Metal Hardware Attributes, Contextual Inline Asm & Target-Aware Kova Tailcalls (`crates/taut-{syntax,verify,mir,llvm,kova,codegen}/`)**:
+  - Adds `@codegen.link_section("...")`, `@codegen.naked`, and `@codegen.used` (`E0806` validated, preserved across LLVM dead-fn pruning via `@llvm.used` and emitted into Kova KIR) plus `unsafe`-gated `raw_asm(tmpl)` (compile-time constant template) and `asm_memory_barrier()` across all backends.
+  - Enforces target-ABI GPR argument ceilings (`max_tailcall_args_for_kova_target`: Win64/ARM32 = 4, SysV x86_64/Xtensa = 6, AArch64/RISC-V = 8) in `taut-kova` KIR tailcall lowering.
+- **Systems Stdlib: Allocator B+C, Zero-RC `Span[T]`/`MutSpan[T]` & First-Class `Volatile[T]` (`std/mem/{allocator,span,volatile}.taut`, `std/collections/fixed_vec.taut`, `packages/taut-rt/core/*.taut`, `crates/taut-rt-src/`)**:
+  - Allocator C (Explicit Fallible): adds `mem.AllocErr`, fallible zero-implicit-growth `ScratchArena.{try_with_capacity, try_alloc, try_alloc_aligned, try_alloc_zeroed}`, and capacity-bounded `collections.FixedVec[T]` (`try_push` returning `Err(AllocErr.CapacityExceeded)`).
+  - Allocator B (TLS Scoped Context): adds `linear record AllocScope` (`AllocScope.enter`/`release`, `E0821` enforced, `@mem.thread_local`) and `with_bump_scope[R](cap_bytes, body)` backed by 6 pure-Taut C-ABI exports (`taut_alloc_scope_{prepare,commit,enter,exit,used,active}`, **442** total pure-Taut exports, active hosted C11 `1,826` LOC, Lean 4 Gate 2c `111/111`, ASan+UBSan+TSan `live=0`).
+  - Adds zero-RC `Span[T]`/`MutSpan[T]` (`@verify.checkfree @no_heap @no_cow` indexed access and `subspan` contracts) and first-class MMIO `Volatile[T]` (`read`/`write`/`update` via `read_volatile`/`write_volatile`).
+- **Single-Rule MVS Thread-Boundary Safety, `.tautmeta` Summaries & Pure-Taut C Header Importer (`crates/taut-verify/src/{checker/decls.rs, pkg_meta.rs}`, `crates/taut-cli/src/cli/check.rs`, `packages/taut-bindgen/`)**:
+  - Enforces single-rule MVS thread-boundary safety without dual `Send`/`Sync` trait markers: `@mem.thread_local` (including `ScratchArena` and `AllocScope`), raw pointers (`Ptr`/`MutPtr`/`CStr`), and `Cell[T]` are statically rejected across `thread_spawn` and `Channel[T]` (`E0810`/`E0611`) while value-semantic MVS types cross threads with zero boilerplate.
+  - Adds SHA-256-sealed binary `.tautmeta` package interface summaries (`TAUTMETA\x00\x01`, `taut check --emit-meta <path>`, invariant to private function body edits, fail-closed on tampering).
+  - Adds pure-Taut C99/C11 header importer (`packages/taut-bindgen import-c`, `c_lexer.taut`/`c_types.taut`/`import_c.taut`, `comptime` scalar table, 32/64-bit target pointer width, verified end-to-end against `cc -Wall -Wextra -Werror -std=c11` on LLVM AOT and Kova).
+
+
 
 
 

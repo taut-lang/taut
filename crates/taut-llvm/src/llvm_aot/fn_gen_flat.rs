@@ -869,7 +869,15 @@ impl<'a> LlvmFnGen<'a> {
                         && args.iter().all(|a| expr_ok(&a.value, name, true))
                 }
                 ExprKind::Index { target, index } => {
-                    expr_ok(target, name, false) && expr_ok(index, name, false)
+                    let target_ok = if let Some((rec_e, _)) =
+                        taut_syntax::ast_helpers::expr_as_field_access(target)
+                        && rec_e.as_ident() == Some(name)
+                    {
+                        true
+                    } else {
+                        expr_ok(target, name, false)
+                    };
+                    target_ok && expr_ok(index, name, false)
                 }
                 ExprKind::List(xs) => xs.iter().all(|x| expr_ok(x, name, false)),
                 ExprKind::RecordLit { fields, .. } => {
@@ -900,6 +908,15 @@ impl<'a> LlvmFnGen<'a> {
                 Stmt::Assign { target, value, .. } => {
                     let target_ok = match &target.kind {
                         ExprKind::Field { target: obj, .. } if obj.as_ident() == Some(name) => true,
+                        ExprKind::Index { target: idx_t, index } => {
+                            let base_ok = taut_syntax::ast_helpers::expr_as_field_access(idx_t)
+                                .is_some_and(|(obj, _)| obj.as_ident() == Some(name));
+                            if base_ok {
+                                expr_ok(index, name, false)
+                            } else {
+                                expr_ok(target, name, false)
+                            }
+                        }
                         _ => expr_ok(target, name, false),
                     };
                     if !target_ok || !expr_ok(value, name, false) {

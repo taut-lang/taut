@@ -356,6 +356,7 @@ pub fn build_test_harness_with_kova(
             rename_main_for_c_entry: true,
             root_fns: Some(test_fns.to_vec()),
             meta: opts.meta.clone(),
+            max_tailcall_args: super::types::max_tailcall_args_for_kova_target(target.kova_name),
         },
     )?;
     let kir_emit_ms = t_kir.elapsed().as_secs_f64() * 1000.0;

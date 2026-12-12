@@ -34,6 +34,8 @@ pub fn is_firewalled_std_intrinsic(name: &str) -> bool {
             | "atomic_cas_val_raw"
             | "atomic_fence"
             | "static_addr"
+            | "raw_asm"
+            | "asm_memory_barrier"
             | "float_fmt_fixed"
             | "int_fmt_radix"
             | "str_concat"

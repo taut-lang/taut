@@ -181,6 +181,17 @@ pub const BUILTIN_TYPES: &[&str] = &[
     "Tensor", "Matrix", "Tensor3D", "Tensor4D", "Shape",
 ];
 
+/// First-class systems layout, thread-locality, and bare-metal codegen domain attributes (`Wave 7A`).
+pub const SYSTEMS_DOMAIN_ATTRS: &[&str] = &[
+    "mem.align",
+    "mem.packed",
+    "mem.thread_local",
+    "codegen.musttail",
+    "codegen.link_section",
+    "codegen.naked",
+    "codegen.used",
+];
+
 pub fn is_any_keyword(word: &str) -> bool {
     CORE_KEYWORDS.contains(&word)
         || CONTEXTUAL_KEYWORDS.contains(&word)

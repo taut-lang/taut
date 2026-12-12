@@ -529,6 +529,34 @@ static inline TautObj* taut_rc_alloc_raw(int64_t tag, int64_t lu, int64_t cap) {
 
 void taut_rc_mark_shared(int64_t ptr) { (void)ptr; }
 
+static TAUT_TLS int64_t g_jit_scope_depth = 0;
+static TAUT_TLS int64_t g_jit_scope_paused = 0;
+int64_t taut_alloc_scope_prepare(int64_t cap_bytes) {
+    if (cap_bytes <= 0 || cap_bytes > 1073741824LL) return -1;
+    if (g_jit_scope_depth >= 64) return -2;
+    int64_t idx = g_jit_scope_depth;
+    g_jit_scope_paused = idx + 1;
+    g_jit_scope_depth = 0;
+    return idx;
+}
+void taut_alloc_scope_commit(void) {
+    if (g_jit_scope_paused > 0) {
+        g_jit_scope_depth = g_jit_scope_paused;
+        g_jit_scope_paused = 0;
+    }
+}
+int64_t taut_alloc_scope_enter(int64_t cap_bytes) {
+    int64_t m = taut_alloc_scope_prepare(cap_bytes);
+    if (m >= 0) taut_alloc_scope_commit();
+    return m;
+}
+void taut_alloc_scope_exit(int64_t mark) {
+    (void)mark;
+    if (g_jit_scope_depth > 0) g_jit_scope_depth--;
+}
+int64_t taut_alloc_scope_used(void) { return 0; }
+int64_t taut_alloc_scope_active(void) { return g_jit_scope_depth > 0 ? 1 : 0; }
+
 #elif defined(TAUT_TARGET_WASM32)
 
 extern unsigned char __heap_base;
@@ -612,6 +640,36 @@ void taut_arena_exit(int64_t mark) {
     int idx = (int)mark;
     if (idx >= 0 && idx < 32) g_heap_ptr = g_arena_marks[idx];
 }
+static int g_wasm_scope_paused = 0;
+int64_t taut_alloc_scope_prepare(int64_t cap_bytes) {
+    if (cap_bytes <= 0 || cap_bytes > 1073741824LL) return -1;
+    if (g_arena_depth >= 32) return -2;
+    int idx = g_arena_depth;
+    g_wasm_scope_paused = idx + 1;
+    g_arena_depth = 0;
+    return (int64_t)idx;
+}
+void taut_alloc_scope_commit(void) {
+    if (g_wasm_scope_paused > 0) {
+        wasm_heap_init();
+        int idx = g_wasm_scope_paused - 1;
+        if (idx >= 0 && idx < 32) g_arena_marks[idx] = g_heap_ptr;
+        g_arena_depth = g_wasm_scope_paused;
+        g_wasm_scope_paused = 0;
+    }
+}
+int64_t taut_alloc_scope_enter(int64_t cap_bytes) {
+    int64_t m = taut_alloc_scope_prepare(cap_bytes);
+    if (m >= 0) taut_alloc_scope_commit();
+    return m;
+}
+void taut_alloc_scope_exit(int64_t mark) { taut_arena_exit(mark); }
+int64_t taut_alloc_scope_used(void) {
+    if (g_arena_depth <= 0 || g_arena_depth > 32) return 0;
+    uintptr_t base = g_arena_marks[g_arena_depth - 1];
+    return g_heap_ptr > base ? (int64_t)(g_heap_ptr - base) : 0;
+}
+int64_t taut_alloc_scope_active(void) { return g_arena_depth > 0 ? 1 : 0; }
 
 static inline int64_t taut_total_live(void) { return g_live; }
 static inline int64_t taut_total_allocs(void) { return g_allocs; }
@@ -674,6 +732,41 @@ int64_t taut_arena_enter(void) { return (int64_t)g_tn_heap_off; }
 void taut_arena_exit(int64_t mark) {
     if (mark >= 0 && (size_t)mark <= g_tn_heap_off) g_tn_heap_off = (size_t)mark;
 }
+static int64_t g_fs_scope_depth = 0;
+static int64_t g_fs_scope_paused = 0;
+static size_t g_fs_scope_marks[16];
+int64_t taut_alloc_scope_prepare(int64_t cap_bytes) {
+    if (cap_bytes <= 0 || cap_bytes > 1073741824LL) return -1;
+    if (g_fs_scope_depth >= 16) return -2;
+    int64_t idx = g_fs_scope_depth;
+    g_fs_scope_paused = idx + 1;
+    g_fs_scope_depth = 0;
+    return idx;
+}
+void taut_alloc_scope_commit(void) {
+    if (g_fs_scope_paused > 0) {
+        int idx = (int)(g_fs_scope_paused - 1);
+        if (idx >= 0 && idx < 16) g_fs_scope_marks[idx] = g_tn_heap_off;
+        g_fs_scope_depth = g_fs_scope_paused;
+        g_fs_scope_paused = 0;
+    }
+}
+int64_t taut_alloc_scope_enter(int64_t cap_bytes) {
+    int64_t m = taut_alloc_scope_prepare(cap_bytes);
+    if (m >= 0) taut_alloc_scope_commit();
+    return m;
+}
+void taut_alloc_scope_exit(int64_t mark) {
+    if (g_fs_scope_depth <= 0) return;
+    g_fs_scope_depth--;
+    if (mark >= 0 && mark < 16 && g_fs_scope_marks[mark] <= g_tn_heap_off) g_tn_heap_off = g_fs_scope_marks[mark];
+}
+int64_t taut_alloc_scope_used(void) {
+    if (g_fs_scope_depth <= 0 || g_fs_scope_depth > 16) return 0;
+    size_t b = g_fs_scope_marks[g_fs_scope_depth - 1];
+    return g_tn_heap_off > b ? (int64_t)(g_tn_heap_off - b) : 0;
+}
+int64_t taut_alloc_scope_active(void) { return g_fs_scope_depth > 0 ? 1 : 0; }
 
 static inline int64_t taut_total_live(void) { return g_live; }
 static inline int64_t taut_total_allocs(void) { return g_allocs; }
@@ -748,11 +841,13 @@ typedef struct {
     TautSlab* arena_slab;
     int64_t arena_depth;
     TautArenaMark arena_marks[64];
+    int64_t arena_paused_depth;
 } TautStArena;
-static TautStArena g_st_arena = {NULL, 0, {{NULL, 0}}};
-#  define g_arena_slab  (g_st_arena.arena_slab)
-#  define g_arena_depth (g_st_arena.arena_depth)
-#  define g_arena_marks (g_st_arena.arena_marks)
+static TautStArena g_st_arena = {NULL, 0, {{NULL, 0}}, 0};
+#  define g_arena_slab         (g_st_arena.arena_slab)
+#  define g_arena_depth        (g_st_arena.arena_depth)
+#  define g_arena_marks        (g_st_arena.arena_marks)
+#  define g_arena_paused_depth (g_st_arena.arena_paused_depth)
 #endif
 
 static TautSlab* taut_slab_new(size_t min_bytes, TautSlab* prev) {
@@ -780,6 +875,7 @@ typedef TAUT_ALIGN64_STRUCT {
     TautSlab* arena_slab;
     int64_t arena_depth;
     TautArenaMark arena_marks[64];
+    int64_t arena_paused_depth;
 } TautMtCache;
 
 /* Exported 1-cycle TLS owner ID for Biased Non-Atomic Perceus RC (0x7FFFFFFF = uninit, 0 = shared/atomic!) */
@@ -992,6 +1088,57 @@ void taut_arena_exit(int64_t mark) {
         c->arena_slab->used = 0;
     }
 }
+
+int64_t taut_alloc_scope_prepare(int64_t cap_bytes) {
+    if (cap_bytes <= 0 || cap_bytes > 1073741824LL) return -1;
+    TautMtCache* c = taut_mt_get_cache();
+    int idx = (int)c->arena_depth;
+    if (idx < 0 || idx >= 64) return -2;
+    TautSlab* cur = c->arena_slab;
+    size_t cur_used = cur ? cur->used : 0;
+    size_t cur_cap = cur ? cur->cap : 0;
+    c->arena_marks[idx].slab = cur;
+    c->arena_marks[idx].used = cur_used;
+    size_t avail = (cur && cur_cap > cur_used) ? (cur_cap - cur_used) : 0;
+    if (avail < (size_t)cap_bytes) {
+        size_t alloc_cap = (size_t)(((cap_bytes + 7) / 8) * 8);
+        if (alloc_cap < 4096u) alloc_cap = 4096u;
+        TautSlab* ns = (TautSlab*)malloc(sizeof(TautSlab) + alloc_cap);
+        if (!ns) return -3;
+        ns->prev = cur;
+        ns->used = 0;
+        ns->cap = alloc_cap;
+        c->arena_slab = ns;
+    }
+    c->arena_paused_depth = (int64_t)(idx + 1);
+    c->arena_depth = 0;
+    return (int64_t)idx;
+}
+void taut_alloc_scope_commit(void) {
+    TautMtCache* c = taut_mt_get_cache();
+    if (c->arena_paused_depth > 0) {
+        c->arena_depth = c->arena_paused_depth;
+        c->arena_paused_depth = 0;
+    }
+}
+int64_t taut_alloc_scope_enter(int64_t cap_bytes) {
+    int64_t m = taut_alloc_scope_prepare(cap_bytes);
+    if (m >= 0) taut_alloc_scope_commit();
+    return m;
+}
+void taut_alloc_scope_exit(int64_t mark) { taut_arena_exit(mark); }
+int64_t taut_alloc_scope_used(void) {
+    TautMtCache* c = taut_mt_get_cache();
+    if (c->arena_depth <= 0 || c->arena_depth > 64) return 0;
+    TautSlab* target = c->arena_marks[c->arena_depth - 1].slab;
+    size_t saved = c->arena_marks[c->arena_depth - 1].used;
+    int64_t total = 0;
+    TautSlab* s = c->arena_slab;
+    while (s && s != target) { total += (int64_t)s->used; s = s->prev; }
+    if (s && s == target && s->used > saved) total += (int64_t)(s->used - saved);
+    return total;
+}
+int64_t taut_alloc_scope_active(void) { return taut_mt_get_cache()->arena_depth > 0 ? 1 : 0; }
 #else
 int64_t taut_arena_state_ptr_abi(void) {
     return (int64_t)(uintptr_t)&taut_mt_get_cache()->arena_slab;
@@ -1056,6 +1203,54 @@ void taut_arena_exit(int64_t mark) {
         g_arena_slab->used = 0;
     }
 }
+
+int64_t taut_alloc_scope_prepare(int64_t cap_bytes) {
+    if (cap_bytes <= 0 || cap_bytes > 1073741824LL) return -1;
+    int idx = (int)g_arena_depth;
+    if (idx < 0 || idx >= 64) return -2;
+    TautSlab* cur = g_arena_slab;
+    size_t cur_used = cur ? cur->used : 0;
+    size_t cur_cap = cur ? cur->cap : 0;
+    g_arena_marks[idx].slab = cur;
+    g_arena_marks[idx].used = cur_used;
+    size_t avail = (cur && cur_cap > cur_used) ? (cur_cap - cur_used) : 0;
+    if (avail < (size_t)cap_bytes) {
+        size_t alloc_cap = (size_t)(((cap_bytes + 7) / 8) * 8);
+        if (alloc_cap < 4096u) alloc_cap = 4096u;
+        TautSlab* ns = (TautSlab*)malloc(sizeof(TautSlab) + alloc_cap);
+        if (!ns) return -3;
+        ns->prev = cur;
+        ns->used = 0;
+        ns->cap = alloc_cap;
+        g_arena_slab = ns;
+    }
+    g_arena_paused_depth = (int64_t)(idx + 1);
+    g_arena_depth = 0;
+    return (int64_t)idx;
+}
+void taut_alloc_scope_commit(void) {
+    if (g_arena_paused_depth > 0) {
+        g_arena_depth = g_arena_paused_depth;
+        g_arena_paused_depth = 0;
+    }
+}
+int64_t taut_alloc_scope_enter(int64_t cap_bytes) {
+    int64_t m = taut_alloc_scope_prepare(cap_bytes);
+    if (m >= 0) taut_alloc_scope_commit();
+    return m;
+}
+void taut_alloc_scope_exit(int64_t mark) { taut_arena_exit(mark); }
+int64_t taut_alloc_scope_used(void) {
+    if (g_arena_depth <= 0 || g_arena_depth > 64) return 0;
+    TautSlab* target = g_arena_marks[g_arena_depth - 1].slab;
+    size_t saved = g_arena_marks[g_arena_depth - 1].used;
+    int64_t total = 0;
+    TautSlab* s = g_arena_slab;
+    while (s && s != target) { total += (int64_t)s->used; s = s->prev; }
+    if (s && s == target && s->used > saved) total += (int64_t)(s->used - saved);
+    return total;
+}
+int64_t taut_alloc_scope_active(void) { return g_arena_depth > 0 ? 1 : 0; }
 #else
 int64_t taut_arena_state_ptr_abi(void) {
     return (int64_t)(uintptr_t)&g_st_arena;
@@ -1092,9 +1287,7 @@ static inline TautObj* taut_rc_alloc_raw(int64_t tag, int64_t lu, int64_t cap) {
     int64_t pad = taut_flat_pad_words(tag);
 #ifdef TAUT_THREAD_SAFE
     TautMtCache* c = taut_mt_get_cache();
-    if (TAUT_UNLIKELY(c->arena_depth > 0)) {
-        return taut_mt_arena_alloc_obj(c, tag, lu, cap);
-    }
+    if (TAUT_UNLIKELY(c->arena_depth > 0)) return taut_mt_arena_alloc_obj(c, tag, lu, cap);
     if (TAUT_UNLIKELY(pad > 0)) {
         size_t nbytes = sizeof(TautObj) + (size_t)(cap + pad) * sizeof(int64_t);
         obj = (TautObj*)(taut_flat_needs_aligned64(tag) ? taut_alloc_bytes_aligned64(nbytes) : malloc(nbytes));
@@ -1129,9 +1322,7 @@ static inline TautObj* taut_rc_alloc_raw(int64_t tag, int64_t lu, int64_t cap) {
     c->allocs_delta++;
     return obj;
 #else
-    if (TAUT_UNLIKELY(g_arena_depth > 0)) {
-        return taut_arena_alloc_obj(tag, lu, cap);
-    }
+    if (TAUT_UNLIKELY(g_arena_depth > 0)) return taut_arena_alloc_obj(tag, lu, cap);
     if (TAUT_UNLIKELY(pad > 0)) {
         size_t nbytes = sizeof(TautObj) + (size_t)(cap + pad) * sizeof(int64_t);
         obj = (TautObj*)(taut_flat_needs_aligned64(tag) ? taut_alloc_bytes_aligned64(nbytes) : malloc(nbytes));

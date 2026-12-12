@@ -302,3 +302,254 @@ fn test_malformed_json_and_abi_validation_errors() {
         "undeclared struct reference must return Err"
     )
 }
+
+pure fn sample_c_header() Text {
+    let b = text.TextBuilder.new()
+    b.push_line("/* Sample C99/C11 FFI Header for taut-bindgen import-c */")
+    b.push_line("#pragma once")
+    b.push_line("#ifndef SAMPLE_API_H")
+    b.push_line("#define SAMPLE_API_H")
+    b.push_line("#include <stdint.h>")
+    b.push_line("#include <stddef.h>")
+    b.push_line("#include <stdbool.h>")
+    b.push_line("")
+    b.push_line("#define API_VERSION 2")
+    b.push_line("#define API_MAGIC 0x2AUL")
+    b.push_line("#define API_FLAG_READ (1U << 2)")
+    b.push_line("#define API_FLAG_MASK (API_FLAG_READ | 0x01)")
+    b.push_line("#define API_BUF_LEN 16")
+    b.push_line("#define API_NEG (-4)")
+    b.push_line("#define API_MAX(a, b) ((a) > (b) ? (a) : (b))")
+    b.push_line("")
+    b.push_line("#ifdef __cplusplus")
+    b.push_line("extern \"C\" {")
+    b.push_line("#endif")
+    b.push_line("")
+    b.push_line("// Status codes with shifts and auto-increment")
+    b.push_line("typedef enum ApiStatus {")
+    b.push_line("    API_OK = 0,")
+    b.push_line("    API_ERR_IO = 1 << 2,")
+    b.push_line("    API_ERR_EOF,")
+    b.push_line("    API_ERR_NEG = -1")
+    b.push_line("} ApiStatus;")
+    b.push_line("")
+    b.push_line("typedef uint32_t ApiHandle;")
+    b.push_line("typedef int (*ApiCompareFn)(const void *a, const void *b);")
+    b.push_line("typedef struct OpaqueCtx OpaqueCtx;")
+    b.push_line("")
+    b.push_line("typedef struct Vec2i {")
+    b.push_line("    int32_t x, y;")
+    b.push_line("} Vec2i;")
+    b.push_line("")
+    b.push_line("typedef struct _NodeTag {")
+    b.push_line("    struct _NodeTag *next;")
+    b.push_line("    Vec2i pos;")
+    b.push_line("    const char *label;")
+    b.push_line("    uint8_t buf[API_BUF_LEN];")
+    b.push_line("    int (*cb)(const void *, const void *);")
+    b.push_line("} Node;")
+    b.push_line("")
+    b.push_line("typedef struct __attribute__((packed)) PacketHdr {")
+    b.push_line("    uint8_t tag;")
+    b.push_line("    uint32_t seq;")
+    b.push_line("    uint16_t flags : 4;")
+    b.push_line("} PacketHdr;")
+    b.push_line("")
+    b.push_line("typedef union FloatBits {")
+    b.push_line("    float f;")
+    b.push_line("    uint32_t u;")
+    b.push_line("} FloatBits;")
+    b.push_line("")
+    b.push_line("static inline int32_t helper_ignore(int32_t x) { return x + 1; }")
+    b.push_line("")
+    b.push_line("extern int32_t api_dot(Vec2i a, Vec2i b);")
+    b.push_line("extern void api_reset(OpaqueCtx *ctx);")
+    b.push_line("extern size_t api_scan(const uint8_t data[16], size_t n, ApiStatus mode, int (*cmp)(const void *, const void *));")
+    b.push_line("extern int32_t api_lookup(int32_t type, int32_t in, const char *name);")
+    b.push_line("extern int32_t api_unnamed(int32_t, int64_t);")
+    b.push_line("extern int32_t api_ping(void);")
+    b.push_line("extern int32_t api_log(const char *fmt, ...);")
+    b.push_line("")
+    b.push_line("#ifdef __cplusplus")
+    b.push_line("}")
+    b.push_line("#endif")
+    b.push_line("#endif /* SAMPLE_API_H */")
+    b.finish()
+}
+
+@test
+fn test_import_c_full_header_defines_enums_structs_unions_and_prototypes() {
+    let hdr = sample_c_header()
+    let opts = CImportOptions.default("include/sample_api.h").with_module("sample_api")
+    let res = CImporter.new(opts).import_header(hdr)
+    testing.assert_true(res.ok, "sample C header import must succeed")
+    let out = res.taut_source
+    // Determinism
+    testing.assert_eq_text(out, CImporter.new(opts).import_header(hdr).taut_source, "import-c must be deterministic")
+
+    // Module header & std.ffi import
+    testing.assert_contains_text(out, "import std.ffi", "emits import std.ffi")
+
+    // #define constants (decimal, hex, shift, bitwise OR, negative)
+    testing.assert_contains_text(out, "pub const API_VERSION Int = 2", "decimal #define")
+    testing.assert_contains_text(out, "pub const API_MAGIC Int = 42", "hex #define with UL suffix")
+    testing.assert_contains_text(out, "pub const API_FLAG_READ Int = 4", "shift #define")
+    testing.assert_contains_text(out, "pub const API_FLAG_MASK Int = 5", "bitwise OR referencing earlier #define")
+    testing.assert_contains_text(out, "pub const API_NEG Int = -4", "negative #define")
+
+    // Enum constants (explicit, shift, auto-increment, negative)
+    testing.assert_contains_text(out, "pub const API_OK Int32 = 0", "enum explicit 0")
+    testing.assert_contains_text(out, "pub const API_ERR_IO Int32 = 4", "enum shift 1 << 2")
+    testing.assert_contains_text(out, "pub const API_ERR_EOF Int32 = 5", "enum auto-increment")
+    testing.assert_contains_text(out, "pub const API_ERR_NEG Int32 = -1", "enum negative")
+
+    // Typedefs (scalar + fn ptr)
+    testing.assert_contains_text(out, "pub type ApiHandle = UInt32", "scalar typedef")
+    testing.assert_contains_text(
+        out,
+        "/// C fn ptr typedef: `int32_t (*)(const void *, const void *)`",
+        "fn ptr typedef doc"
+    )
+    testing.assert_contains_text(out, "pub type ApiCompareFn = Ptr[UInt8]", "fn ptr typedef maps to Ptr[UInt8]")
+
+    // Structs (opaque, multi-declarator, nested, self-ref tag alias, fixed array, fn ptr field, packed + bitfield)
+    testing.assert_contains_text(
+        out,
+        "@ffi.repr(C)\npub record OpaqueCtx {\n    _opaque UInt8\n}",
+        "opaque forward struct"
+    )
+    testing.assert_contains_text(
+        out,
+        "@ffi.repr(C)\npub record Vec2i {\n    x Int32\n    y Int32\n}",
+        "multi-declarator struct"
+    )
+    testing.assert_contains_text(out, "    next MutPtr[Node]", "self-referential struct tag resolved to alias")
+    testing.assert_contains_text(out, "    pos Vec2i", "nested struct field")
+    testing.assert_contains_text(out, "    label Ptr[UInt8]", "const char * field -> Ptr[UInt8]")
+    testing.assert_contains_text(out, "    buf [UInt8; 16]", "fixed-size array using #define bound")
+    testing.assert_contains_text(
+        out,
+        "    /// C fn ptr: `int32_t (*)(const void *, const void *)`\n    cb Ptr[UInt8]",
+        "fn ptr struct field"
+    )
+    testing.assert_contains_text(
+        out,
+        "@ffi.repr(C)\n@ffi.packed\npub record PacketHdr {\n    tag UInt8\n    seq UInt32\n    flags UInt16 : 4\n}",
+        "packed struct + bitfield"
+    )
+
+    // Union
+    testing.assert_contains_text(out, "pub union FloatBits {\n    f Float32\n    u UInt32\n}", "union emission")
+
+    // Foreign C functions
+    testing.assert_contains_text(
+        out,
+        "pub extern \"C\" fn api_dot(a Vec2i, b Vec2i) Int32",
+        "by-value struct prototype"
+    )
+    testing.assert_contains_text(out, "pub extern \"C\" fn api_reset(ctx MutPtr[OpaqueCtx])", "void return omits Unit")
+    testing.assert_contains_text(
+        out,
+        "pub extern \"C\" fn api_scan(data Ptr[UInt8], n UInt64, mode Int32, cmp Ptr[UInt8]) UInt64",
+        "array param decay + enum + size_t + fn-ptr param"
+    )
+    testing.assert_contains_text(
+        out,
+        "pub extern \"C\" fn api_lookup(p_type Int32, p_in Int32, name Ptr[UInt8]) Int32",
+        "Taut keyword parameter sanitization"
+    )
+    testing.assert_contains_text(
+        out,
+        "pub extern \"C\" fn api_unnamed(arg0 Int32, arg1 Int64) Int32",
+        "unnamed parameters synthesized as arg0, arg1"
+    )
+    testing.assert_contains_text(out, "pub extern \"C\" fn api_ping() Int32", "(void) zero-arg prototype")
+    testing.assert_contains_text(
+        out,
+        "/// Note: C variadic function (`...`).\npub extern \"C\" fn api_log(fmt Ptr[UInt8], ...) Int32",
+        "variadic C function note + signature"
+    )
+    // Inline C helper must NOT be emitted as extern
+    testing.assert_false(out.contains("helper_ignore"), "static inline body must be skipped")
+}
+
+@test
+fn test_import_c_pointer_width_32_vs_64_and_cli_integration() {
+    let hdr = "typedef struct Span { const char *name; size_t len; ssize_t diff; uintptr_t addr; } Span;\n"
+        ++ "extern size_t span_len(const Span *s);\n"
+    let cli = BindgenCli.new()
+
+    // 64-bit default + `--out` + `--module` + `--lib`
+    let r64 = cli.run_args(
+        ["import-c", "include/span.h", "--out", "span_ffi.taut", "--module", "span_mod", "--lib", "span"],
+        hdr
+    )
+    testing.assert_true(r64.ok && r64.exit_code == 0, "import-c CLI 64-bit succeeds")
+    testing.assert_eq_int(len(r64.artifacts), 1, "import-c emits 1 .taut artifact")
+    testing.assert_eq_text(r64.artifacts[0].lang, "taut", "artifact lang is taut")
+    testing.assert_eq_text(r64.artifacts[0].filename, "span_ffi.taut", "artifact honors --out")
+    testing.assert_contains_text(r64.artifacts[0].content, "name Ptr[UInt8]", "default const char* -> Ptr[UInt8]")
+    testing.assert_contains_text(r64.artifacts[0].content, "len UInt64", "64-bit size_t -> UInt64")
+    testing.assert_contains_text(r64.artifacts[0].content, "diff Int64", "64-bit ssize_t -> Int64")
+    testing.assert_contains_text(r64.artifacts[0].content, "addr UInt64", "64-bit uintptr_t -> UInt64")
+    testing.assert_contains_text(r64.artifacts[0].content, "@ffi.link(\"span\")", "--lib attaches @ffi.link")
+    testing.assert_contains_text(
+        r64.artifacts[0].content,
+        "pub extern \"C\" fn span_len(s Ptr[Span]) UInt64",
+        "const struct ptr"
+    )
+
+    // 32-bit target pointer width + `--cstr` option
+    let r32 = cli.run_args(["import-c", "span.h", "--ptr-bits", "32", "--cstr"], hdr)
+    testing.assert_true(r32.ok && r32.exit_code == 0, "import-c CLI 32-bit succeeds")
+    testing.assert_eq_text(r32.artifacts[0].filename, "span.taut", "default output filename derives from header stem")
+    testing.assert_contains_text(r32.artifacts[0].content, "name CStr", "--cstr maps const char* -> CStr")
+    testing.assert_contains_text(r32.artifacts[0].content, "len UInt32", "32-bit size_t -> UInt32")
+    testing.assert_contains_text(r32.artifacts[0].content, "diff Int32", "32-bit ssize_t -> Int32")
+    testing.assert_contains_text(r32.artifacts[0].content, "addr UInt32", "32-bit uintptr_t -> UInt32")
+}
+
+@test
+fn test_import_c_fail_closed_diagnostics_and_negative_controls() {
+    let cli = BindgenCli.new()
+
+    // 1. Unterminated block comment
+    let r1 = cli.run_args(["import-c", "bad.h"], "/* never closed\nint foo(void);")
+    testing.assert_false(r1.ok, "unterminated /* comment must fail closed")
+    testing.assert_eq_int(r1.exit_code, 1, "parse error exit_code 1")
+    testing.assert_contains_text(r1.message, "unterminated /* block comment", "comment error message")
+
+    // 2. Unterminated #ifndef
+    let r2 = cli.run_args(["import-c", "bad.h"], "#ifndef GUARD\nint foo(void);")
+    testing.assert_false(r2.ok, "unterminated #ifndef must fail closed")
+    testing.assert_contains_text(r2.message, "missing #endif", "missing #endif message")
+
+    // 3. Unknown C type
+    let r3 = cli.run_args(["import-c", "bad.h"], "mystery_t compute(int32_t x);")
+    testing.assert_false(r3.ok, "unknown C type must fail closed")
+    testing.assert_contains_text(r3.message, "unknown C type `mystery_t`", "unknown type diagnostic")
+
+    // 4. Unsupported long double
+    let r4 = cli.run_args(["import-c", "bad.h"], "long double compute_ld(double x);")
+    testing.assert_false(r4.ok, "long double must fail closed")
+    testing.assert_contains_text(r4.message, "unsupported C type `long double`", "long double diagnostic")
+
+    // 5. Flexible array member in struct
+    let r5 = cli.run_args(["import-c", "bad.h"], "typedef struct Flex { uint32_t n; uint8_t data[]; } Flex;")
+    testing.assert_false(r5.ok, "flexible array member must fail closed")
+    testing.assert_contains_text(r5.message, "flexible array member", "flexible array diagnostic")
+
+    // 6. C function symbol colliding with Taut reserved keyword
+    let r6 = cli.run_args(["import-c", "bad.h"], "int32_t match(int32_t x);")
+    testing.assert_false(r6.ok, "keyword-colliding C function symbol must fail closed")
+    testing.assert_contains_text(r6.message, "collides with a Taut keyword", "keyword collision diagnostic")
+
+    // 7. Invalid CLI args: missing header and invalid --ptr-bits
+    let r7 = cli.run_args(["import-c"], "")
+    testing.assert_false(r7.ok, "missing header path must fail")
+    testing.assert_eq_int(r7.exit_code, 2, "CLI usage error exit_code 2")
+
+    let r8 = cli.run_args(["import-c", "a.h", "--ptr-bits", "16"], "int32_t ok(void);")
+    testing.assert_false(r8.ok, "invalid --ptr-bits 16 must fail")
+    testing.assert_eq_int(r8.exit_code, 2, "invalid --ptr-bits exit_code 2")
+}

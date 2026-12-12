@@ -1,0 +1,197 @@
+// Systems Allocator Ergonomics (Allocator B + C):
+// - `AllocErr`: structured fallible allocation error enum (no hidden OOM aborts).
+// - Fallible zero-implicit-heap `ScratchArena.{try_with_capacity, try_alloc, try_alloc_aligned, try_alloc_zeroed}`.
+// - `AllocScope` & `with_bump_scope`: TLS scoped context bump allocator backed by
+//   pure-Taut `taut_alloc_scope_*` runtime primitives (`packages/taut-rt/core/perceus_core.taut`).
+
+/// Structured allocation error for fallible zero-implicit-heap allocators and containers.
+pub enum AllocErr {
+    OutOfMemory
+    InvalidLayout
+    CapacityExceeded
+}
+
+// =========================================================================
+// Allocator C: Fallible Zero-Implicit-Heap Extensions for `ScratchArena`
+// =========================================================================
+
+impl ScratchArena {
+    /// Fallibly creates a scratch arena with exact byte capacity `cap` (no clamping or hidden growth).
+    /// Returns `Err(AllocErr.InvalidLayout)` if `cap <= 0 || cap > 1073741824`,
+    /// or `Err(AllocErr.OutOfMemory)` if the OS allocator returns null.
+    pub fn try_with_capacity(cap Int) Result[ScratchArena, AllocErr] {
+        if cap <= 0 || cap > 1073741824 {
+            return Err(AllocErr.InvalidLayout)
+        }
+        let p = unsafe { raw_alloc(cap) as Int }
+        if p == 0 {
+            return Err(AllocErr.OutOfMemory)
+        }
+        Ok(ScratchArena { buf = p, cap = cap, used = 0 })
+    }
+
+    /// Fallible `align`-byte-aligned bump allocation inside the pre-allocated arena buffer.
+    /// NEVER grows implicitly on the heap: returns `Err(AllocErr.CapacityExceeded)` when full,
+    /// `Err(AllocErr.InvalidLayout)` when `n < 0 || n > 1073741824` or `align` is not a power of
+    /// two in `1..=4096`, and `Err(AllocErr.OutOfMemory)` if the arena has no backing buffer.
+    pub fn try_alloc_aligned(inout self, n Int, align Int) Result[ArenaSlice, AllocErr] {
+        if n < 0 || n > 1073741824 {
+            return Err(AllocErr.InvalidLayout)
+        }
+        if align <= 0 || align > 4096 || (align & (align - 1)) != 0 {
+            return Err(AllocErr.InvalidLayout)
+        }
+        if self.buf == 0 {
+            return Err(AllocErr.OutOfMemory)
+        }
+        if self.used < 0 || self.cap < 0 || self.cap > 1073741824 || self.used > self.cap {
+            return Err(AllocErr.InvalidLayout)
+        }
+        let mask = align - 1
+        let rem = self.used & mask
+        let pad = if rem == 0 { 0 } else { align - rem }
+        let aligned = self.used + pad
+        if aligned > self.cap || n > self.cap - aligned {
+            return Err(AllocErr.CapacityExceeded)
+        }
+        self.used = aligned + n
+        Ok(ArenaSlice { off = aligned, len = n })
+    }
+
+    /// Fallible 8-byte-aligned bump allocation (zero implicit heap growth).
+    pub fn try_alloc(inout self, n Int) Result[ArenaSlice, AllocErr] {
+        self.try_alloc_aligned(n, 8)
+    }
+
+    /// Fallible 8-byte-aligned zero-initialized bump allocation (zero implicit heap growth).
+    pub fn try_alloc_zeroed(inout self, n Int) Result[ArenaSlice, AllocErr] {
+        let sl = self.try_alloc(n)?
+        if sl.len > 0 && self.buf != 0 {
+            unsafe {
+                discard raw_memset(self.buf.wrapping_add(sl.off) as MutPtr[UInt8], 0, sl.len)
+            }
+        }
+        Ok(sl)
+    }
+}
+
+// =========================================================================
+// Allocator B: Scoped TLS Context Bump Allocator (`AllocScope`, `with_bump_scope`)
+// =========================================================================
+
+extern "C" fn taut_alloc_scope_prepare(cap_bytes Int) Int
+extern "C" fn taut_alloc_scope_commit()
+extern "C" fn taut_alloc_scope_enter(cap_bytes Int) Int
+extern "C" fn taut_alloc_scope_exit(mark Int)
+extern "C" fn taut_alloc_scope_used() Int
+extern "C" fn taut_alloc_scope_active() Int
+
+/// Linear-typestate scoped TLS bump allocator handle (`E0821` guarantees balanced exit).
+/// While an `AllocScope` is active on the current thread, temporary Perceus allocations
+/// bump-allocate directly from the thread-local slab (`rc = -2`) and are reclaimed in O(1)
+/// upon `release(self)`. Do not return non-scalar Perceus values allocated inside the scope
+/// past `release(self)` (copy out or return scalars, matching `@mem.arena` semantics).
+/// Thread-local (`E0810`): bound to the entering thread's TLS bump slab.
+@thread_local
+pub linear record AllocScope {
+    mark Int
+    cap  Int
+}
+
+impl AllocScope {
+    /// Enters a thread-local scoped bump allocator ensuring at least `cap_bytes` of slab space.
+    /// Returns `Err(AllocErr.InvalidLayout)` for non-positive or > 1 GiB capacities,
+    /// `Err(AllocErr.CapacityExceeded)` if scope nesting exceeds 64, or `Err(AllocErr.OutOfMemory)`.
+    pub fn enter(cap_bytes Int) Result[AllocScope, AllocErr] {
+        if cap_bytes <= 0 || cap_bytes > 1073741824 {
+            return Err(AllocErr.InvalidLayout)
+        }
+        let mark = unsafe { taut_alloc_scope_prepare(cap_bytes) }
+        if mark == -1 {
+            return Err(AllocErr.InvalidLayout)
+        }
+        if mark == -2 {
+            return Err(AllocErr.CapacityExceeded)
+        }
+        if mark < 0 {
+            return Err(AllocErr.OutOfMemory)
+        }
+        let res Result[AllocScope, AllocErr] = Ok(AllocScope { mark = mark, cap = cap_bytes })
+        unsafe {
+            taut_alloc_scope_commit()
+        }
+        res
+    }
+
+    /// Returns `true` if any bump scope is currently active on the calling thread.
+    @no_heap
+    @no_cow
+    pub fn is_active() Bool {
+        unsafe { taut_alloc_scope_active() } != 0
+    }
+
+    /// Bytes bump-allocated inside the innermost active scope on the calling thread.
+    @no_heap
+    @no_cow
+    pub fn current_used_bytes() Int
+        ensures result >= 0
+    {
+        let u = unsafe { taut_alloc_scope_used() }
+        if u >= 0 { u } else { 0 }
+    }
+
+    /// Bytes bump-allocated inside this active scope.
+    @borrow
+    @no_heap
+    @no_cow
+    pub fn used_bytes(self) Int
+        ensures result >= 0
+    {
+        let u = unsafe { taut_alloc_scope_used() }
+        if u >= 0 { u } else { 0 }
+    }
+
+    /// Requested minimum slab capacity (bytes) for this scope.
+    @borrow
+    @no_heap
+    @no_cow
+    pub pure fn capacity(self) Int
+        ensures result >= 0
+    {
+        if self.cap >= 0 { self.cap } else { 0 }
+    }
+
+    /// Rewinds the thread-local bump slab to the saved mark and consumes the linear `AllocScope`.
+    @no_heap
+    @no_cow
+    pub fn release(self) {
+        unsafe {
+            taut_alloc_scope_exit(self.mark)
+        }
+    }
+}
+
+/// Runs `body()` inside a thread-local scoped bump allocator of at least `cap_bytes`,
+/// reclaiming all temporary bump allocations in O(1) before returning `Ok(result)`.
+/// `R` should be a scalar or non-bump-allocated value (temporary allocations inside `body`
+/// must not escape past the scope exit).
+pub fn with_bump_scope[R](cap_bytes Int, body fn() R) Result[R, AllocErr] {
+    if cap_bytes <= 0 || cap_bytes > 1073741824 {
+        return Err(AllocErr.InvalidLayout)
+    }
+    let mark = unsafe { taut_alloc_scope_enter(cap_bytes) }
+    if mark == -1 {
+        return Err(AllocErr.InvalidLayout)
+    }
+    if mark == -2 {
+        return Err(AllocErr.CapacityExceeded)
+    }
+    if mark < 0 {
+        return Err(AllocErr.OutOfMemory)
+    }
+    let out = body()
+    unsafe {
+        taut_alloc_scope_exit(mark)
+    }
+    Ok(out)
+}

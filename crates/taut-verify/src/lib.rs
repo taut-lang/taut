@@ -11,6 +11,7 @@ pub mod mir;
 pub(crate) mod mir_linear;
 pub mod pairwise;
 pub(crate) mod pkg_digest;
+pub mod pkg_meta;
 pub mod receipt;
 pub mod resolve;
 pub mod rss_profile;
@@ -53,6 +54,13 @@ pub use db::{
 };
 pub use gpu_graph::{GpuFusionPlan, GpuGraphNode, GpuGraphPlan};
 pub use mir::{MirFnSummary, VerifiedMir};
+pub use pkg_meta::{
+    ExportedConstMeta, ExportedEnumMeta, ExportedFieldMeta, ExportedFnMeta, ExportedParamMeta,
+    ExportedRecordMeta, ExportedTypeMeta, ExportedVariantMeta, PKG_META_FORMAT_VERSION,
+    PKG_META_MAGIC, PackageMetaSummary, build_pkg_meta, decode_pkg_meta_verified, encode_pkg_meta,
+    load_pkg_meta_cached, pkg_meta_cache_dir, read_pkg_meta_verified, store_pkg_meta_cached,
+    write_pkg_meta,
+};
 pub use receipt::{
     AssumptionEntry, RECEIPT_FORMAT, RECEIPT_SCHEMA_VERSION, ReceiptBuildOptions, ReceiptDiff,
     ReceiptProofSummary, ReceiptVerdict, SpecConeDelta, SpecSurfaceEntry, TCB_MODULES,

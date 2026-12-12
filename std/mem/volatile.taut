@@ -1,0 +1,75 @@
+// Taut Standard Library — std/mem/volatile.taut
+// First-Class MMIO / Hardware Register Wrapper (`Volatile[T]`):
+//   - Lowers directly to LLVM `load volatile` / `store volatile` and Kova `load.volatile` / `store.volatile`
+//   - Prevents dead-store elimination, load hoisting, and register caching of hardware registers
+//   - `@no_heap` & `@no_cow` compatible for kernels, drivers, and bare-metal firmware
+
+/// First-class volatile memory-mapped I/O (MMIO) location of type `T`.
+pub record Volatile[T] {
+    ptr MutPtr[T]
+}
+
+impl[T] Volatile[T] {
+    /// Wraps a raw mutable pointer as a volatile MMIO register handle.
+    @inline
+    @no_cow
+    pub pure fn from_ptr(ptr MutPtr[T]) Volatile[T] {
+        Volatile { ptr = ptr }
+    }
+
+    /// Wraps a non-zero physical/virtual MMIO address as a `Volatile[T]` register handle.
+    @inline
+    @no_cow
+    pub unsafe fn at(addr Int) Volatile[T]
+        requires addr != 0
+    {
+        Volatile { ptr = addr as MutPtr[T] }
+    }
+
+    /// Performs a volatile load from the underlying MMIO address.
+    @inline
+    @no_heap
+    @no_cow
+    pub fn read(self) T {
+        unsafe { self.ptr.read_volatile() }
+    }
+
+    /// Performs a volatile store to the underlying MMIO address.
+    @inline
+    @no_heap
+    @no_cow
+    pub fn write(self, val T) {
+        unsafe { self.ptr.write_volatile(val) }
+    }
+
+    /// Performs a read-modify-write cycle: `self.write(f(self.read()))`.
+    @inline
+    pub fn update(self, f fn(T) T) {
+        let cur = self.read()
+        self.write(f(cur))
+    }
+
+    /// Returns the raw integer address of this MMIO register.
+    @inline
+    @no_heap
+    @no_cow
+    pub pure fn addr(self) Int {
+        self.ptr as Int
+    }
+
+    /// Returns the underlying raw mutable pointer.
+    @inline
+    @no_heap
+    @no_cow
+    pub pure fn as_mut_ptr(self) MutPtr[T] {
+        self.ptr
+    }
+
+    /// Returns `true` if the underlying pointer is null.
+    @inline
+    @no_heap
+    @no_cow
+    pub pure fn is_null(self) Bool {
+        self.ptr.is_null()
+    }
+}

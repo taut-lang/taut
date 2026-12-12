@@ -848,3 +848,32 @@ pub fn fn_is_small_non_recursive_leaf(f: &FnDecl) -> bool {
     let mut c = 0usize;
     count_block(&f.body, &f.name, &mut c)
 }
+
+/// Shared zero-sprawl AST accessors used by backends (`H15:ast-sprawl`).
+pub fn expr_as_str_lit(e: &Expr) -> Option<&str> {
+    match &e.kind {
+        ExprKind::Str(s) => Some(s.as_str()),
+        _ => None,
+    }
+}
+
+pub fn expr_as_array_repeat(e: &Expr) -> Option<(&Expr, usize)> {
+    match &e.kind {
+        ExprKind::ArrayRepeat { value, len } => Some((value.as_ref(), *len)),
+        _ => None,
+    }
+}
+
+pub fn expr_as_list_elems(e: &Expr) -> Option<&[Expr]> {
+    match &e.kind {
+        ExprKind::List(elems) => Some(elems.as_slice()),
+        _ => None,
+    }
+}
+
+pub fn expr_as_field_access(e: &Expr) -> Option<(&Expr, &str)> {
+    match &e.kind {
+        ExprKind::Field { target, field } => Some((target.as_ref(), field.as_str())),
+        _ => None,
+    }
+}

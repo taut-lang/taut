@@ -54,6 +54,7 @@ pub use ffi_bridge::{
 };
 pub use kbc::encode_kir_text_to_kbc;
 pub use lower::{KirEmitOptions, KirModuleOutput, emit_kir_from_mir};
+pub use types::max_tailcall_args_for_kova_target;
 pub use prep::{KovaProgramMeta, current_target_os_tag, extract_program_meta};
 pub use split::{
     KirUnit, KovaPkgMap, extract_kova_pkg_map, for_each_split_kir_unit, split_kir_by_package,
@@ -134,6 +135,7 @@ pub fn main() Int {
                 rename_main_for_c_entry: true,
                 root_fns: Some(vec!["main".into()]),
                 meta: None,
+                ..KirEmitOptions::default()
             },
         )
         .expect("emit KIR with print");
@@ -197,6 +199,7 @@ pub fn main() Int {
                 rename_main_for_c_entry: true,
                 root_fns: Some(vec!["main".into()]),
                 meta: None,
+                ..KirEmitOptions::default()
             },
         )
         .expect("emit full-language KIR");
@@ -268,6 +271,7 @@ pub fn main() Int {
                 rename_main_for_c_entry: true,
                 root_fns: Some(vec!["main".into()]),
                 meta: None,
+                ..KirEmitOptions::default()
             },
         )
         .expect("emit Wave 5 heap + switch KIR");
@@ -347,6 +351,7 @@ pub fn main() Int {
                 rename_main_for_c_entry: true,
                 root_fns: Some(vec!["main".into()]),
                 meta: Some(meta.clone()),
+                ..KirEmitOptions::default()
             },
         )
         .expect("emit Step 7 KIR");
@@ -413,6 +418,7 @@ pub fn main() Int {
                 rename_main_for_c_entry: true,
                 root_fns: Some(vec!["main".into()]),
                 meta: None,
+                ..KirEmitOptions::default()
             },
         )
         .expect("emit KIR");
@@ -1651,5 +1657,52 @@ pub fn main() Int {
                 lines
             );
         }
+    }
+
+    #[test]
+    fn kova_tailcall_respects_win64_four_arg_abi_ceiling() {
+        let src = r#"
+fn inner6(a Int, b Int, c Int, d Int, e Int, f Int) Int {
+    a + b + c + d + e + f
+}
+
+pub fn wrap6(a Int, b Int, c Int, d Int, e Int, f Int) Int {
+    inner6(a, b, c, d, e, f)
+}
+"#;
+        let (_prog, _report, mir) = lower_and_verify(src);
+        assert_eq!(max_tailcall_args_for_kova_target("x86_64-windows"), 4);
+        assert_eq!(max_tailcall_args_for_kova_target("x86_64-linux"), 6);
+        assert_eq!(max_tailcall_args_for_kova_target("aarch64"), 8);
+
+        let kir_win64 = emit_kir_from_mir(
+            &mir,
+            &KirEmitOptions {
+                module_name: "win64_tc".into(),
+                max_tailcall_args: max_tailcall_args_for_kova_target("x86_64-windows"),
+                ..KirEmitOptions::default()
+            },
+        )
+        .expect("emit win64 kir");
+        assert!(
+            !kir_win64.kir_text.contains("tailcall @taut_fn_inner6("),
+            "Win64 (4 GPR arg regs) must NOT emit 6-arg tailcall:\n{}",
+            kir_win64.kir_text
+        );
+
+        let kir_sysv = emit_kir_from_mir(
+            &mir,
+            &KirEmitOptions {
+                module_name: "sysv_tc".into(),
+                max_tailcall_args: max_tailcall_args_for_kova_target("x86_64-linux"),
+                ..KirEmitOptions::default()
+            },
+        )
+        .expect("emit sysv kir");
+        assert!(
+            kir_sysv.kir_text.contains("tailcall @taut_fn_inner6("),
+            "SysV x86_64 (6 GPR arg regs) should emit 6-arg tailcall:\n{}",
+            kir_sysv.kir_text
+        );
     }
 }

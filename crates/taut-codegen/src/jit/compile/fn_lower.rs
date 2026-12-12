@@ -19,6 +19,7 @@ impl<'a, 'b> FnLower<'a, 'b> {
             var_types: self.var_types.clone(),
             owned_rc_vars: self.owned_rc_vars.clone(),
             borrowed_rc_vars: self.borrowed_rc_vars.clone(),
+            stack_array_slots: self.stack_array_slots.clone(),
         }
     }
 
@@ -27,11 +28,13 @@ impl<'a, 'b> FnLower<'a, 'b> {
         self.var_types = saved.var_types;
         self.owned_rc_vars = saved.owned_rc_vars;
         self.borrowed_rc_vars = saved.borrowed_rc_vars;
+        self.stack_array_slots = saved.stack_array_slots;
     }
 
     pub(in crate::jit) fn declare_fresh_var(&mut self, name: &str, ty: Type) -> Variable {
         let v = self.builder.declare_var(ty);
         self.vars.insert(name.to_string(), v);
+        self.stack_array_slots.remove(name);
         v
     }
 
@@ -242,6 +245,218 @@ impl<'a, 'b> FnLower<'a, 'b> {
             TypeExpr::Array { elem, .. } => !self.type_is_rc(&elem) || self.is_c_value_type(&elem),
             _ => false,
         }
+    }
+
+    /// Allocates a zero-heap Cranelift `StackSlot` holding a 5-word Perceus stack header
+    /// (`rc = -2, tag = 12, len = total_bytes`) + contiguous `[T; N]` payload, returning
+    /// `(slot, obj_ptr, data_ptr)`.
+    pub(in crate::jit) fn emit_jit_stack_array_slot(
+        &mut self,
+        alen: usize,
+        stride: usize,
+    ) -> (StackSlot, Value, Value) {
+        let total_bytes = (alen * stride).max(1);
+        let payload_words = total_bytes.div_ceil(8).max(1);
+        let slot_bytes = (40 + payload_words * 8) as u32;
+        let ss = self.builder.create_sized_stack_slot(StackSlotData::new(
+            StackSlotKind::ExplicitSlot,
+            slot_bytes,
+            3,
+        ));
+        let obj = self.builder.ins().stack_addr(types::I64, ss, 0);
+        let c_rc = self.builder.ins().iconst(types::I64, -2);
+        let c_tag = self.builder.ins().iconst(types::I64, 12);
+        let c_len = self.builder.ins().iconst(types::I64, (alen * stride) as i64);
+        let c_cap = self.builder.ins().iconst(types::I64, payload_words as i64);
+        let c_mask = self.builder.ins().iconst(types::I64, 0);
+        let mf = MemFlags::new();
+        self.builder.ins().store(mf, c_rc, obj, 0);
+        self.builder.ins().store(mf, c_tag, obj, 8);
+        self.builder.ins().store(mf, c_len, obj, 16);
+        self.builder.ins().store(mf, c_cap, obj, 24);
+        self.builder.ins().store(mf, c_mask, obj, 32);
+        let data_ptr = self.builder.ins().stack_addr(types::I64, ss, 40);
+        (ss, obj, data_ptr)
+    }
+
+    /// Initializes a fixed-size POD `[T; N]` directly into `data_ptr` (stack slot or inline C-struct
+    /// field) with ZERO heap `taut_cstruct_alloc` calls.
+    pub(in crate::jit) fn emit_jit_init_fixed_array_into_ptr(
+        &mut self,
+        data_ptr: Value,
+        value: &Expr,
+        elem_ty: &TypeExpr,
+        alen: usize,
+        stride: usize,
+    ) -> Result<(), String> {
+        let total_bytes = (alen * stride) as i64;
+        if let Some((rep_val, _)) = taut_syntax::ast_helpers::expr_as_array_repeat(value) {
+            let mut temps = Vec::new();
+            let val = self.lower_expr_borrowed_expected(rep_val, Some(elem_ty), &mut temps)?;
+            if self.terminated {
+                return Ok(());
+            }
+            if alen <= 16 {
+                for idx in 0..alen {
+                    self.emit_mem_store(data_ptr, (idx * stride) as i32, val, elem_ty, false)?;
+                }
+            } else {
+                let ivar = self.builder.declare_var(types::I64);
+                let z0 = self.builder.ins().iconst(types::I64, 0);
+                self.builder.def_var(ivar, z0);
+                let hdr = self.builder.create_block();
+                let body = self.builder.create_block();
+                let done = self.builder.create_block();
+                self.builder.ins().jump(hdr, &[]);
+                self.builder.switch_to_block(hdr);
+                let cur = self.builder.use_var(ivar);
+                let lim = self.builder.ins().iconst(types::I64, alen as i64);
+                let cond = self.builder.ins().icmp(IntCC::SignedLessThan, cur, lim);
+                self.builder.ins().brif(cond, body, &[], done, &[]);
+                self.builder.switch_to_block(body);
+                self.builder.seal_block(body);
+                let sv = self.builder.ins().iconst(types::I64, stride as i64);
+                let boff = self.builder.ins().imul(cur, sv);
+                let eptr = self.builder.ins().iadd(data_ptr, boff);
+                self.emit_mem_store(eptr, 0, val, elem_ty, false)?;
+                let one = self.builder.ins().iconst(types::I64, 1);
+                let nxt = self.builder.ins().iadd(cur, one);
+                self.builder.def_var(ivar, nxt);
+                self.builder.ins().jump(hdr, &[]);
+                self.builder.seal_block(hdr);
+                self.builder.switch_to_block(done);
+                self.builder.seal_block(done);
+            }
+            self.flush_temps(&temps);
+            return Ok(());
+        }
+        if let Some(elems) = taut_syntax::ast_helpers::expr_as_list_elems(value) {
+            let mut temps = Vec::new();
+            for (idx, el) in elems.iter().enumerate() {
+                let v = self.lower_expr_borrowed_expected(el, Some(elem_ty), &mut temps)?;
+                if self.terminated {
+                    return Ok(());
+                }
+                self.emit_mem_store(data_ptr, (idx * stride) as i32, v, elem_ty, false)?;
+            }
+            self.flush_temps(&temps);
+            return Ok(());
+        }
+        let mut temps = Vec::new();
+        let src_obj = self.lower_expr_borrowed(value, &mut temps)?;
+        if self.terminated {
+            return Ok(());
+        }
+        let c40 = self.builder.ins().iconst(types::I64, 40);
+        let src_ptr = self.builder.ins().iadd(src_obj, c40);
+        let sz_v = self.builder.ins().iconst(types::I64, total_bytes);
+        let fref = self
+            .module
+            .declare_func_in_func(self.rt.raw_memcpy, self.builder.func);
+        self.builder.ins().call(fref, &[data_ptr, src_ptr, sz_v]);
+        self.flush_temps(&temps);
+        Ok(())
+    }
+
+    pub(in crate::jit) fn emit_jit_ensure_unique_cstruct_or_stack(&mut self, obj: Value) -> Value {
+        let rc = self.builder.ins().load(types::I64, MemFlags::new(), obj, 0);
+        let one = self.builder.ins().iconst(types::I64, 1);
+        let is_shared = self.builder.ins().icmp(IntCC::SignedGreaterThan, rc, one);
+        let cow_blk = self.builder.create_block();
+        let done_blk = self.builder.create_block();
+        self.builder.append_block_param(done_blk, types::I64);
+        self.builder
+            .ins()
+            .brif(is_shared, cow_blk, &[], done_blk, &[BlockArg::Value(obj)]);
+        self.builder.switch_to_block(cow_blk);
+        self.builder.seal_block(cow_blk);
+        let cloned = self.call_rt_1(self.rt.rc_ensure_unique, obj);
+        self.builder
+            .ins()
+            .jump(done_blk, &[BlockArg::Value(cloned)]);
+        self.builder.switch_to_block(done_blk);
+        self.builder.seal_block(done_blk);
+        self.builder.block_params(done_blk)[0]
+    }
+
+    pub(in crate::jit) fn emit_jit_materialize_if_stack_cstruct(
+        &mut self,
+        obj: Value,
+        total_bytes: usize,
+    ) -> Value {
+        let rc = self.builder.ins().load(types::I64, MemFlags::new(), obj, 0);
+        let zero = self.builder.ins().iconst(types::I64, 0);
+        let is_stk = self.builder.ins().icmp(IntCC::SignedLessThan, rc, zero);
+        let stk_blk = self.builder.create_block();
+        let heap_blk = self.builder.create_block();
+        let done_blk = self.builder.create_block();
+        self.builder.append_block_param(done_blk, types::I64);
+        self.builder.ins().brif(is_stk, stk_blk, &[], heap_blk, &[]);
+        self.builder.switch_to_block(stk_blk);
+        self.builder.seal_block(stk_blk);
+        let sz_v = self.builder.ins().iconst(types::I64, total_bytes as i64);
+        let fresh = self.call_rt_1(self.rt.cstruct_alloc, sz_v);
+        let c40 = self.builder.ins().iconst(types::I64, 40);
+        let dst_p = self.builder.ins().iadd(fresh, c40);
+        let src_p = self.builder.ins().iadd(obj, c40);
+        let fref = self
+            .module
+            .declare_func_in_func(self.rt.raw_memcpy, self.builder.func);
+        self.builder.ins().call(fref, &[dst_p, src_p, sz_v]);
+        self.builder
+            .ins()
+            .jump(done_blk, &[BlockArg::Value(fresh)]);
+        self.builder.switch_to_block(heap_blk);
+        self.builder.seal_block(heap_blk);
+        let inc = self.call_rt_1(self.rt.rc_inc, obj);
+        self.builder.ins().jump(done_blk, &[BlockArg::Value(inc)]);
+        self.builder.switch_to_block(done_blk);
+        self.builder.seal_block(done_blk);
+        self.builder.block_params(done_blk)[0]
+    }
+
+    pub(in crate::jit) fn emit_jit_cstruct_field_array_elem_store(
+        &mut self,
+        vname: &str,
+        fld_off: usize,
+        elem_ty: &TypeExpr,
+        stride: usize,
+        idx_v: Value,
+        op: AssignOp,
+        value: &Expr,
+        stmt_id: NodeId,
+        assign_line: usize,
+    ) -> Result<(), String> {
+        let mut temps = Vec::new();
+        let rhs = self.lower_expr_borrowed(value, &mut temps)?;
+        if self.terminated {
+            return Ok(());
+        }
+        let cur_obj = self.load_ident_val(vname)?;
+        let uniq_obj = self.emit_jit_ensure_unique_cstruct_or_stack(cur_obj);
+        let var = self.vars[vname];
+        if self.inout_vars.contains(vname) {
+            let slot_ptr = self.builder.use_var(var);
+            self.builder.ins().store(MemFlags::new(), uniq_obj, slot_ptr, 0);
+        } else {
+            self.builder.def_var(var, uniq_obj);
+        }
+        let c_base = self.builder.ins().iconst(types::I64, (40 + fld_off) as i64);
+        let base = self.builder.ins().iadd(uniq_obj, c_base);
+        let sv = self.builder.ins().iconst(types::I64, stride as i64);
+        let boff = self.builder.ins().imul(idx_v, sv);
+        let eptr = self.builder.ins().iadd(base, boff);
+        let sk = scalar_kind_of_ty(elem_ty, self.alias_bases);
+        let is_flt = is_float_type_expr(elem_ty, self.alias_bases) || self.is_float_expr(value);
+        let new_val = if op == AssignOp::Set {
+            rhs
+        } else {
+            let cur_e = self.emit_mem_load(eptr, 0, elem_ty, false)?;
+            self.emit_compound_op(cur_e, rhs, op, is_flt, sk, self.is_op_proved_no_overflow(stmt_id), assign_line)
+        };
+        self.emit_mem_store(eptr, 0, new_val, elem_ty, false)?;
+        self.flush_temps(&temps);
+        Ok(())
     }
 
     pub(in crate::jit) fn ptr_pointee_ty(&self, ty: &TypeExpr) -> Option<TypeExpr> {
@@ -1095,6 +1310,9 @@ impl<'a, 'b> FnLower<'a, 'b> {
                             | "atomic_fence"
                     ) {
                         return named_ty("Int");
+                    }
+                    if matches!(f.as_str(), "raw_asm" | "asm_memory_barrier") {
+                        return named_ty("Unit");
                     }
                     if (f == "ptr_read" || f == "volatile_read") && args.len() == 1 {
                         let pty = self.infer_expr_type_with(&args[0].value, extra_vars);

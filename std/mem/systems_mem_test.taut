@@ -1,0 +1,414 @@
+// Wave 7B Live Systems Stdlib Tests (`std.mem`):
+//   - Allocator C: `AllocErr`, `ScratchArena.{try_with_capacity, try_alloc, try_alloc_aligned, try_alloc_zeroed}`
+//   - Allocator B: `AllocScope` (linear typestate TLS bump scope) & `with_bump_scope` (including multi-threaded isolation)
+//   - Zero-RC Borrowed Views: `Span[T]` & `MutSpan[T]` (`@verify.checkfree`, `@no_heap`, `@no_cow`)
+//   - First-Class MMIO: `Volatile[T]` (`read`, `write`, `update`, `addr`, `@no_heap`)
+//   (See `std/collections/fixed_vec_test.taut` for `FixedVec[T]` tests.)
+
+@no_heap
+@no_cow
+fn volatile_mmio_toggle(reg Volatile[Int], mask Int) Int {
+    let prev = reg.read()
+    reg.write(prev ^ mask)
+    reg.read()
+}
+
+@no_heap
+@no_cow
+fn span_sum_bytes(sp Span[UInt8]) Int {
+    var acc = 0
+    var i = 0
+    let n = sp.len()
+    while i < n {
+        acc = acc.wrapping_add(sp.get_byte(i) as Int)
+        i += 1
+    }
+    acc
+}
+
+@test
+fn test_scratch_arena_fallible_zero_implicit_growth() {
+    // Invalid capacities rejected with InvalidLayout
+    match ScratchArena.try_with_capacity(0) {
+        Ok(a) => {
+            a.release()
+            assert false
+        }
+        Err(AllocErr.InvalidLayout) => {}
+        Err(_) => { assert false }
+    }
+    match ScratchArena.try_with_capacity(-16) {
+        Ok(a) => {
+            a.release()
+            assert false
+        }
+        Err(AllocErr.InvalidLayout) => {}
+        Err(_) => { assert false }
+    }
+
+    // Exact 64-byte fixed arena with ZERO implicit growth
+    var arena = match ScratchArena.try_with_capacity(64) {
+        Ok(a) => a
+        Err(_) => {
+            assert false
+            ScratchArena.with_capacity(64)
+        }
+    }
+    assert arena.capacity() == 64
+    assert arena.used() == 0
+
+    // Invalid size & non-power-of-two alignments -> InvalidLayout
+    match arena.try_alloc(-1) {
+        Err(AllocErr.InvalidLayout) => {}
+        _ => { assert false }
+    }
+    match arena.try_alloc_aligned(8, 0) {
+        Err(AllocErr.InvalidLayout) => {}
+        _ => { assert false }
+    }
+    match arena.try_alloc_aligned(8, 3) {
+        Err(AllocErr.InvalidLayout) => {}
+        _ => { assert false }
+    }
+    match arena.try_alloc_aligned(8, 6) {
+        Err(AllocErr.InvalidLayout) => {}
+        _ => { assert false }
+    }
+    match arena.try_alloc_aligned(8, 8192) {
+        Err(AllocErr.InvalidLayout) => {}
+        _ => { assert false }
+    }
+
+    // Valid aligned allocations: 1-byte -> offset 0, then 16-byte aligned -> offset 16
+    let s1 = match arena.try_alloc_aligned(3, 1) {
+        Ok(s) => s
+        Err(_) => {
+            assert false
+            ArenaSlice { off = 0, len = 0 }
+        }
+    }
+    assert s1.off == 0 && s1.len == 3
+
+    let s2 = match arena.try_alloc_aligned(12, 16) {
+        Ok(s) => s
+        Err(_) => {
+            assert false
+            ArenaSlice { off = 0, len = 0 }
+        }
+    }
+    assert s2.off == 16 && s2.len == 12
+    assert (s2.off & 15) == 0
+    assert arena.used() == 28
+
+    // 8-byte aligned try_alloc -> offset 32, len 16 -> used = 48
+    let s3 = match arena.try_alloc(16) {
+        Ok(s) => s
+        Err(_) => {
+            assert false
+            ArenaSlice { off = 0, len = 0 }
+        }
+    }
+    assert s3.off == 32 && s3.len == 16
+    assert arena.write_u8(s3.off, 0xFE)
+
+    // Exceeding remaining 16 bytes -> CapacityExceeded, capacity stays 64!
+    match arena.try_alloc(17) {
+        Err(AllocErr.CapacityExceeded) => {}
+        _ => { assert false }
+    }
+    assert arena.capacity() == 64
+    assert arena.used() == 48
+
+    // Exact fit (16 bytes remaining) succeeds
+    let s4 = match arena.try_alloc(16) {
+        Ok(s) => s
+        Err(_) => {
+            assert false
+            ArenaSlice { off = 0, len = 0 }
+        }
+    }
+    assert s4.off == 48 && s4.len == 16
+    assert arena.used() == 64
+    assert arena.capacity() == 64
+
+    // Reset + try_alloc_zeroed clears previously written dirty bytes
+    arena.reset()
+    let z = match arena.try_alloc_zeroed(40) {
+        Ok(s) => s
+        Err(_) => {
+            assert false
+            ArenaSlice { off = 0, len = 0 }
+        }
+    }
+    assert z.off == 0 && z.len == 40
+    assert arena.read_u8(32) == 0
+
+    arena.release()
+}
+
+@test
+fn test_alloc_scope_and_with_bump_scope() {
+    assert !AllocScope.is_active()
+
+    // Invalid scope capacities -> InvalidLayout
+    match AllocScope.enter(0) {
+        Ok(sc) => {
+            sc.release()
+            assert false
+        }
+        Err(AllocErr.InvalidLayout) => {}
+        Err(_) => { assert false }
+    }
+    match with_bump_scope(-8, || { 1 }) {
+        Err(AllocErr.InvalidLayout) => {}
+        _ => { assert false }
+    }
+
+    // Linear AllocScope enter -> bump allocate -> verify used_bytes > 0 -> release
+    let sc = match AllocScope.enter(65536) {
+        Ok(s) => s
+        Err(_) => {
+            assert false
+            match AllocScope.enter(4096) {
+                Ok(s2) => s2
+                Err(_) => panic("unreachable")
+            }
+        }
+    }
+    assert AllocScope.is_active()
+    assert sc.capacity() == 65536
+
+    // Allocate bounded temporary lists/bytes/text inside the bump slab
+    var sum = 0
+    var i = 0
+    while i < 32 {
+        var tmp List[Int] = [i, i + 1, i + 2, i + 3]
+        tmp.push(i + 4)
+        sum += tmp[4]
+        i += 1
+    }
+    assert sum == 32 * 4 + (31 * 32) / 2
+    assert sc.used_bytes() > 0
+
+    // Nested AllocScope inside outer scope
+    let inner = match AllocScope.enter(16384) {
+        Ok(s) => s
+        Err(_) => panic("nested scope failed")
+    }
+    let b = bytes_filled(256, 7)
+    assert bytes_len(b) == 256
+    assert inner.used_bytes() > 0
+    inner.release()
+
+    // Outer scope remains active until its own release()
+    assert AllocScope.is_active()
+    sc.release()
+    assert !AllocScope.is_active()
+
+    // High-level with_bump_scope helper returning scalar result cleanly
+    let res = with_bump_scope(32768, || {
+            assert AllocScope.is_active()
+            var acc = 0
+            var k = 0
+            while k < 24 {
+                let s = "item-" ++ k.to_text()
+                acc += len(s)
+                k += 1
+            }
+            assert AllocScope.current_used_bytes() > 0
+            acc
+    })
+    assert !AllocScope.is_active()
+    match res {
+        Ok(total) => { assert total == 10 * 6 + 14 * 7 }
+        Err(_) => { assert false }
+    }
+
+    // Multi-threaded TLS isolation (4 concurrent threads each entering their own bump scope)
+    let h0 = thread_spawn(|| {
+            match with_bump_scope(32768, || {
+                    var acc = 0
+                    var j = 0
+                    while j < 40 {
+                        var xs List[Int] = [0, j, j]
+                        xs.push(j * 2)
+                        acc += xs[3]
+                        j += 1
+                    }
+                    acc
+            }) {
+                Ok(v) => v
+                Err(_) => -1
+            }
+    })
+    let h1 = thread_spawn(|| {
+            match with_bump_scope(32768, || {
+                    var acc = 0
+                    var j = 0
+                    while j < 40 {
+                        var xs List[Int] = [1, j, 1 + j]
+                        xs.push(j * 2)
+                        acc += xs[3]
+                        j += 1
+                    }
+                    acc
+            }) {
+                Ok(v) => v
+                Err(_) => -1
+            }
+    })
+    let h2 = thread_spawn(|| {
+            match with_bump_scope(32768, || {
+                    var acc = 0
+                    var j = 0
+                    while j < 40 {
+                        var xs List[Int] = [2, j, 2 + j]
+                        xs.push(j * 2)
+                        acc += xs[3]
+                        j += 1
+                    }
+                    acc
+            }) {
+                Ok(v) => v
+                Err(_) => -1
+            }
+    })
+    let h3 = thread_spawn(|| {
+            match with_bump_scope(32768, || {
+                    var acc = 0
+                    var j = 0
+                    while j < 40 {
+                        var xs List[Int] = [3, j, 3 + j]
+                        xs.push(j * 2)
+                        acc += xs[3]
+                        j += 1
+                    }
+                    acc
+            }) {
+                Ok(v) => v
+                Err(_) => -1
+            }
+    })
+    let mt_sum = thread_join(h0) + thread_join(h1) + thread_join(h2) + thread_join(h3)
+    assert mt_sum == 4 * (39 * 40)
+    assert !AllocScope.is_active()
+}
+
+@test
+fn test_span_and_mut_span_zero_rc() {
+    // Empty spans
+    let es = Span[UInt8].empty()
+    assert es.len() == 0 && es.is_empty() && es.addr() == 0
+    let em = MutSpan[UInt8].empty()
+    assert em.len() == 0 && em.is_empty() && em.addr() == 0
+
+    // Safe non-owning byte span over Bytes
+    let payload = text_to_bytes("ABCDEFGH")
+    let sp = Span[UInt8].from_bytes(payload)
+    assert sp.len() == 8 && !sp.is_empty() && sp.addr() != 0
+    if sp.len == 8 {
+        assert sp.get_byte(0) == 65u8
+        assert sp.get_byte(7) == 72u8
+        assert span_sum_bytes(sp) == 65 + 66 + 67 + 68 + 69 + 70 + 71 + 72
+
+        // Subspan bounds-proved slice
+        let sub = sp.subspan(2, 4)
+        assert sub.len() == 4
+        assert sub.get_byte(0) == 67u8
+        assert sub.get_byte(3) == 70u8
+        assert span_sum_bytes(sub) == 67 + 68 + 69 + 70
+    } else {
+        assert false
+    }
+
+    // MutSpan[UInt8] in-place mutation + zero-copy downgrade to Span[UInt8]
+    let raw_bytes = unsafe { raw_alloc(16) }
+    assert (raw_bytes as Int) != 0
+    var mbs = unsafe { MutSpan[UInt8].from_raw(raw_bytes, 16) }
+    if mbs.len == 16 {
+        var i = 0
+        while i < 16
+            invariant mbs.len == 16
+        {
+            mbs.set_byte(i, (i * 3 + 1) as UInt8)
+            i += 1
+        }
+        let msub = mbs.subspan(4, 4)
+        assert msub.len() == 4
+        assert msub.get_byte(0) == 13u8
+        assert msub.get_byte(3) == 22u8
+        let ro = msub.as_span()
+        assert ro.len() == 4 && ro.get_byte(1) == 16u8
+    } else {
+        assert false
+    }
+    unsafe { discard raw_free(raw_bytes, 16) }
+
+    // Typed MutSpan[Int] verifying Ptr[T].add scales by sizeof(Int) == 8
+    let raw_ints = unsafe { raw_alloc(4 * 8) }
+    assert (raw_ints as Int) != 0
+    var mis = unsafe { MutSpan[Int].from_raw(raw_ints as MutPtr[Int], 4) }
+    if mis.len == 4 {
+        unsafe {
+            mis.set(0, 1001)
+            mis.set(1, 2002)
+            mis.set(2, 3003)
+            mis.set(3, 4004)
+        }
+        let mis_sub = mis.subspan(1, 2)
+        let is_ro = mis_sub.as_span()
+        assert is_ro.len() == 2
+        assert unsafe { is_ro.get(0) } == 2002
+        assert unsafe { is_ro.get(1) } == 3003
+    } else {
+        assert false
+    }
+    unsafe { discard raw_free(raw_ints, 4 * 8) }
+}
+
+@test
+fn test_volatile_mmio_reads_writes_and_updates() {
+    // 64-bit MMIO register backed by aligned raw memory
+    let buf64 = unsafe { raw_alloc(8) }
+    assert (buf64 as Int) != 0
+    let reg64 = Volatile[Int].from_ptr(buf64 as MutPtr[Int])
+    assert !reg64.is_null()
+    assert reg64.addr() == (buf64 as Int)
+    reg64.write(0x1122334455667788)
+    assert reg64.read() == 0x1122334455667788
+
+    // Read-modify-write via update()
+    reg64.update(|x Int| { x | 0xFF })
+    assert reg64.read() == 0x11223344556677FF
+
+    // Verified @no_heap @no_cow MMIO helper via Volatile.at(addr)
+    let addr64 = buf64 as Int
+    if addr64 != 0 {
+        let reg_at = unsafe { Volatile[Int].at(addr64) }
+        let toggled = volatile_mmio_toggle(reg_at, 0xFF)
+        assert toggled == 0x1122334455667700
+        assert reg64.read() == 0x1122334455667700
+    } else {
+        assert false
+    }
+    unsafe { discard raw_free(buf64, 8) }
+
+    // 32-bit & 8-bit width-exact volatile MMIO registers
+    let buf32 = unsafe { raw_alloc(4) }
+    assert (buf32 as Int) != 0
+    let reg32 = Volatile[UInt32].from_ptr(buf32 as MutPtr[UInt32])
+    reg32.write(0xCAFEBABEu32)
+    assert reg32.read() == 0xCAFEBABEu32
+    reg32.update(|v UInt32| { v ^ 0x0000FFFFu32 })
+    assert reg32.read() == 0xCAFE4541u32
+    unsafe { discard raw_free(buf32, 4) }
+
+    let buf8 = unsafe { raw_alloc(1) }
+    assert (buf8 as Int) != 0
+    let reg8 = Volatile[UInt8].from_ptr(buf8 as MutPtr[UInt8])
+    reg8.write(0xA5u8)
+    assert reg8.read() == 0xA5u8
+    reg8.update(|v UInt8| { v | 0x0Au8 })
+    assert reg8.read() == 0xAFu8
+    unsafe { discard raw_free(buf8, 1) }
+}

@@ -20,6 +20,9 @@ impl CheckerCtx {
                     }
                 }
                 if let Some(rec) = self.records.get(&name) {
+                    if taut_syntax::has_thread_local_type_attr(&rec.attrs) {
+                        return Some(("ThreadLocal", ty.display_name()));
+                    }
                     for f in &rec.fields {
                         if let Some(found) = self.find_non_send_in_type(&f.ty, depth + 1) {
                             return Some(found);
@@ -27,6 +30,9 @@ impl CheckerCtx {
                     }
                 }
                 if let Some(en) = self.enums.get(&name) {
+                    if taut_syntax::has_thread_local_type_attr(&en.attrs) {
+                        return Some(("ThreadLocal", ty.display_name()));
+                    }
                     for v in &en.variants {
                         for f in &v.fields {
                             if let Some(found) = self.find_non_send_in_type(&f.ty, depth + 1) {
@@ -103,6 +109,19 @@ impl CheckerCtx {
                             ],
                             counterexample: BTreeMap::new(),
                         });
+                    } else if kind == "ThreadLocal" && !self.in_unsafe {
+                        self.diagnostics.push(Diagnostic {
+                            code: "E0810".into(),
+                            message: format!(
+                                "cannot capture `@mem.thread_local` value `{}` (`{}`) across concurrent boundary `{}`",
+                                cap, desc, spawn_api
+                            ),
+                            span: arg_expr.span,
+                            notes: vec![
+                                "types annotated `@mem.thread_local` are pinned to their originating OS thread and cannot cross thread/async spawn boundaries".into(),
+                            ],
+                            counterexample: BTreeMap::new(),
+                        });
                     } else if kind == "RawPtr" && !self.in_unsafe {
                         self.diagnostics.push(Diagnostic {
                             code: "E0810".into(),
@@ -119,6 +138,116 @@ impl CheckerCtx {
                     }
                 }
             }
+        }
+    }
+
+    pub(super) fn check_channel_send_type(
+        &mut self,
+        elem_ty: &TypeExpr,
+        context: &str,
+        span: Span,
+    ) {
+        if let Some((kind, desc)) = self.find_non_send_in_type(elem_ty, 0) {
+            if kind == "Cell" {
+                self.diagnostics.push(Diagnostic {
+                    code: "E0611".into(),
+                    message: format!(
+                        "cannot send non-Send `{}` through `Channel` ({})",
+                        desc, context
+                    ),
+                    span,
+                    notes: vec![
+                        "`Cell[T]` uses non-atomic interior mutability and is `!Send`; send MVS value types, `AtomicInt`, `Mutex[T]`, or `Frozen[T]` instead".into(),
+                    ],
+                    counterexample: BTreeMap::new(),
+                });
+            } else if kind == "ThreadLocal" && !self.in_unsafe {
+                self.diagnostics.push(Diagnostic {
+                    code: "E0810".into(),
+                    message: format!(
+                        "cannot send `@mem.thread_local` type `{}` through `Channel` ({})",
+                        desc, context
+                    ),
+                    span,
+                    notes: vec![
+                        "types annotated `@mem.thread_local` cannot cross OS thread boundaries via `Channel[T]`".into(),
+                    ],
+                    counterexample: BTreeMap::new(),
+                });
+            } else if kind == "RawPtr" && !self.in_unsafe {
+                self.diagnostics.push(Diagnostic {
+                    code: "E0810".into(),
+                    message: format!(
+                        "cannot send non-Send raw pointer `{}` through `Channel` outside `unsafe` ({})",
+                        desc, context
+                    ),
+                    span,
+                    notes: vec![
+                        "MVS value types (`Int`/`Float`/`Text`/`Bytes`/`Record`/`List`/`Map`) and `AtomicInt`/`Mutex`/`Frozen` are `Send`; raw pointers require `unsafe`".into(),
+                    ],
+                    counterexample: BTreeMap::new(),
+                });
+            }
+        }
+    }
+
+    pub(super) fn is_pod_stack_type(&self, ty: &TypeExpr, depth: usize) -> bool {
+        if depth > 12 {
+            return false;
+        }
+        match self.resolve_base_type(ty) {
+            TypeExpr::Named { name, args, .. } => {
+                if matches!(
+                    name.as_str(),
+                    "Unit"
+                        | "Bool"
+                        | "Int"
+                        | "Int8"
+                        | "Int16"
+                        | "Int32"
+                        | "Int64"
+                        | "UInt8"
+                        | "UInt16"
+                        | "UInt32"
+                        | "UInt64"
+                        | "Byte"
+                        | "ISize"
+                        | "USize"
+                        | "CInt"
+                        | "CUInt"
+                        | "CChar"
+                        | "CSize"
+                        | "Float"
+                        | "Float16"
+                        | "BFloat16"
+                        | "Float32"
+                        | "Float64"
+                        | "Ptr"
+                        | "MutPtr"
+                        | "CStr"
+                        | "Float16x8"
+                        | "Float32x4"
+                        | "Float32x8"
+                        | "Float64x4"
+                        | "Int32x4"
+                        | "Int64x4"
+                        | "UInt8x16"
+                ) {
+                    return true;
+                }
+                if args.is_empty()
+                    && let Some(rec) = self.records.get(&name)
+                    && taut_syntax::is_c_layout_attrs(&rec.attrs)
+                {
+                    return rec
+                        .fields
+                        .iter()
+                        .all(|f| self.is_pod_stack_type(&f.ty, depth + 1));
+                }
+                false
+            }
+            TypeExpr::Array { elem, .. } => self.is_pod_stack_type(&elem, depth + 1),
+            _ => false,
         }
     }
 

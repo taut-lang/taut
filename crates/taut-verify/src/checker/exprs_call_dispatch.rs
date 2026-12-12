@@ -1264,10 +1264,11 @@ impl CheckerCtx {
                                 );
                             }
                         }
-                    } else if fname == "chan_send" && args.len() == 2 {
+                    } else if (fname == "chan_send" || fname == "chan_try_send") && args.len() == 2 {
                         let cty = self.infer_expr_type(&args[0].value, var_types);
                         if let TypeExpr::Named { name, args: ca, .. } = self.resolve_base_type(&cty) {
                             if name == "Channel" && ca.len() == 1 {
+                                self.check_channel_send_type(&ca[0], fname, args[1].value.span);
                                 self.check_expr_satisfies_type(
                                     &args[1].value,
                                     &ca[0],
@@ -1278,6 +1279,9 @@ impl CheckerCtx {
                                     args[1].value.span,
                                 );
                             }
+                        } else {
+                            let vty = self.infer_expr_type(&args[1].value, var_types);
+                            self.check_channel_send_type(&vty, fname, args[1].value.span);
                         }
                     } else if fname == "mutex_set" && args.len() == 2 {
                         let mty = self.infer_expr_type(&args[0].value, var_types);
