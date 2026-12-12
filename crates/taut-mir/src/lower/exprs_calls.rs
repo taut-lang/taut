@@ -459,11 +459,39 @@ impl<'a> FnLowerer<'a> {
                 }
                 return Some(d);
             }
-            let recv = self.lower_expr(target, None)?;
-            let mut avs = Vec::with_capacity(args.len());
-            for a in args {
-                avs.push(self.lower_expr(&a.value, None)?);
-            }
+            let extra_set: BTreeSet<usize> = extra_inout_idxs.iter().copied().collect();
+            let (recv, avs) = if (is_inout && target_is_place) || !extra_set.is_empty() {
+                // Phase 1 (DEF-18): Evaluate non-`inout` args BEFORE reading `inout` receiver/args
+                // so nested calls mutating/CoW-cloning the receiver or field stay visible.
+                let recv_non_io = if !(is_inout && target_is_place) {
+                    Some(self.lower_expr(target, None)?)
+                } else {
+                    None
+                };
+                let mut pre_avs: Vec<Option<MirVal>> = vec![None; args.len()];
+                for (ai, a) in args.iter().enumerate() {
+                    if !extra_set.contains(&(ai + 1)) {
+                        pre_avs[ai] = Some(self.lower_expr(&a.value, None)?);
+                    }
+                }
+                let recv = match recv_non_io {
+                    Some(v) => v,
+                    None => self.lower_expr(target, None)?,
+                };
+                for (ai, a) in args.iter().enumerate() {
+                    if pre_avs[ai].is_none() {
+                        pre_avs[ai] = Some(self.lower_expr(&a.value, None)?);
+                    }
+                }
+                (recv, pre_avs.into_iter().map(Option::unwrap).collect())
+            } else {
+                let recv = self.lower_expr(target, None)?;
+                let mut avs = Vec::with_capacity(args.len());
+                for a in args {
+                    avs.push(self.lower_expr(&a.value, None)?);
+                }
+                (recv, avs)
+            };
             let mut inout_slot = None;
             let mut inout_field = None;
             if is_inout {
@@ -580,21 +608,17 @@ impl<'a> FnLowerer<'a> {
             };
             if let Some(target_fn) = direct_callee
                 && let Some(inout_idxs) = self.fn_inout_params.get(&target_fn).cloned()
+                && !inout_idxs.is_empty()
             {
-                let has_nested_inout = inout_idxs.iter().any(|&pidx| {
-                    args.get(pidx).is_some_and(|a| {
-                        Self::is_mir_mutable_place(&a.value)
-                            && !matches!(&a.value.kind, ExprKind::Ident(_))
-                    })
-                });
-                if has_nested_inout {
-                    return self.lower_direct_call_with_inout_mir(
-                        target_fn,
-                        args,
-                        &inout_idxs,
-                        expr.span,
-                    );
-                }
+                // DEF-18: Route ALL direct calls with `inout` parameters (plain `Ident` as well
+                // as nested field/index places) through `lower_direct_call_with_inout_mir` so
+                // non-`inout` value args ALWAYS evaluate BEFORE snapshotting `inout` places.
+                return self.lower_direct_call_with_inout_mir(
+                    target_fn,
+                    args,
+                    &inout_idxs,
+                    expr.span,
+                );
             }
         }
         let mut avs = Vec::with_capacity(args.len() + 1);
