@@ -1537,22 +1537,46 @@ impl<'a> FnLowerer<'a> {
                 continue;
             };
             let wv = self.bool_or_int_to_word(fv, fl.is_bool, word_ty);
-            let mask_v = self.fresh_val(word_ty);
-            self.emit(MirInst::ConstInt {
-                dst: mask_v,
-                val: fl.mask as i64,
-            });
-            let masked = self.fresh_val(word_ty);
-            self.emit(MirInst::BinOp {
-                dst: masked,
-                op: "BitAnd".into(),
-                lhs: wv,
-                rhs: mask_v,
-                ty: word_ty,
-                proved_no_overflow: true,
-            });
+            let masked = if fl.is_bool && fl.bit_width == 1 {
+                // `bool_or_int_to_word` already yields `0` or `1`, so `& 1` is redundant.
+                wv
+            } else {
+                let mask_v = self.fresh_val(word_ty);
+                self.emit(MirInst::ConstInt {
+                    dst: mask_v,
+                    val: fl.mask as i64,
+                });
+                let m = self.fresh_val(word_ty);
+                self.emit(MirInst::BinOp {
+                    dst: m,
+                    op: "BitAnd".into(),
+                    lhs: wv,
+                    rhs: mask_v,
+                    ty: word_ty,
+                    proved_no_overflow: true,
+                });
+                m
+            };
             let shifted = if fl.bit_offset == 0 {
                 masked
+            } else if (fl.bit_offset + fl.bit_width) <= 63 {
+                // `masked` fits in `0..2^bit_width`, so multiplying by `2^bit_offset` is exact
+                // with zero 64-bit wrap and keeps SMT encoding strictly pure linear integer arithmetic.
+                let mul_v = self.fresh_val(word_ty);
+                self.emit(MirInst::ConstInt {
+                    dst: mul_v,
+                    val: 1i64 << fl.bit_offset,
+                });
+                let s = self.fresh_val(word_ty);
+                self.emit(MirInst::BinOp {
+                    dst: s,
+                    op: "Mul".into(),
+                    lhs: masked,
+                    rhs: mul_v,
+                    ty: word_ty,
+                    proved_no_overflow: true,
+                });
+                s
             } else {
                 let sh_v = self.fresh_val(word_ty);
                 self.emit(MirInst::ConstInt {

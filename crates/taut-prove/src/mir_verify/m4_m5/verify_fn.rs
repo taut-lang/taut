@@ -1954,7 +1954,24 @@ pub(in crate::mir_verify) fn verify_single_fn_m5(
                 post_env.insert("__m5_bf_ty__result".into(), M5Sym::Text(bf_nm.clone()));
             }
         }
+        fn collect_and_conjuncts<'a>(e: &'a Expr, out: &mut Vec<&'a Expr>) {
+            if let ExprKind::Binary {
+                op: BinOp::And,
+                left,
+                right,
+            } = &e.kind
+            {
+                collect_and_conjuncts(left, out);
+                collect_and_conjuncts(right, out);
+            } else {
+                out.push(e);
+            }
+        }
+        let mut ens_conjuncts: Vec<&Expr> = Vec::new();
         for ens in &decl.ensures {
+            collect_and_conjuncts(ens, &mut ens_conjuncts);
+        }
+        for ens in ens_conjuncts {
             let pred = match encode_m5_contract(ens, &post_env, Some(&entry_env), None, ctx, &mut b)
                 .and_then(|v| v.as_bool().map(|s| s.to_string()))
             {
