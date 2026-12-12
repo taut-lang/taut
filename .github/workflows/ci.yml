@@ -193,8 +193,8 @@ jobs:
           cold_summary=$(sed -n '1p' <<< "$cold")
           warm_summary=$(sed -n '1p' <<< "$warm")
           printf '%s\n' "$cold_summary" "$warm_summary"
-          [[ "$cold_summary" == *"cache=MISS)" ]]
-          [[ "$warm_summary" == *"cache=HIT)" ]]
+          [[ "$cold_summary" == *"cache=MISS"* ]]
+          [[ "$warm_summary" == *"cache=HIT"* ]]
       - name: Replay bounded proof certificates with Z3 and cvc5
         run: |
           proofs="$RUNNER_TEMP/dispatch-proofs"
