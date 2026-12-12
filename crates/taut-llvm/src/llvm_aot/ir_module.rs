@@ -1580,6 +1580,14 @@ fn emit_llvm_ir_units_inner(
             .collect()
     };
 
+    if cfg!(any(debug_assertions, test))
+        || std::env::var("TAUT_VERIFY_LLVM_TBAA").ok().as_deref() == Some("1")
+    {
+        for (_, unit_ir) in &out_units {
+            crate::tbaa_verify::verify_emitted_llvm_tbaa_soundness(unit_ir)?;
+        }
+    }
+
     Ok((out_units, prepared, mir_stats))
 }
 

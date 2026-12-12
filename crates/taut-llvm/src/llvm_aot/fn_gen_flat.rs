@@ -1153,94 +1153,25 @@ impl<'a> LlvmFnGen<'a> {
         }
         let tscope = self.temp_rc_scopes.len();
         self.temp_rc_scopes.push(Vec::new());
+        let mut arg_slots: Vec<Option<String>> = vec![None; args.len()];
+        // Phase 1 (DEF-18): Evaluate non-`inout` args BEFORE snapshotting `inout` args.
         for (idx, a) in args.iter().enumerate() {
             let is_inout = meta
                 .as_ref()
                 .and_then(|m| m.params_inout.get(idx).copied())
                 .unwrap_or(false);
-            let pty = meta.as_ref().and_then(|m| m.param_tys.get(idx));
             if is_inout {
-                match &a.value.kind {
-                    ExprKind::Ident(vn) => {
-                        let cur = self.load_ident_val(vn)?;
-                        self.emit_assume_unique_for_var(vn, &cur);
-                        self.slot_id += 1;
-                        let tmp_slot = format!("%io_{}_{}", self.slot_id, idx);
-                        self.entry_allocas
-                            .push_str(&format!("  {} = alloca i64, align 8\n", tmp_slot));
-                        let addr_i = self.fresh_tmp();
-                        self.code.push_str(&format!(
-                            "  store i64 {}, ptr {}, align 8, !tbaa !14\n  {} = ptrtoint ptr {} to i64\n",
-                            cur, tmp_slot, addr_i, tmp_slot
-                        ));
-                        avals.push(format!("i64 {}", addr_i));
-                        writebacks.push((vn.clone(), tmp_slot));
-                    }
-                    ExprKind::Field { target: obj, field }
-                        if matches!(&obj.kind, ExprKind::Ident(_)) =>
-                    {
-                        let ExprKind::Ident(vn) = &obj.kind else {
-                            unreachable!()
-                        };
-                        let (fidx, _) = self.resolve_field_layout(obj, field)?;
-                        let cur_obj = self.load_ident_val(vn)?;
-                        let uniq_obj = if self.always_unique_vars.contains(vn)
-                            || self.cur_stack_promotable.contains(vn)
-                        {
-                            cur_obj
-                        } else {
-                            let u = self.fresh_tmp();
-                            self.code.push_str(&format!(
-                                "  {} = call i64 @__tn_rc_ensure_unique(i64 {})\n",
-                                u, cur_obj
-                            ));
-                            let vslot = self.var_ptrs[vn].clone();
-                            if self.inout_vars.contains(vn) {
-                                let ai = self.fresh_tmp();
-                                let ap = self.fresh_tmp();
-                                self.code.push_str(&format!(
-                                    "  {} = load i64, ptr {}\n  {} = inttoptr i64 {} to ptr\n  store i64 {}, ptr {}, align 8, !tbaa !14\n",
-                                    ai, vslot, ap, ai, u, ap
-                                ));
-                            } else {
-                                self.code.push_str(&format!(
-                                    "  store i64 {}, ptr {}\n",
-                                    u, vslot
-                                ));
-                            }
-                            u
-                        };
-                        let cur_fv = self.fresh_tmp();
-                        self.code.push_str(&format!(
-                            "  {} = call i64 @__tn_slot_get(i64 {}, i64 {})\n",
-                            cur_fv, uniq_obj, fidx
-                        ));
-                        self.slot_id += 1;
-                        let tmp_slot = format!("%iof_{}_{}", self.slot_id, idx);
-                        self.entry_allocas
-                            .push_str(&format!("  {} = alloca i64, align 8\n", tmp_slot));
-                        let addr_i = self.fresh_tmp();
-                        self.code.push_str(&format!(
-                            "  store i64 {}, ptr {}, align 8, !tbaa !14\n  {} = ptrtoint ptr {} to i64\n",
-                            cur_fv, tmp_slot, addr_i, tmp_slot
-                        ));
-                        avals.push(format!("i64 {}", addr_i));
-                        field_writebacks.push((uniq_obj, fidx, tmp_slot));
-                    }
-                    _ => {
-                        self.temp_rc_scopes.pop();
-                        return Err("inout arg must be variable or record field".into());
-                    }
-                }
-            } else if matches!(&a.value.kind, ExprKind::List(es) if es.is_empty()) && pty.is_some()
-            {
+                continue;
+            }
+            let pty = meta.as_ref().and_then(|m| m.param_tys.get(idx));
+            if matches!(&a.value.kind, ExprKind::List(es) if es.is_empty()) && pty.is_some() {
                 let lv = self.lower_expr_owned(&a.value, pty)?;
                 if self.terminated {
                     self.temp_rc_scopes.pop();
                     return Ok("0".into());
                 }
                 self.temp_rc_scopes[tscope].push(lv.clone());
-                avals.push(format!("i64 {}", lv));
+                arg_slots[idx] = Some(format!("i64 {}", lv));
             } else {
                 let mut atemps = Vec::new();
                 let av = self.lower_expr_borrowed_expected(&a.value, pty, &mut atemps)?;
@@ -1249,8 +1180,93 @@ impl<'a> LlvmFnGen<'a> {
                     return Ok("0".into());
                 }
                 self.temp_rc_scopes[tscope].extend(atemps);
-                avals.push(format!("i64 {}", av));
+                arg_slots[idx] = Some(format!("i64 {}", av));
             }
+        }
+        // Phase 2 (DEF-18): Snapshot `inout` receiver/args right before the call.
+        for (idx, a) in args.iter().enumerate() {
+            let is_inout = meta
+                .as_ref()
+                .and_then(|m| m.params_inout.get(idx).copied())
+                .unwrap_or(false);
+            if !is_inout {
+                continue;
+            }
+            match &a.value.kind {
+                ExprKind::Ident(vn) => {
+                    let cur = self.load_ident_val(vn)?;
+                    self.emit_assume_unique_for_var(vn, &cur);
+                    self.slot_id += 1;
+                    let tmp_slot = format!("%io_{}_{}", self.slot_id, idx);
+                    self.entry_allocas
+                        .push_str(&format!("  {} = alloca i64, align 8\n", tmp_slot));
+                    let addr_i = self.fresh_tmp();
+                    self.code.push_str(&format!(
+                        "  store i64 {}, ptr {}, align 8, !tbaa !14\n  {} = ptrtoint ptr {} to i64\n",
+                        cur, tmp_slot, addr_i, tmp_slot
+                    ));
+                    arg_slots[idx] = Some(format!("i64 {}", addr_i));
+                    writebacks.push((vn.clone(), tmp_slot));
+                }
+                ExprKind::Field { target: obj, field }
+                    if matches!(&obj.kind, ExprKind::Ident(_)) =>
+                {
+                    let ExprKind::Ident(vn) = &obj.kind else {
+                        unreachable!()
+                    };
+                    let (fidx, _) = self.resolve_field_layout(obj, field)?;
+                    let cur_obj = self.load_ident_val(vn)?;
+                    let uniq_obj = if self.always_unique_vars.contains(vn)
+                        || self.cur_stack_promotable.contains(vn)
+                    {
+                        cur_obj
+                    } else {
+                        let u = self.fresh_tmp();
+                        self.code.push_str(&format!(
+                            "  {} = call i64 @__tn_rc_ensure_unique(i64 {})\n",
+                            u, cur_obj
+                        ));
+                        let vslot = self.var_ptrs[vn].clone();
+                        if self.inout_vars.contains(vn) {
+                            let ai = self.fresh_tmp();
+                            let ap = self.fresh_tmp();
+                            self.code.push_str(&format!(
+                                "  {} = load i64, ptr {}\n  {} = inttoptr i64 {} to ptr\n  store i64 {}, ptr {}, align 8, !tbaa !14\n",
+                                ai, vslot, ap, ai, u, ap
+                            ));
+                        } else {
+                            self.code.push_str(&format!(
+                                "  store i64 {}, ptr {}\n",
+                                u, vslot
+                            ));
+                        }
+                        u
+                    };
+                    let cur_fv = self.fresh_tmp();
+                    self.code.push_str(&format!(
+                        "  {} = call i64 @__tn_slot_get(i64 {}, i64 {})\n",
+                        cur_fv, uniq_obj, fidx
+                    ));
+                    self.slot_id += 1;
+                    let tmp_slot = format!("%iof_{}_{}", self.slot_id, idx);
+                    self.entry_allocas
+                        .push_str(&format!("  {} = alloca i64, align 8\n", tmp_slot));
+                    let addr_i = self.fresh_tmp();
+                    self.code.push_str(&format!(
+                        "  store i64 {}, ptr {}, align 8, !tbaa !14\n  {} = ptrtoint ptr {} to i64\n",
+                        cur_fv, tmp_slot, addr_i, tmp_slot
+                    ));
+                    arg_slots[idx] = Some(format!("i64 {}", addr_i));
+                    field_writebacks.push((uniq_obj, fidx, tmp_slot));
+                }
+                _ => {
+                    self.temp_rc_scopes.pop();
+                    return Err("inout arg must be variable or record field".into());
+                }
+            }
+        }
+        for slot in arg_slots {
+            avals.push(slot.unwrap());
         }
         let temps = self.temp_rc_scopes.pop().unwrap();
         let ret_tmp = match mode {

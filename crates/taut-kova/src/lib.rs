@@ -18,6 +18,7 @@ pub mod flat_enum;
 pub mod kbc;
 pub mod kir_bridge;
 pub mod kir_bridge_rt;
+pub mod kova_header_check;
 pub mod lower;
 pub mod lower_aggr;
 pub mod lower_ops;

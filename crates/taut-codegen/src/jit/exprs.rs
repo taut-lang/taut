@@ -939,14 +939,48 @@ impl<'a, 'b> FnLower<'a, 'b> {
                             })?;
                         let tscope = self.temp_rc_scopes.len();
                         self.temp_rc_scopes.push(Vec::new());
-                        let mut dtemps = Vec::new();
-                        let mut d_val = self.lower_expr_borrowed(target, &mut dtemps)?;
-                        if self.terminated {
-                            self.temp_rc_scopes.pop();
-                            return Ok(d_val);
+                        let defer_dyn_recv = dm.is_inout_self && matches!(&target.kind, ExprKind::Ident(_));
+                        let d_val_pre = if defer_dyn_recv {
+                            None
+                        } else {
+                            let mut dtemps = Vec::new();
+                            let v = self.lower_expr_borrowed(target, &mut dtemps)?;
+                            if self.terminated {
+                                self.temp_rc_scopes.pop();
+                                return Ok(v);
+                            }
+                            self.temp_rc_scopes[tscope].extend(dtemps);
+                            Some(v)
+                        };
+                        let mut arg_slots: Vec<Option<Value>> = vec![None; args.len()];
+                        // Phase 1 (DEF-18): Evaluate non-`inout` args BEFORE snapshotting `inout` receiver/args.
+                        for (idx, a) in args.iter().enumerate() {
+                            let is_inout = dm.params_inout.get(idx).copied().unwrap_or(false);
+                            if !is_inout {
+                                let mut atemps = Vec::new();
+                                let av = self.lower_expr_borrowed(&a.value, &mut atemps)?;
+                                if self.terminated {
+                                    self.temp_rc_scopes.pop();
+                                    return Ok(av);
+                                }
+                                self.temp_rc_scopes[tscope].extend(atemps);
+                                arg_slots[idx] = Some(av);
+                            }
                         }
-                        self.temp_rc_scopes[tscope].extend(dtemps);
-                        let mut call_args = Vec::new();
+                        let mut d_val = match d_val_pre {
+                            Some(v) => v,
+                            None => {
+                                let mut dtemps = Vec::new();
+                                let v = self.lower_expr_borrowed(target, &mut dtemps)?;
+                                if self.terminated {
+                                    self.temp_rc_scopes.pop();
+                                    return Ok(v);
+                                }
+                                self.temp_rc_scopes[tscope].extend(dtemps);
+                                v
+                            }
+                        };
+                        let mut call_args = Vec::with_capacity(1 + args.len());
                         let mut inout_dyn_slot: Option<(Value, cranelift_codegen::ir::StackSlot)> = None;
 
                         if dm.is_inout_self {
@@ -979,6 +1013,7 @@ impl<'a, 'b> FnLower<'a, 'b> {
                             call_args.push(data_val);
                         }
 
+                        // Phase 2 (DEF-18): Snapshot `inout` args right before the indirect call.
                         let mut inout_writebacks: Vec<(String, cranelift_codegen::ir::StackSlot)> =
                             Vec::new();
                         let mut inout_field_writebacks: Vec<(
@@ -999,7 +1034,7 @@ impl<'a, 'b> FnLower<'a, 'b> {
                                         ));
                                         self.builder.ins().stack_store(cur_val, ss, 0);
                                         let addr = self.builder.ins().stack_addr(types::I64, ss, 0);
-                                        call_args.push(addr);
+                                        arg_slots[idx] = Some(addr);
                                         inout_writebacks.push((vname.clone(), ss));
                                     }
                                     ExprKind::Field { target: obj, field }
@@ -1027,7 +1062,7 @@ impl<'a, 'b> FnLower<'a, 'b> {
                                         ));
                                         self.builder.ins().stack_store(cur_fv, ss, 0);
                                         let addr = self.builder.ins().stack_addr(types::I64, ss, 0);
-                                        call_args.push(addr);
+                                        arg_slots[idx] = Some(addr);
                                         inout_field_writebacks.push((uniq_obj, fidx, ss));
                                     }
                                     _ => {
@@ -1035,16 +1070,10 @@ impl<'a, 'b> FnLower<'a, 'b> {
                                         return Err("dyn method inout arg must be variable or record field".into());
                                     }
                                 }
-                            } else {
-                                let mut atemps = Vec::new();
-                                let av = self.lower_expr_borrowed(&a.value, &mut atemps)?;
-                                if self.terminated {
-                                    self.temp_rc_scopes.pop();
-                                    return Ok(av);
-                                }
-                                self.temp_rc_scopes[tscope].extend(atemps);
-                                call_args.push(av);
                             }
+                        }
+                        for slot in arg_slots {
+                            call_args.push(slot.unwrap());
                         }
                         let temps = self.temp_rc_scopes.pop().unwrap();
 
@@ -1938,69 +1967,23 @@ impl<'a, 'b> FnLower<'a, 'b> {
                     let meta = self.fn_metas.get(fname).cloned();
                     let tscope = self.temp_rc_scopes.len();
                     self.temp_rc_scopes.push(Vec::new());
-                    let mut arg_vals = Vec::new();
+                    let mut arg_slots: Vec<Option<Value>> = vec![None; args.len()];
                     let mut inout_writebacks: Vec<(String, cranelift_codegen::ir::StackSlot)> =
                         Vec::new();
                     let mut inout_field_writebacks: Vec<(Value, usize, cranelift_codegen::ir::StackSlot)> =
                         Vec::new();
 
+                    // Phase 1 (DEF-18): Evaluate non-`inout` args BEFORE snapshotting `inout` args.
                     for (idx, a) in args.iter().enumerate() {
                         let is_inout = meta
                             .as_ref()
                             .and_then(|m| m.params_inout.get(idx).copied())
                             .unwrap_or(false);
-                        let pty = meta.as_ref().and_then(|m| m.param_tys.get(idx));
                         if is_inout {
-                            match &a.value.kind {
-                                ExprKind::Ident(vname) => {
-                                    let cur_val = self.load_ident_val(vname)?;
-                                    let ss = self.builder.create_sized_stack_slot(StackSlotData::new(
-                                        StackSlotKind::ExplicitSlot,
-                                        8,
-                                        3,
-                                    ));
-                                    self.builder.ins().stack_store(cur_val, ss, 0);
-                                    let addr = self.builder.ins().stack_addr(types::I64, ss, 0);
-                                    arg_vals.push(addr);
-                                    inout_writebacks.push((vname.clone(), ss));
-                                }
-                                ExprKind::Field { target: obj, field }
-                                    if matches!(&obj.kind, ExprKind::Ident(_)) =>
-                                {
-                                    let ExprKind::Ident(vname) = &obj.kind else {
-                                        unreachable!()
-                                    };
-                                    let (fidx, _) = self.resolve_field_layout(obj, field)?;
-                                    let cur_obj = self.load_ident_val(vname)?;
-                                    let uniq_obj = self.call_rt_1(self.rt.rc_ensure_unique, cur_obj);
-                                    let var = self.vars[vname];
-                                    if self.inout_vars.contains(vname) {
-                                        let slot_ptr = self.builder.use_var(var);
-                                        self.builder.ins().store(MemFlags::new(), uniq_obj, slot_ptr, 0);
-                                    } else {
-                                        self.builder.def_var(var, uniq_obj);
-                                    }
-                                    let idx_v = self.builder.ins().iconst(types::I64, fidx as i64);
-                                    let cur_fv = self.call_rt_2_vals(self.rt.rc_get_field, uniq_obj, idx_v);
-                                    let ss = self.builder.create_sized_stack_slot(StackSlotData::new(
-                                        StackSlotKind::ExplicitSlot,
-                                        8,
-                                        3,
-                                    ));
-                                    self.builder.ins().stack_store(cur_fv, ss, 0);
-                                    let addr = self.builder.ins().stack_addr(types::I64, ss, 0);
-                                    arg_vals.push(addr);
-                                    inout_field_writebacks.push((uniq_obj, fidx, ss));
-                                }
-                                _ => {
-                                    self.temp_rc_scopes.pop();
-                                    return Err(format!(
-                                        "`inout` argument {} of `{}` must be a variable or record field",
-                                        idx, fname
-                                    ));
-                                }
-                            }
-                        } else if matches!(&a.value.kind, ExprKind::List(es) if es.is_empty())
+                            continue;
+                        }
+                        let pty = meta.as_ref().and_then(|m| m.param_tys.get(idx));
+                        if matches!(&a.value.kind, ExprKind::List(es) if es.is_empty())
                             && pty.is_some()
                         {
                             let lv = self.lower_expr_owned(&a.value, pty)?;
@@ -2009,7 +1992,7 @@ impl<'a, 'b> FnLower<'a, 'b> {
                                 return Ok(lv);
                             }
                             self.temp_rc_scopes[tscope].push(lv);
-                            arg_vals.push(lv);
+                            arg_slots[idx] = Some(lv);
                         } else {
                             let mut atemps = Vec::new();
                             let av = self.lower_expr_borrowed_expected(&a.value, pty, &mut atemps)?;
@@ -2018,9 +2001,69 @@ impl<'a, 'b> FnLower<'a, 'b> {
                                 return Ok(av);
                             }
                             self.temp_rc_scopes[tscope].extend(atemps);
-                            arg_vals.push(av);
+                            arg_slots[idx] = Some(av);
                         }
                     }
+                    // Phase 2 (DEF-18): Snapshot `inout` receiver/args right before the call.
+                    for (idx, a) in args.iter().enumerate() {
+                        let is_inout = meta
+                            .as_ref()
+                            .and_then(|m| m.params_inout.get(idx).copied())
+                            .unwrap_or(false);
+                        if !is_inout {
+                            continue;
+                        }
+                        match &a.value.kind {
+                            ExprKind::Ident(vname) => {
+                                let cur_val = self.load_ident_val(vname)?;
+                                let ss = self.builder.create_sized_stack_slot(StackSlotData::new(
+                                    StackSlotKind::ExplicitSlot,
+                                    8,
+                                    3,
+                                ));
+                                self.builder.ins().stack_store(cur_val, ss, 0);
+                                let addr = self.builder.ins().stack_addr(types::I64, ss, 0);
+                                arg_slots[idx] = Some(addr);
+                                inout_writebacks.push((vname.clone(), ss));
+                            }
+                            ExprKind::Field { target: obj, field }
+                                if matches!(&obj.kind, ExprKind::Ident(_)) =>
+                            {
+                                let ExprKind::Ident(vname) = &obj.kind else {
+                                    unreachable!()
+                                };
+                                let (fidx, _) = self.resolve_field_layout(obj, field)?;
+                                let cur_obj = self.load_ident_val(vname)?;
+                                let uniq_obj = self.call_rt_1(self.rt.rc_ensure_unique, cur_obj);
+                                let var = self.vars[vname];
+                                if self.inout_vars.contains(vname) {
+                                    let slot_ptr = self.builder.use_var(var);
+                                    self.builder.ins().store(MemFlags::new(), uniq_obj, slot_ptr, 0);
+                                } else {
+                                    self.builder.def_var(var, uniq_obj);
+                                }
+                                let idx_v = self.builder.ins().iconst(types::I64, fidx as i64);
+                                let cur_fv = self.call_rt_2_vals(self.rt.rc_get_field, uniq_obj, idx_v);
+                                let ss = self.builder.create_sized_stack_slot(StackSlotData::new(
+                                    StackSlotKind::ExplicitSlot,
+                                    8,
+                                    3,
+                                ));
+                                self.builder.ins().stack_store(cur_fv, ss, 0);
+                                let addr = self.builder.ins().stack_addr(types::I64, ss, 0);
+                                arg_slots[idx] = Some(addr);
+                                inout_field_writebacks.push((uniq_obj, fidx, ss));
+                            }
+                            _ => {
+                                self.temp_rc_scopes.pop();
+                                return Err(format!(
+                                    "`inout` argument {} of `{}` must be a variable or record field",
+                                    idx, fname
+                                ));
+                            }
+                        }
+                    }
+                    let arg_vals: Vec<Value> = arg_slots.into_iter().map(Option::unwrap).collect();
                     let temps = self.temp_rc_scopes.pop().unwrap();
                     let local_callee = self.module.declare_func_in_func(fid, self.builder.func);
                     let call = self.builder.ins().call(local_callee, &arg_vals);

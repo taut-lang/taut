@@ -775,6 +775,25 @@ fn main() {
         !ir.contains("call void @__tn_list_set_prim_unchecked("),
         "tuple-only program must NEVER emit @__tn_list_set_prim_unchecked (!tbaa !16 vs !10 mismatch)"
     );
+    taut_llvm::verify_runtime_helpers_tbaa_soundness()
+        .expect("embedded LLVM runtime IR helpers must pass TBAA consistency check");
+    taut_llvm::verify_emitted_llvm_tbaa_soundness(&ir)
+        .expect("emitted tuple LLVM IR must pass static TBAA consistency verifier");
+
+    // Negative fault-injection test (`DEF-01` regression guard): deliberately reintroduce the
+    // `!tbaa !16` vs `!tbaa !10` mismatch on a tuple slot write and prove the verifier catches it.
+    let poisoned_ir = ir.replacen(
+        "call void @__tn_slot_set_prim(",
+        "call void @__tn_list_set_prim_unchecked(",
+        1,
+    );
+    assert_ne!(poisoned_ir, ir, "expected at least one @__tn_slot_set_prim to poison");
+    let tbaa_err = taut_llvm::verify_emitted_llvm_tbaa_soundness(&poisoned_ir)
+        .expect_err("static TBAA verifier MUST fail closed when tuple init uses @__tn_list_set_prim_unchecked");
+    assert!(
+        tbaa_err.contains("DEF-01") || tbaa_err.contains("TBAA"),
+        "expected DEF-01/TBAA diagnostic, got: {tbaa_err}"
+    );
 
     run_taut_test(&src, &cache, "aot", None, true);
     run_taut_test(&src, &cache, "jit", None, true);
@@ -785,6 +804,127 @@ fn main() {
     if kova_available() {
         run_taut_test(&src, &cache, "kova", None, false);
         run_build_and_exec(&src, &dir, &cache, "kova", "O3", "TUPLE_TBAA_OK:590576");
+    }
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn nested_inout_receiver_cow_eval_order_all_backends() {
+    // Regression test for `DEF-18`: nested `inout` receiver calls such as
+    // `st.fb.push_and_return(st.fb.push_and_return(10) + 1)` when `st` is shared (`rc == 2`)
+    // MUST evaluate value arguments BEFORE snapshotting the outer `inout` receiver/field place,
+    // so CoW reallocation during argument evaluation is NEVER overwritten by a stale pointer.
+    let dir = fresh_tmp_dir("nested_inout_cow");
+    let cache = dir.join("cache");
+    let src = dir.join("nested_inout_cow.taut");
+    fs::write(
+        &src,
+        r#"
+record FuncBuilder {
+    ops List[Int]
+}
+
+impl FuncBuilder {
+    fn push_and_return(inout self, v Int) Int {
+        self.ops.push(v)
+        v
+    }
+
+    fn combine(inout self, a Int, b Int) Int {
+        let sum = a + b
+        self.ops.push(sum)
+        sum
+    }
+}
+
+record State {
+    fb FuncBuilder
+    tag Int
+}
+
+fn bump_push(inout b FuncBuilder, v Int) Int {
+    b.ops.push(v)
+    v
+}
+
+fn run_checks() Int {
+    // 1. Nested field receiver with shared `st` (`rc == 2` forces CoW during inner arg eval!)
+    var st = State { fb = FuncBuilder { ops = [] }, tag = 1 }
+    let snap = st
+    let r1 = st.fb.push_and_return(st.fb.push_and_return(10) + 1)
+    assert(r1 == 11)
+    assert(st.fb.ops.len() == 2)
+    assert(st.fb.ops[0] == 10 && st.fb.ops[1] == 11)
+    assert(snap.fb.ops.len() == 0)
+
+    // 2. Multi-arg nested call matching p9ir's `self.fb.select_i64(self.fb.icmp(...), ...)`
+    let snap2 = st
+    let r_comb = st.fb.combine(st.fb.push_and_return(20), st.fb.push_and_return(30))
+    assert(r_comb == 50)
+    assert(st.fb.ops.len() == 5)
+    assert(st.fb.ops[0] == 10 && st.fb.ops[1] == 11 && st.fb.ops[2] == 20 && st.fb.ops[3] == 30 && st.fb.ops[4] == 50)
+    assert(snap2.fb.ops.len() == 2 && snap2.fb.ops[0] == 10 && snap2.fb.ops[1] == 11)
+    assert(snap.fb.ops.len() == 0)
+
+    // 3. Plain local variable `inout self` receiver with `rc == 2`
+    var fb = FuncBuilder { ops = [] }
+    let snap_fb = fb
+    let r2 = fb.push_and_return(fb.push_and_return(40) + 2)
+    assert(r2 == 42)
+    assert(fb.ops.len() == 2 && fb.ops[0] == 40 && fb.ops[1] == 42)
+    assert(snap_fb.ops.len() == 0)
+
+    // 4. Free function `inout` param nested in its own argument with `rc == 2`
+    var fb2 = FuncBuilder { ops = [] }
+    let snap_fb2 = fb2
+    let r3 = bump_push(fb2, bump_push(fb2, 7) + 3)
+    assert(r3 == 10)
+    assert(fb2.ops.len() == 2 && fb2.ops[0] == 7 && fb2.ops[1] == 10)
+    assert(snap_fb2.ops.len() == 0)
+
+    // 5. Repeat inside a loop to verify zero Perceus leaks across repeated CoW splits
+    var acc = r1 + r_comb + r2 + r3
+    var i = 0
+    while i < 8 {
+        var loop_st = State { fb = FuncBuilder { ops = [i] }, tag = i }
+        let loop_snap = loop_st
+        let lv = loop_st.fb.push_and_return(loop_st.fb.push_and_return(i + 1) + 1)
+        assert(loop_st.fb.ops.len() == 3)
+        assert(loop_st.fb.ops[0] == i && loop_st.fb.ops[1] == i + 1 && loop_st.fb.ops[2] == i + 2)
+        assert(loop_snap.fb.ops.len() == 1 && loop_snap.fb.ops[0] == i)
+        acc += lv
+        i += 1
+    }
+    // 11 + 50 + 42 + 10 = 113; loop sum of (i + 2) for i=0..8 = 2+3+4+5+6+7+8+9 = 44; total = 157
+    acc
+}
+
+@test
+fn test_nested_inout_receiver_cow_eval_order() {
+    assert(run_checks() == 157)
+}
+
+fn main() {
+    let r = run_checks()
+    assert(r == 157)
+    print("NESTED_INOUT_OK:" ++ r.to_text())
+}
+"#,
+    )
+    .unwrap();
+
+    run_taut_test(&src, &cache, "aot", None, true);
+    run_taut_test(&src, &cache, "jit", None, true);
+    run_taut_test(&src, &cache, "mir", None, false);
+    #[cfg(unix)]
+    run_taut_test(&src, &cache, "aot", Some("address,undefined"), true);
+    run_build_and_exec(&src, &dir, &cache, "llvm", "O3", "NESTED_INOUT_OK:157");
+    if kova_available() {
+        run_taut_test(&src, &cache, "kova", None, false);
+        #[cfg(unix)]
+        run_taut_test(&src, &cache, "kova", Some("address,undefined"), false);
+        run_build_and_exec(&src, &dir, &cache, "kova", "O3", "NESTED_INOUT_OK:157");
     }
 
     let _ = fs::remove_dir_all(&dir);

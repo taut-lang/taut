@@ -16920,17 +16920,17 @@ entry:
   store i64 0, ptr %v_root_transitioned_7
   store i64 0, ptr %v_frozen_nodes_8
   %t2 = load i64, ptr %v_inline_base_3
-  %t3 = load i64, ptr %v_heap_buf_4
-  store i64 %t3, ptr %io_9_1, align 8, !tbaa !14
-  %t4 = ptrtoint ptr %io_9_1 to i64
-  %t5 = load i64, ptr %v_wl_len_5
-  store i64 %t5, ptr %io_10_2, align 8, !tbaa !14
-  %t6 = ptrtoint ptr %io_10_2 to i64
-  %t7 = load i64, ptr %v_wl_cap_6
-  store i64 %t7, ptr %io_11_3, align 8, !tbaa !14
-  %t8 = ptrtoint ptr %io_11_3 to i64
-  %t9 = load i64, ptr %v_ptr_2
-  %t10 = call i64 @taut_fn_rt_freeze_wl_push(i64 %t2, i64 %t4, i64 %t6, i64 %t8, i64 %t9)
+  %t3 = load i64, ptr %v_ptr_2
+  %t4 = load i64, ptr %v_heap_buf_4
+  store i64 %t4, ptr %io_9_1, align 8, !tbaa !14
+  %t5 = ptrtoint ptr %io_9_1 to i64
+  %t6 = load i64, ptr %v_wl_len_5
+  store i64 %t6, ptr %io_10_2, align 8, !tbaa !14
+  %t7 = ptrtoint ptr %io_10_2 to i64
+  %t8 = load i64, ptr %v_wl_cap_6
+  store i64 %t8, ptr %io_11_3, align 8, !tbaa !14
+  %t9 = ptrtoint ptr %io_11_3 to i64
+  %t10 = call i64 @taut_fn_rt_freeze_wl_push(i64 %t2, i64 %t5, i64 %t7, i64 %t9, i64 %t3)
   %t11 = load i64, ptr %io_9_1, align 8, !tbaa !14
   store i64 %t11, ptr %v_heap_buf_4
   %t12 = load i64, ptr %io_10_2, align 8, !tbaa !14
@@ -17104,17 +17104,17 @@ wbody_29:
   br i1 %t105, label %then_31, label %else_32
 then_31:
   %t106 = load i64, ptr %v_inline_base_3
-  %t107 = load i64, ptr %v_heap_buf_4
-  store i64 %t107, ptr %io_29_1, align 8, !tbaa !14
-  %t108 = ptrtoint ptr %io_29_1 to i64
-  %t109 = load i64, ptr %v_wl_len_5
-  store i64 %t109, ptr %io_30_2, align 8, !tbaa !14
-  %t110 = ptrtoint ptr %io_30_2 to i64
-  %t111 = load i64, ptr %v_wl_cap_6
-  store i64 %t111, ptr %io_31_3, align 8, !tbaa !14
-  %t112 = ptrtoint ptr %io_31_3 to i64
-  %t113 = load i64, ptr %v_ch_27
-  %t114 = call i64 @taut_fn_rt_freeze_wl_push(i64 %t106, i64 %t108, i64 %t110, i64 %t112, i64 %t113)
+  %t107 = load i64, ptr %v_ch_27
+  %t108 = load i64, ptr %v_heap_buf_4
+  store i64 %t108, ptr %io_29_1, align 8, !tbaa !14
+  %t109 = ptrtoint ptr %io_29_1 to i64
+  %t110 = load i64, ptr %v_wl_len_5
+  store i64 %t110, ptr %io_30_2, align 8, !tbaa !14
+  %t111 = ptrtoint ptr %io_30_2 to i64
+  %t112 = load i64, ptr %v_wl_cap_6
+  store i64 %t112, ptr %io_31_3, align 8, !tbaa !14
+  %t113 = ptrtoint ptr %io_31_3 to i64
+  %t114 = call i64 @taut_fn_rt_freeze_wl_push(i64 %t106, i64 %t109, i64 %t111, i64 %t113, i64 %t107)
   %t115 = load i64, ptr %io_29_1, align 8, !tbaa !14
   store i64 %t115, ptr %v_heap_buf_4
   %t116 = load i64, ptr %io_30_2, align 8, !tbaa !14
@@ -17197,17 +17197,17 @@ then_43:
   br i1 %t165, label %then_46, label %else_47
 then_46:
   %t166 = load i64, ptr %v_inline_base_3
-  %t167 = load i64, ptr %v_heap_buf_4
-  store i64 %t167, ptr %io_40_1, align 8, !tbaa !14
-  %t168 = ptrtoint ptr %io_40_1 to i64
-  %t169 = load i64, ptr %v_wl_len_5
-  store i64 %t169, ptr %io_41_2, align 8, !tbaa !14
-  %t170 = ptrtoint ptr %io_41_2 to i64
-  %t171 = load i64, ptr %v_wl_cap_6
-  store i64 %t171, ptr %io_42_3, align 8, !tbaa !14
-  %t172 = ptrtoint ptr %io_42_3 to i64
-  %t173 = load i64, ptr %v_ch_38
-  %t174 = call i64 @taut_fn_rt_freeze_wl_push(i64 %t166, i64 %t168, i64 %t170, i64 %t172, i64 %t173)
+  %t167 = load i64, ptr %v_ch_38
+  %t168 = load i64, ptr %v_heap_buf_4
+  store i64 %t168, ptr %io_40_1, align 8, !tbaa !14
+  %t169 = ptrtoint ptr %io_40_1 to i64
+  %t170 = load i64, ptr %v_wl_len_5
+  store i64 %t170, ptr %io_41_2, align 8, !tbaa !14
+  %t171 = ptrtoint ptr %io_41_2 to i64
+  %t172 = load i64, ptr %v_wl_cap_6
+  store i64 %t172, ptr %io_42_3, align 8, !tbaa !14
+  %t173 = ptrtoint ptr %io_42_3 to i64
+  %t174 = call i64 @taut_fn_rt_freeze_wl_push(i64 %t166, i64 %t169, i64 %t171, i64 %t173, i64 %t167)
   %t175 = load i64, ptr %io_40_1, align 8, !tbaa !14
   store i64 %t175, ptr %v_heap_buf_4
   %t176 = load i64, ptr %io_41_2, align 8, !tbaa !14
@@ -17291,17 +17291,17 @@ then_55:
   br i1 %t210, label %then_58, label %else_59
 then_58:
   %t211 = load i64, ptr %v_inline_base_3
-  %t212 = load i64, ptr %v_heap_buf_4
-  store i64 %t212, ptr %io_49_1, align 8, !tbaa !14
-  %t213 = ptrtoint ptr %io_49_1 to i64
-  %t214 = load i64, ptr %v_wl_len_5
-  store i64 %t214, ptr %io_50_2, align 8, !tbaa !14
-  %t215 = ptrtoint ptr %io_50_2 to i64
-  %t216 = load i64, ptr %v_wl_cap_6
-  store i64 %t216, ptr %io_51_3, align 8, !tbaa !14
-  %t217 = ptrtoint ptr %io_51_3 to i64
-  %t218 = load i64, ptr %v_ch_47
-  %t219 = call i64 @taut_fn_rt_freeze_wl_push(i64 %t211, i64 %t213, i64 %t215, i64 %t217, i64 %t218)
+  %t212 = load i64, ptr %v_ch_47
+  %t213 = load i64, ptr %v_heap_buf_4
+  store i64 %t213, ptr %io_49_1, align 8, !tbaa !14
+  %t214 = ptrtoint ptr %io_49_1 to i64
+  %t215 = load i64, ptr %v_wl_len_5
+  store i64 %t215, ptr %io_50_2, align 8, !tbaa !14
+  %t216 = ptrtoint ptr %io_50_2 to i64
+  %t217 = load i64, ptr %v_wl_cap_6
+  store i64 %t217, ptr %io_51_3, align 8, !tbaa !14
+  %t218 = ptrtoint ptr %io_51_3 to i64
+  %t219 = call i64 @taut_fn_rt_freeze_wl_push(i64 %t211, i64 %t214, i64 %t216, i64 %t218, i64 %t212)
   %t220 = load i64, ptr %io_49_1, align 8, !tbaa !14
   store i64 %t220, ptr %v_heap_buf_4
   %t221 = load i64, ptr %io_50_2, align 8, !tbaa !14
