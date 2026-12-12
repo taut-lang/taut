@@ -19,10 +19,11 @@ pub(crate) fn compute_borrowed_flat_loads(
     escaped_vals: &BTreeSet<MirVal>,
     meta: Option<&KovaProgramMeta>,
     uses_taut_rt: bool,
-) -> BTreeSet<MirVal> {
+) -> (BTreeSet<MirVal>, BTreeSet<MirVal>) {
     let mut borrowed = BTreeSet::new();
+    let mut field_targets = BTreeSet::new();
     if !uses_taut_rt || flat_pod_enabled.is_empty() {
-        return borrowed;
+        return (borrowed, field_targets);
     }
 
     // Count across ALL blocks which blocks touch each local variable and each MirVal
@@ -250,11 +251,13 @@ pub(crate) fn compute_borrowed_flat_loads(
                 }
                 if !leaked {
                     borrowed.insert(*dst);
+                    field_targets.insert(*dst);
+                    field_targets.extend(loaded_aliases.iter().copied());
                 }
             }
         }
     }
-    borrowed
+    (borrowed, field_targets)
 }
 
 /// Module-wide fail-closed analysis deciding which compact scalar element types
@@ -618,6 +621,7 @@ pub(crate) fn emit_std_list_store_index(
     len_is_inv: bool,
     is_unique_owned: bool,
     drop_rec_cow: Option<(Option<String>, u64)>,
+    drop_rec_helper: Option<String>,
 ) {
     let (cold_name, val_coerced) = match vty {
         KirScalar::Ptr => ("__kova_cold_index_set_ptr", reg_name(val)),
@@ -659,7 +663,15 @@ pub(crate) fn emit_std_list_store_index(
         let _ = writeln!(body_out, "    {} = const.i64 3", c3);
         let _ = writeln!(body_out, "    {} = shl.i64 {}, {}", sh, ireg, c3);
         let _ = writeln!(body_out, "    {} = ptr_add.ptr<as0> {}, {}", ep, data, sh);
-        if let Some((ref parent_rec, mask)) = drop_rec_cow {
+        if let Some(ref helper) = drop_rec_helper {
+            let oldr = next_tmp("oldr");
+            let dch = next_tmp("dch");
+            let _ = writeln!(
+                body_out,
+                "    {} = load.ptr<as0> {}, align 8\n    {} = const.i64 1\n    call.void @{}({}, {}, {})",
+                oldr, ep, dch, helper, oldr, val_coerced, dch
+            );
+        } else if let Some((ref parent_rec, mask)) = drop_rec_cow {
             super::validate::emit_drop_exclusive_rec_cows(
                 body_out,
                 extern_decls,
@@ -711,7 +723,15 @@ pub(crate) fn emit_std_list_store_index(
         let _ = writeln!(body_out, "    {} = const.i64 3", c3);
         let _ = writeln!(body_out, "    {} = shl.i64 {}, {}", sh, ireg, c3);
         let _ = writeln!(body_out, "    {} = ptr_add.ptr<as0> {}, {}", ep, data, sh);
-        if let Some((ref parent_rec, mask)) = drop_rec_cow {
+        if let Some(ref helper) = drop_rec_helper {
+            let oldr = next_tmp("oldr");
+            let dch = next_tmp("dch");
+            let _ = writeln!(
+                body_out,
+                "    {} = load.ptr<as0> {}, align 8\n    {} = const.i64 1\n    call.void @{}({}, {}, {})",
+                oldr, ep, dch, helper, oldr, val_coerced, dch
+            );
+        } else if let Some((ref parent_rec, mask)) = drop_rec_cow {
             super::validate::emit_drop_exclusive_rec_cows(
                 body_out,
                 extern_decls,

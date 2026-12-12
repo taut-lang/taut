@@ -8,6 +8,10 @@ use taut_mir::{BasicBlock, MirFunction, MirInst, MirVal};
 use super::containers::{
     StackArrayPlan, UniquePushLoopPlan, emit_promoted_push_in_loop, emit_stack_array_init_fill,
 };
+use super::flat_enum::{
+    FlatEnumRegistry, PackedPodLayout, emit_flat_enum_push, emit_pack_pod_from_ptr_to_slot,
+    emit_pack_pod_fvals_into, flat_pod_stride_words, packed_pod_for_list,
+};
 use super::validate::{
     MvsCowInfo, emit_cow_rc_inc, emit_ensure_unique_record,
     emit_mark_list_records_shared_if_needed, emit_mark_record_shared, emit_mark_record_slot_owned,
@@ -44,10 +48,13 @@ pub(crate) struct CallEmitCtx<'a> {
     pub(crate) borrowed_flat_loads: &'a BTreeSet<MirVal>,
     pub(crate) flat_pod_enabled: &'a BTreeSet<String>,
     pub(crate) flat_i32_enabled: &'a BTreeSet<String>,
+    pub(crate) flat_enums: &'a mut FlatEnumRegistry,
+    pub(crate) packed_pod_layouts: &'a BTreeMap<String, PackedPodLayout>,
     pub(crate) inline_pod_fields: &'a BTreeMap<MirVal, Vec<MirVal>>,
     pub(crate) fresh_enum_return_fns: &'a BTreeSet<String>,
     pub(crate) fresh_temp_recs: &'a BTreeSet<MirVal>,
     pub(crate) fresh_temp_lists: &'a BTreeSet<MirVal>,
+    pub(crate) fresh_temp_enums: &'a BTreeSet<MirVal>,
     pub(crate) push_loops: &'a UniquePushLoopPlan,
     pub(crate) stack_arrays: &'a StackArrayPlan,
     pub(crate) promoted_push_cur: &'a mut BTreeMap<(taut_mir::BlockId, usize), (String, String, String)>,
@@ -343,8 +350,10 @@ pub(crate) fn emit_call_or_method(ctx: &mut CallEmitCtx<'_>, inst: &MirInst) -> 
                                     emit_cow_rc_inc(&mut body_out, &mut extern_decls, &p0, list_tn, flat_pod_enabled, opts.meta.as_ref());
                                 }
                             }
+                            let is_flat_enum = ctx.flat_enums.is_flat_enum_list(list_tn);
                             if uses_taut_rt
                                 && flat_w.is_none()
+                                && !is_flat_enum
                                 && emitted_tys.get(&args[1]).copied() == Some(KirScalar::Ptr)
                             {
                                 let vtn = val_ty_names.get(&args[1]).map(String::as_str);
@@ -402,7 +411,44 @@ pub(crate) fn emit_call_or_method(ctx: &mut CallEmitCtx<'_>, inst: &MirInst) -> 
                                 .get(&args[0])
                                 .is_some_and(|ln| unique_local_lists.contains(ln));
                             if let Some(nw) = flat_w {
-                                if let Some(fvals) = inline_pod_fields.get(&args[1]) && fvals.len() == nw {
+                                let packed_opt = packed_pod_for_list(list_tn, ctx.packed_pod_layouts);
+                                let stride_words = flat_pod_stride_words(list_tn, nw, ctx.packed_pod_layouts);
+                                if let Some(pk) = packed_opt {
+                                    let push_src = if let Some(fvals) = inline_pod_fields.get(&args[1]) && fvals.len() == nw {
+                                        let slot = next_tmp("pkbuf");
+                                        let _ = writeln!(body_out, "    {} = stack_slot.noescape.ptr<as0> {}, align 8", slot, pk.stride_bytes);
+                                        let z = next_tmp("pkz");
+                                        let _ = writeln!(body_out, "    {} = const.i64 0", z);
+                                        for w in 0..pk.stride_words {
+                                            if w == 0 {
+                                                let _ = writeln!(body_out, "    store {}, {}, align 8", slot, z);
+                                            } else {
+                                                let zo = next_tmp("pkzo");
+                                                let zp = next_tmp("pkzp");
+                                                let _ = writeln!(body_out, "    {} = const.i64 {}", zo, w * 8);
+                                                let _ = writeln!(body_out, "    {} = ptr_add.ptr<as0> {}, {}", zp, slot, zo);
+                                                let _ = writeln!(body_out, "    store {}, {}, align 8", zp, z);
+                                            }
+                                        }
+                                        emit_pack_pod_fvals_into(&mut body_out, &mut next_tmp, &mut used_bcast, &slot, fvals, emitted_tys, pk, None);
+                                        (slot, None)
+                                    } else {
+                                        let v0 = coerce_reg(&mut body_out, &mut next_tmp, &mut used_bcast, reg_name(args[1]), emitted_tys.get(&args[1]).copied().unwrap_or(KirScalar::Ptr), KirScalar::Ptr);
+                                        let slot = emit_pack_pod_from_ptr_to_slot(&mut body_out, &mut next_tmp, &v0, pk);
+                                        (slot, Some(v0))
+                                    };
+                                    let mkn = if is_uniq_push {
+                                        format!("__kova_mk_flat_pod_push_uniq_{}", stride_words)
+                                    } else {
+                                        format!("__kova_mk_flat_pod_push_{}", stride_words)
+                                    };
+                                    let mk = microkernels.require(&mkn);
+                                    let _ = writeln!(body_out, "    {} = call.ptr<as0> @{}({}, {})", reg_name(*dst), mk, p0, push_src.0);
+                                    if let Some(v0) = push_src.1 && uses_taut_rt && ctx.fresh_temp_recs.contains(&args[1]) {
+                                        extern_decls.insert("kova_taut_free_words".to_string(), "extern fn @kova_taut_free_words(ptr<as0>) -> () cc(c)".to_string());
+                                        let _ = writeln!(body_out, "    call.void @kova_taut_free_words({})", v0);
+                                    }
+                                } else if let Some(fvals) = inline_pod_fields.get(&args[1]) && fvals.len() == nw {
                                     let mut call_args = Vec::with_capacity(1 + nw);
                                     call_args.push(p0);
                                     for fv in fvals {
@@ -430,6 +476,22 @@ pub(crate) fn emit_call_or_method(ctx: &mut CallEmitCtx<'_>, inst: &MirInst) -> 
                                         let _ = writeln!(body_out, "    call.void @kova_taut_free_words({})", v0);
                                     }
                                 }
+                                emitted_tys.insert(*dst, KirScalar::Ptr);
+                            } else if let Some(fe_kind) = ctx.flat_enums.lookup_list_elem(list_tn).cloned() {
+                                let v0 = coerce_reg(&mut body_out, &mut next_tmp, &mut used_bcast, reg_name(args[1]), emitted_tys.get(&args[1]).copied().unwrap_or(KirScalar::Ptr), KirScalar::Ptr);
+                                emit_flat_enum_push(
+                                    &mut body_out,
+                                    &mut next_tmp,
+                                    &mut extern_decls,
+                                    microkernels,
+                                    ctx.flat_enums,
+                                    &fe_kind,
+                                    &p0,
+                                    &v0,
+                                    &reg_name(*dst),
+                                    is_uniq_push,
+                                    uses_taut_rt && ctx.fresh_temp_enums.contains(&args[1]),
+                                );
                                 emitted_tys.insert(*dst, KirScalar::Ptr);
                             } else if let Some(spec) = flat_scalar_list_if_enabled(list_tn, flat_i32_enabled) {
                                 let vty = emitted_tys.get(&args[1]).copied().unwrap_or(KirScalar::I64);
@@ -1112,14 +1174,14 @@ pub(crate) fn emit_call_or_method(ctx: &mut CallEmitCtx<'_>, inst: &MirInst) -> 
                                             && let Some(dk) = record_drop_graph.elem_drop_descriptor_key(&ek)
                                             && let Some(desc) = record_drop_graph.descriptors.get(dk)
                                         {
-                                            extern_decls.insert("kova_taut_list_pop_rec".to_string(), "extern fn @kova_taut_list_pop_rec(ptr<as0>) -> (ptr<as0>) cc(c)".to_string());
+                                            extern_decls.insert("kova_taut_list_pop_rec_discard".to_string(), "extern fn @kova_taut_list_pop_rec_discard(ptr<as0>) -> (ptr<as0>) cc(c)".to_string());
                                             needed_rec_drop_helpers.insert(dk.to_string());
                                             used_bcast = true;
                                             let pe = next_tmp("dpop");
                                             let z = next_tmp("dpz");
                                             let np = next_tmp("dpnp");
                                             let c1 = next_tmp("dpc1");
-                                            let _ = writeln!(body_out, "    {} = call.ptr<as0> @kova_taut_list_pop_rec({})", pe, tptr);
+                                            let _ = writeln!(body_out, "    {} = call.ptr<as0> @kova_taut_list_pop_rec_discard({})", pe, tptr);
                                             let _ = writeln!(body_out, "    {} = const.i64 0\n    store %bcast, {}, align 8\n    {} = load.ptr<as0> %bcast, align 8\n    {} = const.i64 1", z, z, np, c1);
                                             let _ = writeln!(body_out, "    call.void @{}({}, {}, {})", desc.helper_name, pe, np, c1);
                                             let _ = writeln!(body_out, "    {} = load.ptr<as0> {}, align 8", upd, tptr);

@@ -100,6 +100,8 @@ impl CheckerCtx {
             {
                 let env_idx = env_index.unwrap();
                 let strict_ov = self.strict_overflow;
+                let collect_sem = self.collect_semantic;
+                let retain_mem = self.retain_fn_mem_cache;
                 let n_threads = std::thread::available_parallelism()
                     .map(|n| n.get())
                     .unwrap_or(1)
@@ -119,9 +121,11 @@ impl CheckerCtx {
                             }
                             let item = items[idx];
                             let key = crate::db::compute_fn_item_key_with_opts(
-                                env_idx, item, program, strict_ov,
+                                env_idx, item, program, strict_ov, collect_sem,
                             );
-                            let hit = crate::db::load_fn_delta_cached_for_item(&key, item, program);
+                            let hit = crate::db::load_fn_delta_cached_for_item_with_opts(
+                                &key, item, program, retain_mem,
+                            );
                             *out_ref[idx].lock().unwrap() = Some((key, hit));
                         });
                     }
@@ -144,9 +148,14 @@ impl CheckerCtx {
                         item,
                         program,
                         self.strict_overflow,
+                        self.collect_semantic,
                     );
-                    if let Some(hit) = crate::db::load_fn_delta_cached_for_item(&key, item, program)
-                    {
+                    if let Some(hit) = crate::db::load_fn_delta_cached_for_item_with_opts(
+                        &key,
+                        item,
+                        program,
+                        self.retain_fn_mem_cache,
+                    ) {
                         results[idx] = Some((None, hit));
                         continue;
                     }
@@ -364,6 +373,7 @@ impl CheckerCtx {
                                             }
                                         }
                                         let delta = worker.take_delta();
+                                        worker.reset_per_fn_scratch();
                                         *out_ref[miss_idx][slot_idx].lock().unwrap() = Some(delta);
                                     }
                                 })
@@ -383,11 +393,18 @@ impl CheckerCtx {
                         }
                         if let Some(delta) = merged {
                             if let Some(k) = key_opt {
-                                crate::db::store_fn_delta_cached_for_item(k, item, program, &delta);
+                                crate::db::store_fn_delta_cached_for_item_with_opts(
+                                    k,
+                                    item,
+                                    program,
+                                    &delta,
+                                    self.retain_fn_mem_cache,
+                                );
                             }
                             results[*orig_idx] = Some((None, delta));
                         }
                     }
+                    drop(out_slots);
                     commit_results(self, results, items);
                     return;
                 }
@@ -404,11 +421,19 @@ impl CheckerCtx {
                     _ => {}
                 }
                 let delta = worker.take_delta();
+                worker.reset_per_fn_scratch();
                 if let Some(ref k) = key_opt {
-                    crate::db::store_fn_delta_cached_for_item(k, item, program, &delta);
+                    crate::db::store_fn_delta_cached_for_item_with_opts(
+                        k,
+                        item,
+                        program,
+                        &delta,
+                        self.retain_fn_mem_cache,
+                    );
                 }
                 results[orig_idx] = Some((None, delta));
             }
+            drop(worker);
             commit_results(self, results, items);
         } else {
             for (_, _, item) in misses {
@@ -417,6 +442,7 @@ impl CheckerCtx {
                     Item::Impl(imp) => self.check_impl(imp),
                     _ => {}
                 }
+                self.reset_per_fn_scratch();
             }
         }
     }
@@ -582,6 +608,7 @@ impl CheckerCtx {
         } else {
             None
         };
+        crate::rss_profile::checkpoint("verify:after_fn_env_index");
 
         // Phase 1: non-generic `pure fn`s without explicit `ensures` (and not `@verify.opaque`)
         // run in bottom-up topological waves with persistent per-function `fn_v24` caching
@@ -620,28 +647,124 @@ impl CheckerCtx {
                 );
             }
         }
+        crate::rss_profile::checkpoint("verify:after_phase1_waves");
 
-        // Phase 2: all remaining `Item::Fn` and `Item::Impl` items run through
-        // per-function early-cutoff cache + multi-core parallel workers!
-        let mut phase2_items: Vec<&Item> = Vec::new();
+        // Phase 2: stream remaining `Item::Fn` and `Item::Impl` items in bounded topological
+        // per-package waves (upstream packages first, max ~96 items per wave) so in-flight
+        // `out_slots` `ItemCheckDelta`s and worker allocator slabs are immediately merged and
+        // reclaimed at wave boundaries rather than accumulating across all 1,000+ functions!
+        let mut phase2_by_pkg: BTreeMap<u32, Vec<&Item>> = BTreeMap::new();
         for item in &program.items {
             match item {
                 Item::Fn(f) if !self.may_infer_pure_summary(f) => {
-                    phase2_items.push(item);
+                    let fid = crate::db::item_file_id(item) as usize;
+                    let pid = program.file_packages.get(fid).copied().unwrap_or(0);
+                    phase2_by_pkg.entry(pid).or_default().push(item);
                 }
-                Item::Impl(_) => phase2_items.push(item),
+                Item::Impl(_) => {
+                    let fid = crate::db::item_file_id(item) as usize;
+                    let pid = program.file_packages.get(fid).copied().unwrap_or(0);
+                    phase2_by_pkg.entry(pid).or_default().push(item);
+                }
                 _ => {}
             }
         }
-        self.verify_items_cached_parallel(
-            &phase2_items,
-            program,
-            env_index.as_ref(),
-            use_fn_cache,
-            recording,
-            force_serial,
-            false,
-        );
+        let topo_pkgs = topo_order_program_packages(program, &phase2_by_pkg);
+        let mut ordered_phase2: Vec<&Item> = Vec::new();
+        for pid in topo_pkgs {
+            if let Some(mut bucket) = phase2_by_pkg.remove(&pid) {
+                ordered_phase2.append(&mut bucket);
+            }
+        }
+        for (_, mut rem) in phase2_by_pkg {
+            ordered_phase2.append(&mut rem);
+        }
+        const STREAMING_WAVE_LIMIT: usize = 128;
+        if ordered_phase2.len() <= STREAMING_WAVE_LIMIT {
+            self.verify_items_cached_parallel(
+                &ordered_phase2,
+                program,
+                env_index.as_ref(),
+                use_fn_cache,
+                recording,
+                force_serial,
+                false,
+            );
+        } else {
+            for chunk in ordered_phase2.chunks(STREAMING_WAVE_LIMIT) {
+                self.verify_items_cached_parallel(
+                    chunk,
+                    program,
+                    env_index.as_ref(),
+                    use_fn_cache,
+                    recording,
+                    force_serial,
+                    false,
+                );
+                crate::rss_profile::release_allocator_memory();
+            }
+        }
+        crate::rss_profile::checkpoint("verify:after_phase2");
+    }
+}
+
+/// Deterministic post-order DFS topological sort over `pkg_id`s from `program.file_visibility`
+/// (upstream dependencies precede downstream dependents).
+fn topo_order_program_packages(
+    program: &Program,
+    present_pkgs: &BTreeMap<u32, Vec<&Item>>,
+) -> Vec<u32> {
+    let mut edges: BTreeMap<u32, BTreeSet<u32>> = BTreeMap::new();
+    for (fid, vis) in program.file_visibility.iter().enumerate() {
+        let own = program
+            .file_packages
+            .get(fid)
+            .copied()
+            .unwrap_or(vis.own_pkg_id);
+        let entry = edges.entry(own).or_default();
+        for &dpid in vis
+            .glob_pkgs
+            .iter()
+            .chain(vis.direct_items.values().flatten())
+            .chain(vis.qualified_spans.values().flatten())
+            .chain(vis.imported_namespaces.values().flat_map(|(ps, _)| ps.iter()))
+        {
+            if dpid != own {
+                entry.insert(dpid);
+            }
+        }
+    }
+    let mut visited: BTreeSet<u32> = BTreeSet::new();
+    let mut active: BTreeSet<u32> = BTreeSet::new();
+    let mut order: Vec<u32> = Vec::with_capacity(present_pkgs.len());
+
+    fn dfs(
+        u: u32,
+        edges: &BTreeMap<u32, BTreeSet<u32>>,
+        present: &BTreeMap<u32, Vec<&Item>>,
+        visited: &mut BTreeSet<u32>,
+        active: &mut BTreeSet<u32>,
+        order: &mut Vec<u32>,
+    ) {
+        if !visited.insert(u) {
+            return;
+        }
+        active.insert(u);
+        if let Some(deps) = edges.get(&u) {
+            for &v in deps {
+                if !active.contains(&v) {
+                    dfs(v, edges, present, visited, active, order);
+                }
+            }
+        }
+        active.remove(&u);
+        if present.contains_key(&u) {
+            order.push(u);
+        }
     }
 
+    for &pid in present_pkgs.keys() {
+        dfs(pid, &edges, present_pkgs, &mut visited, &mut active, &mut order);
+    }
+    order
 }

@@ -6,6 +6,10 @@ use taut_mir::MirInst;
 
 use super::calls::CallEmitCtx;
 use super::containers::emit_promoted_push_in_loop;
+use super::flat_enum::{
+    emit_flat_enum_push, emit_pack_pod_from_ptr_to_slot, emit_pack_pod_fvals_into,
+    flat_pod_stride_words, packed_pod_for_list,
+};
 use super::types::*;
 use super::validate::{
     emit_cow_rc_inc, emit_ensure_unique_record, emit_mark_list_records_shared_if_needed,
@@ -160,8 +164,10 @@ pub(crate) fn emit_method_call(ctx: &mut CallEmitCtx<'_>, inst: &MirInst) -> Res
                                 .and_then(|tn| extract_generic_arg(tn, "List", 0))
                                 .filter(|e| flat_pod_enabled.contains(e) || flat_pod_enabled.contains(&strip_type_generics(e)))
                                 .and_then(|_| flat_pod_list_words(recv_tn, opts.meta.as_ref()));
+                            let is_flat_enum = ctx.flat_enums.is_flat_enum_list(recv_tn);
                             if uses_taut_rt
                                 && flat_w.is_none()
+                                && !is_flat_enum
                                 && emitted_tys.get(&args[0]).copied() == Some(KirScalar::Ptr)
                             {
                                 let vtn = val_ty_names.get(&args[0]).map(String::as_str);
@@ -248,7 +254,43 @@ pub(crate) fn emit_method_call(ctx: &mut CallEmitCtx<'_>, inst: &MirInst) -> Res
                             let vty = val_tys.get(&args[0]).copied().unwrap_or(KirScalar::I64);
                             let upd = next_tmp("pushr");
                             if let Some(nw) = flat_w {
-                                if let Some(fvals) = inline_pod_fields.get(&args[0]) && fvals.len() == nw {
+                                let packed_opt = packed_pod_for_list(recv_tn, ctx.packed_pod_layouts);
+                                let stride_words = flat_pod_stride_words(recv_tn, nw, ctx.packed_pod_layouts);
+                                if let Some(pk) = packed_opt {
+                                    let push_src = if let Some(fvals) = inline_pod_fields.get(&args[0]) && fvals.len() == nw {
+                                        let slot = next_tmp("pkbuf");
+                                        let _ = writeln!(body_out, "    {} = stack_slot.noescape.ptr<as0> {}, align 8", slot, pk.stride_bytes);
+                                        let z = next_tmp("pkz");
+                                        let _ = writeln!(body_out, "    {} = const.i64 0", z);
+                                        for w in 0..pk.stride_words {
+                                            if w == 0 {
+                                                let _ = writeln!(body_out, "    store {}, {}, align 8", slot, z);
+                                            } else {
+                                                let zo = next_tmp("pkzo");
+                                                let zp = next_tmp("pkzp");
+                                                let _ = writeln!(body_out, "    {} = const.i64 {}", zo, w * 8);
+                                                let _ = writeln!(body_out, "    {} = ptr_add.ptr<as0> {}, {}", zp, slot, zo);
+                                                let _ = writeln!(body_out, "    store {}, {}, align 8", zp, z);
+                                            }
+                                        }
+                                        emit_pack_pod_fvals_into(&mut body_out, &mut next_tmp, &mut used_bcast, &slot, fvals, emitted_tys, pk, None);
+                                        (slot, false)
+                                    } else {
+                                        let slot = emit_pack_pod_from_ptr_to_slot(&mut body_out, &mut next_tmp, &reg_name(args[0]), pk);
+                                        (slot, true)
+                                    };
+                                    let mkn = if is_uniq_push {
+                                        format!("__kova_mk_flat_pod_push_uniq_{}", stride_words)
+                                    } else {
+                                        format!("__kova_mk_flat_pod_push_{}", stride_words)
+                                    };
+                                    let mk = microkernels.require(&mkn);
+                                    let _ = writeln!(body_out, "    {} = call.ptr<as0> @{}({}, {})", upd, mk, rreg, push_src.0);
+                                    if push_src.1 && uses_taut_rt && ctx.fresh_temp_recs.contains(&args[0]) {
+                                        extern_decls.insert("kova_taut_free_words".to_string(), "extern fn @kova_taut_free_words(ptr<as0>) -> () cc(c)".to_string());
+                                        let _ = writeln!(body_out, "    call.void @kova_taut_free_words({})", reg_name(args[0]));
+                                    }
+                                } else if let Some(fvals) = inline_pod_fields.get(&args[0]) && fvals.len() == nw {
                                     let mut call_args = Vec::with_capacity(1 + nw);
                                     call_args.push(rreg.clone());
                                     for fv in fvals {
@@ -275,6 +317,21 @@ pub(crate) fn emit_method_call(ctx: &mut CallEmitCtx<'_>, inst: &MirInst) -> Res
                                         let _ = writeln!(body_out, "    call.void @kova_taut_free_words({})", reg_name(args[0]));
                                     }
                                 }
+                            } else if let Some(fe_kind) = ctx.flat_enums.lookup_list_elem(recv_tn).cloned() {
+                                let v0 = coerce_reg(&mut body_out, &mut next_tmp, &mut used_bcast, reg_name(args[0]), vty, KirScalar::Ptr);
+                                emit_flat_enum_push(
+                                    &mut body_out,
+                                    &mut next_tmp,
+                                    &mut extern_decls,
+                                    microkernels,
+                                    ctx.flat_enums,
+                                    &fe_kind,
+                                    &rreg,
+                                    &v0,
+                                    &upd,
+                                    is_uniq_push,
+                                    uses_taut_rt && ctx.fresh_temp_enums.contains(&args[0]),
+                                );
                             } else if let Some(spec) = flat_scalar_list_if_enabled(recv_tn, flat_i32_enabled) {
                                 let iv = coerce_reg(&mut body_out, &mut next_tmp, &mut used_bcast, reg_name(args[0]), vty, KirScalar::I64);
                                 let mk = microkernels.require(spec.mk_push(is_uniq_push));

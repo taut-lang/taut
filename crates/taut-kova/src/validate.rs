@@ -1615,6 +1615,7 @@ fn record_mut_call_args(
             | "kova_taut_release_rec_borrow"
             | "kova_taut_promote_rec_to_local"
             | "kova_taut_ensure_unique"
+            | "kova_taut_flat_enum_load"
             | "kova_taut_print_i64"
             | "kova_taut_println_i64"
             | "kova_taut_print_f64"

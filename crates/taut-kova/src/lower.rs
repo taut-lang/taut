@@ -15,6 +15,10 @@ use super::calls::{emit_call_or_method, CallEmitCtx};
 use super::containers::{emit_container_inst, ContainerEmitCtx};
 use super::microkernel::MicrokernelSet;
 use super::drop_ir::{RecordDropGraph, build_kova_perceus_plan, emit_drop_managed_slot};
+use super::flat_enum::{
+    compute_flat_enum_registry, compute_freeable_tuple_load_sites, compute_fresh_tuple_return_fns,
+    compute_packed_pod_layouts,
+};
 use super::lower_aggr::{AggregateEmitCtx, emit_aggregate_inst};
 use super::lower_ops::{emit_scalar_or_mem_inst, ScalarOpCtx};
 use super::reclaim::*;
@@ -158,6 +162,15 @@ pub fn emit_kir_from_mir(
     );
     let flat_i32_enabled =
         compute_flat_i32_enabled(&funcs, &inferred_funcs, &sigs, uses_taut_rt);
+    let mut flat_enums = compute_flat_enum_registry(
+        &funcs,
+        &inferred_funcs,
+        &sigs,
+        &layouts,
+        opts.meta.as_ref(),
+        uses_taut_rt,
+    );
+    let packed_pod_layouts = compute_packed_pod_layouts(&flat_pod_enabled, opts.meta.as_ref());
     let unboxed_scalar_records = compute_unboxed_scalar_records(
         &funcs,
         &inferred_funcs,
@@ -188,7 +201,16 @@ pub fn emit_kir_from_mir(
             .map(|f| infer_func_types(f, &sigs, &layouts, opts.meta.as_ref()))
             .collect();
     }
-    compute_params_non_escaping_ro(&funcs, &inferred_funcs, &mut sigs);
+    compute_params_non_escaping_ro(
+        &funcs,
+        &inferred_funcs,
+        &mut sigs,
+        &flat_pod_enabled,
+        &flat_enums,
+        opts.meta.as_ref(),
+    );
+    let (fresh_tuple_direct_fns, fresh_tuple_wrapped_fns) =
+        compute_fresh_tuple_return_fns(&funcs, uses_taut_rt);
     let fresh_record_return_fns = compute_fresh_record_return_fns(
         &funcs,
         &inferred_funcs,
@@ -420,7 +442,12 @@ pub fn emit_kir_from_mir(
         let dead_return_enum_allocs =
             compute_dead_return_enum_allocs(f, dead_return_fns.contains(&f.name));
         let freeable_enum_plan = compute_freeable_enum_plan(
-            f, &val_ty_names, &dead_return_enum_allocs, &fresh_enum_return_fns, uses_taut_rt,
+            f,
+            &val_ty_names,
+            &dead_return_enum_allocs,
+            &fresh_enum_return_fns,
+            &flat_enums,
+            uses_taut_rt,
         );
         let mvs_cow = compute_mvs_cow_info(
             f,
@@ -543,7 +570,7 @@ pub fn emit_kir_from_mir(
         } else {
             BTreeSet::new()
         };
-        let borrowed_flat_loads = compute_borrowed_flat_loads(
+        let (borrowed_flat_loads, borrowed_flat_field_targets) = compute_borrowed_flat_loads(
             f,
             &val_ty_names,
             &flat_pod_enabled,
@@ -595,7 +622,25 @@ pub fn emit_kir_from_mir(
             opts.meta.as_ref(),
             uses_taut_rt,
         )?;
-        let managed_perceus_locals = perceus_plan.all_managed_locals();
+        let extra_cow_exit_drops = super::drop_ir::collect_safe_non_escaping_cow_local_exit_drops(
+            f,
+            &sigs,
+            &local_ty_names,
+            &val_ty_names,
+            &perceus_plan,
+            &exit_free_lists,
+            &inout_param_map,
+            &escaping_locals,
+            &stack_arrays,
+            &entry_unique_inout_lists,
+            &mvs_cow.param_borrowed_ro_locals,
+            &flat_pod_enabled,
+            opts.meta.as_ref(),
+            first_bb_is_targeted,
+            uses_taut_rt,
+        );
+        let mut managed_perceus_locals = perceus_plan.all_managed_locals();
+        managed_perceus_locals.extend(extra_cow_exit_drops.iter().cloned());
         let has_managed_record_drops = perceus_plan
             .overwrite_drop_locals
             .iter()
@@ -636,6 +681,9 @@ pub fn emit_kir_from_mir(
         );
         let mut exit_drops: BTreeMap<String, taut_mir::perceus::MirOwnKind> = BTreeMap::new();
         for lname in &exit_free_lists {
+            exit_drops.insert(lname.clone(), taut_mir::perceus::MirOwnKind::CowContainer);
+        }
+        for lname in &extra_cow_exit_drops {
             exit_drops.insert(lname.clone(), taut_mir::perceus::MirOwnKind::CowContainer);
         }
         if !first_bb_is_targeted {
@@ -965,19 +1013,28 @@ pub fn emit_kir_from_mir(
         }
 
         let val_use_counts = super::drop_ir::compute_val_use_counts(f);
-        let (fresh_temp_recs, fresh_temp_lists) = super::drop_ir::compute_fresh_temp_vals(
+        let (fresh_temp_recs, fresh_temp_lists, fresh_temp_enums) =
+            super::drop_ir::compute_fresh_temp_vals(
+                f,
+                &val_ty_names,
+                &val_local_origin,
+                &val_use_counts,
+                &val_live_local_copy,
+                &mvs_cow,
+                &borrowed_flat_loads,
+                &inline_pod_plan.inline_alloc_fields,
+                &agg_slots,
+                &stack_arrays,
+                &layouts,
+                &unboxed_scalar_records,
+                uses_taut_rt,
+            );
+        let freeable_tuple_loads = compute_freeable_tuple_load_sites(
             f,
+            &fresh_tuple_direct_fns,
+            &fresh_tuple_wrapped_fns,
             &val_ty_names,
-            &val_local_origin,
-            &val_use_counts,
-            &val_live_local_copy,
-            &mvs_cow,
-            &borrowed_flat_loads,
-            &inline_pod_plan.inline_alloc_fields,
             &agg_slots,
-            &stack_arrays,
-            &layouts,
-            &unboxed_scalar_records,
             uses_taut_rt,
         );
         let unused_owned_block_params = super::drop_ir::compute_unused_owned_block_params(
@@ -1077,6 +1134,8 @@ pub fn emit_kir_from_mir(
             &slot_regs,
             &flat_pod_enabled,
             &flat_i32_enabled,
+            &flat_enums,
+            &packed_pod_layouts,
             opts.meta.as_ref(),
             uses_taut_rt,
         );
@@ -1660,6 +1719,9 @@ pub fn emit_kir_from_mir(
                             flat_pod_enabled: &flat_pod_enabled,
                             inline_pod_plan: &inline_pod_plan,
                             borrowed_flat_loads: &borrowed_flat_loads,
+                            borrowed_flat_field_targets: &borrowed_flat_field_targets,
+                            packed_pod_layouts: &packed_pod_layouts,
+                            freeable_tuple_loads: &freeable_tuple_loads,
                             dead_return_enum_allocs: &dead_return_enum_allocs,
                             field_store_reclaim_sites: &field_store_reclaim_sites,
                             freeable_enum_plan: &freeable_enum_plan,
@@ -1695,11 +1757,16 @@ pub fn emit_kir_from_mir(
                             unboxed_scalar_records: &unboxed_scalar_records,
                             flat_pod_enabled: &flat_pod_enabled,
                             flat_i32_enabled: &flat_i32_enabled,
+                            flat_enums: &mut flat_enums,
+                            packed_pod_layouts: &packed_pod_layouts,
+                            record_drop_graph: &record_drop_graph,
+                            needed_rec_drop_helpers: &mut needed_rec_drop_helpers,
                             inline_pod_plan: &inline_pod_plan,
                             stack_arrays: &stack_arrays,
                             borrowed_flat_loads: &borrowed_flat_loads,
                             flat_load_slots: &flat_load_slots,
                             fresh_temp_recs: &fresh_temp_recs,
+                            fresh_temp_enums: &fresh_temp_enums,
                             pinned_inout_handles: &pinned_inout_handles,
                             val_local_origin: &val_local_origin,
                             slot_regs: &slot_regs,
@@ -1766,10 +1833,13 @@ pub fn emit_kir_from_mir(
                             borrowed_flat_loads: &borrowed_flat_loads,
                             flat_pod_enabled: &flat_pod_enabled,
                             flat_i32_enabled: &flat_i32_enabled,
+                            flat_enums: &mut flat_enums,
+                            packed_pod_layouts: &packed_pod_layouts,
                             inline_pod_fields: &inline_pod_plan.inline_alloc_fields,
                             fresh_enum_return_fns: &fresh_enum_return_fns,
                             fresh_temp_recs: &fresh_temp_recs,
                             fresh_temp_lists: &fresh_temp_lists,
+                            fresh_temp_enums: &fresh_temp_enums,
                             push_loops: &push_loops,
                             stack_arrays: &stack_arrays,
                             promoted_push_cur: &mut promoted_push_cur,
@@ -1886,8 +1956,9 @@ pub fn emit_kir_from_mir(
         emitted_fns.push(sig.kir_name);
     }
 
-    // Emit all referenced `cc(fast)` merged KIR runtime microkernels and pure-KIR recursive
-    // record drop helpers BEFORE assembling the module header (`extern_decls`).
+    // Emit all referenced `cc(fast)` merged KIR runtime microkernels, pure-KIR recursive
+    // record drop helpers, and flat `List[Enum]` data tables BEFORE assembling module header.
+    flat_enums.emit_data_blobs(&mut data_blobs);
     record_drop_graph.emit_needed_helpers(&needed_rec_drop_helpers, &mut extern_decls, &mut body_out);
     microkernels.emit_definitions(&mut extern_decls, &mut body_out);
 

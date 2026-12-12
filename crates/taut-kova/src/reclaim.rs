@@ -14,6 +14,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use taut_mir::{BlockId, MirFunction, MirInst, MirTerminator, MirVal};
 
 use super::analysis::flat_pod_list_words_if_enabled;
+use super::flat_enum::FlatEnumRegistry;
 use super::prep::KovaProgramMeta;
 use super::ssa_opt::{visit_inst_uses, visit_term_uses};
 use super::types::*;
@@ -186,8 +187,22 @@ fn closure_val_only_sync_consumed(
     ok
 }
 
+/// True if `LoadIndex` on `target_tn` returns an independent copy or static `.rodata` singleton
+/// with zero heap aliasing into `target` (flat-POD records, flat enums, `Bytes`, `Text`).
+fn load_index_is_independent_copy(
+    target_tn: Option<&str>,
+    flat_pod_enabled: &BTreeSet<String>,
+    flat_enums: &FlatEnumRegistry,
+    meta: Option<&KovaProgramMeta>,
+) -> bool {
+    flat_pod_list_words_if_enabled(target_tn, flat_pod_enabled, meta).is_some()
+        || flat_enums.is_flat_enum_list(target_tn)
+        || is_known_byte_seq_ty_name(target_tn)
+}
+
 /// Fail-closed check that closure body `cf` never mutates or escapes capture slot `slot`
 /// (and never escapes its environment pointer `param 0` outside `__closure_get`).
+#[allow(clippy::too_many_arguments)]
 fn closure_capture_is_ro(
     cf: &MirFunction,
     val_tys: &BTreeMap<MirVal, KirScalar>,
@@ -195,6 +210,9 @@ fn closure_capture_is_ro(
     const_ints: &BTreeMap<MirVal, i64>,
     slot: i64,
     sigs: &BTreeMap<String, FnSig>,
+    flat_pod_enabled: &BTreeSet<String>,
+    flat_enums: &FlatEnumRegistry,
+    meta: Option<&KovaProgramMeta>,
 ) -> bool {
     let Some((env_name, _)) = cf.params.first() else {
         return false;
@@ -293,10 +311,23 @@ fn closure_capture_is_ro(
                     }
                     MirInst::FieldLoad { dst, target, .. }
                     | MirInst::TupleLoad { dst, target, .. }
-                    | MirInst::EnumFieldLoad { dst, target, .. }
-                    | MirInst::LoadIndex { dst, target, .. } => {
+                    | MirInst::EnumFieldLoad { dst, target, .. } => {
                         if tainted_vals.contains(target)
                             && is_ptr_like(*dst)
+                            && tainted_vals.insert(*dst)
+                        {
+                            tchanged = true;
+                        }
+                    }
+                    MirInst::LoadIndex { dst, target, .. } => {
+                        if tainted_vals.contains(target)
+                            && is_ptr_like(*dst)
+                            && !load_index_is_independent_copy(
+                                val_ty_names.get(target).map(String::as_str),
+                                flat_pod_enabled,
+                                flat_enums,
+                                meta,
+                            )
                             && tainted_vals.insert(*dst)
                         {
                             tchanged = true;
@@ -454,6 +485,9 @@ pub(crate) fn compute_params_non_escaping_ro(
         BTreeMap<String, String>,
     )],
     sigs: &mut BTreeMap<String, FnSig>,
+    flat_pod_enabled: &BTreeSet<String>,
+    flat_enums: &FlatEnumRegistry,
+    meta: Option<&KovaProgramMeta>,
 ) {
     let fn_by_name: BTreeMap<&str, usize> = funcs
         .iter()
@@ -554,10 +588,23 @@ pub(crate) fn compute_params_non_escaping_ro(
                                 }
                                 MirInst::FieldLoad { dst, target, .. }
                                 | MirInst::TupleLoad { dst, target, .. }
-                                | MirInst::EnumFieldLoad { dst, target, .. }
-                                | MirInst::LoadIndex { dst, target, .. } => {
+                                | MirInst::EnumFieldLoad { dst, target, .. } => {
                                     if tainted_vals.contains(target)
                                         && is_ptr_like(*dst)
+                                        && tainted_vals.insert(*dst)
+                                    {
+                                        tchanged = true;
+                                    }
+                                }
+                                MirInst::LoadIndex { dst, target, .. } => {
+                                    if tainted_vals.contains(target)
+                                        && is_ptr_like(*dst)
+                                        && !load_index_is_independent_copy(
+                                            val_ty_names.get(target).map(String::as_str),
+                                            flat_pod_enabled,
+                                            flat_enums,
+                                            meta,
+                                        )
                                         && tainted_vals.insert(*dst)
                                     {
                                         tchanged = true;
@@ -640,6 +687,9 @@ pub(crate) fn compute_params_non_escaping_ro(
                                                         &const_ints[cfi],
                                                         (ai - 1) as i64,
                                                         sigs,
+                                                        flat_pod_enabled,
+                                                        flat_enums,
+                                                        meta,
                                                     )
                                                 })
                                             })
@@ -1200,6 +1250,7 @@ pub(crate) fn compute_freeable_enum_plan(
     val_ty_names: &BTreeMap<MirVal, String>,
     dead_return_enum_allocs: &BTreeSet<MirVal>,
     fresh_enum_return_fns: &BTreeSet<String>,
+    flat_enums: &FlatEnumRegistry,
     uses_taut_rt: bool,
 ) -> FreeableEnumPlan {
     let mut plan = FreeableEnumPlan::default();
@@ -1213,6 +1264,13 @@ pub(crate) fn compute_freeable_enum_plan(
                 MirInst::AllocEnum { dst, fields, .. }
                     if !fields.is_empty() && !dead_return_enum_allocs.contains(dst) =>
                 {
+                    def_bb_of.insert(*dst, bb.id);
+                }
+                MirInst::LoadIndex { dst, target, .. }
+                    if flat_enums.is_scalar_payload_list(val_ty_names.get(target).map(String::as_str)) =>
+                {
+                    // `kova_taut_flat_enum_load` returns a fresh `hdr=1` box for payload variants
+                    // (or `.rodata` `hdr=0` singleton for unit variants, safely ignored by `free_words`).
                     def_bb_of.insert(*dst, bb.id);
                 }
                 MirInst::Call { dst, callee, .. } if fresh_enum_return_fns.contains(callee) => {
@@ -1485,19 +1543,36 @@ pub(crate) fn compute_field_store_reclaim_sites(
                     note_fl_use(*operand, bb.id, ii, true, false, None);
                 }
                 MirInst::Call { callee, args, .. } => {
-                    let ro = is_readonly_builtin_name(callee)
-                        || sigs.get(callee).is_some_and(is_non_escaping_readonly_sig);
-                    for a in args {
-                        note_fl_use(*a, bb.id, ii, ro, false, None);
+                    let csig = sigs.get(callee);
+                    let fn_ro = is_readonly_builtin_name(callee)
+                        || csig.is_some_and(is_non_escaping_readonly_sig);
+                    for (ai, a) in args.iter().enumerate() {
+                        let aro = fn_ro
+                            || csig.is_some_and(|s| s.param_is_non_escaping_ro(ai))
+                            || builtin_arg_is_non_escaping_ro(callee, ai);
+                        note_fl_use(*a, bb.id, ii, aro, false, None);
                     }
                 }
                 MirInst::MethodCall { receiver, method, args, inout_slot, inout_field, .. } => {
-                    let ro = inout_slot.is_none()
+                    let msig = resolve_method_sig(
+                        sigs,
+                        val_ty_names.get(receiver).map(String::as_str),
+                        method,
+                    );
+                    let recv_ro = inout_slot.is_none()
                         && inout_field.is_none()
-                        && is_readonly_method_name(method);
-                    note_fl_use(*receiver, bb.id, ii, ro, false, None);
-                    for a in args {
-                        note_fl_use(*a, bb.id, ii, ro, false, None);
+                        && (is_readonly_method_name(method)
+                            || msig.is_some_and(|s| {
+                                is_non_escaping_readonly_sig(s) || s.param_is_non_escaping_ro(0)
+                            }));
+                    note_fl_use(*receiver, bb.id, ii, recv_ro, false, None);
+                    for (ai, a) in args.iter().enumerate() {
+                        let aro = is_readonly_method_name(method)
+                            || msig.is_some_and(|s| {
+                                is_non_escaping_readonly_sig(s)
+                                    || s.param_is_non_escaping_ro(1 + ai)
+                            });
+                        note_fl_use(*a, bb.id, ii, aro, false, None);
                     }
                 }
                 _ => {

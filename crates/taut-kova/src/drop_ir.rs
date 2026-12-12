@@ -1385,11 +1385,12 @@ pub(crate) fn compute_fresh_temp_vals(
     layouts: &LayoutTables,
     unboxed_scalar_records: &BTreeSet<String>,
     uses_taut_rt: bool,
-) -> (BTreeSet<MirVal>, BTreeSet<MirVal>) {
+) -> (BTreeSet<MirVal>, BTreeSet<MirVal>, BTreeSet<MirVal>) {
     let mut recs = BTreeSet::new();
     let mut lists = BTreeSet::new();
+    let mut enums = BTreeSet::new();
     if !uses_taut_rt {
-        return (recs, lists);
+        return (recs, lists, enums);
     }
     for bb in &f.blocks {
         for inst in &bb.insts {
@@ -1411,6 +1412,16 @@ pub(crate) fn compute_fresh_temp_vals(
                         }
                     }
                 }
+                MirInst::AllocEnum { dst, fields, .. } if !fields.is_empty() => {
+                    if val_use_counts.get(dst).copied().unwrap_or(0) == 1
+                        && !val_local_origin.contains_key(dst)
+                        && !val_live_local_copy.contains(dst)
+                        && !mvs_cow.val_borrowed_extract.contains(dst)
+                        && !agg_slots.contains_key(dst)
+                    {
+                        enums.insert(*dst);
+                    }
+                }
                 MirInst::AllocList { dst, .. } => {
                     if val_use_counts.get(dst).copied().unwrap_or(0) == 1
                         && !val_local_origin.contains_key(dst)
@@ -1425,7 +1436,7 @@ pub(crate) fn compute_fresh_temp_vals(
             }
         }
     }
-    (recs, lists)
+    (recs, lists, enums)
 }
 
 /// Identifies unused (`!used_vals.contains(param.val)`) pointer `BlockParam`s (such as the
@@ -1592,7 +1603,7 @@ pub(crate) fn collect_safe_non_escaping_record_exit_drops(
     }
     let param_names: BTreeSet<&str> = f.params.iter().map(|(n, _)| n.as_str()).collect();
     for (lname, kind) in &perceus_plan.overwrite_drop_locals {
-        if !matches!(kind, MirOwnKind::OwnedRecord(_))
+        if !matches!(kind, MirOwnKind::OwnedRecord(_) | MirOwnKind::CowContainer)
             || perceus_plan.exit_drop_locals.contains_key(lname)
             || inout_param_map.contains_key(lname)
             || escaping_locals.contains(lname)
@@ -1615,6 +1626,15 @@ pub(crate) fn collect_safe_non_escaping_record_exit_drops(
             for inst in &bb.insts {
                 match inst {
                     MirInst::FieldLoad { target, .. } if lvals.contains(target) => {}
+                    MirInst::LoadIndex { target, index, .. }
+                        if matches!(kind, MirOwnKind::CowContainer)
+                            && lvals.contains(target)
+                            && !lvals.contains(index) => {}
+                    MirInst::StoreIndex { target, index, val, .. }
+                        if matches!(kind, MirOwnKind::CowContainer)
+                            && target == lname
+                            && !lvals.contains(index)
+                            && !lvals.contains(val) => {}
                     MirInst::FieldStore { target, val, .. } => {
                         if lvals.contains(val) {
                             safe = false;
@@ -1702,7 +1722,12 @@ pub(crate) fn collect_safe_non_escaping_record_exit_drops(
                 }
             }
             match &bb.term {
-                taut_mir::MirTerminator::Return(Some(_)) => {}
+                taut_mir::MirTerminator::Return(Some(rv)) => {
+                    if matches!(kind, MirOwnKind::CowContainer) && lvals.contains(rv) {
+                        safe = false;
+                        break 'blk;
+                    }
+                }
                 _ => {
                     super::ssa_opt::visit_term_uses(&bb.term, |v| {
                         if lvals.contains(&v) {
@@ -1717,6 +1742,201 @@ pub(crate) fn collect_safe_non_escaping_record_exit_drops(
         }
         if safe {
             extra.push((lname.clone(), kind.clone()));
+        }
+    }
+    extra
+}
+
+/// Identifies single-init non-loop local `CowContainer` (`List`/`Bytes`) variables (e.g.
+/// `var args_ord List[VSlot] = []` in `emit_jit_call_op` passed as `inout` to `emit_load_call_args`)
+/// that `taut_mir::perceus` omitted from `exit_drop_locals` due to user-`Call` `inout` writebacks,
+/// yet never escape the local slot and are 100% sound to `rc_dec` (or `@__kova_drop_list_*`) at exit.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn collect_safe_non_escaping_cow_local_exit_drops(
+    f: &MirFunction,
+    sigs: &BTreeMap<String, FnSig>,
+    local_ty_names: &BTreeMap<String, String>,
+    val_ty_names: &BTreeMap<MirVal, String>,
+    perceus_plan: &MirPerceusPlan,
+    exit_free_lists: &BTreeSet<String>,
+    inout_param_map: &BTreeMap<String, usize>,
+    escaping_locals: &BTreeSet<String>,
+    stack_arrays: &StackArrayPlan,
+    entry_unique_inout_lists: &BTreeSet<String>,
+    param_borrowed_ro_locals: &BTreeSet<String>,
+    flat_pod_enabled: &BTreeSet<String>,
+    meta: Option<&KovaProgramMeta>,
+    first_bb_is_targeted: bool,
+    uses_taut_rt: bool,
+) -> Vec<String> {
+    let mut extra = Vec::new();
+    if !uses_taut_rt || first_bb_is_targeted {
+        return extra;
+    }
+    let param_names: BTreeSet<&str> = f.params.iter().map(|(n, _)| n.as_str()).collect();
+    let mut alloc_lists: BTreeSet<MirVal> = BTreeSet::new();
+    let mut stores_by_local: BTreeMap<String, Vec<(taut_mir::BlockId, MirVal)>> = BTreeMap::new();
+    let mut loads_by_local: BTreeMap<String, BTreeSet<MirVal>> = BTreeMap::new();
+    let mut succs: BTreeMap<taut_mir::BlockId, Vec<taut_mir::BlockId>> = BTreeMap::new();
+    for bb in &f.blocks {
+        for inst in &bb.insts {
+            match inst {
+                MirInst::AllocList { dst, .. } if !stack_arrays.init_allocs.contains_key(dst) => {
+                    alloc_lists.insert(*dst);
+                }
+                MirInst::StoreLocal { name, val } => {
+                    stores_by_local.entry(name.clone()).or_default().push((bb.id, *val));
+                }
+                MirInst::LoadLocal { dst, name, .. } => {
+                    loads_by_local.entry(name.clone()).or_default().insert(*dst);
+                }
+                _ => {}
+            }
+        }
+        let ss = match &bb.term {
+            taut_mir::MirTerminator::Jump { target, .. } => vec![*target],
+            taut_mir::MirTerminator::Branch { then_bb, else_bb, .. } => vec![*then_bb, *else_bb],
+            _ => Vec::new(),
+        };
+        succs.insert(bb.id, ss);
+    }
+
+    let can_reach_self = |start: taut_mir::BlockId| -> bool {
+        let mut vis = BTreeSet::new();
+        let mut stack: Vec<taut_mir::BlockId> = succs.get(&start).cloned().unwrap_or_default();
+        while let Some(cur) = stack.pop() {
+            if cur == start {
+                return true;
+            }
+            if vis.insert(cur)
+                && let Some(ns) = succs.get(&cur)
+            {
+                stack.extend(ns.iter().copied());
+            }
+        }
+        false
+    };
+
+    for (lname, tn) in local_ty_names {
+        let is_rc_buf = is_known_list_ty_name(Some(tn.as_str()))
+            || flat_pod_list_words_if_enabled(Some(tn.as_str()), flat_pod_enabled, meta).is_some()
+            || strip_type_generics(tn) == "Bytes";
+        if !is_rc_buf
+            || param_names.contains(lname.as_str())
+            || inout_param_map.contains_key(lname)
+            || escaping_locals.contains(lname)
+            || stack_arrays.locals.contains_key(lname)
+            || entry_unique_inout_lists.contains(lname)
+            || exit_free_lists.contains(lname)
+            || param_borrowed_ro_locals.contains(lname)
+            || perceus_plan.exit_drop_locals.contains_key(lname)
+            || perceus_plan.overwrite_drop_locals.contains_key(lname)
+        {
+            continue;
+        }
+        let Some(stores) = stores_by_local.get(lname) else {
+            continue;
+        };
+        if stores.len() != 1 || !alloc_lists.contains(&stores[0].1) || can_reach_self(stores[0].0) {
+            continue;
+        }
+        let empty = BTreeSet::new();
+        let lvals = loads_by_local.get(lname).unwrap_or(&empty);
+        let mut safe = true;
+        'blk: for bb in &f.blocks {
+            for inst in &bb.insts {
+                match inst {
+                    MirInst::LoadIndex { target, index, .. }
+                        if lvals.contains(target) && !lvals.contains(index) => {}
+                    MirInst::StoreIndex { target, index, val, .. }
+                        if target == lname && !lvals.contains(index) && !lvals.contains(val) => {}
+                    MirInst::Call { dst, callee, args, .. } => {
+                        let wb_map: BTreeMap<usize, &str> = f
+                            .call_inout_writebacks
+                            .get(dst)
+                            .map(|ps| ps.iter().map(|(i, s)| (*i, s.as_str())).collect())
+                            .unwrap_or_default();
+                        for (ai, a) in args.iter().enumerate() {
+                            if !lvals.contains(a) {
+                                continue;
+                            }
+                            let is_self_wb = wb_map.get(&ai) == Some(&lname.as_str());
+                            let is_ro = is_readonly_builtin_name(callee)
+                                || sigs.get(callee).is_some_and(|csig| {
+                                    super::validate::is_non_escaping_readonly_sig(csig)
+                                        || csig.param_is_non_escaping_ro(ai)
+                                });
+                            if !is_self_wb && !is_ro {
+                                safe = false;
+                                break 'blk;
+                            }
+                        }
+                    }
+                    MirInst::MethodCall {
+                        receiver,
+                        method,
+                        args,
+                        inout_slot,
+                        inout_field,
+                        ..
+                    } => {
+                        let msig = resolve_method_sig(
+                            sigs,
+                            val_ty_names.get(receiver).map(String::as_str),
+                            method,
+                        );
+                        if lvals.contains(receiver) {
+                            let is_self_io = inout_slot.as_deref() == Some(lname.as_str());
+                            let is_ro = inout_slot.is_none()
+                                && inout_field.is_none()
+                                && (is_readonly_method_name(method)
+                                    || msig.is_some_and(|s| {
+                                        super::validate::is_non_escaping_readonly_sig(s)
+                                            || s.param_is_non_escaping_ro(0)
+                                    }));
+                            if !is_self_io && !is_ro {
+                                safe = false;
+                                break 'blk;
+                            }
+                        }
+                        for (ai, a) in args.iter().enumerate() {
+                            if !lvals.contains(a) {
+                                continue;
+                            }
+                            let is_ro = is_readonly_method_name(method)
+                                || msig.is_some_and(|s| {
+                                    super::validate::is_non_escaping_readonly_sig(s)
+                                        || s.param_is_non_escaping_ro(1 + ai)
+                                });
+                            if !is_ro {
+                                safe = false;
+                                break 'blk;
+                            }
+                        }
+                    }
+                    _ => {
+                        super::ssa_opt::visit_inst_uses(inst, |v| {
+                            if lvals.contains(&v) {
+                                safe = false;
+                            }
+                        });
+                        if !safe {
+                            break 'blk;
+                        }
+                    }
+                }
+            }
+            super::ssa_opt::visit_term_uses(&bb.term, |v| {
+                if lvals.contains(&v) {
+                    safe = false;
+                }
+            });
+            if !safe {
+                break 'blk;
+            }
+        }
+        if safe {
+            extra.push(lname.clone());
         }
     }
     extra

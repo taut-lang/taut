@@ -27,10 +27,68 @@ pub fn discover_std_root(start: &Path) -> Option<PathBuf> {
     loader::find_std_root(start)
 }
 
-pub(crate) const MAX_PARSED_AST_CACHE_ENTRIES: usize = 1024;
+#[cfg(target_os = "macos")]
+fn pkg_rss_checkpoint(label: &str) {
+    static ON: OnceLock<bool> = OnceLock::new();
+    if !*ON.get_or_init(|| std::env::var_os("TAUT_PROFILE_RSS").is_some()) {
+        return;
+    }
+    unsafe extern "C" {
+        static mach_task_self_: u32;
+        fn task_info(t: u32, f: i32, out: *mut u32, cnt: *mut u32) -> i32;
+        fn getrusage(who: i32, usage: *mut u64) -> i32;
+    }
+    let mut vm_info = [0u32; 93];
+    let mut count = 93u32;
+    let (mut res, mut foot) = (0u64, 0u64);
+    unsafe {
+        if task_info(mach_task_self_, 22, vm_info.as_mut_ptr(), &mut count) == 0 {
+            let ptr = vm_info.as_ptr() as *const u8;
+            res = std::ptr::read_unaligned(ptr.add(16) as *const u64);
+            foot = std::ptr::read_unaligned(ptr.add(144) as *const u64);
+        }
+    }
+    let mut ru = [0u64; 18];
+    let mut maxrss = 0u64;
+    unsafe {
+        if getrusage(0, ru.as_mut_ptr()) == 0 {
+            maxrss = ru[4];
+        }
+    }
+    eprintln!(
+        "[rss] {:<42} res={:6.1} MB  foot={:6.1} MB  maxrss={:6.1} MB",
+        label,
+        res as f64 / (1024.0 * 1024.0),
+        foot as f64 / (1024.0 * 1024.0),
+        maxrss as f64 / (1024.0 * 1024.0),
+    );
+}
 
-pub(crate) fn parse_with_file_id_cached(src: &str, file_id: u32) -> Result<Program, ParseError> {
-    static AST_CACHE: OnceLock<Mutex<HashMap<(u32, [u8; 32]), Program>>> = OnceLock::new();
+#[cfg(not(target_os = "macos"))]
+fn pkg_rss_checkpoint(_label: &str) {}
+
+static AST_CACHE: OnceLock<Mutex<HashMap<(u32, [u8; 32]), Program>>> = OnceLock::new();
+
+pub(crate) const MAX_PARSED_AST_CACHE_ENTRIES: usize = 256;
+
+/// Releases any in-memory parsed file ASTs retained by `taut-pkg` (e.g. after single-shot CLI loading).
+pub fn clear_parsed_ast_cache() {
+    if let Some(cache) = AST_CACHE.get() {
+        if let Ok(mut guard) = cache.lock() {
+            guard.clear();
+            guard.shrink_to_fit();
+        }
+    }
+}
+
+pub(crate) fn parse_with_file_id_cached(
+    src: &str,
+    file_id: u32,
+    use_cache: bool,
+) -> Result<Program, ParseError> {
+    if !use_cache || std::env::var_os("TAUT_NO_CACHE").is_some() {
+        return parse_with_file_id(src, file_id);
+    }
     let mut hasher = Sha256::new();
     hasher.update(src.as_bytes());
     let digest: [u8; 32] = hasher.finalize().into();
@@ -822,6 +880,7 @@ pub fn load_package_with_overlays(
         }
     }
 
+    pkg_rss_checkpoint("pkg:after_load_files");
     let mut prog = Program {
         items: loader.out_items,
         source_files: loader.source_files,
@@ -835,7 +894,25 @@ pub fn load_package_with_overlays(
         comptime_artifacts: BTreeMap::new(),
         node_provenance: Default::default(),
     };
+    drop(loader.visited);
+    drop(loader.loading);
+    drop(loader.loading_stack);
+    drop(loader.loaded_files);
+    drop(loader.pkg_root_ids);
+    drop(loader.global_fn_sigs);
+    drop(loader.global_const_names);
+    drop(loader.global_extern_names);
+    drop(loader.global_type_aliases);
+    drop(loader.global_type_alias_names);
+    drop(loader.global_type_names);
+    drop(loader.file_overlays);
+    drop(loader.root_patches);
+    drop(loader.workspace_members_map);
+    prog.items.shrink_to_fit();
+    pkg_rss_checkpoint("pkg:after_drop_loader");
     taut_syntax::expand_program(&mut prog)?;
+    prog.items.shrink_to_fit();
+    pkg_rss_checkpoint("pkg:after_expand_program");
     Ok(prog)
 }
 

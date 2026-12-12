@@ -11,7 +11,7 @@ use super::ffi_bridge::{
 use super::kbc::encode_kir_text_to_kbc;
 use super::lower::{KirEmitOptions, emit_kir_from_mir};
 use super::prep::{KovaProgramMeta, current_target_os_tag, extract_program_meta, preprocess_program_for_kova};
-use super::split::{KovaPkgMap, extract_kova_pkg_map, split_kir_by_package};
+use super::split::{KovaPkgMap, extract_kova_pkg_map, for_each_split_kir_unit};
 use super::types::kir_fn_symbol_name;
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
@@ -29,10 +29,17 @@ use taut_verify::CheckReport;
 /// immediately after extracting `MirHints` — BEFORE `lower_program_to_ssa_mir` allocates the
 /// full `MirProgram`, cutting peak frontend-to-MIR memory overlap by ~400–500 MB on large apps!
 pub fn prepare_owned_ssa_mir_meta_and_pkgs_for_kova(
-    prog: Program,
-    report: CheckReport,
+    mut prog: Program,
+    mut report: CheckReport,
     target_spec: Option<&str>,
 ) -> Result<(MirProgram, KovaProgramMeta, KovaPkgMap), String> {
+    // Reclaim bulky verification proof traces, diagnostics, and comptime artifacts BEFORE
+    // `prepare_program_for_codegen_with_hir` allocates the lowered AST!
+    report.proofs = Vec::new();
+    report.diagnostics = Vec::new();
+    prog.comptime_artifacts = BTreeMap::new();
+    prog.comptime_diagnostics = Vec::new();
+
     let target_os = current_target_os_tag(target_spec);
     let gpu_analysis = report.mir.gpu_analysis();
     let mut prepared = taut_lower::lower_interfaces::prepare_program_for_codegen_with_hir(
@@ -50,10 +57,12 @@ pub fn prepare_owned_ssa_mir_meta_and_pkgs_for_kova(
         &prepared.vtables,
         &prepared.dyn_interfaces,
     );
-    prepared.vtables.clear();
-    prepared.dyn_interfaces.clear();
+    prepared.vtables = Vec::new();
+    prepared.dyn_interfaces = BTreeMap::new();
     let meta = extract_program_meta(&prepared.program, target_os);
     let pkg_map = extract_kova_pkg_map(&prepared.program);
+    prepared.program.source_files = Vec::new();
+    prepared.program.file_packages = Vec::new();
     let mir = taut_mir::lower_program_to_ssa_mir(&prepared.program, &mir_hints);
     drop(prepared);
     drop(mir_hints);
@@ -834,113 +843,116 @@ pub fn compile_owned_mir_with_kova(
     drop(kir.emitted_fns);
     drop(kir.extern_fns);
 
-    // Split multi-package modules into per-package KIR units and compile missing units
-    // sequentially (one unit at a time in `libkova`), bounding backend peak RSS to one package!
-    let split_units = if can_split {
-        split_kir_by_package(
-            &kir_text,
-            &opts.module_name,
-            &kir_fn_to_pkg,
-            &pkg_buckets,
-            inline_leaf_max_insts,
-        )
-    } else {
-        None
-    };
-
     let t_kova = Instant::now();
     let mut compiled_objs: Vec<(PathBuf, bool /* is_temp */)> = Vec::new();
     let mut cache_hits = 0usize;
     let mut cache_total = 1usize;
     let mut is_direct_output = false;
 
-    if let Some(units) = split_units {
+    // Stream multi-package KIR into per-package units ONE unit at a time (never holding all
+    // unit KIR/KBC buffers in memory simultaneously!), hashing, resolving `.o` cache hits, and
+    // serializing uncached units to compact `.kbc` wire files before dropping `kir_text`!
+    struct PendingSplitJob {
+        idx: usize,
+        bucket: String,
+        wire_path: PathBuf,
+        remove_wire: bool,
+        tmp_obj_path: PathBuf,
+        cache_path: Option<PathBuf>,
+    }
+    let pkg_cache_dir = if !can_split || no_cache {
+        None
+    } else {
+        opts.build_cache_dir.as_ref().map(|d| {
+            let sub = d.join("kova_pkg_v1");
+            let _ = fs::create_dir_all(&sub);
+            sub
+        })
+    };
+    let opt_tag = opts
+        .opt_level
+        .trim()
+        .trim_start_matches('-')
+        .to_ascii_lowercase();
+    let mut obj_slots: Vec<Option<(PathBuf, bool)>> = Vec::new();
+    let mut pending_jobs: Vec<PendingSplitJob> = Vec::new();
+    let streamed_total = if can_split {
+        for_each_split_kir_unit(
+            &kir_text,
+            &opts.module_name,
+            &kir_fn_to_pkg,
+            &pkg_buckets,
+            inline_leaf_max_insts,
+            |idx, total, unit| {
+                if obj_slots.len() < total {
+                    obj_slots.resize(total, None);
+                }
+                let unit_cache_path = pkg_cache_dir.as_ref().map(|pcd| {
+                    let mut h = Sha256::new();
+                    h.update(b"kova-pkg-obj-v1\0");
+                    h.update(kova_fp.as_bytes());
+                    h.update(b"\0");
+                    h.update(sanitize_env.as_bytes());
+                    h.update(b"\0");
+                    h.update(target.kova_name.as_bytes());
+                    h.update(b"\0");
+                    h.update(opts.opt_level.as_bytes());
+                    h.update([opts.debug_info as u8]);
+                    h.update(unit.kir_text.as_bytes());
+                    let digest = h.finalize();
+                    let hex: String = digest.iter().take(16).map(|b| format!("{:02x}", b)).collect();
+                    pcd.join(format!(
+                        "pkg_{}_{}__{}.{}",
+                        unit.bucket, opt_tag, hex, target.obj_ext
+                    ))
+                });
+
+                if let Some(cp) = &unit_cache_path
+                    && cp.is_file()
+                {
+                    taut_syntax::cache::touch_if_stale(cp);
+                    obj_slots[idx] = Some((cp.clone(), false));
+                    cache_hits += 1;
+                    drop(unit);
+                    return Ok(());
+                }
+
+                let unit_tag = unit.unit_tag;
+                let (wire_path, remove_wire) =
+                    write_kir_or_kbc_wire_owned(unit.kir_text, &unit_tag, None)?;
+                let tmp_obj_path = if let Some(pcd) = &pkg_cache_dir {
+                    pcd.join(format!(
+                        "tmp_{}_{}_{}.{}",
+                        unit_tag,
+                        std::process::id(),
+                        idx,
+                        target.obj_ext
+                    ))
+                } else {
+                    unique_temp_path(&unit_tag, target.obj_ext)
+                };
+                pending_jobs.push(PendingSplitJob {
+                    idx,
+                    bucket: unit.bucket,
+                    wire_path,
+                    remove_wire,
+                    tmp_obj_path,
+                    cache_path: unit_cache_path,
+                });
+                Ok(())
+            },
+        )?
+    } else {
+        None
+    };
+
+    drop(kir_fn_to_pkg);
+    drop(pkg_buckets);
+
+    if let Some(total_units) = streamed_total {
         // Free monolithic KIR text IMMEDIATELY before compiling any split unit!
         drop(kir_text);
-        cache_total = units.len();
-        let pkg_cache_dir = if no_cache {
-            None
-        } else {
-            opts.build_cache_dir.as_ref().map(|d| {
-                let sub = d.join("kova_pkg_v1");
-                let _ = fs::create_dir_all(&sub);
-                sub
-            })
-        };
-        let opt_tag = opts
-            .opt_level
-            .trim()
-            .trim_start_matches('-')
-            .to_ascii_lowercase();
-
-        // Pre-resolve cache hits and serialize only uncached units to compact `.kbc` wire files,
-        // dropping every `unit.kir_text` BEFORE invoking any Kova compiler!
-        struct PendingSplitJob {
-            idx: usize,
-            bucket: String,
-            wire_path: PathBuf,
-            remove_wire: bool,
-            tmp_obj_path: PathBuf,
-            cache_path: Option<PathBuf>,
-        }
-        let mut obj_slots: Vec<Option<(PathBuf, bool)>> = vec![None; cache_total];
-        let mut pending_jobs: Vec<PendingSplitJob> = Vec::new();
-
-        for (idx, unit) in units.into_iter().enumerate() {
-            let unit_cache_path = pkg_cache_dir.as_ref().map(|pcd| {
-                let mut h = Sha256::new();
-                h.update(b"kova-pkg-obj-v1\0");
-                h.update(kova_fp.as_bytes());
-                h.update(b"\0");
-                h.update(sanitize_env.as_bytes());
-                h.update(b"\0");
-                h.update(target.kova_name.as_bytes());
-                h.update(b"\0");
-                h.update(opts.opt_level.as_bytes());
-                h.update([opts.debug_info as u8]);
-                h.update(unit.kir_text.as_bytes());
-                let digest = h.finalize();
-                let hex: String = digest.iter().take(16).map(|b| format!("{:02x}", b)).collect();
-                pcd.join(format!(
-                    "pkg_{}_{}__{}.{}",
-                    unit.bucket, opt_tag, hex, target.obj_ext
-                ))
-            });
-
-            if let Some(cp) = &unit_cache_path
-                && cp.is_file()
-            {
-                taut_syntax::cache::touch_if_stale(cp);
-                obj_slots[idx] = Some((cp.clone(), false));
-                cache_hits += 1;
-                drop(unit);
-                continue;
-            }
-
-            let unit_tag = unit.unit_tag;
-            let (wire_path, remove_wire) =
-                write_kir_or_kbc_wire_owned(unit.kir_text, &unit_tag, None)?;
-            // Place temp `.o` inside `pkg_cache_dir` when caching so atomic rename is same-FS!
-            let tmp_obj_path = if let Some(pcd) = &pkg_cache_dir {
-                pcd.join(format!(
-                    "tmp_{}_{}_{}.{}",
-                    unit_tag,
-                    std::process::id(),
-                    idx,
-                    target.obj_ext
-                ))
-            } else {
-                unique_temp_path(&unit_tag, target.obj_ext)
-            };
-            pending_jobs.push(PendingSplitJob {
-                idx,
-                bucket: unit.bucket,
-                wire_path,
-                remove_wire,
-                tmp_obj_path,
-                cache_path: unit_cache_path,
-            });
-        }
+        cache_total = total_units;
 
         // Prefer isolated `kova compile` subprocesses for multi-package split units when `kova`
         // CLI is present (and debug info is off): each child starts with a clean heap and returns

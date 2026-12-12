@@ -8,8 +8,9 @@ use std::process::ExitCode;
 use taut_evolve::{append_evolution_lock, check_evolution, emit_expand_contract_sql};
 use taut_syntax::Item;
 use taut_verify::{
-    ProofTier, check_program, export_kernel_proof_bundle_with_witnesses, export_program_quint_specs,
-    export_program_tla_specs, export_quint_specs, export_tla_specs, run_all_protocol_checks,
+    ProofTier, check_program_for_cli, export_kernel_proof_bundle_with_witnesses,
+    export_program_quint_specs, export_program_tla_specs, export_quint_specs, export_tla_specs,
+    run_all_protocol_checks,
 };
 
 pub(crate) fn cmd_check(args: &[String]) -> ExitCode {
@@ -144,6 +145,7 @@ pub(crate) fn cmd_check(args: &[String]) -> ExitCode {
     };
 
     let t_total = std::time::Instant::now();
+    taut_verify::rss_profile::checkpoint("cli:start");
     let t_load = std::time::Instant::now();
     if let Some(ref ts) = target_spec {
         taut_syntax::set_active_target_cfg(Some(taut_syntax::TargetCfg::from_target_str(ts)));
@@ -168,6 +170,9 @@ pub(crate) fn cmd_check(args: &[String]) -> ExitCode {
         }
     };
     let load_parse_ms = t_load.elapsed().as_secs_f64() * 1000.0;
+    taut_pkg::clear_parsed_ast_cache();
+    taut_verify::rss_profile::release_allocator_memory();
+    taut_verify::rss_profile::checkpoint("cli:after_load_and_parse");
     let target_is_std = taut_verify::canonical_std_rel_path(file).is_some()
         || file == "std"
         || file.ends_with("/std")
@@ -208,17 +213,18 @@ pub(crate) fn cmd_check(args: &[String]) -> ExitCode {
         mir_summary = Some(msum);
         (rep, false)
     } else if strict_overflow_mode {
-        (taut_verify::check_program_strict_overflow(&prog), false)
+        (check_program_for_cli(&prog, true), false)
     } else if use_disk_cache {
         let vdir = taut_syntax::cache::verify_cache_dir();
         taut_verify::check_program_cached_on_disk(&prog, &vdir)
     } else {
-        (check_program(&prog), false)
+        (check_program_for_cli(&prog, false), false)
     };
     let (fn_hits_after, fn_misses_after) = taut_verify::db::fn_cache_stats();
     let fn_cache_hits_delta = fn_hits_after.saturating_sub(fn_hits_before);
     let fn_cache_misses_delta = fn_misses_after.saturating_sub(fn_misses_before);
     let elapsed_ms = t_start.elapsed().as_secs_f64() * 1000.0;
+    taut_verify::rss_profile::checkpoint("cli:after_verify");
     if let Some(pdir) = emit_proofs {
         let certs = taut_verify::end_proof_recording();
         match taut_verify::export_proof_certificates(&pdir, &certs) {

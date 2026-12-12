@@ -554,13 +554,20 @@ impl CheckerCtx {
 
 /// Computes strongly connected components of the direct function call graph (Tarjan's algorithm)
 /// and returns only functions participating in a cycle (direct self-recursion or mutual recursion).
-pub(super) fn compute_recursive_fn_sccs(all_fns: &BTreeMap<String, FnDecl>) -> BTreeMap<String, usize> {
+pub(super) fn compute_recursive_fn_sccs(
+    program: &Program,
+    fn_names: &BTreeSet<String>,
+) -> BTreeMap<String, usize> {
     let mut adj: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
-    for (name, f) in all_fns {
+    for item in &program.items {
+        let Item::Fn(f) = item else { continue };
+        if adj.contains_key(&f.name) {
+            continue;
+        }
         let mut callees = BTreeSet::new();
         collect_direct_callees_block(&f.body, &mut callees);
-        callees.retain(|c| all_fns.contains_key(c));
-        adj.insert(name.clone(), callees);
+        callees.retain(|c| fn_names.contains(c));
+        adj.insert(f.name.clone(), callees);
     }
 
     struct Tarjan<'a> {
@@ -768,19 +775,26 @@ fn fn_has_structural_adt_match(f: &FnDecl) -> bool {
 /// invoking potentially divergent functions inside erased `ghost` / `assert { ... }` /
 /// `assert ... by { ... }` proof contexts (`E0433`).
 pub(super) fn compute_non_total_fns(
-    all_fns: &BTreeMap<String, FnDecl>,
+    program: &Program,
+    fn_names: &BTreeSet<String>,
     recursive_sccs: &BTreeMap<String, usize>,
 ) -> BTreeSet<String> {
     let mut non_total: BTreeSet<String> = BTreeSet::new();
     let mut callees_map: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+    let mut seen: BTreeSet<&str> = BTreeSet::new();
 
-    for (name, f) in all_fns {
+    for item in &program.items {
+        let Item::Fn(f) = item else { continue };
+        if !seen.insert(f.name.as_str()) {
+            continue;
+        }
+        let name = &f.name;
         if f.attrs.iter().any(|a| a.name == "proof.fn") {
             continue;
         }
         let mut callees = BTreeSet::new();
         collect_direct_callees_block(&f.body, &mut callees);
-        callees.retain(|c| all_fns.contains_key(c));
+        callees.retain(|c| fn_names.contains(c));
         callees_map.insert(name.clone(), callees);
 
         if block_has_unguarded_loop(&f.body) {

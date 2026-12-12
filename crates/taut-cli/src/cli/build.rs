@@ -1205,11 +1205,17 @@ pub(crate) fn cmd_build_aot(args: &[String]) -> ExitCode {
         }
 
         if strict_kova {
-            // Strict `--backend kova` cannot fall back to LLVM: drop eager MIR & LLVM BuildOptions
-            // now, and pass OWNED `prog` + `report` so `prog` and `report` are freed BEFORE SSA MIR
-            // lowering and Kova codegen even begin!
+            // Strict `--backend kova` cannot fall back to LLVM: drop eager MIR, LLVM BuildOptions,
+            // and bulky proof/diagnostic traces right now, and pass OWNED `prog` + `report` so
+            // frontend structures are freed BEFORE SSA MIR lowering and Kova codegen begin!
             drop(eager_ssa_mir);
             drop(opts);
+            let mut prog = prog;
+            let mut report = report;
+            report.proofs = Vec::new();
+            report.diagnostics = Vec::new();
+            prog.comptime_artifacts = std::collections::BTreeMap::new();
+            prog.comptime_diagnostics = Vec::new();
             let t_kmir = std::time::Instant::now();
             let kova_prep = taut_kova::prepare_owned_ssa_mir_meta_and_pkgs_for_kova(
                 prog,

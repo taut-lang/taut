@@ -1,5 +1,8 @@
 import std.collections
 import std.mem
+import std.os.env as env
+import std.os.fs as fs
+import std.time as time
 
 @test
 fn test_vmem_page_size_and_align() {
@@ -155,5 +158,165 @@ fn test_vmem_virtual_region_guard_page_reserve_commit_protect() {
             reg.release()
         }
         Err(_) => { assert false }
+    }
+}
+
+fn _vmem_test_tmp_dir() Text {
+    match env.Env.get("TMPDIR") {
+        Some(d) => { return d }
+        None => {}
+    }
+    match env.Env.get("TEMP") {
+        Some(d) => { return d }
+        None => {}
+    }
+    "/tmp"
+}
+
+@test
+fn test_vmem_mapped_file_read_copy_and_ptr() {
+    let dir = _vmem_test_tmp_dir()
+    let path = dir ++ "/taut_vmem_map_test_" ++ time.monotonic_ns().to_text() ++ ".bin"
+
+    // Build a multi-page (> 8 KiB) deterministic payload with known header bytes
+    let total_len = 8329
+    var payload = Bytes.new(total_len)
+    payload.push_text("CWASM")
+    payload.push(1u8)
+    payload.push(2u8)
+    payload.push(3u8)
+    var i = 8
+    while i < total_len {
+        payload.push(((i * 31 + 7) & 255) as UInt8)
+        i += 1
+    }
+    assert payload.len() == total_len
+
+    match fs.write_bytes(path, payload) {
+        Ok(n) => { assert n == total_len }
+        Err(_) => { assert false }
+    }
+
+    match MappedFile.open(path) {
+        Ok(mf) => {
+            assert mf.len() == total_len
+            assert !mf.is_empty()
+            assert mf.addr() != 0
+
+            // Header & tail byte reads
+            assert mf.read_byte(0) == 67 // 'C'
+            assert mf.read_byte(1) == 87 // 'W'
+            assert mf.read_byte(4) == 77 // 'M'
+            assert mf.read_byte(5) == 1
+            assert mf.read_byte(6) == 2
+            assert mf.read_byte(7) == 3
+            assert mf.read_byte(4096) == ((4096 * 31 + 7) & 255)
+            assert mf.read_byte(total_len - 1) == (((total_len - 1) * 31 + 7) & 255)
+            // Out-of-bounds read_byte returns -1
+            assert mf.read_byte(total_len) == -1
+            assert mf.read_byte(total_len + 64) == -1
+
+            // Direct zero-copy raw pointer view
+            unsafe {
+                let p = mf.as_ptr()
+                assert (p as Int) == mf.addr()
+                assert ptr_read(p) == 67u8
+                assert ptr_read(ptr_add(p, 4096)) == (((4096 * 31 + 7) & 255) as UInt8)
+            }
+
+            // Safe slice copy (header, cross-page window, zero-length, and OOB rejection)
+            match mf.copy_to_bytes(0, 5) {
+                Ok(hdr) => { assert hdr.to_text() == "CWASM" }
+                Err(_) => { assert false }
+            }
+            match mf.copy_to_bytes(4090, 128) {
+                Ok(mid) => {
+                    assert mid.len() == 128
+                    var k = 0
+                    while k < 128 {
+                        let off = 4090 + k
+                        assert (mid.get(k) as Int) == ((off * 31 + 7) & 255)
+                        k += 1
+                    }
+                }
+                Err(_) => { assert false }
+            }
+            match mf.copy_to_bytes(total_len, 0) {
+                Ok(empty_sl) => { assert empty_sl.len() == 0 }
+                Err(_) => { assert false }
+            }
+            match mf.copy_to_bytes(total_len, 1) {
+                Ok(_) => { assert false }
+                Err(code) => { assert code == ERR_OUT_OF_BOUNDS }
+            }
+            match mf.copy_to_bytes(total_len - 4, 8) {
+                Ok(_) => { assert false }
+                Err(code) => { assert code == ERR_OUT_OF_BOUNDS }
+            }
+
+            mf.close()
+        }
+        Err(_) => { assert false }
+    }
+
+    discard fs.remove_file(path)
+}
+
+@test
+fn test_vmem_mapped_file_empty_and_errors() {
+    let dir = _vmem_test_tmp_dir()
+    let empty_path = dir ++ "/taut_vmem_empty_" ++ time.monotonic_ns().to_text() ++ ".bin"
+
+    match fs.write_bytes(empty_path, Bytes.new(0)) {
+        Ok(n) => { assert n == 0 }
+        Err(_) => { assert false }
+    }
+
+    match MappedFile.open(empty_path) {
+        Ok(mf) => {
+            assert mf.len() == 0
+            assert mf.is_empty()
+            assert mf.addr() == 0
+            assert mf.read_byte(0) == -1
+            match mf.copy_to_bytes(0, 0) {
+                Ok(b) => { assert b.len() == 0 }
+                Err(_) => { assert false }
+            }
+            match mf.copy_to_bytes(0, 1) {
+                Ok(_) => { assert false }
+                Err(code) => { assert code == ERR_OUT_OF_BOUNDS }
+            }
+            mf.close()
+        }
+        Err(_) => { assert false }
+    }
+    discard fs.remove_file(empty_path)
+
+    // Non-existent file returns Err
+    let missing = dir ++ "/taut_vmem_definitely_missing_" ++ time.monotonic_ns().to_text() ++ ".bin"
+    match MappedFile.open(missing) {
+        Ok(mf) => {
+            mf.close()
+            assert false
+        }
+        Err(code) => { assert code == ERR_OPEN_FAILED }
+    }
+
+    // Empty path returns ERR_INVALID_ARG
+    match MappedFile.open("") {
+        Ok(mf) => {
+            mf.close()
+            assert false
+        }
+        Err(code) => { assert code == ERR_INVALID_ARG }
+    }
+
+    // Opening a directory returns Err
+    match MappedFile.open(dir) {
+        Ok(mf) => {
+            mf.close()
+            assert false
+        }
+        Err(code) => { assert code < 0 }
     }
 }

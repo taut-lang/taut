@@ -566,11 +566,11 @@ impl IncrementalDb {
 /// Cache format/semantics version for `.taut-cache/verify_<ver>/<hash>.json`.
 /// Bump whenever verifier semantics or proof attribution change so previously cached PASS
 /// reports from older verifier versions are explicitly invalidated and never reused.
-pub const VERIFY_CACHE_VERSION: &str = "v37";
+pub const VERIFY_CACHE_VERSION: &str = "v38";
 /// Cache format/semantics version for `.taut-cache/mc_<ver>/<hash>.json`.
 pub const MODELCHECK_CACHE_VERSION: &str = "v1";
 /// Cache format/semantics version for `.taut-cache/fn_<ver>/<hash>.json` (per-function transitive dep-graph early-cutoff cache).
-pub const FN_VERIFY_CACHE_VERSION: &str = "v26";
+pub const FN_VERIFY_CACHE_VERSION: &str = "v27";
 pub(crate) const MAX_SHARDED_CACHE_ENTRIES: usize = 512;
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) const MAX_FN_SHARDED_CACHE_ENTRIES: usize = 8192;
@@ -603,6 +603,14 @@ pub(crate) fn fn_mem_cache_disabled() -> bool {
 pub(crate) fn fn_disk_cache_disabled() -> bool {
     std::env::var_os("TAUT_NO_CACHE").is_some()
         || std::env::var_os("TAUT_NO_DISK_CACHE").is_some()
+}
+
+/// Clears and shrinks the process-global in-memory per-function cache (`FN_MEM_CACHE`).
+pub fn clear_fn_mem_cache() {
+    if let Ok(mut guard) = fn_mem_cache().lock() {
+        guard.clear();
+        guard.shrink_to_fit();
+    }
 }
 
 pub(crate) fn fn_mem_cache() -> &'static Mutex<HashMap<String, ItemCheckDelta>> {
@@ -1947,7 +1955,7 @@ pub(crate) fn collect_transitive_pure_hashes(
 
 #[cfg(test)]
 pub(crate) fn compute_fn_item_key(env: &FnEnvIndex, item: &Item, prog: &Program) -> String {
-    compute_fn_item_key_with_opts(env, item, prog, false)
+    compute_fn_item_key_with_opts(env, item, prog, false, true)
 }
 
 pub(crate) fn compute_fn_item_key_with_opts(
@@ -1955,6 +1963,7 @@ pub(crate) fn compute_fn_item_key_with_opts(
     item: &Item,
     prog: &Program,
     strict_overflow: bool,
+    collect_semantic: bool,
 ) -> String {
     let item_fid = item_file_id(item);
     // Program-independent cross-project persistent memoization for `std/` items:
@@ -1999,7 +2008,11 @@ pub(crate) fn compute_fn_item_key_with_opts(
                 }
             }
             let mut w = Sha256FmtWriter::new();
-            let _ = writeln!(w, "std_item:{}:{}:strict_ov={}", FN_VERIFY_CACHE_VERSION, std_rel, strict_overflow);
+            let _ = writeln!(
+                w,
+                "std_item:{}:{}:strict_ov={}:sem={}",
+                FN_VERIFY_CACHE_VERSION, std_rel, strict_overflow, collect_semantic
+            );
             let _ = writeln!(w, "cfg:{:?}", prog.build_config);
             if let Some(vis) = vis_opt {
                 let map_pid = |pid: &u32| {
@@ -2120,8 +2133,8 @@ pub(crate) fn compute_fn_item_key_with_opts(
         }
         let _ = writeln!(
             w,
-            "item_pkg:{}:{}:strict_ov={}",
-            FN_VERIFY_CACHE_VERSION, env.user_global_hash, strict_overflow
+            "item_pkg:{}:{}:strict_ov={}:sem={}",
+            FN_VERIFY_CACHE_VERSION, env.user_global_hash, strict_overflow, collect_semantic
         );
         for pid in &visible_pkgs {
             if *pid == own_pkg {
@@ -2136,8 +2149,8 @@ pub(crate) fn compute_fn_item_key_with_opts(
     } else {
         let _ = writeln!(
             w,
-            "item:{}:{}:strict_ov={}",
-            FN_VERIFY_CACHE_VERSION, env.base_env_hash, strict_overflow
+            "item:{}:{}:strict_ov={}:sem={}",
+            FN_VERIFY_CACHE_VERSION, env.base_env_hash, strict_overflow, collect_semantic
         );
         if let Some(vis) = prog.file_visibility.get(item_fid as usize) {
             let _ = writeln!(w, "vis:{:?}", vis);
@@ -2171,7 +2184,7 @@ pub use crate::db_disk::{
 #[cfg(test)]
 use crate::db_disk::load_fn_delta_cached;
 pub(crate) use crate::db_disk::{
-    load_fn_delta_cached_for_item, store_fn_delta_cached_for_item,
+    load_fn_delta_cached_for_item_with_opts, store_fn_delta_cached_for_item_with_opts,
 };
 use crate::db_disk::sha256_hex;
 

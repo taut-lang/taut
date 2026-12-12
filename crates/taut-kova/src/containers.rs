@@ -6,6 +6,12 @@ use std::fmt::Write as _;
 use taut_mir::{BasicBlock, MirFunction, MirInst, MirTerminator, MirVal};
 
 use super::analysis::*;
+use super::drop_ir::RecordDropGraph;
+use super::flat_enum::{
+    FlatEnumRegistry, PackedPodLayout, emit_flat_enum_alloc_list, emit_flat_enum_load_index,
+    emit_flat_enum_store_index, emit_pack_pod_from_ptr_to_slot, emit_pack_pod_fvals_into,
+    emit_unpack_pod_from_packed, flat_pod_stride_words, packed_pod_for_list,
+};
 use super::ssa_opt::*;
 use super::microkernel::MicrokernelSet;
 use super::types::*;
@@ -30,11 +36,16 @@ pub(crate) struct ContainerEmitCtx<'a> {
     pub(crate) unboxed_scalar_records: &'a BTreeSet<String>,
     pub(crate) flat_pod_enabled: &'a BTreeSet<String>,
     pub(crate) flat_i32_enabled: &'a BTreeSet<String>,
+    pub(crate) flat_enums: &'a mut FlatEnumRegistry,
+    pub(crate) packed_pod_layouts: &'a BTreeMap<String, PackedPodLayout>,
+    pub(crate) record_drop_graph: &'a RecordDropGraph,
+    pub(crate) needed_rec_drop_helpers: &'a mut BTreeSet<String>,
     pub(crate) inline_pod_plan: &'a InlinePodPlan,
     pub(crate) stack_arrays: &'a StackArrayPlan,
     pub(crate) borrowed_flat_loads: &'a BTreeSet<MirVal>,
     pub(crate) flat_load_slots: &'a BTreeMap<MirVal, (String, usize)>,
     pub(crate) fresh_temp_recs: &'a BTreeSet<MirVal>,
+    pub(crate) fresh_temp_enums: &'a BTreeSet<MirVal>,
     pub(crate) pinned_inout_handles: &'a BTreeMap<String, String>,
     pub(crate) val_local_origin: &'a BTreeMap<MirVal, String>,
     pub(crate) slot_regs: &'a BTreeMap<String, (String, KirScalar)>,
@@ -64,6 +75,10 @@ pub(crate) fn emit_container_inst(ctx: &mut ContainerEmitCtx<'_>, inst: &MirInst
     let unique_local_lists = ctx.unique_local_lists;
     let flat_pod_enabled = ctx.flat_pod_enabled;
     let flat_i32_enabled = ctx.flat_i32_enabled;
+    let flat_enums = &mut *ctx.flat_enums;
+    let packed_pod_layouts = ctx.packed_pod_layouts;
+    let record_drop_graph = ctx.record_drop_graph;
+    let needed_rec_drop_helpers = &mut *ctx.needed_rec_drop_helpers;
     let inline_pod_plan = ctx.inline_pod_plan;
     let stack_arrays = ctx.stack_arrays;
     let borrowed_flat_loads = ctx.borrowed_flat_loads;
@@ -103,6 +118,8 @@ pub(crate) fn emit_container_inst(ctx: &mut ContainerEmitCtx<'_>, inst: &MirInst
                 &flat_pod_enabled,
                 opts.meta.as_ref(),
             ) {
+                let packed_opt = packed_pod_for_list(dst_tn, packed_pod_layouts);
+                let stride_words = flat_pod_stride_words(dst_tn, nwords, packed_pod_layouts);
                 extern_decls.insert(
                     "kova_taut_flat_pod_list_new".to_string(),
                     "extern fn @kova_taut_flat_pod_list_new(i64) -> (ptr<as0>) cc(c)"
@@ -110,7 +127,7 @@ pub(crate) fn emit_container_inst(ctx: &mut ContainerEmitCtx<'_>, inst: &MirInst
                 );
                 let nw_r = next_tmp("fpnw");
                 let mut cur = next_tmp("fplst");
-                let _ = writeln!(body_out, "    {} = const.i64 {}", nw_r, nwords);
+                let _ = writeln!(body_out, "    {} = const.i64 {}", nw_r, stride_words);
                 let _ = writeln!(
                     body_out,
                     "    {} = call.ptr<as0> @kova_taut_flat_pod_list_new({})",
@@ -118,7 +135,7 @@ pub(crate) fn emit_container_inst(ctx: &mut ContainerEmitCtx<'_>, inst: &MirInst
                 );
                 if !elems.is_empty() {
                     let mk = microkernels
-                        .require(&format!("__kova_mk_flat_pod_push_{}", nwords));
+                        .require(&format!("__kova_mk_flat_pod_push_{}", stride_words));
                     for ev in elems {
                         let nxt = next_tmp("fplst");
                         let evp = coerce_reg(
@@ -129,10 +146,15 @@ pub(crate) fn emit_container_inst(ctx: &mut ContainerEmitCtx<'_>, inst: &MirInst
                             emitted_tys.get(ev).copied().unwrap_or(KirScalar::Ptr),
                             KirScalar::Ptr,
                         );
+                        let push_src = if let Some(pk) = packed_opt {
+                            emit_pack_pod_from_ptr_to_slot(body_out, &mut next_tmp, &evp, pk)
+                        } else {
+                            evp.clone()
+                        };
                         let _ = writeln!(
                             body_out,
                             "    {} = call.ptr<as0> @{}({}, {})",
-                            nxt, mk, cur, evp
+                            nxt, mk, cur, push_src
                         );
                         if uses_taut_rt && ctx.fresh_temp_recs.contains(ev) {
                             extern_decls.insert("kova_taut_free_words".to_string(), "extern fn @kova_taut_free_words(ptr<as0>) -> () cc(c)".to_string());
@@ -146,6 +168,20 @@ pub(crate) fn emit_container_inst(ctx: &mut ContainerEmitCtx<'_>, inst: &MirInst
                     "    {} = freeze.ptr<as0> {}",
                     reg_name(*dst),
                     cur
+                );
+            } else if let Some(fe_kind) = flat_enums.lookup_list_elem(dst_tn).cloned() {
+                emit_flat_enum_alloc_list(
+                    body_out,
+                    &mut next_tmp,
+                    used_bcast,
+                    extern_decls,
+                    microkernels,
+                    flat_enums,
+                    &fe_kind,
+                    *dst,
+                    elems,
+                    emitted_tys,
+                    ctx.fresh_temp_enums,
                 );
             } else if let Some(spec) = flat_scalar_list_if_enabled(dst_tn, &flat_i32_enabled) {
                 let rt_new = spec.rt_list_new();
@@ -326,12 +362,14 @@ pub(crate) fn emit_container_inst(ctx: &mut ContainerEmitCtx<'_>, inst: &MirInst
                     let _ = writeln!(body_out, "    trap 2");
                     let _ = writeln!(body_out, "{}():", ok_lbl);
                 }
+                let packed_opt = packed_pod_for_list(target_tn, packed_pod_layouts);
+                let stride_words = flat_pod_stride_words(target_tn, nwords, packed_pod_layouts);
                 let src_p = emit_flat_pod_elem_addr(
                     body_out,
                     &mut next_tmp,
                     &treg,
                     &ireg,
-                    nwords,
+                    stride_words,
                 );
                 if borrowed_flat_loads.contains(dst) {
                     // Zero-copy borrowed flat-POD element pointer (`&xs[idx]`):
@@ -365,7 +403,11 @@ pub(crate) fn emit_container_inst(ctx: &mut ContainerEmitCtx<'_>, inst: &MirInst
                         );
                         hp
                     };
-                    emit_copy_words(body_out, &mut next_tmp, &src_p, &dst_p, nwords);
+                    if let Some(pk) = packed_opt {
+                        emit_unpack_pod_from_packed(body_out, &mut next_tmp, &src_p, &dst_p, pk);
+                    } else {
+                        emit_copy_words(body_out, &mut next_tmp, &src_p, &dst_p, nwords);
+                    }
                     if !from_slot {
                         let _ = writeln!(
                             body_out,
@@ -375,6 +417,22 @@ pub(crate) fn emit_container_inst(ctx: &mut ContainerEmitCtx<'_>, inst: &MirInst
                         );
                     }
                 }
+                emitted_tys.insert(*dst, KirScalar::Ptr);
+            } else if let Some(fe_kind) = flat_enums.lookup_list_elem(target_tn).cloned() {
+                emit_flat_enum_load_index(
+                    body_out,
+                    &mut next_tmp,
+                    split_counter,
+                    extern_decls,
+                    flat_enums,
+                    &fe_kind,
+                    bb.id.0,
+                    &treg,
+                    &ireg,
+                    *dst,
+                    *proved_in_bounds,
+                    len_is_inv,
+                );
                 emitted_tys.insert(*dst, KirScalar::Ptr);
             } else if let Some(spec) = flat_scalar_list_if_enabled(target_tn, &flat_i32_enabled) {
                 emit_flat_scalar_load_index(
@@ -564,7 +622,14 @@ pub(crate) fn emit_container_inst(ctx: &mut ContainerEmitCtx<'_>, inst: &MirInst
             let target_tn = local_ty_names.get(target).map(String::as_str);
             let len_is_inv = !len_mutated_locals.contains(target);
             let is_unique_owned = unique_local_lists.contains(target);
-            if uses_taut_rt && vty == KirScalar::Ptr {
+            let target_is_flat_inline = flat_pod_list_words_if_enabled(
+                target_tn,
+                &flat_pod_enabled,
+                opts.meta.as_ref(),
+            )
+            .is_some()
+                || flat_enums.is_flat_enum_list(target_tn);
+            if uses_taut_rt && !target_is_flat_inline && vty == KirScalar::Ptr {
                 let vtn = val_ty_names.get(val).map(String::as_str);
                 let is_rmw = val_local_origin.get(val).is_some_and(|s| s.starts_with("__mir_rmw_"));
                 let is_aliased = !is_rmw && (val_live_local_copy.contains(val) || mvs_cow.val_borrowed_extract.contains(val));
@@ -596,6 +661,8 @@ pub(crate) fn emit_container_inst(ctx: &mut ContainerEmitCtx<'_>, inst: &MirInst
                 &flat_pod_enabled,
                 opts.meta.as_ref(),
             ) {
+                let packed_opt = packed_pod_for_list(target_tn, packed_pod_layouts);
+                let stride_words = flat_pod_stride_words(target_tn, nwords, packed_pod_layouts);
                 if is_unique_owned {
                     // Statically uniquely owned (`rc == 1`): ZERO `rc` load, ZERO COW slow branch!
                     // When `val` is an inline flat-POD `AllocRecord`, write fields directly
@@ -624,26 +691,39 @@ pub(crate) fn emit_container_inst(ctx: &mut ContainerEmitCtx<'_>, inst: &MirInst
                         &mut next_tmp,
                         &cur_p,
                         &ireg,
-                        nwords,
+                        stride_words,
                     );
                     if let Some(fvals) = inline_pod_plan.inline_alloc_fields.get(val)
                         && fvals.len() == nwords
                     {
                         let skip_set = inline_pod_plan.store_index_skip_words.get(&(bb.id, ii));
-                        for (w, fv) in fvals.iter().enumerate() {
-                            if skip_set.is_some_and(|s| s.contains(&w)) {
-                                continue;
-                            }
-                            let fty = emitted_tys.get(fv).copied().unwrap_or(KirScalar::I64);
-                            let fco = coerce_reg(body_out, &mut next_tmp, used_bcast, reg_name(*fv), fty, KirScalar::I64);
-                            if w == 0 {
-                                let _ = writeln!(body_out, "    store {}, {}, align 8", dst_p, fco);
-                            } else {
-                                let off = next_tmp("fpo");
-                                let dp = next_tmp("fpd");
-                                let _ = writeln!(body_out, "    {} = const.i64 {}", off, w * 8);
-                                let _ = writeln!(body_out, "    {} = ptr_add.ptr<as0> {}, {}", dp, dst_p, off);
-                                let _ = writeln!(body_out, "    store {}, {}, align 8", dp, fco);
+                        if let Some(pk) = packed_opt {
+                            emit_pack_pod_fvals_into(
+                                body_out,
+                                &mut next_tmp,
+                                used_bcast,
+                                &dst_p,
+                                fvals,
+                                emitted_tys,
+                                pk,
+                                skip_set,
+                            );
+                        } else {
+                            for (w, fv) in fvals.iter().enumerate() {
+                                if skip_set.is_some_and(|s| s.contains(&w)) {
+                                    continue;
+                                }
+                                let fty = emitted_tys.get(fv).copied().unwrap_or(KirScalar::I64);
+                                let fco = coerce_reg(body_out, &mut next_tmp, used_bcast, reg_name(*fv), fty, KirScalar::I64);
+                                if w == 0 {
+                                    let _ = writeln!(body_out, "    store {}, {}, align 8", dst_p, fco);
+                                } else {
+                                    let off = next_tmp("fpo");
+                                    let dp = next_tmp("fpd");
+                                    let _ = writeln!(body_out, "    {} = const.i64 {}", off, w * 8);
+                                    let _ = writeln!(body_out, "    {} = ptr_add.ptr<as0> {}, {}", dp, dst_p, off);
+                                    let _ = writeln!(body_out, "    store {}, {}, align 8", dp, fco);
+                                }
                             }
                         }
                     } else {
@@ -655,7 +735,16 @@ pub(crate) fn emit_container_inst(ctx: &mut ContainerEmitCtx<'_>, inst: &MirInst
                             vty,
                             KirScalar::Ptr,
                         );
-                        emit_copy_words(body_out, &mut next_tmp, &vreg, &dst_p, nwords);
+                        if let Some(pk) = packed_opt {
+                            let pk_slot = emit_pack_pod_from_ptr_to_slot(body_out, &mut next_tmp, &vreg, pk);
+                            emit_copy_words(body_out, &mut next_tmp, &pk_slot, &dst_p, stride_words);
+                        } else {
+                            emit_copy_words(body_out, &mut next_tmp, &vreg, &dst_p, nwords);
+                        }
+                        if uses_taut_rt && ctx.fresh_temp_recs.contains(val) {
+                            extern_decls.insert("kova_taut_free_words".to_string(), "extern fn @kova_taut_free_words(ptr<as0>) -> () cc(c)".to_string());
+                            let _ = writeln!(body_out, "    call.void @kova_taut_free_words({})", vreg);
+                        }
                     }
                 } else {
                     let vreg = coerce_reg(
@@ -666,6 +755,11 @@ pub(crate) fn emit_container_inst(ctx: &mut ContainerEmitCtx<'_>, inst: &MirInst
                         vty,
                         KirScalar::Ptr,
                     );
+                    let src_packed = if let Some(pk) = packed_opt {
+                        emit_pack_pod_from_ptr_to_slot(body_out, &mut next_tmp, &vreg, pk)
+                    } else {
+                        vreg.clone()
+                    };
                     let cold_pod_set = microkernels.require("__kova_cold_flat_pod_set");
                     let sid = *split_counter;
                     *split_counter += 1;
@@ -700,23 +794,47 @@ pub(crate) fn emit_container_inst(ctx: &mut ContainerEmitCtx<'_>, inst: &MirInst
                         &mut next_tmp,
                         &cur_p,
                         &ireg,
-                        nwords,
+                        stride_words,
                     );
-                    emit_copy_words(body_out, &mut next_tmp, &vreg, &dst_p, nwords);
+                    emit_copy_words(body_out, &mut next_tmp, &src_packed, &dst_p, stride_words);
                     let _ = writeln!(body_out, "    jmp {}()", done_lbl);
                     let _ = writeln!(body_out, "{}():", slow_lbl);
                     let ebs = next_tmp("ebs");
                     let upd_p = next_tmp("updp");
-                    let _ = writeln!(body_out, "    {} = const.i64 {}", ebs, nwords * 8);
+                    let _ = writeln!(body_out, "    {} = const.i64 {}", ebs, stride_words * 8);
                     let _ = writeln!(
                         body_out,
                         "    {} = call.ptr<as0> @{}({}, {}, {}, {})",
-                        upd_p, cold_pod_set, cur_p, ireg, ebs, vreg
+                        upd_p, cold_pod_set, cur_p, ireg, ebs, src_packed
                     );
                     let _ = writeln!(body_out, "    store {}, {}, align 8", sreg, upd_p);
                     let _ = writeln!(body_out, "    jmp {}()", done_lbl);
                     let _ = writeln!(body_out, "{}():", done_lbl);
+                    if uses_taut_rt && ctx.fresh_temp_recs.contains(val) {
+                        extern_decls.insert("kova_taut_free_words".to_string(), "extern fn @kova_taut_free_words(ptr<as0>) -> () cc(c)".to_string());
+                        let _ = writeln!(body_out, "    call.void @kova_taut_free_words({})", vreg);
+                    }
                 }
+            } else if let Some(fe_kind) = flat_enums.lookup_list_elem(target_tn).cloned() {
+                let vreg = coerce_reg(body_out, &mut next_tmp, used_bcast, reg_name(*val), vty, KirScalar::Ptr);
+                emit_flat_enum_store_index(
+                    body_out,
+                    &mut next_tmp,
+                    split_counter,
+                    extern_decls,
+                    microkernels,
+                    flat_enums,
+                    &fe_kind,
+                    bb.id.0,
+                    &cur_p,
+                    sreg,
+                    &ireg,
+                    &vreg,
+                    *proved_in_bounds,
+                    len_is_inv,
+                    is_unique_owned,
+                    ctx.fresh_temp_enums.contains(val),
+                );
             } else if let Some(spec) = flat_scalar_list_if_enabled(target_tn, &flat_i32_enabled) {
                 let val_i64 = coerce_reg(body_out, &mut next_tmp, used_bcast, reg_name(*val), vty, KirScalar::I64);
                 emit_flat_scalar_store_index(
@@ -735,6 +853,7 @@ pub(crate) fn emit_container_inst(ctx: &mut ContainerEmitCtx<'_>, inst: &MirInst
                     is_unique_owned,
                 );
             } else if uses_taut_rt && is_known_list_ty_name(target_tn) {
+                let mut drop_rec_helper: Option<String> = None;
                 let drop_rec_cow = if vty == KirScalar::Ptr
                     && mvs_cow.safe_cow_overwrite_sites.contains(&(bb.id, ctx.ii))
                 {
@@ -743,14 +862,26 @@ pub(crate) fn emit_container_inst(ctx: &mut ContainerEmitCtx<'_>, inst: &MirInst
                     } else {
                         Some(None)
                     };
-                    parent_guard.and_then(|pg| {
-                        list_elem_cow_rec_mask_from_meta(
-                            target_tn,
-                            &flat_pod_enabled,
-                            opts.meta.as_ref(),
-                        )
-                        .map(|m| (pg, m))
-                    })
+                    if matches!(parent_guard, Some(None))
+                        && let Some(ek) = record_drop_graph.list_elem_rec_key(target_tn, flat_pod_enabled)
+                    {
+                        if let Some(desc) = record_drop_graph.descriptors.get(&ek) {
+                            needed_rec_drop_helpers.insert(ek);
+                            drop_rec_helper = Some(desc.helper_name.clone());
+                        }
+                    }
+                    if drop_rec_helper.is_some() {
+                        None
+                    } else {
+                        parent_guard.and_then(|pg| {
+                            list_elem_cow_rec_mask_from_meta(
+                                target_tn,
+                                &flat_pod_enabled,
+                                opts.meta.as_ref(),
+                            )
+                            .map(|m| (pg, m))
+                        })
+                    }
                 } else {
                     None
                 };
@@ -770,6 +901,7 @@ pub(crate) fn emit_container_inst(ctx: &mut ContainerEmitCtx<'_>, inst: &MirInst
                     len_is_inv,
                     is_unique_owned,
                     drop_rec_cow,
+                    drop_rec_helper,
                 );
             } else {
                 let upd_p = next_tmp("updp");
@@ -854,6 +986,8 @@ pub(crate) fn compute_unique_push_loops(
     slot_regs: &BTreeMap<String, (String, KirScalar)>,
     flat_pod_enabled: &BTreeSet<String>,
     flat_i32_enabled: &BTreeSet<String>,
+    flat_enums: &FlatEnumRegistry,
+    packed_pod_layouts: &BTreeMap<String, PackedPodLayout>,
     meta: Option<&super::prep::KovaProgramMeta>,
     uses_taut_rt: bool,
 ) -> UniquePushLoopPlan {
@@ -1181,6 +1315,11 @@ pub(crate) fn compute_unique_push_loops(
                 continue;
             }
             let xs_tn = local_ty_names.get(xs).map(String::as_str);
+            if flat_enums.is_flat_enum_list(xs_tn)
+                || packed_pod_for_list(xs_tn, packed_pod_layouts).is_some()
+            {
+                continue;
+            }
             let kind = if let Some(nw) =
                 flat_pod_list_words_if_enabled(xs_tn, flat_pod_enabled, meta)
             {
