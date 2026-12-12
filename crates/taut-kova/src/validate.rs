@@ -54,6 +54,9 @@ pub(crate) struct MvsCowInfo {
     /// Single-def read-only record borrow locals (e.g. `RecordUpdate` base temp) whose uses all
     /// occur in the same block with zero intervening mutations/calls (never need `mark_record_shared`).
     pub(crate) dead_ro_rec_locals: BTreeSet<String>,
+    /// Non-escaping read-only cursor locals whose every `StoreLocal` is a field/index projection
+    /// rooted solely in immutable non-`inout` parameters (zero `rc_inc` and zero overwrite/exit `rc_dec`).
+    pub(crate) param_borrowed_ro_locals: BTreeSet<String>,
 }
 
 /// Exact backward local-variable liveness + single-use same-block check for MVS CoW.
@@ -826,6 +829,11 @@ pub(crate) fn compute_mvs_cow_info(
         }
     }
 
+    info.param_borrowed_ro_locals = super::reclaim::compute_param_borrowed_ro_locals(
+        f,
+        escaping_locals,
+        &may_me,
+    );
     info.may_mutate_or_escape_locals = may_me;
     info
 }
@@ -1208,6 +1216,7 @@ pub(crate) fn validate_fn_kir_soundness(
                         && val_local_origin.get(val).is_some_and(|src| src != name))
                         || (mvs_cow.val_borrowed_extract.contains(val)
                             && !name.starts_with("__mir_rmw_")
+                            && !mvs_cow.param_borrowed_ro_locals.contains(name)
                             && (mvs_cow.may_mutate_or_escape_locals.contains(name)
                                 || mvs_cow.fn_has_mutation));
                     let tn = local_ty_names
@@ -1323,7 +1332,10 @@ fn record_mut_call_args(
             | "kova_taut_mark_list_records_shared"
             | "kova_taut_mark_rec_slot_owned"
             | "kova_taut_mark_rec_slot_owned_rmw"
+            | "kova_taut_mark_rec_slot_owned_field"
             | "kova_taut_mark_rec_shared_if_container_shared"
+            | "kova_taut_borrow_slot_rec"
+            | "kova_taut_release_rec_borrow"
             | "kova_taut_promote_rec_to_local"
             | "kova_taut_ensure_unique"
             | "kova_taut_print_i64"

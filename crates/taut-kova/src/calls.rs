@@ -36,6 +36,9 @@ pub(crate) struct CallEmitCtx<'a> {
     pub(crate) mutated_locals: &'a BTreeSet<String>,
     pub(crate) unique_local_lists: &'a BTreeSet<String>,
     pub(crate) unique_local_records: &'a BTreeSet<String>,
+    pub(crate) tracked_borrow_locals: &'a BTreeSet<String>,
+    pub(crate) record_drop_graph: &'a super::drop_ir::RecordDropGraph,
+    pub(crate) needed_rec_drop_helpers: &'a mut BTreeSet<String>,
     pub(crate) unboxed_scalar_records: &'a BTreeSet<String>,
     pub(crate) borrowed_flat_loads: &'a BTreeSet<MirVal>,
     pub(crate) flat_pod_enabled: &'a BTreeSet<String>,
@@ -83,6 +86,9 @@ pub(crate) fn emit_call_or_method(ctx: &mut CallEmitCtx<'_>, inst: &MirInst) -> 
     let mutated_locals = ctx.mutated_locals;
     let unique_local_lists = ctx.unique_local_lists;
     let unique_local_records = ctx.unique_local_records;
+    let tracked_borrow_locals = ctx.tracked_borrow_locals;
+    let record_drop_graph = ctx.record_drop_graph;
+    let needed_rec_drop_helpers = &mut *ctx.needed_rec_drop_helpers;
     let unboxed_scalar_records = ctx.unboxed_scalar_records;
     let borrowed_flat_loads = ctx.borrowed_flat_loads;
     let flat_pod_enabled = ctx.flat_pod_enabled;
@@ -219,7 +225,12 @@ pub(crate) fn emit_call_or_method(ctx: &mut CallEmitCtx<'_>, inst: &MirInst) -> 
                                 }
                             }
                             emitted_tys.insert(*dst, KirScalar::I64);
-                        } else if callee == "len" && args.len() == 1 {
+                        } else if (callee == "len"
+                            || callee == "__m__Bytes__len"
+                            || callee.starts_with("__m__List__len__mono__")
+                            || callee.starts_with("__tn_bi_List_len__"))
+                            && args.len() == 1
+                        {
                             if let Some(spec) = ctx
                                 .stack_arrays
                                 .val_to_local
@@ -240,6 +251,34 @@ pub(crate) fn emit_call_or_method(ctx: &mut CallEmitCtx<'_>, inst: &MirInst) -> 
                                 let p0 = coerce_reg(&mut body_out, &mut next_tmp, &mut used_bcast, reg_name(args[0]), emitted_tys.get(&args[0]).copied().unwrap_or(KirScalar::Ptr), KirScalar::Ptr);
                                 let _ = writeln!(body_out, "    {} = load.i64 {}, align 8", reg_name(*dst), p0);
                                 emitted_tys.insert(*dst, KirScalar::I64);
+                            }
+                        } else if (callee == "is_empty"
+                            || callee == "__m__Bytes__is_empty"
+                            || callee.starts_with("__m__List__is_empty__mono__")
+                            || callee.starts_with("__tn_bi_List_is_empty__"))
+                            && args.len() == 1
+                            && uses_taut_rt
+                        {
+                            if let Some(spec) = ctx
+                                .stack_arrays
+                                .val_to_local
+                                .get(&args[0])
+                                .and_then(|ln| ctx.stack_arrays.locals.get(ln))
+                            {
+                                let _ = writeln!(body_out, "    {} = const.i1 {}", reg_name(*dst), if spec.len == 0 { 1 } else { 0 });
+                                emitted_tys.insert(*dst, KirScalar::I1);
+                            } else {
+                                let p0 = coerce_reg(&mut body_out, &mut next_tmp, &mut used_bcast, reg_name(args[0]), emitted_tys.get(&args[0]).copied().unwrap_or(KirScalar::Ptr), KirScalar::Ptr);
+                                let is_inv = val_local_origin
+                                    .get(&args[0])
+                                    .is_some_and(|ln| !mutated_locals.contains(ln));
+                                let mk = microkernels.require(if is_inv { "__kova_mk_len_inv" } else { "__kova_mk_len" });
+                                let lv = next_tmp("lenv");
+                                let z = next_tmp("lz");
+                                let _ = writeln!(body_out, "    {} = call.readonly.i64 @{}({})", lv, mk, p0);
+                                let _ = writeln!(body_out, "    {} = const.i64 0", z);
+                                let _ = writeln!(body_out, "    {} = icmp.eq.i1 {}, {}", reg_name(*dst), lv, z);
+                                emitted_tys.insert(*dst, KirScalar::I1);
                             }
                         } else if callee == "push" && args.len() == 2 {
                             if let Some(&(hdr_bb, li)) = push_loops.push_sites.get(&(bb.id, ii))
@@ -908,13 +947,24 @@ pub(crate) fn emit_call_or_method(ctx: &mut CallEmitCtx<'_>, inst: &MirInst) -> 
                                 .map(|pairs| pairs.iter().cloned().collect())
                                 .unwrap_or_default();
                             let mut handled_discard_pop = false;
-                            if uses_taut_rt
+                            let bytes_mut_mk = if uses_taut_rt && args.len() == 3 && csig.inout_indices.contains(&0) {
+                                match callee.as_str() {
+                                    "__m__Bytes__write_u16_le" => Some("__kova_mk_bytes_write_u16_le"),
+                                    "__m__Bytes__write_u32_le" => Some("__kova_mk_bytes_write_u32_le"),
+                                    "__m__Bytes__write_u64_le" => Some("__kova_mk_bytes_write_u64_le"),
+                                    "__m__Bytes__set" => Some("__kova_mk_bytes_set"),
+                                    _ => None,
+                                }
+                            } else {
+                                None
+                            };
+                            let is_discard_pop = uses_taut_rt
                                 && (callee.starts_with("__m__List__pop__")
                                     || callee.starts_with("__tn_bi_List_pop__"))
                                 && args.len() == 1
                                 && csig.inout_indices.contains(&0)
-                                && !mvs_cow.used_vals.contains(dst)
-                            {
+                                && !mvs_cow.used_vals.contains(dst);
+                            if is_discard_pop || bytes_mut_mk.is_some() {
                                 let target_ptr: Option<String> = if let Some(slot_name) = wb_map.get(&0) {
                                     slot_regs.get(slot_name).map(|(sreg, _)| sreg.clone())
                                 } else if let Some((ftarget, fname)) = val_field_origin.get(&args[0]) {
@@ -939,6 +989,9 @@ pub(crate) fn emit_call_or_method(ctx: &mut CallEmitCtx<'_>, inst: &MirInst) -> 
                                             .get(ftarget)
                                             .and_then(|pln| slot_regs.get(pln))
                                             .map(|(r, _)| r.as_str());
+                                        let rel_tb = val_local_origin
+                                            .get(ftarget)
+                                            .is_some_and(|pln| tracked_borrow_locals.contains(pln));
                                         base_p = emit_ensure_unique_record(
                                             &mut body_out,
                                             &mut extern_decls,
@@ -950,6 +1003,7 @@ pub(crate) fn emit_call_or_method(ctx: &mut CallEmitCtx<'_>, inst: &MirInst) -> 
                                             &ftys,
                                             None,
                                             psreg,
+                                            rel_tb,
                                             layouts,
                                             unboxed_scalar_records,
                                             flat_pod_enabled,
@@ -970,11 +1024,18 @@ pub(crate) fn emit_call_or_method(ctx: &mut CallEmitCtx<'_>, inst: &MirInst) -> 
                                     None
                                 };
                                 if let Some(tptr) = target_ptr {
-                                    let cur = next_tmp("popcur");
-                                    let upd = next_tmp("popr");
-                                    let mk = microkernels.require("__kova_mk_list_pop_shrink");
+                                    let cur = next_tmp("mcur");
+                                    let upd = next_tmp("mupd");
                                     let _ = writeln!(body_out, "    {} = load.ptr<as0> {}, align 8", cur, tptr);
-                                    let _ = writeln!(body_out, "    {} = call.ptr<as0> @{}({})", upd, mk, cur);
+                                    if let Some(mk_name) = bytes_mut_mk {
+                                        let a1 = coerce_reg(&mut body_out, &mut next_tmp, &mut used_bcast, reg_name(args[1]), emitted_tys.get(&args[1]).copied().unwrap_or(KirScalar::I64), KirScalar::I64);
+                                        let a2 = coerce_reg(&mut body_out, &mut next_tmp, &mut used_bcast, reg_name(args[2]), emitted_tys.get(&args[2]).copied().unwrap_or(KirScalar::I64), KirScalar::I64);
+                                        let mk = microkernels.require(mk_name);
+                                        let _ = writeln!(body_out, "    {} = call.ptr<as0> @{}({}, {}, {})", upd, mk, cur, a1, a2);
+                                    } else {
+                                        let mk = microkernels.require("__kova_mk_list_pop_shrink");
+                                        let _ = writeln!(body_out, "    {} = call.ptr<as0> @{}({})", upd, mk, cur);
+                                    }
                                     let _ = writeln!(body_out, "    store {}, {}, align 8", tptr, upd);
                                     let _ = writeln!(body_out, "    {} = const.i64 0", reg_name(*dst));
                                     emitted_tys.insert(*dst, KirScalar::I64);
@@ -1011,6 +1072,7 @@ pub(crate) fn emit_call_or_method(ctx: &mut CallEmitCtx<'_>, inst: &MirInst) -> 
                                                 &ftys,
                                                 None,
                                                 Some(sreg.as_str()),
+                                                tracked_borrow_locals.contains(slot_name),
                                                 layouts,
                                                 unboxed_scalar_records,
                                                 flat_pod_enabled,
@@ -1041,6 +1103,9 @@ pub(crate) fn emit_call_or_method(ctx: &mut CallEmitCtx<'_>, inst: &MirInst) -> 
                                                 .get(ftarget)
                                                 .and_then(|pln| slot_regs.get(pln))
                                                 .map(|(r, _)| r.as_str());
+                                            let rel_tb = val_local_origin
+                                                .get(ftarget)
+                                                .is_some_and(|pln| tracked_borrow_locals.contains(pln));
                                             base_p = emit_ensure_unique_record(
                                                 &mut body_out,
                                                 &mut extern_decls,
@@ -1052,6 +1117,7 @@ pub(crate) fn emit_call_or_method(ctx: &mut CallEmitCtx<'_>, inst: &MirInst) -> 
                                                 &ftys,
                                                 None,
                                                 psreg,
+                                                rel_tb,
                                                 layouts,
                                                 unboxed_scalar_records,
                                                 flat_pod_enabled,
@@ -1089,6 +1155,7 @@ pub(crate) fn emit_call_or_method(ctx: &mut CallEmitCtx<'_>, inst: &MirInst) -> 
                                                 &sftys,
                                                 None,
                                                 Some(fptr.as_str()),
+                                                false,
                                                 layouts,
                                                 unboxed_scalar_records,
                                                 flat_pod_enabled,
@@ -1179,17 +1246,29 @@ pub(crate) fn emit_call_or_method(ctx: &mut CallEmitCtx<'_>, inst: &MirInst) -> 
                                         arg_s.join(", ")
                                     );
                                     emitted_tys.insert(*dst, s);
+                                    let raw_c = csig.kir_name.strip_prefix("taut_fn_").unwrap_or(&csig.kir_name);
                                     if uses_taut_rt
                                         && s == KirScalar::Ptr
                                         && !mvs_cow.used_vals.contains(dst)
-                                        && fresh_enum_return_fns.contains(callee)
-                                        && strip_type_generics(&csig.ret_ty_name) == "Result"
+                                        && (fresh_enum_return_fns.contains(callee)
+                                            || fresh_enum_return_fns.contains(raw_c))
+                                        && matches!(strip_type_generics(&csig.ret_ty_name).as_str(), "Result" | "Option")
                                     {
-                                        extern_decls.insert(
-                                            "kova_taut_free_words".to_string(),
-                                            "extern fn @kova_taut_free_words(ptr<as0>) -> () cc(c)".to_string(),
+                                        super::drop_ir::emit_drop_discarded_fresh_enum(
+                                            &mut body_out,
+                                            &mut next_tmp,
+                                            &mut split_counter,
+                                            bb.id.0,
+                                            &mut used_bcast,
+                                            &mut extern_decls,
+                                            needed_rec_drop_helpers,
+                                            record_drop_graph,
+                                            layouts,
+                                            flat_pod_enabled,
+                                            opts.meta.as_ref(),
+                                            &csig.ret_ty_name,
+                                            &reg_name(*dst),
                                         );
-                                        let _ = writeln!(body_out, "    call.void @kova_taut_free_words({})", reg_name(*dst));
                                     }
                                 }
                             }

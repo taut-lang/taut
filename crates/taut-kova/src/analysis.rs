@@ -198,6 +198,8 @@ pub(crate) fn compute_flat_pod_enabled(
                                 if val_flat_rec(val, &enabled).as_deref() != Some(lr.as_str()) {
                                     to_remove.push(lr);
                                 }
+                            } else if let Some(vr) = val_flat_rec(val, &enabled) {
+                                to_remove.push(vr);
                             }
                         }
                         MirInst::LoadIndex { dst, target, .. } => {
@@ -224,10 +226,13 @@ pub(crate) fn compute_flat_pod_enabled(
                                 }
                             }
                         }
-                        MirInst::AllocRecord { fields, .. } => {
-                            for (_, fv) in fields {
-                                if let Some(r) = val_flat_rec(fv, &enabled) {
-                                    to_remove.push(r);
+                        MirInst::AllocRecord { record, fields, .. } => {
+                            for (fname, fv) in fields {
+                                let exp = super::reclaim::flat_pod_record_field_key(m, record, fname, &enabled);
+                                let got = val_flat_rec(fv, &enabled);
+                                if exp != got {
+                                    if let Some(r) = exp { to_remove.push(r); }
+                                    if let Some(r) = got { to_remove.push(r); }
                                 }
                             }
                         }
@@ -238,7 +243,26 @@ pub(crate) fn compute_flat_pod_enabled(
                                 }
                             }
                         }
-                        MirInst::FieldStore { val, .. } | MirInst::MemStore { val, .. } => {
+                        MirInst::FieldStore { target, field, val, .. } => {
+                            let exp = val_ty_names
+                                .get(target)
+                                .and_then(|tn| super::reclaim::flat_pod_record_field_key(m, tn, field, &enabled));
+                            let got = val_flat_rec(val, &enabled);
+                            if exp != got {
+                                if let Some(r) = exp { to_remove.push(r); }
+                                if let Some(r) = got { to_remove.push(r); }
+                            }
+                        }
+                        MirInst::FieldLoad { dst, target, field, .. } => {
+                            if let Some(r) = val_ty_names
+                                .get(target)
+                                .and_then(|tn| super::reclaim::flat_pod_record_field_key(m, tn, field, &enabled))
+                                && val_flat_rec(dst, &enabled).as_deref() != Some(r.as_str())
+                            {
+                                to_remove.push(r);
+                            }
+                        }
+                        MirInst::MemStore { val, .. } => {
                             if let Some(r) = val_flat_rec(val, &enabled) {
                                 to_remove.push(r);
                             }
@@ -253,7 +277,7 @@ pub(crate) fn compute_flat_pod_enabled(
                         }
                         MirInst::Call { dst, callee, args, .. } => {
                             let is_builtin_ok =
-                                matches!(callee.as_str(), "len" | "is_empty") && args.len() == 1
+                                matches!(callee.as_str(), "len" | "is_empty" | "list_pop_shrink" | "list_clear") && args.len() == 1
                                     || (callee == "push" && args.len() == 2);
                             if is_builtin_ok {
                                 if callee == "push" {
@@ -309,7 +333,7 @@ pub(crate) fn compute_flat_pod_enabled(
                         } => {
                             let recv_r = val_flat_rec(receiver, &enabled);
                             if let Some(r) = &recv_r {
-                                let ok = matches!(method.as_str(), "len" | "is_empty")
+                                let ok = matches!(method.as_str(), "len" | "is_empty" | "clear")
                                     || (method == "push"
                                         && args.len() == 1
                                         && val_tys.get(&args[0]).copied() == Some(KirScalar::Ptr));

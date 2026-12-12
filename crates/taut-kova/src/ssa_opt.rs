@@ -495,7 +495,7 @@ pub(crate) fn compute_dead_return_fns(
     if !uses_taut_rt {
         return candidates;
     }
-    for f in funcs {
+    for (fi, f) in funcs.iter().enumerate() {
         if f.name == "main" {
             continue;
         }
@@ -503,7 +503,25 @@ pub(crate) fn compute_dead_return_fns(
             continue;
         }
         if sigs.get(&f.name).is_some_and(|s| s.ret == KirRet::Scalar(KirScalar::Ptr)) {
-            candidates.insert(f.name.clone());
+            // Do NOT elide `AllocEnum` when any variant carries a heap/pointer payload (e.g.
+            // `Result[Payload, Text]`, `Option[Bytes]`): skipping the enum shell without dropping
+            // the payload would leak its owned COW/Record fields, whereas routing it through
+            // `fresh_enum_return_fns` + `emit_drop_discarded_fresh_enum` reclaims BOTH payload
+            // and enum shell. Scalar-only enums (e.g. `Option[Int]` from `Map.remove`) still
+            // skip allocation cleanly.
+            let (ref val_tys, _, _, _) = inferred_funcs[fi];
+            let has_ptr_enum_payload = f.blocks.iter().any(|bb| {
+                bb.insts.iter().any(|inst| {
+                    if let MirInst::AllocEnum { fields, .. } = inst {
+                        fields.iter().any(|fv| val_tys.get(fv).copied() == Some(KirScalar::Ptr))
+                    } else {
+                        false
+                    }
+                })
+            });
+            if !has_ptr_enum_payload {
+                candidates.insert(f.name.clone());
+            }
         }
     }
     if candidates.is_empty() {

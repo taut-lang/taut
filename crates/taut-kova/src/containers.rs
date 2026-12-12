@@ -575,7 +575,7 @@ pub(crate) fn emit_container_inst(ctx: &mut ContainerEmitCtx<'_>, inst: &MirInst
                         emit_mark_record_shared(body_out, &mut next_tmp, &reg_name(*val), vtn, layouts, ctx.unboxed_scalar_records, uses_taut_rt);
                     } else if val_local_origin.get(val).is_some_and(|s| ctx.rmw_cell_locals.contains(s))
                         && layouts.is_known_heap_record(vtn, ctx.unboxed_scalar_records)
-                        && record_cow_mask_from_meta(vtn, &flat_pod_enabled, opts.meta.as_ref()).is_some()
+                        && record_has_transitive_cow_from_meta(vtn, &flat_pod_enabled, opts.meta.as_ref())
                     {
                         extern_decls.insert(
                             "kova_taut_mark_rec_slot_owned_rmw".to_string(),
@@ -1548,7 +1548,8 @@ pub(crate) fn emit_promoted_push_in_loop(
 pub(crate) use super::stack_arrays::{
     StackArrayPlan, compute_stack_arrays, emit_drop_exclusive_rec_cows,
     emit_mark_list_records_shared_if_needed, emit_mark_record_slot_owned,
-    emit_promote_record_slot_to_local, emit_stack_array_copy, emit_stack_array_init_alloc,
-    emit_stack_array_init_fill, emit_stack_array_load, emit_stack_array_store,
-    list_elem_cow_rec_mask_from_meta, record_cow_mask_from_meta,
+    emit_mark_record_slot_owned_field, emit_promote_record_slot_to_local, emit_stack_array_copy,
+    emit_stack_array_init_alloc, emit_stack_array_init_fill, emit_stack_array_load,
+    emit_stack_array_store, list_elem_cow_rec_mask_from_meta, record_cow_mask_from_meta,
+    record_has_transitive_cow_from_meta,
 };

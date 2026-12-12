@@ -34,6 +34,408 @@ fn builtin_arg_is_non_escaping_ro(callee: &str, arg_idx: usize) -> bool {
     }
 }
 
+/// Identify synchronous non-escaping closure parameter positions (`sync_closure_params`):
+/// bit `ci` is set for function `g` iff non-`inout` `Ptr` parameter `ci` is NEVER reassigned,
+/// address-taken, stored, returned, or escaped, and is ONLY ever consumed as `args[0]` of
+/// `__call_closure` (or forwarded to another `sync_closure_params` position).
+fn compute_sync_closure_params<'a>(
+    funcs: &[&'a MirFunction],
+    sigs: &BTreeMap<String, FnSig>,
+) -> BTreeMap<&'a str, u64> {
+    let mut masks: BTreeMap<&'a str, u64> = BTreeMap::new();
+    for f in funcs {
+        if let Some(sig) = sigs.get(&f.name) {
+            let mut m = 0u64;
+            for (pi, pty) in sig.params.iter().enumerate() {
+                if pi < 64 && *pty == KirScalar::Ptr && !sig.inout_indices.contains(&pi) {
+                    m |= 1u64 << pi;
+                }
+            }
+            if m != 0 {
+                masks.insert(f.name.as_str(), m);
+            }
+        }
+    }
+    let mut changed = true;
+    while changed {
+        changed = false;
+        for f in funcs {
+            let cur = masks.get(f.name.as_str()).copied().unwrap_or(0);
+            if cur == 0 {
+                continue;
+            }
+            let mut clear = 0u64;
+            for pi in 0..f.params.len().min(64) {
+                if ((cur >> pi) & 1) == 0 {
+                    continue;
+                }
+                let pname = f.params[pi].0.as_str();
+                let mut pvals: BTreeSet<MirVal> = BTreeSet::new();
+                let mut safe = true;
+                for bb in &f.blocks {
+                    for inst in &bb.insts {
+                        match inst {
+                            MirInst::LoadLocal { dst, name, .. } if name == pname => {
+                                pvals.insert(*dst);
+                            }
+                            MirInst::StoreLocal { name, .. }
+                            | MirInst::AddrOfLocal { name, .. }
+                            | MirInst::StoreIndex { target: name, .. }
+                                if name == pname =>
+                            {
+                                safe = false;
+                            }
+                            MirInst::MethodCall { inout_slot, inout_field, .. }
+                                if inout_slot.as_deref() == Some(pname)
+                                    || inout_field.as_ref().is_some_and(|(s, _)| s == pname) =>
+                            {
+                                safe = false;
+                            }
+                            _ => {}
+                        }
+                    }
+                }
+                if !safe {
+                    clear |= 1u64 << pi;
+                    continue;
+                }
+                for bb in &f.blocks {
+                    for inst in &bb.insts {
+                        match inst {
+                            MirInst::Call { callee, args, .. } => {
+                                for (ai, a) in args.iter().enumerate() {
+                                    if !pvals.contains(a) {
+                                        continue;
+                                    }
+                                    let ok = (callee == "__call_closure" && ai == 0)
+                                        || masks
+                                            .get(callee.as_str())
+                                            .is_some_and(|cm| ai < 64 && ((cm >> ai) & 1) != 0);
+                                    if !ok {
+                                        safe = false;
+                                    }
+                                }
+                            }
+                            _ => {
+                                visit_inst_uses(inst, |v| {
+                                    if pvals.contains(&v) {
+                                        safe = false;
+                                    }
+                                });
+                            }
+                        }
+                    }
+                    visit_term_uses(&bb.term, |v| {
+                        if pvals.contains(&v) {
+                            safe = false;
+                        }
+                    });
+                }
+                if !safe {
+                    clear |= 1u64 << pi;
+                }
+            }
+            if clear != 0 {
+                if let Some(m) = masks.get_mut(f.name.as_str()) {
+                    *m &= !clear;
+                    changed = true;
+                }
+            }
+        }
+    }
+    masks
+}
+
+/// True iff every syntactic use of `clo_val` in `f` passes it exclusively to a verified
+/// synchronous non-escaping closure parameter position in `sync_closure_params`.
+fn closure_val_only_sync_consumed(
+    f: &MirFunction,
+    clo_val: MirVal,
+    sync_closure_params: &BTreeMap<&str, u64>,
+) -> bool {
+    let mut ok = true;
+    for bb in &f.blocks {
+        for inst in &bb.insts {
+            match inst {
+                MirInst::Call { callee, args, .. } => {
+                    for (ai, a) in args.iter().enumerate() {
+                        if *a == clo_val
+                            && !sync_closure_params
+                                .get(callee.as_str())
+                                .is_some_and(|cm| ai < 64 && ((cm >> ai) & 1) != 0)
+                        {
+                            ok = false;
+                        }
+                    }
+                }
+                _ => {
+                    visit_inst_uses(inst, |v| {
+                        if v == clo_val {
+                            ok = false;
+                        }
+                    });
+                }
+            }
+        }
+        visit_term_uses(&bb.term, |v| {
+            if v == clo_val {
+                ok = false;
+            }
+        });
+    }
+    ok
+}
+
+/// Fail-closed check that closure body `cf` never mutates or escapes capture slot `slot`
+/// (and never escapes its environment pointer `param 0` outside `__closure_get`).
+fn closure_capture_is_ro(
+    cf: &MirFunction,
+    val_tys: &BTreeMap<MirVal, KirScalar>,
+    val_ty_names: &BTreeMap<MirVal, String>,
+    const_ints: &BTreeMap<MirVal, i64>,
+    slot: i64,
+    sigs: &BTreeMap<String, FnSig>,
+) -> bool {
+    let Some((env_name, _)) = cf.params.first() else {
+        return false;
+    };
+    let inout_names: BTreeSet<&str> = cf
+        .inout_params
+        .iter()
+        .filter_map(|&pi| cf.params.get(pi).map(|(n, _)| n.as_str()))
+        .collect();
+    if inout_names.contains(env_name.as_str()) {
+        return false;
+    }
+    let mut env_vals: BTreeSet<MirVal> = BTreeSet::new();
+    for bb in &cf.blocks {
+        for inst in &bb.insts {
+            match inst {
+                MirInst::LoadLocal { dst, name, .. } if name == env_name => {
+                    env_vals.insert(*dst);
+                }
+                MirInst::StoreLocal { name, .. }
+                | MirInst::AddrOfLocal { name, .. }
+                | MirInst::StoreIndex { target: name, .. }
+                    if name == env_name =>
+                {
+                    return false;
+                }
+                _ => {}
+            }
+        }
+    }
+    let mut tainted_vals: BTreeSet<MirVal> = BTreeSet::new();
+    let mut tainted_locals: BTreeSet<String> = BTreeSet::new();
+    for bb in &cf.blocks {
+        for inst in &bb.insts {
+            match inst {
+                MirInst::Call { dst, callee, args, .. }
+                    if callee == "__closure_get" && args.len() == 2 && env_vals.contains(&args[0]) =>
+                {
+                    if env_vals.contains(&args[1]) {
+                        return false;
+                    }
+                    let Some(&idx) = const_ints.get(&args[1]) else {
+                        return false;
+                    };
+                    if idx == slot {
+                        tainted_vals.insert(*dst);
+                    }
+                }
+                _ => {
+                    let mut bad_env = false;
+                    visit_inst_uses(inst, |v| {
+                        if env_vals.contains(&v) {
+                            bad_env = true;
+                        }
+                    });
+                    if bad_env {
+                        return false;
+                    }
+                }
+            }
+        }
+        let mut bad_env = false;
+        visit_term_uses(&bb.term, |v| {
+            if env_vals.contains(&v) {
+                bad_env = true;
+            }
+        });
+        if bad_env {
+            return false;
+        }
+    }
+    if tainted_vals.is_empty() {
+        return true;
+    }
+    let is_ptr_like = |v: MirVal| val_tys.get(&v).copied().unwrap_or(KirScalar::Ptr) == KirScalar::Ptr;
+    let mut tchanged = true;
+    while tchanged {
+        tchanged = false;
+        for bb in &cf.blocks {
+            for inst in &bb.insts {
+                match inst {
+                    MirInst::LoadLocal { dst, name, .. } => {
+                        if tainted_locals.contains(name) && tainted_vals.insert(*dst) {
+                            tchanged = true;
+                        }
+                    }
+                    MirInst::StoreLocal { name, val } => {
+                        if tainted_vals.contains(val) {
+                            if inout_names.contains(name.as_str()) {
+                                return false;
+                            }
+                            if tainted_locals.insert(name.clone()) {
+                                tchanged = true;
+                            }
+                        }
+                    }
+                    MirInst::FieldLoad { dst, target, .. }
+                    | MirInst::TupleLoad { dst, target, .. }
+                    | MirInst::EnumFieldLoad { dst, target, .. }
+                    | MirInst::LoadIndex { dst, target, .. } => {
+                        if tainted_vals.contains(target)
+                            && is_ptr_like(*dst)
+                            && tainted_vals.insert(*dst)
+                        {
+                            tchanged = true;
+                        }
+                    }
+                    MirInst::StoreIndex { target, val, .. } => {
+                        if tainted_locals.contains(target) || tainted_vals.contains(val) {
+                            return false;
+                        }
+                    }
+                    MirInst::FieldStore { target, val, .. } => {
+                        if tainted_vals.contains(target) || tainted_vals.contains(val) {
+                            return false;
+                        }
+                    }
+                    MirInst::MemStore { ptr, val, .. } => {
+                        if tainted_vals.contains(ptr) || tainted_vals.contains(val) {
+                            return false;
+                        }
+                    }
+                    MirInst::AllocRecord { fields, .. } => {
+                        if fields.iter().any(|(_, fv)| tainted_vals.contains(fv)) {
+                            return false;
+                        }
+                    }
+                    MirInst::AllocEnum { fields, .. } => {
+                        if fields.iter().any(|fv| tainted_vals.contains(fv)) {
+                            return false;
+                        }
+                    }
+                    MirInst::AllocList { elems, .. } | MirInst::AllocTuple { elems, .. } => {
+                        if elems.iter().any(|ev| tainted_vals.contains(ev)) {
+                            return false;
+                        }
+                    }
+                    MirInst::Call { dst, callee, args, .. } => {
+                        let tainted_idxs: Vec<usize> = args
+                            .iter()
+                            .enumerate()
+                            .filter(|(_, a)| tainted_vals.contains(a))
+                            .map(|(ai, _)| ai)
+                            .collect();
+                        if tainted_idxs.is_empty() {
+                            continue;
+                        }
+                        if let Some(csig) = sigs.get(callee) {
+                            if tainted_idxs.iter().all(|&ai| csig.param_is_non_escaping_ro(ai)) {
+                            } else if csig.is_pure_readonly && csig.inout_indices.is_empty() {
+                                if is_ptr_like(*dst) && tainted_vals.insert(*dst) {
+                                    tchanged = true;
+                                }
+                            } else {
+                                return false;
+                            }
+                        } else if tainted_idxs
+                            .iter()
+                            .all(|&ai| builtin_arg_is_non_escaping_ro(callee, ai))
+                        {
+                        } else {
+                            return false;
+                        }
+                    }
+                    MirInst::MethodCall { dst, receiver, method, args, inout_slot, inout_field, .. } => {
+                        if inout_slot.as_ref().is_some_and(|s| tainted_locals.contains(s))
+                            || inout_field.as_ref().is_some_and(|(s, _)| tainted_locals.contains(s))
+                        {
+                            return false;
+                        }
+                        let recv_t = tainted_vals.contains(receiver);
+                        let arg_ts: Vec<usize> = args
+                            .iter()
+                            .enumerate()
+                            .filter(|(_, a)| tainted_vals.contains(a))
+                            .map(|(ai, _)| ai)
+                            .collect();
+                        if !recv_t && arg_ts.is_empty() {
+                            continue;
+                        }
+                        if is_readonly_method_name(method) {
+                        } else if let Some(msig) = resolve_method_sig(
+                            sigs,
+                            val_ty_names.get(receiver).map(String::as_str),
+                            method,
+                        ) {
+                            let recv_ok = !recv_t || msig.param_is_non_escaping_ro(0);
+                            let args_ok = arg_ts.iter().all(|&ai| msig.param_is_non_escaping_ro(1 + ai));
+                            if recv_ok && args_ok {
+                            } else if msig.is_pure_readonly && msig.inout_indices.is_empty() {
+                                if is_ptr_like(*dst) && tainted_vals.insert(*dst) {
+                                    tchanged = true;
+                                }
+                            } else {
+                                return false;
+                            }
+                        } else {
+                            return false;
+                        }
+                    }
+                    MirInst::AddrOfLocal { name, .. } => {
+                        if tainted_locals.contains(name) {
+                            return false;
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            match &bb.term {
+                MirTerminator::Return(Some(rv)) => {
+                    if tainted_vals.contains(rv) {
+                        return false;
+                    }
+                }
+                MirTerminator::Jump { target, args } => {
+                    if let Some(tbb) = cf.blocks.iter().find(|b| b.id == *target) {
+                        for (a, p) in args.iter().zip(tbb.params.iter()) {
+                            if tainted_vals.contains(a) && tainted_vals.insert(p.val) {
+                                tchanged = true;
+                            }
+                        }
+                    }
+                }
+                MirTerminator::Branch { then_bb, then_args, else_bb, else_args, .. } => {
+                    for (tgt, a_list) in [(*then_bb, then_args), (*else_bb, else_args)] {
+                        if let Some(tbb) = cf.blocks.iter().find(|b| b.id == tgt) {
+                            for (a, p) in a_list.iter().zip(tbb.params.iter()) {
+                                if tainted_vals.contains(a) && tainted_vals.insert(p.val) {
+                                    tchanged = true;
+                                }
+                            }
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    true
+}
+
 /// Fail-closed per-parameter fixpoint computing `FnSig::non_escaping_ro_param_mask`:
 /// bit `pi` is set iff non-`inout` pointer parameter `pi` (and every pointer transitively loaded
 /// from it) is NEVER mutated, NEVER stored into any heap/container/`inout` slot, NEVER passed to
@@ -53,6 +455,34 @@ pub(crate) fn compute_params_non_escaping_ro(
     )],
     sigs: &mut BTreeMap<String, FnSig>,
 ) {
+    let fn_by_name: BTreeMap<&str, usize> = funcs
+        .iter()
+        .enumerate()
+        .map(|(i, f)| (f.name.as_str(), i))
+        .collect();
+    let mut const_texts: Vec<BTreeMap<MirVal, String>> = Vec::with_capacity(funcs.len());
+    let mut const_ints: Vec<BTreeMap<MirVal, i64>> = Vec::with_capacity(funcs.len());
+    for f in funcs {
+        let mut ct = BTreeMap::new();
+        let mut ci = BTreeMap::new();
+        for bb in &f.blocks {
+            for inst in &bb.insts {
+                match inst {
+                    MirInst::ConstText { dst, val } => {
+                        ct.insert(*dst, val.clone());
+                    }
+                    MirInst::ConstInt { dst, val } => {
+                        ci.insert(*dst, *val);
+                    }
+                    _ => {}
+                }
+            }
+        }
+        const_texts.push(ct);
+        const_ints.push(ci);
+    }
+    let sync_closure_params = compute_sync_closure_params(funcs, sigs);
+
     for f in funcs {
         if let Some(sig) = sigs.get_mut(&f.name) {
             let mut mask = 0u64;
@@ -193,6 +623,28 @@ pub(crate) fn compute_params_non_escaping_ro(
                                             safe = false;
                                             break 'scan;
                                         }
+                                    } else if callee == "__make_closure"
+                                        && args.len() >= 2
+                                        && tainted_idxs.iter().all(|&ai| ai >= 2)
+                                        && closure_val_only_sync_consumed(f, *dst, &sync_closure_params)
+                                        && const_texts[fi]
+                                            .get(&args[0])
+                                            .and_then(|cf_nm| fn_by_name.get(cf_nm.as_str()).copied())
+                                            .is_some_and(|cfi| {
+                                                let (ref c_tys, _, ref c_tnames, _) = inferred_funcs[cfi];
+                                                tainted_idxs.iter().all(|&ai| {
+                                                    closure_capture_is_ro(
+                                                        funcs[cfi],
+                                                        c_tys,
+                                                        c_tnames,
+                                                        &const_ints[cfi],
+                                                        (ai - 1) as i64,
+                                                        sigs,
+                                                    )
+                                                })
+                                            })
+                                    {
+                                        // Synchronous non-escaping closure whose body only reads these captures.
                                     } else if tainted_idxs
                                         .iter()
                                         .all(|&ai| builtin_arg_is_non_escaping_ro(callee, ai))
@@ -469,8 +921,9 @@ pub(crate) fn compute_rmw_cell_origins(
     (store_origins, rmw_cell_locals)
 }
 
-/// Emit either the runtime container-guarded share check (for verified `__rmw_cell_*` slots)
-/// or unconditional `emit_mark_record_shared` on a `StoreLocal` of an aliased heap record.
+/// Emit either the runtime container-guarded share check (for verified `__rmw_cell_*` slots),
+/// tracked-borrow count increment (for managed COW-record slots loaded directly from a container/field
+/// slot), or unconditional `emit_mark_record_shared` on a `StoreLocal` of an aliased heap record.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn emit_store_local_record_share_guard(
     body_out: &mut String,
@@ -478,6 +931,7 @@ pub(crate) fn emit_store_local_record_share_guard(
     next_tmp: &mut impl FnMut(&str) -> String,
     used_bcast: &mut bool,
     rmw_origin: Option<(Option<MirVal>, MirVal)>,
+    use_tracked_borrow: bool,
     vreg: &str,
     tn_opt: Option<&str>,
     layouts: &LayoutTables,
@@ -502,15 +956,83 @@ pub(crate) fn emit_store_local_record_share_guard(
             zp
         };
         let _ = writeln!(body_out, "    call.void @kova_taut_mark_rec_shared_if_container_shared({}, {}, {})", preg, reg_name(list_v), vreg);
+    } else if use_tracked_borrow
+        && uses_taut_rt
+        && layouts.is_known_heap_record(tn_opt, unboxed_scalar_records)
+    {
+        extern_decls.insert(
+            "kova_taut_borrow_slot_rec".to_string(),
+            "extern fn @kova_taut_borrow_slot_rec(ptr<as0>) -> () cc(c)".to_string(),
+        );
+        let _ = writeln!(body_out, "    call.void @kova_taut_borrow_slot_rec({})", vreg);
     } else {
         super::validate::emit_mark_record_shared(body_out, next_tmp, vreg, tn_opt, layouts, unboxed_scalar_records, uses_taut_rt);
     }
 }
 
-/// Fail-closed fixpoint identifying Taut functions whose every `Return(Some(rv))` returns a
-/// freshly heap-allocated enum (`MirInst::AllocEnum` or forwarding call to another function in
-/// this set, with zero aliasing escapes). Safe for callers to `kova_taut_free_words` after a
-/// single moving `EnumFieldLoad` unwrap (or on discarded `Result` returns).
+/// CFG-reachable block IDs from `f.blocks[0]`, stopping before unreachable post-trap terminators.
+pub(crate) fn compute_reachable_block_ids(f: &MirFunction) -> BTreeSet<BlockId> {
+    let mut reach = BTreeSet::new();
+    let Some(entry) = f.blocks.first() else {
+        return reach;
+    };
+    let by_id: BTreeMap<BlockId, &taut_mir::BasicBlock> =
+        f.blocks.iter().map(|b| (b.id, b)).collect();
+    let mut stack = vec![entry.id];
+    while let Some(bid) = stack.pop() {
+        if !reach.insert(bid) {
+            continue;
+        }
+        let Some(bb) = by_id.get(&bid) else {
+            continue;
+        };
+        if block_always_traps(bb) {
+            continue;
+        }
+        match &bb.term {
+            MirTerminator::Jump { target, .. } => stack.push(*target),
+            MirTerminator::Branch { then_bb, else_bb, .. } => {
+                stack.push(*then_bb);
+                stack.push(*else_bb);
+            }
+            _ => {}
+        }
+    }
+    reach
+}
+
+/// True if `bb` unconditionally traps before reaching `bb.term`.
+pub(crate) fn block_always_traps(bb: &taut_mir::BasicBlock) -> bool {
+    let mut const_false: BTreeSet<MirVal> = BTreeSet::new();
+    for inst in &bb.insts {
+        match inst {
+            MirInst::ConstBool { dst, val: false } => {
+                const_false.insert(*dst);
+            }
+            MirInst::Trap { .. } => return true,
+            MirInst::Unsupported { reason, .. }
+                if reason == "non-exhaustive match fallthrough" =>
+            {
+                return true;
+            }
+            MirInst::Call { callee, args, .. }
+                if callee == "__mir_assert"
+                    && args.len() == 1
+                    && const_false.contains(&args[0]) =>
+            {
+                return true;
+            }
+            _ => {}
+        }
+    }
+    false
+}
+
+/// Fail-closed fixpoint identifying Taut functions whose every reachable `Return(Some(rv))`
+/// returns a freshly heap-allocated enum (`MirInst::AllocEnum`, forwarding call to another
+/// function in this set, or `BlockParam` whose every incoming edge is fresh, with zero aliasing
+/// escapes). Safe for callers to `kova_taut_free_words` after a single moving `EnumFieldLoad`
+/// unwrap (or on discarded `Result`/`Option` returns).
 pub(crate) fn compute_fresh_enum_return_fns(
     funcs: &[&MirFunction],
     sigs: &BTreeMap<String, FnSig>,
@@ -524,19 +1046,24 @@ pub(crate) fn compute_fresh_enum_return_fns(
         })
         .map(|f| f.name.clone())
         .collect();
+    let reachable_per_fn: Vec<BTreeSet<BlockId>> =
+        funcs.iter().map(|f| compute_reachable_block_ids(f)).collect();
     let mut changed = true;
     while changed {
         changed = false;
         let mut drop_fns: Vec<String> = Vec::new();
-        for f in funcs {
+        for (fi, f) in funcs.iter().enumerate() {
             if !fresh_fns.contains(&f.name) {
                 continue;
             }
+            let reachable = &reachable_per_fn[fi];
             let mut local_fresh: BTreeSet<MirVal> = BTreeSet::new();
             let mut escaped: BTreeSet<MirVal> = BTreeSet::new();
             let mut has_ret = false;
-            let mut method_callees: BTreeMap<MirVal, String> = BTreeMap::new();
             for bb in &f.blocks {
+                if !reachable.contains(&bb.id) {
+                    continue;
+                }
                 for inst in &bb.insts {
                     match inst {
                         MirInst::AllocEnum { dst, .. } => {
@@ -546,8 +1073,6 @@ pub(crate) fn compute_fresh_enum_return_fns(
                             local_fresh.insert(*dst);
                         }
                         MirInst::MethodCall { dst, method, .. } => {
-                            // Conservatively match unique method suffix `__<method>` if every
-                            // matching method in `sigs` is in `fresh_fns`.
                             let suffix = format!("__{}", method);
                             let mut any = false;
                             let mut all_fresh = true;
@@ -562,7 +1087,6 @@ pub(crate) fn compute_fresh_enum_return_fns(
                             }
                             if any && all_fresh {
                                 local_fresh.insert(*dst);
-                                method_callees.insert(*dst, method.clone());
                             }
                             visit_inst_uses(inst, |v| {
                                 escaped.insert(v);
@@ -577,9 +1101,64 @@ pub(crate) fn compute_fresh_enum_return_fns(
                     }
                 }
             }
-            let _ = &method_callees;
+            // Propagate `local_fresh` through CFG merge `BlockParam`s when EVERY reachable
+            // incoming argument to that parameter is an unescaped fresh enum!
+            let mut incoming: BTreeMap<(BlockId, usize), Vec<MirVal>> = BTreeMap::new();
+            for bb in &f.blocks {
+                if !reachable.contains(&bb.id) || block_always_traps(bb) {
+                    continue;
+                }
+                match &bb.term {
+                    MirTerminator::Jump { target, args } => {
+                        for (k, a) in args.iter().enumerate() {
+                            incoming.entry((*target, k)).or_default().push(*a);
+                        }
+                    }
+                    MirTerminator::Branch {
+                        then_bb,
+                        then_args,
+                        else_bb,
+                        else_args,
+                        ..
+                    } => {
+                        for (k, a) in then_args.iter().enumerate() {
+                            incoming.entry((*then_bb, k)).or_default().push(*a);
+                        }
+                        for (k, a) in else_args.iter().enumerate() {
+                            incoming.entry((*else_bb, k)).or_default().push(*a);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            let mut phi_changed = true;
+            while phi_changed {
+                phi_changed = false;
+                for bb in &f.blocks {
+                    if !reachable.contains(&bb.id) {
+                        continue;
+                    }
+                    for (k, p) in bb.params.iter().enumerate() {
+                        if local_fresh.contains(&p.val) {
+                            continue;
+                        }
+                        if let Some(in_args) = incoming.get(&(bb.id, k))
+                            && !in_args.is_empty()
+                            && in_args
+                                .iter()
+                                .all(|a| local_fresh.contains(a) && !escaped.contains(a))
+                        {
+                            local_fresh.insert(p.val);
+                            phi_changed = true;
+                        }
+                    }
+                }
+            }
             let mut ok = true;
             for bb in &f.blocks {
+                if !reachable.contains(&bb.id) || block_always_traps(bb) {
+                    continue;
+                }
                 if let MirTerminator::Return(opt) = &bb.term {
                     has_ret = true;
                     if !matches!(opt, Some(rv) if local_fresh.contains(rv) && !escaped.contains(rv)) {
@@ -976,4 +1555,141 @@ pub(crate) fn compute_field_store_reclaim_sites(
         }
     }
     out
+}
+
+/// Returns the flat-POD record key declared for `(rec_name, field)` in `meta.record_fields`, if any.
+pub(crate) fn flat_pod_record_field_key(
+    meta: &KovaProgramMeta,
+    rec_name: &str,
+    field: &str,
+    enabled: &BTreeSet<String>,
+) -> Option<String> {
+    let base = strip_type_generics(rec_name);
+    let fields = meta
+        .record_fields
+        .get(rec_name)
+        .or_else(|| meta.record_fields.get(&base))?;
+    let (_, fty) = fields.iter().find(|(fnm, _)| fnm == field)?;
+    let elem = extract_generic_arg(fty, "List", 0)?;
+    if enabled.contains(&elem) {
+        Some(elem)
+    } else {
+        let short = strip_type_generics(&elem);
+        enabled.contains(&short).then_some(short)
+    }
+}
+
+/// Fail-closed fixpoint identifying non-escaping read-only locals (`!may_mutate_or_escape_locals`)
+/// whose EVERY `StoreLocal` stores a field/index projection rooted solely in immutable non-`inout`
+/// parameters of `f`. Under MVS, the caller guarantees those parameters stay alive and immutable
+/// across `f`, so these cursor locals need zero `rc_inc` and zero overwrite/exit `rc_dec`.
+pub(crate) fn compute_param_borrowed_ro_locals(
+    f: &MirFunction,
+    escaping_locals: &BTreeSet<String>,
+    may_mutate_or_escape_locals: &BTreeSet<String>,
+) -> BTreeSet<String> {
+    let inout_set: BTreeSet<usize> = f.inout_params.iter().copied().collect();
+    let mut mutated_params: BTreeSet<String> = BTreeSet::new();
+    let mut load_local_of: BTreeMap<MirVal, String> = BTreeMap::new();
+    let mut local_stores: BTreeMap<String, Vec<MirVal>> = BTreeMap::new();
+    for bb in &f.blocks {
+        for inst in &bb.insts {
+            match inst {
+                MirInst::LoadLocal { dst, name, .. } => {
+                    load_local_of.insert(*dst, name.clone());
+                }
+                MirInst::StoreLocal { name, val } => {
+                    mutated_params.insert(name.clone());
+                    local_stores.entry(name.clone()).or_default().push(*val);
+                }
+                MirInst::StoreIndex { target, .. } => {
+                    mutated_params.insert(target.clone());
+                }
+                MirInst::MethodCall { inout_slot, inout_field, .. } => {
+                    if let Some(sn) = inout_slot {
+                        mutated_params.insert(sn.clone());
+                    }
+                    if let Some((sn, _)) = inout_field {
+                        mutated_params.insert(sn.clone());
+                    }
+                }
+                MirInst::Call { dst, .. } => {
+                    if let Some(pairs) = f.call_inout_writebacks.get(dst) {
+                        for (_, sn) in pairs {
+                            mutated_params.insert(sn.clone());
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    for bb in &f.blocks {
+        for inst in &bb.insts {
+            if let MirInst::FieldStore { target, .. } = inst
+                && let Some(ln) = load_local_of.get(target)
+            {
+                mutated_params.insert(ln.clone());
+            }
+        }
+    }
+
+    let immut_params: BTreeSet<String> = f
+        .params
+        .iter()
+        .enumerate()
+        .filter(|(pi, (nm, _))| {
+            !inout_set.contains(pi)
+                && !escaping_locals.contains(nm)
+                && !mutated_params.contains(nm)
+        })
+        .map(|(_, (nm, _))| nm.clone())
+        .collect();
+    if immut_params.is_empty() {
+        return BTreeSet::new();
+    }
+
+    let all_param_names: BTreeSet<&str> = f.params.iter().map(|(nm, _)| nm.as_str()).collect();
+    let mut ro_locals: BTreeSet<String> = immut_params.clone();
+    let mut rooted_vals: BTreeSet<MirVal> = BTreeSet::new();
+    let mut changed = true;
+    while changed {
+        changed = false;
+        for bb in &f.blocks {
+            for inst in &bb.insts {
+                match inst {
+                    MirInst::LoadLocal { dst, name, .. } => {
+                        if ro_locals.contains(name) && rooted_vals.insert(*dst) {
+                            changed = true;
+                        }
+                    }
+                    MirInst::FieldLoad { dst, target, .. }
+                    | MirInst::LoadIndex { dst, target, .. }
+                    | MirInst::TupleLoad { dst, target, .. }
+                    | MirInst::EnumFieldLoad { dst, target, .. } => {
+                        if rooted_vals.contains(target) && rooted_vals.insert(*dst) {
+                            changed = true;
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+        for (lname, vals) in &local_stores {
+            if ro_locals.contains(lname)
+                || all_param_names.contains(lname.as_str())
+                || lname.starts_with("__mir_rmw_")
+                || escaping_locals.contains(lname)
+                || may_mutate_or_escape_locals.contains(lname)
+                || vals.is_empty()
+            {
+                continue;
+            }
+            if vals.iter().all(|v| rooted_vals.contains(v)) && ro_locals.insert(lname.clone()) {
+                changed = true;
+            }
+        }
+    }
+    ro_locals.retain(|ln| !all_param_names.contains(ln.as_str()));
+    ro_locals
 }

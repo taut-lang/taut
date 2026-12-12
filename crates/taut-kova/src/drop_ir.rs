@@ -238,7 +238,30 @@ impl RecordDropGraph {
                  \x20   %c3 = const.i64 3\n\
                  \x20   %lbits = and.i64 %hdr, %c3\n\
                  \x20   %lok = icmp.eq.i1 %lbits, %c1\n\
-                 \x20   br %lok, do_drop(), done()\n\
+                 \x20   br %lok, do_drop(), chk_borrow()\n\
+                 chk_borrow():\n\
+                 \x20   %c7 = const.i64 7\n\
+                 \x20   %b7 = and.i64 %hdr, %c7\n\
+                 \x20   %c2 = const.i64 2\n\
+                 \x20   %is_b = icmp.eq.i1 %b7, %c2\n\
+                 \x20   br %is_b, chk_bk(), done()\n\
+                 chk_bk():\n\
+                 \x20   %sh3 = const.i64 3\n\
+                 \x20   %bk = ashr.i64 %hdr, %sh3\n\
+                 \x20   %has_bk = icmp.sgt.i1 %bk, %z\n\
+                 \x20   br %has_bk, dec_borrow(), done()\n\
+                 dec_borrow():\n\
+                 \x20   %bk1 = sub.i64 %bk, %c1\n\
+                 \x20   %bk_z = icmp.eq.i1 %bk1, %z\n\
+                 \x20   br %bk_z, restore_slot(), store_bk()\n\
+                 restore_slot():\n\
+                 \x20   store %hp, %c3, align 8\n\
+                 \x20   jmp done()\n\
+                 store_bk():\n\
+                 \x20   %bk_s = shl.i64 %bk1, %sh3\n\
+                 \x20   %bk_h = or.i64 %bk_s, %c2\n\
+                 \x20   store %hp, %bk_h, align 8\n\
+                 \x20   jmp done()\n\
                  chk_child():\n\
                  \x20   %u = and.i64 %hdr, %c1\n\
                  \x20   %ok = icmp.ne.i1 %u, %z\n\
@@ -362,6 +385,21 @@ pub(crate) fn build_kova_perceus_plan(
     let mut enum_local_has_store: BTreeSet<String> = BTreeSet::new();
     let mut enum_local_non_fresh_store: BTreeSet<String> = BTreeSet::new();
     let mut live_copy_local_of: BTreeMap<MirVal, String> = BTreeMap::new();
+    let param_names: BTreeSet<&str> = f.params.iter().map(|(n, _)| n.as_str()).collect();
+    let mut load_local_of: BTreeMap<MirVal, String> = BTreeMap::new();
+    for bb in &f.blocks {
+        for inst in &bb.insts {
+            if let MirInst::LoadLocal { dst, name, .. } = inst {
+                load_local_of.insert(*dst, name.clone());
+            }
+        }
+    }
+    let is_cow_rec_local = |ln: &str| {
+        !param_names.contains(ln)
+            && record_drop_graph
+                .descriptor_for(local_ty_names.get(ln).map(String::as_str))
+                .is_some()
+    };
     for bb in &f.blocks {
         for inst in &bb.insts {
             match inst {
@@ -377,8 +415,37 @@ pub(crate) fn build_kova_perceus_plan(
                 MirInst::LoadLocal { dst, name, .. } if val_live_local_copy.contains(dst) => {
                     live_copy_local_of.insert(*dst, name.clone());
                 }
+                MirInst::MethodCall { inout_slot, inout_field, .. } => {
+                    if let Some(sn) = inout_slot && is_cow_rec_local(sn) {
+                        rec_has_owned_store.insert(sn.clone());
+                    }
+                    if let Some((sn, _)) = inout_field && is_cow_rec_local(sn) {
+                        rec_has_owned_store.insert(sn.clone());
+                    }
+                }
+                MirInst::Call { dst, .. } => {
+                    if let Some(pairs) = f.call_inout_writebacks.get(dst) {
+                        for (_, sn) in pairs {
+                            if is_cow_rec_local(sn) {
+                                rec_has_owned_store.insert(sn.clone());
+                            }
+                        }
+                    }
+                }
+                MirInst::FieldStore { target, .. } => {
+                    if let Some(ln) = load_local_of.get(target) && is_cow_rec_local(ln) {
+                        rec_has_owned_store.insert(ln.clone());
+                    }
+                }
                 _ => {}
             }
+        }
+        if mvs_cow.fn_has_mutation
+            && let taut_mir::MirTerminator::Return(Some(rv)) = &bb.term
+            && let Some(ln) = load_local_of.get(rv)
+            && is_cow_rec_local(ln)
+        {
+            rec_has_owned_store.insert(ln.clone());
         }
     }
 
@@ -403,6 +470,8 @@ pub(crate) fn build_kova_perceus_plan(
     env.excluded_locals.extend(escaping_locals.iter().cloned());
     env.excluded_locals
         .extend(entry_unique_inout_lists.iter().cloned());
+    env.excluded_locals
+        .extend(mvs_cow.param_borrowed_ro_locals.iter().cloned());
 
     // Populate exact per-call-site non-escaping read-only borrow positions from `sigs` & builtins
     // BEFORE deciding `Option`/`Result` shell ownership so we can fail-closed on any live copy
@@ -843,4 +912,124 @@ pub(crate) fn emit_drop_managed_slot(
             );
         }
     }
+}
+
+/// Reclaims a completely discarded (`!used_vals.contains(dst)`) fresh `Result[T, E]` or
+/// `Option[T]` heap allocation, recursively dropping any COW container or COW-bearing record
+/// payload (`is_child = 1`, matching `hdr == 3` slot-owned payloads) before freeing the shell.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn emit_drop_discarded_fresh_enum(
+    body_out: &mut String,
+    next_tmp: &mut dyn FnMut(&str) -> String,
+    split_counter: &mut usize,
+    bb_id: u32,
+    used_bcast: &mut bool,
+    extern_decls: &mut BTreeMap<String, String>,
+    needed_rec_drop_helpers: &mut BTreeSet<String>,
+    record_drop_graph: &RecordDropGraph,
+    layouts: &LayoutTables,
+    flat_pod_enabled: &BTreeSet<String>,
+    meta: Option<&KovaProgramMeta>,
+    ret_ty_name: &str,
+    enum_reg: &str,
+) {
+    let base = strip_type_generics(ret_ty_name);
+    let mut arms: Vec<(i64, Option<String>)> = Vec::new();
+    if base == "Result" {
+        if let (Some(&ok_t), Some(t_ty)) = (
+            layouts.variant_tag.get("Ok"),
+            extract_generic_arg(ret_ty_name, "Result", 0),
+        ) {
+            if is_cow_rc_ty(Some(t_ty.as_str()), flat_pod_enabled, meta) {
+                arms.push((ok_t, None));
+            } else if let Some(desc) = record_drop_graph.descriptor_for(Some(t_ty.as_str())) {
+                arms.push((ok_t, Some(desc.canonical_name.clone())));
+            }
+        }
+        if let (Some(&err_t), Some(e_ty)) = (
+            layouts.variant_tag.get("Err"),
+            extract_generic_arg(ret_ty_name, "Result", 1),
+        ) {
+            if is_cow_rc_ty(Some(e_ty.as_str()), flat_pod_enabled, meta) {
+                arms.push((err_t, None));
+            } else if let Some(desc) = record_drop_graph.descriptor_for(Some(e_ty.as_str())) {
+                arms.push((err_t, Some(desc.canonical_name.clone())));
+            }
+        }
+    } else if base == "Option"
+        && let (Some(&some_t), Some(t_ty)) = (
+            layouts.variant_tag.get("Some"),
+            extract_generic_arg(ret_ty_name, "Option", 0),
+        )
+    {
+        if is_cow_rc_ty(Some(t_ty.as_str()), flat_pod_enabled, meta) {
+            arms.push((some_t, None));
+        } else if let Some(desc) = record_drop_graph.descriptor_for(Some(t_ty.as_str())) {
+            arms.push((some_t, Some(desc.canonical_name.clone())));
+        }
+    }
+
+    if !arms.is_empty() {
+        let tag_r = next_tmp("detag");
+        let _ = writeln!(body_out, "    {} = load.invariant.i64 {}, align 8", tag_r, enum_reg);
+        let done_lbl = format!("dedone_{}_{}", bb_id, *split_counter);
+        *split_counter += 1;
+        for (ai, (vtag, rec_opt)) in arms.iter().enumerate() {
+            let sid = *split_counter;
+            *split_counter += 1;
+            let hit_lbl = format!("dehit_{}_{}", bb_id, sid);
+            let next_lbl = if ai + 1 == arms.len() {
+                done_lbl.clone()
+            } else {
+                format!("denxt_{}_{}", bb_id, sid)
+            };
+            let wt = next_tmp("dewt");
+            let eq = next_tmp("deeq");
+            let _ = writeln!(
+                body_out,
+                "    {} = const.i64 {}\n    {} = icmp.eq.i1 {}, {}\n    br {}, {}(), {}()",
+                wt, vtag, eq, tag_r, wt, eq, hit_lbl, next_lbl
+            );
+            let _ = writeln!(body_out, "{}():", hit_lbl);
+            let poff = next_tmp("deoff");
+            let pptr = next_tmp("deptr");
+            let pval = next_tmp("deval");
+            let _ = writeln!(
+                body_out,
+                "    {} = const.i64 8\n    {} = ptr_add.ptr<as0> {}, {}\n    {} = load.ptr<as0> {}, align 8",
+                poff, pptr, enum_reg, poff, pval, pptr
+            );
+            if let Some(rname) = rec_opt {
+                if let Some(desc) = record_drop_graph.descriptors.get(rname) {
+                    needed_rec_drop_helpers.insert(rname.clone());
+                    *used_bcast = true;
+                    let z = next_tmp("dez");
+                    let np = next_tmp("denp");
+                    let c1 = next_tmp("dec1");
+                    let _ = writeln!(
+                        body_out,
+                        "    {} = const.i64 0\n    store %bcast, {}, align 8\n    {} = load.ptr<as0> %bcast, align 8\n    {} = const.i64 1\n    call.void @{}({}, {}, {})",
+                        z, z, np, c1, desc.helper_name, pval, np, c1
+                    );
+                }
+            } else {
+                extern_decls.insert(
+                    "kova_taut_rc_dec".to_string(),
+                    "extern fn @kova_taut_rc_dec(ptr<as0>) -> () cc(c)".to_string(),
+                );
+                let _ = writeln!(body_out, "    call.void @kova_taut_rc_dec({})", pval);
+            }
+            let _ = writeln!(body_out, "    jmp {}()", done_lbl);
+            if ai + 1 != arms.len() {
+                let _ = writeln!(body_out, "{}():", next_lbl);
+            }
+        }
+        let _ = writeln!(body_out, "{}():", done_lbl);
+    }
+
+    extern_decls.insert(
+        "kova_taut_free_words".to_string(),
+        "extern fn @kova_taut_free_words(ptr<as0>) -> () cc(c)".to_string(),
+    );
+    let _ = writeln!(body_out, "    call.void @kova_taut_free_words({})", enum_reg);
 }
