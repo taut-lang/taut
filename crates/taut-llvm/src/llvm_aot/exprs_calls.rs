@@ -978,7 +978,7 @@ impl<'a> LlvmFnGen<'a> {
                             let r1 = self.fresh_tmp();
                             let tup = self.fresh_tmp();
                             self.code.push_str(&format!(
-                                "  {} = call {{ i64, i64 }} {}({})\n  {} = extractvalue {{ i64, i64 }} {}, 0\n  {} = extractvalue {{ i64, i64 }} {}, 1\n  {} = call i64 @taut_rc_alloc(i64 {}, i64 2)\n  call void @__tn_list_set_prim_unchecked(i64 {}, i64 0, i64 {})\n  call void @__tn_list_set_prim_unchecked(i64 {}, i64 1, i64 {})\n",
+                                "  {} = call {{ i64, i64 }} {}({})\n  {} = extractvalue {{ i64, i64 }} {}, 0\n  {} = extractvalue {{ i64, i64 }} {}, 1\n  {} = call i64 @taut_rc_alloc(i64 {}, i64 2)\n  call void @__tn_slot_set_prim(i64 {}, i64 0, i64 {})\n  call void @__tn_slot_set_prim(i64 {}, i64 1, i64 {})\n",
                                 pair,
                                 fp_ptr,
                                 call_arg_list.join(", "),
@@ -1021,6 +1021,9 @@ impl<'a> LlvmFnGen<'a> {
                         if ord_const.is_none() {
                             let mut temps = Vec::new();
                             let _ = self.lower_expr_borrowed(&args[0].value, &mut temps)?;
+                            if self.terminated {
+                                return Ok("0".into());
+                            }
                             self.flush_temps(&temps);
                         }
                         self.code.push_str(&format!("  fence {}\n", ord_kw));
@@ -1141,6 +1144,10 @@ impl<'a> LlvmFnGen<'a> {
                         self.temp_rc_scopes.push(t1);
                         let mut t2 = Vec::new();
                         let exp = self.lower_expr_borrowed(&args[1].value, &mut t2)?;
+                        if self.terminated {
+                            self.temp_rc_scopes.pop();
+                            return Ok("0".into());
+                        }
                         self.temp_rc_scopes.push(t2);
                         let mut t3 = Vec::new();
                         let des = self.lower_expr_borrowed(&args[2].value, &mut t3)?;

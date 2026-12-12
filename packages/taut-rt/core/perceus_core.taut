@@ -234,6 +234,23 @@ pub fn rt_text_eq(a Int, b Int) Int {
 }
 
 @mem.no_heap
+@ffi.export("taut_text_cmp")
+pub fn rt_text_cmp(a Int, b Int) Int {
+    if a == b { return 0 }
+    if a == 0 { return -1 }
+    if b == 0 { return 1 }
+    let la = rt_rd_i64(a + OFF_LEN)
+    let lb = rt_rd_i64(b + OFF_LEN)
+    let min_len = if la < lb { la } else { lb }
+    if min_len > 0 {
+        let cmp = unsafe { memcmp((a + OFF_FIELDS) as Ptr[UInt8], (b + OFF_FIELDS) as Ptr[UInt8], min_len as USize) }
+        if cmp < 0i32 { return -1 }
+        if cmp > 0i32 { return 1 }
+    }
+    if la < lb { -1 } else if la > lb { 1 } else { 0 }
+}
+
+@mem.no_heap
 @ffi.export("taut_cstruct_alloc")
 pub fn rt_cstruct_alloc(byte_size Int) Int {
     let bs = rt_nonneg_len(byte_size)
@@ -364,17 +381,26 @@ pub fn rt_rc_cow_clone_slow(ptr Int) Int {
         return fresh
     }
     if tag == TAG_LIST_FLAT_POD {
+        let raw_stride = rt_rd_i64(ptr + OFF_FIELDS)
+        let stride = if raw_stride > 0 { raw_stride } else { 8 }
         let cur_cap = rt_rd_i64(ptr + OFF_CAP)
-        let words = if cur_cap < 4 { 4 } else { cur_cap }
-        rt_cow_record_abi(tag, olen, words * 8)
+        let data_bytes = if olen > 0 { olen * stride } else { 0 }
+        let cap_bytes = if cur_cap > 0 { cur_cap * 8 } else { 0 }
+        let copy_bytes = if data_bytes < cap_bytes { data_bytes } else { cap_bytes }
+        var words = (data_bytes + 7) / 8
+        if words < cur_cap { words = cur_cap }
+        if words < 4 { words = 4 }
+        rt_cow_record_abi(tag, olen, copy_bytes)
         let fresh = unsafe { taut_rc_alloc_raw_abi(TAG_LIST_FLAT_POD, olen, words) }
-        rt_wr_i64(fresh + OFF_FIELDS, rt_rd_i64(ptr + OFF_FIELDS))
-        unsafe {
-            discard memcpy(
-                (fresh + OFF_FIELDS + 24) as MutPtr[UInt8],
-                (ptr + OFF_FIELDS + 24) as Ptr[UInt8],
-                (words * 8) as USize
-            )
+        rt_wr_i64(fresh + OFF_FIELDS, stride)
+        if copy_bytes > 0 {
+            unsafe {
+                discard memcpy(
+                    (fresh + OFF_FIELDS + 24) as MutPtr[UInt8],
+                    (ptr + OFF_FIELDS + 24) as Ptr[UInt8],
+                    copy_bytes as USize
+                )
+            }
         }
         unsafe { taut_rc_dec(ptr) }
         return fresh

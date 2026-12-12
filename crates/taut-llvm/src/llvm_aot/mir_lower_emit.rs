@@ -381,6 +381,20 @@ impl<'a> MirLlvmLowerer<'a> {
                                     eq_v, lr, rr, ne_b, eq_v, dst.0, ne_b
                                 ));
                             }
+                            "Lt" | "Le" | "Gt" | "Ge" => {
+                                let cmp_v = self.fresh_tmp();
+                                let cmp_b = self.fresh_tmp();
+                                let pred = match op.as_str() {
+                                    "Lt" => "slt",
+                                    "Le" => "sle",
+                                    "Gt" => "sgt",
+                                    _ => "sge",
+                                };
+                                code.push_str(&format!(
+                                    "  {} = call i64 @taut_text_cmp(i64 {}, i64 {})\n  {} = icmp {} i64 {}, 0\n  %mv_{} = zext i1 {} to i64\n",
+                                    cmp_v, lr, rr, cmp_b, pred, cmp_v, dst.0, cmp_b
+                                ));
+                            }
                             "Concat" => {
                                 code.push_str(&format!(
                                     "  %mv_{} = call i64 @taut_str_concat(i64 {}, i64 {})\n",
@@ -847,7 +861,7 @@ impl<'a> MirLlvmLowerer<'a> {
                     for (i, el) in elems.iter().enumerate() {
                         let er = self.val_reg(*el);
                         code.push_str(&format!(
-                            "  call void @__tn_slot_set_prim(i64 %mv_{}, i64 {}, i64 {})\n",
+                            "  call void @__tn_list_set_prim_unchecked(i64 %mv_{}, i64 {}, i64 {})\n",
                             dst.0, i, er
                         ));
                     }

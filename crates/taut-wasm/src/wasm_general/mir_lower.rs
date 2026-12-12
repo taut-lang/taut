@@ -1432,6 +1432,18 @@ impl<'a> MirWasmLowerer<'a> {
                             self.code.push(0xAD); // i64.extend_i32_u
                             self.emit_set_val(*dst, WasmTy::I64)?;
                         }
+                        "Lt" | "Le" | "Gt" | "Ge" => {
+                            self.emit_call(self.rt.str_cmp);
+                            self.code.extend_from_slice(&[0x42, 0x00]); // i64.const 0
+                            let cmp_op = match op.as_str() {
+                                "Lt" => 0x53, // i64.lt_s
+                                "Gt" => 0x55, // i64.gt_s
+                                "Le" => 0x57, // i64.le_s
+                                _ => 0x59,    // i64.ge_s
+                            };
+                            self.code.extend_from_slice(&[cmp_op, 0xAD]);
+                            self.emit_set_val(*dst, WasmTy::I64)?;
+                        }
                         "Concat" => {
                             self.emit_call(self.rt.str_concat);
                             self.emit_set_val(*dst, WasmTy::I64)?;

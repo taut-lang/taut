@@ -153,6 +153,7 @@ unsafe extern "C" {
     pub safe fn taut_weak_is_alive(weak_obj: i64) -> i64;
     pub safe fn taut_text_new(data_ptr: i64, byte_len: i64) -> i64;
     pub safe fn taut_text_eq(a: i64, b: i64) -> i64;
+    pub safe fn taut_text_cmp(a: i64, b: i64) -> i64;
     pub safe fn taut_list_push(ptr: i64, val: i64) -> i64;
     pub safe fn taut_list_filled(len: i64, init_val: i64, elem_is_rc: i64) -> i64;
     pub safe fn taut_list_pop_shrink(ptr: i64) -> i64;
@@ -715,6 +716,155 @@ mod wave5_tests {
         assert_eq!(taut_cow_count(), 0);
         taut_no_cow_exit();
         taut_rc_dec(xs2);
+        assert_eq!(snapshot_stats().live_objects, 0);
+    }
+
+    #[test]
+    fn flat_pod_list_small_cap_cow_clone_pop_and_clear() {
+        unsafe extern "C" {
+            safe fn taut_rc_alloc_raw_abi(tag: i64, len: i64, cap: i64) -> i64;
+            fn taut_flat_pod_list_push(ptr: i64, elem_bytes: i64, val_ptr: *const u8) -> i64;
+        }
+        let _guard = STATS_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        reset_stats();
+        taut_reset_cow_count();
+
+        // Helper to access `TautObj::fields[0]` (offset +40 bytes = flat-POD stride slot) even when `len == 0`.
+        let rd_stride = |p: i64| -> i64 { unsafe { *((p as *const i64).add(5)) } };
+        let wr_stride = |p: i64, s: i64| unsafe { *((p as *mut i64).add(5)) = s };
+
+        // 1. Zero-cap empty TAG_LIST_FLAT_POD (tag=21) with 3-byte POD stride -> shared CoW clone
+        let empty = taut_rc_alloc_raw_abi(21, 0, 0);
+        wr_stride(empty, 3);
+        let empty_alias = taut_rc_inc(empty);
+        let empty_uniq = taut_rc_ensure_unique(empty);
+        assert_ne!(empty_uniq, empty_alias);
+        assert_eq!(taut_rc_get_tag(empty_uniq), 21);
+        assert_eq!(taut_rc_get_len(empty_uniq), 0);
+        assert_eq!(rd_stride(empty_uniq), 3);
+        taut_rc_dec(empty_alias);
+
+        // 2. Push 3-byte POD records, then test shared & unique pop_shrink and clear
+        let p0: [u8; 3] = [10, 20, 30];
+        let p1: [u8; 3] = [40, 50, 60];
+        let p2: [u8; 3] = [70, 80, 90];
+        let mut list = unsafe { taut_flat_pod_list_push(empty_uniq, 3, p0.as_ptr()) };
+        list = unsafe { taut_flat_pod_list_push(list, 3, p1.as_ptr()) };
+        list = unsafe { taut_flat_pod_list_push(list, 3, p2.as_ptr()) };
+        assert_eq!(taut_rc_get_len(list), 3);
+
+        // Shared pop_shrink triggers CoW clone without over-read and preserves original
+        let orig = taut_rc_inc(list);
+        let popped = taut_list_pop_shrink(list);
+        assert_ne!(popped, orig);
+        assert_eq!(taut_rc_get_len(orig), 3);
+        assert_eq!(taut_rc_get_len(popped), 2);
+        assert_eq!(rd_stride(popped), 3);
+
+        // Unique pop_shrink decrements in place
+        let popped2 = taut_list_pop_shrink(popped);
+        assert_eq!(popped2, popped);
+        assert_eq!(taut_rc_get_len(popped2), 1);
+
+        // Shared clear preserves TAG_LIST_FLAT_POD stride on the new empty list
+        let orig_alias = taut_rc_inc(orig);
+        let cleared = taut_list_clear(orig);
+        assert_ne!(cleared, orig_alias);
+        assert_eq!(taut_rc_get_tag(cleared), 21);
+        assert_eq!(taut_rc_get_len(cleared), 0);
+        assert_eq!(rd_stride(cleared), 3);
+        assert_eq!(taut_rc_get_len(orig_alias), 3);
+
+        // Push onto cleared flat-POD list still works with preserved stride
+        let regrown = unsafe { taut_flat_pod_list_push(cleared, 3, p0.as_ptr()) };
+        assert_eq!(taut_rc_get_len(regrown), 1);
+        // Unique clear resets len to 0 in place
+        let regrown_cleared = taut_list_clear(regrown);
+        assert_eq!(regrown_cleared, regrown);
+        assert_eq!(taut_rc_get_len(regrown_cleared), 0);
+
+        taut_rc_dec(popped2);
+        taut_rc_dec(orig_alias);
+        taut_rc_dec(regrown_cleared);
+        assert_eq!(snapshot_stats().live_objects, 0);
+    }
+
+    #[test]
+    fn bytes_and_flat_struct_tag_ge_22_pop_and_clear_never_deref_payload() {
+        unsafe extern "C" {
+            safe fn taut_rc_alloc_raw_abi(tag: i64, len: i64, cap: i64) -> i64;
+        }
+        let _guard = STATS_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        reset_stats();
+
+        // 1. TAG_BYTES (10): pop_shrink and clear must treat payload as flat bytes, never 8-byte slots
+        let mut b = crate::systems::taut_bytes_new(4);
+        b = crate::systems::taut_bytes_push(b, 0xAA);
+        b = crate::systems::taut_bytes_push(b, 0xBB);
+        b = crate::systems::taut_bytes_push(b, 0xCC);
+        assert_eq!(taut_rc_get_len(b), 3);
+        let b_alias = taut_rc_inc(b);
+        let b_pop = taut_list_pop_shrink(b);
+        assert_ne!(b_pop, b_alias);
+        assert_eq!(taut_rc_get_len(b_pop), 2);
+        assert_eq!(taut_rc_get_len(b_alias), 3);
+        let b_clr = taut_list_clear(b_pop);
+        assert_eq!(taut_rc_get_len(b_clr), 0);
+        taut_rc_dec(b_clr);
+        taut_rc_dec(b_alias);
+
+        // 2. Synthetic flat-struct tag >= 22 with sentinel non-pointer payload and RC_MASK_ALL:
+        //    pop_shrink and clear must NEVER call taut_rc_dec on inline payload bytes.
+        let flat22 = taut_rc_alloc_raw_abi(22, 2, 4);
+        taut_rc_set_rc_mask(flat22, -1);
+        let bogus_bits = 0xDEAD_BEEF_1234_5678u64 as i64;
+        taut_rc_set_field_raw(flat22, 0, bogus_bits);
+        taut_rc_set_field_raw(flat22, 1, bogus_bits);
+        let flat22_pop = taut_list_pop_shrink(flat22);
+        assert_eq!(flat22_pop, flat22);
+        assert_eq!(taut_rc_get_len(flat22_pop), 1);
+        let flat22_clr = taut_list_clear(flat22_pop);
+        assert_eq!(flat22_clr, flat22_pop);
+        assert_eq!(taut_rc_get_len(flat22_clr), 0);
+        taut_rc_set_rc_mask(flat22_clr, 0);
+        taut_rc_dec(flat22_clr);
+
+        assert_eq!(snapshot_stats().live_objects, 0);
+    }
+
+    #[test]
+    fn text_cmp_lexicographical_unsigned_utf8_and_embedded_nul() {
+        let _guard = STATS_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        reset_stats();
+
+        let empty = make_text("");
+        let a = make_text("a");
+        let ab = make_text("ab");
+        let init_go = make_text("init_order.go");
+        let main_go = make_text("main.go");
+        let z = make_text("z");
+        let utf8_hi = make_text("\u{00E9}"); // 0xC3 0xA9 (> 0x7A 'z' in unsigned byte order)
+        let nul_a = make_text_bytes(b"a\0a");
+        let nul_b = make_text_bytes(b"a\0b");
+
+        assert_eq!(taut_text_cmp(empty, empty), 0);
+        assert_eq!(taut_text_cmp(empty, a), -1);
+        assert_eq!(taut_text_cmp(a, empty), 1);
+        assert_eq!(taut_text_cmp(a, ab), -1);
+        assert_eq!(taut_text_cmp(ab, a), 1);
+        assert_eq!(taut_text_cmp(init_go, main_go), -1);
+        assert_eq!(taut_text_cmp(main_go, init_go), 1);
+        assert_eq!(taut_text_cmp(z, utf8_hi), -1);
+        assert_eq!(taut_text_cmp(utf8_hi, z), 1);
+        assert_eq!(taut_text_cmp(nul_a, nul_b), -1);
+        assert_eq!(taut_text_cmp(nul_b, nul_a), 1);
+        assert_eq!(taut_text_cmp(0, 0), 0);
+        assert_eq!(taut_text_cmp(0, empty), -1);
+        assert_eq!(taut_text_cmp(empty, 0), 1);
+
+        for p in [empty, a, ab, init_go, main_go, z, utf8_hi, nul_a, nul_b] {
+            taut_rc_dec(p);
+        }
         assert_eq!(snapshot_stats().live_objects, 0);
     }
 }

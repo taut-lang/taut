@@ -94,6 +94,7 @@ impl JitProgram {
         jit_builder.symbol("taut_rc_get_len", taut_rc_get_len as *const u8);
         jit_builder.symbol("taut_text_new", taut_text_new as *const u8);
         jit_builder.symbol("taut_text_eq", taut_text_eq as *const u8);
+        jit_builder.symbol("taut_text_cmp", taut_text_cmp as *const u8);
         jit_builder.symbol("taut_list_push", taut_list_push as *const u8);
         jit_builder.symbol("taut_list_filled", taut_list_filled as *const u8);
         jit_builder.symbol("taut_list_pop_shrink", taut_list_pop_shrink as *const u8);
@@ -517,6 +518,7 @@ impl JitProgram {
                     "taut_no_cow_exit" => Some(perceus::taut_no_cow_exit as *const u8),
                     "taut_cow_count" => Some(perceus::taut_cow_count as *const u8),
                     "taut_reset_cow_count" => Some(perceus::taut_reset_cow_count as *const u8),
+                    "taut_text_cmp" => Some(perceus::taut_text_cmp as *const u8),
                     "taut_alloc_scope_prepare" => Some(taut_alloc_scope_prepare as *const u8),
                     "taut_alloc_scope_commit" => Some(taut_alloc_scope_commit as *const u8),
                     "taut_alloc_scope_enter" => Some(taut_alloc_scope_enter as *const u8),
@@ -1813,6 +1815,7 @@ pub(super) fn declare_runtime_funcs(module: &mut JITModule) -> Result<RtFuncs, S
         rc_get_len: declare_sig(module, "taut_rc_get_len", 1, true)?,
         text_new: declare_sig(module, "taut_text_new", 2, true)?,
         text_eq: declare_sig(module, "taut_text_eq", 2, true)?,
+        text_cmp: declare_sig(module, "taut_text_cmp", 2, true)?,
         str_concat: declare_sig(module, "taut_str_concat", 2, true)?,
         list_push: declare_sig(module, "taut_list_push", 2, true)?,
         list_filled: declare_sig(module, "taut_list_filled", 3, true)?,

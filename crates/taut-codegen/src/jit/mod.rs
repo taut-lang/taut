@@ -63,6 +63,7 @@ struct RtFuncs {
     rc_get_len: FuncId,
     text_new: FuncId,
     text_eq: FuncId,
+    text_cmp: FuncId,
     str_concat: FuncId,
     list_push: FuncId,
     list_filled: FuncId,

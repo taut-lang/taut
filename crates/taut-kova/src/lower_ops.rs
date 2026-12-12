@@ -3,7 +3,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
-use taut_mir::{MirFunction, MirInst, MirVal};
+use taut_mir::{MirFunction, MirInst, MirType, MirVal};
 
 use super::lower::KirEmitOptions;
 use super::ssa_opt::{emit_mem_load_kir, emit_mem_store_kir};
@@ -338,6 +338,83 @@ pub(crate) fn emit_scalar_or_mem_inst(
                     let _ = writeln!(ctx.body_out, "    {} = const.i64 0", zero);
                     let pred = if op == "Eq" { "ne" } else { "eq" };
                     let _ = writeln!(ctx.body_out, "    {} = icmp.{}.i1 {}, {}", dreg, pred, eq_v, zero);
+                    ctx.emitted_tys.insert(*dst, KirScalar::I1);
+                }
+                "Lt" | "Le" | "Gt" | "Ge"
+                    if ctx.uses_taut_rt
+                        && (ctx.f.val_types.get(lhs) == Some(&MirType::Text)
+                            || ctx.f.val_types.get(rhs) == Some(&MirType::Text)
+                            || ctx
+                                .val_ty_names
+                                .get(lhs)
+                                .is_some_and(|t| matches!(t.as_str(), "Text" | "String"))
+                            || ctx
+                                .val_ty_names
+                                .get(rhs)
+                                .is_some_and(|t| matches!(t.as_str(), "Text" | "String"))
+                            || (ctx.emitted_tys.get(lhs) == Some(&KirScalar::Ptr)
+                                && ctx.emitted_tys.get(rhs) == Some(&KirScalar::Ptr)
+                                && !ctx.val_ty_names.get(lhs).is_some_and(|t| {
+                                    matches!(strip_type_generics(t).as_str(), "Ptr" | "MutPtr" | "CStr")
+                                })
+                                && !ctx.val_ty_names.get(rhs).is_some_and(|t| {
+                                    matches!(strip_type_generics(t).as_str(), "Ptr" | "MutPtr" | "CStr")
+                                }))) =>
+                {
+                    let known_text = ctx.f.val_types.get(lhs) == Some(&MirType::Text)
+                        || ctx.f.val_types.get(rhs) == Some(&MirType::Text)
+                        || ctx
+                            .val_ty_names
+                            .get(lhs)
+                            .is_some_and(|t| matches!(t.as_str(), "Text" | "String"))
+                        || ctx
+                            .val_ty_names
+                            .get(rhs)
+                            .is_some_and(|t| matches!(t.as_str(), "Text" | "String"));
+                    let helper = if known_text {
+                        "kova_taut_text_cmp"
+                    } else {
+                        "kova_taut_ptr_cmp"
+                    };
+                    ctx.extern_decls.insert(
+                        helper.to_string(),
+                        format!("extern fn @{}(ptr<as0>, ptr<as0>) -> (i64) cc(c)", helper),
+                    );
+                    let lco = coerce_reg(
+                        ctx.body_out,
+                        ctx.next_tmp,
+                        ctx.used_bcast,
+                        lreg,
+                        ctx.emitted_tys.get(lhs).copied().unwrap_or(KirScalar::Ptr),
+                        KirScalar::Ptr,
+                    );
+                    let rco = coerce_reg(
+                        ctx.body_out,
+                        ctx.next_tmp,
+                        ctx.used_bcast,
+                        rreg,
+                        ctx.emitted_tys.get(rhs).copied().unwrap_or(KirScalar::Ptr),
+                        KirScalar::Ptr,
+                    );
+                    let cmp_v = (ctx.next_tmp)("tcmp");
+                    let zero = (ctx.next_tmp)("tz");
+                    let _ = writeln!(
+                        ctx.body_out,
+                        "    {} = call.readonly.i64 @{}({}, {})",
+                        cmp_v, helper, lco, rco
+                    );
+                    let _ = writeln!(ctx.body_out, "    {} = const.i64 0", zero);
+                    let pred = match op.as_str() {
+                        "Lt" => "slt",
+                        "Le" => "sle",
+                        "Gt" => "sgt",
+                        _ => "sge",
+                    };
+                    let _ = writeln!(
+                        ctx.body_out,
+                        "    {} = icmp.{}.i1 {}, {}",
+                        dreg, pred, cmp_v, zero
+                    );
                     ctx.emitted_tys.insert(*dst, KirScalar::I1);
                 }
                 "Eq" | "Ne" | "Lt" | "Le" | "Gt" | "Ge" | "ULt" | "ULe" | "UGt" | "UGe" => {

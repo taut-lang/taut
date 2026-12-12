@@ -340,9 +340,10 @@ impl<'a> LlvmFnGen<'a> {
         dst_tbaa: &str,
     ) {
         if fpod.has_padding {
+            let elem_align = 1usize << fpod.elem_bytes.trailing_zeros().min(3);
             self.code.push_str(&format!(
-                "  store [{} x i8] zeroinitializer, ptr {}, align 8\n",
-                fpod.elem_bytes, packed_ptr
+                "  store [{} x i8] zeroinitializer, ptr {}, align {}\n",
+                fpod.elem_bytes, packed_ptr, elem_align
             ));
         }
         for (fi, fl) in fpod.fields.iter().enumerate() {
@@ -643,7 +644,18 @@ impl<'a> LlvmFnGen<'a> {
         let nfields = layout.fields.len();
         match &expr.kind {
             ExprKind::RecordLit { fields, .. } => {
-                // Zero-initialize any omitted fields defensively, then write provided fields
+                // Zero-initialize any omitted fields defensively, then write provided fields.
+                // When the record holds RC fields (e.g. stack-promoted mutable unique records),
+                // track already-evaluated owned RC field values in `temp_rc_scopes` so an early
+                // return / `?` / `break` inside a later field expression releases them cleanly!
+                let track_rc_fields = layout.rc_mask != 0;
+                let tscope = if track_rc_fields {
+                    let idx = self.temp_rc_scopes.len();
+                    self.temp_rc_scopes.push(Vec::new());
+                    Some(idx)
+                } else {
+                    None
+                };
                 let mut written = vec![false; nfields];
                 for (fname, fexpr) in fields {
                     if let Some((idx, fl)) = layout
@@ -656,13 +668,22 @@ impl<'a> LlvmFnGen<'a> {
                         let fv = if field_is_rc {
                             let v = self.lower_expr_owned(fexpr, Some(&fl.ty))?;
                             if self.terminated {
+                                if track_rc_fields {
+                                    self.temp_rc_scopes.pop();
+                                }
                                 return Ok(());
+                            }
+                            if let Some(ts) = tscope {
+                                self.temp_rc_scopes[ts].push(v.clone());
                             }
                             v
                         } else {
                             let mut temps = Vec::new();
                             let v = self.lower_expr_borrowed_expected(fexpr, Some(&fl.ty), &mut temps)?;
                             if self.terminated {
+                                if track_rc_fields {
+                                    self.temp_rc_scopes.pop();
+                                }
                                 return Ok(());
                             }
                             self.flush_temps(&temps);
@@ -675,6 +696,9 @@ impl<'a> LlvmFnGen<'a> {
                         ));
                         written[idx] = true;
                     }
+                }
+                if track_rc_fields {
+                    self.temp_rc_scopes.pop();
                 }
                 for (idx, w) in written.into_iter().enumerate() {
                     if !w {

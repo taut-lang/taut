@@ -699,7 +699,7 @@ impl<'a> LlvmFnGen<'a> {
                         if *is_mut
                             && (name.starts_with("__io_val_") || name.starts_with("__rmw_val_"))
                             && let Some(moved) =
-                                self.try_lower_inout_move_out_place(name, value, &blk.stmts)?
+                                self.try_lower_inout_move_out_place(name, value, &blk.stmts, stmt_idx)?
                         {
                             moved
                         } else {
@@ -1578,28 +1578,8 @@ impl<'a> LlvmFnGen<'a> {
         name: &str,
         value: &Expr,
         blk_stmts: &[Stmt],
+        stmt_idx: usize,
     ) -> Result<Option<String>, String> {
-        if name.starts_with("__io_val_") {
-            let mut io_vals: Vec<&Expr> = Vec::new();
-            for st in blk_stmts {
-                if let Stmt::Let { name: n, value: v, .. } = st
-                    && n.starts_with("__io_val_")
-                {
-                    io_vals.push(v);
-                }
-            }
-            if io_vals.len() > 1 {
-                let mut seen_fields = BTreeSet::new();
-                for iv in io_vals {
-                    let ExprKind::Field { field, .. } = &iv.kind else {
-                        return Ok(None);
-                    };
-                    if !seen_fields.insert(field.as_str()) {
-                        return Ok(None);
-                    }
-                }
-            }
-        }
         enum Step<'e> {
             Field(usize),
             Index(&'e Expr, NodeId),
@@ -1644,6 +1624,13 @@ impl<'a> LlvmFnGen<'a> {
                         || !self.var_ptrs.contains_key(root_name)
                         || self.stack_promoted_locals.contains(root_name)
                         || !self.var_types.get(root_name).is_some_and(|t| self.type_is_rc(t))
+                        || !taut_lower::inout_move_out_place_is_safe(
+                            name,
+                            value,
+                            root_name,
+                            blk_stmts,
+                            stmt_idx,
+                        )
                     {
                         return Ok(None);
                     }

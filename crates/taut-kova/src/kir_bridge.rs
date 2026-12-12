@@ -159,6 +159,8 @@ pub(crate) const ALL_KIR_BRIDGE_HELPERS: &[&str] = &[
     "kova_taut_int_to_text",
     "kova_taut_byte_to_text",
     "kova_taut_ptr_eq",
+    "kova_taut_text_cmp",
+    "kova_taut_ptr_cmp",
     "kova_taut_list_filled_i64",
     "kova_taut_list_filled_ptr",
     "kova_taut_push_i64",

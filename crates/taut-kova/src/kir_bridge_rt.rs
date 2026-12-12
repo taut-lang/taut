@@ -840,6 +840,82 @@ pub(crate) fn emit_one_rt_bridge_helper(
                  }\n",
             );
         }
+        "kova_taut_text_cmp" => {
+            decl(
+                extern_decls,
+                "taut_text_cmp",
+                "extern fn @taut_text_cmp(i64, i64) -> (i64) cc(c)",
+            );
+            out.push_str(
+                "\nfn @kova_taut_text_cmp(ptr<as0>, ptr<as0>) -> (i64) cc(c) {\n\
+                 entry(ptr<as0> %a, ptr<as0> %b):\n\
+                     %s = stack_slot.noescape.ptr<as0> 8, align 8\n\
+                     store %s, %a, align 8\n\
+                     %ua = load.i64 %s, align 8\n\
+                     store %s, %b, align 8\n\
+                     %ub = load.i64 %s, align 8\n\
+                     %r = call.i64 @taut_text_cmp(%ua, %ub)\n\
+                     ret %r\n\
+                 }\n",
+            );
+        }
+        "kova_taut_ptr_cmp" => {
+            decl(
+                extern_decls,
+                "taut_text_cmp",
+                "extern fn @taut_text_cmp(i64, i64) -> (i64) cc(c)",
+            );
+            out.push_str(
+                "\nfn @kova_taut_ptr_cmp(ptr<as0>, ptr<as0>) -> (i64) cc(c) {\n\
+                 entry(ptr<as0> %a, ptr<as0> %b):\n\
+                     %s = stack_slot.noescape.ptr<as0> 8, align 8\n\
+                     store %s, %a, align 8\n\
+                     %ua = load.i64 %s, align 8\n\
+                     store %s, %b, align 8\n\
+                     %ub = load.i64 %s, align 8\n\
+                     %same = icmp.eq.i1 %ua, %ub\n\
+                     br %same, ret0(), chk_ptr()\n\
+                 ret0():\n\
+                     %z = const.i64 0\n\
+                     ret %z\n\
+                 retm1():\n\
+                     %m1 = const.i64 -1\n\
+                     ret %m1\n\
+                 ret1():\n\
+                     %p1 = const.i64 1\n\
+                     ret %p1\n\
+                 cmp_addr():\n\
+                     %lt = icmp.slt.i1 %ua, %ub\n\
+                     br %lt, retm1(), ret1()\n\
+                 chk_ptr():\n\
+                     %minp = const.i64 65536\n\
+                     %la = icmp.ult.i1 %ua, %minp\n\
+                     %lb = icmp.ult.i1 %ub, %minp\n\
+                     %uo = or.i64 %ua, %ub\n\
+                     %c7 = const.i64 7\n\
+                     %al = and.i64 %uo, %c7\n\
+                     %z0 = const.i64 0\n\
+                     %unal = icmp.ne.i1 %al, %z0\n\
+                     %b1 = or.i1 %la, %lb\n\
+                     %bad = or.i1 %b1, %unal\n\
+                     br %bad, cmp_addr(), chk_tags()\n\
+                 chk_tags():\n\
+                     %c8 = const.i64 8\n\
+                     %ta_p = ptr_add.ptr<as0> %a, %c8\n\
+                     %tb_p = ptr_add.ptr<as0> %b, %c8\n\
+                     %ta = load.i64 %ta_p, align 8\n\
+                     %tb = load.i64 %tb_p, align 8\n\
+                     %c5 = const.i64 5\n\
+                     %e5a = icmp.eq.i1 %ta, %c5\n\
+                     %e5b = icmp.eq.i1 %tb, %c5\n\
+                     %both5 = and.i1 %e5a, %e5b\n\
+                     br %both5, cmp_txt(), cmp_addr()\n\
+                 cmp_txt():\n\
+                     %r = call.i64 @taut_text_cmp(%ua, %ub)\n\
+                     ret %r\n\
+                 }\n",
+            );
+        }
         "kova_taut_list_filled_i64" => {
             decl(
                 extern_decls,

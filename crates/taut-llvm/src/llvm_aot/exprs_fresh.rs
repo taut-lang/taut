@@ -531,7 +531,7 @@ impl<'a> LlvmFnGen<'a> {
                         return Ok("0".into());
                     }
                     self.code.push_str(&format!(
-                        "  call void @__tn_list_set_prim_unchecked(i64 {}, i64 {}, i64 {})\n",
+                        "  call void @__tn_slot_set_prim(i64 {}, i64 {}, i64 {})\n",
                         obj, idx, ev
                     ));
                 }
@@ -789,6 +789,27 @@ impl<'a> LlvmFnGen<'a> {
                     self.code.push_str(&format!(
                         "  {} = icmp eq i64 {}, 0\n  {} = zext i1 {} to i64\n",
                         c, eq, res, c
+                    ));
+                    return Ok(res);
+                }
+                if tcmp && matches!(op, BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge) {
+                    let cmp = self.fresh_tmp();
+                    self.code.push_str(&format!(
+                        "  {} = call i64 @taut_text_cmp(i64 {}, i64 {})\n",
+                        cmp, l, r
+                    ));
+                    self.flush_temps(&temps);
+                    let pred = match op {
+                        BinOp::Lt => "slt",
+                        BinOp::Le => "sle",
+                        BinOp::Gt => "sgt",
+                        _ => "sge",
+                    };
+                    let c = self.fresh_tmp();
+                    let res = self.fresh_tmp();
+                    self.code.push_str(&format!(
+                        "  {} = icmp {} i64 {}, 0\n  {} = zext i1 {} to i64\n",
+                        c, pred, cmp, res, c
                     ));
                     return Ok(res);
                 }
