@@ -366,7 +366,8 @@ impl CheckerCtx {
                     if matches!(field.as_str(), "len" | "byte_len" | "is_empty")
                         && args.is_empty()
                         && (expr_simple_path(target).is_some()
-                            || matches!(&target.kind, ExprKind::List(_) | ExprKind::Str(_)))
+                            || matches!(&target.kind, ExprKind::List(_) | ExprKind::Str(_))
+                            || self.bytes_expr_smt_encodable(target))
                     {
                         return true;
                     }
@@ -379,7 +380,7 @@ impl CheckerCtx {
                             | "read_u64_le"
                             | "read_u64_be"
                     ) && args.len() == 1
-                        && expr_simple_path(target).is_some()
+                        && self.bytes_expr_smt_encodable(target)
                         && self.expr_smt_encodable(&args[0].value)
                     {
                         return true;
@@ -438,9 +439,10 @@ impl CheckerCtx {
                 let ExprKind::Ident(fname) = &callee.kind else {
                     return false;
                 };
-                if fname == "len"
+                if (fname == "len" || fname == "bytes_len")
                     && args.len() == 1
-                    && expr_simple_path(&args[0].value).is_some()
+                    && (expr_simple_path(&args[0].value).is_some()
+                        || self.bytes_expr_smt_encodable(&args[0].value))
                 {
                     return true;
                 }

@@ -42,12 +42,13 @@ pub(crate) fn sanitize_lean_ident_raw(s: &str) -> String {
 pub(crate) fn sanitize_lean_ident(s: &str) -> String {
     let out = sanitize_lean_ident_raw(s);
     match out.as_str() {
-        "sorry" | "admit" | "axiom" | "unsafe" | "implemented_by" | "extern" | "native_decide" => {
+        "sorry" | "admit" | "axiom" | "unsafe" | "implemented_by" | "extern" | "native_decide"
+        | "rec" => {
             format!("{}_taut", out)
         }
         "def" | "theorem" | "lemma" | "abbrev" | "opaque" | "constant" | "structure"
         | "inductive" | "coinductive" | "class" | "instance" | "example" | "mutual" | "where"
-        | "extends" | "deriving" | "extending" | "rec" | "import" | "export" | "open"
+        | "extends" | "deriving" | "extending" | "import" | "export" | "open"
         | "namespace" | "section" | "end" | "prelude" | "module" | "public" | "private"
         | "protected" | "noncomputable" | "partial" | "local" | "scoped" | "meta" | "expose"
         | "variable" | "variables" | "universe" | "universes" | "attribute" | "renaming"
@@ -132,9 +133,24 @@ fn collect_expr_type_refs(expr: &Expr, out: &mut BTreeSet<String>) {
                 collect_expr_type_refs(v, out);
             }
         }
-        ExprKind::Cast { expr: inner, ty } => {
+        ExprKind::Cast { expr: inner, ty } | ExprKind::TryCast { expr: inner, ty } => {
             collect_type_named_refs(ty, out);
             collect_expr_type_refs(inner, out);
+        }
+        ExprKind::GenericInst {
+            expr: inner,
+            type_args,
+        } => {
+            for ta in type_args {
+                collect_type_named_refs(ta, out);
+            }
+            collect_expr_type_refs(inner, out);
+        }
+        ExprKind::Ident(name) => {
+            let short = name.rsplit('.').next().unwrap_or(name.as_str());
+            if short.chars().next().is_some_and(|c| c.is_ascii_uppercase()) {
+                out.insert(short.to_string());
+            }
         }
         ExprKind::Binary { left, right, .. } => {
             collect_expr_type_refs(left, out);
@@ -150,7 +166,13 @@ fn collect_expr_type_refs(expr: &Expr, out: &mut BTreeSet<String>) {
                 collect_expr_type_refs(&a.value, out);
             }
         }
-        ExprKind::Field { target, .. } | ExprKind::TupleIndex { target, .. } => {
+        ExprKind::Field { target, field } => {
+            if field.chars().next().is_some_and(|c| c.is_ascii_uppercase()) {
+                out.insert(field.clone());
+            }
+            collect_expr_type_refs(target, out);
+        }
+        ExprKind::TupleIndex { target, .. } => {
             collect_expr_type_refs(target, out);
         }
         ExprKind::Index { target, index } => {
@@ -177,6 +199,9 @@ fn collect_expr_type_refs(expr: &Expr, out: &mut BTreeSet<String>) {
         ExprKind::Match { scrutinee, arms } => {
             collect_expr_type_refs(scrutinee, out);
             for a in arms {
+                for pat in &a.patterns {
+                    collect_pattern_type_refs(pat, out);
+                }
                 if let Some(g) = &a.guard {
                     collect_expr_type_refs(g, out);
                 }
@@ -215,6 +240,40 @@ fn collect_expr_type_refs(expr: &Expr, out: &mut BTreeSet<String>) {
             }
             collect_expr_type_refs(body, out);
         }
+        _ => {}
+    }
+}
+
+fn collect_pattern_type_refs(pat: &Pattern, out: &mut BTreeSet<String>) {
+    match pat {
+        Pattern::Record { name, fields, .. } => {
+            let short = name.rsplit('.').next().unwrap_or(name.as_str());
+            out.insert(short.to_string());
+            for (_, p) in fields {
+                collect_pattern_type_refs(p, out);
+            }
+        }
+        Pattern::Variant { name, .. } => {
+            if let Some((prefix, _)) = name.rsplit_once('.') {
+                let short = prefix.rsplit('.').next().unwrap_or(prefix);
+                out.insert(short.to_string());
+            }
+        }
+        Pattern::VariantMulti { name, patterns, .. } => {
+            if let Some((prefix, _)) = name.rsplit_once('.') {
+                let short = prefix.rsplit('.').next().unwrap_or(prefix);
+                out.insert(short.to_string());
+            }
+            for p in patterns {
+                collect_pattern_type_refs(p, out);
+            }
+        }
+        Pattern::Tuple(ps, _) => {
+            for p in ps {
+                collect_pattern_type_refs(p, out);
+            }
+        }
+        Pattern::Bind { pat: inner, .. } => collect_pattern_type_refs(inner, out),
         _ => {}
     }
 }
@@ -304,6 +363,10 @@ pub(super) fn collect_referenced_type_closure(
             }
             Item::Const(c) if !is_imported_std_fid(c.span.file_id) => {
                 collect_type_named_refs(&c.ty, &mut needed);
+                collect_expr_type_refs(&c.value, &mut needed);
+            }
+            Item::Impl(imp) if !is_imported_std_fid(imp.span.file_id) => {
+                collect_type_named_refs(&imp.target_ty, &mut needed);
             }
             _ => {}
         }

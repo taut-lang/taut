@@ -1,0 +1,54 @@
+// Pure-Taut Target-Neutral M:N Scheduler Helper Wrappers (Phase 10).
+// Replaces C11 scheduler wrapper exports in `taut_sync.c`:
+//   - `taut_sched_enter_blocking_ret`, `taut_sched_exit_blocking_ret`
+//   - `taut_sched_spawn`, `taut_sched_spawn_async`
+//   - `taut_sched_block_on_pending_async`, `taut_sched_yield`
+
+import std.ffi
+import std.mem
+
+@mem.no_heap
+@ffi.export("taut_sched_enter_blocking_ret")
+pub fn rt_sched_enter_blocking_ret() Int {
+    unsafe { taut_sched_enter_blocking() }
+    0
+}
+
+@mem.no_heap
+@ffi.export("taut_sched_exit_blocking_ret")
+pub fn rt_sched_exit_blocking_ret() Int {
+    unsafe { taut_sched_exit_blocking() }
+    0
+}
+
+@mem.no_heap
+@ffi.export("taut_sched_spawn")
+pub fn rt_sched_spawn(closure_ptr Int) Int {
+    if closure_ptr == 0 { return 0 }
+    unsafe { taut_sched_spawn_owned(taut_rc_inc(closure_ptr)) }
+}
+
+@mem.no_heap
+@ffi.export("taut_sched_spawn_async")
+pub fn rt_sched_spawn_async(frame_ptr Int) Int {
+    if frame_ptr == 0 { return 0 }
+    unsafe { taut_sched_spawn_async_owned(taut_rc_inc(frame_ptr)) }
+}
+
+@mem.no_heap
+@ffi.export("taut_sched_block_on_pending_async")
+pub fn rt_sched_block_on_pending_async(frame Int) Int {
+    let h = unsafe { taut_sched_spawn_async_owned(frame) }
+    if h == 0 {
+        unsafe { taut_rc_dec(frame) }
+        return 0
+    }
+    unsafe { taut_sched_join(h) }
+}
+
+@mem.no_heap
+@ffi.export("taut_sched_yield")
+pub fn rt_sched_yield() Int {
+    unsafe { taut_sched_preempt_point() }
+    0
+}

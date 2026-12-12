@@ -2,6 +2,13 @@
  * Shared bit-for-bit between Cranelift JIT (`taut-rt`) and Native LLVM AOT (`taut-llvm`).
  * Pure transport ONLY — zero JSON, zero vendor/LLM protocol logic. */
 
+static inline const char* taut_http_text_cstr(int64_t s) {
+    if (s == 0) return "";
+    TautObj* hdr = (TautObj*)(uintptr_t)s;
+    if (hdr->len <= 0) return "";
+    return (const char*)hdr->fields;
+}
+
 static char* taut_http_cstr_copy(int64_t s) {
     if (s == 0) {
         char* empty = (char*)malloc(1);
@@ -148,11 +155,14 @@ static void* taut_http_thread(void* arg) {
         size_t l = nl ? (size_t)(nl - p) : strlen(p);
         while (l > 0 && (p[l - 1] == '\r' || p[l - 1] == ' ')) l--;
         if (l > 0) {
-            char* h = (char*)malloc(l + 1);
-            memcpy(h, p, l);
-            h[l] = '\0';
-            if (strchr(h, ':')) slist = curl_slist_append(slist, h);
-            free(h);
+            char h_stack[256];
+            char* h = (l + 1 <= sizeof(h_stack)) ? h_stack : (char*)malloc(l + 1);
+            if (h) {
+                memcpy(h, p, l);
+                h[l] = '\0';
+                if (strchr(h, ':')) slist = curl_slist_append(slist, h);
+                if (h != h_stack) free(h);
+            }
         }
         if (!nl) break;
         p = nl + 1;
@@ -218,16 +228,16 @@ int64_t taut_sys_http_open(int64_t method, int64_t url, int64_t headers, int64_t
 }
 
 int64_t taut_sys_http_sse_open(int64_t url, int64_t bearer, int64_t body) {
-    char* b = taut_http_cstr_copy(bearer);
-    size_t bl = b ? strlen(b) : 0;
+    const char* b = taut_http_text_cstr(bearer);
+    size_t bl = strlen(b);
     size_t hl = bl + 128;
-    char* h = (char*)malloc(hl);
+    char h_stack[512];
+    char* h = (hl <= sizeof(h_stack)) ? h_stack : (char*)malloc(hl);
     if (bl > 0) snprintf(h, hl, "Content-Type: application/json\nAccept: text/event-stream\nAuthorization: Bearer %s\n", b);
     else snprintf(h, hl, "Content-Type: application/json\nAccept: text/event-stream\n");
-    free(b);
     int64_t m = taut_text_new((int64_t)(uintptr_t)"POST", 4);
     int64_t hs = taut_text_new((int64_t)(uintptr_t)h, (int64_t)strlen(h));
-    free(h);
+    if (h != h_stack) free(h);
     int64_t res = taut_sys_http_open(m, url, hs, body);
     taut_rc_dec(m);
     taut_rc_dec(hs);
@@ -314,25 +324,24 @@ typedef struct {
 int64_t taut_sys_http_open(int64_t method, int64_t url, int64_t headers, int64_t body) {
     TautWinHttpStream* st = (TautWinHttpStream*)calloc(1, sizeof(TautWinHttpStream));
     if (!st) return 0;
-    char* m = taut_http_cstr_copy(method);
-    char* u = taut_http_cstr_copy(url);
-    char* h = taut_http_cstr_copy(headers);
-    size_t cmd_cap = strlen(u) + (h ? strlen(h) : 0) + 512;
+    const char* m = taut_http_text_cstr(method);
+    const char* u = taut_http_text_cstr(url);
+    const char* h = taut_http_text_cstr(headers);
+    size_t cmd_cap = strlen(u) + strlen(h) + 512;
     char* cmd = (char*)malloc(cmd_cap);
     if (!cmd) {
-        free(m); free(u); free(h);
         st->err = taut_http_dup_cstr("out of memory");
         st->eof = 1;
         return (int64_t)(uintptr_t)st;
     }
 #if defined(_WIN32)
-    size_t pos = (size_t)snprintf(cmd, cmd_cap, "curl.exe -sS -N -L --max-time 300 -X \"%s\"", (m && m[0]) ? m : "POST");
+    size_t pos = (size_t)snprintf(cmd, cmd_cap, "curl.exe -sS -N -L --max-time 300 -X \"%s\"", m[0] ? m : "POST");
 #else
-    size_t pos = (size_t)snprintf(cmd, cmd_cap, "curl -sS -N -L --max-time 300 -X \"%s\"", (m && m[0]) ? m : "POST");
+    size_t pos = (size_t)snprintf(cmd, cmd_cap, "curl -sS -N -L --max-time 300 -X \"%s\"", m[0] ? m : "POST");
 #endif
-    char* p = h;
+    const char* p = h;
     while (p && *p) {
-        char* nl = strchr(p, '\n');
+        const char* nl = strchr(p, '\n');
         size_t l = nl ? (size_t)(nl - p) : strlen(p);
         while (l > 0 && (p[l - 1] == '\r' || p[l - 1] == ' ')) l--;
         if (l > 0 && memchr(p, ':', l) && pos + l + 16 < cmd_cap) {
@@ -389,21 +398,21 @@ int64_t taut_sys_http_open(int64_t method, int64_t url, int64_t headers, int64_t
         st->eof = 1;
     }
 #endif
-    free(cmd); free(m); free(u); free(h);
+    free(cmd);
     return (int64_t)(uintptr_t)st;
 }
 
 int64_t taut_sys_http_sse_open(int64_t url, int64_t bearer, int64_t body) {
-    char* b = taut_http_cstr_copy(bearer);
-    size_t bl = b ? strlen(b) : 0;
+    const char* b = taut_http_text_cstr(bearer);
+    size_t bl = strlen(b);
     size_t hl = bl + 128;
-    char* h = (char*)malloc(hl);
+    char h_stack[512];
+    char* h = (hl <= sizeof(h_stack)) ? h_stack : (char*)malloc(hl);
     if (bl > 0) snprintf(h, hl, "Content-Type: application/json\nAccept: text/event-stream\nAuthorization: Bearer %s\n", b);
     else snprintf(h, hl, "Content-Type: application/json\nAccept: text/event-stream\n");
-    free(b);
     int64_t m = taut_text_new((int64_t)(uintptr_t)"POST", 4);
     int64_t hs = taut_text_new((int64_t)(uintptr_t)h, (int64_t)strlen(h));
-    free(h);
+    if (h != h_stack) free(h);
     int64_t res = taut_sys_http_open(m, url, hs, body);
     taut_rc_dec(m);
     taut_rc_dec(hs);

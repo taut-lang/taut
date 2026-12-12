@@ -24,6 +24,9 @@ pub attr induct()
 @builtin_attr("verify.trigger")
 pub attr trigger(...args Any)
 
+@builtin_attr("verify.lean")
+pub attr lean(...args Any)
+
 comptime fn _verify_has_key(keys List[Text], target Text) Bool {
     for k in keys {
         if k == target { return true }

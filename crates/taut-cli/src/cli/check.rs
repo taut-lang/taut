@@ -122,7 +122,23 @@ pub(crate) fn cmd_check(args: &[String]) -> ExitCode {
         return if all_ok { ExitCode::SUCCESS } else { ExitCode::from(1) };
     }
     let Some(file) = files.first().copied() else {
-        eprintln!("usage: taut check <file.taut|pkg_dir>... [--tests] [--workspace] [--json] [--profile-proofs] [--profile-compile] [--verbose-std] [--format text|json|sarif] [--emit-proofs <dir>] [--export-lean4 <dir>] [--emit-repro-test <out.taut>]");
+        if Path::new("taut.toml").is_file() {
+            if let Ok(members) = taut_pkg::resolve_workspace_member_dirs(Path::new(".")) {
+                let mut all_ok = true;
+                for m in &members {
+                    let mut m_args = vec![m.to_string_lossy().to_string()];
+                    m_args.extend(args.iter().cloned());
+                    if cmd_check(&m_args) != ExitCode::SUCCESS {
+                        all_ok = false;
+                    }
+                }
+                return if all_ok { ExitCode::SUCCESS } else { ExitCode::from(1) };
+            }
+            let mut cur_args = vec![".".to_string()];
+            cur_args.extend(args.iter().cloned());
+            return cmd_check(&cur_args);
+        }
+        eprintln!("usage: taut check [file.taut|pkg_dir]... [--tests] [--workspace] [--json] [--profile-proofs] [--profile-compile] [--verbose-std] [--format text|json|sarif] [--emit-proofs <dir>] [--export-lean4 <dir>] [--emit-repro-test <out.taut>]");
         return ExitCode::from(2);
     };
 
@@ -270,13 +286,23 @@ pub(crate) fn cmd_check(args: &[String]) -> ExitCode {
         .iter()
         .filter(|p| p.tier == ProofTier::L0Fast)
         .count();
+    let lean4_count = report
+        .proofs
+        .iter()
+        .filter(|p| p.obligation.starts_with("Lean4 certified"))
+        .count();
     let l1_count = report
         .proofs
         .iter()
-        .filter(|p| p.tier == ProofTier::L1Smt)
+        .filter(|p| p.tier == ProofTier::L1Smt && !p.obligation.starts_with("Lean4 certified"))
         .count();
 
     if report.ok {
+        let lean_suffix = if lean4_count > 0 {
+            format!(", {} Lean4", lean4_count)
+        } else {
+            String::new()
+        };
         let mir_suffix = match &mir_summary {
             Some(ms) => format!(
                 ", mir_cfg={} proved/{} ast_fallback ({:.1}% MIR)",
@@ -287,10 +313,11 @@ pub(crate) fn cmd_check(args: &[String]) -> ExitCode {
             None => String::new(),
         };
         println!(
-            "PASS  {}  (proofs: {} L0-fast, {} L1-Z3, {:.1}ms, cache={}{})",
+            "PASS  {}  (proofs: {} L0-fast, {} L1-Z3{}, {:.1}ms, cache={}{})",
             file,
             l0_count,
             l1_count,
+            lean_suffix,
             elapsed_ms,
             if disk_cache_hit { "HIT" } else { "MISS" },
             mir_suffix

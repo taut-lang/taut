@@ -1,7 +1,10 @@
-// Pure-Taut Zero-Heap Scalar Print Core (D-43, Phase 6).
-// Replaces `taut_rt_print_int`, `taut_rt_print_bool`, `taut_rt_print_int_part`,
-// and `taut_rt_print_bool_part` in `crates/taut-rt-src/c/taut_aot_core.c`
-// using C89 `puts` / `putchar` / `fflush(NULL)` (sharing `FILE* stdout` across all OSes).
+// Pure-Taut Zero-Heap Print & Trap Core (D-43 Phase 6 / Phase 9).
+// Replaces 100% of print & trap C-ABI exports in `crates/taut-rt-src/c/taut_aot_core.c`:
+//   - `taut_rt_print_{int,bool,float,text}` & `taut_rt_print_{int,bool,float,text}_part`
+//   - `taut_rt_panic`, `taut_rt_assert_fail`, `taut_rt_overflow_trap`, `taut_tg_host_unsupported`
+// Uses C89 `puts`/`putchar`/`fflush(NULL)` for portable `stdout`, and thin ABI leaf hooks
+// (`taut_rt_stderr_write_abi`, `taut_rt_trace_top_file_abi`, `taut_rt_trap_finish_abi`)
+// for portable `stderr` + optional `execinfo` backtrace.
 
 import std.ffi
 import std.mem
@@ -9,6 +12,12 @@ import std.mem
 extern "C" fn puts(s Ptr[UInt8]) Int32
 extern "C" fn putchar(ch Int32) Int32
 extern "C" fn fflush(fp MutPtr[UInt8]) Int32
+extern "C" fn memchr(s Ptr[UInt8], ch Int32, n USize) Ptr[UInt8]
+extern "C" fn taut_rt_stderr_abi(buf Ptr[UInt8], n Int, mode Int)
+
+// =========================================================================
+// 1. Zero-Heap Scalar & Text Stdout Print Exports (8 exports)
+// =========================================================================
 
 @mem.no_heap
 fn rt_print_int_into(out MutPtr[UInt8], v Int) Int {
@@ -101,4 +110,243 @@ pub fn rt_print_bool(v Int) Int {
 pub fn rt_print_bool_part(v Int) Int {
     var scratch = FmtScratch32 { w0 = 0, w1 = 0, w2 = 0, w3 = 0 }
     rt_print_bool_into(mut_ptr_of(scratch) as MutPtr[UInt8], v, false)
+}
+
+@mem.no_heap
+fn rt_print_float_into(out MutPtr[UInt8], bits Int, newline Bool) Int {
+    let n = rt_fmt_double_prec_buf(out, bits, 15)
+    unsafe {
+        if newline {
+            ptr_write(ptr_add(out, n), 0u8)
+            discard puts(out as Ptr[UInt8])
+            discard fflush(0 as MutPtr[UInt8])
+        } else {
+            ptr_write(ptr_add(out, n), 32u8) // ' '
+            var i = 0
+            while i <= n {
+                discard putchar(ptr_read(ptr_add(out as Ptr[UInt8], i)) as Int32)
+                i += 1
+            }
+        }
+    }
+    0
+}
+
+@ffi.export("taut_rt_print_float")
+pub fn rt_print_float(bits Int) Int {
+    var scratch = FmtScratch96 {
+        w0 = 0, w1 = 0, w2 = 0, w3 = 0, w4 = 0, w5 = 0,
+        w6 = 0, w7 = 0, w8 = 0, w9 = 0, w10 = 0, w11 = 0,
+    }
+    rt_print_float_into(mut_ptr_of(scratch) as MutPtr[UInt8], bits, true)
+}
+
+@ffi.export("taut_rt_print_float_part")
+pub fn rt_print_float_part(bits Int) Int {
+    var scratch = FmtScratch96 {
+        w0 = 0, w1 = 0, w2 = 0, w3 = 0, w4 = 0, w5 = 0,
+        w6 = 0, w7 = 0, w8 = 0, w9 = 0, w10 = 0, w11 = 0,
+    }
+    rt_print_float_into(mut_ptr_of(scratch) as MutPtr[UInt8], bits, false)
+}
+
+@mem.no_heap
+@ffi.export("taut_rt_print_text")
+pub fn rt_print_text(s Int) Int {
+    unsafe {
+        if s != 0 {
+            let n = rt_rd_i64(s + OFF_LEN)
+            if n > 0 {
+                let p = (s + OFF_FIELDS) as Ptr[UInt8]
+                // Fast path: guaranteed NUL-terminated Text with no embedded NUL uses single `puts`.
+                if (memchr(p, 0i32, n as USize) as Int) == 0 {
+                    discard puts(p)
+                    discard fflush(0 as MutPtr[UInt8])
+                    return 0
+                }
+                var i = 0
+                while i < n {
+                    discard putchar(ptr_read(ptr_add(p, i)) as Int32)
+                    i += 1
+                }
+            }
+        }
+        discard putchar(10i32)
+        discard fflush(0 as MutPtr[UInt8])
+    }
+    0
+}
+
+@mem.no_heap
+@ffi.export("taut_rt_print_text_part")
+pub fn rt_print_text_part(s Int) Int {
+    unsafe {
+        if s != 0 {
+            let n = rt_rd_i64(s + OFF_LEN)
+            if n > 0 {
+                let p = (s + OFF_FIELDS) as Ptr[UInt8]
+                var i = 0
+                while i < n {
+                    discard putchar(ptr_read(ptr_add(p, i)) as Int32)
+                    i += 1
+                }
+            }
+        }
+        discard putchar(32i32)
+    }
+    0
+}
+
+// =========================================================================
+// 2. Deterministic Runtime Trap & Diagnostics Exports (4 exports)
+// =========================================================================
+
+@inline
+@mem.no_heap
+fn rt_err_write_u64_le(buf MutPtr[UInt8], word Int, n Int) {
+    unsafe {
+        ptr_write(buf as MutPtr[Int], word)
+        taut_rt_stderr_abi(buf as Ptr[UInt8], n, -1)
+    }
+}
+
+@inline
+@mem.no_heap
+fn rt_err_write_cstr(p Ptr[UInt8]) {
+    if (p as Int) == 0 { return }
+    var n = 0
+    unsafe {
+        while ptr_read(ptr_add(p, n)) != 0u8 {
+            n += 1
+        }
+        if n > 0 {
+            taut_rt_stderr_abi(p, n, -1)
+        }
+    }
+}
+
+@inline
+@mem.no_heap
+fn rt_err_write_line_finish(buf MutPtr[UInt8], line Int, exit_code Int) {
+    let start = rt_fmt_int_back(buf, line)
+    unsafe {
+        ptr_write(ptr_add(buf, start - 1), 58u8) // ':'
+        ptr_write(ptr_add(buf, 24), 10u8)        // '\n'
+        taut_rt_stderr_abi(ptr_add(buf as Ptr[UInt8], start - 1), 26 - start, exit_code)
+    }
+}
+
+@mem.no_heap
+fn rt_trap_prefix_line(buf MutPtr[UInt8], plen Int, line Int) {
+    unsafe {
+        taut_rt_stderr_abi(buf as Ptr[UInt8], plen, -1)
+        // " at " = 0x20746120
+        rt_err_write_u64_le(buf, 0x20746120, 4)
+        // mode == -2 writes top trace file (or "<unknown>") to stderr
+        taut_rt_stderr_abi(0 as Ptr[UInt8], 0, -2)
+        rt_err_write_line_finish(buf, line, 1)
+    }
+}
+
+@mem.no_heap
+fn rt_panic_into(buf MutPtr[UInt8], msg_obj Int, file_ptr Int, line Int) Int {
+    unsafe {
+        // "TAUT PANIC: " (12 bytes) or "TAUT PANIC" (10 bytes)
+        ptr_write(buf as MutPtr[Int], 0x4E41502054554154)
+        ptr_write((buf as Int + 8) as MutPtr[Int], 0x203A4349)
+        if msg_obj != 0 {
+            taut_rt_stderr_abi(buf as Ptr[UInt8], 12, -1)
+            let n = rt_rd_i64(msg_obj + OFF_LEN)
+            if n > 0 {
+                taut_rt_stderr_abi((msg_obj + OFF_FIELDS) as Ptr[UInt8], n, -1)
+            }
+        } else {
+            taut_rt_stderr_abi(buf as Ptr[UInt8], 10, -1)
+        }
+        rt_err_write_u64_le(buf, 0x20746120, 4)
+        if file_ptr != 0 {
+            rt_err_write_cstr(file_ptr as Ptr[UInt8])
+        } else {
+            ptr_write(buf as MutPtr[Int], 0x6E776F6E6B6E753C)
+            ptr_write(ptr_add(buf, 8), 62u8)
+            taut_rt_stderr_abi(buf as Ptr[UInt8], 9, -1)
+        }
+        rt_err_write_line_finish(buf, line, 101)
+    }
+    0
+}
+
+@ffi.export("__pure_taut_rt_panic")
+pub fn rt_pure_panic(msg_obj Int, file_ptr Int, line Int) Int {
+    var scratch = FmtScratch32 { w0 = 0, w1 = 0, w2 = 0, w3 = 0 }
+    rt_panic_into(mut_ptr_of(scratch) as MutPtr[UInt8], msg_obj, file_ptr, line)
+}
+
+@ffi.export("__pure_taut_rt_assert_fail")
+pub fn rt_pure_assert_fail(line Int) {
+    // "TAUT ASSERTION FAILED" (21 bytes)
+    var scratch = FmtScratch32 {
+        w0 = 0x5353412054554154,
+        w1 = 0x46204E4F49545245,
+        w2 = 0x44454C4941,
+        w3 = 0,
+    }
+    rt_trap_prefix_line(mut_ptr_of(scratch) as MutPtr[UInt8], 21, line)
+}
+
+@ffi.export("__pure_taut_rt_overflow_trap")
+pub fn rt_pure_overflow_trap(line Int) {
+    // "TAUT INTEGER OVERFLOW TRAP" (26 bytes)
+    var scratch = FmtScratch32 {
+        w0 = 0x544E492054554154,
+        w1 = 0x45564F2052454745,
+        w2 = 0x525420574F4C4652,
+        w3 = 0x5041,
+    }
+    rt_trap_prefix_line(mut_ptr_of(scratch) as MutPtr[UInt8], 26, line)
+}
+
+@mem.no_heap
+fn rt_tg_host_unsupported_into(buf MutPtr[UInt8], op_name_obj Int) Int {
+    // "TAUT RUN" + "TIME ERR" + "OR: GPU " + "tensor p" + "rimitive"
+    rt_err_write_u64_le(buf, 0x4E55522054554154, 8)
+    rt_err_write_u64_le(buf, 0x52524520454D4954, 8)
+    rt_err_write_u64_le(buf, 0x20555047203A524F, 8)
+    rt_err_write_u64_le(buf, 0x7020726F736E6574, 8)
+    rt_err_write_u64_le(buf, 0x65766974696D6972, 8)
+    if op_name_obj != 0 {
+        let n = rt_rd_i64(op_name_obj + OFF_LEN)
+        if n > 0 {
+            // " `" (2)
+            rt_err_write_u64_le(buf, 0x6020, 2)
+            unsafe { taut_rt_stderr_abi((op_name_obj + OFF_FIELDS) as Ptr[UInt8], n, -1) }
+            // "`" (1)
+            rt_err_write_u64_le(buf, 0x60, 1)
+        }
+    }
+    // " has no equivalent CPU host implementation (execute on GPU via shader export/dispatch, not host fallback)\n"
+    rt_err_write_u64_le(buf, 0x206F6E2073616820, 8) // " has no "
+    rt_err_write_u64_le(buf, 0x656C617669757165, 8) // "equivale"
+    rt_err_write_u64_le(buf, 0x682055504320746E, 8) // "nt CPU h"
+    rt_err_write_u64_le(buf, 0x6C706D692074736F, 8) // "ost impl"
+    rt_err_write_u64_le(buf, 0x697461746E656D65, 8) // "ementati"
+    rt_err_write_u64_le(buf, 0x6365786528206E6F, 8) // "on (exec"
+    rt_err_write_u64_le(buf, 0x47206E6F20657475, 8) // "ute on G"
+    rt_err_write_u64_le(buf, 0x7320616976205550, 8) // "PU via s"
+    rt_err_write_u64_le(buf, 0x7865207265646168, 8) // "hader ex"
+    rt_err_write_u64_le(buf, 0x7369642F74726F70, 8) // "port/dis"
+    rt_err_write_u64_le(buf, 0x6E202C6863746170, 8) // "patch, n"
+    rt_err_write_u64_le(buf, 0x2074736F6820746F, 8) // "ot host "
+    rt_err_write_u64_le(buf, 0x6B6361626C6C6166, 8) // "fallback"
+    unsafe {
+        ptr_write(buf as MutPtr[Int], 0x0A29) // ")\n"
+        taut_rt_stderr_abi(buf as Ptr[UInt8], 2, 1)
+    }
+    0
+}
+
+@ffi.export("taut_tg_host_unsupported")
+pub fn rt_tg_host_unsupported(op_name_obj Int) Int {
+    var scratch = FmtScratch32 { w0 = 0, w1 = 0, w2 = 0, w3 = 0 }
+    rt_tg_host_unsupported_into(mut_ptr_of(scratch) as MutPtr[UInt8], op_name_obj)
 }

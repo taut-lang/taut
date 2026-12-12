@@ -106,6 +106,7 @@ pub pure fn rt_list_pad_bytes_for_tag(tag Int) Int
 // 2. Bytes, BytesSlice & Text Slicing / Endian Verified Kernels
 // =========================================================================
 
+@inline
 @mem.no_heap
 pub pure fn rt_bytes_words(n Int, extra Int) Int
     requires 0 <= extra && extra <= 8
@@ -116,6 +117,7 @@ pub pure fn rt_bytes_words(n Int, extra Int) Int
     if w < 1 { 1 } else { w }
 }
 
+@inline
 @mem.no_heap
 pub pure fn rt_next_bytes_cap(cap_bytes Int, min_needed Int) Int
     ensures 16 <= result
@@ -276,6 +278,7 @@ pub pure fn rt_next_list_cap(cur_cap Int, min_needed Int) Int
     if min_needed > 268435456 { min_needed } else { c }
 }
 
+@inline
 @mem.no_heap
 pub pure fn rt_checked_alloc_bytes(hdr_bytes Int, count Int, elem_bytes Int) Int
     ensures result == -1 || (hdr_bytes <= result && result <= 68719476736)
@@ -441,4 +444,120 @@ pub pure fn rt_ipv4_pack_be(o0 Int, o1 Int, o2 Int, o3 Int) Int
     ensures (result & 255) == o3
 {
     (o0 << 24) | (o1 << 16) | (o2 << 8) | o3
+}
+
+@mem.no_heap
+pub pure fn rt_net_port_valid(port Int) Bool
+    ensures result == (0 <= port && port <= 65535)
+{
+    0 <= port && port <= 65535
+}
+
+@mem.no_heap
+pub pure fn rt_net_swap_u16(v Int) Int
+    requires 0 <= v && v <= 65535
+    ensures 0 <= result && result <= 65535
+    ensures ((result >> 8) & 255) == (v & 255)
+    ensures (result & 255) == ((v >> 8) & 255)
+{
+    ((v & 255) << 8) | ((v >> 8) & 255)
+}
+
+@mem.no_heap
+pub pure fn rt_net_read_cap_clamp(max_bytes Int) Int
+    ensures 0 <= result && result <= 1048576
+{
+    if max_bytes <= 0 {
+        0
+    } else if max_bytes > 1048576 {
+        1048576
+    } else {
+        max_bytes
+    }
+}
+
+@mem.no_heap
+pub pure fn rt_bytes_push_fits(old_len Int, cap_bytes Int, add Int) Bool
+    requires 1 <= add && add <= 8
+    ensures result => (0 <= old_len && old_len + add <= cap_bytes)
+{
+    0 <= old_len && cap_bytes >= add && old_len <= cap_bytes - add
+}
+
+@mem.no_heap
+pub pure fn rt_fmt_len_clamp(n Int) Int
+    ensures 0 <= result && result <= 63
+{
+    if n < 0 { 0 } else if n > 63 { 63 } else { n }
+}
+
+@mem.no_heap
+pub pure fn rt_atomic_width_norm(width Int) Int
+    ensures result == 1 || result == 2 || result == 4 || result == 8
+{
+    if width == 1 || width == 2 || width == 4 { width } else { 8 }
+}
+
+@mem.no_heap
+pub pure fn rt_atomic_width_mask(width Int) Int
+    requires width == 1 || width == 2 || width == 4 || width == 8
+    ensures (width == 1 => result == 255)
+    ensures (width == 2 => result == 65535)
+    ensures (width == 4 => result == 4294967295)
+    ensures (width == 8 => result == -1)
+{
+    if width == 1 {
+        255
+    } else if width == 2 {
+        65535
+    } else if width == 4 {
+        4294967295
+    } else {
+        -1
+    }
+}
+
+@mem.no_heap
+pub pure fn rt_posix_wait_code_byte(st Int) Int
+    ensures 0 <= result && result <= 255
+{
+    (st >> 8) & 255
+}
+
+@mem.no_heap
+pub pure fn rt_posix_wait_exit_code(low7 Int, code_byte Int) Int
+    requires 0 <= code_byte && code_byte <= 255
+    ensures -1 <= result && result <= 255
+{
+    if low7 == 0 { code_byte } else { -1 }
+}
+
+@mem.no_heap
+pub pure fn rt_udp_recv_cap_clamp(max_bytes Int) Int
+    ensures 0 <= result && result <= 65536
+{
+    if max_bytes <= 0 {
+        0
+    } else if max_bytes > 65536 {
+        65536
+    } else {
+        max_bytes
+    }
+}
+
+@mem.no_heap
+pub pure fn rt_dns_list_cap(count Int) Int
+    requires 0 <= count && count <= 64
+    ensures 1 <= result && result <= 64
+    ensures count <= result
+{
+    if count < 1 { 1 } else { count }
+}
+
+@mem.no_heap
+pub pure fn rt_exec_wrap_use_heap(clen Int) Bool
+    requires 0 <= clen && clen <= 1073741824
+    ensures result == (clen + 6 > 256)
+{
+    clen + 6 > 256
 }

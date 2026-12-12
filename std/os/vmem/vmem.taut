@@ -1,0 +1,583 @@
+// Taut Standard Library — Pure-Taut Cross-OS Virtual Memory & W^X Code Memory PAL (`std.os.vmem`).
+//
+// Zero intermediate C files: binds directly to macOS (`libSystem.B.dylib`), Linux (`libc.so.6`),
+// and Windows (`kernel32.dll`) via `@target(os = ..., arch = ...)`.
+//
+// Provides two compile-time linear-typestate (`E0821`) primitives shared by Kova JIT & WasmVM:
+//   1. `linear record WritableCodeMem` -> `seal_exec(self)` -> `linear record ExecCodeMem` -> `release(self)`
+//      Enforces W^X (Write XOR Execute) and leak-free unmapping statically at compile time.
+//   2. `linear record VirtualRegion` (`reserve` -> `commit` / `protect` -> `release`)
+//      Provides guard-page virtual address-space reservation (e.g., WasmVM 8 GiB linear memory).
+
+import std.ffi
+import std.mem
+
+// Portable page protection bitmasks (match POSIX `PROT_*`, mapped to `PAGE_*` on Windows).
+pub const PROT_NONE  Int = 0
+pub const PROT_READ  Int = 1
+pub const PROT_WRITE Int = 2
+pub const PROT_EXEC  Int = 4
+pub const PROT_RW    Int = 3
+pub const PROT_RX    Int = 5
+
+// Portable error codes returned by `Result[_, Int]`.
+pub const ERR_INVALID_ARG Int = -1
+pub const ERR_MAP_FAILED  Int = -2
+pub const ERR_PROTECT     Int = -3
+pub const ERR_OUT_OF_BOUNDS Int = -4
+
+// =========================================================================
+// Direct OS Virtual Memory C-ABI Bindings (macOS / Linux / Windows)
+// =========================================================================
+
+@target(os = "macos")
+extern "C" fn mmap(addr MutPtr[UInt8], length USize, prot Int32, flags Int32, fd Int32, offset Int) MutPtr[UInt8]
+
+@target(os = "macos")
+extern "C" fn mprotect(addr MutPtr[UInt8], length USize, prot Int32) Int32
+
+@target(os = "macos")
+extern "C" fn munmap(addr MutPtr[UInt8], length USize) Int32
+
+@target(os = "macos")
+extern "C" fn sysconf(name Int32) Int
+
+@target(os = "macos")
+extern "C" fn sys_icache_invalidate(start MutPtr[UInt8], length USize)
+
+@target(os = "macos", arch = "aarch64")
+extern "C" fn pthread_jit_write_protect_np(enabled Int32)
+
+@target(os = "macos")
+fn _vmem_page_size_raw() Int {
+    // _SC_PAGESIZE = 29 on Darwin
+    let p = unsafe { sysconf(29i32) }
+    if p >= 4096 && (p & (p - 1)) == 0 { p } else { 16384 }
+}
+
+@target(os = "macos", arch = "aarch64")
+fn _vmem_alloc_code_raw(mapped Int) Int {
+    // PROT_READ|PROT_WRITE|PROT_EXEC = 7; MAP_PRIVATE|MAP_ANON|MAP_JIT = 0x1802 (6146)
+    let p = unsafe { mmap(0 as MutPtr[UInt8], mapped as USize, 7i32, 6146i32, -1i32, 0) as Int }
+    if p == -1 || p == 0 { return 0 }
+    p
+}
+
+@target(os = "macos", arch = "aarch64")
+fn _vmem_code_write_begin() {
+    unsafe { pthread_jit_write_protect_np(0i32) }
+}
+
+@target(os = "macos", arch = "aarch64")
+fn _vmem_code_write_end() {
+    unsafe { pthread_jit_write_protect_np(1i32) }
+}
+
+@target(os = "macos", arch = "aarch64")
+fn _vmem_seal_code_raw(base Int, mapped Int) Int {
+    unsafe {
+        pthread_jit_write_protect_np(1i32)
+        sys_icache_invalidate(base as MutPtr[UInt8], mapped as USize)
+    }
+    0
+}
+
+@target(os = "macos", arch = "x86_64")
+fn _vmem_alloc_code_raw(mapped Int) Int {
+    // PROT_READ|PROT_WRITE = 3; MAP_PRIVATE|MAP_ANON|MAP_JIT = 0x1802 (6146)
+    let p = unsafe { mmap(0 as MutPtr[UInt8], mapped as USize, 3i32, 6146i32, -1i32, 0) as Int }
+    if p != -1 && p != 0 { return p }
+    // Fallback without MAP_JIT on older macOS x86_64 hosts
+    let p2 = unsafe { mmap(0 as MutPtr[UInt8], mapped as USize, 3i32, 4098i32, -1i32, 0) as Int }
+    if p2 == -1 || p2 == 0 { 0 } else { p2 }
+}
+
+@target(os = "macos", arch = "x86_64")
+fn _vmem_code_write_begin() {}
+
+@target(os = "macos", arch = "x86_64")
+fn _vmem_code_write_end() {}
+
+@target(os = "macos", arch = "x86_64")
+fn _vmem_seal_code_raw(base Int, mapped Int) Int {
+    let rc = unsafe { mprotect(base as MutPtr[UInt8], mapped as USize, 5i32) as Int }
+    if rc == 0 {
+        unsafe { sys_icache_invalidate(base as MutPtr[UInt8], mapped as USize) }
+    }
+    rc
+}
+
+@target(os = "macos")
+fn _vmem_unmap_raw(base Int, mapped Int) Int {
+    unsafe { munmap(base as MutPtr[UInt8], mapped as USize) as Int }
+}
+
+@target(os = "macos")
+fn _vmem_reserve_raw(mapped Int) Int {
+    // PROT_NONE = 0; MAP_PRIVATE|MAP_ANON = 0x1002 (4098)
+    let p = unsafe { mmap(0 as MutPtr[UInt8], mapped as USize, 0i32, 4098i32, -1i32, 0) as Int }
+    if p == -1 || p == 0 { 0 } else { p }
+}
+
+@target(os = "macos")
+fn _vmem_commit_raw(addr Int, length Int) Int {
+    unsafe { mprotect(addr as MutPtr[UInt8], length as USize, 3i32) as Int }
+}
+
+@target(os = "macos")
+fn _vmem_protect_raw(addr Int, length Int, prot Int) Int {
+    unsafe { mprotect(addr as MutPtr[UInt8], length as USize, (prot & 7) as Int32) as Int }
+}
+
+// --- Linux (`libc.so.6`) ---
+
+@target(os = "linux")
+extern "C" fn mmap(addr MutPtr[UInt8], length USize, prot Int32, flags Int32, fd Int32, offset Int) MutPtr[UInt8]
+
+@target(os = "linux")
+extern "C" fn mprotect(addr MutPtr[UInt8], length USize, prot Int32) Int32
+
+@target(os = "linux")
+extern "C" fn munmap(addr MutPtr[UInt8], length USize) Int32
+
+@target(os = "linux")
+extern "C" fn sysconf(name Int32) Int
+
+@target(os = "linux", arch = "aarch64")
+extern "C" fn __clear_cache(start MutPtr[UInt8], end MutPtr[UInt8])
+
+@target(os = "linux", arch = "aarch64")
+fn _vmem_linux_icache_flush(base Int, mapped Int) {
+    unsafe { __clear_cache(base as MutPtr[UInt8], base.wrapping_add(mapped) as MutPtr[UInt8]) }
+}
+
+@target(os = "linux", arch = "x86_64")
+fn _vmem_linux_icache_flush(base Int, mapped Int) {
+    discard base
+    discard mapped
+}
+
+@target(os = "linux")
+fn _vmem_page_size_raw() Int {
+    // _SC_PAGESIZE = 30 on Linux
+    let p = unsafe { sysconf(30i32) }
+    if p >= 4096 && (p & (p - 1)) == 0 { p } else { 4096 }
+}
+
+@target(os = "linux")
+fn _vmem_alloc_code_raw(mapped Int) Int {
+    // PROT_READ|PROT_WRITE = 3; MAP_PRIVATE|MAP_ANONYMOUS = 0x22 (34)
+    let p = unsafe { mmap(0 as MutPtr[UInt8], mapped as USize, 3i32, 34i32, -1i32, 0) as Int }
+    if p == -1 || p == 0 { 0 } else { p }
+}
+
+@target(os = "linux")
+fn _vmem_code_write_begin() {}
+
+@target(os = "linux")
+fn _vmem_code_write_end() {}
+
+@target(os = "linux")
+fn _vmem_seal_code_raw(base Int, mapped Int) Int {
+    let rc = unsafe { mprotect(base as MutPtr[UInt8], mapped as USize, 5i32) as Int }
+    if rc == 0 {
+        _vmem_linux_icache_flush(base, mapped)
+    }
+    rc
+}
+
+@target(os = "linux")
+fn _vmem_unmap_raw(base Int, mapped Int) Int {
+    unsafe { munmap(base as MutPtr[UInt8], mapped as USize) as Int }
+}
+
+@target(os = "linux")
+fn _vmem_reserve_raw(mapped Int) Int {
+    // PROT_NONE = 0; MAP_PRIVATE|MAP_ANONYMOUS|MAP_NORESERVE = 0x4022 (16418)
+    let p = unsafe { mmap(0 as MutPtr[UInt8], mapped as USize, 0i32, 16418i32, -1i32, 0) as Int }
+    if p == -1 || p == 0 { 0 } else { p }
+}
+
+@target(os = "linux")
+fn _vmem_commit_raw(addr Int, length Int) Int {
+    unsafe { mprotect(addr as MutPtr[UInt8], length as USize, 3i32) as Int }
+}
+
+@target(os = "linux")
+fn _vmem_protect_raw(addr Int, length Int, prot Int) Int {
+    unsafe { mprotect(addr as MutPtr[UInt8], length as USize, (prot & 7) as Int32) as Int }
+}
+
+// --- Windows (`kernel32.dll`) ---
+
+@target(os = "windows")
+extern "C" fn VirtualAlloc(addr MutPtr[UInt8], size USize, alloc_type UInt32, prot UInt32) MutPtr[UInt8]
+
+@target(os = "windows")
+extern "C" fn VirtualProtect(addr MutPtr[UInt8], size USize, new_prot UInt32, old_prot MutPtr[UInt32]) Int32
+
+@target(os = "windows")
+extern "C" fn VirtualFree(addr MutPtr[UInt8], size USize, free_type UInt32) Int32
+
+@target(os = "windows")
+extern "C" fn GetCurrentProcess() MutPtr[UInt8]
+
+@target(os = "windows")
+extern "C" fn FlushInstructionCache(proc MutPtr[UInt8], base Ptr[UInt8], size USize) Int32
+
+@target(os = "windows")
+pure fn _vmem_win_prot(prot Int) UInt32 {
+    match prot & 7 {
+        0 => 1u32,   // PAGE_NOACCESS
+        1 => 2u32,   // PAGE_READONLY
+        2 => 4u32,   // PAGE_READWRITE
+        3 => 4u32,   // PAGE_READWRITE
+        4 => 16u32,  // PAGE_EXECUTE
+        5 => 32u32,  // PAGE_EXECUTE_READ
+        _ => 64u32,  // PAGE_EXECUTE_READWRITE
+    }
+}
+
+@target(os = "windows")
+fn _vmem_page_size_raw() Int { 4096 }
+
+@target(os = "windows")
+fn _vmem_alloc_code_raw(mapped Int) Int {
+    // MEM_COMMIT|MEM_RESERVE = 0x3000 (12288); PAGE_READWRITE = 0x04
+    unsafe { VirtualAlloc(0 as MutPtr[UInt8], mapped as USize, 12288u32, 4u32) as Int }
+}
+
+@target(os = "windows")
+fn _vmem_code_write_begin() {}
+
+@target(os = "windows")
+fn _vmem_code_write_end() {}
+
+@target(os = "windows")
+fn _vmem_seal_code_raw(base Int, mapped Int) Int {
+    var old_prot UInt32 = 0u32
+    let ok = unsafe {
+        VirtualProtect(base as MutPtr[UInt8], mapped as USize, 32u32, mut_ptr_of(old_prot))
+    }
+    if ok == 0i32 { return -1 }
+    unsafe {
+        discard FlushInstructionCache(GetCurrentProcess(), base as Ptr[UInt8], mapped as USize)
+    }
+    0
+}
+
+@target(os = "windows")
+fn _vmem_unmap_raw(base Int, mapped Int) Int {
+    discard mapped
+    // MEM_RELEASE = 0x8000 (32768); Windows requires dwSize == 0 for MEM_RELEASE
+    let ok = unsafe { VirtualFree(base as MutPtr[UInt8], 0u64 as USize, 32768u32) }
+    if ok != 0i32 { 0 } else { -1 }
+}
+
+@target(os = "windows")
+fn _vmem_reserve_raw(mapped Int) Int {
+    // MEM_RESERVE = 0x2000 (8192); PAGE_NOACCESS = 0x01
+    unsafe { VirtualAlloc(0 as MutPtr[UInt8], mapped as USize, 8192u32, 1u32) as Int }
+}
+
+@target(os = "windows")
+fn _vmem_commit_raw(addr Int, length Int) Int {
+    // MEM_COMMIT = 0x1000 (4096); PAGE_READWRITE = 0x04
+    let p = unsafe { VirtualAlloc(addr as MutPtr[UInt8], length as USize, 4096u32, 4u32) as Int }
+    if p != 0 { 0 } else { -1 }
+}
+
+@target(os = "windows")
+fn _vmem_protect_raw(addr Int, length Int, prot Int) Int {
+    var old_prot UInt32 = 0u32
+    let ok = unsafe {
+        VirtualProtect(addr as MutPtr[UInt8], length as USize, _vmem_win_prot(prot), mut_ptr_of(old_prot))
+    }
+    if ok != 0i32 { 0 } else { -1 }
+}
+
+// =========================================================================
+// Verified Page-Size & Alignment Helpers
+// =========================================================================
+
+/// Returns the host OS virtual memory page size in bytes (always a power of two >= 4096).
+pub fn page_size() Int
+    ensures result >= 4096
+{
+    let p = _vmem_page_size_raw()
+    if p >= 4096 { p } else { 4096 }
+}
+
+/// Rounds `size` up to the nearest multiple of `pg` (power-of-two page size >= 4096).
+@mem.no_heap
+pub pure fn align_up_page(size Int, pg Int) Int
+    requires size > 0
+    requires pg >= 4096 && pg <= 67108864
+    requires size <= 1099511627776
+    ensures result >= size
+    ensures result >= pg
+{
+    let rem = size % pg
+    if rem == 0 { size } else { size + (pg - rem) }
+}
+
+// =========================================================================
+// 1. Compile-Time W^X Linear Code Memory (`WritableCodeMem` -> `ExecCodeMem`)
+// =========================================================================
+
+/// Writable (non-executable) code memory region.
+/// Linear typestate (`E0821`): MUST be either sealed via `seal_exec(self)` into `ExecCodeMem`
+/// or explicitly discarded via `release(self)` — leaking or double-freeing is rejected at compile time.
+pub linear record WritableCodeMem {
+    base       Int
+    byte_len   Int
+    mapped_len Int
+}
+
+/// Sealed executable (read+execute, non-writable) code memory region.
+/// Linear typestate (`E0821`): MUST be explicitly unmapped via `release(self)`.
+pub linear record ExecCodeMem {
+    base       Int
+    byte_len   Int
+    mapped_len Int
+}
+
+impl WritableCodeMem {
+    /// Allocates a page-aligned writable code memory region of at least `size` bytes.
+    pub fn alloc(size Int) Result[WritableCodeMem, Int]
+        requires size > 0
+    {
+        if size <= 0 || size > 1099511627776 {
+            return Err(ERR_INVALID_ARG)
+        }
+        let pg = page_size()
+        let safe_pg = if pg > 67108864 { 67108864 } else { pg }
+        let mapped = align_up_page(size, safe_pg)
+        let base = _vmem_alloc_code_raw(mapped)
+        if base == 0 {
+            return Err(ERR_MAP_FAILED)
+        }
+        Ok(WritableCodeMem { base = base, byte_len = size, mapped_len = mapped })
+    }
+
+    @mem.borrow
+    pub pure fn is_valid(self) Bool {
+        self.base != 0 && self.byte_len > 0 && self.mapped_len >= self.byte_len
+    }
+
+    @mem.borrow
+    pub pure fn addr(self) Int {
+        self.base
+    }
+
+    @mem.borrow
+    pub pure fn size(self) Int
+        ensures result == self.byte_len
+    {
+        self.byte_len
+    }
+
+    @mem.borrow
+    pub pure fn mapped_size(self) Int
+        ensures result == self.mapped_len
+    {
+        self.mapped_len
+    }
+
+    /// Writes a single byte at `offset` within `[0, self.byte_len)`. Returns `false` if out of bounds.
+    pub fn write_byte(inout self, offset Int, b UInt8) Bool
+        requires offset >= 0
+    {
+        if self.base == 0 || offset < 0 || self.byte_len <= 0 || offset >= self.byte_len {
+            return false
+        }
+        _vmem_code_write_begin()
+        unsafe {
+            ptr_write(self.base.wrapping_add(offset) as MutPtr[UInt8], b)
+        }
+        _vmem_code_write_end()
+        true
+    }
+
+    /// Copies all bytes of `data` into the code buffer starting at `offset`. Returns `false` if out of bounds.
+    pub fn write_bytes(inout self, offset Int, data Bytes) Bool
+        requires offset >= 0
+    {
+        let n = bytes_len(data)
+        if self.base == 0 || offset < 0 || self.byte_len < 0 || n < 0 || n > self.byte_len
+            || offset > self.byte_len - n {
+            return false
+        }
+        if n == 0 { return true }
+        let src = unsafe { bytes_ptr(data) }
+        _vmem_code_write_begin()
+        unsafe {
+            discard raw_memcpy(self.base.wrapping_add(offset) as MutPtr[UInt8], src, n)
+        }
+        _vmem_code_write_end()
+        true
+    }
+
+    /// Copies `count` raw bytes from `src` into the code buffer starting at `offset`.
+    pub unsafe fn copy_from(inout self, offset Int, src Ptr[UInt8], count Int) Bool
+        requires offset >= 0 && count >= 0
+    {
+        if self.base == 0 || offset < 0 || self.byte_len < 0 || count < 0 || count > self.byte_len
+            || offset > self.byte_len - count {
+            return false
+        }
+        if count == 0 { return true }
+        _vmem_code_write_begin()
+        discard raw_memcpy(self.base.wrapping_add(offset) as MutPtr[UInt8], src, count)
+        _vmem_code_write_end()
+        true
+    }
+
+    /// Transitions the region from writable to executable (RX), flushes instruction caches,
+    /// and consumes `WritableCodeMem`. On OS failure, unmaps the memory before returning `Err`.
+    pub fn seal_exec(self) Result[ExecCodeMem, Int] {
+        if self.base == 0 || self.mapped_len <= 0 {
+            return Err(ERR_INVALID_ARG)
+        }
+        let rc = _vmem_seal_code_raw(self.base, self.mapped_len)
+        if rc != 0 {
+            discard _vmem_unmap_raw(self.base, self.mapped_len)
+            return Err(ERR_PROTECT)
+        }
+        Ok(ExecCodeMem { base = self.base, byte_len = self.byte_len, mapped_len = self.mapped_len })
+    }
+
+    /// Unmaps the writable code region without executing it (consumes handle).
+    pub fn release(self) {
+        if self.base != 0 && self.mapped_len > 0 {
+            discard _vmem_unmap_raw(self.base, self.mapped_len)
+        }
+    }
+}
+
+impl ExecCodeMem {
+    @mem.borrow
+    pub pure fn is_valid(self) Bool {
+        self.base != 0 && self.byte_len > 0 && self.mapped_len >= self.byte_len
+    }
+
+    @mem.borrow
+    pub pure fn addr(self) Int {
+        self.base
+    }
+
+    @mem.borrow
+    pub pure fn size(self) Int
+        ensures result == self.byte_len
+    {
+        self.byte_len
+    }
+
+    @mem.borrow
+    pub pure fn mapped_size(self) Int
+        ensures result == self.mapped_len
+    {
+        self.mapped_len
+    }
+
+    /// Unmaps the executable code region (consumes handle).
+    pub fn release(self) {
+        if self.base != 0 && self.mapped_len > 0 {
+            discard _vmem_unmap_raw(self.base, self.mapped_len)
+        }
+    }
+}
+
+// =========================================================================
+// 2. Virtual Guard-Page Reservation (`VirtualRegion` for WasmVM Linear Memory)
+// =========================================================================
+
+/// Page-aligned virtual address-space reservation initialized as `PROT_NONE` (guard pages).
+/// Supports incremental `commit(offset, len)` and fine-grained `protect(offset, len, prot)`.
+/// Linear typestate (`E0821`): MUST be released via `release(self)`.
+pub linear record VirtualRegion {
+    base       Int
+    byte_len   Int
+    mapped_len Int
+}
+
+impl VirtualRegion {
+    /// Reserves `size` bytes of `PROT_NONE` virtual address space (zero physical RAM committed).
+    pub fn reserve(size Int) Result[VirtualRegion, Int]
+        requires size > 0
+    {
+        if size <= 0 || size > 1099511627776 {
+            return Err(ERR_INVALID_ARG)
+        }
+        let pg = page_size()
+        let safe_pg = if pg > 67108864 { 67108864 } else { pg }
+        let mapped = align_up_page(size, safe_pg)
+        let base = _vmem_reserve_raw(mapped)
+        if base == 0 {
+            return Err(ERR_MAP_FAILED)
+        }
+        Ok(VirtualRegion { base = base, byte_len = size, mapped_len = mapped })
+    }
+
+    @mem.borrow
+    pub pure fn is_valid(self) Bool {
+        self.base != 0 && self.byte_len > 0 && self.mapped_len >= self.byte_len
+    }
+
+    @mem.borrow
+    pub pure fn addr(self) Int {
+        self.base
+    }
+
+    @mem.borrow
+    pub pure fn size(self) Int
+        ensures result == self.byte_len
+    {
+        self.byte_len
+    }
+
+    @mem.borrow
+    pub pure fn mapped_size(self) Int
+        ensures result == self.mapped_len
+    {
+        self.mapped_len
+    }
+
+    /// Commits `[offset, offset + length)` as read+write (`PROT_RW`).
+    pub fn commit(inout self, offset Int, length Int) Result[Int, Int]
+        requires offset >= 0 && length > 0
+    {
+        if self.base == 0 || offset < 0 || self.mapped_len < 0 || length <= 0 || length > self.mapped_len
+            || offset > self.mapped_len - length {
+            return Err(ERR_OUT_OF_BOUNDS)
+        }
+        let target = self.base.wrapping_add(offset)
+        let rc = _vmem_commit_raw(target, length)
+        if rc != 0 {
+            return Err(ERR_PROTECT)
+        }
+        Ok(target)
+    }
+
+    /// Updates memory protection on `[offset, offset + length)` using `PROT_*` flags.
+    pub fn protect(inout self, offset Int, length Int, prot Int) Result[Int, Int]
+        requires offset >= 0 && length > 0 && 0 <= prot && prot <= 7
+    {
+        if self.base == 0 || offset < 0 || self.mapped_len < 0 || length <= 0 || length > self.mapped_len
+            || offset > self.mapped_len - length {
+            return Err(ERR_OUT_OF_BOUNDS)
+        }
+        let rc = _vmem_protect_raw(self.base.wrapping_add(offset), length, prot)
+        if rc != 0 {
+            return Err(ERR_PROTECT)
+        }
+        Ok(0)
+    }
+
+    /// Unmaps the entire virtual reservation (consumes handle).
+    pub fn release(self) {
+        if self.base != 0 && self.mapped_len > 0 {
+            discard _vmem_unmap_raw(self.base, self.mapped_len)
+        }
+    }
+}

@@ -2856,6 +2856,10 @@ void taut_sched_exit_blocking(void);
 #  endif
 #else
 int64_t taut_async_should_preempt(void) { return 0; }
+#  ifndef TAUT_NO_LIBC
+void taut_sched_enter_blocking(void) {}
+void taut_sched_exit_blocking(void) {}
+#  endif
 #  ifndef TAUT_ENTER_BLOCKING
 #    define TAUT_ENTER_BLOCKING() ((void)0)
 #    define TAUT_EXIT_BLOCKING()  ((void)0)

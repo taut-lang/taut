@@ -101,6 +101,7 @@ fn can_use_host_obj_cache(
 ) -> bool {
     !emit_obj_only
         && opts.output_kind == OutputKind::Executable
+        && !opts.no_runtime
         && is_host_target
         && !is_freestanding
         && sanitize_mode.is_none()
@@ -268,6 +269,29 @@ pub fn compile_with_options(
     output_path: &Path,
     opts: &BuildOptions,
 ) -> Result<BuildArtifact, String> {
+    compile_with_options_impl(None, Some(program), output_path, None, Some(opts))
+}
+
+/// Owned LLVM AOT compilation entrypoint that frees the full AST `Program` and heavy frontend
+/// proof/MIR state inside `BuildOptions` immediately after LLVM IR generation completes and
+/// BEFORE spawning bounded `clang` compilation workers.
+pub fn compile_owned_with_options(
+    program: Program,
+    output_path: &Path,
+    opts: BuildOptions,
+) -> Result<BuildArtifact, String> {
+    compile_with_options_impl(Some(program), None, output_path, Some(opts), None)
+}
+
+fn compile_with_options_impl(
+    mut owned_program: Option<Program>,
+    program_ref: Option<&Program>,
+    output_path: &Path,
+    mut owned_opts: Option<BuildOptions>,
+    opts_ref: Option<&BuildOptions>,
+) -> Result<BuildArtifact, String> {
+    let program: &Program = owned_program.as_ref().or(program_ref).expect("program");
+    let opts: &BuildOptions = owned_opts.as_ref().or(opts_ref).expect("opts");
     if let Some(hpath) = &opts.emit_header_path {
         if let Some(parent) = hpath.parent() {
             let _ = fs::create_dir_all(parent);
@@ -398,7 +422,7 @@ pub fn compile_with_options(
     }
 
     let t_ir = std::time::Instant::now();
-    let ir_units = emit_llvm_ir_units_with_build_options(program, opts, split_by_package)?;
+    let mut ir_units = emit_llvm_ir_units_with_build_options(program, opts, split_by_package)?;
     let ir_emit_ms = t_ir.elapsed().as_secs_f64() * 1000.0;
     let total_ir_bytes: usize = ir_units.iter().map(|(_, u)| u.len()).sum();
     let ir = if ir_units.len() == 1 {
@@ -457,6 +481,29 @@ pub fn compile_with_options(
         }
         fs::write(&tmp_ll, &ir).map_err(|e| e.to_string())?;
     }
+    let apple_target = opts.resolved_target.as_ref().map(|t| t.is_apple()).unwrap_or_else(||
+        opts.target_triple.as_deref().map_or(cfg!(target_vendor = "apple"), |t| t.contains("-apple-")));
+    let windows_target = opts.resolved_target.as_ref().map(|t| t.is_windows()).unwrap_or_else(||
+        opts.target_triple.as_deref().map_or(cfg!(target_os = "windows"), |t| t.contains("windows")));
+    let target_os_tag = if apple_target {
+        "macos"
+    } else if windows_target {
+        "windows"
+    } else {
+        "linux"
+    };
+    let prog_link_meta = rt_parallel::extract_program_link_meta(
+        program,
+        target_os_tag,
+        opts.output_kind == OutputKind::SharedLib,
+    );
+    // Drop owned AST `Program` and heavy frontend proof/MIR maps BEFORE spawning `clang` workers!
+    let _ = program;
+    drop(owned_program.take());
+    if let Some(o) = owned_opts.as_mut() {
+        o.clear_frontend_state();
+    }
+    let opts: &BuildOptions = owned_opts.as_ref().or(opts_ref).expect("opts");
     let t_clang_link = std::time::Instant::now();
     let uses_os = ir_units.iter().any(|(_, u)| ir_uses_os_syscalls(u));
     let uses_http = ir_units.iter().any(|(_, u)| ir_uses_http_syscalls(u));
@@ -496,17 +543,6 @@ pub fn compile_with_options(
         Vec::new()
     };
 
-    let apple_target = opts.resolved_target.as_ref().map(|t| t.is_apple()).unwrap_or_else(||
-        opts.target_triple.as_deref().map_or(cfg!(target_vendor = "apple"), |t| t.contains("-apple-")));
-    let windows_target = opts.resolved_target.as_ref().map(|t| t.is_windows()).unwrap_or_else(||
-        opts.target_triple.as_deref().map_or(cfg!(target_os = "windows"), |t| t.contains("windows")));
-    let target_os_tag = if apple_target {
-        "macos"
-    } else if windows_target {
-        "windows"
-    } else {
-        "linux"
-    };
     let is_wasm_target = opts
         .target_triple
         .as_deref()
@@ -531,7 +567,13 @@ pub fn compile_with_options(
             .as_ref()
             .is_some_and(|t| t.os == "linux" || t.os == "windows")
         && !can_native_link;
-    let use_pure_taut_core = std::env::var("TAUT_RT_LEGACY_C_PAL").as_deref() != Ok("1")
+    let skip_runtime_artifacts = opts.no_runtime
+        && matches!(
+            opts.output_kind,
+            OutputKind::StaticLib | OutputKind::SharedLib | OutputKind::Object
+        );
+    let use_pure_taut_core = !skip_runtime_artifacts
+        && std::env::var("TAUT_RT_LEGACY_C_PAL").as_deref() != Ok("1")
         && target_ptr_bits == 64
         && !use_tiny_scalar_rt
         && !is_freestanding
@@ -576,7 +618,14 @@ pub fn compile_with_options(
         }
     }
 
-    let mut rt_c = String::with_capacity(if use_tiny_scalar_rt { 4096 } else { 98304 });
+    let mut rt_c = String::with_capacity(if skip_runtime_artifacts {
+        0
+    } else if use_tiny_scalar_rt {
+        4096
+    } else {
+        98304
+    });
+    if !skip_runtime_artifacts {
     if is_freestanding {
         rt_c.push_str(taut_aot_freestanding_rt_c());
     } else if use_tiny_scalar_rt {
@@ -658,6 +707,7 @@ pub fn compile_with_options(
         }
     }
     fs::write(&tmp_rt, &rt_c).map_err(|e| e.to_string())?;
+    }
 
     if let Some(p) = &opts.emit_ll_path {
         if let Some(parent) = p.parent() {
@@ -686,44 +736,9 @@ pub fn compile_with_options(
     let do_strip = opts.strip_symbols || (opts.optimize_size && !opts.debug_info);
 
     // Collect `@ffi.link("lib")`, `@ffi.link(framework = "Metal")`, and `@ffi.c_src("companion.m")` attributes
-    let mut all_link_libs: Vec<String> = Vec::new();
-    let mut all_link_frameworks: Vec<String> = Vec::new();
-    let mut all_c_sources: Vec<PathBuf> = Vec::new();
-    for item in &program.items {
-        let (attrs_opt, span_fid) = match item {
-            Item::ExternFn(ef) => (Some(&ef.attrs), ef.span.file_id),
-            Item::Fn(f) => (Some(&f.attrs), f.span.file_id),
-            _ => (None, 0),
-        };
-        if let Some(attrs) = attrs_opt {
-            for lib in taut_syntax::layout::extract_link_libs_for_os(attrs, target_os_tag) {
-                if !all_link_libs.contains(&lib) {
-                    all_link_libs.push(lib);
-                }
-            }
-            for fw in taut_syntax::layout::extract_link_frameworks_for_os(attrs, target_os_tag) {
-                if !all_link_frameworks.contains(&fw) {
-                    all_link_frameworks.push(fw);
-                }
-            }
-            let src_dir = program
-                .source_files
-                .get(span_fid as usize)
-                .and_then(|sf| Path::new(sf).parent().map(|p| p.to_path_buf()));
-            for rel in taut_syntax::layout::extract_c_sources_for_os(attrs, target_os_tag) {
-                let candidate = if let Some(dir) = &src_dir {
-                    let p = dir.join(&rel);
-                    if p.exists() { p } else { PathBuf::from(&rel) }
-                } else {
-                    PathBuf::from(&rel)
-                };
-                let canon = fs::canonicalize(&candidate).unwrap_or(candidate);
-                if !all_c_sources.contains(&canon) {
-                    all_c_sources.push(canon);
-                }
-            }
-        }
-    }
+    let mut all_link_libs: Vec<String> = prog_link_meta.link_libs;
+    let all_link_frameworks: Vec<String> = prog_link_meta.link_frameworks;
+    let mut all_c_sources: Vec<PathBuf> = prog_link_meta.c_sources;
     for lib in &opts.link_libs {
         if !all_link_libs.contains(lib) {
             all_link_libs.push(lib.clone());
@@ -854,6 +869,10 @@ pub fn compile_with_options(
             }
 
             let compile_rt = !opts.no_runtime && (can_native_link || is_freestanding);
+            debug_assert!(
+                !opts.no_runtime || (!compile_rt && pure_taut_rt_irs.is_empty()),
+                "StaticLib with --no-runtime must never compile or archive runtime objects"
+            );
             if compile_rt {
                 let mut c2 = Command::new("clang");
                 c2.arg(opt_flag).arg("-c");
@@ -1083,11 +1102,7 @@ pub fn compile_with_options(
             if use_obj_cache {
                 // Precompute stable per-package logical buckets from canonical source file paths
                 // so unchanged packages (e.g. stdlib) share one cross-project bucket and survive GC!
-                let mut pkg_files: BTreeMap<u32, Vec<String>> = BTreeMap::new();
-                for (fid, sf) in program.source_files.iter().enumerate() {
-                    let pid_key = program.file_packages.get(fid).copied().unwrap_or(0);
-                    pkg_files.entry(pid_key).or_default().push(sf.clone());
-                }
+                let pkg_files = &prog_link_meta.pkg_files;
                 let unit_buckets: Vec<String> = ir_units
                     .iter()
                     .map(|(pkg_id, _)| {
@@ -1147,7 +1162,8 @@ pub fn compile_with_options(
                             })
                     });
 
-                // Single parallel compilation scope for `rt.c` + verified `rt_core.ll` (ThinLTO) + parallel pure-Taut `core_{a,b,c,d,simd}`/`sync_abi`/`pal_*` + all IR units + all companion C/ObjC sources!
+                // Single bounded parallel compilation scope for `rt.c` + verified `rt_core.ll` (ThinLTO) + parallel pure-Taut `core_{a,b,c,d,simd}`/`sync_abi`/`pal_*` + all IR units + all companion C/ObjC sources!
+                let clang_pool = rt_parallel::ClangJobPool::for_ir_unit_count(ir_units.len());
                 let (rt_res, rt_core_res, rt_pure_results, ir_results, c_results): (
                     (PathBuf, bool, bool),
                     Option<Result<(PathBuf, bool, bool), String>>,
@@ -1155,6 +1171,7 @@ pub fn compile_with_options(
                     Vec<Result<(PathBuf, bool, bool), String>>,
                     Vec<Result<(PathBuf, bool), String>>,
                 ) = std::thread::scope(|s| {
+                    let clang_pool_ref = &clang_pool;
                     let flags_sig_ref = flags_sig.as_str();
                     let flags_tag_ref = flags_tag.as_str();
                     let cache_dir_ref = cache_dir.as_ref();
@@ -1183,6 +1200,7 @@ pub fn compile_with_options(
                                 taut_syntax::cache::touch_if_stale(&rt_cache_obj);
                                 return (rt_cache_obj, true, false);
                             }
+                            let _permit = clang_pool_ref.acquire();
                             let rt_tmp_obj = cd.join(format!("rt_tmp_{}_{}.o", pid, seq));
                             let mut crt = Command::new("clang");
                             crt.arg(rt_opt_flag).arg("-c");
@@ -1214,6 +1232,7 @@ pub fn compile_with_options(
                                 (tmp_rt_ref.clone(), false, false)
                             }
                         } else {
+                            let _permit = clang_pool_ref.acquire();
                             let rt_tmp_obj = std::env::temp_dir().join(format!("taut_rt_obj_{}_{}.o", pid, seq));
                             let mut crt = Command::new("clang");
                             crt.arg(rt_opt_flag).arg("-c");
@@ -1262,6 +1281,7 @@ pub fn compile_with_options(
                                     taut_syntax::cache::touch_if_stale(&cached_o);
                                     return Ok((cached_o, true, false));
                                 }
+                                let _permit = clang_pool_ref.acquire();
                                 let tmp_ll_p = cd.join(format!("rtcore_tmp_{}_{}.ll", pid, seq));
                                 let tmp_o_p = cd.join(format!("rtcore_tmp_{}_{}.o", pid, seq));
                                 fs::write(&tmp_ll_p, rc_ir).map_err(|e| e.to_string())?;
@@ -1289,6 +1309,7 @@ pub fn compile_with_options(
                                 let _ = fs::rename(&tmp_o_p, &cached_o);
                                 Ok((cached_o, false, false))
                             } else {
+                                let _permit = clang_pool_ref.acquire();
                                 let tmp_ll_p = std::env::temp_dir().join(format!("taut_rtcore_{}_{}.ll", pid, seq));
                                 let tmp_o_p = std::env::temp_dir().join(format!("taut_rtcore_{}_{}.o", pid, seq));
                                 fs::write(&tmp_ll_p, rc_ir).map_err(|e| e.to_string())?;
@@ -1337,6 +1358,7 @@ pub fn compile_with_options(
                                 flags_tag_ref,
                                 pid,
                                 seq,
+                                Some(clang_pool_ref),
                             )
                         }));
                     }
@@ -1369,6 +1391,7 @@ pub fn compile_with_options(
                                     fs::write(&tmp_u_ll, unit_ir).map_err(|e| e.to_string())?;
                                     return Ok((tmp_u_ll, false, true));
                                 }
+                                let _permit = clang_pool_ref.acquire();
                                 let tmp_u_ll = cd.join(format!("unit_tmp_{}_{}_{}.ll", pid, seq, u_idx));
                                 let tmp_u_o = cd.join(format!("unit_tmp_{}_{}_{}.o", pid, seq, u_idx));
                                 fs::write(&tmp_u_ll, unit_ir).map_err(|e| e.to_string())?;
@@ -1404,6 +1427,7 @@ pub fn compile_with_options(
                                 let _ = fs::rename(&tmp_u_o, &cached_o);
                                 Ok((cached_o, false, false))
                             } else {
+                                let _permit = clang_pool_ref.acquire();
                                 let tmp_u_ll = std::env::temp_dir().join(format!("taut_u_{}_{}_{}.ll", pid, seq, u_idx));
                                 let tmp_u_o = std::env::temp_dir().join(format!("taut_u_{}_{}_{}.o", pid, seq, u_idx));
                                 fs::write(&tmp_u_ll, unit_ir).map_err(|e| e.to_string())?;
@@ -1470,6 +1494,7 @@ pub fn compile_with_options(
                                     taut_syntax::cache::touch_if_stale(&cached_co);
                                     return Ok((cached_co, true));
                                 }
+                                let _permit = clang_pool_ref.acquire();
                                 let tmp_co = cd.join(format!("csrc_tmp_{}_{}_{}.o", pid, seq, c_idx));
                                 let mut cc = Command::new("clang");
                                 cc.arg(opt_flag).arg("-c");
@@ -1513,6 +1538,11 @@ pub fn compile_with_options(
                     let c_r = c_handles.into_iter().map(|h| h.join().unwrap_or_else(|_| Err("csrc compile thread panicked".into()))).collect();
                     (rt_r, rt_core_r, rt_pure_r, ir_r, c_r)
                 });
+                // Drop all IR text buffers BEFORE running the final linker!
+                ir_units.clear();
+                ir_units.shrink_to_fit();
+                pure_taut_rt_irs.clear();
+                pure_taut_rt_irs.shrink_to_fit();
 
                 let (rt_path, rt_was_cached, rt_is_tmp) = rt_res;
                 rt_input_path = rt_path;
@@ -1617,23 +1647,16 @@ pub fn compile_with_options(
                             cmd.arg(format!("-Wl,-soname,{}", soname));
                         }
                     }
-                    let mut exported_c_symbols: Vec<String> = Vec::new();
-                    for item in &program.items {
-                        if let Item::Fn(f) = item
-                            && f.type_params.is_empty()
-                            && let Some(cname) =
-                                taut_syntax::layout::extract_export_name(&f.attrs, &f.name)
-                            && !exported_c_symbols.contains(&cname)
-                        {
-                            exported_c_symbols.push(cname);
-                        }
+                    if opts.no_runtime && apple_target {
+                        cmd.arg("-Wl,-undefined,dynamic_lookup");
                     }
+                    let exported_c_symbols = &prog_link_meta.exported_c_symbols;
                     if !exported_c_symbols.is_empty() {
                         if apple_target {
                             let sym_path = std::env::temp_dir()
                                 .join(format!("taut_exports_{}_{}.txt", pid, seq));
                             let mut body = String::new();
-                            for sym in &exported_c_symbols {
+                            for sym in exported_c_symbols {
                                 body.push('_');
                                 body.push_str(sym);
                                 body.push('\n');
@@ -1645,7 +1668,7 @@ pub fn compile_with_options(
                             let ver_path = std::env::temp_dir()
                                 .join(format!("taut_exports_{}_{}.ver", pid, seq));
                             let mut body = String::from("{\n  global:\n");
-                            for sym in &exported_c_symbols {
+                            for sym in exported_c_symbols {
                                 body.push_str("    ");
                                 body.push_str(sym);
                                 body.push_str(";\n");
@@ -1694,15 +1717,18 @@ pub fn compile_with_options(
                         cmd.arg(co.to_str().unwrap());
                     }
                 } else {
-                    cmd.args([
-                        tmp_ll.to_str().unwrap(),
-                        rt_input_path.to_str().unwrap(),
-                    ]);
-                    for (rt_tag, rt_ir) in &pure_taut_rt_irs {
-                        let tmp_pal_ll = std::env::temp_dir().join(format!("taut_rtpure_direct_{}_{}_{}.ll", rt_tag, pid, seq));
-                        fs::write(&tmp_pal_ll, rt_ir.as_ref()).map_err(|e| e.to_string())?;
-                        cmd.arg(tmp_pal_ll.to_str().unwrap());
-                        temp_objs_to_clean.push(tmp_pal_ll);
+                    cmd.arg(tmp_ll.to_str().unwrap());
+                    if !skip_runtime_artifacts {
+                        cmd.arg(rt_input_path.to_str().unwrap());
+                        for (rt_tag, rt_ir) in &pure_taut_rt_irs {
+                            let tmp_pal_ll = std::env::temp_dir().join(format!(
+                                "taut_rtpure_direct_{}_{}_{}.ll",
+                                rt_tag, pid, seq
+                            ));
+                            fs::write(&tmp_pal_ll, rt_ir.as_ref()).map_err(|e| e.to_string())?;
+                            cmd.arg(tmp_pal_ll.to_str().unwrap());
+                            temp_objs_to_clean.push(tmp_pal_ll);
+                        }
                     }
                     for csrc in &all_c_sources {
                         cmd.arg(csrc.to_str().unwrap());

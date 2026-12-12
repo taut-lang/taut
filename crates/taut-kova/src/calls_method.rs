@@ -453,7 +453,22 @@ pub(crate) fn emit_method_call(ctx: &mut CallEmitCtx<'_>, inst: &MirInst) -> Res
                                 "wrapping_sub" => "sub",
                                 _ => "mul",
                             };
-                            let _ = writeln!(body_out, "    {} = {}.wrap.i64 {}, {}", reg_name(*dst), op, rreg, reg_name(args[0]));
+                            let narrow = f
+                                .val_types
+                                .get(dst)
+                                .and_then(|t| t.int_spec())
+                                .or_else(|| f.val_types.get(receiver).and_then(|t| t.int_spec()))
+                                .or_else(|| f.val_int_widths.get(dst).copied());
+                            if let Some((bits @ (8 | 16 | 32), signed)) = narrow {
+                                let raw = next_tmp("wrn");
+                                let tr = next_tmp("tr");
+                                let ext = if signed { "sext" } else { "zext" };
+                                let _ = writeln!(body_out, "    {} = {}.wrap.i64 {}, {}", raw, op, rreg, reg_name(args[0]));
+                                let _ = writeln!(body_out, "    {} = trunc.i{} {}", tr, bits, raw);
+                                let _ = writeln!(body_out, "    {} = {}.i64 {}", reg_name(*dst), ext, tr);
+                            } else {
+                                let _ = writeln!(body_out, "    {} = {}.wrap.i64 {}, {}", reg_name(*dst), op, rreg, reg_name(args[0]));
+                            }
                         } else if matches!(method.as_str(), "saturating_add" | "saturating_sub") && args.len() == 1 {
                             let sym = if method == "saturating_add" { "kova_taut_saturating_add_i64" } else { "kova_taut_saturating_sub_i64" };
                             extern_decls.insert(sym.to_string(), format!("extern fn @{}(i64, i64) -> (i64) cc(c)", sym));

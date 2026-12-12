@@ -369,6 +369,46 @@ pub fn program_fn_body_hashes(prog: &Program) -> BTreeMap<String, String> {
 
 /// Computes a full structural hash of a parsed `Program` (exhaustive AST + metadata)
 /// in a single zero-allocation streaming pass directly into SHA-256.
+fn hash_verify_lean_inputs_for_fn(f: &FnDecl, prog: &Program, w: &mut Sha256FmtWriter) {
+    if !taut_prove::lean4::has_verify_lean_attr(f) {
+        return;
+    }
+    let _ = writeln!(w, "lean_ver:{}", taut_prove::lean4::lean_version_tag());
+    if let Ok(Some(spec)) = taut_prove::lean4::parse_verify_lean_attr(f) {
+        match spec {
+            taut_prove::lean4::VerifyLeanSpec::Inline { tactic, .. } => {
+                let _ = writeln!(w, "lean_inline:{}:{}", f.name, tactic);
+            }
+            taut_prove::lean4::VerifyLeanSpec::External {
+                proof_path,
+                theorem,
+                ..
+            } => {
+                let resolved =
+                    taut_prove::lean4::resolve_lean_proof_path(prog, f.span.file_id, &proof_path);
+                let _ = writeln!(
+                    w,
+                    "lean_ext:{}:{}:{:?}",
+                    f.name,
+                    resolved.display(),
+                    theorem
+                );
+                #[cfg(not(target_arch = "wasm32"))]
+                match std::fs::read(&resolved) {
+                    Ok(bytes) => {
+                        w.0.update(b"lean_bytes:");
+                        w.0.update(&bytes);
+                        w.0.update(b"\n");
+                    }
+                    Err(_) => {
+                        let _ = writeln!(w, "lean_missing");
+                    }
+                }
+            }
+        }
+    }
+}
+
 pub fn program_full_hash(prog: &Program) -> String {
     let mut w = Sha256FmtWriter::new();
     let _ = write!(
@@ -382,6 +422,17 @@ pub fn program_full_hash(prog: &Program) -> String {
         prog.comptime_diagnostics,
         prog.comptime_artifacts
     );
+    for item in &prog.items {
+        match item {
+            Item::Fn(f) => hash_verify_lean_inputs_for_fn(f, prog, &mut w),
+            Item::Impl(imp) => {
+                for m in &imp.methods {
+                    hash_verify_lean_inputs_for_fn(m, prog, &mut w);
+                }
+            }
+            _ => {}
+        }
+    }
     w.finish_hex()
 }
 
@@ -515,11 +566,11 @@ impl IncrementalDb {
 /// Cache format/semantics version for `.taut-cache/verify_<ver>/<hash>.json`.
 /// Bump whenever verifier semantics or proof attribution change so previously cached PASS
 /// reports from older verifier versions are explicitly invalidated and never reused.
-pub const VERIFY_CACHE_VERSION: &str = "v35";
+pub const VERIFY_CACHE_VERSION: &str = "v36";
 /// Cache format/semantics version for `.taut-cache/mc_<ver>/<hash>.json`.
 pub const MODELCHECK_CACHE_VERSION: &str = "v1";
 /// Cache format/semantics version for `.taut-cache/fn_<ver>/<hash>.json` (per-function transitive dep-graph early-cutoff cache).
-pub const FN_VERIFY_CACHE_VERSION: &str = "v24";
+pub const FN_VERIFY_CACHE_VERSION: &str = "v25";
 pub(crate) const MAX_SHARDED_CACHE_ENTRIES: usize = 512;
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) const MAX_FN_SHARDED_CACHE_ENTRIES: usize = 8192;
@@ -1973,6 +2024,15 @@ pub(crate) fn compute_fn_item_key_with_opts(
     let dep_pures = collect_transitive_pure_hashes(&roots, &env.pure_by_sym, &env.fn_sig_refs);
     for (cid, bh) in dep_pures {
         let _ = writeln!(w, "dep_pure:{}:{}", cid, bh);
+    }
+    match item {
+        Item::Fn(f) => hash_verify_lean_inputs_for_fn(f, prog, &mut w),
+        Item::Impl(imp) => {
+            for m in &imp.methods {
+                hash_verify_lean_inputs_for_fn(m, prog, &mut w);
+            }
+        }
+        _ => {}
     }
     let item_dbg = format!("{:?}", item);
     write_node_id_agnostic_debug(&mut w, &item_dbg);

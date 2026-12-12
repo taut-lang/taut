@@ -4,6 +4,7 @@
 //! (`extern fn`, Block-Parameter SSA, explicit `.nsw`/`.ovf` arithmetic, `stack_slot`, `tailcall`).
 
 pub mod analysis;
+pub mod analysis_emit;
 pub mod calls;
 pub mod calls_method;
 pub mod containers;
@@ -13,23 +14,29 @@ pub mod drop_ir;
 pub mod ffi_bridge;
 pub mod kbc;
 pub mod lower;
+pub mod lower_aggr;
 pub mod lower_ops;
 pub mod microkernel;
 pub use taut_lower::kova_prep as prep;
 pub mod reclaim;
 pub mod record_cow;
+pub mod split;
 pub mod ssa_opt;
+pub mod ssa_promote;
 pub mod stack_arrays;
 pub mod translation_validation;
+pub mod tv_bytes_mk;
+pub mod tv_loop_cutpoint;
 pub mod types;
 pub mod types_infer;
 pub mod validate;
 
 pub use driver::{
     KovaBuildArtifact, KovaBuildOptions, KovaOutputKind, KovaRunResult, KovaTarget,
-    build_test_harness_with_kova, compile_mir_with_kova, find_kova_binary, map_target_to_kova,
-    prepare_ssa_mir_and_meta_for_kova, prepare_ssa_mir_for_kova, run_mir_with_kova,
-    run_mir_with_kova_with_meta,
+    build_test_harness_with_kova, compile_mir_with_kova, compile_owned_mir_with_kova,
+    find_kova_binary, map_target_to_kova, prepare_owned_ssa_mir_meta_and_pkgs_for_kova,
+    prepare_ssa_mir_and_meta_for_kova, prepare_ssa_mir_for_kova,
+    prepare_ssa_mir_meta_and_pkgs_for_kova, run_mir_with_kova, run_mir_with_kova_with_meta,
 };
 pub use ffi_bridge::{
     find_libkova_path, is_kova_available, is_static_libkova_linked, try_compile_file_ex_in_process,
@@ -38,6 +45,7 @@ pub use ffi_bridge::{
 pub use kbc::encode_kir_text_to_kbc;
 pub use lower::{KirEmitOptions, KirModuleOutput, emit_kir_from_mir};
 pub use prep::{KovaProgramMeta, current_target_os_tag, extract_program_meta};
+pub use split::{KirUnit, KovaPkgMap, extract_kova_pkg_map, split_kir_by_package};
 pub use translation_validation::{
     KirTranslationValidationReport, KirTvFnResult, KirTvStatus, validate_mir_to_kir,
 };

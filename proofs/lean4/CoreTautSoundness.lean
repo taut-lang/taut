@@ -1802,6 +1802,410 @@ theorem comptime_hygienic_expansion_soundness
   · intro h
     exact eval_shift_forward (ρ₁ := []) (ρ_ins := ρ_caller) (ρ₂ := ρ_def) h
 
+/-!
+  ## Section 9: Tracked-Borrow Record Header State Machine Soundness (Theorem 15)
+
+  Formalizes Taut-Kova's tracked-borrow record pre-header state machine (`ptr[-8]`):
+    - `DROPPED          = 0`               (`.dropped`)
+    - `LOCAL_UNIQUE     = 1`               (`.localUnique`)
+    - `SHARED           = 2`               (`.shared`)
+    - `SLOT_OWNED       = 3`               (`.slotOwned`)
+    - `SLOT_BORROWED(k) = (k <<< 3) ||| 2` (`.slotBorrowed k` for `k ≥ 1`)
+    - `STACK            = 5`               (`.stack`)
+
+  Proves inductively across arbitrary transition traces (`TBReach`):
+    1. Exact-once shell deallocation (`frees ≤ 1`, absorbing `DROPPED` terminal state — zero double-free);
+    2. Zero UAF (never `DROPPED` while any live borrower, slot ref, or local ref holds the record;
+       `drop_exclusive_rec_cows` frees ONLY on `SLOT_OWNED` with `borrowers = 0`, promotes
+       `SLOT_BORROWED(1) → LOCAL_UNIQUE`, and fails closed `SLOT_BORROWED(k ≥ 2) → SHARED`);
+    3. Non-poisoning nested `FieldStore` invariance (`SLOT_OWNED` stays `SLOT_OWNED` under in-place
+       child writeback `same_ptr = true`, `LOCAL_UNIQUE → SLOT_OWNED`, non-samePtr aliases → `SHARED`);
+    4. Exact bit-encoding injectivity & CoW even/odd parity soundness.
+-/
+
+inductive TBRecHdr where
+  | dropped               -- 0b000 = 0
+  | localUnique           -- 0b001 = 1
+  | shared                -- 0b010 = 2
+  | slotOwned             -- 0b011 = 3
+  | slotBorrowed (k : Nat) -- (k <<< 3) ||| 2 for k ≥ 1
+  | stack                 -- 0b101 = 5
+
+def TBRecHdr.valid : TBRecHdr → Prop
+  | .slotBorrowed k => k ≥ 1
+  | _               => True
+
+def TBRecHdr.code : TBRecHdr → Nat
+  | .dropped        => 0
+  | .localUnique    => 1
+  | .shared         => 2
+  | .slotOwned      => 3
+  | .slotBorrowed k => (k <<< 3) ||| 2
+  | .stack          => 5
+
+theorem tb_slotBorrowed_code_eq (k : Nat) : (k <<< 3) ||| 2 = k * 8 + 2 := by
+  rw [Nat.shiftLeft_eq]
+  apply Nat.eq_of_testBit_eq
+  intro i
+  rw [Nat.testBit_or]
+  have hpow : (2 ^ 3 : Nat) = 8 := rfl
+  rw [hpow]
+  match i with
+  | 0 =>
+      have h1 : (k * 8) % 2 = 0 := by omega
+      have h2 : (k * 8 + 2) % 2 = 0 := by omega
+      simp [Nat.testBit_eq_decide_div_mod_eq, h1, h2]
+  | 1 =>
+      have h1 : (k * 8) / 2 % 2 = 0 := by omega
+      have h2 : (k * 8 / 2 + 1) % 2 = 1 := by omega
+      simp [Nat.testBit_eq_decide_div_mod_eq, h1, h2]
+  | 2 =>
+      have h1 : (k * 8) / 4 % 2 = 0 := by omega
+      have h2 : (k * 8 + 2) / 4 % 2 = 0 := by omega
+      simp [Nat.testBit_eq_decide_div_mod_eq, h1, h2]
+  | n + 3 =>
+      have h2 : Nat.testBit 2 (n + 3) = false := by
+        apply Nat.testBit_lt_two_pow
+        have h8 : 8 ≤ 2 ^ (n + 3) :=
+          Nat.pow_le_pow_right (n := 2) (by decide : 0 < 2) (by omega : 3 ≤ n + 3)
+        omega
+      rw [h2, Bool.or_false]
+      have hdiv : (k * 8 + 2) / 2 ^ (n + 3) = (k * 8) / 2 ^ (n + 3) := by
+        have hpow_split : 2 ^ (n + 3) = 8 * 2 ^ n := by
+          rw [Nat.pow_add, Nat.mul_comm]
+        rw [hpow_split, ← Nat.div_div_eq_div_mul, ← Nat.div_div_eq_div_mul]
+        have h8div : (k * 8 + 2) / 8 = k * 8 / 8 := by omega
+        rw [h8div]
+      simp only [Nat.testBit_eq_decide_div_mod_eq, hdiv]
+
+theorem tb_hdr_code_injective {h₁ h₂ : TBRecHdr}
+    (hv₁ : h₁.valid) (hv₂ : h₂.valid) (heq : h₁.code = h₂.code) : h₁ = h₂ := by
+  cases h₁ <;> cases h₂ <;>
+    simp only [TBRecHdr.code, TBRecHdr.valid, tb_slotBorrowed_code_eq] at hv₁ hv₂ heq
+  all_goals try rfl
+  all_goals try (exfalso; omega)
+  · congr 1; omega
+
+def TBRecHdr.cowTreatsAsShared : TBRecHdr → Bool
+  | .dropped        => true
+  | .localUnique    => false
+  | .shared         => true
+  | .slotOwned      => false
+  | .slotBorrowed _ => true
+  | .stack          => false
+
+theorem tb_hdr_cow_parity (h : TBRecHdr) :
+    (h.code % 2 == 0) = h.cowTreatsAsShared := by
+  cases h with
+  | dropped => rfl
+  | localUnique => rfl
+  | shared => rfl
+  | slotOwned => rfl
+  | slotBorrowed k =>
+      simp only [TBRecHdr.code, TBRecHdr.cowTreatsAsShared, tb_slotBorrowed_code_eq]
+      have hmod : (k * 8 + 2) % 2 = 0 := by omega
+      rw [hmod]
+      rfl
+  | stack => rfl
+
+/-- Runtime + ghost reference accounting state for a tracked-borrow record shell. -/
+structure TBRecObj where
+  hdr       : TBRecHdr
+  slotRefs  : Nat   -- container slot references currently pointing to this record
+  borrowers : Nat   -- live tracked local borrow references (from `borrow_slot_rec`)
+  localRefs : Nat   -- live local-owner / untrusted-alias references
+  frees     : Nat   -- cumulative heap `free(hdr)` count
+
+def TBRecObj.totalLiveRefs (o : TBRecObj) : Nat :=
+  o.slotRefs + o.borrowers + o.localRefs
+
+def allocHeapTBRec : TBRecObj :=
+  { hdr := .localUnique, slotRefs := 0, borrowers := 0, localRefs := 1, frees := 0 }
+
+def allocStackTBRec : TBRecObj :=
+  { hdr := .stack, slotRefs := 0, borrowers := 0, localRefs := 1, frees := 0 }
+
+/-- All runtime operations on a tracked-borrow record header. -/
+inductive TBOp where
+  | borrowSlotRec                          -- `kova_taut_borrow_slot_rec`
+  | releaseRecBorrow                       -- `kova_taut_release_rec_borrow`
+  | markRecSlotOwnedField (samePtr : Bool) -- `kova_taut_mark_rec_slot_owned_field(same_ptr)`
+  | dropExclusiveRecCows                   -- `kova_taut_drop_exclusive_rec_cows`
+  | dropLocalUnique                        -- `@__kova_drop_rec_*` on local heap/stack owner
+
+/-- Exact operational transition relation for the Tracked-Borrow Record Header State Machine. -/
+inductive TBStep : TBRecObj → TBOp → TBRecObj → Prop where
+  -- `borrow_slot_rec`:
+  --   SLOT_OWNED -> SLOT_BORROWED(1), SLOT_BORROWED(k) -> SLOT_BORROWED(k+1),
+  --   SHARED -> SHARED, LOCAL_UNIQUE -> SHARED, STACK -> STACK
+  | borrowFromSlotOwned {f : Nat} :
+      TBStep ⟨.slotOwned, 1, 0, 0, f⟩ .borrowSlotRec ⟨.slotBorrowed 1, 1, 1, 0, f⟩
+  | borrowFromSlotBorrowed {k f : Nat} (hk : k ≥ 1) :
+      TBStep ⟨.slotBorrowed k, 1, k, 0, f⟩ .borrowSlotRec ⟨.slotBorrowed (k + 1), 1, k + 1, 0, f⟩
+  | borrowFromShared {sr b lr f : Nat} (hlive : sr + b + lr ≥ 1) :
+      TBStep ⟨.shared, sr, b, lr, f⟩ .borrowSlotRec ⟨.shared, sr, b + 1, lr, f⟩
+  | borrowFromLocalUnique {f : Nat} :
+      TBStep ⟨.localUnique, 0, 0, 1, f⟩ .borrowSlotRec ⟨.shared, 0, 1, 1, f⟩
+  | borrowFromStack {f : Nat} :
+      TBStep ⟨.stack, 0, 0, 1, f⟩ .borrowSlotRec ⟨.stack, 0, 0, 1, f⟩
+
+  -- `release_rec_borrow`:
+  --   SLOT_BORROWED(1) -> SLOT_OWNED, SLOT_BORROWED(k+1) -> SLOT_BORROWED(k)
+  | releaseLastBorrow {f : Nat} :
+      TBStep ⟨.slotBorrowed 1, 1, 1, 0, f⟩ .releaseRecBorrow ⟨.slotOwned, 1, 0, 0, f⟩
+  | releaseDecBorrow {k f : Nat} (hk : k ≥ 1) :
+      TBStep ⟨.slotBorrowed (k + 1), 1, k + 1, 0, f⟩ .releaseRecBorrow ⟨.slotBorrowed k, 1, k, 0, f⟩
+
+  -- `mark_rec_slot_owned_field(same_ptr = true)`:
+  --   preserves SLOT_OWNED -> SLOT_OWNED (non-poisoning nested FieldStore!),
+  --   LOCAL_UNIQUE -> SLOT_OWNED, preserves SLOT_BORROWED(k)/SHARED/STACK
+  | markSamePtrSlotOwned {f : Nat} :
+      TBStep ⟨.slotOwned, 1, 0, 0, f⟩ (.markRecSlotOwnedField true) ⟨.slotOwned, 1, 0, 0, f⟩
+  | markSamePtrLocalUnique {f : Nat} :
+      TBStep ⟨.localUnique, 0, 0, 1, f⟩ (.markRecSlotOwnedField true) ⟨.slotOwned, 1, 0, 0, f⟩
+  | markSamePtrSlotBorrowed {k f : Nat} (hk : k ≥ 1) :
+      TBStep ⟨.slotBorrowed k, 1, k, 0, f⟩ (.markRecSlotOwnedField true) ⟨.slotBorrowed k, 1, k, 0, f⟩
+  | markSamePtrShared {sr b lr f : Nat} (hlive : sr + b + lr ≥ 1) :
+      TBStep ⟨.shared, sr, b, lr, f⟩ (.markRecSlotOwnedField true) ⟨.shared, sr, b, lr, f⟩
+  | markSamePtrStack {f : Nat} :
+      TBStep ⟨.stack, 0, 0, 1, f⟩ (.markRecSlotOwnedField true) ⟨.stack, 0, 0, 1, f⟩
+
+  -- `mark_rec_slot_owned_field(same_ptr = false)`:
+  --   LOCAL_UNIQUE -> SLOT_OWNED, otherwise fails closed -> SHARED
+  | markDiffPtrLocalUnique {f : Nat} :
+      TBStep ⟨.localUnique, 0, 0, 1, f⟩ (.markRecSlotOwnedField false) ⟨.slotOwned, 1, 0, 0, f⟩
+  | markDiffPtrSlotOwned {f : Nat} :
+      TBStep ⟨.slotOwned, 1, 0, 0, f⟩ (.markRecSlotOwnedField false) ⟨.shared, 2, 0, 0, f⟩
+  | markDiffPtrSlotBorrowed {k f : Nat} (hk : k ≥ 1) :
+      TBStep ⟨.slotBorrowed k, 1, k, 0, f⟩ (.markRecSlotOwnedField false) ⟨.shared, 2, k, 0, f⟩
+  | markDiffPtrShared {sr b lr f : Nat} (hlive : sr + b + lr ≥ 1) :
+      TBStep ⟨.shared, sr, b, lr, f⟩ (.markRecSlotOwnedField false) ⟨.shared, sr + 1, b, lr, f⟩
+  | markDiffPtrStack {f : Nat} :
+      TBStep ⟨.stack, 0, 0, 1, f⟩ (.markRecSlotOwnedField false) ⟨.shared, 1, 0, 1, f⟩
+
+  -- `drop_exclusive_rec_cows`:
+  --   frees shell (-> DROPPED) ONLY on SLOT_OWNED (live borrows == 0),
+  --   promotes SLOT_BORROWED(1) -> LOCAL_UNIQUE (zero UAF for surviving borrower),
+  --   fails closed SLOT_BORROWED(k >= 2) -> SHARED (zero UAF for multiple borrowers),
+  --   no-op on SHARED / LOCAL_UNIQUE / STACK
+  | dropExclSlotOwnedFree {f : Nat} :
+      TBStep ⟨.slotOwned, 1, 0, 0, f⟩ .dropExclusiveRecCows ⟨.dropped, 0, 0, 0, f + 1⟩
+  | dropExclBorrowedOnePromote {f : Nat} :
+      TBStep ⟨.slotBorrowed 1, 1, 1, 0, f⟩ .dropExclusiveRecCows ⟨.localUnique, 0, 0, 1, f⟩
+  | dropExclBorrowedManyShare {k f : Nat} (hk : k ≥ 2) :
+      TBStep ⟨.slotBorrowed k, 1, k, 0, f⟩ .dropExclusiveRecCows ⟨.shared, 0, 0, k, f⟩
+  | dropExclSharedNoop {sr b lr f : Nat} (hlive : sr + b + lr ≥ 1) :
+      TBStep ⟨.shared, sr, b, lr, f⟩ .dropExclusiveRecCows ⟨.shared, sr, b, lr, f⟩
+  | dropExclLocalUniqueNoop {f : Nat} :
+      TBStep ⟨.localUnique, 0, 0, 1, f⟩ .dropExclusiveRecCows ⟨.localUnique, 0, 0, 1, f⟩
+  | dropExclStackNoop {f : Nat} :
+      TBStep ⟨.stack, 0, 0, 1, f⟩ .dropExclusiveRecCows ⟨.stack, 0, 0, 1, f⟩
+
+  -- Local unique / stack drop on scope exit:
+  | dropLocalUniqueHeap {f : Nat} :
+      TBStep ⟨.localUnique, 0, 0, 1, f⟩ .dropLocalUnique ⟨.dropped, 0, 0, 0, f + 1⟩
+  | dropLocalStack {f : Nat} :
+      TBStep ⟨.stack, 0, 0, 1, f⟩ .dropLocalUnique ⟨.dropped, 0, 0, 0, f⟩
+  | dropLocalSharedNoop {sr b lr f : Nat} (hlive : sr + b + lr ≥ 1) :
+      TBStep ⟨.shared, sr, b, lr, f⟩ .dropLocalUnique ⟨.shared, sr, b, lr, f⟩
+
+/-- Multi-step reachability over arbitrary finite tracked-borrow transition traces. -/
+inductive TBReach : TBRecObj → TBRecObj → Prop where
+  | refl (o : TBRecObj) : TBReach o o
+  | step {o₁ o₂ o₃ : TBRecObj} {op : TBOp} :
+      TBReach o₁ o₂ → TBStep o₂ op o₃ → TBReach o₁ o₃
+
+/-- Inductive state invariant of the Tracked-Borrow Record Header State Machine. -/
+def TBRecWellFormed (o : TBRecObj) : Prop :=
+  o.hdr.valid ∧
+  match o.hdr with
+  | .dropped        => o.slotRefs = 0 ∧ o.borrowers = 0 ∧ o.localRefs = 0 ∧ o.frees ≤ 1
+  | .localUnique    => o.slotRefs = 0 ∧ o.borrowers = 0 ∧ o.localRefs = 1 ∧ o.frees = 0
+  | .slotOwned      => o.slotRefs = 1 ∧ o.borrowers = 0 ∧ o.localRefs = 0 ∧ o.frees = 0
+  | .slotBorrowed k => k ≥ 1 ∧ o.slotRefs = 1 ∧ o.borrowers = k ∧ o.localRefs = 0 ∧ o.frees = 0
+  | .shared         => o.slotRefs + o.borrowers + o.localRefs ≥ 1 ∧ o.frees = 0
+  | .stack          => o.slotRefs = 0 ∧ o.borrowers = 0 ∧ o.localRefs = 1 ∧ o.frees = 0
+
+theorem tb_step_preserves_wf {o o' : TBRecObj} {op : TBOp}
+    (hwf : TBRecWellFormed o) (hst : TBStep o op o') : TBRecWellFormed o' := by
+  cases hst with
+  | borrowFromSlotOwned =>
+      dsimp only [TBRecWellFormed, TBRecHdr.valid] at hwf ⊢
+      exact ⟨by omega, by omega, rfl, rfl, rfl, hwf.2.2.2.2⟩
+  | borrowFromSlotBorrowed hk =>
+      dsimp only [TBRecWellFormed, TBRecHdr.valid] at hwf ⊢
+      exact ⟨by omega, by omega, rfl, rfl, rfl, hwf.2.2.2.2.2⟩
+  | borrowFromShared hlive =>
+      dsimp only [TBRecWellFormed, TBRecHdr.valid] at hwf ⊢
+      exact ⟨trivial, by omega, hwf.2.2⟩
+  | borrowFromLocalUnique =>
+      dsimp only [TBRecWellFormed, TBRecHdr.valid] at hwf ⊢
+      exact ⟨trivial, by omega, hwf.2.2.2.2⟩
+  | borrowFromStack => exact hwf
+  | releaseLastBorrow =>
+      dsimp only [TBRecWellFormed, TBRecHdr.valid] at hwf ⊢
+      exact ⟨trivial, rfl, rfl, rfl, hwf.2.2.2.2.2⟩
+  | releaseDecBorrow hk =>
+      dsimp only [TBRecWellFormed, TBRecHdr.valid] at hwf ⊢
+      exact ⟨hk, hk, rfl, rfl, rfl, hwf.2.2.2.2.2⟩
+  | markSamePtrSlotOwned => exact hwf
+  | markSamePtrLocalUnique =>
+      dsimp only [TBRecWellFormed, TBRecHdr.valid] at hwf ⊢
+      exact ⟨trivial, rfl, rfl, rfl, hwf.2.2.2.2⟩
+  | markSamePtrSlotBorrowed _ => exact hwf
+  | markSamePtrShared _ => exact hwf
+  | markSamePtrStack => exact hwf
+  | markDiffPtrLocalUnique =>
+      dsimp only [TBRecWellFormed, TBRecHdr.valid] at hwf ⊢
+      exact ⟨trivial, rfl, rfl, rfl, hwf.2.2.2.2⟩
+  | markDiffPtrSlotOwned =>
+      dsimp only [TBRecWellFormed, TBRecHdr.valid] at hwf ⊢
+      exact ⟨trivial, by omega, hwf.2.2.2.2⟩
+  | markDiffPtrSlotBorrowed _ =>
+      dsimp only [TBRecWellFormed, TBRecHdr.valid] at hwf ⊢
+      exact ⟨trivial, by omega, hwf.2.2.2.2.2⟩
+  | markDiffPtrShared hlive =>
+      dsimp only [TBRecWellFormed, TBRecHdr.valid] at hwf ⊢
+      exact ⟨trivial, by omega, hwf.2.2⟩
+  | markDiffPtrStack =>
+      dsimp only [TBRecWellFormed, TBRecHdr.valid] at hwf ⊢
+      exact ⟨trivial, by omega, hwf.2.2.2.2⟩
+  | dropExclSlotOwnedFree =>
+      dsimp only [TBRecWellFormed, TBRecHdr.valid] at hwf ⊢
+      exact ⟨trivial, rfl, rfl, rfl, by omega⟩
+  | dropExclBorrowedOnePromote =>
+      dsimp only [TBRecWellFormed, TBRecHdr.valid] at hwf ⊢
+      exact ⟨trivial, rfl, rfl, rfl, hwf.2.2.2.2.2⟩
+  | dropExclBorrowedManyShare hk =>
+      dsimp only [TBRecWellFormed, TBRecHdr.valid] at hwf ⊢
+      exact ⟨trivial, by omega, hwf.2.2.2.2.2⟩
+  | dropExclSharedNoop _ => exact hwf
+  | dropExclLocalUniqueNoop => exact hwf
+  | dropExclStackNoop => exact hwf
+  | dropLocalUniqueHeap =>
+      dsimp only [TBRecWellFormed, TBRecHdr.valid] at hwf ⊢
+      exact ⟨trivial, rfl, rfl, rfl, by omega⟩
+  | dropLocalStack =>
+      dsimp only [TBRecWellFormed, TBRecHdr.valid] at hwf ⊢
+      exact ⟨trivial, rfl, rfl, rfl, by omega⟩
+  | dropLocalSharedNoop _ => exact hwf
+
+theorem tb_reach_wf {init o : TBRecObj}
+    (hinit : TBRecWellFormed init) (hr : TBReach init o) : TBRecWellFormed o := by
+  induction hr with
+  | refl => exact hinit
+  | step _ hst ih => exact tb_step_preserves_wf ih hst
+
+theorem tb_wf_frees_le_one {o : TBRecObj} (hwf : TBRecWellFormed o) : o.frees ≤ 1 := by
+  cases o with
+  | mk hdr sr b lr f =>
+      cases hdr <;> dsimp only [TBRecWellFormed] at hwf ⊢
+      · exact hwf.2.2.2.2
+      · omega
+      · omega
+      · omega
+      · omega
+      · omega
+
+theorem tb_wf_zero_uaf {o : TBRecObj} (hwf : TBRecWellFormed o)
+    (hlive : o.totalLiveRefs > 0) : o.hdr ≠ .dropped ∧ o.frees = 0 := by
+  cases o with
+  | mk hdr sr b lr f =>
+      cases hdr with
+      | dropped =>
+          dsimp only [TBRecWellFormed] at hwf
+          dsimp only [TBRecObj.totalLiveRefs] at hlive
+          exfalso
+          omega
+      | localUnique =>
+          dsimp only [TBRecWellFormed] at hwf ⊢
+          exact ⟨(fun h => nomatch h), hwf.2.2.2.2⟩
+      | shared =>
+          dsimp only [TBRecWellFormed] at hwf ⊢
+          exact ⟨(fun h => nomatch h), hwf.2.2⟩
+      | slotOwned =>
+          dsimp only [TBRecWellFormed] at hwf ⊢
+          exact ⟨(fun h => nomatch h), hwf.2.2.2.2⟩
+      | slotBorrowed k =>
+          dsimp only [TBRecWellFormed] at hwf ⊢
+          exact ⟨(fun h => nomatch h), hwf.2.2.2.2.2⟩
+      | stack =>
+          dsimp only [TBRecWellFormed] at hwf ⊢
+          exact ⟨(fun h => nomatch h), hwf.2.2.2.2⟩
+
+theorem tb_dropped_absorbing {sr b lr f : Nat} {op : TBOp} {o' : TBRecObj}
+    (hst : TBStep ⟨.dropped, sr, b, lr, f⟩ op o') : False := by
+  cases hst
+
+/-- Theorem 15: Tracked-Borrow Record Header State Machine Soundness.
+    Starting from any freshly allocated heap (`allocHeapTBRec`) or stack (`allocStackTBRec`)
+    record, across EVERY arbitrary finite transition trace `TBReach`:
+      (1) Exact-once shell deallocation (`o.frees ≤ 1`) and strictly absorbing `DROPPED` terminal
+          state (zero double-free);
+      (2) Zero UAF: whenever any live borrower, slot ref, or local ref holds the record
+          (`o.totalLiveRefs > 0`), `o.hdr ≠ .dropped ∧ o.frees = 0`; moreover
+          `drop_exclusive_rec_cows` frees the shell ONLY on `SLOT_OWNED` (`borrowers = 0`),
+          promotes `SLOT_BORROWED(1) → LOCAL_UNIQUE`, and fails closed `SLOT_BORROWED(k ≥ 2) → SHARED`;
+      (3) Non-poisoning nested `FieldStore` invariance: `mark_rec_slot_owned_field(same_ptr = true)`
+          keeps `SLOT_OWNED → SLOT_OWNED` without poisoning to `SHARED`;
+      (4) Exact header bit-encoding injectivity (`(k <<< 3) ||| 2 = k * 8 + 2`, collision-free for
+          all valid states) and CoW even/odd parity soundness. -/
+theorem tracked_borrow_record_header_soundness :
+    (∀ init o, (init = allocHeapTBRec ∨ init = allocStackTBRec) → TBReach init o →
+      TBRecWellFormed o ∧ o.frees ≤ 1 ∧ (o.totalLiveRefs > 0 → o.hdr ≠ .dropped ∧ o.frees = 0)) ∧
+    (∀ sr b lr f op o', ¬ TBStep ⟨.dropped, sr, b, lr, f⟩ op o') ∧
+    (∀ o o', TBStep o .dropExclusiveRecCows o' →
+      (o'.hdr = .dropped → o.hdr = .slotOwned ∧ o.borrowers = 0 ∧ o'.frees = o.frees + 1) ∧
+      (o.hdr = .slotBorrowed 1 → o'.hdr = .localUnique ∧ o'.frees = o.frees ∧ o'.localRefs = 1) ∧
+      (∀ k, k ≥ 2 → o.hdr = .slotBorrowed k → o'.hdr = .shared ∧ o'.frees = o.frees ∧ o'.totalLiveRefs = k)) ∧
+    (∀ o o', o.hdr = .slotOwned → TBStep o (.markRecSlotOwnedField true) o' →
+      o'.hdr = .slotOwned ∧ o'.frees = o.frees) ∧
+    (∀ h₁ h₂ : TBRecHdr, h₁.valid → h₂.valid → h₁.code = h₂.code → h₁ = h₂) ∧
+    (∀ h : TBRecHdr, (h.code % 2 == 0) = h.cowTreatsAsShared) := by
+  refine ⟨?_, ?_, ?_, ?_, ?_, ?_⟩
+  · intro init o hinit hr
+    have hwf0 : TBRecWellFormed init := by
+      rcases hinit with rfl | rfl <;>
+        exact ⟨trivial, rfl, rfl, rfl, rfl⟩
+    have hwf := tb_reach_wf hwf0 hr
+    exact ⟨hwf, tb_wf_frees_le_one hwf, tb_wf_zero_uaf hwf⟩
+  · intro sr b lr f op o' hst
+    exact tb_dropped_absorbing hst
+  · intro o o' hst
+    cases hst with
+    | dropExclSlotOwnedFree =>
+        refine ⟨?_, ?_, ?_⟩
+        · intro _; exact ⟨rfl, rfl, rfl⟩
+        · intro h; cases h
+        · intro _ _ h; cases h
+    | dropExclBorrowedOnePromote =>
+        refine ⟨?_, ?_, ?_⟩
+        · intro h; cases h
+        · intro _; exact ⟨rfl, rfl, rfl⟩
+        · intro k hk h; cases h; exfalso; omega
+    | dropExclBorrowedManyShare hk =>
+        refine ⟨?_, ?_, ?_⟩
+        · intro h; cases h
+        · intro h; cases h; exfalso; omega
+        · intro k' _ h; cases h; exact ⟨rfl, rfl, by simp [TBRecObj.totalLiveRefs]⟩
+    | dropExclSharedNoop _ =>
+        exact ⟨(fun h => nomatch h), (fun h => nomatch h), (fun _ _ h => nomatch h)⟩
+    | dropExclLocalUniqueNoop =>
+        exact ⟨(fun h => nomatch h), (fun h => nomatch h), (fun _ _ h => nomatch h)⟩
+    | dropExclStackNoop =>
+        exact ⟨(fun h => nomatch h), (fun h => nomatch h), (fun _ _ h => nomatch h)⟩
+  · intro o o' hso hst
+    cases hst with
+    | markSamePtrSlotOwned => exact ⟨rfl, rfl⟩
+    | markSamePtrLocalUnique => cases hso
+    | markSamePtrSlotBorrowed _ => cases hso
+    | markSamePtrShared _ => cases hso
+    | markSamePtrStack => cases hso
+  · intro h₁ h₂ hv₁ hv₂ heq
+    exact tb_hdr_code_injective hv₁ hv₂ heq
+  · intro h
+    exact tb_hdr_cow_parity h
+
 end CoreTaut
 
 -- Print axioms of every top-level metatheorem so CI can verify ZERO `sorryAx` and ZERO custom axioms!
@@ -1819,3 +2223,4 @@ end CoreTaut
 #print axioms CoreTaut.perceus_fip_reuse_and_recursive_drop_soundness
 #print axioms CoreTaut.generic_monomorphization_soundness
 #print axioms CoreTaut.comptime_hygienic_expansion_soundness
+#print axioms CoreTaut.tracked_borrow_record_header_soundness

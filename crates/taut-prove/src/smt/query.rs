@@ -320,6 +320,7 @@ impl SmtQuery {
         matches!(
             fname,
             "len"
+                | "bytes_len"
                 | "is_finite"
                 | "__smt_bind_eq"
                 | "__smt_const_array"
@@ -401,15 +402,19 @@ impl SmtQuery {
                     }
                     if matches!(field.as_str(), "len" | "byte_len" | "is_empty")
                         && args.is_empty()
-                        && matches!(
+                    {
+                        if matches!(
                             &target.kind,
                             ExprKind::Ident(_)
                                 | ExprKind::List(_)
                                 | ExprKind::Str(_)
                                 | ExprKind::Field { .. }
-                        )
-                    {
-                        return None;
+                        ) {
+                            return None;
+                        }
+                        if is_smt_bytes_value_call(target) {
+                            return self.find_undefined_callee(target);
+                        }
                     }
                     if matches!(
                         field.as_str(),
@@ -421,9 +426,15 @@ impl SmtQuery {
                             | "read_u64_be"
                             | "get"
                     ) && args.len() == 1
-                        && matches!(&target.kind, ExprKind::Ident(_) | ExprKind::Field { .. })
                     {
-                        return self.find_undefined_callee(&args[0].value);
+                        if matches!(&target.kind, ExprKind::Ident(_) | ExprKind::Field { .. }) {
+                            return self.find_undefined_callee(&args[0].value);
+                        }
+                        if is_smt_bytes_value_call(target) {
+                            return self
+                                .find_undefined_callee(target)
+                                .or_else(|| self.find_undefined_callee(&args[0].value));
+                        }
                     }
                 }
                 if let ExprKind::Ident(fname) = &callee.kind {
@@ -891,6 +902,18 @@ impl SmtQuery {
         self.encode_expr_with_default_fp(expr, subst, None)
     }
 
+    pub fn encode_bytes_write_chain_arr(&self, expr: &Expr) -> Result<String, String> {
+        let (arr_s, _) = encode_bytes_expr_arr_len(
+            expr,
+            &BTreeMap::new(),
+            &self.float_var_sorts(),
+            &self.float_fn_sorts(),
+            &self.fn_param_sorts(),
+            &self.type_aliases,
+        )?;
+        Ok(arr_s)
+    }
+
     pub fn encode_expr_with_default_fp(
         &self,
         expr: &Expr,
@@ -1353,15 +1376,19 @@ impl SmtQuery {
                     }
                     if matches!(field.as_str(), "len" | "byte_len" | "is_empty")
                         && args.is_empty()
-                        && matches!(
+                    {
+                        if matches!(
                             &target.kind,
                             ExprKind::Ident(_)
                                 | ExprKind::List(_)
                                 | ExprKind::Str(_)
                                 | ExprKind::Field { .. }
-                        )
-                    {
-                        return true;
+                        ) {
+                            return true;
+                        }
+                        if is_smt_bytes_value_call(target) {
+                            return self.expr_vars_declared(target, subst, bound);
+                        }
                     }
                     if matches!(
                         field.as_str(),
@@ -1373,23 +1400,30 @@ impl SmtQuery {
                             | "read_u64_be"
                             | "get"
                     ) && args.len() == 1
-                        && matches!(&target.kind, ExprKind::Ident(_) | ExprKind::Field { .. })
                     {
-                        return self.expr_vars_declared(&args[0].value, subst, bound);
+                        if matches!(&target.kind, ExprKind::Ident(_) | ExprKind::Field { .. }) {
+                            return self.expr_vars_declared(&args[0].value, subst, bound);
+                        }
+                        if is_smt_bytes_value_call(target) {
+                            return self.expr_vars_declared(target, subst, bound)
+                                && self.expr_vars_declared(&args[0].value, subst, bound);
+                        }
                     }
                 }
                 if let ExprKind::Ident(fname) = &callee.kind {
-                    if fname == "len"
-                        && args.len() == 1
-                        && matches!(
+                    if (fname == "len" || fname == "bytes_len") && args.len() == 1 {
+                        if matches!(
                             &args[0].value.kind,
                             ExprKind::Ident(_)
                                 | ExprKind::List(_)
                                 | ExprKind::Str(_)
                                 | ExprKind::Field { .. }
-                        )
-                    {
-                        return true;
+                        ) {
+                            return true;
+                        }
+                        if is_smt_bytes_value_call(&args[0].value) {
+                            return self.expr_vars_declared(&args[0].value, subst, bound);
+                        }
                     }
                     if matches!(
                         fname.as_str(),

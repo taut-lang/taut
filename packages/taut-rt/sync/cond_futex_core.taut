@@ -152,7 +152,7 @@ fn rt_atomic_wait_common(addr Int, is64 Bool, expected Int, timeout_ns Int) Int 
     let eq = if is64 {
         unsafe { atomic_load_raw(addr as MutPtr[Int], 4) } == expected
     } else {
-        let cur32 = unsafe { taut_atomic_mem_load(addr, 4) }
+        let cur32 = rt_atomic_mem_load(addr, 4)
         (cur32 & 4294967295) == (expected & 4294967295)
     }
     if !eq {

@@ -1,0 +1,680 @@
+// Pure-Taut Cross-OS Core Socket PAL (Phase 9).
+// Implements TCP, UDP, and Unix Domain Socket runtime C-ABI exports across
+// macOS (Darwin), Linux, and Windows (dynamic `ws2_32.dll`) with zero intermediate C11 glue,
+// zero-copy IPv4/port parsing, stack-promoted scratch buffers, and immortal empty read returns.
+
+import std.ffi
+import std.mem
+
+extern "C" fn taut_sched_enter_blocking()
+extern "C" fn taut_sched_exit_blocking()
+
+const TAUT_TAG_TEXT_NET Int = 5
+
+@thread_local var tls_net_eagain Int = 0
+@static_global var g_net_empty_bytes Int = 0
+@static_global var g_net_empty_text Int = 0
+
+@ffi.repr(C)
+record NetSockAddr16 {
+    w0 Int, w1 Int,
+}
+
+@mem.no_heap
+pure fn net_clamp_read_cap(max_bytes Int) Int
+    requires max_bytes > 0
+    ensures 1 <= result && result <= 1048576
+{
+    if max_bytes > 1048576 { 1048576 } else { max_bytes }
+}
+
+@mem.no_heap
+fn net_immortal_empty(slot MutPtr[Int], tag Int) Int {
+    unsafe {
+        let cur = atomic_load_raw(slot, 1)
+        if cur != 0 { return cur }
+        let p = calloc(6u64 as USize, 8u64 as USize) as Int
+        if p == 0 { return 0 }
+        // TautObj header: rc = -1 (immortal), tag, len = 0, cap = 1, rc_mask = 0, fields[0] = 0
+        ptr_write((p + 0) as MutPtr[Int], -1)
+        ptr_write((p + 8) as MutPtr[Int], tag)
+        ptr_write((p + 16) as MutPtr[Int], 0)
+        ptr_write((p + 24) as MutPtr[Int], 1)
+        ptr_write((p + 32) as MutPtr[Int], 0)
+        ptr_write((p + 40) as MutPtr[Int], 0)
+        if atomic_cas_raw(slot, 0, p, 3, 1) {
+            p
+        } else {
+            free(p as MutPtr[UInt8])
+            atomic_load_raw(slot, 1)
+        }
+    }
+}
+
+@inline
+@mem.no_heap
+fn net_empty_bytes() Int {
+    unsafe { net_immortal_empty(static_addr(g_net_empty_bytes), TAUT_TAG_BYTES) }
+}
+
+@inline
+@mem.no_heap
+fn net_empty_text() Int {
+    unsafe { net_immortal_empty(static_addr(g_net_empty_text), TAUT_TAG_TEXT_NET) }
+}
+
+// Zero-copy port parser matching C `atoi(colon + 1)` truncated to `uint16_t`.
+@mem.no_heap
+fn net_parse_port_slice(dp Ptr[UInt8], start Int, end Int) Int {
+    var i = start
+    unsafe {
+        while i < end {
+            let c = ptr_read(ptr_add(dp, i)) as Int
+            if c == 32 || (c >= 9 && c <= 13) {
+                i += 1
+            } else {
+                break
+            }
+        }
+        var neg = false
+        if i < end {
+            let c = ptr_read(ptr_add(dp, i)) as Int
+            if c == 45 {
+                neg = true
+                i += 1
+            } else if c == 43 {
+                i += 1
+            }
+        }
+        var acc = 0
+        while i < end {
+            let c = ptr_read(ptr_add(dp, i)) as Int
+            if c >= 48 && c <= 57 {
+                acc = acc * 10 + (c - 48)
+                i += 1
+            } else {
+                break
+            }
+        }
+        let signed_val = if neg { 0 - acc } else { acc }
+        signed_val & 65535
+    }
+}
+
+// Fast zero-copy dotted-quad IPv4 parser (`a.b.c.d`, each octet 0..255).
+// Returns packed 32-bit `(ip0 << 24) | (ip1 << 16) | (ip2 << 8) | ip3`, or `-1` if not dotted-quad.
+@mem.no_heap
+fn net_try_parse_ipv4_quad(dp Ptr[UInt8], hlen Int) Int {
+    if hlen < 7 || hlen > 15 { return -1 }
+    var i = 0
+    var part = 0
+    var packed = 0
+    unsafe {
+        while part < 4 {
+            if i >= hlen { return -1 }
+            var val = 0
+            var digits = 0
+            while i < hlen {
+                let c = ptr_read(ptr_add(dp, i)) as Int
+                if c >= 48 && c <= 57 {
+                    val = val * 10 + (c - 48)
+                    digits += 1
+                    if digits > 3 || val > 255 { return -1 }
+                    i += 1
+                } else {
+                    break
+                }
+            }
+            if digits == 0 { return -1 }
+            packed = (packed << 8) | val
+            if part < 3 {
+                if i >= hlen || (ptr_read(ptr_add(dp, i)) as Int) != 46 { return -1 }
+                i += 1
+            }
+            part += 1
+        }
+    }
+    if i != hlen { return -1 }
+    packed
+}
+
+@mem.no_heap
+fn net_is_localhost(dp Ptr[UInt8], hlen Int) Bool {
+    if hlen != 9 { return false }
+    unsafe {
+        (ptr_read(ptr_add(dp, 0)) as Int) == 108 && // l
+        (ptr_read(ptr_add(dp, 1)) as Int) == 111 && // o
+        (ptr_read(ptr_add(dp, 2)) as Int) == 99 &&  // c
+        (ptr_read(ptr_add(dp, 3)) as Int) == 97 &&  // a
+        (ptr_read(ptr_add(dp, 4)) as Int) == 108 && // l
+        (ptr_read(ptr_add(dp, 5)) as Int) == 104 && // h
+        (ptr_read(ptr_add(dp, 6)) as Int) == 111 && // o
+        (ptr_read(ptr_add(dp, 7)) as Int) == 115 && // s
+        (ptr_read(ptr_add(dp, 8)) as Int) == 116    // t
+    }
+}
+
+fn net_resolve_host_into(host_buf MutPtr[UInt8], dp Ptr[UInt8], hlen Int, port Int, sa MutPtr[UInt8]) Int {
+    let copy_n = if hlen < 255 { hlen } else { 255 }
+    var ip4 Int = 0
+    unsafe {
+        if copy_n > 0 {
+            discard memcpy(host_buf, dp, copy_n as USize)
+        }
+        ptr_write(ptr_add(host_buf, copy_n), 0u8)
+        let ip_ptr = mut_ptr_of(ip4) as MutPtr[UInt8]
+        if pal_net_resolve_ipv4(host_buf as Ptr[UInt8], ip_ptr) == 0 {
+            return 0
+        }
+        let b0 = ptr_read(ip_ptr as Ptr[UInt8]) as Int
+        let b1 = ptr_read(ptr_add(ip_ptr as Ptr[UInt8], 1)) as Int
+        let b2 = ptr_read(ptr_add(ip_ptr as Ptr[UInt8], 2)) as Int
+        let b3 = ptr_read(ptr_add(ip_ptr as Ptr[UInt8], 3)) as Int
+        pal_net_sockaddr_in_init(sa, port, b0, b1, b2, b3)
+        1
+    }
+}
+
+fn net_resolve_host_stack(dp Ptr[UInt8], hlen Int, port Int, sa MutPtr[UInt8]) Int {
+    var sb = StackBuf256 {
+        w0 = 0, w1 = 0, w2 = 0, w3 = 0, w4 = 0, w5 = 0, w6 = 0, w7 = 0,
+        w8 = 0, w9 = 0, w10 = 0, w11 = 0, w12 = 0, w13 = 0, w14 = 0, w15 = 0,
+        w16 = 0, w17 = 0, w18 = 0, w19 = 0, w20 = 0, w21 = 0, w22 = 0, w23 = 0,
+        w24 = 0, w25 = 0, w26 = 0, w27 = 0, w28 = 0, w29 = 0, w30 = 0, w31 = 0,
+    }
+    net_resolve_host_into(mut_ptr_of(sb) as MutPtr[UInt8], dp, hlen, port, sa)
+}
+
+// Zero-copy IPv4 + port parser: parses `""`, `"0.0.0.0"`, `"localhost"`, and any dotted-quad
+// `"a.b.c.d:port"` directly in-place with ZERO allocation and ZERO memcpy; falls back to
+// stack-promoted `StackBuf256` + `getaddrinfo` only for DNS hostnames.
+fn net_parse_ipv4_port(addr_text Int, sa MutPtr[UInt8]) Int {
+    if addr_text == 0 { return 0 }
+    let n = rt_obj_len(addr_text)
+    if n <= 0 { return 0 }
+    let dp = rt_obj_data(addr_text) as Ptr[UInt8]
+    var colon = -1
+    var i = n - 1
+    while i >= 0 {
+        let c = unsafe { ptr_read(ptr_add(dp, i)) as Int }
+        if c == 58 {
+            colon = i
+            break
+        }
+        i -= 1
+    }
+    if colon < 0 { return 0 }
+    let port = net_parse_port_slice(dp, colon + 1, n)
+    if colon == 0 {
+        pal_net_sockaddr_in_init(sa, port, 0, 0, 0, 0)
+        return 1
+    }
+    if net_is_localhost(dp, colon) {
+        pal_net_sockaddr_in_init(sa, port, 127, 0, 0, 1)
+        return 1
+    }
+    let quad = net_try_parse_ipv4_quad(dp, colon)
+    if quad >= 0 {
+        let ip0 = (quad >> 24) & 255
+        let ip1 = (quad >> 16) & 255
+        let ip2 = (quad >> 8) & 255
+        let ip3 = quad & 255
+        pal_net_sockaddr_in_init(sa, port, ip0, ip1, ip2, ip3)
+        return 1
+    }
+    net_resolve_host_stack(dp, colon, port, sa)
+}
+
+// =========================================================================
+// Exported Pure-Taut Core Socket C-ABI (19 exports)
+// =========================================================================
+
+@mem.no_heap
+@ffi.export("taut_net_last_would_block")
+pub fn rt_net_last_would_block() Int {
+    if unsafe { tls_net_eagain } != 0 { 1 } else { 0 }
+}
+
+@mem.no_heap
+@ffi.export("taut_net_set_would_block_abi")
+pub fn rt_net_set_would_block_abi(v Int) {
+    unsafe { tls_net_eagain = if v != 0 { 1 } else { 0 } }
+}
+
+@ffi.export("taut_net_close")
+pub fn rt_net_close(fd Int) Int {
+    if fd >= 0 {
+        pal_net_close(fd)
+    }
+    0
+}
+
+@ffi.export("taut_net_set_nodelay")
+pub fn rt_net_set_nodelay(fd Int, nd Int) Int {
+    if fd < 0 { return 0 }
+    pal_net_set_nodelay(fd, nd)
+}
+
+@ffi.export("taut_net_socket_error")
+pub fn rt_net_socket_error(fd Int) Int {
+    if fd < 0 { return -1 }
+    pal_net_socket_error(fd)
+}
+
+@ffi.export("taut_net_tcp_local_port")
+pub fn rt_net_tcp_local_port(fd Int) Int {
+    if fd < 0 { return -1 }
+    pal_net_getsockname_port(fd)
+}
+
+@ffi.export("taut_net_udp_local_port")
+pub fn rt_net_udp_local_port(fd Int) Int {
+    if fd < 0 { return -1 }
+    pal_net_getsockname_port(fd)
+}
+
+fn rt_net_tcp_listen_into(sa MutPtr[UInt8], addr_text Int) Int {
+    if pal_net_ensure_init() == 0 { return -1 }
+    if net_parse_ipv4_port(addr_text, sa) == 0 { return -1 }
+    let fd = pal_net_socket(2, 1) // AF_INET = 2, SOCK_STREAM = 1
+    if fd < 0 { return -1 }
+    pal_net_set_reuse(fd)
+    if pal_net_bind(fd, sa as Ptr[UInt8], 16) < 0 || pal_net_listen(fd, 4096) < 0 {
+        pal_net_close(fd)
+        return -1
+    }
+    fd
+}
+
+@ffi.export("taut_net_tcp_listen")
+pub fn rt_net_tcp_listen(addr_text Int) Int {
+    var sa = NetSockAddr16 { w0 = 0, w1 = 0 }
+    rt_net_tcp_listen_into(mut_ptr_of(sa) as MutPtr[UInt8], addr_text)
+}
+
+@ffi.export("taut_net_tcp_accept")
+pub fn rt_net_tcp_accept(fd Int) Int {
+    unsafe { tls_net_eagain = 0 }
+    if fd < 0 { return -1 }
+    var wb Int = 0
+    let cfd = unsafe { pal_net_accept(fd, mut_ptr_of(wb)) }
+    if wb != 0 { unsafe { tls_net_eagain = 1 } }
+    if cfd < 0 { return -1 }
+    discard pal_net_set_nodelay(cfd, 1)
+    pal_net_set_nosigpipe(cfd)
+    cfd
+}
+
+fn rt_net_tcp_connect_into(sa MutPtr[UInt8], addr_text Int) Int {
+    if pal_net_ensure_init() == 0 { return -1 }
+    if net_parse_ipv4_port(addr_text, sa) == 0 { return -1 }
+    let fd = pal_net_socket(2, 1) // AF_INET = 2, SOCK_STREAM = 1
+    if fd < 0 { return -1 }
+    if pal_net_connect(fd, sa as Ptr[UInt8], 16) < 0 {
+        pal_net_close(fd)
+        return -1
+    }
+    discard pal_net_set_nodelay(fd, 1)
+    pal_net_set_nosigpipe(fd)
+    fd
+}
+
+@ffi.export("taut_net_tcp_connect")
+pub fn rt_net_tcp_connect(addr_text Int) Int {
+    var sa = NetSockAddr16 { w0 = 0, w1 = 0 }
+    rt_net_tcp_connect_into(mut_ptr_of(sa) as MutPtr[UInt8], addr_text)
+}
+
+fn rt_net_read_into(stack_buf MutPtr[UInt8], fd Int, max_bytes Int) Int {
+    unsafe { tls_net_eagain = 0 }
+    if fd < 0 || max_bytes <= 0 { return net_empty_bytes() }
+    let cap = net_clamp_read_cap(max_bytes)
+    let use_heap = cap > 256
+    let buf = if use_heap { unsafe { malloc(cap as USize) } } else { stack_buf }
+    if (buf as Int) == 0 { return net_empty_bytes() }
+    var wb Int = 0
+    let n = unsafe { pal_net_recv(fd, buf, cap, mut_ptr_of(wb)) }
+    if wb != 0 { unsafe { tls_net_eagain = 1 } }
+    if n <= 0 {
+        if use_heap { unsafe { free(buf) } }
+        return net_empty_bytes()
+    }
+    let out = rt_make_bytes(buf as Ptr[UInt8], n)
+    if use_heap { unsafe { free(buf) } }
+    out
+}
+
+@ffi.export("taut_net_read")
+pub fn rt_net_read(fd Int, max_bytes Int) Int {
+    var sb = StackBuf256 {
+        w0 = 0, w1 = 0, w2 = 0, w3 = 0, w4 = 0, w5 = 0, w6 = 0, w7 = 0,
+        w8 = 0, w9 = 0, w10 = 0, w11 = 0, w12 = 0, w13 = 0, w14 = 0, w15 = 0,
+        w16 = 0, w17 = 0, w18 = 0, w19 = 0, w20 = 0, w21 = 0, w22 = 0, w23 = 0,
+        w24 = 0, w25 = 0, w26 = 0, w27 = 0, w28 = 0, w29 = 0, w30 = 0, w31 = 0,
+    }
+    rt_net_read_into(mut_ptr_of(sb) as MutPtr[UInt8], fd, max_bytes)
+}
+
+fn rt_net_read_text_into(stack_buf MutPtr[UInt8], fd Int, max_bytes Int) Int {
+    unsafe { tls_net_eagain = 0 }
+    if fd < 0 || max_bytes <= 0 { return net_empty_text() }
+    let cap = net_clamp_read_cap(max_bytes)
+    let use_heap = cap > 256
+    let buf = if use_heap { unsafe { malloc(cap as USize) } } else { stack_buf }
+    if (buf as Int) == 0 { return net_empty_text() }
+    var wb Int = 0
+    let n = unsafe { pal_net_recv(fd, buf, cap, mut_ptr_of(wb)) }
+    if wb != 0 { unsafe { tls_net_eagain = 1 } }
+    if n <= 0 {
+        if use_heap { unsafe { free(buf) } }
+        return net_empty_text()
+    }
+    let out = unsafe { taut_text_new(buf as Int, n) }
+    if use_heap { unsafe { free(buf) } }
+    out
+}
+
+@ffi.export("taut_net_read_text")
+pub fn rt_net_read_text(fd Int, max_bytes Int) Int {
+    var sb = StackBuf256 {
+        w0 = 0, w1 = 0, w2 = 0, w3 = 0, w4 = 0, w5 = 0, w6 = 0, w7 = 0,
+        w8 = 0, w9 = 0, w10 = 0, w11 = 0, w12 = 0, w13 = 0, w14 = 0, w15 = 0,
+        w16 = 0, w17 = 0, w18 = 0, w19 = 0, w20 = 0, w21 = 0, w22 = 0, w23 = 0,
+        w24 = 0, w25 = 0, w26 = 0, w27 = 0, w28 = 0, w29 = 0, w30 = 0, w31 = 0,
+    }
+    rt_net_read_text_into(mut_ptr_of(sb) as MutPtr[UInt8], fd, max_bytes)
+}
+
+@ffi.export("taut_net_write")
+pub fn rt_net_write(fd Int, bytes_obj Int) Int {
+    unsafe { tls_net_eagain = 0 }
+    if fd < 0 || bytes_obj == 0 { return -1 }
+    let n = rt_obj_len(bytes_obj)
+    if n <= 0 { return 0 }
+    var wb Int = 0
+    let sent = unsafe { pal_net_send_all(fd, rt_obj_data(bytes_obj) as Ptr[UInt8], n, mut_ptr_of(wb)) }
+    if wb != 0 { unsafe { tls_net_eagain = 1 } }
+    sent
+}
+
+@ffi.export("taut_net_write_text")
+pub fn rt_net_write_text(fd Int, text_obj Int) Int {
+    rt_net_write(fd, text_obj)
+}
+
+fn rt_net_udp_bind_into(sa MutPtr[UInt8], addr_text Int) Int {
+    if pal_net_ensure_init() == 0 { return -1 }
+    if net_parse_ipv4_port(addr_text, sa) == 0 { return -1 }
+    let fd = pal_net_socket(2, 2) // AF_INET = 2, SOCK_DGRAM = 2
+    if fd < 0 { return -1 }
+    pal_net_set_reuseaddr(fd)
+    if pal_net_bind(fd, sa as Ptr[UInt8], 16) < 0 {
+        pal_net_close(fd)
+        return -1
+    }
+    fd
+}
+
+@ffi.export("taut_net_udp_bind")
+pub fn rt_net_udp_bind(addr_text Int) Int {
+    var sa = NetSockAddr16 { w0 = 0, w1 = 0 }
+    rt_net_udp_bind_into(mut_ptr_of(sa) as MutPtr[UInt8], addr_text)
+}
+
+fn rt_net_udp_send_to_into(sa MutPtr[UInt8], fd Int, bytes_obj Int, addr_text Int) Int {
+    if fd < 0 || bytes_obj == 0 { return -1 }
+    if net_parse_ipv4_port(addr_text, sa) == 0 { return -1 }
+    let n = rt_obj_len(bytes_obj)
+    let p = rt_obj_data(bytes_obj) as Ptr[UInt8]
+    pal_net_sendto(fd, p, n, sa as Ptr[UInt8], 16)
+}
+
+@ffi.export("taut_net_udp_send_to")
+pub fn rt_net_udp_send_to(fd Int, bytes_obj Int, addr_text Int) Int {
+    var sa = NetSockAddr16 { w0 = 0, w1 = 0 }
+    rt_net_udp_send_to_into(mut_ptr_of(sa) as MutPtr[UInt8], fd, bytes_obj, addr_text)
+}
+
+@ffi.export("taut_net_unix_listen")
+pub fn rt_net_unix_listen(path_text Int) Int {
+    if path_text == 0 { return -1 }
+    pal_net_unix_listen(rt_obj_data(path_text) as Ptr[UInt8], rt_obj_len(path_text))
+}
+
+@ffi.export("taut_net_unix_accept")
+pub fn rt_net_unix_accept(fd Int) Int {
+    unsafe { tls_net_eagain = 0 }
+    if fd < 0 { return -1 }
+    var wb Int = 0
+    let cfd = unsafe { pal_net_unix_accept(fd, mut_ptr_of(wb)) }
+    if wb != 0 { unsafe { tls_net_eagain = 1 } }
+    cfd
+}
+
+@ffi.export("taut_net_unix_connect")
+pub fn rt_net_unix_connect(path_text Int) Int {
+    if path_text == 0 { return -1 }
+    pal_net_unix_connect(rt_obj_data(path_text) as Ptr[UInt8], rt_obj_len(path_text))
+}
+
+// =========================================================================
+// Phase 10: Pure-Taut UDP RecvFrom, Zero-Alloc Peer Formatter & DNS Lookup
+// =========================================================================
+
+@thread_local var tls_udp_peer_w0 Int = 0
+@thread_local var tls_udp_peer_w1 Int = 0
+@thread_local var tls_udp_peer_w2 Int = 0
+@thread_local var tls_udp_peer_len Int = 0
+
+@ffi.repr(C)
+record NetPeerBuf32 {
+    w0 Int, w1 Int, w2 Int, w3 Int,
+}
+
+@ffi.repr(C)
+record NetDnsHints48 {
+    w0 Int, w1 Int, w2 Int, w3 Int, w4 Int, w5 Int,
+}
+
+@ffi.repr(C)
+record NetIpStr64 {
+    w0 Int, w1 Int, w2 Int, w3 Int, w4 Int, w5 Int, w6 Int, w7 Int,
+}
+
+@mem.no_heap
+pure fn net_clamp_udp_cap(max_bytes Int) Int
+    requires max_bytes > 0
+    ensures 1 <= result && result <= 65536
+{
+    if max_bytes > 65536 { 65536 } else { max_bytes }
+}
+
+@mem.no_heap
+fn net_append_u16_dec(buf MutPtr[UInt8], pos Int, v Int) Int {
+    var p = pos
+    if v >= 10000 {
+        unsafe { ptr_write(ptr_add(buf, p), (48 + (v / 10000) % 10) as UInt8) }
+        p += 1
+    }
+    if v >= 1000 {
+        unsafe { ptr_write(ptr_add(buf, p), (48 + (v / 1000) % 10) as UInt8) }
+        p += 1
+    }
+    if v >= 100 {
+        unsafe { ptr_write(ptr_add(buf, p), (48 + (v / 100) % 10) as UInt8) }
+        p += 1
+    }
+    if v >= 10 {
+        unsafe { ptr_write(ptr_add(buf, p), (48 + (v / 10) % 10) as UInt8) }
+        p += 1
+    }
+    unsafe { ptr_write(ptr_add(buf, p), (48 + (v % 10)) as UInt8) }
+    p + 1
+}
+
+@mem.no_heap
+fn net_store_udp_peer_into(pbuf MutPtr[UInt8], sa Ptr[UInt8]) {
+    unsafe {
+        let port_hi = ptr_read(ptr_add(sa, 2)) as Int
+        let port_lo = ptr_read(ptr_add(sa, 3)) as Int
+        let port = (port_hi << 8) | port_lo
+        let b0 = ptr_read(ptr_add(sa, 4)) as Int
+        let b1 = ptr_read(ptr_add(sa, 5)) as Int
+        let b2 = ptr_read(ptr_add(sa, 6)) as Int
+        let b3 = ptr_read(ptr_add(sa, 7)) as Int
+        var pos = 0
+        pos = net_append_u16_dec(pbuf, pos, b0)
+        ptr_write(ptr_add(pbuf, pos), 46u8) // '.'
+        pos += 1
+        pos = net_append_u16_dec(pbuf, pos, b1)
+        ptr_write(ptr_add(pbuf, pos), 46u8)
+        pos += 1
+        pos = net_append_u16_dec(pbuf, pos, b2)
+        ptr_write(ptr_add(pbuf, pos), 46u8)
+        pos += 1
+        pos = net_append_u16_dec(pbuf, pos, b3)
+        ptr_write(ptr_add(pbuf, pos), 58u8) // ':'
+        pos += 1
+        pos = net_append_u16_dec(pbuf, pos, port)
+        let base = pbuf as Int
+        tls_udp_peer_w0 = ptr_read(base as Ptr[Int])
+        tls_udp_peer_w1 = ptr_read((base + 8) as Ptr[Int])
+        tls_udp_peer_w2 = ptr_read((base + 16) as Ptr[Int])
+        tls_udp_peer_len = pos
+    }
+}
+
+fn net_store_udp_peer(sa Ptr[UInt8]) {
+    var pb = NetPeerBuf32 { w0 = 0, w1 = 0, w2 = 0, w3 = 0 }
+    net_store_udp_peer_into(mut_ptr_of(pb) as MutPtr[UInt8], sa)
+}
+
+fn rt_net_udp_recv_from_into(stack_buf MutPtr[UInt8], peer_sa MutPtr[UInt8], fd Int, max_bytes Int) Int {
+    unsafe {
+        tls_net_eagain = 0
+        tls_udp_peer_len = 0
+    }
+    if fd < 0 || max_bytes <= 0 { return net_empty_bytes() }
+    let cap = net_clamp_udp_cap(max_bytes)
+    let use_heap = cap > 256
+    let buf = if use_heap { unsafe { malloc(cap as USize) } } else { stack_buf }
+    if (buf as Int) == 0 { return net_empty_bytes() }
+    var wb Int = 0
+    let n = unsafe { pal_net_recvfrom(fd, buf, cap, peer_sa, mut_ptr_of(wb)) }
+    if wb != 0 { unsafe { tls_net_eagain = 1 } }
+    if n < 0 {
+        if use_heap { unsafe { free(buf) } }
+        return net_empty_bytes()
+    }
+    net_store_udp_peer(peer_sa as Ptr[UInt8])
+    let out = rt_make_bytes(buf as Ptr[UInt8], n)
+    if use_heap { unsafe { free(buf) } }
+    out
+}
+
+@ffi.export("taut_net_udp_recv_from")
+pub fn rt_net_udp_recv_from(fd Int, max_bytes Int) Int {
+    var sb = StackBuf256 {
+        w0 = 0, w1 = 0, w2 = 0, w3 = 0, w4 = 0, w5 = 0, w6 = 0, w7 = 0,
+        w8 = 0, w9 = 0, w10 = 0, w11 = 0, w12 = 0, w13 = 0, w14 = 0, w15 = 0,
+        w16 = 0, w17 = 0, w18 = 0, w19 = 0, w20 = 0, w21 = 0, w22 = 0, w23 = 0,
+        w24 = 0, w25 = 0, w26 = 0, w27 = 0, w28 = 0, w29 = 0, w30 = 0, w31 = 0,
+    }
+    var peer = NetSockAddr16 { w0 = 0, w1 = 0 }
+    rt_net_udp_recv_from_into(mut_ptr_of(sb) as MutPtr[UInt8], mut_ptr_of(peer) as MutPtr[UInt8], fd, max_bytes)
+}
+
+@mem.no_heap
+fn rt_net_udp_last_peer_into(pbuf MutPtr[UInt8]) Int {
+    let n = unsafe { tls_udp_peer_len }
+    if n <= 0 || n > 24 { return net_empty_text() }
+    unsafe {
+        let base = pbuf as Int
+        ptr_write(base as MutPtr[Int], tls_udp_peer_w0)
+        ptr_write((base + 8) as MutPtr[Int], tls_udp_peer_w1)
+        ptr_write((base + 16) as MutPtr[Int], tls_udp_peer_w2)
+        taut_text_new(base, n)
+    }
+}
+
+@ffi.export("taut_net_udp_last_peer")
+pub fn rt_net_udp_last_peer() Int {
+    var pb = NetPeerBuf32 { w0 = 0, w1 = 0, w2 = 0, w3 = 0 }
+    rt_net_udp_last_peer_into(mut_ptr_of(pb) as MutPtr[UInt8])
+}
+
+fn rt_net_dns_lookup_into(hints MutPtr[UInt8], ipbuf MutPtr[UInt8], host_text Int) Int {
+    if pal_net_ensure_init() == 0 {
+        let empty = unsafe { taut_rc_alloc_raw_abi(4, 0, 1) }
+        if empty != 0 { unsafe { ptr_write((empty + 32) as MutPtr[Int], -1) } }
+        return empty
+    }
+    let host_len = rt_obj_len(host_text)
+    if host_text == 0 || host_len <= 0 {
+        let empty = unsafe { taut_rc_alloc_raw_abi(4, 0, 1) }
+        if empty != 0 { unsafe { ptr_write((empty + 32) as MutPtr[Int], -1) } }
+        return empty
+    }
+    let host = rt_text_cstr(host_text)
+    unsafe {
+        // hints.ai_family = AF_UNSPEC (0), hints.ai_socktype = SOCK_STREAM (1 at +8)
+        ptr_write((hints as Int + 8) as MutPtr[Int32], 1i32)
+    }
+    var res Int = 0
+    let gai_rc = unsafe { pal_net_getaddrinfo(host, hints as Ptr[UInt8], mut_ptr_of(res)) }
+    if gai_rc != 0 || res == 0 {
+        let empty = unsafe { taut_rc_alloc_raw_abi(4, 0, 1) }
+        if empty != 0 { unsafe { ptr_write((empty + 32) as MutPtr[Int], -1) } }
+        return empty
+    }
+    let list = unsafe { taut_rc_alloc_raw_abi(4, 0, 64) }
+    if list == 0 {
+        pal_net_freeaddrinfo(res)
+        return 0
+    }
+    let af6 = pal_net_af_inet6()
+    let ai_addr_off = pal_net_ai_addr_off()
+    var count = 0
+    var cur = res
+    unsafe {
+        while cur != 0 && count < 64 {
+            let fam = ptr_read((cur + 4) as Ptr[Int32]) as Int
+            let sa = ptr_read((cur + ai_addr_off) as Ptr[Int])
+            if sa != 0 && (fam == 2 || fam == af6) {
+                let addr_off = if fam == 2 { 4 } else { 8 }
+                if pal_net_inet_ntop(fam, (sa + addr_off) as Ptr[UInt8], ipbuf, 64) != 0 {
+                    let slen = strlen(ipbuf as Ptr[UInt8]) as Int
+                    var dup = false
+                    var k = 0
+                    while k < count {
+                        let prev = ptr_read((list + TAUT_OBJ_DATA_OFF + k * 8) as Ptr[Int])
+                        if rt_obj_len(prev) == slen &&
+                        memcmp(rt_obj_data(prev) as Ptr[UInt8], ipbuf as Ptr[UInt8], slen as USize) == 0i32
+                        {
+                            dup = true
+                            break
+                        }
+                        k += 1
+                    }
+                    if !dup {
+                        let txt = taut_text_new(ipbuf as Int, slen)
+                        ptr_write((list + TAUT_OBJ_DATA_OFF + count * 8) as MutPtr[Int], txt)
+                        count += 1
+                    }
+                }
+            }
+            cur = ptr_read((cur + 40) as Ptr[Int])
+        }
+        pal_net_freeaddrinfo(res)
+        ptr_write((list + TAUT_OBJ_LEN_OFF) as MutPtr[Int], count)
+        ptr_write((list + 32) as MutPtr[Int], -1) // rc_mask = UINT64_MAX (all elements are RC Text)
+    }
+    list
+}
+
+@ffi.export("taut_net_dns_lookup")
+pub fn rt_net_dns_lookup(host_text Int) Int {
+    var hints = NetDnsHints48 { w0 = 0, w1 = 0, w2 = 0, w3 = 0, w4 = 0, w5 = 0 }
+    var ipbuf = NetIpStr64 { w0 = 0, w1 = 0, w2 = 0, w3 = 0, w4 = 0, w5 = 0, w6 = 0, w7 = 0 }
+    rt_net_dns_lookup_into(mut_ptr_of(hints) as MutPtr[UInt8], mut_ptr_of(ipbuf) as MutPtr[UInt8], host_text)
+}

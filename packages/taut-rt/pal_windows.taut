@@ -1,6 +1,7 @@
 // Direct Windows (`kernel32` + `ucrtbase`) Platform Abstraction Layer (D-36a).
 // Zero intermediate C glue: binds directly to Win32 / UCRT C-ABI symbols.
 
+import std.ffi
 import std.mem
 
 @target(os = "windows")
@@ -275,4 +276,483 @@ pub fn pal_renameat(old_dir_fd Int, old_path Ptr[UInt8], new_dir_fd Int, new_pat
 pub fn pal_utimensat(dir_fd Int, path Ptr[UInt8], atime_ns Int, mtime_ns Int, flags Int, out_err MutPtr[Int]) Int {
     unsafe { ptr_write(out_err, 40) } // ENOSYS
     -1
+}
+
+// =========================================================================
+// Direct Windows Winsock2 Socket PAL (Phase 9)
+// Dynamically loads `ws2_32.dll` via `kernel32` (`LoadLibraryA`/`GetProcAddress`)
+// so non-net Windows builds never require `-lws2_32` at link time.
+// =========================================================================
+
+@target(os = "windows")
+extern "C" fn LoadLibraryA(name Ptr[UInt8]) Int
+
+@target(os = "windows")
+extern "C" fn GetProcAddress(hmod Int, name Ptr[UInt8]) Int
+
+@target(os = "windows")
+@static_global var g_win_ws2_tbl Int = 0
+
+@target(os = "windows")
+@ffi.repr(C)
+record WinCStr16 {
+    w0 Int, w1 Int,
+}
+
+@target(os = "windows")
+@ffi.repr(C)
+record WinAddrInfo48 {
+    w0 Int, w1 Int, w2 Int, w3 Int, w4 Int, w5 Int,
+}
+
+@target(os = "windows")
+@ffi.repr(C)
+record WinSockAddr16 {
+    w0 Int, w1 Int,
+}
+
+@target(os = "windows")
+fn win_load_library_cstr16(w0 Int, w1 Int) Int {
+    var cs = WinCStr16 { w0 = w0, w1 = w1 }
+    unsafe { LoadLibraryA(mut_ptr_of(cs) as Ptr[UInt8]) }
+}
+
+@target(os = "windows")
+fn win_get_proc_cstr16(hmod Int, w0 Int, w1 Int) Int {
+    var cs = WinCStr16 { w0 = w0, w1 = w1 }
+    unsafe { GetProcAddress(hmod, mut_ptr_of(cs) as Ptr[UInt8]) }
+}
+
+// Slot layout in `g_win_ws2_tbl` (18 x 8B):
+//  0: socket, 1: bind, 2: listen, 3: accept, 4: connect, 5: recv, 6: send, 7: sendto,
+//  8: closesocket, 9: setsockopt, 10: getsockopt, 11: getsockname,
+//  12: WSAGetLastError, 13: inet_pton, 14: getaddrinfo, 15: freeaddrinfo,
+//  16: recvfrom, 17: inet_ntop
+@target(os = "windows")
+fn win_ws2_table() Int {
+    unsafe {
+        let p_tbl = static_addr(g_win_ws2_tbl)
+        let cur = atomic_load_raw(p_tbl, 1)
+        if cur != 0 { return cur }
+        // "ws2_32.dll"
+        let hmod = win_load_library_cstr16(0x642E32335F327377, 0x0000000000006C6C)
+        if hmod == 0 { return 0 }
+        // "WSAStartup"
+        let p_startup = win_get_proc_cstr16(hmod, 0x7472617453415357, 0x0000000000007075)
+        if p_startup == 0 { return 0 }
+        // WSADATA is 408 bytes on x64/arm64 Windows; allocate 512 bytes once.
+        let wd = calloc(64u64 as USize, 8u64 as USize)
+        if (wd as Int) == 0 { return 0 }
+        let wsa_rc = (c_call_ptr(p_startup, 0x0202, wd as Int) as Int32) as Int
+        free(wd)
+        if wsa_rc != 0 { return 0 }
+        let tbl = calloc(18u64 as USize, 8u64 as USize) as Int
+        if tbl == 0 { return 0 }
+        ptr_write((tbl + 0 * 8) as MutPtr[Int], win_get_proc_cstr16(hmod, 0x000074656B636F73, 0)) // socket
+        ptr_write((tbl + 1 * 8) as MutPtr[Int], win_get_proc_cstr16(hmod, 0x00000000646E6962, 0)) // bind
+        ptr_write((tbl + 2 * 8) as MutPtr[Int], win_get_proc_cstr16(hmod, 0x00006E657473696C, 0)) // listen
+        ptr_write((tbl + 3 * 8) as MutPtr[Int], win_get_proc_cstr16(hmod, 0x0000747065636361, 0)) // accept
+        ptr_write((tbl + 4 * 8) as MutPtr[Int], win_get_proc_cstr16(hmod, 0x007463656E6E6F63, 0)) // connect
+        ptr_write((tbl + 5 * 8) as MutPtr[Int], win_get_proc_cstr16(hmod, 0x0000000076636572, 0)) // recv
+        ptr_write((tbl + 6 * 8) as MutPtr[Int], win_get_proc_cstr16(hmod, 0x00000000646E6573, 0)) // send
+        ptr_write((tbl + 7 * 8) as MutPtr[Int], win_get_proc_cstr16(hmod, 0x00006F74646E6573, 0)) // sendto
+        ptr_write((tbl + 8 * 8) as MutPtr[Int], win_get_proc_cstr16(hmod, 0x636F7365736F6C63, 0x000000000074656B)) // closesocket
+        ptr_write((tbl + 9 * 8) as MutPtr[Int], win_get_proc_cstr16(hmod, 0x6F6B636F73746573, 0x0000000000007470)) // setsockopt
+        ptr_write((tbl + 10 * 8) as MutPtr[Int], win_get_proc_cstr16(hmod, 0x6F6B636F73746567, 0x0000000000007470)) // getsockopt
+        ptr_write((tbl + 11 * 8) as MutPtr[Int], win_get_proc_cstr16(hmod, 0x6E6B636F73746567, 0x0000000000656D61)) // getsockname
+        ptr_write((tbl + 12 * 8) as MutPtr[Int], win_get_proc_cstr16(hmod, 0x614C746547415357, 0x00726F7272457473)) // WSAGetLastError
+        ptr_write((tbl + 13 * 8) as MutPtr[Int], win_get_proc_cstr16(hmod, 0x6F74705F74656E69, 0x000000000000006E)) // inet_pton
+        ptr_write((tbl + 14 * 8) as MutPtr[Int], win_get_proc_cstr16(hmod, 0x6972646461746567, 0x00000000006F666E)) // getaddrinfo
+        ptr_write((tbl + 15 * 8) as MutPtr[Int], win_get_proc_cstr16(hmod, 0x7264646165657266, 0x000000006F666E69)) // freeaddrinfo
+        ptr_write((tbl + 16 * 8) as MutPtr[Int], win_get_proc_cstr16(hmod, 0x6D6F726676636572, 0))                  // recvfrom
+        ptr_write((tbl + 17 * 8) as MutPtr[Int], win_get_proc_cstr16(hmod, 0x6F746E5F74656E69, 0x0000000000000070)) // inet_ntop
+        if atomic_cas_raw(p_tbl, 0, tbl, 3, 1) {
+            tbl
+        } else {
+            free(tbl as MutPtr[UInt8])
+            atomic_load_raw(p_tbl, 1)
+        }
+    }
+}
+
+@target(os = "windows")
+@inline
+fn win_ws2_fn(slot Int) Int {
+    let tbl = win_ws2_table()
+    if tbl == 0 { return 0 }
+    unsafe { ptr_read((tbl + slot * 8) as Ptr[Int]) }
+}
+
+@target(os = "windows")
+fn win_wsa_last_error() Int {
+    let f = win_ws2_fn(12)
+    if f == 0 { return 0 }
+    unsafe { (c_call_ptr(f) as Int32) as Int }
+}
+
+@target(os = "windows")
+pub fn pal_net_ensure_init() Int {
+    if win_ws2_table() != 0 { 1 } else { 0 }
+}
+
+@target(os = "windows")
+@mem.no_heap
+pub fn pal_net_sockaddr_in_init(sa MutPtr[UInt8], port Int, ip0 Int, ip1 Int, ip2 Int, ip3 Int) {
+    unsafe {
+        ptr_write(sa, 2u8) // AF_INET = 2 (u16 LE)
+        ptr_write(ptr_add(sa, 1), 0u8)
+        ptr_write(ptr_add(sa, 2), ((port >> 8) & 255) as UInt8)
+        ptr_write(ptr_add(sa, 3), (port & 255) as UInt8)
+        ptr_write(ptr_add(sa, 4), (ip0 & 255) as UInt8)
+        ptr_write(ptr_add(sa, 5), (ip1 & 255) as UInt8)
+        ptr_write(ptr_add(sa, 6), (ip2 & 255) as UInt8)
+        ptr_write(ptr_add(sa, 7), (ip3 & 255) as UInt8)
+        ptr_write((sa as Int + 8) as MutPtr[Int], 0)
+    }
+}
+
+@target(os = "windows")
+fn win_resolve_ipv4_into(hints MutPtr[UInt8], host Ptr[UInt8], out_ip4 MutPtr[UInt8]) Int {
+    let f_pton = win_ws2_fn(13)
+    if f_pton != 0 {
+        let ok = unsafe { (c_call_ptr(f_pton, 2, host as Int, out_ip4 as Int) as Int32) as Int }
+        if ok == 1 { return 1 }
+    }
+    let f_gai = win_ws2_fn(14)
+    let f_fai = win_ws2_fn(15)
+    if f_gai == 0 || f_fai == 0 { return 0 }
+    unsafe {
+        // hints.ai_family = AF_INET (2) at offset +4
+        ptr_write((hints as Int + 4) as MutPtr[Int32], 2i32)
+        var res Int = 0
+        taut_sched_enter_blocking()
+        let rc = (c_call_ptr(f_gai, host as Int, 0, hints as Int, mut_ptr_of(res) as Int) as Int32) as Int
+        taut_sched_exit_blocking()
+        if rc == 0 && res != 0 {
+            // Windows 64-bit ADDRINFOA: ai_addr at offset +32; sin_addr at +4
+            let sa_ptr = ptr_read((res + 32) as Ptr[Int])
+            if sa_ptr != 0 {
+                discard memcpy(out_ip4, (sa_ptr + 4) as Ptr[UInt8], 4u64 as USize)
+                discard c_call_ptr(f_fai, res)
+                return 1
+            }
+            discard c_call_ptr(f_fai, res)
+        }
+        0
+    }
+}
+
+@target(os = "windows")
+pub fn pal_net_resolve_ipv4(host Ptr[UInt8], out_ip4 MutPtr[UInt8]) Int {
+    var hints = WinAddrInfo48 { w0 = 0, w1 = 0, w2 = 0, w3 = 0, w4 = 0, w5 = 0 }
+    win_resolve_ipv4_into(mut_ptr_of(hints) as MutPtr[UInt8], host, out_ip4)
+}
+
+@target(os = "windows")
+pub fn pal_net_socket(domain Int, stype Int) Int {
+    let f = win_ws2_fn(0)
+    if f == 0 { return -1 }
+    // Winsock SOCKET is 64-bit unsigned; INVALID_SOCKET is ~0 == -1
+    unsafe { c_call_ptr(f, domain, stype, 0) }
+}
+
+@target(os = "windows")
+pub fn pal_net_close(fd Int) {
+    if fd >= 0 {
+        let f = win_ws2_fn(8)
+        if f != 0 { unsafe { discard c_call_ptr(f, fd) } }
+    }
+}
+
+@target(os = "windows")
+pub fn pal_net_set_reuse(fd Int) {
+    let f = win_ws2_fn(9)
+    if f == 0 { return }
+    var one Int32 = 1i32
+    // SOL_SOCKET = 65535, SO_REUSEADDR = 4
+    unsafe { discard c_call_ptr(f, fd, 65535, 4, mut_ptr_of(one) as Int, 4) }
+}
+
+@target(os = "windows")
+pub fn pal_net_set_reuseaddr(fd Int) {
+    pal_net_set_reuse(fd)
+}
+
+@target(os = "windows")
+pub fn pal_net_set_nodelay(fd Int, on Int) Int {
+    let f = win_ws2_fn(9)
+    if f == 0 { return 0 }
+    var val Int32 = if on != 0 { 1i32 } else { 0i32 }
+    // IPPROTO_TCP = 6, TCP_NODELAY = 1
+    let rc = unsafe { (c_call_ptr(f, fd, 6, 1, mut_ptr_of(val) as Int, 4) as Int32) as Int }
+    if rc == 0 { 1 } else { 0 }
+}
+
+@target(os = "windows")
+@mem.no_heap
+pub fn pal_net_set_nosigpipe(fd Int) {
+    discard fd
+}
+
+@target(os = "windows")
+pub fn pal_net_bind(fd Int, sa Ptr[UInt8], slen Int) Int {
+    let f = win_ws2_fn(1)
+    if f == 0 { return -1 }
+    unsafe { (c_call_ptr(f, fd, sa as Int, slen) as Int32) as Int }
+}
+
+@target(os = "windows")
+pub fn pal_net_listen(fd Int, backlog Int) Int {
+    let f = win_ws2_fn(2)
+    if f == 0 { return -1 }
+    let bl = if backlog > 1024 { 1024 } else { backlog }
+    unsafe { (c_call_ptr(f, fd, bl) as Int32) as Int }
+}
+
+@target(os = "windows")
+pub fn pal_net_accept(fd Int, out_wb MutPtr[Int]) Int {
+    let f = win_ws2_fn(3)
+    if f == 0 { return -1 }
+    unsafe {
+        taut_sched_enter_blocking()
+        let cfd = c_call_ptr(f, fd, 0, 0)
+        taut_sched_exit_blocking()
+        if cfd == -1 {
+            // WSAEWOULDBLOCK = 10035
+            if win_wsa_last_error() == 10035 { ptr_write(out_wb, 1) }
+            return -1
+        }
+        cfd
+    }
+}
+
+@target(os = "windows")
+pub fn pal_net_connect(fd Int, sa Ptr[UInt8], slen Int) Int {
+    let f = win_ws2_fn(4)
+    if f == 0 { return -1 }
+    unsafe {
+        taut_sched_enter_blocking()
+        let rc = (c_call_ptr(f, fd, sa as Int, slen) as Int32) as Int
+        taut_sched_exit_blocking()
+        rc
+    }
+}
+
+@target(os = "windows")
+fn win_getsockname_port_into(sa MutPtr[UInt8], fd Int) Int {
+    let f = win_ws2_fn(11)
+    if f == 0 { return -1 }
+    var slen Int32 = 16i32
+    unsafe {
+        let rc = (c_call_ptr(f, fd, sa as Int, mut_ptr_of(slen) as Int) as Int32) as Int
+        if rc < 0 { return -1 }
+        let hi = ptr_read(ptr_add(sa as Ptr[UInt8], 2)) as Int
+        let lo = ptr_read(ptr_add(sa as Ptr[UInt8], 3)) as Int
+        (hi << 8) | lo
+    }
+}
+
+@target(os = "windows")
+pub fn pal_net_getsockname_port(fd Int) Int {
+    var sa = WinSockAddr16 { w0 = 0, w1 = 0 }
+    win_getsockname_port_into(mut_ptr_of(sa) as MutPtr[UInt8], fd)
+}
+
+@target(os = "windows")
+pub fn pal_net_socket_error(fd Int) Int {
+    let f = win_ws2_fn(10)
+    if f == 0 { return -1 }
+    var err Int32 = 0i32
+    var slen Int32 = 4i32
+    unsafe {
+        // SOL_SOCKET = 65535, SO_ERROR = 4103
+        let rc = (c_call_ptr(f, fd, 65535, 4103, mut_ptr_of(err) as Int, mut_ptr_of(slen) as Int) as Int32) as Int
+        if rc < 0 { return -1 }
+    }
+    err as Int
+}
+
+@target(os = "windows")
+pub fn pal_net_recv(fd Int, buf MutPtr[UInt8], cap Int, out_wb MutPtr[Int]) Int {
+    let f = win_ws2_fn(5)
+    if f == 0 { return -1 }
+    let chunk = if cap > 0x7FFFFFFF { 0x7FFFFFFF } else { cap }
+    unsafe {
+        taut_sched_enter_blocking()
+        let n = (c_call_ptr(f, fd, buf as Int, chunk, 0) as Int32) as Int
+        taut_sched_exit_blocking()
+        if n < 0 && win_wsa_last_error() == 10035 {
+            ptr_write(out_wb, 1)
+        }
+        n
+    }
+}
+
+@target(os = "windows")
+pub fn pal_net_send_all(fd Int, buf Ptr[UInt8], total_n Int, out_wb MutPtr[Int]) Int {
+    let f = win_ws2_fn(6)
+    if f == 0 { return -1 }
+    var total = 0
+    var rem = total_n
+    unsafe {
+        while rem > 0 {
+            let chunk = if rem > 0x7FFFFFFF { 0x7FFFFFFF } else { rem }
+            let n = (c_call_ptr(f, fd, ptr_add(buf, total) as Int, chunk, 0) as Int32) as Int
+            if n < 0 {
+                if win_wsa_last_error() == 10035 { ptr_write(out_wb, 1) }
+                return if total > 0 { total } else { -1 }
+            }
+            if n == 0 { break }
+            total += n
+            rem -= n
+        }
+    }
+    total
+}
+
+@target(os = "windows")
+pub fn pal_net_sendto(fd Int, buf Ptr[UInt8], n Int, sa Ptr[UInt8], slen Int) Int {
+    let f = win_ws2_fn(7)
+    if f == 0 { return -1 }
+    let chunk = if n > 0x7FFFFFFF { 0x7FFFFFFF } else { n }
+    unsafe { (c_call_ptr(f, fd, buf as Int, chunk, 0, sa as Int, slen) as Int32) as Int }
+}
+
+@target(os = "windows")
+@mem.no_heap
+pub fn pal_net_unix_listen(path Ptr[UInt8], plen Int) Int {
+    discard path
+    discard plen
+    -1
+}
+
+@target(os = "windows")
+@mem.no_heap
+pub fn pal_net_unix_accept(fd Int, out_wb MutPtr[Int]) Int {
+    discard fd
+    discard out_wb
+    -1
+}
+
+@target(os = "windows")
+@mem.no_heap
+pub fn pal_net_unix_connect(path Ptr[UInt8], plen Int) Int {
+    discard path
+    discard plen
+    -1
+}
+
+// =========================================================================
+// Phase 10: Direct Windows _popen/_pclose, GetTimeZoneInformation, recvfrom & inet_ntop PAL
+// =========================================================================
+
+@target(os = "windows")
+extern "C" fn _popen(cmd Ptr[UInt8], mode Ptr[UInt8]) MutPtr[UInt8]
+
+@target(os = "windows")
+extern "C" fn _pclose(fp MutPtr[UInt8]) Int32
+
+@target(os = "windows")
+extern "C" fn GetTimeZoneInformation(tzi MutPtr[UInt8]) UInt32
+
+@target(os = "windows")
+@ffi.repr(C)
+record WinTzInfo176 {
+    w0 Int,  w1 Int,  w2 Int,  w3 Int,  w4 Int,  w5 Int,  w6 Int,  w7 Int,
+    w8 Int,  w9 Int,  w10 Int, w11 Int, w12 Int, w13 Int, w14 Int, w15 Int,
+    w16 Int, w17 Int, w18 Int, w19 Int, w20 Int, w21 Int,
+}
+
+@target(os = "windows")
+@mem.no_heap
+pub fn pal_popen_read(cmd Ptr[UInt8]) MutPtr[UInt8] {
+    var mode Int = 114 // "r\0"
+    unsafe { _popen(cmd, mut_ptr_of(mode) as Ptr[UInt8]) }
+}
+
+@target(os = "windows")
+@mem.no_heap
+pub fn pal_pclose_exit(fp MutPtr[UInt8]) Int {
+    let st = unsafe { _pclose(fp) as Int }
+    if st >= 0 { st } else { -1 }
+}
+
+@target(os = "windows")
+@mem.no_heap
+fn win_local_offset_into(tzi MutPtr[UInt8]) Int {
+    unsafe {
+        let mode = GetTimeZoneInformation(tzi)
+        let base = tzi as Int
+        // TIME_ZONE_INFORMATION: Bias (+0), StandardBias (+84), DaylightBias (+168)
+        let bias = ptr_read(base as Ptr[Int32]) as Int
+        let extra = if mode == 2u32 {
+            ptr_read((base + 168) as Ptr[Int32]) as Int
+        } else {
+            ptr_read((base + 84) as Ptr[Int32]) as Int
+        }
+        0 - (bias + extra) * 60
+    }
+}
+
+@target(os = "windows")
+pub fn pal_time_local_offset_secs() Int {
+    var tzi = WinTzInfo176 {
+        w0 = 0,  w1 = 0,  w2 = 0,  w3 = 0,  w4 = 0,  w5 = 0,  w6 = 0,  w7 = 0,
+        w8 = 0,  w9 = 0,  w10 = 0, w11 = 0, w12 = 0, w13 = 0, w14 = 0, w15 = 0,
+        w16 = 0, w17 = 0, w18 = 0, w19 = 0, w20 = 0, w21 = 0,
+    }
+    win_local_offset_into(mut_ptr_of(tzi) as MutPtr[UInt8])
+}
+
+@target(os = "windows")
+@mem.no_heap
+pub pure fn pal_net_af_inet6() Int { 23 }
+
+@target(os = "windows")
+@mem.no_heap
+pub pure fn pal_net_ai_addr_off() Int { 32 }
+
+@target(os = "windows")
+pub fn pal_net_recvfrom(fd Int, buf MutPtr[UInt8], cap Int, peer_sa MutPtr[UInt8], out_wb MutPtr[Int]) Int {
+    let f = win_ws2_fn(16)
+    if f == 0 { return -1 }
+    let chunk = if cap > 0x7FFFFFFF { 0x7FFFFFFF } else { cap }
+    var plen Int32 = 16i32
+    unsafe {
+        taut_sched_enter_blocking()
+        let n = (c_call_ptr(f, fd, buf as Int, chunk, 0, peer_sa as Int, mut_ptr_of(plen) as Int) as Int32) as Int
+        taut_sched_exit_blocking()
+        if n < 0 && win_wsa_last_error() == 10035 {
+            ptr_write(out_wb, 1)
+        }
+        n
+    }
+}
+
+@target(os = "windows")
+pub fn pal_net_getaddrinfo(host Ptr[UInt8], hints Ptr[UInt8], out_res MutPtr[Int]) Int {
+    let f = win_ws2_fn(14)
+    if f == 0 { return -1 }
+    unsafe {
+        taut_sched_enter_blocking()
+        let rc = (c_call_ptr(f, host as Int, 0, hints as Int, out_res as Int) as Int32) as Int
+        taut_sched_exit_blocking()
+        rc
+    }
+}
+
+@target(os = "windows")
+pub fn pal_net_freeaddrinfo(res Int) {
+    if res != 0 {
+        let f = win_ws2_fn(15)
+        if f != 0 { unsafe { discard c_call_ptr(f, res) } }
+    }
+}
+
+@target(os = "windows")
+pub fn pal_net_inet_ntop(af Int, src Ptr[UInt8], dst MutPtr[UInt8], dst_sz Int) Int {
+    let f = win_ws2_fn(17)
+    if f == 0 { return 0 }
+    let p = unsafe { c_call_ptr(f, af, src as Int, dst as Int, dst_sz) }
+    if p != 0 { 1 } else { 0 }
 }

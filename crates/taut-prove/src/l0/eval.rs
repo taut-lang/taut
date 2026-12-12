@@ -45,7 +45,8 @@ impl L0Env {
                 }
             }
             ExprKind::Call { callee, args }
-                if (matches!(&callee.kind, ExprKind::Ident(s) if s == "len") && args.len() == 1)
+                if (matches!(&callee.kind, ExprKind::Ident(s) if s == "len" || s == "bytes_len")
+                    && args.len() == 1)
                     || (matches!(&callee.kind, ExprKind::Field { field, .. } if matches!(field.as_str(), "len" | "byte_len"))
                         && args.is_empty()) =>
             {
@@ -406,6 +407,9 @@ impl L0Env {
                 }
             }
             ExprKind::Call { callee, args } => {
+                if let Some(bytes_abs) = self.eval_bytes_read_abs_int(expr, self_var) {
+                    return bytes_abs;
+                }
                 if let ExprKind::GenericInst { expr: inner, .. } = &callee.kind {
                     if matches!(&inner.kind, ExprKind::Ident(n) if n == "refine_cast") && args.len() == 1 {
                         return self.eval_abs_int(&args[0].value, self_var);
@@ -1083,6 +1087,14 @@ impl L0Env {
             }
             // Never fall through to integer `eval_abs_int` for floating-point comparisons!
             return L0Result::Unknown;
+        }
+
+        // 2d. Built-in `Bytes` endian read/write algebraic axioms (roundtrip + disjoint-offset frame)
+        if !is_float_cmp {
+            match self.check_bytes_cmp_l0(op, left, right, self_var) {
+                L0Result::Unknown => {}
+                res => return res,
+            }
         }
 
         // 3. Interval check

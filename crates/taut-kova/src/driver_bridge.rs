@@ -1101,6 +1101,8 @@ pub fn build_test_harness_with_kova(
         kova_compile_ms,
         link_ms,
         cache_hit: false,
+        cache_hits: 0,
+        cache_total: 1,
     })
 }
 
@@ -1261,7 +1263,7 @@ pub(crate) fn ensure_kova_taut_rt_bridge_objs() -> Result<Vec<PathBuf>, String> 
 }
 
 pub(crate) fn ensure_kova_taut_http_bridge_obj() -> Result<PathBuf, String> {
-    let cache_obj = env::temp_dir().join("kova_taut_http_bridge_v6.o");
+    let cache_obj = env::temp_dir().join("kova_taut_http_bridge_v7.o");
     if cache_obj.is_file() {
         return Ok(cache_obj);
     }
@@ -1285,7 +1287,7 @@ pub(crate) fn ensure_kova_taut_http_bridge_obj() -> Result<PathBuf, String> {
     let mut cc_cmd = Command::new(host_c_compiler());
     cc_cmd.args(["-O2", "-c", "-Wno-unused-function", "-Wno-unused-parameter"]);
     if !cfg!(windows) {
-        cc_cmd.args(["-ffunction-sections", "-fdata-sections"]);
+        cc_cmd.args(["-fPIC", "-ffunction-sections", "-fdata-sections"]);
     }
     let out = cc_cmd
         .arg(&tmp_c)

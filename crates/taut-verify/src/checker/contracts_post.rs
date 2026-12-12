@@ -683,9 +683,20 @@ impl CheckerCtx {
             })
             .cloned()
             .collect();
+        let old_len_diffs: Vec<((String, String), i128)> = env
+            .diffs
+            .iter()
+            .filter(|((a, b), _)| a == &lk || b == &lk)
+            .map(|(k, &v)| (k.clone(), v))
+            .collect();
+        let old_bytes_writes = env.bytes_writes.get(&flat).cloned();
+        let old_bytes_base = env.bytes_base.get(&flat).cloned();
         Some(OopSeqMutSnap {
             flat,
             old_len: env.get_int(&lk),
+            old_len_diffs,
+            old_bytes_writes,
+            old_bytes_base,
             kind,
             saved_premises,
         })
@@ -706,6 +717,9 @@ impl CheckerCtx {
         let OopSeqMutSnap {
             flat,
             old_len,
+            old_len_diffs,
+            old_bytes_writes,
+            old_bytes_base,
             kind,
             mut saved_premises,
         } = snap;
@@ -832,8 +846,21 @@ impl CheckerCtx {
                 }
             }
             OopSeqMutKind::BytesWrite { helper, off, val } => {
-                // Length-preserving in-place Bytes write: restore exact L0 length & rename ONLY `__arr__`.
+                // Length-preserving in-place Bytes write: restore exact L0 length, length diffs,
+                // and prior disjoint write history, then record the new write in `L0Env` + SMT.
                 env.set_int(lk.clone(), old_len);
+                for (dk, dv) in old_len_diffs {
+                    env.diffs.entry(dk).and_modify(|cur| *cur = (*cur).min(dv)).or_insert(dv);
+                }
+                if let Some(prev_writes) = old_bytes_writes {
+                    env.bytes_writes.insert(flat.clone(), prev_writes);
+                }
+                if let Some(prev_base) = old_bytes_base {
+                    env.bytes_base.insert(flat.clone(), prev_base);
+                }
+                if let Some((width, is_le)) = taut_prove::l0::parse_bytes_write_op_name(helper) {
+                    env.record_bytes_write(&flat, &off, width, is_le, &val, None);
+                }
                 smt_int_vars.insert(lk.clone());
                 rename_ident_in_premises(smt_premises, &ak, &prev_ak);
                 rename_ident_in_premises(&mut saved_premises, &ak, &prev_ak);
@@ -879,6 +906,9 @@ pub(super) enum OopSeqMutKind {
 pub(super) struct OopSeqMutSnap {
     flat: String,
     old_len: AbsInt,
+    old_len_diffs: Vec<((String, String), i128)>,
+    old_bytes_writes: Option<Vec<taut_prove::l0::BytesWriteEntry>>,
+    old_bytes_base: Option<String>,
     kind: OopSeqMutKind,
     saved_premises: Vec<(Expr, BTreeMap<String, String>)>,
 }

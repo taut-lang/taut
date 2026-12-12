@@ -1,0 +1,159 @@
+import std.collections
+import std.mem
+
+@test
+fn test_vmem_page_size_and_align() {
+    let pg = page_size()
+    assert pg >= 4096
+    assert (pg & (pg - 1)) == 0
+    assert align_up_page(1, 4096) == 4096
+    assert align_up_page(4096, 4096) == 4096
+    assert align_up_page(4097, 4096) == 8192
+    assert align_up_page(16385, 16384) == 32768
+}
+
+@test
+fn test_vmem_writable_to_exec_code_mem_wx_lifecycle() {
+    let pg = page_size()
+    match WritableCodeMem.alloc(64) {
+        Ok(wm0) => {
+            var wm = wm0
+            assert wm.is_valid()
+            assert wm.addr() != 0
+            assert wm.size() == 64
+            assert wm.mapped_size() >= pg
+
+            // Write bytes + bounds check
+            assert wm.write_byte(0, 0x90u8)
+            assert wm.write_bytes(4, Bytes.from_text("TAUT"))
+            assert !wm.write_byte(64, 0x00u8)
+            assert !wm.write_bytes(62, Bytes.from_text("ABCD"))
+
+            // Seal writable -> executable (W^X transition)
+            match wm.seal_exec() {
+                Ok(em) => {
+                    assert em.is_valid()
+                    assert em.addr() != 0
+                    assert em.size() == 64
+                    assert em.mapped_size() >= pg
+                    // Read-back verification on RX page
+                    unsafe {
+                        let p = em.addr() as Ptr[UInt8]
+                        assert ptr_read(p) == 0x90u8
+                        assert ptr_read(ptr_add(p, 4)) == 84u8 // 'T'
+                        assert ptr_read(ptr_add(p, 7)) == 84u8 // 'T'
+                    }
+                    em.release()
+                }
+                Err(_) => { assert false }
+            }
+        }
+        Err(_) => { assert false }
+    }
+
+    // Discard path without sealing
+    match WritableCodeMem.alloc(128) {
+        Ok(wm) => {
+            assert wm.is_valid()
+            wm.release()
+        }
+        Err(_) => { assert false }
+    }
+}
+
+@target(arch = "aarch64")
+fn _jit_stub_return_42() Bytes {
+    // ARM64: mov x0, #42 (0xD2800540); ret (0xD65F03C0)
+    var code = Bytes.new(8)
+    code.push_u32_le(0xD2800540)
+    code.push_u32_le(0xD65F03C0)
+    code
+}
+
+@target(arch = "x86_64")
+fn _jit_stub_return_42() Bytes {
+    // x86_64: mov eax, 42 (B8 2A 00 00 00); ret (C3)
+    var code = Bytes.new(8)
+    code.push(0xB8u8)
+    code.push(0x2Au8)
+    code.push(0x00u8)
+    code.push(0x00u8)
+    code.push(0x00u8)
+    code.push(0xC3u8)
+    code
+}
+
+@test
+fn test_vmem_execute_sealed_machine_code() {
+    let stub = _jit_stub_return_42()
+    match WritableCodeMem.alloc(64) {
+        Ok(wm0) => {
+            var wm = wm0
+            assert wm.write_bytes(0, stub)
+            match wm.seal_exec() {
+                Ok(em) => {
+                    let res = unsafe { c_call_ptr(em.addr()) }
+                    assert res == 42
+                    em.release()
+                }
+                Err(_) => { assert false }
+            }
+        }
+        Err(_) => { assert false }
+    }
+}
+
+@test
+fn test_vmem_virtual_region_guard_page_reserve_commit_protect() {
+    let pg = page_size()
+    // Reserve 64 MiB virtual address space (PROT_NONE, zero physical RAM)
+    let reserve_sz = 67108864
+    match VirtualRegion.reserve(reserve_sz) {
+        Ok(r0) => {
+            var reg = r0
+            assert reg.is_valid()
+            assert reg.addr() != 0
+            assert reg.size() == reserve_sz
+            assert reg.mapped_size() >= reserve_sz
+
+            // Out-of-bounds commit rejected
+            match reg.commit(reserve_sz, pg) {
+                Ok(_) => { assert false }
+                Err(code) => { assert code == ERR_OUT_OF_BOUNDS }
+            }
+
+            // Commit first 2 pages as RW, write & read back
+            match reg.commit(0, pg * 2) {
+                Ok(base_addr) => {
+                    assert base_addr == reg.addr()
+                    unsafe {
+                        let p = base_addr as MutPtr[Int]
+                        ptr_write(p, 0x123456789ABCDEF0)
+                        assert ptr_read(p as Ptr[Int]) == 0x123456789ABCDEF0
+                        ptr_write((base_addr + pg) as MutPtr[Int], 42)
+                        assert ptr_read((base_addr + pg) as Ptr[Int]) == 42
+                    }
+                }
+                Err(_) => { assert false }
+            }
+
+            // Downgrade page 0 to read-only (`PROT_READ`), verify reads succeed
+            match reg.protect(0, pg, PROT_READ) {
+                Ok(_) => {
+                    unsafe {
+                        assert ptr_read(reg.addr() as Ptr[Int]) == 0x123456789ABCDEF0
+                    }
+                }
+                Err(_) => { assert false }
+            }
+
+            // Re-protect page 0 back to `PROT_NONE` guard state and release cleanly
+            match reg.protect(0, pg, PROT_NONE) {
+                Ok(_) => { assert true }
+                Err(_) => { assert false }
+            }
+            reg.release()
+        }
+        Err(_) => { assert false }
+    }
+}

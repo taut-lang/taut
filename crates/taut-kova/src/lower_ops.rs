@@ -32,7 +32,7 @@ pub(crate) fn emit_scalar_or_mem_inst(
     inst: &MirInst,
 ) -> Result<(), String> {
     match inst {
-        MirInst::UnaryOp { dst, op, operand, .. } => match op.as_str() {
+        MirInst::UnaryOp { dst, op, operand, ty } => match op.as_str() {
             "Neg" => {
                 let is_fp = ctx.val_tys.get(dst) == Some(&KirScalar::F64)
                     || ctx.emitted_tys.get(operand) == Some(&KirScalar::F64);
@@ -92,7 +92,20 @@ pub(crate) fn emit_scalar_or_mem_inst(
                 );
                 let m1 = (ctx.next_tmp)("m1");
                 let _ = writeln!(ctx.body_out, "    {} = const.i64 -1", m1);
-                let _ = writeln!(ctx.body_out, "    {} = xor.i64 {}, {}", reg_name(*dst), oreg, m1);
+                let narrow = ty
+                    .int_spec()
+                    .or_else(|| ctx.f.val_types.get(dst).and_then(|t| t.int_spec()))
+                    .or_else(|| ctx.f.val_int_widths.get(dst).copied());
+                if let Some((bits @ (8 | 16 | 32), signed)) = narrow {
+                    let raw = (ctx.next_tmp)("bnot");
+                    let tr = (ctx.next_tmp)("tr");
+                    let ext = if signed { "sext" } else { "zext" };
+                    let _ = writeln!(ctx.body_out, "    {} = xor.i64 {}, {}", raw, oreg, m1);
+                    let _ = writeln!(ctx.body_out, "    {} = trunc.i{} {}", tr, bits, raw);
+                    let _ = writeln!(ctx.body_out, "    {} = {}.i64 {}", reg_name(*dst), ext, tr);
+                } else {
+                    let _ = writeln!(ctx.body_out, "    {} = xor.i64 {}, {}", reg_name(*dst), oreg, m1);
+                }
                 ctx.emitted_tys.insert(*dst, KirScalar::I64);
             }
             other => {
@@ -107,8 +120,8 @@ pub(crate) fn emit_scalar_or_mem_inst(
             op,
             lhs,
             rhs,
+            ty,
             proved_no_overflow,
-            ..
         } => {
             let lreg = reg_name(*lhs);
             let rreg = reg_name(*rhs);
@@ -196,7 +209,37 @@ pub(crate) fn emit_scalar_or_mem_inst(
                     };
                     let lc = coerce_reg(ctx.body_out, ctx.next_tmp, ctx.used_bcast, lreg, lt_em, KirScalar::I64);
                     let rc = coerce_reg(ctx.body_out, ctx.next_tmp, ctx.used_bcast, rreg, rt_em, KirScalar::I64);
-                    let _ = writeln!(ctx.body_out, "    {} = {}.i64 {}, {}", dreg, mnem, lc, rc);
+                    let narrow = ty
+                        .int_spec()
+                        .or_else(|| ctx.f.val_types.get(dst).and_then(|t| t.int_spec()))
+                        .or_else(|| ctx.f.val_int_widths.get(dst).copied());
+                    match (op.as_str(), narrow) {
+                        ("Shl", Some((bits @ (8 | 16 | 32), signed))) => {
+                            let raw = (ctx.next_tmp)("shn");
+                            let tr = (ctx.next_tmp)("tr");
+                            let ext = if signed { "sext" } else { "zext" };
+                            let _ = writeln!(ctx.body_out, "    {} = shl.i64 {}, {}", raw, lc, rc);
+                            let _ = writeln!(ctx.body_out, "    {} = trunc.i{} {}", tr, bits, raw);
+                            let _ = writeln!(ctx.body_out, "    {} = {}.i64 {}", dreg, ext, tr);
+                        }
+                        ("UShr", Some((bits @ (8 | 16 | 32), _))) => {
+                            let tr = (ctx.next_tmp)("tr");
+                            let zx = (ctx.next_tmp)("zx");
+                            let _ = writeln!(ctx.body_out, "    {} = trunc.i{} {}", tr, bits, lc);
+                            let _ = writeln!(ctx.body_out, "    {} = zext.i64 {}", zx, tr);
+                            let _ = writeln!(ctx.body_out, "    {} = lshr.i64 {}, {}", dreg, zx, rc);
+                        }
+                        ("Shr", Some((bits @ (8 | 16 | 32), true))) => {
+                            let tr = (ctx.next_tmp)("tr");
+                            let sx = (ctx.next_tmp)("sx");
+                            let _ = writeln!(ctx.body_out, "    {} = trunc.i{} {}", tr, bits, lc);
+                            let _ = writeln!(ctx.body_out, "    {} = sext.i64 {}", sx, tr);
+                            let _ = writeln!(ctx.body_out, "    {} = ashr.i64 {}, {}", dreg, sx, rc);
+                        }
+                        _ => {
+                            let _ = writeln!(ctx.body_out, "    {} = {}.i64 {}, {}", dreg, mnem, lc, rc);
+                        }
+                    }
                     ctx.emitted_tys.insert(*dst, KirScalar::I64);
                 }
                 "BitAnd" | "BitOr" | "BitXor" => {

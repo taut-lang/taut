@@ -315,6 +315,33 @@ theorem tautBand_mask_bounds (x : Int) (k : Nat) (hk : k ≤ 62) :
   rw [BitVec.toInt_eq_toNat_cond]
   split <;> omega
 
+theorem tautBor_shl_mask_bounds (hi lo : Int) (s w : Nat) (hsw : s + w ≤ 62)
+    (hhi : 0 ≤ hi ∧ hi ≤ ((2^w - 1 : Nat) : Int))
+    (hlo : 0 ≤ lo ∧ lo ≤ ((2^s - 1 : Nat) : Int)) :
+    0 ≤ tautBor (tautShl hi (s : Int)) lo ∧ tautBor (tautShl hi (s : Int)) lo ≤ ((2^(s + w) - 1 : Nat) : Int) := by
+  dsimp only [tautBor]
+  rw [taut_bv_ofInt_shl, show ((s : Int)).toNat = s from Int.toNat_natCast s]
+  have hpow : 2^(s + w) ≤ 2^62 := Nat.pow_le_pow_right (by omega) hsw
+  have h1sw : 1 ≤ 2^(s + w) := Nat.one_le_two_pow
+  have h1w : 1 ≤ 2^w := Nat.one_le_two_pow
+  have h1s : 1 ≤ 2^s := Nat.one_le_two_pow
+  have hlt : (BitVec.ofInt 64 hi <<< s ||| BitVec.ofInt 64 lo).toNat < 2^(s + w) := by
+    rw [BitVec.toNat_or, BitVec.toNat_shiftLeft, BitVec.toNat_ofInt, BitVec.toNat_ofInt]
+    have hm1 : (hi % ((2^64 : Nat) : Int)).toNat = hi.toNat := by
+      have : 2^w ≤ 2^62 := Nat.pow_le_pow_right (by omega) (by omega); omega
+    have hm2 : (lo % ((2^64 : Nat) : Int)).toNat = lo.toNat := by
+      have : 2^s ≤ 2^62 := Nat.pow_le_pow_right (by omega) (by omega); omega
+    rw [hm1, hm2, Nat.shiftLeft_eq]
+    have hmul : hi.toNat * 2^s < 2^(s + w) := by
+      rw [Nat.pow_add, Nat.mul_comm (2^s)]
+      exact Nat.mul_lt_mul_of_pos_right (by omega) (Nat.two_pow_pos s)
+    have hmod : hi.toNat * 2^s % 2^64 = hi.toNat * 2^s := Nat.mod_eq_of_lt (by omega)
+    have h2s : 2^s ≤ 2^(s + w) := Nat.pow_le_pow_right (by omega) (by omega)
+    rw [hmod]
+    exact Nat.or_lt_two_pow hmul (by omega)
+  rw [BitVec.toInt_eq_toNat_cond]
+  split <;> omega
+
 theorem tautPack_hi_lo (tag payload : Int) (s w : Nat)
     (hs : s + w ≤ 63) (hw : 1 ≤ w)
     (ht : 0 ≤ tag ∧ tag ≤ ((2^w - 1 : Nat) : Int))
@@ -373,5 +400,371 @@ theorem tautPack_shr_hi_lo (tag payload : Int) (s w : Nat)
   · next hge =>
     rw [hp_msb, ht_msb, Bool.or_false]
     exact (taut_bv_getLsbD_ofInt_zero tag w i (by omega) (by omega) (by omega)).symm
+
+"#;
+
+pub(super) const LEAN4_BYTES_PRELUDE: &str = r#"-- Taut Bytes Endian Read/Write Algebraic Prelude (0 sorry, 0 Mathlib, pure Lean 4 kernel)
+def bytesLen (b : Bytes) : Int := Int.ofNat b.length
+def bytesGetByte (b : Bytes) (i : Nat) : Nat := (b.getD i 0).toNat
+
+theorem bytesGetByte_set_eq (b : Bytes) (i : Nat) (v : UInt8) (hi : i < b.length) :
+    bytesGetByte (b.set i v) i = v.toNat := by
+  unfold bytesGetByte
+  simp [List.getD_eq_getElem?_getD, List.getElem?_set_self hi]
+
+theorem bytesGetByte_set_ne (b : Bytes) (i j : Nat) (v : UInt8) (hne : i ≠ j) :
+    bytesGetByte (b.set i v) j = bytesGetByte b j := by
+  unfold bytesGetByte
+  simp [List.getD_eq_getElem?_getD, List.getElem?_set_ne hne]
+
+theorem bytes_tautBand_eq_emod (x : Int) (k : Nat) (hk : k ≤ 62) :
+    tautBand x ((2^k - 1 : Nat) : Int) = x % ((2^k : Nat) : Int) := by
+  unfold tautBand
+  have h1 : 1 ≤ 2^k := Nat.one_le_two_pow
+  have h62 : 2^k ≤ 2^62 := Nat.pow_le_pow_right (by omega) hk
+  have hm_mod : (((2^k - 1 : Nat) : Int) % ((2^64 : Nat) : Int)).toNat = 2^k - 1 := by omega
+  have hand : (BitVec.ofInt 64 x &&& BitVec.ofInt 64 ((2^k - 1 : Nat) : Int)).toNat = (x % ((2^k : Nat) : Int)).toNat := by
+    rw [BitVec.toNat_and, BitVec.toNat_ofInt, BitVec.toNat_ofInt, hm_mod, Nat.and_two_pow_sub_one_eq_mod]
+    have hdvd : ((2^k : Nat) : Int) ∣ ((2^64 : Nat) : Int) :=
+      Int.natCast_dvd_natCast.mpr (Nat.pow_dvd_pow 2 (by omega))
+    have hnn : 0 ≤ x % ((2^64 : Nat) : Int) := Int.emod_nonneg x (by omega)
+    have hmod_eq : (x % ((2^64 : Nat) : Int)) % ((2^k : Nat) : Int) = x % ((2^k : Nat) : Int) :=
+      Int.emod_emod_of_dvd x hdvd
+    have hcast : ((x % ((2^64 : Nat) : Int)).toNat % 2^k : Nat) =
+        (((x % ((2^64 : Nat) : Int)) % ((2^k : Nat) : Int))).toNat := by
+      have h1' : ((((x % ((2^64 : Nat) : Int)).toNat % 2^k : Nat) : Int)) =
+          ((x % ((2^64 : Nat) : Int)) % ((2^k : Nat) : Int)) := by
+        rw [Int.natCast_emod, Int.toNat_of_nonneg hnn]
+      omega
+    rw [hcast, hmod_eq]
+  rw [BitVec.toInt_eq_toNat_cond, hand]
+  have hlt : (x % ((2^k : Nat) : Int)).toNat < 2^k := by
+    have := Int.emod_lt_of_pos x (show (0 : Int) < ((2^k : Nat) : Int) by omega)
+    have := Int.emod_nonneg x (show ((2^k : Nat) : Int) ≠ 0 by omega)
+    omega
+  split <;> omega
+
+theorem bytes_uint8_toNat_ofNat (n : Nat) : (UInt8.ofNat n).toNat = n % 256 :=
+  UInt8.toNat_ofNat'
+
+def bytesWriteU16Le (b : Bytes) (off : Int) (x : Int) : Bytes :=
+  if 0 ≤ off ∧ off + 2 ≤ Int.ofNat b.length then
+    let i := off.toNat
+    let u := (x % ((2^16 : Nat) : Int)).toNat
+    let b0 := UInt8.ofNat (u % 256)
+    let b1 := UInt8.ofNat ((u / 256) % 256)
+    (b.set i b0).set (i + 1) b1
+  else b
+
+def bytesReadU16Le (b : Bytes) (off : Int) : Int :=
+  if 0 ≤ off ∧ off + 2 ≤ Int.ofNat b.length then
+    let i := off.toNat
+    Int.ofNat (bytesGetByte b i + 256 * bytesGetByte b (i + 1))
+  else 0
+
+def bytesWriteU32Le (b : Bytes) (off : Int) (x : Int) : Bytes :=
+  if 0 ≤ off ∧ off + 4 ≤ Int.ofNat b.length then
+    let i := off.toNat
+    let u := (x % ((2^32 : Nat) : Int)).toNat
+    let b0 := UInt8.ofNat (u % 256)
+    let b1 := UInt8.ofNat ((u / 256) % 256)
+    let b2 := UInt8.ofNat ((u / 65536) % 256)
+    let b3 := UInt8.ofNat ((u / 16777216) % 256)
+    (((b.set i b0).set (i + 1) b1).set (i + 2) b2).set (i + 3) b3
+  else b
+
+def bytesReadU32Le (b : Bytes) (off : Int) : Int :=
+  if 0 ≤ off ∧ off + 4 ≤ Int.ofNat b.length then
+    let i := off.toNat
+    Int.ofNat (bytesGetByte b i + 256 * (bytesGetByte b (i + 1) + 256 * (bytesGetByte b (i + 2) + 256 * bytesGetByte b (i + 3))))
+  else 0
+
+def bytesWriteU64Le (b : Bytes) (off : Int) (x : Int) : Bytes :=
+  if 0 ≤ off ∧ off + 8 ≤ Int.ofNat b.length then
+    let i := off.toNat
+    let u := (x % ((2^64 : Nat) : Int)).toNat
+    let b0 := UInt8.ofNat (u % 256)
+    let b1 := UInt8.ofNat ((u / 256) % 256)
+    let b2 := UInt8.ofNat ((u / 65536) % 256)
+    let b3 := UInt8.ofNat ((u / 16777216) % 256)
+    let b4 := UInt8.ofNat ((u / 4294967296) % 256)
+    let b5 := UInt8.ofNat ((u / 1099511627776) % 256)
+    let b6 := UInt8.ofNat ((u / 281474976710656) % 256)
+    let b7 := UInt8.ofNat ((u / 72057594037927936) % 256)
+    (((((((b.set i b0).set (i + 1) b1).set (i + 2) b2).set (i + 3) b3).set (i + 4) b4).set (i + 5) b5).set (i + 6) b6).set (i + 7) b7
+  else b
+
+def bytesReadU64Le (b : Bytes) (off : Int) : Int :=
+  if 0 ≤ off ∧ off + 8 ≤ Int.ofNat b.length then
+    let i := off.toNat
+    Int.ofNat (bytesGetByte b i + 256 * (bytesGetByte b (i + 1) + 256 * (bytesGetByte b (i + 2) + 256 * (bytesGetByte b (i + 3) + 256 * (bytesGetByte b (i + 4) + 256 * (bytesGetByte b (i + 5) + 256 * (bytesGetByte b (i + 6) + 256 * bytesGetByte b (i + 7))))))))
+  else 0
+
+theorem bytesWriteU16Le_length (b : Bytes) (off x : Int) :
+    (bytesWriteU16Le b off x).length = b.length := by
+  unfold bytesWriteU16Le; split <;> simp [List.length_set]
+
+theorem bytesWriteU32Le_length (b : Bytes) (off x : Int) :
+    (bytesWriteU32Le b off x).length = b.length := by
+  unfold bytesWriteU32Le; split <;> simp [List.length_set]
+
+theorem bytesWriteU64Le_length (b : Bytes) (off x : Int) :
+    (bytesWriteU64Le b off x).length = b.length := by
+  unfold bytesWriteU64Le; split <;> simp [List.length_set]
+
+theorem bytesLen_writeU16Le (b : Bytes) (off x : Int) :
+    bytesLen (bytesWriteU16Le b off x) = bytesLen b := by
+  unfold bytesLen; rw [bytesWriteU16Le_length]
+
+theorem bytesLen_writeU32Le (b : Bytes) (off x : Int) :
+    bytesLen (bytesWriteU32Le b off x) = bytesLen b := by
+  unfold bytesLen; rw [bytesWriteU32Le_length]
+
+theorem bytesLen_writeU64Le (b : Bytes) (off x : Int) :
+    bytesLen (bytesWriteU64Le b off x) = bytesLen b := by
+  unfold bytesLen; rw [bytesWriteU64Le_length]
+
+theorem bytesReadU16Le_write_same (b : Bytes) (off x : Int)
+    (hlo : 0 ≤ off) (hhi : off + 2 ≤ Int.ofNat b.length) :
+    bytesReadU16Le (bytesWriteU16Le b off x) off = x % ((2^16 : Nat) : Int) := by
+  unfold bytesReadU16Le bytesWriteU16Le
+  have hcond : 0 ≤ off ∧ off + 2 ≤ Int.ofNat b.length := ⟨hlo, hhi⟩
+  simp only [hcond, and_self, ↓reduceIte, List.length_set]
+  have hlen : off.toNat + 2 ≤ b.length := by simp only [Int.ofNat_eq_natCast] at hhi; omega
+  rw [bytesGetByte_set_ne _ _ _ _ (by omega), bytesGetByte_set_eq _ _ _ (by omega),
+      bytesGetByte_set_eq _ _ _ (by simp [List.length_set]; omega)]
+  simp only [bytes_uint8_toNat_ofNat, Int.ofNat_eq_natCast]
+  omega
+
+theorem bytesReadU16Le_write_same_mask (b : Bytes) (off x : Int)
+    (hlo : 0 ≤ off) (hhi : off + 2 ≤ Int.ofNat b.length) :
+    bytesReadU16Le (bytesWriteU16Le b off x) off = tautBand x 65535 := by
+  rw [bytesReadU16Le_write_same b off x hlo hhi]
+  exact (bytes_tautBand_eq_emod x 16 (by omega)).symm
+
+theorem bytesReadU16Le_write_same_bounded (b : Bytes) (off x : Int)
+    (hlo : 0 ≤ off) (hhi : off + 2 ≤ Int.ofNat b.length)
+    (hx : 0 ≤ x ∧ x < ((2^16 : Nat) : Int)) :
+    bytesReadU16Le (bytesWriteU16Le b off x) off = x := by
+  rw [bytesReadU16Le_write_same b off x hlo hhi]; omega
+
+theorem bytesReadU32Le_write_same (b : Bytes) (off x : Int)
+    (hlo : 0 ≤ off) (hhi : off + 4 ≤ Int.ofNat b.length) :
+    bytesReadU32Le (bytesWriteU32Le b off x) off = x % ((2^32 : Nat) : Int) := by
+  unfold bytesReadU32Le bytesWriteU32Le
+  have hcond : 0 ≤ off ∧ off + 4 ≤ Int.ofNat b.length := ⟨hlo, hhi⟩
+  simp only [hcond, and_self, ↓reduceIte, List.length_set]
+  have hlen : off.toNat + 4 ≤ b.length := by simp only [Int.ofNat_eq_natCast] at hhi; omega
+  rw [bytesGetByte_set_ne _ _ _ _ (by omega), bytesGetByte_set_ne _ _ _ _ (by omega),
+      bytesGetByte_set_ne _ _ _ _ (by omega), bytesGetByte_set_eq _ _ _ (by omega),
+      bytesGetByte_set_ne _ _ _ _ (by omega), bytesGetByte_set_ne _ _ _ _ (by omega),
+      bytesGetByte_set_eq _ _ _ (by simp [List.length_set]; omega),
+      bytesGetByte_set_ne _ _ _ _ (by omega),
+      bytesGetByte_set_eq _ _ _ (by simp [List.length_set]; omega),
+      bytesGetByte_set_eq _ _ _ (by simp [List.length_set]; omega)]
+  simp only [bytes_uint8_toNat_ofNat, Int.ofNat_eq_natCast]
+  omega
+
+theorem bytesReadU32Le_write_same_mask (b : Bytes) (off x : Int)
+    (hlo : 0 ≤ off) (hhi : off + 4 ≤ Int.ofNat b.length) :
+    bytesReadU32Le (bytesWriteU32Le b off x) off = tautBand x 4294967295 := by
+  rw [bytesReadU32Le_write_same b off x hlo hhi]
+  exact (bytes_tautBand_eq_emod x 32 (by omega)).symm
+
+theorem bytesReadU32Le_write_same_bounded (b : Bytes) (off x : Int)
+    (hlo : 0 ≤ off) (hhi : off + 4 ≤ Int.ofNat b.length)
+    (hx : 0 ≤ x ∧ x < ((2^32 : Nat) : Int)) :
+    bytesReadU32Le (bytesWriteU32Le b off x) off = x := by
+  rw [bytesReadU32Le_write_same b off x hlo hhi]; omega
+
+theorem bytesReadU64Le_write_same (b : Bytes) (off x : Int)
+    (hlo : 0 ≤ off) (hhi : off + 8 ≤ Int.ofNat b.length) :
+    bytesReadU64Le (bytesWriteU64Le b off x) off = x % ((2^64 : Nat) : Int) := by
+  unfold bytesReadU64Le bytesWriteU64Le
+  have hcond : 0 ≤ off ∧ off + 8 ≤ Int.ofNat b.length := ⟨hlo, hhi⟩
+  simp only [hcond, and_self, ↓reduceIte, List.length_set]
+  have hlen : off.toNat + 8 ≤ b.length := by simp only [Int.ofNat_eq_natCast] at hhi; omega
+  rw [bytesGetByte_set_ne _ _ _ _ (by omega), bytesGetByte_set_ne _ _ _ _ (by omega),
+      bytesGetByte_set_ne _ _ _ _ (by omega), bytesGetByte_set_ne _ _ _ _ (by omega),
+      bytesGetByte_set_ne _ _ _ _ (by omega), bytesGetByte_set_ne _ _ _ _ (by omega),
+      bytesGetByte_set_ne _ _ _ _ (by omega), bytesGetByte_set_eq _ _ _ (by omega),
+      bytesGetByte_set_ne _ _ _ _ (by omega), bytesGetByte_set_ne _ _ _ _ (by omega),
+      bytesGetByte_set_ne _ _ _ _ (by omega), bytesGetByte_set_ne _ _ _ _ (by omega),
+      bytesGetByte_set_ne _ _ _ _ (by omega), bytesGetByte_set_ne _ _ _ _ (by omega),
+      bytesGetByte_set_eq _ _ _ (by simp [List.length_set]; omega),
+      bytesGetByte_set_ne _ _ _ _ (by omega), bytesGetByte_set_ne _ _ _ _ (by omega),
+      bytesGetByte_set_ne _ _ _ _ (by omega), bytesGetByte_set_ne _ _ _ _ (by omega),
+      bytesGetByte_set_ne _ _ _ _ (by omega),
+      bytesGetByte_set_eq _ _ _ (by simp [List.length_set]; omega),
+      bytesGetByte_set_ne _ _ _ _ (by omega), bytesGetByte_set_ne _ _ _ _ (by omega),
+      bytesGetByte_set_ne _ _ _ _ (by omega), bytesGetByte_set_ne _ _ _ _ (by omega),
+      bytesGetByte_set_eq _ _ _ (by simp [List.length_set]; omega),
+      bytesGetByte_set_ne _ _ _ _ (by omega), bytesGetByte_set_ne _ _ _ _ (by omega),
+      bytesGetByte_set_ne _ _ _ _ (by omega),
+      bytesGetByte_set_eq _ _ _ (by simp [List.length_set]; omega),
+      bytesGetByte_set_ne _ _ _ _ (by omega), bytesGetByte_set_ne _ _ _ _ (by omega),
+      bytesGetByte_set_eq _ _ _ (by simp [List.length_set]; omega),
+      bytesGetByte_set_ne _ _ _ _ (by omega),
+      bytesGetByte_set_eq _ _ _ (by simp [List.length_set]; omega),
+      bytesGetByte_set_eq _ _ _ (by simp [List.length_set]; omega)]
+  simp only [bytes_uint8_toNat_ofNat, Int.ofNat_eq_natCast]
+  omega
+
+theorem bytesReadU64Le_write_same_bounded (b : Bytes) (off x : Int)
+    (hlo : 0 ≤ off) (hhi : off + 8 ≤ Int.ofNat b.length)
+    (hx : 0 ≤ x ∧ x < ((2^64 : Nat) : Int)) :
+    bytesReadU64Le (bytesWriteU64Le b off x) off = x := by
+  rw [bytesReadU64Le_write_same b off x hlo hhi]; omega
+
+theorem bytesGetByte_writeU16Le_disjoint (b : Bytes) (off1 x : Int) (j : Nat)
+    (hdisj : (j : Int) < off1 ∨ off1 + 2 ≤ (j : Int)) :
+    bytesGetByte (bytesWriteU16Le b off1 x) j = bytesGetByte b j := by
+  unfold bytesWriteU16Le; split
+  · next hc =>
+    rw [bytesGetByte_set_ne _ _ _ _ (by omega), bytesGetByte_set_ne _ _ _ _ (by omega)]
+  · rfl
+
+theorem bytesGetByte_writeU32Le_disjoint (b : Bytes) (off1 x : Int) (j : Nat)
+    (hdisj : (j : Int) < off1 ∨ off1 + 4 ≤ (j : Int)) :
+    bytesGetByte (bytesWriteU32Le b off1 x) j = bytesGetByte b j := by
+  unfold bytesWriteU32Le; split
+  · next hc =>
+    rw [bytesGetByte_set_ne _ _ _ _ (by omega), bytesGetByte_set_ne _ _ _ _ (by omega),
+        bytesGetByte_set_ne _ _ _ _ (by omega), bytesGetByte_set_ne _ _ _ _ (by omega)]
+  · rfl
+
+theorem bytesGetByte_writeU64Le_disjoint (b : Bytes) (off1 x : Int) (j : Nat)
+    (hdisj : (j : Int) < off1 ∨ off1 + 8 ≤ (j : Int)) :
+    bytesGetByte (bytesWriteU64Le b off1 x) j = bytesGetByte b j := by
+  unfold bytesWriteU64Le; split
+  · next hc =>
+    rw [bytesGetByte_set_ne _ _ _ _ (by omega), bytesGetByte_set_ne _ _ _ _ (by omega),
+        bytesGetByte_set_ne _ _ _ _ (by omega), bytesGetByte_set_ne _ _ _ _ (by omega),
+        bytesGetByte_set_ne _ _ _ _ (by omega), bytesGetByte_set_ne _ _ _ _ (by omega),
+        bytesGetByte_set_ne _ _ _ _ (by omega), bytesGetByte_set_ne _ _ _ _ (by omega)]
+  · rfl
+
+theorem bytesReadU16Le_writeU16Le_disjoint (b : Bytes) (off1 off2 x : Int)
+    (hdisj : off2 + 2 ≤ off1 ∨ off1 + 2 ≤ off2) :
+    bytesReadU16Le (bytesWriteU16Le b off1 x) off2 = bytesReadU16Le b off2 := by
+  unfold bytesReadU16Le
+  simp only [bytesWriteU16Le_length]
+  split
+  · next hc =>
+    rw [bytesGetByte_writeU16Le_disjoint b off1 x _ (by omega),
+        bytesGetByte_writeU16Le_disjoint b off1 x _ (by omega)]
+  · rfl
+
+theorem bytesReadU32Le_writeU32Le_disjoint (b : Bytes) (off1 off2 x : Int)
+    (hdisj : off2 + 4 ≤ off1 ∨ off1 + 4 ≤ off2) :
+    bytesReadU32Le (bytesWriteU32Le b off1 x) off2 = bytesReadU32Le b off2 := by
+  unfold bytesReadU32Le
+  simp only [bytesWriteU32Le_length]
+  split
+  · next hc =>
+    rw [bytesGetByte_writeU32Le_disjoint b off1 x _ (by omega),
+        bytesGetByte_writeU32Le_disjoint b off1 x _ (by omega),
+        bytesGetByte_writeU32Le_disjoint b off1 x _ (by omega),
+        bytesGetByte_writeU32Le_disjoint b off1 x _ (by omega)]
+  · rfl
+
+theorem bytesReadU64Le_writeU64Le_disjoint (b : Bytes) (off1 off2 x : Int)
+    (hdisj : off2 + 8 ≤ off1 ∨ off1 + 8 ≤ off2) :
+    bytesReadU64Le (bytesWriteU64Le b off1 x) off2 = bytesReadU64Le b off2 := by
+  unfold bytesReadU64Le
+  simp only [bytesWriteU64Le_length]
+  split
+  · next hc =>
+    rw [bytesGetByte_writeU64Le_disjoint b off1 x _ (by omega),
+        bytesGetByte_writeU64Le_disjoint b off1 x _ (by omega),
+        bytesGetByte_writeU64Le_disjoint b off1 x _ (by omega),
+        bytesGetByte_writeU64Le_disjoint b off1 x _ (by omega),
+        bytesGetByte_writeU64Le_disjoint b off1 x _ (by omega),
+        bytesGetByte_writeU64Le_disjoint b off1 x _ (by omega),
+        bytesGetByte_writeU64Le_disjoint b off1 x _ (by omega),
+        bytesGetByte_writeU64Le_disjoint b off1 x _ (by omega)]
+  · rfl
+
+theorem bytesReadU16Le_writeU32Le_disjoint (b : Bytes) (off1 off2 x : Int)
+    (hdisj : off2 + 2 ≤ off1 ∨ off1 + 4 ≤ off2) :
+    bytesReadU16Le (bytesWriteU32Le b off1 x) off2 = bytesReadU16Le b off2 := by
+  unfold bytesReadU16Le
+  simp only [bytesWriteU32Le_length]
+  split
+  · next hc =>
+    rw [bytesGetByte_writeU32Le_disjoint b off1 x _ (by omega),
+        bytesGetByte_writeU32Le_disjoint b off1 x _ (by omega)]
+  · rfl
+
+theorem bytesReadU16Le_writeU64Le_disjoint (b : Bytes) (off1 off2 x : Int)
+    (hdisj : off2 + 2 ≤ off1 ∨ off1 + 8 ≤ off2) :
+    bytesReadU16Le (bytesWriteU64Le b off1 x) off2 = bytesReadU16Le b off2 := by
+  unfold bytesReadU16Le
+  simp only [bytesWriteU64Le_length]
+  split
+  · next hc =>
+    rw [bytesGetByte_writeU64Le_disjoint b off1 x _ (by omega),
+        bytesGetByte_writeU64Le_disjoint b off1 x _ (by omega)]
+  · rfl
+
+theorem bytesReadU32Le_writeU16Le_disjoint (b : Bytes) (off1 off2 x : Int)
+    (hdisj : off2 + 4 ≤ off1 ∨ off1 + 2 ≤ off2) :
+    bytesReadU32Le (bytesWriteU16Le b off1 x) off2 = bytesReadU32Le b off2 := by
+  unfold bytesReadU32Le
+  simp only [bytesWriteU16Le_length]
+  split
+  · next hc =>
+    rw [bytesGetByte_writeU16Le_disjoint b off1 x _ (by omega),
+        bytesGetByte_writeU16Le_disjoint b off1 x _ (by omega),
+        bytesGetByte_writeU16Le_disjoint b off1 x _ (by omega),
+        bytesGetByte_writeU16Le_disjoint b off1 x _ (by omega)]
+  · rfl
+
+theorem bytesReadU32Le_writeU64Le_disjoint (b : Bytes) (off1 off2 x : Int)
+    (hdisj : off2 + 4 ≤ off1 ∨ off1 + 8 ≤ off2) :
+    bytesReadU32Le (bytesWriteU64Le b off1 x) off2 = bytesReadU32Le b off2 := by
+  unfold bytesReadU32Le
+  simp only [bytesWriteU64Le_length]
+  split
+  · next hc =>
+    rw [bytesGetByte_writeU64Le_disjoint b off1 x _ (by omega),
+        bytesGetByte_writeU64Le_disjoint b off1 x _ (by omega),
+        bytesGetByte_writeU64Le_disjoint b off1 x _ (by omega),
+        bytesGetByte_writeU64Le_disjoint b off1 x _ (by omega)]
+  · rfl
+
+theorem bytesReadU64Le_writeU16Le_disjoint (b : Bytes) (off1 off2 x : Int)
+    (hdisj : off2 + 8 ≤ off1 ∨ off1 + 2 ≤ off2) :
+    bytesReadU64Le (bytesWriteU16Le b off1 x) off2 = bytesReadU64Le b off2 := by
+  unfold bytesReadU64Le
+  simp only [bytesWriteU16Le_length]
+  split
+  · next hc =>
+    rw [bytesGetByte_writeU16Le_disjoint b off1 x _ (by omega),
+        bytesGetByte_writeU16Le_disjoint b off1 x _ (by omega),
+        bytesGetByte_writeU16Le_disjoint b off1 x _ (by omega),
+        bytesGetByte_writeU16Le_disjoint b off1 x _ (by omega),
+        bytesGetByte_writeU16Le_disjoint b off1 x _ (by omega),
+        bytesGetByte_writeU16Le_disjoint b off1 x _ (by omega),
+        bytesGetByte_writeU16Le_disjoint b off1 x _ (by omega),
+        bytesGetByte_writeU16Le_disjoint b off1 x _ (by omega)]
+  · rfl
+
+theorem bytesReadU64Le_writeU32Le_disjoint (b : Bytes) (off1 off2 x : Int)
+    (hdisj : off2 + 8 ≤ off1 ∨ off1 + 4 ≤ off2) :
+    bytesReadU64Le (bytesWriteU32Le b off1 x) off2 = bytesReadU64Le b off2 := by
+  unfold bytesReadU64Le
+  simp only [bytesWriteU32Le_length]
+  split
+  · next hc =>
+    rw [bytesGetByte_writeU32Le_disjoint b off1 x _ (by omega),
+        bytesGetByte_writeU32Le_disjoint b off1 x _ (by omega),
+        bytesGetByte_writeU32Le_disjoint b off1 x _ (by omega),
+        bytesGetByte_writeU32Le_disjoint b off1 x _ (by omega),
+        bytesGetByte_writeU32Le_disjoint b off1 x _ (by omega),
+        bytesGetByte_writeU32Le_disjoint b off1 x _ (by omega),
+        bytesGetByte_writeU32Le_disjoint b off1 x _ (by omega),
+        bytesGetByte_writeU32Le_disjoint b off1 x _ (by omega)]
+  · rfl
 
 "#;
