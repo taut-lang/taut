@@ -58,6 +58,8 @@ unsafe extern "C" {
     pub safe fn taut_sys_fs_open(path: i64, mode: i64) -> i64;
     pub safe fn taut_sys_fs_read_bytes(fd: i64, max_bytes: i64) -> i64;
     pub safe fn taut_sys_fs_write_bytes(fd: i64, data_obj: i64) -> i64;
+    pub safe fn taut_sys_fs_read_ptr(fd: i64, dst_ptr: *mut u8, max_bytes: i64) -> i64;
+    pub safe fn taut_sys_fs_write_ptr(fd: i64, src_ptr: *const u8, len: i64) -> i64;
     pub safe fn taut_sys_fs_seek(fd: i64, offset: i64, whence: i64) -> i64;
     pub safe fn taut_sys_fs_flush(fd: i64) -> i64;
     pub safe fn taut_sys_fs_close(fd: i64) -> i64;

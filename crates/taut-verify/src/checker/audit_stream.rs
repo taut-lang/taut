@@ -19,6 +19,7 @@ const MIR_AUDIT_BATCH_SIZE: usize = 32;
 ///    dropping each batch `MirProgram` and returning freed pages to the OS allocator.
 pub(super) fn run_streaming_mir_cfg_audit(
     program: &Program,
+    skipped_pkg_ids: &BTreeSet<u32>,
 ) -> Vec<taut_mir::CfgAuditDiagnostic> {
     let cfg_spec = taut_mir::CfgAuditSpec::from_program(program);
     let has_linear = !cfg_spec.linear_records.is_empty() || !cfg_spec.linear_enums.is_empty();
@@ -60,11 +61,16 @@ pub(super) fn run_streaming_mir_cfg_audit(
         }
     }
 
-    // 2. For totality (`E0433`), collect all identifiers called inside any `total_fn` so we also
-    //    lower any loop-bearing callee to populate `diverging_fns` identically to whole-program audit.
+    // 2. For totality (`E0433`), collect all identifiers called inside any non-skipped `total_fn`
+    //    so we also lower any loop-bearing callee to populate `diverging_fns` identically to whole-program audit.
     let mut total_callees: BTreeSet<String> = BTreeSet::new();
     if has_total {
         for item in &program.items {
+            let fid = crate::db::item_file_id(item) as usize;
+            let pid = program.file_packages.get(fid).copied().unwrap_or(0);
+            if skipped_pkg_ids.contains(&pid) {
+                continue;
+            }
             match item {
                 Item::Fn(f) if cfg_spec.total_fns.contains(&f.name) => {
                     collect_block_idents(&f.body, &mut total_callees);
@@ -121,6 +127,9 @@ pub(super) fn run_streaming_mir_cfg_audit(
 
     let mut targets: Vec<AuditTarget> = Vec::new();
     for (item_idx, item) in program.items.iter().enumerate() {
+        let item_fid = crate::db::item_file_id(item) as usize;
+        let item_pid = program.file_packages.get(item_fid).copied().unwrap_or(0);
+        let pkg_skipped = skipped_pkg_ids.contains(&item_pid);
         match item {
             Item::Fn(f) if f.type_params.is_empty() => {
                 let mir_name = if !f.is_ghost
@@ -131,12 +140,15 @@ pub(super) fn run_streaming_mir_cfg_audit(
                 } else {
                     f.name.clone()
                 };
-                let is_total = has_total && cfg_spec.total_fns.contains(&f.name);
                 let is_total_callee = has_total
                     && total_callees.contains(&f.name)
                     && block_has_any_loop(&f.body);
-                let is_mutate = has_mutate && cfg_spec.mutate_windows.contains_key(&f.name);
-                let is_linear = has_linear && fn_may_touch_linear(f, None, &linear_trigger_names);
+                if pkg_skipped && !is_total_callee {
+                    continue;
+                }
+                let is_total = !pkg_skipped && has_total && cfg_spec.total_fns.contains(&f.name);
+                let is_mutate = !pkg_skipped && has_mutate && cfg_spec.mutate_windows.contains_key(&f.name);
+                let is_linear = !pkg_skipped && has_linear && fn_may_touch_linear(f, None, &linear_trigger_names);
                 if is_total || is_total_callee || is_mutate || is_linear {
                     targets.push(AuditTarget {
                         item_idx,
@@ -152,7 +164,7 @@ pub(super) fn run_streaming_mir_cfg_audit(
                     continue;
                 }
                 let target_is_lin =
-                    has_linear && type_expr_mentions_any(&imp.target_ty, &linear_trigger_names);
+                    !pkg_skipped && has_linear && type_expr_mentions_any(&imp.target_ty, &linear_trigger_names);
                 for (m_idx, m) in imp.methods.iter().enumerate() {
                     if !m.type_params.is_empty() {
                         continue;
@@ -166,13 +178,17 @@ pub(super) fn run_streaming_mir_cfg_audit(
                     } else {
                         base_qname.clone()
                     };
-                    let is_total = has_total && cfg_spec.total_fns.contains(&base_qname);
                     let is_total_callee = has_total
                         && (total_callees.contains(&m.name) || total_callees.contains(&base_qname))
                         && block_has_any_loop(&m.body);
+                    if pkg_skipped && !is_total_callee {
+                        continue;
+                    }
+                    let is_total = !pkg_skipped && has_total && cfg_spec.total_fns.contains(&base_qname);
                     let is_mutate =
-                        has_mutate && cfg_spec.mutate_windows.contains_key(&base_qname);
-                    let is_linear = has_linear
+                        !pkg_skipped && has_mutate && cfg_spec.mutate_windows.contains_key(&base_qname);
+                    let is_linear = !pkg_skipped
+                        && has_linear
                         && fn_may_touch_linear(
                             m,
                             target_is_lin.then_some(&imp.target_ty),

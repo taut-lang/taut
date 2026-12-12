@@ -1,0 +1,135 @@
+// Live Zero-Allocation Span[UInt8] / MutSpan[UInt8] TCP Socket I/O Tests (Wave 8D):
+//   - Local loopback `127.0.0.1:0` `TcpListener` + `TcpStream`
+//   - Bidirectional `write_span` + `read_into` using `ScratchArena`-backed spans (ZERO `Bytes` allocation)
+//   - Empty span & closed-socket error handling (LLVM AOT `live=0`, Kova AOT, ASan+UBSan, TSan)
+
+import std.mem as mem
+
+@test
+fn test_tcp_stream_span_io_loopback_roundtrip() {
+    let listener = match tcp_listen("127.0.0.1:0") {
+        Ok(l) => l
+        Err(_) => {
+            assert false
+            TcpListener.invalid()
+        }
+    }
+    let port = listener.local_port()
+    assert port > 0
+
+    let client = match tcp_connect("127.0.0.1:" ++ port.to_text()) {
+        Ok(s) => s
+        Err(_) => {
+            assert false
+            TcpStream.invalid()
+        }
+    }
+    let server = match listener.accept() {
+        Ok(s) => s
+        Err(_) => {
+            assert false
+            TcpStream.invalid()
+        }
+    }
+
+    // 1. Allocate TX / RX / Echo buffers in a single linear ScratchArena
+    var arena = mem.ScratchArena.with_capacity(256)
+    let tx_sl = arena.alloc_zeroed(48)
+    let rx_sl = arena.alloc_zeroed(48)
+    let echo_sl = arena.alloc_zeroed(48)
+    var i = 0
+    while i < 48 {
+        assert arena.write_u8(tx_sl.off + i, (i * 5 + 33) & 255)
+        i += 1
+    }
+
+    // Client writes 48 bytes via zero-alloc `write_span`
+    let tx_span = unsafe { mem.Span[UInt8].from_raw((arena.buf + tx_sl.off) as Ptr[UInt8], 48) }
+    match client.write_span(tx_span) {
+        Ok(n) => { assert n == 48 }
+        Err(_) => { assert false }
+    }
+    // Empty span write returns Ok(0)
+    match client.write_span(mem.Span[UInt8].empty()) {
+        Ok(n) => { assert n == 0 }
+        Err(_) => { assert false }
+    }
+
+    // 2. Server reads directly into `MutSpan[UInt8]` (handling partial TCP reads)
+    var got = 0
+    while got < 48 {
+        var rem = unsafe {
+            mem.MutSpan[UInt8].from_raw((arena.buf + rx_sl.off + got) as MutPtr[UInt8], 48 - got)
+        }
+        match server.read_into(rem) {
+            Ok(n) => {
+                assert n > 0
+                got += n
+            }
+            Err(_) => {
+                assert false
+                break
+            }
+        }
+    }
+    assert got == 48
+    let rx_view = unsafe { mem.Span[UInt8].from_raw((arena.buf + rx_sl.off) as Ptr[UInt8], 48) }
+    if rx_view.len == 48 {
+        var j = 0
+        while j < 48 {
+            assert rx_view.get_byte(j) == ((j * 5 + 33) & 255) as UInt8
+            j += 1
+        }
+    } else {
+        assert false
+    }
+
+    // 3. Server echoes the received 48-byte `Span[UInt8]` straight back to client
+    match server.write_span(rx_view) {
+        Ok(n) => { assert n == 48 }
+        Err(_) => { assert false }
+    }
+    var egot = 0
+    while egot < 48 {
+        var erem = unsafe {
+            mem.MutSpan[UInt8].from_raw((arena.buf + echo_sl.off + egot) as MutPtr[UInt8], 48 - egot)
+        }
+        match client.read_into(erem) {
+            Ok(n) => {
+                assert n > 0
+                egot += n
+            }
+            Err(_) => {
+                assert false
+                break
+            }
+        }
+    }
+    assert egot == 48
+    let echo_view = unsafe { mem.Span[UInt8].from_raw((arena.buf + echo_sl.off) as Ptr[UInt8], 48) }
+    if echo_view.len == 48 {
+        var k = 0
+        while k < 48 {
+            assert echo_view.get_byte(k) == ((k * 5 + 33) & 255) as UInt8
+            k += 1
+        }
+    } else {
+        assert false
+    }
+
+    // 4. Closed socket returns Err(NetError.Closed)
+    client.close()
+    match client.write_span(tx_span) {
+        Err(NetError.Closed) => {}
+        _ => { assert false }
+    }
+    var closed_rx = mem.MutSpan[UInt8].empty()
+    match client.read_into(closed_rx) {
+        Err(NetError.Closed) => {}
+        _ => { assert false }
+    }
+
+    arena.release()
+    server.close()
+    listener.close()
+}

@@ -365,11 +365,10 @@ pub fn kova_boot() Int {
     )
     .expect("Kova KIR lowering for bare-metal markers");
     assert!(
-        kir.kir_text.contains("; @codegen.link_section(\".text.boot\")")
-            && kir.kir_text.contains("; @codegen.used")
-            && kir.kir_text.contains("call.void @__kova_asm_barrier()")
-            && kir.kir_text.contains("barrier.system"),
-        "expected Kova section/used markers and asm barriers:\n{}",
+        kir.kir_text.contains("fn.used section \".text.boot\" @taut_fn_kova_boot(")
+            && kir.kir_text.contains("intrin.asm_nop")
+            && kir.kir_text.contains("intrin.asm_barrier"),
+        "expected native Kova PR #8 section/used header and asm intrinsics:\n{}",
         kir.kir_text
     );
 

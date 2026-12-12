@@ -402,6 +402,38 @@ pub fn rt_net_write_text(fd Int, text_obj Int) Int {
     rt_net_write(fd, text_obj)
 }
 
+@ffi.export("taut_net_read_ptr")
+pub fn rt_net_read_ptr(fd Int, dst MutPtr[UInt8], max_bytes Int) Int {
+    unsafe { tls_net_eagain = 0 }
+    if fd < 0 || max_bytes < 0 { return -1 }
+    if max_bytes == 0 { return 0 }
+    if (dst as Int) == 0 { return -1 }
+    let cap = net_clamp_read_cap(max_bytes)
+    var wb Int = 0
+    let n = unsafe { pal_net_recv(fd, dst, cap, mut_ptr_of(wb)) }
+    if wb != 0 {
+        unsafe { tls_net_eagain = 1 }
+        return -2
+    }
+    if n < 0 { return -1 }
+    n
+}
+
+@ffi.export("taut_net_write_ptr")
+pub fn rt_net_write_ptr(fd Int, src Ptr[UInt8], count Int) Int {
+    unsafe { tls_net_eagain = 0 }
+    if fd < 0 || count < 0 { return -1 }
+    if count == 0 { return 0 }
+    if (src as Int) == 0 { return -1 }
+    var wb Int = 0
+    let sent = unsafe { pal_net_send_all(fd, src, count, mut_ptr_of(wb)) }
+    if wb != 0 {
+        unsafe { tls_net_eagain = 1 }
+        if sent <= 0 { return -2 }
+    }
+    sent
+}
+
 fn rt_net_udp_bind_into(sa MutPtr[UInt8], addr_text Int) Int {
     if pal_net_ensure_init() == 0 { return -1 }
     if net_parse_ipv4_port(addr_text, sa) == 0 { return -1 }

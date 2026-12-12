@@ -1,29 +1,32 @@
-//! Binary/Compact Per-Package Interface Summary (`.tautmeta`) Foundation (`Wave 7A`).
+//! Binary/Compact Per-Package Interface Summary (`.tautmeta`) & Separate Verification (`Wave 7A` + `Wave 8C`).
 //!
 //! Captures the verified public surface of a Taut package (`pub` / `pub(pkg)` functions,
 //! records, enums, type aliases, constants, contracts, purity/modifies summaries,
-//! `@mem.thread_local` flags, bare-metal `@codegen.*` attrs, and C-ABI layout digests)
-//! in a deterministic SHA-256-sealed binary envelope (`TAUTMETA\x00\x01`).
+//! `@mem.thread_local` flags, bare-metal `@codegen.*` attrs, and C-ABI layout digests) PLUS
+//! exact `source_digest`, `upstream_iface_digests`, and verified per-package `proof_summary`
+//! in a deterministic SHA-256-sealed binary envelope (`TAUTMETA\x00\x02`).
 //!
-//! Downstream separate-compilation builds can load verified `.tautmeta` summaries
-//! (also cached per package under `.taut-cache/pkg_meta_v1/`) without re-parsing
-//! upstream private function bodies.
+//! Separate-verification `taut check` walks the topological package DAG, validates each
+//! package's `.tautmeta` fail-closed (SHA-256 + `source_digest` + upstream public interface
+//! digests + `strict_overflow`), and completely skips Phase-1/Phase-2/MIR-CFG re-verification
+//! for untouched or private-upstream-edit-isolated packages.
 
-use crate::checker::CheckReport;
-use crate::db::{Sha256FmtWriter, write_span_agnostic_debug};
+use crate::checker::{CheckReport, ProofRecord, ProofTier};
+use crate::db::{Sha256FmtWriter, canonical_std_rel_path, write_span_agnostic_debug};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
+use taut_syntax::Span;
 use taut_syntax::ast::*;
 use taut_syntax::layout::{
     LayoutEngine, codegen_link_section_attr, explicit_align_attr, has_codegen_naked_attr,
     has_codegen_used_attr, has_packed_attr, has_thread_local_type_attr, is_c_layout_attrs,
 };
 
-pub const PKG_META_FORMAT_VERSION: u32 = 1;
-pub const PKG_META_MAGIC: &[u8; 10] = b"TAUTMETA\x00\x01";
+pub const PKG_META_FORMAT_VERSION: u32 = 2;
+pub const PKG_META_MAGIC: &[u8; 10] = b"TAUTMETA\x00\x02";
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ExportedFieldMeta {
@@ -135,12 +138,191 @@ pub struct ExportedFnMeta {
     pub pure_body_digest: Option<String>,
 }
 
+/// Compact file-path-relative proof record stored inside `.tautmeta` so replaying cached
+/// proofs across runs accurately re-anchors `span.file_id` even when `file_id` numbering shifts.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CachedPkgProofEntry {
+    pub file_idx: u16,
+    pub start: usize,
+    pub end: usize,
+    pub line: usize,
+    pub col: usize,
+    pub tier: ProofTier,
+    pub obligation: String,
+}
+
+/// Verified per-package proof summary & compact proof entries for `.tautmeta` short-circuiting.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PkgProofSummary {
+    pub strict_overflow: bool,
+    pub l0_count: usize,
+    pub l1_count: usize,
+    pub lean4_count: usize,
+    pub bounds_checks_elided: usize,
+    pub overflow_free_ops: usize,
+    pub nonzero_divs_proved: usize,
+    pub infallible_casts: usize,
+    pub contract_proofs: usize,
+    pub farkas_kernel_audited: usize,
+    /// Canonical file keys referenced by `proofs[i].file_idx`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub file_table: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub proofs: Vec<CachedPkgProofEntry>,
+}
+
+pub(crate) fn canonical_meta_file_key(path: &str) -> String {
+    if let Some(std_rel) = canonical_std_rel_path(path) {
+        return std_rel;
+    }
+    if let Ok(canon) = std::fs::canonicalize(path) {
+        return canon.to_string_lossy().replace('\\', "/");
+    }
+    path.replace('\\', "/")
+}
+
+impl PkgProofSummary {
+    pub fn from_proof_records(
+        prog: &Program,
+        proofs: &[ProofRecord],
+        strict_overflow: bool,
+        bounds_checks_elided: usize,
+        overflow_free_ops: usize,
+        nonzero_divs_proved: usize,
+        infallible_casts: usize,
+        farkas_kernel_audited: usize,
+    ) -> Self {
+        let mut file_table: Vec<String> = Vec::new();
+        let mut key_to_idx: BTreeMap<String, u16> = BTreeMap::new();
+        let mut entries: Vec<CachedPkgProofEntry> = Vec::with_capacity(proofs.len());
+        let mut l0_count = 0usize;
+        let mut l1_count = 0usize;
+        let mut lean4_count = 0usize;
+        let mut contract_proofs = 0usize;
+
+        for p in proofs {
+            match p.tier {
+                ProofTier::L0Fast => l0_count += 1,
+                ProofTier::L1Smt => {
+                    if p.obligation.starts_with("Lean4 certified") {
+                        lean4_count += 1;
+                    } else {
+                        l1_count += 1;
+                    }
+                }
+            }
+            if !p.obligation.starts_with("array/list index ")
+                && !p.obligation.starts_with("integer ")
+                && !p.obligation.starts_with("division/modulo ")
+                && !p.obligation.starts_with("refine_cast ")
+            {
+                contract_proofs += 1;
+            }
+            let fkey = prog
+                .source_files
+                .get(p.span.file_id as usize)
+                .map(|s| canonical_meta_file_key(s))
+                .unwrap_or_else(|| "<inline>".to_string());
+            let fidx = if let Some(&idx) = key_to_idx.get(&fkey) {
+                idx
+            } else {
+                let idx = file_table.len().min(u16::MAX as usize) as u16;
+                file_table.push(fkey.clone());
+                key_to_idx.insert(fkey, idx);
+                idx
+            };
+            entries.push(CachedPkgProofEntry {
+                file_idx: fidx,
+                start: p.span.start,
+                end: p.span.end,
+                line: p.span.line,
+                col: p.span.col,
+                tier: p.tier,
+                obligation: p.obligation.clone(),
+            });
+        }
+
+        Self {
+            strict_overflow,
+            l0_count,
+            l1_count,
+            lean4_count,
+            bounds_checks_elided,
+            overflow_free_ops,
+            nonzero_divs_proved,
+            infallible_casts,
+            contract_proofs,
+            farkas_kernel_audited,
+            file_table,
+            proofs: entries,
+        }
+    }
+
+    /// Re-anchors stored proof entries to the live `file_id`s of `prog`.
+    /// Returns `None` (fail-closed cache miss) if any referenced file cannot be mapped.
+    pub fn reanchor_proof_records(&self, prog: &Program) -> Option<Vec<ProofRecord>> {
+        let mut live_by_key: BTreeMap<String, u32> = BTreeMap::new();
+        for (fid, path) in prog.source_files.iter().enumerate() {
+            live_by_key.insert(canonical_meta_file_key(path), fid as u32);
+        }
+        self.reanchor_proof_records_with_map(&live_by_key)
+    }
+
+    pub(crate) fn reanchor_proof_records_with_map(
+        &self,
+        live_by_key: &BTreeMap<String, u32>,
+    ) -> Option<Vec<ProofRecord>> {
+        let mut idx_to_fid: Vec<u32> = Vec::with_capacity(self.file_table.len());
+        for fkey in &self.file_table {
+            if fkey == "<inline>" {
+                idx_to_fid.push(0);
+            } else {
+                let &live_fid = live_by_key.get(fkey)?;
+                idx_to_fid.push(live_fid);
+            }
+        }
+        let mut out = Vec::with_capacity(self.proofs.len());
+        for e in &self.proofs {
+            let fid = *idx_to_fid.get(e.file_idx as usize)?;
+            out.push(ProofRecord {
+                obligation: e.obligation.clone(),
+                tier: e.tier,
+                span: Span {
+                    file_id: fid,
+                    start: e.start,
+                    end: e.end,
+                    line: e.line,
+                    col: e.col,
+                },
+            });
+        }
+        Some(out)
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct PackageMetaSummary {
     pub format_version: u32,
     pub compiler_version: String,
     pub package_name: String,
+    /// Exact content/AST/config/Lean-proof digest of all `.taut` files in this package.
+    #[serde(default)]
+    pub source_digest: String,
+    /// Imported upstream package name -> its verified `public_interface_digest`.
+    #[serde(default)]
+    pub upstream_iface_digests: BTreeMap<String, String>,
     pub public_interface_digest: String,
+    #[serde(default)]
+    pub proof_summary: PkgProofSummary,
+    /// Phase-1 inferred postconditions for `pub pure` functions in this package.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub pub_inferred_ensures: BTreeMap<String, Vec<Expr>>,
+    /// Verified `MirFnSummary` entries for `pub` functions in this package.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub pub_fn_summaries: BTreeMap<String, crate::mir::MirFnSummary>,
+    /// True if this package contains global protocol/lock/sync/gpu-graph/layer3 items.
+    #[serde(default)]
+    pub has_global_checks: bool,
     pub records: Vec<ExportedRecordMeta>,
     pub enums: Vec<ExportedEnumMeta>,
     pub types: Vec<ExportedTypeMeta>,
@@ -231,6 +413,61 @@ pub fn build_pkg_meta(
     package_name: &str,
     report: Option<&CheckReport>,
 ) -> PackageMetaSummary {
+    let mut source_w = Sha256FmtWriter::new();
+    let _ = writeln!(source_w, "pkg_src:v{}:{}", PKG_META_FORMAT_VERSION, package_name);
+    for item in &prog.items {
+        let fid = crate::db::item_file_id(item) as usize;
+        let is_user = prog
+            .source_files
+            .get(fid)
+            .is_none_or(|p| crate::db::canonical_std_rel_path(p).is_none());
+        if is_user {
+            let dbg = format!("{:?}", item);
+            crate::db::write_node_id_agnostic_debug(&mut source_w, &dbg);
+        }
+    }
+    let proof_summary = match report {
+        Some(rep) => PkgProofSummary::from_proof_records(
+            prog,
+            &rep.proofs,
+            false,
+            rep.summary.bounds_checks_elided,
+            rep.summary.overflow_free_ops,
+            rep.summary.nonzero_divs_proved,
+            rep.summary.infallible_casts,
+            rep.summary.farkas_kernel_audited,
+        ),
+        None => PkgProofSummary::default(),
+    };
+    build_pkg_meta_for_scope(
+        prog,
+        None,
+        package_name,
+        source_w.finish_hex(),
+        BTreeMap::new(),
+        None,
+        proof_summary,
+        BTreeMap::new(),
+        BTreeMap::new(),
+        false,
+        report,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn build_pkg_meta_for_scope(
+    prog: &Program,
+    target_pkg_id: Option<u32>,
+    package_name: &str,
+    source_digest: String,
+    upstream_iface_digests: BTreeMap<String, String>,
+    override_public_interface_digest: Option<String>,
+    proof_summary: PkgProofSummary,
+    pub_inferred_ensures: BTreeMap<String, Vec<Expr>>,
+    pub_fn_summaries: BTreeMap<String, crate::mir::MirFnSummary>,
+    has_global_checks: bool,
+    report: Option<&CheckReport>,
+) -> PackageMetaSummary {
     let layout_engine = LayoutEngine::from_program(prog);
     let mut verified_pure_fns = BTreeMap::new();
     let verified_modifies: BTreeMap<String, Vec<String>> = BTreeMap::new();
@@ -239,8 +476,19 @@ pub fn build_pkg_meta(
             verified_pure_fns.insert(name.clone(), sum.is_pure);
         }
     }
+    for (name, sum) in &pub_fn_summaries {
+        verified_pure_fns.insert(name.clone(), sum.is_pure);
+    }
 
-    let is_user_root_file = |file_id: u32| -> bool {
+    let is_in_scope_file = |file_id: u32| -> bool {
+        if let Some(pid) = target_pkg_id {
+            return prog
+                .file_packages
+                .get(file_id as usize)
+                .copied()
+                .unwrap_or(0)
+                == pid;
+        }
         let Some(p) = prog.source_files.get(file_id as usize) else {
             return true;
         };
@@ -258,7 +506,7 @@ pub fn build_pkg_meta(
             continue;
         }
         match item {
-            Item::Record(r) if is_user_root_file(r.span.file_id) => {
+            Item::Record(r) if is_in_scope_file(r.span.file_id) => {
                 let c_lay = if is_c_layout_attrs(&r.attrs) {
                     layout_engine.struct_layout(&r.name)
                 } else {
@@ -307,7 +555,7 @@ pub fn build_pkg_meta(
                     layout_digest: lay_w.finish_hex(),
                 });
             }
-            Item::Enum(e) if is_user_root_file(e.span.file_id) => {
+            Item::Enum(e) if is_in_scope_file(e.span.file_id) => {
                 enums.push(ExportedEnumMeta {
                     name: e.name.clone(),
                     type_params: e.type_params.clone(),
@@ -322,14 +570,14 @@ pub fn build_pkg_meta(
                     is_thread_local: has_thread_local_type_attr(&e.attrs),
                 });
             }
-            Item::TypeAlias(t) if is_user_root_file(t.span.file_id) => {
+            Item::TypeAlias(t) if is_in_scope_file(t.span.file_id) => {
                 types.push(ExportedTypeMeta {
                     name: t.name.clone(),
                     target: t.base.display_name(),
                     predicate: t.predicate.as_ref().map(expr_brief),
                 });
             }
-            Item::Const(c) if is_user_root_file(c.span.file_id) => {
+            Item::Const(c) if is_in_scope_file(c.span.file_id) => {
                 consts.push(ExportedConstMeta {
                     name: c.name.clone(),
                     ty: c.ty.display_name(),
@@ -339,7 +587,7 @@ pub fn build_pkg_meta(
                     is_used: has_codegen_used_attr(&c.attrs),
                 });
             }
-            Item::Fn(f) if is_user_root_file(f.span.file_id) => {
+            Item::Fn(f) if is_in_scope_file(f.span.file_id) => {
                 fns.push(build_exported_fn_meta(
                     f,
                     &verified_pure_fns,
@@ -356,74 +604,86 @@ pub fn build_pkg_meta(
     consts.sort_by(|a, b| a.name.cmp(&b.name));
     fns.sort_by(|a, b| a.name.cmp(&b.name));
 
-    // Compute canonical SHA-256 public interface digest over strictly public exported items.
-    let mut dw = Sha256FmtWriter::new();
-    let _ = writeln!(dw, "pkg_meta:v{}:{}", PKG_META_FORMAT_VERSION, package_name);
-    for r in &records {
-        let _ = writeln!(
-            dw,
-            "r:{}:{}:{}:{}:{:?}",
-            r.name, r.layout_digest, r.is_linear, r.is_thread_local, r.where_clauses
-        );
-    }
-    for e in &enums {
-        let _ = writeln!(dw, "e:{}:{}:{:?}", e.name, e.is_thread_local, e.variants);
-    }
-    for t in &types {
-        let _ = writeln!(dw, "t:{}:{}:{:?}", t.name, t.target, t.predicate);
-    }
-    for c in &consts {
-        let _ = writeln!(
-            dw,
-            "c:{}:{}:{}:{}:{:?}:{}",
-            c.name, c.ty, c.is_static_global, c.is_thread_local, c.link_section, c.is_used
-        );
-    }
-    for f in &fns {
-        let _ = writeln!(
-            dw,
-            "f:{}:{:?}->{}:{}:{}:{}:{}:{:?}:{:?}:{:?}:{:?}:{}:{}:{:?}",
-            f.name,
-            f.params,
-            f.ret_ty,
-            f.is_pure,
-            f.is_async,
-            f.is_unsafe,
-            f.is_no_heap,
-            f.requires,
-            f.ensures,
-            f.modifies,
-            f.link_section,
-            f.is_naked,
-            f.is_used,
-            f.pure_body_digest
-        );
-    }
-    // Include exported pub const value digests so editing a `pub const` value updates the digest.
-    let mut const_val_digests: Vec<(String, String)> = prog
-        .items
-        .iter()
-        .filter_map(|item| {
-            if let Item::Const(c) = item
-                && (c.is_pub || c.is_pub_pkg)
-                && is_user_root_file(c.span.file_id)
-            {
-                Some((c.name.clone(), span_agnostic_expr_digest(&c.value)))
-            } else {
-                None
+    let public_interface_digest = match override_public_interface_digest {
+        Some(d) => d,
+        None => {
+            // Compute canonical SHA-256 public interface digest over strictly public exported items.
+            let mut dw = Sha256FmtWriter::new();
+            let _ = writeln!(dw, "pkg_meta:v{}:{}", PKG_META_FORMAT_VERSION, package_name);
+            for r in &records {
+                let _ = writeln!(
+                    dw,
+                    "r:{}:{}:{}:{}:{:?}",
+                    r.name, r.layout_digest, r.is_linear, r.is_thread_local, r.where_clauses
+                );
             }
-        })
-        .collect();
-    const_val_digests.sort();
-    for (cn, cd) in const_val_digests {
-        let _ = writeln!(dw, "cv:{}:{}", cn, cd);
-    }
+            for e in &enums {
+                let _ = writeln!(dw, "e:{}:{}:{:?}", e.name, e.is_thread_local, e.variants);
+            }
+            for t in &types {
+                let _ = writeln!(dw, "t:{}:{}:{:?}", t.name, t.target, t.predicate);
+            }
+            for c in &consts {
+                let _ = writeln!(
+                    dw,
+                    "c:{}:{}:{}:{}:{:?}:{}",
+                    c.name, c.ty, c.is_static_global, c.is_thread_local, c.link_section, c.is_used
+                );
+            }
+            for f in &fns {
+                let _ = writeln!(
+                    dw,
+                    "f:{}:{:?}->{}:{}:{}:{}:{}:{:?}:{:?}:{:?}:{:?}:{}:{}:{:?}",
+                    f.name,
+                    f.params,
+                    f.ret_ty,
+                    f.is_pure,
+                    f.is_async,
+                    f.is_unsafe,
+                    f.is_no_heap,
+                    f.requires,
+                    f.ensures,
+                    f.modifies,
+                    f.link_section,
+                    f.is_naked,
+                    f.is_used,
+                    f.pure_body_digest
+                );
+            }
+            // Include exported pub const value digests so editing a `pub const` value updates the digest.
+            let mut const_val_digests: Vec<(String, String)> = prog
+                .items
+                .iter()
+                .filter_map(|item| {
+                    if let Item::Const(c) = item
+                        && (c.is_pub || c.is_pub_pkg)
+                        && is_in_scope_file(c.span.file_id)
+                    {
+                        Some((c.name.clone(), span_agnostic_expr_digest(&c.value)))
+                    } else {
+                        None
+                    }
+                })
+                .collect();
+            const_val_digests.sort();
+            for (cn, cd) in const_val_digests {
+                let _ = writeln!(dw, "cv:{}:{}", cn, cd);
+            }
+            dw.finish_hex()
+        }
+    };
 
     PackageMetaSummary {
         format_version: PKG_META_FORMAT_VERSION,
         compiler_version: env!("CARGO_PKG_VERSION").to_string(),
         package_name: package_name.to_string(),
-        public_interface_digest: dw.finish_hex(),
+        source_digest,
+        upstream_iface_digests,
+        public_interface_digest,
+        proof_summary,
+        pub_inferred_ensures,
+        pub_fn_summaries,
+        has_global_checks,
         records,
         enums,
         types,
@@ -529,12 +789,12 @@ pub fn read_pkg_meta_verified(path: &Path) -> Result<PackageMetaSummary, String>
     decode_pkg_meta_verified(&bytes)
 }
 
-/// Canonical per-package `.tautmeta` cache directory under `.taut-cache/pkg_meta_v1/`.
+/// Canonical per-package `.tautmeta` cache directory under `.taut-cache/pkg_meta_v2/`.
 pub fn pkg_meta_cache_dir() -> PathBuf {
     taut_syntax::cache::cache_root().join(format!("pkg_meta_v{}", PKG_META_FORMAT_VERSION))
 }
 
-fn sanitize_pkg_cache_name(name: &str) -> String {
+pub(crate) fn sanitize_pkg_cache_name(name: &str) -> String {
     let mut out = String::with_capacity(name.len().min(48));
     for ch in name.chars() {
         if ch.is_ascii_alphanumeric() || ch == '_' || ch == '-' {
@@ -550,6 +810,43 @@ fn sanitize_pkg_cache_name(name: &str) -> String {
         "pkg".into()
     } else {
         out
+    }
+}
+
+/// Deterministic on-disk `.tautmeta` path for a package cache key: `<cache_dir>/<pkg_key>.tautmeta`.
+pub fn pkg_meta_cache_path(cache_dir: &Path, pkg_key: &str) -> PathBuf {
+    cache_dir.join(format!("{}.tautmeta", pkg_key))
+}
+
+/// Atomically writes a package's `.tautmeta` summary at `<cache_dir>/<pkg_key>.tautmeta`.
+pub fn store_pkg_meta_by_key(
+    cache_dir: &Path,
+    pkg_key: &str,
+    meta: &PackageMetaSummary,
+) -> Result<PathBuf, String> {
+    let path = pkg_meta_cache_path(cache_dir, pkg_key);
+    write_pkg_meta(&path, meta)?;
+    Ok(path)
+}
+
+/// Loads and cryptographically verifies `<cache_dir>/<pkg_key>.tautmeta`.
+/// Returns:
+/// - `Ok(None)` if the file does not exist yet;
+/// - `Ok(Some(meta))` if magic, version, length, and SHA-256 all verify;
+/// - `Err(reason)` if the file exists but is corrupted or tampered (fail-closed!).
+pub fn load_pkg_meta_by_key(
+    cache_dir: &Path,
+    pkg_key: &str,
+) -> Result<Option<PackageMetaSummary>, String> {
+    let path = pkg_meta_cache_path(cache_dir, pkg_key);
+    match std::fs::read(&path) {
+        Ok(bytes) => {
+            let meta = decode_pkg_meta_verified(&bytes)?;
+            taut_syntax::cache::touch_if_stale(&path);
+            Ok(Some(meta))
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(format!("failed to read `.tautmeta` `{}`: {}", path.display(), e)),
     }
 }
 
@@ -628,6 +925,10 @@ pub fn api(x Int) Int
         assert_eq!(
             ma.public_interface_digest, mb.public_interface_digest,
             "private function body edit must NOT change public_interface_digest"
+        );
+        assert_ne!(
+            ma.source_digest, mb.source_digest,
+            "private function body edit MUST change source_digest"
         );
         assert_eq!(ma.records.len(), 2);
         let cl = ma.records.iter().find(|r| r.name == "CacheLine").unwrap();

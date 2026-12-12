@@ -537,6 +537,17 @@ REQUIRED_EXPORTS = [
     "taut_reactor_del",
     "taut_reactor_wait",
     "taut_reactor_close",
+    # Wave 8D: Zero-Allocation Span[UInt8]/MutSpan[UInt8] FS & Net I/O + Pure-Taut HTTP/SSE PAL (10 exports)
+    "taut_sys_fs_read_ptr",
+    "taut_sys_fs_write_ptr",
+    "taut_net_read_ptr",
+    "taut_net_write_ptr",
+    "taut_sys_http_open",
+    "taut_sys_http_sse_open",
+    "taut_sys_http_sse_next_line",
+    "taut_sys_http_sse_eof",
+    "taut_sys_http_sse_error",
+    "taut_sys_http_sse_close",
 ]
 
 ZERO_COPY_NO_MALLOC_PAL_EXPORTS = (
@@ -566,6 +577,13 @@ ZERO_COPY_NO_MALLOC_PAL_EXPORTS = (
     "taut_net_poll_readable",
     "taut_net_tcp_connect_nb",
     "taut_net_tcp_connect_timeout",
+    "taut_sys_fs_read_ptr",
+    "taut_sys_fs_write_ptr",
+    "taut_net_read_ptr",
+    "taut_net_write_ptr",
+    "taut_sys_http_sse_eof",
+    "taut_sys_http_sse_error",
+    "taut_sys_http_sse_close",
 )
 
 FORBIDDEN_CLOCK_CALLS = (

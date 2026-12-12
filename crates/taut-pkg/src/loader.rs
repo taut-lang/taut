@@ -1318,6 +1318,26 @@ pub(super) fn count_test_tn_files(dir: &Path) -> usize {
         .count()
 }
 
+fn resolve_or_fetch_dep_dir(
+    base_dir: &Path,
+    dep_name: &str,
+    spec: &DepSpec,
+) -> Result<Option<PathBuf>, String> {
+    if let Some(sd) = spec.subdir.as_deref() {
+        validate_safe_subdir(sd)?;
+    }
+    if spec.path.is_empty() && spec.git.is_some() {
+        if let Some(existing) = resolve_dep_dir(base_dir, dep_name, spec)
+            && existing.is_dir()
+        {
+            return Ok(Some(existing));
+        }
+        let fetched = ensure_git_dep_cached(base_dir, dep_name, spec, is_taut_offline())?;
+        return Ok(Some(fetched));
+    }
+    Ok(resolve_dep_dir(base_dir, dep_name, spec))
+}
+
 pub(super) fn resolve_dotted_import(
     current_file: &Path,
     pkg_dir: &Path,
@@ -1344,9 +1364,9 @@ pub(super) fn resolve_dotted_import(
         }
     }
 
-    // 1b. Root/workspace `[patch.<dep>]` override takes top priority across entire transitive graph
+    // 1b. Root/workspace `[patch.<dep>]` / `[patch]` override takes top priority across entire transitive graph
     if let Some((patch_root, patch_spec)) = root_patches.get(root_seg) {
-        if let Some(dep_base) = resolve_dep_dir(patch_root, root_seg, patch_spec) {
+        if let Some(dep_base) = resolve_or_fetch_dep_dir(patch_root, root_seg, patch_spec)? {
             let dep_canon = fs::canonicalize(&dep_base).unwrap_or(dep_base);
             if let Some(res) = resolve_under_base(&dep_canon, tail, allow_item_leaf, true) {
                 return Ok(res);
@@ -1367,9 +1387,9 @@ pub(super) fn resolve_dotted_import(
             return Ok(res);
         }
         file_hint = file_hint.or_else(|| check_file_import_hint(&m.root_dir, segments, segments));
-        // 3. Declared dependency in `taut.toml`: `<dep_name>.<rest>`
+        // 3. Declared dependency in `taut.toml`: `<dep_name>.<rest>` (auto-fetching git deps on demand)
         if let Some(dep) = m.dependencies.get(root_seg) {
-            if let Some(dep_base) = resolve_dep_dir(&m.root_dir, root_seg, dep) {
+            if let Some(dep_base) = resolve_or_fetch_dep_dir(&m.root_dir, root_seg, dep)? {
                 let dep_canon = fs::canonicalize(&dep_base).unwrap_or(dep_base);
                 if let Some(res) = resolve_under_base(&dep_canon, tail, allow_item_leaf, true) {
                     return Ok(res);

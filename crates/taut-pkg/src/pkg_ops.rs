@@ -188,7 +188,8 @@ pub(super) fn resolve_locked_graph_inner(
             (dir, raw_spec)
         };
         if !spec.path.is_empty() {
-            let dep_dir = base_dir.join(&spec.path);
+            let dep_dir = resolve_dep_dir(base_dir, dep_name, spec)
+                .unwrap_or_else(|| base_dir.join(&spec.path));
             let canon = fs::canonicalize(&dep_dir).unwrap_or(dep_dir);
             if canon.join("taut.toml").is_file() {
                 resolve_locked_graph_inner(
@@ -217,7 +218,7 @@ pub(super) fn resolve_locked_graph_inner(
             let synced_dir = resolve_dep_dir(base_dir, dep_name, spec);
             if let Some(d) = synced_dir.as_ref().filter(|p| p.is_dir()) {
                 let pinned_rev = git_head_commit(d)
-                    .or_else(|| spec.rev.clone())
+                    .or_else(|| spec.git_ref_label().map(|s| s.to_string()))
                     .unwrap_or_else(|| "HEAD".into());
                 let src_label = format!("git:{}#{}", git_url, pinned_rev);
                 if d.join("taut.toml").is_file() {
@@ -235,9 +236,13 @@ pub(super) fn resolve_locked_graph_inner(
             } else {
                 let mut h = Sha256::new();
                 h.update(git_url.as_bytes());
-                if let Some(r) = &spec.rev {
+                if let Some(r) = spec.git_ref_label() {
                     h.update(b"@");
                     h.update(r.as_bytes());
+                }
+                if let Some(sd) = &spec.subdir {
+                    h.update(b"::");
+                    h.update(sd.as_bytes());
                 }
                 let sha = format!("{:x}", h.finalize());
                 visited.entry(dep_name.clone()).or_insert(LockedPackage {
@@ -246,7 +251,7 @@ pub(super) fn resolve_locked_graph_inner(
                     source: format!(
                         "git:{}{}",
                         git_url,
-                        spec.rev.as_ref().map(|r| format!("#{}", r)).unwrap_or_default()
+                        spec.git_ref_label().map(|r| format!("#{}", r)).unwrap_or_default()
                     ),
                     sha256: sha,
                     deps: vec![],
@@ -592,6 +597,11 @@ pub fn audit_package(pkg_dir: &Path) -> Result<PackageAuditReport, String> {
                 ));
             }
         }
+        if let Some(sd) = &dspec.subdir {
+            if let Err(err) = validate_safe_subdir(sd) {
+                errors.push(format!("dependency `{}` has invalid `subdir`: {}", dname, err));
+            }
+        }
     }
 
     let mut graph = BTreeMap::new();
@@ -777,22 +787,146 @@ pub(super) fn sanitize_slug(s: &str) -> String {
         .collect()
 }
 
-/// Resolves the local filesystem directory of a declared dependency (path, git, or registry).
+/// Returns `true` when `TAUT_OFFLINE` requests strictly offline dependency resolution.
+pub fn is_taut_offline() -> bool {
+    matches!(
+        std::env::var("TAUT_OFFLINE").ok().as_deref(),
+        Some("1" | "true" | "TRUE" | "yes" | "YES")
+    )
+}
+
+/// Validates a dependency `subdir` path, rejecting absolute paths and `..` traversal (Fail-Closed).
+pub fn validate_safe_subdir(subdir: &str) -> Result<PathBuf, String> {
+    let raw = subdir.trim();
+    if raw.is_empty() || raw == "." {
+        return Ok(PathBuf::new());
+    }
+    if raw.starts_with('/') || raw.starts_with('\\') || raw.contains('\\') || raw.contains(':') {
+        return Err(format!(
+            "FAIL-CLOSED: dependency `subdir = \"{}\"` must be a clean relative path without root/drive prefixes",
+            subdir
+        ));
+    }
+    let clean = raw.trim_end_matches('/');
+    let p = Path::new(clean);
+    for comp in p.components() {
+        match comp {
+            std::path::Component::Normal(_) | std::path::Component::CurDir => {}
+            _ => {
+                return Err(format!(
+                    "FAIL-CLOSED: dependency `subdir = \"{}\"` cannot contain `..` or root path components",
+                    subdir
+                ));
+            }
+        }
+    }
+    Ok(p.to_path_buf())
+}
+
+/// 8-hex-char SHA-256 salt of a normalized Git URL to prevent cache collisions between
+/// distinct repositories sharing the same dependency name.
+pub fn git_url_hash8(git_url: &str) -> String {
+    let mut h = Sha256::new();
+    h.update(git_url.trim().as_bytes());
+    let d = h.finalize();
+    format!("{:02x}{:02x}{:02x}{:02x}", d[0], d[1], d[2], d[3])
+}
+
+/// Looks up a pinned Git commit SHA for `(dep_name, git_url)` in `<root_dir>/taut.lock` if present.
+pub(crate) fn locked_git_rev_for(root_dir: &Path, dep_name: &str, git_url: &str) -> Option<String> {
+    let lock_path = root_dir.join("taut.lock");
+    let lock_text = fs::read_to_string(&lock_path).ok()?;
+    let locked = parse_lockfile_packages(&lock_text);
+    let pkg = locked.get(dep_name)?;
+    let rest = pkg.source.strip_prefix("git:")?;
+    let (locked_url, locked_rev) = rest.split_once('#')?;
+    let norm_a = locked_url.trim().trim_end_matches('/');
+    let norm_b = git_url.trim().trim_end_matches('/');
+    let rev = locked_rev.trim();
+    if norm_a == norm_b && !rev.is_empty() && rev != "HEAD" {
+        Some(rev.to_string())
+    } else {
+        None
+    }
+}
+
+/// Computes the collision-free Git repository cache root:
+/// `<taut_cache_root>/git/<dep_name>-<url_hash8>-<ref_slug>`.
+/// When `taut.lock` pins a commit SHA for `(dep_name, git_url)` and `spec.rev` is unset,
+/// reuses an already-cached `<branch/tag>` checkout iff its `HEAD` matches the locked SHA,
+/// and otherwise targets `<dep_name>-<url_hash8>-<locked_sha>` for exact reproducible pinning.
+pub fn git_repo_cache_dir(root_dir: &Path, dep_name: &str, spec: &DepSpec) -> Option<PathBuf> {
+    let git_url = spec.git.as_deref()?;
+    let git_root = taut_cache_root().join("git");
+    let dep_slug = sanitize_slug(dep_name);
+    let url_h = git_url_hash8(git_url);
+    let locked_rev = if spec.rev.is_none() {
+        locked_git_rev_for(root_dir, dep_name, git_url)
+    } else {
+        None
+    };
+    if let Some(ref lrev) = locked_rev {
+        let pinned = git_root.join(format!("{}-{}-{}", dep_slug, url_h, sanitize_slug(lrev)));
+        if pinned.is_dir() {
+            return Some(pinned);
+        }
+        let unpinned_ref = spec
+            .tag
+            .as_deref()
+            .or(spec.branch.as_deref())
+            .unwrap_or("HEAD");
+        let unpinned = git_root.join(format!(
+            "{}-{}-{}",
+            dep_slug,
+            url_h,
+            sanitize_slug(unpinned_ref)
+        ));
+        if unpinned.is_dir() && git_head_commit(&unpinned).as_deref() == Some(lrev.as_str()) {
+            return Some(unpinned);
+        }
+        return Some(pinned);
+    }
+    let effective_ref = spec
+        .rev
+        .as_deref()
+        .or(spec.tag.as_deref())
+        .or(spec.branch.as_deref())
+        .unwrap_or("HEAD");
+    let dir_name = format!("{}-{}-{}", dep_slug, url_h, sanitize_slug(effective_ref));
+    Some(git_root.join(dir_name))
+}
+
+fn apply_dep_subdir(base: PathBuf, subdir: Option<&str>) -> Option<PathBuf> {
+    let Some(sd) = subdir else {
+        return Some(base);
+    };
+    let clean = validate_safe_subdir(sd).ok()?;
+    if clean.as_os_str().is_empty() {
+        Some(base)
+    } else {
+        Some(base.join(clean))
+    }
+}
+
+/// Resolves the local filesystem directory of a declared dependency (path, git, or registry),
+/// honoring local `.taut/deps/<name>` vendoring, `taut.lock` commit pinning, and `subdir`.
 pub fn resolve_dep_dir(root_dir: &Path, dep_name: &str, spec: &DepSpec) -> Option<PathBuf> {
     if !spec.path.is_empty() {
-        return Some(root_dir.join(&spec.path));
+        return apply_dep_subdir(root_dir.join(&spec.path), spec.subdir.as_deref());
     }
     let local_vendor = root_dir.join(".taut").join("deps").join(dep_name);
     if local_vendor.is_dir() {
+        if let Some(sd) = spec.subdir.as_deref() {
+            let clean = validate_safe_subdir(sd).ok()?;
+            if !clean.as_os_str().is_empty() && local_vendor.join(&clean).is_dir() {
+                return Some(local_vendor.join(clean));
+            }
+        }
         return Some(local_vendor);
     }
     if spec.git.is_some() {
-        let rev_slug = sanitize_slug(spec.rev.as_deref().unwrap_or("HEAD"));
-        return Some(
-            taut_cache_root()
-                .join("git")
-                .join(format!("{}-{}", dep_name, rev_slug)),
-        );
+        let repo_dir = git_repo_cache_dir(root_dir, dep_name, spec)?;
+        return apply_dep_subdir(repo_dir, spec.subdir.as_deref());
     }
     if let Some(ver) = &spec.version {
         let ver_slug = sanitize_slug(ver);
@@ -800,7 +934,7 @@ pub fn resolve_dep_dir(root_dir: &Path, dep_name: &str, spec: &DepSpec) -> Optio
             .join("registry")
             .join(format!("{}-{}", dep_name, ver_slug));
         if exact.is_dir() {
-            return Some(exact);
+            return apply_dep_subdir(exact, spec.subdir.as_deref());
         }
         // Fallback: check any synced semver-matching version in cache
         let reg_cache = taut_cache_root().join("registry");
@@ -821,12 +955,174 @@ pub fn resolve_dep_dir(root_dir: &Path, dep_name: &str, spec: &DepSpec) -> Optio
             }
             matches.sort_by(|a, b| compare_semver(&a.0, &b.0));
             if let Some((_, best)) = matches.pop() {
-                return Some(best);
+                return apply_dep_subdir(best, spec.subdir.as_deref());
             }
         }
-        return Some(exact);
+        return apply_dep_subdir(exact, spec.subdir.as_deref());
     }
     None
+}
+
+/// Ensures a declared `git` dependency is present in the collision-free local cache
+/// (`cache/git/{dep_name}-{url_hash8}-{ref_slug}`), performing an atomic temp-dir clone + rename
+/// when missing (respecting `branch`, `tag`, `rev`, `taut.lock` pinning, `subdir`, auth, and `offline`).
+pub fn ensure_git_dep_cached(
+    root_dir: &Path,
+    dep_name: &str,
+    spec: &DepSpec,
+    offline: bool,
+) -> Result<PathBuf, String> {
+    let sub = match spec.subdir.as_deref() {
+        Some(sd) => validate_safe_subdir(sd)?,
+        None => PathBuf::new(),
+    };
+    let local_vendor = root_dir.join(".taut").join("deps").join(dep_name);
+    if local_vendor.is_dir() {
+        if !sub.as_os_str().is_empty() && local_vendor.join(&sub).is_dir() {
+            return Ok(local_vendor.join(&sub));
+        }
+        return Ok(local_vendor);
+    }
+    let git_url = spec
+        .git
+        .as_deref()
+        .ok_or_else(|| format!("dependency `{}` is not a git dependency", dep_name))?;
+    let locked_rev = if spec.rev.is_none() {
+        locked_git_rev_for(root_dir, dep_name, git_url)
+    } else {
+        None
+    };
+    let repo_dest = git_repo_cache_dir(root_dir, dep_name, spec)
+        .ok_or_else(|| format!("failed to compute git cache path for `{}`", dep_name))?;
+    let pkg_dest = if sub.as_os_str().is_empty() {
+        repo_dest.clone()
+    } else {
+        repo_dest.join(&sub)
+    };
+    if repo_dest.is_dir() {
+        if !pkg_dest.is_dir() {
+            return Err(format!(
+                "git dependency `{}` (`{}`) does not contain subdir `{}` (checked `{}`)",
+                dep_name,
+                git_url,
+                sub.display(),
+                pkg_dest.display()
+            ));
+        }
+        return Ok(pkg_dest);
+    }
+    if offline || is_taut_offline() {
+        return Err(format!(
+            "OFFLINE: git dependency `{}` (`{}`) is not cached at `{}` (run `taut pkg sync` while online or vendor into `.taut/deps/{}`)",
+            dep_name,
+            git_url,
+            repo_dest.display(),
+            dep_name
+        ));
+    }
+
+    let git_cache_root = repo_dest
+        .parent()
+        .ok_or_else(|| format!("invalid git cache destination `{}`", repo_dest.display()))?;
+    fs::create_dir_all(git_cache_root).map_err(|e| {
+        format!(
+            "failed to create cache dir `{}`: {}",
+            git_cache_root.display(),
+            e
+        )
+    })?;
+
+    static TMP_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let seq = TMP_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let dest_name = repo_dest
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or("repo");
+    let tmp_dir = git_cache_root.join(format!(
+        "{}.tmp.{}.{}.{}",
+        dest_name,
+        std::process::id(),
+        nanos,
+        seq
+    ));
+
+    let tok = resolve_auth_token(git_url, spec.auth_env.as_deref(), true);
+    let auth_args = build_git_auth_args(git_url, tok.as_deref());
+    let explicit_rev = spec.rev.as_deref().or(locked_rev.as_deref());
+    let branch_or_tag = spec.tag.as_deref().or(spec.branch.as_deref());
+
+    let mut clone_cmd = std::process::Command::new("git");
+    clone_cmd.env("GIT_TERMINAL_PROMPT", "0");
+    for a in &auth_args {
+        clone_cmd.arg(a);
+    }
+    clone_cmd.arg("clone");
+    if explicit_rev.is_none() {
+        clone_cmd.args(["--depth", "1"]);
+        if let Some(bt) = branch_or_tag {
+            clone_cmd.args(["--branch", bt]);
+        }
+    }
+    clone_cmd.args([git_url, &tmp_dir.to_string_lossy()]);
+    let st = clone_cmd
+        .output()
+        .map_err(|e| format!("failed to invoke git clone for `{}`: {}", dep_name, e))?;
+    if !st.status.success() {
+        let _ = fs::remove_dir_all(&tmp_dir);
+        return Err(format!(
+            "git clone `{}` for `{}` failed (for private repos configure SSH keys, `TAUT_GIT_TOKEN`, `auth_env`, or `taut pkg login`): {}",
+            git_url,
+            dep_name,
+            String::from_utf8_lossy(&st.stderr).trim()
+        ));
+    }
+
+    if let Some(rev) = explicit_rev {
+        let co = std::process::Command::new("git")
+            .current_dir(&tmp_dir)
+            .env("GIT_TERMINAL_PROMPT", "0")
+            .args(["checkout", rev])
+            .output()
+            .map_err(|e| format!("failed to invoke git checkout `{}`: {}", rev, e))?;
+        if !co.status.success() {
+            let _ = fs::remove_dir_all(&tmp_dir);
+            return Err(format!(
+                "git checkout `{}` for `{}` failed: {}",
+                rev,
+                dep_name,
+                String::from_utf8_lossy(&co.stderr).trim()
+            ));
+        }
+    }
+
+    if let Err(rename_err) = fs::rename(&tmp_dir, &repo_dest) {
+        if repo_dest.is_dir() {
+            // Another concurrent process/thread atomically published the exact same cache entry.
+            let _ = fs::remove_dir_all(&tmp_dir);
+        } else {
+            let _ = fs::remove_dir_all(&tmp_dir);
+            return Err(format!(
+                "failed to finalize git cache `{}`: {}",
+                repo_dest.display(),
+                rename_err
+            ));
+        }
+    }
+
+    if !pkg_dest.is_dir() {
+        return Err(format!(
+            "git dependency `{}` (`{}`) does not contain subdir `{}` (checked `{}`)",
+            dep_name,
+            git_url,
+            sub.display(),
+            pkg_dest.display()
+        ));
+    }
+    Ok(pkg_dest)
 }
 
 /// Returns the credentials file path (`TAUT_CREDENTIALS_FILE` or `~/.taut/credentials.toml`).
@@ -1373,7 +1669,6 @@ pub fn sync_dependencies_with_options(
     }
 
     let cache_root = taut_cache_root();
-    let git_cache_root = cache_root.join("git");
     let reg_cache_root = cache_root.join("registry");
 
     let mut synced: Vec<(String, PathBuf)> = Vec::new();
@@ -1407,7 +1702,11 @@ pub fn sync_dependencies_with_options(
                 };
 
             let dep_dest: PathBuf = if !spec.path.is_empty() {
-                let d = effective_base.join(&spec.path);
+                if let Some(sd) = spec.subdir.as_deref() {
+                    validate_safe_subdir(sd)?;
+                }
+                let d = resolve_dep_dir(&effective_base, dep_name, spec)
+                    .unwrap_or_else(|| effective_base.join(&spec.path));
                 let dc = fs::canonicalize(&d).unwrap_or(d);
                 if !dc.is_dir() {
                     return Err(format!(
@@ -1418,71 +1717,12 @@ pub fn sync_dependencies_with_options(
                     ));
                 }
                 dc
-            } else if let Some(git_url) = &spec.git {
-                fs::create_dir_all(&git_cache_root).map_err(|e| {
-                    format!("failed to create cache dir `{}`: {}", git_cache_root.display(), e)
-                })?;
-                let rev_slug = sanitize_slug(spec.rev.as_deref().unwrap_or("HEAD"));
-                let dest = git_cache_root.join(format!("{}-{}", dep_name, rev_slug));
-                let local_vendor = effective_base.join(".taut").join("deps").join(dep_name);
-                if local_vendor.is_dir() {
-                    local_vendor
-                } else if dest.is_dir() {
-                    if synced_set.insert(dep_name.clone()) {
-                        synced.push((dep_name.clone(), dest.clone()));
-                    }
-                    dest
-                } else {
-                    if offline {
-                        return Err(format!(
-                            "OFFLINE: git dependency `{}` (`{}`) is not cached or vendored",
-                            dep_name, git_url
-                        ));
-                    }
-                    let mut clone_cmd = std::process::Command::new("git");
-                    clone_cmd.env("GIT_TERMINAL_PROMPT", "0");
-                    let tok = resolve_auth_token(git_url, spec.auth_env.as_deref(), true);
-                    for a in build_git_auth_args(git_url, tok.as_deref()) {
-                        clone_cmd.arg(a);
-                    }
-                    clone_cmd.arg("clone");
-                    if spec.rev.is_none() {
-                        clone_cmd.args(["--depth", "1"]);
-                    }
-                    clone_cmd.args([git_url.as_str(), &dest.to_string_lossy()]);
-                    let st = clone_cmd
-                        .output()
-                        .map_err(|e| format!("failed to invoke git clone for `{}`: {}", dep_name, e))?;
-                    if !st.status.success() {
-                        let _ = fs::remove_dir_all(&dest);
-                        return Err(format!(
-                            "git clone `{}` failed (for private repos configure SSH keys, `TAUT_GIT_TOKEN`, `auth_env`, or `taut pkg login`): {}",
-                            git_url,
-                            String::from_utf8_lossy(&st.stderr).trim()
-                        ));
-                    }
-                    if let Some(rev) = &spec.rev {
-                        let co = std::process::Command::new("git")
-                            .current_dir(&dest)
-                            .env("GIT_TERMINAL_PROMPT", "0")
-                            .args(["checkout", rev])
-                            .output()
-                            .map_err(|e| format!("failed to invoke git checkout `{}`: {}", rev, e))?;
-                        if !co.status.success() {
-                            let _ = fs::remove_dir_all(&dest);
-                            return Err(format!(
-                                "git checkout `{}` for `{}` failed: {}",
-                                rev,
-                                dep_name,
-                                String::from_utf8_lossy(&co.stderr).trim()
-                            ));
-                        }
-                    }
-                    if synced_set.insert(dep_name.clone()) {
-                        synced.push((dep_name.clone(), dest.clone()));
-                    }
-                    dest
+            } else if spec.git.is_some() {
+                let dest = ensure_git_dep_cached(&effective_base, dep_name, spec, offline)?;
+                if synced_set.insert(dep_name.clone()) {
+                    synced.push((dep_name.clone(), dest.clone()));
                 }
+                dest
             } else if let Some(ver_req) = &spec.version {
                 constraints
                     .entry(dep_name.clone())

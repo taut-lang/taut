@@ -357,6 +357,8 @@ pub fn build_test_harness_with_kova(
             root_fns: Some(test_fns.to_vec()),
             meta: opts.meta.clone(),
             max_tailcall_args: super::types::max_tailcall_args_for_kova_target(target.kova_name),
+            debug: opts.debug_info,
+            target_is_x86_64: target.kova_name.starts_with("x86_64"),
         },
     )?;
     let kir_emit_ms = t_kir.elapsed().as_secs_f64() * 1000.0;
@@ -424,9 +426,9 @@ pub fn build_test_harness_with_kova(
     }
 
     let t_link = Instant::now();
-    let rt_objs = ensure_kova_taut_rt_bridge_objs()?;
+    let (rt_objs, use_pure_taut_pal) = ensure_kova_taut_rt_bridge_objs()?;
     let uses_http = kir.kir_text.contains("taut_sys_http");
-    let http_obj = if uses_http {
+    let http_obj = if uses_http && !use_pure_taut_pal {
         Some(ensure_kova_taut_http_bridge_obj()?)
     } else {
         None
@@ -461,12 +463,15 @@ pub fn build_test_harness_with_kova(
             }
         }
     }
-    if uses_http && !cfg!(windows) {
+    if uses_http && !use_pure_taut_pal && !cfg!(windows) {
         cc_cmd.arg("-lcurl");
     }
     if !cfg!(windows) {
         cc_cmd.arg("-lpthread");
         cc_cmd.arg("-lm");
+        if cfg!(target_os = "linux") {
+            cc_cmd.arg("-ldl");
+        }
     } else {
         cc_cmd.args(["-lws2_32", "-lbcrypt"]);
     }
@@ -561,7 +566,7 @@ fn compile_cached_pure_taut_ir_obj(tag: &str, ir_src: &str) -> Result<Option<Pat
     }
 }
 
-pub(crate) fn ensure_kova_taut_rt_bridge_objs() -> Result<Vec<PathBuf>, String> {
+pub(crate) fn ensure_kova_taut_rt_bridge_objs() -> Result<(Vec<PathBuf>, bool), String> {
     let want_pure_taut = env::var("TAUT_RT_LEGACY_C_PAL").as_deref() != Ok("1");
     let mut pure_objs: Vec<PathBuf> = Vec::new();
     let mut use_pure_taut = false;
@@ -660,16 +665,16 @@ pub(crate) fn ensure_kova_taut_rt_bridge_objs() -> Result<Vec<PathBuf>, String> 
         if !cache_obj.is_file() {
             let mut objs = vec![tmp_o];
             objs.extend(pure_objs);
-            return Ok(objs);
+            return Ok((objs, use_pure_taut));
         }
     }
     let mut objs = vec![cache_obj];
     objs.extend(pure_objs);
-    Ok(objs)
+    Ok((objs, use_pure_taut))
 }
 
 pub(crate) fn ensure_kova_taut_http_bridge_obj() -> Result<PathBuf, String> {
-    let cache_obj = env::temp_dir().join("kova_taut_http_bridge_v8.o");
+    let cache_obj = env::temp_dir().join("kova_taut_http_bridge_v9.o");
     if cache_obj.is_file() {
         return Ok(cache_obj);
     }
@@ -677,7 +682,8 @@ pub(crate) fn ensure_kova_taut_http_bridge_obj() -> Result<PathBuf, String> {
     let tmp_o = unique_temp_path("kova_http_bridge", "o");
     let mut full_c = String::with_capacity(taut_rt_src::HTTP_C_SRC.len() + 1024);
     full_c.push_str(
-        "#ifndef _POSIX_C_SOURCE\n#define _POSIX_C_SOURCE 200809L\n#endif\n\
+        "#ifdef _WIN32\n#ifndef _CRT_SECURE_NO_WARNINGS\n#define _CRT_SECURE_NO_WARNINGS\n#endif\n#include <windows.h>\n#endif\n\
+         #ifndef _POSIX_C_SOURCE\n#define _POSIX_C_SOURCE 200809L\n#endif\n\
          #include <stdint.h>\n#include <stddef.h>\n#include <stdio.h>\n#include <stdlib.h>\n#include <string.h>\n\
          typedef struct { int64_t rc; int64_t tag; int64_t len; int64_t cap; uint64_t rc_mask; int64_t fields[]; } TautObj;\n\
          extern int64_t taut_text_new(int64_t ptr, int64_t len);\n\

@@ -6,7 +6,8 @@ pub(crate) use super::driver_bridge::{
     build_c_entry_stub, ensure_kova_taut_http_bridge_obj, ensure_kova_taut_rt_bridge_objs,
 };
 use super::ffi_bridge::{
-    try_build_exe_from_file_in_process, try_compile_file_ex_in_process, try_jit_eval_0_in_process,
+    try_build_exe_from_file_in_process, try_compile_file_ex_in_process,
+    try_compile_kbc_mem_in_process, try_jit_eval_0_in_process,
 };
 use super::kbc::encode_kir_text_to_kbc;
 use super::lower::{KirEmitOptions, emit_kir_from_mir};
@@ -495,6 +496,12 @@ fn invoke_kova_compile_wire(
             if let Some(flag) = kova_opt_flag(opt_level) {
                 kova_cmd.arg(flag);
             }
+            if debug_info {
+                kova_cmd.arg("-g");
+            }
+            if let Some(cd) = kmir_cache_dir {
+                kova_cmd.arg("--cache-dir").arg(cd);
+            }
         }
         let kova_out = kova_cmd
             .output()
@@ -633,6 +640,8 @@ pub fn compile_owned_mir_with_kova(
         root_fns: lib_roots,
         meta: opts.meta.take(),
         max_tailcall_args: super::types::max_tailcall_args_for_kova_target(target.kova_name),
+        debug: opts.debug_info,
+        target_is_x86_64: target.kova_name.starts_with("x86_64"),
     };
 
     let t_kir = Instant::now();
@@ -705,7 +714,8 @@ pub fn compile_owned_mir_with_kova(
         || !meta_c_sources.is_empty()
         || !meta_link_libs.is_empty();
     let has_non_kova_extern = kir.extern_fns.iter().any(|s| !s.starts_with("kova_rt_"));
-    let needs_rt_link = wants_exec && (uses_taut_rt || has_c_sources || has_non_kova_extern);
+    let needs_rt_link =
+        wants_exec && (uses_taut_rt || has_c_sources || has_non_kova_extern || opts.debug_info);
     let direct_exe = wants_exec && !needs_rt_link;
 
     let distinct_user_pkgs: usize = if kir_fn_to_pkg.is_empty() {
@@ -736,9 +746,13 @@ pub fn compile_owned_mir_with_kova(
     let kova_fp = kova_bin_fingerprint(kova_bin.as_deref());
 
     // Shared whole-build fastbin cache (`<build_cache_dir>/fastbin_v1_kova_<bucket>__<sha256>.out`).
-    // Bypass when `--no-cache`, `--emit-kir`/`--dump-kir`, or `--validate-lowering` is requested.
-    let fastbin_cache_path: Option<PathBuf> =
-        if no_cache || opts.emit_kir_path.is_some() || opts.validate_lowering {
+    // Bypass when `--no-cache`, `--emit-kir`/`--dump-kir`, `--validate-lowering`, or macOS `-g`
+    // executable (which emits a companion `.dSYM` bundle alongside `out_path`) is requested.
+    let fastbin_cache_path: Option<PathBuf> = if no_cache
+        || opts.emit_kir_path.is_some()
+        || opts.validate_lowering
+        || (opts.debug_info && wants_exec && cfg!(target_os = "macos"))
+    {
             None
         } else {
         opts.build_cache_dir.as_ref().and_then(|cdir| {
@@ -1162,26 +1176,86 @@ pub fn compile_owned_mir_with_kova(
             drop(kir_text);
             cache_hits = 1;
         } else {
-            // Write wire file and drop `kir_text` BEFORE invoking `libkova` / `kova`!
-            let (wire_path, remove_wire) = write_kir_or_kbc_wire_owned(
-                kir_text,
-                &opts.module_name,
-                opts.emit_kir_path.as_deref(),
-            )?;
-            let res = invoke_kova_compile_wire(
-                kova_bin.as_deref(),
-                &wire_path,
-                &target,
-                &opts.opt_level,
-                opts.debug_info,
-                kmir_cache_dir.as_deref(),
-                direct_exe,
-                opts.print_return_value,
-                compile_dest,
-            );
-            if remove_wire {
-                let _ = fs::remove_file(&wire_path);
-            }
+            // Try ABI 710+ zero-temp-file in-memory `.kbc` compilation first when available,
+            // falling back transparently to temp `.kbc`/`.kir` + `kova_compile_file[_ex]` on ABI 700.
+            let res = match encode_kir_text_to_kbc(&kir_text) {
+                Ok(kbc_bytes) => {
+                    drop(kir_text);
+                    let mem_res = if !direct_exe {
+                        try_compile_kbc_mem_in_process(
+                            kova_bin.as_deref(),
+                            &kbc_bytes,
+                            target.kova_name,
+                            &opts.opt_level,
+                            opts.debug_info,
+                            kmir_cache_dir.as_deref(),
+                        )
+                    } else {
+                        None
+                    };
+                    match mem_res {
+                        Some(Ok(obj_bytes)) => {
+                            drop(kbc_bytes);
+                            fs::write(compile_dest, &obj_bytes).map_err(|e| {
+                                format!(
+                                    "failed to write in-memory Kova output `{}`: {e}",
+                                    compile_dest.display()
+                                )
+                            })
+                        }
+                        Some(Err(err)) => {
+                            drop(kbc_bytes);
+                            Err(err)
+                        }
+                        None => {
+                            let wire_path = unique_temp_path(&opts.module_name, "kbc");
+                            fs::write(&wire_path, &kbc_bytes)
+                                .map_err(|e| format!("failed to write temp KBC: {e}"))?;
+                            drop(kbc_bytes);
+                            let r = invoke_kova_compile_wire(
+                                kova_bin.as_deref(),
+                                &wire_path,
+                                &target,
+                                &opts.opt_level,
+                                opts.debug_info,
+                                kmir_cache_dir.as_deref(),
+                                direct_exe,
+                                opts.print_return_value,
+                                compile_dest,
+                            );
+                            let _ = fs::remove_file(&wire_path);
+                            r
+                        }
+                    }
+                }
+                Err(_) => {
+                    let (wire_path, remove_wire) = if let Some(p) = opts.emit_kir_path.as_deref() {
+                        drop(kir_text);
+                        (p.to_path_buf(), false)
+                    } else {
+                        let p = unique_temp_path(&opts.module_name, "kir");
+                        fs::write(&p, &kir_text)
+                            .map_err(|e| format!("failed to write temp KIR: {e}"))?;
+                        drop(kir_text);
+                        (p, true)
+                    };
+                    let r = invoke_kova_compile_wire(
+                        kova_bin.as_deref(),
+                        &wire_path,
+                        &target,
+                        &opts.opt_level,
+                        opts.debug_info,
+                        kmir_cache_dir.as_deref(),
+                        direct_exe,
+                        opts.print_return_value,
+                        compile_dest,
+                    );
+                    if remove_wire {
+                        let _ = fs::remove_file(&wire_path);
+                    }
+                    r
+                }
+            };
             if let Err(err) = res {
                 if let Some(p) = &tmp_obj {
                     let _ = fs::remove_file(p);
@@ -1219,8 +1293,8 @@ pub fn compile_owned_mir_with_kova(
     if !compiled_objs.is_empty() {
         let t_link = Instant::now();
         if needs_rt_link {
-            let rt_objs = ensure_kova_taut_rt_bridge_objs()?;
-            let http_obj = if uses_http {
+            let (rt_objs, use_pure_taut_pal) = ensure_kova_taut_rt_bridge_objs()?;
+            let http_obj = if uses_http && !use_pure_taut_pal {
                 Some(ensure_kova_taut_http_bridge_obj()?)
             } else {
                 None
@@ -1238,6 +1312,9 @@ pub fn compile_owned_mir_with_kova(
                 .map_err(|e| format!("failed to write Kova entry stub: {e}"))?;
             let mut cc_cmd = Command::new(host_c_compiler());
             cc_cmd.arg("-O2");
+            if opts.debug_info {
+                cc_cmd.arg("-g");
+            }
             for (obj_p, _) in &compiled_objs {
                 cc_cmd.arg(obj_p);
             }
@@ -1268,7 +1345,7 @@ pub fn compile_owned_mir_with_kova(
             for lib in &opts.link_libs {
                 cc_cmd.arg(format!("-l{}", lib));
             }
-            if uses_http && !cfg!(windows) {
+            if uses_http && !use_pure_taut_pal && !cfg!(windows) {
                 cc_cmd.arg("-lcurl");
             }
             if !cfg!(windows) {
@@ -1291,6 +1368,11 @@ pub fn compile_owned_mir_with_kova(
                 .output()
                 .map_err(|e| format!("failed to invoke `{}` for Kova Perceus runtime link: {e}", host_c_compiler()))?;
             link_ms = t_link.elapsed().as_secs_f64() * 1000.0;
+            #[cfg(target_os = "macos")]
+            if opts.debug_info && status.status.success() {
+                // Generate companion `.dSYM` bundle from temporary `.o` files BEFORE deleting them!
+                let _ = Command::new("dsymutil").arg(out_path).output();
+            }
             cleanup_compiled_objs(&compiled_objs);
             let _ = fs::remove_file(&entry_c);
             if !status.status.success() {
@@ -1340,8 +1422,9 @@ pub fn compile_owned_mir_with_kova(
 
             let mut owned_rt_objs: Vec<PathBuf> = Vec::new();
             if !opts.no_runtime && uses_taut_rt {
-                owned_rt_objs.extend(ensure_kova_taut_rt_bridge_objs()?);
-                if uses_http {
+                let (rt_objs, use_pure_taut_pal) = ensure_kova_taut_rt_bridge_objs()?;
+                owned_rt_objs.extend(rt_objs);
+                if uses_http && !use_pure_taut_pal {
                     owned_rt_objs.push(ensure_kova_taut_http_bridge_obj()?);
                 }
             }
@@ -1420,11 +1503,14 @@ pub fn compile_owned_mir_with_kova(
             for (obj_p, _) in &compiled_objs {
                 cc.arg(obj_p);
             }
+            let mut shared_uses_pure_taut_pal = false;
             if !opts.no_runtime && uses_taut_rt {
-                for robj in ensure_kova_taut_rt_bridge_objs()? {
+                let (rt_objs, use_pure_taut_pal) = ensure_kova_taut_rt_bridge_objs()?;
+                shared_uses_pure_taut_pal = use_pure_taut_pal;
+                for robj in rt_objs {
                     cc.arg(robj);
                 }
-                if uses_http {
+                if uses_http && !use_pure_taut_pal {
                     cc.arg(ensure_kova_taut_http_bridge_obj()?);
                 }
             }
@@ -1449,7 +1535,7 @@ pub fn compile_owned_mir_with_kova(
                 cc.arg(format!("-l{}", lib));
             }
             if !opts.no_runtime && uses_taut_rt {
-                if uses_http && !cfg!(windows) {
+                if uses_http && !shared_uses_pure_taut_pal && !cfg!(windows) {
                     cc.arg("-lcurl");
                 }
                 if !cfg!(windows) {
@@ -1473,6 +1559,11 @@ pub fn compile_owned_mir_with_kova(
                 .output()
                 .map_err(|e| format!("failed to execute `{}` for shared lib: {e}", host_c_compiler()))?;
             link_ms = t_link.elapsed().as_secs_f64() * 1000.0;
+            #[cfg(target_os = "macos")]
+            if opts.debug_info && status.status.success() {
+                // Generate companion `.dSYM` bundle from temporary `.o` files BEFORE deleting them!
+                let _ = Command::new("dsymutil").arg(out_path).output();
+            }
             cleanup_compiled_objs(&compiled_objs);
             for tf in &temp_files {
                 let _ = fs::remove_file(tf);
@@ -1555,6 +1646,8 @@ pub fn run_mir_with_kova_with_meta(
             root_fns: Some(vec!["main".to_string()]),
             meta: meta.clone(),
             max_tailcall_args: host_max_tc,
+            debug: false,
+            target_is_x86_64: cfg!(target_arch = "x86_64"),
         },
     )?;
     let kir_emit_ms = t_kir.elapsed().as_secs_f64() * 1000.0;

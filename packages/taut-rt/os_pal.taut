@@ -558,6 +558,37 @@ pub fn rt_sys_fs_write_bytes(fd Int, data_obj Int) Int {
 }
 
 @mem.no_heap
+@ffi.export("taut_sys_fs_read_ptr")
+pub fn rt_sys_fs_read_ptr(fd Int, dst MutPtr[UInt8], max_bytes Int) Int {
+    if fd < 1 || fd >= TAUT_MAX_OPEN_FILES || max_bytes < 0 { return -1 }
+    if max_bytes == 0 { return 0 }
+    if (dst as Int) == 0 { return -1 }
+    unsafe {
+        let tbl = rt_open_files_table()
+        if tbl == 0 { return -1 }
+        let fp = atomic_load_raw((tbl + fd * 8) as MutPtr[Int], 1)
+        if fp == 0 { return -1 }
+        let cap = if max_bytes > 16777216 { 16777216 } else { max_bytes }
+        fread(dst, 1u64 as USize, cap as USize, fp as MutPtr[UInt8]) as Int
+    }
+}
+
+@mem.no_heap
+@ffi.export("taut_sys_fs_write_ptr")
+pub fn rt_sys_fs_write_ptr(fd Int, src Ptr[UInt8], count Int) Int {
+    if fd < 1 || fd >= TAUT_MAX_OPEN_FILES || count < 0 { return -1 }
+    if count == 0 { return 0 }
+    if (src as Int) == 0 { return -1 }
+    unsafe {
+        let tbl = rt_open_files_table()
+        if tbl == 0 { return -1 }
+        let fp = atomic_load_raw((tbl + fd * 8) as MutPtr[Int], 1)
+        if fp == 0 { return -1 }
+        fwrite(src, 1u64 as USize, count as USize, fp as MutPtr[UInt8]) as Int
+    }
+}
+
+@mem.no_heap
 @ffi.export("taut_sys_fs_seek")
 pub fn rt_sys_fs_seek(fd Int, offset Int, whence Int) Int {
     if fd < 1 || fd >= TAUT_MAX_OPEN_FILES { return -1 }

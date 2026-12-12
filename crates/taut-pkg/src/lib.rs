@@ -130,12 +130,26 @@ pub struct DepSpec {
     pub path: String,
     pub git: Option<String>,
     pub rev: Option<String>,
+    pub branch: Option<String>,
+    pub tag: Option<String>,
+    pub subdir: Option<String>,
     pub version: Option<String>,
     pub registry: Option<String>,
     /// Optional environment variable name holding a private Git/HTTP bearer/basic token.
     /// Credentials are NEVER stored in `taut.toml` or `taut.lock`.
     pub auth_env: Option<String>,
     pub configuration: BTreeMap<String, String>,
+}
+
+impl DepSpec {
+    /// Returns the requested Git reference selector in deterministic precedence order
+    /// (`rev` > `tag` > `branch`).
+    pub fn git_ref_label(&self) -> Option<&str> {
+        self.rev
+            .as_deref()
+            .or(self.tag.as_deref())
+            .or(self.branch.as_deref())
+    }
 }
 
 /// Parsed `taut.toml` module manifest (Loom-style minimal TOML without external crates).
@@ -177,8 +191,10 @@ impl TautManifest {
             Workspace,
             Configuration,
             Registry(String),
+            Dependencies,
             Dep(String),
             DepConfig(String),
+            Patches,
             Patch(String),
         }
         let mut sec = Section::Root;
@@ -192,14 +208,14 @@ impl TautManifest {
             if let Some((start_idx, mut acc)) = pending_key_val.take() {
                 acc.push(' ');
                 acc.push_str(line);
-                if acc.contains(']') {
+                if toml_brackets_balanced(&acc) {
                     raw_lines.push((start_idx, acc));
                 } else {
                     pending_key_val = Some((start_idx, acc));
                 }
                 continue;
             }
-            if !line.starts_with('[') && line.contains('=') && line.contains('[') && !line.contains(']') {
+            if !line.starts_with('[') && line.contains('=') && !toml_brackets_balanced(line) {
                 pending_key_val = Some((idx, line.to_string()));
                 continue;
             }
@@ -220,17 +236,21 @@ impl TautManifest {
                     sec = Section::Workspace;
                 } else if header == "configuration" || header == "config" {
                     sec = Section::Configuration;
+                } else if header == "dependencies" {
+                    sec = Section::Dependencies;
+                } else if header == "patch" {
+                    sec = Section::Patches;
                 } else if let Some(reg_name) = header.strip_prefix("registries.") {
                     sec = Section::Registry(reg_name.trim().to_string());
                 } else if let Some(patch_dep) = header.strip_prefix("patch.") {
-                    sec = Section::Patch(patch_dep.trim().to_string());
+                    sec = Section::Patch(unquote_toml_str(patch_dep.trim()));
                 } else if let Some(rest) = header.strip_prefix("dependencies.") {
                     if let Some(dep_name) = rest.strip_suffix(".configuration") {
-                        sec = Section::DepConfig(dep_name.trim().to_string());
+                        sec = Section::DepConfig(unquote_toml_str(dep_name.trim()));
                     } else if let Some(dep_name) = rest.strip_suffix(".config") {
-                        sec = Section::DepConfig(dep_name.trim().to_string());
+                        sec = Section::DepConfig(unquote_toml_str(dep_name.trim()));
                     } else {
-                        sec = Section::Dep(rest.trim().to_string());
+                        sec = Section::Dep(unquote_toml_str(rest.trim()));
                     }
                 } else {
                     sec = Section::Root;
@@ -302,29 +322,23 @@ impl TautManifest {
                 Section::Configuration => {
                     manifest.configuration.insert(key.to_string(), val);
                 }
+                Section::Dependencies => {
+                    let dep_name = unquote_toml_str(key);
+                    let spec = parse_dep_spec_value(v_trimmed, idx + 1)?;
+                    manifest.dependencies.insert(dep_name, spec);
+                }
+                Section::Patches => {
+                    let dep_name = unquote_toml_str(key);
+                    let spec = parse_dep_spec_value(v_trimmed, idx + 1)?;
+                    manifest.patches.insert(dep_name, spec);
+                }
                 Section::Dep(dep) => {
                     let entry = manifest.dependencies.entry(dep.clone()).or_default();
-                    match key {
-                        "path" => entry.path = val,
-                        "git" => entry.git = Some(val),
-                        "rev" | "tag" | "branch" => entry.rev = Some(val),
-                        "version" => entry.version = Some(val),
-                        "registry" => entry.registry = Some(val),
-                        "auth_env" => entry.auth_env = Some(val),
-                        _ => {}
-                    }
+                    apply_dep_spec_field(entry, key, v_trimmed, idx + 1)?;
                 }
                 Section::Patch(dep) => {
                     let entry = manifest.patches.entry(dep.clone()).or_default();
-                    match key {
-                        "path" => entry.path = val,
-                        "git" => entry.git = Some(val),
-                        "rev" | "tag" | "branch" => entry.rev = Some(val),
-                        "version" => entry.version = Some(val),
-                        "registry" => entry.registry = Some(val),
-                        "auth_env" => entry.auth_env = Some(val),
-                        _ => {}
-                    }
+                    apply_dep_spec_field(entry, key, v_trimmed, idx + 1)?;
                 }
                 Section::DepConfig(dep) => {
                     let entry = manifest.dependencies.entry(dep.clone()).or_default();
@@ -422,6 +436,186 @@ pub(crate) fn parse_toml_str_array(raw: &str) -> Vec<String> {
         .map(|s| unquote_toml_str(s.trim()))
         .filter(|s| !s.is_empty())
         .collect()
+}
+
+pub(crate) fn toml_brackets_balanced(s: &str) -> bool {
+    let mut in_dq = false;
+    let mut in_sq = false;
+    let mut esc = false;
+    let mut brack: i32 = 0;
+    let mut brace: i32 = 0;
+    for ch in s.chars() {
+        if esc {
+            esc = false;
+            continue;
+        }
+        if in_dq {
+            if ch == '\\' {
+                esc = true;
+            } else if ch == '"' {
+                in_dq = false;
+            }
+            continue;
+        }
+        if in_sq {
+            if ch == '\'' {
+                in_sq = false;
+            }
+            continue;
+        }
+        match ch {
+            '"' => in_dq = true,
+            '\'' => in_sq = true,
+            '[' => brack += 1,
+            ']' => brack -= 1,
+            '{' => brace += 1,
+            '}' => brace -= 1,
+            _ => {}
+        }
+    }
+    brack <= 0 && brace <= 0
+}
+
+fn parse_toml_inline_table(raw: &str, line_no: usize) -> Result<Vec<(String, String)>, String> {
+    let trimmed = raw.trim();
+    if !trimmed.starts_with('{') || !trimmed.ends_with('}') {
+        return Err(format!(
+            "taut.toml:{}: malformed inline table `{}` (expected `{{ key = value, ... }}`)",
+            line_no, trimmed
+        ));
+    }
+    let inner = &trimmed[1..trimmed.len() - 1];
+    let mut parts: Vec<&str> = Vec::new();
+    let mut start = 0usize;
+    let mut in_dq = false;
+    let mut in_sq = false;
+    let mut esc = false;
+    let mut brace = 0i32;
+    let mut brack = 0i32;
+    for (i, ch) in inner.char_indices() {
+        if esc {
+            esc = false;
+            continue;
+        }
+        if in_dq {
+            if ch == '\\' {
+                esc = true;
+            } else if ch == '"' {
+                in_dq = false;
+            }
+            continue;
+        }
+        if in_sq {
+            if ch == '\'' {
+                in_sq = false;
+            }
+            continue;
+        }
+        match ch {
+            '"' => in_dq = true,
+            '\'' => in_sq = true,
+            '{' => brace += 1,
+            '}' => brace -= 1,
+            '[' => brack += 1,
+            ']' => brack -= 1,
+            ',' if brace == 0 && brack == 0 => {
+                parts.push(&inner[start..i]);
+                start = i + 1;
+            }
+            _ => {}
+        }
+    }
+    parts.push(&inner[start..]);
+
+    let mut out = Vec::new();
+    for part in parts {
+        let p = part.trim();
+        if p.is_empty() {
+            continue;
+        }
+        let Some((k, v)) = p.split_once('=') else {
+            return Err(format!(
+                "taut.toml:{}: expected `key = value` inside inline table, found `{}`",
+                line_no, p
+            ));
+        };
+        out.push((unquote_toml_str(k.trim()), v.trim().to_string()));
+    }
+    Ok(out)
+}
+
+fn apply_dep_spec_field(
+    entry: &mut DepSpec,
+    key: &str,
+    v_trimmed: &str,
+    line_no: usize,
+) -> Result<(), String> {
+    let val = unquote_toml_str(v_trimmed);
+    match key {
+        "path" => entry.path = val,
+        "git" => {
+            if !val.is_empty() {
+                entry.git = Some(val);
+            }
+        }
+        "rev" => {
+            if !val.is_empty() {
+                entry.rev = Some(val);
+            }
+        }
+        "branch" => {
+            if !val.is_empty() {
+                entry.branch = Some(val);
+            }
+        }
+        "tag" => {
+            if !val.is_empty() {
+                entry.tag = Some(val);
+            }
+        }
+        "subdir" => {
+            if !val.is_empty() {
+                entry.subdir = Some(val);
+            }
+        }
+        "version" => {
+            if !val.is_empty() {
+                entry.version = Some(val);
+            }
+        }
+        "registry" => {
+            if !val.is_empty() {
+                entry.registry = Some(val);
+            }
+        }
+        "auth_env" => {
+            if !val.is_empty() {
+                entry.auth_env = Some(val);
+            }
+        }
+        "configuration" | "config" if v_trimmed.starts_with('{') => {
+            for (ck, cv) in parse_toml_inline_table(v_trimmed, line_no)? {
+                entry.configuration.insert(ck, unquote_toml_str(&cv));
+            }
+        }
+        _ => {}
+    }
+    Ok(())
+}
+
+fn parse_dep_spec_value(v_trimmed: &str, line_no: usize) -> Result<DepSpec, String> {
+    let mut spec = DepSpec::default();
+    if v_trimmed.starts_with('{') {
+        for (k, v) in parse_toml_inline_table(v_trimmed, line_no)? {
+            apply_dep_spec_field(&mut spec, &k, &v, line_no)?;
+        }
+    } else {
+        let ver = unquote_toml_str(v_trimmed);
+        if !ver.is_empty() {
+            spec.version = Some(ver);
+        }
+    }
+    Ok(spec)
 }
 
 /// Walk upward from `start` to find an enclosing workspace manifest (`[workspace] members = [...]`).

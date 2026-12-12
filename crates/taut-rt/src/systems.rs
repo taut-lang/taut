@@ -429,6 +429,8 @@ unsafe extern "C" {
     pub safe fn taut_net_read_text(stream_handle: i64, max_bytes: i64) -> i64;
     pub safe fn taut_net_write(stream_handle: i64, bytes_obj: i64) -> i64;
     pub safe fn taut_net_write_text(stream_handle: i64, text_obj: i64) -> i64;
+    pub safe fn taut_net_read_ptr(stream_handle: i64, dst_ptr: *mut u8, max_bytes: i64) -> i64;
+    pub safe fn taut_net_write_ptr(stream_handle: i64, src_ptr: *const u8, len: i64) -> i64;
     pub safe fn taut_net_close(handle: i64) -> i64;
     pub safe fn taut_net_udp_bind(addr_text: i64) -> i64;
     pub safe fn taut_net_udp_local_port(handle: i64) -> i64;

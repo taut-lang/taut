@@ -5,6 +5,10 @@ import std.core as types
 import std.core as ops
 import std.text
 import std.collections as map
+import std.mem as mem
+
+extern "C" fn taut_sys_fs_read_ptr(fd Int, dst MutPtr[UInt8], max_bytes Int) Int
+extern "C" fn taut_sys_fs_write_ptr(fd Int, src Ptr[UInt8], count Int) Int
 
 pub enum FsError {
     NotFound(Text)
@@ -137,6 +141,42 @@ impl File {
         let n = sys_fs_write_bytes(self.fd, data)
         if n < 0 {
             return Err(IoFailure("file write failed"))
+        }
+        Ok(n)
+    }
+
+    /// Zero-allocation read directly into `dst` (`mem.MutSpan[UInt8]`), avoiding intermediate `Bytes`.
+    /// Returns bytes read (`0` on EOF or empty span), or `Err(FsError)`.
+    pub fn read_into(self, inout dst mem.MutSpan[UInt8]) Result[Int, FsError]
+        ensures dst.len == old(dst.len)
+    {
+        if !self.is_open() {
+            return Err(IoFailure("file handle is closed"))
+        }
+        let cap = dst.len()
+        if cap <= 0 {
+            return Ok(0)
+        }
+        let n = unsafe { taut_sys_fs_read_ptr(self.fd, dst.as_mut_ptr(), cap) }
+        if n < 0 {
+            return Err(IoFailure("file read_into failed"))
+        }
+        Ok(n)
+    }
+
+    /// Zero-allocation write directly from `src` (`mem.Span[UInt8]`), avoiding intermediate `Bytes`.
+    /// Returns bytes written (`>= 0`), or `Err(FsError)`.
+    pub fn write_span(self, src mem.Span[UInt8]) Result[Int, FsError] {
+        if !self.is_open() {
+            return Err(IoFailure("file handle is closed"))
+        }
+        let count = src.len()
+        if count <= 0 {
+            return Ok(0)
+        }
+        let n = unsafe { taut_sys_fs_write_ptr(self.fd, src.as_ptr(), count) }
+        if n < 0 {
+            return Err(IoFailure("file write_span failed"))
         }
         Ok(n)
     }

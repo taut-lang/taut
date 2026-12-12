@@ -518,6 +518,37 @@ int64_t taut_sys_fs_write_bytes(int64_t fd, int64_t data_obj) {
     return (int64_t)n;
 }
 
+int64_t taut_sys_fs_read_ptr(int64_t fd, uint8_t* dst, int64_t max_bytes) {
+    if (fd < 1 || fd >= TAUT_MAX_OPEN_FILES || max_bytes < 0) return -1;
+    if (max_bytes == 0) return 0;
+    if (!dst) return -1;
+    TAUT_OS_FILES_LOCK();
+    FILE* fp = g_open_files[fd];
+    if (!fp) {
+        TAUT_OS_FILES_UNLOCK();
+        return -1;
+    }
+    size_t cap = (size_t)(max_bytes > 16777216 ? 16777216 : max_bytes);
+    size_t n = fread(dst, 1, cap, fp);
+    TAUT_OS_FILES_UNLOCK();
+    return (int64_t)n;
+}
+
+int64_t taut_sys_fs_write_ptr(int64_t fd, const uint8_t* src, int64_t count) {
+    if (fd < 1 || fd >= TAUT_MAX_OPEN_FILES || count < 0) return -1;
+    if (count == 0) return 0;
+    if (!src) return -1;
+    TAUT_OS_FILES_LOCK();
+    FILE* fp = g_open_files[fd];
+    if (!fp) {
+        TAUT_OS_FILES_UNLOCK();
+        return -1;
+    }
+    size_t n = fwrite(src, 1, (size_t)count, fp);
+    TAUT_OS_FILES_UNLOCK();
+    return (int64_t)n;
+}
+
 int64_t taut_sys_fs_seek(int64_t fd, int64_t offset, int64_t whence) {
     if (fd < 1 || fd >= TAUT_MAX_OPEN_FILES) return -1;
     int w = (whence == 0) ? SEEK_SET : ((whence == 1) ? SEEK_CUR : ((whence == 2) ? SEEK_END : -1));

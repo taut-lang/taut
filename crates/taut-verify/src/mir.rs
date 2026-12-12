@@ -6,7 +6,7 @@ use taut_syntax::*;
 
 /// Per-function verified MIR metadata emitted by `taut-verify` for downstream backends
 /// (Cranelift JIT, LLVM 22 AOT, Wasm, and LSP Inlay Hints).
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MirFnSummary {
     pub name: String,
     pub is_pure: bool,

@@ -463,16 +463,42 @@ pub fn lower_repr_int_enum_items(items: &mut [Item]) {
     let mut enum_discs: BTreeMap<String, std::collections::BTreeSet<i64>> = BTreeMap::new();
     let mut enum_names: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
     let mut unqual_counts: BTreeMap<String, usize> = BTreeMap::new();
+    // Prelude Option/Result variants MUST NEVER be hijacked unqualified by a `@ffi.repr(<IntTy>)`
+    // enum that happens to declare a variant named `None`, `Some`, `Ok`, or `Err` (e.g.
+    // `ShiftKind.None = 0` shadowing `Option.None` across `std.text` and user code!).
+    for builtin_v in ["None", "Some", "Ok", "Err"] {
+        unqual_counts.insert(builtin_v.to_string(), 1);
+    }
     for item in items.iter() {
-        if let Item::Enum(e) = item
-            && e.type_params.is_empty()
-            && enum_repr_int_scalar(e).is_some()
-            && let Ok(discs) = enum_variant_discriminants(e)
-        {
-            enum_names.insert(e.name.clone());
-            for (vname, _) in &discs {
-                *unqual_counts.entry(vname.clone()).or_insert(0) += 1;
+        match item {
+            Item::Enum(e) => {
+                if e.type_params.is_empty()
+                    && enum_repr_int_scalar(e).is_some()
+                    && let Ok(discs) = enum_variant_discriminants(e)
+                {
+                    enum_names.insert(e.name.clone());
+                    for (vname, _) in &discs {
+                        *unqual_counts.entry(vname.clone()).or_insert(0) += 1;
+                    }
+                } else {
+                    for v in &e.variants {
+                        *unqual_counts.entry(v.name.clone()).or_insert(0) += 1;
+                    }
+                }
             }
+            Item::Fn(f) => {
+                *unqual_counts.entry(f.name.clone()).or_insert(0) += 1;
+            }
+            Item::ExternFn(ef) => {
+                *unqual_counts.entry(ef.name.clone()).or_insert(0) += 1;
+            }
+            Item::Const(c) => {
+                *unqual_counts.entry(c.name.clone()).or_insert(0) += 1;
+            }
+            Item::Record(r) => {
+                *unqual_counts.entry(r.name.clone()).or_insert(0) += 1;
+            }
+            _ => {}
         }
     }
     if enum_names.is_empty() {
@@ -547,10 +573,60 @@ fn lookup_repr_variant<'a>(
     {
         return Some((val, owner.as_str()));
     }
-    let leaf = name.rsplit('.').next()?;
-    let &val = ctx.vmap.get(leaf)?;
-    let owner = ctx.vowner.get(leaf)?;
+    // For module-qualified names like `pkg.ShiftKind.None`, ONLY match when the enclosing enum
+    // segment (`ShiftKind`) is a known `@ffi.repr(<IntTy>)` enum — NEVER strip `Option.None` or
+    // `OtherEnum.None` down to a bare leaf variant!
+    let (prefix, leaf) = name.rsplit_once('.')?;
+    let en = prefix.rsplit('.').next()?;
+    if !ctx.enames.contains(en) {
+        return None;
+    }
+    let qual = format!("{}.{}", en, leaf);
+    let &val = ctx.vmap.get(&qual)?;
+    let owner = ctx.vowner.get(&qual)?;
     Some((val, owner.as_str()))
+}
+
+fn collect_repr_pat_bindings(pat: &Pattern, out: &mut std::collections::BTreeSet<String>) {
+    match pat {
+        Pattern::Ident(n, _) => {
+            out.insert(n.clone());
+        }
+        Pattern::Variant {
+            binding: Some(b), ..
+        } => {
+            out.insert(b.clone());
+        }
+        Pattern::VariantMulti { patterns, .. } | Pattern::Tuple(patterns, _) => {
+            for p in patterns {
+                collect_repr_pat_bindings(p, out);
+            }
+        }
+        Pattern::Record { fields, .. } => {
+            for (_, p) in fields {
+                collect_repr_pat_bindings(p, out);
+            }
+        }
+        Pattern::Bind { name, pat, .. } => {
+            out.insert(name.clone());
+            collect_repr_pat_bindings(pat, out);
+        }
+        _ => {}
+    }
+}
+
+fn match_has_payload_variant_arm(arms: &[MatchArm]) -> bool {
+    arms.iter().any(|arm| {
+        arm.patterns.iter().any(|p| {
+            matches!(
+                p,
+                Pattern::Variant {
+                    binding: Some(_),
+                    ..
+                } | Pattern::VariantMulti { .. }
+            )
+        })
+    })
 }
 
 fn match_arms_cover_repr_enum(arms: &[MatchArm], ctx: &ReprEnumLowerCtx) -> bool {
@@ -748,16 +824,33 @@ fn rewrite_repr_enum_expr(
             }
         }
         ExprKind::Match { scrutinee, arms } => {
-            let exhaustive_enum = match_arms_cover_repr_enum(arms, ctx);
+            let has_payload_arm = match_has_payload_variant_arm(arms);
+            let exhaustive_enum = !has_payload_arm && match_arms_cover_repr_enum(arms, ctx);
             rewrite_repr_enum_expr(scrutinee, ctx, shadowed);
             for arm in arms.iter_mut() {
+                let mut arm_shadowed = shadowed.clone();
                 for p in &mut arm.patterns {
-                    rewrite_repr_enum_pat(p, ctx);
+                    if !has_payload_arm {
+                        rewrite_repr_enum_pat(p, ctx);
+                    } else {
+                        // Top-level match is on a payload-bearing enum (e.g. Option/Result);
+                        // only rewrite nested patterns inside payload bindings if qualified.
+                        match p {
+                            Pattern::VariantMulti { patterns, .. } => {
+                                for sp in patterns {
+                                    rewrite_repr_enum_pat(sp, ctx);
+                                }
+                            }
+                            Pattern::Bind { pat: inner, .. } => rewrite_repr_enum_pat(inner, ctx),
+                            _ => {}
+                        }
+                    }
+                    collect_repr_pat_bindings(p, &mut arm_shadowed);
                 }
                 if let Some(g) = &mut arm.guard {
-                    rewrite_repr_enum_expr(g, ctx, shadowed);
+                    rewrite_repr_enum_expr(g, ctx, &arm_shadowed);
                 }
-                rewrite_repr_enum_expr(&mut arm.body, ctx, shadowed);
+                rewrite_repr_enum_expr(&mut arm.body, ctx, &arm_shadowed);
             }
             if exhaustive_enum
                 && let Some(last) = arms.last_mut()

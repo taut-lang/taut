@@ -12,6 +12,7 @@ pub(crate) mod mir_linear;
 pub mod pairwise;
 pub(crate) mod pkg_digest;
 pub mod pkg_meta;
+pub mod pkg_meta_plan;
 pub mod receipt;
 pub mod resolve;
 pub mod rss_profile;
@@ -39,8 +40,9 @@ pub use taut_prove::modelcheck::{
 pub use checker::{
     CastVerdict, CheckConfig, CheckReport, Diagnostic, ProofRecord, ProofTier, ScopedBindingDef,
     ScopedVarTypes, SemanticIndex, VerificationSummary, check_cached_verify_lean_cert,
-    check_program, check_program_for_cli, check_program_strict_overflow, check_program_with_config,
-    check_program_with_strict_overflow, check_type_subsumption, emit_repro_test_from_diagnostics,
+    check_program, check_program_cli_with_meta, check_program_for_cli,
+    check_program_strict_overflow, check_program_with_config, check_program_with_strict_overflow,
+    check_type_subsumption, emit_repro_test_from_diagnostics,
 };
 pub use checker_builtins::{
     BUILTIN_SIGS, BuiltinSig, BuiltinTier, builtin_tier, core_builtin_names,
@@ -55,12 +57,14 @@ pub use db::{
 pub use gpu_graph::{GpuFusionPlan, GpuGraphNode, GpuGraphPlan};
 pub use mir::{MirFnSummary, VerifiedMir};
 pub use pkg_meta::{
-    ExportedConstMeta, ExportedEnumMeta, ExportedFieldMeta, ExportedFnMeta, ExportedParamMeta,
-    ExportedRecordMeta, ExportedTypeMeta, ExportedVariantMeta, PKG_META_FORMAT_VERSION,
-    PKG_META_MAGIC, PackageMetaSummary, build_pkg_meta, decode_pkg_meta_verified, encode_pkg_meta,
-    load_pkg_meta_cached, pkg_meta_cache_dir, read_pkg_meta_verified, store_pkg_meta_cached,
-    write_pkg_meta,
+    CachedPkgProofEntry, ExportedConstMeta, ExportedEnumMeta, ExportedFieldMeta, ExportedFnMeta,
+    ExportedParamMeta, ExportedRecordMeta, ExportedTypeMeta, ExportedVariantMeta,
+    PKG_META_FORMAT_VERSION, PKG_META_MAGIC, PackageMetaSummary, PkgProofSummary, build_pkg_meta,
+    decode_pkg_meta_verified, encode_pkg_meta, load_pkg_meta_by_key, load_pkg_meta_cached,
+    pkg_meta_cache_dir, pkg_meta_cache_path, read_pkg_meta_verified, store_pkg_meta_by_key,
+    store_pkg_meta_cached, write_pkg_meta,
 };
+pub use pkg_meta_plan::{PkgMetaCheckStats, meta_cache_disabled};
 pub use receipt::{
     AssumptionEntry, RECEIPT_FORMAT, RECEIPT_SCHEMA_VERSION, ReceiptBuildOptions, ReceiptDiff,
     ReceiptProofSummary, ReceiptVerdict, SpecConeDelta, SpecSurfaceEntry, TCB_MODULES,

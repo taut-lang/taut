@@ -47,9 +47,10 @@ pub use fastbin::{
     try_hit_pre_mir_fastbin,
 };
 pub use ffi_bridge::{
-    MIN_KOVA_ABI_VERSION, check_static_libkova_abi, effective_min_abi_version, find_libkova_path,
-    is_kova_available, is_static_libkova_linked, static_libkova_abi_version,
-    try_compile_file_ex_in_process, try_compile_file_in_process, try_jit_eval_0_in_process,
+    KOVA_ABI_MEM_API_VERSION, MIN_KOVA_ABI_VERSION, check_static_libkova_abi,
+    effective_min_abi_version, find_libkova_path, is_kova_available, is_static_libkova_linked,
+    static_libkova_abi_version, supports_kbc_mem_api, try_compile_file_ex_in_process,
+    try_compile_file_in_process, try_compile_kbc_mem_in_process, try_jit_eval_0_in_process,
     validate_kova_abi_version, validate_kova_abi_version_with_min,
 };
 pub use kbc::encode_kir_text_to_kbc;
@@ -909,7 +910,7 @@ pub fn main() Int {
         assert!(!host_kt.kova_name.is_empty());
 
         // Cross-platform Pure-Taut RT + Kova bridge object compilation (runs on macOS, Linux, Windows CI)
-        let bridge_objs = crate::driver::ensure_kova_taut_rt_bridge_objs()
+        let (bridge_objs, _has_pal_http) = crate::driver::ensure_kova_taut_rt_bridge_objs()
             .expect("Kova Pure-Taut RT + bridge objects must compile on every host OS");
         assert!(
             !bridge_objs.is_empty(),
@@ -1704,5 +1705,469 @@ pub fn wrap6(a Int, b Int, c Int, d Int, e Int, f Int) Int {
             "SysV x86_64 (6 GPR arg regs) should emit 6-arg tailcall:\n{}",
             kir_sysv.kir_text
         );
+    }
+
+    #[test]
+    fn wave8_dbg_var_and_baremetal_kir_and_kbc_roundtrip() {
+        let src = r#"
+@codegen.link_section(".text.boot")
+@codegen.naked
+@codegen.used
+pub fn boot_stub() {
+    unsafe {
+        asm_memory_barrier()
+        raw_asm("nop")
+    }
+}
+
+@codegen.link_section(".text.boot")
+@codegen.used
+pub fn boot_word_kernel(count Int, scale Float) Int {
+    var acc Int = count * 2
+    let extra Int = (scale as Int) + 5
+    unsafe {
+        asm_memory_barrier()
+        raw_asm(".inst 0xd503201f")
+    }
+    acc = acc + extra
+    acc
+}
+"#;
+        let (_prog, _rep, mir) = lower_and_verify(src);
+        let kir = emit_kir_from_mir(
+            &mir,
+            &KirEmitOptions {
+                module_name: "wave8_dbg_bm".into(),
+                debug: true,
+                target_is_x86_64: false,
+                ..KirEmitOptions::default()
+            },
+        )
+        .expect("emit Wave 8 debug+baremetal KIR");
+
+        // 1. Bare-metal native KIR headers & intrinsics (zero dead sym_addr in naked stub!).
+        let stub_start = kir
+            .kir_text
+            .find("fn.naked.used section \".text.boot\" @taut_fn_boot_stub() -> () cc(c) {")
+            .unwrap_or_else(|| panic!("missing naked/used/section header:\n{}", kir.kir_text));
+        let stub_end = kir.kir_text[stub_start..]
+            .find("\n}\n")
+            .map(|o| stub_start + o + 3)
+            .unwrap_or(kir.kir_text.len());
+        let stub_kir = &kir.kir_text[stub_start..stub_end];
+        assert!(
+            stub_kir.contains("intrin.asm_barrier")
+                && stub_kir.contains("intrin.asm_nop")
+                && !stub_kir.contains("sym_addr")
+                && !stub_kir.contains("stack_slot")
+                && !stub_kir.contains("const.i64"),
+            "naked stub must emit zero dead stack_slot/sym_addr/const:\n{}",
+            stub_kir
+        );
+        assert!(
+            kir.kir_text.contains("fn.used section \".text.boot\" @taut_fn_boot_word_kernel(")
+                && kir.kir_text.contains("intrin.asm_word 0xd503201f"),
+            "expected native section/used header and intrin.asm_word:\n{}",
+            kir.kir_text
+        );
+
+        // 2. DWARF v5 `dbg.var` param & local metadata emitted when `debug == true`.
+        assert!(
+            kir.kir_text.contains("dbg.var \"count\" i64 %p0 param line ")
+                && kir.kir_text.contains("dbg.var \"scale\" f64 %p1 param line ")
+                && kir.kir_text.contains("dbg.var \"acc\" i64 %slot")
+                && kir.kir_text.contains("dbg.var \"extra\" i64 %slot"),
+            "expected dbg.var param & local directives:\n{}",
+            kir.kir_text
+        );
+
+        // 3. `.kbc` v1 binary wire format sets BOTH KBC_FLAG_HAS_EXT_META (1) and KBC_FLAG_HAS_WAVE7_META (8).
+        let kbc = encode_kir_text_to_kbc(&kir.kir_text).expect("encode Wave 8 KBC");
+        assert!(kbc.len() >= 16);
+        let magic = u32::from_le_bytes(kbc[0..4].try_into().unwrap());
+        let ver = u32::from_le_bytes(kbc[4..8].try_into().unwrap());
+        let flags = u32::from_le_bytes(kbc[8..12].try_into().unwrap());
+        assert_eq!(magic, kbc::KBC_MAGIC);
+        assert_eq!(ver, kbc::KBC_VERSION);
+        assert_eq!(flags & 9, 9, "expected EXT_META(1)|WAVE7_META(8), got flags={}", flags);
+
+        // 4. Verify live `libkova` accepts the encoded `.kbc` with `-g` on host AArch64!
+        if cfg!(all(target_os = "macos", target_arch = "aarch64")) && is_kova_available() {
+            let dir = std::env::temp_dir().join(format!("taut_kova_w8_kbc_{}", std::process::id()));
+            let _ = std::fs::create_dir_all(&dir);
+            let kbc_p = dir.join("w8.kbc");
+            let obj_p = dir.join("w8.o");
+            std::fs::write(&kbc_p, &kbc).expect("write kbc");
+            let compiled = try_compile_file_ex_in_process(
+                find_kova_binary().ok().as_deref(),
+                &kbc_p,
+                "aarch64",
+                "O0",
+                true,
+                None,
+                &obj_p,
+            );
+            if let Some(res) = compiled {
+                let nbytes = res.expect("libkova compile Wave 8 KBC with DWARF v5");
+                assert!(nbytes > 64, "expected non-empty Mach-O object, got {} bytes", nbytes);
+                assert!(obj_p.is_file());
+            }
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+    }
+
+    #[test]
+    fn wave8_raw_asm_fail_closed_for_target_specific_and_x86_64_word() {
+        let word_src = r#"
+pub fn emit_word() {
+    unsafe {
+        raw_asm(".inst 0xd503201f")
+    }
+}
+"#;
+        let (_p, _r, mir_w) = lower_and_verify(word_src);
+        let ok_a64 = emit_kir_from_mir(
+            &mir_w,
+            &KirEmitOptions {
+                target_is_x86_64: false,
+                ..KirEmitOptions::default()
+            },
+        );
+        assert!(ok_a64.is_ok(), "AArch64 .inst word must lower cleanly: {:?}", ok_a64.err());
+        let err_x64 = emit_kir_from_mir(
+            &mir_w,
+            &KirEmitOptions {
+                target_is_x86_64: true,
+                ..KirEmitOptions::default()
+            },
+        )
+        .expect_err("x86_64 .inst word must fail closed");
+        assert!(err_x64.contains("x86_64"), "{err_x64}");
+
+        let target_asm_src = r#"
+pub fn target_only() {
+    unsafe {
+        raw_asm("mrs x0, cntpct_el0")
+    }
+}
+"#;
+        let (_p2, _r2, mir_t) = lower_and_verify(target_asm_src);
+        let err_t = emit_kir_from_mir(&mir_t, &KirEmitOptions::default())
+            .expect_err("target-specific raw_asm must fail closed to LLVM");
+        assert!(err_t.contains("requires LLVM backend"), "{err_t}");
+    }
+
+    #[test]
+    fn wave8_ffi_repr_c_opaque_ptr_allowed_vs_byval_and_accessed_rejected() {
+        // 1. Opaque `Ptr[OpaqueCtx]` / `MutPtr[OpaqueCtx]` + unused by-value decl => ALLOWED!
+        let opaque_src = r#"
+import std.ffi
+
+@ffi.repr(C)
+pub record OpaqueCtx {
+    _opaque UInt8
+}
+
+@ffi.repr(C)
+pub record UnusedPacked {
+    tag UInt8
+    len UInt32
+}
+
+extern "C" fn ctx_new() MutPtr[OpaqueCtx]
+extern "C" fn ctx_poll(p Ptr[OpaqueCtx]) Int
+extern "C" fn unused_takes_byval(v UnusedPacked) Int
+
+pub fn use_opaque() Int {
+    let h = unsafe { ctx_new() }
+    if h.is_null() {
+        0
+    } else {
+        unsafe { ctx_poll(h as Ptr[OpaqueCtx]) }
+    }
+}
+"#;
+        let prog = taut_syntax::parse(opaque_src).expect("parse opaque_src");
+        let rep = taut_verify::check_program(&prog);
+        assert!(rep.ok, "opaque_src verify: {:?}", rep.diagnostics);
+        let (mir, meta) = prepare_ssa_mir_and_meta_for_kova(&prog, &rep, None).expect("prep opaque");
+        let kir = emit_kir_from_mir(
+            &mir,
+            &KirEmitOptions {
+                module_name: "w8_opaque".into(),
+                meta: Some(meta),
+                ..KirEmitOptions::default()
+            },
+        )
+        .expect("opaque @ffi.repr(C) pointer boundary must succeed on Kova");
+        assert!(kir.kir_text.contains("@ctx_new") && kir.kir_text.contains("@ctx_poll"));
+
+        // 2. Called by-value `@ffi.repr(C)` struct => FAIL CLOSED!
+        let byval_src = r#"
+import std.ffi
+
+@ffi.repr(C)
+pub record Vec2i {
+    x Int32
+    y Int32
+}
+extern "C" fn sum_vec(v Vec2i) Int
+pub fn run_byval() Int {
+    let v = Vec2i { x = 1 as Int32, y = 2 as Int32 }
+    unsafe { sum_vec(v) }
+}
+"#;
+        let p_bv = taut_syntax::parse(byval_src).expect("parse byval_src");
+        let r_bv = taut_verify::check_program(&p_bv);
+        assert!(r_bv.ok, "byval_src verify: {:?}", r_bv.diagnostics);
+        let (mir_bv, meta_bv) = prepare_ssa_mir_and_meta_for_kova(&p_bv, &r_bv, None).expect("prep byval");
+        let err_bv = emit_kir_from_mir(
+            &mir_bv,
+            &KirEmitOptions {
+                meta: Some(meta_bv),
+                ..KirEmitOptions::default()
+            },
+        )
+        .expect_err("by-value @ffi.repr(C) crossing extern C must fail closed");
+        assert!(err_bv.contains("by value"), "{err_bv}");
+
+        // 3. Called `Ptr[Vec2i]` where Taut allocates `Vec2i` => FAIL CLOSED!
+        let acc_ptr_src = r#"
+import std.ffi
+
+@ffi.repr(C)
+pub record Vec2i {
+    x Int32
+    y Int32
+}
+extern "C" fn inspect_vec(p Ptr[Vec2i]) Int
+pub fn run_ptr() Int {
+    let v = Vec2i { x = 3 as Int32, y = 4 as Int32 }
+    unsafe { inspect_vec(ptr_of(v)) }
+}
+"#;
+        let p_ap = taut_syntax::parse(acc_ptr_src).expect("parse acc_ptr_src");
+        let r_ap = taut_verify::check_program(&p_ap);
+        assert!(r_ap.ok, "acc_ptr_src verify: {:?}", r_ap.diagnostics);
+        let (mir_ap, meta_ap) = prepare_ssa_mir_and_meta_for_kova(&p_ap, &r_ap, None).expect("prep ptr");
+        let err_ap = emit_kir_from_mir(
+            &mir_ap,
+            &KirEmitOptions {
+                meta: Some(meta_ap),
+                ..KirEmitOptions::default()
+            },
+        )
+        .expect_err("Taut-allocated @ffi.repr(C) Ptr crossing extern C must fail closed");
+        assert!(err_ap.contains("struct layout access"), "{err_ap}");
+    }
+
+    #[test]
+    fn wave8_parse_loop_user_enum_and_return_local_reclamation() {
+        let src = r#"
+enum ParseTok {
+    Num(Int)
+    Word(Text)
+    End
+}
+
+fn next_tok(i Int) ParseTok {
+    var out ParseTok = ParseTok.End
+    if (i & 1) == 0 {
+        out = ParseTok.Num(i * 3)
+    } else {
+        out = ParseTok.Word("ok")
+    }
+    return out
+}
+
+pub fn main() Int {
+    var total Int = 0
+    var i Int = 0
+    while i < 1000 {
+        let tok = next_tok(i)
+        match tok {
+            ParseTok.Num(v) => { total = total + v }
+            ParseTok.Word(s) => { total = total + s.len() }
+            ParseTok.End => {}
+        }
+        i = i + 1
+    }
+    total
+}
+"#;
+        let prog = taut_syntax::parse(src).expect("parse user_enum_loop");
+        let rep = taut_verify::check_program(&prog);
+        assert!(rep.ok, "user_enum_loop verify: {:?}", rep.diagnostics);
+        let (mir, meta) = prepare_ssa_mir_and_meta_for_kova(&prog, &rep, None).expect("prep opaque");
+        let kir = emit_kir_from_mir(
+            &mir,
+            &KirEmitOptions {
+                module_name: "w8_user_enum_reclaim".into(),
+                meta: Some(meta.clone()),
+                ..KirEmitOptions::default()
+            },
+        )
+        .expect("emit user_enum_loop KIR");
+        assert!(
+            kir.kir_text.contains("@__kova_drop_flat_shell("),
+            "expected automatic enum shell reclamation in tight parse loop:\n{}",
+            kir.kir_text
+        );
+        if is_kova_available() {
+            let run = run_mir_with_kova_with_meta(&mir, "w8_user_enum_reclaim", false, Some(meta))
+                .expect("run user_enum_loop on Kova");
+            assert_eq!(run.exit_code, 0, "stdout: {}", run.stdout);
+            // Sum over even i in 0..1000 of 3*i = 3 * 2 * (499*500/2) = 748500; odd i (500 iters) * 2 = 1000 -> 749500
+            assert!(
+                run.stdout.contains("main() => 749500"),
+                "unexpected checksum stdout:\n{}",
+                run.stdout
+            );
+        }
+    }
+
+    #[test]
+    fn wave8_stack_array_mut_ptr_of_contiguous_non_noescape_slot() {
+        let src = r#"
+pub fn main() Int {
+    var canary_lo Int = 111222333
+    var buf [UInt8; 64] = [0 as UInt8; 64]
+    var canary_hi Int = 444555666
+    let mp = unsafe { MutPtr.of(buf) as MutPtr[UInt8] }
+    var i Int = 0
+    while i < 64 {
+        let ep = (mp as Int + i) as MutPtr[UInt8]
+        unsafe { ep.write(((i * 3 + 7) & 255) as UInt8) }
+        i = i + 1
+    }
+    let rp = unsafe { Ptr.of(buf) as Ptr[UInt8] }
+    var sum Int = 0
+    var j Int = 0
+    while j < 64 {
+        let b_idx = buf[j] as Int
+        let b_ptr = unsafe { ((rp as Int + j) as Ptr[UInt8]).read() as Int }
+        if b_idx != b_ptr || b_idx != ((j * 3 + 7) & 255) {
+            return -1
+        }
+        sum = sum + b_idx
+        j = j + 1
+    }
+    if canary_lo != 111222333 || canary_hi != 444555666 {
+        return -2
+    }
+    sum
+}
+"#;
+        let prog = taut_syntax::parse(src).expect("parse stack_arr_ptr_of");
+        let rep = taut_verify::check_program(&prog);
+        assert!(rep.ok, "stack_arr_ptr_of verify: {:?}", rep.diagnostics);
+        let (mir, meta) = prepare_ssa_mir_and_meta_for_kova(&prog, &rep, None).expect("prep");
+        let kir = emit_kir_from_mir(
+            &mir,
+            &KirEmitOptions {
+                module_name: "w8_stack_arr_ptr_of".into(),
+                meta: Some(meta.clone()),
+                ..KirEmitOptions::default()
+            },
+        )
+        .expect("emit stack_arr_ptr_of KIR");
+        assert!(
+            kir.kir_text.contains("= stack_slot.ptr<as0> 64, align 8"),
+            "expected contiguous non-.noescape 64B stack_slot for address-taken [UInt8; 64]:\n{}",
+            kir.kir_text
+        );
+        assert!(
+            !kir.kir_text.contains("stack_slot.noescape.ptr<as0> 64")
+                && !kir.kir_text.contains("@kova_taut_list_new"),
+            "address-taken [UInt8; 64] must NOT be .noescape or heap-allocated:\n{}",
+            kir.kir_text
+        );
+        if is_kova_available() {
+            let run = run_mir_with_kova_with_meta(&mir, "w8_stack_arr_ptr_of", false, Some(meta))
+                .expect("run stack_arr_ptr_of on Kova");
+            assert_eq!(run.exit_code, 0, "stdout: {}", run.stdout);
+            let expected: i64 = (0..64).map(|i| (i * 3 + 7) & 255).sum();
+            assert!(
+                run.stdout.contains(&format!("main() => {}", expected)),
+                "unexpected checksum (expected {}):\n{}",
+                expected,
+                run.stdout
+            );
+        }
+    }
+
+    #[test]
+    fn wave8_multi_inout_method_call_and_dyn_interface_parity() {
+        let src = r#"
+record BoxRec {
+    v Int
+    tag Int
+}
+
+interface Mover {
+    fn move_into(inout self, inout dst BoxRec, amt Int) Int
+    fn bump_int(inout self, inout acc Int) Int
+}
+
+impl Mover for BoxRec {
+    fn move_into(inout self, inout dst BoxRec, amt Int) Int {
+        self.v = self.v - amt
+        dst.v = dst.v + amt
+        self.v * 1000 + dst.v
+    }
+    fn bump_int(inout self, inout acc Int) Int {
+        self.v = self.v + 2
+        acc = acc + self.v
+        acc
+    }
+}
+
+pub fn main() Int {
+    var dm dyn Mover = BoxRec { v = 200, tag = 9 }
+    var dst = BoxRec { v = 30, tag = 8 }
+    let r1 = dm.move_into(dst, 15)
+    // self.v = 185, dst.v = 45, dst.tag = 8, r1 = 185045
+    if r1 != 185045 || dst.v != 45 || dst.tag != 8 {
+        return -1
+    }
+    var acc Int = 10
+    let r2 = dm.bump_int(acc)
+    // self.v = 187, acc = 197, r2 = 197
+    if r2 != 197 || acc != 197 {
+        return -2
+    }
+    r1 + acc
+}
+"#;
+        let prog = taut_syntax::parse(src).expect("parse multi_inout_dyn");
+        let rep = taut_verify::check_program(&prog);
+        assert!(rep.ok, "multi_inout_dyn verify: {:?}", rep.diagnostics);
+        let (mir, meta) = prepare_ssa_mir_and_meta_for_kova(&prog, &rep, None).expect("prep");
+        let kir = emit_kir_from_mir(
+            &mir,
+            &KirEmitOptions {
+                module_name: "w8_multi_inout_dyn".into(),
+                meta: Some(meta.clone()),
+                ..KirEmitOptions::default()
+            },
+        )
+        .expect("emit multi_inout_dyn KIR");
+        // Both `dst` and `acc` must be passed by stack slot pointer (`%slot`), NOT by value.
+        assert!(
+            kir.kir_text.contains("@taut_fn___m__Mover__move_into(")
+                && kir.kir_text.contains("@taut_fn___m__Mover__bump_int("),
+            "expected dyn Mover dispatch calls in KIR:\n{}",
+            kir.kir_text
+        );
+        if is_kova_available() {
+            let run = run_mir_with_kova_with_meta(&mir, "w8_multi_inout_dyn", false, Some(meta))
+                .expect("run multi_inout_dyn on Kova");
+            assert_eq!(run.exit_code, 0, "stdout: {}", run.stdout);
+            assert!(
+                run.stdout.contains("main() => 185242"),
+                "expected 185045 + 197 = 185242, got:\n{}",
+                run.stdout
+            );
+        }
     }
 }

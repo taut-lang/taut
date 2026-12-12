@@ -27,6 +27,10 @@ pub struct KirEmitOptions {
     /// Maximum argument count eligible for `tailcall` on the target ABI
     /// (Win64 = 4, SysV x86_64 = 6, AArch64/RISC-V = 8).
     pub max_tailcall_args: usize,
+    /// Emit DWARF v5 `dbg.var` parameter/local metadata directives (for `--backend kova -g`).
+    pub debug: bool,
+    /// True when targeting variable-width x86_64 (fails closed on fixed-width `intrin.asm_word`).
+    pub target_is_x86_64: bool,
 }
 
 impl Default for KirEmitOptions {
@@ -38,6 +42,8 @@ impl Default for KirEmitOptions {
             root_fns: None,
             meta: None,
             max_tailcall_args: 8,
+            debug: false,
+            target_is_x86_64: false,
         }
     }
 }
@@ -824,6 +830,44 @@ pub(crate) fn resolve_method_sig<'a>(
         .or_else(|| sigs.iter().find(|(k, _)| k.ends_with(&suffix)).map(|(_, s)| s))
 }
 
+/// Visits every local slot name passed as an extra (`pidx >= 1`) `inout` argument on a
+/// `MirInst::MethodCall` — checking both `f.call_inout_writebacks[dst]` and resolved
+/// `msig.inout_indices` via `val_local_origin` (covering `dyn Interface` and direct MIR calls).
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn for_each_method_extra_inout_local(
+    f: &MirFunction,
+    dst: MirVal,
+    receiver: MirVal,
+    method: &str,
+    args: &[MirVal],
+    sigs: &BTreeMap<String, FnSig>,
+    val_ty_names: &BTreeMap<MirVal, String>,
+    val_local_origin: &BTreeMap<MirVal, String>,
+    mut visit: impl FnMut(usize, &str),
+) {
+    let mut seen: BTreeSet<usize> = BTreeSet::new();
+    if let Some(pairs) = f.call_inout_writebacks.get(&dst) {
+        for (pidx, sn) in pairs {
+            seen.insert(*pidx);
+            visit(*pidx, sn.as_str());
+        }
+    }
+    if let Some(msig) =
+        resolve_method_sig(sigs, val_ty_names.get(&receiver).map(String::as_str), method)
+    {
+        for (ai, a) in args.iter().enumerate() {
+            let pidx = 1 + ai;
+            if msig.inout_indices.contains(&pidx)
+                && !seen.contains(&pidx)
+                && let Some(ln) = val_local_origin.get(a)
+            {
+                seen.insert(pidx);
+                visit(pidx, ln.as_str());
+            }
+        }
+    }
+}
+
 pub(crate) fn select_reachable_functions<'a>(
     mir: &'a MirProgram,
     root_fns: Option<&[String]>,
@@ -1516,5 +1560,270 @@ pub(crate) fn detect_switch_plans(
     }
 
     plans
+}
+
+/// Map a Taut nominal type name + lowered `KirScalar` to the exact KIR type name for `dbg.var`.
+pub(crate) fn kir_dbg_type_name(nominal_ty: Option<&str>, scalar: KirScalar) -> &'static str {
+    if let Some(tn) = nominal_ty {
+        let base = strip_type_generics(tn.trim());
+        match base.as_str() {
+            "Bool" => return "i1",
+            "Int8" | "UInt8" | "Byte" => return "i8",
+            "Int16" | "UInt16" => return "i16",
+            "Int32" | "UInt32" | "CInt" | "CUInt" => return "i32",
+            "Int" | "Int64" | "UInt64" | "ISize" | "USize" | "CSize" => return "i64",
+            "Float32" => return "f32",
+            "Float" | "Float64" => return "f64",
+            _ => {}
+        }
+    }
+    scalar.kir_name()
+}
+
+/// Return a clean user-facing DWARF variable name for a MIR param/local, or `None` for
+/// compiler-synthesized temporaries (`__*`). Strips alpha-renaming `$N` suffixes cleanly.
+pub(crate) fn user_debug_var_display_name(name: &str) -> Option<&str> {
+    let trimmed = name.trim();
+    if trimmed.is_empty() || trimmed.starts_with("__") {
+        return None;
+    }
+    let base = trimmed.split('$').next().unwrap_or(trimmed);
+    if base.is_empty() || base.starts_with("__") {
+        None
+    } else {
+        Some(base)
+    }
+}
+
+/// Best-effort 1-based source declaration line for a `MirFunction` (fallback `1`).
+pub(crate) fn fn_decl_source_line(f: &MirFunction) -> u32 {
+    f.val_lines
+        .values()
+        .copied()
+        .filter(|&l| l > 0)
+        .min()
+        .unwrap_or(1)
+}
+
+/// Best-effort 1-based source definition line for local `lname` in `f` (fallback `default_line`).
+pub(crate) fn local_def_source_line(f: &MirFunction, lname: &str, default_line: u32) -> u32 {
+    for bb in &f.blocks {
+        for inst in &bb.insts {
+            if let MirInst::StoreLocal { name, val } = inst
+                && name == lname
+                && let Some(&ln) = f.val_lines.get(val)
+                && ln > 0
+            {
+                return ln;
+            }
+        }
+    }
+    default_line.max(1)
+}
+
+/// Parse a constant 32-bit machine-word directive inside `raw_asm("...")`:
+/// accepts `.inst <imm>`, `.word <imm>`, or `.4byte <imm>` (hex `0x...` or decimal `0..=u32::MAX`).
+pub(crate) fn parse_raw_asm_word_directive(raw: &str) -> Option<u32> {
+    let mut parts = raw.trim().split_whitespace();
+    let dir = parts.next()?;
+    let imm_raw = parts.next()?;
+    if parts.next().is_some() {
+        return None;
+    }
+    if !matches!(dir, ".inst" | ".word" | ".4byte") {
+        return None;
+    }
+    let imm = imm_raw.trim_end_matches(';');
+    if let Some(hex) = imm.strip_prefix("0x").or_else(|| imm.strip_prefix("0X")) {
+        u32::from_str_radix(hex, 16).ok()
+    } else {
+        imm.parse::<u32>().ok()
+    }
+}
+
+/// Collect `ConstText` SSA values used EXCLUSIVELY as compile-time metadata arguments
+/// (`raw_asm` template string or `__make_closure` symbol name). Skipping runtime emission
+/// for these avoids dead `sym_addr`/`kova_taut_text_new` instructions (crucial in `@codegen.naked`!).
+pub(crate) fn collect_const_str_only_meta_vals(f: &MirFunction) -> BTreeSet<MirVal> {
+    let mut const_strs: BTreeSet<MirVal> = BTreeSet::new();
+    for bb in &f.blocks {
+        for inst in &bb.insts {
+            if let MirInst::ConstText { dst, .. } = inst {
+                const_strs.insert(*dst);
+            }
+        }
+    }
+    if const_strs.is_empty() {
+        return const_strs;
+    }
+    let mut meta_used: BTreeSet<MirVal> = BTreeSet::new();
+    let mut non_meta_used: BTreeSet<MirVal> = BTreeSet::new();
+    for bb in &f.blocks {
+        for inst in &bb.insts {
+            match inst {
+                MirInst::Call { callee, args, .. }
+                    if matches!(callee.as_str(), "raw_asm" | "__make_closure") && !args.is_empty() =>
+                {
+                    if const_strs.contains(&args[0]) {
+                        meta_used.insert(args[0]);
+                    }
+                    for a in &args[1..] {
+                        if const_strs.contains(a) {
+                            non_meta_used.insert(*a);
+                        }
+                    }
+                }
+                _ => {
+                    super::ssa_opt::visit_inst_uses(inst, |v| {
+                        if const_strs.contains(&v) {
+                            non_meta_used.insert(v);
+                        }
+                    });
+                }
+            }
+        }
+        super::ssa_opt::visit_term_uses(&bb.term, |v| {
+            if const_strs.contains(&v) {
+                non_meta_used.insert(v);
+            }
+        });
+    }
+    meta_used.retain(|v| !non_meta_used.contains(v));
+    meta_used
+}
+
+/// Fail-closed check for `@ffi.repr(C)` / `@ffi.packed` / `@ffi.align` structs crossing reachable
+/// `extern "C"` boundaries:
+/// - By-value `@ffi.repr(C)` structs ALWAYS fail closed (require LLVM's C ABI struct passing).
+/// - Pointer boundaries `Ptr[R]` / `MutPtr[R]` are allowed when `R` is strictly opaque in Taut
+///   (zero `AllocRecord`/`FieldLoad`/`FieldStore`/`ptr_of`/`mut_ptr_of` on `R`, matching
+///   `taut-bindgen import-c` opaque handle patterns), and fail closed whenever Taut constructs
+///   or accesses `R`'s layout (since Kova lays out Taut records in 8-byte word slots).
+pub(crate) fn validate_c_repr_extern_boundaries(
+    funcs: &[&MirFunction],
+    meta: &KovaProgramMeta,
+) -> Result<(), String> {
+    if meta.c_repr_records.is_empty() || meta.extern_fns.is_empty() {
+        return Ok(());
+    }
+    let mut referenced_externs: BTreeSet<&str> = BTreeSet::new();
+    let mut materialized_c_recs: BTreeSet<String> = BTreeSet::new();
+    let is_c_rec = |tn: &str| -> Option<String> {
+        let t = tn.trim();
+        let short = strip_type_generics(t);
+        if meta.c_repr_records.contains(t) {
+            Some(t.to_string())
+        } else if meta.c_repr_records.contains(&short) {
+            Some(short)
+        } else {
+            None
+        }
+    };
+    for f in funcs {
+        let mut val_rec_ty: BTreeMap<MirVal, String> = BTreeMap::new();
+        let mut local_rec_ty: BTreeMap<String, String> = BTreeMap::new();
+        for (pname, pty) in &f.params {
+            if let Some(r) = is_c_rec(pty) {
+                local_rec_ty.insert(pname.clone(), r);
+            }
+        }
+        for (lname, lty) in &f.local_type_names {
+            if let Some(r) = is_c_rec(lty) {
+                local_rec_ty.insert(lname.clone(), r);
+            }
+        }
+        if let Some(fl) = meta.fn_local_tys.get(&f.name) {
+            for (lname, lty) in fl {
+                if let Some(r) = is_c_rec(lty) {
+                    local_rec_ty.insert(lname.clone(), r);
+                }
+            }
+        }
+        for bb in &f.blocks {
+            for inst in &bb.insts {
+                match inst {
+                    MirInst::AllocRecord { dst, record, .. } => {
+                        if let Some(r) = is_c_rec(record) {
+                            materialized_c_recs.insert(r.clone());
+                            val_rec_ty.insert(*dst, r);
+                        }
+                    }
+                    MirInst::LoadLocal { dst, name, .. } => {
+                        if let Some(r) = local_rec_ty.get(name) {
+                            val_rec_ty.insert(*dst, r.clone());
+                        }
+                    }
+                    MirInst::StoreLocal { name, val } => {
+                        if let Some(r) = val_rec_ty.get(val) {
+                            local_rec_ty.insert(name.clone(), r.clone());
+                        }
+                    }
+                    MirInst::FieldLoad { target, .. } | MirInst::FieldStore { target, .. } => {
+                        if let Some(r) = val_rec_ty.get(target) {
+                            materialized_c_recs.insert(r.clone());
+                        }
+                    }
+                    MirInst::Call { callee, args, .. } => {
+                        if meta.extern_fns.contains_key(callee) {
+                            referenced_externs.insert(callee.as_str());
+                        }
+                        if matches!(callee.as_str(), "ptr_of" | "mut_ptr_of")
+                            && let Some(a0) = args.first()
+                            && let Some(r) = val_rec_ty.get(a0)
+                        {
+                            materialized_c_recs.insert(r.clone());
+                        }
+                    }
+                    MirInst::ConstText { val, .. } => {
+                        if meta.extern_fns.contains_key(val) {
+                            referenced_externs.insert(val.as_str());
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+    }
+
+    let classify_c_rec_boundary = |ty_name: &str| -> Option<(String, bool)> {
+        let t = ty_name.trim();
+        if let Some(inner) = t
+            .strip_prefix("Ptr[")
+            .or_else(|| t.strip_prefix("MutPtr["))
+            .and_then(|s| s.strip_suffix(']'))
+            .map(str::trim)
+        {
+            is_c_rec(inner).map(|r| (r, true))
+        } else {
+            is_c_rec(t).map(|r| (r, false))
+        }
+    };
+
+    for (ename, (eparams, eret)) in &meta.extern_fns {
+        if !referenced_externs.contains(ename.as_str()) {
+            continue;
+        }
+        for ty_name in eparams
+            .iter()
+            .map(String::as_str)
+            .chain(eret.as_deref())
+        {
+            if let Some((rec_name, is_ptr)) = classify_c_rec_boundary(ty_name) {
+                if !is_ptr {
+                    return Err(format!(
+                        "Kova backend: `extern \"C\" fn {}` crosses a byte-packed `@ffi.repr(C)/@ffi.packed/@ffi.align` struct boundary by value (`{}`) (requires LLVM backend)",
+                        ename, rec_name
+                    ));
+                }
+                if materialized_c_recs.contains(&rec_name) {
+                    return Err(format!(
+                        "Kova backend: `extern \"C\" fn {}` crosses a byte-packed `@ffi.repr(C)/@ffi.packed/@ffi.align` struct pointer boundary (`{}`) with Taut-side struct layout access (requires LLVM backend)",
+                        ename, ty_name.trim()
+                    ));
+                }
+            }
+        }
+    }
+    Ok(())
 }
 

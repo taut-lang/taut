@@ -21,6 +21,8 @@ pub(crate) fn compute_ssa_locals(
     inout_param_map: &BTreeMap<String, usize>,
     exit_free_lists: &BTreeSet<String>,
     sigs: &BTreeMap<String, FnSig>,
+    val_ty_names: &BTreeMap<MirVal, String>,
+    val_local_origin: &BTreeMap<MirVal, String>,
 ) -> BTreeMap<String, SsaLocalMode> {
     let mut result: BTreeMap<String, SsaLocalMode> = BTreeMap::new();
     let n_chains = plan.chains.len();
@@ -51,6 +53,10 @@ pub(crate) fn compute_ssa_locals(
                             disqualified.insert(target.clone());
                         }
                         MirInst::MethodCall {
+                            dst,
+                            receiver,
+                            method,
+                            args,
                             inout_slot,
                             inout_field,
                             ..
@@ -61,11 +67,42 @@ pub(crate) fn compute_ssa_locals(
                             if let Some((s, _)) = inout_field {
                                 disqualified.insert(s.clone());
                             }
+                            if let Some(msig) = resolve_method_sig(
+                                sigs,
+                                val_ty_names.get(receiver).map(String::as_str),
+                                method,
+                            ) && msig.inout_indices.contains(&0)
+                                && let Some(ln) = val_local_origin.get(receiver)
+                            {
+                                disqualified.insert(ln.clone());
+                            }
+                            for_each_method_extra_inout_local(
+                                f,
+                                *dst,
+                                *receiver,
+                                method,
+                                args,
+                                sigs,
+                                val_ty_names,
+                                val_local_origin,
+                                |_, ln| {
+                                    disqualified.insert(ln.to_string());
+                                },
+                            );
                         }
-                        MirInst::Call { callee, .. } => {
+                        MirInst::Call { callee, args, .. } => {
                             // Indirect call via local function-pointer slot (`calls.rs:649`).
                             if local_tys.contains_key(callee) && !sigs.contains_key(callee) {
                                 disqualified.insert(callee.clone());
+                            }
+                            if let Some(csig) = sigs.get(callee) {
+                                for (ai, a) in args.iter().enumerate() {
+                                    if csig.inout_indices.contains(&ai)
+                                        && let Some(ln) = val_local_origin.get(a)
+                                    {
+                                        disqualified.insert(ln.clone());
+                                    }
+                                }
                             }
                         }
                         _ => {}
@@ -830,7 +867,7 @@ pub(crate) fn eliminate_kir_freezes(fn_text: &str) -> String {
             }
             out.push_str(line);
         } else if !aliases.is_empty()
-            && !trimmed.starts_with("fn @")
+            && !trimmed.starts_with("fn")
             && !trimmed.ends_with(':')
             && trimmed != "}"
         {

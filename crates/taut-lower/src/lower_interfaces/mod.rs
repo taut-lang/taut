@@ -837,7 +837,11 @@ where
                 ctx.enum_names.insert(e.name.clone());
                 for v in &e.variants {
                     let ptys: Vec<TypeExpr> = v.fields.iter().map(|f| f.ty.clone()).collect();
-                    ctx.enum_variants.insert(v.name.clone(), (e.name.clone(), ptys.clone()));
+                    if !matches!(v.name.as_str(), "None" | "Some" | "Ok" | "Err") {
+                        ctx.enum_variants
+                            .entry(v.name.clone())
+                            .or_insert_with(|| (e.name.clone(), ptys.clone()));
+                    }
                     ctx.enum_variants
                         .insert(format!("{}.{}", e.name, v.name), (e.name.clone(), ptys));
                 }
