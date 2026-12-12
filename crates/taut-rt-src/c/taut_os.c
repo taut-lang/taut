@@ -45,9 +45,6 @@
 extern void taut_sys_fs_set_errno_abi(int64_t err);
 extern void taut_sys_exec_set_exit_code_abi(int64_t code);
 extern void taut_sys_exec_set_stderr_abi(int64_t buf_ptr, int64_t len);
-#  ifdef _WIN32
-extern int64_t taut_sys_exec(int64_t cmd);
-#  endif
 #  define TAUT_SET_FS_ERRNO(v) taut_sys_fs_set_errno_abi((int64_t)(v))
 #  define TAUT_SET_EXEC_EXIT_CODE(v) taut_sys_exec_set_exit_code_abi((int64_t)(v))
 #else
@@ -368,6 +365,78 @@ static void taut_drain_pipes(int out_fd, int err_fd, char** out_buf, size_t* out
     *out_buf = ob; *out_len = olen;
     *err_buf = eb; *err_len = elen;
 }
+#else
+static int taut_win32_buf_ensure(char** buf, size_t* cap, size_t need) {
+    if (need <= *cap) return 1;
+    size_t ncap = (*cap > 0) ? *cap : 256;
+    while (ncap < need) ncap *= 2;
+    char* nb = (char*)realloc(*buf, ncap);
+    if (!nb) return 0;
+    *buf = nb;
+    *cap = ncap;
+    return 1;
+}
+
+static int taut_win32_append_arg(char** buf, size_t* len, size_t* cap, const char* arg, int is_prog) {
+    if (*len > 0) {
+        if (!taut_win32_buf_ensure(buf, cap, *len + 2)) return 0;
+        (*buf)[(*len)++] = ' ';
+    }
+    if (!taut_win32_buf_ensure(buf, cap, *len + 2)) return 0;
+    (*buf)[(*len)++] = '"';
+    for (const char* s = arg; ; ) {
+        size_t bs = 0;
+        while (*s == '\\' || (is_prog && *s == '/')) { bs++; s++; }
+        if (*s == '\0') {
+            if (!taut_win32_buf_ensure(buf, cap, *len + bs * 2 + 2)) return 0;
+            for (size_t k = 0; k < bs * 2; k++) (*buf)[(*len)++] = '\\';
+            (*buf)[(*len)++] = '"';
+            (*buf)[*len] = '\0';
+            return 1;
+        } else if (*s == '"') {
+            if (!taut_win32_buf_ensure(buf, cap, *len + bs * 2 + 3)) return 0;
+            for (size_t k = 0; k < bs * 2 + 1; k++) (*buf)[(*len)++] = '\\';
+            (*buf)[(*len)++] = '"';
+            s++;
+        } else {
+            if (!taut_win32_buf_ensure(buf, cap, *len + bs + 2)) return 0;
+            for (size_t k = 0; k < bs; k++) (*buf)[(*len)++] = '\\';
+            (*buf)[(*len)++] = *s++;
+        }
+    }
+}
+
+typedef struct {
+    HANDLE h;
+    char*  buf;
+    size_t len;
+} TautWin32DrainCtx;
+
+static void taut_win32_drain_handle(HANDLE h, char** out_buf, size_t* out_len) {
+    size_t cap = 4096, len = 0;
+    char* buf = (char*)malloc(cap);
+    if (!buf) { *out_buf = NULL; *out_len = 0; return; }
+    for (;;) {
+        if (len == cap) {
+            cap *= 2;
+            char* nb = (char*)realloc(buf, cap);
+            if (!nb) break;
+            buf = nb;
+        }
+        DWORD avail = (DWORD)((cap - len) > 65536 ? 65536 : (cap - len));
+        DWORD got = 0;
+        if (!ReadFile(h, buf + len, avail, &got, NULL) || got == 0) break;
+        len += (size_t)got;
+    }
+    *out_buf = buf;
+    *out_len = len;
+}
+
+static DWORD WINAPI taut_win32_drain_thread(LPVOID param) {
+    TautWin32DrainCtx* ctx = (TautWin32DrainCtx*)param;
+    taut_win32_drain_handle(ctx->h, &ctx->buf, &ctx->len);
+    return 0;
+}
 #endif
 
 int64_t taut_sys_exec_args(int64_t prog, int64_t args_list) {
@@ -432,25 +501,90 @@ int64_t taut_sys_exec_args(int64_t prog, int64_t args_list) {
     free(out_buf);
     return res;
 #else
-    /* Windows fallback: quote argv and delegate to _popen */
-    size_t cap = strlen(p) + 64;
-    for (int64_t i = 0; i < argc; i++) {
-        TautObj* a = (TautObj*)(uintptr_t)lh->fields[i];
-        cap += (a ? (size_t)a->len : 0) + 4;
+    /* Direct Win32 CreateProcessA (zero cmd.exe quote-stripping or shell injection, separate stdout/stderr) */
+    char* cmdline = NULL;
+    size_t cmd_len = 0, cmd_cap = 0;
+    if (!taut_win32_append_arg(&cmdline, &cmd_len, &cmd_cap, p, 1)) {
+        free(cmdline);
+        TAUT_SET_EXEC_EXIT_CODE(-1);
+        return taut_text_new(0, 0);
     }
-    char cmd_stack[512];
-    char* cmd = cap <= sizeof(cmd_stack) ? cmd_stack : (char*)malloc(cap);
-    if (!cmd) return taut_text_new((int64_t)(uintptr_t)"", 0);
-    size_t pos = (size_t)snprintf(cmd, cap, "\"%s\"", p);
     for (int64_t i = 0; i < argc; i++) {
-        const char* as = taut_text_cstr(lh->fields[i]);
-        pos += (size_t)snprintf(cmd + pos, cap - pos, " \"%s\"", as);
+        if (!taut_win32_append_arg(&cmdline, &cmd_len, &cmd_cap, taut_text_cstr(lh->fields[i]), 0)) {
+            free(cmdline);
+            TAUT_SET_EXEC_EXIT_CODE(-1);
+            return taut_text_new(0, 0);
+        }
     }
-    int64_t cmd_t = taut_text_new((int64_t)(uintptr_t)cmd, (int64_t)pos);
-    if (cmd != cmd_stack) free(cmd);
-    int64_t out = taut_sys_exec(cmd_t);
-    taut_rc_dec(cmd_t);
-    return out;
+    SECURITY_ATTRIBUTES sa;
+    sa.nLength = sizeof(sa);
+    sa.lpSecurityDescriptor = NULL;
+    sa.bInheritHandle = TRUE;
+    HANDLE out_r = NULL, out_w = NULL, err_r = NULL, err_w = NULL;
+    if (!CreatePipe(&out_r, &out_w, &sa, 0) || !CreatePipe(&err_r, &err_w, &sa, 0)) {
+        if (out_r) CloseHandle(out_r);
+        if (out_w) CloseHandle(out_w);
+        if (err_r) CloseHandle(err_r);
+        if (err_w) CloseHandle(err_w);
+        free(cmdline);
+        TAUT_SET_EXEC_EXIT_CODE(-1);
+        return taut_text_new(0, 0);
+    }
+    SetHandleInformation(out_r, HANDLE_FLAG_INHERIT, 0);
+    SetHandleInformation(err_r, HANDLE_FLAG_INHERIT, 0);
+    STARTUPINFOA si;
+    ZeroMemory(&si, sizeof(si));
+    si.cb = sizeof(si);
+    si.dwFlags = STARTF_USESTDHANDLES;
+    si.hStdInput = GetStdHandle(STD_INPUT_HANDLE);
+    si.hStdOutput = out_w;
+    si.hStdError = err_w;
+    PROCESS_INFORMATION pi;
+    ZeroMemory(&pi, sizeof(pi));
+    TAUT_ENTER_BLOCKING();
+    BOOL created = CreateProcessA(NULL, cmdline, NULL, NULL, TRUE, 0, NULL, NULL, &si, &pi);
+    CloseHandle(out_w);
+    CloseHandle(err_w);
+    free(cmdline);
+    if (!created) {
+        CloseHandle(out_r);
+        CloseHandle(err_r);
+        TAUT_SET_EXEC_EXIT_CODE(-1);
+        TAUT_EXIT_BLOCKING();
+        return taut_text_new(0, 0);
+    }
+    TautWin32DrainCtx err_ctx;
+    err_ctx.h = err_r;
+    err_ctx.buf = NULL;
+    err_ctx.len = 0;
+    HANDLE err_th = CreateThread(NULL, 0, taut_win32_drain_thread, &err_ctx, 0, NULL);
+    char* out_buf = NULL;
+    size_t out_len = 0;
+    taut_win32_drain_handle(out_r, &out_buf, &out_len);
+    if (err_th) {
+        WaitForSingleObject(err_th, INFINITE);
+        CloseHandle(err_th);
+    } else {
+        taut_win32_drain_handle(err_r, &err_ctx.buf, &err_ctx.len);
+    }
+    CloseHandle(out_r);
+    CloseHandle(err_r);
+    WaitForSingleObject(pi.hProcess, INFINITE);
+    DWORD exit_code = 1;
+    if (!GetExitCodeProcess(pi.hProcess, &exit_code)) exit_code = (DWORD)-1;
+    CloseHandle(pi.hProcess);
+    CloseHandle(pi.hThread);
+    TAUT_SET_EXEC_EXIT_CODE((int64_t)(int32_t)exit_code);
+#ifndef TAUT_RT_PURE_TAUT_PAL
+    g_exec_stderr_buf = err_ctx.buf;
+    g_exec_stderr_len = err_ctx.len;
+#else
+    taut_sys_exec_set_stderr_abi((int64_t)(uintptr_t)err_ctx.buf, (int64_t)err_ctx.len);
+#endif
+    TAUT_EXIT_BLOCKING();
+    int64_t res = taut_text_new((int64_t)(uintptr_t)out_buf, (int64_t)out_len);
+    free(out_buf);
+    return res;
 #endif
 }
 
