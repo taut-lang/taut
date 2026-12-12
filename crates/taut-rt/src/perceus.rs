@@ -600,9 +600,13 @@ pub fn make_text(s: &str) -> i64 {
 #[cfg(test)]
 mod wave5_tests {
     use super::*;
+    use std::sync::Mutex;
+
+    static STATS_LOCK: Mutex<()> = Mutex::new(());
 
     #[test]
     fn iterative_drop_150k_deep_chain_no_stack_overflow() {
+        let _guard = STATS_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         reset_stats();
         let mut cur = 0i64;
         for i in 0..150_000i64 {
@@ -619,6 +623,7 @@ mod wave5_tests {
 
     #[test]
     fn freeze_immortal_dag_and_cow_semantics() {
+        let _guard = STATS_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         reset_stats();
         let before_imm = taut_rc_immortal_count();
         let leaf = make_text("immortal-leaf");
@@ -661,6 +666,7 @@ mod wave5_tests {
 
     #[test]
     fn take_slot_unique_moves_out_and_shared_increments() {
+        let _guard = STATS_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         reset_stats();
         taut_reset_cow_count();
 
@@ -699,6 +705,7 @@ mod wave5_tests {
 
     #[test]
     fn no_cow_guard_enter_exit_balanced_without_cow() {
+        let _guard = STATS_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         reset_stats();
         taut_reset_cow_count();
         let name = b"hot_fn\0";
