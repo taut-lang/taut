@@ -4,8 +4,14 @@ import std.core as types
 
 @test
 fn test_prism_tempo_3d_core_shatter_slowmo_and_bot_campaign() {
-    // 1. Verify portable zero-libm math precision
+    // 1. Verify portable zero-libm math precision & verified arena conservation contracts
     assert pt_abs(pt_sqrt(25.0) - 5.0) < 0.0001
+    assert clamp_health(-5) == 0 && clamp_health(99) == 10
+    assert clamp_arena(0) == 1 && clamp_arena(9) == 5
+    let ak0 = ArenaKillConservation.new(2)
+    let ak1 = ak0.record_kill()
+    let ak2 = ak1.record_kill()
+    assert !ak1.is_cleared() && ak2.is_cleared() && ak2.killed == 2
     assert pt_abs(pt_sin(HALF_PI_F) - 1.0) < 0.001
     assert pt_abs(pt_cos(0.0) - 1.0) < 0.001
     assert pt_abs(pt_atan2(1.0, 1.0) - 0.785398) < 0.002

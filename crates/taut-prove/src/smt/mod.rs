@@ -674,6 +674,7 @@ pub enum SmtSort {
     IntMultiset,
     OptionInt,
     ResultInt,
+    Text,
 }
 
 impl SmtSort {
@@ -690,6 +691,7 @@ impl SmtSort {
             SmtSort::IntMultiset => "(Array Int Int)",
             SmtSort::OptionInt => "TautOptionInt",
             SmtSort::ResultInt => "TautResultInt",
+            SmtSort::Text => "String",
         }
     }
 
@@ -719,5 +721,5 @@ mod z3_driver;
 pub use adt::*;
 pub use encode::*;
 pub use real_abs::try_prove_bounded_ieee_real_abstraction;
-pub use z3_driver::{run_z3_oneshot, solve_raw_smtlib};
+pub use z3_driver::{run_z3_oneshot, shutdown_z3_pool, solve_raw_smtlib, z3_pool_stats};
 use z3_driver::*;

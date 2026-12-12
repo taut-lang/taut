@@ -44,6 +44,7 @@ CROSS_TARGETS = [
 FUNCTIONAL_TEST_TAUT = r"""
 import std.collections
 import std.mem
+import std.net.reactor
 import std.os.env
 import std.os.fs
 import std.os.net
@@ -676,6 +677,114 @@ fn test_pure_taut_pal_full_surface_and_concurrency() {
         }
         Err(_) => { assert false }
     }
+
+    // 16. Pure-Taut Phase 12: direct OS stat64/fstat/fstatat, read_dir/readdir_fd sorted listing,
+    //     recursive remove_dir_all, kqueue/epoll/WSAPoll Reactor, Frozen[T] immortal DAG & CoW stats
+    let p12_dir = sub ++ "/p12_tree"
+    assert fs.mkdir_all(p12_dir ++ "/nested")
+    assert fs.is_dir(p12_dir)
+    assert !fs.is_file(p12_dir)
+    match fs.write_bytes(p12_dir ++ "/b_file.txt", Bytes.from_text("0123456789")) {
+        Ok(n) => { assert n == 10 }
+        Err(_) => { assert false }
+    }
+    match fs.write_bytes(p12_dir ++ "/a_file.txt", Bytes.from_text("hi")) {
+        Ok(n) => { assert n == 2 }
+        Err(_) => { assert false }
+    }
+    match fs.write_bytes(p12_dir ++ "/nested/leaf.txt", Bytes.from_text("leaf")) {
+        Ok(n) => { assert n == 4 }
+        Err(_) => { assert false }
+    }
+    assert fs.is_file(p12_dir ++ "/b_file.txt")
+    assert !fs.is_dir(p12_dir ++ "/b_file.txt")
+    let md = fs.stat(p12_dir ++ "/b_file.txt")
+    assert md.exists && md.is_file && !md.is_dir && md.size == 10 && md.mtime_ms > 0
+    let entries = fs.read_dir(p12_dir)
+    assert len(entries) == 3
+    assert entries[0] == "a_file.txt" && entries[1] == "b_file.txt" && entries[2] == "nested"
+    match fs.fstatat(fs.AT_FDCWD, p12_dir ++ "/b_file.txt", 0) {
+        Ok(st) => { assert st.size == 10 && st.is_file && !st.is_dir }
+        Err(_) => { assert false }
+    }
+    match fs.openat(fs.AT_FDCWD, p12_dir, fs.O_RDONLY | fs.O_DIRECTORY, 0) {
+        Ok(dfd) => {
+            match fs.fstat(dfd) {
+                Ok(st) => { assert st.is_dir && !st.is_file }
+                Err(_) => { assert false }
+            }
+            match fs.readdir_fd(dfd) {
+                Ok(ents) => {
+                    assert len(ents) == 3
+                    assert ents[0] == "a_file.txt" && ents[2] == "nested"
+                }
+                Err(_) => { assert false }
+            }
+            match fs.close_fd(dfd) {
+                Ok(_) => { assert true }
+                Err(_) => { assert false }
+            }
+        }
+        Err(_) => { assert false }
+    }
+    assert fs.remove_dir_all(p12_dir)
+    assert !fs.exists(p12_dir)
+
+    // OS Reactor (kqueue/epoll/WSAPoll) live readability event on loopback TCP
+    match reactor.reactor_open() {
+        Ok(rx) => {
+            assert rx.is_open()
+            match net.tcp_listen("127.0.0.1:0") {
+                Ok(rl) => {
+                    let rport = rl.local_port()
+                    assert rx.register(rl.fd, reactor.EVENT_READ, 77)
+                    assert len(rx.wait(5, 8)) == 0
+                    let rcli = sync.spawn(|| {
+                        match net.tcp_connect_timeout("127.0.0.1", rport, 2000) {
+                            Ok(cs) => {
+                                sync.sleep_ms(15)
+                                cs.close()
+                                1
+                            }
+                            Err(_) => 0,
+                        }
+                    })
+                    let evs = rx.wait(1000, 8)
+                    assert len(evs) >= 1
+                    assert reactor.event_token(evs[0]) == 77
+                    assert reactor.event_is_readable(evs[0])
+                    match rl.accept() {
+                        Ok(rs) => { rs.close() }
+                        Err(_) => { assert false }
+                    }
+                    assert sync.join(rcli) == 1
+                    assert rx.unregister(rl.fd)
+                    rl.close()
+                }
+                Err(_) => { assert false }
+            }
+            rx.close()
+            assert !rx.is_open()
+        }
+        Err(_) => { assert false }
+    }
+
+    // Pure-Taut Core Phase 12: CoW counters + Frozen[T] immortal freeze + multi-threaded reads
+    mem.reset_cow_count()
+    let base_cow = mem.cow_count()
+    assert base_cow == 0
+    var flist List[Int] = []
+    flist.push(10)
+    flist.push(20)
+    flist.push(30)
+    flist.push(40)
+    let frozen = sync.Frozen.new(flist)
+    assert frozen.is_immortal()
+    assert mem.immortal_count() >= 2
+    var mut_copy = frozen.get()
+    mut_copy.push(50)
+    assert mem.cow_count() >= 1
+    assert len(mut_copy) == 5 && len(frozen.get()) == 4
 }
 """
 
@@ -956,8 +1065,8 @@ def main() -> int:
                 )
 
         print(
-            f"Pure-Taut PAL Audit PASS: 3 OS x 103 exports + 227 Core ABI + 40 Sync ABI (370 total, zero drift) | 18/18 cross-arch .o OK | "
-            f"AOT+4T-CAS+AtomicInt+AtomicMem+Mutex+Channel+Select+Condvar+PosixFd+TcpUdpDns+PollTimeout+Exec+Bytes+Cell+List+TautBuf+Bitops+Fmt+FloatFmt+Async+GpuHost+Simd+F16 parity=OK | sanitizers={san_runs}/2 (ASan+UBSan+TSan, live=0) | "
+            f"Pure-Taut PAL Audit PASS: 3 OS x 120 exports + 248 Core ABI + 68 Sync ABI (436 total, zero drift) | 18/18 cross-arch .o OK | "
+            f"AOT+4T-CAS+AtomicInt+AtomicMem+Mutex+Channel+Select+Condvar+PosixFd+StatDir+Reactor+Frozen+TcpUdpDns+PollTimeout+Exec+Bytes+Cell+List+TautBuf+Bitops+Fmt+FloatFmt+Async+GpuHost+Simd+F16 parity=OK | sanitizers={san_runs}/2 (ASan+UBSan+TSan, live=0) | "
             f"PERF pure={pure_ms:.2f}ms vs legacy_c={legacy_ms:.2f}ms ({ratio:.2f}x) | "
             f"SIZE pure={pure_sz}B vs legacy_c={legacy_sz}B ({sz_ratio:.2f}x)"
         )

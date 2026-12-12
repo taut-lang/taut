@@ -2,6 +2,7 @@
 // Cross-platform unit tests for PyTorch/Candle-style GpuTensor, ArenaAlloc, and VarBuilder
 
 import std.core as types
+import std.mem
 import std.text
 import std.nn.*
 
@@ -58,6 +59,14 @@ fn test_arena_bump_align_mark_rewind() {
     a.rewind(m0)
     assert(a.total_used() == 0)
 
+    // Linear scratch scope + `@mem.no_cow` in-place rewind verification
+    let sc = a.enter_scope()
+    let tmp_t = a.alloc_1d(DTYPE_F32, 64)
+    assert(tmp_t.off == 0 && a.total_used() == 256)
+    mem.reset_cow_count()
+    a.exit_scope(sc)
+    assert(a.total_used() == 0 && mem.cow_count() == 0)
+
     // Multi-slab rotation keeps concurrent tensors on distinct MTLBuffers!
     var ms = ArenaAlloc.new_slabs([10, 11, 12, 13], 16384)
     let q = ms.alloc_2d(DTYPE_F32, 4, 64)
@@ -76,7 +85,10 @@ fn test_varbuilder_hierarchical_pp_over_safetensors() {
 
     let st = match parse_safetensors_header(b) {
         Ok(s) => s
-        Err(_) => { assert(false); return }
+        Err(_) => {
+            assert(false)
+            return
+        }
     }
     let base = 8 + len(hdr_json)
     let vb = VarBuilder.from_safetensors(11, st)

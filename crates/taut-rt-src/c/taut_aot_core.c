@@ -1,5 +1,36 @@
 /* ===== Taut LLVM AOT Runtime Extensions (appended after crates/taut-rt-src/c/taut_perceus_core.c) ===== */
 
+#ifdef TAUT_RT_PURE_TAUT_CORE
+#  ifdef TAUT_RT_MINIMAL_SIZE
+void taut_trace_push(int64_t fn_name_ptr, int64_t file_ptr, int64_t line) { (void)fn_name_ptr; (void)file_ptr; (void)line; }
+void taut_trace_pop(void) {}
+int64_t taut_rt_trace_buf_abi(void) { return 0; }
+#  else
+typedef struct { int64_t depth; int64_t frames[256 * 3]; } TautTraceTls;
+static TAUT_TLS TautTraceTls g_tn_trace = {0};
+void taut_trace_push(int64_t fn_name_ptr, int64_t file_ptr, int64_t line) {
+    TautTraceTls* t = &g_tn_trace;
+    int64_t d = t->depth;
+    if ((uint64_t)d < 256u) {
+        int64_t* s = &t->frames[d * 3];
+        s[0] = fn_name_ptr; s[1] = file_ptr; s[2] = line;
+    }
+    t->depth = d + 1;
+}
+void taut_trace_pop(void) {
+    TautTraceTls* t = &g_tn_trace;
+    if (t->depth > 0) t->depth--;
+}
+int64_t taut_rt_trace_buf_abi(void) { return (int64_t)(uintptr_t)&g_tn_trace; }
+#  endif
+void taut_rt_stderr_abi(const uint8_t* p, int64_t n, int64_t mode) {
+    if (p && n > 0) fwrite((const void*)p, 1, (size_t)n, stderr);
+    if (mode >= 0) {
+        fflush(stderr);
+        exit((int)mode);
+    }
+}
+#else
 typedef struct {
     const char* fn_name;
     const char* file;
@@ -58,27 +89,6 @@ static void taut_print_backtrace(void) {
 }
 #endif
 
-#ifdef TAUT_RT_PURE_TAUT_CORE
-void taut_rt_stderr_abi(const uint8_t* p, int64_t n, int64_t mode) {
-    if (mode == -2) {
-#ifdef TAUT_RT_MINIMAL_SIZE
-        const char* f = "<unknown>";
-#else
-        const char* f = (g_tn_trace_depth > 0 && g_tn_trace_depth <= 256 && g_tn_trace_stack[g_tn_trace_depth - 1].file)
-            ? g_tn_trace_stack[g_tn_trace_depth - 1].file
-            : "<unknown>";
-#endif
-        fputs(f, stderr);
-        return;
-    }
-    if (p && n > 0) fwrite((const void*)p, 1, (size_t)n, stderr);
-    if (mode >= 0) {
-        taut_print_backtrace();
-        fflush(stderr);
-        exit((int)mode);
-    }
-}
-#else
 int64_t taut_rt_panic(int64_t msg_obj, int64_t file_ptr, int64_t line) {
     const char* file = file_ptr ? (const char*)(uintptr_t)file_ptr : "<unknown>";
     if (msg_obj != 0) {

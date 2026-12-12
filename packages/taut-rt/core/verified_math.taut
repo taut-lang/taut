@@ -630,3 +630,167 @@ pub pure fn rt_net_host_stack_fits(hlen Int) Bool
 {
     1 <= hlen && hlen < 256
 }
+
+// =========================================================================
+// Phase 12 (Wave 6B): Perceus Immortal/No-CoW/Arena & M:N Scheduler Contracts
+// =========================================================================
+
+@mem.no_heap
+pub pure fn rt_rc_is_immortal_val(rc Int) Bool
+    ensures result == (rc == -3)
+{
+    rc == -3
+}
+
+@mem.no_heap
+pub pure fn rt_rc_is_positive_live(rc Int) Bool
+    ensures result == (rc > 0)
+{
+    rc > 0
+}
+
+@mem.no_heap
+pub pure fn rt_no_cow_stack_idx(depth Int) Int
+    requires 1 <= depth
+    ensures 0 <= result && result <= 7
+{
+    if depth <= 8 { depth - 1 } else { 7 }
+}
+
+@mem.no_heap
+pub pure fn rt_no_cow_exit_depth(depth Int) Int
+    ensures 0 <= result
+{
+    if depth > 0 { depth - 1 } else { 0 }
+}
+
+@mem.no_heap
+pub pure fn rt_cow_trace_should_log(thr Int, bytes Int) Bool
+    ensures result == (thr > 0 && (thr == 1 || bytes >= thr))
+{
+    thr > 0 && (thr == 1 || bytes >= thr)
+}
+
+@mem.no_heap
+pub pure fn rt_wl_next_cap(cap Int) Int
+    requires 0 <= cap && cap <= 536870912
+    ensures 256 <= result && result <= 1073741824
+    ensures cap < result
+{
+    if cap < 128 { 256 } else { cap * 2 }
+}
+
+@mem.no_heap
+pub pure fn rt_arena_align8(n Int) Int
+    requires 0 <= n && n <= 1073741824
+    ensures n <= result && result <= n + 7
+    ensures result % 8 == 0
+{
+    ((n + 7) / 8) * 8
+}
+
+@mem.no_heap
+pub pure fn rt_arena_mark_valid(depth Int) Bool
+    ensures result == (0 <= depth && depth < 64)
+{
+    0 <= depth && depth < 64
+}
+
+@mem.no_heap
+pub pure fn rt_sched_p_state_valid(st Int) Bool
+    ensures result == (0 <= st && st <= 4)
+{
+    0 <= st && st <= 4
+}
+
+@mem.no_heap
+pub pure fn rt_sched_can_enter_blocking(st Int) Bool
+    ensures result == (st == 2)
+{
+    st == 2
+}
+
+@mem.no_heap
+pub pure fn rt_sched_can_exit_blocking(st Int) Bool
+    ensures result == (st == 3)
+{
+    st == 3
+}
+
+@mem.no_heap
+pub pure fn rt_sched_can_sysmon_detach(st Int) Bool
+    ensures result == (st == 2 || st == 3)
+{
+    st == 2 || st == 3
+}
+
+@mem.no_heap
+pub pure fn rt_sched_join_shard(ptr_val Int) Int
+    ensures 0 <= result && result <= 15
+{
+    (ptr_val >> 6) & 15
+}
+
+@mem.no_heap
+pub pure fn rt_sched_task_slot_main(cursor Int) Int
+    ensures 0 <= result && result <= 32767
+{
+    cursor & 32767
+}
+
+@mem.no_heap
+pub pure fn rt_sched_task_slot_worker(main_slot Int) Int
+    requires 0 <= main_slot && main_slot <= 32767
+    ensures 32768 <= result && result <= 65535
+{
+    32768 + main_slot
+}
+
+@mem.no_heap
+pub pure fn rt_sched_inj_shard(seq Int) Int
+    ensures 0 <= result && result <= 7
+{
+    (seq >> 4) & 7
+}
+
+@mem.no_heap
+pub pure fn rt_sched_probe_shard(base Int, k Int) Int
+    requires 0 <= base && base <= 1024
+    requires 0 <= k && k < 8
+    ensures 0 <= result && result <= 7
+{
+    (base + k) & 7
+}
+
+@mem.no_heap
+pub pure fn rt_sched_peer_victim(start Int, i Int, num_workers Int) Int
+    requires 1 <= num_workers && num_workers <= 64
+    requires 0 <= start && start <= num_workers
+    requires 0 <= i && i < num_workers
+    ensures 0 <= result && result < num_workers
+{
+    let s = start + i
+    if s >= num_workers { s - num_workers } else { s }
+}
+
+@mem.no_heap
+pub pure fn rt_sched_deque_has_room(tail Int, cached_head Int, cap Int) Bool
+    requires 64 <= cap && cap <= 65536
+    ensures result == (tail - cached_head < cap - 64)
+{
+    tail - cached_head < cap - 64
+}
+
+@mem.no_heap
+pub pure fn rt_sched_deque_avail(head Int, tail Int) Int
+    ensures 0 <= result
+{
+    if tail > head { tail - head } else { 0 }
+}
+
+@mem.no_heap
+pub pure fn rt_sched_poll_budget_next(budget Int) Int
+    ensures 0 <= result
+{
+    if budget > 0 { budget - 1 } else { 0 }
+}

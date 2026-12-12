@@ -2,6 +2,7 @@
 // Cross-platform unit tests for Pure-Taut PagedAttention Block Pool & Radix Prefix KV Cache
 
 import std.core as types
+import std.mem
 
 @test
 fn test_paged_pool_radix_prefix_share_and_release() {
@@ -124,4 +125,16 @@ fn test_prefix_match_leaves_at_least_one_uncached_token() {
     assert(cached == 16)
     kv_pool_release_blocks(pool, m)
     assert(kv_pool_used_blocks(pool) == 0)
+
+    // Dogfooding `@mem.no_cow` + `linear record KvBlockLease` zero-CoW roundtrip!
+    mem.reset_cow_count()
+    match kv_pool_acquire_lease(pool) {
+        Some(lease) => {
+            assert(kv_pool_used_blocks(pool) == 1)
+            kv_pool_release_lease(pool, lease)
+        }
+        None => { assert(false) }
+    }
+    assert(kv_pool_used_blocks(pool) == 0)
+    assert(mem.cow_count() == 0)
 }

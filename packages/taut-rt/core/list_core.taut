@@ -7,12 +7,6 @@
 import std.ffi
 import std.mem
 
-extern "C" fn taut_rc_can_realloc_abi(ptr Int) Int
-extern "C" fn taut_rc_stat_reuse_abi()
-extern "C" fn taut_rc_stat_cow_abi()
-extern "C" fn taut_rc_inc_n_abi(ptr Int, n Int)
-extern "C" fn taut_rt_abort_abi()
-
 const TAG_LIST Int = 4
 const HDR_SIZE Int = 40
 const MAX_LIST_CAP Int = 268435456
@@ -36,7 +30,7 @@ pub fn rt_list_push(ptr Int, val Int) Int {
         if is_uniq && old_len < old_cap {
             ptr_write((ptr + OFF_FIELDS + old_len * 8) as MutPtr[Int], val)
             ptr_write((ptr + OFF_LEN) as MutPtr[Int], old_len + 1)
-            taut_rc_stat_reuse_abi()
+            rt_rc_stat_reuse_abi()
             return ptr
         }
         let mask = ptr_read((ptr + OFF_MASK) as Ptr[Int])
@@ -45,15 +39,15 @@ pub fn rt_list_push(ptr Int, val Int) Int {
         } else {
             rt_next_list_cap(0, old_len + 4)
         }
-        if is_uniq && taut_rc_can_realloc_abi(ptr) != 0 {
+        if is_uniq && rt_rc_can_realloc_abi(ptr) != 0 {
             let bytes = rt_checked_alloc_bytes(HDR_SIZE, new_cap, 8)
-            if bytes < 0 { taut_rt_abort_abi() }
+            if bytes < 0 { rt_abort_abi() }
             let grown = realloc(ptr as MutPtr[UInt8], bytes as USize) as Int
-            if grown == 0 { taut_rt_abort_abi() }
+            if grown == 0 { rt_abort_abi() }
             ptr_write((grown + OFF_CAP) as MutPtr[Int], new_cap)
             ptr_write((grown + OFF_FIELDS + old_len * 8) as MutPtr[Int], val)
             ptr_write((grown + OFF_LEN) as MutPtr[Int], old_len + 1)
-            taut_rc_stat_reuse_abi()
+            rt_rc_stat_reuse_abi()
             return grown
         }
         let fp = rt_rc_alloc(TAG_LIST, new_cap)
@@ -70,9 +64,9 @@ pub fn rt_list_push(ptr Int, val Int) Int {
         }
         ptr_write((fp + OFF_FIELDS + old_len * 8) as MutPtr[Int], val)
         if !is_uniq {
-            taut_cow_record_abi(TAG_LIST, old_len, old_len * 8)
+            rt_cow_record_abi(TAG_LIST, old_len, old_len * 8)
         } else {
-            taut_rc_stat_reuse_abi()
+            rt_rc_stat_reuse_abi()
             ptr_write((ptr + OFF_MASK) as MutPtr[Int], 0)
         }
         taut_rc_dec(ptr)
@@ -106,7 +100,7 @@ pub fn rt_list_filled(len_arg Int, init_val Int, elem_is_rc Int) Int {
         if elem_is_rc != 0 {
             ptr_write((fresh + OFF_MASK) as MutPtr[Int], RC_MASK_ALL)
             if init_val != 0 && n > 0 {
-                taut_rc_inc_n_abi(init_val, n)
+                rt_rc_inc_n_abi(init_val, n)
             }
         }
         if init_val == 0 {
@@ -181,7 +175,7 @@ pub fn rt_flat_list_push(ptr Int, elem_bytes Int, val_ptr Int) Int {
         let raw_rc = ptr_read(ptr as Ptr[Int])
         let is_uniq = if raw_rc == 1 { true } else { taut_rc_is_unique_abi(ptr) != 0 }
         if is_uniq && old_len < cap_elems {
-            taut_rc_stat_reuse_abi()
+            rt_rc_stat_reuse_abi()
             if val_ptr != 0 {
                 let dst = ptr + OFF_FIELDS + pad * 8 + old_len * stride
                 discard memcpy(dst as MutPtr[UInt8], val_ptr as Ptr[UInt8], stride as USize)
@@ -193,16 +187,16 @@ pub fn rt_flat_list_push(ptr Int, elem_bytes Int, val_ptr Int) Int {
         if new_elems < old_len + 1 { new_elems = old_len + 1 }
         if new_elems < 4 { new_elems = 4 }
         let new_words = (new_elems * stride + 7) / 8
-        if is_uniq && pad == 0 && taut_rc_can_realloc_abi(ptr) != 0 {
+        if is_uniq && pad == 0 && rt_rc_can_realloc_abi(ptr) != 0 {
             let grown = realloc(ptr as MutPtr[UInt8], (HDR_SIZE + new_words * 8) as USize) as Int
-            if grown == 0 { taut_rt_abort_abi() }
+            if grown == 0 { rt_abort_abi() }
             ptr_write((grown + OFF_CAP) as MutPtr[Int], new_words)
             if val_ptr != 0 {
                 let dst = grown + OFF_FIELDS + old_len * stride
                 discard memcpy(dst as MutPtr[UInt8], val_ptr as Ptr[UInt8], stride as USize)
             }
             ptr_write((grown + OFF_LEN) as MutPtr[Int], old_len + 1)
-            taut_rc_stat_reuse_abi()
+            rt_rc_stat_reuse_abi()
             return grown
         }
         let fresh = taut_rc_alloc_raw_abi(tag, old_len + 1, new_words)
@@ -218,9 +212,9 @@ pub fn rt_flat_list_push(ptr Int, elem_bytes Int, val_ptr Int) Int {
             discard memcpy((fdst + old_len * stride) as MutPtr[UInt8], val_ptr as Ptr[UInt8], stride as USize)
         }
         if !is_uniq {
-            taut_cow_record_abi(tag, old_len, old_len * stride)
+            rt_cow_record_abi(tag, old_len, old_len * stride)
         } else {
-            taut_rc_stat_reuse_abi()
+            rt_rc_stat_reuse_abi()
         }
         taut_rc_dec(ptr)
         fresh
@@ -275,7 +269,7 @@ pub fn rt_flat_pod_list_push(ptr Int, elem_bytes Int, val_ptr Int) Int {
         let raw_rc = ptr_read(ptr as Ptr[Int])
         let is_uniq = if raw_rc == 1 { true } else { taut_rc_is_unique_abi(ptr) != 0 }
         if is_uniq && old_len < cap_elems {
-            taut_rc_stat_reuse_abi()
+            rt_rc_stat_reuse_abi()
             if val_ptr != 0 {
                 let dst = ptr + OFF_FIELDS + 24 + old_len * stride
                 discard memcpy(dst as MutPtr[UInt8], val_ptr as Ptr[UInt8], stride as USize)
@@ -287,16 +281,16 @@ pub fn rt_flat_pod_list_push(ptr Int, elem_bytes Int, val_ptr Int) Int {
         if new_elems < old_len + 1 { new_elems = old_len + 1 }
         if new_elems < 4 { new_elems = 4 }
         let new_words = (new_elems * stride + 7) / 8
-        if is_uniq && taut_rc_can_realloc_abi(ptr) != 0 {
+        if is_uniq && rt_rc_can_realloc_abi(ptr) != 0 {
             let grown = realloc(ptr as MutPtr[UInt8], (HDR_SIZE + (new_words + 3) * 8) as USize) as Int
-            if grown == 0 { taut_rt_abort_abi() }
+            if grown == 0 { rt_abort_abi() }
             ptr_write((grown + OFF_CAP) as MutPtr[Int], new_words)
             if val_ptr != 0 {
                 let dst = grown + OFF_FIELDS + 24 + old_len * stride
                 discard memcpy(dst as MutPtr[UInt8], val_ptr as Ptr[UInt8], stride as USize)
             }
             ptr_write((grown + OFF_LEN) as MutPtr[Int], old_len + 1)
-            taut_rc_stat_reuse_abi()
+            rt_rc_stat_reuse_abi()
             return grown
         }
         let fresh = taut_rc_alloc_raw_abi(TAG_LIST_FLAT_POD, old_len + 1, new_words)
@@ -309,9 +303,9 @@ pub fn rt_flat_pod_list_push(ptr Int, elem_bytes Int, val_ptr Int) Int {
             discard memcpy((fdst + old_len * stride) as MutPtr[UInt8], val_ptr as Ptr[UInt8], stride as USize)
         }
         if !is_uniq {
-            taut_cow_record_abi(TAG_LIST_FLAT_POD, old_len, old_len * stride)
+            rt_cow_record_abi(TAG_LIST_FLAT_POD, old_len, old_len * stride)
         } else {
-            taut_rc_stat_reuse_abi()
+            rt_rc_stat_reuse_abi()
         }
         taut_rc_dec(ptr)
         fresh
@@ -362,7 +356,7 @@ pub fn rt_list_clear(ptr Int) Int {
                 ptr_write((fresh + OFF_FIELDS) as MutPtr[Int], stride)
             }
             let cur_len = ptr_read((ptr + OFF_LEN) as Ptr[Int])
-            taut_cow_record_abi(tag, cur_len, 0)
+            rt_cow_record_abi(tag, cur_len, 0)
             taut_rc_dec(ptr)
             return fresh
         }
@@ -380,7 +374,7 @@ pub fn rt_list_clear(ptr Int) Int {
             }
         }
         ptr_write((ptr + OFF_LEN) as MutPtr[Int], 0)
-        taut_rc_stat_reuse_abi()
+        rt_rc_stat_reuse_abi()
         ptr
     }
 }
@@ -451,7 +445,7 @@ pub fn rt_list_extend(dst Int, src Int) Int {
                 let sptr = src + OFF_FIELDS + pad * 8
                 discard memcpy((dptr + old_len * stride) as MutPtr[UInt8], sptr as Ptr[UInt8], (slen * stride) as USize)
                 ptr_write((dst + OFF_LEN) as MutPtr[Int], new_len)
-                taut_rc_stat_reuse_abi()
+                rt_rc_stat_reuse_abi()
                 return dst
             }
             var new_elems = cap_elems * 2
@@ -460,16 +454,16 @@ pub fn rt_list_extend(dst Int, src Int) Int {
             var new_words = (new_elems * stride + 7) / 8
             if new_words < 4 { new_words = 4 }
             if is_uniq && dst_tag != TAG_LIST_FLAT_16 && dst_tag != TAG_LIST_FLAT_32
-                && taut_rc_can_realloc_abi(dst) != 0 {
+                && rt_rc_can_realloc_abi(dst) != 0 {
                 let grown = realloc(dst as MutPtr[UInt8], (HDR_SIZE + (new_words + pad) * 8) as USize) as Int
-                if grown == 0 { taut_rt_abort_abi() }
+                if grown == 0 { rt_abort_abi() }
                 ptr_write((grown + OFF_CAP) as MutPtr[Int], new_words)
                 let src_obj = if self_extend { grown } else { src }
                 let dptr = grown + OFF_FIELDS + pad * 8
                 let sptr = src_obj + OFF_FIELDS + pad * 8
                 discard memcpy((dptr + old_len * stride) as MutPtr[UInt8], sptr as Ptr[UInt8], (slen * stride) as USize)
                 ptr_write((grown + OFF_LEN) as MutPtr[Int], new_len)
-                taut_rc_stat_reuse_abi()
+                rt_rc_stat_reuse_abi()
                 return grown
             }
             let fresh = taut_rc_alloc_raw_abi(dst_tag, new_len, new_words)
@@ -489,7 +483,7 @@ pub fn rt_list_extend(dst Int, src Int) Int {
                 (src + OFF_FIELDS + pad * 8) as Ptr[UInt8],
                 (slen * stride) as USize
             )
-            if !is_uniq { taut_cow_record_abi(dst_tag, old_len, old_len * stride) } else { taut_rc_stat_reuse_abi() }
+            if !is_uniq { rt_cow_record_abi(dst_tag, old_len, old_len * stride) } else { rt_rc_stat_reuse_abi() }
             taut_rc_dec(dst)
             return fresh
         }
@@ -509,15 +503,15 @@ pub fn rt_list_extend(dst Int, src Int) Int {
                 i += 1
             }
             ptr_write((dst + OFF_LEN) as MutPtr[Int], new_len)
-            taut_rc_stat_reuse_abi()
+            rt_rc_stat_reuse_abi()
             return dst
         }
         let new_cap = rt_next_list_cap(old_cap, new_len)
-        if is_uniq && taut_rc_can_realloc_abi(dst) != 0 {
+        if is_uniq && rt_rc_can_realloc_abi(dst) != 0 {
             let bytes = rt_checked_alloc_bytes(HDR_SIZE, new_cap, 8)
-            if bytes < 0 { taut_rt_abort_abi() }
+            if bytes < 0 { rt_abort_abi() }
             let grown = realloc(dst as MutPtr[UInt8], bytes as USize) as Int
-            if grown == 0 { taut_rt_abort_abi() }
+            if grown == 0 { rt_abort_abi() }
             ptr_write((grown + OFF_CAP) as MutPtr[Int], new_cap)
             ptr_write((grown + OFF_MASK) as MutPtr[Int], mask)
             let src_obj = if self_extend { grown } else { src }
@@ -529,7 +523,7 @@ pub fn rt_list_extend(dst Int, src Int) Int {
                 i += 1
             }
             ptr_write((grown + OFF_LEN) as MutPtr[Int], new_len)
-            taut_rc_stat_reuse_abi()
+            rt_rc_stat_reuse_abi()
             return grown
         }
         let fp = rt_rc_alloc(TAG_LIST, new_cap)
@@ -550,9 +544,9 @@ pub fn rt_list_extend(dst Int, src Int) Int {
             j += 1
         }
         if !is_uniq {
-            taut_cow_record_abi(TAG_LIST, old_len, old_len * 8)
+            rt_cow_record_abi(TAG_LIST, old_len, old_len * 8)
         } else {
-            taut_rc_stat_reuse_abi()
+            rt_rc_stat_reuse_abi()
             ptr_write((dst + OFF_MASK) as MutPtr[Int], 0)
         }
         taut_rc_dec(dst)

@@ -4,24 +4,12 @@
 
 import std.text
 
-/// Maps an `AbiType` to its canonical C99 type spelling.
+/// Maps an `AbiType` to its canonical C99 type spelling via single-source `ABI_SCALAR_TABLE`.
 pub pure fn c99_type_name(ty AbiType) Text {
     match ty {
-        AbiType.Void => "void"
-        AbiType.Bool => "bool"
-        AbiType.I8 => "int8_t"
-        AbiType.U8 => "uint8_t"
-        AbiType.I16 => "int16_t"
-        AbiType.U16 => "uint16_t"
-        AbiType.I32 => "int32_t"
-        AbiType.U32 => "uint32_t"
-        AbiType.I64 => "int64_t"
-        AbiType.U64 => "uint64_t"
-        AbiType.F32 => "float"
-        AbiType.F64 => "double"
-        AbiType.CStr => "const char *"
-        AbiType.Ptr => "const void *"
-        AbiType.MutPtr => "void *"
+        comptime for row in ABI_SCALAR_TABLE {
+            AbiType.unquote_ident(row.0) => unquote(row.1)
+        }
         AbiType.Struct(sname) => sname
     }
 }

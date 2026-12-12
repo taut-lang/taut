@@ -10,19 +10,38 @@ extern "C" fn memcpy(dst MutPtr[UInt8], src Ptr[UInt8], n USize) MutPtr[UInt8]
 extern "C" fn memset(dst MutPtr[UInt8], ch Int32, n USize) MutPtr[UInt8]
 extern "C" fn memmove(dst MutPtr[UInt8], src Ptr[UInt8], n USize) MutPtr[UInt8]
 extern "C" fn memcmp(a Ptr[UInt8], b Ptr[UInt8], n USize) Int32
+extern "C" fn getenv(name Ptr[UInt8]) Ptr[UInt8]
+extern "C" fn abort()
 
 extern "C" fn taut_rc_inc(ptr Int) Int
 extern "C" fn taut_rc_dec(ptr Int)
-extern "C" fn taut_rc_make_shared(ptr Int)
 extern "C" fn taut_rc_is_unique_abi(ptr Int) Int
-extern "C" fn taut_cow_record_abi(tag Int, len Int, bytes Int)
 extern "C" fn taut_drops_lock_abi()
 extern "C" fn taut_drops_unlock_abi()
+extern "C" fn taut_rt_live_sub_abi(delta Int)
+extern "C" fn taut_arena_state_ptr_abi() Int
 
 @static_global var g_rt_empty_cstr UInt8 = 0u8
 @static_global var g_drops_ptr Int = 0
 @static_global var g_drops_len Int = 0
 @static_global var g_drops_cap Int = 0
+@static_global var g_cow_count Int = 0
+@static_global var g_trace_cow_thr Int = -1
+@static_global var g_immortal_count Int = 0
+@static_global var g_immortal_roots_ptr Int = 0
+@static_global var g_immortal_roots_len Int = 0
+@static_global var g_immortal_roots_cap Int = 0
+
+@thread_local var tls_no_cow_depth Int = 0
+@thread_local var tls_no_cow_fn Int = 0
+
+@ffi.repr(C)
+record FreezeWorklist32 {
+    w0 Int,  w1 Int,  w2 Int,  w3 Int,  w4 Int,  w5 Int,  w6 Int,  w7 Int,
+    w8 Int,  w9 Int,  w10 Int, w11 Int, w12 Int, w13 Int, w14 Int, w15 Int,
+    w16 Int, w17 Int, w18 Int, w19 Int, w20 Int, w21 Int, w22 Int, w23 Int,
+    w24 Int, w25 Int, w26 Int, w27 Int, w28 Int, w29 Int, w30 Int, w31 Int,
+}
 
 // TautObj 40-byte header ABI:
 //   +0: rc, +8: tag, +16: len, +24: cap, +32: rc_mask, +40: fields[0..]
@@ -311,7 +330,7 @@ pub fn rt_rc_cow_clone_slow(ptr Int) Int {
     let tag = rt_rd_i64(ptr + OFF_TAG)
     let olen = rt_rd_i64(ptr + OFF_LEN)
     if tag == TAG_TEXT || tag == TAG_BYTES || tag == TAG_CSTRUCT || tag == TAG_SIMD {
-        unsafe { taut_cow_record_abi(tag, olen, olen) }
+        rt_cow_record_abi(tag, olen, olen)
         let extra = if tag == TAG_TEXT { 1 } else { 0 }
         let words = rt_bytes_words(olen, extra)
         let fresh = unsafe { taut_rc_alloc_raw_abi(tag, olen, words) }
@@ -328,7 +347,7 @@ pub fn rt_rc_cow_clone_slow(ptr Int) Int {
         let eb = if tag == TAG_LIST_FLAT_2 { 2 } else if tag == TAG_LIST_FLAT_4 { 4 } else if tag == TAG_LIST_FLAT_16 { 16 } else { 32 }
         let pad_bytes = rt_flat_pad_words(tag) * 8
         let total_bytes = olen * eb
-        unsafe { taut_cow_record_abi(tag, olen, total_bytes) }
+        rt_cow_record_abi(tag, olen, total_bytes)
         let w = rt_bytes_words(total_bytes, 0)
         let words = if w < 2 { 2 } else { w }
         let fresh = unsafe { taut_rc_alloc_raw_abi(tag, olen, words) }
@@ -347,7 +366,7 @@ pub fn rt_rc_cow_clone_slow(ptr Int) Int {
     if tag == TAG_LIST_FLAT_POD {
         let cur_cap = rt_rd_i64(ptr + OFF_CAP)
         let words = if cur_cap < 4 { 4 } else { cur_cap }
-        unsafe { taut_cow_record_abi(tag, olen, words * 8) }
+        rt_cow_record_abi(tag, olen, words * 8)
         let fresh = unsafe { taut_rc_alloc_raw_abi(TAG_LIST_FLAT_POD, olen, words) }
         rt_wr_i64(fresh + OFF_FIELDS, rt_rd_i64(ptr + OFF_FIELDS))
         unsafe {
@@ -360,7 +379,7 @@ pub fn rt_rc_cow_clone_slow(ptr Int) Int {
         unsafe { taut_rc_dec(ptr) }
         return fresh
     }
-    unsafe { taut_cow_record_abi(tag, olen, olen * 8) }
+    rt_cow_record_abi(tag, olen, olen * 8)
     let mask = rt_rd_i64(ptr + OFF_MASK)
     let cap = if mask == RC_MASK_OVERFLOW { olen + 1 } else { rt_alloc_cap_safe(olen) }
     let fresh = unsafe { taut_rc_alloc_raw_abi(tag, olen, cap) }
@@ -447,7 +466,7 @@ pub fn rt_rc_drop_reuse(ptr Int, tag Int, len Int, rc_mask Int) Int {
                 rt_wr_i64(ptr + OFF_FIELDS + j * 8, 0)
                 j += 1
             }
-            unsafe { taut_rc_stat_reuse_abi() }
+            rt_rc_stat_reuse_abi()
             return ptr
         }
         unsafe { taut_rc_dec(ptr) }
@@ -470,7 +489,7 @@ pub fn rt_rc_make_shared_children(ptr Int) {
         var i = 0
         while i < olen {
             let ch = rt_rd_i64(ptr + OFF_FIELDS + i * 8)
-            if ch != 0 { unsafe { taut_rc_make_shared(ch) } }
+            if ch != 0 { rt_rc_make_shared(ch) }
             i += 1
         }
     } else if mask == RC_MASK_OVERFLOW {
@@ -481,7 +500,7 @@ pub fn rt_rc_make_shared_children(ptr Int) {
                 let word = rt_rd_i64(bm + rt_slot_word_idx(i) * 8)
                 if ((word >> rt_slot_bit_idx(i)) & 1) != 0 {
                     let ch = rt_rd_i64(ptr + OFF_FIELDS + i * 8)
-                    if ch != 0 { unsafe { taut_rc_make_shared(ch) } }
+                    if ch != 0 { rt_rc_make_shared(ch) }
                 }
                 i += 1
             }
@@ -492,11 +511,464 @@ pub fn rt_rc_make_shared_children(ptr Int) {
         while i < n {
             if ((mask >> i) & 1) != 0 {
                 let ch = rt_rd_i64(ptr + OFF_FIELDS + i * 8)
-                if ch != 0 { unsafe { taut_rc_make_shared(ch) } }
+                if ch != 0 { rt_rc_make_shared(ch) }
             }
             i += 1
         }
     }
+}
+
+// --- Pure-Taut Biased-RC Shared Promotion (`taut_rc_make_shared`, `taut_rc_mark_shared`, Phase 12) ---
+
+@mem.no_heap
+@ffi.export("taut_rc_make_shared")
+pub fn rt_rc_make_shared(ptr Int) {
+    if ptr == 0 { return }
+    let rc_ptr = ptr as MutPtr[Int]
+    var r = unsafe { atomic_load_raw(rc_ptr, 0) }
+    if r < 0 || (((r >> 32) & 4294967295) == 0) { return }
+    while r > 0 && (((r >> 32) & 4294967295) != 0) {
+        let desired = r & 4294967295
+        let prev = unsafe { atomic_cas_val_raw(rc_ptr, r, desired, 2, 0) }
+        if prev == r { break }
+        r = prev
+    }
+    rt_rc_make_shared_children(ptr)
+}
+
+@mem.no_heap
+@ffi.export("taut_rc_mark_shared")
+pub fn rt_rc_mark_shared(ptr Int) {
+    rt_rc_make_shared(ptr)
+}
+
+// --- Pure-Taut Realloc Eligibility & Stat Helpers (Phase 12) ---
+
+@inline
+@mem.no_heap
+@ffi.export("taut_rc_can_realloc_abi")
+pub fn rt_rc_can_realloc_abi(ptr Int) Int {
+    if ptr == 0 { return 0 }
+    if !rt_rc_is_positive_live(rt_rd_i64(ptr)) { return 0 }
+    if unsafe { taut_rc_is_unique_abi(ptr) } != 0 { 1 } else { 0 }
+}
+
+@inline
+@mem.no_heap
+@ffi.export("taut_rc_stat_reuse_abi")
+pub fn rt_rc_stat_reuse_abi() {
+    // Hosted AOT does not expose JIT reuse counters; keeping this inline eliminates
+    // a cross-unit call and atomic RMW on every list push/pop hot path.
+}
+
+@mem.no_heap
+@ffi.export("taut_rc_stat_cow_abi")
+pub fn rt_rc_stat_cow_abi() {
+    rt_cow_record_abi(0, 0, 0)
+}
+
+// --- Pure-Taut `@mem.no_cow` Guard Stack & `TAUT_TRACE_COW` Diagnostics (Phase 12) ---
+
+@mem.no_heap
+@ffi.export("taut_no_cow_enter")
+pub fn rt_no_cow_enter(fn_name_cstr Int) {
+    unsafe {
+        tls_no_cow_fn = fn_name_cstr
+        tls_no_cow_depth = tls_no_cow_depth + 1
+    }
+}
+
+@mem.no_heap
+@ffi.export("taut_no_cow_exit")
+pub fn rt_no_cow_exit() {
+    let d = unsafe { tls_no_cow_depth }
+    unsafe { tls_no_cow_depth = rt_no_cow_exit_depth(d) }
+}
+
+@mem.no_heap
+@ffi.export("taut_cow_count")
+pub fn rt_cow_count() Int {
+    unsafe { atomic_load_raw(static_addr(g_cow_count), 4) }
+}
+
+@mem.no_heap
+@ffi.export("taut_reset_cow_count")
+pub fn rt_reset_cow_count() {
+    unsafe { atomic_store_raw(static_addr(g_cow_count), 0, 4) }
+}
+
+@mem.no_heap
+fn rt_err_write_int_val(buf MutPtr[UInt8], v Int) {
+    let start = rt_fmt_int_back(buf, v)
+    let len = 24 - start
+    unsafe { taut_rt_stderr_abi(ptr_add(buf as Ptr[UInt8], start), len, -1) }
+}
+
+@mem.no_heap
+fn rt_cow_write_kv(buf MutPtr[UInt8], off Int, n Int, val Int) {
+    rt_err_write_tab(off, n)
+    rt_err_write_int_val(buf, val)
+}
+
+@mem.no_heap
+fn rt_trace_cow_init_slow() Int {
+    let env_p = unsafe { getenv(ptr_add(rt_err_strtab(), 211)) }
+    var thr = 0
+    if (env_p as Int) != 0 {
+        let c0 = unsafe { ptr_read(env_p) } as Int
+        if c0 != 0 {
+            let c1 = unsafe { ptr_read(ptr_add(env_p, 1)) } as Int
+            if c0 == 48 && c1 == 0 {
+                thr = 0
+            } else {
+                var parsed = 0
+                var i = 0
+                while i < 18 {
+                    let ch = unsafe { ptr_read(ptr_add(env_p, i)) } as Int
+                    if ch < 48 || ch > 57 { break }
+                    parsed = parsed * 10 + (ch - 48)
+                    i += 1
+                }
+                thr = if parsed > 0 { parsed } else { 1 }
+            }
+        }
+    }
+    unsafe { atomic_store_raw(static_addr(g_trace_cow_thr), thr, 4) }
+    thr
+}
+
+@mem.no_heap
+fn rt_cow_emit(is_trap Bool, cow_num Int, fn_ptr Int, tag Int, len Int, bytes Int) {
+    let buf = unsafe { malloc(32 as USize) }
+    if (buf as Int) == 0 {
+        if is_trap { rt_abort_abi() }
+        return
+    }
+    if is_trap {
+        rt_err_write_tab(98, 63)
+        rt_err_write_cstr_or_unk(fn_ptr)
+        rt_cow_write_kv(buf, 161, 7, tag)
+        rt_cow_write_kv(buf, 168, 6, len)
+        rt_cow_write_kv(buf, 174, 8, bytes)
+        rt_err_write_tab(24, 2)
+        unsafe { free(buf) }
+        rt_abort_abi()
+    } else {
+        rt_cow_write_kv(buf, 182, 12, cow_num)
+        rt_cow_write_kv(buf, 194, 5, tag)
+        rt_cow_write_kv(buf, 199, 5, len)
+        rt_cow_write_kv(buf, 204, 7, bytes)
+        rt_err_write_tab(25, 1)
+        unsafe { free(buf) }
+    }
+}
+
+@mem.no_heap
+@ffi.export("taut_cow_record_abi")
+pub fn rt_cow_record_abi(tag Int, len Int, bytes Int) {
+    let cow_num = unsafe { atomic_fetch_add_raw(static_addr(g_cow_count), 1, 4) } + 1
+    let depth = unsafe { tls_no_cow_depth }
+    if depth > 0 {
+        rt_cow_emit(true, cow_num, unsafe { tls_no_cow_fn }, tag, len, bytes)
+    }
+    var thr = unsafe { atomic_load_raw(static_addr(g_trace_cow_thr), 0) }
+    if thr < 0 {
+        thr = rt_trace_cow_init_slow()
+    }
+    if rt_cow_trace_should_log(thr, bytes) {
+        rt_cow_emit(false, cow_num, 0, tag, len, bytes)
+    }
+}
+
+// --- Pure-Taut Immortal Freeze (`TAUT_RC_IMMORTAL = -3`) & Move-Out Slot (`taut_rc_take_slot`, Phase 12) ---
+
+@mem.no_heap
+fn rt_immortal_record_root(root Int) {
+    unsafe { taut_drops_lock_abi() }
+    let cnt = unsafe { g_immortal_roots_len }
+    var cap = unsafe { g_immortal_roots_cap }
+    var tbl = unsafe { g_immortal_roots_ptr }
+    if cnt >= cap {
+        let nc = if cap == 0 { 16 } else { cap * 2 }
+        let nb = unsafe { realloc(tbl as MutPtr[UInt8], (nc * 8) as USize) as Int }
+        if nb != 0 {
+            tbl = nb
+            cap = nc
+            unsafe {
+                g_immortal_roots_ptr = nb
+                g_immortal_roots_cap = nc
+            }
+        }
+    }
+    if cnt < cap && tbl != 0 {
+        rt_wr_i64(tbl + cnt * 8, root)
+        unsafe { g_immortal_roots_len = cnt + 1 }
+    }
+    unsafe { taut_drops_unlock_abi() }
+}
+
+@mem.no_heap
+fn rt_freeze_wl_push(
+    inline_base Int,
+    inout heap_buf Int,
+    inout wl_len Int,
+    inout wl_cap Int,
+    obj Int,
+) {
+    if heap_buf == 0 && wl_len < 32 {
+        rt_wr_i64(inline_base + wl_len * 8, obj)
+        wl_len += 1
+        return
+    }
+    if heap_buf == 0 {
+        let nc = rt_wl_next_cap(0)
+        let nb = unsafe { malloc((nc * 8) as USize) as Int }
+        if nb == 0 { rt_abort_abi() }
+        if wl_len > 0 {
+            unsafe { discard memcpy(nb as MutPtr[UInt8], inline_base as Ptr[UInt8], (wl_len * 8) as USize) }
+        }
+        heap_buf = nb
+        wl_cap = nc
+    } else if wl_len >= wl_cap {
+        let nc = if wl_cap >= 0 && wl_cap <= 536870912 { rt_wl_next_cap(wl_cap) } else { wl_cap + 256 }
+        let nb = unsafe { realloc(heap_buf as MutPtr[UInt8], (nc * 8) as USize) as Int }
+        if nb == 0 { rt_abort_abi() }
+        heap_buf = nb
+        wl_cap = nc
+    }
+    rt_wr_i64(heap_buf + wl_len * 8, obj)
+    wl_len += 1
+}
+
+@mem.no_heap
+fn rt_rc_freeze_immortal_into(inline_ptr MutPtr[UInt8], ptr Int) Int {
+    let inline_base = inline_ptr as Int
+    var heap_buf = 0
+    var wl_len = 0
+    var wl_cap = 0
+    var root_transitioned = false
+    var frozen_nodes = 0
+    rt_freeze_wl_push(inline_base, heap_buf, wl_len, wl_cap, ptr)
+    while wl_len > 0 {
+        wl_len -= 1
+        let cur = if heap_buf != 0 {
+            rt_rd_i64(heap_buf + wl_len * 8)
+        } else {
+            rt_rd_i64(inline_base + wl_len * 8)
+        }
+        if cur == 0 { continue }
+        let rc_ptr = cur as MutPtr[Int]
+        var r = unsafe { atomic_load_raw(rc_ptr, 4) }
+        var transitioned = false
+        while rt_rc_is_positive_live(r) {
+            let prev = unsafe { atomic_cas_val_raw(rc_ptr, r, -3, 2, 0) }
+            if prev == r {
+                transitioned = true
+                break
+            }
+            r = prev
+        }
+        if !transitioned { continue }
+        if cur == ptr { root_transitioned = true }
+        frozen_nodes += 1
+        let mask = rt_rd_i64(cur + OFF_MASK)
+        if mask == 0 { continue }
+        let olen = rt_rd_i64(cur + OFF_LEN)
+        if mask == RC_MASK_ALL {
+            var i = 0
+            while i < olen {
+                let ch = rt_rd_i64(cur + OFF_FIELDS + i * 8)
+                if ch != 0 {
+                    rt_freeze_wl_push(inline_base, heap_buf, wl_len, wl_cap, ch)
+                }
+                i += 1
+            }
+        } else if mask == RC_MASK_OVERFLOW {
+            let bm = rt_rd_i64(cur + OFF_FIELDS + olen * 8)
+            if bm != 0 {
+                var i = 0
+                while i < olen {
+                    let word = rt_rd_i64(bm + rt_slot_word_idx(i) * 8)
+                    if ((word >> rt_slot_bit_idx(i)) & 1) != 0 {
+                        let ch = rt_rd_i64(cur + OFF_FIELDS + i * 8)
+                        if ch != 0 {
+                            rt_freeze_wl_push(inline_base, heap_buf, wl_len, wl_cap, ch)
+                        }
+                    }
+                    i += 1
+                }
+            }
+        } else {
+            let n = if olen < 64 { olen } else { 64 }
+            var i = 0
+            while i < n {
+                if ((mask >> i) & 1) != 0 {
+                    let ch = rt_rd_i64(cur + OFF_FIELDS + i * 8)
+                    if ch != 0 {
+                        rt_freeze_wl_push(inline_base, heap_buf, wl_len, wl_cap, ch)
+                    }
+                }
+                i += 1
+            }
+        }
+    }
+    if frozen_nodes > 0 {
+        unsafe {
+            taut_rt_live_sub_abi(frozen_nodes)
+            discard atomic_fetch_add_raw(static_addr(g_immortal_count), frozen_nodes, 4)
+        }
+    }
+    if heap_buf != 0 {
+        unsafe { free(heap_buf as MutPtr[UInt8]) }
+    }
+    if root_transitioned {
+        rt_immortal_record_root(ptr)
+    }
+    ptr
+}
+
+@ffi.export("taut_rc_freeze_immortal")
+pub fn rt_rc_freeze_immortal(ptr Int) Int {
+    if ptr == 0 { return 0 }
+    var inline_wl = FreezeWorklist32 {
+        w0 = 0, w1 = 0, w2 = 0, w3 = 0, w4 = 0, w5 = 0, w6 = 0, w7 = 0,
+        w8 = 0, w9 = 0, w10 = 0, w11 = 0, w12 = 0, w13 = 0, w14 = 0, w15 = 0,
+        w16 = 0, w17 = 0, w18 = 0, w19 = 0, w20 = 0, w21 = 0, w22 = 0, w23 = 0,
+        w24 = 0, w25 = 0, w26 = 0, w27 = 0, w28 = 0, w29 = 0, w30 = 0, w31 = 0,
+    }
+    rt_rc_freeze_immortal_into(mut_ptr_of(inline_wl) as MutPtr[UInt8], ptr)
+}
+
+@mem.no_heap
+@ffi.export("taut_rc_is_immortal")
+pub fn rt_rc_is_immortal(ptr Int) Int {
+    if ptr == 0 { return 0 }
+    let r = unsafe { atomic_load_raw(ptr as MutPtr[Int], 4) }
+    if rt_rc_is_immortal_val(r) { 1 } else { 0 }
+}
+
+@mem.no_heap
+@ffi.export("taut_rc_immortal_count")
+pub fn rt_rc_immortal_count() Int {
+    unsafe { atomic_load_raw(static_addr(g_immortal_count), 4) }
+}
+
+@mem.no_heap
+@ffi.export("taut_rc_take_slot")
+pub fn rt_rc_take_slot(parent Int, idx Int, ancestors_unique Int) Int {
+    if parent == 0 || idx < 0 { return 0 }
+    let olen = rt_rd_i64(parent + OFF_LEN)
+    if idx >= olen { return 0 }
+    let slot_addr = parent + OFF_FIELDS + idx * 8
+    let val = rt_rd_i64(slot_addr)
+    if !rt_slot_is_rc(parent, idx) {
+        return val
+    }
+    if ancestors_unique != 0 && unsafe { taut_rc_is_unique_abi(parent) } != 0 {
+        rt_wr_i64(slot_addr, 0)
+        return val
+    }
+    if val != 0 {
+        unsafe { discard taut_rc_inc(val) }
+    }
+    val
+}
+
+// --- Pure-Taut Chunked Slab Arena Marks (`taut_arena_enter`, `taut_arena_exit`) & Drop-Worklist Grow (Phase 12) ---
+// TautArenaState ABI: +0 slab, +8 depth, +16 + idx*16 mark.slab, +24 + idx*16 mark.used.
+// TautSlab ABI: +0 prev, +8 used, +16 cap.
+
+@mem.no_heap
+@ffi.export("taut_arena_enter")
+pub fn rt_arena_enter() Int {
+    let st = unsafe { taut_arena_state_ptr_abi() }
+    let idx = rt_rd_i64(st + 8)
+    if rt_arena_mark_valid(idx) {
+        let slab = rt_rd_i64(st)
+        let used = if slab != 0 { rt_rd_i64(slab + 8) } else { 0 }
+        let mbase = st + 16 + idx * 16
+        rt_wr_i64(mbase, slab)
+        rt_wr_i64(mbase + 8, used)
+    }
+    rt_wr_i64(st + 8, idx + 1)
+    idx
+}
+
+@mem.no_heap
+@ffi.export("taut_arena_exit")
+pub fn rt_arena_exit(mark Int) {
+    let st = unsafe { taut_arena_state_ptr_abi() }
+    let cur_depth = rt_rd_i64(st + 8)
+    if cur_depth <= 0 { return }
+    let new_depth = cur_depth - 1
+    rt_wr_i64(st + 8, new_depth)
+    if rt_arena_mark_valid(mark) {
+        let mbase = st + 16 + mark * 16
+        let target = rt_rd_i64(mbase)
+        let saved_used = rt_rd_i64(mbase + 8)
+        var slab = rt_rd_i64(st)
+        while slab != 0 && slab != target {
+            let prev = rt_rd_i64(slab)
+            unsafe { free(slab as MutPtr[UInt8]) }
+            slab = prev
+        }
+        rt_wr_i64(st, slab)
+        if slab != 0 {
+            rt_wr_i64(slab + 8, saved_used)
+        }
+    }
+    if new_depth == 0 {
+        var slab = rt_rd_i64(st)
+        if slab != 0 {
+            var prev = rt_rd_i64(slab)
+            while prev != 0 {
+                unsafe { free(slab as MutPtr[UInt8]) }
+                slab = prev
+                prev = rt_rd_i64(slab)
+            }
+            rt_wr_i64(st, slab)
+            rt_wr_i64(slab + 8, 0)
+        }
+    }
+}
+
+// TautDropWorklist ABI (64-bit): +0 inline_buf[64], +512 heap_buf, +520 len, +528 cap.
+@mem.no_heap
+@ffi.export("taut_drop_wl_push_slow_abi")
+pub fn rt_drop_wl_push_slow_abi(wl_ptr Int, obj Int) {
+    var heap_buf = rt_rd_i64(wl_ptr + 512)
+    let wl_len = rt_rd_i64(wl_ptr + 520)
+    var wl_cap = rt_rd_i64(wl_ptr + 528)
+    if heap_buf == 0 {
+        let nc = 256
+        let nb = unsafe { malloc((nc * 8) as USize) as Int }
+        if nb == 0 {
+            rt_abort_abi()
+            return
+        }
+        if wl_len > 0 {
+            unsafe { discard memcpy(nb as MutPtr[UInt8], wl_ptr as Ptr[UInt8], (wl_len * 8) as USize) }
+        }
+        heap_buf = nb
+        wl_cap = nc
+    } else if wl_len >= wl_cap {
+        if wl_cap < 0 || wl_cap > 536870912 {
+            rt_abort_abi()
+            return
+        }
+        let nc = rt_wl_next_cap(wl_cap)
+        let nb = unsafe { realloc(heap_buf as MutPtr[UInt8], (nc * 8) as USize) as Int }
+        if nb == 0 {
+            rt_abort_abi()
+            return
+        }
+        heap_buf = nb
+        wl_cap = nc
+    }
+    rt_wr_i64(heap_buf + wl_len * 8, obj)
+    rt_wr_i64(wl_ptr + 512, heap_buf)
+    rt_wr_i64(wl_ptr + 520, wl_len + 1)
+    rt_wr_i64(wl_ptr + 528, wl_cap)
 }
 
 // --- Pure-Taut Custom Drop Registry (`taut_rc_register_drop`, `taut_rc_lookup_drop_abi`, D-44 Phase 7) ---
@@ -570,4 +1042,21 @@ pub fn rt_rc_lookup_drop_abi(tag Int, out_is_inout MutPtr[Int]) Int {
     }
     unsafe { taut_drops_unlock_abi() }
     res
+}
+
+@mem.no_heap
+@ffi.export("taut_rt_abort_abi")
+pub fn rt_abort_abi() {
+    unsafe { abort() }
+}
+
+@mem.no_heap
+@ffi.export("taut_rc_inc_n_abi")
+pub fn rt_rc_inc_n_abi(ptr Int, n Int) {
+    if ptr == 0 || n <= 0 { return }
+    let rc_ptr = ptr as MutPtr[Int]
+    let r = unsafe { atomic_load_raw(rc_ptr, 0) }
+    if rt_rc_is_positive_live(r) {
+        unsafe { discard atomic_fetch_add_raw(rc_ptr, n, 0) }
+    }
 }

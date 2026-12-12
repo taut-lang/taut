@@ -7,6 +7,7 @@
 
 import std.core as types
 import std.core as ops
+import std.mem
 
 pub record LruCache[K ops.Hash + ops.Eq, V] {
     index     Map[K, Int]
@@ -19,6 +20,10 @@ pub record LruCache[K ops.Hash + ops.Eq, V] {
     tail      Int
     cap       types.Positive
     count     types.NonNegative
+    where count <= cap
+    where len(keys) == len(vals)
+    where len(prev) == len(keys)
+    where len(next) == len(keys)
 }
 
 impl[K ops.Hash + ops.Eq, V] LruCache[K, V] {
@@ -42,18 +47,28 @@ impl[K ops.Hash + ops.Eq, V] LruCache[K, V] {
         }
     }
 
-    pub pure fn len(self) types.NonNegative {
+    @mem.no_cow
+    pub pure fn len(self) types.NonNegative
+        ensures result <= self.cap
+    {
         self.count
     }
 
-    pub pure fn capacity(self) types.Positive {
+    @mem.no_cow
+    pub pure fn capacity(self) types.Positive
+        ensures result >= 1
+    {
         self.cap
     }
 
-    pub pure fn is_empty(self) Bool {
+    @mem.no_cow
+    pub pure fn is_empty(self) Bool
+        ensures result == (self.count == 0)
+    {
         self.count == 0
     }
 
+    @mem.no_cow
     pub pure fn contains_key(self, key K) Bool {
         self.index.has(key)
     }
@@ -171,9 +186,10 @@ impl[K ops.Hash + ops.Eq, V] LruCache[K, V] {
             }
         }
         self.push_front_node(slot)
+        let next_count = if self.count < self.cap { self.count + 1 } else { self.cap }
         mutate self {
             self.index.set(key, slot)
-            self.count += 1
+            self.count = next_count
         }
         None
     }

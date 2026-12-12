@@ -173,6 +173,9 @@ impl ProjectLoader {
 
         // Phase 1: parse every `.taut` / `.taut.md` file in this directory package.
         // All files in the same directory share one package namespace (Go-style D-26).
+        // Allocate deterministic `file_id`s sequentially up front, then lex+parse in parallel
+        // across up to 8 threads via `std::thread::scope` while preserving 100% deterministic
+        // item order, `file_id`s, spans, and error reporting order.
         struct ParsedFile {
             file_id: u32,
             path: PathBuf,
@@ -180,7 +183,13 @@ impl ProjectLoader {
             imports: Vec<(String, Option<String>, ImportKind, Span, bool)>,
             items: Vec<Item>,
         }
-        let mut parsed_files = Vec::new();
+        struct ParseTask {
+            file_id: u32,
+            canon: PathBuf,
+            is_test: bool,
+            overlay: Option<String>,
+        }
+        let mut parse_tasks: Vec<ParseTask> = Vec::with_capacity(files.len());
         for fpath in files {
             let canon = fs::canonicalize(fpath).unwrap_or_else(|_| fpath.to_path_buf());
             if !self.loaded_files.insert(canon.clone()) {
@@ -198,23 +207,32 @@ impl ProjectLoader {
             if is_test {
                 self.test_file_ids.push(file_id);
             }
-            let raw_src = if let Some(ov) = self.file_overlays.get(&canon) {
+            let overlay = self.file_overlays.get(&canon).cloned();
+            parse_tasks.push(ParseTask {
+                file_id,
+                canon,
+                is_test,
+                overlay,
+            });
+        }
+        let use_ast_cache = !self.file_overlays.is_empty();
+        let parse_one = |task: &ParseTask| -> Result<ParsedFile, String> {
+            let raw_src = if let Some(ref ov) = task.overlay {
                 ov.clone()
             } else {
-                fs::read_to_string(&canon)
-                    .map_err(|e| format!("failed to read `{}`: {}", canon.display(), e))?
+                fs::read_to_string(&task.canon)
+                    .map_err(|e| format!("failed to read `{}`: {}", task.canon.display(), e))?
             };
-            let src = if taut_syntax::literate::is_markdown_path(&canon) {
+            let src = if taut_syntax::literate::is_markdown_path(&task.canon) {
                 taut_syntax::literate::extract_literate_taut(&raw_src)
             } else {
                 raw_src
             };
-            let use_ast_cache = !self.file_overlays.is_empty();
-            let mut prog = parse_with_file_id_cached(&src, file_id, use_ast_cache)
-                .map_err(|e| format!("{}: {}", canon.display(), e))?;
+            let mut prog = parse_with_file_id_cached(&src, task.file_id, use_ast_cache)
+                .map_err(|e| format!("{}: {}", task.canon.display(), e))?;
             drop(src);
             taut_syntax::eval_cfg_attrs_checked(&mut prog)
-                .map_err(|e| format!("{}: {}", canon.display(), e))?;
+                .map_err(|e| format!("{}: {}", task.canon.display(), e))?;
 
             let mut imports = Vec::new();
             let mut local_items = Vec::new();
@@ -236,13 +254,70 @@ impl ProjectLoader {
                     other => local_items.push(other),
                 }
             }
-            parsed_files.push(ParsedFile {
-                file_id,
-                path: canon,
-                is_test,
+            Ok(ParsedFile {
+                file_id: task.file_id,
+                path: task.canon.clone(),
+                is_test: task.is_test,
                 imports,
                 items: local_items,
-            });
+            })
+        };
+
+        let mut parsed_files: Vec<ParsedFile> = Vec::with_capacity(parse_tasks.len());
+        let parallel_parse = parse_tasks.len() >= 2
+            && std::env::var_os("TAUT_SERIAL_PARSE").is_none();
+        if parallel_parse {
+            let n_threads = std::thread::available_parallelism()
+                .map(|n| n.get())
+                .unwrap_or(1)
+                .clamp(1, 8)
+                .min(parse_tasks.len());
+            if n_threads > 1 {
+                let next_idx = std::sync::atomic::AtomicUsize::new(0);
+                let slots: Vec<std::sync::Mutex<Option<Result<ParsedFile, String>>>> =
+                    (0..parse_tasks.len())
+                        .map(|_| std::sync::Mutex::new(None))
+                        .collect();
+                let tasks_ref = &parse_tasks;
+                let slots_ref = &slots;
+                let parse_ref = &parse_one;
+                let parent_target = taut_syntax::active_target_cfg();
+                std::thread::scope(|s| {
+                    for _ in 0..n_threads {
+                        let next_ref = &next_idx;
+                        let worker_target = parent_target.clone();
+                        std::thread::Builder::new()
+                            .stack_size(8 * 1024 * 1024)
+                            .spawn_scoped(s, move || {
+                                taut_syntax::set_active_target_cfg(Some(worker_target));
+                                loop {
+                                    let idx = next_ref
+                                        .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                                    if idx >= tasks_ref.len() {
+                                        break;
+                                    }
+                                    let res = parse_ref(&tasks_ref[idx]);
+                                    *slots_ref[idx].lock().unwrap() = Some(res);
+                                }
+                                taut_syntax::set_active_target_cfg(None);
+                            })
+                            .expect("spawn taut-pkg parser worker");
+                    }
+                });
+                for slot in slots {
+                    if let Some(res) = slot.into_inner().unwrap() {
+                        parsed_files.push(res?);
+                    }
+                }
+            } else {
+                for task in &parse_tasks {
+                    parsed_files.push(parse_one(task)?);
+                }
+            }
+        } else {
+            for task in &parse_tasks {
+                parsed_files.push(parse_one(task)?);
+            }
         }
 
         // Phase 1a: expand self-contained package-local `comptime { ... }` item generators BEFORE

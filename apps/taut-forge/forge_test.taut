@@ -4,6 +4,7 @@
 // Prometheus /metrics, and Live Multi-Worker TCP Loopback HTTP with `live=0`!
 
 import std.core as types
+import std.mem
 import std.text
 import std.sync
 import std.encoding.json
@@ -19,9 +20,20 @@ const TEST_SECRET Text = "test-forge-hs256-secret"
 
 @test
 fn test_forge_rate_limiter_jwt_rbac_sqlite_and_protocols() {
-    // 1. Formally verified token-bucket rate limiter calculation & exhaustion
+    // 1. Formally verified token-bucket rate limiter, quota conservation, linear ticket & `@mem.no_cow` histogram
     assert compute_refilled_tokens(2, 500, 10, 5) == 5
     assert compute_refilled_tokens(1, 200, 10, 5) == 3
+    let q0 = RateWindowQuota.new(5)
+    let (q1, qok1) = q0.try_consume(3)
+    assert qok1 && q1.remaining() == 2
+    let (q2, qok2) = q1.try_consume(4)
+    assert !qok2 && q2.remaining() == 2
+    let aborted = OrderAuditTicket.begin(100, 2)
+    assert aborted.abort() == 0
+    var lat_hist = List.filled(4, 0)
+    mem.reset_cow_count()
+    forge_record_latency_bucket(lat_hist, 2)
+    assert lat_hist[2] == 1 && mem.cow_count() == 0
     let lim = rate_limiter_new(3, 1)
     assert lim.try_acquire() == 2
     assert lim.try_acquire() == 1
@@ -79,13 +91,13 @@ fn test_forge_rate_limiter_jwt_rbac_sqlite_and_protocols() {
     let metrics = forge_metrics_new()
     let srv_lim = rate_limiter_new(6, 1)
     let app = webapp.WebApp.new()
-        .with_openapi("{\"openapi\":\"3.1.0\",\"info\":{\"title\":\"Taut Forge\",\"version\":\"1.0.0\"},\"paths\":{}}")
-        .get("/", |ctx| http.http_response(200, "text/html; charset=utf-8", forge_dashboard_html()))
-        .get("/health", |ctx| ctx.json_raw(200, "{\"status\":\"ok\"}"))
-        .get("/metrics", |ctx| http.http_text(200, render_prometheus_metrics(metrics, srv_lim)))
-        .get("/api/events", |ctx| forge_sse_response("tick", ["{\"ok\":true}"]))
-        .get("/ws", |ctx| forge_ws_upgrade(ctx))
-        .post("/api/orders", |ctx| {
+    .with_openapi("{\"openapi\":\"3.1.0\",\"info\":{\"title\":\"Taut Forge\",\"version\":\"1.0.0\"},\"paths\":{}}")
+    .get("/", |ctx| http.http_response(200, "text/html; charset=utf-8", forge_dashboard_html()))
+    .get("/health", |ctx| ctx.json_raw(200, "{\"status\":\"ok\"}"))
+    .get("/metrics", |ctx| http.http_text(200, render_prometheus_metrics(metrics, srv_lim)))
+    .get("/api/events", |ctx| forge_sse_response("tick", ["{\"ok\":true}"]))
+    .get("/ws", |ctx| forge_ws_upgrade(ctx))
+    .post("/api/orders", |ctx| {
             let claims = match forge_require_role(ctx, TEST_SECRET, 1) {
                 Ok(c) => c
                 Err(r) => { return r }
@@ -100,8 +112,8 @@ fn test_forge_rate_limiter_jwt_rbac_sqlite_and_protocols() {
                 }
                 Err(e) => ctx.bad_request(e.message)
             }
-        })
-        .delete("/api/orders/:id", |ctx| {
+    })
+    .delete("/api/orders/:id", |ctx| {
             match forge_require_role(ctx, TEST_SECRET, 3) {
                 Ok(c) => c
                 Err(r) => { return r }
@@ -119,12 +131,12 @@ fn test_forge_rate_limiter_jwt_rbac_sqlite_and_protocols() {
                 }
                 None => ctx.bad_request("bad id")
             }
-        })
-        .use_mw(middleware.cors_middleware("*"))
-        .use_mw(middleware.security_headers_middleware())
-        .use_mw(middleware.request_id_middleware())
-        .use_mw(metrics_middleware(metrics))
-        .use_mw(rate_limit_middleware(srv_lim))
+    })
+    .use_mw(middleware.cors_middleware("*"))
+    .use_mw(middleware.security_headers_middleware())
+    .use_mw(middleware.request_id_middleware())
+    .use_mw(metrics_middleware(metrics))
+    .use_mw(rate_limit_middleware(srv_lim))
 
     let port_box = AtomicInt.new(0)
     let stop_flag = AtomicInt.new(0)
@@ -156,7 +168,13 @@ fn test_forge_rate_limiter_jwt_rbac_sqlite_and_protocols() {
         http.HttpHeader { name = "Content-Type", value = "application/json" },
         http.HttpHeader { name = "Authorization", value = "Bearer " ++ user_tok }
     ]
-    match conn.send_request("POST", "/api/orders", user_hdrs, "{\"sku\":\"FORGE-PRO\",\"price_cents\":4200,\"qty\":3}", true) {
+    match conn.send_request(
+        "POST",
+        "/api/orders",
+        user_hdrs,
+        "{\"sku\":\"FORGE-PRO\",\"price_cents\":4200,\"qty\":3}",
+        true
+    ) {
         Ok(r) => { assert r.status == 201 && r.body.contains("\"total_cents\":12600") }
         Err(_) => { assert false }
     }

@@ -48,9 +48,9 @@ pub fn rt_mutex_lock(m Int) Int {
         let mu = s_rd(m + SYNC_OFF_FIELDS)
         if unsafe { taut_os_mu_trylock(mu) } == 0 {
             unsafe {
-                taut_sched_enter_blocking()
+                rt_sched_enter_blocking()
                 taut_os_mu_lock(mu)
-                taut_sched_exit_blocking()
+                rt_sched_exit_blocking()
             }
         }
     }
@@ -252,11 +252,11 @@ pub fn rt_chan_send(ch_ptr Int, val Int) Int {
     let cap = s_rd(ch + CH_OFF_CAP)
     if cap > 0 && s_rd(ch + CH_OFF_LEN) >= cap && s_rd(ch + CH_OFF_CLOSED) == 0 {
         let cv_nf = s_rd(ch + CH_OFF_CV_NF)
-        unsafe { taut_sched_enter_blocking() }
+        unsafe { rt_sched_enter_blocking() }
         while s_rd(ch + CH_OFF_LEN) >= cap && s_rd(ch + CH_OFF_CLOSED) == 0 {
             unsafe { taut_os_cv_wait(cv_nf, mu) }
         }
-        unsafe { taut_sched_exit_blocking() }
+        unsafe { rt_sched_exit_blocking() }
     }
     if s_rd(ch + CH_OFF_CLOSED) != 0 {
         unsafe { taut_os_mu_unlock(mu) }
@@ -331,11 +331,11 @@ pub fn rt_chan_recv(ch_ptr Int) Int {
     unsafe { taut_os_mu_lock(mu) }
     if s_rd(ch + CH_OFF_HEAD) == 0 && s_rd(ch + CH_OFF_CLOSED) == 0 {
         let cv_ne = s_rd(ch + CH_OFF_CV_NE)
-        unsafe { taut_sched_enter_blocking() }
+        unsafe { rt_sched_enter_blocking() }
         while s_rd(ch + CH_OFF_HEAD) == 0 && s_rd(ch + CH_OFF_CLOSED) == 0 {
             unsafe { taut_os_cv_wait(cv_ne, mu) }
         }
-        unsafe { taut_sched_exit_blocking() }
+        unsafe { rt_sched_exit_blocking() }
     }
     let head = s_rd(ch + CH_OFF_HEAD)
     if head != 0 {
@@ -489,7 +489,7 @@ pub fn rt_chan_select2_timeout(ch_a_ptr Int, ch_b_ptr Int, timeout_ms Int, out_v
         unsafe { taut_os_mu_lock(sel_mu) }
         var timed_out = false
         if s_rd(sig_box) == 0 {
-            unsafe { taut_sched_enter_blocking() }
+            unsafe { rt_sched_enter_blocking() }
             if timeout_ms < 0 {
                 unsafe { taut_os_cv_wait(sel_cv, sel_mu) }
             } else {
@@ -497,7 +497,7 @@ pub fn rt_chan_select2_timeout(ch_a_ptr Int, ch_b_ptr Int, timeout_ms Int, out_v
                     timed_out = true
                 }
             }
-            unsafe { taut_sched_exit_blocking() }
+            unsafe { rt_sched_exit_blocking() }
         }
         s_wr(sig_box, 0)
         unsafe { taut_os_mu_unlock(sel_mu) }
@@ -611,7 +611,7 @@ pub fn rt_chan_select_n_timeout(chans Ptr[Int], n Int, timeout_ms Int, out_val M
         unsafe { taut_os_mu_lock(sel_mu) }
         var timed_out = false
         if s_rd(sig_box) == 0 {
-            unsafe { taut_sched_enter_blocking() }
+            unsafe { rt_sched_enter_blocking() }
             if timeout_ms < 0 {
                 unsafe { taut_os_cv_wait(sel_cv, sel_mu) }
             } else {
@@ -619,7 +619,7 @@ pub fn rt_chan_select_n_timeout(chans Ptr[Int], n Int, timeout_ms Int, out_val M
                     timed_out = true
                 }
             }
-            unsafe { taut_sched_exit_blocking() }
+            unsafe { rt_sched_exit_blocking() }
         }
         s_wr(sig_box, 0)
         unsafe { taut_os_mu_unlock(sel_mu) }

@@ -42,6 +42,7 @@ pub(crate) struct FnLowerer<'a> {
     pub(crate) hints: &'a MirProofHints,
     pub(crate) aliases: &'a BTreeMap<String, TypeExpr>,
     pub(crate) refined_aliases: &'a BTreeSet<String>,
+    pub(crate) bitfields: &'a BTreeMap<String, taut_syntax::layout::BitfieldLayout>,
     pub(crate) known_records: &'a BTreeSet<String>,
     pub(crate) c_value_records: &'a BTreeSet<String>,
     pub(crate) record_field_types: &'a BTreeMap<(String, String), MirType>,
@@ -118,6 +119,7 @@ impl<'a> FnLowerer<'a> {
         hints: &'a MirProofHints,
         aliases: &'a BTreeMap<String, TypeExpr>,
         refined_aliases: &'a BTreeSet<String>,
+        bitfields: &'a BTreeMap<String, taut_syntax::layout::BitfieldLayout>,
         known_records: &'a BTreeSet<String>,
         c_value_records: &'a BTreeSet<String>,
         record_field_types: &'a BTreeMap<(String, String), MirType>,
@@ -155,6 +157,7 @@ impl<'a> FnLowerer<'a> {
             hints,
             aliases,
             refined_aliases,
+            bitfields,
             known_records,
             c_value_records,
             record_field_types,
@@ -212,8 +215,14 @@ impl<'a> FnLowerer<'a> {
     }
 
     pub(crate) fn maybe_normalize_int(&mut self, v: MirVal, spec: (u8, bool)) -> MirVal {
+        let target_ty = MirType::from_int_spec(spec.0, spec.1);
         if spec.0 < 64 && self.val_ty(v).is_int_like() {
-            let norm = self.fresh_val(MirType::from_int_spec(spec.0, spec.1));
+            let norm = self.fresh_val(target_ty);
+            if let Some(at) = self.val_ast_types.get(&v).cloned()
+                && self.resolve_val_bitfield(v).is_some()
+            {
+                self.val_ast_types.insert(norm, at);
+            }
             self.emit(MirInst::CastInt {
                 dst: norm,
                 operand: v,
@@ -1263,6 +1272,15 @@ impl<'a> FnLowerer<'a> {
                                 };
                                 let slot = self.resolve_slot(n);
                                 self.non_movable.insert(slot.clone());
+                                if let Some(bfl) = self.resolve_slot_bitfield(&slot).cloned() {
+                                    let cur_obj = self.record_load(n, obj.id);
+                                    if let Some(updated) = self.lower_bitfield_field_update(
+                                        cur_obj, &bfl, field, *op, rhs, *stmt_id, *assign_span,
+                                    ) {
+                                        self.emit(MirInst::StoreLocal { name: slot, val: updated });
+                                    }
+                                    continue;
+                                }
                                 let rname = self.local_records.get(&slot).cloned();
                                 let field_ty = rname
                                     .as_ref()

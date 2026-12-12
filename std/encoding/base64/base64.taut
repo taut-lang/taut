@@ -7,7 +7,10 @@
 import std.core as types
 import std.core as ops
 
-pure fn b64_enc_char(v Int, url_safe Bool) Int {
+pure fn b64_enc_char(v Int, url_safe Bool) Int
+    requires 0 <= v && v <= 63
+    ensures 43 <= result && result <= 122
+{
     if v < 26 {
         return 65 + v
     }
@@ -23,7 +26,9 @@ pure fn b64_enc_char(v Int, url_safe Bool) Int {
     if url_safe { 95 } else { 47 }
 }
 
-pure fn b64_dec_val(ch Int, url_safe Bool) Int {
+pure fn b64_dec_val(ch Int, url_safe Bool) Int
+    ensures -1 <= result && result <= 63
+{
     if ch >= 65 && ch <= 90 {
         return ch - 65
     }
@@ -43,15 +48,52 @@ pure fn b64_dec_val(ch Int, url_safe Bool) Int {
     -1
 }
 
+/// Bit-exact 3-byte -> 24-bit packer proved invertible via L0Fast `pack_bits`.
+pure fn b64_pack_triple(x0 Int, x1 Int, x2 Int) Int
+    requires 0 <= x0 && x0 <= 255
+    requires 0 <= x1 && x1 <= 255
+    requires 0 <= x2 && x2 <= 255
+    ensures ((result >> 16) & 255) == x0
+    ensures ((result >> 8) & 255) == x1
+    ensures (result & 255) == x2
+{
+    (x0 << 16) | (x1 << 8) | x2
+}
+
+/// Bit-exact 4-sextet -> 24-bit packer proved invertible via L0Fast `pack_bits`.
+pure fn b64_pack_quad(v0 Int, v1 Int, v2 Int, v3 Int) Int
+    requires 0 <= v0 && v0 <= 63
+    requires 0 <= v1 && v1 <= 63
+    requires 0 <= v2 && v2 <= 63
+    requires 0 <= v3 && v3 <= 63
+    ensures ((result >> 18) & 63) == v0
+    ensures ((result >> 12) & 63) == v1
+    ensures ((result >> 6) & 63) == v2
+    ensures (result & 63) == v3
+{
+    (v0 << 18) | (v1 << 12) | (v2 << 6) | v3
+}
+
+comptime {
+    var k = 0
+    while k < 64 {
+        assert b64_dec_val(b64_enc_char(k, false), false) == k
+        assert b64_dec_val(b64_enc_char(k, true), true) == k
+        k += 1
+    }
+}
+
 pure fn b64_encode_impl(data Bytes, url_safe Bool, pad Bool) Text {
     let n = data.len()
     let b = buf_new()
     var i = 0
-    while i + 2 < n {
-        let x0 = bytes_get(data, i) as Int
-        let x1 = bytes_get(data, i + 1) as Int
-        let x2 = bytes_get(data, i + 2) as Int
-        let triple = (x0 << 16) | (x1 << 8) | x2
+    while i < n - 2
+        invariant 0 <= i && i <= n
+    {
+        let x0 = (bytes_get(data, i) as Int) & 255
+        let x1 = (bytes_get(data, i + 1) as Int) & 255
+        let x2 = (bytes_get(data, i + 2) as Int) & 255
+        let triple = b64_pack_triple(x0, x1, x2)
         buf_push_byte(b, b64_enc_char((triple >> 18) & 63, url_safe))
         buf_push_byte(b, b64_enc_char((triple >> 12) & 63, url_safe))
         buf_push_byte(b, b64_enc_char((triple >> 6) & 63, url_safe))
@@ -112,7 +154,9 @@ pure fn b64_decode_impl(s Text, url_safe Bool, require_pad Bool) Result[Bytes, T
     var out = bytes_new(out_cap)
     let full = eff_len - tail
     var i = 0
-    while i < full {
+    while i < full
+        invariant 0 <= i && i <= full && (i % 4) == 0
+    {
         let v0 = b64_dec_val(byte_at(s, i), url_safe)
         let v1 = b64_dec_val(byte_at(s, i + 1), url_safe)
         let v2 = b64_dec_val(byte_at(s, i + 2), url_safe)
@@ -120,7 +164,7 @@ pure fn b64_decode_impl(s Text, url_safe Bool, require_pad Bool) Result[Bytes, T
         if v0 < 0 || v1 < 0 || v2 < 0 || v3 < 0 {
             return Err("invalid base64 character")
         }
-        let triple = (v0 << 18) | (v1 << 12) | (v2 << 6) | v3
+        let triple = b64_pack_quad(v0, v1, v2, v3)
         out = bytes_push(out, ((triple >> 16) & 255) as UInt8)
         out = bytes_push(out, ((triple >> 8) & 255) as UInt8)
         out = bytes_push(out, (triple & 255) as UInt8)

@@ -140,25 +140,25 @@ pub fn pure_vllm_load(model_path Text, num_blocks Int) Result[PureVllmEngine, Te
     ctx.max_blks_per_seq = VLLM_MAX_BLKS_PER_SEQ
 
     Ok(PureVllmEngine {
-        mmap_buf,
-        meta,
-        model,
-        ctx,
-        pool = vllm_scheduler.kv_pool_new(nb),
-        num_blocks = nb,
-        b_x = gpu_buf_alloc(VLLM_MAX_PREFILL * d * 4),
-        b_logits = gpu_buf_alloc(VLLM_MAX_BATCH * meta.vocab_size * 4),
-        b_kpool,
-        b_vpool,
-        b_pids = gpu_buf_alloc(VLLM_MAX_PREFILL * 4),
-        b_pos,
-        b_slots,
-        b_bt,
-        b_slens,
-        total_reqs = 0,
-        total_gen_toks = 0,
-        total_pref_ms = 0.0,
-        total_dec_ms = 0.0,
+            mmap_buf,
+            meta,
+            model,
+            ctx,
+            pool = vllm_scheduler.kv_pool_new(nb),
+            num_blocks = nb,
+            b_x = gpu_buf_alloc(VLLM_MAX_PREFILL * d * 4),
+            b_logits = gpu_buf_alloc(VLLM_MAX_BATCH * meta.vocab_size * 4),
+            b_kpool,
+            b_vpool,
+            b_pids = gpu_buf_alloc(VLLM_MAX_PREFILL * 4),
+            b_pos,
+            b_slots,
+            b_bt,
+            b_slens,
+            total_reqs = 0,
+            total_gen_toks = 0,
+            total_pref_ms = 0.0,
+            total_dec_ms = 0.0,
     })
 }
 
@@ -250,8 +250,10 @@ pub fn vllm_prefill_seq(inout eng PureVllmEngine, inout req VllmReq) Bool {
     // 4. Seal every newly populated full 16-token prompt block into the Radix Prefix Cache!
     let full_blks = n_prompt / vllm_scheduler.KV_BLOCK_SIZE
     var parent_h = last_hash
-    var sb = cached_len / vllm_scheduler.KV_BLOCK_SIZE
-    while sb < full_blks {
+    var sb = if cached_len >= 0 { cached_len / vllm_scheduler.KV_BLOCK_SIZE } else { 0 }
+    while sb < full_blks
+        invariant sb >= 0
+    {
         let h = vllm_scheduler.kv_hash_block(parent_h, req.prompt_tokens, sb * vllm_scheduler.KV_BLOCK_SIZE)
         vllm_scheduler.kv_pool_seal_block(eng.pool, bt[sb], h)
         parent_h = h
@@ -528,10 +530,10 @@ fn vllm_write_all(fd Int, s Text) Bool {
 
 fn vllm_send_http(fd Int, status Int, reason Text, ctype Text, body Text) {
     let hdr = "HTTP/1.1 " ++ txt.from_int(status) ++ " " ++ reason ++
-        "\r\nContent-Type: " ++ ctype ++
-        "\r\nAccess-Control-Allow-Origin: *" ++
-        "\r\nContent-Length: " ++ txt.from_int(len(body)) ++
-        "\r\nConnection: close\r\n\r\n"
+    "\r\nContent-Type: " ++ ctype ++
+    "\r\nAccess-Control-Allow-Origin: *" ++
+    "\r\nContent-Length: " ++ txt.from_int(len(body)) ++
+    "\r\nConnection: close\r\n\r\n"
     vllm_write_all(fd, hdr)
     if len(body) > 0 {
         vllm_write_all(fd, body)
@@ -546,21 +548,21 @@ fn vllm_send_sse_headers(fd Int) Bool {
 fn vllm_send_sse_chunk(fd Int, req_id Int, is_comp Bool, piece Text) Bool {
     let body = if is_comp {
         json.to_json_string(VllmCompChunk {
-            id = f"cmpl-{req_id}",
-            object = "text_completion",
-            model = "Llama-3.2-1B-Q8_0",
-            choices = [VllmCompChoice { index = 0, text = piece, finish_reason = None }],
+                id = f"cmpl-{req_id}",
+                object = "text_completion",
+                model = "Llama-3.2-1B-Q8_0",
+                choices = [VllmCompChoice { index = 0, text = piece, finish_reason = None }],
         })
     } else {
         json.to_json_string(VllmChatChunk {
-            id = f"chatcmpl-{req_id}",
-            object = "chat.completion.chunk",
-            model = "Llama-3.2-1B-Q8_0",
-            choices = [VllmChatChunkChoice {
-                index = 0,
-                delta = VllmChatDelta { content = Some(piece) },
-                finish_reason = None,
-            }],
+                id = f"chatcmpl-{req_id}",
+                object = "chat.completion.chunk",
+                model = "Llama-3.2-1B-Q8_0",
+                choices = [VllmChatChunkChoice {
+                        index = 0,
+                        delta = VllmChatDelta { content = Some(piece) },
+                        finish_reason = None,
+                }],
         })
     }
     vllm_write_all(fd, f"data: {body}\n\n")
@@ -574,23 +576,23 @@ fn vllm_send_sse_done(fd Int, req_id Int, is_comp Bool, prompt_toks Int, gen_tok
     }
     let body = if is_comp {
         json.to_json_string(VllmCompDone {
-            id = f"cmpl-{req_id}",
-            object = "text_completion",
-            model = "Llama-3.2-1B-Q8_0",
-            choices = [VllmCompChoice { index = 0, text = "", finish_reason = Some("stop") }],
-            usage = u,
+                id = f"cmpl-{req_id}",
+                object = "text_completion",
+                model = "Llama-3.2-1B-Q8_0",
+                choices = [VllmCompChoice { index = 0, text = "", finish_reason = Some("stop") }],
+                usage = u,
         })
     } else {
         json.to_json_string(VllmChatDone {
-            id = f"chatcmpl-{req_id}",
-            object = "chat.completion.chunk",
-            model = "Llama-3.2-1B-Q8_0",
-            choices = [VllmChatChunkChoice {
-                index = 0,
-                delta = VllmChatDelta { content = None },
-                finish_reason = Some("stop"),
-            }],
-            usage = u,
+                id = f"chatcmpl-{req_id}",
+                object = "chat.completion.chunk",
+                model = "Llama-3.2-1B-Q8_0",
+                choices = [VllmChatChunkChoice {
+                        index = 0,
+                        delta = VllmChatDelta { content = None },
+                        finish_reason = Some("stop"),
+                }],
+                usage = u,
         })
     }
     vllm_write_all(fd, f"data: {body}\n\ndata: [DONE]\n\n")
@@ -605,23 +607,23 @@ fn vllm_send_final_json(fd Int, req_id Int, is_comp Bool, text Text, prompt_toks
     }
     let body = if is_comp {
         json.to_json_string(VllmCompFinal {
-            id = f"cmpl-{req_id}",
-            object = "text_completion",
-            model = "Llama-3.2-1B-Q8_0",
-            choices = [VllmCompChoice { index = 0, text, finish_reason = Some("stop") }],
-            usage = u,
+                id = f"cmpl-{req_id}",
+                object = "text_completion",
+                model = "Llama-3.2-1B-Q8_0",
+                choices = [VllmCompChoice { index = 0, text, finish_reason = Some("stop") }],
+                usage = u,
         })
     } else {
         json.to_json_string(VllmChatFinal {
-            id = f"chatcmpl-{req_id}",
-            object = "chat.completion",
-            model = "Llama-3.2-1B-Q8_0",
-            choices = [VllmChatFinalChoice {
-                index = 0,
-                message = VllmChatMsg { role = "assistant", content = text },
-                finish_reason = "stop",
-            }],
-            usage = u,
+                id = f"chatcmpl-{req_id}",
+                object = "chat.completion",
+                model = "Llama-3.2-1B-Q8_0",
+                choices = [VllmChatFinalChoice {
+                        index = 0,
+                        message = VllmChatMsg { role = "assistant", content = text },
+                        finish_reason = "stop",
+                }],
+                usage = u,
         })
     }
     vllm_send_http(fd, 200, "OK", "application/json", body)
@@ -819,41 +821,41 @@ pub fn run_pure_vllm_server() Int {
                         net.raw_close(c.fd)
                     } else if meth == "GET" && path == "/health" {
                         let body = json.to_json_string(VllmHealthResp {
-                            status = "ok",
-                            engine = "pure-taut-vllm",
-                            model = "Llama-3.2-1B-Q8_0",
-                            rss_mb = gpu_rss_mb(),
-                            active = len(active),
-                            waiting = len(waiting),
-                            blocks_used = vllm_scheduler.kv_pool_used_blocks(eng.pool),
-                            blocks_total = eng.num_blocks,
-                            prefix_hit_pct = vllm_scheduler.kv_pool_hit_rate_pct(eng.pool),
+                                status = "ok",
+                                engine = "pure-taut-vllm",
+                                model = "Llama-3.2-1B-Q8_0",
+                                rss_mb = gpu_rss_mb(),
+                                active = len(active),
+                                waiting = len(waiting),
+                                blocks_used = vllm_scheduler.kv_pool_used_blocks(eng.pool),
+                                blocks_total = eng.num_blocks,
+                                prefix_hit_pct = vllm_scheduler.kv_pool_hit_rate_pct(eng.pool),
                         })
                         vllm_send_http(c.fd, 200, "OK", "application/json", body)
                         net.raw_close(c.fd)
                     } else if meth == "GET" && path == "/v1/models" {
                         let body = json.to_json_string(VllmModelsResp {
-                            object = "list",
-                            data = [VllmModelEntry {
-                                id = "Llama-3.2-1B-Q8_0",
-                                object = "model",
-                                owned_by = "pure-taut-vllm",
-                            }],
+                                object = "list",
+                                data = [VllmModelEntry {
+                                        id = "Llama-3.2-1B-Q8_0",
+                                        object = "model",
+                                        owned_by = "pure-taut-vllm",
+                                }],
                         })
                         vllm_send_http(c.fd, 200, "OK", "application/json", body)
                         net.raw_close(c.fd)
                     } else if meth == "GET" && path == "/metrics" {
                         let body = json.to_json_string(VllmMetricsResp {
-                            engine = "pure-taut-vllm",
-                            total_reqs = eng.total_reqs,
-                            total_gen_toks = eng.total_gen_toks,
-                            cache_hits = eng.pool.cache_hits,
-                            cache_misses = eng.pool.cache_misses,
-                            cached_tokens_saved = eng.pool.cached_tokens_saved,
-                            blocks_used = vllm_scheduler.kv_pool_used_blocks(eng.pool),
-                            blocks_cached = vllm_scheduler.kv_pool_cached_blocks(eng.pool),
-                            arena_peak_kb = eng.ctx.arena.peak_bytes / 1024,
-                            rss_mb = gpu_rss_mb(),
+                                engine = "pure-taut-vllm",
+                                total_reqs = eng.total_reqs,
+                                total_gen_toks = eng.total_gen_toks,
+                                cache_hits = eng.pool.cache_hits,
+                                cache_misses = eng.pool.cache_misses,
+                                cached_tokens_saved = eng.pool.cached_tokens_saved,
+                                blocks_used = vllm_scheduler.kv_pool_used_blocks(eng.pool),
+                                blocks_cached = vllm_scheduler.kv_pool_cached_blocks(eng.pool),
+                                arena_peak_kb = eng.ctx.arena.peak_bytes / 1024,
+                                rss_mb = gpu_rss_mb(),
                         })
                         vllm_send_http(c.fd, 200, "OK", "application/json", body)
                         net.raw_close(c.fd)
@@ -909,7 +911,15 @@ pub fn run_pure_vllm_server() Int {
                     if r.stream {
                         vllm_send_sse_done(r.client_fd, r.req_id, r.is_comp, len(r.prompt_tokens), 0)
                     } else {
-                        vllm_send_final_json(r.client_fd, r.req_id, r.is_comp, "", len(r.prompt_tokens), 0, r.cached_len)
+                        vllm_send_final_json(
+                            r.client_fd,
+                            r.req_id,
+                            r.is_comp,
+                            "",
+                            len(r.prompt_tokens),
+                            0,
+                            r.cached_len
+                        )
                     }
                     net.raw_close(r.client_fd)
                     vllm_scheduler.kv_pool_release_blocks(eng.pool, r.block_table)
@@ -917,14 +927,33 @@ pub fn run_pure_vllm_server() Int {
                     r.gen_tokens = push(r.gen_tokens, first_tok)
                     eng.total_gen_toks += 1
                     if r.stream {
-                        vllm_send_sse_chunk(r.client_fd, r.req_id, r.is_comp, pure_gguf.gguf_decode_token(eng.meta, first_tok))
+                        vllm_send_sse_chunk(
+                            r.client_fd,
+                            r.req_id,
+                            r.is_comp,
+                            pure_gguf.gguf_decode_token(eng.meta, first_tok)
+                        )
                     }
                     if len(r.gen_tokens) >= r.max_tokens {
                         if r.stream {
-                            vllm_send_sse_done(r.client_fd, r.req_id, r.is_comp, len(r.prompt_tokens), len(r.gen_tokens))
+                            vllm_send_sse_done(
+                                r.client_fd,
+                                r.req_id,
+                                r.is_comp,
+                                len(r.prompt_tokens),
+                                len(r.gen_tokens)
+                            )
                         } else {
                             let full_txt = decode_req_text(eng.meta, r.gen_tokens)
-                            vllm_send_final_json(r.client_fd, r.req_id, r.is_comp, full_txt, len(r.prompt_tokens), len(r.gen_tokens), r.cached_len)
+                            vllm_send_final_json(
+                                r.client_fd,
+                                r.req_id,
+                                r.is_comp,
+                                full_txt,
+                                len(r.prompt_tokens),
+                                len(r.gen_tokens),
+                                r.cached_len
+                            )
                         }
                         net.raw_close(r.client_fd)
                         vllm_scheduler.kv_pool_release_blocks(eng.pool, r.block_table)
@@ -953,17 +982,37 @@ pub fn run_pure_vllm_server() Int {
                     r.gen_tokens = push(r.gen_tokens, tok)
                     eng.total_gen_toks += 1
                     if r.stream {
-                        sock_ok = vllm_send_sse_chunk(r.client_fd, r.req_id, r.is_comp, pure_gguf.gguf_decode_token(eng.meta, tok))
+                        sock_ok = vllm_send_sse_chunk(
+                            r.client_fd,
+                            r.req_id,
+                            r.is_comp,
+                            pure_gguf.gguf_decode_token(eng.meta, tok)
+                        )
                     }
                 }
-                let done_len = len(r.gen_tokens) >= r.max_tokens || r.seq_len + 1 >= VLLM_MAX_BLKS_PER_SEQ * vllm_scheduler.KV_BLOCK_SIZE
+                let done_len = len(r.gen_tokens) >= r.max_tokens
+                    || r.seq_len + 1 >= VLLM_MAX_BLKS_PER_SEQ * vllm_scheduler.KV_BLOCK_SIZE
                 if done_eos || done_len || !sock_ok {
                     if sock_ok {
                         if r.stream {
-                            vllm_send_sse_done(r.client_fd, r.req_id, r.is_comp, len(r.prompt_tokens), len(r.gen_tokens))
+                            vllm_send_sse_done(
+                                r.client_fd,
+                                r.req_id,
+                                r.is_comp,
+                                len(r.prompt_tokens),
+                                len(r.gen_tokens)
+                            )
                         } else {
                             let full_txt = decode_req_text(eng.meta, r.gen_tokens)
-                            vllm_send_final_json(r.client_fd, r.req_id, r.is_comp, full_txt, len(r.prompt_tokens), len(r.gen_tokens), r.cached_len)
+                            vllm_send_final_json(
+                                r.client_fd,
+                                r.req_id,
+                                r.is_comp,
+                                full_txt,
+                                len(r.prompt_tokens),
+                                len(r.gen_tokens),
+                                r.cached_len
+                            )
                         }
                     }
                     net.raw_close(r.client_fd)
@@ -1008,10 +1057,10 @@ fn run_batch_level(
         let u = prompts[i % np]
         let ptoks = pure_gguf.gguf_encode_llama3_chat(eng.meta, sys_msg, u)
         reqs = push(reqs, VllmReq {
-            req_id = i + 1, client_fd = -1, stream = false, is_comp = false,
-            prompt_tokens = ptoks, gen_tokens = [], max_tokens,
-            block_table = [], seq_len = 0, cached_len = 0, last_tok = 0,
-            t_arrive_ms = 0.0, t_first_ms = 0.0,
+                req_id = i + 1, client_fd = -1, stream = false, is_comp = false,
+                prompt_tokens = ptoks, gen_tokens = [], max_tokens,
+                block_table = [], seq_len = 0, cached_len = 0, last_tok = 0,
+                t_arrive_ms = 0.0, t_first_ms = 0.0,
         })
         i += 1
     }
@@ -1137,18 +1186,18 @@ pub fn run_pure_vllm_bench() Int {
     io.println(f"Prefix Cache (long sys): Cold TTFT={ttft_cold:.1f} ms (saved={c_cold} tok) -> Warm Hit TTFT={ttft_warm:.1f} ms (saved={c_warm} tok, arena_peak={eng.ctx.arena.peak_bytes / 1024} KiB, RSS={rss} MiB)")
 
     let metric_json = json.to_json_string(VllmBenchMetric {
-        engine = "pure-taut-vllm",
-        load_ms,
-        b1_ttft_ms = ttft1,
-        b1_tps = dtps1,
-        b4_tps = dtps4,
-        b8_tps = dtps8,
-        b16_tps = dtps16,
-        prefix_cold_ms = ttft_cold,
-        prefix_warm_ms = ttft_warm,
-        prefix_saved_tok = c_warm,
-        arena_peak_kb = eng.ctx.arena.peak_bytes / 1024,
-        rss_mb = rss,
+            engine = "pure-taut-vllm",
+            load_ms,
+            b1_ttft_ms = ttft1,
+            b1_tps = dtps1,
+            b4_tps = dtps4,
+            b8_tps = dtps8,
+            b16_tps = dtps16,
+            prefix_cold_ms = ttft_cold,
+            prefix_warm_ms = ttft_warm,
+            prefix_saved_tok = c_warm,
+            arena_peak_kb = eng.ctx.arena.peak_bytes / 1024,
+            rss_mb = rss,
     })
     io.println("JSON_VLLM_METRIC=" ++ metric_json)
     pure_vllm_free(eng)

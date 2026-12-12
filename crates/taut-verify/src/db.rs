@@ -22,6 +22,12 @@ impl Sha256FmtWriter {
     pub(crate) fn new() -> Self {
         Self(Sha256::new())
     }
+    pub(crate) fn update_bytes(&mut self, bytes: &[u8]) {
+        self.0.update(bytes);
+    }
+    pub(crate) fn finish_bytes(self) -> [u8; 32] {
+        self.0.finalize().into()
+    }
     pub(crate) fn finish_hex(self) -> String {
         format!("{:x}", self.0.finalize())
     }
@@ -369,7 +375,7 @@ pub fn program_fn_body_hashes(prog: &Program) -> BTreeMap<String, String> {
 
 /// Computes a full structural hash of a parsed `Program` (exhaustive AST + metadata)
 /// in a single zero-allocation streaming pass directly into SHA-256.
-fn hash_verify_lean_inputs_for_fn(f: &FnDecl, prog: &Program, w: &mut Sha256FmtWriter) {
+pub(crate) fn hash_verify_lean_inputs_for_fn(f: &FnDecl, prog: &Program, w: &mut Sha256FmtWriter) {
     if !taut_prove::lean4::has_verify_lean_attr(f) {
         return;
     }
@@ -410,30 +416,7 @@ fn hash_verify_lean_inputs_for_fn(f: &FnDecl, prog: &Program, w: &mut Sha256FmtW
 }
 
 pub fn program_full_hash(prog: &Program) -> String {
-    let mut w = Sha256FmtWriter::new();
-    let _ = write!(
-        w,
-        "items:{:?}|cfg:{:?}|pkgs:{:?}|tests:{:?}|vis:{:?}|cdiags:{:?}|carts:{:?}",
-        prog.items,
-        prog.build_config,
-        prog.file_packages,
-        prog.test_file_ids,
-        prog.file_visibility,
-        prog.comptime_diagnostics,
-        prog.comptime_artifacts
-    );
-    for item in &prog.items {
-        match item {
-            Item::Fn(f) => hash_verify_lean_inputs_for_fn(f, prog, &mut w),
-            Item::Impl(imp) => {
-                for m in &imp.methods {
-                    hash_verify_lean_inputs_for_fn(m, prog, &mut w);
-                }
-            }
-            _ => {}
-        }
-    }
-    w.finish_hex()
+    crate::db_disk::program_full_hash_parallel(prog)
 }
 
 impl IncrementalDb {
@@ -566,7 +549,9 @@ impl IncrementalDb {
 /// Cache format/semantics version for `.taut-cache/verify_<ver>/<hash>.json`.
 /// Bump whenever verifier semantics or proof attribution change so previously cached PASS
 /// reports from older verifier versions are explicitly invalidated and never reused.
-pub const VERIFY_CACHE_VERSION: &str = "v39";
+pub const VERIFY_CACHE_VERSION: &str = "v40";
+/// Cache format/semantics version for compact CLI summary sidecar `.taut-cache/verify_cli_summary_<ver>/<hash>.json`.
+pub const CLI_SUMMARY_CACHE_VERSION: &str = "v1";
 /// Cache format/semantics version for `.taut-cache/mc_<ver>/<hash>.json`.
 pub const MODELCHECK_CACHE_VERSION: &str = "v1";
 /// Cache format/semantics version for `.taut-cache/fn_<ver>/<hash>.json` (per-function transitive dep-graph early-cutoff cache).
@@ -2179,7 +2164,8 @@ pub(crate) fn compute_fn_item_key_with_opts(
 
 
 pub use crate::db_disk::{
-    check_program_cached_on_disk, check_program_protocols_cached_on_disk,
+    check_program_cached_on_disk, check_program_cached_on_disk_with_opts,
+    check_program_protocols_cached_on_disk, check_program_summary_cached_on_disk,
 };
 #[cfg(test)]
 use crate::db_disk::load_fn_delta_cached;

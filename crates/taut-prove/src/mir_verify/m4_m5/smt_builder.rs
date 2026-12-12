@@ -8,12 +8,29 @@ pub(super) fn implies_cond(rc: &str, formula: &str) -> String {
     }
 }
 
+pub(super) fn escape_smt_string(s: &str) -> String {
+    let mut out = String::with_capacity(s.len() + 2);
+    out.push('"');
+    for ch in s.chars() {
+        match ch {
+            '"' => out.push_str("\"\""),
+            c if c.is_ascii() && (c as u32) >= 0x20 && (c as u32) <= 0x7E => out.push(c),
+            c => {
+                out.push_str(&format!("\\u{{{:x}}}", c as u32));
+            }
+        }
+    }
+    out.push('"');
+    out
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum M5Shape {
     Int { bits: u8, signed: bool },
     Bool,
     Float64,
     Float32,
+    Text,
     Record {
         name: String,
         fields: BTreeMap<String, M5Shape>,
@@ -35,6 +52,7 @@ impl M5Shape {
             M5Shape::Bool => Some(("Bool", SmtSort::Bool)),
             M5Shape::Float64 => Some(("(_ FloatingPoint 11 53)", SmtSort::Float64)),
             M5Shape::Float32 => Some(("(_ FloatingPoint 8 24)", SmtSort::Float32)),
+            M5Shape::Text => Some(("String", SmtSort::Text)),
             _ => None,
         }
     }
@@ -77,6 +95,7 @@ pub(super) enum M5Sym {
     Int { term: String, bits: u8, signed: bool },
     Bool(String),
     Float { term: String, is_f32: bool },
+    Text(String),
     Record {
         name: String,
         fields: BTreeMap<String, M5Sym>,
@@ -105,6 +124,7 @@ impl M5Sym {
             M5Sym::Bool(_) => M5Shape::Bool,
             M5Sym::Float { is_f32: true, .. } => M5Shape::Float32,
             M5Sym::Float { is_f32: false, .. } => M5Shape::Float64,
+            M5Sym::Text(_) => M5Shape::Text,
             M5Sym::Record { name, fields } => M5Shape::Record {
                 name: name.clone(),
                 fields: fields.iter().map(|(k, v)| (k.clone(), v.shape())).collect(),
@@ -143,6 +163,7 @@ pub(in crate::mir_verify) struct M5Ctx<'a> {
     pub(in crate::mir_verify) type_aliases: &'a BTreeMap<String, &'a TypeAliasDecl>,
     pub(in crate::mir_verify) records: &'a BTreeMap<String, &'a RecordDecl>,
     pub(in crate::mir_verify) enums: &'a BTreeMap<String, &'a EnumDecl>,
+    pub(in crate::mir_verify) bitfields: &'a BTreeMap<String, taut_syntax::layout::BitfieldLayout>,
     pub(in crate::mir_verify) consts: &'a BTreeMap<String, &'a ConstDecl>,
 }
 
@@ -154,6 +175,8 @@ pub(super) struct M5SmtBuilder {
     pub(super) uses_fp: bool,
     pub(super) uses_array: bool,
     pub(super) uses_bv: bool,
+    pub(super) uses_str: bool,
+    pub(super) uses_quantifiers: bool,
     /// Maps an `Int` SSA term produced by a BV64 op back to its underlying `(_ BitVec 64)` symbol
     /// so chained bitwise ops stay in pure BV64 without redundant `int2bv(bv2nat(...))` round-trips.
     pub(super) bv_terms: BTreeMap<String, String>,
@@ -169,6 +192,8 @@ impl M5SmtBuilder {
             uses_fp: false,
             uses_array: false,
             uses_bv: false,
+            uses_str: false,
+            uses_quantifiers: false,
             bv_terms: BTreeMap::new(),
         }
     }
@@ -249,6 +274,15 @@ impl M5SmtBuilder {
                     term: sym,
                     is_f32: true,
                 })
+            }
+            M5Shape::Text => {
+                self.uses_str = true;
+                let sym = self.decl_const(
+                    prefix.to_string(),
+                    "String",
+                    if record_in_vars { Some(SmtSort::Text) } else { None },
+                );
+                Ok(M5Sym::Text(sym))
             }
             M5Shape::Record { name, fields } => {
                 let mut fsyms = BTreeMap::new();
@@ -387,6 +421,14 @@ impl M5SmtBuilder {
                 let term = self.bind_fresh("phi", "Bool", format!("(ite {} {} {})", cond, lt, rt));
                 Ok(M5Sym::Bool(term))
             }
+            (M5Sym::Text(lt), M5Sym::Text(rt)) => {
+                self.uses_str = true;
+                if lt == rt {
+                    return Ok(M5Sym::Text(lt.clone()));
+                }
+                let term = self.bind_fresh("phi", "String", format!("(ite {} {} {})", cond, lt, rt));
+                Ok(M5Sym::Text(term))
+            }
             (
                 M5Sym::Float {
                     term: lt,
@@ -445,10 +487,22 @@ impl M5SmtBuilder {
                     variants: rvs,
                 },
             ) if ln == rn && lvs.len() == rvs.len() => {
+                let lt_const = lt.parse::<usize>().ok();
+                let rt_const = rt.parse::<usize>().ok();
                 let mut merged_vs = Vec::with_capacity(lvs.len());
-                for ((vn, lps), (_, rps)) in lvs.iter().zip(rvs.iter()) {
+                for (vi, ((vn, lps), (_, rps))) in lvs.iter().zip(rvs.iter()).enumerate() {
                     let mut mps = Vec::with_capacity(lps.len());
                     for (lp, rp) in lps.iter().zip(rps.iter()) {
+                        if lp.shape() != rp.shape() {
+                            if lt_const.is_some_and(|c| c != vi) {
+                                mps.push(rp.clone());
+                                continue;
+                            }
+                            if rt_const.is_some_and(|c| c != vi) {
+                                mps.push(lp.clone());
+                                continue;
+                            }
+                        }
                         mps.push(self.merge_sym(cond, lp, rp)?);
                     }
                     merged_vs.push((vn.clone(), mps));
@@ -552,7 +606,7 @@ impl M5SmtBuilder {
 
     pub(super) fn check_obligation(&self, obligation: &str) -> SmtOutcome {
         let mut script = String::with_capacity(2048);
-        let logic = if self.uses_bv {
+        let logic = if self.uses_bv || self.uses_str || self.uses_quantifiers {
             "ALL"
         } else {
             match (self.uses_fp, self.uses_array) {

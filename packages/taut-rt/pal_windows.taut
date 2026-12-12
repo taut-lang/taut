@@ -885,3 +885,320 @@ pub fn pal_net_connect_nb(fd Int, sa Ptr[UInt8], slen Int, out_inprog MutPtr[Int
         rc
     }
 }
+
+// --- Cross-OS Event Reactor (`WSAPoll` table, 1024 slots) ---
+
+@target(os = "windows")
+extern "C" fn Sleep(ms UInt32)
+
+// Layout of heap `WinReactor` (24584 bytes):
+//   +0..+16384    : 1024 x WSAPOLLFD (16B each: fd(+0), events(+8 i16), revents(+10 i16))
+//   +16384..+24576: 1024 x token (8B each)
+//   +24576        : count (Int)
+@target(os = "windows")
+pub fn pal_reactor_new() Int {
+    if pal_net_ensure_init() == 0 { return 0 }
+    unsafe { calloc(1 as USize, 24584 as USize) as Int }
+}
+
+@target(os = "windows")
+@mem.no_heap
+pub fn pal_reactor_add(rfd Int, fd Int, mask Int, token Int) Int {
+    if rfd == 0 { return 0 }
+    let cnt = unsafe { ptr_read((rfd + 24576) as Ptr[Int]) }
+    // POLLRDNORM=256, POLLWRNORM=16
+    var ev = 0
+    if (mask & 1) != 0 { ev = ev | 256 }
+    if (mask & 2) != 0 { ev = ev | 16 }
+    var i = 0
+    while i < cnt {
+        let p = rfd + i * 16
+        if unsafe { ptr_read(p as Ptr[Int]) } == fd {
+            unsafe {
+                ptr_write((p + 8) as MutPtr[Int16], ev as Int16)
+                ptr_write((rfd + 16384 + i * 8) as MutPtr[Int], token)
+            }
+            return 1
+        }
+        i += 1
+    }
+    if cnt >= 1024 { return 0 }
+    let p = rfd + cnt * 16
+    unsafe {
+        ptr_write(p as MutPtr[Int], fd)
+        ptr_write((p + 8) as MutPtr[Int16], ev as Int16)
+        ptr_write((p + 10) as MutPtr[Int16], 0i16)
+        ptr_write((rfd + 16384 + cnt * 8) as MutPtr[Int], token)
+        ptr_write((rfd + 24576) as MutPtr[Int], cnt + 1)
+    }
+    1
+}
+
+@target(os = "windows")
+@mem.no_heap
+pub fn pal_reactor_del(rfd Int, fd Int) Int {
+    if rfd == 0 { return 0 }
+    let cnt = unsafe { ptr_read((rfd + 24576) as Ptr[Int]) }
+    var i = 0
+    while i < cnt {
+        let p = rfd + i * 16
+        if unsafe { ptr_read(p as Ptr[Int]) } == fd {
+            let last = cnt - 1
+            if i < last {
+                let lp = rfd + last * 16
+                unsafe {
+                    ptr_write(p as MutPtr[Int], ptr_read(lp as Ptr[Int]))
+                    ptr_write((p + 8) as MutPtr[Int], ptr_read((lp + 8) as Ptr[Int]))
+                    ptr_write((rfd + 16384 + i * 8) as MutPtr[Int], ptr_read((rfd + 16384 + last * 8) as Ptr[Int]))
+                }
+            }
+            unsafe { ptr_write((rfd + 24576) as MutPtr[Int], last) }
+            break
+        }
+        i += 1
+    }
+    1
+}
+
+@target(os = "windows")
+pub fn pal_reactor_wait(rfd Int, timeout_ms Int, cap Int) Int {
+    if rfd == 0 {
+        return unsafe { taut_rc_alloc_raw_abi(4, 0, 1) }
+    }
+    let cnt = unsafe { ptr_read((rfd + 24576) as Ptr[Int]) }
+    if cnt <= 0 {
+        if timeout_ms > 0 { unsafe { Sleep(timeout_ms as UInt32) } }
+        return unsafe { taut_rc_alloc_raw_abi(4, 0, 1) }
+    }
+    let f = win_ws2_fn(19)
+    if f == 0 {
+        return unsafe { taut_rc_alloc_raw_abi(4, 0, 1) }
+    }
+    let r = unsafe { (c_call_ptr(f, rfd, cnt, timeout_ms) as Int32) as Int }
+    if r <= 0 {
+        return unsafe { taut_rc_alloc_raw_abi(4, 0, 1) }
+    }
+    var n = 0
+    var i = 0
+    while i < cnt && n < cap {
+        let re = unsafe { ptr_read((rfd + i * 16 + 10) as Ptr[Int16]) as Int }
+        if re != 0 { n += 1 }
+        i += 1
+    }
+    let list_cap = if n > 0 { n } else { 1 }
+    let list = unsafe { taut_rc_alloc_raw_abi(4, n, list_cap) }
+    var out_i = 0
+    i = 0
+    while i < cnt && out_i < n {
+        let re = unsafe { ptr_read((rfd + i * 16 + 10) as Ptr[Int16]) as Int }
+        if re != 0 {
+            var rev = 0
+            // POLLRDNORM=256, POLLWRNORM=16, POLLERR=1, POLLHUP=2, POLLNVAL=4
+            if (re & 256) != 0 { rev = rev | 1 }
+            if (re & 16) != 0 { rev = rev | 2 }
+            if (re & 7) != 0 { rev = rev | 4 }
+            let tok = unsafe { ptr_read((rfd + 16384 + i * 8) as Ptr[Int]) }
+            unsafe { ptr_write((list + 40 + out_i * 8) as MutPtr[Int], (tok << 8) | rev) }
+            out_i += 1
+        }
+        i += 1
+    }
+    list
+}
+
+@target(os = "windows")
+@mem.no_heap
+pub fn pal_reactor_close(rfd Int) Int {
+    if rfd > 0 {
+        unsafe { free(rfd as MutPtr[UInt8]) }
+    }
+    0
+}
+
+@target(os = "windows")
+@mem.no_heap
+pub fn pal_enosys() Int { 40 }
+
+@target(os = "windows")
+@mem.no_heap
+pub fn pal_openat_flags(flags Int) Int {
+    if (flags & 192) != 0 { return -1 } // O_DIRECTORY / O_NOFOLLOW unsupported on Win32
+    let acc = flags & 3
+    var o = 32768 // _O_BINARY
+    if acc == 1 { o = o | 1 } else if acc == 2 { o = o | 2 }
+    if (flags & 4) != 0 { o = o | 256 }  // _O_CREAT
+    if (flags & 8) != 0 { o = o | 512 }  // _O_TRUNC
+    if (flags & 16) != 0 { o = o | 8 }   // _O_APPEND
+    if (flags & 32) != 0 { o = o | 1024 } // _O_EXCL
+    o
+}
+
+// Phase 12: Direct Windows _open, _fstat64/_stat64 & FindFirstFileA/FindNextFileA PAL (0 C11 glue).
+@target(os = "windows")
+extern "C" fn _open(path Ptr[UInt8], oflags Int32, pmode Int32) Int32
+@target(os = "windows")
+extern "C" fn _fstat64(fd Int32, st MutPtr[UInt8]) Int32
+@target(os = "windows")
+extern "C" fn _stat64(path Ptr[UInt8], st MutPtr[UInt8]) Int32
+@target(os = "windows")
+extern "C" fn FindFirstFileA(pat Ptr[UInt8], data MutPtr[UInt8]) Int
+@target(os = "windows")
+extern "C" fn FindNextFileA(h Int, data MutPtr[UInt8]) Int32
+@target(os = "windows")
+extern "C" fn FindClose(h Int) Int32
+
+@target(os = "windows")
+@ffi.repr(C)
+record WinStat64 {
+    w0 Int, w1 Int, w2 Int, w3 Int, w4 Int, w5 Int, w6 Int, w7 Int,
+}
+
+@target(os = "windows")
+@mem.no_heap
+pub fn pal_openat(dir_fd Int, path Ptr[UInt8], oflags Int, mode Int, out_err MutPtr[Int]) Int {
+    if dir_fd != -100 {
+        unsafe { ptr_write(out_err, 40) } // ENOSYS
+        return -1
+    }
+    let pmode = if mode <= 0 || (mode & 128) != 0 { 384i32 } else { 256i32 } // _S_IREAD|_S_IWRITE vs _S_IREAD
+    let fd = unsafe { _open(path, oflags as Int32, pmode) as Int }
+    unsafe { ptr_write(out_err, if fd < 0 { pal_errno() } else { 0 }) }
+    fd
+}
+
+@target(os = "windows")
+@mem.no_heap
+fn pal_win_stat_into(
+    st MutPtr[UInt8],
+    is_fd Int,
+    dir_or_fd Int,
+    path Ptr[UInt8],
+    out9 MutPtr[Int],
+    out_err MutPtr[Int],
+) Int {
+    var rc = -1
+    if is_fd != 0 {
+        rc = unsafe { _fstat64(dir_or_fd as Int32, st) as Int }
+    } else if dir_or_fd == -100 {
+        rc = unsafe { _stat64(path, st) as Int }
+    } else {
+        unsafe { ptr_write(out_err, 40) }
+        return 0
+    }
+    unsafe { ptr_write(out_err, if rc < 0 { pal_errno() } else { 0 }) }
+    if rc != 0 { return 0 }
+    let s = st as Int
+    unsafe {
+        let dev = ptr_read(s as Ptr[UInt32]) as Int
+        let ino = ptr_read((s + 4) as Ptr[UInt16]) as Int
+        let mode = ptr_read((s + 6) as Ptr[UInt16]) as Int
+        let nlink = ptr_read((s + 8) as Ptr[Int16]) as Int
+        let fsize = ptr_read((s + 24) as Ptr[Int])
+        let atime_ns = ptr_read((s + 32) as Ptr[Int]) * 1000000000
+        let mtime_ns = ptr_read((s + 40) as Ptr[Int]) * 1000000000
+        let ctime_ns = ptr_read((s + 48) as Ptr[Int]) * 1000000000
+        let mt = mode & 61440
+        let ftype = if mt == 32768 { 1 } else if mt == 16384 { 2 } else { 0 }
+        let o = out9 as Int
+        ptr_write(o as MutPtr[Int], dev)
+        ptr_write((o + 8) as MutPtr[Int], ino)
+        ptr_write((o + 16) as MutPtr[Int], nlink)
+        ptr_write((o + 24) as MutPtr[Int], mode)
+        ptr_write((o + 32) as MutPtr[Int], fsize)
+        ptr_write((o + 40) as MutPtr[Int], atime_ns)
+        ptr_write((o + 48) as MutPtr[Int], mtime_ns)
+        ptr_write((o + 56) as MutPtr[Int], ctime_ns)
+        ptr_write((o + 64) as MutPtr[Int], ftype)
+    }
+    1
+}
+
+@target(os = "windows")
+pub fn pal_stat_raw(is_fd Int, dir_or_fd Int, path Ptr[UInt8], flags Int, out9 MutPtr[Int], out_err MutPtr[Int]) Int {
+    var st = WinStat64 { w0 = 0, w1 = 0, w2 = 0, w3 = 0, w4 = 0, w5 = 0, w6 = 0, w7 = 0 }
+    pal_win_stat_into(mut_ptr_of(st) as MutPtr[UInt8], is_fd, dir_or_fd, path, out9, out_err)
+}
+
+@target(os = "windows")
+@mem.no_heap
+pub fn pal_dir_open(path Ptr[UInt8], out_err MutPtr[Int]) Int {
+    let plen = unsafe { strlen(path) as Int }
+    let pat = unsafe { malloc((plen + 4) as USize) }
+    if (pat as Int) == 0 {
+        unsafe { ptr_write(out_err, 12) }
+        return 0
+    }
+    unsafe {
+        if plen > 0 { discard memcpy(pat, path, plen as USize) }
+        ptr_write(ptr_add(pat, plen), 92u8)     // '\\'
+        ptr_write(ptr_add(pat, plen + 1), 42u8) // '*'
+        ptr_write(ptr_add(pat, plen + 2), 0u8)
+    }
+    // Iter layout: +0 handle (8), +8 first (8), +16 WIN32_FIND_DATAA (320) -> 336 bytes
+    let it = unsafe { malloc(336 as USize) as Int }
+    if it == 0 {
+        unsafe {
+            free(pat)
+            ptr_write(out_err, 12)
+        }
+        return 0
+    }
+    let h = unsafe { FindFirstFileA(pat as Ptr[UInt8], (it + 16) as MutPtr[UInt8]) }
+    unsafe { free(pat) }
+    if h == -1 {
+        unsafe {
+            free(it as MutPtr[UInt8])
+            ptr_write(out_err, 2)
+        }
+        return 0
+    }
+    unsafe {
+        ptr_write(it as MutPtr[Int], h)
+        ptr_write((it + 8) as MutPtr[Int], 1)
+        ptr_write(out_err, 0)
+    }
+    it
+}
+
+@target(os = "windows")
+@mem.no_heap
+pub fn pal_dir_open_fd(dir_fd Int, out_err MutPtr[Int]) Int {
+    unsafe { ptr_write(out_err, 40) }
+    0
+}
+
+@target(os = "windows")
+@mem.no_heap
+pub fn pal_dir_next(dh Int) Int {
+    if dh == 0 { return 0 }
+    let h = unsafe { ptr_read(dh as Ptr[Int]) }
+    while true {
+        let first = unsafe { ptr_read((dh + 8) as Ptr[Int]) }
+        if first != 0 {
+            unsafe { ptr_write((dh + 8) as MutPtr[Int], 0) }
+        } else if unsafe { FindNextFileA(h, (dh + 16) as MutPtr[UInt8]) } == 0i32 {
+            return 0
+        }
+        let name_p = dh + 16 + 44 // WIN32_FIND_DATAA.cFileName offset = 44
+        let nlen = unsafe { strlen(name_p as Ptr[UInt8]) as Int }
+        let is_dot = nlen == 1 && unsafe { ptr_read(name_p as Ptr[UInt8]) } == 46u8
+        let is_dotdot = nlen == 2
+            && unsafe { ptr_read(name_p as Ptr[UInt8]) } == 46u8
+            && unsafe { ptr_read((name_p + 1) as Ptr[UInt8]) } == 46u8
+        if !is_dot && !is_dotdot {
+            return unsafe { taut_text_new(name_p, nlen) }
+        }
+    }
+    0
+}
+
+@target(os = "windows")
+@mem.no_heap
+pub fn pal_dir_close(dh Int) {
+    if dh == 0 { return }
+    let h = unsafe { ptr_read(dh as Ptr[Int]) }
+    unsafe {
+        discard FindClose(h)
+        free(dh as MutPtr[UInt8])
+    }
+}

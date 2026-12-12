@@ -10,45 +10,59 @@ import std.mem
 @mem.no_heap
 @ffi.export("taut_sched_enter_blocking_ret")
 pub fn rt_sched_enter_blocking_ret() Int {
-    unsafe { taut_sched_enter_blocking() }
+    rt_sched_enter_blocking()
     0
 }
 
 @mem.no_heap
 @ffi.export("taut_sched_exit_blocking_ret")
 pub fn rt_sched_exit_blocking_ret() Int {
-    unsafe { taut_sched_exit_blocking() }
+    rt_sched_exit_blocking()
     0
 }
 
-@mem.no_heap
 @ffi.export("taut_sched_spawn")
 pub fn rt_sched_spawn(closure_ptr Int) Int {
     if closure_ptr == 0 { return 0 }
-    unsafe { taut_sched_spawn_owned(taut_rc_inc(closure_ptr)) }
+    rt_sched_spawn_owned(unsafe { taut_rc_inc(closure_ptr) })
 }
 
-@mem.no_heap
 @ffi.export("taut_sched_spawn_async")
 pub fn rt_sched_spawn_async(frame_ptr Int) Int {
     if frame_ptr == 0 { return 0 }
-    unsafe { taut_sched_spawn_async_owned(taut_rc_inc(frame_ptr)) }
+    rt_sched_spawn_async_owned(unsafe { taut_rc_inc(frame_ptr) })
 }
 
-@mem.no_heap
 @ffi.export("taut_sched_block_on_pending_async")
 pub fn rt_sched_block_on_pending_async(frame Int) Int {
-    let h = unsafe { taut_sched_spawn_async_owned(frame) }
+    let h = rt_sched_spawn_async_owned(frame)
     if h == 0 {
         unsafe { taut_rc_dec(frame) }
         return 0
     }
-    unsafe { taut_sched_join(h) }
+    rt_sched_join(h)
 }
 
-@mem.no_heap
 @ffi.export("taut_sched_yield")
 pub fn rt_sched_yield() Int {
-    unsafe { taut_sched_preempt_point() }
+    rt_sched_preempt_point()
     0
+}
+
+@ffi.export("__pure_taut_async_block_on")
+pub fn rt_async_block_on(frame Int) Int {
+    if frame == 0 { return 0 }
+    var spin = 0
+    while spin < 8 {
+        if unsafe { taut_async_poll_frame(frame) } != 0 {
+            let res = unsafe { taut_async_take_result(frame) }
+            unsafe { taut_rc_dec(frame) }
+            return res
+        }
+        if unsafe { taut_async_wait_hint(frame) } != 0 {
+            return rt_sched_block_on_pending_async(frame)
+        }
+        spin += 1
+    }
+    rt_sched_block_on_pending_async(frame)
 }

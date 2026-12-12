@@ -3,6 +3,7 @@
 
 import std.text
 import std.text as builder
+import std.mem
 
 /// Parses full RFC 4180 CSV text into `List[List[Text]]` rows.
 pub pure fn csv_parse(src Text) List[List[Text]] {
@@ -69,9 +70,13 @@ pub pure fn csv_parse(src Text) List[List[Text]] {
     rows
 }
 
+@mem.no_cow
 pure fn csv_needs_quotes(field Text) Bool {
+    let n = len(field)
     var i = 0
-    while i < len(field) {
+    while i < n
+        invariant 0 <= i && i <= n
+    {
         let c = byte_at(field, i)
         if c == b',' || c == b'"' || c == b'\n' || c == b'\r' {
             return true
@@ -83,17 +88,23 @@ pure fn csv_needs_quotes(field Text) Bool {
 
 /// Encodes a single CSV row according to RFC 4180 (quoting fields containing `,`, `"`, or newlines).
 pub pure fn csv_encode_row(row List[Text]) Text {
+    let n = len(row)
     var tb = builder.TextBuilder.new()
     var i = 0
-    while i < len(row) {
+    while i < n
+        invariant 0 <= i && i <= n
+    {
         if i > 0 {
             tb.push_byte(44)
         }
         let field = row[i]
         if csv_needs_quotes(field) {
             tb.push_byte(34)
+            let fn_len = len(field)
             var j = 0
-            while j < len(field) {
+            while j < fn_len
+                invariant 0 <= j && j <= fn_len
+            {
                 let c = byte_at(field, j)
                 if c == b'"' {
                     tb.push_byte(34)
@@ -114,9 +125,12 @@ pub pure fn csv_encode_row(row List[Text]) Text {
 
 /// Encodes `List[List[Text]]` rows into RFC 4180 CSV text joined by `\n`.
 pub pure fn csv_encode(rows List[List[Text]]) Text {
+    let n = len(rows)
     var tb = builder.TextBuilder.new()
     var i = 0
-    while i < len(rows) {
+    while i < n
+        invariant 0 <= i && i <= n
+    {
         if i > 0 {
             tb.push_byte(10)
         }

@@ -333,7 +333,7 @@ pub fn emit_kir_from_mir(
     let mut data_blobs: Vec<(String, Vec<u8>)> = Vec::new();
     let mut str_blob_cache: BTreeMap<String, String> = BTreeMap::new();
     let mut enum_tag_blob_cache: BTreeMap<i64, String> = BTreeMap::new();
-    let mut body_out = String::new();
+    let mut body_out = String::with_capacity(mir.functions.len().saturating_mul(2048));
     let mut emitted_fns = Vec::new();
     let mut nsw_ops = 0usize;
     let mut ovf_ops = 0usize;
@@ -2014,18 +2014,22 @@ pub fn emit_kir_from_mir(
             uses_taut_rt,
             first_bb_is_targeted,
         )?;
-        let cleaned_fn = eliminate_kir_freezes(&body_out[fn_start_pos..]);
-        body_out.truncate(fn_start_pos);
-        body_out.push_str(&cleaned_fn);
+        if body_out[fn_start_pos..].contains(" = freeze.") {
+            let cleaned_fn = eliminate_kir_freezes(&body_out[fn_start_pos..]);
+            body_out.truncate(fn_start_pos);
+            body_out.push_str(&cleaned_fn);
+        }
         emitted_fns.push(sig.kir_name);
     }
 
     // Emit all referenced `cc(fast)` merged KIR runtime microkernels, pure-KIR recursive
-    // record drop helpers, and flat `List[Enum]` data tables BEFORE assembling module header.
+    // record drop/freeze helpers, on-demand pure-KIR runtime bridge shims (Wave 6C De-C),
+    // and flat `List[Enum]` data tables BEFORE assembling module header.
     flat_enums.emit_data_blobs(&mut data_blobs);
     record_drop_graph.emit_needed_helpers(&needed_rec_drop_helpers, &mut extern_decls, &mut body_out);
     record_drop_graph.emit_needed_freeze_helpers(&needed_rec_freeze_helpers, &mut extern_decls, &mut body_out);
     microkernels.emit_definitions(&mut extern_decls, &mut body_out);
+    super::kir_bridge::emit_needed_kir_bridge_helpers(&mut extern_decls, &mut body_out);
 
     let mut kir_text = String::with_capacity(body_out.len() + 256);
     let _ = writeln!(kir_text, "module \"{}\"", opts.module_name);

@@ -3,7 +3,7 @@ use crate::node_id::{NodeId, NodeProvenance};
 use crate::parser::{parse_expr_str, parse_match_arms_str, parse_type_str, parse_with_file_id};
 use crate::span::Span;
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 static HYGIENE_COUNTER: AtomicUsize = AtomicUsize::new(1);
@@ -52,10 +52,10 @@ impl From<String> for Flow {
 }
 
 pub struct ComptimeContext {
-    pub fns: BTreeMap<String, FnDecl>,
+    pub fns: BTreeMap<String, Arc<FnDecl>>,
     pub macros: BTreeMap<String, MacroDecl>,
-    pub records: BTreeMap<String, RecordDecl>,
-    pub enums: BTreeMap<String, EnumDecl>,
+    pub records: BTreeMap<String, Arc<RecordDecl>>,
+    pub enums: BTreeMap<String, Arc<EnumDecl>>,
     pub bitfields: BTreeMap<String, BitfieldDecl>,
     pub unions: BTreeMap<String, UnionDecl>,
     pub aliases: BTreeMap<String, TypeAliasDecl>,
@@ -63,17 +63,16 @@ pub struct ComptimeContext {
     /// `(target_type_name, interface_name)` pairs from `impl` & `@derive`
     pub impls: BTreeSet<(String, String)>,
     /// User-defined `@derive_impl(TraitName)` compile-time generators (ADR-0005).
-    pub derive_impls: BTreeMap<String, FnDecl>,
+    pub derive_impls: BTreeMap<String, Arc<FnDecl>>,
     /// User-defined `@comptime.check` static verifier hooks executed after macro/derive expansion.
-    pub comptime_checks: Vec<FnDecl>,
+    pub comptime_checks: Vec<Arc<FnDecl>>,
     /// Declared attributes (`pub attr ...`) indexed by canonical and short name.
     pub attr_decls: BTreeMap<String, AttrDecl>,
     pub build_config: BTreeMap<String, String>,
-    pub all_fns_ordered: Vec<FnDecl>,
-    pub all_methods_ordered: Vec<(String, FnDecl)>,
-    pub all_records_ordered: Vec<RecordDecl>,
-    pub all_enums_ordered: Vec<EnumDecl>,
-    pub all_impls_ordered: Vec<ImplDecl>,
+    pub all_fns_ordered: Vec<Arc<FnDecl>>,
+    pub all_records_ordered: Vec<Arc<RecordDecl>>,
+    pub all_enums_ordered: Vec<Arc<EnumDecl>>,
+    pub all_impls_ordered: Vec<(String, Arc<ImplDecl>)>,
     pub layout: crate::layout::LayoutEngine,
     /// Temporary provenance sink for macro / comptime / derive expansions collected during Pass 2.
     pub(super) expansion_prov: Mutex<(u32, BTreeMap<NodeId, NodeProvenance>)>,
@@ -97,7 +96,6 @@ impl ComptimeContext {
             attr_decls: BTreeMap::new(),
             build_config: prog.build_config.clone(),
             all_fns_ordered: Vec::new(),
-            all_methods_ordered: Vec::new(),
             all_records_ordered: Vec::new(),
             all_enums_ordered: Vec::new(),
             all_impls_ordered: Vec::new(),
@@ -120,19 +118,20 @@ impl ComptimeContext {
         for item in items {
             match item {
                 Item::Fn(f) => {
+                    let f_arc = Arc::new(f.clone());
                     for attr in &f.attrs {
                         if attr.name == "derive_impl" {
                             for arg in &attr.args {
                                 if let ExprKind::Ident(dname) = &arg.value.kind {
-                                    self.derive_impls.insert(dname.clone(), f.clone());
+                                    self.derive_impls.insert(dname.clone(), Arc::clone(&f_arc));
                                 }
                             }
                         } else if attr.name == "comptime.check" {
-                            self.comptime_checks.push(f.clone());
+                            self.comptime_checks.push(Arc::clone(&f_arc));
                         }
                     }
-                    self.fns.insert(f.name.clone(), f.clone());
-                    self.all_fns_ordered.push(f.clone());
+                    self.fns.insert(f.name.clone(), Arc::clone(&f_arc));
+                    self.all_fns_ordered.push(f_arc);
                 }
                 Item::AttrDecl(a) => {
                     self.attr_decls.insert(a.canonical().to_string(), a.clone());
@@ -153,12 +152,14 @@ impl ComptimeContext {
                             }
                         }
                     }
-                    self.records.insert(r.name.clone(), r.clone());
-                    self.all_records_ordered.push(r.clone());
+                    let r_arc = Arc::new(r.clone());
+                    self.records.insert(r.name.clone(), Arc::clone(&r_arc));
+                    self.all_records_ordered.push(r_arc);
                 }
                 Item::Enum(e) => {
-                    self.enums.insert(e.name.clone(), e.clone());
-                    self.all_enums_ordered.push(e.clone());
+                    let e_arc = Arc::new(e.clone());
+                    self.enums.insert(e.name.clone(), Arc::clone(&e_arc));
+                    self.all_enums_ordered.push(e_arc);
                 }
                 Item::Bitfield(b) => {
                     self.bitfields.insert(b.name.clone(), b.clone());
@@ -183,10 +184,7 @@ impl ComptimeContext {
                             self.impls.insert((base.to_string(), iname));
                         }
                     }
-                    for m in &imp.methods {
-                        self.all_methods_ordered.push((tname.clone(), m.clone()));
-                    }
-                    self.all_impls_ordered.push(imp.clone());
+                    self.all_impls_ordered.push((tname, Arc::new(imp.clone())));
                 }
                 _ => {}
             }
@@ -195,32 +193,32 @@ impl ComptimeContext {
 
     pub fn lookup_enum(&self, name: &str) -> Option<&EnumDecl> {
         if let Some(e) = self.enums.get(name) {
-            return Some(e);
+            return Some(e.as_ref());
         }
         let leaf = name.rsplit('.').next().unwrap_or(name);
         if let Some(e) = self.enums.get(leaf) {
-            return Some(e);
+            return Some(e.as_ref());
         }
         let suffix = format!("__{}", leaf);
         self.enums
             .iter()
             .find(|(k, _)| k.ends_with(&suffix))
-            .map(|(_, e)| e)
+            .map(|(_, e)| e.as_ref())
     }
 
     pub fn lookup_record(&self, name: &str) -> Option<&RecordDecl> {
         if let Some(r) = self.records.get(name) {
-            return Some(r);
+            return Some(r.as_ref());
         }
         let leaf = name.rsplit('.').next().unwrap_or(name);
         if let Some(r) = self.records.get(leaf) {
-            return Some(r);
+            return Some(r.as_ref());
         }
         let suffix = format!("__{}", leaf);
         self.records
             .iter()
             .find(|(k, _)| k.ends_with(&suffix))
-            .map(|(_, r)| r)
+            .map(|(_, r)| r.as_ref())
     }
 
     pub fn enum_variant_discriminant(&self, ed: &EnumDecl, variant_name: &str) -> Option<i64> {
@@ -249,10 +247,7 @@ impl ComptimeContext {
             .next()
             .unwrap_or(type_name);
         let suffix = format!("__{}", leaf);
-        for (tname, m) in &self.all_methods_ordered {
-            if m.name != method_name {
-                continue;
-            }
+        for (tname, imp) in &self.all_impls_ordered {
             let tbase = tname.split('[').next().unwrap_or(tname);
             let tleaf = tbase.rsplit('.').next().unwrap_or(tbase);
             let matched_ty = tbase == type_name
@@ -262,9 +257,14 @@ impl ComptimeContext {
             if !matched_ty {
                 continue;
             }
-            let has_self = m.params.first().is_some_and(|p| p.name == "self");
-            if has_self == expects_self {
-                return Some(m);
+            for m in &imp.methods {
+                if m.name != method_name {
+                    continue;
+                }
+                let has_self = m.params.first().is_some_and(|p| p.name == "self");
+                if has_self == expects_self {
+                    return Some(m);
+                }
             }
         }
         None
@@ -736,8 +736,10 @@ impl ComptimeContext {
             .iter()
             .map(|f| self.fn_info_val_ext(f, None, None))
             .collect();
-        for (owner, m) in &self.all_methods_ordered {
-            out.push(self.fn_info_val_ext(m, Some(owner), None));
+        for (owner, imp) in &self.all_impls_ordered {
+            for m in &imp.methods {
+                out.push(self.fn_info_val_ext(m, Some(owner), None));
+            }
         }
         out
     }
@@ -794,15 +796,15 @@ impl ComptimeContext {
     pub(super) fn impls_with_attr_of_program(&self, target_attr: &str) -> Vec<CtVal> {
         self.all_impls_ordered
             .iter()
-            .filter(|imp| imp.attrs.iter().any(|a| a.name == target_attr))
-            .map(|imp| self.impl_info_val(imp))
+            .filter(|(_, imp)| imp.attrs.iter().any(|a| a.name == target_attr))
+            .map(|(_, imp)| self.impl_info_val(imp))
             .collect()
     }
 
     pub(super) fn all_impls_of_program(&self) -> Vec<CtVal> {
         self.all_impls_ordered
             .iter()
-            .map(|imp| self.impl_info_val(imp))
+            .map(|(_, imp)| self.impl_info_val(imp))
             .collect()
     }
 
@@ -830,12 +832,16 @@ impl ComptimeContext {
                 .collect();
         }
         if let Some((owner, mname)) = name.split_once('.') {
-            for (o, m) in &self.all_methods_ordered {
-                if o == owner && m.name == mname {
-                    return collect_direct_callees(&m.body)
-                        .into_iter()
-                        .map(CtVal::Text)
-                        .collect();
+            for (o, imp) in &self.all_impls_ordered {
+                if o == owner {
+                    for m in &imp.methods {
+                        if m.name == mname {
+                            return collect_direct_callees(&m.body)
+                                .into_iter()
+                                .map(CtVal::Text)
+                                .collect();
+                        }
+                    }
                 }
             }
         }
@@ -951,10 +957,12 @@ impl ComptimeContext {
                 }
             }
         }
-        for (owner, m) in &self.all_methods_ordered {
-            for attr in &m.attrs {
-                if attr.name == target_attr {
-                    out.push(self.fn_info_val_ext(m, Some(owner), Some(attr)));
+        for (owner, imp) in &self.all_impls_ordered {
+            for m in &imp.methods {
+                for attr in &m.attrs {
+                    if attr.name == target_attr {
+                        out.push(self.fn_info_val_ext(m, Some(owner), Some(attr)));
+                    }
                 }
             }
         }

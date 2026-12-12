@@ -696,7 +696,9 @@ pub(crate) fn emit_call_or_method(ctx: &mut CallEmitCtx<'_>, inst: &MirInst) -> 
                             let _ = writeln!(body_out, "    {} = uitofp.f64 {}", reg_name(*dst), ac);
                             emitted_tys.insert(*dst, KirScalar::F64);
                         } else if callee == "float_to_uint" && args.len() == 1 {
-                            emit_ext_call(&mut body_out, &mut next_tmp, &mut used_bcast, &mut extern_decls, &mut emitted_tys, *dst, "kova_taut_f64_to_u64", &[KirScalar::F64], KirRet::Scalar(KirScalar::I64), args);
+                            let ac = coerce_reg(&mut body_out, &mut next_tmp, &mut used_bcast, reg_name(args[0]), emitted_tys.get(&args[0]).copied().unwrap_or(KirScalar::F64), KirScalar::F64);
+                            let _ = writeln!(body_out, "    {} = fptoui.i64 {}", reg_name(*dst), ac);
+                            emitted_tys.insert(*dst, KirScalar::I64);
                         } else if matches!(callee.as_str(), "__mir_to_f16" | "__mir_to_bf16") && args.len() == 1 {
                             let arg_ty = emitted_tys.get(&args[0]).copied().unwrap_or(KirScalar::F64);
                             let fp = if arg_ty == KirScalar::F64 {

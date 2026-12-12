@@ -1,0 +1,173 @@
+// packages/taut-bindgen/cli.taut
+// Pure-Taut Multi-Language Binding Generator CLI & Target Dispatcher:
+// Supports `--lang c|python|rust|ts|go|swift|kotlin|all` + deterministic `GeneratedArtifact` output.
+
+import std.text
+import std.os.args
+
+/// Supported output language targets (matching & preparing retirement of Rust `crates/taut-polyglot`).
+pub enum TargetLang {
+    LangC
+    LangPython
+    LangRust
+    LangTypeScript
+    LangGo
+    LangSwift
+    LangKotlin
+    LangAll
+}
+
+/// Single deterministic generated file artifact emitted by `taut-bindgen`.
+pub record GeneratedArtifact {
+    lang     Text
+    filename Text
+    content  Text
+}
+
+/// Structured result returned by `BindgenCli.run_args`.
+pub record BindgenCliResult {
+    ok        Bool
+    exit_code Int
+    artifacts List[GeneratedArtifact]
+    message   Text
+    where exit_code >= 0 && ok == (exit_code == 0)
+}
+
+/// Pure OOP CLI controller for `packages/taut-bindgen`.
+pub record BindgenCli {
+    default_lang TargetLang
+}
+
+impl TargetLang {
+    pub pure fn parse(raw Text) Result[TargetLang, Text] {
+        let s = raw.trim().to_ascii_lower()
+        if s == "c" || s == "c99" || s == "h" {
+            return Ok(TargetLang.LangC)
+        }
+        if s == "python" || s == "py" || s == "ctypes" {
+            return Ok(TargetLang.LangPython)
+        }
+        if s == "rust" || s == "rs" {
+            return Ok(TargetLang.LangRust)
+        }
+        if s == "ts" || s == "typescript" || s == "dts" {
+            return Ok(TargetLang.LangTypeScript)
+        }
+        if s == "go" || s == "cgo" {
+            return Ok(TargetLang.LangGo)
+        }
+        if s == "swift" {
+            return Ok(TargetLang.LangSwift)
+        }
+        if s == "kotlin" || s == "kt" || s == "jna" {
+            return Ok(TargetLang.LangKotlin)
+        }
+        if s == "all" {
+            return Ok(TargetLang.LangAll)
+        }
+        Err("unknown --lang target `" ++ raw ++ "` (expected: c|python|rust|ts|go|swift|kotlin|all)")
+    }
+
+    pub pure fn expected_artifact_count(self) Int
+        ensures result == 1 || result == 7
+    {
+        match self {
+            TargetLang.LangAll => 7
+            _ => 1
+        }
+    }
+}
+
+impl GeneratedArtifact {
+    pub pure fn new(lang Text, filename Text, content Text) GeneratedArtifact {
+        GeneratedArtifact { lang, filename, content }
+    }
+}
+
+/// Emits one or all 7 target language binding artifacts for `mod`.
+pub pure fn emit_artifacts_for_lang(mod AbiModule, lang TargetLang) List[GeneratedArtifact]
+    ensures len(result) >= 1
+{
+    let stem = lower_pkg_ident(mod.name)
+    let pascal = to_pascal_case(mod.name)
+    match lang {
+        TargetLang.LangC => [GeneratedArtifact.new("c", stem ++ ".h", mod.emit_c())]
+        TargetLang.LangPython => [GeneratedArtifact.new("python", stem ++ ".py", mod.emit_python())]
+        TargetLang.LangRust => [GeneratedArtifact.new("rust", stem ++ ".rs", mod.emit_rust())]
+        TargetLang.LangTypeScript => [GeneratedArtifact.new("ts", stem ++ ".d.ts", mod.emit_typescript())]
+        TargetLang.LangGo => [GeneratedArtifact.new("go", stem ++ ".go", mod.emit_go())]
+        TargetLang.LangSwift => [GeneratedArtifact.new("swift", pascal ++ ".swift", mod.emit_swift())]
+        TargetLang.LangKotlin => [GeneratedArtifact.new("kotlin", pascal ++ ".kt", mod.emit_kotlin())]
+        TargetLang.LangAll => [
+            GeneratedArtifact.new("c", stem ++ ".h", mod.emit_c()),
+            GeneratedArtifact.new("python", stem ++ ".py", mod.emit_python()),
+            GeneratedArtifact.new("rust", stem ++ ".rs", mod.emit_rust()),
+            GeneratedArtifact.new("ts", stem ++ ".d.ts", mod.emit_typescript()),
+            GeneratedArtifact.new("go", stem ++ ".go", mod.emit_go()),
+            GeneratedArtifact.new("swift", pascal ++ ".swift", mod.emit_swift()),
+            GeneratedArtifact.new("kotlin", pascal ++ ".kt", mod.emit_kotlin()),
+        ]
+    }
+}
+
+impl BindgenCli {
+    pub pure fn new() BindgenCli {
+        BindgenCli { default_lang = TargetLang.LangAll }
+    }
+
+    pub pure fn usage() Text {
+        "taut-bindgen — Pure-Taut Multi-Language C-ABI Binding Generator\n"
+            ++ "USAGE:\n"
+            ++ "  taut-bindgen --lang <c|python|rust|ts|go|swift|kotlin|all> [--help]\n"
+    }
+
+    /// Executes CLI argument parsing + JSON ABI loading + target code emission purely (zero I/O).
+    pub pure fn run_args(self, argv List[Text], raw_json Text) BindgenCliResult {
+        let parsed = args.parse_args(argv, ["lang", "l", "out", "o"])
+        let empty List[GeneratedArtifact] = []
+        if parsed.has_flag("help") || parsed.has_flag("h") {
+            return BindgenCliResult {
+                ok = true,
+                exit_code = 0,
+                artifacts = empty,
+                message = BindgenCli.usage(),
+            }
+        }
+        let raw_lang = match parsed.get_opt("lang") {
+            Some(v) => v
+            None => match parsed.get_opt("l") {
+                Some(v2) => v2
+                None => "all"
+            }
+        }
+        let target = match TargetLang.parse(raw_lang) {
+            Ok(t) => t
+            Err(e) => {
+                return BindgenCliResult {
+                    ok = false,
+                    exit_code = 2,
+                    artifacts = empty,
+                    message = e,
+                }
+            }
+        }
+        let mod = match AbiModule.from_json(raw_json) {
+            Ok(m) => m
+            Err(e) => {
+                return BindgenCliResult {
+                    ok = false,
+                    exit_code = 1,
+                    artifacts = empty,
+                    message = e,
+                }
+            }
+        }
+        let out = emit_artifacts_for_lang(mod, target)
+        BindgenCliResult {
+            ok = true,
+            exit_code = 0,
+            artifacts = out,
+            message = "generated " ++ len(out).to_text() ++ " binding artifact(s) for " ++ mod.name,
+        }
+    }
+}

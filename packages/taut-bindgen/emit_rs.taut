@@ -4,24 +4,12 @@
 
 import std.text
 
-/// Maps an `AbiType` to its canonical Rust FFI type spelling.
+/// Maps an `AbiType` to its canonical Rust FFI type spelling via single-source `ABI_SCALAR_TABLE`.
 pub pure fn rust_ffi_type_name(ty AbiType) Text {
     match ty {
-        AbiType.Void => "()"
-        AbiType.Bool => "bool"
-        AbiType.I8 => "i8"
-        AbiType.U8 => "u8"
-        AbiType.I16 => "i16"
-        AbiType.U16 => "u16"
-        AbiType.I32 => "i32"
-        AbiType.U32 => "u32"
-        AbiType.I64 => "i64"
-        AbiType.U64 => "u64"
-        AbiType.F32 => "f32"
-        AbiType.F64 => "f64"
-        AbiType.CStr => "*const c_char"
-        AbiType.Ptr => "*const c_void"
-        AbiType.MutPtr => "*mut c_void"
+        comptime for row in ABI_SCALAR_TABLE {
+            AbiType.unquote_ident(row.0) => unquote(row.3)
+        }
         AbiType.Struct(sname) => sname
     }
 }

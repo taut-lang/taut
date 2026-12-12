@@ -1,0 +1,812 @@
+// packages/taut-evolve/plan.taut
+// Multi-Version Migration Chain Composition (`v1 -> v2 -> v3`), Structured Schema Diffs,
+// 3-Phase Expand-Backfill-Contract SQL Planner, Tamper-Evident SHA-256 Evolution Ledger,
+// and Machine-Readable RFC-8259 JSON Audit Reports (`std.encoding.json`).
+
+import std.text
+import std.encoding.json
+import std.crypto
+
+/// Granular field-level schema difference category.
+pub enum FieldDiffKind {
+    FieldAdded
+    FieldRemoved
+    FieldTypeWidened
+    FieldTypeChanged
+    FieldRequirementChanged
+    FieldTagReassigned
+}
+
+/// Single field difference between two schema versions.
+pub record FieldDiff {
+    kind     FieldDiffKind
+    tag      Int
+    name     Text
+    old_type Text
+    new_type Text
+    detail   Text
+}
+
+/// Structured diff between `prev` and `next` schemas.
+pub record SchemaDiff {
+    entity_name  Text
+    from_version Int
+    to_version   Int
+    diffs        List[FieldDiff]
+}
+
+/// Audit result for a single hop (`from_version -> to_version`) inside a multi-version chain.
+pub record ChainStepReport {
+    from_version Int
+    to_version   Int
+    report       CompatReport
+    diff         SchemaDiff
+}
+
+/// Multi-version schema evolution chain (`v1 -> v2 -> ... -> vk`).
+pub record MigrationChain {
+    entity_name Text
+    mode        CompatMode
+    versions    List[SchemaVersion]
+}
+
+/// Full transitive audit result across all consecutive hops plus end-to-end (`v1 -> vk`).
+pub record ChainAuditReport {
+    entity_name      Text
+    mode             CompatMode
+    version_count    Int
+    hop_count        Int
+    safe_to_release  Bool
+    total_violations Int
+    steps            List[ChainStepReport]
+    end_to_end       CompatReport
+    where version_count >= 0 && hop_count >= 0 && total_violations >= 0
+}
+
+/// Verified 3-phase Expand-Backfill-Contract SQL migration plan.
+pub record MigrationPlan {
+    entity_name     Text
+    from_version    Int
+    to_version      Int
+    mode            CompatMode
+    safe_to_release Bool
+    expand_ops      Int
+    backfill_ops    Int
+    contract_ops    Int
+    sql_script      Text
+    where expand_ops >= 0 && backfill_ops >= 0 && contract_ops >= 0
+}
+
+/// Single tamper-evident SHA-256 hash-chained evolution deployment receipt.
+pub record EvolutionLockEntry {
+    seq              Int
+    entity_name      Text
+    from_version     Int
+    to_version       Int
+    safe_to_release  Bool
+    violation_count  Int
+    prev_entry_sha256 Text
+    entry_sha256     Text
+    where seq >= 1 && violation_count >= 0
+}
+
+/// Append-only SHA-256 hash-chained evolution ledger.
+pub record EvolutionLedger {
+    entries List[EvolutionLockEntry]
+}
+
+// =========================================================================
+// 1. Formally Verified Multi-Version Chain & Transitivity Theorems (L0/Z3)
+// =========================================================================
+
+/// Proves 3-version multi-hop type widening transitivity (`v1 -> v2 -> v3` implies `v1 -> v3`).
+pub ghost pure fn theorem_chain_3step_widening_transitive(t1 Int, t2 Int, t3 Int) Bool
+requires 0 <= t1 && t1 <= 9
+requires 0 <= t2 && t2 <= 9
+requires 0 <= t3 && t3 <= 9
+requires field_type_can_widen_code(t1, t2) && field_type_can_widen_code(t2, t3)
+ensures result
+{
+    field_type_can_widen_code(t1, t3)
+}
+
+/// Proves a 2-hop `Full`-compatible chain (`v1 <-> v2 <-> v3`) preserves exact tag & type end-to-end.
+pub ghost pure fn theorem_chain_full_2hop_preserves_identity(
+    tag1 Int,
+    tag2 Int,
+    tag3 Int,
+    ty1 Int,
+    ty2 Int,
+    ty3 Int,
+    req1 Bool,
+    req2 Bool,
+    req3 Bool,
+    def1 Bool,
+    def2 Bool,
+    def3 Bool
+) Bool
+requires 0 <= ty1 && ty1 <= 9
+requires 0 <= ty2 && ty2 <= 9
+requires 0 <= ty3 && ty3 <= 9
+requires field_pair_compat_code(tag1, tag2, ty1, ty2, req1, req2, def1, def2, 2)
+requires field_pair_compat_code(tag2, tag3, ty2, ty3, req2, req3, def2, def3, 2)
+ensures result
+{
+    tag1 == tag3 && ty1 == ty3 && tag1 >= 1
+}
+
+/// Proves chain hop count consistency: `n >= 2` versions produce exactly `n - 1 >= 1` hops.
+pub pure fn chain_hop_count(n_versions Int) Int
+    requires n_versions >= 0
+    ensures result >= 0
+    ensures (n_versions >= 2) => (result == n_versions - 1 && result >= 1)
+    ensures (n_versions < 2) => (result == 0)
+{
+    if n_versions >= 2 { n_versions - 1 } else { 0 }
+}
+
+// =========================================================================
+// 2. Helper Spellings & SQL Type Mapping
+// =========================================================================
+
+impl ViolationKind {
+    pub pure fn name(self) Text {
+        match self {
+            InvalidTag => "InvalidTag"
+            DuplicateTag => "DuplicateTag"
+            DuplicateName => "DuplicateName"
+            VersionRegression => "VersionRegression"
+            TagIdentityChanged => "TagIdentityChanged"
+            ReservedTagReused => "ReservedTagReused"
+            RequiredAddedWithoutDefault => "RequiredAddedWithoutDefault"
+            RequiredRemoved => "RequiredRemoved"
+            RequiredRelaxed => "RequiredRelaxed"
+            IllegalTypeNarrowing => "IllegalTypeNarrowing"
+            IncompatibleTypeChange => "IncompatibleTypeChange"
+        }
+    }
+}
+
+impl FieldDiffKind {
+    pub pure fn name(self) Text {
+        match self {
+            FieldAdded => "FieldAdded"
+            FieldRemoved => "FieldRemoved"
+            FieldTypeWidened => "FieldTypeWidened"
+            FieldTypeChanged => "FieldTypeChanged"
+            FieldRequirementChanged => "FieldRequirementChanged"
+            FieldTagReassigned => "FieldTagReassigned"
+        }
+    }
+}
+
+pure fn field_type_sql(ft FieldType) Text {
+    match ft {
+        FTBool => "INTEGER"
+        FTInt32 => "INTEGER"
+        FTInt64 => "BIGINT"
+        FTUInt32 => "INTEGER"
+        FTUInt64 => "BIGINT"
+        FTFloat32 => "REAL"
+        FTFloat64 => "DOUBLE PRECISION"
+        FTText => "TEXT"
+        FTBytes => "BLOB"
+        FTMessage(_) => "TEXT"
+    }
+}
+
+pure fn sql_table_ident(name Text) Text {
+    name.trim().to_ascii_lower()
+}
+
+// =========================================================================
+// 3. SchemaDiff & Expand-Backfill-Contract SQL Migration Planner
+// =========================================================================
+
+impl FieldDiff {
+    pub pure fn to_json(self) json.JsonValue {
+        json.JsonValue.object()
+        .set("kind", json.JStr(self.kind.name()))
+        .set("tag", json.JInt(self.tag))
+        .set("name", json.JStr(self.name))
+        .set("old_type", json.JStr(self.old_type))
+        .set("new_type", json.JStr(self.new_type))
+        .set("detail", json.JStr(self.detail))
+    }
+}
+
+impl SchemaDiff {
+    pub pure fn compute(prev SchemaVersion, next SchemaVersion) SchemaDiff {
+        var out List[FieldDiff] = []
+        let n_old = len(prev.fields)
+        var i = 0
+        while i < n_old
+            invariant 0 <= i && i <= n_old
+        {
+            let old_f = prev.fields[i]
+            match next.find_by_tag(old_f.tag) {
+                Some(new_f) => {
+                    if old_f.name != new_f.name {
+                        out.push(FieldDiff {
+                                kind = FieldTagReassigned,
+                                tag = old_f.tag,
+                                name = new_f.name,
+                                old_type = old_f.field_type.name(),
+                                new_type = new_f.field_type.name(),
+                                detail = "tag #" ++ old_f.tag.to_text() ++ " renamed `" ++ old_f.name ++ "` -> `" ++ new_f.name ++ "`",
+                        })
+                    } else if !old_f.field_type.equals(new_f.field_type) {
+                        let dk = if old_f.field_type.can_widen_to(new_f.field_type) {
+                            FieldTypeWidened
+                        } else {
+                            FieldTypeChanged
+                        }
+                        out.push(FieldDiff {
+                                kind = dk,
+                                tag = old_f.tag,
+                                name = old_f.name,
+                                old_type = old_f.field_type.name(),
+                                new_type = new_f.field_type.name(),
+                                detail = old_f.field_type.name() ++ " -> " ++ new_f.field_type.name(),
+                        })
+                    }
+                    if old_f.name == new_f.name
+                        && (old_f.required != new_f.required || old_f.has_default != new_f.has_default) {
+                        out.push(FieldDiff {
+                                kind = FieldRequirementChanged,
+                                tag = old_f.tag,
+                                name = old_f.name,
+                                old_type = old_f.field_type.name(),
+                                new_type = new_f.field_type.name(),
+                                detail = "requirement/default metadata changed",
+                        })
+                    }
+                }
+                None => {
+                    out.push(FieldDiff {
+                            kind = FieldRemoved,
+                            tag = old_f.tag,
+                            name = old_f.name,
+                            old_type = old_f.field_type.name(),
+                            new_type = "",
+                            detail = "removed field `" ++ old_f.name ++ "`",
+                    })
+                }
+            }
+            i += 1
+        }
+
+        let n_new = len(next.fields)
+        var k = 0
+        while k < n_new
+            invariant 0 <= k && k <= n_new
+        {
+            let new_f = next.fields[k]
+            match prev.find_by_tag(new_f.tag) {
+                Some(_) => {}
+                None => {
+                    out.push(FieldDiff {
+                            kind = FieldAdded,
+                            tag = new_f.tag,
+                            name = new_f.name,
+                            old_type = "",
+                            new_type = new_f.field_type.name(),
+                            detail = "added field `" ++ new_f.name ++ "` (" ++ new_f.field_type.name() ++ ")",
+                    })
+                }
+            }
+            k += 1
+        }
+
+        SchemaDiff {
+            entity_name = next.name,
+            from_version = prev.version,
+            to_version = next.version,
+            diffs = out,
+        }
+    }
+
+    pub pure fn change_count(self) Int
+        ensures result >= 0 && result == len(self.diffs)
+    {
+        len(self.diffs)
+    }
+
+    pub pure fn to_json(self) json.JsonValue {
+        var arr List[json.JsonValue] = []
+        let n = len(self.diffs)
+        var i = 0
+        while i < n
+            invariant 0 <= i && i <= n
+        {
+            arr.push(self.diffs[i].to_json())
+            i += 1
+        }
+        json.JsonValue.object()
+        .set("entity", json.JStr(self.entity_name))
+        .set("from_version", json.JInt(self.from_version))
+        .set("to_version", json.JInt(self.to_version))
+        .set("change_count", json.JInt(len(self.diffs)))
+        .set("changes", json.JArr(arr))
+    }
+
+    pub pure fn to_json_string(self) Text {
+        self.to_json().stringify()
+    }
+}
+
+impl CompatViolation {
+    pub pure fn to_json(self) json.JsonValue {
+        json.JsonValue.object()
+        .set("kind", json.JStr(self.kind.name()))
+        .set("tag", json.JInt(self.tag))
+        .set("field_name", json.JStr(self.field_name))
+        .set("detail", json.JStr(self.detail))
+    }
+}
+
+impl CompatReport {
+    pub pure fn to_json(self) json.JsonValue {
+        var arr List[json.JsonValue] = []
+        let n = len(self.violations)
+        var i = 0
+        while i < n
+            invariant 0 <= i && i <= n
+        {
+            arr.push(self.violations[i].to_json())
+            i += 1
+        }
+        json.JsonValue.object()
+        .set("compatible", json.JBool(self.compatible))
+        .set("mode", json.JStr(self.mode.name()))
+        .set("from_version", json.JInt(self.from_version))
+        .set("to_version", json.JInt(self.to_version))
+        .set("violation_count", json.JInt(len(self.violations)))
+        .set("violations", json.JArr(arr))
+    }
+
+    pub pure fn to_json_string(self) Text {
+        self.to_json().stringify()
+    }
+}
+
+impl MigrationChain {
+    pub pure fn new(entity_name Text, mode CompatMode) MigrationChain
+        ensures len(result.versions) == 0
+    {
+        let empty List[SchemaVersion] = []
+        MigrationChain { entity_name, mode, versions = empty }
+    }
+
+    pub pure fn with_version(self, schema SchemaVersion) MigrationChain
+        ensures len(result.versions) == len(self.versions) + 1
+    {
+        var next = self.versions
+        next.push(schema)
+        MigrationChain { ..self, versions = next }
+    }
+
+    /// Audits every consecutive hop (`v_i -> v_{i+1}`) and end-to-end (`v_1 -> v_k`).
+    pub pure fn audit(self) ChainAuditReport {
+        let nv = len(self.versions)
+        var steps List[ChainStepReport] = []
+        var total_viols = 0
+        var all_ok = nv >= 2
+
+        if nv >= 2 {
+            var i = 0
+            while i + 1 < nv
+                invariant 0 <= i && i < nv
+                invariant total_viols >= 0
+            {
+                let cur = self.versions[i]
+                let nxt = self.versions[i + 1]
+                let rep = cur.check_compat(nxt, self.mode)
+                let diff = SchemaDiff.compute(cur, nxt)
+                if !rep.is_compatible() {
+                    all_ok = false
+                }
+                let vc = len(rep.violations)
+                total_viols += vc
+                steps.push(ChainStepReport {
+                        from_version = cur.version,
+                        to_version = nxt.version,
+                        report = rep,
+                        diff,
+                })
+                i += 1
+            }
+            let first = self.versions[0]
+            let last = self.versions[nv - 1]
+            let e2e = first.check_compat(last, self.mode)
+            if !e2e.is_compatible() {
+                all_ok = false
+            }
+            return ChainAuditReport {
+                entity_name = self.entity_name,
+                mode = self.mode,
+                version_count = nv,
+                hop_count = chain_hop_count(nv),
+                safe_to_release = all_ok,
+                total_violations = total_viols,
+                steps,
+                end_to_end = e2e,
+            }
+        }
+
+        let empty_v List[CompatViolation] = [
+            CompatViolation.new(
+                VersionRegression,
+                0,
+                self.entity_name,
+                "migration chain requires at least 2 schema versions"
+            )
+        ]
+        let empty_rep = CompatReport.from_violations(self.mode, 0, 0, empty_v)
+        ChainAuditReport {
+            entity_name = self.entity_name,
+            mode = self.mode,
+            version_count = nv,
+            hop_count = 0,
+            safe_to_release = false,
+            total_violations = 1,
+            steps,
+            end_to_end = empty_rep,
+        }
+    }
+}
+
+impl ChainAuditReport {
+    pub pure fn to_json(self) json.JsonValue {
+        var step_arr List[json.JsonValue] = []
+        let n = len(self.steps)
+        var i = 0
+        while i < n
+            invariant 0 <= i && i <= n
+        {
+            let st = self.steps[i]
+            let obj = json.JsonValue.object()
+            .set("from_version", json.JInt(st.from_version))
+            .set("to_version", json.JInt(st.to_version))
+            .set("report", st.report.to_json())
+            .set("diff", st.diff.to_json())
+            step_arr.push(obj)
+            i += 1
+        }
+        json.JsonValue.object()
+        .set("entity", json.JStr(self.entity_name))
+        .set("mode", json.JStr(self.mode.name()))
+        .set("version_count", json.JInt(self.version_count))
+        .set("hop_count", json.JInt(self.hop_count))
+        .set("safe_to_release", json.JBool(self.safe_to_release))
+        .set("total_violations", json.JInt(self.total_violations))
+        .set("steps", json.JArr(step_arr))
+        .set("end_to_end", self.end_to_end.to_json())
+    }
+
+    pub pure fn to_json_string(self) Text {
+        self.to_json().stringify()
+    }
+}
+
+impl MigrationPlan {
+    /// Emits a verified 3-phase Expand-Backfill-Contract SQL script for `prev -> next`.
+    pub pure fn from_schemas(prev SchemaVersion, next SchemaVersion, mode CompatMode) MigrationPlan {
+        let rep = prev.check_compat(next, mode)
+        let table = sql_table_ident(next.name)
+        let b = text.TextBuilder.new()
+        var expand_ops = 0
+        var backfill_ops = 0
+        var contract_ops = 0
+
+        b.push_line("-- Taut Verified Expand-Backfill-Contract Migration Plan")
+        b.push("-- Entity: ")
+        b.push(next.name)
+        b.push(" | Transition: v")
+        b.push(prev.version.to_text())
+        b.push(" -> v")
+        b.push(next.version.to_text())
+        b.push(" | Mode: ")
+        b.push(mode.name())
+        b.push(" | safe_to_release: ")
+        b.push_line(if rep.is_compatible() { "true" } else { "false" })
+        b.push_line("BEGIN TRANSACTION;")
+        b.push_line("")
+
+        // Phase 1: EXPAND (additive columns + sidecar rollback archive table)
+        b.push_line("-- Phase 1 (EXPAND): additive dual-write columns and rollback archive")
+        let n_new = len(next.fields)
+        var i = 0
+        while i < n_new
+            invariant 0 <= i && i <= n_new
+            invariant expand_ops >= 0
+        {
+            let fld = next.fields[i]
+            match prev.find_by_tag(fld.tag) {
+                Some(_) => {}
+                None => {
+                    b.push("ALTER TABLE \"")
+                    b.push(table)
+                    b.push("\" ADD COLUMN \"")
+                    b.push(fld.name)
+                    b.push("\" ")
+                    b.push(field_type_sql(fld.field_type))
+                    b.push_line(";")
+                    expand_ops += 1
+                }
+            }
+            i += 1
+        }
+        b.push("CREATE TABLE IF NOT EXISTS \"")
+        b.push(table)
+        b.push_line("_evolution_archive\" (entity_id BIGINT PRIMARY KEY, payload TEXT NOT NULL, schema_version INTEGER NOT NULL);")
+        expand_ops += 1
+        b.push_line("")
+
+        // Phase 2: BACKFILL (populate added/widened fields via verified bidirectional lens)
+        b.push_line("-- Phase 2 (BACKFILL): idempotent verified lens backfill during dual-read window")
+        var k = 0
+        while k < n_new
+            invariant 0 <= k && k <= n_new
+            invariant backfill_ops >= 0
+        {
+            let fld = next.fields[k]
+            match prev.find_by_tag(fld.tag) {
+                Some(old_f) => {
+                    if !old_f.field_type.equals(fld.field_type) && old_f.field_type.can_widen_to(fld.field_type) {
+                        b.push("-- Widen column `")
+                        b.push(fld.name)
+                        b.push("`: ")
+                        b.push(old_f.field_type.name())
+                        b.push(" -> ")
+                        b.push_line(fld.field_type.name())
+                        backfill_ops += 1
+                    }
+                }
+                None => {
+                    b.push("UPDATE \"")
+                    b.push(table)
+                    b.push("\" SET \"")
+                    b.push(fld.name)
+                    b.push("\" = COALESCE(\"")
+                    b.push(fld.name)
+                    b.push("\", ")
+                    b.push(if fld.field_type.code() == 7 { "''" } else { "0" })
+                    b.push_line(");")
+                    backfill_ops += 1
+                }
+            }
+            k += 1
+        }
+        b.push_line("")
+
+        // Phase 3: CONTRACT (retire removed columns only after V2 epoch cutover commits)
+        b.push_line("-- Phase 3 (CONTRACT): execute ONLY after all cluster nodes commit to V2 epoch")
+        let n_old = len(prev.fields)
+        var r = 0
+        while r < n_old
+            invariant 0 <= r && r <= n_old
+            invariant contract_ops >= 0
+        {
+            let old_f = prev.fields[r]
+            match next.find_by_tag(old_f.tag) {
+                Some(_) => {}
+                None => {
+                    b.push("-- Retire column `")
+                    b.push(old_f.name)
+                    b.push("` (tag #")
+                    b.push(old_f.tag.to_text())
+                    b.push_line(") after cutover drain.")
+                    contract_ops += 1
+                }
+            }
+            r += 1
+        }
+        b.push_line("COMMIT;")
+
+        MigrationPlan {
+            entity_name = next.name,
+            from_version = prev.version,
+            to_version = next.version,
+            mode,
+            safe_to_release = rep.is_compatible(),
+            expand_ops,
+            backfill_ops,
+            contract_ops,
+            sql_script = b.finish(),
+        }
+    }
+
+    /// Emits a unified multi-hop Expand-Backfill-Contract plan across a full `MigrationChain`.
+    pub pure fn from_chain(chain MigrationChain) MigrationPlan {
+        let audit = chain.audit()
+        let nv = len(chain.versions)
+        if nv < 2 {
+            return MigrationPlan {
+                entity_name = chain.entity_name,
+                from_version = 0,
+                to_version = 0,
+                mode = chain.mode,
+                safe_to_release = false,
+                expand_ops = 0,
+                backfill_ops = 0,
+                contract_ops = 0,
+                sql_script = "-- ERROR: migration chain requires at least 2 schema versions\n",
+            }
+        }
+        let b = text.TextBuilder.new()
+        var exp_tot = 0
+        var bf_tot = 0
+        var con_tot = 0
+        var i = 0
+        while i + 1 < nv
+            invariant 0 <= i && i < nv
+            invariant exp_tot >= 0 && bf_tot >= 0 && con_tot >= 0
+        {
+            let hop = MigrationPlan.from_schemas(chain.versions[i], chain.versions[i + 1], chain.mode)
+            b.push(hop.sql_script)
+            b.push_line("")
+            exp_tot += hop.expand_ops
+            bf_tot += hop.backfill_ops
+            con_tot += hop.contract_ops
+            i += 1
+        }
+        MigrationPlan {
+            entity_name = chain.entity_name,
+            from_version = chain.versions[0].version,
+            to_version = chain.versions[nv - 1].version,
+            mode = chain.mode,
+            safe_to_release = audit.safe_to_release,
+            expand_ops = exp_tot,
+            backfill_ops = bf_tot,
+            contract_ops = con_tot,
+            sql_script = b.finish(),
+        }
+    }
+
+    pub pure fn to_json(self) json.JsonValue {
+        json.JsonValue.object()
+        .set("entity", json.JStr(self.entity_name))
+        .set("from_version", json.JInt(self.from_version))
+        .set("to_version", json.JInt(self.to_version))
+        .set("mode", json.JStr(self.mode.name()))
+        .set("safe_to_release", json.JBool(self.safe_to_release))
+        .set("expand_ops", json.JInt(self.expand_ops))
+        .set("backfill_ops", json.JInt(self.backfill_ops))
+        .set("contract_ops", json.JInt(self.contract_ops))
+        .set("sql_script", json.JStr(self.sql_script))
+    }
+
+    pub pure fn to_json_string(self) Text {
+        self.to_json().stringify()
+    }
+}
+
+// =========================================================================
+// 4. Tamper-Evident SHA-256 Evolution Lock Ledger (`std.crypto`)
+// =========================================================================
+
+pure fn compute_lock_entry_hash(
+    seq Int,
+    entity Text,
+    from_v Int,
+    to_v Int,
+    safe Bool,
+    viols Int,
+    prev_hash Text
+) Text {
+    let payload = seq.to_text()
+        ++ "|"
+        ++ entity
+        ++ "|"
+        ++ from_v.to_text()
+        ++ "|"
+        ++ to_v.to_text()
+        ++ "|"
+        ++ (if safe { "true" } else { "false" })
+        ++ "|"
+        ++ viols.to_text()
+        ++ "|"
+        ++ prev_hash
+    crypto.sha256_hex(payload)
+}
+
+impl EvolutionLedger {
+    pub pure fn new() EvolutionLedger
+        ensures len(result.entries) == 0
+    {
+        let empty List[EvolutionLockEntry] = []
+        EvolutionLedger { entries = empty }
+    }
+
+    pub pure fn append(self, entity_name Text, rep CompatReport) EvolutionLedger
+        ensures len(result.entries) == len(self.entries) + 1
+    {
+        let n = len(self.entries)
+        let prev_hash = if n == 0 {
+            "genesis"
+        } else {
+            self.entries[n - 1].entry_sha256
+        }
+        let seq = n + 1
+        let safe = rep.is_compatible()
+        let vc = rep.violation_count()
+        let h = compute_lock_entry_hash(seq, entity_name, rep.from_version, rep.to_version, safe, vc, prev_hash)
+        var next = self.entries
+        next.push(EvolutionLockEntry {
+                seq,
+                entity_name,
+                from_version = rep.from_version,
+                to_version = rep.to_version,
+                safe_to_release = safe,
+                violation_count = vc,
+                prev_entry_sha256 = prev_hash,
+                entry_sha256 = h,
+        })
+        EvolutionLedger { entries = next }
+    }
+
+    /// Re-verifies every SHA-256 hash chain link from genesis; fails closed on any tamper.
+    pub pure fn verify_integrity(self) Bool {
+        let n = len(self.entries)
+        var expected_prev = "genesis"
+        var i = 0
+        while i < n
+            invariant 0 <= i && i <= n
+        {
+            let e = self.entries[i]
+            if e.seq != i + 1 {
+                return false
+            }
+            if e.prev_entry_sha256 != expected_prev {
+                return false
+            }
+            let recomputed = compute_lock_entry_hash(
+                e.seq,
+                e.entity_name,
+                e.from_version,
+                e.to_version,
+                e.safe_to_release,
+                e.violation_count,
+                e.prev_entry_sha256
+            )
+            if e.entry_sha256 != recomputed {
+                return false
+            }
+            expected_prev = e.entry_sha256
+            i += 1
+        }
+        true
+    }
+
+    pub pure fn to_json(self) json.JsonValue {
+        var arr List[json.JsonValue] = []
+        let n = len(self.entries)
+        var i = 0
+        while i < n
+            invariant 0 <= i && i <= n
+        {
+            let e = self.entries[i]
+            arr.push(
+                json.JsonValue.object()
+                .set("seq", json.JInt(e.seq))
+                .set("entity", json.JStr(e.entity_name))
+                .set("from_version", json.JInt(e.from_version))
+                .set("to_version", json.JInt(e.to_version))
+                .set("safe_to_release", json.JBool(e.safe_to_release))
+                .set("violation_count", json.JInt(e.violation_count))
+                .set("prev_entry_sha256", json.JStr(e.prev_entry_sha256))
+                .set("entry_sha256", json.JStr(e.entry_sha256))
+            )
+            i += 1
+        }
+        json.JsonValue.object()
+        .set("entry_count", json.JInt(n))
+        .set("integrity_ok", json.JBool(self.verify_integrity()))
+        .set("entries", json.JArr(arr))
+    }
+
+    pub pure fn to_json_string(self) Text {
+        self.to_json().stringify()
+    }
+}

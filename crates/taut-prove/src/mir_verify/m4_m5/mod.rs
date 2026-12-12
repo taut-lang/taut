@@ -42,7 +42,14 @@ pub fn verify_program_via_mir_m5(program: &Program) -> MirVerifyReport {
     let mut type_aliases = BTreeMap::new();
     let mut records = BTreeMap::new();
     let mut enums = BTreeMap::new();
+    let mut bitfields = BTreeMap::new();
     let mut consts = BTreeMap::new();
+    let has_bf = program.items.iter().any(|it| matches!(it, Item::Bitfield(_)));
+    let bf_eng = if has_bf {
+        Some(taut_syntax::layout::LayoutEngine::from_program(program))
+    } else {
+        None
+    };
     for item in &program.items {
         match item {
             Item::Fn(f) => {
@@ -67,6 +74,13 @@ pub fn verify_program_via_mir_m5(program: &Program) -> MirVerifyReport {
             Item::Enum(e) => {
                 enums.insert(e.name.clone(), e);
             }
+            Item::Bitfield(bf) => {
+                if let Some(ref eng) = bf_eng
+                    && let Some(bfl) = eng.bitfield_layout(&bf.name)
+                {
+                    bitfields.insert(bf.name.clone(), bfl);
+                }
+            }
             Item::Const(c) if !c.is_mutable_static() => {
                 consts.insert(c.name.clone(), c);
             }
@@ -78,6 +92,7 @@ pub fn verify_program_via_mir_m5(program: &Program) -> MirVerifyReport {
         type_aliases: &type_aliases,
         records: &records,
         enums: &enums,
+        bitfields: &bitfields,
         consts: &consts,
     };
     let mut results = Vec::new();
@@ -601,7 +616,7 @@ fn encode_m5_mir_binop(
                 ));
                 let is_unsigned_shift = op == "UShr" || (is_u64 && matches!(op, "Shl" | "<<"));
                 if let Some(k) = parse_smt_int_literal(&r)
-                    && (0..=60).contains(&k)
+                    && (0..=63).contains(&k)
                 {
                     if k == 0 {
                         let term = if op == "UShr" {
@@ -615,7 +630,7 @@ fn encode_m5_mir_binop(
                             signed: !is_unsigned_shift,
                         });
                     }
-                    let mult = 1i128 << k;
+                    let mult = 1u128 << (k as u32);
                     if matches!(op, "Shl" | "<<") {
                         let raw = format!("(mod (* {} {}) 18446744073709551616)", l, mult);
                         let expr = if is_unsigned_shift {
@@ -747,10 +762,209 @@ fn encode_m5_mir_binop(
                 _ => Err(format!("unsupported float MIR binop `{}`", op)),
             }
         }
+        (M5Sym::Text(l), M5Sym::Text(r)) => {
+            b.uses_str = true;
+            match op {
+                "Eq" | "==" => Ok(M5Sym::Bool(format!("(= {} {})", l, r))),
+                "Ne" | "!=" => Ok(M5Sym::Bool(format!("(not (= {} {}))", l, r))),
+                "Concat" | "++" => Ok(M5Sym::Text(format!("(str.++ {} {})", l, r))),
+                _ => Err(format!("unsupported Text MIR binop `{}`", op)),
+            }
+        }
+        (
+            M5Sym::List {
+                elem_shape: le,
+                len: ll,
+                ..
+            },
+            M5Sym::List {
+                elem_shape: re,
+                len: rl,
+                ..
+            },
+        ) if le == re && matches!(op, "Concat" | "++") => {
+            b.uses_array = true;
+            let combined_len = format!("(+ {} {})", ll, rl);
+            let fresh_pfx = b.fresh("lcat");
+            let fresh_list = b.declare_shape(&fresh_pfx, &M5Shape::List { elem: Box::new(le.clone()) }, false)?;
+            if let M5Sym::List { len: flen, storage, elem_shape } = fresh_list {
+                b.assert_formula(format!("(= {} {})", flen, combined_len));
+                Ok(M5Sym::List {
+                    elem_shape,
+                    len: flen,
+                    storage,
+                })
+            } else {
+                Err("list concat shape error".into())
+            }
+        }
         (a, c) => Err(format!(
             "mismatched MIR binop operands {:?} vs {:?}",
             a.shape(),
             c.shape()
         )),
+    }
+}
+
+#[cfg(test)]
+mod wave6a_m5_closure_tests {
+    use super::*;
+
+    #[test]
+    fn wave6a_mir_m5_closure_bitfield_quantifier_text_trycast_positive_and_negative() {
+        let src = r#"
+pub record CtrlFlags {
+    mode    UInt8 : 4
+    level   UInt8 : 3
+    enabled Bool  : 1
+}
+
+// Positive controls (must all return MirVerifyOutcome::Proved)
+pub pure fn bf_ok(m Int) CtrlFlags
+    requires m >= 0 && m <= 15
+    ensures result.mode == m && result.enabled == true
+{
+    var f = CtrlFlags { mode = m as UInt8, level = 2 as UInt8, enabled = true }
+    f
+}
+
+pub pure fn bf_all_sym_ok(m Int, lvl Int, en Bool) CtrlFlags
+    requires m >= 0 && m <= 15 && lvl >= 0 && lvl <= 7
+    ensures result.mode == m && result.level == lvl && result.enabled == en
+{
+    CtrlFlags { mode = m as UInt8, level = lvl as UInt8, enabled = en }
+}
+
+pub pure fn bf_update_ok(m Int) Int
+    requires m >= 0 && m <= 15
+    ensures result == m
+{
+    var f = CtrlFlags { mode = 0 as UInt8, level = 1 as UInt8, enabled = false }
+    f.mode = m as UInt8
+    f.enabled = true
+    if f.enabled { f.mode as Int } else { -1 }
+}
+
+pub pure fn quant_forall_ok(xs List[Int]) Int
+    requires len(xs) >= 2 && (forall i in 0..len(xs): xs[i] >= 10)
+    ensures result >= 10
+{
+    xs[1]
+}
+
+pub pure fn quant_exists_ok(n Int) Int
+    requires n >= 3 && (exists i in 0..n: i == 2)
+    ensures result >= 3
+{
+    n
+}
+
+pub pure fn text_concat_ok(a Text, b Text) Text
+    ensures len(result) == len(a) + len(b)
+{
+    a ++ b
+}
+
+pub pure fn text_lit_eq_ok() Text
+    ensures result == "hello" && len(result) == 5
+{
+    "he" ++ "llo"
+}
+
+pub pure fn text_match_ok(s Text) Int
+    ensures result >= 0 && result <= 2
+{
+    match s {
+        "ok" => 1
+        "done" => 2
+        _ => 0
+    }
+}
+
+pub pure fn try_cast_ok(x Int) Int
+    ensures result >= -1 && result <= 255
+{
+    match x as? UInt8 {
+        Ok(v) => v as Int
+        Err(_) => -1
+    }
+}
+
+// Negative controls (must all fail closed with MirVerifyOutcome::Refuted)
+pub pure fn bf_bad(m Int) CtrlFlags
+    requires m >= 0 && m <= 14
+    ensures result.mode == m + 1
+{
+    CtrlFlags { mode = m as UInt8, level = 0 as UInt8, enabled = true }
+}
+
+pub pure fn quant_bad(xs List[Int]) Int
+    requires len(xs) >= 1 && (forall i in 0..len(xs): xs[i] >= 0)
+    ensures result > 0
+{
+    xs[0]
+}
+
+pub pure fn text_concat_bad(a Text, b Text) Text
+    ensures len(result) == len(a)
+{
+    a ++ b
+}
+
+pub pure fn text_match_bad(s Text) Int
+    ensures result == 1
+{
+    match s {
+        "ok" => 1
+        _ => 0
+    }
+}
+
+pub pure fn try_cast_bad(x Int) Int
+    ensures result >= 0
+{
+    match x as? UInt8 {
+        Ok(v) => v as Int
+        Err(_) => -1
+    }
+}
+"#;
+        let prog = taut_syntax::parse(src).expect("parse wave6a m5 suite");
+        let rep = verify_program_via_mir_m5(&prog);
+
+        for ok_fn in [
+            "bf_ok",
+            "bf_all_sym_ok",
+            "bf_update_ok",
+            "quant_forall_ok",
+            "quant_exists_ok",
+            "text_concat_ok",
+            "text_lit_eq_ok",
+            "text_match_ok",
+            "try_cast_ok",
+        ] {
+            assert_eq!(
+                rep.outcome_of(ok_fn),
+                Some(&MirVerifyOutcome::Proved),
+                "positive M5 control `{}` must be Proved, got {:?}",
+                ok_fn,
+                rep.outcome_of(ok_fn)
+            );
+        }
+
+        for bad_fn in [
+            "bf_bad",
+            "quant_bad",
+            "text_concat_bad",
+            "text_match_bad",
+            "try_cast_bad",
+        ] {
+            assert!(
+                matches!(rep.outcome_of(bad_fn), Some(MirVerifyOutcome::Refuted { .. })),
+                "negative M5 control `{}` must be Refuted, got {:?}",
+                bad_fn,
+                rep.outcome_of(bad_fn)
+            );
+        }
     }
 }

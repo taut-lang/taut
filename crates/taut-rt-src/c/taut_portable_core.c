@@ -14,6 +14,8 @@
 #  define TAUT_PORTABLE_CORE_INCLUDED 1
 #endif
 
+#if !(defined(TAUT_RT_PURE_TAUT_CORE) && defined(TAUT_RT_PURE_TAUT_PAL) && !defined(TAUT_TARGET_FREESTANDING) && !defined(TAUT_TARGET_WASM32))
+
 #if defined(_MSC_VER)
 #  include <intrin.h>
 #endif
@@ -1481,3 +1483,4 @@ int64_t __mulodi4(int64_t a, int64_t b, int* overflow) {
     return res;
 }
 #endif
+#endif /* !(PURE_TAUT_CORE && PURE_TAUT_PAL && hosted) */

@@ -169,6 +169,28 @@ impl<'a> FnLowerer<'a> {
             ExprKind::Binary { op, left, right } => {
                 let l = self.lower_expr(left, None)?;
                 let r = self.lower_expr(right, None)?;
+                // First-class SIMD vector operators (`+`, `-`, `*`, `/`, `&`, `|`, `^`) across all 7 SimdKinds
+                let simd_ast = self
+                    .val_ast_types
+                    .get(&l)
+                    .or_else(|| self.val_ast_types.get(&r))
+                    .cloned();
+                if let Some(ref sat) = simd_ast
+                    && let Some(sk) = taut_syntax::layout::SimdKind::from_type_expr(sat)
+                    && let Some((builtin, code)) = sk.binop_builtin(*op)
+                {
+                    let code_v = self.fresh_val(MirType::Int);
+                    self.emit(MirInst::ConstInt { dst: code_v, val: code });
+                    let d = self.fresh_val(MirType::Any);
+                    self.val_ast_types.insert(d, sat.clone());
+                    self.emit(MirInst::Call {
+                        dst: d,
+                        callee: builtin.to_string(),
+                        args: vec![l, r, code_v],
+                        ty: MirType::Any,
+                    });
+                    return Some(d);
+                }
                 let is_cmp = matches!(
                     op,
                     BinOp::Eq | BinOp::Ne | BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge
@@ -332,6 +354,9 @@ impl<'a> FnLowerer<'a> {
                     }
                 }
                 let t = self.lower_expr(target, None)?;
+                if let Some(bfl) = self.resolve_val_bitfield(t).cloned() {
+                    return Some(self.lower_bitfield_field_read(t, &bfl, field));
+                }
                 let rname = self.resolve_val_record_name(t);
                 let fty = rname
                     .as_ref()
@@ -387,6 +412,9 @@ impl<'a> FnLowerer<'a> {
                 } else {
                     name.clone()
                 };
+                if let Some(bfl) = self.bitfields.get(&eff_name).cloned() {
+                    return self.lower_bitfield_lit(&eff_name, &bfl, fields, expr.span);
+                }
                 let mut fvs = Vec::with_capacity(fields.len());
                 let mut provided_names: BTreeSet<&str> = BTreeSet::new();
                 for (fnm, fex) in fields {
@@ -1182,14 +1210,164 @@ impl<'a> FnLowerer<'a> {
                 });
                 Some(d)
             }
-            ExprKind::Quantifier { body, .. } => {
-                collect_bound_slots_in_expr(&self.var_map, body, &mut self.non_movable);
-                let d = self.fresh_val(MirType::Any);
-                self.emit(MirInst::Unsupported {
-                    dst: d,
-                    reason: "quantifier expression not modeled in MIR Milestone 1".into(),
+            ExprKind::Quantifier {
+                is_forall,
+                var,
+                var_ty,
+                lo,
+                hi,
+                body,
+                ..
+            } => {
+                if var_ty.is_some() {
+                    collect_bound_slots_in_expr(&self.var_map, body, &mut self.non_movable);
+                    let d = self.fresh_val(MirType::Bool);
+                    self.emit(MirInst::Unsupported {
+                        dst: d,
+                        reason: "unbounded typed quantifier is spec-only in MIR".into(),
+                    });
+                    return Some(d);
+                }
+                // Lower bounded integer quantifier `forall/exists var in lo..hi { body }`
+                // directly into a clean SSA loop returning `MirType::Bool` (zero Unsupported!).
+                let lo_v = self.lower_expr(lo, None)?;
+                let hi_v = self.lower_expr(hi, None)?;
+                let res_slot = self.alloc_local_slot("__q_res", MirType::Bool);
+                let idx_slot = self.alloc_local_slot("__q_idx", MirType::Int);
+                self.non_movable.insert(res_slot.clone());
+                self.non_movable.insert(idx_slot.clone());
+                let init_res = self.fresh_val(MirType::Bool);
+                self.emit(MirInst::ConstBool {
+                    dst: init_res,
+                    val: *is_forall,
                 });
-                Some(d)
+                self.emit(MirInst::StoreLocal {
+                    name: res_slot.clone(),
+                    val: init_res,
+                });
+                self.emit(MirInst::StoreLocal {
+                    name: idx_slot.clone(),
+                    val: lo_v,
+                });
+                let hdr_bb = self.new_block("quant_hdr");
+                let body_bb = self.new_block("quant_body");
+                let step_bb = self.new_block("quant_step");
+                let short_bb = self.new_block("quant_short");
+                let exit_bb = self.new_block("quant_exit");
+                self.set_term(MirTerminator::Jump {
+                    target: hdr_bb,
+                    args: Vec::new(),
+                });
+
+                self.switch_to(hdr_bb);
+                let cur_i = self.fresh_val(MirType::Int);
+                self.emit(MirInst::LoadLocal {
+                    dst: cur_i,
+                    name: idx_slot.clone(),
+                    ty: MirType::Int,
+                    is_last_use_move: false,
+                    node_id: NodeId::DUMMY,
+                });
+                let in_range = self.fresh_val(MirType::Bool);
+                self.emit(MirInst::BinOp {
+                    dst: in_range,
+                    op: "Lt".into(),
+                    lhs: cur_i,
+                    rhs: hi_v,
+                    ty: MirType::Bool,
+                    proved_no_overflow: true,
+                });
+                self.set_term(MirTerminator::Branch {
+                    cond: in_range,
+                    then_bb: body_bb,
+                    then_args: Vec::new(),
+                    else_bb: exit_bb,
+                    else_args: Vec::new(),
+                });
+
+                self.switch_to(body_bb);
+                let saved_vars = self.var_map.clone();
+                let var_slot = self.alloc_local_slot(var, MirType::Int);
+                self.emit(MirInst::StoreLocal {
+                    name: var_slot,
+                    val: cur_i,
+                });
+                let pred_v = self.lower_expr(body, None)?;
+                self.var_map = saved_vars;
+                if !self.cur_terminated {
+                    if *is_forall {
+                        self.set_term(MirTerminator::Branch {
+                            cond: pred_v,
+                            then_bb: step_bb,
+                            then_args: Vec::new(),
+                            else_bb: short_bb,
+                            else_args: Vec::new(),
+                        });
+                    } else {
+                        self.set_term(MirTerminator::Branch {
+                            cond: pred_v,
+                            then_bb: short_bb,
+                            then_args: Vec::new(),
+                            else_bb: step_bb,
+                            else_args: Vec::new(),
+                        });
+                    }
+                }
+
+                self.switch_to(short_bb);
+                let short_res = self.fresh_val(MirType::Bool);
+                self.emit(MirInst::ConstBool {
+                    dst: short_res,
+                    val: !*is_forall,
+                });
+                self.emit(MirInst::StoreLocal {
+                    name: res_slot.clone(),
+                    val: short_res,
+                });
+                self.set_term(MirTerminator::Jump {
+                    target: exit_bb,
+                    args: Vec::new(),
+                });
+
+                self.switch_to(step_bb);
+                let prev_i = self.fresh_val(MirType::Int);
+                self.emit(MirInst::LoadLocal {
+                    dst: prev_i,
+                    name: idx_slot.clone(),
+                    ty: MirType::Int,
+                    is_last_use_move: false,
+                    node_id: NodeId::DUMMY,
+                });
+                let one_v = self.fresh_val(MirType::Int);
+                self.emit(MirInst::ConstInt { dst: one_v, val: 1 });
+                let next_i = self.fresh_val(MirType::Int);
+                self.emit(MirInst::BinOp {
+                    dst: next_i,
+                    op: "Add".into(),
+                    lhs: prev_i,
+                    rhs: one_v,
+                    ty: MirType::Int,
+                    proved_no_overflow: true,
+                });
+                self.emit(MirInst::StoreLocal {
+                    name: idx_slot,
+                    val: next_i,
+                });
+                self.set_term(MirTerminator::Jump {
+                    target: hdr_bb,
+                    args: Vec::new(),
+                });
+
+                self.switch_to(exit_bb);
+                let out_v = self.fresh_val(MirType::Bool);
+                self.emit(MirInst::LoadLocal {
+                    dst: out_v,
+                    name: res_slot,
+                    ty: MirType::Bool,
+                    is_last_use_move: false,
+                    node_id: NodeId::DUMMY,
+                });
+                Some(out_v)
             }
             ExprKind::ComptimeIf { cond, then_block, else_branch } => {
                 let _ = self.lower_expr(cond, None);
@@ -1244,5 +1422,451 @@ impl<'a> FnLowerer<'a> {
                 Some(d)
             }
         }
+    }
+
+    pub(crate) fn resolve_val_bitfield(
+        &self,
+        v: MirVal,
+    ) -> Option<&taut_syntax::layout::BitfieldLayout> {
+        let ast = self.val_ast_types.get(&v)?;
+        if let TypeExpr::Named { name, args, .. } = ast
+            && args.is_empty()
+        {
+            return self.bitfields.get(name);
+        }
+        None
+    }
+
+    pub(crate) fn resolve_slot_bitfield(
+        &self,
+        slot: &str,
+    ) -> Option<&taut_syntax::layout::BitfieldLayout> {
+        let ast = self.local_ast_types.get(slot)?;
+        if let TypeExpr::Named { name, args, .. } = ast
+            && args.is_empty()
+        {
+            return self.bitfields.get(name);
+        }
+        None
+    }
+
+    fn bitfield_backing_mir_ty(sk: taut_syntax::layout::ScalarKind) -> MirType {
+        use taut_syntax::layout::ScalarKind;
+        match sk {
+            ScalarKind::I8 => MirType::Int8,
+            ScalarKind::U8 => MirType::UInt8,
+            ScalarKind::I16 => MirType::Int16,
+            ScalarKind::U16 => MirType::UInt16,
+            ScalarKind::I32 => MirType::Int32,
+            ScalarKind::U32 => MirType::UInt32,
+            ScalarKind::I64 => MirType::Int,
+            ScalarKind::U64 => MirType::UInt64,
+            _ => MirType::Int,
+        }
+    }
+
+    fn bool_or_int_to_word(&mut self, v: MirVal, is_bool: bool, word_ty: MirType) -> MirVal {
+        let out = if is_bool || self.val_ty(v) == MirType::Bool {
+            let t_bb = self.new_block("bf_bt");
+            let f_bb = self.new_block("bf_bf");
+            let j_bb = self.new_block("bf_bj");
+            let jp = self.fresh_val(word_ty);
+            self.blocks[j_bb.0 as usize].params.push(crate::BlockParam {
+                val: jp,
+                ty: word_ty,
+            });
+            self.set_term(MirTerminator::Branch {
+                cond: v,
+                then_bb: t_bb,
+                then_args: Vec::new(),
+                else_bb: f_bb,
+                else_args: Vec::new(),
+            });
+            self.switch_to(t_bb);
+            let one = self.fresh_val(word_ty);
+            self.emit(MirInst::ConstInt { dst: one, val: 1 });
+            self.set_term(MirTerminator::Jump {
+                target: j_bb,
+                args: vec![one],
+            });
+            self.switch_to(f_bb);
+            let zero = self.fresh_val(word_ty);
+            self.emit(MirInst::ConstInt { dst: zero, val: 0 });
+            self.set_term(MirTerminator::Jump {
+                target: j_bb,
+                args: vec![zero],
+            });
+            self.switch_to(j_bb);
+            jp
+        } else if self.val_ty(v) != word_ty {
+            if let Some((bits, signed)) = word_ty.int_spec() {
+                let c = self.fresh_val(word_ty);
+                self.emit(MirInst::CastInt {
+                    dst: c,
+                    operand: v,
+                    bits,
+                    signed,
+                });
+                c
+            } else {
+                v
+            }
+        } else {
+            v
+        };
+        out
+    }
+
+    fn lower_bitfield_lit(
+        &mut self,
+        name: &str,
+        bfl: &taut_syntax::layout::BitfieldLayout,
+        fields: &[(String, Expr)],
+        span: Span,
+    ) -> Option<MirVal> {
+        let back_ty = Self::bitfield_backing_mir_ty(bfl.backing);
+        let word_ty = if back_ty.is_u64() {
+            MirType::UInt64
+        } else {
+            MirType::Int
+        };
+        let mut acc: Option<MirVal> = None;
+        for (fnm, fex) in fields {
+            let fv = self.lower_expr(fex, None)?;
+            let Some(fl) = bfl.fields.iter().find(|f| f.name == *fnm) else {
+                continue;
+            };
+            let wv = self.bool_or_int_to_word(fv, fl.is_bool, word_ty);
+            let masked = if fl.is_bool && fl.bit_width == 1 {
+                // `bool_or_int_to_word` already yields `0` or `1`, so `& 1` is redundant.
+                wv
+            } else {
+                let mask_v = self.fresh_val(word_ty);
+                self.emit(MirInst::ConstInt {
+                    dst: mask_v,
+                    val: fl.mask as i64,
+                });
+                let m = self.fresh_val(word_ty);
+                self.emit(MirInst::BinOp {
+                    dst: m,
+                    op: "BitAnd".into(),
+                    lhs: wv,
+                    rhs: mask_v,
+                    ty: word_ty,
+                    proved_no_overflow: true,
+                });
+                m
+            };
+            let shifted = if fl.bit_offset == 0 {
+                masked
+            } else if (fl.bit_offset + fl.bit_width) <= 63 {
+                // `masked` fits in `0..2^bit_width`, so multiplying by `2^bit_offset` is exact
+                // with zero 64-bit wrap and keeps SMT encoding strictly pure linear integer arithmetic.
+                let mul_v = self.fresh_val(word_ty);
+                self.emit(MirInst::ConstInt {
+                    dst: mul_v,
+                    val: 1i64 << fl.bit_offset,
+                });
+                let s = self.fresh_val(word_ty);
+                self.emit(MirInst::BinOp {
+                    dst: s,
+                    op: "Mul".into(),
+                    lhs: masked,
+                    rhs: mul_v,
+                    ty: word_ty,
+                    proved_no_overflow: true,
+                });
+                s
+            } else {
+                let sh_v = self.fresh_val(word_ty);
+                self.emit(MirInst::ConstInt {
+                    dst: sh_v,
+                    val: fl.bit_offset as i64,
+                });
+                let s = self.fresh_val(word_ty);
+                self.emit(MirInst::BinOp {
+                    dst: s,
+                    op: "Shl".into(),
+                    lhs: masked,
+                    rhs: sh_v,
+                    ty: word_ty,
+                    proved_no_overflow: true,
+                });
+                s
+            };
+            acc = Some(match acc {
+                None => shifted,
+                Some(prev) => {
+                    // Bitfield slices are pairwise disjoint, so `prev + shifted` is bit-identical
+                    // to `prev | shifted` with zero carries and remains pure linear integer arithmetic.
+                    let next_acc = self.fresh_val(word_ty);
+                    self.emit(MirInst::BinOp {
+                        dst: next_acc,
+                        op: "Add".into(),
+                        lhs: prev,
+                        rhs: shifted,
+                        ty: word_ty,
+                        proved_no_overflow: true,
+                    });
+                    next_acc
+                }
+            });
+        }
+        let acc = acc.unwrap_or_else(|| {
+            let z = self.fresh_val(word_ty);
+            self.emit(MirInst::ConstInt { dst: z, val: 0 });
+            z
+        });
+        let final_v = if let Some(spec) = back_ty.int_spec() {
+            self.maybe_normalize_int(acc, spec)
+        } else {
+            acc
+        };
+        self.val_ast_types.insert(
+            final_v,
+            TypeExpr::Named {
+                name: name.to_string(),
+                version: None,
+                args: Vec::new(),
+                span,
+            },
+        );
+        Some(final_v)
+    }
+
+    pub(crate) fn lower_bitfield_field_read(
+        &mut self,
+        raw: MirVal,
+        bfl: &taut_syntax::layout::BitfieldLayout,
+        field: &str,
+    ) -> MirVal {
+        let back_ty = Self::bitfield_backing_mir_ty(bfl.backing);
+        let word_ty = if back_ty.is_u64() {
+            MirType::UInt64
+        } else {
+            MirType::Int
+        };
+        let Some(fl) = bfl.fields.iter().find(|f| f.name == field) else {
+            let d = self.fresh_val(MirType::Any);
+            self.emit(MirInst::FieldLoad {
+                dst: d,
+                target: raw,
+                field: field.to_string(),
+                ty: MirType::Any,
+            });
+            return d;
+        };
+        let shifted = if fl.bit_offset == 0 {
+            raw
+        } else {
+            let sh_v = self.fresh_val(word_ty);
+            self.emit(MirInst::ConstInt {
+                dst: sh_v,
+                val: fl.bit_offset as i64,
+            });
+            let s = self.fresh_val(word_ty);
+            self.emit(MirInst::BinOp {
+                dst: s,
+                op: if back_ty.is_u64() { "UShr" } else { "Shr" }.into(),
+                lhs: raw,
+                rhs: sh_v,
+                ty: word_ty,
+                proved_no_overflow: true,
+            });
+            s
+        };
+        let mask_v = self.fresh_val(word_ty);
+        self.emit(MirInst::ConstInt {
+            dst: mask_v,
+            val: fl.mask as i64,
+        });
+        let extracted = self.fresh_val(word_ty);
+        self.emit(MirInst::BinOp {
+            dst: extracted,
+            op: "BitAnd".into(),
+            lhs: shifted,
+            rhs: mask_v,
+            ty: word_ty,
+            proved_no_overflow: true,
+        });
+        if fl.is_bool {
+            let zero = self.fresh_val(word_ty);
+            self.emit(MirInst::ConstInt { dst: zero, val: 0 });
+            let b = self.fresh_val(MirType::Bool);
+            self.emit(MirInst::BinOp {
+                dst: b,
+                op: "Ne".into(),
+                lhs: extracted,
+                rhs: zero,
+                ty: MirType::Bool,
+                proved_no_overflow: true,
+            });
+            b
+        } else {
+            extracted
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn lower_bitfield_field_update(
+        &mut self,
+        cur_obj: MirVal,
+        bfl: &taut_syntax::layout::BitfieldLayout,
+        field: &str,
+        op: AssignOp,
+        rhs: MirVal,
+        stmt_id: NodeId,
+        assign_span: Span,
+    ) -> Option<MirVal> {
+        let fl = bfl.fields.iter().find(|f| f.name == field)?;
+        let back_ty = Self::bitfield_backing_mir_ty(bfl.backing);
+        let word_ty = if back_ty.is_u64() {
+            MirType::UInt64
+        } else {
+            MirType::Int
+        };
+        let new_fv = if op != AssignOp::Set {
+            let old_f = self.lower_bitfield_field_read(cur_obj, bfl, field);
+            let bop = assign_op_mir_name(op, back_ty.is_u64());
+            let d = self.fresh_val(word_ty);
+            let nsw = self
+                .hints
+                .proved_no_overflow
+                .contains_for(stmt_id, Some(&self.fn_name));
+            self.val_lines.insert(d, assign_span.line as u32);
+            self.emit(MirInst::BinOp {
+                dst: d,
+                op: bop.to_string(),
+                lhs: old_f,
+                rhs,
+                ty: word_ty,
+                proved_no_overflow: nsw,
+            });
+            d
+        } else {
+            rhs
+        };
+        let wv = self.bool_or_int_to_word(new_fv, fl.is_bool, word_ty);
+        // Clear the disjoint bit slice without a negative ~mask via exact borrow-free subtraction:
+        //   cleared = cur_obj - (((cur_obj >> off) & mask) << off)
+        //   combined = cleared + ((wv & mask) << off)
+        let old_shifted = if fl.bit_offset == 0 {
+            cur_obj
+        } else {
+            let sh_v = self.fresh_val(word_ty);
+            self.emit(MirInst::ConstInt {
+                dst: sh_v,
+                val: fl.bit_offset as i64,
+            });
+            let s = self.fresh_val(word_ty);
+            self.emit(MirInst::BinOp {
+                dst: s,
+                op: if back_ty.is_u64() { "UShr" } else { "Shr" }.into(),
+                lhs: cur_obj,
+                rhs: sh_v,
+                ty: word_ty,
+                proved_no_overflow: true,
+            });
+            s
+        };
+        let old_mask_v = self.fresh_val(word_ty);
+        self.emit(MirInst::ConstInt {
+            dst: old_mask_v,
+            val: fl.mask as i64,
+        });
+        let old_masked = self.fresh_val(word_ty);
+        self.emit(MirInst::BinOp {
+            dst: old_masked,
+            op: "BitAnd".into(),
+            lhs: old_shifted,
+            rhs: old_mask_v,
+            ty: word_ty,
+            proved_no_overflow: true,
+        });
+        let old_aligned = if fl.bit_offset == 0 {
+            old_masked
+        } else {
+            let sh_v = self.fresh_val(word_ty);
+            self.emit(MirInst::ConstInt {
+                dst: sh_v,
+                val: fl.bit_offset as i64,
+            });
+            let s = self.fresh_val(word_ty);
+            self.emit(MirInst::BinOp {
+                dst: s,
+                op: "Shl".into(),
+                lhs: old_masked,
+                rhs: sh_v,
+                ty: word_ty,
+                proved_no_overflow: true,
+            });
+            s
+        };
+        let cleared = self.fresh_val(word_ty);
+        self.emit(MirInst::BinOp {
+            dst: cleared,
+            op: "Sub".into(),
+            lhs: cur_obj,
+            rhs: old_aligned,
+            ty: word_ty,
+            proved_no_overflow: true,
+        });
+        let mask_v = self.fresh_val(word_ty);
+        self.emit(MirInst::ConstInt {
+            dst: mask_v,
+            val: fl.mask as i64,
+        });
+        let masked = self.fresh_val(word_ty);
+        self.emit(MirInst::BinOp {
+            dst: masked,
+            op: "BitAnd".into(),
+            lhs: wv,
+            rhs: mask_v,
+            ty: word_ty,
+            proved_no_overflow: true,
+        });
+        let shifted = if fl.bit_offset == 0 {
+            masked
+        } else {
+            let sh_v = self.fresh_val(word_ty);
+            self.emit(MirInst::ConstInt {
+                dst: sh_v,
+                val: fl.bit_offset as i64,
+            });
+            let s = self.fresh_val(word_ty);
+            self.emit(MirInst::BinOp {
+                dst: s,
+                op: "Shl".into(),
+                lhs: masked,
+                rhs: sh_v,
+                ty: word_ty,
+                proved_no_overflow: true,
+            });
+            s
+        };
+        let combined = self.fresh_val(word_ty);
+        self.emit(MirInst::BinOp {
+            dst: combined,
+            op: "Add".into(),
+            lhs: cleared,
+            rhs: shifted,
+            ty: word_ty,
+            proved_no_overflow: true,
+        });
+        let final_v = if let Some(spec) = back_ty.int_spec() {
+            self.maybe_normalize_int(combined, spec)
+        } else {
+            combined
+        };
+        self.val_ast_types.insert(
+            final_v,
+            TypeExpr::Named {
+                name: bfl.name.clone(),
+                version: None,
+                args: Vec::new(),
+                span: assign_span,
+            },
+        );
+        Some(final_v)
     }
 }

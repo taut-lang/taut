@@ -15,6 +15,8 @@ pub mod fastbin;
 pub mod ffi_bridge;
 pub mod flat_enum;
 pub mod kbc;
+pub mod kir_bridge;
+pub mod kir_bridge_rt;
 pub mod lower;
 pub mod lower_aggr;
 pub mod lower_ops;
@@ -1569,6 +1571,83 @@ pub fn main() Int {
                 lines,
                 vec![exp_a.as_str(), "310537", "46", "45", exp_e.as_str(), "main() => 0"],
                 "unexpected wave5 output: {:?}",
+                lines
+            );
+        }
+    }
+
+    #[test]
+    fn kova_wave6c_pure_kir_bridge_saturating_bitcast_and_ptr_parity() {
+        let src = r#"
+pub fn main() Int {
+    let imax = 9223372036854775807
+    let imin = -9223372036854775807 - 1
+    let s1 = if saturating_add(imax, 10) == imax { 1 } else { 0 }
+    let s2 = if saturating_add(imin, -10) == imin { 1 } else { 0 }
+    let s3 = if saturating_add(40, 2) == 42 { 1 } else { 0 }
+    let s4 = if saturating_sub(imin, 1) == imin { 1 } else { 0 }
+    let s5 = if saturating_sub(imax, -1) == imax { 1 } else { 0 }
+    let s6 = if saturating_sub(0, imin) == imax { 1 } else { 0 }
+    let s7 = if saturating_sub(50, 8) == 42 { 1 } else { 0 }
+
+    let fb = f64_to_bits(3.5)
+    let f_ok = if f64_from_bits(fb) == 3.5 { 1 } else { 0 }
+    let f32b = f32_to_bits(1.5)
+    let f32_ok = if f32_from_bits(f32b) == 1.5 { 1 } else { 0 }
+
+    var b = Bytes.filled(16, 0)
+    b.write_u32_le(0, 0x12345678)
+    let r_u32 = b.read_u32_le(0) as Int
+    b.clear()
+    let b_clr = if b.len() == 0 { 1 } else { 0 }
+
+    var xs = [10, 20, 30]
+    let last_ok = if xs[2] == 30 { 1 } else { 0 }
+    xs.clear()
+    let l_clr = if xs.len() == 0 { 1 } else { 0 }
+
+    let t1 = "hello" ++ "!"
+    let t2 = "hello!"
+    let teq = if t1 == t2 { 1 } else { 0 }
+
+    let score = s1 + s2 + s3 + s4 + s5 + s6 + s7 + f_ok + f32_ok + b_clr + last_ok + l_clr + teq
+    print(score)
+    print(r_u32)
+    0
+}
+"#;
+        let (prog, _report, mir) = lower_and_verify(src);
+        let meta = extract_program_meta(&prog, current_target_os_tag(None));
+        let kir = emit_kir_from_mir(
+            &mir,
+            &KirEmitOptions {
+                module_name: "wave6c_kir_bridge".into(),
+                meta: Some(meta.clone()),
+                ..KirEmitOptions::default()
+            },
+        )
+        .expect("emit kir");
+
+        // Migrated helpers MUST be defined in pure KIR (`fn @kova_taut_*`), NOT `extern fn`!
+        assert!(
+            kir.kir_text.contains("fn @kova_taut_saturating_add_i64(")
+                && kir.kir_text.contains("fn @kova_taut_saturating_sub_i64(")
+                && !kir.kir_text.contains("extern fn @kova_taut_saturating_add_i64(")
+                && !kir.kir_text.contains("extern fn @kova_taut_saturating_sub_i64("),
+            "expected saturating_add/sub as pure KIR definitions (not extern fn):\n{}",
+            kir.kir_text
+        );
+        let _kbc = encode_kir_text_to_kbc(&kir.kir_text).expect("encode kbc");
+        if find_kova_binary().is_ok() {
+            let run = run_mir_with_kova_with_meta(&mir, "wave6c_kir_bridge", false, Some(meta))
+                .expect("run kova");
+            assert_eq!(run.exit_code, 0, "stdout: {}", run.stdout);
+            let lines: Vec<&str> = run.stdout.lines().collect();
+            let exp_u32 = format!("{}", 0x12345678i64);
+            assert_eq!(
+                lines,
+                vec!["13", exp_u32.as_str(), "main() => 0"],
+                "unexpected wave6c output: {:?}",
                 lines
             );
         }

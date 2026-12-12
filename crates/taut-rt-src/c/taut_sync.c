@@ -268,6 +268,7 @@ static inline int sched_yield(void) { SwitchToThread(); return 0; }
 #  include <unistd.h>
 #endif
 
+#ifndef TAUT_RT_PURE_TAUT_SYNC
 typedef struct {
     int64_t closure;
     int64_t result;
@@ -347,6 +348,37 @@ int64_t taut_thread_sleep_ms(int64_t ms) {
     }
     return 0;
 }
+#else
+typedef struct { int64_t (*fn)(int64_t); int64_t arg; pthread_t th; } TautOsJoinArg;
+static void* taut_os_join_trampoline(void* p) {
+    TautOsJoinArg* a = (TautOsJoinArg*)p;
+    if (a->fn) (void)a->fn(a->arg);
+    return NULL;
+}
+int64_t taut_os_thread_spawn_joinable_abi(int64_t fn_ptr, int64_t arg) {
+    TautOsJoinArg* a = (TautOsJoinArg*)malloc(sizeof(TautOsJoinArg));
+    if (!a) return 0;
+    a->fn = (int64_t (*)(int64_t))(uintptr_t)fn_ptr; a->arg = arg;
+    if (pthread_create(&a->th, NULL, taut_os_join_trampoline, a) != 0) { free(a); return 0; }
+    return (int64_t)(uintptr_t)a;
+}
+void taut_os_thread_join_abi(int64_t h) {
+    if (!h) return;
+    TautOsJoinArg* a = (TautOsJoinArg*)(uintptr_t)h;
+    pthread_join(a->th, NULL);
+    free(a);
+}
+void taut_os_sleep_ms_abi(int64_t ms) {
+#if defined(_WIN32)
+    Sleep((DWORD)ms);
+#else
+    struct timespec ts = { ms / 1000, (ms % 1000) * 1000000L };
+    nanosleep(&ts, NULL);
+#endif
+}
+extern void taut_sched_enter_blocking(void);
+extern void taut_sched_exit_blocking(void);
+#endif
 
 int64_t taut_thread_hw_concurrency(void) {
 #if defined(_WIN32)
@@ -1058,65 +1090,75 @@ static inline int64_t taut_wait_hint_blocking(int64_t req_ptr) {
 
 /* 64-byte cache-line aligned unified task: executes BOTH sync closures AND stackless AsyncFrames! */
 typedef TAUT_ALIGNED_STRUCT(64) TautTask {
-    int64_t closure;            /* SyncClosure ptr OR AsyncFrame ptr */
-    volatile int64_t result;
-    volatile int32_t done;
-    volatile int32_t refcount;  /* 2 = runner + joiner */
-    uint8_t kind;               /* TN_TASK_SYNC_CLOSURE or TN_TASK_ASYNC_FRAME */
-    uint8_t _pad_k[3];
-    uint32_t poll_budget;
-    uint64_t wait_deadline_ms;
-    struct TautTask* next_wait;
+    int64_t closure;            /* +0: SyncClosure ptr OR AsyncFrame ptr */
+    volatile int64_t result;    /* +8 */
+    volatile int64_t done;      /* +16 */
+    volatile int64_t refcount;  /* +24: 2 = runner + joiner */
+    int64_t kind;               /* +32: TN_TASK_SYNC_CLOSURE or TN_TASK_ASYNC_FRAME */
+    uint64_t wait_deadline_ms;  /* +40 */
+    struct TautTask* next_wait; /* +48 */
+    int32_t wait_fd;            /* +56 */
+    int32_t wait_is_write;      /* +60 */
 #ifdef TAUT_JIT_RUNTIME
     void* jit_ctx;
 #endif
-    int32_t wait_fd;
-    int32_t wait_is_write;
 } TautTask;
 
 struct TautM;
 
-/* Logical Processor `P`: owns lock-free SPMC ring, batch priv cache, and Per-P preemption flag. */
+/* Logical Processor `P`: OS-independent 8B-aligned hot prefix before OS `wake_mu`/`wake_cv`. */
 typedef TAUT_ALIGNED_STRUCT(64) TautP {
-    volatile int64_t head;
+    volatile int64_t head;            /* +0 */
     char _pad0[56];
-    volatile int64_t tail;
-    int64_t cached_head;
+    volatile int64_t tail;            /* +64 */
+    int64_t cached_head;              /* +72 */
     char _pad1[48];
-    volatile int32_t status;         /* TN_P_IDLE / SCHED / USER / SYSCALL / HANDOFF */
-    volatile uint32_t preempt_flag;  /* Per-P preemption flag (zero false sharing across cores!) */
-    volatile uint64_t run_epoch;
-    uint64_t last_seen_epoch;
-    volatile uint64_t run_start_ns;
-    volatile uint64_t syscall_start_ns;
-    volatile int32_t sleeping;
-    int id;
-    int priv_count;
-    int64_t local_completed;
-    int64_t local_steals;
+    volatile int64_t status;          /* +128: TN_P_IDLE / SCHED / USER / SYSCALL / HANDOFF */
+    volatile int64_t preempt_flag;    /* +136: Per-P preemption flag */
+    volatile uint64_t run_epoch;      /* +144 */
+    uint64_t last_seen_epoch;         /* +152 */
+    volatile uint64_t run_start_ns;   /* +160 */
+    volatile uint64_t syscall_start_ns; /* +168 */
+    volatile int64_t sleeping;        /* +176 */
+    int64_t id;                       /* +184 */
+    int64_t priv_count;               /* +192 */
+    int64_t local_completed;          /* +200 */
+    int64_t local_steals;             /* +208 */
+    TautTask* priv[TN_STEAL_BATCH];   /* +216 */
+    TautTask* ring[TN_DEQUE_CAP];     /* +472 */
     pthread_mutex_t wake_mu;
     pthread_cond_t  wake_cv;
-    TautTask* priv[TN_STEAL_BATCH];
-    TautTask* ring[TN_DEQUE_CAP];
 } TautP;
 
-/* OS Thread `M`: dynamically binds to a `TautP`, can be detached by `sysmon` & recycled via `g_idle_m_head`. */
+/* OS Thread `M`: OS-independent 8B-aligned hot prefix before OS `th`/`wake_mu`/`wake_cv`. */
 typedef struct TautM {
-    int64_t m_id;
-    TautP* p;            /* Owned exclusively by this M thread */
-    TautP* handoff_p;    /* Written by sysmon under wake_mu, consumed by M */
-    int is_main;
-    int blocking_depth;
-    int preempt_depth;
-    int in_async_task;
-    int32_t async_poll_budget;
-    int in_idle_pool;
-    int shutdown;
+    int64_t m_id;              /* +0 */
+    TautP* p;                  /* +8 */
+    TautP* handoff_p;          /* +16 */
+    int64_t is_main;           /* +24 */
+    int64_t blocking_depth;    /* +32 */
+    int64_t preempt_depth;     /* +40 */
+    int64_t in_async_task;     /* +48 */
+    int64_t async_poll_budget; /* +56 */
+    int64_t in_idle_pool;      /* +64 */
+    int64_t shutdown;          /* +72 */
     pthread_t th;
     pthread_mutex_t wake_mu;
     pthread_cond_t  wake_cv;
     struct TautM* next_idle;
 } TautM;
+
+#if defined(TAUT_RT_PURE_TAUT_SYNC) && !defined(_MSC_VER) && !defined(TAUT_JIT_RUNTIME)
+_Static_assert(sizeof(TautTask) == 64, "TautTask ABI size mismatch");
+_Static_assert(__builtin_offsetof(TautTask, done) == 16, "TautTask.done ABI offset mismatch");
+_Static_assert(__builtin_offsetof(TautTask, refcount) == 24, "TautTask.refcount ABI offset mismatch");
+_Static_assert(__builtin_offsetof(TautP, status) == 128, "TautP.status ABI offset mismatch");
+_Static_assert(__builtin_offsetof(TautP, run_epoch) == 144, "TautP.run_epoch ABI offset mismatch");
+_Static_assert(__builtin_offsetof(TautP, run_start_ns) == 160, "TautP.run_start_ns ABI offset mismatch");
+_Static_assert(__builtin_offsetof(TautP, priv) == 216, "TautP.priv ABI offset mismatch");
+_Static_assert(__builtin_offsetof(TautP, ring) == 472, "TautP.ring ABI offset mismatch");
+_Static_assert(__builtin_offsetof(TautM, async_poll_budget) == 56, "TautM.async_poll_budget ABI offset mismatch");
+#endif
 
 #define TN_ASYNC_POLL_BUDGET 64
 
@@ -1135,7 +1177,7 @@ extern volatile uint32_t taut_preempt_flag;
 static TautP g_workers[TN_MAX_QUEUES];
 static int g_num_workers = 0;
 static int g_num_queues = 0;
-static volatile int32_t g_sched_inited = 0;
+static volatile int64_t g_sched_inited = 0;
 static volatile int32_t g_workers_started = 0;
 static volatile int32_t g_main_claimed = 0;
 static uint64_t g_main_stripe_seq = 0;
@@ -1191,25 +1233,24 @@ static inline uint64_t tn_mono_ms(void) {
     return tn_mono_ns() / 1000000ULL;
 }
 
+#ifndef TAUT_RT_PURE_TAUT_SYNC
 static inline TautTask* tn_task_alloc_main(void) {
     uint64_t idx = (g_main_task_cursor++) & 32767u;
     TautTask* slot = &g_task_pool[idx];
-    if (TAUT_LIKELY(tn_atom_load_i32(&slot->refcount, TN_ATOM_ACQUIRE) == 0)) {
+    if (TAUT_LIKELY(tn_atom_load_i64(&slot->refcount, TN_ATOM_ACQUIRE) == 0)) {
         slot->done = 0;
         slot->result = 0;
         slot->kind = TN_TASK_SYNC_CLOSURE;
-        slot->poll_budget = 64;
         slot->wait_deadline_ms = 0;
         slot->next_wait = NULL;
 #ifdef TAUT_JIT_RUNTIME
         slot->jit_ctx = NULL;
 #endif
-        tn_atom_store_i32(&slot->refcount, 2, TN_ATOM_RELEASE);
+        tn_atom_store_i64(&slot->refcount, 2, TN_ATOM_RELEASE);
         return slot;
     }
     TautTask* heap_t = (TautTask*)calloc(1, sizeof(TautTask));
     heap_t->kind = TN_TASK_SYNC_CLOSURE;
-    heap_t->poll_budget = 64;
     heap_t->refcount = 2;
     return heap_t;
 }
@@ -1217,12 +1258,11 @@ static inline TautTask* tn_task_alloc_main(void) {
 static inline TautTask* tn_task_alloc(void) {
     uint64_t idx = 32768u + (tn_atom_fetch_add_u64(&g_task_pool_cursor, 1, TN_ATOM_RELAXED) & 32767u);
     TautTask* slot = &g_task_pool[idx];
-    int32_t expected = 0;
-    if (TAUT_LIKELY(tn_atom_cas_i32(&slot->refcount, &expected, 2, TN_ATOM_ACQ_REL, TN_ATOM_RELAXED))) {
+    int64_t expected = 0;
+    if (TAUT_LIKELY(tn_atom_cas_i64(&slot->refcount, &expected, 2, TN_ATOM_ACQ_REL, TN_ATOM_RELAXED))) {
         slot->done = 0;
         slot->result = 0;
         slot->kind = TN_TASK_SYNC_CLOSURE;
-        slot->poll_budget = 64;
         slot->wait_deadline_ms = 0;
         slot->next_wait = NULL;
 #ifdef TAUT_JIT_RUNTIME
@@ -1232,20 +1272,19 @@ static inline TautTask* tn_task_alloc(void) {
     }
     TautTask* heap_t = (TautTask*)calloc(1, sizeof(TautTask));
     heap_t->kind = TN_TASK_SYNC_CLOSURE;
-    heap_t->poll_budget = 64;
     heap_t->refcount = 2;
     return heap_t;
 }
 
 static inline void tn_task_release(TautTask* t) {
-    if (TAUT_LIKELY(tn_atom_load_i32(&t->refcount, TN_ATOM_ACQUIRE) == 1)) {
-        tn_atom_store_i32(&t->refcount, 0, TN_ATOM_RELEASE);
+    if (TAUT_LIKELY(tn_atom_load_i64(&t->refcount, TN_ATOM_ACQUIRE) == 1)) {
+        tn_atom_store_i64(&t->refcount, 0, TN_ATOM_RELEASE);
         if (t < &g_task_pool[0] || t >= &g_task_pool[TN_TASK_POOL_CAP]) {
             free(t);
         }
         return;
     }
-    if (tn_atom_sub_fetch_i32(&t->refcount, 1, TN_ATOM_ACQ_REL) == 0) {
+    if (tn_atom_sub_fetch_i64(&t->refcount, 1, TN_ATOM_ACQ_REL) == 0) {
         if (t < &g_task_pool[0] || t >= &g_task_pool[TN_TASK_POOL_CAP]) {
             free(t);
         }
@@ -1321,22 +1360,19 @@ static inline int tn_sched_any_work(void) {
 }
 
 static TautTask* tn_sched_find_work(TautP* self_p) {
-    int my_id = self_p ? self_p->id : -1;
+    int my_id = self_p ? (int)self_p->id : -1;
     if (self_p != NULL) {
         TautTask* local = tn_deque_pop_owner(self_p);
         if (local) return local;
     }
-    /* 1. Probe the 8 stealable main-thread injection shards FIRST */
     int shard_base = (my_id >= 0 ? my_id : 0);
     for (int k = 0; k < TN_INJ_SHARDS; k++) {
         int vid = g_num_workers + ((shard_base + k) & TN_INJ_MASK);
         TautTask* stolen = tn_deque_steal_batch(&g_workers[vid], self_p);
         if (stolen) return stolen;
     }
-    /* 2. Probe external/async-wakeup queue */
     TautTask* ext_t = tn_deque_steal_batch(&g_workers[g_num_workers + TN_INJ_SHARDS], self_p);
     if (ext_t) return ext_t;
-    /* 3. Steal from peer P rings */
     int start = (my_id >= 0 ? my_id + 1 : 0);
     for (int i = 0; i < g_num_workers; i++) {
         int vid = (start + i) % g_num_workers;
@@ -1350,8 +1386,8 @@ static TautTask* tn_sched_find_work(TautP* self_p) {
 static inline void tn_wake_one_sleeper(void) {
     if (TAUT_UNLIKELY(tn_atom_load_i64(&g_sched_sleeping, TN_ATOM_ACQUIRE) > 0)) {
         for (int i = 0; i < g_num_workers; i++) {
-            if (tn_atom_load_i32(&g_workers[i].sleeping, TN_ATOM_RELAXED)) {
-                if (tn_atom_xchg_i32(&g_workers[i].sleeping, 0, TN_ATOM_ACQ_REL) != 0) {
+            if (tn_atom_load_i64(&g_workers[i].sleeping, TN_ATOM_RELAXED)) {
+                if (tn_atom_xchg_i64(&g_workers[i].sleeping, 0, TN_ATOM_ACQ_REL) != 0) {
                     tn_atom_fetch_sub_i64(&g_sched_sleeping, 1, TN_ATOM_RELEASE);
                     pthread_mutex_lock(&g_workers[i].wake_mu);
                     pthread_cond_signal(&g_workers[i].wake_cv);
@@ -1363,14 +1399,12 @@ static inline void tn_wake_one_sleeper(void) {
     }
 }
 
-/* Re-enqueue a runnable async task onto the external queue and wake a worker P. */
 static void tn_sched_wake_async_task(TautTask* t) {
     if (!t) return;
     pthread_mutex_lock(&g_ext_push_mu);
     int pushed = tn_deque_push_owner(&g_workers[g_num_workers + TN_INJ_SHARDS], t);
     pthread_mutex_unlock(&g_ext_push_mu);
     if (!pushed) {
-        /* Fallback spin until space opens */
         while (!pushed) {
             sched_yield();
             pthread_mutex_lock(&g_ext_push_mu);
@@ -1380,6 +1414,24 @@ static void tn_sched_wake_async_task(TautTask* t) {
     }
     tn_wake_one_sleeper();
 }
+#else
+extern void taut_sched_task_release_abi(int64_t t);
+extern int64_t taut_sched_deque_push_owner_abi(int64_t w, int64_t t);
+extern int64_t taut_sched_deque_pop_owner_abi(int64_t w);
+extern int64_t taut_sched_deque_steal_batch_abi(int64_t victim, int64_t thief);
+extern int64_t taut_sched_any_work_abi(void);
+extern int64_t taut_sched_find_work_abi(int64_t self_p);
+extern void taut_sched_wake_one_sleeper_abi(void);
+extern void taut_sched_wake_async_task_abi(int64_t t);
+static inline void tn_task_release(TautTask* t) { taut_sched_task_release_abi((int64_t)(uintptr_t)t); }
+static inline int tn_deque_push_owner(TautP* w, TautTask* t) { return (int)taut_sched_deque_push_owner_abi((int64_t)(uintptr_t)w, (int64_t)(uintptr_t)t); }
+static inline TautTask* tn_deque_pop_owner(TautP* w) { return (TautTask*)(uintptr_t)taut_sched_deque_pop_owner_abi((int64_t)(uintptr_t)w); }
+static inline TautTask* tn_deque_steal_batch(TautP* v, TautP* th) { return (TautTask*)(uintptr_t)taut_sched_deque_steal_batch_abi((int64_t)(uintptr_t)v, (int64_t)(uintptr_t)th); }
+static inline int tn_sched_any_work(void) { return (int)taut_sched_any_work_abi(); }
+static inline TautTask* tn_sched_find_work(TautP* sp) { return (TautTask*)(uintptr_t)taut_sched_find_work_abi((int64_t)(uintptr_t)sp); }
+static inline void tn_wake_one_sleeper(void) { taut_sched_wake_one_sleeper_abi(); }
+static inline void tn_sched_wake_async_task(TautTask* t) { taut_sched_wake_async_task_abi((int64_t)(uintptr_t)t); }
+#endif /* !TAUT_RT_PURE_TAUT_SYNC */
 
 /* ===== Built-in Lazy AsyncBlockingPool (Offloads blocking libc/DNS/File I/O off M:N workers) ===== */
 #ifndef TAUT_RT_PURE_TAUT_SYNC
@@ -1502,9 +1554,6 @@ extern int64_t taut_sched_submit_blocking(int64_t (*fn)(int64_t), int64_t arg);
 extern int64_t taut_sched_blocking_is_done(int64_t req_ptr);
 extern int64_t taut_sched_blocking_take(int64_t req_ptr);
 extern void taut_sched_blocking_park_abi(int64_t req_ptr, int64_t task_ptr);
-void taut_sched_wake_async_task_abi(int64_t task_ptr) {
-    if (task_ptr != 0) tn_sched_wake_async_task((TautTask*)(uintptr_t)task_ptr);
-}
 static inline void tn_blocking_park_task(TautBlockingReq* req, TautTask* t) {
     taut_sched_blocking_park_abi((int64_t)(uintptr_t)req, (int64_t)(uintptr_t)t);
 }
@@ -1799,12 +1848,12 @@ static TautM* tn_m_alloc_and_start(TautP* initial_p) {
 
 /* Hands a detached P to an idle M from pool (or spawns a fresh M if under TN_MAX_MS). */
 static void tn_handoff_p_to_m(TautP* p) {
-    tn_atom_store_u32(&p->preempt_flag, 0, TN_ATOM_RELAXED);
+    tn_atom_store_i64(&p->preempt_flag, 0, TN_ATOM_RELAXED);
     tn_atom_store_u64(&p->run_start_ns, 0, TN_ATOM_RELAXED);
     tn_atom_store_u64(&p->syscall_start_ns, 0, TN_ATOM_RELAXED);
     tn_atom_fetch_add_u64(&p->run_epoch, 1, TN_ATOM_RELAXED);
     p->last_seen_epoch = tn_atom_load_u64(&p->run_epoch, TN_ATOM_RELAXED);
-    tn_atom_store_i32(&p->status, TN_P_SCHED, TN_ATOM_RELEASE);
+    tn_atom_store_i64(&p->status, TN_P_SCHED, TN_ATOM_RELEASE);
 
     pthread_mutex_lock(&g_m_pool_mu);
     TautM* m = g_idle_m_head;
@@ -1827,17 +1876,17 @@ static void tn_handoff_p_to_m(TautP* p) {
             pthread_mutex_lock(&g_m_pool_mu);
             g_total_ms--;
             pthread_mutex_unlock(&g_m_pool_mu);
-            tn_atom_store_i32(&p->status, TN_P_IDLE, TN_ATOM_RELEASE);
+            tn_atom_store_i64(&p->status, TN_P_IDLE, TN_ATOM_RELEASE);
         }
         return;
     }
     pthread_mutex_unlock(&g_m_pool_mu);
     /* Saturated at TN_MAX_MS: mark P idle so next returning M claims it */
-    tn_atom_store_i32(&p->status, TN_P_IDLE, TN_ATOM_RELEASE);
+    tn_atom_store_i64(&p->status, TN_P_IDLE, TN_ATOM_RELEASE);
 }
 
-static void tn_sysmon_detach_p(TautP* p, int32_t expected_status) {
-    if (tn_atom_cas_i32(&p->status, &expected_status, TN_P_HANDOFF, TN_ATOM_ACQ_REL, TN_ATOM_RELAXED)) {
+static void tn_sysmon_detach_p(TautP* p, int64_t expected_status) {
+    if (tn_atom_cas_i64(&p->status, &expected_status, TN_P_HANDOFF, TN_ATOM_ACQ_REL, TN_ATOM_RELAXED)) {
         tn_atom_fetch_add_i64(&g_sched_detaches, 1, TN_ATOM_RELAXED);
         tn_handoff_p_to_m(p);
     }
@@ -1845,15 +1894,16 @@ static void tn_sysmon_detach_p(TautP* p, int32_t expected_status) {
 
 static inline TautM* tn_sched_get_or_claim_m(void);
 
+#ifndef TAUT_RT_PURE_TAUT_SYNC
 /* Executes ONE `TautTask` (either SyncClosure or Stackless AsyncFrame) on M (with optional bound P). */
 static void tn_sched_run_task(TautTask* t, TautM* m) {
     TautP* p = (m != NULL) ? m->p : NULL;
     if (p != NULL) {
         tn_atom_fetch_add_u64(&p->run_epoch, 1, TN_ATOM_RELAXED);
         tn_atom_store_u64(&p->run_start_ns, tn_mono_ns(), TN_ATOM_RELAXED);
-        tn_atom_store_u32(&p->preempt_flag, 0, TN_ATOM_RELAXED);
+        tn_atom_store_i64(&p->preempt_flag, 0, TN_ATOM_RELAXED);
         /* Release ownership of P->ring/priv: sysmon may now detach P if user code blocks! */
-        tn_atom_store_i32(&p->status, TN_P_USER, TN_ATOM_RELEASE);
+        tn_atom_store_i64(&p->status, TN_P_USER, TN_ATOM_RELEASE);
     }
 
 #ifdef TAUT_JIT_RUNTIME
@@ -1881,8 +1931,8 @@ static void tn_sched_run_task(TautTask* t, TautM* m) {
          * so the 64-poll Coop Poll Budget applies identically on helper/main threads too! */
         int64_t frame = t->closure;
         TautM* budget_m = (m != NULL) ? m : tn_sched_get_or_claim_m();
-        int prev_in_async = 0;
-        int32_t prev_budget = TN_ASYNC_POLL_BUDGET;
+        int64_t prev_in_async = 0;
+        int64_t prev_budget = TN_ASYNC_POLL_BUDGET;
         if (budget_m != NULL) {
             prev_in_async = budget_m->in_async_task;
             prev_budget = budget_m->async_poll_budget;
@@ -1911,7 +1961,7 @@ static void tn_sched_run_task(TautTask* t, TautM* m) {
             int64_t child_fr = ((TautObj*)(uintptr_t)frame)->fields[3];
             if (child_fr != 0) taut_rc_mark_shared(child_fr);
             wait_hint = taut_async_wait_hint(frame);
-            if ((m != NULL && m->p != NULL && tn_atom_load_u32(&m->p->preempt_flag, TN_ATOM_RELAXED) != 0)
+            if ((m != NULL && m->p != NULL && tn_atom_load_i64(&m->p->preempt_flag, TN_ATOM_RELAXED) != 0)
                 || budget_exhausted) {
                 was_preempted = 1;
             }
@@ -1933,10 +1983,10 @@ static void tn_sched_run_task(TautTask* t, TautM* m) {
      * If CAS fails, sysmon detached P while we were blocked: clear m->p and DO NOT touch p! */
     if (m != NULL && m->p != NULL) {
         TautP* cur_p = m->p;
-        int32_t exp = TN_P_USER;
-        if (tn_atom_cas_i32(&cur_p->status, &exp, TN_P_SCHED, TN_ATOM_ACQ_REL, TN_ATOM_RELAXED)) {
+        int64_t exp = TN_P_USER;
+        if (tn_atom_cas_i64(&cur_p->status, &exp, TN_P_SCHED, TN_ATOM_ACQ_REL, TN_ATOM_RELAXED)) {
             tn_atom_store_u64(&cur_p->run_start_ns, 0, TN_ATOM_RELAXED);
-            tn_atom_store_u32(&cur_p->preempt_flag, 0, TN_ATOM_RELAXED);
+            tn_atom_store_i64(&cur_p->preempt_flag, 0, TN_ATOM_RELAXED);
             tn_atom_fetch_add_u64(&cur_p->run_epoch, 1, TN_ATOM_RELAXED);
             if (task_completed) {
                 tn_atom_fetch_add_i64(&cur_p->local_completed, 1, TN_ATOM_RELAXED);
@@ -1952,7 +2002,7 @@ static void tn_sched_run_task(TautTask* t, TautM* m) {
 
     if (task_completed) {
         t->result = res;
-        tn_atom_store_i32(&t->done, 1, TN_ATOM_SEQ_CST);
+        tn_atom_store_i64(&t->done, 1, TN_ATOM_SEQ_CST);
         TautJoinWaitShard* jw = &g_join_waiters[(((uintptr_t)t) >> 6) & (TN_JOIN_SHARDS - 1)];
         if (TAUT_UNLIKELY(tn_atom_load_i32(&jw->waiters, TN_ATOM_SEQ_CST) > 0)) {
             pthread_mutex_lock(&jw->mu);
@@ -1990,6 +2040,12 @@ static void tn_sched_run_task(TautTask* t, TautM* m) {
         }
     }
 }
+#else
+extern void taut_sched_run_task_abi(int64_t t, int64_t m);
+static inline void tn_sched_run_task(TautTask* t, TautM* m) {
+    taut_sched_run_task_abi((int64_t)(uintptr_t)t, (int64_t)(uintptr_t)m);
+}
+#endif /* !TAUT_RT_PURE_TAUT_SYNC */
 
 /* Go-style background sysmon watchdog (0.5ms quantum): Per-P preemption + 2ms/10ms M-detach! */
 static void* tn_sysmon_loop(void* arg) {
@@ -2013,7 +2069,7 @@ static void* tn_sysmon_loop(void* arg) {
         int any_preempt = 0;
         for (int i = 0; i < g_num_workers; i++) {
             TautP* p = &g_workers[i];
-            int32_t st = tn_atom_load_i32(&p->status, TN_ATOM_ACQUIRE);
+            int64_t st = tn_atom_load_i64(&p->status, TN_ATOM_ACQUIRE);
             if (st == TN_P_SYSCALL) {
                 uint64_t sc_ns = tn_atom_load_u64(&p->syscall_start_ns, TN_ATOM_RELAXED);
                 if (sc_ns != 0 && now > sc_ns) {
@@ -2025,7 +2081,7 @@ static void* tn_sysmon_loop(void* arg) {
                     }
                 }
             } else if (st == TN_P_USER) {
-                if (tn_atom_load_u32(&p->preempt_flag, TN_ATOM_RELAXED) != 0) {
+                if (tn_atom_load_i64(&p->preempt_flag, TN_ATOM_RELAXED) != 0) {
                     any_preempt = 1;
                 }
                 uint64_t ep = tn_atom_load_u64(&p->run_epoch, TN_ATOM_RELAXED);
@@ -2038,21 +2094,21 @@ static void* tn_sysmon_loop(void* arg) {
                     if (act == TAUT_RT_CORE_SYSMON_DETACH_PASSIVE) {
                         tn_sysmon_detach_p(p, TN_P_USER);
                     } else if (act == TAUT_RT_CORE_SYSMON_PREEMPT) {
-                        tn_atom_store_u32(&p->preempt_flag, 1, TN_ATOM_RELAXED);
+                        tn_atom_store_i64(&p->preempt_flag, 1, TN_ATOM_RELAXED);
                         any_preempt = 1;
                     } else if (!same_ep) {
                         p->last_seen_epoch = ep;
                         /* If sysmon was delayed past the preemption quantum on a loaded host,
                          * flag preemption immediately on first observation instead of waiting another tick. */
                         if ((now - rs_ns) >= TN_PREEMPT_QUANTUM_NS) {
-                            tn_atom_store_u32(&p->preempt_flag, 1, TN_ATOM_RELAXED);
+                            tn_atom_store_i64(&p->preempt_flag, 1, TN_ATOM_RELAXED);
                             any_preempt = 1;
                         }
                     }
                 }
             } else if (st == TN_P_IDLE && tn_sched_any_work()) {
-                int32_t exp = TN_P_IDLE;
-                if (tn_atom_cas_i32(&p->status, &exp, TN_P_HANDOFF, TN_ATOM_ACQ_REL, TN_ATOM_RELAXED)) {
+                int64_t exp = TN_P_IDLE;
+                if (tn_atom_cas_i64(&p->status, &exp, TN_P_HANDOFF, TN_ATOM_ACQ_REL, TN_ATOM_RELAXED)) {
                     tn_handoff_p_to_m(p);
                 }
             }
@@ -2073,12 +2129,13 @@ static inline uint64_t tn_fast_ticks(void) {
 }
 
 /* Attempt to claim an idle P directly without parking M. */
+#ifndef TAUT_RT_PURE_TAUT_SYNC
 static TautP* tn_try_claim_idle_p(void) {
     for (int i = 0; i < g_num_workers; i++) {
         TautP* p = &g_workers[i];
-        int32_t exp = TN_P_IDLE;
-        if (tn_atom_cas_i32(&p->status, &exp, TN_P_SCHED, TN_ATOM_ACQ_REL, TN_ATOM_RELAXED)) {
-            tn_atom_store_u32(&p->preempt_flag, 0, TN_ATOM_RELAXED);
+        int64_t exp = TN_P_IDLE;
+        if (tn_atom_cas_i64(&p->status, &exp, TN_P_SCHED, TN_ATOM_ACQ_REL, TN_ATOM_RELAXED)) {
+            tn_atom_store_i64(&p->preempt_flag, 0, TN_ATOM_RELAXED);
             tn_atom_store_u64(&p->run_start_ns, 0, TN_ATOM_RELAXED);
             tn_atom_store_u64(&p->syscall_start_ns, 0, TN_ATOM_RELAXED);
             return p;
@@ -2086,6 +2143,12 @@ static TautP* tn_try_claim_idle_p(void) {
     }
     return NULL;
 }
+#else
+extern int64_t taut_sched_try_claim_idle_p_abi(void);
+static inline TautP* tn_try_claim_idle_p(void) {
+    return (TautP*)(uintptr_t)taut_sched_try_claim_idle_p_abi();
+}
+#endif
 
 static void* tn_m_worker_loop(void* arg) {
     TautM* m = (TautM*)arg;
@@ -2187,18 +2250,39 @@ static void* tn_m_worker_loop(void* arg) {
 
         /* Park cleanly in kernel sleep on P's wake_cv (p->status == TN_P_SCHED so sysmon never detaches!) */
         pthread_mutex_lock(&p->wake_mu);
-        tn_atom_store_i32(&p->sleeping, 1, TN_ATOM_SEQ_CST);
+        tn_atom_store_i64(&p->sleeping, 1, TN_ATOM_SEQ_CST);
         tn_atom_fetch_add_i64(&g_sched_sleeping, 1, TN_ATOM_SEQ_CST);
         if (!tn_sched_any_work()) {
             pthread_cond_wait(&p->wake_cv, &p->wake_mu);
         }
-        if (tn_atom_xchg_i32(&p->sleeping, 0, TN_ATOM_ACQ_REL) != 0) {
+        if (tn_atom_xchg_i64(&p->sleeping, 0, TN_ATOM_ACQ_REL) != 0) {
             tn_atom_fetch_sub_i64(&g_sched_sleeping, 1, TN_ATOM_RELEASE);
         }
         pthread_mutex_unlock(&p->wake_mu);
     }
     return NULL;
 }
+
+#ifdef TAUT_RT_PURE_TAUT_SYNC
+typedef struct {
+    volatile int64_t inited;
+    int64_t workers_base;
+    int64_t worker_stride;
+    int64_t num_workers;
+    int64_t num_queues;
+    int64_t task_pool_base;
+    int64_t task_pool_end;
+    int64_t sleeping_ptr;
+    int64_t spinning_ptr;
+    int64_t preemptions_ptr;
+    int64_t detaches_ptr;
+    int64_t task_pool_cur_ptr;
+    int64_t main_task_cur_ptr;
+    int64_t main_stripe_ptr;
+    int64_t ext_mu_ptr;
+} TautSchedDesc;
+static TautSchedDesc g_sched_desc;
+#endif
 
 TAUT_NOINLINE
 static void tn_sched_init_slow(void) {
@@ -2251,6 +2335,22 @@ static void tn_sched_init_slow(void) {
             pthread_mutex_init(&g_workers[i].wake_mu, NULL);
             pthread_cond_init(&g_workers[i].wake_cv, NULL);
         }
+#ifdef TAUT_RT_PURE_TAUT_SYNC
+        g_sched_desc.workers_base = (int64_t)(uintptr_t)&g_workers[0];
+        g_sched_desc.worker_stride = (int64_t)sizeof(TautP);
+        g_sched_desc.num_workers = (int64_t)g_num_workers;
+        g_sched_desc.num_queues = (int64_t)g_num_queues;
+        g_sched_desc.task_pool_base = (int64_t)(uintptr_t)&g_task_pool[0];
+        g_sched_desc.task_pool_end = (int64_t)(uintptr_t)&g_task_pool[TN_TASK_POOL_CAP];
+        g_sched_desc.sleeping_ptr = (int64_t)(uintptr_t)&g_sched_sleeping;
+        g_sched_desc.spinning_ptr = (int64_t)(uintptr_t)&g_sched_spinning;
+        g_sched_desc.preemptions_ptr = (int64_t)(uintptr_t)&g_sched_preemptions;
+        g_sched_desc.detaches_ptr = (int64_t)(uintptr_t)&g_sched_detaches;
+        g_sched_desc.task_pool_cur_ptr = (int64_t)(uintptr_t)&g_task_pool_cursor;
+        g_sched_desc.main_task_cur_ptr = (int64_t)(uintptr_t)&g_main_task_cursor;
+        g_sched_desc.main_stripe_ptr = (int64_t)(uintptr_t)&g_main_stripe_seq;
+        g_sched_desc.ext_mu_ptr = (int64_t)(uintptr_t)&g_ext_push_mu;
+#endif
         pthread_mutex_lock(&g_m_pool_mu);
         g_total_ms = g_num_workers;
         pthread_mutex_unlock(&g_m_pool_mu);
@@ -2262,13 +2362,16 @@ static void tn_sched_init_slow(void) {
         }
         pthread_create(&g_sysmon_th, NULL, tn_sysmon_loop, NULL);
         pthread_detach(g_sysmon_th);
-        tn_atom_store_i32(&g_sched_inited, 1, TN_ATOM_RELEASE);
+#ifdef TAUT_RT_PURE_TAUT_SYNC
+        tn_atom_store_i64(&g_sched_desc.inited, 1, TN_ATOM_RELEASE);
+#endif
+        tn_atom_store_i64(&g_sched_inited, 1, TN_ATOM_RELEASE);
     }
     pthread_mutex_unlock(&g_sched_init_mu);
 }
 
 static inline void tn_sched_ensure_init(void) {
-    if (TAUT_UNLIKELY(tn_atom_load_i32(&g_sched_inited, TN_ATOM_ACQUIRE) == 0)) {
+    if (TAUT_UNLIKELY(tn_atom_load_i64(&g_sched_inited, TN_ATOM_ACQUIRE) == 0)) {
         tn_sched_init_slow();
     }
 }
@@ -2287,36 +2390,36 @@ static inline TautM* tn_sched_get_or_claim_m(void) {
     return NULL;
 }
 
+#ifndef TAUT_RT_PURE_TAUT_SYNC
 /* Public Active Blocking Hooks (~1-3ns fast path; 2ms auto M-detach when blocked!) */
 void taut_sched_enter_blocking(void) {
-    if (TAUT_UNLIKELY(!tn_atom_load_i32(&g_sched_inited, TN_ATOM_RELAXED))) return;
+    if (TAUT_UNLIKELY(!tn_atom_load_i64(&g_sched_inited, TN_ATOM_RELAXED))) return;
     TautM* m = tn_tls_get_m();
     if (!m || !m->p) return;
     if (m->blocking_depth++ > 0) return;
     TautP* p = m->p;
     tn_atom_store_u64(&p->syscall_start_ns, tn_mono_ns(), TN_ATOM_RELAXED);
-    int32_t exp = TN_P_USER;
-    if (!tn_atom_cas_i32(&p->status, &exp, TN_P_SYSCALL, TN_ATOM_ACQ_REL, TN_ATOM_RELAXED)) {
+    int64_t exp = TN_P_USER;
+    if (!tn_atom_cas_i64(&p->status, &exp, TN_P_SYSCALL, TN_ATOM_ACQ_REL, TN_ATOM_RELAXED)) {
         m->p = NULL;
     }
 }
 
 void taut_sched_exit_blocking(void) {
-    if (TAUT_UNLIKELY(!tn_atom_load_i32(&g_sched_inited, TN_ATOM_RELAXED))) return;
+    if (TAUT_UNLIKELY(!tn_atom_load_i64(&g_sched_inited, TN_ATOM_RELAXED))) return;
     TautM* m = tn_tls_get_m();
     if (!m || m->blocking_depth <= 0) return;
     if (--m->blocking_depth > 0) return;
     if (!m->p) return;
     TautP* p = m->p;
-    int32_t exp = TN_P_SYSCALL;
-    if (tn_atom_cas_i32(&p->status, &exp, TN_P_USER, TN_ATOM_ACQ_REL, TN_ATOM_RELAXED)) {
+    int64_t exp = TN_P_SYSCALL;
+    if (tn_atom_cas_i64(&p->status, &exp, TN_P_USER, TN_ATOM_ACQ_REL, TN_ATOM_RELAXED)) {
         tn_atom_store_u64(&p->syscall_start_ns, 0, TN_ATOM_RELAXED);
     } else {
         m->p = NULL;
     }
 }
 
-#ifndef TAUT_RT_PURE_TAUT_SYNC
 int64_t taut_sched_enter_blocking_ret(void) {
     taut_sched_enter_blocking();
     return 0;
@@ -2368,59 +2471,50 @@ int64_t taut_blocking_spawn_closure(int64_t closure_ptr) {
 #endif
     return taut_sched_submit_blocking(&tn_blocking_closure_trampoline, (int64_t)(uintptr_t)ba);
 }
-#endif /* !TAUT_RT_PURE_TAUT_SYNC */
 
-/* Per-P Coop Poll Budget hook (invoked by `taut_async_poll_frame` on every nested poll).
- * Caps consecutive ready-future polls at 64 so tight ready-future loops yield fairly back to M:N! */
+/* Per-P Coop Poll Budget hook (invoked by `taut_async_poll_frame` on every nested poll). */
 void taut_sched_consume_poll_budget(void) {
-    if (TAUT_UNLIKELY(!tn_atom_load_i32(&g_sched_inited, TN_ATOM_RELAXED))) return;
+    if (TAUT_UNLIKELY(!tn_atom_load_i64(&g_sched_inited, TN_ATOM_RELAXED))) return;
     TautM* m = tn_tls_get_m();
     if (TAUT_LIKELY(m != NULL && m->in_async_task)) {
         if (m->async_poll_budget > 0) {
             m->async_poll_budget--;
             if (TAUT_UNLIKELY(m->async_poll_budget == 0)) {
-                if (m->p != NULL) tn_atom_store_u32(&m->p->preempt_flag, 1, TN_ATOM_RELAXED);
+                if (m->p != NULL) tn_atom_store_i64(&m->p->preempt_flag, 1, TN_ATOM_RELAXED);
                 tn_atom_store_u32(&taut_preempt_flag, 1, TN_ATOM_RELAXED);
             }
         }
     }
 }
 
-/* Compiler-emitted stackless `async fn` loop back-edge preemption check (Per-P + Coop Poll Budget).
- * Returns 1 ONLY when executing inside an M:N-scheduled async task whose bound P was preempted
- * or whose 64-poll Coop Poll Budget has been exhausted. */
 int64_t taut_async_should_preempt(void) {
     TautM* m = tn_tls_get_m();
     if (TAUT_LIKELY(m != NULL && m->in_async_task)) {
         if (TAUT_UNLIKELY(m->async_poll_budget <= 0)) return 1;
         if (m->p != NULL) {
-            return (int64_t)(tn_atom_load_u32(&m->p->preempt_flag, TN_ATOM_RELAXED) != 0);
+            return (int64_t)(tn_atom_load_i64(&m->p->preempt_flag, TN_ATOM_RELAXED) != 0);
         }
-        /* P was already detached by sysmon while this async task ran long; yield cleanly. */
         return 1;
     }
     return 0;
 }
 
-/* Public Per-P preemption query (`std.sync.sched.should_preempt()`). */
 int64_t taut_sched_should_preempt(void) {
     TautM* m = tn_tls_get_m();
     if (TAUT_LIKELY(m != NULL && m->p != NULL)) {
-        return (int64_t)(tn_atom_load_u32(&m->p->preempt_flag, TN_ATOM_RELAXED) != 0);
+        return (int64_t)(tn_atom_load_i64(&m->p->preempt_flag, TN_ATOM_RELAXED) != 0);
     }
     return 0;
 }
 
-/* Called on legacy synchronous LLVM loop back-edge slow path when `taut_preempt_flag != 0` */
 void taut_sched_preempt_point(void) {
-    if (!tn_atom_load_i32(&g_sched_inited, TN_ATOM_RELAXED)) return;
+    if (!tn_atom_load_i64(&g_sched_inited, TN_ATOM_RELAXED)) return;
     TautM* m = tn_tls_get_m();
     if (m && m->p) {
-        if (tn_atom_load_u32(&m->p->preempt_flag, TN_ATOM_RELAXED) == 0) {
-            /* Another P triggered the legacy global flag — don't stall innocent cores! */
+        if (tn_atom_load_i64(&m->p->preempt_flag, TN_ATOM_RELAXED) == 0) {
             return;
         }
-        tn_atom_store_u32(&m->p->preempt_flag, 0, TN_ATOM_RELAXED);
+        tn_atom_store_i64(&m->p->preempt_flag, 0, TN_ATOM_RELAXED);
     }
     tn_atom_store_u32(&taut_preempt_flag, 0, TN_ATOM_RELAXED);
     tn_atom_fetch_add_i64(&g_sched_preemptions, 1, TN_ATOM_RELAXED);
@@ -2447,10 +2541,10 @@ static int64_t tn_sched_enqueue_task(TautTask* t, TautM* m) {
         pushed = tn_deque_push_owner(&g_workers[g_num_workers + shard], t);
     } else if (m != NULL && m->p != NULL) {
         TautP* p = m->p;
-        int32_t exp = TN_P_USER;
-        if (tn_atom_cas_i32(&p->status, &exp, TN_P_SCHED, TN_ATOM_ACQ_REL, TN_ATOM_RELAXED)) {
+        int64_t exp = TN_P_USER;
+        if (tn_atom_cas_i64(&p->status, &exp, TN_P_SCHED, TN_ATOM_ACQ_REL, TN_ATOM_RELAXED)) {
             pushed = tn_deque_push_owner(p, t);
-            tn_atom_store_i32(&p->status, TN_P_USER, TN_ATOM_RELEASE);
+            tn_atom_store_i64(&p->status, TN_P_USER, TN_ATOM_RELEASE);
         } else {
             m->p = NULL;
             pthread_mutex_lock(&g_ext_push_mu);
@@ -2489,12 +2583,10 @@ int64_t taut_sched_spawn_owned(int64_t closure_ptr) {
     return tn_sched_enqueue_task(t, m);
 }
 
-#ifndef TAUT_RT_PURE_TAUT_SYNC
 int64_t taut_sched_spawn(int64_t closure_ptr) {
     if (closure_ptr == 0) return 0;
     return taut_sched_spawn_owned(taut_rc_inc(closure_ptr));
 }
-#endif
 
 int64_t taut_sched_spawn_async_owned(int64_t frame_ptr) {
     if (frame_ptr == 0) return 0;
@@ -2510,24 +2602,22 @@ int64_t taut_sched_spawn_async_owned(int64_t frame_ptr) {
     return tn_sched_enqueue_task(t, m);
 }
 
-#ifndef TAUT_RT_PURE_TAUT_SYNC
 int64_t taut_sched_spawn_async(int64_t frame_ptr) {
     if (frame_ptr == 0) return 0;
     return taut_sched_spawn_async_owned(taut_rc_inc(frame_ptr));
 }
-#endif
 
 int64_t taut_sched_join(int64_t handle) {
     if (handle == 0) return 0;
     TautTask* t = (TautTask*)(uintptr_t)handle;
-    if (TAUT_LIKELY(tn_atom_load_i32(&t->done, TN_ATOM_ACQUIRE) != 0)) {
+    if (TAUT_LIKELY(tn_atom_load_i64(&t->done, TN_ATOM_ACQUIRE) != 0)) {
         int64_t res = t->result;
         tn_task_release(t);
         return res;
     }
     TautJoinWaitShard* jw = &g_join_waiters[(((uintptr_t)t) >> 6) & (TN_JOIN_SHARDS - 1)];
     int idle_spins = 0;
-    while (!tn_atom_load_i32(&t->done, TN_ATOM_ACQUIRE)) {
+    while (!tn_atom_load_i64(&t->done, TN_ATOM_ACQUIRE)) {
         TautTask* help = tn_sched_find_work(NULL);
         if (help) {
             tn_sched_run_task(help, NULL);
@@ -2536,17 +2626,16 @@ int64_t taut_sched_join(int64_t handle) {
             TAUT_CPU_PAUSE();
             idle_spins++;
         } else {
-            /* Park cleanly on sharded condvar (0% CPU!) + continuous 2ms active M-detach if on a worker! */
             TAUT_ENTER_BLOCKING();
             pthread_mutex_lock(&jw->mu);
             tn_atom_fetch_add_i32(&jw->waiters, 1, TN_ATOM_SEQ_CST);
-            while (!tn_atom_load_i32(&t->done, TN_ATOM_SEQ_CST) && !tn_sched_any_work()) {
+            while (!tn_atom_load_i64(&t->done, TN_ATOM_SEQ_CST) && !tn_sched_any_work()) {
 #if defined(_WIN32)
                 SleepConditionVariableSRW(&jw->cv, &jw->mu, 10, 0);
 #else
                 struct timespec abs_dl;
                 clock_gettime(CLOCK_REALTIME, &abs_dl);
-                abs_dl.tv_nsec += 10000000L; /* 10ms bounded wait; woken immediately via cond_broadcast */
+                abs_dl.tv_nsec += 10000000L;
                 if (abs_dl.tv_nsec >= 1000000000L) { abs_dl.tv_sec++; abs_dl.tv_nsec -= 1000000000L; }
                 pthread_cond_timedwait(&jw->cv, &jw->mu, &abs_dl);
 #endif
@@ -2562,9 +2651,6 @@ int64_t taut_sched_join(int64_t handle) {
     return res;
 }
 
-#ifndef TAUT_RT_PURE_TAUT_SYNC
-/* Unified sync -> async bridge called by `taut_async_block_on` once a coroutine parks on
- * Timer / Socket I/O / BlockingPool (takes ownership of `frame`, drives via M:N Netpoller). */
 int64_t taut_sched_block_on_pending_async(int64_t frame) {
     int64_t h = taut_sched_spawn_async_owned(frame);
     if (TAUT_UNLIKELY(h == 0)) {
@@ -2578,7 +2664,6 @@ int64_t taut_sched_yield(void) {
     taut_sched_preempt_point();
     return 0;
 }
-#endif
 
 int64_t taut_sched_workers(void) {
     tn_sched_ensure_init();
@@ -2608,6 +2693,56 @@ int64_t taut_sched_tasks_completed(void) {
     }
     return sum;
 }
+#else
+/* Thin OS/TLS/condvar leaf hooks consumed by `packages/taut-rt/sync/mn_sched_core.taut` (~28 LOC). */
+int64_t taut_sched_desc_abi(void) { return (int64_t)(uintptr_t)&g_sched_desc; }
+void taut_sched_ensure_init_abi(void) { tn_sched_ensure_init(); }
+int64_t taut_sched_tls_get_m_abi(void) { return (int64_t)(uintptr_t)tn_tls_get_m(); }
+int64_t taut_sched_get_or_claim_m_abi(void) { return (int64_t)(uintptr_t)tn_sched_get_or_claim_m(); }
+int64_t taut_sched_mono_ns_abi(void) { return (int64_t)tn_mono_ns(); }
+void taut_sched_p_signal_abi(int64_t p_idx) {
+    if (p_idx < 0 || p_idx >= g_num_workers) return;
+    pthread_mutex_lock(&g_workers[p_idx].wake_mu);
+    pthread_cond_signal(&g_workers[p_idx].wake_cv);
+    pthread_mutex_unlock(&g_workers[p_idx].wake_mu);
+}
+void taut_sched_join_wake_abi(int64_t shard_idx) {
+    TautJoinWaitShard* jw = &g_join_waiters[shard_idx & (TN_JOIN_SHARDS - 1)];
+    if (TAUT_UNLIKELY(tn_atom_load_i32(&jw->waiters, TN_ATOM_SEQ_CST) > 0)) {
+        pthread_mutex_lock(&jw->mu);
+        pthread_cond_broadcast(&jw->cv);
+        pthread_mutex_unlock(&jw->mu);
+    }
+}
+void taut_sched_poller_park_timer_abi(int64_t task_ptr, int64_t deadline_ms) {
+    tn_poller_park_timer((TautTask*)(uintptr_t)task_ptr, (uint64_t)deadline_ms);
+}
+void taut_sched_poller_park_fd_abi(int64_t task_ptr, int64_t fd, int64_t is_write) {
+    tn_poller_park_fd((TautTask*)(uintptr_t)task_ptr, (int)fd, (int)is_write);
+}
+void taut_sched_set_preempt_flag_abi(int64_t val) {
+    tn_atom_store_u32(&taut_preempt_flag, val ? 1U : 0U, TN_ATOM_RELAXED);
+}
+void taut_sched_join_park_abi(int64_t task_ptr, int64_t shard_idx) {
+    TautTask* t = (TautTask*)(uintptr_t)task_ptr;
+    TautJoinWaitShard* jw = &g_join_waiters[shard_idx & (TN_JOIN_SHARDS - 1)];
+    pthread_mutex_lock(&jw->mu);
+    tn_atom_fetch_add_i32(&jw->waiters, 1, TN_ATOM_SEQ_CST);
+    while (!tn_atom_load_i64(&t->done, TN_ATOM_SEQ_CST) && !tn_sched_any_work()) {
+#if defined(_WIN32)
+        SleepConditionVariableSRW(&jw->cv, &jw->mu, 10, 0);
+#else
+        struct timespec abs_dl;
+        clock_gettime(CLOCK_REALTIME, &abs_dl);
+        abs_dl.tv_nsec += 10000000L;
+        if (abs_dl.tv_nsec >= 1000000000L) { abs_dl.tv_sec++; abs_dl.tv_nsec -= 1000000000L; }
+        pthread_cond_timedwait(&jw->cv, &jw->mu, &abs_dl);
+#endif
+    }
+    tn_atom_sub_fetch_i32(&jw->waiters, 1, TN_ATOM_RELAXED);
+    pthread_mutex_unlock(&jw->mu);
+}
+#endif /* !TAUT_RT_PURE_TAUT_SYNC */
 
 /* =========================================================================
  * Condvar (with nanosecond timeout), Sharded Futex Wait/Notify (32/64-bit),

@@ -2,12 +2,19 @@
 //! Split from `db.rs` (`H15`).
 
 use super::db::*;
-use crate::checker::{CheckReport, ItemCheckDelta, check_program_for_cli};
+use crate::checker::{
+    CheckReport, Diagnostic, ItemCheckDelta, ProofRecord, SemanticIndex, VerificationSummary,
+    check_program_for_cli,
+};
+use crate::gpu_graph::GpuGraphPlan;
+use crate::mir::VerifiedMir;
 use crate::modelcheck::{ModelCheckSuiteReport, check_program_protocols};
-use serde::Serialize;
+use crate::sync_solver::DistributedAppManifest;
+use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
-use std::io::{BufReader, BufWriter, Write};
+use std::fmt::Write as _;
+use std::io::{BufWriter, Write};
 use std::sync::atomic::Ordering;
 use taut_syntax::{Item, Program};
 
@@ -217,8 +224,8 @@ pub(crate) fn load_fn_delta_cached_with_opts(
         let entry_path = dir
             .join(format!("fn_{}", FN_VERIFY_CACHE_VERSION))
             .join(format!("{}.json", key));
-        if let Ok(file) = std::fs::File::open(&entry_path) {
-            if let Ok(delta) = serde_json::from_reader::<_, ItemCheckDelta>(BufReader::new(file)) {
+        if let Ok(bytes) = std::fs::read(&entry_path) {
+            if let Ok(delta) = serde_json::from_slice::<ItemCheckDelta>(&bytes) {
                 taut_syntax::cache::touch_if_stale(&entry_path);
                 if retain_mem_cache {
                     if let Ok(mut guard) = fn_mem_cache().lock() {
@@ -359,10 +366,199 @@ fn write_sharded_json<T: Serialize>(
     }
 }
 
+/// Fixed-chunk parallel deterministic full program structural SHA-256 hash.
+/// Uses fixed 64-item chunks so the digest is 100% independent of CPU thread count while
+/// parallelizing AST `Debug` hashing across up to 8 threads on large multi-file programs.
+pub(super) fn program_full_hash_parallel(prog: &Program) -> String {
+    const CHUNK_SIZE: usize = 64;
+    let hash_chunk = |items: &[Item]| -> [u8; 32] {
+        let mut w = Sha256FmtWriter::new();
+        let _ = write!(w, "chunk:{:?}", items);
+        for item in items {
+            match item {
+                Item::Fn(f) => hash_verify_lean_inputs_for_fn(f, prog, &mut w),
+                Item::Impl(imp) => {
+                    for m in &imp.methods {
+                        hash_verify_lean_inputs_for_fn(m, prog, &mut w);
+                    }
+                }
+                _ => {}
+            }
+        }
+        w.finish_bytes()
+    };
+
+    let chunks: Vec<&[Item]> = prog.items.chunks(CHUNK_SIZE).collect();
+    let chunk_digests: Vec<[u8; 32]> = {
+        #[cfg(not(target_arch = "wasm32"))]
+        let use_par = chunks.len() >= 2;
+        #[cfg(target_arch = "wasm32")]
+        let use_par = false;
+        if use_par {
+            #[cfg(not(target_arch = "wasm32"))]
+            {
+                let n_threads = std::thread::available_parallelism()
+                    .map(|n| n.get())
+                    .unwrap_or(1)
+                    .clamp(1, 8)
+                    .min(chunks.len());
+                if n_threads > 1 {
+                    let next_idx = std::sync::atomic::AtomicUsize::new(0);
+                    let slots: Vec<std::sync::Mutex<[u8; 32]>> =
+                        (0..chunks.len()).map(|_| std::sync::Mutex::new([0u8; 32])).collect();
+                    let chunks_ref = &chunks;
+                    let slots_ref = &slots;
+                    let hc_ref = &hash_chunk;
+                    std::thread::scope(|s| {
+                        for _ in 0..n_threads {
+                            let ni = &next_idx;
+                            s.spawn(move || loop {
+                                let idx = ni.fetch_add(1, Ordering::Relaxed);
+                                if idx >= chunks_ref.len() {
+                                    break;
+                                }
+                                let d = hc_ref(chunks_ref[idx]);
+                                *slots_ref[idx].lock().unwrap() = d;
+                            });
+                        }
+                    });
+                    slots.into_iter().map(|m| m.into_inner().unwrap()).collect()
+                } else {
+                    chunks.iter().map(|c| hash_chunk(c)).collect()
+                }
+            }
+            #[cfg(target_arch = "wasm32")]
+            {
+                chunks.iter().map(|c| hash_chunk(c)).collect()
+            }
+        } else {
+            chunks.iter().map(|c| hash_chunk(c)).collect()
+        }
+    };
+
+    let mut w = Sha256FmtWriter::new();
+    let _ = write!(w, "taut_prog_v2|chunks:{}|", chunk_digests.len());
+    for d in &chunk_digests {
+        w.update_bytes(d);
+    }
+    let _ = write!(
+        w,
+        "|cfg:{:?}|pkgs:{:?}|tests:{:?}|vis:{:?}|cdiags:{:?}|carts:{:?}",
+        prog.build_config,
+        prog.file_packages,
+        prog.test_file_ids,
+        prog.file_visibility,
+        prog.comptime_diagnostics,
+        prog.comptime_artifacts
+    );
+    w.finish_hex()
+}
+
+/// Deduplicated on-disk wire representation for `CheckReport` that avoids serializing
+/// `proved_safe_indices`, `infallible_casts`, and `refine_cast_types` twice (they already live
+/// inside `mir`) and omits empty `semantic` indices for CLI cache hits.
+#[derive(Serialize, Deserialize)]
+struct CachedCheckReportDisk {
+    ok: bool,
+    proofs: Vec<ProofRecord>,
+    diagnostics: Vec<Diagnostic>,
+    manifest: Option<DistributedAppManifest>,
+    mir: VerifiedMir,
+    summary: VerificationSummary,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    kernel_witnesses: Vec<(String, taut_prove::proof_kernel::KernelRule)>,
+}
+
+impl CachedCheckReportDisk {
+    fn from_report(r: &CheckReport) -> Self {
+        Self {
+            ok: r.ok,
+            proofs: r.proofs.clone(),
+            diagnostics: r.diagnostics.clone(),
+            manifest: r.manifest.clone(),
+            mir: r.mir.clone(),
+            summary: r.summary.clone(),
+            kernel_witnesses: r.kernel_witnesses.clone(),
+        }
+    }
+
+    fn into_report(self) -> CheckReport {
+        let proved_safe_indices = self.mir.proved_safe_indices.clone();
+        let infallible_casts = self.mir.infallible_casts.clone();
+        let refine_cast_types = self.mir.refine_cast_types.clone();
+        CheckReport {
+            ok: self.ok,
+            proofs: self.proofs,
+            diagnostics: self.diagnostics,
+            manifest: self.manifest,
+            proved_safe_indices,
+            infallible_casts,
+            refine_cast_types,
+            mir: self.mir,
+            semantic: SemanticIndex::default(),
+            summary: self.summary,
+            kernel_witnesses: self.kernel_witnesses,
+        }
+    }
+}
+
+/// Compact CLI verification summary sidecar (`verify_cli_summary_<ver>/<entry_key>.json`)
+/// omitting the multi-megabyte `VerifiedHir`, `node_spans`, escape tables, and `SemanticIndex`
+/// so warm summary-only `taut check` hits deserialize in single-digit milliseconds.
+#[derive(Serialize, Deserialize)]
+struct CliVerifySummaryDisk {
+    ok: bool,
+    proofs: Vec<ProofRecord>,
+    diagnostics: Vec<Diagnostic>,
+    manifest: Option<DistributedAppManifest>,
+    summary: VerificationSummary,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    gpu_graphs: Vec<GpuGraphPlan>,
+}
+
+impl CliVerifySummaryDisk {
+    fn from_report(r: &CheckReport) -> Self {
+        Self {
+            ok: r.ok,
+            proofs: r.proofs.clone(),
+            diagnostics: r.diagnostics.clone(),
+            manifest: r.manifest.clone(),
+            summary: r.summary.clone(),
+            gpu_graphs: r.mir.gpu_graphs.clone(),
+        }
+    }
+
+    fn into_report(self) -> CheckReport {
+        let mut mir = VerifiedMir::default();
+        mir.gpu_graphs = self.gpu_graphs;
+        CheckReport {
+            ok: self.ok,
+            proofs: self.proofs,
+            diagnostics: self.diagnostics,
+            manifest: self.manifest,
+            proved_safe_indices: Default::default(),
+            infallible_casts: Default::default(),
+            refine_cast_types: BTreeMap::new(),
+            mir,
+            semantic: SemanticIndex::default(),
+            summary: self.summary,
+            kernel_witnesses: Vec::new(),
+        }
+    }
+}
+
+fn cli_summary_dir_name() -> String {
+    format!(
+        "verify_cli_summary_{}_{}",
+        CLI_SUMMARY_CACHE_VERSION, VERIFY_CACHE_VERSION
+    )
+}
+
 /// O(1) sharded persistent disk verification cache (`.taut-cache/verify_<ver>/<hash>.json`)
 /// keyed by full structural SHA-256 hash (`program_full_hash` covering all items, fields,
 /// variadic flags, views, comptime artifacts, and metadata).
-/// Automatically prunes stale older-version cache files/directories.
+/// Automatically prunes stale older-version cache files/directories and writes a compact
+/// `verify_cli_summary_*` sidecar alongside the full report.
 /// Returns `(CheckReport, cache_hit)`.
 pub fn check_program_cached_on_disk(
     prog: &Program,
@@ -372,8 +568,12 @@ pub fn check_program_cached_on_disk(
     let entry_key = format!("{}__{}", program_bucket_prefix(prog), &hash[..32]);
     let dir_name = format!("verify_{}", VERIFY_CACHE_VERSION);
     let entry_path = cache_dir.join(&dir_name).join(format!("{}.json", entry_key));
-    if let Ok(file) = std::fs::File::open(&entry_path) {
-        if let Ok(cached) = serde_json::from_reader::<_, CheckReport>(BufReader::new(file)) {
+    if let Ok(bytes) = std::fs::read(&entry_path) {
+        if let Ok(cached) = serde_json::from_slice::<CachedCheckReportDisk>(&bytes) {
+            taut_syntax::cache::touch_if_stale(&entry_path);
+            return (cached.into_report(), true);
+        }
+        if let Ok(cached) = serde_json::from_slice::<CheckReport>(&bytes) {
             taut_syntax::cache::touch_if_stale(&entry_path);
             return (cached, true);
         }
@@ -381,9 +581,91 @@ pub fn check_program_cached_on_disk(
 
     let report = check_program_for_cli(prog, false);
     if report.ok {
-        write_sharded_json(cache_dir, "verify_v", &dir_name, &entry_key, &report);
+        let disk_rec = CachedCheckReportDisk::from_report(&report);
+        write_sharded_json(cache_dir, "verify_v", &dir_name, &entry_key, &disk_rec);
+        let summary_dir = cli_summary_dir_name();
+        let summary_rec = CliVerifySummaryDisk::from_report(&report);
+        write_sharded_json(
+            cache_dir,
+            "verify_cli_summary_",
+            &summary_dir,
+            &entry_key,
+            &summary_rec,
+        );
     }
     (report, false)
+}
+
+/// Lightweight CLI summary disk cache (`.taut-cache/verify_cli_summary_<ver>/<hash>.json`)
+/// for summary-only `taut check` / `--receipt-out` invocations that do not require codegen
+/// `VerifiedHir` or LSP `SemanticIndex`. Falls back transparently to the full `verify_<ver>`
+/// entry (backfilling the summary sidecar) or full verification on miss.
+pub fn check_program_summary_cached_on_disk(
+    prog: &Program,
+    cache_dir: &std::path::Path,
+) -> (CheckReport, bool) {
+    let hash = program_full_hash(prog);
+    let entry_key = format!("{}__{}", program_bucket_prefix(prog), &hash[..32]);
+    let summary_dir = cli_summary_dir_name();
+    let summary_path = cache_dir
+        .join(&summary_dir)
+        .join(format!("{}.json", entry_key));
+    if let Ok(bytes) = std::fs::read(&summary_path) {
+        if let Ok(summary_rec) = serde_json::from_slice::<CliVerifySummaryDisk>(&bytes) {
+            taut_syntax::cache::touch_if_stale(&summary_path);
+            return (summary_rec.into_report(), true);
+        }
+    }
+
+    // Fallback to full disk cache if present (and backfill the compact summary sidecar).
+    let dir_name = format!("verify_{}", VERIFY_CACHE_VERSION);
+    let full_path = cache_dir.join(&dir_name).join(format!("{}.json", entry_key));
+    if let Ok(bytes) = std::fs::read(&full_path) {
+        let full_opt = serde_json::from_slice::<CachedCheckReportDisk>(&bytes)
+            .map(CachedCheckReportDisk::into_report)
+            .or_else(|_| serde_json::from_slice::<CheckReport>(&bytes));
+        if let Ok(full_rep) = full_opt {
+            taut_syntax::cache::touch_if_stale(&full_path);
+            let summary_rec = CliVerifySummaryDisk::from_report(&full_rep);
+            write_sharded_json(
+                cache_dir,
+                "verify_cli_summary_",
+                &summary_dir,
+                &entry_key,
+                &summary_rec,
+            );
+            return (full_rep, true);
+        }
+    }
+
+    let report = check_program_for_cli(prog, false);
+    if report.ok {
+        let disk_rec = CachedCheckReportDisk::from_report(&report);
+        write_sharded_json(cache_dir, "verify_v", &dir_name, &entry_key, &disk_rec);
+        let summary_rec = CliVerifySummaryDisk::from_report(&report);
+        write_sharded_json(
+            cache_dir,
+            "verify_cli_summary_",
+            &summary_dir,
+            &entry_key,
+            &summary_rec,
+        );
+    }
+    (report, false)
+}
+
+/// Dispatches to `check_program_summary_cached_on_disk` when `summary_only == true` (omitting
+/// codegen `VerifiedHir` deserialization) or full `check_program_cached_on_disk` when `false`.
+pub fn check_program_cached_on_disk_with_opts(
+    prog: &Program,
+    cache_dir: &std::path::Path,
+    summary_only: bool,
+) -> (CheckReport, bool) {
+    if summary_only {
+        check_program_summary_cached_on_disk(prog, cache_dir)
+    } else {
+        check_program_cached_on_disk(prog, cache_dir)
+    }
 }
 
 /// O(1) sharded persistent disk model-checking cache (`<cache_dir>/mc_<ver>/<bucket>__<hash>.json`)
@@ -399,10 +681,8 @@ pub fn check_program_protocols_cached_on_disk(
     let entry_key = format!("{}__{}", program_bucket_prefix(prog), &hash[..32]);
     let dir_name = format!("mc_{}", MODELCHECK_CACHE_VERSION);
     let entry_path = cache_dir.join(&dir_name).join(format!("{}.json", entry_key));
-    if let Ok(file) = std::fs::File::open(&entry_path) {
-        if let Ok(cached) =
-            serde_json::from_reader::<_, ModelCheckSuiteReport>(BufReader::new(file))
-        {
+    if let Ok(bytes) = std::fs::read(&entry_path) {
+        if let Ok(cached) = serde_json::from_slice::<ModelCheckSuiteReport>(&bytes) {
             taut_syntax::cache::touch_if_stale(&entry_path);
             return (cached, true);
         }

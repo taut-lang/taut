@@ -4,24 +4,12 @@
 
 import std.text
 
-/// Maps an `AbiType` to its canonical TypeScript declaration type.
+/// Maps an `AbiType` to its canonical TypeScript declaration type via single-source `ABI_SCALAR_TABLE`.
 pub pure fn ts_type_name(ty AbiType) Text {
     match ty {
-        AbiType.Void => "void"
-        AbiType.Bool => "boolean"
-        AbiType.I8 => "number"
-        AbiType.U8 => "number"
-        AbiType.I16 => "number"
-        AbiType.U16 => "number"
-        AbiType.I32 => "number"
-        AbiType.U32 => "number"
-        AbiType.I64 => "bigint"
-        AbiType.U64 => "bigint"
-        AbiType.F32 => "number"
-        AbiType.F64 => "number"
-        AbiType.CStr => "CStringPtr"
-        AbiType.Ptr => "CPointer"
-        AbiType.MutPtr => "CPointer"
+        comptime for row in ABI_SCALAR_TABLE {
+            AbiType.unquote_ident(row.0) => unquote(row.4)
+        }
         AbiType.Struct(sname) => sname
     }
 }

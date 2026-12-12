@@ -179,6 +179,18 @@ impl<'a> FnLowerer<'a> {
                 }
                 if let Some(at) = self.fn_ret_ast.get(&eff_callee).cloned() {
                     self.record_val_ast_type(d, at);
+                } else if let Some(sk) = taut_syntax::layout::SimdKind::from_name(&tn)
+                    && matches!(field.as_str(), "splat" | "new" | "zero" | "load" | "from_list" | "from_bytes")
+                {
+                    self.val_ast_types.insert(
+                        d,
+                        TypeExpr::Named {
+                            name: sk.canonical_name().to_string(),
+                            version: None,
+                            args: Vec::new(),
+                            span: expr.span,
+                        },
+                    );
                 } else {
                     self.record_builtin_call_meta(d, &eff_callee, expr.span);
                 }

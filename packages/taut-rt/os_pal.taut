@@ -18,6 +18,7 @@ extern "C" fn fclose(fp MutPtr[UInt8]) Int32
 extern "C" fn getchar() Int32
 extern "C" fn strerror(err Int32) Ptr[UInt8]
 extern "C" fn taut_rc_alloc_raw_abi(tag Int, len Int, cap_words Int) Int
+extern "C" fn taut_rc_dec(ptr Int)
 
 // TautObj header ABI (40 bytes):
 //   +0: rc, +8: tag, +16: len, +24: cap, +32: rc_mask, +40: inline payload bytes
@@ -915,6 +916,28 @@ pub fn rt_sys_fs_ftruncate(fd Int, size Int) Int {
 // =========================================================================
 
 @thread_local var tls_exec_exit_code Int = 0
+@thread_local var tls_exec_stderr_buf Int = 0
+@thread_local var tls_exec_stderr_len Int = 0
+
+@mem.no_heap
+@ffi.export("taut_sys_exec_stderr")
+pub fn rt_sys_exec_stderr() Int {
+    let b = unsafe { tls_exec_stderr_buf }
+    let n = unsafe { tls_exec_stderr_len }
+    if b == 0 || n <= 0 { return unsafe { taut_text_new(0, 0) } }
+    unsafe { taut_text_new(b, n) }
+}
+
+@mem.no_heap
+@ffi.export("taut_sys_exec_set_stderr_abi")
+pub fn rt_sys_exec_set_stderr_abi(buf_ptr Int, len Int) {
+    let prev = unsafe { tls_exec_stderr_buf }
+    if prev != 0 { unsafe { free(prev as MutPtr[UInt8]) } }
+    unsafe {
+        tls_exec_stderr_buf = buf_ptr
+        tls_exec_stderr_len = len
+    }
+}
 
 @mem.no_heap
 @ffi.export("taut_sys_exec_exit_code")
@@ -1011,4 +1034,297 @@ pub fn rt_sys_exec(cmd Int) Int {
 @ffi.export("taut_time_local_offset_secs")
 pub fn rt_time_local_offset_secs() Int {
     pal_time_local_offset_secs()
+}
+
+// --- Pure-Taut Filesystem Stat Queries (0-Heap Stack StatBuf9), Openat, Directory Listing & Recursive Remove ---
+
+@ffi.repr(C)
+record StatBuf9 {
+    dev Int,
+    ino Int,
+    nlink Int,
+    mode Int,
+    size Int,
+    atime_ns Int,
+    mtime_ns Int,
+    ctime_ns Int,
+    ftype Int,
+}
+
+@mem.no_heap
+fn rt_stat_to_list(ok Int, sb_ptr Ptr[Int]) Int {
+    let list = unsafe { taut_rc_alloc_raw_abi(4, 10, 10) }
+    if list == 0 { return 0 }
+    if ok == 0 {
+        var i = 0
+        while i < 10 {
+            unsafe { ptr_write((list + TAUT_OBJ_DATA_OFF + i * 8) as MutPtr[Int], 0) }
+            i += 1
+        }
+        return list
+    }
+    unsafe {
+        ptr_write((list + TAUT_OBJ_DATA_OFF) as MutPtr[Int], 1)
+        var i = 0
+        while i < 9 {
+            ptr_write((list + TAUT_OBJ_DATA_OFF + (i + 1) * 8) as MutPtr[Int], ptr_read((sb_ptr as Int + i * 8) as Ptr[Int]))
+            i += 1
+        }
+    }
+    list
+}
+
+fn rt_stat_raw_list_into(sb MutPtr[Int], is_fd Int, dir_or_fd Int, path Int, flags Int) Int {
+    var err = 0
+    let cpath = if is_fd != 0 { 0 as Ptr[UInt8] } else { rt_text_cstr(path) }
+    let ok = pal_stat_raw(is_fd, dir_or_fd, cpath, flags, sb, mut_ptr_of(err))
+    unsafe { tls_fs_last_errno = err }
+    rt_stat_to_list(ok, sb as Ptr[Int])
+}
+
+@ffi.export("taut_sys_fs_fstatat_raw")
+pub fn rt_sys_fs_fstatat_raw(dir_fd Int, path Int, flags Int) Int {
+    var sb = StatBuf9 { dev = 0, ino = 0, nlink = 0, mode = 0, size = 0, atime_ns = 0, mtime_ns = 0, ctime_ns = 0, ftype = 0 }
+    rt_stat_raw_list_into(mut_ptr_of(sb) as MutPtr[Int], 0, dir_fd, path, flags)
+}
+
+@ffi.export("taut_sys_fs_fstat_raw")
+pub fn rt_sys_fs_fstat_raw(fd Int) Int {
+    var sb = StatBuf9 { dev = 0, ino = 0, nlink = 0, mode = 0, size = 0, atime_ns = 0, mtime_ns = 0, ctime_ns = 0, ftype = 0 }
+    rt_stat_raw_list_into(mut_ptr_of(sb) as MutPtr[Int], 1, fd, 0, 0)
+}
+
+@ffi.export("taut_sys_fs_openat")
+pub fn rt_sys_fs_openat(dir_fd Int, path Int, flags Int, mode Int) Int {
+    let oflags = pal_openat_flags(flags)
+    if oflags < 0 {
+        unsafe { tls_fs_last_errno = pal_enosys() }
+        return -1
+    }
+    var err = 0
+    let fd = pal_openat(dir_fd, rt_text_cstr(path), oflags, mode, mut_ptr_of(err))
+    unsafe { tls_fs_last_errno = err }
+    fd
+}
+
+fn rt_stat_field_into(sb MutPtr[Int], path Int, flags Int, field_idx Int, fallback Int) Int {
+    var err = 0
+    let ok = pal_stat_raw(0, -100, rt_text_cstr(path), flags, sb, mut_ptr_of(err))
+    unsafe { tls_fs_last_errno = err }
+    if ok == 0 { return fallback }
+    unsafe { ptr_read((sb as Int + field_idx * 8) as Ptr[Int]) }
+}
+
+@ffi.export("taut_sys_fs_is_dir")
+pub fn rt_sys_fs_is_dir(path Int) Int {
+    var sb = StatBuf9 { dev = 0, ino = 0, nlink = 0, mode = 0, size = 0, atime_ns = 0, mtime_ns = 0, ctime_ns = 0, ftype = 0 }
+    if rt_stat_field_into(mut_ptr_of(sb) as MutPtr[Int], path, 0, 8, 0) == 2 { 1 } else { 0 }
+}
+
+@ffi.export("taut_sys_fs_is_file")
+pub fn rt_sys_fs_is_file(path Int) Int {
+    var sb = StatBuf9 { dev = 0, ino = 0, nlink = 0, mode = 0, size = 0, atime_ns = 0, mtime_ns = 0, ctime_ns = 0, ftype = 0 }
+    if rt_stat_field_into(mut_ptr_of(sb) as MutPtr[Int], path, 0, 8, 0) == 1 { 1 } else { 0 }
+}
+
+@ffi.export("taut_sys_fs_file_size")
+pub fn rt_sys_fs_file_size(path Int) Int {
+    var sb = StatBuf9 { dev = 0, ino = 0, nlink = 0, mode = 0, size = 0, atime_ns = 0, mtime_ns = 0, ctime_ns = 0, ftype = 0 }
+    rt_stat_field_into(mut_ptr_of(sb) as MutPtr[Int], path, 0, 4, -1)
+}
+
+@ffi.export("taut_sys_fs_mtime_ms")
+pub fn rt_sys_fs_mtime_ms(path Int) Int {
+    var sb = StatBuf9 { dev = 0, ino = 0, nlink = 0, mode = 0, size = 0, atime_ns = 0, mtime_ns = 0, ctime_ns = 0, ftype = 0 }
+    let mtime_ns = rt_stat_field_into(mut_ptr_of(sb) as MutPtr[Int], path, 0, 6, -1)
+    if mtime_ns < 0 { -1 } else { (mtime_ns / 1000000000) * 1000 }
+}
+
+@mem.no_heap
+fn rt_text_cmp_lex(a Int, b Int) Int {
+    let la = rt_obj_len(a)
+    let lb = rt_obj_len(b)
+    let m = if la < lb { la } else { lb }
+    if m > 0 {
+        let c = unsafe { memcmp(rt_obj_data(a) as Ptr[UInt8], rt_obj_data(b) as Ptr[UInt8], m as USize) as Int }
+        if c != 0 { return c }
+    }
+    if la < lb { -1 } else if la > lb { 1 } else { 0 }
+}
+
+@mem.no_heap
+fn rt_heapsort_sift_down(arr Int, start_idx Int, end_idx Int) {
+    var root = start_idx
+    while root * 2 + 1 < end_idx {
+        let left = root * 2 + 1
+        var swap_i = root
+        let v_swap = unsafe { ptr_read((arr + swap_i * 8) as Ptr[Int]) }
+        let v_left = unsafe { ptr_read((arr + left * 8) as Ptr[Int]) }
+        if rt_text_cmp_lex(v_swap, v_left) < 0 {
+            swap_i = left
+        }
+        let right = left + 1
+        if right < end_idx {
+            let v_cur = unsafe { ptr_read((arr + swap_i * 8) as Ptr[Int]) }
+            let v_right = unsafe { ptr_read((arr + right * 8) as Ptr[Int]) }
+            if rt_text_cmp_lex(v_cur, v_right) < 0 {
+                swap_i = right
+            }
+        }
+        if swap_i == root { return }
+        let a = unsafe { ptr_read((arr + root * 8) as Ptr[Int]) }
+        let b = unsafe { ptr_read((arr + swap_i * 8) as Ptr[Int]) }
+        unsafe {
+            ptr_write((arr + root * 8) as MutPtr[Int], b)
+            ptr_write((arr + swap_i * 8) as MutPtr[Int], a)
+        }
+        root = swap_i
+    }
+}
+
+@mem.no_heap
+fn rt_collect_dir_sorted(dh Int) Int {
+    if dh == 0 {
+        let empty = unsafe { taut_rc_alloc_raw_abi(4, 0, 1) }
+        if empty != 0 { unsafe { ptr_write((empty + 32) as MutPtr[Int], -1) } }
+        return empty
+    }
+    var cap = 16
+    var n = 0
+    var items = unsafe { malloc((cap * 8) as USize) as Int }
+    if items == 0 {
+        pal_dir_close(dh)
+        let empty = unsafe { taut_rc_alloc_raw_abi(4, 0, 1) }
+        if empty != 0 { unsafe { ptr_write((empty + 32) as MutPtr[Int], -1) } }
+        return empty
+    }
+    while true {
+        let name = pal_dir_next(dh)
+        if name == 0 { break }
+        if n == cap {
+            let ncap = cap * 2
+            let grown = unsafe { realloc(items as MutPtr[UInt8], (ncap * 8) as USize) as Int }
+            if grown == 0 {
+                unsafe { taut_rc_dec(name) }
+                break
+            }
+            items = grown
+            cap = ncap
+        }
+        unsafe { ptr_write((items + n * 8) as MutPtr[Int], name) }
+        n += 1
+    }
+    pal_dir_close(dh)
+    if n > 1 {
+        var s = n / 2 - 1
+        while s >= 0 {
+            rt_heapsort_sift_down(items, s, n)
+            s -= 1
+        }
+        var end_i = n - 1
+        while end_i > 0 {
+            let top = unsafe { ptr_read(items as Ptr[Int]) }
+            let last = unsafe { ptr_read((items + end_i * 8) as Ptr[Int]) }
+            unsafe {
+                ptr_write(items as MutPtr[Int], last)
+                ptr_write((items + end_i * 8) as MutPtr[Int], top)
+            }
+            rt_heapsort_sift_down(items, 0, end_i)
+            end_i -= 1
+        }
+    }
+    let list_cap = if n > 0 { n } else { 1 }
+    let list = unsafe { taut_rc_alloc_raw_abi(4, n, list_cap) }
+    if list != 0 {
+        unsafe { ptr_write((list + 32) as MutPtr[Int], -1) }
+        if n > 0 {
+            unsafe { discard memcpy((list + TAUT_OBJ_DATA_OFF) as MutPtr[UInt8], items as Ptr[UInt8], (n * 8) as USize) }
+        }
+    } else {
+        var k = 0
+        while k < n {
+            unsafe { taut_rc_dec(ptr_read((items + k * 8) as Ptr[Int])) }
+            k += 1
+        }
+    }
+    unsafe { free(items as MutPtr[UInt8]) }
+    list
+}
+
+@mem.no_heap
+@ffi.export("taut_sys_fs_read_dir")
+pub fn rt_sys_fs_read_dir(path Int) Int {
+    var err = 0
+    let dh = pal_dir_open(rt_text_cstr(path), mut_ptr_of(err))
+    unsafe { tls_fs_last_errno = err }
+    rt_collect_dir_sorted(dh)
+}
+
+@mem.no_heap
+@ffi.export("taut_sys_fs_readdir_fd")
+pub fn rt_sys_fs_readdir_fd(dir_fd Int) Int {
+    var err = 0
+    let dh = pal_dir_open_fd(dir_fd, mut_ptr_of(err))
+    unsafe { tls_fs_last_errno = err }
+    rt_collect_dir_sorted(dh)
+}
+
+@mem.no_heap
+fn rt_join_path_text_into(stack_buf MutPtr[UInt8], parent Int, name Int) Int {
+    let plen = rt_obj_len(parent)
+    let nlen = rt_obj_len(name)
+    let total = plen + 1 + nlen
+    let use_heap = total > 255
+    let dst = if use_heap {
+        unsafe { malloc((total + 1) as USize) }
+    } else {
+        stack_buf
+    }
+    if (dst as Int) == 0 { return unsafe { taut_text_new(0, 0) } }
+    unsafe {
+        if plen > 0 { discard memcpy(dst, rt_obj_data(parent) as Ptr[UInt8], plen as USize) }
+        ptr_write(ptr_add(dst, plen), 47u8) // '/'
+        if nlen > 0 { discard memcpy(ptr_add(dst, plen + 1), rt_obj_data(name) as Ptr[UInt8], nlen as USize) }
+        let out = taut_text_new(dst as Int, total)
+        if use_heap { free(dst) }
+        out
+    }
+}
+
+fn rt_join_path_text(parent Int, name Int) Int {
+    var sb = StackBuf256 {
+        w0 = 0, w1 = 0, w2 = 0, w3 = 0, w4 = 0, w5 = 0, w6 = 0, w7 = 0,
+        w8 = 0, w9 = 0, w10 = 0, w11 = 0, w12 = 0, w13 = 0, w14 = 0, w15 = 0,
+        w16 = 0, w17 = 0, w18 = 0, w19 = 0, w20 = 0, w21 = 0, w22 = 0, w23 = 0,
+        w24 = 0, w25 = 0, w26 = 0, w27 = 0, w28 = 0, w29 = 0, w30 = 0, w31 = 0,
+    }
+    rt_join_path_text_into(mut_ptr_of(sb) as MutPtr[UInt8], parent, name)
+}
+
+@ffi.export("taut_sys_fs_remove_dir_all")
+pub fn rt_sys_fs_remove_dir_all(path Int) Int {
+    var sb = StatBuf9 { dev = 0, ino = 0, nlink = 0, mode = 0, size = 0, atime_ns = 0, mtime_ns = 0, ctime_ns = 0, ftype = 0 }
+    let ft = rt_stat_field_into(mut_ptr_of(sb) as MutPtr[Int], path, 1, 8, -1)
+    if ft < 0 { return 0 }
+    if ft != 2 {
+        return rt_sys_fs_remove_file(path)
+    }
+    let entries = rt_sys_fs_read_dir(path)
+    var all_ok = 1
+    if entries != 0 {
+        let n = rt_obj_len(entries)
+        var i = 0
+        while i < n {
+            let ent = unsafe { ptr_read((entries + TAUT_OBJ_DATA_OFF + i * 8) as Ptr[Int]) }
+            if ent != 0 {
+                let child = rt_join_path_text(path, ent)
+                if rt_sys_fs_remove_dir_all(child) == 0 { all_ok = 0 }
+                unsafe { taut_rc_dec(child) }
+            }
+            i += 1
+        }
+        unsafe { taut_rc_dec(entries) }
+    }
+    let rm = rt_sys_fs_unlinkat(-100, path, 2)
+    if rm == 0 && all_ok != 0 { 1 } else { 0 }
 }

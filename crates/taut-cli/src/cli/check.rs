@@ -216,7 +216,8 @@ pub(crate) fn cmd_check(args: &[String]) -> ExitCode {
         (check_program_for_cli(&prog, true), false)
     } else if use_disk_cache {
         let vdir = taut_syntax::cache::verify_cache_dir();
-        taut_verify::check_program_cached_on_disk(&prog, &vdir)
+        let summary_only = !profile_proofs && !as_json && format != "json";
+        taut_verify::check_program_cached_on_disk_with_opts(&prog, &vdir, summary_only)
     } else {
         (check_program_for_cli(&prog, false), false)
     };

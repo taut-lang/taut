@@ -10,22 +10,40 @@ pure fn is_unreserved_url_byte(b Int) Bool {
     b == b'-' || b == b'.' || b == b'_' || b == b'~'
 }
 
-pure fn upper_hex(n Int) Int {
+pure fn upper_hex(n Int) Int
+    requires 0 <= n && n <= 15
+    ensures (48 <= result && result <= 57) || (65 <= result && result <= 70)
+{
     if n < 10 { 48 + n } else { 55 + n }
 }
 
-pure fn hex_nibble(c Int) Int {
+pure fn hex_nibble(c Int) Int
+    ensures -1 <= result && result <= 15
+{
     if c >= b'0' && c <= b'9' { return c - 48 }
     if c >= b'A' && c <= b'F' { return c - 55 }
     if c >= b'a' && c <= b'f' { return c - 87 }
     -1
 }
 
+comptime {
+    var k = 0
+    while k < 16 {
+        assert hex_nibble(upper_hex(k)) == k
+        k += 1
+    }
+    assert is_unreserved_url_byte(65)
+    assert !is_unreserved_url_byte(37)
+}
+
 /// RFC 3986 percent-encodes arbitrary UTF-8 `Text` (keeps `A-Z a-z 0-9 - . _ ~`).
 pub pure fn url_encode(s Text) Text {
+    let n = len(s)
     var tb = builder.TextBuilder.new()
     var i = 0
-    while i < len(s) {
+    while i < n
+        invariant 0 <= i && i <= n
+    {
         let b = byte_at(s, i) & 255
         if is_unreserved_url_byte(b) {
             tb.push_byte(b)
@@ -44,10 +62,12 @@ pub pure fn url_decode(s Text, plus_as_space Bool) Result[Text, Text] {
     let n = len(s)
     var tb = builder.TextBuilder.new()
     var i = 0
-    while i < n {
+    while i < n
+        invariant 0 <= i && i <= n
+    {
         let c = byte_at(s, i)
         if c == b'%' { // '%'
-            if i + 2 >= n {
+            if n - i < 3 {
                 tb.finish()
                 return Err("truncated percent-encoding in URL")
             }
@@ -83,13 +103,19 @@ pub pure fn query_parse(q Text) Result[List[QueryPair], Text] {
         return Ok(out)
     }
     var pos = 0
-    while pos < n {
+    while pos < n
+        invariant 0 <= pos && pos <= n
+    {
         var amp = pos
-        while amp < n && byte_at(q, amp) != b'&' { // '&'
+        while amp < n && byte_at(q, amp) != b'&'
+            invariant pos <= amp && amp <= n
+        { // '&'
             amp += 1
         }
         var eq = pos
-        while eq < amp && byte_at(q, eq) != b'=' { // '='
+        while eq < amp && byte_at(q, eq) != b'='
+            invariant pos <= eq && eq <= amp
+        { // '='
             eq += 1
         }
         let rk = q[pos..eq]
@@ -97,6 +123,9 @@ pub pure fn query_parse(q Text) Result[List[QueryPair], Text] {
         let dk = url_decode(rk, true)?
         let dv = url_decode(rv, true)?
         out = push(out, QueryPair { key = dk, value = dv })
+        if amp >= n {
+            break
+        }
         pos = amp + 1
     }
     Ok(out)

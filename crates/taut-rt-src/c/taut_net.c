@@ -85,7 +85,7 @@ int64_t taut_time_now_ns(void) {
 int64_t taut_time_now_ms(void) {
     return taut_time_now_ns() / 1000000LL;
 }
-#else
+#elif !defined(TAUT_RT_PURE_TAUT_PAL)
 extern int64_t taut_time_now_ns(void);
 #endif
 
@@ -981,6 +981,7 @@ int64_t taut_time_local_offset_secs(void) {
 #endif
 
 /* ===== Cross-OS Event Reactor (macOS kqueue / Linux epoll / Windows WSAPoll) ===== */
+#ifndef TAUT_RT_PURE_TAUT_PAL
 #if defined(_WIN32)
 #define TN_WIN_REACTOR_MAX 1024
 typedef struct {
@@ -1189,5 +1190,6 @@ int64_t taut_reactor_close(int64_t rfd) {
 #endif
     return 0;
 }
+#endif /* !TAUT_RT_PURE_TAUT_PAL */
 
 #endif /* TAUT_NET_INCLUDED */
