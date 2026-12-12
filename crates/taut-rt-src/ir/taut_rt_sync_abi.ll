@@ -683,7 +683,7 @@ wbody_8:
   call void @taut_os_yield_abi()
   br label %whdr_7
 wexit_9:
-  ret i64 %t23
+  ret i64 0
 }
 
 define internal i64 @taut_fn_rt_blocking_worker_loop(i64 %arg_0) nounwind {
@@ -853,7 +853,7 @@ endif_15:
 then_16:
   %t75 = load i64, ptr %v_to_wake_15
   %t76 = call i64 @taut_fn_rt_sched_wake_async_task_abi(i64 %t75)
-  store i64 %t76, ptr %ifres_16
+  store i64 0, ptr %ifres_16
   br label %endif_18
 else_17:
   store i64 0, ptr %ifres_16
@@ -1022,7 +1022,7 @@ else_16:
   br label %endif_17
 endif_17:
   %t67 = load i64, ptr %ifres_14
-  store i64 %t67, ptr %ifres_12
+  store i64 0, ptr %ifres_12
   br label %endif_14
 else_13:
   store i64 0, ptr %ifres_12
@@ -1193,7 +1193,7 @@ else_5:
   %t19 = add i64 %t18, 40
   %t20 = load i64, ptr %v_task_ptr_2
   %t21 = call i64 @taut_fn_s_wr(i64 %t19, i64 %t20)
-  store i64 %t21, ptr %ifres_6
+  store i64 0, ptr %ifres_6
   br label %endif_6
 endif_6:
   %t22 = load i64, ptr %ifres_6
@@ -1205,14 +1205,14 @@ endif_6:
 then_7:
   %t26 = load i64, ptr %v_task_ptr_2
   %t27 = call i64 @taut_fn_rt_sched_wake_async_task_abi(i64 %t26)
-  store i64 %t27, ptr %ifres_7
+  store i64 0, ptr %ifres_7
   br label %endif_9
 else_8:
   store i64 0, ptr %ifres_7
   br label %endif_9
 endif_9:
   %t28 = load i64, ptr %ifres_7
-  ret i64 %t28
+  ret i64 0
 }
 
 define void @taut_sched_blocking_park_abi(i64 %c_arg_0, i64 %c_arg_1) nounwind {
@@ -1341,7 +1341,7 @@ else_2:
   br label %endif_3
 endif_3:
   %t6 = load i64, ptr %ifres_2
-  ret i64 %t6
+  ret i64 0
 }
 
 define void @taut_drop_mutex_handle(i64 %c_arg_0) nounwind {
@@ -1420,14 +1420,14 @@ then_10:
   call void @taut_rc_make_shared(i64 %t25)
   %t26 = load i64, ptr %v_init_val_1
   %t27 = call i64 @taut_rc_inc(i64 %t26)
-  store i64 %t27, ptr %ifres_8
+  store i64 0, ptr %ifres_8
   br label %endif_12
 else_11:
   store i64 0, ptr %ifres_8
   br label %endif_12
 endif_12:
   %t28 = load i64, ptr %ifres_8
-  store i64 %t28, ptr %ifres_7
+  store i64 0, ptr %ifres_7
   br label %endif_9
 else_8:
   store i64 0, ptr %ifres_7
@@ -1485,14 +1485,14 @@ then_4:
   %t14 = load i64, ptr %v_mu_3
   call void @taut_os_mu_lock(i64 %t14)
   %t15 = call i64 @taut_fn_rt_sched_exit_blocking()
-  store i64 %t15, ptr %ifres_4
+  store i64 0, ptr %ifres_4
   br label %endif_6
 else_5:
   store i64 0, ptr %ifres_4
   br label %endif_6
 endif_6:
   %t16 = load i64, ptr %ifres_4
-  store i64 %t16, ptr %ifres_2
+  store i64 0, ptr %ifres_2
   br label %endif_3
 else_2:
   store i64 0, ptr %ifres_2
@@ -1603,7 +1603,7 @@ and_end_5:
 then_6:
   %t25 = load i64, ptr %v_v_3
   %t26 = call i64 @taut_rc_inc(i64 %t25)
-  store i64 %t26, ptr %ifres_6
+  store i64 0, ptr %ifres_6
   br label %endif_8
 else_7:
   store i64 0, ptr %ifres_6
@@ -1687,7 +1687,7 @@ then_6:
   call void @taut_rc_make_shared(i64 %t25)
   %t26 = load i64, ptr %v_val_2
   %t27 = call i64 @taut_rc_inc(i64 %t26)
-  store i64 %t27, ptr %ifres_7
+  store i64 0, ptr %ifres_7
   br label %endif_8
 else_7:
   store i64 0, ptr %ifres_7
@@ -1961,7 +1961,7 @@ else_11:
   br label %endif_12
 endif_12:
   %t30 = load i64, ptr %ifres_8
-  store i64 %t30, ptr %ifres_6
+  store i64 0, ptr %ifres_6
   br label %endif_9
 else_8:
   store i64 0, ptr %ifres_6
@@ -2138,7 +2138,7 @@ then_4:
   %t6 = load i64, ptr %v_opt_5
   %t7 = add i64 %t6, 32
   %t8 = call i64 @taut_fn_s_wr(i64 %t7, i64 1)
-  store i64 %t8, ptr %ifres_6
+  store i64 0, ptr %ifres_6
   br label %endif_6
 else_5:
   store i64 0, ptr %ifres_6
@@ -2307,7 +2307,7 @@ wbody_12:
   br label %whdr_11
 wexit_13:
   %t67 = call i64 @taut_fn_rt_sched_exit_blocking()
-  store i64 %t67, ptr %ifres_10
+  store i64 0, ptr %ifres_10
   br label %endif_10
 else_9:
   store i64 0, ptr %ifres_10
@@ -2351,7 +2351,7 @@ then_21:
   call void @taut_rc_make_shared(i64 %t86)
   %t87 = load i64, ptr %v_val_2
   %t88 = call i64 @taut_rc_inc(i64 %t87)
-  store i64 %t88, ptr %ifres_15
+  store i64 0, ptr %ifres_15
   br label %endif_23
 else_22:
   store i64 0, ptr %ifres_15
@@ -2382,14 +2382,14 @@ then_24:
   %t107 = add i64 %t106, 8
   %t108 = load i64, ptr %v_node_16
   %t109 = call i64 @taut_fn_s_wr(i64 %t107, i64 %t108)
-  store i64 %t109, ptr %ifres_18
+  store i64 0, ptr %ifres_18
   br label %endif_26
 else_25:
   %t110 = load i64, ptr %v_ch_4
   %t111 = add i64 %t110, 24
   %t112 = load i64, ptr %v_node_16
   %t113 = call i64 @taut_fn_s_wr(i64 %t111, i64 %t112)
-  store i64 %t113, ptr %ifres_18
+  store i64 0, ptr %ifres_18
   br label %endif_26
 endif_26:
   %t114 = load i64, ptr %ifres_18
@@ -2554,7 +2554,7 @@ then_13:
   call void @taut_rc_make_shared(i64 %t56)
   %t57 = load i64, ptr %v_val_2
   %t58 = call i64 @taut_rc_inc(i64 %t57)
-  store i64 %t58, ptr %ifres_12
+  store i64 0, ptr %ifres_12
   br label %endif_15
 else_14:
   store i64 0, ptr %ifres_12
@@ -2585,14 +2585,14 @@ then_16:
   %t77 = add i64 %t76, 8
   %t78 = load i64, ptr %v_node_13
   %t79 = call i64 @taut_fn_s_wr(i64 %t77, i64 %t78)
-  store i64 %t79, ptr %ifres_15
+  store i64 0, ptr %ifres_15
   br label %endif_18
 else_17:
   %t80 = load i64, ptr %v_ch_4
   %t81 = add i64 %t80, 24
   %t82 = load i64, ptr %v_node_13
   %t83 = call i64 @taut_fn_s_wr(i64 %t81, i64 %t82)
-  store i64 %t83, ptr %ifres_15
+  store i64 0, ptr %ifres_15
   br label %endif_18
 endif_18:
   %t84 = load i64, ptr %ifres_15
@@ -2746,7 +2746,7 @@ wbody_10:
   br label %whdr_9
 wexit_11:
   %t56 = call i64 @taut_fn_rt_sched_exit_blocking()
-  store i64 %t56, ptr %ifres_7
+  store i64 0, ptr %ifres_7
   br label %endif_8
 else_7:
   store i64 0, ptr %ifres_7
@@ -2780,7 +2780,7 @@ then_17:
   %t76 = load i64, ptr %v_ch_3
   %t77 = add i64 %t76, 32
   %t78 = call i64 @taut_fn_s_wr(i64 %t77, i64 0)
-  store i64 %t78, ptr %ifres_13
+  store i64 0, ptr %ifres_13
   br label %endif_19
 else_18:
   store i64 0, ptr %ifres_13
@@ -2926,7 +2926,7 @@ then_7:
   %t38 = load i64, ptr %v_ch_3
   %t39 = add i64 %t38, 32
   %t40 = call i64 @taut_fn_s_wr(i64 %t39, i64 0)
-  store i64 %t40, ptr %ifres_9
+  store i64 0, ptr %ifres_9
   br label %endif_9
 else_8:
   store i64 0, ptr %ifres_9
@@ -3106,7 +3106,7 @@ then_4:
   %t23 = load i64, ptr %v_ch_1
   %t24 = add i64 %t23, 32
   %t25 = call i64 @taut_fn_s_wr(i64 %t24, i64 0)
-  store i64 %t25, ptr %ifres_7
+  store i64 0, ptr %ifres_7
   br label %endif_6
 else_5:
   store i64 0, ptr %ifres_7
@@ -3557,7 +3557,7 @@ then_41:
   %t147 = load i64, ptr %v_cb_9
   %t148 = load i64, ptr %v_wb_33
   %t149 = call i64 @taut_fn_rt_chan_add_waiter(i64 %t147, i64 %t148)
-  store i64 %t149, ptr %ifres_34
+  store i64 0, ptr %ifres_34
   br label %endif_43
 else_42:
   store i64 0, ptr %ifres_34
@@ -3725,12 +3725,12 @@ else_74:
   br label %endif_75
 endif_75:
   %t231 = load i64, ptr %ifres_49
-  store i64 %t231, ptr %ifres_48
+  store i64 0, ptr %ifres_48
   br label %endif_72
 endif_72:
   %t232 = load i64, ptr %ifres_48
   %t233 = call i64 @taut_fn_rt_sched_exit_blocking()
-  store i64 %t233, ptr %ifres_47
+  store i64 0, ptr %ifres_47
   br label %endif_69
 else_68:
   store i64 0, ptr %ifres_47
@@ -3767,7 +3767,7 @@ then_79:
   %t249 = load i64, ptr %v_cb_9
   %t250 = load i64, ptr %v_wb_33
   %t251 = call i64 @taut_fn_rt_chan_remove_waiter(i64 %t249, i64 %t250)
-  store i64 %t251, ptr %ifres_51
+  store i64 0, ptr %ifres_51
   br label %endif_81
 else_80:
   store i64 0, ptr %ifres_51
@@ -4105,7 +4105,7 @@ else_29:
   br label %endif_30
 endif_30:
   %t92 = load i64, ptr %ifres_25
-  store i64 %t92, ptr %ifres_20
+  store i64 0, ptr %ifres_20
   br label %endif_21
 else_20:
   store i64 0, ptr %ifres_20
@@ -4252,14 +4252,14 @@ then_49:
   %t181 = load i64, ptr %v_n_unique_33
   %t182 = add i64 %t181, 1
   store i64 %t182, ptr %v_n_unique_33
-  store i64 %t180, ptr %ifres_41
+  store i64 0, ptr %ifres_41
   br label %endif_51
 else_50:
   store i64 0, ptr %ifres_41
   br label %endif_51
 endif_51:
   %t183 = load i64, ptr %ifres_41
-  store i64 %t183, ptr %ifres_36
+  store i64 0, ptr %ifres_36
   br label %endif_42
 else_41:
   store i64 0, ptr %ifres_36
@@ -4377,7 +4377,7 @@ else_71:
   br label %endif_72
 endif_72:
   %t239 = load i64, ptr %ifres_55
-  store i64 %t239, ptr %ifres_50
+  store i64 0, ptr %ifres_50
   br label %endif_63
 else_62:
   store i64 0, ptr %ifres_50
@@ -4451,12 +4451,12 @@ else_86:
   br label %endif_87
 endif_87:
   %t271 = load i64, ptr %ifres_61
-  store i64 %t271, ptr %ifres_60
+  store i64 0, ptr %ifres_60
   br label %endif_84
 endif_84:
   %t272 = load i64, ptr %ifres_60
   %t273 = call i64 @taut_fn_rt_sched_exit_blocking()
-  store i64 %t273, ptr %ifres_59
+  store i64 0, ptr %ifres_59
   br label %endif_81
 else_80:
   store i64 0, ptr %ifres_59
@@ -5101,14 +5101,14 @@ then_13:
   %t68 = add i64 %t67, 32
   %t69 = load i64, ptr %v_w_14
   %t70 = call i64 @taut_fn_s_wr(i64 %t68, i64 %t69)
-  store i64 %t70, ptr %ifres_17
+  store i64 0, ptr %ifres_17
   br label %endif_15
 else_14:
   %t71 = load i64, ptr %v_b_7
   %t72 = add i64 %t71, 8
   %t73 = load i64, ptr %v_w_14
   %t74 = call i64 @taut_fn_s_wr(i64 %t72, i64 %t73)
-  store i64 %t74, ptr %ifres_17
+  store i64 0, ptr %ifres_17
   br label %endif_15
 endif_15:
   %t75 = load i64, ptr %ifres_17
@@ -5261,7 +5261,7 @@ then_43:
   %t151 = load i64, ptr %v_b_7
   %t152 = load i64, ptr %v_w_14
   %t153 = call i64 @taut_fn_rt_futex_unlink(i64 %t151, i64 %t152)
-  store i64 %t153, ptr %ifres_28
+  store i64 0, ptr %ifres_28
   br label %endif_45
 else_44:
   store i64 0, ptr %ifres_28
@@ -5890,14 +5890,14 @@ else_18:
   br label %endif_19
 endif_19:
   %t61 = load i64, ptr %ifres_12
-  store i64 %t61, ptr %ifres_10
+  store i64 0, ptr %ifres_10
   br label %endif_14
 else_13:
   store i64 0, ptr %ifres_10
   br label %endif_14
 endif_14:
   %t62 = load i64, ptr %ifres_10
-  ret i64 %t62
+  ret i64 0
 }
 
 define void @taut_sched_task_release_abi(i64 %c_arg_0) nounwind {
@@ -5964,7 +5964,7 @@ else_5:
   br label %endif_6
 endif_6:
   %t28 = load i64, ptr %ifres_6
-  store i64 %t28, ptr %ifres_5
+  store i64 0, ptr %ifres_5
   br label %endif_3
 else_2:
   store i64 0, ptr %ifres_5
@@ -6283,7 +6283,7 @@ wexit_34:
   %t127 = add i64 %t126, 192
   %t128 = load i64, ptr %v_pc_26
   %t129 = call i64 @taut_fn_s_wr(i64 %t127, i64 %t128)
-  store i64 %t129, ptr %ifres_25
+  store i64 0, ptr %ifres_25
   br label %endif_31
 else_30:
   store i64 0, ptr %ifres_25
@@ -6307,7 +6307,7 @@ then_38:
   %t141 = load i64, ptr %v_take_11
   %t142 = inttoptr i64 %t140 to ptr
   %t143 = atomicrmw add ptr %t142, i64 %t141 monotonic, align 8
-  store i64 %t143, ptr %ifres_29
+  store i64 0, ptr %ifres_29
   br label %endif_40
 else_39:
   %t144 = load i64, ptr %v_desc_2
@@ -6322,11 +6322,11 @@ else_39:
   %t152 = load i64, ptr %v_take_11
   %t153 = inttoptr i64 %t151 to ptr
   %t154 = atomicrmw add ptr %t153, i64 %t152 monotonic, align 8
-  store i64 %t154, ptr %ifres_29
+  store i64 0, ptr %ifres_29
   br label %endif_40
 endif_40:
   %t155 = load i64, ptr %ifres_29
-  store i64 %t155, ptr %ifres_28
+  store i64 0, ptr %ifres_28
   br label %endif_37
 else_36:
   store i64 0, ptr %ifres_28
@@ -6837,7 +6837,7 @@ else_8:
   br label %endif_9
 endif_9:
   %t23 = load i64, ptr %ifres_7
-  store i64 %t23, ptr %ifres_5
+  store i64 0, ptr %ifres_5
   br label %endif_6
 else_5:
   store i64 0, ptr %ifres_5
@@ -7013,7 +7013,7 @@ else_39:
   br label %endif_40
 endif_40:
   %t119 = load i64, ptr %ifres_26
-  store i64 %t119, ptr %ifres_24
+  store i64 0, ptr %ifres_24
   br label %endif_37
 else_36:
   store i64 0, ptr %ifres_24
@@ -7123,7 +7123,7 @@ else_11:
   br label %endif_12
 endif_12:
   %t40 = load i64, ptr %ifres_9
-  store i64 %t40, ptr %ifres_8
+  store i64 0, ptr %ifres_8
   br label %endif_9
 else_8:
   store i64 0, ptr %ifres_8
@@ -7142,7 +7142,7 @@ else_2:
   br label %endif_3
 endif_3:
   %t44 = load i64, ptr %ifres_3
-  ret i64 %t44
+  ret i64 0
 }
 
 define void @taut_sched_wake_one_sleeper_abi() nounwind {
@@ -7219,7 +7219,7 @@ wbody_5:
   br label %whdr_4
 wexit_6:
   %t30 = call i64 @taut_fn_rt_sched_wake_one_sleeper_abi()
-  ret i64 %t30
+  ret i64 0
 }
 
 define void @taut_sched_wake_async_task_abi(i64 %c_arg_0) nounwind {
@@ -7336,14 +7336,14 @@ then_13:
   %t48 = load i64, ptr %v_m_3
   %t49 = add i64 %t48, 8
   %t50 = call i64 @taut_fn_s_wr(i64 %t49, i64 0)
-  store i64 %t50, ptr %ifres_10
+  store i64 0, ptr %ifres_10
   br label %endif_15
 else_14:
   store i64 0, ptr %ifres_10
   br label %endif_15
 endif_15:
   %t51 = load i64, ptr %ifres_10
-  ret i64 %t51
+  ret i64 0
 }
 
 define void @taut_sched_enter_blocking() nounwind {
@@ -7476,11 +7476,11 @@ else_17:
   %t52 = load i64, ptr %v_m_3
   %t53 = add i64 %t52, 8
   %t54 = call i64 @taut_fn_s_wr(i64 %t53, i64 0)
-  store i64 %t54, ptr %ifres_11
+  store i64 0, ptr %ifres_11
   br label %endif_18
 endif_18:
   %t55 = load i64, ptr %ifres_11
-  ret i64 %t55
+  ret i64 0
 }
 
 define void @taut_sched_exit_blocking() nounwind {
@@ -7603,21 +7603,21 @@ else_13:
   br label %endif_14
 endif_14:
   %t50 = load i64, ptr %ifres_9
-  store i64 %t50, ptr %ifres_7
+  store i64 0, ptr %ifres_7
   br label %endif_11
 else_10:
   store i64 0, ptr %ifres_7
   br label %endif_11
 endif_11:
   %t51 = load i64, ptr %ifres_7
-  store i64 %t51, ptr %ifres_5
+  store i64 0, ptr %ifres_5
   br label %endif_8
 else_7:
   store i64 0, ptr %ifres_5
   br label %endif_8
 endif_8:
   %t52 = load i64, ptr %ifres_5
-  ret i64 %t52
+  ret i64 0
 }
 
 define void @taut_sched_consume_poll_budget() nounwind {
@@ -7770,14 +7770,14 @@ else_8:
   br label %endif_9
 endif_9:
   %t20 = load i64, ptr %ifres_5
-  store i64 %t20, ptr %ifres_4
+  store i64 0, ptr %ifres_4
   br label %endif_6
 else_5:
   store i64 0, ptr %ifres_4
   br label %endif_6
 endif_6:
   %t21 = load i64, ptr %ifres_4
-  store i64 %t21, ptr %ifres_2
+  store i64 0, ptr %ifres_2
   br label %endif_3
 else_2:
   store i64 0, ptr %ifres_2
@@ -7878,7 +7878,7 @@ else_8:
   br label %endif_9
 endif_9:
   %t31 = load i64, ptr %ifres_6
-  store i64 %t31, ptr %ifres_4
+  store i64 0, ptr %ifres_4
   br label %endif_6
 else_5:
   store i64 0, ptr %ifres_4
@@ -7922,7 +7922,7 @@ then_16:
 then_19:
   %t59 = load i64, ptr %v_next_t_11
   %t60 = call i64 @taut_fn_rt_sched_run_task_abi(i64 %t59, i64 0)
-  store i64 %t60, ptr %ifres_12
+  store i64 0, ptr %ifres_12
   br label %endif_21
 else_20:
   call void @taut_os_yield_abi()
@@ -7940,7 +7940,7 @@ else_17:
   br label %endif_18
 endif_18:
   %t66 = load i64, ptr %ifres_10
-  store i64 %t66, ptr %ifres_8
+  store i64 0, ptr %ifres_8
   br label %endif_15
 else_14:
   store i64 0, ptr %ifres_8
@@ -8055,7 +8055,7 @@ then_3:
   %t33 = load i64, ptr %v_t_2
   %t34 = call i64 @taut_fn_rt_sched_deque_push_owner_abi(i64 %t32, i64 %t33)
   store i64 %t34, ptr %v_pushed_4
-  store i64 %t25, ptr %ifres_8
+  store i64 0, ptr %ifres_8
   br label %endif_5
 else_4:
   %t35 = load i64, ptr %v_m_3
@@ -8126,7 +8126,7 @@ else_12:
   br label %endif_13
 endif_13:
   %t79 = load i64, ptr %ifres_14
-  store i64 %t79, ptr %ifres_12
+  store i64 0, ptr %ifres_12
   br label %endif_10
 else_9:
   %t80 = load i64, ptr %v_desc_1
@@ -8160,7 +8160,7 @@ endif_5:
 then_14:
   %t97 = load i64, ptr %v_t_2
   %t98 = call i64 @taut_fn_rt_sched_run_task_abi(i64 %t97, i64 0)
-  store i64 %t98, ptr %ifres_17
+  store i64 0, ptr %ifres_17
   br label %endif_16
 else_15:
   %t99 = load i64, ptr %v_desc_1
@@ -8221,14 +8221,14 @@ or_end_18:
   br i1 %t134, label %then_23, label %else_24
 then_23:
   %t135 = call i64 @taut_fn_rt_sched_wake_one_sleeper_abi()
-  store i64 %t135, ptr %ifres_22
+  store i64 0, ptr %ifres_22
   br label %endif_25
 else_24:
   store i64 0, ptr %ifres_22
   br label %endif_25
 endif_25:
   %t136 = load i64, ptr %ifres_22
-  store i64 %t136, ptr %ifres_17
+  store i64 0, ptr %ifres_17
   br label %endif_16
 endif_16:
   %t137 = load i64, ptr %ifres_17
@@ -8526,7 +8526,7 @@ then_10:
   %t34 = load i64, ptr %v_help_8
   %t35 = call i64 @taut_fn_rt_sched_run_task_abi(i64 %t34, i64 0)
   store i64 0, ptr %v_idle_spins_7
-  store i64 %t35, ptr %ifres_9
+  store i64 0, ptr %ifres_9
   br label %endif_12
 else_11:
   %t36 = load i64, ptr %v_idle_spins_7
@@ -8547,7 +8547,7 @@ else_14:
   call void @taut_sched_join_park_abi(i64 %t43, i64 %t44)
   %t45 = call i64 @taut_fn_rt_sched_exit_blocking()
   store i64 0, ptr %v_idle_spins_7
-  store i64 %t45, ptr %ifres_10
+  store i64 0, ptr %ifres_10
   br label %endif_15
 endif_15:
   %t46 = load i64, ptr %ifres_10
@@ -9039,7 +9039,7 @@ else_14:
   br label %endif_15
 endif_15:
   %t61 = load i64, ptr %ifres_15
-  store i64 %t61, ptr %ifres_13
+  store i64 0, ptr %ifres_13
   br label %endif_12
 else_11:
   %t62 = load i64, ptr %v_t_1
@@ -9084,7 +9084,7 @@ then_22:
   %t85 = load i64, ptr %v_budget_m_20
   %t86 = add i64 %t85, 56
   %t87 = call i64 @taut_fn_s_wr(i64 %t86, i64 64)
-  store i64 %t87, ptr %ifres_23
+  store i64 0, ptr %ifres_23
   br label %endif_24
 else_23:
   store i64 0, ptr %ifres_23
@@ -9127,7 +9127,7 @@ then_27:
   %t112 = add i64 %t111, 56
   %t113 = load i64, ptr %v_prev_budget_22
   %t114 = call i64 @taut_fn_s_wr(i64 %t112, i64 %t113)
-  store i64 %t114, ptr %ifres_27
+  store i64 0, ptr %ifres_27
   br label %endif_29
 else_28:
   store i64 0, ptr %ifres_27
@@ -9231,11 +9231,11 @@ else_44:
   br label %endif_45
 endif_45:
   %t162 = load i64, ptr %ifres_35
-  store i64 %t162, ptr %ifres_28
+  store i64 0, ptr %ifres_28
   br label %endif_32
 endif_32:
   %t163 = load i64, ptr %ifres_28
-  store i64 %t163, ptr %ifres_13
+  store i64 0, ptr %ifres_13
   br label %endif_12
 endif_12:
   %t164 = load i64, ptr %ifres_13
@@ -9296,14 +9296,14 @@ then_54:
   %t204 = add i64 %t203, 200
   %t205 = inttoptr i64 %t204 to ptr
   %t206 = atomicrmw add ptr %t205, i64 1 monotonic, align 8
-  store i64 %t206, ptr %ifres_40
+  store i64 0, ptr %ifres_40
   br label %endif_56
 else_55:
   store i64 0, ptr %ifres_40
   br label %endif_56
 endif_56:
   %t207 = load i64, ptr %ifres_40
-  store i64 %t207, ptr %ifres_39
+  store i64 0, ptr %ifres_39
   br label %endif_53
 else_52:
   %t208 = load i64, ptr %v_m_2
@@ -9323,11 +9323,11 @@ else_58:
   br label %endif_59
 endif_59:
   %t215 = load i64, ptr %ifres_41
-  store i64 %t215, ptr %ifres_39
+  store i64 0, ptr %ifres_39
   br label %endif_53
 endif_53:
   %t216 = load i64, ptr %ifres_39
-  store i64 %t216, ptr %ifres_37
+  store i64 0, ptr %ifres_37
   br label %endif_50
 else_49:
   %t217 = load i64, ptr %v_task_completed_9
@@ -9347,7 +9347,7 @@ then_60:
   %t228 = add i64 %t227, 200
   %t229 = inttoptr i64 %t228 to ptr
   %t230 = atomicrmw add ptr %t229, i64 1 monotonic, align 8
-  store i64 %t230, ptr %ifres_42
+  store i64 0, ptr %ifres_42
   br label %endif_62
 else_61:
   store i64 0, ptr %ifres_42
@@ -9379,7 +9379,7 @@ then_63:
   call void @taut_sched_join_wake_abi(i64 %t246)
   %t247 = load i64, ptr %v_t_1
   %t248 = call i64 @taut_fn_rt_sched_task_release_abi(i64 %t247)
-  store i64 %t248, ptr %ifres_44
+  store i64 0, ptr %ifres_44
   br label %endif_65
 else_64:
   %t249 = load i64, ptr %v_was_preempted_12
@@ -9393,7 +9393,7 @@ then_66:
   %t255 = call i64 @taut_fn_s_rd(i64 %t254)
   %t256 = inttoptr i64 %t255 to ptr
   %t257 = atomicrmw add ptr %t256, i64 1 monotonic, align 8
-  store i64 %t257, ptr %ifres_46
+  store i64 0, ptr %ifres_46
   br label %endif_68
 else_67:
   store i64 0, ptr %ifres_46
@@ -9459,24 +9459,24 @@ then_77:
 then_80:
   %t293 = load i64, ptr %v_t_1
   %t294 = call i64 @taut_fn_rt_sched_wake_async_task_abi(i64 %t293)
-  store i64 %t294, ptr %ifres_54
+  store i64 0, ptr %ifres_54
   br label %endif_82
 else_81:
   %t295 = call i64 @taut_fn_rt_sched_wake_one_sleeper_abi()
-  store i64 %t295, ptr %ifres_54
+  store i64 0, ptr %ifres_54
   br label %endif_82
 endif_82:
   %t296 = load i64, ptr %ifres_54
-  store i64 %t296, ptr %ifres_53
+  store i64 0, ptr %ifres_53
   br label %endif_79
 else_78:
   %t297 = load i64, ptr %v_t_1
   %t298 = call i64 @taut_fn_rt_sched_wake_async_task_abi(i64 %t297)
-  store i64 %t298, ptr %ifres_53
+  store i64 0, ptr %ifres_53
   br label %endif_79
 endif_79:
   %t299 = load i64, ptr %ifres_53
-  store i64 %t299, ptr %ifres_49
+  store i64 0, ptr %ifres_49
   br label %endif_71
 else_70:
   %t300 = load i64, ptr %v_kind_47
@@ -9488,7 +9488,7 @@ then_83:
   %t304 = load i64, ptr %v_payload_48
   %t305 = load i64, ptr %v_t_1
   %t306 = call i64 @taut_fn_rt_sched_blocking_park_abi(i64 %t304, i64 %t305)
-  store i64 %t306, ptr %ifres_55
+  store i64 0, ptr %ifres_55
   br label %endif_85
 else_84:
   %t307 = load i64, ptr %v_kind_47
@@ -9543,7 +9543,7 @@ endif_96:
 else_92:
   %t331 = load i64, ptr %v_t_1
   %t332 = call i64 @taut_fn_rt_sched_wake_async_task_abi(i64 %t331)
-  store i64 %t332, ptr %ifres_58
+  store i64 0, ptr %ifres_58
   br label %endif_93
 endif_93:
   %t333 = load i64, ptr %ifres_58
@@ -9559,11 +9559,11 @@ endif_85:
   br label %endif_71
 endif_71:
   %t336 = load i64, ptr %ifres_49
-  store i64 %t336, ptr %ifres_44
+  store i64 0, ptr %ifres_44
   br label %endif_65
 endif_65:
   %t337 = load i64, ptr %ifres_44
-  ret i64 %t337
+  ret i64 0
 }
 
 define void @taut_sched_run_task_abi(i64 %c_arg_0, i64 %c_arg_1) nounwind {
@@ -9883,7 +9883,7 @@ then_1:
   %t6 = load i64, ptr %v_ms_1
   call void @taut_os_sleep_ms_abi(i64 %t6)
   %t7 = call i64 @taut_fn_rt_sched_exit_blocking()
-  store i64 %t7, ptr %ifres_2
+  store i64 0, ptr %ifres_2
   br label %endif_3
 else_2:
   store i64 0, ptr %ifres_2
