@@ -146,12 +146,34 @@ extern "C" fn sysconf(name Int32) Int
 @target(os = "linux", arch = "aarch64")
 extern "C" fn __clear_cache(start MutPtr[UInt8], end MutPtr[UInt8])
 
+@target(os = "linux", arch = "riscv64")
+extern "C" fn __clear_cache(start MutPtr[UInt8], end MutPtr[UInt8])
+
+@target(os = "linux", arch = "riscv32")
+extern "C" fn __clear_cache(start MutPtr[UInt8], end MutPtr[UInt8])
+
 @target(os = "linux", arch = "aarch64")
 fn _vmem_linux_icache_flush(base Int, mapped Int) {
     unsafe { __clear_cache(base as MutPtr[UInt8], base.wrapping_add(mapped) as MutPtr[UInt8]) }
 }
 
+@target(os = "linux", arch = "riscv64")
+fn _vmem_linux_icache_flush(base Int, mapped Int) {
+    unsafe { __clear_cache(base as MutPtr[UInt8], base.wrapping_add(mapped) as MutPtr[UInt8]) }
+}
+
+@target(os = "linux", arch = "riscv32")
+fn _vmem_linux_icache_flush(base Int, mapped Int) {
+    unsafe { __clear_cache(base as MutPtr[UInt8], base.wrapping_add(mapped) as MutPtr[UInt8]) }
+}
+
 @target(os = "linux", arch = "x86_64")
+fn _vmem_linux_icache_flush(base Int, mapped Int) {
+    discard base
+    discard mapped
+}
+
+@target(os = "linux", arch = "x86")
 fn _vmem_linux_icache_flush(base Int, mapped Int) {
     discard base
     discard mapped
