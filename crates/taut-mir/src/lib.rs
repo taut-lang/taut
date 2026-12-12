@@ -1051,11 +1051,17 @@ fn lower_program_core(
             }
             Item::Enum(en) => {
                 known_type_names.insert(en.name.clone());
-                for v in &en.variants {
-                    let arity = v.fields.len();
-                    enum_variants.insert(v.name.clone(), (en.name.clone(), arity));
-                    enum_variants
-                        .insert(format!("{}.{}", en.name, v.name), (en.name.clone(), arity));
+                let is_repr_int = en.type_params.is_empty()
+                    && taut_syntax::layout::enum_repr_int_scalar(en).is_some();
+                if !is_repr_int {
+                    for v in &en.variants {
+                        let arity = v.fields.len();
+                        enum_variants
+                            .entry(v.name.clone())
+                            .or_insert_with(|| (en.name.clone(), arity));
+                        enum_variants
+                            .insert(format!("{}.{}", en.name, v.name), (en.name.clone(), arity));
+                    }
                 }
             }
             Item::Const(c) => {

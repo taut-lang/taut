@@ -544,12 +544,18 @@ pub(crate) fn compute_unique_local_records(
                     }
                 }
                 MirInst::MethodCall {
+                    dst,
                     receiver,
                     method,
                     args,
                     inout_slot,
                     ..
                 } => {
+                    let wb_map: BTreeMap<usize, String> = f
+                        .call_inout_writebacks
+                        .get(dst)
+                        .map(|ps| ps.iter().cloned().collect())
+                        .unwrap_or_default();
                     let recv_tn = val_ty_names.get(receiver).map(String::as_str);
                     let msig = resolve_method_sig(sigs, recv_tn, method);
                     let is_ro_non_esc = msig.is_some_and(is_non_escaping_readonly_sig);
@@ -561,8 +567,16 @@ pub(crate) fn compute_unique_local_records(
                         disq_val(receiver, &mut disqualified);
                     }
                     if !is_ro_non_esc {
-                        for a in args {
-                            disq_val(a, &mut disqualified);
+                        for (ai, a) in args.iter().enumerate() {
+                            let pidx = 1 + ai;
+                            let arg_is_inout_slot = msig
+                                .is_some_and(|s| s.inout_indices.contains(&pidx))
+                                && wb_map.get(&pidx).is_some_and(|sn| {
+                                    val_local_origin.get(a).is_some_and(|ln| ln == sn)
+                                });
+                            if !arg_is_inout_slot {
+                                disq_val(a, &mut disqualified);
+                            }
                         }
                     }
                 }
@@ -1313,6 +1327,7 @@ pub(crate) fn apply_kova_move_out_loads(
                         }
                     }
                     MirInst::MethodCall {
+                        dst,
                         receiver,
                         args,
                         inout_slot,
@@ -1321,6 +1336,9 @@ pub(crate) fn apply_kova_move_out_loads(
                     } => {
                         if inout_slot.as_deref() == Some(c.root_local.as_str())
                             || inout_field.as_ref().is_some_and(|(s, _)| s == &c.root_local)
+                            || f.call_inout_writebacks
+                                .get(dst)
+                                .is_some_and(|ps| ps.iter().any(|(_, s)| s == &c.root_local))
                             || val_local_origin.get(receiver).map(String::as_str)
                                 == Some(c.root_local.as_str())
                             || args.iter().any(|a| {

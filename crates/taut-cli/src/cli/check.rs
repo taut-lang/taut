@@ -33,6 +33,8 @@ pub(crate) fn cmd_check(args: &[String]) -> ExitCode {
         || std::env::var("TAUT_MIR_VERIFY").as_deref() == Ok("1");
     let strict_overflow_mode = args.iter().any(|a| a == "--strict-overflow")
         || std::env::var("TAUT_STRICT_OVERFLOW").as_deref() == Ok("1");
+    let no_meta_cache = args.iter().any(|a| a == "--no-meta-cache")
+        || taut_verify::meta_cache_disabled();
     let mut i = 0usize;
     while i < args.len() {
         match args[i].as_str() {
@@ -64,7 +66,7 @@ pub(crate) fn cmd_check(args: &[String]) -> ExitCode {
                 target_spec = Some(args[i + 1].clone());
                 i += 2;
             }
-            "--json" | "--profile-proofs" | "--profile-compile" | "--verbose-std" | "--print-dep-graph" | "--workspace" | "--tests" | "--mir-verify" | "--strict-overflow" => i += 1,
+            "--json" | "--profile-proofs" | "--profile-compile" | "--verbose-std" | "--print-dep-graph" | "--workspace" | "--tests" | "--mir-verify" | "--strict-overflow" | "--no-meta-cache" => i += 1,
             s if !s.starts_with('-') => {
                 files.push(s);
                 i += 1;
@@ -145,7 +147,7 @@ pub(crate) fn cmd_check(args: &[String]) -> ExitCode {
             cur_args.extend(args.iter().cloned());
             return cmd_check(&cur_args);
         }
-        eprintln!("usage: taut check [file.taut|pkg_dir]... [--tests] [--workspace] [--json] [--print-dep-graph] [--profile-proofs] [--profile-compile] [--verbose-std] [--format text|json|sarif] [--emit-proofs <dir>] [--export-lean4 <dir>] [--emit-repro-test <out.taut>] [--emit-meta <out.tautmeta>]");
+        eprintln!("usage: taut check [file.taut|pkg_dir]... [--tests] [--workspace] [--json] [--print-dep-graph] [--profile-proofs] [--profile-compile] [--verbose-std] [--no-meta-cache] [--format text|json|sarif] [--emit-proofs <dir>] [--export-lean4 <dir>] [--emit-repro-test <out.taut>] [--emit-meta <out.tautmeta>]");
         return ExitCode::from(2);
     };
 
@@ -206,6 +208,12 @@ pub(crate) fn cmd_check(args: &[String]) -> ExitCode {
         && emit_proofs.is_none()
         && emit_repro_test.is_none()
         && disk_cache_enabled();
+    let use_meta_cache = !no_meta_cache
+        && !mir_verify_mode
+        && emit_proofs.is_none()
+        && emit_repro_test.is_none()
+        && disk_cache_enabled();
+    let summary_only = !profile_proofs && !as_json && format != "json";
     if emit_proofs.is_some() {
         taut_verify::begin_proof_recording();
     }
@@ -217,11 +225,19 @@ pub(crate) fn cmd_check(args: &[String]) -> ExitCode {
             taut_verify::verify_program_hybrid_with_options(&prog, strict_overflow_mode);
         mir_summary = Some(msum);
         (rep, false)
+    } else if use_meta_cache && summary_only {
+        let rep = taut_verify::check_program_cli_with_meta(
+            &prog,
+            strict_overflow_mode,
+            true,
+            true,
+        );
+        let all_hit = rep.meta_stats.all_packages_hit;
+        (rep, all_hit)
     } else if strict_overflow_mode {
         (check_program_for_cli(&prog, true), false)
     } else if use_disk_cache {
         let vdir = taut_syntax::cache::verify_cache_dir();
-        let summary_only = !profile_proofs && !as_json && format != "json";
         taut_verify::check_program_cached_on_disk_with_opts(&prog, &vdir, summary_only)
     } else {
         (check_program_for_cli(&prog, false), false)
@@ -303,14 +319,17 @@ pub(crate) fn cmd_check(args: &[String]) -> ExitCode {
             return ExitCode::from(1);
         }
     }
-    if report.ok && (emit_meta.is_some() || (!target_is_std && disk_cache_enabled())) {
+    if report.ok
+        && (emit_meta.is_some()
+            || (!report.meta_stats.enabled && !target_is_std && disk_cache_enabled()))
+    {
         let pkg_name = Path::new(file)
             .file_stem()
             .and_then(|s| s.to_str())
             .filter(|s| !s.is_empty() && *s != ".")
             .unwrap_or("main");
         let meta = taut_verify::build_pkg_meta(&prog, pkg_name, Some(&report));
-        if disk_cache_enabled() {
+        if !report.meta_stats.enabled && disk_cache_enabled() {
             let meta_dir = taut_verify::pkg_meta_cache_dir();
             let _ = taut_verify::store_pkg_meta_cached(&meta_dir, &meta);
         }
@@ -362,6 +381,21 @@ pub(crate) fn cmd_check(args: &[String]) -> ExitCode {
         .filter(|p| p.tier == ProofTier::L1Smt && !p.obligation.starts_with("Lean4 certified"))
         .count();
 
+    let meta_suffix = if report.meta_stats.enabled {
+        let (mh, mt) = if target_is_std {
+            (report.meta_stats.std_pkg_hits, report.meta_stats.std_pkg_total)
+        } else {
+            (report.meta_stats.user_pkg_hits, report.meta_stats.user_pkg_total)
+        };
+        if mt > 0 {
+            format!(", meta={}/{} pkgs", mh, mt)
+        } else {
+            String::new()
+        }
+    } else {
+        String::new()
+    };
+
     if report.ok {
         let lean_suffix = if lean4_count > 0 {
             format!(", {} Lean4", lean4_count)
@@ -378,13 +412,14 @@ pub(crate) fn cmd_check(args: &[String]) -> ExitCode {
             None => String::new(),
         };
         println!(
-            "PASS  {}  (proofs: {} L0-fast, {} L1-Z3{}, {:.1}ms, cache={}{})",
+            "PASS  {}  (proofs: {} L0-fast, {} L1-Z3{}, {:.1}ms, cache={}{}{})",
             file,
             l0_count,
             l1_count,
             lean_suffix,
             elapsed_ms,
             if disk_cache_hit { "HIT" } else { "MISS" },
+            meta_suffix,
             mir_suffix
         );
         for item in &prog.items {
@@ -544,11 +579,12 @@ pub(crate) fn cmd_check(args: &[String]) -> ExitCode {
             prog.items.len()
         );
         println!(
-            "  verify (L0 + L1)      : {:>8.2} ms  (cache={}, fn_cache=HIT:{}/MISS:{}, {} L0-fast, {} L1-Z3)",
+            "  verify (L0 + L1)      : {:>8.2} ms  (cache={}, fn_cache=HIT:{}/MISS:{}{}, {} L0-fast, {} L1-Z3)",
             elapsed_ms,
             if disk_cache_hit { "HIT" } else { "MISS" },
             fn_cache_hits_delta,
             fn_cache_misses_delta,
+            meta_suffix,
             l0_count,
             l1_count
         );

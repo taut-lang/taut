@@ -1209,3 +1209,46 @@ pub fn pal_dir_close(dh Int) {
         free(dh as MutPtr[UInt8])
     }
 }
+
+// =========================================================================
+// Wave 8D: Direct Windows HTTP PAL Hooks (`_popen(..., "rb")` + `GetTempPathA`)
+// =========================================================================
+
+@target(os = "windows")
+extern "C" fn GetTempPathA(buf_len UInt32, dst MutPtr[UInt8]) UInt32
+
+@target(os = "windows")
+@mem.no_heap
+pub fn pal_http_is_windows() Int { 1 }
+
+@target(os = "windows")
+@mem.no_heap
+pub fn pal_http_popen_read(cmd Ptr[UInt8]) MutPtr[UInt8] {
+    var mode Int = 25202 // "rb\0" = 'r' (114) | ('b' (98) << 8)
+    unsafe { _popen(cmd, mut_ptr_of(mode) as Ptr[UInt8]) }
+}
+
+@target(os = "windows")
+@mem.no_heap
+pub fn pal_http_temp_dir(dst MutPtr[UInt8], cap Int) Int {
+    if cap < 4 { return 0 }
+    let n = unsafe { GetTempPathA((cap - 1) as UInt32, dst) as Int }
+    if n > 0 && n < cap {
+        var cur = n
+        while cur > 1 {
+            let c = unsafe { ptr_read((dst as Int + cur - 1) as Ptr[UInt8]) as Int }
+            if c == 92 || c == 47 {
+                cur -= 1
+            } else {
+                break
+            }
+        }
+        unsafe { ptr_write((dst as Int + cur) as MutPtr[UInt8], 0u8) }
+        return cur
+    }
+    unsafe {
+        ptr_write(dst, 46u8) // '.'
+        ptr_write((dst as Int + 1) as MutPtr[UInt8], 0u8)
+    }
+    1
+}

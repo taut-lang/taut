@@ -549,13 +549,13 @@ impl IncrementalDb {
 /// Cache format/semantics version for `.taut-cache/verify_<ver>/<hash>.json`.
 /// Bump whenever verifier semantics or proof attribution change so previously cached PASS
 /// reports from older verifier versions are explicitly invalidated and never reused.
-pub const VERIFY_CACHE_VERSION: &str = "v40";
+pub const VERIFY_CACHE_VERSION: &str = "v41";
 /// Cache format/semantics version for compact CLI summary sidecar `.taut-cache/verify_cli_summary_<ver>/<hash>.json`.
 pub const CLI_SUMMARY_CACHE_VERSION: &str = "v1";
 /// Cache format/semantics version for `.taut-cache/mc_<ver>/<hash>.json`.
 pub const MODELCHECK_CACHE_VERSION: &str = "v1";
 /// Cache format/semantics version for `.taut-cache/fn_<ver>/<hash>.json` (per-function transitive dep-graph early-cutoff cache).
-pub const FN_VERIFY_CACHE_VERSION: &str = "v28";
+pub const FN_VERIFY_CACHE_VERSION: &str = "v29";
 pub(crate) const MAX_SHARDED_CACHE_ENTRIES: usize = 512;
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) const MAX_FN_SHARDED_CACHE_ENTRIES: usize = 8192;
@@ -578,6 +578,12 @@ pub fn fn_cache_stats() -> (usize, usize) {
 pub fn reset_fn_cache_stats() {
     FN_CACHE_HITS.store(0, Ordering::Relaxed);
     FN_CACHE_MISSES.store(0, Ordering::Relaxed);
+}
+
+pub(crate) fn record_fn_cache_hits(n: usize) {
+    if n > 0 {
+        FN_CACHE_HITS.fetch_add(n, Ordering::Relaxed);
+    }
 }
 
 pub(crate) fn fn_mem_cache_disabled() -> bool {
@@ -693,7 +699,7 @@ pub(crate) fn write_span_agnostic_debug(w: &mut Sha256FmtWriter, s: &str) {
 /// Same as `write_span_agnostic_debug`, but also strips `file_id` (replacing each `Span` with
 /// `Span(_)`), used exclusively for cross-program `std/` signature & pure-body digests whose
 /// canonical file path `std/...` is already hashed explicitly.
-fn write_span_and_file_id_agnostic_debug(w: &mut Sha256FmtWriter, s: &str) {
+pub(crate) fn write_span_and_file_id_agnostic_debug(w: &mut Sha256FmtWriter, s: &str) {
     let bytes = s.as_bytes();
     let span_needle = b"Span { start: ";
     let node_needle = b"NodeId(";
@@ -737,7 +743,7 @@ fn write_span_and_file_id_agnostic_debug(w: &mut Sha256FmtWriter, s: &str) {
 /// values (preserving `Span` coordinates so cached span-keyed diagnostics/LSP metadata stay exact
 /// while cross-file edits that shift global `NodeId` counters still hit `fn_v8` cache and
 /// re-associate proofs by item-local pre-order node ordinal!).
-fn write_node_id_agnostic_debug(w: &mut Sha256FmtWriter, s: &str) {
+pub(crate) fn write_node_id_agnostic_debug(w: &mut Sha256FmtWriter, s: &str) {
     let bytes = s.as_bytes();
     let node_needle = b"NodeId(";
     let mut i = 0;
@@ -766,7 +772,7 @@ fn write_node_id_agnostic_debug(w: &mut Sha256FmtWriter, s: &str) {
 
 /// Strips both `NodeId(N)` and `file_id: N` from Debug output so identical `std/` items share
 /// the exact same persistent cache key regardless of which `file_id` a user program assigned them.
-fn write_node_and_file_id_agnostic_debug(w: &mut Sha256FmtWriter, s: &str) {
+pub(crate) fn write_node_and_file_id_agnostic_debug(w: &mut Sha256FmtWriter, s: &str) {
     let bytes = s.as_bytes();
     let node_needle = b"NodeId(";
     let fid_needle = b"file_id: ";
@@ -878,7 +884,7 @@ fn insert_sym_and_short(name: &str, out: &mut BTreeSet<String>) {
     }
 }
 
-fn collect_refs_type(ty: &TypeExpr, out: &mut BTreeSet<String>) {
+pub(crate) fn collect_refs_type(ty: &TypeExpr, out: &mut BTreeSet<String>) {
     match ty {
         TypeExpr::Named { name, args, .. } => {
             insert_sym_and_short(name, out);
@@ -948,7 +954,7 @@ fn collect_refs_pat(pat: &Pattern, out: &mut BTreeSet<String>) {
     }
 }
 
-fn collect_refs_block(blk: &Block, out: &mut BTreeSet<String>) {
+pub(crate) fn collect_refs_block(blk: &Block, out: &mut BTreeSet<String>) {
     for s in &blk.stmts {
         collect_refs_stmt(s, out);
     }
@@ -1014,7 +1020,7 @@ fn collect_refs_stmt(stmt: &Stmt, out: &mut BTreeSet<String>) {
     }
 }
 
-fn collect_refs_expr(expr: &Expr, out: &mut BTreeSet<String>) {
+pub(crate) fn collect_refs_expr(expr: &Expr, out: &mut BTreeSet<String>) {
     match &expr.kind {
         ExprKind::Ident(s) => insert_sym_and_short(s, out),
         ExprKind::Binary { left, right, .. }
@@ -1162,7 +1168,7 @@ fn collect_refs_params(params: &[taut_syntax::ParamDecl], out: &mut BTreeSet<Str
     }
 }
 
-fn collect_refs_fn_sig(f: &FnDecl, out: &mut BTreeSet<String>) {
+pub(crate) fn collect_refs_fn_sig(f: &FnDecl, out: &mut BTreeSet<String>) {
     collect_refs_params(&f.params, out);
     if let Some(r) = &f.ret_ty {
         collect_refs_type(r, out);
@@ -1175,7 +1181,7 @@ fn collect_refs_fn_sig(f: &FnDecl, out: &mut BTreeSet<String>) {
     }
 }
 
-fn collect_refs_item(item: &Item, out: &mut BTreeSet<String>) {
+pub(crate) fn collect_refs_item(item: &Item, out: &mut BTreeSet<String>) {
     match item {
         Item::Fn(f) => {
             insert_sym_and_short(&f.name, out);

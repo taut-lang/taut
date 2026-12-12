@@ -2,12 +2,22 @@
 // All OS socket handles implement deterministic RAII `Drop` with idempotent double-close protection.
 
 import std.core as ops
+import std.mem as mem
 
 extern "C" fn taut_net_tcp_connect_timeout(host_ptr Ptr[UInt8], host_len Int, port Int, timeout_ms Int) Int
 extern "C" fn taut_net_poll_readable(fd Int, timeout_ms Int) Int
 extern "C" fn taut_net_ignore_sigpipe() Int
 extern "C" fn taut_net_set_timeout(fd Int, recv_ms Int, send_ms Int) Int
 extern "C" fn taut_net_set_reuseport(fd Int, on Int) Int
+extern "C" fn taut_net_read_ptr(fd Int, dst MutPtr[UInt8], max_bytes Int) Int
+extern "C" fn taut_net_write_ptr(fd Int, src Ptr[UInt8], count Int) Int
+
+/// Structured socket I/O error for zero-allocation `Span[UInt8]` / `MutSpan[UInt8]` operations.
+pub enum NetError {
+    Closed
+    WouldBlock
+    IoError(Int)
+}
 
 pub record TcpStream {
     fd         Int
@@ -134,6 +144,48 @@ impl TcpStream {
 
     pub fn write_text(self, s Text) Int {
         net_write_text(self.fd, s)
+    }
+
+    /// Zero-allocation receive directly into `dst` (`mem.MutSpan[UInt8]`), avoiding intermediate `Bytes`.
+    /// Returns bytes received (`0` on peer EOF or empty span), or `Err(NetError)`.
+    pub fn read_into(self, inout dst mem.MutSpan[UInt8]) Result[Int, NetError]
+        ensures dst.len == old(dst.len)
+    {
+        if !self.is_open() {
+            return Err(NetError.Closed)
+        }
+        let cap = dst.len()
+        if cap <= 0 {
+            return Ok(0)
+        }
+        let n = unsafe { taut_net_read_ptr(self.fd, dst.as_mut_ptr(), cap) }
+        if n == -2 {
+            return Err(NetError.WouldBlock)
+        }
+        if n < 0 {
+            return Err(NetError.IoError(n))
+        }
+        Ok(n)
+    }
+
+    /// Zero-allocation send directly from `src` (`mem.Span[UInt8]`), avoiding intermediate `Bytes`.
+    /// Returns bytes written (`>= 0`), or `Err(NetError)`.
+    pub fn write_span(self, src mem.Span[UInt8]) Result[Int, NetError] {
+        if !self.is_open() {
+            return Err(NetError.Closed)
+        }
+        let count = src.len()
+        if count <= 0 {
+            return Ok(0)
+        }
+        let n = unsafe { taut_net_write_ptr(self.fd, src.as_ptr(), count) }
+        if n == -2 {
+            return Err(NetError.WouldBlock)
+        }
+        if n < 0 {
+            return Err(NetError.IoError(n))
+        }
+        Ok(n)
     }
 
     pub fn set_nonblocking(self, nb Bool) Bool {
@@ -325,6 +377,46 @@ impl UnixStream {
 
     pub fn write(self, data Bytes) Int {
         net_write(self.fd, data)
+    }
+
+    /// Zero-allocation receive directly into `dst` (`mem.MutSpan[UInt8]`), avoiding intermediate `Bytes`.
+    pub fn read_into(self, inout dst mem.MutSpan[UInt8]) Result[Int, NetError]
+        ensures dst.len == old(dst.len)
+    {
+        if !self.is_open() {
+            return Err(NetError.Closed)
+        }
+        let cap = dst.len()
+        if cap <= 0 {
+            return Ok(0)
+        }
+        let n = unsafe { taut_net_read_ptr(self.fd, dst.as_mut_ptr(), cap) }
+        if n == -2 {
+            return Err(NetError.WouldBlock)
+        }
+        if n < 0 {
+            return Err(NetError.IoError(n))
+        }
+        Ok(n)
+    }
+
+    /// Zero-allocation send directly from `src` (`mem.Span[UInt8]`), avoiding intermediate `Bytes`.
+    pub fn write_span(self, src mem.Span[UInt8]) Result[Int, NetError] {
+        if !self.is_open() {
+            return Err(NetError.Closed)
+        }
+        let count = src.len()
+        if count <= 0 {
+            return Ok(0)
+        }
+        let n = unsafe { taut_net_write_ptr(self.fd, src.as_ptr(), count) }
+        if n == -2 {
+            return Err(NetError.WouldBlock)
+        }
+        if n < 0 {
+            return Err(NetError.IoError(n))
+        }
+        Ok(n)
     }
 
     pub fn poll_readable(self, timeout_ms Int) Int {

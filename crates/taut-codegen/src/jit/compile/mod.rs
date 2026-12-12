@@ -153,6 +153,8 @@ impl JitProgram {
         jit_builder.symbol("taut_sys_fs_open", syscalls::taut_sys_fs_open as *const u8);
         jit_builder.symbol("taut_sys_fs_read_bytes", syscalls::taut_sys_fs_read_bytes as *const u8);
         jit_builder.symbol("taut_sys_fs_write_bytes", syscalls::taut_sys_fs_write_bytes as *const u8);
+        jit_builder.symbol("taut_sys_fs_read_ptr", syscalls::taut_sys_fs_read_ptr as *const u8);
+        jit_builder.symbol("taut_sys_fs_write_ptr", syscalls::taut_sys_fs_write_ptr as *const u8);
         jit_builder.symbol("taut_sys_fs_seek", syscalls::taut_sys_fs_seek as *const u8);
         jit_builder.symbol("taut_sys_fs_flush", syscalls::taut_sys_fs_flush as *const u8);
         jit_builder.symbol("taut_sys_fs_close", syscalls::taut_sys_fs_close as *const u8);
@@ -401,6 +403,8 @@ impl JitProgram {
         jit_builder.symbol("taut_net_read_text", systems::taut_net_read_text as *const u8);
         jit_builder.symbol("taut_net_write", systems::taut_net_write as *const u8);
         jit_builder.symbol("taut_net_write_text", systems::taut_net_write_text as *const u8);
+        jit_builder.symbol("taut_net_read_ptr", systems::taut_net_read_ptr as *const u8);
+        jit_builder.symbol("taut_net_write_ptr", systems::taut_net_write_ptr as *const u8);
         jit_builder.symbol("taut_net_close", systems::taut_net_close as *const u8);
         jit_builder.symbol("taut_net_udp_bind", systems::taut_net_udp_bind as *const u8);
         jit_builder.symbol("taut_net_udp_local_port", systems::taut_net_udp_local_port as *const u8);
@@ -500,6 +504,10 @@ impl JitProgram {
                     "taut_net_ignore_sigpipe" => Some(systems::taut_net_ignore_sigpipe as *const u8),
                     "taut_net_set_timeout" => Some(systems::taut_net_set_timeout as *const u8),
                     "taut_net_set_reuseport" => Some(systems::taut_net_set_reuseport as *const u8),
+                    "taut_net_read_ptr" => Some(systems::taut_net_read_ptr as *const u8),
+                    "taut_net_write_ptr" => Some(systems::taut_net_write_ptr as *const u8),
+                    "taut_sys_fs_read_ptr" => Some(syscalls::taut_sys_fs_read_ptr as *const u8),
+                    "taut_sys_fs_write_ptr" => Some(syscalls::taut_sys_fs_write_ptr as *const u8),
                     "taut_rc_freeze_immortal" => Some(perceus::taut_rc_freeze_immortal as *const u8),
                     "taut_rc_is_immortal" => Some(perceus::taut_rc_is_immortal as *const u8),
                     "taut_rc_immortal_count" => Some(perceus::taut_rc_immortal_count as *const u8),

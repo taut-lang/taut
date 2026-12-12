@@ -66,8 +66,18 @@ pub struct ResolveReport {
 /// Runs standalone closed-world name, type, record-literal, and lexical-scope resolution
 /// over `program` before typechecking and SMT verification.
 pub fn resolve_program(program: &Program) -> ResolveReport {
+    resolve_program_skipping_pkgs(program, &BTreeSet::new())
+}
+
+/// Same as `resolve_program`, skipping body/declaration checks for items belonging to packages
+/// already certified via verified `.tautmeta` cache hits (while still indexing all declarations
+/// globally so missed packages resolve cross-package references identically).
+pub(crate) fn resolve_program_skipping_pkgs(
+    program: &Program,
+    skipped_pkg_ids: &BTreeSet<u32>,
+) -> ResolveReport {
     let mut r = Resolver::new(program);
-    r.resolve_all(program);
+    r.resolve_all(program, skipped_pkg_ids);
     ResolveReport {
         diagnostics: r.diagnostics,
     }
@@ -267,9 +277,16 @@ impl Resolver {
         }
     }
 
-    fn resolve_all(&mut self, program: &Program) {
+    fn resolve_all(&mut self, program: &Program, skipped_pkg_ids: &BTreeSet<u32>) {
         let empty_tp = BTreeSet::new();
         for item in &program.items {
+            if !skipped_pkg_ids.is_empty() {
+                let fid = crate::db::item_file_id(item) as usize;
+                let pid = program.file_packages.get(fid).copied().unwrap_or(0);
+                if skipped_pkg_ids.contains(&pid) {
+                    continue;
+                }
+            }
             match item {
                 Item::Record(rec) => {
                     let tp: BTreeSet<String> = rec.type_params.iter().cloned().collect();

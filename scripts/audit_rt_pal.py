@@ -1065,7 +1065,7 @@ def main() -> int:
                 )
 
         print(
-            f"Pure-Taut PAL Audit PASS: 3 OS x 120 exports + 254 Core ABI + 68 Sync ABI (442 total, zero drift) | 18/18 cross-arch .o OK | "
+            f"Pure-Taut PAL Audit PASS: 3 OS x 130 exports + 254 Core ABI + 68 Sync ABI (452 total, zero drift) | 18/18 cross-arch .o OK | "
             f"AOT+4T-CAS+AtomicInt+AtomicMem+Mutex+Channel+Select+Condvar+PosixFd+StatDir+Reactor+Frozen+TcpUdpDns+PollTimeout+Exec+Bytes+Cell+List+TautBuf+Bitops+Fmt+FloatFmt+Async+GpuHost+Simd+F16 parity=OK | sanitizers={san_runs}/2 (ASan+UBSan+TSan, live=0) | "
             f"PERF pure={pure_ms:.2f}ms vs legacy_c={legacy_ms:.2f}ms ({ratio:.2f}x) | "
             f"SIZE pure={pure_sz}B vs legacy_c={legacy_sz}B ({sz_ratio:.2f}x)"

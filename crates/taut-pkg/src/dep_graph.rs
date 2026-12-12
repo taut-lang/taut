@@ -277,8 +277,7 @@ pub fn check_manifest_dep_cycles(root_dir: &Path) -> Result<Vec<String>, String>
             } else {
                 (&canon, raw_spec)
             };
-            if !spec.path.is_empty() {
-                let dep_dir = base_dir.join(&spec.path);
+            if let Some(dep_dir) = crate::resolve_dep_dir(base_dir, dep_name, spec) {
                 let dep_canon = fs::canonicalize(&dep_dir).unwrap_or(dep_dir);
                 if dep_canon.is_dir() {
                     let dep_id = collect_manifest_graph(
@@ -911,7 +910,7 @@ pub fn compute_package_public_interface_digest(prog: &Program, pkg_id: u32) -> S
             Item::Fn(f) if f.is_pub || f.is_pub_pkg => {
                 entries.push((format!("fn:{}", f.name), format_fn_sig_canon(f)));
                 collect_refs_fn_sig(f, &mut pub_pure_roots);
-                if f.is_pure && !is_verify_opaque(&f.attrs) {
+                if (f.is_pure && !is_verify_opaque(&f.attrs)) || !f.type_params.is_empty() {
                     entries.push((
                         format!("fn_pure_body:{}", f.name),
                         format!("pure_body:{}:{:?}\n", f.name, f.body),
@@ -1015,7 +1014,10 @@ pub fn compute_package_public_interface_digest(prog: &Program, pkg_id: u32) -> S
                             format_fn_sig_canon(m),
                         ));
                         collect_refs_fn_sig(m, &mut pub_pure_roots);
-                        if m.is_pure && !is_verify_opaque(&m.attrs) {
+                        if (m.is_pure && !is_verify_opaque(&m.attrs))
+                            || !m.type_params.is_empty()
+                            || !imp.type_params.is_empty()
+                        {
                             entries.push((
                                 format!("impl_m_pure:{}:{}:{}", target_disp, iface_disp, m.name),
                                 format!("impl_pure_body:{}:{:?}\n", m.name, m.body),

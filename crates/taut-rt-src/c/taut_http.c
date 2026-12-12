@@ -1,6 +1,9 @@
 /* Single-source C11 HTTP/SSE streaming transport (`taut-rt-src/c/taut_http.c`)
- * Shared bit-for-bit between Cranelift JIT (`taut-rt`) and Native LLVM AOT (`taut-llvm`).
- * Pure transport ONLY — zero JSON, zero vendor/LLM protocol logic. */
+ * Shared bit-for-bit between Cranelift JIT (`taut-rt`) and Legacy C11 LLVM AOT.
+ * Hosted Pure-Taut AOT (`-DTAUT_RT_PURE_TAUT_PAL`) links pure-Taut `packages/taut-rt/http_pal.taut`
+ * directly (`0` active hosted C11 LOC!). */
+
+#ifndef TAUT_RT_PURE_TAUT_PAL
 
 static inline const char* taut_http_text_cstr(int64_t s) {
     if (s == 0) return "";
@@ -470,3 +473,4 @@ int64_t taut_sys_http_sse_close(int64_t handle) {
     return 0;
 }
 #endif
+#endif /* !TAUT_RT_PURE_TAUT_PAL */

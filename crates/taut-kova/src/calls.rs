@@ -278,7 +278,12 @@ pub(crate) fn emit_call_or_method(ctx: &mut CallEmitCtx<'_>, inst: &MirInst) -> 
                             || callee.starts_with("__m__List__is_empty__mono__")
                             || callee.starts_with("__tn_bi_List_is_empty__"))
                             && args.len() == 1
-                            && uses_taut_rt
+                            && (uses_taut_rt
+                                || ctx
+                                    .stack_arrays
+                                    .val_to_local
+                                    .get(&args[0])
+                                    .is_some_and(|ln| ctx.stack_arrays.locals.contains_key(ln)))
                         {
                             if let Some(spec) = ctx
                                 .stack_arrays
@@ -799,16 +804,40 @@ pub(crate) fn emit_call_or_method(ctx: &mut CallEmitCtx<'_>, inst: &MirInst) -> 
                             let _ = writeln!(body_out, "    {} = call.ptr<as0> @{}({}, {}, {})", reg_name(*dst), mk, bp, bi, bv);
                             emitted_tys.insert(*dst, KirScalar::Ptr);
                         } else if callee == "raw_asm" && args.len() == 1 {
-                            extern_decls.insert(
-                                "__kova_asm_barrier".to_string(),
-                                "extern fn @__kova_asm_barrier() -> () cc(c)".to_string(),
-                            );
-                            let _ = writeln!(body_out, "    call.void @__kova_asm_barrier()");
-                            let _ = writeln!(body_out, "    {} = const.i64 0", reg_name(*dst));
+                            let asm_str = const_text_vals.get(&args[0]).ok_or_else(|| {
+                                format!(
+                                    "Kova backend: `raw_asm(...)` requires a compile-time string literal in `{}`",
+                                    f.name
+                                )
+                            })?;
+                            let trimmed = asm_str.trim();
+                            if trimmed.is_empty() {
+                                let _ = writeln!(body_out, "    intrin.asm_barrier");
+                            } else if trimmed.eq_ignore_ascii_case("nop") {
+                                let _ = writeln!(body_out, "    intrin.asm_nop");
+                            } else if let Some(word) = parse_raw_asm_word_directive(trimmed) {
+                                if opts.target_is_x86_64 {
+                                    return Err(format!(
+                                        "Kova backend: `raw_asm(\"{}\")` fixed-width machine word is unsupported on x86_64 (requires LLVM backend)",
+                                        trimmed
+                                    ));
+                                }
+                                let _ = writeln!(body_out, "    intrin.asm_word 0x{:08x}", word);
+                            } else {
+                                return Err(format!(
+                                    "Kova backend: target-specific `raw_asm(\"{}\")` requires LLVM backend (Kova supports `nop` and fixed-width `.inst`/`.word` 32-bit directives)",
+                                    trimmed
+                                ));
+                            }
+                            if mvs_cow.used_vals.contains(dst) {
+                                let _ = writeln!(body_out, "    {} = const.i64 0", reg_name(*dst));
+                            }
                             emitted_tys.insert(*dst, KirScalar::I64);
                         } else if callee == "asm_memory_barrier" && args.is_empty() {
-                            let _ = writeln!(body_out, "    barrier.system");
-                            let _ = writeln!(body_out, "    {} = const.i64 0", reg_name(*dst));
+                            let _ = writeln!(body_out, "    intrin.asm_barrier");
+                            if mvs_cow.used_vals.contains(dst) {
+                                let _ = writeln!(body_out, "    {} = const.i64 0", reg_name(*dst));
+                            }
                             emitted_tys.insert(*dst, KirScalar::I64);
                         } else if matches!(callee.as_str(), "chan_bounded" | "taut_chan_bounded") && args.len() == 2 {
                             emit_ext_call(&mut body_out, &mut next_tmp, &mut used_bcast, &mut extern_decls, &mut emitted_tys, *dst, "kova_taut_chan_bounded", &[KirScalar::I64, KirScalar::I64], KirRet::Scalar(KirScalar::Ptr), args);
@@ -1238,9 +1267,20 @@ pub(crate) fn emit_call_or_method(ctx: &mut CallEmitCtx<'_>, inst: &MirInst) -> 
                             }
                             if !handled_discard_pop {
                             let mut arg_s = Vec::with_capacity(args.len());
+                            let mut updated_field_parents: BTreeMap<String, String> = BTreeMap::new();
                             for (ai, a) in args.iter().enumerate() {
                                 if csig.inout_indices.contains(&ai) {
-                                    if let Some(slot_name) = wb_map.get(&ai) {
+                                    let resolved_slot = wb_map.get(&ai).map(String::as_str).or_else(|| {
+                                        if !val_field_origin.contains_key(a) {
+                                            val_local_origin
+                                                .get(a)
+                                                .map(String::as_str)
+                                                .filter(|ln| slot_regs.contains_key(*ln))
+                                        } else {
+                                            None
+                                        }
+                                    });
+                                    if let Some(slot_name) = resolved_slot {
                                         let (sreg, _) = slot_regs.get(slot_name).ok_or_else(|| {
                                             format!("Kova backend: unknown inout slot `{}` in `{}`", slot_name, f.name)
                                         })?;
@@ -1278,27 +1318,33 @@ pub(crate) fn emit_call_or_method(ctx: &mut CallEmitCtx<'_>, inst: &MirInst) -> 
                                     } else if let Some((ftarget, fname)) = val_field_origin.get(a) {
                                         let rec_tn = val_ty_names.get(ftarget).map(|s| s.as_str());
                                         let fslot = layouts.field_slot_checked(&f.name, rec_tn, fname)?;
-                                        let mut base_p = coerce_reg(
-                                            &mut body_out,
-                                            &mut next_tmp,
-                                            &mut used_bcast,
-                                            reg_name(*ftarget),
-                                            emitted_tys.get(ftarget).copied().unwrap_or(KirScalar::Ptr),
-                                            KirScalar::Ptr,
-                                        );
-                                        let parent_uniq = val_local_origin
-                                            .get(ftarget)
-                                            .is_some_and(|ln| unique_local_records.contains(ln));
+                                        let parent_ln = val_local_origin.get(ftarget);
+                                        let mut base_p = if let Some(pln) = parent_ln
+                                            && let Some(prev) = updated_field_parents.get(pln)
+                                        {
+                                            prev.clone()
+                                        } else {
+                                            coerce_reg(
+                                                &mut body_out,
+                                                &mut next_tmp,
+                                                &mut used_bcast,
+                                                reg_name(*ftarget),
+                                                emitted_tys.get(ftarget).copied().unwrap_or(KirScalar::Ptr),
+                                                KirScalar::Ptr,
+                                            )
+                                        };
+                                        let parent_uniq = parent_ln.is_some_and(|ln| {
+                                            unique_local_records.contains(ln)
+                                                || updated_field_parents.contains_key(ln)
+                                        });
                                         if !parent_uniq
                                             && let Some((nw, ftys)) =
                                                 layouts.record_layout_for_clone(rec_tn, Some(fname))
                                         {
-                                            let psreg = val_local_origin
-                                                .get(ftarget)
+                                            let psreg = parent_ln
                                                 .and_then(|pln| slot_regs.get(pln))
                                                 .map(|(r, _)| r.as_str());
-                                            let rel_tb = val_local_origin
-                                                .get(ftarget)
+                                            let rel_tb = parent_ln
                                                 .is_some_and(|pln| tracked_borrow_locals.contains(pln));
                                             base_p = emit_ensure_unique_record(
                                                 &mut body_out,
@@ -1318,6 +1364,9 @@ pub(crate) fn emit_call_or_method(ctx: &mut CallEmitCtx<'_>, inst: &MirInst) -> 
                                                 opts.meta.as_ref(),
                                                 uses_taut_rt,
                                             );
+                                            if let Some(pln) = parent_ln {
+                                                updated_field_parents.insert(pln.clone(), base_p.clone());
+                                            }
                                         }
                                         let off = next_tmp("ioff");
                                         let fptr = next_tmp("ifptr");
@@ -1359,7 +1408,7 @@ pub(crate) fn emit_call_or_method(ctx: &mut CallEmitCtx<'_>, inst: &MirInst) -> 
                                         }
                                         arg_s.push(fptr);
                                     } else if let Some(sp) = inout_spill_slots.get(&(*dst, ai)) {
-                                        let aty = val_tys.get(a).copied().unwrap_or(KirScalar::I64);
+                                        let aty = emitted_tys.get(a).copied().unwrap_or(KirScalar::I64);
                                         let _ = writeln!(
                                             body_out,
                                             "    store {}, {}, align {}",

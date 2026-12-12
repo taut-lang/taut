@@ -108,7 +108,9 @@ impl CheckerCtx {
                             enum_name: e.name.clone(),
                             payload_tys,
                         };
-                        enum_variants.insert(v.name.clone(), info.clone());
+                        if !matches!(v.name.as_str(), "None" | "Some" | "Ok" | "Err") {
+                            enum_variants.entry(v.name.clone()).or_insert_with(|| info.clone());
+                        }
                         enum_variants.insert(format!("{}.{}", e.name, v.name), info);
                     }
                 }
@@ -880,6 +882,13 @@ impl CheckerCtx {
             diagnostics: init_diagnostics,
             is_worker: false,
             cur_inferred_ensures: Vec::new(),
+            collect_pkg_meta: false,
+            skipped_pkg_ids: BTreeSet::new(),
+            per_pkg_acc: BTreeMap::new(),
+            meta_replayed_bounds_elided: 0,
+            meta_replayed_overflow_free: 0,
+            meta_replayed_nonzero_divs: 0,
+            meta_replayed_infallible_casts: 0,
         }
     }
 
@@ -990,6 +999,13 @@ impl CheckerCtx {
             diagnostics: Vec::new(),
             is_worker: true,
             cur_inferred_ensures: Vec::new(),
+            collect_pkg_meta: false,
+            skipped_pkg_ids: BTreeSet::new(),
+            per_pkg_acc: BTreeMap::new(),
+            meta_replayed_bounds_elided: 0,
+            meta_replayed_overflow_free: 0,
+            meta_replayed_nonzero_divs: 0,
+            meta_replayed_infallible_casts: 0,
         }
     }
 

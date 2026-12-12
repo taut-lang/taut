@@ -396,6 +396,87 @@ int64_t taut_net_write_text(int64_t fd, int64_t text_obj) {
     return taut_net_write(fd, text_obj);
 }
 
+int64_t taut_net_read_ptr(int64_t fd, uint8_t* dst, int64_t max_bytes) {
+    taut_last_eagain = 0;
+    if (fd < 0 || max_bytes < 0) return -1;
+    if (max_bytes == 0) return 0;
+    if (!dst) return -1;
+    size_t cap = (size_t)(max_bytes > 1048576 ? 1048576 : max_bytes);
+#if defined(_WIN32)
+    TAUT_ENTER_BLOCKING();
+    int n = recv((SOCKET)fd, (char*)dst, (int)cap, 0);
+    TAUT_EXIT_BLOCKING();
+    if (n < 0) {
+        if (WSAGetLastError() == WSAEWOULDBLOCK) {
+            taut_last_eagain = 1;
+            return -2;
+        }
+        return -1;
+    }
+    return (int64_t)n;
+#else
+    TAUT_ENTER_BLOCKING();
+    ssize_t n;
+    do {
+        n = recv((int)fd, dst, cap, 0);
+    } while (n < 0 && errno == EINTR);
+    TAUT_EXIT_BLOCKING();
+    if (n < 0) {
+        if (errno == EAGAIN || errno == EWOULDBLOCK) {
+            taut_last_eagain = 1;
+            return -2;
+        }
+        return -1;
+    }
+    return (int64_t)n;
+#endif
+}
+
+int64_t taut_net_write_ptr(int64_t fd, const uint8_t* src, int64_t count) {
+    taut_last_eagain = 0;
+    if (fd < 0 || count < 0) return -1;
+    if (count == 0) return 0;
+    if (!src) return -1;
+    size_t rem = (size_t)count;
+    size_t total = 0;
+#if defined(_WIN32)
+    while (rem > 0) {
+        int chunk = rem > 0x7FFFFFFFu ? 0x7FFFFFFF : (int)rem;
+        int n = send((SOCKET)fd, (const char*)(src + total), chunk, 0);
+        if (n < 0) {
+            if (WSAGetLastError() == WSAEWOULDBLOCK) {
+                taut_last_eagain = 1;
+                return total > 0 ? (int64_t)total : -2;
+            }
+            return total > 0 ? (int64_t)total : -1;
+        }
+        if (n == 0) break;
+        total += (size_t)n;
+        rem -= (size_t)n;
+    }
+#else
+    int send_flags = 0;
+#ifdef MSG_NOSIGNAL
+    send_flags |= MSG_NOSIGNAL;
+#endif
+    while (rem > 0) {
+        ssize_t n = send((int)fd, src + total, rem, send_flags);
+        if (n < 0) {
+            if (errno == EINTR) continue;
+            if (errno == EAGAIN || errno == EWOULDBLOCK) {
+                taut_last_eagain = 1;
+                return total > 0 ? (int64_t)total : -2;
+            }
+            return total > 0 ? (int64_t)total : -1;
+        }
+        if (n == 0) break;
+        total += (size_t)n;
+        rem -= (size_t)n;
+    }
+#endif
+    return (int64_t)total;
+}
+
 int64_t taut_net_close(int64_t fd) {
 #if defined(_WIN32)
     if (fd >= 0) closesocket((SOCKET)fd);

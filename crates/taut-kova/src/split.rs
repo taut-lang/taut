@@ -137,8 +137,15 @@ fn scan_body_symbols<'a>(body: &'a str) -> (Vec<&'a str>, Vec<&'a str>, Vec<&'a 
     let mut inst_count = 0usize;
     for line in body.lines() {
         let trimmed = line.trim();
-        if trimmed.is_empty() || trimmed == "}" || trimmed.ends_with(':') {
-            // Labels (`bb1(...):`) and closing brace are not instructions.
+        if trimmed.is_empty()
+            || trimmed == "}"
+            || trimmed.ends_with(':')
+            || trimmed.starts_with("dbg.var ")
+        {
+            // Labels (`bb1(...):`), `dbg.var` metadata, and closing brace are not instructions.
+            if trimmed.starts_with("dbg.var ") {
+                continue;
+            }
         } else {
             inst_count += 1;
         }
@@ -213,7 +220,8 @@ fn parse_monolithic_kir<'a>(
             }
             continue;
         }
-        if let Some(rest) = trimmed.strip_prefix("fn @") {
+        if let Some(at_pos) = parse_fn_header_at_pos(trimmed) {
+            let rest = &trimmed[at_pos + 1..];
             let Some(name) = parse_at_symbol(rest) else {
                 continue;
             };
@@ -319,14 +327,55 @@ fn rewrite_fn_body<'a>(
     out.push_str(&body[copy_from..]);
 }
 
-/// Rewrite the defined symbol name in a `fn @orig(...) -> (...) cc(...)` header line.
-fn rewrite_fn_header(header_sig: &str, orig_name: &str, new_name: &str) -> String {
-    let needle = format!("fn @{}", orig_name);
-    if let Some(rest) = header_sig.strip_prefix(&needle) {
-        format!("fn @{}{}", new_name, rest)
-    } else {
-        header_sig.to_string()
+/// Return the byte offset of `@` in a KIR function header (`fn[.naked][.used] [section "..."] @sym(...)`).
+fn parse_fn_header_at_pos(trimmed: &str) -> Option<usize> {
+    let first_tok = trimmed.split_whitespace().next()?;
+    if first_tok != "fn" && !first_tok.starts_with("fn.") {
+        return None;
     }
+    let after_kw = &trimmed[first_tok.len()..];
+    let mut in_str = false;
+    let mut esc = false;
+    for (idx, b) in after_kw.bytes().enumerate() {
+        if in_str {
+            if esc {
+                esc = false;
+            } else if b == b'\\' {
+                esc = true;
+            } else if b == b'"' {
+                in_str = false;
+            }
+            continue;
+        }
+        if b == b'"' {
+            in_str = true;
+        } else if b == b'@' {
+            return Some(first_tok.len() + idx);
+        }
+    }
+    None
+}
+
+/// Convert any defined function header (`fn[.naked][.used] [section "..."] @sym(...) -> (...) cc(...)`)
+/// into a clean `extern fn @sym(...) -> (...) cc(...)` declaration.
+fn header_to_extern_decl(header_sig: &str) -> String {
+    if let Some(at_pos) = parse_fn_header_at_pos(header_sig) {
+        format!("extern fn {}", &header_sig[at_pos..])
+    } else {
+        format!("extern {}", header_sig)
+    }
+}
+
+/// Rewrite the defined symbol name in a `fn[.naked][.used] [section "..."] @orig(...) -> (...) cc(...)` header line.
+fn rewrite_fn_header(header_sig: &str, orig_name: &str, new_name: &str) -> String {
+    if let Some(at_pos) = parse_fn_header_at_pos(header_sig) {
+        let prefix = &header_sig[..at_pos];
+        let needle = format!("@{}", orig_name);
+        if let Some(rest) = header_sig[at_pos..].strip_prefix(&needle) {
+            return format!("{}@{}{}", prefix, new_name, rest);
+        }
+    }
+    header_sig.to_string()
 }
 
 /// Build one standalone `KirUnit` from a primary function list, optional cloned leaf list,
@@ -473,7 +522,7 @@ fn assemble_kir_unit<'a>(
         if let Some(&ext_line) = extern_decls.get(sym) {
             unit_externs.insert(sym, ext_line.to_string());
         } else if let Some(&fi) = fn_by_name.get(sym) {
-            unit_externs.insert(sym, format!("extern {}", fns[fi].header_sig));
+            unit_externs.insert(sym, header_to_extern_decl(fns[fi].header_sig));
         }
     }
 
@@ -657,6 +706,7 @@ where
                         || has_ext_fn_addr
                         || cf.name == "taut_main"
                         || cf.name == "main"
+                        || !cf.header_sig.starts_with("fn @")
                         || cf.inst_count > inline_leaf_max_insts
                     {
                         continue;

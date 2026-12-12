@@ -1,0 +1,72 @@
+// Live Pure-Taut HTTP/SSE Transport Tests (`std/os/http`, Wave 8D):
+//   - Exercises `taut_sys_http_open`, `taut_sys_http_sse_open`, `taut_sys_http_sse_next_line`,
+//     `taut_sys_http_sse_eof`, `taut_sys_http_sse_error`, `taut_sys_http_sse_close`
+//   - Uses an in-process loopback `127.0.0.1:0` TCP responder (zero external network needed)
+//   - Tests POST body temp-file roundtrip, custom headers, CRLF SSE line streaming, and empty-URL error
+
+import std.os.net as net
+
+@test
+fn test_http_stream_empty_url_error_and_close() {
+    let st = HttpStream.open("GET", "", "", "")
+    match st.next_line() {
+        None => {}
+        Some(_) => { assert false }
+    }
+    match st.close() {
+        Err(msg) => { assert !msg.is_empty() }
+        Ok(_) => { assert false }
+    }
+}
+
+@test
+fn test_http_stream_loopback_post_and_sse_lines() {
+    let listener = match net.tcp_listen("127.0.0.1:0") {
+        Ok(l) => l
+        Err(_) => {
+            assert false
+            net.TcpListener.invalid()
+        }
+    }
+    let port = listener.local_port()
+    assert port > 0
+
+    let srv = thread_spawn(|| {
+            match listener.accept() {
+                Ok(conn) => {
+                    let req = conn.read_text(4096)
+                    let has_hdr = req.contains("X-Taut-Wave: 8D")
+                    let has_body = req.contains("ping-body")
+                    let ok_tag = if has_hdr && has_body { "ok" } else { "bad" }
+                    let resp = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\ndata: "
+                    ++ ok_tag
+                    ++ "\r\ndata: line2\n"
+                    discard conn.write_text(resp)
+                    conn.close()
+                    1
+                }
+                Err(_) => 0
+            }
+    })
+
+    let url = "http://127.0.0.1:" ++ port.to_text() ++ "/sse"
+    let st = HttpStream.open("POST", url, "X-Taut-Wave: 8D\nContent-Type: text/plain", "ping-body")
+    var lines List[Text] = []
+    var reading = true
+    while reading {
+        match st.next_line() {
+            Some(line) => { lines.push(line) }
+            None => { reading = false }
+        }
+    }
+    match st.close() {
+        Ok(rc) => { assert rc == 0 }
+        Err(_) => { assert false }
+    }
+    assert thread_join(srv) == 1
+    listener.close()
+
+    assert len(lines) == 2
+    assert lines[0] == "data: ok"
+    assert lines[1] == "data: line2"
+}

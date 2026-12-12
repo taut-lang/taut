@@ -708,6 +708,7 @@ pub(crate) fn build_kova_perceus_plan(
     val_live_local_copy: &BTreeSet<MirVal>,
     mvs_cow: &MvsCowInfo,
     flat_pod_enabled: &BTreeSet<String>,
+    flat_enums: &super::flat_enum::FlatEnumRegistry,
     record_drop_graph: &RecordDropGraph,
     fresh_enum_return_fns: &BTreeSet<String>,
     flat_pod_boxed_loads: &BTreeSet<MirVal>,
@@ -733,6 +734,12 @@ pub(crate) fn build_kova_perceus_plan(
         for inst in &bb.insts {
             match inst {
                 MirInst::AllocEnum { dst, .. } => {
+                    fresh_enum_vals.insert(*dst);
+                }
+                MirInst::LoadIndex { dst, target, .. }
+                    if flat_enums.is_scalar_payload_list(val_ty_names.get(target).map(String::as_str)) =>
+                {
+                    // `kova_taut_flat_enum_load` returns a fresh `hdr=1` box (or `.rodata` `hdr=0` singleton).
                     fresh_enum_vals.insert(*dst);
                 }
                 MirInst::Call { dst, callee, .. } if fresh_enum_return_fns.contains(callee) => {
@@ -797,12 +804,19 @@ pub(crate) fn build_kova_perceus_plan(
                 MirInst::LoadLocal { dst, name, .. } if val_live_local_copy.contains(dst) => {
                     live_copy_local_of.insert(*dst, name.clone());
                 }
-                MirInst::MethodCall { inout_slot, inout_field, .. } => {
+                MirInst::MethodCall { dst, inout_slot, inout_field, .. } => {
                     if let Some(sn) = inout_slot && is_cow_rec_local(sn) {
                         rec_has_owned_store.insert(sn.clone());
                     }
                     if let Some((sn, _)) = inout_field && is_cow_rec_local(sn) {
                         rec_has_owned_store.insert(sn.clone());
+                    }
+                    if let Some(pairs) = f.call_inout_writebacks.get(dst) {
+                        for (_, sn) in pairs {
+                            if is_cow_rec_local(sn) {
+                                rec_has_owned_store.insert(sn.clone());
+                            }
+                        }
                     }
                 }
                 MirInst::Call { dst, .. } => {
@@ -970,6 +984,9 @@ pub(crate) fn build_kova_perceus_plan(
         super::ssa_opt::visit_term_uses(&bb.term, |v| note_live_escape(v));
     }
 
+    let known_enum_names: BTreeSet<&str> = meta
+        .map(|m| m.enum_variant_fields.keys().map(|(e, _)| e.as_str()).collect())
+        .unwrap_or_default();
     for (name, &lty) in local_tys {
         if lty != KirScalar::Ptr || name.starts_with("__mir_rmw_") {
             continue;
@@ -990,7 +1007,10 @@ pub(crate) fn build_kova_perceus_plan(
                 name.clone(),
                 MirOwnKind::OwnedRecord(FLAT_SHELL_DROP_KEY.to_string()),
             );
-        } else if tn.is_some_and(|t| matches!(strip_type_generics(t).as_str(), "Option" | "Result"))
+        } else if tn.is_some_and(|t| {
+            let b = strip_type_generics(t);
+            matches!(b.as_str(), "Option" | "Result") || known_enum_names.contains(b.as_str())
+        })
             && enum_local_has_store.contains(name)
             && !enum_local_non_fresh_store.contains(name)
             && !enum_local_live_copy_escapes.contains(name)
@@ -1083,7 +1103,17 @@ impl ExitDropLiveness {
                             set_gen(&mut gen_bits[bi], &mut kill_bits[bi], idx);
                         }
                     }
+                    MirInst::Call { dst, .. } => {
+                        if let Some(pairs) = f.call_inout_writebacks.get(dst) {
+                            for (_, name) in pairs {
+                                if let Some(&idx) = res.name_to_idx.get(name) {
+                                    set_gen(&mut gen_bits[bi], &mut kill_bits[bi], idx);
+                                }
+                            }
+                        }
+                    }
                     MirInst::MethodCall {
+                        dst,
                         inout_slot,
                         inout_field,
                         ..
@@ -1097,6 +1127,13 @@ impl ExitDropLiveness {
                             && let Some(&idx) = res.name_to_idx.get(name)
                         {
                             set_gen(&mut gen_bits[bi], &mut kill_bits[bi], idx);
+                        }
+                        if let Some(pairs) = f.call_inout_writebacks.get(dst) {
+                            for (_, name) in pairs {
+                                if let Some(&idx) = res.name_to_idx.get(name) {
+                                    set_gen(&mut gen_bits[bi], &mut kill_bits[bi], idx);
+                                }
+                            }
                         }
                     }
                     MirInst::LoadLocal { dst, name, .. }
@@ -1174,7 +1211,17 @@ impl ExitDropLiveness {
                             cur[w] |= mask;
                         }
                     }
+                    MirInst::Call { dst, .. } => {
+                        if let Some(pairs) = f.call_inout_writebacks.get(dst) {
+                            for (_, name) in pairs {
+                                if let Some(&idx) = res.name_to_idx.get(name) {
+                                    cur[idx >> 6] |= 1u64 << (idx & 63);
+                                }
+                            }
+                        }
+                    }
                     MirInst::MethodCall {
+                        dst,
                         inout_slot,
                         inout_field,
                         ..
@@ -1188,6 +1235,13 @@ impl ExitDropLiveness {
                             && let Some(&idx) = res.name_to_idx.get(name)
                         {
                             cur[idx >> 6] |= 1u64 << (idx & 63);
+                        }
+                        if let Some(pairs) = f.call_inout_writebacks.get(dst) {
+                            for (_, name) in pairs {
+                                if let Some(&idx) = res.name_to_idx.get(name) {
+                                    cur[idx >> 6] |= 1u64 << (idx & 63);
+                                }
+                            }
                         }
                     }
                     MirInst::LoadLocal { dst, name, .. }
@@ -1862,6 +1916,7 @@ pub(crate) fn collect_safe_non_escaping_record_exit_drops(
                         }
                     }
                     MirInst::MethodCall {
+                        dst,
                         receiver,
                         method,
                         args,
@@ -1869,6 +1924,11 @@ pub(crate) fn collect_safe_non_escaping_record_exit_drops(
                         inout_field,
                         ..
                     } => {
+                        let wb_map: BTreeMap<usize, &str> = f
+                            .call_inout_writebacks
+                            .get(dst)
+                            .map(|ps| ps.iter().map(|(i, s)| (*i, s.as_str())).collect())
+                            .unwrap_or_default();
                         let msig = resolve_method_sig(
                             sigs,
                             val_ty_names.get(receiver).map(String::as_str),
@@ -1895,12 +1955,13 @@ pub(crate) fn collect_safe_non_escaping_record_exit_drops(
                             if !lvals.contains(a) {
                                 continue;
                             }
+                            let is_self_wb = wb_map.get(&(1 + ai)) == Some(&lname.as_str());
                             let is_ro = is_readonly_method_name(method)
                                 || msig.is_some_and(|s| {
                                     super::validate::is_non_escaping_readonly_sig(s)
                                         || s.param_is_non_escaping_ro(1 + ai)
                                 });
-                            if !is_ro {
+                            if !is_self_wb && !is_ro {
                                 safe = false;
                                 break 'blk;
                             }
@@ -2070,6 +2131,7 @@ pub(crate) fn collect_safe_non_escaping_cow_local_exit_drops(
                         }
                     }
                     MirInst::MethodCall {
+                        dst,
                         receiver,
                         method,
                         args,
@@ -2077,6 +2139,11 @@ pub(crate) fn collect_safe_non_escaping_cow_local_exit_drops(
                         inout_field,
                         ..
                     } => {
+                        let wb_map: BTreeMap<usize, &str> = f
+                            .call_inout_writebacks
+                            .get(dst)
+                            .map(|ps| ps.iter().map(|(i, s)| (*i, s.as_str())).collect())
+                            .unwrap_or_default();
                         let msig = resolve_method_sig(
                             sigs,
                             val_ty_names.get(receiver).map(String::as_str),
@@ -2100,12 +2167,13 @@ pub(crate) fn collect_safe_non_escaping_cow_local_exit_drops(
                             if !lvals.contains(a) {
                                 continue;
                             }
+                            let is_self_wb = wb_map.get(&(1 + ai)) == Some(&lname.as_str());
                             let is_ro = is_readonly_method_name(method)
                                 || msig.is_some_and(|s| {
                                     super::validate::is_non_escaping_readonly_sig(s)
                                         || s.param_is_non_escaping_ro(1 + ai)
                                 });
-                            if !is_ro {
+                            if !is_self_wb && !is_ro {
                                 safe = false;
                                 break 'blk;
                             }

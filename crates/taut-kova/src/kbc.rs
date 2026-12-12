@@ -9,8 +9,16 @@ use std::collections::HashMap;
 pub const KBC_MAGIC: u32 = 0x0043_424B; // "KBC\0" LE
 pub const KBC_VERSION: u32 = 1;
 const KBC_FLAG_HAS_EXT_META: u32 = 1;
+const KBC_FLAG_HAS_DATA_SYM_FLAGS: u32 = 2;
+const KBC_FLAG_HAS_WAVE7_META: u32 = 8;
 const SYM_PRESERVE_MOST: u32 = 1 << 6;
 const SYM_PRESERVE_ALL: u32 = 1 << 7;
+const SYM_NAKED: u32 = 1 << 10;
+const SYM_USED: u32 = 1 << 11;
+
+const INTRIN_ASM_BARRIER: u16 = 94;
+const INTRIN_ASM_NOP: u16 = 95;
+const INTRIN_ASM_WORD: u16 = 96;
 
 // TypeId constants matching `kova/ir/types.taut`
 const TY_VOID: u16 = 0;
@@ -178,10 +186,20 @@ struct BlockData {
     flags: i32,
 }
 
+#[derive(Debug, Clone, Copy)]
+struct KbcDbgVar<'a> {
+    name: &'a str,
+    ty: u16,
+    val_id: i32,
+    is_param: bool,
+    line: u32,
+}
+
 struct KbcFunc<'a> {
     name: &'a str,
     cc: u16,
     sym_flags: u32,
+    section_name: &'a str,
     is_extern: bool,
     param_tys: Vec<u16>,
     ret_tys: Vec<u16>,
@@ -189,6 +207,7 @@ struct KbcFunc<'a> {
     arg_pool: Vec<i32>,
     blocks: Vec<BlockData>,
     insts: Vec<InstData>,
+    dbg_vars: Vec<KbcDbgVar<'a>>,
 }
 
 impl<'a> KbcFunc<'a> {
@@ -196,6 +215,7 @@ impl<'a> KbcFunc<'a> {
         name: &'a str,
         cc: u16,
         sym_flags: u32,
+        section_name: &'a str,
         is_extern: bool,
         param_tys: Vec<u16>,
         ret_tys: Vec<u16>,
@@ -204,6 +224,7 @@ impl<'a> KbcFunc<'a> {
             name,
             cc,
             sym_flags,
+            section_name,
             is_extern,
             param_tys,
             ret_tys,
@@ -211,6 +232,7 @@ impl<'a> KbcFunc<'a> {
             arg_pool: Vec::new(),
             blocks: Vec::new(),
             insts: Vec::new(),
+            dbg_vars: Vec::new(),
         }
     }
 
@@ -256,6 +278,8 @@ struct KbcDataBlob<'a> {
     name: &'a str,
     kind: u8, // 0=Rodata, 1=Data, 2=Bss
     align: u16,
+    sym_flags: u32,
+    section_name: &'a str,
     bytes: Vec<u8>,
     bss_size: u32,
 }
@@ -690,10 +714,45 @@ pub fn encode_kir_text_to_kbc(src: &str) -> Result<Vec<u8>, String> {
     let mut data_fixups: Vec<(usize, usize, &str)> = Vec::new();
 
     while tok_at(&toks, pos).kind != TokKind::Eof {
+        let mut sym_flags = 0u32;
+        let mut sec_name: &str = "";
+        let mut is_extern = false;
+        while tok_at(&toks, pos).kind == TokKind::Ident {
+            match tok_at(&toks, pos).text {
+                "naked" => {
+                    sym_flags |= SYM_NAKED;
+                    pos += 1;
+                }
+                "used" => {
+                    sym_flags |= SYM_USED;
+                    pos += 1;
+                }
+                "section" => {
+                    pos += 1;
+                    let st = expect_tok(&toks, &mut pos, TokKind::Str, "section name string")?;
+                    sec_name = st.text;
+                }
+                "extern" => {
+                    is_extern = true;
+                    pos += 1;
+                }
+                _ => break,
+            }
+        }
         let cur = tok_at(&toks, pos);
-        if cur.kind == TokKind::Ident && (cur.text == "data" || cur.text == "data.mut") {
-            let kind = if cur.text == "data.mut" { 1u8 } else { 0u8 };
+        if cur.kind == TokKind::Ident
+            && matches!(cur.text, "data" | "data.used" | "data.mut" | "data.mut.used")
+        {
+            let kind = if matches!(cur.text, "data.mut" | "data.mut.used") { 1u8 } else { 0u8 };
+            if matches!(cur.text, "data.used" | "data.mut.used") {
+                sym_flags |= SYM_USED;
+            }
             pos += 1;
+            if tok_at(&toks, pos).kind == TokKind::Ident && tok_at(&toks, pos).text == "section" {
+                pos += 1;
+                let st = expect_tok(&toks, &mut pos, TokKind::Str, "section name string")?;
+                sec_name = st.text;
+            }
             let dname = expect_tok(&toks, &mut pos, TokKind::Global, "data blob `@name`")?;
             expect_tok(&toks, &mut pos, TokKind::Eq, "`=`")?;
             let dstr = expect_tok(&toks, &mut pos, TokKind::Str, "data string literal")?;
@@ -701,11 +760,27 @@ pub fn encode_kir_text_to_kbc(src: &str) -> Result<Vec<u8>, String> {
             let dalign = parse_align_clause(&toks, &mut pos)?;
             let idx = data_blobs.len();
             data_index.entry(dname.text).or_insert(idx);
-            data_blobs.push(KbcDataBlob { name: dname.text, kind, align: dalign, bytes: dbytes, bss_size: 0 });
+            data_blobs.push(KbcDataBlob {
+                name: dname.text,
+                kind,
+                align: dalign,
+                sym_flags,
+                section_name: sec_name,
+                bytes: dbytes,
+                bss_size: 0,
+            });
             continue;
         }
-        if cur.kind == TokKind::Ident && cur.text == "bss" {
+        if cur.kind == TokKind::Ident && matches!(cur.text, "bss" | "bss.used") {
+            if cur.text == "bss.used" {
+                sym_flags |= SYM_USED;
+            }
             pos += 1;
+            if tok_at(&toks, pos).kind == TokKind::Ident && tok_at(&toks, pos).text == "section" {
+                pos += 1;
+                let st = expect_tok(&toks, &mut pos, TokKind::Str, "section name string")?;
+                sec_name = st.text;
+            }
             let dname = expect_tok(&toks, &mut pos, TokKind::Global, "bss blob `@name`")?;
             expect_tok(&toks, &mut pos, TokKind::Eq, "`=`")?;
             let sz_tok = expect_tok(&toks, &mut pos, TokKind::Int, "bss byte size")?;
@@ -713,18 +788,36 @@ pub fn encode_kir_text_to_kbc(src: &str) -> Result<Vec<u8>, String> {
             let dalign = parse_align_clause(&toks, &mut pos)?;
             let idx = data_blobs.len();
             data_index.entry(dname.text).or_insert(idx);
-            data_blobs.push(KbcDataBlob { name: dname.text, kind: 2, align: dalign, bytes: Vec::new(), bss_size: bsz as u32 });
+            data_blobs.push(KbcDataBlob {
+                name: dname.text,
+                kind: 2,
+                align: dalign,
+                sym_flags,
+                section_name: sec_name,
+                bytes: Vec::new(),
+                bss_size: bsz as u32,
+            });
             continue;
         }
 
-        let mut is_extern = false;
-        if tok_at(&toks, pos).kind == TokKind::Ident && tok_at(&toks, pos).text == "extern" {
-            is_extern = true;
-            pos += 1;
-        }
         let fn_kw = expect_tok(&toks, &mut pos, TokKind::Ident, "`fn`")?;
-        if fn_kw.text != "fn" {
+        let fn_parts: Vec<&str> = fn_kw.text.split('.').collect();
+        if fn_parts.first().copied() != Some("fn") {
             return Err(format!("kbc line {}: expected `fn`, found `{}`", fn_kw.line, fn_kw.text));
+        }
+        for &part in &fn_parts[1..] {
+            match part {
+                "naked" => sym_flags |= SYM_NAKED,
+                "used" => sym_flags |= SYM_USED,
+                other => {
+                    return Err(format!("kbc line {}: unknown fn modifier `.{}`", fn_kw.line, other));
+                }
+            }
+        }
+        if tok_at(&toks, pos).kind == TokKind::Ident && tok_at(&toks, pos).text == "section" {
+            pos += 1;
+            let st = expect_tok(&toks, &mut pos, TokKind::Str, "section name string")?;
+            sec_name = st.text;
         }
         let fn_name_tok = expect_tok(&toks, &mut pos, TokKind::Global, "function name `@...`")?;
 
@@ -789,7 +882,6 @@ pub fn encode_kir_text_to_kbc(src: &str) -> Result<Vec<u8>, String> {
             expect_tok(&toks, &mut pos, TokKind::RParen, "`)`")?;
         }
 
-        let mut sym_flags = 0u32;
         if tok_at(&toks, pos).kind == TokKind::Ident && tok_at(&toks, pos).text == "preserve" {
             pos += 1;
             expect_tok(&toks, &mut pos, TokKind::LParen, "`(`")?;
@@ -810,13 +902,29 @@ pub fn encode_kir_text_to_kbc(src: &str) -> Result<Vec<u8>, String> {
         if is_extern {
             let fi = funcs.len();
             fn_index.entry(fn_name_tok.text).or_insert(fi);
-            funcs.push(KbcFunc::new(fn_name_tok.text, cc, sym_flags, true, param_tys, ret_tys));
+            funcs.push(KbcFunc::new(
+                fn_name_tok.text,
+                cc,
+                sym_flags,
+                sec_name,
+                true,
+                param_tys,
+                ret_tys,
+            ));
             continue;
         }
 
         expect_tok(&toks, &mut pos, TokKind::LBrace, "`{`")?;
         let fn_idx = funcs.len();
-        let mut f = KbcFunc::new(fn_name_tok.text, cc, sym_flags, false, param_tys, ret_tys);
+        let mut f = KbcFunc::new(
+            fn_name_tok.text,
+            cc,
+            sym_flags,
+            sec_name,
+            false,
+            param_tys,
+            ret_tys,
+        );
         let mut reg_map: HashMap<&str, i32> = HashMap::new();
         let mut blk_map: HashMap<&str, usize> = HashMap::new();
         // (inst_idx, is_br_pool, pool_pos, blk_name, line)
@@ -879,6 +987,63 @@ pub fn encode_kir_text_to_kbc(src: &str) -> Result<Vec<u8>, String> {
                 let parts: Vec<&str> = op_tok.text.split('.').collect();
                 let head = parts[0];
                 let nparts = parts.len();
+                // DWARF v5 debug variable binding metadata (zero KIR instruction emitted!):
+                //   `dbg.var "<name>" <ty> %val [param|local] [line <N>]`
+                if head == "dbg" && nparts == 2 && parts[1] == "var" {
+                    let nt = tok_at(&toks, pos);
+                    if !matches!(nt.kind, TokKind::Str | TokKind::Ident) {
+                        return Err(format!(
+                            "kbc line {}: expected debug variable name string or ident",
+                            nt.line
+                        ));
+                    }
+                    pos += 1;
+                    if tok_at(&toks, pos).kind == TokKind::Comma {
+                        pos += 1;
+                    }
+                    let tt = expect_tok(&toks, &mut pos, TokKind::Ident, "dbg.var type")?;
+                    let dty = parse_type_name(tt.text).ok_or_else(|| {
+                        format!("kbc line {}: unknown dbg.var type `{}`", tt.line, tt.text)
+                    })?;
+                    if tok_at(&toks, pos).kind == TokKind::Comma {
+                        pos += 1;
+                    }
+                    let vt = expect_tok(&toks, &mut pos, TokKind::Reg, "dbg.var value `%v`")?;
+                    let vv = resolve_reg(&reg_map, vt.text, vt.line)?;
+                    let mut is_param = false;
+                    let mut dline = op_tok.line;
+                    while matches!(tok_at(&toks, pos).kind, TokKind::Comma | TokKind::Ident) {
+                        if tok_at(&toks, pos).kind == TokKind::Comma {
+                            pos += 1;
+                            continue;
+                        }
+                        match tok_at(&toks, pos).text {
+                            "param" => {
+                                is_param = true;
+                                pos += 1;
+                            }
+                            "local" => {
+                                is_param = false;
+                                pos += 1;
+                            }
+                            "line" => {
+                                pos += 1;
+                                let lt =
+                                    expect_tok(&toks, &mut pos, TokKind::Int, "dbg.var line number")?;
+                                dline = parse_int_lit(lt.text)? as u32;
+                            }
+                            _ => break,
+                        }
+                    }
+                    f.dbg_vars.push(KbcDbgVar {
+                        name: nt.text,
+                        ty: dty,
+                        val_id: vv,
+                        is_param,
+                        line: dline,
+                    });
+                    continue;
+                }
                 let vid: usize;
 
                 match head {
@@ -1264,6 +1429,9 @@ pub fn encode_kir_text_to_kbc(src: &str) -> Result<Vec<u8>, String> {
                             "fsqrt" => (31u16, 1usize),
                             "fabs" => (32u16, 1usize),
                             "v128_cmpeq_mask16" => (76u16, 2usize),
+                            "asm_barrier" => (INTRIN_ASM_BARRIER, 0usize),
+                            "asm_nop" => (INTRIN_ASM_NOP, 0usize),
+                            "asm_word" => (INTRIN_ASM_WORD, 1usize),
                             other => return Err(format!("kbc line {}: unsupported intrin `{}`", op_tok.line, other)),
                         };
                         let mut ty = TY_VOID;
@@ -1276,16 +1444,26 @@ pub fn encode_kir_text_to_kbc(src: &str) -> Result<Vec<u8>, String> {
                                 flags = parse_flags_slice(&parts[2..nparts], op_tok.line)?;
                             }
                         }
-                        let mut ivals = Vec::with_capacity(arity);
-                        for ai in 0..arity {
-                            if ai > 0 {
-                                expect_tok(&toks, &mut pos, TokKind::Comma, "`,`")?;
+                        if iid == INTRIN_ASM_WORD && tok_at(&toks, pos).kind == TokKind::Int {
+                            let wt = tok_at(&toks, pos);
+                            pos += 1;
+                            let wv = parse_int_lit(wt.text)?;
+                            let wc = f.add_const(wv);
+                            let wvid = f.emit(make_inst(OP_CONST_INT, 0, TY_I32, 0, wc, 0));
+                            let pstart = f.push_args(&[wvid as i32]);
+                            vid = f.emit(make_inst(OP_INTRIN, flags, TY_VOID, INTRIN_ASM_WORD, pstart, 1));
+                        } else {
+                            let mut ivals = Vec::with_capacity(arity);
+                            for ai in 0..arity {
+                                if ai > 0 {
+                                    expect_tok(&toks, &mut pos, TokKind::Comma, "`,`")?;
+                                }
+                                let rt = expect_tok(&toks, &mut pos, TokKind::Reg, "intrinsic operand `%v`")?;
+                                ivals.push(resolve_reg(&reg_map, rt.text, rt.line)?);
                             }
-                            let rt = expect_tok(&toks, &mut pos, TokKind::Reg, "intrinsic operand `%v`")?;
-                            ivals.push(resolve_reg(&reg_map, rt.text, rt.line)?);
+                            let pstart = f.push_args(&ivals);
+                            vid = f.emit(make_inst(OP_INTRIN, flags, ty, iid, pstart, ivals.len() as i32));
                         }
-                        let pstart = f.push_args(&ivals);
-                        vid = f.emit(make_inst(OP_INTRIN, flags, ty, iid, pstart, ivals.len() as i32));
                     }
                     "unreachable" => {
                         vid = f.emit(make_inst(OP_UNREACHABLE, 0, TY_VOID, 0, 0, 0));
@@ -1360,10 +1538,18 @@ pub fn encode_kir_text_to_kbc(src: &str) -> Result<Vec<u8>, String> {
 
     // Serialize into exact `.kbc` v1 binary format matching `kova/ir/binary.taut`
     let has_ext = funcs.iter().any(|f| f.sym_flags != 0);
+    let has_dsf = data_blobs.iter().any(|db| db.sym_flags != 0);
+    let has_w7 = funcs
+        .iter()
+        .any(|f| !f.section_name.is_empty() || !f.dbg_vars.is_empty())
+        || data_blobs.iter().any(|db| !db.section_name.is_empty());
+    let kbc_flags = (if has_ext { KBC_FLAG_HAS_EXT_META } else { 0 })
+        | (if has_dsf { KBC_FLAG_HAS_DATA_SYM_FLAGS } else { 0 })
+        | (if has_w7 { KBC_FLAG_HAS_WAVE7_META } else { 0 });
     let mut out = Vec::with_capacity(src.len() / 2 + 256);
     push_u32(&mut out, KBC_MAGIC);
     push_u32(&mut out, KBC_VERSION);
-    push_u32(&mut out, if has_ext { KBC_FLAG_HAS_EXT_META } else { 0 });
+    push_u32(&mut out, kbc_flags);
     push_u32(&mut out, funcs.len() as u32);
     push_lp_str(&mut out, mod_name);
 
@@ -1409,7 +1595,7 @@ pub fn encode_kir_text_to_kbc(src: &str) -> Result<Vec<u8>, String> {
         }
     }
 
-    if !data_blobs.is_empty() || has_ext {
+    if !data_blobs.is_empty() || has_ext || has_dsf || has_w7 {
         push_u32(&mut out, data_blobs.len() as u32);
         for db in &data_blobs {
             push_lp_str(&mut out, db.name);
@@ -1436,6 +1622,29 @@ pub fn encode_kir_text_to_kbc(src: &str) -> Result<Vec<u8>, String> {
             push_u32(&mut out, 0); // relocs len
         }
         push_u32(&mut out, 0); // target_op_names len
+    }
+
+    if has_dsf {
+        for db in &data_blobs {
+            push_u32(&mut out, db.sym_flags);
+        }
+    }
+
+    if has_w7 {
+        for f in &funcs {
+            push_lp_str(&mut out, f.section_name);
+            push_u32(&mut out, f.dbg_vars.len() as u32);
+            for dv in &f.dbg_vars {
+                push_lp_str(&mut out, dv.name);
+                push_u32(&mut out, dv.ty as u32);
+                push_u32(&mut out, dv.val_id as u32);
+                out.push(if dv.is_param { 1u8 } else { 0u8 });
+                push_u32(&mut out, dv.line);
+            }
+        }
+        for db in &data_blobs {
+            push_lp_str(&mut out, db.section_name);
+        }
     }
 
     Ok(out)

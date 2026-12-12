@@ -246,6 +246,12 @@ pub struct CheckReport {
     /// Concrete `FarkasUnsat` / algebraic kernel witnesses captured when proof recording is active (`--emit-proofs`).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub kernel_witnesses: Vec<(String, taut_prove::proof_kernel::KernelRule)>,
+    /// Per-package `.tautmeta` separate-verification hit/miss statistics (`Wave 8C`).
+    #[serde(
+        default,
+        skip_serializing_if = "crate::pkg_meta_plan::PkgMetaCheckStats::is_disabled"
+    )]
+    pub meta_stats: crate::pkg_meta_plan::PkgMetaCheckStats,
 }
 
 impl CheckReport {
@@ -332,6 +338,10 @@ pub struct CheckConfig {
     /// Retain per-function `ItemCheckDelta`s inside the process-global `FN_MEM_CACHE`.
     /// Enabled for LSP/in-process repeated checks; disabled for one-shot CLI checks to bound RSS.
     pub retain_fn_mem_cache: bool,
+    /// Enable topological per-package `.tautmeta` separate-verification short-circuiting (`Wave 8C`).
+    pub use_meta_cache: bool,
+    /// Summary-only CLI mode: omits full codegen `VerifiedHir` materialization for `.tautmeta`-hit packages.
+    pub summary_only: bool,
 }
 
 impl Default for CheckConfig {
@@ -342,6 +352,8 @@ impl Default for CheckConfig {
             strict_overflow: false,
             collect_semantic: true,
             retain_fn_mem_cache: true,
+            use_meta_cache: false,
+            summary_only: false,
         }
     }
 }
@@ -354,6 +366,24 @@ impl CheckConfig {
             strict_overflow,
             collect_semantic: false,
             retain_fn_mem_cache: false,
+            use_meta_cache: false,
+            summary_only: false,
+        }
+    }
+
+    pub fn for_cli_with_meta(
+        strict_overflow: bool,
+        use_meta_cache: bool,
+        summary_only: bool,
+    ) -> Self {
+        Self {
+            force_serial: false,
+            bypass_fn_cache: false,
+            strict_overflow,
+            collect_semantic: false,
+            retain_fn_mem_cache: false,
+            use_meta_cache,
+            summary_only,
         }
     }
 }
@@ -364,6 +394,19 @@ pub fn check_program(program: &Program) -> CheckReport {
 
 pub fn check_program_for_cli(program: &Program, strict_overflow: bool) -> CheckReport {
     check_program_with_config(program, CheckConfig::for_cli(strict_overflow))
+}
+
+/// CLI `taut check` entrypoint supporting topological per-package `.tautmeta` short-circuiting.
+pub fn check_program_cli_with_meta(
+    program: &Program,
+    strict_overflow: bool,
+    use_meta_cache: bool,
+    summary_only: bool,
+) -> CheckReport {
+    check_program_with_config(
+        program,
+        CheckConfig::for_cli_with_meta(strict_overflow, use_meta_cache, summary_only),
+    )
 }
 
 pub fn check_program_strict_overflow(program: &Program) -> CheckReport {
@@ -411,10 +454,39 @@ pub fn check_program_with_strict_overflow(
 pub fn check_program_with_config(program: &Program, cfg: CheckConfig) -> CheckReport {
     crate::rss_profile::checkpoint("verify:enter");
 
+    // 00. Topological Per-Package `.tautmeta` Separate-Verification Planner (`Wave 8C`):
+    //     When enabled (and not disabled by `--no-meta-cache` / `TAUT_NO_*` / proof recording),
+    //     probes SHA-256-sealed per-package `.tautmeta` entries across the package DAG.
+    //     If every package hits (warm unchanged check) and summary-only mode is active, returns
+    //     immediately in single-digit milliseconds without constructing `CheckerCtx`!
+    let mut meta_plan = if cfg.use_meta_cache
+        && !cfg.bypass_fn_cache
+        && !crate::pkg_meta_plan::meta_cache_disabled()
+        && !crate::smt::is_proof_recording()
+    {
+        let plan = crate::pkg_meta_plan::build_pkg_meta_plan(program, cfg.strict_overflow);
+        if plan.can_short_circuit_whole_program(cfg.summary_only) {
+            if let Some(rep) = plan.try_into_all_hit_report(program) {
+                return rep;
+            }
+            None
+        } else {
+            Some(plan)
+        }
+    } else {
+        None
+    };
+    let empty_skipped = BTreeSet::new();
+    let skipped_pkgs_ref: &BTreeSet<u32> = meta_plan
+        .as_ref()
+        .filter(|_| cfg.summary_only)
+        .map(|p| &p.skipped_pkg_ids)
+        .unwrap_or(&empty_skipped);
+
     // 0. Standalone Closed-World Name, Type, Record-Literal & Lexical-Scope Resolution Pass
     //    (zero `"Any"` fallback; catches unknown types, unknown record literals, undefined variables,
     //    and sibling-loop/block scope leaks BEFORE typechecking/SMT!).
-    let resolve_rep = crate::resolve::resolve_program(program);
+    let resolve_rep = crate::resolve::resolve_program_skipping_pkgs(program, skipped_pkgs_ref);
     crate::rss_profile::checkpoint("verify:after_resolve");
 
     // 0b. Unified Typed SSA MIR CFG Safety Chokepoint (`D-06`):
@@ -426,7 +498,7 @@ pub fn check_program_with_config(program: &Program, cfg: CheckConfig) -> CheckRe
         .iter()
         .all(|d| !d.code.starts_with("E01") && !d.code.starts_with("E02"))
     {
-        let diags = audit_stream::run_streaming_mir_cfg_audit(program);
+        let diags = audit_stream::run_streaming_mir_cfg_audit(program, skipped_pkgs_ref);
         crate::rss_profile::checkpoint("verify:after_mir_audit_pre");
         diags
     } else {
@@ -439,10 +511,62 @@ pub fn check_program_with_config(program: &Program, cfg: CheckConfig) -> CheckRe
     ctx.collect_semantic = cfg.collect_semantic;
     ctx.retain_fn_mem_cache = cfg.retain_fn_mem_cache;
 
+    if let Some(ref mut plan) = meta_plan {
+        ctx.collect_pkg_meta = true;
+        if cfg.summary_only && !plan.skipped_pkg_ids.is_empty() {
+            ctx.skipped_pkg_ids = plan.skipped_pkg_ids.clone();
+            crate::db::record_fn_cache_hits(plan.stats.skipped_items);
+            // Replay verified cached proofs, counts, `pub_inferred_ensures`, and `pub_fn_summaries`
+            // from every `.tautmeta`-hit package so downstream missed packages inherit identical facts!
+            let mut hit_pub_ens: BTreeMap<(u32, String), Vec<Expr>> = BTreeMap::new();
+            for &pid in &plan.topo_order {
+                if let Some((meta, reanchored)) = plan.cached_hits.remove(&pid) {
+                    ctx.proofs.extend(reanchored);
+                    ctx.meta_replayed_bounds_elided += meta.proof_summary.bounds_checks_elided;
+                    ctx.meta_replayed_overflow_free += meta.proof_summary.overflow_free_ops;
+                    ctx.meta_replayed_nonzero_divs += meta.proof_summary.nonzero_divs_proved;
+                    ctx.meta_replayed_infallible_casts += meta.proof_summary.infallible_casts;
+                    ctx.farkas_kernel_audited += meta.proof_summary.farkas_kernel_audited;
+                    ctx.fn_summaries.extend(meta.pub_fn_summaries);
+                    for (fname, ens) in meta.pub_inferred_ensures {
+                        if !ens.is_empty() {
+                            hit_pub_ens.insert((pid, fname), ens);
+                        }
+                    }
+                }
+            }
+            if !hit_pub_ens.is_empty() {
+                for item in &program.items {
+                    if let Item::Fn(f) = item {
+                        let pid = program
+                            .file_packages
+                            .get(f.span.file_id as usize)
+                            .copied()
+                            .unwrap_or(0);
+                        if let Some(ens) = hit_pub_ens.get(&(pid, f.name.clone())) {
+                            ctx.apply_phase1_inferred_ensures(f, ens);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     // Run Layer-3 Complete Formal Verification (Iris separation logic + De Bruijn LCF tactics)
     // FIRST so only kernel-verified `proof fn` theorems are eligible for Layer-3 -> Layer-1
     // bridging (strictly Fail-Closed against broken/unverified proofs!).
+    let l3_proofs_before = ctx.proofs.len();
     let l3_out = layer3::run_layer3_verification(program, &mut ctx.diagnostics, &mut ctx.proofs);
+    if ctx.collect_pkg_meta && ctx.proofs.len() > l3_proofs_before {
+        for p in &ctx.proofs[l3_proofs_before..] {
+            let pid = program
+                .file_packages
+                .get(p.span.file_id as usize)
+                .copied()
+                .unwrap_or(0);
+            ctx.per_pkg_acc.entry(pid).or_default().proofs.push(p.clone());
+        }
+    }
     for (ob, rule) in l3_out.kernel_witnesses {
         ctx.record_farkas_audit(ob, rule);
     }
@@ -450,7 +574,18 @@ pub fn check_program_with_config(program: &Program, cfg: CheckConfig) -> CheckRe
 
     ctx.check_all_with_options(program, cfg.force_serial, cfg.bypass_fn_cache);
     crate::rss_profile::checkpoint("verify:after_check_all");
+    let gen_proofs_before = ctx.proofs.len();
     ctx.check_generic_instantiation_proofs();
+    if ctx.collect_pkg_meta && ctx.proofs.len() > gen_proofs_before {
+        for p in &ctx.proofs[gen_proofs_before..] {
+            let pid = program
+                .file_packages
+                .get(p.span.file_id as usize)
+                .copied()
+                .unwrap_or(0);
+            ctx.per_pkg_acc.entry(pid).or_default().proofs.push(p.clone());
+        }
+    }
     crate::rss_profile::checkpoint("verify:after_generic_insts");
 
     // Merge standalone resolution diagnostics (deduplicating against identical `(code, file_id, line)`
@@ -713,10 +848,10 @@ pub fn check_program_with_config(program: &Program, cfg: CheckConfig) -> CheckRe
 
     let l0_fast_proofs = ctx.proofs.iter().filter(|p| p.tier == ProofTier::L0Fast).count();
     let l1_smt_proofs = ctx.proofs.iter().filter(|p| p.tier == ProofTier::L1Smt).count();
-    let bounds_checks_elided = ctx.proved_safe_indices.len();
-    let overflow_free_ops = ctx.proved_no_overflow.len();
-    let nonzero_divs_proved = ctx.proved_nonzero_divs.len();
-    let infallible_casts_count = ctx.infallible_casts.len();
+    let bounds_checks_elided = ctx.proved_safe_indices.len() + ctx.meta_replayed_bounds_elided;
+    let overflow_free_ops = ctx.proved_no_overflow.len() + ctx.meta_replayed_overflow_free;
+    let nonzero_divs_proved = ctx.proved_nonzero_divs.len() + ctx.meta_replayed_nonzero_divs;
+    let infallible_casts_count = ctx.infallible_casts.len() + ctx.meta_replayed_infallible_casts;
     let contract_proofs = ctx
         .proofs
         .iter()
@@ -742,7 +877,13 @@ pub fn check_program_with_config(program: &Program, cfg: CheckConfig) -> CheckRe
         farkas_kernel_audited: ctx.farkas_kernel_audited,
     };
 
-    CheckReport {
+    let per_pkg_acc = std::mem::take(&mut ctx.per_pkg_acc);
+    let meta_stats = meta_plan
+        .as_ref()
+        .map(|p| p.stats.clone())
+        .unwrap_or_default();
+
+    let report = CheckReport {
         ok: ctx.diagnostics.is_empty(),
         proofs: ctx.proofs,
         diagnostics: ctx.diagnostics,
@@ -760,7 +901,12 @@ pub fn check_program_with_config(program: &Program, cfg: CheckConfig) -> CheckRe
         },
         summary,
         kernel_witnesses: ctx.kernel_witnesses,
+        meta_stats,
+    };
+    if let Some(plan) = meta_plan {
+        plan.persist_missed_packages(program, &per_pkg_acc, &report);
     }
+    report
 }
 
 /// Standalone refinement subsumption check between two types in `program` (used by `taut-codegen`
@@ -1036,6 +1182,13 @@ struct CheckerCtx {
     diagnostics: Vec<Diagnostic>,
     is_worker: bool,
     cur_inferred_ensures: Vec<Expr>,
+    collect_pkg_meta: bool,
+    skipped_pkg_ids: BTreeSet<u32>,
+    per_pkg_acc: BTreeMap<u32, crate::pkg_meta_plan::PkgProofAcc>,
+    meta_replayed_bounds_elided: usize,
+    meta_replayed_overflow_free: usize,
+    meta_replayed_nonzero_divs: usize,
+    meta_replayed_infallible_casts: usize,
 }
 
 fn reanchor_expr_spans(e: &mut Expr, span: Span) {

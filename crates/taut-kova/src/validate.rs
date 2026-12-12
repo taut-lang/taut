@@ -205,6 +205,7 @@ pub(crate) fn compute_live_local_copies(
             }
         }
         MirInst::MethodCall {
+            dst,
             inout_slot,
             inout_field,
             ..
@@ -214,6 +215,11 @@ pub(crate) fn compute_live_local_copies(
             }
             if let Some((s, _)) = inout_field {
                 live.insert(s.clone());
+            }
+            if let Some(ps) = f.call_inout_writebacks.get(dst) {
+                for (_, ln) in ps {
+                    live.insert(ln.clone());
+                }
             }
         }
         _ => {}
@@ -743,6 +749,7 @@ pub(crate) fn compute_mvs_cow_info(
                     }
                 }
                 MirInst::MethodCall {
+                    dst,
                     inout_slot,
                     inout_field,
                     receiver,
@@ -755,6 +762,11 @@ pub(crate) fn compute_mvs_cow_info(
                     }
                     if let Some((s, _)) = inout_field {
                         may_me.insert(s.clone());
+                    }
+                    if let Some(ps) = f.call_inout_writebacks.get(dst) {
+                        for (_, ln) in ps {
+                            may_me.insert(ln.clone());
+                        }
                     }
                     let is_ro = is_readonly_method_name(method);
                     if !is_ro {

@@ -293,9 +293,11 @@ impl LayoutTable {
                             enum_name: e.name.clone(),
                             payload_tys,
                         };
-                        enum_tags.insert(v.name.clone(), next_enum_tag);
+                        enum_tags.entry(v.name.clone()).or_insert(next_enum_tag);
                         enum_tags.insert(format!("{}.{}", e.name, v.name), next_enum_tag);
-                        enum_variants.insert(v.name.clone(), vl.clone());
+                        enum_variants
+                            .entry(v.name.clone())
+                            .or_insert_with(|| vl.clone());
                         enum_variants.insert(format!("{}.{}", e.name, v.name), vl);
                         next_enum_tag += 1;
                     }

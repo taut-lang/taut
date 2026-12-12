@@ -176,6 +176,28 @@ impl CheckerCtx {
                     } else {
                         Vec::new()
                     };
+                    if ctx.collect_pkg_meta {
+                        let fid = crate::db::item_file_id(items[idx]) as usize;
+                        let pid = program.file_packages.get(fid).copied().unwrap_or(0);
+                        let acc = ctx.per_pkg_acc.entry(pid).or_default();
+                        acc.proofs.extend(delta.proofs.iter().cloned());
+                        acc.bounds_checks_elided += delta.proved_safe_indices.len();
+                        acc.overflow_free_ops += delta.proved_no_overflow.len();
+                        acc.nonzero_divs_proved += delta.proved_nonzero_divs.len();
+                        acc.infallible_casts += delta.infallible_casts.len();
+                        acc.farkas_kernel_audited += delta.farkas_kernel_audited;
+                        if let Item::Fn(f) = items[idx]
+                            && (f.is_pub || f.is_pub_pkg)
+                        {
+                            if !inf_ens.is_empty() {
+                                acc.pub_inferred_ensures
+                                    .insert(f.name.clone(), inf_ens.clone());
+                            }
+                            if let Some(sm) = delta.fn_summaries.get(&f.name) {
+                                acc.pub_fn_summaries.insert(f.name.clone(), sm.clone());
+                            }
+                        }
+                    }
                     ctx.apply_delta(delta);
                     if apply_phase1_summaries
                         && !inf_ens.is_empty()
@@ -474,10 +496,33 @@ impl CheckerCtx {
             commit_results(self, results, items);
         } else {
             for (_, _, item) in misses {
+                let p_before = self.proofs.len();
+                let b_before = self.proved_safe_indices.len();
+                let o_before = self.proved_no_overflow.len();
+                let d_before = self.proved_nonzero_divs.len();
+                let c_before = self.infallible_casts.len();
+                let f_before = self.farkas_kernel_audited;
                 match item {
                     Item::Fn(f) => self.check_fn(f),
                     Item::Impl(imp) => self.check_impl(imp),
                     _ => {}
+                }
+                if self.collect_pkg_meta {
+                    let fid = crate::db::item_file_id(item) as usize;
+                    let pid = program.file_packages.get(fid).copied().unwrap_or(0);
+                    let acc = self.per_pkg_acc.entry(pid).or_default();
+                    acc.proofs.extend(self.proofs[p_before..].iter().cloned());
+                    acc.bounds_checks_elided += self.proved_safe_indices.len().saturating_sub(b_before);
+                    acc.overflow_free_ops += self.proved_no_overflow.len().saturating_sub(o_before);
+                    acc.nonzero_divs_proved += self.proved_nonzero_divs.len().saturating_sub(d_before);
+                    acc.infallible_casts += self.infallible_casts.len().saturating_sub(c_before);
+                    acc.farkas_kernel_audited += self.farkas_kernel_audited.saturating_sub(f_before);
+                    if let Item::Fn(f) = item
+                        && (f.is_pub || f.is_pub_pkg)
+                        && let Some(sm) = self.fn_summaries.get(&f.name)
+                    {
+                        acc.pub_fn_summaries.insert(f.name.clone(), sm.clone());
+                    }
                 }
                 self.reset_per_fn_scratch();
             }
@@ -504,6 +549,12 @@ impl CheckerCtx {
             .map(|d| (d.span.file_id, d.span.start, d.span.end))
             .collect();
         for item in &program.items {
+            let item_fid = crate::db::item_file_id(item) as usize;
+            let item_pid = program.file_packages.get(item_fid).copied().unwrap_or(0);
+            if self.skipped_pkg_ids.contains(&item_pid) {
+                continue;
+            }
+            let decl_proofs_before = self.proofs.len();
             match item {
                 Item::Fn(d) => self.validate_attr_list(&d.attrs, &attr_decls, &already_reported_spans),
                 Item::Record(d) => {
@@ -637,10 +688,51 @@ impl CheckerCtx {
                 Item::Const(c) => self.check_const_decl(c),
                 _ => {}
             }
+            if self.collect_pkg_meta && self.proofs.len() > decl_proofs_before {
+                self.per_pkg_acc
+                    .entry(item_pid)
+                    .or_default()
+                    .proofs
+                    .extend(self.proofs[decl_proofs_before..].iter().cloned());
+            }
+        }
+
+        // Phase 1: non-generic `pure fn`s without explicit `ensures` (and not `@verify.opaque`)
+        // run in bottom-up topological waves with persistent per-function `fn_v29` caching
+        // (including cached `inferred_ensures`) and multi-core wave parallelism so 1-line edits
+        // reuse every unchanged Phase-1 function and cold builds utilize all cores.
+        let phase1_items: Vec<&Item> = program
+            .items
+            .iter()
+            .filter(|item| {
+                let fid = crate::db::item_file_id(item) as usize;
+                let pid = program.file_packages.get(fid).copied().unwrap_or(0);
+                !self.skipped_pkg_ids.contains(&pid)
+                    && matches!(item, Item::Fn(f) if self.may_infer_pure_summary(f))
+            })
+            .collect();
+        let mut phase2_by_pkg: BTreeMap<u32, Vec<&Item>> = BTreeMap::new();
+        for item in &program.items {
+            let fid = crate::db::item_file_id(item) as usize;
+            let pid = program.file_packages.get(fid).copied().unwrap_or(0);
+            if self.skipped_pkg_ids.contains(&pid) {
+                continue;
+            }
+            match item {
+                Item::Fn(f) if !self.may_infer_pure_summary(f) => {
+                    phase2_by_pkg.entry(pid).or_default().push(item);
+                }
+                Item::Impl(_) => {
+                    phase2_by_pkg.entry(pid).or_default().push(item);
+                }
+                _ => {}
+            }
         }
 
         let recording = crate::smt::is_proof_recording();
-        let use_fn_cache = !recording && !bypass_fn_cache && !crate::db::fn_mem_cache_disabled();
+        let has_work = !phase1_items.is_empty() || !phase2_by_pkg.is_empty();
+        let use_fn_cache =
+            has_work && !recording && !bypass_fn_cache && !crate::db::fn_mem_cache_disabled();
         let env_index = if use_fn_cache {
             Some(crate::db::compute_fn_env_index(program, &self.all_fns))
         } else {
@@ -648,15 +740,6 @@ impl CheckerCtx {
         };
         crate::rss_profile::checkpoint("verify:after_fn_env_index");
 
-        // Phase 1: non-generic `pure fn`s without explicit `ensures` (and not `@verify.opaque`)
-        // run in bottom-up topological waves with persistent per-function `fn_v24` caching
-        // (including cached `inferred_ensures`) and multi-core wave parallelism so 1-line edits
-        // reuse every unchanged Phase-1 function and cold builds utilize all cores.
-        let phase1_items: Vec<&Item> = program
-            .items
-            .iter()
-            .filter(|item| matches!(item, Item::Fn(f) if self.may_infer_pure_summary(f)))
-            .collect();
         if !phase1_items.is_empty() {
             let (waves, cyclic_seq) =
                 fn_check_loops::group_phase1_pure_fns_into_waves(phase1_items);
@@ -688,25 +771,9 @@ impl CheckerCtx {
         crate::rss_profile::checkpoint("verify:after_phase1_waves");
 
         // Phase 2: stream remaining `Item::Fn` and `Item::Impl` items in bounded topological
-        // per-package waves (upstream packages first, max ~96 items per wave) so in-flight
+        // per-package waves (upstream packages first, max ~128 items per wave) so in-flight
         // `out_slots` `ItemCheckDelta`s and worker allocator slabs are immediately merged and
         // reclaimed at wave boundaries rather than accumulating across all 1,000+ functions!
-        let mut phase2_by_pkg: BTreeMap<u32, Vec<&Item>> = BTreeMap::new();
-        for item in &program.items {
-            match item {
-                Item::Fn(f) if !self.may_infer_pure_summary(f) => {
-                    let fid = crate::db::item_file_id(item) as usize;
-                    let pid = program.file_packages.get(fid).copied().unwrap_or(0);
-                    phase2_by_pkg.entry(pid).or_default().push(item);
-                }
-                Item::Impl(_) => {
-                    let fid = crate::db::item_file_id(item) as usize;
-                    let pid = program.file_packages.get(fid).copied().unwrap_or(0);
-                    phase2_by_pkg.entry(pid).or_default().push(item);
-                }
-                _ => {}
-            }
-        }
         let topo_pkgs = topo_order_program_packages(program, &phase2_by_pkg);
         let mut ordered_phase2: Vec<&Item> = Vec::new();
         for pid in topo_pkgs {

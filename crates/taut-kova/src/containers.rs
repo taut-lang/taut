@@ -1117,9 +1117,12 @@ pub(crate) fn compute_unique_push_loops(
                         return true;
                     }
                 }
-                MirInst::MethodCall { inout_slot, inout_field, .. } => {
+                MirInst::MethodCall { dst, inout_slot, inout_field, .. } => {
                     if inout_slot.as_deref() == Some(xs)
                         || inout_field.as_ref().is_some_and(|(s, _)| s == xs)
+                        || f.call_inout_writebacks
+                            .get(dst)
+                            .is_some_and(|ps| ps.iter().any(|(_, ln)| ln == xs))
                     {
                         return true;
                     }
@@ -1327,6 +1330,7 @@ pub(crate) fn compute_unique_push_loops(
                                     break;
                                 }
                                 MirInst::MethodCall {
+                                    dst,
                                     receiver,
                                     method,
                                     args,
@@ -1334,7 +1338,11 @@ pub(crate) fn compute_unique_push_loops(
                                     inout_field,
                                     ..
                                 } => {
-                                    if inout_field.as_ref().is_some_and(|(s, _)| s == xs) {
+                                    if inout_field.as_ref().is_some_and(|(s, _)| s == xs)
+                                        || f.call_inout_writebacks
+                                            .get(dst)
+                                            .is_some_and(|ps| ps.iter().any(|(_, ln)| ln == xs))
+                                    {
                                         ok = false;
                                         break;
                                     }

@@ -1,6 +1,7 @@
 //! Method-Call Lowering (`MirInst::MethodCall`) for the Kova KIR Backend.
 //! Split from `calls.rs` (`H15`) so direct calls/builtins and method dispatch stay modular.
 
+use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use taut_mir::MirInst;
 
@@ -700,8 +701,24 @@ pub(crate) fn emit_method_call(ctx: &mut CallEmitCtx<'_>, inst: &MirInst) -> Res
                                 emitted_tys.insert(*dst, KirScalar::I64);
                             } else {
                             let mut call_args = Vec::with_capacity(1 + args.len());
+                            let wb_map: BTreeMap<usize, String> = f
+                                .call_inout_writebacks
+                                .get(dst)
+                                .map(|pairs| pairs.iter().cloned().collect())
+                                .unwrap_or_default();
+                            let mut updated_field_parents: BTreeMap<String, String> = BTreeMap::new();
                             if msig.inout_indices.contains(&0) {
-                                if let Some(slot_name) = inout_slot {
+                                let recv_slot_opt = inout_slot.as_deref().or_else(|| {
+                                    if inout_field.is_none() && !val_field_origin.contains_key(receiver) {
+                                        val_local_origin
+                                            .get(receiver)
+                                            .map(String::as_str)
+                                            .filter(|ln| slot_regs.contains_key(*ln))
+                                    } else {
+                                        None
+                                    }
+                                });
+                                if let Some(slot_name) = recv_slot_opt {
                                     let (sreg, _) = slot_regs.get(slot_name).ok_or_else(|| {
                                         format!("Kova backend: unknown inout_slot `{}`", slot_name)
                                     })?;
@@ -746,6 +763,7 @@ pub(crate) fn emit_method_call(ctx: &mut CallEmitCtx<'_>, inst: &MirInst) -> Res
                                     let slot_tn = local_ty_names.get(slot_name).map(|s| s.as_str());
                                     let fslot = layouts.field_slot_checked(&f.name, slot_tn, fname)?;
                                     let _ = writeln!(body_out, "    {} = load.ptr<as0> {}, align 8", rec_p, sreg);
+                                    updated_field_parents.insert(slot_name.clone(), rec_p.clone());
                                     let _ = writeln!(body_out, "    {} = const.i64 {}", foff, fslot * 8);
                                     let _ = writeln!(body_out, "    {} = ptr_add.ptr<as0> {}, {}", fptr, rec_p, foff);
                                     let sub_tn = layouts
@@ -792,6 +810,9 @@ pub(crate) fn emit_method_call(ctx: &mut CallEmitCtx<'_>, inst: &MirInst) -> Res
                                             KirScalar::Ptr,
                                         )
                                     };
+                                    if let Some(pln) = val_local_origin.get(ftarget) {
+                                        updated_field_parents.insert(pln.clone(), base_p.clone());
+                                    }
                                     let off = next_tmp("ioff");
                                     let fptr = next_tmp("ifptr");
                                     let _ = writeln!(body_out, "    {} = const.i64 {}", off, fslot * 8);
@@ -825,6 +846,10 @@ pub(crate) fn emit_method_call(ctx: &mut CallEmitCtx<'_>, inst: &MirInst) -> Res
                                         );
                                     }
                                     call_args.push(fptr);
+                                } else if let Some(sp) = ctx.inout_spill_slots.get(&(*dst, 0)) {
+                                    let rty = emitted_tys.get(receiver).copied().unwrap_or(KirScalar::I64);
+                                    let _ = writeln!(body_out, "    store {}, {}, align {}", sp, rreg, rty.align());
+                                    call_args.push(sp.clone());
                                 } else {
                                     call_args.push(rreg.clone());
                                 }
@@ -848,11 +873,156 @@ pub(crate) fn emit_method_call(ctx: &mut CallEmitCtx<'_>, inst: &MirInst) -> Res
                             }
                             let io_f = inout_field.as_ref().map(|(s, f)| (s.as_str(), f.as_str()));
                             for (ai, a) in args.iter().enumerate() {
+                                let pidx = 1 + ai;
+                                if msig.inout_indices.contains(&pidx) {
+                                    let resolved_slot = wb_map.get(&pidx).map(String::as_str).or_else(|| {
+                                        if !val_field_origin.contains_key(a) {
+                                            val_local_origin
+                                                .get(a)
+                                                .map(String::as_str)
+                                                .filter(|ln| slot_regs.contains_key(*ln))
+                                        } else {
+                                            None
+                                        }
+                                    });
+                                    if let Some(slot_name) = resolved_slot {
+                                        let (sreg, _) = slot_regs.get(slot_name).ok_or_else(|| {
+                                            format!(
+                                                "Kova backend: unknown method inout slot `{}` in `{}`",
+                                                slot_name, f.name
+                                            )
+                                        })?;
+                                        let slot_tn = local_ty_names
+                                            .get(slot_name)
+                                            .or_else(|| val_ty_names.get(a))
+                                            .map(String::as_str);
+                                        if !unique_local_records.contains(slot_name)
+                                            && layouts.is_known_heap_record(slot_tn, unboxed_scalar_records)
+                                            && let Some((nw, ftys)) =
+                                                layouts.record_layout_for_clone(slot_tn, None)
+                                        {
+                                            let cur = next_tmp("miorec");
+                                            let _ = writeln!(body_out, "    {} = load.ptr<as0> {}, align 8", cur, sreg);
+                                            let _ = emit_ensure_unique_record(
+                                                &mut body_out,
+                                                &mut extern_decls,
+                                                &mut next_tmp,
+                                                &mut split_counter,
+                                                bb.id.0,
+                                                &cur,
+                                                nw,
+                                                &ftys,
+                                                None,
+                                                Some(sreg.as_str()),
+                                                tracked_borrow_locals.contains(slot_name),
+                                                layouts,
+                                                unboxed_scalar_records,
+                                                flat_pod_enabled,
+                                                opts.meta.as_ref(),
+                                                uses_taut_rt,
+                                            );
+                                        }
+                                        call_args.push(sreg.clone());
+                                    } else if let Some((ftarget, fname)) = val_field_origin.get(a) {
+                                        let rec_tn = val_ty_names.get(ftarget).map(|s| s.as_str());
+                                        let fslot = layouts.field_slot_checked(&f.name, rec_tn, fname)?;
+                                        let parent_ln = val_local_origin.get(ftarget);
+                                        let mut base_p = if let Some(pln) = parent_ln
+                                            && let Some(prev) = updated_field_parents.get(pln)
+                                        {
+                                            prev.clone()
+                                        } else {
+                                            coerce_reg(
+                                                &mut body_out,
+                                                &mut next_tmp,
+                                                &mut used_bcast,
+                                                reg_name(*ftarget),
+                                                emitted_tys.get(ftarget).copied().unwrap_or(KirScalar::Ptr),
+                                                KirScalar::Ptr,
+                                            )
+                                        };
+                                        let parent_uniq = parent_ln.is_some_and(|ln| {
+                                            unique_local_records.contains(ln)
+                                                || updated_field_parents.contains_key(ln)
+                                        });
+                                        if !parent_uniq
+                                            && let Some((nw, ftys)) =
+                                                layouts.record_layout_for_clone(rec_tn, Some(fname))
+                                        {
+                                            let psreg = parent_ln
+                                                .and_then(|pln| slot_regs.get(pln))
+                                                .map(|(r, _)| r.as_str());
+                                            let rel_tb = parent_ln
+                                                .is_some_and(|pln| tracked_borrow_locals.contains(pln));
+                                            base_p = emit_ensure_unique_record(
+                                                &mut body_out,
+                                                &mut extern_decls,
+                                                &mut next_tmp,
+                                                &mut split_counter,
+                                                bb.id.0,
+                                                &base_p,
+                                                nw,
+                                                &ftys,
+                                                None,
+                                                psreg,
+                                                rel_tb,
+                                                layouts,
+                                                unboxed_scalar_records,
+                                                flat_pod_enabled,
+                                                opts.meta.as_ref(),
+                                                uses_taut_rt,
+                                            );
+                                            if let Some(pln) = parent_ln {
+                                                updated_field_parents.insert(pln.clone(), base_p.clone());
+                                            }
+                                        }
+                                        let off = next_tmp("ioff");
+                                        let fptr = next_tmp("ifptr");
+                                        let _ = writeln!(body_out, "    {} = const.i64 {}", off, fslot * 8);
+                                        let _ = writeln!(body_out, "    {} = ptr_add.ptr<as0> {}, {}", fptr, base_p, off);
+                                        let sub_tn = layouts
+                                            .field_type_name(rec_tn, fname)
+                                            .or_else(|| val_ty_names.get(a).cloned());
+                                        if layouts.is_known_heap_record(sub_tn.as_deref(), unboxed_scalar_records)
+                                            && let Some((snw, sftys)) =
+                                                layouts.record_layout_for_clone(sub_tn.as_deref(), None)
+                                        {
+                                            let cur_sub = next_tmp("miosub");
+                                            let _ = writeln!(body_out, "    {} = load.ptr<as0> {}, align 8", cur_sub, fptr);
+                                            let _ = emit_ensure_unique_record(
+                                                &mut body_out,
+                                                &mut extern_decls,
+                                                &mut next_tmp,
+                                                &mut split_counter,
+                                                bb.id.0,
+                                                &cur_sub,
+                                                snw,
+                                                &sftys,
+                                                None,
+                                                Some(fptr.as_str()),
+                                                false,
+                                                layouts,
+                                                unboxed_scalar_records,
+                                                flat_pod_enabled,
+                                                opts.meta.as_ref(),
+                                                uses_taut_rt,
+                                            );
+                                        }
+                                        call_args.push(fptr);
+                                    } else if let Some(sp) = ctx.inout_spill_slots.get(&(*dst, pidx)) {
+                                        let aty = emitted_tys.get(a).copied().unwrap_or(KirScalar::I64);
+                                        let _ = writeln!(body_out, "    store {}, {}, align {}", sp, reg_name(*a), aty.align());
+                                        call_args.push(sp.clone());
+                                    } else {
+                                        call_args.push(reg_name(*a));
+                                    }
+                                    continue;
+                                }
                                 let have = emitted_tys.get(a).copied().unwrap_or(KirScalar::I64);
-                                let want = msig.params.get(1 + ai).copied().unwrap_or(have);
+                                let want = msig.params.get(pidx).copied().unwrap_or(have);
                                 let aco = coerce_reg(&mut body_out, &mut next_tmp, &mut used_bcast, reg_name(*a), have, want);
                                 let arg_non_esc_ro = super::reclaim::method_arg_is_non_escaping_ro(
-                                    msig, 1 + ai, *a, *receiver, inout_slot.as_deref(), io_f, val_local_origin, val_field_origin,
+                                    msig, pidx, *a, *receiver, args, inout_slot.as_deref(), io_f, &wb_map, val_local_origin, val_field_origin,
                                 );
                                 if uses_taut_rt
                                     && !arg_non_esc_ro
@@ -1009,4 +1179,109 @@ pub(crate) fn emit_method_call(ctx: &mut CallEmitCtx<'_>, inst: &MirInst) -> Res
     *ctx.split_counter = split_counter;
     *ctx.used_bcast = used_bcast;
     Ok(())
+}
+
+/// Allocates `.noescape` temporary 8-byte spill slots for any `Call` or `MethodCall` `inout`
+/// parameter whose argument is an rvalue (neither in `call_inout_writebacks`, `slot_regs`, nor
+/// `val_field_origin`).
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn emit_inout_spill_slots(
+    f: &taut_mir::MirFunction,
+    emitted_blocks: &[&taut_mir::BasicBlock],
+    sigs: &BTreeMap<String, FnSig>,
+    val_ty_names: &BTreeMap<taut_mir::MirVal, String>,
+    val_local_origin: &BTreeMap<taut_mir::MirVal, String>,
+    val_field_origin: &BTreeMap<taut_mir::MirVal, (taut_mir::MirVal, String)>,
+    slot_regs: &BTreeMap<String, (String, KirScalar)>,
+    body_out: &mut String,
+) -> BTreeMap<(taut_mir::MirVal, usize), String> {
+    let mut slots: BTreeMap<(taut_mir::MirVal, usize), String> = BTreeMap::new();
+    for &bb in emitted_blocks {
+        for inst in &bb.insts {
+            match inst {
+                MirInst::Call { dst, callee, args, .. } => {
+                    if let Some(csig) = sigs.get(callee) {
+                        let wb_map: BTreeMap<usize, String> = f
+                            .call_inout_writebacks
+                            .get(dst)
+                            .map(|pairs| pairs.iter().cloned().collect())
+                            .unwrap_or_default();
+                        for (ai, a) in args.iter().enumerate() {
+                            if csig.inout_indices.contains(&ai)
+                                && !wb_map.contains_key(&ai)
+                                && !val_field_origin.contains_key(a)
+                                && !val_local_origin
+                                    .get(a)
+                                    .is_some_and(|ln| slot_regs.contains_key(ln))
+                            {
+                                let sname = format!("%iosp_{}_{}", dst.0, ai);
+                                let _ = writeln!(
+                                    body_out,
+                                    "    {} = stack_slot.noescape.ptr<as0> 8, align 8",
+                                    sname
+                                );
+                                slots.insert((*dst, ai), sname);
+                            }
+                        }
+                    }
+                }
+                MirInst::MethodCall {
+                    dst,
+                    receiver,
+                    method,
+                    args,
+                    inout_slot,
+                    inout_field,
+                    ..
+                } => {
+                    let recv_tn = val_ty_names.get(receiver).map(String::as_str);
+                    if let Some(msig) = resolve_method_sig(sigs, recv_tn, method)
+                        && !msig.inout_indices.is_empty()
+                    {
+                        if msig.inout_indices.contains(&0)
+                            && inout_slot.is_none()
+                            && inout_field.is_none()
+                            && !val_field_origin.contains_key(receiver)
+                            && !val_local_origin
+                                .get(receiver)
+                                .is_some_and(|ln| slot_regs.contains_key(ln))
+                        {
+                            let sname = format!("%iosp_{}_0", dst.0);
+                            let _ = writeln!(
+                                body_out,
+                                "    {} = stack_slot.noescape.ptr<as0> 8, align 8",
+                                sname
+                            );
+                            slots.insert((*dst, 0), sname);
+                        }
+                        let wb_map: BTreeMap<usize, String> = f
+                            .call_inout_writebacks
+                            .get(dst)
+                            .map(|pairs| pairs.iter().cloned().collect())
+                            .unwrap_or_default();
+                        for (ai, a) in args.iter().enumerate() {
+                            let pidx = 1 + ai;
+                            if msig.inout_indices.contains(&pidx)
+                                && !wb_map.contains_key(&pidx)
+                                && !val_field_origin.contains_key(a)
+                                && !val_local_origin
+                                    .get(a)
+                                    .is_some_and(|ln| slot_regs.contains_key(ln))
+                            {
+                                let sname = format!("%iosp_{}_{}", dst.0, pidx);
+                                let _ = writeln!(
+                                    body_out,
+                                    "    {} = stack_slot.noescape.ptr<as0> 8, align 8",
+                                    sname
+                                );
+                                slots.insert((*dst, pidx), sname);
+                            }
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    slots
 }

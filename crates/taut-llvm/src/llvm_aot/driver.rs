@@ -1741,13 +1741,13 @@ fn compile_with_options_impl(
                     if uses_net || is_target_win_bundle {
                         cmd.arg("-lws2_32");
                     }
-                    if uses_http {
+                    if uses_http && !use_pure_taut_pal {
                         cmd.arg("-lcurl");
                     }
                 } else {
-                    if uses_http {
+                    if uses_http && !use_pure_taut_pal {
                         cmd.args(["-lcurl", "-lpthread"]);
-                    } else if (uses_sync || matches!(opts.output_kind, OutputKind::StaticLib | OutputKind::SharedLib) || is_target_gpu_bundle) && !is_freestanding {
+                    } else if (uses_http || uses_sync || matches!(opts.output_kind, OutputKind::StaticLib | OutputKind::SharedLib) || is_target_gpu_bundle) && !is_freestanding {
                         cmd.arg("-lpthread");
                     }
                     if ((cfg!(target_os = "linux") && can_native_link) || is_target_gpu_bundle || (use_pure_taut_pal && !apple_target)) && !is_freestanding {

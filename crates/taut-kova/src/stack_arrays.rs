@@ -22,7 +22,7 @@ pub(crate) struct StackArraySpec {
 
 impl StackArraySpec {
     pub(crate) fn from_elem_ty(elem_ty: &str, len: usize) -> Option<Self> {
-        if len == 0 || len > 1024 {
+        if len == 0 || len > 8192 {
             return None;
         }
         let short = elem_ty.rsplit('.').next().unwrap_or(elem_ty);
@@ -71,12 +71,13 @@ pub(crate) struct StackArrayPlan {
     pub(crate) init_fills: BTreeMap<MirVal, (String, StackArraySpec)>,
 }
 
-/// Sound fixed-point analysis finding local `[T; N]` variables that never escape and can live
-/// directly in `stack_slot.noescape` with zero Perceus heap allocation and exact value semantics.
+/// Sound fixed-point analysis finding local `[T; N]` variables that can live directly in a
+/// contiguous `stack_slot` (with `.noescape` omitted when address-taken via `Ptr.of`/`MutPtr.of`)
+/// with zero Perceus heap allocation and exact value semantics.
 pub(crate) fn compute_stack_arrays(
     f: &MirFunction,
     chain_plan: &BlockChainPlan,
-    escaping_locals: &BTreeSet<String>,
+    _escaping_locals: &BTreeSet<String>,
     meta: Option<&super::prep::KovaProgramMeta>,
 ) -> StackArrayPlan {
     let mut fn_arrs: BTreeMap<String, (String, usize)> = meta
@@ -104,10 +105,7 @@ pub(crate) fn compute_stack_arrays(
     }
     let mut eligible: BTreeMap<String, StackArraySpec> = BTreeMap::new();
     for (lname, (elem_ty, len)) in &fn_arrs {
-        if param_names.contains(lname.as_str())
-            || escaping_locals.contains(lname)
-            || diamond_locals.contains(lname.as_str())
-        {
+        if param_names.contains(lname.as_str()) || diamond_locals.contains(lname.as_str()) {
             continue;
         }
         if let Some(spec) = StackArraySpec::from_elem_ty(elem_ty, *len) {
@@ -212,7 +210,10 @@ pub(crate) fn compute_stack_arrays(
                             }
                         }
                     }
-                    MirInst::Call { callee, args, .. } if callee == "len" && args.len() == 1 => {}
+                    MirInst::Call { callee, args, .. }
+                        if matches!(callee.as_str(), "len" | "is_empty" | "ptr_of" | "mut_ptr_of")
+                            && args.len() == 1 => {}
+                    MirInst::AddrOfLocal { .. } => {}
                     MirInst::RcMove { .. } => {}
                     _ => {
                         visit_inst_uses(inst, &mut |v| {

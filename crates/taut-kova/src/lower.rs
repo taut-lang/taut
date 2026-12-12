@@ -47,32 +47,10 @@ pub fn emit_kir_from_mir(
                 ));
             }
         }
-        // Fail closed when `@ffi.repr(C)` / `@ffi.packed` / `@ffi.align` structs cross an `extern "C"`
-        // boundary (by value or pointer), since Kova lays out records in uniform 8-byte word slots
-        // while C expects byte-packed/aligned struct offsets (auto-backend cleanly routes to LLVM).
-        if !meta.c_repr_records.is_empty() {
-            let mentions_c_rec = |ty_name: &str| -> bool {
-                let t = ty_name.trim();
-                let inner = t
-                    .strip_prefix("Ptr[")
-                    .or_else(|| t.strip_prefix("MutPtr["))
-                    .and_then(|s| s.strip_suffix(']'))
-                    .map(str::trim)
-                    .unwrap_or(t);
-                let short = strip_type_generics(inner);
-                meta.c_repr_records.contains(inner) || meta.c_repr_records.contains(&short)
-            };
-            for (ename, (eparams, eret)) in &meta.extern_fns {
-                if eparams.iter().any(|p| mentions_c_rec(p))
-                    || eret.as_deref().is_some_and(mentions_c_rec)
-                {
-                    return Err(format!(
-                        "Kova backend: `extern \"C\" fn {}` crosses a byte-packed `@ffi.repr(C)/@ffi.packed/@ffi.align` struct boundary (requires LLVM backend)",
-                        ename
-                    ));
-                }
-            }
-        }
+        // Fail closed when `@ffi.repr(C)` / `@ffi.packed` / `@ffi.align` structs cross reachable
+        // `extern "C"` boundaries by value (or via pointers whose layout Taut accesses directly),
+        // while allowing strictly opaque `Ptr[Opaque]` / `MutPtr[Opaque]` handle boundaries.
+        validate_c_repr_extern_boundaries(&funcs, meta)?;
     }
 
     let mut uses_taut_rt = detect_uses_taut_rt(&funcs)
@@ -291,7 +269,7 @@ pub fn emit_kir_from_mir(
                             .unwrap_or_default();
                         for (ai, a) in args.iter().enumerate() {
                             if csig.inout_indices.contains(&ai)
-                                && let Some(sn) = wb_map.get(&ai)
+                                && let Some(sn) = wb_map.get(&ai).or_else(|| val_local_origin.get(a))
                                 && !uniq_recs.contains(sn)
                                 && layouts.is_known_heap_record(
                                     local_ty_names
@@ -304,6 +282,37 @@ pub fn emit_kir_from_mir(
                                 uses_taut_rt = true;
                                 break 'rt_scan;
                             }
+                        }
+                    } else if let MirInst::MethodCall { dst, receiver, method, args, .. } = inst {
+                        let mut needs_rt = false;
+                        for_each_method_extra_inout_local(
+                            f,
+                            *dst,
+                            *receiver,
+                            method,
+                            args,
+                            &sigs,
+                            val_ty_names,
+                            &val_local_origin,
+                            |pidx, sn| {
+                                let a_tn = pidx
+                                    .checked_sub(1)
+                                    .and_then(|ai| args.get(ai))
+                                    .and_then(|a| val_ty_names.get(a))
+                                    .map(String::as_str);
+                                if !uniq_recs.contains(sn)
+                                    && layouts.is_known_heap_record(
+                                        local_ty_names.get(sn).map(String::as_str).or(a_tn),
+                                        &unboxed_scalar_records,
+                                    )
+                                {
+                                    needs_rt = true;
+                                }
+                            },
+                        );
+                        if needs_rt {
+                            uses_taut_rt = true;
+                            break 'rt_scan;
                         }
                     }
                 }
@@ -358,6 +367,7 @@ pub fn emit_kir_from_mir(
             continue;
         }
         let (val_tys, local_tys, val_ty_names, local_ty_names) = inferred_funcs[f_idx].clone();
+        let const_str_only_meta_vals = collect_const_str_only_meta_vals(f);
         let mut const_text_vals: BTreeMap<MirVal, String> = BTreeMap::new();
         let mut val_field_origin: BTreeMap<MirVal, (MirVal, String)> = BTreeMap::new();
         let mut val_local_origin: BTreeMap<MirVal, String> = BTreeMap::new();
@@ -630,6 +640,7 @@ pub fn emit_kir_from_mir(
             &val_live_local_copy,
             &mvs_cow,
             &flat_pod_enabled,
+            &flat_enums,
             &record_drop_graph,
             &fresh_enum_return_fns,
             &flat_pod_boxed_loads,
@@ -682,9 +693,17 @@ pub fn emit_kir_from_mir(
             &inout_param_map,
             &no_ssa_locals,
             &sigs,
+            &val_ty_names,
+            &val_local_origin,
         );
         for ln in &stack_array_locals {
             ssa_locals.remove(ln);
+        }
+        if opts.debug && !f.is_naked {
+            ssa_locals.retain(|ln, mode| {
+                matches!(mode, SsaLocalMode::ReadOnlyParam(_))
+                    || user_debug_var_display_name(ln).is_none()
+            });
         }
         let (rmw_cell_store_origins, rmw_cell_locals) = compute_rmw_cell_origins(
             f, &val_local_origin, &val_field_origin, uses_taut_rt,
@@ -772,9 +791,20 @@ pub fn emit_kir_from_mir(
                 });
                 let has_rec_mut = f.blocks.iter().any(|bb| {
                     bb.insts.iter().any(|inst| match inst {
-                        MirInst::MethodCall { inout_slot, inout_field, .. } => {
-                            inout_slot.as_deref() == Some(ln.as_str())
-                                || inout_field.as_ref().is_some_and(|(s, _)| s == ln)
+                        MirInst::MethodCall { dst, receiver, method, args, inout_slot, inout_field, .. } => {
+                            let mut hit = inout_slot.as_deref() == Some(ln.as_str())
+                                || inout_field.as_ref().is_some_and(|(s, _)| s == ln);
+                            if !hit {
+                                for_each_method_extra_inout_local(
+                                    f, *dst, *receiver, method, args, &sigs, &val_ty_names, &val_local_origin,
+                                    |_, s| {
+                                        if s == ln.as_str() {
+                                            hit = true;
+                                        }
+                                    },
+                                );
+                            }
+                            hit
                         }
                         MirInst::Call { dst, .. } => f
                             .call_inout_writebacks
@@ -796,18 +826,25 @@ pub fn emit_kir_from_mir(
             KirRet::Scalar(s) => s.kir_name().to_string(),
         };
         let fn_start_pos = body_out.len();
-        if let Some(sec) = &f.link_section {
-            let _ = writeln!(body_out, "\n; @codegen.link_section(\"{}\")", sec);
-        }
+        let mut fn_kw = String::from("fn");
         if f.is_naked {
-            let _ = writeln!(body_out, "; @codegen.naked");
+            fn_kw.push_str(".naked");
         }
         if f.is_used {
-            let _ = writeln!(body_out, "; @codegen.used");
+            fn_kw.push_str(".used");
         }
+        let sec_clause = match &f.link_section {
+            Some(sec) => format!(
+                " section \"{}\"",
+                sec.replace('\\', "\\\\").replace('"', "\\\"")
+            ),
+            None => String::new(),
+        };
         let _ = writeln!(
             body_out,
-            "\nfn @{}({}) -> ({}) cc(c) {{",
+            "\n{}{} @{}({}) -> ({}) cc(c) {{",
+            fn_kw,
+            sec_clause,
             sig.kir_name,
             param_list.join(", "),
             ret_str
@@ -827,16 +864,60 @@ pub fn emit_kir_from_mir(
             .collect();
         let _ = writeln!(body_out, "entry({}):", entry_params.join(", "));
 
+        let emit_dbg = opts.debug && !f.is_naked;
+        let fn_dbg_line = if emit_dbg { fn_decl_source_line(f) } else { 1 };
+        let mut emitted_dbg_names: BTreeSet<String> = BTreeSet::new();
+        let mut param_idx_by_name: BTreeMap<&str, usize> = BTreeMap::new();
+        if emit_dbg {
+            for (pi, (pname, pty_name)) in f.params.iter().enumerate() {
+                param_idx_by_name.insert(pname.as_str(), pi);
+                let uses_param_reg = sig.inout_indices.contains(&pi)
+                    || ssa_locals.get(pname) == Some(&SsaLocalMode::ReadOnlyParam(pi));
+                if uses_param_reg
+                    && let Some(disp) = user_debug_var_display_name(pname)
+                    && emitted_dbg_names.insert(disp.to_string())
+                {
+                    let dty = if sig.inout_indices.contains(&pi) {
+                        "ptr<as0>"
+                    } else {
+                        kir_dbg_type_name(Some(pty_name.as_str()), sig.params[pi])
+                    };
+                    let _ = writeln!(
+                        body_out,
+                        "    dbg.var \"{}\" {} %p{} param line {}",
+                        disp, dty, pi, fn_dbg_line
+                    );
+                }
+            }
+        }
+
         let mut slot_regs: BTreeMap<String, (String, KirScalar)> = BTreeMap::new();
         for (slot_idx, (lname, &lty)) in local_tys.iter().enumerate() {
             if let Some(&spec) = stack_arrays.locals.get(lname) {
                 let sreg = format!("%sarr_{}", slot_idx);
+                let ne_flag = if emit_dbg || escaping_locals.contains(lname) {
+                    ""
+                } else {
+                    ".noescape"
+                };
                 let _ = writeln!(
                     body_out,
-                    "    {} = stack_slot.noescape.ptr<as0> {}, align 8",
+                    "    {} = stack_slot{}.ptr<as0> {}, align 8",
                     sreg,
+                    ne_flag,
                     spec.aligned_bytes()
                 );
+                if emit_dbg
+                    && let Some(disp) = user_debug_var_display_name(lname)
+                    && emitted_dbg_names.insert(disp.to_string())
+                {
+                    let ln = local_def_source_line(f, lname, fn_dbg_line);
+                    let _ = writeln!(
+                        body_out,
+                        "    dbg.var \"{}\" ptr<as0> {} local line {}",
+                        disp, sreg, ln
+                    );
+                }
                 slot_regs.insert(lname.clone(), (sreg, KirScalar::Ptr));
             } else if let Some(&pi) = inout_param_map.get(lname) {
                 slot_regs.insert(lname.clone(), (format!("%p{}", pi), lty));
@@ -845,11 +926,34 @@ pub fn emit_kir_from_mir(
                 // ZERO `stack_slot` emitted!
             } else {
                 let sreg = format!("%slot{}", slot_idx);
-                if escaping_locals.contains(lname) {
-                    // Address taken via `ptr_of`/`mut_ptr_of`: MUST NOT be `.noescape`!
+                if emit_dbg || escaping_locals.contains(lname) {
+                    // Address taken via `ptr_of`/`mut_ptr_of`, or `-g` debug frame pin: MUST NOT be `.noescape`!
                     let _ = writeln!(body_out, "    {} = stack_slot.ptr<as0> 8, align 8", sreg);
                 } else {
                     let _ = writeln!(body_out, "    {} = stack_slot.noescape.ptr<as0> 8, align 8", sreg);
+                }
+                if emit_dbg
+                    && let Some(disp) = user_debug_var_display_name(lname)
+                    && emitted_dbg_names.insert(disp.to_string())
+                {
+                    let is_param = param_idx_by_name.contains_key(lname.as_str());
+                    let nominal = if let Some(&pi) = param_idx_by_name.get(lname.as_str()) {
+                        Some(f.params[pi].1.as_str())
+                    } else {
+                        local_ty_names.get(lname).map(String::as_str)
+                    };
+                    let dty = kir_dbg_type_name(nominal, lty);
+                    let kind = if is_param { "param" } else { "local" };
+                    let ln = if is_param {
+                        fn_dbg_line
+                    } else {
+                        local_def_source_line(f, lname, fn_dbg_line)
+                    };
+                    let _ = writeln!(
+                        body_out,
+                        "    dbg.var \"{}\" {} {} {} line {}",
+                        disp, dty, sreg, kind, ln
+                    );
                 }
                 slot_regs.insert(lname.clone(), (sreg, lty));
             }
@@ -1087,34 +1191,16 @@ pub fn emit_kir_from_mir(
             uses_taut_rt,
         );
 
-        let mut inout_spill_slots: BTreeMap<(MirVal, usize), String> = BTreeMap::new();
-        for &bb in &emitted_blocks {
-            for inst in &bb.insts {
-                if let MirInst::Call { dst, callee, args, .. } = inst {
-                    if let Some(csig) = sigs.get(callee) {
-                        let wb_map: BTreeMap<usize, String> = f
-                            .call_inout_writebacks
-                            .get(dst)
-                            .map(|pairs| pairs.iter().cloned().collect())
-                            .unwrap_or_default();
-                        for (ai, a) in args.iter().enumerate() {
-                            if csig.inout_indices.contains(&ai)
-                                && !wb_map.contains_key(&ai)
-                                && !val_field_origin.contains_key(a)
-                            {
-                                let sname = format!("%iosp_{}_{}", dst.0, ai);
-                                let _ = writeln!(
-                                    body_out,
-                                    "    {} = stack_slot.noescape.ptr<as0> 8, align 8",
-                                    sname
-                                );
-                                inout_spill_slots.insert((*dst, ai), sname);
-                            }
-                        }
-                    }
-                }
-            }
-        }
+        let inout_spill_slots = super::calls_method::emit_inout_spill_slots(
+            f,
+            &emitted_blocks,
+            &sigs,
+            &val_ty_names,
+            &val_local_origin,
+            &val_field_origin,
+            &slot_regs,
+            &mut body_out,
+        );
 
         let mut ptr_of_spill_slots: BTreeMap<MirVal, String> = BTreeMap::new();
         for &bb in &emitted_blocks {
@@ -1435,6 +1521,9 @@ pub fn emit_kir_from_mir(
                         );
                     }
                     MirInst::ConstText { dst, val } => {
+                        if const_str_only_meta_vals.contains(dst) {
+                            continue;
+                        }
                         let raw = val.as_bytes();
                         if uses_taut_rt {
                             let sym = if let Some(existing) = str_blob_cache.get(val) {
@@ -1483,7 +1572,9 @@ pub fn emit_kir_from_mir(
                         }
                     }
                     MirInst::ConstUnit { dst } => {
-                        let _ = writeln!(body_out, "    {} = const.i64 0", reg_name(*dst));
+                        if !f.is_naked || mvs_cow.used_vals.contains(dst) {
+                            let _ = writeln!(body_out, "    {} = const.i64 0", reg_name(*dst));
+                        }
                     }
                     MirInst::LoadLocal { dst, name, .. } => {
                         if stack_arrays.locals.contains_key(name) {

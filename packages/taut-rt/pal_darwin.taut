@@ -1296,3 +1296,31 @@ pub fn pal_dir_close(dh Int) {
         free(dh as MutPtr[UInt8])
     }
 }
+
+// =========================================================================
+// Wave 8D: Direct macOS HTTP PAL Hooks (Zero-libcurl `popen` + `/tmp`)
+// =========================================================================
+
+@target(os = "macos")
+@mem.no_heap
+pub fn pal_http_is_windows() Int { 0 }
+
+@target(os = "macos")
+@mem.no_heap
+pub fn pal_http_popen_read(cmd Ptr[UInt8]) MutPtr[UInt8] {
+    pal_popen_read(cmd)
+}
+
+@target(os = "macos")
+@mem.no_heap
+pub fn pal_http_temp_dir(dst MutPtr[UInt8], cap Int) Int {
+    if cap < 5 { return 0 }
+    unsafe {
+        ptr_write(dst, 47u8) // '/'
+        ptr_write((dst as Int + 1) as MutPtr[UInt8], 116u8) // 't'
+        ptr_write((dst as Int + 2) as MutPtr[UInt8], 109u8) // 'm'
+        ptr_write((dst as Int + 3) as MutPtr[UInt8], 112u8) // 'p'
+        ptr_write((dst as Int + 4) as MutPtr[UInt8], 0u8)
+    }
+    4
+}

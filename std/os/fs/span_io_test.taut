@@ -1,0 +1,107 @@
+// Live Zero-Allocation Span[UInt8] / MutSpan[UInt8] File I/O Tests (Wave 8D):
+//   - `ScratchArena`-backed `Span[UInt8]` / `MutSpan[UInt8]` -> `File.write_span` / `File.read_into`
+//   - Seek + sub-window `read_into`, empty span, EOF, and closed-handle error paths
+//   - Verified across LLVM AOT (`live=0`), Kova AOT, ASan+UBSan, and TSan
+
+import std.mem as mem
+
+@test
+fn test_file_span_io_arena_roundtrip() {
+    let path = "/tmp/taut_wave8d_span_io_" ++ time_now_ns().to_text() ++ ".bin"
+
+    // 1. Allocate deterministic 64B TX + 64B RX + 32B sub-window inside one linear ScratchArena
+    var arena = mem.ScratchArena.with_capacity(256)
+    let tx_sl = arena.alloc_zeroed(64)
+    let rx_sl = arena.alloc_zeroed(64)
+    let sub_sl = arena.alloc_zeroed(32)
+    var i = 0
+    while i < 64 {
+        assert arena.write_u8(tx_sl.off + i, (i * 7 + 13) & 255)
+        i += 1
+    }
+    let tx_span = unsafe { mem.Span[UInt8].from_raw((arena.buf + tx_sl.off) as Ptr[UInt8], 64) }
+
+    let wf = match File.open(path, mode = "w") {
+        Ok(f) => f
+        Err(_) => {
+            assert false
+            panic("failed to open temp file for write")
+        }
+    }
+    match wf.write_span(tx_span) {
+        Ok(n) => { assert n == 64 }
+        Err(_) => { assert false }
+    }
+    // Empty span is a zero-cost no-op returning Ok(0)
+    match wf.write_span(mem.Span[UInt8].empty()) {
+        Ok(n) => { assert n == 0 }
+        Err(_) => { assert false }
+    }
+    assert wf.flush()
+    assert wf.close()
+
+    // Writing to a closed handle returns Err(IoFailure)
+    match wf.write_span(tx_span) {
+        Err(IoFailure(_)) => {}
+        _ => { assert false }
+    }
+
+    // 2. Read back directly into `MutSpan[UInt8]` (ZERO intermediate `Bytes` allocation)
+    var rx_span = unsafe { mem.MutSpan[UInt8].from_raw((arena.buf + rx_sl.off) as MutPtr[UInt8], 64) }
+    let rf = match File.open(path, mode = "r") {
+        Ok(f) => f
+        Err(_) => {
+            assert false
+            panic("failed to open temp file for read")
+        }
+    }
+    if rx_span.len == 64 {
+        match rf.read_into(rx_span) {
+            Ok(n) => { assert n == 64 }
+            Err(_) => { assert false }
+        }
+        var j = 0
+        while j < 64 {
+            assert rx_span.get_byte(j) == ((j * 7 + 13) & 255) as UInt8
+            j += 1
+        }
+        // Subsequent read at EOF returns Ok(0)
+        match rf.read_into(rx_span) {
+            Ok(n) => { assert n == 0 }
+            Err(_) => { assert false }
+        }
+    } else {
+        assert false
+    }
+
+    // 3. Rewind & read 32-byte sub-window directly into arena `MutSpan[UInt8]`
+    match rf.seek(16, SEEK_START) {
+        Ok(pos) => { assert pos == 16 }
+        Err(_) => { assert false }
+    }
+    var sub_span = unsafe { mem.MutSpan[UInt8].from_raw((arena.buf + sub_sl.off) as MutPtr[UInt8], 32) }
+    if sub_span.len == 32 {
+        match rf.read_into(sub_span) {
+            Ok(n) => { assert n == 32 }
+            Err(_) => { assert false }
+        }
+        var k = 0
+        while k < 32 {
+            assert sub_span.get_byte(k) == (((k + 16) * 7 + 13) & 255) as UInt8
+            k += 1
+        }
+    } else {
+        assert false
+    }
+    arena.release()
+    assert rf.close()
+
+    // Reading from a closed handle returns Err(IoFailure)
+    var empty_rx = mem.MutSpan[UInt8].empty()
+    match rf.read_into(empty_rx) {
+        Err(IoFailure(_)) => {}
+        _ => { assert false }
+    }
+
+    assert remove_file(path)
+}

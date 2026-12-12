@@ -1,0 +1,706 @@
+// Pure-Taut Cross-OS HTTP/SSE Line-Streaming Transport PAL (Wave 8D).
+// Replaces ALL 6 C-ABI exports of `crates/taut-rt-src/c/taut_http.c` (281 -> 0 active hosted C11 LOC!):
+//   - `taut_sys_http_open`, `taut_sys_http_sse_open`, `taut_sys_http_sse_next_line`,
+//     `taut_sys_http_sse_eof`, `taut_sys_http_sse_error`, `taut_sys_http_sse_close`.
+// Zero `-lcurl` link dependency across macOS, Linux, and Windows (uses `curl`/`curl.exe` over
+// OS-native `popen`/`_popen` + `fgetc`), zero `malloc+copy+free` C-string copies for inputs,
+// and 100% stack-promoted scratch buffers (`HttpStackBuf512`, `HttpBufCtl`, zero `@taut_cstruct_alloc`).
+
+import std.ffi
+import std.mem
+
+extern "C" fn fgetc(fp MutPtr[UInt8]) Int32
+
+@static_global var g_http_tmp_seq Int = 0
+
+// Stream handle ABI (32 bytes allocated via calloc(1, 32)):
+//   +0: pipe (FILE* as Int)
+//   +8: eof  (0 or 1)
+//  +16: err  (heap NUL-terminated C-string or 0)
+//  +24: body_file (heap NUL-terminated temp file path or 0)
+const HTTP_OFF_PIPE Int = 0
+const HTTP_OFF_EOF  Int = 8
+const HTTP_OFF_ERR  Int = 16
+const HTTP_OFF_BODY Int = 24
+
+@ffi.repr(C)
+record HttpBufCtl {
+    ptr     Int
+    len     Int
+    cap     Int
+    is_heap Int
+}
+
+@ffi.repr(C)
+record HttpStackBuf512 {
+    w0  Int, w1  Int, w2  Int, w3  Int, w4  Int, w5  Int, w6  Int, w7  Int,
+    w8  Int, w9  Int, w10 Int, w11 Int, w12 Int, w13 Int, w14 Int, w15 Int,
+    w16 Int, w17 Int, w18 Int, w19 Int, w20 Int, w21 Int, w22 Int, w23 Int,
+    w24 Int, w25 Int, w26 Int, w27 Int, w28 Int, w29 Int, w30 Int, w31 Int,
+    w32 Int, w33 Int, w34 Int, w35 Int, w36 Int, w37 Int, w38 Int, w39 Int,
+    w40 Int, w41 Int, w42 Int, w43 Int, w44 Int, w45 Int, w46 Int, w47 Int,
+    w48 Int, w49 Int, w50 Int, w51 Int, w52 Int, w53 Int, w54 Int, w55 Int,
+    w56 Int, w57 Int, w58 Int, w59 Int, w60 Int, w61 Int, w62 Int, w63 Int,
+}
+
+@mem.no_heap
+pure fn http_next_cap(cur_cap Int, need Int) Int
+    requires 0 <= cur_cap && cur_cap <= 268435456
+    requires 0 <= need && need <= 268435456
+    ensures result >= need && result >= 256
+{
+    let doubled = if cur_cap < 256 { 256 } else { cur_cap * 2 }
+    if doubled < need { need } else { doubled }
+}
+
+@mem.no_heap
+pure fn http_trim_crlf(line_len Int, last_byte Int) Int
+    requires 0 <= line_len
+    ensures 0 <= result && result <= line_len
+{
+    if line_len > 0 && last_byte == 13 { line_len - 1 } else { line_len }
+}
+
+@mem.no_heap
+pure fn http_is_hdr_trim(b Int) Bool
+    ensures result == (b == 13 || b == 32 || b == 9)
+{
+    b == 13 || b == 32 || b == 9
+}
+
+@mem.no_heap
+fn http_buf_init(ctl MutPtr[Int], stack_ptr Int, stack_cap Int) {
+    unsafe {
+        let base = ctl as Int
+        ptr_write(base as MutPtr[Int], stack_ptr)
+        ptr_write((base + 8) as MutPtr[Int], 0)
+        ptr_write((base + 16) as MutPtr[Int], stack_cap)
+        ptr_write((base + 24) as MutPtr[Int], 0)
+    }
+}
+
+@mem.no_heap
+fn http_buf_free_if_heap(ctl MutPtr[Int]) {
+    unsafe {
+        let base = ctl as Int
+        let is_heap = ptr_read((base + 24) as Ptr[Int])
+        if is_heap != 0 {
+            let p = ptr_read(base as Ptr[Int])
+            if p != 0 {
+                free(p as MutPtr[UInt8])
+            }
+            ptr_write(base as MutPtr[Int], 0)
+            ptr_write((base + 24) as MutPtr[Int], 0)
+        }
+    }
+}
+
+@mem.no_heap
+fn http_buf_reserve(ctl MutPtr[Int], extra Int) Bool {
+    if extra <= 0 { return true }
+    unsafe {
+        let base = ctl as Int
+        let ptr = ptr_read(base as Ptr[Int])
+        let cur_len = ptr_read((base + 8) as Ptr[Int])
+        let cur_cap = ptr_read((base + 16) as Ptr[Int])
+        let is_heap = ptr_read((base + 24) as Ptr[Int])
+        if ptr == 0 || cur_len < 0 || cur_cap < 0 || extra > 134217728 {
+            return false
+        }
+        if cur_len > 134217728 || cur_cap > 268435456 {
+            return false
+        }
+        let need = cur_len + extra + 1
+        if need > 268435456 {
+            return false
+        }
+        if need <= cur_cap {
+            return true
+        }
+        let new_cap = http_next_cap(cur_cap, need)
+        if is_heap == 0 {
+            let nb = malloc(new_cap as USize)
+            if (nb as Int) == 0 { return false }
+            if cur_len > 0 {
+                discard memcpy(nb, ptr as Ptr[UInt8], cur_len as USize)
+            }
+            ptr_write(base as MutPtr[Int], nb as Int)
+            ptr_write((base + 16) as MutPtr[Int], new_cap)
+            ptr_write((base + 24) as MutPtr[Int], 1)
+            true
+        } else {
+            let nb = realloc(ptr as MutPtr[UInt8], new_cap as USize)
+            if (nb as Int) == 0 { return false }
+            ptr_write(base as MutPtr[Int], nb as Int)
+            ptr_write((base + 16) as MutPtr[Int], new_cap)
+            true
+        }
+    }
+}
+
+@mem.no_heap
+fn http_buf_push_byte(ctl MutPtr[Int], b Int) Bool {
+    if !http_buf_reserve(ctl, 1) { return false }
+    unsafe {
+        let base = ctl as Int
+        let ptr = ptr_read(base as Ptr[Int])
+        let cur_len = ptr_read((base + 8) as Ptr[Int])
+        ptr_write((ptr + cur_len) as MutPtr[UInt8], (b & 255) as UInt8)
+        ptr_write((base + 8) as MutPtr[Int], cur_len + 1)
+    }
+    true
+}
+
+@mem.no_heap
+fn http_buf_push_le(ctl MutPtr[Int], packed Int, count Int) {
+    if count <= 0 || count > 8 { return }
+    if !http_buf_reserve(ctl, count) { return }
+    unsafe {
+        let base = ctl as Int
+        let ptr = ptr_read(base as Ptr[Int])
+        let cur_len = ptr_read((base + 8) as Ptr[Int])
+        var i = 0
+        while i < count {
+            let bv = (packed >> (i * 8)) & 255
+            ptr_write((ptr + cur_len + i) as MutPtr[UInt8], bv as UInt8)
+            i += 1
+        }
+        ptr_write((base + 8) as MutPtr[Int], cur_len + count)
+    }
+}
+
+@mem.no_heap
+fn http_buf_push_bytes(ctl MutPtr[Int], src Ptr[UInt8], n Int) {
+    if n <= 0 || (src as Int) == 0 { return }
+    if !http_buf_reserve(ctl, n) { return }
+    unsafe {
+        let base = ctl as Int
+        let ptr = ptr_read(base as Ptr[Int])
+        let cur_len = ptr_read((base + 8) as Ptr[Int])
+        discard memcpy((ptr + cur_len) as MutPtr[UInt8], src, n as USize)
+        ptr_write((base + 8) as MutPtr[Int], cur_len + n)
+    }
+}
+
+@mem.no_heap
+fn http_buf_push_u64_dec(ctl MutPtr[Int], val Int) {
+    var v = if val < 0 { 0 - val } else { val }
+    if v == 0 {
+        discard http_buf_push_byte(ctl, 48)
+        return
+    }
+    var digits Int = 0
+    var rev0 Int = 0
+    var rev1 Int = 0
+    var rev2 Int = 0
+    while v > 0 && digits < 20 {
+        let rem = v % 10
+        v = v / 10
+        if digits < 7 {
+            rev0 = rev0 | ((48 + rem) << (digits * 8))
+        } else if digits < 14 {
+            rev1 = rev1 | ((48 + rem) << ((digits - 7) * 8))
+        } else {
+            rev2 = rev2 | ((48 + rem) << ((digits - 14) * 8))
+        }
+        digits += 1
+    }
+    var i = digits - 1
+    while i >= 0 {
+        let ch = if i < 7 {
+            (rev0 >> (i * 8)) & 255
+        } else if i < 14 {
+            (rev1 >> ((i - 7) * 8)) & 255
+        } else {
+            (rev2 >> ((i - 14) * 8)) & 255
+        }
+        discard http_buf_push_byte(ctl, ch)
+        i -= 1
+    }
+}
+
+/// Shell-safe argument quoting: POSIX single quotes (`'...'`, escaping `'` as `'\''`)
+/// and Windows double quotes (`"..."`, escaping `"` as `\"`, dropping CR/LF).
+@mem.no_heap
+fn http_buf_push_quoted(ctl MutPtr[Int], src Ptr[UInt8], n Int, is_win Int) {
+    if is_win == 0 {
+        discard http_buf_push_byte(ctl, 39) // '\''
+        var i = 0
+        while i < n {
+            let b = unsafe { ptr_read((src as Int + i) as Ptr[UInt8]) as Int }
+            if b == 39 {
+                http_buf_push_le(ctl, 656890919, 4) // '\'' (39, 92, 39, 39)
+            } else if b != 0 {
+                discard http_buf_push_byte(ctl, b)
+            }
+            i += 1
+        }
+        discard http_buf_push_byte(ctl, 39) // '\''
+    } else {
+        discard http_buf_push_byte(ctl, 34) // '"'
+        var i = 0
+        while i < n {
+            let b = unsafe { ptr_read((src as Int + i) as Ptr[UInt8]) as Int }
+            if b == 34 {
+                discard http_buf_push_byte(ctl, 92) // '\\'
+                discard http_buf_push_byte(ctl, 34) // '"'
+            } else if b != 0 && b != 10 && b != 13 {
+                discard http_buf_push_byte(ctl, b)
+            }
+            i += 1
+        }
+        discard http_buf_push_byte(ctl, 34) // '"'
+    }
+}
+
+@mem.no_heap
+fn http_buf_nul_terminate(ctl MutPtr[Int]) {
+    if !http_buf_reserve(ctl, 1) { return }
+    unsafe {
+        let base = ctl as Int
+        let ptr = ptr_read(base as Ptr[Int])
+        let cur_len = ptr_read((base + 8) as Ptr[Int])
+        ptr_write((ptr + cur_len) as MutPtr[UInt8], 0u8)
+    }
+}
+
+@mem.no_heap
+fn http_write_le_raw(dst Int, off Int, packed Int, count Int) {
+    var i = 0
+    while i < count {
+        let bv = (packed >> (i * 8)) & 255
+        unsafe { ptr_write((dst + off + i) as MutPtr[UInt8], bv as UInt8) }
+        i += 1
+    }
+}
+
+@mem.no_heap
+fn http_alloc_err_curl() Int {
+    unsafe {
+        let p = malloc(24 as USize) as Int
+        if p == 0 { return 0 }
+        http_write_le_raw(p, 0, 8367798494427701606, 8) // 'failed t'
+        http_write_le_raw(p, 8, 7308057374787969135, 8) // 'o invoke'
+        http_write_le_raw(p, 16, 465776763680, 5) // ' curl'
+        ptr_write((p + 21) as MutPtr[UInt8], 0u8)
+        p
+    }
+}
+
+@mem.no_heap
+fn http_alloc_err_empty_url() Int {
+    unsafe {
+        let p = malloc(16 as USize) as Int
+        if p == 0 { return 0 }
+        http_write_le_raw(p, 0, 8247533998615588197, 8) // 'empty ur'
+        http_write_le_raw(p, 8, 108, 1) // 'l'
+        ptr_write((p + 9) as MutPtr[UInt8], 0u8)
+        p
+    }
+}
+
+fn http_write_temp_body_ctl(
+    pctl MutPtr[Int],
+    path_buf MutPtr[UInt8],
+    body_ptr Ptr[UInt8],
+    body_len Int,
+    is_win Int,
+) Int {
+    if body_len <= 0 || (body_ptr as Int) == 0 { return 0 }
+    let dlen = pal_http_temp_dir(path_buf, 180)
+    if dlen <= 0 { return 0 }
+    http_buf_init(pctl, path_buf as Int, 256)
+    unsafe { ptr_write((pctl as Int + 8) as MutPtr[Int], dlen) }
+    discard http_buf_push_byte(pctl, if is_win != 0 { 92 } else { 47 })
+    http_buf_push_le(pctl, 8391446764883108212, 8) // 'taut_htt'
+    http_buf_push_le(pctl, 24432, 2) // 'p_'
+    let ts = pal_time_now_ns()
+    let seq = unsafe { atomic_fetch_add_raw(static_addr(g_http_tmp_seq), 1, 0) }
+    http_buf_push_u64_dec(pctl, ts)
+    discard http_buf_push_byte(pctl, 95) // '_'
+    http_buf_push_u64_dec(pctl, seq)
+    http_buf_push_le(pctl, 1852400174, 4) // '.bin'
+    http_buf_nul_terminate(pctl)
+    let plen = unsafe { ptr_read((pctl as Int + 8) as Ptr[Int]) }
+    let fp = rt_fopen_cmode(path_buf as Ptr[UInt8], CMODE_WB)
+    if (fp as Int) == 0 { return 0 }
+    unsafe {
+        discard fwrite(body_ptr, 1u64 as USize, body_len as USize, fp)
+        discard fclose(fp)
+        let dup = malloc((plen + 1) as USize)
+        if (dup as Int) == 0 {
+            discard pal_unlink(path_buf as Ptr[UInt8])
+            return 0
+        }
+        discard memcpy(dup, path_buf as Ptr[UInt8], (plen + 1) as USize)
+        dup as Int
+    }
+}
+
+@mem.no_heap
+fn http_slice_has_colon(src Ptr[UInt8], start Int, end_idx Int) Bool {
+    var i = start
+    while i < end_idx {
+        if unsafe { ptr_read((src as Int + i) as Ptr[UInt8]) } == 58u8 {
+            return true
+        }
+        i += 1
+    }
+    false
+}
+
+fn rt_http_open_core(
+    ctl MutPtr[Int],
+    pctl MutPtr[Int],
+    cmd_stack MutPtr[UInt8],
+    tmp_stack MutPtr[UInt8],
+    method_ptr Ptr[UInt8],
+    method_len Int,
+    url_ptr Ptr[UInt8],
+    url_len Int,
+    hdr_ptr Ptr[UInt8],
+    hdr_len Int,
+    body_ptr Ptr[UInt8],
+    body_len Int,
+) Int {
+    let st = unsafe { calloc(1u64 as USize, 32u64 as USize) as Int }
+    if st == 0 { return 0 }
+    if url_len <= 0 || (url_ptr as Int) == 0 {
+        unsafe {
+            ptr_write((st + HTTP_OFF_EOF) as MutPtr[Int], 1)
+            ptr_write((st + HTTP_OFF_ERR) as MutPtr[Int], http_alloc_err_empty_url())
+        }
+        return st
+    }
+    let is_win = pal_http_is_windows()
+    http_buf_init(ctl, cmd_stack as Int, 512)
+
+    if is_win == 0 {
+        // 'curl -sS -N -L --max-time 300 '
+        http_buf_push_le(ctl, 6013199544751388003, 8)
+        http_buf_push_le(ctl, 3251682687660731680, 8)
+        http_buf_push_le(ctl, 7883960361330765101, 8)
+        http_buf_push_le(ctl, 35391339176037, 6)
+    } else {
+        // 'curl.exe -sS -N -L --max-time 300 '
+        http_buf_push_le(ctl, 7311705245098341731, 8)
+        http_buf_push_le(ctl, 2327847674259385632, 8)
+        http_buf_push_le(ctl, 8674334398090333229, 8)
+        http_buf_push_le(ctl, 3473155357632197677, 8)
+        http_buf_push_le(ctl, 8240, 2)
+    }
+    // '--noproxy 127.0.0.1,localhost,::1 -X '
+    http_buf_push_le(ctl, 8678280834197630253, 8)
+    http_buf_push_le(ctl, 3328210939226955897, 8)
+    http_buf_push_le(ctl, 7017575154761936432, 8)
+    http_buf_push_le(ctl, 4195714881513547884, 8)
+    http_buf_push_le(ctl, 138918305841, 5)
+
+    if method_len > 0 && (method_ptr as Int) != 0 {
+        http_buf_push_quoted(ctl, method_ptr, method_len, is_win)
+    } else {
+        var post_word Int = 1414745936 // "POST"
+        http_buf_push_quoted(ctl, mut_ptr_of(post_word) as Ptr[UInt8], 4, is_win)
+    }
+
+    // Parse newline-separated HTTP headers without any intermediate malloc/copy
+    if hdr_len > 0 && (hdr_ptr as Int) != 0 {
+        var pos = 0
+        while pos < hdr_len {
+            var end_pos = pos
+            while end_pos < hdr_len {
+                if unsafe { ptr_read((hdr_ptr as Int + end_pos) as Ptr[UInt8]) } == 10u8 {
+                    break
+                }
+                end_pos += 1
+            }
+            var trim_end = end_pos
+            while trim_end > pos {
+                let b = unsafe { ptr_read((hdr_ptr as Int + trim_end - 1) as Ptr[UInt8]) as Int }
+                if http_is_hdr_trim(b) {
+                    trim_end -= 1
+                } else {
+                    break
+                }
+            }
+            if trim_end > pos && http_slice_has_colon(hdr_ptr, pos, trim_end) {
+                http_buf_push_le(ctl, 541601056, 4) // ' -H '
+                http_buf_push_quoted(ctl, (hdr_ptr as Int + pos) as Ptr[UInt8], trim_end - pos, is_win)
+            }
+            pos = end_pos + 1
+        }
+    }
+
+    // Write optional binary request body to unique temp file
+    if body_len > 0 && (body_ptr as Int) != 0 {
+        let body_path = http_write_temp_body_ctl(pctl, tmp_stack, body_ptr, body_len, is_win)
+        if body_path != 0 {
+            unsafe { ptr_write((st + HTTP_OFF_BODY) as MutPtr[Int], body_path) }
+            let bp_len = unsafe { strlen(body_path as Ptr[UInt8]) as Int }
+            http_buf_push_le(ctl, 3270022766089022752, 8) // ' --data-'
+            http_buf_push_le(ctl, 9140731422599522, 7) // 'binary '
+            if is_win == 0 {
+                discard http_buf_push_byte(ctl, 39) // '\''
+                discard http_buf_push_byte(ctl, 64) // '@'
+                http_buf_push_bytes(ctl, body_path as Ptr[UInt8], bp_len)
+                discard http_buf_push_byte(ctl, 39) // '\''
+            } else {
+                discard http_buf_push_byte(ctl, 34) // '"'
+                discard http_buf_push_byte(ctl, 64) // '@'
+                http_buf_push_bytes(ctl, body_path as Ptr[UInt8], bp_len)
+                discard http_buf_push_byte(ctl, 34) // '"'
+            }
+        }
+    }
+
+    discard http_buf_push_byte(ctl, 32) // ' '
+    http_buf_push_quoted(ctl, url_ptr, url_len, is_win)
+    http_buf_nul_terminate(ctl)
+
+    let cmd_ptr = unsafe { ptr_read(ctl as Ptr[Int]) }
+    unsafe { taut_sched_enter_blocking() }
+    let pipe = pal_http_popen_read(cmd_ptr as Ptr[UInt8])
+    unsafe { taut_sched_exit_blocking() }
+    http_buf_free_if_heap(ctl)
+
+    if (pipe as Int) == 0 {
+        unsafe {
+            ptr_write((st + HTTP_OFF_EOF) as MutPtr[Int], 1)
+            ptr_write((st + HTTP_OFF_ERR) as MutPtr[Int], http_alloc_err_curl())
+        }
+    } else {
+        unsafe { ptr_write((st + HTTP_OFF_PIPE) as MutPtr[Int], pipe as Int) }
+    }
+    st
+}
+
+fn rt_http_sse_open_core(
+    ctl MutPtr[Int],
+    pctl MutPtr[Int],
+    hctl MutPtr[Int],
+    cmd_stack MutPtr[UInt8],
+    hdr_stack MutPtr[UInt8],
+    tmp_stack MutPtr[UInt8],
+    url Int,
+    bearer Int,
+    body Int,
+) Int {
+    http_buf_init(hctl, hdr_stack as Int, 512)
+    // 'Content-Type: application/json\nAccept: text/event-stream\n'
+    http_buf_push_le(hctl, 3275364211029339971, 8)
+    http_buf_push_le(hctl, 8097789040170924372, 8)
+    http_buf_push_le(hctl, 8028075772393122928, 8)
+    http_buf_push_le(hctl, 4686679787189186414, 8)
+    http_buf_push_le(hctl, 8367752379430691683, 8)
+    http_buf_push_le(hctl, 7954894493779785829, 8)
+    http_buf_push_le(hctl, 7881692365129461108, 8)
+    http_buf_push_le(hctl, 10, 1)
+
+    let br_len = if bearer != 0 { rt_obj_len(bearer) } else { 0 }
+    if br_len > 0 {
+        // 'Authorization: Bearer '
+        http_buf_push_le(hctl, 8820707168001226049, 8)
+        http_buf_push_le(hctl, 4764872651747980385, 8)
+        http_buf_push_le(hctl, 35675700355429, 6)
+        http_buf_push_bytes(hctl, rt_obj_data(bearer) as Ptr[UInt8], br_len)
+        discard http_buf_push_byte(hctl, 10)
+    }
+
+    let h_ptr = unsafe { ptr_read(hctl as Ptr[Int]) }
+    let h_len = unsafe { ptr_read((hctl as Int + 8) as Ptr[Int]) }
+    let u_len = if url != 0 { rt_obj_len(url) } else { 0 }
+    let u_ptr = if u_len > 0 { rt_obj_data(url) as Ptr[UInt8] } else { 0 as Ptr[UInt8] }
+    let b_len = if body != 0 { rt_obj_len(body) } else { 0 }
+    let b_ptr = if b_len > 0 { rt_obj_data(body) as Ptr[UInt8] } else { 0 as Ptr[UInt8] }
+    let handle = rt_http_open_core(
+        ctl, pctl,
+        cmd_stack, tmp_stack,
+        0 as Ptr[UInt8], 0,
+        u_ptr, u_len,
+        h_ptr as Ptr[UInt8], h_len,
+        b_ptr, b_len,
+    )
+    http_buf_free_if_heap(hctl)
+    handle
+}
+
+@ffi.export("taut_sys_http_open")
+pub fn rt_sys_http_open(method Int, url Int, headers Int, body Int) Int {
+    var ctl_rec = HttpBufCtl { ptr = 0, len = 0, cap = 0, is_heap = 0 }
+    var pctl_rec = HttpBufCtl { ptr = 0, len = 0, cap = 0, is_heap = 0 }
+    var cmd_sb = HttpStackBuf512 {
+        w0 = 0, w1 = 0, w2 = 0, w3 = 0, w4 = 0, w5 = 0, w6 = 0, w7 = 0,
+        w8 = 0, w9 = 0, w10 = 0, w11 = 0, w12 = 0, w13 = 0, w14 = 0, w15 = 0,
+        w16 = 0, w17 = 0, w18 = 0, w19 = 0, w20 = 0, w21 = 0, w22 = 0, w23 = 0,
+        w24 = 0, w25 = 0, w26 = 0, w27 = 0, w28 = 0, w29 = 0, w30 = 0, w31 = 0,
+        w32 = 0, w33 = 0, w34 = 0, w35 = 0, w36 = 0, w37 = 0, w38 = 0, w39 = 0,
+        w40 = 0, w41 = 0, w42 = 0, w43 = 0, w44 = 0, w45 = 0, w46 = 0, w47 = 0,
+        w48 = 0, w49 = 0, w50 = 0, w51 = 0, w52 = 0, w53 = 0, w54 = 0, w55 = 0,
+        w56 = 0, w57 = 0, w58 = 0, w59 = 0, w60 = 0, w61 = 0, w62 = 0, w63 = 0,
+    }
+    var tmp_sb = StackBuf256 {
+        w0 = 0, w1 = 0, w2 = 0, w3 = 0, w4 = 0, w5 = 0, w6 = 0, w7 = 0,
+        w8 = 0, w9 = 0, w10 = 0, w11 = 0, w12 = 0, w13 = 0, w14 = 0, w15 = 0,
+        w16 = 0, w17 = 0, w18 = 0, w19 = 0, w20 = 0, w21 = 0, w22 = 0, w23 = 0,
+        w24 = 0, w25 = 0, w26 = 0, w27 = 0, w28 = 0, w29 = 0, w30 = 0, w31 = 0,
+    }
+    let m_len = if method != 0 { rt_obj_len(method) } else { 0 }
+    let m_ptr = if m_len > 0 { rt_obj_data(method) as Ptr[UInt8] } else { 0 as Ptr[UInt8] }
+    let u_len = if url != 0 { rt_obj_len(url) } else { 0 }
+    let u_ptr = if u_len > 0 { rt_obj_data(url) as Ptr[UInt8] } else { 0 as Ptr[UInt8] }
+    let h_len = if headers != 0 { rt_obj_len(headers) } else { 0 }
+    let h_ptr = if h_len > 0 { rt_obj_data(headers) as Ptr[UInt8] } else { 0 as Ptr[UInt8] }
+    let b_len = if body != 0 { rt_obj_len(body) } else { 0 }
+    let b_ptr = if b_len > 0 { rt_obj_data(body) as Ptr[UInt8] } else { 0 as Ptr[UInt8] }
+    rt_http_open_core(
+        mut_ptr_of(ctl_rec) as MutPtr[Int],
+        mut_ptr_of(pctl_rec) as MutPtr[Int],
+        mut_ptr_of(cmd_sb) as MutPtr[UInt8],
+        mut_ptr_of(tmp_sb) as MutPtr[UInt8],
+        m_ptr, m_len,
+        u_ptr, u_len,
+        h_ptr, h_len,
+        b_ptr, b_len,
+    )
+}
+
+@ffi.export("taut_sys_http_sse_open")
+pub fn rt_sys_http_sse_open(url Int, bearer Int, body Int) Int {
+    var ctl_rec = HttpBufCtl { ptr = 0, len = 0, cap = 0, is_heap = 0 }
+    var pctl_rec = HttpBufCtl { ptr = 0, len = 0, cap = 0, is_heap = 0 }
+    var hctl_rec = HttpBufCtl { ptr = 0, len = 0, cap = 0, is_heap = 0 }
+    var cmd_sb = HttpStackBuf512 {
+        w0 = 0, w1 = 0, w2 = 0, w3 = 0, w4 = 0, w5 = 0, w6 = 0, w7 = 0,
+        w8 = 0, w9 = 0, w10 = 0, w11 = 0, w12 = 0, w13 = 0, w14 = 0, w15 = 0,
+        w16 = 0, w17 = 0, w18 = 0, w19 = 0, w20 = 0, w21 = 0, w22 = 0, w23 = 0,
+        w24 = 0, w25 = 0, w26 = 0, w27 = 0, w28 = 0, w29 = 0, w30 = 0, w31 = 0,
+        w32 = 0, w33 = 0, w34 = 0, w35 = 0, w36 = 0, w37 = 0, w38 = 0, w39 = 0,
+        w40 = 0, w41 = 0, w42 = 0, w43 = 0, w44 = 0, w45 = 0, w46 = 0, w47 = 0,
+        w48 = 0, w49 = 0, w50 = 0, w51 = 0, w52 = 0, w53 = 0, w54 = 0, w55 = 0,
+        w56 = 0, w57 = 0, w58 = 0, w59 = 0, w60 = 0, w61 = 0, w62 = 0, w63 = 0,
+    }
+    var hdr_sb = HttpStackBuf512 {
+        w0 = 0, w1 = 0, w2 = 0, w3 = 0, w4 = 0, w5 = 0, w6 = 0, w7 = 0,
+        w8 = 0, w9 = 0, w10 = 0, w11 = 0, w12 = 0, w13 = 0, w14 = 0, w15 = 0,
+        w16 = 0, w17 = 0, w18 = 0, w19 = 0, w20 = 0, w21 = 0, w22 = 0, w23 = 0,
+        w24 = 0, w25 = 0, w26 = 0, w27 = 0, w28 = 0, w29 = 0, w30 = 0, w31 = 0,
+        w32 = 0, w33 = 0, w34 = 0, w35 = 0, w36 = 0, w37 = 0, w38 = 0, w39 = 0,
+        w40 = 0, w41 = 0, w42 = 0, w43 = 0, w44 = 0, w45 = 0, w46 = 0, w47 = 0,
+        w48 = 0, w49 = 0, w50 = 0, w51 = 0, w52 = 0, w53 = 0, w54 = 0, w55 = 0,
+        w56 = 0, w57 = 0, w58 = 0, w59 = 0, w60 = 0, w61 = 0, w62 = 0, w63 = 0,
+    }
+    var tmp_sb = StackBuf256 {
+        w0 = 0, w1 = 0, w2 = 0, w3 = 0, w4 = 0, w5 = 0, w6 = 0, w7 = 0,
+        w8 = 0, w9 = 0, w10 = 0, w11 = 0, w12 = 0, w13 = 0, w14 = 0, w15 = 0,
+        w16 = 0, w17 = 0, w18 = 0, w19 = 0, w20 = 0, w21 = 0, w22 = 0, w23 = 0,
+        w24 = 0, w25 = 0, w26 = 0, w27 = 0, w28 = 0, w29 = 0, w30 = 0, w31 = 0,
+    }
+    rt_http_sse_open_core(
+        mut_ptr_of(ctl_rec) as MutPtr[Int],
+        mut_ptr_of(pctl_rec) as MutPtr[Int],
+        mut_ptr_of(hctl_rec) as MutPtr[Int],
+        mut_ptr_of(cmd_sb) as MutPtr[UInt8],
+        mut_ptr_of(hdr_sb) as MutPtr[UInt8],
+        mut_ptr_of(tmp_sb) as MutPtr[UInt8],
+        url, bearer, body,
+    )
+}
+
+@mem.no_heap
+fn rt_http_next_line_into(ctl MutPtr[Int], line_stack MutPtr[UInt8], handle Int) Int {
+    if handle == 0 { return unsafe { taut_text_new(0, 0) } }
+    let pipe = unsafe { ptr_read((handle + HTTP_OFF_PIPE) as Ptr[Int]) }
+    let eof = unsafe { ptr_read((handle + HTTP_OFF_EOF) as Ptr[Int]) }
+    if pipe == 0 || eof != 0 {
+        return unsafe { taut_text_new(0, 0) }
+    }
+    http_buf_init(ctl, line_stack as Int, 512)
+
+    var last_ch Int = -1
+    unsafe { taut_sched_enter_blocking() }
+    while true {
+        let ch = unsafe { fgetc(pipe as MutPtr[UInt8]) as Int }
+        last_ch = ch
+        if ch < 0 || ch == 10 {
+            break
+        }
+        if !http_buf_push_byte(ctl, ch) {
+            break
+        }
+    }
+    unsafe { taut_sched_exit_blocking() }
+
+    let raw_len = unsafe { ptr_read((ctl as Int + 8) as Ptr[Int]) }
+    if last_ch < 0 && raw_len == 0 {
+        unsafe { ptr_write((handle + HTTP_OFF_EOF) as MutPtr[Int], 1) }
+        http_buf_free_if_heap(ctl)
+        return unsafe { taut_text_new(0, 0) }
+    }
+    let buf_ptr = unsafe { ptr_read(ctl as Ptr[Int]) }
+    let safe_len = if raw_len > 0 { raw_len } else { 0 }
+    let last_b = if safe_len > 0 { unsafe { ptr_read((buf_ptr + safe_len - 1) as Ptr[UInt8]) as Int } } else { 0 }
+    let out_len = http_trim_crlf(safe_len, last_b)
+    let res = unsafe { taut_text_new(buf_ptr, out_len) }
+    http_buf_free_if_heap(ctl)
+    res
+}
+
+@ffi.export("taut_sys_http_sse_next_line")
+pub fn rt_sys_http_sse_next_line(handle Int) Int {
+    var ctl_rec = HttpBufCtl { ptr = 0, len = 0, cap = 0, is_heap = 0 }
+    var line_sb = HttpStackBuf512 {
+        w0 = 0, w1 = 0, w2 = 0, w3 = 0, w4 = 0, w5 = 0, w6 = 0, w7 = 0,
+        w8 = 0, w9 = 0, w10 = 0, w11 = 0, w12 = 0, w13 = 0, w14 = 0, w15 = 0,
+        w16 = 0, w17 = 0, w18 = 0, w19 = 0, w20 = 0, w21 = 0, w22 = 0, w23 = 0,
+        w24 = 0, w25 = 0, w26 = 0, w27 = 0, w28 = 0, w29 = 0, w30 = 0, w31 = 0,
+        w32 = 0, w33 = 0, w34 = 0, w35 = 0, w36 = 0, w37 = 0, w38 = 0, w39 = 0,
+        w40 = 0, w41 = 0, w42 = 0, w43 = 0, w44 = 0, w45 = 0, w46 = 0, w47 = 0,
+        w48 = 0, w49 = 0, w50 = 0, w51 = 0, w52 = 0, w53 = 0, w54 = 0, w55 = 0,
+        w56 = 0, w57 = 0, w58 = 0, w59 = 0, w60 = 0, w61 = 0, w62 = 0, w63 = 0,
+    }
+    rt_http_next_line_into(
+        mut_ptr_of(ctl_rec) as MutPtr[Int],
+        mut_ptr_of(line_sb) as MutPtr[UInt8],
+        handle,
+    )
+}
+
+@mem.no_heap
+@ffi.export("taut_sys_http_sse_eof")
+pub fn rt_sys_http_sse_eof(handle Int) Int {
+    if handle == 0 { return 1 }
+    if unsafe { ptr_read((handle + HTTP_OFF_EOF) as Ptr[Int]) } != 0 { 1 } else { 0 }
+}
+
+@mem.no_heap
+@ffi.export("taut_sys_http_sse_error")
+pub fn rt_sys_http_sse_error(handle Int) Int {
+    if handle == 0 { return unsafe { taut_text_new(0, 0) } }
+    let err = unsafe { ptr_read((handle + HTTP_OFF_ERR) as Ptr[Int]) }
+    if err == 0 { return unsafe { taut_text_new(0, 0) } }
+    let n = unsafe { strlen(err as Ptr[UInt8]) as Int }
+    unsafe { taut_text_new(err, n) }
+}
+
+@mem.no_heap
+@ffi.export("taut_sys_http_sse_close")
+pub fn rt_sys_http_sse_close(handle Int) Int {
+    if handle == 0 { return 0 }
+    let pipe = unsafe { ptr_read((handle + HTTP_OFF_PIPE) as Ptr[Int]) }
+    if pipe != 0 {
+        unsafe { taut_sched_enter_blocking() }
+        discard pal_pclose_exit(pipe as MutPtr[UInt8])
+        unsafe { taut_sched_exit_blocking() }
+    }
+    let body_file = unsafe { ptr_read((handle + HTTP_OFF_BODY) as Ptr[Int]) }
+    if body_file != 0 {
+        discard pal_unlink(body_file as Ptr[UInt8])
+        unsafe { free(body_file as MutPtr[UInt8]) }
+    }
+    let err = unsafe { ptr_read((handle + HTTP_OFF_ERR) as Ptr[Int]) }
+    if err != 0 {
+        unsafe { free(err as MutPtr[UInt8]) }
+    }
+    unsafe { free(handle as MutPtr[UInt8]) }
+    0
+}

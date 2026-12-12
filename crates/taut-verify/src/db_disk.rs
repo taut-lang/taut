@@ -498,6 +498,7 @@ impl CachedCheckReportDisk {
             semantic: SemanticIndex::default(),
             summary: self.summary,
             kernel_witnesses: self.kernel_witnesses,
+            meta_stats: Default::default(),
         }
     }
 }
@@ -543,6 +544,7 @@ impl CliVerifySummaryDisk {
             semantic: SemanticIndex::default(),
             summary: self.summary,
             kernel_witnesses: Vec::new(),
+            meta_stats: Default::default(),
         }
     }
 }
