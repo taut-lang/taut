@@ -15,8 +15,70 @@ import std.os.net
 // 1. Formally Verified AI Service Refinement Types & OpenAI DTOs
 // =========================================================================
 
-pub type MaxTokensPts = Int where self >= 1 && self <= 2048
-pub type StepCountPts = Int where self >= 1 && self <= 12
+pub type MaxTokensPts    = Int where self >= 1 && self <= 2048
+pub type StepCountPts    = Int where self >= 1 && self <= 12
+pub type PromptTokensPts = Int where self >= 0 && self <= 1048576
+
+/// Formally verified token-budget conservation state (`generated_tokens <= max_tokens`).
+pub record InferenceBudget {
+    max_tokens       MaxTokensPts
+    prompt_tokens    PromptTokensPts
+    generated_tokens types.NonNegative
+    where generated_tokens <= max_tokens
+}
+
+impl InferenceBudget {
+    pub pure fn new(max_tokens MaxTokensPts, prompt_tokens PromptTokensPts) InferenceBudget
+        ensures result.generated_tokens == 0 && result.max_tokens == max_tokens
+    {
+        InferenceBudget { max_tokens, prompt_tokens, generated_tokens = 0 }
+    }
+
+    pub pure fn remaining(self) types.NonNegative
+        ensures result == self.max_tokens - self.generated_tokens && result >= 0
+    {
+        self.max_tokens - self.generated_tokens
+    }
+
+    pub pure fn total_tokens(self) types.NonNegative
+        ensures result == self.prompt_tokens + self.generated_tokens
+    {
+        self.prompt_tokens + self.generated_tokens
+    }
+}
+
+pub pure fn clamp_max_tokens(raw_max Int) MaxTokensPts
+    ensures 1 <= result && result <= 2048
+    ensures raw_max < 1 => result == 1
+    ensures raw_max > 2048 => result == 2048
+{
+    if raw_max < 1 { 1 } else if raw_max > 2048 { 2048 } else { raw_max }
+}
+
+pub pure fn clamp_image_dim(raw Int) ImageDim
+    ensures 64 <= result && result <= 512
+    ensures raw < 64 => result == 64
+    ensures raw > 512 => result == 512
+{
+    if raw < 64 { 64 } else if raw > 512 { 512 } else { raw }
+}
+
+pub pure fn clamp_step_count(raw Int) StepCountPts
+    ensures 1 <= result && result <= 12
+    ensures raw < 1 => result == 1
+    ensures raw > 12 => result == 12
+{
+    if raw < 1 { 1 } else if raw > 12 { 12 } else { raw }
+}
+
+pub pure fn compute_total_tokens(
+    prompt_toks PromptTokensPts,
+    gen_toks MaxTokensPts,
+) types.Positive
+    ensures result == prompt_toks + gen_toks && result >= prompt_toks && result >= gen_toks
+{
+    prompt_toks + gen_toks
+}
 
 @derive(Serialize, Deserialize)
 pub record ChatMessage {
@@ -155,7 +217,7 @@ pub pure fn parse_chat_payload(body Text) (Text, Text, MaxTokensPts, Bool, Text)
     let model = match jv.get_str("model") { Some(s) => s None => "taut-metal-llm" }
     let stream = match jv.get_bool("stream") { Some(b) => b None => false }
     let raw_max = match jv.get_int("max_tokens") { Some(n) => n None => 128 }
-    let max_toks MaxTokensPts = if raw_max < 1 { 1 } else if raw_max > 2048 { 2048 } else { raw_max }
+    let max_toks MaxTokensPts = clamp_max_tokens(raw_max)
 
     // Check OpenAI `messages` array first
     var sys_msg = "You are Taut AI Studio, a concise and helpful AI assistant running natively on Apple Silicon Metal."
@@ -197,40 +259,47 @@ pub pure fn format_chat_template(sys_msg Text, user_msg Text) Text {
 
 pub pure fn is_stop_piece(tok Int, eos Int, piece Text) Bool {
     tok == eos || piece == "<|eot_id|>" || piece == "<|eom_id|>" ||
-        piece == "<|end_of_text|>" || piece == "<|im_end|>" ||
-        piece == "<|endoftext|>" || piece == "<end_of_turn>" || piece == "</s>"
+    piece == "<|end_of_text|>" || piece == "<|im_end|>" ||
+    piece == "<|endoftext|>" || piece == "<end_of_turn>" || piece == "</s>"
 }
 
 pub pure fn format_sse_delta_chunk(req_id Text, model Text, piece Text) Text {
     let payload = json.to_json_string(StudioSseChunk {
-        id = req_id,
-        object = "chat.completion.chunk",
-        model,
-        choices = [StudioSseChoice {
-            index = 0,
-            delta = StudioSseDelta { content = Some(piece) },
-            finish_reason = None,
-        }],
+            id = req_id,
+            object = "chat.completion.chunk",
+            model,
+            choices = [StudioSseChoice {
+                    index = 0,
+                    delta = StudioSseDelta { content = Some(piece) },
+                    finish_reason = None,
+            }],
     })
     f"data: {payload}\n\n"
 }
 
-pub pure fn format_sse_done_chunk(req_id Text, model Text, prompt_toks Int, gen_toks Int, ttft_ms Int, tps_x10 Int) Text {
+pub pure fn format_sse_done_chunk(
+    req_id Text,
+    model Text,
+    prompt_toks Int,
+    gen_toks Int,
+    ttft_ms Int,
+    tps_x10 Int
+) Text {
     let payload = json.to_json_string(StudioSseDoneChunk {
-        id = req_id,
-        object = "chat.completion.chunk",
-        model,
-        choices = [StudioSseChoice {
-            index = 0,
-            delta = StudioSseDelta { content = None },
-            finish_reason = Some("stop"),
-        }],
-        usage = StudioSseDoneUsage {
-            prompt_tokens = prompt_toks,
-            completion_tokens = gen_toks,
-            ttft_ms,
-            tok_per_sec = (tps_x10 as Float) / 10.0,
-        },
+            id = req_id,
+            object = "chat.completion.chunk",
+            model,
+            choices = [StudioSseChoice {
+                    index = 0,
+                    delta = StudioSseDelta { content = None },
+                    finish_reason = Some("stop"),
+            }],
+            usage = StudioSseDoneUsage {
+                prompt_tokens = prompt_toks,
+                completion_tokens = gen_toks,
+                ttft_ms,
+                tok_per_sec = (tps_x10 as Float) / 10.0,
+            },
     })
     f"data: {payload}\n\ndata: [DONE]\n\n"
 }
@@ -245,23 +314,23 @@ pub pure fn format_chat_completion_json(
     tps_x10 Int,
 ) Text {
     json.to_json_string(StudioChatResp {
-        id = req_id,
-        object = "chat.completion",
-        model,
-        choices = [StudioChatChoice {
-            index = 0,
-            message = StudioChatMsg { role = "assistant", content },
-            finish_reason = "stop",
-        }],
-        usage = StudioChatUsage {
-            prompt_tokens = prompt_toks,
-            completion_tokens = gen_toks,
-            total_tokens = prompt_toks + gen_toks,
-        },
-        telemetry = StudioChatTelemetry {
-            ttft_ms,
-            tok_per_sec = (tps_x10 as Float) / 10.0,
-        },
+            id = req_id,
+            object = "chat.completion",
+            model,
+            choices = [StudioChatChoice {
+                    index = 0,
+                    message = StudioChatMsg { role = "assistant", content },
+                    finish_reason = "stop",
+            }],
+            usage = StudioChatUsage {
+                prompt_tokens = prompt_toks,
+                completion_tokens = gen_toks,
+                total_tokens = prompt_toks + gen_toks,
+            },
+            telemetry = StudioChatTelemetry {
+                ttft_ms,
+                tok_per_sec = (tps_x10 as Float) / 10.0,
+            },
     })
 }
 
@@ -280,16 +349,25 @@ pub pure fn parse_image_payload(body Text) (Text, Text, ImageDim, ImageDim, Step
     // Also support OpenAI `size`: "256x256" / "512x512"
     match jv.get_str("size") {
         Some(sz) => {
-            if sz == "256x256" { rw = 256; rh = 256 }
-            else if sz == "384x384" { rw = 384; rh = 384 }
-            else if sz == "512x512" { rw = 512; rh = 512 }
+            if sz == "256x256" {
+                rw = 256
+                rh = 256
+            }
+            else if sz == "384x384" {
+                rw = 384
+                rh = 384
+            }
+            else if sz == "512x512" {
+                rw = 512
+                rh = 512
+            }
         }
         None => {}
     }
-    let w ImageDim = if rw < 64 { 64 } else if rw > 512 { 512 } else { rw }
-    let h ImageDim = if rh < 64 { 64 } else if rh > 512 { 512 } else { rh }
+    let w ImageDim = clamp_image_dim(rw)
+    let h ImageDim = clamp_image_dim(rh)
     let raw_st = match jv.get_int("steps") { Some(n) => n None => 4 }
-    let steps StepCountPts = if raw_st < 1 { 1 } else if raw_st > 12 { 12 } else { raw_st }
+    let steps StepCountPts = clamp_step_count(raw_st)
     (prompt, model, w, h, steps, "")
 }
 
@@ -307,11 +385,11 @@ pub fn call_diffusion_worker(
         Err(e) => { return Err(e) }
     }
     let payload = json.to_json_string(StudioDiffusionReq {
-        prompt,
-        width,
-        height,
-        steps,
-        save_path,
+            prompt,
+            width,
+            height,
+            steps,
+            save_path,
     })
     let hdrs = [http.HttpHeader { name = "Content-Type", value = "application/json" }]
     let res = conn.send_request("POST", "/generate", hdrs, payload, false)
@@ -330,16 +408,16 @@ pub pure fn generate_native_image_json(prompt Text, width ImageDim, height Image
     let png = render_prompt_pbr_png(prompt, width, height)
     let b64 = crypto.crypto_base64_encode(png)
     let resp = json.to_json_string(StudioImageResp {
-        created = 1764660000,
-        backend = "taut-native-pbr-raytracer",
-        width,
-        height,
-        bytes = png.len(),
-        data = [ImageGenItem {
-            b64_json = b64,
-            url = img_url,
-            revised_prompt = prompt,
-        }],
+            created = 1764660000,
+            backend = "taut-native-pbr-raytracer",
+            width,
+            height,
+            bytes = png.len(),
+            data = [ImageGenItem {
+                    b64_json = b64,
+                    url = img_url,
+                    revised_prompt = prompt,
+            }],
     })
     (png, resp)
 }

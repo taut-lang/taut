@@ -1131,9 +1131,26 @@ pub fn run_mir_hybrid_pass(program: &Program) -> (Vec<crate::diag::Diagnostic>, 
     }
 
     let mut enums: BTreeMap<String, &EnumDecl> = BTreeMap::new();
+    let mut bitfields: BTreeMap<String, taut_syntax::layout::BitfieldLayout> = BTreeMap::new();
+    let has_bf = program.items.iter().any(|it| matches!(it, Item::Bitfield(_)));
+    let bf_eng = if has_bf {
+        Some(taut_syntax::layout::LayoutEngine::from_program(program))
+    } else {
+        None
+    };
     for item in &program.items {
-        if let Item::Enum(e) = item {
-            enums.insert(e.name.clone(), e);
+        match item {
+            Item::Enum(e) => {
+                enums.insert(e.name.clone(), e);
+            }
+            Item::Bitfield(bf) => {
+                if let Some(ref eng) = bf_eng
+                    && let Some(bfl) = eng.bitfield_layout(&bf.name)
+                {
+                    bitfields.insert(bf.name.clone(), bfl);
+                }
+            }
+            _ => {}
         }
     }
     let m5_ctx = m4_m5::M5Ctx {
@@ -1141,6 +1158,7 @@ pub fn run_mir_hybrid_pass(program: &Program) -> (Vec<crate::diag::Diagnostic>, 
         type_aliases: &type_aliases,
         records: &records,
         enums: &enums,
+        bitfields: &bitfields,
         consts: &global_consts,
     };
 

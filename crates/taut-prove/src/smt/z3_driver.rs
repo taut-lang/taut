@@ -15,6 +15,7 @@ pub(super) struct PersistentZ3 {
     pub(super) child: Child,
     pub(super) stdin: ChildStdin,
     pub(super) stdout: BufReader<ChildStdout>,
+    pub(super) query_count: usize,
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -29,16 +30,24 @@ impl PersistentZ3 {
             .map_err(|e| format!("failed to launch persistent z3: {}", e))?;
         let stdin = child.stdin.take().ok_or_else(|| "missing z3 stdin".to_string())?;
         let stdout = BufReader::new(child.stdout.take().ok_or_else(|| "missing z3 stdout".to_string())?);
-        Ok(Self { child, stdin, stdout })
+        Ok(Self {
+            child,
+            stdin,
+            stdout,
+            query_count: 0,
+        })
     }
 
     pub(super) fn query(&mut self, script: &str, vars: &BTreeMap<String, SmtSort>) -> Result<SmtOutcome, String> {
         // Strip trailing `(get-model)` so UNSAT queries finish in 1 roundtrip with zero model overhead!
         let core_script = script.trim_end().trim_end_matches("(get-model)").trim_end();
-        writeln!(self.stdin, "(reset)").map_err(|e| e.to_string())?;
+        let seed = super::effective_smt_random_seed();
+        writeln!(self.stdin, "(reset)\n(set-option :smt.random_seed {})", seed)
+            .map_err(|e| e.to_string())?;
         self.stdin.write_all(core_script.as_bytes()).map_err(|e| e.to_string())?;
         writeln!(self.stdin, "\n(echo \"__TAUT_Z3_STATUS_END__\")").map_err(|e| e.to_string())?;
         self.stdin.flush().map_err(|e| e.to_string())?;
+        self.query_count = self.query_count.saturating_add(1);
 
         let mut status_lines = Vec::new();
         let mut line = String::new();
@@ -110,8 +119,149 @@ impl Drop for PersistentZ3 {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-thread_local! {
-    static Z3_DAEMON: std::cell::RefCell<Option<PersistentZ3>> = const { std::cell::RefCell::new(None) };
+const MAX_Z3_QUERIES_PER_DAEMON: usize = 512;
+
+#[cfg(not(target_arch = "wasm32"))]
+static Z3_POOL: std::sync::OnceLock<std::sync::Mutex<Vec<PersistentZ3>>> =
+    std::sync::OnceLock::new();
+
+#[cfg(not(target_arch = "wasm32"))]
+static Z3_ATEXIT_ONCE: std::sync::Once = std::sync::Once::new();
+
+#[cfg(not(target_arch = "wasm32"))]
+static Z3_POOL_SPAWNS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+#[cfg(not(target_arch = "wasm32"))]
+static Z3_POOL_REUSES: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+#[cfg(not(target_arch = "wasm32"))]
+fn z3_pool() -> &'static std::sync::Mutex<Vec<PersistentZ3>> {
+    Z3_POOL.get_or_init(|| std::sync::Mutex::new(Vec::new()))
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn z3_pool_capacity() -> usize {
+    std::thread::available_parallelism()
+        .map(|n| n.get())
+        .unwrap_or(2)
+        .clamp(2, 16)
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+extern "C" fn atexit_shutdown_z3_pool() {
+    shutdown_z3_pool();
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn register_z3_pool_atexit() {
+    Z3_ATEXIT_ONCE.call_once(|| {
+        unsafe extern "C" {
+            fn atexit(cb: extern "C" fn()) -> std::ffi::c_int;
+        }
+        unsafe {
+            let _ = atexit(atexit_shutdown_z3_pool);
+        }
+    });
+}
+
+/// Drains and terminates all idle `PersistentZ3` daemons currently cached in the global `Z3_POOL`.
+/// Registered automatically via `atexit` on first spawn so no stray `z3` processes linger on exit.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn shutdown_z3_pool() {
+    if let Some(pool) = Z3_POOL.get() {
+        let drained: Vec<PersistentZ3> = {
+            let mut guard = pool.lock().unwrap_or_else(|e| e.into_inner());
+            std::mem::take(&mut *guard)
+        };
+        drop(drained);
+    }
+}
+
+#[cfg(target_arch = "wasm32")]
+pub fn shutdown_z3_pool() {}
+
+/// Returns `(spawns, reuses)` counters for the process-global persistent `Z3_POOL`.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn z3_pool_stats() -> (usize, usize) {
+    (
+        Z3_POOL_SPAWNS.load(std::sync::atomic::Ordering::Relaxed),
+        Z3_POOL_REUSES.load(std::sync::atomic::Ordering::Relaxed),
+    )
+}
+
+#[cfg(target_arch = "wasm32")]
+pub fn z3_pool_stats() -> (usize, usize) {
+    (0, 0)
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+struct Z3Checkout {
+    inner: Option<PersistentZ3>,
+    from_pool: bool,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl Z3Checkout {
+    fn checkout() -> Result<Self, String> {
+        let pooled = {
+            let mut guard = z3_pool().lock().unwrap_or_else(|e| e.into_inner());
+            guard.pop()
+        };
+        if let Some(z) = pooled {
+            Z3_POOL_REUSES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            return Ok(Self {
+                inner: Some(z),
+                from_pool: true,
+            });
+        }
+        Self::spawn_fresh()
+    }
+
+    fn spawn_fresh() -> Result<Self, String> {
+        register_z3_pool_atexit();
+        let z = PersistentZ3::spawn()?;
+        Z3_POOL_SPAWNS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        Ok(Self {
+            inner: Some(z),
+            from_pool: false,
+        })
+    }
+
+    fn query(
+        &mut self,
+        script: &str,
+        vars: &BTreeMap<String, SmtSort>,
+    ) -> Result<SmtOutcome, String> {
+        match self.inner.as_mut() {
+            Some(z) => z.query(script, vars),
+            None => Err("z3 checkout already discarded".into()),
+        }
+    }
+
+    fn discard(&mut self) {
+        drop(self.inner.take());
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl Drop for Z3Checkout {
+    fn drop(&mut self) {
+        if let Some(z) = self.inner.take() {
+            if z.query_count < MAX_Z3_QUERIES_PER_DAEMON {
+                let cap = z3_pool_capacity();
+                let overflow = {
+                    let mut guard = z3_pool().lock().unwrap_or_else(|e| e.into_inner());
+                    if guard.len() < cap {
+                        guard.push(z);
+                        None
+                    } else {
+                        Some(z)
+                    }
+                };
+                drop(overflow);
+            }
+        }
+    }
 }
 
 #[cfg(target_arch = "wasm32")]
@@ -129,26 +279,24 @@ pub fn run_z3_oneshot(script: &str, vars: &BTreeMap<String, SmtSort>) -> SmtOutc
 
 #[cfg(not(target_arch = "wasm32"))]
 pub(super) fn run_z3(script: &str, vars: &BTreeMap<String, SmtSort>) -> SmtOutcome {
-    // Fast path: reuse thread-local persistent incremental Z3 daemon (`(reset)` + framing, 5-10x faster than spawn!)
-    let daemon_res = Z3_DAEMON.with(|cell| {
-        let mut slot = cell.borrow_mut();
-        if slot.is_none() {
-            if let Ok(z) = PersistentZ3::spawn() {
-                *slot = Some(z);
-            }
-        }
-        if let Some(z) = slot.as_mut() {
-            match z.query(script, vars) {
-                Ok(outcome) => return Some(outcome),
-                Err(_) => {
-                    *slot = None;
+    // Fast path: check out a warm `PersistentZ3` from the process-global bounded `Z3_POOL`
+    // (survives `std::thread::scope` wave boundaries across Phase-1 & Phase-2 verification!).
+    if let Ok(mut guard) = Z3Checkout::checkout() {
+        match guard.query(script, vars) {
+            Ok(outcome) => return outcome,
+            Err(_) => {
+                let was_pooled = guard.from_pool;
+                guard.discard();
+                if was_pooled {
+                    if let Ok(mut fresh) = Z3Checkout::spawn_fresh() {
+                        match fresh.query(script, vars) {
+                            Ok(outcome) => return outcome,
+                            Err(_) => fresh.discard(),
+                        }
+                    }
                 }
             }
         }
-        None
-    });
-    if let Some(outcome) = daemon_res {
-        return outcome;
     }
 
     // Fallback one-shot invocation (preserves strict Fail-Closed diagnostics if z3 missing or crashed,
@@ -419,5 +567,67 @@ pub fn solve_raw_smtlib(script: &str, vars: &BTreeMap<String, SmtSort>) -> SmtOu
         insert_vc_cache(hash, outcome.clone());
     }
     outcome
+}
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod z3_pool_tests {
+    use super::*;
+
+    #[test]
+    fn wave6a_z3_pool_reuses_daemons_across_thread_scopes_and_cleans_up() {
+        shutdown_z3_pool();
+        let (spawns_before, reuses_before) = z3_pool_stats();
+        let vars = BTreeMap::from([("x".to_string(), SmtSort::Int)]);
+        // Simulate 3 separate verifier waves that spawn & destroy scoped threads.
+        for wave in 0..3i64 {
+            let results: Vec<SmtOutcome> = std::thread::scope(|s| {
+                let mut handles = Vec::new();
+                for lane in 0..2i64 {
+                    let vars_ref = &vars;
+                    handles.push(s.spawn(move || {
+                        let c = wave * 100 + lane + 1;
+                        let script = if lane == 0 {
+                            format!(
+                                "(set-logic QF_LIA)\n(declare-const x Int)\n(assert (>= x {}))\n(assert (not (>= (+ x 1) {})))\n(check-sat)\n",
+                                c,
+                                c + 1
+                            )
+                        } else {
+                            format!(
+                                "(set-logic QF_LIA)\n(declare-const x Int)\n(assert (= x {}))\n(assert (not (= x {})))\n(check-sat)\n",
+                                c,
+                                c + 1
+                            )
+                        };
+                        run_z3(&script, vars_ref)
+                    }));
+                }
+                handles.into_iter().map(|h| h.join().unwrap()).collect()
+            });
+            assert_eq!(results[0], SmtOutcome::Proved, "wave {} lane 0 UNSAT", wave);
+            assert!(
+                matches!(results[1], SmtOutcome::Counterexample(_)),
+                "wave {} lane 1 SAT expected counterexample, got {:?}",
+                wave,
+                results[1]
+            );
+        }
+        let (spawns_after, reuses_after) = z3_pool_stats();
+        let spawns_delta = spawns_after - spawns_before;
+        let reuses_delta = reuses_after - reuses_before;
+        assert!(
+            reuses_delta >= 2,
+            "expected Z3_POOL to reuse warm daemons across thread scopes (spawns={}, reuses={})",
+            spawns_delta,
+            reuses_delta
+        );
+        assert!(
+            spawns_delta <= 4,
+            "expected bounded Z3_POOL spawns across 6 queries in 3 waves (spawns={}, reuses={})",
+            spawns_delta,
+            reuses_delta
+        );
+        shutdown_z3_pool();
+    }
 }
 

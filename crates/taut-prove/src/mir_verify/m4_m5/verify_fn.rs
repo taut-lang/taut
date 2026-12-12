@@ -85,6 +85,12 @@ pub(in crate::mir_verify) fn verify_single_fn_m5(
                 inout_record_names.insert(name.clone());
             }
         }
+        if let TypeExpr::Named { name: bf_nm, args: bf_args, .. } = &p_eff_ty
+            && bf_args.is_empty()
+            && ctx.bitfields.contains_key(bf_nm)
+        {
+            entry_env.insert(format!("__m5_bf_ty__{}", p.name), M5Sym::Text(bf_nm.clone()));
+        }
         entry_env.insert(p.name.clone(), psym);
     }
 
@@ -397,6 +403,10 @@ pub(in crate::mir_verify) fn verify_single_fn_m5(
                         Err(r) => return MirVerifyOutcome::Unsupported(r),
                     };
                     val_syms.insert(*dst, M5Sym::Float { term, is_f32: false });
+                }
+                MirInst::ConstText { dst, val } => {
+                    b.uses_str = true;
+                    val_syms.insert(*dst, M5Sym::Text(escape_smt_string(val)));
                 }
                 MirInst::ConstUnit { dst } => {
                     val_syms.insert(
@@ -893,7 +903,7 @@ pub(in crate::mir_verify) fn verify_single_fn_m5(
                         for (i, es) in elem_syms.iter().enumerate() {
                             let eterm = match es {
                                 M5Sym::Int { term, .. } | M5Sym::Float { term, .. } => term.clone(),
-                                M5Sym::Bool(t) => t.clone(),
+                                M5Sym::Bool(t) | M5Sym::Text(t) => t.clone(),
                                 _ => {
                                     return MirVerifyOutcome::Unsupported(
                                         "non-scalar list elem".into(),
@@ -926,7 +936,7 @@ pub(in crate::mir_verify) fn verify_single_fn_m5(
                                     M5Sym::Int { term, .. } | M5Sym::Float { term, .. } => {
                                         term.clone()
                                     }
-                                    M5Sym::Bool(t) => t.clone(),
+                                    M5Sym::Bool(t) | M5Sym::Text(t) => t.clone(),
                                     _ => {
                                         return MirVerifyOutcome::Unsupported(
                                             "non-scalar field in List[Record]".into(),
@@ -1003,7 +1013,7 @@ pub(in crate::mir_verify) fn verify_single_fn_m5(
                         (M5ListStorage::Scalar(arr), _) => {
                             let nterm = match &nv {
                                 M5Sym::Int { term, .. } | M5Sym::Float { term, .. } => term.clone(),
-                                M5Sym::Bool(t) => t.clone(),
+                                M5Sym::Bool(t) | M5Sym::Text(t) => t.clone(),
                                 _ => {
                                     return MirVerifyOutcome::Unsupported(
                                         "non-scalar StoreIndex val".into(),
@@ -1031,7 +1041,7 @@ pub(in crate::mir_verify) fn verify_single_fn_m5(
                                     M5Sym::Int { term, .. } | M5Sym::Float { term, .. } => {
                                         term.clone()
                                     }
-                                    M5Sym::Bool(t) => t.clone(),
+                                    M5Sym::Bool(t) | M5Sym::Text(t) => t.clone(),
                                     _ => {
                                         return MirVerifyOutcome::Unsupported(
                                             "non-scalar StoreIndex record field".into(),
@@ -1131,17 +1141,38 @@ pub(in crate::mir_verify) fn verify_single_fn_m5(
                     dst, callee, args, ..
                 } => {
                     if callee == "len" && args.len() == 1 {
-                        let Some(M5Sym::List { len, .. }) = val_syms.get(&args[0]) else {
-                            return MirVerifyOutcome::Unsupported("len() on non-List".into());
+                        match val_syms.get(&args[0]) {
+                            Some(M5Sym::List { len, .. }) => {
+                                val_syms.insert(
+                                    *dst,
+                                    M5Sym::Int {
+                                        term: len.clone(),
+                                        bits: 64,
+                                        signed: true,
+                                    },
+                                );
+                            }
+                            Some(M5Sym::Text(t)) => {
+                                b.uses_str = true;
+                                val_syms.insert(
+                                    *dst,
+                                    M5Sym::Int {
+                                        term: format!("(str.len {})", t),
+                                        bits: 64,
+                                        signed: true,
+                                    },
+                                );
+                            }
+                            _ => return MirVerifyOutcome::Unsupported("len() on non-List/Text".into()),
+                        }
+                    } else if callee == "str_concat" && args.len() == 2 {
+                        let (Some(M5Sym::Text(l)), Some(M5Sym::Text(r))) =
+                            (val_syms.get(&args[0]), val_syms.get(&args[1]))
+                        else {
+                            return MirVerifyOutcome::Unsupported("str_concat() on non-Text".into());
                         };
-                        val_syms.insert(
-                            *dst,
-                            M5Sym::Int {
-                                term: len.clone(),
-                                bits: 64,
-                                signed: true,
-                            },
-                        );
+                        b.uses_str = true;
+                        val_syms.insert(*dst, M5Sym::Text(format!("(str.++ {} {})", l, r)));
                     } else if callee == "list_filled" && args.len() == 2 {
                         b.uses_array = true;
                         let (Some(nv), Some(vv)) = (val_syms.get(&args[0]), val_syms.get(&args[1])) else {
@@ -1157,7 +1188,7 @@ pub(in crate::mir_verify) fn verify_single_fn_m5(
                         };
                         let vterm = match vv {
                             M5Sym::Int { term, .. } | M5Sym::Float { term, .. } => term.clone(),
-                            M5Sym::Bool(t) => t.clone(),
+                            M5Sym::Bool(t) | M5Sym::Text(t) => t.clone(),
                             _ => return MirVerifyOutcome::Unsupported("non-scalar list_filled elem".into()),
                         };
                         let arr_term = format!("((as const (Array Int {})) {})", esmt, vterm);
@@ -1170,6 +1201,33 @@ pub(in crate::mir_verify) fn verify_single_fn_m5(
                                 storage: M5ListStorage::Scalar(arr_term),
                             },
                         );
+                    } else if callee == "__mir_to_int" && args.len() == 1 {
+                        let Some(av) = val_syms.get(&args[0]) else {
+                            return MirVerifyOutcome::Unsupported("missing __mir_to_int arg".into());
+                        };
+                        match av {
+                            M5Sym::Int { term, .. } => {
+                                val_syms.insert(
+                                    *dst,
+                                    M5Sym::Int {
+                                        term: term.clone(),
+                                        bits: 64,
+                                        signed: true,
+                                    },
+                                );
+                            }
+                            M5Sym::Bool(t) => {
+                                val_syms.insert(
+                                    *dst,
+                                    M5Sym::Int {
+                                        term: format!("(ite {} 1 0)", t),
+                                        bits: 64,
+                                        signed: true,
+                                    },
+                                );
+                            }
+                            _ => return MirVerifyOutcome::Unsupported("__mir_to_int on non-Int/Bool".into()),
+                        }
                     } else if matches!(
                         callee.as_str(),
                         "int_to_f32" | "int_to_float" | "int_to_f64" | "float_to_f32" | "f64_to_f32" | "f32_to_f64"
@@ -1359,7 +1417,7 @@ pub(in crate::mir_verify) fn verify_single_fn_m5(
                                 M5Sym::Int { term, .. } | M5Sym::Float { term, .. } => {
                                     Some(term.clone())
                                 }
-                                M5Sym::Bool(t) => Some(t.clone()),
+                                M5Sym::Bool(t) | M5Sym::Text(t) => Some(t.clone()),
                                 _ => None,
                             }
                         };
@@ -1420,17 +1478,30 @@ pub(in crate::mir_verify) fn verify_single_fn_m5(
                         return MirVerifyOutcome::Unsupported("missing MethodCall receiver".into());
                     };
                     if matches!(method.as_str(), "len" | "byte_len") && args.is_empty() {
-                        let M5Sym::List { len, .. } = rv else {
-                            return MirVerifyOutcome::Unsupported("MethodCall len() on non-List".into());
-                        };
-                        val_syms.insert(
-                            *dst,
-                            M5Sym::Int {
-                                term: len,
-                                bits: 64,
-                                signed: true,
-                            },
-                        );
+                        match rv {
+                            M5Sym::List { len, .. } => {
+                                val_syms.insert(
+                                    *dst,
+                                    M5Sym::Int {
+                                        term: len,
+                                        bits: 64,
+                                        signed: true,
+                                    },
+                                );
+                            }
+                            M5Sym::Text(t) => {
+                                b.uses_str = true;
+                                val_syms.insert(
+                                    *dst,
+                                    M5Sym::Int {
+                                        term: format!("(str.len {})", t),
+                                        bits: 64,
+                                        signed: true,
+                                    },
+                                );
+                            }
+                            _ => return MirVerifyOutcome::Unsupported("MethodCall len() on non-List/Text".into()),
+                        }
                     } else if method == "push" && args.len() == 1 {
                         b.uses_array = true;
                         let M5Sym::List {
@@ -1446,7 +1517,7 @@ pub(in crate::mir_verify) fn verify_single_fn_m5(
                         };
                         let nterm = match &nv {
                             M5Sym::Int { term, .. } | M5Sym::Float { term, .. } => term.clone(),
-                            M5Sym::Bool(t) => t.clone(),
+                            M5Sym::Bool(t) | M5Sym::Text(t) => t.clone(),
                             _ => return MirVerifyOutcome::Unsupported("non-scalar push elem".into()),
                         };
                         let new_list = M5Sym::List {
@@ -1876,6 +1947,12 @@ pub(in crate::mir_verify) fn verify_single_fn_m5(
         }
         if let Some(rv) = ret_opt {
             post_env.insert("result".into(), rv.clone());
+            if let Some(TypeExpr::Named { name: bf_nm, args: bf_args, .. }) = &ret_ty_subst
+                && bf_args.is_empty()
+                && ctx.bitfields.contains_key(bf_nm)
+            {
+                post_env.insert("__m5_bf_ty__result".into(), M5Sym::Text(bf_nm.clone()));
+            }
         }
         for ens in &decl.ensures {
             let pred = match encode_m5_contract(ens, &post_env, Some(&entry_env), None, ctx, &mut b)

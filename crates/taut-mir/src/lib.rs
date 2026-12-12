@@ -841,6 +841,13 @@ fn lower_program_core(
     };
     let mut aliases: BTreeMap<String, TypeExpr> = BTreeMap::new();
     let mut refined_aliases: BTreeSet<String> = BTreeSet::new();
+    let mut bitfields: BTreeMap<String, taut_syntax::layout::BitfieldLayout> = BTreeMap::new();
+    let has_bitfields = program.items.iter().any(|it| matches!(it, Item::Bitfield(_)));
+    let bf_layout_eng = if has_bitfields {
+        Some(taut_syntax::layout::LayoutEngine::from_program(program))
+    } else {
+        None
+    };
     for item in &program.items {
         match item {
             Item::TypeAlias(ta) if ta.type_params.is_empty() && ta.variadic_param.is_none() => {
@@ -852,6 +859,14 @@ fn lower_program_core(
             Item::Enum(e) if e.type_params.is_empty() => {
                 if let Some(repr_ty) = taut_syntax::layout::explicit_int_repr_attr(&e.attrs) {
                     aliases.insert(e.name.clone(), repr_ty);
+                }
+            }
+            Item::Bitfield(bf) => {
+                aliases.insert(bf.name.clone(), bf.backing_ty.clone());
+                if let Some(ref eng) = bf_layout_eng
+                    && let Some(bfl) = eng.bitfield_layout(&bf.name)
+                {
+                    bitfields.insert(bf.name.clone(), bfl);
                 }
             }
             _ => {}
@@ -881,6 +896,7 @@ fn lower_program_core(
         "Bytes", "Text", "Bool", "Float", "Float64", "Float32",
         "Int", "Int64", "Int32", "Int16", "Int8", "ISize",
         "UInt64", "UInt32", "UInt16", "UInt8", "USize", "Byte",
+        "Float16x8", "Float32x4", "Float32x8", "Float64x4", "Int32x4", "Int64x4", "UInt8x16",
         "Ptr", "MutPtr", "AtomicInt", "Mutex", "Channel", "Weak",
     ] {
         known_type_names.insert(bt.into());
@@ -1213,6 +1229,7 @@ fn lower_program_core(
             hints,
             &aliases,
             &refined_aliases,
+            &bitfields,
             &known_records,
             &c_value_records,
             &record_field_types,

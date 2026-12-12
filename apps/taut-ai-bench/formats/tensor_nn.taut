@@ -7,6 +7,7 @@
 //   - `VarBuilder`: PyTorch `state_dict` / Candle `VarBuilder` hierarchical `.pp("blk.0")` loader over BOTH GGUF v3 & Safetensors!
 
 import std.core as types
+import std.mem
 import std.text
 import std.nn.*
 import std.ai.gguf.*
@@ -22,13 +23,25 @@ pub const DTYPE_Q4_0 Int = 3
 pub const DTYPE_I32  Int = 4
 pub const DTYPE_U8   Int = 5
 
-pub pure fn dtype_nbytes(dtype Int, numel Int) Int {
-    if numel <= 0 { return 0 }
-    if dtype == DTYPE_F32 || dtype == DTYPE_I32 { return numel * 4 }
-    if dtype == DTYPE_F16 { return numel * 2 }
-    if dtype == DTYPE_Q8_0 { return (numel / 32) * 34 }
-    if dtype == DTYPE_Q4_0 { return (numel / 32) * 18 }
-    numel
+pub pure fn dtype_nbytes(dtype Int, numel Int) Int
+    ensures result >= 0
+    ensures numel <= 0 => result == 0
+    ensures (numel > 0 && (dtype == DTYPE_F32 || dtype == DTYPE_I32)) => result == numel * 4
+    ensures (numel > 0 && dtype == DTYPE_F16) => result == numel * 2
+{
+    if numel <= 0 {
+        0
+    } else if dtype == DTYPE_F32 || dtype == DTYPE_I32 {
+        numel * 4
+    } else if dtype == DTYPE_F16 {
+        numel * 2
+    } else if dtype == DTYPE_Q8_0 {
+        (numel / 32) * 34
+    } else if dtype == DTYPE_Q4_0 {
+        (numel / 32) * 18
+    } else {
+        numel
+    }
 }
 
 pub record GpuTensor {
@@ -109,8 +122,18 @@ impl GpuTensor {
 
 pub const ARENA_ALIGN Int = 256
 
-pub pure fn align_up_256(n Int) Int {
-    if n <= 0 { 256 } else { ((n + 255) / 256) * 256 }
+pub pure fn align_up_256(n Int) Int
+    ensures result >= 256
+    ensures result % 256 == 0
+    ensures (n > 0 && n <= 9223372036854775296) => (n <= result && result < n + 256)
+{
+    if n <= 0 {
+        256
+    } else if n > 9223372036854775296 {
+        9223372036854775552
+    } else {
+        ((n + 255) / 256) * 256
+    }
 }
 
 pub record ArenaAlloc {
@@ -119,14 +142,31 @@ pub record ArenaAlloc {
     slab_cap   Int
     next_slab  Int
     peak_bytes Int
+    where slab_cap >= 0 && next_slab >= 0 && peak_bytes >= 0
+}
+
+/// Linear scratch scope token guaranteeing every `enter_scope()` is paired with `exit_scope()` (`E0821`).
+pub linear record ArenaScratchScope {
+    saved_cursors List[Int]
+}
+
+impl ArenaScratchScope {
+    /// Consumes the linear scratch scope and returns its saved cursor snapshot.
+    pub pure fn into_cursors(self) List[Int] {
+        self.saved_cursors
+    }
 }
 
 impl ArenaAlloc {
-    pub pure fn new(buf Int, cap_bytes Int) ArenaAlloc {
+    pub pure fn new(buf Int, cap_bytes Int) ArenaAlloc
+        ensures len(result.slabs) == 1 && len(result.cursors) == 1
+        ensures result.peak_bytes == 0
+    {
+        let cap = if cap_bytes >= 0 { cap_bytes } else { 0 }
         ArenaAlloc {
             slabs = [buf],
             cursors = [0],
-            slab_cap = cap_bytes,
+            slab_cap = cap,
             next_slab = 0,
             peak_bytes = 0,
         }
@@ -134,12 +174,15 @@ impl ArenaAlloc {
 
     /// Multi-slab bump arena: rotates allocations across distinct GPU buffers so Metal's per-MTLBuffer
     /// hazard tracker never injects false RAW/WAW barriers between parallel projections (e.g. Q/K/V, Gate/Up)!
-    pub pure fn new_slabs(slabs List[Int], slab_cap Int) ArenaAlloc {
+    pub pure fn new_slabs(slabs List[Int], slab_cap Int) ArenaAlloc
+        ensures result.peak_bytes == 0
+    {
         let n = if len(slabs) > 0 { len(slabs) } else { 1 }
+        let cap = if slab_cap >= 0 { slab_cap } else { 0 }
         ArenaAlloc {
             slabs,
             cursors = List.filled(n, 0),
-            slab_cap,
+            slab_cap = cap,
             next_slab = 0,
             peak_bytes = 0,
         }
@@ -148,7 +191,9 @@ impl ArenaAlloc {
     pub pure fn total_used(self) Int {
         var sum = 0
         var i = 0
-        while i < len(self.cursors) {
+        while i < len(self.cursors)
+            invariant 0 <= i && i <= len(self.cursors)
+        {
             sum += self.cursors[i]
             i += 1
         }
@@ -158,28 +203,56 @@ impl ArenaAlloc {
     pub pure fn mark(self) List[Int] {
         var m List[Int] = []
         var i = 0
-        while i < len(self.cursors) {
+        while i < len(self.cursors)
+            invariant 0 <= i && i <= len(self.cursors)
+        {
             m = push(m, self.cursors[i])
             i += 1
         }
         m
     }
 
+    /// Rewinds bump cursors strictly in place (`@mem.no_cow`).
+    @mem.no_cow
     pub pure fn rewind(inout self, saved List[Int]) {
         var i = 0
-        while i < len(self.cursors) && i < len(saved) {
+        while i < len(self.cursors) && i < len(saved)
+            invariant 0 <= i && i <= len(self.cursors) && i <= len(saved)
+        {
             self.cursors[i] = saved[i]
             i += 1
         }
     }
 
+    /// Resets all bump slab cursors strictly in place (`@mem.no_cow`).
+    @mem.no_cow
     pub pure fn reset(inout self) {
         var i = 0
-        while i < len(self.cursors) {
+        while i < len(self.cursors)
+            invariant 0 <= i && i <= len(self.cursors)
+        {
             self.cursors[i] = 0
             i += 1
         }
         self.next_slab = 0
+    }
+
+    /// Enters a linear scratch scope that statically enforces a matching `exit_scope` rewind (`E0821`).
+    pub pure fn enter_scope(self) ArenaScratchScope {
+        ArenaScratchScope { saved_cursors = self.mark() }
+    }
+
+    /// Consumes a linear `ArenaScratchScope` and rewinds cursors in place (`@mem.no_cow`).
+    @mem.no_cow
+    pub pure fn exit_scope(inout self, scope ArenaScratchScope) {
+        let saved = scope.into_cursors()
+        var i = 0
+        while i < len(self.cursors) && i < len(saved)
+            invariant 0 <= i && i <= len(self.cursors) && i <= len(saved)
+        {
+            self.cursors[i] = saved[i]
+            i += 1
+        }
     }
 
     pure fn alloc_raw(inout self, nb Int) (Int, Int) {

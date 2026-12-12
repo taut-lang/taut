@@ -1492,4 +1492,83 @@ comptime { emit_enc("enc_add_bias", 10) }
 
         let _ = std::fs::remove_dir_all(&tmp);
     }
+
+    #[test]
+    fn wave6a_parallel_per_file_parse_matches_serial_deterministically() {
+        struct SerialParseEnvGuard(Option<std::ffi::OsString>);
+        impl SerialParseEnvGuard {
+            fn set_serial(enable: bool) -> Self {
+                let prev = std::env::var_os("TAUT_SERIAL_PARSE");
+                unsafe {
+                    if enable {
+                        std::env::set_var("TAUT_SERIAL_PARSE", "1");
+                    } else {
+                        std::env::remove_var("TAUT_SERIAL_PARSE");
+                    }
+                }
+                Self(prev)
+            }
+        }
+        impl Drop for SerialParseEnvGuard {
+            fn drop(&mut self) {
+                unsafe {
+                    match &self.0 {
+                        Some(v) => std::env::set_var("TAUT_SERIAL_PARSE", v),
+                        None => std::env::remove_var("TAUT_SERIAL_PARSE"),
+                    }
+                }
+            }
+        }
+
+        let tmp = std::env::temp_dir().join(format!(
+            "taut_wave6a_par_parse_{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&tmp);
+        let pkg = tmp.join("bigpkg");
+        std::fs::create_dir_all(&pkg).unwrap();
+        std::fs::write(
+            pkg.join("taut.toml"),
+            "[package]\nname = \"bigpkg\"\nversion = \"0.1.0\"\n",
+        )
+        .unwrap();
+        for i in 0..12 {
+            std::fs::write(
+                pkg.join(format!("m{:02}.taut", i)),
+                format!(
+                    "pub record R{i} {{ val Int }}\npub pure fn f{i}(x Int) Int ensures result == x + {i} {{ x + {i} }}\n"
+                ),
+            )
+            .unwrap();
+        }
+
+        let par_prog = {
+            let _g = SerialParseEnvGuard::set_serial(false);
+            load_package(&pkg, LoadMode::Production).expect("parallel package load")
+        };
+        let ser_prog = {
+            let _g = SerialParseEnvGuard::set_serial(true);
+            load_package(&pkg, LoadMode::Production).expect("serial package load")
+        };
+        assert_eq!(par_prog.source_files, ser_prog.source_files);
+        assert_eq!(par_prog.file_packages, ser_prog.file_packages);
+        assert_eq!(par_prog.items.len(), ser_prog.items.len());
+        assert_eq!(format!("{:?}", par_prog.items), format!("{:?}", ser_prog.items));
+
+        // Deterministic error ordering: syntax errors in BOTH `m02` and `m09` must always report `m02` first.
+        std::fs::write(pkg.join("m02.taut"), "pub fn broken( { }\n").unwrap();
+        std::fs::write(pkg.join("m09.taut"), "pub fn also_broken( { }\n").unwrap();
+        let par_err = {
+            let _g = SerialParseEnvGuard::set_serial(false);
+            load_package(&pkg, LoadMode::Production).expect_err("expected parse error")
+        };
+        let ser_err = {
+            let _g = SerialParseEnvGuard::set_serial(true);
+            load_package(&pkg, LoadMode::Production).expect_err("expected parse error")
+        };
+        assert_eq!(par_err, ser_err);
+        assert!(par_err.contains("m02.taut"), "expected m02.taut error first, got: {}", par_err);
+
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
 }

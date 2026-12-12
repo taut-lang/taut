@@ -435,16 +435,7 @@ pub(crate) fn emit_scalar_or_mem_inst(
             let oty = ctx.emitted_tys.get(operand).copied().unwrap_or(KirScalar::I64);
             if oty == KirScalar::F64 {
                 if !*signed && *bits == 64 {
-                    ctx.extern_decls.insert(
-                        "kova_taut_f64_to_u64".to_string(),
-                        "extern fn @kova_taut_f64_to_u64(f64) -> (i64) cc(c)".to_string(),
-                    );
-                    let _ = writeln!(
-                        ctx.body_out,
-                        "    {} = call.readonly.i64 @kova_taut_f64_to_u64({})",
-                        dreg,
-                        reg_name(*operand)
-                    );
+                    let _ = writeln!(ctx.body_out, "    {} = fptoui.i64 {}", dreg, reg_name(*operand));
                 } else if *bits == 64 {
                     let _ = writeln!(ctx.body_out, "    {} = fptosi.i64 {}", dreg, reg_name(*operand));
                 } else {

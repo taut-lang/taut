@@ -88,20 +88,20 @@ enum FnKind {
 }
 
 struct ParsedKirFn<'a> {
-    name: String,
+    name: &'a str,
     /// Full signature header line without trailing `{` (e.g. `fn @foo(i64) -> (i64) cc(c)`).
-    header_sig: String,
+    header_sig: &'a str,
     /// Body text starting right after the opening `{` line up to and including the closing `}`.
     body_lines: &'a str,
     kind: FnKind,
     /// Instruction line count (excluding labels and closing brace) for inline-leaf sizing.
     inst_count: usize,
     /// Direct call / tailcall targets (`@sym(`) referenced in `body_lines`.
-    direct_calls: Vec<String>,
+    direct_calls: Vec<&'a str>,
     /// Address-of references (`@sym` NOT followed by `(`) in `body_lines` (data blobs or fn ptrs).
-    sym_addr_refs: Vec<String>,
+    sym_addr_refs: Vec<&'a str>,
     /// All `@sym` references in `body_lines` (in deterministic order of appearance).
-    all_refs: Vec<String>,
+    all_refs: Vec<&'a str>,
     /// True if `name` calls itself directly.
     is_recursive: bool,
 }
@@ -129,8 +129,8 @@ fn parse_at_symbol(s: &str) -> Option<&str> {
     if i == 0 { None } else { Some(&s[..i]) }
 }
 
-/// Scan all `@sym` occurrences inside a KIR function body (no quoted strings appear in bodies).
-fn scan_body_symbols(body: &str) -> (Vec<String>, Vec<String>, Vec<String>, usize) {
+/// Scan all `@sym` occurrences inside a KIR function body (zero heap allocations per symbol).
+fn scan_body_symbols<'a>(body: &'a str) -> (Vec<&'a str>, Vec<&'a str>, Vec<&'a str>, usize) {
     let mut direct_calls = Vec::new();
     let mut sym_addr_refs = Vec::new();
     let mut all_refs = Vec::new();
@@ -153,11 +153,11 @@ fn scan_body_symbols(body: &str) -> (Vec<String>, Vec<String>, Vec<String>, usiz
                 }
                 if end > start {
                     let sym = &line[start..end];
-                    all_refs.push(sym.to_string());
+                    all_refs.push(sym);
                     if end < bytes.len() && bytes[end] == b'(' {
-                        direct_calls.push(sym.to_string());
+                        direct_calls.push(sym);
                     } else {
-                        sym_addr_refs.push(sym.to_string());
+                        sym_addr_refs.push(sym);
                     }
                     i = end;
                     continue;
@@ -173,12 +173,12 @@ fn scan_body_symbols(body: &str) -> (Vec<String>, Vec<String>, Vec<String>, usiz
 fn parse_monolithic_kir<'a>(
     kir_text: &'a str,
 ) -> (
-    HashMap<String, &'a str>,
-    HashMap<String, &'a str>,
+    HashMap<&'a str, &'a str>,
+    HashMap<&'a str, &'a str>,
     Vec<ParsedKirFn<'a>>,
 ) {
-    let mut data_decls: HashMap<String, &'a str> = HashMap::new();
-    let mut extern_decls: HashMap<String, &'a str> = HashMap::new();
+    let mut data_decls: HashMap<&'a str, &'a str> = HashMap::new();
+    let mut extern_decls: HashMap<&'a str, &'a str> = HashMap::new();
     let mut fns: Vec<ParsedKirFn<'a>> = Vec::new();
 
     let bytes = kir_text.as_bytes();
@@ -202,14 +202,14 @@ fn parse_monolithic_kir<'a>(
         if let Some(rest) = trimmed.strip_prefix("data @") {
             if let Some(name) = parse_at_symbol(rest) {
                 if let Some(eq_idx) = rest.find('=') {
-                    data_decls.insert(name.to_string(), rest[eq_idx + 1..].trim());
+                    data_decls.insert(name, rest[eq_idx + 1..].trim());
                 }
             }
             continue;
         }
         if let Some(rest) = trimmed.strip_prefix("extern fn @") {
             if let Some(name) = parse_at_symbol(rest) {
-                extern_decls.insert(name.to_string(), trimmed);
+                extern_decls.insert(name, trimmed);
             }
             continue;
         }
@@ -217,7 +217,7 @@ fn parse_monolithic_kir<'a>(
             let Some(name) = parse_at_symbol(rest) else {
                 continue;
             };
-            let header_sig = trimmed.trim_end_matches('{').trim_end().to_string();
+            let header_sig = trimmed.trim_end_matches('{').trim_end();
             let body_start = pos;
             // Scan forward until the closing `}` on column 0.
             let mut body_end = pos;
@@ -238,8 +238,11 @@ fn parse_monolithic_kir<'a>(
             }
             let body_lines = &kir_text[body_start..body_end];
             let (direct_calls, sym_addr_refs, all_refs, inst_count) = scan_body_symbols(body_lines);
-            let is_recursive = direct_calls.iter().any(|c| c == name);
-            let kind = if name.starts_with("__kova_mk_") || name.starts_with("__kova_cold_") {
+            let is_recursive = direct_calls.iter().any(|&c| c == name);
+            let kind = if name.starts_with("__kova_mk_")
+                || name.starts_with("__kova_cold_")
+                || name.starts_with("kova_taut_")
+            {
                 FnKind::Microkernel
             } else if name.starts_with("__kova_drop_") || name.starts_with("__kova_freeze_") {
                 FnKind::DropHelper
@@ -247,7 +250,7 @@ fn parse_monolithic_kir<'a>(
                 FnKind::User
             };
             fns.push(ParsedKirFn {
-                name: name.to_string(),
+                name,
                 header_sig,
                 body_lines,
                 kind,
@@ -268,13 +271,13 @@ fn parse_monolithic_kir<'a>(
 /// - `mk_renames`: `orig_mk_sym -> unit_scoped_mk_sym` (all occurrences)
 /// - `inl_call_renames`: `orig_leaf_sym -> unit_local_inl_sym` (ONLY direct calls `@sym(`!)
 /// Also records all still-external symbol references into `referenced_syms`.
-fn rewrite_fn_body(
-    body: &str,
-    data_renames: &HashMap<String, String>,
-    mk_renames: &HashMap<String, String>,
-    inl_call_renames: &HashMap<String, String>,
+fn rewrite_fn_body<'a>(
+    body: &'a str,
+    data_renames: &HashMap<&'a str, String>,
+    mk_renames: &HashMap<&'a str, String>,
+    inl_call_renames: &HashMap<&'a str, String>,
     out: &mut String,
-    referenced_syms: &mut BTreeSet<String>,
+    referenced_syms: &mut BTreeSet<&'a str>,
 ) {
     let bytes = body.as_bytes();
     let len = bytes.len();
@@ -304,9 +307,8 @@ fn rewrite_fn_body(
                     out.push_str(&body[copy_from..start]);
                     out.push_str(new_sym);
                     copy_from = end;
-                    referenced_syms.insert(new_sym.to_string());
                 } else {
-                    referenced_syms.insert(sym.to_string());
+                    referenced_syms.insert(sym);
                 }
                 i = end;
                 continue;
@@ -330,22 +332,22 @@ fn rewrite_fn_header(header_sig: &str, orig_name: &str, new_name: &str) -> Strin
 /// Build one standalone `KirUnit` from a primary function list, optional cloned leaf list,
 /// transitive microkernels, canonicalized `data` blobs, and exact `extern fn` declarations.
 #[allow(clippy::too_many_arguments)]
-fn assemble_kir_unit(
+fn assemble_kir_unit<'a>(
     module_name: &str,
     bucket: String,
     unit_tag: String,
     primary_indices: &[usize],
-    cloned_leaves: &[(String, usize)],
-    fns: &[ParsedKirFn<'_>],
-    fn_by_name: &HashMap<String, usize>,
-    data_decls: &HashMap<String, &str>,
-    extern_decls: &HashMap<String, &str>,
+    cloned_leaves: &[(&'a str, usize)],
+    fns: &[ParsedKirFn<'a>],
+    fn_by_name: &HashMap<&'a str, usize>,
+    data_decls: &HashMap<&'a str, &'a str>,
+    extern_decls: &HashMap<&'a str, &'a str>,
 ) -> KirUnit {
-    // 1. Transitive closure of referenced microkernels (`__kova_mk_*` + `__kova_cold_*`).
+    // 1. Transitive closure of referenced microkernels (`__kova_mk_*`, `__kova_cold_*`, `kova_taut_*`).
     let mut unit_mk_set: BTreeSet<usize> = BTreeSet::new();
     let mut mk_queue: VecDeque<usize> = VecDeque::new();
     let seed_mk_refs = |fi: usize, q: &mut VecDeque<usize>, set: &mut BTreeSet<usize>| {
-        for r in &fns[fi].all_refs {
+        for &r in &fns[fi].all_refs {
             if let Some(&idx) = fn_by_name.get(r)
                 && fns[idx].kind == FnKind::Microkernel
                 && set.insert(idx)
@@ -364,33 +366,31 @@ fn assemble_kir_unit(
         seed_mk_refs(mki, &mut mk_queue, &mut unit_mk_set);
     }
     let mut unit_mk_indices: Vec<usize> = unit_mk_set.into_iter().collect();
-    unit_mk_indices.sort_by(|&a, &b| fns[a].name.cmp(&fns[b].name));
+    unit_mk_indices.sort_by(|&a, &b| fns[a].name.cmp(fns[b].name));
 
     // 2. Unit-scoped rename tables for microkernels and cloned inline leaves.
-    let mut mk_renames: HashMap<String, String> = HashMap::with_capacity(unit_mk_indices.len());
+    let mut mk_renames: HashMap<&'a str, String> = HashMap::with_capacity(unit_mk_indices.len());
     for &mki in &unit_mk_indices {
-        let orig = &fns[mki].name;
-        mk_renames.insert(orig.clone(), format!("{}_{}", orig, unit_tag));
+        let orig = fns[mki].name;
+        mk_renames.insert(orig, format!("{}_{}", orig, unit_tag));
     }
-    let mut inl_call_renames: HashMap<String, String> = HashMap::with_capacity(cloned_leaves.len());
-    for (orig, _) in cloned_leaves {
-        inl_call_renames.insert(
-            orig.clone(),
-            format!("__kova_inl_{}_{}", unit_tag, orig),
-        );
+    let mut inl_call_renames: HashMap<&'a str, String> =
+        HashMap::with_capacity(cloned_leaves.len());
+    for &(orig, _) in cloned_leaves {
+        inl_call_renames.insert(orig, format!("__kova_inl_{}_{}", unit_tag, orig));
     }
 
     // 3. Canonical per-unit `data` blob renumbering in deterministic order of first appearance.
     //    Ensures editing a string in Package A never shifts `@str_*` hashes in Packages B..Z!
-    let mut data_renames: HashMap<String, String> = HashMap::new();
-    let mut ordered_data: Vec<(String, &str)> = Vec::new();
+    let mut data_renames: HashMap<&'a str, String> = HashMap::new();
+    let mut ordered_data: Vec<(String, &'a str)> = Vec::new();
     let mut collect_data = |fi: usize| {
-        for r in &fns[fi].all_refs {
+        for &r in &fns[fi].all_refs {
             if let Some(&payload) = data_decls.get(r)
                 && !data_renames.contains_key(r)
             {
                 let canon_name = format!("str_{}_{}", unit_tag, ordered_data.len());
-                data_renames.insert(r.clone(), canon_name.clone());
+                data_renames.insert(r, canon_name.clone());
                 ordered_data.push((canon_name, payload));
             }
         }
@@ -419,12 +419,12 @@ fn assemble_kir_unit(
             .map(|&i| fns[i].body_lines.len() + 96)
             .sum::<usize>();
     let mut body_buf = String::with_capacity(est_body_cap);
-    let mut defined_in_unit: BTreeSet<String> = BTreeSet::new();
-    let mut referenced_syms: BTreeSet<String> = BTreeSet::new();
+    let mut defined_primary: BTreeSet<&'a str> = BTreeSet::new();
+    let mut referenced_syms: BTreeSet<&'a str> = BTreeSet::new();
 
     for &fi in primary_indices {
         let f = &fns[fi];
-        defined_in_unit.insert(f.name.clone());
+        defined_primary.insert(f.name);
         let _ = writeln!(body_buf, "\n{} {{", f.header_sig);
         rewrite_fn_body(
             f.body_lines,
@@ -435,11 +435,10 @@ fn assemble_kir_unit(
             &mut referenced_syms,
         );
     }
-    for (orig, lfi) in cloned_leaves {
-        let f = &fns[*lfi];
+    for &(orig, lfi) in cloned_leaves {
+        let f = &fns[lfi];
         let new_name = &inl_call_renames[orig];
-        defined_in_unit.insert(new_name.clone());
-        let hdr = rewrite_fn_header(&f.header_sig, orig, new_name);
+        let hdr = rewrite_fn_header(f.header_sig, orig, new_name);
         let _ = writeln!(body_buf, "\n{} {{", hdr);
         rewrite_fn_body(
             f.body_lines,
@@ -452,9 +451,8 @@ fn assemble_kir_unit(
     }
     for &mki in &unit_mk_indices {
         let f = &fns[mki];
-        let new_name = &mk_renames[&f.name];
-        defined_in_unit.insert(new_name.clone());
-        let hdr = rewrite_fn_header(&f.header_sig, &f.name, new_name);
+        let new_name = &mk_renames[f.name];
+        let hdr = rewrite_fn_header(f.header_sig, f.name, new_name);
         let _ = writeln!(body_buf, "\n{} {{", hdr);
         rewrite_fn_body(
             f.body_lines,
@@ -467,21 +465,22 @@ fn assemble_kir_unit(
     }
 
     // 5. Collect exact sorted `extern fn` declarations for every referenced non-local symbol.
-    let unit_data_names: BTreeSet<&str> = ordered_data.iter().map(|(n, _)| n.as_str()).collect();
-    let mut unit_externs: BTreeMap<String, String> = BTreeMap::new();
-    for sym in &referenced_syms {
-        if defined_in_unit.contains(sym) || unit_data_names.contains(sym.as_str()) {
+    let mut unit_externs: BTreeMap<&'a str, String> = BTreeMap::new();
+    for &sym in &referenced_syms {
+        if defined_primary.contains(sym) {
             continue;
         }
         if let Some(&ext_line) = extern_decls.get(sym) {
-            unit_externs.insert(sym.clone(), ext_line.to_string());
+            unit_externs.insert(sym, ext_line.to_string());
         } else if let Some(&fi) = fn_by_name.get(sym) {
-            unit_externs.insert(sym.clone(), format!("extern {}", fns[fi].header_sig));
+            unit_externs.insert(sym, format!("extern {}", fns[fi].header_sig));
         }
     }
 
     // 6. Assemble final unit KIR text.
-    let mut kir_text = String::with_capacity(body_buf.len() + ordered_data.len() * 64 + unit_externs.len() * 64 + 64);
+    let mut kir_text = String::with_capacity(
+        body_buf.len() + ordered_data.len() * 64 + unit_externs.len() * 64 + 64,
+    );
     let _ = writeln!(kir_text, "module \"{}_{}\"", module_name, unit_tag);
     for (dname, payload) in &ordered_data {
         let _ = writeln!(kir_text, "data @{} = {}", dname, payload);
@@ -517,15 +516,15 @@ where
     F: FnMut(usize, usize, KirUnit) -> Result<(), String>,
 {
     let (data_decls, extern_decls, fns) = parse_monolithic_kir(kir_text);
-    let mut fn_by_name: HashMap<String, usize> = HashMap::with_capacity(fns.len());
+    let mut fn_by_name: HashMap<&str, usize> = HashMap::with_capacity(fns.len());
     let mut drop_indices: Vec<usize> = Vec::new();
     let mut initial_fn_pkg: Vec<u32> = Vec::with_capacity(fns.len());
 
     for (idx, f) in fns.iter().enumerate() {
-        fn_by_name.insert(f.name.clone(), idx);
+        fn_by_name.insert(f.name, idx);
         match f.kind {
             FnKind::User => {
-                let pkg_id = kir_fn_to_pkg.get(&f.name).copied().unwrap_or(0);
+                let pkg_id = kir_fn_to_pkg.get(f.name).copied().unwrap_or(0);
                 initial_fn_pkg.push(pkg_id);
             }
             FnKind::DropHelper => {
@@ -562,7 +561,7 @@ where
             continue;
         }
         let pid_a = initial_fn_pkg[idx];
-        for sym in &f.sym_addr_refs {
+        for &sym in &f.sym_addr_refs {
             if data_decls.contains_key(sym) {
                 continue;
             }
@@ -594,9 +593,9 @@ where
 
     // Sort function lists deterministically inside every package for 100% cache hash stability.
     for list in pkg_groups.values_mut() {
-        list.sort_by(|&a, &b| fns[a].name.cmp(&fns[b].name));
+        list.sort_by(|&a, &b| fns[a].name.cmp(fns[b].name));
     }
-    drop_indices.sort_by(|&a, &b| fns[a].name.cmp(&fns[b].name));
+    drop_indices.sort_by(|&a, &b| fns[a].name.cmp(fns[b].name));
 
     let total_units = pkg_groups.len() + usize::from(!drop_indices.is_empty());
     // Guard against two package IDs mapping to the same bucket string by disambiguating if needed.
@@ -619,10 +618,10 @@ where
         // Optional cross-unit small-leaf inlineable cloning (e.g. at `-O3`):
         // Replicate tiny non-recursive cross-package helpers (depth <= 2, capped at 128 leaves)
         // as unit-local `@__kova_inl_<tag>_<orig>` copies for direct calls only!
-        let mut cloned_leaves: Vec<(String, usize)> = Vec::new();
+        let mut cloned_leaves: Vec<(&str, usize)> = Vec::new();
         if inline_leaf_max_insts > 0 {
             let own_set: BTreeSet<usize> = primary_indices.iter().copied().collect();
-            let mut cloned_map: BTreeMap<String, usize> = BTreeMap::new();
+            let mut cloned_map: BTreeMap<&str, usize> = BTreeMap::new();
             let mut work: VecDeque<(usize, u8)> =
                 primary_indices.iter().map(|&i| (i, 0u8)).collect();
             const MAX_CLONED_LEAVES_PER_UNIT: usize = 128;
@@ -631,7 +630,7 @@ where
                 if depth >= 2 || cloned_map.len() >= MAX_CLONED_LEAVES_PER_UNIT {
                     continue;
                 }
-                for callee_name in &fns[fi].direct_calls {
+                for &callee_name in &fns[fi].direct_calls {
                     if cloned_map.len() >= MAX_CLONED_LEAVES_PER_UNIT {
                         break;
                     }
@@ -647,7 +646,7 @@ where
                     let cf = &fns[ci];
                     // Never clone a leaf whose body takes `sym_addr` of a function outside this unit
                     // (`emit_a64` requires function `sym_addr` targets to be defined in the same unit).
-                    let has_ext_fn_addr = cf.sym_addr_refs.iter().any(|s| {
+                    let has_ext_fn_addr = cf.sym_addr_refs.iter().any(|&s| {
                         !data_decls.contains_key(s)
                             && fn_by_name
                                 .get(s)
@@ -662,7 +661,7 @@ where
                     {
                         continue;
                     }
-                    cloned_map.insert(cf.name.clone(), ci);
+                    cloned_map.insert(cf.name, ci);
                     work.push_back((ci, depth + 1));
                 }
             }
@@ -922,5 +921,69 @@ entry(ptr<as0> %p, i64 %v):\n\
             "expected Union-Find to co-locate `sym_addr` caller and target in one unit:\n{}",
             u3.kir_text
         );
+    }
+
+    #[test]
+    fn split_kir_scopes_pure_kir_bridge_microkernels_zero_duplicates() {
+        let kir = "\
+module \"bridge_split\"
+extern fn @taut_rc_inc(i64) -> (i64) cc(c)
+
+fn @taut_fn_a(ptr<as0>, ptr<as0>) -> () cc(c) {
+entry(ptr<as0> %r, ptr<as0> %l):
+    call.void @kova_taut_rc_inc_and_share_list_if_rec_shared(%r, %l)
+    ret
+}
+
+fn @taut_fn_b(ptr<as0>, ptr<as0>) -> () cc(c) {
+entry(ptr<as0> %r, ptr<as0> %l):
+    call.void @kova_taut_rc_inc_and_share_list_if_rec_shared(%r, %l)
+    ret
+}
+
+fn @kova_taut_rc_inc_and_share_list_if_rec_shared(ptr<as0>, ptr<as0>) -> () cc(c) {
+entry(ptr<as0> %r, ptr<as0> %l):
+    call.void @kova_taut_mark_list_records_shared(%l)
+    ret
+}
+
+fn @kova_taut_mark_list_records_shared(ptr<as0>) -> () cc(c) {
+entry(ptr<as0> %p):
+    %z = const.i64 0
+    %_ = call.i64 @taut_rc_inc(%z)
+    ret
+}
+";
+        let mut fn_to_pkg = BTreeMap::new();
+        fn_to_pkg.insert("taut_fn_a".to_string(), 1);
+        fn_to_pkg.insert("taut_fn_b".to_string(), 2);
+        let mut buckets = BTreeMap::new();
+        buckets.insert(1, "pkg_a".to_string());
+        buckets.insert(2, "pkg_b".to_string());
+
+        let units = split_kir_by_package(kir, "bridge_split", &fn_to_pkg, &buckets, 0)
+            .expect("should split into 2 package units");
+        assert_eq!(units.len(), 2);
+
+        let mut all_defs = BTreeSet::new();
+        for u in &units {
+            let scoped_outer = format!("kova_taut_rc_inc_and_share_list_if_rec_shared_{}", u.unit_tag);
+            let scoped_inner = format!("kova_taut_mark_list_records_shared_{}", u.unit_tag);
+            assert!(
+                u.kir_text.contains(&format!("fn @{}(", scoped_outer))
+                    && u.kir_text.contains(&format!("fn @{}(", scoped_inner))
+                    && u.kir_text.contains(&format!("call.void @{}(%l)", scoped_inner))
+                    && u.kir_text.contains("extern fn @taut_rc_inc(i64) -> (i64) cc(c)"),
+                "unit `{}` missing scoped pure-KIR bridge helpers:\n{}",
+                u.bucket,
+                u.kir_text
+            );
+            for line in u.kir_text.lines() {
+                if let Some(rest) = line.strip_prefix("fn @") {
+                    let sym = rest.split('(').next().unwrap().to_string();
+                    assert!(all_defs.insert(sym.clone()), "duplicate fn `@{}` across split units!", sym);
+                }
+            }
+        }
     }
 }

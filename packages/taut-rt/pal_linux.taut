@@ -917,3 +917,320 @@ pub fn pal_net_connect_nb(fd Int, sa Ptr[UInt8], slen Int, out_inprog MutPtr[Int
         rc
     }
 }
+
+// --- Cross-OS Event Reactor (`epoll`, handles 12B packed x86_64 vs 16B aligned arm64/riscv64) ---
+
+@target(os = "linux")
+extern "C" fn epoll_create1(flags Int32) Int32
+
+@target(os = "linux")
+extern "C" fn epoll_ctl(epfd Int32, op Int32, fd Int32, ev MutPtr[UInt8]) Int32
+
+@target(os = "linux")
+extern "C" fn epoll_wait(epfd Int32, evs MutPtr[UInt8], maxevents Int32, timeout Int32) Int32
+
+@target(os = "linux")
+extern "C" fn uname(buf MutPtr[UInt8]) Int32
+
+@target(os = "linux")
+@static_global var g_linux_epoll_packed Int = -1
+
+@target(os = "linux")
+@mem.no_heap
+fn linux_epoll_is_packed() Bool {
+    let p = unsafe { static_addr(g_linux_epoll_packed) }
+    let cached = unsafe { atomic_load_raw(p, 1) }
+    if cached >= 0 { return cached != 0 }
+    let buf = unsafe { calloc(1 as USize, 512 as USize) }
+    var packed = 0
+    if (buf as Int) != 0 {
+        if unsafe { uname(buf) } == 0i32 {
+            // Linux `struct utsname`: 5 x char[65]; `machine` starts at offset 260 ('x' == 120u8 for x86_64)
+            if unsafe { ptr_read(ptr_add(buf as Ptr[UInt8], 260)) } == 120u8 {
+                packed = 1
+            }
+        }
+        unsafe { free(buf) }
+    }
+    unsafe { atomic_store_raw(p, packed, 2) }
+    packed != 0
+}
+
+@target(os = "linux")
+@ffi.repr(C)
+record LinuxEpollEvent16 {
+    w0 Int,
+    w1 Int,
+}
+
+@target(os = "linux")
+@mem.no_heap
+pub fn pal_reactor_new() Int {
+    // EPOLL_CLOEXEC = 0x80000 (524288) on x86_64 & aarch64
+    unsafe { epoll_create1(524288i32) as Int }
+}
+
+@target(os = "linux")
+@mem.no_heap
+fn linux_reactor_add_into(ep MutPtr[UInt8], rfd Int, fd Int, mask Int, token Int) Int {
+    let packed = linux_epoll_is_packed()
+    let data_off = if packed { 4 } else { 8 }
+    // EPOLLIN=1, EPOLLRDHUP=8192, EPOLLOUT=4
+    var ev_bits = 0
+    if (mask & 1) != 0 { ev_bits = ev_bits | 8193 }
+    if (mask & 2) != 0 { ev_bits = ev_bits | 4 }
+    unsafe {
+        ptr_write(ep as MutPtr[UInt32], ev_bits as UInt32)
+        ptr_write((ep as Int + data_off) as MutPtr[UInt32], (token & 4294967295) as UInt32)
+        ptr_write((ep as Int + data_off + 4) as MutPtr[UInt32], ((token >> 32) & 4294967295) as UInt32)
+        if epoll_ctl(rfd as Int32, 1i32, fd as Int32, ep) == 0i32 { return 1 }
+        if pal_errno() == 17i32 { // EEXIST -> EPOLL_CTL_MOD(3)
+            if epoll_ctl(rfd as Int32, 3i32, fd as Int32, ep) == 0i32 { return 1 }
+        }
+    }
+    0
+}
+
+@target(os = "linux")
+pub fn pal_reactor_add(rfd Int, fd Int, mask Int, token Int) Int {
+    var ev = LinuxEpollEvent16 { w0 = 0, w1 = 0 }
+    linux_reactor_add_into(mut_ptr_of(ev) as MutPtr[UInt8], rfd, fd, mask, token)
+}
+
+@target(os = "linux")
+@mem.no_heap
+pub fn pal_reactor_del(rfd Int, fd Int) Int {
+    unsafe { discard epoll_ctl(rfd as Int32, 2i32, fd as Int32, 0 as MutPtr[UInt8]) }
+    1
+}
+
+@target(os = "linux")
+pub fn pal_reactor_wait(rfd Int, timeout_ms Int, cap Int) Int {
+    let packed = linux_epoll_is_packed()
+    let stride = if packed { 12 } else { 16 }
+    let data_off = if packed { 4 } else { 8 }
+    let evs = unsafe { malloc((cap * stride) as USize) }
+    if (evs as Int) == 0 {
+        return unsafe { taut_rc_alloc_raw_abi(4, 0, 1) }
+    }
+    let deadline_ns = if timeout_ms > 0 { pal_time_now_ns() + timeout_ms * 1000000 } else { 0 }
+    var n = 0
+    while true {
+        var wait_ms = timeout_ms
+        if timeout_ms > 0 {
+            let rem_ns = deadline_ns - pal_time_now_ns()
+            if rem_ns <= 0 {
+                n = 0
+                break
+            }
+            wait_ms = (rem_ns + 999999) / 1000000
+            if wait_ms > 2147483647 { wait_ms = 2147483647 }
+        }
+        n = unsafe { epoll_wait(rfd as Int32, evs, cap as Int32, wait_ms as Int32) as Int }
+        if n < 0 && pal_errno() == 4i32 { continue }
+        if n < 0 { n = 0 }
+        break
+    }
+    let list_cap = if n > 0 { n } else { 1 }
+    let list = unsafe { taut_rc_alloc_raw_abi(4, n, list_cap) }
+    var i = 0
+    while i < n {
+        let off = evs as Int + i * stride
+        let bits = unsafe { ptr_read(off as Ptr[UInt32]) as Int }
+        let lo = unsafe { ptr_read((off + data_off) as Ptr[UInt32]) as Int }
+        let hi = unsafe { ptr_read((off + data_off + 4) as Ptr[UInt32]) as Int }
+        let tok = (hi << 32) | (lo & 4294967295)
+        var rev = 0
+        if (bits & 1) != 0 { rev = rev | 1 }   // EPOLLIN
+        if (bits & 4) != 0 { rev = rev | 2 }   // EPOLLOUT
+        if (bits & 24) != 0 { rev = rev | 4 }  // EPOLLERR(8) | EPOLLHUP(16)
+        unsafe { ptr_write((list + 40 + i * 8) as MutPtr[Int], (tok << 8) | rev) }
+        i += 1
+    }
+    unsafe { free(evs) }
+    list
+}
+
+@target(os = "linux")
+@mem.no_heap
+pub fn pal_reactor_close(rfd Int) Int {
+    if rfd >= 0 {
+        unsafe { discard close(rfd as Int32) }
+    }
+    0
+}
+
+@target(os = "linux")
+@mem.no_heap
+pub fn pal_enosys() Int { 38 }
+
+@target(os = "linux")
+@mem.no_heap
+pub fn pal_openat_flags(flags Int) Int {
+    let acc = flags & 3
+    var o = if acc == 1 { 1 } else if acc == 2 { 2 } else { 0 }
+    if (flags & 4) != 0 { o = o | 64 }    // O_CREAT
+    if (flags & 8) != 0 { o = o | 512 }   // O_TRUNC
+    if (flags & 16) != 0 { o = o | 1024 } // O_APPEND
+    if (flags & 32) != 0 { o = o | 128 }  // O_EXCL
+    if (flags & 256) != 0 { o = o | 2048 } // O_NONBLOCK
+    if (flags & 192) != 0 {
+        let is_x86 = linux_epoll_is_packed()
+        if (flags & 64) != 0 { o = o | (if is_x86 { 65536 } else { 16384 }) }  // O_DIRECTORY
+        if (flags & 128) != 0 { o = o | (if is_x86 { 131072 } else { 32768 }) } // O_NOFOLLOW
+    }
+    o
+}
+
+// Phase 12: Direct Linux fstat/fstatat, openat & opendir/readdir PAL (x86_64 + aarch64; 0 C11 glue).
+@target(os = "linux")
+extern "C" fn openat(dirfd Int32, path Ptr[UInt8], flags Int32, mode UInt32) Int32
+@target(os = "linux")
+extern "C" fn fstat(fd Int32, st MutPtr[UInt8]) Int32
+@target(os = "linux")
+extern "C" fn fstatat(dirfd Int32, path Ptr[UInt8], st MutPtr[UInt8], flags Int32) Int32
+@target(os = "linux")
+extern "C" fn opendir(path Ptr[UInt8]) MutPtr[UInt8]
+@target(os = "linux")
+extern "C" fn fdopendir(fd Int32) MutPtr[UInt8]
+@target(os = "linux")
+extern "C" fn rewinddir(d MutPtr[UInt8])
+@target(os = "linux")
+extern "C" fn readdir(d MutPtr[UInt8]) Ptr[UInt8]
+@target(os = "linux")
+extern "C" fn closedir(d MutPtr[UInt8]) Int32
+@target(os = "linux")
+extern "C" fn dup(fd Int32) Int32
+
+@target(os = "linux")
+@ffi.repr(C)
+record LinuxStat144 {
+    w0 Int, w1 Int, w2 Int, w3 Int, w4 Int, w5 Int, w6 Int, w7 Int, w8 Int,
+    w9 Int, w10 Int, w11 Int, w12 Int, w13 Int, w14 Int, w15 Int, w16 Int, w17 Int,
+}
+
+@target(os = "linux")
+@mem.no_heap
+pub fn pal_openat(dir_fd Int, path Ptr[UInt8], oflags Int, mode Int, out_err MutPtr[Int]) Int {
+    let m = (if mode > 0 { mode } else { 420 }) as UInt32
+    let fd = unsafe { openat(dir_fd as Int32, path, oflags as Int32, m) as Int }
+    unsafe { ptr_write(out_err, if fd < 0 { pal_errno() } else { 0 }) }
+    fd
+}
+
+@target(os = "linux")
+@mem.no_heap
+fn pal_linux_stat_into(
+    st MutPtr[UInt8],
+    is_fd Int,
+    dir_or_fd Int,
+    path Ptr[UInt8],
+    flags Int,
+    out9 MutPtr[Int],
+    out_err MutPtr[Int],
+) Int {
+    let rc = unsafe {
+        if is_fd != 0 {
+            fstat(dir_or_fd as Int32, st) as Int
+        } else {
+            let at_flags = if (flags & 1) != 0 { 256i32 } else { 0i32 } // AT_SYMLINK_NOFOLLOW
+            fstatat(dir_or_fd as Int32, path, st, at_flags) as Int
+        }
+    }
+    unsafe { ptr_write(out_err, if rc < 0 { pal_errno() } else { 0 }) }
+    if rc != 0 { return 0 }
+    let is_x86 = linux_epoll_is_packed()
+    let s = st as Int
+    unsafe {
+        let dev = ptr_read(s as Ptr[Int])
+        let ino = ptr_read((s + 8) as Ptr[Int])
+        let nlink = if is_x86 { ptr_read((s + 16) as Ptr[Int]) } else { ptr_read((s + 20) as Ptr[UInt32]) as Int }
+        let mode = if is_x86 { ptr_read((s + 24) as Ptr[UInt32]) as Int } else { ptr_read((s + 16) as Ptr[UInt32]) as Int }
+        let fsize = ptr_read((s + 48) as Ptr[Int])
+        let atime_ns = ptr_read((s + 72) as Ptr[Int]) * 1000000000 + ptr_read((s + 80) as Ptr[Int])
+        let mtime_ns = ptr_read((s + 88) as Ptr[Int]) * 1000000000 + ptr_read((s + 96) as Ptr[Int])
+        let ctime_ns = ptr_read((s + 104) as Ptr[Int]) * 1000000000 + ptr_read((s + 112) as Ptr[Int])
+        let mt = mode & 61440
+        let ftype = if mt == 32768 { 1 } else if mt == 16384 { 2 } else if mt == 40960 { 3 } else { 0 }
+        let o = out9 as Int
+        ptr_write(o as MutPtr[Int], dev)
+        ptr_write((o + 8) as MutPtr[Int], ino)
+        ptr_write((o + 16) as MutPtr[Int], nlink)
+        ptr_write((o + 24) as MutPtr[Int], mode)
+        ptr_write((o + 32) as MutPtr[Int], fsize)
+        ptr_write((o + 40) as MutPtr[Int], atime_ns)
+        ptr_write((o + 48) as MutPtr[Int], mtime_ns)
+        ptr_write((o + 56) as MutPtr[Int], ctime_ns)
+        ptr_write((o + 64) as MutPtr[Int], ftype)
+    }
+    1
+}
+
+@target(os = "linux")
+pub fn pal_stat_raw(is_fd Int, dir_or_fd Int, path Ptr[UInt8], flags Int, out9 MutPtr[Int], out_err MutPtr[Int]) Int {
+    var st = LinuxStat144 {
+        w0 = 0, w1 = 0, w2 = 0, w3 = 0, w4 = 0, w5 = 0, w6 = 0, w7 = 0, w8 = 0,
+        w9 = 0, w10 = 0, w11 = 0, w12 = 0, w13 = 0, w14 = 0, w15 = 0, w16 = 0, w17 = 0,
+    }
+    pal_linux_stat_into(mut_ptr_of(st) as MutPtr[UInt8], is_fd, dir_or_fd, path, flags, out9, out_err)
+}
+
+@target(os = "linux")
+@mem.no_heap
+pub fn pal_dir_open(path Ptr[UInt8], out_err MutPtr[Int]) Int {
+    let d = unsafe { opendir(path) as Int }
+    unsafe { ptr_write(out_err, if d == 0 { pal_errno() } else { 0 }) }
+    d
+}
+
+@target(os = "linux")
+@mem.no_heap
+pub fn pal_dir_open_fd(dir_fd Int, out_err MutPtr[Int]) Int {
+    let dfd = unsafe { dup(dir_fd as Int32) }
+    if dfd < 0i32 {
+        unsafe { ptr_write(out_err, pal_errno()) }
+        return 0
+    }
+    let d = unsafe { fdopendir(dfd) }
+    if (d as Int) == 0 {
+        let e = pal_errno()
+        unsafe {
+            discard close(dfd)
+            ptr_write(out_err, e)
+        }
+        return 0
+    }
+    unsafe {
+        rewinddir(d)
+        ptr_write(out_err, 0)
+    }
+    d as Int
+}
+
+@target(os = "linux")
+@mem.no_heap
+pub fn pal_dir_next(dh Int) Int {
+    if dh == 0 { return 0 }
+    while true {
+        let ent = unsafe { readdir(dh as MutPtr[UInt8]) as Int }
+        if ent == 0 { return 0 }
+        let name_p = ent + 19 // struct dirent.d_name offset on 64-bit Linux (x86_64 & aarch64)
+        let nlen = unsafe { strlen(name_p as Ptr[UInt8]) as Int }
+        let is_dot = nlen == 1 && unsafe { ptr_read(name_p as Ptr[UInt8]) } == 46u8
+        let is_dotdot = nlen == 2
+            && unsafe { ptr_read(name_p as Ptr[UInt8]) } == 46u8
+            && unsafe { ptr_read((name_p + 1) as Ptr[UInt8]) } == 46u8
+        if !is_dot && !is_dotdot {
+            return unsafe { taut_text_new(name_p, nlen) }
+        }
+    }
+    0
+}
+
+@target(os = "linux")
+@mem.no_heap
+pub fn pal_dir_close(dh Int) {
+    if dh != 0 {
+        unsafe { discard closedir(dh as MutPtr[UInt8]) }
+    }
+}

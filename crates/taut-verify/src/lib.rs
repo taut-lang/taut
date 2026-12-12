@@ -47,7 +47,8 @@ pub use checker_builtins::{
 };
 pub use db::{
     IncrementalDb, QueryStats, canonical_std_rel_path, check_program_cached_on_disk,
-    check_program_protocols_cached_on_disk, clear_fn_mem_cache, program_full_hash,
+    check_program_cached_on_disk_with_opts, check_program_protocols_cached_on_disk,
+    check_program_summary_cached_on_disk, clear_fn_mem_cache, program_full_hash,
     program_signature_hash,
 };
 pub use gpu_graph::{GpuFusionPlan, GpuGraphNode, GpuGraphPlan};
@@ -578,6 +579,27 @@ pub fn bad_borrowed_param_copy(xs List[Int]) Int {
             rep_b.diagnostics.iter().any(|d| d.code == "E0704"),
             "expected E0704 for Pattern B borrowed param copy mutation, got {:?}",
             rep_b.diagnostics
+        );
+    }
+
+    #[test]
+    fn wave6a_completeness_mir_lower_and_m5_targets_met() {
+        let rep = crate::completeness_report::build_completeness_report();
+        let mir_lower = &rep.layer_scores[crate::completeness::PipelineLayer::MirLower.label()];
+        let mir_m5 = &rep.layer_scores[crate::completeness::PipelineLayer::MirM5Verify.label()];
+        assert!(
+            mir_lower.full_pct() >= 91.0,
+            "MIR Lower must reach >= 91.0%, got {:.1}% ({}/{})",
+            mir_lower.full_pct(),
+            mir_lower.full,
+            mir_lower.applicable()
+        );
+        assert!(
+            mir_m5.full_pct() >= 90.0,
+            "MIR M5 Verify must reach >= 90.0%, got {:.1}% ({}/{})",
+            mir_m5.full_pct(),
+            mir_m5.full,
+            mir_m5.applicable()
         );
     }
 }

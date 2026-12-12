@@ -21,13 +21,21 @@ extern "C" fn taut_rc_inc(ptr Int) Int
 extern "C" fn taut_rc_dec(ptr Int)
 extern "C" fn taut_rc_make_shared(ptr Int)
 extern "C" fn taut_rc_mark_shared(ptr Int)
-extern "C" fn taut_sched_enter_blocking()
-extern "C" fn taut_sched_exit_blocking()
-extern "C" fn taut_sched_wake_async_task_abi(task_ptr Int)
-extern "C" fn taut_sched_spawn_owned(closure_ptr Int) Int
-extern "C" fn taut_sched_spawn_async_owned(frame_ptr Int) Int
-extern "C" fn taut_sched_join(handle Int) Int
-extern "C" fn taut_sched_preempt_point()
+extern "C" fn taut_async_poll_frame(frame Int) Int
+extern "C" fn taut_async_take_result(frame Int) Int
+extern "C" fn taut_async_wait_hint(frame Int) Int
+// Thin M:N scheduler OS/TLS/condvar leaf hooks in `taut_sync.c` (~32 LOC total).
+extern "C" fn taut_sched_desc_abi() Int
+extern "C" fn taut_sched_ensure_init_abi()
+extern "C" fn taut_sched_tls_get_m_abi() Int
+extern "C" fn taut_sched_get_or_claim_m_abi() Int
+extern "C" fn taut_sched_mono_ns_abi() Int
+extern "C" fn taut_sched_p_signal_abi(p_idx Int)
+extern "C" fn taut_sched_join_wake_abi(shard_idx Int)
+extern "C" fn taut_sched_join_park_abi(task_ptr Int, shard_idx Int)
+extern "C" fn taut_sched_poller_park_timer_abi(task_ptr Int, deadline_ms Int)
+extern "C" fn taut_sched_poller_park_fd_abi(task_ptr Int, fd Int, is_write Int)
+extern "C" fn taut_sched_set_preempt_flag_abi(val Int)
 extern "C" fn taut_os_atomic_sub_load_abi(addr Int, width Int) Int
 extern "C" fn taut_os_atomic_sub_store_abi(addr Int, width Int, val Int)
 extern "C" fn taut_os_atomic_sub_cas_abi(addr Int, width Int, expected Int, desired Int) Int
@@ -47,7 +55,10 @@ extern "C" fn taut_os_cv_timedwait_ns(cv Int, mu Int, timeout_ns Int) Int
 extern "C" fn taut_os_cv_timedwait_dl_ms(cv Int, mu Int, deadline_ms Int) Int
 extern "C" fn taut_os_deadline_now_plus_ms(timeout_ms Int) Int
 extern "C" fn taut_os_spawn_detached_abi(fn_ptr Int, arg Int) Int
+extern "C" fn taut_os_thread_spawn_joinable_abi(fn_ptr Int, arg Int) Int
+extern "C" fn taut_os_thread_join_abi(handle Int)
 extern "C" fn taut_os_yield_abi()
+extern "C" fn taut_os_sleep_ms_abi(ms Int)
 
 const SYNC_OFF_MASK Int = 32
 const SYNC_OFF_FIELDS Int = 40
@@ -103,6 +114,107 @@ pub pure fn sync_blk_q_next(idx Int) Int
     ensures 0 <= result && result <= 4095
 {
     (idx + 1) & 4095
+}
+
+// --- Verified M:N Scheduler Ring, Sharding & Budget Math (Mirrored in Lean 4 Gate 2c) ---
+
+@mem.no_heap
+pub pure fn sync_sched_ring_slot(idx Int) Int
+    ensures 0 <= result && result <= 4095
+{
+    idx & 4095
+}
+
+@mem.no_heap
+pub pure fn sync_sched_batch_take(avail Int, is_steal Int, max_batch Int, priv_count Int) Int
+    requires 1 <= avail && avail <= 65536
+    requires 1 <= max_batch && max_batch <= 32
+    requires 0 <= priv_count && priv_count <= max_batch
+    ensures 1 <= result && result <= avail && result <= max_batch
+    ensures (result - 1) + priv_count <= max_batch
+{
+    let raw = if avail == 1 {
+        1
+    } else if is_steal != 0 {
+        if avail >= 32 {
+            max_batch
+        } else if avail > 16 {
+            if max_batch < 8 { max_batch } else { 8 }
+        } else {
+            1
+        }
+    } else if avail > max_batch {
+        max_batch
+    } else {
+        avail
+    }
+    let free_priv = max_batch - priv_count
+    let capped = if raw - 1 > free_priv { free_priv + 1 } else { raw }
+    let bounded = if capped > avail { avail } else { capped }
+    if bounded < 1 { 1 } else { bounded }
+}
+
+@mem.no_heap
+pub pure fn sync_sched_join_shard(task_addr Int) Int
+    ensures 0 <= result && result <= 15
+{
+    (task_addr >> 6) & 15
+}
+
+@mem.no_heap
+pub pure fn sync_sched_task_slot_main(cursor Int) Int
+    ensures 0 <= result && result <= 32767
+{
+    cursor & 32767
+}
+
+@mem.no_heap
+pub pure fn sync_sched_task_slot_worker(cursor Int) Int
+    ensures 32768 <= result && result <= 65535
+{
+    32768 + (cursor & 32767)
+}
+
+@mem.no_heap
+pub pure fn sync_sched_inj_shard(seq Int) Int
+    ensures 0 <= result && result <= 7
+{
+    (seq >> 4) & 7
+}
+
+@mem.no_heap
+pub pure fn sync_sched_probe_shard(base Int, k Int) Int
+    requires 0 <= base && base <= 64
+    requires 0 <= k && k < 8
+    ensures 0 <= result && result <= 7
+{
+    (base + k) & 7
+}
+
+@mem.no_heap
+pub pure fn sync_sched_peer_victim(start Int, offset Int, num_workers Int) Int
+    requires 1 <= num_workers && num_workers <= 64
+    requires 0 <= start && start <= num_workers
+    requires 0 <= offset && offset < num_workers
+    ensures 0 <= result && result < num_workers
+{
+    let s = start + offset
+    if s >= num_workers { s - num_workers } else { s }
+}
+
+@mem.no_heap
+pub pure fn sync_sched_deque_has_room(tail Int, cached_head Int) Bool
+    ensures result == (tail - cached_head < 4032)
+{
+    tail - cached_head < 4032
+}
+
+@mem.no_heap
+pub pure fn sync_sched_poll_budget_next(budget Int) Int
+    requires budget > 0
+    ensures result == budget - 1 && result >= 0
+{
+    budget - 1
 }
 
 pub fn rt_sync_abi_version() Int { 44 }

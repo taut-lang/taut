@@ -45,6 +45,7 @@ pub(super) fn resolve_m5_type(
             "Bool" if args.is_empty() => Ok((M5Shape::Bool, Vec::new())),
             "Float" | "Float64" if args.is_empty() => Ok((M5Shape::Float64, Vec::new())),
             "Float32" if args.is_empty() => Ok((M5Shape::Float32, Vec::new())),
+            "Text" | "String" if args.is_empty() => Ok((M5Shape::Text, Vec::new())),
             "List" if args.len() == 1 => {
                 let (eshape, _) = resolve_m5_type(&args[0], ctx, depth + 1)?;
                 if eshape.smt_scalar_sort().is_none() && !eshape.is_flat_scalar_record() {
@@ -148,6 +149,21 @@ pub(super) fn resolve_m5_type(
                         },
                         Vec::new(),
                     ))
+                } else if let Some(bfl) = ctx.bitfields.get(other)
+                    && args.is_empty()
+                {
+                    use taut_syntax::layout::ScalarKind;
+                    let (bits, signed) = match bfl.backing {
+                        ScalarKind::I8 => (8, true),
+                        ScalarKind::U8 => (8, false),
+                        ScalarKind::I16 => (16, true),
+                        ScalarKind::U16 => (16, false),
+                        ScalarKind::I32 => (32, true),
+                        ScalarKind::U32 => (32, false),
+                        ScalarKind::U64 => (64, false),
+                        _ => (64, true),
+                    };
+                    Ok((M5Shape::Int { bits, signed }, Vec::new()))
                 } else {
                     Err(format!("unknown type `{}` in M5 MIR verifier", other))
                 }
@@ -251,6 +267,10 @@ pub(super) fn encode_m5_contract(
             })
         }
         ExprKind::Bool(v) => Ok(M5Sym::Bool(if *v { "true" } else { "false" }.into())),
+        ExprKind::Str(s) => {
+            b.uses_str = true;
+            Ok(M5Sym::Text(escape_smt_string(s)))
+        }
         ExprKind::Float(x) => {
             b.uses_fp = true;
             Ok(M5Sym::Float {
@@ -279,6 +299,55 @@ pub(super) fn encode_m5_contract(
                     .get(field)
                     .cloned()
                     .ok_or_else(|| format!("unknown field `{}.{}` in contract", name, field)),
+                M5Sym::Int { term, bits, signed } => {
+                    let bf_key = match &target.kind {
+                        ExprKind::Ident(vn) => format!("__m5_bf_ty__{}", vn),
+                        _ => String::new(),
+                    };
+                    if let Some(M5Sym::Text(bf_name)) = env.get(&bf_key)
+                        && let Some(bfl) = ctx.bitfields.get(bf_name)
+                        && let Some(fl) = bfl.fields.iter().find(|f| f.name == *field)
+                    {
+                        let is_u64 = bits == 64 && !signed;
+                        let shifted = if fl.bit_offset == 0 {
+                            term
+                        } else if fl.bit_offset <= 63 {
+                            let u = if !signed {
+                                term
+                            } else {
+                                u64_norm_smt(&term, bits, signed)
+                            };
+                            let mult = 1u128 << fl.bit_offset;
+                            b.bind_fresh("bfsh", "Int", format!("(div {} {})", u, mult))
+                        } else {
+                            b.uses_bv = true;
+                            let sh_lit = fl.bit_offset.to_string();
+                            encode_m5_bv64_binop("bvlshr", &term, &sh_lit, is_u64, b)
+                        };
+                        let extracted = if fl.mask == u64::MAX {
+                            shifted
+                        } else if (fl.mask & fl.mask.wrapping_add(1)) == 0 {
+                            let modulus = (fl.mask as u128) + 1;
+                            b.bind_fresh("bfext", "Int", format!("(mod {} {})", shifted, modulus))
+                        } else {
+                            b.uses_bv = true;
+                            let mlit = (fl.mask as i64).to_string();
+                            encode_m5_bv64_binop("bvand", &shifted, &mlit, is_u64, b)
+                        };
+                        if fl.is_bool {
+                            return Ok(M5Sym::Bool(format!("(not (= {} 0))", extracted)));
+                        }
+                        return Ok(M5Sym::Int {
+                            term: extracted,
+                            bits: 64,
+                            signed: !is_u64,
+                        });
+                    }
+                    Err(format!(
+                        "field `.{}` on non-record `Int` in contract",
+                        field
+                    ))
+                }
                 other => Err(format!(
                     "field `.{}` on non-record `{:?}` in contract",
                     field,
@@ -336,14 +405,24 @@ pub(super) fn encode_m5_contract(
                 }
                 if cname == "len" && args.len() == 1 {
                     let lv = encode_m5_contract(&args[0].value, env, old_env, self_val, ctx, b)?;
-                    if let M5Sym::List { len, .. } = lv {
-                        return Ok(M5Sym::Int {
-                            term: len,
-                            bits: 64,
-                            signed: true,
-                        });
+                    match lv {
+                        M5Sym::List { len, .. } => {
+                            return Ok(M5Sym::Int {
+                                term: len,
+                                bits: 64,
+                                signed: true,
+                            });
+                        }
+                        M5Sym::Text(t) => {
+                            b.uses_str = true;
+                            return Ok(M5Sym::Int {
+                                term: format!("(str.len {})", t),
+                                bits: 64,
+                                signed: true,
+                            });
+                        }
+                        _ => return Err("`len(...)` requires List or Text argument in M5 contract".into()),
                     }
-                    return Err("`len(...)` requires List argument in M5 contract".into());
                 }
                 if cname == "is_finite" && args.len() == 1 {
                     let fv = encode_m5_contract(&args[0].value, env, old_env, self_val, ctx, b)?;
@@ -370,14 +449,24 @@ pub(super) fn encode_m5_contract(
                 && args.is_empty()
             {
                 let lv = encode_m5_contract(target, env, old_env, self_val, ctx, b)?;
-                if let M5Sym::List { len, .. } = lv {
-                    return Ok(M5Sym::Int {
-                        term: len,
-                        bits: 64,
-                        signed: true,
-                    });
+                match lv {
+                    M5Sym::List { len, .. } => {
+                        return Ok(M5Sym::Int {
+                            term: len,
+                            bits: 64,
+                            signed: true,
+                        });
+                    }
+                    M5Sym::Text(t) => {
+                        b.uses_str = true;
+                        return Ok(M5Sym::Int {
+                            term: format!("(str.len {})", t),
+                            bits: 64,
+                            signed: true,
+                        });
+                    }
+                    _ => return Err("`.len()` requires List or Text argument in M5 contract".into()),
                 }
-                return Err("`.len()` requires List argument in M5 contract".into());
             }
             Err("unsupported call in M5 contract expression".into())
         }
@@ -503,6 +592,79 @@ pub(super) fn encode_m5_contract(
             let ev = encode_m5_contract(eb, env, old_env, self_val, ctx, b)?;
             b.merge_sym(cv.as_bool()?, &tv, &ev)
         }
+        ExprKind::Quantifier {
+            is_forall,
+            var,
+            var_ty,
+            lo,
+            hi,
+            body,
+            ..
+        } => {
+            b.uses_quantifiers = true;
+            let qvar = b.fresh(&format!("q_{}", smt_ident(var)));
+            let mut inner_env = env.clone();
+            if let Some(vty) = var_ty {
+                let (vshape, _) = resolve_m5_type(vty, ctx, 0)?;
+                let Some((smt_sort_str, _)) = vshape.smt_scalar_sort() else {
+                    return Err(format!(
+                        "quantified variable type `{}` must be scalar in M5 contract",
+                        vty.display_name()
+                    ));
+                };
+                if matches!(vshape, M5Shape::Text) {
+                    b.uses_str = true;
+                } else if matches!(vshape, M5Shape::Float32 | M5Shape::Float64) {
+                    b.uses_fp = true;
+                }
+                let qsym = wrap_scalar_term(qvar.clone(), &vshape);
+                inner_env.insert(var.clone(), qsym);
+                let body_v = encode_m5_contract(body, &inner_env, old_env, self_val, ctx, b)?;
+                let body_b = body_v.as_bool()?.to_string();
+                let guarded = if let Some((b_lo, b_hi)) = vshape.int_bounds_smt() {
+                    let rng = format!("(and (<= {} {}) (<= {} {}))", b_lo, qvar, qvar, b_hi);
+                    if *is_forall {
+                        format!("(=> {} {})", rng, body_b)
+                    } else {
+                        format!("(and {} {})", rng, body_b)
+                    }
+                } else {
+                    body_b
+                };
+                let kw = if *is_forall { "forall" } else { "exists" };
+                Ok(M5Sym::Bool(format!(
+                    "({} (({} {})) {})",
+                    kw, qvar, smt_sort_str, guarded
+                )))
+            } else {
+                let lo_v = encode_m5_contract(lo, env, old_env, self_val, ctx, b)?;
+                let hi_v = encode_m5_contract(hi, env, old_env, self_val, ctx, b)?;
+                let lo_t = lo_v.as_int()?.to_string();
+                let hi_t = hi_v.as_int()?.to_string();
+                inner_env.insert(
+                    var.clone(),
+                    M5Sym::Int {
+                        term: qvar.clone(),
+                        bits: 64,
+                        signed: true,
+                    },
+                );
+                let body_v = encode_m5_contract(body, &inner_env, old_env, self_val, ctx, b)?;
+                let body_b = body_v.as_bool()?.to_string();
+                let range_cond = format!("(and (<= {} {}) (< {} {}))", lo_t, qvar, qvar, hi_t);
+                if *is_forall {
+                    Ok(M5Sym::Bool(format!(
+                        "(forall (({} Int)) (=> {} {}))",
+                        qvar, range_cond, body_b
+                    )))
+                } else {
+                    Ok(M5Sym::Bool(format!(
+                        "(exists (({} Int)) (and {} {}))",
+                        qvar, range_cond, body_b
+                    )))
+                }
+            }
+        }
         _ => Err("unsupported expression in M5 contract".into()),
     }
 }
@@ -517,6 +679,7 @@ pub(super) fn wrap_scalar_term(term: String, shape: &M5Shape) -> M5Sym {
         M5Shape::Bool => M5Sym::Bool(term),
         M5Shape::Float64 => M5Sym::Float { term, is_f32: false },
         M5Shape::Float32 => M5Sym::Float { term, is_f32: true },
+        M5Shape::Text => M5Sym::Text(term),
         _ => M5Sym::Int {
             term,
             bits: 64,
@@ -647,6 +810,15 @@ pub(super) fn encode_m5_binop_ast(
                 BinOp::Gt => Ok(M5Sym::Bool(format!("(fp.gt {} {})", lt, rt))),
                 BinOp::Ge => Ok(M5Sym::Bool(format!("(fp.geq {} {})", lt, rt))),
                 _ => Err(format!("unsupported float binop {:?} in M5 contract", op)),
+            }
+        }
+        (M5Sym::Text(l), M5Sym::Text(r)) => {
+            b.uses_str = true;
+            match op {
+                BinOp::Eq => Ok(M5Sym::Bool(format!("(= {} {})", l, r))),
+                BinOp::Ne => Ok(M5Sym::Bool(format!("(not (= {} {}))", l, r))),
+                BinOp::Concat => Ok(M5Sym::Text(format!("(str.++ {} {})", l, r))),
+                _ => Err(format!("unsupported Text binop {:?} in M5 contract", op)),
             }
         }
         (a, c) => Err(format!(

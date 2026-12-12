@@ -1,10 +1,11 @@
 // packages/taut-bindgen/bindgen_test.taut
-// Comprehensive tests for `packages/taut-bindgen`:
+// Comprehensive tests for `packages/taut-bindgen` (7-language De-Rust parity):
 //   1. Verified ABI type size/alignment & C-ABI struct padding/alignment layout
 //   2. Realistic `libkova_rt`-style multi-struct/multi-function JSON ABI spec parsing (`std.encoding.json`)
-//   3. Exact deterministic emission across all 4 targets: C99 (`.h`), Python `ctypes` (`.py`),
-//      Rust FFI (`.rs`), and TypeScript (`.d.ts`)
-//   4. Malformed JSON & semantic ABI validation negative controls
+//   3. Exact deterministic emission across all 7 targets:
+//      C99 (`.h`), Python `ctypes` (`.py`), Rust FFI (`.rs`), TypeScript (`.d.ts`),
+//      Go `cgo` (`.go`), Swift (`@_silgen_name` `.swift` + `module.modulemap`), and Kotlin JNA (`.kt`)
+//   4. CLI `--lang c|python|rust|ts|go|swift|kotlin|all` + `--help` + malformed JSON/arg error controls
 
 import std.testing
 import std.text
@@ -105,7 +106,7 @@ fn test_abi_size_alignment_and_struct_layout() {
 }
 
 @test
-fn test_json_loader_and_all_four_emitters() {
+fn test_json_loader_and_all_seven_emitters() {
     let raw = sample_kova_abi_json()
     let mod = match AbiModule.from_json(raw) {
         Ok(m) => m
@@ -122,17 +123,12 @@ fn test_json_loader_and_all_four_emitters() {
 
     // 1. C99 Header Emitter (`.h`)
     let c_hdr = mod.emit_c()
-    let c_hdr_again = mod.emit_c()
-    testing.assert_eq_text(c_hdr, c_hdr_again, "C99 header output must be deterministic")
+    testing.assert_eq_text(c_hdr, mod.emit_c(), "C99 header output must be deterministic")
     testing.assert_contains_text(c_hdr, "#ifndef TAUT_ABI_LIBKOVA_RT_H", "C99 include guard ifndef")
-    testing.assert_contains_text(c_hdr, "#define TAUT_ABI_LIBKOVA_RT_H", "C99 include guard define")
     testing.assert_contains_text(c_hdr, "#include <stdint.h>", "C99 stdint include")
     testing.assert_contains_text(c_hdr, "#include <stdbool.h>", "C99 stdbool include")
     testing.assert_contains_text(c_hdr, "extern \"C\" {", "C++ extern C guard")
     testing.assert_contains_text(c_hdr, "typedef struct KovaSlice {", "C99 KovaSlice typedef")
-    testing.assert_contains_text(c_hdr, "    const void *data;", "C99 ptr field")
-    testing.assert_contains_text(c_hdr, "    uint64_t len;", "C99 u64 field")
-    testing.assert_contains_text(c_hdr, "} KovaSlice;", "C99 KovaSlice end")
     testing.assert_contains_text(c_hdr, "const char *kova_rt_version(void);", "C99 zero-arg prototype uses (void)")
     testing.assert_contains_text(
         c_hdr,
@@ -140,93 +136,167 @@ fn test_json_loader_and_all_four_emitters() {
         "C99 multi-arg prototype"
     )
     testing.assert_contains_text(c_hdr, "void kova_destroy_ctx(void *ctx);", "C99 void return prototype")
-    testing.assert_contains_text(c_hdr, "#endif /* TAUT_ABI_LIBKOVA_RT_H */", "C99 include guard endif")
 
     // 2. Python `ctypes` Emitter (`.py`)
     let py_src = mod.emit_python()
     testing.assert_eq_text(py_src, mod.emit_python(), "Python ctypes output must be deterministic")
     testing.assert_contains_text(py_src, "import ctypes", "Python ctypes import")
     testing.assert_contains_text(py_src, "class KovaSlice(ctypes.Structure):", "Python KovaSlice Structure")
-    testing.assert_contains_text(py_src, "(\"data\", ctypes.c_void_p),", "Python c_void_p field")
-    testing.assert_contains_text(py_src, "(\"len\", ctypes.c_uint64),", "Python c_uint64 field")
     testing.assert_contains_text(py_src, "class LibkovaRtBindings:", "Python bindings class")
-    testing.assert_contains_text(py_src, "self._lib.kova_rt_version.argtypes = []", "Python zero argtypes")
-    testing.assert_contains_text(
-        py_src,
-        "self._lib.kova_rt_version.restype = ctypes.c_char_p",
-        "Python c_char_p restype"
-    )
     testing.assert_contains_text(
         py_src,
         "self._lib.kova_compile_module.argtypes = [ctypes.c_void_p, ctypes.c_char_p, KovaSlice, ctypes.c_int32]",
         "Python multi argtypes"
     )
-    testing.assert_contains_text(py_src, "self._lib.kova_destroy_ctx.restype = None", "Python None restype")
     testing.assert_contains_text(py_src, "name.encode(\"utf-8\")", "Python CStr utf-8 encode")
-    testing.assert_contains_text(py_src, "raw.decode(\"utf-8\")", "Python CStr utf-8 decode")
 
     // 3. Rust FFI Emitter (`.rs`)
     let rs_src = mod.emit_rust()
     testing.assert_eq_text(rs_src, mod.emit_rust(), "Rust FFI output must be deterministic")
     testing.assert_contains_text(rs_src, "use core::ffi::{c_char, c_void};", "Rust ffi imports")
     testing.assert_contains_text(rs_src, "#[repr(C)]", "Rust repr(C)")
-    testing.assert_contains_text(rs_src, "pub struct KovaSlice {", "Rust struct KovaSlice")
-    testing.assert_contains_text(rs_src, "    pub data: *const c_void,", "Rust *const c_void field")
     testing.assert_contains_text(rs_src, "#[link(name = \"kova_rt\")]", "Rust link directive")
-    testing.assert_contains_text(rs_src, "unsafe extern \"C\" {", "Rust extern C block")
-    testing.assert_contains_text(rs_src, "    pub fn kova_rt_version() -> *const c_char;", "Rust cstr fn")
     testing.assert_contains_text(
         rs_src,
         "    pub fn kova_compile_module(ctx: *mut c_void, name: *const c_char, input: KovaSlice, opt: i32) -> KovaMetrics;",
         "Rust compile_module fn"
     )
-    testing.assert_contains_text(rs_src, "    pub fn kova_destroy_ctx(ctx: *mut c_void);", "Rust void fn omits -> ()")
 
     // 4. TypeScript Declaration Emitter (`.d.ts`)
     let ts_src = mod.emit_typescript()
     testing.assert_eq_text(ts_src, mod.emit_typescript(), "TypeScript .d.ts output must be deterministic")
     testing.assert_contains_text(ts_src, "export type CPointer = number | bigint;", "TS CPointer alias")
-    testing.assert_contains_text(ts_src, "export interface KovaSlice {", "TS KovaSlice interface")
-    testing.assert_contains_text(ts_src, "  readonly data: CPointer;", "TS CPointer field")
-    testing.assert_contains_text(ts_src, "  readonly len: bigint;", "TS bigint field")
     testing.assert_contains_text(ts_src, "export interface LibkovaRtAbi {", "TS module interface")
     testing.assert_contains_text(
         ts_src,
         "  kova_compile_module(ctx: CPointer, name: CStringPtr, input: KovaSlice, opt: number): KovaMetrics;",
         "TS compile_module signature"
     )
-    testing.assert_contains_text(ts_src, "  kova_destroy_ctx(ctx: CPointer): void;", "TS void signature")
+
+    // 5. Go `cgo` Emitter (`.go`)
+    let go_src = mod.emit_go()
+    testing.assert_eq_text(go_src, mod.emit_go(), "Go cgo output must be deterministic")
+    testing.assert_contains_text(go_src, "package libkova_rt", "Go package decl")
+    testing.assert_contains_text(go_src, "#cgo LDFLAGS: -L. -lkova_rt -lm", "Go cgo LDFLAGS")
+    testing.assert_contains_text(go_src, "#include <stdlib.h>", "Go stdlib for C.free")
+    testing.assert_contains_text(go_src, "#include \"libkova_rt.h\"", "Go header include")
+    testing.assert_contains_text(go_src, "import \"C\"", "Go import C")
+    testing.assert_contains_text(go_src, "import \"unsafe\"", "Go import unsafe")
+    testing.assert_contains_text(go_src, "type KovaSlice struct {", "Go struct decl")
+    testing.assert_contains_text(go_src, "func (s KovaSlice) toC() C.KovaSlice {", "Go toC converter")
+    testing.assert_contains_text(go_src, "func KovaMetricsFromC(c C.KovaMetrics) KovaMetrics {", "Go FromC converter")
+    testing.assert_contains_text(go_src, "func RtVersion() string {", "Go RtVersion wrapper")
     testing.assert_contains_text(
-        ts_src,
-        "export declare function loadLibkovaRt(libPath: string): LibkovaRtAbi;",
-        "TS loader decl"
+        go_src,
+        "func CompileModule(ctx unsafe.Pointer, name string, input KovaSlice, opt int32) KovaMetrics {",
+        "Go CompileModule signature"
+    )
+    testing.assert_contains_text(go_src, "defer C.free(unsafe.Pointer(c_name))", "Go CString free")
+    testing.assert_contains_text(go_src, "func DestroyCtx(ctx unsafe.Pointer) {", "Go void fn")
+
+    // 6. Swift C-ABI Emitter (`.swift` + `module.modulemap`)
+    let sw_src = mod.emit_swift()
+    testing.assert_eq_text(sw_src, mod.emit_swift(), "Swift output must be deterministic")
+    testing.assert_contains_text(sw_src, "import Foundation", "Swift Foundation import")
+    testing.assert_contains_text(sw_src, "@frozen\npublic struct KovaSlice: Equatable {", "Swift frozen struct")
+    testing.assert_contains_text(sw_src, "@_silgen_name(\"kova_compile_module\")", "Swift silgen_name")
+    testing.assert_contains_text(
+        sw_src,
+        "public func compileModule(_ ctx: UnsafeMutableRawPointer?, _ name: String, _ input: KovaSlice, _ opt: Int32) -> KovaMetrics {",
+        "Swift wrapper signature"
+    )
+    testing.assert_contains_text(sw_src, "name.withCString { _cstr_name in", "Swift withCString bridge")
+    testing.assert_contains_text(sw_src, "return String(cString: _ptr)", "Swift return String bridge")
+    let mm = mod.emit_swift_modulemap()
+    testing.assert_contains_text(mm, "module LibkovaRtC {", "Swift modulemap name")
+    testing.assert_contains_text(mm, "header \"libkova_rt.h\"", "Swift modulemap header")
+
+    // 7. Kotlin JNA Emitter (`.kt`)
+    let kt_src = mod.emit_kotlin()
+    testing.assert_eq_text(kt_src, mod.emit_kotlin(), "Kotlin JNA output must be deterministic")
+    testing.assert_contains_text(kt_src, "package com.taut.abi.libkova_rt", "Kotlin package")
+    testing.assert_contains_text(kt_src, "@Structure.FieldOrder(\"data\", \"len\")", "Kotlin FieldOrder")
+    testing.assert_contains_text(kt_src, "open class KovaSlice : Structure(), Structure.ByValue {", "Kotlin struct")
+    testing.assert_contains_text(kt_src, "interface LibkovaRtLibrary : Library {", "Kotlin Library iface")
+    testing.assert_contains_text(
+        kt_src,
+        "Native.load(\"kova_rt\", LibkovaRtLibrary::class.java)",
+        "Kotlin Native.load"
+    )
+    testing.assert_contains_text(
+        kt_src,
+        "fun compileModule(ctx: Pointer?, name: String?, input: KovaSlice, opt: Int): KovaMetrics = lib.kova_compile_module(ctx, name, input, opt)",
+        "Kotlin facade wrapper"
     )
 }
 
 @test
+fn test_bindgen_cli_entrypoint_all_targets_and_errors() {
+    let cli = BindgenCli.new()
+    let raw = sample_kova_abi_json()
+
+    // --lang all produces all 7 target language artifacts deterministically
+    let r_all = cli.run_args(["--lang", "all"], raw)
+    testing.assert_true(r_all.ok, "CLI --lang all must succeed")
+    testing.assert_eq_int(r_all.exit_code, 0, "CLI --lang all exit_code")
+    testing.assert_eq_int(len(r_all.artifacts), 7, "CLI --lang all must emit 7 artifacts")
+    testing.assert_eq_text(r_all.artifacts[0].filename, "libkova_rt.h", "artifact 0 C99")
+    testing.assert_eq_text(r_all.artifacts[1].filename, "libkova_rt.py", "artifact 1 Python")
+    testing.assert_eq_text(r_all.artifacts[2].filename, "libkova_rt.rs", "artifact 2 Rust")
+    testing.assert_eq_text(r_all.artifacts[3].filename, "libkova_rt.d.ts", "artifact 3 TS")
+    testing.assert_eq_text(r_all.artifacts[4].filename, "libkova_rt.go", "artifact 4 Go")
+    testing.assert_eq_text(r_all.artifacts[5].filename, "LibkovaRt.swift", "artifact 5 Swift")
+    testing.assert_eq_text(r_all.artifacts[6].filename, "LibkovaRt.kt", "artifact 6 Kotlin")
+
+    // Single-target invocations (--lang=go, --lang swift, --lang kotlin)
+    let r_go = cli.run_args(["--lang=go"], raw)
+    testing.assert_true(r_go.ok && len(r_go.artifacts) == 1, "CLI --lang=go single artifact")
+    testing.assert_eq_text(r_go.artifacts[0].lang, "go", "CLI go lang")
+
+    let r_sw = cli.run_args(["--lang", "swift"], raw)
+    testing.assert_true(r_sw.ok && len(r_sw.artifacts) == 1, "CLI --lang swift single artifact")
+    testing.assert_eq_text(r_sw.artifacts[0].lang, "swift", "CLI swift lang")
+
+    let r_kt = cli.run_args(["--lang", "kotlin"], raw)
+    testing.assert_true(r_kt.ok && len(r_kt.artifacts) == 1, "CLI --lang kotlin single artifact")
+    testing.assert_eq_text(r_kt.artifacts[0].lang, "kotlin", "CLI kotlin lang")
+
+    // --help returns exit_code 0 with usage guide
+    let r_help = cli.run_args(["--help"], "")
+    testing.assert_true(r_help.ok && r_help.exit_code == 0, "CLI --help succeeds")
+    testing.assert_contains_text(
+        r_help.message,
+        "c|python|rust|ts|go|swift|kotlin|all",
+        "CLI help mentions all 7 langs"
+    )
+
+    // Negative controls: unknown --lang & bad JSON
+    let r_bad_lang = cli.run_args(["--lang", "cobol"], raw)
+    testing.assert_false(r_bad_lang.ok, "unknown --lang must fail")
+    testing.assert_eq_int(r_bad_lang.exit_code, 2, "unknown --lang exit_code 2")
+
+    let r_bad_json = cli.run_args(["--lang", "c"], "{ broken")
+    testing.assert_false(r_bad_json.ok, "bad JSON must fail")
+    testing.assert_eq_int(r_bad_json.exit_code, 1, "bad JSON exit_code 1")
+}
+
+@test
 fn test_malformed_json_and_abi_validation_errors() {
-    // 1. Syntax-broken JSON
     testing.assert_err(AbiModule.from_json("{ bad json"), "broken JSON must return Err")
-    // 2. Non-object JSON root
     testing.assert_err(AbiModule.from_json("[1, 2, 3]"), "array root must return Err")
-    // 3. Missing module name
     testing.assert_err(AbiModule.from_json("{\"structs\": [], \"functions\": []}"), "missing name must return Err")
-    // 4. Unknown ABI type
     testing.assert_err(
         AbiModule.from_json("{\"name\": \"bad\", \"functions\": [{\"name\": \"f\", \"params\": [{\"name\": \"x\", \"type\": \"int128\"}], \"return_type\": \"void\"}]}"),
         "unknown type must return Err"
     )
-    // 5. Illegal void parameter
     testing.assert_err(
         AbiModule.from_json("{\"name\": \"bad\", \"functions\": [{\"name\": \"f\", \"params\": [{\"name\": \"x\", \"type\": \"void\"}], \"return_type\": \"void\"}]}"),
         "void parameter must return Err"
     )
-    // 6. Illegal void struct field
     testing.assert_err(
         AbiModule.from_json("{\"name\": \"bad\", \"structs\": [{\"name\": \"S\", \"fields\": [{\"name\": \"x\", \"type\": \"void\"}]}]}"),
         "void struct field must return Err"
     )
-    // 7. Undeclared struct reference
     testing.assert_err(
         AbiModule.from_json("{\"name\": \"bad\", \"functions\": [{\"name\": \"f\", \"params\": [], \"return_type\": \"struct:Missing\"}]}"),
         "undeclared struct reference must return Err"

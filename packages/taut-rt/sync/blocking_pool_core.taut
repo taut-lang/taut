@@ -92,7 +92,7 @@ pub fn rt_blocking_worker_loop(unused_arg Int) Int {
         s_wr(req + BR_OFF_WAKER, 0)
         unsafe { taut_os_mu_unlock(rmu) }
         if to_wake != 0 {
-            unsafe { taut_sched_wake_async_task_abi(to_wake) }
+            rt_sched_wake_async_task_abi(to_wake)
         }
     }
     0
@@ -168,7 +168,7 @@ pub fn rt_sched_blocking_take(req_ptr Int) Int {
 @ffi.export("taut_sched_blocking_park_abi")
 pub fn rt_sched_blocking_park_abi(req_ptr Int, task_ptr Int) {
     if req_ptr == 0 {
-        unsafe { taut_sched_wake_async_task_abi(task_ptr) }
+        rt_sched_wake_async_task_abi(task_ptr)
         return
     }
     let rmu = s_rd(req_ptr + BR_OFF_MU)
@@ -181,7 +181,7 @@ pub fn rt_sched_blocking_park_abi(req_ptr Int, task_ptr Int) {
     }
     unsafe { taut_os_mu_unlock(rmu) }
     if already_done {
-        unsafe { taut_sched_wake_async_task_abi(task_ptr) }
+        rt_sched_wake_async_task_abi(task_ptr)
     }
 }
 

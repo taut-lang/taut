@@ -1141,3 +1141,89 @@ pub pure fn scale2(x Int) Int
         );
         let _ = std::fs::remove_dir_all(&cache_dir);
     }
+
+    #[test]
+    fn wave6a_cli_summary_fast_cache_and_parallel_full_hash_determinism() {
+        let mut src = String::from("pub record Boxed { v Int }\n");
+        for i in 0..140 {
+            src.push_str(&format!(
+                "pub pure fn fn_{i}(xs List[Int]) Int requires len(xs) >= 1 && xs[0] >= 0 && xs[0] <= 100 ensures result >= {i} {{ xs[0] + {i} }}\n"
+            ));
+        }
+        let prog = parse(&src).unwrap();
+        let h1 = program_full_hash(&prog);
+        let h2 = program_full_hash(&prog);
+        assert_eq!(h1, h2, "parallel fixed-chunk program_full_hash must be deterministic");
+
+        let mut src_edited = src.clone();
+        src_edited.push_str("pub pure fn extra_fn(x Int) Int { x }\n");
+        let prog_edited = parse(&src_edited).unwrap();
+        assert_ne!(
+            h1,
+            program_full_hash(&prog_edited),
+            "program_full_hash must change on AST edits"
+        );
+
+        let cache_dir = std::env::temp_dir().join(format!(
+            "taut_wave6a_summary_cache_{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&cache_dir);
+
+        // 1. Cold summary check -> MISS, populates BOTH full cache and compact summary sidecar.
+        let (rep_miss, hit1) = check_program_summary_cached_on_disk(&prog, &cache_dir);
+        assert!(!hit1, "first summary check should miss");
+        assert!(rep_miss.ok, "program should verify cleanly: {:?}", rep_miss.diagnostics);
+
+        let full_dir = cache_dir.join(format!("verify_{}", VERIFY_CACHE_VERSION));
+        let summary_dir = cache_dir.join(format!(
+            "verify_cli_summary_{}_{}",
+            CLI_SUMMARY_CACHE_VERSION, VERIFY_CACHE_VERSION
+        ));
+        let full_bytes: u64 = std::fs::read_dir(&full_dir)
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .filter(|e| e.path().extension().and_then(|s| s.to_str()) == Some("json"))
+            .map(|e| e.metadata().unwrap().len())
+            .sum();
+        let summary_bytes: u64 = std::fs::read_dir(&summary_dir)
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .filter(|e| e.path().extension().and_then(|s| s.to_str()) == Some("json"))
+            .map(|e| e.metadata().unwrap().len())
+            .sum();
+        assert!(
+            full_bytes > 0 && summary_bytes > 0 && summary_bytes < full_bytes,
+            "summary sidecar ({} bytes) must be strictly smaller than full verify cache ({} bytes)",
+            summary_bytes,
+            full_bytes
+        );
+
+        // 2. Warm summary check -> HIT from compact sidecar with exact proof & summary parity.
+        let (rep_sum_hit, hit2) = check_program_summary_cached_on_disk(&prog, &cache_dir);
+        assert!(hit2, "second summary check must hit sidecar");
+        assert!(rep_sum_hit.ok);
+        assert_eq!(rep_sum_hit.proofs.len(), rep_miss.proofs.len());
+        assert_eq!(rep_sum_hit.summary.total_proofs, rep_miss.summary.total_proofs);
+        assert_eq!(rep_sum_hit.summary.l0_fast_proofs, rep_miss.summary.l0_fast_proofs);
+        assert_eq!(rep_sum_hit.summary.l1_smt_proofs, rep_miss.summary.l1_smt_proofs);
+        assert_eq!(rep_sum_hit.summary.bounds_checks_elided, rep_miss.summary.bounds_checks_elided);
+
+        // 3. Full codegen check -> HIT with full `mir.hir` & `proved_safe_indices` hydrated cleanly.
+        let (rep_full_hit, hit3) = check_program_cached_on_disk_with_opts(&prog, &cache_dir, false);
+        assert!(hit3, "full disk check must hit");
+        assert_eq!(
+            rep_full_hit.proved_safe_indices,
+            rep_miss.proved_safe_indices
+        );
+        assert_eq!(
+            rep_full_hit.mir.proved_safe_indices,
+            rep_miss.mir.proved_safe_indices
+        );
+        assert_eq!(
+            rep_full_hit.mir.hir.index_ops.len(),
+            rep_miss.mir.hir.index_ops.len()
+        );
+
+        let _ = std::fs::remove_dir_all(&cache_dir);
+    }

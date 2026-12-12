@@ -259,7 +259,7 @@ impl CheckerCtx {
             let allow_parallel = !recording
                 && !force_serial
                 && std::env::var_os("TAUT_SERIAL_VERIFY").is_none()
-                && (misses.len() >= 4 || (has_split_impl && work_units.len() >= 3));
+                && (misses.len() >= 2 || (has_split_impl && work_units.len() >= 2));
 
             if allow_parallel {
                 work_units.sort_by(|a, b| {
@@ -380,6 +380,7 @@ impl CheckerCtx {
                                 .expect("spawn verifier worker");
                         }
                     });
+                    let mut to_persist: Vec<(&str, &Item, usize)> = Vec::new();
                     for (mi, (orig_idx, key_opt, item)) in misses.iter().enumerate() {
                         let mut merged: Option<ItemCheckDelta> = None;
                         for slot in &out_slots[mi] {
@@ -392,19 +393,55 @@ impl CheckerCtx {
                             }
                         }
                         if let Some(delta) = merged {
-                            if let Some(k) = key_opt {
-                                crate::db::store_fn_delta_cached_for_item_with_opts(
-                                    k,
-                                    item,
-                                    program,
-                                    &delta,
-                                    self.retain_fn_mem_cache,
-                                );
+                            if let Some(k) = key_opt
+                                && delta.diagnostics.is_empty()
+                            {
+                                to_persist.push((k.as_str(), *item, *orig_idx));
                             }
                             results[*orig_idx] = Some((None, delta));
                         }
                     }
                     drop(out_slots);
+                    if !to_persist.is_empty() {
+                        if to_persist.len() >= 16 && n_threads > 1 {
+                            let retain_mem = self.retain_fn_mem_cache;
+                            let next_p = std::sync::atomic::AtomicUsize::new(0);
+                            let persist_ref = &to_persist;
+                            let res_ref = &results;
+                            std::thread::scope(|s| {
+                                for _ in 0..n_threads.min(persist_ref.len()) {
+                                    let np = &next_p;
+                                    s.spawn(move || loop {
+                                        let pi = np.fetch_add(
+                                            1,
+                                            std::sync::atomic::Ordering::Relaxed,
+                                        );
+                                        if pi >= persist_ref.len() {
+                                            break;
+                                        }
+                                        let (k, item, orig_idx) = persist_ref[pi];
+                                        if let Some((_, delta)) = &res_ref[orig_idx] {
+                                            crate::db::store_fn_delta_cached_for_item_with_opts(
+                                                k, item, program, delta, retain_mem,
+                                            );
+                                        }
+                                    });
+                                }
+                            });
+                        } else {
+                            for (k, item, orig_idx) in to_persist {
+                                if let Some((_, delta)) = &results[orig_idx] {
+                                    crate::db::store_fn_delta_cached_for_item_with_opts(
+                                        k,
+                                        item,
+                                        program,
+                                        delta,
+                                        self.retain_fn_mem_cache,
+                                    );
+                                }
+                            }
+                        }
+                    }
                     commit_results(self, results, items);
                     return;
                 }

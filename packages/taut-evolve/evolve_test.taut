@@ -5,6 +5,7 @@
 //   3. Rolling-upgrade protocol state machine replay (safe rollout, canary rollback, rejecting invalid transitions)
 
 import std.testing
+import std.encoding.json
 
 @test
 fn test_schema_reflexivity_and_compatible_upgrades() {
@@ -236,4 +237,147 @@ fn test_rolling_upgrade_state_machine_positive_and_negative() {
     testing.assert_true(witness_committed_v2_reached(r6), "committed V2 serving wire_v2")
     let r7 = match r6.step(DeliverV2ToN2) { Ok(st) => st Err(_) => { assert false; s0 } }
     testing.assert_true(inv_no_unreadable_wire_packet(r7) && inv_no_split_brain_epoch(r7), "steady V2 RPC safe")
+}
+
+@test
+fn test_multi_version_chain_sql_plan_ledger_and_json_reports() {
+    // Build a 3-version schema chain: v1 -> v2 -> v3
+    let v1 = SchemaVersion.new("Account", 1)
+    .with_field(FieldDef.required_field(1, "id", FTInt32))
+    .with_field(FieldDef.required_field(2, "balance_cents", FTUInt32))
+
+    let v2 = SchemaVersion.new("Account", 2)
+    .with_field(FieldDef.required_field(1, "id", FTInt64))
+    .with_field(FieldDef.required_field(2, "balance_cents", FTUInt64))
+    .with_field(FieldDef.optional_field(3, "tier", FTInt32))
+
+    let v3 = SchemaVersion.new("Account", 3)
+    .with_field(FieldDef.required_field(1, "id", FTInt64))
+    .with_field(FieldDef.required_field(2, "balance_cents", FTUInt64))
+    .with_field(FieldDef.optional_field(3, "tier", FTInt32))
+    .with_field(FieldDef.required_with_default(4, "region_code", FTInt32))
+
+    let chain = MigrationChain.new("Account", Backward)
+    .with_version(v1)
+    .with_version(v2)
+    .with_version(v3)
+
+    let audit = chain.audit()
+    testing.assert_true(audit.safe_to_release, "v1->v2->v3 backward chain must be safe")
+    testing.assert_eq_int(audit.version_count, 3, "chain version count")
+    testing.assert_eq_int(audit.hop_count, 2, "chain hop count")
+    testing.assert_eq_int(audit.total_violations, 0, "chain violation count")
+    testing.assert_true(audit.end_to_end.is_compatible(), "v1->v3 direct end-to-end compat")
+
+    // Machine-readable JSON audit report must parse back cleanly via std.encoding.json!
+    let audit_json = audit.to_json_string()
+    match json.JsonValue.parse(audit_json) {
+        Ok(jv) => {
+            testing.assert_some_eq(jv.get_str("entity"), "Account", "JSON entity")
+            testing.assert_some_eq(jv.get_bool("safe_to_release"), true, "JSON safe_to_release")
+            testing.assert_some_eq(jv.get_int("hop_count"), 2, "JSON hop_count")
+        }
+        Err(_) => { assert false }
+    }
+
+    // 3-phase Expand-Backfill-Contract SQL migration plan for the multi-hop chain
+    let plan = MigrationPlan.from_chain(chain)
+    testing.assert_true(plan.safe_to_release, "chain plan must be safe")
+    testing.assert_true(plan.expand_ops >= 4, "expand ops count")
+    testing.assert_true(plan.backfill_ops >= 2, "backfill ops count")
+    testing.assert_contains_text(plan.sql_script, "BEGIN TRANSACTION;", "SQL begin")
+    testing.assert_contains_text(plan.sql_script, "ADD COLUMN \"tier\" INTEGER;", "SQL expand tier")
+    testing.assert_contains_text(plan.sql_script, "ADD COLUMN \"region_code\" INTEGER;", "SQL expand region_code")
+    testing.assert_contains_text(plan.sql_script, "_evolution_archive", "SQL archive table")
+    testing.assert_contains_text(plan.sql_script, "COMMIT;", "SQL commit")
+
+    // Tamper-evident SHA-256 hash-chained EvolutionLedger (positive + negative tamper control)
+    let led0 = EvolutionLedger.new()
+    let led1 = led0.append("Account", v1.check_compat(v2, Backward))
+    let led2 = led1.append("Account", v2.check_compat(v3, Backward))
+    testing.assert_true(led2.verify_integrity(), "untampered ledger must verify")
+    testing.assert_eq_int(len(led2.entries), 2, "ledger length")
+    testing.assert_eq_text(led2.entries[0].prev_entry_sha256, "genesis", "genesis prev hash")
+    testing.assert_eq_text(led2.entries[1].prev_entry_sha256, led2.entries[0].entry_sha256, "hash chain link")
+    let led_json = led2.to_json_string()
+    testing.assert_contains_text(led_json, "\"integrity_ok\":true", "ledger JSON integrity_ok")
+
+    // Negative control: tampering safe_to_release in a ledger entry MUST fail verify_integrity!
+    let bad_entry = EvolutionLockEntry { ..led2.entries[1], safe_to_release = false }
+    let tampered = EvolutionLedger { entries = [led2.entries[0], bad_entry] }
+    testing.assert_false(tampered.verify_integrity(), "tampered ledger must fail integrity check")
+
+    // Negative control: breaking middle hop (narrowing Int64->Int32) fails chain audit!
+    let v3_bad = SchemaVersion.new("Account", 3)
+    .with_field(FieldDef.required_field(1, "id", FTInt32))
+    .with_field(FieldDef.required_field(2, "balance_cents", FTUInt64))
+    let bad_chain = MigrationChain.new("Account", Backward)
+    .with_version(v1)
+    .with_version(v2)
+    .with_version(v3_bad)
+    let bad_audit = bad_chain.audit()
+    testing.assert_false(bad_audit.safe_to_release, "narrowing hop must fail chain audit")
+    testing.assert_true(bad_audit.total_violations >= 1, "narrowing chain violation count >= 1")
+}
+
+@test
+fn test_evolve_cli_and_dual_write_backfill_protocol() {
+    let v1 = SchemaVersion.new("Order", 1)
+    .with_field(FieldDef.required_field(1, "id", FTInt64))
+    let v2 = SchemaVersion.new("Order", 2)
+    .with_field(FieldDef.required_field(1, "id", FTInt64))
+    .with_field(FieldDef.optional_field(2, "coupon", FTText))
+    let v3 = SchemaVersion.new("Order", 3)
+    .with_field(FieldDef.required_field(1, "id", FTInt64))
+    .with_field(FieldDef.optional_field(2, "coupon", FTText))
+    .with_field(FieldDef.required_with_default(3, "currency", FTText))
+
+    let chain = MigrationChain.new("Order", Full)
+    .with_version(v1)
+    .with_version(v2)
+    .with_version(v3)
+    let cli = EvolveCli.new()
+
+    // 1. `check --mode full --json`
+    let r_chk = cli.run_args(["check", "--mode", "full", "--json"], chain)
+    testing.assert_true(r_chk.ok && r_chk.exit_code == 0, "CLI check full succeeds")
+    testing.assert_contains_text(r_chk.json_output, "\"safe_to_release\":true", "CLI check JSON")
+
+    // 2. `diff --json`
+    let r_diff = cli.run_args(["diff", "--json"], chain)
+    testing.assert_true(r_diff.ok && r_diff.exit_code == 0, "CLI diff succeeds")
+    testing.assert_contains_text(r_diff.json_output, "\"change_count\":2", "CLI diff detects 2 added fields")
+
+    // 3. `plan --mode full`
+    let r_plan = cli.run_args(["plan", "--mode", "full"], chain)
+    testing.assert_true(r_plan.ok && r_plan.exit_code == 0, "CLI plan succeeds")
+    testing.assert_contains_text(r_plan.text_output, "ADD COLUMN \"coupon\" TEXT;", "CLI plan SQL coupon")
+    testing.assert_contains_text(r_plan.text_output, "ADD COLUMN \"currency\" TEXT;", "CLI plan SQL currency")
+
+    // 4. `verify-upgrade --json`
+    let r_upg = cli.run_args(["verify-upgrade", "--json"], chain)
+    testing.assert_true(r_upg.ok && r_upg.exit_code == 0, "CLI verify-upgrade succeeds")
+    testing.assert_contains_text(r_upg.json_output, "\"all_passed\":true", "CLI verify-upgrade JSON")
+    testing.assert_contains_text(r_upg.json_output, "\"model_check_suite_cases\":8", "CLI verify-upgrade 8 cases")
+
+    // 5. Negative controls: unknown subcommand & unknown --mode
+    let r_bad_cmd = cli.run_args(["explode"], chain)
+    testing.assert_false(r_bad_cmd.ok, "unknown subcommand fails")
+    testing.assert_eq_int(r_bad_cmd.exit_code, 2, "unknown subcommand exit code 2")
+
+    let r_bad_mode = cli.run_args(["check", "--mode", "sideways"], chain)
+    testing.assert_false(r_bad_mode.ok, "unknown mode fails")
+    testing.assert_eq_int(r_bad_mode.exit_code, 2, "unknown mode exit code 2")
+
+    // 6. Dual-write backfill negative control: cannot enable canary V2 read or contract before backfill!
+    let bf0 = BackfillUpgradeState.initial()
+    let bf1 = match bf0.step(BfExpandDualWrite) { Ok(s) => s Err(_) => { assert false; bf0 } }
+    match bf1.step(BfEnableCanaryReadV2) {
+        Ok(_) => { assert false }
+        Err(_) => {}
+    }
+    match bf1.step(BfContractDropV1) {
+        Ok(_) => { assert false }
+        Err(_) => {}
+    }
 }

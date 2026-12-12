@@ -31,9 +31,9 @@ pub fn rt_condvar_wait(handle Int, mutex_obj Int) Int {
     if handle == 0 || mutex_obj == 0 { return 0 }
     let mu = s_rd(mutex_obj + SYNC_OFF_FIELDS)
     unsafe {
-        taut_sched_enter_blocking()
+        rt_sched_enter_blocking()
         taut_os_cv_wait(handle, mu)
-        taut_sched_exit_blocking()
+        rt_sched_exit_blocking()
     }
     0
 }
@@ -43,9 +43,9 @@ pub fn rt_condvar_wait(handle Int, mutex_obj Int) Int {
 pub fn rt_condvar_wait_timeout_ns(handle Int, mutex_obj Int, timeout_ns Int) Int {
     if handle == 0 || mutex_obj == 0 { return 0 }
     let mu = s_rd(mutex_obj + SYNC_OFF_FIELDS)
-    unsafe { taut_sched_enter_blocking() }
+    unsafe { rt_sched_enter_blocking() }
     let timed_out = unsafe { taut_os_cv_timedwait_ns(handle, mu, timeout_ns) }
-    unsafe { taut_sched_exit_blocking() }
+    unsafe { rt_sched_exit_blocking() }
     if timed_out != 0 { 0 } else { 1 }
 }
 
@@ -176,7 +176,7 @@ fn rt_atomic_wait_common(addr Int, is64 Bool, expected Int, timeout_ns Int) Int 
     }
     s_wr(b + FB_OFF_TAIL, w)
 
-    unsafe { taut_sched_enter_blocking() }
+    unsafe { rt_sched_enter_blocking() }
     if timeout_ns < 0 {
         while s_rd(w + FW_OFF_WOKEN) == 0 {
             unsafe { taut_os_cv_wait(cv, mu) }
@@ -197,7 +197,7 @@ fn rt_atomic_wait_common(addr Int, is64 Bool, expected Int, timeout_ns Int) Int 
             }
         }
     }
-    unsafe { taut_sched_exit_blocking() }
+    unsafe { rt_sched_exit_blocking() }
 
     let woken = s_rd(w + FW_OFF_WOKEN)
     if woken == 0 {

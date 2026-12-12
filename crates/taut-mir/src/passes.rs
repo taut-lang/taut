@@ -1413,4 +1413,74 @@ pub fn freeze_roundtrip() Int {
         let res_freeze = eval_mir_fn(&mir, "freeze_roundtrip", &[]).expect("eval freeze_roundtrip");
         assert_eq!(res_freeze, MirValue::Int(43));
     }
+
+    #[test]
+    fn wave6a_bitfield_quantifier_and_all_7_simd_kinds_mir_lower_and_eval() {
+        let src = r#"
+pub record CtrlFlags {
+    mode    UInt8 : 4
+    level   UInt8 : 3
+    enabled Bool  : 1
+}
+
+pub pure fn bitfield_roundtrip(m Int) Int {
+    var f = CtrlFlags { mode = m as UInt8, level = 5 as UInt8, enabled = true }
+    let a = if f.enabled { (f.mode as Int) * 10 + (f.level as Int) } else { 0 }
+    f.mode = 9 as UInt8
+    f.enabled = false
+    let b = if f.enabled { 1000 } else { f.mode as Int }
+    a * 100 + b
+}
+
+pub pure fn quant_eval_test() Int {
+    let xs = [2, 4, 6, 8]
+    let all_pos = forall i in 0..len(xs): xs[i] > 0
+    let all_gt5 = forall i in 0..len(xs): xs[i] > 5
+    let has_six = exists i in 0..len(xs): xs[i] == 6
+    let has_nine = exists i in 0..len(xs): xs[i] == 9
+    (if all_pos { 1000 } else { 0 })
+        + (if !all_gt5 { 100 } else { 0 })
+        + (if has_six { 10 } else { 0 })
+        + (if !has_nine { 1 } else { 0 })
+}
+
+pub fn simd_all_7(
+    a16 Float16x8,
+    a32 Float32x4, b32 Float32x4,
+    a32x8 Float32x8, b32x8 Float32x8,
+    a64 Float64x4, b64 Float64x4,
+    ai32 Int32x4, bi32 Int32x4,
+    ai64 Int64x4, bi64 Int64x4,
+    au8 UInt8x16, bu8 UInt8x16,
+) Float32x4 {
+    let _v16 = a16
+    let v32 = a32 + b32
+    let _v32x8 = a32x8 + b32x8
+    let _v64 = a64 + b64
+    let _vi32 = ai32 + bi32
+    let _vi64 = ai64 + bi64
+    let _vu8 = au8 + bu8
+    v32
+}
+"#;
+        let prog = taut_syntax::parse(src).unwrap();
+        let mir = lower_program_to_ssa_mir(&prog, &MirProofHints::default());
+        verify_mir_program(&mir).expect("Wave 6A MIR must pass static verifier");
+        let txt = format_mir(&mir);
+        for fname in ["bitfield_roundtrip", "quant_eval_test", "simd_all_7"] {
+            let f = mir.functions.iter().find(|f| f.name == fname).unwrap();
+            assert!(
+                !has_unsupported_inst(f),
+                "{} must lower cleanly with zero MirInst::Unsupported:\n{}",
+                fname,
+                txt
+            );
+        }
+        let bf_res = eval_mir_fn(&mir, "bitfield_roundtrip", &[MirValue::Int(3)])
+            .expect("eval bitfield_roundtrip");
+        assert_eq!(bf_res, MirValue::Int(35 * 100 + 9));
+
+        let q_res = eval_mir_fn(&mir, "quant_eval_test", &[]).expect("eval quant_eval_test");
+        assert_eq!(q_res, MirValue::Int(1111));
+    }
 }

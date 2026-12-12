@@ -8,6 +8,7 @@
 //   - 0 external dependencies, 0 Perceus RC leaks (`live=0`), works on Linux/macOS/Wasm32!
 
 import std.core as types
+import std.mem
 import std.text
 import std.encoding.compress
 import std.ai.bpe
@@ -33,7 +34,26 @@ pure fn ni_clamp01(x Float) Float {
     if x < 0.0 { 0.0 } else if x > 1.0 { 1.0 } else { x }
 }
 
-pure fn ni_to_u8(x Float) Int {
+/// Verified RGB24 frame descriptor enforcing exact 3-channel layout and minimum byte footprint.
+pub record PngFrameSpec {
+    width    ImageDim
+    height   ImageDim
+    channels Int
+    where channels == 3 && width * height * channels >= 12288
+}
+
+/// Computes exact RFC 2083 raw scanline byte size (`height * (1 + width * 3)`), statically proved positive.
+pub pure fn png_raw_scanline_bytes(width ImageDim, height ImageDim) types.Positive
+    requires 64 <= width && width <= 512
+    requires 64 <= height && height <= 512
+    ensures result == height * (1 + width * 3) && result >= 12352
+{
+    height * (1 + width * 3)
+}
+
+pure fn ni_to_u8(x Float) types.ByteVal
+    ensures 0 <= result && result <= 255
+{
     let v = ((ni_clamp01(x) * 255.0 + 0.5) as Int)
     if v < 0 { 0 } else if v > 255 { 255 } else { v }
 }
@@ -46,7 +66,11 @@ pub pure fn prompt_hash_u32(prompt Text) Int {
 // 2. Pure-Taut RFC 2083 PNG Encoder (reuses canonical `std.encoding.compress`)
 // =========================================================================
 
-pure fn push_png_chunk(inout out Bytes, ctype Text, payload Bytes) {
+/// Appends an RFC 2083 PNG chunk + IEEE 802.3 CRC-32 strictly in place (`@mem.no_cow`).
+@mem.no_cow
+pure fn push_png_chunk(inout out Bytes, ctype Text, payload Bytes)
+    requires len(ctype) >= 4
+{
     let plen = payload.len()
     out.push_u32_be(plen)
     let type_start = out.len()
@@ -58,7 +82,7 @@ pure fn push_png_chunk(inout out Bytes, ctype Text, payload Bytes) {
 /// Encodes an RGB24 buffer (`width * height * 3` bytes) into a standards-compliant RFC 2083 PNG!
 pub pure fn encode_rgb_png(width ImageDim, height ImageDim, rgb Bytes) Bytes {
     let row_bytes = width * 3
-    let raw_len = height * (1 + row_bytes)
+    let raw_len = png_raw_scanline_bytes(width, height)
     let rgb_len = rgb.len()
     var raw = Bytes.new(raw_len)
     var y = 0
@@ -125,9 +149,12 @@ pure fn intersect_sphere(
 pub pure fn render_prompt_pbr_png(prompt Text, width ImageDim, height ImageDim) Bytes {
     let h = prompt_hash_u32(prompt)
     // Prompt-semantic palette steering (sunset/cyber/ocean/forest/emerald/gold/aurora)
-    let is_warm = prompt.contains("sunset") || prompt.contains("fire") || prompt.contains("gold") || prompt.contains("mars") || prompt.contains("cat") || prompt.contains("夕阳")
-    let is_cyber = prompt.contains("cyber") || prompt.contains("neon") || prompt.contains("futur") || prompt.contains("robot") || prompt.contains("赛博")
-    let is_nature = prompt.contains("forest") || prompt.contains("mountain") || prompt.contains("green") || prompt.contains("森林")
+    let is_warm = prompt.contains("sunset") || prompt.contains("fire") || prompt.contains("gold")
+        || prompt.contains("mars") || prompt.contains("cat") || prompt.contains("夕阳")
+    let is_cyber = prompt.contains("cyber") || prompt.contains("neon") || prompt.contains("futur")
+        || prompt.contains("robot") || prompt.contains("赛博")
+    let is_nature = prompt.contains("forest") || prompt.contains("mountain") || prompt.contains("green")
+        || prompt.contains("森林")
 
     let sky_r = if is_warm { 0.92 } else if is_cyber { 0.08 } else if is_nature { 0.34 } else { 0.14 + ((h % 30) as Float) * 0.01 }
     let sky_g = if is_warm { 0.48 } else if is_cyber { 0.07 } else if is_nature { 0.72 } else { 0.42 + (((h / 7) % 30) as Float) * 0.01 }
@@ -192,11 +219,20 @@ pub pure fn render_prompt_pbr_png(prompt Text, width ImageDim, height ImageDim) 
                 }
             }
             let t1 = intersect_sphere(ox, oy, oz, dx, dy, dz, s1x, s1y, s1z, 0.72)
-            if t1 > 0.0 && t1 < best_t { best_t = t1; hit_id = 2 }
+            if t1 > 0.0 && t1 < best_t {
+                best_t = t1
+                hit_id = 2
+            }
             let t2 = intersect_sphere(ox, oy, oz, dx, dy, dz, s2x, s2y, s2z, 0.50)
-            if t2 > 0.0 && t2 < best_t { best_t = t2; hit_id = 3 }
+            if t2 > 0.0 && t2 < best_t {
+                best_t = t2
+                hit_id = 3
+            }
             let t3 = intersect_sphere(ox, oy, oz, dx, dy, dz, s3x, s3y, s3z, 0.42)
-            if t3 > 0.0 && t3 < best_t { best_t = t3; hit_id = 4 }
+            if t3 > 0.0 && t3 < best_t {
+                best_t = t3
+                hit_id = 4
+            }
 
             var cr = 0.0
             var cg = 0.0

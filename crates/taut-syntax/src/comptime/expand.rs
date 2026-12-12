@@ -243,73 +243,98 @@ pub fn expand_comptime_and_macros(program: &mut Program) -> Result<(), String> {
     // `comptime if` inside function bodies (so `comptime if type_name[T]() == "Float16"` folds!).
     expand_gpu_specializations(program)?;
 
-    // Pass 2: expand expressions/statements/predicates inside all items.
-    // Scope `ctx` so the cloned AST tables are dropped BEFORE Pass 3 and record/const-pattern passes,
-    // and pre-evaluate constant values for `resolve_const_patterns` using the same context (zero
-    // duplicate `ComptimeContext::from_program` clone).
-    let const_vals: BTreeMap<String, ResolvedConstPat> = {
-        let mut ctx = ComptimeContext::from_program(program);
-        for item in &mut program.items {
-            expand_item(&ctx, item)?;
-        }
-        if let Ok(mut guard) = ctx.expansion_prov.lock() {
-            prov_out.extend(std::mem::take(&mut guard.1));
-        }
-        // Refresh `ctx.consts` with post-Pass-2 expanded constant expressions before evaluating patterns.
-        ctx.consts.clear();
-        for item in &program.items {
-            if let Item::Const(c) = item
-                && !c.is_mutable_static()
-            {
-                ctx.consts.insert(c.name.clone(), c.value.clone());
-            }
-        }
-        let mut evaluated = BTreeMap::new();
-        if !ctx.consts.is_empty() || program_has_const_range(program) {
-            for (cname, cexpr) in &ctx.consts {
-                let mut eval = Evaluator::new(&ctx);
-                if let Ok(val) = eval.eval_expr(cexpr) {
-                    match val {
-                        CtVal::Int(n) => {
-                            evaluated.insert(cname.clone(), ResolvedConstPat::Int(n));
-                        }
-                        CtVal::Bool(b) => {
-                            evaluated.insert(cname.clone(), ResolvedConstPat::Bool(b));
-                        }
-                        CtVal::Text(s) => {
-                            evaluated.insert(cname.clone(), ResolvedConstPat::Str(s));
-                        }
-                        _ => {}
-                    }
-                }
-            }
-        }
-        evaluated
-    };
-
-    // Pass 3: run user/stdlib `@comptime.check` static verifier hooks and collect
-    // structured diagnostics (`compile_error_at`) + named artifacts (`comptime_emit_artifact`).
+    // Pass 2 + Pass 3: expand expressions/statements/predicates inside items that actually contain
+    // comptime/macro/reflection constructs (avoiding full-AST var_types clones on plain items),
+    // evaluate const patterns, and reuse `ctx` directly for Pass 3 `@comptime.check` whenever Pass 2
+    // did not mutate any item (eliminating a duplicate full-program `ComptimeContext` clone!).
     let has_comptime_checks = program.items.iter().any(|i| {
         matches!(i, Item::Fn(f) if f.attrs.iter().any(|a| a.name == "comptime.check"))
     });
-    if has_comptime_checks {
-        let check_ctx = ComptimeContext::from_program(program);
-        if !check_ctx.comptime_checks.is_empty() {
-            let mut eval = Evaluator::new(&check_ctx);
-            for check_fn in &check_ctx.comptime_checks {
-                eval.call_fn(check_fn, Vec::new()).map_err(|e| {
-                    format!(
-                        "@comptime.check `{}` failed at {}: {}",
-                        check_fn.name, check_fn.span, e
-                    )
-                })?;
+    let has_any_const = program
+        .items
+        .iter()
+        .any(|i| matches!(i, Item::Const(c) if !c.is_mutable_static()));
+    let need_pass2_items: Vec<usize> = program
+        .items
+        .iter()
+        .enumerate()
+        .filter_map(|(idx, it)| item_needs_comptime_expand(it).then_some(idx))
+        .collect();
+    let const_vals: BTreeMap<String, ResolvedConstPat> =
+        if need_pass2_items.is_empty() && !has_any_const && !has_comptime_checks {
+            BTreeMap::new()
+        } else {
+            let mut ctx = ComptimeContext::from_program(program);
+            let mut pass2_mutated_non_const = false;
+            for &idx in &need_pass2_items {
+                if !matches!(&program.items[idx], Item::Const(_)) {
+                    pass2_mutated_non_const = true;
+                }
+                expand_item(&ctx, &mut program.items[idx])?;
             }
-            program.comptime_diagnostics.extend(eval.diagnostics);
-            for (k, v) in eval.artifacts {
-                merge_comptime_artifact(&mut program.comptime_artifacts, k, v);
+            if let Ok(mut guard) = ctx.expansion_prov.lock() {
+                prov_out.extend(std::mem::take(&mut guard.1));
             }
-        }
-    }
+            // Refresh `ctx.consts` with post-Pass-2 expanded constant expressions before evaluating patterns.
+            if !need_pass2_items.is_empty() && has_any_const {
+                ctx.consts.clear();
+                for item in &program.items {
+                    if let Item::Const(c) = item
+                        && !c.is_mutable_static()
+                    {
+                        ctx.consts.insert(c.name.clone(), c.value.clone());
+                    }
+                }
+            }
+            let mut evaluated = BTreeMap::new();
+            if !ctx.consts.is_empty() || program_has_const_range(program) {
+                for (cname, cexpr) in &ctx.consts {
+                    let mut eval = Evaluator::new(&ctx);
+                    if let Ok(val) = eval.eval_expr(cexpr) {
+                        match val {
+                            CtVal::Int(n) => {
+                                evaluated.insert(cname.clone(), ResolvedConstPat::Int(n));
+                            }
+                            CtVal::Bool(b) => {
+                                evaluated.insert(cname.clone(), ResolvedConstPat::Bool(b));
+                            }
+                            CtVal::Text(s) => {
+                                evaluated.insert(cname.clone(), ResolvedConstPat::Str(s));
+                            }
+                            _ => {}
+                        }
+                    }
+                }
+            }
+            // Pass 3: run user/stdlib `@comptime.check` static verifier hooks and collect
+            // structured diagnostics (`compile_error_at`) + named artifacts (`comptime_emit_artifact`).
+            if has_comptime_checks {
+                let fresh_ctx;
+                let check_ctx: &ComptimeContext = if pass2_mutated_non_const {
+                    drop(ctx);
+                    fresh_ctx = ComptimeContext::from_program(program);
+                    &fresh_ctx
+                } else {
+                    &ctx
+                };
+                if !check_ctx.comptime_checks.is_empty() {
+                    let mut eval = Evaluator::new(check_ctx);
+                    for check_fn in &check_ctx.comptime_checks {
+                        eval.call_fn(check_fn, Vec::new()).map_err(|e| {
+                            format!(
+                                "@comptime.check `{}` failed at {}: {}",
+                                check_fn.name, check_fn.span, e
+                            )
+                        })?;
+                    }
+                    program.comptime_diagnostics.extend(eval.diagnostics);
+                    for (k, v) in eval.artifacts {
+                        merge_comptime_artifact(&mut program.comptime_artifacts, k, v);
+                    }
+                }
+            }
+            evaluated
+        };
 
     // Move declarative `Item::Macro` and compile-time-only `comptime fn` definitions out of
     // runtime `program.items` into `program.comptime_items` so codegen never emits them while
@@ -940,6 +965,153 @@ pub(super) fn expand_top_level_macro(
         return splice_items_from_ctval(&val, 0);
     }
     Err(format!("unknown top-level macro `{}!` at {}", name, span))
+}
+
+/// Fast zero-allocation pre-scan returning `true` iff `item` contains any body `comptime`,
+/// `comptime if`, `comptime for`, `macro!`, match-arm splice, or foldable compile-time
+/// reflection/config call that `expand_item` would touch.
+fn item_needs_comptime_expand(item: &Item) -> bool {
+    match item {
+        Item::Fn(f) => {
+            f.params
+                .iter()
+                .any(|p| p.predicate.as_ref().is_some_and(expr_needs_comptime_expand))
+                || f.requires.iter().any(expr_needs_comptime_expand)
+                || f.ensures.iter().any(expr_needs_comptime_expand)
+                || block_needs_comptime_expand(&f.body)
+        }
+        Item::TypeAlias(ta) => ta.predicate.as_ref().is_some_and(expr_needs_comptime_expand),
+        Item::Record(r) => {
+            r.fields.iter().any(|f| {
+                f.predicate.as_ref().is_some_and(expr_needs_comptime_expand)
+                    || f.default.as_ref().is_some_and(expr_needs_comptime_expand)
+            }) || r.where_clauses.iter().any(expr_needs_comptime_expand)
+        }
+        Item::Impl(imp) => imp.methods.iter().any(|m| {
+            m.requires.iter().any(expr_needs_comptime_expand)
+                || m.ensures.iter().any(expr_needs_comptime_expand)
+                || block_needs_comptime_expand(&m.body)
+        }),
+        Item::Const(c) => expr_needs_comptime_expand(&c.value),
+        _ => false,
+    }
+}
+
+fn block_needs_comptime_expand(blk: &Block) -> bool {
+    for s in &blk.stmts {
+        let hit = match s {
+            Stmt::Let { value, .. } | Stmt::LetTuple { value, .. } => {
+                expr_needs_comptime_expand(value)
+            }
+            Stmt::Assign { target, value, .. } => {
+                expr_needs_comptime_expand(target) || expr_needs_comptime_expand(value)
+            }
+            Stmt::Return { value: Some(e), .. } | Stmt::Assert { cond: e, .. } => {
+                expr_needs_comptime_expand(e)
+            }
+            Stmt::Expr { expr, .. } => {
+                matches!(&expr.kind, ExprKind::Block(b) if b.stmts.is_empty() && b.tail.is_none())
+                    || expr_needs_comptime_expand(expr)
+            }
+            Stmt::Mutate { body, .. }
+            | Stmt::Phase { body, .. }
+            | Stmt::Defer { body, .. }
+            | Stmt::Ghost { body, .. } => block_needs_comptime_expand(body),
+            Stmt::While { cond, body, .. } => {
+                expr_needs_comptime_expand(cond) || block_needs_comptime_expand(body)
+            }
+            Stmt::For { iter, step, body, .. } => {
+                expr_needs_comptime_expand(iter)
+                    || step.as_deref().is_some_and(expr_needs_comptime_expand)
+                    || block_needs_comptime_expand(body)
+            }
+            _ => false,
+        };
+        if hit {
+            return true;
+        }
+    }
+    blk.tail.as_ref().is_some_and(|t| expr_needs_comptime_expand(t))
+}
+
+fn expr_needs_comptime_expand(expr: &Expr) -> bool {
+    match &expr.kind {
+        ExprKind::Comptime(_)
+        | ExprKind::ComptimeIf { .. }
+        | ExprKind::ComptimeFor { .. }
+        | ExprKind::MacroCall { .. } => true,
+        ExprKind::Call { callee, args } => {
+            let is_foldable = match &callee.kind {
+                ExprKind::GenericInst { expr: inner, .. } => matches!(
+                    &inner.kind,
+                    ExprKind::Ident(fname)
+                        if matches!(
+                            fname.as_str(),
+                            "type_name"
+                                | "type_kind"
+                                | "field_count"
+                                | "field_names"
+                                | "has_field"
+                                | "size_of_c"
+                                | "align_of_c"
+                                | "offset_of_c"
+                        )
+                ),
+                ExprKind::Ident(fname) => {
+                    matches!(fname.as_str(), "config" | "target_os" | "target_arch")
+                }
+                _ => false,
+            };
+            is_foldable
+                || expr_needs_comptime_expand(callee)
+                || args.iter().any(|a| expr_needs_comptime_expand(&a.value))
+        }
+        ExprKind::Binary { left, right, .. }
+        | ExprKind::Range { start: left, end: right }
+        | ExprKind::Index { target: left, index: right } => {
+            expr_needs_comptime_expand(left) || expr_needs_comptime_expand(right)
+        }
+        ExprKind::Unary { expr: inner, .. }
+        | ExprKind::Await(inner)
+        | ExprKind::Old(inner)
+        | ExprKind::Try(inner)
+        | ExprKind::Cast { expr: inner, .. }
+        | ExprKind::TryCast { expr: inner, .. }
+        | ExprKind::ArrayRepeat { value: inner, .. }
+        | ExprKind::Field { target: inner, .. }
+        | ExprKind::TupleIndex { target: inner, .. }
+        | ExprKind::GenericInst { expr: inner, .. }
+        | ExprKind::Lambda { body: inner, .. } => expr_needs_comptime_expand(inner),
+        ExprKind::RecordLit { fields, .. } => {
+            fields.iter().any(|(_, v)| expr_needs_comptime_expand(v))
+        }
+        ExprKind::RecordUpdate { base, fields, .. } => {
+            expr_needs_comptime_expand(base)
+                || fields.iter().any(|(_, v)| expr_needs_comptime_expand(v))
+        }
+        ExprKind::Tuple(es) | ExprKind::List(es) => es.iter().any(expr_needs_comptime_expand),
+        ExprKind::If {
+            cond,
+            then_block,
+            else_branch,
+        } => {
+            expr_needs_comptime_expand(cond)
+                || block_needs_comptime_expand(then_block)
+                || else_branch
+                    .as_deref()
+                    .is_some_and(expr_needs_comptime_expand)
+        }
+        ExprKind::Match { scrutinee, arms } => {
+            expr_needs_comptime_expand(scrutinee)
+                || arms.iter().any(|a| {
+                    a.patterns.is_empty()
+                        || a.guard.as_ref().is_some_and(expr_needs_comptime_expand)
+                        || expr_needs_comptime_expand(&a.body)
+                })
+        }
+        ExprKind::Block(b) | ExprKind::Unsafe(b) => block_needs_comptime_expand(b),
+        _ => false,
+    }
 }
 
 pub(super) fn expand_item(ctx: &ComptimeContext, item: &mut Item) -> Result<(), String> {

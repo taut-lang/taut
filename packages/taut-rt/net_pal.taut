@@ -941,3 +941,36 @@ pub fn rt_net_tcp_connect_timeout(host_ptr Ptr[UInt8], host_len Int, port Int, t
     var sa = NetSockAddr32 { w0 = 0, w1 = 0, w2 = 0, w3 = 0 }
     rt_net_tcp_connect_timeout_into(mut_ptr_of(sa) as MutPtr[UInt8], host_ptr, host_len, port, timeout_ms)
 }
+
+// --- Cross-OS Event Reactor (`kqueue` / `epoll` / `WSAPoll`) ---
+
+@ffi.export("taut_reactor_new")
+pub fn rt_reactor_new() Int {
+    pal_reactor_new()
+}
+
+@ffi.export("taut_reactor_add")
+pub fn rt_reactor_add(rfd Int, fd Int, mask Int, token Int) Int {
+    if rfd < 0 || fd < 0 { return 0 }
+    pal_reactor_add(rfd, fd, mask, token)
+}
+
+@ffi.export("taut_reactor_del")
+pub fn rt_reactor_del(rfd Int, fd Int) Int {
+    if rfd < 0 || fd < 0 { return 0 }
+    pal_reactor_del(rfd, fd)
+}
+
+@ffi.export("taut_reactor_wait")
+pub fn rt_reactor_wait(rfd Int, timeout_ms Int, max_events Int) Int {
+    if rfd < 0 {
+        return unsafe { taut_rc_alloc_raw_abi(4, 0, 1) }
+    }
+    let cap = if max_events < 1 { 1 } else if max_events > 1024 { 1024 } else { max_events }
+    pal_reactor_wait(rfd, timeout_ms, cap)
+}
+
+@ffi.export("taut_reactor_close")
+pub fn rt_reactor_close(rfd Int) Int {
+    pal_reactor_close(rfd)
+}

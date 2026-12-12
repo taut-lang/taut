@@ -85,6 +85,35 @@ REQUIRED_SYNC_ABI_EXPORTS = [
     "taut_sched_spawn_async",
     "taut_sched_block_on_pending_async",
     "taut_sched_yield",
+    # Phase 12 (Wave 6B): M:N Work-Stealing Deque, Task Slab Pool, P/M 5-State CAS & Spawn/Join/Stats (22 exports)
+    "taut_sched_task_release_abi",
+    "taut_sched_deque_push_owner_abi",
+    "taut_sched_deque_pop_owner_abi",
+    "taut_sched_deque_steal_batch_abi",
+    "taut_sched_any_work_abi",
+    "taut_sched_find_work_abi",
+    "taut_sched_wake_one_sleeper_abi",
+    "taut_sched_wake_async_task_abi",
+    "taut_sched_enter_blocking",
+    "taut_sched_exit_blocking",
+    "taut_sched_consume_poll_budget",
+    "taut_async_should_preempt",
+    "taut_sched_should_preempt",
+    "taut_sched_preempt_point",
+    "taut_sched_spawn_owned",
+    "taut_sched_spawn_async_owned",
+    "taut_sched_join",
+    "taut_sched_workers",
+    "taut_sched_preemptions",
+    "taut_sched_detaches",
+    "taut_sched_steals",
+    "taut_sched_tasks_completed",
+    "taut_sched_run_task_abi",
+    "taut_sched_try_claim_idle_p_abi",
+    "taut_async_block_on",
+    "taut_thread_spawn",
+    "taut_thread_join",
+    "taut_thread_sleep_ms",
 ]
 
 TARGETS = [
@@ -335,12 +364,41 @@ REQUIRED_CORE_ABI_EXPORTS = [
     "taut_rt_panic",
     "taut_rt_assert_fail",
     "taut_rt_overflow_trap",
+    # Phase 12 (Wave 6B): Perceus Immortal Freeze, Move-Out Slot, @mem.no_cow, TAUT_TRACE_COW, Arena & Shared Promotion (20 exports)
+    "taut_no_cow_enter",
+    "taut_no_cow_exit",
+    "taut_cow_count",
+    "taut_reset_cow_count",
+    "taut_cow_record_abi",
+    "taut_rc_stat_cow_abi",
+    "taut_rc_stat_reuse_abi",
+    "taut_rc_can_realloc_abi",
+    "taut_rc_freeze_immortal",
+    "taut_rc_is_immortal",
+    "taut_rc_immortal_count",
+    "taut_rc_take_slot",
+    "taut_rc_make_shared",
+    "taut_rc_mark_shared",
+    "taut_arena_enter",
+    "taut_arena_exit",
+    "taut_drop_wl_push_slow_abi",
+    "taut_rt_abort_abi",
+    "taut_rc_inc_n_abi",
+    "taut_async_on_suspend_abi",
+    "taut_async_suspends_count",
 ]
 
 CORE_ABI_RENAME_EXPORTS = {
     "__pure_taut_rt_panic": "taut_rt_panic",
     "__pure_taut_rt_assert_fail": "taut_rt_assert_fail",
     "__pure_taut_rt_overflow_trap": "taut_rt_overflow_trap",
+}
+
+SYNC_ABI_RENAME_EXPORTS = {
+    "__pure_taut_async_should_preempt": "taut_async_should_preempt",
+    "__pure_taut_sched_preempt_point": "taut_sched_preempt_point",
+    "__pure_taut_sched_spawn_owned": "taut_sched_spawn_owned",
+    "__pure_taut_async_block_on": "taut_async_block_on",
 }
 
 REQUIRED_EXPORTS = [
@@ -455,6 +513,24 @@ REQUIRED_EXPORTS = [
     "taut_net_poll_readable",
     "taut_net_tcp_connect_nb",
     "taut_net_tcp_connect_timeout",
+    # Phase 12 (Wave 6B): FS stat queries, heapsort read_dir/readdir_fd, recursive remove_dir_all & Cross-OS Event Reactor (12 exports)
+    "taut_sys_fs_is_dir",
+    "taut_sys_fs_is_file",
+    "taut_sys_fs_file_size",
+    "taut_sys_fs_mtime_ms",
+    "taut_sys_fs_read_dir",
+    "taut_sys_fs_readdir_fd",
+    "taut_sys_fs_remove_dir_all",
+    "taut_sys_fs_openat",
+    "taut_sys_fs_fstatat_raw",
+    "taut_sys_fs_fstat_raw",
+    "taut_sys_exec_stderr",
+    "taut_sys_exec_set_stderr_abi",
+    "taut_reactor_new",
+    "taut_reactor_add",
+    "taut_reactor_del",
+    "taut_reactor_wait",
+    "taut_reactor_close",
 ]
 
 ZERO_COPY_NO_MALLOC_PAL_EXPORTS = (
@@ -556,7 +632,7 @@ def sanitize_ir_module(
             decl_lines.append(ln)
             i += 1
             continue
-        if ln.startswith("@taut_static_") or ln.startswith("@taut_str_"):
+        if ln.startswith("@taut_static_") or ln.startswith("@taut_str_") or ln.startswith("@.str."):
             global_lines.append(ln)
             i += 1
             continue
@@ -573,9 +649,34 @@ def sanitize_ir_module(
             sym = m_def.group(1)
             # Strip host-specific `#0` attribute group refs so IR stays portable across CPUs,
             # and mark pure-Taut C-ABI runtime functions `nounwind` (zero C++ EH `.eh_frame` bloat).
-            clean_def = re.sub(r"\s+#\d+\s*\{$", " nounwind {", ln)
+            # Cold error/trap/diagnostic/overflow helpers also get `cold minsize optsize` so they
+            # stay compact and never push hot functions across 16 KiB iTLB page boundaries.
+            _is_cold_diag = any(
+                k in sym
+                for k in (
+                    "rt_err_",
+                    "rt_trap_",
+                    "rt_panic_",
+                    "rt_pure_panic",
+                    "rt_pure_assert_fail",
+                    "rt_pure_overflow_trap",
+                    "rt_tg_host_unsupported",
+                    "rt_cow_",
+                    "rt_trace_cow_",
+                    "rt_drop_wl_push_slow",
+                    "rt_rc_register_drop",
+                    "rt_rc_freeze_immortal",
+                    "rt_immortal_",
+                    "rt_freeze_wl_",
+                    "taut_cow_record_abi",
+                    "taut_drop_wl_push_slow_abi",
+                    "taut_rc_register_drop",
+                )
+            )
+            _fn_attrs = "cold minsize optsize nounwind" if _is_cold_diag else "nounwind"
+            clean_def = re.sub(r"\s+#\d+\s*\{$", f" {_fn_attrs} {{", ln)
             if clean_def == ln and ln.endswith(" {"):
-                clean_def = ln[:-2] + " nounwind {"
+                clean_def = ln[:-2] + f" {_fn_attrs} {{"
             block = [clean_def]
             i += 1
             while i < len(lines):
@@ -863,6 +964,7 @@ def main() -> int:
             REQUIRED_SYNC_ABI_EXPORTS,
             "packages/taut-rt/sync/",
             check_clock_no_heap=False,
+            rename_exports=SYNC_ABI_RENAME_EXPORTS,
         )
         if args.check:
             if not OUT_SYNC_ABI_LL.is_file() or OUT_SYNC_ABI_LL.read_text(encoding="utf-8") != clean_sync_ir:

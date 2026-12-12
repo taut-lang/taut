@@ -29,6 +29,12 @@ const WIRE_TAG_RECORD  Int = 6
 const WIRE_TAG_SEQ     Int = 7
 const WIRE_TAG_VARIANT Int = 8
 
+comptime {
+    assert WIRE_TAG_NULL == 0
+    assert WIRE_TAG_VARIANT == 8
+    assert WIRE_TAG_RECORD != WIRE_TAG_SEQ
+}
+
 pure fn push_u32_le(inout out Bytes, v Int) {
     out = bytes_push_u32_le(out, v)
 }
@@ -104,7 +110,8 @@ impl serde.Serializer for WireSerializer {
     pub pure fn record_field(inout self, key Text) {
         let d = len(self.rec_field_cnts)
         if d > 0 {
-            self.rec_field_cnts[d - 1] = self.rec_field_cnts[d - 1] + 1
+            let cur = self.rec_field_cnts[d - 1]
+            self.rec_field_cnts[d - 1] = wrapping_add(cur, 1)
         }
         push_str_bytes(self.buf, key)
     }
@@ -150,7 +157,8 @@ impl WireDeserializer {
     }
 
     pure fn read_u8(inout self) Result[Int, serde.SerdeError] {
-        if self.pos >= self.raw.len() {
+        let rlen = bytes_len(self.raw)
+        if self.pos < 0 || self.pos >= rlen {
             return Err(serde.serde_err(self.pos, "unexpected end of wire input"))
         }
         let b = bytes_get(self.raw, self.pos) as Int
@@ -159,7 +167,8 @@ impl WireDeserializer {
     }
 
     pure fn read_u32(inout self) Result[Int, serde.SerdeError] {
-        if self.pos + 4 > self.raw.len() {
+        let rlen = bytes_len(self.raw)
+        if self.pos < 0 || self.pos > rlen || rlen - self.pos < 4 {
             return Err(serde.serde_err(self.pos, "unexpected end of wire u32"))
         }
         let v = bytes_read_u32_le(self.raw, self.pos) as Int
@@ -168,7 +177,8 @@ impl WireDeserializer {
     }
 
     pure fn read_i64(inout self) Result[Int, serde.SerdeError] {
-        if self.pos + 8 > self.raw.len() {
+        let rlen = bytes_len(self.raw)
+        if self.pos < 0 || self.pos > rlen || rlen - self.pos < 8 {
             return Err(serde.serde_err(self.pos, "unexpected end of wire i64"))
         }
         let v = bytes_read_u64_le(self.raw, self.pos) as Int
@@ -178,11 +188,13 @@ impl WireDeserializer {
 
     pure fn read_str_raw(inout self) Result[Text, serde.SerdeError] {
         let slen = self.read_u32()?
-        if slen < 0 || self.pos + slen > self.raw.len() {
+        let rlen = bytes_len(self.raw)
+        if self.pos < 0 || self.pos > rlen || slen < 0 || slen > rlen - self.pos {
             return Err(serde.serde_err(self.pos, "wire string length out of bounds"))
         }
-        let s = bytes_slice_to_text(self.raw, self.pos, self.pos + slen)
-        self.pos += slen
+        let end = self.pos + slen
+        let s = bytes_slice_to_text(self.raw, self.pos, end)
+        self.pos = end
         Ok(s)
     }
 
@@ -246,7 +258,8 @@ impl serde.Deserializer for WireDeserializer {
             return Err(serde.serde_err(self.pos, "expected wire bytes"))
         }
         let blen = self.read_u32()?
-        if blen < 0 || self.pos + blen > self.raw.len() {
+        let rlen = bytes_len(self.raw)
+        if self.pos < 0 || self.pos > rlen || blen < 0 || blen > rlen - self.pos {
             return Err(serde.serde_err(self.pos, "wire bytes length out of bounds"))
         }
         var out = bytes_filled(blen, 0)
@@ -296,7 +309,8 @@ impl serde.Deserializer for WireDeserializer {
         }
         if tag == WIRE_TAG_TEXT || tag == WIRE_TAG_BYTES {
             let n = self.read_u32()?
-            if n < 0 || self.pos + n > self.raw.len() {
+            let rlen = bytes_len(self.raw)
+            if self.pos < 0 || self.pos > rlen || n < 0 || n > rlen - self.pos {
                 return Err(serde.serde_err(self.pos, "wire skip length out of bounds"))
             }
             self.pos += n

@@ -11,6 +11,7 @@
 //   8. Built-in Interactive Control-Plane Dashboard (`GET /`) & Interactive OpenAPI 3.1 Explorer (`GET /docs`)
 
 import std.core as types
+import std.mem
 import std.text
 import std.text as builder
 import std.encoding.serde
@@ -91,11 +92,92 @@ pub pure fn compute_refilled_tokens(
     refill_ps types.Positive,
     cap RateCap,
 ) types.NonNegative
-    ensures result <= cap
+    ensures 0 <= result && result <= cap
+    ensures cur <= cap => result >= cur
 {
     let added = (elapsed_ms * refill_ps) / 1000
     let sum = cur + added
     if sum > cap { cap } else { sum }
+}
+
+/// Formally verified order total calculation proving exact positive billing without overflow.
+pub pure fn compute_order_total(price PriceCents, qty OrderQty) types.Positive
+    requires 1 <= price && price <= 10000000
+    requires 1 <= qty && qty <= 10000
+    ensures result == price * qty && 1 <= result && result <= 100000000000
+{
+    price * qty
+}
+
+/// Formally verified average latency calculation (elides div-by-zero statically).
+pub pure fn compute_avg_latency_us(
+    total_lat_us types.NonNegative,
+    reqs types.NonNegative,
+) types.NonNegative
+    ensures reqs == 0 => result == 0
+    ensures reqs > 0 => result == total_lat_us / reqs
+{
+    if reqs > 0 { total_lat_us / reqs } else { 0 }
+}
+
+/// Immutable verified token-bucket window snapshot preserving `used <= capacity`.
+pub record RateWindowQuota {
+    capacity RateCap
+    used     types.NonNegative
+    where used <= capacity
+}
+
+impl RateWindowQuota {
+    pub pure fn new(capacity RateCap) RateWindowQuota
+        ensures result.capacity == capacity && result.used == 0
+    {
+        RateWindowQuota { capacity, used = 0 }
+    }
+
+    pub pure fn remaining(self) types.NonNegative
+        ensures result == self.capacity - self.used && result >= 0
+    {
+        self.capacity - self.used
+    }
+
+    pub pure fn try_consume(self, count types.Positive) (RateWindowQuota, Bool) {
+        if count <= self.capacity - self.used {
+            (RateWindowQuota { capacity = self.capacity, used = self.used + count }, true)
+        } else {
+            (self, false)
+        }
+    }
+}
+
+/// Linear typestate ticket guaranteeing every order mutation is explicitly committed or aborted (`E0821`).
+pub linear record OrderAuditTicket {
+    order_total types.Positive
+}
+
+impl OrderAuditTicket {
+    pub pure fn begin(price PriceCents, qty OrderQty) OrderAuditTicket {
+        OrderAuditTicket { order_total = compute_order_total(price, qty) }
+    }
+
+    pub pure fn commit(self) types.Positive
+        ensures result == self.order_total
+    {
+        self.order_total
+    }
+
+    pub pure fn abort(self) Int
+        ensures result == 0
+    {
+        0
+    }
+}
+
+/// In-place zero-CoW latency histogram bucket increment (`@mem.no_cow`).
+@mem.no_cow
+pub pure fn forge_record_latency_bucket(inout buckets List[Int], bucket_idx Int)
+    requires 0 <= bucket_idx && bucket_idx < len(buckets)
+{
+    buckets[bucket_idx] = buckets[bucket_idx] + 1
 }
 
 pub fn rate_limiter_new(cap RateCap, refill_per_sec types.Positive) RateLimiter {
@@ -151,18 +233,18 @@ pub fn rate_limit_middleware(lim RateLimiter) middleware.Middleware {
                 http.http_json(
                     429,
                     json.to_json_string(ForgeRateLimitError {
-                        error = "rate limit exceeded",
-                        retry_after_sec = 1,
+                            error = "rate limit exceeded",
+                            retry_after_sec = 1,
                     }),
                 )
-                    .with_header("X-RateLimit-Limit", text.from_int(lim.capacity))
-                    .with_header("X-RateLimit-Remaining", "0")
-                    .with_header("Retry-After", "1")
+                .with_header("X-RateLimit-Limit", text.from_int(lim.capacity))
+                .with_header("X-RateLimit-Remaining", "0")
+                .with_header("Retry-After", "1")
             } else {
                 let res = next(ctx)
                 res
-                    .with_header("X-RateLimit-Limit", text.from_int(lim.capacity))
-                    .with_header("X-RateLimit-Remaining", text.from_int(rem))
+                .with_header("X-RateLimit-Limit", text.from_int(lim.capacity))
+                .with_header("X-RateLimit-Remaining", text.from_int(rem))
             }
         }
     }
@@ -178,7 +260,9 @@ pub record AuthClaims {
     role_lvl RoleLevel
 }
 
-pub pure fn role_level_from_name(role Text) RoleLevel {
+pub pure fn role_level_from_name(role Text) RoleLevel
+    ensures 0 <= result && result <= 3
+{
     if role == "admin" { ROLE_ADMIN }
     else if role == "operator" { ROLE_OPERATOR }
     else if role == "user" { ROLE_USER }
@@ -292,13 +376,17 @@ pub pure fn forge_verify_request(ctx router.Context, secret Text) Result[AuthCla
     Ok(AuthClaims { sub = dto.sub, role = dto.role, role_lvl = role_level_from_name(dto.role) })
 }
 
-pub pure fn forge_require_role(ctx router.Context, secret Text, min_role RoleLevel) Result[AuthClaims, http.HttpResponse] {
+pub pure fn forge_require_role(
+    ctx router.Context,
+    secret Text,
+    min_role RoleLevel
+) Result[AuthClaims, http.HttpResponse] {
     match forge_verify_request(ctx, secret) {
         Ok(claims) => {
             if claims.role_lvl < min_role {
                 Err(http.http_json(403, json.to_json_string(ForgeRoleError {
-                    error = "forbidden: insufficient role",
-                    role = claims.role,
+                                error = "forbidden: insufficient role",
+                                role = claims.role,
                 })))
             } else {
                 Ok(claims)
@@ -306,8 +394,8 @@ pub pure fn forge_require_role(ctx router.Context, secret Text, min_role RoleLev
         }
         Err(msg) => {
             Err(http.http_json(401, json.to_json_string(ForgeDetailError {
-                error = "unauthorized",
-                detail = msg,
+                            error = "unauthorized",
+                            detail = msg,
             })))
         }
     }
@@ -359,9 +447,10 @@ pub fn render_prometheus_metrics(m ForgeMetrics, lim RateLimiter) Text {
     let e5 = m.errors_5xx.load(sync.ORDER_RELAXED)
     let oc = m.orders_created.load(sync.ORDER_RELAXED)
     let od = m.orders_deleted.load(sync.ORDER_RELAXED)
-    let lat = m.total_lat_us.load(sync.ORDER_RELAXED)
+    let lat = types.clamp_non_neg(m.total_lat_us.load(sync.ORDER_RELAXED))
     let rl = lim.limited.load(sync.ORDER_RELAXED)
-    let avg_us = if reqs > 0 { lat / reqs } else { 0 }
+    let reqs_nn = types.clamp_non_neg(reqs)
+    let avg_us = compute_avg_latency_us(lat, reqs_nn)
     var tb = builder.TextBuilder.new()
     tb.push_line("# HELP forge_http_requests_total Total HTTP requests handled by Taut Forge")
     tb.push_line("# TYPE forge_http_requests_total counter")
@@ -461,10 +550,10 @@ impl ForgeStore {
             return Err("sku must be 1..64 characters")
         }
         let sql = "INSERT INTO orders(sku, price_cents, qty, owner, status) VALUES (" ++
-            sql_quote_text(req.sku) ++ ", " ++
-            text.from_int(req.price_cents) ++ ", " ++
-            text.from_int(req.qty) ++ ", " ++
-            sql_quote_text(owner) ++ ", 'confirmed');"
+        sql_quote_text(req.sku) ++ ", " ++
+        text.from_int(req.price_cents) ++ ", " ++
+        text.from_int(req.qty) ++ ", " ++
+        sql_quote_text(owner) ++ ", 'confirmed');"
         self.lock.lock()
         let ins = self.db.exec(sql)
         let id_res = match ins {
@@ -478,15 +567,16 @@ impl ForgeStore {
                     Err("unexpected zero rowid")
                 } else {
                     let oid OrderId = raw_id
-                    let total types.NonNegative = req.price_cents * req.qty
+                    let ticket = OrderAuditTicket.begin(req.price_cents, req.qty)
+                    let total types.NonNegative = ticket.commit()
                     Ok(OrderDto {
-                        id = oid,
-                        sku = req.sku,
-                        price_cents = req.price_cents,
-                        qty = req.qty,
-                        total_cents = total,
-                        owner,
-                        status = "confirmed",
+                            id = oid,
+                            sku = req.sku,
+                            price_cents = req.price_cents,
+                            qty = req.qty,
+                            total_cents = total,
+                            owner,
+                            status = "confirmed",
                     })
                 }
             }
@@ -496,10 +586,10 @@ impl ForgeStore {
 
     pub fn get_order_json(self, oid OrderId) Result[Text, Text] {
         let sql = "SELECT '{\"id\":' || id || ',\"sku\":\"' || replace(sku,'\"','') || '\"' || " ++
-            "',\"price_cents\":' || price_cents || ',\"qty\":' || qty || " ++
-            "',\"total_cents\":' || (price_cents * qty) || " ++
-            "',\"owner\":\"' || replace(owner,'\"','') || '\",\"status\":\"' || status || '\"}' " ++
-            "FROM orders WHERE id = " ++ text.from_int(oid) ++ ";"
+        "',\"price_cents\":' || price_cents || ',\"qty\":' || qty || " ++
+        "',\"total_cents\":' || (price_cents * qty) || " ++
+        "',\"owner\":\"' || replace(owner,'\"','') || '\",\"status\":\"' || status || '\"}' " ++
+        "FROM orders WHERE id = " ++ text.from_int(oid) ++ ";"
         self.lock.lock()
         let res = self.db.query_text(sql)
         self.lock.unlock()
@@ -508,11 +598,11 @@ impl ForgeStore {
 
     pub fn list_orders_json(self) Text {
         let sql = "SELECT COALESCE('[' || group_concat(" ++
-            "'{\"id\":' || id || ',\"sku\":\"' || replace(sku,'\"','') || '\"' || " ++
-            "',\"price_cents\":' || price_cents || ',\"qty\":' || qty || " ++
-            "',\"total_cents\":' || (price_cents * qty) || " ++
-            "',\"owner\":\"' || replace(owner,'\"','') || '\",\"status\":\"' || status || '\"}'" ++
-            ", ',') || ']', '[]') FROM (SELECT * FROM orders ORDER BY id DESC LIMIT 100);"
+        "'{\"id\":' || id || ',\"sku\":\"' || replace(sku,'\"','') || '\"' || " ++
+        "',\"price_cents\":' || price_cents || ',\"qty\":' || qty || " ++
+        "',\"total_cents\":' || (price_cents * qty) || " ++
+        "',\"owner\":\"' || replace(owner,'\"','') || '\",\"status\":\"' || status || '\"}'" ++
+        ", ',') || ']', '[]') FROM (SELECT * FROM orders ORDER BY id DESC LIMIT 100);"
         self.lock.lock()
         let res = self.db.query_text(sql)
         self.lock.unlock()
@@ -545,7 +635,7 @@ pub pure fn forge_sse_response(event_name Text, data_lines List[Text]) http.Http
         i += 1
     }
     http.http_response(200, "text/event-stream", tb.finish())
-        .with_header("Cache-Control", "no-cache")
+    .with_header("Cache-Control", "no-cache")
 }
 
 pub pure fn forge_ws_upgrade(ctx router.Context) http.HttpResponse {
@@ -573,10 +663,10 @@ pub pure fn forge_h2_probe_json() Text {
     let payload = "{\"ok\":true,\"proto\":\"h2\"}".to_bytes()
     let frame = http2.h2_encode_frame(http2.H2_FRAME_DATA, http2.H2_FLAG_END_STREAM, 1, payload)
     json.to_json_string(ForgeH2Probe {
-        protocol = "HTTP/2 (RFC 9113 + HPACK RFC 7541)",
-        frame_bytes = frame.len(),
-        stream_id = 1,
-        verified = true,
+            protocol = "HTTP/2 (RFC 9113 + HPACK RFC 7541)",
+            frame_bytes = frame.len(),
+            stream_id = 1,
+            verified = true,
     })
 }
 

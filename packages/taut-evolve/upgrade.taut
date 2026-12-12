@@ -666,3 +666,292 @@ pub pure fn pred_committed_v2(s ClusterUpgradeState) Bool {
     max_states = 512
 )
 pub fn verify_rolling_upgrade_protocol() {}
+
+// =========================================================================
+// Protocol #2: Expand -> Dual-Write -> Backfill -> Canary Read V2 -> Contract
+// Proves zero data loss on contract, zero stale V2 reads before backfill
+// completes, safe canary rollback to V1 before contract, and deadlock freedom.
+// =========================================================================
+
+pub enum BackfillEvent {
+    BfExpandDualWrite
+    BfWriteRow
+    BfBackfillRow
+    BfEnableCanaryReadV2
+    BfRollbackCanaryV1
+    BfContractDropV1
+    BfServeRead
+    BfFaultEarlyContract
+    BfFaultStaleCanaryRead
+}
+
+pub enum BackfillReject {
+    BfPreconditionNotMet
+}
+
+/// State of an online Expand-Backfill-Contract database + service migration.
+/// `phase`: 0 = V1Only, 1 = ExpandedDualWrite, 2 = CanaryReadV2, 3 = ContractedV2
+pub record BackfillUpgradeState {
+    phase               Int
+    v1_rows             Int
+    v2_rows             Int
+    dual_write_active   Bool
+    v1_dropped          Bool
+    data_loss_bug       Bool
+    stale_read_bug      Bool
+    allow_early_contract Bool
+    allow_stale_canary  Bool
+    where 0 <= phase && phase <= 3
+        && 1 <= v1_rows && v1_rows <= 2
+        && 0 <= v2_rows && v2_rows <= 2
+}
+
+impl BackfillUpgradeState {
+    pub pure fn initial() BackfillUpgradeState
+        ensures result.phase == 0 && result.v1_rows == 1 && result.v2_rows == 0
+        ensures !result.dual_write_active && !result.v1_dropped
+    {
+        BackfillUpgradeState {
+            phase = 0,
+            v1_rows = 1,
+            v2_rows = 0,
+            dual_write_active = false,
+            v1_dropped = false,
+            data_loss_bug = false,
+            stale_read_bug = false,
+            allow_early_contract = false,
+            allow_stale_canary = false,
+        }
+    }
+
+    pub pure fn backfill_complete(self) Bool
+        ensures result == (self.dual_write_active && self.v2_rows == self.v1_rows)
+    {
+        self.dual_write_active && self.v2_rows == self.v1_rows
+    }
+
+    pub pure fn step(self, ev BackfillEvent) Result[BackfillUpgradeState, BackfillReject] {
+        match ev {
+            BfExpandDualWrite => {
+                if self.phase == 0 && !self.dual_write_active {
+                    Ok(BackfillUpgradeState { ..self, phase = 1, dual_write_active = true })
+                } else {
+                    Err(BfPreconditionNotMet)
+                }
+            }
+            BfWriteRow => {
+                if !self.v1_dropped && self.v1_rows < 2 {
+                    let next_v2 = if self.dual_write_active && self.v2_rows < 2 {
+                        self.v2_rows + 1
+                    } else {
+                        self.v2_rows
+                    }
+                    Ok(BackfillUpgradeState {
+                            ..self,
+                            v1_rows = self.v1_rows + 1,
+                            v2_rows = next_v2,
+                    })
+                } else {
+                    Err(BfPreconditionNotMet)
+                }
+            }
+            BfBackfillRow => {
+                if self.phase == 1 && self.dual_write_active && self.v2_rows < self.v1_rows {
+                    Ok(BackfillUpgradeState { ..self, v2_rows = self.v2_rows + 1 })
+                } else {
+                    Err(BfPreconditionNotMet)
+                }
+            }
+            BfEnableCanaryReadV2 => {
+                if self.phase == 1 && self.backfill_complete() {
+                    Ok(BackfillUpgradeState { ..self, phase = 2 })
+                } else {
+                    Err(BfPreconditionNotMet)
+                }
+            }
+            BfRollbackCanaryV1 => {
+                // Safe canary rollback back to V1 reads while V1 columns are still dual-written.
+                if self.phase == 2 && !self.v1_dropped && self.dual_write_active {
+                    Ok(BackfillUpgradeState { ..self, phase = 1 })
+                } else {
+                    Err(BfPreconditionNotMet)
+                }
+            }
+            BfContractDropV1 => {
+                if self.phase == 2 && self.backfill_complete() && !self.v1_dropped {
+                    Ok(BackfillUpgradeState { ..self, phase = 3, v1_dropped = true })
+                } else {
+                    Err(BfPreconditionNotMet)
+                }
+            }
+            BfServeRead => {
+                // Steady-state reads always enabled (deadlock-free) and check consistency on active reader.
+                let stale = self.phase >= 2 && self.v2_rows < self.v1_rows
+                Ok(BackfillUpgradeState {
+                        ..self,
+                        stale_read_bug = self.stale_read_bug || stale,
+                })
+            }
+            BfFaultEarlyContract => {
+                if self.allow_early_contract && self.phase == 1 && self.v2_rows < self.v1_rows {
+                    Ok(BackfillUpgradeState {
+                            ..self,
+                            phase = 3,
+                            v1_dropped = true,
+                            data_loss_bug = true,
+                    })
+                } else {
+                    Err(BfPreconditionNotMet)
+                }
+            }
+            BfFaultStaleCanaryRead => {
+                if self.allow_stale_canary && self.phase == 1 && self.v2_rows < self.v1_rows {
+                    Ok(BackfillUpgradeState {
+                            ..self,
+                            phase = 2,
+                            stale_read_bug = true,
+                    })
+                } else {
+                    Err(BfPreconditionNotMet)
+                }
+            }
+        }
+    }
+}
+
+pub pure fn backfill_upgrade_step(
+    s BackfillUpgradeState,
+    ev BackfillEvent
+) Result[BackfillUpgradeState, BackfillReject] {
+    s.step(ev)
+}
+
+pub pure fn init_bf_safe() BackfillUpgradeState {
+    BackfillUpgradeState.initial()
+}
+
+pub pure fn init_bf_fault_early_contract() BackfillUpgradeState {
+    BackfillUpgradeState {
+        phase = 0,
+        v1_rows = 1,
+        v2_rows = 0,
+        dual_write_active = false,
+        v1_dropped = false,
+        data_loss_bug = false,
+        stale_read_bug = false,
+        allow_early_contract = true,
+        allow_stale_canary = false,
+    }
+}
+
+pub pure fn init_bf_fault_stale_canary() BackfillUpgradeState {
+    BackfillUpgradeState {
+        phase = 0,
+        v1_rows = 1,
+        v2_rows = 0,
+        dual_write_active = false,
+        v1_dropped = false,
+        data_loss_bug = false,
+        stale_read_bug = false,
+        allow_early_contract = false,
+        allow_stale_canary = true,
+    }
+}
+
+pub pure fn bf_safe_events(s BackfillUpgradeState) List[BackfillEvent] {
+    [
+        BfExpandDualWrite,
+        BfWriteRow,
+        BfBackfillRow,
+        BfEnableCanaryReadV2,
+        BfRollbackCanaryV1,
+        BfContractDropV1,
+        BfServeRead,
+    ]
+}
+
+pub pure fn bf_fault_early_contract_events(s BackfillUpgradeState) List[BackfillEvent] {
+    [
+        BfExpandDualWrite,
+        BfWriteRow,
+        BfBackfillRow,
+        BfEnableCanaryReadV2,
+        BfRollbackCanaryV1,
+        BfContractDropV1,
+        BfServeRead,
+        BfFaultEarlyContract,
+    ]
+}
+
+pub pure fn bf_fault_stale_canary_events(s BackfillUpgradeState) List[BackfillEvent] {
+    [
+        BfExpandDualWrite,
+        BfWriteRow,
+        BfBackfillRow,
+        BfEnableCanaryReadV2,
+        BfRollbackCanaryV1,
+        BfContractDropV1,
+        BfServeRead,
+        BfFaultStaleCanaryRead,
+    ]
+}
+
+/// Safety Invariant 1: V1 columns are never dropped before every V1 row is safely present in V2.
+pub pure fn inv_no_backfill_data_loss(s BackfillUpgradeState) Bool {
+    !s.data_loss_bug && (s.v1_dropped => (s.v2_rows == s.v1_rows && s.dual_write_active))
+}
+
+/// Safety Invariant 2: Canary or steady-state V2 readers never observe missing/unbackfilled rows.
+pub pure fn inv_no_stale_v2_read(s BackfillUpgradeState) Bool {
+    !s.stale_read_bug && (s.phase >= 2 => (s.v2_rows == s.v1_rows && s.dual_write_active))
+}
+
+/// Safety Invariant 3: V2 row count never exceeds V1 row count during migration.
+pub pure fn inv_backfill_bounds_consistent(s BackfillUpgradeState) Bool {
+    s.v2_rows <= s.v1_rows
+}
+
+pub pure fn witness_bf_canary_read_v2(s BackfillUpgradeState) Bool {
+    s.phase == 2 && !s.v1_dropped && s.v2_rows == s.v1_rows
+}
+
+pub pure fn witness_bf_contracted_v2(s BackfillUpgradeState) Bool {
+    s.phase == 3 && s.v1_dropped && s.v2_rows == s.v1_rows
+}
+
+@verify.model_check(
+    name = "dual_write_backfill_and_canary_rollback_safe",
+    init = init_bf_safe,
+    events = bf_safe_events,
+    step = backfill_upgrade_step,
+    invariants = [inv_no_backfill_data_loss, inv_no_stale_v2_read, inv_backfill_bounds_consistent],
+    witnesses = [witness_bf_canary_read_v2, witness_bf_contracted_v2],
+    deadlock_free = true,
+    max_depth = 24,
+    max_states = 512
+)
+@verify.model_check(
+    name = "dual_write_backfill_fault_early_contract",
+    baseline = dual_write_backfill_and_canary_rollback_safe,
+    fault_action = BfFaultEarlyContract,
+    init = init_bf_fault_early_contract,
+    events = bf_fault_early_contract_events,
+    step = backfill_upgrade_step,
+    invariants = [inv_no_backfill_data_loss, inv_no_stale_v2_read, inv_backfill_bounds_consistent],
+    expect_violation = "inv_no_backfill_data_loss",
+    max_depth = 24,
+    max_states = 512
+)
+@verify.model_check(
+    name = "dual_write_backfill_fault_stale_canary_read",
+    baseline = dual_write_backfill_and_canary_rollback_safe,
+    fault_action = BfFaultStaleCanaryRead,
+    init = init_bf_fault_stale_canary,
+    events = bf_fault_stale_canary_events,
+    step = backfill_upgrade_step,
+    invariants = [inv_no_backfill_data_loss, inv_no_stale_v2_read, inv_backfill_bounds_consistent],
+    expect_violation = "inv_no_stale_v2_read",
+    max_depth = 24,
+    max_states = 512
+)
+pub fn verify_dual_write_backfill_protocol() {}
