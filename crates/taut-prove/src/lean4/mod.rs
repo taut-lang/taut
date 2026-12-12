@@ -14,6 +14,7 @@
 //! - Zero external crate dependencies (100% `wasm32-unknown-unknown` compatible; invokes local
 //!   `lean` binary on native targets if installed and requested).
 
+pub mod bridge;
 mod export;
 mod loops;
 mod pkg_export;
@@ -23,7 +24,7 @@ mod synth;
 use crate::dep_kernel::{Level, Term};
 use crate::smt::ProofAuditReport;
 use crate::tactic::{build_default_proof_kernel_env, check_proof_fn_tactic_block};
-use prelude::{LEAN4_BITWISE_PRELUDE, LEAN4_CORE_PRELUDE};
+use prelude::{LEAN4_BITWISE_PRELUDE, LEAN4_BYTES_PRELUDE, LEAN4_CORE_PRELUDE};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
@@ -644,6 +645,24 @@ pub(super) fn render_lean_expr_ctx(
                     "wrapping_mul" if rargs.len() == 1 => {
                         return format!("(tautWrapMul {} {})", recv, rargs[0]);
                     }
+                    "read_u16_le" if rargs.len() == 1 => {
+                        return format!("(bytesReadU16Le {} {})", recv, rargs[0]);
+                    }
+                    "read_u32_le" if rargs.len() == 1 => {
+                        return format!("(bytesReadU32Le {} {})", recv, rargs[0]);
+                    }
+                    "read_u64_le" if rargs.len() == 1 => {
+                        return format!("(bytesReadU64Le {} {})", recv, rargs[0]);
+                    }
+                    "write_u16_le" if rargs.len() == 2 => {
+                        return format!("(bytesWriteU16Le {} {} {})", recv, rargs[0], rargs[1]);
+                    }
+                    "write_u32_le" if rargs.len() == 2 => {
+                        return format!("(bytesWriteU32Le {} {} {})", recv, rargs[0], rargs[1]);
+                    }
+                    "write_u64_le" if rargs.len() == 2 => {
+                        return format!("(bytesWriteU64Le {} {} {})", recv, rargs[0], rargs[1]);
+                    }
                     _ => {
                         if rargs.is_empty() {
                             return format!("({}.{})", recv, sanitize_lean_ident(field));
@@ -661,10 +680,45 @@ pub(super) fn render_lean_expr_ctx(
                 ExprKind::Ident(s) => s.as_str(),
                 _ => "",
             };
-            if cname == "len" && args.len() == 1 {
+            if (cname == "len" || cname == "bytes_len") && args.len() == 1 {
                 return format!(
                     "(Int.ofNat ({}).length)",
                     render_lean_expr_ctx(&args[0].value, false, overloaded)
+                );
+            }
+            if matches!(
+                cname,
+                "bytes_read_u16_le" | "bytes_read_u32_le" | "bytes_read_u64_le"
+            ) && args.len() == 2
+            {
+                let lfn = match cname {
+                    "bytes_read_u16_le" => "bytesReadU16Le",
+                    "bytes_read_u32_le" => "bytesReadU32Le",
+                    _ => "bytesReadU64Le",
+                };
+                return format!(
+                    "({} {} {})",
+                    lfn,
+                    render_lean_expr_ctx(&args[0].value, false, overloaded),
+                    render_lean_expr_ctx(&args[1].value, false, overloaded)
+                );
+            }
+            if matches!(
+                cname,
+                "bytes_write_u16_le" | "bytes_write_u32_le" | "bytes_write_u64_le"
+            ) && args.len() == 3
+            {
+                let lfn = match cname {
+                    "bytes_write_u16_le" => "bytesWriteU16Le",
+                    "bytes_write_u32_le" => "bytesWriteU32Le",
+                    _ => "bytesWriteU64Le",
+                };
+                return format!(
+                    "({} {} {} {})",
+                    lfn,
+                    render_lean_expr_ctx(&args[0].value, false, overloaded),
+                    render_lean_expr_ctx(&args[1].value, false, overloaded),
+                    render_lean_expr_ctx(&args[2].value, false, overloaded)
                 );
             }
             if cname == "implies" && args.len() == 2 && prop_mode {
@@ -747,6 +801,23 @@ pub(super) fn render_lean_expr_ctx(
                 .collect();
             format!("({{ {} }} : {})", fparts.join(", "), rname)
         }
+        ExprKind::RecordUpdate {
+            name, base, fields, ..
+        } => {
+            let rname = sanitize_lean_ident(name.rsplit('.').next().unwrap_or(name));
+            let base_s = render_lean_expr_ctx(base, false, overloaded);
+            let fparts: Vec<String> = fields
+                .iter()
+                .map(|(k, v)| {
+                    format!(
+                        "{} := {}",
+                        sanitize_lean_ident(k),
+                        render_lean_expr_ctx(v, false, overloaded)
+                    )
+                })
+                .collect();
+            format!("({{ {} with {} }} : {})", base_s, fparts.join(", "), rname)
+        }
         ExprKind::Cast { expr: inner, .. } | ExprKind::TryCast { expr: inner, .. } => {
             render_lean_expr_ctx(inner, prop_mode, overloaded)
         }
@@ -817,8 +888,41 @@ fn render_lean_pattern(pat: &Pattern) -> String {
             let parts: Vec<String> = ps.iter().map(render_lean_pattern).collect();
             format!("({})", parts.join(", "))
         }
+        Pattern::Record { fields, .. } => {
+            let parts: Vec<String> = fields
+                .iter()
+                .map(|(k, p)| format!("{} := {}", sanitize_lean_ident(k), render_lean_pattern(p)))
+                .collect();
+            if parts.is_empty() {
+                "_".to_string()
+            } else {
+                format!("{{ {}, .. }}", parts.join(", "))
+            }
+        }
         _ => "_".to_string(),
     }
+}
+
+fn parse_oop_bytes_write_stmt(expr: &Expr) -> Option<(&str, &'static str, &Expr, &Expr)> {
+    let ExprKind::Call { callee, args } = &expr.kind else {
+        return None;
+    };
+    if args.len() != 2 {
+        return None;
+    }
+    let ExprKind::Field { target, field } = &callee.kind else {
+        return None;
+    };
+    let ExprKind::Ident(bname) = &target.kind else {
+        return None;
+    };
+    let lean_fn = match field.as_str() {
+        "write_u16_le" => "bytesWriteU16Le",
+        "write_u32_le" => "bytesWriteU32Le",
+        "write_u64_le" => "bytesWriteU64Le",
+        _ => return None,
+    };
+    Some((bname.as_str(), lean_fn, &args[0].value, &args[1].value))
 }
 
 fn render_lean_block_ctx(
@@ -835,6 +939,19 @@ fn render_lean_block_ctx(
                     sanitize_lean_ident(name),
                     render_lean_expr_ctx(value, false, overloaded)
                 ));
+            }
+            Stmt::Expr { expr, .. } => {
+                if let Some((bname, lean_fn, off, val)) = parse_oop_bytes_write_stmt(expr) {
+                    let b_san = sanitize_lean_ident(bname);
+                    let_parts.push(format!(
+                        "let {} := ({} {} {} {});",
+                        b_san,
+                        lean_fn,
+                        b_san,
+                        render_lean_expr_ctx(off, false, overloaded),
+                        render_lean_expr_ctx(val, false, overloaded),
+                    ));
+                }
             }
             Stmt::Return { value: Some(v), .. } => {
                 let ret = render_lean_expr_ctx(v, prop_mode, overloaded);
@@ -859,12 +976,21 @@ fn render_lean_block_ctx(
 }
 
 fn is_simple_pure_body(blk: &Block) -> bool {
+    let mut mut_vars = BTreeSet::new();
     for st in &blk.stmts {
         match st {
             Stmt::Let { is_mut: false, .. }
             | Stmt::Return { .. }
             | Stmt::Ghost { .. }
             | Stmt::Assert { .. } => {}
+            Stmt::Let {
+                is_mut: true, name, ..
+            } => {
+                mut_vars.insert(name.as_str());
+            }
+            Stmt::Expr { expr, .. }
+                if parse_oop_bytes_write_stmt(expr)
+                    .is_some_and(|(b, _, _, _)| mut_vars.contains(b)) => {}
             _ => return false,
         }
     }
@@ -925,6 +1051,10 @@ pub(super) fn expr_mentions_ident(expr: &Expr, target: &str) -> bool {
         }
         ExprKind::RecordLit { fields, .. } => {
             fields.iter().any(|(_, v)| expr_mentions_ident(v, target))
+        }
+        ExprKind::RecordUpdate { base, fields, .. } => {
+            expr_mentions_ident(base, target)
+                || fields.iter().any(|(_, v)| expr_mentions_ident(v, target))
         }
         _ => false,
     }
@@ -1027,6 +1157,12 @@ fn collect_expr_call_deps(
                         | "wrapping_add"
                         | "wrapping_sub"
                         | "wrapping_mul"
+                        | "read_u16_le"
+                        | "read_u32_le"
+                        | "read_u64_le"
+                        | "write_u16_le"
+                        | "write_u32_le"
+                        | "write_u64_le"
                 );
                 if !supported_method {
                     return false;
@@ -1037,8 +1173,18 @@ fn collect_expr_call_deps(
                     });
             }
             if let ExprKind::Ident(cname) = &callee.kind {
-                if !matches!(cname.as_str(), "len" | "implies")
-                    && map_lean_ctor_name(cname).is_none()
+                if !matches!(
+                    cname.as_str(),
+                    "len"
+                        | "bytes_len"
+                        | "bytes_read_u16_le"
+                        | "bytes_read_u32_le"
+                        | "bytes_read_u64_le"
+                        | "bytes_write_u16_le"
+                        | "bytes_write_u32_le"
+                        | "bytes_write_u64_le"
+                        | "implies"
+                ) && map_lean_ctor_name(cname).is_none()
                     && !known_globals.contains(cname)
                     && !locals.contains(cname)
                 {
@@ -1094,6 +1240,12 @@ fn collect_expr_call_deps(
         ExprKind::RecordLit { fields, .. } => fields
             .iter()
             .all(|(_, v)| collect_expr_call_deps(v, known_globals, overloaded, locals, deps)),
+        ExprKind::RecordUpdate { base, fields, .. } => {
+            collect_expr_call_deps(base, known_globals, overloaded, locals, deps)
+                && fields
+                    .iter()
+                    .all(|(_, v)| collect_expr_call_deps(v, known_globals, overloaded, locals, deps))
+        }
         _ => false,
     }
 }
@@ -1112,6 +1264,11 @@ fn collect_pattern_bindings(pat: &Pattern, out: &mut BTreeSet<String>) {
         }
         Pattern::VariantMulti { patterns, .. } | Pattern::Tuple(patterns, _) => {
             for p in patterns {
+                collect_pattern_bindings(p, out);
+            }
+        }
+        Pattern::Record { fields, .. } => {
+            for (_, p) in fields {
                 collect_pattern_bindings(p, out);
             }
         }
@@ -1137,6 +1294,18 @@ fn collect_block_call_deps(
             }
             Stmt::Return { value: Some(v), .. } => {
                 if !collect_expr_call_deps(v, known_globals, overloaded, &cur_locals, deps) {
+                    return false;
+                }
+            }
+            Stmt::Expr { expr, .. } => {
+                if let Some((bname, _, off, val)) = parse_oop_bytes_write_stmt(expr) {
+                    if !cur_locals.contains(bname)
+                        || !collect_expr_call_deps(off, known_globals, overloaded, &cur_locals, deps)
+                        || !collect_expr_call_deps(val, known_globals, overloaded, &cur_locals, deps)
+                    {
+                        return false;
+                    }
+                } else {
                     return false;
                 }
             }
@@ -1408,6 +1577,72 @@ fn block_uses_bitwise(b: &Block) -> bool {
     }) || b.tail.as_deref().is_some_and(expr_uses_bitwise)
 }
 
+fn expr_uses_bytes_codec(expr: &Expr) -> bool {
+    match &expr.kind {
+        ExprKind::Call { callee, args } => {
+            let hit = match &callee.kind {
+                ExprKind::Ident(s) => matches!(
+                    s.as_str(),
+                    "bytes_read_u16_le"
+                        | "bytes_read_u32_le"
+                        | "bytes_read_u64_le"
+                        | "bytes_write_u16_le"
+                        | "bytes_write_u32_le"
+                        | "bytes_write_u64_le"
+                        | "bytes_len"
+                ),
+                ExprKind::Field { field, .. } => matches!(
+                    field.as_str(),
+                    "read_u16_le"
+                        | "read_u32_le"
+                        | "read_u64_le"
+                        | "write_u16_le"
+                        | "write_u32_le"
+                        | "write_u64_le"
+                ),
+                _ => false,
+            };
+            hit || expr_uses_bytes_codec(callee)
+                || args.iter().any(|a| expr_uses_bytes_codec(&a.value))
+        }
+        ExprKind::Binary { left, right, .. } => {
+            expr_uses_bytes_codec(left) || expr_uses_bytes_codec(right)
+        }
+        ExprKind::Unary { expr: inner, .. }
+        | ExprKind::Cast { expr: inner, .. }
+        | ExprKind::TryCast { expr: inner, .. }
+        | ExprKind::Field { target: inner, .. }
+        | ExprKind::Old(inner)
+        | ExprKind::GenericInst { expr: inner, .. } => expr_uses_bytes_codec(inner),
+        ExprKind::If {
+            cond,
+            then_block,
+            else_branch,
+        } => {
+            expr_uses_bytes_codec(cond)
+                || block_uses_bytes_codec(then_block)
+                || else_branch.as_deref().is_some_and(expr_uses_bytes_codec)
+        }
+        ExprKind::Block(b) | ExprKind::Unsafe(b) | ExprKind::Comptime(b) => {
+            block_uses_bytes_codec(b)
+        }
+        ExprKind::Match { scrutinee, arms } => {
+            expr_uses_bytes_codec(scrutinee) || arms.iter().any(|a| expr_uses_bytes_codec(&a.body))
+        }
+        _ => false,
+    }
+}
+
+fn block_uses_bytes_codec(b: &Block) -> bool {
+    b.stmts.iter().any(|st| match st {
+        Stmt::Let { value, .. }
+        | Stmt::Expr { expr: value, .. }
+        | Stmt::Assert { cond: value, .. } => expr_uses_bytes_codec(value),
+        Stmt::Return { value: Some(v), .. } => expr_uses_bytes_codec(v),
+        _ => false,
+    }) || b.tail.as_deref().is_some_and(expr_uses_bytes_codec)
+}
+
 pub(super) fn subst_ident_in_expr(expr: &Expr, from: &str, to: &str) -> Expr {
     let mut out = expr.clone();
     match &mut out.kind {
@@ -1454,8 +1689,42 @@ fn prefix_record_fields_in_expr(expr: &Expr, fields: &BTreeSet<String>) -> Expr 
             *left = Box::new(prefix_record_fields_in_expr(left, fields));
             *right = Box::new(prefix_record_fields_in_expr(right, fields));
         }
-        ExprKind::Unary { expr: inner, .. } => {
+        ExprKind::Unary { expr: inner, .. }
+        | ExprKind::Cast { expr: inner, .. }
+        | ExprKind::TryCast { expr: inner, .. }
+        | ExprKind::Field { target: inner, .. }
+        | ExprKind::TupleIndex { target: inner, .. } => {
             *inner = Box::new(prefix_record_fields_in_expr(inner, fields));
+        }
+        ExprKind::Index { target, index } => {
+            *target = Box::new(prefix_record_fields_in_expr(target, fields));
+            *index = Box::new(prefix_record_fields_in_expr(index, fields));
+        }
+        ExprKind::Call { callee, args } => {
+            if !matches!(&callee.kind, ExprKind::Ident(_)) {
+                *callee = Box::new(prefix_record_fields_in_expr(callee, fields));
+            }
+            for a in args {
+                a.value = prefix_record_fields_in_expr(&a.value, fields);
+            }
+        }
+        ExprKind::If {
+            cond,
+            then_block,
+            else_branch,
+        } => {
+            *cond = Box::new(prefix_record_fields_in_expr(cond, fields));
+            if let Some(t) = &mut then_block.tail {
+                *t = Box::new(prefix_record_fields_in_expr(t, fields));
+            }
+            if let Some(eb) = else_branch {
+                *eb = Box::new(prefix_record_fields_in_expr(eb, fields));
+            }
+        }
+        ExprKind::Quantifier { lo, hi, body, .. } => {
+            *lo = Box::new(prefix_record_fields_in_expr(lo, fields));
+            *hi = Box::new(prefix_record_fields_in_expr(hi, fields));
+            *body = Box::new(prefix_record_fields_in_expr(body, fields));
         }
         _ => {}
     }
@@ -1482,6 +1751,116 @@ fn topo_sort_indices(n: usize, edges: &[Vec<usize>]) -> Vec<usize> {
     order
 }
 
+pub(super) fn expr_has_unsafe_or_raw_ptr(expr: &Expr) -> bool {
+    match &expr.kind {
+        ExprKind::Unsafe(_) => true,
+        ExprKind::Call { callee, args } => {
+            let is_raw = match &callee.kind {
+                ExprKind::Ident(s) => {
+                    s.starts_with("raw_")
+                        || s.starts_with("ptr_")
+                        || matches!(
+                            s.as_str(),
+                            "alloc_raw" | "free_raw" | "mem_copy" | "mem_zero" | "mem_set"
+                        )
+                }
+                _ => false,
+            };
+            is_raw
+                || expr_has_unsafe_or_raw_ptr(callee)
+                || args.iter().any(|a| expr_has_unsafe_or_raw_ptr(&a.value))
+        }
+        ExprKind::Binary { left, right, .. }
+        | ExprKind::Index {
+            target: left,
+            index: right,
+        }
+        | ExprKind::Range {
+            start: left,
+            end: right,
+        } => expr_has_unsafe_or_raw_ptr(left) || expr_has_unsafe_or_raw_ptr(right),
+        ExprKind::Unary { expr: e, .. }
+        | ExprKind::Old(e)
+        | ExprKind::Cast { expr: e, .. }
+        | ExprKind::TryCast { expr: e, .. }
+        | ExprKind::GenericInst { expr: e, .. }
+        | ExprKind::Try(e)
+        | ExprKind::Field { target: e, .. }
+        | ExprKind::TupleIndex { target: e, .. } => expr_has_unsafe_or_raw_ptr(e),
+        ExprKind::If {
+            cond,
+            then_block,
+            else_branch,
+        } => {
+            expr_has_unsafe_or_raw_ptr(cond)
+                || block_has_unsafe_or_raw_ptr(then_block)
+                || else_branch
+                    .as_deref()
+                    .is_some_and(expr_has_unsafe_or_raw_ptr)
+        }
+        ExprKind::Match { scrutinee, arms } => {
+            expr_has_unsafe_or_raw_ptr(scrutinee)
+                || arms.iter().any(|a| {
+                    a.guard
+                        .as_ref()
+                        .is_some_and(expr_has_unsafe_or_raw_ptr)
+                        || expr_has_unsafe_or_raw_ptr(&a.body)
+                })
+        }
+        ExprKind::Block(b) | ExprKind::Comptime(b) => block_has_unsafe_or_raw_ptr(b),
+        ExprKind::List(es) | ExprKind::Tuple(es) => es.iter().any(expr_has_unsafe_or_raw_ptr),
+        ExprKind::ArrayRepeat { value, .. } => expr_has_unsafe_or_raw_ptr(value),
+        ExprKind::RecordLit { fields, .. } => {
+            fields.iter().any(|(_, v)| expr_has_unsafe_or_raw_ptr(v))
+        }
+        ExprKind::RecordUpdate { base, fields, .. } => {
+            expr_has_unsafe_or_raw_ptr(base)
+                || fields.iter().any(|(_, v)| expr_has_unsafe_or_raw_ptr(v))
+        }
+        ExprKind::Lambda { body, .. } => expr_has_unsafe_or_raw_ptr(body),
+        ExprKind::Quantifier { lo, hi, body, .. } => {
+            expr_has_unsafe_or_raw_ptr(lo)
+                || expr_has_unsafe_or_raw_ptr(hi)
+                || expr_has_unsafe_or_raw_ptr(body)
+        }
+        _ => false,
+    }
+}
+
+pub(super) fn block_has_unsafe_or_raw_ptr(blk: &Block) -> bool {
+    blk.stmts.iter().any(|st| match st {
+        Stmt::Let { value, .. }
+        | Stmt::Expr { expr: value, .. }
+        | Stmt::Assign { value, .. } => expr_has_unsafe_or_raw_ptr(value),
+        Stmt::LetTuple { value, .. } => expr_has_unsafe_or_raw_ptr(value),
+        Stmt::Return { value: Some(v), .. } => expr_has_unsafe_or_raw_ptr(v),
+        Stmt::Assert { cond, .. } => expr_has_unsafe_or_raw_ptr(cond),
+        Stmt::While { cond, body, .. } => {
+            expr_has_unsafe_or_raw_ptr(cond) || block_has_unsafe_or_raw_ptr(body)
+        }
+        Stmt::For { iter, body, .. } => {
+            expr_has_unsafe_or_raw_ptr(iter) || block_has_unsafe_or_raw_ptr(body)
+        }
+        Stmt::Defer { body, .. }
+        | Stmt::Mutate { body, .. }
+        | Stmt::Ghost { body, .. } => block_has_unsafe_or_raw_ptr(body),
+        _ => false,
+    }) || blk
+        .tail
+        .as_deref()
+        .is_some_and(expr_has_unsafe_or_raw_ptr)
+}
+
+pub use bridge::{
+    LEAN4_BRIDGE_CERT_FORMAT, Lean4BridgeCert, Lean4BridgeOutcome, Lean4BridgeSpecOutput,
+    Lean4FnObligationInfo, VerifyLeanSpec, compute_lean_vc_key, contains_unsound_bridge_token,
+    default_taut_lean_spec_path, export_verify_lean_bridge_spec, find_workspace_root_for_file,
+    has_verify_lean_attr, is_verify_lean_attr_name, lean_version_tag,
+    module_ident_for_program_file, parse_and_validate_print_axioms, parse_verify_lean_attr,
+    program_has_verify_lean, resolve_lean_proof_path, scaffold_external_proof_file,
+    strip_lean_comments_and_strings, sync_workspace_taut_spec_lean, verify_fn_with_lean4_bridge,
+    write_file_if_changed,
+};
 /// Renders a Taut `Program` into a standalone Lean 4 specification & theorem file (`TautSpec.lean`)
 /// together with a deterministic SHA-256 obligation manifest.
 #[cfg(test)]

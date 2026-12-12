@@ -46,21 +46,24 @@ static void taut_wsa_ensure(void) {
 #  endif
 #endif
 
-static char* taut_net_strdup(const char* s) {
-    size_t n = strlen(s);
-    char* out = (char*)malloc(n + 1);
-    if (out) {
-        memcpy(out, s, n);
-        out[n] = '\0';
-    }
-    return out;
-}
-
-#ifdef TAUT_LLI_MODE
-static _Atomic int taut_last_eagain = 0;
+#ifdef TAUT_RT_PURE_TAUT_PAL
+extern void taut_net_set_would_block_abi(int64_t v);
+#  define TAUT_SET_NET_EAGAIN(v) taut_net_set_would_block_abi((v))
 #else
+#  ifdef TAUT_LLI_MODE
+static _Atomic int taut_last_eagain = 0;
+#  else
 static TAUT_TLS int taut_last_eagain = 0;
+#  endif
+#  define TAUT_SET_NET_EAGAIN(v) (taut_last_eagain = (v))
 #endif
+
+static inline const char* taut_net_text_cstr(int64_t s) {
+    if (s == 0) return "";
+    TautObj* hdr = (TautObj*)(uintptr_t)s;
+    if (hdr->len <= 0) return "";
+    return (const char*)hdr->fields;
+}
 
 #ifndef TAUT_RT_PURE_TAUT_PAL
 int64_t taut_time_now_ns(void) {
@@ -86,11 +89,11 @@ int64_t taut_time_now_ms(void) {
 extern int64_t taut_time_now_ns(void);
 #endif
 
+#ifndef TAUT_RT_PURE_TAUT_PAL
 int64_t taut_net_last_would_block(void) {
     return taut_last_eagain ? 1 : 0;
 }
 
-#ifndef TAUT_RT_PURE_TAUT_PAL
 int64_t taut_net_has_reuseport_lb(void) {
 #if defined(__linux__) && defined(SO_REUSEPORT)
     return 1;
@@ -98,7 +101,6 @@ int64_t taut_net_has_reuseport_lb(void) {
     return 0;
 #endif
 }
-#endif
 
 static int taut_parse_ipv4_port(int64_t addr_text, struct sockaddr_in* sa) {
     if (addr_text == 0) return 0;
@@ -252,6 +254,7 @@ int64_t taut_net_tcp_connect(int64_t addr_text) {
     return (int64_t)fd;
 #endif
 }
+#endif /* !TAUT_RT_PURE_TAUT_PAL */
 
 int64_t taut_net_set_nonblocking(int64_t fd, int64_t nb) {
     if (fd < 0) return 0;
@@ -267,6 +270,7 @@ int64_t taut_net_set_nonblocking(int64_t fd, int64_t nb) {
 #endif
 }
 
+#ifndef TAUT_RT_PURE_TAUT_PAL
 int64_t taut_net_set_nodelay(int64_t fd, int64_t nd) {
     if (fd < 0) return 0;
 #if defined(_WIN32)
@@ -278,8 +282,9 @@ int64_t taut_net_set_nodelay(int64_t fd, int64_t nd) {
 #endif
 }
 
-static TautObj g_taut_empty_text_immortal = { -1, 5, 0, 1, 0 };
-static TautObj g_taut_empty_bytes_immortal = { -1, 10, 0, 1, 0 };
+typedef struct { int64_t rc; int64_t tag; int64_t len; int64_t cap; uint64_t rc_mask; int64_t pad0; } TautImmortalEmptyObj;
+static TautImmortalEmptyObj g_taut_empty_text_immortal = { -1, 5, 0, 1, 0, 0 };
+static TautImmortalEmptyObj g_taut_empty_bytes_immortal = { -1, 10, 0, 1, 0, 0 };
 
 int64_t taut_net_read(int64_t fd, int64_t max_bytes) {
     taut_last_eagain = 0;
@@ -460,11 +465,13 @@ int64_t taut_net_udp_send_to(int64_t fd, int64_t bytes_obj, int64_t addr_text) {
 }
 
 int64_t taut_net_udp_recv_from(int64_t fd, int64_t max_bytes) {
-    taut_last_eagain = 0;
+    TAUT_SET_NET_EAGAIN(0);
     taut_last_udp_peer[0] = '\0';
     if (fd < 0 || max_bytes <= 0) return taut_bytes_new(0);
     size_t cap = (size_t)(max_bytes > 65536 ? 65536 : max_bytes);
-    uint8_t* tmp = (uint8_t*)malloc(cap);
+    uint8_t stack_buf[4096];
+    uint8_t* tmp = cap <= sizeof(stack_buf) ? stack_buf : (uint8_t*)malloc(cap);
+    if (!tmp) return taut_bytes_new(0);
     struct sockaddr_in peer;
     socklen_t plen = sizeof(peer);
 #if defined(_WIN32)
@@ -472,8 +479,8 @@ int64_t taut_net_udp_recv_from(int64_t fd, int64_t max_bytes) {
     int n = recvfrom((SOCKET)fd, (char*)tmp, (int)cap, 0, (struct sockaddr*)&peer, &plen);
     TAUT_EXIT_BLOCKING();
     if (n < 0) {
-        if (WSAGetLastError() == WSAEWOULDBLOCK) taut_last_eagain = 1;
-        free(tmp);
+        if (WSAGetLastError() == WSAEWOULDBLOCK) TAUT_SET_NET_EAGAIN(1);
+        if (tmp != stack_buf) free(tmp);
         return taut_bytes_new(0);
     }
 #else
@@ -481,8 +488,8 @@ int64_t taut_net_udp_recv_from(int64_t fd, int64_t max_bytes) {
     ssize_t n = recvfrom((int)fd, (char*)tmp, cap, 0, (struct sockaddr*)&peer, &plen);
     TAUT_EXIT_BLOCKING();
     if (n < 0) {
-        if (errno == EAGAIN || errno == EWOULDBLOCK) taut_last_eagain = 1;
-        free(tmp);
+        if (errno == EAGAIN || errno == EWOULDBLOCK) TAUT_SET_NET_EAGAIN(1);
+        if (tmp != stack_buf) free(tmp);
         return taut_bytes_new(0);
     }
 #endif
@@ -493,7 +500,7 @@ int64_t taut_net_udp_recv_from(int64_t fd, int64_t max_bytes) {
     if (words < 1) words = 1;
     TautObj* obj = taut_rc_alloc_raw(10, (int64_t)n, words);
     if (n > 0) memcpy(obj->fields, tmp, (size_t)n);
-    free(tmp);
+    if (tmp != stack_buf) free(tmp);
     return (int64_t)(uintptr_t)obj;
 }
 
@@ -506,18 +513,12 @@ int64_t taut_net_dns_lookup(int64_t host_text) {
 #if defined(_WIN32)
     taut_wsa_ensure();
 #endif
-    char host[256] = "";
-    if (host_text != 0) {
-        TautObj* hdr = (TautObj*)(uintptr_t)host_text;
-        size_t n = (size_t)(hdr->len < 255 ? hdr->len : 255);
-        memcpy(host, hdr->fields, n);
-        host[n] = '\0';
-    }
+    const char* host = taut_net_text_cstr(host_text);
     struct addrinfo hints, *res = NULL;
     memset(&hints, 0, sizeof(hints));
     hints.ai_family = AF_UNSPEC;
     hints.ai_socktype = SOCK_STREAM;
-    char* ips[64];
+    char ips[64][INET6_ADDRSTRLEN];
     int count = 0;
     int gai_rc = -1;
     if (host[0] != '\0') {
@@ -539,7 +540,10 @@ int64_t taut_net_dns_lookup(int64_t host_text) {
             for (int k = 0; k < count; k++) {
                 if (strcmp(ips[k], ipbuf) == 0) { dup = 1; break; }
             }
-            if (!dup) ips[count++] = taut_net_strdup(ipbuf);
+            if (!dup) {
+                memcpy(ips[count], ipbuf, sizeof(ipbuf));
+                count++;
+            }
         }
         freeaddrinfo(res);
     }
@@ -547,23 +551,21 @@ int64_t taut_net_dns_lookup(int64_t host_text) {
     list->rc_mask = UINT64_MAX;
     for (int i = 0; i < count; i++) {
         list->fields[i] = taut_text_new((int64_t)(uintptr_t)ips[i], (int64_t)strlen(ips[i]));
-        free(ips[i]);
     }
     return (int64_t)(uintptr_t)list;
 }
+#else
+extern int64_t taut_net_dns_lookup(int64_t host_text);
+#endif /* !TAUT_RT_PURE_TAUT_PAL */
 
 /* Non-blocking IPv4/IPv6 TCP connect (`ip_text` is numeric IPv4/IPv6 or "localhost"; sets `taut_last_eagain=1` on EINPROGRESS). */
 int64_t taut_net_tcp_connect_nb(int64_t ip_text, int64_t port) {
 #if defined(_WIN32)
     taut_wsa_ensure();
 #endif
-    taut_last_eagain = 0;
+    TAUT_SET_NET_EAGAIN(0);
     if (ip_text == 0 || port <= 0 || port > 65535) return -1;
-    TautObj* hdr = (TautObj*)(uintptr_t)ip_text;
-    char buf[128];
-    size_t n = (size_t)(hdr->len < 127 ? hdr->len : 127);
-    memcpy(buf, hdr->fields, n);
-    buf[n] = '\0';
+    const char* buf = taut_net_text_cstr(ip_text);
     struct sockaddr_storage ss;
     memset(&ss, 0, sizeof(ss));
     socklen_t slen = 0;
@@ -603,7 +605,7 @@ int64_t taut_net_tcp_connect_nb(int64_t ip_text, int64_t port) {
     if (rc == SOCKET_ERROR) {
         int err = WSAGetLastError();
         if (err == WSAEWOULDBLOCK || err == WSAEINPROGRESS) {
-            taut_last_eagain = 1;
+            TAUT_SET_NET_EAGAIN(1);
             return (int64_t)fd;
         }
         closesocket(fd);
@@ -623,7 +625,7 @@ int64_t taut_net_tcp_connect_nb(int64_t ip_text, int64_t port) {
     int rc = connect(fd, (struct sockaddr*)&ss, slen);
     if (rc < 0) {
         if (errno == EINPROGRESS || errno == EWOULDBLOCK) {
-            taut_last_eagain = 1;
+            TAUT_SET_NET_EAGAIN(1);
             return (int64_t)fd;
         }
         close(fd);
@@ -633,6 +635,7 @@ int64_t taut_net_tcp_connect_nb(int64_t ip_text, int64_t port) {
 #endif
 }
 
+#ifndef TAUT_RT_PURE_TAUT_PAL
 int64_t taut_net_socket_error(int64_t fd) {
     if (fd < 0) return -1;
     int err = 0;
@@ -644,6 +647,7 @@ int64_t taut_net_socket_error(int64_t fd) {
 #endif
     return (int64_t)err;
 }
+#endif /* !TAUT_RT_PURE_TAUT_PAL */
 
 #if defined(TAUT_SYNC_INCLUDED) || defined(TAUT_INCLUDE_SYNC) || defined(TAUT_USE_SYNC)
 static int64_t taut_dns_async_trampoline(int64_t host_text) {
@@ -672,6 +676,7 @@ int64_t taut_net_dns_async_take(int64_t req_ptr) {
 }
 #endif
 
+#ifndef TAUT_RT_PURE_TAUT_PAL
 int64_t taut_net_unix_listen(int64_t path_text) {
 #if !defined(_WIN32)
     if (path_text == 0) return -1;
@@ -733,12 +738,12 @@ int64_t taut_net_unix_connect(int64_t path_text) {
     return -1;
 #endif
 }
+#endif /* !TAUT_RT_PURE_TAUT_PAL */
 
 #ifndef TAUT_RT_PURE_TAUT_PAL
 int64_t taut_time_unix_secs(void) {
     return (int64_t)time(NULL);
 }
-#endif
 
 int64_t taut_time_local_offset_secs(void) {
 #if defined(_WIN32)
@@ -755,6 +760,7 @@ int64_t taut_time_local_offset_secs(void) {
     return 0;
 #endif
 }
+#endif
 
 /* ===== Cross-OS Event Reactor (macOS kqueue / Linux epoll / Windows WSAPoll) ===== */
 #if defined(_WIN32)

@@ -1,10 +1,15 @@
 mod bitpack;
+mod bytes;
 mod ctfe;
 mod eval;
 mod float;
 mod rref;
 
 pub use bitpack::{BitPackSpec, BitSegment, BitUnpackProof, BitUnpackWitness};
+pub use bytes::{
+    BytesWriteEntry, bytes_length_preserving_root, is_bytes_read_expr, parse_bytes_read_call,
+    parse_bytes_read_op_name, parse_bytes_write_call, parse_bytes_write_op_name,
+};
 pub use ctfe::CtfeVal;
 pub use float::AffineFloat;
 use float::FloatPrec;
@@ -417,6 +422,10 @@ pub struct L0Env {
     pub elem_ints: BTreeMap<String, AbsInt>,
     /// Flow-sensitively assumed pure predicate calls (e.g. `is_safe_rel_path(p)`).
     pub proved_calls: BTreeSet<String>,
+    /// Verified in-bounds endian write log for local `Bytes` bindings (`flat_name -> entries`).
+    pub bytes_writes: BTreeMap<String, Vec<BytesWriteEntry>>,
+    /// Derived `Bytes` base provenance (`dst_flat -> src_flat`) for disjoint-offset frame proofs.
+    pub bytes_base: BTreeMap<String, String>,
     /// Pure function declarations available for bounded CTFE and ensures summaries (shared O(1) clone).
     pub pure_fns: Arc<BTreeMap<String, FnDecl>>,
     /// Overloaded pure function declarations (`name -> [overloads]`) for L0 CTFE & summaries (shared O(1) clone).
@@ -1325,6 +1334,7 @@ impl L0Env {
         self.fn_var_ret_tys.retain(|k, _| !key_matches_var(k, name));
         self.proved_calls
             .retain(|c| !proved_call_mentions_var(c, name));
+        self.invalidate_bytes_for_var(name);
     }
 
     /// Transfers all L0 facts keyed by `old_sym` (including `old_sym.*`, `__len__<old_sym>*`,
@@ -1533,6 +1543,7 @@ impl L0Env {
             self.proved_calls.remove(&oc);
             self.proved_calls.insert(nc);
         }
+        self.rename_bytes_symbol(old_sym, new_sym);
     }
 
     /// Assume a predicate holds (for parameter refinements, `requires`, `if` guards, `assert`).
@@ -2027,15 +2038,16 @@ pub fn expr_var_name(expr: &Expr, self_var: Option<&str>) -> Option<String> {
             Some(format!("old__{}", base.replace('.', "__")))
         }
         ExprKind::Call { callee, args }
-            if matches!(&callee.kind, ExprKind::Ident(s) if s == "len") && args.len() == 1 =>
+            if matches!(&callee.kind, ExprKind::Ident(s) if s == "len" || s == "bytes_len")
+                && args.len() == 1 =>
         {
-            let target = expr_var_name(&args[0].value, self_var)?;
+            let target = bytes_length_preserving_root(&args[0].value, self_var)?;
             Some(format!("__len__{}", target.replace('.', "__")))
         }
         ExprKind::Call { callee, args } if args.is_empty() => {
             if let ExprKind::Field { target, field } = &callee.kind {
                 if matches!(field.as_str(), "len" | "byte_len") {
-                    let t = expr_var_name(target, self_var)?;
+                    let t = bytes_length_preserving_root(target, self_var)?;
                     return Some(format!("__len__{}", t.replace('.', "__")));
                 }
             }

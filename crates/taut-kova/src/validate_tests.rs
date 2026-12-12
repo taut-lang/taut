@@ -1,0 +1,652 @@
+//! Unit Tests for `validate.rs` (MVS CoW, `load.invariant`, Record MVS, IEEE-754,
+//! RC conservation, and Tracked-Borrow Record Header State Machine + Nested `FieldStore`).
+
+use super::*;
+use taut_mir::{BasicBlock, BlockId, BlockParam, MirType};
+
+fn test_mir_fn(name: &str, params: Vec<(String, String)>, blocks: Vec<BasicBlock>) -> MirFunction {
+    let param_types = vec![MirType::Any; params.len()];
+    MirFunction {
+        name: name.to_string(),
+        params,
+        param_types,
+        inout_params: vec![],
+        call_inout_writebacks: BTreeMap::new(),
+        ret_ty: "Int".to_string(),
+        ret_mir_ty: MirType::Int,
+        is_arena: false,
+        is_fip: false,
+        is_no_heap_alloc: false,
+        is_checkfree: false,
+        blocks,
+        loops: vec![],
+        val_types: BTreeMap::new(),
+        val_int_widths: BTreeMap::new(),
+        val_lines: BTreeMap::new(),
+        val_spans: BTreeMap::new(),
+        inst_spans: BTreeMap::new(),
+        term_spans: BTreeMap::new(),
+        val_origins: BTreeMap::new(),
+        proved_no_overflow_vals: BTreeSet::new(),
+        local_types: BTreeMap::new(),
+        local_type_names: BTreeMap::new(),
+        last_use_move_nodes: BTreeSet::new(),
+        stack_promoted_locals: BTreeSet::new(),
+        fbip_reuse_pairs: BTreeMap::new(),
+        folded_constants: 0,
+        dce_removed: 0,
+    }
+}
+
+#[test]
+fn validator_rejects_missing_rc_inc_after_block_param_merge() {
+    let f = test_mir_fn(
+        "test_phi_cow",
+        vec![("envs".to_string(), "List[List[Box]]".to_string())],
+        vec![
+            BasicBlock {
+                id: BlockId(0),
+                label: "bb0".to_string(),
+                params: vec![],
+                insts: vec![
+                    MirInst::LoadLocal {
+                        dst: MirVal(0),
+                        name: "envs".to_string(),
+                        ty: MirType::Any,
+                        is_last_use_move: false,
+                        node_id: taut_syntax::NodeId(0),
+                    },
+                    MirInst::ConstInt { dst: MirVal(1), val: 0 },
+                    MirInst::LoadIndex {
+                        dst: MirVal(2),
+                        target: MirVal(0),
+                        index: MirVal(1),
+                        proved_in_bounds: true,
+                    },
+                ],
+                term: MirTerminator::Jump {
+                    target: BlockId(1),
+                    args: vec![MirVal(2)],
+                },
+            },
+            BasicBlock {
+                id: BlockId(1),
+                label: "bb1".to_string(),
+                params: vec![BlockParam {
+                    val: MirVal(3),
+                    ty: MirType::Any,
+                }],
+                insts: vec![
+                    MirInst::StoreLocal {
+                        name: "e1".to_string(),
+                        val: MirVal(3),
+                    },
+                    MirInst::StoreIndex {
+                        target: "e1".to_string(),
+                        index: MirVal(1),
+                        val: MirVal(1),
+                        proved_in_bounds: true,
+                    },
+                ],
+                term: MirTerminator::Return(Some(MirVal(1))),
+            },
+        ],
+    );
+    let emitted: Vec<&BasicBlock> = f.blocks.iter().collect();
+    let sigs = BTreeMap::new();
+    let mut val_ty_names = BTreeMap::new();
+    val_ty_names.insert(MirVal(2), "List[Box]".to_string());
+    val_ty_names.insert(MirVal(3), "List[Box]".to_string());
+    let mut local_ty_names = BTreeMap::new();
+    local_ty_names.insert("e1".to_string(), "List[Box]".to_string());
+    let mut val_local_origin = BTreeMap::new();
+    val_local_origin.insert(MirVal(0), "envs".to_string());
+    let val_field_origin = BTreeMap::new();
+    let escaping = BTreeSet::new();
+    let live_copies = compute_live_local_copies(&f, &escaping);
+    let mvs_cow = compute_mvs_cow_info(
+        &f,
+        &sigs,
+        &val_local_origin,
+        &val_field_origin,
+        &escaping,
+        &live_copies,
+        &BTreeSet::new(),
+        &BTreeSet::new(),
+    );
+    assert!(
+        mvs_cow.val_borrowed_extract.contains(&MirVal(3)),
+        "BlockParam %m3 must inherit borrowed COW taint from LoadIndex %m2"
+    );
+
+    let bad_kir = "fn @test_phi_cow(ptr<as0>) -> (i64) cc(c) {\n\
+        entry(ptr<as0> %p0):\n\
+            jmp bb1(%m2)\n\
+        bb1(ptr<as0> %m3):\n\
+            store %slot0, %m3, align 8\n\
+            ret %m1\n\
+        }\n";
+    let err = validate_fn_kir_soundness(
+        bad_kir,
+        &f,
+        &emitted,
+        &sigs,
+        &val_ty_names,
+        &local_ty_names,
+        &val_local_origin,
+        &live_copies,
+        &mvs_cow,
+        &BTreeSet::new(),
+        &BTreeSet::new(),
+        &BTreeSet::new(),
+        &BTreeSet::new(),
+        &BTreeMap::new(),
+        &BTreeSet::new(),
+        None,
+        true,
+        false,
+    )
+    .expect_err("validator MUST fail closed when BlockParam COW sink lacks rc_inc");
+    assert!(err.contains("MVS/RC validation failed"), "unexpected err: {}", err);
+
+    let good_kir = "fn @test_phi_cow(ptr<as0>) -> (i64) cc(c) {\n\
+        entry(ptr<as0> %p0):\n\
+            jmp bb1(%m2)\n\
+        bb1(ptr<as0> %m3):\n\
+            call.void @kova_taut_rc_inc(%m3)\n\
+            store %slot0, %m3, align 8\n\
+            ret %m1\n\
+        }\n";
+    validate_fn_kir_soundness(
+        good_kir,
+        &f,
+        &emitted,
+        &sigs,
+        &val_ty_names,
+        &local_ty_names,
+        &val_local_origin,
+        &live_copies,
+        &mvs_cow,
+        &BTreeSet::new(),
+        &BTreeSet::new(),
+        &BTreeSet::new(),
+        &BTreeSet::new(),
+        &BTreeMap::new(),
+        &BTreeSet::new(),
+        None,
+        true,
+        false,
+    )
+    .expect("validator should accept properly rc_inc'd BlockParam");
+}
+
+#[test]
+fn validator_rejects_load_invariant_aliased_with_mutable_call_arg() {
+    let f = test_mir_fn("test_inv_alias", vec![], vec![]);
+    let bad_kir = "fn @test_inv_alias() -> (i64) cc(c) {\n\
+        entry():\n\
+            %m8 = stack_slot.noescape.ptr<as0> 16, align 8\n\
+            %c0 = const.i64 0\n\
+            %p0 = ptr_add.ptr<as0> %m8, %c0\n\
+            store %p0, %v0, align 8\n\
+            %x = load.invariant.ptr<as0> %p0, align 8\n\
+            call.void @taut_fn_bump_cow_box(%p0, %c0)\n\
+            ret %c0\n\
+        }\n";
+    let err = validate_fn_kir_soundness(
+        bad_kir,
+        &f,
+        &[],
+        &BTreeMap::new(),
+        &BTreeMap::new(),
+        &BTreeMap::new(),
+        &BTreeMap::new(),
+        &BTreeSet::new(),
+        &MvsCowInfo::default(),
+        &BTreeSet::new(),
+        &BTreeSet::new(),
+        &BTreeSet::new(),
+        &BTreeSet::new(),
+        &BTreeMap::new(),
+        &BTreeSet::new(),
+        None,
+        false,
+        false,
+    )
+    .expect_err("validator MUST reject load.invariant aliased with mutable call arg");
+    assert!(err.contains("load.invariant"), "unexpected err: {}", err);
+}
+
+#[test]
+fn validator_rejects_uncloned_aliased_field_store() {
+    let f = test_mir_fn(
+        "test_rec_mvs",
+        vec![("funcs".to_string(), "List[KirFunc]".to_string())],
+        vec![BasicBlock {
+            id: BlockId(0),
+            label: "bb0".to_string(),
+            params: vec![],
+            insts: vec![
+                MirInst::LoadLocal {
+                    dst: MirVal(0),
+                    name: "funcs".to_string(),
+                    ty: MirType::Any,
+                    is_last_use_move: false,
+                    node_id: taut_syntax::NodeId(0),
+                },
+                MirInst::ConstInt { dst: MirVal(1), val: 0 },
+                MirInst::LoadIndex {
+                    dst: MirVal(2),
+                    target: MirVal(0),
+                    index: MirVal(1),
+                    proved_in_bounds: true,
+                },
+                MirInst::StoreLocal {
+                    name: "copy_f".to_string(),
+                    val: MirVal(2),
+                },
+                MirInst::LoadLocal {
+                    dst: MirVal(3),
+                    name: "copy_f".to_string(),
+                    ty: MirType::Any,
+                    is_last_use_move: false,
+                    node_id: taut_syntax::NodeId(0),
+                },
+                MirInst::FieldStore {
+                    dst: MirVal(4),
+                    target: MirVal(3),
+                    field: "name".to_string(),
+                    val: MirVal(1),
+                },
+            ],
+            term: MirTerminator::Return(Some(MirVal(1))),
+        }],
+    );
+    let emitted: Vec<&BasicBlock> = f.blocks.iter().collect();
+    let mut val_ty_names = BTreeMap::new();
+    val_ty_names.insert(MirVal(2), "KirFunc".to_string());
+    val_ty_names.insert(MirVal(3), "KirFunc".to_string());
+    let mut val_local_origin = BTreeMap::new();
+    val_local_origin.insert(MirVal(0), "funcs".to_string());
+    val_local_origin.insert(MirVal(3), "copy_f".to_string());
+
+    let bad_kir = "fn @test_rec_mvs(ptr<as0>) -> (i64) cc(c) {\n\
+        entry(ptr<as0> %p0):\n\
+            store %fptr, %m1, align 8\n\
+            %m4 = freeze.ptr<as0> %m3\n\
+            ret %m1\n\
+        }\n";
+    let err = validate_fn_kir_soundness(
+        bad_kir,
+        &f,
+        &emitted,
+        &BTreeMap::new(),
+        &val_ty_names,
+        &BTreeMap::new(),
+        &val_local_origin,
+        &BTreeSet::new(),
+        &MvsCowInfo::default(),
+        &BTreeSet::new(),
+        &BTreeSet::new(),
+        &BTreeSet::new(),
+        &BTreeSet::new(),
+        &BTreeMap::new(),
+        &BTreeSet::new(),
+        None,
+        true,
+        false,
+    )
+    .expect_err("validator MUST reject uncloned aliased FieldStore fail-closed");
+    assert!(err.contains("Record MVS validation failed"), "unexpected err: {}", err);
+
+    let good_kir = "fn @test_rec_mvs(ptr<as0>) -> (i64) cc(c) {\n\
+        entry(ptr<as0> %p0):\n\
+            %cnw = const.i64 2\n\
+            %rcl = call.ptr<as0> @kova_taut_alloc_words(%cnw)\n\
+            store %fptr, %m1, align 8\n\
+            %m4 = freeze.ptr<as0> %rcl\n\
+            ret %m1\n\
+        }\n";
+    validate_fn_kir_soundness(
+        good_kir,
+        &f,
+        &emitted,
+        &BTreeMap::new(),
+        &val_ty_names,
+        &BTreeMap::new(),
+        &val_local_origin,
+        &BTreeSet::new(),
+        &MvsCowInfo::default(),
+        &BTreeSet::new(),
+        &BTreeSet::new(),
+        &BTreeSet::new(),
+        &BTreeSet::new(),
+        &BTreeMap::new(),
+        &BTreeSet::new(),
+        None,
+        true,
+        false,
+    )
+    .expect("validator should accept cloned FieldStore backed by @kova_taut_alloc_words");
+}
+
+#[test]
+fn validator_rejects_fcmp_one_and_spurious_rc_inc_before_readonly() {
+    let f = test_mir_fn("test_checks_4_5", vec![], vec![]);
+    let bad_fcmp = "fn @test_checks_4_5(f64, f64) -> (i1) cc(c) {\n\
+        entry(f64 %p0, f64 %p1):\n\
+            %m0 = fcmp.one.i1 %p0, %p1\n\
+            ret %m0\n\
+        }\n";
+    let err4 = validate_fn_kir_soundness(
+        bad_fcmp, &f, &[], &BTreeMap::new(), &BTreeMap::new(), &BTreeMap::new(),
+        &BTreeMap::new(), &BTreeSet::new(), &MvsCowInfo::default(), &BTreeSet::new(),
+        &BTreeSet::new(), &BTreeSet::new(), &BTreeSet::new(), &BTreeMap::new(),
+        &BTreeSet::new(), None, false, false,
+    )
+    .expect_err("Check 4 MUST reject bare fcmp.one");
+    assert!(err4.contains("IEEE-754 validation failed"), "unexpected: {}", err4);
+
+    let bad_rc = "fn @test_checks_4_5(ptr<as0>, i64) -> (i64) cc(c) {\n\
+        entry(ptr<as0> %p0, i64 %p1):\n\
+            call.void @kova_taut_rc_inc(%p0)\n\
+            %m0 = call.readonly.i64 @taut_fn___m__Bytes__read_u32_le(%p0, %p1)\n\
+            ret %m0\n\
+        }\n";
+    let err5 = validate_fn_kir_soundness(
+        bad_rc, &f, &[], &BTreeMap::new(), &BTreeMap::new(), &BTreeMap::new(),
+        &BTreeMap::new(), &BTreeSet::new(), &MvsCowInfo::default(), &BTreeSet::new(),
+        &BTreeSet::new(), &BTreeSet::new(), &BTreeSet::new(), &BTreeMap::new(),
+        &BTreeSet::new(), None, true, false,
+    )
+    .expect_err("Check 5 MUST reject spurious rc_inc before scalar call.readonly");
+    assert!(err5.contains("RC-conservation validation failed"), "unexpected: {}", err5);
+}
+
+#[test]
+fn validator_enforces_tracked_borrow_state_machine_balance_and_clone_release() {
+    let f = test_mir_fn("test_tracked_borrow_sm", vec![], vec![]);
+    let run = |kir: &str| {
+        validate_fn_kir_soundness(
+            kir,
+            &f,
+            &[],
+            &BTreeMap::new(),
+            &BTreeMap::new(),
+            &BTreeMap::new(),
+            &BTreeMap::new(),
+            &BTreeSet::new(),
+            &MvsCowInfo::default(),
+            &BTreeSet::new(),
+            &BTreeSet::new(),
+            &BTreeSet::new(),
+            &BTreeSet::new(),
+            &BTreeMap::new(),
+            &BTreeSet::new(),
+            None,
+            true,
+            false,
+        )
+    };
+
+    // Positive 1: borrow balanced by scope-exit `@__kova_drop_rec_*`
+    let good_drop = "fn @test_tracked_borrow_sm(ptr<as0>) -> (i64) cc(c) {\n\
+        entry(ptr<as0> %p0):\n\
+            %slot0 = stack_slot.noescape.ptr<as0> 8, align 8\n\
+            call.void @kova_taut_borrow_slot_rec(%p0)\n\
+            store %slot0, %p0, align 8\n\
+            %old = load.ptr<as0> %slot0, align 8\n\
+            %z = const.i64 0\n\
+            call.void @__kova_drop_rec_MemBuf(%old, %old, %z)\n\
+            ret %z\n\
+        }\n";
+    run(good_drop).expect("balanced borrow + __kova_drop_rec_* must pass");
+
+    // Positive 2: borrow balanced by CoW `rclone_slow_0_0` releasing original `%cur`
+    let good_clone = "fn @test_tracked_borrow_sm(ptr<as0>) -> (i64) cc(c) {\n\
+        entry(ptr<as0> %p0):\n\
+            %slot0 = stack_slot.noescape.ptr<as0> 8, align 8\n\
+            call.void @kova_taut_borrow_slot_rec(%p0)\n\
+            store %slot0, %p0, align 8\n\
+            %cur = load.ptr<as0> %slot0, align 8\n\
+            br.cold %sh, rclone_slow_0_0(), rclone_done_0_0(%cur)\n\
+        rclone_slow_0_0():\n\
+            %nw = const.i64 2\n\
+            %rcl = call.ptr<as0> @kova_taut_alloc_words(%nw)\n\
+            store %slot0, %rcl, align 8\n\
+            call.void @kova_taut_release_rec_borrow(%cur)\n\
+            jmp rclone_done_0_0(%rcl)\n\
+        rclone_done_0_0(ptr<as0> %u):\n\
+            %z = const.i64 0\n\
+            ret %z\n\
+        }\n";
+    run(good_clone).expect("balanced borrow + rclone_slow release of original ptr must pass");
+
+    // Negative 1: orphaned `@kova_taut_borrow_slot_rec` with ZERO release/drop
+    let bad_orphan = "fn @test_tracked_borrow_sm(ptr<as0>) -> (i64) cc(c) {\n\
+        entry(ptr<as0> %p0):\n\
+            %slot0 = stack_slot.noescape.ptr<as0> 8, align 8\n\
+            call.void @kova_taut_borrow_slot_rec(%p0)\n\
+            store %slot0, %p0, align 8\n\
+            %z = const.i64 0\n\
+            ret %z\n\
+        }\n";
+    let err1 = run(bad_orphan).expect_err("orphaned tracked borrow MUST fail closed");
+    assert!(
+        err1.contains("Tracked-Borrow validation failed") && err1.contains("no balancing"),
+        "unexpected err1: {}",
+        err1
+    );
+
+    // Negative 2: duplicate `@kova_taut_borrow_slot_rec(%p0)` in the same block
+    let bad_dup = "fn @test_tracked_borrow_sm(ptr<as0>) -> (i64) cc(c) {\n\
+        entry(ptr<as0> %p0):\n\
+            call.void @kova_taut_borrow_slot_rec(%p0)\n\
+            call.void @kova_taut_borrow_slot_rec(%p0)\n\
+            call.void @kova_taut_release_rec_borrow(%p0)\n\
+            %z = const.i64 0\n\
+            ret %z\n\
+        }\n";
+    let err2 = run(bad_dup).expect_err("duplicate tracked borrow MUST fail closed");
+    assert!(
+        err2.contains("Tracked-Borrow validation failed") && err2.contains("duplicate"),
+        "unexpected err2: {}",
+        err2
+    );
+
+    // Negative 3: `rclone_slow` passes freshly cloned `%rcl` instead of original `%cur` to release
+    let bad_wrong_rel = "fn @test_tracked_borrow_sm(ptr<as0>) -> (i64) cc(c) {\n\
+        entry(ptr<as0> %p0):\n\
+            %slot0 = stack_slot.noescape.ptr<as0> 8, align 8\n\
+            call.void @kova_taut_borrow_slot_rec(%p0)\n\
+            store %slot0, %p0, align 8\n\
+            %cur = load.ptr<as0> %slot0, align 8\n\
+            br.cold %sh, rclone_slow_0_0(), rclone_done_0_0(%cur)\n\
+        rclone_slow_0_0():\n\
+            %nw = const.i64 2\n\
+            %rcl = call.ptr<as0> @kova_taut_alloc_words(%nw)\n\
+            store %slot0, %rcl, align 8\n\
+            call.void @kova_taut_release_rec_borrow(%rcl)\n\
+            jmp rclone_done_0_0(%rcl)\n\
+        rclone_done_0_0(ptr<as0> %u):\n\
+            %old = load.ptr<as0> %slot0, align 8\n\
+            %z = const.i64 0\n\
+            call.void @__kova_drop_rec_MemBuf(%old, %old, %z)\n\
+            ret %z\n\
+        }\n";
+    let err3 = run(bad_wrong_rel).expect_err("releasing cloned ptr MUST fail closed");
+    assert!(
+        err3.contains("Tracked-Borrow validation failed") && err3.contains("freshly cloned"),
+        "unexpected err3: {}",
+        err3
+    );
+
+    // Negative 4: `rclone_slow` overwrites tracked-borrow `%slot0` without releasing old borrow
+    let bad_missing_rel = "fn @test_tracked_borrow_sm(ptr<as0>) -> (i64) cc(c) {\n\
+        entry(ptr<as0> %p0):\n\
+            %slot0 = stack_slot.noescape.ptr<as0> 8, align 8\n\
+            call.void @kova_taut_borrow_slot_rec(%p0)\n\
+            store %slot0, %p0, align 8\n\
+            %cur = load.ptr<as0> %slot0, align 8\n\
+            br.cold %sh, rclone_slow_0_0(), rclone_done_0_0(%cur)\n\
+        rclone_slow_0_0():\n\
+            %nw = const.i64 2\n\
+            %rcl = call.ptr<as0> @kova_taut_alloc_words(%nw)\n\
+            store %slot0, %rcl, align 8\n\
+            jmp rclone_done_0_0(%rcl)\n\
+        rclone_done_0_0(ptr<as0> %u):\n\
+            %old = load.ptr<as0> %slot0, align 8\n\
+            %z = const.i64 0\n\
+            call.void @__kova_drop_rec_MemBuf(%old, %old, %z)\n\
+            ret %z\n\
+        }\n";
+    let err4 = run(bad_missing_rel).expect_err("rclone_slow missing release MUST fail closed");
+    assert!(
+        err4.contains("Tracked-Borrow validation failed") && err4.contains("overwrote tracked-borrow slot"),
+        "unexpected err4: {}",
+        err4
+    );
+
+    // Negative 5: raw `ptr[-8] = 2` poisoning a tracked-borrowed record
+    let bad_poison_tb = "fn @test_tracked_borrow_sm(ptr<as0>) -> (i64) cc(c) {\n\
+        entry(ptr<as0> %p0):\n\
+            call.void @kova_taut_borrow_slot_rec(%p0)\n\
+            %rm8 = const.i64 -8\n\
+            %rhp = ptr_add.ptr<as0> %p0, %rm8\n\
+            %rc2 = const.i64 2\n\
+            store %rhp, %rc2, align 8\n\
+            call.void @kova_taut_release_rec_borrow(%p0)\n\
+            %z = const.i64 0\n\
+            ret %z\n\
+        }\n";
+    let err5 = run(bad_poison_tb).expect_err("poisoning tracked borrow to raw 2 MUST fail closed");
+    assert!(
+        err5.contains("Tracked-Borrow validation failed") && err5.contains("poisoned to raw `2`"),
+        "unexpected err5: {}",
+        err5
+    );
+}
+
+#[test]
+fn validator_enforces_nested_field_store_non_poisoning() {
+    let f = test_mir_fn(
+        "test_nested_fs",
+        vec![("outer".to_string(), "OuterInst".to_string())],
+        vec![BasicBlock {
+            id: BlockId(0),
+            label: "bb0".to_string(),
+            params: vec![],
+            insts: vec![
+                MirInst::LoadLocal {
+                    dst: MirVal(0),
+                    name: "outer".to_string(),
+                    ty: MirType::Any,
+                    is_last_use_move: false,
+                    node_id: taut_syntax::NodeId(0),
+                },
+                MirInst::AllocRecord {
+                    dst: MirVal(1),
+                    record: "InnerHeap".to_string(),
+                    fields: vec![],
+                    stack_promoted: false,
+                    reuse_from: None,
+                },
+                MirInst::FieldStore {
+                    dst: MirVal(2),
+                    target: MirVal(0),
+                    field: "heap".to_string(),
+                    val: MirVal(1),
+                },
+            ],
+            term: MirTerminator::Return(Some(MirVal(2))),
+        }],
+    );
+    let emitted: Vec<&BasicBlock> = f.blocks.iter().collect();
+    let mut val_ty_names = BTreeMap::new();
+    val_ty_names.insert(MirVal(0), "OuterInst".to_string());
+    val_ty_names.insert(MirVal(1), "InnerHeap".to_string());
+    val_ty_names.insert(MirVal(2), "OuterInst".to_string());
+    let mut unique_recs = BTreeSet::new();
+    unique_recs.insert("outer".to_string());
+    let mut val_local_origin = BTreeMap::new();
+    val_local_origin.insert(MirVal(0), "outer".to_string());
+
+    let run = |kir: &str| {
+        validate_fn_kir_soundness(
+            kir,
+            &f,
+            &emitted,
+            &BTreeMap::new(),
+            &val_ty_names,
+            &BTreeMap::new(),
+            &val_local_origin,
+            &BTreeSet::new(),
+            &MvsCowInfo::default(),
+            &unique_recs,
+            &BTreeSet::new(),
+            &BTreeSet::new(),
+            &BTreeSet::new(),
+            &BTreeMap::new(),
+            &BTreeSet::new(),
+            None,
+            true,
+            false,
+        )
+    };
+
+    // Positive: non-aliased child record uses `@kova_taut_mark_rec_slot_owned_field`
+    let good_kir = "fn @test_nested_fs(ptr<as0>) -> (ptr<as0>) cc(c) {\n\
+        entry(ptr<as0> %m0):\n\
+            %cnw = const.i64 2\n\
+            %m1 = call.ptr<as0> @kova_taut_alloc_words(%cnw)\n\
+            %foff = const.i64 0\n\
+            %fptr = ptr_add.ptr<as0> %m0, %foff\n\
+            %oldf = load.ptr<as0> %fptr, align 8\n\
+            call.void @kova_taut_mark_rec_slot_owned_field(%m0, %m0, %oldf, %m1)\n\
+            store %fptr, %m1, align 8\n\
+            %m2 = freeze.ptr<as0> %m0\n\
+            ret %m2\n\
+        }\n";
+    run(good_kir).expect("nested FieldStore using mark_rec_slot_owned_field must pass");
+
+    // Negative 1: nested FieldStore poisons non-aliased child with raw `ptr[-8] = 2`
+    let bad_raw_poison = "fn @test_nested_fs(ptr<as0>) -> (ptr<as0>) cc(c) {\n\
+        entry(ptr<as0> %m0):\n\
+            %cnw = const.i64 2\n\
+            %m1 = call.ptr<as0> @kova_taut_alloc_words(%cnw)\n\
+            %rm8 = const.i64 -8\n\
+            %rhp = ptr_add.ptr<as0> %m1, %rm8\n\
+            %rc2 = const.i64 2\n\
+            store %rhp, %rc2, align 8\n\
+            %foff = const.i64 0\n\
+            %fptr = ptr_add.ptr<as0> %m0, %foff\n\
+            store %fptr, %m1, align 8\n\
+            %m2 = freeze.ptr<as0> %m0\n\
+            ret %m2\n\
+        }\n";
+    let err1 = run(bad_raw_poison).expect_err("raw ptr[-8]=2 poisoning on nested FieldStore MUST fail closed");
+    assert!(
+        err1.contains("Nested FieldStore validation failed") && err1.contains("poisoned to raw `2`"),
+        "unexpected err1: {}",
+        err1
+    );
+
+    // Negative 2: nested FieldStore calls unconditional `@kova_taut_mark_rec_slot_owned` instead of `_field`
+    let bad_uncond = "fn @test_nested_fs(ptr<as0>) -> (ptr<as0>) cc(c) {\n\
+        entry(ptr<as0> %m0):\n\
+            %cnw = const.i64 2\n\
+            %m1 = call.ptr<as0> @kova_taut_alloc_words(%cnw)\n\
+            call.void @kova_taut_mark_rec_slot_owned(%m1)\n\
+            %foff = const.i64 0\n\
+            %fptr = ptr_add.ptr<as0> %m0, %foff\n\
+            store %fptr, %m1, align 8\n\
+            %m2 = freeze.ptr<as0> %m0\n\
+            ret %m2\n\
+        }\n";
+    let err2 = run(bad_uncond).expect_err("unconditional mark_rec_slot_owned on nested FieldStore MUST fail closed");
+    assert!(
+        err2.contains("Nested FieldStore validation failed") && err2.contains("unconditional `@kova_taut_mark_rec_slot_owned`"),
+        "unexpected err2: {}",
+        err2
+    );
+}

@@ -23,6 +23,7 @@ mod helpers_loops;
 mod helpers_loops_analysis;
 mod helpers_loops_houdini;
 mod layer3;
+mod lean_bridge;
 mod modifies;
 mod overload;
 mod parallel_driver;
@@ -883,6 +884,7 @@ struct CheckerCtx {
     file_packages: Arc<Vec<u32>>,
     file_pkg_roots: Arc<Vec<u32>>,
     source_files: Arc<Vec<String>>,
+    lean_bridge_program: Option<Arc<Program>>,
     test_file_ids: Arc<BTreeSet<u32>>,
     file_visibility: Arc<Vec<FileVisibility>>,
     proved_safe_indices: ProofSet,

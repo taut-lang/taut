@@ -184,3 +184,28 @@ pub fn rt_sched_blocking_park_abi(req_ptr Int, task_ptr Int) {
         unsafe { taut_sched_wake_async_task_abi(task_ptr) }
     }
 }
+
+@mem.no_heap
+pub fn rt_blocking_closure_trampoline(cl Int) Int {
+    if cl == 0 { return 0 }
+    let fn_addr = s_rd(cl + SYNC_OFF_FIELDS)
+    let res = if fn_addr != 0 {
+        unsafe { c_call_ptr(fn_addr as Ptr[CVoid], cl) }
+    } else {
+        0
+    }
+    unsafe { taut_rc_dec(cl) }
+    res
+}
+
+@mem.no_heap
+@ffi.export("taut_blocking_spawn_closure")
+pub fn rt_blocking_spawn_closure(closure_ptr Int) Int {
+    if closure_ptr == 0 { return 0 }
+    unsafe {
+        taut_rc_mark_shared(closure_ptr)
+        discard taut_rc_inc(closure_ptr)
+    }
+    let tramp = unsafe { c_fn_ptr(rt_blocking_closure_trampoline) as Int }
+    rt_sched_submit_blocking(tramp, closure_ptr)
+}

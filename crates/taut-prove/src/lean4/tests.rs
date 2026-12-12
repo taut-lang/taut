@@ -304,3 +304,313 @@ pub pure fn binary_search(xs List[Int], key Int) Int
     );
     let _ = fs::remove_dir_all(&tmp);
 }
+
+#[test]
+fn lean4_bytes_endian_axioms_export_and_live_machine_check() {
+    let src = r#"
+pub pure fn write_u16_keeps_len(b Bytes, off Int, x Int) Bytes
+    ensures len(result) == len(b)
+{
+    bytes_write_u16_le(b, off, x)
+}
+
+pub pure fn write_u32_keeps_len(b Bytes, off Int, x Int) Bytes
+    ensures bytes_len(result) == bytes_len(b)
+{
+    bytes_write_u32_le(b, off, x)
+}
+
+pub pure fn write_u64_keeps_len(b Bytes, off Int, x Int) Bytes
+    ensures len(result) == len(b)
+{
+    bytes_write_u64_le(b, off, x)
+}
+
+pub pure fn roundtrip_u16_masked(b Bytes, off Int, x Int) Int
+    requires 0 <= off && off + 2 <= len(b)
+    ensures result == (x & 65535)
+{
+    bytes_read_u16_le(bytes_write_u16_le(b, off, x), off)
+}
+
+pub pure fn roundtrip_u32_masked(b Bytes, off Int, x Int) Int
+    requires 0 <= off && off + 4 <= len(b)
+    ensures result == (x & 4294967295)
+{
+    bytes_read_u32_le(bytes_write_u32_le(b, off, x), off)
+}
+
+pub pure fn roundtrip_u64_bounded(b Bytes, off Int, x Int) Int
+    requires 0 <= off && off + 8 <= len(b)
+    requires 0 <= x && x <= 9223372036854775807
+    ensures result == x
+{
+    bytes_read_u64_le(bytes_write_u64_le(b, off, x), off)
+}
+
+pub pure fn disjoint_frame_u32(b Bytes, off1 Int, off2 Int, x Int) Int
+    requires off2 + 4 <= off1 || off1 + 4 <= off2
+    ensures result == bytes_read_u32_le(b, off2)
+{
+    bytes_read_u32_le(bytes_write_u32_le(b, off1, x), off2)
+}
+
+pub pure fn chained_two_u32_fields(b Bytes, x Int, y Int) Int
+    requires len(b) >= 8
+    ensures result == (x & 4294967295)
+{
+    let b1 = bytes_write_u32_le(b, 0, x)
+    let b2 = bytes_write_u32_le(b1, 4, y)
+    bytes_read_u32_le(b2, 0)
+}
+"#;
+    let prog = taut_syntax::parse(src).expect("parse bytes codec");
+    let tmp = std::env::temp_dir().join(format!(
+        "taut_lean4_bytes_codec_test_{}",
+        std::process::id()
+    ));
+    let _ = fs::remove_dir_all(&tmp);
+    let manifest = write_lean4_export_dir(&tmp, &prog, "BytesCodecSpec").expect("export bytes");
+    assert_eq!(manifest.obligations.len(), 8);
+
+    let spec = fs::read_to_string(tmp.join(&manifest.spec_file)).unwrap();
+    assert!(spec.contains("def bytesReadU16Le"), "missing bytesReadU16Le prelude");
+    assert!(spec.contains("def bytesWriteU32Le"), "missing bytesWriteU32Le prelude");
+    assert!(spec.contains("def bytesWriteU64Le"), "missing bytesWriteU64Le prelude");
+    assert!(
+        contains_unsound_lean_token(&spec).is_none(),
+        "expected 0 sorry/admit/axiom in exported Bytes codec spec:\n{}",
+        spec
+    );
+
+    let rep = verify_lean4_certificates_dir(&tmp).expect("verify lean4 bytes codec");
+    assert!(
+        rep.ok && rep.verified == 8,
+        "live Lean 4 verification of Bytes endian theorems failed: {:?}",
+        rep.failed
+    );
+    let _ = fs::remove_dir_all(&tmp);
+}
+
+#[test]
+fn lean4_cross_module_imported_handle_and_reserved_keywords_machine_check() {
+    let std_arena_src = r#"
+pub enum HandleKind {
+    Live
+    Tombstone
+}
+
+pub record Handle {
+    idx Int
+    gen Int
+    kind HandleKind
+}
+
+pub type HandleAlias = Handle
+
+pub record UnusedStdBlob {
+    raw Int
+}
+"#;
+    let user_src = r#"
+pub enum NodeKind {
+    attribute
+    section
+    rec
+}
+
+pub record AttrNode {
+    handle HandleAlias
+    attribute Int
+    theorem Int
+    section Int
+    class Int
+    def Int
+    structure Int
+    rec Int
+    axiom Int
+    end Int
+    with Int
+    from Int
+    open Int
+    namespace Int
+    variable Int
+    universe Int
+    inductive Int
+    mutual Int
+    set_option Int
+    do Int
+    fun Int
+    by Int
+    have Int
+    show Int
+    calc Int
+    macro Int
+    syntax Int
+    elab Int
+    deriving Int
+    opaque Int
+    abbrev Int
+    partial Int
+    private Int
+    protected Int
+    noncomputable Int
+    scoped Int
+    local Int
+    export Int
+    Prop Int
+    Type Int
+    Sort Int
+    kind NodeKind
+    where attribute >= 0
+}
+
+pub pure fn update_attr(n AttrNode, attribute Int) AttrNode
+    requires attribute >= 0
+    ensures result.attribute == attribute
+    ensures result.handle.idx == n.handle.idx
+{
+    AttrNode { ..n, attribute = attribute }
+}
+
+pub pure fn read_handle_idx(h Handle) Int
+    requires h.idx >= 0
+    ensures result >= 0
+{
+    h.idx
+}
+
+pub pure fn bump_attr(attribute Int, section Int) Int
+    requires attribute >= 0 && section >= 0
+    ensures result == attribute + section
+{
+    attribute + section
+}
+"#;
+    let mut user_prog = taut_syntax::parse(user_src).expect("parse user");
+    let mut std_prog = taut_syntax::parse(std_arena_src).expect("parse std");
+    // Tag all items from `std_prog` with `file_id = 1` (simulating an imported `std/core/arena.taut`)
+    // and qualify `Handle`'s name with module prefix to test qualified-name normalization too!
+    for item in &mut std_prog.items {
+        match item {
+            Item::Record(r) => {
+                r.span.file_id = 1;
+                if r.name == "Handle" {
+                    r.name = "std.core.arena.Handle".to_string();
+                }
+            }
+            Item::Enum(e) => e.span.file_id = 1,
+            Item::TypeAlias(t) => t.span.file_id = 1,
+            Item::Const(c) => c.span.file_id = 1,
+            Item::Fn(f) => f.span.file_id = 1,
+            Item::Impl(i) => i.span.file_id = 1,
+            _ => {}
+        }
+    }
+    user_prog.source_files = vec![
+        "ir/abstract_proofs.taut".to_string(),
+        "std/core/arena.taut".to_string(),
+    ];
+    user_prog.items.extend(std_prog.items);
+
+    let tmp = std::env::temp_dir().join(format!(
+        "taut_lean4_cross_mod_kw_test_{}",
+        std::process::id()
+    ));
+    let _ = fs::remove_dir_all(&tmp);
+    let manifest = write_lean4_export_dir(&tmp, &user_prog, "CrossModKwSpec").expect("export");
+    assert_eq!(manifest.obligations.len(), 4);
+
+    let spec = fs::read_to_string(tmp.join(&manifest.spec_file)).unwrap();
+    assert!(
+        spec.contains("structure Handle where"),
+        "imported std `Handle` structure must be emitted:\n{}",
+        spec
+    );
+    assert!(
+        spec.contains("inductive HandleKind where"),
+        "transitively referenced imported `HandleKind` enum must be emitted:\n{}",
+        spec
+    );
+    assert!(
+        spec.contains("abbrev HandleAlias := Handle"),
+        "imported `HandleAlias` must be emitted AFTER `structure Handle`:\n{}",
+        spec
+    );
+    assert!(
+        !spec.contains("UnusedStdBlob"),
+        "unused stdlib records must not bloat exported spec"
+    );
+    assert_eq!(sanitize_lean_ident("type"), "«type»");
+    assert_eq!(sanitize_lean_ident("where"), "«where»");
+    assert_eq!(sanitize_lean_ident("match"), "«match»");
+    assert_eq!(sanitize_lean_ident("let"), "«let»");
+    assert_eq!(sanitize_lean_ident("in"), "«in»");
+    assert_eq!(sanitize_lean_ident("for"), "«for»");
+    assert_eq!(sanitize_lean_ident("return"), "«return»");
+    assert_eq!(sanitize_lean_ident("unsafe"), "unsafe_taut");
+    assert!(
+        spec.contains("«attribute» : Int")
+            && spec.contains("rec_taut : Int")
+            && spec.contains("axiom_taut : Int")
+            && spec.contains("«section» : Int")
+            && spec.contains("«class» : Int")
+            && spec.contains("«def» : Int")
+            && spec.contains("«structure» : Int")
+            && spec.contains("«Prop» : Int")
+            && spec.contains("«Type» : Int")
+            && spec.contains("«Sort» : Int"),
+        "Lean 4 reserved keywords must be escaped consistently:\n{}",
+        spec
+    );
+    assert!(
+        spec.contains("«attribute» := «attribute»")
+            && spec.contains("rec_taut :=")
+            && spec.contains("axiom_taut :="),
+        "Record update must escape reserved keyword field names:\n{}",
+        spec
+    );
+    // Also directly verify raw `ExprKind::RecordUpdate` rendering escapes reserved keywords.
+    {
+        use taut_syntax::ast::{Expr, ExprKind};
+        use taut_syntax::span::Span;
+        let dummy = Span::new(0, 0, 1, 1);
+        let upd_expr = Expr::new(
+            ExprKind::RecordUpdate {
+                name: "AttrNode".to_string(),
+                version: None,
+                base: Box::new(Expr::new(ExprKind::Ident("n".to_string()), dummy)),
+                fields: vec![
+                    (
+                        "attribute".to_string(),
+                        Expr::new(ExprKind::Ident("attribute".to_string()), dummy),
+                    ),
+                    (
+                        "rec".to_string(),
+                        Expr::new(ExprKind::Ident("rec".to_string()), dummy),
+                    ),
+                ],
+            },
+            dummy,
+        );
+        let rendered_upd = render_lean_expr(&upd_expr, false);
+        assert_eq!(
+            rendered_upd,
+            "({ n with «attribute» := «attribute», rec_taut := rec_taut } : AttrNode)",
+            "raw ExprKind::RecordUpdate must escape reserved keyword field names"
+        );
+    }
+    assert!(
+        contains_unsound_lean_token(&spec).is_none(),
+        "expected 0 sorry/admit/axiom in cross-module spec:\n{}",
+        spec
+    );
+
+    let rep = verify_lean4_certificates_dir(&tmp).expect("verify lean4 cross-mod kw");
+    assert!(
+        rep.ok && rep.verified == 4,
+        "live Lean 4 verification of imported Handle + reserved keywords failed: {:?}",
+        rep.failed
+    );
+    let _ = fs::remove_dir_all(&tmp);
+}

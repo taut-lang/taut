@@ -788,6 +788,7 @@ impl CheckerCtx {
             }
         }
 
+        let handled_by_lean = self.try_verify_fn_via_lean4(f);
         // 5. Verify return type & refinement on final tail expression (early `Stmt::Return` paths were already checked!)
         if let Some(ret_expr) = &tail_expr {
             let is_unit_fn = match &f_canon.ret_ty {
@@ -831,24 +832,26 @@ impl CheckerCtx {
                 let n = a.name.as_str();
                 n == "verify.induct" || n == "induct" || n.ends_with(".induct")
             });
-            for ens in &f_canon.ensures {
-                self.check_ensures_with_auto_induction(
-                    &f_canon,
-                    ens,
-                    Some(ret_expr),
-                    &alpha_body,
-                    has_induct_attr,
-                    &env,
-                    &smt_int_vars,
-                    &smt_premises,
-                    &var_types,
-                    &pre_body_env,
-                    &pre_body_smt_vars,
-                    &pre_body_premises,
-                    &pre_body_var_types,
-                    &pre_body_mut_vars,
-                    &pre_body_adt_vars,
-                );
+            if !handled_by_lean {
+                for ens in &f_canon.ensures {
+                    self.check_ensures_with_auto_induction(
+                        &f_canon,
+                        ens,
+                        Some(ret_expr),
+                        &alpha_body,
+                        has_induct_attr,
+                        &env,
+                        &smt_int_vars,
+                        &smt_premises,
+                        &var_types,
+                        &pre_body_env,
+                        &pre_body_smt_vars,
+                        &pre_body_premises,
+                        &pre_body_var_types,
+                        &pre_body_mut_vars,
+                        &pre_body_adt_vars,
+                    );
+                }
             }
             // I4 + E1: Interprocedural Pure Return Summary Inference — automatically infer
             // `[lo, hi]` intervals, exact affine equalities, branch-relational bounds (min/max/abs/clamp),
@@ -937,7 +940,7 @@ impl CheckerCtx {
                     }
                 }
             }
-        } else if !saw_return {
+        } else if !saw_return && !handled_by_lean {
             let has_induct_attr = f.attrs.iter().any(|a| {
                 let n = a.name.as_str();
                 n == "verify.induct" || n == "induct" || n.ends_with(".induct")

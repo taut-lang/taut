@@ -20,10 +20,17 @@ extern "C" fn taut_rc_alloc_raw_abi(tag Int, len Int, cap_words Int) Int
 extern "C" fn taut_rc_inc(ptr Int) Int
 extern "C" fn taut_rc_dec(ptr Int)
 extern "C" fn taut_rc_make_shared(ptr Int)
+extern "C" fn taut_rc_mark_shared(ptr Int)
 extern "C" fn taut_sched_enter_blocking()
 extern "C" fn taut_sched_exit_blocking()
 extern "C" fn taut_sched_wake_async_task_abi(task_ptr Int)
-extern "C" fn taut_atomic_mem_load(addr Int, width Int) Int
+extern "C" fn taut_sched_spawn_owned(closure_ptr Int) Int
+extern "C" fn taut_sched_spawn_async_owned(frame_ptr Int) Int
+extern "C" fn taut_sched_join(handle Int) Int
+extern "C" fn taut_sched_preempt_point()
+extern "C" fn taut_os_atomic_sub_load_abi(addr Int, width Int) Int
+extern "C" fn taut_os_atomic_sub_store_abi(addr Int, width Int, val Int)
+extern "C" fn taut_os_atomic_sub_cas_abi(addr Int, width Int, expected Int, desired Int) Int
 
 // Thin cross-OS (POSIX pthread + Win32 SRWLOCK/CV) synchronization hooks in `taut_sync.c` (~45 LOC total).
 extern "C" fn taut_os_mu_alloc() Int

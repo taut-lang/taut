@@ -1236,8 +1236,15 @@ pub(crate) fn detect_uses_taut_rt(funcs: &[&MirFunction]) -> bool {
                 match inst {
                     MirInst::AllocList { .. }
                     | MirInst::LoadIndex { .. }
-                    | MirInst::StoreIndex { .. }
-                    | MirInst::MethodCall { .. } => return true,
+                    | MirInst::StoreIndex { .. } => return true,
+                    MirInst::MethodCall { method, .. }
+                        if !matches!(
+                            method.as_str(),
+                            "wrapping_add" | "wrapping_sub" | "wrapping_mul" | "to_bits"
+                        ) =>
+                    {
+                        return true;
+                    }
                     MirInst::BinOp { op, .. } if op == "Concat" => return true,
                     MirInst::Call { callee, .. }
                         if matches!(

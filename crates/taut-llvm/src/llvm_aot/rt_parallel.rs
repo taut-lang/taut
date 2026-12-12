@@ -17,6 +17,137 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::{Condvar, Mutex};
+use taut_syntax::{Item, Program};
+
+/// Bounded concurrency semaphore for `clang -c` subprocesses so cold multi-package `-O3` builds
+/// never launch dozens of simultaneous `clang -O3` workers and spike peak RSS.
+pub(super) struct ClangJobPool {
+    avail: Mutex<usize>,
+    cv: Condvar,
+}
+
+pub(super) struct ClangJobPermit<'a> {
+    pool: &'a ClangJobPool,
+}
+
+impl Drop for ClangJobPermit<'_> {
+    fn drop(&mut self) {
+        let mut g = self.pool.avail.lock().unwrap_or_else(|e| e.into_inner());
+        *g += 1;
+        self.pool.cv.notify_one();
+    }
+}
+
+impl ClangJobPool {
+    pub(super) fn for_ir_unit_count(ir_unit_count: usize) -> Self {
+        let jobs = std::env::var("TAUT_CLANG_JOBS")
+            .ok()
+            .and_then(|s| s.trim().parse::<usize>().ok())
+            .filter(|&n| n >= 1)
+            .unwrap_or_else(|| {
+                let cpus = std::thread::available_parallelism()
+                    .map(|n| n.get())
+                    .unwrap_or(4);
+                if ir_unit_count > 8 {
+                    cpus.min(4).max(1)
+                } else {
+                    cpus.min(8).max(1)
+                }
+            });
+        Self {
+            avail: Mutex::new(jobs),
+            cv: Condvar::new(),
+        }
+    }
+
+    pub(super) fn acquire(&self) -> ClangJobPermit<'_> {
+        let mut g = self.avail.lock().unwrap_or_else(|e| e.into_inner());
+        while *g == 0 {
+            g = self.cv.wait(g).unwrap_or_else(|e| e.into_inner());
+        }
+        *g -= 1;
+        ClangJobPermit { pool: self }
+    }
+}
+
+/// Small post-IR link/cache metadata extracted from `Program` so `Program` can be dropped
+/// immediately after LLVM IR generation completes and before `clang` compilation begins.
+pub(super) struct ProgramLinkMeta {
+    pub(super) link_libs: Vec<String>,
+    pub(super) link_frameworks: Vec<String>,
+    pub(super) c_sources: Vec<PathBuf>,
+    pub(super) pkg_files: BTreeMap<u32, Vec<String>>,
+    pub(super) exported_c_symbols: Vec<String>,
+}
+
+pub(super) fn extract_program_link_meta(
+    program: &Program,
+    target_os_tag: &str,
+    collect_exports: bool,
+) -> ProgramLinkMeta {
+    let mut link_libs: Vec<String> = Vec::new();
+    let mut link_frameworks: Vec<String> = Vec::new();
+    let mut c_sources: Vec<PathBuf> = Vec::new();
+    let mut exported_c_symbols: Vec<String> = Vec::new();
+    for item in &program.items {
+        let (attrs_opt, span_fid) = match item {
+            Item::ExternFn(ef) => (Some(&ef.attrs), ef.span.file_id),
+            Item::Fn(f) => {
+                if collect_exports
+                    && f.type_params.is_empty()
+                    && let Some(cname) =
+                        taut_syntax::layout::extract_export_name(&f.attrs, &f.name)
+                    && !exported_c_symbols.contains(&cname)
+                {
+                    exported_c_symbols.push(cname);
+                }
+                (Some(&f.attrs), f.span.file_id)
+            }
+            _ => (None, 0),
+        };
+        if let Some(attrs) = attrs_opt {
+            for lib in taut_syntax::layout::extract_link_libs_for_os(attrs, target_os_tag) {
+                if !link_libs.contains(&lib) {
+                    link_libs.push(lib);
+                }
+            }
+            for fw in taut_syntax::layout::extract_link_frameworks_for_os(attrs, target_os_tag) {
+                if !link_frameworks.contains(&fw) {
+                    link_frameworks.push(fw);
+                }
+            }
+            let src_dir = program
+                .source_files
+                .get(span_fid as usize)
+                .and_then(|sf| Path::new(sf).parent().map(|p| p.to_path_buf()));
+            for rel in taut_syntax::layout::extract_c_sources_for_os(attrs, target_os_tag) {
+                let candidate = if let Some(dir) = &src_dir {
+                    let p = dir.join(&rel);
+                    if p.exists() { p } else { PathBuf::from(&rel) }
+                } else {
+                    PathBuf::from(&rel)
+                };
+                let canon = fs::canonicalize(&candidate).unwrap_or(candidate);
+                if !c_sources.contains(&canon) {
+                    c_sources.push(canon);
+                }
+            }
+        }
+    }
+    let mut pkg_files: BTreeMap<u32, Vec<String>> = BTreeMap::new();
+    for (fid, sf) in program.source_files.iter().enumerate() {
+        let pid_key = program.file_packages.get(fid).copied().unwrap_or(0);
+        pkg_files.entry(pid_key).or_default().push(sf.clone());
+    }
+    ProgramLinkMeta {
+        link_libs,
+        link_frameworks,
+        c_sources,
+        pkg_files,
+        exported_c_symbols,
+    }
+}
 
 /// Probes (with in-process `OnceLock` + on-disk cache keyed by `clang_ver_sig`) whether the
 /// active host toolchain can safely link multi-TU ThinLTO bitcode. Never invoked on `-O0`/`-O2`.
@@ -122,6 +253,7 @@ pub(super) fn compile_pure_taut_rt_chunk_obj(
     flags_tag: &str,
     pid: u32,
     seq: u64,
+    pool: Option<&ClangJobPool>,
 ) -> Result<(PathBuf, bool, bool), String> {
     if let Some(cd) = cache_dir {
         let cached_o = pure_taut_rt_chunk_cache_path(cd, rt_tag, rt_ir, flags_sig, flags_tag);
@@ -129,6 +261,7 @@ pub(super) fn compile_pure_taut_rt_chunk_obj(
             taut_syntax::cache::touch_if_stale(&cached_o);
             return Ok((cached_o, true, false));
         }
+        let _permit = pool.map(ClangJobPool::acquire);
         let tmp_ll_p = cd.join(format!("rtpure_{}_tmp_{}_{}.ll", rt_tag, pid, seq));
         let tmp_o_p = cd.join(format!("rtpure_{}_tmp_{}_{}.o", rt_tag, pid, seq));
         fs::write(&tmp_ll_p, rt_ir).map_err(|e| e.to_string())?;
@@ -165,6 +298,7 @@ pub(super) fn compile_pure_taut_rt_chunk_obj(
         let _ = fs::rename(&tmp_o_p, &cached_o);
         Ok((cached_o, false, false))
     } else {
+        let _permit = pool.map(ClangJobPool::acquire);
         let tmp_ll_p =
             std::env::temp_dir().join(format!("taut_rtpure_{}_{}_{}.ll", rt_tag, pid, seq));
         let tmp_o_p =

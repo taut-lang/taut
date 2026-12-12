@@ -480,6 +480,19 @@ pub fn rt_bytes_write_u64_be(b Int, off Int, val Int) Int {
 @mem.no_heap
 @ffi.export("taut_bytes_push_u16_le")
 pub fn rt_bytes_push_u16_le(b Int, val Int) Int {
+    if b != 0 {
+        unsafe {
+            let old_len = ptr_read((b + OFF_LEN) as Ptr[Int])
+            let cap_bytes = ptr_read((b + OFF_CAP) as Ptr[Int]) * 8
+            if taut_rc_is_unique_abi(b) != 0 && rt_bytes_push_fits(old_len, cap_bytes, 2) {
+                let dst = (b + OFF_FIELDS + old_len) as MutPtr[UInt8]
+                ptr_write(dst, (val & 255) as UInt8)
+                ptr_write(ptr_add(dst, 1), ((val >> 8) & 255) as UInt8)
+                ptr_write((b + OFF_LEN) as MutPtr[Int], old_len + 2)
+                return b
+            }
+        }
+    }
     var tmp Int = (val & 255) | (((val >> 8) & 255) << 8)
     unsafe { rt_bytes_append_raw(b, mut_ptr_of(tmp) as Ptr[UInt8], 2) }
 }
@@ -487,6 +500,19 @@ pub fn rt_bytes_push_u16_le(b Int, val Int) Int {
 @mem.no_heap
 @ffi.export("taut_bytes_push_u16_be")
 pub fn rt_bytes_push_u16_be(b Int, val Int) Int {
+    if b != 0 {
+        unsafe {
+            let old_len = ptr_read((b + OFF_LEN) as Ptr[Int])
+            let cap_bytes = ptr_read((b + OFF_CAP) as Ptr[Int]) * 8
+            if taut_rc_is_unique_abi(b) != 0 && rt_bytes_push_fits(old_len, cap_bytes, 2) {
+                let dst = (b + OFF_FIELDS + old_len) as MutPtr[UInt8]
+                ptr_write(dst, ((val >> 8) & 255) as UInt8)
+                ptr_write(ptr_add(dst, 1), (val & 255) as UInt8)
+                ptr_write((b + OFF_LEN) as MutPtr[Int], old_len + 2)
+                return b
+            }
+        }
+    }
     var tmp Int = ((val >> 8) & 255) | ((val & 255) << 8)
     unsafe { rt_bytes_append_raw(b, mut_ptr_of(tmp) as Ptr[UInt8], 2) }
 }
@@ -494,6 +520,21 @@ pub fn rt_bytes_push_u16_be(b Int, val Int) Int {
 @mem.no_heap
 @ffi.export("taut_bytes_push_u32_le")
 pub fn rt_bytes_push_u32_le(b Int, val Int) Int {
+    if b != 0 {
+        unsafe {
+            let old_len = ptr_read((b + OFF_LEN) as Ptr[Int])
+            let cap_bytes = ptr_read((b + OFF_CAP) as Ptr[Int]) * 8
+            if taut_rc_is_unique_abi(b) != 0 && rt_bytes_push_fits(old_len, cap_bytes, 4) {
+                let dst = (b + OFF_FIELDS + old_len) as MutPtr[UInt8]
+                ptr_write(dst, (val & 255) as UInt8)
+                ptr_write(ptr_add(dst, 1), ((val >> 8) & 255) as UInt8)
+                ptr_write(ptr_add(dst, 2), ((val >> 16) & 255) as UInt8)
+                ptr_write(ptr_add(dst, 3), ((val >> 24) & 255) as UInt8)
+                ptr_write((b + OFF_LEN) as MutPtr[Int], old_len + 4)
+                return b
+            }
+        }
+    }
     let b0 = val & 255
     let b1 = ((val >> 8) & 255) << 8
     let b2 = ((val >> 16) & 255) << 16
@@ -505,6 +546,21 @@ pub fn rt_bytes_push_u32_le(b Int, val Int) Int {
 @mem.no_heap
 @ffi.export("taut_bytes_push_u32_be")
 pub fn rt_bytes_push_u32_be(b Int, val Int) Int {
+    if b != 0 {
+        unsafe {
+            let old_len = ptr_read((b + OFF_LEN) as Ptr[Int])
+            let cap_bytes = ptr_read((b + OFF_CAP) as Ptr[Int]) * 8
+            if taut_rc_is_unique_abi(b) != 0 && rt_bytes_push_fits(old_len, cap_bytes, 4) {
+                let dst = (b + OFF_FIELDS + old_len) as MutPtr[UInt8]
+                ptr_write(dst, ((val >> 24) & 255) as UInt8)
+                ptr_write(ptr_add(dst, 1), ((val >> 16) & 255) as UInt8)
+                ptr_write(ptr_add(dst, 2), ((val >> 8) & 255) as UInt8)
+                ptr_write(ptr_add(dst, 3), (val & 255) as UInt8)
+                ptr_write((b + OFF_LEN) as MutPtr[Int], old_len + 4)
+                return b
+            }
+        }
+    }
     let b0 = (val >> 24) & 255
     let b1 = ((val >> 16) & 255) << 8
     let b2 = ((val >> 8) & 255) << 16
@@ -516,6 +572,22 @@ pub fn rt_bytes_push_u32_be(b Int, val Int) Int {
 @mem.no_heap
 @ffi.export("taut_bytes_push_u64_le")
 pub fn rt_bytes_push_u64_le(b Int, val Int) Int {
+    if b != 0 {
+        unsafe {
+            let old_len = ptr_read((b + OFF_LEN) as Ptr[Int])
+            let cap_bytes = ptr_read((b + OFF_CAP) as Ptr[Int]) * 8
+            if taut_rc_is_unique_abi(b) != 0 && rt_bytes_push_fits(old_len, cap_bytes, 8) {
+                let dst = (b + OFF_FIELDS + old_len) as MutPtr[UInt8]
+                var i = 0
+                while i < 8 {
+                    ptr_write(ptr_add(dst, i), ((val >> (i * 8)) & 255) as UInt8)
+                    i += 1
+                }
+                ptr_write((b + OFF_LEN) as MutPtr[Int], old_len + 8)
+                return b
+            }
+        }
+    }
     var tmp Int = val
     unsafe { rt_bytes_append_raw(b, mut_ptr_of(tmp) as Ptr[UInt8], 8) }
 }
@@ -523,6 +595,22 @@ pub fn rt_bytes_push_u64_le(b Int, val Int) Int {
 @mem.no_heap
 @ffi.export("taut_bytes_push_u64_be")
 pub fn rt_bytes_push_u64_be(b Int, val Int) Int {
+    if b != 0 {
+        unsafe {
+            let old_len = ptr_read((b + OFF_LEN) as Ptr[Int])
+            let cap_bytes = ptr_read((b + OFF_CAP) as Ptr[Int]) * 8
+            if taut_rc_is_unique_abi(b) != 0 && rt_bytes_push_fits(old_len, cap_bytes, 8) {
+                let dst = (b + OFF_FIELDS + old_len) as MutPtr[UInt8]
+                var i = 0
+                while i < 8 {
+                    ptr_write(ptr_add(dst, i), ((val >> ((7 - i) * 8)) & 255) as UInt8)
+                    i += 1
+                }
+                ptr_write((b + OFF_LEN) as MutPtr[Int], old_len + 8)
+                return b
+            }
+        }
+    }
     var packed Int = 0
     var i = 0
     while i < 8 {

@@ -1676,3 +1676,476 @@ pub fn main() Int {
 
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn kova_wasm32_pure_taut_scalar_loop_record_zero_c11_and_exec_parity() {
+    if !taut_kova::is_kova_available() {
+        return;
+    }
+    let dir = temp_dir("kova_wasm32_pure");
+    let src_path = dir.join("wasm_pure.taut");
+    let kir_path = dir.join("wasm_pure.kir");
+    let wasm_path = dir.join("wasm_pure.wasm");
+    fs::write(
+        &src_path,
+        r#"
+import std.ffi
+
+record Vec2 {
+    x Int
+    y Int
+}
+
+fn dot_scaled(p Vec2, k Int) Int {
+    p.x * k + p.y
+}
+
+@ffi.export("sum_to")
+pub fn sum_to(n Int) Int {
+    var acc = 0
+    var i = 1
+    while i <= n {
+        acc = acc.wrapping_add(i)
+        i = i.wrapping_add(1)
+    }
+    acc
+}
+
+@ffi.export("narrow_mix")
+pub fn narrow_mix(a UInt8, b Int8) Int {
+    let u = a.wrapping_add(100u8) as Int
+    let s = b.wrapping_sub(5i8) as Int
+    u + s
+}
+
+@ffi.export("vec_step_sum")
+pub fn vec_step_sum(n Int) Int {
+    var p = Vec2 { x = 0, y = 1 }
+    var i = 0
+    while i < n {
+        p.x = p.x + i
+        p.y = p.y + 2
+        i = i + 1
+    }
+    dot_scaled(p, 3)
+}
+
+@ffi.export("float_scale")
+pub fn float_scale(x Float, y Float) Float {
+    (x + y) * 2.0
+}
+"#,
+    )
+    .expect("write wasm_pure.taut");
+
+    let mut build_args = vec![
+        "build",
+        src_path.to_str().unwrap(),
+        "--backend",
+        "kova",
+        "--target",
+        "wasm32",
+        "--opt",
+        "O2",
+        "--emit-kir",
+        kir_path.to_str().unwrap(),
+        "-o",
+        wasm_path.to_str().unwrap(),
+    ];
+    let has_z3 = Command::new("z3")
+        .arg("--version")
+        .output()
+        .is_ok_and(|o| o.status.success());
+    if has_z3 {
+        build_args.push("--validate-lowering");
+    }
+    let out = Command::new(taut_bin())
+        .env("TAUT_NO_CACHE", "1")
+        .args(&build_args)
+        .output()
+        .expect("run taut build --backend kova --target wasm32");
+    assert!(
+        out.status.success(),
+        "Kova wasm32 build failed:\nstdout:\n{}\nstderr:\n{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+
+    // 1. Verify valid WebAssembly v1 magic + version header (`\0asm\x01\0\0\0`)
+    let wasm_bytes = fs::read(&wasm_path).expect("read wasm_pure.wasm");
+    assert!(
+        wasm_bytes.len() >= 8 && &wasm_bytes[..8] == b"\0asm\x01\0\0\0",
+        "invalid wasm32 binary header ({} bytes)",
+        wasm_bytes.len()
+    );
+
+    // 2. Verify zero C11 runtime dependency in emitted KIR
+    let kir_txt = fs::read_to_string(&kir_path).expect("read wasm_pure.kir");
+    assert!(
+        !kir_txt.contains("extern fn @kova_taut_") && !kir_txt.contains("extern fn @taut_"),
+        "pure-Taut Kova wasm32 route must have ZERO C11 runtime externs:\n{}",
+        kir_txt
+    );
+
+    // 3. Negative control: `--target wasm32 --lib static` fails closed with clear message
+    let bad_static = dir.join("bad_wasm.a");
+    let bad_out = Command::new(taut_bin())
+        .args([
+            "build",
+            src_path.to_str().unwrap(),
+            "--backend",
+            "kova",
+            "--target",
+            "wasm32",
+            "--lib",
+            "static",
+            "-o",
+            bad_static.to_str().unwrap(),
+        ])
+        .output()
+        .expect("run invalid wasm32 --lib static");
+    assert!(
+        !bad_out.status.success(),
+        "expected --target wasm32 --lib static to fail closed"
+    );
+
+    // 4. Execution parity via `node` (V8 WebAssembly) when present on host
+    if Command::new("node")
+        .arg("--version")
+        .output()
+        .is_ok_and(|o| o.status.success())
+    {
+        let script = r#"
+const fs = require("fs");
+const bytes = fs.readFileSync(process.argv[1]);
+const mod = new WebAssembly.Module(bytes);
+const imports = WebAssembly.Module.imports(mod);
+if (imports.length !== 0) {
+  console.error("UNEXPECTED_IMPORTS:", JSON.stringify(imports));
+  process.exit(2);
+}
+const inst = new WebAssembly.Instance(mod);
+const ex = inst.exports;
+const s10 = ex.sum_to(10n);
+const nm = ex.narrow_mix(200n, -125n); // (200+100)&255 = 44; (-125-5) as i8 = 126 -> 170
+const vs = ex.vec_step_sum(5n);        // x = 0+1+2+3+4 = 10, y = 1+10 = 11 -> 10*3 + 11 = 41
+const buf = new ArrayBuffer(8);
+const f64 = new Float64Array(buf);
+const i64 = new BigInt64Array(buf);
+const toBits = (x) => { f64[0] = x; return i64[0]; };
+const fromBits = (b) => { i64[0] = b; return f64[0]; };
+const fsRes = fromBits(ex.float_scale(toBits(1.5), toBits(2.25)));
+console.log(`ok:${s10}:${nm}:${vs}:${fsRes}`);
+"#;
+        let node_out = Command::new("node")
+            .args(["-e", script, wasm_path.to_str().unwrap()])
+            .output()
+            .expect("run node wasm32 parity");
+        assert!(
+            node_out.status.success(),
+            "node wasm32 execution failed:\nstdout:\n{}\nstderr:\n{}",
+            String::from_utf8_lossy(&node_out.stdout),
+            String::from_utf8_lossy(&node_out.stderr)
+        );
+        let txt = String::from_utf8_lossy(&node_out.stdout).trim().to_string();
+        assert_eq!(txt, "ok:55:170:41:7.5", "unexpected node wasm32 results");
+    }
+
+    // 5. Execution parity via `wasmtime` when present on host
+    if Command::new("wasmtime")
+        .arg("--version")
+        .output()
+        .is_ok_and(|o| o.status.success())
+    {
+        let wt1 = Command::new("wasmtime")
+            .args(["--invoke", "sum_to", wasm_path.to_str().unwrap(), "10"])
+            .output()
+            .expect("wasmtime sum_to");
+        assert!(wt1.status.success(), "wasmtime sum_to failed: {}", String::from_utf8_lossy(&wt1.stderr));
+        assert_eq!(String::from_utf8_lossy(&wt1.stdout).trim(), "55");
+
+        let wt2 = Command::new("wasmtime")
+            .args(["--invoke", "vec_step_sum", wasm_path.to_str().unwrap(), "5"])
+            .output()
+            .expect("wasmtime vec_step_sum");
+        assert!(wt2.status.success(), "wasmtime vec_step_sum failed: {}", String::from_utf8_lossy(&wt2.stderr));
+        assert_eq!(String::from_utf8_lossy(&wt2.stdout).trim(), "41");
+    }
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn kova_multi_package_split_obj_cache_edit_1l_and_parity() {
+    if !taut_kova::is_kova_available() {
+        return;
+    }
+    let dir = temp_dir("kova_split_pkg_cache");
+    let pkg_math_dir = dir.join("pkg_math");
+    let pkg_fmt_dir = dir.join("pkg_fmt");
+    let cache_dir = dir.join("build_cache");
+    fs::create_dir_all(&pkg_math_dir).expect("mkdir pkg_math");
+    fs::create_dir_all(&pkg_fmt_dir).expect("mkdir pkg_fmt");
+
+    fs::write(
+        dir.join("taut.toml"),
+        "[package]\nname = \"splitdemo\"\nversion = \"0.1.0\"\n",
+    )
+    .expect("write taut.toml");
+
+    fs::write(
+        pkg_math_dir.join("math.taut"),
+        r#"
+pub record BoxRec {
+    label Text
+    vals List[Int]
+}
+
+pub pure fn add_bias(x Int) Int {
+    x.wrapping_add(7)
+}
+
+pub fn build_sum(n Int) Int {
+    var xs List[Int] = []
+    var i = 0
+    while i < n {
+        xs.push(add_bias(i))
+        i += 1
+    }
+    let b = BoxRec { label = "math_pkg_tag", vals = xs }
+    var acc = b.label.len()
+    var j = 0
+    while j < b.vals.len() {
+        acc += b.vals[j]
+        j += 1
+    }
+    acc
+}
+"#,
+    )
+    .expect("write pkg_math/math.taut");
+
+    fs::write(
+        pkg_fmt_dir.join("fmt.taut"),
+        r#"
+pub record TagRec {
+    prefix Text
+    nums List[Int]
+}
+
+pub fn format_score(seed Int) Int {
+    var ns List[Int] = []
+    var k = 0
+    while k < 4 {
+        ns.push(seed.wrapping_add(k))
+        k += 1
+    }
+    let t = TagRec { prefix = "fmt_pkg_tag", nums = ns }
+    var acc = t.prefix.len()
+    var j = 0
+    while j < t.nums.len() {
+        acc += t.nums[j]
+        j += 1
+    }
+    acc
+}
+"#,
+    )
+    .expect("write pkg_fmt/fmt.taut");
+
+    let main_path = dir.join("main.taut");
+    let main_v1 = r#"
+import pkg_math
+import pkg_fmt
+
+pub fn main() Int {
+    let tag = "main_v1_str"
+    let a = pkg_math.build_sum(5)
+    let b = pkg_fmt.format_score(pkg_math.add_bias(3))
+    let total = a + b + tag.len()
+    total
+}
+"#;
+    fs::write(&main_path, main_v1).expect("write main.taut v1");
+
+    let parse_cache_counts = |stdout: &str| -> (usize, usize) {
+        let marker = "cache=";
+        let start = stdout
+            .find(marker)
+            .unwrap_or_else(|| panic!("missing `cache=` in output:\n{}", stdout))
+            + marker.len();
+        let rest = &stdout[start..];
+        let end = rest.find(" obj").expect("missing ` obj` after `cache=`");
+        let parts: Vec<&str> = rest[..end].split('/').collect();
+        assert_eq!(parts.len(), 2, "malformed cache tag: `{}`", &rest[..end]);
+        (
+            parts[0].parse::<usize>().expect("parse cache hits"),
+            parts[1].parse::<usize>().expect("parse cache total"),
+        )
+    };
+
+    let bin1 = dir.join("app_v1");
+    let b1 = Command::new(taut_bin())
+        .current_dir(&dir)
+        .env("TAUT_BUILD_CACHE_DIR", &cache_dir)
+        .env_remove("TAUT_NO_CACHE")
+        .env_remove("TAUT_KOVA_NO_SPLIT")
+        .args([
+            "build",
+            main_path.to_str().unwrap(),
+            "--backend",
+            "kova",
+            "--opt",
+            "O3",
+            "-o",
+            bin1.to_str().unwrap(),
+        ])
+        .output()
+        .expect("cold split kova build");
+    let b1_out = String::from_utf8_lossy(&b1.stdout);
+    assert!(
+        b1.status.success(),
+        "cold split kova build failed:\nstdout:\n{}\nstderr:\n{}",
+        b1_out,
+        String::from_utf8_lossy(&b1.stderr)
+    );
+    let (h1, total_n) = parse_cache_counts(&b1_out);
+    assert!(
+        h1 == 0 && total_n >= 3,
+        "expected cold split build `cache=0/N` with N>=3, got {}/{}:\n{}",
+        h1,
+        total_n,
+        b1_out
+    );
+    let r1 = Command::new(&bin1).output().expect("run bin1");
+    assert!(r1.status.success(), "run bin1 failed");
+    let r1_out = String::from_utf8_lossy(&r1.stdout).to_string();
+    // math: 12 + (7+8+9+10+11=45) = 57; fmt(10): 11 + (10+11+12+13=46) = 57; tag: 11 -> 125
+    assert!(
+        r1_out.contains("125"),
+        "unexpected split binary v1 output:\n{}",
+        r1_out
+    );
+
+    // 2. Warm rebuild with zero edits MUST hit cache=N/N obj!
+    let bin2 = dir.join("app_v2");
+    let b2 = Command::new(taut_bin())
+        .current_dir(&dir)
+        .env("TAUT_BUILD_CACHE_DIR", &cache_dir)
+        .env_remove("TAUT_NO_CACHE")
+        .env_remove("TAUT_KOVA_NO_SPLIT")
+        .args([
+            "build",
+            main_path.to_str().unwrap(),
+            "--backend",
+            "kova",
+            "--opt",
+            "O3",
+            "-o",
+            bin2.to_str().unwrap(),
+        ])
+        .output()
+        .expect("warm split kova build");
+    let b2_out = String::from_utf8_lossy(&b2.stdout);
+    assert!(b2.status.success(), "warm split kova build failed:\n{}", String::from_utf8_lossy(&b2.stderr));
+    let (h2, t2) = parse_cache_counts(&b2_out);
+    assert_eq!(
+        (h2, t2),
+        (total_n, total_n),
+        "expected warm rebuild `cache={0}/{0} obj`, got `{1}/{2}`:\n{3}",
+        total_n,
+        h2,
+        t2,
+        b2_out
+    );
+
+    // 3. Edit-1L in `main.taut` ONLY (add a brand-new string literal shifting global `@str_N`
+    //    indices AND change return value) -> unchanged packages MUST hit `cache=(N-1)/N obj`!
+    let main_v2 = r#"
+import pkg_math
+import pkg_fmt
+
+pub fn main() Int {
+    let extra = "brand_new_string_shifting_str_indices"
+    let tag = "main_v2_str"
+    let a = pkg_math.build_sum(5)
+    let b = pkg_fmt.format_score(pkg_math.add_bias(3))
+    let total = a + b + tag.len() + extra.len()
+    total
+}
+"#;
+    fs::write(&main_path, main_v2).expect("write main.taut v2");
+    let bin3 = dir.join("app_v3");
+    let b3 = Command::new(taut_bin())
+        .current_dir(&dir)
+        .env("TAUT_BUILD_CACHE_DIR", &cache_dir)
+        .env_remove("TAUT_NO_CACHE")
+        .env_remove("TAUT_KOVA_NO_SPLIT")
+        .args([
+            "build",
+            main_path.to_str().unwrap(),
+            "--backend",
+            "kova",
+            "--opt",
+            "O3",
+            "-o",
+            bin3.to_str().unwrap(),
+        ])
+        .output()
+        .expect("edit-1l split kova build");
+    let b3_out = String::from_utf8_lossy(&b3.stdout);
+    assert!(
+        b3.status.success(),
+        "edit-1l split kova build failed:\nstdout:\n{}\nstderr:\n{}",
+        b3_out,
+        String::from_utf8_lossy(&b3.stderr)
+    );
+    let (h3, t3) = parse_cache_counts(&b3_out);
+    assert_eq!(
+        (h3, t3),
+        (total_n - 1, total_n),
+        "expected Edit-1L split build `cache={}/{} obj`, got `{}/{}`:\n{}",
+        total_n - 1,
+        total_n,
+        h3,
+        t3,
+        b3_out
+    );
+    let r3 = Command::new(&bin3).output().expect("run bin3");
+    assert!(r3.status.success(), "run bin3 failed");
+    let r3_out = String::from_utf8_lossy(&r3.stdout).to_string();
+    assert!(
+        r3_out.contains("162"),
+        "unexpected split binary v3 output:\n{}",
+        r3_out
+    );
+
+    // 4. Monolithic control (`TAUT_KOVA_NO_SPLIT=1`) must produce bit-identical stdout!
+    let bin_mono = dir.join("app_mono");
+    let bm = Command::new(taut_bin())
+        .current_dir(&dir)
+        .env("TAUT_BUILD_CACHE_DIR", &cache_dir)
+        .env("TAUT_KOVA_NO_SPLIT", "1")
+        .env_remove("TAUT_NO_CACHE")
+        .args([
+            "build",
+            main_path.to_str().unwrap(),
+            "--backend",
+            "kova",
+            "--opt",
+            "O3",
+            "-o",
+            bin_mono.to_str().unwrap(),
+        ])
+        .output()
+        .expect("mono kova build");
+    assert!(bm.status.success(), "mono kova build failed: {}", String::from_utf8_lossy(&bm.stderr));
+    let rm = Command::new(&bin_mono).output().expect("run bin_mono");
+    assert_eq!(
+        String::from_utf8_lossy(&rm.stdout),
+        r3_out,
+        "split vs monolithic Kova stdout diverged"
+    );
+
+    let _ = fs::remove_dir_all(&dir);
+}

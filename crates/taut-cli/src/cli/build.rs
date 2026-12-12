@@ -1029,7 +1029,11 @@ pub(crate) fn cmd_build_aot(args: &[String]) -> ExitCode {
         );
         println!("Emitted Go cgo bindings -> `{}`", p.display());
     }
-    opts.apply_verified_mir(&report.mir);
+    // Defer `opts.apply_verified_mir(&report.mir)` until after `try_kova_first` (unless `--export-langs`
+    // is requested) so `--backend kova` never pays a redundant `VerifiedMir` clone in RAM.
+    if export_langs.is_some() {
+        opts.apply_verified_mir(&report.mir);
+    }
     // Defer SSA MIR lowering into `ir_module` on `fastbin_cache=MISS` unless explicitly needed up front
     // (`--emit-mir` or `--export-langs`), avoiding wasted lowering on warm whole-build cache hits
     // and preventing duplicate lowering on cold builds.
@@ -1077,107 +1081,143 @@ pub(crate) fn cmd_build_aot(args: &[String]) -> ExitCode {
     }
     if try_kova_first {
         let strict_kova = backend_spec == "kova";
+        let proofs_len = report.proofs.len();
+        let validate_lowering = opts.validate_lowering;
+        let kova_out_kind = match opts.output_kind {
+            taut_llvm::llvm_aot::OutputKind::Object => taut_kova::KovaOutputKind::Object,
+            taut_llvm::llvm_aot::OutputKind::StaticLib => taut_kova::KovaOutputKind::StaticLib,
+            taut_llvm::llvm_aot::OutputKind::SharedLib => taut_kova::KovaOutputKind::SharedLib,
+            taut_llvm::llvm_aot::OutputKind::Executable => taut_kova::KovaOutputKind::Executable,
+        };
+        let disk_cache_enabled = env::var("TAUT_NO_CACHE").as_deref() != Ok("1")
+            && env::var("TAUT_NO_DISK_CACHE").as_deref() != Ok("1");
+        let base_kova_opts = taut_kova::KovaBuildOptions {
+            module_name: mod_stem.clone(),
+            opt_level: opts.opt_level.clone(),
+            checked_overflow: opts.checked_overflow,
+            debug_info: opts.debug_info,
+            output_kind: kova_out_kind,
+            no_runtime: opts.no_runtime,
+            target_spec: target_spec.clone(),
+            emit_kir_path: emit_kir.clone(),
+            build_cache_dir: if disk_cache_enabled {
+                Some(taut_syntax::cache::build_cache_dir())
+            } else {
+                None
+            },
+            print_return_value: true,
+            force_run_stats_main: false,
+            extra_c_sources: opts.extra_c_sources.clone(),
+            link_libs: opts.link_libs.clone(),
+            link_dirs: opts.link_dirs.clone(),
+            shared_soname: opts.shared_soname.clone(),
+            validate_lowering,
+            meta: None,
+            pkg_map: None,
+        };
+        let emit_kova_success = |art: taut_kova::KovaBuildArtifact, kmir_ms: f64| -> ExitCode {
+            if let Some(kp) = &emit_kir {
+                println!(
+                    "Emitted Kova KIR v0.1 ({} bytes) -> `{}`",
+                    art.kir_bytes,
+                    kp.display()
+                );
+            }
+            let cache_tag = format!("cache={}/{} obj", art.cache_hits, art.cache_total);
+            println!(
+                "Kova Built `{}` -> `{}` ({} bytes, target={}, {}, {} fn(s), {} bytes KIR, {} proofs verified, {} .nsw / {} .ovf ops, {} tailcalls)",
+                file,
+                art.output_path,
+                art.binary_bytes,
+                art.target_name,
+                cache_tag,
+                art.emitted_fns,
+                art.kir_bytes,
+                proofs_len,
+                art.nsw_ops,
+                art.ovf_ops,
+                art.tailcalls
+            );
+            if profile_compile {
+                let total_ms = t_total.elapsed().as_secs_f64() * 1000.0;
+                println!("=== Compile Profile (`{}` via Kova) ===", file);
+                println!("  load + parse + expand : {:>8.2} ms", load_parse_ms);
+                println!(
+                    "  verify (L0 + L1)      : {:>8.2} ms  (cache={}, {} proofs)",
+                    verify_ms,
+                    if verify_cache_hit { "HIT" } else { "MISS" },
+                    proofs_len
+                );
+                println!("  SSA MIR lower         : {:>8.2} ms", kmir_ms);
+                println!("  KIR emit              : {:>8.2} ms", art.kir_emit_ms);
+                if validate_lowering || art.tv_ms > 0.0 {
+                    println!(
+                        "  KIR translation valid.: {:>8.2} ms  (proved={}, skipped={})",
+                        art.tv_ms, art.tv_proved, art.tv_skipped
+                    );
+                }
+                println!(
+                    "  kova compile          : {:>8.2} ms  (obj_cache={}/{})",
+                    art.kova_compile_ms, art.cache_hits, art.cache_total
+                );
+                if art.link_ms > 0.0 {
+                    println!("  cc link (shim)        : {:>8.2} ms", art.link_ms);
+                }
+                println!("  total                 : {:>8.2} ms", total_ms);
+            }
+            taut_syntax::cache::maybe_spawn_async_gc(&taut_syntax::cache::cache_root());
+            ExitCode::SUCCESS
+        };
+        if strict_kova {
+            // Strict `--backend kova` cannot fall back to LLVM: drop eager MIR & LLVM BuildOptions
+            // now, and pass OWNED `prog` + `report` so `prog` and `report` are freed BEFORE SSA MIR
+            // lowering and Kova codegen even begin!
+            drop(eager_ssa_mir);
+            drop(opts);
+            let t_kmir = std::time::Instant::now();
+            let kova_prep = taut_kova::prepare_owned_ssa_mir_meta_and_pkgs_for_kova(
+                prog,
+                report,
+                target_spec.as_deref(),
+            );
+            let kmir_ms = t_kmir.elapsed().as_secs_f64() * 1000.0;
+            let kova_build_res = match kova_prep {
+                Ok((kova_mir, kova_meta, kova_pkg_map)) => {
+                    let mut kova_opts = base_kova_opts;
+                    kova_opts.meta = Some(kova_meta);
+                    kova_opts.pkg_map = Some(kova_pkg_map);
+                    taut_kova::compile_owned_mir_with_kova(kova_mir, Path::new(&out_bin), kova_opts)
+                }
+                Err(e) => Err(format!("Kova MIR lowering error: {}", e)),
+            };
+            return match kova_build_res {
+                Ok(art) => emit_kova_success(art, kmir_ms),
+                Err(e) => {
+                    eprintln!("Kova build failed: {}", e);
+                    ExitCode::from(1)
+                }
+            };
+        }
         let t_kmir = std::time::Instant::now();
-        let kova_prep =
-            taut_kova::prepare_ssa_mir_and_meta_for_kova(&prog, &report, target_spec.as_deref());
+        let kova_prep = taut_kova::prepare_ssa_mir_meta_and_pkgs_for_kova(
+            &prog,
+            &report,
+            target_spec.as_deref(),
+        );
         let kmir_ms = t_kmir.elapsed().as_secs_f64() * 1000.0;
         let kova_build_res = match kova_prep {
-            Ok((kova_mir, kova_meta)) => {
-                let kova_out_kind = match opts.output_kind {
-                    taut_llvm::llvm_aot::OutputKind::Object => {
-                        taut_kova::KovaOutputKind::Object
-                    }
-                    taut_llvm::llvm_aot::OutputKind::StaticLib => {
-                        taut_kova::KovaOutputKind::StaticLib
-                    }
-                    taut_llvm::llvm_aot::OutputKind::SharedLib => {
-                        taut_kova::KovaOutputKind::SharedLib
-                    }
-                    taut_llvm::llvm_aot::OutputKind::Executable => {
-                        taut_kova::KovaOutputKind::Executable
-                    }
-                };
-                let disk_cache_enabled = env::var("TAUT_NO_CACHE").as_deref() != Ok("1")
-                    && env::var("TAUT_NO_DISK_CACHE").as_deref() != Ok("1");
-                let kova_opts = taut_kova::KovaBuildOptions {
-                    module_name: mod_stem.clone(),
-                    opt_level: opts.opt_level.clone(),
-                    checked_overflow: opts.checked_overflow,
-                    debug_info: opts.debug_info,
-                    output_kind: kova_out_kind,
-                    target_spec: target_spec.clone(),
-                    emit_kir_path: emit_kir.clone(),
-                    build_cache_dir: if disk_cache_enabled {
-                        Some(taut_syntax::cache::build_cache_dir())
-                    } else {
-                        None
-                    },
-                    print_return_value: true,
-                    force_run_stats_main: false,
-                    extra_c_sources: opts.extra_c_sources.clone(),
-                    link_libs: opts.link_libs.clone(),
-                    link_dirs: opts.link_dirs.clone(),
-                    shared_soname: opts.shared_soname.clone(),
-                    validate_lowering: opts.validate_lowering,
-                    meta: Some(kova_meta),
-                };
-                taut_kova::compile_mir_with_kova(&kova_mir, Path::new(&out_bin), &kova_opts)
+            Ok((kova_mir, kova_meta, kova_pkg_map)) => {
+                let mut kova_opts = base_kova_opts;
+                kova_opts.meta = Some(kova_meta);
+                kova_opts.pkg_map = Some(kova_pkg_map);
+                taut_kova::compile_owned_mir_with_kova(kova_mir, Path::new(&out_bin), kova_opts)
             }
             Err(e) => Err(format!("Kova MIR lowering error: {}", e)),
         };
         match kova_build_res {
-            Ok(art) => {
-                if let Some(kp) = &emit_kir {
-                    println!(
-                        "Emitted Kova KIR v0.1 ({} bytes) -> `{}`",
-                        art.kir_bytes,
-                        kp.display()
-                    );
-                }
-                let cache_tag = if art.cache_hit { "cache=1/1 obj" } else { "cache=0/1 obj" };
-                println!(
-                    "Kova Built `{}` -> `{}` ({} bytes, target={}, {}, {} fn(s), {} bytes KIR, {} proofs verified, {} .nsw / {} .ovf ops, {} tailcalls)",
-                    file,
-                    art.output_path,
-                    art.binary_bytes,
-                    art.target_name,
-                    cache_tag,
-                    art.emitted_fns,
-                    art.kir_bytes,
-                    report.proofs.len(),
-                    art.nsw_ops,
-                    art.ovf_ops,
-                    art.tailcalls
-                );
-                if profile_compile {
-                    let total_ms = t_total.elapsed().as_secs_f64() * 1000.0;
-                    println!("=== Compile Profile (`{}` via Kova) ===", file);
-                    println!("  load + parse + expand : {:>8.2} ms", load_parse_ms);
-                    println!(
-                        "  verify (L0 + L1)      : {:>8.2} ms  (cache={}, {} proofs)",
-                        verify_ms,
-                        if verify_cache_hit { "HIT" } else { "MISS" },
-                        report.proofs.len()
-                    );
-                    println!("  SSA MIR lower         : {:>8.2} ms", kmir_ms);
-                    println!("  KIR emit              : {:>8.2} ms", art.kir_emit_ms);
-                    if opts.validate_lowering || art.tv_ms > 0.0 {
-                        println!(
-                            "  KIR translation valid.: {:>8.2} ms  (proved={}, skipped={})",
-                            art.tv_ms, art.tv_proved, art.tv_skipped
-                        );
-                    }
-                    println!("  kova compile          : {:>8.2} ms", art.kova_compile_ms);
-                    if art.link_ms > 0.0 {
-                        println!("  cc link (shim)        : {:>8.2} ms", art.link_ms);
-                    }
-                    println!("  total                 : {:>8.2} ms", total_ms);
-                }
-                taut_syntax::cache::maybe_spawn_async_gc(&taut_syntax::cache::cache_root());
-                return ExitCode::SUCCESS;
-            }
+            Ok(art) => return emit_kova_success(art, kmir_ms),
             Err(e) => {
-                if strict_kova || !taut_llvm::llvm_aot::has_clang() {
+                if !taut_llvm::llvm_aot::has_clang() {
                     eprintln!("Kova build failed: {}", e);
                     return ExitCode::from(1);
                 }
@@ -1186,6 +1226,9 @@ pub(crate) fn cmd_build_aot(args: &[String]) -> ExitCode {
                 }
             }
         }
+    }
+    if opts.verified_mir.is_none() {
+        opts.apply_verified_mir(&report.mir);
     }
     if let Some(p) = &emit_kir {
         let (kova_mir, kova_meta) =
@@ -1396,19 +1439,44 @@ pub(crate) fn cmd_build_aot(args: &[String]) -> ExitCode {
         opts.build_cache_dir = Some(taut_syntax::cache::build_cache_dir());
     }
 
-    match taut_llvm::llvm_aot::compile_with_options(&prog, Path::new(&out_bin), &opts) {
+    // Extract display/profile metadata and drop `report` + `eager_ssa_mir` BEFORE entering LLVM AOT;
+    // `compile_owned_with_options` then drops `prog` and heavy frontend maps inside `opts` right
+    // after LLVM IR emission and BEFORE spawning bounded `clang` compilation workers.
+    let proofs_len = report.proofs.len();
+    let safe_indices_len = report.mir.proved_safe_indices.len();
+    let no_overflow_len = report.mir.proved_no_overflow.len();
+    let source_files_len = prog.source_files.len().saturating_sub(1);
+    let items_len = prog.items.len();
+    let kind_str = match opts.output_kind {
+        taut_llvm::llvm_aot::OutputKind::Executable => "native binary",
+        taut_llvm::llvm_aot::OutputKind::StaticLib => "static library",
+        taut_llvm::llvm_aot::OutputKind::SharedLib => "shared library",
+        taut_llvm::llvm_aot::OutputKind::Object => "relocatable object",
+    };
+    let target_info = opts
+        .resolved_target
+        .as_ref()
+        .map(|rt| {
+            format!(
+                ", target={}{}",
+                rt.llvm_target,
+                if rt.freestanding { " [freestanding]" } else { "" }
+            )
+        })
+        .unwrap_or_default();
+    let debug_info = opts.debug_info;
+    let optimize_size = opts.optimize_size;
+    let strip_symbols = opts.strip_symbols;
+    let validate_lowering = opts.validate_lowering;
+    let bdir_for_size = opts
+        .build_cache_dir
+        .clone()
+        .unwrap_or_else(taut_llvm::llvm_aot::default_build_cache_dir);
+    drop(report);
+    drop(eager_ssa_mir);
+
+    match taut_llvm::llvm_aot::compile_owned_with_options(prog, Path::new(&out_bin), opts) {
         Ok(art) => {
-            let kind_str = match opts.output_kind {
-                taut_llvm::llvm_aot::OutputKind::Executable => "native binary",
-                taut_llvm::llvm_aot::OutputKind::StaticLib => "static library",
-                taut_llvm::llvm_aot::OutputKind::SharedLib => "shared library",
-                taut_llvm::llvm_aot::OutputKind::Object => "relocatable object",
-            };
-            let target_info = opts
-                .resolved_target
-                .as_ref()
-                .map(|rt| format!(", target={}{}", rt.llvm_target, if rt.freestanding { " [freestanding]" } else { "" }))
-                .unwrap_or_default();
             println!(
                 "LLVM AOT Built `{}` -> `{}` ({} bytes {}, {} bytes LLVM IR, opt={}, debug={}{}, cache={}/{} obj, {} proofs verified, {} bounds checks eliminated, {} overflow-free ops)",
                 file,
@@ -1417,34 +1485,30 @@ pub(crate) fn cmd_build_aot(args: &[String]) -> ExitCode {
                 kind_str,
                 art.llvm_ir_bytes,
                 art.opt_level,
-                opts.debug_info,
+                debug_info,
                 target_info,
                 art.cached_objects,
                 art.cached_objects + art.compiled_objects,
-                report.proofs.len(),
-                report.mir.proved_safe_indices.len(),
-                report.mir.proved_no_overflow.len()
+                proofs_len,
+                safe_indices_len,
+                no_overflow_len
             );
             if report_size {
-                let bdir = opts
-                    .build_cache_dir
-                    .clone()
-                    .unwrap_or_else(taut_llvm::llvm_aot::default_build_cache_dir);
                 let vdir = taut_syntax::cache::verify_cache_dir();
-                let (c_files, c_bytes) = taut_llvm::llvm_aot::cache_dir_stats(&bdir);
+                let (c_files, c_bytes) = taut_llvm::llvm_aot::cache_dir_stats(&bdir_for_size);
                 let (v_files, v_bytes) = taut_llvm::llvm_aot::cache_dir_stats(&vdir);
                 println!(
                     "Artifact Size Report:\n  output binary : {:>10} bytes ({:.1} KiB)  [opt={}, strip={}]\n  LLVM IR total : {:>10} bytes ({:.1} KiB)\n  obj cache     : {:>10} bytes ({:.1} KiB, {} files) in `{}`\n  verify cache  : {:>10} bytes ({:.1} KiB, {} files) in `{}`",
                     art.binary_bytes,
                     art.binary_bytes as f64 / 1024.0,
                     art.opt_level,
-                    opts.strip_symbols || (opts.optimize_size && !opts.debug_info),
+                    strip_symbols || (optimize_size && !debug_info),
                     art.llvm_ir_bytes,
                     art.llvm_ir_bytes as f64 / 1024.0,
                     c_bytes,
                     c_bytes as f64 / 1024.0,
                     c_files,
-                    bdir.display(),
+                    bdir_for_size.display(),
                     v_bytes,
                     v_bytes as f64 / 1024.0,
                     v_files,
@@ -1454,12 +1518,12 @@ pub(crate) fn cmd_build_aot(args: &[String]) -> ExitCode {
             if profile_compile {
                 let total_ms = t_total.elapsed().as_secs_f64() * 1000.0;
                 println!("=== Compile Profile (`{}`) ===", file);
-                println!("  load + parse + expand : {:>8.2} ms  ({} file(s), {} item(s))", load_parse_ms, prog.source_files.len().saturating_sub(1), prog.items.len());
+                println!("  load + parse + expand : {:>8.2} ms  ({} file(s), {} item(s))", load_parse_ms, source_files_len, items_len);
                 println!(
                     "  verify (L0 + L1)      : {:>8.2} ms  (cache={}, {} proofs)",
                     verify_ms,
                     if verify_cache_hit { "HIT" } else { "MISS" },
-                    report.proofs.len()
+                    proofs_len
                 );
                 println!("  SSA MIR lower         : {:>8.2} ms", mir_lower_ms);
                 println!(
@@ -1467,7 +1531,7 @@ pub(crate) fn cmd_build_aot(args: &[String]) -> ExitCode {
                     art.ir_emit_ms,
                     if art.whole_build_cache_hit { "HIT" } else { "MISS" }
                 );
-                if opts.validate_lowering || art.tv_ms > 0.0 {
+                if validate_lowering || art.tv_ms > 0.0 {
                     println!("  translation valid.    : {:>8.2} ms", art.tv_ms);
                 }
                 println!(

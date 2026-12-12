@@ -303,3 +303,459 @@ pub fn pal_utimensat(dir_fd Int, path Ptr[UInt8], atime_ns Int, mtime_ns Int, fl
     unsafe { ptr_write(out_err, if rc < 0i32 { pal_errno() as Int } else { 0 }) }
     rc as Int
 }
+
+// =========================================================================
+// Direct Linux (`libc.so.6`) BSD Socket PAL (Phase 9)
+// =========================================================================
+
+@target(os = "linux")
+extern "C" fn socket(domain Int32, stype Int32, proto Int32) Int32
+
+@target(os = "linux")
+extern "C" fn bind(fd Int32, addr Ptr[UInt8], addrlen UInt32) Int32
+
+@target(os = "linux")
+extern "C" fn listen(fd Int32, backlog Int32) Int32
+
+@target(os = "linux")
+extern "C" fn accept(fd Int32, addr MutPtr[UInt8], addrlen MutPtr[UInt32]) Int32
+
+@target(os = "linux")
+extern "C" fn connect(fd Int32, addr Ptr[UInt8], addrlen UInt32) Int32
+
+@target(os = "linux")
+extern "C" fn recv(fd Int32, buf MutPtr[UInt8], n USize, flags Int32) ISize
+
+@target(os = "linux")
+extern "C" fn send(fd Int32, buf Ptr[UInt8], n USize, flags Int32) ISize
+
+@target(os = "linux")
+extern "C" fn sendto(fd Int32, buf Ptr[UInt8], n USize, flags Int32, addr Ptr[UInt8], addrlen UInt32) ISize
+
+@target(os = "linux")
+extern "C" fn setsockopt(fd Int32, level Int32, optname Int32, optval Ptr[UInt8], optlen UInt32) Int32
+
+@target(os = "linux")
+extern "C" fn getsockopt(fd Int32, level Int32, optname Int32, optval MutPtr[UInt8], optlen MutPtr[UInt32]) Int32
+
+@target(os = "linux")
+extern "C" fn getsockname(fd Int32, addr MutPtr[UInt8], addrlen MutPtr[UInt32]) Int32
+
+@target(os = "linux")
+extern "C" fn inet_pton(af Int32, src Ptr[UInt8], dst MutPtr[UInt8]) Int32
+
+@target(os = "linux")
+extern "C" fn getaddrinfo(node Ptr[UInt8], svc Ptr[UInt8], hints Ptr[UInt8], res MutPtr[Int]) Int32
+
+@target(os = "linux")
+extern "C" fn freeaddrinfo(res Int)
+
+@target(os = "linux")
+@ffi.repr(C)
+record LinuxAddrInfo48 {
+    w0 Int, w1 Int, w2 Int, w3 Int, w4 Int, w5 Int,
+}
+
+@target(os = "linux")
+@ffi.repr(C)
+record LinuxSockAddr16 {
+    w0 Int, w1 Int,
+}
+
+@target(os = "linux")
+@ffi.repr(C)
+record LinuxSockAddrUn112 {
+    w0 Int, w1 Int, w2 Int, w3 Int, w4 Int, w5 Int, w6 Int,
+    w7 Int, w8 Int, w9 Int, w10 Int, w11 Int, w12 Int, w13 Int,
+}
+
+@target(os = "linux")
+@mem.no_heap
+pub fn pal_net_ensure_init() Int { 1 }
+
+@target(os = "linux")
+@mem.no_heap
+pub fn pal_net_sockaddr_in_init(sa MutPtr[UInt8], port Int, ip0 Int, ip1 Int, ip2 Int, ip3 Int) {
+    unsafe {
+        ptr_write(sa, 2u8) // AF_INET = 2 (u16 LE)
+        ptr_write(ptr_add(sa, 1), 0u8)
+        ptr_write(ptr_add(sa, 2), ((port >> 8) & 255) as UInt8)
+        ptr_write(ptr_add(sa, 3), (port & 255) as UInt8)
+        ptr_write(ptr_add(sa, 4), (ip0 & 255) as UInt8)
+        ptr_write(ptr_add(sa, 5), (ip1 & 255) as UInt8)
+        ptr_write(ptr_add(sa, 6), (ip2 & 255) as UInt8)
+        ptr_write(ptr_add(sa, 7), (ip3 & 255) as UInt8)
+        ptr_write((sa as Int + 8) as MutPtr[Int], 0)
+    }
+}
+
+@target(os = "linux")
+@mem.no_heap
+fn linux_resolve_ipv4_into(hints MutPtr[UInt8], host Ptr[UInt8], out_ip4 MutPtr[UInt8]) Int {
+    unsafe {
+        if inet_pton(2i32, host, out_ip4) == 1i32 { return 1 }
+        // hints.ai_family = AF_INET (2) at offset +4
+        ptr_write((hints as Int + 4) as MutPtr[Int32], 2i32)
+        var res Int = 0
+        taut_sched_enter_blocking()
+        let rc = getaddrinfo(host, 0 as Ptr[UInt8], hints as Ptr[UInt8], mut_ptr_of(res))
+        taut_sched_exit_blocking()
+        if rc == 0i32 && res != 0 {
+            // Linux x86_64 & aarch64 struct addrinfo: ai_addr at offset +24; sin_addr at +4
+            let sa_ptr = ptr_read((res + 24) as Ptr[Int])
+            if sa_ptr != 0 {
+                discard memcpy(out_ip4, (sa_ptr + 4) as Ptr[UInt8], 4u64 as USize)
+                freeaddrinfo(res)
+                return 1
+            }
+            freeaddrinfo(res)
+        }
+        0
+    }
+}
+
+@target(os = "linux")
+pub fn pal_net_resolve_ipv4(host Ptr[UInt8], out_ip4 MutPtr[UInt8]) Int {
+    var hints = LinuxAddrInfo48 { w0 = 0, w1 = 0, w2 = 0, w3 = 0, w4 = 0, w5 = 0 }
+    linux_resolve_ipv4_into(mut_ptr_of(hints) as MutPtr[UInt8], host, out_ip4)
+}
+
+@target(os = "linux")
+@mem.no_heap
+pub fn pal_net_socket(domain Int, stype Int) Int {
+    unsafe { socket(domain as Int32, stype as Int32, 0i32) as Int }
+}
+
+@target(os = "linux")
+@mem.no_heap
+pub fn pal_net_close(fd Int) {
+    if fd >= 0 { unsafe { discard close(fd as Int32) } }
+}
+
+@target(os = "linux")
+@mem.no_heap
+pub fn pal_net_set_reuse(fd Int) {
+    var one Int32 = 1i32
+    unsafe {
+        // Linux x86_64 & aarch64: SOL_SOCKET = 1, SO_REUSEADDR = 2, SO_REUSEPORT = 15
+        discard setsockopt(fd as Int32, 1i32, 2i32, mut_ptr_of(one) as Ptr[UInt8], 4u32)
+        discard setsockopt(fd as Int32, 1i32, 15i32, mut_ptr_of(one) as Ptr[UInt8], 4u32)
+    }
+}
+
+@target(os = "linux")
+@mem.no_heap
+pub fn pal_net_set_reuseaddr(fd Int) {
+    var one Int32 = 1i32
+    unsafe {
+        discard setsockopt(fd as Int32, 1i32, 2i32, mut_ptr_of(one) as Ptr[UInt8], 4u32)
+    }
+}
+
+@target(os = "linux")
+@mem.no_heap
+pub fn pal_net_set_nodelay(fd Int, on Int) Int {
+    var val Int32 = if on != 0 { 1i32 } else { 0i32 }
+    unsafe {
+        // IPPROTO_TCP = 6, TCP_NODELAY = 1
+        if setsockopt(fd as Int32, 6i32, 1i32, mut_ptr_of(val) as Ptr[UInt8], 4u32) == 0i32 { 1 } else { 0 }
+    }
+}
+
+@target(os = "linux")
+@mem.no_heap
+pub fn pal_net_set_nosigpipe(fd Int) {
+    discard fd
+}
+
+@target(os = "linux")
+@mem.no_heap
+pub fn pal_net_bind(fd Int, sa Ptr[UInt8], slen Int) Int {
+    unsafe { bind(fd as Int32, sa, slen as UInt32) as Int }
+}
+
+@target(os = "linux")
+@mem.no_heap
+pub fn pal_net_listen(fd Int, backlog Int) Int {
+    unsafe { listen(fd as Int32, backlog as Int32) as Int }
+}
+
+@target(os = "linux")
+@mem.no_heap
+pub fn pal_net_accept(fd Int, out_wb MutPtr[Int]) Int {
+    unsafe {
+        taut_sched_enter_blocking()
+        let cfd = accept(fd as Int32, 0 as MutPtr[UInt8], 0 as MutPtr[UInt32]) as Int
+        taut_sched_exit_blocking()
+        if cfd < 0 {
+            if pal_errno() == 11i32 { ptr_write(out_wb, 1) } // EAGAIN/EWOULDBLOCK = 11
+            return -1
+        }
+        cfd
+    }
+}
+
+@target(os = "linux")
+@mem.no_heap
+pub fn pal_net_connect(fd Int, sa Ptr[UInt8], slen Int) Int {
+    unsafe {
+        taut_sched_enter_blocking()
+        let rc = connect(fd as Int32, sa, slen as UInt32) as Int
+        taut_sched_exit_blocking()
+        rc
+    }
+}
+
+@target(os = "linux")
+@mem.no_heap
+fn linux_getsockname_port_into(sa MutPtr[UInt8], fd Int) Int {
+    var slen UInt32 = 16u32
+    unsafe {
+        if getsockname(fd as Int32, sa, mut_ptr_of(slen)) < 0i32 { return -1 }
+        let hi = ptr_read(ptr_add(sa as Ptr[UInt8], 2)) as Int
+        let lo = ptr_read(ptr_add(sa as Ptr[UInt8], 3)) as Int
+        (hi << 8) | lo
+    }
+}
+
+@target(os = "linux")
+pub fn pal_net_getsockname_port(fd Int) Int {
+    var sa = LinuxSockAddr16 { w0 = 0, w1 = 0 }
+    linux_getsockname_port_into(mut_ptr_of(sa) as MutPtr[UInt8], fd)
+}
+
+@target(os = "linux")
+@mem.no_heap
+pub fn pal_net_socket_error(fd Int) Int {
+    var err Int32 = 0i32
+    var slen UInt32 = 4u32
+    unsafe {
+        // SOL_SOCKET = 1, SO_ERROR = 4
+        if getsockopt(fd as Int32, 1i32, 4i32, mut_ptr_of(err) as MutPtr[UInt8], mut_ptr_of(slen)) < 0i32 {
+            return -1
+        }
+    }
+    err as Int
+}
+
+@target(os = "linux")
+@mem.no_heap
+pub fn pal_net_recv(fd Int, buf MutPtr[UInt8], cap Int, out_wb MutPtr[Int]) Int {
+    unsafe {
+        taut_sched_enter_blocking()
+        let n = recv(fd as Int32, buf, cap as USize, 0i32) as Int
+        taut_sched_exit_blocking()
+        if n < 0 && pal_errno() == 11i32 {
+            ptr_write(out_wb, 1)
+        }
+        n
+    }
+}
+
+@target(os = "linux")
+@mem.no_heap
+pub fn pal_net_send_all(fd Int, buf Ptr[UInt8], total_n Int, out_wb MutPtr[Int]) Int {
+    var total = 0
+    var rem = total_n
+    unsafe {
+        while rem > 0 {
+            // MSG_NOSIGNAL = 0x4000 (16384)
+            let n = send(fd as Int32, ptr_add(buf, total), rem as USize, 16384i32) as Int
+            if n < 0 {
+                let e = pal_errno()
+                if e == 4i32 { continue } // EINTR
+                if e == 11i32 { ptr_write(out_wb, 1) } // EAGAIN/EWOULDBLOCK
+                return if total > 0 { total } else { -1 }
+            }
+            if n == 0 { break }
+            total += n
+            rem -= n
+        }
+    }
+    total
+}
+
+@target(os = "linux")
+@mem.no_heap
+pub fn pal_net_sendto(fd Int, buf Ptr[UInt8], n Int, sa Ptr[UInt8], slen Int) Int {
+    unsafe { sendto(fd as Int32, buf, n as USize, 16384i32, sa, slen as UInt32) as Int }
+}
+
+@target(os = "linux")
+@mem.no_heap
+fn linux_unix_listen_into(su MutPtr[UInt8], path Ptr[UInt8], plen Int) Int {
+    let n = if plen < 107 { plen } else { 107 }
+    unsafe {
+        ptr_write(su, 1u8) // AF_UNIX = 1 (u16 LE)
+        ptr_write(ptr_add(su, 1), 0u8)
+        if n > 0 { discard memcpy(ptr_add(su, 2), path, n as USize) }
+        ptr_write(ptr_add(su, 2 + n), 0u8)
+        discard unlink(ptr_add(su as Ptr[UInt8], 2))
+        let fd = socket(1i32, 1i32, 0i32) as Int
+        if fd < 0 { return -1 }
+        if bind(fd as Int32, su as Ptr[UInt8], 110u32) != 0i32 || listen(fd as Int32, 64i32) != 0i32 {
+            discard close(fd as Int32)
+            return -1
+        }
+        fd
+    }
+}
+
+@target(os = "linux")
+pub fn pal_net_unix_listen(path Ptr[UInt8], plen Int) Int {
+    var su = LinuxSockAddrUn112 {
+        w0 = 0, w1 = 0, w2 = 0, w3 = 0, w4 = 0, w5 = 0, w6 = 0,
+        w7 = 0, w8 = 0, w9 = 0, w10 = 0, w11 = 0, w12 = 0, w13 = 0,
+    }
+    linux_unix_listen_into(mut_ptr_of(su) as MutPtr[UInt8], path, plen)
+}
+
+@target(os = "linux")
+@mem.no_heap
+pub fn pal_net_unix_accept(fd Int, out_wb MutPtr[Int]) Int {
+    unsafe {
+        let cfd = accept(fd as Int32, 0 as MutPtr[UInt8], 0 as MutPtr[UInt32]) as Int
+        if cfd < 0 && pal_errno() == 11i32 { ptr_write(out_wb, 1) }
+        cfd
+    }
+}
+
+@target(os = "linux")
+@mem.no_heap
+fn linux_unix_connect_into(su MutPtr[UInt8], path Ptr[UInt8], plen Int) Int {
+    let n = if plen < 107 { plen } else { 107 }
+    unsafe {
+        ptr_write(su, 1u8)
+        ptr_write(ptr_add(su, 1), 0u8)
+        if n > 0 { discard memcpy(ptr_add(su, 2), path, n as USize) }
+        ptr_write(ptr_add(su, 2 + n), 0u8)
+        let fd = socket(1i32, 1i32, 0i32) as Int
+        if fd < 0 { return -1 }
+        if connect(fd as Int32, su as Ptr[UInt8], 110u32) != 0i32 {
+            discard close(fd as Int32)
+            return -1
+        }
+        fd
+    }
+}
+
+@target(os = "linux")
+pub fn pal_net_unix_connect(path Ptr[UInt8], plen Int) Int {
+    var su = LinuxSockAddrUn112 {
+        w0 = 0, w1 = 0, w2 = 0, w3 = 0, w4 = 0, w5 = 0, w6 = 0,
+        w7 = 0, w8 = 0, w9 = 0, w10 = 0, w11 = 0, w12 = 0, w13 = 0,
+    }
+    linux_unix_connect_into(mut_ptr_of(su) as MutPtr[UInt8], path, plen)
+}
+
+// =========================================================================
+// Phase 10: Direct Linux popen/pclose, localtime_r, recvfrom & inet_ntop PAL
+// =========================================================================
+
+@target(os = "linux")
+extern "C" fn popen(cmd Ptr[UInt8], mode Ptr[UInt8]) MutPtr[UInt8]
+
+@target(os = "linux")
+extern "C" fn pclose(fp MutPtr[UInt8]) Int32
+
+@target(os = "linux")
+extern "C" fn localtime_r(t Ptr[Int], out MutPtr[UInt8]) MutPtr[UInt8]
+
+@target(os = "linux")
+extern "C" fn recvfrom(
+    fd Int32,
+    buf MutPtr[UInt8],
+    n USize,
+    flags Int32,
+    addr MutPtr[UInt8],
+    addrlen MutPtr[UInt32]
+) ISize
+
+@target(os = "linux")
+extern "C" fn inet_ntop(af Int32, src Ptr[UInt8], dst MutPtr[UInt8], size UInt32) Ptr[UInt8]
+
+@target(os = "linux")
+@ffi.repr(C)
+record LinuxTm64 {
+    w0 Int, w1 Int, w2 Int, w3 Int, w4 Int, w5 Int, w6 Int, w7 Int,
+}
+
+@target(os = "linux")
+@mem.no_heap
+pub fn pal_popen_read(cmd Ptr[UInt8]) MutPtr[UInt8] {
+    var mode Int = 114 // "r\0"
+    unsafe { popen(cmd, mut_ptr_of(mode) as Ptr[UInt8]) }
+}
+
+@target(os = "linux")
+@mem.no_heap
+pub fn pal_pclose_exit(fp MutPtr[UInt8]) Int {
+    let st = unsafe { pclose(fp) as Int }
+    if (st & 127) == 0 { (st >> 8) & 255 } else { -1 }
+}
+
+@target(os = "linux")
+@mem.no_heap
+fn linux_local_offset_into(tm MutPtr[UInt8]) Int {
+    var now Int = unsafe { time(0 as MutPtr[Int]) }
+    unsafe {
+        if (localtime_r(mut_ptr_of(now) as Ptr[Int], tm) as Int) != 0 {
+            // Linux x86_64 & aarch64 struct tm: tm_gmtoff at offset +40
+            return ptr_read((tm as Int + 40) as Ptr[Int])
+        }
+    }
+    0
+}
+
+@target(os = "linux")
+pub fn pal_time_local_offset_secs() Int {
+    var tm = LinuxTm64 { w0 = 0, w1 = 0, w2 = 0, w3 = 0, w4 = 0, w5 = 0, w6 = 0, w7 = 0 }
+    linux_local_offset_into(mut_ptr_of(tm) as MutPtr[UInt8])
+}
+
+@target(os = "linux")
+@mem.no_heap
+pub pure fn pal_net_af_inet6() Int { 10 }
+
+@target(os = "linux")
+@mem.no_heap
+pub pure fn pal_net_ai_addr_off() Int { 24 }
+
+@target(os = "linux")
+@mem.no_heap
+pub fn pal_net_recvfrom(fd Int, buf MutPtr[UInt8], cap Int, peer_sa MutPtr[UInt8], out_wb MutPtr[Int]) Int {
+    var plen UInt32 = 16u32
+    unsafe {
+        taut_sched_enter_blocking()
+        let n = recvfrom(fd as Int32, buf, cap as USize, 0i32, peer_sa, mut_ptr_of(plen)) as Int
+        taut_sched_exit_blocking()
+        if n < 0 && pal_errno() == 11i32 {
+            ptr_write(out_wb, 1)
+        }
+        n
+    }
+}
+
+@target(os = "linux")
+@mem.no_heap
+pub fn pal_net_getaddrinfo(host Ptr[UInt8], hints Ptr[UInt8], out_res MutPtr[Int]) Int {
+    unsafe {
+        taut_sched_enter_blocking()
+        let rc = getaddrinfo(host, 0 as Ptr[UInt8], hints, out_res) as Int
+        taut_sched_exit_blocking()
+        rc
+    }
+}
+
+@target(os = "linux")
+@mem.no_heap
+pub fn pal_net_freeaddrinfo(res Int) {
+    if res != 0 { unsafe { freeaddrinfo(res) } }
+}
+
+@target(os = "linux")
+@mem.no_heap
+pub fn pal_net_inet_ntop(af Int, src Ptr[UInt8], dst MutPtr[UInt8], dst_sz Int) Int {
+    let p = unsafe { inet_ntop(af as Int32, src, dst, dst_sz as UInt32) }
+    if (p as Int) != 0 { 1 } else { 0 }
+}

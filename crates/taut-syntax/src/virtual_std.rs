@@ -43,6 +43,9 @@ fn virtual_std_module(dotted: &str) -> Option<(&'static str, &'static str)> {
         "std.proof" => {
             Some(("std.proof", include_str!("../../../std/proof/proof.taut")))
         }
+        "std.os.vmem" => {
+            Some(("std.os.vmem", include_str!("../../../std/os/vmem/vmem.taut")))
+        }
         _ => None,
     }
 }

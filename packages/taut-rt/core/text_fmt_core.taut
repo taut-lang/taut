@@ -290,26 +290,6 @@ pub fn rt_float_fmt_fixed(bits Int, prec Int) Int {
     rt_float_fmt_fixed_into(mut_ptr_of(scratch) as MutPtr[UInt8], bits, prec)
 }
 
-@ffi.repr(C)
-record FmtScratch128 {
-    w0 Int
-    w1 Int
-    w2 Int
-    w3 Int
-    w4 Int
-    w5 Int
-    w6 Int
-    w7 Int
-    w8 Int
-    w9 Int
-    w10 Int
-    w11 Int
-    w12 Int
-    w13 Int
-    w14 Int
-    w15 Int
-}
-
 const F64_QNAN_BITS Int = 9221120237041090560
 const F32_QNAN_BITS Int = 2143289344
 
@@ -320,75 +300,42 @@ pure fn rt_is_ascii_ws(ch UInt8) Bool {
 }
 
 @mem.no_heap
-fn rt_parse_float_into(tmp MutPtr[UInt8], s Int) Int {
+@ffi.export("taut_parse_float")
+pub fn rt_parse_float(s Int) Int {
     if s == 0 { return F64_QNAN_BITS }
     let n = unsafe { ptr_read((s + OFF_LEN) as Ptr[Int]) }
     if n <= 0 { return F64_QNAN_BITS }
-    let heap = n >= 128
-    let buf = if heap {
-        unsafe { malloc((n + 1) as USize) }
-    } else {
-        tmp
-    }
-    if (buf as Int) == 0 { return F64_QNAN_BITS }
+    // Every `TAG_TEXT` object allocates >= `len + 1` bytes with a guaranteed trailing `\0` at `fields[len]`.
+    let base = (s + OFF_FIELDS) as Ptr[UInt8]
     unsafe {
-        discard memcpy(buf, (s + OFF_FIELDS) as Ptr[UInt8], n as USize)
-        ptr_write(ptr_add(buf, n), 0u8)
         var end_addr Int = 0
-        let v = strtod(buf as Ptr[UInt8], mut_ptr_of(end_addr))
+        let v = strtod(base, mut_ptr_of(end_addr))
         var ep = end_addr
         while ep != 0 && rt_is_ascii_ws(ptr_read(ep as Ptr[UInt8])) {
             ep += 1
         }
-        let ok = ep != 0 && ep != (buf as Int) && ptr_read(ep as Ptr[UInt8]) == 0u8
-        if heap { free(buf) }
+        let ok = ep != 0 && ep != (base as Int) && ptr_read(ep as Ptr[UInt8]) == 0u8
         if ok { f64_to_bits(v) } else { F64_QNAN_BITS }
     }
 }
 
-@ffi.export("taut_parse_float")
-pub fn rt_parse_float(s Int) Int {
-    var scratch = FmtScratch128 {
-        w0 = 0, w1 = 0, w2 = 0, w3 = 0, w4 = 0, w5 = 0, w6 = 0, w7 = 0,
-        w8 = 0, w9 = 0, w10 = 0, w11 = 0, w12 = 0, w13 = 0, w14 = 0, w15 = 0,
-    }
-    rt_parse_float_into(mut_ptr_of(scratch) as MutPtr[UInt8], s)
-}
-
 @mem.no_heap
-fn rt_parse_f32_into(tmp MutPtr[UInt8], s Int) Int {
+@ffi.export("taut_parse_f32")
+pub fn rt_parse_f32(s Int) Int {
     if s == 0 { return F32_QNAN_BITS }
     let n = unsafe { ptr_read((s + OFF_LEN) as Ptr[Int]) }
     if n <= 0 { return F32_QNAN_BITS }
-    let heap = n >= 128
-    let buf = if heap {
-        unsafe { malloc((n + 1) as USize) }
-    } else {
-        tmp
-    }
-    if (buf as Int) == 0 { return F32_QNAN_BITS }
+    let base = (s + OFF_FIELDS) as Ptr[UInt8]
     unsafe {
-        discard memcpy(buf, (s + OFF_FIELDS) as Ptr[UInt8], n as USize)
-        ptr_write(ptr_add(buf, n), 0u8)
         var end_addr Int = 0
-        let v = strtof(buf as Ptr[UInt8], mut_ptr_of(end_addr))
+        let v = strtof(base, mut_ptr_of(end_addr))
         var ep = end_addr
         while ep != 0 && rt_is_ascii_ws(ptr_read(ep as Ptr[UInt8])) {
             ep += 1
         }
-        let ok = ep != 0 && ep != (buf as Int) && ptr_read(ep as Ptr[UInt8]) == 0u8
-        if heap { free(buf) }
+        let ok = ep != 0 && ep != (base as Int) && ptr_read(ep as Ptr[UInt8]) == 0u8
         if ok { (f32_to_bits(v) as UInt32) as Int } else { F32_QNAN_BITS }
     }
-}
-
-@ffi.export("taut_parse_f32")
-pub fn rt_parse_f32(s Int) Int {
-    var scratch = FmtScratch128 {
-        w0 = 0, w1 = 0, w2 = 0, w3 = 0, w4 = 0, w5 = 0, w6 = 0, w7 = 0,
-        w8 = 0, w9 = 0, w10 = 0, w11 = 0, w12 = 0, w13 = 0, w14 = 0, w15 = 0,
-    }
-    rt_parse_f32_into(mut_ptr_of(scratch) as MutPtr[UInt8], s)
 }
 
 // --- Zero-Libc Pure-Taut IEEE-754 Decimal Formatters (`%.15g` / `%.7g`, D-44 Phase 7) ---
@@ -435,8 +382,12 @@ pure fn rt_pow10_exp(k Int) Int {
     else { 1 }
 }
 
+// Writes `%.<prec>g` ASCII representation into `scratch[0..pos]` (96-byte buffer, 0 heap allocs)
+// and returns the exact byte length `pos` (`0 <= pos <= 63`).
 @mem.no_heap
-fn rt_format_double_prec_into(scratch MutPtr[UInt8], bits Int, prec Int) Int {
+fn rt_fmt_double_prec_buf(scratch MutPtr[UInt8], bits Int, prec Int) Int
+    ensures 0 <= result && result <= 63
+{
     // Scratch layout (96 bytes): out=[0..64), digs=[64..88)
     let exp_bits = bits & F64_EXP_MASK
     let frac_bits = bits & F64_FRAC_MASK
@@ -446,24 +397,24 @@ fn rt_format_double_prec_into(scratch MutPtr[UInt8], bits Int, prec Int) Int {
             rt_wr_u8(base + 0, 110u8) // 'n'
             rt_wr_u8(base + 1, 97u8)  // 'a'
             rt_wr_u8(base + 2, 110u8) // 'n'
-            return rt_text_new(base, 3)
+            return 3
         }
         if (bits & F64_SIGN_BIT) != 0 {
             rt_wr_u8(base + 0, 45u8)  // '-'
             rt_wr_u8(base + 1, 105u8) // 'i'
             rt_wr_u8(base + 2, 110u8) // 'n'
             rt_wr_u8(base + 3, 102u8) // 'f'
-            return rt_text_new(base, 4)
+            return 4
         }
         rt_wr_u8(base + 0, 105u8) // 'i'
         rt_wr_u8(base + 1, 110u8) // 'n'
         rt_wr_u8(base + 2, 102u8) // 'f'
-        return rt_text_new(base, 3)
+        return 3
     }
     var d = Float.from_bits(bits)
     if d == 0.0 {
         rt_wr_u8(base + 0, 48u8) // '0'
-        return rt_text_new(base, 1)
+        return 1
     }
     var pos = 0
     if d < 0.0 {
@@ -602,7 +553,13 @@ fn rt_format_double_prec_into(scratch MutPtr[UInt8], bits Int, prec Int) Int {
         rt_wr_u8(base + pos, (48 + (ae % 10)) as UInt8)
         pos += 1
     }
-    rt_text_new(base, pos)
+    rt_fmt_len_clamp(pos)
+}
+
+@mem.no_heap
+fn rt_format_double_prec_into(scratch MutPtr[UInt8], bits Int, prec Int) Int {
+    let n = rt_fmt_double_prec_buf(scratch, bits, prec)
+    rt_text_new(scratch as Int, n)
 }
 
 @ffi.export("taut_float_to_text")

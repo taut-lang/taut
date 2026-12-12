@@ -1,0 +1,114 @@
+// Pure-Taut Cross-Thread Width-Parameterized Atomic Memory Operations (Phase 10).
+// Replaces ~170 active C11 lines in `taut_sync.c` (`taut_atomic_mem_{load,store,rmw,cas}`):
+//   - 64-bit (`width == 8` / default): 100% native LLVM `seq_cst` atomic instructions directly in Taut.
+//   - Subword (`width == 1 | 2 | 4`): pure-Taut RMW & mask state machine backed by 3 minimal
+//     exact-width leaf hooks (`taut_os_atomic_sub_{load,store,cas}_abi`) so ASan/TSan/MSVC stay
+//     100% exact-width and race-free even on 1/2/4-byte allocations.
+
+import std.ffi
+import std.mem
+
+@mem.no_heap
+pub pure fn sync_atomic_width_norm(width Int) Int
+    ensures result == 1 || result == 2 || result == 4 || result == 8
+{
+    if width == 1 || width == 2 || width == 4 { width } else { 8 }
+}
+
+@mem.no_heap
+pub pure fn sync_atomic_width_mask(width Int) Int {
+    if width == 1 {
+        255
+    } else if width == 2 {
+        65535
+    } else if width == 4 {
+        4294967295
+    } else {
+        -1
+    }
+}
+
+@mem.no_heap
+pub pure fn sync_atomic_rmw_apply(cur Int, op Int, rhs Int) Int {
+    match op {
+        0 => cur.wrapping_add(rhs),
+        1 => cur.wrapping_sub(rhs),
+        2 => cur & rhs,
+        3 => cur | rhs,
+        4 => cur ^ rhs,
+        _ => rhs,
+    }
+}
+
+@mem.no_heap
+@ffi.export("taut_atomic_mem_load")
+pub fn rt_atomic_mem_load(addr_raw Int, width Int) Int {
+    if addr_raw == 0 { return 0 }
+    let w = sync_atomic_width_norm(width)
+    if w == 8 {
+        unsafe { atomic_load_raw(addr_raw as MutPtr[Int], 4) }
+    } else {
+        unsafe { taut_os_atomic_sub_load_abi(addr_raw, w) }
+    }
+}
+
+@mem.no_heap
+@ffi.export("taut_atomic_mem_store")
+pub fn rt_atomic_mem_store(addr_raw Int, width Int, val Int) Int {
+    if addr_raw == 0 { return 0 }
+    let w = sync_atomic_width_norm(width)
+    if w == 8 {
+        unsafe { atomic_store_raw(addr_raw as MutPtr[Int], val, 4) }
+    } else {
+        unsafe { taut_os_atomic_sub_store_abi(addr_raw, w, val) }
+    }
+    0
+}
+
+@mem.no_heap
+@ffi.export("taut_atomic_mem_rmw")
+pub fn rt_atomic_mem_rmw(addr_raw Int, width Int, op Int, rhs Int) Int {
+    if addr_raw == 0 { return 0 }
+    let w = sync_atomic_width_norm(width)
+    if w == 8 {
+        let p = addr_raw as MutPtr[Int]
+        if op == 0 {
+            return unsafe { atomic_fetch_add_raw(p, rhs, 4) }
+        }
+        if op == 1 {
+            return unsafe { atomic_fetch_sub_raw(p, rhs, 4) }
+        }
+        if op != 2 && op != 3 && op != 4 {
+            return unsafe { atomic_xchg_raw(p, rhs, 4) }
+        }
+        var cur = unsafe { atomic_load_raw(p, 4) }
+        while true {
+            let next = sync_atomic_rmw_apply(cur, op, rhs)
+            let prev = unsafe { atomic_cas_val_raw(p, cur, next, 4, 4) }
+            if prev == cur { return cur }
+            cur = prev
+        }
+        return cur
+    }
+    let mask = sync_atomic_width_mask(w)
+    var cur = unsafe { taut_os_atomic_sub_load_abi(addr_raw, w) }
+    while true {
+        let next = sync_atomic_rmw_apply(cur, op, rhs) & mask
+        let prev = unsafe { taut_os_atomic_sub_cas_abi(addr_raw, w, cur, next) }
+        if prev == cur { return cur }
+        cur = prev
+    }
+    cur
+}
+
+@mem.no_heap
+@ffi.export("taut_atomic_mem_cas")
+pub fn rt_atomic_mem_cas(addr_raw Int, width Int, expected Int, desired Int) Int {
+    if addr_raw == 0 { return 0 }
+    let w = sync_atomic_width_norm(width)
+    if w == 8 {
+        unsafe { atomic_cas_val_raw(addr_raw as MutPtr[Int], expected, desired, 4, 4) }
+    } else {
+        unsafe { taut_os_atomic_sub_cas_abi(addr_raw, w, expected, desired) }
+    }
+}

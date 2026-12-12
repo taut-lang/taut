@@ -199,7 +199,17 @@ pub(crate) fn emit_call_or_method(ctx: &mut CallEmitCtx<'_>, inst: &MirInst) -> 
                             };
                             let a0 = coerce_reg(&mut body_out, &mut next_tmp, &mut used_bcast, reg_name(args[0]), emitted_tys.get(&args[0]).copied().unwrap_or(KirScalar::I64), KirScalar::I64);
                             let a1 = coerce_reg(&mut body_out, &mut next_tmp, &mut used_bcast, reg_name(args[1]), emitted_tys.get(&args[1]).copied().unwrap_or(KirScalar::I64), KirScalar::I64);
-                            let _ = writeln!(body_out, "    {} = {}.wrap.i64 {}, {}", reg_name(*dst), op, a0, a1);
+                            let narrow = f.val_types.get(dst).and_then(|t| t.int_spec()).or_else(|| f.val_int_widths.get(dst).copied());
+                            if let Some((bits @ (8 | 16 | 32), signed)) = narrow {
+                                let raw = next_tmp("wrn");
+                                let tr = next_tmp("tr");
+                                let ext = if signed { "sext" } else { "zext" };
+                                let _ = writeln!(body_out, "    {} = {}.wrap.i64 {}, {}", raw, op, a0, a1);
+                                let _ = writeln!(body_out, "    {} = trunc.i{} {}", tr, bits, raw);
+                                let _ = writeln!(body_out, "    {} = {}.i64 {}", reg_name(*dst), ext, tr);
+                            } else {
+                                let _ = writeln!(body_out, "    {} = {}.wrap.i64 {}, {}", reg_name(*dst), op, a0, a1);
+                            }
                             emitted_tys.insert(*dst, KirScalar::I64);
                         } else if matches!(callee.as_str(), "__mir_to_float" | "int_to_float") && args.len() == 1 {
                             let arg_ty = emitted_tys.get(&args[0]).copied().unwrap_or(KirScalar::I64);

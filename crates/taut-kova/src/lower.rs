@@ -15,16 +15,15 @@ use super::calls::{emit_call_or_method, CallEmitCtx};
 use super::containers::{emit_container_inst, ContainerEmitCtx};
 use super::microkernel::MicrokernelSet;
 use super::drop_ir::{RecordDropGraph, build_kova_perceus_plan, emit_drop_managed_slot};
+use super::lower_aggr::{AggregateEmitCtx, emit_aggregate_inst};
 use super::lower_ops::{emit_scalar_or_mem_inst, ScalarOpCtx};
 use super::reclaim::*;
 use super::ssa_opt::*;
 pub use super::types::{KirEmitOptions, KirModuleOutput};
 use super::types::*;
 use super::validate::{
-    compute_fresh_record_return_fns, compute_unique_local_records, emit_drop_exclusive_rec_cows,
-    emit_ensure_unique_record, emit_mark_list_records_shared_if_needed, emit_mark_record_shared,
-    emit_mark_record_slot_owned, emit_mark_record_slot_owned_field, emit_promote_record_slot_to_local,
-    is_non_escaping_readonly_sig, record_cow_mask_from_meta, validate_fn_kir_soundness,
+    compute_fresh_record_return_fns, compute_unique_local_records, emit_mark_record_shared,
+    is_non_escaping_readonly_sig, validate_fn_kir_soundness,
 };
 
 pub fn emit_kir_from_mir(
@@ -189,6 +188,7 @@ pub fn emit_kir_from_mir(
             .map(|f| infer_func_types(f, &sigs, &layouts, opts.meta.as_ref()))
             .collect();
     }
+    compute_params_non_escaping_ro(&funcs, &inferred_funcs, &mut sigs);
     let fresh_record_return_fns = compute_fresh_record_return_fns(
         &funcs,
         &inferred_funcs,
@@ -295,7 +295,6 @@ pub fn emit_kir_from_mir(
         opts.meta.as_ref(),
         uses_taut_rt,
     );
-    compute_params_non_escaping_ro(&funcs, &inferred_funcs, &mut sigs);
     let fresh_enum_return_fns = compute_fresh_enum_return_fns(&funcs, &sigs, &dead_return_fns);
     let inline_int_ord_cmp = funcs.iter().any(|f| is_standard_int_ord_cmp(f));
 
@@ -1482,411 +1481,48 @@ pub fn emit_kir_from_mir(
                             local_cmp_origin.remove(name);
                         }
                     }
-                    MirInst::AllocTuple { dst, elems } => {
-                        let from_slot = agg_slots.contains_key(dst);
-                        let sname = if let Some(slot) = agg_slots.get(dst) {
-                            slot.clone()
-                        } else {
-                            extern_decls.insert(
-                                "kova_taut_alloc_words".to_string(),
-                                "extern fn @kova_taut_alloc_words(i64) -> (ptr<as0>) cc(c)".to_string(),
-                            );
-                            let nw = next_tmp("nw");
-                            let base = next_tmp("hagg");
-                            let _ = writeln!(body_out, "    {} = const.i64 {}", nw, elems.len().max(1));
-                            let _ = writeln!(body_out, "    {} = call.ptr<as0> @kova_taut_alloc_words({})", base, nw);
-                            base
+                    MirInst::AllocTuple { .. }
+                    | MirInst::TupleLoad { .. }
+                    | MirInst::AllocRecord { .. }
+                    | MirInst::FieldLoad { .. }
+                    | MirInst::FieldStore { .. }
+                    | MirInst::AllocEnum { .. }
+                    | MirInst::EnumTagEq { .. }
+                    | MirInst::EnumFieldLoad { .. } => {
+                        let mut actx = AggregateEmitCtx {
+                            f,
+                            bb,
+                            ii,
+                            opts,
+                            uses_taut_rt,
+                            layouts: &mut layouts,
+                            val_tys: &val_tys,
+                            val_ty_names: &val_ty_names,
+                            emitted_tys: &mut emitted_tys,
+                            val_local_origin: &val_local_origin,
+                            val_live_local_copy: &val_live_local_copy,
+                            mvs_cow: &mvs_cow,
+                            agg_slots: &agg_slots,
+                            local_alloc_recs: &local_alloc_recs,
+                            unique_local_records: &unique_local_records,
+                            immutable_record_locals: &immutable_record_locals,
+                            tracked_borrow_locals: &tracked_borrow_locals,
+                            unboxed_scalar_records: &unboxed_scalar_records,
+                            flat_pod_enabled: &flat_pod_enabled,
+                            inline_pod_plan: &inline_pod_plan,
+                            borrowed_flat_loads: &borrowed_flat_loads,
+                            dead_return_enum_allocs: &dead_return_enum_allocs,
+                            field_store_reclaim_sites: &field_store_reclaim_sites,
+                            freeable_enum_plan: &freeable_enum_plan,
+                            enum_tag_blob_cache: &mut enum_tag_blob_cache,
+                            data_blobs: &mut data_blobs,
+                            extern_decls: &mut extern_decls,
+                            body_out: &mut body_out,
+                            next_tmp: &mut next_tmp,
+                            split_counter: &mut split_counter,
+                            used_bcast: &mut used_bcast,
                         };
-                        for (ei, ev) in elems.iter().enumerate() {
-                            let off = next_tmp("toff");
-                            let ptr = next_tmp("tptr");
-                            let ety = val_tys.get(ev).copied().unwrap_or(KirScalar::I64);
-                            if uses_taut_rt && ety == KirScalar::Ptr {
-                                let etn = val_ty_names.get(ev).map(String::as_str);
-                                if val_live_local_copy.contains(ev) || mvs_cow.val_borrowed_extract.contains(ev) {
-                                    emit_cow_rc_inc(&mut body_out, &mut extern_decls, &reg_name(*ev), etn, &flat_pod_enabled, opts.meta.as_ref());
-                                }
-                                if !borrowed_flat_loads.contains(ev)
-                                    && !inline_pod_plan.inline_alloc_fields.contains_key(ev)
-                                {
-                                    emit_mark_record_shared(&mut body_out, &mut next_tmp, &reg_name(*ev), etn, &layouts, &unboxed_scalar_records, uses_taut_rt);
-                                }
-                            }
-                            let _ = writeln!(body_out, "    {} = const.i64 {}", off, ei * 8);
-                            let _ = writeln!(
-                                body_out,
-                                "    {} = ptr_add.ptr<as0> {}, {}",
-                                ptr, sname, off
-                            );
-                            let _ = writeln!(
-                                body_out,
-                                "    store {}, {}, align {}",
-                                ptr,
-                                reg_name(*ev),
-                                ety.align()
-                            );
-                        }
-                        if !from_slot {
-                            let _ = writeln!(body_out, "    {} = freeze.ptr<as0> {}", reg_name(*dst), sname);
-                        }
-                        emitted_tys.insert(*dst, KirScalar::Ptr);
-                    }
-                    MirInst::TupleLoad { dst, target, index, .. } => {
-                        let dty = val_tys.get(dst).copied().unwrap_or(KirScalar::I64);
-                        let treg = coerce_reg(
-                            &mut body_out,
-                            &mut next_tmp,
-                            &mut used_bcast,
-                            reg_name(*target),
-                            emitted_tys.get(target).copied().unwrap_or(KirScalar::Ptr),
-                            KirScalar::Ptr,
-                        );
-                        let off = next_tmp("toff");
-                        let ptr = next_tmp("tptr");
-                        let _ = writeln!(body_out, "    {} = const.i64 {}", off, index * 8);
-                        let _ = writeln!(body_out, "    {} = ptr_add.ptr<as0> {}, {}", ptr, treg, off);
-                        let _ = writeln!(
-                            body_out,
-                            "    {} = load.{} {}, align {}",
-                            reg_name(*dst),
-                            dty.kir_name(),
-                            ptr,
-                            dty.align()
-                        );
-                        emitted_tys.insert(*dst, dty);
-                    }
-                    MirInst::AllocRecord { dst, record, fields, .. } => {
-                        if is_unboxed_scalar_rec(record, &unboxed_scalar_records) {
-                            let fv = fields[0].1;
-                            let fty = emitted_tys.get(&fv).copied().unwrap_or(KirScalar::I64);
-                            let co = coerce_reg(&mut body_out, &mut next_tmp, &mut used_bcast, reg_name(fv), fty, KirScalar::I64);
-                            let _ = writeln!(body_out, "    {} = freeze.i64 {}", reg_name(*dst), co);
-                            emitted_tys.insert(*dst, KirScalar::I64);
-                        } else if inline_pod_plan.inline_alloc_fields.contains_key(dst) {
-                            // Zero-slot inline flat-POD record: fields stay in registers until
-                            // directly written by `push` or uniquely owned `StoreIndex`!
-                            emitted_tys.insert(*dst, KirScalar::Ptr);
-                        } else {
-                        let from_slot = agg_slots.contains_key(dst);
-                        let sname = if let Some(slot) = agg_slots.get(dst) {
-                            if uses_taut_rt {
-                                // Reset pre-header uniqueness flag on slot reuse (5 = unique | stack_slot).
-                                let rm8 = next_tmp("rm8");
-                                let rhp = next_tmp("rhp");
-                                let rc1 = next_tmp("rc1");
-                                let _ = writeln!(body_out, "    {} = const.i64 -8", rm8);
-                                let _ = writeln!(body_out, "    {} = ptr_add.ptr<as0> {}, {}", rhp, slot, rm8);
-                                let _ = writeln!(body_out, "    {} = const.i64 5", rc1);
-                                let _ = writeln!(body_out, "    store {}, {}, align 8", rhp, rc1);
-                            }
-                            slot.clone()
-                        } else {
-                            extern_decls.insert(
-                                "kova_taut_alloc_words".to_string(),
-                                "extern fn @kova_taut_alloc_words(i64) -> (ptr<as0>) cc(c)".to_string(),
-                            );
-                            let nwords = layouts.record_word_count(record, fields);
-                            let nw = next_tmp("nw");
-                            let base = next_tmp("hagg");
-                            let _ = writeln!(body_out, "    {} = const.i64 {}", nw, nwords);
-                            let _ = writeln!(body_out, "    {} = call.ptr<as0> @kova_taut_alloc_words({})", base, nw);
-                            base
-                        };
-                        for (fname, fv) in fields {
-                            let slot = layouts.field_slot_for(Some(record), fname);
-                            let off = next_tmp("foff");
-                            let ptr = next_tmp("fptr");
-                            let fty = val_tys.get(fv).copied().unwrap_or(KirScalar::I64);
-                            if uses_taut_rt && fty == KirScalar::Ptr {
-                                let ftn = val_ty_names.get(fv).map(String::as_str);
-                                let is_aliased = val_live_local_copy.contains(fv) || mvs_cow.val_borrowed_extract.contains(fv);
-                                if is_aliased {
-                                    emit_cow_rc_inc(&mut body_out, &mut extern_decls, &reg_name(*fv), ftn, &flat_pod_enabled, opts.meta.as_ref());
-                                }
-                                if !borrowed_flat_loads.contains(fv)
-                                    && !inline_pod_plan.inline_alloc_fields.contains_key(fv)
-                                {
-                                    if is_aliased {
-                                        emit_mark_record_shared(&mut body_out, &mut next_tmp, &reg_name(*fv), ftn, &layouts, &unboxed_scalar_records, uses_taut_rt);
-                                    } else {
-                                        emit_mark_record_slot_owned(&mut body_out, &mut extern_decls, &mut next_tmp, &reg_name(*fv), ftn, &layouts, &unboxed_scalar_records, &flat_pod_enabled, opts.meta.as_ref(), uses_taut_rt);
-                                    }
-                                }
-                            }
-                            let _ = writeln!(body_out, "    {} = const.i64 {}", off, slot * 8);
-                            let _ = writeln!(
-                                body_out,
-                                "    {} = ptr_add.ptr<as0> {}, {}",
-                                ptr, sname, off
-                            );
-                            let _ = writeln!(
-                                body_out,
-                                "    store {}, {}, align {}",
-                                ptr,
-                                reg_name(*fv),
-                                fty.align()
-                            );
-                        }
-                        if !from_slot {
-                            let _ = writeln!(body_out, "    {} = freeze.ptr<as0> {}", reg_name(*dst), sname);
-                        }
-                        emitted_tys.insert(*dst, KirScalar::Ptr);
-                        }
-                    }
-                    MirInst::FieldLoad { dst, target, field, .. } => {
-                        if inline_pod_plan.dead_field_loads.contains(dst) {
-                            emitted_tys.insert(*dst, val_tys.get(dst).copied().unwrap_or(KirScalar::I64));
-                        } else {
-                        let rec_tn = val_ty_names.get(target).map(|s| s.as_str());
-                        if rec_tn.is_some_and(|tn| is_unboxed_scalar_rec(tn, &unboxed_scalar_records)) {
-                            let treg = coerce_reg(&mut body_out, &mut next_tmp, &mut used_bcast, reg_name(*target), emitted_tys.get(target).copied().unwrap_or(KirScalar::I64), KirScalar::I64);
-                            let _ = writeln!(body_out, "    {} = freeze.i64 {}", reg_name(*dst), treg);
-                            emitted_tys.insert(*dst, KirScalar::I64);
-                        } else {
-                        let slot = layouts.field_slot_checked(&f.name, rec_tn, field)?;
-                        let dty = val_tys.get(dst).copied().unwrap_or(KirScalar::I64);
-                        let treg = coerce_reg(
-                            &mut body_out,
-                            &mut next_tmp,
-                            &mut used_bcast,
-                            reg_name(*target),
-                            emitted_tys.get(target).copied().unwrap_or(KirScalar::Ptr),
-                            KirScalar::Ptr,
-                        );
-                        let is_inv_field = val_local_origin
-                            .get(target)
-                            .is_some_and(|ln| immutable_record_locals.contains(ln));
-                        let off = next_tmp("foff");
-                        let ptr = next_tmp("fptr");
-                        let _ = writeln!(body_out, "    {} = const.i64 {}", off, slot * 8);
-                        let _ = writeln!(body_out, "    {} = ptr_add.ptr<as0> {}, {}", ptr, treg, off);
-                        let _ = writeln!(
-                            body_out,
-                            "    {} = load{}.{} {}, align {}",
-                            reg_name(*dst),
-                            if is_inv_field { ".invariant" } else { "" },
-                            dty.kir_name(),
-                            ptr,
-                            dty.align()
-                        );
-                        emitted_tys.insert(*dst, dty);
-                        }
-                        }
-                    }
-                    MirInst::FieldStore { dst, target, field, val } => {
-                        let rec_tn = val_ty_names.get(target).map(|s| s.as_str());
-                        if rec_tn.is_some_and(|tn| is_unboxed_scalar_rec(tn, &unboxed_scalar_records)) {
-                            let vty = emitted_tys.get(val).copied().unwrap_or(KirScalar::I64);
-                            let co = coerce_reg(&mut body_out, &mut next_tmp, &mut used_bcast, reg_name(*val), vty, KirScalar::I64);
-                            let _ = writeln!(body_out, "    {} = freeze.i64 {}", reg_name(*dst), co);
-                            emitted_tys.insert(*dst, KirScalar::I64);
-                        } else {
-                        let slot = layouts.field_slot_checked(&f.name, rec_tn, field)?;
-                        let vty = emitted_tys.get(val).copied().unwrap_or(KirScalar::I64);
-                        let treg = coerce_reg(
-                            &mut body_out,
-                            &mut next_tmp,
-                            &mut used_bcast,
-                            reg_name(*target),
-                            emitted_tys.get(target).copied().unwrap_or(KirScalar::Ptr),
-                            KirScalar::Ptr,
-                        );
-                        let orig_treg = treg.clone();
-                        let is_unique_in_place = local_alloc_recs.contains(target)
-                            || val_local_origin
-                                .get(target)
-                                .is_some_and(|ln| unique_local_records.contains(ln));
-                        let base_reg = if is_unique_in_place {
-                            treg
-                        } else {
-                            let (nwords, field_tys) = layouts
-                                .record_layout_for_clone(rec_tn, Some(field))
-                                .ok_or_else(|| {
-                                    format!(
-                                        "Kova backend: cannot determine exact record layout for MVS FieldStore `.{}` in `{}` (inferred receiver `{:?}`)",
-                                        field, f.name, rec_tn
-                                    )
-                                })?;
-                            let rel_tb = !val_live_local_copy.contains(target)
-                                && val_local_origin
-                                    .get(target)
-                                    .is_some_and(|ln| tracked_borrow_locals.contains(ln));
-                            emit_ensure_unique_record(
-                                &mut body_out,
-                                &mut extern_decls,
-                                &mut next_tmp,
-                                &mut split_counter,
-                                bb.id.0,
-                                &treg,
-                                nwords,
-                                &field_tys,
-                                Some(slot),
-                                None,
-                                rel_tb,
-                                &layouts,
-                                &unboxed_scalar_records,
-                                &flat_pod_enabled,
-                                opts.meta.as_ref(),
-                                uses_taut_rt,
-                            )
-                        };
-                        let off = next_tmp("foff");
-                        let ptr = next_tmp("fptr");
-                        let _ = writeln!(body_out, "    {} = const.i64 {}", off, slot * 8);
-                        let _ = writeln!(body_out, "    {} = ptr_add.ptr<as0> {}, {}", ptr, base_reg, off);
-                        if uses_taut_rt && vty == KirScalar::Ptr {
-                            let vtn = val_ty_names.get(val).map(String::as_str);
-                            let is_rmw = val_local_origin.get(val).is_some_and(|s| s.starts_with("__mir_rmw_"));
-                            let is_aliased = !is_rmw && (val_live_local_copy.contains(val) || mvs_cow.val_borrowed_extract.contains(val));
-                            if is_aliased {
-                                emit_cow_rc_inc(&mut body_out, &mut extern_decls, &reg_name(*val), vtn, &flat_pod_enabled, opts.meta.as_ref());
-                            }
-                            if !borrowed_flat_loads.contains(val)
-                                && !inline_pod_plan.inline_alloc_fields.contains_key(val)
-                            {
-                                if is_aliased || is_rmw {
-                                    emit_mark_record_shared(&mut body_out, &mut next_tmp, &reg_name(*val), vtn, &layouts, &unboxed_scalar_records, uses_taut_rt);
-                                } else {
-                                    emit_mark_record_slot_owned_field(&mut body_out, &mut extern_decls, &mut next_tmp, &orig_treg, &base_reg, &ptr, &reg_name(*val), vtn, &layouts, &unboxed_scalar_records, &flat_pod_enabled, opts.meta.as_ref(), uses_taut_rt);
-                                }
-                            }
-                        }
-                        if uses_taut_rt && field_store_reclaim_sites.contains(dst) {
-                            extern_decls.insert(
-                                "kova_taut_rc_dec_if_rec_unique".to_string(),
-                                "extern fn @kova_taut_rc_dec_if_rec_unique(ptr<as0>, ptr<as0>, ptr<as0>) -> () cc(c)".to_string(),
-                            );
-                            let oldf = next_tmp("oldf");
-                            let _ = writeln!(body_out, "    {} = load.ptr<as0> {}, align 8", oldf, ptr);
-                            let _ = writeln!(body_out, "    call.void @kova_taut_rc_dec_if_rec_unique({}, {}, {})", orig_treg, oldf, reg_name(*val));
-                        } else if uses_taut_rt
-                            && vty == KirScalar::Ptr
-                            && mvs_cow.safe_cow_overwrite_sites.contains(&(bb.id, ii))
-                        {
-                            let field_tn = layouts
-                                .field_type_name(rec_tn, field)
-                                .or_else(|| val_ty_names.get(val).cloned());
-                            if let Some(mask) = record_cow_mask_from_meta(
-                                field_tn.as_deref(),
-                                &flat_pod_enabled,
-                                opts.meta.as_ref(),
-                            ) {
-                                emit_drop_exclusive_rec_cows(
-                                    &mut body_out,
-                                    &mut extern_decls,
-                                    &mut next_tmp,
-                                    Some(&orig_treg),
-                                    &ptr,
-                                    &reg_name(*val),
-                                    mask,
-                                );
-                            }
-                        }
-                        let _ = writeln!(
-                            body_out,
-                            "    store {}, {}, align {}",
-                            ptr,
-                            reg_name(*val),
-                            vty.align()
-                        );
-                        let _ = writeln!(
-                            body_out,
-                            "    {} = freeze.ptr<as0> {}",
-                            reg_name(*dst),
-                            base_reg
-                        );
-                        emitted_tys.insert(*dst, KirScalar::Ptr);
-                        }
-                    }
-                    MirInst::AllocEnum { dst, variant, fields, .. } => {
-                        let tag = layouts.tag_for(variant);
-                        if uses_taut_rt && (fields.is_empty() || dead_return_enum_allocs.contains(dst)) {
-                            let use_tag = if dead_return_enum_allocs.contains(dst) { 0 } else { tag };
-                            // Zero-allocation immutable static `.rodata` singleton with an 8-byte
-                            // zero pre-header (`ptr[-8] == 0`) so `kova_taut_free_words` / flat-shell
-                            // drops safely ignore fieldless singletons on any path!
-                            let sym = if let Some(existing) = enum_tag_blob_cache.get(&use_tag) {
-                                existing.clone()
-                            } else {
-                                let name = format!("__kova_enum_tag_{}", use_tag);
-                                let mut blob = Vec::with_capacity(16);
-                                blob.extend_from_slice(&0i64.to_le_bytes());
-                                blob.extend_from_slice(&use_tag.to_le_bytes());
-                                data_blobs.push((name.clone(), blob));
-                                enum_tag_blob_cache.insert(use_tag, name.clone());
-                                name
-                            };
-                            let raw_s = next_tmp("etraw");
-                            let c8 = next_tmp("et8");
-                            let _ = writeln!(body_out, "    {} = sym_addr.ptr<as0> @{}", raw_s, sym);
-                            let _ = writeln!(body_out, "    {} = const.i64 8", c8);
-                            let _ = writeln!(
-                                body_out,
-                                "    {} = ptr_add.ptr<as0> {}, {}",
-                                reg_name(*dst),
-                                raw_s,
-                                c8
-                            );
-                            emitted_tys.insert(*dst, KirScalar::Ptr);
-                        } else {
-                            let from_slot = agg_slots.contains_key(dst);
-                            let sname = if let Some(slot) = agg_slots.get(dst) {
-                                slot.clone()
-                            } else {
-                                extern_decls.insert(
-                                    "kova_taut_alloc_words".to_string(),
-                                    "extern fn @kova_taut_alloc_words(i64) -> (ptr<as0>) cc(c)".to_string(),
-                                );
-                                let nw = next_tmp("nw");
-                                let base = next_tmp("hagg");
-                                let _ = writeln!(body_out, "    {} = const.i64 {}", nw, fields.len() + 1);
-                                let _ = writeln!(body_out, "    {} = call.ptr<as0> @kova_taut_alloc_words({})", base, nw);
-                                base
-                            };
-                            let tag_reg = next_tmp("etag");
-                            let _ = writeln!(body_out, "    {} = const.i64 {}", tag_reg, tag);
-                            let _ = writeln!(body_out, "    store {}, {}, align 8", sname, tag_reg);
-                            for (ei, ev) in fields.iter().enumerate() {
-                                let off = next_tmp("eoff");
-                                let ptr = next_tmp("eptr");
-                                let ety = val_tys.get(ev).copied().unwrap_or(KirScalar::I64);
-                                if uses_taut_rt && ety == KirScalar::Ptr {
-                                    let etn = val_ty_names.get(ev).map(String::as_str);
-                                    let is_aliased = val_live_local_copy.contains(ev) || mvs_cow.val_borrowed_extract.contains(ev);
-                                    if is_aliased {
-                                        emit_cow_rc_inc(&mut body_out, &mut extern_decls, &reg_name(*ev), etn, &flat_pod_enabled, opts.meta.as_ref());
-                                    } else {
-                                        emit_mark_list_records_shared_if_needed(&mut body_out, &mut extern_decls, &reg_name(*ev), etn, &flat_pod_enabled, opts.meta.as_ref());
-                                    }
-                                    if !borrowed_flat_loads.contains(ev)
-                                        && !inline_pod_plan.inline_alloc_fields.contains_key(ev)
-                                    {
-                                        if is_aliased {
-                                            emit_mark_record_shared(&mut body_out, &mut next_tmp, &reg_name(*ev), etn, &layouts, &unboxed_scalar_records, uses_taut_rt);
-                                        } else {
-                                            emit_mark_record_slot_owned(&mut body_out, &mut extern_decls, &mut next_tmp, &reg_name(*ev), etn, &layouts, &unboxed_scalar_records, &flat_pod_enabled, opts.meta.as_ref(), uses_taut_rt);
-                                        }
-                                    }
-                                }
-                                let _ = writeln!(body_out, "    {} = const.i64 {}", off, (ei + 1) * 8);
-                                let _ = writeln!(
-                                    body_out,
-                                    "    {} = ptr_add.ptr<as0> {}, {}",
-                                    ptr, sname, off
-                                );
-                                let _ = writeln!(
-                                    body_out,
-                                    "    store {}, {}, align {}",
-                                    ptr,
-                                    reg_name(*ev),
-                                    ety.align()
-                                );
-                            }
-                            if !from_slot {
-                                let _ = writeln!(body_out, "    {} = freeze.ptr<as0> {}", reg_name(*dst), sname);
-                            }
-                            emitted_tys.insert(*dst, KirScalar::Ptr);
-                        }
+                        emit_aggregate_inst(&mut actx, inst)?;
                     }
                     MirInst::AllocList { .. }
                     | MirInst::LoadIndex { .. }
@@ -1925,93 +1561,6 @@ pub fn emit_kir_from_mir(
                             used_bcast: &mut used_bcast,
                         };
                         emit_container_inst(&mut cctx, inst)?;
-                    }
-                    MirInst::EnumTagEq { dst, target, variant } => {
-                        let tag = layouts.tag_for(variant);
-                        let treg = coerce_reg(
-                            &mut body_out,
-                            &mut next_tmp,
-                            &mut used_bcast,
-                            reg_name(*target),
-                            emitted_tys.get(target).copied().unwrap_or(KirScalar::Ptr),
-                            KirScalar::Ptr,
-                        );
-                        let loaded = next_tmp("ltag");
-                        let want = next_tmp("wtag");
-                        let inv_flag = if agg_slots.contains_key(target) { "" } else { ".invariant" };
-                        let _ = writeln!(body_out, "    {} = load{}.i64 {}, align 8", loaded, inv_flag, treg);
-                        let _ = writeln!(body_out, "    {} = const.i64 {}", want, tag);
-                        let _ = writeln!(
-                            body_out,
-                            "    {} = icmp.eq.i1 {}, {}",
-                            reg_name(*dst),
-                            loaded,
-                            want
-                        );
-                        if uses_taut_rt
-                            && !agg_slots.contains_key(target)
-                            && freeable_enum_plan.after_tag_eq.contains(&(bb.id, ii))
-                        {
-                            extern_decls.insert(
-                                "kova_taut_free_words".to_string(),
-                                "extern fn @kova_taut_free_words(ptr<as0>) -> () cc(c)".to_string(),
-                            );
-                            let _ = writeln!(body_out, "    call.void @kova_taut_free_words({})", treg);
-                        }
-                        emitted_tys.insert(*dst, KirScalar::I1);
-                    }
-                    MirInst::EnumFieldLoad { dst, target, index, .. } => {
-                        let dty = val_tys.get(dst).copied().unwrap_or(KirScalar::I64);
-                        let treg = coerce_reg(
-                            &mut body_out,
-                            &mut next_tmp,
-                            &mut used_bcast,
-                            reg_name(*target),
-                            emitted_tys.get(target).copied().unwrap_or(KirScalar::Ptr),
-                            KirScalar::Ptr,
-                        );
-                        let off = next_tmp("eoff");
-                        let ptr = next_tmp("eptr");
-                        let inv_flag = if agg_slots.contains_key(target) { "" } else { ".invariant" };
-                        let _ = writeln!(body_out, "    {} = const.i64 {}", off, (index + 1) * 8);
-                        let _ = writeln!(body_out, "    {} = ptr_add.ptr<as0> {}, {}", ptr, treg, off);
-                        let _ = writeln!(
-                            body_out,
-                            "    {} = load{}.{} {}, align {}",
-                            reg_name(*dst),
-                            inv_flag,
-                            dty.kir_name(),
-                            ptr,
-                            dty.align()
-                        );
-                        if uses_taut_rt
-                            && dty == KirScalar::Ptr
-                            && mvs_cow.moving_enum_unwraps.contains(dst)
-                        {
-                            let dtn = val_ty_names.get(dst).map(String::as_str);
-                            emit_promote_record_slot_to_local(
-                                &mut body_out,
-                                &mut extern_decls,
-                                &reg_name(*dst),
-                                dtn,
-                                &layouts,
-                                &unboxed_scalar_records,
-                                &flat_pod_enabled,
-                                opts.meta.as_ref(),
-                                uses_taut_rt,
-                            );
-                        }
-                        if uses_taut_rt
-                            && !agg_slots.contains_key(target)
-                            && freeable_enum_plan.after_field_load.contains(&(bb.id, ii))
-                        {
-                            extern_decls.insert(
-                                "kova_taut_free_words".to_string(),
-                                "extern fn @kova_taut_free_words(ptr<as0>) -> () cc(c)".to_string(),
-                            );
-                            let _ = writeln!(body_out, "    call.void @kova_taut_free_words({})", treg);
-                        }
-                        emitted_tys.insert(*dst, dty);
                     }
                     MirInst::UnaryOp { .. }
                     | MirInst::BinOp { .. }

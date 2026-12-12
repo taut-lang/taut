@@ -899,3 +899,329 @@ pub fn main() Int {
 
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn static_no_runtime_zero_symbol_leak_and_shared_export_isolation_llvm_and_kova() {
+    let dir = temp_dir("static_no_rt_zero_leak");
+    let lib_a_src = dir.join("lib_a.taut");
+    let lib_b_src = dir.join("lib_b.taut");
+    fs::write(
+        &lib_a_src,
+        r#"
+import std.ffi
+
+fn internal_calc(bs Bytes) Int {
+    var acc = 0
+    var i = 0
+    while i < len(bs) {
+        acc += bs[i] as Int
+        i += 1
+    }
+    acc
+}
+
+@ffi.export("taut_lib_sum_a")
+pub fn taut_lib_sum_a(a Int64, b Int64) Int64 {
+    assert a >= 0 && a <= 200
+    assert b >= 0 && b <= 200
+    var bs = Bytes.new()
+    bs.push(a as UInt8)
+    bs.push(b as UInt8)
+    bs.push(31u8)
+    internal_calc(bs) as Int64
+}
+
+pub fn main() Int { 0 }
+"#,
+    )
+    .expect("write lib_a.taut");
+    fs::write(
+        &lib_b_src,
+        r#"
+import std.ffi
+
+fn internal_helper_b(x Int) Int { x * 3 }
+
+@ffi.export("taut_lib_sum_b")
+pub fn taut_lib_sum_b(v Int64) Int64 {
+    assert v >= -1000000 && v <= 1000000
+    var ys List[Int] = [v as Int, internal_helper_b(v as Int)]
+    ys.push(10)
+    (ys[0] + ys[1] + ys[2]) as Int64
+}
+
+pub fn main() Int { 0 }
+"#,
+    )
+    .expect("write lib_b.taut");
+
+    let static_ext = if cfg!(target_os = "windows") { "lib" } else { "a" };
+    let assert_no_runtime_archive = |archive: &std::path::Path, backend: &str, export_sym: &str| {
+        assert!(
+            archive.exists() && fs::metadata(archive).unwrap().len() > 0,
+            "{} --lib static --no-runtime produced missing/empty archive",
+            backend
+        );
+        #[cfg(unix)]
+        {
+            let bytes = fs::read(archive).expect("read archive");
+            assert_eq!(
+                &bytes[..8],
+                b"!<arch>\n",
+                "{} archive missing Unix ar header",
+                backend
+            );
+            let ar_t = Command::new("ar")
+                .args(["t", archive.to_str().unwrap()])
+                .output()
+                .expect("run ar t");
+            assert!(ar_t.status.success(), "ar t failed for {}", backend);
+            let members = String::from_utf8_lossy(&ar_t.stdout);
+            for bad_member in [
+                "taut_rt_",
+                "taut_rtpure_",
+                "kova_taut_perceus_bridge",
+                "kova_pure_taut_",
+            ] {
+                assert!(
+                    !members.contains(bad_member),
+                    "{} --lib static --no-runtime leaked runtime member `{}` in archive:\n{}",
+                    backend,
+                    bad_member,
+                    members
+                );
+            }
+
+            let nm_args: &[&str] = if cfg!(target_os = "macos") {
+                &["-gU", archive.to_str().unwrap()]
+            } else {
+                &["-g", "--defined-only", archive.to_str().unwrap()]
+            };
+            let nm_out = Command::new("nm").args(nm_args).output().expect("run nm");
+            assert!(
+                nm_out.status.success(),
+                "nm failed for {}: {}",
+                backend,
+                String::from_utf8_lossy(&nm_out.stderr)
+            );
+            let nm_txt = String::from_utf8_lossy(&nm_out.stdout);
+            assert!(
+                nm_txt.contains(export_sym),
+                "{} --lib static --no-runtime missing exported symbol `{}`:\n{}",
+                backend,
+                export_sym,
+                nm_txt
+            );
+            for line in nm_txt.lines() {
+                let trimmed = line.trim();
+                if trimmed.is_empty() || trimmed.ends_with(':') {
+                    continue;
+                }
+                for forbidden in [
+                    "_taut_rc_",
+                    "taut_rc_",
+                    "_taut_assert_fail",
+                    "taut_assert_fail",
+                    "_taut_rt_",
+                    "taut_rt_",
+                ] {
+                    assert!(
+                        !trimmed.contains(forbidden),
+                        "{} --lib static --no-runtime leaked runtime symbol `{}` in defined nm line `{}`:\n{}",
+                        backend,
+                        forbidden,
+                        trimmed,
+                        nm_txt
+                    );
+                }
+            }
+        }
+    };
+
+    // 1. LLVM `--lib static --no-runtime` zero-symbol-leak check
+    let llvm_no_rt = dir.join(format!("liba_llvm_nort.{}", static_ext));
+    let out = Command::new(taut_bin())
+        .args([
+            "build",
+            lib_a_src.to_str().unwrap(),
+            "--backend",
+            "llvm",
+            "--opt",
+            "O2",
+            "--lib",
+            "static",
+            "--no-runtime",
+            "-o",
+            llvm_no_rt.to_str().unwrap(),
+        ])
+        .output()
+        .expect("run llvm --lib static --no-runtime");
+    assert!(
+        out.status.success(),
+        "LLVM --lib static --no-runtime failed:\n{}\n{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_no_runtime_archive(&llvm_no_rt, "llvm", "taut_lib_sum_a");
+
+    // 2. Kova `--lib static --no-runtime` zero-symbol-leak + `--lib shared` export isolation + co-link
+    if taut_kova::find_kova_binary().is_ok() {
+        let kova_no_rt = dir.join(format!("libb_kova_nort.{}", static_ext));
+        let kout = Command::new(taut_bin())
+            .args([
+                "build",
+                lib_b_src.to_str().unwrap(),
+                "--backend",
+                "kova",
+                "--opt",
+                "O2",
+                "--lib",
+                "static",
+                "--no-runtime",
+                "-o",
+                kova_no_rt.to_str().unwrap(),
+            ])
+            .output()
+            .expect("run kova --lib static --no-runtime");
+        assert!(
+            kout.status.success(),
+            "Kova --lib static --no-runtime failed:\n{}\n{}",
+            String::from_utf8_lossy(&kout.stdout),
+            String::from_utf8_lossy(&kout.stderr)
+        );
+        assert_no_runtime_archive(&kova_no_rt, "kova", "taut_lib_sum_b");
+
+        // 2b. Kova `--lib static` (with runtime) co-linked with Kova `--lib static --no-runtime`!
+        let kova_with_rt = dir.join(format!("liba_kova_rt.{}", static_ext));
+        let kout_a = Command::new(taut_bin())
+            .args([
+                "build",
+                lib_a_src.to_str().unwrap(),
+                "--backend",
+                "kova",
+                "--opt",
+                "O2",
+                "--lib",
+                "static",
+                "-o",
+                kova_with_rt.to_str().unwrap(),
+            ])
+            .output()
+            .expect("run kova --lib static");
+        assert!(
+            kout_a.status.success(),
+            "Kova --lib static failed:\n{}\n{}",
+            String::from_utf8_lossy(&kout_a.stdout),
+            String::from_utf8_lossy(&kout_a.stderr)
+        );
+
+        #[cfg(unix)]
+        {
+            let host_c = dir.join("host_colink.c");
+            let host_bin = dir.join("host_colink");
+            fs::write(
+                &host_c,
+                r#"
+#include <stdint.h>
+#include <stdio.h>
+extern int64_t taut_lib_sum_a(int64_t a, int64_t b);
+extern int64_t taut_lib_sum_b(int64_t v);
+int main(void) {
+    int64_t a = taut_lib_sum_a(10, 20); // 10 + 20 + 30 + 1 = 61
+    int64_t b = taut_lib_sum_b(5);      // 5 + 15 + 10 = 30
+    printf("kova_colink=%lld\n", (long long)(a + b));
+    return (a == 61 && b == 30) ? 0 : 1;
+}
+"#,
+            )
+            .expect("write host_colink.c");
+            let mut cc = Command::new("cc");
+            cc.args([
+                "-O2",
+                host_c.to_str().unwrap(),
+                kova_with_rt.to_str().unwrap(),
+                kova_no_rt.to_str().unwrap(),
+                "-lpthread",
+                "-lm",
+            ]);
+            if cfg!(target_os = "linux") {
+                cc.arg("-ldl");
+            }
+            let cc_out = cc
+                .args(["-o", host_bin.to_str().unwrap()])
+                .output()
+                .expect("link kova static colink");
+            assert!(
+                cc_out.status.success(),
+                "C host co-link of Kova static + static --no-runtime failed:\n{}",
+                String::from_utf8_lossy(&cc_out.stderr)
+            );
+            let run = Command::new(&host_bin).output().expect("run host_colink");
+            assert!(
+                run.status.success(),
+                "host_colink failed: stdout={} stderr={}",
+                String::from_utf8_lossy(&run.stdout),
+                String::from_utf8_lossy(&run.stderr)
+            );
+            assert!(
+                String::from_utf8_lossy(&run.stdout).contains("kova_colink=91"),
+                "unexpected colink stdout: {}",
+                String::from_utf8_lossy(&run.stdout)
+            );
+
+            // 2c. Kova `--lib shared` exports ONLY `@ffi.export` symbols!
+            let shared_ext = if cfg!(target_os = "macos") { "dylib" } else { "so" };
+            let shared_out = dir.join(format!("liba_kova.{}", shared_ext));
+            let sout = Command::new(taut_bin())
+                .args([
+                    "build",
+                    lib_a_src.to_str().unwrap(),
+                    "--backend",
+                    "kova",
+                    "--opt",
+                    "O2",
+                    "--lib",
+                    "shared",
+                    "-o",
+                    shared_out.to_str().unwrap(),
+                ])
+                .output()
+                .expect("run kova --lib shared");
+            assert!(
+                sout.status.success() && shared_out.exists(),
+                "Kova --lib shared failed:\n{}\n{}",
+                String::from_utf8_lossy(&sout.stdout),
+                String::from_utf8_lossy(&sout.stderr)
+            );
+            let nm_args: &[&str] = if cfg!(target_os = "macos") {
+                &["-gU", shared_out.to_str().unwrap()]
+            } else {
+                &["-D", "--defined-only", shared_out.to_str().unwrap()]
+            };
+            let nm_sh = Command::new("nm").args(nm_args).output().expect("nm shared");
+            assert!(nm_sh.status.success(), "nm shared failed");
+            let sh_txt = String::from_utf8_lossy(&nm_sh.stdout);
+            assert!(
+                sh_txt.contains("taut_lib_sum_a"),
+                "Kova --lib shared missing `@ffi.export` symbol:\n{}",
+                sh_txt
+            );
+            for forbidden in [
+                "taut_rc_alloc",
+                "taut_list_push",
+                "taut_fn_internal_calc",
+                "taut_fn_main",
+                "kova_taut_list_new",
+            ] {
+                assert!(
+                    !sh_txt.contains(forbidden),
+                    "Kova --lib shared leaked internal symbol `{}`:\n{}",
+                    forbidden,
+                    sh_txt
+                );
+            }
+        }
+    }
+
+    let _ = fs::remove_dir_all(&dir);
+}

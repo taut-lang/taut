@@ -1,0 +1,348 @@
+//! Unit & Fault-Injection Tests for MIR <-> Kova KIR `QF_BV` / `QF_FPBV` / `QF_ABV` TV.
+
+use super::*;
+use crate::{KirEmitOptions, emit_kir_from_mir, prepare_ssa_mir_for_kova};
+
+fn emit_sample_kir(src: &str) -> (MirProgram, String) {
+    let prog = taut_syntax::parse(src).expect("parse");
+    let report = taut_verify::check_program(&prog);
+    assert!(report.ok, "verify failed: {:?}", report.diagnostics);
+    let mir = prepare_ssa_mir_for_kova(&prog, &report).expect("mir");
+    let out = emit_kir_from_mir(
+        &mir,
+        &KirEmitOptions {
+            module_name: "kir_tv_test".into(),
+            checked_overflow: false,
+            ..KirEmitOptions::default()
+        },
+    )
+    .expect("emit kir");
+    (mir, out.kir_text)
+}
+
+#[test]
+fn kova_kir_tv_proves_u64_float_nan_casts_and_unbounded_loops_and_catches_faults() {
+    let src = r#"
+fn u64_ops(a UInt64, b UInt64) UInt64 {
+    let hi = a >> 32
+    if hi < b { hi.wrapping_add(b) } else { a.wrapping_mul(b) }
+}
+fn float_ne_nan(x Float, y Float) Bool {
+    x != y
+}
+fn float_to_u64(x Float) UInt64 {
+    x as UInt64
+}
+fn narrow_casts(x Int) Int {
+    let a = (x as Int8) as Int
+    let b = (x as UInt16) as Int
+    a + b
+}
+fn sum_unbounded(n Int) Int {
+    var i = 0
+    var acc = 0
+    while i < n {
+        acc = acc.wrapping_add(i)
+        i = i.wrapping_add(1)
+    }
+    acc
+}
+"#;
+    let (mir, kir_text) = emit_sample_kir(src);
+    let rep = validate_mir_to_kir(&mir, &kir_text).expect("validate_mir_to_kir");
+    assert!(
+        rep.ok && rep.proved == 5 && rep.failed == 0,
+        "expected all 5 functions ProvedEquivalent, got: {:?}",
+        rep
+    );
+
+    // Fault injection 1: corrupt `lshr.i64` -> `ashr.i64` on `u64_ops`
+    let bad_shr = kir_text.replacen("lshr.i64", "ashr.i64", 1);
+    assert_ne!(bad_shr, kir_text, "expected lshr.i64 in u64_ops KIR");
+    let rep_shr = validate_mir_to_kir(&mir, &bad_shr).expect("tv");
+    assert!(!rep_shr.ok && rep_shr.failed >= 1, "must catch ashr on UInt64: {:?}", rep_shr);
+
+    // Fault injection 2: corrupt `icmp.ult.i1` -> `icmp.slt.i1` on `u64_ops`
+    let bad_ult = kir_text.replacen("icmp.ult.i1", "icmp.slt.i1", 1);
+    assert_ne!(bad_ult, kir_text, "expected icmp.ult.i1 in u64_ops KIR");
+    let rep_ult = validate_mir_to_kir(&mir, &bad_ult).expect("tv");
+    assert!(!rep_ult.ok && rep_ult.failed >= 1, "must catch slt on UInt64: {:?}", rep_ult);
+
+    // Fault injection 3: corrupt `fcmp.oeq.i1` + `xor 1` -> `fcmp.one.i1` (NaN bug!)
+    let bad_nan = if kir_text.contains("fcmp.une.i1") {
+        kir_text.replacen("fcmp.une.i1", "fcmp.one.i1", 1)
+    } else {
+        kir_text.replacen("fcmp.oeq.i1", "fcmp.one.i1", 1)
+    };
+    assert_ne!(bad_nan, kir_text, "expected float cmp in KIR");
+    let rep_nan = validate_mir_to_kir(&mir, &bad_nan).expect("tv");
+    assert!(!rep_nan.ok && rep_nan.failed >= 1, "must catch NaN fcmp.one mismatch: {:?}", rep_nan);
+
+    // Fault injection 4: corrupt `fptoui.i64` / `@kova_taut_f64_to_u64` -> signed `fptosi`
+    let bad_fp = if kir_text.contains("fptoui.i64") {
+        kir_text.replace("fptoui.i64", "fptosi.i64")
+    } else {
+        kir_text.replace("kova_taut_f64_to_u64", "kova_taut_f64_to_i64")
+    };
+    assert_ne!(bad_fp, kir_text, "expected fptoui/kova_taut_f64_to_u64 in KIR");
+    let rep_fp = validate_mir_to_kir(&mir, &bad_fp).expect("tv");
+    assert!(!rep_fp.ok && rep_fp.failed >= 1, "must catch fptosi for UInt64: {:?}", rep_fp);
+
+    // Fault injection 5: corrupt `add.wrap.i64` -> `sub.wrap.i64` inside unbounded loop `sum_unbounded`
+    let loop_pos = kir_text.find("fn @taut_fn_sum_unbounded").expect("sum_unbounded");
+    let mut bad_loop = kir_text[..loop_pos].to_string();
+    bad_loop.push_str(&kir_text[loop_pos..].replacen("add.wrap.i64", "sub.wrap.i64", 1));
+    assert_ne!(bad_loop, kir_text, "expected add.wrap.i64 in sum_unbounded");
+    let rep_loop = validate_mir_to_kir(&mir, &bad_loop).expect("tv");
+    assert!(
+        !rep_loop.ok && rep_loop.failed >= 1,
+        "must catch corrupted arithmetic inside unbounded loop: {:?}",
+        rep_loop
+    );
+}
+
+#[test]
+fn kova_kir_tv_narrow_integer_ops_and_casts_positive_and_fault_injection() {
+    let src = r#"
+fn narrow_i8_u8(a Int8, b UInt8) Int {
+    let w1 = a.wrapping_add(10i8) as Int
+    let w2 = b.wrapping_add(200u8) as Int
+    let n1 = (~b) as Int
+    w1 + w2 + n1
+}
+fn narrow_i16_u16_widen_narrow(x Int, y Int16, z UInt16) Int {
+    let s16 = (x as Int16) as Int
+    let u16v = (x as UInt16) as Int
+    let sh = (z << 3u16) as Int
+    let w = y.wrapping_sub(5i16) as Int
+    s16 + u16v + sh + w
+}
+fn narrow_i32_u32_ops(a Int32, b UInt32) Int {
+    let m = a.wrapping_mul(3i32) as Int
+    let s = (b >> 4u32) as Int
+    let n = (b.wrapping_add(7u32)) as Int
+    let c = ((m + n) as Int32) as Int
+    c + s
+}
+"#;
+    let (mir, kir_text) = emit_sample_kir(src);
+    let rep = validate_mir_to_kir(&mir, &kir_text).expect("validate narrow integer ops");
+    assert!(
+        rep.ok && rep.proved == 3 && rep.failed == 0,
+        "expected all 3 narrow integer functions ProvedEquivalent, got: {:?}\nKIR:\n{}",
+        rep,
+        kir_text
+    );
+
+    // Fault 1: swap `sext.i64` -> `zext.i64` on `Int8` signed narrowing/wrapping
+    let p1 = kir_text.find("fn @taut_fn_narrow_i8_u8").expect("narrow_i8_u8");
+    let mut bad_sext = kir_text[..p1].to_string();
+    bad_sext.push_str(&kir_text[p1..].replacen("sext.i64", "zext.i64", 1));
+    assert_ne!(bad_sext, kir_text, "expected sext.i64 in narrow_i8_u8");
+    let rep1 = validate_mir_to_kir(&mir, &bad_sext).expect("tv bad sext");
+    assert!(
+        !rep1.ok && rep1.failed >= 1,
+        "TV MUST catch sext->zext bug on Int8: {:?}",
+        rep1
+    );
+
+    // Fault 2: swap `zext.i64` -> `sext.i64` on `UInt8` unsigned wrap/bitnot
+    let mut bad_zext = kir_text[..p1].to_string();
+    bad_zext.push_str(&kir_text[p1..].replacen("zext.i64", "sext.i64", 1));
+    assert_ne!(bad_zext, kir_text, "expected zext.i64 in narrow_i8_u8");
+    let rep2 = validate_mir_to_kir(&mir, &bad_zext).expect("tv bad zext");
+    assert!(
+        !rep2.ok && rep2.failed >= 1,
+        "TV MUST catch zext->sext bug on UInt8: {:?}",
+        rep2
+    );
+
+    // Fault 3: corrupt `trunc.i16` -> `trunc.i8` in `narrow_i16_u16_widen_narrow`
+    let p2 = kir_text
+        .find("fn @taut_fn_narrow_i16_u16_widen_narrow")
+        .expect("narrow_i16_u16_widen_narrow");
+    let mut bad_trunc = kir_text[..p2].to_string();
+    bad_trunc.push_str(&kir_text[p2..].replacen("trunc.i16", "trunc.i8", 1));
+    assert_ne!(bad_trunc, kir_text, "expected trunc.i16 in narrow_i16_u16_widen_narrow");
+    let rep3 = validate_mir_to_kir(&mir, &bad_trunc).expect("tv bad trunc16");
+    assert!(
+        !rep3.ok && rep3.failed >= 1,
+        "TV MUST catch trunc.i16->trunc.i8 bug: {:?}",
+        rep3
+    );
+
+    // Fault 4: corrupt `trunc.i32` -> `trunc.i16` in `narrow_i32_u32_ops`
+    let p3 = kir_text
+        .find("fn @taut_fn_narrow_i32_u32_ops")
+        .expect("narrow_i32_u32_ops");
+    let mut bad_t32 = kir_text[..p3].to_string();
+    bad_t32.push_str(&kir_text[p3..].replacen("trunc.i32", "trunc.i16", 1));
+    assert_ne!(bad_t32, kir_text, "expected trunc.i32 in narrow_i32_u32_ops");
+    let rep4 = validate_mir_to_kir(&mir, &bad_t32).expect("tv bad trunc32");
+    assert!(
+        !rep4.ok && rep4.failed >= 1,
+        "TV MUST catch trunc.i32->trunc.i16 bug: {:?}",
+        rep4
+    );
+}
+
+#[test]
+fn kova_kir_tv_float_bitcasts_and_const_f64_positive_and_fault_injection() {
+    let src = r#"
+fn f64_bitcast_roundtrip(x Float) Float {
+    let bits = f64_to_bits(x)
+    let flipped = bits ^ 1
+    f64_from_bits(flipped)
+}
+fn f32_bitcast_to_u32(x Float) Int {
+    f32_to_bits(x as Float32) as Int
+}
+fn f32_from_bits_and_scale(b Int) Float {
+    let v = f32_from_bits(b as UInt32) as Float
+    (v + 1.5) * 2.0
+}
+"#;
+    let (mir, kir_text) = emit_sample_kir(src);
+    assert!(
+        kir_text.contains("bitcast.i64 ")
+            && kir_text.contains("bitcast.f64 ")
+            && kir_text.contains("bitcast.i32 ")
+            && kir_text.contains("bitcast.f32 "),
+        "expected all 4 float bitcast forms in KIR:\n{}",
+        kir_text
+    );
+    let rep = validate_mir_to_kir(&mir, &kir_text).expect("validate float bitcasts");
+    assert!(
+        rep.ok && rep.proved == 3 && rep.failed == 0,
+        "expected all 3 float bitcast functions ProvedEquivalent, got: {:?}\nKIR:\n{}",
+        rep,
+        kir_text
+    );
+
+    // Fault 1: corrupt `zext.i64` -> `sext.i64` after `bitcast.i32` in `f32_bitcast_to_u32`
+    let p_f32 = kir_text
+        .find("fn @taut_fn_f32_bitcast_to_u32")
+        .expect("f32_bitcast_to_u32");
+    let mut bad_f32_ext = kir_text[..p_f32].to_string();
+    bad_f32_ext.push_str(&kir_text[p_f32..].replacen("zext.i64", "sext.i64", 1));
+    assert_ne!(bad_f32_ext, kir_text, "expected zext.i64 in f32_bitcast_to_u32");
+    let rep1 = validate_mir_to_kir(&mir, &bad_f32_ext).expect("tv bad f32 ext");
+    assert!(
+        !rep1.ok && rep1.failed >= 1,
+        "TV MUST catch sext instead of zext on f32_to_bits: {:?}",
+        rep1
+    );
+
+    // Fault 2: corrupt `xor.i64` -> `or.i64` after `bitcast.i64` in `f64_bitcast_roundtrip`
+    let bad_f64_bc = kir_text.replacen("xor.i64", "or.i64", 1);
+    assert_ne!(bad_f64_bc, kir_text, "expected xor.i64 in f64_bitcast_roundtrip");
+    let rep2 = validate_mir_to_kir(&mir, &bad_f64_bc).expect("tv bad f64 bitcast");
+    assert!(
+        !rep2.ok && rep2.failed >= 1,
+        "TV MUST catch bitcast.i64 bit manipulation bug: {:?}",
+        rep2
+    );
+
+    // Fault 3: corrupt `const.f64` raw bits in `f32_from_bits_and_scale`
+    let p_scale = kir_text
+        .find("fn @taut_fn_f32_from_bits_and_scale")
+        .expect("f32_from_bits_and_scale");
+    let mut bad_const = kir_text[..p_scale].to_string();
+    bad_const.push_str(&kir_text[p_scale..].replacen("4611686018427387904", "4613937818241073152", 1));
+    assert_ne!(bad_const, kir_text, "expected const.f64 2.0 bits in KIR");
+    let rep3 = validate_mir_to_kir(&mir, &bad_const).expect("tv bad const.f64");
+    assert!(
+        !rep3.ok && rep3.failed >= 1,
+        "TV MUST catch corrupted const.f64 raw bits: {:?}",
+        rep3
+    );
+}
+
+#[test]
+fn kova_kir_tv_bytes_read_le_align1_microkernels_positive_and_fault_injection() {
+    let src = r#"
+fn read_all_le(b Bytes, off Int) Int {
+    let a = b.read_u16_le(off) as Int
+    let c = b.read_u32_le(off) as Int
+    let d = b.read_u64_le(off) as Int
+    a + c + d
+}
+"#;
+    let (mir, kir_text) = emit_sample_kir(src);
+    assert!(
+        kir_text.contains("fn @__kova_mk_bytes_read_u16_le(")
+            && kir_text.contains("fn @__kova_mk_bytes_read_u32_le(")
+            && kir_text.contains("fn @__kova_mk_bytes_read_u64_le("),
+        "expected all 3 Bytes.read_u*_le microkernels in KIR:\n{}",
+        kir_text
+    );
+    let rep = validate_mir_to_kir(&mir, &kir_text).expect("validate bytes read_le microkernels");
+    assert!(
+        rep.ok && rep.proved >= 3 && rep.failed == 0,
+        "expected all 3 Bytes.read_u*_le microkernels ProvedEquivalent, got: {:?}",
+        rep
+    );
+    for mk in [
+        "__kova_mk_bytes_read_u16_le",
+        "__kova_mk_bytes_read_u32_le",
+        "__kova_mk_bytes_read_u64_le",
+    ] {
+        assert!(
+            rep.functions
+                .iter()
+                .any(|f| f.kir_symbol == mk && f.status == KirTvStatus::ProvedEquivalent),
+            "missing ProvedEquivalent entry for {}: {:?}",
+            mk,
+            rep.functions
+        );
+    }
+
+    // Fault 1: corrupt `align 1` -> `align 8` on `load.i16` (unaligned UB bug!)
+    let bad_align = kir_text.replacen("load.i16 %ep, align 1", "load.i16 %ep, align 8", 1);
+    assert_ne!(bad_align, kir_text);
+    let r1 = validate_mir_to_kir(&mir, &bad_align).expect("tv bad align");
+    assert!(
+        !r1.ok && r1.failed >= 1,
+        "TV MUST reject align != 1 in Bytes.read_u16_le: {:?}",
+        r1
+    );
+
+    // Fault 2: corrupt `zext.i64` -> `sext.i64` in `__kova_mk_bytes_read_u32_le`
+    let p32 = kir_text
+        .find("fn @__kova_mk_bytes_read_u32_le(")
+        .expect("read_u32_le");
+    let mut bad_sext = kir_text[..p32].to_string();
+    bad_sext.push_str(&kir_text[p32..].replacen("zext.i64 %raw", "sext.i64 %raw", 1));
+    assert_ne!(bad_sext, kir_text);
+    let r2 = validate_mir_to_kir(&mir, &bad_sext).expect("tv bad sext u32");
+    assert!(
+        !r2.ok && r2.failed >= 1,
+        "TV MUST catch sext.i64 instead of zext.i64 in read_u32_le: {:?}",
+        r2
+    );
+
+    // Fault 3: corrupt bounds check `icmp.ugt.i1` -> `icmp.uge.i1` (off-by-one OOB bug!)
+    let p64 = kir_text
+        .find("fn @__kova_mk_bytes_read_u64_le(")
+        .expect("read_u64_le");
+    let mut bad_oob = kir_text[..p64].to_string();
+    bad_oob.push_str(&kir_text[p64..].replacen("icmp.ugt.i1", "icmp.uge.i1", 1));
+    assert_ne!(bad_oob, kir_text);
+    let r3 = validate_mir_to_kir(&mir, &bad_oob).expect("tv bad oob");
+    assert!(
+        !r3.ok && r3.failed >= 1,
+        "TV MUST catch off-by-one icmp.uge in read_u64_le: {:?}",
+        r3
+    );
+
+    // Fault 4: corrupt payload base offset `const.i64 40` -> `const.i64 32`
+    let mut bad_off = kir_text[..p64].to_string();
+    bad_off.push_str(&kir_text[p64..].replacen("const.i64 40", "const.i64 32", 1));
+    assert_ne!(bad_off, kir_text);
+    let r4 = validate_mir_to_kir(&mir, &bad_off).expect("tv bad data offset");
+    assert!(
+        !r4.ok && r4.failed >= 1,
+        "TV MUST catch wrong payload offset in read_u64_le: {:?}",
+        r4
+    );
+}

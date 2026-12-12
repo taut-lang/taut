@@ -46,6 +46,8 @@ import std.collections
 import std.mem
 import std.os.env
 import std.os.fs
+import std.os.net
+import std.os.process
 import std.simd
 import std.sync
 import std.time
@@ -507,6 +509,130 @@ fn test_pure_taut_pal_full_surface_and_concurrency() {
         Ok(_) => { assert true }
         Err(_) => { assert false }
     }
+
+    // 13. Pure-Taut Phase 9: Core Socket PAL (loopback TCP + UDP + zero-copy IPv4 parser)
+    match net.tcp_listen("127.0.0.1:0") {
+        Ok(listener) => {
+            let port = listener.local_port()
+            assert port > 0
+            let addr = "127.0.0.1:" ++ port.to_text()
+            let cli = sync.spawn(|| {
+                match net.tcp_connect(addr) {
+                    Ok(cs) => {
+                        assert cs.set_nodelay(true)
+                        assert cs.write_text("ping-p9") == 7
+                        let reply = cs.read_text(64)
+                        assert reply == "pong-p9"
+                        cs.close()
+                        1
+                    }
+                    Err(_) => 0,
+                }
+            })
+            match listener.accept() {
+                Ok(ss) => {
+                    let req = ss.read_text(64)
+                    assert req == "ping-p9"
+                    assert ss.write(Bytes.from_text("pong-p9")) == 7
+                    ss.close()
+                }
+                Err(_) => { assert false }
+            }
+            assert sync.join(cli) == 1
+            listener.close()
+        }
+        Err(_) => { assert false }
+    }
+
+    match net.udp_bind("127.0.0.1:0") {
+        Ok(u1) => {
+            match net.udp_bind("127.0.0.1:0") {
+                Ok(u2) => {
+                    let p2 = u2.local_port()
+                    assert p2 > 0
+                    let dst = "127.0.0.1:" ++ p2.to_text()
+                    assert u1.send_to(Bytes.from_text("udp-p9"), dst) == 6
+                    let (pkt, peer) = u2.recv_from(64)
+                    assert pkt.to_text() == "udp-p9"
+                    assert len(peer) > 0
+                    u2.close()
+                }
+                Err(_) => { assert false }
+            }
+            u1.close()
+        }
+        Err(_) => { assert false }
+    }
+
+    // 14. Pure-Taut Phase 10: DNS lookup, local timezone offset, shell exec, and
+    //     width-parameterized atomic_mem_{load,store,rmw,cas} across 1/2/4/8B + multi-threaded contention
+    let dns_ips = net.dns_lookup("localhost")
+    assert len(dns_ips) >= 1
+    let tz_off = time.local_offset_secs()
+    assert tz_off >= -50400 && tz_off <= 50400
+    let exec_res = process.Process.exec("echo taut_p10_ok")
+    assert exec_res.exit_code == 0
+    assert len(exec_res.output) >= 11
+
+    unsafe {
+        let abuf = mem.alloc(32)
+        discard mem.memset(abuf, 0, 32)
+        // Width 1, 2, 4, 8 load/store/rmw(ADD,SUB,AND,OR,XOR,XCHG)/cas
+        let p1 = abuf
+        let p2 = abuf.add(2)
+        let p4 = abuf.add(8)
+        let p8 = abuf.add(16)
+        sync.atomic_mem_store(p1, 1, 10)
+        assert sync.atomic_mem_load(p1 as Ptr[UInt8], 1) == 10
+        assert sync.atomic_mem_rmw(p1, 1, sync.RMW_ADD, 5) == 10
+        assert sync.atomic_mem_rmw(p1, 1, sync.RMW_XOR, 3) == 15
+        assert sync.atomic_mem_cas(p1, 1, 12, 77) == 12
+        assert sync.atomic_mem_load(p1 as Ptr[UInt8], 1) == 77
+
+        sync.atomic_mem_store(p2, 2, 1000)
+        assert sync.atomic_mem_rmw(p2, 2, sync.RMW_SUB, 250) == 1000
+        assert sync.atomic_mem_cas(p2, 2, 750, 900) == 750
+        assert sync.atomic_mem_load(p2 as Ptr[UInt8], 2) == 900
+
+        sync.atomic_mem_store(p4, 4, 100)
+        assert sync.atomic_mem_rmw(p4, 4, sync.RMW_OR, 7) == 100
+        assert sync.atomic_mem_rmw(p4, 4, sync.RMW_AND, 15) == 103
+        assert sync.atomic_mem_rmw(p4, 4, sync.RMW_XCHG, 55) == 7
+        assert sync.atomic_mem_load(p4 as Ptr[UInt8], 4) == 55
+
+        sync.atomic_mem_store(p8, 8, 0)
+        let addr4 = p4 as Int
+        let addr8 = p8 as Int
+        sync.atomic_mem_store(p4, 4, 0)
+        let at1 = sync.spawn(|| {
+            var i = 0
+            while i < 500 {
+                unsafe {
+                    discard sync.atomic_mem_rmw(addr4 as MutPtr[UInt8], 4, sync.RMW_ADD, 1)
+                    discard sync.atomic_mem_rmw(addr8 as MutPtr[UInt8], 8, sync.RMW_ADD, 2)
+                }
+                i += 1
+            }
+            1
+        })
+        let at2 = sync.spawn(|| {
+            var i = 0
+            while i < 500 {
+                unsafe {
+                    discard sync.atomic_mem_rmw(addr4 as MutPtr[UInt8], 4, sync.RMW_ADD, 1)
+                    discard sync.atomic_mem_rmw(addr8 as MutPtr[UInt8], 8, sync.RMW_ADD, 2)
+                }
+                i += 1
+            }
+            1
+        })
+        assert sync.join(at1) + sync.join(at2) == 2
+        assert sync.atomic_mem_load(p4 as Ptr[UInt8], 4) == 1000
+        assert sync.atomic_mem_load(p8 as Ptr[UInt8], 8) == 2000
+        assert sync.atomic_mem_cas(p8, 8, 2000, 4242) == 2000
+        assert sync.atomic_mem_load(p8 as Ptr[UInt8], 8) == 4242
+        mem.free(abuf, 32)
+    }
 }
 """
 
@@ -787,8 +913,8 @@ def main() -> int:
                 )
 
         print(
-            f"Pure-Taut PAL Audit PASS: 3 OS x 70 exports + 219 Core ABI + 29 Sync ABI (318 total, zero drift) | 18/18 cross-arch .o OK | "
-            f"AOT+4T-CAS+AtomicInt+Mutex+Channel+Select+Condvar+PosixFd+Bytes+Cell+List+TautBuf+Bitops+Fmt+FloatFmt+Async+GpuHost+Simd+F16 parity=OK | sanitizers={san_runs}/2 (ASan+UBSan+TSan, live=0) | "
+            f"Pure-Taut PAL Audit PASS: 3 OS x 96 exports + 227 Core ABI + 40 Sync ABI (363 total, zero drift) | 18/18 cross-arch .o OK | "
+            f"AOT+4T-CAS+AtomicInt+AtomicMem+Mutex+Channel+Select+Condvar+PosixFd+TcpUdpDns+Exec+Bytes+Cell+List+TautBuf+Bitops+Fmt+FloatFmt+Async+GpuHost+Simd+F16 parity=OK | sanitizers={san_runs}/2 (ASan+UBSan+TSan, live=0) | "
             f"PERF pure={pure_ms:.2f}ms vs legacy_c={legacy_ms:.2f}ms ({ratio:.2f}x) | "
             f"SIZE pure={pure_sz}B vs legacy_c={legacy_sz}B ({sz_ratio:.2f}x)"
         )

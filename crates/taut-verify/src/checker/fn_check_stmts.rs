@@ -1308,8 +1308,10 @@ impl CheckerCtx {
                                 e.span,
                             );
                         }
-                        for ens in &cur_fn.ensures {
-                            self.check_ensures(cur_fn, ens, Some(e), env, smt_int_vars, smt_premises, var_types);
+                        if !taut_prove::lean4::has_verify_lean_attr(cur_fn) {
+                            for ens in &cur_fn.ensures {
+                                self.check_ensures(cur_fn, ens, Some(e), env, smt_int_vars, smt_premises, var_types);
+                            }
                         }
                     }
                     if let Some((rec, _)) = self.cur_auto_mutate_self.clone() {

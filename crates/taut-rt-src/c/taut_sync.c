@@ -2316,6 +2316,7 @@ void taut_sched_exit_blocking(void) {
     }
 }
 
+#ifndef TAUT_RT_PURE_TAUT_SYNC
 int64_t taut_sched_enter_blocking_ret(void) {
     taut_sched_enter_blocking();
     return 0;
@@ -2367,6 +2368,7 @@ int64_t taut_blocking_spawn_closure(int64_t closure_ptr) {
 #endif
     return taut_sched_submit_blocking(&tn_blocking_closure_trampoline, (int64_t)(uintptr_t)ba);
 }
+#endif /* !TAUT_RT_PURE_TAUT_SYNC */
 
 /* Per-P Coop Poll Budget hook (invoked by `taut_async_poll_frame` on every nested poll).
  * Caps consecutive ready-future polls at 64 so tight ready-future loops yield fairly back to M:N! */
@@ -2487,10 +2489,12 @@ int64_t taut_sched_spawn_owned(int64_t closure_ptr) {
     return tn_sched_enqueue_task(t, m);
 }
 
+#ifndef TAUT_RT_PURE_TAUT_SYNC
 int64_t taut_sched_spawn(int64_t closure_ptr) {
     if (closure_ptr == 0) return 0;
     return taut_sched_spawn_owned(taut_rc_inc(closure_ptr));
 }
+#endif
 
 int64_t taut_sched_spawn_async_owned(int64_t frame_ptr) {
     if (frame_ptr == 0) return 0;
@@ -2506,10 +2510,12 @@ int64_t taut_sched_spawn_async_owned(int64_t frame_ptr) {
     return tn_sched_enqueue_task(t, m);
 }
 
+#ifndef TAUT_RT_PURE_TAUT_SYNC
 int64_t taut_sched_spawn_async(int64_t frame_ptr) {
     if (frame_ptr == 0) return 0;
     return taut_sched_spawn_async_owned(taut_rc_inc(frame_ptr));
 }
+#endif
 
 int64_t taut_sched_join(int64_t handle) {
     if (handle == 0) return 0;
@@ -2556,6 +2562,7 @@ int64_t taut_sched_join(int64_t handle) {
     return res;
 }
 
+#ifndef TAUT_RT_PURE_TAUT_SYNC
 /* Unified sync -> async bridge called by `taut_async_block_on` once a coroutine parks on
  * Timer / Socket I/O / BlockingPool (takes ownership of `frame`, drives via M:N Netpoller). */
 int64_t taut_sched_block_on_pending_async(int64_t frame) {
@@ -2571,6 +2578,7 @@ int64_t taut_sched_yield(void) {
     taut_sched_preempt_point();
     return 0;
 }
+#endif
 
 int64_t taut_sched_workers(void) {
     tn_sched_ensure_init();
@@ -2935,6 +2943,54 @@ extern int64_t taut_atomic_wait64(int64_t addr_raw, int64_t expected, int64_t ti
 extern int64_t taut_atomic_notify(int64_t addr_raw, int64_t max_count);
 #endif
 
+#ifdef TAUT_RT_PURE_TAUT_SYNC
+/* Exact-width subword (1/2/4B) seq_cst leaf hooks consumed by `packages/taut-rt/sync/atomic_mem_core.taut`
+ * (64-bit atomics execute directly via native LLVM atomics in pure Taut with zero C calls). */
+int64_t taut_os_atomic_sub_load_abi(int64_t addr_raw, int64_t width) {
+    uintptr_t a = (uintptr_t)addr_raw;
+#if defined(_MSC_VER) && !defined(__clang__)
+    if (width == 1) return (int64_t)(uint8_t)_InterlockedCompareExchange8((volatile char*)a, 0, 0);
+    if (width == 2) return (int64_t)(uint16_t)_InterlockedCompareExchange16((volatile short*)a, 0, 0);
+    return (int64_t)(uint32_t)_InterlockedCompareExchange((volatile long*)a, 0, 0);
+#else
+    if (width == 1) return (int64_t)__atomic_load_n((volatile uint8_t*)a, __ATOMIC_SEQ_CST);
+    if (width == 2) return (int64_t)__atomic_load_n((volatile uint16_t*)a, __ATOMIC_SEQ_CST);
+    return (int64_t)__atomic_load_n((volatile uint32_t*)a, __ATOMIC_SEQ_CST);
+#endif
+}
+
+void taut_os_atomic_sub_store_abi(int64_t addr_raw, int64_t width, int64_t val) {
+    uintptr_t a = (uintptr_t)addr_raw;
+#if defined(_MSC_VER) && !defined(__clang__)
+    if (width == 1) {
+        volatile char* p = (volatile char*)a;
+        char old = *p;
+        for (;;) { char prev = _InterlockedCompareExchange8(p, (char)(uint8_t)val, old); if (prev == old) break; old = prev; }
+    } else if (width == 2) {
+        (void)_InterlockedExchange16((volatile short*)a, (short)(uint16_t)val);
+    } else {
+        (void)_InterlockedExchange((volatile long*)a, (long)(uint32_t)val);
+    }
+#else
+    if (width == 1) __atomic_store_n((volatile uint8_t*)a, (uint8_t)val, __ATOMIC_SEQ_CST);
+    else if (width == 2) __atomic_store_n((volatile uint16_t*)a, (uint16_t)val, __ATOMIC_SEQ_CST);
+    else __atomic_store_n((volatile uint32_t*)a, (uint32_t)val, __ATOMIC_SEQ_CST);
+#endif
+}
+
+int64_t taut_os_atomic_sub_cas_abi(int64_t addr_raw, int64_t width, int64_t expected, int64_t desired) {
+    uintptr_t a = (uintptr_t)addr_raw;
+#if defined(_MSC_VER) && !defined(__clang__)
+    if (width == 1) return (int64_t)(uint8_t)_InterlockedCompareExchange8((volatile char*)a, (char)(uint8_t)desired, (char)(uint8_t)expected);
+    if (width == 2) return (int64_t)(uint16_t)_InterlockedCompareExchange16((volatile short*)a, (short)(uint16_t)desired, (short)(uint16_t)expected);
+    return (int64_t)(uint32_t)_InterlockedCompareExchange((volatile long*)a, (long)(uint32_t)desired, (long)(uint32_t)expected);
+#else
+    if (width == 1) { uint8_t e = (uint8_t)expected; (void)__atomic_compare_exchange_n((volatile uint8_t*)a, &e, (uint8_t)desired, 0, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST); return (int64_t)e; }
+    if (width == 2) { uint16_t e = (uint16_t)expected; (void)__atomic_compare_exchange_n((volatile uint16_t*)a, &e, (uint16_t)desired, 0, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST); return (int64_t)e; }
+    uint32_t e = (uint32_t)expected; (void)__atomic_compare_exchange_n((volatile uint32_t*)a, &e, (uint32_t)desired, 0, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST); return (int64_t)e;
+#endif
+}
+#else
 #if defined(_MSC_VER) && !defined(__clang__)
 static inline uint64_t taut_rmw_apply(uint64_t cur, int64_t op, uint64_t rhs) {
     switch (op) {
@@ -3120,6 +3176,7 @@ int64_t taut_atomic_mem_cas(int64_t addr_raw, int64_t width, int64_t expected, i
     }
 #endif
 }
+#endif /* TAUT_RT_PURE_TAUT_SYNC */
 
 #ifndef TAUT_RT_PURE_TAUT_CORE
 int64_t taut_atomic_mem_fence(int64_t ord) {

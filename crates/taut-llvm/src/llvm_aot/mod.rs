@@ -152,6 +152,18 @@ impl BuildOptions {
         self.last_use_move_nodes = taut_mir::collect_last_use_move_nodes(mir);
         self.ssa_mir = Some(mir.clone());
     }
+
+    /// Drops heavy frontend proof sets, `VerifiedMir`, and SSA `MirProgram` once LLVM IR
+    /// generation has finished so `clang` compilation workers don't carry frontend RAM.
+    pub fn clear_frontend_state(&mut self) {
+        self.proved_safe_indices = ProofSet::new();
+        self.proved_no_overflow = ProofSet::new();
+        self.non_escaping_vars.clear();
+        self.stack_promotable_vars.clear();
+        self.last_use_move_nodes.clear();
+        self.verified_mir = None;
+        self.ssa_mir = None;
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -672,8 +684,8 @@ mod stmts_assign;
 pub use mir_lower::MirLlvmLoweringStats;
 
 pub use driver::{
-    compile_and_run_for_test, compile_cached_exec_path, compile_with_options, has_clang,
-    has_llvm_lli, run_c_driver_against_taut_lib_for_test,
+    compile_and_run_for_test, compile_cached_exec_path, compile_owned_with_options,
+    compile_with_options, has_clang, has_llvm_lli, run_c_driver_against_taut_lib_for_test,
 };
 pub use ir_module::{
     emit_llvm_ir, emit_llvm_ir_units_with_build_options, emit_llvm_ir_with_build_options,

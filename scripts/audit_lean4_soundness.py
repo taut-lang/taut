@@ -56,7 +56,12 @@ REQUIRED_THEOREMS = [
     "CoreTaut.perceus_fip_reuse_and_recursive_drop_soundness",
     "CoreTaut.generic_monomorphization_soundness",
     "CoreTaut.comptime_hygienic_expansion_soundness",
+    "CoreTaut.tracked_borrow_record_header_soundness",
 ]
+
+CONSTRUCTIVE_THEOREMS = {
+    "CoreTaut.tracked_borrow_record_header_soundness",
+}
 
 VERIFYTHIS_LOOP_BENCHMARKS = [
     "benchmarks/verification/verifythis/vt01_binary_search_safe.taut",
@@ -109,7 +114,12 @@ def check_axioms_stdout(stdout: str, thms: list[str]) -> tuple[bool, str]:
         if not m:
             return False, f"missing `#print axioms` output for `{thm}`:\n{stdout}"
         axioms = {a.strip() for a in m.group(1).split(",") if a.strip()}
-        bad = axioms - ALLOWED_STD_AXIOMS
+        allowed = (
+            ALLOWED_STD_AXIOMS - {"Classical.choice"}
+            if thm in CONSTRUCTIVE_THEOREMS
+            else ALLOWED_STD_AXIOMS
+        )
+        bad = axioms - allowed
         if bad:
             return False, f"theorem `{thm}` depends on disallowed axiom(s): {sorted(bad)}"
     return True, ""
@@ -265,6 +275,183 @@ def gate2c_verified_rt_math(taut_bin: Path, lean_bin: str | None) -> tuple[bool,
         if not ok:
             return False, f"verified_math axiom violation: {err}"
         return True, f"Gate2c(live {len(obls)}/{len(obls)} rt_math)"
+
+
+def gate2d_bytes_and_cross_module_export(taut_bin: Path, lean_bin: str | None) -> tuple[bool, str]:
+    """Audit Bytes endian algebraic axioms + cross-module imported-struct & reserved-keyword export."""
+    env = dict(os.environ)
+    env["TAUT_NO_CACHE"] = "1"
+    env["TAUT_NO_DISK_CACHE"] = "1"
+
+    bytes_src = """pub pure fn oop_write_u16_keeps_len(b_in Bytes, off Int, x Int) Bytes
+    ensures result.len() == b_in.len()
+{
+    var b = b_in
+    b.write_u16_le(off, x)
+    b
+}
+
+pub pure fn oop_write_u32_keeps_len(b_in Bytes, off Int, x Int) Bytes
+    ensures result.len() == b_in.len()
+{
+    var b = b_in
+    b.write_u32_le(off, x)
+    b
+}
+
+pub pure fn oop_write_u64_keeps_len(b_in Bytes, off Int, x Int) Bytes
+    ensures result.len() == b_in.len()
+{
+    var b = b_in
+    b.write_u64_le(off, x)
+    b
+}
+
+pub pure fn oop_roundtrip_u16(b_in Bytes, off Int, x Int) Int
+    requires 0 <= off && off + 2 <= b_in.len()
+    ensures result == (x & 65535)
+{
+    var b = b_in
+    b.write_u16_le(off, x)
+    b.read_u16_le(off) as Int
+}
+
+pub pure fn oop_roundtrip_u32(b_in Bytes, off Int, x Int) Int
+    requires 0 <= off && off + 4 <= b_in.len()
+    ensures result == (x & 4294967295)
+{
+    var b = b_in
+    b.write_u32_le(off, x)
+    b.read_u32_le(off) as Int
+}
+
+pub pure fn oop_roundtrip_u64_bounded(b_in Bytes, off Int, x Int) Int
+    requires 0 <= off && off + 8 <= b_in.len()
+    requires 0 <= x && x <= 9223372036854775807
+    ensures result == x
+{
+    var b = b_in
+    b.write_u64_le(off, x)
+    b.read_u64_le(off) as Int
+}
+
+pub pure fn oop_disjoint_u32_u16_header(b_in Bytes, x Int, y Int) Int
+    requires b_in.len() >= 8
+    ensures result == (x & 4294967295)
+{
+    var b = b_in
+    b.write_u32_le(0, x)
+    b.write_u16_le(4, y)
+    b.read_u32_le(0) as Int
+}
+"""
+
+    cross_mod_kw_src = """import std.collections as store
+
+pub record AttrRecord {
+    handle store.Handle
+    attribute Int
+    section Int
+    class Int
+    def Int
+    rec Int
+    axiom Int
+    structure Int
+    Prop Int
+    Type Int
+    Sort Int
+    where attribute >= 0
+}
+
+pub pure fn update_attr_record(r AttrRecord, attribute Int) AttrRecord
+    requires attribute >= 0
+    ensures result.attribute == attribute
+    ensures result.section == r.section
+    ensures result.rec == r.rec
+{
+    AttrRecord { ..r, attribute = attribute }
+}
+
+pub pure fn read_attr_handle_index(r AttrRecord) Int
+    requires r.handle.index >= 0
+    ensures result == r.handle.index
+{
+    r.handle.index
+}
+
+pub pure fn read_imported_handle_index(h store.Handle) Int
+    requires h.index >= 0
+    ensures result >= 0
+{
+    h.index
+}
+"""
+
+    total_obls = 0
+    with tempfile.TemporaryDirectory(prefix="taut_lean4_bytes_crossmod_") as td:
+        td_path = Path(td)
+        cases = [
+            ("bytes_endian_audit", bytes_src, 7, ["def bytesReadU16Le", "def bytesWriteU32Le", "def bytesWriteU64Le"]),
+            ("cross_mod_kw_audit", cross_mod_kw_src, 5, ["structure Handle where", "«attribute» : Int", "rec_taut : Int", "axiom_taut : Int"]),
+        ]
+        for name, src_text, min_obls, must_contain in cases:
+            src_path = td_path / f"{name}.taut"
+            src_path.write_text(src_text, encoding="utf-8")
+            out_dir = td_path / f"lean4_{name}"
+            exp = subprocess.run(
+                [str(taut_bin), "check", str(src_path), "--export-lean4", str(out_dir)],
+                cwd=ROOT,
+                env=env,
+                capture_output=True,
+                text=True,
+                timeout=120,
+            )
+            if exp.returncode != 0:
+                return False, f"taut check --export-lean4 failed on `{name}`:\n{exp.stdout}\n{exp.stderr}"
+            mf_path = out_dir / "lean4_manifest.json"
+            if not mf_path.is_file():
+                return False, f"missing `{mf_path}` for `{name}`"
+            mf = json.loads(mf_path.read_text(encoding="utf-8"))
+            obls = mf.get("obligations", [])
+            if len(obls) < min_obls:
+                return False, f"expected >= {min_obls} obligations for `{name}`, got {len(obls)}"
+            spec_path = out_dir / mf["spec_file"]
+            spec_raw = spec_path.read_text(encoding="utf-8")
+            spec_code = strip_lean_comments(spec_raw)
+            for needle in must_contain:
+                if needle not in spec_code:
+                    return False, f"`{name}` exported spec missing expected `{needle}`"
+            for forbidden in (r"\bsorry\b", r"\badmit\b", r"^\s*axiom\b"):
+                if re.search(forbidden, spec_code, flags=re.MULTILINE):
+                    return False, f"`{name}` exported spec contains forbidden `{forbidden}`"
+            vp = subprocess.run(
+                [str(taut_bin), "verify-proofs", str(out_dir), "--solver", "lean4"],
+                cwd=ROOT,
+                env=env,
+                capture_output=True,
+                text=True,
+                timeout=120,
+            )
+            if vp.returncode != 0:
+                return False, f"verify-proofs --solver lean4 failed on `{name}`:\n{vp.stdout}\n{vp.stderr}"
+            if lean_bin:
+                m_ns = re.search(r"^\s*namespace\s+([A-Za-z0-9_.]+)", spec_raw, flags=re.MULTILINE)
+                ns = m_ns.group(1) if m_ns else mf.get("module_name", "TautSpec")
+                thm_names = [f"{ns}.{o['lean_theorem_name']}" for o in obls]
+                audit_lean = out_dir / f"Audit_{name}.lean"
+                audit_lean.write_text(
+                    spec_raw + "\n" + "\n".join(f"#print axioms {t}" for t in thm_names) + "\n",
+                    encoding="utf-8",
+                )
+                proc = subprocess.run([lean_bin, str(audit_lean)], capture_output=True, text=True, timeout=120)
+                if proc.returncode != 0:
+                    return False, f"Lean 4 rejected `{name}`:\n{proc.stdout}\n{proc.stderr}"
+                ok, err = check_axioms_stdout(proc.stdout, thm_names)
+                if not ok:
+                    return False, f"`{name}` axiom violation: {err}"
+            total_obls += len(obls)
+    mode = "live" if lean_bin else "static"
+    return True, f"Gate2d({mode} {total_obls}/{total_obls} Bytes+CrossModKw)"
 
 
 def gate2b_verifythis_loops(taut_bin: Path, lean_bin: str | None) -> tuple[bool, str]:
@@ -722,6 +909,12 @@ def main() -> int:
             print(f"FAIL [Gate 2c]: {msg2c}", file=sys.stderr)
             return 1
         summaries.append(msg2c)
+
+        ok2d, msg2d = gate2d_bytes_and_cross_module_export(taut_bin, lean_bin)
+        if not ok2d:
+            print(f"FAIL [Gate 2d]: {msg2d}", file=sys.stderr)
+            return 1
+        summaries.append(msg2d)
 
         ok3, msg3 = gate3_live_conformance(taut_bin, lean_bin)
         if not ok3:

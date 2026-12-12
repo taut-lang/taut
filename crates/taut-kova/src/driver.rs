@@ -11,7 +11,10 @@ use super::ffi_bridge::{
 use super::kbc::encode_kir_text_to_kbc;
 use super::lower::{KirEmitOptions, emit_kir_from_mir};
 use super::prep::{KovaProgramMeta, current_target_os_tag, extract_program_meta, preprocess_program_for_kova};
+use super::split::{KovaPkgMap, extract_kova_pkg_map, split_kir_by_package};
+use super::types::kir_fn_symbol_name;
 use sha2::{Digest, Sha256};
+use std::collections::{BTreeMap, BTreeSet};
 use std::env;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -21,14 +24,51 @@ use taut_mir::MirProgram;
 use taut_syntax::Program;
 use taut_verify::CheckReport;
 
+/// Owned variant of `prepare_ssa_mir_meta_and_pkgs_for_kova` for strict `--backend kova` builds:
+/// drops `Program` immediately after interface/closure desugaring and drops `CheckReport`
+/// immediately after extracting `MirHints` — BEFORE `lower_program_to_ssa_mir` allocates the
+/// full `MirProgram`, cutting peak frontend-to-MIR memory overlap by ~400–500 MB on large apps!
+pub fn prepare_owned_ssa_mir_meta_and_pkgs_for_kova(
+    prog: Program,
+    report: CheckReport,
+    target_spec: Option<&str>,
+) -> Result<(MirProgram, KovaProgramMeta, KovaPkgMap), String> {
+    let target_os = current_target_os_tag(target_spec);
+    let gpu_analysis = report.mir.gpu_analysis();
+    let mut prepared = taut_lower::lower_interfaces::prepare_program_for_codegen_with_hir(
+        &prog,
+        Some(&report.mir.infallible_casts),
+        report.verified_hir(),
+        |p| taut_gpu::gpu_shader::inline_embedded_gpu_shaders_with_analysis(p, &gpu_analysis),
+    )?;
+    drop(gpu_analysis);
+    drop(prog);
+    let mir_hints = report.mir.to_mir_hints();
+    drop(report);
+    preprocess_program_for_kova(
+        &mut prepared.program,
+        &prepared.vtables,
+        &prepared.dyn_interfaces,
+    );
+    prepared.vtables.clear();
+    prepared.dyn_interfaces.clear();
+    let meta = extract_program_meta(&prepared.program, target_os);
+    let pkg_map = extract_kova_pkg_map(&prepared.program);
+    let mir = taut_mir::lower_program_to_ssa_mir(&prepared.program, &mir_hints);
+    drop(prepared);
+    drop(mir_hints);
+    Ok((mir, meta, pkg_map))
+}
+
 /// Lower a verified Taut AST `Program` through interface/for-loop/print desugaring + Kova
-/// post-verification AST preprocessing (`unsafe`, H10 FFI scopes, closures) into SSA MIR
-/// plus per-record / `extern "C"` / `@ffi.c_src` metadata ready for Kova KIR emission.
-pub fn prepare_ssa_mir_and_meta_for_kova(
+/// post-verification AST preprocessing (`unsafe`, H10 FFI scopes, closures) into SSA MIR,
+/// per-record / `extern "C"` / `@ffi.c_src` metadata, and per-package ownership metadata
+/// ready for per-package split Kova KIR emission.
+pub fn prepare_ssa_mir_meta_and_pkgs_for_kova(
     prog: &Program,
     report: &CheckReport,
     target_spec: Option<&str>,
-) -> Result<(MirProgram, KovaProgramMeta), String> {
+) -> Result<(MirProgram, KovaProgramMeta, KovaPkgMap), String> {
     let target_os = current_target_os_tag(target_spec);
     let gpu_analysis = report.mir.gpu_analysis();
     let mut prepared = taut_lower::lower_interfaces::prepare_program_for_codegen_with_hir(
@@ -37,16 +77,33 @@ pub fn prepare_ssa_mir_and_meta_for_kova(
         report.verified_hir(),
         |p| taut_gpu::gpu_shader::inline_embedded_gpu_shaders_with_analysis(p, &gpu_analysis),
     )?;
+    drop(gpu_analysis);
     preprocess_program_for_kova(
         &mut prepared.program,
         &prepared.vtables,
         &prepared.dyn_interfaces,
     );
+    prepared.vtables.clear();
+    prepared.dyn_interfaces.clear();
     let meta = extract_program_meta(&prepared.program, target_os);
+    let pkg_map = extract_kova_pkg_map(&prepared.program);
     let mir = taut_mir::lower_program_to_ssa_mir(
         &prepared.program,
         &report.mir.to_mir_hints(),
     );
+    drop(prepared);
+    Ok((mir, meta, pkg_map))
+}
+
+/// Lower a verified Taut AST `Program` through interface/for-loop/print desugaring + Kova
+/// post-verification AST preprocessing (`unsafe`, H10 FFI scopes, closures) into SSA MIR
+/// plus per-record / `extern "C"` / `@ffi.c_src` metadata ready for Kova KIR emission.
+pub fn prepare_ssa_mir_and_meta_for_kova(
+    prog: &Program,
+    report: &CheckReport,
+    target_spec: Option<&str>,
+) -> Result<(MirProgram, KovaProgramMeta), String> {
+    let (mir, meta, _) = prepare_ssa_mir_meta_and_pkgs_for_kova(prog, report, target_spec)?;
     Ok((mir, meta))
 }
 
@@ -79,6 +136,7 @@ pub struct KovaBuildOptions {
     pub checked_overflow: bool,
     pub debug_info: bool,
     pub output_kind: KovaOutputKind,
+    pub no_runtime: bool,
     pub target_spec: Option<String>,
     pub emit_kir_path: Option<PathBuf>,
     pub build_cache_dir: Option<PathBuf>,
@@ -90,6 +148,8 @@ pub struct KovaBuildOptions {
     pub shared_soname: Option<String>,
     pub validate_lowering: bool,
     pub meta: Option<KovaProgramMeta>,
+    /// Optional per-function package ownership & bucket slugs for multi-package split compilation.
+    pub pkg_map: Option<KovaPkgMap>,
 }
 
 impl Default for KovaBuildOptions {
@@ -100,6 +160,7 @@ impl Default for KovaBuildOptions {
             checked_overflow: true,
             debug_info: false,
             output_kind: KovaOutputKind::Executable,
+            no_runtime: false,
             target_spec: None,
             emit_kir_path: None,
             build_cache_dir: None,
@@ -111,6 +172,7 @@ impl Default for KovaBuildOptions {
             shared_soname: None,
             validate_lowering: false,
             meta: None,
+            pkg_map: None,
         }
     }
 }
@@ -140,6 +202,8 @@ pub struct KovaBuildArtifact {
     pub kova_compile_ms: f64,
     pub link_ms: f64,
     pub cache_hit: bool,
+    pub cache_hits: usize,
+    pub cache_total: usize,
 }
 
 #[derive(Debug, Clone)]
@@ -318,16 +382,186 @@ pub(crate) fn unique_temp_path(stem: &str, ext: &str) -> PathBuf {
     ))
 }
 
+fn resolve_kova_inline_leaf_max_insts(opt_level: &str) -> usize {
+    if let Ok(raw) = env::var("TAUT_KOVA_INLINE_LEAF_INSTS")
+        && let Ok(v) = raw.trim().parse::<usize>()
+    {
+        return v;
+    }
+    match opt_level.trim() {
+        "O3" | "-O3" => 40,
+        "O2" | "-O2" => 16,
+        _ => 0,
+    }
+}
+
+/// Encode owned KIR text to compact binary `.kbc` v1 (or fallback `.kir`), write to disk,
+/// and drop both `kir_text` and encoded `.kbc` bytes immediately before returning.
+fn write_kir_or_kbc_wire_owned(
+    kir_text: String,
+    stem: &str,
+    existing_kir_path: Option<&Path>,
+) -> Result<(PathBuf, bool), String> {
+    let enc = encode_kir_text_to_kbc(&kir_text);
+    match enc {
+        Ok(kbc_bytes) => {
+            drop(kir_text);
+            let p = unique_temp_path(stem, "kbc");
+            fs::write(&p, &kbc_bytes).map_err(|e| format!("failed to write temp KBC: {e}"))?;
+            drop(kbc_bytes);
+            Ok((p, true))
+        }
+        Err(_) => {
+            if let Some(p) = existing_kir_path {
+                drop(kir_text);
+                Ok((p.to_path_buf(), false))
+            } else {
+                let p = unique_temp_path(stem, "kir");
+                fs::write(&p, &kir_text).map_err(|e| format!("failed to write temp KIR: {e}"))?;
+                drop(kir_text);
+                Ok((p, true))
+            }
+        }
+    }
+}
+
+/// Compile a `.kbc`/`.kir` wire file via in-process `libkova` (with seamless CLI fallback).
+#[allow(clippy::too_many_arguments)]
+fn invoke_kova_compile_wire(
+    kova_bin: Option<&Path>,
+    wire_path: &Path,
+    target: &KovaTarget,
+    opt_level: &str,
+    debug_info: bool,
+    kmir_cache_dir: Option<&Path>,
+    direct_exe: bool,
+    print_return_value: bool,
+    compile_dest: &Path,
+) -> Result<(), String> {
+    let in_process_res = if direct_exe {
+        try_build_exe_from_file_in_process(
+            kova_bin,
+            wire_path,
+            target.kova_name,
+            opt_level,
+            "taut_main",
+            print_return_value,
+            compile_dest,
+        )
+    } else {
+        try_compile_file_ex_in_process(
+            kova_bin,
+            wire_path,
+            target.kova_name,
+            opt_level,
+            debug_info,
+            kmir_cache_dir,
+            compile_dest,
+        )
+    };
+
+    let run_cli = |bin: &Path, prefix_err: Option<&str>| -> Result<(), String> {
+        let mut kova_cmd = Command::new(bin);
+        if direct_exe {
+            kova_cmd
+                .arg("exe")
+                .arg(wire_path)
+                .arg(target.kova_name)
+                .arg(compile_dest);
+            if let Some(flag) = kova_opt_flag(opt_level) {
+                kova_cmd.arg(flag);
+            } else {
+                kova_cmd.arg("-O0");
+            }
+            kova_cmd.args(["--entry", "taut_main"]);
+            if print_return_value {
+                kova_cmd.arg("--print-ret");
+            }
+        } else {
+            kova_cmd
+                .arg("compile")
+                .arg(wire_path)
+                .arg(target.kova_name)
+                .arg(compile_dest);
+            if let Some(flag) = kova_opt_flag(opt_level) {
+                kova_cmd.arg(flag);
+            }
+        }
+        let kova_out = kova_cmd
+            .output()
+            .map_err(|e| format!("failed to execute `{}`: {e}", bin.display()))?;
+        if kova_out.status.success() {
+            Ok(())
+        } else if let Some(ffi_err) = prefix_err {
+            Err(format!(
+                "{}; CLI fallback `kova {}` also failed (exit {:?}):\n{}\n{}",
+                ffi_err,
+                if direct_exe { "exe" } else { "compile" },
+                kova_out.status.code(),
+                String::from_utf8_lossy(&kova_out.stdout),
+                String::from_utf8_lossy(&kova_out.stderr)
+            ))
+        } else {
+            Err(format!(
+                "`kova {}` failed (exit {:?}):\n{}\n{}",
+                if direct_exe { "exe" } else { "compile" },
+                kova_out.status.code(),
+                String::from_utf8_lossy(&kova_out.stdout),
+                String::from_utf8_lossy(&kova_out.stderr)
+            ))
+        }
+    };
+
+    match in_process_res {
+        Some(Ok(_written_bytes)) => Ok(()),
+        Some(Err(ffi_err)) => {
+            if let Some(bin) = kova_bin {
+                run_cli(bin, Some(&ffi_err))
+            } else {
+                Err(ffi_err)
+            }
+        }
+        None => {
+            let owned_bin;
+            let bin = match kova_bin {
+                Some(b) => b,
+                None => {
+                    owned_bin = find_kova_binary()?;
+                    owned_bin.as_path()
+                }
+            };
+            run_cli(bin, None)
+        }
+    }
+}
+
 pub fn compile_mir_with_kova(
     mir: &MirProgram,
     out_path: &Path,
     opts: &KovaBuildOptions,
+) -> Result<KovaBuildArtifact, String> {
+    compile_owned_mir_with_kova(mir.clone(), out_path, opts.clone())
+}
+
+/// Owned Kova compilation entrypoint that aggressively drops `MirProgram`, `KovaProgramMeta`,
+/// and monolithic KIR text BEFORE invoking `libkova` / `kova`, and performs per-package KIR
+/// splitting + sequential content-addressed `.o` caching for multi-package builds.
+pub fn compile_owned_mir_with_kova(
+    mir: MirProgram,
+    out_path: &Path,
+    mut opts: KovaBuildOptions,
 ) -> Result<KovaBuildArtifact, String> {
     let kova_bin = find_kova_binary().ok();
     let target = map_target_to_kova(opts.target_spec.as_deref(), out_path)?;
     let wants_exec = opts.output_kind == KovaOutputKind::Executable && !target.is_wasm;
     let wants_static = opts.output_kind == KovaOutputKind::StaticLib;
     let wants_shared = opts.output_kind == KovaOutputKind::SharedLib;
+    if target.is_wasm && (wants_static || wants_shared) {
+        return Err(
+            "`--backend kova --target wasm32` emits a standalone `.wasm` module; omit `--lib static`/`--lib shared`"
+                .to_string(),
+        );
+    }
     if wants_exec && !target.supports_direct_exe {
         return Err(format!(
             "`--backend kova` target `{}` emits relocatable objects; pass `--lib obj` (or `-o out.{}`)",
@@ -343,21 +577,59 @@ pub fn compile_mir_with_kova(
         );
     }
 
+    let rename_main = (wants_exec || wants_static || wants_shared) && has_main;
+    let lib_roots: Option<Vec<String>> = if (wants_static || wants_shared)
+        && let Some(meta) = &opts.meta
+        && !meta.ffi_exports.is_empty()
+    {
+        Some(meta.ffi_exports.keys().cloned().collect())
+    } else if wants_exec && has_main {
+        Some(vec!["main".to_string()])
+    } else {
+        None
+    };
+
+    // Extract tiny link/export metadata and KIR-symbol->package map BEFORE moving `opts.meta` into KIR emission!
+    let mut meta_c_sources: Vec<PathBuf> = Vec::new();
+    let mut meta_link_libs: Vec<String> = Vec::new();
+    let mut meta_link_frameworks: Vec<String> = Vec::new();
+    let mut exported_c_symbols: Vec<String> = Vec::new();
+    if let Some(meta) = &opts.meta {
+        meta_c_sources = meta.c_sources.clone();
+        meta_link_libs = meta.link_libs.clone();
+        meta_link_frameworks = meta.link_frameworks.clone();
+        for sym in meta.ffi_exports.values() {
+            if !exported_c_symbols.contains(sym) {
+                exported_c_symbols.push(sym.clone());
+            }
+        }
+    }
+    let pkg_map = opts.pkg_map.take();
+    let mut kir_fn_to_pkg: BTreeMap<String, u32> = BTreeMap::new();
+    let pkg_buckets: BTreeMap<u32, String> = if let Some(pm) = pkg_map {
+        for f in &mir.functions {
+            let ksym = kir_fn_symbol_name(&f.name, rename_main, opts.meta.as_ref());
+            let pid = pm.fn_packages.get(&f.name).copied().unwrap_or(0);
+            kir_fn_to_pkg.insert(ksym, pid);
+        }
+        pm.pkg_buckets
+    } else {
+        BTreeMap::new()
+    };
+
     let emit_opts = KirEmitOptions {
         module_name: opts.module_name.clone(),
         checked_overflow: opts.checked_overflow,
-        rename_main_for_c_entry: wants_exec && has_main,
-        root_fns: if wants_exec && has_main {
-            Some(vec!["main".to_string()])
-        } else {
-            None
-        },
-        meta: opts.meta.clone(),
+        rename_main_for_c_entry: rename_main,
+        root_fns: lib_roots,
+        meta: opts.meta.take(),
     };
 
     let t_kir = Instant::now();
-    let kir = emit_kir_from_mir(mir, &emit_opts)?;
+    let kir = emit_kir_from_mir(&mir, &emit_opts)?;
     let kir_emit_ms = t_kir.elapsed().as_secs_f64() * 1000.0;
+    // Free `KovaProgramMeta` immediately after KIR emission.
+    drop(emit_opts);
 
     if let Some(parent) = out_path.parent() {
         if !parent.as_os_str().is_empty() {
@@ -375,6 +647,80 @@ pub fn compile_mir_with_kova(
             .map_err(|e| format!("failed to write KIR `{}`: {e}", p.display()))?;
     }
 
+    let mut tv_ms = 0.0f64;
+    let mut tv_proved = 0usize;
+    let mut tv_skipped = 0usize;
+    if opts.validate_lowering {
+        let t_tv = Instant::now();
+        let tv = crate::translation_validation::validate_mir_to_kir(&mir, &kir.kir_text)?;
+        tv_ms = t_tv.elapsed().as_secs_f64() * 1000.0;
+        tv_proved = tv.proved;
+        tv_skipped = tv.skipped;
+        if !tv.ok {
+            let mut details = String::new();
+            for fr in &tv.functions {
+                if let crate::translation_validation::KirTvStatus::Mismatch { counterexample } =
+                    &fr.status
+                {
+                    details.push_str(&format!(
+                        "\n  - `{}` (@{}): counterexample: {}",
+                        fr.fn_name, fr.kir_symbol, counterexample
+                    ));
+                }
+            }
+            return Err(format!(
+                "FAIL-CLOSED: MIR -> Kova KIR translation validation failed ({} mismatch(es)):{}",
+                tv.failed, details
+            ));
+        }
+    }
+    // Free entire `MirProgram` immediately after KIR emit + optional translation validation!
+    drop(mir);
+
+    // Extract small summary fields from `kir` before moving/dropping `kir.kir_text`.
+    let kir_bytes = kir.kir_text.len();
+    let emitted_fns_len = kir.emitted_fns.len();
+    let nsw_ops = kir.nsw_ops;
+    let ovf_ops = kir.ovf_ops;
+    let tailcalls = kir.tailcalls;
+    let entry_returns_unit = kir.entry_returns_unit;
+    let entry_returns_bool = kir.entry_returns_bool;
+    let entry_returns_float = kir.entry_returns_float;
+    let uses_taut_rt = kir.uses_taut_rt;
+    let uses_http = kir.kir_text.contains("taut_sys_http");
+    let uses_os = kir.kir_text.contains("@taut_sys_");
+    let has_drop_helpers = kir.kir_text.contains("\nfn @__kova_drop_");
+    let has_c_sources = !opts.extra_c_sources.is_empty()
+        || !opts.link_libs.is_empty()
+        || !meta_c_sources.is_empty()
+        || !meta_link_libs.is_empty();
+    let has_non_kova_extern = kir.extern_fns.iter().any(|s| !s.starts_with("kova_rt_"));
+    let needs_rt_link = wants_exec && (uses_taut_rt || has_c_sources || has_non_kova_extern);
+    let direct_exe = wants_exec && !needs_rt_link;
+
+    let distinct_user_pkgs: usize = if kir_fn_to_pkg.is_empty() {
+        1
+    } else {
+        kir.emitted_fns
+            .iter()
+            .map(|ksym| kir_fn_to_pkg.get(ksym).copied().unwrap_or(0))
+            .collect::<BTreeSet<u32>>()
+            .len()
+    };
+    let no_split = env::var("TAUT_KOVA_NO_SPLIT").as_deref() == Ok("1");
+    let inline_leaf_max_insts = resolve_kova_inline_leaf_max_insts(&opts.opt_level);
+    let can_split = distinct_user_pkgs >= 2
+        && !target.is_wasm
+        && opts.emit_kir_path.is_none()
+        && opts.output_kind != KovaOutputKind::Object
+        && !direct_exe
+        && !no_split;
+    let expected_units = if can_split {
+        distinct_user_pkgs + usize::from(has_drop_helpers)
+    } else {
+        1
+    };
+
     let no_cache = env::var("TAUT_NO_CACHE").as_deref() == Ok("1");
     let sanitize_env = env::var("TAUT_SANITIZE").unwrap_or_default();
     let kova_fp = kova_bin_fingerprint(kova_bin.as_deref());
@@ -385,7 +731,7 @@ pub fn compile_mir_with_kova(
     } else {
         opts.build_cache_dir.as_ref().and_then(|cdir| {
             let mut h = Sha256::new();
-            h.update(b"kova-fastbin-v5\0");
+            h.update(b"kova-fastbin-v7\0");
             h.update(kova_fp.as_bytes());
             h.update(b"\0");
             h.update(sanitize_env.as_bytes());
@@ -393,26 +739,29 @@ pub fn compile_mir_with_kova(
             h.update(target.kova_name.as_bytes());
             h.update(b"\0");
             h.update(opts.opt_level.as_bytes());
+            h.update(b"\0");
+            h.update(opts.shared_soname.as_deref().unwrap_or("").as_bytes());
             h.update([
                 opts.debug_info as u8,
                 opts.print_return_value as u8,
                 opts.force_run_stats_main as u8,
                 opts.output_kind as u8,
+                opts.no_runtime as u8,
+                can_split as u8,
             ]);
+            h.update((inline_leaf_max_insts as u64).to_le_bytes());
             h.update(kir.kir_text.as_bytes());
-            if let Some(meta) = &opts.meta {
-                for p in &meta.c_sources {
-                    h.update(p.to_string_lossy().as_bytes());
-                    if let Ok(b) = fs::read(p) {
-                        h.update(&b);
-                    }
+            for p in &meta_c_sources {
+                h.update(p.to_string_lossy().as_bytes());
+                if let Ok(b) = fs::read(p) {
+                    h.update(&b);
                 }
-                for l in &meta.link_libs {
-                    h.update(l.as_bytes());
-                }
-                for f in &meta.link_frameworks {
-                    h.update(f.as_bytes());
-                }
+            }
+            for l in &meta_link_libs {
+                h.update(l.as_bytes());
+            }
+            for f in &meta_link_frameworks {
+                h.update(f.as_bytes());
             }
             for p in &opts.extra_c_sources {
                 h.update(p.to_string_lossy().as_bytes());
@@ -437,36 +786,15 @@ pub fn compile_mir_with_kova(
             Some(cdir.join(format!("fastbin_v1_kova_{}__{}.out", bucket, hex)))
         })
     };
-    let mut tv_ms = 0.0f64;
-    let mut tv_proved = 0usize;
-    let mut tv_skipped = 0usize;
-    if opts.validate_lowering {
-        let t_tv = Instant::now();
-        let tv = crate::translation_validation::validate_mir_to_kir(mir, &kir.kir_text)?;
-        tv_ms = t_tv.elapsed().as_secs_f64() * 1000.0;
-        tv_proved = tv.proved;
-        tv_skipped = tv.skipped;
-        if !tv.ok {
-            let mut details = String::new();
-            for fr in &tv.functions {
-                if let crate::translation_validation::KirTvStatus::Mismatch { counterexample } =
-                    &fr.status
-                {
-                    details.push_str(&format!(
-                        "\n  - `{}` (@{}): counterexample: {}",
-                        fr.fn_name, fr.kir_symbol, counterexample
-                    ));
-                }
-            }
-            return Err(format!(
-                "FAIL-CLOSED: MIR -> Kova KIR translation validation failed ({} mismatch(es)):{}",
-                tv.failed, details
-            ));
-        }
-    }
 
     if let Some(cp) = &fastbin_cache_path {
         if cp.is_file() && fs::copy(cp, out_path).is_ok() {
+            let meta_path = cp.with_extension("units");
+            let cached_total = fs::read_to_string(&meta_path)
+                .ok()
+                .and_then(|s| s.trim().parse::<usize>().ok())
+                .unwrap_or(expected_units);
+            drop(kir);
             #[cfg(unix)]
             if wants_exec {
                 use std::os::unix::fs::PermissionsExt;
@@ -481,11 +809,11 @@ pub fn compile_mir_with_kova(
                 output_path: out_path.display().to_string(),
                 target_name: target.display_name.to_string(),
                 binary_bytes,
-                kir_bytes: kir.kir_text.len(),
-                emitted_fns: kir.emitted_fns.len(),
-                nsw_ops: kir.nsw_ops,
-                ovf_ops: kir.ovf_ops,
-                tailcalls: kir.tailcalls,
+                kir_bytes,
+                emitted_fns: emitted_fns_len,
+                nsw_ops,
+                ovf_ops,
+                tailcalls,
                 kir_emit_ms,
                 tv_ms,
                 tv_proved,
@@ -493,264 +821,411 @@ pub fn compile_mir_with_kova(
                 kova_compile_ms: 0.0,
                 link_ms: 0.0,
                 cache_hit: true,
+                cache_hits: cached_total,
+                cache_total: cached_total,
             });
         }
     }
 
-    // Prefer compact binary `.kbc` v1 wire channel (~42% smaller, zero text lexing inside Kova!),
-    // with seamless fallback to text `.kir` only if binary encoding is rejected.
-    let (wire_path, wire_bytes, remove_wire) = match encode_kir_text_to_kbc(&kir.kir_text) {
-        Ok(kbc_bytes) => {
-            let p = unique_temp_path(&opts.module_name, "kbc");
-            let n = kbc_bytes.len();
-            fs::write(&p, &kbc_bytes).map_err(|e| format!("failed to write temp KBC: {e}"))?;
-            (p, n, true)
+    // Move `kir_text` out and drop the rest of `KirModuleOutput`.
+    let kir_text = kir.kir_text;
+    drop(kir.emitted_fns);
+    drop(kir.extern_fns);
+
+    // Split multi-package modules into per-package KIR units and compile missing units
+    // sequentially (one unit at a time in `libkova`), bounding backend peak RSS to one package!
+    let split_units = if can_split {
+        split_kir_by_package(
+            &kir_text,
+            &opts.module_name,
+            &kir_fn_to_pkg,
+            &pkg_buckets,
+            inline_leaf_max_insts,
+        )
+    } else {
+        None
+    };
+
+    let t_kova = Instant::now();
+    let mut compiled_objs: Vec<(PathBuf, bool /* is_temp */)> = Vec::new();
+    let mut cache_hits = 0usize;
+    let mut cache_total = 1usize;
+    let mut is_direct_output = false;
+
+    if let Some(units) = split_units {
+        // Free monolithic KIR text IMMEDIATELY before compiling any split unit!
+        drop(kir_text);
+        cache_total = units.len();
+        let pkg_cache_dir = if no_cache {
+            None
+        } else {
+            opts.build_cache_dir.as_ref().map(|d| {
+                let sub = d.join("kova_pkg_v1");
+                let _ = fs::create_dir_all(&sub);
+                sub
+            })
+        };
+        let opt_tag = opts
+            .opt_level
+            .trim()
+            .trim_start_matches('-')
+            .to_ascii_lowercase();
+
+        // Pre-resolve cache hits and serialize only uncached units to compact `.kbc` wire files,
+        // dropping every `unit.kir_text` BEFORE invoking any Kova compiler!
+        struct PendingSplitJob {
+            idx: usize,
+            bucket: String,
+            wire_path: PathBuf,
+            remove_wire: bool,
+            tmp_obj_path: PathBuf,
+            cache_path: Option<PathBuf>,
         }
-        Err(_) => {
-            if let Some(p) = &opts.emit_kir_path {
-                (p.clone(), kir.kir_text.len(), false)
+        let mut obj_slots: Vec<Option<(PathBuf, bool)>> = vec![None; cache_total];
+        let mut pending_jobs: Vec<PendingSplitJob> = Vec::new();
+
+        for (idx, unit) in units.into_iter().enumerate() {
+            let unit_cache_path = pkg_cache_dir.as_ref().map(|pcd| {
+                let mut h = Sha256::new();
+                h.update(b"kova-pkg-obj-v1\0");
+                h.update(kova_fp.as_bytes());
+                h.update(b"\0");
+                h.update(sanitize_env.as_bytes());
+                h.update(b"\0");
+                h.update(target.kova_name.as_bytes());
+                h.update(b"\0");
+                h.update(opts.opt_level.as_bytes());
+                h.update([opts.debug_info as u8]);
+                h.update(unit.kir_text.as_bytes());
+                let digest = h.finalize();
+                let hex: String = digest.iter().take(16).map(|b| format!("{:02x}", b)).collect();
+                pcd.join(format!(
+                    "pkg_{}_{}__{}.{}",
+                    unit.bucket, opt_tag, hex, target.obj_ext
+                ))
+            });
+
+            if let Some(cp) = &unit_cache_path
+                && cp.is_file()
+            {
+                taut_syntax::cache::touch_if_stale(cp);
+                obj_slots[idx] = Some((cp.clone(), false));
+                cache_hits += 1;
+                drop(unit);
+                continue;
+            }
+
+            let unit_tag = unit.unit_tag;
+            let (wire_path, remove_wire) =
+                write_kir_or_kbc_wire_owned(unit.kir_text, &unit_tag, None)?;
+            // Place temp `.o` inside `pkg_cache_dir` when caching so atomic rename is same-FS!
+            let tmp_obj_path = if let Some(pcd) = &pkg_cache_dir {
+                pcd.join(format!(
+                    "tmp_{}_{}_{}.{}",
+                    unit_tag,
+                    std::process::id(),
+                    idx,
+                    target.obj_ext
+                ))
             } else {
-                let p = unique_temp_path(&opts.module_name, "kir");
-                fs::write(&p, &kir.kir_text)
-                    .map_err(|e| format!("failed to write temp KIR: {e}"))?;
-                (p, kir.kir_text.len(), true)
+                unique_temp_path(&unit_tag, target.obj_ext)
+            };
+            pending_jobs.push(PendingSplitJob {
+                idx,
+                bucket: unit.bucket,
+                wire_path,
+                remove_wire,
+                tmp_obj_path,
+                cache_path: unit_cache_path,
+            });
+        }
+
+        // Prefer isolated `kova compile` subprocesses for multi-package split units when `kova`
+        // CLI is present (and debug info is off): each child starts with a clean heap and returns
+        // 100% of its pages to the OS on exit, avoiding in-process heap high-water accumulation
+        // AND enabling bounded multi-unit parallelism (`TAUT_KOVA_JOBS`, default `min(cpus, 2)`).
+        let use_isolated_subproc = kova_bin.is_some()
+            && !opts.debug_info
+            && env::var("KOVA_FORCE_INPROC").as_deref() != Ok("1");
+
+        if !pending_jobs.is_empty() && use_isolated_subproc {
+            let bin_ref = kova_bin.as_deref().unwrap();
+            let opt_flag = kova_opt_flag(&opts.opt_level);
+            let target_name = target.kova_name;
+            let max_workers = env::var("TAUT_KOVA_JOBS")
+                .ok()
+                .and_then(|s| s.trim().parse::<usize>().ok())
+                .filter(|&n| n >= 1)
+                .unwrap_or_else(|| {
+                    std::thread::available_parallelism()
+                        .map(|n| n.get())
+                        .unwrap_or(2)
+                        .min(2)
+                        .max(1)
+                })
+                .min(pending_jobs.len());
+
+            let next_job = std::sync::atomic::AtomicUsize::new(0);
+            let results: std::sync::Mutex<Vec<Result<(usize, PathBuf, bool), String>>> =
+                std::sync::Mutex::new(Vec::with_capacity(pending_jobs.len()));
+
+            std::thread::scope(|s| {
+                let jobs_ref = &pending_jobs;
+                let next_ref = &next_job;
+                let res_ref = &results;
+                for _ in 0..max_workers {
+                    s.spawn(move || {
+                        loop {
+                            let ji = next_ref.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                            if ji >= jobs_ref.len() {
+                                break;
+                            }
+                            let job = &jobs_ref[ji];
+                            let mut cmd = Command::new(bin_ref);
+                            cmd.arg("compile")
+                                .arg(&job.wire_path)
+                                .arg(target_name)
+                                .arg(&job.tmp_obj_path);
+                            if let Some(fl) = opt_flag {
+                                cmd.arg(fl);
+                            }
+                            let out = cmd.output();
+                            if job.remove_wire {
+                                let _ = fs::remove_file(&job.wire_path);
+                            }
+                            let item_res = match out {
+                                Ok(o) if o.status.success() => {
+                                    if let Some(cp) = &job.cache_path {
+                                        if fs::rename(&job.tmp_obj_path, cp).is_ok() {
+                                            Ok((job.idx, cp.clone(), false))
+                                        } else if fs::copy(&job.tmp_obj_path, cp).is_ok() {
+                                            let _ = fs::remove_file(&job.tmp_obj_path);
+                                            Ok((job.idx, cp.clone(), false))
+                                        } else {
+                                            Ok((job.idx, job.tmp_obj_path.clone(), true))
+                                        }
+                                    } else {
+                                        Ok((job.idx, job.tmp_obj_path.clone(), true))
+                                    }
+                                }
+                                Ok(o) => {
+                                    let _ = fs::remove_file(&job.tmp_obj_path);
+                                    Err(format!(
+                                        "split unit `{}` failed (`kova compile` exit {:?}):\n{}\n{}",
+                                        job.bucket,
+                                        o.status.code(),
+                                        String::from_utf8_lossy(&o.stdout),
+                                        String::from_utf8_lossy(&o.stderr)
+                                    ))
+                                }
+                                Err(e) => {
+                                    let _ = fs::remove_file(&job.tmp_obj_path);
+                                    Err(format!(
+                                        "split unit `{}` failed to execute `{}`: {e}",
+                                        job.bucket,
+                                        bin_ref.display()
+                                    ))
+                                }
+                            };
+                            res_ref.lock().unwrap_or_else(|e| e.into_inner()).push(item_res);
+                        }
+                    });
+                }
+            });
+
+            let mut first_err: Option<String> = None;
+            for item in results.into_inner().unwrap_or_else(|e| e.into_inner()) {
+                match item {
+                    Ok((idx, p, is_tmp)) => obj_slots[idx] = Some((p, is_tmp)),
+                    Err(e) => {
+                        if first_err.is_none() {
+                            first_err = Some(e);
+                        }
+                    }
+                }
+            }
+            if let Some(err) = first_err {
+                for slot in obj_slots.into_iter().flatten() {
+                    if slot.1 {
+                        let _ = fs::remove_file(&slot.0);
+                    }
+                }
+                return Err(err);
+            }
+        } else {
+            // Sequential in-process `libkova` fallback (static-only builds or `--debug`).
+            for job in pending_jobs {
+                let res = invoke_kova_compile_wire(
+                    kova_bin.as_deref(),
+                    &job.wire_path,
+                    &target,
+                    &opts.opt_level,
+                    opts.debug_info,
+                    None,
+                    false,
+                    false,
+                    &job.tmp_obj_path,
+                );
+                if job.remove_wire {
+                    let _ = fs::remove_file(&job.wire_path);
+                }
+                if let Err(err) = res {
+                    let _ = fs::remove_file(&job.tmp_obj_path);
+                    for slot in obj_slots.into_iter().flatten() {
+                        if slot.1 {
+                            let _ = fs::remove_file(&slot.0);
+                        }
+                    }
+                    return Err(format!("split unit `{}` failed: {}", job.bucket, err));
+                }
+                if let Some(cp) = job.cache_path {
+                    if fs::rename(&job.tmp_obj_path, &cp).is_ok() {
+                        obj_slots[job.idx] = Some((cp, false));
+                    } else if fs::copy(&job.tmp_obj_path, &cp).is_ok() {
+                        let _ = fs::remove_file(&job.tmp_obj_path);
+                        obj_slots[job.idx] = Some((cp, false));
+                    } else {
+                        obj_slots[job.idx] = Some((job.tmp_obj_path, true));
+                    }
+                } else {
+                    obj_slots[job.idx] = Some((job.tmp_obj_path, true));
+                }
             }
         }
-    };
-    let _ = wire_bytes;
 
-    let has_c_sources = !opts.extra_c_sources.is_empty()
-        || !opts.link_libs.is_empty()
-        || opts
-            .meta
-            .as_ref()
-            .is_some_and(|m| !m.c_sources.is_empty() || !m.link_libs.is_empty());
-    let has_non_kova_extern = kir.extern_fns.iter().any(|s| !s.starts_with("kova_rt_"));
-    let needs_rt_link = wants_exec && (kir.uses_taut_rt || has_c_sources || has_non_kova_extern);
-    let direct_exe = wants_exec && !needs_rt_link;
-
-    // Content-addressed per-module `.o` cache (`obj_v1_kova_<bucket>__<sha256>.<ext>`) so
-    // incremental relinks and `--lib obj` rebuilds skip Kova codegen in 0 ms on unchanged KIR!
-    let obj_cache_path: Option<PathBuf> = if no_cache || direct_exe {
-        None
+        for slot in obj_slots {
+            if let Some(entry) = slot {
+                compiled_objs.push(entry);
+            }
+        }
     } else {
-        opts.build_cache_dir.as_ref().map(|cdir| {
-            let mut h = Sha256::new();
-            h.update(b"kova-obj-v3\0");
-            h.update(kova_fp.as_bytes());
-            h.update(b"\0");
-            h.update(sanitize_env.as_bytes());
-            h.update(b"\0");
-            h.update(target.kova_name.as_bytes());
-            h.update(b"\0");
-            h.update(opts.opt_level.as_bytes());
-            h.update([opts.debug_info as u8]);
-            h.update(kir.kir_text.as_bytes());
-            let digest = h.finalize();
-            let hex: String = digest.iter().take(16).map(|b| format!("{:02x}", b)).collect();
-            let _ = fs::create_dir_all(cdir);
-            let bucket: String = opts
-                .module_name
-                .chars()
-                .map(|c| if c.is_ascii_alphanumeric() { c } else { '_' })
-                .collect();
-            cdir.join(format!(
-                "obj_v1_kova_{}__{}.{}",
-                bucket, hex, target.obj_ext
-            ))
-        })
-    };
-
-    // Tier A (`!uses_taut_rt`): Zero-cc / Zero-ld direct executable emission via `libkova` or `kova exe`!
-    // Tier B (`uses_taut_rt`):  Emit native `.o` via `libkova` or `kova compile` + link Perceus `taut_rt` bridge!
-    let t_kova = Instant::now();
-    let tmp_obj = if wants_static || wants_shared || needs_rt_link {
-        Some(unique_temp_path(&opts.module_name, target.obj_ext))
-    } else {
-        None
-    };
-    let compile_dest = tmp_obj.as_deref().unwrap_or(out_path);
-    let kmir_cache_dir = opts.build_cache_dir.as_ref().map(|d| d.join("kova_kmir"));
-
-    let obj_cache_hit = obj_cache_path
-        .as_ref()
-        .is_some_and(|cp| cp.is_file() && fs::copy(cp, compile_dest).is_ok());
-
-    // `libkova` v1.3.1+ supports all opt levels in-process (`0`=-O0, `2`=-O2, `3`=-Oz, `4`=-O3),
-    // giving zero-subprocess builds even at `-O3`!
-    let kova_compile_res: Result<(), String> = if obj_cache_hit {
-        Ok(())
-    } else {
-        let in_process_res = if direct_exe {
-            try_build_exe_from_file_in_process(
-                kova_bin.as_deref(),
-                &wire_path,
-                target.kova_name,
-                &opts.opt_level,
-                "taut_main",
-                opts.print_return_value,
-                out_path,
-            )
+        // Single-unit path (1-package, `--lib obj`, `--target wasm32`, `--emit-kir`, Tier A `direct_exe`, or `TAUT_KOVA_NO_SPLIT=1`).
+        let obj_cache_path: Option<PathBuf> = if no_cache || direct_exe {
+            None
         } else {
-            try_compile_file_ex_in_process(
+            opts.build_cache_dir.as_ref().map(|cdir| {
+                let mut h = Sha256::new();
+                h.update(b"kova-obj-v3\0");
+                h.update(kova_fp.as_bytes());
+                h.update(b"\0");
+                h.update(sanitize_env.as_bytes());
+                h.update(b"\0");
+                h.update(target.kova_name.as_bytes());
+                h.update(b"\0");
+                h.update(opts.opt_level.as_bytes());
+                h.update([opts.debug_info as u8]);
+                h.update(kir_text.as_bytes());
+                let digest = h.finalize();
+                let hex: String = digest.iter().take(16).map(|b| format!("{:02x}", b)).collect();
+                let _ = fs::create_dir_all(cdir);
+                let bucket: String = opts
+                    .module_name
+                    .chars()
+                    .map(|c| if c.is_ascii_alphanumeric() { c } else { '_' })
+                    .collect();
+                cdir.join(format!(
+                    "obj_v1_kova_{}__{}.{}",
+                    bucket, hex, target.obj_ext
+                ))
+            })
+        };
+
+        let tmp_obj = if wants_static || wants_shared || needs_rt_link {
+            Some(unique_temp_path(&opts.module_name, target.obj_ext))
+        } else {
+            is_direct_output = true;
+            None
+        };
+        let compile_dest = tmp_obj.as_deref().unwrap_or(out_path);
+        let kmir_cache_dir = opts.build_cache_dir.as_ref().map(|d| d.join("kova_kmir"));
+
+        let obj_cache_hit = obj_cache_path
+            .as_ref()
+            .is_some_and(|cp| cp.is_file() && fs::copy(cp, compile_dest).is_ok());
+
+        if obj_cache_hit {
+            drop(kir_text);
+            cache_hits = 1;
+        } else {
+            // Write wire file and drop `kir_text` BEFORE invoking `libkova` / `kova`!
+            let (wire_path, remove_wire) = write_kir_or_kbc_wire_owned(
+                kir_text,
+                &opts.module_name,
+                opts.emit_kir_path.as_deref(),
+            )?;
+            let res = invoke_kova_compile_wire(
                 kova_bin.as_deref(),
                 &wire_path,
-                target.kova_name,
+                &target,
                 &opts.opt_level,
                 opts.debug_info,
                 kmir_cache_dir.as_deref(),
+                direct_exe,
+                opts.print_return_value,
                 compile_dest,
-            )
-        };
-
-        match in_process_res {
-            Some(Ok(_written_bytes)) => Ok(()),
-            Some(Err(ffi_err)) => {
-                // If `libkova` rejected an unsupported mode or failed, surface error cleanly unless CLI fallback helps
-                if let Some(bin) = &kova_bin {
-                    let mut kova_cmd = Command::new(bin);
-                    if direct_exe {
-                        kova_cmd
-                            .arg("exe")
-                            .arg(&wire_path)
-                            .arg(target.kova_name)
-                            .arg(out_path);
-                        if let Some(flag) = kova_opt_flag(&opts.opt_level) {
-                            kova_cmd.arg(flag);
-                        } else {
-                            kova_cmd.arg("-O0");
-                        }
-                        kova_cmd.args(["--entry", "taut_main"]);
-                        if opts.print_return_value {
-                            kova_cmd.arg("--print-ret");
-                        }
-                    } else {
-                        kova_cmd
-                            .arg("compile")
-                            .arg(&wire_path)
-                            .arg(target.kova_name)
-                            .arg(compile_dest);
-                        if let Some(flag) = kova_opt_flag(&opts.opt_level) {
-                            kova_cmd.arg(flag);
-                        }
-                    }
-                    let kova_out = kova_cmd
-                        .output()
-                        .map_err(|e| format!("failed to execute `{}`: {e}", bin.display()))?;
-                    if kova_out.status.success() {
-                        Ok(())
-                    } else {
-                        Err(format!(
-                            "{}; CLI fallback `kova {}` also failed (exit {:?}):\n{}\n{}",
-                            ffi_err,
-                            if direct_exe { "exe" } else { "compile" },
-                            kova_out.status.code(),
-                            String::from_utf8_lossy(&kova_out.stdout),
-                            String::from_utf8_lossy(&kova_out.stderr)
-                        ))
-                    }
-                } else {
-                    Err(ffi_err)
-                }
+            );
+            if remove_wire {
+                let _ = fs::remove_file(&wire_path);
             }
-            None => {
-                let bin = match &kova_bin {
-                    Some(b) => b.clone(),
-                    None => find_kova_binary()?,
-                };
-                let mut kova_cmd = Command::new(&bin);
-                if direct_exe {
-                    kova_cmd
-                        .arg("exe")
-                        .arg(&wire_path)
-                        .arg(target.kova_name)
-                        .arg(out_path);
-                    if let Some(flag) = kova_opt_flag(&opts.opt_level) {
-                        kova_cmd.arg(flag);
-                    } else {
-                        kova_cmd.arg("-O0");
-                    }
-                    kova_cmd.args(["--entry", "taut_main"]);
-                    if opts.print_return_value {
-                        kova_cmd.arg("--print-ret");
-                    }
-                } else {
-                    kova_cmd
-                        .arg("compile")
-                        .arg(&wire_path)
-                        .arg(target.kova_name)
-                        .arg(compile_dest);
-                    if let Some(flag) = kova_opt_flag(&opts.opt_level) {
-                        kova_cmd.arg(flag);
-                    }
+            if let Err(err) = res {
+                if let Some(p) = &tmp_obj {
+                    let _ = fs::remove_file(p);
                 }
-                let kova_out = kova_cmd
-                    .output()
-                    .map_err(|e| format!("failed to execute `{}`: {e}", bin.display()))?;
-                if kova_out.status.success() {
-                    Ok(())
-                } else {
-                    Err(format!(
-                        "`kova {}` failed (exit {:?}):\n{}\n{}",
-                        if direct_exe { "exe" } else { "compile" },
-                        kova_out.status.code(),
-                        String::from_utf8_lossy(&kova_out.stdout),
-                        String::from_utf8_lossy(&kova_out.stderr)
-                    ))
+                return Err(err);
+            }
+            if let Some(cp) = &obj_cache_path {
+                let tmp_cp = unique_temp_path("kova_obj", "tmp");
+                if fs::copy(compile_dest, &tmp_cp).is_ok() {
+                    let _ = fs::rename(&tmp_cp, cp);
+                    let _ = fs::remove_file(&tmp_cp);
                 }
             }
         }
-    };
-    let kova_compile_ms = if obj_cache_hit {
+        if let Some(obj_p) = tmp_obj {
+            compiled_objs.push((obj_p, true));
+        }
+    }
+
+    let kova_compile_ms = if cache_hits == cache_total {
         0.0
     } else {
         t_kova.elapsed().as_secs_f64() * 1000.0
     };
-    if remove_wire {
-        let _ = fs::remove_file(&wire_path);
-    }
-    if let Err(err) = kova_compile_res {
-        if let Some(p) = &tmp_obj {
-            let _ = fs::remove_file(p);
-        }
-        return Err(err);
-    }
-    if !obj_cache_hit {
-        if let Some(cp) = &obj_cache_path {
-            let tmp_cp = unique_temp_path("kova_obj", "tmp");
-            if fs::copy(compile_dest, &tmp_cp).is_ok() {
-                let _ = fs::rename(&tmp_cp, cp);
-                let _ = fs::remove_file(&tmp_cp);
+
+    let cleanup_compiled_objs = |objs: &[(PathBuf, bool)]| {
+        for (p, is_tmp) in objs {
+            if *is_tmp {
+                let _ = fs::remove_file(p);
             }
         }
-    }
+    };
 
-    let is_direct_obj = tmp_obj.is_none();
     let mut link_ms = 0.0;
-    if let Some(obj_p) = tmp_obj {
+    if !compiled_objs.is_empty() {
         let t_link = Instant::now();
         if needs_rt_link {
             let rt_objs = ensure_kova_taut_rt_bridge_objs()?;
-            let uses_http = kir.kir_text.contains("taut_sys_http");
             let http_obj = if uses_http {
                 Some(ensure_kova_taut_http_bridge_obj()?)
             } else {
                 None
             };
-            let uses_os = kir.kir_text.contains("@taut_sys_");
             let cli_mode = uses_os && !opts.force_run_stats_main;
             let entry_c = unique_temp_path(&opts.module_name, "entry.c");
             let ret_stub = build_c_entry_stub(
-                kir.entry_returns_unit,
-                kir.entry_returns_bool,
-                kir.entry_returns_float,
+                entry_returns_unit,
+                entry_returns_bool,
+                entry_returns_float,
                 opts.print_return_value && !cli_mode,
                 cli_mode,
             );
             fs::write(&entry_c, ret_stub)
                 .map_err(|e| format!("failed to write Kova entry stub: {e}"))?;
             let mut cc_cmd = Command::new(host_c_compiler());
-            cc_cmd.arg("-O2").arg(&obj_p);
+            cc_cmd.arg("-O2");
+            for (obj_p, _) in &compiled_objs {
+                cc_cmd.arg(obj_p);
+            }
             for robj in &rt_objs {
                 cc_cmd.arg(robj);
             }
@@ -758,17 +1233,15 @@ pub fn compile_mir_with_kova(
                 cc_cmd.arg(hobj);
             }
             cc_cmd.arg(&entry_c);
-            if let Some(meta) = &opts.meta {
-                for csrc in &meta.c_sources {
-                    cc_cmd.arg(csrc);
-                }
-                for lib in &meta.link_libs {
-                    cc_cmd.arg(format!("-l{}", lib));
-                }
-                if cfg!(target_os = "macos") {
-                    for fw in &meta.link_frameworks {
-                        cc_cmd.arg("-framework").arg(fw);
-                    }
+            for csrc in &meta_c_sources {
+                cc_cmd.arg(csrc);
+            }
+            for lib in &meta_link_libs {
+                cc_cmd.arg(format!("-l{}", lib));
+            }
+            if cfg!(target_os = "macos") {
+                for fw in &meta_link_frameworks {
+                    cc_cmd.arg("-framework").arg(fw);
                 }
             }
             for csrc in &opts.extra_c_sources {
@@ -803,7 +1276,7 @@ pub fn compile_mir_with_kova(
                 .output()
                 .map_err(|e| format!("failed to invoke `{}` for Kova Perceus runtime link: {e}", host_c_compiler()))?;
             link_ms = t_link.elapsed().as_secs_f64() * 1000.0;
-            let _ = fs::remove_file(&obj_p);
+            cleanup_compiled_objs(&compiled_objs);
             let _ = fs::remove_file(&entry_c);
             if !status.status.success() {
                 return Err(format!(
@@ -811,74 +1284,190 @@ pub fn compile_mir_with_kova(
                     String::from_utf8_lossy(&status.stderr)
                 ));
             }
+        } else if wants_static {
+            let mut extra_objs: Vec<PathBuf> = Vec::new();
+            let mut all_c_srcs: Vec<&Path> = Vec::new();
+            for csrc in &meta_c_sources {
+                all_c_srcs.push(csrc.as_path());
+            }
+            for csrc in &opts.extra_c_sources {
+                all_c_srcs.push(csrc.as_path());
+            }
+            for csrc in all_c_srcs {
+                let eo = unique_temp_path(&opts.module_name, "csrc.o");
+                let mut ce = Command::new(host_c_compiler());
+                ce.arg("-O2").arg("-c");
+                if !cfg!(windows) {
+                    ce.arg("-fPIC");
+                }
+                if opts.debug_info {
+                    ce.arg("-g");
+                }
+                let oe = ce
+                    .arg(csrc)
+                    .arg("-o")
+                    .arg(&eo)
+                    .output()
+                    .map_err(|e| format!("failed to compile `{}` for static lib: {e}", csrc.display()))?;
+                if !oe.status.success() {
+                    cleanup_compiled_objs(&compiled_objs);
+                    for p in &extra_objs {
+                        let _ = fs::remove_file(p);
+                    }
+                    return Err(format!(
+                        "compiling `{}` for static lib failed:\n{}",
+                        csrc.display(),
+                        String::from_utf8_lossy(&oe.stderr)
+                    ));
+                }
+                extra_objs.push(eo);
+            }
+
+            let mut owned_rt_objs: Vec<PathBuf> = Vec::new();
+            if !opts.no_runtime && uses_taut_rt {
+                owned_rt_objs.extend(ensure_kova_taut_rt_bridge_objs()?);
+                if uses_http {
+                    owned_rt_objs.push(ensure_kova_taut_http_bridge_obj()?);
+                }
+            }
+            let mut ar_objs: Vec<&Path> = compiled_objs.iter().map(|(p, _)| p.as_path()).collect();
+            for ro in &owned_rt_objs {
+                ar_objs.push(ro.as_path());
+            }
+            for eo in &extra_objs {
+                ar_objs.push(eo.as_path());
+            }
+            let ar_res = taut_rt_src::run_static_archiver(
+                out_path,
+                &ar_objs,
+                true,
+                cfg!(windows),
+            );
+            link_ms = t_link.elapsed().as_secs_f64() * 1000.0;
+            cleanup_compiled_objs(&compiled_objs);
+            for eo in &extra_objs {
+                let _ = fs::remove_file(eo);
+            }
+            ar_res?;
         } else {
-            if wants_static {
-                taut_rt_src::run_static_archiver(
-                    out_path,
-                    &[obj_p.as_path()],
-                    true,
-                    cfg!(windows),
-                )?;
-                link_ms = t_link.elapsed().as_secs_f64() * 1000.0;
-                let _ = fs::remove_file(&obj_p);
+            let mut cc = Command::new(host_c_compiler());
+            let mut temp_files: Vec<PathBuf> = Vec::new();
+            if cfg!(target_os = "macos") {
+                cc.arg("-dynamiclib");
+                if let Some(soname) = &opts.shared_soname {
+                    cc.arg(format!("-Wl,-install_name,{}", soname));
+                }
+                if opts.no_runtime {
+                    cc.arg("-Wl,-undefined,dynamic_lookup");
+                }
             } else {
-                let mut cc = Command::new(host_c_compiler());
-                if cfg!(target_os = "macos") {
-                    cc.arg("-dynamiclib");
+                cc.arg("-shared");
+                if !cfg!(windows) {
+                    cc.arg("-fPIC");
                     if let Some(soname) = &opts.shared_soname {
-                        cc.arg(format!("-Wl,-install_name,{}", soname));
+                        cc.arg(format!("-Wl,-soname,{}", soname));
+                    }
+                }
+            }
+            if !cfg!(windows) {
+                cc.arg("-fvisibility=hidden");
+            }
+            // Enforce D-19 shared-library symbol isolation: when `@ffi.export` symbols are
+            // present, export ONLY those exact symbols and hide all internal `taut_*`/`kova_*` symbols.
+            if !exported_c_symbols.is_empty() {
+                if cfg!(target_os = "macos") {
+                    let sym_path = unique_temp_path(&opts.module_name, "exports.txt");
+                    let mut body = String::new();
+                    for sym in &exported_c_symbols {
+                        body.push('_');
+                        body.push_str(sym);
+                        body.push('\n');
+                    }
+                    fs::write(&sym_path, &body)
+                        .map_err(|e| format!("failed to write Kova export list: {e}"))?;
+                    cc.arg(format!("-Wl,-exported_symbols_list,{}", sym_path.display()));
+                    temp_files.push(sym_path);
+                } else if !cfg!(windows) {
+                    let ver_path = unique_temp_path(&opts.module_name, "exports.ver");
+                    let mut body = String::from("{\n  global:\n");
+                    for sym in &exported_c_symbols {
+                        body.push_str("    ");
+                        body.push_str(sym);
+                        body.push_str(";\n");
+                    }
+                    body.push_str("  local:\n    *;\n};\n");
+                    fs::write(&ver_path, &body)
+                        .map_err(|e| format!("failed to write Kova version script: {e}"))?;
+                    cc.arg(format!("-Wl,--version-script,{}", ver_path.display()));
+                    temp_files.push(ver_path);
+                }
+            }
+            for (obj_p, _) in &compiled_objs {
+                cc.arg(obj_p);
+            }
+            if !opts.no_runtime && uses_taut_rt {
+                for robj in ensure_kova_taut_rt_bridge_objs()? {
+                    cc.arg(robj);
+                }
+                if uses_http {
+                    cc.arg(ensure_kova_taut_http_bridge_obj()?);
+                }
+            }
+            for csrc in &meta_c_sources {
+                cc.arg(csrc);
+            }
+            for lib in &meta_link_libs {
+                cc.arg(format!("-l{}", lib));
+            }
+            if cfg!(target_os = "macos") {
+                for fw in &meta_link_frameworks {
+                    cc.arg("-framework").arg(fw);
+                }
+            }
+            for csrc in &opts.extra_c_sources {
+                cc.arg(csrc);
+            }
+            for dir in &opts.link_dirs {
+                cc.arg(format!("-L{}", dir));
+            }
+            for lib in &opts.link_libs {
+                cc.arg(format!("-l{}", lib));
+            }
+            if !opts.no_runtime && uses_taut_rt {
+                if uses_http && !cfg!(windows) {
+                    cc.arg("-lcurl");
+                }
+                if !cfg!(windows) {
+                    cc.arg("-lpthread");
+                    cc.arg("-lm");
+                    if cfg!(target_os = "linux") {
+                        cc.arg("-ldl");
                     }
                 } else {
-                    cc.arg("-shared");
-                    if !cfg!(windows) {
-                        if let Some(soname) = &opts.shared_soname {
-                            cc.arg(format!("-Wl,-soname,{}", soname));
-                        }
-                    }
-                }
-                let status = cc
-                    .arg(&obj_p)
-                    .arg("-o")
-                    .arg(out_path)
-                    .output()
-                    .map_err(|e| format!("failed to execute `{}` for shared lib: {e}", host_c_compiler()))?;
-                link_ms = t_link.elapsed().as_secs_f64() * 1000.0;
-                let _ = fs::remove_file(&obj_p);
-                if !status.status.success() {
-                    return Err(format!(
-                        "library packaging failed:\n{}",
-                        String::from_utf8_lossy(&status.stderr)
-                    ));
+                    cc.args(["-lws2_32", "-lbcrypt"]);
                 }
             }
-        }
-    }
-
-    let mut tv_ms = 0.0f64;
-    let mut tv_proved = 0usize;
-    let mut tv_skipped = 0usize;
-    if opts.validate_lowering {
-        let t_tv = Instant::now();
-        let tv = crate::translation_validation::validate_mir_to_kir(mir, &kir.kir_text)?;
-        tv_ms = t_tv.elapsed().as_secs_f64() * 1000.0;
-        tv_proved = tv.proved;
-        tv_skipped = tv.skipped;
-        if !tv.ok {
-            let mut details = String::new();
-            for fr in &tv.functions {
-                if let crate::translation_validation::KirTvStatus::Mismatch { counterexample } =
-                    &fr.status
-                {
-                    details.push_str(&format!(
-                        "\n  - `{}` (@{}): counterexample: {}",
-                        fr.fn_name, fr.kir_symbol, counterexample
-                    ));
-                }
+            if cfg!(target_os = "macos") {
+                cc.arg("-Wl,-dead_strip");
+            } else if !cfg!(windows) {
+                cc.arg("-Wl,--gc-sections");
             }
-            return Err(format!(
-                "FAIL-CLOSED: MIR -> Kova KIR translation validation failed ({} mismatch(es)):{}",
-                tv.failed, details
-            ));
+            let status = cc
+                .arg("-o")
+                .arg(out_path)
+                .output()
+                .map_err(|e| format!("failed to execute `{}` for shared lib: {e}", host_c_compiler()))?;
+            link_ms = t_link.elapsed().as_secs_f64() * 1000.0;
+            cleanup_compiled_objs(&compiled_objs);
+            for tf in &temp_files {
+                let _ = fs::remove_file(tf);
+            }
+            if !status.status.success() {
+                return Err(format!(
+                    "library packaging failed:\n{}",
+                    String::from_utf8_lossy(&status.stderr)
+                ));
+            }
         }
     }
 
@@ -887,6 +1476,7 @@ pub fn compile_mir_with_kova(
         if fs::copy(out_path, &tmp_cp).is_ok() {
             let _ = fs::rename(&tmp_cp, cp);
             let _ = fs::remove_file(&tmp_cp);
+            let _ = fs::write(cp.with_extension("units"), format!("{}\n", cache_total));
         }
     }
 
@@ -895,18 +1485,20 @@ pub fn compile_mir_with_kova(
         output_path: out_path.display().to_string(),
         target_name: target.display_name.to_string(),
         binary_bytes,
-        kir_bytes: kir.kir_text.len(),
-        emitted_fns: kir.emitted_fns.len(),
-        nsw_ops: kir.nsw_ops,
-        ovf_ops: kir.ovf_ops,
-        tailcalls: kir.tailcalls,
+        kir_bytes,
+        emitted_fns: emitted_fns_len,
+        nsw_ops,
+        ovf_ops,
+        tailcalls,
         kir_emit_ms,
         tv_ms,
         tv_proved,
         tv_skipped,
         kova_compile_ms,
         link_ms,
-        cache_hit: obj_cache_hit && is_direct_obj,
+        cache_hit: cache_hits == cache_total && (is_direct_output || cache_total > 1),
+        cache_hits,
+        cache_total,
     })
 }
 

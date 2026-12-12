@@ -58,6 +58,27 @@ static void taut_print_backtrace(void) {
 }
 #endif
 
+#ifdef TAUT_RT_PURE_TAUT_CORE
+void taut_rt_stderr_abi(const uint8_t* p, int64_t n, int64_t mode) {
+    if (mode == -2) {
+#ifdef TAUT_RT_MINIMAL_SIZE
+        const char* f = "<unknown>";
+#else
+        const char* f = (g_tn_trace_depth > 0 && g_tn_trace_depth <= 256 && g_tn_trace_stack[g_tn_trace_depth - 1].file)
+            ? g_tn_trace_stack[g_tn_trace_depth - 1].file
+            : "<unknown>";
+#endif
+        fputs(f, stderr);
+        return;
+    }
+    if (p && n > 0) fwrite((const void*)p, 1, (size_t)n, stderr);
+    if (mode >= 0) {
+        taut_print_backtrace();
+        fflush(stderr);
+        exit((int)mode);
+    }
+}
+#else
 int64_t taut_rt_panic(int64_t msg_obj, int64_t file_ptr, int64_t line) {
     const char* file = file_ptr ? (const char*)(uintptr_t)file_ptr : "<unknown>";
     if (msg_obj != 0) {
@@ -112,13 +133,11 @@ int64_t taut_tg_host_unsupported(int64_t op_name_obj) {
     return 0;
 }
 
-#ifndef TAUT_RT_PURE_TAUT_CORE
 int64_t taut_rt_print_int(int64_t v) {
     printf("%lld\n", (long long)v);
     fflush(stdout);
     return v;
 }
-#endif
 
 int64_t taut_rt_print_float(int64_t bits) {
     union { double d; int64_t i; } u;
@@ -129,13 +148,11 @@ int64_t taut_rt_print_float(int64_t bits) {
     return 0;
 }
 
-#ifndef TAUT_RT_PURE_TAUT_CORE
 int64_t taut_rt_print_bool(int64_t v) {
     fputs(v ? "true\n" : "false\n", stdout);
     fflush(stdout);
     return 0;
 }
-#endif
 
 int64_t taut_rt_print_text(int64_t s) {
     if (s != 0) {
@@ -149,12 +166,10 @@ int64_t taut_rt_print_text(int64_t s) {
     return 0;
 }
 
-#ifndef TAUT_RT_PURE_TAUT_CORE
 int64_t taut_rt_print_int_part(int64_t v) {
     printf("%lld ", (long long)v);
     return v;
 }
-#endif
 
 int64_t taut_rt_print_float_part(int64_t bits) {
     union { double d; int64_t i; } u;
@@ -164,12 +179,10 @@ int64_t taut_rt_print_float_part(int64_t bits) {
     return 0;
 }
 
-#ifndef TAUT_RT_PURE_TAUT_CORE
 int64_t taut_rt_print_bool_part(int64_t v) {
     fputs(v ? "true " : "false ", stdout);
     return 0;
 }
-#endif
 
 int64_t taut_rt_print_text_part(int64_t s) {
     if (s != 0) {
@@ -181,6 +194,7 @@ int64_t taut_rt_print_text_part(int64_t s) {
     fputc(' ', stdout);
     return 0;
 }
+#endif
 
 /* Portable text/float & `TautBuf` primitives live in `crates/taut-rt-src/c/taut_portable_core.c`. */
 

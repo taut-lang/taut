@@ -18,9 +18,15 @@ pub use taut_prove::{
     sync_solver, tactic,
 };
 pub use taut_prove::lean4::{
-    LEAN4_BRIDGE_FORMAT, Lean4CertBundle, Lean4ExportOutput, Lean4Manifest, Lean4ObligationEntry,
-    Lean4ProofCert, compute_lean4_proof_sha256, export_program_to_lean4,
-    verify_lean4_certificates_dir, write_lean4_export_dir,
+    LEAN4_BRIDGE_CERT_FORMAT, LEAN4_BRIDGE_FORMAT, Lean4BridgeCert, Lean4BridgeOutcome,
+    Lean4BridgeSpecOutput, Lean4CertBundle, Lean4ExportOutput, Lean4FnObligationInfo,
+    Lean4Manifest, Lean4ObligationEntry, Lean4ProofCert, VerifyLeanSpec,
+    compute_lean4_proof_sha256, compute_lean_vc_key, contains_unsound_bridge_token,
+    default_taut_lean_spec_path, export_program_to_lean4, export_verify_lean_bridge_spec,
+    find_workspace_root_for_file, has_verify_lean_attr, module_ident_for_program_file,
+    parse_verify_lean_attr, program_has_verify_lean, resolve_lean_proof_path,
+    scaffold_external_proof_file, sync_workspace_taut_spec_lean, verify_fn_with_lean4_bridge,
+    verify_lean4_certificates_dir, write_file_if_changed, write_lean4_export_dir,
 };
 pub use taut_prove::modelcheck::{
     DistributedRoleSpec, DporConfig, DporReport, DporStep, MixedVersionReport, NetworkFaultModel,

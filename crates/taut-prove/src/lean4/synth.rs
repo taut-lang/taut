@@ -1089,6 +1089,27 @@ pub(super) fn synthesize_lean4_proof(
     if !emitted_def || is_self_rec || !f.type_params.is_empty() {
         return None;
     }
+
+    // Pattern 4: Built-in `Bytes` endian read/write algebraic axioms (supports `Bytes` params/returns).
+    if let Some(bytes_pf) = try_synth_bytes_endian_proof(f, ens, fname) {
+        return Some(bytes_pf);
+    }
+
+    // Pattern 5: Pure record projection / constructor / record update arithmetic & equality
+    // (supports `Record` params/returns, e.g. `Handle`, `AttrNode`).
+    if try_expr_is_pure_record_arith_body(&f.body)
+        && expr_is_pure_record_arith(ens)
+        && !f
+            .params
+            .iter()
+            .all(|p| is_int_or_bool_ty(&p.ty, refined_aliases))
+    {
+        return Some(format!(
+            "by\n  dsimp only [{}]\n  repeat (first | rfl | omega | split | decide | (constructor <;> first | rfl | omega))",
+            fname
+        ));
+    }
+
     if !f
         .params
         .iter()
@@ -1132,12 +1153,52 @@ pub(super) fn synthesize_lean4_proof(
             && matches!(&strip_casts(left).kind, ExprKind::Ident(s) if s == "result")
             && let ExprKind::Int(mask_val) = strip_casts(right).kind
             && let Some(k) = is_pow2_minus_one(mask_val)
-            && block_all_leaves_bitand_mask(&f.body, mask_val)
         {
-            return Some(format!(
-                "by\n  dsimp only [{}]\n  repeat (first | exact tautBand_mask_bounds _ {} (by omega) | split)",
-                fname, k
-            ));
+            if block_all_leaves_bitand_mask(&f.body, mask_val) {
+                return Some(format!(
+                    "by\n  dsimp only [{}]\n  repeat (first | exact tautBand_mask_bounds _ {} (by omega) | split)",
+                    fname, k
+                ));
+            }
+            // Pattern 1b: 2-field shifted bitpack `((hi & (2^w - 1)) << s) | (lo & (2^s - 1))`
+            // with `s + w == k` and `ensures 0 <= result && result <= (2^k - 1)`.
+            if f.body.stmts.is_empty()
+                && let Some(tail) = f.body.tail.as_deref()
+                && let ExprKind::Binary {
+                    op: BinOp::BitOr,
+                    left: shl_e,
+                    right: lo_e,
+                } = &strip_casts(tail).kind
+                && let ExprKind::Binary {
+                    op: BinOp::Shl,
+                    left: hi_e,
+                    right: shift_e,
+                } = &strip_casts(shl_e).kind
+                && let ExprKind::Int(shift_v) = strip_casts(shift_e).kind
+                && shift_v >= 1
+                && (shift_v as u32) < k
+                && let ExprKind::Binary {
+                    op: BinOp::BitAnd,
+                    right: hi_mask,
+                    ..
+                } = &strip_casts(hi_e).kind
+                && let ExprKind::Int(hm_v) = strip_casts(hi_mask).kind
+                && let Some(w_hi) = is_pow2_minus_one(hm_v)
+                && let ExprKind::Binary {
+                    op: BinOp::BitAnd,
+                    right: lo_mask,
+                    ..
+                } = &strip_casts(lo_e).kind
+                && let ExprKind::Int(lm_v) = strip_casts(lo_mask).kind
+                && let Some(w_lo) = is_pow2_minus_one(lm_v)
+                && w_lo == (shift_v as u32)
+                && w_lo + w_hi == k
+            {
+                return Some(format!(
+                    "by\n  dsimp only [{}]\n  exact tautBor_shl_mask_bounds _ _ {} {} (by omega) (tautBand_mask_bounds _ {} (by omega)) (tautBand_mask_bounds _ {} (by omega))",
+                    fname, w_lo, w_hi, w_hi, w_lo
+                ));
+            }
         }
     }
 
@@ -1186,6 +1247,28 @@ pub(super) fn synthesize_lean4_proof(
         let s = shift_val as u32;
         let hi_s = render_lean_expr(strip_casts(hi_e), false);
         let lo_s = render_lean_expr(strip_casts(lo_e), false);
+        let field_bound_pf = |e: &Expr, target_w: u32| -> String {
+            if let ExprKind::Binary {
+                op: BinOp::BitAnd,
+                left: inner,
+                right: mask_e,
+            } = &strip_casts(e).kind
+                && let ExprKind::Int(mv) = strip_casts(mask_e).kind
+                && let Some(k) = is_pow2_minus_one(mv)
+                && k <= target_w
+                && k <= 62
+            {
+                let inner_s = render_lean_expr(strip_casts(inner), false);
+                if k == target_w {
+                    return format!("(tautBand_mask_bounds ({}) {} (by omega))", inner_s, k);
+                }
+                return format!(
+                    "(by have _hb : 0 ≤ tautBand ({}) {} ∧ tautBand ({}) {} ≤ {} := tautBand_mask_bounds ({}) {} (by omega); omega)",
+                    inner_s, mv, inner_s, mv, mv, inner_s, k
+                );
+            }
+            "(by omega)".to_string()
+        };
         if let ExprKind::Binary {
             op: BinOp::Eq,
             left: lhs,
@@ -1209,9 +1292,11 @@ pub(super) fn synthesize_lean4_proof(
                     63 - s
                 };
                 if s + hi_w <= 63 && hi_w >= 1 {
+                    let hi_pf = field_bound_pf(hi_e, hi_w);
+                    let lo_pf = field_bound_pf(lo_e, s);
                     return Some(format!(
-                        "by\n  dsimp only [{}]\n  exact tautPack_shr_hi_lo {} {} {} {} (by omega) (by omega) (by omega) (by omega)",
-                        fname, hi_s, lo_s, s, hi_w
+                        "by\n  dsimp only [{}]\n  exact tautPack_shr_hi_lo {} {} {} {} (by omega) (by omega) {} {}",
+                        fname, hi_s, lo_s, s, hi_w, hi_pf, lo_pf
                     ));
                 }
             }
@@ -1233,9 +1318,11 @@ pub(super) fn synthesize_lean4_proof(
                 && matches!(strip_casts(sh_id).kind, ExprKind::Int(sv) if sv == shift_val)
                 && render_lean_expr(strip_casts(rhs), false) == hi_s
             {
+                let hi_pf = field_bound_pf(hi_e, w);
+                let lo_pf = field_bound_pf(lo_e, s);
                 return Some(format!(
-                    "by\n  dsimp only [{}]\n  exact (tautPack_hi_lo {} {} {} {} (by omega) (by omega) (by omega) (by omega)).1",
-                    fname, hi_s, lo_s, s, w
+                    "by\n  dsimp only [{}]\n  exact (tautPack_hi_lo {} {} {} {} (by omega) (by omega) {} {}).1",
+                    fname, hi_s, lo_s, s, w, hi_pf, lo_pf
                 ));
             }
             // Low-field extraction: `(result & (2^s - 1)) == lo`
@@ -1250,9 +1337,11 @@ pub(super) fn synthesize_lean4_proof(
                 && render_lean_expr(strip_casts(rhs), false) == lo_s
             {
                 let max_w = 63 - s;
+                let hi_pf = field_bound_pf(hi_e, max_w);
+                let lo_pf = field_bound_pf(lo_e, s);
                 return Some(format!(
-                    "by\n  dsimp only [{}]\n  exact (tautPack_hi_lo {} {} {} {} (by omega) (by omega) (by omega) (by omega)).2",
-                    fname, hi_s, lo_s, s, max_w
+                    "by\n  dsimp only [{}]\n  exact (tautPack_hi_lo {} {} {} {} (by omega) (by omega) {} {}).2",
+                    fname, hi_s, lo_s, s, max_w, hi_pf, lo_pf
                 ));
             }
         }
@@ -1377,4 +1466,170 @@ pub(super) fn synthesize_lean4_proof(
     }
 
     None
+}
+
+fn expr_is_pure_record_arith(expr: &Expr) -> bool {
+    match &strip_casts(expr).kind {
+        ExprKind::Int(_) | ExprKind::Bool(_) | ExprKind::Ident(_) => true,
+        ExprKind::Field { target, .. } | ExprKind::TupleIndex { target, .. } => {
+            expr_is_pure_record_arith(target)
+        }
+        ExprKind::Unary { op, expr: inner } => {
+            matches!(op, UnOp::Neg | UnOp::Not) && expr_is_pure_record_arith(inner)
+        }
+        ExprKind::Binary { op, left, right } => {
+            matches!(
+                op,
+                BinOp::Add
+                    | BinOp::Sub
+                    | BinOp::Eq
+                    | BinOp::Ne
+                    | BinOp::Lt
+                    | BinOp::Le
+                    | BinOp::Gt
+                    | BinOp::Ge
+                    | BinOp::And
+                    | BinOp::Or
+                    | BinOp::Implies
+            ) && expr_is_pure_record_arith(left)
+                && expr_is_pure_record_arith(right)
+        }
+        ExprKind::RecordLit { fields, .. } => {
+            fields.iter().all(|(_, v)| expr_is_pure_record_arith(v))
+        }
+        ExprKind::RecordUpdate { base, fields, .. } => {
+            expr_is_pure_record_arith(base)
+                && fields.iter().all(|(_, v)| expr_is_pure_record_arith(v))
+        }
+        ExprKind::If {
+            cond,
+            then_block,
+            else_branch,
+        } => {
+            expr_is_pure_record_arith(cond)
+                && try_expr_is_pure_record_arith_body(then_block)
+                && else_branch
+                    .as_deref()
+                    .is_some_and(expr_is_pure_record_arith)
+        }
+        ExprKind::Block(b) => try_expr_is_pure_record_arith_body(b),
+        _ => false,
+    }
+}
+
+fn try_expr_is_pure_record_arith_body(blk: &Block) -> bool {
+    blk.stmts.iter().all(|st| match st {
+        Stmt::Let {
+            is_mut: false,
+            value,
+            ..
+        } => expr_is_pure_record_arith(value),
+        _ => false,
+    }) && blk.tail.as_deref().is_some_and(expr_is_pure_record_arith)
+}
+
+fn extract_bytes_read_width_expr(e: &Expr) -> Option<u8> {
+    match &strip_casts(e).kind {
+        ExprKind::Call { callee, .. } => match &callee.kind {
+            ExprKind::Ident(s) => match s.as_str() {
+                "bytes_read_u16_le" => Some(16),
+                "bytes_read_u32_le" => Some(32),
+                "bytes_read_u64_le" => Some(64),
+                _ => None,
+            },
+            ExprKind::Field { field, .. } => match field.as_str() {
+                "read_u16_le" => Some(16),
+                "read_u32_le" => Some(32),
+                "read_u64_le" => Some(64),
+                _ => None,
+            },
+            _ => None,
+        },
+        ExprKind::Block(b) => b.tail.as_deref().and_then(extract_bytes_read_width_expr),
+        _ => None,
+    }
+}
+
+fn try_synth_bytes_endian_proof(f: &FnDecl, ens: &Expr, fname: &str) -> Option<String> {
+    let uses_bytes = super::block_uses_bytes_codec(&f.body) || super::expr_uses_bytes_codec(ens);
+    if !uses_bytes {
+        return None;
+    }
+    let ExprKind::Binary {
+        op: BinOp::Eq,
+        left,
+        right,
+    } = &ens.kind
+    else {
+        return None;
+    };
+    let is_len_call = |e: &Expr| -> bool {
+        match &strip_casts(e).kind {
+            ExprKind::Call { callee, args } => {
+                (matches!(&callee.kind, ExprKind::Ident(s) if s == "len" || s == "bytes_len")
+                    && args.len() == 1)
+                    || (matches!(&callee.kind, ExprKind::Field { field, .. } if matches!(field.as_str(), "len" | "byte_len"))
+                        && args.is_empty())
+            }
+            _ => false,
+        }
+    };
+    if is_len_call(left) && is_len_call(right) {
+        return Some(format!(
+            "by\n  dsimp only [{}]\n  simp only [bytesLen, bytesWriteU16Le_length, bytesWriteU32Le_length, bytesWriteU64Le_length]",
+            fname
+        ));
+    }
+    let is_result_ident = |e: &Expr| {
+        matches!(&strip_casts(e).kind, ExprKind::Ident(s) if s == "result")
+    };
+    let (lhs_width, rhs_expr) = if is_result_ident(left) {
+        (
+            f.body.tail.as_deref().and_then(extract_bytes_read_width_expr),
+            right.as_ref(),
+        )
+    } else if is_result_ident(right) {
+        (
+            f.body.tail.as_deref().and_then(extract_bytes_read_width_expr),
+            left.as_ref(),
+        )
+    } else if let Some(w) = extract_bytes_read_width_expr(left) {
+        (Some(w), right.as_ref())
+    } else if let Some(w) = extract_bytes_read_width_expr(right) {
+        (Some(w), left.as_ref())
+    } else {
+        (None, right.as_ref())
+    };
+    let w = lhs_width?;
+    let peel = format!(
+        "  repeat first\n    | rw [bytesReadU{w}Le_writeU16Le_disjoint _ _ _ _ (by omega)]\n    | rw [bytesReadU{w}Le_writeU32Le_disjoint _ _ _ _ (by omega)]\n    | rw [bytesReadU{w}Le_writeU64Le_disjoint _ _ _ _ (by omega)]"
+    );
+    // Disjoint-frame preservation: RHS is itself a `bytes_read_u{w}_le` call.
+    if extract_bytes_read_width_expr(rhs_expr).is_some() {
+        return Some(format!(
+            "by\n  dsimp only [{fname}]\n  try simp only [bytesLen, Int.ofNat_eq_natCast] at *\n{peel}\n  try rfl"
+        ));
+    }
+    // Roundtrip: dispatch to the exact matching width & RHS shape (avoids `whnf` unfolding timeout).
+    let hi_proof = "by try simp only [bytesLen, Int.ofNat_eq_natCast, bytesWriteU16Le_length, bytesWriteU32Le_length, bytesWriteU64Le_length] at *; omega";
+    let finish = match &strip_casts(rhs_expr).kind {
+        ExprKind::Binary {
+            op: BinOp::BitAnd,
+            right: mask,
+            ..
+        } if (w == 16 && matches!(strip_casts(mask).kind, ExprKind::Int(65535)))
+            || (w == 32 && matches!(strip_casts(mask).kind, ExprKind::Int(4294967295))) =>
+        {
+            format!("  exact bytesReadU{w}Le_write_same_mask _ _ _ (by omega) ({hi_proof})")
+        }
+        ExprKind::Binary { op: BinOp::Mod, .. } => {
+            format!("  exact bytesReadU{w}Le_write_same _ _ _ (by omega) ({hi_proof})")
+        }
+        _ => {
+            format!("  exact bytesReadU{w}Le_write_same_bounded _ _ _ (by omega) ({hi_proof}) (by omega)")
+        }
+    };
+    Some(format!(
+        "by\n  dsimp only [{fname}]\n  try simp only [bytesLen, Int.ofNat_eq_natCast] at *\n{peel}\n{finish}"
+    ))
 }

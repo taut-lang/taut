@@ -246,7 +246,9 @@ impl CheckerCtx {
                         }
                     }
                     _ => {
-                        if let Some(fp) = expr_simple_path(te) {
+                        if taut_prove::l0::parse_bytes_write_call(te).is_some() {
+                            check_env.bind_bytes_from_expr(&ret_sym, te, None);
+                        } else if let Some(fp) = expr_simple_path(te) {
                             let slk = format!("__len__{}", fp.replace('.', "__"));
                             check_env.set_int(rlk.clone(), env.get_int(&slk));
                             check_env.diffs.insert((rlk.clone(), slk.clone()), 0);
@@ -255,6 +257,14 @@ impl CheckerCtx {
                                 for (a, b) in prods {
                                     check_env.record_product_lb(rlk.clone(), a, b);
                                 }
+                            }
+                            if f.ret_ty.as_ref().is_some_and(|rt| {
+                                matches!(
+                                    self.resolve_base_type(rt),
+                                    TypeExpr::Named { name, .. } if name == "Bytes"
+                                )
+                            }) {
+                                check_env.copy_bytes_state(&fp, &ret_sym);
                             }
                         } else if let Some(crs) = self
                             .cur_call_ret_syms
@@ -273,7 +283,17 @@ impl CheckerCtx {
         } else {
             Some(ret_sym.as_str())
         };
-        match check_env.check_predicate(&ens_for_l0, ens_self_var) {
+        let ens_for_l0_eval = if let Some(te) = tail_expr
+            && !expr_mentions_ident(te, &ret_sym)
+            && taut_prove::l0::is_bytes_read_expr(te)
+        {
+            let mut sm = BTreeMap::new();
+            sm.insert(ret_sym.clone(), te.clone());
+            substitute_expr_idents(&ens_for_l0, &sm)
+        } else {
+            ens_for_l0.clone()
+        };
+        match check_env.check_predicate(&ens_for_l0_eval, ens_self_var) {
             L0Result::Proved => {
                 if let Some((label, rule)) = self.try_audit_l0_predicate_kernel(
                     &ens_for_l0,
@@ -468,7 +488,19 @@ impl CheckerCtx {
                         }
                     }
                     _ => {
-                        if let Some(fp) = expr_simple_path(te) {
+                        if taut_prove::l0::parse_bytes_write_call(te).is_some() {
+                            if let Some(root) = taut_prove::l0::bytes_length_preserving_root(te, None) {
+                                let slk = format!("__len__{}", root.replace('.', "__"));
+                                q.declare_int(rlk.clone());
+                                q.declare_int(slk.clone());
+                                q.premises.push(format!("(= {} {})", rlk, slk));
+                            }
+                            if let Ok(arr_rhs) = q.encode_bytes_write_chain_arr(te) {
+                                let rak = format!("__arr__{}", ret_sym);
+                                q.declare_int_array(rak.clone());
+                                q.premises.push(format!("(= {} {})", rak, arr_rhs));
+                            }
+                        } else if let Some(fp) = expr_simple_path(te) {
                             let slk = format!("__len__{}", fp.replace('.', "__"));
                             q.declare_int(rlk.clone());
                             q.declare_int(slk.clone());
@@ -1312,7 +1344,69 @@ impl CheckerCtx {
                 }
             }
             _ => {
-                if let Some(sp_src) = expr_simple_path(value) {
+                if taut_prove::l0::parse_bytes_write_call(value).is_some()
+                    && let Some(root) = taut_prove::l0::bytes_length_preserving_root(value, None)
+                    && root != name
+                {
+                    env.bind_bytes_from_expr(name, value, None);
+                    let lk = format!("__len__{}", name);
+                    let slk = format!("__len__{}", root.replace('.', "__"));
+                    smt_int_vars.insert(lk.clone());
+                    smt_int_vars.insert(slk.clone());
+                    smt_premises.push((
+                        Expr {
+                            kind: ExprKind::Binary {
+                                op: BinOp::Eq,
+                                left: Box::new(Expr { kind: ExprKind::Ident(lk), span, id: Default::default() }),
+                                right: Box::new(Expr { kind: ExprKind::Ident(slk), span, id: Default::default() }),
+                            },
+                            span,
+                            id: Default::default(),
+                        },
+                        BTreeMap::new(),
+                    ));
+                    if let ExprKind::Call { callee, args } = &value.kind
+                        && let ExprKind::Ident(fname) = &callee.kind
+                        && args.len() == 3
+                        && let Some(src_sp) = expr_simple_path(&args[0].value)
+                        && self.expr_smt_encodable(&args[1].value)
+                        && self.expr_smt_encodable(&args[2].value)
+                    {
+                        let helper = match fname.as_str() {
+                            "bytes_write_u16_le" => Some("__smt_bytes_write_u16_le"),
+                            "bytes_write_u16_be" => Some("__smt_bytes_write_u16_be"),
+                            "bytes_write_u32_le" => Some("__smt_bytes_write_u32_le"),
+                            "bytes_write_u32_be" => Some("__smt_bytes_write_u32_be"),
+                            "bytes_write_u64_le" => Some("__smt_bytes_write_u64_le"),
+                            "bytes_write_u64_be" => Some("__smt_bytes_write_u64_be"),
+                            "bytes_set" => Some("__smt_bytes_set_guarded"),
+                            _ => None,
+                        };
+                        if let Some(h) = helper {
+                            let src_flat = src_sp.replace('.', "__");
+                            smt_premises.push((
+                                Self::make_bind_eq(
+                                    format!("__arr__{}", name),
+                                    Expr {
+                                        kind: ExprKind::Call {
+                                            callee: Box::new(Expr { kind: ExprKind::Ident(h.into()), span, id: Default::default() }),
+                                            args: vec![
+                                                CallArg { name: None, value: Expr { kind: ExprKind::Ident(format!("__arr__{}", src_flat)), span, id: Default::default() } },
+                                                CallArg { name: None, value: Expr { kind: ExprKind::Ident(format!("__len__{}", src_flat)), span, id: Default::default() } },
+                                                CallArg { name: None, value: args[1].value.clone() },
+                                                CallArg { name: None, value: args[2].value.clone() },
+                                            ],
+                                        },
+                                        span,
+                                        id: Default::default(),
+                                    },
+                                    span,
+                                ),
+                                BTreeMap::new(),
+                            ));
+                        }
+                    }
+                } else if let Some(sp_src) = expr_simple_path(value) {
                     let eff_name = effective_ty.display_name();
                     if sp_src != name
                         && (eff_name.starts_with("List[")
@@ -1353,6 +1447,9 @@ impl CheckerCtx {
                             _ => false,
                         };
                         if copy_int_arr {
+                            if eff_name == "Bytes" {
+                                env.copy_bytes_state(&src_flat, name);
+                            }
                             let ak = format!("__arr__{}", name);
                             let sak = format!("__arr__{}", src_flat);
                             smt_premises.push((

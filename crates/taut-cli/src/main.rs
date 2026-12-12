@@ -96,6 +96,7 @@ fn run_main() -> ExitCode {
         "targets" => cli::build::cmd_targets(sub_args),
         "build-wasm" => cli::build::cmd_build_wasm(sub_args),
         "verify-proofs" => cli::check::cmd_verify_proofs(sub_args),
+        "prove" => cli::prove_lean::cmd_prove(sub_args),
         "receipt" => cli::receipt::cmd_receipt(sub_args),
         "skill" => cli::skill::cmd_skill(sub_args),
         "audit-completeness" => cli::check::cmd_audit_completeness(sub_args),
@@ -236,6 +237,17 @@ fn subcommand_help(subcmd: &str) -> Option<&'static str> {
                taut verify-proofs <dir> [--solver kernel|lean4|z3|cvc5|auto]\n\n\
              OPTIONS:\n  \
                --solver <kind>             Audit backend (default: auto)\n  \
+               -h, --help                  Print this help message",
+        ),
+        "prove" => Some(
+            "taut prove — Scaffold & incrementally verify `@verify.lean(...)` proofs with Lean 4\n\n\
+             USAGE:\n  \
+               taut prove --lean [file.taut|pkg_dir]... [--fn <name>]\n  \
+               taut prove --lean --workspace [dir] [--fn <name>]\n\n\
+             OPTIONS:\n  \
+               --lean                      Use the Lean 4 kernel bridge (default)\n  \
+               --workspace                 Discover and prove `@verify.lean` targets across all workspace members\n  \
+               --fn <name>                 Filter to a specific `@verify.lean` function name\n  \
                -h, --help                  Print this help message",
         ),
         "receipt" => Some(
@@ -379,6 +391,8 @@ USAGE:
                                                   Run L0 + L1 (Z3/cvc5) Fail-Closed verification, MIR verifier, Lean 4 export & Receipts
   taut verify-proofs <dir> [--solver kernel|lean4|z3|cvc5|auto]
                                                   Independently audit exported SMT-LIB2, kernel, or Lean 4 proof certificates
+  taut prove --lean [file|pkg_dir]... [--workspace] [--fn <name>]
+                                                  Scaffold `.taut/lean/*/TautSpec.lean` & incrementally prove `@verify.lean` obligations
   taut receipt <inspect|diff> ... [--fail-on-spec-or-assumption-change] [--json]
                                                   Verify SHA-256 receipt integrity & run two-surface bounded-review diffs
   taut skill [list|show <name>]                   Print built-in authoritative Taut Agent Skills (`SKILL.md`)

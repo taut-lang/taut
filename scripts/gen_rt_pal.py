@@ -67,11 +67,24 @@ REQUIRED_SYNC_ABI_EXPORTS = [
     "taut_atomic_wait32",
     "taut_atomic_wait64",
     "taut_atomic_notify",
-    # Lazy AsyncBlockingPool worker queue & coroutine parking (4 exports, D-44 Phase 8a)
+    # Lazy AsyncBlockingPool worker queue, closure offload & coroutine parking (5 exports, D-44 Phase 8a / Phase 10)
     "taut_sched_submit_blocking",
     "taut_sched_blocking_is_done",
     "taut_sched_blocking_take",
     "taut_sched_blocking_park_abi",
+    "taut_blocking_spawn_closure",
+    # Width-parameterized cross-thread atomic memory ops (4 exports, Phase 10)
+    "taut_atomic_mem_load",
+    "taut_atomic_mem_store",
+    "taut_atomic_mem_rmw",
+    "taut_atomic_mem_cas",
+    # Target-neutral M:N scheduler wrappers (6 exports, Phase 10)
+    "taut_sched_enter_blocking_ret",
+    "taut_sched_exit_blocking_ret",
+    "taut_sched_spawn",
+    "taut_sched_spawn_async",
+    "taut_sched_block_on_pending_async",
+    "taut_sched_yield",
 ]
 
 TARGETS = [
@@ -313,7 +326,22 @@ REQUIRED_CORE_ABI_EXPORTS = [
     "taut_async_yield_poll",
     "taut_async_yield_poll_ptr_abi",
     "taut_async_poll_frame",
+    # Phase 9: Remaining AOT Print, Float Print & Trap/Panic Exports (8 exports, zero taut_aot_core.c print/trap glue)
+    "taut_rt_print_text",
+    "taut_rt_print_text_part",
+    "taut_rt_print_float",
+    "taut_rt_print_float_part",
+    "taut_tg_host_unsupported",
+    "taut_rt_panic",
+    "taut_rt_assert_fail",
+    "taut_rt_overflow_trap",
 ]
+
+CORE_ABI_RENAME_EXPORTS = {
+    "__pure_taut_rt_panic": "taut_rt_panic",
+    "__pure_taut_rt_assert_fail": "taut_rt_assert_fail",
+    "__pure_taut_rt_overflow_trap": "taut_rt_overflow_trap",
+}
 
 REQUIRED_EXPORTS = [
     # 100% of taut_systems_core.c (29 runtime C-ABI symbols)
@@ -391,7 +419,57 @@ REQUIRED_EXPORTS = [
     "taut_sys_fs_renameat",
     "taut_sys_fs_utimensat",
     "taut_sys_fs_ftruncate",
+    # Phase 9: Direct Cross-OS Core Socket PAL (19 exports: TCP, UDP, Unix Domain Sockets)
+    "taut_net_last_would_block",
+    "taut_net_set_would_block_abi",
+    "taut_net_close",
+    "taut_net_set_nodelay",
+    "taut_net_socket_error",
+    "taut_net_tcp_local_port",
+    "taut_net_udp_local_port",
+    "taut_net_tcp_listen",
+    "taut_net_tcp_accept",
+    "taut_net_tcp_connect",
+    "taut_net_read",
+    "taut_net_read_text",
+    "taut_net_write",
+    "taut_net_write_text",
+    "taut_net_udp_bind",
+    "taut_net_udp_send_to",
+    "taut_net_unix_listen",
+    "taut_net_unix_accept",
+    "taut_net_unix_connect",
+    # Phase 10: Shell exec, local timezone offset, UDP recvfrom/last_peer & DNS lookup (7 exports)
+    "taut_sys_exec",
+    "taut_sys_exec_exit_code",
+    "taut_sys_exec_set_exit_code_abi",
+    "taut_time_local_offset_secs",
+    "taut_net_udp_recv_from",
+    "taut_net_udp_last_peer",
+    "taut_net_dns_lookup",
 ]
+
+ZERO_COPY_NO_MALLOC_PAL_EXPORTS = (
+    "taut_sys_env",
+    "taut_sys_set_env",
+    "taut_sys_fs_open",
+    "taut_sys_fs_exists",
+    "taut_sys_fs_remove_file",
+    "taut_sys_fs_rename",
+    "taut_sys_fs_symlinkat",
+    "taut_sys_fs_linkat",
+    "taut_sys_fs_unlinkat",
+    "taut_sys_fs_mkdirat",
+    "taut_sys_fs_renameat",
+    "taut_sys_fs_utimensat",
+    "taut_net_write",
+    "taut_net_write_text",
+    "taut_net_unix_listen",
+    "taut_net_unix_connect",
+    "taut_net_udp_last_peer",
+    "taut_net_dns_lookup",
+    "taut_time_local_offset_secs",
+)
 
 FORBIDDEN_CLOCK_CALLS = (
     "@malloc",
@@ -442,6 +520,8 @@ def sanitize_ir_module(
     required_exports: list[str],
     src_label: str,
     check_clock_no_heap: bool = False,
+    rename_exports: dict[str, str] | None = None,
+    check_pal_zero_copy: bool = False,
 ) -> str:
     """Extracts a clean, target-triple-neutral, conflict-free LLVM IR module."""
     lines = raw_ll.splitlines()
@@ -476,8 +556,11 @@ def sanitize_ir_module(
         m_def = re.match(r"^define\s+.*@([A-Za-z0-9_.$]+)\(", ln)
         if m_def:
             sym = m_def.group(1)
-            # Strip host-specific `#0` attribute group refs so IR stays portable across CPUs
-            clean_def = re.sub(r"\s+#\d+\s*\{$", " {", ln)
+            # Strip host-specific `#0` attribute group refs so IR stays portable across CPUs,
+            # and mark pure-Taut C-ABI runtime functions `nounwind` (zero C++ EH `.eh_frame` bloat).
+            clean_def = re.sub(r"\s+#\d+\s*\{$", " nounwind {", ln)
+            if clean_def == ln and ln.endswith(" {"):
+                clean_def = ln[:-2] + " nounwind {"
             block = [clean_def]
             i += 1
             while i < len(lines):
@@ -485,10 +568,18 @@ def sanitize_ir_module(
                 if lines[i].strip() == "}":
                     break
                 i += 1
-            # Never duplicate `taut_rt_overflow_trap` (supplied by C11/user runtime)
+            # Never duplicate compiler-emitted `linkonce_odr` `taut_rt_overflow_trap`
             if sym == "taut_rt_overflow_trap":
                 i += 1
                 continue
+            if rename_exports and sym in rename_exports:
+                new_sym = rename_exports[sym]
+                block[0] = re.sub(rf"@{re.escape(sym)}\b", f"@{new_sym}", block[0])
+                sym = new_sym
+            if rename_exports:
+                for old_s, new_s in rename_exports.items():
+                    pat = rf"@{re.escape(old_s)}\b"
+                    block = [re.sub(pat, f"@{new_s}", b_ln) for b_ln in block]
             fn_blocks.append((sym, block))
         i += 1
 
@@ -522,13 +613,27 @@ def sanitize_ir_module(
                     f"[{tag}] FAIL-CLOSED: `pal_time_now_ns` must be zero-heap, found `{bad}`:\n{clock_blk}"
                 )
 
-    # Verify zero-heap stack promotion on `taut_int_to_text` (FmtScratch96 must be stack alloca)
-    if "taut_int_to_text" in by_sym:
-        i2t_blk = "\n".join(by_sym["taut_int_to_text"])
-        if "taut_cstruct_alloc" in i2t_blk or "taut_rc_alloc" in i2t_blk:
+    # Verify zero-heap stack promotion on `taut_int_to_text` & `taut_rt_print_float`
+    for fname in ("taut_int_to_text", "taut_rt_print_float", "taut_rt_print_float_part"):
+        if fname in by_sym:
+            fblk = "\n".join(by_sym[fname])
+            if "taut_cstruct_alloc" in fblk or "taut_rc_alloc" in fblk:
+                raise RuntimeError(
+                    f"[{tag}] FAIL-CLOSED: `{fname}` must stack-promote scratch without heap alloc:\n{fblk}"
+                )
+
+    # Verify zero-copy C-string & stack-buffer invariants on PAL IR
+    if check_pal_zero_copy:
+        if "@taut_cstruct_alloc" in body_text:
             raise RuntimeError(
-                f"[{tag}] FAIL-CLOSED: `taut_int_to_text` must stack-promote FmtScratch96 without heap alloc:\n{i2t_blk}"
+                f"[{tag}] FAIL-CLOSED: PAL IR must stack-promote all @ffi.repr(C) buffers (found @taut_cstruct_alloc)"
             )
+        for zfn in ZERO_COPY_NO_MALLOC_PAL_EXPORTS:
+            zblk = "\n".join(by_sym.get(zfn, []))
+            if "@malloc" in zblk:
+                raise RuntimeError(
+                    f"[{tag}] FAIL-CLOSED: zero-copy PAL export `{zfn}` must NOT call @malloc:\n{zblk}"
+                )
 
     referenced_syms = set(re.findall(r"@([A-Za-z0-9_.$]+)", body_text))
 
@@ -548,7 +653,11 @@ def sanitize_ir_module(
         if sym in referenced_syms and sym not in kept and sym not in seen_decls:
             seen_decls.add(sym)
             used_decls.append(d)
-    if "taut_rt_overflow_trap" in referenced_syms and "taut_rt_overflow_trap" not in seen_decls:
+    if (
+        "taut_rt_overflow_trap" in referenced_syms
+        and "taut_rt_overflow_trap" not in seen_decls
+        and "taut_rt_overflow_trap" not in kept
+    ):
         used_decls.append("declare void @taut_rt_overflow_trap(i64) cold noreturn")
 
     used_attr_ids = set(re.findall(r"\s#(\d+)\s*\{", body_text))
@@ -656,6 +765,7 @@ def main() -> int:
                 REQUIRED_EXPORTS,
                 "packages/taut-rt/",
                 check_clock_no_heap=True,
+                check_pal_zero_copy=True,
             )
             if args.check:
                 if not out_ll.is_file() or out_ll.read_text(encoding="utf-8") != clean_ir:
@@ -697,6 +807,7 @@ def main() -> int:
             REQUIRED_CORE_ABI_EXPORTS,
             "packages/taut-rt/core/",
             check_clock_no_heap=False,
+            rename_exports=CORE_ABI_RENAME_EXPORTS,
         )
         if args.check:
             if not OUT_CORE_ABI_LL.is_file() or OUT_CORE_ABI_LL.read_text(encoding="utf-8") != clean_core_ir:

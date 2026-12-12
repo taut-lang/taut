@@ -65,6 +65,8 @@ pub struct AssumptionEntry {
 pub struct ReceiptProofSummary {
     pub l0_fast: usize,
     pub l1_smt: usize,
+    #[serde(default)]
+    pub lean4_certified: usize,
     pub total_proofs: usize,
     pub diagnostics_count: usize,
     pub disk_cache_hit: bool,
@@ -908,10 +910,15 @@ pub fn build_verification_receipt(
         .iter()
         .filter(|p| p.tier == ProofTier::L0Fast)
         .count();
+    let lean4_certified = report
+        .proofs
+        .iter()
+        .filter(|p| p.obligation.starts_with("Lean4 certified"))
+        .count();
     let l1_smt = report
         .proofs
         .iter()
-        .filter(|p| p.tier == ProofTier::L1Smt)
+        .filter(|p| p.tier == ProofTier::L1Smt && !p.obligation.starts_with("Lean4 certified"))
         .count();
     if l1_smt > 0 {
         assumptions_set.insert(AssumptionEntry {
@@ -971,6 +978,7 @@ pub fn build_verification_receipt(
         proof_summary: ReceiptProofSummary {
             l0_fast,
             l1_smt,
+            lean4_certified,
             total_proofs: report.proofs.len(),
             diagnostics_count: report.diagnostics.len(),
             disk_cache_hit: opts.disk_cache_hit,
