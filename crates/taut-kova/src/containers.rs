@@ -15,7 +15,7 @@ use super::flat_enum::{
 use super::ssa_opt::*;
 use super::microkernel::MicrokernelSet;
 use super::types::*;
-use super::validate::{MvsCowInfo, emit_mark_record_shared};
+use super::validate::{MvsCowInfo, emit_mark_record_shared, is_cow_rc_ty};
 
 pub(crate) struct ContainerEmitCtx<'a> {
     pub(crate) f: &'a MirFunction,
@@ -229,7 +229,7 @@ pub(crate) fn emit_container_inst(ctx: &mut ContainerEmitCtx<'_>, inst: &MirInst
                                     && !inline_pod_plan.inline_alloc_fields.contains_key(ev)
                                 {
                                     if is_aliased {
-                                        emit_mark_record_shared(body_out, &mut next_tmp, &reg_name(*ev), etn, layouts, ctx.unboxed_scalar_records, uses_taut_rt);
+                                        emit_mark_record_shared(body_out, extern_decls, &reg_name(*ev), etn, layouts, ctx.unboxed_scalar_records, uses_taut_rt);
                                     } else {
                                         emit_mark_record_slot_owned(body_out, extern_decls, &mut next_tmp, &reg_name(*ev), etn, layouts, ctx.unboxed_scalar_records, &flat_pod_enabled, opts.meta.as_ref(), uses_taut_rt);
                                     }
@@ -449,6 +449,57 @@ pub(crate) fn emit_container_inst(ctx: &mut ContainerEmitCtx<'_>, inst: &MirInst
                 );
                 emitted_tys.insert(*dst, KirScalar::I64);
             } else if uses_taut_rt && is_known_list_ty_name(target_tn) {
+                if dty == KirScalar::Ptr
+                    && let Some(ancs) = mvs_cow.kova_move_out_loads.get(dst)
+                {
+                    let anc_u1 = super::record_cow::emit_ancestors_unique_i1(
+                        body_out,
+                        extern_decls,
+                        &mut next_tmp,
+                        ancs,
+                        val_ty_names,
+                        layouts,
+                        ctx.unboxed_scalar_records,
+                    );
+                    let anc_u64 = next_tmp("au64");
+                    let _ = writeln!(body_out, "    {} = zext.i64 {}", anc_u64, anc_u1);
+                    let elem_tn = val_ty_names
+                        .get(dst)
+                        .cloned()
+                        .or_else(|| target_tn.and_then(|t| extract_generic_arg(t, "List", 0)));
+                    let elem_is_cow =
+                        is_cow_rc_ty(elem_tn.as_deref(), flat_pod_enabled, opts.meta.as_ref());
+                    let elem_is_rec = if elem_is_cow {
+                        list_elem_is_boxed_heap_record(
+                            elem_tn.as_deref(),
+                            flat_pod_enabled,
+                            opts.meta.as_ref(),
+                        )
+                    } else {
+                        layouts.is_known_heap_record(elem_tn.as_deref(), ctx.unboxed_scalar_records)
+                    };
+                    let ec = next_tmp("ecow");
+                    let er = next_tmp("erec");
+                    let _ = writeln!(body_out, "    {} = const.i64 {}", ec, if elem_is_cow { 1 } else { 0 });
+                    let _ = writeln!(body_out, "    {} = const.i64 {}", er, if elem_is_rec { 1 } else { 0 });
+                    extern_decls.insert(
+                        "kova_taut_take_list_slot".to_string(),
+                        "extern fn @kova_taut_take_list_slot(ptr<as0>, i64, i64, i64, i64) -> (ptr<as0>) cc(c)"
+                            .to_string(),
+                    );
+                    let _ = writeln!(
+                        body_out,
+                        "    {} = call.ptr<as0> @kova_taut_take_list_slot({}, {}, {}, {}, {})",
+                        reg_name(*dst),
+                        treg,
+                        ireg,
+                        anc_u64,
+                        ec,
+                        er
+                    );
+                    emitted_tys.insert(*dst, KirScalar::Ptr);
+                    return Ok(());
+                }
                 if !*proved_in_bounds {
                     let sid = *split_counter;
                     *split_counter += 1;
@@ -620,8 +671,26 @@ pub(crate) fn emit_container_inst(ctx: &mut ContainerEmitCtx<'_>, inst: &MirInst
                 cp
             };
             let target_tn = local_ty_names.get(target).map(String::as_str);
+            // Bug 1 MVS/RC soundness guard: when `StoreIndex` mutates a `__mir_rmw_*` COW
+            // container extracted from a record field (e.g. `oi.memories[slot] = ...` in `sync_out`),
+            // guard its handle with `@kova_taut_rc_inc[_and_share_list]_if_rec_shared` BEFORE the
+            // in-place `rc == 1` fast path so shared parent records trigger Perceus CoW cloning
+            // instead of leaving BOTH old and cloned parents holding an `rc == 1` container (UAF)!
+            super::record_cow::emit_rmw_parent_cow_guard(
+                body_out,
+                extern_decls,
+                &mut next_tmp,
+                target,
+                &cur_p,
+                target_tn,
+                mvs_cow,
+                flat_pod_enabled,
+                opts.meta.as_ref(),
+                uses_taut_rt,
+            );
             let len_is_inv = !len_mutated_locals.contains(target);
-            let is_unique_owned = unique_local_lists.contains(target);
+            let is_unique_owned =
+                !target.starts_with("__mir_rmw_") && unique_local_lists.contains(target);
             let target_is_flat_inline = flat_pod_list_words_if_enabled(
                 target_tn,
                 &flat_pod_enabled,
@@ -642,7 +711,7 @@ pub(crate) fn emit_container_inst(ctx: &mut ContainerEmitCtx<'_>, inst: &MirInst
                     && !inline_pod_plan.inline_alloc_fields.contains_key(val)
                 {
                     if is_aliased || is_rmw {
-                        emit_mark_record_shared(body_out, &mut next_tmp, &reg_name(*val), vtn, layouts, ctx.unboxed_scalar_records, uses_taut_rt);
+                        emit_mark_record_shared(body_out, extern_decls, &reg_name(*val), vtn, layouts, ctx.unboxed_scalar_records, uses_taut_rt);
                     } else if val_local_origin.get(val).is_some_and(|s| ctx.rmw_cell_locals.contains(s))
                         && layouts.is_known_heap_record(vtn, ctx.unboxed_scalar_records)
                     {
@@ -858,7 +927,11 @@ pub(crate) fn emit_container_inst(ctx: &mut ContainerEmitCtx<'_>, inst: &MirInst
                     && mvs_cow.safe_cow_overwrite_sites.contains(&(bb.id, ctx.ii))
                 {
                     let parent_guard = if target.starts_with("__mir_rmw_") {
-                        mvs_cow.rmw_list_parent_val.get(target).map(|pv| Some(reg_name(*pv)))
+                        mvs_cow
+                            .rmw_list_ancestors
+                            .get(target)
+                            .filter(|ancs| ancs.len() == 1)
+                            .map(|ancs| Some(reg_name(ancs[0])))
                     } else {
                         Some(None)
                     };

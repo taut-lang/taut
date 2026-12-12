@@ -231,6 +231,8 @@ impl CheckerCtx {
         let mut excl_inout_paths: Vec<(Vec<String>, Span, String)> = Vec::new();
         let mut excl_read_paths: Vec<(Vec<String>, Span, TypeExpr)> = Vec::new();
         let mut mutated_inout_targets: Vec<(String, TypeExpr)> = Vec::new();
+        let mut indexed_inout_prefixes: Vec<String> = Vec::new();
+        let mut field_inout_exprs: Vec<Expr> = Vec::new();
         if let Some(r_expr) = recv {
             let eff_recv = if !matches!(r_expr.kind, ExprKind::Ident(_)) {
                 self.cur_call_ret_syms
@@ -250,6 +252,11 @@ impl CheckerCtx {
                     if let Some(rpath) = expr_simple_path(r_expr) {
                         let rty = self.infer_expr_type(r_expr, var_types);
                         mutated_inout_targets.push((rpath, rty));
+                    } else if let Some(pfx) = Self::inout_indexed_prefix_path(r_expr) {
+                        indexed_inout_prefixes.push(pfx);
+                    }
+                    if matches!(r_expr.kind, ExprKind::Field { .. }) {
+                        field_inout_exprs.push(r_expr.clone());
                     }
                 } else {
                     let rty = self.infer_expr_type(r_expr, var_types);
@@ -389,34 +396,21 @@ impl CheckerCtx {
                 });
             }
             if p.is_inout {
-                if let ExprKind::Ident(v) = &a.value.kind {
-                    if active_mutate.as_deref() == Some(v.as_str()) {
-                        self.diagnostics.push(Diagnostic {
-                            code: "E0502".into(),
-                            message: format!(
-                                "cannot pass `{}` (currently unsealed inside `mutate {}`) to `{}`",
-                                v, v, label
-                            ),
-                            span: a.value.span,
-                            notes: vec![],
-                            counterexample: BTreeMap::new(),
-                        });
-                    }
-                    if !mutable_vars.contains(v) && var_types.contains_key(v) {
-                        self.diagnostics.push(Diagnostic {
-                            code: "E0203".into(),
-                            message: format!(
-                                "cannot pass immutable binding `{}` to `inout` parameter `{}` of `{}`",
-                                v, p.name, label
-                            ),
-                            span: a.value.span,
-                            notes: vec![format!("declare `{}` with `var`", v)],
-                            counterexample: BTreeMap::new(),
-                        });
-                    }
-                }
+                self.validate_inout_arg_place(
+                    &a.value,
+                    &p.name,
+                    label,
+                    var_types,
+                    mutable_vars,
+                    active_mutate,
+                );
                 if let Some(tpath) = expr_simple_path(&a.value) {
                     mutated_inout_targets.push((tpath, p.ty.clone()));
+                } else if let Some(pfx) = Self::inout_indexed_prefix_path(&a.value) {
+                    indexed_inout_prefixes.push(pfx);
+                }
+                if matches!(a.value.kind, ExprKind::Field { .. }) {
+                    field_inout_exprs.push(a.value.clone());
                 }
             }
             let is_mutex_publish = (mdecl.name == "set" || mdecl.name == "new")
@@ -524,6 +518,9 @@ impl CheckerCtx {
                 inout_param_names.insert(p.name.clone());
             }
         }
+        for pfx in &indexed_inout_prefixes {
+            self.invalidate_indexed_inout_prefix(pfx, env, smt_premises);
+        }
         self.apply_call_postconditions(
             label,
             mdecl,
@@ -537,6 +534,22 @@ impl CheckerCtx {
             smt_premises,
             span,
         );
+        for fexpr in &field_inout_exprs {
+            if self.cur_defer_field_inv_check {
+                self.pending_inout_field_inv_checks
+                    .push((fexpr.clone(), label.to_string()));
+            } else {
+                self.check_inout_field_parent_invariants(
+                    fexpr,
+                    label,
+                    active_mutate,
+                    var_types,
+                    env,
+                    smt_int_vars,
+                    smt_premises,
+                );
+            }
+        }
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -612,6 +625,8 @@ impl CheckerCtx {
         let mut inout_vars_seen = BTreeSet::new();
         let mut param_arg_map: BTreeMap<String, Expr> = BTreeMap::new();
         let mut mutated_inout_targets: Vec<(String, TypeExpr)> = Vec::new();
+        let mut indexed_inout_prefixes: Vec<String> = Vec::new();
+        let mut field_inout_exprs: Vec<Expr> = Vec::new();
         for (p, opt_ra) in fdecl.params.iter().zip(resolved_slots.iter()) {
             let Some(ra) = opt_ra else { continue; };
             let a = &ra.arg;
@@ -757,33 +772,22 @@ impl CheckerCtx {
                             counterexample: BTreeMap::new(),
                         });
                     }
-                    if active_mutate.as_deref() == Some(v.as_str()) {
-                        self.diagnostics.push(Diagnostic {
-                            code: "E0502".into(),
-                            message: format!(
-                                "cannot pass `{}` (currently unsealed inside `mutate {}`) to `{}`",
-                                v, v, fname
-                            ),
-                            span: a.value.span,
-                            notes: vec!["record invariant is temporarily suspended inside `mutate`".into()],
-                            counterexample: BTreeMap::new(),
-                        });
-                    }
-                    if !mutable_vars.contains(v) && var_types.contains_key(v) {
-                        self.diagnostics.push(Diagnostic {
-                            code: "E0203".into(),
-                            message: format!(
-                                "cannot pass immutable binding `{}` to `inout` parameter `{}` of `{}`",
-                                v, p.name, fname
-                            ),
-                            span: a.value.span,
-                            notes: vec![format!("declare `{}` with `var`", v)],
-                            counterexample: BTreeMap::new(),
-                        });
-                    }
                 }
+                self.validate_inout_arg_place(
+                    &a.value,
+                    &p.name,
+                    fname,
+                    var_types,
+                    mutable_vars,
+                    active_mutate,
+                );
                 if let Some(tpath) = expr_simple_path(&a.value) {
                     mutated_inout_targets.push((tpath, expected_pty.clone()));
+                } else if let Some(pfx) = Self::inout_indexed_prefix_path(&a.value) {
+                    indexed_inout_prefixes.push(pfx);
+                }
+                if matches!(a.value.kind, ExprKind::Field { .. }) {
+                    field_inout_exprs.push(a.value.clone());
                 }
             }
             if !p.is_inout {
@@ -918,6 +922,9 @@ impl CheckerCtx {
                 subst_type_expr(rt, &inferred_tp)
             }
         });
+        for pfx in &indexed_inout_prefixes {
+            self.invalidate_indexed_inout_prefix(pfx, env, smt_premises);
+        }
         self.apply_call_postconditions(
             fname,
             fdecl,
@@ -931,6 +938,17 @@ impl CheckerCtx {
             smt_premises,
             span,
         );
+        for fexpr in &field_inout_exprs {
+            self.check_inout_field_parent_invariants(
+                fexpr,
+                fname,
+                active_mutate,
+                var_types,
+                env,
+                smt_int_vars,
+                smt_premises,
+            );
+        }
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1299,6 +1317,187 @@ impl CheckerCtx {
                 "E0502",
                 span,
             );
+        }
+    }
+
+    /// Returns `true` iff `expr` is a valid mutable place projection (`x`, `a.b`, `xs[i]`, `inst.memories[0].data`).
+    fn is_valid_mutable_place(expr: &Expr) -> bool {
+        match &expr.kind {
+            ExprKind::Ident(_) => true,
+            ExprKind::Field { target, .. } | ExprKind::Index { target, .. } => {
+                Self::is_valid_mutable_place(target)
+            }
+            _ => false,
+        }
+    }
+
+    /// For an `inout` place containing an index step (e.g. `inst.memories[0].data` or `xs[i]`),
+    /// returns the longest field/ident prefix before the first index (`"inst.memories"` or `"xs"`)
+    /// so post-call L0/SMT state is soundly invalidated.
+    fn inout_indexed_prefix_path(expr: &Expr) -> Option<String> {
+        let mut cur = expr;
+        let mut first_index_target: Option<&Expr> = None;
+        loop {
+            match &cur.kind {
+                ExprKind::Index { target, .. } => {
+                    first_index_target = Some(target);
+                    cur = target;
+                }
+                ExprKind::Field { target, .. } => {
+                    cur = target;
+                }
+                ExprKind::Ident(_) => break,
+                _ => return None,
+            }
+        }
+        first_index_target.and_then(expr_simple_path)
+    }
+
+    /// Validates that an argument passed to an `inout` parameter is a mutable place rooted at a
+    /// mutable binding (`E0203`) and not rooted at an unsealed `mutate` target (`E0502`).
+    fn validate_inout_arg_place(
+        &mut self,
+        arg_expr: &Expr,
+        param_name: &str,
+        callee_label: &str,
+        var_types: &BTreeMap<String, TypeExpr>,
+        mutable_vars: &BTreeSet<String>,
+        active_mutate: &Option<String>,
+    ) {
+        if !Self::is_valid_mutable_place(arg_expr) {
+            self.diagnostics.push(Diagnostic {
+                code: "E0203".into(),
+                message: format!(
+                    "cannot pass non-place expression to `inout` parameter `{}` of `{}`",
+                    param_name, callee_label
+                ),
+                span: arg_expr.span,
+                notes: vec![
+                    "pass a mutable variable (`var`), field path (`a.b`), or index projection (`xs[i]`)".into(),
+                ],
+                counterexample: BTreeMap::new(),
+            });
+            return;
+        }
+        if let Some(root) = super::expr_root_ident(arg_expr) {
+            if matches!(&arg_expr.kind, ExprKind::Ident(_))
+                && active_mutate.as_deref() == Some(root)
+            {
+                self.diagnostics.push(Diagnostic {
+                    code: "E0502".into(),
+                    message: format!(
+                        "cannot pass `{}` (currently unsealed inside `mutate {}`) to `{}`",
+                        root, root, callee_label
+                    ),
+                    span: arg_expr.span,
+                    notes: vec!["record invariant is temporarily suspended inside `mutate`".into()],
+                    counterexample: BTreeMap::new(),
+                });
+            }
+            if !mutable_vars.contains(root) && var_types.contains_key(root) {
+                self.diagnostics.push(Diagnostic {
+                    code: "E0203".into(),
+                    message: format!(
+                        "cannot pass immutable binding `{}` to `inout` parameter `{}` of `{}`",
+                        root, param_name, callee_label
+                    ),
+                    span: arg_expr.span,
+                    notes: vec![format!("declare `{}` with `var` or `inout`", root)],
+                    counterexample: BTreeMap::new(),
+                });
+            }
+        }
+    }
+
+    /// Soundly clears cached L0/SMT facts for the container prefix of an indexed `inout` projection.
+    fn invalidate_indexed_inout_prefix(
+        &mut self,
+        prefix: &str,
+        env: &mut L0Env,
+        smt_premises: &mut Vec<(Expr, BTreeMap<String, String>)>,
+    ) {
+        env.remove_var_and_fields(prefix);
+        let prev = self.fresh_internal_name(&format!("__ssa_{}", prefix.replace('.', "_")));
+        rename_ident_in_premises(smt_premises, prefix, &prev);
+    }
+
+    /// Re-verifies `where` invariants and field predicates on any enclosing invariant-bearing
+    /// record along a mutated field path `rec.field` (or `a.b.field`) after an `inout` call
+    /// outside `mutate <root> { ... }`.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn check_inout_field_parent_invariants(
+        &mut self,
+        field_expr: &Expr,
+        callee_label: &str,
+        active_mutate: &Option<String>,
+        var_types: &BTreeMap<String, TypeExpr>,
+        env: &L0Env,
+        smt_int_vars: &BTreeSet<String>,
+        smt_premises: &[(Expr, BTreeMap<String, String>)],
+    ) {
+        if let Some(root) = super::expr_root_ident(field_expr) {
+            if active_mutate.as_deref() == Some(root) {
+                return;
+            }
+        }
+        let mut cur = field_expr;
+        while let ExprKind::Field { target: parent, .. } = &cur.kind {
+            if let Some(ppath) = expr_simple_path(parent) {
+                let pty = self.infer_expr_type(parent, var_types);
+                let TypeExpr::Named { name: rname, .. } = self.resolve_base_type(&pty) else {
+                    cur = parent;
+                    continue;
+                };
+                if let Some(rec) = self.records.get(&rname).cloned() {
+                    let has_inv = !rec.where_clauses.is_empty()
+                        || rec.fields.iter().any(|fl| fl.predicate.is_some());
+                    if has_inv {
+                        for field in &rec.fields {
+                            if let Some(fpred) = &field.predicate {
+                                let fvar = format!("{}.{}", ppath, field.name);
+                                let rewritten = substitute_field_idents(fpred, &rec.fields, &ppath);
+                                let fexpr = Expr {
+                                    kind: ExprKind::Ident(fvar),
+                                    span: field_expr.span,
+                                    id: Default::default(),
+                                };
+                                self.check_predicate_obligation(
+                                    &rewritten,
+                                    Some(&fexpr),
+                                    env,
+                                    smt_int_vars,
+                                    smt_premises,
+                                    &format!(
+                                        "record `{}` field `{}` invariant after `inout` call `{}`",
+                                        ppath, field.name, callee_label
+                                    ),
+                                    "E0421",
+                                    "E0421",
+                                    field_expr.span,
+                                );
+                            }
+                        }
+                        for wc in &rec.where_clauses {
+                            let rewritten = substitute_field_idents(wc, &rec.fields, &ppath);
+                            self.check_predicate_obligation(
+                                &rewritten,
+                                None,
+                                env,
+                                smt_int_vars,
+                                smt_premises,
+                                &format!(
+                                    "record `{}` `where` invariant after `inout` call `{}`",
+                                    ppath, callee_label
+                                ),
+                                "E0421",
+                                "E0421",
+                                field_expr.span,
+                            );
+                        }
+                    }
+                }
+            }
+            cur = parent;
         }
     }
 

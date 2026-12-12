@@ -444,7 +444,7 @@ pub fn build_attribute_families() -> Vec<AttributeFamilyRow> {
         AttributeFamilyRow {
             namespace: "@mem.*".into(),
             source_module: "std.mem".into(),
-            sample_attrs: vec!["@mem.fip".into(), "@mem.arena".into(), "@mem.no_heap".into()],
+            sample_attrs: vec!["@mem.fip".into(), "@mem.arena".into(), "@mem.no_heap".into(), "@mem.no_cow".into()],
             comptime_checked: true,
             negative_control_e0216: true,
         },

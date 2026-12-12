@@ -372,7 +372,7 @@ impl<'a> LlvmFnGen<'a> {
                     // Value-Layout Stack Promotion: non-escaping immutable small POD record bound
                     // from a `RecordLit`, an `__sret` call, or a flat `List[PodRecord]` index ->
                     // entry-block stack `TautObj` (`rc = -2`) with ZERO heap allocation & ZERO RC!
-                    if !*is_mut && name != "_" {
+                    if !*is_mut && name != "_" && !self.fn_calls_freeze {
                         if let Some(layout) = self.pod_record_elem_info(&effective_ty) {
                             let rhs_supports_stack = matches!(&value.kind, ExprKind::RecordLit { .. })
                                 || matches!(
@@ -636,6 +636,7 @@ impl<'a> LlvmFnGen<'a> {
                     let borrow_view_ok = produces_rc
                         && !*is_mut
                         && name != "_"
+                        && !name.starts_with("__io_arg_")
                         && !self.inout_vars.contains(name)
                         && self.can_borrow_let_container_view(
                             name,
@@ -644,7 +645,15 @@ impl<'a> LlvmFnGen<'a> {
                             blk.tail.as_deref(),
                         );
                     let mut v = if produces_rc && !borrow_view_ok {
-                        self.lower_expr_owned(value, ty.as_ref().or(Some(&effective_ty)))?
+                        if *is_mut
+                            && (name.starts_with("__io_val_") || name.starts_with("__rmw_val_"))
+                            && let Some(moved) =
+                                self.try_lower_inout_move_out_place(name, value, &blk.stmts)?
+                        {
+                            moved
+                        } else {
+                            self.lower_expr_owned(value, ty.as_ref().or(Some(&effective_ty)))?
+                        }
                     } else {
                         let mut temps = Vec::new();
                         let val = self.lower_expr_borrowed_expected(value, ty.as_ref().or(Some(&effective_ty)), &mut temps)?;
@@ -757,6 +766,9 @@ impl<'a> LlvmFnGen<'a> {
                             self.code
                                 .push_str(&format!("  call void @taut_arena_exit(i64 {})\n", am));
                         }
+                        if self.no_cow_active {
+                            self.code.push_str("  call void @taut_no_cow_exit()\n");
+                        }
                         self.code.push_str("  ret void\n");
                         self.terminated = true;
                         break;
@@ -777,6 +789,9 @@ impl<'a> LlvmFnGen<'a> {
                         if let Some(am) = &self.active_arena_mark {
                             self.code
                                 .push_str(&format!("  call void @taut_arena_exit(i64 {})\n", am));
+                        }
+                        if self.no_cow_active {
+                            self.code.push_str("  call void @taut_no_cow_exit()\n");
                         }
                         let r0 = self.fresh_tmp();
                         let r1 = self.fresh_tmp();
@@ -834,6 +849,9 @@ impl<'a> LlvmFnGen<'a> {
                     if let Some(am) = &self.active_arena_mark {
                         self.code
                             .push_str(&format!("  call void @taut_arena_exit(i64 {})\n", am));
+                    }
+                    if self.no_cow_active {
+                        self.code.push_str("  call void @taut_no_cow_exit()\n");
                     }
                     if self.trace_active {
                         self.code.push_str("  call void @taut_trace_pop()\n");
@@ -1495,5 +1513,164 @@ impl<'a> LlvmFnGen<'a> {
             }
         }
         true
+    }
+
+    /// Zero-copy move-out for `taut-lower`'s 4-step nested `inout` / RMW temporary loads
+    /// (`var __io_val_k = <place>`, `var __rmw_val_k = <place>`). Uses `@taut_rc_is_unique_abi`
+    /// + `@taut_rc_take_slot` so unique nested paths transfer ownership with `rc == 1`
+    /// (0 CoW clones) while shared ancestors transparently fall back to `rc_inc` (MVS CoW).
+    fn try_lower_inout_move_out_place(
+        &mut self,
+        name: &str,
+        value: &Expr,
+        blk_stmts: &[Stmt],
+    ) -> Result<Option<String>, String> {
+        if name.starts_with("__io_val_") {
+            let mut io_vals: Vec<&Expr> = Vec::new();
+            for st in blk_stmts {
+                if let Stmt::Let { name: n, value: v, .. } = st
+                    && n.starts_with("__io_val_")
+                {
+                    io_vals.push(v);
+                }
+            }
+            if io_vals.len() > 1 {
+                let mut seen_fields = BTreeSet::new();
+                for iv in io_vals {
+                    let ExprKind::Field { field, .. } = &iv.kind else {
+                        return Ok(None);
+                    };
+                    if !seen_fields.insert(field.as_str()) {
+                        return Ok(None);
+                    }
+                }
+            }
+        }
+        enum Step<'e> {
+            Field(usize),
+            Index(&'e Expr, NodeId),
+        }
+        let mut rev_steps: Vec<Step<'_>> = Vec::new();
+        let mut cur = value;
+        loop {
+            match &cur.kind {
+                ExprKind::Field { target, field } => {
+                    let pty = resolve_alias_ty(&self.infer_expr_type(target), self.alias_bases);
+                    let TypeExpr::Named { name: rname, .. } = pty else {
+                        return Ok(None);
+                    };
+                    if self.records.get(&rname).is_none_or(|rl| rl.c_layout.is_some()) {
+                        return Ok(None);
+                    }
+                    let Ok((fidx, _)) = self.resolve_field_layout(target, field) else {
+                        return Ok(None);
+                    };
+                    rev_steps.push(Step::Field(fidx));
+                    cur = target;
+                }
+                ExprKind::Index { target, index } => {
+                    let pty = resolve_alias_ty(&self.infer_expr_type(target), self.alias_bases);
+                    if self.array_layout(&pty).is_some()
+                        || self.flat_scalar2_list_info(&pty).is_some()
+                        || self.flat_scalar4_list_info(&pty).is_some()
+                        || self.flat_pod_record_list_info(&pty).is_some()
+                    {
+                        return Ok(None);
+                    }
+                    let is_rc_list = matches!(&pty, TypeExpr::Named { name: n, .. } if n == "List")
+                        && self.list_elem_ty(&pty).is_some_and(|et| self.type_is_rc(&et));
+                    if !is_rc_list {
+                        return Ok(None);
+                    }
+                    rev_steps.push(Step::Index(index, cur.id));
+                    cur = target;
+                }
+                ExprKind::Ident(root_name) => {
+                    if rev_steps.is_empty()
+                        || !self.var_ptrs.contains_key(root_name)
+                        || self.stack_promoted_locals.contains(root_name)
+                        || !self.var_types.get(root_name).is_some_and(|t| self.type_is_rc(t))
+                    {
+                        return Ok(None);
+                    }
+                    rev_steps.reverse();
+                    let mut cur_obj = self.load_ident_val(root_name)?;
+                    let mut anc_uniq = "1".to_string();
+                    let last_i = rev_steps.len() - 1;
+                    for step in &rev_steps[..last_i] {
+                        let u = self.fresh_tmp();
+                        self.code.push_str(&format!(
+                            "  {} = call i64 @taut_rc_is_unique_abi(i64 {})\n",
+                            u, cur_obj
+                        ));
+                        if anc_uniq == "1" {
+                            anc_uniq = u;
+                        } else {
+                            let next_u = self.fresh_tmp();
+                            self.code.push_str(&format!(
+                                "  {} = and i64 {}, {}\n",
+                                next_u, anc_uniq, u
+                            ));
+                            anc_uniq = next_u;
+                        }
+                        cur_obj = match step {
+                            Step::Field(fidx) => {
+                                let nv = self.fresh_tmp();
+                                self.code.push_str(&format!(
+                                    "  {} = call i64 @__tn_slot_get(i64 {}, i64 {})\n",
+                                    nv, cur_obj, fidx
+                                ));
+                                nv
+                            }
+                            Step::Index(idx_expr, idx_id) => {
+                                let mut itemps = Vec::new();
+                                let iv = self.lower_expr_borrowed(idx_expr, &mut itemps)?;
+                                if self.terminated {
+                                    return Ok(Some("0".into()));
+                                }
+                                let getter = if self.is_index_proved_safe(*idx_id) {
+                                    "@__tn_list_get_unchecked"
+                                } else {
+                                    "@__tn_list_get"
+                                };
+                                let nv = self.fresh_tmp();
+                                self.code.push_str(&format!(
+                                    "  {} = call i64 {}(i64 {}, i64 {})\n",
+                                    nv, getter, cur_obj, iv
+                                ));
+                                self.flush_temps(&itemps);
+                                nv
+                            }
+                        };
+                    }
+                    let res = match &rev_steps[last_i] {
+                        Step::Field(fidx) => {
+                            let taken = self.fresh_tmp();
+                            self.code.push_str(&format!(
+                                "  {} = call i64 @taut_rc_take_slot(i64 {}, i64 {}, i64 {})\n",
+                                taken, cur_obj, fidx, anc_uniq
+                            ));
+                            taken
+                        }
+                        Step::Index(idx_expr, _) => {
+                            let mut itemps = Vec::new();
+                            let iv = self.lower_expr_borrowed(idx_expr, &mut itemps)?;
+                            if self.terminated {
+                                return Ok(Some("0".into()));
+                            }
+                            let taken = self.fresh_tmp();
+                            self.code.push_str(&format!(
+                                "  {} = call i64 @taut_rc_take_slot(i64 {}, i64 {}, i64 {})\n",
+                                taken, cur_obj, iv, anc_uniq
+                            ));
+                            self.flush_temps(&itemps);
+                            taken
+                        }
+                    };
+                    return Ok(Some(res));
+                }
+                _ => return Ok(None),
+            }
+        }
     }
 }

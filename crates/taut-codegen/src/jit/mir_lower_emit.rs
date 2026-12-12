@@ -38,6 +38,7 @@ pub(super) struct MirJitEmitter<'a, 'b> {
     pub(super) overflow_rc_masks: &'a mut Vec<Box<[u64]>>,
     pub(super) source_files: &'a [String],
     pub(super) trace_active: bool,
+    pub(super) no_cow_active: bool,
     pub(super) check_host_errors: bool,
     pub(super) checked_overflow: bool,
     pub(super) local_vars: BTreeMap<String, Variable>,
@@ -90,6 +91,11 @@ impl<'a, 'b> MirJitEmitter<'a, 'b> {
         self.builder.ins().iconst(types::I64, ptr)
     }
 
+    pub(super) fn emit_no_cow_enter(&mut self) {
+        let fn_ptr = self.intern_cstr_ptr(&self.plan.f.name);
+        self.call_1_void(self.rt.no_cow_enter, fn_ptr);
+    }
+
     pub(super) fn emit_trace_push(&mut self) {
         let fn_ptr = self.intern_cstr_ptr(&self.plan.f.name);
         let file = self
@@ -135,6 +141,9 @@ impl<'a, 'b> MirJitEmitter<'a, 'b> {
         let lv = self.builder.ins().iconst(types::I64, line as i64);
         self.call_1_void(trap_fn, lv);
         self.emit_cleanup_owned_rc(true);
+        if self.no_cow_active {
+            self.call_0_void(self.rt.no_cow_exit);
+        }
         if self.trace_active {
             self.call_0_void(self.rt.trace_pop);
         }
@@ -1165,6 +1174,9 @@ impl<'a, 'b> MirJitEmitter<'a, 'b> {
                 self.call_1_void(self.rt.rc_dec, ret);
             }
             self.emit_cleanup_owned_rc(true);
+            if self.no_cow_active {
+                self.call_0_void(self.rt.no_cow_exit);
+            }
             if self.trace_active {
                 self.call_0_void(self.rt.trace_pop);
             }

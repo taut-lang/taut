@@ -483,6 +483,9 @@ pub const BUILTIN_DECLS: &[BuiltinDecl] = &[
     BuiltinDecl { id: BuiltinId(379), name: "sys_atomic_mem_rmw", tier: BuiltinTier::StdIntrinsic, arity: 4, is_pure: false, allocates: false, is_unsafe: true, param_types: &["Any", "AnyInt", "AnyInt", "AnyInt"], ret_type: "Int", targets: TargetSupport::HOST_JIT.union(TargetSupport::LLVM_AOT) },
     BuiltinDecl { id: BuiltinId(380), name: "sys_atomic_mem_cas", tier: BuiltinTier::StdIntrinsic, arity: 4, is_pure: false, allocates: false, is_unsafe: true, param_types: &["Any", "AnyInt", "AnyInt", "AnyInt"], ret_type: "Int", targets: TargetSupport::HOST_JIT.union(TargetSupport::LLVM_AOT) },
     BuiltinDecl { id: BuiltinId(381), name: "sys_atomic_mem_fence", tier: BuiltinTier::StdIntrinsic, arity: 1, is_pure: false, allocates: false, is_unsafe: true, param_types: &["AnyInt"], ret_type: "Int", targets: TargetSupport::HOST_JIT.union(TargetSupport::LLVM_AOT) },
+    // Wave 5: Immortal-freeze RC primitives for zero-atomic-RC read-only sharing (`std.sync.Frozen[T]`)
+    BuiltinDecl { id: BuiltinId(382), name: "rc_freeze_immortal", tier: BuiltinTier::StdIntrinsic, arity: 1, is_pure: false, allocates: false, is_unsafe: false, param_types: &["Any"], ret_type: "Any", targets: TargetSupport::HOST_JIT.union(TargetSupport::LLVM_AOT).union(TargetSupport::WASM32) },
+    BuiltinDecl { id: BuiltinId(383), name: "rc_is_immortal", tier: BuiltinTier::StdIntrinsic, arity: 1, is_pure: true, allocates: false, is_unsafe: false, param_types: &["Any"], ret_type: "Bool", targets: TargetSupport::HOST_JIT.union(TargetSupport::LLVM_AOT).union(TargetSupport::WASM32) },
 ];
 
 #[cfg(test)]

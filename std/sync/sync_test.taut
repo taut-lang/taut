@@ -284,3 +284,140 @@ fn address_level_futex_wait32_wait64_and_multithreaded_wake() {
 
     unsafe { discard raw_free(mem_buf, 16) }
 }
+
+record FrozenInner {
+    tag  Text
+    nums List[Int]
+}
+
+record FrozenConfig {
+    name  Text
+    inner FrozenInner
+}
+
+@test
+fn frozen_immortal_multithreaded_reads_and_cow_isolation() {
+    // 1. Frozen[List[Int]]: heap-allocated list -> immortal flag, 4-thread concurrent reads, CoW isolation
+    var init_xs List[Int] = []
+    init_xs.push(10)
+    init_xs.push(20)
+    init_xs.push(30)
+    init_xs.push(40)
+    let frozen = Frozen.new(init_xs)
+    assert frozen.is_immortal()
+    assert rc_is_immortal(frozen.get())
+
+    let t0 = thread_start(|| {
+            var acc = 0
+            var i = 0
+            while i < 200 {
+                let xs = frozen.get()
+                acc = acc + xs[0] + xs[1] + xs[2] + xs[3]
+                i += 1
+            }
+            acc
+    })
+    let t1 = thread_start(|| {
+            var acc = 0
+            var i = 0
+            while i < 200 {
+                let xs = frozen.get()
+                acc = acc + xs[0] + xs[1] + xs[2] + xs[3]
+                i += 1
+            }
+            acc
+    })
+    let t2 = thread_start(|| {
+            var acc = 0
+            var i = 0
+            while i < 200 {
+                let xs = frozen.get()
+                acc = acc + xs[0] + xs[1] + xs[2] + xs[3]
+                i += 1
+            }
+            acc
+    })
+    let t3 = thread_start(|| {
+            var acc = 0
+            var i = 0
+            while i < 200 {
+                let xs = frozen.get()
+                acc = acc + xs[0] + xs[1] + xs[2] + xs[3]
+                i += 1
+            }
+            acc
+    })
+    assert t0.join() + t1.join() + t2.join() + t3.join() == 80000
+
+    var mut_copy = frozen.get()
+    mut_copy.push(99)
+    assert len(mut_copy) == 5
+    assert mut_copy[4] == 99
+    assert len(frozen.get()) == 4
+    assert frozen.get()[3] == 40
+
+    // 2. Frozen[NestedRecord]: transitive DAG freeze + 4-thread reads + CoW mutation
+    var cfg_nums List[Int] = []
+    cfg_nums.push(1)
+    cfg_nums.push(2)
+    cfg_nums.push(3)
+    let fcfg = Frozen.new(FrozenConfig {
+            name = "cfg",
+            inner = FrozenInner { tag = "v1", nums = cfg_nums },
+    })
+    assert fcfg.is_immortal()
+    assert rc_is_immortal(fcfg.get())
+    assert rc_is_immortal(fcfg.get().inner)
+    assert rc_is_immortal(fcfg.get().inner.nums)
+
+    let r0 = thread_start(|| {
+            var s = 0
+            var i = 0
+            while i < 100 {
+                let c = fcfg.get()
+                assert c.name == "cfg"
+                assert c.inner.tag == "v1"
+                s = s + c.inner.nums[0] + c.inner.nums[1] + c.inner.nums[2]
+                i += 1
+            }
+            s
+    })
+    let r1 = thread_start(|| {
+            var s = 0
+            var i = 0
+            while i < 100 {
+                let c = fcfg.get()
+                s = s + c.inner.nums[0] + c.inner.nums[1] + c.inner.nums[2]
+                i += 1
+            }
+            s
+    })
+    let r2 = thread_start(|| {
+            var s = 0
+            var i = 0
+            while i < 100 {
+                let c = fcfg.get()
+                s = s + c.inner.nums[0] + c.inner.nums[1] + c.inner.nums[2]
+                i += 1
+            }
+            s
+    })
+    let r3 = thread_start(|| {
+            var s = 0
+            var i = 0
+            while i < 100 {
+                let c = fcfg.get()
+                s = s + c.inner.nums[0] + c.inner.nums[1] + c.inner.nums[2]
+                i += 1
+            }
+            s
+    })
+    assert r0.join() + r1.join() + r2.join() + r3.join() == 2400
+
+    var cfg_copy = fcfg.get()
+    cfg_copy.inner.nums.push(42)
+    assert len(cfg_copy.inner.nums) == 4
+    assert cfg_copy.inner.nums[3] == 42
+    assert len(fcfg.get().inner.nums) == 3
+    assert fcfg.get().inner.nums[2] == 3
+}

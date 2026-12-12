@@ -139,6 +139,15 @@ unsafe extern "C" {
     pub safe fn taut_rc_set_field_raw(ptr: i64, idx: i64, val: i64);
     pub safe fn taut_rc_get_tag(ptr: i64) -> i64;
     pub safe fn taut_rc_get_len(ptr: i64) -> i64;
+    pub safe fn taut_rc_freeze_immortal(ptr: i64) -> i64;
+    pub safe fn taut_rc_is_immortal(ptr: i64) -> i64;
+    pub safe fn taut_rc_immortal_count() -> i64;
+    pub safe fn taut_rc_take_slot(parent: i64, idx: i64, ancestors_unique: i64) -> i64;
+    pub safe fn taut_cow_record_abi(tag: i64, len: i64, bytes: i64);
+    pub safe fn taut_no_cow_enter(fn_name_cstr: i64);
+    pub safe fn taut_no_cow_exit();
+    pub safe fn taut_cow_count() -> i64;
+    pub safe fn taut_reset_cow_count();
     pub safe fn taut_weak_new(target: i64) -> i64;
     pub safe fn taut_weak_upgrade(weak_obj: i64) -> i64;
     pub safe fn taut_weak_is_alive(weak_obj: i64) -> i64;
@@ -586,5 +595,127 @@ pub fn make_text_bytes(bytes: &[u8]) -> i64 {
 
 pub fn make_text(s: &str) -> i64 {
     make_text_bytes(s.as_bytes())
+}
+
+#[cfg(test)]
+mod wave5_tests {
+    use super::*;
+    use std::sync::Mutex;
+
+    static STATS_LOCK: Mutex<()> = Mutex::new(());
+
+    #[test]
+    fn iterative_drop_150k_deep_chain_no_stack_overflow() {
+        let _guard = STATS_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        reset_stats();
+        let mut cur = 0i64;
+        for i in 0..150_000i64 {
+            let node = taut_rc_alloc(TAG_RECORD_BASE + 1, 2);
+            taut_rc_set_rc_mask(node, 0b10); // slot 1 is RC child pointer
+            taut_rc_set_field_raw(node, 0, i);
+            taut_rc_set_field_raw(node, 1, cur);
+            cur = node;
+        }
+        assert_eq!(snapshot_stats().live_objects, 150_000);
+        taut_rc_dec(cur);
+        assert_eq!(snapshot_stats().live_objects, 0);
+    }
+
+    #[test]
+    fn freeze_immortal_dag_and_cow_semantics() {
+        let _guard = STATS_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        reset_stats();
+        let before_imm = taut_rc_immortal_count();
+        let leaf = make_text("immortal-leaf");
+        let mid = taut_rc_alloc(TAG_RECORD_BASE + 2, 1);
+        taut_rc_set_rc_mask(mid, 0b1);
+        taut_rc_set_field_raw(mid, 0, leaf);
+        let root = taut_rc_alloc(TAG_RECORD_BASE + 3, 2);
+        taut_rc_set_rc_mask(root, 0b11);
+        taut_rc_set_field_raw(root, 0, mid);
+        taut_rc_set_field_raw(root, 1, taut_rc_inc(mid)); // DAG shared child!
+
+        assert_eq!(snapshot_stats().live_objects, 3);
+        let frozen = taut_rc_freeze_immortal(root);
+        assert_eq!(frozen, root);
+        assert_eq!(taut_rc_is_immortal(root), 1);
+        assert_eq!(taut_rc_is_immortal(mid), 1);
+        assert_eq!(taut_rc_is_immortal(leaf), 1);
+        assert_eq!(snapshot_stats().live_objects, 0);
+        assert_eq!(taut_rc_immortal_count(), before_imm + 3);
+
+        // Idempotent re-freeze does not double-count
+        assert_eq!(taut_rc_freeze_immortal(root), root);
+        assert_eq!(taut_rc_immortal_count(), before_imm + 3);
+
+        // Inc/dec on immortal objects are no-ops
+        taut_rc_inc(root);
+        taut_rc_dec(root);
+        taut_rc_dec(root);
+        assert_eq!(taut_rc_is_immortal(root), 1);
+
+        // Mutation attempt (`ensure_unique`) triggers CoW clone cleanly without altering immortal root
+        taut_reset_cow_count();
+        let cloned = taut_rc_ensure_unique(root);
+        assert_ne!(cloned, root);
+        assert_eq!(taut_rc_is_immortal(cloned), 0);
+        assert_eq!(taut_cow_count(), 1);
+        taut_rc_dec(cloned);
+        assert_eq!(snapshot_stats().live_objects, 0);
+    }
+
+    #[test]
+    fn take_slot_unique_moves_out_and_shared_increments() {
+        let _guard = STATS_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        reset_stats();
+        taut_reset_cow_count();
+
+        let child = make_text("payload");
+        let parent = taut_rc_alloc(TAG_RECORD_BASE + 4, 2);
+        taut_rc_set_rc_mask(parent, 0b01); // slot 0 is RC, slot 1 is scalar
+        taut_rc_set_field_raw(parent, 0, child);
+        taut_rc_set_field_raw(parent, 1, 777);
+
+        // Scalar slot returns value directly without clearing
+        assert_eq!(taut_rc_take_slot(parent, 1, 1), 777);
+        assert_eq!(taut_rc_get_field(parent, 1), 777);
+
+        // Unique move-out (`ancestors_unique=1` and parent rc==1): clears slot, zero rc_inc, stays unique!
+        let moved = taut_rc_take_slot(parent, 0, 1);
+        assert_eq!(moved, child);
+        assert_eq!(taut_rc_get_field(parent, 0), 0);
+        assert_eq!(taut_rc_ensure_unique(moved), child); // still rc==1, zero CoW!
+        assert_eq!(taut_cow_count(), 0);
+
+        // Put back and share parent -> `take_slot` must inc instead of moving out
+        taut_rc_set_field_raw(parent, 0, moved);
+        let parent_alias = taut_rc_inc(parent);
+        let borrowed = taut_rc_take_slot(parent, 0, 1);
+        assert_eq!(borrowed, child);
+        assert_eq!(taut_rc_get_field(parent, 0), child);
+        let cloned_child = taut_rc_ensure_unique(borrowed);
+        assert_ne!(cloned_child, child);
+        assert_eq!(taut_cow_count(), 1);
+
+        taut_rc_dec(cloned_child);
+        taut_rc_dec(parent_alias);
+        taut_rc_dec(parent);
+        assert_eq!(snapshot_stats().live_objects, 0);
+    }
+
+    #[test]
+    fn no_cow_guard_enter_exit_balanced_without_cow() {
+        let _guard = STATS_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        reset_stats();
+        taut_reset_cow_count();
+        let name = b"hot_fn\0";
+        taut_no_cow_enter(name.as_ptr() as usize as i64);
+        let xs = taut_list_filled(4, 1, 0);
+        let xs2 = taut_list_push(xs, 2); // unique push -> 0 CoW!
+        assert_eq!(taut_cow_count(), 0);
+        taut_no_cow_exit();
+        taut_rc_dec(xs2);
+        assert_eq!(snapshot_stats().live_objects, 0);
+    }
 }
 

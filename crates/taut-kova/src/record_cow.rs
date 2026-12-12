@@ -59,7 +59,7 @@ pub(crate) fn emit_cow_rc_inc(
 /// non-unique mutation clones ONCE (`O(1)` amortized) while read-only accesses pay 0 allocations.
 pub(crate) fn emit_mark_record_shared(
     body_out: &mut String,
-    next_tmp: &mut impl FnMut(&str) -> String,
+    extern_decls: &mut BTreeMap<String, String>,
     vreg: &str,
     tn_opt: Option<&str>,
     layouts: &LayoutTables,
@@ -69,13 +69,11 @@ pub(crate) fn emit_mark_record_shared(
     if !uses_taut_rt || !layouts.is_known_heap_record(tn_opt, unboxed_scalar_records) {
         return;
     }
-    let m8 = next_tmp("rm8");
-    let hp = next_tmp("rhp");
-    let c2 = next_tmp("rc2");
-    let _ = writeln!(body_out, "    {} = const.i64 -8", m8);
-    let _ = writeln!(body_out, "    {} = ptr_add.ptr<as0> {}, {}", hp, vreg, m8);
-    let _ = writeln!(body_out, "    {} = const.i64 2", c2);
-    let _ = writeln!(body_out, "    store {}, {}, align 8", hp, c2);
+    extern_decls.insert(
+        "kova_taut_mark_rec_shared".to_string(),
+        "extern fn @kova_taut_mark_rec_shared(ptr<as0>) -> () cc(c)".to_string(),
+    );
+    let _ = writeln!(body_out, "    call.void @kova_taut_mark_rec_shared({})", vreg);
 }
 
 /// Emit a fresh heap clone of a record (`@kova_taut_alloc_words(nwords)` with header `[-8] == 1`),
@@ -141,7 +139,7 @@ pub(crate) fn emit_clone_record(
             let _ = writeln!(body_out, "    {} = load.ptr<as0> {}, align 8", cval, sptr);
             emit_mark_record_shared(
                 body_out,
-                next_tmp,
+                extern_decls,
                 &cval,
                 fty_opt,
                 layouts,
@@ -748,5 +746,801 @@ pub(crate) fn compute_fresh_record_return_fns(
         }
     }
     fresh_fns
+}
+
+/// Count every SSA operand use of each `MirVal` across all blocks and terminators of `f`.
+fn count_mir_val_uses(f: &MirFunction) -> BTreeMap<MirVal, usize> {
+    let mut uses: BTreeMap<MirVal, usize> = BTreeMap::new();
+    let mut add = |v: MirVal| *uses.entry(v).or_insert(0) += 1;
+    for bb in &f.blocks {
+        for inst in &bb.insts {
+            match inst {
+                MirInst::StoreLocal { val, .. } => add(*val),
+                MirInst::FieldLoad { target, .. }
+                | MirInst::TupleLoad { target, .. }
+                | MirInst::EnumFieldLoad { target, .. }
+                | MirInst::EnumTagEq { target, .. } => add(*target),
+                MirInst::FieldStore { target, val, .. } => {
+                    add(*target);
+                    add(*val);
+                }
+                MirInst::LoadIndex { target, index, .. } => {
+                    add(*target);
+                    add(*index);
+                }
+                MirInst::StoreIndex { index, val, .. } => {
+                    add(*index);
+                    add(*val);
+                }
+                MirInst::AllocList { elems, .. } | MirInst::AllocTuple { elems, .. } => {
+                    for e in elems {
+                        add(*e);
+                    }
+                }
+                MirInst::AllocRecord { fields, .. } => {
+                    for (_, fv) in fields {
+                        add(*fv);
+                    }
+                }
+                MirInst::AllocEnum { fields, .. } => {
+                    for fv in fields {
+                        add(*fv);
+                    }
+                }
+                MirInst::Call { args, .. } => {
+                    for a in args {
+                        add(*a);
+                    }
+                }
+                MirInst::MethodCall { receiver, args, .. } => {
+                    add(*receiver);
+                    for a in args {
+                        add(*a);
+                    }
+                }
+                MirInst::BinOp { lhs, rhs, .. } => {
+                    add(*lhs);
+                    add(*rhs);
+                }
+                MirInst::UnaryOp { operand, .. } | MirInst::CastInt { operand, .. } => {
+                    add(*operand);
+                }
+                MirInst::MemLoad { ptr, .. } => add(*ptr),
+                MirInst::MemStore { ptr, val, .. } => {
+                    add(*ptr);
+                    add(*val);
+                }
+                _ => {}
+            }
+        }
+        match &bb.term {
+            MirTerminator::Return(Some(v)) => add(*v),
+            MirTerminator::Jump { args, .. } => {
+                for a in args {
+                    add(*a);
+                }
+            }
+            MirTerminator::Branch {
+                cond,
+                then_args,
+                else_args,
+                ..
+            } => {
+                add(*cond);
+                for a in then_args {
+                    add(*a);
+                }
+                for a in else_args {
+                    add(*a);
+                }
+            }
+            MirTerminator::Return(None) | MirTerminator::Unreachable => {}
+        }
+    }
+    uses
+}
+
+/// Identifies leaf `FieldLoad`/`LoadIndex` instructions eligible for Kova zero-CoW unique
+/// move-out from BOTH:
+/// 1. `MirFunction::inout_move_out_loads` (direct AST -> MIR nested `inout` places), AND
+/// 2. `taut-lower`'s lowered RMW temporaries (`StoreLocal { name: "__io_val_*" | "__rmw_val_*" }`),
+///    subject to the Same-Block Zero-Hole-Observation Invariant (no intervening reads/escapes of
+///    `root_local` between move-out and matching writeback, except disjoint depth-1 fields in
+///    multi-arg `__io_val_*` batches such as `swap(vp.left, vp.right)`).
+///
+/// Populates `mvs_cow.kova_move_out_loads` (`dst -> ordered ancestors above target`) and removes
+/// moved-out leaves from `mvs_cow.val_borrowed_extract`.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn apply_kova_move_out_loads(
+    mvs_cow: &mut super::validate::MvsCowInfo,
+    f: &MirFunction,
+    val_tys: &BTreeMap<MirVal, KirScalar>,
+    val_ty_names: &BTreeMap<MirVal, String>,
+    val_local_origin: &BTreeMap<MirVal, String>,
+    layouts: &LayoutTables,
+    unboxed_scalar_records: &BTreeSet<String>,
+    flat_pod_enabled: &BTreeSet<String>,
+    flat_i32_enabled: &BTreeSet<String>,
+    flat_enums: &super::flat_enum::FlatEnumRegistry,
+    meta: Option<&KovaProgramMeta>,
+    uses_taut_rt: bool,
+) {
+    if !uses_taut_rt {
+        return;
+    }
+    let anc_supported = |a: &MirVal| -> bool {
+        let tn = val_ty_names.get(a).map(String::as_str);
+        layouts.is_known_heap_record(tn, unboxed_scalar_records)
+            || is_cow_rc_ty(tn, flat_pod_enabled, meta)
+    };
+    let leaf_supported = |inst: &MirInst, ancs: &[MirVal]| -> Option<MirVal> {
+        if !ancs.iter().all(anc_supported) {
+            return None;
+        }
+        match inst {
+            MirInst::FieldLoad {
+                dst, target, field, ..
+            } => {
+                let ttn = val_ty_names.get(target).map(String::as_str);
+                if !layouts.is_known_heap_record(ttn, unboxed_scalar_records)
+                    || val_tys.get(dst).copied() != Some(KirScalar::Ptr)
+                {
+                    return None;
+                }
+                let dtn = layouts
+                    .field_type_name(ttn, field)
+                    .or_else(|| val_ty_names.get(dst).cloned());
+                let is_cow = is_cow_rc_ty(dtn.as_deref(), flat_pod_enabled, meta);
+                let is_rec = !is_cow
+                    && layouts.is_known_heap_record(dtn.as_deref(), unboxed_scalar_records);
+                (is_cow || is_rec).then_some(*dst)
+            }
+            MirInst::LoadIndex { dst, target, .. } => {
+                let ttn = val_ty_names.get(target).map(String::as_str);
+                let is_boxed_list = is_known_list_ty_name(ttn)
+                    && super::analysis::flat_pod_list_words_if_enabled(
+                        ttn,
+                        flat_pod_enabled,
+                        meta,
+                    )
+                    .is_none()
+                    && !flat_enums.is_flat_enum_list(ttn)
+                    && flat_scalar_list_if_enabled(ttn, flat_i32_enabled).is_none();
+                if !is_boxed_list || val_tys.get(dst).copied() != Some(KirScalar::Ptr) {
+                    return None;
+                }
+                let dtn = val_ty_names
+                    .get(dst)
+                    .cloned()
+                    .or_else(|| ttn.and_then(|t| extract_generic_arg(t, "List", 0)));
+                let is_cow = is_cow_rc_ty(dtn.as_deref(), flat_pod_enabled, meta);
+                let is_rec = !is_cow
+                    && layouts.is_known_heap_record(dtn.as_deref(), unboxed_scalar_records);
+                (is_cow || is_rec).then_some(*dst)
+            }
+            _ => None,
+        }
+    };
+
+    // Pass A: Explicit `MirFunction::inout_move_out_loads` (direct AST -> MIR).
+    if !f.inout_move_out_loads.is_empty() {
+        for bb in &f.blocks {
+            let load_idx_count = bb
+                .insts
+                .iter()
+                .filter(|inst| {
+                    matches!(inst, MirInst::LoadIndex { dst, .. } if f.inout_move_out_loads.contains_key(dst))
+                })
+                .count();
+            let mut field_seen: BTreeSet<(MirVal, String)> = BTreeSet::new();
+            let mut field_dup: BTreeSet<(MirVal, String)> = BTreeSet::new();
+            for inst in &bb.insts {
+                if let MirInst::FieldLoad {
+                    dst, target, field, ..
+                } = inst
+                    && f.inout_move_out_loads.contains_key(dst)
+                    && !field_seen.insert((*target, field.clone()))
+                {
+                    field_dup.insert((*target, field.clone()));
+                }
+            }
+            for inst in &bb.insts {
+                let Some(dst) = (match inst {
+                    MirInst::FieldLoad {
+                        dst, target, field, ..
+                    } if f.inout_move_out_loads.contains_key(dst)
+                        && !field_dup.contains(&(*target, field.clone())) =>
+                    {
+                        Some(*dst)
+                    }
+                    MirInst::LoadIndex { dst, .. }
+                        if f.inout_move_out_loads.contains_key(dst) && load_idx_count <= 1 =>
+                    {
+                        Some(*dst)
+                    }
+                    _ => None,
+                }) else {
+                    continue;
+                };
+                let ancs = &f.inout_move_out_loads[&dst];
+                if leaf_supported(inst, ancs).is_some() {
+                    mvs_cow.kova_move_out_loads.insert(dst, ancs.clone());
+                    mvs_cow.val_borrowed_extract.remove(&dst);
+                }
+            }
+        }
+    }
+
+    // Pass B: Lowered-AST RMW temporaries (`__io_val_*` and `__rmw_val_*`).
+    let has_rmw_tmp = f.blocks.iter().any(|bb| {
+        bb.insts.iter().any(|inst| {
+            matches!(inst, MirInst::StoreLocal { name, .. }
+                if name.starts_with("__io_val_") || name.starts_with("__rmw_val_"))
+        })
+    });
+    if !has_rmw_tmp {
+        return;
+    }
+    let val_uses = count_mir_val_uses(f);
+
+    #[derive(Clone)]
+    enum LeafKind {
+        Field(String),
+        Index(MirVal),
+    }
+    struct Cand {
+        leaf_val: MirVal,
+        tmp_name: String,
+        root_local: String,
+        ancestors: Vec<MirVal>,
+        leaf_kind: LeafKind,
+        i_store: usize,
+        i_wb_root: usize,
+        i_wb: usize,
+    }
+
+    for bb in &f.blocks {
+        let mut def_idx: BTreeMap<MirVal, usize> = BTreeMap::new();
+        for (ii, inst) in bb.insts.iter().enumerate() {
+            let d_opt = match inst {
+                MirInst::ConstInt { dst, .. }
+                | MirInst::LoadLocal { dst, .. }
+                | MirInst::FieldLoad { dst, .. }
+                | MirInst::LoadIndex { dst, .. }
+                | MirInst::FieldStore { dst, .. } => Some(*dst),
+                _ => None,
+            };
+            if let Some(d) = d_opt {
+                def_idx.insert(d, ii);
+            }
+        }
+        let same_idx = |a: MirVal, b: MirVal| -> bool {
+            if a == b {
+                return true;
+            }
+            match (
+                def_idx.get(&a).map(|&i| &bb.insts[i]),
+                def_idx.get(&b).map(|&i| &bb.insts[i]),
+            ) {
+                (Some(MirInst::ConstInt { val: x, .. }), Some(MirInst::ConstInt { val: y, .. })) => {
+                    x == y
+                }
+                (Some(MirInst::LoadLocal { name: x, .. }), Some(MirInst::LoadLocal { name: y, .. }))
+                    if x == y && (x.starts_with("__io_idx_") || x.starts_with("__rmw_idx_")) =>
+                {
+                    true
+                }
+                _ => false,
+            }
+        };
+
+        let mut seen_tmp: BTreeSet<String> = BTreeSet::new();
+        let mut cands: Vec<Cand> = Vec::new();
+
+        for (i_store, inst) in bb.insts.iter().enumerate() {
+            let MirInst::StoreLocal { name, val } = inst else {
+                continue;
+            };
+            if !(name.starts_with("__io_val_") || name.starts_with("__rmw_val_")) {
+                continue;
+            }
+            if !seen_tmp.insert(name.clone()) {
+                continue;
+            }
+            if mvs_cow.kova_move_out_loads.contains_key(val) || val_uses.get(val) != Some(&1) {
+                continue;
+            }
+            let Some(&i_load) = def_idx.get(val) else {
+                continue;
+            };
+            if i_load >= i_store {
+                continue;
+            }
+            let leaf_inst = &bb.insts[i_load];
+            let (target, leaf_kind) = match leaf_inst {
+                MirInst::FieldLoad { target, field, .. } => (*target, LeafKind::Field(field.clone())),
+                MirInst::LoadIndex { target, index, .. } => (*target, LeafKind::Index(*index)),
+                _ => continue,
+            };
+
+            // Walk backward from `target` inside `bb` to collect `[root, ..., parent]` -> ancestors.
+            let mut rev_chain: Vec<MirVal> = Vec::new();
+            let mut cur = target;
+            let mut root_local_opt: Option<String> = None;
+            let mut hops = 0usize;
+            while hops < 16 {
+                hops += 1;
+                let Some(&ci) = def_idx.get(&cur) else {
+                    break;
+                };
+                if ci >= i_load {
+                    break;
+                }
+                match &bb.insts[ci] {
+                    MirInst::LoadLocal { name: ln, .. } => {
+                        rev_chain.push(cur);
+                        root_local_opt = Some(ln.clone());
+                        break;
+                    }
+                    MirInst::FieldLoad { target: t, .. } | MirInst::LoadIndex { target: t, .. } => {
+                        rev_chain.push(cur);
+                        cur = *t;
+                    }
+                    _ => break,
+                }
+            }
+            let Some(root_local) = root_local_opt else {
+                continue;
+            };
+            if root_local == *name {
+                continue;
+            }
+            rev_chain.reverse();
+            rev_chain.pop(); // exclude `target` itself (checked directly by FieldLoad/LoadIndex)
+            let ancestors = rev_chain;
+            if leaf_supported(leaf_inst, &ancestors).is_none() {
+                continue;
+            }
+
+            // Locate the matching writeback `i_wb > i_store` in `bb` that stores `LoadLocal(name)`
+            // back to the same field/index and trace its target chain back to `LoadLocal(root_local)`.
+            let mut found_wb: Option<(usize, usize)> = None;
+            for (i_wb, winst) in bb.insts.iter().enumerate().skip(i_store + 1) {
+                let wb_root_opt = match (&leaf_kind, winst) {
+                    (
+                        LeafKind::Field(lf),
+                        MirInst::FieldStore {
+                            target: wb_t,
+                            field: wf,
+                            val: wb_v,
+                            ..
+                        },
+                    ) if wf == lf => {
+                        let v_is_tmp = def_idx.get(wb_v).is_some_and(|&vi| {
+                            vi > i_store
+                                && vi < i_wb
+                                && matches!(&bb.insts[vi], MirInst::LoadLocal { name: ln, .. } if ln == name)
+                        });
+                        if !v_is_tmp {
+                            None
+                        } else {
+                            // Trace `wb_t` back through `FieldLoad`/`LoadIndex`/`__mir_rmw_*` to `root_local`.
+                            let mut c = *wb_t;
+                            let mut ridx: Option<usize> = None;
+                            let mut whops = 0usize;
+                            while whops < 16 {
+                                whops += 1;
+                                let Some(&ci) = def_idx.get(&c) else {
+                                    break;
+                                };
+                                if ci <= i_store || ci >= i_wb {
+                                    break;
+                                }
+                                match &bb.insts[ci] {
+                                    MirInst::LoadLocal { name: ln, .. } if ln == &root_local => {
+                                        ridx = Some(ci);
+                                        break;
+                                    }
+                                    MirInst::LoadLocal { name: ln, .. }
+                                        if ln.starts_with("__mir_rmw_")
+                                            || ln.starts_with("__rmw_val_")
+                                            || ln.starts_with("__rmw_cur_") =>
+                                    {
+                                        // Follow single StoreLocal to `__mir_rmw_*` in `(i_store..ci)`.
+                                        let init_v = bb.insts[i_store + 1..ci]
+                                            .iter()
+                                            .rev()
+                                            .find_map(|si| match si {
+                                                MirInst::StoreLocal { name: sn, val: sv }
+                                                    if sn == ln =>
+                                                {
+                                                    Some(*sv)
+                                                }
+                                                _ => None,
+                                            });
+                                        if let Some(iv) = init_v {
+                                            c = iv;
+                                        } else {
+                                            break;
+                                        }
+                                    }
+                                    MirInst::FieldLoad { target: t, .. }
+                                    | MirInst::LoadIndex { target: t, .. } => {
+                                        c = *t;
+                                    }
+                                    _ => break,
+                                }
+                            }
+                            ridx
+                        }
+                    }
+                    (
+                        LeafKind::Index(lidx),
+                        MirInst::StoreIndex {
+                            target: wb_slot,
+                            index: widx,
+                            val: wb_v,
+                            ..
+                        },
+                    ) if same_idx(*widx, *lidx) => {
+                        let v_is_tmp = def_idx.get(wb_v).is_some_and(|&vi| {
+                            vi > i_store
+                                && vi < i_wb
+                                && matches!(&bb.insts[vi], MirInst::LoadLocal { name: ln, .. } if ln == name)
+                        });
+                        if !v_is_tmp {
+                            None
+                        } else if wb_slot == &root_local {
+                            Some(i_wb)
+                        } else if wb_slot.starts_with("__mir_rmw_") {
+                            let init_v = bb.insts[i_store + 1..i_wb].iter().rev().find_map(|si| {
+                                match si {
+                                    MirInst::StoreLocal { name: sn, val: sv } if sn == wb_slot => {
+                                        Some(*sv)
+                                    }
+                                    _ => None,
+                                }
+                            });
+                            if let Some(mut c) = init_v {
+                                let mut ridx: Option<usize> = None;
+                                let mut whops = 0usize;
+                                while whops < 16 {
+                                    whops += 1;
+                                    let Some(&ci) = def_idx.get(&c) else {
+                                        break;
+                                    };
+                                    if ci <= i_store || ci >= i_wb {
+                                        break;
+                                    }
+                                    match &bb.insts[ci] {
+                                        MirInst::LoadLocal { name: ln, .. } if ln == &root_local => {
+                                            ridx = Some(ci);
+                                            break;
+                                        }
+                                        MirInst::FieldLoad { target: t, .. }
+                                        | MirInst::LoadIndex { target: t, .. } => {
+                                            c = *t;
+                                        }
+                                        _ => break,
+                                    }
+                                }
+                                ridx
+                            } else {
+                                None
+                            }
+                        } else {
+                            None
+                        }
+                    }
+                    _ => None,
+                };
+                if let Some(i_wb_root) = wb_root_opt {
+                    let has_call_in_wb = bb.insts[i_wb_root..i_wb].iter().any(|si| {
+                        matches!(si, MirInst::Call { .. } | MirInst::MethodCall { .. })
+                    });
+                    if !has_call_in_wb {
+                        found_wb = Some((i_wb_root, i_wb));
+                    }
+                    break;
+                }
+            }
+            let Some((i_wb_root, i_wb)) = found_wb else {
+                continue;
+            };
+
+            cands.push(Cand {
+                leaf_val: *val,
+                tmp_name: name.clone(),
+                root_local,
+                ancestors,
+                leaf_kind,
+                i_store,
+                i_wb_root,
+                i_wb,
+            });
+        }
+
+        // Validate Zero-Hole-Observation Invariant & multi-arg `__io_val_*` disjointness.
+        for (ci, c) in cands.iter().enumerate() {
+            // Check overlapping `__io_val_*` on the same `root_local`: only disjoint depth-1
+            // `FieldLoad`s are allowed to overlap (rejects e.g. `swap(xs[i], xs[j])`).
+            let mut overlap_ok = true;
+            if c.tmp_name.starts_with("__io_val_") {
+                for (cj, o) in cands.iter().enumerate() {
+                    if ci == cj
+                        || !o.tmp_name.starts_with("__io_val_")
+                        || o.root_local != c.root_local
+                    {
+                        continue;
+                    }
+                    let overlaps = c.i_store < o.i_wb && o.i_store < c.i_wb;
+                    if !overlaps {
+                        continue;
+                    }
+                    match (&c.leaf_kind, &o.leaf_kind) {
+                        (LeafKind::Field(f1), LeafKind::Field(f2))
+                            if c.ancestors.is_empty() && o.ancestors.is_empty() && f1 != f2 => {}
+                        _ => {
+                            overlap_ok = false;
+                            break;
+                        }
+                    }
+                }
+            }
+            if !overlap_ok {
+                continue;
+            }
+
+            let allow_disjoint_field = match &c.leaf_kind {
+                LeafKind::Field(lf) if c.ancestors.is_empty() => Some(lf.as_str()),
+                _ => None,
+            };
+
+            let mut hole_safe = true;
+            for k in (c.i_store + 1)..c.i_wb_root {
+                match &bb.insts[k] {
+                    MirInst::Call { dst, args, .. } => {
+                        if f.call_inout_writebacks
+                            .get(dst)
+                            .is_some_and(|ps| ps.iter().any(|(_, s)| s == &c.root_local))
+                            || args.iter().any(|a| {
+                                val_local_origin.get(a).map(String::as_str)
+                                    == Some(c.root_local.as_str())
+                            })
+                        {
+                            hole_safe = false;
+                            break;
+                        }
+                    }
+                    MirInst::MethodCall {
+                        receiver,
+                        args,
+                        inout_slot,
+                        inout_field,
+                        ..
+                    } => {
+                        if inout_slot.as_deref() == Some(c.root_local.as_str())
+                            || inout_field.as_ref().is_some_and(|(s, _)| s == &c.root_local)
+                            || val_local_origin.get(receiver).map(String::as_str)
+                                == Some(c.root_local.as_str())
+                            || args.iter().any(|a| {
+                                val_local_origin.get(a).map(String::as_str)
+                                    == Some(c.root_local.as_str())
+                            })
+                        {
+                            hole_safe = false;
+                            break;
+                        }
+                    }
+                    MirInst::LoadLocal { dst: ld, name: ln, .. } if ln == &c.root_local => {
+                        let Some(lf) = allow_disjoint_field else {
+                            hole_safe = false;
+                            break;
+                        };
+                        let ok_use = val_uses.get(ld) == Some(&1)
+                            && bb.insts[k + 1..c.i_wb_root].iter().any(|ui| match ui {
+                                MirInst::FieldLoad { target: t, field: f2, .. }
+                                | MirInst::FieldStore { target: t, field: f2, .. } => {
+                                    t == ld && f2 != lf
+                                }
+                                _ => false,
+                            });
+                        if !ok_use {
+                            hole_safe = false;
+                            break;
+                        }
+                    }
+                    MirInst::StoreLocal { name: ln, val: sv } if ln == &c.root_local => {
+                        let Some(lf) = allow_disjoint_field else {
+                            hole_safe = false;
+                            break;
+                        };
+                        let ok_store = def_idx.get(sv).is_some_and(|&si| {
+                            si > c.i_store
+                                && si < k
+                                && matches!(&bb.insts[si], MirInst::FieldStore { field: f2, .. } if f2 != lf)
+                        });
+                        if !ok_store {
+                            hole_safe = false;
+                            break;
+                        }
+                    }
+                    MirInst::StoreIndex { target: slot, .. } if slot == &c.root_local => {
+                        hole_safe = false;
+                        break;
+                    }
+                    _ => {}
+                }
+            }
+            if hole_safe {
+                mvs_cow
+                    .kova_move_out_loads
+                    .insert(c.leaf_val, c.ancestors.clone());
+                mvs_cow.val_borrowed_extract.remove(&c.leaf_val);
+            }
+        }
+    }
+}
+
+/// Emits a combined `i1` uniqueness predicate across `ancestors` (`(hdr & 1) != 0` for Kova heap
+/// records; `@kova_taut_rc_is_unique(a) != 0` for Perceus `TautObj*` containers).
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn emit_ancestors_unique_i1(
+    body_out: &mut String,
+    extern_decls: &mut BTreeMap<String, String>,
+    next_tmp: &mut impl FnMut(&str) -> String,
+    ancestors: &[MirVal],
+    val_ty_names: &BTreeMap<MirVal, String>,
+    layouts: &LayoutTables,
+    unboxed_scalar_records: &BTreeSet<String>,
+) -> String {
+    let mut acc: Option<String> = None;
+    for a in ancestors {
+        let tn = val_ty_names.get(a).map(String::as_str);
+        let cur_u = if layouts.is_known_heap_record(tn, unboxed_scalar_records) {
+            let m8 = next_tmp("am8");
+            let hp = next_tmp("ahp");
+            let h = next_tmp("ah");
+            let c1 = next_tmp("ac1");
+            let b = next_tmp("ab");
+            let z = next_tmp("az");
+            let u = next_tmp("au");
+            let _ = writeln!(body_out, "    {} = const.i64 -8", m8);
+            let _ = writeln!(body_out, "    {} = ptr_add.ptr<as0> {}, {}", hp, reg_name(*a), m8);
+            let _ = writeln!(body_out, "    {} = load.i64 {}, align 8", h, hp);
+            let _ = writeln!(body_out, "    {} = const.i64 1", c1);
+            let _ = writeln!(body_out, "    {} = and.i64 {}, {}", b, h, c1);
+            let _ = writeln!(body_out, "    {} = const.i64 0", z);
+            let _ = writeln!(body_out, "    {} = icmp.ne.i1 {}, {}", u, b, z);
+            u
+        } else {
+            extern_decls.insert(
+                "kova_taut_rc_is_unique".to_string(),
+                "extern fn @kova_taut_rc_is_unique(ptr<as0>) -> (i64) cc(c)".to_string(),
+            );
+            let r = next_tmp("aru");
+            let z = next_tmp("arz");
+            let u = next_tmp("au");
+            let _ = writeln!(
+                body_out,
+                "    {} = call.i64 @kova_taut_rc_is_unique({})",
+                r,
+                reg_name(*a)
+            );
+            let _ = writeln!(body_out, "    {} = const.i64 0", z);
+            let _ = writeln!(body_out, "    {} = icmp.ne.i1 {}, {}", u, r, z);
+            u
+        };
+        acc = Some(match acc {
+            None => cur_u,
+            Some(prev) => {
+                let both = next_tmp("auand");
+                let _ = writeln!(body_out, "    {} = and.i1 {}, {}", both, prev, cur_u);
+                both
+            }
+        });
+    }
+    match acc {
+        Some(r) => r,
+        None => {
+            let t = next_tmp("au1");
+            let _ = writeln!(body_out, "    {} = const.i1 1", t);
+            t
+        }
+    }
+}
+
+/// Emits the shared-parent MVS/RC guard for a `__mir_rmw_*` COW container handle before in-place
+/// mutation (`StoreIndex` or `MethodCall`), ensuring shared parent records trigger CoW cloning
+/// instead of sharing an `rc == 1` container across old and newly cloned parents (Bug 1 fix!).
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn emit_rmw_parent_cow_guard(
+    body_out: &mut String,
+    extern_decls: &mut BTreeMap<String, String>,
+    next_tmp: &mut impl FnMut(&str) -> String,
+    target_slot: &str,
+    cur_p: &str,
+    target_tn: Option<&str>,
+    mvs_cow: &super::validate::MvsCowInfo,
+    flat_pod_enabled: &BTreeSet<String>,
+    meta: Option<&KovaProgramMeta>,
+    uses_taut_rt: bool,
+) {
+    if !uses_taut_rt
+        || !target_slot.starts_with("__mir_rmw_")
+        || !is_cow_rc_ty(target_tn, flat_pod_enabled, meta)
+    {
+        return;
+    }
+    let is_lrec =
+        super::containers::list_elem_is_boxed_heap_record(target_tn, flat_pod_enabled, meta);
+    if let Some(ancs) = mvs_cow.rmw_list_ancestors.get(target_slot)
+        && !ancs.is_empty()
+    {
+        if ancs.len() == 1 {
+            let rcfn = if is_lrec {
+                "kova_taut_rc_inc_and_share_list_if_rec_shared"
+            } else {
+                "kova_taut_rc_inc_if_rec_shared"
+            };
+            extern_decls.insert(
+                rcfn.to_string(),
+                format!("extern fn @{}(ptr<as0>, ptr<as0>) -> () cc(c)", rcfn),
+            );
+            let _ = writeln!(
+                body_out,
+                "    call.void @{}({}, {})",
+                rcfn,
+                reg_name(ancs[0]),
+                cur_p
+            );
+        } else {
+            // Multiple enclosing record ancestors (`a.b.list[i] = v`): OR their shared flags so
+            // `taut_rc_inc` executes AT MOST ONCE when one or more ancestors are shared!
+            let mut any_sh: Option<String> = None;
+            for a in ancs {
+                let m8 = next_tmp("rm8");
+                let hp = next_tmp("rhp");
+                let h = next_tmp("rh");
+                let c1 = next_tmp("rc1");
+                let b = next_tmp("rbit");
+                let z = next_tmp("rz");
+                let sh = next_tmp("rsh");
+                let _ = writeln!(body_out, "    {} = const.i64 -8", m8);
+                let _ = writeln!(body_out, "    {} = ptr_add.ptr<as0> {}, {}", hp, reg_name(*a), m8);
+                let _ = writeln!(body_out, "    {} = load.i64 {}, align 8", h, hp);
+                let _ = writeln!(body_out, "    {} = const.i64 1", c1);
+                let _ = writeln!(body_out, "    {} = and.i64 {}, {}", b, h, c1);
+                let _ = writeln!(body_out, "    {} = const.i64 0", z);
+                let _ = writeln!(body_out, "    {} = icmp.eq.i1 {}, {}", sh, b, z);
+                any_sh = Some(match any_sh {
+                    None => sh,
+                    Some(prev) => {
+                        let o = next_tmp("rshor");
+                        let _ = writeln!(body_out, "    {} = or.i1 {}, {}", o, prev, sh);
+                        o
+                    }
+                });
+            }
+            let flag_i64 = next_tmp("rshf");
+            let lr_i64 = next_tmp("rshlr");
+            let _ = writeln!(body_out, "    {} = zext.i64 {}", flag_i64, any_sh.unwrap());
+            let _ = writeln!(body_out, "    {} = const.i64 {}", lr_i64, if is_lrec { 1 } else { 0 });
+            extern_decls.insert(
+                "kova_taut_rc_inc_if_any_rec_shared".to_string(),
+                "extern fn @kova_taut_rc_inc_if_any_rec_shared(i64, ptr<as0>, i64) -> () cc(c)"
+                    .to_string(),
+            );
+            let _ = writeln!(
+                body_out,
+                "    call.void @kova_taut_rc_inc_if_any_rec_shared({}, {}, {})",
+                flag_i64, cur_p, lr_i64
+            );
+        }
+    } else {
+        // Fail closed when `__mir_rmw_*` came from `LoadIndex` (2D list `xs[i][j] = v`) or
+        // cross-block stores without a known single parent record.
+        emit_cow_rc_inc(body_out, extern_decls, cur_p, target_tn, flat_pod_enabled, meta);
+    }
 }
 

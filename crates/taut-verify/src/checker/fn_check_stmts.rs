@@ -1214,27 +1214,9 @@ impl CheckerCtx {
                     // (`xs.push`, `arena.ops.push`, `b.push_u*`, `b.write_u*`, `b.set`) so straight-line
                     // & loop mutations advance `__len__`/`__arr__` with exact frame preservation!
                     let oop_seq_snap = self.snapshot_oop_seq_mut(expr, env, smt_premises, var_types);
-                    self.check_expr(
-                        expr,
-                        cur_fn,
-                        env,
-                        smt_int_vars,
-                        smt_premises,
-                        var_types,
-                        mutable_vars,
-                        active_mutate,
-                        saw_return,
-                    );
-                    if let Some(snap) = oop_seq_snap {
-                        self.apply_oop_seq_mut(
-                            snap,
-                            *span,
-                            env,
-                            smt_int_vars,
-                            smt_premises,
-                            var_types,
-                        );
-                    }
+                    let prev_defer = std::mem::replace(&mut self.cur_defer_field_inv_check, oop_seq_snap.is_some());
+                    self.check_expr(expr, cur_fn, env, smt_int_vars, smt_premises, var_types, mutable_vars, active_mutate, saw_return);
+                    self.finish_oop_seq_mut_stmt(prev_defer, oop_seq_snap, *span, active_mutate, var_types, env, smt_int_vars, smt_premises);
                     if !*is_discard {
                         self.check_unused_must_use_expr(expr, &cur_fn.name, var_types, *span);
                     }

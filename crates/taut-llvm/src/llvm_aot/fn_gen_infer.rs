@@ -283,6 +283,12 @@ impl<'a> LlvmFnGen<'a> {
                     if f == "weak_is_alive" && args.len() == 1 {
                         return named_ty("Bool");
                     }
+                    if f == "rc_freeze_immortal" && args.len() == 1 {
+                        return self.infer_expr_type_with(&args[0].value, extra_vars);
+                    }
+                    if f == "rc_is_immortal" && args.len() == 1 {
+                        return named_ty("Bool");
+                    }
                     if f == "c_fn_ptr" && args.len() == 1 {
                         return generic_ty("Ptr", vec![named_ty("CVoid")]);
                     }
@@ -593,6 +599,12 @@ impl<'a> LlvmFnGen<'a> {
                                 }
                             }
                         }
+                        return false;
+                    }
+                    if f == "rc_freeze_immortal" {
+                        return args.first().is_some_and(|a| self.expr_produces_rc(&a.value));
+                    }
+                    if f == "rc_is_immortal" {
                         return false;
                     }
                     if f == "ptr_read" || f == "volatile_read" {
@@ -1145,6 +1157,12 @@ impl<'a> LlvmFnGen<'a> {
             .get(&f.name)
             .cloned()
             .unwrap_or_default();
+        self.fn_calls_freeze = block_calls_rc_freeze(&f.body);
+        if self.fn_calls_freeze {
+            self.cur_stack_promotable.clear();
+            self.fresh_heap_unique_vars.clear();
+            self.always_unique_vars.clear();
+        }
         self.cur_last_use_move_nodes = self
             .last_use_move_nodes
             .get(&f.name)
@@ -1164,6 +1182,12 @@ impl<'a> LlvmFnGen<'a> {
             self.active_arena_mark = Some(am);
         } else {
             self.active_arena_mark = None;
+        }
+        self.no_cow_active = f.attrs.iter().any(|a| a.name == "mem.no_cow");
+        if self.no_cow_active {
+            let fn_p = self.emit_cstr_ptr_i64(&f.name);
+            self.code
+                .push_str(&format!("  call void @taut_no_cow_enter(i64 {})\n", fn_p));
         }
         let skip_trace_attr = f.attrs.iter().any(|a| {
             matches!(
@@ -1195,6 +1219,9 @@ impl<'a> LlvmFnGen<'a> {
             if let Some(am) = &self.active_arena_mark {
                 self.code
                     .push_str(&format!("  call void @taut_arena_exit(i64 {})\n", am));
+            }
+            if self.no_cow_active {
+                self.code.push_str("  call void @taut_no_cow_exit()\n");
             }
             if self.trace_active {
                 self.code.push_str("  call void @taut_trace_pop()\n");
@@ -1311,6 +1338,12 @@ impl<'a> LlvmFnGen<'a> {
             .get(&f.name)
             .cloned()
             .unwrap_or_default();
+        self.fn_calls_freeze = block_calls_rc_freeze(&f.body);
+        if self.fn_calls_freeze {
+            self.cur_stack_promotable.clear();
+            self.fresh_heap_unique_vars.clear();
+            self.always_unique_vars.clear();
+        }
         self.cur_last_use_move_nodes = self
             .last_use_move_nodes
             .get(&f.name)
@@ -1324,6 +1357,12 @@ impl<'a> LlvmFnGen<'a> {
             .any(|a| matches!(a.name.as_str(), "codegen.musttail" | "musttail"));
         self.cur_fn_param_count = f.params.len();
         self.active_arena_mark = None;
+        self.no_cow_active = f.attrs.iter().any(|a| a.name == "mem.no_cow");
+        if self.no_cow_active {
+            let fn_p = self.emit_cstr_ptr_i64(&f.name);
+            self.code
+                .push_str(&format!("  call void @taut_no_cow_enter(i64 {})\n", fn_p));
+        }
 
         let mut synth_stmts = f.body.stmts.clone();
         if let Some(tail) = &f.body.tail {
@@ -1345,6 +1384,9 @@ impl<'a> LlvmFnGen<'a> {
                     "  {} = getelementptr inbounds i64, ptr %__sret_out, i64 {}\n  store i64 0, ptr {}, align 8\n",
                     dp, fi, dp
                 ));
+            }
+            if self.no_cow_active {
+                self.code.push_str("  call void @taut_no_cow_exit()\n");
             }
             self.code.push_str("  ret void\n");
         }
@@ -1405,6 +1447,12 @@ impl<'a> LlvmFnGen<'a> {
             .get(&f.name)
             .cloned()
             .unwrap_or_default();
+        self.fn_calls_freeze = block_calls_rc_freeze(&f.body);
+        if self.fn_calls_freeze {
+            self.cur_stack_promotable.clear();
+            self.fresh_heap_unique_vars.clear();
+            self.always_unique_vars.clear();
+        }
         self.cur_last_use_move_nodes = self
             .last_use_move_nodes
             .get(&f.name)
@@ -1418,6 +1466,12 @@ impl<'a> LlvmFnGen<'a> {
             .any(|a| matches!(a.name.as_str(), "codegen.musttail" | "musttail"));
         self.cur_fn_param_count = f.params.len();
         self.active_arena_mark = None;
+        self.no_cow_active = f.attrs.iter().any(|a| a.name == "mem.no_cow");
+        if self.no_cow_active {
+            let fn_p = self.emit_cstr_ptr_i64(&f.name);
+            self.code
+                .push_str(&format!("  call void @taut_no_cow_enter(i64 {})\n", fn_p));
+        }
 
         let mut synth_stmts = f.body.stmts.clone();
         if let Some(tail) = &f.body.tail {
@@ -1433,6 +1487,9 @@ impl<'a> LlvmFnGen<'a> {
         };
         let _ = self.lower_block(&synth_body, false, None)?;
         if !self.terminated {
+            if self.no_cow_active {
+                self.code.push_str("  call void @taut_no_cow_exit()\n");
+            }
             self.code
                 .push_str("  ret { i1, i64 } { i1 false, i64 0 }\n");
         }

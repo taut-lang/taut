@@ -1303,3 +1303,10 @@ pub(super) fn field_keeps_unique_in_expr(expr: &Expr, owner: &str, field: &str) 
     }
 }
 
+/// Returns `true` if `body` calls `rc_freeze_immortal` anywhere (via shared `taut_syntax` walker).
+pub(super) fn block_calls_rc_freeze(body: &Block) -> bool {
+    let mut calls = Vec::new();
+    taut_syntax::ast_helpers::collect_call_sites_block(body, &mut calls);
+    calls.iter().any(|(c, _)| c == "rc_freeze_immortal")
+}
+

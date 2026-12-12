@@ -89,8 +89,10 @@ impl<'a> LlvmFnGen<'a> {
             stack_cstruct_allocas: BTreeMap::new(),
             interproc_uniqueness: &EMPTY_INTERPROC_UNIQUENESS,
             cur_stack_promotable: BTreeSet::new(),
+            fn_calls_freeze: false,
             cur_last_use_move_nodes: BTreeSet::new(),
             active_arena_mark: None,
+            no_cow_active: false,
             rc_scopes: Vec::new(),
             stack_rc_scopes: Vec::new(),
             temp_rc_scopes: Vec::new(),
@@ -124,6 +126,7 @@ impl<'a> LlvmFnGen<'a> {
             || self.sret_out.is_some()
             || self.opt_unboxed_ret
             || self.active_arena_mark.is_some()
+            || self.no_cow_active
             || self.trace_active
         {
             return Ok(false);

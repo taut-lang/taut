@@ -327,6 +327,7 @@ pub fn emit_kir_from_mir(
         &unboxed_scalar_records,
     );
     let mut needed_rec_drop_helpers: BTreeSet<String> = BTreeSet::new();
+    let mut needed_rec_freeze_helpers: BTreeSet<String> = BTreeSet::new();
     let mut extern_decls: BTreeMap<String, String> = BTreeMap::new();
     let mut microkernels = MicrokernelSet::default();
     let mut data_blobs: Vec<(String, Vec<u8>)> = Vec::new();
@@ -449,7 +450,7 @@ pub fn emit_kir_from_mir(
             &flat_enums,
             uses_taut_rt,
         );
-        let mvs_cow = compute_mvs_cow_info(
+        let mut mvs_cow = compute_mvs_cow_info(
             f,
             &sigs,
             &val_local_origin,
@@ -458,6 +459,20 @@ pub fn emit_kir_from_mir(
             &val_live_local_copy,
             &unique_local_records,
             &freeable_enum_plan.after_field_load,
+        );
+        super::record_cow::apply_kova_move_out_loads(
+            &mut mvs_cow,
+            f,
+            &val_tys,
+            &val_ty_names,
+            &val_local_origin,
+            &layouts,
+            &unboxed_scalar_records,
+            &flat_pod_enabled,
+            &flat_i32_enabled,
+            &flat_enums,
+            opts.meta.as_ref(),
+            uses_taut_rt,
         );
         let (mut unique_local_lists, mut exit_free_lists) = compute_unique_local_lists(
             f,
@@ -712,6 +727,19 @@ pub fn emit_kir_from_mir(
             &inout_param_map,
             &perceus_plan.dead_move_zero_sites,
         );
+        let direct_slot_extract_vals: BTreeSet<MirVal> = f
+            .blocks
+            .iter()
+            .flat_map(|bb| bb.insts.iter())
+            .filter_map(|inst| match inst {
+                MirInst::LoadIndex { dst, .. } | MirInst::FieldLoad { dst, .. }
+                    if !mvs_cow.kova_move_out_loads.contains_key(dst) =>
+                {
+                    Some(*dst)
+                }
+                _ => None,
+            })
+            .collect();
         let tracked_borrow_locals: BTreeSet<String> = exit_drops
             .iter()
             .filter_map(|(ln, k)| {
@@ -721,6 +749,15 @@ pub fn emit_kir_from_mir(
                         if rn != super::drop_ir::FLAT_SHELL_DROP_KEY
                 );
                 if !is_rec {
+                    return None;
+                }
+                let has_non_move_out_slot_store = f.blocks.iter().any(|bb| {
+                    bb.insts.iter().any(|inst| {
+                        matches!(inst, MirInst::StoreLocal { name, val }
+                            if name == ln && direct_slot_extract_vals.contains(val))
+                    })
+                });
+                if !has_non_move_out_slot_store {
                     return None;
                 }
                 let has_live_exit = f.blocks.iter().any(|bb| {
@@ -750,15 +787,6 @@ pub fn emit_kir_from_mir(
                     })
                 });
                 (has_live_exit || has_live_overwrite || has_rec_mut).then(|| ln.clone())
-            })
-            .collect();
-        let direct_slot_extract_vals: BTreeSet<MirVal> = f
-            .blocks
-            .iter()
-            .flat_map(|bb| bb.insts.iter())
-            .filter_map(|inst| match inst {
-                MirInst::LoadIndex { dst, .. } | MirInst::FieldLoad { dst, .. } => Some(*dst),
-                _ => None,
             })
             .collect();
 
@@ -1095,6 +1123,39 @@ pub fn emit_kir_from_mir(
             }
         }
 
+        let arena_mark_slot: Option<String> = if uses_taut_rt && f.is_arena {
+            let ms = "%arena_mark_slot".to_string();
+            let _ = writeln!(body_out, "    {} = stack_slot.noescape.ptr<as0> 8, align 8", ms);
+            extern_decls.insert(
+                "kova_taut_arena_enter".to_string(),
+                "extern fn @kova_taut_arena_enter() -> (i64) cc(c)".to_string(),
+            );
+            let mk = next_tmp("amk");
+            let _ = writeln!(body_out, "    {} = call.i64 @kova_taut_arena_enter()", mk);
+            let _ = writeln!(body_out, "    store {}, {}, align 8", ms, mk);
+            Some(ms)
+        } else {
+            None
+        };
+        if uses_taut_rt && f.is_no_cow {
+            let sym = if let Some(existing) = str_blob_cache.get(&f.name) {
+                existing.clone()
+            } else {
+                let dname = format!("str_{}", data_blobs.len());
+                let mut bytes = f.name.as_bytes().to_vec();
+                bytes.push(0);
+                data_blobs.push((dname.clone(), bytes));
+                str_blob_cache.insert(f.name.clone(), dname.clone());
+                dname
+            };
+            extern_decls.insert(
+                "kova_taut_no_cow_enter".to_string(),
+                "extern fn @kova_taut_no_cow_enter(ptr<as0>) -> () cc(c)".to_string(),
+            );
+            let fp = next_tmp("ncfn");
+            let _ = writeln!(body_out, "    {} = sym_addr.ptr<as0> @{}", fp, sym);
+            let _ = writeln!(body_out, "    call.void @kova_taut_no_cow_enter({})", fp);
+        }
         if !entry_unique_inout_lists.is_empty() {
             let cold_eu = microkernels.require("__kova_cold_ensure_unique");
             for (eui, pname) in entry_unique_inout_lists.iter().enumerate() {
@@ -1215,8 +1276,8 @@ pub fn emit_kir_from_mir(
                 let is_final_step =
                     step_idx + 1 == chain.steps.len() && chain.override_jump.is_none();
 
-                // Detect tail-call opportunity (never tailcall across inout params, exit frees, or stack-arg calls!)
-                let tailcall_idx: Option<usize> = if is_final_step {
+                // Detect tail-call opportunity (never tailcall across inout params, exit frees, `@mem.no_cow`/`@mem.arena` epilogues, or stack-arg calls!)
+                let tailcall_idx: Option<usize> = if is_final_step && !(uses_taut_rt && (f.is_no_cow || f.is_arena)) {
                     bb.insts
                         .iter()
                         .rposition(|inst| !matches!(inst, MirInst::RcMove { .. }))
@@ -1324,7 +1385,7 @@ pub fn emit_kir_from_mir(
                                 {
                                     emit_mark_record_shared(
                                         &mut body_out,
-                                        &mut next_tmp,
+                                        &mut extern_decls,
                                         &coerced,
                                         atn,
                                         &layouts,
@@ -1829,6 +1890,7 @@ pub fn emit_kir_from_mir(
                             tracked_borrow_locals: &tracked_borrow_locals,
                             record_drop_graph: &record_drop_graph,
                             needed_rec_drop_helpers: &mut needed_rec_drop_helpers,
+                            needed_rec_freeze_helpers: &mut needed_rec_freeze_helpers,
                             unboxed_scalar_records: &unboxed_scalar_records,
                             borrowed_flat_loads: &borrowed_flat_loads,
                             flat_pod_enabled: &flat_pod_enabled,
@@ -1915,6 +1977,8 @@ pub fn emit_kir_from_mir(
                     sig.ret,
                     &push_loops,
                     &promoted_push_cur,
+                    f.is_no_cow,
+                    arena_mark_slot.as_deref(),
                 );
             }
         }
@@ -1960,6 +2024,7 @@ pub fn emit_kir_from_mir(
     // record drop helpers, and flat `List[Enum]` data tables BEFORE assembling module header.
     flat_enums.emit_data_blobs(&mut data_blobs);
     record_drop_graph.emit_needed_helpers(&needed_rec_drop_helpers, &mut extern_decls, &mut body_out);
+    record_drop_graph.emit_needed_freeze_helpers(&needed_rec_freeze_helpers, &mut extern_decls, &mut body_out);
     microkernels.emit_definitions(&mut extern_decls, &mut body_out);
 
     let mut kir_text = String::with_capacity(body_out.len() + 256);

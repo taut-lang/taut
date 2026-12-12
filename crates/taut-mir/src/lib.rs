@@ -387,11 +387,19 @@ pub struct MirFunction {
     /// Per-`MirInst::Call` (`dst` SSA value) caller writeback slots: `Vec<(param_idx, caller_slot)>`.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub call_inout_writebacks: BTreeMap<MirVal, Vec<(usize, String)>>,
+    /// Zero-copy unique move-out annotations for nested `inout` path projections:
+    /// maps a leaf `FieldLoad`/`LoadIndex` destination `MirVal` (unconditionally overwritten right
+    /// after the call with zero intervening non-`inout` arg evaluation) to the ordered ancestor
+    /// container `MirVal`s above the leaf's parent (`FieldLoad.target`/`LoadIndex.target`).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub inout_move_out_loads: BTreeMap<MirVal, Vec<MirVal>>,
     pub ret_ty: String,
     pub ret_mir_ty: MirType,
     pub is_arena: bool,
     pub is_fip: bool,
     pub is_no_heap_alloc: bool,
+    #[serde(default)]
+    pub is_no_cow: bool,
     pub is_checkfree: bool,
     pub blocks: Vec<BasicBlock>,
     pub loops: Vec<MirLoopInfo>,
@@ -1029,6 +1037,7 @@ fn lower_program_core(
         fn_ret_types.insert(int_bi.into(), MirType::Int);
     }
     fn_ret_types.insert("print".into(), MirType::Unit);
+    fn_ret_types.insert("rc_is_immortal".into(), MirType::Bool);
     let mut fn_ret_records: BTreeMap<String, String> = BTreeMap::new();
     let mut fn_ret_ast: BTreeMap<String, TypeExpr> = BTreeMap::new();
     let mut from_impls: BTreeMap<(String, String), String> = BTreeMap::new();
@@ -1110,6 +1119,16 @@ fn lower_program_core(
                         .map(|t| resolve_mir_type(t, &aliases))
                         .unwrap_or(MirType::Unit);
                     fn_ret_types.insert(qname.clone(), rt);
+                    let io_idxs: Vec<usize> = m
+                        .params
+                        .iter()
+                        .enumerate()
+                        .filter(|(_, p)| p.is_inout)
+                        .map(|(i, _)| i)
+                        .collect();
+                    if !io_idxs.is_empty() {
+                        fn_inout_params.insert(qname.clone(), io_idxs);
+                    }
                     if let Some(ret_ast) = &m.ret_ty {
                         let eff_ret_ast = if ret_ast.display_name() == "Self" {
                             imp.target_ty.clone()
@@ -1296,6 +1315,7 @@ fn lower_program_core(
                 .map(|(i, _)| i)
                 .collect(),
             call_inout_writebacks: lowerer.call_inout_writebacks,
+            inout_move_out_loads: lowerer.inout_move_out_loads,
             ret_ty: f
                 .ret_ty
                 .as_ref()
@@ -1305,6 +1325,7 @@ fn lower_program_core(
             is_arena: hints.arena_verified_fns.contains(&full_name),
             is_fip: hints.fip_verified_fns.contains(&full_name),
             is_no_heap_alloc: f.attrs.iter().any(|a| a.name == "mem.no_heap"),
+            is_no_cow: f.attrs.iter().any(|a| a.name == "mem.no_cow"),
             is_checkfree: f.attrs.iter().any(|a| a.name == "verify.checkfree"),
             blocks: pruned_blocks,
             loops: pruned_loops,

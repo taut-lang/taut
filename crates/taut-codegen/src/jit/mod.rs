@@ -40,6 +40,11 @@ struct RtFuncs {
     rc_inc: FuncId,
     rc_dec: FuncId,
     rc_ensure_unique: FuncId,
+    rc_freeze_immortal: FuncId,
+    rc_is_immortal: FuncId,
+    rc_take_slot: FuncId,
+    no_cow_enter: FuncId,
+    no_cow_exit: FuncId,
     rc_get_field: FuncId,
     rc_set_field: FuncId,
     rc_set_field_raw: FuncId,
@@ -125,72 +130,13 @@ pub struct JitProgram {
 }
 
 fn program_calls_builtin(program: &Program, target: &str) -> bool {
-    fn in_block(blk: &Block, target: &str) -> bool {
-        blk.stmts.iter().any(|s| in_stmt(s, target))
-            || blk.tail.as_ref().is_some_and(|e| in_expr(e, target))
-    }
-    fn in_stmt(stmt: &Stmt, target: &str) -> bool {
-        match stmt {
-            Stmt::Let { value, .. }
-            | Stmt::LetTuple { value, .. }
-            | Stmt::Expr { expr: value, .. }
-            | Stmt::Assert { cond: value, .. } => in_expr(value, target),
-            Stmt::Assign { target: lhs, value, .. } => in_expr(lhs, target) || in_expr(value, target),
-            Stmt::Return { value, .. } => value.as_ref().is_some_and(|e| in_expr(e, target)),
-            Stmt::While { cond, body, .. } => in_expr(cond, target) || in_block(body, target),
-            Stmt::For { iter, body, .. } => in_expr(iter, target) || in_block(body, target),
-            Stmt::Mutate { body, .. } | Stmt::Phase { body, .. } | Stmt::Defer { body, .. } => {
-                in_block(body, target)
-            }
-            _ => false,
-        }
-    }
-    fn in_expr(expr: &Expr, target: &str) -> bool {
-        match &expr.kind {
-            ExprKind::Call { callee, args } => {
-                if matches!(&callee.kind, ExprKind::Ident(s) if s == target) {
-                    return true;
-                }
-                in_expr(callee, target) || args.iter().any(|a| in_expr(&a.value, target))
-            }
-            ExprKind::Binary { left, right, .. }
-            | ExprKind::Index { target: left, index: right }
-            | ExprKind::Range { start: left, end: right } => {
-                in_expr(left, target) || in_expr(right, target)
-            }
-            ExprKind::Unary { expr: inner, .. }
-            | ExprKind::Cast { expr: inner, .. }
-            | ExprKind::TryCast { expr: inner, .. }
-            | ExprKind::Field { target: inner, .. }
-            | ExprKind::TupleIndex { target: inner, .. }
-            | ExprKind::Try(inner)
-            | ExprKind::Await(inner)
-            | ExprKind::Old(inner)
-            | ExprKind::ArrayRepeat { value: inner, .. } => in_expr(inner, target),
-            ExprKind::If { cond, then_block, else_branch }
-            | ExprKind::ComptimeIf { cond, then_block, else_branch } => {
-                in_expr(cond, target)
-                    || in_block(then_block, target)
-                    || else_branch.as_deref().is_some_and(|e| in_expr(e, target))
-            }
-            ExprKind::Match { scrutinee, arms } => {
-                in_expr(scrutinee, target)
-                    || arms.iter().any(|a| {
-                        a.guard.as_ref().is_some_and(|g| in_expr(g, target))
-                            || in_expr(&a.body, target)
-                    })
-            }
-            ExprKind::Block(b) | ExprKind::Unsafe(b) | ExprKind::Comptime(b) => in_block(b, target),
-            ExprKind::Tuple(es) | ExprKind::List(es) | ExprKind::MacroCall { args: es, .. } => {
-                es.iter().any(|e| in_expr(e, target))
-            }
-            ExprKind::RecordLit { fields, .. } => fields.iter().any(|(_, v)| in_expr(v, target)),
-            ExprKind::Lambda { body, .. } => in_expr(body, target),
-            _ => false,
-        }
-    }
+    let mut calls = Vec::new();
     program.items.iter().any(|item| match item {
-        Item::Fn(f) if !f.is_ghost => in_block(&f.body, target),
+        Item::Fn(f) if !f.is_ghost => {
+            calls.clear();
+            taut_syntax::ast_helpers::collect_call_sites_block(&f.body, &mut calls);
+            calls.iter().any(|(c, _)| c == target)
+        }
         _ => false,
     })
 }
@@ -248,6 +194,7 @@ struct FnLower<'a, 'b> {
     overflow_rc_masks: &'a mut Vec<Box<[u64]>>,
     source_files: &'a [String],
     trace_active: bool,
+    no_cow_active: bool,
     vars: BTreeMap<String, Variable>,
     var_types: BTreeMap<String, TypeExpr>,
     inout_vars: BTreeSet<String>,

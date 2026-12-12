@@ -1,0 +1,141 @@
+// Live tests for `std.mem`: ScratchArena (linear bump allocator), `take`, `swap`,
+// CoW observability (`cow_count` / `reset_cow_count`), `immortal_count`, and
+// O(1)-stack iterative drop worklist on a 150,000-node recursive linked list.
+
+enum DeepChain {
+    Nil
+    Cons(Int, DeepChain)
+}
+
+@test
+fn test_scratch_arena_alloc_grow_reset_and_typed_io() {
+    var arena = ScratchArena.with_capacity(32)
+    // Clamped to >= 64 bytes
+    assert arena.capacity() == 64
+    assert arena.used() == 0
+
+    // 8-byte aligned bump allocations
+    let s1 = arena.alloc_zeroed(5)
+    assert s1.off == 0 && s1.len == 5
+    assert arena.read_u8(0) == 0 && arena.read_u8(4) == 0
+    assert arena.read_u8(5) == -1
+
+    let s2 = arena.alloc(12)
+    assert s2.off == 8 && s2.len == 12
+    assert arena.used() == 20
+
+    // Typed u8 / u32_le / u64_le writes & reads + bounds checks
+    assert arena.write_u8(s1.off, 0xAB)
+    assert arena.read_u8(s1.off) == 0xAB
+    assert !arena.write_u8(20, 1)
+
+    assert arena.write_u32_le(s2.off, 0x12345678)
+    assert arena.read_u32_le(s2.off) == 0x12345678
+    assert arena.read_u32_le(18) == -1
+    assert !arena.write_u32_le(18, 99)
+
+    assert arena.write_u64_le(s2.off + 4, 0x0102030405060708)
+    assert arena.read_u64_le(s2.off + 4) == 0x0102030405060708
+    assert arena.read_u64_le(16) == 0
+
+    // Geometric auto-grow beyond initial 64B capacity, preserving existing bytes
+    let big = arena.alloc_zeroed(512)
+    assert big.off == 24 && big.len == 512
+    assert arena.capacity() >= 536
+    assert arena.read_u8(s1.off) == 0xAB
+    assert arena.read_u32_le(s2.off) == 0x12345678
+    assert arena.read_u64_le(s2.off + 4) == 0x0102030405060708
+
+    // Bytes roundtrip via copy_from_bytes / to_bytes
+    let payload = text_to_bytes("taut-scratch-arena-wave5")
+    assert arena.copy_from_bytes(big, payload) == bytes_len(payload)
+    let sub = ArenaSlice { off = big.off, len = bytes_len(payload) }
+    let roundtrip = arena.to_bytes(sub)
+    assert bytes_to_text(roundtrip) == "taut-scratch-arena-wave5"
+
+    // O(1) reset preserves capacity and allows zero-malloc reuse
+    let cap_before = arena.capacity()
+    arena.reset()
+    assert arena.used() == 0
+    assert arena.capacity() == cap_before
+    let reused = arena.alloc_zeroed(16)
+    assert reused.off == 0 && reused.len == 16
+    assert arena.read_u64_le(0) == 0
+    assert arena.capacity() == cap_before
+
+    arena.release()
+}
+
+@test
+fn test_mem_take_and_swap() {
+    var x = 10
+    var y = 25
+    swap(x, y)
+    assert x == 25 && y == 10
+    let old_x = take(x, 99)
+    assert old_x == 25 && x == 99
+
+    var a = "alpha"
+    var b = "beta"
+    swap(a, b)
+    assert a == "beta" && b == "alpha"
+    let taken = take(a, "gamma")
+    assert taken == "beta" && a == "gamma"
+
+    var xs List[Int] = [1, 2, 3]
+    let moved = take(xs, [])
+    assert len(moved) == 3 && moved[2] == 3
+    assert len(xs) == 0
+}
+
+@test
+fn test_cow_count_and_immortal_count() {
+    assert immortal_count() >= 0
+
+    // Fresh heap list: unique mutations incur zero CoW clones
+    var uniq List[Int] = list_filled(3, 1)
+    reset_cow_count()
+    assert cow_count() == 0
+    uniq = push(uniq, 4)
+    uniq = push(uniq, 5)
+    assert cow_count() == 0
+
+    // Shared mutation must increment cow_count cleanly
+    let snap = uniq
+    uniq = push(uniq, 6)
+    assert cow_count() == 1
+    assert len(snap) == 5 && len(uniq) == 6
+
+    // Shared Bytes mutation also records CoW
+    reset_cow_count()
+    var b1 = text_to_bytes("hello")
+    let b2 = b1
+    b1 = bytes_push_text(b1, "-world")
+    assert cow_count() == 1
+    assert bytes_to_text(b2) == "hello" && bytes_to_text(b1) == "hello-world"
+
+    reset_cow_count()
+    assert cow_count() == 0
+}
+
+@test
+fn test_deep_recursive_list_iterative_drop_150k() {
+    // 150,000 nested heap enum nodes would overflow a 8 MiB C stack (~150k * ~80B = 12 MiB)
+    // under recursive drop; the TLS iterative drop worklist drains it in O(1) stack space.
+    var cur = DeepChain.Nil
+    var i = 0
+    while i < 150000 {
+        cur = DeepChain.Cons(i, cur)
+        i += 1
+    }
+    match cur {
+        DeepChain.Cons(head_val, _) => { assert head_val == 149999 }
+        DeepChain.Nil => { assert false }
+    }
+    // Reassign triggers full 150,000-node chain drop synchronously
+    cur = DeepChain.Nil
+    match cur {
+        DeepChain.Nil => { assert true }
+        DeepChain.Cons(_, _) => { assert false }
+    }
+}

@@ -1153,6 +1153,15 @@ fn emit_llvm_ir_units_inner(
         "taut_flat_pod_list_push",
         "taut_arena_enter",
         "taut_arena_exit",
+        "taut_rc_freeze_immortal",
+        "taut_rc_is_immortal",
+        "taut_rc_immortal_count",
+        "taut_rc_take_slot",
+        "taut_rc_is_unique_abi",
+        "taut_no_cow_enter",
+        "taut_no_cow_exit",
+        "taut_cow_count",
+        "taut_reset_cow_count",
         "taut_list_pop_shrink",
         "taut_async_frame_alloc",
         "taut_async_frame_alloc_overflow",
@@ -1330,6 +1339,21 @@ fn emit_llvm_ir_units_inner(
         }
         if unit_refs.contains("@taut_sched_spawn_owned") {
             ir.push_str("declare i64 @taut_sched_spawn_owned(i64)\n");
+        }
+        for (sym, at_sym, decl) in [
+            ("taut_rc_freeze_immortal", "@taut_rc_freeze_immortal", "declare i64 @taut_rc_freeze_immortal(i64)\n"),
+            ("taut_rc_is_immortal", "@taut_rc_is_immortal", "declare i64 @taut_rc_is_immortal(i64)\n"),
+            ("taut_rc_immortal_count", "@taut_rc_immortal_count", "declare i64 @taut_rc_immortal_count()\n"),
+            ("taut_rc_take_slot", "@taut_rc_take_slot", "declare i64 @taut_rc_take_slot(i64, i64, i64)\n"),
+            ("taut_rc_is_unique_abi", "@taut_rc_is_unique_abi", "declare i64 @taut_rc_is_unique_abi(i64)\n"),
+            ("taut_no_cow_enter", "@taut_no_cow_enter", "declare void @taut_no_cow_enter(i64)\n"),
+            ("taut_no_cow_exit", "@taut_no_cow_exit", "declare void @taut_no_cow_exit()\n"),
+            ("taut_cow_count", "@taut_cow_count", "declare i64 @taut_cow_count()\n"),
+            ("taut_reset_cow_count", "@taut_reset_cow_count", "declare void @taut_reset_cow_count()\n"),
+        ] {
+            if unit_refs.contains(at_sym) && !exported_c_defs.contains(sym) {
+                ir.push_str(decl);
+            }
         }
         for (at_sym, decl_line) in &syscall_decls {
             if unit_refs.contains(at_sym.as_str()) {

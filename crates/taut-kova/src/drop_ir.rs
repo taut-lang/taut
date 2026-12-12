@@ -489,6 +489,204 @@ impl RecordDropGraph {
             );
         }
     }
+
+    pub(crate) fn freeze_helper_name_for_key(key: &str) -> String {
+        if key == FLAT_SHELL_DROP_KEY {
+            "__kova_freeze_flat_shell".to_string()
+        } else if let Some(ek) = key.strip_prefix(LIST_DROP_KEY_PREFIX) {
+            format!("__kova_freeze_list_{}", sanitize_drop_ident(ek))
+        } else {
+            format!("__kova_freeze_rec_{}", sanitize_drop_ident(key))
+        }
+    }
+
+    /// Emits pure-KIR recursive immortal-freeze helpers (`@__kova_freeze_rec_<R>`,
+    /// `@__kova_freeze_list_<E>`, `@__kova_freeze_flat_shell`) marking Kova heap records with
+    /// `KOVA_REC_IMMORTAL = -4` and freezing all reachable Perceus `TautObj*` fields via
+    /// `@kova_taut_rc_freeze_immortal`.
+    pub(crate) fn emit_needed_freeze_helpers(
+        &self,
+        roots: &BTreeSet<String>,
+        extern_decls: &mut BTreeMap<String, String>,
+        out: &mut String,
+    ) {
+        if roots.is_empty() {
+            return;
+        }
+        let mut needed_rec: BTreeSet<String> = BTreeSet::new();
+        let mut needed_list: BTreeSet<String> = BTreeSet::new();
+        let mut need_flat_shell = false;
+        let mut work: Vec<String> = roots.iter().cloned().collect();
+        while let Some(k) = work.pop() {
+            if k == FLAT_SHELL_DROP_KEY {
+                need_flat_shell = true;
+                continue;
+            }
+            if let Some(ek) = k.strip_prefix(LIST_DROP_KEY_PREFIX) {
+                if needed_list.insert(ek.to_string()) {
+                    if let Some(dk) = self.elem_drop_descriptor_key(ek) {
+                        work.push(dk.to_string());
+                    } else {
+                        need_flat_shell = true;
+                    }
+                }
+                continue;
+            }
+            if !needed_rec.insert(k.clone()) {
+                continue;
+            }
+            if let Some(desc) = self.descriptors.get(&k) {
+                for (_, ek) in &desc.list_rec_slots {
+                    work.push(Self::list_drop_root_key(ek));
+                }
+                for (_, child) in &desc.nested_rec_slots {
+                    work.push(child.clone());
+                }
+            } else {
+                need_flat_shell = true;
+            }
+        }
+        let mut need_rc_freeze = false;
+        if need_flat_shell {
+            let _ = writeln!(
+                out,
+                "\nfn @__kova_freeze_flat_shell(ptr<as0>) -> () cc(c) {{\n\
+                 entry(ptr<as0> %p):\n\
+                 \x20   %b = stack_slot.noescape.ptr<as0> 8, align 8\n\
+                 \x20   store %b, %p, align 8\n\
+                 \x20   %pi = load.i64 %b, align 8\n\
+                 \x20   %z = const.i64 0\n\
+                 \x20   %isn = icmp.eq.i1 %pi, %z\n\
+                 \x20   br %isn, done(), set_imm()\n\
+                 set_imm():\n\
+                 \x20   %m8 = const.i64 -8\n\
+                 \x20   %hp = ptr_add.ptr<as0> %p, %m8\n\
+                 \x20   %cm4 = const.i64 -4\n\
+                 \x20   store %hp, %cm4, align 8\n\
+                 \x20   jmp done()\n\
+                 done():\n\
+                 \x20   ret\n\
+                 }}"
+            );
+        }
+        for k in &needed_rec {
+            let Some(desc) = self.descriptors.get(k) else {
+                continue;
+            };
+            let fhelper = Self::freeze_helper_name_for_key(k);
+            let _ = writeln!(
+                out,
+                "\nfn @{}(ptr<as0>) -> () cc(c) {{\n\
+                 entry(ptr<as0> %p):\n\
+                 \x20   %b = stack_slot.noescape.ptr<as0> 8, align 8\n\
+                 \x20   store %b, %p, align 8\n\
+                 \x20   %pi = load.i64 %b, align 8\n\
+                 \x20   %z = const.i64 0\n\
+                 \x20   %isn = icmp.eq.i1 %pi, %z\n\
+                 \x20   br %isn, done(), chk_hdr()\n\
+                 chk_hdr():\n\
+                 \x20   %m8 = const.i64 -8\n\
+                 \x20   %hp = ptr_add.ptr<as0> %p, %m8\n\
+                 \x20   %hdr = load.i64 %hp, align 8\n\
+                 \x20   %cm4 = const.i64 -4\n\
+                 \x20   %already = icmp.eq.i1 %hdr, %cm4\n\
+                 \x20   br %already, done(), do_freeze()\n\
+                 do_freeze():\n\
+                 \x20   store %hp, %cm4, align 8",
+                fhelper
+            );
+            for (ci, &slot) in desc.cow_slots.iter().enumerate() {
+                need_rc_freeze = true;
+                let _ = writeln!(
+                    out,
+                    "    %co{ci} = const.i64 {off}\n    %cp{ci} = ptr_add.ptr<as0> %p, %co{ci}\n    %cv{ci} = load.ptr<as0> %cp{ci}, align 8\n    %cf{ci} = call.ptr<as0> @kova_taut_rc_freeze_immortal(%cv{ci})",
+                    ci = ci,
+                    off = slot * 8
+                );
+            }
+            for (li, (slot, ek)) in desc.list_rec_slots.iter().enumerate() {
+                let lfh = Self::freeze_helper_name_for_key(&Self::list_drop_root_key(ek));
+                let _ = writeln!(
+                    out,
+                    "    %lo{li} = const.i64 {off}\n    %lp{li} = ptr_add.ptr<as0> %p, %lo{li}\n    %lv{li} = load.ptr<as0> %lp{li}, align 8\n    call.void @{lfh}(%lv{li})",
+                    li = li,
+                    off = slot * 8,
+                    lfh = lfh
+                );
+            }
+            for (ni, (slot, child_k)) in desc.nested_rec_slots.iter().enumerate() {
+                let cfh = if self.descriptors.contains_key(child_k) {
+                    Self::freeze_helper_name_for_key(child_k)
+                } else {
+                    "__kova_freeze_flat_shell".to_string()
+                };
+                let _ = writeln!(
+                    out,
+                    "    %no{ni} = const.i64 {off}\n    %np{ni} = ptr_add.ptr<as0> %p, %no{ni}\n    %nv{ni} = load.ptr<as0> %np{ni}, align 8\n    call.void @{cfh}(%nv{ni})",
+                    ni = ni,
+                    off = slot * 8,
+                    cfh = cfh
+                );
+            }
+            let _ = writeln!(out, "    jmp done()\ndone():\n    ret\n}}");
+        }
+        for ek in &needed_list {
+            need_rc_freeze = true;
+            let lfh = Self::freeze_helper_name_for_key(&Self::list_drop_root_key(ek));
+            let efh = self
+                .elem_drop_descriptor_key(ek)
+                .map(Self::freeze_helper_name_for_key)
+                .unwrap_or_else(|| "__kova_freeze_flat_shell".to_string());
+            let _ = writeln!(
+                out,
+                "\nfn @{}(ptr<as0>) -> () cc(c) {{\n\
+                 entry(ptr<as0> %p):\n\
+                 \x20   %b = stack_slot.noescape.ptr<as0> 8, align 8\n\
+                 \x20   store %b, %p, align 8\n\
+                 \x20   %pi = load.i64 %b, align 8\n\
+                 \x20   %z = const.i64 0\n\
+                 \x20   %isn = icmp.eq.i1 %pi, %z\n\
+                 \x20   br %isn, done(), do_list()\n\
+                 do_list():\n\
+                 \x20   %fp = call.ptr<as0> @kova_taut_rc_freeze_immortal(%p)\n\
+                 \x20   %c8 = const.i64 8\n\
+                 \x20   %tp = ptr_add.ptr<as0> %p, %c8\n\
+                 \x20   %tag = load.i64 %tp, align 8\n\
+                 \x20   %c4 = const.i64 4\n\
+                 \x20   %is_l = icmp.eq.i1 %tag, %c4\n\
+                 \x20   br %is_l, loop_init(), done()\n\
+                 loop_init():\n\
+                 \x20   %c16 = const.i64 16\n\
+                 \x20   %lp = ptr_add.ptr<as0> %p, %c16\n\
+                 \x20   %ln = load.i64 %lp, align 8\n\
+                 \x20   %c40 = const.i64 40\n\
+                 \x20   %data = ptr_add.ptr<as0> %p, %c40\n\
+                 \x20   %c1 = const.i64 1\n\
+                 \x20   jmp loop_hdr(%z)\n\
+                 loop_hdr(i64 %i):\n\
+                 \x20   %lt = icmp.slt.i1 %i, %ln\n\
+                 \x20   br %lt, loop_body(), done()\n\
+                 loop_body():\n\
+                 \x20   %c3 = const.i64 3\n\
+                 \x20   %off = shl.i64 %i, %c3\n\
+                 \x20   %ep = ptr_add.ptr<as0> %data, %off\n\
+                 \x20   %ev = load.ptr<as0> %ep, align 8\n\
+                 \x20   call.void @{}(%ev)\n\
+                 \x20   %ni = add.nsw.i64 %i, %c1\n\
+                 \x20   jmp loop_hdr(%ni)\n\
+                 done():\n\
+                 \x20   ret\n\
+                 }}",
+                lfh, efh
+            );
+        }
+        if need_rc_freeze {
+            extern_decls.insert(
+                "kova_taut_rc_freeze_immortal".to_string(),
+                "extern fn @kova_taut_rc_freeze_immortal(ptr<as0>) -> (ptr<as0>) cc(c)".to_string(),
+            );
+        }
+    }
 }
 
 /// Builds and statically audits the unified `MirPerceusPlan` for function `f`.
@@ -1636,11 +1834,10 @@ pub(crate) fn collect_safe_non_escaping_record_exit_drops(
                             && !lvals.contains(index)
                             && !lvals.contains(val) => {}
                     MirInst::FieldStore { target, val, .. } => {
-                        if lvals.contains(val) {
+                        if lvals.contains(val) || lvals.contains(target) {
                             safe = false;
                             break 'blk;
                         }
-                        let _ = target;
                     }
                     MirInst::Call { dst, callee, args, .. } => {
                         let wb_map: BTreeMap<usize, &str> = f

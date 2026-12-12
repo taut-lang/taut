@@ -378,6 +378,7 @@ pub(super) struct MirLlvmLowerer<'a> {
     pub(super) opt_unboxed_fns: &'a BTreeSet<String>,
     pub(super) checked_overflow: bool,
     pub(super) trace_active: bool,
+    pub(super) no_cow_active: bool,
     pub(super) ret_is_text: bool,
     pub(super) tmp_seq: usize,
     pub(super) lbl_seq: usize,
@@ -1598,6 +1599,7 @@ pub(super) fn try_emit_sync_fn_from_mir(
         .iter()
         .any(|a| matches!(a.name.as_str(), "mem.no_heap" | "mem.fip" | "inline"));
     let trace_active = cg.enable_trace && !f.name.starts_with("__") && !skip_trace_attr;
+    let no_cow_active = mfn.is_no_cow || f.attrs.iter().any(|a| a.name == "mem.no_cow");
 
     let mut lowerer = MirLlvmLowerer {
         mfn,
@@ -1612,6 +1614,7 @@ pub(super) fn try_emit_sync_fn_from_mir(
         opt_unboxed_fns: cg.opt_unboxed_fns,
         checked_overflow: cg.checked_overflow,
         trace_active,
+        no_cow_active,
         ret_is_text,
         tmp_seq: 0,
         lbl_seq: 0,
@@ -1760,6 +1763,11 @@ pub(super) fn try_emit_sync_fn_from_mir(
         {
             entry_prologue.push_str(&format!("  store i64 0, ptr {}\n", slot));
         }
+    }
+    if no_cow_active {
+        let fn_p = cg.emit_cstr_ptr_i64(&f.name);
+        entry_prologue.push_str(&std::mem::take(&mut cg.code));
+        entry_prologue.push_str(&format!("  call void @taut_no_cow_enter(i64 {})\n", fn_p));
     }
     if trace_active {
         let fn_p = cg.emit_cstr_ptr_i64(&f.name);

@@ -241,7 +241,7 @@ fn parse_monolithic_kir<'a>(
             let is_recursive = direct_calls.iter().any(|c| c == name);
             let kind = if name.starts_with("__kova_mk_") || name.starts_with("__kova_cold_") {
                 FnKind::Microkernel
-            } else if name.starts_with("__kova_drop_") {
+            } else if name.starts_with("__kova_drop_") || name.starts_with("__kova_freeze_") {
                 FnKind::DropHelper
             } else {
                 FnKind::User

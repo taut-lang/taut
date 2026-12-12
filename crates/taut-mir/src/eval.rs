@@ -6,7 +6,8 @@
 //! Cranelift JIT, LLVM AOT, and the executable `StateMachine` model checker.
 
 use crate::eval_builtins::{
-    eval_binop_with_width, eval_method_call, truncate_to_int_width, try_eval_builtin_call,
+    eval_binop_with_width, eval_method_call, eval_method_call_inout, truncate_to_int_width,
+    try_eval_builtin_call,
 };
 use crate::{MirFunction, MirInst, MirProgram, MirTerminator, MirVal};
 use std::cmp::Ordering;
@@ -1131,7 +1132,7 @@ pub(crate) fn eval_mir_fn_bounded_inout(
                         .get(dst)
                         .or_else(|| f.val_int_widths.get(receiver))
                         .copied();
-                    let (ret_val, updated_recv) = eval_method_call(
+                    let (ret_val, updated_recv, extra_inout_outs) = eval_method_call_inout(
                         prog,
                         rv,
                         method,
@@ -1157,6 +1158,21 @@ pub(crate) fn eval_mir_fn_bounded_inout(
                             };
                             fields.insert(fname.clone(), new_r);
                             locals.insert(slot.clone(), MirValue::Record { name, fields });
+                        }
+                    }
+                    if !extra_inout_outs.is_empty() {
+                        let wb_slots = f.call_inout_writebacks.get(dst);
+                        for (pidx, updated_v) in &extra_inout_outs {
+                            if let Some((_, slot)) = wb_slots
+                                .and_then(|wbs| wbs.iter().find(|(i, _)| i == pidx))
+                            {
+                                if let Some(&(addr, w, _s, is_f, _is_b)) = frame_cells.get(slot) {
+                                    let enc =
+                                        encode_scalar_le(updated_v, if is_f { w } else { 8 }, is_f)?;
+                                    stack_mem.write_bytes(addr, 8, &enc)?;
+                                }
+                                locals.insert(slot.clone(), updated_v.clone());
+                            }
                         }
                     }
                     vals.insert(*dst, ret_val);

@@ -345,6 +345,15 @@ impl JitProgram {
         jit_builder.symbol("taut_weak_new", perceus::taut_weak_new as *const u8);
         jit_builder.symbol("taut_weak_upgrade", perceus::taut_weak_upgrade as *const u8);
         jit_builder.symbol("taut_weak_is_alive", perceus::taut_weak_is_alive as *const u8);
+        jit_builder.symbol("taut_rc_freeze_immortal", perceus::taut_rc_freeze_immortal as *const u8);
+        jit_builder.symbol("taut_rc_is_immortal", perceus::taut_rc_is_immortal as *const u8);
+        jit_builder.symbol("taut_rc_immortal_count", perceus::taut_rc_immortal_count as *const u8);
+        jit_builder.symbol("taut_rc_take_slot", perceus::taut_rc_take_slot as *const u8);
+        jit_builder.symbol("taut_cow_record_abi", perceus::taut_cow_record_abi as *const u8);
+        jit_builder.symbol("taut_no_cow_enter", perceus::taut_no_cow_enter as *const u8);
+        jit_builder.symbol("taut_no_cow_exit", perceus::taut_no_cow_exit as *const u8);
+        jit_builder.symbol("taut_cow_count", perceus::taut_cow_count as *const u8);
+        jit_builder.symbol("taut_reset_cow_count", perceus::taut_reset_cow_count as *const u8);
         jit_builder.symbol("taut_chan_new", systems::taut_chan_new as *const u8);
         jit_builder.symbol("taut_chan_bounded", systems::taut_chan_bounded as *const u8);
         jit_builder.symbol("taut_chan_send", systems::taut_chan_send as *const u8);
@@ -476,6 +485,15 @@ impl JitProgram {
                     "taut_net_ignore_sigpipe" => Some(systems::taut_net_ignore_sigpipe as *const u8),
                     "taut_net_set_timeout" => Some(systems::taut_net_set_timeout as *const u8),
                     "taut_net_set_reuseport" => Some(systems::taut_net_set_reuseport as *const u8),
+                    "taut_rc_freeze_immortal" => Some(perceus::taut_rc_freeze_immortal as *const u8),
+                    "taut_rc_is_immortal" => Some(perceus::taut_rc_is_immortal as *const u8),
+                    "taut_rc_immortal_count" => Some(perceus::taut_rc_immortal_count as *const u8),
+                    "taut_rc_take_slot" => Some(perceus::taut_rc_take_slot as *const u8),
+                    "taut_cow_record_abi" => Some(perceus::taut_cow_record_abi as *const u8),
+                    "taut_no_cow_enter" => Some(perceus::taut_no_cow_enter as *const u8),
+                    "taut_no_cow_exit" => Some(perceus::taut_no_cow_exit as *const u8),
+                    "taut_cow_count" => Some(perceus::taut_cow_count as *const u8),
+                    "taut_reset_cow_count" => Some(perceus::taut_reset_cow_count as *const u8),
                     _ => systems::lookup_c_symbol_with_lib(c_sym, ef.link_lib.as_deref()),
                 };
                 if resolved_addr.is_none() {
@@ -1048,6 +1066,7 @@ impl JitProgram {
                     overflow_rc_masks: &mut overflow_rc_masks,
                     source_files: &program.source_files,
                     trace_active: !f.name.starts_with("__"),
+                    no_cow_active: f.attrs.iter().any(|a| a.name == "mem.no_cow"),
                     vars,
                     var_types,
                     inout_vars,
@@ -1066,11 +1085,17 @@ impl JitProgram {
                     async_preempt_ctx: None,
                     terminated: false,
                 };
+                if lower.no_cow_active {
+                    lower.emit_no_cow_enter(&f.name);
+                }
                 if lower.trace_active {
                     lower.emit_trace_push(&f.name, f.span);
                 }
                 let ret_val = lower.lower_block(&f.body, fn_returns_rc, f.ret_ty.as_ref())?;
                 if !lower.terminated {
+                    if lower.no_cow_active {
+                        lower.call_rt_0_void(lower.rt.no_cow_exit);
+                    }
                     if lower.trace_active {
                         lower.call_rt_0_void(lower.rt.trace_pop);
                     }
@@ -1146,6 +1171,7 @@ impl JitProgram {
                     overflow_rc_masks: &mut overflow_rc_masks,
                     source_files: &program.source_files,
                     trace_active: false,
+                    no_cow_active: false,
                     vars,
                     var_types,
                     inout_vars: BTreeSet::new(),
@@ -1368,6 +1394,7 @@ impl JitProgram {
                     overflow_rc_masks: &mut overflow_rc_masks,
                     source_files: &program.source_files,
                     trace_active: false,
+                    no_cow_active: false,
                     vars: BTreeMap::new(),
                     var_types: cfg.var_types.clone(),
                     inout_vars: BTreeSet::new(),
@@ -1731,6 +1758,11 @@ pub(super) fn declare_runtime_funcs(module: &mut JITModule) -> Result<RtFuncs, S
         rc_inc: declare_sig(module, "taut_rc_inc", 1, true)?,
         rc_dec: declare_sig(module, "taut_rc_dec", 1, false)?,
         rc_ensure_unique: declare_sig(module, "taut_rc_ensure_unique", 1, true)?,
+        rc_freeze_immortal: declare_sig(module, "taut_rc_freeze_immortal", 1, true)?,
+        rc_is_immortal: declare_sig(module, "taut_rc_is_immortal", 1, true)?,
+        rc_take_slot: declare_sig(module, "taut_rc_take_slot", 3, true)?,
+        no_cow_enter: declare_sig(module, "taut_no_cow_enter", 1, false)?,
+        no_cow_exit: declare_sig(module, "taut_no_cow_exit", 0, false)?,
         rc_get_field: declare_sig(module, "taut_rc_get_field", 2, true)?,
         rc_set_field: declare_sig(module, "taut_rc_set_field", 3, false)?,
         rc_set_field_raw: declare_sig(module, "taut_rc_set_field_raw", 3, false)?,

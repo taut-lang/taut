@@ -90,6 +90,11 @@ impl<'a, 'b> FnLower<'a, 'b> {
             .unwrap_or("<input>")
     }
 
+    pub(in crate::jit) fn emit_no_cow_enter(&mut self, fn_name: &str) {
+        let fn_ptr = self.intern_cstr_ptr(fn_name);
+        self.call_rt_1_void(self.rt.no_cow_enter, fn_ptr);
+    }
+
     pub(in crate::jit) fn emit_trace_push(&mut self, fn_name: &str, span: Span) {
         let fn_ptr = self.intern_cstr_ptr(fn_name);
         let file = self.source_file_for_span(span).to_string();
@@ -180,6 +185,9 @@ impl<'a, 'b> FnLower<'a, 'b> {
         }
         self.emit_cleanup_temp_scopes_from(0);
         self.emit_cleanup_scopes_from(0, None);
+        if self.no_cow_active {
+            self.call_rt_0_void(self.rt.no_cow_exit);
+        }
         if self.trace_active {
             self.call_rt_0_void(self.rt.trace_pop);
         }
@@ -1043,6 +1051,12 @@ impl<'a, 'b> FnLower<'a, 'b> {
                     if f == "weak_is_alive" && args.len() == 1 {
                         return named_ty("Bool");
                     }
+                    if f == "rc_freeze_immortal" && args.len() == 1 {
+                        return self.infer_expr_type_with(&args[0].value, extra_vars);
+                    }
+                    if f == "rc_is_immortal" && args.len() == 1 {
+                        return named_ty("Bool");
+                    }
                     if f == "c_fn_ptr" && args.len() == 1 {
                         return generic_ty("Ptr", vec![named_ty("CVoid")]);
                     }
@@ -1332,6 +1346,12 @@ impl<'a, 'b> FnLower<'a, 'b> {
                                 }
                             }
                         }
+                        return false;
+                    }
+                    if f == "rc_freeze_immortal" {
+                        return args.first().is_some_and(|a| self.expr_produces_rc(&a.value));
+                    }
+                    if f == "rc_is_immortal" {
                         return false;
                     }
                     if f == "ptr_read" || f == "volatile_read" {

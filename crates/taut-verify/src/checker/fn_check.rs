@@ -576,10 +576,11 @@ impl CheckerCtx {
             self.cur_fn_decreases.push((orig_d, snap));
         }
 
-        // 3. Static Effect, Purity & Memory Contract Checks (`async`, `pure`, `@mem.no_heap`, `@mem.fip`, `@mem.arena`, Tier-2 Escape & Stack Promotion)
+        // 3. Static Effect, Purity & Memory Contract Checks (`async`, `pure`, `@mem.no_heap`, `@mem.fip`, `@mem.arena`, `@mem.no_cow`, Tier-2 Escape & Stack Promotion)
         let no_heap = f.attrs.iter().any(|a| a.name == "mem.no_heap");
         let is_fip = f.attrs.iter().any(|a| a.name == "mem.fip");
         let is_arena = f.attrs.iter().any(|a| a.name == "mem.arena");
+        let is_no_cow = f.attrs.iter().any(|a| a.name == "mem.no_cow");
         let non_esc = if f.is_ghost {
             BTreeSet::new()
         } else {
@@ -629,6 +630,7 @@ impl CheckerCtx {
                 is_fip,
                 is_arena,
                 is_no_heap_alloc: no_heap,
+                is_no_cow,
                 is_checkfree,
                 param_count: f.params.len(),
                 non_escaping_locals: non_esc.into_iter().collect(),
@@ -683,6 +685,77 @@ impl CheckerCtx {
                     });
                 } else {
                     self.diagnostics.extend(arena_diags);
+                }
+            }
+            if is_no_cow {
+                let is_rc_ty = |t: &TypeExpr| -> bool {
+                    let base = self.resolve_base_type(t);
+                    !matches!(
+                        base,
+                        TypeExpr::Named { name, .. }
+                            if matches!(
+                                name.as_str(),
+                                "Unit" | "Int" | "Int8" | "Int16" | "Int32" | "Int64" | "ISize"
+                                | "UInt8" | "UInt16" | "UInt32" | "UInt64" | "USize" | "Byte"
+                                | "CInt" | "CUInt" | "CSize" | "Float" | "Float32" | "Float64" | "Bool"
+                            )
+                    )
+                };
+                let mut inout_self_methods: BTreeSet<String> = [
+                    "set", "insert", "remove", "clear", "extend", "retain", "reserve", "rehash",
+                    "push", "pop", "append", "append_range", "copy_range", "push_text",
+                    "append_text", "push_u16_le", "push_u16_be", "push_u32_le", "push_u32_be",
+                    "push_u64_le", "push_u64_be", "write_u16_le", "write_u16_be", "write_u32_le",
+                    "write_u32_be", "write_u64_le", "write_u64_be",
+                ]
+                .into_iter()
+                .map(String::from)
+                .collect();
+                for ((_, mname), ms) in self.inherent_methods.iter() {
+                    if ms
+                        .iter()
+                        .any(|m| m.params.first().is_some_and(|p| p.name == "self" && p.is_inout))
+                    {
+                        inout_self_methods.insert(mname.clone());
+                    }
+                }
+                for ((_, mname), ms) in self.impl_methods.iter() {
+                    if ms
+                        .iter()
+                        .any(|(_, m)| m.params.first().is_some_and(|p| p.name == "self" && p.is_inout))
+                    {
+                        inout_self_methods.insert(mname.clone());
+                    }
+                }
+                let mut fn_inout_params: BTreeMap<String, BTreeSet<usize>> = BTreeMap::new();
+                for (fname, fds) in self.fn_overloads.iter() {
+                    let mut idxs = BTreeSet::new();
+                    for fd in fds {
+                        for (pi, p) in fd.params.iter().enumerate() {
+                            if p.is_inout {
+                                idxs.insert(pi);
+                            }
+                        }
+                    }
+                    if !idxs.is_empty() {
+                        fn_inout_params.insert(fname.clone(), idxs);
+                    }
+                }
+                let no_cow_diags = verify_no_cow_contract(
+                    f,
+                    &is_rc_ty,
+                    &inout_self_methods,
+                    &fn_inout_params,
+                );
+                if no_cow_diags.is_empty() {
+                    self.no_cow_fns.insert(f.name.clone());
+                    self.proofs.push(ProofRecord {
+                        obligation: format!("@mem.no_cow zero-CoW uniqueness proof for `{}`", f.name),
+                        tier: ProofTier::L0Fast,
+                        span: f.span,
+                    });
+                } else {
+                    self.diagnostics.extend(no_cow_diags);
                 }
             }
         }

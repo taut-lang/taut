@@ -231,4 +231,322 @@ mod registry_parity_tests {
             }
         }
     }
+
+    #[test]
+    fn std_extern_c_taut_symbols_registered_in_jit() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .parent()
+            .unwrap()
+            .parent()
+            .unwrap();
+        let compile_src = std::fs::read_to_string(
+            root.join("crates/taut-codegen/src/jit/compile/mod.rs"),
+        )
+        .expect("read jit/compile/mod.rs");
+
+        // Extract the `match c_sym { ... }` block so we verify BOTH `jit_builder.symbol(...)`
+        // AND dynamic `extern "C"` resolution (`match c_sym`) cover every `std/**/*.taut` `taut_*` symbol.
+        let match_start = compile_src
+            .find("let mut resolved_addr = match c_sym")
+            .expect("find match c_sym in jit/compile/mod.rs");
+        let match_end = compile_src[match_start..]
+            .find("_ => systems::lookup_c_symbol_with_lib")
+            .map(|o| match_start + o)
+            .expect("find fallback arm of match c_sym");
+        let match_block = &compile_src[match_start..match_end];
+
+        fn walk_taut_files(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
+            if let Ok(entries) = std::fs::read_dir(dir) {
+                for ent in entries.flatten() {
+                    let p = ent.path();
+                    if p.is_dir() {
+                        walk_taut_files(&p, out);
+                    } else if p.extension().and_then(|s| s.to_str()) == Some("taut") {
+                        out.push(p);
+                    }
+                }
+            }
+        }
+
+        let mut std_files = Vec::new();
+        walk_taut_files(&root.join("std"), &mut std_files);
+        std_files.sort();
+        assert!(!std_files.is_empty(), "expected std/**/*.taut files");
+
+        let mut found_syms: BTreeMap<String, String> = BTreeMap::new();
+        for path in &std_files {
+            let src = std::fs::read_to_string(path).unwrap_or_default();
+            let Ok(prog) = taut_syntax::parse(&src) else {
+                continue;
+            };
+            let rel = path
+                .strip_prefix(root)
+                .unwrap_or(path)
+                .display()
+                .to_string();
+            for item in &prog.items {
+                if let taut_syntax::Item::ExternFn(ef) = item {
+                    let sym = ef.link_symbol();
+                    if sym.starts_with("taut_") {
+                        found_syms.entry(sym.to_string()).or_insert_with(|| rel.clone());
+                    }
+                }
+            }
+        }
+
+        assert!(
+            found_syms.contains_key("taut_cow_count")
+                && found_syms.contains_key("taut_net_tcp_connect_timeout"),
+            "expected std extern C taut_* symbols to be discovered, got {:?}",
+            found_syms
+        );
+
+        let mut missing_jit_builder = Vec::new();
+        let mut missing_match_arm = Vec::new();
+        for (sym, rel) in &found_syms {
+            let jb_pat = format!("jit_builder.symbol(\"{}\"", sym);
+            if !compile_src.contains(&jb_pat) {
+                missing_jit_builder.push(format!("{} ({})", sym, rel));
+            }
+            let arm_pat = format!("\"{}\" =>", sym);
+            if !match_block.contains(&arm_pat) {
+                missing_match_arm.push(format!("{} ({})", sym, rel));
+            }
+        }
+        assert!(
+            missing_jit_builder.is_empty(),
+            "std extern \"C\" taut_* symbols missing from jit_builder.symbol(...) in jit/compile/mod.rs: {:?}",
+            missing_jit_builder
+        );
+        assert!(
+            missing_match_arm.is_empty(),
+            "std extern \"C\" taut_* symbols missing from `match c_sym` in jit/compile/mod.rs: {:?}",
+            missing_match_arm
+        );
+    }
+
+    #[test]
+    fn wave5_jit_and_llvm_aot_nested_inout_no_cow_and_frozen_parity() {
+        let _guard = crate::jit::tests::PERCEUS_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let src = r#"
+import std.mem as mem
+import std.sync as sync
+
+pub record Mem {
+    data Bytes
+}
+
+pub record Inst {
+    memories List[Mem]
+}
+
+pub record VecPair {
+    left  List[Int]
+    right List[Int]
+}
+
+pub record Pair {
+    a Int
+    b Int
+}
+
+pub fn bump(inout b Bytes) {
+    b.write_u32_le(0, 0x01020304)
+}
+
+@mem.no_cow
+pub fn zero_cow_nested_inout() Int {
+    mem.reset_cow_count()
+    var inst = Inst { memories = [Mem { data = Bytes.filled(16, 0) }] }
+    inst.memories[0].data.write_u32_le(0, 0x11223344)
+    let v1 = inst.memories[0].data.read_u32_le(0)
+    bump(inst.memories[0].data)
+    let v2 = inst.memories[0].data.read_u32_le(0)
+
+    let taken = mem.take(inst.memories[0].data, Bytes.filled(8, 0))
+    let v3 = taken.read_u32_le(0)
+    let v4 = inst.memories[0].data.read_u32_le(0)
+
+    var vp = VecPair { left = List.filled(2, 10), right = List.filled(1, 30) }
+    mem.swap(vp.left, vp.right)
+    vp.left.push(31)
+
+    let cows = mem.cow_count()
+    assert cows == 0
+    assert v1 == 0x11223344
+    assert v2 == 0x01020304
+    assert v3 == 0x01020304
+    assert v4 == 0
+    assert vp.left[0] == 30 && vp.left[1] == 31 && vp.right[0] == 10
+    vp.left[1] + vp.right[0]
+}
+
+pub fn shared_nested_inout_preserves_cow_isolation() Int {
+    var inst = Inst { memories = [Mem { data = Bytes.filled(16, 0) }] }
+    inst.memories[0].data.write_u32_le(0, 77)
+    let copy = inst
+    bump(inst.memories[0].data)
+    assert copy.memories[0].data.read_u32_le(0) == 77
+    assert inst.memories[0].data.read_u32_le(0) == 0x01020304
+    copy.memories[0].data.read_u32_le(0) as Int
+}
+
+pub fn frozen_and_scalar_freeze_safety() Int {
+    let fsc = sync.Frozen.new(42)
+    assert fsc.is_immortal()
+    assert fsc.get() == 42
+
+    let fp = sync.Frozen.new(Pair { a = 19, b = 23 })
+    assert fp.is_immortal()
+    assert fp.get().a + fp.get().b == 42
+
+    let frozen = sync.Frozen.new([1, 2, 3, 4])
+    assert frozen.is_immortal()
+    let t0 = sync.thread_start(|| {
+        let xs = frozen.get()
+        xs[0] + xs[1] + xs[2] + xs[3]
+    })
+    let t1 = sync.thread_start(|| {
+        let xs = frozen.get()
+        xs[0] + xs[1] + xs[2] + xs[3]
+    })
+    assert t0.join() + t1.join() == 20
+    var mut_xs = frozen.get()
+    mut_xs.push(99)
+    assert len(mut_xs) == 5 && len(frozen.get()) == 4
+    assert mem.immortal_count() > 0
+    fp.get().a + fp.get().b + len(mut_xs) + len(frozen.get())
+}
+
+pub fn main() Int {
+    let a = zero_cow_nested_inout()
+    let b = shared_nested_inout_preserves_cow_isolation()
+    let c = frozen_and_scalar_freeze_safety()
+    // 41 + 77 + (42 + 5 + 4) = 169
+    a + b + c
+}
+"#;
+        let tmp_dir = std::env::temp_dir().join(format!(
+            "taut_wave5_parity_{}",
+            std::process::id()
+        ));
+        let _ = std::fs::create_dir_all(&tmp_dir);
+        let entry = tmp_dir.join("main.taut");
+        std::fs::write(&entry, src).expect("write wave5 parity test");
+        let prog = taut_pkg::load_program_with_imports(&entry).expect("load wave5 parity test");
+        let rep = taut_verify::check_program(&prog);
+        assert!(rep.ok, "wave5 parity verify failed: {:?}", rep.diagnostics);
+
+        // 1. Cranelift JIT execution + zero-leak Perceus check
+        taut_rt::perceus::reset_stats();
+        let jit = crate::JitProgram::compile_with_hir(
+            &prog,
+            Some(&rep.mir.infallible_casts),
+            rep.verified_hir(),
+        )
+        .expect("JIT compile wave5 parity test");
+        let jit_res = jit.call_0("main").expect("JIT run wave5 parity test");
+        assert_eq!(jit_res, 169, "JIT wave5 parity mismatch");
+        let st = taut_rt::perceus::snapshot_stats();
+        assert_eq!(
+            st.live_objects, 0,
+            "JIT wave5 parity leaked objects: {:?}",
+            st
+        );
+
+        // 2. LLVM AOT native execution + zero-leak check
+        let bin = tmp_dir.join("wave5_parity_bin");
+        let mut opts = taut_llvm::llvm_aot::BuildOptions::default();
+        opts.apply_verified_mir(&rep.mir);
+        let (_art, out) = taut_llvm::llvm_aot::compile_and_run_for_test(&prog, &bin, &opts)
+            .expect("LLVM AOT compile & run wave5 parity test");
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            out.status.success() && stdout.contains("main() => 169") && stdout.contains("live_objects=0"),
+            "LLVM AOT wave5 parity failed: status={:?}\nstdout={}\nstderr={}",
+            out.status,
+            stdout,
+            stderr
+        );
+
+        // 3. Negative test: `@mem.no_cow` MUST trap at runtime on CoW clone with `[taut:no_cow]`!
+        let trap_src = r#"
+import std.mem
+
+@mem.no_cow
+pub fn trigger_cow(inout xs List[Int]) Int {
+    xs.push(4)
+    len(xs)
+}
+
+pub fn main() Int {
+    var xs = List.filled(3, 1)
+    let copy = xs
+    let n = trigger_cow(xs)
+    n + len(copy)
+}
+"#;
+        let trap_entry = tmp_dir.join("trap.taut");
+        std::fs::write(&trap_entry, trap_src).expect("write no_cow trap test");
+        let trap_prog = taut_pkg::load_program_with_imports(&trap_entry).expect("load trap test");
+        let trap_rep = taut_verify::check_program(&trap_prog);
+        assert!(trap_rep.ok, "trap test verify failed: {:?}", trap_rep.diagnostics);
+        let trap_bin = tmp_dir.join("wave5_no_cow_trap_bin");
+        let mut trap_opts = taut_llvm::llvm_aot::BuildOptions::default();
+        trap_opts.apply_verified_mir(&trap_rep.mir);
+        let (_tart, tout) = taut_llvm::llvm_aot::compile_and_run_for_test(&trap_prog, &trap_bin, &trap_opts)
+            .expect("compile & run no_cow trap binary");
+        let tstderr = String::from_utf8_lossy(&tout.stderr);
+        assert!(
+            !tout.status.success() && tstderr.contains("[taut:no_cow]") && tstderr.contains("trigger_cow"),
+            "expected @mem.no_cow to trap with [taut:no_cow] trigger_cow, got status={:?}\nstdout={}\nstderr={}",
+            tout.status,
+            String::from_utf8_lossy(&tout.stdout),
+            tstderr
+        );
+
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+    }
+
+    #[test]
+    fn wave5_std_sync_and_std_mem_tests_pass_in_jit_and_llvm_aot() {
+        let _guard = crate::jit::tests::PERCEUS_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let root = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .parent()
+            .unwrap()
+            .parent()
+            .unwrap();
+        for (label, rel_test, test_fn) in [
+            ("std_sync_frozen", "std/sync/sync_test.taut", "frozen_immortal_multithreaded_reads_and_cow_isolation"),
+            ("std_mem_arena", "std/mem/mem_test.taut", "test_scratch_arena_alloc_grow_reset_and_typed_io"),
+            ("std_mem_swap", "std/mem/mem_test.taut", "test_mem_take_and_swap"),
+            ("std_mem_cow", "std/mem/mem_test.taut", "test_cow_count_and_immortal_count"),
+            ("std_mem_drop150k", "std/mem/mem_test.taut", "test_deep_recursive_list_iterative_drop_150k"),
+        ] {
+            let pkg = taut_pkg::load_package(
+                &root.join(rel_test),
+                taut_pkg::LoadMode::Test,
+            )
+            .unwrap_or_else(|e| panic!("load {}: {}", label, e));
+            let rep = taut_verify::check_program(&pkg);
+            assert!(rep.ok, "verify {} failed: {:?}", label, rep.diagnostics);
+
+            taut_rt::perceus::reset_stats();
+            let jit = crate::JitProgram::compile_with_hir(
+                &pkg,
+                Some(&rep.mir.infallible_casts),
+                rep.verified_hir(),
+            )
+            .unwrap_or_else(|e| panic!("JIT compile {}: {}", label, e));
+            jit.call_0(test_fn)
+                .unwrap_or_else(|e| panic!("JIT run {}::{}: {}", label, test_fn, e));
+            let st = taut_rt::perceus::snapshot_stats();
+            assert_eq!(st.live_objects, 0, "JIT {}::{} leaked: {:?}", label, test_fn, st);
+        }
+    }
 }

@@ -1607,6 +1607,58 @@ impl<'a> LlvmFnGen<'a> {
                         self.flush_temps(&temps);
                         return Ok(hint);
                     }
+                    if fname == "rc_freeze_immortal" && args.len() == 1 {
+                        let arg_ty = self.infer_expr_type(&args[0].value);
+                        let arg_is_rc = self.type_is_rc(&arg_ty)
+                            || self.expr_produces_rc(&args[0].value)
+                            || (arg_ty.display_name() == "Any"
+                                && expected_ty.is_some_and(|t| self.type_is_rc(t)));
+                        let mut temps = Vec::new();
+                        let av = self.lower_expr_borrowed_expected(
+                            &args[0].value,
+                            expected_ty,
+                            &mut temps,
+                        )?;
+                        if self.terminated {
+                            return Ok("0".into());
+                        }
+                        let res = if arg_is_rc {
+                            let r = self.fresh_tmp();
+                            self.code.push_str(&format!(
+                                "  {} = call i64 @taut_rc_freeze_immortal(i64 {})\n",
+                                r, av
+                            ));
+                            r
+                        } else {
+                            av
+                        };
+                        self.flush_temps(&temps);
+                        return Ok(res);
+                    }
+                    if fname == "rc_is_immortal" && args.len() == 1 {
+                        let arg_ty = self.infer_expr_type(&args[0].value);
+                        let arg_is_rc =
+                            self.type_is_rc(&arg_ty) || self.expr_produces_rc(&args[0].value);
+                        let mut temps = Vec::new();
+                        let av = self.lower_expr_borrowed(&args[0].value, &mut temps)?;
+                        if self.terminated {
+                            return Ok("0".into());
+                        }
+                        let res = if arg_is_rc {
+                            let raw = self.fresh_tmp();
+                            let b = self.fresh_tmp();
+                            let r = self.fresh_tmp();
+                            self.code.push_str(&format!(
+                                "  {} = call i64 @taut_rc_is_immortal(i64 {})\n  {} = icmp ne i64 {}, 0\n  {} = zext i1 {} to i64\n",
+                                raw, av, b, raw, r, b
+                            ));
+                            r
+                        } else {
+                            "0".to_string()
+                        };
+                        self.flush_temps(&temps);
+                        return Ok(res);
+                    }
                     if let Some(&csym) = self.syscall_map.get(fname) {
                         let tscope = self.temp_rc_scopes.len();
                         self.temp_rc_scopes.push(Vec::new());

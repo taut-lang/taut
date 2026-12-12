@@ -55,7 +55,7 @@ use crate::mir::{
     MirFnSummary, VerifiedMir, access_paths_overlap, analyze_function_escapes,
     compute_stack_promotable_vars, extract_access_path, is_linear_ty_name, prove_binop_no_overflow,
     type_expr_to_linear_name, unwrap_try_linear_ty, verify_arena_function,
-    verify_checkfree_function, verify_fip_function, verify_linear_tokens,
+    verify_checkfree_function, verify_fip_function, verify_linear_tokens, verify_no_cow_contract,
 };
 use crate::smt::{SmtOutcome, SmtQuery};
 use crate::sync_solver::{DistributedAppManifest, solve_distributed_manifest};
@@ -699,6 +699,7 @@ pub fn check_program_with_config(program: &Program, cfg: CheckConfig) -> CheckRe
         stack_promotable_vars: ctx.stack_promotable_vars,
         fip_verified_fns: ctx.fip_verified_fns,
         arena_verified_fns: ctx.arena_verified_fns,
+        no_cow_fns: ctx.no_cow_fns,
         checkfree_verified_fns: ctx.checkfree_verified_fns,
         gpu_graphs: ctx.gpu_graphs,
         kernel_dispatch_contracts: ctx.kernel_dispatch_contracts,
@@ -839,6 +840,8 @@ pub(crate) struct ItemCheckDelta {
     pub file_id_paths: BTreeMap<u32, String>,
     pub fip_verified_fns: BTreeSet<String>,
     pub arena_verified_fns: BTreeSet<String>,
+    #[serde(default)]
+    pub no_cow_fns: BTreeSet<String>,
     pub checkfree_verified_fns: BTreeSet<String>,
     pub proved_safe_indices: ProofSet,
     pub proved_no_overflow: ProofSet,
@@ -879,6 +882,7 @@ impl ItemCheckDelta {
     pub(crate) fn extend_from(&mut self, d: ItemCheckDelta) {
         self.fip_verified_fns.extend(d.fip_verified_fns);
         self.arena_verified_fns.extend(d.arena_verified_fns);
+        self.no_cow_fns.extend(d.no_cow_fns);
         self.checkfree_verified_fns.extend(d.checkfree_verified_fns);
         self.proved_safe_indices.extend_from(d.proved_safe_indices);
         self.proved_no_overflow.extend_from(d.proved_no_overflow);
@@ -948,6 +952,7 @@ struct CheckerCtx {
     fip_fns: Arc<BTreeSet<String>>,
     fip_verified_fns: BTreeSet<String>,
     arena_verified_fns: BTreeSet<String>,
+    no_cow_fns: BTreeSet<String>,
     checkfree_verified_fns: BTreeSet<String>,
     linear_records: Arc<BTreeSet<String>>,
     /// Per-variant linear payload types for enums carrying linear records/values:
@@ -969,6 +974,9 @@ struct CheckerCtx {
     cur_ghost_local_vars: BTreeSet<String>,
     /// Active auto-`mutate` target (`inout self` on an invariant-bearing record inside `impl T`).
     cur_auto_mutate_self: Option<(RecordDecl, Vec<(Expr, BTreeMap<String, String>)>)>,
+    /// Deferred parent-record `where` checks for OOP sequence/Bytes mutations (`apply_oop_seq_mut`).
+    cur_defer_field_inv_check: bool,
+    pending_inout_field_inv_checks: Vec<(Expr, String)>,
     /// Inferred precise `modifies` frame summaries: `fn_key -> (param_name -> ParamModifies)`.
     /// Computed conservatively (over-approximated) so unmodified fields of `inout` records
     /// automatically preserve L0 and SMT frame equalities across calls with zero annotations.
@@ -1713,7 +1721,7 @@ impl CheckerCtx {
                 } else if attr.name.starts_with("gpu.") {
                     "add `import std.nn.gpu` (or `import std.gpu.attr as gpu`) to bring `@gpu.*` into scope".to_string()
                 } else if attr.name.starts_with("mem.") {
-                    "add `import std.mem` to bring `@mem.no_heap` / `@mem.arena` / `@mem.fip` into scope".to_string()
+                    "add `import std.mem` to bring `@mem.no_heap` / `@mem.arena` / `@mem.fip` / `@mem.no_cow` into scope".to_string()
                 } else if attr.name.starts_with("ffi.") {
                     "add `import std.ffi` to bring `@ffi.*` into scope".to_string()
                 } else if attr.name.starts_with("verify.") {

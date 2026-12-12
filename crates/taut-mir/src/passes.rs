@@ -188,6 +188,14 @@ pub fn run_dce_pass(mf: &mut MirFunction) {
                 _ => {}
             }
         }
+        // Keep ancestor values referenced by live `inout_move_out_loads` entries alive.
+        for (dst, ancs) in &mf.inout_move_out_loads {
+            if used.contains(dst) {
+                for a in ancs {
+                    used.insert(*a);
+                }
+            }
+        }
         let mut pass_removed = 0usize;
         for bb in &mut mf.blocks {
             let before = bb.insts.len();
@@ -210,6 +218,18 @@ pub fn run_dce_pass(mf: &mut MirFunction) {
         if pass_removed == 0 {
             break;
         }
+    }
+    if !mf.inout_move_out_loads.is_empty() {
+        let mut live_defs: BTreeSet<MirVal> = BTreeSet::new();
+        for bb in &mf.blocks {
+            for inst in &bb.insts {
+                if let Some((d, _)) = crate::verify::inst_def(inst) {
+                    live_defs.insert(d);
+                }
+            }
+        }
+        mf.inout_move_out_loads
+            .retain(|dst, _| live_defs.contains(dst));
     }
     mf.dce_removed = removed;
 }
@@ -296,6 +316,7 @@ pub fn format_mir(mir: &MirProgram) -> String {
         if f.is_arena { tags.push("@mem.arena"); }
         if f.is_fip { tags.push("@mem.fip"); }
         if f.is_no_heap_alloc { tags.push("@mem.no_heap"); }
+        if f.is_no_cow { tags.push("@mem.no_cow"); }
         if f.is_checkfree { tags.push("@verify.checkfree"); }
         let tag_str = if tags.is_empty() { String::new() } else { format!(" [{}]", tags.join(", ")) };
         let ps: Vec<String> = f.params.iter().map(|(n, t)| format!("{}: {}", n, t)).collect();
@@ -529,11 +550,13 @@ pub fn let_early_ret() Int {
             param_types: vec![MirType::Bool],
             inout_params: Vec::new(),
             call_inout_writebacks: BTreeMap::new(),
+            inout_move_out_loads: BTreeMap::new(),
             ret_ty: "Int".into(),
             ret_mir_ty: MirType::Int,
             is_arena: false,
             is_fip: false,
             is_no_heap_alloc: false,
+            is_no_cow: false,
             is_checkfree: false,
             blocks: vec![
                 BasicBlock {
@@ -608,11 +631,13 @@ pub fn let_early_ret() Int {
             param_types: vec![MirType::Bool],
             inout_params: Vec::new(),
             call_inout_writebacks: BTreeMap::new(),
+            inout_move_out_loads: BTreeMap::new(),
             ret_ty: "Int".into(),
             ret_mir_ty: MirType::Int,
             is_arena: false,
             is_fip: false,
             is_no_heap_alloc: false,
+            is_no_cow: false,
             is_checkfree: false,
             blocks: vec![
                 BasicBlock {
@@ -1259,5 +1284,133 @@ pub fn oob_ptr_deref() Int {
             "out-of-bounds redzone pointer read must be caught cleanly by MIR eval, got {:?}",
             oob
         );
+    }
+
+    #[test]
+    fn wave5_nested_inout_projection_move_out_loads_and_no_cow_mir_eval() {
+        let src = r#"
+import std.mem
+
+pub record Mem {
+    data Bytes
+}
+
+pub record Inst {
+    memories List[Mem]
+}
+
+pub record Pair {
+    left  Int
+    right Int
+}
+
+pub record VecPair {
+    left  List[Int]
+    right List[Int]
+}
+
+pub fn swap_int(inout a Int, inout b Int) {
+    let t = a
+    a = b
+    b = t
+}
+
+pub fn swap_list(inout a List[Int], inout b List[Int]) {
+    let t = a
+    a = b
+    b = t
+}
+
+pub fn bump_byte0(inout b Bytes) {
+    b.write_u32_le(0, 0x01020304)
+}
+
+impl Pair {
+    pub fn add_into(self, inout dst Int) {
+        dst = dst + self.left + self.right
+    }
+}
+
+@mem.no_cow
+pub fn write_nested_mem() Int {
+    var b = Bytes.filled(16, 0)
+    var inst = Inst { memories = [Mem { data = b }] }
+    inst.memories[0].data.write_u32_le(0, 0x11223344)
+    let first = inst.memories[0].data.read_u32_le(0)
+    bump_byte0(inst.memories[0].data)
+    let second = inst.memories[0].data.read_u32_le(0)
+    first + second
+}
+
+pub fn swap_shared_and_extra_inout() Int {
+    var vp = VecPair { left = [10, 20], right = [30] }
+    let copy = vp
+    swap_list(vp.left, vp.right)
+
+    var p = Pair { left = 3, right = 4 }
+    swap_int(p.left, p.right)
+
+    var acc = 100
+    p.add_into(acc)
+
+    // vp.left == [30], vp.right == [10, 20], copy untouched ([10, 20], [30])
+    // p.left == 4, p.right == 3, acc == 107
+    vp.left[0] * 10000 + copy.left[0] * 1000 + p.left * 100 + p.right * 10 + acc
+}
+
+pub fn freeze_roundtrip() Int {
+    let p = Pair { left = 41, right = 1 }
+    let fp = rc_freeze_immortal(p)
+    let ok = if rc_is_immortal(fp) { 1 } else { 0 }
+    fp.left + fp.right + ok
+}
+"#;
+        let prog = taut_syntax::parse(src).unwrap();
+        let mir = lower_program_to_ssa_mir(&prog, &MirProofHints::default());
+        verify_mir_program(&mir).expect("Wave 5 MIR must pass static verifier");
+        let txt = format_mir(&mir);
+
+        let f_mem = mir
+            .functions
+            .iter()
+            .find(|f| f.name == "write_nested_mem")
+            .unwrap();
+        assert!(
+            !has_unsupported_inst(f_mem),
+            "write_nested_mem must have zero MirInst::Unsupported:\n{}",
+            txt
+        );
+        assert!(
+            f_mem.is_no_cow,
+            "write_nested_mem must propagate @mem.no_cow -> MirFunction.is_no_cow"
+        );
+        assert!(
+            txt.contains("@mem.no_cow"),
+            "format_mir must surface @mem.no_cow tag:\n{}",
+            txt
+        );
+        // Both `inst.memories[0].data.write_u32_le(...)` and `bump_byte0(inst.memories[0].data)`
+        // must annotate their leaf `FieldLoad` with 2 ancestors (`[inst, memories]`).
+        let two_anc_count = f_mem
+            .inout_move_out_loads
+            .values()
+            .filter(|ancs| ancs.len() == 2)
+            .count();
+        assert!(
+            two_anc_count >= 2,
+            "expected >= 2 leaf inout_move_out_loads entries with 2 ancestors ([inst, memories]), got {:?}\nMIR:\n{}",
+            f_mem.inout_move_out_loads,
+            txt
+        );
+
+        let res_mem = eval_mir_fn(&mir, "write_nested_mem", &[]).expect("eval write_nested_mem");
+        assert_eq!(res_mem, MirValue::Int(0x11223344 + 0x01020304));
+
+        let res_swap = eval_mir_fn(&mir, "swap_shared_and_extra_inout", &[])
+            .expect("eval swap_shared_and_extra_inout");
+        assert_eq!(res_swap, MirValue::Int(30 * 10000 + 10 * 1000 + 4 * 100 + 3 * 10 + 107));
+
+        let res_freeze = eval_mir_fn(&mir, "freeze_roundtrip", &[]).expect("eval freeze_roundtrip");
+        assert_eq!(res_freeze, MirValue::Int(43));
     }
 }

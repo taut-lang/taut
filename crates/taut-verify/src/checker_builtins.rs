@@ -117,6 +117,9 @@ pub fn std_intrinsic_replacement_hint(name: &str) -> &'static str {
         "weak_new" | "weak_upgrade" | "weak_is_alive" => {
             "use `Weak.new(v)` and `w.upgrade()` / `w.is_alive()` instead"
         }
+        "rc_freeze_immortal" | "rc_is_immortal" => {
+            "import `std.sync` and use `sync.Frozen.new(v)` instead"
+        }
         s if s.starts_with("bytes_") => "use `Bytes` methods (`b.read_u32_le(off)`, `b.write_u32_le(off, v)`, `b.push_u32_le(v)`, etc.) instead",
         s if s.starts_with("buf_") => "import `std.text.builder` and use `builder.TextBuilder.new()` instead",
         s if s.starts_with("sys_fs_") || s == "sys_read_file" || s == "sys_write_file" || s == "sys_file_ok" => {

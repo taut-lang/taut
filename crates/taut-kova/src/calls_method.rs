@@ -72,6 +72,55 @@ pub(crate) fn emit_method_call(ctx: &mut CallEmitCtx<'_>, inst: &MirInst) -> Res
                         // clone the parent record FIRST (also `rc_inc`ing its COW List/Bytes
                         // fields so `push`/`pop`/`bytes_set` triggers Perceus CoW cleanly!).
                         let mut cloned_field_parent: Option<String> = None;
+                        if let Some(slot_name) = inout_slot
+                            && slot_name.starts_with("__mir_rmw_")
+                            && (matches!(
+                                method.as_str(),
+                                "push"
+                                    | "pop"
+                                    | "clear"
+                                    | "bytes_set"
+                                    | "append"
+                                    | "append_range"
+                                    | "extend"
+                                    | "push_text"
+                                    | "copy_range"
+                                    | "push_u16_le"
+                                    | "push_u32_le"
+                                    | "push_u64_le"
+                                    | "push_u16_be"
+                                    | "push_u32_be"
+                                    | "push_u64_be"
+                                    | "write_u16_le"
+                                    | "write_u32_le"
+                                    | "write_u64_le"
+                                    | "write_u16_be"
+                                    | "write_u32_be"
+                                    | "write_u64_be"
+                            ) || resolve_method_sig(
+                                sigs,
+                                val_ty_names.get(receiver).map(String::as_str),
+                                method,
+                            )
+                            .is_some_and(|ms| ms.inout_indices.contains(&0)))
+                        {
+                            let r_tn = local_ty_names
+                                .get(slot_name)
+                                .or_else(|| val_ty_names.get(receiver))
+                                .map(String::as_str);
+                            super::record_cow::emit_rmw_parent_cow_guard(
+                                &mut body_out,
+                                &mut extern_decls,
+                                &mut next_tmp,
+                                slot_name,
+                                &rreg,
+                                r_tn,
+                                mvs_cow,
+                                flat_pod_enabled,
+                                opts.meta.as_ref(),
+                                uses_taut_rt,
+                            );
+                        }
                         if let Some((slot_name, fname)) = inout_field
                             && !unique_local_records.contains(slot_name)
                             && let Some((sreg, _)) = slot_regs.get(slot_name)
@@ -109,7 +158,27 @@ pub(crate) fn emit_method_call(ctx: &mut CallEmitCtx<'_>, inst: &MirInst) -> Res
                                 .is_some_and(|ln| unique_local_records.contains(ln))
                             && (matches!(
                                 method.as_str(),
-                                "push" | "pop" | "clear" | "bytes_set" | "append" | "append_range"
+                                "push"
+                                    | "pop"
+                                    | "clear"
+                                    | "bytes_set"
+                                    | "append"
+                                    | "append_range"
+                                    | "extend"
+                                    | "push_text"
+                                    | "copy_range"
+                                    | "push_u16_le"
+                                    | "push_u32_le"
+                                    | "push_u64_le"
+                                    | "push_u16_be"
+                                    | "push_u32_be"
+                                    | "push_u64_be"
+                                    | "write_u16_le"
+                                    | "write_u32_le"
+                                    | "write_u64_le"
+                                    | "write_u16_be"
+                                    | "write_u32_be"
+                                    | "write_u64_be"
                             ) || resolve_method_sig(
                                 sigs,
                                 val_ty_names.get(receiver).map(String::as_str),
@@ -198,7 +267,7 @@ pub(crate) fn emit_method_call(ctx: &mut CallEmitCtx<'_>, inst: &MirInst) -> Res
                                     if is_aliased {
                                         emit_mark_record_shared(
                                             &mut body_out,
-                                            &mut next_tmp,
+                                            &mut extern_decls,
                                             &reg_name(args[0]),
                                             vtn,
                                             layouts,
@@ -772,7 +841,7 @@ pub(crate) fn emit_method_call(ctx: &mut CallEmitCtx<'_>, inst: &MirInst) -> Res
                                     if !borrowed_flat_loads.contains(receiver)
                                         && !inline_pod_fields.contains_key(receiver)
                                     {
-                                        emit_mark_record_shared(&mut body_out, &mut next_tmp, &rco, recv_tn, layouts, unboxed_scalar_records, uses_taut_rt);
+                                        emit_mark_record_shared(&mut body_out, &mut extern_decls, &rco, recv_tn, layouts, unboxed_scalar_records, uses_taut_rt);
                                     }
                                 }
                                 call_args.push(rco);
@@ -805,7 +874,7 @@ pub(crate) fn emit_method_call(ctx: &mut CallEmitCtx<'_>, inst: &MirInst) -> Res
                                     {
                                         emit_mark_record_shared(
                                             &mut body_out,
-                                            &mut next_tmp,
+                                            &mut extern_decls,
                                             &aco,
                                             atn,
                                             layouts,

@@ -14,6 +14,7 @@ use super::types::*;
 use super::validate::{
     emit_cow_rc_inc, emit_drop_exclusive_rec_cows, emit_ensure_unique_record,
     emit_mark_list_records_shared_if_needed, emit_mark_record_shared, emit_mark_record_slot_owned,
+    is_cow_rc_ty,
     emit_mark_record_slot_owned_field, emit_promote_record_slot_to_local,
     record_cow_mask_from_meta,
 };
@@ -102,7 +103,7 @@ pub(crate) fn emit_aggregate_inst(
                     {
                         emit_mark_record_shared(
                             ctx.body_out,
-                            &mut |p| (ctx.next_tmp)(p),
+                            ctx.extern_decls,
                             &reg_name(*ev),
                             etn,
                             ctx.layouts,
@@ -254,7 +255,7 @@ pub(crate) fn emit_aggregate_inst(
                             if is_aliased {
                                 emit_mark_record_shared(
                                     ctx.body_out,
-                                    &mut |p| (ctx.next_tmp)(p),
+                                    ctx.extern_decls,
                                     &reg_name(*fv),
                                     ftn,
                                     ctx.layouts,
@@ -345,6 +346,113 @@ pub(crate) fn emit_aggregate_inst(
                             dty,
                             pk,
                         );
+                    } else if ctx.uses_taut_rt
+                        && dty == KirScalar::Ptr
+                        && let Some(ancs) = ctx.mvs_cow.kova_move_out_loads.get(dst)
+                    {
+                        let off = (ctx.next_tmp)("foff");
+                        let ptr = (ctx.next_tmp)("fptr");
+                        let _ = writeln!(ctx.body_out, "    {} = const.i64 {}", off, slot * 8);
+                        let _ = writeln!(
+                            ctx.body_out,
+                            "    {} = ptr_add.ptr<as0> {}, {}",
+                            ptr, treg, off
+                        );
+                        let _ = writeln!(
+                            ctx.body_out,
+                            "    {} = load.ptr<as0> {}, align 8",
+                            reg_name(*dst),
+                            ptr
+                        );
+                        let field_tn = ctx
+                            .layouts
+                            .field_type_name(rec_tn, field)
+                            .or_else(|| ctx.val_ty_names.get(dst).cloned());
+                        let is_cow = is_cow_rc_ty(
+                            field_tn.as_deref(),
+                            ctx.flat_pod_enabled,
+                            ctx.opts.meta.as_ref(),
+                        );
+                        let is_rec = !is_cow
+                            && ctx
+                                .layouts
+                                .is_known_heap_record(field_tn.as_deref(), ctx.unboxed_scalar_records);
+                        let mut chain: Vec<MirVal> = ancs.clone();
+                        chain.push(*target);
+                        if is_rec {
+                            chain.push(*dst);
+                        }
+                        let all_u = super::record_cow::emit_ancestors_unique_i1(
+                            ctx.body_out,
+                            ctx.extern_decls,
+                            &mut |p| (ctx.next_tmp)(p),
+                            &chain,
+                            ctx.val_ty_names,
+                            ctx.layouts,
+                            ctx.unboxed_scalar_records,
+                        );
+                        let sid = *ctx.split_counter;
+                        *ctx.split_counter += 1;
+                        let u_lbl = format!("mo_uniq_{}_{}", ctx.bb.id.0, sid);
+                        let s_lbl = format!("mo_sh_{}_{}", ctx.bb.id.0, sid);
+                        let d_lbl = format!("mo_done_{}_{}", ctx.bb.id.0, sid);
+                        let _ = writeln!(
+                            ctx.body_out,
+                            "    br {}, {}(), {}()",
+                            all_u, u_lbl, s_lbl
+                        );
+                        let _ = writeln!(ctx.body_out, "{}():", u_lbl);
+                        let moz = (ctx.next_tmp)("moz");
+                        let _ = writeln!(ctx.body_out, "    {} = const.i64 0", moz);
+                        let _ = writeln!(ctx.body_out, "    store {}, {}, align 8", ptr, moz);
+                        if is_rec {
+                            ctx.extern_decls.insert(
+                                "kova_taut_promote_rec_to_local".to_string(),
+                                "extern fn @kova_taut_promote_rec_to_local(ptr<as0>) -> () cc(c)"
+                                    .to_string(),
+                            );
+                            let _ = writeln!(
+                                ctx.body_out,
+                                "    call.void @kova_taut_promote_rec_to_local({})",
+                                reg_name(*dst)
+                            );
+                        }
+                        let _ = writeln!(ctx.body_out, "    jmp {}()", d_lbl);
+                        let _ = writeln!(ctx.body_out, "{}():", s_lbl);
+                        if !ancs.is_empty() {
+                            ctx.extern_decls.insert(
+                                "kova_taut_mark_rec_shared_if_slot_owned".to_string(),
+                                "extern fn @kova_taut_mark_rec_shared_if_slot_owned(ptr<as0>) -> () cc(c)"
+                                    .to_string(),
+                            );
+                            let _ = writeln!(
+                                ctx.body_out,
+                                "    call.void @kova_taut_mark_rec_shared_if_slot_owned({})",
+                                treg
+                            );
+                        }
+                        if is_cow {
+                            emit_cow_rc_inc(
+                                ctx.body_out,
+                                ctx.extern_decls,
+                                &reg_name(*dst),
+                                field_tn.as_deref(),
+                                ctx.flat_pod_enabled,
+                                ctx.opts.meta.as_ref(),
+                            );
+                        } else if is_rec {
+                            emit_mark_record_shared(
+                                ctx.body_out,
+                                ctx.extern_decls,
+                                &reg_name(*dst),
+                                field_tn.as_deref(),
+                                ctx.layouts,
+                                ctx.unboxed_scalar_records,
+                                ctx.uses_taut_rt,
+                            );
+                        }
+                        let _ = writeln!(ctx.body_out, "    jmp {}()", d_lbl);
+                        let _ = writeln!(ctx.body_out, "{}():", d_lbl);
                     } else {
                         let is_inv_field = ctx
                             .val_local_origin
@@ -477,7 +585,7 @@ pub(crate) fn emit_aggregate_inst(
                         if is_aliased || is_rmw {
                             emit_mark_record_shared(
                                 ctx.body_out,
-                                &mut |p| (ctx.next_tmp)(p),
+                                ctx.extern_decls,
                                 &reg_name(*val),
                                 vtn,
                                 ctx.layouts,
@@ -656,7 +764,7 @@ pub(crate) fn emit_aggregate_inst(
                             if is_aliased {
                                 emit_mark_record_shared(
                                     ctx.body_out,
-                                    &mut |p| (ctx.next_tmp)(p),
+                                    ctx.extern_decls,
                                     &reg_name(*ev),
                                     etn,
                                     ctx.layouts,

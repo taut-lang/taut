@@ -694,6 +694,91 @@ void kova_taut_rc_inc_and_share_list_if_rec_shared(void* rec, void* list_obj) {
     }
 }
 
+void kova_taut_rc_inc_if_any_rec_shared(int64_t any_shared, void* cow_val, int64_t is_lrec) {
+    if (!any_shared || !cow_val) return;
+    taut_rc_inc((int64_t)(uintptr_t)cow_val);
+    if (is_lrec) kova_taut_mark_list_records_shared(cow_val);
+}
+
+int64_t kova_taut_rc_is_unique(void* obj_ptr) {
+    if (!obj_ptr) return 0;
+    TautObj* o = (TautObj*)obj_ptr;
+    return (o->rc > 0 && ((uint32_t)o->rc) == 1u) ? 1 : 0;
+}
+
+void* kova_taut_take_list_slot(void* list_ptr, int64_t idx, int64_t anc_uniq, int64_t elem_is_cow, int64_t elem_is_rec) {
+    if (!list_ptr) return NULL;
+    TautObj* o = (TautObj*)list_ptr;
+    if (idx < 0 || idx >= o->len) {
+        fprintf(stderr, "KOVA TAKE LIST SLOT OUT OF BOUNDS: %lld (len=%lld)\n", (long long)idx, (long long)o->len);
+        exit(1);
+    }
+    void* val = (void*)(uintptr_t)o->fields[idx];
+    int rec_take_ok = (!elem_is_rec || elem_is_cow || !val || ((int64_t*)val)[-1] == 3);
+    if (anc_uniq != 0 && o->rc > 0 && ((uint32_t)o->rc) == 1u && rec_take_ok) {
+        o->fields[idx] = 0;
+        if (elem_is_rec && !elem_is_cow && val) {
+            int64_t* eh = &((int64_t*)val)[-1];
+            if (*eh == 3) *eh = 1;
+        }
+        return val;
+    }
+    if (val) {
+        if (elem_is_cow) {
+            taut_rc_inc((int64_t)(uintptr_t)val);
+            if (elem_is_rec) kova_taut_mark_list_records_shared(val);
+        } else if (elem_is_rec) {
+            int64_t* eh = &((int64_t*)val)[-1];
+            if (*eh != 0 && *eh != 2 && *eh != -4LL) *eh = 2;
+        }
+    }
+    return val;
+}
+
+void* kova_taut_rc_freeze_immortal(void* p) {
+    if (!p) return NULL;
+    return (void*)(uintptr_t)taut_rc_freeze_immortal((int64_t)(uintptr_t)p);
+}
+
+int64_t kova_taut_rc_is_immortal(void* p) {
+    if (!p) return 0;
+    return taut_rc_is_immortal((int64_t)(uintptr_t)p);
+}
+
+int64_t kova_taut_rec_is_immortal(void* p) {
+    if (!p) return 0;
+    return (((int64_t*)p)[-1] == -4LL) ? 1 : 0;
+}
+
+void kova_taut_no_cow_enter(const void* fn_name_cstr) {
+    taut_no_cow_enter((int64_t)(uintptr_t)fn_name_cstr);
+}
+
+void kova_taut_no_cow_exit(void) {
+    taut_no_cow_exit();
+}
+
+int64_t kova_taut_arena_enter(void) {
+    return taut_arena_enter();
+}
+
+void kova_taut_arena_exit(int64_t mark) {
+    taut_arena_exit(mark);
+}
+
+void kova_taut_mark_rec_shared(void* p) {
+    if (!p) return;
+    int64_t* hdr = &((int64_t*)p)[-1];
+    int64_t h = *hdr;
+    if (h != 2 && h != -4LL && h != 0) *hdr = 2;
+}
+
+void kova_taut_mark_rec_shared_if_slot_owned(void* p) {
+    if (!p) return;
+    int64_t* hdr = &((int64_t*)p)[-1];
+    if (*hdr == 3) *hdr = 2;
+}
+
 void* kova_taut_list_pop_rec(void** list_slot) {
     if (!list_slot || !*list_slot) return NULL;
     TautObj* o = (TautObj*)(*list_slot);
@@ -713,8 +798,9 @@ void* kova_taut_list_pop_rec(void** list_slot) {
         }
         return elem;
     }
-    if (elem && ((int64_t*)elem)[-1] != 0) {
-        ((int64_t*)elem)[-1] = 2;
+    if (elem) {
+        int64_t h = ((int64_t*)elem)[-1];
+        if (h != 0 && h != 2 && h != -4LL) ((int64_t*)elem)[-1] = 2;
     }
     *list_slot = (void*)(uintptr_t)taut_list_pop_shrink((int64_t)(uintptr_t)o);
     return elem;
@@ -732,8 +818,9 @@ void* kova_taut_list_pop_rec_discard(void** list_slot) {
          * child drop / sole tracked-borrow handoff (`(1<<3)|2 -> 1`) without poisoning! */
         return elem;
     }
-    if (elem && ((int64_t*)elem)[-1] != 0) {
-        ((int64_t*)elem)[-1] = 2;
+    if (elem) {
+        int64_t h = ((int64_t*)elem)[-1];
+        if (h != 0 && h != 2 && h != -4LL) ((int64_t*)elem)[-1] = 2;
     }
     *list_slot = (void*)(uintptr_t)taut_list_pop_shrink((int64_t)(uintptr_t)o);
     return elem;
@@ -774,7 +861,7 @@ void kova_taut_borrow_slot_rec(void* p) {
         *hdr = (1LL << 3) | 2LL; // SLOT_OWNED + 1 tracked local borrow (even => shared on CoW check)
     } else if ((h & 7LL) == 2LL && (h >> 3) > 0 && (h >> 3) < 0x10000000LL) {
         *hdr = (((h >> 3) + 1LL) << 3) | 2LL;
-    } else if (h != 0) {
+    } else if (h != 0 && h != 2 && h != -4LL) {
         *hdr = 2;
     }
 }
@@ -800,14 +887,19 @@ void kova_taut_mark_list_records_shared(void* p) {
     void** data = (void**)((char*)p + 40);
     for (int64_t i = 0; i < len; i++) {
         void* elem = data[i];
-        if (elem && ((int64_t*)elem)[-1] != 0) ((int64_t*)elem)[-1] = 2;
+        if (elem) {
+            int64_t h = ((int64_t*)elem)[-1];
+            if (h != 0 && h != 2 && h != -4LL) ((int64_t*)elem)[-1] = 2;
+        }
     }
 }
 
 void kova_taut_mark_rec_slot_owned(void* p) {
     if (!p) return;
     int64_t* hdr = &((int64_t*)p)[-1];
-    *hdr = (*hdr == 1) ? 3 : 2;
+    int64_t h = *hdr;
+    if (h == -4LL || h == 2) return;
+    *hdr = (h == 1) ? 3 : 2;
 }
 
 void kova_taut_mark_rec_slot_owned_rmw(void* p) {
@@ -819,11 +911,14 @@ void kova_taut_mark_rec_slot_owned_rmw(void* p) {
 void kova_taut_mark_rec_slot_owned_field(void* orig_parent, void* new_parent, void* old_slot_val, void* new_val) {
     if (!new_val) return;
     int64_t* hdr = &((int64_t*)new_val)[-1];
+    int64_t h = *hdr;
+    if (h == -4LL) return;
     if (orig_parent == new_parent && old_slot_val == new_val) {
-        if (*hdr == 1) *hdr = 3;
+        if (h == 1) *hdr = 3;
         return;
     }
-    *hdr = (*hdr == 1) ? 3 : 2;
+    if (h == 2) return;
+    *hdr = (h == 1) ? 3 : 2;
 }
 
 void kova_taut_mark_rec_shared_if_container_shared(void* parent_rec, void* list_obj, void* elem) {
@@ -831,7 +926,8 @@ void kova_taut_mark_rec_shared_if_container_shared(void* parent_rec, void* list_
     int parent_shared = parent_rec && ((((int64_t*)parent_rec)[-1] & 1) == 0);
     int list_shared = list_obj && ((((TautObj*)list_obj)->rc & 0xFFFFFFFFULL) > 1ULL);
     if (parent_shared || list_shared) {
-        ((int64_t*)elem)[-1] = 2;
+        int64_t* eh = &((int64_t*)elem)[-1];
+        if (*eh != 0 && *eh != 2 && *eh != -4LL) *eh = 2;
     }
 }
 
