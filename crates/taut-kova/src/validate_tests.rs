@@ -12,9 +12,11 @@ fn test_mir_fn(name: &str, params: Vec<(String, String)>, blocks: Vec<BasicBlock
         param_types,
         inout_params: vec![],
         call_inout_writebacks: BTreeMap::new(),
+        inout_move_out_loads: BTreeMap::new(),
         ret_ty: "Int".to_string(),
         ret_mir_ty: MirType::Int,
         is_arena: false,
+        is_no_cow: false,
         is_fip: false,
         is_no_heap_alloc: false,
         is_checkfree: false,
@@ -648,5 +650,184 @@ fn validator_enforces_nested_field_store_non_poisoning() {
         err2.contains("Nested FieldStore validation failed") && err2.contains("unconditional `@kova_taut_mark_rec_slot_owned`"),
         "unexpected err2: {}",
         err2
+    );
+}
+
+#[test]
+fn validator_enforces_rmw_store_index_shared_parent_cow_guard() {
+    // Models Bug 1 (`oi.memories[idx] = val` in `sync_out`):
+    //   %m1 = FieldLoad %m0.memories  (List[Mem])
+    //   StoreLocal __mir_rmw_0, %m1
+    //   StoreIndex __mir_rmw_0[0] = %m2
+    //   %m3 = LoadLocal __mir_rmw_0
+    //   %m4 = FieldStore %m0.memories = %m3
+    let f = test_mir_fn(
+        "test_rmw_store_index",
+        vec![
+            ("oi".to_string(), "Instance".to_string()),
+            ("elem".to_string(), "Mem".to_string()),
+        ],
+        vec![BasicBlock {
+            id: BlockId(0),
+            label: "entry".to_string(),
+            params: vec![],
+            insts: vec![
+                MirInst::LoadLocal {
+                    dst: MirVal(0),
+                    name: "oi".to_string(),
+                    ty: MirType::Any,
+                    node_id: taut_syntax::NodeId::DUMMY,
+                    is_last_use_move: false,
+                },
+                MirInst::FieldLoad {
+                    dst: MirVal(1),
+                    target: MirVal(0),
+                    field: "memories".to_string(),
+                    ty: MirType::Any,
+                },
+                MirInst::StoreLocal {
+                    name: "__mir_rmw_0".to_string(),
+                    val: MirVal(1),
+                },
+                MirInst::ConstInt {
+                    dst: MirVal(2),
+                    val: 0,
+                },
+                MirInst::LoadLocal {
+                    dst: MirVal(3),
+                    name: "elem".to_string(),
+                    ty: MirType::Any,
+                    node_id: taut_syntax::NodeId::DUMMY,
+                    is_last_use_move: false,
+                },
+                MirInst::StoreIndex {
+                    target: "__mir_rmw_0".to_string(),
+                    index: MirVal(2),
+                    val: MirVal(3),
+                    proved_in_bounds: true,
+                },
+                MirInst::LoadLocal {
+                    dst: MirVal(4),
+                    name: "__mir_rmw_0".to_string(),
+                    ty: MirType::Any,
+                    node_id: taut_syntax::NodeId::DUMMY,
+                    is_last_use_move: false,
+                },
+                MirInst::FieldStore {
+                    dst: MirVal(5),
+                    target: MirVal(0),
+                    field: "memories".to_string(),
+                    val: MirVal(4),
+                },
+            ],
+            term: MirTerminator::Return(Some(MirVal(5))),
+        }],
+    );
+    let emitted_blocks: Vec<&BasicBlock> = f.blocks.iter().collect();
+    let mut val_ty_names = BTreeMap::new();
+    val_ty_names.insert(MirVal(0), "Instance".to_string());
+    val_ty_names.insert(MirVal(1), "List[Mem]".to_string());
+    val_ty_names.insert(MirVal(3), "Mem".to_string());
+    val_ty_names.insert(MirVal(4), "List[Mem]".to_string());
+    val_ty_names.insert(MirVal(5), "Instance".to_string());
+    let mut local_ty_names = BTreeMap::new();
+    local_ty_names.insert("oi".to_string(), "Instance".to_string());
+    local_ty_names.insert("elem".to_string(), "Mem".to_string());
+    local_ty_names.insert("__mir_rmw_0".to_string(), "List[Mem]".to_string());
+    let mut val_local_origin = BTreeMap::new();
+    val_local_origin.insert(MirVal(0), "oi".to_string());
+    val_local_origin.insert(MirVal(3), "elem".to_string());
+    val_local_origin.insert(MirVal(4), "__mir_rmw_0".to_string());
+    let mut val_field_origin = BTreeMap::new();
+    val_field_origin.insert(MirVal(1), (MirVal(0), "memories".to_string()));
+    let sigs = BTreeMap::new();
+    let empty_s = BTreeSet::new();
+    let empty_v = BTreeSet::new();
+    let empty_m = BTreeMap::new();
+    let mvs_cow = compute_mvs_cow_info(
+        &f,
+        &sigs,
+        &val_local_origin,
+        &val_field_origin,
+        &empty_s,
+        &empty_v,
+        &empty_s,
+        &BTreeSet::new(),
+    );
+    let run = |kir: &str| {
+        validate_fn_kir_soundness(
+            kir,
+            &f,
+            &emitted_blocks,
+            &sigs,
+            &val_ty_names,
+            &local_ty_names,
+            &val_local_origin,
+            &empty_v,
+            &mvs_cow,
+            &empty_s,
+            &empty_s,
+            &empty_s,
+            &empty_v,
+            &empty_m,
+            &empty_s,
+            None,
+            true,
+            false,
+        )
+    };
+
+    // Positive 1: guarded with `@kova_taut_rc_inc_and_share_list_if_rec_shared(%m0, %curp)`
+    let good_single = "fn @test_rmw_store_index(ptr<as0>, ptr<as0>) -> (ptr<as0>) cc(c) {\n\
+        entry(ptr<as0> %m0, ptr<as0> %m3):\n\
+            %slot0 = stack_slot.noescape.ptr<as0> 8, align 8\n\
+            %foff = const.i64 8\n\
+            %fptr = ptr_add.ptr<as0> %m0, %foff\n\
+            %m1 = load.ptr<as0> %fptr, align 8\n\
+            store %slot0, %m1, align 8\n\
+            %curp = load.ptr<as0> %slot0, align 8\n\
+            call.void @kova_taut_rc_inc_and_share_list_if_rec_shared(%m0, %curp)\n\
+            %cnw = const.i64 2\n\
+            %m5 = call.ptr<as0> @kova_taut_alloc_words(%cnw)\n\
+            ret %m5\n\
+        }\n";
+    run(good_single).expect("guarded single-parent __mir_rmw_* StoreIndex must pass");
+
+    // Positive 2: multi-ancestor guarded with `@kova_taut_rc_inc_if_any_rec_shared(%flag, %curp, %lr)`
+    let good_multi = "fn @test_rmw_store_index(ptr<as0>, ptr<as0>) -> (ptr<as0>) cc(c) {\n\
+        entry(ptr<as0> %m0, ptr<as0> %m3):\n\
+            %slot0 = stack_slot.noescape.ptr<as0> 8, align 8\n\
+            %foff = const.i64 8\n\
+            %fptr = ptr_add.ptr<as0> %m0, %foff\n\
+            %m1 = load.ptr<as0> %fptr, align 8\n\
+            store %slot0, %m1, align 8\n\
+            %curp = load.ptr<as0> %slot0, align 8\n\
+            %flag = const.i64 1\n\
+            %lr = const.i64 1\n\
+            call.void @kova_taut_rc_inc_if_any_rec_shared(%flag, %curp, %lr)\n\
+            %cnw = const.i64 2\n\
+            %m5 = call.ptr<as0> @kova_taut_alloc_words(%cnw)\n\
+            ret %m5\n\
+        }\n";
+    run(good_multi).expect("guarded multi-ancestor __mir_rmw_* StoreIndex must pass");
+
+    // Negative: unguarded `__mir_rmw_*` StoreIndex (exact Bug 1 pattern!) MUST fail closed!
+    let bad_unguarded = "fn @test_rmw_store_index(ptr<as0>, ptr<as0>) -> (ptr<as0>) cc(c) {\n\
+        entry(ptr<as0> %m0, ptr<as0> %m3):\n\
+            %slot0 = stack_slot.noescape.ptr<as0> 8, align 8\n\
+            %foff = const.i64 8\n\
+            %fptr = ptr_add.ptr<as0> %m0, %foff\n\
+            %m1 = load.ptr<as0> %fptr, align 8\n\
+            store %slot0, %m1, align 8\n\
+            %curp = load.ptr<as0> %slot0, align 8\n\
+            %cnw = const.i64 2\n\
+            %m5 = call.ptr<as0> @kova_taut_alloc_words(%cnw)\n\
+            ret %m5\n\
+        }\n";
+    let err = run(bad_unguarded).expect_err("unguarded __mir_rmw_* StoreIndex MUST fail closed");
+    assert!(
+        err.contains("StoreIndex on `__mir_rmw_*` COW container") && err.contains("missing shared-parent"),
+        "unexpected err: {}",
+        err
     );
 }

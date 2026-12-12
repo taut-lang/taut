@@ -70,7 +70,7 @@ pub fn rt_list_push(ptr Int, val Int) Int {
         }
         ptr_write((fp + OFF_FIELDS + old_len * 8) as MutPtr[Int], val)
         if !is_uniq {
-            taut_rc_stat_cow_abi()
+            taut_cow_record_abi(TAG_LIST, old_len, old_len * 8)
         } else {
             taut_rc_stat_reuse_abi()
             ptr_write((ptr + OFF_MASK) as MutPtr[Int], 0)
@@ -218,7 +218,7 @@ pub fn rt_flat_list_push(ptr Int, elem_bytes Int, val_ptr Int) Int {
             discard memcpy((fdst + old_len * stride) as MutPtr[UInt8], val_ptr as Ptr[UInt8], stride as USize)
         }
         if !is_uniq {
-            taut_rc_stat_cow_abi()
+            taut_cow_record_abi(tag, old_len, old_len * stride)
         } else {
             taut_rc_stat_reuse_abi()
         }
@@ -309,7 +309,7 @@ pub fn rt_flat_pod_list_push(ptr Int, elem_bytes Int, val_ptr Int) Int {
             discard memcpy((fdst + old_len * stride) as MutPtr[UInt8], val_ptr as Ptr[UInt8], stride as USize)
         }
         if !is_uniq {
-            taut_rc_stat_cow_abi()
+            taut_cow_record_abi(TAG_LIST_FLAT_POD, old_len, old_len * stride)
         } else {
             taut_rc_stat_reuse_abi()
         }
@@ -361,7 +361,8 @@ pub fn rt_list_clear(ptr Int) Int {
                 let stride = ptr_read((ptr + OFF_FIELDS) as Ptr[Int])
                 ptr_write((fresh + OFF_FIELDS) as MutPtr[Int], stride)
             }
-            taut_rc_stat_cow_abi()
+            let cur_len = ptr_read((ptr + OFF_LEN) as Ptr[Int])
+            taut_cow_record_abi(tag, cur_len, 0)
             taut_rc_dec(ptr)
             return fresh
         }
@@ -488,7 +489,7 @@ pub fn rt_list_extend(dst Int, src Int) Int {
                 (src + OFF_FIELDS + pad * 8) as Ptr[UInt8],
                 (slen * stride) as USize
             )
-            if !is_uniq { taut_rc_stat_cow_abi() } else { taut_rc_stat_reuse_abi() }
+            if !is_uniq { taut_cow_record_abi(dst_tag, old_len, old_len * stride) } else { taut_rc_stat_reuse_abi() }
             taut_rc_dec(dst)
             return fresh
         }
@@ -549,7 +550,7 @@ pub fn rt_list_extend(dst Int, src Int) Int {
             j += 1
         }
         if !is_uniq {
-            taut_rc_stat_cow_abi()
+            taut_cow_record_abi(TAG_LIST, old_len, old_len * 8)
         } else {
             taut_rc_stat_reuse_abi()
             ptr_write((dst + OFF_MASK) as MutPtr[Int], 0)

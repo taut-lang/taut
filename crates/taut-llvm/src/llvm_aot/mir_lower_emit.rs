@@ -1020,6 +1020,9 @@ impl<'a> MirLlvmLowerer<'a> {
                         ));
                     }
                 }
+                if self.no_cow_active {
+                    code.push_str("  call void @taut_no_cow_exit()\n");
+                }
                 if self.trace_active {
                     code.push_str("  call void @taut_trace_pop()\n");
                 }

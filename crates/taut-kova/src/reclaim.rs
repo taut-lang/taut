@@ -1016,7 +1016,7 @@ pub(crate) fn emit_store_local_record_share_guard(
         );
         let _ = writeln!(body_out, "    call.void @kova_taut_borrow_slot_rec({})", vreg);
     } else {
-        super::validate::emit_mark_record_shared(body_out, next_tmp, vreg, tn_opt, layouts, unboxed_scalar_records, uses_taut_rt);
+        super::validate::emit_mark_record_shared(body_out, extern_decls, vreg, tn_opt, layouts, unboxed_scalar_records, uses_taut_rt);
     }
 }
 

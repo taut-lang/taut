@@ -18,12 +18,20 @@ impl<'a, 'b> FnLower<'a, 'b> {
             }
             match stmt {
                 Stmt::Let {
-                    name, ty, value, ..
+                    name, ty, value, is_mut, ..
                 } => {
                     let effective_ty = ty.clone().unwrap_or_else(|| self.infer_expr_type(value));
                     let produces_rc = self.type_is_rc(&effective_ty) || self.expr_produces_rc(value);
                     let mut v = if produces_rc {
-                        self.lower_expr_owned(value, ty.as_ref().or(Some(&effective_ty)))?
+                        if *is_mut
+                            && (name.starts_with("__io_val_") || name.starts_with("__rmw_val_"))
+                            && let Some(moved) =
+                                self.try_lower_inout_move_out_place(name, value, &blk.stmts)?
+                        {
+                            moved
+                        } else {
+                            self.lower_expr_owned(value, ty.as_ref().or(Some(&effective_ty)))?
+                        }
                     } else {
                         let mut temps = Vec::new();
                         let val = self.lower_expr_borrowed_expected(
@@ -745,6 +753,9 @@ impl<'a, 'b> FnLower<'a, 'b> {
                     }
                     self.emit_cleanup_temp_scopes_from(0);
                     self.emit_cleanup_scopes_from(0, move_skip_var);
+                    if self.no_cow_active {
+                        self.call_rt_0_void(self.rt.no_cow_exit);
+                    }
                     if self.trace_active {
                         self.call_rt_0_void(self.rt.trace_pop);
                     }
@@ -850,6 +861,9 @@ impl<'a, 'b> FnLower<'a, 'b> {
                     // statements never execute and `live_objects == 0` holds on failure.
                     self.emit_cleanup_temp_scopes_from(0);
                     self.emit_cleanup_scopes_from(0, None);
+                    if self.no_cow_active {
+                        self.call_rt_0_void(self.rt.no_cow_exit);
+                    }
                     if self.trace_active {
                         self.call_rt_0_void(self.rt.trace_pop);
                     }
@@ -1980,6 +1994,147 @@ impl<'a, 'b> FnLower<'a, 'b> {
         let mt = self.temp_rc_scopes.remove(temp_scope_idx);
         self.flush_temps(&mt);
         Ok(self.builder.block_params(merge_b)[0])
+    }
+
+    fn emit_is_unique_rc_obj(&mut self, obj: Value) -> Value {
+        let zero = self.builder.ins().iconst(types::I64, 0);
+        let is_nn = self.builder.ins().icmp(IntCC::NotEqual, obj, zero);
+        let check_blk = self.builder.create_block();
+        let merge_blk = self.builder.create_block();
+        self.builder.append_block_param(merge_blk, types::I64);
+        self.builder
+            .ins()
+            .brif(is_nn, check_blk, &[], merge_blk, &[zero.into()]);
+        self.builder.switch_to_block(check_blk);
+        self.builder.seal_block(check_blk);
+        let rc_val = self.builder.ins().load(types::I64, MemFlags::new(), obj, 0);
+        let one = self.builder.ins().iconst(types::I64, 1);
+        let eq1 = self.builder.ins().icmp(IntCC::Equal, rc_val, one);
+        let u = self.builder.ins().uextend(types::I64, eq1);
+        self.builder.ins().jump(merge_blk, &[u.into()]);
+        self.builder.switch_to_block(merge_blk);
+        self.builder.seal_block(merge_blk);
+        self.builder.block_params(merge_blk)[0]
+    }
+
+    /// Zero-copy move-out for `taut-lower`'s 4-step nested `inout` / RMW temporary loads
+    /// (`var __io_val_k = <place>`, `var __rmw_val_k = <place>`). Uses `taut_rc_take_slot`
+    /// so unique nested paths transfer ownership with `rc == 1` (0 CoW clones) while shared
+    /// ancestors transparently fall back to `taut_rc_inc` (preserving MVS CoW semantics).
+    fn try_lower_inout_move_out_place(
+        &mut self,
+        name: &str,
+        value: &Expr,
+        blk_stmts: &[Stmt],
+    ) -> Result<Option<Value>, String> {
+        if name.starts_with("__io_val_") {
+            let mut io_vals: Vec<&Expr> = Vec::new();
+            for st in blk_stmts {
+                if let Stmt::Let { name: n, value: v, .. } = st
+                    && n.starts_with("__io_val_")
+                {
+                    io_vals.push(v);
+                }
+            }
+            if io_vals.len() > 1 {
+                let mut seen_fields = BTreeSet::new();
+                for iv in io_vals {
+                    let ExprKind::Field { field, .. } = &iv.kind else {
+                        return Ok(None);
+                    };
+                    if !seen_fields.insert(field.as_str()) {
+                        return Ok(None);
+                    }
+                }
+            }
+        }
+        enum Step<'e> {
+            Field(usize),
+            Index(&'e Expr),
+        }
+        let mut rev_steps: Vec<Step<'_>> = Vec::new();
+        let mut cur = value;
+        loop {
+            match &cur.kind {
+                ExprKind::Field { target, field } => {
+                    let pty = resolve_alias_ty(&self.infer_expr_type(target), self.alias_bases);
+                    let TypeExpr::Named { name: rname, .. } = pty else {
+                        return Ok(None);
+                    };
+                    if self.records.get(&rname).is_none_or(|rl| rl.c_layout.is_some()) {
+                        return Ok(None);
+                    }
+                    let Ok((fidx, _)) = self.resolve_field_layout(target, field) else {
+                        return Ok(None);
+                    };
+                    rev_steps.push(Step::Field(fidx));
+                    cur = target;
+                }
+                ExprKind::Index { target, index } => {
+                    let pty = resolve_alias_ty(&self.infer_expr_type(target), self.alias_bases);
+                    if self.array_layout(&pty).is_some() {
+                        return Ok(None);
+                    }
+                    let is_rc_list = matches!(&pty, TypeExpr::Named { name: n, .. } if n == "List")
+                        && self.list_elem_ty(&pty).is_some_and(|et| self.type_is_rc(&et));
+                    if !is_rc_list {
+                        return Ok(None);
+                    }
+                    rev_steps.push(Step::Index(index));
+                    cur = target;
+                }
+                ExprKind::Ident(root_name) => {
+                    if rev_steps.is_empty()
+                        || !self.vars.contains_key(root_name)
+                        || !self.var_types.get(root_name).is_some_and(|t| self.type_is_rc(t))
+                    {
+                        return Ok(None);
+                    }
+                    rev_steps.reverse();
+                    let mut cur_obj = self.load_ident_val(root_name)?;
+                    let mut anc_uniq = self.builder.ins().iconst(types::I64, 1);
+                    let last_i = rev_steps.len() - 1;
+                    for step in &rev_steps[..last_i] {
+                        let u = self.emit_is_unique_rc_obj(cur_obj);
+                        anc_uniq = self.builder.ins().band(anc_uniq, u);
+                        cur_obj = match step {
+                            Step::Field(fidx) => {
+                                let iv = self.builder.ins().iconst(types::I64, *fidx as i64);
+                                self.call_rt_2_vals(self.rt.rc_get_field, cur_obj, iv)
+                            }
+                            Step::Index(idx_expr) => {
+                                let mut itemps = Vec::new();
+                                let iv = self.lower_expr_borrowed(idx_expr, &mut itemps)?;
+                                if self.terminated {
+                                    return Ok(Some(iv));
+                                }
+                                let next = self.call_rt_2_vals(self.rt.rc_get_field, cur_obj, iv);
+                                self.flush_temps(&itemps);
+                                next
+                            }
+                        };
+                    }
+                    let res = match &rev_steps[last_i] {
+                        Step::Field(fidx) => {
+                            let iv = self.builder.ins().iconst(types::I64, *fidx as i64);
+                            self.call_rt_3(self.rt.rc_take_slot, cur_obj, iv, anc_uniq)
+                        }
+                        Step::Index(idx_expr) => {
+                            let mut itemps = Vec::new();
+                            let iv = self.lower_expr_borrowed(idx_expr, &mut itemps)?;
+                            if self.terminated {
+                                return Ok(Some(iv));
+                            }
+                            let taken = self.call_rt_3(self.rt.rc_take_slot, cur_obj, iv, anc_uniq);
+                            self.flush_temps(&itemps);
+                            taken
+                        }
+                    };
+                    return Ok(Some(res));
+                }
+                _ => return Ok(None),
+            }
+        }
     }
 
 }

@@ -1,6 +1,7 @@
 // Taut Standard Library — std/mem/mem.taut
-// Importable memory-contract attributes (`import std.mem` -> `@mem.no_heap`, `@mem.arena`, `@mem.fip`)
-// plus pure-Taut `@comptime.check` validation and contract inventory emission.
+// Importable memory-contract attributes (`import std.mem` -> `@mem.no_heap`, `@mem.arena`,
+// `@mem.fip`, `@mem.no_cow`), pure-Taut `@comptime.check` validation, runtime CoW/immortal
+// observability, generic ownership utilities (`take`/`swap`), and linear bump `ScratchArena`.
 
 @builtin_attr("mem.no_heap")
 pub attr no_heap(...args Any)
@@ -10,6 +11,9 @@ pub attr arena(...args Any)
 
 @builtin_attr("mem.fip")
 pub attr fip(...args Any)
+
+@builtin_attr("mem.no_cow")
+pub attr no_cow(...args Any)
 
 @builtin_attr("mem.borrow")
 pub attr borrow()
@@ -29,10 +33,12 @@ pub comptime fn verify_mem_contracts() {
     let a_no_heap = attr_id(no_heap)
     let a_arena = attr_id(arena)
     let a_fip = attr_id(fip)
+    let a_no_cow = attr_id(no_cow)
 
     let nh_fns = fns_with_attr(a_no_heap)
     let ar_fns = fns_with_attr(a_arena)
     let fp_fns = fns_with_attr(a_fip)
+    let nc_fns = fns_with_attr(a_no_cow)
 
     var nh_names List[Text] = []
     var entries List[Text] = []
@@ -84,6 +90,19 @@ pub comptime fn verify_mem_contracts() {
         entries = push(entries, "{\"fn\":" ++ json_escape(fi.name) ++ ",\"contract\":\"fip\"}")
     }
 
+    for fi in nc_fns {
+        for ae in fi.attr_entries {
+            if ae.name == a_no_cow && (len(ae.args) > 0 || len(ae.named_keys) > 0) {
+                compile_error_at(
+                    ae.span,
+                    "E0704",
+                    "`@mem.no_cow` on `" ++ fi.name ++ "` takes no arguments"
+                )
+            }
+        }
+        entries = push(entries, "{\"fn\":" ++ json_escape(fi.name) ++ ",\"contract\":\"no_cow\"}")
+    }
+
     if len(entries) > 0 {
         comptime_emit_artifact("mem.contracts", "[" ++ join(entries, ",") ++ "]")
     }
@@ -112,4 +131,270 @@ pub unsafe fn memset(dst MutPtr[UInt8], val Int, count Int) MutPtr[UInt8] {
 /// Lexicographically compares `count` bytes at `a` and `b` (requires `unsafe`).
 pub unsafe fn memcmp(a Ptr[UInt8], b Ptr[UInt8], count Int) Int {
     raw_memcmp(a, b, count)
+}
+
+// =========================================================================
+// Runtime Perceus CoW & Immortal Observability
+// =========================================================================
+
+extern "C" fn taut_cow_count() Int
+extern "C" fn taut_reset_cow_count()
+extern "C" fn taut_rc_immortal_count() Int
+
+/// Returns the process-wide count of Perceus Copy-on-Write clones since start or last reset.
+pub fn cow_count() Int {
+    unsafe { taut_cow_count() }
+}
+
+/// Resets the process-wide Perceus Copy-on-Write clone counter to zero.
+pub fn reset_cow_count() {
+    unsafe { taut_reset_cow_count() }
+}
+
+/// Returns the number of objects transitioned to zero-contention immortal storage (`rc == -3`).
+pub fn immortal_count() Int {
+    unsafe { taut_rc_immortal_count() }
+}
+
+// =========================================================================
+// Ergonomic Generic Ownership Helpers (`take`, `swap`)
+// =========================================================================
+
+/// Replaces `slot` with `fallback` and returns its previous value.
+pub fn take[T](inout slot T, fallback T) T {
+    let prev = slot
+    slot = fallback
+    prev
+}
+
+/// Swaps the values stored in `a` and `b` in-place.
+pub fn swap[T](inout a T, inout b T) {
+    let tmp = a
+    a = b
+    b = tmp
+}
+
+// =========================================================================
+// Scoped Linear Bump Arena (`ArenaSlice` + `ScratchArena`)
+// =========================================================================
+
+/// Relative byte slice `(off, len)` inside a `ScratchArena` (stays valid across arena growth).
+pub record ArenaSlice {
+    off Int
+    len Int
+}
+
+/// High-throughput scoped linear bump allocator (pure Taut, zero extra C runtime).
+/// Linear typestate (`E0821`): MUST be freed via `release(self)`.
+pub linear record ScratchArena {
+    buf  Int
+    cap  Int
+    used Int
+}
+
+impl ScratchArena {
+    /// Allocates a scratch arena backed by at least `cap` bytes (clamped to >= 64).
+    pub fn with_capacity(cap Int) ScratchArena {
+        let c = if cap < 64 { 64 } else { cap }
+        let p = unsafe { raw_alloc(c) as Int }
+        ScratchArena { buf = p, cap = c, used = 0 }
+    }
+
+    /// 8-byte-aligned bump allocation; grows the backing buffer geometrically when needed.
+    pub fn alloc(inout self, n Int) ArenaSlice {
+        let req = if n < 0 { 0 } else if n > 1073741824 { 1073741824 } else { n }
+        let cur_used = if self.used < 0 { 0 } else if self.used > 1073741824 { 1073741824 } else { self.used }
+        let aligned = (cur_used + 7) & -8
+        let need = aligned + req
+        if need > self.cap || self.buf == 0 {
+            var new_cap = if self.cap < 64 {
+                64
+            } else if self.cap > 1073741824 {
+                need
+            } else {
+                self.cap * 2
+            }
+            while new_cap < need {
+                if new_cap > 1073741824 {
+                    new_cap = need
+                } else {
+                    new_cap = new_cap * 2
+                }
+            }
+            let new_buf = unsafe { raw_alloc(new_cap) as Int }
+            if self.buf != 0 && cur_used > 0 {
+                unsafe {
+                    discard raw_memcpy(new_buf as MutPtr[UInt8], self.buf as Ptr[UInt8], cur_used)
+                }
+            }
+            if self.buf != 0 && self.cap > 0 {
+                unsafe {
+                    discard raw_free(self.buf as MutPtr[UInt8], self.cap)
+                }
+            }
+            self.buf = new_buf
+            self.cap = new_cap
+        }
+        self.used = need
+        ArenaSlice { off = aligned, len = req }
+    }
+
+    /// Allocates an 8-byte-aligned zero-initialized slice of `n` bytes.
+    pub fn alloc_zeroed(inout self, n Int) ArenaSlice {
+        let sl = self.alloc(n)
+        if sl.len > 0 && self.buf != 0 {
+            unsafe {
+                discard raw_memset(self.buf.wrapping_add(sl.off) as MutPtr[UInt8], 0, sl.len)
+            }
+        }
+        sl
+    }
+
+    @borrow
+    pub pure fn used(self) Int
+        ensures result >= 0
+    {
+        if self.used >= 0 { self.used } else { 0 }
+    }
+
+    @borrow
+    pub pure fn capacity(self) Int
+        ensures result >= 0
+    {
+        if self.cap >= 0 { self.cap } else { 0 }
+    }
+
+    /// O(1) bulk reset retaining the allocated backing buffer for zero-malloc reuse.
+    pub fn reset(inout self) {
+        self.used = 0
+    }
+
+    /// Bounds-checked unsigned byte read (`0..=255`), or `-1` if out of bounds.
+    @borrow
+    pub fn read_u8(self, off Int) Int {
+        if self.buf == 0 || off < 0 || off >= self.used {
+            return -1
+        }
+        unsafe { (ptr_read(self.buf.wrapping_add(off) as Ptr[UInt8]) as Int) & 255 }
+    }
+
+    /// Bounds-checked byte write. Returns `false` if out of bounds.
+    pub fn write_u8(inout self, off Int, val Int) Bool {
+        if self.buf == 0 || off < 0 || off >= self.used {
+            return false
+        }
+        unsafe {
+            ptr_write(self.buf.wrapping_add(off) as MutPtr[UInt8], (val & 255) as UInt8)
+        }
+        true
+    }
+
+    /// Bounds-checked little-endian 32-bit unsigned read (`0..=4294967295`), or `-1` if out of bounds.
+    @borrow
+    pub fn read_u32_le(self, off Int) Int {
+        if self.buf == 0 || off < 0 || self.used < 4 || off > self.used - 4 {
+            return -1
+        }
+        unsafe {
+            let p = self.buf.wrapping_add(off) as Ptr[UInt8]
+            let b0 = ptr_read(p) as Int
+            let b1 = ptr_read(ptr_add(p, 1)) as Int
+            let b2 = ptr_read(ptr_add(p, 2)) as Int
+            let b3 = ptr_read(ptr_add(p, 3)) as Int
+            b0 | (b1 << 8) | (b2 << 16) | (b3 << 24)
+        }
+    }
+
+    /// Bounds-checked little-endian 32-bit write. Returns `false` if out of bounds.
+    pub fn write_u32_le(inout self, off Int, val Int) Bool {
+        if self.buf == 0 || off < 0 || self.used < 4 || off > self.used - 4 {
+            return false
+        }
+        unsafe {
+            let p = self.buf.wrapping_add(off) as MutPtr[UInt8]
+            ptr_write(p, (val & 255) as UInt8)
+            ptr_write(ptr_add(p, 1), ((val >> 8) & 255) as UInt8)
+            ptr_write(ptr_add(p, 2), ((val >> 16) & 255) as UInt8)
+            ptr_write(ptr_add(p, 3), ((val >> 24) & 255) as UInt8)
+        }
+        true
+    }
+
+    /// Bounds-checked little-endian 64-bit read, or `0` if out of bounds.
+    @borrow
+    pub fn read_u64_le(self, off Int) Int {
+        if self.buf == 0 || off < 0 || self.used < 8 || off > self.used - 8 {
+            return 0
+        }
+        unsafe {
+            let p = self.buf.wrapping_add(off) as Ptr[UInt8]
+            var v = 0
+            var i = 0
+            while i < 8 {
+                let bi = ptr_read(ptr_add(p, i)) as Int
+                v = v | (bi << (i * 8))
+                i += 1
+            }
+            v
+        }
+    }
+
+    /// Bounds-checked little-endian 64-bit write. Returns `false` if out of bounds.
+    pub fn write_u64_le(inout self, off Int, val Int) Bool {
+        if self.buf == 0 || off < 0 || self.used < 8 || off > self.used - 8 {
+            return false
+        }
+        unsafe {
+            let p = self.buf.wrapping_add(off) as MutPtr[UInt8]
+            var i = 0
+            while i < 8 {
+                ptr_write(ptr_add(p, i), ((val >> (i * 8)) & 255) as UInt8)
+                i += 1
+            }
+        }
+        true
+    }
+
+    /// Copies up to `min(s.len, len(src))` bytes from `src` into arena slice `s`.
+    pub fn copy_from_bytes(inout self, s ArenaSlice, src Bytes) Int {
+        if self.buf == 0 || self.used <= 0 || s.off < 0 || s.len <= 0 || s.off >= self.used {
+            return 0
+        }
+        let avail = self.used - s.off
+        let lim = if s.len < avail { s.len } else { avail }
+        let slen = bytes_len(src)
+        let n = if slen < lim { slen } else { lim }
+        if n <= 0 { return 0 }
+        let sp = unsafe { bytes_ptr(src) }
+        unsafe {
+            discard raw_memcpy(self.buf.wrapping_add(s.off) as MutPtr[UInt8], sp, n)
+        }
+        n
+    }
+
+    /// Copies arena slice `s` into an owned `Bytes` buffer.
+    @borrow
+    pub fn to_bytes(self, s ArenaSlice) Bytes {
+        if self.buf == 0 || self.used <= 0 || s.off < 0 || s.len <= 0 || s.off >= self.used {
+            return bytes_new(0)
+        }
+        let avail = self.used - s.off
+        let n = if s.len < avail { s.len } else { avail }
+        if n <= 0 { return bytes_new(0) }
+        let out = bytes_filled(n, 0)
+        let dp = unsafe { bytes_ptr(out) as MutPtr[UInt8] }
+        unsafe {
+            discard raw_memcpy(dp, self.buf.wrapping_add(s.off) as Ptr[UInt8], n)
+        }
+        out
+    }
+
+    /// Frees the backing buffer and consumes the linear `ScratchArena`.
+    pub fn release(self) {
+        if self.buf != 0 && self.cap > 0 {
+            unsafe {
+                discard raw_free(self.buf as MutPtr[UInt8], self.cap)
+            }
+        }
+    }
 }

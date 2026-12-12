@@ -1819,6 +1819,44 @@ impl<'a, 'b> FnLower<'a, 'b> {
                         self.flush_temps(&temps);
                         return Ok(hint);
                     }
+                    if fname == "rc_freeze_immortal" && args.len() == 1 {
+                        let arg_ty = self.infer_expr_type(&args[0].value);
+                        let arg_is_rc = self.type_is_rc(&arg_ty)
+                            || self.expr_produces_rc(&args[0].value)
+                            || (arg_ty.display_name() == "Any"
+                                && expected_ty.is_some_and(|t| self.type_is_rc(t)));
+                        let mut temps = Vec::new();
+                        let av = self.lower_expr_borrowed_expected(&args[0].value, expected_ty, &mut temps)?;
+                        if self.terminated {
+                            return Ok(av);
+                        }
+                        let res = if arg_is_rc {
+                            self.call_rt_1(self.rt.rc_freeze_immortal, av)
+                        } else {
+                            av
+                        };
+                        self.flush_temps(&temps);
+                        return Ok(res);
+                    }
+                    if fname == "rc_is_immortal" && args.len() == 1 {
+                        let arg_ty = self.infer_expr_type(&args[0].value);
+                        let arg_is_rc = self.type_is_rc(&arg_ty) || self.expr_produces_rc(&args[0].value);
+                        let mut temps = Vec::new();
+                        let av = self.lower_expr_borrowed(&args[0].value, &mut temps)?;
+                        if self.terminated {
+                            return Ok(av);
+                        }
+                        let res = if arg_is_rc {
+                            let raw = self.call_rt_1(self.rt.rc_is_immortal, av);
+                            let zero = self.builder.ins().iconst(types::I64, 0);
+                            let b = self.builder.ins().icmp(IntCC::NotEqual, raw, zero);
+                            self.builder.ins().uextend(types::I64, b)
+                        } else {
+                            self.builder.ins().iconst(types::I64, 0)
+                        };
+                        self.flush_temps(&temps);
+                        return Ok(res);
+                    }
                     if let Some(v) = self.try_emit_simd_jit_builtin(fname, args)? {
                         return Ok(v);
                     }

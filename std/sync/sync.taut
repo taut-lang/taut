@@ -509,3 +509,24 @@ pub unsafe fn atomic_mem_cas(addr MutPtr[UInt8], width Int, expected Int, desire
 pub unsafe fn atomic_mem_fence(ord Int) {
     discard sys_atomic_mem_fence(ord)
 }
+
+/// Zero-contention read-only immortal wrapper (`TAUT_RC_IMMORTAL`).
+/// Freezing a constructed DAG disables all per-read atomic RC traffic across threads
+/// (zero MESI cache-line ping-pong), while any downstream mutation safely triggers CoW.
+pub record Frozen[T] {
+    val T
+}
+
+impl[T] Frozen[T] {
+    pub fn new(val T) Frozen[T] {
+        rc_freeze_immortal(Frozen { val = val })
+    }
+
+    pub pure fn get(self) T {
+        self.val
+    }
+
+    pub pure fn is_immortal(self) Bool {
+        rc_is_immortal(self)
+    }
+}

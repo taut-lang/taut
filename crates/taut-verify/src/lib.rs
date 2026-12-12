@@ -321,4 +321,263 @@ impl Inventory {
             "buggy_reserve breaking avail + reserved == total MUST be rejected"
         );
     }
+
+    #[test]
+    fn wave5_nested_inout_exclusivity_invariants_and_rc_freeze_builtins() {
+        // 1. Positive: disjoint field swap, nested index+field inout, safe invariant field inout, mutate field inout.
+        let ok_prog = taut_syntax::parse(
+            r#"
+pub record Mem { data Bytes }
+pub record Inst { memories List[Mem] }
+pub record Pair { left Int, right Int }
+pub record Ordered {
+    a Int
+    b Int
+    where a <= b
+}
+
+pub fn swap(inout x Int, inout y Int) {
+    let t = x
+    x = y
+    y = t
+}
+
+pub fn bump_bytes(inout b Bytes) {
+    if b.len() >= 4 {
+        b.write_u32_le(0, 42)
+    }
+}
+
+pub fn safe_inc(inout x Int)
+    requires x < 1000
+    ensures x == old(x) + 1
+{
+    x = x + 1
+}
+
+pub fn ok_cases() Int {
+    var p = Pair { left = 1, right = 2 }
+    swap(p.left, p.right)
+
+    var inst = Inst { memories = [Mem { data = Bytes.filled(8, 0) }] }
+    bump_bytes(inst.memories[0].data)
+    inst.memories[0].data.write_u32_le(0, 7)
+
+    var ord = Ordered { a = 1, b = 5 }
+    safe_inc(ord.b)
+    mutate ord {
+        safe_inc(ord.a)
+        safe_inc(ord.b)
+    }
+    p.left + ord.b
+}
+"#,
+        )
+        .unwrap();
+        let ok_rep = crate::checker::check_program_with_options(&ok_prog, true, true);
+        assert!(
+            ok_rep.ok,
+            "valid nested inout paths should verify cleanly, got diags={:?}",
+            ok_rep.diagnostics
+        );
+
+        // 2. Negative E0820: overlapping paths (`swap(p.left, p.left)`, `f(p, p.left)`, `swap(xs[i], xs[j])`)
+        for (label, snippet) in [
+            (
+                "same field",
+                "var p = Pair { left = 1, right = 2 }\nswap(p.left, p.left)",
+            ),
+            (
+                "parent and child",
+                "var p = Pair { left = 1, right = 2 }\ntake_both(p, p.left)",
+            ),
+            (
+                "two indices on same list",
+                "var xs = [1, 2]\nswap(xs[0], xs[1])",
+            ),
+        ] {
+            let src = format!(
+                "pub record Pair {{ left Int, right Int }}\npub fn swap(inout x Int, inout y Int) {{ let t = x\n x = y\n y = t }}\npub fn take_both(inout p Pair, inout x Int) {{ x = p.left }}\npub fn bad() {{\n{}\n}}\n",
+                snippet
+            );
+            let prog = taut_syntax::parse(&src).unwrap();
+            let rep = crate::checker::check_program_with_options(&prog, true, true);
+            assert!(
+                rep.diagnostics.iter().any(|d| d.code == "E0820"),
+                "expected E0820 for {}, got {:?}",
+                label,
+                rep.diagnostics
+            );
+        }
+
+        // 3. Negative E0203: non-place rvalue and immutable root
+        for (label, snippet) in [
+            ("non-place rvalue", "inc(1 + 2)"),
+            ("immutable root", "let p = Pair { left = 1, right = 2 }\ninc(p.left)"),
+        ] {
+            let src = format!(
+                "pub record Pair {{ left Int, right Int }}\npub fn inc(inout x Int) {{ x = x + 1 }}\npub fn bad() {{\n{}\n}}\n",
+                snippet
+            );
+            let prog = taut_syntax::parse(&src).unwrap();
+            let rep = crate::checker::check_program_with_options(&prog, true, true);
+            assert!(
+                rep.diagnostics.iter().any(|d| d.code == "E0203"),
+                "expected E0203 for {}, got {:?}",
+                label,
+                rep.diagnostics
+            );
+        }
+
+        // 4. Negative E0502: passing unsealed whole record inside `mutate`
+        let e502_prog = taut_syntax::parse(
+            r#"
+pub record Ordered { a Int, b Int where a <= b }
+pub fn touch(inout o Ordered) {}
+pub fn bad() {
+    var o = Ordered { a = 1, b = 2 }
+    mutate o {
+        touch(o)
+    }
+}
+"#,
+        )
+        .unwrap();
+        let e502_rep = crate::checker::check_program_with_options(&e502_prog, true, true);
+        assert!(
+            e502_rep.diagnostics.iter().any(|d| d.code == "E0502"),
+            "expected E0502 for unsealed whole record inout escape, got {:?}",
+            e502_rep.diagnostics
+        );
+
+        // 5. Negative E0421: mutating field of invariant record via `inout` breaking `where`
+        let e421_prog = taut_syntax::parse(
+            r#"
+pub record Ordered { a Int, b Int where a <= b }
+pub fn bump_big(inout x Int) ensures x == old(x) + 10 { x = x + 10 }
+pub fn bad() {
+    var o = Ordered { a = 1, b = 2 }
+    bump_big(o.a)
+}
+"#,
+        )
+        .unwrap();
+        let e421_rep = crate::checker::check_program_with_options(&e421_prog, true, true);
+        assert!(
+            e421_rep.diagnostics.iter().any(|d| d.code == "E0421"),
+            "expected E0421 when inout field call breaks parent record where invariant, got {:?}",
+            e421_rep.diagnostics
+        );
+
+        // 6. StdIntrinsic firewall + exact type preservation for `rc_freeze_immortal` & `rc_is_immortal`
+        let mut user_freeze = taut_syntax::parse(
+            r#"
+pub record Pair { left Int, right Int }
+pub fn bad(p Pair) Bool {
+    let f = rc_freeze_immortal(p)
+    rc_is_immortal(f)
+}
+"#,
+        )
+        .unwrap();
+        user_freeze.source_files = vec!["app/main.taut".into()];
+        let uf_rep = crate::checker::check_program_with_options(&user_freeze, true, true);
+        assert!(
+            uf_rep.diagnostics.iter().any(|d| d.code == "E0217"),
+            "rc_freeze_immortal outside std/ must fail with E0217, got {:?}",
+            uf_rep.diagnostics
+        );
+
+        let mut std_freeze = taut_syntax::parse(
+            r#"
+pub record Pair { left Int, right Int }
+pub fn freeze_ok(p Pair) Int {
+    let f = rc_freeze_immortal(p)
+    if rc_is_immortal(f) { f.left + f.right } else { 0 }
+}
+"#,
+        )
+        .unwrap();
+        std_freeze.source_files = vec!["std/sync/frozen.taut".into()];
+        let sf_rep = crate::checker::check_program_with_options(&std_freeze, true, true);
+        assert!(
+            sf_rep.ok,
+            "rc_freeze_immortal inside std/ must preserve Pair type cleanly, got {:?}",
+            sf_rep.diagnostics
+        );
+    }
+
+    #[test]
+    fn wave5_mem_no_cow_static_contract_positive_and_negative() {
+        // Positive: inout mutation + dead-alias last-use move pass `@mem.no_cow`
+        let ok_prog = taut_syntax::parse(
+            r#"
+import std.mem
+
+@mem.no_cow
+pub fn clean_no_cow(inout xs List[Int]) Int {
+    xs.push(1)
+    var local_xs = [10, 20]
+    var moved = local_xs
+    moved.push(30)
+    len(xs) + len(moved)
+}
+"#,
+        )
+        .unwrap();
+        let ok_rep = crate::checker::check_program_with_options(&ok_prog, true, true);
+        assert!(
+            ok_rep.ok,
+            "clean @mem.no_cow function should pass, got {:?}",
+            ok_rep.diagnostics
+        );
+        assert!(
+            ok_rep.mir.no_cow_fns.contains("clean_no_cow"),
+            "VerifiedMir.no_cow_fns must contain clean_no_cow, got {:?}",
+            ok_rep.mir.no_cow_fns
+        );
+
+        // Negative Pattern A: mutating an RC local while a live alias survives after mutation
+        let bad_a = taut_syntax::parse(
+            r#"
+import std.mem
+
+@mem.no_cow
+pub fn bad_live_alias() Int {
+    var xs = [1, 2]
+    let alias = xs
+    xs.push(3)
+    len(alias)
+}
+"#,
+        )
+        .unwrap();
+        let rep_a = crate::checker::check_program_with_options(&bad_a, true, true);
+        assert!(
+            rep_a.diagnostics.iter().any(|d| d.code == "E0704"),
+            "expected E0704 for Pattern A live alias CoW mutation, got {:?}",
+            rep_a.diagnostics
+        );
+
+        // Negative Pattern B: mutating a copy derived from a non-`inout` borrowed RC parameter
+        let bad_b = taut_syntax::parse(
+            r#"
+import std.mem
+
+@mem.no_cow
+pub fn bad_borrowed_param_copy(xs List[Int]) Int {
+    var copy = xs
+    copy.push(1)
+    len(copy)
+}
+"#,
+        )
+        .unwrap();
+        let rep_b = crate::checker::check_program_with_options(&bad_b, true, true);
+        assert!(
+            rep_b.diagnostics.iter().any(|d| d.code == "E0704"),
+            "expected E0704 for Pattern B borrowed param copy mutation, got {:?}",
+            rep_b.diagnostics
+        );
+    }
 }

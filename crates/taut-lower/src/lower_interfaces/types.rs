@@ -931,6 +931,12 @@ impl LowerCtx {
                     if fname == "weak_is_alive" && args.len() == 1 {
                         return named_ty("Bool");
                     }
+                    if fname == "rc_freeze_immortal" && args.len() == 1 {
+                        return self.infer_expr_ty(&args[0].value, var_types);
+                    }
+                    if fname == "rc_is_immortal" && args.len() == 1 {
+                        return named_ty("Bool");
+                    }
                     if fname == "async_task" && args.len() == 1 {
                         return generic_ty(
                             "Future",

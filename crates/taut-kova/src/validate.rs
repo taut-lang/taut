@@ -48,6 +48,13 @@ pub(crate) struct MvsCowInfo {
     /// `__mir_rmw_*` temp list slots whose sole `StoreLocal` comes from `FieldLoad(parent, _)`
     /// in the same block, mapped to that `parent` record `MirVal` (guarded by `parent[-8] == 1`).
     pub(crate) rmw_list_parent_val: BTreeMap<String, MirVal>,
+    /// Full enclosing `FieldLoad` ancestor record chain `[direct_parent, grandparent, ...]` for each
+    /// `__mir_rmw_*` temp list slot so nested `a.b.list[i] = v` guards EVERY ancestor record.
+    pub(crate) rmw_list_ancestors: BTreeMap<String, Vec<MirVal>>,
+    /// Leaf `FieldLoad`/`LoadIndex` `MirVal`s (from `MirFunction::inout_move_out_loads` or
+    /// `taut-lower`'s `__io_val_*`/`__rmw_val_*` RMW temporaries) lowered with Kova's zero-CoW
+    /// unique move-out (mapped to their ordered ancestor container `MirVal`s above `target`).
+    pub(crate) kova_move_out_loads: BTreeMap<MirVal, Vec<MirVal>>,
     /// `(BlockId, inst_idx)` of `StoreIndex` / `FieldStore` sites across which ZERO raw
     /// un-`rc_inc`'d borrowed COW `FieldLoad`/`LoadIndex` SSA values remain live in registers.
     pub(crate) safe_cow_overwrite_sites: BTreeSet<(BlockId, usize)>,
@@ -508,7 +515,17 @@ pub(crate) fn compute_mvs_cow_info(
                 .get(&slot)
                 .is_none_or(|ls| ls.iter().all(|&(b, _)| b == def_bb));
             if same_bb_only {
-                info.rmw_list_parent_val.insert(slot, parent_v);
+                let mut chain = vec![parent_v];
+                let mut cur = parent_v;
+                while let Some((grand_p, _)) = val_field_origin.get(&cur) {
+                    if chain.contains(grand_p) || chain.len() >= 16 {
+                        break;
+                    }
+                    chain.push(*grand_p);
+                    cur = *grand_p;
+                }
+                info.rmw_list_parent_val.insert(slot.clone(), parent_v);
+                info.rmw_list_ancestors.insert(slot, chain);
             }
         }
     }
@@ -1005,6 +1022,21 @@ pub(crate) fn validate_fn_kir_soundness(
             && let Some((_, arg)) = inner.split_once(',')
         {
             inced_regs.insert(arg.trim().to_string());
+            continue;
+        }
+        if let Some(rest) = line.strip_prefix("call.void @kova_taut_rc_inc_if_any_rec_shared(")
+            && let Some(inner) = rest.strip_suffix(')')
+        {
+            let parts: Vec<&str> = inner.split(',').map(str::trim).collect();
+            if parts.len() >= 2 {
+                inced_regs.insert(parts[1].to_string());
+            }
+            continue;
+        }
+        if let Some(rest) = line.strip_prefix("call.void @kova_taut_mark_rec_shared(")
+            && let Some(arg) = rest.strip_suffix(')')
+        {
+            raw_poison_regs.push((line_idx, arg.trim().to_string()));
             continue;
         }
         if let Some(rest) = line.strip_prefix("call.void @kova_taut_borrow_slot_rec(")
@@ -1528,14 +1560,67 @@ pub(crate) fn validate_fn_kir_soundness(
                         }
                     }
                 }
-                MirInst::FieldStore { val, .. } | MirInst::StoreIndex { val, .. } => {
+                MirInst::FieldStore { val, .. } => {
                     if !val_local_origin
                         .get(val)
                         .is_some_and(|s| s.starts_with("__mir_rmw_"))
                         && is_aliased(val)
                         && is_cow_val(val, None)
                     {
-                        require_inc(*val, "FieldStore/StoreIndex")?;
+                        require_inc(*val, "FieldStore")?;
+                    }
+                }
+                MirInst::StoreIndex { target, val, .. } => {
+                    if !val_local_origin
+                        .get(val)
+                        .is_some_and(|s| s.starts_with("__mir_rmw_"))
+                        && is_aliased(val)
+                        && is_cow_val(val, None)
+                    {
+                        require_inc(*val, "StoreIndex")?;
+                    }
+                    // Fail-closed rule (Bug 1 prevention): mutating a `__mir_rmw_*` COW container
+                    // via `StoreIndex` MUST guard its handle with `@kova_taut_rc_inc[_if_rec_shared |
+                    // _and_share_list_if_rec_shared | _if_any_rec_shared]` so shared parent records
+                    // never share an `rc == 1` container across old and CoW-cloned parents (UAF)!
+                    let target_tn = local_ty_names.get(target).map(String::as_str);
+                    if target.starts_with("__mir_rmw_")
+                        && !stack_array_locals.contains(target)
+                        && is_cow_rc_ty(target_tn, flat_pod_enabled, meta)
+                    {
+                        let mut stored_vals: Vec<String> = Vec::new();
+                        for &b2 in emitted_blocks {
+                            for i2 in &b2.insts {
+                                if let MirInst::StoreLocal { name, val: sv } = i2
+                                    && name == target
+                                {
+                                    stored_vals.push(reg_name(*sv));
+                                }
+                            }
+                        }
+                        let mut guarded = stored_vals.iter().any(|r| inced_regs.contains(r));
+                        if !guarded {
+                            let mut rmw_slots: BTreeSet<&str> = BTreeSet::new();
+                            for (_, _, slot, sval) in &slot_stores {
+                                if stored_vals.iter().any(|r| r == sval) {
+                                    rmw_slots.insert(slot.as_str());
+                                }
+                            }
+                            for (ld_reg, src_slot) in &slot_loads {
+                                if rmw_slots.contains(src_slot.as_str())
+                                    && inced_regs.contains(ld_reg)
+                                {
+                                    guarded = true;
+                                    break;
+                                }
+                            }
+                        }
+                        if !guarded {
+                            return Err(format!(
+                                "Kova KIR MVS/RC validation failed in `{}`: StoreIndex on `__mir_rmw_*` COW container `{}` (ty={:?}) missing shared-parent `@kova_taut_rc_inc*` guard",
+                                f.name, target, target_tn
+                            ));
+                        }
                     }
                 }
                 MirInst::Call {
@@ -1553,13 +1638,26 @@ pub(crate) fn validate_fn_kir_soundness(
                                 }
                             }
                         }
-                    } else if matches!(callee.as_str(), "push" | "bytes_set" | "list_pop_shrink")
-                        && !args.is_empty()
+                    } else if matches!(
+                        callee.as_str(),
+                        "push"
+                            | "bytes_set"
+                            | "bytes_push"
+                            | "bytes_append"
+                            | "bytes_append_range"
+                            | "bytes_clear"
+                            | "bytes_write_u16_le"
+                            | "bytes_write_u32_le"
+                            | "bytes_write_u64_le"
+                            | "list_pop_shrink"
+                            | "list_clear"
+                            | "list_extend"
+                    ) && !args.is_empty()
                         && !mvs_cow.field_rmw_call_dsts.contains(dst)
                         && is_aliased(&args[0])
                         && is_cow_val(
                             &args[0],
-                            if callee == "bytes_set" {
+                            if callee.starts_with("bytes_") {
                                 Some("Bytes")
                             } else {
                                 None
@@ -1601,6 +1699,17 @@ fn record_mut_call_args(
         "kova_taut_rc_inc"
             | "kova_taut_rc_inc_if_rec_shared"
             | "kova_taut_rc_inc_and_share_list_if_rec_shared"
+            | "kova_taut_rc_inc_if_any_rec_shared"
+            | "kova_taut_rc_is_unique"
+            | "kova_taut_rc_freeze_immortal"
+            | "kova_taut_rc_is_immortal"
+            | "kova_taut_rec_is_immortal"
+            | "kova_taut_no_cow_enter"
+            | "kova_taut_no_cow_exit"
+            | "kova_taut_arena_enter"
+            | "kova_taut_arena_exit"
+            | "kova_taut_mark_rec_shared"
+            | "kova_taut_mark_rec_shared_if_slot_owned"
             | "kova_taut_rc_dec"
             | "kova_taut_free_words"
             | "kova_taut_rc_dec_if_rec_unique"
@@ -1629,6 +1738,7 @@ fn record_mut_call_args(
     ) || callee.starts_with("__kova_mk_len")
         || callee.starts_with("__kova_mk_simd_cmpeq_mask16")
         || callee.starts_with("__kova_drop_")
+        || callee.starts_with("__kova_freeze_")
     {
         return;
     }

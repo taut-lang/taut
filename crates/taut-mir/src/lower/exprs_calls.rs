@@ -148,11 +148,19 @@ impl<'a> FnLowerer<'a> {
                         return Some(d);
                     }
                 }
+                let mut eff_callee = qkey.clone();
+                if let Some(inout_idxs) = self.fn_inout_params.get(&eff_callee).cloned() {
+                    return self.lower_direct_call_with_inout_mir(
+                        eff_callee,
+                        args,
+                        &inout_idxs,
+                        expr.span,
+                    );
+                }
                 let mut avs = Vec::with_capacity(args.len());
                 for a in args {
                     avs.push(self.lower_expr(&a.value, None)?);
                 }
-                let mut eff_callee = qkey.clone();
                 if field == "from" && avs.len() == 1 {
                     if let Some(src_name) = self.val_type_name(avs[0]) {
                         if let Some(ffn) = self.from_impls.get(&(tn.clone(), src_name)) {
@@ -243,70 +251,201 @@ impl<'a> FnLowerer<'a> {
                 }
             }
             let is_inout = self.inout_self_methods.contains(field);
-            let needs_nested_rmw = is_inout
+            let peek_qualified = self
+                .peek_expr_ast_type(target)
+                .and_then(|t| {
+                    resolve_record_name_ty(&t, self.aliases, self.known_records)
+                        .or_else(|| Some(t.display_name()))
+                })
+                .map(|rn| format!("{}.{}", rn, field));
+            let extra_inout_idxs: Vec<usize> = peek_qualified
+                .as_ref()
+                .and_then(|q| self.fn_inout_params.get(q))
+                .map(|idxs| idxs.iter().copied().filter(|&i| i >= 1).collect())
+                .unwrap_or_default();
+            let target_is_place = Self::is_mir_mutable_place(target);
+            let target_is_nested = target_is_place
                 && !matches!(&target.kind, ExprKind::Ident(_))
                 && !matches!(&target.kind, ExprKind::Field { target: obj, .. } if matches!(&obj.kind, ExprKind::Ident(_)));
+            let any_extra_nested = extra_inout_idxs.iter().any(|&pidx| {
+                args.get(pidx - 1).is_some_and(|a| {
+                    Self::is_mir_mutable_place(&a.value)
+                        && !matches!(&a.value.kind, ExprKind::Ident(_))
+                })
+            });
+            let needs_nested_rmw = (is_inout && target_is_nested)
+                || (is_inout
+                    && target_is_place
+                    && !extra_inout_idxs.is_empty()
+                    && !matches!(&target.kind, ExprKind::Ident(_)))
+                || any_extra_nested;
             if needs_nested_rmw {
                 self.has_try_or_closure_or_loop_break = true;
-                let field_owned = field.clone();
-                let args_clone: Vec<Expr> = args.iter().map(|a| a.value.clone()).collect();
-                let ret_opt = self.lower_place_update_mir(
-                    target,
-                    Box::new(move |this, cur_recv| {
-                        let mut avs = Vec::with_capacity(args_clone.len());
-                        for ae in &args_clone {
-                            avs.push(this.lower_expr(ae, None)?);
+                let extra_set: BTreeSet<usize> = extra_inout_idxs.iter().copied().collect();
+                // Step 1: Pre-evaluate indices on nested receiver (if `inout self`) and all
+                // non-`inout` args + indices on nested `inout` args BEFORE any move-out load!
+                let saved_recv = if is_inout
+                    && target_is_place
+                    && !matches!(&target.kind, ExprKind::Ident(_))
+                {
+                    self.pre_eval_mir_place(target)
+                } else {
+                    None
+                };
+                let direct_recv_non_inout = if !is_inout || !target_is_place {
+                    Some(self.lower_expr(target, None)?)
+                } else {
+                    None
+                };
+                let mut pre_arg_vals: Vec<Option<MirVal>> = vec![None; args.len()];
+                let mut saved_arg_places: Vec<(usize, SavedMirPlace)> = Vec::new();
+                for (ai, a) in args.iter().enumerate() {
+                    let pidx = ai + 1;
+                    if extra_set.contains(&pidx) {
+                        if let ExprKind::Ident(vn) = &a.value.kind {
+                            let sl = self.resolve_slot(vn);
+                            self.non_movable.insert(sl);
+                        } else if let Some(sp) = self.pre_eval_mir_place(&a.value) {
+                            saved_arg_places.push((ai, sp));
+                        } else {
+                            pre_arg_vals[ai] = Some(self.lower_expr(&a.value, None)?);
                         }
-                        let tmp_slot = this.alloc_local_slot("__mir_rmw_recv", MirType::Any);
-                        if let Some(at) = this.val_ast_types.get(&cur_recv).cloned() {
-                            this.local_ast_types.insert(tmp_slot.clone(), at);
+                    } else {
+                        pre_arg_vals[ai] = Some(self.lower_expr(&a.value, None)?);
+                    }
+                }
+                // Step 2: Load nested `inout` receiver and `inout` arg leaves (recording
+                // `inout_move_out_loads` on each leaf `FieldLoad`/`LoadIndex`).
+                let (cur_recv, recv_tmp_slot, recv_direct_slot) = if let Some(ref sr) = saved_recv {
+                    let rv = self.load_saved_mir_place_for_inout(sr, true)?;
+                    let tmp_slot = self.alloc_local_slot("__mir_rmw_recv", self.val_ty(rv));
+                    if let Some(at) = self.val_ast_types.get(&rv).cloned() {
+                        self.local_ast_types.insert(tmp_slot.clone(), at);
+                    }
+                    if let Some(rn) = self.resolve_val_record_name(rv) {
+                        self.local_records.insert(tmp_slot.clone(), rn);
+                    }
+                    self.emit(MirInst::StoreLocal {
+                        name: tmp_slot.clone(),
+                        val: rv,
+                    });
+                    (rv, Some(tmp_slot), None)
+                } else if is_inout && target_is_place {
+                    if let ExprKind::Ident(vn) = &target.kind {
+                        let sl = self.resolve_slot(vn);
+                        self.non_movable.insert(sl.clone());
+                        let rv = self.record_load(vn, target.id);
+                        (rv, None, Some(sl))
+                    } else {
+                        let rv = self.lower_expr(target, None)?;
+                        (rv, None, None)
+                    }
+                } else {
+                    (direct_recv_non_inout.unwrap(), None, None)
+                };
+                let mut extra_wbs: Vec<(usize, String)> = Vec::new();
+                let mut extra_nested_wbs: Vec<(SavedMirPlace, String, MirType, Option<TypeExpr>, Option<String>)> = Vec::new();
+                for (ai, a) in args.iter().enumerate() {
+                    let pidx = ai + 1;
+                    if extra_set.contains(&pidx) && pre_arg_vals[ai].is_none() {
+                        if let ExprKind::Ident(vn) = &a.value.kind {
+                            let sl = self.resolve_slot(vn);
+                            let v = self.record_load(vn, a.value.id);
+                            pre_arg_vals[ai] = Some(v);
+                            extra_wbs.push((pidx, sl));
                         }
-                        if let Some(rn) = this.resolve_val_record_name(cur_recv) {
-                            this.local_records.insert(tmp_slot.clone(), rn);
-                        }
-                        this.emit(MirInst::StoreLocal {
-                            name: tmp_slot.clone(),
-                            val: cur_recv,
-                        });
-                        let recv_rec = this.resolve_val_record_name(cur_recv).or_else(|| {
-                            this.val_ast_types.get(&cur_recv).map(|t| t.display_name())
-                        });
-                        let qualified = recv_rec.as_ref().map(|rn| format!("{}.{}", rn, field_owned));
-                        let ret_ty = qualified
-                            .as_ref()
-                            .and_then(|q| this.fn_ret_types.get(q).copied())
-                            .unwrap_or(MirType::Any);
-                        let d = this.fresh_val(ret_ty);
-                        if let Some(q) = &qualified {
-                            if let Some(rn) = this.fn_ret_records.get(q).cloned() {
-                                this.val_records.insert(d, rn);
-                            }
-                            if let Some(at) = this.fn_ret_ast.get(q).cloned() {
-                                this.record_val_ast_type(d, at);
-                            }
-                        }
-                        let final_ty = this.val_ty(d);
-                        this.emit(MirInst::MethodCall {
-                            dst: d,
-                            receiver: cur_recv,
-                            method: field_owned,
-                            args: avs,
-                            ty: final_ty,
-                            inout_slot: Some(tmp_slot.clone()),
-                            inout_field: None,
-                        });
-                        let updated = this.fresh_val(MirType::Any);
-                        this.emit(MirInst::LoadLocal {
-                            dst: updated,
-                            name: tmp_slot,
-                            ty: MirType::Any,
-                            is_last_use_move: false,
-                            node_id: NodeId::DUMMY,
-                        });
-                        Some((updated, Some(d)))
-                    }),
-                )?;
-                return Some(ret_opt.unwrap_or_else(|| self.emit_unit()));
+                    }
+                }
+                for (ai, sp) in saved_arg_places {
+                    let pidx = ai + 1;
+                    let cur_v = self.load_saved_mir_place_for_inout(&sp, true)?;
+                    let vty = self.val_ty(cur_v);
+                    let vat = self.val_ast_types.get(&cur_v).cloned();
+                    let vrn = self.resolve_val_record_name(cur_v);
+                    let tmp_slot = self.alloc_local_slot("__mir_inout", vty);
+                    if let Some(at) = vat.clone() {
+                        self.local_ast_types.insert(tmp_slot.clone(), at);
+                    }
+                    if let Some(rn) = vrn.clone() {
+                        self.local_records.insert(tmp_slot.clone(), rn);
+                    }
+                    self.emit(MirInst::StoreLocal {
+                        name: tmp_slot.clone(),
+                        val: cur_v,
+                    });
+                    pre_arg_vals[ai] = Some(cur_v);
+                    extra_wbs.push((pidx, tmp_slot.clone()));
+                    extra_nested_wbs.push((sp, tmp_slot, vty, vat, vrn));
+                }
+                let avs: Vec<MirVal> = pre_arg_vals.into_iter().map(|v| v.unwrap()).collect();
+                // Step 3: Emit `MirInst::MethodCall`
+                let recv_rec = self.resolve_val_record_name(cur_recv).or_else(|| {
+                    self.val_ast_types.get(&cur_recv).map(|t| t.display_name())
+                });
+                let qualified = recv_rec.as_ref().map(|rn| format!("{}.{}", rn, field));
+                let ret_ty = qualified
+                    .as_ref()
+                    .and_then(|q| self.fn_ret_types.get(q).copied())
+                    .unwrap_or(MirType::Any);
+                let d = self.fresh_val(ret_ty);
+                if let Some(q) = &qualified {
+                    if let Some(rn) = self.fn_ret_records.get(q).cloned() {
+                        self.val_records.insert(d, rn);
+                    }
+                    if let Some(at) = self.fn_ret_ast.get(q).cloned() {
+                        self.record_val_ast_type(d, at);
+                    }
+                }
+                if !extra_wbs.is_empty() {
+                    self.call_inout_writebacks.insert(d, extra_wbs);
+                }
+                let final_ty = self.val_ty(d);
+                self.emit(MirInst::MethodCall {
+                    dst: d,
+                    receiver: cur_recv,
+                    method: field.clone(),
+                    args: avs,
+                    ty: final_ty,
+                    inout_slot: recv_tmp_slot.clone().or(recv_direct_slot),
+                    inout_field: None,
+                });
+                // Step 4: Write back updated values onto the LIVE root paths (zero leaf load!)
+                if let (Some(sr), Some(tmp_slot)) = (saved_recv, recv_tmp_slot) {
+                    let rty = self.val_ty(cur_recv);
+                    let updated = self.fresh_val(rty);
+                    if let Some(at) = self.val_ast_types.get(&cur_recv).cloned() {
+                        self.val_ast_types.insert(updated, at);
+                    }
+                    if let Some(rn) = self.resolve_val_record_name(cur_recv) {
+                        self.val_records.insert(updated, rn);
+                    }
+                    self.emit(MirInst::LoadLocal {
+                        dst: updated,
+                        name: tmp_slot,
+                        ty: rty,
+                        is_last_use_move: false,
+                        node_id: NodeId::DUMMY,
+                    });
+                    self.store_saved_mir_place(&sr, updated)?;
+                }
+                for (sp, tmp_slot, vty, vat, vrn) in extra_nested_wbs {
+                    let updated = self.fresh_val(vty);
+                    if let Some(at) = vat {
+                        self.val_ast_types.insert(updated, at);
+                    }
+                    if let Some(rn) = vrn {
+                        self.val_records.insert(updated, rn);
+                    }
+                    self.emit(MirInst::LoadLocal {
+                        dst: updated,
+                        name: tmp_slot,
+                        ty: vty,
+                        is_last_use_move: false,
+                        node_id: NodeId::DUMMY,
+                    });
+                    self.store_saved_mir_place(&sp, updated)?;
+                }
+                return Some(d);
             }
             let recv = self.lower_expr(target, None)?;
             let mut avs = Vec::with_capacity(args.len());
@@ -372,6 +511,22 @@ impl<'a> FnLowerer<'a> {
                 }
             }
             let final_ty = self.val_ty(d);
+            if !extra_inout_idxs.is_empty() {
+                let mut wbs = Vec::new();
+                for &pidx in &extra_inout_idxs {
+                    if let Some(arg) = args.get(pidx - 1)
+                        && let ExprKind::Ident(vname) = &arg.value.kind
+                    {
+                        let sl = self.resolve_slot(vname);
+                        self.non_movable.insert(sl.clone());
+                        wbs.push((pidx, sl));
+                    }
+                }
+                if !wbs.is_empty() {
+                    self.has_try_or_closure_or_loop_break = true;
+                    self.call_inout_writebacks.insert(d, wbs);
+                }
+            }
             self.emit(MirInst::MethodCall {
                 dst: d,
                 receiver: recv,
@@ -388,6 +543,46 @@ impl<'a> FnLowerer<'a> {
         if let ExprKind::Ident(fname) = &callee.kind {
             if let Some(v) = self.try_lower_typed_mem_builtin(fname, args)? {
                 return Some(v);
+            }
+            let direct_callee = if let Some(ov_list) = self.fn_overloads.get(fname) {
+                let peek_tys: Vec<MirType> = args
+                    .iter()
+                    .map(|a| {
+                        self.peek_expr_ast_type(&a.value)
+                            .map(|t| resolve_mir_type(&t, self.aliases))
+                            .unwrap_or(MirType::Any)
+                    })
+                    .collect();
+                ov_list
+                    .iter()
+                    .find(|(_, ptys, var_ty)| {
+                        var_ty.is_none()
+                            && ptys.len() == peek_tys.len()
+                            && ptys.iter().zip(peek_tys.iter()).all(|(p, a)| {
+                                *p == *a || *p == MirType::Any || *a == MirType::Any
+                            })
+                    })
+                    .map(|(m, _, _)| m.clone())
+            } else {
+                Some(fname.clone())
+            };
+            if let Some(target_fn) = direct_callee
+                && let Some(inout_idxs) = self.fn_inout_params.get(&target_fn).cloned()
+            {
+                let has_nested_inout = inout_idxs.iter().any(|&pidx| {
+                    args.get(pidx).is_some_and(|a| {
+                        Self::is_mir_mutable_place(&a.value)
+                            && !matches!(&a.value.kind, ExprKind::Ident(_))
+                    })
+                });
+                if has_nested_inout {
+                    return self.lower_direct_call_with_inout_mir(
+                        target_fn,
+                        args,
+                        &inout_idxs,
+                        expr.span,
+                    );
+                }
             }
         }
         let mut avs = Vec::with_capacity(args.len() + 1);
@@ -507,6 +702,10 @@ impl<'a> FnLowerer<'a> {
                     .map(|&a0| self.val_ty(a0))
                     .filter(|t| t.is_int_like())
                     .unwrap_or(MirType::Int)
+            } else if cname == "rc_freeze_immortal" {
+                avs.first()
+                    .map(|&a0| self.val_ty(a0))
+                    .unwrap_or(MirType::Any)
             } else {
                 self.fn_ret_types
                     .get(&cname)
@@ -518,9 +717,9 @@ impl<'a> FnLowerer<'a> {
         };
         let d = self.fresh_val(ret_ty);
         if raw_ident.is_some() {
-            if let Some(inout_idxs) = self.fn_inout_params.get(&cname) {
+            if let Some(inout_idxs) = self.fn_inout_params.get(&cname).cloned() {
                 let mut wbs = Vec::new();
-                for &pidx in inout_idxs {
+                for &pidx in &inout_idxs {
                     if let Some(arg) = args.get(pidx) {
                         if let ExprKind::Ident(vname) = &arg.value.kind {
                             let slot = self.resolve_slot(vname);
@@ -533,10 +732,15 @@ impl<'a> FnLowerer<'a> {
                     self.call_inout_writebacks.insert(d, wbs);
                 }
             }
-            if is_poly_int_bi {
+            if is_poly_int_bi || cname == "rc_freeze_immortal" {
                 if let Some(&a0) = avs.first() {
                     if let Some(at) = self.val_ast_types.get(&a0).cloned() {
                         self.val_ast_types.insert(d, at);
+                    }
+                    if cname == "rc_freeze_immortal"
+                        && let Some(rn) = self.resolve_val_record_name(a0)
+                    {
+                        self.val_records.insert(d, rn);
                     }
                 }
             }
@@ -556,6 +760,167 @@ impl<'a> FnLowerer<'a> {
             args: avs,
             ty: final_ty,
         });
+        Some(d)
+    }
+
+    /// Pure side-effect-free lookup of a place expression's AST type (for peeking `fn_inout_params`
+    /// on method calls BEFORE emitting Step 1 instructions).
+    fn peek_expr_ast_type(&self, expr: &Expr) -> Option<TypeExpr> {
+        match &expr.kind {
+            ExprKind::Ident(n) => {
+                let slot = self.resolve_slot(n);
+                self.local_ast_types.get(&slot).cloned().or_else(|| {
+                    self.local_records.get(&slot).map(|rn| TypeExpr::Named {
+                        name: rn.clone(),
+                        version: None,
+                        args: Vec::new(),
+                        span: expr.span,
+                    })
+                })
+            }
+            ExprKind::Field { target, field } => {
+                let pt = self.peek_expr_ast_type(target)?;
+                let rn = resolve_record_name_ty(&pt, self.aliases, self.known_records)?;
+                self.record_field_ast_types
+                    .get(&(rn, field.clone()))
+                    .cloned()
+            }
+            ExprKind::Index { target, .. } => {
+                let pt = self.peek_expr_ast_type(target)?;
+                self.resolve_seq_elem_ast(&pt)
+            }
+            _ => None,
+        }
+    }
+
+    /// Lowers a direct/static `MirInst::Call` that has one or more `inout` parameters using the
+    /// 4-step live-root projection strategy:
+    /// 1. Pre-evaluate all non-`inout` args and index subexpressions in `inout` paths left-to-right.
+    /// 2. Load each nested `inout` leaf (annotating `inout_move_out_loads` for zero-CoW move-out)
+    ///    into a fresh mutable slot `__mir_inout_*`.
+    /// 3. Emit `MirInst::Call` with `call_inout_writebacks` pointing to each plain/temp slot.
+    /// 4. Write back every nested `__mir_inout_*` slot onto the LIVE root path (zero leaf load!).
+    fn lower_direct_call_with_inout_mir(
+        &mut self,
+        cname: String,
+        args: &[CallArg],
+        inout_idxs: &[usize],
+        span: Span,
+    ) -> Option<MirVal> {
+        self.has_try_or_closure_or_loop_break = true;
+        let inout_set: BTreeSet<usize> = inout_idxs.iter().copied().collect();
+        let mut pre_arg_vals: Vec<Option<MirVal>> = vec![None; args.len()];
+        let mut saved_places: Vec<(usize, SavedMirPlace)> = Vec::new();
+
+        // Step 1: Evaluate all non-`inout` args & pre-evaluate all index exprs left-to-right.
+        for (i, a) in args.iter().enumerate() {
+            if inout_set.contains(&i) {
+                if let ExprKind::Ident(vn) = &a.value.kind {
+                    let slot = self.resolve_slot(vn);
+                    self.non_movable.insert(slot);
+                } else if let Some(sp) = self.pre_eval_mir_place(&a.value) {
+                    saved_places.push((i, sp));
+                } else {
+                    pre_arg_vals[i] = Some(self.lower_expr(&a.value, None)?);
+                }
+            } else {
+                pre_arg_vals[i] = Some(self.lower_expr(&a.value, None)?);
+            }
+        }
+
+        // Step 2: Load plain and nested `inout` places (annotating `inout_move_out_loads`).
+        let mut wbs: Vec<(usize, String)> = Vec::new();
+        let mut nested_wbs: Vec<(SavedMirPlace, String, MirType, Option<TypeExpr>, Option<String>)> =
+            Vec::new();
+        for (i, a) in args.iter().enumerate() {
+            if inout_set.contains(&i)
+                && pre_arg_vals[i].is_none()
+                && let ExprKind::Ident(vn) = &a.value.kind
+            {
+                let slot = self.resolve_slot(vn);
+                let v = self.record_load(vn, a.value.id);
+                pre_arg_vals[i] = Some(v);
+                wbs.push((i, slot));
+            }
+        }
+        for (i, sp) in saved_places {
+            let cur_v = self.load_saved_mir_place_for_inout(&sp, true)?;
+            let vty = self.val_ty(cur_v);
+            let vat = self.val_ast_types.get(&cur_v).cloned();
+            let vrn = self.resolve_val_record_name(cur_v);
+            let tmp_slot = self.alloc_local_slot("__mir_inout", vty);
+            if let Some(at) = vat.clone() {
+                self.local_ast_types.insert(tmp_slot.clone(), at);
+            }
+            if let Some(rn) = vrn.clone() {
+                self.local_records.insert(tmp_slot.clone(), rn);
+            }
+            self.emit(MirInst::StoreLocal {
+                name: tmp_slot.clone(),
+                val: cur_v,
+            });
+            pre_arg_vals[i] = Some(cur_v);
+            wbs.push((i, tmp_slot.clone()));
+            nested_wbs.push((sp, tmp_slot, vty, vat, vrn));
+        }
+
+        let mut avs: Vec<MirVal> = pre_arg_vals.into_iter().map(|v| v.unwrap()).collect();
+        if let Some(&(fixed_n, _)) = self.fn_variadic.get(&cname) {
+            if avs.len() >= fixed_n {
+                let tail = avs.split_off(fixed_n);
+                let pack_v = self.fresh_val(MirType::Any);
+                self.emit(MirInst::AllocList {
+                    dst: pack_v,
+                    elems: tail,
+                });
+                avs.push(pack_v);
+            }
+        }
+
+        // Step 3: Emit `MirInst::Call`
+        let ret_ty = self
+            .fn_ret_types
+            .get(&cname)
+            .copied()
+            .unwrap_or(MirType::Any);
+        let d = self.fresh_val(ret_ty);
+        if !wbs.is_empty() {
+            self.call_inout_writebacks.insert(d, wbs);
+        }
+        if let Some(rn) = self.fn_ret_records.get(&cname).cloned() {
+            self.val_records.insert(d, rn);
+        }
+        if let Some(at) = self.fn_ret_ast.get(&cname).cloned() {
+            self.record_val_ast_type(d, at);
+        } else {
+            self.record_builtin_call_meta(d, &cname, span);
+        }
+        let final_ty = self.val_ty(d);
+        self.emit(MirInst::Call {
+            dst: d,
+            callee: cname,
+            args: avs,
+            ty: final_ty,
+        });
+
+        // Step 4: Write back each nested `__mir_inout` temp onto the LIVE root path!
+        for (sp, tmp_slot, vty, vat, vrn) in nested_wbs {
+            let updated = self.fresh_val(vty);
+            if let Some(at) = vat {
+                self.val_ast_types.insert(updated, at);
+            }
+            if let Some(rn) = vrn {
+                self.val_records.insert(updated, rn);
+            }
+            self.emit(MirInst::LoadLocal {
+                dst: updated,
+                name: tmp_slot,
+                ty: vty,
+                is_last_use_move: false,
+                node_id: NodeId::DUMMY,
+            });
+            self.store_saved_mir_place(&sp, updated)?;
+        }
         Some(d)
     }
 

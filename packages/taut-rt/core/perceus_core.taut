@@ -15,6 +15,7 @@ extern "C" fn taut_rc_inc(ptr Int) Int
 extern "C" fn taut_rc_dec(ptr Int)
 extern "C" fn taut_rc_make_shared(ptr Int)
 extern "C" fn taut_rc_is_unique_abi(ptr Int) Int
+extern "C" fn taut_cow_record_abi(tag Int, len Int, bytes Int)
 extern "C" fn taut_drops_lock_abi()
 extern "C" fn taut_drops_unlock_abi()
 
@@ -307,10 +308,10 @@ pub fn rt_obj_fields_ptr(ptr Int) Ptr[UInt8] {
 @ffi.export("taut_rc_cow_clone_slow_abi")
 pub fn rt_rc_cow_clone_slow(ptr Int) Int {
     if ptr == 0 { return 0 }
-    unsafe { taut_rc_stat_cow_abi() }
     let tag = rt_rd_i64(ptr + OFF_TAG)
     let olen = rt_rd_i64(ptr + OFF_LEN)
     if tag == TAG_TEXT || tag == TAG_BYTES || tag == TAG_CSTRUCT || tag == TAG_SIMD {
+        unsafe { taut_cow_record_abi(tag, olen, olen) }
         let extra = if tag == TAG_TEXT { 1 } else { 0 }
         let words = rt_bytes_words(olen, extra)
         let fresh = unsafe { taut_rc_alloc_raw_abi(tag, olen, words) }
@@ -327,6 +328,7 @@ pub fn rt_rc_cow_clone_slow(ptr Int) Int {
         let eb = if tag == TAG_LIST_FLAT_2 { 2 } else if tag == TAG_LIST_FLAT_4 { 4 } else if tag == TAG_LIST_FLAT_16 { 16 } else { 32 }
         let pad_bytes = rt_flat_pad_words(tag) * 8
         let total_bytes = olen * eb
+        unsafe { taut_cow_record_abi(tag, olen, total_bytes) }
         let w = rt_bytes_words(total_bytes, 0)
         let words = if w < 2 { 2 } else { w }
         let fresh = unsafe { taut_rc_alloc_raw_abi(tag, olen, words) }
@@ -345,6 +347,7 @@ pub fn rt_rc_cow_clone_slow(ptr Int) Int {
     if tag == TAG_LIST_FLAT_POD {
         let cur_cap = rt_rd_i64(ptr + OFF_CAP)
         let words = if cur_cap < 4 { 4 } else { cur_cap }
+        unsafe { taut_cow_record_abi(tag, olen, words * 8) }
         let fresh = unsafe { taut_rc_alloc_raw_abi(TAG_LIST_FLAT_POD, olen, words) }
         rt_wr_i64(fresh + OFF_FIELDS, rt_rd_i64(ptr + OFF_FIELDS))
         unsafe {
@@ -357,6 +360,7 @@ pub fn rt_rc_cow_clone_slow(ptr Int) Int {
         unsafe { taut_rc_dec(ptr) }
         return fresh
     }
+    unsafe { taut_cow_record_abi(tag, olen, olen * 8) }
     let mask = rt_rd_i64(ptr + OFF_MASK)
     let cap = if mask == RC_MASK_OVERFLOW { olen + 1 } else { rt_alloc_cap_safe(olen) }
     let fresh = unsafe { taut_rc_alloc_raw_abi(tag, olen, cap) }

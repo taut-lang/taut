@@ -662,6 +662,8 @@ pub const CORE_SYSCALLS: &[CoreSyscallSpec] = &[
     CoreSyscallSpec { taut_name: "weak_new", c_symbol: "taut_weak_new", arity: 1, returns_rc: true, returns_text: false, returns_float: false, ret_ty: "Weak" },
     CoreSyscallSpec { taut_name: "weak_upgrade", c_symbol: "taut_weak_upgrade", arity: 1, returns_rc: true, returns_text: false, returns_float: false, ret_ty: "Option" },
     CoreSyscallSpec { taut_name: "weak_is_alive", c_symbol: "taut_weak_is_alive", arity: 1, returns_rc: false, returns_text: false, returns_float: false, ret_ty: "Bool" },
+    CoreSyscallSpec { taut_name: "rc_freeze_immortal", c_symbol: "taut_rc_freeze_immortal", arity: 1, returns_rc: true, returns_text: false, returns_float: false, ret_ty: "Any" },
+    CoreSyscallSpec { taut_name: "rc_is_immortal", c_symbol: "taut_rc_is_immortal", arity: 1, returns_rc: false, returns_text: false, returns_float: false, ret_ty: "Bool" },
     // 8. S3 Non-blocking TCP sockets
     CoreSyscallSpec { taut_name: "net_tcp_listen", c_symbol: "taut_net_tcp_listen", arity: 1, returns_rc: false, returns_text: false, returns_float: false, ret_ty: "Int" },
     CoreSyscallSpec { taut_name: "net_tcp_local_port", c_symbol: "taut_net_tcp_local_port", arity: 1, returns_rc: false, returns_text: false, returns_float: false, ret_ty: "Int" },

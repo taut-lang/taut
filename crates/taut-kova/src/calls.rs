@@ -44,6 +44,7 @@ pub(crate) struct CallEmitCtx<'a> {
     pub(crate) tracked_borrow_locals: &'a BTreeSet<String>,
     pub(crate) record_drop_graph: &'a super::drop_ir::RecordDropGraph,
     pub(crate) needed_rec_drop_helpers: &'a mut BTreeSet<String>,
+    pub(crate) needed_rec_freeze_helpers: &'a mut BTreeSet<String>,
     pub(crate) unboxed_scalar_records: &'a BTreeSet<String>,
     pub(crate) borrowed_flat_loads: &'a BTreeSet<MirVal>,
     pub(crate) flat_pod_enabled: &'a BTreeSet<String>,
@@ -384,7 +385,7 @@ pub(crate) fn emit_call_or_method(ctx: &mut CallEmitCtx<'_>, inst: &MirInst) -> 
                                     if is_aliased {
                                         emit_mark_record_shared(
                                             &mut body_out,
-                                            &mut next_tmp,
+                                            &mut extern_decls,
                                             &reg_name(args[1]),
                                             vtn,
                                             layouts,
@@ -552,7 +553,7 @@ pub(crate) fn emit_call_or_method(ctx: &mut CallEmitCtx<'_>, inst: &MirInst) -> 
                                     KirScalar::Ptr => {
                                         if uses_taut_rt {
                                             let vtn = val_ty_names.get(&args[1]).map(String::as_str);
-                                            emit_mark_record_shared(&mut body_out, &mut next_tmp, &reg_name(args[1]), vtn, layouts, unboxed_scalar_records, uses_taut_rt);
+                                            emit_mark_record_shared(&mut body_out, &mut extern_decls, &reg_name(args[1]), vtn, layouts, unboxed_scalar_records, uses_taut_rt);
                                             emit_mark_list_records_shared_if_needed(&mut body_out, &mut extern_decls, &reg_name(args[1]), vtn, flat_pod_enabled, opts.meta.as_ref());
                                         }
                                         emit_ext_call(&mut body_out, &mut next_tmp, &mut used_bcast, &mut extern_decls, &mut emitted_tys, *dst, "kova_taut_list_filled_ptr", &[KirScalar::I64, KirScalar::Ptr], KirRet::Scalar(KirScalar::Ptr), args);
@@ -623,6 +624,18 @@ pub(crate) fn emit_call_or_method(ctx: &mut CallEmitCtx<'_>, inst: &MirInst) -> 
                             };
                             let mk = microkernels.require(mk_name);
                             let p0 = coerce_reg(&mut body_out, &mut next_tmp, &mut used_bcast, reg_name(args[0]), emitted_tys.get(&args[0]).copied().unwrap_or(KirScalar::Ptr), KirScalar::Ptr);
+                            if uses_taut_rt
+                                && !mvs_cow.field_rmw_call_dsts.contains(dst)
+                                && (val_live_local_copy.contains(&args[0])
+                                    || mvs_cow.val_borrowed_extract.contains(&args[0]))
+                            {
+                                if let Some(&parent_rec) = mvs_cow.field_rmw_guarded_parent.get(dst) {
+                                    extern_decls.insert("kova_taut_rc_inc_if_rec_shared".to_string(), "extern fn @kova_taut_rc_inc_if_rec_shared(ptr<as0>, ptr<as0>) -> () cc(c)".to_string());
+                                    let _ = writeln!(body_out, "    call.void @kova_taut_rc_inc_if_rec_shared({}, {})", reg_name(parent_rec), p0);
+                                } else {
+                                    emit_cow_rc_inc(&mut body_out, &mut extern_decls, &p0, Some("Bytes"), flat_pod_enabled, opts.meta.as_ref());
+                                }
+                            }
                             let p1 = coerce_reg(&mut body_out, &mut next_tmp, &mut used_bcast, reg_name(args[1]), emitted_tys.get(&args[1]).copied().unwrap_or(KirScalar::I64), KirScalar::I64);
                             let p2 = coerce_reg(&mut body_out, &mut next_tmp, &mut used_bcast, reg_name(args[2]), emitted_tys.get(&args[2]).copied().unwrap_or(KirScalar::I64), KirScalar::I64);
                             let _ = writeln!(body_out, "    {} = call.ptr<as0> @{}({}, {}, {})", reg_name(*dst), mk, p0, p1, p2);
@@ -838,7 +851,7 @@ pub(crate) fn emit_call_or_method(ctx: &mut CallEmitCtx<'_>, inst: &MirInst) -> 
                                     );
                                     emit_mark_record_shared(
                                         &mut body_out,
-                                        &mut next_tmp,
+                                        &mut extern_decls,
                                         &reg_name(*cap),
                                         ctn,
                                         layouts,
@@ -914,7 +927,7 @@ pub(crate) fn emit_call_or_method(ctx: &mut CallEmitCtx<'_>, inst: &MirInst) -> 
                                 );
                                 emit_mark_record_shared(
                                     &mut body_out,
-                                    &mut next_tmp,
+                                    &mut extern_decls,
                                     &reg_name(args[0]),
                                     vtn,
                                     layouts,
@@ -963,7 +976,7 @@ pub(crate) fn emit_call_or_method(ctx: &mut CallEmitCtx<'_>, inst: &MirInst) -> 
                                 );
                                 emit_mark_record_shared(
                                     &mut body_out,
-                                    &mut next_tmp,
+                                    &mut extern_decls,
                                     &reg_name(args[1]),
                                     vtn,
                                     layouts,
@@ -1014,6 +1027,19 @@ pub(crate) fn emit_call_or_method(ctx: &mut CallEmitCtx<'_>, inst: &MirInst) -> 
                                 emit_ext_call(&mut body_out, &mut next_tmp, &mut used_bcast, &mut extern_decls, &mut emitted_tys, *dst, "kova_taut_bytes_new", &[], KirRet::Scalar(KirScalar::Ptr), &[]);
                             }
                         } else if callee == "bytes_push" && args.len() == 2 {
+                            let p0 = coerce_reg(&mut body_out, &mut next_tmp, &mut used_bcast, reg_name(args[0]), emitted_tys.get(&args[0]).copied().unwrap_or(KirScalar::Ptr), KirScalar::Ptr);
+                            if uses_taut_rt
+                                && !mvs_cow.field_rmw_call_dsts.contains(dst)
+                                && (val_live_local_copy.contains(&args[0])
+                                    || mvs_cow.val_borrowed_extract.contains(&args[0]))
+                            {
+                                if let Some(&parent_rec) = mvs_cow.field_rmw_guarded_parent.get(dst) {
+                                    extern_decls.insert("kova_taut_rc_inc_if_rec_shared".to_string(), "extern fn @kova_taut_rc_inc_if_rec_shared(ptr<as0>, ptr<as0>) -> () cc(c)".to_string());
+                                    let _ = writeln!(body_out, "    call.void @kova_taut_rc_inc_if_rec_shared({}, {})", reg_name(parent_rec), p0);
+                                } else {
+                                    emit_cow_rc_inc(&mut body_out, &mut extern_decls, &p0, Some("Bytes"), flat_pod_enabled, opts.meta.as_ref());
+                                }
+                            }
                             emit_ext_call(&mut body_out, &mut next_tmp, &mut used_bcast, &mut extern_decls, &mut emitted_tys, *dst, "kova_taut_push_i64", &[KirScalar::Ptr, KirScalar::I64], KirRet::Scalar(KirScalar::Ptr), args);
                         } else if (callee == "bytes_append" && args.len() == 2)
                             || (callee == "bytes_append_range" && args.len() == 4)
@@ -1365,7 +1391,7 @@ pub(crate) fn emit_call_or_method(ctx: &mut CallEmitCtx<'_>, inst: &MirInst) -> 
                                         {
                                             emit_mark_record_shared(
                                                 &mut body_out,
-                                                &mut next_tmp,
+                                                &mut extern_decls,
                                                 &coerced,
                                                 atn,
                                                 layouts,
@@ -1549,10 +1575,83 @@ pub(crate) fn emit_call_or_method(ctx: &mut CallEmitCtx<'_>, inst: &MirInst) -> 
                                 needle_v
                             );
                             emitted_tys.insert(*dst, KirScalar::I64);
+                        } else if callee == "rc_freeze_immortal" && args.len() == 1 {
+                            let aty = emitted_tys.get(&args[0]).copied().unwrap_or(KirScalar::Ptr);
+                            let atn = val_ty_names.get(&args[0]).map(String::as_str);
+                            if !uses_taut_rt || aty != KirScalar::Ptr {
+                                let _ = writeln!(body_out, "    {} = freeze.{} {}", reg_name(*dst), aty.kir_name(), reg_name(args[0]));
+                                emitted_tys.insert(*dst, aty);
+                            } else if layouts.is_known_heap_record(atn, unboxed_scalar_records) {
+                                let fk = atn
+                                    .and_then(|t| record_drop_graph.elem_drop_descriptor_key(t))
+                                    .unwrap_or(super::drop_ir::FLAT_SHELL_DROP_KEY);
+                                ctx.needed_rec_freeze_helpers.insert(fk.to_string());
+                                let fhelper = super::drop_ir::RecordDropGraph::freeze_helper_name_for_key(fk);
+                                let _ = writeln!(body_out, "    call.void @{}({})", fhelper, reg_name(args[0]));
+                                let _ = writeln!(body_out, "    {} = freeze.ptr<as0> {}", reg_name(*dst), reg_name(args[0]));
+                                emitted_tys.insert(*dst, KirScalar::Ptr);
+                            } else if let Some(ek) = record_drop_graph.list_elem_rec_key(atn, flat_pod_enabled) {
+                                let lfk = super::drop_ir::RecordDropGraph::list_drop_root_key(&ek);
+                                ctx.needed_rec_freeze_helpers.insert(lfk.clone());
+                                let fhelper = super::drop_ir::RecordDropGraph::freeze_helper_name_for_key(&lfk);
+                                let _ = writeln!(body_out, "    call.void @{}({})", fhelper, reg_name(args[0]));
+                                let _ = writeln!(body_out, "    {} = freeze.ptr<as0> {}", reg_name(*dst), reg_name(args[0]));
+                                emitted_tys.insert(*dst, KirScalar::Ptr);
+                            } else {
+                                emit_ext_call(&mut body_out, &mut next_tmp, &mut used_bcast, &mut extern_decls, &mut emitted_tys, *dst, "kova_taut_rc_freeze_immortal", &[KirScalar::Ptr], KirRet::Scalar(KirScalar::Ptr), args);
+                            }
+                        } else if callee == "rc_is_immortal" && args.len() == 1 {
+                            let aty = emitted_tys.get(&args[0]).copied().unwrap_or(KirScalar::Ptr);
+                            let atn = val_ty_names.get(&args[0]).map(String::as_str);
+                            if !uses_taut_rt || aty != KirScalar::Ptr {
+                                let _ = writeln!(body_out, "    {} = const.i1 0", reg_name(*dst));
+                                emitted_tys.insert(*dst, KirScalar::I1);
+                            } else {
+                                let cfn = if layouts.is_known_heap_record(atn, unboxed_scalar_records) {
+                                    "kova_taut_rec_is_immortal"
+                                } else {
+                                    "kova_taut_rc_is_immortal"
+                                };
+                                extern_decls.insert(
+                                    cfn.to_string(),
+                                    format!("extern fn @{}(ptr<as0>) -> (i64) cc(c)", cfn),
+                                );
+                                let raw_r = next_tmp("imr");
+                                let zero = next_tmp("imz");
+                                let _ = writeln!(body_out, "    {} = call.readonly.i64 @{}({})", raw_r, cfn, reg_name(args[0]));
+                                let _ = writeln!(body_out, "    {} = const.i64 0", zero);
+                                let _ = writeln!(body_out, "    {} = icmp.ne.i1 {}, {}", reg_name(*dst), raw_r, zero);
+                                emitted_tys.insert(*dst, KirScalar::I1);
+                            }
                         } else if let Some(spec) = taut_lower::common::CORE_SYSCALLS
                             .iter()
                             .find(|s| s.taut_name == callee.as_str() && !s.c_symbol.is_empty() && s.arity == args.len())
                         {
+                            // Bug 1 sibling audit: mutating container CORE_SYSCALLS (`list_clear`,
+                            // `list_extend`, `bytes_push_*`, `bytes_write_*`, `bytes_copy_range`)
+                            // must guard aliased/borrowed `args[0]` BEFORE passing it to C!
+                            if uses_taut_rt
+                                && spec.returns_rc
+                                && !is_readonly_rt_sym(spec.c_symbol)
+                                && !args.is_empty()
+                                && (callee.starts_with("bytes_") || callee.starts_with("list_"))
+                                && !mvs_cow.field_rmw_call_dsts.contains(dst)
+                                && (val_live_local_copy.contains(&args[0])
+                                    || mvs_cow.val_borrowed_extract.contains(&args[0]))
+                                && emitted_tys.get(&args[0]).copied() == Some(KirScalar::Ptr)
+                            {
+                                let a0tn = val_ty_names.get(&args[0]).map(String::as_str).or_else(|| {
+                                    callee.starts_with("bytes_").then_some("Bytes")
+                                });
+                                if let Some(&parent_rec) = mvs_cow.field_rmw_guarded_parent.get(dst) {
+                                    let is_lrec = super::containers::list_elem_is_boxed_heap_record(a0tn, flat_pod_enabled, opts.meta.as_ref());
+                                    let rcfn = if is_lrec { "kova_taut_rc_inc_and_share_list_if_rec_shared" } else { "kova_taut_rc_inc_if_rec_shared" };
+                                    extern_decls.insert(rcfn.to_string(), format!("extern fn @{}(ptr<as0>, ptr<as0>) -> () cc(c)", rcfn));
+                                    let _ = writeln!(body_out, "    call.void @{}({}, {})", rcfn, reg_name(parent_rec), reg_name(args[0]));
+                                } else {
+                                    emit_cow_rc_inc(&mut body_out, &mut extern_decls, &reg_name(args[0]), a0tn, flat_pod_enabled, opts.meta.as_ref());
+                                }
+                            }
                             // All `taut_*` C runtime syscalls uniformly accept `int64_t` parameters!
                             // Declaring uniform `(i64, ...)` avoids cross-callsite signature conflicts.
                             let param_tys_s = vec!["i64"; args.len()];

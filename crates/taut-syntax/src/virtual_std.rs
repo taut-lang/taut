@@ -424,8 +424,9 @@ fn load_virtual_mod_table(
         kept_mod_items.push(mi);
     }
     let empty_ns = BTreeMap::new();
+    let mut mod_diags = Vec::new();
     for mi in &mut kept_mod_items {
-        rewrite_attr_ids_in_item(mi, &empty_ns, &all_tbl);
+        rewrite_item_attrs_map(mi, &empty_ns, &all_tbl, &mut mod_diags);
     }
     extra_items.extend(kept_mod_items);
     loaded_mods.insert(mod_prefix, tbl.clone());

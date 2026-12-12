@@ -789,6 +789,8 @@ pub(crate) fn emit_chain_terminator(
     sig_ret: KirRet,
     push_loops: &super::containers::UniquePushLoopPlan,
     promoted_push_cur: &BTreeMap<(taut_mir::BlockId, usize), (String, String, String)>,
+    is_no_cow: bool,
+    arena_mark_slot: Option<&str>,
 ) {
     let tail_blk = blk_by_id[&chain.tail_block];
     if let Some(ov_target) = chain.override_jump {
@@ -1002,6 +1004,22 @@ pub(crate) fn emit_chain_terminator(
                             );
                         }
                     }
+                    if uses_taut_rt && is_no_cow {
+                        ext.insert(
+                            "kova_taut_no_cow_exit".to_string(),
+                            "extern fn @kova_taut_no_cow_exit() -> () cc(c)".to_string(),
+                        );
+                        let _ = writeln!(out, "    call.void @kova_taut_no_cow_exit()");
+                    }
+                    if let Some(ams) = arena_mark_slot {
+                        ext.insert(
+                            "kova_taut_arena_exit".to_string(),
+                            "extern fn @kova_taut_arena_exit(i64) -> () cc(c)".to_string(),
+                        );
+                        let mv = nt("amk");
+                        let _ = writeln!(out, "    {} = load.i64 {}, align 8", mv, ams);
+                        let _ = writeln!(out, "    call.void @kova_taut_arena_exit({})", mv);
+                    }
                 };
                 match sig_ret {
                     KirRet::Void => {
@@ -1046,7 +1064,7 @@ pub(crate) fn emit_chain_terminator(
                                 if !borrowed_flat_loads.contains(rv) {
                                     super::validate::emit_mark_record_shared(
                                         body_out,
-                                        &mut |p| next_tmp(p),
+                                        extern_decls,
                                         &rco,
                                         rtn,
                                         layouts,

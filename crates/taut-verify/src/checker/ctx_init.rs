@@ -805,6 +805,7 @@ impl CheckerCtx {
             fip_fns: Arc::new(fip_fns),
             fip_verified_fns: BTreeSet::new(),
             arena_verified_fns: BTreeSet::new(),
+            no_cow_fns: BTreeSet::new(),
             checkfree_verified_fns: BTreeSet::new(),
             linear_records: Arc::new(linear_records),
             linear_enum_payloads: Arc::new(linear_enum_payloads),
@@ -817,6 +818,8 @@ impl CheckerCtx {
             verified_layer3_proof_fns: Arc::new(BTreeSet::new()),
             cur_ghost_local_vars: BTreeSet::new(),
             cur_auto_mutate_self: None,
+            cur_defer_field_inv_check: false,
+            pending_inout_field_inv_checks: Vec::new(),
             fn_modifies: Arc::new(compute_program_fn_modifies(program)),
             async_fns: Arc::new(async_fns),
             cur_type_params: BTreeSet::new(),
@@ -916,6 +919,7 @@ impl CheckerCtx {
             fip_fns: Arc::clone(&self.fip_fns),
             fip_verified_fns: BTreeSet::new(),
             arena_verified_fns: BTreeSet::new(),
+            no_cow_fns: BTreeSet::new(),
             checkfree_verified_fns: BTreeSet::new(),
             linear_records: Arc::clone(&self.linear_records),
             linear_enum_payloads: Arc::clone(&self.linear_enum_payloads),
@@ -928,6 +932,8 @@ impl CheckerCtx {
             verified_layer3_proof_fns: Arc::clone(&self.verified_layer3_proof_fns),
             cur_ghost_local_vars: BTreeSet::new(),
             cur_auto_mutate_self: None,
+            cur_defer_field_inv_check: false,
+            pending_inout_field_inv_checks: Vec::new(),
             fn_modifies: Arc::clone(&self.fn_modifies),
             async_fns: Arc::clone(&self.async_fns),
             cur_type_params: BTreeSet::new(),
@@ -994,6 +1000,7 @@ impl CheckerCtx {
             file_id_paths: BTreeMap::new(),
             fip_verified_fns: std::mem::take(&mut self.fip_verified_fns),
             arena_verified_fns: std::mem::take(&mut self.arena_verified_fns),
+            no_cow_fns: std::mem::take(&mut self.no_cow_fns),
             checkfree_verified_fns: std::mem::take(&mut self.checkfree_verified_fns),
             proved_safe_indices: std::mem::take(&mut self.proved_safe_indices),
             proved_no_overflow: std::mem::take(&mut self.proved_no_overflow),
@@ -1023,6 +1030,7 @@ impl CheckerCtx {
     pub(super) fn apply_delta(&mut self, d: ItemCheckDelta) {
         self.fip_verified_fns.extend(d.fip_verified_fns);
         self.arena_verified_fns.extend(d.arena_verified_fns);
+        self.no_cow_fns.extend(d.no_cow_fns);
         self.checkfree_verified_fns.extend(d.checkfree_verified_fns);
         self.proved_safe_indices.extend_from(d.proved_safe_indices);
         self.proved_no_overflow.extend_from(d.proved_no_overflow);
@@ -1057,6 +1065,8 @@ impl CheckerCtx {
         self.cur_adt_subterms = BTreeMap::new();
         self.cur_ghost_local_vars = BTreeSet::new();
         self.cur_auto_mutate_self = None;
+        self.cur_defer_field_inv_check = false;
+        self.pending_inout_field_inv_checks.clear();
         self.cur_type_params = BTreeSet::new();
         self.cur_type_param_bounds = BTreeMap::new();
         self.cur_revealed_fns = BTreeSet::new();

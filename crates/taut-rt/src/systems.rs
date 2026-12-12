@@ -15,6 +15,12 @@ use std::ffi::{CString, c_char, c_void};
 #[cfg(unix)]
 use std::sync::{Mutex, OnceLock};
 
+pub use crate::perceus::{
+    taut_cow_count, taut_cow_record_abi, taut_no_cow_enter, taut_no_cow_exit,
+    taut_rc_freeze_immortal, taut_rc_immortal_count, taut_rc_is_immortal, taut_rc_take_slot,
+    taut_reset_cow_count,
+};
+
 // =========================================================================
 // 0. Dynamic C Symbol Lookup (for Cranelift JIT `extern "C"` interop)
 // =========================================================================

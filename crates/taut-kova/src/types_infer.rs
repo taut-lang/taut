@@ -791,6 +791,18 @@ pub(crate) fn infer_func_types(
                             } else if *ty != MirType::Any {
                                 val_tys.entry(*dst).or_insert(mir_ty_to_kir_scalar(*ty));
                             }
+                        } else if callee == "rc_freeze_immortal" && args.len() == 1 {
+                            if let Some(&at) = val_tys.get(&args[0]) {
+                                val_tys.insert(*dst, at);
+                            } else if *ty != MirType::Any {
+                                val_tys.entry(*dst).or_insert(mir_ty_to_kir_scalar(*ty));
+                            }
+                            if let Some(tn) = val_ty_names.get(&args[0]).cloned() {
+                                merge_ty_name(&mut val_ty_names, *dst, &tn);
+                            }
+                        } else if callee == "rc_is_immortal" && args.len() == 1 {
+                            val_tys.insert(*dst, KirScalar::I1);
+                            merge_ty_name(&mut val_ty_names, *dst, "Bool");
                         } else if let Some(spec) = taut_lower::common::CORE_SYSCALLS
                             .iter()
                             .find(|s| s.taut_name == callee.as_str() && !s.c_symbol.is_empty())

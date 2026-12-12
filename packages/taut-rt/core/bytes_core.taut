@@ -143,10 +143,14 @@ pub fn rt_bytes_push(b Int, byte_val Int) Int {
     unsafe {
         let old_len = ptr_read((b + OFF_LEN) as Ptr[Int])
         let cap_bytes = ptr_read((b + OFF_CAP) as Ptr[Int]) * 8
-        if taut_rc_is_unique_abi(b) != 0 && old_len < cap_bytes {
+        let is_uniq = taut_rc_is_unique_abi(b) != 0
+        if is_uniq && old_len < cap_bytes {
             ptr_write(ptr_add((b + OFF_FIELDS) as MutPtr[UInt8], old_len), bv)
             ptr_write((b + OFF_LEN) as MutPtr[Int], old_len + 1)
             return b
+        }
+        if !is_uniq {
+            taut_cow_record_abi(TAG_BYTES, old_len, old_len)
         }
         let new_cap = if old_len >= cap_bytes {
             rt_next_bytes_cap(cap_bytes, old_len + 1)
@@ -180,7 +184,8 @@ fn rt_bytes_append_raw(b Int, src Ptr[UInt8], add_len Int) Int {
         let old_len = ptr_read((b + OFF_LEN) as Ptr[Int])
         let new_len = old_len + add_len
         let cap_bytes = ptr_read((b + OFF_CAP) as Ptr[Int]) * 8
-        if taut_rc_is_unique_abi(b) != 0 && new_len <= cap_bytes {
+        let is_uniq = taut_rc_is_unique_abi(b) != 0
+        if is_uniq && new_len <= cap_bytes {
             let dst = (b + OFF_FIELDS) as MutPtr[UInt8]
             let src_addr = src as Int
             let dst_addr = dst as Int
@@ -195,6 +200,9 @@ fn rt_bytes_append_raw(b Int, src Ptr[UInt8], add_len Int) Int {
             }
             ptr_write((b + OFF_LEN) as MutPtr[Int], new_len)
             return b
+        }
+        if !is_uniq {
+            taut_cow_record_abi(TAG_BYTES, old_len, old_len)
         }
         let new_cap = rt_next_bytes_cap(cap_bytes, new_len)
         let new_words = rt_bytes_words(new_cap, 0)
@@ -267,6 +275,8 @@ pub fn rt_bytes_clear(b Int) Int {
             ptr_write((b + OFF_LEN) as MutPtr[Int], 0)
             return b
         }
+        let cur_len = ptr_read((b + OFF_LEN) as Ptr[Int])
+        taut_cow_record_abi(TAG_BYTES, cur_len, 0)
         let cap_bytes = ptr_read((b + OFF_CAP) as Ptr[Int]) * 8
         taut_rc_dec(b)
         rt_bytes_new(cap_bytes)

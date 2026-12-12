@@ -1743,6 +1743,7 @@ pub(super) fn try_compile_sync_fn_from_mir(
     }
 
     let trace_active = !f.name.starts_with("__");
+    let no_cow_active = mfn.is_no_cow || f.attrs.iter().any(|a| a.name == "mem.no_cow");
     let mut emitter = MirJitEmitter {
         plan: &plan,
         module,
@@ -1752,6 +1753,7 @@ pub(super) fn try_compile_sync_fn_from_mir(
         overflow_rc_masks,
         source_files,
         trace_active,
+        no_cow_active,
         check_host_errors,
         checked_overflow,
         local_vars,
@@ -1760,6 +1762,9 @@ pub(super) fn try_compile_sync_fn_from_mir(
         val_map: BTreeMap::new(),
         live_temp_heap_texts: Vec::new(),
     };
+    if no_cow_active {
+        emitter.emit_no_cow_enter();
+    }
     if trace_active {
         emitter.emit_trace_push();
     }
@@ -1835,6 +1840,9 @@ pub(super) fn try_compile_sync_fn_from_mir(
                     }
                 }
                 emitter.emit_cleanup_owned_rc(false);
+                if emitter.no_cow_active {
+                    emitter.call_0_void(emitter.rt.no_cow_exit);
+                }
                 if emitter.trace_active {
                     emitter.call_0_void(emitter.rt.trace_pop);
                 }

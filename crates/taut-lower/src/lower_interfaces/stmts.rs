@@ -1431,7 +1431,7 @@ impl LowerCtx {
     }
 
     #[allow(clippy::too_many_arguments)]
-    pub(super) fn lower_args_for_params(
+    pub(super) fn lower_args_for_params_with_raw(
         &mut self,
         params: &[ParamDecl],
         args: &[CallArg],
@@ -1440,7 +1440,7 @@ impl LowerCtx {
         var_types: &BTreeMap<String, TypeExpr>,
         ret_ty: Option<&TypeExpr>,
         sp: Span,
-    ) -> Vec<CallArg> {
+    ) -> (Vec<CallArg>, Vec<Expr>) {
         let canonical: Vec<(CallArg, bool)> = match resolve_call_args(params, args, sp) {
             Ok(res) => res.into_iter().map(|r| (r.arg, r.is_default)).collect(),
             Err(_) => args
@@ -1448,6 +1448,7 @@ impl LowerCtx {
                 .map(|a| (CallArg { name: None, value: a.value.clone() }, false))
                 .collect(),
         };
+        let raw_args: Vec<Expr> = canonical.iter().map(|(a, _)| a.value.clone()).collect();
         let empty_vars: BTreeMap<String, TypeExpr> = BTreeMap::new();
         let mut out: Vec<Option<CallArg>> = vec![None; canonical.len()];
         // Pass 1: lower non-lambda arguments and unify generic type parameters
@@ -1488,7 +1489,7 @@ impl LowerCtx {
                 });
             }
         }
-        out.into_iter().map(|x| x.unwrap()).collect()
+        (out.into_iter().map(|x| x.unwrap()).collect(), raw_args)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1519,7 +1520,7 @@ impl LowerCtx {
         };
         let mname =
             self.resolve_concrete_method(&lookup_name, "call", true, &[], args, var_types)?;
-        let (final_fn, lowered_args) =
+        let (final_fn, lowered_args, raw_explicit_args) =
             if let Some(tmpl) = self.generic_templates.get(&mname).cloned() {
                 let mut subst = BTreeMap::new();
                 for (tp, ra) in tmpl.type_params.iter().zip(rargs.iter()) {
@@ -1531,7 +1532,7 @@ impl LowerCtx {
                     self.unify_type_params(&self_p.ty, &recv_base, &tmpl.type_params, &mut subst);
                 }
                 let explicit_params: Vec<ParamDecl> = tmpl.params.iter().skip(1).cloned().collect();
-                let largs = self.lower_args_for_params(
+                let (largs, rargs) = self.lower_args_for_params_with_raw(
                     &explicit_params,
                     args,
                     &tmpl.type_params,
@@ -1543,7 +1544,7 @@ impl LowerCtx {
                 if let (Some(rt), Some(exp)) = (&tmpl.ret_ty, expected_ty) {
                     self.unify_type_params(rt, exp, &tmpl.type_params, &mut subst);
                 }
-                (self.ensure_monomorphized(&mname, &subst).unwrap_or(mname), largs)
+                (self.ensure_monomorphized(&mname, &subst).unwrap_or(mname), largs, rargs)
             } else {
                 let explicit_params: Vec<ParamDecl> = self
                     .fn_sigs
@@ -1551,7 +1552,7 @@ impl LowerCtx {
                     .map(|s| s.params.iter().skip(1).cloned().collect())
                     .unwrap_or_default();
                 let mut es = BTreeMap::new();
-                let largs = self.lower_args_for_params(
+                let (largs, rargs) = self.lower_args_for_params_with_raw(
                     &explicit_params,
                     args,
                     &[],
@@ -1560,132 +1561,26 @@ impl LowerCtx {
                     ret_ty,
                     sp,
                 );
-                (mname, largs)
+                (mname, largs, rargs)
             };
-        let cell_target_var = match &orig_target.kind {
-            ExprKind::Ident(s) if self.boxed_cells.contains_key(s) => {
-                let is_inout_self = self
-                    .fn_sigs
-                    .get(&final_fn)
-                    .and_then(|s| s.params.first())
-                    .is_some_and(|p| p.is_inout);
-                if is_inout_self {
-                    Some((s.clone(), self.boxed_cells[s].clone()))
-                } else {
-                    None
-                }
-            }
-            _ => None,
-        };
-        if let Some((cell_var, inner_ty)) = cell_target_var {
-            let cid = self.fresh_id();
-            let ctmp = format!("__ctmp_{}", cid);
-            let mut call_args = Vec::with_capacity(lowered_args.len() + 1);
-            call_args.push(CallArg {
-                name: None,
-                value: Expr {
-                    kind: ExprKind::Ident(ctmp.clone()),
-                    span: sp,
-                 id: Default::default() },
-            });
-            call_args.extend(lowered_args);
-            self.box_call_args(&final_fn, &mut call_args, var_types);
-            let mcall = Expr {
-                kind: ExprKind::Call {
-                    callee: Box::new(Expr {
-                        kind: ExprKind::Ident(final_fn.clone()),
-                        span: callee_span,
-                     id: Default::default() }),
-                    args: call_args,
-                },
-                span: sp,
-             id: Default::default() };
-            let m_ret = self.fn_sigs.get(&final_fn).and_then(|s| s.ret_ty.clone());
-            let set_stmt = Stmt::Expr {
-                expr: Expr {
-                    kind: ExprKind::Call {
-                        callee: Box::new(Expr {
-                            kind: ExprKind::Ident("__cell_set".into()),
-                            span: sp,
-                         id: Default::default() }),
-                        args: vec![
-                            CallArg {
-                                name: None,
-                                value: Expr {
-                                    kind: ExprKind::Ident(cell_var),
-                                    span: sp,
-                                 id: Default::default() },
-                            },
-                            CallArg {
-                                name: None,
-                                value: Expr {
-                                    kind: ExprKind::Ident(ctmp.clone()),
-                                    span: sp,
-                                 id: Default::default() },
-                            },
-                        ],
-                    },
-                    span: sp,
-                 id: Default::default() },
-                is_discard: false,
-                span: sp,
-            };
-            let mut bstmts = vec![Stmt::Let {
-                name: ctmp,
-                ty: Some(inner_ty),
-                value: lowered_target,
-                is_mut: true,
-                span: sp,
-            }];
-            let btail = if let Some(rt) = m_ret {
-                let cres = format!("__cres_{}", cid);
-                bstmts.push(Stmt::Let {
-                    name: cres.clone(),
-                    ty: Some(rt),
-                    value: mcall,
-                    is_mut: false,
-                    span: sp,
-                });
-                bstmts.push(set_stmt);
-                Some(Box::new(Expr {
-                    kind: ExprKind::Ident(cres),
-                    span: sp,
-                 id: Default::default() }))
-            } else {
-                bstmts.push(Stmt::Expr {
-                    expr: mcall,
-                    is_discard: false,
-                    span: sp,
-                });
-                bstmts.push(set_stmt);
-                None
-            };
-            return Some(Expr {
-                kind: ExprKind::Block(Block {
-                    stmts: bstmts,
-                    tail: btail,
-                    span: sp,
-                }),
-                span: sp,
-             id: Default::default() });
-        }
+        let mut full_raw_args = Vec::with_capacity(raw_explicit_args.len() + 1);
+        full_raw_args.push(orig_target.clone());
+        full_raw_args.extend(raw_explicit_args);
         let mut full_args = Vec::with_capacity(lowered_args.len() + 1);
         full_args.push(CallArg {
             name: None,
             value: lowered_target,
         });
         full_args.extend(lowered_args);
-        self.box_call_args(&final_fn, &mut full_args, var_types);
-        Some(Expr {
-            kind: ExprKind::Call {
-                callee: Box::new(Expr {
-                    kind: ExprKind::Ident(final_fn),
-                    span: callee_span,
-                 id: Default::default() }),
-                args: full_args,
-            },
-            span: sp,
-         id: Default::default() })
+        Some(self.finish_lowered_fn_call(
+            final_fn,
+            &full_raw_args,
+            full_args,
+            callee_span,
+            sp,
+            var_types,
+            ret_ty,
+        ))
     }
 
     pub(super) fn lower_args_two_pass(

@@ -1209,4 +1209,368 @@ pub fn main() Int {
             );
         }
     }
+
+    #[test]
+    fn kova_bug1_sync_out_shared_parent_rmw_store_index_zero_uaf() {
+        // Exact minimal reproducer of the Core 3.0 `spectest` `sync_out` -> `sync_in` UAF:
+        //   var oe = registry[b.owner_idx]
+        //   var oi = oe.inst                  // tracked borrow -> `oi` header is even (shared!)
+        //   oi.memories[slot] = ...           // StoreIndex on `__mir_rmw_*` MUST rc_inc_if_rec_shared!
+        //   oi.tables[slot] = ...
+        //   oi.globals[slot] = ...
+        //   registry[b.owner_idx] = NamedInst { ..., inst = oi }
+        // Followed by `Text` allocations ("line") that previously reused the prematurely-freed List,
+        // and `sync_in` reading `own.memories` / `own.tables` / `own.globals`!
+        let src = r#"
+record Mem {
+    data Bytes
+    pages Int
+}
+
+record Tab {
+    elems List[Int]
+    cap Int
+}
+
+record Glob {
+    val Int
+    tag Text
+}
+
+record Instance {
+    memories List[Mem]
+    tables List[Tab]
+    globals List[Glob]
+    id Int
+}
+
+record Binding {
+    kind Int
+    local_idx Int
+    owner_idx Int
+    owner_slot Int
+}
+
+record NamedInst {
+    name Text
+    inst Instance
+    bindings List[Binding]
+}
+
+fn sync_in(inout inst Instance, bindings List[Binding], registry List[NamedInst]) {
+    var i = 0
+    while i < bindings.len() {
+        let b = bindings[i]
+        if b.owner_idx >= 0 && b.owner_idx < registry.len() {
+            let own = registry[b.owner_idx].inst
+            if b.kind == 0 && b.local_idx < inst.memories.len() && b.owner_slot < own.memories.len() {
+                inst.memories[b.local_idx] = own.memories[b.owner_slot]
+            } else if b.kind == 1 && b.local_idx < inst.tables.len() && b.owner_slot < own.tables.len() {
+                inst.tables[b.local_idx] = own.tables[b.owner_slot]
+            } else if b.kind == 2 && b.local_idx < inst.globals.len() && b.owner_slot < own.globals.len() {
+                inst.globals[b.local_idx] = own.globals[b.owner_slot]
+            }
+        }
+        i += 1
+    }
+}
+
+fn sync_out(inst Instance, bindings List[Binding], inout registry List[NamedInst]) {
+    var i = 0
+    while i < bindings.len() {
+        let b = bindings[i]
+        if b.owner_idx >= 0 && b.owner_idx < registry.len() {
+            var oe = registry[b.owner_idx]
+            var oi = oe.inst
+            if b.kind == 0 && b.local_idx < inst.memories.len() && b.owner_slot < oi.memories.len() {
+                oi.memories[b.owner_slot] = inst.memories[b.local_idx]
+            } else if b.kind == 1 && b.local_idx < inst.tables.len() && b.owner_slot < oi.tables.len() {
+                oi.tables[b.owner_slot] = inst.tables[b.local_idx]
+            } else if b.kind == 2 && b.local_idx < inst.globals.len() && b.owner_slot < oi.globals.len() {
+                oi.globals[b.owner_slot] = inst.globals[b.local_idx]
+            }
+            registry[b.owner_idx] = NamedInst { name = oe.name, inst = oi, bindings = oe.bindings }
+        }
+        i += 1
+    }
+}
+
+fn mk_inst(seed Int) Instance {
+    var d = Bytes.filled(8, seed)
+    var ms List[Mem] = [Mem { data = d, pages = seed }]
+    var ts List[Tab] = [Tab { elems = [seed, seed + 1], cap = 2 }]
+    var gs List[Glob] = [Glob { val = seed * 10, tag = "glob" }]
+    Instance { memories = ms, tables = ts, globals = gs, id = seed }
+}
+
+pub fn main() Int {
+    var registry List[NamedInst] = []
+    registry.push(NamedInst { name = "I1", inst = mk_inst(1), bindings = [] })
+    registry.push(NamedInst { name = "I2", inst = mk_inst(2), bindings = [] })
+    // Register step (mirrors `let cur = registry[0]; registry[0] = NamedInst { ..., inst = cur.inst }`)
+    let c0 = registry[0]
+    registry[0] = NamedInst { name = "I1_reg", inst = c0.inst, bindings = c0.bindings }
+
+    var bs List[Binding] = [
+        Binding { kind = 0, local_idx = 0, owner_idx = 0, owner_slot = 0 },
+        Binding { kind = 1, local_idx = 0, owner_idx = 0, owner_slot = 0 },
+        Binding { kind = 2, local_idx = 0, owner_idx = 0, owner_slot = 0 }
+    ]
+    var cur = mk_inst(10)
+    var round = 0
+    var acc = 0
+    while round < 40 {
+        sync_in(cur, bs, registry)
+        var g = cur.globals[0]
+        cur.globals[0] = Glob { val = g.val + 1, tag = "upd" }
+        var m = cur.memories[0]
+        cur.memories[0] = Mem { data = m.data, pages = m.pages + 1 }
+        var t = cur.tables[0]
+        cur.tables[0] = Tab { elems = t.elems, cap = t.cap + 1 }
+        sync_out(cur, bs, registry)
+        // Churn 4-byte Text allocations ("line") matching 1-elem List slab size class!
+        var churn List[Text] = []
+        var j = 0
+        while j < 16 {
+            churn.push("line")
+            j += 1
+        }
+        acc += churn.len()
+        round += 1
+    }
+    sync_in(cur, bs, registry)
+    let final_sum = cur.globals[0].val + cur.memories[0].pages + cur.tables[0].cap + acc
+    print(final_sum)
+    0
+}
+"#;
+        let (prog, _report, mir) = lower_and_verify(src);
+        let meta = extract_program_meta(&prog, current_target_os_tag(None));
+        let kir = emit_kir_from_mir(
+            &mir,
+            &KirEmitOptions {
+                module_name: "bug1_sync_out_uaf".into(),
+                meta: Some(meta.clone()),
+                ..KirEmitOptions::default()
+            },
+        )
+        .expect("emit kir (must pass validate_fn_kir_soundness)");
+
+        let so_start = kir.kir_text.find("fn @taut_fn_sync_out(").expect("sync_out in KIR");
+        let so_end = kir.kir_text[so_start..]
+            .find("\n}\n")
+            .map(|n| so_start + n)
+            .unwrap_or(kir.kir_text.len());
+        let so_body = &kir.kir_text[so_start..so_end];
+        assert!(
+            so_body.contains("@kova_taut_rc_inc_and_share_list_if_rec_shared("),
+            "sync_out must guard __mir_rmw_* List[Rec] StoreIndex with @kova_taut_rc_inc_and_share_list_if_rec_shared:\n{so_body}"
+        );
+
+        let _kbc = encode_kir_text_to_kbc(&kir.kir_text).expect("encode kbc");
+        if find_kova_binary().is_ok() {
+            let run = run_mir_with_kova_with_meta(&mir, "bug1_sync_out_uaf", false, Some(meta))
+                .expect("run kova");
+            assert_eq!(run.exit_code, 0, "stdout: {}", run.stdout);
+            // Initial I1: glob=10, pages=1, cap=2. After 40 rounds (+1 each): 50 + 41 + 42 + 40*16 = 773
+            assert!(
+                run.stdout.starts_with("773\n"),
+                "expected 773, got {:?}",
+                run.stdout
+            );
+        }
+    }
+
+    #[test]
+    fn kova_wave5_no_cow_nested_inout_move_out_freeze_immortal_and_arena() {
+        let src = r#"
+import std.mem
+
+record Mem {
+    data Bytes
+}
+
+record Inst {
+    memories List[Mem]
+}
+
+record Pair {
+    left Int
+    right Int
+}
+
+record Wrap {
+    x Int
+}
+
+record VecPair {
+    left List[Int]
+    right List[Int]
+}
+
+fn bump_byte0(inout b Bytes) {
+    b.write_u32_le(0, 0x01020304)
+}
+
+fn swap_list(inout a List[Int], inout b List[Int]) {
+    let t = a
+    a = b
+    b = t
+}
+
+fn swap_int(inout a Int, inout b Int) {
+    let t = a
+    a = b
+    b = t
+}
+
+impl Pair {
+    fn add_into(self, inout dst Int) {
+        dst = dst + self.left + self.right
+    }
+}
+
+@mem.no_cow
+fn write_nested_mem() Int {
+    var b = Bytes.filled(16, 0)
+    var inst = Inst { memories = [Mem { data = b }] }
+    inst.memories[0].data.write_u32_le(0, 0x11223344)
+    let first = inst.memories[0].data.read_u32_le(0)
+    bump_byte0(inst.memories[0].data)
+    let second = inst.memories[0].data.read_u32_le(0)
+    var vp = VecPair { left = [1, 2], right = [3, 4] }
+    swap_list(vp.left, vp.right)
+    (first as Int) + (second as Int) + vp.left[0]
+}
+
+fn self_read_and_nested_list_swap_safety() Int {
+    var b = Bytes.filled(16, 0)
+    b.write_u32_le(4, 0x55667788)
+    var inst = Inst { memories = [Mem { data = b }] }
+    // Self-reading arg must NOT observe a NULL hole in `inst.memories[0].data`.
+    inst.memories[0].data.write_u32_le(0, inst.memories[0].data.read_u32_le(4) as Int)
+    let v = inst.memories[0].data.read_u32_le(0) as Int
+    // Distinct boxed `List[List[Int]]` slots swapped via `inout` (zero-copy `take_list_slot`).
+    var xs List[List[Int]] = [[7, 8]]
+    var ys List[List[Int]] = [[9, 10]]
+    swap_list(xs[0], ys[0])
+    v + xs[0][0] + ys[0][0]
+}
+
+fn swap_shared_and_extra_inout() Int {
+    var vp = VecPair { left = [10, 20], right = [30] }
+    let copy = vp
+    swap_list(vp.left, vp.right)
+    var p = Pair { left = 3, right = 4 }
+    swap_int(p.left, p.right)
+    var acc = 100
+    p.add_into(acc)
+    vp.left[0] * 10000 + copy.left[0] * 1000 + p.left * 100 + p.right * 10 + acc
+}
+
+fn pass_frozen(p Pair) Bool {
+    rc_is_immortal(p)
+}
+
+fn freeze_checks() Int {
+    let p = Pair { left = 41, right = 1 }
+    let fp = rc_freeze_immortal(p)
+    let fp_alias = fp
+    let r1 = if rc_is_immortal(fp) && rc_is_immortal(fp_alias) && pass_frozen(fp) { 1 } else { 0 }
+
+    let w = Wrap { x = 7 }
+    let fw = rc_freeze_immortal(w)
+    let r2 = if rc_is_immortal(fw) && fw.x == 7 { 1 } else { 0 }
+
+    let vp = VecPair { left = [5, 6], right = [7] }
+    let fvp = rc_freeze_immortal(vp)
+    let r3 = if rc_is_immortal(fvp) && rc_is_immortal(fvp.left) && rc_is_immortal(fvp.right) { 1 } else { 0 }
+
+    let xs = rc_freeze_immortal([1, 2, 3])
+    let r4 = if rc_is_immortal(xs) { 1 } else { 0 }
+
+    fp.left + fp.right + r1 + r2 + r3 + r4
+}
+
+@mem.arena
+fn arena_sum(n Int) Int {
+    var xs List[Int] = []
+    var i = 0
+    while i < n {
+        xs.push(i)
+        i += 1
+    }
+    var s = 0
+    var j = 0
+    while j < xs.len() {
+        s += xs[j]
+        j += 1
+    }
+    s
+}
+
+pub fn main() Int {
+    let a = write_nested_mem()
+    let b = swap_shared_and_extra_inout()
+    let c = freeze_checks()
+    let d = arena_sum(10)
+    let e = self_read_and_nested_list_swap_safety()
+    print(a)
+    print(b)
+    print(c)
+    print(d)
+    print(e)
+    0
+}
+"#;
+        let (prog, _report, mir) = lower_and_verify(src);
+        let meta = extract_program_meta(&prog, current_target_os_tag(None));
+        let kir = emit_kir_from_mir(
+            &mir,
+            &KirEmitOptions {
+                module_name: "wave5_t5c".into(),
+                meta: Some(meta.clone()),
+                ..KirEmitOptions::default()
+            },
+        )
+        .expect("emit kir");
+
+        assert!(
+            kir.kir_text.contains("@kova_taut_no_cow_enter(")
+                && kir.kir_text.contains("@kova_taut_no_cow_exit()"),
+            "expected @mem.no_cow enter/exit guards in KIR"
+        );
+        assert!(
+            kir.kir_text.contains("@kova_taut_take_list_slot(")
+                && kir.kir_text.contains("mo_uniq_"),
+            "expected zero-copy move-out (@kova_taut_take_list_slot + mo_uniq_) in KIR"
+        );
+        assert!(
+            kir.kir_text.contains("@kova_taut_arena_enter()")
+                && kir.kir_text.contains("@kova_taut_arena_exit("),
+            "expected @mem.arena enter/exit guards in KIR"
+        );
+        assert!(
+            kir.kir_text.contains("@__kova_freeze_rec_VecPair(")
+                && kir.kir_text.contains("@__kova_freeze_flat_shell(")
+                && kir.kir_text.contains("@kova_taut_rc_freeze_immortal("),
+            "expected recursive record + flat-shell + TautObj immortal freeze helpers in KIR"
+        );
+
+        let _kbc = encode_kir_text_to_kbc(&kir.kir_text).expect("encode kbc");
+        if find_kova_binary().is_ok() {
+            let run = run_mir_with_kova_with_meta(&mir, "wave5_t5c", false, Some(meta))
+                .expect("run kova");
+            assert_eq!(run.exit_code, 0, "stdout: {}", run.stdout);
+            let lines: Vec<&str> = run.stdout.lines().collect();
+            let exp_a = format!("{}", 0x11223344i64 + 0x01020304i64 + 3);
+            let exp_e = format!("{}", 0x55667788i64 + 9 + 7);
+            assert_eq!(
+                lines,
+                vec![exp_a.as_str(), "310537", "46", "45", exp_e.as_str(), "main() => 0"],
+                "unexpected wave5 output: {:?}",
+                lines
+            );
+        }
+    }
 }

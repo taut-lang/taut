@@ -1078,6 +1078,9 @@ pub(crate) fn is_readonly_rt_sym(sym: &str) -> bool {
             | "kova_taut_bf16_to_f64"
             | "kova_taut_saturating_add_i64"
             | "kova_taut_saturating_sub_i64"
+            | "taut_rc_is_immortal"
+            | "kova_taut_rc_is_immortal"
+            | "kova_taut_rec_is_immortal"
     )
 }
 
@@ -1093,6 +1096,7 @@ pub(crate) fn is_readonly_builtin_name(callee: &str) -> bool {
             callee,
             "len"
                 | "is_empty"
+                | "rc_is_immortal"
                 | "__m__Bytes__len"
                 | "__m__Bytes__is_empty"
                 | "__m__Bytes__read_u16_le"

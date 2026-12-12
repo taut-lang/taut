@@ -911,6 +911,9 @@ int64_t taut_bytes_push(int64_t b, int64_t byte_val) {
         hdr->len = old_len + 1;
         return b;
     }
+    if (!is_uniq) {
+        taut_cow_record_abi(10, old_len, old_len);
+    }
     int64_t new_cap = (old_len >= cap_bytes)
         ? taut_rt_core_next_bytes_cap(cap_bytes, old_len + 1)
         : taut_rt_core_next_bytes_cap(0, old_len + 16);
@@ -949,6 +952,9 @@ static int64_t taut_bytes_append_raw(int64_t b, const uint8_t* src, int64_t add_
         }
         hdr->len = new_len;
         return b;
+    }
+    if (!is_uniq) {
+        taut_cow_record_abi(10, old_len, old_len);
     }
     int64_t new_cap = taut_rt_core_next_bytes_cap(cap_bytes, new_len);
     int64_t new_words = taut_rt_core_bytes_words(new_cap, 0);
@@ -997,6 +1003,7 @@ int64_t taut_bytes_clear(int64_t b) {
         hdr->len = 0;
         return b;
     }
+    taut_cow_record_abi(10, hdr->len, 0);
     int64_t cap_bytes = hdr->cap * 8;
     taut_rc_dec(b);
     return taut_bytes_new(cap_bytes);

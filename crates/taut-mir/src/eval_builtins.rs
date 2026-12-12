@@ -1,6 +1,8 @@
 //! Built-in function, method, operator, and hashing evaluation helpers for `taut-mir::eval`.
 
-use super::eval::{MirStackMem, MirValue, eval_mir_fn_bounded_out, opt_none, opt_some};
+use super::eval::{
+    MirStackMem, MirValue, eval_mir_fn_bounded_inout, eval_mir_fn_bounded_out, opt_none, opt_some,
+};
 use crate::MirProgram;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -997,6 +999,8 @@ pub(crate) fn try_eval_builtin_call(
             (MirValue::Int(a), MirValue::Int(b)) => Ok(Some(MirValue::Int(a.saturating_mul(*b)))),
             _ => Ok(None),
         },
+        "rc_freeze_immortal" if args.len() == 1 => Ok(Some(args[0].clone())),
+        "rc_is_immortal" if args.len() == 1 => Ok(Some(MirValue::Bool(true))),
         _ => Ok(None),
     }
 }
@@ -1030,6 +1034,73 @@ fn saturate_to_int_width(v: i128, bits: u8, signed: bool) -> i64 {
         let max_v = (1i128 << bits) - 1;
         v.clamp(0, max_v) as i64
     }
+}
+
+/// Evaluates `recv.method(args)` returning `(return_value, Option<updated_receiver>, extra_inout_outs)`
+/// so user methods with additional `inout` parameters (`pidx >= 1`) write back cleanly in MIR eval.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn eval_method_call_inout(
+    prog: &MirProgram,
+    recv: MirValue,
+    method: &str,
+    args: &[MirValue],
+    int_width: Option<(u8, bool)>,
+    steps_left: &mut usize,
+    output: &mut Vec<String>,
+    bufs: &mut Vec<Vec<u8>>,
+    stack_mem: &mut MirStackMem,
+) -> Result<(MirValue, Option<MirValue>, Vec<(usize, MirValue)>), String> {
+    let user_qname = match &recv {
+        MirValue::Record { name, .. } => Some(format!("{}.{}", name, method)),
+        MirValue::Enum { enum_name, .. } => {
+            let is_builtin_opt_res = (enum_name == "Option"
+                && matches!(method, "is_some" | "is_none" | "unwrap_or" | "ok_or"))
+                || (enum_name == "Result"
+                    && matches!(method, "is_ok" | "is_err" | "unwrap_or" | "ok" | "err"));
+            if is_builtin_opt_res {
+                None
+            } else {
+                Some(format!("{}.{}", enum_name, method))
+            }
+        }
+        _ => None,
+    };
+    if let Some(qname) = user_qname {
+        let mut full_args = Vec::with_capacity(args.len() + 1);
+        full_args.push(recv);
+        full_args.extend(args.iter().cloned());
+        let (rv, outs) = eval_mir_fn_bounded_inout(
+            prog,
+            &qname,
+            &full_args,
+            steps_left,
+            output,
+            bufs,
+            stack_mem,
+        )?;
+        let mut updated_recv = None;
+        let mut extra_outs = Vec::new();
+        for (pidx, val) in outs {
+            if pidx == 0 {
+                updated_recv = Some(val);
+            } else {
+                extra_outs.push((pidx, val));
+            }
+        }
+        return Ok((rv, updated_recv, extra_outs));
+    }
+    let (rv, updated_recv) = eval_method_call(
+        prog,
+        recv,
+        method,
+        args,
+        int_width,
+        steps_left,
+        output,
+        bufs,
+        stack_mem,
+    )?;
+    Ok((rv, updated_recv, Vec::new()))
 }
 
 /// Evaluates `recv.method(args)`. Returns `(return_value, Option<updated_receiver>)`.

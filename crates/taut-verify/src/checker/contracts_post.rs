@@ -668,6 +668,11 @@ impl CheckerCtx {
             ("write_u64_le", 2, true) => OopSeqMutKind::BytesWrite { helper: "__smt_bytes_write_u64_le", off: args[0].value.clone(), val: args[1].value.clone() },
             ("write_u64_be", 2, true) => OopSeqMutKind::BytesWrite { helper: "__smt_bytes_write_u64_be", off: args[0].value.clone(), val: args[1].value.clone() },
             ("set", 2, true) => OopSeqMutKind::BytesWrite { helper: "__smt_bytes_set_guarded", off: args[0].value.clone(), val: args[1].value.clone() },
+            ("append", 1, true)
+            | ("append_range", 3, true)
+            | ("append_text", 1, true)
+            | ("push_text", 1, true)
+            | ("extend", 1, false) => OopSeqMutKind::SeqGrow,
             _ => return None,
         };
         let flat = lpath.replace('.', "__");
@@ -733,6 +738,12 @@ impl CheckerCtx {
                     lk.clone(),
                     AbsInt::top().refine_interval(old_len.interval.add(Interval::exact(1))),
                 );
+                for ((a, b), dv) in old_len_diffs {
+                    if b == lk {
+                        let nd = dv.saturating_sub(1);
+                        env.diffs.entry((a, b)).and_modify(|cur| *cur = (*cur).min(nd)).or_insert(nd);
+                    }
+                }
                 let prev_l = self.fresh_internal_name(&format!("__ssa_{}", lk));
                 smt_int_vars.insert(lk.clone());
                 smt_int_vars.insert(prev_l.clone());
@@ -792,6 +803,12 @@ impl CheckerCtx {
                     lk.clone(),
                     AbsInt::top().refine_interval(old_len.interval.add(Interval::exact(width as i128))),
                 );
+                for ((a, b), dv) in old_len_diffs {
+                    if b == lk {
+                        let nd = dv.saturating_sub(width as i128);
+                        env.diffs.entry((a, b)).and_modify(|cur| *cur = (*cur).min(nd)).or_insert(nd);
+                    }
+                }
                 let prev_l = self.fresh_internal_name(&format!("__ssa_{}", lk));
                 smt_int_vars.insert(lk.clone());
                 smt_int_vars.insert(prev_l.clone());
@@ -892,6 +909,65 @@ impl CheckerCtx {
                     ));
                 }
             }
+            OopSeqMutKind::SeqGrow => {
+                let lo = old_len.interval.min.max(0);
+                env.set_int(lk.clone(), AbsInt::top().refine_interval(Interval { min: lo, max: i128::MAX }));
+                for ((a, b), dv) in old_len_diffs {
+                    if b == lk {
+                        env.diffs.entry((a, b)).and_modify(|cur| *cur = (*cur).min(dv)).or_insert(dv);
+                    }
+                }
+                let prev_l = self.fresh_internal_name(&format!("__ssa_{}", lk));
+                smt_int_vars.insert(lk.clone());
+                smt_int_vars.insert(prev_l.clone());
+                rename_ident_in_premises(smt_premises, &ak, &prev_ak);
+                rename_ident_in_premises(&mut saved_premises, &ak, &prev_ak);
+                rename_ident_in_premises(smt_premises, &lk, &prev_l);
+                rename_ident_in_premises(&mut saved_premises, &lk, &prev_l);
+                smt_premises.extend(saved_premises);
+                smt_premises.push((
+                    Expr {
+                        kind: ExprKind::Binary {
+                            op: BinOp::Ge,
+                            left: Box::new(Expr { kind: ExprKind::Ident(lk.clone()), span, id: Default::default() }),
+                            right: Box::new(Expr { kind: ExprKind::Ident(prev_l), span, id: Default::default() }),
+                        },
+                        span,
+                        id: Default::default(),
+                    },
+                    BTreeMap::new(),
+                ));
+            }
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn finish_oop_seq_mut_stmt(
+        &mut self,
+        prev_defer: bool,
+        oop_seq_snap: Option<OopSeqMutSnap>,
+        span: Span,
+        active_mutate: &Option<String>,
+        var_types: &BTreeMap<String, TypeExpr>,
+        env: &mut L0Env,
+        smt_int_vars: &mut BTreeSet<String>,
+        smt_premises: &mut Vec<(Expr, BTreeMap<String, String>)>,
+    ) {
+        self.cur_defer_field_inv_check = prev_defer;
+        if let Some(snap) = oop_seq_snap {
+            self.apply_oop_seq_mut(snap, span, env, smt_int_vars, smt_premises, var_types);
+        }
+        let pending = std::mem::take(&mut self.pending_inout_field_inv_checks);
+        for (fexpr, lbl) in pending {
+            self.check_inout_field_parent_invariants(
+                &fexpr,
+                &lbl,
+                active_mutate,
+                var_types,
+                env,
+                smt_int_vars,
+                smt_premises,
+            );
         }
     }
 }
@@ -901,6 +977,7 @@ pub(super) enum OopSeqMutKind {
     ListPush(Expr),
     BytesPush { width: usize, helper: &'static str, val: Expr },
     BytesWrite { helper: &'static str, off: Expr, val: Expr },
+    SeqGrow,
 }
 
 pub(super) struct OopSeqMutSnap {

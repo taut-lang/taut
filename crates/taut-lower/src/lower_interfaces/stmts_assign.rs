@@ -312,6 +312,318 @@ impl LowerCtx {
          id: Default::default() }
     }
 
+    /// Returns `true` iff a single `inout` argument expression must be lowered through
+    /// 4-step live-root RMW (`var __io_val_k = <read>; call(...); <writeback>`).
+    fn inout_arg_needs_rmw(
+        &self,
+        raw_arg: &Expr,
+        inout_count: usize,
+        var_types: &BTreeMap<String, TypeExpr>,
+    ) -> bool {
+        match &raw_arg.kind {
+            ExprKind::Ident(v) => self.boxed_cells.contains_key(v),
+            ExprKind::Field { target, .. } => {
+                if inout_count > 1 {
+                    return true;
+                }
+                match &target.kind {
+                    ExprKind::Ident(v) if !self.boxed_cells.contains_key(v) => {
+                        let oty = self.resolve_alias(&self.infer_expr_ty(target, var_types));
+                        let oname = type_head_name(&oty);
+                        self.bitfields.contains_key(&oname)
+                            || self.mixed_bitfields.contains_key(&oname)
+                    }
+                    _ => true,
+                }
+            }
+            ExprKind::Index { .. } => true,
+            _ => false,
+        }
+    }
+
+    /// Hoists every index subexpression inside an `inout` place (`xs[i].data`, `a[i][j]`)
+    /// left-to-right into immutable temporaries while preserving `NodeId` on `ExprKind::Index`
+    /// so HIR `index_ops` lookup succeeds during both Step 2 load and Step 4 writeback.
+    #[allow(clippy::too_many_arguments)]
+    fn hoist_inout_place_indices(
+        &mut self,
+        raw_place: &Expr,
+        span: Span,
+        var_types: &mut BTreeMap<String, TypeExpr>,
+        ret_ty: Option<&TypeExpr>,
+        stmts: &mut Vec<Stmt>,
+    ) -> Expr {
+        match &raw_place.kind {
+            ExprKind::Field { target, field } => {
+                let nt = self.hoist_inout_place_indices(target, span, var_types, ret_ty, stmts);
+                Expr {
+                    kind: ExprKind::Field {
+                        target: Box::new(nt),
+                        field: field.clone(),
+                    },
+                    span: raw_place.span,
+                    id: raw_place.id,
+                }
+            }
+            ExprKind::Index { target, index } => {
+                let nt = self.hoist_inout_place_indices(target, span, var_types, ret_ty, stmts);
+                let li = self.lower_expr(index, var_types, ret_ty, None);
+                let idx_ty = self
+                    .hir
+                    .index_ops
+                    .get(&raw_place.id)
+                    .map(|op| self.instantiate_hir_ty(&op.key_ty))
+                    .unwrap_or_else(|| self.infer_expr_ty(&li, var_types));
+                let id = self.fresh_id();
+                let iname = format!("__io_idx_{}", id);
+                stmts.push(Stmt::Let {
+                    name: iname.clone(),
+                    ty: if idx_ty.display_name() != "Any" {
+                        Some(idx_ty.clone())
+                    } else {
+                        None
+                    },
+                    value: li,
+                    is_mut: false,
+                    span,
+                });
+                var_types.insert(iname.clone(), idx_ty);
+                Expr {
+                    kind: ExprKind::Index {
+                        target: Box::new(nt),
+                        index: Box::new(Expr {
+                            kind: ExprKind::Ident(iname),
+                            span: index.span,
+                            id: NodeId::DUMMY,
+                        }),
+                    },
+                    span: raw_place.span,
+                    id: raw_place.id,
+                }
+            }
+            _ => raw_place.clone(),
+        }
+    }
+
+    /// Unified call emitter handling arbitrary nested field/index `inout` projections and
+    /// multiple disjoint `inout` arguments (e.g. `mem.swap(pair.left, pair.right)`,
+    /// `mem.take(inst.memories[0].data, Bytes.new(0))`, `inst.memories[0].data.write_u32_le(...)`)
+    /// using the 4-step live-root strategy (zero lost writes even when the root container is shared).
+    #[inline(never)]
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn finish_lowered_fn_call(
+        &mut self,
+        final_fn: String,
+        raw_args: &[Expr],
+        mut lowered_args: Vec<CallArg>,
+        callee_span: Span,
+        sp: Span,
+        var_types: &BTreeMap<String, TypeExpr>,
+        ret_ty: Option<&TypeExpr>,
+    ) -> Expr {
+        let sig_opt = self.fn_sigs.get(&final_fn).cloned();
+        let needs_projection = sig_opt.as_ref().is_some_and(|sig| {
+            let inout_count = sig
+                .params
+                .iter()
+                .enumerate()
+                .filter(|(i, p)| p.is_inout && *i < raw_args.len())
+                .count();
+            if inout_count == 0 {
+                return false;
+            }
+            sig.params.iter().enumerate().any(|(i, p)| {
+                p.is_inout
+                    && i < raw_args.len()
+                    && self.inout_arg_needs_rmw(&raw_args[i], inout_count, var_types)
+            })
+        });
+        if !needs_projection {
+            self.box_call_args(&final_fn, &mut lowered_args, var_types);
+            return Expr {
+                kind: ExprKind::Call {
+                    callee: Box::new(Expr {
+                        kind: ExprKind::Ident(final_fn),
+                        span: callee_span,
+                        id: Default::default(),
+                    }),
+                    args: lowered_args,
+                },
+                span: sp,
+                id: Default::default(),
+            };
+        }
+
+        let sig = sig_opt.unwrap();
+        let inout_count = sig
+            .params
+            .iter()
+            .enumerate()
+            .filter(|(i, p)| p.is_inout && *i < raw_args.len())
+            .count();
+        let mut local_vt = var_types.clone();
+        let mut bstmts: Vec<Stmt> = Vec::new();
+        let mut call_args: Vec<Option<CallArg>> = vec![None; lowered_args.len()];
+        let mut rmw_places: Vec<(usize, Expr, TypeExpr)> = Vec::new();
+
+        // Step 1: Evaluate all non-`inout` args and all index subexpressions in `inout` paths
+        //         left-to-right into immutable temporaries BEFORE loading any `inout` path.
+        for (i, larg) in lowered_args.into_iter().enumerate() {
+            let is_io = sig.params.get(i).is_some_and(|p| p.is_inout);
+            if is_io && i < raw_args.len() && self.inout_arg_needs_rmw(&raw_args[i], inout_count, &local_vt) {
+                let saved_place = self.hoist_inout_place_indices(
+                    &raw_args[i],
+                    sp,
+                    &mut local_vt,
+                    ret_ty,
+                    &mut bstmts,
+                );
+                let pty = sig.params[i].ty.clone();
+                rmw_places.push((i, saved_place, pty));
+            } else if is_io {
+                call_args[i] = Some(larg);
+            } else if matches!(
+                larg.value.kind,
+                ExprKind::Int(_) | ExprKind::Float(_) | ExprKind::Bool(_) | ExprKind::Str(_)
+            ) {
+                call_args[i] = Some(larg);
+            } else {
+                let id = self.fresh_id();
+                let aname = format!("__io_arg_{}", id);
+                let mut aty = self.infer_expr_ty(&larg.value, &local_vt);
+                if aty.display_name() == "Any"
+                    && let Some(p) = sig.params.get(i)
+                {
+                    aty = p.effective_type();
+                }
+                bstmts.push(Stmt::Let {
+                    name: aname.clone(),
+                    ty: if aty.display_name() != "Any" {
+                        Some(aty.clone())
+                    } else {
+                        None
+                    },
+                    value: larg.value,
+                    is_mut: false,
+                    span: sp,
+                });
+                local_vt.insert(aname.clone(), aty);
+                call_args[i] = Some(CallArg {
+                    name: None,
+                    value: Expr {
+                        kind: ExprKind::Ident(aname),
+                        span: sp,
+                        id: NodeId::DUMMY,
+                    },
+                });
+            }
+        }
+
+        // Step 2: Load each nested/boxed `inout` path into a fresh mutable `var __io_val_k`.
+        let mut writebacks: Vec<(Expr, Expr)> = Vec::with_capacity(rmw_places.len());
+        for (i, saved_place, pty) in rmw_places {
+            let read_expr = self.lower_expr(&saved_place, &local_vt, ret_ty, None);
+            let inferred = self.infer_expr_ty(&read_expr, &local_vt);
+            let val_ty = if inferred.display_name() != "Any" {
+                inferred
+            } else {
+                pty
+            };
+            let id = self.fresh_id();
+            let vname = format!("__io_val_{}", id);
+            bstmts.push(Stmt::Let {
+                name: vname.clone(),
+                ty: if val_ty.display_name() != "Any" {
+                    Some(val_ty.clone())
+                } else {
+                    None
+                },
+                value: read_expr,
+                is_mut: true,
+                span: sp,
+            });
+            local_vt.insert(vname.clone(), val_ty);
+            let val_ident = Expr {
+                kind: ExprKind::Ident(vname),
+                span: sp,
+                id: NodeId::DUMMY,
+            };
+            call_args[i] = Some(CallArg {
+                name: None,
+                value: val_ident.clone(),
+            });
+            writebacks.push((saved_place, val_ident));
+        }
+
+        // Step 3: Invoke callee with `__io_val_k` (nested paths) and direct `Ident` (plain vars).
+        let mut final_call_args: Vec<CallArg> = call_args.into_iter().map(|a| a.unwrap()).collect();
+        self.box_call_args(&final_fn, &mut final_call_args, &local_vt);
+        let call_expr = Expr {
+            kind: ExprKind::Call {
+                callee: Box::new(Expr {
+                    kind: ExprKind::Ident(final_fn.clone()),
+                    span: callee_span,
+                    id: Default::default(),
+                }),
+                args: final_call_args,
+            },
+            span: sp,
+            id: Default::default(),
+        };
+        let res_ident = if let Some(rt) = sig.ret_ty.clone() {
+            let id = self.fresh_id();
+            let rname = format!("__io_res_{}", id);
+            bstmts.push(Stmt::Let {
+                name: rname.clone(),
+                ty: if rt.display_name() != "Any" {
+                    Some(rt.clone())
+                } else {
+                    None
+                },
+                value: call_expr,
+                is_mut: false,
+                span: sp,
+            });
+            local_vt.insert(rname.clone(), rt);
+            Some(Box::new(Expr {
+                kind: ExprKind::Ident(rname),
+                span: sp,
+                id: NodeId::DUMMY,
+            }))
+        } else {
+            bstmts.push(Stmt::Expr {
+                expr: call_expr,
+                is_discard: false,
+                span: sp,
+            });
+            None
+        };
+
+        // Step 4: Write back every `__io_val_k` onto the LIVE root path using saved indices.
+        for (saved_place, val_ident) in writebacks {
+            self.lower_assign_stmt(
+                &saved_place,
+                AssignOp::Set,
+                &val_ident,
+                sp,
+                &mut local_vt,
+                ret_ty,
+                &mut bstmts,
+                NodeId::DUMMY,
+            );
+        }
+
+        Expr {
+            kind: ExprKind::Block(Block {
+                stmts: bstmts,
+                tail: res_ident,
+                span: sp,
+            }),
+            span: sp,
+            id: Default::default(),
+        }
+    }
+
     #[inline(never)]
     #[allow(clippy::too_many_arguments)]
     pub(super) fn lower_place_rmw_stmts<'a>(
