@@ -108,7 +108,7 @@ impl<'a> LlvmFnGen<'a> {
                 tail: None,
                 span: f.span,
             };
-            let _ = self.lower_block(&sync_blk, false, None)?;
+            let _ = self.lower_block(&sync_blk, BlockMode::Discarded, None)?;
             if self.terminated {
                 continue;
             }
@@ -317,7 +317,7 @@ impl<'a> LlvmFnGen<'a> {
     pub(super) fn lower_block(
         &mut self,
         blk: &Block,
-        want_owned_tail: bool,
+        mode: BlockMode,
         expected_tail_ty: Option<&TypeExpr>,
     ) -> Result<String, String> {
         let saved = self.save_lexical();
@@ -789,14 +789,14 @@ impl<'a> LlvmFnGen<'a> {
                         }
                         let prev_uniq = self.always_unique_vars.clone();
                         self.always_unique_vars.insert(v.to_string());
-                        let _ = self.lower_block(body, false, None)?;
+                        let _ = self.lower_block(body, BlockMode::Discarded, None)?;
                         self.always_unique_vars = prev_uniq;
                     } else {
-                        let _ = self.lower_block(body, false, None)?;
+                        let _ = self.lower_block(body, BlockMode::Discarded, None)?;
                     }
                 }
                 Stmt::Phase { body, .. } => {
-                    let _ = self.lower_block(body, false, None)?;
+                    let _ = self.lower_block(body, BlockMode::Discarded, None)?;
                 }
                 Stmt::Return { value, .. } => {
                     if let Some(e) = value {
@@ -1246,7 +1246,7 @@ impl<'a> LlvmFnGen<'a> {
                         res_is_rc: false,
                         res_expected: None,
                     });
-                    let _ = self.lower_block(body, false, None)?;
+                    let _ = self.lower_block(body, BlockMode::Discarded, None)?;
                     self.loop_stack.pop();
                     self.always_unique_vars = prev_unique_vars;
                     self.always_unique_fields = prev_unique_fields;
@@ -1284,7 +1284,7 @@ impl<'a> LlvmFnGen<'a> {
                     }
                 }
                 Stmt::Expr { expr, .. } => {
-                    last = self.lower_expr_discarded(expr)?;
+                    let _ = self.lower_expr_discarded(expr)?;
                 }
                 Stmt::LetTuple { .. } | Stmt::For { .. } | Stmt::Defer { .. } | Stmt::Ghost { .. } => {}
             }
@@ -1293,18 +1293,22 @@ impl<'a> LlvmFnGen<'a> {
         let mut move_skip_slot: Option<String> = None;
         if !self.terminated {
             if let Some(tail) = &blk.tail {
-                if want_owned_tail {
-                    if let ExprKind::Ident(tname) = &tail.kind {
-                        if !self.inout_vars.contains(tname) {
-                            if let Some(slot) = self.var_ptrs.get(tname).cloned() {
-                                if self.find_owned_slot_in_scopes(&slot, scope_idx) {
-                                    move_skip_slot = Some(slot.clone());
-                                    let lv = self.fresh_tmp();
-                                    self.code.push_str(&format!(
-                                        "  {} = load i64, ptr {}\n",
-                                        lv, slot
-                                    ));
-                                    last = lv;
+                match mode {
+                    BlockMode::Owned => {
+                        if let ExprKind::Ident(tname) = &tail.kind {
+                            if !self.inout_vars.contains(tname) {
+                                if let Some(slot) = self.var_ptrs.get(tname).cloned() {
+                                    if self.find_owned_slot_in_scopes(&slot, scope_idx) {
+                                        move_skip_slot = Some(slot.clone());
+                                        let lv = self.fresh_tmp();
+                                        self.code.push_str(&format!(
+                                            "  {} = load i64, ptr {}\n",
+                                            lv, slot
+                                        ));
+                                        last = lv;
+                                    } else {
+                                        last = self.lower_expr_owned(tail, expected_tail_ty)?;
+                                    }
                                 } else {
                                     last = self.lower_expr_owned(tail, expected_tail_ty)?;
                                 }
@@ -1314,21 +1318,18 @@ impl<'a> LlvmFnGen<'a> {
                         } else {
                             last = self.lower_expr_owned(tail, expected_tail_ty)?;
                         }
-                    } else {
-                        last = self.lower_expr_owned(tail, expected_tail_ty)?;
                     }
-                } else if matches!(
-                    expected_tail_ty.and_then(|t| scalar_kind_of_ty(t, self.alias_bases)),
-                    Some(ScalarKind::F32 | ScalarKind::F16 | ScalarKind::BF16)
-                ) {
-                    let mut temps = Vec::new();
-                    let v = self.lower_expr_borrowed_expected(tail, expected_tail_ty, &mut temps)?;
-                    if !self.terminated {
-                        self.flush_temps(&temps);
+                    BlockMode::Discarded => {
+                        let _ = self.lower_expr_discarded(tail)?;
                     }
-                    last = v;
-                } else {
-                    last = self.lower_expr_discarded(tail)?;
+                    BlockMode::Scalar => {
+                        let mut temps = Vec::new();
+                        let v = self.lower_expr_borrowed_expected(tail, expected_tail_ty, &mut temps)?;
+                        if !self.terminated {
+                            self.flush_temps(&temps);
+                        }
+                        last = v;
+                    }
                 }
             }
             if !self.terminated {

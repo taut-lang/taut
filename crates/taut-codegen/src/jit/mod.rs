@@ -26,6 +26,17 @@ mod stmts;
 
 use taut_lower::layout::{EnumVariantLayout, FieldLayout, FnMeta, LayoutTable, RecordLayout};
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(in crate::jit) enum BlockMode {
+    /// Produce an owned RC value (caller assumes ownership and will `rc_dec`).
+    Owned,
+    /// Produce a non-RC scalar value (`Int`, `Bool`, `Float`, `Ptr`, ...); RC temps flushed internally.
+    Scalar,
+    /// Statement/discarded context: propagates through `if`/`else if`/`match`/`block` so
+    /// heterogeneous statement arms never upgrade to `Owned`, and always yields `0`.
+    Discarded,
+}
+
 #[derive(Clone, Copy)]
 struct RtFuncs {
     assert_fail: FuncId,

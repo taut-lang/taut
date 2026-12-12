@@ -1121,7 +1121,18 @@ impl JitProgram {
                 if lower.trace_active {
                     lower.emit_trace_push(&f.name, f.span);
                 }
-                let ret_val = lower.lower_block(&f.body, fn_returns_rc, f.ret_ty.as_ref())?;
+                let fn_returns_unit = f.ret_ty.as_ref().is_none_or(|rt| {
+                    matches!(resolve_alias_ty(rt, &alias_bases), TypeExpr::Tuple(es, _) if es.is_empty())
+                        || matches!(resolve_alias_ty(rt, &alias_bases), TypeExpr::Named { name, .. } if name == "Unit")
+                });
+                let body_mode = if fn_returns_rc {
+                    BlockMode::Owned
+                } else if fn_returns_unit {
+                    BlockMode::Discarded
+                } else {
+                    BlockMode::Scalar
+                };
+                let ret_val = lower.lower_block(&f.body, body_mode, f.ret_ty.as_ref())?;
                 if !lower.terminated {
                     if lower.no_cow_active {
                         lower.call_rt_0_void(lower.rt.no_cow_exit);
@@ -1493,7 +1504,7 @@ impl JitProgram {
                         tail: None,
                         span: f.span,
                     };
-                    let _ = lower.lower_block(&sync_blk, false, None)?;
+                    let _ = lower.lower_block(&sync_blk, BlockMode::Discarded, None)?;
                     if lower.terminated {
                         continue;
                     }

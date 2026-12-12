@@ -1220,11 +1220,22 @@ impl<'a> LlvmFnGen<'a> {
             }
         }
 
+        let fn_returns_unit = f.ret_ty.as_ref().is_none_or(|rt| {
+            matches!(resolve_alias_ty(rt, self.alias_bases), TypeExpr::Tuple(es, _) if es.is_empty())
+                || matches!(resolve_alias_ty(rt, self.alias_bases), TypeExpr::Named { name, .. } if name == "Unit")
+        });
+        let body_mode = if self.fn_returns_rc {
+            BlockMode::Owned
+        } else if fn_returns_unit {
+            BlockMode::Discarded
+        } else {
+            BlockMode::Scalar
+        };
         let ret_val = if self.cur_fn_musttail && f.body.tail.is_some() {
             let body_only = taut_syntax::ast_helpers::rewrite_block_tail_return_for_musttail(&f.body);
-            self.lower_block(&body_only, self.fn_returns_rc, f.ret_ty.as_ref())?
+            self.lower_block(&body_only, body_mode, f.ret_ty.as_ref())?
         } else {
-            self.lower_block(&f.body, self.fn_returns_rc, f.ret_ty.as_ref())?
+            self.lower_block(&f.body, body_mode, f.ret_ty.as_ref())?
         };
         if !self.terminated {
             if is_naked {
@@ -1399,7 +1410,7 @@ impl<'a> LlvmFnGen<'a> {
             tail: None,
             span: f.body.span,
         };
-        let _ = self.lower_block(&synth_body, false, None)?;
+        let _ = self.lower_block(&synth_body, BlockMode::Discarded, None)?;
         if !self.terminated {
             for fi in 0..layout.fields.len() {
                 let dp = self.fresh_tmp();
@@ -1509,7 +1520,7 @@ impl<'a> LlvmFnGen<'a> {
             tail: None,
             span: f.body.span,
         };
-        let _ = self.lower_block(&synth_body, false, None)?;
+        let _ = self.lower_block(&synth_body, BlockMode::Discarded, None)?;
         if !self.terminated {
             if self.no_cow_active {
                 self.code.push_str("  call void @taut_no_cow_exit()\n");
