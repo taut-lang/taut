@@ -491,6 +491,85 @@ fn main() {
     }
     run_llvm_o2_build_and_exec(&src, &dir, &cache, "TRY_RC_OK:141");
 
+    // Static Perceus RC balance & block-termination verifier check (`DEF-04` / `DEF-05`)
+    // on emitted LLVM IR + negative fault-injection proofs.
+    let ir_out = dir.join("try_rc_verify.ll");
+    let emit_ir = Command::new(taut_bin())
+        .env("TAUT_CACHE_DIR", &cache)
+        .env("TAUT_NO_CACHE", "1")
+        .env("TAUT_NO_DISK_CACHE", "1")
+        .env("TAUT_VERIFY_LLVM_RC", "1")
+        .args([
+            "build",
+            src.to_str().unwrap(),
+            "--backend",
+            "llvm",
+            "--emit-ir",
+            ir_out.to_str().unwrap(),
+        ])
+        .output()
+        .expect("emit try_rc llvm ir");
+    assert!(
+        emit_ir.status.success(),
+        "emit-ir with TAUT_VERIFY_LLVM_RC=1 failed: {}",
+        String::from_utf8_lossy(&emit_ir.stderr)
+    );
+    let ir = fs::read_to_string(&ir_out).expect("read try_rc llvm ir");
+    taut_llvm::verify_emitted_llvm_rc_balance(&ir)
+        .expect("emitted try-RC LLVM IR must pass static Perceus RC balance verifier");
+
+    // Negative fault injection #1: duplicate `@__tn_rc_dec(i64 %x)` inside an emitted `@taut_fn_*` function.
+    let mut in_user_fn = false;
+    let mut dec_line_opt: Option<&str> = None;
+    let mut ret_line_opt: Option<&str> = None;
+    for l in ir.lines() {
+        let t = l.trim();
+        if t.starts_with("define ") && t.contains("@taut_fn_") {
+            in_user_fn = true;
+            continue;
+        }
+        if t == "}" {
+            in_user_fn = false;
+            continue;
+        }
+        if in_user_fn {
+            if dec_line_opt.is_none()
+                && t.starts_with("call void @__tn_rc_dec(i64 %")
+                && !t.contains("arg_")
+            {
+                dec_line_opt = Some(l);
+            }
+            if ret_line_opt.is_none() && t.starts_with("ret i64 ") {
+                ret_line_opt = Some(l);
+            }
+        }
+    }
+    let dec_line = dec_line_opt
+        .expect("expected at least one @__tn_rc_dec(i64 %...) inside a @taut_fn_* function");
+    let poisoned_dup = ir.replacen(dec_line, &format!("{dec_line}\n{dec_line}"), 1);
+    assert_ne!(poisoned_dup, ir);
+    let dup_err = taut_llvm::verify_emitted_llvm_rc_balance(&poisoned_dup)
+        .expect_err("RC verifier MUST reject injected duplicate @__tn_rc_dec");
+    assert!(
+        dup_err.contains("double-dec"),
+        "expected double-dec diagnostic, got: {dup_err}"
+    );
+
+    // Negative fault injection #2: post-terminator dead instruction after `ret i64`.
+    let ret_line = ret_line_opt.expect("expected at least one `ret i64` inside a @taut_fn_* function");
+    let poisoned_term = ir.replacen(
+        ret_line,
+        &format!("{ret_line}\n  %__injected_dead = add i64 1, 2"),
+        1,
+    );
+    assert_ne!(poisoned_term, ir);
+    let term_err = taut_llvm::verify_emitted_llvm_rc_balance(&poisoned_term)
+        .expect_err("RC verifier MUST reject injected post-terminator instruction (DEF-05)");
+    assert!(
+        term_err.contains("post-terminator"),
+        "expected post-terminator diagnostic, got: {term_err}"
+    );
+
     let _ = fs::remove_dir_all(&dir);
 }
 
@@ -653,6 +732,35 @@ fn main() {
     run_taut_test(&src, &cache, "jit", None, true);
     run_taut_test(&src, &cache, "mir", None, false);
     if kova_available() {
+        let kir_out = dir.join("text_cmp.kir");
+        let emit_kir = Command::new(taut_bin())
+            .env("TAUT_CACHE_DIR", &cache)
+            .env("TAUT_NO_CACHE", "1")
+            .env("TAUT_NO_DISK_CACHE", "1")
+            .args([
+                "build",
+                src.to_str().unwrap(),
+                "--backend",
+                "kova",
+                "--emit-kir",
+                kir_out.to_str().unwrap(),
+            ])
+            .output()
+            .expect("emit text_cmp kova kir");
+        assert!(
+            emit_kir.status.success(),
+            "emit-kir failed: {}",
+            String::from_utf8_lossy(&emit_kir.stderr)
+        );
+        let kir = fs::read_to_string(&kir_out).expect("read text_cmp kir");
+        assert!(
+            kir.contains("@kova_taut_text_cmp("),
+            "VerifiedHir.text_cmp_nodes must drive direct @kova_taut_text_cmp calls in Kova KIR"
+        );
+        assert!(
+            !kir.contains("@kova_taut_ptr_cmp("),
+            "typed Text comparisons resolved via VerifiedHir must NOT fall back to @kova_taut_ptr_cmp"
+        );
         run_taut_test(&src, &cache, "kova", None, false);
         run_build_and_exec(&src, &dir, &cache, "kova", "O3", "TEXT_CMP_OK:77");
     }

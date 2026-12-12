@@ -829,6 +829,7 @@ fn is_pure_diamond_arm(
     inout_param_map: &BTreeMap<String, usize>,
     checked_overflow: bool,
     uses_taut_rt: bool,
+    text_cmp_vals: &BTreeSet<MirVal>,
     val_use_blocks: &BTreeMap<MirVal, BTreeSet<BlockId>>,
 ) -> bool {
     if !bb.params.is_empty() || bb.insts.len() > 14 {
@@ -879,6 +880,7 @@ fn is_pure_diamond_arm(
                 }
             }
             MirInst::BinOp {
+                dst,
                 op,
                 lhs,
                 rhs,
@@ -897,7 +899,9 @@ fn is_pure_diamond_arm(
                     "BitAnd" | "BitOr" | "BitXor" | "And" | "Or" | "Implies" | "ULt" | "ULe"
                     | "UGt" | "UGe" => {}
                     "Eq" | "Ne" | "Lt" | "Le" | "Gt" | "Ge" => {
-                        if uses_taut_rt && lt == KirScalar::Ptr && rt == KirScalar::Ptr {
+                        if text_cmp_vals.contains(dst)
+                            || (uses_taut_rt && lt == KirScalar::Ptr && rt == KirScalar::Ptr)
+                        {
                             return false;
                         }
                     }
@@ -1088,6 +1092,7 @@ pub(crate) fn build_block_chains(
             inout_param_map,
             checked_overflow,
             uses_taut_rt,
+            &f.text_cmp_vals,
             &val_use_blocks,
         ) {
             return None;
@@ -1104,6 +1109,7 @@ pub(crate) fn build_block_chains(
                     inout_param_map,
                     checked_overflow,
                     uses_taut_rt,
+                    &f.text_cmp_vals,
                     &val_use_blocks,
                 )
             {

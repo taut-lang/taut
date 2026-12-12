@@ -217,9 +217,16 @@ impl<'a> FnLowerer<'a> {
                     }
                     _ => int_ty,
                 };
-                let is_u64 = !is_fp && int_ty.is_u64();
+                let is_hir_text_cmp = matches!(op, BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge)
+                    && (self.hints.text_cmp_nodes.contains(&expr.id)
+                        || self.val_ty(l) == MirType::Text
+                        || self.val_ty(r) == MirType::Text);
+                let is_u64 = !is_fp && !is_hir_text_cmp && int_ty.is_u64();
                 let op_name = binop_mir_name(*op, is_u64);
                 let d = self.fresh_val(ty);
+                if is_hir_text_cmp {
+                    self.text_cmp_vals.insert(d);
+                }
                 let nsw = self
                     .hints
                     .proved_no_overflow

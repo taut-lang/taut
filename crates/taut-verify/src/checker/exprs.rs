@@ -1095,6 +1095,8 @@ impl CheckerCtx {
                         }
                     }
                     BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge => {
+                        let l_text = matches!(&lt, TypeExpr::Named { name, .. } if name == "Text");
+                        let r_text = matches!(&rt, TypeExpr::Named { name, .. } if name == "Text");
                         if (l_float && r_int)
                             || (l_int && r_float)
                             || matches!((l_sk, r_sk), (Some(a), Some(b)) if a != b)
@@ -1110,6 +1112,8 @@ impl CheckerCtx {
                                 notes: vec!["convert explicitly with `as` cast".into()],
                                 counterexample: BTreeMap::new(),
                             });
+                        } else if (l_text || r_text) && expr.id.is_valid() {
+                            self.hir.text_cmp_nodes.insert(expr.id);
                         }
                     }
                     BinOp::Eq | BinOp::Ne => {

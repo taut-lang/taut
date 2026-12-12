@@ -662,3 +662,100 @@ pub fn main() {
         assert_eq!(taut_rt::perceus::snapshot_stats().live_objects, 0);
     }
 }
+
+#[test]
+fn hir_text_cmp_nodes_populate_reanchor_and_drive_backends() {
+    let src = r#"
+type FileName = Text
+
+record Entry {
+    key FileName
+}
+
+pub fn run_text_cmp() Int {
+    let y FileName = "init_order.go"
+    let x FileName = "main.go"
+    let e1 = Entry { key = "alpha" }
+    let e2 = Entry { key = "beta" }
+    var score = 0
+    if y < x { score += 1 }
+    if y <= x { score += 2 }
+    if x > y { score += 4 }
+    if x >= y { score += 8 }
+    if e1.key < e2.key { score += 16 }
+    if !(x == y) && (1 < 2) { score += 32 }
+    score
+}
+"#;
+    let prog = parse(src).expect("parse");
+    let rep = check_program(&prog);
+    assert!(rep.ok, "verify failed: {:?}", rep.diagnostics);
+    let hir = rep.verified_hir().expect("verified_hir");
+
+    // Exactly the 5 relational `Text`/`FileName` comparisons (`<`, `<=`, `>`, `>=`, `e1.key < e2.key`);
+    // MUST NOT include `x == y` or `1 < 2`.
+    assert_eq!(
+        hir.text_cmp_nodes.len(),
+        5,
+        "expected exactly 5 VerifiedHir.text_cmp_nodes, got: {:?}",
+        hir.text_cmp_nodes
+    );
+
+    // Cross-edit disk cache re-anchoring must preserve all 5 `text_cmp_nodes` cleanly!
+    let cache_dir = std::env::temp_dir().join(format!(
+        "taut_hir_text_cmp_cache_{}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&cache_dir);
+    let (rep1, _) = check_program_cached_on_disk(&prog, &cache_dir);
+    assert!(rep1.ok);
+    let shifted = format!("// shifted header\n\npub fn pad_fn() Int {{ 7 }}\n{}", src);
+    let prog2 = parse(&shifted).expect("parse shifted");
+    let (rep2, _) = check_program_cached_on_disk(&prog2, &cache_dir);
+    let _ = std::fs::remove_dir_all(&cache_dir);
+    assert!(rep2.ok, "shifted verify failed: {:?}", rep2.diagnostics);
+    let hir2 = rep2.verified_hir().expect("shifted verified_hir");
+    assert_eq!(
+        hir2.text_cmp_nodes.len(),
+        5,
+        "cached re-anchored HIR must preserve all 5 text_cmp_nodes"
+    );
+    assert_ne!(
+        hir2.text_cmp_nodes, hir.text_cmp_nodes,
+        "re-anchored text_cmp_nodes must track shifted NodeIds"
+    );
+
+    // Verify `VerifiedHir.text_cmp_nodes` propagates into `MirFunction.text_cmp_vals`
+    // and executes identically across MIR and Cranelift JIT (`live=0`)!
+    let prepared = prepare_program_for_codegen_with_hir(
+        &prog,
+        Some(&rep.mir.infallible_casts),
+        Some(hir),
+        |_| Ok(()),
+    )
+    .expect("lower");
+    let mir_prog = lower_program_to_ssa_mir(&prepared.program, &rep.mir.to_mir_hints());
+    let run_fn = mir_prog
+        .functions
+        .iter()
+        .find(|f| f.name == "run_text_cmp")
+        .expect("run_text_cmp in MIR");
+    assert_eq!(
+        run_fn.text_cmp_vals.len(),
+        5,
+        "expected all 5 Text relational comparisons propagated into MirFunction.text_cmp_vals"
+    );
+    assert_eq!(
+        format!("{:?}", eval_mir_fn(&mir_prog, "run_text_cmp", &[]).expect("MIR")),
+        "Int(63)"
+    );
+
+    {
+        let _perceus_guard = PERCEUS_JIT_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        taut_rt::perceus::reset_stats();
+        let jit = JitProgram::compile_with_hir(&prog, Some(&rep.mir.infallible_casts), Some(hir))
+            .expect("JIT");
+        assert_eq!(jit.call_0("run_text_cmp").expect("JIT exec"), 63);
+        assert_eq!(taut_rt::perceus::snapshot_stats().live_objects, 0);
+    }
+}

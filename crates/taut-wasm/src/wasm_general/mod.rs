@@ -351,6 +351,7 @@ pub fn compile_program_to_wasm_with_mir_stats(
                     &meta,
                     &rt_ids,
                     Some(&rep.mir.proved_no_overflow),
+                    Some(&rep.mir.hir.text_cmp_nodes),
                 )?
             }
         };

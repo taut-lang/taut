@@ -33,6 +33,7 @@ fn test_mir_fn(name: &str, params: Vec<(String, String)>, blocks: Vec<BasicBlock
         term_spans: BTreeMap::new(),
         val_origins: BTreeMap::new(),
         proved_no_overflow_vals: BTreeSet::new(),
+        text_cmp_vals: BTreeSet::new(),
         local_types: BTreeMap::new(),
         local_type_names: BTreeMap::new(),
         local_stack_arrays: BTreeMap::new(),

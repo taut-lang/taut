@@ -982,9 +982,11 @@ impl JitProgram {
                 }
             }
         }
+        let text_cmp_nodes = hir.map(|h| &h.text_cmp_nodes);
         let prepared_ssa_mir = {
             let hints = taut_mir::MirProofHints {
                 proved_no_overflow: proved_no_overflow.cloned().unwrap_or_default(),
+                text_cmp_nodes: text_cmp_nodes.cloned().unwrap_or_default(),
                 ..Default::default()
             };
             taut_mir::lower_program_to_ssa_mir(program, &hints)
@@ -1113,6 +1115,7 @@ impl JitProgram {
                     check_host_errors,
                     checked_overflow,
                     proved_no_overflow,
+                    text_cmp_nodes,
                     cur_fn_name: Some(f.name.clone()),
                     async_preempt_ctx: None,
                     terminated: false,
@@ -1230,6 +1233,7 @@ impl JitProgram {
                     check_host_errors,
                     checked_overflow,
                     proved_no_overflow,
+                    text_cmp_nodes,
                     cur_fn_name: None,
                     async_preempt_ctx: None,
                     terminated: false,
@@ -1454,6 +1458,7 @@ impl JitProgram {
                     check_host_errors,
                     checked_overflow,
                     proved_no_overflow,
+                    text_cmp_nodes,
                     cur_fn_name: Some(f.name.clone()),
                     async_preempt_ctx: None,
                     terminated: false,

@@ -223,6 +223,7 @@ struct FnLower<'a, 'b> {
     check_host_errors: bool,
     checked_overflow: bool,
     proved_no_overflow: Option<&'a ProofSet>,
+    text_cmp_nodes: Option<&'a BTreeSet<NodeId>>,
     cur_fn_name: Option<String>,
     async_preempt_ctx: Option<JitAsyncPreemptCtx>,
     terminated: bool,

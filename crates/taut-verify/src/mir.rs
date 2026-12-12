@@ -95,6 +95,7 @@ impl VerifiedMir {
             stack_promotable_vars: self.stack_promotable_vars.clone(),
             arena_verified_fns: self.arena_verified_fns.clone(),
             fip_verified_fns: self.fip_verified_fns.clone(),
+            text_cmp_nodes: self.hir.text_cmp_nodes.clone(),
         }
     }
 

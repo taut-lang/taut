@@ -814,7 +814,33 @@ pub(crate) fn eval_mir_fn_bounded_inout(
                         .cloned()
                         .ok_or_else(|| format!("undefined SSA value %{} in binop rhs", rhs.0))?;
                     let width = f.val_int_widths.get(dst).copied();
-                    let res = eval_binop_with_width(op, lv, rv, width, mir_checked_overflow())?;
+                    let res = if f.text_cmp_vals.contains(dst) {
+                        match (&lv, &rv) {
+                            (MirValue::Text(a), MirValue::Text(b)) => {
+                                let ord = a.as_bytes().cmp(b.as_bytes());
+                                MirValue::Bool(match op.as_str() {
+                                    "Lt" => ord.is_lt(),
+                                    "Le" => ord.is_le(),
+                                    "Gt" => ord.is_gt(),
+                                    "Ge" => ord.is_ge(),
+                                    other => {
+                                        return Err(format!(
+                                            "VerifiedHir text comparison received unexpected op `{}`",
+                                            other
+                                        ));
+                                    }
+                                })
+                            }
+                            _ => {
+                                return Err(format!(
+                                    "VerifiedHir text comparison (`{}`) expected Text operands, got ({:?}, {:?})",
+                                    op, lv, rv
+                                ));
+                            }
+                        }
+                    } else {
+                        eval_binop_with_width(op, lv, rv, width, mir_checked_overflow())?
+                    };
                     vals.insert(*dst, res);
                 }
                 MirInst::CastInt { dst, operand, bits, signed } => {

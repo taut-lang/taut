@@ -556,7 +556,10 @@ impl<'a, 'b> MirJitEmitter<'a, 'b> {
                 let rv = self.get_val(*rhs)?;
                 let lt = self.plan.eff_val_ty(*lhs, *ty);
                 let rt = self.plan.eff_val_ty(*rhs, *ty);
-                let res = if lt == MirType::Text || rt == MirType::Text {
+                let res = if self.plan.mfn.text_cmp_vals.contains(dst)
+                    || lt == MirType::Text
+                    || rt == MirType::Text
+                {
                     match op.as_str() {
                         "Eq" => self.call_2(self.rt.text_eq, lv, rv),
                         "Ne" => {

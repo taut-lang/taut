@@ -95,6 +95,7 @@ pub(crate) struct FnLowerer<'a> {
     /// Pure capture-by-value local lambdas (`let f = |x| ...`) inlined at direct call sites.
     pub(crate) local_lambdas: BTreeMap<String, (Vec<String>, Expr, BTreeMap<String, MirVal>)>,
     pub(crate) proved_no_overflow_vals: BTreeSet<MirVal>,
+    pub(crate) text_cmp_vals: BTreeSet<MirVal>,
     pub(crate) val_is_int_lit: BTreeSet<MirVal>,
     pub(crate) val_records: BTreeMap<MirVal, String>,
     pub(crate) val_ast_types: BTreeMap<MirVal, TypeExpr>,
@@ -197,6 +198,7 @@ impl<'a> FnLowerer<'a> {
             cur_span: Span::default(),
             local_lambdas: BTreeMap::new(),
             proved_no_overflow_vals: BTreeSet::new(),
+            text_cmp_vals: BTreeSet::new(),
             val_is_int_lit: BTreeSet::new(),
             val_records: BTreeMap::new(),
             val_ast_types: BTreeMap::new(),

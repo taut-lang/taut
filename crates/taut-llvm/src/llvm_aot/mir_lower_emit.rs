@@ -365,7 +365,10 @@ impl<'a> MirLlvmLowerer<'a> {
                     let rr = self.val_reg(*rhs);
                     let lt = self.eff_val_ty(*lhs, *ty);
                     let rt = self.eff_val_ty(*rhs, *ty);
-                    if lt == MirType::Text || rt == MirType::Text {
+                    if self.mfn.text_cmp_vals.contains(dst)
+                        || lt == MirType::Text
+                        || rt == MirType::Text
+                    {
                         match op.as_str() {
                             "Eq" => {
                                 code.push_str(&format!(
