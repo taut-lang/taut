@@ -163,6 +163,25 @@ pub(crate) fn compute_flat_pod_enabled(
         return enabled;
     }
 
+    let list_of_flat_rec = |tn: &str, en: &BTreeSet<String>| -> Option<String> {
+        extract_generic_arg(tn, "List", 0).and_then(|inner| flat_rec_key_of_list_ty(&inner, en))
+    };
+    let enum_slot_flat_rec = |enum_tn: &str, variant: &str, fi: usize, en: &BTreeSet<String>| -> Option<String> {
+        let base = strip_type_generics(enum_tn);
+        let slot_ty = if base == "Option" && variant == "Some" && fi == 0 {
+            extract_generic_arg(enum_tn, "Option", 0)
+        } else if base == "Result" && variant == "Ok" && fi == 0 {
+            extract_generic_arg(enum_tn, "Result", 0)
+        } else if base == "Result" && variant == "Err" && fi == 0 {
+            extract_generic_arg(enum_tn, "Result", 1)
+        } else {
+            m.enum_variant_fields
+                .get(&(base, variant.to_string()))
+                .and_then(|fs| fs.get(fi))
+                .cloned()
+        };
+        slot_ty.and_then(|t| flat_rec_key_of_list_ty(&t, en))
+    };
     let mut changed = true;
     while changed && !enabled.is_empty() {
         changed = false;
@@ -174,12 +193,20 @@ pub(crate) fn compute_flat_pod_enabled(
                     .get(v)
                     .and_then(|tn| flat_rec_key_of_list_ty(tn, en))
             };
+            let val_list_of_flat_rec = |v: &MirVal, en: &BTreeSet<String>| -> Option<String> {
+                val_ty_names
+                    .get(v)
+                    .and_then(|tn| list_of_flat_rec(tn, en))
+            };
             for bb in &f.blocks {
                 for inst in &bb.insts {
                     match inst {
                         MirInst::AllocList { dst, elems } => {
+                            let dst_nested = val_list_of_flat_rec(dst, &enabled);
                             for ev in elems {
-                                if let Some(r) = val_flat_rec(ev, &enabled) {
+                                if let Some(r) = val_flat_rec(ev, &enabled)
+                                    && dst_nested.as_deref() != Some(r.as_str())
+                                {
                                     to_remove.push(r);
                                 }
                             }
@@ -208,6 +235,10 @@ pub(crate) fn compute_flat_pod_enabled(
                                 if val_tys.get(dst).copied() != Some(KirScalar::Ptr) {
                                     to_remove.push(r);
                                 }
+                            } else if let Some(r) = val_list_of_flat_rec(target, &enabled)
+                                && val_flat_rec(dst, &enabled).as_deref() != Some(r.as_str())
+                            {
+                                to_remove.push(r);
                             }
                         }
                         MirInst::StoreIndex { target, val, .. } => {
@@ -218,6 +249,20 @@ pub(crate) fn compute_flat_pod_enabled(
                                 if val_tys.get(val).copied() != Some(KirScalar::Ptr) {
                                     to_remove.push(r);
                                 }
+                            } else if let Some(r) = local_ty_names
+                                .get(target)
+                                .and_then(|tn| list_of_flat_rec(tn, &enabled))
+                                && val_flat_rec(val, &enabled).as_deref() != Some(r.as_str())
+                            {
+                                to_remove.push(r);
+                            } else if let Some(r) = val_flat_rec(val, &enabled)
+                                && local_ty_names
+                                    .get(target)
+                                    .and_then(|tn| list_of_flat_rec(tn, &enabled))
+                                    .as_deref()
+                                    != Some(r.as_str())
+                            {
+                                to_remove.push(r);
                             }
                         }
                         MirInst::AllocTuple { elems, .. } => {
@@ -237,10 +282,52 @@ pub(crate) fn compute_flat_pod_enabled(
                                 }
                             }
                         }
-                        MirInst::AllocEnum { fields, .. } => {
-                            for fv in fields {
-                                if let Some(r) = val_flat_rec(fv, &enabled) {
-                                    to_remove.push(r);
+                        MirInst::AllocEnum { dst, variant, fields, .. } => {
+                            let dst_tn = val_ty_names.get(dst).map(String::as_str);
+                            for (fi, fv) in fields.iter().enumerate() {
+                                let exp = dst_tn.and_then(|tn| enum_slot_flat_rec(tn, variant, fi, &enabled));
+                                let got = val_flat_rec(fv, &enabled);
+                                if exp != got {
+                                    if let Some(r) = exp { to_remove.push(r); }
+                                    if let Some(r) = got { to_remove.push(r); }
+                                }
+                            }
+                        }
+                        MirInst::EnumFieldLoad { dst, target, index, .. } => {
+                            if let Some(ttn) = val_ty_names.get(target) {
+                                let base = strip_type_generics(ttn);
+                                if base == "Option" && *index == 0 {
+                                    if let Some(r) = extract_generic_arg(ttn, "Option", 0)
+                                        .and_then(|t| flat_rec_key_of_list_ty(&t, &enabled))
+                                        && val_flat_rec(dst, &enabled).as_deref() != Some(r.as_str())
+                                    {
+                                        to_remove.push(r);
+                                    }
+                                } else if base == "Result" && *index == 0 {
+                                    let ok_r = extract_generic_arg(ttn, "Result", 0)
+                                        .and_then(|t| flat_rec_key_of_list_ty(&t, &enabled));
+                                    let err_r = extract_generic_arg(ttn, "Result", 1)
+                                        .and_then(|t| flat_rec_key_of_list_ty(&t, &enabled));
+                                    if ok_r.is_some() || err_r.is_some() {
+                                        let dtn = val_ty_names.get(dst).map(String::as_str);
+                                        if dtn.is_none() || dtn.is_some_and(|t| strip_type_generics(t) == "List") {
+                                            let got = val_flat_rec(dst, &enabled);
+                                            if got != ok_r && got != err_r {
+                                                if let Some(r) = ok_r { to_remove.push(r); }
+                                                if let Some(r) = err_r { to_remove.push(r); }
+                                            }
+                                        }
+                                    }
+                                } else {
+                                    for ((eb, _), fs) in &m.enum_variant_fields {
+                                        if eb == &base
+                                            && let Some(ft) = fs.get(*index)
+                                            && let Some(r) = flat_rec_key_of_list_ty(ft, &enabled)
+                                            && val_flat_rec(dst, &enabled).as_deref() != Some(r.as_str())
+                                        {
+                                            to_remove.push(r);
+                                        }
+                                    }
                                 }
                             }
                         }
@@ -287,7 +374,10 @@ pub(crate) fn compute_flat_pod_enabled(
                                             to_remove.push(r);
                                         }
                                     }
-                                    if let Some(r) = val_flat_rec(&args[1], &enabled) {
+                                    if let Some(r) = val_flat_rec(&args[1], &enabled)
+                                        && val_list_of_flat_rec(&args[0], &enabled).as_deref()
+                                            != Some(r.as_str())
+                                    {
                                         to_remove.push(r);
                                     }
                                 }
@@ -342,9 +432,15 @@ pub(crate) fn compute_flat_pod_enabled(
                                     to_remove.push(r.clone());
                                 }
                             }
-                            for a in args {
+                            for (ai, a) in args.iter().enumerate() {
                                 if let Some(r) = val_flat_rec(a, &enabled) {
-                                    to_remove.push(r);
+                                    let ok_nested_push = method == "push"
+                                        && ai == 0
+                                        && val_list_of_flat_rec(receiver, &enabled).as_deref()
+                                            == Some(r.as_str());
+                                    if !ok_nested_push {
+                                        to_remove.push(r);
+                                    }
                                 }
                             }
                             if recv_r.is_none() {

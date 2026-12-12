@@ -8,7 +8,7 @@ use taut_mir::{MirFunction, MirInst, MirVal};
 use super::analysis::emit_copy_words;
 use super::ssa_opt::{BlockChainPlan, ChainStep, visit_inst_uses, visit_term_uses};
 use super::types::*;
-use super::validate::{emit_mark_record_shared, is_cow_rc_ty};
+use super::validate::is_cow_rc_ty;
 
 /// Element layout for a non-escaping value-semantics fixed-size stack array `[T; N]`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -528,52 +528,6 @@ pub(crate) fn emit_stack_array_store(
     emit_stack_array_store_prepared(body_out, next_tmp, &ep, &vreg, spec);
 }
 
-/// Returns `true` if heap record `rec_tn` directly OR transitively holds Perceus COW
-/// `List`/`Bytes` fields (e.g. `HttpRequest -> AsyncByteStream -> Bytes`).
-pub(crate) fn record_has_transitive_cow_from_meta(
-    rec_tn: Option<&str>,
-    flat_pod_enabled: &BTreeSet<String>,
-    meta: Option<&super::prep::KovaProgramMeta>,
-) -> bool {
-    let Some(start) = rec_tn.map(str::trim).filter(|s| !s.is_empty()) else {
-        return false;
-    };
-    let Some(m) = meta else {
-        return false;
-    };
-    let mut visited: BTreeSet<String> = BTreeSet::new();
-    let mut stack: Vec<String> = vec![start.to_string()];
-    while let Some(cur) = stack.pop() {
-        let key = if m.record_fields.contains_key(&cur) {
-            cur
-        } else {
-            let base = strip_type_generics(&cur);
-            if m.record_fields.contains_key(&base) {
-                base
-            } else {
-                continue;
-            }
-        };
-        if !visited.insert(key.clone()) {
-            continue;
-        }
-        if let Some(fields) = m.record_fields.get(&key) {
-            for (_, fty) in fields {
-                let fty_s = fty.trim();
-                if is_cow_rc_ty(Some(fty_s), flat_pod_enabled, Some(m)) {
-                    return true;
-                }
-                if m.record_fields.contains_key(fty_s)
-                    || m.record_fields.contains_key(&strip_type_generics(fty_s))
-                {
-                    stack.push(fty_s.to_string());
-                }
-            }
-        }
-    }
-    false
-}
-
 /// Returns a bitmask of slot indices (`slot < 64`) holding Perceus COW `List`/`Bytes` fields
 /// for a known heap record `rec_tn` (returns `None` if not a record or has zero COW fields).
 pub(crate) fn record_cow_mask_from_meta(
@@ -608,8 +562,38 @@ pub(crate) fn list_elem_cow_rec_mask_from_meta(
     record_cow_mask_from_meta(Some(elem.as_str()), flat_pod_enabled, meta)
 }
 
+/// Returns `true` when `list_tn` is `List[Rec]` where `Rec` is a boxed heap record (NOT
+/// flat-POD and NOT an unboxed 1-field scalar record), so elements carry 1-word `ptr[-8]` headers.
+pub(crate) fn list_elem_is_boxed_heap_record(
+    list_tn: Option<&str>,
+    flat_pod_enabled: &BTreeSet<String>,
+    meta: Option<&super::prep::KovaProgramMeta>,
+) -> bool {
+    let Some(tn) = list_tn else {
+        return false;
+    };
+    let Some(m) = meta else {
+        return false;
+    };
+    let Some(elem) = extract_generic_arg(tn, "List", 0) else {
+        return false;
+    };
+    let e = elem.trim();
+    let base = strip_type_generics(e);
+    if flat_pod_enabled.contains(e) || flat_pod_enabled.contains(&base) {
+        return false;
+    }
+    let Some(fields) = m.record_fields.get(e).or_else(|| m.record_fields.get(&base)) else {
+        return false;
+    };
+    // Match `is_known_heap_record` / exclude single-field unboxed scalar records if needed:
+    // marking list elements shared is a harmless no-op if `tag != 4`, and for any heap record
+    // with `len >= 2` or non-scalar field it guarantees `3 -> 2` before list aliasing!
+    !(fields.len() == 1 && ty_name_to_kir_scalar(&fields[0].1) != KirScalar::Ptr)
+}
+
 /// Emit `call.void @kova_taut_mark_list_records_shared(vreg)` when `tn_opt` is a `List[Rec]`
-/// whose element record has COW `List`/`Bytes` fields, preventing stale `ptr[-8] == 3` markers.
+/// whose element record is a boxed heap record, preventing stale `ptr[-8] == 3` markers.
 pub(crate) fn emit_mark_list_records_shared_if_needed(
     body_out: &mut String,
     extern_decls: &mut BTreeMap<String, String>,
@@ -618,7 +602,9 @@ pub(crate) fn emit_mark_list_records_shared_if_needed(
     flat_pod_enabled: &BTreeSet<String>,
     meta: Option<&super::prep::KovaProgramMeta>,
 ) {
-    if list_elem_cow_rec_mask_from_meta(tn_opt, flat_pod_enabled, meta).is_some() {
+    if list_elem_cow_rec_mask_from_meta(tn_opt, flat_pod_enabled, meta).is_some()
+        || list_elem_is_boxed_heap_record(tn_opt, flat_pod_enabled, meta)
+    {
         extern_decls.insert(
             "kova_taut_mark_list_records_shared".to_string(),
             "extern fn @kova_taut_mark_list_records_shared(ptr<as0>) -> () cc(c)".to_string(),
@@ -628,25 +614,21 @@ pub(crate) fn emit_mark_list_records_shared_if_needed(
 }
 
 /// Mark a heap record pointer's 1-word pre-header (`ptr[-8]`) as exclusively owned by a single
-/// container/record/enum slot (`1 -> 3`, `{2, 3} -> 2` absorbing) when it holds COW fields.
+/// container/record/enum slot (`1 -> 3`, `{2, 3} -> 2` absorbing).
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn emit_mark_record_slot_owned(
     body_out: &mut String,
     extern_decls: &mut BTreeMap<String, String>,
-    next_tmp: &mut impl FnMut(&str) -> String,
+    _next_tmp: &mut impl FnMut(&str) -> String,
     vreg: &str,
     tn_opt: Option<&str>,
     layouts: &LayoutTables,
     unboxed_scalar_records: &BTreeSet<String>,
-    flat_pod_enabled: &BTreeSet<String>,
-    meta: Option<&super::prep::KovaProgramMeta>,
+    _flat_pod_enabled: &BTreeSet<String>,
+    _meta: Option<&super::prep::KovaProgramMeta>,
     uses_taut_rt: bool,
 ) {
     if !uses_taut_rt || !layouts.is_known_heap_record(tn_opt, unboxed_scalar_records) {
-        return;
-    }
-    if !record_has_transitive_cow_from_meta(tn_opt, flat_pod_enabled, meta) {
-        emit_mark_record_shared(body_out, next_tmp, vreg, tn_opt, layouts, unboxed_scalar_records, uses_taut_rt);
         return;
     }
     extern_decls.insert(
@@ -671,15 +653,11 @@ pub(crate) fn emit_mark_record_slot_owned_field(
     tn_opt: Option<&str>,
     layouts: &LayoutTables,
     unboxed_scalar_records: &BTreeSet<String>,
-    flat_pod_enabled: &BTreeSet<String>,
-    meta: Option<&super::prep::KovaProgramMeta>,
+    _flat_pod_enabled: &BTreeSet<String>,
+    _meta: Option<&super::prep::KovaProgramMeta>,
     uses_taut_rt: bool,
 ) {
     if !uses_taut_rt || !layouts.is_known_heap_record(tn_opt, unboxed_scalar_records) {
-        return;
-    }
-    if !record_has_transitive_cow_from_meta(tn_opt, flat_pod_enabled, meta) {
-        emit_mark_record_shared(body_out, next_tmp, vreg, tn_opt, layouts, unboxed_scalar_records, uses_taut_rt);
         return;
     }
     extern_decls.insert(
@@ -705,14 +683,11 @@ pub(crate) fn emit_promote_record_slot_to_local(
     tn_opt: Option<&str>,
     layouts: &LayoutTables,
     unboxed_scalar_records: &BTreeSet<String>,
-    flat_pod_enabled: &BTreeSet<String>,
-    meta: Option<&super::prep::KovaProgramMeta>,
+    _flat_pod_enabled: &BTreeSet<String>,
+    _meta: Option<&super::prep::KovaProgramMeta>,
     uses_taut_rt: bool,
 ) {
-    if !uses_taut_rt
-        || !layouts.is_known_heap_record(tn_opt, unboxed_scalar_records)
-        || !record_has_transitive_cow_from_meta(tn_opt, flat_pod_enabled, meta)
-    {
+    if !uses_taut_rt || !layouts.is_known_heap_record(tn_opt, unboxed_scalar_records) {
         return;
     }
     extern_decls.insert(

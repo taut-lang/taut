@@ -9,7 +9,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 use taut_syntax::{Block, Expr, ExprKind, FnDecl, Item, Pattern, Program, Stmt, TypeExpr, parse};
 
 /// Zero-allocation `std::fmt::Write` adapter streaming directly into a SHA-256 hasher.
-struct Sha256FmtWriter(Sha256);
+pub(crate) struct Sha256FmtWriter(Sha256);
 
 impl std::fmt::Write for Sha256FmtWriter {
     fn write_str(&mut self, s: &str) -> std::fmt::Result {
@@ -19,10 +19,10 @@ impl std::fmt::Write for Sha256FmtWriter {
 }
 
 impl Sha256FmtWriter {
-    fn new() -> Self {
+    pub(crate) fn new() -> Self {
         Self(Sha256::new())
     }
-    fn finish_hex(self) -> String {
+    pub(crate) fn finish_hex(self) -> String {
         format!("{:x}", self.0.finalize())
     }
 }
@@ -566,11 +566,11 @@ impl IncrementalDb {
 /// Cache format/semantics version for `.taut-cache/verify_<ver>/<hash>.json`.
 /// Bump whenever verifier semantics or proof attribution change so previously cached PASS
 /// reports from older verifier versions are explicitly invalidated and never reused.
-pub const VERIFY_CACHE_VERSION: &str = "v36";
+pub const VERIFY_CACHE_VERSION: &str = "v37";
 /// Cache format/semantics version for `.taut-cache/mc_<ver>/<hash>.json`.
 pub const MODELCHECK_CACHE_VERSION: &str = "v1";
 /// Cache format/semantics version for `.taut-cache/fn_<ver>/<hash>.json` (per-function transitive dep-graph early-cutoff cache).
-pub const FN_VERIFY_CACHE_VERSION: &str = "v25";
+pub const FN_VERIFY_CACHE_VERSION: &str = "v26";
 pub(crate) const MAX_SHARDED_CACHE_ENTRIES: usize = 512;
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) const MAX_FN_SHARDED_CACHE_ENTRIES: usize = 8192;
@@ -655,7 +655,7 @@ fn item_bucket_prefix(item: &Item, prog: &Program) -> String {
 /// AND stripping per-compilation `NodeId(N)` values.
 /// This ensures editing a function body in one file NEVER spuriously invalidates `fn_env_hash`
 /// or `program_signature_hash` for unchanged functions in other files or above the edit.
-fn write_span_agnostic_debug(w: &mut Sha256FmtWriter, s: &str) {
+pub(crate) fn write_span_agnostic_debug(w: &mut Sha256FmtWriter, s: &str) {
     let bytes = s.as_bytes();
     let span_needle = b"Span { start: ";
     let node_needle = b"NodeId(";
@@ -1305,10 +1305,13 @@ pub(crate) struct FnEnvIndex {
     /// Global coherence & metadata digest (`Impl` / `Interface` / `AttrDecl` headers + build_config
     /// + comptime_artifacts + global pure roots) shared across user packages.
     user_global_hash: String,
-    /// Per-package signature digests (`Fn` / `Record` / `Enum` / `TypeAlias` / `Const` / `Union` /
-    /// `Bitfield` / `ExternFn`) keyed by `pkg_id`, scoped via transitive `user_pkg_deps` so adding
-    /// or editing functions in a leaf package (e.g. `main.taut`) never invalidates upstream packages.
+    /// Per-package full signature digests (including private items) keyed by `pkg_id`,
+    /// used ONLY for items inside `own_pkg` itself.
     user_pkg_sig_hashes: BTreeMap<u32, String>,
+    /// Per-package downstream-visible public-interface digests (`pub`/`pub(pkg)` surface +
+    /// unfolded non-`@verify.opaque` `pub pure` bodies) keyed by `pkg_id`, used for upstream
+    /// dependencies (`pid != own_pkg`) so private upstream edits NEVER invalidate downstream caches.
+    user_pkg_pub_interface_hashes: BTreeMap<u32, String>,
     /// Direct package dependency graph (`pkg_id -> imported pkg_ids`) derived from `file_visibility`.
     user_pkg_deps: BTreeMap<u32, BTreeSet<u32>>,
 }
@@ -1410,6 +1413,12 @@ pub(crate) fn compute_fn_env_index(
     let mut std_global_pure_roots_by_pkg: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
     let mut per_rel_decl_idx: BTreeMap<String, usize> = BTreeMap::new();
     let mut user_pkg_sig_writers: BTreeMap<u32, Sha256FmtWriter> = BTreeMap::new();
+    let mut pub_iface_acc = crate::pkg_digest::PkgPubInterfaceAcc::default();
+    let mut pkg_own_pure_roots: BTreeMap<u32, BTreeSet<String>> = BTreeMap::new();
+    for &pid in &prog.file_packages {
+        user_pkg_sig_writers.entry(pid).or_insert_with(Sha256FmtWriter::new);
+        pub_iface_acc.ensure_pkg(pid);
+    }
     let mut user_global_w = Sha256FmtWriter::new();
     let _ = writeln!(user_global_w, "user_global:{}", FN_VERIFY_CACHE_VERSION);
     let _ = writeln!(user_global_w, "cfg:{:?}", prog.build_config);
@@ -1421,8 +1430,9 @@ pub(crate) fn compute_fn_env_index(
     );
     let fn_modifies = crate::checker::compute_program_fn_modifies(prog);
     let mut global_pure_roots: BTreeSet<String> = BTreeSet::new();
+    let mut user_global_pure_roots: BTreeSet<String> = BTreeSet::new();
 
-    for (item_idx, item) in prog.items.iter().enumerate() {
+    for (_item_idx, item) in prog.items.iter().enumerate() {
         let item_fid = item_file_id(item) as usize;
         let item_pkg_id = prog.file_packages.get(item_fid).copied().unwrap_or(0);
         let item_std_rel = fid_std_rel.get(item_fid).and_then(|o| o.clone());
@@ -1463,6 +1473,10 @@ pub(crate) fn compute_fn_env_index(
                     .entry(item_pkg_id)
                     .or_insert_with(Sha256FmtWriter::new);
                 write_span_agnostic_debug(uw, &sig);
+                let is_pub_vis = f.is_pub || f.is_pub_pkg;
+                if is_pub_vis {
+                    pub_iface_acc.push_entry(item_pkg_id, format!("fn:{}", f.name), sig.clone());
+                }
                 if let (Some(rel), Some(pdir)) = (&item_std_rel, &item_std_pkg) {
                     let std_sig = format!(
                         "fn_sig:{} pub={} pure={} eff_pure={} async={} ghost={} rel={} tp={:?} tpb={:?} tpw={:?} params={:?} ret={:?} req={:?} ens={:?} attrs={:?} mods={:?}\n",
@@ -1502,6 +1516,13 @@ pub(crate) fn compute_fn_env_index(
                                 .entry(item_pkg_id)
                                 .or_insert_with(Sha256FmtWriter::new);
                             write_span_agnostic_debug(uw, &inf_ens);
+                            if is_pub_vis {
+                                pub_iface_acc.push_entry(
+                                    item_pkg_id,
+                                    format!("fn_inferred_ens:{}", f.name),
+                                    inf_ens.clone(),
+                                );
+                            }
                             if let (Some(rel), Some(pdir)) = (&item_std_rel, &item_std_pkg) {
                                 std_pkg_sig_lines
                                     .entry(pdir.clone())
@@ -1510,6 +1531,9 @@ pub(crate) fn compute_fn_env_index(
                             }
                         }
                     }
+                }
+                if is_pub_vis {
+                    pub_iface_acc.extend_pure_roots(item_pkg_id, &srefs);
                 }
                 if !srefs.is_empty() {
                     let mut keys = BTreeSet::new();
@@ -1538,8 +1562,16 @@ pub(crate) fn compute_fn_env_index(
                     let bhash = bw.finish_hex();
                     let mut brefs = srefs;
                     collect_refs_block(&f.body, &mut brefs);
+                    if is_pub_vis && !crate::pkg_digest::is_verify_opaque_attrs(&f.attrs) {
+                        pub_iface_acc.push_entry(
+                            item_pkg_id,
+                            format!("fn_pure_body:{}", f.name),
+                            format!("pure_body_hash:{}:{}\n", f.name, bhash),
+                        );
+                        pub_iface_acc.extend_pure_roots(item_pkg_id, &brefs);
+                    }
                     let entry = PureDepEntry {
-                        canonical_id: format!("fn#{}#{}", item_idx, f.name),
+                        canonical_id: format!("fn#p{}#{}#{}", item_pkg_id, f.name, &bhash[..12]),
                         body_hash: bhash.clone(),
                         refs: brefs.clone(),
                     };
@@ -1589,11 +1621,31 @@ pub(crate) fn compute_fn_env_index(
                     imp.span.file_id
                 );
                 write_span_agnostic_debug(&mut w, &hdr);
-                write_span_agnostic_debug(&mut user_global_w, &hdr);
+                let uw = user_pkg_sig_writers
+                    .entry(item_pkg_id)
+                    .or_insert_with(Sha256FmtWriter::new);
+                write_span_agnostic_debug(uw, &hdr);
+                let is_trait_impl = imp.interface.is_some();
+                if is_trait_impl {
+                    write_span_agnostic_debug(&mut user_global_w, &hdr);
+                }
                 let impl_head = match &imp.target_ty {
                     TypeExpr::Named { name, .. } => name.as_str(),
                     _ => "",
                 };
+                let has_pub_method = is_trait_impl || imp.methods.iter().any(|m| m.is_pub || m.is_pub_pkg);
+                let impl_iface_key = imp
+                    .interface
+                    .as_ref()
+                    .map(|t| t.display_name())
+                    .unwrap_or_default();
+                if has_pub_method {
+                    pub_iface_acc.push_entry(
+                        item_pkg_id,
+                        format!("impl:{}:{}", imp.target_ty.display_name(), impl_iface_key),
+                        hdr.clone(),
+                    );
+                }
                 if let (Some(rel), Some(pdir)) = (&item_std_rel, &item_std_pkg) {
                     let std_hdr = format!(
                         "impl_hdr:iface={:?} target={:?} tp={:?} tpb={:?} tpw={:?} assoc={:?} attrs={:?} rel={}\n",
@@ -1636,7 +1688,21 @@ pub(crate) fn compute_fn_env_index(
                         fn_modifies.get(&mod_key)
                     );
                     write_span_agnostic_debug(&mut w, &msig);
-                    write_span_agnostic_debug(&mut user_global_w, &msig);
+                    let uw = user_pkg_sig_writers
+                        .entry(item_pkg_id)
+                        .or_insert_with(Sha256FmtWriter::new);
+                    write_span_agnostic_debug(uw, &msig);
+                    let method_pub_vis = is_trait_impl || m.is_pub || m.is_pub_pkg;
+                    if is_trait_impl {
+                        write_span_agnostic_debug(&mut user_global_w, &msig);
+                    }
+                    if method_pub_vis {
+                        pub_iface_acc.push_entry(
+                            item_pkg_id,
+                            format!("impl_m:{}:{}:{}", imp.target_ty.display_name(), impl_iface_key, m.name),
+                            msig.clone(),
+                        );
+                    }
                     if let (Some(rel), Some(pdir)) = (&item_std_rel, &item_std_pkg) {
                         let std_msig = format!(
                             "impl_m_sig:{} pub={} pure={} async={} ghost={} rel={} tp={:?} tpb={:?} params={:?} ret={:?} req={:?} ens={:?} attrs={:?} mods={:?}\n",
@@ -1662,6 +1728,12 @@ pub(crate) fn compute_fn_env_index(
                     }
                     let mut mrefs = BTreeSet::new();
                     collect_refs_fn_sig(m, &mut mrefs);
+                    if method_pub_vis {
+                        pub_iface_acc.extend_pure_roots(item_pkg_id, &mrefs);
+                    }
+                    if is_trait_impl {
+                        user_global_pure_roots.extend(mrefs.iter().cloned());
+                    }
                     if !mrefs.is_empty() {
                         let mut keys = BTreeSet::new();
                         insert_sym_and_short(&m.name, &mut keys);
@@ -1683,8 +1755,16 @@ pub(crate) fn compute_fn_env_index(
                         );
                         let bhash = bw.finish_hex();
                         collect_refs_block(&m.body, &mut mrefs);
+                        if method_pub_vis && !crate::pkg_digest::is_verify_opaque_attrs(&m.attrs) {
+                            pub_iface_acc.push_entry(
+                                item_pkg_id,
+                                format!("impl_m_pure:{}:{}:{}", imp.target_ty.display_name(), impl_iface_key, m.name),
+                                format!("impl_pure_body_hash:{}:{}\n", m.name, bhash),
+                            );
+                            pub_iface_acc.extend_pure_roots(item_pkg_id, &mrefs);
+                        }
                         let entry = PureDepEntry {
-                            canonical_id: format!("impl#{}#{}#{}", item_idx, mi, m.name),
+                            canonical_id: format!("impl#p{}#{}#{}#{}", item_pkg_id, impl_head, m.name, &bhash[..12]),
                             body_hash: bhash.clone(),
                             refs: mrefs.clone(),
                         };
@@ -1715,16 +1795,41 @@ pub(crate) fn compute_fn_env_index(
                 }
             }
             other => {
-                collect_refs_item(other, &mut global_pure_roots);
+                let mut irefs = BTreeSet::new();
+                collect_refs_item(other, &mut irefs);
+                global_pure_roots.extend(irefs.iter().cloned());
                 let decl_str = format!("decl:{:?}\n", other);
                 write_span_agnostic_debug(&mut w, &decl_str);
+                let is_pub_vis = crate::pkg_digest::item_is_pub_visible(other);
                 if matches!(other, Item::Interface(_) | Item::AttrDecl(_)) {
-                    write_span_agnostic_debug(&mut user_global_w, &decl_str);
+                    if is_pub_vis {
+                        write_span_agnostic_debug(&mut user_global_w, &decl_str);
+                        user_global_pure_roots.extend(irefs.iter().cloned());
+                        pub_iface_acc.push_entry(item_pkg_id, crate::pkg_digest::item_stable_key(other), decl_str.clone());
+                        pub_iface_acc.extend_pure_roots(item_pkg_id, &irefs);
+                    } else {
+                        let uw = user_pkg_sig_writers
+                            .entry(item_pkg_id)
+                            .or_insert_with(Sha256FmtWriter::new);
+                        write_span_agnostic_debug(uw, &decl_str);
+                        pkg_own_pure_roots
+                            .entry(item_pkg_id)
+                            .or_default()
+                            .extend(irefs.iter().cloned());
+                    }
                 } else {
                     let uw = user_pkg_sig_writers
                         .entry(item_pkg_id)
                         .or_insert_with(Sha256FmtWriter::new);
                     write_span_agnostic_debug(uw, &decl_str);
+                    pkg_own_pure_roots
+                        .entry(item_pkg_id)
+                        .or_default()
+                        .extend(irefs.iter().cloned());
+                    if is_pub_vis {
+                        pub_iface_acc.push_entry(item_pkg_id, crate::pkg_digest::item_stable_key(other), decl_str.clone());
+                        pub_iface_acc.extend_pure_roots(item_pkg_id, &irefs);
+                    }
                 }
                 if let (Some(rel), Some(pdir)) = (&item_std_rel, &item_std_pkg) {
                     let mut sroots = BTreeSet::new();
@@ -1751,7 +1856,20 @@ pub(crate) fn compute_fn_env_index(
     let global_deps = collect_transitive_pure_hashes(&global_pure_roots, &pure_by_sym, &fn_sig_refs);
     for (cid, bh) in global_deps {
         let _ = writeln!(w, "global_pure:{}:{}", cid, bh);
-        let _ = writeln!(user_global_w, "global_pure:{}:{}", cid, bh);
+    }
+    let user_global_deps =
+        collect_transitive_pure_hashes(&user_global_pure_roots, &pure_by_sym, &fn_sig_refs);
+    for (cid, bh) in user_global_deps {
+        let _ = writeln!(user_global_w, "user_global_pure:{}:{}", cid, bh);
+    }
+    for (pid, roots) in &pkg_own_pure_roots {
+        let pdeps = collect_transitive_pure_hashes(roots, &pure_by_sym, &fn_sig_refs);
+        let uw = user_pkg_sig_writers
+            .entry(*pid)
+            .or_insert_with(Sha256FmtWriter::new);
+        for (cid, bh) in pdeps {
+            let _ = writeln!(uw, "pkg_own_pure:{}:{}", cid, bh);
+        }
     }
 
     let mut std_pkg_sig_hashes: BTreeMap<String, String> = BTreeMap::new();
@@ -1769,6 +1887,7 @@ pub(crate) fn compute_fn_env_index(
         .into_iter()
         .map(|(pid, uw)| (pid, uw.finish_hex()))
         .collect();
+    let user_pkg_pub_interface_hashes = pub_iface_acc.finish(&pure_by_sym, &fn_sig_refs);
 
     FnEnvIndex {
         base_env_hash: w.finish_hex(),
@@ -1782,11 +1901,12 @@ pub(crate) fn compute_fn_env_index(
         std_pkg_deps,
         user_global_hash: user_global_w.finish_hex(),
         user_pkg_sig_hashes,
+        user_pkg_pub_interface_hashes,
         user_pkg_deps,
     }
 }
 
-fn collect_transitive_pure_hashes(
+pub(crate) fn collect_transitive_pure_hashes(
     roots: &BTreeSet<String>,
     pure_by_sym: &BTreeMap<String, Vec<PureDepEntry>>,
     fn_sig_refs: &BTreeMap<String, BTreeSet<String>>,
@@ -2004,8 +2124,12 @@ pub(crate) fn compute_fn_item_key_with_opts(
             FN_VERIFY_CACHE_VERSION, env.user_global_hash, strict_overflow
         );
         for pid in &visible_pkgs {
-            if let Some(ph) = env.user_pkg_sig_hashes.get(pid) {
-                let _ = writeln!(w, "pkg_sig:{}:{}", pid, ph);
+            if *pid == own_pkg {
+                if let Some(ph) = env.user_pkg_sig_hashes.get(pid) {
+                    let _ = writeln!(w, "own_pkg_sig:{}:{}", pid, ph);
+                }
+            } else if let Some(pub_h) = env.user_pkg_pub_interface_hashes.get(pid) {
+                let _ = writeln!(w, "dep_pkg_pub:{}:{}", pid, pub_h);
             }
         }
         let _ = writeln!(w, "vis:{:?}", vis);

@@ -27,6 +27,7 @@ mod completeness;
 mod format;
 mod hints;
 mod ide_extra;
+mod lean_bridge;
 mod nav;
 mod protocol;
 mod resolve;

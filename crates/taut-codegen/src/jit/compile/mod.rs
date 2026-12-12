@@ -371,6 +371,11 @@ impl JitProgram {
         jit_builder.symbol("taut_net_tcp_accept", systems::taut_net_tcp_accept as *const u8);
         jit_builder.symbol("taut_net_tcp_connect", systems::taut_net_tcp_connect as *const u8);
         jit_builder.symbol("taut_net_set_nonblocking", systems::taut_net_set_nonblocking as *const u8);
+        jit_builder.symbol("taut_net_set_timeout", systems::taut_net_set_timeout as *const u8);
+        jit_builder.symbol("taut_net_set_reuseport", systems::taut_net_set_reuseport as *const u8);
+        jit_builder.symbol("taut_net_ignore_sigpipe", systems::taut_net_ignore_sigpipe as *const u8);
+        jit_builder.symbol("taut_net_poll_readable", systems::taut_net_poll_readable as *const u8);
+        jit_builder.symbol("taut_net_tcp_connect_timeout", systems::taut_net_tcp_connect_timeout as *const u8);
         jit_builder.symbol("taut_net_set_nodelay", systems::taut_net_set_nodelay as *const u8);
         jit_builder.symbol("taut_net_last_would_block", systems::taut_net_last_would_block as *const u8);
         jit_builder.symbol("taut_net_has_reuseport_lb", systems::taut_net_has_reuseport_lb as *const u8);
@@ -466,6 +471,11 @@ impl JitProgram {
                     "tn_linear_relu_record" => Some(systems::tn_linear_relu_record as *const u8),
                     "tn_linear_relu_metal_status" => Some(systems::tn_linear_relu_metal_status as *const u8),
                     "tn_linear_relu_metal_run" => Some(systems::tn_linear_relu_metal_run as *const u8),
+                    "taut_net_tcp_connect_timeout" => Some(systems::taut_net_tcp_connect_timeout as *const u8),
+                    "taut_net_poll_readable" => Some(systems::taut_net_poll_readable as *const u8),
+                    "taut_net_ignore_sigpipe" => Some(systems::taut_net_ignore_sigpipe as *const u8),
+                    "taut_net_set_timeout" => Some(systems::taut_net_set_timeout as *const u8),
+                    "taut_net_set_reuseport" => Some(systems::taut_net_set_reuseport as *const u8),
                     _ => systems::lookup_c_symbol_with_lib(c_sym, ef.link_lib.as_deref()),
                 };
                 if resolved_addr.is_none() {

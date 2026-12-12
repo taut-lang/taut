@@ -705,6 +705,9 @@ pub fn load_package_with_overlays(
     overlays: &BTreeMap<PathBuf, String>,
 ) -> Result<Program, String> {
     let manifest = find_enclosing_manifest(entry)?;
+    if let Some(ref m) = manifest {
+        dep_graph::check_manifest_dep_cycles(&m.root_dir)?;
+    }
     let ws_manifest = find_enclosing_workspace(entry)?;
     let mut build_config = manifest
         .as_ref()
@@ -908,10 +911,12 @@ pub(crate) fn source_file_stem(path: &Path) -> String {
 }
 
 
+pub mod dep_graph;
 mod loader;
 mod pkg_ops;
 mod rewrite;
 
+pub use dep_graph::*;
 pub use pkg_ops::*;
 use loader::*;
 use rewrite::*;

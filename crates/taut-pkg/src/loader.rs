@@ -24,7 +24,7 @@ impl ProjectLoader {
             .unwrap_or(0);
         let mut chain: Vec<String> = self.loading_stack[start..].iter().map(label).collect();
         chain.push(label(repeated));
-        format!("circular package dependency: {}", chain.join(" -> "))
+        format!("error[E0111]: circular package dependency: {}", chain.join(" -> "))
     }
 
     pub(super) fn load_dir_package(

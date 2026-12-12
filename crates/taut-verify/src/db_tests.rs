@@ -842,3 +842,205 @@ pub fn unrelated(a Int) Int {
         );
         let _ = std::fs::remove_dir_all(&ws);
     }
+
+    #[test]
+    fn upstream_private_body_edit_hits_downstream_cache_while_pub_contract_and_pure_invalidate() {
+        let ws = std::env::temp_dir().join(format!(
+            "taut_pkg_pub_digest_iso_{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&ws);
+        let up_dir = ws.join("upstream");
+        let app_dir = ws.join("app");
+        std::fs::create_dir_all(&up_dir).unwrap();
+        std::fs::create_dir_all(&app_dir).unwrap();
+        std::fs::write(
+            ws.join("taut.toml"),
+            "[package]\nname = \"pub_digest_iso\"\nversion = \"0.1.0\"\n",
+        )
+        .unwrap();
+
+        let up_v1 = r#"
+fn priv_helper(x Int) Int {
+    x + 1
+}
+
+pub fn safe_step(x Int) Int
+    requires x >= 0
+    ensures result >= 1
+{
+    let v = priv_helper(x)
+    if v >= 1 { v } else { 1 }
+}
+
+pub pure fn scale2(x Int) Int
+    requires x >= 0 && x <= 100
+{
+    x * 2
+}
+"#;
+        let app_src = r#"
+import upstream
+
+pub fn consumer_a(n Int) Int
+    requires n >= 0
+    ensures result >= 1
+{
+    upstream.safe_step(n)
+}
+
+pub fn consumer_b(n Int) Int
+    requires n >= 0 && n <= 10
+    ensures result == n * 2
+{
+    upstream.scale2(n)
+}
+"#;
+        std::fs::write(up_dir.join("lib.taut"), up_v1).unwrap();
+        std::fs::write(app_dir.join("main.taut"), app_src).unwrap();
+
+        let load = || {
+            taut_pkg::load_package_with_overlays(
+                &app_dir.join("main.taut"),
+                taut_pkg::LoadMode::Production,
+                &BTreeMap::new(),
+                &BTreeMap::new(),
+            )
+            .expect("load workspace")
+        };
+
+        // Baseline check warms the per-function verification cache (even when CI sets
+        // `TAUT_NO_CACHE=1` / `TAUT_NO_DISK_CACHE=1`).
+        struct CacheEnvGuard {
+            no_cache: Option<std::ffi::OsString>,
+            no_disk: Option<std::ffi::OsString>,
+            cache_dir: Option<std::ffi::OsString>,
+        }
+        impl Drop for CacheEnvGuard {
+            fn drop(&mut self) {
+                unsafe {
+                    match &self.no_cache {
+                        Some(v) => std::env::set_var("TAUT_NO_CACHE", v),
+                        None => std::env::remove_var("TAUT_NO_CACHE"),
+                    }
+                    match &self.no_disk {
+                        Some(v) => std::env::set_var("TAUT_NO_DISK_CACHE", v),
+                        None => std::env::remove_var("TAUT_NO_DISK_CACHE"),
+                    }
+                    match &self.cache_dir {
+                        Some(v) => std::env::set_var("TAUT_CACHE_DIR", v),
+                        None => std::env::remove_var("TAUT_CACHE_DIR"),
+                    }
+                }
+            }
+        }
+        let _cache_guard = CacheEnvGuard {
+            no_cache: std::env::var_os("TAUT_NO_CACHE"),
+            no_disk: std::env::var_os("TAUT_NO_DISK_CACHE"),
+            cache_dir: std::env::var_os("TAUT_CACHE_DIR"),
+        };
+        unsafe {
+            std::env::remove_var("TAUT_NO_CACHE");
+            std::env::remove_var("TAUT_NO_DISK_CACHE");
+            std::env::set_var("TAUT_CACHE_DIR", ws.join(".taut_cache"));
+        }
+
+        let p1 = load();
+        let r1 = check_program(&p1);
+        assert!(r1.ok, "v1 must verify cleanly: {:?}", r1.diagnostics);
+        let env1 = compute_fn_env_index(&p1, &BTreeMap::new());
+        let ca1 = p1.items.iter().find(|it| matches!(it, Item::Fn(f) if f.name == "consumer_a")).unwrap();
+        let cb1 = p1.items.iter().find(|it| matches!(it, Item::Fn(f) if f.name == "consumer_b")).unwrap();
+        let key_ca1 = compute_fn_item_key(&env1, ca1, &p1);
+        let key_cb1 = compute_fn_item_key(&env1, cb1, &p1);
+
+        // Edit 1: modify private helper body + add comments + add new private helper in upstream!
+        let up_v2 = r#"
+// Extra comment & whitespace
+fn priv_helper(x Int) Int {
+    let tmp = x + 7
+    tmp + 3
+}
+
+fn extra_private_detail(z Int) Int {
+    z * 5 + 1
+}
+
+pub fn safe_step(x Int) Int
+    requires x >= 0
+    ensures result >= 1
+{
+    let v = priv_helper(x)
+    if v >= 1 { v } else { 1 }
+}
+
+pub pure fn scale2(x Int) Int
+    requires x >= 0 && x <= 100
+{
+    x * 2
+}
+"#;
+        std::fs::write(up_dir.join("lib.taut"), up_v2).unwrap();
+        let p2 = load();
+        let env2 = compute_fn_env_index(&p2, &BTreeMap::new());
+        let ca2 = p2.items.iter().find(|it| matches!(it, Item::Fn(f) if f.name == "consumer_a")).unwrap();
+        let cb2 = p2.items.iter().find(|it| matches!(it, Item::Fn(f) if f.name == "consumer_b")).unwrap();
+        assert_eq!(
+            key_ca1,
+            compute_fn_item_key(&env2, ca2, &p2),
+            "private upstream body/helper edit MUST preserve downstream consumer_a cache key"
+        );
+        assert_eq!(
+            key_cb1,
+            compute_fn_item_key(&env2, cb2, &p2),
+            "private upstream body/helper edit MUST preserve downstream consumer_b cache key"
+        );
+        reset_fn_cache_stats();
+        let r2 = check_program(&p2);
+        let (hits2, misses2) = fn_cache_stats();
+        assert!(r2.ok, "v2 must verify cleanly: {:?}", r2.diagnostics);
+        assert!(
+            hits2 >= 2,
+            "expected downstream consumer_a & consumer_b to HIT cache on private upstream edit (hits={}, misses={})",
+            hits2,
+            misses2
+        );
+
+        // Edit 2: weaken `pub fn safe_step` ensures contract (`result >= 1` -> `result >= 0`)!
+        let up_v3 = up_v1.replace("ensures result >= 1", "ensures result >= 0");
+        std::fs::write(up_dir.join("lib.taut"), &up_v3).unwrap();
+        let p3 = load();
+        let env3 = compute_fn_env_index(&p3, &BTreeMap::new());
+        let ca3 = p3.items.iter().find(|it| matches!(it, Item::Fn(f) if f.name == "consumer_a")).unwrap();
+        assert_ne!(
+            key_ca1,
+            compute_fn_item_key(&env3, ca3, &p3),
+            "editing pub upstream ensures contract MUST invalidate downstream consumer_a key"
+        );
+        let r3 = check_program(&p3);
+        assert!(
+            !r3.ok && r3.diagnostics.iter().any(|d| d.code == "V1004"),
+            "weakened upstream ensures MUST fail closed downstream consumer_a, got: {:?}",
+            r3.diagnostics
+        );
+
+        // Edit 3: modify unfolded `pub pure fn scale2` body (`x * 2` -> `x * 3`)!
+        let up_v4 = up_v1.replace("x * 2", "x * 3");
+        std::fs::write(up_dir.join("lib.taut"), &up_v4).unwrap();
+        let p4 = load();
+        let env4 = compute_fn_env_index(&p4, &BTreeMap::new());
+        let cb4 = p4.items.iter().find(|it| matches!(it, Item::Fn(f) if f.name == "consumer_b")).unwrap();
+        assert_ne!(
+            key_cb1,
+            compute_fn_item_key(&env4, cb4, &p4),
+            "editing unfolded pub pure upstream body MUST invalidate downstream consumer_b key"
+        );
+        let r4 = check_program(&p4);
+        assert!(
+            !r4.ok && r4.diagnostics.iter().any(|d| d.code == "V1004"),
+            "edited unfolded pub pure body MUST fail closed downstream consumer_b, got: {:?}",
+            r4.diagnostics
+        );
+
+        let _ = std::fs::remove_dir_all(&ws);
+    }

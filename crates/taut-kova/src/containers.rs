@@ -34,6 +34,7 @@ pub(crate) struct ContainerEmitCtx<'a> {
     pub(crate) stack_arrays: &'a StackArrayPlan,
     pub(crate) borrowed_flat_loads: &'a BTreeSet<MirVal>,
     pub(crate) flat_load_slots: &'a BTreeMap<MirVal, (String, usize)>,
+    pub(crate) fresh_temp_recs: &'a BTreeSet<MirVal>,
     pub(crate) pinned_inout_handles: &'a BTreeMap<String, String>,
     pub(crate) val_local_origin: &'a BTreeMap<MirVal, String>,
     pub(crate) slot_regs: &'a BTreeMap<String, (String, KirScalar)>,
@@ -133,6 +134,10 @@ pub(crate) fn emit_container_inst(ctx: &mut ContainerEmitCtx<'_>, inst: &MirInst
                             "    {} = call.ptr<as0> @{}({}, {})",
                             nxt, mk, cur, evp
                         );
+                        if uses_taut_rt && ctx.fresh_temp_recs.contains(ev) {
+                            extern_decls.insert("kova_taut_free_words".to_string(), "extern fn @kova_taut_free_words(ptr<as0>) -> () cc(c)".to_string());
+                            let _ = writeln!(body_out, "    call.void @kova_taut_free_words({})", evp);
+                        }
                         cur = nxt;
                     }
                 }
@@ -575,7 +580,6 @@ pub(crate) fn emit_container_inst(ctx: &mut ContainerEmitCtx<'_>, inst: &MirInst
                         emit_mark_record_shared(body_out, &mut next_tmp, &reg_name(*val), vtn, layouts, ctx.unboxed_scalar_records, uses_taut_rt);
                     } else if val_local_origin.get(val).is_some_and(|s| ctx.rmw_cell_locals.contains(s))
                         && layouts.is_known_heap_record(vtn, ctx.unboxed_scalar_records)
-                        && record_has_transitive_cow_from_meta(vtn, &flat_pod_enabled, opts.meta.as_ref())
                     {
                         extern_decls.insert(
                             "kova_taut_mark_rec_slot_owned_rmw".to_string(),
@@ -1304,8 +1308,10 @@ pub(crate) fn emit_promoted_push_in_loop(
     pl: &PromotedPushList,
     sreg: &str,
     arg_val: MirVal,
+    free_temp_arg: bool,
     emitted_tys: &BTreeMap<MirVal, KirScalar>,
     inline_pod_fields: &BTreeMap<MirVal, Vec<MirVal>>,
+    extern_decls: &mut BTreeMap<String, String>,
 ) -> (String, String, String) {
     let sid = *split_counter;
     *split_counter += 1;
@@ -1367,6 +1373,10 @@ pub(crate) fn emit_promoted_push_in_loop(
                     KirScalar::Ptr,
                 );
                 emit_copy_words(body_out, next_tmp, &src_p, &dst, nwords);
+                if free_temp_arg {
+                    extern_decls.insert("kova_taut_free_words".to_string(), "extern fn @kova_taut_free_words(ptr<as0>) -> () cc(c)".to_string());
+                    let _ = writeln!(body_out, "    call.void @kova_taut_free_words({})", src_p);
+                }
             }
             let _ = writeln!(body_out, "    jmp {}({}, {}, {})", cont_lbl, p_cur, nln, cap_cur);
 
@@ -1399,6 +1409,10 @@ pub(crate) fn emit_promoted_push_in_loop(
                 );
                 let _ = writeln!(body_out, "    {} = const.i64 {}", ebs, elem_bytes);
                 let _ = writeln!(body_out, "    {} = call.ptr<as0> @{}({}, {}, {})", p_new, cold_sym, p_cur, ebs, src_p);
+                if free_temp_arg {
+                    extern_decls.insert("kova_taut_free_words".to_string(), "extern fn @kova_taut_free_words(ptr<as0>) -> () cc(c)".to_string());
+                    let _ = writeln!(body_out, "    call.void @kova_taut_free_words({})", src_p);
+                }
             }
             let _ = writeln!(body_out, "    store {}, {}, align 8", sreg, p_new);
             let c16b = next_tmp("c16b");
@@ -1550,6 +1564,6 @@ pub(crate) use super::stack_arrays::{
     emit_mark_list_records_shared_if_needed, emit_mark_record_slot_owned,
     emit_mark_record_slot_owned_field, emit_promote_record_slot_to_local, emit_stack_array_copy,
     emit_stack_array_init_alloc, emit_stack_array_init_fill, emit_stack_array_load,
-    emit_stack_array_store, list_elem_cow_rec_mask_from_meta, record_cow_mask_from_meta,
-    record_has_transitive_cow_from_meta,
+    emit_stack_array_store, list_elem_cow_rec_mask_from_meta, list_elem_is_boxed_heap_record,
+    record_cow_mask_from_meta,
 };

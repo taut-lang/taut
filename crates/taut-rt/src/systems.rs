@@ -411,6 +411,11 @@ unsafe extern "C" {
     pub safe fn taut_net_tcp_accept(listener_handle: i64) -> i64;
     pub safe fn taut_net_tcp_connect(addr_text: i64) -> i64;
     pub safe fn taut_net_set_nonblocking(handle: i64, nonblocking: i64) -> i64;
+    pub safe fn taut_net_set_timeout(handle: i64, recv_ms: i64, send_ms: i64) -> i64;
+    pub safe fn taut_net_set_reuseport(handle: i64, on: i64) -> i64;
+    pub safe fn taut_net_ignore_sigpipe() -> i64;
+    pub safe fn taut_net_poll_readable(handle: i64, timeout_ms: i64) -> i64;
+    pub safe fn taut_net_tcp_connect_timeout(host_ptr: *const u8, host_len: i64, port: i64, timeout_ms: i64) -> i64;
     pub safe fn taut_net_set_nodelay(handle: i64, nodelay: i64) -> i64;
     pub safe fn taut_net_last_would_block() -> i64;
     pub safe fn taut_net_has_reuseport_lb() -> i64;

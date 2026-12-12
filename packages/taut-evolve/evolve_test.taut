@@ -1,0 +1,239 @@
+// packages/taut-evolve/evolve_test.taut
+// Comprehensive positive & negative control tests for `packages/taut-evolve`:
+//   1. Schema evolution compatibility (Backward / Forward / Full, widening, narrowing, tag stability, defaults)
+//   2. Bidirectional lens round-trips (`GetPut`, `PutGet`, `PutPut`, archive re-up, composition)
+//   3. Rolling-upgrade protocol state machine replay (safe rollout, canary rollback, rejecting invalid transitions)
+
+import std.testing
+
+@test
+fn test_schema_reflexivity_and_compatible_upgrades() {
+    let v1 = SchemaVersion.new("Account", 1)
+    .with_field(FieldDef.required_field(1, "id", FTInt32))
+    .with_field(FieldDef.required_field(2, "balance_cents", FTUInt32))
+    .with_field(FieldDef.optional_field(3, "nickname", FTText))
+
+    assert v1.is_valid()
+    assert v1.field_count() == 3
+
+    // Positive control 1: Reflexivity across all three compatibility modes.
+    let r_back = v1.check_compat(v1, Backward)
+    let r_fwd = v1.check_compat(v1, Forward)
+    let r_full = v1.check_compat(v1, Full)
+    testing.assert_true(r_back.is_compatible(), "v1 must be Backward-compatible with itself")
+    testing.assert_true(r_fwd.is_compatible(), "v1 must be Forward-compatible with itself")
+    testing.assert_true(r_full.is_compatible(), "v1 must be Full-compatible with itself")
+    testing.assert_eq_int(r_full.violation_count(), 0, "self-compat violation count")
+
+    // Positive control 2: Backward-compatible upgrade with safe widening (`Int32->Int64`, `UInt32->UInt64`)
+    // + adding an optional field + adding a required field WITH default.
+    let v2_back = SchemaVersion.new("Account", 2)
+    .with_field(FieldDef.required_field(1, "id", FTInt64))
+    .with_field(FieldDef.required_field(2, "balance_cents", FTUInt64))
+    .with_field(FieldDef.optional_field(3, "nickname", FTText))
+    .with_field(FieldDef.optional_field(4, "tier", FTInt32))
+    .with_field(FieldDef.required_with_default(5, "region_code", FTInt32))
+
+    let rep_back = v1.check_compat(v2_back, Backward)
+    testing.assert_true(rep_back.is_compatible(), "safe numeric widening + defaulted/optional additions must be Backward-compatible")
+
+    // Negative control on same v2_back under Forward/Full: old Int32 reader cannot safely decode Int64!
+    let rep_fwd_on_widen = v1.check_compat(v2_back, Forward)
+    testing.assert_false(rep_fwd_on_widen.is_compatible(), "widening Int32->Int64 must NOT be Forward-compatible")
+    testing.assert_true(rep_fwd_on_widen.has_violation_kind(IllegalTypeNarrowing), "forward reader narrowing must be flagged")
+
+    // Positive control 3: Full-compatible evolution (adding only optional/defaulted fields, keeping exact types).
+    let v2_full = SchemaVersion.new("Account", 2)
+    .with_field(FieldDef.required_field(1, "id", FTInt32))
+    .with_field(FieldDef.required_field(2, "balance_cents", FTUInt32))
+    .with_field(FieldDef.optional_field(3, "nickname", FTText))
+    .with_field(FieldDef.optional_field(4, "tier", FTInt32))
+    .with_field(FieldDef.required_with_default(5, "region_code", FTInt32))
+
+    let rep_full = v1.check_compat(v2_full, Full)
+    testing.assert_true(rep_full.is_compatible(), "additive defaulted/optional evolution must be Full-compatible")
+}
+
+@test
+fn test_schema_negative_controls_breaking_changes() {
+    let v1 = SchemaVersion.new("Order", 1)
+    .with_field(FieldDef.required_field(1, "order_id", FTInt64))
+    .with_field(FieldDef.required_field(2, "amount", FTUInt64))
+    .with_field(FieldDef.optional_field(3, "memo", FTText))
+    .with_reserved_tag(99)
+
+    // Negative control 1: Adding required field WITHOUT default breaks Backward & Full.
+    let bad_req_add = v1.with_field(FieldDef.required_field(4, "tenant_id", FTText))
+    let r1 = v1.check_compat(bad_req_add, Backward)
+    testing.assert_false(r1.is_compatible(), "adding required field without default must fail Backward")
+    testing.assert_true(r1.has_violation_kind(RequiredAddedWithoutDefault), "expected RequiredAddedWithoutDefault")
+    // Forward reader ignores unknown tag #4 -> Forward is allowed.
+    testing.assert_true(v1.check_compat(bad_req_add, Forward).is_compatible(), "adding field is Forward-safe")
+
+    // Negative control 2: Removing required field breaks Forward & Full.
+    let bad_req_rem = SchemaVersion.new("Order", 2)
+    .with_field(FieldDef.required_field(1, "order_id", FTInt64))
+    .with_field(FieldDef.optional_field(3, "memo", FTText))
+    let r2 = v1.check_compat(bad_req_rem, Forward)
+    testing.assert_false(r2.is_compatible(), "removing required field must fail Forward")
+    testing.assert_true(r2.has_violation_kind(RequiredRemoved), "expected RequiredRemoved")
+    let r2_full = v1.check_compat(bad_req_rem, Full)
+    testing.assert_false(r2_full.is_compatible(), "removing required field must fail Full")
+
+    // Negative control 3: Illegal numeric narrowing (`Int64 -> Int32`, `UInt64 -> UInt32`).
+    let bad_narrow = SchemaVersion.new("Order", 2)
+    .with_field(FieldDef.required_field(1, "order_id", FTInt32))
+    .with_field(FieldDef.required_field(2, "amount", FTUInt32))
+    .with_field(FieldDef.optional_field(3, "memo", FTText))
+    let r3 = v1.check_compat(bad_narrow, Backward)
+    testing.assert_false(r3.is_compatible(), "Int64->Int32 narrowing must fail Backward")
+    testing.assert_true(r3.has_violation_kind(IllegalTypeNarrowing), "expected IllegalTypeNarrowing")
+
+    // Negative control 4: Wire tag reuse / identity change & reserved tag reuse.
+    let bad_tag_reuse = SchemaVersion.new("Order", 2)
+    .with_field(FieldDef.required_field(1, "customer_id", FTInt64))
+    .with_field(FieldDef.required_field(2, "amount", FTUInt64))
+    .with_field(FieldDef.optional_field(99, "legacy_slot", FTText))
+    let r4 = v1.check_compat(bad_tag_reuse, Backward)
+    testing.assert_false(r4.is_compatible(), "tag identity change and reserved tag reuse must fail")
+    testing.assert_true(r4.has_violation_kind(TagIdentityChanged), "expected TagIdentityChanged")
+    testing.assert_true(r4.has_violation_kind(ReservedTagReused), "expected ReservedTagReused")
+
+    // Negative control 5: Duplicate wire tags & invalid tag <= 0 inside schema.
+    let bad_dup = SchemaVersion.new("Broken", 1)
+    .with_field(FieldDef.required_field(1, "a", FTInt32))
+    .with_field(FieldDef.required_field(1, "b", FTInt32))
+    .with_field(FieldDef.optional_field(0, "zero_tag", FTText))
+    testing.assert_false(bad_dup.is_valid(), "schema with duplicate/zero tags must be invalid")
+    let r5 = bad_dup.check_compat(bad_dup, Backward)
+    testing.assert_false(r5.is_compatible(), "invalid schema must never report compatible")
+    testing.assert_true(r5.has_violation_kind(DuplicateTag), "expected DuplicateTag")
+    testing.assert_true(r5.has_violation_kind(InvalidTag), "expected InvalidTag")
+
+    // Negative control 6: Version regression (`v2 -> v1`).
+    let v2_ok = SchemaVersion.new("Order", 2)
+    .with_field(FieldDef.required_field(1, "order_id", FTInt64))
+    .with_field(FieldDef.required_field(2, "amount", FTUInt64))
+    .with_field(FieldDef.optional_field(3, "memo", FTText))
+    let r6 = v2_ok.check_compat(v1, Full)
+    testing.assert_false(r6.is_compatible(), "version regression must fail")
+    testing.assert_true(r6.has_violation_kind(VersionRegression), "expected VersionRegression")
+}
+
+@test
+fn test_verified_lens_roundtrips_and_composition() {
+    let l2 = AccountV2Lens.new(1, 4)
+    let l3 = AccountV3Lens.new(7, 10)
+    let comp = ComposedAccountLens.compose(l3, l2)
+
+    let a1 = AccountV1.new(42, 12500)
+    let a1_alt = AccountV1.new(99, 50000)
+
+    // Cold upgrade V1 -> V2 -> V3 preserves V1 fields and applies defaults.
+    let a2_up = l2.upgrade(a1)
+    testing.assert_true(l2.get(a2_up).equals(a1), "V2 upgrade roundtrip")
+    testing.assert_eq_int(a2_up.tier, 1, "V2 default tier")
+    testing.assert_eq_int(a2_up.flags, 4, "V2 default flags")
+
+    // Concrete lens law checks on custom V2 state.
+    let s2 = AccountV2.new(42, 12500, 3, 15)
+    testing.assert_true(l2.put(s2, l2.get(s2)).equals(s2), "V2 GetPut")
+    testing.assert_true(l2.get(l2.put(s2, a1_alt)).equals(a1_alt), "V2 PutGet")
+    testing.assert_true(l2.put(l2.put(s2, a1), a1_alt).equals(l2.put(s2, a1_alt)), "V2 PutPut")
+    testing.assert_eq_int(l2.put(s2, a1_alt).tier, 3, "V2 put preserves tier")
+
+    // Archive-backed downgrade + re-upgrade preserves V2-only fields losslessly.
+    let (down_v1, arch) = l2.downgrade_with_archive(s2)
+    let reup_v2 = l2.reup_from_archive(down_v1, arch)
+    testing.assert_true(reup_v2.equals(s2), "V2 archive reup lossless")
+
+    // Composed lens `V3 <-> V1` satisfies GetPut, PutGet, PutPut, and preserves V2+V3 side fields.
+    let s3 = AccountV3.new(42, 12500, 4, 9, 3, 88)
+    testing.assert_true(comp.put(s3, comp.get(s3)).equals(s3), "Composed GetPut")
+    testing.assert_true(comp.get(comp.put(s3, a1_alt)).equals(a1_alt), "Composed PutGet")
+    testing.assert_true(comp.put(comp.put(s3, a1), a1_alt).equals(comp.put(s3, a1_alt)), "Composed PutPut")
+    let updated_s3 = comp.put(s3, a1_alt)
+    testing.assert_eq_int(updated_s3.tier, 4, "Composed put preserves V2 tier")
+    testing.assert_eq_int(updated_s3.region_code, 3, "Composed put preserves V3 region_code")
+    testing.assert_eq_int(updated_s3.audit_seq, 88, "Composed put preserves V3 audit_seq")
+    testing.assert_true(comp.get(comp.upgrade(a1)).equals(a1), "Composed cold upgrade roundtrip")
+
+    // General coordinate lens composition.
+    let c3 = Coord3.new(10, 20, 30)
+    testing.assert_true(c3.put_x_composed(c3.get_x_composed()).equals(c3), "Coord3 GetPut")
+    testing.assert_eq_int(c3.put_x_composed(77).get_x_composed(), 77, "Coord3 PutGet")
+    testing.assert_true(c3.put_x_composed(55).put_x_composed(99).equals(c3.put_x_composed(99)), "Coord3 PutPut")
+}
+
+@test
+fn test_rolling_upgrade_state_machine_positive_and_negative() {
+    let s0 = ClusterUpgradeState.initial()
+    testing.assert_eq_int(s0.negotiated_wire_cap(), 1, "initial negotiated wire cap")
+    testing.assert_false(s0.can_cutover_to_v2(), "cannot cutover at SteadyV1")
+
+    // Negative control: premature cutover MUST be rejected before all nodes are on V2.
+    match s0.step(NegotiateCutoverV2) {
+        Ok(_) => { assert false }
+        Err(_) => {}
+    }
+
+    // Canary rollout -> emit v1 wire packet -> rollback -> re-rollout -> full V2 cutover.
+    let s1 = match s0.step(UpgradeCanaryN0) {
+        Ok(st) => st
+        Err(_) => {
+            assert false
+            s0
+        }
+    }
+    let s1_pkt = match s1.step(EmitWirePacket) {
+        Ok(st) => st
+        Err(_) => {
+            assert false
+            s0
+        }
+    }
+    testing.assert_true(witness_mixed_canary_reached(s1_pkt), "canary mixed state with live v1 wire packet")
+    testing.assert_true(s1_pkt.all_nodes_can_decode_active_wire(), "all nodes decode wire_v1 during canary")
+
+    // Negative control: still cannot cut over to V2 while n1/n2 are on V1!
+    match s1_pkt.step(NegotiateCutoverV2) {
+        Ok(_) => { assert false }
+        Err(_) => {}
+    }
+
+    // Positive control: safe canary rollback returns to SteadyV1 cleanly.
+    let s_rb = match s1_pkt.step(RollbackCanaryN0) {
+        Ok(st) => st
+        Err(_) => {
+            assert false
+            s0
+        }
+    }
+    testing.assert_eq_int(s_rb.phase, 0, "rolled back to SteadyV1")
+    testing.assert_eq_int(s_rb.n0_ver, 1, "n0 downgraded cleanly to V1")
+
+    // Complete full rolling upgrade while v1 packet stays in-flight: n0 -> n1 -> n2 -> atomic cutover.
+    let r1 = match s_rb.step(UpgradeCanaryN0) { Ok(st) => st Err(_) => { assert false; s0 } }
+    let r2 = match r1.step(UpgradeNodeN1) { Ok(st) => st Err(_) => { assert false; s0 } }
+    let r3 = match r2.step(UpgradeNodeN2) { Ok(st) => st Err(_) => { assert false; s0 } }
+    testing.assert_true(r3.can_cutover_to_v2(), "all nodes v2 permits cutover")
+
+    let r4 = match r3.step(NegotiateCutoverV2) { Ok(st) => st Err(_) => { assert false; s0 } }
+    testing.assert_true(witness_dual_read_drain_reached(r4), "dual-read drain state reached after commit")
+    testing.assert_true(inv_no_unreadable_wire_packet(r4), "no unreadable wire packet")
+    testing.assert_true(inv_no_split_brain_epoch(r4), "no split-brain epoch")
+    testing.assert_true(inv_monotonic_after_commit(r4), "monotonic after commit")
+
+    // Negative control: rollback MUST be rejected after commit!
+    match r4.step(RollbackCanaryN0) {
+        Ok(_) => { assert false }
+        Err(_) => {}
+    }
+
+    // Positive control: V2 node drains in-flight v1 packet (dual-read), then emits & delivers wire_v2.
+    let r5 = match r4.step(DeliverV1ToN0) { Ok(st) => st Err(_) => { assert false; s0 } }
+    let r6 = match r5.step(EmitWirePacket) { Ok(st) => st Err(_) => { assert false; s0 } }
+    testing.assert_true(witness_committed_v2_reached(r6), "committed V2 serving wire_v2")
+    let r7 = match r6.step(DeliverV2ToN2) { Ok(st) => st Err(_) => { assert false; s0 } }
+    testing.assert_true(inv_no_unreadable_wire_packet(r7) && inv_no_split_brain_epoch(r7), "steady V2 RPC safe")
+}

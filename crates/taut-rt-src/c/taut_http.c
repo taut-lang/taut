@@ -328,7 +328,8 @@ int64_t taut_sys_http_open(int64_t method, int64_t url, int64_t headers, int64_t
     const char* u = taut_http_text_cstr(url);
     const char* h = taut_http_text_cstr(headers);
     size_t cmd_cap = strlen(u) + strlen(h) + 512;
-    char* cmd = (char*)malloc(cmd_cap);
+    char cmd_stack[1024];
+    char* cmd = cmd_cap <= sizeof(cmd_stack) ? cmd_stack : (char*)malloc(cmd_cap);
     if (!cmd) {
         st->err = taut_http_dup_cstr("out of memory");
         st->eof = 1;
@@ -398,7 +399,7 @@ int64_t taut_sys_http_open(int64_t method, int64_t url, int64_t headers, int64_t
         st->eof = 1;
     }
 #endif
-    free(cmd);
+    if (cmd != cmd_stack) free(cmd);
     return (int64_t)(uintptr_t)st;
 }
 

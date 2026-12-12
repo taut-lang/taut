@@ -24,6 +24,7 @@ pub(crate) fn cmd_check(args: &[String]) -> ExitCode {
     let profile_proofs = args.iter().any(|a| a == "--profile-proofs");
     let profile_compile = args.iter().any(|a| a == "--profile-compile");
     let verbose_std = args.iter().any(|a| a == "--verbose-std");
+    let print_dep_graph = args.iter().any(|a| a == "--print-dep-graph");
     let workspace_mode = args.iter().any(|a| a == "--workspace");
     let include_tests = args.iter().any(|a| a == "--tests");
     let mir_verify_mode = args.iter().any(|a| a == "--mir-verify")
@@ -57,7 +58,7 @@ pub(crate) fn cmd_check(args: &[String]) -> ExitCode {
                 target_spec = Some(args[i + 1].clone());
                 i += 2;
             }
-            "--json" | "--profile-proofs" | "--profile-compile" | "--verbose-std" | "--workspace" | "--tests" | "--mir-verify" | "--strict-overflow" => i += 1,
+            "--json" | "--profile-proofs" | "--profile-compile" | "--verbose-std" | "--print-dep-graph" | "--workspace" | "--tests" | "--mir-verify" | "--strict-overflow" => i += 1,
             s if !s.starts_with('-') => {
                 files.push(s);
                 i += 1;
@@ -138,7 +139,7 @@ pub(crate) fn cmd_check(args: &[String]) -> ExitCode {
             cur_args.extend(args.iter().cloned());
             return cmd_check(&cur_args);
         }
-        eprintln!("usage: taut check [file.taut|pkg_dir]... [--tests] [--workspace] [--json] [--profile-proofs] [--profile-compile] [--verbose-std] [--format text|json|sarif] [--emit-proofs <dir>] [--export-lean4 <dir>] [--emit-repro-test <out.taut>]");
+        eprintln!("usage: taut check [file.taut|pkg_dir]... [--tests] [--workspace] [--json] [--print-dep-graph] [--profile-proofs] [--profile-compile] [--verbose-std] [--format text|json|sarif] [--emit-proofs <dir>] [--export-lean4 <dir>] [--emit-repro-test <out.taut>]");
         return ExitCode::from(2);
     };
 
@@ -167,6 +168,28 @@ pub(crate) fn cmd_check(args: &[String]) -> ExitCode {
         }
     };
     let load_parse_ms = t_load.elapsed().as_secs_f64() * 1000.0;
+    let target_is_std = taut_verify::canonical_std_rel_path(file).is_some()
+        || file == "std"
+        || file.ends_with("/std")
+        || file.ends_with("\\std");
+    let show_std_proofs = verbose_std || target_is_std;
+
+    let dep_graph_opt = if print_dep_graph {
+        match taut_pkg::build_program_dep_graph(&prog) {
+            Ok(g) => {
+                if !as_json && format != "json" && format != "sarif" {
+                    print!("{}", g.format_text(show_std_proofs));
+                }
+                Some(g)
+            }
+            Err(e) => {
+                eprintln!("error: {}", e);
+                return ExitCode::from(1);
+            }
+        }
+    } else {
+        None
+    };
 
     let use_disk_cache = !mir_verify_mode
         && !strict_overflow_mode
@@ -176,6 +199,7 @@ pub(crate) fn cmd_check(args: &[String]) -> ExitCode {
     if emit_proofs.is_some() {
         taut_verify::begin_proof_recording();
     }
+    let (fn_hits_before, fn_misses_before) = taut_verify::db::fn_cache_stats();
     let t_start = std::time::Instant::now();
     let mut mir_summary: Option<taut_verify::HybridVerifySummary> = None;
     let (report, disk_cache_hit) = if mir_verify_mode {
@@ -191,6 +215,9 @@ pub(crate) fn cmd_check(args: &[String]) -> ExitCode {
     } else {
         (check_program(&prog), false)
     };
+    let (fn_hits_after, fn_misses_after) = taut_verify::db::fn_cache_stats();
+    let fn_cache_hits_delta = fn_hits_after.saturating_sub(fn_hits_before);
+    let fn_cache_misses_delta = fn_misses_after.saturating_sub(fn_misses_before);
     let elapsed_ms = t_start.elapsed().as_secs_f64() * 1000.0;
     if let Some(pdir) = emit_proofs {
         let certs = taut_verify::end_proof_recording();
@@ -273,7 +300,15 @@ pub(crate) fn cmd_check(args: &[String]) -> ExitCode {
         };
     }
     if as_json || format == "json" {
-        println!("{}", serde_json::to_string_pretty(&report).unwrap());
+        if let Some(ref dg) = dep_graph_opt {
+            let payload = serde_json::json!({
+                "dep_graph": dg.to_json_value(show_std_proofs),
+                "report": report,
+            });
+            println!("{}", serde_json::to_string_pretty(&payload).unwrap());
+        } else {
+            println!("{}", serde_json::to_string_pretty(&report).unwrap());
+        }
         return if report.ok {
             ExitCode::SUCCESS
         } else {
@@ -331,11 +366,6 @@ pub(crate) fn cmd_check(args: &[String]) -> ExitCode {
                 }
             }
         }
-        let target_is_std = taut_verify::canonical_std_rel_path(file).is_some()
-            || file == "std"
-            || file.ends_with("/std")
-            || file.ends_with("\\std");
-        let show_std_proofs = verbose_std || target_is_std;
         let is_std_fid = |fid: u32| -> bool {
             prog.source_files
                 .get(fid as usize)
@@ -484,9 +514,11 @@ pub(crate) fn cmd_check(args: &[String]) -> ExitCode {
             prog.items.len()
         );
         println!(
-            "  verify (L0 + L1)      : {:>8.2} ms  (cache={}, {} L0-fast, {} L1-Z3)",
+            "  verify (L0 + L1)      : {:>8.2} ms  (cache={}, fn_cache=HIT:{}/MISS:{}, {} L0-fast, {} L1-Z3)",
             elapsed_ms,
             if disk_cache_hit { "HIT" } else { "MISS" },
+            fn_cache_hits_delta,
+            fn_cache_misses_delta,
             l0_count,
             l1_count
         );

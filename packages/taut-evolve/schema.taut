@@ -1,0 +1,850 @@
+// packages/taut-evolve/schema.taut
+// Pure-Taut Schema Evolution Compatibility Checker with L0/Z3 Formal Invariants.
+//
+// Checks wire-tag uniqueness & stability, reserved-tag reuse, required-field addition
+// without defaults, removal of required fields, illegal numeric narrowing, and safe
+// numeric widening (`Int32 -> Int64`, `UInt32 -> UInt64`, `Float32 -> Float64`) across
+// `Backward`, `Forward`, and `Full` compatibility modes.
+
+/// Converts a single base-10 digit `0..=9` to its decimal character.
+pure fn decimal_digit(d Int) Text
+    requires 0 <= d && d <= 9
+{
+    match d {
+        0 => "0"
+        1 => "1"
+        2 => "2"
+        3 => "3"
+        4 => "4"
+        5 => "5"
+        6 => "6"
+        7 => "7"
+        8 => "8"
+        _ => "9"
+    }
+}
+
+/// Formats a non-negative integer as decimal `Text` (recursion-based, zero overflow, zero std.text dep).
+pure fn format_nonneg(n Int) Text
+    requires n >= 0
+    decreases n
+{
+    if n < 10 {
+        decimal_digit(n)
+    } else {
+        format_nonneg(n / 10) ++ decimal_digit(n % 10)
+    }
+}
+
+/// Formats any signed integer safely as decimal `Text` without overflow (handles `i64::MIN` explicitly).
+pure fn format_int_label(n Int) Text {
+    if n == -9223372036854775807 - 1 {
+        "-9223372036854775808"
+    } else if n < 0 {
+        "-" ++ format_nonneg(-n)
+    } else {
+        format_nonneg(n)
+    }
+}
+
+/// Supported wire field types for versioned schema descriptors.
+pub enum FieldType {
+    FTBool
+    FTInt32
+    FTInt64
+    FTUInt32
+    FTUInt64
+    FTFloat32
+    FTFloat64
+    FTText
+    FTBytes
+    FTMessage(Text)
+}
+
+/// Schema evolution compatibility direction.
+pub enum CompatMode {
+    Backward
+    Forward
+    Full
+}
+
+/// Specific schema validation or compatibility violation category.
+pub enum ViolationKind {
+    InvalidTag
+    DuplicateTag
+    DuplicateName
+    VersionRegression
+    TagIdentityChanged
+    ReservedTagReused
+    RequiredAddedWithoutDefault
+    RequiredRemoved
+    RequiredRelaxed
+    IllegalTypeNarrowing
+    IncompatibleTypeChange
+}
+
+/// Single versioned field descriptor in a schema.
+pub record FieldDef {
+    tag         Int
+    name        Text
+    field_type  FieldType
+    required    Bool
+    has_default Bool
+}
+
+/// Structured compatibility or schema-well-formedness violation.
+pub record CompatViolation {
+    kind       ViolationKind
+    tag        Int
+    field_name Text
+    detail     Text
+}
+
+/// Immutable versioned schema descriptor with wire fields and retired/reserved tags.
+pub record SchemaVersion {
+    name          Text
+    version       Int
+    fields        List[FieldDef]
+    reserved_tags List[Int]
+}
+
+/// Result of checking compatibility between two `SchemaVersion` values.
+pub record CompatReport {
+    compatible   Bool
+    mode         CompatMode
+    from_version Int
+    to_version   Int
+    violations   List[CompatViolation]
+    where compatible == (len(violations) == 0)
+}
+
+// =========================================================================
+// 1. Formally Verified Core Compatibility Algebra (L0Fast / L1 Z3)
+// =========================================================================
+
+/// Returns `true` iff a wire tag is strictly positive (`tag >= 1`).
+pub pure fn field_tag_valid(tag Int) Bool
+    ensures result == (tag >= 1)
+{
+    tag >= 1
+}
+
+/// Exact widening relation over canonical scalar type codes:
+/// `0=Bool, 1=Int32, 2=Int64, 3=UInt32, 4=UInt64, 5=Float32, 6=Float64, 7=Text, 8=Bytes, 9=Message`.
+/// Allows reflexive identity plus lossless widening (`Int32 -> Int64`, `UInt32 -> UInt64`, `Float32 -> Float64`).
+pub pure fn field_type_can_widen_code(from_code Int, to_code Int) Bool
+    requires 0 <= from_code && from_code <= 9
+    requires 0 <= to_code && to_code <= 9
+    ensures (from_code == to_code) => result
+    ensures (from_code == 1 && to_code == 2) => result
+    ensures (from_code == 3 && to_code == 4) => result
+    ensures (from_code == 5 && to_code == 6) => result
+    ensures (from_code == 2 && to_code == 1) => !result
+    ensures (from_code == 4 && to_code == 3) => !result
+    ensures (from_code == 6 && to_code == 5) => !result
+{
+    if from_code == to_code {
+        true
+    } else if from_code == 1 && to_code == 2 {
+        true
+    } else if from_code == 3 && to_code == 4 {
+        true
+    } else if from_code == 5 && to_code == 6 {
+        true
+    } else {
+        false
+    }
+}
+
+/// Detects illegal numeric narrowing (`Int64 -> Int32`, `UInt64 -> UInt32`, `Float64 -> Float32`).
+pub pure fn is_numeric_narrowing_code(from_code Int, to_code Int) Bool
+    requires 0 <= from_code && from_code <= 9
+    requires 0 <= to_code && to_code <= 9
+    ensures result => !field_type_can_widen_code(from_code, to_code)
+    ensures result => field_type_can_widen_code(to_code, from_code)
+{
+    (from_code == 2 && to_code == 1)
+        || (from_code == 4 && to_code == 3)
+        || (from_code == 6 && to_code == 5)
+}
+
+/// Proves widening is reflexive across all field type codes.
+pub ghost pure fn lemma_widen_reflexive(code Int) Bool
+requires 0 <= code && code <= 9
+ensures result
+{
+    field_type_can_widen_code(code, code)
+}
+
+/// Proves widening is antisymmetric: mutual widening implies exact type identity (`Full` mode).
+pub ghost pure fn lemma_widen_antisymmetric(a Int, b Int) Bool
+requires 0 <= a && a <= 9
+requires 0 <= b && b <= 9
+requires field_type_can_widen_code(a, b) && field_type_can_widen_code(b, a)
+ensures result
+{
+    a == b
+}
+
+/// Proves widening is transitive: `a <= b` and `b <= c` implies `a <= c`.
+pub ghost pure fn lemma_widen_transitive(a Int, b Int, c Int) Bool
+requires 0 <= a && a <= 9
+requires 0 <= b && b <= 9
+requires 0 <= c && c <= 9
+requires field_type_can_widen_code(a, b) && field_type_can_widen_code(b, c)
+ensures result
+{
+    field_type_can_widen_code(a, c)
+}
+
+/// Returns `true` iff adding a new field is legal under `mode_code` (`0=Backward, 1=Forward, 2=Full`).
+pub pure fn can_add_field_code(required Bool, has_default Bool, mode_code Int) Bool
+    requires 0 <= mode_code && mode_code <= 2
+    ensures (mode_code == 0 || mode_code == 2) && required && !has_default => !result
+    ensures mode_code == 1 => result
+    ensures !required => result
+    ensures has_default => result
+{
+    if mode_code == 1 {
+        true
+    } else {
+        !required || has_default
+    }
+}
+
+/// Returns `true` iff removing an existing field is legal under `mode_code` (`0=Backward, 1=Forward, 2=Full`).
+pub pure fn can_remove_field_code(required Bool, has_default Bool, mode_code Int) Bool
+    requires 0 <= mode_code && mode_code <= 2
+    ensures (mode_code == 1 || mode_code == 2) && required && !has_default => !result
+    ensures mode_code == 0 => result
+    ensures !required => result
+    ensures has_default => result
+{
+    if mode_code == 0 {
+        true
+    } else {
+        !required || has_default
+    }
+}
+
+/// Formal compatibility predicate for a matched wire field pair across `mode_code` (`0=Backward, 1=Forward, 2=Full`).
+pub pure fn field_pair_compat_code(
+    old_tag Int,
+    new_tag Int,
+    old_ty Int,
+    new_ty Int,
+    old_req Bool,
+    new_req Bool,
+    old_def Bool,
+    new_def Bool,
+    mode_code Int
+) Bool
+    requires 0 <= old_ty && old_ty <= 9
+    requires 0 <= new_ty && new_ty <= 9
+    requires 0 <= mode_code && mode_code <= 2
+    ensures result => (old_tag == new_tag && old_tag >= 1)
+{
+    if old_tag < 1 || old_tag != new_tag {
+        return false
+    }
+    let back_ty = field_type_can_widen_code(old_ty, new_ty)
+    let fwd_ty = field_type_can_widen_code(new_ty, old_ty)
+    // Backward: new reader reads old data; tightening optional -> required without default breaks old data.
+    let back_req = !(!old_req && new_req && !new_def)
+    // Forward: old reader reads new data; relaxing required (without old default) -> optional breaks old reader.
+    let fwd_req = !(old_req && !old_def && !new_req)
+    let back_ok = back_ty && back_req
+    let fwd_ok = fwd_ty && fwd_req
+    if mode_code == 0 {
+        back_ok
+    } else if mode_code == 1 {
+        fwd_ok
+    } else {
+        back_ok && fwd_ok
+    }
+}
+
+/// Proves reflexivity: any valid field is compatible with itself under `Backward`, `Forward`, and `Full`.
+pub ghost pure fn lemma_field_compat_reflexive(
+    tag Int,
+    ty Int,
+    req Bool,
+    has_def Bool,
+    mode_code Int
+) Bool
+requires tag >= 1
+requires 0 <= ty && ty <= 9
+requires 0 <= mode_code && mode_code <= 2
+ensures result
+{
+    field_pair_compat_code(tag, tag, ty, ty, req, req, has_def, has_def, mode_code)
+}
+
+/// Proves `Full` compatibility is strictly equivalent to the conjunction of `Backward` and `Forward`.
+pub ghost pure fn lemma_full_equals_backward_and_forward(
+    old_tag Int,
+    new_tag Int,
+    old_ty Int,
+    new_ty Int,
+    old_req Bool,
+    new_req Bool,
+    old_def Bool,
+    new_def Bool
+) Bool
+requires 0 <= old_ty && old_ty <= 9
+requires 0 <= new_ty && new_ty <= 9
+ensures result
+{
+    let full = field_pair_compat_code(old_tag, new_tag, old_ty, new_ty, old_req, new_req, old_def, new_def, 2)
+    let back = field_pair_compat_code(old_tag, new_tag, old_ty, new_ty, old_req, new_req, old_def, new_def, 0)
+    let fwd = field_pair_compat_code(old_tag, new_tag, old_ty, new_ty, old_req, new_req, old_def, new_def, 1)
+    full == (back && fwd)
+}
+
+/// Proves `Full` compatibility preserves exact wire tags and exact field type codes.
+pub ghost pure fn lemma_full_compat_preserves_tag_and_type(
+    old_tag Int,
+    new_tag Int,
+    old_ty Int,
+    new_ty Int,
+    old_req Bool,
+    new_req Bool,
+    old_def Bool,
+    new_def Bool
+) Bool
+requires 0 <= old_ty && old_ty <= 9
+requires 0 <= new_ty && new_ty <= 9
+requires field_pair_compat_code(old_tag, new_tag, old_ty, new_ty, old_req, new_req, old_def, new_def, 2)
+ensures result
+{
+    old_tag == new_tag && old_ty == new_ty
+}
+
+// =========================================================================
+// 2. Canonical OOP Implementations (`FieldType`, `CompatMode`, `FieldDef`, ...)
+// =========================================================================
+
+impl FieldType {
+    pub pure fn code(self) Int
+        ensures 0 <= result && result <= 9
+    {
+        match self {
+            FTBool => 0
+            FTInt32 => 1
+            FTInt64 => 2
+            FTUInt32 => 3
+            FTUInt64 => 4
+            FTFloat32 => 5
+            FTFloat64 => 6
+            FTText => 7
+            FTBytes => 8
+            FTMessage(_) => 9
+        }
+    }
+
+    pub pure fn name(self) Text {
+        match self {
+            FTBool => "Bool"
+            FTInt32 => "Int32"
+            FTInt64 => "Int64"
+            FTUInt32 => "UInt32"
+            FTUInt64 => "UInt64"
+            FTFloat32 => "Float32"
+            FTFloat64 => "Float64"
+            FTText => "Text"
+            FTBytes => "Bytes"
+            FTMessage(msg_name) => "Message(" ++ msg_name ++ ")"
+        }
+    }
+
+    pub pure fn equals(self, other FieldType) Bool {
+        match self {
+            FTMessage(a) => match other {
+                FTMessage(b) => a == b
+                _ => false
+            }
+            _ => self.code() == other.code()
+        }
+    }
+
+    /// Returns `true` iff values of `self` can be losslessly widened to `target`.
+    pub pure fn can_widen_to(self, target FieldType) Bool {
+        match self {
+            FTMessage(a) => match target {
+                FTMessage(b) => a == b
+                _ => false
+            }
+            _ => field_type_can_widen_code(self.code(), target.code())
+        }
+    }
+
+    pub pure fn is_narrowing_to(self, target FieldType) Bool {
+        is_numeric_narrowing_code(self.code(), target.code())
+    }
+}
+
+impl CompatMode {
+    pub pure fn code(self) Int
+        ensures 0 <= result && result <= 2
+    {
+        match self {
+            Backward => 0
+            Forward => 1
+            Full => 2
+        }
+    }
+
+    pub pure fn name(self) Text {
+        match self {
+            Backward => "Backward"
+            Forward => "Forward"
+            Full => "Full"
+        }
+    }
+}
+
+impl ViolationKind {
+    pub pure fn code(self) Int
+        ensures 0 <= result && result <= 10
+    {
+        match self {
+            InvalidTag => 0
+            DuplicateTag => 1
+            DuplicateName => 2
+            VersionRegression => 3
+            TagIdentityChanged => 4
+            ReservedTagReused => 5
+            RequiredAddedWithoutDefault => 6
+            RequiredRemoved => 7
+            RequiredRelaxed => 8
+            IllegalTypeNarrowing => 9
+            IncompatibleTypeChange => 10
+        }
+    }
+
+    pub pure fn equals(self, other ViolationKind) Bool {
+        self.code() == other.code()
+    }
+}
+
+impl FieldDef {
+    pub pure fn new(
+        tag Int,
+        name Text,
+        field_type FieldType,
+        required Bool,
+        has_default Bool
+    ) FieldDef {
+        FieldDef { tag, name, field_type, required, has_default }
+    }
+
+    pub pure fn required_field(tag Int, name Text, field_type FieldType) FieldDef
+        ensures result.required && !result.has_default && result.tag == tag
+    {
+        FieldDef { tag, name, field_type, required = true, has_default = false }
+    }
+
+    pub pure fn required_with_default(tag Int, name Text, field_type FieldType) FieldDef
+        ensures result.required && result.has_default && result.tag == tag
+    {
+        FieldDef { tag, name, field_type, required = true, has_default = true }
+    }
+
+    pub pure fn optional_field(tag Int, name Text, field_type FieldType) FieldDef
+        ensures !result.required && result.has_default && result.tag == tag
+    {
+        FieldDef { tag, name, field_type, required = false, has_default = true }
+    }
+}
+
+impl CompatViolation {
+    pub pure fn new(kind ViolationKind, tag Int, field_name Text, detail Text) CompatViolation {
+        CompatViolation { kind, tag, field_name, detail }
+    }
+}
+
+impl CompatReport {
+    pub pure fn from_violations(
+        mode CompatMode,
+        from_version Int,
+        to_version Int,
+        violations List[CompatViolation]
+    ) CompatReport
+        ensures result.compatible == (len(result.violations) == 0)
+        ensures result.from_version == from_version
+        ensures result.to_version == to_version
+        ensures len(result.violations) == len(violations)
+    {
+        let ok = len(violations) == 0
+        CompatReport {
+            compatible = ok,
+            mode,
+            from_version,
+            to_version,
+            violations,
+        }
+    }
+
+    pub pure fn is_compatible(self) Bool
+        ensures result == self.compatible
+        ensures result == (len(self.violations) == 0)
+    {
+        self.compatible
+    }
+
+    pub pure fn violation_count(self) Int
+        ensures result >= 0
+        ensures result == len(self.violations)
+        ensures (result == 0) == self.compatible
+    {
+        len(self.violations)
+    }
+
+    pub pure fn has_violation_kind(self, target ViolationKind) Bool {
+        let n = len(self.violations)
+        var i = 0
+        while i < n
+            invariant 0 <= i && i <= n
+        {
+            if self.violations[i].kind.equals(target) {
+                return true
+            }
+            i += 1
+        }
+        false
+    }
+}
+
+impl SchemaVersion {
+    pub pure fn new(name Text, version Int) SchemaVersion
+        ensures len(result.fields) == 0
+        ensures len(result.reserved_tags) == 0
+        ensures result.version == version
+    {
+        let empty_fields List[FieldDef] = []
+        let empty_reserved List[Int] = []
+        SchemaVersion {
+            name,
+            version,
+            fields = empty_fields,
+            reserved_tags = empty_reserved,
+        }
+    }
+
+    pub pure fn with_field(self, field FieldDef) SchemaVersion
+        ensures len(result.fields) == len(self.fields) + 1
+        ensures result.version == self.version
+    {
+        var next_fields = self.fields
+        next_fields.push(field)
+        SchemaVersion { ..self, fields = next_fields }
+    }
+
+    pub pure fn with_reserved_tag(self, tag Int) SchemaVersion
+        ensures len(result.reserved_tags) == len(self.reserved_tags) + 1
+        ensures result.version == self.version
+    {
+        var next_tags = self.reserved_tags
+        next_tags.push(tag)
+        SchemaVersion { ..self, reserved_tags = next_tags }
+    }
+
+    pub pure fn field_count(self) Int
+        ensures result >= 0
+        ensures result == len(self.fields)
+    {
+        len(self.fields)
+    }
+
+    pub pure fn has_reserved_tag(self, tag Int) Bool {
+        let n = len(self.reserved_tags)
+        var i = 0
+        while i < n
+            invariant 0 <= i && i <= n
+        {
+            if self.reserved_tags[i] == tag {
+                return true
+            }
+            i += 1
+        }
+        false
+    }
+
+    pub pure fn find_by_tag(self, tag Int) Option[FieldDef] {
+        let n = len(self.fields)
+        var i = 0
+        while i < n
+            invariant 0 <= i && i <= n
+        {
+            if self.fields[i].tag == tag {
+                return Some(self.fields[i])
+            }
+            i += 1
+        }
+        None
+    }
+
+    pub pure fn find_by_name(self, target Text) Option[FieldDef] {
+        let n = len(self.fields)
+        var i = 0
+        while i < n
+            invariant 0 <= i && i <= n
+        {
+            if self.fields[i].name == target {
+                return Some(self.fields[i])
+            }
+            i += 1
+        }
+        None
+    }
+
+    /// Validates internal schema invariants: positive wire tags, unique tags, unique names,
+    /// and zero active fields colliding with `reserved_tags`.
+    pub pure fn validate(self) List[CompatViolation] {
+        var out List[CompatViolation] = []
+        let n = len(self.fields)
+        var i = 0
+        while i < n
+            invariant 0 <= i && i <= n
+        {
+            let f = self.fields[i]
+            if !field_tag_valid(f.tag) {
+                out.push(CompatViolation.new(
+                        InvalidTag,
+                        f.tag,
+                        f.name,
+                        "wire tag must be >= 1"
+                ))
+            }
+            if self.has_reserved_tag(f.tag) {
+                out.push(CompatViolation.new(
+                        ReservedTagReused,
+                        f.tag,
+                        f.name,
+                        "active field uses a tag declared in reserved_tags"
+                ))
+            }
+            var j = 0
+            while j < i
+                invariant 0 <= j && j <= i
+            {
+                let prev = self.fields[j]
+                if prev.tag == f.tag {
+                    out.push(CompatViolation.new(
+                            DuplicateTag,
+                            f.tag,
+                            f.name,
+                            "duplicate wire tag #" ++ format_int_label(f.tag) ++ " in schema " ++ self.name
+                    ))
+                }
+                if prev.name == f.name {
+                    out.push(CompatViolation.new(
+                            DuplicateName,
+                            f.tag,
+                            f.name,
+                            "duplicate field name `" ++ f.name ++ "` in schema " ++ self.name
+                    ))
+                }
+                j += 1
+            }
+            i += 1
+        }
+        out
+    }
+
+    pub pure fn is_valid(self) Bool {
+        len(self.validate()) == 0
+    }
+
+    /// Checks whether evolving `self` -> `next` satisfies `mode` (`Backward`, `Forward`, or `Full`).
+    pub pure fn check_compat(self, next SchemaVersion, mode CompatMode) CompatReport
+        ensures result.compatible == (len(result.violations) == 0)
+        ensures result.from_version == self.version
+        ensures result.to_version == next.version
+    {
+        var violations List[CompatViolation] = []
+        let mcode = mode.code()
+
+        // 1. Validate both source and target schemas for internal well-formedness.
+        let old_errs = self.validate()
+        var oi = 0
+        while oi < len(old_errs)
+            invariant 0 <= oi && oi <= len(old_errs)
+        {
+            violations.push(old_errs[oi])
+            oi += 1
+        }
+        let new_errs = next.validate()
+        var ni = 0
+        while ni < len(new_errs)
+            invariant 0 <= ni && ni <= len(new_errs)
+        {
+            violations.push(new_errs[ni])
+            ni += 1
+        }
+
+        // 2. Reject version regression (`next.version < self.version`).
+        if next.version < self.version {
+            violations.push(CompatViolation.new(
+                    VersionRegression,
+                    0,
+                    next.name,
+                    "target version " ++ format_int_label(next.version) ++ " < previous version " ++ format_int_label(self.version)
+            ))
+        }
+
+        // 3. Check every field from `self` (preserved, modified, or removed).
+        let n_old = len(self.fields)
+        var i = 0
+        while i < n_old
+            invariant 0 <= i && i <= n_old
+        {
+            let old_f = self.fields[i]
+            match next.find_by_tag(old_f.tag) {
+                Some(new_f) => {
+                    // Wire tag stability: same tag must not be reassigned to a different field name.
+                    if old_f.name != new_f.name {
+                        violations.push(CompatViolation.new(
+                                TagIdentityChanged,
+                                old_f.tag,
+                                new_f.name,
+                                "wire tag #" ++ format_int_label(old_f.tag) ++ " changed identity from `" ++ old_f.name ++ "` to `" ++ new_f.name ++ "`"
+                        ))
+                    } else {
+                        let old_c = old_f.field_type.code()
+                        let new_c = new_f.field_type.code()
+                        let back_ty_ok = old_f.field_type.can_widen_to(new_f.field_type)
+                        let fwd_ty_ok = new_f.field_type.can_widen_to(old_f.field_type)
+                        let pair_ok = field_pair_compat_code(
+                            old_f.tag,
+                            new_f.tag,
+                            old_c,
+                            new_c,
+                            old_f.required,
+                            new_f.required,
+                            old_f.has_default,
+                            new_f.has_default,
+                            mcode
+                        )
+                        if !pair_ok || (mcode != 1 && !back_ty_ok) || (mcode != 0 && !fwd_ty_ok) {
+                            if (mcode == 0 || mcode == 2) && !back_ty_ok {
+                                if old_f.field_type.is_narrowing_to(new_f.field_type) {
+                                    violations.push(CompatViolation.new(
+                                            IllegalTypeNarrowing,
+                                            old_f.tag,
+                                            old_f.name,
+                                            "illegal type narrowing from " ++ old_f.field_type.name() ++ " to " ++ new_f.field_type.name()
+                                    ))
+                                } else {
+                                    violations.push(CompatViolation.new(
+                                            IncompatibleTypeChange,
+                                            old_f.tag,
+                                            old_f.name,
+                                            "backward-incompatible type change from " ++ old_f.field_type.name() ++ " to " ++ new_f.field_type.name()
+                                    ))
+                                }
+                            }
+                            if (mcode == 1 || mcode == 2) && !fwd_ty_ok {
+                                if new_f.field_type.is_narrowing_to(old_f.field_type) {
+                                    violations.push(CompatViolation.new(
+                                            IllegalTypeNarrowing,
+                                            old_f.tag,
+                                            old_f.name,
+                                            "forward reader cannot safely narrow " ++ new_f.field_type.name() ++ " to " ++ old_f.field_type.name()
+                                    ))
+                                } else {
+                                    violations.push(CompatViolation.new(
+                                            IncompatibleTypeChange,
+                                            old_f.tag,
+                                            old_f.name,
+                                            "forward-incompatible type change from " ++ old_f.field_type.name() ++ " to " ++ new_f.field_type.name()
+                                    ))
+                                }
+                            }
+                            if (mcode == 0 || mcode == 2) && !old_f.required && new_f.required && !new_f.has_default {
+                                violations.push(CompatViolation.new(
+                                        RequiredAddedWithoutDefault,
+                                        old_f.tag,
+                                        old_f.name,
+                                        "field became required without default value"
+                                ))
+                            }
+                            if (mcode == 1 || mcode == 2) && old_f.required && !old_f.has_default && !new_f.required {
+                                violations.push(CompatViolation.new(
+                                        RequiredRelaxed,
+                                        old_f.tag,
+                                        old_f.name,
+                                        "required field relaxed to optional breaks forward readers"
+                                ))
+                            }
+                        }
+                    }
+                }
+                None => {
+                    // Check whether the field name migrated to a different wire tag.
+                    match next.find_by_name(old_f.name) {
+                        Some(moved) => {
+                            violations.push(CompatViolation.new(
+                                    TagIdentityChanged,
+                                    moved.tag,
+                                    old_f.name,
+                                    "field `" ++ old_f.name ++ "` moved from wire tag #" ++ format_int_label(old_f.tag) ++ " to #" ++ format_int_label(moved.tag)
+                            ))
+                        }
+                        None => {
+                            if !can_remove_field_code(old_f.required, old_f.has_default, mcode) {
+                                violations.push(CompatViolation.new(
+                                        RequiredRemoved,
+                                        old_f.tag,
+                                        old_f.name,
+                                        "removing required field `" ++ old_f.name ++ "` breaks " ++ mode.name() ++ " compatibility"
+                                ))
+                            }
+                        }
+                    }
+                }
+            }
+            i += 1
+        }
+
+        // 4. Check every newly added field in `next`.
+        let n_new = len(next.fields)
+        var k = 0
+        while k < n_new
+            invariant 0 <= k && k <= n_new
+        {
+            let new_f = next.fields[k]
+            match self.find_by_tag(new_f.tag) {
+                Some(_) => {}
+                None => {
+                    // Check retired/reserved tag reuse from `self`.
+                    if self.has_reserved_tag(new_f.tag) {
+                        violations.push(CompatViolation.new(
+                                ReservedTagReused,
+                                new_f.tag,
+                                new_f.name,
+                                "new field `" ++ new_f.name ++ "` reuses reserved wire tag #" ++ format_int_label(new_f.tag)
+                        ))
+                    }
+                    // If the field name did not move from another tag, apply addition rules.
+                    match self.find_by_name(new_f.name) {
+                        Some(_) => {}
+                        None => {
+                            if !can_add_field_code(new_f.required, new_f.has_default, mcode) {
+                                violations.push(CompatViolation.new(
+                                        RequiredAddedWithoutDefault,
+                                        new_f.tag,
+                                        new_f.name,
+                                        "adding required field `" ++ new_f.name ++ "` without default breaks " ++ mode.name() ++ " compatibility"
+                                ))
+                            }
+                        }
+                    }
+                }
+            }
+            k += 1
+        }
+
+        CompatReport.from_violations(mode, self.version, next.version, violations)
+    }
+}

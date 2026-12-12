@@ -751,6 +751,7 @@ pub(crate) fn emit_chain_terminator(
     blk_by_id: &BTreeMap<taut_mir::BlockId, &taut_mir::BasicBlock>,
     val_tys: &BTreeMap<MirVal, KirScalar>,
     val_ty_names: &BTreeMap<MirVal, String>,
+    local_ty_names: &BTreeMap<String, String>,
     emitted_tys: &BTreeMap<MirVal, KirScalar>,
     slot_regs: &BTreeMap<String, (String, KirScalar)>,
     exit_drops: &BTreeMap<String, taut_mir::perceus::MirOwnKind>,
@@ -759,6 +760,9 @@ pub(crate) fn emit_chain_terminator(
     needed_rec_drop_helpers: &mut BTreeSet<String>,
     val_live_local_copy: &BTreeSet<MirVal>,
     mvs_cow: &MvsCowInfo,
+    layouts: &LayoutTables,
+    unboxed_scalar_records: &BTreeSet<String>,
+    borrowed_flat_loads: &BTreeSet<MirVal>,
     flat_pod_enabled: &BTreeSet<String>,
     meta: Option<&KovaProgramMeta>,
     uses_taut_rt: bool,
@@ -971,6 +975,8 @@ pub(crate) fn emit_chain_terminator(
                                 needed_drops,
                                 record_drop_graph,
                                 sreg,
+                                local_ty_names.get(lname).map(String::as_str),
+                                flat_pod_enabled,
                                 kind,
                                 keep_reg,
                             );
@@ -1008,14 +1014,26 @@ pub(crate) fn emit_chain_terminator(
                                 && (mvs_cow.val_borrowed_extract.contains(rv)
                                     || val_live_local_copy.contains(rv))
                             {
+                                let rtn = val_ty_names.get(rv).map(String::as_str);
                                 emit_cow_rc_inc(
                                     body_out,
                                     extern_decls,
                                     &rco,
-                                    val_ty_names.get(rv).map(String::as_str),
+                                    rtn,
                                     flat_pod_enabled,
                                     meta,
                                 );
+                                if !borrowed_flat_loads.contains(rv) {
+                                    super::validate::emit_mark_record_shared(
+                                        body_out,
+                                        &mut |p| next_tmp(p),
+                                        &rco,
+                                        rtn,
+                                        layouts,
+                                        unboxed_scalar_records,
+                                        uses_taut_rt,
+                                    );
+                                }
                             }
                             let keep = (want_s == KirScalar::Ptr).then_some(rco.as_str());
                             emit_exit_frees(

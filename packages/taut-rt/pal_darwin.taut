@@ -753,3 +753,163 @@ pub fn pal_net_inet_ntop(af Int, src Ptr[UInt8], dst MutPtr[UInt8], dst_sz Int) 
     let p = unsafe { inet_ntop(af as Int32, src, dst, dst_sz as UInt32) }
     if (p as Int) != 0 { 1 } else { 0 }
 }
+
+// =========================================================================
+// Phase 11 (Wave 3): Non-Blocking fcntl, poll, SIGPIPE, Timeouts & IPv6 NB Connect
+// =========================================================================
+
+// Non-variadic Darwin kernel syscall stub in libSystem.B.dylib (arm64 + x86_64 safe).
+@target(os = "macos")
+extern "C" fn __fcntl(fd Int32, cmd Int32, arg Int) Int32
+
+@target(os = "macos")
+extern "C" fn poll(fds MutPtr[UInt8], nfds UInt32, timeout Int32) Int32
+
+@target(os = "macos")
+extern "C" fn signal(sig Int32, handler Int) Int
+
+@target(os = "macos")
+@ffi.repr(C)
+record DarwinTimeval16 {
+    tv_sec Int, tv_usec Int,
+}
+
+@target(os = "macos")
+@mem.no_heap
+pub fn pal_net_set_nonblocking(fd Int, nb Int) Int {
+    if fd < 0 { return 0 }
+    unsafe {
+        // F_GETFL = 3, F_SETFL = 4, O_NONBLOCK = 4
+        let flags = __fcntl(fd as Int32, 3i32, 0) as Int
+        if flags < 0 { return 0 }
+        let nflags = if nb != 0 { flags | 4 } else { flags & -5 }
+        if __fcntl(fd as Int32, 4i32, nflags) == 0i32 { 1 } else { 0 }
+    }
+}
+
+@target(os = "macos")
+@mem.no_heap
+pub fn pal_net_set_reuseport(fd Int, on Int) Int {
+    if fd < 0 { return 0 }
+    var val Int32 = if on != 0 { 1i32 } else { 0i32 }
+    unsafe {
+        // SOL_SOCKET = 65535, SO_REUSEPORT = 512
+        if setsockopt(fd as Int32, 65535i32, 512i32, mut_ptr_of(val) as Ptr[UInt8], 4u32) == 0i32 { 1 } else { 0 }
+    }
+}
+
+@target(os = "macos")
+@mem.no_heap
+fn darwin_set_timeout_into(tv MutPtr[UInt8], fd Int, recv_ms Int, send_ms Int) Int {
+    if fd < 0 { return 0 }
+    var ok = 1
+    unsafe {
+        if recv_ms >= 0 {
+            ptr_write(tv as MutPtr[Int], recv_ms / 1000)
+            ptr_write((tv as Int + 8) as MutPtr[Int], (recv_ms % 1000) * 1000)
+            // SOL_SOCKET = 65535, SO_RCVTIMEO = 4102
+            if setsockopt(fd as Int32, 65535i32, 4102i32, tv as Ptr[UInt8], 16u32) != 0i32 { ok = 0 }
+        }
+        if send_ms >= 0 {
+            ptr_write(tv as MutPtr[Int], send_ms / 1000)
+            ptr_write((tv as Int + 8) as MutPtr[Int], (send_ms % 1000) * 1000)
+            // SOL_SOCKET = 65535, SO_SNDTIMEO = 4101
+            if setsockopt(fd as Int32, 65535i32, 4101i32, tv as Ptr[UInt8], 16u32) != 0i32 { ok = 0 }
+        }
+    }
+    ok
+}
+
+@target(os = "macos")
+pub fn pal_net_set_timeout(fd Int, recv_ms Int, send_ms Int) Int {
+    var tv = DarwinTimeval16 { tv_sec = 0, tv_usec = 0 }
+    darwin_set_timeout_into(mut_ptr_of(tv) as MutPtr[UInt8], fd, recv_ms, send_ms)
+}
+
+@target(os = "macos")
+@mem.no_heap
+pub fn pal_net_ignore_sigpipe() Int {
+    // SIGPIPE = 13, SIG_IGN = 1
+    let prev = unsafe { signal(13i32, 1) }
+    if prev == -1 { -1 } else { 0 }
+}
+
+@target(os = "macos")
+@mem.no_heap
+pub fn pal_net_poll_fd(fd Int, want_write Bool, timeout_ms Int) Int {
+    if fd < 0 { return -1 }
+    let eff_ms = if timeout_ms > 2147483647 { 2147483647 } else { timeout_ms }
+    let deadline_ns = if eff_ms > 0 { pal_time_now_ns() + eff_ms * 1000000 } else { 0 }
+    var pfd Int = 0
+    unsafe {
+        let pp = mut_ptr_of(pfd) as MutPtr[UInt8]
+        while true {
+            var wait_ms = eff_ms
+            if eff_ms > 0 {
+                let rem_ns = deadline_ns - pal_time_now_ns()
+                if rem_ns <= 0 { return 0 }
+                wait_ms = (rem_ns + 999999) / 1000000
+                if wait_ms > 2147483647 { wait_ms = 2147483647 }
+            } else if eff_ms < 0 {
+                wait_ms = -1
+            }
+            ptr_write(pp as MutPtr[Int32], fd as Int32)
+            ptr_write((pp as Int + 4) as MutPtr[Int16], if want_write { 4i16 } else { 1i16 })
+            ptr_write((pp as Int + 6) as MutPtr[Int16], 0i16)
+            taut_sched_enter_blocking()
+            let rc = poll(pp, 1u32, wait_ms as Int32) as Int
+            taut_sched_exit_blocking()
+            if rc < 0 {
+                if pal_errno() == 4i32 { continue } // EINTR
+                return -1
+            }
+            if rc == 0 { return 0 }
+            let rev = ptr_read((pp as Int + 6) as Ptr[Int16]) as Int
+            if (rev & 32) != 0 { return -1 } // POLLNVAL
+            if want_write {
+                if (rev & 28) != 0 { return 1 } // POLLOUT(4) | POLLERR(8) | POLLHUP(16)
+                return 0
+            }
+            if (rev & 17) != 0 { return 1 } // POLLIN(1) | POLLHUP(16)
+            if (rev & 8) != 0 { return -1 } // POLLERR(8)
+            return 0
+        }
+    }
+    0
+}
+
+@target(os = "macos")
+@mem.no_heap
+pub fn pal_net_inet_pton(af Int, src Ptr[UInt8], dst MutPtr[UInt8]) Int {
+    unsafe { inet_pton(af as Int32, src, dst) as Int }
+}
+
+@target(os = "macos")
+@mem.no_heap
+pub fn pal_net_sockaddr_in6_init(sa MutPtr[UInt8], port Int, ip16 Ptr[UInt8]) {
+    unsafe {
+        ptr_write(sa, 28u8) // sin6_len = 28
+        ptr_write(ptr_add(sa, 1), 30u8) // AF_INET6 = 30
+        ptr_write(ptr_add(sa, 2), ((port >> 8) & 255) as UInt8)
+        ptr_write(ptr_add(sa, 3), (port & 255) as UInt8)
+        ptr_write((sa as Int + 4) as MutPtr[Int32], 0i32)
+        discard memcpy(ptr_add(sa, 8), ip16, 16u64 as USize)
+        ptr_write((sa as Int + 24) as MutPtr[Int32], 0i32)
+    }
+}
+
+@target(os = "macos")
+@mem.no_heap
+pub fn pal_net_connect_nb(fd Int, sa Ptr[UInt8], slen Int, out_inprog MutPtr[Int]) Int {
+    unsafe {
+        let rc = connect(fd as Int32, sa, slen as UInt32) as Int
+        if rc < 0 {
+            let e = pal_errno()
+            // EINPROGRESS = 36, EWOULDBLOCK = 35
+            if e == 36i32 || e == 35i32 {
+                ptr_write(out_inprog, 1)
+            }
+        }
+        rc
+    }
+}

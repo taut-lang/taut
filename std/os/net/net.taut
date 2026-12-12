@@ -3,6 +3,12 @@
 
 import std.core as ops
 
+extern "C" fn taut_net_tcp_connect_timeout(host_ptr Ptr[UInt8], host_len Int, port Int, timeout_ms Int) Int
+extern "C" fn taut_net_poll_readable(fd Int, timeout_ms Int) Int
+extern "C" fn taut_net_ignore_sigpipe() Int
+extern "C" fn taut_net_set_timeout(fd Int, recv_ms Int, send_ms Int) Int
+extern "C" fn taut_net_set_reuseport(fd Int, on Int) Int
+
 pub record TcpStream {
     fd         Int
     open_state AtomicInt
@@ -27,6 +33,23 @@ pub fn tcp_connect(addr Text) Result[TcpStream, Int] {
         return Err(fd)
     }
     Ok(TcpStream { fd, open_state = atomic_new(1) })
+}
+
+/// Connects to `host:port` with a bounded connect timeout in milliseconds (`timeout_ms < 0` waits indefinitely).
+/// Restores blocking mode on success and cleanly closes the socket on timeout or error.
+pub fn tcp_connect_timeout(host Text, port Int, timeout_ms Int) Result[TcpStream, Int] {
+    TcpStream.connect_timeout(host, port, timeout_ms)
+}
+
+/// Polls a raw socket descriptor for readability up to `timeout_ms` milliseconds
+/// (`1` = readable/EOF, `0` = timeout, `< 0` = error; handles POSIX `EINTR` transparently).
+pub fn poll_readable(fd Int, timeout_ms Int) Int {
+    unsafe { taut_net_poll_readable(fd, timeout_ms) }
+}
+
+/// Ignores process-wide `SIGPIPE` on POSIX platforms (no-op returning `true` on Windows).
+pub fn ignore_sigpipe() Bool {
+    unsafe { taut_net_ignore_sigpipe() == 0 }
 }
 
 impl TcpListener {
@@ -54,6 +77,16 @@ impl TcpListener {
         net_set_nonblocking(self.fd, nb)
     }
 
+    pub fn poll_readable(self, timeout_ms Int) Int {
+        if !self.is_open() { return -1 }
+        unsafe { taut_net_poll_readable(self.fd, timeout_ms) }
+    }
+
+    pub fn set_reuseport(self, on Bool) Bool {
+        if !self.is_open() { return false }
+        unsafe { taut_net_set_reuseport(self.fd, if on { 1 } else { 0 }) != 0 }
+    }
+
     pub fn close(self) {
         if self.fd >= 0 && atomic_swap(self.open_state, 0, 3) != 0 {
             net_close(self.fd)
@@ -72,6 +105,15 @@ impl ops.Drop for TcpListener {
 impl TcpStream {
     pub fn invalid() TcpStream {
         TcpStream { fd = -1, open_state = atomic_new(0) }
+    }
+
+    /// Connects to `host:port` with a bounded connect timeout in milliseconds (`timeout_ms < 0` waits indefinitely).
+    pub fn connect_timeout(host Text, port Int, timeout_ms Int) Result[TcpStream, Int] {
+        let fd = unsafe { taut_net_tcp_connect_timeout(text_cstr_ptr(host), len(host), port, timeout_ms) }
+        if fd < 0 {
+            return Err(fd)
+        }
+        Ok(TcpStream { fd, open_state = atomic_new(1) })
     }
 
     pub fn is_open(self) Bool {
@@ -100,6 +142,17 @@ impl TcpStream {
 
     pub fn set_nodelay(self, on Bool) Bool {
         net_set_nodelay(self.fd, on)
+    }
+
+    pub fn poll_readable(self, timeout_ms Int) Int {
+        if !self.is_open() { return -1 }
+        unsafe { taut_net_poll_readable(self.fd, timeout_ms) }
+    }
+
+    /// Sets socket receive/send timeouts in milliseconds (`< 0` leaves that direction unchanged, `0` disables timeout).
+    pub fn set_timeout(self, recv_ms Int, send_ms Int) Bool {
+        if !self.is_open() { return false }
+        unsafe { taut_net_set_timeout(self.fd, recv_ms, send_ms) != 0 }
     }
 
     pub fn close(self) {
@@ -166,6 +219,21 @@ impl UdpSocket {
         net_set_nonblocking(self.fd, nb)
     }
 
+    pub fn poll_readable(self, timeout_ms Int) Int {
+        if !self.is_open() { return -1 }
+        unsafe { taut_net_poll_readable(self.fd, timeout_ms) }
+    }
+
+    pub fn set_timeout(self, recv_ms Int, send_ms Int) Bool {
+        if !self.is_open() { return false }
+        unsafe { taut_net_set_timeout(self.fd, recv_ms, send_ms) != 0 }
+    }
+
+    pub fn set_reuseport(self, on Bool) Bool {
+        if !self.is_open() { return false }
+        unsafe { taut_net_set_reuseport(self.fd, if on { 1 } else { 0 }) != 0 }
+    }
+
     pub fn close(self) {
         if self.fd >= 0 && atomic_swap(self.open_state, 0, 3) != 0 {
             net_close(self.fd)
@@ -226,6 +294,11 @@ impl UnixListener {
         Ok(UnixStream { fd = cfd, open_state = atomic_new(1) })
     }
 
+    pub fn poll_readable(self, timeout_ms Int) Int {
+        if !self.is_open() { return -1 }
+        unsafe { taut_net_poll_readable(self.fd, timeout_ms) }
+    }
+
     pub fn close(self) {
         if self.fd >= 0 && atomic_swap(self.open_state, 0, 3) != 0 {
             net_close(self.fd)
@@ -252,6 +325,16 @@ impl UnixStream {
 
     pub fn write(self, data Bytes) Int {
         net_write(self.fd, data)
+    }
+
+    pub fn poll_readable(self, timeout_ms Int) Int {
+        if !self.is_open() { return -1 }
+        unsafe { taut_net_poll_readable(self.fd, timeout_ms) }
+    }
+
+    pub fn set_timeout(self, recv_ms Int, send_ms Int) Bool {
+        if !self.is_open() { return false }
+        unsafe { taut_net_set_timeout(self.fd, recv_ms, send_ms) != 0 }
     }
 
     pub fn close(self) {
@@ -303,6 +386,22 @@ pub fn raw_tcp_accept(fd Int) Int {
 
 pub fn raw_tcp_connect(addr Text) Int {
     net_tcp_connect(addr)
+}
+
+pub fn raw_tcp_connect_timeout(host Text, port Int, timeout_ms Int) Int {
+    unsafe { taut_net_tcp_connect_timeout(text_cstr_ptr(host), len(host), port, timeout_ms) }
+}
+
+pub fn raw_poll_readable(fd Int, timeout_ms Int) Int {
+    unsafe { taut_net_poll_readable(fd, timeout_ms) }
+}
+
+pub fn raw_set_timeout(fd Int, recv_ms Int, send_ms Int) Bool {
+    unsafe { taut_net_set_timeout(fd, recv_ms, send_ms) != 0 }
+}
+
+pub fn raw_set_reuseport(fd Int, on Bool) Bool {
+    unsafe { taut_net_set_reuseport(fd, if on { 1 } else { 0 }) != 0 }
 }
 
 pub fn raw_read(fd Int, max_bytes Int) Bytes {

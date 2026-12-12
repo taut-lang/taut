@@ -678,3 +678,266 @@ pub fn rt_net_dns_lookup(host_text Int) Int {
     var ipbuf = NetIpStr64 { w0 = 0, w1 = 0, w2 = 0, w3 = 0, w4 = 0, w5 = 0, w6 = 0, w7 = 0 }
     rt_net_dns_lookup_into(mut_ptr_of(hints) as MutPtr[UInt8], mut_ptr_of(ipbuf) as MutPtr[UInt8], host_text)
 }
+
+// =========================================================================
+// Phase 11 (Wave 3): Non-Blocking Control, Timeouts, ReusePort, SIGPIPE,
+// Poll Readable, IPv4/IPv6 NB Connect & Connect with Timeout (7 exports)
+// =========================================================================
+
+@ffi.repr(C)
+record NetSockAddr32 {
+    w0 Int, w1 Int, w2 Int, w3 Int,
+}
+
+@ffi.repr(C)
+record NetIp16 {
+    w0 Int, w1 Int,
+}
+
+@mem.no_heap
+fn net_resolve_addr_stack_into(
+    host_buf MutPtr[UInt8],
+    ip16 MutPtr[UInt8],
+    hints MutPtr[UInt8],
+    dp Ptr[UInt8],
+    hlen Int,
+    port Int,
+    allow_dns Bool,
+    sa MutPtr[UInt8],
+    out_fam MutPtr[Int],
+    out_slen MutPtr[Int],
+) Int {
+    if hlen <= 0 || hlen >= 256 { return 0 }
+    unsafe {
+        discard memcpy(host_buf, dp, hlen as USize)
+        ptr_write(ptr_add(host_buf, hlen), 0u8)
+        if pal_net_inet_pton(2, host_buf as Ptr[UInt8], ip16) == 1 {
+            let b0 = ptr_read(ip16 as Ptr[UInt8]) as Int
+            let b1 = ptr_read(ptr_add(ip16 as Ptr[UInt8], 1)) as Int
+            let b2 = ptr_read(ptr_add(ip16 as Ptr[UInt8], 2)) as Int
+            let b3 = ptr_read(ptr_add(ip16 as Ptr[UInt8], 3)) as Int
+            pal_net_sockaddr_in_init(sa, port, b0, b1, b2, b3)
+            ptr_write(out_fam, 2)
+            ptr_write(out_slen, 16)
+            return 1
+        }
+        let af6 = pal_net_af_inet6()
+        if pal_net_inet_pton(af6, host_buf as Ptr[UInt8], ip16) == 1 {
+            pal_net_sockaddr_in6_init(sa, port, ip16 as Ptr[UInt8])
+            ptr_write(out_fam, af6)
+            ptr_write(out_slen, 28)
+            return 1
+        }
+        if !allow_dns { return 0 }
+        // hints.ai_family = AF_UNSPEC (0), hints.ai_socktype = SOCK_STREAM (1 at +8)
+        ptr_write((hints as Int + 8) as MutPtr[Int32], 1i32)
+        var res Int = 0
+        if pal_net_getaddrinfo(host_buf as Ptr[UInt8], hints as Ptr[UInt8], mut_ptr_of(res)) != 0 || res == 0 {
+            return 0
+        }
+        let ai_addr_off = pal_net_ai_addr_off()
+        var found = 0
+        var cur = res
+        while cur != 0 {
+            let fam = ptr_read((cur + 4) as Ptr[Int32]) as Int
+            let rsa = ptr_read((cur + ai_addr_off) as Ptr[Int])
+            if rsa != 0 && fam == 2 {
+                let b0 = ptr_read((rsa + 4) as Ptr[UInt8]) as Int
+                let b1 = ptr_read((rsa + 5) as Ptr[UInt8]) as Int
+                let b2 = ptr_read((rsa + 6) as Ptr[UInt8]) as Int
+                let b3 = ptr_read((rsa + 7) as Ptr[UInt8]) as Int
+                pal_net_sockaddr_in_init(sa, port, b0, b1, b2, b3)
+                ptr_write(out_fam, 2)
+                ptr_write(out_slen, 16)
+                found = 1
+                break
+            } else if rsa != 0 && fam == af6 {
+                pal_net_sockaddr_in6_init(sa, port, (rsa + 8) as Ptr[UInt8])
+                ptr_write(out_fam, af6)
+                ptr_write(out_slen, 28)
+                found = 1
+                break
+            }
+            cur = ptr_read((cur + 40) as Ptr[Int])
+        }
+        pal_net_freeaddrinfo(res)
+        found
+    }
+}
+
+fn net_resolve_host_addr(
+    dp Ptr[UInt8],
+    hlen Int,
+    port Int,
+    allow_dns Bool,
+    sa MutPtr[UInt8],
+    out_fam MutPtr[Int],
+    out_slen MutPtr[Int],
+) Int {
+    if (dp as Int) == 0 || hlen <= 0 || port <= 0 || port > 65535 { return 0 }
+    if net_is_localhost(dp, hlen) {
+        pal_net_sockaddr_in_init(sa, port, 127, 0, 0, 1)
+        unsafe {
+            ptr_write(out_fam, 2)
+            ptr_write(out_slen, 16)
+        }
+        return 1
+    }
+    let quad = net_try_parse_ipv4_quad(dp, hlen)
+    if quad >= 0 {
+        let ip0 = (quad >> 24) & 255
+        let ip1 = (quad >> 16) & 255
+        let ip2 = (quad >> 8) & 255
+        let ip3 = quad & 255
+        pal_net_sockaddr_in_init(sa, port, ip0, ip1, ip2, ip3)
+        unsafe {
+            ptr_write(out_fam, 2)
+            ptr_write(out_slen, 16)
+        }
+        return 1
+    }
+    var host_buf = StackBuf256 {
+        w0 = 0, w1 = 0, w2 = 0, w3 = 0, w4 = 0, w5 = 0, w6 = 0, w7 = 0,
+        w8 = 0, w9 = 0, w10 = 0, w11 = 0, w12 = 0, w13 = 0, w14 = 0, w15 = 0,
+        w16 = 0, w17 = 0, w18 = 0, w19 = 0, w20 = 0, w21 = 0, w22 = 0, w23 = 0,
+        w24 = 0, w25 = 0, w26 = 0, w27 = 0, w28 = 0, w29 = 0, w30 = 0, w31 = 0,
+    }
+    var ip16 = NetIp16 { w0 = 0, w1 = 0 }
+    var hints = NetDnsHints48 { w0 = 0, w1 = 0, w2 = 0, w3 = 0, w4 = 0, w5 = 0 }
+    net_resolve_addr_stack_into(
+        mut_ptr_of(host_buf) as MutPtr[UInt8],
+        mut_ptr_of(ip16) as MutPtr[UInt8],
+        mut_ptr_of(hints) as MutPtr[UInt8],
+        dp,
+        hlen,
+        port,
+        allow_dns,
+        sa,
+        out_fam,
+        out_slen,
+    )
+}
+
+@ffi.export("taut_net_set_nonblocking")
+pub fn rt_net_set_nonblocking(fd Int, nb Int) Int {
+    if fd < 0 { return 0 }
+    pal_net_set_nonblocking(fd, nb)
+}
+
+@ffi.export("taut_net_set_timeout")
+pub fn rt_net_set_timeout(fd Int, recv_ms Int, send_ms Int) Int {
+    if fd < 0 { return 0 }
+    pal_net_set_timeout(fd, recv_ms, send_ms)
+}
+
+@ffi.export("taut_net_set_reuseport")
+pub fn rt_net_set_reuseport(fd Int, on Int) Int {
+    if fd < 0 { return 0 }
+    pal_net_set_reuseport(fd, on)
+}
+
+@ffi.export("taut_net_ignore_sigpipe")
+pub fn rt_net_ignore_sigpipe() Int {
+    pal_net_ignore_sigpipe()
+}
+
+@ffi.export("taut_net_poll_readable")
+pub fn rt_net_poll_readable(fd Int, timeout_ms Int) Int {
+    pal_net_poll_fd(fd, false, timeout_ms)
+}
+
+fn rt_net_tcp_connect_nb_into(sa MutPtr[UInt8], ip_text Int, port Int) Int {
+    unsafe { tls_net_eagain = 0 }
+    if pal_net_ensure_init() == 0 { return -1 }
+    if ip_text == 0 || port <= 0 || port > 65535 { return -1 }
+    var fam Int = 2
+    var slen Int = 16
+    if unsafe {
+        net_resolve_host_addr(
+            rt_obj_data(ip_text) as Ptr[UInt8],
+            rt_obj_len(ip_text),
+            port,
+            false,
+            sa,
+            mut_ptr_of(fam),
+            mut_ptr_of(slen),
+        )
+    } == 0 {
+        return -1
+    }
+    let fd = pal_net_socket(fam, 1)
+    if fd < 0 { return -1 }
+    discard pal_net_set_nonblocking(fd, 1)
+    discard pal_net_set_nodelay(fd, 1)
+    pal_net_set_nosigpipe(fd)
+    var inprog Int = 0
+    let rc = unsafe { pal_net_connect_nb(fd, sa as Ptr[UInt8], slen, mut_ptr_of(inprog)) }
+    if rc < 0 {
+        if inprog != 0 {
+            unsafe { tls_net_eagain = 1 }
+            return fd
+        }
+        pal_net_close(fd)
+        return -1
+    }
+    fd
+}
+
+@ffi.export("taut_net_tcp_connect_nb")
+pub fn rt_net_tcp_connect_nb(ip_text Int, port Int) Int {
+    var sa = NetSockAddr32 { w0 = 0, w1 = 0, w2 = 0, w3 = 0 }
+    rt_net_tcp_connect_nb_into(mut_ptr_of(sa) as MutPtr[UInt8], ip_text, port)
+}
+
+fn rt_net_tcp_connect_timeout_into(
+    sa MutPtr[UInt8],
+    host_ptr Ptr[UInt8],
+    host_len Int,
+    port Int,
+    timeout_ms Int,
+) Int {
+    if pal_net_ensure_init() == 0 { return -1 }
+    if (host_ptr as Int) == 0 || host_len <= 0 || port <= 0 || port > 65535 { return -1 }
+    var fam Int = 2
+    var slen Int = 16
+    if unsafe {
+        net_resolve_host_addr(host_ptr, host_len, port, true, sa, mut_ptr_of(fam), mut_ptr_of(slen))
+    } == 0 {
+        return -1
+    }
+    let fd = pal_net_socket(fam, 1)
+    if fd < 0 { return -1 }
+    if pal_net_set_nonblocking(fd, 1) == 0 {
+        pal_net_close(fd)
+        return -1
+    }
+    discard pal_net_set_nodelay(fd, 1)
+    pal_net_set_nosigpipe(fd)
+    var inprog Int = 0
+    let rc = unsafe { pal_net_connect_nb(fd, sa as Ptr[UInt8], slen, mut_ptr_of(inprog)) }
+    if rc == 0 {
+        discard pal_net_set_nonblocking(fd, 0)
+        return fd
+    }
+    if inprog == 0 {
+        pal_net_close(fd)
+        return -1
+    }
+    let pr = pal_net_poll_fd(fd, true, timeout_ms)
+    if pr <= 0 {
+        pal_net_close(fd)
+        return -1
+    }
+    if pal_net_socket_error(fd) != 0 {
+        pal_net_close(fd)
+        return -1
+    }
+    discard pal_net_set_nonblocking(fd, 0)
+    fd
+}
+
+@ffi.export("taut_net_tcp_connect_timeout")
+pub fn rt_net_tcp_connect_timeout(host_ptr Ptr[UInt8], host_len Int, port Int, timeout_ms Int) Int {
+    var sa = NetSockAddr32 { w0 = 0, w1 = 0, w2 = 0, w3 = 0 }
+    rt_net_tcp_connect_timeout_into(mut_ptr_of(sa) as MutPtr[UInt8], host_ptr, host_len, port, timeout_ms)
+}

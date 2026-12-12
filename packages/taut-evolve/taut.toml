@@ -1,0 +1,5 @@
+[package]
+name = "taut_evolve"
+version = "0.6.1"
+edition = "2026"
+description = "100% pure-Taut schema evolution compatibility checker, formally verified bidirectional lenses, and model-checked mixed-version rolling-upgrade protocol verifier."

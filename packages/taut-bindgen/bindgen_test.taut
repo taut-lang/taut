@@ -1,0 +1,234 @@
+// packages/taut-bindgen/bindgen_test.taut
+// Comprehensive tests for `packages/taut-bindgen`:
+//   1. Verified ABI type size/alignment & C-ABI struct padding/alignment layout
+//   2. Realistic `libkova_rt`-style multi-struct/multi-function JSON ABI spec parsing (`std.encoding.json`)
+//   3. Exact deterministic emission across all 4 targets: C99 (`.h`), Python `ctypes` (`.py`),
+//      Rust FFI (`.rs`), and TypeScript (`.d.ts`)
+//   4. Malformed JSON & semantic ABI validation negative controls
+
+import std.testing
+import std.text
+
+pure fn sample_kova_abi_json() Text {
+    let b = text.TextBuilder.new()
+    b.push_line("{")
+    b.push_line("  \"name\": \"libkova_rt\",")
+    b.push_line("  \"library\": \"kova_rt\",")
+    b.push_line("  \"version\": \"1.2.0\",")
+    b.push_line("  \"structs\": [")
+    b.push_line("    {")
+    b.push_line("      \"name\": \"KovaSlice\",")
+    b.push_line("      \"doc\": \"Read-only byte slice view\",")
+    b.push_line("      \"fields\": [")
+    b.push_line("        { \"name\": \"data\", \"type\": \"ptr\" },")
+    b.push_line("        { \"name\": \"len\", \"type\": \"u64\" }")
+    b.push_line("      ]")
+    b.push_line("    },")
+    b.push_line("    {")
+    b.push_line("      \"name\": \"KovaMetrics\",")
+    b.push_line("      \"doc\": \"Compilation telemetry counters\",")
+    b.push_line("      \"fields\": [")
+    b.push_line("        { \"name\": \"ok\", \"type\": \"bool\" },")
+    b.push_line("        { \"name\": \"tier\", \"type\": \"i8\" },")
+    b.push_line("        { \"name\": \"flags\", \"type\": \"u8\" },")
+    b.push_line("        { \"name\": \"opt_level\", \"type\": \"i16\" },")
+    b.push_line("        { \"name\": \"arch_id\", \"type\": \"u16\" },")
+    b.push_line("        { \"name\": \"code_bytes\", \"type\": \"u32\" },")
+    b.push_line("        { \"name\": \"elapsed_ns\", \"type\": \"i64\" },")
+    b.push_line("        { \"name\": \"ratio\", \"type\": \"f32\" },")
+    b.push_line("        { \"name\": \"throughput\", \"type\": \"f64\" }")
+    b.push_line("      ]")
+    b.push_line("    }")
+    b.push_line("  ],")
+    b.push_line("  \"functions\": [")
+    b.push_line("    {")
+    b.push_line("      \"name\": \"rt_version\",")
+    b.push_line("      \"c_symbol\": \"kova_rt_version\",")
+    b.push_line("      \"doc\": \"Returns runtime ABI version string\",")
+    b.push_line("      \"params\": [],")
+    b.push_line("      \"return_type\": \"cstr\"")
+    b.push_line("    },")
+    b.push_line("    {")
+    b.push_line("      \"name\": \"compile_module\",")
+    b.push_line("      \"c_symbol\": \"kova_compile_module\",")
+    b.push_line("      \"doc\": \"Compiles KIR source into an executable buffer\",")
+    b.push_line("      \"params\": [")
+    b.push_line("        { \"name\": \"ctx\", \"type\": \"mut_ptr\" },")
+    b.push_line("        { \"name\": \"name\", \"type\": \"cstr\" },")
+    b.push_line("        { \"name\": \"input\", \"type\": \"struct:KovaSlice\" },")
+    b.push_line("        { \"name\": \"opt\", \"type\": \"i32\" }")
+    b.push_line("      ],")
+    b.push_line("      \"return_type\": \"struct:KovaMetrics\"")
+    b.push_line("    },")
+    b.push_line("    {")
+    b.push_line("      \"name\": \"destroy_ctx\",")
+    b.push_line("      \"c_symbol\": \"kova_destroy_ctx\",")
+    b.push_line("      \"doc\": \"Releases runtime context\",")
+    b.push_line("      \"params\": [")
+    b.push_line("        { \"name\": \"ctx\", \"type\": \"mut_ptr\" }")
+    b.push_line("      ],")
+    b.push_line("      \"return_type\": \"void\"")
+    b.push_line("    }")
+    b.push_line("  ]")
+    b.push_line("}")
+    b.finish()
+}
+
+@test
+fn test_abi_size_alignment_and_struct_layout() {
+    testing.assert_eq_int(abi_size_of(AbiType.Void), 0, "Void size")
+    testing.assert_eq_int(abi_align_of(AbiType.Void), 1, "Void align")
+    testing.assert_eq_int(abi_size_of(AbiType.Bool), 1, "Bool size")
+    testing.assert_eq_int(abi_size_of(AbiType.I16), 2, "I16 size")
+    testing.assert_eq_int(abi_size_of(AbiType.U32), 4, "U32 size")
+    testing.assert_eq_int(abi_size_of(AbiType.F32), 4, "F32 size")
+    testing.assert_eq_int(abi_size_of(AbiType.I64), 8, "I64 size")
+    testing.assert_eq_int(abi_size_of(AbiType.F64), 8, "F64 size")
+    testing.assert_eq_int(abi_size_of(AbiType.CStr), 8, "CStr size")
+    testing.assert_eq_int(abi_size_of(AbiType.Ptr), 8, "Ptr size")
+    testing.assert_eq_int(abi_size_of(AbiType.MutPtr), 8, "MutPtr size")
+
+    // Verify exact C-ABI padding & tail-alignment for `{ flag: u8, count: u64, tag: u16 }` -> offsets 0, 8, 16; size 24; align 8.
+    let st = AbiStruct.new("PaddedHeader", "Mixed alignment test", [
+            AbiField.new("flag", AbiType.U8),
+            AbiField.new("count", AbiType.U64),
+            AbiField.new("tag", AbiType.U16),
+    ])
+    let m = AbiModule.new("layout_test", "layout", "1.0.0").with_struct(st)
+    let lay = m.compute_struct_layout(st)
+    testing.assert_eq_int(lay.align, 8, "PaddedHeader align")
+    testing.assert_eq_int(lay.size, 24, "PaddedHeader padded size")
+    testing.assert_eq_int(len(lay.fields), 3, "PaddedHeader field count")
+    testing.assert_eq_int(lay.fields[0].offset, 0, "flag offset")
+    testing.assert_eq_int(lay.fields[1].offset, 8, "count offset")
+    testing.assert_eq_int(lay.fields[2].offset, 16, "tag offset")
+}
+
+@test
+fn test_json_loader_and_all_four_emitters() {
+    let raw = sample_kova_abi_json()
+    let mod = match AbiModule.from_json(raw) {
+        Ok(m) => m
+        Err(e) => {
+            testing.assert_true(false, "unexpected from_json error: " ++ e)
+            AbiModule.new("err", "err", "0")
+        }
+    }
+    testing.assert_eq_text(mod.name, "libkova_rt", "module name")
+    testing.assert_eq_text(mod.library, "kova_rt", "library name")
+    testing.assert_eq_text(mod.version, "1.2.0", "module version")
+    testing.assert_eq_int(len(mod.structs), 2, "struct count")
+    testing.assert_eq_int(len(mod.funcs), 3, "func count")
+
+    // 1. C99 Header Emitter (`.h`)
+    let c_hdr = mod.emit_c()
+    let c_hdr_again = mod.emit_c()
+    testing.assert_eq_text(c_hdr, c_hdr_again, "C99 header output must be deterministic")
+    testing.assert_contains_text(c_hdr, "#ifndef TAUT_ABI_LIBKOVA_RT_H", "C99 include guard ifndef")
+    testing.assert_contains_text(c_hdr, "#define TAUT_ABI_LIBKOVA_RT_H", "C99 include guard define")
+    testing.assert_contains_text(c_hdr, "#include <stdint.h>", "C99 stdint include")
+    testing.assert_contains_text(c_hdr, "#include <stdbool.h>", "C99 stdbool include")
+    testing.assert_contains_text(c_hdr, "extern \"C\" {", "C++ extern C guard")
+    testing.assert_contains_text(c_hdr, "typedef struct KovaSlice {", "C99 KovaSlice typedef")
+    testing.assert_contains_text(c_hdr, "    const void *data;", "C99 ptr field")
+    testing.assert_contains_text(c_hdr, "    uint64_t len;", "C99 u64 field")
+    testing.assert_contains_text(c_hdr, "} KovaSlice;", "C99 KovaSlice end")
+    testing.assert_contains_text(c_hdr, "const char *kova_rt_version(void);", "C99 zero-arg prototype uses (void)")
+    testing.assert_contains_text(
+        c_hdr,
+        "KovaMetrics kova_compile_module(void *ctx, const char *name, KovaSlice input, int32_t opt);",
+        "C99 multi-arg prototype"
+    )
+    testing.assert_contains_text(c_hdr, "void kova_destroy_ctx(void *ctx);", "C99 void return prototype")
+    testing.assert_contains_text(c_hdr, "#endif /* TAUT_ABI_LIBKOVA_RT_H */", "C99 include guard endif")
+
+    // 2. Python `ctypes` Emitter (`.py`)
+    let py_src = mod.emit_python()
+    testing.assert_eq_text(py_src, mod.emit_python(), "Python ctypes output must be deterministic")
+    testing.assert_contains_text(py_src, "import ctypes", "Python ctypes import")
+    testing.assert_contains_text(py_src, "class KovaSlice(ctypes.Structure):", "Python KovaSlice Structure")
+    testing.assert_contains_text(py_src, "(\"data\", ctypes.c_void_p),", "Python c_void_p field")
+    testing.assert_contains_text(py_src, "(\"len\", ctypes.c_uint64),", "Python c_uint64 field")
+    testing.assert_contains_text(py_src, "class LibkovaRtBindings:", "Python bindings class")
+    testing.assert_contains_text(py_src, "self._lib.kova_rt_version.argtypes = []", "Python zero argtypes")
+    testing.assert_contains_text(
+        py_src,
+        "self._lib.kova_rt_version.restype = ctypes.c_char_p",
+        "Python c_char_p restype"
+    )
+    testing.assert_contains_text(
+        py_src,
+        "self._lib.kova_compile_module.argtypes = [ctypes.c_void_p, ctypes.c_char_p, KovaSlice, ctypes.c_int32]",
+        "Python multi argtypes"
+    )
+    testing.assert_contains_text(py_src, "self._lib.kova_destroy_ctx.restype = None", "Python None restype")
+    testing.assert_contains_text(py_src, "name.encode(\"utf-8\")", "Python CStr utf-8 encode")
+    testing.assert_contains_text(py_src, "raw.decode(\"utf-8\")", "Python CStr utf-8 decode")
+
+    // 3. Rust FFI Emitter (`.rs`)
+    let rs_src = mod.emit_rust()
+    testing.assert_eq_text(rs_src, mod.emit_rust(), "Rust FFI output must be deterministic")
+    testing.assert_contains_text(rs_src, "use core::ffi::{c_char, c_void};", "Rust ffi imports")
+    testing.assert_contains_text(rs_src, "#[repr(C)]", "Rust repr(C)")
+    testing.assert_contains_text(rs_src, "pub struct KovaSlice {", "Rust struct KovaSlice")
+    testing.assert_contains_text(rs_src, "    pub data: *const c_void,", "Rust *const c_void field")
+    testing.assert_contains_text(rs_src, "#[link(name = \"kova_rt\")]", "Rust link directive")
+    testing.assert_contains_text(rs_src, "unsafe extern \"C\" {", "Rust extern C block")
+    testing.assert_contains_text(rs_src, "    pub fn kova_rt_version() -> *const c_char;", "Rust cstr fn")
+    testing.assert_contains_text(
+        rs_src,
+        "    pub fn kova_compile_module(ctx: *mut c_void, name: *const c_char, input: KovaSlice, opt: i32) -> KovaMetrics;",
+        "Rust compile_module fn"
+    )
+    testing.assert_contains_text(rs_src, "    pub fn kova_destroy_ctx(ctx: *mut c_void);", "Rust void fn omits -> ()")
+
+    // 4. TypeScript Declaration Emitter (`.d.ts`)
+    let ts_src = mod.emit_typescript()
+    testing.assert_eq_text(ts_src, mod.emit_typescript(), "TypeScript .d.ts output must be deterministic")
+    testing.assert_contains_text(ts_src, "export type CPointer = number | bigint;", "TS CPointer alias")
+    testing.assert_contains_text(ts_src, "export interface KovaSlice {", "TS KovaSlice interface")
+    testing.assert_contains_text(ts_src, "  readonly data: CPointer;", "TS CPointer field")
+    testing.assert_contains_text(ts_src, "  readonly len: bigint;", "TS bigint field")
+    testing.assert_contains_text(ts_src, "export interface LibkovaRtAbi {", "TS module interface")
+    testing.assert_contains_text(
+        ts_src,
+        "  kova_compile_module(ctx: CPointer, name: CStringPtr, input: KovaSlice, opt: number): KovaMetrics;",
+        "TS compile_module signature"
+    )
+    testing.assert_contains_text(ts_src, "  kova_destroy_ctx(ctx: CPointer): void;", "TS void signature")
+    testing.assert_contains_text(
+        ts_src,
+        "export declare function loadLibkovaRt(libPath: string): LibkovaRtAbi;",
+        "TS loader decl"
+    )
+}
+
+@test
+fn test_malformed_json_and_abi_validation_errors() {
+    // 1. Syntax-broken JSON
+    testing.assert_err(AbiModule.from_json("{ bad json"), "broken JSON must return Err")
+    // 2. Non-object JSON root
+    testing.assert_err(AbiModule.from_json("[1, 2, 3]"), "array root must return Err")
+    // 3. Missing module name
+    testing.assert_err(AbiModule.from_json("{\"structs\": [], \"functions\": []}"), "missing name must return Err")
+    // 4. Unknown ABI type
+    testing.assert_err(
+        AbiModule.from_json("{\"name\": \"bad\", \"functions\": [{\"name\": \"f\", \"params\": [{\"name\": \"x\", \"type\": \"int128\"}], \"return_type\": \"void\"}]}"),
+        "unknown type must return Err"
+    )
+    // 5. Illegal void parameter
+    testing.assert_err(
+        AbiModule.from_json("{\"name\": \"bad\", \"functions\": [{\"name\": \"f\", \"params\": [{\"name\": \"x\", \"type\": \"void\"}], \"return_type\": \"void\"}]}"),
+        "void parameter must return Err"
+    )
+    // 6. Illegal void struct field
+    testing.assert_err(
+        AbiModule.from_json("{\"name\": \"bad\", \"structs\": [{\"name\": \"S\", \"fields\": [{\"name\": \"x\", \"type\": \"void\"}]}]}"),
+        "void struct field must return Err"
+    )
+    // 7. Undeclared struct reference
+    testing.assert_err(
+        AbiModule.from_json("{\"name\": \"bad\", \"functions\": [{\"name\": \"f\", \"params\": [], \"return_type\": \"struct:Missing\"}]}"),
+        "undeclared struct reference must return Err"
+    )
+}

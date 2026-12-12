@@ -1,0 +1,668 @@
+// packages/taut-evolve/upgrade.taut
+// Mixed-Version Rolling-Upgrade Protocol Verifier (`@verify.model_check`).
+//
+// Models a 3-node heterogeneous (`v1` + `v2`) cluster performing a live rolling upgrade
+// with concurrent in-flight wire packets:
+//   - Wire protocol version negotiation (cluster writes `wire_v1` until all nodes reach `v2`)
+//   - Dual-read (`v2` nodes decode both `wire_v1` and `wire_v2`, including in-flight `v1` packets
+//     that arrive after cutover), single-write atomic epoch cutover
+//   - Safe canary & pre-cutover rollback, strict post-commit monotonicity
+//   - Exhaustive safety invariants + deadlock freedom (`deadlock_free = true, max_depth = 24`)
+//   - Three paired fault negative controls catching premature wire cutover, split-brain epoch,
+//     and post-commit rollback
+//   - Weak-fair liveness proof that forward rollout always reaches `CommittedV2`
+
+import std.verify
+
+pub enum UpgradeEvent {
+    UpgradeCanaryN0
+    RollbackCanaryN0
+    UpgradeNodeN1
+    RollbackNodeN1
+    UpgradeNodeN2
+    RollbackNodeN2
+    NegotiateCutoverV2
+    EmitWirePacket
+    DeliverV1ToN0
+    DeliverV1ToN1
+    DeliverV1ToN2
+    DeliverV2ToN0
+    DeliverV2ToN1
+    DeliverV2ToN2
+    FaultPrematureCutover
+    FaultSplitBrainEpoch
+    FaultRollbackAfterCommit
+}
+
+pub enum UpgradeReject {
+    PreconditionNotMet
+}
+
+/// State of a 3-node heterogeneous rolling-upgrade cluster with live in-flight wire packets.
+/// `phase`: 0 = SteadyV1, 1 = CanaryRolling, 2 = AllV2DualRead, 3 = CommittedV2
+pub record ClusterUpgradeState {
+    phase                      Int
+    epoch                      Int
+    last_committed_epoch       Int
+    write_wire_ver             Int
+    n0_ver                     Int
+    n1_ver                     Int
+    n2_ver                     Int
+    n0_epoch                   Int
+    n1_epoch                   Int
+    n2_epoch                   Int
+    inflight_v1                Bool
+    inflight_v2                Bool
+    committed                  Bool
+    unreadable_pkt_bug         Bool
+    split_brain_bug            Bool
+    rollback_after_commit_bug  Bool
+    allow_premature_cutover    Bool
+    allow_split_brain          Bool
+    allow_post_commit_rollback Bool
+    where 0 <= phase && phase <= 3
+        && 1 <= epoch && epoch <= 2
+        && 1 <= last_committed_epoch && last_committed_epoch <= 2
+        && 1 <= write_wire_ver && write_wire_ver <= 2
+        && 1 <= n0_ver && n0_ver <= 2
+        && 1 <= n1_ver && n1_ver <= 2
+        && 1 <= n2_ver && n2_ver <= 2
+        && 1 <= n0_epoch && n0_epoch <= 2
+        && 1 <= n1_epoch && n1_epoch <= 2
+        && 1 <= n2_epoch && n2_epoch <= 2
+}
+
+/// Formally verified wire compatibility rule: a node at `node_ver` can decode `wire_ver` iff `wire_ver <= node_ver`.
+pub pure fn node_can_decode_wire(node_ver Int, wire_ver Int) Bool
+    requires 1 <= node_ver && node_ver <= 2
+    requires 1 <= wire_ver && wire_ver <= 2
+    ensures result == (wire_ver <= node_ver)
+    ensures (node_ver == 2) => result
+    ensures (node_ver == 1 && wire_ver == 2) => !result
+{
+    wire_ver <= node_ver
+}
+
+/// Minimum supported protocol version across the 3-node cluster.
+pub pure fn cluster_min_ver(n0 Int, n1 Int, n2 Int) Int
+    requires 1 <= n0 && n0 <= 2
+    requires 1 <= n1 && n1 <= 2
+    requires 1 <= n2 && n2 <= 2
+    ensures 1 <= result && result <= 2
+    ensures result <= n0 && result <= n1 && result <= n2
+    ensures (result == 2) == (n0 == 2 && n1 == 2 && n2 == 2)
+{
+    if n0 == 2 && n1 == 2 && n2 == 2 {
+        2
+    } else {
+        1
+    }
+}
+
+impl ClusterUpgradeState {
+    pub pure fn initial() ClusterUpgradeState
+        ensures result.phase == 0 && result.epoch == 1 && result.write_wire_ver == 1
+        ensures !result.committed
+    {
+        ClusterUpgradeState {
+            phase = 0,
+            epoch = 1,
+            last_committed_epoch = 1,
+            write_wire_ver = 1,
+            n0_ver = 1,
+            n1_ver = 1,
+            n2_ver = 1,
+            n0_epoch = 1,
+            n1_epoch = 1,
+            n2_epoch = 1,
+            inflight_v1 = false,
+            inflight_v2 = false,
+            committed = false,
+            unreadable_pkt_bug = false,
+            split_brain_bug = false,
+            rollback_after_commit_bug = false,
+            allow_premature_cutover = false,
+            allow_split_brain = false,
+            allow_post_commit_rollback = false,
+        }
+    }
+
+    pub pure fn negotiated_wire_cap(self) Int
+        ensures 1 <= result && result <= 2
+        ensures (result == 2) == (self.n0_ver == 2 && self.n1_ver == 2 && self.n2_ver == 2)
+    {
+        cluster_min_ver(self.n0_ver, self.n1_ver, self.n2_ver)
+    }
+
+    pub pure fn can_cutover_to_v2(self) Bool
+        ensures result => (self.n0_ver == 2 && self.n1_ver == 2 && self.n2_ver == 2)
+    {
+        let cap = cluster_min_ver(self.n0_ver, self.n1_ver, self.n2_ver)
+        self.phase == 2 && cap == 2 && !self.committed
+    }
+
+    pub pure fn all_nodes_can_decode_active_wire(self) Bool
+        ensures result == (self.write_wire_ver <= self.n0_ver
+        && self.write_wire_ver <= self.n1_ver
+        && self.write_wire_ver <= self.n2_ver)
+    {
+        node_can_decode_wire(self.n0_ver, self.write_wire_ver)
+            && node_can_decode_wire(self.n1_ver, self.write_wire_ver)
+            && node_can_decode_wire(self.n2_ver, self.write_wire_ver)
+    }
+
+    pub pure fn step(self, ev UpgradeEvent) Result[ClusterUpgradeState, UpgradeReject] {
+        match ev {
+            UpgradeCanaryN0 => {
+                if self.phase == 0 && !self.committed && self.n0_ver == 1 {
+                    Ok(ClusterUpgradeState { ..self, phase = 1, n0_ver = 2 })
+                } else {
+                    Err(PreconditionNotMet)
+                }
+            }
+            RollbackCanaryN0 => {
+                if self.phase == 1
+                    && !self.committed
+                    && self.write_wire_ver == 1
+                    && !self.inflight_v2
+                    && self.n0_ver == 2
+                    && self.n1_ver == 1
+                    && self.n2_ver == 1
+                {
+                    Ok(ClusterUpgradeState { ..self, phase = 0, n0_ver = 1 })
+                } else {
+                    Err(PreconditionNotMet)
+                }
+            }
+            UpgradeNodeN1 => {
+                if self.phase == 1 && !self.committed && self.n0_ver == 2 && self.n1_ver == 1 {
+                    let next_phase = if self.n2_ver == 2 { 2 } else { 1 }
+                    Ok(ClusterUpgradeState { ..self, phase = next_phase, n1_ver = 2 })
+                } else {
+                    Err(PreconditionNotMet)
+                }
+            }
+            RollbackNodeN1 => {
+                if (self.phase == 1 || self.phase == 2)
+                    && !self.committed
+                    && self.write_wire_ver == 1
+                    && !self.inflight_v2
+                    && self.n1_ver == 2
+                {
+                    Ok(ClusterUpgradeState { ..self, phase = 1, n1_ver = 1 })
+                } else {
+                    Err(PreconditionNotMet)
+                }
+            }
+            UpgradeNodeN2 => {
+                if self.phase == 1 && !self.committed && self.n0_ver == 2 && self.n2_ver == 1 {
+                    let next_phase = if self.n1_ver == 2 { 2 } else { 1 }
+                    Ok(ClusterUpgradeState { ..self, phase = next_phase, n2_ver = 2 })
+                } else {
+                    Err(PreconditionNotMet)
+                }
+            }
+            RollbackNodeN2 => {
+                if (self.phase == 1 || self.phase == 2)
+                    && !self.committed
+                    && self.write_wire_ver == 1
+                    && !self.inflight_v2
+                    && self.n2_ver == 2
+                {
+                    Ok(ClusterUpgradeState { ..self, phase = 1, n2_ver = 1 })
+                } else {
+                    Err(PreconditionNotMet)
+                }
+            }
+            NegotiateCutoverV2 => {
+                // Dual-read -> single-write atomic cutover ONLY when negotiated cluster min version == 2.
+                if self.can_cutover_to_v2() {
+                    Ok(ClusterUpgradeState {
+                            ..self,
+                            phase = 3,
+                            epoch = 2,
+                            last_committed_epoch = 2,
+                            write_wire_ver = 2,
+                            n0_epoch = 2,
+                            n1_epoch = 2,
+                            n2_epoch = 2,
+                            committed = true,
+                    })
+                } else {
+                    Err(PreconditionNotMet)
+                }
+            }
+            EmitWirePacket => {
+                // Live cluster traffic: always emits at the active negotiated write_wire_ver (deadlock-free).
+                let same_epoch = self.n0_epoch == self.n1_epoch
+                    && self.n1_epoch == self.n2_epoch
+                    && self.n0_epoch == self.epoch
+                if self.write_wire_ver == 1 {
+                    Ok(ClusterUpgradeState {
+                            ..self,
+                            inflight_v1 = true,
+                            split_brain_bug = self.split_brain_bug || !same_epoch,
+                    })
+                } else {
+                    Ok(ClusterUpgradeState {
+                            ..self,
+                            inflight_v2 = true,
+                            split_brain_bug = self.split_brain_bug || !same_epoch,
+                    })
+                }
+            }
+            DeliverV1ToN0 => {
+                if self.inflight_v1 {
+                    let ok = node_can_decode_wire(self.n0_ver, 1)
+                    Ok(ClusterUpgradeState {
+                            ..self,
+                            inflight_v1 = false,
+                            unreadable_pkt_bug = self.unreadable_pkt_bug || !ok,
+                    })
+                } else {
+                    Err(PreconditionNotMet)
+                }
+            }
+            DeliverV1ToN1 => {
+                if self.inflight_v1 {
+                    let ok = node_can_decode_wire(self.n1_ver, 1)
+                    Ok(ClusterUpgradeState {
+                            ..self,
+                            inflight_v1 = false,
+                            unreadable_pkt_bug = self.unreadable_pkt_bug || !ok,
+                    })
+                } else {
+                    Err(PreconditionNotMet)
+                }
+            }
+            DeliverV1ToN2 => {
+                if self.inflight_v1 {
+                    let ok = node_can_decode_wire(self.n2_ver, 1)
+                    Ok(ClusterUpgradeState {
+                            ..self,
+                            inflight_v1 = false,
+                            unreadable_pkt_bug = self.unreadable_pkt_bug || !ok,
+                    })
+                } else {
+                    Err(PreconditionNotMet)
+                }
+            }
+            DeliverV2ToN0 => {
+                if self.inflight_v2 {
+                    let ok = node_can_decode_wire(self.n0_ver, 2)
+                    Ok(ClusterUpgradeState {
+                            ..self,
+                            inflight_v2 = false,
+                            unreadable_pkt_bug = self.unreadable_pkt_bug || !ok,
+                    })
+                } else {
+                    Err(PreconditionNotMet)
+                }
+            }
+            DeliverV2ToN1 => {
+                if self.inflight_v2 {
+                    let ok = node_can_decode_wire(self.n1_ver, 2)
+                    Ok(ClusterUpgradeState {
+                            ..self,
+                            inflight_v2 = false,
+                            unreadable_pkt_bug = self.unreadable_pkt_bug || !ok,
+                    })
+                } else {
+                    Err(PreconditionNotMet)
+                }
+            }
+            DeliverV2ToN2 => {
+                if self.inflight_v2 {
+                    let ok = node_can_decode_wire(self.n2_ver, 2)
+                    Ok(ClusterUpgradeState {
+                            ..self,
+                            inflight_v2 = false,
+                            unreadable_pkt_bug = self.unreadable_pkt_bug || !ok,
+                    })
+                } else {
+                    Err(PreconditionNotMet)
+                }
+            }
+            FaultPrematureCutover => {
+                // Fault 1: emit wire_v2 packet while n1 or n2 is still running v1!
+                if self.allow_premature_cutover && self.phase == 1 && (self.n1_ver == 1 || self.n2_ver == 1) {
+                    Ok(ClusterUpgradeState {
+                            ..self,
+                            write_wire_ver = 2,
+                            inflight_v2 = true,
+                    })
+                } else {
+                    Err(PreconditionNotMet)
+                }
+            }
+            FaultSplitBrainEpoch => {
+                // Fault 2: partial epoch bump (n0 & n1 move to epoch 2 while n2 remains in epoch 1!).
+                if self.allow_split_brain && self.phase == 2 && !self.committed {
+                    Ok(ClusterUpgradeState {
+                            ..self,
+                            epoch = 2,
+                            n0_epoch = 2,
+                            n1_epoch = 2,
+                            n2_epoch = 1,
+                            split_brain_bug = true,
+                    })
+                } else {
+                    Err(PreconditionNotMet)
+                }
+            }
+            FaultRollbackAfterCommit => {
+                // Fault 3: coordinated rollback after cutover has already committed!
+                if self.allow_post_commit_rollback && self.committed && self.phase == 3 {
+                    Ok(ClusterUpgradeState {
+                            ..self,
+                            phase = 0,
+                            epoch = 1,
+                            write_wire_ver = 1,
+                            n0_ver = 1,
+                            n1_ver = 1,
+                            n2_ver = 1,
+                            n0_epoch = 1,
+                            n1_epoch = 1,
+                            n2_epoch = 1,
+                            inflight_v2 = false,
+                            rollback_after_commit_bug = true,
+                    })
+                } else {
+                    Err(PreconditionNotMet)
+                }
+            }
+        }
+    }
+}
+
+/// Functional transition wrapper for `@verify.model_check` (zero `std.core` dependency).
+pub pure fn cluster_upgrade_step(
+    s ClusterUpgradeState,
+    ev UpgradeEvent
+) Result[ClusterUpgradeState, UpgradeReject] {
+    s.step(ev)
+}
+
+// =========================================================================
+// Model-Checker Initial States, Event Generators, Invariants & Witnesses
+// =========================================================================
+
+pub pure fn init_upgrade_safe() ClusterUpgradeState {
+    ClusterUpgradeState.initial()
+}
+
+pub pure fn init_upgrade_fault_premature_cutover() ClusterUpgradeState {
+    ClusterUpgradeState {
+        phase = 0,
+        epoch = 1,
+        last_committed_epoch = 1,
+        write_wire_ver = 1,
+        n0_ver = 1,
+        n1_ver = 1,
+        n2_ver = 1,
+        n0_epoch = 1,
+        n1_epoch = 1,
+        n2_epoch = 1,
+        inflight_v1 = false,
+        inflight_v2 = false,
+        committed = false,
+        unreadable_pkt_bug = false,
+        split_brain_bug = false,
+        rollback_after_commit_bug = false,
+        allow_premature_cutover = true,
+        allow_split_brain = false,
+        allow_post_commit_rollback = false,
+    }
+}
+
+pub pure fn init_upgrade_fault_split_brain() ClusterUpgradeState {
+    ClusterUpgradeState {
+        phase = 0,
+        epoch = 1,
+        last_committed_epoch = 1,
+        write_wire_ver = 1,
+        n0_ver = 1,
+        n1_ver = 1,
+        n2_ver = 1,
+        n0_epoch = 1,
+        n1_epoch = 1,
+        n2_epoch = 1,
+        inflight_v1 = false,
+        inflight_v2 = false,
+        committed = false,
+        unreadable_pkt_bug = false,
+        split_brain_bug = false,
+        rollback_after_commit_bug = false,
+        allow_premature_cutover = false,
+        allow_split_brain = true,
+        allow_post_commit_rollback = false,
+    }
+}
+
+pub pure fn init_upgrade_fault_post_commit_rollback() ClusterUpgradeState {
+    ClusterUpgradeState {
+        phase = 0,
+        epoch = 1,
+        last_committed_epoch = 1,
+        write_wire_ver = 1,
+        n0_ver = 1,
+        n1_ver = 1,
+        n2_ver = 1,
+        n0_epoch = 1,
+        n1_epoch = 1,
+        n2_epoch = 1,
+        inflight_v1 = false,
+        inflight_v2 = false,
+        committed = false,
+        unreadable_pkt_bug = false,
+        split_brain_bug = false,
+        rollback_after_commit_bug = false,
+        allow_premature_cutover = false,
+        allow_split_brain = false,
+        allow_post_commit_rollback = true,
+    }
+}
+
+pub pure fn upgrade_safe_events(s ClusterUpgradeState) List[UpgradeEvent] {
+    [
+        UpgradeCanaryN0,
+        RollbackCanaryN0,
+        UpgradeNodeN1,
+        RollbackNodeN1,
+        UpgradeNodeN2,
+        RollbackNodeN2,
+        NegotiateCutoverV2,
+        EmitWirePacket,
+        DeliverV1ToN0,
+        DeliverV1ToN1,
+        DeliverV1ToN2,
+        DeliverV2ToN0,
+        DeliverV2ToN1,
+        DeliverV2ToN2,
+    ]
+}
+
+pub pure fn upgrade_forward_events(s ClusterUpgradeState) List[UpgradeEvent] {
+    [
+        UpgradeCanaryN0,
+        UpgradeNodeN1,
+        UpgradeNodeN2,
+        NegotiateCutoverV2,
+        EmitWirePacket,
+        DeliverV1ToN0,
+        DeliverV1ToN1,
+        DeliverV1ToN2,
+        DeliverV2ToN0,
+        DeliverV2ToN1,
+        DeliverV2ToN2,
+    ]
+}
+
+pub pure fn upgrade_fault_cutover_events(s ClusterUpgradeState) List[UpgradeEvent] {
+    [
+        UpgradeCanaryN0,
+        RollbackCanaryN0,
+        UpgradeNodeN1,
+        RollbackNodeN1,
+        UpgradeNodeN2,
+        RollbackNodeN2,
+        NegotiateCutoverV2,
+        EmitWirePacket,
+        DeliverV1ToN0,
+        DeliverV1ToN1,
+        DeliverV1ToN2,
+        DeliverV2ToN0,
+        DeliverV2ToN1,
+        DeliverV2ToN2,
+        FaultPrematureCutover,
+    ]
+}
+
+pub pure fn upgrade_fault_split_brain_events(s ClusterUpgradeState) List[UpgradeEvent] {
+    [
+        UpgradeCanaryN0,
+        RollbackCanaryN0,
+        UpgradeNodeN1,
+        RollbackNodeN1,
+        UpgradeNodeN2,
+        RollbackNodeN2,
+        NegotiateCutoverV2,
+        EmitWirePacket,
+        DeliverV1ToN0,
+        DeliverV1ToN1,
+        DeliverV1ToN2,
+        DeliverV2ToN0,
+        DeliverV2ToN1,
+        DeliverV2ToN2,
+        FaultSplitBrainEpoch,
+    ]
+}
+
+pub pure fn upgrade_fault_rollback_events(s ClusterUpgradeState) List[UpgradeEvent] {
+    [
+        UpgradeCanaryN0,
+        RollbackCanaryN0,
+        UpgradeNodeN1,
+        RollbackNodeN1,
+        UpgradeNodeN2,
+        RollbackNodeN2,
+        NegotiateCutoverV2,
+        EmitWirePacket,
+        DeliverV1ToN0,
+        DeliverV1ToN1,
+        DeliverV1ToN2,
+        DeliverV2ToN0,
+        DeliverV2ToN1,
+        DeliverV2ToN2,
+        FaultRollbackAfterCommit,
+    ]
+}
+
+/// Safety Invariant 1: No unreadable `wire_v2` packet is ever sent or in-flight while any node is on `v1`.
+pub pure fn inv_no_unreadable_wire_packet(s ClusterUpgradeState) Bool {
+    !s.unreadable_pkt_bug
+        && ((s.write_wire_ver == 2 || s.inflight_v2) => (s.n0_ver == 2 && s.n1_ver == 2 && s.n2_ver == 2))
+}
+
+/// Safety Invariant 2: No split-brain epoch across cluster nodes.
+pub pure fn inv_no_split_brain_epoch(s ClusterUpgradeState) Bool {
+    !s.split_brain_bug
+        && s.n0_epoch == s.epoch
+        && s.n1_epoch == s.epoch
+        && s.n2_epoch == s.epoch
+}
+
+/// Safety Invariant 3: Monotonicity after commit (epoch, wire version, and node versions never regress).
+pub pure fn inv_monotonic_after_commit(s ClusterUpgradeState) Bool {
+    !s.rollback_after_commit_bug
+        && (s.committed => (s.epoch >= 2
+            && s.epoch >= s.last_committed_epoch
+            && s.write_wire_ver == 2
+            && s.n0_ver == 2
+            && s.n1_ver == 2
+            && s.n2_ver == 2))
+}
+
+/// Witness 1: Mixed-version (`v1` + `v2`) canary state with live in-flight `wire_v1` packet.
+pub pure fn witness_mixed_canary_reached(s ClusterUpgradeState) Bool {
+    s.phase == 1 && s.n0_ver == 2 && s.n1_ver == 1 && s.write_wire_ver == 1 && s.inflight_v1
+}
+
+/// Witness 2: Dual-read post-cutover state where a `v1` packet is still in-flight after `v2` commit.
+pub pure fn witness_dual_read_drain_reached(s ClusterUpgradeState) Bool {
+    s.phase == 3 && s.committed && s.inflight_v1 && s.write_wire_ver == 2
+}
+
+/// Witness 3: Fully committed steady-state V2 cluster serving `wire_v2` packets.
+pub pure fn witness_committed_v2_reached(s ClusterUpgradeState) Bool {
+    s.phase == 3 && s.committed && s.epoch == 2 && s.write_wire_ver == 2 && s.inflight_v2
+}
+
+pub pure fn pred_canary_started(s ClusterUpgradeState) Bool {
+    s.phase >= 1
+}
+
+pub pure fn pred_committed_v2(s ClusterUpgradeState) Bool {
+    s.phase == 3 && s.committed && s.epoch == 2 && s.write_wire_ver == 2
+}
+
+@verify.model_check(
+    name = "rolling_upgrade_mixed_version_safe",
+    init = init_upgrade_safe,
+    events = upgrade_safe_events,
+    step = cluster_upgrade_step,
+    invariants = [inv_no_unreadable_wire_packet, inv_no_split_brain_epoch, inv_monotonic_after_commit],
+    witnesses = [witness_mixed_canary_reached, witness_dual_read_drain_reached, witness_committed_v2_reached],
+    deadlock_free = true,
+    max_depth = 24,
+    max_states = 512
+)
+@verify.model_check(
+    name = "rolling_upgrade_forward_liveness",
+    init = init_upgrade_safe,
+    events = upgrade_forward_events,
+    step = cluster_upgrade_step,
+    invariants = [inv_no_unreadable_wire_packet, inv_no_split_brain_epoch, inv_monotonic_after_commit],
+    leads_to = [(pred_canary_started, pred_committed_v2)],
+    weak_fair = [UpgradeCanaryN0, UpgradeNodeN1, UpgradeNodeN2, NegotiateCutoverV2],
+    deadlock_free = true,
+    max_depth = 24,
+    max_states = 512
+)
+@verify.model_check(
+    name = "rolling_upgrade_fault_premature_cutover",
+    baseline = rolling_upgrade_mixed_version_safe,
+    fault_action = FaultPrematureCutover,
+    init = init_upgrade_fault_premature_cutover,
+    events = upgrade_fault_cutover_events,
+    step = cluster_upgrade_step,
+    invariants = [inv_no_unreadable_wire_packet, inv_no_split_brain_epoch, inv_monotonic_after_commit],
+    expect_violation = "inv_no_unreadable_wire_packet",
+    max_depth = 24,
+    max_states = 512
+)
+@verify.model_check(
+    name = "rolling_upgrade_fault_split_brain_epoch",
+    baseline = rolling_upgrade_mixed_version_safe,
+    fault_action = FaultSplitBrainEpoch,
+    init = init_upgrade_fault_split_brain,
+    events = upgrade_fault_split_brain_events,
+    step = cluster_upgrade_step,
+    invariants = [inv_no_unreadable_wire_packet, inv_no_split_brain_epoch, inv_monotonic_after_commit],
+    expect_violation = "inv_no_split_brain_epoch",
+    max_depth = 24,
+    max_states = 512
+)
+@verify.model_check(
+    name = "rolling_upgrade_fault_post_commit_rollback",
+    baseline = rolling_upgrade_mixed_version_safe,
+    fault_action = FaultRollbackAfterCommit,
+    init = init_upgrade_fault_post_commit_rollback,
+    events = upgrade_fault_rollback_events,
+    step = cluster_upgrade_step,
+    invariants = [inv_no_unreadable_wire_packet, inv_no_split_brain_epoch, inv_monotonic_after_commit],
+    expect_violation = "inv_monotonic_after_commit",
+    max_depth = 24,
+    max_states = 512
+)
+pub fn verify_rolling_upgrade_protocol() {}

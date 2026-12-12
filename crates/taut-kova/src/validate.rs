@@ -678,7 +678,15 @@ pub(crate) fn compute_mvs_cow_info(
                 } => {
                     if matches!(
                         callee.as_str(),
-                        "push" | "bytes_set" | "list_pop_shrink" | "list_clear" | "bytes_append"
+                        "push"
+                            | "bytes_set"
+                            | "bytes_push"
+                            | "bytes_push_text"
+                            | "bytes_append"
+                            | "bytes_append_range"
+                            | "bytes_clear"
+                            | "list_pop_shrink"
+                            | "list_clear"
                     ) && !args.is_empty()
                     {
                         if let Some((ftarget, ffield)) = val_field_origin.get(&args[0]) {
@@ -992,6 +1000,7 @@ pub(crate) fn validate_fn_kir_soundness(
             continue;
         }
         if let Some(rest) = line.strip_prefix("call.void @kova_taut_rc_inc_if_rec_shared(")
+            .or_else(|| line.strip_prefix("call.void @kova_taut_rc_inc_and_share_list_if_rec_shared("))
             && let Some(inner) = rest.strip_suffix(')')
             && let Some((_, arg)) = inner.split_once(',')
         {
@@ -1035,7 +1044,9 @@ pub(crate) fn validate_fn_kir_soundness(
             }
             continue;
         }
-        if let Some(rest) = line.strip_prefix("call.void @__kova_drop_rec_")
+        if let Some(rest) = line
+            .strip_prefix("call.void @__kova_drop_rec_")
+            .or_else(|| line.strip_prefix("call.void @__kova_drop_flat_shell"))
             && let Some(lp) = rest.find('(')
             && let Some(inner) = rest[lp + 1..].strip_suffix(')')
             && let Some(first) = inner.split(',').next()
@@ -1589,6 +1600,7 @@ fn record_mut_call_args(
         callee,
         "kova_taut_rc_inc"
             | "kova_taut_rc_inc_if_rec_shared"
+            | "kova_taut_rc_inc_and_share_list_if_rec_shared"
             | "kova_taut_rc_dec"
             | "kova_taut_free_words"
             | "kova_taut_rc_dec_if_rec_unique"
@@ -1615,7 +1627,7 @@ fn record_mut_call_args(
             | "kova_taut_eprintln_text"
     ) || callee.starts_with("__kova_mk_len")
         || callee.starts_with("__kova_mk_simd_cmpeq_mask16")
-        || callee.starts_with("__kova_drop_rec_")
+        || callee.starts_with("__kova_drop_")
     {
         return;
     }

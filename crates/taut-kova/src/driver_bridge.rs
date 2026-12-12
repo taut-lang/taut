@@ -287,12 +287,73 @@ void* kova_taut_bytes_new(void) {
     return (void*)(uintptr_t)taut_bytes_new(0);
 }
 
+void* kova_taut_bytes_new_cap(int64_t cap) {
+    return (void*)(uintptr_t)taut_bytes_new(cap);
+}
+
 void* kova_taut_bytes_filled(int64_t n, int64_t b) {
     return (void*)(uintptr_t)taut_bytes_filled(n, b);
 }
 
+extern int64_t taut_bytes_clear(int64_t b);
+extern int64_t taut_bytes_append_range(int64_t dst, int64_t src, int64_t start, int64_t count);
+
+void* kova_taut_bytes_clear(void* b) {
+    TautObj* o = (TautObj*)b;
+    if (o && o->rc > 0 && ((uint32_t)o->rc) == 1u) {
+        o->len = 0;
+        return b;
+    }
+    return (void*)(uintptr_t)taut_bytes_clear((int64_t)(uintptr_t)b);
+}
+
 void* kova_taut_bytes_append(void* a, void* b) {
+    TautObj* oa = (TautObj*)a;
+    TautObj* ob = (TautObj*)b;
+    if (oa && ob) {
+        int64_t add_len = ob->len;
+        if (add_len <= 0) return a;
+        int64_t old_len = oa->len;
+        int64_t new_len = old_len + add_len;
+        if (oa->rc > 0 && ((uint32_t)oa->rc) == 1u && new_len <= oa->cap * 8) {
+            uint8_t* dst = (uint8_t*)oa->fields;
+            const uint8_t* src = (const uint8_t*)ob->fields;
+            if (oa != ob) {
+                memcpy(dst + old_len, src, (size_t)add_len);
+            } else {
+                memmove(dst + old_len, src, (size_t)add_len);
+            }
+            oa->len = new_len;
+            return a;
+        }
+    }
     return (void*)(uintptr_t)taut_bytes_append((int64_t)(uintptr_t)a, (int64_t)(uintptr_t)b);
+}
+
+void* kova_taut_bytes_append_range(void* dst_p, void* src_p, int64_t start, int64_t count) {
+    TautObj* od = (TautObj*)dst_p;
+    TautObj* os = (TautObj*)src_p;
+    if (od && os && start >= 0 && count > 0 && start <= os->len) {
+        int64_t rem = os->len - start;
+        int64_t add_len = count < rem ? count : rem;
+        if (add_len <= 0) return dst_p;
+        int64_t old_len = od->len;
+        int64_t new_len = old_len + add_len;
+        if (od->rc > 0 && ((uint32_t)od->rc) == 1u && new_len <= od->cap * 8) {
+            uint8_t* dst = (uint8_t*)od->fields;
+            const uint8_t* src = (const uint8_t*)os->fields + start;
+            if (od != os) {
+                memcpy(dst + old_len, src, (size_t)add_len);
+            } else {
+                memmove(dst + old_len, src, (size_t)add_len);
+            }
+            od->len = new_len;
+            return dst_p;
+        }
+    }
+    return (void*)(uintptr_t)taut_bytes_append_range(
+        (int64_t)(uintptr_t)dst_p, (int64_t)(uintptr_t)src_p, start, count
+    );
 }
 
 void* kova_taut_bytes_push_u32_le(void* b, int64_t v) {
@@ -336,12 +397,14 @@ int64_t kova_taut_ptr_eq(void* a, void* b) {
 void* kova_taut_text_to_bytes(void* s) {
     TautObj* o = (TautObj*)s;
     if (!o) return (void*)(uintptr_t)taut_bytes_new(0);
-    int64_t h = taut_bytes_new(o->len);
-    const uint8_t* p = (const uint8_t*)o->fields;
-    for (int64_t i = 0; i < o->len; i++) {
-        h = taut_bytes_push(h, p[i]);
+    int64_t n = o->len;
+    int64_t h = taut_bytes_new(n);
+    TautObj* dst = (TautObj*)(uintptr_t)h;
+    if (n > 0) {
+        memcpy((uint8_t*)dst->fields, (const uint8_t*)o->fields, (size_t)n);
+        dst->len = n;
     }
-    return (void*)(uintptr_t)h;
+    return (void*)dst;
 }
 
 void* kova_taut_bytes_to_text(void* b) {
@@ -562,10 +625,7 @@ void* kova_taut_list_clear(void* obj_ptr) {
     TautObj* o = (TautObj*)obj_ptr;
     if (!o) return obj_ptr;
     if (o->tag == 10) {
-        int64_t uniq = taut_rc_ensure_unique((int64_t)(uintptr_t)obj_ptr);
-        TautObj* hdr = (TautObj*)(uintptr_t)uniq;
-        hdr->len = 0;
-        return (void*)hdr;
+        return kova_taut_bytes_clear(obj_ptr);
     }
     return (void*)(uintptr_t)taut_list_clear((int64_t)(uintptr_t)obj_ptr);
 }
@@ -582,6 +642,33 @@ void kova_taut_rc_dec(void* obj_ptr) {
 void kova_taut_rc_inc_if_rec_shared(void* rec, void* cow_val) {
     if (!rec || !cow_val) return;
     if ((((int64_t*)rec)[-1] & 1) == 0) taut_rc_inc((int64_t)(uintptr_t)cow_val);
+}
+
+void kova_taut_mark_list_records_shared(void* p);
+
+void kova_taut_rc_inc_and_share_list_if_rec_shared(void* rec, void* list_obj) {
+    if (!rec || !list_obj) return;
+    if ((((int64_t*)rec)[-1] & 1) == 0) {
+        taut_rc_inc((int64_t)(uintptr_t)list_obj);
+        kova_taut_mark_list_records_shared(list_obj);
+    }
+}
+
+void* kova_taut_list_pop_rec(void** list_slot) {
+    if (!list_slot || !*list_slot) return NULL;
+    TautObj* o = (TautObj*)(*list_slot);
+    if (o->tag != 4 || o->len <= 0) return NULL;
+    void* elem = (void*)(uintptr_t)o->fields[o->len - 1];
+    if (o->rc > 0 && ((uint32_t)o->rc) == 1u) {
+        o->fields[o->len - 1] = 0;
+        o->len -= 1;
+        return elem;
+    }
+    if (elem && ((int64_t*)elem)[-1] != 0) {
+        ((int64_t*)elem)[-1] = 2;
+    }
+    *list_slot = (void*)(uintptr_t)taut_list_pop_shrink((int64_t)(uintptr_t)o);
+    return elem;
 }
 
 void kova_taut_rc_dec_if_rec_unique(void* rec, void* old_p, void* new_p) {
@@ -645,7 +732,7 @@ void kova_taut_mark_list_records_shared(void* p) {
     void** data = (void**)((char*)p + 40);
     for (int64_t i = 0; i < len; i++) {
         void* elem = data[i];
-        if (elem) ((int64_t*)elem)[-1] = 2;
+        if (elem && ((int64_t*)elem)[-1] != 0) ((int64_t*)elem)[-1] = 2;
     }
 }
 

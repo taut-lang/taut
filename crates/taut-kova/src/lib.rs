@@ -11,6 +11,7 @@ pub mod containers;
 pub mod driver;
 pub mod driver_bridge;
 pub mod drop_ir;
+pub mod fastbin;
 pub mod ffi_bridge;
 pub mod kbc;
 pub mod lower;
@@ -38,9 +39,15 @@ pub use driver::{
     prepare_ssa_mir_and_meta_for_kova, prepare_ssa_mir_for_kova,
     prepare_ssa_mir_meta_and_pkgs_for_kova, run_mir_with_kova, run_mir_with_kova_with_meta,
 };
+pub use fastbin::{
+    KovaPreMirFastbinEntry, resolve_pre_mir_fastbin_entry, store_pre_mir_fastbin,
+    try_hit_pre_mir_fastbin,
+};
 pub use ffi_bridge::{
-    find_libkova_path, is_kova_available, is_static_libkova_linked, try_compile_file_ex_in_process,
-    try_compile_file_in_process, try_jit_eval_0_in_process,
+    MIN_KOVA_ABI_VERSION, check_static_libkova_abi, effective_min_abi_version, find_libkova_path,
+    is_kova_available, is_static_libkova_linked, static_libkova_abi_version,
+    try_compile_file_ex_in_process, try_compile_file_in_process, try_jit_eval_0_in_process,
+    validate_kova_abi_version, validate_kova_abi_version_with_min,
 };
 pub use kbc::encode_kir_text_to_kbc;
 pub use lower::{KirEmitOptions, KirModuleOutput, emit_kir_from_mir};

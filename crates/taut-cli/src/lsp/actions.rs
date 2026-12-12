@@ -66,6 +66,18 @@ impl LspServer {
         let mut actions: Vec<Value> = Vec::new();
         let mut suggested_imports: BTreeSet<String> = BTreeSet::new();
 
+        // Stage C: Seamless `@verify.lean` quick fix on verification failure diagnostics
+        // (`E0402`, `E0410`, `E0415`, `V1004`, `V1005`) inserting `@verify.lean(proof = "...", theorem = "<fn>_proved")`.
+        actions.extend(super::lean_bridge::build_discharge_lean4_code_actions(
+            uri,
+            doc.path.as_deref(),
+            &doc.text,
+            analyzed,
+            params,
+            req_start_line,
+            req_end_line,
+        ));
+
         for d in &rep.diagnostics {
             let dl = d.span.line.saturating_sub(1);
             if dl < req_start_line || dl > req_end_line {

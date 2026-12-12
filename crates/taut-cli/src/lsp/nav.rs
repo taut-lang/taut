@@ -437,7 +437,7 @@ impl LspServer {
                         let target_name = im.target_ty.display_name();
                         for m in &im.methods {
                             if m.name == tok.word {
-                                let md = format_fn_hover(m, Some(&target_name), report);
+                                let md = format_fn_hover(Some(prog), m, Some(&target_name), report);
                                 return json!({ "contents": { "kind": "markdown", "value": md } });
                             }
                         }
