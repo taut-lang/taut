@@ -1983,6 +1983,10 @@ pub(crate) fn eval_binop(op: &str, lhs: MirValue, rhs: MirValue) -> Result<MirVa
         ("Le", MirValue::Float(a), MirValue::Float(b)) => Ok(MirValue::Bool(a <= b)),
         ("Gt", MirValue::Float(a), MirValue::Float(b)) => Ok(MirValue::Bool(a > b)),
         ("Ge", MirValue::Float(a), MirValue::Float(b)) => Ok(MirValue::Bool(a >= b)),
+        ("Lt", MirValue::Text(a), MirValue::Text(b)) => Ok(MirValue::Bool(a < b)),
+        ("Le", MirValue::Text(a), MirValue::Text(b)) => Ok(MirValue::Bool(a <= b)),
+        ("Gt", MirValue::Text(a), MirValue::Text(b)) => Ok(MirValue::Bool(a > b)),
+        ("Ge", MirValue::Text(a), MirValue::Text(b)) => Ok(MirValue::Bool(a >= b)),
         ("Concat", MirValue::Text(a), MirValue::Text(b)) => Ok(MirValue::Text(format!("{}{}", a, b))),
         // Structural value equality across all Taut types (IEEE-754 for Float)
         ("Eq", MirValue::Float(a), MirValue::Float(b)) => Ok(MirValue::Bool(a == b)),

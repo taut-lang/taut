@@ -894,9 +894,9 @@ fn is_pure_diamond_arm(
                             return false;
                         }
                     }
-                    "BitAnd" | "BitOr" | "BitXor" | "And" | "Or" | "Implies" | "Lt" | "Le"
-                    | "Gt" | "Ge" | "ULt" | "ULe" | "UGt" | "UGe" => {}
-                    "Eq" | "Ne" => {
+                    "BitAnd" | "BitOr" | "BitXor" | "And" | "Or" | "Implies" | "ULt" | "ULe"
+                    | "UGt" | "UGe" => {}
+                    "Eq" | "Ne" | "Lt" | "Le" | "Gt" | "Ge" => {
                         if uses_taut_rt && lt == KirScalar::Ptr && rt == KirScalar::Ptr {
                             return false;
                         }

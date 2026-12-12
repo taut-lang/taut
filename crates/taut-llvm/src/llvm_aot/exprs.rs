@@ -202,8 +202,10 @@ impl<'a> LlvmFnGen<'a> {
                             self.flush_temps(&itemps);
                             return Ok(res);
                         }
+                        self.temp_rc_scopes.push(itemps);
                         let mut ttemps = Vec::new();
                         let rec_obj = self.lower_expr_borrowed(rec_e, &mut ttemps)?;
+                        let itemps = self.temp_rc_scopes.pop().unwrap();
                         if self.terminated {
                             return Ok("0".into());
                         }
@@ -220,8 +222,10 @@ impl<'a> LlvmFnGen<'a> {
                         self.flush_temps(&ttemps);
                         return Ok(res);
                     }
+                    self.temp_rc_scopes.push(itemps);
                     let mut ttemps = Vec::new();
                     let t = self.lower_expr_borrowed(target, &mut ttemps)?;
+                    let itemps = self.temp_rc_scopes.pop().unwrap();
                     if self.terminated {
                         return Ok("0".into());
                     }
@@ -748,8 +752,10 @@ impl<'a> LlvmFnGen<'a> {
                             }
                             return Ok(val);
                         }
+                        self.temp_rc_scopes.push(itemps);
                         let mut ttemps = Vec::new();
                         let rec_obj = self.lower_expr_borrowed(rec_e, &mut ttemps)?;
+                        let itemps = self.temp_rc_scopes.pop().unwrap();
                         if self.terminated {
                             return Ok("0".into());
                         }
@@ -769,8 +775,10 @@ impl<'a> LlvmFnGen<'a> {
                         }
                         return Ok(val);
                     }
+                    self.temp_rc_scopes.push(itemps);
                     let mut ttemps = Vec::new();
                     let t = self.lower_expr_borrowed(target, &mut ttemps)?;
+                    let itemps = self.temp_rc_scopes.pop().unwrap();
                     if self.terminated {
                         return Ok("0".into());
                     }

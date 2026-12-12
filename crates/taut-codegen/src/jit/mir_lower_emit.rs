@@ -565,6 +565,18 @@ impl<'a, 'b> MirJitEmitter<'a, 'b> {
                             let c = self.builder.ins().icmp(IntCC::Equal, eq_v, z);
                             self.builder.ins().uextend(types::I64, c)
                         }
+                        "Lt" | "Le" | "Gt" | "Ge" => {
+                            let cmp_v = self.call_2(self.rt.text_cmp, lv, rv);
+                            let z = self.builder.ins().iconst(types::I64, 0);
+                            let cc = match op.as_str() {
+                                "Lt" => IntCC::SignedLessThan,
+                                "Le" => IntCC::SignedLessThanOrEqual,
+                                "Gt" => IntCC::SignedGreaterThan,
+                                _ => IntCC::SignedGreaterThanOrEqual,
+                            };
+                            let c = self.builder.ins().icmp(cc, cmp_v, z);
+                            self.builder.ins().uextend(types::I64, c)
+                        }
                         "Concat" => {
                             is_temp_def = true;
                             self.call_2(self.rt.str_concat, lv, rv)

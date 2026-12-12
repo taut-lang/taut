@@ -272,9 +272,10 @@ impl<'a> LlvmFnGen<'a> {
                                         ));
                                     }
                                     if fpod.has_padding {
+                                        let elem_align = 1usize << elem_bytes.trailing_zeros().min(3);
                                         self.code.push_str(&format!(
-                                            "  store [{} x i8] zeroinitializer, ptr {}, align 8\n",
-                                            elem_bytes, elem_ptr
+                                            "  store [{} x i8] zeroinitializer, ptr {}, align {}\n",
+                                            elem_bytes, elem_ptr, elem_align
                                         ));
                                     }
                                     for (fi, fv) in fvals.iter().enumerate() {
@@ -396,9 +397,18 @@ impl<'a> LlvmFnGen<'a> {
                             };
                             if fname == "simd_u8x16_set_lane" && args.len() == 3 {
                                 let vh = self.load_ident_val(name)?;
-                                let mut temps = Vec::new();
-                                let idx = self.lower_expr_borrowed(&args[1].value, &mut temps)?;
-                                let val = self.lower_expr_borrowed(&args[2].value, &mut temps)?;
+                                let mut t1 = Vec::new();
+                                let idx = self.lower_expr_borrowed(&args[1].value, &mut t1)?;
+                                if self.terminated {
+                                    return Ok(());
+                                }
+                                self.temp_rc_scopes.push(t1);
+                                let mut t2 = Vec::new();
+                                let val = self.lower_expr_borrowed(&args[2].value, &mut t2)?;
+                                let t1 = self.temp_rc_scopes.pop().unwrap();
+                                if self.terminated {
+                                    return Ok(());
+                                }
                                 let uniq = self.fresh_tmp();
                                 let di = self.fresh_tmp();
                                 let dp = self.fresh_tmp();
@@ -408,22 +418,29 @@ impl<'a> LlvmFnGen<'a> {
                                     "  {} = call i64 @__tn_rc_ensure_unique(i64 {})\n  {} = call i64 @__tn_cstruct_data_ptr(i64 {})\n  {} = inttoptr i64 {} to ptr\n  {} = getelementptr inbounds i8, ptr {}, i64 {}\n  {} = trunc i64 {} to i8\n  store i8 {}, ptr {}, align 1\n",
                                     uniq, vh, di, uniq, dp, di, ep, dp, idx, b8, val, b8, ep
                                 ));
-                                self.flush_temps(&temps);
+                                self.flush_temps(&t2);
+                                self.flush_temps(&t1);
                                 uniq
                             } else {
                                 let csym = *self
                                     .syscall_map
                                     .get(fname)
                                     .ok_or_else(|| format!("unknown cow builtin `{}`", fname))?;
-                                let mut temps = Vec::new();
+                                let tscope = self.temp_rc_scopes.len();
+                                self.temp_rc_scopes.push(Vec::new());
                                 let mut avals = Vec::with_capacity(args.len());
                                 avals.push(format!("i64 {}", self.load_ident_val(name)?));
                                 for a in &args[1..] {
-                                    avals.push(format!(
-                                        "i64 {}",
-                                        self.lower_expr_borrowed(&a.value, &mut temps)?
-                                    ));
+                                    let mut atemps = Vec::new();
+                                    let av = self.lower_expr_borrowed(&a.value, &mut atemps)?;
+                                    if self.terminated {
+                                        self.temp_rc_scopes.pop();
+                                        return Ok(());
+                                    }
+                                    self.temp_rc_scopes[tscope].extend(atemps);
+                                    avals.push(format!("i64 {}", av));
                                 }
+                                let temps = self.temp_rc_scopes.pop().unwrap();
                                 let target_sym = match csym {
                                     "taut_bytes_set" => "__tn_bytes_set",
                                     _ => csym,

@@ -132,7 +132,7 @@ REQUIRED_CORE_ABI_EXPORTS = [
     "taut_atomic_cas",
     "taut_atomic_swap",
     "taut_atomic_mem_fence",
-    # Perceus TautObj, rc_alloc, Text, CStruct, Cell & ListDataPtr (17 exports)
+    # Perceus TautObj, rc_alloc, Text, CStruct, Cell & ListDataPtr (18 exports)
     "taut_rc_alloc",
     "taut_rc_alloc_overflow",
     "taut_rc_set_rc_mask",
@@ -144,6 +144,7 @@ REQUIRED_CORE_ABI_EXPORTS = [
     "taut_text_new",
     "taut_text_byte_len",
     "taut_text_eq",
+    "taut_text_cmp",
     "taut_cstruct_alloc",
     "taut_cstruct_data_ptr",
     "taut_cell_new",

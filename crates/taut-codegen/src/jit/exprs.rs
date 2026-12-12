@@ -648,6 +648,19 @@ impl<'a, 'b> FnLower<'a, 'b> {
                     let ne = self.builder.ins().icmp(IntCC::Equal, eq, zero);
                     return Ok(self.builder.ins().uextend(types::I64, ne));
                 }
+                if text_cmp && matches!(op, BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge) {
+                    let cmp = self.call_rt_2_vals(self.rt.text_cmp, l, r);
+                    self.flush_temps(&temps);
+                    let zero = self.builder.ins().iconst(types::I64, 0);
+                    let cc = match op {
+                        BinOp::Lt => IntCC::SignedLessThan,
+                        BinOp::Le => IntCC::SignedLessThanOrEqual,
+                        BinOp::Gt => IntCC::SignedGreaterThan,
+                        _ => IntCC::SignedGreaterThanOrEqual,
+                    };
+                    let b = self.builder.ins().icmp(cc, cmp, zero);
+                    return Ok(self.builder.ins().uextend(types::I64, b));
+                }
                 self.flush_temps(&temps);
                 if matches!(eff_sk, Some(ScalarKind::F16 | ScalarKind::BF16)) {
                     let (to_f64, from_f64) = if eff_sk == Some(ScalarKind::F16) {

@@ -159,7 +159,7 @@ impl<'a> WasmFnEmitter<'a> {
                     });
                     return Ok(WasmTy::I64);
                 }
-                if matches!(op, BinOp::Eq | BinOp::Ne) {
+                if matches!(op, BinOp::Eq | BinOp::Ne | BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge) {
                     let is_text = self
                         .infer_expr_taut_ty(left)
                         .is_some_and(|t| self.is_text_ty(&t))
@@ -169,10 +169,22 @@ impl<'a> WasmFnEmitter<'a> {
                     if is_text {
                         self.emit_as(left, WasmTy::I64)?;
                         self.emit_as(right, WasmTy::I64)?;
-                        self.emit_call(self.rt.str_eq);
-                        if *op == BinOp::Ne {
-                            self.code.push(0x50); // eqz
-                            self.code.push(0xAD); // extend_i32_u
+                        if matches!(op, BinOp::Eq | BinOp::Ne) {
+                            self.emit_call(self.rt.str_eq);
+                            if *op == BinOp::Ne {
+                                self.code.push(0x50); // eqz
+                                self.code.push(0xAD); // extend_i32_u
+                            }
+                        } else {
+                            self.emit_call(self.rt.str_cmp);
+                            self.code.extend_from_slice(&[0x42, 0x00]); // i64.const 0
+                            let cmp_op = match op {
+                                BinOp::Lt => 0x53, // i64.lt_s
+                                BinOp::Gt => 0x55, // i64.gt_s
+                                BinOp::Le => 0x57, // i64.le_s
+                                _ => 0x59,         // i64.ge_s
+                            };
+                            self.code.extend_from_slice(&[cmp_op, 0xAD]);
                         }
                         return Ok(WasmTy::I64);
                     }

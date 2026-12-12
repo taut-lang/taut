@@ -760,14 +760,19 @@ impl<'a> LlvmFnGen<'a> {
             return Ok(());
         }
         if let Some(elems) = taut_syntax::ast_helpers::expr_as_list_elems(value) {
-            let mut temps = Vec::new();
+            let tscope = self.temp_rc_scopes.len();
+            self.temp_rc_scopes.push(Vec::new());
             for (idx, el) in elems.iter().enumerate() {
-                let v = self.lower_expr_borrowed_expected(el, Some(elem_ty), &mut temps)?;
+                let mut etemps = Vec::new();
+                let v = self.lower_expr_borrowed_expected(el, Some(elem_ty), &mut etemps)?;
                 if self.terminated {
+                    self.temp_rc_scopes.pop();
                     return Ok(());
                 }
+                self.temp_rc_scopes[tscope].extend(etemps);
                 self.emit_mem_store_ptr(dst_ptr, (idx * stride) as i64, &v, elem_ty, false)?;
             }
+            let temps = self.temp_rc_scopes.pop().unwrap();
             self.flush_temps(&temps);
             return Ok(());
         }

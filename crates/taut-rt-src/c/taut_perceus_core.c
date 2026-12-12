@@ -2344,11 +2344,19 @@ static int64_t taut_rc_cow_clone_slow(TautObj* obj) {
         return (int64_t)(uintptr_t)fresh;
     }
     if (obj->tag == 21) {
-        int64_t words = obj->cap < 4 ? 4 : obj->cap;
-        taut_cow_record_abi(21, obj->len, words * 8);
+        int64_t stride = obj->fields[0] > 0 ? obj->fields[0] : 8;
+        int64_t data_bytes = obj->len > 0 ? obj->len * stride : 0;
+        int64_t cap_bytes = obj->cap > 0 ? obj->cap * 8 : 0;
+        int64_t copy_bytes = data_bytes < cap_bytes ? data_bytes : cap_bytes;
+        int64_t words = (data_bytes + 7) / 8;
+        if (words < obj->cap) words = obj->cap;
+        if (words < 4) words = 4;
+        taut_cow_record_abi(21, obj->len, copy_bytes);
         TautObj* fresh = taut_rc_alloc_raw(21, obj->len, words);
-        fresh->fields[0] = obj->fields[0];
-        TAUT_MEMCPY(fresh->fields + 3, obj->fields + 3, (size_t)words * sizeof(int64_t));
+        fresh->fields[0] = stride;
+        if (copy_bytes > 0) {
+            TAUT_MEMCPY(fresh->fields + 3, obj->fields + 3, (size_t)copy_bytes);
+        }
         taut_rc_dec((int64_t)(uintptr_t)obj);
         return (int64_t)(uintptr_t)fresh;
     }
@@ -2564,8 +2572,28 @@ int64_t taut_text_eq(int64_t a, int64_t b) {
     if (ha->len != hb->len) return 0;
     return TAUT_MEMCMP((const void*)ha->fields, (const void*)hb->fields, (size_t)ha->len) == 0 ? 1 : 0;
 }
+
+int64_t taut_text_cmp(int64_t a, int64_t b) {
+    if (a == b) return 0;
+    if (a == 0) return -1;
+    if (b == 0) return 1;
+    TautObj* ha = (TautObj*)(uintptr_t)a;
+    TautObj* hb = (TautObj*)(uintptr_t)b;
+    int64_t la = ha->len;
+    int64_t lb = hb->len;
+    int64_t min_len = la < lb ? la : lb;
+    if (min_len > 0) {
+        int cmp = TAUT_MEMCMP((const void*)ha->fields, (const void*)hb->fields, (size_t)min_len);
+        if (cmp < 0) return -1;
+        if (cmp > 0) return 1;
+    }
+    if (la < lb) return -1;
+    if (la > lb) return 1;
+    return 0;
+}
 #else
 extern int64_t taut_text_eq(int64_t a, int64_t b);
+extern int64_t taut_text_cmp(int64_t a, int64_t b);
 #endif
 
 #ifndef TAUT_RT_PURE_TAUT_CORE
@@ -2843,6 +2871,7 @@ int64_t taut_flat_list_push(int64_t ptr, int64_t elem_bytes, const void* val_ptr
     if (new_elems < old_len + 1) new_elems = old_len + 1;
     if (new_elems < 4) new_elems = 4;
     int64_t new_words = (new_elems * stride + 7) / 8;
+    if (new_words < 4) new_words = 4;
 #ifndef TAUT_NO_LIBC
     if (can_realloc && pad == 0) {
         TautObj* grown = (TautObj*)realloc(obj, sizeof(TautObj) + (size_t)new_words * sizeof(int64_t));
@@ -2937,6 +2966,7 @@ int64_t taut_flat_pod_list_push(int64_t ptr, int64_t elem_bytes, const void* val
     if (new_elems < old_len + 1) new_elems = old_len + 1;
     if (new_elems < 4) new_elems = 4;
     int64_t new_words = (new_elems * stride + 7) / 8;
+    if (new_words < 4) new_words = 4;
 #ifndef TAUT_NO_LIBC
     if (can_realloc) {
         TautObj* grown = (TautObj*)realloc(obj, sizeof(TautObj) + (size_t)(new_words + 3) * sizeof(int64_t));
@@ -3000,7 +3030,7 @@ int64_t taut_list_pop_shrink(int64_t ptr) {
     int64_t uniq = taut_rc_ensure_unique(ptr);
     TautObj* hdr = (TautObj*)(uintptr_t)uniq;
     if (hdr->len > 0) {
-        if (hdr->tag == 10 || hdr->tag == 17 || hdr->tag == 18 || hdr->tag == 19 || hdr->tag == 20 || hdr->tag == 21) {
+        if (hdr->tag == 10 || hdr->tag >= 17) {
             hdr->len -= 1;
             return uniq;
         }
@@ -3024,7 +3054,7 @@ int64_t taut_list_clear(int64_t ptr) {
 #else
     int is_uniq = (obj->rc == 1);
 #endif
-    int is_flat = (obj->tag == 10 || obj->tag == 17 || obj->tag == 18 || obj->tag == 19 || obj->tag == 20 || obj->tag == 21);
+    int is_flat = (obj->tag == 10 || obj->tag >= 17);
     if (!is_uniq) {
         TautObj* fresh = taut_rc_alloc_raw(obj->tag, 0, is_flat ? 4 : 1);
         fresh->rc_mask = obj->rc_mask;

@@ -18,6 +18,7 @@ pub(super) struct WasmRtIds {
     pub list_push: u32,
     pub round_bf16: u32,
     pub round_f16: u32,
+    pub str_cmp: u32,
 }
 
 const I32: u8 = 0x7F;
@@ -72,6 +73,7 @@ pub(super) fn build_runtime_helpers(
         list_push: base_idx + 4,
         round_bf16: base_idx + 5,
         round_f16: base_idx + 6,
+        str_cmp: base_idx + 7,
     };
     let sigs = vec![
         (vec![I32], Some(I64)),       // alloc
@@ -81,6 +83,7 @@ pub(super) fn build_runtime_helpers(
         (vec![I64, I64], Some(I64)),  // list_push
         (vec![F32], Some(F32)),       // round_bf16
         (vec![F32], Some(F32)),       // round_f16
+        (vec![I64, I64], Some(I64)),  // str_cmp
     ];
     let bodies = vec![
         build_alloc(),
@@ -90,6 +93,7 @@ pub(super) fn build_runtime_helpers(
         build_list_push(ids.alloc),
         build_round_bf16(),
         build_round_f16(),
+        build_str_cmp(),
     ];
     (ids, sigs, bodies)
 }
@@ -218,6 +222,100 @@ fn build_str_eq() -> Vec<u8> {
     c.extend_from_slice(&[0x0C, 0x00, 0x0B, 0x0B]);
     push_i64_const(&mut c, 1);
     wrap_fn_body(&[(4, I32)], &c)
+}
+
+/// `__taut_str_cmp(a: i64, b: i64) -> i64` (-1 if a < b, 0 if a == b, 1 if a > b, unsigned UTF-8 bytes)
+fn build_str_cmp() -> Vec<u8> {
+    // params: 0=a (i64), 1=b (i64)
+    // locals: 2=pa, 3=pb, 4=la, 5=lb, 6=minl, 7=i, 8=ba, 9=bb (all i32)
+    let mut c = Vec::new();
+    // if a == b return 0
+    push_lget(&mut c, 0);
+    push_lget(&mut c, 1);
+    c.push(0x51); // i64.eq
+    c.extend_from_slice(&[0x04, 0x40]);
+    push_i64_const(&mut c, 0);
+    c.push(0x0F);
+    c.push(0x0B);
+    // pa = i32.wrap(a), pb = i32.wrap(b)
+    push_lget(&mut c, 0);
+    c.push(0xA7);
+    push_lset(&mut c, 2);
+    push_lget(&mut c, 1);
+    c.push(0xA7);
+    push_lset(&mut c, 3);
+    // la = i32.wrap([pa].len), lb = i32.wrap([pb].len)
+    push_lget(&mut c, 2);
+    c.extend_from_slice(&[0x29, 0x00, 0x00]);
+    c.push(0xA7);
+    push_lset(&mut c, 4);
+    push_lget(&mut c, 3);
+    c.extend_from_slice(&[0x29, 0x00, 0x00]);
+    c.push(0xA7);
+    push_lset(&mut c, 5);
+    // minl = select(la, lb, la <u lb)
+    push_lget(&mut c, 4);
+    push_lget(&mut c, 5);
+    push_lget(&mut c, 4);
+    push_lget(&mut c, 5);
+    c.push(0x49); // i32.lt_u
+    c.push(0x1B); // select
+    push_lset(&mut c, 6);
+    push_i32_const(&mut c, 0);
+    push_lset(&mut c, 7);
+    // block { loop { if i >=u minl br 1; ... } }
+    c.extend_from_slice(&[0x02, 0x40, 0x03, 0x40]);
+    push_lget(&mut c, 7);
+    push_lget(&mut c, 6);
+    c.push(0x4F); // i32.ge_u
+    c.extend_from_slice(&[0x0D, 0x01]);
+    push_lget(&mut c, 2);
+    push_lget(&mut c, 7);
+    c.push(0x6A);
+    c.extend_from_slice(&[0x2D, 0x00, 0x08]); // load8_u offset=8
+    push_lset(&mut c, 8);
+    push_lget(&mut c, 3);
+    push_lget(&mut c, 7);
+    c.push(0x6A);
+    c.extend_from_slice(&[0x2D, 0x00, 0x08]);
+    push_lset(&mut c, 9);
+    push_lget(&mut c, 8);
+    push_lget(&mut c, 9);
+    c.push(0x47); // i32.ne
+    c.extend_from_slice(&[0x04, 0x40]);
+    push_lget(&mut c, 8);
+    push_lget(&mut c, 9);
+    c.push(0x49); // i32.lt_u
+    c.extend_from_slice(&[0x04, 0x40]);
+    push_i64_const(&mut c, -1);
+    c.push(0x0F);
+    c.push(0x0B);
+    push_i64_const(&mut c, 1);
+    c.push(0x0F);
+    c.push(0x0B);
+    push_lget(&mut c, 7);
+    push_i32_const(&mut c, 1);
+    c.push(0x6A);
+    push_lset(&mut c, 7);
+    c.extend_from_slice(&[0x0C, 0x00, 0x0B, 0x0B]);
+    // if la <u lb return -1
+    push_lget(&mut c, 4);
+    push_lget(&mut c, 5);
+    c.push(0x49);
+    c.extend_from_slice(&[0x04, 0x40]);
+    push_i64_const(&mut c, -1);
+    c.push(0x0F);
+    c.push(0x0B);
+    // if la >u lb return 1
+    push_lget(&mut c, 4);
+    push_lget(&mut c, 5);
+    c.push(0x4B);
+    c.extend_from_slice(&[0x04, 0x40]);
+    push_i64_const(&mut c, 1);
+    c.push(0x0F);
+    c.push(0x0B);
+    push_i64_const(&mut c, 0);
+    wrap_fn_body(&[(8, I32)], &c)
 }
 
 /// `__taut_str_concat(a: i64, b: i64) -> i64`

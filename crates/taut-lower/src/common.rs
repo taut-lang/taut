@@ -68,6 +68,198 @@ pub fn expr_safe_for_consuming_in_place(expr: &Expr, var: &str) -> bool {
     !expr_mentions_ident(expr, var) || expr_is_pure_read_only(expr)
 }
 
+/// Validates that zero-copy move-out (`taut_rc_take_slot`) for `taut-lower`'s 4-step nested
+/// `inout` / RMW temporary (`var __io_val_k = <place>`, `var __rmw_val_k = <place>`) is sound:
+/// 1. `value` itself contains no `unsafe` or control-flow exit (`return`/`break`/`continue`/`?`).
+/// 2. A guaranteed straight-line writeback (`Stmt::Assign { op: Set, value: Ident(name), .. }`)
+///    exists in `blk_stmts[stmt_idx + 1..]`, and neither the writeback nor any intermediate
+///    statement can exit early (preventing live caller slots from being left NULL on `?`/early exit).
+/// 3. Zero-Hole-Observation Invariant: no statement between the take and writeback observes
+///    `root_name`, except disjoint depth-1 `__io_val_*` field takes/writebacks on `root_name`
+///    (e.g. `mem.swap(p.left, p.right)`) or the writeback's own pure `__rmw_val_*` parent reload.
+pub fn inout_move_out_place_is_safe(
+    name: &str,
+    value: &Expr,
+    root_name: &str,
+    blk_stmts: &[Stmt],
+    stmt_idx: usize,
+) -> bool {
+    fn place_root(e: &Expr) -> Option<&str> {
+        match &e.kind {
+            ExprKind::Ident(s) => Some(s.as_str()),
+            ExprKind::Field { target, .. } | ExprKind::Index { target, .. } => place_root(target),
+            _ => None,
+        }
+    }
+    fn depth1_field_on<'a>(e: &'a Expr, root: &str) -> Option<&'a str> {
+        match &e.kind {
+            ExprKind::Field { target, field }
+                if matches!(&target.kind, ExprKind::Ident(r) if r == root) =>
+            {
+                Some(field.as_str())
+            }
+            _ => None,
+        }
+    }
+    fn is_pure_place_on(e: &Expr, root: &str) -> bool {
+        match &e.kind {
+            ExprKind::Ident(s) => s == root,
+            ExprKind::Field { target, .. } => is_pure_place_on(target, root),
+            ExprKind::Index { target, index } => {
+                is_pure_place_on(target, root)
+                    && !expr_mentions_ident(index, root)
+                    && expr_is_pure_read_only(index)
+            }
+            _ => false,
+        }
+    }
+
+    if expr_has_unsafe_or_control_exit(value) {
+        return false;
+    }
+    let rem = blk_stmts.get(stmt_idx + 1..).unwrap_or(&[]);
+    let Some(wb_rel) = rem.iter().position(|st| {
+        matches!(
+            st,
+            Stmt::Assign {
+                op: AssignOp::Set,
+                value: Expr { kind: ExprKind::Ident(v), .. },
+                ..
+            } if v == name
+        )
+    }) else {
+        return false;
+    };
+    let wb_stmt = &rem[wb_rel];
+    if stmt_has_unsafe_or_control_exit(wb_stmt) {
+        return false;
+    }
+
+    let my_d1_field = depth1_field_on(value, root_name);
+
+    if name.starts_with("__io_val_") {
+        let mut seen_fields: BTreeSet<&str> = BTreeSet::new();
+        let mut same_root_count = 0usize;
+        for st in blk_stmts {
+            if let Stmt::Let { name: n, value: v, .. } = st
+                && n.starts_with("__io_val_")
+                && place_root(v) == Some(root_name)
+            {
+                same_root_count += 1;
+                if same_root_count > 1 {
+                    let Some(f) = depth1_field_on(v, root_name) else {
+                        return false;
+                    };
+                    if !seen_fields.insert(f) {
+                        return false;
+                    }
+                } else if let Some(f) = depth1_field_on(v, root_name) {
+                    seen_fields.insert(f);
+                }
+            }
+        }
+        if same_root_count > 1 && my_d1_field.is_none() {
+            return false;
+        }
+    }
+
+    let mut wb_helper_locals: BTreeSet<&str> = BTreeSet::new();
+    if let Stmt::Assign { target, .. } = wb_stmt {
+        if let Some(wb_root) = place_root(target)
+            && wb_root != root_name
+            && wb_root.starts_with("__rmw_val_")
+        {
+            let mut cur_helper = wb_root;
+            loop {
+                if !wb_helper_locals.insert(cur_helper) {
+                    return false;
+                }
+                let Some(def_pos) = rem[..wb_rel].iter().position(|st| {
+                    matches!(st, Stmt::Let { name: ln, .. } if ln == cur_helper)
+                }) else {
+                    return false;
+                };
+                if stmt_has_unsafe_or_control_exit(&rem[def_pos]) {
+                    return false;
+                }
+                let after_wb = &rem[wb_rel + 1..];
+                let Some(h_wb_rel) = after_wb.iter().position(|st| {
+                    matches!(
+                        st,
+                        Stmt::Assign {
+                            op: AssignOp::Set,
+                            value: Expr { kind: ExprKind::Ident(v), .. },
+                            ..
+                        } if v == cur_helper
+                    )
+                }) else {
+                    return false;
+                };
+                if after_wb[..=h_wb_rel]
+                    .iter()
+                    .any(stmt_has_unsafe_or_control_exit)
+                {
+                    return false;
+                }
+                let Stmt::Assign { target: h_target, .. } = &after_wb[h_wb_rel] else {
+                    unreachable!()
+                };
+                match place_root(h_target) {
+                    Some(r) if r == root_name => break,
+                    Some(next_h) if next_h.starts_with("__rmw_val_") => {
+                        cur_helper = next_h;
+                    }
+                    _ => return false,
+                }
+            }
+        } else if place_root(target) != Some(root_name) {
+            return false;
+        }
+    }
+
+    for st in &rem[..wb_rel] {
+        if stmt_has_unsafe_or_control_exit(st) {
+            return false;
+        }
+        if !stmt_mentions_ident(st, root_name) {
+            continue;
+        }
+        if let Stmt::Let { name: ln, value: lv, .. } = st
+            && wb_helper_locals.contains(ln.as_str())
+            && (is_pure_place_on(lv, root_name)
+                || place_root(lv).is_some_and(|r| wb_helper_locals.contains(r)))
+        {
+            continue;
+        }
+        if let Some(my_f) = my_d1_field
+            && name.starts_with("__io_val_")
+        {
+            match st {
+                Stmt::Let { name: ln, value: lv, .. }
+                    if ln.starts_with("__io_val_")
+                        && depth1_field_on(lv, root_name).is_some_and(|of| of != my_f) =>
+                {
+                    continue;
+                }
+                Stmt::Assign {
+                    target: at,
+                    op: AssignOp::Set,
+                    value: Expr { kind: ExprKind::Ident(av), .. },
+                    ..
+                } if av.starts_with("__io_val_")
+                    && depth1_field_on(at, root_name).is_some_and(|of| of != my_f) =>
+                {
+                    continue;
+                }
+                _ => {}
+            }
+        }
+        return false;
+    }
+
+    true
+}
+
 fn block_has_unsafe_or_control_exit(blk: &Block) -> bool {
     blk.stmts.iter().any(stmt_has_unsafe_or_control_exit)
         || blk
@@ -1001,5 +1193,157 @@ pub fn parse_syscall_ret_ty(spec: &str) -> TypeExpr {
         }
     }
     named_ty(spec)
+}
+
+#[cfg(test)]
+mod inout_move_out_safety_tests {
+    use super::*;
+
+    fn mk_expr(kind: ExprKind) -> Expr {
+        Expr {
+            kind,
+            span: Span::default(),
+            id: NodeId::DUMMY,
+        }
+    }
+
+    fn ident(name: &str) -> Expr {
+        mk_expr(ExprKind::Ident(name.to_string()))
+    }
+
+    fn field(target: Expr, name: &str) -> Expr {
+        mk_expr(ExprKind::Field {
+            target: Box::new(target),
+            field: name.to_string(),
+        })
+    }
+
+    fn var_stmt(name: &str, value: Expr) -> Stmt {
+        Stmt::Let {
+            name: name.to_string(),
+            is_mut: true,
+            ty: None,
+            value,
+            span: Span::default(),
+        }
+    }
+
+    fn assign_stmt(target: Expr, value: Expr) -> Stmt {
+        Stmt::Assign {
+            target,
+            op: AssignOp::Set,
+            value,
+            span: Span::default(),
+            id: NodeId::DUMMY,
+        }
+    }
+
+    #[test]
+    fn rejects_try_between_move_out_and_writeback() {
+        let take = field(ident("o"), "sub");
+        let stmts = vec![
+            var_stmt("__rmw_val_0", take.clone()),
+            assign_stmt(
+                field(ident("__rmw_val_0"), "x"),
+                mk_expr(ExprKind::Try(Box::new(ident("res")))),
+            ),
+            assign_stmt(field(ident("o"), "sub"), ident("__rmw_val_0")),
+        ];
+        assert!(!inout_move_out_place_is_safe(
+            "__rmw_val_0",
+            &take,
+            "o",
+            &stmts,
+            0
+        ));
+    }
+
+    #[test]
+    fn rejects_root_observation_before_writeback() {
+        let take = field(ident("o"), "sub");
+        let stmts = vec![
+            var_stmt("__rmw_val_0", take.clone()),
+            assign_stmt(
+                field(ident("__rmw_val_0"), "x"),
+                mk_expr(ExprKind::Call {
+                    callee: Box::new(ident("read_outer")),
+                    args: vec![CallArg {
+                        name: None,
+                        value: ident("o"),
+                    }],
+                }),
+            ),
+            assign_stmt(field(ident("o"), "sub"), ident("__rmw_val_0")),
+        ];
+        assert!(!inout_move_out_place_is_safe(
+            "__rmw_val_0",
+            &take,
+            "o",
+            &stmts,
+            0
+        ));
+    }
+
+    #[test]
+    fn allows_clean_writeback_and_disjoint_field_swap() {
+        let take_left = field(ident("p"), "left");
+        let take_right = field(ident("p"), "right");
+        let stmts = vec![
+            var_stmt("__io_val_0", take_left.clone()),
+            var_stmt("__io_val_1", take_right.clone()),
+            Stmt::Expr {
+                expr: mk_expr(ExprKind::Call {
+                    callee: Box::new(ident("swap_pair")),
+                    args: vec![
+                        CallArg {
+                            name: None,
+                            value: ident("__io_val_0"),
+                        },
+                        CallArg {
+                            name: None,
+                            value: ident("__io_val_1"),
+                        },
+                    ],
+                }),
+                is_discard: false,
+                span: Span::default(),
+            },
+            assign_stmt(field(ident("p"), "left"), ident("__io_val_0")),
+            assign_stmt(field(ident("p"), "right"), ident("__io_val_1")),
+        ];
+        assert!(inout_move_out_place_is_safe(
+            "__io_val_0",
+            &take_left,
+            "p",
+            &stmts,
+            0
+        ));
+        assert!(inout_move_out_place_is_safe(
+            "__io_val_1",
+            &take_right,
+            "p",
+            &stmts,
+            1
+        ));
+    }
+
+    #[test]
+    fn rejects_overlapping_same_field_inout_takes() {
+        let take_a = field(ident("p"), "left");
+        let take_b = field(ident("p"), "left");
+        let stmts = vec![
+            var_stmt("__io_val_0", take_a.clone()),
+            var_stmt("__io_val_1", take_b.clone()),
+            assign_stmt(field(ident("p"), "left"), ident("__io_val_0")),
+            assign_stmt(field(ident("p"), "left"), ident("__io_val_1")),
+        ];
+        assert!(!inout_move_out_place_is_safe(
+            "__io_val_0",
+            &take_a,
+            "p",
+            &stmts,
+            0
+        ));
+    }
 }
 

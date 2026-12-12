@@ -186,7 +186,8 @@ pub fn rt_flat_list_push(ptr Int, elem_bytes Int, val_ptr Int) Int {
         var new_elems = if old_len >= cap_elems { cap_elems * 2 } else { old_len + 4 }
         if new_elems < old_len + 1 { new_elems = old_len + 1 }
         if new_elems < 4 { new_elems = 4 }
-        let new_words = (new_elems * stride + 7) / 8
+        var new_words = (new_elems * stride + 7) / 8
+        if new_words < 4 { new_words = 4 }
         if is_uniq && pad == 0 && rt_rc_can_realloc_abi(ptr) != 0 {
             let grown = realloc(ptr as MutPtr[UInt8], (HDR_SIZE + new_words * 8) as USize) as Int
             if grown == 0 { rt_abort_abi() }
@@ -280,7 +281,8 @@ pub fn rt_flat_pod_list_push(ptr Int, elem_bytes Int, val_ptr Int) Int {
         var new_elems = if old_len >= cap_elems { cap_elems * 2 } else { old_len + 4 }
         if new_elems < old_len + 1 { new_elems = old_len + 1 }
         if new_elems < 4 { new_elems = 4 }
-        let new_words = (new_elems * stride + 7) / 8
+        var new_words = (new_elems * stride + 7) / 8
+        if new_words < 4 { new_words = 4 }
         if is_uniq && rt_rc_can_realloc_abi(ptr) != 0 {
             let grown = realloc(ptr as MutPtr[UInt8], (HDR_SIZE + (new_words + 3) * 8) as USize) as Int
             if grown == 0 { rt_abort_abi() }
@@ -321,7 +323,7 @@ pub fn rt_list_pop_shrink(ptr Int) Int {
         let cur_len = ptr_read((uniq + OFF_LEN) as Ptr[Int])
         if cur_len > 0 {
             let tag = ptr_read((uniq + OFF_TAG) as Ptr[Int])
-            if rt_is_flat_tag(tag) {
+            if tag == TAG_BYTES || tag >= 17 {
                 ptr_write((uniq + OFF_LEN) as MutPtr[Int], cur_len - 1)
                 return uniq
             }
@@ -346,7 +348,7 @@ pub fn rt_list_clear(ptr Int) Int {
     unsafe {
         let tag = ptr_read((ptr + OFF_TAG) as Ptr[Int])
         let mask = ptr_read((ptr + OFF_MASK) as Ptr[Int])
-        let is_flat = rt_is_flat_tag(tag)
+        let is_flat = tag == TAG_BYTES || tag >= 17
         if taut_rc_is_unique_abi(ptr) == 0 {
             let cap = if is_flat { 4 } else { 1 }
             let fresh = taut_rc_alloc_raw_abi(tag, 0, cap)

@@ -1138,6 +1138,8 @@ pub(crate) fn is_readonly_rt_sym(sym: &str) -> bool {
             | "taut_text_parse_int"
             | "taut_text_parse_float"
             | "kova_taut_ptr_eq"
+            | "kova_taut_text_cmp"
+            | "kova_taut_ptr_cmp"
             | "kova_taut_f32_to_bits"
             | "kova_taut_f64_to_bits"
             | "kova_taut_f32_from_bits"
