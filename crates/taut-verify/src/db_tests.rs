@@ -909,7 +909,42 @@ pub fn consumer_b(n Int) Int
             .expect("load workspace")
         };
 
-        // Baseline check warms the per-function verification cache.
+        // Baseline check warms the per-function verification cache (even when CI sets
+        // `TAUT_NO_CACHE=1` / `TAUT_NO_DISK_CACHE=1`).
+        struct CacheEnvGuard {
+            no_cache: Option<std::ffi::OsString>,
+            no_disk: Option<std::ffi::OsString>,
+            cache_dir: Option<std::ffi::OsString>,
+        }
+        impl Drop for CacheEnvGuard {
+            fn drop(&mut self) {
+                unsafe {
+                    match &self.no_cache {
+                        Some(v) => std::env::set_var("TAUT_NO_CACHE", v),
+                        None => std::env::remove_var("TAUT_NO_CACHE"),
+                    }
+                    match &self.no_disk {
+                        Some(v) => std::env::set_var("TAUT_NO_DISK_CACHE", v),
+                        None => std::env::remove_var("TAUT_NO_DISK_CACHE"),
+                    }
+                    match &self.cache_dir {
+                        Some(v) => std::env::set_var("TAUT_CACHE_DIR", v),
+                        None => std::env::remove_var("TAUT_CACHE_DIR"),
+                    }
+                }
+            }
+        }
+        let _cache_guard = CacheEnvGuard {
+            no_cache: std::env::var_os("TAUT_NO_CACHE"),
+            no_disk: std::env::var_os("TAUT_NO_DISK_CACHE"),
+            cache_dir: std::env::var_os("TAUT_CACHE_DIR"),
+        };
+        unsafe {
+            std::env::remove_var("TAUT_NO_CACHE");
+            std::env::remove_var("TAUT_NO_DISK_CACHE");
+            std::env::set_var("TAUT_CACHE_DIR", ws.join(".taut_cache"));
+        }
+
         let p1 = load();
         let r1 = check_program(&p1);
         assert!(r1.ok, "v1 must verify cleanly: {:?}", r1.diagnostics);

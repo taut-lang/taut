@@ -335,6 +335,40 @@ mod tests {
 
     #[test]
     fn pre_mir_fastbin_key_isolates_source_edits_opt_and_bypass_flags() {
+        struct CacheEnvGuard {
+            no_cache: Option<std::ffi::OsString>,
+            no_disk: Option<std::ffi::OsString>,
+            save_temps: Option<std::ffi::OsString>,
+        }
+        impl Drop for CacheEnvGuard {
+            fn drop(&mut self) {
+                unsafe {
+                    match &self.no_cache {
+                        Some(v) => env::set_var("TAUT_NO_CACHE", v),
+                        None => env::remove_var("TAUT_NO_CACHE"),
+                    }
+                    match &self.no_disk {
+                        Some(v) => env::set_var("TAUT_NO_DISK_CACHE", v),
+                        None => env::remove_var("TAUT_NO_DISK_CACHE"),
+                    }
+                    match &self.save_temps {
+                        Some(v) => env::set_var("TAUT_SAVE_TEMPS", v),
+                        None => env::remove_var("TAUT_SAVE_TEMPS"),
+                    }
+                }
+            }
+        }
+        let _guard = CacheEnvGuard {
+            no_cache: env::var_os("TAUT_NO_CACHE"),
+            no_disk: env::var_os("TAUT_NO_DISK_CACHE"),
+            save_temps: env::var_os("TAUT_SAVE_TEMPS"),
+        };
+        unsafe {
+            env::remove_var("TAUT_NO_CACHE");
+            env::remove_var("TAUT_NO_DISK_CACHE");
+            env::remove_var("TAUT_SAVE_TEMPS");
+        }
+
         let dir = env::temp_dir().join(format!("taut_kova_fastbin_unit_{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         let _ = fs::create_dir_all(&dir);
