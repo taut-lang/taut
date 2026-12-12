@@ -1311,11 +1311,11 @@ impl<'a, 'b> FnLower<'a, 'b> {
             ExprKind::Block(blk) | ExprKind::Unsafe(blk) => self.lower_block(blk, BlockMode::Discarded, None),
             _ => {
                 let mut temps = Vec::new();
-                let _ = self.lower_expr_borrowed(expr, &mut temps)?;
+                let v = self.lower_expr_borrowed(expr, &mut temps)?;
                 if !self.terminated {
                     self.flush_temps(&temps);
                 }
-                Ok(self.builder.ins().iconst(types::I64, 0))
+                Ok(v)
             }
         }
     }
