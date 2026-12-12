@@ -204,16 +204,18 @@ impl CheckerCtx {
                         return;
                     }
 
-                    if let Some(clean_name) = unshadow_semantic_name(name) {
-                        self.push_semantic_binding_def(blk_span, clean_name.clone(), *span);
-                        if let Some(disp) = semantic_display_type(&effective_ty) {
+                    if self.collect_semantic {
+                        if let Some(clean_name) = unshadow_semantic_name(name) {
+                            self.push_semantic_binding_def(blk_span, clean_name.clone(), *span);
+                            if let Some(disp) = semantic_display_type(&effective_ty) {
+                                self.semantic_local_types
+                                    .insert(SemanticIndex::span_key(span.file_id, span.start), disp.clone());
+                                block_scope_vars.insert(clean_name, disp);
+                            }
+                        } else if let Some(disp) = semantic_display_type(&effective_ty) {
                             self.semantic_local_types
-                                .insert(SemanticIndex::span_key(span.file_id, span.start), disp.clone());
-                            block_scope_vars.insert(clean_name, disp);
+                                .insert(SemanticIndex::span_key(span.file_id, span.start), disp);
                         }
-                    } else if let Some(disp) = semantic_display_type(&effective_ty) {
-                        self.semantic_local_types
-                            .insert(SemanticIndex::span_key(span.file_id, span.start), disp);
                     }
 
                     self.check_unsealed_record_escape(

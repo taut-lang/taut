@@ -499,17 +499,23 @@ fn assemble_kir_unit(
     }
 }
 
-/// Partition monolithic KIR text into per-package `KirUnit`s (plus a shared `@__kova_drop_*` unit
-/// when drop helpers are present).
+/// Stream monolithic KIR text into per-package `KirUnit`s ONE unit at a time (plus a shared
+/// `@__kova_drop_*` unit when drop helpers are present), never holding all split units in memory
+/// simultaneously.
 ///
-/// Returns `None` if fewer than 2 distinct user packages exist (caller stays on single-unit path).
-pub fn split_kir_by_package(
+/// Returns `Ok(None)` if fewer than 2 distinct user packages exist (caller stays on single-unit path),
+/// or `Ok(Some(total_units))` after invoking `on_unit(idx, total_units, unit)` for every unit.
+pub fn for_each_split_kir_unit<F>(
     kir_text: &str,
     module_name: &str,
     kir_fn_to_pkg: &BTreeMap<String, u32>,
     pkg_buckets: &BTreeMap<u32, String>,
     inline_leaf_max_insts: usize,
-) -> Option<Vec<KirUnit>> {
+    mut on_unit: F,
+) -> Result<Option<usize>, String>
+where
+    F: FnMut(usize, usize, KirUnit) -> Result<(), String>,
+{
     let (data_decls, extern_decls, fns) = parse_monolithic_kir(kir_text);
     let mut fn_by_name: HashMap<String, usize> = HashMap::with_capacity(fns.len());
     let mut drop_indices: Vec<usize> = Vec::new();
@@ -583,7 +589,7 @@ pub fn split_kir_by_package(
     }
 
     if pkg_groups.len() < 2 {
-        return None;
+        return Ok(None);
     }
 
     // Sort function lists deterministically inside every package for 100% cache hash stability.
@@ -592,9 +598,10 @@ pub fn split_kir_by_package(
     }
     drop_indices.sort_by(|&a, &b| fns[a].name.cmp(&fns[b].name));
 
+    let total_units = pkg_groups.len() + usize::from(!drop_indices.is_empty());
     // Guard against two package IDs mapping to the same bucket string by disambiguating if needed.
     let mut used_tags: BTreeSet<String> = BTreeSet::new();
-    let mut units: Vec<KirUnit> = Vec::with_capacity(pkg_groups.len() + 1);
+    let mut unit_idx = 0usize;
 
     for (pkg_id, primary_indices) in &pkg_groups {
         let base_bucket = pkg_buckets
@@ -662,7 +669,7 @@ pub fn split_kir_by_package(
             cloned_leaves = cloned_map.into_iter().collect();
         }
 
-        units.push(assemble_kir_unit(
+        let unit = assemble_kir_unit(
             module_name,
             bucket,
             unit_tag,
@@ -672,13 +679,15 @@ pub fn split_kir_by_package(
             &fn_by_name,
             &data_decls,
             &extern_decls,
-        ));
+        );
+        on_unit(unit_idx, total_units, unit)?;
+        unit_idx += 1;
     }
 
     if !drop_indices.is_empty() {
         let drop_bucket = format!("{}_drop_helpers", module_name);
         let drop_tag = short_unit_tag(&drop_bucket);
-        units.push(assemble_kir_unit(
+        let unit = assemble_kir_unit(
             module_name,
             drop_bucket,
             drop_tag,
@@ -688,10 +697,40 @@ pub fn split_kir_by_package(
             &fn_by_name,
             &data_decls,
             &extern_decls,
-        ));
+        );
+        on_unit(unit_idx, total_units, unit)?;
     }
 
-    Some(units)
+    Ok(Some(total_units))
+}
+
+/// Partition monolithic KIR text into a `Vec<KirUnit>` (convenience wrapper over streaming
+/// `for_each_split_kir_unit`).
+pub fn split_kir_by_package(
+    kir_text: &str,
+    module_name: &str,
+    kir_fn_to_pkg: &BTreeMap<String, u32>,
+    pkg_buckets: &BTreeMap<u32, String>,
+    inline_leaf_max_insts: usize,
+) -> Option<Vec<KirUnit>> {
+    let mut units = Vec::new();
+    match for_each_split_kir_unit(
+        kir_text,
+        module_name,
+        kir_fn_to_pkg,
+        pkg_buckets,
+        inline_leaf_max_insts,
+        |_, total, u| {
+            if units.capacity() < total {
+                units.reserve(total - units.len());
+            }
+            units.push(u);
+            Ok(())
+        },
+    ) {
+        Ok(Some(_)) => Some(units),
+        _ => None,
+    }
 }
 
 #[cfg(test)]

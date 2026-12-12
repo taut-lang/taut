@@ -2,11 +2,12 @@
 //! Split from `db.rs` (`H15`).
 
 use super::db::*;
-use crate::checker::{CheckReport, ItemCheckDelta, check_program};
+use crate::checker::{CheckReport, ItemCheckDelta, check_program_for_cli};
 use crate::modelcheck::{ModelCheckSuiteReport, check_program_protocols};
 use serde::Serialize;
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
+use std::io::{BufReader, BufWriter, Write};
 use std::sync::atomic::Ordering;
 use taut_syntax::{Item, Program};
 
@@ -168,29 +169,39 @@ pub(super) fn reanchor_delta_for_item(
     Some(out)
 }
 
-pub(crate) fn load_fn_delta_cached_for_item(
+pub(crate) fn load_fn_delta_cached_for_item_with_opts(
     key: &str,
     item: &Item,
     prog: &Program,
+    retain_mem_cache: bool,
 ) -> Option<ItemCheckDelta> {
-    let raw = load_fn_delta_cached(key)?;
+    let raw = load_fn_delta_cached_with_opts(key, retain_mem_cache)?;
     reanchor_delta_for_item(&raw, item, prog)
 }
 
-pub(crate) fn store_fn_delta_cached_for_item(
+pub(crate) fn store_fn_delta_cached_for_item_with_opts(
     key: &str,
     item: &Item,
     prog: &Program,
     delta: &ItemCheckDelta,
+    retain_mem_cache: bool,
 ) {
     if fn_mem_cache_disabled() || !delta.diagnostics.is_empty() {
         return;
     }
     let rel = relativize_delta_for_item(delta, item, prog);
-    store_fn_delta_cached(key, &rel);
+    store_fn_delta_cached_with_opts(key, &rel, retain_mem_cache);
 }
 
+#[cfg(test)]
 pub(crate) fn load_fn_delta_cached(key: &str) -> Option<ItemCheckDelta> {
+    load_fn_delta_cached_with_opts(key, true)
+}
+
+pub(crate) fn load_fn_delta_cached_with_opts(
+    key: &str,
+    retain_mem_cache: bool,
+) -> Option<ItemCheckDelta> {
     if fn_mem_cache_disabled() {
         return None;
     }
@@ -206,14 +217,16 @@ pub(crate) fn load_fn_delta_cached(key: &str) -> Option<ItemCheckDelta> {
         let entry_path = dir
             .join(format!("fn_{}", FN_VERIFY_CACHE_VERSION))
             .join(format!("{}.json", key));
-        if let Ok(txt) = std::fs::read_to_string(&entry_path) {
-            if let Ok(delta) = serde_json::from_str::<ItemCheckDelta>(&txt) {
+        if let Ok(file) = std::fs::File::open(&entry_path) {
+            if let Ok(delta) = serde_json::from_reader::<_, ItemCheckDelta>(BufReader::new(file)) {
                 taut_syntax::cache::touch_if_stale(&entry_path);
-                if let Ok(mut guard) = fn_mem_cache().lock() {
-                    if guard.len() >= MAX_FN_MEM_CACHE_ENTRIES {
-                        guard.clear();
+                if retain_mem_cache {
+                    if let Ok(mut guard) = fn_mem_cache().lock() {
+                        if guard.len() >= MAX_FN_MEM_CACHE_ENTRIES {
+                            guard.clear();
+                        }
+                        guard.insert(key.to_string(), delta.clone());
                     }
-                    guard.insert(key.to_string(), delta.clone());
                 }
                 FN_CACHE_HITS.fetch_add(1, Ordering::Relaxed);
                 return Some(delta);
@@ -224,39 +237,53 @@ pub(crate) fn load_fn_delta_cached(key: &str) -> Option<ItemCheckDelta> {
     None
 }
 
-pub(crate) fn store_fn_delta_cached(key: &str, delta: &ItemCheckDelta) {
+pub(crate) fn store_fn_delta_cached_with_opts(
+    key: &str,
+    delta: &ItemCheckDelta,
+    retain_mem_cache: bool,
+) {
     if fn_mem_cache_disabled() || !delta.diagnostics.is_empty() {
         return;
     }
-    if let Ok(mut guard) = fn_mem_cache().lock() {
-        if guard.len() >= MAX_FN_MEM_CACHE_ENTRIES {
-            guard.clear();
+    if retain_mem_cache {
+        if let Ok(mut guard) = fn_mem_cache().lock() {
+            if guard.len() >= MAX_FN_MEM_CACHE_ENTRIES {
+                guard.clear();
+            }
+            guard.insert(key.to_string(), delta.clone());
         }
-        guard.insert(key.to_string(), delta.clone());
     }
     #[cfg(not(target_arch = "wasm32"))]
     if !fn_disk_cache_disabled() {
         let cache_dir = fn_cache_dir();
         let dir_name = format!("fn_{}", FN_VERIFY_CACHE_VERSION);
         let shard_dir = cache_dir.join(&dir_name);
-        if let Ok(json) = serde_json::to_string(delta) {
-            let target = shard_dir.join(format!("{}.json", key));
-            let write_id = FN_DISK_WRITES.fetch_add(1, Ordering::Relaxed);
-            let tmp = shard_dir.join(format!(
-                "{}.{}.{}.tmp",
-                key,
-                std::process::id(),
-                write_id
-            ));
-            let wrote = std::fs::write(&tmp, &json).is_ok()
-                || (std::fs::create_dir_all(&shard_dir).is_ok()
-                    && std::fs::write(&tmp, &json).is_ok());
-            if wrote {
+        let target = shard_dir.join(format!("{}.json", key));
+        let write_id = FN_DISK_WRITES.fetch_add(1, Ordering::Relaxed);
+        let tmp = shard_dir.join(format!(
+            "{}.{}.{}.tmp",
+            key,
+            std::process::id(),
+            write_id
+        ));
+        let open_tmp = || {
+            std::fs::File::create(&tmp).or_else(|_| {
+                std::fs::create_dir_all(&shard_dir)?;
+                std::fs::File::create(&tmp)
+            })
+        };
+        if let Ok(f) = open_tmp() {
+            let mut bw = BufWriter::new(f);
+            let ok = serde_json::to_writer(&mut bw, delta).is_ok() && bw.flush().is_ok();
+            drop(bw);
+            if ok {
                 let _ = std::fs::rename(&tmp, &target);
                 if write_id == 0 || (write_id + 1) % 512 == 0 {
                     prune_stale_cache_versions(&cache_dir, "fn_v", &dir_name);
                     trim_shard_dir(&shard_dir, MAX_FN_SHARDED_CACHE_ENTRIES);
                 }
+            } else {
+                let _ = std::fs::remove_file(&tmp);
             }
         }
     }
@@ -316,13 +343,18 @@ fn write_sharded_json<T: Serialize>(
     if std::fs::create_dir_all(&shard_dir).is_err() {
         return;
     }
-    if let Ok(json) = serde_json::to_string(value) {
-        let target = shard_dir.join(format!("{}.json", hash));
-        let tmp = shard_dir.join(format!("{}.{}.tmp", hash, std::process::id()));
-        if std::fs::write(&tmp, json).is_ok() {
+    let target = shard_dir.join(format!("{}.json", hash));
+    let tmp = shard_dir.join(format!("{}.{}.tmp", hash, std::process::id()));
+    if let Ok(file) = std::fs::File::create(&tmp) {
+        let mut bw = BufWriter::new(file);
+        let ok = serde_json::to_writer(&mut bw, value).is_ok() && bw.flush().is_ok();
+        drop(bw);
+        if ok {
             let _ = std::fs::rename(&tmp, &target);
             prune_stale_cache_versions(cache_dir, prefix, dir_name);
             trim_shard_dir(&shard_dir, MAX_SHARDED_CACHE_ENTRIES);
+        } else {
+            let _ = std::fs::remove_file(&tmp);
         }
     }
 }
@@ -340,14 +372,14 @@ pub fn check_program_cached_on_disk(
     let entry_key = format!("{}__{}", program_bucket_prefix(prog), &hash[..32]);
     let dir_name = format!("verify_{}", VERIFY_CACHE_VERSION);
     let entry_path = cache_dir.join(&dir_name).join(format!("{}.json", entry_key));
-    if let Ok(txt) = std::fs::read_to_string(&entry_path) {
-        if let Ok(cached) = serde_json::from_str::<CheckReport>(&txt) {
+    if let Ok(file) = std::fs::File::open(&entry_path) {
+        if let Ok(cached) = serde_json::from_reader::<_, CheckReport>(BufReader::new(file)) {
             taut_syntax::cache::touch_if_stale(&entry_path);
             return (cached, true);
         }
     }
 
-    let report = check_program(prog);
+    let report = check_program_for_cli(prog, false);
     if report.ok {
         write_sharded_json(cache_dir, "verify_v", &dir_name, &entry_key, &report);
     }
@@ -367,8 +399,10 @@ pub fn check_program_protocols_cached_on_disk(
     let entry_key = format!("{}__{}", program_bucket_prefix(prog), &hash[..32]);
     let dir_name = format!("mc_{}", MODELCHECK_CACHE_VERSION);
     let entry_path = cache_dir.join(&dir_name).join(format!("{}.json", entry_key));
-    if let Ok(txt) = std::fs::read_to_string(&entry_path) {
-        if let Ok(cached) = serde_json::from_str::<ModelCheckSuiteReport>(&txt) {
+    if let Ok(file) = std::fs::File::open(&entry_path) {
+        if let Ok(cached) =
+            serde_json::from_reader::<_, ModelCheckSuiteReport>(BufReader::new(file))
+        {
             taut_syntax::cache::touch_if_stale(&entry_path);
             return (cached, true);
         }

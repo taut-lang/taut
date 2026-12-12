@@ -80,13 +80,13 @@ pub fn expand_comptime_and_macros(program: &mut Program) -> Result<(), String> {
     let mut next_prov_id: u32 = 1_000_000;
     // Pass 1: expand top-level `comptime { ... }` and top-level `name!(...)` (up to 4 rounds for generated items)
     for _round in 0..4 {
-        let ctx = ComptimeContext::from_program(program);
         let has_top_ct = program.items.iter().any(|i| {
             matches!(i, Item::ComptimeBlock(_) | Item::MacroCall { .. })
         });
         if !has_top_ct {
             break;
         }
+        let ctx = ComptimeContext::from_program(program);
         let old_items = std::mem::take(&mut program.items);
         let mut new_items = Vec::with_capacity(old_items.len());
         for item in old_items {
@@ -125,7 +125,10 @@ pub fn expand_comptime_and_macros(program: &mut Program) -> Result<(), String> {
 
     // Pass 1b: expand user-defined `@derive_impl(TraitName)` generators on records and enums (ADR-0005).
     // Manual `impl Trait for T` always takes precedence; `@derive_impl(Trait)` takes precedence over built-in `derive.rs`.
-    {
+    let has_derive_impl = program.items.iter().any(|i| {
+        matches!(i, Item::Fn(f) if f.attrs.iter().any(|a| a.name == "derive_impl"))
+    });
+    if has_derive_impl {
         let ctx = ComptimeContext::from_program(program);
         if !ctx.derive_impls.is_empty() {
             let mut existing_explicit_impls: BTreeSet<(String, String)> = BTreeSet::new();
@@ -240,18 +243,56 @@ pub fn expand_comptime_and_macros(program: &mut Program) -> Result<(), String> {
     // `comptime if` inside function bodies (so `comptime if type_name[T]() == "Float16"` folds!).
     expand_gpu_specializations(program)?;
 
-    // Pass 2: expand expressions/statements/predicates inside all items
-    let ctx = ComptimeContext::from_program(program);
-    for item in &mut program.items {
-        expand_item(&ctx, item)?;
-    }
-    if let Ok(mut guard) = ctx.expansion_prov.lock() {
-        prov_out.extend(std::mem::take(&mut guard.1));
-    }
+    // Pass 2: expand expressions/statements/predicates inside all items.
+    // Scope `ctx` so the cloned AST tables are dropped BEFORE Pass 3 and record/const-pattern passes,
+    // and pre-evaluate constant values for `resolve_const_patterns` using the same context (zero
+    // duplicate `ComptimeContext::from_program` clone).
+    let const_vals: BTreeMap<String, ResolvedConstPat> = {
+        let mut ctx = ComptimeContext::from_program(program);
+        for item in &mut program.items {
+            expand_item(&ctx, item)?;
+        }
+        if let Ok(mut guard) = ctx.expansion_prov.lock() {
+            prov_out.extend(std::mem::take(&mut guard.1));
+        }
+        // Refresh `ctx.consts` with post-Pass-2 expanded constant expressions before evaluating patterns.
+        ctx.consts.clear();
+        for item in &program.items {
+            if let Item::Const(c) = item
+                && !c.is_mutable_static()
+            {
+                ctx.consts.insert(c.name.clone(), c.value.clone());
+            }
+        }
+        let mut evaluated = BTreeMap::new();
+        if !ctx.consts.is_empty() || program_has_const_range(program) {
+            for (cname, cexpr) in &ctx.consts {
+                let mut eval = Evaluator::new(&ctx);
+                if let Ok(val) = eval.eval_expr(cexpr) {
+                    match val {
+                        CtVal::Int(n) => {
+                            evaluated.insert(cname.clone(), ResolvedConstPat::Int(n));
+                        }
+                        CtVal::Bool(b) => {
+                            evaluated.insert(cname.clone(), ResolvedConstPat::Bool(b));
+                        }
+                        CtVal::Text(s) => {
+                            evaluated.insert(cname.clone(), ResolvedConstPat::Str(s));
+                        }
+                        _ => {}
+                    }
+                }
+            }
+        }
+        evaluated
+    };
 
     // Pass 3: run user/stdlib `@comptime.check` static verifier hooks and collect
     // structured diagnostics (`compile_error_at`) + named artifacts (`comptime_emit_artifact`).
-    {
+    let has_comptime_checks = program.items.iter().any(|i| {
+        matches!(i, Item::Fn(f) if f.attrs.iter().any(|a| a.name == "comptime.check"))
+    });
+    if has_comptime_checks {
         let check_ctx = ComptimeContext::from_program(program);
         if !check_ctx.comptime_checks.is_empty() {
             let mut eval = Evaluator::new(&check_ctx);
@@ -290,7 +331,7 @@ pub fn expand_comptime_and_macros(program: &mut Program) -> Result<(), String> {
     }
     program.items = kept;
     expand_record_updates(program, &mut prov_out, &mut next_prov_id);
-    resolve_const_patterns(program)?;
+    resolve_const_patterns_with_vals(program, &const_vals)?;
     program.node_provenance = prov_out;
     crate::assign_node_ids(program);
     Ok(())
@@ -303,9 +344,11 @@ enum ResolvedConstPat {
     Str(String),
 }
 
-fn resolve_const_patterns(program: &mut Program) -> Result<(), String> {
-    let ctx = ComptimeContext::from_program(program);
-    if ctx.consts.is_empty() && !program_has_const_range(program) {
+fn resolve_const_patterns_with_vals(
+    program: &mut Program,
+    const_vals: &BTreeMap<String, ResolvedConstPat>,
+) -> Result<(), String> {
+    if const_vals.is_empty() && !program_has_const_range(program) {
         return Ok(());
     }
     // Collect all declared enum variant names (both short and qualified) plus built-in Option/Result variants
@@ -323,41 +366,22 @@ fn resolve_const_patterns(program: &mut Program) -> Result<(), String> {
         }
     }
 
-    let mut const_vals: BTreeMap<String, ResolvedConstPat> = BTreeMap::new();
-    for (cname, cexpr) in &ctx.consts {
-        let mut eval = Evaluator::new(&ctx);
-        if let Ok(val) = eval.eval_expr(cexpr) {
-            match val {
-                CtVal::Int(n) => {
-                    const_vals.insert(cname.clone(), ResolvedConstPat::Int(n));
-                }
-                CtVal::Bool(b) => {
-                    const_vals.insert(cname.clone(), ResolvedConstPat::Bool(b));
-                }
-                CtVal::Text(s) => {
-                    const_vals.insert(cname.clone(), ResolvedConstPat::Str(s));
-                }
-                _ => {}
-            }
-        }
-    }
-
     for item in &mut program.items {
         match item {
-            Item::Fn(f) => resolve_const_pats_in_fn(f, &const_vals, &enum_variants)?,
+            Item::Fn(f) => resolve_const_pats_in_fn(f, const_vals, &enum_variants)?,
             Item::Impl(imp) => {
                 for m in &mut imp.methods {
-                    resolve_const_pats_in_fn(m, &const_vals, &enum_variants)?;
+                    resolve_const_pats_in_fn(m, const_vals, &enum_variants)?;
                 }
             }
             Item::Interface(iface) => {
                 for m in &mut iface.methods {
                     if let Some(b) = &mut m.default_body {
-                        resolve_const_pats_in_block(b, &const_vals, &enum_variants)?;
+                        resolve_const_pats_in_block(b, const_vals, &enum_variants)?;
                     }
                 }
             }
-            Item::Const(c) => resolve_const_pats_in_expr(&mut c.value, &const_vals, &enum_variants)?,
+            Item::Const(c) => resolve_const_pats_in_expr(&mut c.value, const_vals, &enum_variants)?,
             _ => {}
         }
     }

@@ -1,3 +1,4 @@
+mod audit_stream;
 mod builtin_methods;
 mod contracts;
 mod contracts_post;
@@ -319,12 +320,60 @@ fn generic_ty(name: &str, args: Vec<TypeExpr>) -> TypeExpr {
     }
 }
 
+/// Execution options for [`check_program_with_config`].
+#[derive(Debug, Clone, Copy)]
+pub struct CheckConfig {
+    pub force_serial: bool,
+    pub bypass_fn_cache: bool,
+    pub strict_overflow: bool,
+    /// Populate LSP-only `SemanticIndex` tables (`local_types`, `scopes`, `expr_end_types`,
+    /// `binding_defs`, and `semantic.hir` clone). Disabled for CLI/build checks to save RAM & disk JSON.
+    pub collect_semantic: bool,
+    /// Retain per-function `ItemCheckDelta`s inside the process-global `FN_MEM_CACHE`.
+    /// Enabled for LSP/in-process repeated checks; disabled for one-shot CLI checks to bound RSS.
+    pub retain_fn_mem_cache: bool,
+}
+
+impl Default for CheckConfig {
+    fn default() -> Self {
+        Self {
+            force_serial: false,
+            bypass_fn_cache: false,
+            strict_overflow: false,
+            collect_semantic: true,
+            retain_fn_mem_cache: true,
+        }
+    }
+}
+
+impl CheckConfig {
+    pub fn for_cli(strict_overflow: bool) -> Self {
+        Self {
+            force_serial: false,
+            bypass_fn_cache: false,
+            strict_overflow,
+            collect_semantic: false,
+            retain_fn_mem_cache: false,
+        }
+    }
+}
+
 pub fn check_program(program: &Program) -> CheckReport {
-    check_program_with_options(program, false, false)
+    check_program_with_config(program, CheckConfig::default())
+}
+
+pub fn check_program_for_cli(program: &Program, strict_overflow: bool) -> CheckReport {
+    check_program_with_config(program, CheckConfig::for_cli(strict_overflow))
 }
 
 pub fn check_program_strict_overflow(program: &Program) -> CheckReport {
-    check_program_with_strict_overflow(program, false, false, true)
+    check_program_with_config(
+        program,
+        CheckConfig {
+            strict_overflow: true,
+            ..CheckConfig::default()
+        },
+    )
 }
 
 pub fn check_program_with_options(
@@ -332,7 +381,14 @@ pub fn check_program_with_options(
     force_serial: bool,
     bypass_fn_cache: bool,
 ) -> CheckReport {
-    check_program_with_strict_overflow(program, force_serial, bypass_fn_cache, false)
+    check_program_with_config(
+        program,
+        CheckConfig {
+            force_serial,
+            bypass_fn_cache,
+            ..CheckConfig::default()
+        },
+    )
 }
 
 pub fn check_program_with_strict_overflow(
@@ -341,13 +397,47 @@ pub fn check_program_with_strict_overflow(
     bypass_fn_cache: bool,
     strict_overflow: bool,
 ) -> CheckReport {
-    let mut ctx = CheckerCtx::new(program);
-    ctx.strict_overflow = strict_overflow;
+    check_program_with_config(
+        program,
+        CheckConfig {
+            force_serial,
+            bypass_fn_cache,
+            strict_overflow,
+            ..CheckConfig::default()
+        },
+    )
+}
+
+pub fn check_program_with_config(program: &Program, cfg: CheckConfig) -> CheckReport {
+    crate::rss_profile::checkpoint("verify:enter");
 
     // 0. Standalone Closed-World Name, Type, Record-Literal & Lexical-Scope Resolution Pass
     //    (zero `"Any"` fallback; catches unknown types, unknown record literals, undefined variables,
     //    and sibling-loop/block scope leaks BEFORE typechecking/SMT!).
     let resolve_rep = crate::resolve::resolve_program(program);
+    crate::rss_profile::checkpoint("verify:after_resolve");
+
+    // 0b. Unified Typed SSA MIR CFG Safety Chokepoint (`D-06`):
+    //     Run BEFORE `CheckerCtx::new` using target-filtered streaming batches (max 32 fns/batch)
+    //     so lowering never clones the entire 70MB+ AST or lowers 1,000+ non-target functions at once.
+    //     Diagnostics are still merged ONLY if the full frontend pass emits zero `E01`/`E02` errors.
+    let precomputed_cfg_diags = if resolve_rep
+        .diagnostics
+        .iter()
+        .all(|d| !d.code.starts_with("E01") && !d.code.starts_with("E02"))
+    {
+        let diags = audit_stream::run_streaming_mir_cfg_audit(program);
+        crate::rss_profile::checkpoint("verify:after_mir_audit_pre");
+        diags
+    } else {
+        Vec::new()
+    };
+
+    let mut ctx = CheckerCtx::new(program);
+    crate::rss_profile::checkpoint("verify:after_ctx_new");
+    ctx.strict_overflow = cfg.strict_overflow;
+    ctx.collect_semantic = cfg.collect_semantic;
+    ctx.retain_fn_mem_cache = cfg.retain_fn_mem_cache;
 
     // Run Layer-3 Complete Formal Verification (Iris separation logic + De Bruijn LCF tactics)
     // FIRST so only kernel-verified `proof fn` theorems are eligible for Layer-3 -> Layer-1
@@ -358,8 +448,10 @@ pub fn check_program_with_strict_overflow(
     }
     ctx.verified_layer3_proof_fns = Arc::new(l3_out.verified_proof_fns);
 
-    ctx.check_all_with_options(program, force_serial, bypass_fn_cache);
+    ctx.check_all_with_options(program, cfg.force_serial, cfg.bypass_fn_cache);
+    crate::rss_profile::checkpoint("verify:after_check_all");
     ctx.check_generic_instantiation_proofs();
+    crate::rss_profile::checkpoint("verify:after_generic_insts");
 
     // Merge standalone resolution diagnostics (deduplicating against identical `(code, file_id, line)`
     // or more specific downstream diagnostics at the same site).
@@ -375,53 +467,32 @@ pub fn check_program_with_strict_overflow(
         }
     }
 
-    // Unified Typed SSA MIR CFG Safety Chokepoint (`D-06`):
-    // Runs path-sensitive CFG totality (`E0433`), linear consumption (`E0821`), and unsealed
-    // `record ... where` escape (`E0412`) audits over lowered MIR CFGs and merges any findings
-    // not already reported by the frontend pass (deduplicated by `(code, line)`).
-    if ctx.diagnostics.iter().all(|d| !d.code.starts_with("E01") && !d.code.starts_with("E02")) {
-        let cfg_spec = taut_mir::CfgAuditSpec::from_program(program);
-        let has_cfg_targets = !cfg_spec.total_fns.is_empty()
-            || !cfg_spec.linear_records.is_empty()
-            || !cfg_spec.linear_enums.is_empty()
-            || (!cfg_spec.invariant_records.is_empty() && !cfg_spec.mutate_windows.is_empty());
-        if has_cfg_targets {
-            let mir_audit_prog = taut_mir::lower_program_to_mir_for_audit(program);
-            let cfg_diags = taut_mir::audit_program_cfg(&mir_audit_prog, &cfg_spec);
-            for cd in cfg_diags {
-                // Merge pure CFG safety diagnostics (`E0433` totality and `E0821` linear resource
-                // consumption) when not already emitted at the same site. Note: `E0412` unsealed-
-                // escape sites are semantic (allowed if the `where` invariant was already restored
-                // before the escape point, which L0/L1 checks directly on every escape sink).
-                let already_reported = ctx.diagnostics.iter().any(|existing| {
-                    existing.code == cd.code
-                        && (existing.span.file_id == cd.span.file_id
-                            && existing.span.line.abs_diff(cd.span.line) <= 2)
+    // Merge precomputed CFG safety diagnostics (`E0433` totality and `E0821` linear consumption)
+    // when frontend emitted zero E01/E02 errors.
+    if !precomputed_cfg_diags.is_empty()
+        && ctx
+            .diagnostics
+            .iter()
+            .all(|d| !d.code.starts_with("E01") && !d.code.starts_with("E02"))
+    {
+        for cd in precomputed_cfg_diags {
+            let already_reported = ctx.diagnostics.iter().any(|existing| {
+                existing.code == cd.code
+                    && (existing.span.file_id == cd.span.file_id
+                        && existing.span.line.abs_diff(cd.span.line) <= 2)
+            });
+            if !already_reported && matches!(cd.code.as_str(), "E0433" | "E0821") {
+                ctx.diagnostics.push(Diagnostic {
+                    code: cd.code,
+                    message: cd.message,
+                    span: cd.span,
+                    notes: cd.notes,
+                    counterexample: BTreeMap::new(),
                 });
-                if !already_reported && matches!(cd.code.as_str(), "E0433" | "E0821") {
-                    ctx.diagnostics.push(Diagnostic {
-                        code: cd.code,
-                        message: cd.message,
-                        span: cd.span,
-                        notes: cd.notes,
-                        counterexample: BTreeMap::new(),
-                    });
-                }
             }
         }
     }
 
-    // Compile-time ghost field non-interference check (`E0703`):
-    // ensures `ghost` record fields cannot influence production branches, loops, non-ghost writes,
-    // return values, or side effects before Cranelift/LLVM runtime layout erasure, and attaches
-    // the verified erasure plan to `VerifiedHir` so `taut-lower` stays decoupled from `taut-verify`.
-    let (ghost_diags, mut ghost_plan) = crate::ghost::analyze_ghost_fields(program);
-    ghost_plan.erased_spec_fns.extend(l3_out.erased_spec_fns);
-    if ghost_diags.is_empty() {
-        ctx.hir.ghost_plan = Some(ghost_plan);
-    } else {
-        ctx.diagnostics.extend(ghost_diags);
-    }
     let mut f64_shader_items = BTreeSet::new();
     for item in &program.items {
         match item {
@@ -441,6 +512,24 @@ pub fn check_program_with_strict_overflow(
             }
             _ => {}
         }
+    }
+
+    // Release all read-only AST/symbol/SMT tables before ghost analysis, model checking, and report assembly!
+    ctx.release_readonly_tables();
+    crate::rss_profile::release_allocator_memory();
+    crate::rss_profile::checkpoint("verify:after_release_tables");
+
+    // Compile-time ghost field non-interference check (`E0703`):
+    // ensures `ghost` record fields cannot influence production branches, loops, non-ghost writes,
+    // return values, or side effects before Cranelift/LLVM runtime layout erasure, and attaches
+    // the verified erasure plan to `VerifiedHir` so `taut-lower` stays decoupled from `taut-verify`.
+    let (ghost_diags, mut ghost_plan) = crate::ghost::analyze_ghost_fields(program);
+    crate::rss_profile::checkpoint("verify:after_ghost");
+    ghost_plan.erased_spec_fns.extend(l3_out.erased_spec_fns);
+    if ghost_diags.is_empty() {
+        ctx.hir.ghost_plan = Some(ghost_plan);
+    } else {
+        ctx.diagnostics.extend(ghost_diags);
     }
 
     // Surface structured diagnostics emitted during module attribute resolution or `@comptime.check` hooks
@@ -472,6 +561,7 @@ pub fn check_program_with_strict_overflow(
     // on violated protocol invariants, invalid negative controls, or fail-closed `Unknown` outcomes.
     let has_comptime_lock_diag = program.comptime_diagnostics.iter().any(|d| d.code == "E0953");
     let proto_report = crate::modelcheck::check_program_protocols(program);
+    crate::rss_profile::checkpoint("verify:after_modelcheck");
     for c in &proto_report.cases {
         let span = c.diagnostic_span.unwrap_or(Span::new(0, 0, 1, 1));
         if c.passed {
@@ -572,8 +662,31 @@ pub fn check_program_with_strict_overflow(
         .into_iter()
         .map(|(k, v)| (k, v.display_name()))
         .collect();
-    let node_spans = taut_syntax::collect_program_node_spans(program);
-    let hir_for_semantic = ctx.hir.clone();
+    // Retain ONLY `NodeId -> Span` entries for proved/annotated `NodeId`s that CLI `--profile-proofs`
+    // and LSP hover/inlay hints actually query (~50x smaller RAM & disk JSON than all AST nodes!).
+    let mut needed_node_ids: BTreeSet<NodeId> = BTreeSet::new();
+    for pk in &ctx.proved_safe_indices.keys {
+        needed_node_ids.insert(pk.node_id);
+    }
+    for pk in &ctx.proved_no_overflow.keys {
+        needed_node_ids.insert(pk.node_id);
+    }
+    for pk in &ctx.proved_nonzero_divs.keys {
+        needed_node_ids.insert(pk.node_id);
+    }
+    for pk in &ctx.infallible_casts.keys {
+        needed_node_ids.insert(pk.node_id);
+    }
+    for &nid in refine_cast_types.keys() {
+        needed_node_ids.insert(nid);
+    }
+    let node_spans = audit_stream::collect_needed_node_spans(program, &needed_node_ids);
+    let hir_for_semantic = if cfg.collect_semantic {
+        ctx.hir.clone()
+    } else {
+        VerifiedHir::default()
+    };
+    crate::rss_profile::checkpoint("verify:after_node_spans_and_hir_clone");
     let mir = VerifiedMir {
         proved_safe_indices: ctx.proved_safe_indices.clone(),
         proved_no_overflow: ctx.proved_no_overflow.clone(),
@@ -804,7 +917,7 @@ struct CheckerCtx {
     layout: Arc<LayoutEngine>,
     interfaces: Arc<BTreeMap<String, InterfaceDecl>>,
     inherent_methods: Arc<BTreeMap<(String, String), Vec<FnDecl>>>,
-    interface_impls: Arc<BTreeMap<(String, String), ImplDecl>>,
+    interface_impls: Arc<BTreeSet<(String, String)>>,
     /// `(TargetType, SourceType)` pairs with `impl From[SourceType] for TargetType`.
     from_impls: Arc<BTreeSet<(String, String)>>,
     impl_methods: Arc<BTreeMap<(String, String), Vec<(String, FnDecl)>>>,
@@ -866,6 +979,8 @@ struct CheckerCtx {
     in_unsafe: bool,
     in_ghost: bool,
     strict_overflow: bool,
+    collect_semantic: bool,
+    retain_fn_mem_cache: bool,
     cur_revealed_fns: BTreeSet<String>,
     cur_ghost_view_sorts: BTreeMap<String, crate::smt::SmtSort>,
     loop_stack: Vec<(Option<String>, bool)>, // (label, is_value_loop)
@@ -1362,6 +1477,9 @@ impl CheckerCtx {
     }
 
     pub(super) fn push_semantic_scope(&mut self, span: Span, vars: BTreeMap<String, String>) {
+        if !self.collect_semantic {
+            return;
+        }
         if span.end > span.start && !vars.is_empty() {
             self.semantic_scopes.push(ScopedVarTypes {
                 file_id: span.file_id,
@@ -1373,6 +1491,9 @@ impl CheckerCtx {
     }
 
     pub(super) fn push_semantic_binding_def(&mut self, scope_span: Span, name: String, def_span: Span) {
+        if !self.collect_semantic {
+            return;
+        }
         if scope_span.end > scope_span.start && def_span.line > 0 {
             self.semantic_binding_defs.push(ScopedBindingDef {
                 file_id: scope_span.file_id,
@@ -1385,6 +1506,9 @@ impl CheckerCtx {
     }
 
     pub(super) fn record_semantic_expr_end_type(&mut self, span: Span, ty: &TypeExpr) {
+        if !self.collect_semantic {
+            return;
+        }
         if span.end > 0 {
             if let Some(disp) = semantic_display_type(ty) {
                 self.semantic_expr_end_types

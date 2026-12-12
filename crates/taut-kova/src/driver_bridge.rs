@@ -205,6 +205,46 @@ void* kova_taut_flat_pod_set(void* obj_ptr, int64_t idx, int64_t elem_bytes, con
     return (void*)u;
 }
 
+void* kova_taut_flat_enum_push(void* obj_ptr, int64_t nwords, const void* enum_ptr, const uint8_t* tag_words, int64_t tbl_len) {
+    int64_t tmp[4] = {0, 0, 0, 0};
+    int64_t nw_max = (nwords < 1 ? 1 : (nwords > 4 ? 4 : nwords));
+    if (enum_ptr) {
+        int64_t tag = ((const int64_t*)enum_ptr)[0];
+        int64_t nw = (tag_words && tag >= 0 && tag < tbl_len) ? (int64_t)tag_words[tag] : 1;
+        if (nw < 1) nw = 1;
+        if (nw > nw_max) nw = nw_max;
+        memcpy(tmp, enum_ptr, (size_t)nw * sizeof(int64_t));
+    }
+    return (void*)(uintptr_t)taut_flat_pod_list_push((int64_t)(uintptr_t)obj_ptr, nw_max * 8, tmp);
+}
+
+void* kova_taut_flat_enum_set(void* obj_ptr, int64_t idx, int64_t nwords, const void* enum_ptr, const uint8_t* tag_words, int64_t tbl_len) {
+    int64_t tmp[4] = {0, 0, 0, 0};
+    int64_t nw_max = (nwords < 1 ? 1 : (nwords > 4 ? 4 : nwords));
+    if (enum_ptr) {
+        int64_t tag = ((const int64_t*)enum_ptr)[0];
+        int64_t nw = (tag_words && tag >= 0 && tag < tbl_len) ? (int64_t)tag_words[tag] : 1;
+        if (nw < 1) nw = 1;
+        if (nw > nw_max) nw = nw_max;
+        memcpy(tmp, enum_ptr, (size_t)nw * sizeof(int64_t));
+    }
+    return kova_taut_flat_pod_set(obj_ptr, idx, nw_max * 8, tmp);
+}
+
+void* kova_taut_flat_enum_load(const void* elem_ptr, const uint8_t* tag_words, int64_t tbl_len, void* unit_pool) {
+    if (!elem_ptr) return NULL;
+    int64_t tag = ((const int64_t*)elem_ptr)[0];
+    int64_t nw = (tag_words && tag >= 0 && tag < tbl_len) ? (int64_t)tag_words[tag] : 1;
+    if (nw <= 1 && unit_pool && tag >= 0 && tag < tbl_len) {
+        return (void*)((uint8_t*)unit_pool + (size_t)tag * 16 + 8);
+    }
+    if (nw < 1) nw = 1;
+    if (nw > 4) nw = 4;
+    void* box = kova_taut_alloc_words(nw);
+    memcpy(box, elem_ptr, (size_t)nw * sizeof(int64_t));
+    return box;
+}
+
 void* kova_taut_list_filled_i64(int64_t len, int64_t val) {
     return (void*)(uintptr_t)taut_list_filled(len, val, 0);
 }
@@ -662,6 +702,34 @@ void* kova_taut_list_pop_rec(void** list_slot) {
     if (o->rc > 0 && ((uint32_t)o->rc) == 1u) {
         o->fields[o->len - 1] = 0;
         o->len -= 1;
+        if (elem) {
+            int64_t* eh = &((int64_t*)elem)[-1];
+            int64_t h = *eh;
+            if (h == 3) {
+                *eh = 1;
+            } else if (h != 0 && (h & 7) == 2 && (h >> 3) > 0) {
+                *eh = 2;
+            }
+        }
+        return elem;
+    }
+    if (elem && ((int64_t*)elem)[-1] != 0) {
+        ((int64_t*)elem)[-1] = 2;
+    }
+    *list_slot = (void*)(uintptr_t)taut_list_pop_shrink((int64_t)(uintptr_t)o);
+    return elem;
+}
+
+void* kova_taut_list_pop_rec_discard(void** list_slot) {
+    if (!list_slot || !*list_slot) return NULL;
+    TautObj* o = (TautObj*)(*list_slot);
+    if (o->tag != 4 || o->len <= 0) return NULL;
+    void* elem = (void*)(uintptr_t)o->fields[o->len - 1];
+    if (o->rc > 0 && ((uint32_t)o->rc) == 1u) {
+        o->fields[o->len - 1] = 0;
+        o->len -= 1;
+        /* Leave `elem[-1]` intact so `@__kova_drop_rec_*(elem, NULL, 1)` performs exact
+         * child drop / sole tracked-borrow handoff (`(1<<3)|2 -> 1`) without poisoning! */
         return elem;
     }
     if (elem && ((int64_t*)elem)[-1] != 0) {

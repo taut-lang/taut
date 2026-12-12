@@ -6,6 +6,7 @@ use std::fmt::Write as _;
 use taut_mir::{BasicBlock, MirFunction, MirInst, MirVal};
 
 use super::analysis::MvsCowInfo;
+use super::flat_enum::{PackedPodLayout, emit_packed_pod_field_load, packed_pod_for_rec};
 use super::lower::KirEmitOptions;
 use super::reclaim::FreeableEnumPlan;
 use super::ssa_opt::{InlinePodPlan, is_unboxed_scalar_rec};
@@ -39,6 +40,9 @@ pub(crate) struct AggregateEmitCtx<'a> {
     pub flat_pod_enabled: &'a BTreeSet<String>,
     pub inline_pod_plan: &'a InlinePodPlan,
     pub borrowed_flat_loads: &'a BTreeSet<MirVal>,
+    pub borrowed_flat_field_targets: &'a BTreeSet<MirVal>,
+    pub packed_pod_layouts: &'a BTreeMap<String, PackedPodLayout>,
+    pub freeable_tuple_loads: &'a BTreeSet<(taut_mir::BlockId, usize)>,
     pub dead_return_enum_allocs: &'a BTreeSet<MirVal>,
     pub field_store_reclaim_sites: &'a BTreeSet<MirVal>,
     pub freeable_enum_plan: &'a FreeableEnumPlan,
@@ -159,6 +163,13 @@ pub(crate) fn emit_aggregate_inst(
                 ptr,
                 dty.align()
             );
+            if ctx.uses_taut_rt && ctx.freeable_tuple_loads.contains(&(ctx.bb.id, ctx.ii)) {
+                ctx.extern_decls.insert(
+                    "kova_taut_free_words".to_string(),
+                    "extern fn @kova_taut_free_words(ptr<as0>) -> () cc(c)".to_string(),
+                );
+                let _ = writeln!(ctx.body_out, "    call.void @kova_taut_free_words({})", treg);
+            }
             ctx.emitted_tys.insert(*dst, dty);
         }
         MirInst::AllocRecord {
@@ -321,27 +332,42 @@ pub(crate) fn emit_aggregate_inst(
                         ctx.emitted_tys.get(target).copied().unwrap_or(KirScalar::Ptr),
                         KirScalar::Ptr,
                     );
-                    let is_inv_field = ctx
-                        .val_local_origin
-                        .get(target)
-                        .is_some_and(|ln| ctx.immutable_record_locals.contains(ln));
-                    let off = (ctx.next_tmp)("foff");
-                    let ptr = (ctx.next_tmp)("fptr");
-                    let _ = writeln!(ctx.body_out, "    {} = const.i64 {}", off, slot * 8);
-                    let _ = writeln!(
-                        ctx.body_out,
-                        "    {} = ptr_add.ptr<as0> {}, {}",
-                        ptr, treg, off
-                    );
-                    let _ = writeln!(
-                        ctx.body_out,
-                        "    {} = load{}.{} {}, align {}",
-                        reg_name(*dst),
-                        if is_inv_field { ".invariant" } else { "" },
-                        dty.kir_name(),
-                        ptr,
-                        dty.align()
-                    );
+                    if ctx.borrowed_flat_field_targets.contains(target)
+                        && let Some(pk) = packed_pod_for_rec(rec_tn, ctx.packed_pod_layouts)
+                        && slot < pk.fields.len()
+                    {
+                        emit_packed_pod_field_load(
+                            ctx.body_out,
+                            &mut |p| (ctx.next_tmp)(p),
+                            &treg,
+                            slot,
+                            *dst,
+                            dty,
+                            pk,
+                        );
+                    } else {
+                        let is_inv_field = ctx
+                            .val_local_origin
+                            .get(target)
+                            .is_some_and(|ln| ctx.immutable_record_locals.contains(ln));
+                        let off = (ctx.next_tmp)("foff");
+                        let ptr = (ctx.next_tmp)("fptr");
+                        let _ = writeln!(ctx.body_out, "    {} = const.i64 {}", off, slot * 8);
+                        let _ = writeln!(
+                            ctx.body_out,
+                            "    {} = ptr_add.ptr<as0> {}, {}",
+                            ptr, treg, off
+                        );
+                        let _ = writeln!(
+                            ctx.body_out,
+                            "    {} = load{}.{} {}, align {}",
+                            reg_name(*dst),
+                            if is_inv_field { ".invariant" } else { "" },
+                            dty.kir_name(),
+                            ptr,
+                            dty.align()
+                        );
+                    }
                     ctx.emitted_tys.insert(*dst, dty);
                 }
             }

@@ -1,5 +1,49 @@
 use super::*;
 
+/// Clones a `FnDecl` signature/contracts/attributes while dropping its `body` AST block
+/// (zero memory retained for function bodies in signature/overload/method lookup maps).
+pub(super) fn strip_fn_body(f: &FnDecl) -> FnDecl {
+    FnDecl {
+        attrs: f.attrs.clone(),
+        is_pub: f.is_pub,
+        is_pub_pkg: f.is_pub_pkg,
+        is_pure: f.is_pure,
+        is_async: f.is_async,
+        is_test: f.is_test,
+        is_unsafe: f.is_unsafe,
+        is_comptime: f.is_comptime,
+        is_ghost: f.is_ghost,
+        name: f.name.clone(),
+        type_params: f.type_params.clone(),
+        type_param_bounds: f.type_param_bounds.clone(),
+        type_param_where: f.type_param_where.clone(),
+        params: f.params.clone(),
+        ret_ty: f.ret_ty.clone(),
+        effects: f.effects.clone(),
+        requires: f.requires.clone(),
+        ensures: f.ensures.clone(),
+        decreases: f.decreases.clone(),
+        body: Block {
+            stmts: Vec::new(),
+            tail: None,
+            span: f.body.span,
+        },
+        span: f.span,
+    }
+}
+
+fn fn_needs_body_in_all_fns(f: &FnDecl) -> bool {
+    !f.type_params.is_empty()
+        || f.attrs.iter().any(|a| {
+            matches!(
+                a.name.as_str(),
+                "gpu.kernel" | "gpu.device" | "gpu.graph"
+            ) || a.name.ends_with(".kernel")
+                || a.name.ends_with(".device")
+                || a.name.ends_with(".graph")
+        })
+}
+
 impl CheckerCtx {
     pub(super) fn new(program: &Program) -> Self {
         let mut type_aliases = BTreeMap::new();
@@ -13,12 +57,12 @@ impl CheckerCtx {
         let layout = LayoutEngine::from_program(program);
         let mut interfaces = BTreeMap::new();
         let mut inherent_methods: BTreeMap<(String, String), Vec<FnDecl>> = BTreeMap::new();
-        let mut interface_impls = BTreeMap::new();
+        let mut interface_impls: BTreeSet<(String, String)> = BTreeSet::new();
         let mut from_impls: BTreeSet<(String, String)> = BTreeSet::new();
         let mut impl_methods: BTreeMap<(String, String), Vec<(String, FnDecl)>> = BTreeMap::new();
         let mut type_assoc_types: BTreeMap<(String, String), (Vec<String>, TypeExpr)> =
             BTreeMap::new();
-        let mut pure_fns = BTreeMap::new();
+        let mut pure_fns: BTreeMap<String, FnDecl> = BTreeMap::new();
         let mut pure_fn_overloads: BTreeMap<String, Vec<FnDecl>> = BTreeMap::new();
         let mut no_heap_fns = BTreeSet::new();
         let mut fip_fns = BTreeSet::new();
@@ -87,8 +131,14 @@ impl CheckerCtx {
                 Item::Impl(_) => {}
                 Item::Fn(f) => {
                     if f.is_pure {
-                        pure_fns.entry(f.name.clone()).or_insert_with(|| f.clone());
-                        pure_fn_overloads.entry(f.name.clone()).or_default().push(f.clone());
+                        if let Some(first) = pure_fns.get(&f.name) {
+                            let ov = pure_fn_overloads
+                                .entry(f.name.clone())
+                                .or_insert_with(|| vec![first.clone()]);
+                            ov.push(f.clone());
+                        } else {
+                            pure_fns.insert(f.name.clone(), f.clone());
+                        }
                     }
                     if f.attrs.iter().any(|a| a.name == "mem.no_heap") {
                         no_heap_fns.insert(f.name.clone());
@@ -99,8 +149,14 @@ impl CheckerCtx {
                     if f.is_async {
                         async_fns.insert(f.name.clone());
                     }
-                    all_fns.entry(f.name.clone()).or_insert_with(|| f.clone());
-                    fn_overloads.entry(f.name.clone()).or_default().push(f.clone());
+                    let fn_for_all = if fn_needs_body_in_all_fns(f) {
+                        f.clone()
+                    } else {
+                        strip_fn_body(f)
+                    };
+                    let fn_sig_only = strip_fn_body(f);
+                    all_fns.entry(f.name.clone()).or_insert(fn_for_all);
+                    fn_overloads.entry(f.name.clone()).or_default().push(fn_sig_only);
                 }
                 _ => {}
             }
@@ -243,7 +299,7 @@ impl CheckerCtx {
                     } else {
                         seen_interface_impls.insert(dup_key, imp.span);
                     }
-                    interface_impls.insert((iname.clone(), tname.clone()), imp.clone());
+                    interface_impls.insert((iname.clone(), tname.clone()));
                     if iname == "From" {
                         if let TypeExpr::Named { args: iargs, .. } = iface_ty {
                             if let Some(src_ty) = iargs.first() {
@@ -255,7 +311,8 @@ impl CheckerCtx {
                     let mut provided = BTreeSet::new();
                     for m in &imp.methods {
                         provided.insert(m.name.clone());
-                        let mut sub = subst_fn_with_assoc(m, &imp.target_ty, &eff_assoc_vec);
+                        let m_sig = strip_fn_body(m);
+                        let mut sub = subst_fn_with_assoc(&m_sig, &imp.target_ty, &eff_assoc_vec);
                         let mut combined_tps = Vec::new();
                         for tp in &imp.type_params {
                             if !combined_tps.contains(tp) {
@@ -292,11 +349,11 @@ impl CheckerCtx {
                     if let Some(idecl) = interfaces.get(&iname) {
                         for im in &idecl.methods {
                             if !provided.contains(&im.name) && im.default_body.is_some() {
-                                let mut sub = iface_method_to_fn_decl_with_assoc(
+                                let mut sub = strip_fn_body(&iface_method_to_fn_decl_with_assoc(
                                     im,
                                     &imp.target_ty,
                                     &imp.assoc_bindings,
-                                );
+                                ));
                                 let mut combined_tps = Vec::new();
                                 for tp in &imp.type_params {
                                     if !combined_tps.contains(tp) {
@@ -324,7 +381,8 @@ impl CheckerCtx {
                     }
                 } else {
                     for m in &imp.methods {
-                        let mut sub = subst_fn_self(m, &imp.target_ty);
+                        let m_sig = strip_fn_body(m);
+                        let mut sub = subst_fn_self(&m_sig, &imp.target_ty);
                         // Prepend impl-level type params (e.g. `T` on `impl[T] List[T]`) before method-level type params (e.g. `U` on `fn map[U]`)
                         let mut combined_tps = Vec::new();
                         for tp in &imp.type_params {
@@ -475,15 +533,30 @@ impl CheckerCtx {
         for fname in &inferred_pure_fns {
             if let Some(f) = all_fns.get_mut(fname) {
                 f.is_pure = true;
-                pure_fns.entry(fname.clone()).or_insert_with(|| f.clone());
-                pure_fn_overloads
-                    .entry(fname.clone())
-                    .or_default()
-                    .push(f.clone());
             }
             if let Some(ov) = fn_overloads.get_mut(fname) {
                 for cand in ov.iter_mut() {
                     cand.is_pure = true;
+                }
+            }
+        }
+        if !inferred_pure_fns.is_empty() {
+            for item in &program.items {
+                if let Item::Fn(f) = item
+                    && inferred_pure_fns.contains(&f.name)
+                {
+                    let mut pf = f.clone();
+                    pf.is_pure = true;
+                    if let Some(first) = pure_fns.get(&f.name) {
+                        if first.span != pf.span {
+                            let ov = pure_fn_overloads
+                                .entry(f.name.clone())
+                                .or_insert_with(|| vec![first.clone()]);
+                            ov.push(pf);
+                        }
+                    } else {
+                        pure_fns.insert(f.name.clone(), pf);
+                    }
                 }
             }
         }
@@ -495,8 +568,9 @@ impl CheckerCtx {
         // indexed via `smt_pure_overloads` so Z3 gets distinct `define-fun` symbols with zero sort collisions!
         let type_aliases_arc = Arc::new(type_aliases);
         let adt_registry = crate::smt::SmtAdtRegistry::from_enums(&enums, &type_aliases_arc);
-        let recursive_sccs = Arc::new(compute_recursive_fn_sccs(&all_fns));
-        let non_total_fns = Arc::new(compute_non_total_fns(&all_fns, &recursive_sccs));
+        let all_fn_names: BTreeSet<String> = all_fns.keys().cloned().collect();
+        let recursive_sccs = Arc::new(compute_recursive_fn_sccs(program, &all_fn_names));
+        let non_total_fns = Arc::new(compute_non_total_fns(program, &all_fn_names, &recursive_sccs));
         let resolve_scalar_smt_ty = |ty: &TypeExpr| -> Option<TypeExpr> {
             let mut cur = ty;
             for _ in 0..8 {
@@ -535,8 +609,21 @@ impl CheckerCtx {
             consts.insert(c.name.clone(), (c, iv, fv));
         }
 
-        // Flatten all pure function candidates to `(smt_key, orig_name, decl)`.
-        let mut pure_smt_candidates: Vec<(String, String, FnDecl)> = Vec::new();
+        // Flatten all pure function candidates by reference `(smt_key, orig_name, &FnDecl)`.
+        let mut pure_smt_candidates: Vec<(String, String, &FnDecl)> = Vec::new();
+        for (orig_name, f) in &pure_fns {
+            if pure_fn_overloads.contains_key(orig_name) {
+                continue;
+            }
+            let is_overloaded = fn_overloads.get(orig_name).is_some_and(|v| v.len() > 1);
+            let smt_key = if is_overloaded {
+                let sig = overload_sig_key(&f.params, &f.type_params, &type_aliases_arc);
+                mangled_overload_name(orig_name, &sig)
+            } else {
+                orig_name.clone()
+            };
+            pure_smt_candidates.push((smt_key, orig_name.clone(), f));
+        }
         for (orig_name, cands) in &pure_fn_overloads {
             let is_overloaded = fn_overloads.get(orig_name).is_some_and(|v| v.len() > 1);
             for f in cands {
@@ -546,7 +633,7 @@ impl CheckerCtx {
                 } else {
                     orig_name.clone()
                 };
-                pure_smt_candidates.push((smt_key, orig_name.clone(), f.clone()));
+                pure_smt_candidates.push((smt_key, orig_name.clone(), f));
             }
         }
 
@@ -578,7 +665,7 @@ impl CheckerCtx {
                 if !params_ok {
                     continue;
                 }
-                let mut f_inlined = f.clone();
+                let mut f_inlined = (*f).clone();
                 f_inlined.name = smt_key.clone();
                 f_inlined.params = resolved_params;
                 f_inlined.ret_ty = Some(resolved_ret);
@@ -737,6 +824,8 @@ impl CheckerCtx {
             in_unsafe: false,
             in_ghost: false,
             strict_overflow: false,
+            collect_semantic: true,
+            retain_fn_mem_cache: true,
             cur_revealed_fns: BTreeSet::new(),
             cur_ghost_view_sorts: BTreeMap::new(),
             loop_stack: Vec::new(),
@@ -846,6 +935,8 @@ impl CheckerCtx {
             in_unsafe: false,
             in_ghost: false,
             strict_overflow: self.strict_overflow,
+            collect_semantic: self.collect_semantic,
+            retain_fn_mem_cache: self.retain_fn_mem_cache,
             cur_revealed_fns: BTreeSet::new(),
             cur_ghost_view_sorts: BTreeMap::new(),
             loop_stack: Vec::new(),
@@ -954,5 +1045,77 @@ impl CheckerCtx {
         self.fn_summaries.extend(d.fn_summaries);
         self.proofs.extend(d.proofs);
         self.diagnostics.extend(d.diagnostics);
+    }
+
+    /// Reclaims transient per-function scratch maps/sets inside a worker immediately after
+    /// verifying a single function/method so capacities never accumulate across large workspaces.
+    pub(super) fn reset_per_fn_scratch(&mut self) {
+        self.cur_fn_name = None;
+        self.cur_fn_span = None;
+        self.cur_fn_decreases = Vec::new();
+        self.cur_adt_vars = BTreeMap::new();
+        self.cur_adt_subterms = BTreeMap::new();
+        self.cur_ghost_local_vars = BTreeSet::new();
+        self.cur_auto_mutate_self = None;
+        self.cur_type_params = BTreeSet::new();
+        self.cur_type_param_bounds = BTreeMap::new();
+        self.cur_revealed_fns = BTreeSet::new();
+        self.cur_ghost_view_sorts = BTreeMap::new();
+        self.loop_stack = Vec::new();
+        self.cur_io_caps = None;
+        self.active_phases = Vec::new();
+        self.cur_float_sorts = BTreeMap::new();
+        self.cur_bool_vars = BTreeSet::new();
+        self.cur_shadowed_consts = BTreeSet::new();
+        self.cur_used_idents = BTreeSet::new();
+        self.cur_call_ret_syms = BTreeMap::new();
+        self.cur_resolved_calls = BTreeMap::new();
+        self.cur_outer_mutable_vars = BTreeSet::new();
+        self.cur_closure_mutated_vars = BTreeSet::new();
+        self.cur_inferred_ensures = Vec::new();
+    }
+
+    /// Drops all read-only AST/symbol/SMT lookup tables once item verification & generic
+    /// instantiation passes finish, freeing tens of MB BEFORE ghost/modelcheck/report assembly.
+    pub(super) fn release_readonly_tables(&mut self) {
+        self.type_aliases = Arc::new(BTreeMap::new());
+        self.records = Arc::new(BTreeMap::new());
+        self.enums = Arc::new(BTreeMap::new());
+        self.enum_variants = Arc::new(BTreeMap::new());
+        self.bitfields = Arc::new(BTreeMap::new());
+        self.unions = Arc::new(BTreeMap::new());
+        self.extern_fns = Arc::new(BTreeMap::new());
+        self.consts = Arc::new(BTreeMap::new());
+        self.layout = Arc::new(LayoutEngine::default());
+        self.interfaces = Arc::new(BTreeMap::new());
+        self.inherent_methods = Arc::new(BTreeMap::new());
+        self.interface_impls = Arc::new(BTreeSet::new());
+        self.from_impls = Arc::new(BTreeSet::new());
+        self.impl_methods = Arc::new(BTreeMap::new());
+        self.type_assoc_types = Arc::new(BTreeMap::new());
+        self.pure_fns = Arc::new(BTreeMap::new());
+        self.pure_fn_overloads = Arc::new(BTreeMap::new());
+        self.smt_pure_fns = Arc::new(BTreeMap::new());
+        self.smt_pure_overloads = Arc::new(BTreeMap::new());
+        self.smt_float_fns = Arc::new(BTreeMap::new());
+        self.smt_fn_param_sorts = Arc::new(BTreeMap::new());
+        self.adt_registry = Arc::new(crate::smt::SmtAdtRegistry::default());
+        self.recursive_sccs = Arc::new(BTreeMap::new());
+        self.non_total_fns = Arc::new(BTreeSet::new());
+        self.no_heap_fns = Arc::new(BTreeSet::new());
+        self.fip_fns = Arc::new(BTreeSet::new());
+        self.linear_records = Arc::new(BTreeSet::new());
+        self.linear_enum_payloads = Arc::new(BTreeMap::new());
+        self.all_variants_linear_enums = Arc::new(BTreeSet::new());
+        self.must_use_types = Arc::new(BTreeMap::new());
+        self.all_fns = Arc::new(BTreeMap::new());
+        self.fn_overloads = Arc::new(BTreeMap::new());
+        self.inferred_pure_fns = Arc::new(BTreeSet::new());
+        self.inferred_ghost_fns = Arc::new(BTreeSet::new());
+        self.verified_layer3_proof_fns = Arc::new(BTreeSet::new());
+        self.fn_modifies = Arc::new(BTreeMap::new());
+        self.async_fns = Arc::new(BTreeSet::new());
+        self.lean_bridge_program = None;
+        self.reset_per_fn_scratch();
     }
 }

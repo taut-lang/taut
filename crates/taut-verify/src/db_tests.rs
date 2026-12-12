@@ -1044,3 +1044,100 @@ pub pure fn scale2(x Int) Int
 
         let _ = std::fs::remove_dir_all(&ws);
     }
+
+    #[test]
+    fn wave4_cli_vs_lsp_semantic_isolation_and_multi_wave_streaming_parity() {
+        // Generate > 136 functions so Phase 2 exercises multiple bounded streaming waves (> 128).
+        let mut src = String::from(
+            "pub pure fn base_step(x Int) Int requires x >= 0 && x <= 1000 ensures result == x + 1 { x + 1 }\n",
+        );
+        for i in 0..136 {
+            src.push_str(&format!(
+                "pub fn worker_{i}(arr List[Int], idx Int) Int requires len(arr) > 4 && idx >= 0 && idx < 4 ensures result >= 0 {{\n    let v = arr[idx]\n    let s = base_step({i})\n    if v >= 0 {{ v + s }} else {{ s }}\n}}\n",
+                i = i
+            ));
+        }
+        let mut prog = taut_syntax::parse(&src).expect("parse multi-wave program");
+        taut_syntax::expand_program(&mut prog).expect("expand multi-wave program");
+
+        // 1. CLI mode (`collect_semantic = false`, `retain_fn_mem_cache = false`)
+        let cli_rep = crate::check_program_for_cli(&prog, false);
+        assert!(cli_rep.ok, "cli check failed: {:?}", cli_rep.diagnostics);
+        assert!(
+            cli_rep.semantic.local_types.is_empty()
+                && cli_rep.semantic.scopes.is_empty()
+                && cli_rep.semantic.binding_defs.is_empty()
+                && cli_rep.semantic.hir.index_ops.is_empty(),
+            "CLI mode must skip LSP-only semantic index and duplicate semantic.hir clone"
+        );
+        assert!(
+            !cli_rep.mir.hir.index_ops.is_empty(),
+            "CLI mode MUST preserve full mir.hir for codegen backends"
+        );
+        // Every proved node in mir must remain mapped in the filtered mir.node_spans table.
+        for key in cli_rep.mir.proved_safe_indices.iter() {
+            assert!(
+                cli_rep.mir.node_spans.contains_key(&key.node_id),
+                "filtered node_spans missing proved_safe_indices node {:?}",
+                key.node_id
+            );
+        }
+        for key in cli_rep.mir.proved_no_overflow.iter() {
+            assert!(
+                cli_rep.mir.node_spans.contains_key(&key.node_id),
+                "filtered node_spans missing proved_no_overflow node {:?}",
+                key.node_id
+            );
+        }
+
+        // 2. Full LSP mode (`collect_semantic = true`) right after CLI mode must NOT receive an
+        //    empty cached semantic delta from CLI mode, AND must match proof counts 100%!
+        let lsp_rep = check_program(&prog);
+        assert!(lsp_rep.ok, "lsp check failed: {:?}", lsp_rep.diagnostics);
+        assert_eq!(
+            cli_rep.proofs.len(),
+            lsp_rep.proofs.len(),
+            "CLI streaming mode and full LSP mode must produce 100% identical proof counts"
+        );
+        assert_eq!(
+            cli_rep.mir.proved_safe_indices, lsp_rep.mir.proved_safe_indices,
+            "CLI and LSP modes must match proved_safe_indices 100%"
+        );
+        assert_eq!(
+            cli_rep.mir.proved_no_overflow, lsp_rep.mir.proved_no_overflow,
+            "CLI and LSP modes must match proved_no_overflow 100%"
+        );
+        assert_eq!(
+            cli_rep.mir.hir.index_ops.len(),
+            lsp_rep.mir.hir.index_ops.len(),
+            "CLI and LSP modes must match mir.hir.index_ops 100%"
+        );
+        assert!(
+            !lsp_rep.semantic.scopes.is_empty()
+                && !lsp_rep.semantic.binding_defs.is_empty()
+                && lsp_rep.semantic.hir.index_ops.len() == lsp_rep.mir.hir.index_ops.len(),
+            "LSP mode must retain full semantic index and semantic.hir even after CLI mode cached"
+        );
+
+        // 3. Disk cache round-trip via streaming JSON (`BufWriter`/`BufReader`) preserves mir.hir & proofs.
+        let cache_dir = std::env::temp_dir().join(format!(
+            "taut_wave4_stream_cache_{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&cache_dir);
+        let (disk_miss, hit1) = check_program_cached_on_disk(&prog, &cache_dir);
+        assert!(!hit1, "first disk check should be a miss");
+        assert!(disk_miss.ok);
+        let (disk_hit, hit2) = check_program_cached_on_disk(&prog, &cache_dir);
+        assert!(hit2, "second disk check should be a hit");
+        assert_eq!(disk_hit.proofs.len(), cli_rep.proofs.len());
+        assert_eq!(
+            disk_hit.mir.proved_safe_indices,
+            cli_rep.mir.proved_safe_indices
+        );
+        assert_eq!(
+            disk_hit.mir.hir.index_ops.len(),
+            cli_rep.mir.hir.index_ops.len()
+        );
+        let _ = std::fs::remove_dir_all(&cache_dir);
+    }

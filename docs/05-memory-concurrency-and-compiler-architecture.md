@@ -39,6 +39,18 @@ flowchart LR
 
 文件句柄、网络连接、数据库事务、线性协议令牌（`AdmittedAttempt`）标注为 `linear` / `MustUse`，由词法 `scoped` / `defer` 在正常返回、错误传播（`?`）与任务取消路径上严格 LIFO 确定性清理。
 
+### 1.4 MVS + Perceus RC 的 5 类实战痛点与人体工学补齐设计
+
+在纯 Taut 编写 `kova`（7 万行编译器）、`wasmvm`（3.4 万行 Wasm 3.0 JIT+WASI 引擎）与 `taut-rt`（370 导出运行时）的真实工程锤炼中，MVS + Biased-RC 已验证无需全局追踪式 GC，但同时也精准暴露了 **5 类结构性痛点**。Taut 采用**人体工学优先、零 GC 污染**的方案逐一封口：
+
+| # | MVS + Perceus 真实痛点 | 根因本质 | 推荐的人体工学解法（语法 / 编译器 / 标准库协同） | 状态 |
+| --- | --- | --- | --- | --- |
+| **1** | **嵌套大容器的“隐式 CoW 性能悬崖”**（如 `var b = inst.memories[0].data` 后忘记清空原槽，导致热循环每次写触发整块 64 KiB CoW 拷贝，慢几十倍） | 唯一性检查（`rc == 1`）是动态的，缺少原地借用路径与零拷贝移出原语 | ① **Hylo 式字段/下标 `inout` 路径投影**：直接写 `write_u32_le(inout inst.memories[0].data, ...)` 或 `mutate_slot(inout a.b.c)`，编译器自动降级为独占原地借用/回写（彻底消灭手写 4 行 `swap-out` 模板）；<br>② **零拷贝移出/交换原语**：`std.mem.take(inout x, empty)`、`std.mem.swap(inout a, inout b)` 保证 `rc == 1` 无缝交接；<br>③ **CoW 可观测与契约**：支持 `TAUT_TRACE_COW=1`（按阈值打印触发 CoW 的函数/字节数）及 `@mem.no_cow` 契约 | 规划补齐（Wave 5 优先） |
+| **2** | **任意可变循环图**（DOM/UI 树双向指针、CFG 回边、Observer 双向订阅） | MVS 值语义天然为无环树/DAG，纯 RC 遇环会泄漏，`Weak` 手写繁琐 | 提供带不可回绕世代号的 **`std.collections.Store[T]` + `Handle`**（类似 Vale 世代引用但零全局税），配套简洁索引语法与作用域批量回收；需要图结构时显式使用句柄表而非指针环 | `Store[T]`/`Handle` 已落地，持续优化易用性 |
+| **3** | **多线程读多写少共享对象的原子 RC 缓存行乒乓**（路由表、共享配置、共享 AST） | Biased-RC 解决了单线程热路径，但跨线程升级为 Shared-RC 后高频读传递仍触发 `atomic_fetch_add/sub` 导致 MESI 抖动 | ① **`std.sync.Frozen[T]` / `RC_IMMORTAL` 只读冻结**：将已构造完毕的只读对象图一次性标记为不朽态（`taut_rc_inc`/`dec` 单分支跳过原子 RMW，并发读彻底零缓存行写入）；<br>② 配合 **`Slice[T]`** 零拷贝视图与结构化并发借用，跨线程只传只读视图不增减 RC | 规划补齐（Wave 5） |
+| **4** | **海量朝生暮死小对象分配开销 & 百万节点级联析构停顿（Cascading Drop）** | RC 需对 99% 死对象逐个 `rc_dec`/`free`；深树同步递归释放会阻塞线程并有爆栈风险 | ① **编译器扁平化**：`[T; N]` 定长栈数组 + `TAG_LIST_FLAT_POD` 紧凑记录 + `TAG_LIST_FLAT_I32/POD` 扁平 `List[Enum]`（消灭 80%+ 堆小对象）；<br>② **`linear record ScratchArena`（Scoped Bump Arena）**：请求/解析/帧级 1 指令 bump 分配，退出 O(1) 整块复位，编译期 `E0821` 保证零泄漏与不逃逸；<br>③ **迭代工作队列释放**：对深递归 RC 释放改用有界迭代栈/工作队列，杜绝百万深链爆栈 | ① 已落地；②③ 规划补齐（Wave 5） |
+| **5** | **在 Taut 内实现自带循环对象堆的客体运行时**（如 Wasm GC、JS/Python VM） | 客体语言允许任意对象环，不能依赖宿主语言 RC | 作为**库/子系统级局部 GC**构建在 `std.os.vmem.VirtualRegion` / 线性数组之上（Mark-Sweep / Moving Collector 仅管理客体堆），宿主 Taut 代码自身保持 0 GC | 架构边界已验证（`wasmvm`） |
+
 ---
 
 ## 2. 显式效应系统与无栈结构化并发（[ADR-0001 D04](adr/0001-architecture-decisions.md)）

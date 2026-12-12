@@ -209,8 +209,10 @@ impl ProjectLoader {
             } else {
                 raw_src
             };
-            let mut prog = parse_with_file_id_cached(&src, file_id)
+            let use_ast_cache = !self.file_overlays.is_empty();
+            let mut prog = parse_with_file_id_cached(&src, file_id, use_ast_cache)
                 .map_err(|e| format!("{}: {}", canon.display(), e))?;
+            drop(src);
             taut_syntax::eval_cfg_attrs_checked(&mut prog)
                 .map_err(|e| format!("{}: {}", canon.display(), e))?;
 

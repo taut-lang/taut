@@ -13,6 +13,7 @@ pub mod pairwise;
 pub(crate) mod pkg_digest;
 pub mod receipt;
 pub mod resolve;
+pub mod rss_profile;
 
 pub use taut_prove::{
     dep_kernel, ghost, l0, lean4, mir_verify, modelcheck, proof_kernel, sep_logic, smt,
@@ -35,10 +36,10 @@ pub use taut_prove::modelcheck::{
 };
 
 pub use checker::{
-    CastVerdict, CheckReport, Diagnostic, ProofRecord, ProofTier, ScopedBindingDef, ScopedVarTypes,
-    SemanticIndex, VerificationSummary, check_cached_verify_lean_cert, check_program,
-    check_program_strict_overflow, check_program_with_strict_overflow, check_type_subsumption,
-    emit_repro_test_from_diagnostics,
+    CastVerdict, CheckConfig, CheckReport, Diagnostic, ProofRecord, ProofTier, ScopedBindingDef,
+    ScopedVarTypes, SemanticIndex, VerificationSummary, check_cached_verify_lean_cert,
+    check_program, check_program_for_cli, check_program_strict_overflow, check_program_with_config,
+    check_program_with_strict_overflow, check_type_subsumption, emit_repro_test_from_diagnostics,
 };
 pub use checker_builtins::{
     BUILTIN_SIGS, BuiltinSig, BuiltinTier, builtin_tier, core_builtin_names,
@@ -46,7 +47,8 @@ pub use checker_builtins::{
 };
 pub use db::{
     IncrementalDb, QueryStats, canonical_std_rel_path, check_program_cached_on_disk,
-    check_program_protocols_cached_on_disk, program_full_hash, program_signature_hash,
+    check_program_protocols_cached_on_disk, clear_fn_mem_cache, program_full_hash,
+    program_signature_hash,
 };
 pub use gpu_graph::{GpuFusionPlan, GpuGraphNode, GpuGraphPlan};
 pub use mir::{MirFnSummary, VerifiedMir};

@@ -16,11 +16,11 @@ impl CheckerCtx {
                 if name == "Any" {
                     return true;
                 }
-                if self.interface_impls.contains_key(&(iface_name.to_string(), name.clone())) {
+                if self.interface_impls.contains(&(iface_name.to_string(), name.clone())) {
                     return true;
                 }
                 if let TypeExpr::Named { name: orig, .. } = ty {
-                    if self.interface_impls.contains_key(&(iface_name.to_string(), orig.clone())) {
+                    if self.interface_impls.contains(&(iface_name.to_string(), orig.clone())) {
                         return true;
                     }
                 }
