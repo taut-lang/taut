@@ -549,4 +549,148 @@ pub fn main() Int {
             assert_eq!(st.live_objects, 0, "JIT {}::{} leaked: {:?}", label, test_fn, st);
         }
     }
+
+    #[test]
+    fn discarded_if_else_chain_with_rc_tail_and_field_cow_zero_leaks_jit_and_aot() {
+        let _guard = crate::jit::tests::PERCEUS_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let src = r#"
+import std.collections
+
+pub record Frame {
+    active Bool
+    label  Text
+}
+
+pub record Holder {
+    buf Bytes
+}
+
+pure fn make_opt(lbl Text) Option[Frame] {
+    Some(Frame { active = true, label = lbl })
+}
+
+pure fn make_piece(n Int) Text {
+    if n % 2 == 0 { "ab" } else { "cd" }
+}
+
+pure fn make_bytes_piece(n Int) Bytes {
+    var b = Bytes.new(0)
+    b.push((65 + (n % 26)) as UInt8)
+    b.push((66 + (n % 26)) as UInt8)
+    b
+}
+
+impl Holder {
+    pub pure fn append_pieces(inout self, n Int) {
+        self.buf.push_text(make_piece(n) ++ "!")
+        self.buf.append(make_bytes_piece(n))
+    }
+}
+
+pure fn run_discarded_chain_unit(kind Int, inout stack List[Frame], inout defs collections.Map[Text, Frame]) {
+    if kind == 0 {
+        stack.push(Frame { active = true, label = "push" })
+    } else if kind == 1 {
+        discard stack.pop()
+    } else if kind == 2 {
+        discard make_opt("tmp")
+    } else if kind == 3 {
+        defs.remove("k")
+    } else if kind == 4 {
+        defs.set("k", Frame { active = false, label = "v" })
+    }
+}
+
+pub fn main() Int {
+    var stack List[Frame] = []
+    var defs = collections.Map[Text, Frame].new()
+    var i = 0
+    while i < 200 {
+        // Statement `if`/`else if` chain mixing `discard stack.pop()` / `discard make_opt(...)`
+        // (`tail = None`) with a trailing RC-valued `defs.remove(...)` arm.
+        let step = i % 5
+        if step == 0 {
+            stack.push(Frame { active = true, label = "a" })
+        } else if step == 1 {
+            discard stack.pop()
+        } else if step == 2 {
+            discard make_opt("b")
+        } else if step == 3 {
+            defs.set("k", Frame { active = true, label = "c" })
+        } else if step == 4 {
+            defs.remove("k")
+        }
+
+        // Same pattern inside a discarded `match` arm and a `Unit`-returning function tail.
+        match step {
+            0 => run_discarded_chain_unit(0, stack, defs)
+            1 => run_discarded_chain_unit(1, stack, defs)
+            2 => run_discarded_chain_unit(2, stack, defs)
+            3 => run_discarded_chain_unit(4, stack, defs)
+            _ => run_discarded_chain_unit(3, stack, defs)
+        }
+        i += 1
+    }
+
+    var h = Holder { buf = Bytes.new(0) }
+    var j = 0
+    while j < 50 {
+        h.append_pieces(j)
+        j += 1
+    }
+    // 50 * (3 + 2) = 250 bytes, stack and defs are empty
+    h.buf.len() + len(stack) + defs.len()
+}
+"#;
+        let tmp_dir = std::env::temp_dir().join(format!(
+            "taut_discarded_if_chain_regression_{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+        std::fs::create_dir_all(&tmp_dir).expect("mkdir tmp");
+        let entry = tmp_dir.join("main.taut");
+        std::fs::write(&entry, src).expect("write regression test");
+        let prog = taut_pkg::load_program_with_imports(&entry).expect("load regression test");
+        let rep = taut_verify::check_program(&prog);
+        assert!(rep.ok, "regression verify failed: {:?}", rep.diagnostics);
+
+        // 1. Cranelift JIT + zero-leak Perceus check
+        taut_rt::perceus::reset_stats();
+        let jit = crate::JitProgram::compile_with_hir(
+            &prog,
+            Some(&rep.mir.infallible_casts),
+            rep.verified_hir(),
+        )
+        .expect("JIT compile regression test");
+        let jit_res = jit.call_0("main").expect("JIT run regression test");
+        assert_eq!(jit_res, 250, "JIT regression result mismatch");
+        let st = taut_rt::perceus::snapshot_stats();
+        assert_eq!(
+            st.live_objects, 0,
+            "JIT regression leaked objects: {:?}",
+            st
+        );
+
+        // 2. LLVM AOT + zero-leak check
+        let bin = tmp_dir.join("discarded_if_chain_bin");
+        let mut opts = taut_llvm::llvm_aot::BuildOptions::default();
+        opts.apply_verified_mir(&rep.mir);
+        let (_art, out) = taut_llvm::llvm_aot::compile_and_run_for_test(&prog, &bin, &opts)
+            .expect("LLVM AOT compile & run regression test");
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            out.status.success()
+                && stdout.contains("main() => 250")
+                && stdout.contains("live_objects=0"),
+            "LLVM AOT regression failed: status={:?}\nstdout={}\nstderr={}",
+            out.status,
+            stdout,
+            stderr
+        );
+
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+    }
 }

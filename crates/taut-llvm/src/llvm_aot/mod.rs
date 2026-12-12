@@ -28,6 +28,17 @@ use taut_syntax::*;
 
 static AOT_TMP_SEQ: AtomicU64 = AtomicU64::new(1);
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum BlockMode {
+    /// Produce an owned RC value (caller assumes ownership and will `rc_dec`).
+    Owned,
+    /// Produce a non-RC scalar value (`Int`, `Bool`, `Float`, `Ptr`, ...); RC temps flushed internally.
+    Scalar,
+    /// Statement/discarded context: propagates through `if`/`else if`/`match`/`block` so
+    /// heterogeneous statement arms never upgrade to `Owned`, and always yields `"0"`.
+    Discarded,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum OutputKind {
     Executable,

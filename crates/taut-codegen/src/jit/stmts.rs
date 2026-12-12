@@ -4,7 +4,7 @@ impl<'a, 'b> FnLower<'a, 'b> {
     pub(super) fn lower_block(
         &mut self,
         blk: &Block,
-        want_owned_tail: bool,
+        mode: BlockMode,
         expected_tail_ty: Option<&TypeExpr>,
     ) -> Result<Value, String> {
         let saved = self.save_lexical();
@@ -444,9 +444,19 @@ impl<'a, 'b> FnLower<'a, 'b> {
                                     let mut temps = Vec::new();
                                     let mut tail_vals = Vec::with_capacity(args.len().saturating_sub(1));
                                     for a in &args[1..] {
-                                        tail_vals.push(self.lower_expr_borrowed(&a.value, &mut temps)?);
+                                        self.temp_rc_scopes.push(temps);
+                                        let mut atemps = Vec::new();
+                                        let v = self.lower_expr_borrowed(&a.value, &mut atemps)?;
+                                        temps = self.temp_rc_scopes.pop().unwrap();
+                                        if self.terminated {
+                                            break;
+                                        }
+                                        temps.extend(atemps);
+                                        tail_vals.push(v);
                                     }
-                                    self.flush_temps(&temps);
+                                    if self.terminated {
+                                        break;
+                                    }
                                     let uniq_handle = ensure_unique_owner(self)?;
                                     let idx_v = self.builder.ins().iconst(types::I64, fidx as i64);
                                     let xs_val = self.call_rt_2_vals(self.rt.rc_get_field, uniq_handle, idx_v);
@@ -457,6 +467,7 @@ impl<'a, 'b> FnLower<'a, 'b> {
                                     let call = self.builder.ins().call(fref, &call_args);
                                     let fresh = self.builder.inst_results(call)[0];
                                     self.call_rt_3_void(self.rt.rc_set_field_raw, uniq_handle, fidx as i64, fresh);
+                                    self.flush_temps(&temps);
                                 } else {
                                     let rhs = if field_is_rc && *op == AssignOp::Set {
                                         self.lower_expr_owned(value, field_ty.as_ref())?
@@ -764,7 +775,7 @@ impl<'a, 'b> FnLower<'a, 'b> {
                     _ => {}
                 },
                 Stmt::Mutate { body, .. } | Stmt::Phase { body, .. } => {
-                    let _ = self.lower_block(body, false, None)?;
+                    let _ = self.lower_block(body, BlockMode::Discarded, None)?;
                 }
                 Stmt::Return { value, .. } => {
                     let mut move_skip_var: Option<Variable> = None;
@@ -972,7 +983,7 @@ impl<'a, 'b> FnLower<'a, 'b> {
                         res_is_rc: false,
                         res_expected: None,
                     });
-                    let _ = self.lower_block(body, false, None)?;
+                    let _ = self.lower_block(body, BlockMode::Discarded, None)?;
                     self.loop_stack.pop();
 
                     if let Some(latch) = async_latch {
@@ -994,7 +1005,7 @@ impl<'a, 'b> FnLower<'a, 'b> {
                     }
                 }
                 Stmt::Expr { expr, .. } => {
-                    last = self.lower_expr_discarded(expr)?;
+                    let _ = self.lower_expr_discarded(expr)?;
                 }
                 Stmt::LetTuple { .. } | Stmt::For { .. } | Stmt::Defer { .. } | Stmt::Ghost { .. } => {}
             }
@@ -1003,13 +1014,17 @@ impl<'a, 'b> FnLower<'a, 'b> {
         let mut move_skip_var: Option<Variable> = None;
         if !self.terminated {
             if let Some(tail) = &blk.tail {
-                if want_owned_tail {
-                    if let ExprKind::Ident(tname) = &tail.kind {
-                        if !self.inout_vars.contains(tname) {
-                            if let Some(&tv) = self.vars.get(tname) {
-                                if self.find_owned_var_in_scopes(tv, scope_idx) {
-                                    move_skip_var = Some(tv);
-                                    last = self.builder.use_var(tv);
+                match mode {
+                    BlockMode::Owned => {
+                        if let ExprKind::Ident(tname) = &tail.kind {
+                            if !self.inout_vars.contains(tname) {
+                                if let Some(&tv) = self.vars.get(tname) {
+                                    if self.find_owned_var_in_scopes(tv, scope_idx) {
+                                        move_skip_var = Some(tv);
+                                        last = self.builder.use_var(tv);
+                                    } else {
+                                        last = self.lower_expr_owned(tail, expected_tail_ty)?;
+                                    }
                                 } else {
                                     last = self.lower_expr_owned(tail, expected_tail_ty)?;
                                 }
@@ -1019,21 +1034,18 @@ impl<'a, 'b> FnLower<'a, 'b> {
                         } else {
                             last = self.lower_expr_owned(tail, expected_tail_ty)?;
                         }
-                    } else {
-                        last = self.lower_expr_owned(tail, expected_tail_ty)?;
                     }
-                } else if matches!(
-                    expected_tail_ty.and_then(|t| scalar_kind_of_ty(t, self.alias_bases)),
-                    Some(ScalarKind::F32 | ScalarKind::F16 | ScalarKind::BF16)
-                ) {
-                    let mut temps = Vec::new();
-                    let v = self.lower_expr_borrowed_expected(tail, expected_tail_ty, &mut temps)?;
-                    if !self.terminated {
-                        self.flush_temps(&temps);
+                    BlockMode::Discarded => {
+                        let _ = self.lower_expr_discarded(tail)?;
                     }
-                    last = v;
-                } else {
-                    last = self.lower_expr_discarded(tail)?;
+                    BlockMode::Scalar => {
+                        let mut temps = Vec::new();
+                        let v = self.lower_expr_borrowed_expected(tail, expected_tail_ty, &mut temps)?;
+                        if !self.terminated {
+                            self.flush_temps(&temps);
+                        }
+                        last = v;
+                    }
                 }
             }
             if !self.terminated {
@@ -1275,15 +1287,15 @@ impl<'a, 'b> FnLower<'a, 'b> {
                     cond,
                     then_block,
                     else_branch.as_deref(),
-                    true,
+                    BlockMode::Owned,
                     expected_ty.or(fallback.as_ref()),
                 )
             }
             ExprKind::Match { scrutinee, arms } => {
                 let fallback = expected_ty.is_none().then(|| self.infer_expr_type(expr));
-                self.lower_match(scrutinee, arms, true, expected_ty.or(fallback.as_ref()))
+                self.lower_match(scrutinee, arms, BlockMode::Owned, expected_ty.or(fallback.as_ref()))
             }
-            ExprKind::Block(blk) | ExprKind::Unsafe(blk) => self.lower_block(blk, true, expected_ty),
+            ExprKind::Block(blk) | ExprKind::Unsafe(blk) => self.lower_block(blk, BlockMode::Owned, expected_ty),
             _ => self.lower_expr_fresh(expr, expected_ty),
         }
     }
@@ -1294,9 +1306,9 @@ impl<'a, 'b> FnLower<'a, 'b> {
                 cond,
                 then_block,
                 else_branch,
-            } => self.lower_if(cond, then_block, else_branch.as_deref(), false, None),
-            ExprKind::Match { scrutinee, arms } => self.lower_match(scrutinee, arms, false, None),
-            ExprKind::Block(blk) | ExprKind::Unsafe(blk) => self.lower_block(blk, false, None),
+            } => self.lower_if(cond, then_block, else_branch.as_deref(), BlockMode::Discarded, None),
+            ExprKind::Match { scrutinee, arms } => self.lower_match(scrutinee, arms, BlockMode::Discarded, None),
+            ExprKind::Block(blk) | ExprKind::Unsafe(blk) => self.lower_block(blk, BlockMode::Discarded, None),
             _ => {
                 let mut temps = Vec::new();
                 let v = self.lower_expr_borrowed(expr, &mut temps)?;
@@ -1362,15 +1374,15 @@ impl<'a, 'b> FnLower<'a, 'b> {
                         cond,
                         then_block,
                         else_branch.as_deref(),
-                        false,
+                        BlockMode::Scalar,
                         expected_ty,
                     );
                 }
                 ExprKind::Match { scrutinee, arms } => {
-                    return self.lower_match(scrutinee, arms, false, expected_ty);
+                    return self.lower_match(scrutinee, arms, BlockMode::Scalar, expected_ty);
                 }
                 ExprKind::Block(blk) | ExprKind::Unsafe(blk) => {
-                    return self.lower_block(blk, false, expected_ty);
+                    return self.lower_block(blk, BlockMode::Scalar, expected_ty);
                 }
                 _ => {}
             }
@@ -1508,7 +1520,8 @@ impl<'a, 'b> FnLower<'a, 'b> {
                 else_branch,
             } => {
                 let want_owned = self.expr_produces_rc(expr);
-                let v = self.lower_if(cond, then_block, else_branch.as_deref(), want_owned, None)?;
+                let mode = if want_owned { BlockMode::Owned } else { BlockMode::Scalar };
+                let v = self.lower_if(cond, then_block, else_branch.as_deref(), mode, None)?;
                 if want_owned && !self.terminated {
                     temps.push(v);
                 }
@@ -1516,8 +1529,9 @@ impl<'a, 'b> FnLower<'a, 'b> {
             }
             ExprKind::Match { scrutinee, arms } => {
                 let want_owned = self.expr_produces_rc(expr);
+                let mode = if want_owned { BlockMode::Owned } else { BlockMode::Scalar };
                 let inferred = want_owned.then(|| self.infer_expr_type(expr));
-                let v = self.lower_match(scrutinee, arms, want_owned, inferred.as_ref())?;
+                let v = self.lower_match(scrutinee, arms, mode, inferred.as_ref())?;
                 if want_owned && !self.terminated {
                     temps.push(v);
                 }
@@ -1525,7 +1539,8 @@ impl<'a, 'b> FnLower<'a, 'b> {
             }
             ExprKind::Block(blk) | ExprKind::Unsafe(blk) => {
                 let want_owned = self.expr_produces_rc(expr);
-                let v = self.lower_block(blk, want_owned, None)?;
+                let mode = if want_owned { BlockMode::Owned } else { BlockMode::Scalar };
+                let v = self.lower_block(blk, mode, None)?;
                 if want_owned && !self.terminated {
                     temps.push(v);
                 }
@@ -1590,7 +1605,7 @@ impl<'a, 'b> FnLower<'a, 'b> {
         cond: &Expr,
         then_block: &Block,
         else_branch: Option<&Expr>,
-        want_owned: bool,
+        mode: BlockMode,
         expected_ty: Option<&TypeExpr>,
     ) -> Result<Value, String> {
         let inferred_nf = if expected_ty.is_none() {
@@ -1632,7 +1647,7 @@ impl<'a, 'b> FnLower<'a, 'b> {
 
         self.builder.switch_to_block(then_b);
         self.builder.seal_block(then_b);
-        let tv = self.lower_block(then_block, want_owned, eff_expected)?;
+        let tv = self.lower_block(then_block, mode, eff_expected)?;
         let then_term = self.terminated;
         if !then_term {
             self.builder.ins().jump(merge_b, &[tv.into()]);
@@ -1642,10 +1657,10 @@ impl<'a, 'b> FnLower<'a, 'b> {
         self.builder.switch_to_block(else_b);
         self.builder.seal_block(else_b);
         let ev = match else_branch {
-            Some(eb) => {
-                if want_owned {
-                    self.lower_expr_owned(eb, eff_expected)?
-                } else {
+            Some(eb) => match mode {
+                BlockMode::Owned => self.lower_expr_owned(eb, eff_expected)?,
+                BlockMode::Discarded => self.lower_expr_discarded(eb)?,
+                BlockMode::Scalar => {
                     let mut etemps = Vec::new();
                     let v = self.lower_expr_borrowed_expected(eb, eff_expected, &mut etemps)?;
                     if !self.terminated {
@@ -1653,7 +1668,7 @@ impl<'a, 'b> FnLower<'a, 'b> {
                     }
                     v
                 }
-            }
+            },
             None => self.builder.ins().iconst(types::I64, 0),
         };
         let else_term = self.terminated;
@@ -1865,7 +1880,7 @@ impl<'a, 'b> FnLower<'a, 'b> {
         &mut self,
         scrutinee: &Expr,
         arms: &[MatchArm],
-        want_owned: bool,
+        mode: BlockMode,
         expected_ty: Option<&TypeExpr>,
     ) -> Result<Value, String> {
         let scrutinee_ty = self.infer_expr_type(scrutinee);
@@ -1905,15 +1920,17 @@ impl<'a, 'b> FnLower<'a, 'b> {
                 && arm.patterns.len() == 1
                 && matches!(arm.patterns[0], Pattern::Wildcard(_));
             if is_unconditional_wild {
-                let v = if want_owned {
-                    self.lower_expr_owned(&arm.body, expected_ty)?
-                } else {
-                    let mut atemps = Vec::new();
-                    let av = self.lower_expr_borrowed_expected(&arm.body, expected_ty, &mut atemps)?;
-                    if !self.terminated {
-                        self.flush_temps(&atemps);
+                let v = match mode {
+                    BlockMode::Owned => self.lower_expr_owned(&arm.body, expected_ty)?,
+                    BlockMode::Discarded => self.lower_expr_discarded(&arm.body)?,
+                    BlockMode::Scalar => {
+                        let mut atemps = Vec::new();
+                        let av = self.lower_expr_borrowed_expected(&arm.body, expected_ty, &mut atemps)?;
+                        if !self.terminated {
+                            self.flush_temps(&atemps);
+                        }
+                        av
                     }
-                    av
                 };
                 if !self.terminated {
                     self.builder.ins().jump(merge_b, &[v.into()]);
@@ -2005,13 +2022,17 @@ impl<'a, 'b> FnLower<'a, 'b> {
                 self.builder.seal_block(body_b);
             }
             let mut move_skip_var: Option<Variable> = None;
-            let v = if want_owned {
-                if let ExprKind::Ident(tname) = &arm.body.kind {
-                    if !self.inout_vars.contains(tname) {
-                        if let Some(&tv) = self.vars.get(tname) {
-                            if self.find_owned_var_in_scopes(tv, arm_scope_idx) {
-                                move_skip_var = Some(tv);
-                                self.builder.use_var(tv)
+            let v = match mode {
+                BlockMode::Owned => {
+                    if let ExprKind::Ident(tname) = &arm.body.kind {
+                        if !self.inout_vars.contains(tname) {
+                            if let Some(&tv) = self.vars.get(tname) {
+                                if self.find_owned_var_in_scopes(tv, arm_scope_idx) {
+                                    move_skip_var = Some(tv);
+                                    self.builder.use_var(tv)
+                                } else {
+                                    self.lower_expr_owned(&arm.body, expected_ty)?
+                                }
                             } else {
                                 self.lower_expr_owned(&arm.body, expected_ty)?
                             }
@@ -2021,16 +2042,16 @@ impl<'a, 'b> FnLower<'a, 'b> {
                     } else {
                         self.lower_expr_owned(&arm.body, expected_ty)?
                     }
-                } else {
-                    self.lower_expr_owned(&arm.body, expected_ty)?
                 }
-            } else {
-                let mut atemps = Vec::new();
-                let av = self.lower_expr_borrowed_expected(&arm.body, expected_ty, &mut atemps)?;
-                if !self.terminated {
-                    self.flush_temps(&atemps);
+                BlockMode::Discarded => self.lower_expr_discarded(&arm.body)?,
+                BlockMode::Scalar => {
+                    let mut atemps = Vec::new();
+                    let av = self.lower_expr_borrowed_expected(&arm.body, expected_ty, &mut atemps)?;
+                    if !self.terminated {
+                        self.flush_temps(&atemps);
+                    }
+                    av
                 }
-                av
             };
             if !self.terminated {
                 self.emit_cleanup_scopes_from(arm_scope_idx, move_skip_var);

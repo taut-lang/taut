@@ -314,7 +314,7 @@ else_2:
   br label %endif_3
 endif_3:
   %t25 = load i64, ptr %ifres_4
-  ret i64 %t25
+  ret i64 0
 }
 
 define internal i64 @taut_fn_http_buf_reserve(i64 %arg_0, i64 %arg_1) nounwind {
@@ -547,7 +547,7 @@ then_30:
   %t98 = load i64, ptr %v_cur_len_6
   %t99 = call ptr @memcpy(ptr %t95, ptr %t97, i64 %t98)
   %t100 = ptrtoint ptr %t99 to i64
-  store i64 %t100, ptr %ifres_22
+  store i64 0, ptr %ifres_22
   br label %endif_32
 else_31:
   store i64 0, ptr %ifres_22
@@ -1774,7 +1774,7 @@ then_9:
   %t41 = call i64 @taut_fn_http_buf_push_le(i64 %t40, i64 7883960361330765101, i64 8)
   %t42 = load i64, ptr %v_ctl_1
   %t43 = call i64 @taut_fn_http_buf_push_le(i64 %t42, i64 35391339176037, i64 6)
-  store i64 %t43, ptr %ifres_18
+  store i64 0, ptr %ifres_18
   br label %endif_11
 else_10:
   %t44 = load i64, ptr %v_ctl_1
@@ -1787,7 +1787,7 @@ else_10:
   %t51 = call i64 @taut_fn_http_buf_push_le(i64 %t50, i64 3473155357632197677, i64 8)
   %t52 = load i64, ptr %v_ctl_1
   %t53 = call i64 @taut_fn_http_buf_push_le(i64 %t52, i64 8240, i64 2)
-  store i64 %t53, ptr %ifres_18
+  store i64 0, ptr %ifres_18
   br label %endif_11
 endif_11:
   %t54 = load i64, ptr %ifres_18
@@ -1825,7 +1825,7 @@ then_14:
   %t78 = load i64, ptr %v_method_len_6
   %t79 = load i64, ptr %v_is_win_17
   %t80 = call i64 @taut_fn_http_buf_push_quoted(i64 %t76, i64 %t77, i64 %t78, i64 %t79)
-  store i64 %t80, ptr %ifres_20
+  store i64 0, ptr %ifres_20
   br label %endif_16
 else_15:
   store i64 1414745936, ptr %v_post_word_21
@@ -1833,7 +1833,7 @@ else_15:
   %t82 = ptrtoint ptr %v_post_word_21 to i64
   %t83 = load i64, ptr %v_is_win_17
   %t84 = call i64 @taut_fn_http_buf_push_quoted(i64 %t81, i64 %t82, i64 4, i64 %t83)
-  store i64 %t84, ptr %ifres_20
+  store i64 0, ptr %ifres_20
   br label %endif_16
 endif_16:
   %t85 = load i64, ptr %ifres_20
@@ -1968,7 +1968,7 @@ then_39:
   %t162 = sub i64 %t160, %t161
   %t163 = load i64, ptr %v_is_win_17
   %t164 = call i64 @taut_fn_http_buf_push_quoted(i64 %t156, i64 %t159, i64 %t162, i64 %t163)
-  store i64 %t164, ptr %ifres_31
+  store i64 0, ptr %ifres_31
   br label %endif_41
 else_40:
   store i64 0, ptr %ifres_31
@@ -2048,7 +2048,7 @@ then_50:
   %t212 = call i64 @taut_fn_http_buf_push_bytes(i64 %t209, i64 %t210, i64 %t211)
   %t213 = load i64, ptr %v_ctl_1
   %t214 = call i64 @taut_fn_http_buf_push_byte(i64 %t213, i64 39)
-  store i64 %t214, ptr %ifres_37
+  store i64 0, ptr %ifres_37
   br label %endif_52
 else_51:
   %t215 = load i64, ptr %v_ctl_1
@@ -2061,18 +2061,18 @@ else_51:
   %t222 = call i64 @taut_fn_http_buf_push_bytes(i64 %t219, i64 %t220, i64 %t221)
   %t223 = load i64, ptr %v_ctl_1
   %t224 = call i64 @taut_fn_http_buf_push_byte(i64 %t223, i64 34)
-  store i64 %t224, ptr %ifres_37
+  store i64 0, ptr %ifres_37
   br label %endif_52
 endif_52:
   %t225 = load i64, ptr %ifres_37
-  store i64 %t225, ptr %ifres_35
+  store i64 0, ptr %ifres_35
   br label %endif_49
 else_48:
   store i64 0, ptr %ifres_35
   br label %endif_49
 endif_49:
   %t226 = load i64, ptr %ifres_35
-  store i64 %t226, ptr %ifres_33
+  store i64 0, ptr %ifres_33
   br label %endif_46
 else_45:
   store i64 0, ptr %ifres_33
@@ -5354,7 +5354,7 @@ then_4:
   %t15 = load i64, ptr %v_copy_n_7
   %t16 = call ptr @memcpy(ptr %t12, ptr %t14, i64 %t15)
   %t17 = ptrtoint ptr %t16 to i64
-  store i64 %t17, ptr %ifres_9
+  store i64 0, ptr %ifres_9
   br label %endif_6
 else_5:
   store i64 0, ptr %ifres_9
@@ -7292,7 +7292,7 @@ else_16:
   br label %endif_17
 endif_17:
   %t42 = load i64, ptr %ifres_11
-  store i64 %t42, ptr %ifres_10
+  store i64 0, ptr %ifres_10
   br label %endif_14
 else_13:
   store i64 0, ptr %ifres_10
@@ -8012,7 +8012,7 @@ entry:
   %t17 = ptrtoint ptr %t16 to i64
   %t18 = load i64, ptr %v_sa_1
   %t19 = call i64 @taut_fn_net_store_udp_peer_into(i64 %t17, i64 %t18)
-  ret i64 %t19
+  ret i64 0
 }
 
 define internal i64 @taut_fn_rt_net_udp_recv_from_into(i64 %arg_0, i64 %arg_1, i64 %arg_2, i64 %arg_3) nounwind {
@@ -8936,14 +8936,14 @@ else_53:
   br label %endif_54
 endif_54:
   %t201 = load i64, ptr %ifres_40
-  store i64 %t201, ptr %ifres_33
+  store i64 0, ptr %ifres_33
   br label %endif_43
 else_42:
   store i64 0, ptr %ifres_33
   br label %endif_43
 endif_43:
   %t202 = load i64, ptr %ifres_33
-  store i64 %t202, ptr %ifres_30
+  store i64 0, ptr %ifres_30
   br label %endif_37
 else_36:
   store i64 0, ptr %ifres_30
@@ -10839,7 +10839,7 @@ then_11:
   %t42 = load i64, ptr %v_safe_n_4
   %t43 = call ptr @memcpy(ptr %t39, ptr %t41, i64 %t42)
   %t44 = ptrtoint ptr %t43 to i64
-  store i64 %t44, ptr %ifres_11
+  store i64 0, ptr %ifres_11
   br label %endif_13
 else_12:
   store i64 0, ptr %ifres_11
@@ -11231,7 +11231,7 @@ else_33:
   br label %endif_34
 endif_34:
   %t139 = load i64, ptr %ifres_21
-  store i64 %t139, ptr %ifres_17
+  store i64 0, ptr %ifres_17
   br label %endif_27
 else_26:
   store i64 0, ptr %ifres_17
@@ -11626,7 +11626,7 @@ then_4:
   %t18 = call i64 @taut_fn_rt_obj_data(i64 %t17)
   %t19 = load i64, ptr %v_n_3
   %t20 = call i64 @taut_fn_pal_write_fd(i64 %t16, i64 %t18, i64 %t19)
-  store i64 %t20, ptr %ifres_4
+  store i64 0, ptr %ifres_4
   br label %endif_6
 else_5:
   store i64 0, ptr %ifres_4
@@ -11684,7 +11684,7 @@ then_4:
   %t18 = call i64 @taut_fn_rt_obj_data(i64 %t17)
   %t19 = load i64, ptr %v_n_3
   %t20 = call i64 @taut_fn_pal_write_fd(i64 %t16, i64 %t18, i64 %t19)
-  store i64 %t20, ptr %ifres_4
+  store i64 0, ptr %ifres_4
   br label %endif_6
 else_5:
   store i64 0, ptr %ifres_4
@@ -11984,7 +11984,7 @@ else_8:
   br label %endif_9
 endif_9:
   %t42 = load i64, ptr %ifres_6
-  store i64 %t42, ptr %ifres_4
+  store i64 0, ptr %ifres_4
   br label %endif_6
 else_5:
   store i64 0, ptr %ifres_4
@@ -12334,7 +12334,7 @@ endif_18:
   store i64 %t66, ptr %v_buf_9
   %t67 = load i64, ptr %v_next_cap_12
   store i64 %t67, ptr %v_cap_7
-  store i64 %t65, ptr %ifres_11
+  store i64 0, ptr %ifres_11
   br label %endif_15
 else_14:
   store i64 0, ptr %ifres_11
@@ -12487,7 +12487,7 @@ else_10:
   br label %endif_11
 endif_11:
   %t39 = load i64, ptr %ifres_11
-  store i64 %t39, ptr %ifres_9
+  store i64 0, ptr %ifres_9
   br label %endif_8
 else_7:
   store i64 0, ptr %ifres_9
@@ -12645,7 +12645,7 @@ endif_15:
   store i64 %t49, ptr %v_buf_6
   %t50 = load i64, ptr %v_next_cap_9
   store i64 %t50, ptr %v_cap_4
-  store i64 %t48, ptr %ifres_8
+  store i64 0, ptr %ifres_8
   br label %endif_12
 else_11:
   store i64 0, ptr %ifres_8
@@ -12798,7 +12798,7 @@ else_10:
   br label %endif_11
 endif_11:
   %t39 = load i64, ptr %ifres_11
-  store i64 %t39, ptr %ifres_9
+  store i64 0, ptr %ifres_9
   br label %endif_8
 else_7:
   store i64 0, ptr %ifres_9
@@ -14741,7 +14741,7 @@ then_15:
   %t48 = load i64, ptr %v_len_3
   %t49 = call ptr @memcpy(ptr %t45, ptr %t47, i64 %t48)
   %t50 = ptrtoint ptr %t49 to i64
-  store i64 %t50, ptr %ifres_13
+  store i64 0, ptr %ifres_13
   br label %endif_17
 else_16:
   store i64 0, ptr %ifres_13
@@ -14787,7 +14787,7 @@ endif_20:
   %t66 = load i64, ptr %v_next_cap_9
   store i64 %t66, ptr %v_cap_2
   store i64 1, ptr %v_on_heap_4
-  store i64 %t64, ptr %ifres_8
+  store i64 0, ptr %ifres_8
   br label %endif_9
 else_8:
   store i64 0, ptr %ifres_8
@@ -16585,7 +16585,7 @@ then_7:
   %t33 = load i64, ptr %v_clen_4
   %t34 = call ptr @memcpy(ptr %t30, ptr %t32, i64 %t33)
   %t35 = ptrtoint ptr %t34 to i64
-  store i64 %t35, ptr %ifres_9
+  store i64 0, ptr %ifres_9
   br label %endif_9
 else_8:
   store i64 0, ptr %ifres_9
@@ -16756,7 +16756,7 @@ endif_27:
   store i64 %t144, ptr %v_buf_15
   %t145 = load i64, ptr %v_next_cap_18
   store i64 %t145, ptr %v_cap_13
-  store i64 %t143, ptr %ifres_17
+  store i64 0, ptr %ifres_17
   br label %endif_24
 else_23:
   store i64 0, ptr %ifres_17
@@ -17826,7 +17826,7 @@ else_8:
   br label %endif_9
 endif_9:
   %t31 = load i64, ptr %ifres_9
-  store i64 %t31, ptr %ifres_7
+  store i64 0, ptr %ifres_7
   br label %endif_6
 else_5:
   store i64 0, ptr %ifres_7
@@ -18223,7 +18223,7 @@ endif_24:
   store i64 %t68, ptr %v_items_7
   %t69 = load i64, ptr %v_ncap_14
   store i64 %t69, ptr %v_cap_5
-  store i64 %t67, ptr %ifres_13
+  store i64 0, ptr %ifres_13
   br label %endif_21
 else_20:
   store i64 0, ptr %ifres_13
@@ -18364,14 +18364,14 @@ then_40:
   %t156 = mul i64 %t155, 8
   %t157 = call ptr @memcpy(ptr %t152, ptr %t154, i64 %t156)
   %t158 = ptrtoint ptr %t157 to i64
-  store i64 %t158, ptr %ifres_26
+  store i64 0, ptr %ifres_26
   br label %endif_42
 else_41:
   store i64 0, ptr %ifres_26
   br label %endif_42
 endif_42:
   %t159 = load i64, ptr %ifres_26
-  store i64 %t159, ptr %ifres_25
+  store i64 0, ptr %ifres_25
   br label %endif_39
 else_38:
   store i64 0, ptr %v_k_27
@@ -18554,7 +18554,7 @@ then_7:
   %t35 = load i64, ptr %v_plen_4
   %t36 = call ptr @memcpy(ptr %t31, ptr %t34, i64 %t35)
   %t37 = ptrtoint ptr %t36 to i64
-  store i64 %t37, ptr %ifres_11
+  store i64 0, ptr %ifres_11
   br label %endif_9
 else_8:
   store i64 0, ptr %ifres_11
@@ -18588,7 +18588,7 @@ then_10:
   %t60 = load i64, ptr %v_nlen_5
   %t61 = call ptr @memcpy(ptr %t56, ptr %t59, i64 %t60)
   %t62 = ptrtoint ptr %t61 to i64
-  store i64 %t62, ptr %ifres_12
+  store i64 0, ptr %ifres_12
   br label %endif_12
 else_11:
   store i64 0, ptr %ifres_12
@@ -20502,14 +20502,14 @@ then_1:
   %t8 = trunc i64 %t7 to i32
   %t9 = call i32 @close(i32 %t8)
   %t10 = sext i32 %t9 to i64
-  store i64 %t10, ptr %ifres_2
+  store i64 0, ptr %ifres_2
   br label %endif_3
 else_2:
   store i64 0, ptr %ifres_2
   br label %endif_3
 endif_3:
   %t11 = load i64, ptr %ifres_2
-  ret i64 %t11
+  ret i64 0
 }
 
 define internal i64 @taut_fn_pal_net_set_reuse(i64 %arg_0) nounwind {
@@ -20558,7 +20558,7 @@ entry:
   %t36 = trunc i64 %t35 to i32
   %t37 = call i32 @setsockopt(i32 %t25, i32 %t28, i32 %t31, ptr %t33, i32 %t36)
   %t38 = sext i32 %t37 to i64
-  ret i64 %t38
+  ret i64 0
 }
 
 define internal i64 @taut_fn_pal_net_set_reuseaddr(i64 %arg_0) nounwind {
@@ -20590,7 +20590,7 @@ entry:
   %t19 = trunc i64 %t18 to i32
   %t20 = call i32 @setsockopt(i32 %t8, i32 %t11, i32 %t14, ptr %t16, i32 %t19)
   %t21 = sext i32 %t20 to i64
-  ret i64 %t21
+  ret i64 0
 }
 
 define internal i64 @taut_fn_pal_net_set_nodelay(i64 %arg_0, i64 %arg_1) nounwind {
@@ -21288,7 +21288,7 @@ then_4:
   %t29 = load i64, ptr %v_n_5
   %t30 = call ptr @memcpy(ptr %t26, ptr %t28, i64 %t29)
   %t31 = ptrtoint ptr %t30 to i64
-  store i64 %t31, ptr %ifres_6
+  store i64 0, ptr %ifres_6
   br label %endif_6
 else_5:
   store i64 0, ptr %ifres_6
@@ -21608,7 +21608,7 @@ then_4:
   %t29 = load i64, ptr %v_n_5
   %t30 = call ptr @memcpy(ptr %t26, ptr %t28, i64 %t29)
   %t31 = ptrtoint ptr %t30 to i64
-  store i64 %t31, ptr %ifres_6
+  store i64 0, ptr %ifres_6
   br label %endif_6
 else_5:
   store i64 0, ptr %ifres_6
@@ -22063,7 +22063,7 @@ else_2:
   br label %endif_3
 endif_3:
   %t6 = load i64, ptr %ifres_2
-  ret i64 %t6
+  ret i64 0
 }
 
 define internal i64 @taut_fn_pal_net_inet_ntop(i64 %arg_0, i64 %arg_1, i64 %arg_2, i64 %arg_3) nounwind {
@@ -22386,7 +22386,7 @@ else_8:
   br label %endif_9
 endif_9:
   %t42 = load i64, ptr %ifres_8
-  store i64 %t42, ptr %ifres_7
+  store i64 0, ptr %ifres_7
   br label %endif_6
 else_5:
   store i64 0, ptr %ifres_7
@@ -22443,7 +22443,7 @@ else_14:
   br label %endif_15
 endif_15:
   %t80 = load i64, ptr %ifres_10
-  store i64 %t80, ptr %ifres_9
+  store i64 0, ptr %ifres_9
   br label %endif_12
 else_11:
   store i64 0, ptr %ifres_9
@@ -22683,7 +22683,7 @@ else_20:
   br label %endif_21
 endif_21:
   %t45 = load i64, ptr %ifres_15
-  store i64 %t45, ptr %ifres_12
+  store i64 0, ptr %ifres_12
   br label %endif_15
 else_14:
   %t46 = load i64, ptr %v_eff_ms_6
@@ -23039,7 +23039,7 @@ else_7:
   br label %endif_8
 endif_8:
   %t37 = load i64, ptr %ifres_9
-  store i64 %t37, ptr %ifres_6
+  store i64 0, ptr %ifres_6
   br label %endif_3
 else_2:
   store i64 0, ptr %ifres_6
@@ -23131,7 +23131,7 @@ else_11:
   br label %endif_12
 endif_12:
   %t39 = load i64, ptr %ifres_8
-  store i64 %t39, ptr %ifres_7
+  store i64 0, ptr %ifres_7
   br label %endif_9
 else_8:
   store i64 0, ptr %ifres_7
@@ -23345,7 +23345,7 @@ else_17:
   br label %endif_18
 endif_18:
   %t94 = load i64, ptr %ifres_14
-  store i64 %t94, ptr %ifres_13
+  store i64 0, ptr %ifres_13
   br label %endif_15
 else_14:
   store i64 0, ptr %ifres_13
@@ -23614,7 +23614,7 @@ else_23:
   br label %endif_24
 endif_24:
   %t49 = load i64, ptr %ifres_18
-  store i64 %t49, ptr %ifres_15
+  store i64 0, ptr %ifres_15
   br label %endif_18
 else_17:
   store i64 0, ptr %ifres_15
@@ -23836,7 +23836,7 @@ then_1:
   %t8 = trunc i64 %t7 to i32
   %t9 = call i32 @close(i32 %t8)
   %t10 = sext i32 %t9 to i64
-  store i64 %t10, ptr %ifres_2
+  store i64 0, ptr %ifres_2
   br label %endif_3
 else_2:
   store i64 0, ptr %ifres_2
@@ -24863,14 +24863,14 @@ then_1:
   %t6 = inttoptr i64 %t5 to ptr
   %t7 = call i32 @closedir(ptr %t6)
   %t8 = sext i32 %t7 to i64
-  store i64 %t8, ptr %ifres_2
+  store i64 0, ptr %ifres_2
   br label %endif_3
 else_2:
   store i64 0, ptr %ifres_2
   br label %endif_3
 endif_3:
   %t9 = load i64, ptr %ifres_2
-  ret i64 %t9
+  ret i64 0
 }
 
 define internal i64 @taut_fn_pal_http_is_windows() nounwind {
@@ -25081,7 +25081,7 @@ then_5:
   %t23 = load i64, ptr %v_n_3
   %t24 = call ptr @memcpy(ptr %t20, ptr %t22, i64 %t23)
   %t25 = ptrtoint ptr %t24 to i64
-  store i64 %t25, ptr %ifres_6
+  store i64 0, ptr %ifres_6
   br label %endif_7
 else_6:
   store i64 0, ptr %ifres_6
@@ -25142,7 +25142,7 @@ then_3:
   %t19 = load i64, ptr %v_n_3
   %t20 = call ptr @memset(ptr %t13, i32 %t18, i64 %t19)
   %t21 = ptrtoint ptr %t20 to i64
-  store i64 %t21, ptr %ifres_5
+  store i64 0, ptr %ifres_5
   br label %endif_5
 else_4:
   store i64 0, ptr %ifres_5

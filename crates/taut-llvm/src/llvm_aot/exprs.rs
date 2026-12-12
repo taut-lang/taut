@@ -410,15 +410,15 @@ impl<'a> LlvmFnGen<'a> {
                     cond,
                     then_block,
                     else_branch.as_deref(),
-                    true,
+                    BlockMode::Owned,
                     expected_ty.or(fallback.as_ref()),
                 )
             }
             ExprKind::Match { scrutinee, arms } => {
                 let fallback = expected_ty.is_none().then(|| self.infer_expr_type(expr));
-                self.lower_match(scrutinee, arms, true, expected_ty.or(fallback.as_ref()))
+                self.lower_match(scrutinee, arms, BlockMode::Owned, expected_ty.or(fallback.as_ref()))
             }
-            ExprKind::Block(blk) | ExprKind::Unsafe(blk) => self.lower_block(blk, true, expected_ty),
+            ExprKind::Block(blk) | ExprKind::Unsafe(blk) => self.lower_block(blk, BlockMode::Owned, expected_ty),
             _ => self.lower_expr_fresh(expr, expected_ty),
         }
     }
@@ -429,9 +429,9 @@ impl<'a> LlvmFnGen<'a> {
                 cond,
                 then_block,
                 else_branch,
-            } => self.lower_if(cond, then_block, else_branch.as_deref(), false, None),
-            ExprKind::Match { scrutinee, arms } => self.lower_match(scrutinee, arms, false, None),
-            ExprKind::Block(blk) | ExprKind::Unsafe(blk) => self.lower_block(blk, false, None),
+            } => self.lower_if(cond, then_block, else_branch.as_deref(), BlockMode::Discarded, None),
+            ExprKind::Match { scrutinee, arms } => self.lower_match(scrutinee, arms, BlockMode::Discarded, None),
+            ExprKind::Block(blk) | ExprKind::Unsafe(blk) => self.lower_block(blk, BlockMode::Discarded, None),
             ExprKind::Call { callee, args }
                 if matches!(&callee.kind, ExprKind::Ident(fname) if self.opt_unboxed_fns.contains(fname)) =>
             {
@@ -442,11 +442,11 @@ impl<'a> LlvmFnGen<'a> {
             }
             _ => {
                 let mut temps = Vec::new();
-                let v = self.lower_expr_borrowed(expr, &mut temps)?;
+                let _ = self.lower_expr_borrowed(expr, &mut temps)?;
                 if !self.terminated {
                     self.flush_temps(&temps);
                 }
-                Ok(v)
+                Ok("0".into())
             }
         }
     }
@@ -514,15 +514,15 @@ impl<'a> LlvmFnGen<'a> {
                         cond,
                         then_block,
                         else_branch.as_deref(),
-                        false,
+                        BlockMode::Scalar,
                         expected_ty,
                     );
                 }
                 ExprKind::Match { scrutinee, arms } => {
-                    return self.lower_match(scrutinee, arms, false, expected_ty);
+                    return self.lower_match(scrutinee, arms, BlockMode::Scalar, expected_ty);
                 }
                 ExprKind::Block(blk) | ExprKind::Unsafe(blk) => {
-                    return self.lower_block(blk, false, expected_ty);
+                    return self.lower_block(blk, BlockMode::Scalar, expected_ty);
                 }
                 _ => {}
             }
@@ -908,7 +908,8 @@ impl<'a> LlvmFnGen<'a> {
                 else_branch,
             } => {
                 let want_owned = self.expr_produces_rc(expr);
-                let v = self.lower_if(cond, then_block, else_branch.as_deref(), want_owned, None)?;
+                let mode = if want_owned { BlockMode::Owned } else { BlockMode::Scalar };
+                let v = self.lower_if(cond, then_block, else_branch.as_deref(), mode, None)?;
                 if want_owned && !self.terminated {
                     temps.push(v.clone());
                 }
@@ -916,8 +917,9 @@ impl<'a> LlvmFnGen<'a> {
             }
             ExprKind::Match { scrutinee, arms } => {
                 let want_owned = self.expr_produces_rc(expr);
+                let mode = if want_owned { BlockMode::Owned } else { BlockMode::Scalar };
                 let inferred = want_owned.then(|| self.infer_expr_type(expr));
-                let v = self.lower_match(scrutinee, arms, want_owned, inferred.as_ref())?;
+                let v = self.lower_match(scrutinee, arms, mode, inferred.as_ref())?;
                 if want_owned && !self.terminated {
                     temps.push(v.clone());
                 }
@@ -925,7 +927,8 @@ impl<'a> LlvmFnGen<'a> {
             }
             ExprKind::Block(blk) | ExprKind::Unsafe(blk) => {
                 let want_owned = self.expr_produces_rc(expr);
-                let v = self.lower_block(blk, want_owned, None)?;
+                let mode = if want_owned { BlockMode::Owned } else { BlockMode::Scalar };
+                let v = self.lower_block(blk, mode, None)?;
                 if want_owned && !self.terminated {
                     temps.push(v.clone());
                 }
@@ -976,7 +979,7 @@ impl<'a> LlvmFnGen<'a> {
         cond: &Expr,
         then_block: &Block,
         else_branch: Option<&Expr>,
-        want_owned: bool,
+        mode: BlockMode,
         expected_ty: Option<&TypeExpr>,
     ) -> Result<String, String> {
         let inferred_nf = if expected_ty.is_none() {
@@ -1022,7 +1025,7 @@ impl<'a> LlvmFnGen<'a> {
             "  {} = icmp ne i64 {}, 0\n  br i1 {}, label %{}, label %{}{}\n{}:\n",
             cmp, c, cmp, tl, el, prof_hint, tl
         ));
-        let tv = self.lower_block(then_block, want_owned, eff_expected)?;
+        let tv = self.lower_block(then_block, mode, eff_expected)?;
         let then_term = self.terminated;
         if !then_term {
             self.code.push_str(&format!(
@@ -1033,10 +1036,10 @@ impl<'a> LlvmFnGen<'a> {
         self.terminated = false;
         self.code.push_str(&format!("{}:\n", el));
         let ev = match else_branch {
-            Some(eb) => {
-                if want_owned {
-                    self.lower_expr_owned(eb, eff_expected)?
-                } else {
+            Some(eb) => match mode {
+                BlockMode::Owned => self.lower_expr_owned(eb, eff_expected)?,
+                BlockMode::Discarded => self.lower_expr_discarded(eb)?,
+                BlockMode::Scalar => {
                     let mut etemps = Vec::new();
                     let v = self.lower_expr_borrowed_expected(eb, eff_expected, &mut etemps)?;
                     if !self.terminated {
@@ -1044,7 +1047,7 @@ impl<'a> LlvmFnGen<'a> {
                     }
                     v
                 }
-            }
+            },
             None => "0".into(),
         };
         let else_term = self.terminated;
@@ -1291,7 +1294,7 @@ impl<'a> LlvmFnGen<'a> {
         &mut self,
         scrutinee: &Expr,
         arms: &[MatchArm],
-        want_owned: bool,
+        mode: BlockMode,
         expected_ty: Option<&TypeExpr>,
     ) -> Result<String, String> {
         let scrutinee_ty = self.infer_expr_type(scrutinee);
@@ -1348,15 +1351,17 @@ impl<'a> LlvmFnGen<'a> {
                         let pat = &arm.patterns[0];
                         let is_wild = arm.guard.is_none() && matches!(pat, Pattern::Wildcard(_));
                         if is_wild {
-                            let v = if want_owned {
-                                self.lower_expr_owned(&arm.body, expected_ty)?
-                            } else {
-                                let mut atemps = Vec::new();
-                                let av = self.lower_expr_borrowed_expected(&arm.body, expected_ty, &mut atemps)?;
-                                if !self.terminated {
-                                    self.flush_temps(&atemps);
+                            let v = match mode {
+                                BlockMode::Owned => self.lower_expr_owned(&arm.body, expected_ty)?,
+                                BlockMode::Discarded => self.lower_expr_discarded(&arm.body)?,
+                                BlockMode::Scalar => {
+                                    let mut atemps = Vec::new();
+                                    let av = self.lower_expr_borrowed_expected(&arm.body, expected_ty, &mut atemps)?;
+                                    if !self.terminated {
+                                        self.flush_temps(&atemps);
+                                    }
+                                    av
                                 }
-                                av
                             };
                             if !self.terminated {
                                 self.code.push_str(&format!(
@@ -1427,15 +1432,17 @@ impl<'a> LlvmFnGen<'a> {
                                 gc, gv, gc, body_l, nxt_l, body_l
                             ));
                         }
-                        let av = if want_owned {
-                            self.lower_expr_owned(&arm.body, expected_ty)?
-                        } else {
-                            let mut atemps = Vec::new();
-                            let v = self.lower_expr_borrowed_expected(&arm.body, expected_ty, &mut atemps)?;
-                            if !self.terminated {
-                                self.flush_temps(&atemps);
+                        let av = match mode {
+                            BlockMode::Owned => self.lower_expr_owned(&arm.body, expected_ty)?,
+                            BlockMode::Discarded => self.lower_expr_discarded(&arm.body)?,
+                            BlockMode::Scalar => {
+                                let mut atemps = Vec::new();
+                                let v = self.lower_expr_borrowed_expected(&arm.body, expected_ty, &mut atemps)?;
+                                if !self.terminated {
+                                    self.flush_temps(&atemps);
+                                }
+                                v
                             }
-                            v
                         };
                         self.restore_lexical(saved_arm);
                         if !self.terminated {
@@ -1470,7 +1477,7 @@ impl<'a> LlvmFnGen<'a> {
         // Fast O(1) LLVM `switch` jump-table lowering for unguarded integer/bool/const
         // or unit-enum tag matches with >= 3 arms (zero chained icmp/br overhead!).
         if let Some(switch_out) =
-            self.try_lower_match_switch(&sv, arms, want_owned, expected_ty)?
+            self.try_lower_match_switch(&sv, arms, mode, expected_ty)?
         {
             return Ok(switch_out);
         }
@@ -1489,15 +1496,17 @@ impl<'a> LlvmFnGen<'a> {
                 && arm.patterns.len() == 1
                 && matches!(arm.patterns[0], Pattern::Wildcard(_));
             if is_wild {
-                let v = if want_owned {
-                    self.lower_expr_owned(&arm.body, expected_ty)?
-                } else {
-                    let mut atemps = Vec::new();
-                    let av = self.lower_expr_borrowed_expected(&arm.body, expected_ty, &mut atemps)?;
-                    if !self.terminated {
-                        self.flush_temps(&atemps);
+                let v = match mode {
+                    BlockMode::Owned => self.lower_expr_owned(&arm.body, expected_ty)?,
+                    BlockMode::Discarded => self.lower_expr_discarded(&arm.body)?,
+                    BlockMode::Scalar => {
+                        let mut atemps = Vec::new();
+                        let av = self.lower_expr_borrowed_expected(&arm.body, expected_ty, &mut atemps)?;
+                        if !self.terminated {
+                            self.flush_temps(&atemps);
+                        }
+                        av
                     }
-                    av
                 };
                 if !self.terminated {
                     self.code.push_str(&format!(
@@ -1599,18 +1608,22 @@ impl<'a> LlvmFnGen<'a> {
                 }
             }
             let mut move_skip_slot: Option<String> = None;
-            let av = if want_owned {
-                if let ExprKind::Ident(tname) = &arm.body.kind {
-                    if !self.inout_vars.contains(tname) {
-                        if let Some(slot) = self.var_ptrs.get(tname).cloned() {
-                            if self.find_owned_slot_in_scopes(&slot, arm_scope_idx) {
-                                move_skip_slot = Some(slot.clone());
-                                let lv = self.fresh_tmp();
-                                self.code.push_str(&format!(
-                                    "  {} = load i64, ptr {}\n",
-                                    lv, slot
-                                ));
-                                lv
+            let av = match mode {
+                BlockMode::Owned => {
+                    if let ExprKind::Ident(tname) = &arm.body.kind {
+                        if !self.inout_vars.contains(tname) {
+                            if let Some(slot) = self.var_ptrs.get(tname).cloned() {
+                                if self.find_owned_slot_in_scopes(&slot, arm_scope_idx) {
+                                    move_skip_slot = Some(slot.clone());
+                                    let lv = self.fresh_tmp();
+                                    self.code.push_str(&format!(
+                                        "  {} = load i64, ptr {}\n",
+                                        lv, slot
+                                    ));
+                                    lv
+                                } else {
+                                    self.lower_expr_owned(&arm.body, expected_ty)?
+                                }
                             } else {
                                 self.lower_expr_owned(&arm.body, expected_ty)?
                             }
@@ -1620,16 +1633,16 @@ impl<'a> LlvmFnGen<'a> {
                     } else {
                         self.lower_expr_owned(&arm.body, expected_ty)?
                     }
-                } else {
-                    self.lower_expr_owned(&arm.body, expected_ty)?
                 }
-            } else {
-                let mut atemps = Vec::new();
-                let v = self.lower_expr_borrowed_expected(&arm.body, expected_ty, &mut atemps)?;
-                if !self.terminated {
-                    self.flush_temps(&atemps);
+                BlockMode::Discarded => self.lower_expr_discarded(&arm.body)?,
+                BlockMode::Scalar => {
+                    let mut atemps = Vec::new();
+                    let v = self.lower_expr_borrowed_expected(&arm.body, expected_ty, &mut atemps)?;
+                    if !self.terminated {
+                        self.flush_temps(&atemps);
+                    }
+                    v
                 }
-                v
             };
             if !self.terminated {
                 self.emit_cleanup_scopes_from(arm_scope_idx, move_skip_slot.as_deref());
@@ -1664,7 +1677,7 @@ impl<'a> LlvmFnGen<'a> {
         &mut self,
         sv: &str,
         arms: &[MatchArm],
-        want_owned: bool,
+        mode: BlockMode,
         expected_ty: Option<&TypeExpr>,
     ) -> Result<Option<String>, String> {
         if arms.len() < 3 || arms.iter().any(|a| a.guard.is_some()) {
@@ -1769,15 +1782,17 @@ impl<'a> LlvmFnGen<'a> {
             let arm_scope_idx = self.rc_scopes.len();
             self.rc_scopes.push(Vec::new());
             self.stack_rc_scopes.push(Vec::new());
-            let av = if want_owned {
-                self.lower_expr_owned(&arm.body, expected_ty)?
-            } else {
-                let mut atemps = Vec::new();
-                let v = self.lower_expr_borrowed_expected(&arm.body, expected_ty, &mut atemps)?;
-                if !self.terminated {
-                    self.flush_temps(&atemps);
+            let av = match mode {
+                BlockMode::Owned => self.lower_expr_owned(&arm.body, expected_ty)?,
+                BlockMode::Discarded => self.lower_expr_discarded(&arm.body)?,
+                BlockMode::Scalar => {
+                    let mut atemps = Vec::new();
+                    let v = self.lower_expr_borrowed_expected(&arm.body, expected_ty, &mut atemps)?;
+                    if !self.terminated {
+                        self.flush_temps(&atemps);
+                    }
+                    v
                 }
-                v
             };
             if !self.terminated {
                 self.emit_cleanup_scopes_from(arm_scope_idx, None);

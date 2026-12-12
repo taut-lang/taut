@@ -871,9 +871,16 @@ impl<'a> LlvmFnGen<'a> {
                                     let mut temps = Vec::new();
                                     let mut tail_vals = Vec::with_capacity(args.len().saturating_sub(1));
                                     for a in &args[1..] {
-                                        tail_vals.push(self.lower_expr_borrowed(&a.value, &mut temps)?);
+                                        self.temp_rc_scopes.push(temps);
+                                        let mut atemps = Vec::new();
+                                        let v = self.lower_expr_borrowed(&a.value, &mut atemps)?;
+                                        temps = self.temp_rc_scopes.pop().unwrap();
+                                        if self.terminated {
+                                            return Ok(());
+                                        }
+                                        temps.extend(atemps);
+                                        tail_vals.push(v);
                                     }
-                                    self.flush_temps(&temps);
                                     let uniq = ensure_unique_field_owner(self);
                                     let xs_val = self.fresh_tmp();
                                     self.code.push_str(&format!(
@@ -894,6 +901,7 @@ impl<'a> LlvmFnGen<'a> {
                                         "  {} = call i64 @{}({})\n  call void @__tn_slot_set_prim(i64 {}, i64 {}, i64 {})\n",
                                         res, target_sym, avals.join(", "), uniq, fidx, res
                                     ));
+                                    self.flush_temps(&temps);
                                 } else {
                                     let rhs = if field_is_rc && *op == AssignOp::Set {
                                         self.lower_expr_owned(value, field_ty.as_ref())?

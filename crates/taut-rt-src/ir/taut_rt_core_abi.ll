@@ -172,7 +172,7 @@ else_7:
   br label %endif_8
 endif_8:
   %t27 = load i64, ptr %ifres_6
-  store i64 %t27, ptr %ifres_3
+  store i64 0, ptr %ifres_3
   br label %endif_3
 else_2:
   store i64 0, ptr %ifres_3
@@ -181,7 +181,7 @@ endif_3:
   %t28 = load i64, ptr %ifres_3
   %t29 = load i64, ptr %v_fp_2
   %t30 = call i64 @taut_fn_rt_err_write_cstr_or_unk(i64 %t29)
-  ret i64 %t30
+  ret i64 0
 }
 
 define internal i64 @taut_fn_rt_err_dump_backtrace(i64 %arg_0) cold minsize optsize nounwind {
@@ -317,7 +317,7 @@ endif_15:
   store i64 %t61, ptr %v_idx_9
   br label %whdr_10
 wexit_12:
-  ret i64 %t22
+  ret i64 0
 }
 
 define internal i64 @taut_fn_rt_print_int_into(i64 %arg_0, i64 %arg_1) nounwind {
@@ -595,7 +595,7 @@ then_4:
   %t44 = inttoptr i64 0 to ptr
   %t45 = call i32 @fflush(ptr %t44)
   %t46 = sext i32 %t45 to i64
-  store i64 %t46, ptr %ifres_5
+  store i64 0, ptr %ifres_5
   br label %endif_6
 else_5:
   %t47 = load i64, ptr %v_out_1
@@ -636,7 +636,7 @@ wexit_9:
   br label %endif_6
 endif_6:
   %t72 = load i64, ptr %ifres_5
-  store i64 %t72, ptr %ifres_4
+  store i64 0, ptr %ifres_4
   br label %endif_3
 else_2:
   %t73 = load i64, ptr %v_out_1
@@ -696,7 +696,7 @@ then_10:
   %t119 = inttoptr i64 0 to ptr
   %t120 = call i32 @fflush(ptr %t119)
   %t121 = sext i32 %t120 to i64
-  store i64 %t121, ptr %ifres_7
+  store i64 0, ptr %ifres_7
   br label %endif_12
 else_11:
   %t122 = load i64, ptr %v_out_1
@@ -737,7 +737,7 @@ wexit_15:
   br label %endif_12
 endif_12:
   %t147 = load i64, ptr %ifres_7
-  store i64 %t147, ptr %ifres_4
+  store i64 0, ptr %ifres_4
   br label %endif_3
 endif_3:
   %t148 = load i64, ptr %ifres_4
@@ -887,7 +887,7 @@ then_1:
   %t18 = inttoptr i64 0 to ptr
   %t19 = call i32 @fflush(ptr %t18)
   %t20 = sext i32 %t19 to i64
-  store i64 %t20, ptr %ifres_5
+  store i64 0, ptr %ifres_5
   br label %endif_3
 else_2:
   %t21 = load i64, ptr %v_out_1
@@ -1188,14 +1188,14 @@ wbody_11:
   store i64 %t51, ptr %v_i_7
   br label %whdr_10
 wexit_12:
-  store i64 %t32, ptr %ifres_4
+  store i64 0, ptr %ifres_4
   br label %endif_6
 else_5:
   store i64 0, ptr %ifres_4
   br label %endif_6
 endif_6:
   %t52 = load i64, ptr %ifres_4
-  store i64 %t52, ptr %ifres_2
+  store i64 0, ptr %ifres_2
   br label %endif_3
 else_2:
   store i64 0, ptr %ifres_2
@@ -1287,7 +1287,7 @@ else_5:
   br label %endif_6
 endif_6:
   %t33 = load i64, ptr %ifres_4
-  store i64 %t33, ptr %ifres_2
+  store i64 0, ptr %ifres_2
   br label %endif_3
 else_2:
   store i64 0, ptr %ifres_2
@@ -1371,7 +1371,7 @@ else_8:
   br label %endif_9
 endif_9:
   %t29 = load i64, ptr %ifres_4
-  ret i64 %t29
+  ret i64 0
 }
 
 define internal i64 @taut_fn_rt_err_write_line_finish(i64 %arg_0, i64 %arg_1, i64 %arg_2) cold minsize optsize nounwind {
@@ -1498,11 +1498,11 @@ else_5:
   br label %endif_6
 endif_6:
   %t19 = load i64, ptr %ifres_7
-  store i64 %t19, ptr %ifres_5
+  store i64 0, ptr %ifres_5
   br label %endif_3
 else_2:
   %t20 = call i64 @taut_fn_rt_err_write_tab(i64 39, i64 10)
-  store i64 %t20, ptr %ifres_5
+  store i64 0, ptr %ifres_5
   br label %endif_3
 endif_3:
   %t21 = load i64, ptr %ifres_5
@@ -1616,7 +1616,7 @@ entry:
   %t17 = ptrtoint ptr %t16 to i64
   %t18 = load i64, ptr %v_line_1
   %t19 = call i64 @taut_fn_rt_trap_prefix_line(i64 %t17, i64 51, i64 21, i64 %t18)
-  ret i64 %t19
+  ret i64 0
 }
 
 define void @taut_rt_assert_fail(i64 %c_arg_0) nounwind {
@@ -1667,7 +1667,7 @@ entry:
   %t17 = ptrtoint ptr %t16 to i64
   %t18 = load i64, ptr %v_line_1
   %t19 = call i64 @taut_fn_rt_trap_prefix_line(i64 %t17, i64 72, i64 26, i64 %t18)
-  ret i64 %t19
+  ret i64 0
 }
 
 define void @taut_rt_overflow_trap(i64 %c_arg_0) nounwind {
@@ -1740,7 +1740,7 @@ else_5:
   br label %endif_6
 endif_6:
   %t36 = load i64, ptr %ifres_6
-  store i64 %t36, ptr %ifres_4
+  store i64 0, ptr %ifres_4
   br label %endif_3
 else_2:
   store i64 0, ptr %ifres_4
@@ -1816,7 +1816,7 @@ entry:
   %t1 = ptrtoint ptr @taut_static_g_async_suspends to i64
   %t2 = inttoptr i64 %t1 to ptr
   %t3 = atomicrmw add ptr %t2, i64 1 monotonic, align 8
-  ret i64 %t3
+  ret i64 0
 }
 
 define void @taut_async_on_suspend_abi() nounwind {
@@ -2552,7 +2552,7 @@ then_7:
   %t40 = load i64, ptr %v_old_len_4
   %t41 = call ptr @memcpy(ptr %t37, ptr %t39, i64 %t40)
   %t42 = ptrtoint ptr %t41 to i64
-  store i64 %t42, ptr %ifres_12
+  store i64 0, ptr %ifres_12
   br label %endif_9
 else_8:
   store i64 0, ptr %ifres_12
@@ -2844,7 +2844,7 @@ then_9:
   %t37 = load i64, ptr %v_h_1
   %t38 = load i64, ptr %v_need_8
   %t39 = call i64 @taut_fn_rt_buf_grow(i64 %t37, i64 %t38)
-  store i64 %t39, ptr %ifres_10
+  store i64 0, ptr %ifres_10
   br label %endif_11
 else_10:
   store i64 0, ptr %ifres_10
@@ -3000,7 +3000,7 @@ then_9:
   %t48 = load i64, ptr %v_h_1
   %t49 = load i64, ptr %v_need_13
   %t50 = call i64 @taut_fn_rt_buf_grow(i64 %t48, i64 %t49)
-  store i64 %t50, ptr %ifres_15
+  store i64 0, ptr %ifres_15
   br label %endif_11
 else_10:
   store i64 0, ptr %ifres_15
@@ -3212,7 +3212,7 @@ then_1:
   %t22 = load i64, ptr %v_h_2
   %t23 = load i64, ptr %v_need_7
   %t24 = call i64 @taut_fn_rt_buf_grow(i64 %t22, i64 %t23)
-  store i64 %t24, ptr %ifres_9
+  store i64 0, ptr %ifres_9
   br label %endif_3
 else_2:
   store i64 0, ptr %ifres_9
@@ -3607,7 +3607,7 @@ then_10:
   %t43 = load i64, ptr %v_la_4
   %t44 = call ptr @memcpy(ptr %t39, ptr %t42, i64 %t43)
   %t45 = ptrtoint ptr %t44 to i64
-  store i64 %t45, ptr %ifres_12
+  store i64 0, ptr %ifres_12
   br label %endif_12
 else_11:
   store i64 0, ptr %ifres_12
@@ -3631,7 +3631,7 @@ then_13:
   %t59 = load i64, ptr %v_lb_6
   %t60 = call ptr @memcpy(ptr %t55, ptr %t58, i64 %t59)
   %t61 = ptrtoint ptr %t60 to i64
-  store i64 %t61, ptr %ifres_13
+  store i64 0, ptr %ifres_13
   br label %endif_15
 else_14:
   store i64 0, ptr %ifres_13
@@ -3800,7 +3800,7 @@ then_6:
   %t31 = load i64, ptr %v_lb_4
   %t32 = call ptr @memset(ptr %t25, i32 %t30, i64 %t31)
   %t33 = ptrtoint ptr %t32 to i64
-  store i64 %t33, ptr %ifres_8
+  store i64 0, ptr %ifres_8
   br label %endif_8
 else_7:
   store i64 0, ptr %ifres_8
@@ -4106,7 +4106,7 @@ then_9:
   %t57 = load i64, ptr %v_old_len_5
   %t58 = load i64, ptr %v_old_len_5
   %t59 = call i64 @taut_fn_rt_cow_record_abi(i64 10, i64 %t57, i64 %t58)
-  store i64 %t59, ptr %ifres_10
+  store i64 0, ptr %ifres_10
   br label %endif_11
 else_10:
   store i64 0, ptr %ifres_10
@@ -4160,7 +4160,7 @@ then_15:
   %t91 = load i64, ptr %v_old_len_5
   %t92 = call ptr @memcpy(ptr %t87, ptr %t90, i64 %t91)
   %t93 = ptrtoint ptr %t92 to i64
-  store i64 %t93, ptr %ifres_16
+  store i64 0, ptr %ifres_16
   br label %endif_17
 else_16:
   store i64 0, ptr %ifres_16
@@ -4411,7 +4411,7 @@ else_18:
   %t106 = load i64, ptr %v_add_len_3
   %t107 = call ptr @memcpy(ptr %t103, ptr %t105, i64 %t106)
   %t108 = ptrtoint ptr %t107 to i64
-  store i64 %t108, ptr %ifres_19
+  store i64 0, ptr %ifres_19
   br label %endif_19
 endif_19:
   %t109 = load i64, ptr %ifres_19
@@ -4436,7 +4436,7 @@ then_23:
   %t120 = load i64, ptr %v_old_len_9
   %t121 = load i64, ptr %v_old_len_9
   %t122 = call i64 @taut_fn_rt_cow_record_abi(i64 10, i64 %t120, i64 %t121)
-  store i64 %t122, ptr %ifres_21
+  store i64 0, ptr %ifres_21
   br label %endif_25
 else_24:
   store i64 0, ptr %ifres_21
@@ -4471,7 +4471,7 @@ then_26:
   %t143 = load i64, ptr %v_old_len_9
   %t144 = call ptr @memcpy(ptr %t139, ptr %t142, i64 %t143)
   %t145 = ptrtoint ptr %t144 to i64
-  store i64 %t145, ptr %ifres_26
+  store i64 0, ptr %ifres_26
   br label %endif_28
 else_27:
   store i64 0, ptr %ifres_26
@@ -6111,7 +6111,7 @@ else_7:
   br label %endif_8
 endif_8:
   %t53 = load i64, ptr %ifres_7
-  store i64 %t53, ptr %ifres_3
+  store i64 0, ptr %ifres_3
   br label %endif_3
 else_2:
   store i64 0, ptr %ifres_3
@@ -6234,7 +6234,7 @@ else_7:
   br label %endif_8
 endif_8:
   %t53 = load i64, ptr %ifres_7
-  store i64 %t53, ptr %ifres_3
+  store i64 0, ptr %ifres_3
   br label %endif_3
 else_2:
   store i64 0, ptr %ifres_3
@@ -6387,7 +6387,7 @@ else_7:
   br label %endif_8
 endif_8:
   %t73 = load i64, ptr %ifres_7
-  store i64 %t73, ptr %ifres_3
+  store i64 0, ptr %ifres_3
   br label %endif_3
 else_2:
   store i64 0, ptr %ifres_3
@@ -6558,7 +6558,7 @@ else_7:
   br label %endif_8
 endif_8:
   %t73 = load i64, ptr %ifres_7
-  store i64 %t73, ptr %ifres_3
+  store i64 0, ptr %ifres_3
   br label %endif_3
 else_2:
   store i64 0, ptr %ifres_3
@@ -6710,7 +6710,7 @@ else_7:
   br label %endif_8
 endif_8:
   %t55 = load i64, ptr %ifres_7
-  store i64 %t55, ptr %ifres_3
+  store i64 0, ptr %ifres_3
   br label %endif_3
 else_2:
   store i64 0, ptr %ifres_3
@@ -6843,7 +6843,7 @@ else_7:
   br label %endif_8
 endif_8:
   %t56 = load i64, ptr %ifres_7
-  store i64 %t56, ptr %ifres_3
+  store i64 0, ptr %ifres_3
   br label %endif_3
 else_2:
   store i64 0, ptr %ifres_3
@@ -7699,7 +7699,7 @@ then_14:
   %t72 = load i64, ptr %v_n_5
   %t73 = call ptr @memmove(ptr %t66, ptr %t71, i64 %t72)
   %t74 = ptrtoint ptr %t73 to i64
-  store i64 %t74, ptr %ifres_15
+  store i64 0, ptr %ifres_15
   br label %endif_16
 else_15:
   store i64 0, ptr %ifres_15
@@ -7786,7 +7786,7 @@ then_6:
   %t33 = load i64, ptr %v_lb_3
   %t34 = call ptr @memcpy(ptr %t29, ptr %t32, i64 %t33)
   %t35 = ptrtoint ptr %t34 to i64
-  store i64 %t35, ptr %ifres_7
+  store i64 0, ptr %ifres_7
   br label %endif_8
 else_7:
   store i64 0, ptr %ifres_7
@@ -8778,7 +8778,7 @@ then_17:
   br i1 %t88, label %then_20, label %else_21
 then_20:
   %t89 = call i64 @taut_fn_rt_abort_abi()
-  store i64 %t89, ptr %ifres_18
+  store i64 0, ptr %ifres_18
   br label %endif_22
 else_21:
   store i64 0, ptr %ifres_18
@@ -8798,7 +8798,7 @@ endif_22:
   br i1 %t99, label %then_23, label %else_24
 then_23:
   %t100 = call i64 @taut_fn_rt_abort_abi()
-  store i64 %t100, ptr %ifres_20
+  store i64 0, ptr %ifres_20
   br label %endif_25
 else_24:
   store i64 0, ptr %ifres_20
@@ -8907,7 +8907,7 @@ and_end_32:
 then_33:
   %t171 = load i64, ptr %v_elem_23
   %t172 = call i64 @taut_rc_inc(i64 %t171)
-  store i64 %t172, ptr %ifres_26
+  store i64 0, ptr %ifres_26
   br label %endif_35
 else_34:
   store i64 0, ptr %ifres_26
@@ -8937,7 +8937,7 @@ then_36:
   %t188 = load i64, ptr %v_old_len_5
   %t189 = mul i64 %t188, 8
   %t190 = call i64 @taut_fn_rt_cow_record_abi(i64 4, i64 %t187, i64 %t189)
-  store i64 %t190, ptr %ifres_27
+  store i64 0, ptr %ifres_27
   br label %endif_38
 else_37:
   %t191 = call i64 @taut_fn_rt_rc_stat_reuse_abi()
@@ -9038,7 +9038,7 @@ then_7:
   %t31 = load i64, ptr %v_total_bytes_4
   %t32 = call ptr @memset(ptr %t27, i32 %t30, i64 %t31)
   %t33 = ptrtoint ptr %t32 to i64
-  store i64 %t33, ptr %ifres_9
+  store i64 0, ptr %ifres_9
   br label %endif_9
 else_8:
   store i64 0, ptr %ifres_9
@@ -9157,14 +9157,14 @@ then_12:
   %t36 = load i64, ptr %v_init_val_2
   %t37 = load i64, ptr %v_n_5
   %t38 = call i64 @taut_fn_rt_rc_inc_n_abi(i64 %t36, i64 %t37)
-  store i64 %t38, ptr %ifres_11
+  store i64 0, ptr %ifres_11
   br label %endif_14
 else_13:
   store i64 0, ptr %ifres_11
   br label %endif_14
 endif_14:
   %t39 = load i64, ptr %ifres_11
-  store i64 %t39, ptr %ifres_9
+  store i64 0, ptr %ifres_9
   br label %endif_9
 else_8:
   store i64 0, ptr %ifres_9
@@ -9193,14 +9193,14 @@ then_18:
   %t56 = mul i64 %t55, 8
   %t57 = call ptr @memset(ptr %t51, i32 %t54, i64 %t56)
   %t58 = ptrtoint ptr %t57 to i64
-  store i64 %t58, ptr %ifres_13
+  store i64 0, ptr %ifres_13
   br label %endif_20
 else_19:
   store i64 0, ptr %ifres_13
   br label %endif_20
 endif_20:
   %t59 = load i64, ptr %ifres_13
-  store i64 %t59, ptr %ifres_12
+  store i64 0, ptr %ifres_12
   br label %endif_17
 else_16:
   store i64 0, ptr %v_i_14
@@ -9383,14 +9383,14 @@ then_7:
   %t43 = load i64, ptr %v_total_bytes_8
   %t44 = call ptr @memset(ptr %t39, i32 %t42, i64 %t43)
   %t45 = ptrtoint ptr %t44 to i64
-  store i64 %t45, ptr %ifres_15
+  store i64 0, ptr %ifres_15
   br label %endif_9
 else_8:
   store i64 0, ptr %ifres_15
   br label %endif_9
 endif_9:
   %t46 = load i64, ptr %ifres_15
-  store i64 %t46, ptr %ifres_14
+  store i64 0, ptr %ifres_14
   br label %endif_6
 else_5:
   store i64 0, ptr %v_i_16
@@ -9651,7 +9651,7 @@ then_17:
   %t88 = load i64, ptr %v_stride_4
   %t89 = call ptr @memcpy(ptr %t85, ptr %t87, i64 %t88)
   %t90 = ptrtoint ptr %t89 to i64
-  store i64 %t90, ptr %ifres_19
+  store i64 0, ptr %ifres_19
   br label %endif_19
 else_18:
   store i64 0, ptr %ifres_19
@@ -9774,7 +9774,7 @@ then_33:
   br i1 %t155, label %then_36, label %else_37
 then_36:
   %t156 = call i64 @taut_fn_rt_abort_abi()
-  store i64 %t156, ptr %ifres_30
+  store i64 0, ptr %ifres_30
   br label %endif_38
 else_37:
   store i64 0, ptr %ifres_30
@@ -9806,7 +9806,7 @@ then_39:
   %t176 = load i64, ptr %v_stride_4
   %t177 = call ptr @memcpy(ptr %t173, ptr %t175, i64 %t176)
   %t178 = ptrtoint ptr %t177 to i64
-  store i64 %t178, ptr %ifres_31
+  store i64 0, ptr %ifres_31
   br label %endif_41
 else_40:
   store i64 0, ptr %ifres_31
@@ -9858,7 +9858,7 @@ then_42:
   %t212 = mul i64 %t210, %t211
   %t213 = call ptr @memcpy(ptr %t203, ptr %t209, i64 %t212)
   %t214 = ptrtoint ptr %t213 to i64
-  store i64 %t214, ptr %ifres_35
+  store i64 0, ptr %ifres_35
   br label %endif_44
 else_43:
   store i64 0, ptr %ifres_35
@@ -9882,7 +9882,7 @@ then_45:
   %t228 = load i64, ptr %v_stride_4
   %t229 = call ptr @memcpy(ptr %t225, ptr %t227, i64 %t228)
   %t230 = ptrtoint ptr %t229 to i64
-  store i64 %t230, ptr %ifres_36
+  store i64 0, ptr %ifres_36
   br label %endif_47
 else_46:
   store i64 0, ptr %ifres_36
@@ -9901,11 +9901,11 @@ then_48:
   %t239 = load i64, ptr %v_stride_4
   %t240 = mul i64 %t238, %t239
   %t241 = call i64 @taut_fn_rt_cow_record_abi(i64 %t236, i64 %t237, i64 %t240)
-  store i64 %t241, ptr %ifres_37
+  store i64 0, ptr %ifres_37
   br label %endif_50
 else_49:
   %t242 = call i64 @taut_fn_rt_rc_stat_reuse_abi()
-  store i64 %t242, ptr %ifres_37
+  store i64 0, ptr %ifres_37
   br label %endif_50
 endif_50:
   %t243 = load i64, ptr %ifres_37
@@ -10066,14 +10066,14 @@ then_16:
   %t58 = load i64, ptr %v_total_bytes_8
   %t59 = call ptr @memset(ptr %t54, i32 %t57, i64 %t58)
   %t60 = ptrtoint ptr %t59 to i64
-  store i64 %t60, ptr %ifres_16
+  store i64 0, ptr %ifres_16
   br label %endif_18
 else_17:
   store i64 0, ptr %ifres_16
   br label %endif_18
 endif_18:
   %t61 = load i64, ptr %ifres_16
-  store i64 %t61, ptr %ifres_15
+  store i64 0, ptr %ifres_15
   br label %endif_15
 else_14:
   store i64 0, ptr %v_i_17
@@ -10333,7 +10333,7 @@ then_20:
   %t85 = load i64, ptr %v_stride_5
   %t86 = call ptr @memcpy(ptr %t82, ptr %t84, i64 %t85)
   %t87 = ptrtoint ptr %t86 to i64
-  store i64 %t87, ptr %ifres_18
+  store i64 0, ptr %ifres_18
   br label %endif_22
 else_21:
   store i64 0, ptr %ifres_18
@@ -10444,7 +10444,7 @@ then_34:
   br i1 %t146, label %then_37, label %else_38
 then_37:
   %t147 = call i64 @taut_fn_rt_abort_abi()
-  store i64 %t147, ptr %ifres_28
+  store i64 0, ptr %ifres_28
   br label %endif_39
 else_38:
   store i64 0, ptr %ifres_28
@@ -10477,7 +10477,7 @@ then_40:
   %t168 = load i64, ptr %v_stride_5
   %t169 = call ptr @memcpy(ptr %t165, ptr %t167, i64 %t168)
   %t170 = ptrtoint ptr %t169 to i64
-  store i64 %t170, ptr %ifres_29
+  store i64 0, ptr %ifres_29
   br label %endif_42
 else_41:
   store i64 0, ptr %ifres_29
@@ -10529,7 +10529,7 @@ then_43:
   %t203 = mul i64 %t201, %t202
   %t204 = call ptr @memcpy(ptr %t196, ptr %t200, i64 %t203)
   %t205 = ptrtoint ptr %t204 to i64
-  store i64 %t205, ptr %ifres_33
+  store i64 0, ptr %ifres_33
   br label %endif_45
 else_44:
   store i64 0, ptr %ifres_33
@@ -10553,7 +10553,7 @@ then_46:
   %t219 = load i64, ptr %v_stride_5
   %t220 = call ptr @memcpy(ptr %t216, ptr %t218, i64 %t219)
   %t221 = ptrtoint ptr %t220 to i64
-  store i64 %t221, ptr %ifres_34
+  store i64 0, ptr %ifres_34
   br label %endif_48
 else_47:
   store i64 0, ptr %ifres_34
@@ -10571,11 +10571,11 @@ then_49:
   %t229 = load i64, ptr %v_stride_5
   %t230 = mul i64 %t228, %t229
   %t231 = call i64 @taut_fn_rt_cow_record_abi(i64 21, i64 %t227, i64 %t230)
-  store i64 %t231, ptr %ifres_35
+  store i64 0, ptr %ifres_35
   br label %endif_51
 else_50:
   %t232 = call i64 @taut_fn_rt_rc_stat_reuse_abi()
-  store i64 %t232, ptr %ifres_35
+  store i64 0, ptr %ifres_35
   br label %endif_51
 endif_51:
   %t233 = load i64, ptr %ifres_35
@@ -10724,7 +10724,7 @@ else_13:
   br label %endif_14
 endif_14:
   %t64 = load i64, ptr %ifres_13
-  store i64 %t64, ptr %ifres_5
+  store i64 0, ptr %ifres_5
   br label %endif_6
 else_5:
   store i64 0, ptr %ifres_5
@@ -11411,7 +11411,7 @@ wbody_34:
 then_36:
   %t149 = load i64, ptr %v_v_27
   %t150 = call i64 @taut_rc_inc(i64 %t149)
-  store i64 %t150, ptr %ifres_28
+  store i64 0, ptr %ifres_28
   br label %endif_38
 else_37:
   store i64 0, ptr %ifres_28
@@ -11666,7 +11666,7 @@ then_65:
   br i1 %t296, label %then_68, label %else_69
 then_68:
   %t297 = call i64 @taut_fn_rt_abort_abi()
-  store i64 %t297, ptr %ifres_54
+  store i64 0, ptr %ifres_54
   br label %endif_70
 else_69:
   store i64 0, ptr %ifres_54
@@ -11778,7 +11778,7 @@ then_77:
   %t370 = mul i64 %t368, %t369
   %t371 = call ptr @memcpy(ptr %t361, ptr %t367, i64 %t370)
   %t372 = ptrtoint ptr %t371 to i64
-  store i64 %t372, ptr %ifres_62
+  store i64 0, ptr %ifres_62
   br label %endif_79
 else_78:
   store i64 0, ptr %ifres_62
@@ -11814,11 +11814,11 @@ then_80:
   %t398 = load i64, ptr %v_stride_36
   %t399 = mul i64 %t397, %t398
   %t400 = call i64 @taut_fn_rt_cow_record_abi(i64 %t395, i64 %t396, i64 %t399)
-  store i64 %t400, ptr %ifres_63
+  store i64 0, ptr %ifres_63
   br label %endif_82
 else_81:
   %t401 = call i64 @taut_fn_rt_rc_stat_reuse_abi()
-  store i64 %t401, ptr %ifres_63
+  store i64 0, ptr %ifres_63
   br label %endif_82
 endif_82:
   %t402 = load i64, ptr %ifres_63
@@ -11939,7 +11939,7 @@ and_end_97:
 then_98:
   %t475 = load i64, ptr %v_v_73
   %t476 = call i64 @taut_rc_inc(i64 %t475)
-  store i64 %t476, ptr %ifres_75
+  store i64 0, ptr %ifres_75
   br label %endif_100
 else_99:
   store i64 0, ptr %ifres_75
@@ -12006,7 +12006,7 @@ then_103:
   br i1 %t514, label %then_106, label %else_107
 then_106:
   %t515 = call i64 @taut_fn_rt_abort_abi()
-  store i64 %t515, ptr %ifres_80
+  store i64 0, ptr %ifres_80
   br label %endif_108
 else_107:
   store i64 0, ptr %ifres_80
@@ -12026,7 +12026,7 @@ endif_108:
   br i1 %t525, label %then_109, label %else_110
 then_109:
   %t526 = call i64 @taut_fn_rt_abort_abi()
-  store i64 %t526, ptr %ifres_82
+  store i64 0, ptr %ifres_82
   br label %endif_111
 else_110:
   store i64 0, ptr %ifres_82
@@ -12097,7 +12097,7 @@ and_end_119:
 then_120:
   %t566 = load i64, ptr %v_v_86
   %t567 = call i64 @taut_rc_inc(i64 %t566)
-  store i64 %t567, ptr %ifres_88
+  store i64 0, ptr %ifres_88
   br label %endif_122
 else_121:
   store i64 0, ptr %ifres_88
@@ -12206,7 +12206,7 @@ and_end_129:
 then_130:
   %t636 = load i64, ptr %v_v_91
   %t637 = call i64 @taut_rc_inc(i64 %t636)
-  store i64 %t637, ptr %ifres_94
+  store i64 0, ptr %ifres_94
   br label %endif_132
 else_131:
   store i64 0, ptr %ifres_94
@@ -12268,7 +12268,7 @@ and_end_137:
 then_138:
   %t675 = load i64, ptr %v_v_96
   %t676 = call i64 @taut_rc_inc(i64 %t675)
-  store i64 %t676, ptr %ifres_98
+  store i64 0, ptr %ifres_98
   br label %endif_140
 else_139:
   store i64 0, ptr %ifres_98
@@ -12290,7 +12290,7 @@ then_141:
   %t685 = load i64, ptr %v_old_len_30
   %t686 = mul i64 %t685, 8
   %t687 = call i64 @taut_fn_rt_cow_record_abi(i64 4, i64 %t684, i64 %t686)
-  store i64 %t687, ptr %ifres_99
+  store i64 0, ptr %ifres_99
   br label %endif_143
 else_142:
   %t688 = call i64 @taut_fn_rt_rc_stat_reuse_abi()
@@ -12506,7 +12506,7 @@ then_16:
   %t82 = load i64, ptr %v_total_bytes_14
   %t83 = call ptr @memcpy(ptr %t71, ptr %t81, i64 %t82)
   %t84 = ptrtoint ptr %t83 to i64
-  store i64 %t84, ptr %ifres_19
+  store i64 0, ptr %ifres_19
   br label %endif_18
 else_17:
   store i64 0, ptr %ifres_19
@@ -12601,7 +12601,7 @@ wbody_29:
 then_31:
   %t144 = load i64, ptr %v_v_27
   %t145 = call i64 @taut_rc_inc(i64 %t144)
-  store i64 %t145, ptr %ifres_28
+  store i64 0, ptr %ifres_28
   br label %endif_33
 else_32:
   store i64 0, ptr %ifres_28
@@ -12620,7 +12620,7 @@ else_26:
   br label %endif_27
 endif_27:
   %t149 = load i64, ptr %ifres_25
-  store i64 %t149, ptr %ifres_24
+  store i64 0, ptr %ifres_24
   br label %endif_24
 else_23:
   store i64 0, ptr %ifres_24
@@ -12858,7 +12858,7 @@ then_4:
   %t17 = load i64, ptr %v_obj_5
   %t18 = add i64 %t17, 40
   %t19 = call i64 @taut_fn_rt_wr_i64(i64 %t18, i64 0)
-  store i64 %t19, ptr %ifres_7
+  store i64 0, ptr %ifres_7
   br label %endif_6
 else_5:
   %t20 = load i64, ptr %v_cap_4
@@ -12874,7 +12874,7 @@ then_7:
   %t28 = add i64 %t27, 40
   %t29 = add i64 %t28, 8
   %t30 = call i64 @taut_fn_rt_wr_i64(i64 %t29, i64 0)
-  store i64 %t30, ptr %ifres_8
+  store i64 0, ptr %ifres_8
   br label %endif_9
 else_8:
   %t31 = load i64, ptr %v_obj_5
@@ -12887,7 +12887,7 @@ else_8:
   %t38 = mul i64 %t37, 8
   %t39 = call ptr @memset(ptr %t33, i32 %t36, i64 %t38)
   %t40 = ptrtoint ptr %t39 to i64
-  store i64 %t40, ptr %ifres_8
+  store i64 0, ptr %ifres_8
   br label %endif_9
 endif_9:
   %t41 = load i64, ptr %ifres_8
@@ -12895,7 +12895,7 @@ endif_9:
   br label %endif_6
 endif_6:
   %t42 = load i64, ptr %ifres_7
-  store i64 %t42, ptr %ifres_6
+  store i64 0, ptr %ifres_6
   br label %endif_3
 else_2:
   store i64 0, ptr %ifres_6
@@ -12966,7 +12966,7 @@ then_4:
   %t24 = mul i64 %t23, 8
   %t25 = call ptr @memset(ptr %t19, i32 %t22, i64 %t24)
   %t26 = ptrtoint ptr %t25 to i64
-  store i64 %t26, ptr %ifres_8
+  store i64 0, ptr %ifres_8
   br label %endif_6
 else_5:
   store i64 0, ptr %ifres_8
@@ -12984,7 +12984,7 @@ endif_6:
   %t36 = add i64 %t35, 32
   %t38 = sub i64 0, 2
   %t39 = call i64 @taut_fn_rt_wr_i64(i64 %t36, i64 %t38)
-  store i64 %t39, ptr %ifres_7
+  store i64 0, ptr %ifres_7
   br label %endif_3
 else_2:
   store i64 0, ptr %ifres_7
@@ -13219,7 +13219,7 @@ else_15:
   br label %endif_16
 endif_16:
   %t55 = load i64, ptr %ifres_13
-  ret i64 %t55
+  ret i64 0
 }
 
 define void @taut_rc_set_field(i64 %c_arg_0, i64 %c_arg_1, i64 %c_arg_2) nounwind {
@@ -13410,7 +13410,7 @@ then_6:
   %t29 = load i64, ptr %v_blen_3
   %t30 = call ptr @memcpy(ptr %t26, ptr %t28, i64 %t29)
   %t31 = ptrtoint ptr %t30 to i64
-  store i64 %t31, ptr %ifres_8
+  store i64 0, ptr %ifres_8
   br label %endif_8
 else_7:
   store i64 0, ptr %ifres_8
@@ -13632,7 +13632,7 @@ then_1:
   %t19 = mul i64 %t18, 8
   %t20 = call ptr @memset(ptr %t14, i32 %t17, i64 %t19)
   %t21 = ptrtoint ptr %t20 to i64
-  store i64 %t21, ptr %ifres_5
+  store i64 0, ptr %ifres_5
   br label %endif_3
 else_2:
   store i64 0, ptr %ifres_5
@@ -13721,14 +13721,14 @@ then_4:
 then_7:
   %t18 = load i64, ptr %v_init_val_1
   %t19 = call i64 @taut_rc_inc(i64 %t18)
-  store i64 %t19, ptr %ifres_6
+  store i64 0, ptr %ifres_6
   br label %endif_9
 else_8:
   store i64 0, ptr %ifres_6
   br label %endif_9
 endif_9:
   %t20 = load i64, ptr %ifres_6
-  store i64 %t20, ptr %ifres_5
+  store i64 0, ptr %ifres_5
   br label %endif_6
 else_5:
   store i64 0, ptr %ifres_5
@@ -13806,7 +13806,7 @@ and_end_5:
 then_6:
   %t24 = load i64, ptr %v_v_3
   %t25 = call i64 @taut_rc_inc(i64 %t24)
-  store i64 %t25, ptr %ifres_6
+  store i64 0, ptr %ifres_6
   br label %endif_8
 else_7:
   store i64 0, ptr %ifres_6
@@ -13895,7 +13895,7 @@ and_end_5:
 then_6:
   %t26 = load i64, ptr %v_val_2
   %t27 = call i64 @taut_rc_inc(i64 %t26)
-  store i64 %t27, ptr %ifres_9
+  store i64 0, ptr %ifres_9
   br label %endif_8
 else_7:
   store i64 0, ptr %ifres_9
@@ -14261,7 +14261,7 @@ then_16:
   %t63 = load i64, ptr %v_olen_4
   %t64 = call ptr @memcpy(ptr %t59, ptr %t62, i64 %t63)
   %t65 = ptrtoint ptr %t64 to i64
-  store i64 %t65, ptr %ifres_13
+  store i64 0, ptr %ifres_13
   br label %endif_18
 else_17:
   store i64 0, ptr %ifres_13
@@ -14281,7 +14281,7 @@ then_19:
   %t75 = trunc i64 0 to i8
   %t76 = zext i8 %t75 to i64
   %t77 = call i64 @taut_fn_rt_wr_u8(i64 %t74, i64 %t76)
-  store i64 %t77, ptr %ifres_14
+  store i64 0, ptr %ifres_14
   br label %endif_21
 else_20:
   store i64 0, ptr %ifres_14
@@ -14436,7 +14436,7 @@ then_43:
   %t158 = load i64, ptr %v_total_bytes_24
   %t159 = call ptr @memcpy(ptr %t152, ptr %t157, i64 %t158)
   %t160 = ptrtoint ptr %t159 to i64
-  store i64 %t160, ptr %ifres_29
+  store i64 0, ptr %ifres_29
   br label %endif_45
 else_44:
   store i64 0, ptr %ifres_29
@@ -14566,7 +14566,7 @@ then_55:
   %t245 = mul i64 %t244, 8
   %t246 = call ptr @memcpy(ptr %t240, ptr %t243, i64 %t245)
   %t247 = ptrtoint ptr %t246 to i64
-  store i64 %t247, ptr %ifres_39
+  store i64 0, ptr %ifres_39
   br label %endif_57
 else_56:
   store i64 0, ptr %ifres_39
@@ -14642,14 +14642,14 @@ then_67:
 then_70:
   %t301 = load i64, ptr %v_ch_46
   %t302 = call i64 @taut_rc_inc(i64 %t301)
-  store i64 %t302, ptr %ifres_47
+  store i64 0, ptr %ifres_47
   br label %endif_72
 else_71:
   store i64 0, ptr %ifres_47
   br label %endif_72
 endif_72:
   %t303 = load i64, ptr %ifres_47
-  store i64 %t303, ptr %ifres_45
+  store i64 0, ptr %ifres_45
   br label %endif_69
 else_68:
   store i64 0, ptr %ifres_45
@@ -14668,7 +14668,7 @@ else_62:
   br label %endif_63
 endif_63:
   %t307 = load i64, ptr %ifres_42
-  store i64 %t307, ptr %ifres_40
+  store i64 0, ptr %ifres_40
   br label %endif_60
 else_59:
   %t308 = load i64, ptr %v_mask_35
@@ -14703,7 +14703,7 @@ wbody_77:
 then_79:
   %t329 = load i64, ptr %v_ch_50
   %t330 = call i64 @taut_rc_inc(i64 %t329)
-  store i64 %t330, ptr %ifres_51
+  store i64 0, ptr %ifres_51
   br label %endif_81
 else_80:
   store i64 0, ptr %ifres_51
@@ -14773,14 +14773,14 @@ then_91:
 then_94:
   %t366 = load i64, ptr %v_ch_57
   %t367 = call i64 @taut_rc_inc(i64 %t366)
-  store i64 %t367, ptr %ifres_58
+  store i64 0, ptr %ifres_58
   br label %endif_96
 else_95:
   store i64 0, ptr %ifres_58
   br label %endif_96
 endif_96:
   %t368 = load i64, ptr %ifres_58
-  store i64 %t368, ptr %ifres_56
+  store i64 0, ptr %ifres_56
   br label %endif_93
 else_92:
   store i64 0, ptr %ifres_56
@@ -14817,7 +14817,7 @@ then_97:
   %t380 = add i64 %t379, 40
   %t381 = call i64 @taut_fn_rt_rd_i64(i64 %t380)
   %t382 = call i64 @taut_fn_rt_weak_retain_cb(i64 %t381)
-  store i64 %t382, ptr %ifres_59
+  store i64 0, ptr %ifres_59
   br label %endif_99
 else_98:
   store i64 0, ptr %ifres_59
@@ -15002,7 +15002,7 @@ else_14:
   br label %endif_15
 endif_15:
   %t51 = load i64, ptr %ifres_16
-  store i64 %t51, ptr %ifres_13
+  store i64 0, ptr %ifres_13
   br label %endif_12
 else_11:
   store i64 0, ptr %ifres_13
@@ -15452,7 +15452,7 @@ endif_16:
 wexit_11:
   %t52 = load i64, ptr %v_ptr_1
   %t53 = call i64 @taut_fn_rt_rc_make_shared_children(i64 %t52)
-  ret i64 %t53
+  ret i64 0
 }
 
 define void @taut_rc_make_shared(i64 %c_arg_0) nounwind {
@@ -15831,14 +15831,14 @@ endif_22:
   br label %endif_11
 endif_11:
   %t72 = load i64, ptr %ifres_8
-  store i64 %t72, ptr %ifres_5
+  store i64 0, ptr %ifres_5
   br label %endif_6
 else_5:
   store i64 0, ptr %ifres_5
   br label %endif_6
 endif_6:
   %t73 = load i64, ptr %ifres_5
-  store i64 %t73, ptr %ifres_3
+  store i64 0, ptr %ifres_3
   br label %endif_3
 else_2:
   store i64 0, ptr %ifres_3
@@ -15895,7 +15895,7 @@ then_1:
   br i1 %t8, label %then_4, label %else_5
 then_4:
   %t9 = call i64 @taut_fn_rt_abort_abi()
-  store i64 %t9, ptr %ifres_9
+  store i64 0, ptr %ifres_9
   br label %endif_6
 else_5:
   store i64 0, ptr %ifres_9
@@ -15929,7 +15929,7 @@ then_7:
   %t28 = inttoptr i64 %t27 to ptr
   call void @free(ptr %t28)
   %t29 = call i64 @taut_fn_rt_abort_abi()
-  store i64 %t29, ptr %ifres_10
+  store i64 0, ptr %ifres_10
   br label %endif_9
 else_8:
   %t30 = load i64, ptr %v_buf_7
@@ -15952,7 +15952,7 @@ else_8:
   br label %endif_9
 endif_9:
   %t45 = load i64, ptr %ifres_10
-  ret i64 %t45
+  ret i64 0
 }
 
 define internal i64 @taut_fn_rt_cow_record_abi(i64 %arg_0, i64 %arg_1, i64 %arg_2) cold minsize optsize nounwind {
@@ -15997,7 +15997,7 @@ then_1:
   %t13 = load i64, ptr %v_len_2
   %t14 = load i64, ptr %v_bytes_3
   %t15 = call i64 @taut_fn_rt_cow_emit(i64 1, i64 %t10, i64 %t11, i64 %t12, i64 %t13, i64 %t14)
-  store i64 %t15, ptr %ifres_6
+  store i64 0, ptr %ifres_6
   br label %endif_3
 else_2:
   store i64 0, ptr %ifres_6
@@ -16034,14 +16034,14 @@ then_7:
   %t32 = load i64, ptr %v_len_2
   %t33 = load i64, ptr %v_bytes_3
   %t34 = call i64 @taut_fn_rt_cow_emit(i64 0, i64 %t30, i64 0, i64 %t31, i64 %t32, i64 %t33)
-  store i64 %t34, ptr %ifres_9
+  store i64 0, ptr %ifres_9
   br label %endif_9
 else_8:
   store i64 0, ptr %ifres_9
   br label %endif_9
 endif_9:
   %t35 = load i64, ptr %ifres_9
-  ret i64 %t35
+  ret i64 0
 }
 
 define void @taut_cow_record_abi(i64 %c_arg_0, i64 %c_arg_1, i64 %c_arg_2) cold minsize optsize nounwind {
@@ -16133,7 +16133,7 @@ else_8:
   br label %endif_9
 endif_9:
   %t30 = load i64, ptr %ifres_9
-  store i64 %t30, ptr %ifres_5
+  store i64 0, ptr %ifres_5
   br label %endif_3
 else_2:
   store i64 0, ptr %ifres_5
@@ -16287,7 +16287,7 @@ then_6:
   br i1 %t43, label %then_9, label %else_10
 then_9:
   %t44 = call i64 @taut_fn_rt_abort_abi()
-  store i64 %t44, ptr %ifres_11
+  store i64 0, ptr %ifres_11
   br label %endif_11
 else_10:
   store i64 0, ptr %ifres_11
@@ -16312,7 +16312,7 @@ then_12:
   %t59 = mul i64 %t58, 8
   %t60 = call ptr @memcpy(ptr %t53, ptr %t55, i64 %t59)
   %t61 = ptrtoint ptr %t60 to i64
-  store i64 %t61, ptr %ifres_12
+  store i64 0, ptr %ifres_12
   br label %endif_14
 else_13:
   store i64 0, ptr %ifres_12
@@ -16327,7 +16327,7 @@ endif_14:
   %t67 = load i64, ptr %v_wl_cap_4
   %t68 = inttoptr i64 %t67 to ptr
   store i64 %t66, ptr %t68, align 8, !tbaa !14
-  store i64 %t62, ptr %ifres_8
+  store i64 0, ptr %ifres_8
   br label %endif_8
 else_7:
   %t69 = load i64, ptr %v_wl_len_3
@@ -16396,7 +16396,7 @@ endif_22:
   br i1 %t113, label %then_23, label %else_24
 then_23:
   %t114 = call i64 @taut_fn_rt_abort_abi()
-  store i64 %t114, ptr %ifres_18
+  store i64 0, ptr %ifres_18
   br label %endif_25
 else_24:
   store i64 0, ptr %ifres_18
@@ -16411,7 +16411,7 @@ endif_25:
   %t120 = load i64, ptr %v_wl_cap_4
   %t121 = inttoptr i64 %t120 to ptr
   store i64 %t119, ptr %t121, align 8, !tbaa !14
-  store i64 %t115, ptr %ifres_13
+  store i64 0, ptr %ifres_13
   br label %endif_17
 else_16:
   store i64 0, ptr %ifres_13
@@ -16437,7 +16437,7 @@ endif_8:
   %t136 = load i64, ptr %t135, align 8, !tbaa !14
   %t137 = add i64 %t136, 1
   store i64 %t137, ptr %t135, align 8, !tbaa !14
-  ret i64 %t133
+  ret i64 0
 }
 
 define internal i64 @taut_fn_rt_rc_freeze_immortal_into(i64 %arg_0, i64 %arg_1) cold minsize optsize nounwind {
@@ -16749,7 +16749,7 @@ then_31:
   store i64 %t116, ptr %v_wl_len_5
   %t117 = load i64, ptr %io_31_3, align 8, !tbaa !14
   store i64 %t117, ptr %v_wl_cap_6
-  store i64 %t114, ptr %ifres_28
+  store i64 0, ptr %ifres_28
   br label %endif_33
 else_32:
   store i64 0, ptr %ifres_28
@@ -16842,14 +16842,14 @@ then_46:
   store i64 %t176, ptr %v_wl_len_5
   %t177 = load i64, ptr %io_42_3, align 8, !tbaa !14
   store i64 %t177, ptr %v_wl_cap_6
-  store i64 %t174, ptr %ifres_39
+  store i64 0, ptr %ifres_39
   br label %endif_48
 else_47:
   store i64 0, ptr %ifres_39
   br label %endif_48
 endif_48:
   %t178 = load i64, ptr %ifres_39
-  store i64 %t178, ptr %ifres_37
+  store i64 0, ptr %ifres_37
   br label %endif_45
 else_44:
   store i64 0, ptr %ifres_37
@@ -16868,7 +16868,7 @@ else_38:
   br label %endif_39
 endif_39:
   %t182 = load i64, ptr %ifres_34
-  store i64 %t182, ptr %ifres_32
+  store i64 0, ptr %ifres_32
   br label %endif_36
 else_35:
   %t183 = load i64, ptr %v_olen_24
@@ -16936,14 +16936,14 @@ then_58:
   store i64 %t221, ptr %v_wl_len_5
   %t222 = load i64, ptr %io_51_3, align 8, !tbaa !14
   store i64 %t222, ptr %v_wl_cap_6
-  store i64 %t219, ptr %ifres_48
+  store i64 0, ptr %ifres_48
   br label %endif_60
 else_59:
   store i64 0, ptr %ifres_48
   br label %endif_60
 endif_60:
   %t223 = load i64, ptr %ifres_48
-  store i64 %t223, ptr %ifres_46
+  store i64 0, ptr %ifres_46
   br label %endif_57
 else_56:
   store i64 0, ptr %ifres_46
@@ -16977,7 +16977,7 @@ then_61:
   %t235 = load i64, ptr %v_frozen_nodes_8
   %t236 = inttoptr i64 %t234 to ptr
   %t237 = atomicrmw add ptr %t236, i64 %t235 seq_cst, align 8
-  store i64 %t237, ptr %ifres_52
+  store i64 0, ptr %ifres_52
   br label %endif_63
 else_62:
   store i64 0, ptr %ifres_52
@@ -17006,7 +17006,7 @@ endif_66:
 then_67:
   %t248 = load i64, ptr %v_ptr_2
   %t249 = call i64 @taut_fn_rt_immortal_record_root(i64 %t248)
-  store i64 %t249, ptr %ifres_54
+  store i64 0, ptr %ifres_54
   br label %endif_69
 else_68:
   store i64 0, ptr %ifres_54
@@ -17390,7 +17390,7 @@ endif_16:
 then_17:
   %t57 = load i64, ptr %v_val_9
   %t58 = call i64 @taut_rc_inc(i64 %t57)
-  store i64 %t58, ptr %ifres_13
+  store i64 0, ptr %ifres_13
   br label %endif_19
 else_18:
   store i64 0, ptr %ifres_13
@@ -17467,7 +17467,7 @@ endif_6:
   %t27 = add i64 %t26, 8
   %t28 = load i64, ptr %v_used_6
   %t29 = call i64 @taut_fn_rt_wr_i64(i64 %t27, i64 %t28)
-  store i64 %t29, ptr %ifres_3
+  store i64 0, ptr %ifres_3
   br label %endif_3
 else_2:
   store i64 0, ptr %ifres_3
@@ -17617,14 +17617,14 @@ then_12:
   %t56 = add i64 %t55, 8
   %t57 = load i64, ptr %v_saved_used_9
   %t58 = call i64 @taut_fn_rt_wr_i64(i64 %t56, i64 %t57)
-  store i64 %t58, ptr %ifres_13
+  store i64 0, ptr %ifres_13
   br label %endif_14
 else_13:
   store i64 0, ptr %ifres_13
   br label %endif_14
 endif_14:
   %t59 = load i64, ptr %ifres_13
-  store i64 %t59, ptr %ifres_6
+  store i64 0, ptr %ifres_6
   br label %endif_6
 else_5:
   store i64 0, ptr %ifres_6
@@ -17673,21 +17673,21 @@ wexit_23:
   %t85 = load i64, ptr %v_slab_15
   %t86 = add i64 %t85, 8
   %t87 = call i64 @taut_fn_rt_wr_i64(i64 %t86, i64 0)
-  store i64 %t87, ptr %ifres_16
+  store i64 0, ptr %ifres_16
   br label %endif_20
 else_19:
   store i64 0, ptr %ifres_16
   br label %endif_20
 endif_20:
   %t88 = load i64, ptr %ifres_16
-  store i64 %t88, ptr %ifres_14
+  store i64 0, ptr %ifres_14
   br label %endif_17
 else_16:
   store i64 0, ptr %ifres_14
   br label %endif_17
 endif_17:
   %t89 = load i64, ptr %ifres_14
-  ret i64 %t89
+  ret i64 0
 }
 
 define void @taut_arena_exit(i64 %c_arg_0) nounwind {
@@ -17905,7 +17905,7 @@ endif_25:
   %t101 = load i64, ptr %v_st_4
   %t102 = load i64, ptr %v_new_slab_18
   %t103 = call i64 @taut_fn_rt_wr_i64(i64 %t101, i64 %t102)
-  store i64 %t103, ptr %ifres_16
+  store i64 0, ptr %ifres_16
   br label %endif_22
 else_21:
   store i64 0, ptr %ifres_16
@@ -17957,14 +17957,14 @@ then_1:
   %t13 = add i64 %t12, 8
   %t14 = load i64, ptr %v_target_depth_2
   %t15 = call i64 @taut_fn_rt_wr_i64(i64 %t13, i64 %t14)
-  store i64 %t15, ptr %ifres_3
+  store i64 0, ptr %ifres_3
   br label %endif_3
 else_2:
   store i64 0, ptr %ifres_3
   br label %endif_3
 endif_3:
   %t16 = load i64, ptr %ifres_3
-  ret i64 %t16
+  ret i64 0
 }
 
 define void @taut_alloc_scope_commit() nounwind {
@@ -18211,7 +18211,7 @@ else_23:
   br label %endif_24
 endif_24:
   %t86 = load i64, ptr %ifres_18
-  store i64 %t86, ptr %ifres_15
+  store i64 0, ptr %ifres_15
   br label %endif_19
 else_18:
   store i64 0, ptr %ifres_15
@@ -18347,7 +18347,7 @@ then_7:
   %t33 = mul i64 %t32, 8
   %t34 = call ptr @memcpy(ptr %t29, ptr %t31, i64 %t33)
   %t35 = ptrtoint ptr %t34 to i64
-  store i64 %t35, ptr %ifres_10
+  store i64 0, ptr %ifres_10
   br label %endif_9
 else_8:
   store i64 0, ptr %ifres_10
@@ -18358,7 +18358,7 @@ endif_9:
   store i64 %t37, ptr %v_heap_buf_3
   %t38 = load i64, ptr %v_nc_7
   store i64 %t38, ptr %v_wl_cap_5
-  store i64 %t36, ptr %ifres_6
+  store i64 0, ptr %ifres_6
   br label %endif_3
 else_2:
   %t39 = load i64, ptr %v_wl_len_4
@@ -18421,7 +18421,7 @@ endif_20:
   store i64 %t71, ptr %v_heap_buf_3
   %t72 = load i64, ptr %v_nc_14
   store i64 %t72, ptr %v_wl_cap_5
-  store i64 %t70, ptr %ifres_11
+  store i64 0, ptr %ifres_11
   br label %endif_12
 else_11:
   store i64 0, ptr %ifres_11
@@ -18451,7 +18451,7 @@ endif_3:
   %t91 = add i64 %t90, 528
   %t92 = load i64, ptr %v_wl_cap_5
   %t93 = call i64 @taut_fn_rt_wr_i64(i64 %t91, i64 %t92)
-  ret i64 %t93
+  ret i64 0
 }
 
 define void @taut_drop_wl_push_slow_abi(i64 %c_arg_0, i64 %c_arg_1) cold minsize optsize nounwind {
@@ -18870,14 +18870,14 @@ then_6:
   %t21 = load i64, ptr %v_n_2
   %t22 = inttoptr i64 %t20 to ptr
   %t23 = atomicrmw add ptr %t22, i64 %t21 monotonic, align 8
-  store i64 %t23, ptr %ifres_7
+  store i64 0, ptr %ifres_7
   br label %endif_8
 else_7:
   store i64 0, ptr %ifres_7
   br label %endif_8
 endif_8:
   %t24 = load i64, ptr %ifres_7
-  ret i64 %t24
+  ret i64 0
 }
 
 define void @taut_rc_inc_n_abi(i64 %c_arg_0, i64 %c_arg_1) nounwind {
@@ -20560,7 +20560,7 @@ then_15:
   %t61 = mul nsw i64 %t60, 4
   %t62 = call ptr @memcpy(ptr %t53, ptr %t59, i64 %t61)
   %t63 = ptrtoint ptr %t62 to i64
-  store i64 %t63, ptr %ifres_13
+  store i64 0, ptr %ifres_13
   br label %endif_17
 else_16:
   store i64 0, ptr %v_i_14
@@ -20603,14 +20603,14 @@ wexit_20:
   br label %endif_17
 endif_17:
   %t90 = load i64, ptr %ifres_13
-  store i64 %t90, ptr %ifres_8
+  store i64 0, ptr %ifres_8
   br label %endif_11
 else_10:
   store i64 0, ptr %ifres_8
   br label %endif_11
 endif_11:
   %t91 = load i64, ptr %ifres_8
-  store i64 %t91, ptr %ifres_6
+  store i64 0, ptr %ifres_6
   br label %endif_8
 else_7:
   store i64 0, ptr %ifres_6
@@ -21411,14 +21411,14 @@ endif_14:
   %t54 = mul nsw i64 %t53, 8
   %t55 = call ptr @memcpy(ptr %t46, ptr %t52, i64 %t54)
   %t56 = ptrtoint ptr %t55 to i64
-  store i64 %t56, ptr %ifres_8
+  store i64 0, ptr %ifres_8
   br label %endif_11
 else_10:
   store i64 0, ptr %ifres_8
   br label %endif_11
 endif_11:
   %t57 = load i64, ptr %ifres_8
-  store i64 %t57, ptr %ifres_6
+  store i64 0, ptr %ifres_6
   br label %endif_8
 else_7:
   store i64 0, ptr %ifres_6
@@ -22080,7 +22080,7 @@ then_1:
   %t13 = trunc i64 %t12 to i32
   %t14 = call ptr @memset(ptr %t8, i32 %t13, i64 16)
   %t15 = ptrtoint ptr %t14 to i64
-  store i64 %t15, ptr %ifres_3
+  store i64 0, ptr %ifres_3
   br label %endif_3
 else_2:
   store i64 0, ptr %ifres_3
@@ -22891,14 +22891,14 @@ endif_14:
   %t51 = load i64, ptr %v_avail_11
   %t52 = call ptr @memcpy(ptr %t45, ptr %t50, i64 %t51)
   %t53 = ptrtoint ptr %t52 to i64
-  store i64 %t53, ptr %ifres_8
+  store i64 0, ptr %ifres_8
   br label %endif_11
 else_10:
   store i64 0, ptr %ifres_8
   br label %endif_11
 endif_11:
   %t54 = load i64, ptr %ifres_8
-  store i64 %t54, ptr %ifres_6
+  store i64 0, ptr %ifres_6
   br label %endif_8
 else_7:
   store i64 0, ptr %ifres_6
@@ -23385,7 +23385,7 @@ then_1:
   %t20 = inttoptr i64 %t19 to ptr
   %t21 = call ptr @memcpy(ptr %t17, ptr %t20, i64 16)
   %t22 = ptrtoint ptr %t21 to i64
-  store i64 %t22, ptr %ifres_4
+  store i64 0, ptr %ifres_4
   br label %endif_3
 else_2:
   store i64 0, ptr %ifres_4
@@ -23532,7 +23532,7 @@ then_15:
   %t62 = mul nsw i64 %t61, 4
   %t63 = call ptr @memcpy(ptr %t54, ptr %t60, i64 %t62)
   %t64 = ptrtoint ptr %t63 to i64
-  store i64 %t64, ptr %ifres_13
+  store i64 0, ptr %ifres_13
   br label %endif_17
 else_16:
   store i64 0, ptr %v_i_14
@@ -23575,14 +23575,14 @@ wexit_20:
   br label %endif_17
 endif_17:
   %t91 = load i64, ptr %ifres_13
-  store i64 %t91, ptr %ifres_8
+  store i64 0, ptr %ifres_8
   br label %endif_11
 else_10:
   store i64 0, ptr %ifres_8
   br label %endif_11
 endif_11:
   %t92 = load i64, ptr %ifres_8
-  store i64 %t92, ptr %ifres_6
+  store i64 0, ptr %ifres_6
   br label %endif_8
 else_7:
   store i64 0, ptr %ifres_6
@@ -27022,7 +27022,7 @@ then_13:
   %t103 = fsub double %t100, %t101
   %t102 = bitcast double %t103 to i64
   store i64 %t102, ptr %v_d_10
-  store i64 %t96, ptr %ifres_13
+  store i64 0, ptr %ifres_13
   br label %endif_15
 else_14:
   store i64 0, ptr %ifres_13
@@ -27161,7 +27161,7 @@ else_35:
   br label %endif_36
 endif_36:
   %t182 = load i64, ptr %ifres_21
-  store i64 %t182, ptr %ifres_18
+  store i64 0, ptr %ifres_18
   br label %endif_27
 else_26:
   store i64 0, ptr %ifres_18
@@ -27401,7 +27401,7 @@ wbody_63:
   store i64 %t335, ptr %v_i_37
   br label %whdr_62
 wexit_64:
-  store i64 %t297, ptr %ifres_34
+  store i64 0, ptr %ifres_34
   br label %endif_58
 else_57:
   %t336 = load i64, ptr %v_exp10_14
@@ -27533,7 +27533,7 @@ wbody_78:
   store i64 %t422, ptr %v_j_42
   br label %whdr_77
 wexit_79:
-  store i64 %t400, ptr %ifres_38
+  store i64 0, ptr %ifres_38
   br label %endif_67
 endif_67:
   %t423 = load i64, ptr %ifres_38
@@ -27541,7 +27541,7 @@ endif_67:
   br label %endif_58
 endif_58:
   %t424 = load i64, ptr %ifres_34
-  store i64 %t424, ptr %ifres_33
+  store i64 0, ptr %ifres_33
   br label %endif_55
 else_54:
   %t425 = load i64, ptr %v_base_6
@@ -27596,7 +27596,7 @@ wbody_84:
   store i64 %t463, ptr %v_i_44
   br label %whdr_83
 wexit_85:
-  store i64 %t443, ptr %ifres_43
+  store i64 0, ptr %ifres_43
   br label %endif_82
 else_81:
   store i64 0, ptr %ifres_43
@@ -27632,7 +27632,7 @@ then_86:
   %t486 = load i64, ptr %v_ae_45
   %t487 = sub i64 0, %t486
   store i64 %t487, ptr %v_ae_45
-  store i64 %t483, ptr %ifres_46
+  store i64 0, ptr %ifres_46
   br label %endif_88
 else_87:
   %t488 = load i64, ptr %v_base_6
@@ -27644,7 +27644,7 @@ else_87:
   %t494 = load i64, ptr %v_pos_12
   %t495 = add i64 %t494, 1
   store i64 %t495, ptr %v_pos_12
-  store i64 %t493, ptr %ifres_46
+  store i64 0, ptr %ifres_46
   br label %endif_88
 endif_88:
   %t496 = load i64, ptr %ifres_46
@@ -27669,7 +27669,7 @@ then_89:
   %t512 = load i64, ptr %v_ae_45
   %t513 = srem i64 %t512, 100
   store i64 %t513, ptr %v_ae_45
-  store i64 %t509, ptr %ifres_47
+  store i64 0, ptr %ifres_47
   br label %endif_91
 else_90:
   store i64 0, ptr %ifres_47
@@ -27700,7 +27700,7 @@ endif_91:
   %t535 = load i64, ptr %v_pos_12
   %t536 = add i64 %t535, 1
   store i64 %t536, ptr %v_pos_12
-  store i64 %t534, ptr %ifres_33
+  store i64 0, ptr %ifres_33
   br label %endif_55
 endif_55:
   %t537 = load i64, ptr %ifres_33
@@ -29288,7 +29288,7 @@ then_4:
   %t16 = add i64 %t15, 16
   %t17 = load i64, ptr %v_wc_3
   %t18 = call i64 @taut_fn_rt_wr_i64(i64 %t16, i64 %t17)
-  store i64 %t18, ptr %ifres_4
+  store i64 0, ptr %ifres_4
   br label %endif_6
 else_5:
   store i64 0, ptr %ifres_4
@@ -29620,21 +29620,21 @@ then_18:
   %t82 = atomicrmw add ptr %t81, i64 1 acq_rel, align 8
   %t83 = load i64, ptr %v_fresh_14
   store i64 %t83, ptr %v_found_6
-  store i64 %t82, ptr %ifres_15
+  store i64 0, ptr %ifres_15
   br label %endif_20
 else_19:
   store i64 0, ptr %ifres_15
   br label %endif_20
 endif_20:
   %t84 = load i64, ptr %ifres_15
-  store i64 %t84, ptr %ifres_13
+  store i64 0, ptr %ifres_13
   br label %endif_17
 else_16:
   store i64 0, ptr %ifres_13
   br label %endif_17
 endif_17:
   %t85 = load i64, ptr %ifres_13
-  store i64 %t85, ptr %ifres_7
+  store i64 0, ptr %ifres_7
   br label %endif_8
 else_7:
   store i64 0, ptr %ifres_7
@@ -29733,14 +29733,14 @@ then_10:
   store i64 %t29, ptr %v_target_5
   %t30 = load i64, ptr %v_target_5
   %t31 = call i64 @taut_rc_inc(i64 %t30)
-  store i64 %t31, ptr %ifres_8
+  store i64 0, ptr %ifres_8
   br label %endif_12
 else_11:
   store i64 0, ptr %ifres_8
   br label %endif_12
 endif_12:
   %t32 = load i64, ptr %ifres_8
-  store i64 %t32, ptr %ifres_6
+  store i64 0, ptr %ifres_6
   br label %endif_9
 else_8:
   store i64 0, ptr %ifres_6

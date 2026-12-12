@@ -25,44 +25,43 @@ pub fn supports_kbc_mem_api(abi_version: i64) -> bool {
 type FnCompileKbcMem = unsafe extern "C" fn(
     *const u8,
     i64,
-    i64,
-    i64,
-    i64,
     *const u8,
+    i64,
     *mut *mut u8,
     *mut i64,
 ) -> i64;
 type FnFreeBuf = unsafe extern "C" fn(*mut u8, i64);
+type FnLastError = unsafe extern "C" fn() -> *const u8;
 
 fn invoke_kbc_mem_api(
     compile_fn: FnCompileKbcMem,
     free_fn: FnFreeBuf,
+    last_err_fn: Option<FnLastError>,
     kbc_bytes: &[u8],
-    target_id: i64,
+    target_name: &str,
     opt_level: i64,
     debug: bool,
     cache_dir: Option<&Path>,
 ) -> Option<Result<Vec<u8>, String>> {
-    if kbc_bytes.is_empty() {
+    // ABI 710 `kova_compile_kbc_mem` does not take DWARF or KMIR cache parameters;
+    // return `None` so callers transparently fall back to `kova_compile_file_ex`.
+    if kbc_bytes.is_empty() || target_name.is_empty() || debug || cache_dir.is_some() {
         return None;
     }
-    let c_cache =
-        std::ffi::CString::new(cache_dir.and_then(|p| p.to_str()).unwrap_or("")).ok()?;
+    let c_target = std::ffi::CString::new(target_name).ok()?;
     let mut out_ptr: *mut u8 = std::ptr::null_mut();
     let mut out_len: i64 = 0;
     let rc = unsafe {
         compile_fn(
             kbc_bytes.as_ptr(),
             kbc_bytes.len() as i64,
-            target_id,
+            c_target.as_ptr() as *const u8,
             opt_level,
-            i64::from(debug),
-            c_cache.as_ptr() as *const u8,
             &mut out_ptr,
             &mut out_len,
         )
     };
-    if rc >= 0 && !out_ptr.is_null() && out_len > 0 {
+    if rc == 0 && !out_ptr.is_null() && out_len > 0 {
         let out_vec = unsafe { std::slice::from_raw_parts(out_ptr, out_len as usize).to_vec() };
         unsafe { free_fn(out_ptr, out_len) };
         Some(Ok(out_vec))
@@ -70,9 +69,24 @@ fn invoke_kbc_mem_api(
         if !out_ptr.is_null() {
             unsafe { free_fn(out_ptr, out_len.max(0)) };
         }
+        let detail = last_err_fn
+            .and_then(|f| {
+                let p = unsafe { f() };
+                if p.is_null() {
+                    None
+                } else {
+                    let s = unsafe { std::ffi::CStr::from_ptr(p as *const std::ffi::c_char) }
+                        .to_string_lossy()
+                        .trim()
+                        .to_string();
+                    if s.is_empty() { None } else { Some(s) }
+                }
+            })
+            .map(|s| format!(": {s}"))
+            .unwrap_or_default();
         Some(Err(format!(
-            "in-process `libkova::kova_compile_kbc_mem` failed with code {}",
-            rc
+            "in-process `libkova::kova_compile_kbc_mem` failed with code {}{}",
+            rc, detail
         )))
     }
 }
@@ -376,12 +390,12 @@ mod static_kova {
 
     pub fn try_compile_kbc_mem(
         kbc_bytes: &[u8],
-        target_id: i64,
+        target_name: &str,
         opt_level: i64,
         debug: bool,
         cache_dir: Option<&Path>,
     ) -> Option<Result<Vec<u8>, String>> {
-        if !super::supports_kbc_mem_api(abi_version()) {
+        if debug || cache_dir.is_some() || !super::supports_kbc_mem_api(abi_version()) {
             return None;
         }
         #[cfg(unix)]
@@ -396,29 +410,49 @@ mod static_kova {
             } else {
                 std::ptr::null_mut()
             };
-            static MEM_API: OnceLock<Option<(super::FnCompileKbcMem, super::FnFreeBuf)>> =
-                OnceLock::new();
-            let (compile_fn, free_fn) = (*MEM_API.get_or_init(|| {
+            static MEM_API: OnceLock<
+                Option<(
+                    super::FnCompileKbcMem,
+                    super::FnFreeBuf,
+                    Option<super::FnLastError>,
+                )>,
+            > = OnceLock::new();
+            let (compile_fn, free_fn, last_err_fn) = (*MEM_API.get_or_init(|| {
                 let c_sym = CStr::from_bytes_with_nul(b"kova_compile_kbc_mem\0").ok()?;
                 let f_sym = CStr::from_bytes_with_nul(b"kova_free_buf\0").ok()?;
+                let e_sym = CStr::from_bytes_with_nul(b"kova_last_error\0").ok()?;
                 let c_ptr = unsafe { dlsym(RTLD_DEFAULT, c_sym.as_ptr()) };
                 let f_ptr = unsafe { dlsym(RTLD_DEFAULT, f_sym.as_ptr()) };
+                let e_ptr = unsafe { dlsym(RTLD_DEFAULT, e_sym.as_ptr()) };
                 if c_ptr.is_null() || f_ptr.is_null() {
                     return None;
                 }
+                let err_fn = if e_ptr.is_null() {
+                    None
+                } else {
+                    Some(unsafe { std::mem::transmute::<*mut c_void, super::FnLastError>(e_ptr) })
+                };
                 Some((
                     unsafe { std::mem::transmute::<*mut c_void, super::FnCompileKbcMem>(c_ptr) },
                     unsafe { std::mem::transmute::<*mut c_void, super::FnFreeBuf>(f_ptr) },
+                    err_fn,
                 ))
             }))?;
             keep_taut_rt_linked();
             super::invoke_kbc_mem_api(
-                compile_fn, free_fn, kbc_bytes, target_id, opt_level, debug, cache_dir,
+                compile_fn,
+                free_fn,
+                last_err_fn,
+                kbc_bytes,
+                target_name,
+                opt_level,
+                debug,
+                cache_dir,
             )
         }
         #[cfg(not(unix))]
         {
-            let _ = (kbc_bytes, target_id, opt_level, debug, cache_dir);
+            let _ = (kbc_bytes, target_name, opt_level, debug, cache_dir);
             None
         }
     }
@@ -450,7 +484,11 @@ mod unix_dl {
         abi_version: i64,
         compile_file: FnCompileFile,
         compile_file_ex: Option<FnCompileFileEx>,
-        compile_kbc_mem: Option<(super::FnCompileKbcMem, super::FnFreeBuf)>,
+        compile_kbc_mem: Option<(
+            super::FnCompileKbcMem,
+            super::FnFreeBuf,
+            Option<super::FnLastError>,
+        )>,
         build_exe_from_file: Option<FnBuildExeFromFile>,
         jit_eval_0: Option<FnJitEval0>,
     }
@@ -514,11 +552,20 @@ mod unix_dl {
                 let compile_kbc_mem = if super::supports_kbc_mem_api(got_abi) {
                     let mem_sym = CStr::from_bytes_with_nul(b"kova_compile_kbc_mem\0").ok()?;
                     let free_sym = CStr::from_bytes_with_nul(b"kova_free_buf\0").ok()?;
+                    let err_sym = CStr::from_bytes_with_nul(b"kova_last_error\0").ok()?;
                     let mem_ptr = unsafe { dlsym(handle, mem_sym.as_ptr()) };
                     let free_ptr = unsafe { dlsym(handle, free_sym.as_ptr()) };
+                    let err_ptr = unsafe { dlsym(handle, err_sym.as_ptr()) };
                     if mem_ptr.is_null() || free_ptr.is_null() {
                         None
                     } else {
+                        let err_fn = if err_ptr.is_null() {
+                            None
+                        } else {
+                            Some(unsafe {
+                                std::mem::transmute::<*mut c_void, super::FnLastError>(err_ptr)
+                            })
+                        };
                         Some((
                             unsafe {
                                 std::mem::transmute::<*mut c_void, super::FnCompileKbcMem>(mem_ptr)
@@ -526,6 +573,7 @@ mod unix_dl {
                             unsafe {
                                 std::mem::transmute::<*mut c_void, super::FnFreeBuf>(free_ptr)
                             },
+                            err_fn,
                         ))
                     }
                 } else {
@@ -636,18 +684,28 @@ mod unix_dl {
     pub fn try_compile_kbc_mem(
         lib_path: &Path,
         kbc_bytes: &[u8],
-        target_id: i64,
+        target_name: &str,
         opt_level: i64,
         debug: bool,
         cache_dir: Option<&Path>,
     ) -> Option<Result<Vec<u8>, String>> {
+        if debug || cache_dir.is_some() {
+            return None;
+        }
         let lib = load_once(lib_path)?;
         if !super::supports_kbc_mem_api(lib.abi_version) {
             return None;
         }
-        let (compile_fn, free_fn) = lib.compile_kbc_mem?;
+        let (compile_fn, free_fn, last_err_fn) = lib.compile_kbc_mem?;
         super::invoke_kbc_mem_api(
-            compile_fn, free_fn, kbc_bytes, target_id, opt_level, debug, cache_dir,
+            compile_fn,
+            free_fn,
+            last_err_fn,
+            kbc_bytes,
+            target_name,
+            opt_level,
+            debug,
+            cache_dir,
         )
     }
 
@@ -724,25 +782,35 @@ pub fn try_compile_kbc_mem_in_process(
     debug: bool,
     cache_dir: Option<&Path>,
 ) -> Option<Result<Vec<u8>, String>> {
-    if std::env::var("KOVA_NO_FFI").ok().as_deref() == Some("1") {
+    if std::env::var("KOVA_NO_FFI").ok().as_deref() == Some("1")
+        || debug
+        || cache_dir.is_some()
+        || target_name.is_empty()
+    {
         return None;
     }
-    let tid = kova_target_name_to_id(target_name)?;
+    let _ = kova_target_name_to_id(target_name)?;
     let opt_id = kova_opt_level_to_id(opt_level);
     #[cfg(has_static_libkova)]
     {
         if check_static_libkova_abi().is_some_and(|r| r.is_ok()) {
-            return static_kova::try_compile_kbc_mem(kbc_bytes, tid, opt_id, debug, cache_dir);
+            return static_kova::try_compile_kbc_mem(
+                kbc_bytes,
+                target_name,
+                opt_id,
+                debug,
+                cache_dir,
+            );
         }
     }
     #[cfg(unix)]
     {
         let lib_path = find_libkova_path(kova_bin)?;
-        unix_dl::try_compile_kbc_mem(&lib_path, kbc_bytes, tid, opt_id, debug, cache_dir)
+        unix_dl::try_compile_kbc_mem(&lib_path, kbc_bytes, target_name, opt_id, debug, cache_dir)
     }
     #[cfg(not(unix))]
     {
-        let _ = (kova_bin, kbc_bytes, tid, opt_id, debug, cache_dir);
+        let _ = (kova_bin, kbc_bytes, target_name, opt_id, debug, cache_dir);
         None
     }
 }
@@ -851,15 +919,51 @@ mod tests {
         assert!(supports_kbc_mem_api(710));
         assert!(supports_kbc_mem_api(800));
 
-        // On current ABI 700, `try_compile_kbc_mem_in_process` MUST cleanly return `None`
-        // (zero panic, zero unresolved symbol) so `driver.rs` falls back to `kova_compile_file`.
-        if static_libkova_abi_version().is_some_and(|v| v < KOVA_ABI_MEM_API_VERSION) {
-            let res = try_compile_kbc_mem_in_process(None, b"KBC\0", "aarch64", "O2", false, None);
-            assert!(
-                res.is_none(),
-                "expected clean None fallback on ABI < 710, got {:?}",
-                res
-            );
+        // Debug or cache_dir builds must transparently return `None` to use `kova_compile_file_ex`.
+        assert!(
+            try_compile_kbc_mem_in_process(None, b"KBC\0", "aarch64", "O2", true, None).is_none()
+        );
+        assert!(
+            try_compile_kbc_mem_in_process(
+                None,
+                b"KBC\0",
+                "aarch64",
+                "O2",
+                false,
+                Some(Path::new("/tmp"))
+            )
+            .is_none()
+        );
+
+        // Live ABI 710 smoke test whenever an ABI >= 710 `libkova` is discoverable on host.
+        let sample_kir = concat!(
+            "module \"abi710_smoke\"\n",
+            "fn @add_two(%a: i64, %b: i64) -> i64 {\n",
+            "  entry:\n",
+            "    %r = add.i64 %a, %b\n",
+            "    ret %r\n",
+            "}\n",
+        );
+        if let Ok(kbc) = crate::encode_kir_text_to_kbc(sample_kir) {
+            let host_target = if cfg!(all(target_os = "macos", target_arch = "aarch64")) {
+                "aarch64"
+            } else if cfg!(all(target_os = "linux", target_arch = "x86_64")) {
+                "x86_64-linux"
+            } else if cfg!(all(target_os = "linux", target_arch = "aarch64")) {
+                "aarch64-linux"
+            } else {
+                "x86_64-windows"
+            };
+            if let Some(res) =
+                try_compile_kbc_mem_in_process(None, &kbc, host_target, "O2", false, None)
+            {
+                let obj = res.expect("ABI 710 kova_compile_kbc_mem must succeed on valid KBC");
+                assert!(
+                    obj.len() >= 64,
+                    "expected non-empty compiled object bytes, got {} bytes",
+                    obj.len()
+                );
+            }
         }
     }
 }
