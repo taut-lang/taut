@@ -11,6 +11,7 @@ use super::containers::{
 use super::validate::{
     MvsCowInfo, emit_cow_rc_inc, emit_ensure_unique_record,
     emit_mark_list_records_shared_if_needed, emit_mark_record_shared, emit_mark_record_slot_owned,
+    is_non_escaping_readonly_sig,
 };
 use super::microkernel::MicrokernelSet;
 use super::types::*;
@@ -45,6 +46,8 @@ pub(crate) struct CallEmitCtx<'a> {
     pub(crate) flat_i32_enabled: &'a BTreeSet<String>,
     pub(crate) inline_pod_fields: &'a BTreeMap<MirVal, Vec<MirVal>>,
     pub(crate) fresh_enum_return_fns: &'a BTreeSet<String>,
+    pub(crate) fresh_temp_recs: &'a BTreeSet<MirVal>,
+    pub(crate) fresh_temp_lists: &'a BTreeSet<MirVal>,
     pub(crate) push_loops: &'a UniquePushLoopPlan,
     pub(crate) stack_arrays: &'a StackArrayPlan,
     pub(crate) promoted_push_cur: &'a mut BTreeMap<(taut_mir::BlockId, usize), (String, String, String)>,
@@ -306,8 +309,10 @@ pub(crate) fn emit_call_or_method(ctx: &mut CallEmitCtx<'_>, inst: &MirInst) -> 
                                     pl,
                                     sreg,
                                     args[1],
+                                    uses_taut_rt && ctx.fresh_temp_recs.contains(&args[1]),
                                     emitted_tys,
                                     inline_pod_fields,
+                                    &mut extern_decls,
                                 );
                                 let p_next = next_triple.0.clone();
                                 promoted_push_cur.insert((hdr_bb, li), next_triple);
@@ -316,6 +321,10 @@ pub(crate) fn emit_call_or_method(ctx: &mut CallEmitCtx<'_>, inst: &MirInst) -> 
                                 break;
                             }
                             let list_tn = val_ty_names.get(&args[0]).map(String::as_str);
+                            let flat_w = list_tn
+                                .and_then(|tn| extract_generic_arg(tn, "List", 0))
+                                .filter(|e| flat_pod_enabled.contains(e) || flat_pod_enabled.contains(&strip_type_generics(e)))
+                                .and_then(|_| flat_pod_list_words(list_tn, opts.meta.as_ref()));
                             let p0 = coerce_reg(&mut body_out, &mut next_tmp, &mut used_bcast, reg_name(args[0]), emitted_tys.get(&args[0]).copied().unwrap_or(KirScalar::Ptr), KirScalar::Ptr);
                             // MVS CoW soundness: if pushing onto a live/borrowed list NOT written back
                             // in-place to the same record field, bump refcount so push COW-clones!
@@ -325,16 +334,17 @@ pub(crate) fn emit_call_or_method(ctx: &mut CallEmitCtx<'_>, inst: &MirInst) -> 
                                     || mvs_cow.val_borrowed_extract.contains(&args[0]))
                             {
                                 if let Some(&parent_rec) = mvs_cow.field_rmw_guarded_parent.get(dst) {
-                                    extern_decls.insert(
-                                        "kova_taut_rc_inc_if_rec_shared".to_string(),
-                                        "extern fn @kova_taut_rc_inc_if_rec_shared(ptr<as0>, ptr<as0>) -> () cc(c)".to_string(),
-                                    );
-                                    let _ = writeln!(body_out, "    call.void @kova_taut_rc_inc_if_rec_shared({}, {})", reg_name(parent_rec), p0);
+                                    let ltn = val_ty_names.get(&args[0]).map(String::as_str);
+                                    let is_lrec = super::containers::list_elem_is_boxed_heap_record(ltn, flat_pod_enabled, opts.meta.as_ref());
+                                    let rcfn = if is_lrec { "kova_taut_rc_inc_and_share_list_if_rec_shared" } else { "kova_taut_rc_inc_if_rec_shared" };
+                                    extern_decls.insert(rcfn.to_string(), format!("extern fn @{}(ptr<as0>, ptr<as0>) -> () cc(c)", rcfn));
+                                    let _ = writeln!(body_out, "    call.void @{}({}, {})", rcfn, reg_name(parent_rec), p0);
                                 } else {
                                     emit_cow_rc_inc(&mut body_out, &mut extern_decls, &p0, list_tn, flat_pod_enabled, opts.meta.as_ref());
                                 }
                             }
                             if uses_taut_rt
+                                && flat_w.is_none()
                                 && emitted_tys.get(&args[1]).copied() == Some(KirScalar::Ptr)
                             {
                                 let vtn = val_ty_names.get(&args[1]).map(String::as_str);
@@ -391,10 +401,6 @@ pub(crate) fn emit_call_or_method(ctx: &mut CallEmitCtx<'_>, inst: &MirInst) -> 
                             let is_uniq_push = val_local_origin
                                 .get(&args[0])
                                 .is_some_and(|ln| unique_local_lists.contains(ln));
-                            let flat_w = list_tn
-                                .and_then(|tn| extract_generic_arg(tn, "List", 0))
-                                .filter(|e| flat_pod_enabled.contains(e) || flat_pod_enabled.contains(&strip_type_generics(e)))
-                                .and_then(|_| flat_pod_list_words(list_tn, opts.meta.as_ref()));
                             if let Some(nw) = flat_w {
                                 if let Some(fvals) = inline_pod_fields.get(&args[1]) && fvals.len() == nw {
                                     let mut call_args = Vec::with_capacity(1 + nw);
@@ -419,6 +425,10 @@ pub(crate) fn emit_call_or_method(ctx: &mut CallEmitCtx<'_>, inst: &MirInst) -> 
                                     };
                                     let mk = microkernels.require(&mkn);
                                     let _ = writeln!(body_out, "    {} = call.ptr<as0> @{}({}, {})", reg_name(*dst), mk, p0, v0);
+                                    if uses_taut_rt && ctx.fresh_temp_recs.contains(&args[1]) {
+                                        extern_decls.insert("kova_taut_free_words".to_string(), "extern fn @kova_taut_free_words(ptr<as0>) -> () cc(c)".to_string());
+                                        let _ = writeln!(body_out, "    call.void @kova_taut_free_words({})", v0);
+                                    }
                                 }
                                 emitted_tys.insert(*dst, KirScalar::Ptr);
                             } else if let Some(spec) = flat_scalar_list_if_enabled(list_tn, flat_i32_enabled) {
@@ -497,11 +507,11 @@ pub(crate) fn emit_call_or_method(ctx: &mut CallEmitCtx<'_>, inst: &MirInst) -> 
                                     || mvs_cow.val_borrowed_extract.contains(&args[0]))
                             {
                                 if let Some(&parent_rec) = mvs_cow.field_rmw_guarded_parent.get(dst) {
-                                    extern_decls.insert(
-                                        "kova_taut_rc_inc_if_rec_shared".to_string(),
-                                        "extern fn @kova_taut_rc_inc_if_rec_shared(ptr<as0>, ptr<as0>) -> () cc(c)".to_string(),
-                                    );
-                                    let _ = writeln!(body_out, "    call.void @kova_taut_rc_inc_if_rec_shared({}, {})", reg_name(parent_rec), p0);
+                                    let ltn = val_ty_names.get(&args[0]).map(String::as_str);
+                                    let is_lrec = super::containers::list_elem_is_boxed_heap_record(ltn, flat_pod_enabled, opts.meta.as_ref());
+                                    let rcfn = if is_lrec { "kova_taut_rc_inc_and_share_list_if_rec_shared" } else { "kova_taut_rc_inc_if_rec_shared" };
+                                    extern_decls.insert(rcfn.to_string(), format!("extern fn @{}(ptr<as0>, ptr<as0>) -> () cc(c)", rcfn));
+                                    let _ = writeln!(body_out, "    call.void @{}({}, {})", rcfn, reg_name(parent_rec), p0);
                                 } else {
                                     emit_cow_rc_inc(
                                         &mut body_out,
@@ -519,7 +529,11 @@ pub(crate) fn emit_call_or_method(ctx: &mut CallEmitCtx<'_>, inst: &MirInst) -> 
                         } else if callee == "panic" && args.len() == 1 {
                             emit_ext_call(&mut body_out, &mut next_tmp, &mut used_bcast, &mut extern_decls, &mut emitted_tys, *dst, "kova_taut_panic", &[KirScalar::Ptr], KirRet::Void, args);
                         } else if callee == "Bytes.new" && args.len() <= 1 {
-                            emit_ext_call(&mut body_out, &mut next_tmp, &mut used_bcast, &mut extern_decls, &mut emitted_tys, *dst, "kova_taut_bytes_new", &[], KirRet::Scalar(KirScalar::Ptr), &[]);
+                            if args.len() == 1 {
+                                emit_ext_call(&mut body_out, &mut next_tmp, &mut used_bcast, &mut extern_decls, &mut emitted_tys, *dst, "kova_taut_bytes_new_cap", &[KirScalar::I64], KirRet::Scalar(KirScalar::Ptr), args);
+                            } else {
+                                emit_ext_call(&mut body_out, &mut next_tmp, &mut used_bcast, &mut extern_decls, &mut emitted_tys, *dst, "kova_taut_bytes_new", &[], KirRet::Scalar(KirScalar::Ptr), &[]);
+                            }
                         } else if callee == "Bytes.filled" && args.len() == 2 {
                             emit_ext_call(&mut body_out, &mut next_tmp, &mut used_bcast, &mut extern_decls, &mut emitted_tys, *dst, "kova_taut_bytes_filled", &[KirScalar::I64, KirScalar::I64], KirRet::Scalar(KirScalar::Ptr), args);
                         } else if matches!(callee.as_str(), "Text.from_int" | "int_to_text") && args.len() == 1 {
@@ -659,6 +673,10 @@ pub(crate) fn emit_call_or_method(ctx: &mut CallEmitCtx<'_>, inst: &MirInst) -> 
                         } else if callee == "Text.from_cstr" && args.len() == 1 {
                             emit_ext_call(&mut body_out, &mut next_tmp, &mut used_bcast, &mut extern_decls, &mut emitted_tys, *dst, "kova_taut_text_from_cstr", &[KirScalar::Ptr], KirRet::Scalar(KirScalar::Ptr), args);
                         } else if callee == "__mir_slice" && args.len() == 3 {
+                            if uses_taut_rt {
+                                let stn = val_ty_names.get(&args[0]).map(String::as_str);
+                                emit_mark_list_records_shared_if_needed(&mut body_out, &mut extern_decls, &reg_name(args[0]), stn, flat_pod_enabled, opts.meta.as_ref());
+                            }
                             emit_ext_call(&mut body_out, &mut next_tmp, &mut used_bcast, &mut extern_decls, &mut emitted_tys, *dst, "kova_taut_slice", &[KirScalar::Ptr, KirScalar::I64, KirScalar::I64], KirRet::Scalar(KirScalar::Ptr), args);
                         } else if matches!(
                             callee.as_str(),
@@ -927,12 +945,40 @@ pub(crate) fn emit_call_or_method(ctx: &mut CallEmitCtx<'_>, inst: &MirInst) -> 
                             emit_ext_call(&mut body_out, &mut next_tmp, &mut used_bcast, &mut extern_decls, &mut emitted_tys, *dst, "kova_taut_text_to_bytes", &[KirScalar::Ptr], KirRet::Scalar(KirScalar::Ptr), args);
                         } else if callee == "bytes_to_text" && args.len() == 1 {
                             emit_ext_call(&mut body_out, &mut next_tmp, &mut used_bcast, &mut extern_decls, &mut emitted_tys, *dst, "kova_taut_bytes_to_text", &[KirScalar::Ptr], KirRet::Scalar(KirScalar::Ptr), args);
-                        } else if callee == "bytes_new" && args.len() <= 1 {
-                            emit_ext_call(&mut body_out, &mut next_tmp, &mut used_bcast, &mut extern_decls, &mut emitted_tys, *dst, "kova_taut_bytes_new", &[], KirRet::Scalar(KirScalar::Ptr), &[]);
+                        } else if matches!(callee.as_str(), "bytes_new" | "__m__Bytes__with_capacity" | "__m__Bytes__new") && args.len() <= 1 {
+                            if args.len() == 1 {
+                                emit_ext_call(&mut body_out, &mut next_tmp, &mut used_bcast, &mut extern_decls, &mut emitted_tys, *dst, "kova_taut_bytes_new_cap", &[KirScalar::I64], KirRet::Scalar(KirScalar::Ptr), args);
+                            } else {
+                                emit_ext_call(&mut body_out, &mut next_tmp, &mut used_bcast, &mut extern_decls, &mut emitted_tys, *dst, "kova_taut_bytes_new", &[], KirRet::Scalar(KirScalar::Ptr), &[]);
+                            }
                         } else if callee == "bytes_push" && args.len() == 2 {
                             emit_ext_call(&mut body_out, &mut next_tmp, &mut used_bcast, &mut extern_decls, &mut emitted_tys, *dst, "kova_taut_push_i64", &[KirScalar::Ptr, KirScalar::I64], KirRet::Scalar(KirScalar::Ptr), args);
-                        } else if callee == "bytes_append" && args.len() == 2 {
-                            emit_ext_call(&mut body_out, &mut next_tmp, &mut used_bcast, &mut extern_decls, &mut emitted_tys, *dst, "kova_taut_bytes_append", &[KirScalar::Ptr, KirScalar::Ptr], KirRet::Scalar(KirScalar::Ptr), args);
+                        } else if (callee == "bytes_append" && args.len() == 2)
+                            || (callee == "bytes_append_range" && args.len() == 4)
+                            || (callee == "bytes_clear" && args.len() == 1)
+                        {
+                            let p0 = coerce_reg(&mut body_out, &mut next_tmp, &mut used_bcast, reg_name(args[0]), emitted_tys.get(&args[0]).copied().unwrap_or(KirScalar::Ptr), KirScalar::Ptr);
+                            if uses_taut_rt
+                                && !mvs_cow.field_rmw_call_dsts.contains(dst)
+                                && (val_live_local_copy.contains(&args[0])
+                                    || mvs_cow.val_borrowed_extract.contains(&args[0]))
+                            {
+                                if let Some(&parent_rec) = mvs_cow.field_rmw_guarded_parent.get(dst) {
+                                    extern_decls.insert("kova_taut_rc_inc_if_rec_shared".to_string(), "extern fn @kova_taut_rc_inc_if_rec_shared(ptr<as0>, ptr<as0>) -> () cc(c)".to_string());
+                                    let _ = writeln!(body_out, "    call.void @kova_taut_rc_inc_if_rec_shared({}, {})", reg_name(parent_rec), p0);
+                                } else {
+                                    emit_cow_rc_inc(&mut body_out, &mut extern_decls, &p0, val_ty_names.get(&args[0]).map(String::as_str), flat_pod_enabled, opts.meta.as_ref());
+                                }
+                            }
+                            if callee == "bytes_clear" {
+                                let mk = microkernels.require("__kova_mk_bytes_clear");
+                                let _ = writeln!(body_out, "    {} = call.ptr<as0> @{}({})", reg_name(*dst), mk, p0);
+                                emitted_tys.insert(*dst, KirScalar::Ptr);
+                            } else if callee == "bytes_append" {
+                                emit_ext_call(&mut body_out, &mut next_tmp, &mut used_bcast, &mut extern_decls, &mut emitted_tys, *dst, "kova_taut_bytes_append", &[KirScalar::Ptr, KirScalar::Ptr], KirRet::Scalar(KirScalar::Ptr), args);
+                            } else {
+                                emit_ext_call(&mut body_out, &mut next_tmp, &mut used_bcast, &mut extern_decls, &mut emitted_tys, *dst, "kova_taut_bytes_append_range", &[KirScalar::Ptr, KirScalar::Ptr, KirScalar::I64, KirScalar::I64], KirRet::Scalar(KirScalar::Ptr), args);
+                            }
                         } else if callee == "__i__Int__Ord__cmp" && args.len() == 2 && inline_int_ord_cmp {
                             // Branchless 5-instruction `Int::Ord::cmp(a, b) = (a > b) - (a < b)`:
                             // eliminates 2 unpredictable 50/50 branches per comparison in quicksort/search
@@ -957,12 +1003,15 @@ pub(crate) fn emit_call_or_method(ctx: &mut CallEmitCtx<'_>, inst: &MirInst) -> 
                                 .map(|pairs| pairs.iter().cloned().collect())
                                 .unwrap_or_default();
                             let mut handled_discard_pop = false;
-                            let bytes_mut_mk = if uses_taut_rt && args.len() == 3 && csig.inout_indices.contains(&0) {
-                                match callee.as_str() {
-                                    "__m__Bytes__write_u16_le" => Some("__kova_mk_bytes_write_u16_le"),
-                                    "__m__Bytes__write_u32_le" => Some("__kova_mk_bytes_write_u32_le"),
-                                    "__m__Bytes__write_u64_le" => Some("__kova_mk_bytes_write_u64_le"),
-                                    "__m__Bytes__set" => Some("__kova_mk_bytes_set"),
+                            let bytes_mut_mk = if uses_taut_rt && csig.inout_indices.contains(&0) {
+                                match (callee.as_str(), args.len()) {
+                                    ("__m__Bytes__write_u16_le", 3) => Some("__kova_mk_bytes_write_u16_le"),
+                                    ("__m__Bytes__write_u32_le", 3) => Some("__kova_mk_bytes_write_u32_le"),
+                                    ("__m__Bytes__write_u64_le", 3) => Some("__kova_mk_bytes_write_u64_le"),
+                                    ("__m__Bytes__set", 3) => Some("__kova_mk_bytes_set"),
+                                    ("__m__Bytes__append_range", 4) => Some("kova_taut_bytes_append_range"),
+                                    ("__m__Bytes__append", 2) => Some("kova_taut_bytes_append"),
+                                    ("__m__Bytes__clear", 1) => Some("__kova_mk_bytes_clear"),
                                     _ => None,
                                 }
                             } else {
@@ -1038,13 +1087,46 @@ pub(crate) fn emit_call_or_method(ctx: &mut CallEmitCtx<'_>, inst: &MirInst) -> 
                                     let upd = next_tmp("mupd");
                                     let _ = writeln!(body_out, "    {} = load.ptr<as0> {}, align 8", cur, tptr);
                                     if let Some(mk_name) = bytes_mut_mk {
-                                        let a1 = coerce_reg(&mut body_out, &mut next_tmp, &mut used_bcast, reg_name(args[1]), emitted_tys.get(&args[1]).copied().unwrap_or(KirScalar::I64), KirScalar::I64);
-                                        let a2 = coerce_reg(&mut body_out, &mut next_tmp, &mut used_bcast, reg_name(args[2]), emitted_tys.get(&args[2]).copied().unwrap_or(KirScalar::I64), KirScalar::I64);
-                                        let mk = microkernels.require(mk_name);
-                                        let _ = writeln!(body_out, "    {} = call.ptr<as0> @{}({}, {}, {})", upd, mk, cur, a1, a2);
+                                        if mk_name == "kova_taut_bytes_append_range" {
+                                            extern_decls.insert("kova_taut_bytes_append_range".to_string(), "extern fn @kova_taut_bytes_append_range(ptr<as0>, ptr<as0>, i64, i64) -> (ptr<as0>) cc(c)".to_string());
+                                            let a1 = coerce_reg(&mut body_out, &mut next_tmp, &mut used_bcast, reg_name(args[1]), emitted_tys.get(&args[1]).copied().unwrap_or(KirScalar::Ptr), KirScalar::Ptr);
+                                            let a2 = coerce_reg(&mut body_out, &mut next_tmp, &mut used_bcast, reg_name(args[2]), emitted_tys.get(&args[2]).copied().unwrap_or(KirScalar::I64), KirScalar::I64);
+                                            let a3 = coerce_reg(&mut body_out, &mut next_tmp, &mut used_bcast, reg_name(args[3]), emitted_tys.get(&args[3]).copied().unwrap_or(KirScalar::I64), KirScalar::I64);
+                                            let _ = writeln!(body_out, "    {} = call.ptr<as0> @kova_taut_bytes_append_range({}, {}, {}, {})", upd, cur, a1, a2, a3);
+                                        } else if mk_name == "kova_taut_bytes_append" {
+                                            extern_decls.insert("kova_taut_bytes_append".to_string(), "extern fn @kova_taut_bytes_append(ptr<as0>, ptr<as0>) -> (ptr<as0>) cc(c)".to_string());
+                                            let a1 = coerce_reg(&mut body_out, &mut next_tmp, &mut used_bcast, reg_name(args[1]), emitted_tys.get(&args[1]).copied().unwrap_or(KirScalar::Ptr), KirScalar::Ptr);
+                                            let _ = writeln!(body_out, "    {} = call.ptr<as0> @kova_taut_bytes_append({}, {})", upd, cur, a1);
+                                        } else if mk_name == "__kova_mk_bytes_clear" {
+                                            let mk = microkernels.require("__kova_mk_bytes_clear");
+                                            let _ = writeln!(body_out, "    {} = call.ptr<as0> @{}({})", upd, mk, cur);
+                                        } else {
+                                            let a1 = coerce_reg(&mut body_out, &mut next_tmp, &mut used_bcast, reg_name(args[1]), emitted_tys.get(&args[1]).copied().unwrap_or(KirScalar::I64), KirScalar::I64);
+                                            let a2 = coerce_reg(&mut body_out, &mut next_tmp, &mut used_bcast, reg_name(args[2]), emitted_tys.get(&args[2]).copied().unwrap_or(KirScalar::I64), KirScalar::I64);
+                                            let mk = microkernels.require(mk_name);
+                                            let _ = writeln!(body_out, "    {} = call.ptr<as0> @{}({}, {}, {})", upd, mk, cur, a1, a2);
+                                        }
                                     } else {
-                                        let mk = microkernels.require("__kova_mk_list_pop_shrink");
-                                        let _ = writeln!(body_out, "    {} = call.ptr<as0> @{}({})", upd, mk, cur);
+                                        let pop_list_tn = val_ty_names.get(&args[0]).map(String::as_str).or_else(|| csig.param_ty_names.first().map(String::as_str));
+                                        if let Some(ek) = record_drop_graph.list_elem_rec_key(pop_list_tn, flat_pod_enabled)
+                                            && let Some(dk) = record_drop_graph.elem_drop_descriptor_key(&ek)
+                                            && let Some(desc) = record_drop_graph.descriptors.get(dk)
+                                        {
+                                            extern_decls.insert("kova_taut_list_pop_rec".to_string(), "extern fn @kova_taut_list_pop_rec(ptr<as0>) -> (ptr<as0>) cc(c)".to_string());
+                                            needed_rec_drop_helpers.insert(dk.to_string());
+                                            used_bcast = true;
+                                            let pe = next_tmp("dpop");
+                                            let z = next_tmp("dpz");
+                                            let np = next_tmp("dpnp");
+                                            let c1 = next_tmp("dpc1");
+                                            let _ = writeln!(body_out, "    {} = call.ptr<as0> @kova_taut_list_pop_rec({})", pe, tptr);
+                                            let _ = writeln!(body_out, "    {} = const.i64 0\n    store %bcast, {}, align 8\n    {} = load.ptr<as0> %bcast, align 8\n    {} = const.i64 1", z, z, np, c1);
+                                            let _ = writeln!(body_out, "    call.void @{}({}, {}, {})", desc.helper_name, pe, np, c1);
+                                            let _ = writeln!(body_out, "    {} = load.ptr<as0> {}, align 8", upd, tptr);
+                                        } else {
+                                            let mk = microkernels.require("__kova_mk_list_pop_shrink");
+                                            let _ = writeln!(body_out, "    {} = call.ptr<as0> @{}({})", upd, mk, cur);
+                                        }
                                     }
                                     let _ = writeln!(body_out, "    store {}, {}, align 8", tptr, upd);
                                     let _ = writeln!(body_out, "    {} = const.i64 0", reg_name(*dst));
@@ -1279,6 +1361,32 @@ pub(crate) fn emit_call_or_method(ctx: &mut CallEmitCtx<'_>, inst: &MirInst) -> 
                                             &csig.ret_ty_name,
                                             &reg_name(*dst),
                                         );
+                                    }
+                                }
+                            }
+                            if uses_taut_rt {
+                                for (ai, a) in args.iter().enumerate() {
+                                    if !csig.inout_indices.contains(&ai)
+                                        && (is_non_escaping_readonly_sig(csig)
+                                            || csig.param_is_non_escaping_ro(ai))
+                                    {
+                                        let is_tr = ctx.fresh_temp_recs.contains(a);
+                                        let is_tl = ctx.fresh_temp_lists.contains(a);
+                                        if is_tr || is_tl {
+                                            super::drop_ir::emit_drop_dead_ro_temp_val(
+                                                &mut body_out,
+                                                &mut next_tmp,
+                                                &mut used_bcast,
+                                                &mut extern_decls,
+                                                needed_rec_drop_helpers,
+                                                record_drop_graph,
+                                                flat_pod_enabled,
+                                                *a,
+                                                val_ty_names.get(a).map(String::as_str),
+                                                is_tr,
+                                                is_tl,
+                                            );
+                                        }
                                     }
                                 }
                             }

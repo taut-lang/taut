@@ -8,16 +8,86 @@
 //!   3. **CLI fallback** to external `kova` binary (`driver.rs`).
 
 use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
+
+/// Minimum `kova_abi_version()` supported by this `taut-kova` FFI bridge.
+pub const MIN_KOVA_ABI_VERSION: i64 = 700;
+
+/// Effective minimum ABI version (`>= MIN_KOVA_ABI_VERSION`).
+/// Honors `TAUT_KOVA_MIN_ABI_VERSION` only when it raises the floor (fail-closed, useful for
+/// testing ABI-mismatch fallback without rebuilding `libkova`).
+pub fn effective_min_abi_version() -> i64 {
+    std::env::var("TAUT_KOVA_MIN_ABI_VERSION")
+        .ok()
+        .and_then(|s| s.trim().parse::<i64>().ok())
+        .map(|v| v.max(MIN_KOVA_ABI_VERSION))
+        .unwrap_or(MIN_KOVA_ABI_VERSION)
+}
+
+/// Validate a reported `kova_abi_version()` against an explicit minimum required version.
+pub fn validate_kova_abi_version_with_min(got: i64, min_required: i64) -> Result<i64, String> {
+    if got >= min_required && got > 0 {
+        Ok(got)
+    } else {
+        Err(format!(
+            "ABI version {} is incompatible (expected >= {})",
+            got, min_required
+        ))
+    }
+}
+
+/// Validate a reported `kova_abi_version()` against `effective_min_abi_version()`.
+pub fn validate_kova_abi_version(got: i64) -> Result<i64, String> {
+    validate_kova_abi_version_with_min(got, effective_min_abi_version())
+}
+
+fn warn_abi_mismatch_once(source: &str, err: &str) {
+    static WARNED: OnceLock<()> = OnceLock::new();
+    WARNED.get_or_init(|| {
+        eprintln!(
+            "warning: {} {}; falling back to CLI `kova`",
+            source, err
+        );
+    });
+}
+
+/// Returns the raw `kova_abi_version()` reported by statically linked `libkova.a`, if linked.
+pub fn static_libkova_abi_version() -> Option<i64> {
+    #[cfg(has_static_libkova)]
+    {
+        Some(static_kova::abi_version())
+    }
+    #[cfg(not(has_static_libkova))]
+    {
+        None
+    }
+}
+
+/// Checks statically linked `libkova.a`'s `kova_abi_version()` at runtime.
+/// Returns `None` when not statically linked, `Some(Ok(ver))` on compatible ABI, or
+/// `Some(Err(msg))` (emitting a one-time stderr warning) on mismatch so callers fall back cleanly.
+pub fn check_static_libkova_abi() -> Option<Result<i64, String>> {
+    let got = static_libkova_abi_version()?;
+    match validate_kova_abi_version(got) {
+        Ok(ver) => Some(Ok(ver)),
+        Err(msg) => {
+            warn_abi_mismatch_once("statically linked libkova", &msg);
+            Some(Err(msg))
+        }
+    }
+}
 
 /// Returns `true` when `libkova.a` was statically linked directly into this binary.
 pub fn is_static_libkova_linked() -> bool {
     cfg!(has_static_libkova)
 }
 
-/// Returns `true` if Kova can compile in-process (statically linked or via `dlopen`)
-/// or via an installed `kova` CLI binary.
+/// Returns `true` if Kova can compile in-process (statically linked with compatible ABI or via
+/// `dlopen`) or via an installed `kova` CLI binary.
 pub fn is_kova_available() -> bool {
-    if cfg!(has_static_libkova) && std::env::var("KOVA_NO_FFI").ok().as_deref() != Some("1") {
+    if std::env::var("KOVA_NO_FFI").ok().as_deref() != Some("1")
+        && check_static_libkova_abi().is_some_and(|r| r.is_ok())
+    {
         return true;
     }
     if find_libkova_path(None).is_some() {
@@ -290,7 +360,9 @@ mod unix_dl {
                     return None;
                 }
                 let abi_fn: FnAbiVersion = unsafe { std::mem::transmute(abi_ptr) };
-                if unsafe { abi_fn() } < 700 {
+                let got_abi = unsafe { abi_fn() };
+                if let Err(msg) = super::validate_kova_abi_version(got_abi) {
+                    super::warn_abi_mismatch_once(&lib_path.display().to_string(), &msg);
                     return None;
                 }
                 let comp_sym = CStr::from_bytes_with_nul(b"kova_compile_file\0").ok()?;
@@ -469,7 +541,7 @@ pub fn try_compile_file_ex_in_process(
     let opt_id = kova_opt_level_to_id(opt_level);
     #[cfg(has_static_libkova)]
     {
-        if static_kova::abi_version() >= 700 {
+        if check_static_libkova_abi().is_some_and(|r| r.is_ok()) {
             return static_kova::compile_file_ex(in_path, tid, opt_id, debug, cache_dir, out_path);
         }
     }
@@ -505,7 +577,7 @@ pub fn try_build_exe_from_file_in_process(
     let opt_id = kova_opt_level_to_id(opt_level);
     #[cfg(has_static_libkova)]
     {
-        if static_kova::abi_version() >= 700 {
+        if check_static_libkova_abi().is_some_and(|r| r.is_ok()) {
             return static_kova::build_exe_from_file(
                 in_path, tid, opt_id, entry_fn, print_ret, out_path,
             );
@@ -536,7 +608,7 @@ pub fn try_jit_eval_0_in_process(
     }
     #[cfg(has_static_libkova)]
     {
-        if static_kova::abi_version() >= 700 {
+        if check_static_libkova_abi().is_some_and(|r| r.is_ok()) {
             return static_kova::jit_eval_0(in_path, fn_name);
         }
     }
@@ -549,5 +621,34 @@ pub fn try_jit_eval_0_in_process(
     {
         let _ = (kova_bin, in_path, fn_name);
         None
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn kova_abi_version_validation_accepts_compatible_and_rejects_mismatch() {
+        assert_eq!(validate_kova_abi_version_with_min(700, MIN_KOVA_ABI_VERSION), Ok(700));
+        assert_eq!(validate_kova_abi_version_with_min(720, MIN_KOVA_ABI_VERSION), Ok(720));
+        let err_old = validate_kova_abi_version_with_min(699, MIN_KOVA_ABI_VERSION)
+            .expect_err("ABI 699 must be rejected");
+        assert!(err_old.contains("699") && err_old.contains("700"), "{err_old}");
+        let err_zero = validate_kova_abi_version_with_min(0, MIN_KOVA_ABI_VERSION)
+            .expect_err("ABI 0 must be rejected");
+        assert!(err_zero.contains("0") && err_zero.contains("700"), "{err_zero}");
+        let err_neg = validate_kova_abi_version_with_min(-1, MIN_KOVA_ABI_VERSION)
+            .expect_err("negative ABI must be rejected");
+        assert!(err_neg.contains("-1"), "{err_neg}");
+
+        if let Some(ver) = static_libkova_abi_version() {
+            assert!(
+                ver >= MIN_KOVA_ABI_VERSION,
+                "linked static libkova reported incompatible ABI version {}",
+                ver
+            );
+            assert!(check_static_libkova_abi().is_some_and(|r| r.is_ok()));
+        }
     }
 }

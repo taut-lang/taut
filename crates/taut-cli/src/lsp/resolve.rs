@@ -743,7 +743,7 @@ pub(super) fn format_member_hover_enhanced(
                     if m.name == member {
                         let tdisp = im.target_ty.display_name();
                         let tname = strip_pkg_mangle(&tdisp);
-                        return Some(format_fn_hover(m, Some(tname), report));
+                        return Some(format_fn_hover(Some(prog), m, Some(tname), report));
                     }
                 }
             }

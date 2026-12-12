@@ -1,0 +1,798 @@
+// packages/taut-bindgen/abi.taut
+// Strongly-typed C-ABI Intermediate Representation, Verified Layout Algebra,
+// and `std.encoding.json` Schema Loader (`AbiModule.from_json`).
+
+import std.encoding.json
+import std.text
+
+/// Supported C-ABI scalar, pointer, string, and struct types.
+pub enum AbiType {
+    Void
+    Bool
+    I8
+    U8
+    I16
+    U16
+    I32
+    U32
+    I64
+    U64
+    F32
+    F64
+    CStr
+    Ptr
+    MutPtr
+    Struct(Text)
+}
+
+/// Named function parameter in an exported C-ABI signature.
+pub record AbiParam {
+    name Text
+    ty   AbiType
+}
+
+/// Named field in a `#[repr(C)]` / C99 `struct`.
+pub record AbiField {
+    name Text
+    ty   AbiType
+}
+
+/// C-ABI struct declaration.
+pub record AbiStruct {
+    name   Text
+    doc    Text
+    fields List[AbiField]
+}
+
+/// Exported C-ABI function declaration.
+pub record AbiFunc {
+    name     Text
+    c_symbol Text
+    doc      Text
+    params   List[AbiParam]
+    ret_ty   AbiType
+}
+
+/// Top-level C-ABI module descriptor loaded from JSON or constructed via OOP builders.
+pub record AbiModule {
+    name    Text
+    library Text
+    version Text
+    structs List[AbiStruct]
+    funcs   List[AbiFunc]
+}
+
+/// Computed C-ABI byte layout for a single struct field.
+pub record FieldLayout {
+    name   Text
+    offset Int
+    size   Int
+    align  Int
+    where offset >= 0 && size >= 0 && (align == 1 || align == 2 || align == 4 || align == 8)
+}
+
+/// Computed C-ABI byte layout for a complete struct.
+pub record StructLayout {
+    size   Int
+    align  Int
+    fields List[FieldLayout]
+    where size >= 0 && (align == 1 || align == 2 || align == 4 || align == 8)
+}
+
+// =========================================================================
+// 1. Formally Verified ABI Size, Alignment & Struct Layout Contracts
+// =========================================================================
+
+/// Power-of-two C-ABI alignment predicate (`1`, `2`, `4`, or `8` bytes on LP64/LLP64).
+pub pure fn is_pow2_align(a Int) Bool
+    ensures result == (a == 1 || a == 2 || a == 4 || a == 8)
+{
+    a == 1 || a == 2 || a == 4 || a == 8
+}
+
+/// Returns the byte size of an `AbiType` (64-bit LP64/LLP64 C ABI; `Void => 0`, non-void `>= 1`).
+pub pure fn abi_size_of(ty AbiType) Int
+    ensures 0 <= result && result <= 8
+    ensures result == 0 || result == 1 || result == 2 || result == 4 || result == 8
+{
+    match ty {
+        AbiType.Void => 0
+        AbiType.Bool => 1
+        AbiType.I8 => 1
+        AbiType.U8 => 1
+        AbiType.I16 => 2
+        AbiType.U16 => 2
+        AbiType.I32 => 4
+        AbiType.U32 => 4
+        AbiType.I64 => 8
+        AbiType.U64 => 8
+        AbiType.F32 => 4
+        AbiType.F64 => 8
+        AbiType.CStr => 8
+        AbiType.Ptr => 8
+        AbiType.MutPtr => 8
+        AbiType.Struct(_) => 8
+    }
+}
+
+/// Returns the required power-of-two byte alignment of an `AbiType` (`1`, `2`, `4`, or `8`, always `>= 1`).
+pub pure fn abi_align_of(ty AbiType) Int
+    ensures 1 <= result && result <= 8
+    ensures result == 1 || result == 2 || result == 4 || result == 8
+{
+    match ty {
+        AbiType.Void => 1
+        AbiType.Bool => 1
+        AbiType.I8 => 1
+        AbiType.U8 => 1
+        AbiType.I16 => 2
+        AbiType.U16 => 2
+        AbiType.I32 => 4
+        AbiType.U32 => 4
+        AbiType.I64 => 8
+        AbiType.U64 => 8
+        AbiType.F32 => 4
+        AbiType.F64 => 8
+        AbiType.CStr => 8
+        AbiType.Ptr => 8
+        AbiType.MutPtr => 8
+        AbiType.Struct(_) => 8
+    }
+}
+
+/// Size of an ABI type code (`0=Void`, `1..=15` non-void types).
+pub pure fn abi_size_of_code(code Int) Int
+    requires 0 <= code && code <= 15
+    ensures (code == 0) == (result == 0)
+    ensures (code >= 1) => (result == 1 || result == 2 || result == 4 || result == 8)
+{
+    if code == 0 {
+        0
+    } else if code <= 3 {
+        1
+    } else if code <= 5 {
+        2
+    } else if code == 6 || code == 7 || code == 10 {
+        4
+    } else {
+        8
+    }
+}
+
+/// Alignment of an ABI type code (`0..=15`): always a power of two in `{1, 2, 4, 8}`.
+pub pure fn abi_align_of_code(code Int) Int
+    requires 0 <= code && code <= 15
+    ensures result == 1 || result == 2 || result == 4 || result == 8
+    ensures (code >= 1) => (result == abi_size_of_code(code))
+{
+    if code <= 3 {
+        1
+    } else if code <= 5 {
+        2
+    } else if code == 6 || code == 7 || code == 10 {
+        4
+    } else {
+        8
+    }
+}
+
+/// Rounds `offset` upward to the next multiple of power-of-two `align`.
+pub pure fn abi_align_up(offset Int, align Int) Int
+    requires 0 <= offset && offset <= 1073741824
+    requires align >= 1 && (align == 1 || align == 2 || align == 4 || align == 8)
+    ensures offset <= result && result < offset + align
+    ensures result >= 0 && result <= 1073741832
+    ensures result % align == 0
+{
+    let rem = offset % align
+    if rem == 0 {
+        offset
+    } else {
+        offset + (align - rem)
+    }
+}
+
+/// Monotonic maximum of two power-of-two alignments.
+pub pure fn abi_max_align(a Int, b Int) Int
+    requires a >= 1 && (a == 1 || a == 2 || a == 4 || a == 8)
+    requires b >= 1 && (b == 1 || b == 2 || b == 4 || b == 8)
+    ensures result >= 1 && (result == 1 || result == 2 || result == 4 || result == 8)
+    ensures result >= a && result >= b
+    ensures result == a || result == b
+{
+    if a >= b { a } else { b }
+}
+
+/// Proves C-ABI struct layout alignment monotonicity and field-offset alignment soundness.
+pub ghost pure fn theorem_struct_layout_step_monotonic(
+    cur_offset Int,
+    cur_align Int,
+    field_size Int,
+    field_align Int
+) Bool
+requires 0 <= cur_offset && cur_offset <= 1000000
+requires cur_align >= 1 && (cur_align == 1 || cur_align == 2 || cur_align == 4 || cur_align == 8)
+requires 1 <= field_size && field_size <= 1000000
+requires field_align >= 1 && (field_align == 1 || field_align == 2 || field_align == 4 || field_align == 8)
+ensures result
+{
+    let aligned_off = abi_align_up(cur_offset, field_align)
+    let next_off = aligned_off + field_size
+    let next_align = abi_max_align(cur_align, field_align)
+    let padded_total = abi_align_up(next_off, next_align)
+    next_align >= cur_align
+        && next_align >= field_align
+        && aligned_off >= cur_offset
+        && aligned_off % field_align == 0
+        && next_off > aligned_off
+        && padded_total >= next_off
+        && padded_total % next_align == 0
+}
+
+// =========================================================================
+// 2. Canonical OOP Implementations & Identifier Helpers
+// =========================================================================
+
+impl AbiType {
+    pub pure fn code(self) Int
+        ensures 0 <= result && result <= 15
+    {
+        match self {
+            AbiType.Void => 0
+            AbiType.Bool => 1
+            AbiType.I8 => 2
+            AbiType.U8 => 3
+            AbiType.I16 => 4
+            AbiType.U16 => 5
+            AbiType.I32 => 6
+            AbiType.U32 => 7
+            AbiType.I64 => 8
+            AbiType.U64 => 9
+            AbiType.F32 => 10
+            AbiType.F64 => 11
+            AbiType.CStr => 12
+            AbiType.Ptr => 13
+            AbiType.MutPtr => 14
+            AbiType.Struct(_) => 15
+        }
+    }
+
+    pub pure fn is_void(self) Bool {
+        match self {
+            AbiType.Void => true
+            _ => false
+        }
+    }
+
+    pub pure fn size(self) Int
+        ensures 0 <= result && result <= 8
+    {
+        abi_size_of(self)
+    }
+
+    pub pure fn align(self) Int
+        ensures result == 1 || result == 2 || result == 4 || result == 8
+    {
+        abi_align_of(self)
+    }
+
+    pub pure fn parse(raw Text) Result[AbiType, Text] {
+        let s = raw.trim()
+        if s == "void" || s == "Unit" {
+            return Ok(AbiType.Void)
+        }
+        if s == "bool" || s == "Bool" {
+            return Ok(AbiType.Bool)
+        }
+        if s == "i8" || s == "Int8" {
+            return Ok(AbiType.I8)
+        }
+        if s == "u8" || s == "UInt8" || s == "Byte" {
+            return Ok(AbiType.U8)
+        }
+        if s == "i16" || s == "Int16" {
+            return Ok(AbiType.I16)
+        }
+        if s == "u16" || s == "UInt16" {
+            return Ok(AbiType.U16)
+        }
+        if s == "i32" || s == "Int32" {
+            return Ok(AbiType.I32)
+        }
+        if s == "u32" || s == "UInt32" {
+            return Ok(AbiType.U32)
+        }
+        if s == "i64" || s == "Int64" || s == "Int" {
+            return Ok(AbiType.I64)
+        }
+        if s == "u64" || s == "UInt64" || s == "USize" {
+            return Ok(AbiType.U64)
+        }
+        if s == "f32" || s == "Float32" {
+            return Ok(AbiType.F32)
+        }
+        if s == "f64" || s == "Float64" || s == "Float" {
+            return Ok(AbiType.F64)
+        }
+        if s == "cstr" || s == "CStr" || s == "const char*" {
+            return Ok(AbiType.CStr)
+        }
+        if s == "ptr" || s == "Ptr" || s == "const void*" {
+            return Ok(AbiType.Ptr)
+        }
+        if s == "mut_ptr" || s == "MutPtr" || s == "void*" {
+            return Ok(AbiType.MutPtr)
+        }
+        match s.strip_prefix("struct:") {
+            Some(rest) => {
+                let sname = rest.trim()
+                if len(sname) == 0 {
+                    return Err("empty struct name in ABI type `" ++ raw ++ "`")
+                }
+                return Ok(AbiType.Struct(sname))
+            }
+            None => {}
+        }
+        Err("unknown ABI type `" ++ raw ++ "`")
+    }
+}
+
+impl AbiParam {
+    pub pure fn new(name Text, ty AbiType) AbiParam {
+        AbiParam { name, ty }
+    }
+}
+
+impl AbiField {
+    pub pure fn new(name Text, ty AbiType) AbiField {
+        AbiField { name, ty }
+    }
+}
+
+impl AbiStruct {
+    pub pure fn new(name Text, doc Text, fields List[AbiField]) AbiStruct {
+        AbiStruct { name, doc, fields }
+    }
+}
+
+impl AbiFunc {
+    pub pure fn new(
+        name Text,
+        c_symbol Text,
+        doc Text,
+        params List[AbiParam],
+        ret_ty AbiType
+    ) AbiFunc {
+        AbiFunc { name, c_symbol, doc, params, ret_ty }
+    }
+}
+
+/// Converts a module name into an uppercase C include-guard identifier (e.g. `kova-rt` -> `KOVA_RT`).
+pub pure fn upper_guard_ident(name Text) Text {
+    let b = text.TextBuilder.new()
+    let n = len(name)
+    var i = 0
+    while i < n
+        invariant 0 <= i && i <= n
+    {
+        let ch = name.byte_at(i)
+        if ch >= 97 && ch <= 122 {
+            b.push_byte(ch - 32)
+        } else if (ch >= 65 && ch <= 90) || (ch >= 48 && ch <= 57) {
+            b.push_byte(ch)
+        } else {
+            b.push_byte(95)
+        }
+        i += 1
+    }
+    b.finish()
+}
+
+/// Converts a snake_case or hyphenated name into PascalCase (e.g. `kova_rt` -> `KovaRt`).
+pub pure fn to_pascal_case(name Text) Text {
+    let b = text.TextBuilder.new()
+    let n = len(name)
+    var cap_next = true
+    var i = 0
+    while i < n
+        invariant 0 <= i && i <= n
+    {
+        let ch = name.byte_at(i)
+        if (ch >= 97 && ch <= 122) || (ch >= 65 && ch <= 90) || (ch >= 48 && ch <= 57) {
+            if cap_next && ch >= 97 && ch <= 122 {
+                b.push_byte(ch - 32)
+            } else {
+                b.push_byte(ch)
+            }
+            cap_next = false
+        } else {
+            cap_next = true
+        }
+        i += 1
+    }
+    let out = b.finish()
+    if len(out) == 0 {
+        "Abi"
+    } else {
+        out
+    }
+}
+
+pure fn parse_abi_field_json(v json.JsonValue) Result[AbiField, Text] {
+    let fname = match v.get_str("name") {
+        Some(s) => s.trim()
+        None => { return Err("ABI struct field missing string `name`") }
+    }
+    if len(fname) == 0 {
+        return Err("ABI struct field has empty `name`")
+    }
+    let raw_ty = match v.get_str("type") {
+        Some(s) => s
+        None => { return Err("ABI struct field `" ++ fname ++ "` missing string `type`") }
+    }
+    let ty = match AbiType.parse(raw_ty) {
+        Ok(t) => t
+        Err(e) => { return Err(e) }
+    }
+    if ty.is_void() {
+        return Err("ABI struct field `" ++ fname ++ "` cannot have type `void`")
+    }
+    Ok(AbiField.new(fname, ty))
+}
+
+pure fn parse_abi_struct_json(v json.JsonValue) Result[AbiStruct, Text] {
+    let sname = match v.get_str("name") {
+        Some(s) => s.trim()
+        None => { return Err("ABI struct missing string `name`") }
+    }
+    if len(sname) == 0 {
+        return Err("ABI struct has empty `name`")
+    }
+    let doc = match v.get_str("doc") {
+        Some(s) => s
+        None => ""
+    }
+    var fields List[AbiField] = []
+    match v.get("fields") {
+        Some(arr) => {
+            match arr {
+                json.JArr(items) => {
+                    let n = len(items)
+                    var i = 0
+                    while i < n
+                        invariant 0 <= i && i <= n
+                    {
+                        match parse_abi_field_json(items[i]) {
+                            Ok(fld) => { fields.push(fld) }
+                            Err(e) => { return Err(e) }
+                        }
+                        i += 1
+                    }
+                }
+                _ => { return Err("ABI struct `" ++ sname ++ "` field `fields` must be a JSON array") }
+            }
+        }
+        None => { return Err("ABI struct `" ++ sname ++ "` missing `fields` array") }
+    }
+    Ok(AbiStruct.new(sname, doc, fields))
+}
+
+pure fn parse_abi_param_json(v json.JsonValue) Result[AbiParam, Text] {
+    let pname = match v.get_str("name") {
+        Some(s) => s.trim()
+        None => { return Err("ABI param missing string `name`") }
+    }
+    if len(pname) == 0 {
+        return Err("ABI param has empty `name`")
+    }
+    let raw_ty = match v.get_str("type") {
+        Some(s) => s
+        None => { return Err("ABI param `" ++ pname ++ "` missing string `type`") }
+    }
+    let ty = match AbiType.parse(raw_ty) {
+        Ok(t) => t
+        Err(e) => { return Err(e) }
+    }
+    if ty.is_void() {
+        return Err("ABI param `" ++ pname ++ "` cannot have type `void`")
+    }
+    Ok(AbiParam.new(pname, ty))
+}
+
+pure fn parse_abi_func_json(v json.JsonValue) Result[AbiFunc, Text] {
+    let fname = match v.get_str("name") {
+        Some(s) => s.trim()
+        None => { return Err("ABI function missing string `name`") }
+    }
+    if len(fname) == 0 {
+        return Err("ABI function has empty `name`")
+    }
+    let c_symbol = match v.get_str("c_symbol") {
+        Some(s) => {
+            let trimmed = s.trim()
+            if len(trimmed) == 0 { fname } else { trimmed }
+        }
+        None => fname
+    }
+    let doc = match v.get_str("doc") {
+        Some(s) => s
+        None => ""
+    }
+    var params List[AbiParam] = []
+    match v.get("params") {
+        Some(arr) => {
+            match arr {
+                json.JArr(items) => {
+                    let n = len(items)
+                    var i = 0
+                    while i < n
+                        invariant 0 <= i && i <= n
+                    {
+                        match parse_abi_param_json(items[i]) {
+                            Ok(p) => { params.push(p) }
+                            Err(e) => { return Err(e) }
+                        }
+                        i += 1
+                    }
+                }
+                _ => { return Err("ABI function `" ++ fname ++ "` field `params` must be a JSON array") }
+            }
+        }
+        None => {}
+    }
+    let ret_ty = match v.get_str("return_type") {
+        Some(raw_ret) => {
+            match AbiType.parse(raw_ret) {
+                Ok(t) => t
+                Err(e) => { return Err(e) }
+            }
+        }
+        None => AbiType.Void
+    }
+    Ok(AbiFunc.new(fname, c_symbol, doc, params, ret_ty))
+}
+
+pure fn has_struct_named(structs List[AbiStruct], target Text) Bool {
+    let n = len(structs)
+    var i = 0
+    while i < n
+        invariant 0 <= i && i <= n
+    {
+        if structs[i].name == target {
+            return true
+        }
+        i += 1
+    }
+    false
+}
+
+pure fn validate_type_ref(structs List[AbiStruct], ty AbiType) Result[Bool, Text] {
+    match ty {
+        AbiType.Struct(sname) => {
+            if !has_struct_named(structs, sname) {
+                return Err("undeclared struct type `" ++ sname ++ "`")
+            }
+            Ok(true)
+        }
+        _ => Ok(true)
+    }
+}
+
+impl AbiModule {
+    pub pure fn new(name Text, library Text, version Text) AbiModule
+        ensures len(result.structs) == 0 && len(result.funcs) == 0
+    {
+        let empty_structs List[AbiStruct] = []
+        let empty_funcs List[AbiFunc] = []
+        AbiModule {
+            name,
+            library,
+            version,
+            structs = empty_structs,
+            funcs = empty_funcs,
+        }
+    }
+
+    pub pure fn with_struct(self, st AbiStruct) AbiModule
+        ensures len(result.structs) == len(self.structs) + 1
+    {
+        var next = self.structs
+        next.push(st)
+        AbiModule { ..self, structs = next }
+    }
+
+    pub pure fn with_func(self, f AbiFunc) AbiModule
+        ensures len(result.funcs) == len(self.funcs) + 1
+    {
+        var next = self.funcs
+        next.push(f)
+        AbiModule { ..self, funcs = next }
+    }
+
+    pub pure fn find_struct(self, target Text) Option[AbiStruct] {
+        let n = len(self.structs)
+        var i = 0
+        while i < n
+            invariant 0 <= i && i <= n
+        {
+            if self.structs[i].name == target {
+                return Some(self.structs[i])
+            }
+            i += 1
+        }
+        None
+    }
+
+    /// Computes exact C-ABI layout (field offsets, alignment, and tail-padded size) for `st`.
+    pub pure fn compute_struct_layout(self, st AbiStruct) StructLayout {
+        var layouts List[FieldLayout] = []
+        var offset = 0
+        var max_align = 1
+        let n = len(st.fields)
+        var i = 0
+        while i < n
+            invariant 0 <= i && i <= n
+            invariant 0 <= offset && offset <= 1073741824
+            invariant max_align >= 1 && (max_align == 1 || max_align == 2 || max_align == 4 || max_align == 8)
+        {
+            let fld = st.fields[i]
+            let f_size = abi_size_of(fld.ty)
+            let f_align = abi_align_of(fld.ty)
+            let aligned_off = abi_align_up(offset, f_align)
+            layouts.push(FieldLayout {
+                    name = fld.name,
+                    offset = aligned_off,
+                    size = f_size,
+                    align = f_align,
+            })
+            max_align = abi_max_align(max_align, f_align)
+            if aligned_off <= 1073741800 {
+                offset = aligned_off + f_size
+            }
+            i += 1
+        }
+        let total = abi_align_up(offset, max_align)
+        StructLayout { size = total, align = max_align, fields = layouts }
+    }
+
+    /// Parses and validates an `AbiModule` from JSON using `std.encoding.json`.
+    pub pure fn from_json(raw Text) Result[AbiModule, Text] {
+        let root = match json.JsonValue.parse(raw) {
+            Ok(v) => v
+            Err(e) => { return Err("JSON parse error: " ++ e.message) }
+        }
+        match root {
+            json.JObj(_) => {}
+            _ => { return Err("ABI JSON root must be an object") }
+        }
+        let mod_name = match root.get_str("name") {
+            Some(s) => s.trim()
+            None => { return Err("ABI module missing string `name`") }
+        }
+        if len(mod_name) == 0 {
+            return Err("ABI module has empty `name`")
+        }
+        let library = match root.get_str("library") {
+            Some(s) => s.trim()
+            None => mod_name
+        }
+        let version = match root.get_str("version") {
+            Some(s) => s.trim()
+            None => "0.1.0"
+        }
+
+        var structs List[AbiStruct] = []
+        match root.get("structs") {
+            Some(arr) => {
+                match arr {
+                    json.JArr(items) => {
+                        let n = len(items)
+                        var i = 0
+                        while i < n
+                            invariant 0 <= i && i <= n
+                        {
+                            match parse_abi_struct_json(items[i]) {
+                                Ok(st) => { structs.push(st) }
+                                Err(e) => { return Err(e) }
+                            }
+                            i += 1
+                        }
+                    }
+                    _ => { return Err("ABI module `structs` must be a JSON array") }
+                }
+            }
+            None => {}
+        }
+
+        var funcs List[AbiFunc] = []
+        match root.get("functions") {
+            Some(arr) => {
+                match arr {
+                    json.JArr(items) => {
+                        let n = len(items)
+                        var i = 0
+                        while i < n
+                            invariant 0 <= i && i <= n
+                        {
+                            match parse_abi_func_json(items[i]) {
+                                Ok(f) => { funcs.push(f) }
+                                Err(e) => { return Err(e) }
+                            }
+                            i += 1
+                        }
+                    }
+                    _ => { return Err("ABI module `functions` must be a JSON array") }
+                }
+            }
+            None => {}
+        }
+
+        // Validate all struct type references across structs and function signatures.
+        let ns = len(structs)
+        var si = 0
+        while si < ns
+            invariant 0 <= si && si <= ns
+        {
+            let sf = structs[si].fields
+            let nsf = len(sf)
+            var fi = 0
+            while fi < nsf
+                invariant 0 <= fi && fi <= nsf
+            {
+                match validate_type_ref(structs, sf[fi].ty) {
+                    Ok(_) => {}
+                    Err(e) => { return Err(e) }
+                }
+                fi += 1
+            }
+            si += 1
+        }
+        let nf = len(funcs)
+        var ki = 0
+        while ki < nf
+            invariant 0 <= ki && ki <= nf
+        {
+            let fn_item = funcs[ki]
+            match validate_type_ref(structs, fn_item.ret_ty) {
+                Ok(_) => {}
+                Err(e) => { return Err(e) }
+            }
+            let np = len(fn_item.params)
+            var pi = 0
+            while pi < np
+                invariant 0 <= pi && pi <= np
+            {
+                match validate_type_ref(structs, fn_item.params[pi].ty) {
+                    Ok(_) => {}
+                    Err(e) => { return Err(e) }
+                }
+                pi += 1
+            }
+            ki += 1
+        }
+
+        Ok(AbiModule {
+                name = mod_name,
+                library,
+                version,
+                structs,
+                funcs,
+        })
+    }
+
+    pub pure fn emit_c(self) Text {
+        emit_c_header(self)
+    }
+
+    pub pure fn emit_python(self) Text {
+        emit_python_ctypes(self)
+    }
+
+    pub pure fn emit_rust(self) Text {
+        emit_rust_ffi(self)
+    }
+
+    pub pure fn emit_typescript(self) Text {
+        emit_typescript_dts(self)
+    }
+}

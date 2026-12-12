@@ -141,6 +141,18 @@ impl MicrokernelSet {
                     );
                     emit_list_pop_shrink(out, name, &cold);
                 }
+                "__kova_mk_bytes_clear" => {
+                    let cold = emit_cold_trampoline(
+                        out,
+                        extern_decls,
+                        &mut emitted_cold,
+                        "__kova_cold_bytes_clear",
+                        "kova_taut_bytes_clear",
+                        &["ptr<as0>"],
+                        "ptr<as0>",
+                    );
+                    emit_bytes_clear(out, name, &cold);
+                }
                 "__kova_mk_flat_i32_push" | "__kova_mk_flat_i32_push_uniq" => {
                     let cold = emit_cold_trampoline(
                         out,
@@ -1150,5 +1162,34 @@ fn emit_flat_scalar_push(
              ret %r\n\
          }}",
         name, rc_hdr, cap_shift, addr_ir, kir_ty, align, cold_sym
+    );
+}
+
+fn emit_bytes_clear(out: &mut String, name: &str, cold_sym: &str) {
+    let _ = writeln!(
+        out,
+        "\nfn @{}(ptr<as0>) -> (ptr<as0>) cc(fast) {{\n\
+         entry(ptr<as0> %p):\n\
+             %b = stack_slot.noescape.ptr<as0> 8, align 8\n\
+             store %b, %p, align 8\n\
+             %pi = load.i64 %b, align 8\n\
+             %z = const.i64 0\n\
+             %isn = icmp.eq.i1 %pi, %z\n\
+             br.cold %isn, slow(), chk_rc()\n\
+         chk_rc():\n\
+             %rc = load.i64 %p, align 8\n\
+             %c_uniq = const.i64 4294967297\n\
+             %not_u = icmp.ne.i1 %rc, %c_uniq\n\
+             br.cold %not_u, slow(), fast()\n\
+         fast():\n\
+             %c16 = const.i64 16\n\
+             %lp = ptr_add.ptr<as0> %p, %c16\n\
+             store %lp, %z, align 8\n\
+             ret %p\n\
+         slow():\n\
+             %r = call.ptr<as0> @{}(%p)\n\
+             ret %r\n\
+         }}",
+        name, cold_sym
     );
 }

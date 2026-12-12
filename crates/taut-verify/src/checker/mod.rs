@@ -40,6 +40,7 @@ use smt_bridge::{
 use fn_check_loops::*;
 
 pub use diag_polish::emit_repro_test_from_diagnostics;
+pub use lean_bridge::check_cached_verify_lean_cert;
 use diag_polish::polish_diagnostics_for_program;
 pub(crate) use modifies::{ParamModifies, compute_program_fn_modifies};
 

@@ -35,7 +35,10 @@ static void taut_wsa_ensure(void) {
 #  include <netdb.h>
 #  include <netinet/in.h>
 #  include <netinet/tcp.h>
+#  include <poll.h>
+#  include <signal.h>
 #  include <sys/socket.h>
+#  include <sys/time.h>
 #  include <sys/un.h>
 #  include <time.h>
 #  include <unistd.h>
@@ -46,17 +49,13 @@ static void taut_wsa_ensure(void) {
 #  endif
 #endif
 
-#ifdef TAUT_RT_PURE_TAUT_PAL
-extern void taut_net_set_would_block_abi(int64_t v);
-#  define TAUT_SET_NET_EAGAIN(v) taut_net_set_would_block_abi((v))
-#else
+#ifndef TAUT_RT_PURE_TAUT_PAL
 #  ifdef TAUT_LLI_MODE
 static _Atomic int taut_last_eagain = 0;
 #  else
 static TAUT_TLS int taut_last_eagain = 0;
 #  endif
 #  define TAUT_SET_NET_EAGAIN(v) (taut_last_eagain = (v))
-#endif
 
 static inline const char* taut_net_text_cstr(int64_t s) {
     if (s == 0) return "";
@@ -64,6 +63,7 @@ static inline const char* taut_net_text_cstr(int64_t s) {
     if (hdr->len <= 0) return "";
     return (const char*)hdr->fields;
 }
+#endif
 
 #ifndef TAUT_RT_PURE_TAUT_PAL
 int64_t taut_time_now_ns(void) {
@@ -254,7 +254,6 @@ int64_t taut_net_tcp_connect(int64_t addr_text) {
     return (int64_t)fd;
 #endif
 }
-#endif /* !TAUT_RT_PURE_TAUT_PAL */
 
 int64_t taut_net_set_nonblocking(int64_t fd, int64_t nb) {
     if (fd < 0) return 0;
@@ -270,7 +269,6 @@ int64_t taut_net_set_nonblocking(int64_t fd, int64_t nb) {
 #endif
 }
 
-#ifndef TAUT_RT_PURE_TAUT_PAL
 int64_t taut_net_set_nodelay(int64_t fd, int64_t nd) {
     if (fd < 0) return 0;
 #if defined(_WIN32)
@@ -554,9 +552,6 @@ int64_t taut_net_dns_lookup(int64_t host_text) {
     }
     return (int64_t)(uintptr_t)list;
 }
-#else
-extern int64_t taut_net_dns_lookup(int64_t host_text);
-#endif /* !TAUT_RT_PURE_TAUT_PAL */
 
 /* Non-blocking IPv4/IPv6 TCP connect (`ip_text` is numeric IPv4/IPv6 or "localhost"; sets `taut_last_eagain=1` on EINPROGRESS). */
 int64_t taut_net_tcp_connect_nb(int64_t ip_text, int64_t port) {
@@ -635,7 +630,6 @@ int64_t taut_net_tcp_connect_nb(int64_t ip_text, int64_t port) {
 #endif
 }
 
-#ifndef TAUT_RT_PURE_TAUT_PAL
 int64_t taut_net_socket_error(int64_t fd) {
     if (fd < 0) return -1;
     int err = 0;
@@ -647,6 +641,230 @@ int64_t taut_net_socket_error(int64_t fd) {
 #endif
     return (int64_t)err;
 }
+
+int64_t taut_net_set_timeout(int64_t fd, int64_t recv_ms, int64_t send_ms) {
+    if (fd < 0) return 0;
+    int ok = 1;
+#if defined(_WIN32)
+    if (recv_ms >= 0) {
+        DWORD ms = (DWORD)(recv_ms > 0x7FFFFFFFLL ? 0x7FFFFFFFLL : recv_ms);
+        if (setsockopt((SOCKET)fd, SOL_SOCKET, SO_RCVTIMEO, (const char*)&ms, sizeof(ms)) != 0) ok = 0;
+    }
+    if (send_ms >= 0) {
+        DWORD ms = (DWORD)(send_ms > 0x7FFFFFFFLL ? 0x7FFFFFFFLL : send_ms);
+        if (setsockopt((SOCKET)fd, SOL_SOCKET, SO_SNDTIMEO, (const char*)&ms, sizeof(ms)) != 0) ok = 0;
+    }
+#else
+    if (recv_ms >= 0) {
+        struct timeval tv;
+        tv.tv_sec = (time_t)(recv_ms / 1000);
+        tv.tv_usec = (suseconds_t)((recv_ms % 1000) * 1000);
+        if (setsockopt((int)fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv)) != 0) ok = 0;
+    }
+    if (send_ms >= 0) {
+        struct timeval tv;
+        tv.tv_sec = (time_t)(send_ms / 1000);
+        tv.tv_usec = (suseconds_t)((send_ms % 1000) * 1000);
+        if (setsockopt((int)fd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv)) != 0) ok = 0;
+    }
+#endif
+    return ok;
+}
+
+int64_t taut_net_set_reuseport(int64_t fd, int64_t on) {
+    if (fd < 0) return 0;
+#if !defined(_WIN32) && defined(SO_REUSEPORT)
+    int val = on ? 1 : 0;
+    return setsockopt((int)fd, SOL_SOCKET, SO_REUSEPORT, &val, sizeof(val)) == 0 ? 1 : 0;
+#else
+    (void)on;
+    return 0;
+#endif
+}
+
+int64_t taut_net_ignore_sigpipe(void) {
+#if defined(_WIN32)
+    return 0;
+#else
+    return signal(SIGPIPE, SIG_IGN) == SIG_ERR ? -1 : 0;
+#endif
+}
+
+static int64_t taut_net_poll_fd_c(int64_t fd, int want_write, int64_t timeout_ms) {
+    if (fd < 0) return -1;
+    int64_t eff_ms = timeout_ms > 2147483647LL ? 2147483647LL : timeout_ms;
+#if defined(_WIN32)
+    WSAPOLLFD pfd;
+    pfd.fd = (SOCKET)fd;
+    pfd.events = want_write ? POLLWRNORM : POLLRDNORM;
+    pfd.revents = 0;
+    int wait_ms = eff_ms < 0 ? -1 : (int)eff_ms;
+    TAUT_ENTER_BLOCKING();
+    int rc = WSAPoll(&pfd, 1, wait_ms);
+    TAUT_EXIT_BLOCKING();
+    if (rc < 0) return -1;
+    if (rc == 0) return 0;
+    if (pfd.revents & POLLNVAL) return -1;
+    if (want_write) {
+        return (pfd.revents & (POLLWRNORM | POLLERR | POLLHUP)) ? 1 : 0;
+    }
+    if (pfd.revents & (POLLRDNORM | POLLHUP)) return 1;
+    if (pfd.revents & POLLERR) return -1;
+    return 0;
+#else
+    int64_t deadline_ns = eff_ms > 0 ? (taut_time_now_ns() + eff_ms * 1000000LL) : 0;
+    for (;;) {
+        int wait_ms = (int)eff_ms;
+        if (eff_ms > 0) {
+            int64_t rem_ns = deadline_ns - taut_time_now_ns();
+            if (rem_ns <= 0) return 0;
+            int64_t rem_ms = (rem_ns + 999999LL) / 1000000LL;
+            wait_ms = (int)(rem_ms > 2147483647LL ? 2147483647LL : rem_ms);
+        } else if (eff_ms < 0) {
+            wait_ms = -1;
+        }
+        struct pollfd pfd;
+        pfd.fd = (int)fd;
+        pfd.events = want_write ? POLLOUT : POLLIN;
+        pfd.revents = 0;
+        TAUT_ENTER_BLOCKING();
+        int rc = poll(&pfd, 1, wait_ms);
+        TAUT_EXIT_BLOCKING();
+        if (rc < 0) {
+            if (errno == EINTR) continue;
+            return -1;
+        }
+        if (rc == 0) return 0;
+        if (pfd.revents & POLLNVAL) return -1;
+        if (want_write) {
+            return (pfd.revents & (POLLOUT | POLLERR | POLLHUP)) ? 1 : 0;
+        }
+        if (pfd.revents & (POLLIN | POLLHUP)) return 1;
+        if (pfd.revents & POLLERR) return -1;
+        return 0;
+    }
+#endif
+}
+
+int64_t taut_net_poll_readable(int64_t fd, int64_t timeout_ms) {
+    return taut_net_poll_fd_c(fd, 0, timeout_ms);
+}
+
+int64_t taut_net_tcp_connect_timeout(const uint8_t* host_ptr, int64_t host_len, int64_t port, int64_t timeout_ms) {
+#if defined(_WIN32)
+    taut_wsa_ensure();
+#endif
+    if (!host_ptr || host_len <= 0 || host_len >= 256 || port <= 0 || port > 65535) return -1;
+    char host_buf[256];
+    memcpy(host_buf, host_ptr, (size_t)host_len);
+    host_buf[host_len] = '\0';
+    struct sockaddr_storage ss;
+    memset(&ss, 0, sizeof(ss));
+    socklen_t slen = 0;
+    int family = AF_INET;
+    if (strcmp(host_buf, "localhost") == 0) {
+        struct sockaddr_in* sa = (struct sockaddr_in*)&ss;
+        sa->sin_family = AF_INET;
+        sa->sin_port = htons((uint16_t)port);
+        inet_pton(AF_INET, "127.0.0.1", &sa->sin_addr);
+        slen = sizeof(*sa);
+        family = AF_INET;
+    } else {
+        struct sockaddr_in* sa4 = (struct sockaddr_in*)&ss;
+        struct sockaddr_in6* sa6 = (struct sockaddr_in6*)&ss;
+        if (inet_pton(AF_INET, host_buf, &sa4->sin_addr) == 1) {
+            sa4->sin_family = AF_INET;
+            sa4->sin_port = htons((uint16_t)port);
+            slen = sizeof(*sa4);
+            family = AF_INET;
+        } else if (inet_pton(AF_INET6, host_buf, &sa6->sin6_addr) == 1) {
+            sa6->sin6_family = AF_INET6;
+            sa6->sin6_port = htons((uint16_t)port);
+            slen = sizeof(*sa6);
+            family = AF_INET6;
+        } else {
+            struct addrinfo hints, *res = NULL;
+            memset(&hints, 0, sizeof(hints));
+            hints.ai_family = AF_UNSPEC;
+            hints.ai_socktype = SOCK_STREAM;
+            TAUT_ENTER_BLOCKING();
+            int gai_rc = getaddrinfo(host_buf, NULL, &hints, &res);
+            TAUT_EXIT_BLOCKING();
+            if (gai_rc != 0 || !res) return -1;
+            int found = 0;
+            for (struct addrinfo* p = res; p != NULL; p = p->ai_next) {
+                if (p->ai_family == AF_INET && p->ai_addr) {
+                    sa4->sin_family = AF_INET;
+                    sa4->sin_port = htons((uint16_t)port);
+                    sa4->sin_addr = ((struct sockaddr_in*)p->ai_addr)->sin_addr;
+                    slen = sizeof(*sa4);
+                    family = AF_INET;
+                    found = 1;
+                    break;
+                } else if (p->ai_family == AF_INET6 && p->ai_addr) {
+                    sa6->sin6_family = AF_INET6;
+                    sa6->sin6_port = htons((uint16_t)port);
+                    sa6->sin6_addr = ((struct sockaddr_in6*)p->ai_addr)->sin6_addr;
+                    slen = sizeof(*sa6);
+                    family = AF_INET6;
+                    found = 1;
+                    break;
+                }
+            }
+            freeaddrinfo(res);
+            if (!found) return -1;
+        }
+    }
+#if defined(_WIN32)
+    SOCKET fd = socket(family, SOCK_STREAM, 0);
+    if (fd == INVALID_SOCKET) return -1;
+    if (!taut_net_set_nonblocking((int64_t)fd, 1)) { closesocket(fd); return -1; }
+    BOOL one = TRUE;
+    setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, (const char*)&one, sizeof(one));
+    int rc = connect(fd, (struct sockaddr*)&ss, (int)slen);
+    if (rc == 0) {
+        taut_net_set_nonblocking((int64_t)fd, 0);
+        return (int64_t)fd;
+    }
+    int err = WSAGetLastError();
+    if (err != WSAEWOULDBLOCK && err != WSAEINPROGRESS) {
+        closesocket(fd);
+        return -1;
+    }
+    if (taut_net_poll_fd_c((int64_t)fd, 1, timeout_ms) <= 0 || taut_net_socket_error((int64_t)fd) != 0) {
+        closesocket(fd);
+        return -1;
+    }
+    taut_net_set_nonblocking((int64_t)fd, 0);
+    return (int64_t)fd;
+#else
+    int fd = socket(family, SOCK_STREAM, 0);
+    if (fd < 0) return -1;
+    if (!taut_net_set_nonblocking((int64_t)fd, 1)) { close(fd); return -1; }
+    int one = 1;
+    setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &one, sizeof(one));
+#ifdef SO_NOSIGPIPE
+    setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &one, sizeof(one));
+#endif
+    int rc = connect(fd, (struct sockaddr*)&ss, slen);
+    if (rc == 0) {
+        taut_net_set_nonblocking((int64_t)fd, 0);
+        return (int64_t)fd;
+    }
+    if (errno != EINPROGRESS && errno != EWOULDBLOCK) {
+        close(fd);
+        return -1;
+    }
+    if (taut_net_poll_fd_c((int64_t)fd, 1, timeout_ms) <= 0 || taut_net_socket_error((int64_t)fd) != 0) {
+        close(fd);
+        return -1;
+    }
+    taut_net_set_nonblocking((int64_t)fd, 0);
+    return (int64_t)fd;
+#endif
+}
+#else
+extern int64_t taut_net_dns_lookup(int64_t host_text);
 #endif /* !TAUT_RT_PURE_TAUT_PAL */
 
 #if defined(TAUT_SYNC_INCLUDED) || defined(TAUT_INCLUDE_SYNC) || defined(TAUT_USE_SYNC)

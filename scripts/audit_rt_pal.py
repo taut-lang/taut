@@ -633,6 +633,49 @@ fn test_pure_taut_pal_full_surface_and_concurrency() {
         assert sync.atomic_mem_load(p8 as Ptr[UInt8], 8) == 4242
         mem.free(abuf, 32)
     }
+
+    // 15. Pure-Taut Phase 11 (Wave 3): ignore_sigpipe, poll_readable, tcp_connect_timeout, set_timeout & set_reuseport
+    assert net.ignore_sigpipe()
+    assert net.poll_readable(-1, 10) < 0
+    match net.tcp_listen("127.0.0.1:0") {
+        Ok(l11) => {
+            let p11 = l11.local_port()
+            assert p11 > 0
+            assert l11.poll_readable(10) == 0
+            discard l11.set_reuseport(true)
+            let c11 = sync.spawn(|| {
+                match net.tcp_connect_timeout("127.0.0.1", p11, 2000) {
+                    Ok(cs) => {
+                        assert cs.set_timeout(500, 500)
+                        assert cs.write_text("wave3-ok") == 8
+                        assert cs.poll_readable(1000) == 1
+                        assert cs.read_text(32) == "ack3"
+                        cs.close()
+                        1
+                    }
+                    Err(_) => 0,
+                }
+            })
+            assert l11.poll_readable(1000) == 1
+            match l11.accept() {
+                Ok(ss) => {
+                    assert ss.poll_readable(1000) == 1
+                    assert ss.read_text(32) == "wave3-ok"
+                    assert ss.write_text("ack3") == 4
+                    ss.close()
+                }
+                Err(_) => { assert false }
+            }
+            assert sync.join(c11) == 1
+            l11.close()
+            // Closed port returns Err cleanly
+            match net.tcp_connect_timeout("127.0.0.1", p11, 200) {
+                Ok(s) => { s.close(); assert false }
+                Err(_) => { assert true }
+            }
+        }
+        Err(_) => { assert false }
+    }
 }
 """
 
@@ -913,8 +956,8 @@ def main() -> int:
                 )
 
         print(
-            f"Pure-Taut PAL Audit PASS: 3 OS x 96 exports + 227 Core ABI + 40 Sync ABI (363 total, zero drift) | 18/18 cross-arch .o OK | "
-            f"AOT+4T-CAS+AtomicInt+AtomicMem+Mutex+Channel+Select+Condvar+PosixFd+TcpUdpDns+Exec+Bytes+Cell+List+TautBuf+Bitops+Fmt+FloatFmt+Async+GpuHost+Simd+F16 parity=OK | sanitizers={san_runs}/2 (ASan+UBSan+TSan, live=0) | "
+            f"Pure-Taut PAL Audit PASS: 3 OS x 103 exports + 227 Core ABI + 40 Sync ABI (370 total, zero drift) | 18/18 cross-arch .o OK | "
+            f"AOT+4T-CAS+AtomicInt+AtomicMem+Mutex+Channel+Select+Condvar+PosixFd+TcpUdpDns+PollTimeout+Exec+Bytes+Cell+List+TautBuf+Bitops+Fmt+FloatFmt+Async+GpuHost+Simd+F16 parity=OK | sanitizers={san_runs}/2 (ASan+UBSan+TSan, live=0) | "
             f"PERF pure={pure_ms:.2f}ms vs legacy_c={legacy_ms:.2f}ms ({ratio:.2f}x) | "
             f"SIZE pure={pure_sz}B vs legacy_c={legacy_sz}B ({sz_ratio:.2f}x)"
         )

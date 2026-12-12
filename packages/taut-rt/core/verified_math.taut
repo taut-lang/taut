@@ -561,3 +561,72 @@ pub pure fn rt_exec_wrap_use_heap(clen Int) Bool
 {
     clen + 6 > 256
 }
+
+// =========================================================================
+// Phase 11 (Wave 3): Socket Timeout, Poll Deadline & Connect Port Contracts
+// =========================================================================
+
+@mem.no_heap
+pub pure fn rt_net_poll_timeout_clamp(timeout_ms Int) Int
+    ensures -1 <= result && result <= 2147483647
+{
+    if timeout_ms < 0 {
+        -1
+    } else if timeout_ms > 2147483647 {
+        2147483647
+    } else {
+        timeout_ms
+    }
+}
+
+@mem.no_heap
+pub pure fn rt_net_poll_rem_ms(rem_ns Int) Int
+    requires 0 <= rem_ns && rem_ns <= 2147483647000000
+    ensures 0 <= result && result <= 2147483647
+{
+    let ms = (rem_ns + 999999) / 1000000
+    if ms > 2147483647 { 2147483647 } else { ms }
+}
+
+@mem.no_heap
+pub pure fn rt_net_timeval_sec(ms Int) Int
+    requires 0 <= ms
+    ensures 0 <= result && result * 1000 <= ms
+{
+    ms / 1000
+}
+
+@mem.no_heap
+pub pure fn rt_net_timeval_usec(ms Int) Int
+    requires 0 <= ms
+    ensures 0 <= result && result < 1000000
+{
+    (ms % 1000) * 1000
+}
+
+@mem.no_heap
+pub pure fn rt_net_poll_result_norm(raw Int) Int
+    ensures -1 <= result && result <= 1
+{
+    if raw < 0 {
+        -1
+    } else if raw == 0 {
+        0
+    } else {
+        1
+    }
+}
+
+@mem.no_heap
+pub pure fn rt_net_connect_port_valid(port Int) Bool
+    ensures result == (1 <= port && port <= 65535)
+{
+    1 <= port && port <= 65535
+}
+
+@mem.no_heap
+pub pure fn rt_net_host_stack_fits(hlen Int) Bool
+    ensures result == (1 <= hlen && hlen < 256)
+{
+    1 <= hlen && hlen < 256
+}

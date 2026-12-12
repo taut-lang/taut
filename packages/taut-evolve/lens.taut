@@ -1,0 +1,535 @@
+// packages/taut-evolve/lens.taut
+// Formally Verified Bidirectional Lens Laws (`GetPut`, `PutGet`, `PutPut`) & Composition Preservation.
+//
+// Models multi-version state evolution (`AccountV1 <-> AccountV2 <-> AccountV3`) and
+// general coordinate lenses, proving all 3 well-behaved lens laws plus composition
+// preservation and archive-backed re-upgrade roundtrips statically via L0Fast / L1 Z3
+// under `--strict-overflow` (0 `sorry`).
+
+// =========================================================================
+// 1. Versioned Account Schema Records (V1 -> V2 -> V3)
+// =========================================================================
+
+/// Schema V1: core account state with invariant `schema_tag == 1`, `id >= 1`, `balance_cents >= 0`.
+pub record AccountV1 {
+    schema_tag    Int
+    id            Int
+    balance_cents Int
+    where schema_tag == 1 && id >= 1 && balance_cents >= 0
+}
+
+/// Schema V2: adds `tier` (`0..=5`) and `flags` (`>= 0`) while retaining V1 fields.
+pub record AccountV2 {
+    schema_tag    Int
+    id            Int
+    balance_cents Int
+    tier          Int
+    flags         Int
+    where schema_tag == 2 && id >= 1 && balance_cents >= 0 && tier >= 0 && tier <= 5 && flags >= 0
+}
+
+/// Schema V3: adds `region_code` (`>= 1`) and `audit_seq` (`>= 0`) while retaining V2 fields.
+pub record AccountV3 {
+    schema_tag    Int
+    id            Int
+    balance_cents Int
+    tier          Int
+    flags         Int
+    region_code   Int
+    audit_seq     Int
+    where schema_tag == 3
+        && id >= 1
+        && balance_cents >= 0
+        && tier >= 0
+        && tier <= 5
+        && flags >= 0
+        && region_code >= 1
+        && audit_seq >= 0
+}
+
+/// Sidecar archive storing V2-only fields during a temporary rollback to V1.
+pub record AccountV2Archive {
+    tier  Int
+    flags Int
+    where tier >= 0 && tier <= 5 && flags >= 0
+}
+
+impl AccountV1 {
+    pub pure fn new(id Int, balance_cents Int) AccountV1
+        requires id >= 1 && balance_cents >= 0
+        ensures result.schema_tag == 1 && result.id == id && result.balance_cents == balance_cents
+    {
+        AccountV1 { schema_tag = 1, id, balance_cents }
+    }
+
+    pub pure fn equals(self, other AccountV1) Bool
+        ensures result == (self.schema_tag == other.schema_tag
+        && self.id == other.id
+        && self.balance_cents == other.balance_cents)
+    {
+        self.schema_tag == other.schema_tag
+            && self.id == other.id
+            && self.balance_cents == other.balance_cents
+    }
+}
+
+impl AccountV2 {
+    pub pure fn new(id Int, balance_cents Int, tier Int, flags Int) AccountV2
+        requires id >= 1 && balance_cents >= 0 && tier >= 0 && tier <= 5 && flags >= 0
+        ensures result.schema_tag == 2
+        ensures result.id == id && result.balance_cents == balance_cents
+        ensures result.tier == tier && result.flags == flags
+    {
+        AccountV2 { schema_tag = 2, id, balance_cents, tier, flags }
+    }
+
+    pub pure fn equals(self, other AccountV2) Bool
+        ensures result == (self.schema_tag == other.schema_tag
+        && self.id == other.id
+        && self.balance_cents == other.balance_cents
+        && self.tier == other.tier
+        && self.flags == other.flags)
+    {
+        self.schema_tag == other.schema_tag
+            && self.id == other.id
+            && self.balance_cents == other.balance_cents
+            && self.tier == other.tier
+            && self.flags == other.flags
+    }
+}
+
+impl AccountV3 {
+    pub pure fn new(
+        id Int,
+        balance_cents Int,
+        tier Int,
+        flags Int,
+        region_code Int,
+        audit_seq Int
+    ) AccountV3
+        requires id >= 1 && balance_cents >= 0
+        requires tier >= 0 && tier <= 5 && flags >= 0
+        requires region_code >= 1 && audit_seq >= 0
+        ensures result.schema_tag == 3
+        ensures result.id == id && result.balance_cents == balance_cents
+        ensures result.tier == tier && result.flags == flags
+        ensures result.region_code == region_code && result.audit_seq == audit_seq
+    {
+        AccountV3 { schema_tag = 3, id, balance_cents, tier, flags, region_code, audit_seq }
+    }
+
+    pub pure fn equals(self, other AccountV3) Bool
+        ensures result == (self.schema_tag == other.schema_tag
+        && self.id == other.id
+        && self.balance_cents == other.balance_cents
+        && self.tier == other.tier
+        && self.flags == other.flags
+        && self.region_code == other.region_code
+        && self.audit_seq == other.audit_seq)
+    {
+        self.schema_tag == other.schema_tag
+            && self.id == other.id
+            && self.balance_cents == other.balance_cents
+            && self.tier == other.tier
+            && self.flags == other.flags
+            && self.region_code == other.region_code
+            && self.audit_seq == other.audit_seq
+    }
+}
+
+// =========================================================================
+// 2. Bidirectional Evolution Lenses (`AccountV2Lens`, `AccountV3Lens`, Composition)
+// =========================================================================
+
+/// Bidirectional lens between `AccountV2` (source) and `AccountV1` (view), with defaults for cold upgrade.
+pub record AccountV2Lens {
+    default_tier  Int
+    default_flags Int
+    where default_tier >= 0 && default_tier <= 5 && default_flags >= 0
+}
+
+impl AccountV2Lens {
+    pub pure fn new(default_tier Int, default_flags Int) AccountV2Lens
+        requires default_tier >= 0 && default_tier <= 5 && default_flags >= 0
+        ensures result.default_tier == default_tier && result.default_flags == default_flags
+    {
+        AccountV2Lens { default_tier, default_flags }
+    }
+
+    /// Projection `V2 -> V1`.
+    pub pure fn get(self, s AccountV2) AccountV1
+        ensures result.schema_tag == 1
+        ensures result.id == s.id && result.balance_cents == s.balance_cents
+    {
+        AccountV1 { schema_tag = 1, id = s.id, balance_cents = s.balance_cents }
+    }
+
+    /// Injection `(V2, V1) -> V2`, updating V1 fields while preserving V2-only `tier` and `flags`.
+    pub pure fn put(self, s AccountV2, v AccountV1) AccountV2
+        ensures result.schema_tag == 2
+        ensures result.id == v.id && result.balance_cents == v.balance_cents
+        ensures result.tier == s.tier && result.flags == s.flags
+    {
+        AccountV2 {
+            schema_tag = 2,
+            id = v.id,
+            balance_cents = v.balance_cents,
+            tier = s.tier,
+            flags = s.flags,
+        }
+    }
+
+    /// Cold upgrade `V1 -> V2` using lens default values.
+    pub pure fn upgrade(self, v AccountV1) AccountV2
+        ensures result.schema_tag == 2
+        ensures result.id == v.id && result.balance_cents == v.balance_cents
+        ensures result.tier == self.default_tier && result.flags == self.default_flags
+    {
+        AccountV2 {
+            schema_tag = 2,
+            id = v.id,
+            balance_cents = v.balance_cents,
+            tier = self.default_tier,
+            flags = self.default_flags,
+        }
+    }
+
+    /// Archive-preserving downgrade `V2 -> (V1, AccountV2Archive)`.
+    pub pure fn downgrade_with_archive(self, s AccountV2) (AccountV1, AccountV2Archive) {
+        let v1 = self.get(s)
+        let arch = AccountV2Archive { tier = s.tier, flags = s.flags }
+        (v1, arch)
+    }
+
+    /// Lossless re-upgrade `(V1, AccountV2Archive) -> V2`.
+    pub pure fn reup_from_archive(self, v AccountV1, arch AccountV2Archive) AccountV2
+        ensures result.schema_tag == 2
+        ensures result.id == v.id && result.balance_cents == v.balance_cents
+        ensures result.tier == arch.tier && result.flags == arch.flags
+    {
+        AccountV2 {
+            schema_tag = 2,
+            id = v.id,
+            balance_cents = v.balance_cents,
+            tier = arch.tier,
+            flags = arch.flags,
+        }
+    }
+}
+
+/// Bidirectional lens between `AccountV3` (source) and `AccountV2` (view).
+pub record AccountV3Lens {
+    default_region_code Int
+    default_audit_seq   Int
+    where default_region_code >= 1 && default_audit_seq >= 0
+}
+
+impl AccountV3Lens {
+    pub pure fn new(default_region_code Int, default_audit_seq Int) AccountV3Lens
+        requires default_region_code >= 1 && default_audit_seq >= 0
+        ensures result.default_region_code == default_region_code
+        ensures result.default_audit_seq == default_audit_seq
+    {
+        AccountV3Lens { default_region_code, default_audit_seq }
+    }
+
+    /// Projection `V3 -> V2`.
+    pub pure fn get(self, s AccountV3) AccountV2
+        ensures result.schema_tag == 2
+        ensures result.id == s.id && result.balance_cents == s.balance_cents
+        ensures result.tier == s.tier && result.flags == s.flags
+    {
+        AccountV2 {
+            schema_tag = 2,
+            id = s.id,
+            balance_cents = s.balance_cents,
+            tier = s.tier,
+            flags = s.flags,
+        }
+    }
+
+    /// Injection `(V3, V2) -> V3`, updating V2 fields while preserving V3-only `region_code` and `audit_seq`.
+    pub pure fn put(self, s AccountV3, v AccountV2) AccountV3
+        ensures result.schema_tag == 3
+        ensures result.id == v.id && result.balance_cents == v.balance_cents
+        ensures result.tier == v.tier && result.flags == v.flags
+        ensures result.region_code == s.region_code && result.audit_seq == s.audit_seq
+    {
+        AccountV3 {
+            schema_tag = 3,
+            id = v.id,
+            balance_cents = v.balance_cents,
+            tier = v.tier,
+            flags = v.flags,
+            region_code = s.region_code,
+            audit_seq = s.audit_seq,
+        }
+    }
+
+    /// Cold upgrade `V2 -> V3` using lens defaults.
+    pub pure fn upgrade(self, v AccountV2) AccountV3
+        ensures result.schema_tag == 3
+        ensures result.id == v.id && result.balance_cents == v.balance_cents
+        ensures result.tier == v.tier && result.flags == v.flags
+        ensures result.region_code == self.default_region_code
+        ensures result.audit_seq == self.default_audit_seq
+    {
+        AccountV3 {
+            schema_tag = 3,
+            id = v.id,
+            balance_cents = v.balance_cents,
+            tier = v.tier,
+            flags = v.flags,
+            region_code = self.default_region_code,
+            audit_seq = self.default_audit_seq,
+        }
+    }
+}
+
+/// Composed bidirectional lens (`V3 <-> V1`) built from `outer: V3 <-> V2` and `inner: V2 <-> V1`.
+pub record ComposedAccountLens {
+    outer AccountV3Lens
+    inner AccountV2Lens
+}
+
+impl ComposedAccountLens {
+    pub pure fn compose(outer AccountV3Lens, inner AccountV2Lens) ComposedAccountLens {
+        ComposedAccountLens { outer, inner }
+    }
+
+    /// Composed projection `get = inner.get ∘ outer.get`.
+    pub pure fn get(self, s AccountV3) AccountV1
+        ensures result.schema_tag == 1
+        ensures result.id == s.id && result.balance_cents == s.balance_cents
+    {
+        self.inner.get(self.outer.get(s))
+    }
+
+    /// Composed injection `put(s, v) = outer.put(s, inner.put(outer.get(s), v))`.
+    pub pure fn put(self, s AccountV3, v AccountV1) AccountV3
+        ensures result.schema_tag == 3
+        ensures result.id == v.id && result.balance_cents == v.balance_cents
+        ensures result.tier == s.tier && result.flags == s.flags
+        ensures result.region_code == s.region_code && result.audit_seq == s.audit_seq
+    {
+        let mid = self.outer.get(s)
+        let updated_mid = self.inner.put(mid, v)
+        self.outer.put(s, updated_mid)
+    }
+
+    /// Composed cold upgrade `V1 -> V3`.
+    pub pure fn upgrade(self, v AccountV1) AccountV3
+        ensures result.schema_tag == 3
+        ensures result.id == v.id && result.balance_cents == v.balance_cents
+        ensures result.tier == self.inner.default_tier
+        ensures result.flags == self.inner.default_flags
+        ensures result.region_code == self.outer.default_region_code
+        ensures result.audit_seq == self.outer.default_audit_seq
+    {
+        self.outer.upgrade(self.inner.upgrade(v))
+    }
+}
+
+// =========================================================================
+// 3. Statically Verified Lens Law Theorems (GetPut, PutGet, PutPut, Composition)
+// =========================================================================
+
+/// Law 1 (`GetPut`) for `AccountV2Lens`: `put(s, get(s)) == s`.
+pub ghost pure fn theorem_v2_lens_get_put(lens AccountV2Lens, s AccountV2) Bool
+ensures result
+{
+    lens.put(s, lens.get(s)).equals(s)
+}
+
+/// Law 2 (`PutGet`) for `AccountV2Lens`: `get(put(s, v)) == v`.
+pub ghost pure fn theorem_v2_lens_put_get(lens AccountV2Lens, s AccountV2, v AccountV1) Bool
+ensures result
+{
+    lens.get(lens.put(s, v)).equals(v)
+}
+
+/// Law 3 (`PutPut`) for `AccountV2Lens`: `put(put(s, v1), v2) == put(s, v2)`.
+pub ghost pure fn theorem_v2_lens_put_put(
+    lens AccountV2Lens,
+    s AccountV2,
+    v1 AccountV1,
+    v2 AccountV1
+) Bool
+ensures result
+{
+    lens.put(lens.put(s, v1), v2).equals(lens.put(s, v2))
+}
+
+/// Upgrade round-trip for `AccountV2Lens`: `get(upgrade(v)) == v`.
+pub ghost pure fn theorem_v2_lens_upgrade_roundtrip(lens AccountV2Lens, v AccountV1) Bool
+ensures result
+{
+    lens.get(lens.upgrade(v)).equals(v)
+}
+
+/// Archive-backed rollback + re-upgrade is 100% lossless: `reup(down(s), arch(s)) == s`.
+pub ghost pure fn theorem_v2_archive_reup_lossless(lens AccountV2Lens, s AccountV2) Bool
+ensures result
+{
+    let v1 = lens.get(s)
+    let arch = AccountV2Archive { tier = s.tier, flags = s.flags }
+    lens.reup_from_archive(v1, arch).equals(s)
+}
+
+/// Law 1 (`GetPut`) for `AccountV3Lens`: `put(s, get(s)) == s`.
+pub ghost pure fn theorem_v3_lens_get_put(lens AccountV3Lens, s AccountV3) Bool
+ensures result
+{
+    lens.put(s, lens.get(s)).equals(s)
+}
+
+/// Law 2 (`PutGet`) for `AccountV3Lens`: `get(put(s, v)) == v`.
+pub ghost pure fn theorem_v3_lens_put_get(lens AccountV3Lens, s AccountV3, v AccountV2) Bool
+ensures result
+{
+    lens.get(lens.put(s, v)).equals(v)
+}
+
+/// Law 3 (`PutPut`) for `AccountV3Lens`: `put(put(s, v1), v2) == put(s, v2)`.
+pub ghost pure fn theorem_v3_lens_put_put(
+    lens AccountV3Lens,
+    s AccountV3,
+    v1 AccountV2,
+    v2 AccountV2
+) Bool
+ensures result
+{
+    lens.put(lens.put(s, v1), v2).equals(lens.put(s, v2))
+}
+
+/// Composition Preservation — Law 1 (`GetPut`): `(outer ∘ inner).put(s, (outer ∘ inner).get(s)) == s`.
+pub ghost pure fn theorem_composed_lens_get_put(comp ComposedAccountLens, s AccountV3) Bool
+ensures result
+{
+    comp.put(s, comp.get(s)).equals(s)
+}
+
+/// Composition Preservation — Law 2 (`PutGet`): `(outer ∘ inner).get((outer ∘ inner).put(s, v)) == v`.
+pub ghost pure fn theorem_composed_lens_put_get(
+    comp ComposedAccountLens,
+    s AccountV3,
+    v AccountV1
+) Bool
+ensures result
+{
+    comp.get(comp.put(s, v)).equals(v)
+}
+
+/// Composition Preservation — Law 3 (`PutPut`): `put(put(s, v1), v2) == put(s, v2)`.
+pub ghost pure fn theorem_composed_lens_put_put(
+    comp ComposedAccountLens,
+    s AccountV3,
+    v1 AccountV1,
+    v2 AccountV1
+) Bool
+ensures result
+{
+    comp.put(comp.put(s, v1), v2).equals(comp.put(s, v2))
+}
+
+/// Composition Upgrade Roundtrip: `(outer ∘ inner).get((outer ∘ inner).upgrade(v)) == v`.
+pub ghost pure fn theorem_composed_lens_upgrade_roundtrip(
+    comp ComposedAccountLens,
+    v AccountV1
+) Bool
+ensures result
+{
+    comp.get(comp.upgrade(v)).equals(v)
+}
+
+// =========================================================================
+// 4. General Unbounded Coordinate Lens & Composition Laws (`Coord3 -> Coord2 -> Int`)
+// =========================================================================
+
+pub record Coord2 {
+    x Int
+    y Int
+}
+
+pub record Coord3 {
+    x Int
+    y Int
+    z Int
+}
+
+impl Coord2 {
+    pub pure fn new(x Int, y Int) Coord2 {
+        Coord2 { x, y }
+    }
+
+    pub pure fn equals(self, other Coord2) Bool
+        ensures result == (self.x == other.x && self.y == other.y)
+    {
+        self.x == other.x && self.y == other.y
+    }
+
+    pub pure fn get_x(self) Int
+        ensures result == self.x
+    {
+        self.x
+    }
+
+    pub pure fn put_x(self, nx Int) Coord2
+        ensures result.x == nx && result.y == self.y
+    {
+        Coord2 { x = nx, y = self.y }
+    }
+}
+
+impl Coord3 {
+    pub pure fn new(x Int, y Int, z Int) Coord3 {
+        Coord3 { x, y, z }
+    }
+
+    pub pure fn equals(self, other Coord3) Bool
+        ensures result == (self.x == other.x && self.y == other.y && self.z == other.z)
+    {
+        self.x == other.x && self.y == other.y && self.z == other.z
+    }
+
+    pub pure fn get_xy(self) Coord2
+        ensures result.x == self.x && result.y == self.y
+    {
+        Coord2 { x = self.x, y = self.y }
+    }
+
+    pub pure fn put_xy(self, xy Coord2) Coord3
+        ensures result.x == xy.x && result.y == xy.y && result.z == self.z
+    {
+        Coord3 { x = xy.x, y = xy.y, z = self.z }
+    }
+
+    /// Composed lens `Coord3 <-> Int` via `Coord3 <-> Coord2` ∘ `Coord2 <-> Int`.
+    pub pure fn get_x_composed(self) Int
+        ensures result == self.x
+    {
+        self.get_xy().get_x()
+    }
+
+    pub pure fn put_x_composed(self, nx Int) Coord3
+        ensures result.x == nx && result.y == self.y && result.z == self.z
+    {
+        self.put_xy(self.get_xy().put_x(nx))
+    }
+}
+
+/// Proves all three well-behaved lens laws (`GetPut`, `PutGet`, `PutPut`) for composed `Coord3 <-> Int`.
+pub ghost pure fn theorem_coord_composed_lens_laws(s Coord3, v1 Int, v2 Int) Bool
+ensures result
+{
+    let gx = s.get_x_composed()
+    let gp = s.put_x_composed(gx)
+    let get_put = gp.equals(s)
+    let p1 = s.put_x_composed(v1)
+    let g1 = p1.get_x_composed()
+    let put_get = g1 == v1
+    let p12 = p1.put_x_composed(v2)
+    let p2 = s.put_x_composed(v2)
+    let put_put = p12.equals(p2)
+    get_put && put_get && put_put
+}

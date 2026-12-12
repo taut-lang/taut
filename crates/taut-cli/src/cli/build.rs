@@ -563,6 +563,8 @@ pub(crate) fn cmd_build_aot(args: &[String]) -> ExitCode {
     let mut export_dir: Option<PathBuf> = None;
     let mut report_size = false;
     let mut profile_compile = false;
+    let mut no_cache_flag = false;
+    let mut save_temps_flag = false;
     let mut target_spec: Option<String> = None;
 
     let mut i = 0usize;
@@ -572,7 +574,7 @@ pub(crate) fn cmd_build_aot(args: &[String]) -> ExitCode {
                 out_bin = args[i + 1].clone();
                 i += 2;
             }
-            "--emit-llvm" if i + 1 < args.len() => {
+            "--emit-llvm" | "--emit-ir" if i + 1 < args.len() => {
                 opts.emit_ll_path = Some(PathBuf::from(&args[i + 1]));
                 i += 2;
             }
@@ -580,9 +582,17 @@ pub(crate) fn cmd_build_aot(args: &[String]) -> ExitCode {
                 emit_mir = Some(PathBuf::from(&args[i + 1]));
                 i += 2;
             }
-            "--emit-kir" if i + 1 < args.len() => {
+            "--emit-kir" | "--dump-kir" if i + 1 < args.len() => {
                 emit_kir = Some(PathBuf::from(&args[i + 1]));
                 i += 2;
+            }
+            "--no-cache" => {
+                no_cache_flag = true;
+                i += 1;
+            }
+            "--save-temps" => {
+                save_temps_flag = true;
+                i += 1;
             }
             "--backend" if i + 1 < args.len() => {
                 backend_spec = args[i + 1].to_ascii_lowercase();
@@ -1089,7 +1099,9 @@ pub(crate) fn cmd_build_aot(args: &[String]) -> ExitCode {
             taut_llvm::llvm_aot::OutputKind::SharedLib => taut_kova::KovaOutputKind::SharedLib,
             taut_llvm::llvm_aot::OutputKind::Executable => taut_kova::KovaOutputKind::Executable,
         };
-        let disk_cache_enabled = env::var("TAUT_NO_CACHE").as_deref() != Ok("1")
+        let disk_cache_enabled = !no_cache_flag
+            && !save_temps_flag
+            && env::var("TAUT_NO_CACHE").as_deref() != Ok("1")
             && env::var("TAUT_NO_DISK_CACHE").as_deref() != Ok("1");
         let base_kova_opts = taut_kova::KovaBuildOptions {
             module_name: mod_stem.clone(),
@@ -1148,7 +1160,11 @@ pub(crate) fn cmd_build_aot(args: &[String]) -> ExitCode {
                     if verify_cache_hit { "HIT" } else { "MISS" },
                     proofs_len
                 );
-                println!("  SSA MIR lower         : {:>8.2} ms", kmir_ms);
+                println!(
+                    "  SSA MIR lower         : {:>8.2} ms  (fastbin_cache={})",
+                    kmir_ms,
+                    if art.cache_hit { "HIT" } else { "MISS" }
+                );
                 println!("  KIR emit              : {:>8.2} ms", art.kir_emit_ms);
                 if validate_lowering || art.tv_ms > 0.0 {
                     println!(
@@ -1168,6 +1184,26 @@ pub(crate) fn cmd_build_aot(args: &[String]) -> ExitCode {
             taut_syntax::cache::maybe_spawn_async_gc(&taut_syntax::cache::cache_root());
             ExitCode::SUCCESS
         };
+
+        // Whole-program pre-MIR Kova `fastbin_cache` lookup BEFORE SSA MIR lowering / KIR emit!
+        let pre_fastbin_entry = if opts.emit_ll_path.is_none() && emit_kir.is_none() && !save_temps_flag && !no_cache_flag {
+            taut_kova::resolve_pre_mir_fastbin_entry(
+                &prog,
+                &report,
+                &base_kova_opts,
+                Path::new(&out_bin),
+            )
+            .ok()
+            .flatten()
+        } else {
+            None
+        };
+        if let Some(entry) = &pre_fastbin_entry
+            && let Some(hit_art) = taut_kova::try_hit_pre_mir_fastbin(entry, Path::new(&out_bin))
+        {
+            return emit_kova_success(hit_art, 0.0);
+        }
+
         if strict_kova {
             // Strict `--backend kova` cannot fall back to LLVM: drop eager MIR & LLVM BuildOptions
             // now, and pass OWNED `prog` + `report` so `prog` and `report` are freed BEFORE SSA MIR
@@ -1191,7 +1227,12 @@ pub(crate) fn cmd_build_aot(args: &[String]) -> ExitCode {
                 Err(e) => Err(format!("Kova MIR lowering error: {}", e)),
             };
             return match kova_build_res {
-                Ok(art) => emit_kova_success(art, kmir_ms),
+                Ok(art) => {
+                    if let Some(entry) = &pre_fastbin_entry {
+                        taut_kova::store_pre_mir_fastbin(entry, Path::new(&out_bin), &art);
+                    }
+                    emit_kova_success(art, kmir_ms)
+                }
                 Err(e) => {
                     eprintln!("Kova build failed: {}", e);
                     ExitCode::from(1)
@@ -1215,7 +1256,12 @@ pub(crate) fn cmd_build_aot(args: &[String]) -> ExitCode {
             Err(e) => Err(format!("Kova MIR lowering error: {}", e)),
         };
         match kova_build_res {
-            Ok(art) => return emit_kova_success(art, kmir_ms),
+            Ok(art) => {
+                if let Some(entry) = &pre_fastbin_entry {
+                    taut_kova::store_pre_mir_fastbin(entry, Path::new(&out_bin), &art);
+                }
+                return emit_kova_success(art, kmir_ms);
+            }
             Err(e) => {
                 if !taut_llvm::llvm_aot::has_clang() {
                     eprintln!("Kova build failed: {}", e);

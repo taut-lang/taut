@@ -128,7 +128,8 @@ pub(super) fn resolve_locked_graph(
             patches.insert(k.clone(), (rm.root_dir.clone(), v.clone()));
         }
     }
-    resolve_locked_graph_inner(dir, None, None, &patches, visited)
+    let mut visiting = Vec::new();
+    resolve_locked_graph_inner(dir, None, None, &patches, visited, &mut visiting)
 }
 
 pub(super) fn resolve_locked_graph_inner(
@@ -137,6 +138,7 @@ pub(super) fn resolve_locked_graph_inner(
     override_source: Option<String>,
     patches: &BTreeMap<String, (PathBuf, DepSpec)>,
     visited: &mut BTreeMap<String, LockedPackage>,
+    visiting: &mut Vec<String>,
 ) -> Result<(), String> {
     let manifest = TautManifest::load_from_dir(dir)?
         .ok_or_else(|| format!("no `taut.toml` found in `{}`", dir.display()))?;
@@ -150,9 +152,18 @@ pub(super) fn resolve_locked_graph_inner(
     } else {
         manifest.name.clone()
     };
+    if let Some(pos) = visiting.iter().position(|n| n == &pkg_name) {
+        let mut chain: Vec<String> = visiting[pos..].to_vec();
+        chain.push(pkg_name);
+        return Err(format!(
+            "error[E0111]: circular package dependency: {}",
+            chain.join(" -> ")
+        ));
+    }
     if visited.contains_key(&pkg_name) {
         return Ok(());
     }
+    visiting.push(pkg_name.clone());
     let version = if manifest.version.is_empty() {
         "0.1.0".to_string()
     } else {
@@ -186,6 +197,7 @@ pub(super) fn resolve_locked_graph_inner(
                     Some(format!("path:{}", spec.path)),
                     patches,
                     visited,
+                    visiting,
                 )?;
             } else {
                 let dhash = if canon.is_dir() {
@@ -209,7 +221,7 @@ pub(super) fn resolve_locked_graph_inner(
                     .unwrap_or_else(|| "HEAD".into());
                 let src_label = format!("git:{}#{}", git_url, pinned_rev);
                 if d.join("taut.toml").is_file() {
-                    resolve_locked_graph_inner(d, Some(dep_name), Some(src_label), patches, visited)?;
+                    resolve_locked_graph_inner(d, Some(dep_name), Some(src_label), patches, visited, visiting)?;
                 } else {
                     let sha = hash_package_dir(d)?;
                     visited.entry(dep_name.clone()).or_insert(LockedPackage {
@@ -252,7 +264,7 @@ pub(super) fn resolve_locked_graph_inner(
                     .unwrap_or_else(|| ver.clone());
                 let src_label = format!("registry:{}#{}", reg_label, resolved_ver);
                 if d.join("taut.toml").is_file() {
-                    resolve_locked_graph_inner(d, Some(dep_name), Some(src_label), patches, visited)?;
+                    resolve_locked_graph_inner(d, Some(dep_name), Some(src_label), patches, visited, visiting)?;
                 } else {
                     let sha = hash_package_dir(d)?;
                     visited.entry(dep_name.clone()).or_insert(LockedPackage {
@@ -274,6 +286,7 @@ pub(super) fn resolve_locked_graph_inner(
             }
         }
     }
+    visiting.pop();
     Ok(())
 }
 

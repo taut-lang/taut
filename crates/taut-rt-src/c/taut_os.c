@@ -424,14 +424,16 @@ int64_t taut_sys_exec_args(int64_t prog, int64_t args_list) {
         TautObj* a = (TautObj*)(uintptr_t)lh->fields[i];
         cap += (a ? (size_t)a->len : 0) + 4;
     }
-    char* cmd = (char*)malloc(cap);
+    char cmd_stack[512];
+    char* cmd = cap <= sizeof(cmd_stack) ? cmd_stack : (char*)malloc(cap);
+    if (!cmd) return taut_text_new((int64_t)(uintptr_t)"", 0);
     size_t pos = (size_t)snprintf(cmd, cap, "\"%s\"", p);
     for (int64_t i = 0; i < argc; i++) {
         const char* as = taut_text_cstr(lh->fields[i]);
         pos += (size_t)snprintf(cmd + pos, cap - pos, " \"%s\"", as);
     }
     int64_t cmd_t = taut_text_new((int64_t)(uintptr_t)cmd, (int64_t)pos);
-    free(cmd);
+    if (cmd != cmd_stack) free(cmd);
     int64_t out = taut_sys_exec(cmd_t);
     taut_rc_dec(cmd_t);
     return out;

@@ -257,7 +257,7 @@ pub(super) fn format_member_hover(
             if im.target_ty.display_name() == receiver_ty {
                 for m in &im.methods {
                     if m.name == member {
-                        return Some(format_fn_hover(m, Some(&im.target_ty.display_name()), report));
+                        return Some(format_fn_hover(Some(prog), m, Some(&im.target_ty.display_name()), report));
                     }
                 }
             }
@@ -269,7 +269,7 @@ pub(super) fn format_member_hover(
             Item::Impl(im) if impl_matches_receiver_type(im, receiver_ty) => {
                 for m in &im.methods {
                     if m.name == member {
-                        return Some(format_fn_hover(m, Some(&im.target_ty.display_name()), report));
+                        return Some(format_fn_hover(Some(prog), m, Some(&im.target_ty.display_name()), report));
                     }
                 }
             }
@@ -336,6 +336,7 @@ pub(super) fn attribute_hover(name: &str) -> Option<String> {
         "gpu.graph" => "```taut\n@gpu.graph\n```\n\nFused GPU kernel pipeline graph.",
         "verify.model_check" => "```taut\n@verify.model_check(name = \"...\", init = ..., events = ..., invariants = [...])\n```\n\nExhaustive Shared-MIR state-machine model check (also exportable to TLA+).",
         "verify.lemma" => "```taut\n@verify.lemma\n```\n\nZero-overhead proof lemma whose `ensures` facts are injected into callers.",
+        "verify.lean" => "```taut\n@verify.lean(proof = \"proofs/lemmas.lean\", theorem = \"fn_proved\")\n```\n\nDischarges function `ensures` contracts via the Lean 4 kernel with content-addressed incremental certification (`lean_certs`) and zero-cost reverse feedback into L0/L1-Z3.",
         "verify.checkfree" => "```taut\n@verify.checkfree\n```\n\nRequires all array/slice bounds checks to be proved away statically (`E0704`).",
         "verify.strict_match" => "```taut\n@verify.strict_match\n```\n\nEnforces explicit pattern coverage without top-level wildcard `_` fallback (`E0302`).",
         "lock.lattice" => "```taut\n@lock.lattice\n```\n\nDeclares an enum whose variant order defines a deadlock-free lock acquisition lattice.",
@@ -577,7 +578,12 @@ pub(super) fn format_iface_method_sig(m: &InterfaceMethodDecl) -> String {
     s
 }
 
-pub(super) fn format_fn_hover(f: &FnDecl, impl_target: Option<&str>, report: Option<&CheckReport>) -> String {
+pub(super) fn format_fn_hover(
+    prog: Option<&Program>,
+    f: &FnDecl,
+    impl_target: Option<&str>,
+    report: Option<&CheckReport>,
+) -> String {
     let mut out = String::new();
     out.push_str("```taut\n");
     if !f.attrs.is_empty() {
@@ -698,6 +704,9 @@ pub(super) fn format_fn_hover(f: &FnDecl, impl_target: Option<&str>, report: Opt
                 out.push_str(&format!("\n\n*Inferred return range*: `[{}, {}]`", lo, hi));
             }
         }
+    }
+    if let Some(lean_badge) = super::lean_bridge::format_verify_lean_hover_badge(prog, f, report) {
+        out.push_str(&lean_badge);
     }
     out
 }
@@ -935,7 +944,7 @@ pub(super) fn format_item_hover(
 ) -> Option<String> {
     for item in prog.items.iter().chain(prog.comptime_items.iter()) {
         match item {
-            Item::Fn(f) if f.name == name => return Some(format_fn_hover(f, None, report)),
+            Item::Fn(f) if f.name == name => return Some(format_fn_hover(Some(prog), f, None, report)),
             Item::Record(r) if r.name == name => return Some(format_record_hover(r, layout)),
             Item::Union(u) if u.name == name => return Some(format_union_hover(u, layout)),
             Item::Bitfield(b) if b.name == name => return Some(format_bitfield_hover(b, layout)),

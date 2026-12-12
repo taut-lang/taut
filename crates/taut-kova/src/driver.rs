@@ -354,7 +354,7 @@ pub(crate) fn kova_opt_flag(opt_level: &str) -> Option<&'static str> {
     }
 }
 
-fn kova_bin_fingerprint(kova_bin: Option<&Path>) -> String {
+pub(crate) fn kova_bin_fingerprint(kova_bin: Option<&Path>) -> String {
     if let Some(p) = kova_bin {
         if let Ok(m) = fs::metadata(p) {
             let len = m.len();
@@ -382,7 +382,7 @@ pub(crate) fn unique_temp_path(stem: &str, ext: &str) -> PathBuf {
     ))
 }
 
-fn resolve_kova_inline_leaf_max_insts(opt_level: &str) -> usize {
+pub(crate) fn resolve_kova_inline_leaf_max_insts(opt_level: &str) -> usize {
     if let Ok(raw) = env::var("TAUT_KOVA_INLINE_LEAF_INSTS")
         && let Ok(v) = raw.trim().parse::<usize>()
     {
@@ -725,10 +725,12 @@ pub fn compile_owned_mir_with_kova(
     let sanitize_env = env::var("TAUT_SANITIZE").unwrap_or_default();
     let kova_fp = kova_bin_fingerprint(kova_bin.as_deref());
 
-    // Shared whole-build fastbin cache (`<build_cache_dir>/fastbin_v1_kova_<bucket>__<sha256>.out`)
-    let fastbin_cache_path: Option<PathBuf> = if no_cache {
-        None
-    } else {
+    // Shared whole-build fastbin cache (`<build_cache_dir>/fastbin_v1_kova_<bucket>__<sha256>.out`).
+    // Bypass when `--no-cache`, `--emit-kir`/`--dump-kir`, or `--validate-lowering` is requested.
+    let fastbin_cache_path: Option<PathBuf> =
+        if no_cache || opts.emit_kir_path.is_some() || opts.validate_lowering {
+            None
+        } else {
         opts.build_cache_dir.as_ref().and_then(|cdir| {
             let mut h = Sha256::new();
             h.update(b"kova-fastbin-v7\0");

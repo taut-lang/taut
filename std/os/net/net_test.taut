@@ -1,0 +1,232 @@
+// Live unit tests for `std.os.net`: ignore_sigpipe, poll_readable, tcp_connect_timeout,
+// socket timeouts, reuseport, and blocking-mode restoration.
+
+import std.sync as sync
+import std.time as time
+
+@test
+fn test_ignore_sigpipe() {
+    assert ignore_sigpipe()
+    assert ignore_sigpipe()
+}
+
+@test
+fn test_poll_readable_loopback() {
+    assert poll_readable(-1, 10) < 0
+    assert raw_poll_readable(-1, 0) < 0
+
+    match tcp_listen("127.0.0.1:0") {
+        Ok(listener) => {
+            let port = listener.local_port()
+            assert port > 0
+            // No pending connection yet -> poll_readable times out with 0
+            assert listener.poll_readable(15) == 0
+
+            let addr = "127.0.0.1:" ++ port.to_text()
+            let cli = sync.spawn(|| {
+                    match tcp_connect(addr) {
+                        Ok(cs) => {
+                            sync.sleep_ms(40)
+                            assert cs.write_text("ping-poll") == 9
+                            assert cs.poll_readable(1000) == 1
+                            assert cs.read_text(64) == "pong-poll"
+                            cs.close()
+                            1
+                        }
+                        Err(_) => 0,
+                    }
+            })
+
+            assert listener.poll_readable(1000) == 1
+            match listener.accept() {
+                Ok(ss) => {
+                    // Client sleeps 40ms before writing -> 10ms poll times out cleanly
+                    assert ss.poll_readable(10) == 0
+                    // After client writes -> becomes readable (1)
+                    assert ss.poll_readable(1000) == 1
+                    assert ss.read_text(64) == "ping-poll"
+                    assert ss.write_text("pong-poll") == 9
+                    ss.close()
+                    // Closed stream returns < 0
+                    assert ss.poll_readable(10) < 0
+                }
+                Err(_) => { assert false }
+            }
+            assert sync.join(cli) == 1
+            listener.close()
+        }
+        Err(_) => { assert false }
+    }
+}
+
+@test
+fn test_tcp_connect_timeout_loopback_and_blocking_restore() {
+    match tcp_listen("127.0.0.1:0") {
+        Ok(listener) => {
+            let port = listener.local_port()
+            assert port > 0
+
+            let cli = sync.spawn(|| {
+                    match tcp_connect_timeout("127.0.0.1", port, 2000) {
+                        Ok(cs) => {
+                            // Server sleeps 30ms before writing -> read_text blocks and receives full payload,
+                            // proving blocking mode was restored after non-blocking connect.
+                            assert cs.read_text(64) == "blocking-ok"
+                            assert cs.write_text("ack") == 3
+                            cs.close()
+                            1
+                        }
+                        Err(_) => 0,
+                    }
+            })
+
+            match listener.accept() {
+                Ok(ss) => {
+                    sync.sleep_ms(30)
+                    assert ss.write_text("blocking-ok") == 11
+                    assert ss.read_text(64) == "ack"
+                    ss.close()
+                }
+                Err(_) => { assert false }
+            }
+            assert sync.join(cli) == 1
+            listener.close()
+        }
+        Err(_) => { assert false }
+    }
+
+    // Also verify OOP associated constructor `TcpStream.connect_timeout` with `"localhost"`
+    match tcp_listen("127.0.0.1:0") {
+        Ok(listener2) => {
+            let port2 = listener2.local_port()
+            let cli2 = sync.spawn(|| {
+                    match TcpStream.connect_timeout("localhost", port2, 2000) {
+                        Ok(cs) => {
+                            assert cs.read_text(32) == "hi-lh"
+                            cs.close()
+                            1
+                        }
+                        Err(_) => 0,
+                    }
+            })
+            match listener2.accept() {
+                Ok(ss) => {
+                    assert ss.write_text("hi-lh") == 5
+                    ss.close()
+                }
+                Err(_) => { assert false }
+            }
+            assert sync.join(cli2) == 1
+            listener2.close()
+        }
+        Err(_) => { assert false }
+    }
+}
+
+@test
+fn test_tcp_connect_timeout_errors_and_timeout() {
+    // Invalid arguments fail closed immediately
+    match tcp_connect_timeout("", 80, 50) {
+        Ok(_) => { assert false }
+        Err(_) => { assert true }
+    }
+    match tcp_connect_timeout("127.0.0.1", 0, 50) {
+        Ok(_) => { assert false }
+        Err(_) => { assert true }
+    }
+    match tcp_connect_timeout("127.0.0.1", 70000, 50) {
+        Ok(_) => { assert false }
+        Err(_) => { assert true }
+    }
+
+    // Closed loopback port returns Err promptly (both bounded timeout and 0ms poll)
+    var closed_port = 0
+    match tcp_listen("127.0.0.1:0") {
+        Ok(tmp_l) => {
+            closed_port = tmp_l.local_port()
+            tmp_l.close()
+        }
+        Err(_) => { assert false }
+    }
+    assert closed_port > 0
+    match tcp_connect_timeout("127.0.0.1", closed_port, 300) {
+        Ok(s) => {
+            s.close()
+            assert false
+        }
+        Err(_) => { assert true }
+    }
+    match tcp_connect_timeout("127.0.0.1", closed_port, 0) {
+        Ok(s) => {
+            s.close()
+            assert false
+        }
+        Err(_) => { assert true }
+    }
+
+    // Verify poll_readable monotonic timeout actually waits ~35ms and returns 0 cleanly
+    match tcp_listen("127.0.0.1:0") {
+        Ok(idle_l) => {
+            let t0 = time.monotonic_ns()
+            assert idle_l.poll_readable(35) == 0
+            let elapsed_ms = (time.monotonic_ns() - t0) / 1000000
+            assert elapsed_ms >= 20 && elapsed_ms < 2000
+            assert idle_l.poll_readable(0) == 0
+            idle_l.close()
+        }
+        Err(_) => { assert false }
+    }
+}
+
+@test
+fn test_socket_timeout_and_reuseport() {
+    assert !raw_set_timeout(-1, 50, 50)
+    assert !raw_set_reuseport(-1, true)
+
+    match udp_bind("127.0.0.1:0") {
+        Ok(u) => {
+            let port = u.local_port()
+            assert port > 0
+            assert u.set_timeout(30, 30)
+            assert u.poll_readable(15) == 0
+            let dst = "127.0.0.1:" ++ port.to_text()
+            assert u.send_to(Bytes.from_text("udp-poll"), dst) == 8
+            assert u.poll_readable(500) == 1
+            let (pkt, peer) = u.recv_from(64)
+            assert pkt.to_text() == "udp-poll"
+            assert len(peer) > 0
+            u.close()
+        }
+        Err(_) => { assert false }
+    }
+
+    match tcp_listen("127.0.0.1:0") {
+        Ok(l) => {
+            let port = l.local_port()
+            // set_reuseport returns true on POSIX (macOS/Linux); on Windows returns false
+            discard l.set_reuseport(true)
+            let cli = sync.spawn(|| {
+                    match tcp_connect_timeout("127.0.0.1", port, 1000) {
+                        Ok(cs) => {
+                            assert cs.set_timeout(100, 100)
+                            assert cs.read_text(32) == "to-ok"
+                            cs.close()
+                            1
+                        }
+                        Err(_) => 0,
+                    }
+            })
+            match l.accept() {
+                Ok(ss) => {
+                    assert ss.set_timeout(100, 100)
+                    assert ss.write_text("to-ok") == 5
+                    ss.close()
+                }
+                Err(_) => { assert false }
+            }
+            assert sync.join(cli) == 1
+            l.close()
+        }
+        Err(_) => { assert false }
+    }
+}

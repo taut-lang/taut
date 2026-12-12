@@ -447,6 +447,14 @@ REQUIRED_EXPORTS = [
     "taut_net_udp_recv_from",
     "taut_net_udp_last_peer",
     "taut_net_dns_lookup",
+    # Phase 11 (Wave 3): Non-blocking fcntl/ioctlsocket, socket timeouts, reuseport, SIGPIPE, poll_readable, NB & timeout connect (7 exports)
+    "taut_net_set_nonblocking",
+    "taut_net_set_timeout",
+    "taut_net_set_reuseport",
+    "taut_net_ignore_sigpipe",
+    "taut_net_poll_readable",
+    "taut_net_tcp_connect_nb",
+    "taut_net_tcp_connect_timeout",
 ]
 
 ZERO_COPY_NO_MALLOC_PAL_EXPORTS = (
@@ -469,6 +477,13 @@ ZERO_COPY_NO_MALLOC_PAL_EXPORTS = (
     "taut_net_udp_last_peer",
     "taut_net_dns_lookup",
     "taut_time_local_offset_secs",
+    "taut_net_set_nonblocking",
+    "taut_net_set_timeout",
+    "taut_net_set_reuseport",
+    "taut_net_ignore_sigpipe",
+    "taut_net_poll_readable",
+    "taut_net_tcp_connect_nb",
+    "taut_net_tcp_connect_timeout",
 )
 
 FORBIDDEN_CLOCK_CALLS = (

@@ -10,6 +10,7 @@ pub mod gpu_writes;
 pub mod mir;
 pub(crate) mod mir_linear;
 pub mod pairwise;
+pub(crate) mod pkg_digest;
 pub mod receipt;
 pub mod resolve;
 
@@ -35,8 +36,9 @@ pub use taut_prove::modelcheck::{
 
 pub use checker::{
     CastVerdict, CheckReport, Diagnostic, ProofRecord, ProofTier, ScopedBindingDef, ScopedVarTypes,
-    SemanticIndex, VerificationSummary, check_program, check_program_strict_overflow,
-    check_program_with_strict_overflow, check_type_subsumption, emit_repro_test_from_diagnostics,
+    SemanticIndex, VerificationSummary, check_cached_verify_lean_cert, check_program,
+    check_program_strict_overflow, check_program_with_strict_overflow, check_type_subsumption,
+    emit_repro_test_from_diagnostics,
 };
 pub use checker_builtins::{
     BUILTIN_SIGS, BuiltinSig, BuiltinTier, builtin_tier, core_builtin_names,
