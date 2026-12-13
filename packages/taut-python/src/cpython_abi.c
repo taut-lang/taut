@@ -99,7 +99,9 @@ typedef int (*fn_PyModule_AddFunctions)(TautPyObject*, TautPyMethodDef*);
 typedef TautPyObject* (*fn_PyModule_GetDict)(TautPyObject*);
 typedef TautPyObject* (*fn_PyEval_GetBuiltins)(void);
 typedef int (*fn_PyRun_SimpleString)(const char*);
+typedef int (*fn_PyRun_SimpleStringFlags)(const char*, void*);
 typedef TautPyObject* (*fn_PyRun_String)(const char*, int, TautPyObject*, TautPyObject*);
+typedef TautPyObject* (*fn_PyRun_StringFlags)(const char*, int, TautPyObject*, TautPyObject*, void*);
 typedef TautPyObject* (*fn_PyObject_GetAttrString)(TautPyObject*, const char*);
 typedef int (*fn_PyObject_SetAttrString)(TautPyObject*, const char*, TautPyObject*);
 typedef TautPyObject* (*fn_PyObject_GetItem)(TautPyObject*, TautPyObject*);
@@ -152,7 +154,9 @@ typedef struct {
     fn_PyModule_GetDict PyModule_GetDict;
     fn_PyEval_GetBuiltins PyEval_GetBuiltins;
     fn_PyRun_SimpleString PyRun_SimpleString;
+    fn_PyRun_SimpleStringFlags PyRun_SimpleStringFlags;
     fn_PyRun_String PyRun_String;
+    fn_PyRun_StringFlags PyRun_StringFlags;
     fn_PyObject_GetAttrString PyObject_GetAttrString;
     fn_PyObject_SetAttrString PyObject_SetAttrString;
     fn_PyObject_GetItem PyObject_GetItem;
@@ -188,6 +192,7 @@ typedef struct {
     TautPyObject** PyExc_ValueError;
     TautPyObject** PyExc_TypeError;
     TautPyObject** PyExc_RuntimeError;
+    TautPyObject** PyExc_ImportError;
 } TautCPyTable;
 
 static TautCPyTable g_cpy = {0};
@@ -216,28 +221,46 @@ static char* tpy_strdup(const char* s) {
     return p;
 }
 
-static void* tpy_find_python_handle(int* out_embedded) {
+/* Returns 1 on success (setting `*out_handle` and `*out_embedded`), 0 if not found.
+ * Never uses NULL as a sentinel because Linux glibc defines `RTLD_DEFAULT` as `(void*)0`! */
+static int tpy_find_python_handle(void** out_handle, int* out_embedded) {
+    *out_handle = NULL;
     *out_embedded = 0;
 
-    /* 1. Embedded fast-path: if running inside CPython, symbols are already live in RTLD_DEFAULT! */
+    /* 1. Embedded fast-path: if running inside CPython, symbols are already live in the host process.
+     * Prefer portable POSIX `dlopen(NULL, RTLD_LAZY)` (always non-NULL on Linux & macOS),
+     * then fall back to `RTLD_DEFAULT` when available. */
 #if defined(_WIN32)
     HMODULE self_mod = GetModuleHandleA(NULL);
     if (self_mod && GetProcAddress(self_mod, "Py_IsInitialized") != NULL) {
+        *out_handle = (void*)self_mod;
         *out_embedded = 1;
-        return (void*)self_mod;
+        return 1;
     }
 #else
-    if (dlsym(RTLD_DEFAULT, "Py_IsInitialized") != NULL) {
+    void* self_h = dlopen(NULL, RTLD_LAZY);
+    if (self_h != NULL && dlsym(self_h, "Py_IsInitialized") != NULL) {
+        *out_handle = self_h;
         *out_embedded = 1;
-        return RTLD_DEFAULT;
+        return 1;
     }
+#  ifdef RTLD_DEFAULT
+    if (dlsym(RTLD_DEFAULT, "Py_IsInitialized") != NULL) {
+        *out_handle = RTLD_DEFAULT;
+        *out_embedded = 1;
+        return 1;
+    }
+#  endif
 #endif
 
     /* 2. Explicit TAUT_PYTHON_LIB override. */
     const char* env_lib = getenv("TAUT_PYTHON_LIB");
     if (env_lib && env_lib[0]) {
         void* h = tpy_dlopen_global(env_lib);
-        if (h) return h;
+        if (h) {
+            *out_handle = h;
+            return 1;
+        }
     }
 
     /* 3. Ask `python3` for its exact shared library path first so standalone Taut matches active PATH python3. */
@@ -269,7 +292,10 @@ static void* tpy_find_python_handle(int* out_embedded) {
                 if (n > 0) {
                     void* h = tpy_dlopen_global(buf);
                     pclose(fp);
-                    if (h) return h;
+                    if (h) {
+                        *out_handle = h;
+                        return 1;
+                    }
                     fp = NULL;
                 }
             }
@@ -318,15 +344,36 @@ static void* tpy_find_python_handle(int* out_embedded) {
     };
     for (int i = 0; candidates[i] != NULL; i++) {
         void* h = tpy_dlopen_global(candidates[i]);
-        if (h) return h;
+        if (h) {
+            *out_handle = h;
+            return 1;
+        }
     }
-    return NULL;
+    return 0;
 }
 
 static int tpy_bind_symbols(void* h, int embedded) {
+    /* Resolve exception helpers first so any missing-symbol failure raises a real ImportError. */
+    g_cpy.PyErr_Occurred = (fn_PyErr_Occurred)tpy_sym(h, "PyErr_Occurred");
+    g_cpy.PyErr_Clear = (fn_PyErr_Clear)tpy_sym(h, "PyErr_Clear");
+    g_cpy.PyErr_SetString = (fn_PyErr_SetString)tpy_sym(h, "PyErr_SetString");
+    g_cpy.PyExc_ValueError = (TautPyObject**)tpy_sym(h, "PyExc_ValueError");
+    g_cpy.PyExc_TypeError = (TautPyObject**)tpy_sym(h, "PyExc_TypeError");
+    g_cpy.PyExc_RuntimeError = (TautPyObject**)tpy_sym(h, "PyExc_RuntimeError");
+    g_cpy.PyExc_ImportError = (TautPyObject**)tpy_sym(h, "PyExc_ImportError");
+
 #define TPY_LOAD(sym) do { \
     g_cpy.sym = (fn_##sym)tpy_sym(h, #sym); \
-    if (!g_cpy.sym) { return 0; } \
+    if (!g_cpy.sym) { \
+        fprintf(stderr, "[taut-python] failed to resolve required CPython symbol: %s\n", #sym); \
+        if (g_cpy.PyErr_SetString && g_cpy.PyExc_ImportError && *g_cpy.PyExc_ImportError) { \
+            g_cpy.PyErr_SetString(*g_cpy.PyExc_ImportError, "taut-python: missing CPython symbol " #sym); \
+        } \
+        return 0; \
+    } \
+} while (0)
+#define TPY_LOAD_OPT(sym) do { \
+    g_cpy.sym = (fn_##sym)tpy_sym(h, #sym); \
 } while (0)
 
     TPY_LOAD(Py_InitializeEx);
@@ -339,18 +386,20 @@ static int tpy_bind_symbols(void* h, int embedded) {
     TPY_LOAD(PyImport_ImportModule);
     TPY_LOAD(PyImport_AddModule);
     TPY_LOAD(PyModule_Create2);
-    TPY_LOAD(PyModule_New);
-    TPY_LOAD(PyModule_AddFunctions);
+    TPY_LOAD_OPT(PyModule_New);
+    TPY_LOAD_OPT(PyModule_AddFunctions);
     TPY_LOAD(PyModule_GetDict);
-    TPY_LOAD(PyEval_GetBuiltins);
-    TPY_LOAD(PyRun_SimpleString);
-    TPY_LOAD(PyRun_String);
+    TPY_LOAD_OPT(PyEval_GetBuiltins);
+    TPY_LOAD_OPT(PyRun_SimpleString);
+    TPY_LOAD_OPT(PyRun_SimpleStringFlags);
+    TPY_LOAD_OPT(PyRun_String);
+    TPY_LOAD_OPT(PyRun_StringFlags);
     TPY_LOAD(PyObject_GetAttrString);
     TPY_LOAD(PyObject_SetAttrString);
     TPY_LOAD(PyObject_GetItem);
     TPY_LOAD(PyObject_SetItem);
     TPY_LOAD(PyObject_CallObject);
-    g_cpy.PyObject_Vectorcall = (fn_PyObject_Vectorcall)tpy_sym(h, "PyObject_Vectorcall");
+    TPY_LOAD_OPT(PyObject_Vectorcall);
     TPY_LOAD(PyObject_Str);
     TPY_LOAD(PyObject_Length);
     TPY_LOAD(PyObject_IsTrue);
@@ -373,15 +422,13 @@ static int tpy_bind_symbols(void* h, int embedded) {
     TPY_LOAD(PyObject_CheckBuffer);
     TPY_LOAD(PyObject_GetBuffer);
     TPY_LOAD(PyBuffer_Release);
-    TPY_LOAD(PyMemoryView_FromMemory);
+    TPY_LOAD_OPT(PyMemoryView_FromMemory);
     TPY_LOAD(PyErr_Occurred);
     TPY_LOAD(PyErr_Clear);
     TPY_LOAD(PyErr_SetString);
 #undef TPY_LOAD
+#undef TPY_LOAD_OPT
 
-    g_cpy.PyExc_ValueError = (TautPyObject**)tpy_sym(h, "PyExc_ValueError");
-    g_cpy.PyExc_TypeError = (TautPyObject**)tpy_sym(h, "PyExc_TypeError");
-    g_cpy.PyExc_RuntimeError = (TautPyObject**)tpy_sym(h, "PyExc_RuntimeError");
     g_cpy.lib = h;
     g_cpy.embedded = embedded;
     g_cpy.ready = 1;
@@ -394,9 +441,17 @@ static int tpy_bind_symbols(void* h, int embedded) {
 
 int64_t tpy_init(int64_t init_interpreter) {
     if (!g_cpy.ready) {
+        void* h = NULL;
         int embedded = 0;
-        void* h = tpy_find_python_handle(&embedded);
-        if (!h) return 0;
+        if (!tpy_find_python_handle(&h, &embedded)) {
+#if !defined(_WIN32)
+            const char* err = dlerror();
+            fprintf(stderr, "[taut-python] failed to locate CPython runtime handle (dlerror=%s)\n", err ? err : "none");
+#else
+            fprintf(stderr, "[taut-python] failed to locate CPython runtime handle\n");
+#endif
+            return 0;
+        }
         if (!tpy_bind_symbols(h, embedded)) return 0;
     }
     if (init_interpreter && !g_cpy.Py_IsInitialized()) {
@@ -408,15 +463,28 @@ int64_t tpy_init(int64_t init_interpreter) {
 int64_t tpy_is_initialized(void) {
     if (!g_cpy.ready) {
         /* Try non-initializing attach so embedded extensions detect live interpreter. */
-        int embedded = 0;
-#if !defined(_WIN32)
+#if defined(_WIN32)
+        HMODULE self_mod = GetModuleHandleA(NULL);
+        if (self_mod && GetProcAddress(self_mod, "Py_IsInitialized") != NULL) {
+            if (tpy_bind_symbols((void*)self_mod, 1)) {
+                return g_cpy.Py_IsInitialized() ? 1 : 0;
+            }
+        }
+#else
+        void* self_h = dlopen(NULL, RTLD_LAZY);
+        if (self_h != NULL && dlsym(self_h, "Py_IsInitialized") != NULL) {
+            if (tpy_bind_symbols(self_h, 1)) {
+                return g_cpy.Py_IsInitialized() ? 1 : 0;
+            }
+        }
+#  ifdef RTLD_DEFAULT
         if (dlsym(RTLD_DEFAULT, "Py_IsInitialized") != NULL) {
             if (tpy_bind_symbols(RTLD_DEFAULT, 1)) {
                 return g_cpy.Py_IsInitialized() ? 1 : 0;
             }
         }
+#  endif
 #endif
-        (void)embedded;
         return 0;
     }
     return g_cpy.Py_IsInitialized() ? 1 : 0;
@@ -603,7 +671,13 @@ void* tpy_import_module(const uint8_t* name) {
 
 int64_t tpy_exec(const uint8_t* code) {
     if (!tpy_init(1) || !code) return -1;
-    return (int64_t)g_cpy.PyRun_SimpleString((const char*)code);
+    if (g_cpy.PyRun_SimpleStringFlags) {
+        return (int64_t)g_cpy.PyRun_SimpleStringFlags((const char*)code, NULL);
+    }
+    if (g_cpy.PyRun_SimpleString) {
+        return (int64_t)g_cpy.PyRun_SimpleString((const char*)code);
+    }
+    return -1;
 }
 
 void* tpy_eval(const uint8_t* expr) {
@@ -613,7 +687,13 @@ void* tpy_eval(const uint8_t* expr) {
     TautPyObject* globals = g_cpy.PyModule_GetDict(main_mod);
     if (!globals) return NULL;
     /* Py_eval_input == 258 across all CPython 3.x */
-    return g_cpy.PyRun_String((const char*)expr, 258, globals, globals);
+    if (g_cpy.PyRun_StringFlags) {
+        return g_cpy.PyRun_StringFlags((const char*)expr, 258, globals, globals, NULL);
+    }
+    if (g_cpy.PyRun_String) {
+        return g_cpy.PyRun_String((const char*)expr, 258, globals, globals);
+    }
+    return NULL;
 }
 
 void* tpy_getattr(void* obj, const uint8_t* name) {
