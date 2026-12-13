@@ -138,7 +138,7 @@ impl CheckerCtx {
                                                                 self.diagnostics.push(Diagnostic {
                                                                     code: "E0505".into(),
                                                                     message: format!(
-                                                                        "type `{}` does not satisfy interface bound `{}` for type parameter `{}` of `{}.{}`",
+                                                                        "type `{}` does not satisfy trait bound `{}` for type parameter `{}` of `{}.{}`",
                                                                         ta.display_name(),
                                                                         b,
                                                                         tp,
@@ -704,7 +704,7 @@ impl CheckerCtx {
                                                 self.diagnostics.push(Diagnostic {
                                                     code: "E0505".into(),
                                                     message: format!(
-                                                        "type `{}` does not satisfy interface bound `{}` for type parameter `{}` of `{}`",
+                                                        "type `{}` does not satisfy trait bound `{}` for type parameter `{}` of `{}`",
                                                         ta.display_name(),
                                                         b,
                                                         tp,
@@ -827,7 +827,7 @@ impl CheckerCtx {
                                                         self.diagnostics.push(Diagnostic {
                                                             code: "E0505".into(),
                                                             message: format!(
-                                                                "type `{}` does not satisfy interface bound `{}` for type parameter `{}` of `{}.{}`",
+                                                                "type `{}` does not satisfy trait bound `{}` for type parameter `{}` of `{}.{}`",
                                                                 ta.display_name(),
                                                                 b,
                                                                 tp,
@@ -909,7 +909,7 @@ impl CheckerCtx {
                                                     self.diagnostics.push(Diagnostic {
                                                         code: "E0505".into(),
                                                         message: format!(
-                                                            "type `{}` does not satisfy interface bound `{}` for type parameter `{}` of `{}.{}`",
+                                                            "type `{}` does not satisfy trait bound `{}` for type parameter `{}` of `{}.{}`",
                                                             ta.display_name(),
                                                             b,
                                                             tp,

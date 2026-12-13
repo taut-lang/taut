@@ -314,7 +314,7 @@ impl<'a> Parser<'a> {
                 | TokenKind::Record
                 | TokenKind::Enum
                 | TokenKind::Union
-                | TokenKind::Interface
+                | TokenKind::Trait
                 | TokenKind::Impl
                 | TokenKind::Type
                 | TokenKind::Const
@@ -429,7 +429,7 @@ impl<'a> Parser<'a> {
             TokenKind::Type => "type".into(),
             TokenKind::Record => "record".into(),
             TokenKind::Enum => "enum".into(),
-            TokenKind::Interface => "interface".into(),
+            TokenKind::Trait => "trait".into(),
             TokenKind::Impl => "impl".into(),
             TokenKind::For => "for".into(),
             TokenKind::In => "in".into(),

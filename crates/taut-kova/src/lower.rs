@@ -594,25 +594,17 @@ pub fn emit_kir_from_mir(
         if first_bb_is_targeted {
             exit_free_lists.clear();
         }
-        let escaped_vals = if uses_taut_rt {
+        let (escaped_vals, call_passed_vals) = if uses_taut_rt {
             compute_escaped_vals(
-                f,
-                &val_ty_names,
-                &local_ty_names,
-                &flat_pod_enabled,
-                &escaping_locals,
-                &inout_param_map,
+                f, &sigs, &val_ty_names, &local_ty_names,
+                &flat_pod_enabled, &escaping_locals, &inout_param_map,
             )
         } else {
-            BTreeSet::new()
+            (BTreeSet::new(), BTreeSet::new())
         };
+        let borrowed_esc: BTreeSet<MirVal> = escaped_vals.union(&call_passed_vals).copied().collect();
         let (borrowed_flat_loads, borrowed_flat_field_targets) = compute_borrowed_flat_loads(
-            f,
-            &val_ty_names,
-            &flat_pod_enabled,
-            &escaped_vals,
-            opts.meta.as_ref(),
-            uses_taut_rt,
+            f, &val_ty_names, &flat_pod_enabled, &borrowed_esc, opts.meta.as_ref(), uses_taut_rt,
         );
         let flat_pod_boxed_loads: BTreeSet<MirVal> = if uses_taut_rt {
             f.blocks
@@ -1048,6 +1040,17 @@ pub fn emit_kir_from_mir(
                         agg_slots.insert(dst, sname);
                     }
                 } else {
+                    let emit_hdr_slot = |out: &mut String, pfx: &str, id: u32, words: usize, noesc: bool| {
+                        let attr = if noesc { ".noescape" } else { "" };
+                        let raw = format!("%{}raw_{}", pfx, id);
+                        let sname = format!("%m{}", id);
+                        let _ = writeln!(out, "    {} = stack_slot{}.ptr<as0> {}, align 8", raw, attr, (words + 1) * 8);
+                        let _ = writeln!(out, "    %{}1_{} = const.i64 5", pfx, id);
+                        let _ = writeln!(out, "    store {}, %{}1_{}, align 8", raw, pfx, id);
+                        let _ = writeln!(out, "    %{}8_{} = const.i64 8", pfx, id);
+                        let _ = writeln!(out, "    {} = ptr_add.ptr<as0> {}, %{}8_{}", sname, raw, pfx, id);
+                        sname
+                    };
                     match inst {
                         MirInst::AllocRecord { dst, record, fields, .. }
                             if !escaped_vals.contains(dst)
@@ -1055,22 +1058,7 @@ pub fn emit_kir_from_mir(
                                 && !inline_pod_plan.inline_alloc_fields.contains_key(dst) =>
                         {
                             let words = layouts.record_word_count(record, fields);
-                            let raw = format!("%aggraw_{}", dst.0);
-                            let sname = reg_name(*dst);
-                            let _ = writeln!(
-                                body_out,
-                                "    {} = stack_slot.noescape.ptr<as0> {}, align 8",
-                                raw,
-                                (words + 1) * 8
-                            );
-                            let _ = writeln!(body_out, "    %agg1_{} = const.i64 5", dst.0);
-                            let _ = writeln!(body_out, "    store {}, %agg1_{}, align 8", raw, dst.0);
-                            let _ = writeln!(body_out, "    %agg8_{} = const.i64 8", dst.0);
-                            let _ = writeln!(
-                                body_out,
-                                "    {} = ptr_add.ptr<as0> {}, %agg8_{}",
-                                sname, raw, dst.0
-                            );
+                            let sname = emit_hdr_slot(&mut body_out, "agg", dst.0, words, !call_passed_vals.contains(dst));
                             agg_slots.insert(*dst, sname);
                         }
                         MirInst::AllocEnum { dst, fields, .. }
@@ -1078,43 +1066,11 @@ pub fn emit_kir_from_mir(
                                 && !dead_return_enum_allocs.contains(dst)
                                 && !fields.is_empty() =>
                         {
-                            let words = fields.len() + 1;
-                            let raw = format!("%aggraw_{}", dst.0);
-                            let sname = reg_name(*dst);
-                            let _ = writeln!(
-                                body_out,
-                                "    {} = stack_slot.noescape.ptr<as0> {}, align 8",
-                                raw,
-                                (words + 1) * 8
-                            );
-                            let _ = writeln!(body_out, "    %agg1_{} = const.i64 5", dst.0);
-                            let _ = writeln!(body_out, "    store {}, %agg1_{}, align 8", raw, dst.0);
-                            let _ = writeln!(body_out, "    %agg8_{} = const.i64 8", dst.0);
-                            let _ = writeln!(
-                                body_out,
-                                "    {} = ptr_add.ptr<as0> {}, %agg8_{}",
-                                sname, raw, dst.0
-                            );
+                            let sname = emit_hdr_slot(&mut body_out, "agg", dst.0, fields.len() + 1, !call_passed_vals.contains(dst));
                             agg_slots.insert(*dst, sname);
                         }
                         MirInst::AllocTuple { dst, elems } if !escaped_vals.contains(dst) => {
-                            let words = elems.len().max(1);
-                            let raw = format!("%aggraw_{}", dst.0);
-                            let sname = reg_name(*dst);
-                            let _ = writeln!(
-                                body_out,
-                                "    {} = stack_slot.noescape.ptr<as0> {}, align 8",
-                                raw,
-                                (words + 1) * 8
-                            );
-                            let _ = writeln!(body_out, "    %agg1_{} = const.i64 5", dst.0);
-                            let _ = writeln!(body_out, "    store {}, %agg1_{}, align 8", raw, dst.0);
-                            let _ = writeln!(body_out, "    %agg8_{} = const.i64 8", dst.0);
-                            let _ = writeln!(
-                                body_out,
-                                "    {} = ptr_add.ptr<as0> {}, %agg8_{}",
-                                sname, raw, dst.0
-                            );
+                            let sname = emit_hdr_slot(&mut body_out, "agg", dst.0, elems.len().max(1), !call_passed_vals.contains(dst));
                             agg_slots.insert(*dst, sname);
                         }
                         MirInst::LoadIndex { dst, target, .. }
@@ -1126,22 +1082,7 @@ pub fn emit_kir_from_mir(
                                 &flat_pod_enabled,
                                 opts.meta.as_ref(),
                             ) {
-                                let raw = format!("%flraw_{}", dst.0);
-                                let sname = reg_name(*dst);
-                                let _ = writeln!(
-                                    body_out,
-                                    "    {} = stack_slot.noescape.ptr<as0> {}, align 8",
-                                    raw,
-                                    (nw + 1) * 8
-                                );
-                                let _ = writeln!(body_out, "    %fl1_{} = const.i64 5", dst.0);
-                                let _ = writeln!(body_out, "    store {}, %fl1_{}, align 8", raw, dst.0);
-                                let _ = writeln!(body_out, "    %fl8_{} = const.i64 8", dst.0);
-                                let _ = writeln!(
-                                    body_out,
-                                    "    {} = ptr_add.ptr<as0> {}, %fl8_{}",
-                                    sname, raw, dst.0
-                                );
+                                let sname = emit_hdr_slot(&mut body_out, "fl", dst.0, nw, !call_passed_vals.contains(dst));
                                 flat_load_slots.insert(*dst, (sname, nw));
                             }
                         }
@@ -1231,7 +1172,7 @@ pub fn emit_kir_from_mir(
         } else {
             None
         };
-        if uses_taut_rt && f.is_no_cow {
+        if uses_taut_rt && !opts.no_runtime && f.is_no_cow {
             let sym = if let Some(existing) = str_blob_cache.get(&f.name) {
                 existing.clone()
             } else {
@@ -1389,7 +1330,7 @@ pub fn emit_kir_from_mir(
                     step_idx + 1 == chain.steps.len() && chain.override_jump.is_none();
 
                 // Detect tail-call opportunity (never tailcall across inout params, exit frees, `@mem.no_cow`/`@mem.arena` epilogues, or stack-arg calls!)
-                let tailcall_idx: Option<usize> = if is_final_step && !(uses_taut_rt && (f.is_no_cow || f.is_arena)) {
+                let tailcall_idx: Option<usize> = if is_final_step && !(uses_taut_rt && ((!opts.no_runtime && f.is_no_cow) || f.is_arena)) {
                     bb.insts
                         .iter()
                         .rposition(|inst| !matches!(inst, MirInst::RcMove { .. }))
@@ -2153,7 +2094,7 @@ pub fn emit_kir_from_mir(
                     sig.ret,
                     &push_loops,
                     &promoted_push_cur,
-                    f.is_no_cow,
+                    f.is_no_cow && !opts.no_runtime,
                     arena_mark_slot.as_deref(),
                 );
             }

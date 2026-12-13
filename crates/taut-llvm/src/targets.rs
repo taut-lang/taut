@@ -154,6 +154,10 @@ const BUILTIN_TARGETS: &[(&str, &'static str, &str)] = &[
     ("wasm32-freestanding", "wasm", include_str!("../../../targets/wasm32-freestanding.json")),
     ("wasm64-wasi", "wasm", include_str!("../../../targets/wasm64-wasi.json")),
     ("wasm64-freestanding", "wasm", include_str!("../../../targets/wasm64-freestanding.json")),
+    // Freestanding 64-bit Bare-Metal / Micro-OS Kernels (`keel`)
+    ("riscv64-freestanding", "baremetal", include_str!("../../../targets/riscv64-freestanding.json")),
+    ("aarch64-freestanding", "baremetal", include_str!("../../../targets/aarch64-freestanding.json")),
+    ("x86_64-freestanding", "baremetal", include_str!("../../../targets/x86_64-freestanding.json")),
     // Embedded / Bare-Metal (inspired by llgo/targets)
     ("cortex-m", "embedded-base", include_str!("../../../targets/cortex-m.json")),
     ("cortex-m0", "embedded", include_str!("../../../targets/cortex-m0.json")),
@@ -261,6 +265,9 @@ pub fn resolve_target(spec: &str) -> Result<ResolvedTarget, String> {
         "android-aarch64" => "android-arm64",
         "windows-i686" | "win32" | "x86-windows" => "windows-x86",
         "windows-aarch64" => "windows-arm64",
+        "arm64-freestanding" | "aarch64-unknown-none-elf" => "aarch64-freestanding",
+        "amd64-freestanding" | "x86_64-unknown-none-elf" => "x86_64-freestanding",
+        "riscv64-unknown-none-elf" => "riscv64-freestanding",
         other => other,
     };
     let extra_dir = Path::new(norm).parent().filter(|p| !p.as_os_str().is_empty());
@@ -271,7 +278,9 @@ pub fn resolve_target(spec: &str) -> Result<ResolvedTarget, String> {
             .ok_or_else(|| format!("target `{}` missing `llvm-target`", norm))?;
         let os = raw.os.unwrap_or_else(|| infer_os(&llvm_target));
         let arch = raw.arch.unwrap_or_else(|| infer_arch(&llvm_target));
-        let freestanding = raw.freestanding.unwrap_or(os == "none" || os == "baremetal");
+        let freestanding = raw
+            .freestanding
+            .unwrap_or(os == "none" || os == "baremetal" || os == "freestanding");
         let pointer_bits = raw.pointer_bits.unwrap_or_else(|| infer_ptr_bits(&arch));
         return Ok(ResolvedTarget {
             name: norm.to_string(),
@@ -297,7 +306,7 @@ pub fn resolve_target(spec: &str) -> Result<ResolvedTarget, String> {
     if spec.contains('-') {
         let os = infer_os(spec);
         let arch = infer_arch(spec);
-        let freestanding = os == "none" || os == "baremetal";
+        let freestanding = os == "none" || os == "baremetal" || os == "freestanding";
         return Ok(ResolvedTarget {
             name: spec.to_string(),
             llvm_target: spec.to_string(),
@@ -331,6 +340,7 @@ fn infer_os(triple: &str) -> String {
     else if triple.contains("linux") { "linux".into() }
     else if triple.contains("windows") { "windows".into() }
     else if triple.contains("wasi") { "wasi".into() }
+    else if triple.contains("freestanding") { "freestanding".into() }
     else if triple.contains("none") || triple.contains("eabi") || triple.contains("unknown-unknown") { "baremetal".into() }
     else { "unknown".into() }
 }
@@ -489,5 +499,19 @@ mod tests {
         assert_eq!(esp_c6.llvm_target, "riscv32-unknown-none-elf");
         assert!(esp_c6.freestanding);
         assert_eq!(resolve_target("esp32").expect("resolve esp32").name, "esp32c3");
+
+        for &(tname, triple, arch) in &[
+            ("riscv64-freestanding", "riscv64-unknown-none-elf", "riscv64"),
+            ("aarch64-freestanding", "aarch64-unknown-none-elf", "aarch64"),
+            ("x86_64-freestanding", "x86_64-unknown-none-elf", "x86_64"),
+        ] {
+            let t = resolve_target(tname).unwrap_or_else(|e| panic!("resolve {}: {}", tname, e));
+            assert_eq!(t.llvm_target, triple);
+            assert_eq!(t.os, "freestanding");
+            assert_eq!(t.arch, arch);
+            assert_eq!(t.pointer_bits, 64);
+            assert!(t.freestanding);
+            assert_eq!(t.binary_format, "elf");
+        }
     }
 }

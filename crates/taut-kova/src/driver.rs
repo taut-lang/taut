@@ -294,6 +294,15 @@ pub fn map_target_to_kova(target_spec: Option<&str>, out_path: &Path) -> Result<
                 supports_direct_exe: true,
             })
         }
+        "aarch64-freestanding" | "arm64-freestanding" | "aarch64-unknown-none-elf" => {
+            Ok(KovaTarget {
+                kova_name: "aarch64-linux",
+                display_name: "aarch64-freestanding (ELF64)",
+                obj_ext: "o",
+                is_wasm: false,
+                supports_direct_exe: false,
+            })
+        }
         "x86_64" | "x86_64-linux" | "linux-x86_64" | "linux-x64" | "x86_64-unknown-linux-gnu" => {
             Ok(KovaTarget {
                 kova_name: "x86_64-linux",
@@ -301,6 +310,15 @@ pub fn map_target_to_kova(target_spec: Option<&str>, out_path: &Path) -> Result<
                 obj_ext: "o",
                 is_wasm: false,
                 supports_direct_exe: true,
+            })
+        }
+        "x86_64-freestanding" | "amd64-freestanding" | "x86_64-unknown-none-elf" => {
+            Ok(KovaTarget {
+                kova_name: "x86_64-linux",
+                display_name: "x86_64-freestanding (ELF64)",
+                obj_ext: "o",
+                is_wasm: false,
+                supports_direct_exe: false,
             })
         }
         "x86_64-windows" | "win64" | "windows-x86_64" | "windows-x64"
@@ -335,6 +353,13 @@ pub fn map_target_to_kova(target_spec: Option<&str>, out_path: &Path) -> Result<
             is_wasm: false,
             supports_direct_exe: false,
         }),
+        "riscv64-freestanding" | "riscv64-unknown-none-elf" => Ok(KovaTarget {
+            kova_name: "riscv64",
+            display_name: "riscv64-freestanding (ELF64)",
+            obj_ext: "o",
+            is_wasm: false,
+            supports_direct_exe: false,
+        }),
         "xtensa" | "xtensa-esp32" | "esp32s3" => Ok(KovaTarget {
             kova_name: "xtensa",
             display_name: "xtensa-esp32s3 (ELF32)",
@@ -350,7 +375,7 @@ pub fn map_target_to_kova(target_spec: Option<&str>, out_path: &Path) -> Result<
             supports_direct_exe: false,
         }),
         other => Err(format!(
-            "unsupported `--backend kova` target `{}` (supported: aarch64, aarch64-linux, x86_64-linux, x86_64-windows, riscv32, riscv64, xtensa, wasm32)",
+            "unsupported `--backend kova` target `{}` (supported: aarch64, aarch64-linux, aarch64-freestanding, x86_64-linux, x86_64-freestanding, x86_64-windows, aarch64-windows, riscv32, riscv64, riscv64-freestanding, xtensa, wasm32)",
             other
         )),
     }
@@ -600,6 +625,21 @@ pub fn compile_owned_mir_with_kova(
         && !meta.ffi_exports.is_empty()
     {
         Some(meta.ffi_exports.keys().cloned().collect())
+    } else if opts.output_kind == KovaOutputKind::Object && opts.no_runtime {
+        let mut roots: Vec<String> = Vec::new();
+        let std_fns = opts.pkg_map.as_ref().map(|pm| &pm.std_fns);
+        for f in &mir.functions {
+            let is_std = std_fns.is_some_and(|s| s.contains(&f.name));
+            let is_exported = f.is_used
+                || opts
+                    .meta
+                    .as_ref()
+                    .is_some_and(|m| m.ffi_exports.contains_key(&f.name));
+            if !is_std || is_exported || f.name == "main" {
+                roots.push(f.name.clone());
+            }
+        }
+        if roots.is_empty() { None } else { Some(roots) }
     } else if wants_exec && has_main {
         Some(vec!["main".to_string()])
     } else {
@@ -644,6 +684,7 @@ pub fn compile_owned_mir_with_kova(
         max_tailcall_args: super::types::max_tailcall_args_for_kova_target(target.kova_name),
         debug: opts.debug_info,
         target_is_x86_64: target.kova_name.starts_with("x86_64"),
+        no_runtime: opts.no_runtime,
     };
 
     let t_kir = Instant::now();
@@ -1412,6 +1453,7 @@ pub fn run_mir_with_kova_with_meta(
             max_tailcall_args: host_max_tc,
             debug: false,
             target_is_x86_64: cfg!(target_arch = "x86_64"),
+            no_runtime: false,
         },
     )?;
     let kir_emit_ms = t_kir.elapsed().as_secs_f64() * 1000.0;

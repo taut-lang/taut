@@ -1,85 +1,85 @@
 // Taut Standard Library — Layer 0: std/core/ops.taut
 // Foundational interfaces (`Display`, `Hash`, `Writer`) and O(1) OOP container methods (`List[T]`, `Option[T]`, `Result[T, E]`).
 
-pub interface Display {
+pub trait Display {
     pure fn display(self) Text
 }
 
-pub interface Eq {
+pub trait Eq {
     pure fn eq(self, other Self) Bool
 }
 
-pub interface Hash {
+pub trait Hash {
     pure fn hash(self) NonNegative
 }
 
-/// Additive zero identity interface (ADR-0004 generic refinements).
-pub interface Zero {
+/// Additive zero identity trait (ADR-0004 generic refinements).
+pub trait Zero {
     pure fn zero() Self
 }
 
-/// Default zero/empty value construction interface (powering `@derive(Default)`).
-pub interface Default {
+/// Default zero/empty value construction trait (powering `@derive(Default)`).
+pub trait Default {
     pure fn default() Self
 }
 
 /// Arithmetic & indexing operator overloading interfaces.
-pub interface Add {
+pub trait Add {
     pure fn add(self, other Self) Self
 }
 
-pub interface Sub {
+pub trait Sub {
     pure fn sub(self, other Self) Self
 }
 
-pub interface Mul {
+pub trait Mul {
     pure fn mul(self, other Self) Self
 }
 
-pub interface Div {
+pub trait Div {
     pure fn div(self, other Self) Self
 }
 
-pub interface MatMul {
+pub trait MatMul {
     pure fn matmul(self, other Self) Self
 }
 
-pub interface Neg {
+pub trait Neg {
     pure fn neg(self) Self
 }
 
-pub interface Index {
+pub trait Index {
     type Key
     type Output
     pure fn index(self, key Self.Key) Self.Output
 }
 
-pub interface IndexMut: Index {
+pub trait IndexMut: Index {
     fn index_set(inout self, key Self.Key, val Self.Output)
 }
 
-/// Value-to-value infallible conversion interface (also powers automatic `?` error conversion).
-pub interface From[T] {
+/// Value-to-value infallible conversion trait (also powers automatic `?` error conversion).
+pub trait From[T] {
     pure fn from(val T) Self
 }
 
-/// Reciprocal conversion interface (`val.into()` resolves via `impl Into` or `impl From`).
-pub interface Into[T] {
+/// Reciprocal conversion trait (`val.into()` resolves via `impl Into` or `impl From`).
+pub trait Into[T] {
     pure fn into(self) T
 }
 
 /// Deterministic RAII destructor hook invoked automatically by Perceus RC when reference count drops to zero.
-pub interface Drop {
+pub trait Drop {
     fn drop(inout self)
 }
 
-/// Partial ordering interface: returns `Some(-1 / 0 / 1)` when comparable, `None` for NaN/incomparable values.
-pub interface PartialOrd {
+/// Partial ordering trait: returns `Some(-1 / 0 / 1)` when comparable, `None` for NaN/incomparable values.
+pub trait PartialOrd {
     pure fn partial_cmp(self, other Self) Option[Int]
 }
 
-/// Generic state-machine interface using associated `Event` and `Rejection` types (ADR-0004).
-pub interface StateMachine {
+/// Generic state-machine trait using associated `Event` and `Rejection` types (ADR-0004).
+pub trait StateMachine {
     type Event
     type Rejection
     pure fn step(self, event Self.Event) Result[Self, Self.Rejection]
@@ -167,8 +167,8 @@ impl PartialOrd for {ty} {{
         /// Generic non-negative refinement alias parameterized by `Zero + PartialOrd` (ADR-0004).
         pub type NonNegativeOf[T Zero + PartialOrd] = T where self >= 0
 
-        /// Total ordering interface: returns `< 0` if `self < other`, `0` if equal, `> 0` if `self > other`.
-        pub interface Ord: Eq {
+        /// Total ordering trait: returns `< 0` if `self < other`, `0` if equal, `> 0` if `self > other`.
+        pub trait Ord: Eq {
             pure fn cmp(self, other Self) Int
         }
 
@@ -354,7 +354,7 @@ impl PartialOrd for {ty} {{
             }
         }
 
-        pub interface Writer {
+        pub trait Writer {
             fn write_str(inout self, s Text) Int
                 ensures result >= 0
             fn write_byte(inout self, b ByteVal) Int
@@ -366,13 +366,13 @@ impl PartialOrd for {ty} {{
             }
         }
 
-        /// Orthogonal binary stream reader interface (`File`, `TcpStream`, `UnixStream`).
-        pub interface ByteReader {
+        /// Orthogonal binary stream reader trait (`File`, `TcpStream`, `UnixStream`).
+        pub trait ByteReader {
             fn read_bytes(self, max_bytes Int) Bytes
         }
 
-        /// Orthogonal binary stream writer interface (`File`, `TcpStream`, `UnixStream`).
-        pub interface ByteWriter {
+        /// Orthogonal binary stream writer trait (`File`, `TcpStream`, `UnixStream`).
+        pub trait ByteWriter {
             fn write_bytes(self, data Bytes) Int
         }
 

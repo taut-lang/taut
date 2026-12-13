@@ -324,7 +324,7 @@ pub(super) fn attribute_hover(name: &str) -> Option<String> {
         "ffi.export" => "```taut\n@ffi.export\n```\n\nExport function with C ABI symbol name for `--lib static|shared` and `--emit-header`.",
         "ffi.link" => "```taut\n@ffi.link(\"libname\")\n```\n\nLink an external C/native library for `extern \"C\"` declarations.",
         "cfg" => "```taut\n@cfg(os = \"macos\")\n```\n\nCompile-time conditional compilation predicate (`os`, `arch`, `family`, `target_pointer_width`, `not(...)`).",
-        "derive" => "```taut\n@derive(Eq, Hash, ToJson, FromJson, JsonSchema)\n```\n\nCompile-time interface derivation with automatic refinement-preserving validation.",
+        "derive" => "```taut\n@derive(Eq, Hash, ToJson, FromJson, JsonSchema)\n```\n\nCompile-time trait derivation with automatic refinement-preserving validation.",
         "evolve.schema" => "```taut\n@evolve.schema(\"namespace.Entity\")\n```\n\nMarks a record for versioned schema evolution and SMT compatibility verification (`taut evolve check`).",
         "evolve.field" => "```taut\n@evolve.field(N)\n```\n\nOptional explicit stable wire/storage field ID for `@evolve.schema` records.",
         "evolve.migration" => "```taut\n@evolve.migration(entity = \"T\", from = \"v1\", to = \"v2\", down = fn_name)\n```\n\nRegisters pure-function schema evolution verified by `taut evolve check`.",
@@ -436,7 +436,7 @@ pub(super) fn item_completion_info(item: &Item) -> Option<(String, u32, String)>
             format!("@ffi.repr({}) record {}", b.backing_ty.display_name(), b.name),
         )),
         Item::Enum(e) => Some((e.name.clone(), 13, format!("enum {}", e.name))),
-        Item::Interface(i) => Some((i.name.clone(), 8, format!("interface {}", i.name))),
+        Item::Interface(i) => Some((i.name.clone(), 8, format!("trait {}", i.name))),
         Item::TypeAlias(t) => Some((t.name.clone(), 22, format!("type {}", t.name))),
         Item::Const(c) => Some((c.name.clone(), 21, format!("const {}", c.name))),
         Item::Macro(m) => Some((format!("{}!", m.name), 15, format!("macro {}", m.name))),
@@ -875,7 +875,7 @@ fn format_interface_hover(i: &InterfaceDecl) -> String {
     if i.is_pub {
         out.push_str("pub ");
     }
-    out.push_str(&format!("interface {} {{\n", i.name));
+    out.push_str(&format!("trait {} {{\n", i.name));
     for m in &i.methods {
         out.push_str(&format!("    {}\n", format_iface_method_sig(m)));
     }
@@ -1002,14 +1002,14 @@ pub(super) fn builtin_hover(word: &str) -> Option<String> {
         "Channel" => "`Channel[T]`: Bounded lock-safe MPMC OS-thread channel.",
         "Mutex" => "`Mutex[T]`: OS mutex protecting value `T` across threads.",
         "Weak" => "`Weak[T]`: Non-owning Perceus weak reference for breaking reference cycles (`weak_new`, `w.upgrade() -> Option[T]`, `w.is_alive() -> Bool`).",
-        "Drop" => "`interface Drop { fn drop(inout self) }`: Deterministic RAII destructor invoked automatically by Perceus RC when reference count drops to zero.",
-        "Add" => "`interface Add { pure fn add(self, other Self) Self }`: Operator overloading interface for `+`.",
-        "Sub" => "`interface Sub { pure fn sub(self, other Self) Self }`: Operator overloading interface for `-`.",
-        "Mul" => "`interface Mul { pure fn mul(self, other Self) Self }`: Operator overloading interface for `*`.",
-        "Div" => "`interface Div { pure fn div(self, other Self) Self }`: Operator overloading interface for `/`.",
-        "MatMul" => "`interface MatMul { pure fn matmul(self, other Self) Self }`: Operator overloading interface for matrix multiplication `@`.",
-        "Neg" => "`interface Neg { pure fn neg(self) Self }`: Operator overloading interface for unary `-`.",
-        "Index" => "`interface Index { type Key; type Output; pure fn index(self, key Self.Key) Self.Output }`: Operator overloading interface for `x[k]`.",
+        "Drop" => "`trait Drop { fn drop(inout self) }`: Deterministic RAII destructor invoked automatically by Perceus RC when reference count drops to zero.",
+        "Add" => "`trait Add { pure fn add(self, other Self) Self }`: Operator overloading trait for `+`.",
+        "Sub" => "`trait Sub { pure fn sub(self, other Self) Self }`: Operator overloading trait for `-`.",
+        "Mul" => "`trait Mul { pure fn mul(self, other Self) Self }`: Operator overloading trait for `*`.",
+        "Div" => "`trait Div { pure fn div(self, other Self) Self }`: Operator overloading trait for `/`.",
+        "MatMul" => "`trait MatMul { pure fn matmul(self, other Self) Self }`: Operator overloading trait for matrix multiplication `@`.",
+        "Neg" => "`trait Neg { pure fn neg(self) Self }`: Operator overloading trait for unary `-`.",
+        "Index" => "`trait Index { type Key; type Output; pure fn index(self, key Self.Key) Self.Output }`: Operator overloading trait for `x[k]`.",
         "panic" => "`panic(msg Text)`: Aborts execution cleanly with a zero-allocation Taut stack backtrace (exit code 101 in AOT, clean RC unwind in JIT).",
         "weak_new" => "`weak_new(val T) Weak[T]`: Creates a non-owning weak reference to an RC-managed value `val`.",
         "weak_upgrade" => "`weak_upgrade(w Weak[T]) Option[T]`: Upgrades a weak reference to `Some(val)` if still alive, or `None` if already dropped.",
@@ -1035,7 +1035,7 @@ pub(super) fn builtin_hover(word: &str) -> Option<String> {
         "quote" => "`quote expr { ... }` / `quote items { ... }`: Hygienic AST fragment quoting for declarative macros and `comptime` item generators (ADR-0004).",
         "unquote" => "`unquote(x)`: Splices a macro argument or compile-time value AST into a hygienic `quote` fragment while preserving caller lexical bindings.",
         "unquote_ident" => "`unquote_ident(expr)`: Splices a validated identifier name (`Text` or macro ident) into expression position or declaration name positions (`fn`/`const`/`record`/`enum`/`type`) inside `quote items { ... }`.",
-        "implements" => "`implements[T, I]() Bool`: Compile-time predicate testing whether type `T` implements interface `I`.",
+        "implements" => "`implements[T, I]() Bool`: Compile-time predicate testing whether type `T` implements trait `I`.",
         "has_attr" => "`has_attr(info, \"name\") Bool`: Compile-time reflection helper checking whether a `TypeInfo` or `FieldInfo` carries attribute `@name` (ADR-0005).",
         "derive_impl" => "`@derive_impl(Trait)`: Registers a `comptime fn(info TypeInfo) Text` generator invoked by `@derive(Trait)` (ADR-0005).",
         "verify.strict_match" | "strict_match" => "`@verify.strict_match`: Enforces explicit pattern coverage without top-level wildcard `_` fallback (`E0302`, ADR-0004).",

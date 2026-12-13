@@ -366,7 +366,7 @@ impl CheckerCtx {
                     self.diagnostics.push(Diagnostic {
                         code: "E0505".into(),
                         message: format!(
-                            "argument `{}` of `{}`: type `{}` does not implement interface `{}`",
+                            "argument `{}` of `{}`: type `{}` does not implement trait `{}`",
                             p.name,
                             label,
                             actual_ty.display_name(),
@@ -629,7 +629,7 @@ impl CheckerCtx {
                             self.diagnostics.push(Diagnostic {
                                 code: "E0505".into(),
                                 message: format!(
-                                    "type `{}` does not implement interface `{}` required by `{}`",
+                                    "type `{}` does not implement trait `{}` required by `{}`",
                                     concrete_ty.display_name(),
                                     b,
                                     fname
@@ -718,7 +718,7 @@ impl CheckerCtx {
                     self.diagnostics.push(Diagnostic {
                         code: "E0505".into(),
                         message: format!(
-                            "argument `{}` of `{}`: type `{}` does not implement interface `{}`",
+                            "argument `{}` of `{}`: type `{}` does not implement trait `{}`",
                             p.name,
                             fname,
                             actual_ty.display_name(),
@@ -1081,7 +1081,7 @@ impl CheckerCtx {
                                     self.diagnostics.push(Diagnostic {
                                         code: "E0505".into(),
                                         message: format!(
-                                            "type `{}` does not satisfy interface bound `{}` for type parameter `{}` of `{}`",
+                                            "type `{}` does not satisfy trait bound `{}` for type parameter `{}` of `{}`",
                                             ta.display_name(),
                                             b,
                                             tp,

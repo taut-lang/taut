@@ -525,9 +525,9 @@ pub(crate) fn cmd_doc(args: &[String]) -> ExitCode {
                 }
                 d_html.push_str("</ul>");
                 entries.push(DocEntry {
-                    kind: "interface",
+                    kind: "trait",
                     name: iface.name.clone(),
-                    signature: format!("pub interface {}", iface.name),
+                    signature: format!("pub trait {}", iface.name),
                     doc_comment: extract_leading_doc_comment(s, iface.span),
                     attrs: Vec::new(),
                     contracts: Vec::new(),
@@ -697,7 +697,7 @@ pub(crate) fn cmd_doc(args: &[String]) -> ExitCode {
              .item{{background:var(--card);border:1px solid var(--border);border-radius:12px;padding:1.1rem 1.3rem;margin:1rem 0}}\n\
              .item-head{{display:flex;align-items:center;gap:.5rem;flex-wrap:wrap;margin-bottom:.4rem}}\n\
              .badge{{background:#0284c7;color:#fff;font-size:.75rem;padding:2px 9px;border-radius:999px;font-weight:600}}\n\
-             .kind-record{{background:#7c3aed}}.kind-enum{{background:#0d9488}}.kind-type{{background:#d97706}}.kind-interface{{background:#db2777}}\n\
+             .kind-record{{background:#7c3aed}}.kind-enum{{background:#0d9488}}.kind-type{{background:#d97706}}.kind-trait{{background:#db2777}}\n\
              .attr-pill,.contract-pill{{font-size:.75rem;background:#0f172a;border:1px solid #475569;padding:2px 7px;border-radius:6px;color:#7dd3fc}}\n\
              .doc{{color:#cbd5e1;line-height:1.55}}.contracts{{background:#0f172a;border-left:3px solid #22c55e;padding:.6rem .9rem;border-radius:6px;margin:.6rem 0}}\n\
              .abi-box{{background:#0f172a;border-left:3px solid #f59e0b;padding:.6rem .9rem;border-radius:6px;margin:.6rem 0}}\n\

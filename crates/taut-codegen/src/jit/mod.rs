@@ -561,14 +561,14 @@ pub fn main() Int {
     #[test]
     fn interfaces_methods_static_monomorph_and_dyn_vtable_zero_leaks() {
         let src = r#"
-pub interface Greeter {
+pub trait Greeter {
     pure fn greet(self, who Text) Text
     pure fn shout(self, who Text) Text {
         self.greet(who) ++ "!"
     }
 }
 
-pub interface Accumulator {
+pub trait Accumulator {
     fn add(inout self, delta Int) Int
     pure fn current(self) Int
 }
@@ -654,7 +654,7 @@ pub record Ctx { ops Int }
 pub record Tens { val Int }
 pub record Holder { ctx Ctx }
 
-pub interface Module {
+pub trait Module {
     fn forward(self, inout ctx Ctx, x Tens) Tens
 }
 
@@ -798,7 +798,7 @@ pub fn main() Int {
     #[test]
     fn oop_list_push_clear_and_inout_field_projection_zero_leaks() {
         let src = r#"
-pub interface Plugin {
+pub trait Plugin {
     pure fn label(self) Text
 }
 
@@ -929,11 +929,11 @@ pub fn main() Int {
     #[test]
     fn generic_record_monomorph_custom_key_map_zero_leaks() {
         let src = r#"
-pub interface Eq {
+pub trait Eq {
     pure fn eq(self, other Self) Bool
 }
 
-pub interface Hash {
+pub trait Hash {
     pure fn hash(self) Int
 }
 
@@ -1031,13 +1031,13 @@ pub fn main() Int {
         let src = r#"
 pub type NonNegative = Int where self >= 0
 
-pub interface Display {
+pub trait Display {
     pure fn display(self) Text
 }
-pub interface Eq {
+pub trait Eq {
     pure fn eq(self, other Self) Bool
 }
-pub interface Hash {
+pub trait Hash {
     pure fn hash(self) NonNegative
 }
 

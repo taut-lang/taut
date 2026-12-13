@@ -622,7 +622,7 @@ record Pair {
     right Wallet
 }
 
-interface Transferable {
+trait Transferable {
     fn move_into(inout self, inout dst Wallet, amt Int) Int
     fn fill_into(inout self, inout dst mem.MutSpan[UInt8], byte UInt8) Int
     fn add_to(inout self, inout acc Int) Int

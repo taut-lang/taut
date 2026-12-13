@@ -856,7 +856,6 @@ pub fn block_uses_raw_atomic_or_static(
                                 | "atomic_fetch_sub_raw"
                                 | "atomic_cas_raw"
                                 | "atomic_cas_val_raw"
-                                | "atomic_fence"
                                 | "static_addr"
                         )
                 ) {
@@ -1181,6 +1180,7 @@ fn lower_program_core(
     fn_ret_types.insert("print".into(), MirType::Unit);
     fn_ret_types.insert("raw_asm".into(), MirType::Unit);
     fn_ret_types.insert("asm_memory_barrier".into(), MirType::Unit);
+    fn_ret_types.insert("atomic_fence".into(), MirType::Int);
     fn_ret_types.insert("rc_is_immortal".into(), MirType::Bool);
     let mut fn_ret_records: BTreeMap<String, String> = BTreeMap::new();
     let mut fn_ret_ast: BTreeMap<String, TypeExpr> = BTreeMap::new();

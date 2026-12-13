@@ -1569,7 +1569,7 @@ pub pure fn bad_dec(n Int) Int requires n >= 0 {
 
         // 5. Negative control: duplicate interface `impl` -> E0507
         let dup_impl = r#"
-pub interface Greet { fn hi(self) Int }
+pub trait Greet { fn hi(self) Int }
 pub record User { id Int }
 impl Greet for User { fn hi(self) Int { self.id } }
 impl Greet for User { fn hi(self) Int { self.id + 1 } }
@@ -1822,8 +1822,8 @@ pub fn f() Int {
 
         // 3. Interface supertraits: missing supertrait -> E0501; generic `T Sub` can call Super method!
         let ok_sup = parse(r#"
-interface Base { pure fn id(self) Int }
-interface Sub: Base { pure fn tag(self) Int }
+trait Base { pure fn id(self) Int }
+trait Sub: Base { pure fn tag(self) Int }
 record Item { v Int }
 impl Base for Item { pure fn id(self) Int { self.v } }
 impl Sub for Item { pure fn tag(self) Int { self.v + 1 } }
@@ -1833,8 +1833,8 @@ pub pure fn use_sub[T Sub](x T) Int { x.id() + x.tag() }
         assert!(ok_sup_rep.ok, "supertrait impl & bound failed: {:?}", ok_sup_rep.diagnostics);
 
         let bad_sup = parse(r#"
-interface Base { pure fn id(self) Int }
-interface Sub: Base { pure fn tag(self) Int }
+trait Base { pure fn id(self) Int }
+trait Sub: Base { pure fn tag(self) Int }
 record Item { v Int }
 impl Sub for Item { pure fn tag(self) Int { self.v } }
 "#).unwrap();

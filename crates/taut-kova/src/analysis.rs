@@ -562,13 +562,16 @@ pub(crate) fn collect_mutated_locals(
 /// passed to an external/user call, or aliased into a second local variable across iterations.
 pub(crate) fn compute_escaped_vals(
     f: &MirFunction,
+    sigs: &BTreeMap<String, FnSig>,
     val_ty_names: &BTreeMap<MirVal, String>,
     local_ty_names: &BTreeMap<String, String>,
     flat_pod_enabled: &BTreeSet<String>,
     escaping_locals: &BTreeSet<String>,
     inout_param_map: &BTreeMap<String, usize>,
-) -> BTreeSet<MirVal> {
+) -> (BTreeSet<MirVal>, BTreeSet<MirVal>) {
     let mut escaped_vals: BTreeSet<MirVal> = BTreeSet::new();
+    let mut call_passed_vals: BTreeSet<MirVal> = BTreeSet::new();
+    let mut call_passed_locals: BTreeSet<String> = BTreeSet::new();
     let mut escaped_locals: BTreeSet<String> = escaping_locals.clone();
     for lname in inout_param_map.keys() {
         escaped_locals.insert(lname.clone());
@@ -641,8 +644,15 @@ pub(crate) fn compute_escaped_vals(
                     if callee == "push" && args.len() == 2 && is_flat_list_val(&args[0]) {
                         escaped_vals.insert(args[0]);
                     } else {
-                        for a in args {
-                            escaped_vals.insert(*a);
+                        for (ai, a) in args.iter().enumerate() {
+                            if sigs
+                                .get(callee)
+                                .is_some_and(|csig| csig.param_is_non_escaping_ro(ai))
+                            {
+                                call_passed_vals.insert(*a);
+                            } else {
+                                escaped_vals.insert(*a);
+                            }
                         }
                     }
                 }
@@ -652,10 +662,23 @@ pub(crate) fn compute_escaped_vals(
                     args,
                     ..
                 } => {
-                    escaped_vals.insert(*receiver);
+                    let msig = resolve_method_sig(
+                        sigs,
+                        val_ty_names.get(receiver).map(String::as_str),
+                        method,
+                    );
+                    if msig.is_some_and(|m| m.param_is_non_escaping_ro(0)) {
+                        call_passed_vals.insert(*receiver);
+                    } else {
+                        escaped_vals.insert(*receiver);
+                    }
                     if !(method == "push" && args.len() == 1 && is_flat_list_val(receiver)) {
-                        for a in args {
-                            escaped_vals.insert(*a);
+                        for (ai, a) in args.iter().enumerate() {
+                            if msig.is_some_and(|m| m.param_is_non_escaping_ro(1 + ai)) {
+                                call_passed_vals.insert(*a);
+                            } else {
+                                escaped_vals.insert(*a);
+                            }
                         }
                     }
                 }
@@ -703,14 +726,23 @@ pub(crate) fn compute_escaped_vals(
                         if escaped_vals.contains(dst) && escaped_locals.insert(name.clone()) {
                             changed = true;
                         }
+                        if call_passed_vals.contains(dst) && call_passed_locals.insert(name.clone()) {
+                            changed = true;
+                        }
                     }
                     MirInst::StoreLocal { name, val } => {
                         if escaped_locals.contains(name) && escaped_vals.insert(*val) {
                             changed = true;
                         }
+                        if call_passed_locals.contains(name) && call_passed_vals.insert(*val) {
+                            changed = true;
+                        }
                     }
                     MirInst::FieldStore { dst, target, .. } => {
                         if escaped_vals.contains(dst) && escaped_vals.insert(*target) {
+                            changed = true;
+                        }
+                        if call_passed_vals.contains(dst) && call_passed_vals.insert(*target) {
                             changed = true;
                         }
                     }
@@ -719,7 +751,7 @@ pub(crate) fn compute_escaped_vals(
             }
         }
     }
-    escaped_vals
+    (escaped_vals, call_passed_vals)
 }
 
 /// Compute element address `base + 64 + idx * (nwords * 8)` using a loop-hoistable `ptr_add(base, 64)`

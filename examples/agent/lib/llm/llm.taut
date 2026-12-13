@@ -1,6 +1,6 @@
 // Application SDK — examples/agent/lib/llm.taut
 // Cleanly decoupled from language `std/`!
-// Defines `interface LlmProvider` (static `[P LlmProvider]` & `dyn LlmProvider`)
+// Defines `trait LlmProvider` (static `[P LlmProvider]` & `dyn LlmProvider`)
 // and OOP `OpenAIProvider` built on generic `HttpStream` + `JsonValue`.
 
 import std.core as types
@@ -55,7 +55,7 @@ impl LlmRequest {
     }
 }
 
-pub interface LlmProvider {
+pub trait LlmProvider {
     pure fn model_name(self) Text
     pure fn effort_name(self) Text
     fn stream_turn(self, req LlmRequest) Result[LlmTurn, Text]

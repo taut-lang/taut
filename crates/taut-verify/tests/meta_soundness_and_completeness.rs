@@ -537,10 +537,10 @@ pub pure fn euf_rup_bad_{k}(x Int, y Int, p Bool, q Bool, r Bool) Int
         ),
         (
             "liskov_contract",
-            r#"pub interface I { pure fn f(self, x Int) Int requires x >= 10 ensures result >= x }
+            r#"pub trait I { pure fn f(self, x Int) Int requires x >= 10 ensures result >= x }
                pub record A { k Int where self >= 0 }
                impl I for A { pure fn f(self, x Int) Int requires x >= 0 { x + self.k } }"#,
-            r#"pub interface I { pure fn f(self, x Int) Int requires x >= 0 ensures result >= x }
+            r#"pub trait I { pure fn f(self, x Int) Int requires x >= 0 ensures result >= x }
                pub record A { k Int where self >= 0 }
                impl I for A { pure fn f(self, x Int) Int requires x >= 10 { x + self.k } }"#,
         ),
@@ -1134,18 +1134,18 @@ impl Lease {
         ),
         (
             "liskov_x_precondition",
-            "pub interface Calc { pure fn run(self, x Int) Int requires x >= 10 }\npub record Impl { k Int }\nimpl Calc for Impl { pure fn run(self, x Int) Int requires x >= 0 { x + self.k } }",
-            "pub interface Calc { pure fn run(self, x Int) Int requires x >= 0 }\npub record Impl { k Int }\nimpl Calc for Impl { pure fn run(self, x Int) Int requires x >= 10 { x + self.k } }",
+            "pub trait Calc { pure fn run(self, x Int) Int requires x >= 10 }\npub record Impl { k Int }\nimpl Calc for Impl { pure fn run(self, x Int) Int requires x >= 0 { x + self.k } }",
+            "pub trait Calc { pure fn run(self, x Int) Int requires x >= 0 }\npub record Impl { k Int }\nimpl Calc for Impl { pure fn run(self, x Int) Int requires x >= 10 { x + self.k } }",
         ),
         (
             "liskov_x_postcondition",
-            "pub interface Calc { pure fn run(self, x Int) Int requires x >= 0 ensures result >= x }\npub record Impl { k Int where self >= 0 }\nimpl Calc for Impl { pure fn run(self, x Int) Int requires x >= 0 ensures result >= x { x + self.k } }",
-            "pub interface Calc { pure fn run(self, x Int) Int requires x >= 0 ensures result >= x }\npub record Impl { k Int }\nimpl Calc for Impl { pure fn run(self, x Int) Int requires x >= 0 { x - 1 } }",
+            "pub trait Calc { pure fn run(self, x Int) Int requires x >= 0 ensures result >= x }\npub record Impl { k Int where self >= 0 }\nimpl Calc for Impl { pure fn run(self, x Int) Int requires x >= 0 ensures result >= x { x + self.k } }",
+            "pub trait Calc { pure fn run(self, x Int) Int requires x >= 0 ensures result >= x }\npub record Impl { k Int }\nimpl Calc for Impl { pure fn run(self, x Int) Int requires x >= 0 { x - 1 } }",
         ),
         (
             "liskov_x_param_refinement",
-            "pub type Pos = Int where self > 0\npub interface Calc { pure fn run(self, x Pos) Int }\npub record Impl { k Int }\nimpl Calc for Impl { pure fn run(self, x Int) Int { x + self.k } }",
-            "pub type Pos = Int where self > 0\npub interface Calc { pure fn run(self, x Int) Int }\npub record Impl { k Int }\nimpl Calc for Impl { pure fn run(self, x Pos) Int { x + self.k } }",
+            "pub type Pos = Int where self > 0\npub trait Calc { pure fn run(self, x Pos) Int }\npub record Impl { k Int }\nimpl Calc for Impl { pure fn run(self, x Int) Int { x + self.k } }",
+            "pub type Pos = Int where self > 0\npub trait Calc { pure fn run(self, x Int) Int }\npub record Impl { k Int }\nimpl Calc for Impl { pure fn run(self, x Pos) Int { x + self.k } }",
         ),
         (
             "decreases_x_lexicographic",

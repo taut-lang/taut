@@ -1,0 +1,26 @@
+{
+  "llvm-target": "x86_64-unknown-none-elf",
+  "cpu": "x86-64",
+  "os": "freestanding",
+  "arch": "x86_64",
+  "pointer-bits": 64,
+  "freestanding": true,
+  "linker": "ld.lld",
+  "binary-format": "elf",
+  "cflags": [
+    "-mno-red-zone",
+    "-fno-exceptions",
+    "-ffunction-sections",
+    "-fdata-sections"
+  ],
+  "ldflags": [
+    "--gc-sections"
+  ],
+  "build-tags": [
+    "x86_64",
+    "freestanding",
+    "baremetal",
+    "elf"
+  ],
+  "description": "x86_64 64-bit Freestanding Bare-Metal / Micro-OS Kernel (ELF64, no red-zone)"
+}

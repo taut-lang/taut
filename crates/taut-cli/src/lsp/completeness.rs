@@ -59,7 +59,7 @@ mod tests {
             TokenKind::Type,
             TokenKind::Record,
             TokenKind::Enum,
-            TokenKind::Interface,
+            TokenKind::Trait,
             TokenKind::Impl,
             TokenKind::For,
             TokenKind::In,

@@ -2112,7 +2112,7 @@ record BoxRec {
     tag Int
 }
 
-interface Mover {
+trait Mover {
     fn move_into(inout self, inout dst BoxRec, amt Int) Int
     fn bump_int(inout self, inout acc Int) Int
 }

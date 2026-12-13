@@ -382,13 +382,13 @@ pub fn safe_b(xs List[Int], i Int) Int
 #[test]
 fn hir_index_and_index_mut_vertical_slice_three_way_parity() {
     let src = r#"
-pub interface Index {
+pub trait Index {
     type Key
     type Output
     pure fn index(self, key Self.Key) Self.Output
 }
 
-pub interface IndexMut: Index {
+pub trait IndexMut: Index {
     fn index_set(inout self, key Self.Key, val Self.Output)
 }
 

@@ -473,7 +473,7 @@ pub pure fn is_taut_keyword(name Text) Bool {
         || name == "if" || name == "else" || name == "match" || name == "while" || name == "for"
         || name == "in" || name == "return" || name == "break" || name == "continue"
         || name == "record" || name == "enum" || name == "union" || name == "type" || name == "pub"
-        || name == "import" || name == "impl" || name == "interface" || name == "extern"
+        || name == "import" || name == "impl" || name == "trait" || name == "extern"
         || name == "unsafe" || name == "true" || name == "false" || name == "as" || name == "is"
         || name == "where" || name == "self" || name == "Self" || name == "inout"
         || name == "comptime" || name == "requires" || name == "ensures" || name == "invariant"

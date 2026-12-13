@@ -1623,7 +1623,7 @@ pub(super) fn try_emit_sync_fn_from_mir(
         .iter()
         .any(|a| matches!(a.name.as_str(), "mem.no_heap" | "mem.fip" | "inline"));
     let trace_active = cg.enable_trace && !f.name.starts_with("__") && !skip_trace_attr;
-    let no_cow_active = mfn.is_no_cow || f.attrs.iter().any(|a| a.name == "mem.no_cow");
+    let no_cow_active = !cg.no_runtime && (mfn.is_no_cow || f.attrs.iter().any(|a| a.name == "mem.no_cow"));
 
     let mut lowerer = MirLlvmLowerer {
         mfn,

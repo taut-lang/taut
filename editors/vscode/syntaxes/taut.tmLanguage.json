@@ -120,7 +120,7 @@
         },
         {
           "name": "keyword.declaration.taut",
-          "match": "\\b(fn|pure|comptime|record|enum|interface|impl|type|const|union|import|as|extern|let|var|test|lemma)\\b"
+          "match": "\\b(fn|pure|comptime|record|enum|trait|impl|type|const|union|import|as|extern|let|var|test|lemma)\\b"
         },
         {
           "name": "keyword.other.contextual.taut",

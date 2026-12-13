@@ -270,7 +270,7 @@ pub comptime fn verify_sync_topology() {
 
 /// First-class extensible `SyncArchetype` protocol descriptor (docs/06 §4 & ADR-0001 D02).
 /// Users can define custom distributed sync protocols by implementing `SyncArchetype`.
-pub interface SyncArchetype {
+pub trait SyncArchetype {
     pure fn archetype_name(self) Text
     pure fn supports_bounded_reset(self) Bool
     pure fn requires_epoch_fence(self) Bool

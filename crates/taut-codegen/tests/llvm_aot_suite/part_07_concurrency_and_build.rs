@@ -611,7 +611,7 @@ pub fn main() Int {{
 fn mir_modelcheck_narrow_int_wrapping_and_rejection_parity_with_jit_and_aot() {
     let src = r#"
 import std.verify
-interface StateMachine {
+trait StateMachine {
     type Event
     type Rejection
     pure fn step(self, event Self.Event) Result[Self, Self.Rejection]

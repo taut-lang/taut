@@ -998,7 +998,7 @@ impl LspServer {
                     ("bench", "Benchmark function discovered by `taut bench`"),
                     ("must_use", "Require callers to consume or explicitly `discard` return value"),
                     ("linear", "Must-consume linear resource handle (compile-time leak/use-after-free check)"),
-                    ("derive(Eq, Hash, Serialize, Deserialize)", "Compile-time interface derivation"),
+                    ("derive(Eq, Hash, Serialize, Deserialize)", "Compile-time trait derivation"),
                     ("derive_impl(Trait)", "Register a pure-Taut compile-time trait derive generator"),
                     ("comptime.check", "Register a pure-Taut compile-time static verification hook"),
                     ("cfg(os = \"macos\")", "Conditional compilation attribute"),
@@ -1319,7 +1319,7 @@ impl LspServer {
                         .iter()
                         .map(|m| make_doc_symbol(&m.name, 6, m.span, format_iface_method_sig(m), vec![]))
                         .collect();
-                    syms.push(make_doc_symbol(&i.name, 11, i.span, "interface".into(), children));
+                    syms.push(make_doc_symbol(&i.name, 11, i.span, "trait".into(), children));
                 }
                 Item::Impl(im) => {
                     let label = if let Some(iface) = &im.interface {

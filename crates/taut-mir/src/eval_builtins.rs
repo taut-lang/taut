@@ -1039,6 +1039,10 @@ pub(crate) fn try_eval_builtin_call(
             std::sync::atomic::fence(std::sync::atomic::Ordering::SeqCst);
             Ok(Some(MirValue::Unit))
         }
+        "atomic_fence" if args.len() == 1 => {
+            std::sync::atomic::fence(std::sync::atomic::Ordering::SeqCst);
+            Ok(Some(MirValue::Int(0)))
+        }
         _ => Ok(None),
     }
 }

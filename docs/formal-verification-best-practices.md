@@ -14,7 +14,7 @@ Most teams stay entirely in **Layer 0** and **Layer 1** and only opt into **Laye
 | **Layer 1 · Engineering Contracts** | Business & systems developers (~95% of real-world needs) | **4 words**: `where`, `requires`, `ensures`, `assert` (plus `linear record` & `old(x)`) | Ledger/inventory conservation, strict transaction & state-machine lifecycles, zero-boilerplate `inout self` invariant checks, API Liskov refinement |
 | **Layer 2 · Expert Proofs** | Protocol, kernel, and math authors (`import std.proof`) | `ghost`, `by { ... }`, `assert P by { ... }` | Zero-Z3 De Bruijn dependent type kernel, LCF tactics + LSP Live Goal Panel, Iris concurrent separation logic, `--export-lean4`, `--validate-lowering` |
 
-**Golden Rule**: Express domain invariants with **ordinary types** (`record ... where`, `type ... where`, `enum`, `interface`, `linear record`) instead of inventing domain-specific annotations. Native types compose with generics, refactoring, IDE navigation, and serialization automatically.
+**Golden Rule**: Express domain invariants with **ordinary types** (`record ... where`, `type ... where`, `enum`, `trait`, `linear record`) instead of inventing domain-specific annotations. Native types compose with generics, refactoring, IDE navigation, and serialization automatically.
 
 ---
 
@@ -253,7 +253,7 @@ flowchart LR
 
 ### Step 1 · Publish an Independent Protocol Contract Package
 
-Place shared wire messages (`record ... where`) and per-service role contracts (`interface InventoryRole`, `interface OrderRole` with `requires`/`ensures`) in a standalone versioned `taut.toml` package. No service implementation lives here:
+Place shared wire messages (`record ... where`) and per-service role contracts (`trait InventoryRole`, `trait OrderRole` with `requires`/`ensures`) in a standalone versioned `taut.toml` package. No service implementation lives here:
 
 ```taut
 pub record ReserveCmd {
@@ -267,7 +267,7 @@ pub record ReserveAck {
     remaining Int where self >= 0
 }
 
-pub interface InventoryRole {
+pub trait InventoryRole {
     fn handle_reserve(inout self, cmd ReserveCmd) ReserveAck
         requires cmd.qty > 0 && cmd.req_id > 0
         ensures result.remaining >= 0 && result.req_id == cmd.req_id
@@ -276,7 +276,7 @@ pub interface InventoryRole {
 
 ### Step 2 · Verify Each Service Repository Independently (`O(sum N)` CI)
 
-Each service repo depends **only** on `commerce_protocol` (zero access to sibling service source code) and implements its role interface:
+Each service repo depends **only** on `commerce_protocol` (zero access to sibling service source code) and implements its role trait:
 
 ```taut ignore
 import commerce_protocol
@@ -292,7 +292,7 @@ impl commerce_protocol.InventoryRole for InventoryService {
 }
 ```
 
-Taut's built-in **Liskov interface contract verification** proves that each service satisfies its role's **Assume-Guarantee** specification: assuming incoming messages satisfy the protocol precondition (even when duplicated or reordered), the service preserves its internal `where` invariants and guarantees every outgoing reply meets the protocol postcondition.
+Taut's built-in **Liskov trait contract verification** proves that each service satisfies its role's **Assume-Guarantee** specification: assuming incoming messages satisfy the protocol precondition (even when duplicated or reordered), the service preserves its internal `where` invariants and guarantees every outgoing reply meets the protocol postcondition.
 
 ### Step 3 · Gate Rolling Upgrades with Mixed-Version Source-DPOR
 
@@ -331,7 +331,7 @@ Taut is a **programming language first** — its formal system exists to verify 
 | **1. Everyday Memory & Arithmetic Safety** | Zero-annotation L0+L1 bounds elision, `nsw` overflow, div-by-zero, finite-float, Perceus `live_objects == 0` | **0% annotations** | In-process `FarkasUnsat` kernel |
 | **2. Business & Systems Contracts** | `record ... where`, `type ... where`, `requires`/`ensures`/`old()`, auto-`mutate`, scoped `assert { ...; P }`, `linear record` typestate | **1–3% annotations** | Fail-Closed L0 + Z3/cvc5 `.smt2` |
 | **3. Functional Correctness of Recursive Algorithms & Compilers** | Native user-`enum` ADT `declare-datatypes` + path-sensitive structural induction (e.g. `rev(rev xs) == xs`, **Hutton's Razor** compiler correctness, **Insertion Sort** sortedness + multiset count permutation, **$\sqrt{2}$ irrationality**) | **1–2 contract lines + inductive lemma** | Z3/cvc5 `.smt2` + `--export-lean4` |
-| **4. Distributed Protocols & Concurrency** | Shared-MIR `StateMachine` BFS + Tarjan-SCC `WF`/`SF` liveness, Assume-Guarantee `interface` Liskov checks, Mixed-Version Source-DPOR, `@lock.lattice` deadlock freedom, `std.testing.sim` DST | **Executable production MIR** | TLC (`--export-tla`) / Quint (`--export-quint`) |
+| **4. Distributed Protocols & Concurrency** | Shared-MIR `StateMachine` BFS + Tarjan-SCC `WF`/`SF` liveness, Assume-Guarantee `trait` Liskov checks, Mixed-Version Source-DPOR, `@lock.lattice` deadlock freedom, `std.testing.sim` DST | **Executable production MIR** | TLC (`--export-tla`) / Quint (`--export-quint`) |
 | **5. Hardware, Memory & Schema Contracts** | `@gpu.kernel` `E0842` barrier uniformity & `E0843` disjoint-write proofs, static `Matrix[R, C]` shapes, `@mem.no_heap`/`@mem.fip`/`@mem.arena`, `@evolve.migration` bidirectional lenses | **1 attribute line** | Compile-time Fail-Closed |
 | **6. Zero-Z3 Kernel Proofs & Lowering Audit** | Opt-in `import std.proof` De Bruijn dependent kernel + LCF tactics (`intro`, `induction`, `rewrite`, `refl`, `split`, `cases`) + Iris PCM ghost resources + `taut build --validate-lowering` | **Opt-in (`std.proof`)** | Zero-`sorry` **Lean 4.36+** (`taut verify-proofs --solver lean4`) |
 

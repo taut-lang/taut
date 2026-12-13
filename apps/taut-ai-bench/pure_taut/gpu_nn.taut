@@ -4,7 +4,7 @@
 // Zero runtime overhead over raw Metal `@gpu.kernel` dispatches:
 //   - `GpuContext`: holds compiled `@gpu.kernel` MSL pipelines, O(1) 256B-aligned `ArenaAlloc` scratch pool,
 //     Split-K scratch, and active PagedAttention KV cache / execution regime (`EXEC_DECODE_B1`, `EXEC_DECODE_BATCH`, `EXEC_PREFILL`)
-//   - `pub interface GpuModule { fn forward(self, inout ctx GpuContext, x GpuTensor) GpuTensor }`
+//   - `pub trait GpuModule { fn forward(self, inout ctx GpuContext, x GpuTensor) GpuTensor }`
 //   - Composable Containers:
 //       * `Sequential { layers List[dyn GpuModule] }` — true PyTorch `nn.Sequential` (heterogeneous `dyn GpuModule`!)
 //       * `Residual { inner dyn GpuModule }`          — residual skip wrapper `x + inner(x)`
@@ -150,7 +150,7 @@ impl GpuContext {
 
 /// Universal PyTorch-style GPU Neural Network Module Interface!
 /// Supports BOTH static generic monomorphization (`[M GpuModule]`) AND heterogeneous `List[dyn GpuModule]` (`Sequential`)!
-pub interface GpuModule {
+pub trait GpuModule {
     fn forward(self, inout ctx GpuContext, x tensor_nn.GpuTensor) tensor_nn.GpuTensor
 }
 

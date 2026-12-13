@@ -1,5 +1,5 @@
 // Taut Standard Library — Layer 3: std/os/fs.taut
-// Structured `FsError`, `FileSystem` interface, `OsFs` & pure in-memory `MemFs` (supports `dyn FileSystem`).
+// Structured `FsError`, `FileSystem` trait, `OsFs` & pure in-memory `MemFs` (supports `dyn FileSystem`).
 
 import std.core as types
 import std.core as ops
@@ -24,7 +24,7 @@ impl FsError {
     }
 }
 
-pub interface FileSystem {
+pub trait FileSystem {
     fn read_text(self, path Text) Result[Text, FsError]
     fn write_text(inout self, path Text, content Text) Result[types.NonNegative, FsError]
 }

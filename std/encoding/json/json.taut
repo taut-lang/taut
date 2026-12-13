@@ -38,15 +38,15 @@ pub record JsonParsed {
 // 1. Serialization / Deserialization / Schema Interfaces (for `@derive`)
 // =========================================================================
 
-pub interface ToJson {
+pub trait ToJson {
     pure fn to_json(self) JsonValue
 }
 
-pub interface FromJson {
+pub trait FromJson {
     pure fn from_json(v JsonValue) Result[Self, JsonError]
 }
 
-pub interface JsonSchema {
+pub trait JsonSchema {
     pure fn json_schema() JsonValue
 }
 

@@ -9,7 +9,7 @@
 
 ### D-01 · Minimal Core Keyword Set & Contextual Domain Syntax
 - The lexer reserves **36 core hard keywords** only:
-  - Declarations & modules: `import`, `as`, `pub`, `type`, `record`, `enum`, `interface`, `impl`, `fn`, `const`, `extern`, `union` (12)
+  - Declarations & modules: `import`, `as`, `pub`, `type`, `record`, `enum`, `trait`, `impl`, `fn`, `const`, `extern`, `union` (12)
   - Effects & modifiers: `pure`, `async`, `await`, `unsafe`, `inout`, `comptime`, `dyn` (7)
   - Control flow & bindings: `let`, `var`, `if`, `else`, `while`, `for`, `in`, `break`, `continue`, `match`, `return`, `defer` (12)
   - Contracts & literals: `where`, `assert`, `mutate`, `true`, `false` (5)
@@ -128,7 +128,7 @@
 
 ### D-17 · Fail-Closed Incremental Cache & Mandatory Hygiene Gates
 - Any change to serialized `VerifiedHir` or proof cache format MUST bump `VERIFY_CACHE_VERSION` / `FN_VERIFY_CACHE_VERSION` in `crates/taut-verify/src/db.rs`.
-- Upstream declaration mutations (`const`, `type ... where`, `record ... where`, `enum`, `interface`, `impl`, `extern fn`, inferred purity, and `modifies` frame summaries) MUST invalidate downstream verification caches.
+- Upstream declaration mutations (`const`, `type ... where`, `record ... where`, `enum`, `trait`, `impl`, `extern fn`, inferred purity, and `modifies` frame summaries) MUST invalidate downstream verification caches.
 - Every PR MUST pass `scripts/audit_hygiene.py` (`H1`–`H14`), `scripts/sync_site.py --check`, `scripts/verify_site_and_examples.py`, `cargo check -p taut-cli --no-default-features`, `cargo test --workspace`, `taut check --workspace`, `taut fmt --check std packages`, `taut audit-completeness --check-doc docs/completeness-matrix.md`, and `examples/bootstrap/stage3/verify_fixed_point.sh`.
 
 ---
@@ -699,6 +699,15 @@
   - Immutable `const` scalar fixed-size arrays (`[T; N]`, including `comptime` `ArrayRepeat` initializers) remain intact through `taut-lower`, seed exact `len == N` in L0Fast (`@mem.no_heap` and `@verify.checkfree` clean), and emit static read-only storage (`data @__kova_rodata_arr_*` in Kova KIR, `@__taut_rodata_arr_* = private unnamed_addr constant` in LLVM IR, pinned read-only slices in Cranelift JIT).
 - **C-Style `: N` Bitfield Parity (`crates/taut-{verify,lower,mir,prove}/`)**:
   - Register-packed `: N` bitfields are exempt from `@mem.no_heap` heap-allocation errors, support `.raw()` / `Type.from_raw(...)` on both variables and arbitrary value expressions across all backends, and export `structure` + `.raw` + `.from_raw` cleanly to Lean 4 (`0 sorry`).
+
+### D-61 · `trait` Keyword Redesign (Replacing `interface`, Preserving `dyn Trait`) & 64-Bit Freestanding Micro-OS Targets
+- **Canonical `trait` Keyword (`crates/taut-syntax/src/{lexer,lang_inventory,parser/items,fmt,derive}.rs`)**:
+  - Replaces the core hard keyword `interface` 1:1 with `trait` (`TokenKind::Trait`), keeping the exact **36** core hard keywords (`D-01`) with zero net keyword growth.
+  - Preserves explicit `dyn Trait` for dynamic dispatch, `impl Trait for Type`, generic bounds `T: Trait`, supertraits `trait Sub: Base`, associated types, and Liskov contract verification (`E0504`).
+  - Restores `interface` as an ordinary identifier everywhere except top-level item position (`[pub|pub(pkg)] interface <Ident>`), where the parser emits an actionable migration diagnostic pointing to `trait` and `dyn Trait` (`VERIFY_CACHE_VERSION = v48`, `FN_VERIFY_CACHE_VERSION = v37`).
+- **64-Bit Freestanding Bare-Metal Targets (`targets/{riscv64,aarch64,x86_64}-freestanding.json`, `crates/taut-{llvm,kova}/`)**:
+  - Registers canonical 64-bit ELF64 freestanding targets (`riscv64-freestanding` / `riscv64-unknown-none-elf`, `aarch64-freestanding` / `aarch64-unknown-none-elf`, `x86_64-freestanding` / `x86_64-unknown-none-elf` with `-mno-red-zone`) across `taut check --target`, LLVM AOT, and Kova AOT.
+  - Prunes unreachable imported `std/` helpers during `--lib obj --no-runtime` builds so `@mem.no_heap` freestanding kernel objects emit valid ELF64 relocatables (`EM_RISCV`, `EM_AARCH64`, `EM_X86_64`) with zero undefined `_taut_*` or libc runtime symbols.
 
 
 

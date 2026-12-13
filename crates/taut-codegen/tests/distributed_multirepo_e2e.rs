@@ -79,13 +79,13 @@ pub record ReserveAck {
     remaining Int where self >= 0
 }
 
-pub interface InventoryRole {
+pub trait InventoryRole {
     fn handle_reserve(inout self, cmd ReserveCmd) ReserveAck
         requires cmd.qty > 0 && cmd.req_id > 0
         ensures result.remaining >= 0 && result.req_id == cmd.req_id
 }
 
-pub interface OrderRole {
+pub trait OrderRole {
     fn on_reserve_ack(inout self, ack ReserveAck) Bool
         requires ack.req_id > 0 && ack.remaining >= 0
 }

@@ -141,7 +141,7 @@ impl CheckerCtx {
                                 self.diagnostics.push(Diagnostic {
                                     code: "E0505".into(),
                                     message: format!(
-                                        "type `{}` does not implement interface `{}` required by `{}`",
+                                        "type `{}` does not implement trait `{}` required by `{}`",
                                         inferred.display_name(),
                                         interface,
                                         t.display_name()

@@ -27,11 +27,22 @@ pub struct KovaPkgMap {
     pub fn_packages: BTreeMap<String, u32>,
     /// Package ID -> canonical cache bucket slug (stable across runs & projects).
     pub pkg_buckets: BTreeMap<u32, String>,
+    /// Functions originating from standard library source files (`std/` or `<std:...>`).
+    pub std_fns: BTreeSet<String>,
+}
+
+fn is_std_source_file(path: &str) -> bool {
+    path.starts_with("<std:")
+        || path.starts_with("std/")
+        || path.starts_with("std\\")
+        || path.contains("/std/")
+        || path.contains("\\std\\")
 }
 
 /// Extract per-function package IDs and canonical package bucket slugs from `prog`.
 pub fn extract_kova_pkg_map(prog: &Program) -> KovaPkgMap {
     let mut fn_packages: BTreeMap<String, u32> = BTreeMap::new();
+    let mut std_fns: BTreeSet<String> = BTreeSet::new();
     for item in &prog.items {
         if let Item::Fn(f) = item {
             let pkg_id = prog
@@ -40,6 +51,13 @@ pub fn extract_kova_pkg_map(prog: &Program) -> KovaPkgMap {
                 .copied()
                 .unwrap_or(0);
             fn_packages.insert(f.name.clone(), pkg_id);
+            if prog
+                .source_files
+                .get(f.span.file_id as usize)
+                .is_some_and(|sf| is_std_source_file(sf))
+            {
+                std_fns.insert(f.name.clone());
+            }
         }
     }
 
@@ -64,6 +82,7 @@ pub fn extract_kova_pkg_map(prog: &Program) -> KovaPkgMap {
     KovaPkgMap {
         fn_packages,
         pkg_buckets,
+        std_fns,
     }
 }
 

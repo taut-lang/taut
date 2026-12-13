@@ -13,7 +13,7 @@
 - **显式 `impl Interface for Type { ... }`**：显式声明实现并作为 L0/L1 契约证明（Liskov 行为子类型检查）的编译期锚点。
 
 ```taut,ignore
-pub interface Tool {
+pub trait Tool {
     pure fn name(self) Text
     pure fn schema(self) JsonValue
     fn execute(self, workspace Text, args JsonValue) Result[Text, Text]

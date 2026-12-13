@@ -204,7 +204,7 @@ fn starts_clause_bearing_header(trimmed: &str) -> bool {
         || s.starts_with("fn[")
         || s.starts_with("impl ")
         || s.starts_with("impl[")
-        || s.starts_with("interface ")
+        || s.starts_with("trait ")
         || s.starts_with("record ")
         || s.starts_with("enum ")
         || s.starts_with("while ")
@@ -1224,7 +1224,7 @@ pub fn format_taut_source(src: &str) -> String {
             indent = indent.saturating_add(opens).saturating_sub(closes);
 
             // Update declaration/loop header clause tracking:
-            // - Entering a `fn`/`impl`/`record`/`enum`/`interface`/`while`/`for` line without a body `{`
+            // - Entering a `fn`/`impl`/`record`/`enum`/`trait`/`while`/`for` line without a body `{`
             //   arms `pending_header_indent` so subsequent `where`/`requires`/`ensures`/`decreases`/`modifies`/`invariant`
             //   lines indent +1 level cleanly.
             // - Opening `{` (or leaving the header via a non-clause/non-comment line at `<= hdr_indent`) disarms it.
