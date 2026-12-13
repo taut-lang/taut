@@ -106,6 +106,122 @@ pub fn compute_lean4_proof_sha256(
 
 pub(crate) use pkg_export::{sanitize_lean_ident, sanitize_lean_ident_raw};
 
+/// Rendering context for Lean 4 expression emission (overload resolution, `@distinct` type
+/// erasure for `.from`/`.new`/`.raw`, and `comptime` layout evaluation for `size_of`/`offset_of`).
+pub(super) struct LeanRenderCtx<'a> {
+    pub(super) overloaded: &'a BTreeSet<String>,
+    pub(super) distinct_types: &'a BTreeSet<String>,
+    pub(super) layout: Option<&'a LayoutEngine>,
+}
+
+pub(super) fn build_distinct_type_set(program: &Program) -> BTreeSet<String> {
+    let mut set = BTreeSet::new();
+    for item in &program.items {
+        if let Item::TypeAlias(ta) = item
+            && ta.is_distinct
+        {
+            set.insert(ta.name.clone());
+            let short = ta.name.rsplit('.').next().unwrap_or(ta.name.as_str());
+            set.insert(short.to_string());
+        }
+    }
+    set
+}
+
+fn target_distinct_name<'a>(expr: &'a Expr) -> Option<&'a str> {
+    match &expr.kind {
+        ExprKind::Ident(s) => Some(s.as_str()),
+        ExprKind::GenericInst { expr: inner, .. } => target_distinct_name(inner),
+        _ => None,
+    }
+}
+
+pub(super) fn eval_layout_expr(expr: &Expr, layout: Option<&LayoutEngine>) -> Option<i64> {
+    let layout = layout?;
+    match &expr.kind {
+        ExprKind::Comptime(blk) if blk.stmts.is_empty() => {
+            blk.tail.as_deref().and_then(|t| eval_layout_expr(t, Some(layout)))
+        }
+        ExprKind::Call { callee, args } => {
+            if let ExprKind::GenericInst { expr: inner, type_args } = &callee.kind
+                && let ExprKind::Ident(name) = &inner.kind
+            {
+                match name.as_str() {
+                    "size_of" if type_args.len() == 1 && args.is_empty() => {
+                        return Some(layout.size_and_align(&type_args[0]).0 as i64);
+                    }
+                    "align_of" if type_args.len() == 1 && args.is_empty() => {
+                        return Some(layout.size_and_align(&type_args[0]).1 as i64);
+                    }
+                    "offset_of" if type_args.len() == 2 && args.is_empty() => {
+                        if let TypeExpr::Named { name: tname, .. } = &type_args[0]
+                            && let TypeExpr::Named {
+                                name: field,
+                                args: fargs,
+                                ..
+                            } = &type_args[1]
+                            && fargs.is_empty()
+                        {
+                            return layout.offset_of(tname, field).map(|v| v as i64);
+                        }
+                    }
+                    "offset_of" if type_args.len() == 1 && args.len() == 1 => {
+                        if let TypeExpr::Named { name: tname, .. } = &type_args[0]
+                            && let ExprKind::Str(field) = &args[0].value.kind
+                        {
+                            return layout.offset_of(tname, field).map(|v| v as i64);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            None
+        }
+        ExprKind::Cast { expr: inner, .. } => eval_layout_expr(inner, Some(layout)),
+        _ => None,
+    }
+}
+
+pub(super) fn eval_scalar_const_i64(
+    expr: &Expr,
+    distinct_types: &BTreeSet<String>,
+    layout: Option<&LayoutEngine>,
+) -> Option<i64> {
+    if let Some(v) = eval_layout_expr(expr, layout) {
+        return Some(v);
+    }
+    match &expr.kind {
+        ExprKind::Int(iv) => Some(*iv),
+        ExprKind::Unary {
+            op: UnOp::Neg,
+            expr: inner,
+        } => eval_scalar_const_i64(inner, distinct_types, layout).and_then(|v| v.checked_neg()),
+        ExprKind::Cast { expr: inner, .. } => eval_scalar_const_i64(inner, distinct_types, layout),
+        ExprKind::Comptime(blk) if blk.stmts.is_empty() => blk
+            .tail
+            .as_deref()
+            .and_then(|t| eval_scalar_const_i64(t, distinct_types, layout)),
+        ExprKind::Call { callee, args } => {
+            if let ExprKind::Field { target, field } = &callee.kind {
+                if field == "raw" && args.is_empty() {
+                    return eval_scalar_const_i64(target, distinct_types, layout);
+                }
+                if (field == "from" || field == "new")
+                    && args.len() == 1
+                    && target_distinct_name(target).is_some_and(|n| {
+                        let short = n.rsplit('.').next().unwrap_or(n);
+                        distinct_types.contains(n) || distinct_types.contains(short)
+                    })
+                {
+                    return eval_scalar_const_i64(&args[0].value, distinct_types, layout);
+                }
+            }
+            None
+        }
+        _ => None,
+    }
+}
+
 fn build_refined_alias_map(program: &Program) -> RefinedAliasMap {
     let mut raw: BTreeMap<String, (&TypeExpr, Option<&Expr>)> = BTreeMap::new();
     for item in &program.items {
@@ -157,12 +273,27 @@ fn build_refined_alias_map(program: &Program) -> RefinedAliasMap {
 fn render_lean_type_inner(ty: &TypeExpr, refined_aliases: Option<&RefinedAliasMap>) -> String {
     match ty {
         TypeExpr::Named { name, args, .. } => {
-            if let Some(aliases) = refined_aliases
-                && args.is_empty()
-            {
+            if let Some(aliases) = refined_aliases {
                 let short = name.rsplit('.').next().unwrap_or(name.as_str());
                 if let Some((base, _)) = aliases.get(name).or_else(|| aliases.get(short)) {
-                    return render_lean_type_inner(base, Some(aliases));
+                    // Erase both non-generic aliases and phantom-generic `@distinct` aliases
+                    // (e.g. `@distinct pub type Id[T] = Int32`).
+                    if args.is_empty()
+                        || matches!(
+                            base,
+                            TypeExpr::Named { name: bn, .. }
+                                if matches!(
+                                    bn.as_str(),
+                                    "Int" | "Int64" | "Int32" | "Int16" | "Int8"
+                                        | "UInt64" | "UInt32" | "UInt16" | "UInt8"
+                                        | "USize" | "ISize" | "Bool" | "Text" | "String"
+                                        | "Float" | "Float64" | "Float32" | "Unit" | "Bytes"
+                                        | "Ptr" | "MutPtr" | "CStr"
+                                )
+                        )
+                    {
+                        return render_lean_type_inner(base, Some(aliases));
+                    }
                 }
             }
             let base = match name.as_str() {
@@ -176,8 +307,8 @@ fn render_lean_type_inner(ty: &TypeExpr, refined_aliases: Option<&RefinedAliasMa
                 "Float" | "Float64" | "Float32" => "Float".to_string(),
                 "Bytes" => "Bytes".to_string(),
                 "BytesSlice" => "BytesSlice".to_string(),
-                "Ptr" | "MutPtr" | "Mutex" | "Channel" => return "Int".to_string(),
-                "List" | "GhostSeq" | "Deque" => {
+                "Ptr" | "MutPtr" | "CStr" | "Mutex" | "Channel" => return "Int".to_string(),
+                "List" | "GhostSeq" | "Deque" | "Span" | "MutSpan" => {
                     let elem = args
                         .first()
                         .map(|a| render_lean_type_inner(a, refined_aliases))
@@ -386,7 +517,12 @@ fn disambiguate_fn_key(name: &str, arity: usize, overloaded: &BTreeSet<String>) 
 
 pub(super) fn render_lean_expr(expr: &Expr, prop_mode: bool) -> String {
     let empty = BTreeSet::new();
-    render_lean_expr_ctx(expr, prop_mode, &empty)
+    let ctx = LeanRenderCtx {
+        overloaded: &empty,
+        distinct_types: &empty,
+        layout: None,
+    };
+    render_lean_expr_with_ctx(expr, prop_mode, &ctx)
 }
 
 pub(super) fn render_lean_expr_ctx(
@@ -394,6 +530,28 @@ pub(super) fn render_lean_expr_ctx(
     prop_mode: bool,
     overloaded: &BTreeSet<String>,
 ) -> String {
+    let empty = BTreeSet::new();
+    let ctx = LeanRenderCtx {
+        overloaded,
+        distinct_types: &empty,
+        layout: None,
+    };
+    render_lean_expr_with_ctx(expr, prop_mode, &ctx)
+}
+
+pub(super) fn render_lean_expr_with_ctx(
+    expr: &Expr,
+    prop_mode: bool,
+    ctx: &LeanRenderCtx<'_>,
+) -> String {
+    if let Some(iv) = eval_layout_expr(expr, ctx.layout) {
+        return if iv < 0 {
+            format!("({})", iv)
+        } else {
+            iv.to_string()
+        };
+    }
+    let overloaded = ctx.overloaded;
     match &expr.kind {
         ExprKind::Int(n) => {
             if *n < 0 {
@@ -413,6 +571,11 @@ pub(super) fn render_lean_expr_ctx(
             }
         }
         ExprKind::Str(s) => format!("{:?}", s),
+        ExprKind::CStr(_) => "0".to_string(),
+        ExprKind::ByteStr(bytes) => {
+            let parts: Vec<String> = bytes.iter().map(|b| b.to_string()).collect();
+            format!("[{}]", parts.join(", "))
+        }
         ExprKind::Ident(s) => {
             if let Some(mapped) = map_lean_ctor_name(s) {
                 mapped.to_string()
@@ -425,53 +588,58 @@ pub(super) fn render_lean_expr_ctx(
             ExprKind::Field { target, field } => {
                 let target_old = match &target.kind {
                     ExprKind::Ident(s) => format!("{}_old", sanitize_lean_ident_raw(s)),
-                    _ => format!("{}_old", render_lean_expr_ctx(target, false, overloaded)),
+                    _ => format!("{}_old", render_lean_expr_with_ctx(target, false, ctx)),
                 };
                 format!("({}.{})", target_old, sanitize_lean_ident(field))
             }
-            _ => format!("(/* old */ {})", render_lean_expr_ctx(inner, false, overloaded)),
+            _ => format!("(/* old */ {})", render_lean_expr_with_ctx(inner, false, ctx)),
         },
         ExprKind::Field { target, field } => {
+            if field == "len"
+                && let ExprKind::ByteStr(bytes) = &target.kind
+            {
+                return bytes.len().to_string();
+            }
             format!(
                 "{}.{}",
-                render_lean_expr_ctx(target, false, overloaded),
+                render_lean_expr_with_ctx(target, false, ctx),
                 sanitize_lean_ident(field)
             )
         }
         ExprKind::TupleIndex { target, index } => {
             format!(
                 "{}.{}",
-                render_lean_expr_ctx(target, false, overloaded),
+                render_lean_expr_with_ctx(target, false, ctx),
                 index + 1
             )
         }
         ExprKind::Index { target, index } => {
             format!(
                 "(tautIdx {} {})",
-                render_lean_expr_ctx(target, false, overloaded),
-                render_lean_expr_ctx(index, false, overloaded)
+                render_lean_expr_with_ctx(target, false, ctx),
+                render_lean_expr_with_ctx(index, false, ctx)
             )
         }
         ExprKind::Unary { op, expr: inner } => match op {
-            UnOp::Neg => format!("(-{})", render_lean_expr_ctx(inner, false, overloaded)),
+            UnOp::Neg => format!("(-{})", render_lean_expr_with_ctx(inner, false, ctx)),
             UnOp::Not => {
                 if prop_mode {
-                    format!("(¬ {})", render_lean_expr_ctx(inner, true, overloaded))
+                    format!("(¬ {})", render_lean_expr_with_ctx(inner, true, ctx))
                 } else {
-                    format!("(!{})", render_lean_expr_ctx(inner, false, overloaded))
+                    format!("(!{})", render_lean_expr_with_ctx(inner, false, ctx))
                 }
             }
-            UnOp::BitNot => format!("(-{} - 1)", render_lean_expr_ctx(inner, false, overloaded)),
+            UnOp::BitNot => format!("(-{} - 1)", render_lean_expr_with_ctx(inner, false, ctx)),
         },
         ExprKind::Binary { op, left, right } => {
             let (l, r) = match op {
                 BinOp::And | BinOp::Or | BinOp::Implies => (
-                    render_lean_expr_ctx(left, prop_mode, overloaded),
-                    render_lean_expr_ctx(right, prop_mode, overloaded),
+                    render_lean_expr_with_ctx(left, prop_mode, ctx),
+                    render_lean_expr_with_ctx(right, prop_mode, ctx),
                 ),
                 _ => (
-                    render_lean_expr_ctx(left, false, overloaded),
-                    render_lean_expr_ctx(right, false, overloaded),
+                    render_lean_expr_with_ctx(left, false, ctx),
+                    render_lean_expr_with_ctx(right, false, ctx),
                 ),
             };
             match op {
@@ -551,16 +719,16 @@ pub(super) fn render_lean_expr_ctx(
             then_block,
             else_branch,
         } => {
-            let c = render_lean_expr_ctx(cond, true, overloaded);
-            let t = render_lean_block_ctx(then_block, prop_mode, overloaded);
+            let c = render_lean_expr_with_ctx(cond, true, ctx);
+            let t = render_lean_block_with_ctx(then_block, prop_mode, ctx);
             let e = else_branch
                 .as_deref()
-                .map(|eb| render_lean_expr_ctx(eb, prop_mode, overloaded))
+                .map(|eb| render_lean_expr_with_ctx(eb, prop_mode, ctx))
                 .unwrap_or_else(|| if prop_mode { "True".into() } else { "()".into() });
             format!("(if {} then {} else {})", c, t, e)
         }
         ExprKind::Match { scrutinee, arms } => {
-            let sc = render_lean_expr_ctx(scrutinee, false, overloaded);
+            let sc = render_lean_expr_with_ctx(scrutinee, false, ctx);
             if match_needs_if_chain(arms) {
                 let mut acc = if prop_mode {
                     "False".to_string()
@@ -568,7 +736,7 @@ pub(super) fn render_lean_expr_ctx(
                     "default".to_string()
                 };
                 for arm in arms.iter().rev() {
-                    let body = render_lean_expr_ctx(&arm.body, prop_mode, overloaded);
+                    let body = render_lean_expr_with_ctx(&arm.body, prop_mode, ctx);
                     let is_catchall = arm.patterns.iter().any(|p| matches!(p, Pattern::Wildcard(_)));
                     if is_catchall {
                         acc = body;
@@ -599,20 +767,32 @@ pub(super) fn render_lean_expr_ctx(
                     .first()
                     .map(render_lean_pattern)
                     .unwrap_or_else(|| "_".to_string());
-                let body = render_lean_expr_ctx(&arm.body, prop_mode, overloaded);
+                let body = render_lean_expr_with_ctx(&arm.body, prop_mode, ctx);
                 rendered_arms.push(format!("| {} => {}", pat, body));
             }
             format!("(match {} with {})", sc, rendered_arms.join(" "))
         }
         ExprKind::Block(b) | ExprKind::Unsafe(b) | ExprKind::Comptime(b) => {
-            render_lean_block_ctx(b, prop_mode, overloaded)
+            render_lean_block_with_ctx(b, prop_mode, ctx)
         }
         ExprKind::Call { callee, args } => {
             if let ExprKind::Field { target, field } = &callee.kind {
-                let recv = render_lean_expr_ctx(target, false, overloaded);
+                if field == "raw" && args.is_empty() {
+                    return render_lean_expr_with_ctx(target, prop_mode, ctx);
+                }
+                if (field == "from" || field == "new")
+                    && args.len() == 1
+                    && target_distinct_name(target).is_some_and(|n| {
+                        let short = n.rsplit('.').next().unwrap_or(n);
+                        ctx.distinct_types.contains(n) || ctx.distinct_types.contains(short)
+                    })
+                {
+                    return render_lean_expr_with_ctx(&args[0].value, prop_mode, ctx);
+                }
+                let recv = render_lean_expr_with_ctx(target, false, ctx);
                 let rargs: Vec<String> = args
                     .iter()
-                    .map(|a| render_lean_expr_ctx(&a.value, false, overloaded))
+                    .map(|a| render_lean_expr_with_ctx(&a.value, false, ctx))
                     .collect();
                 match field.as_str() {
                     "empty" if rargs.is_empty() && recv.contains("GhostSeq") => {
@@ -681,9 +861,12 @@ pub(super) fn render_lean_expr_ctx(
                 _ => "",
             };
             if (cname == "len" || cname == "bytes_len") && args.len() == 1 {
+                if let ExprKind::ByteStr(bytes) = &args[0].value.kind {
+                    return bytes.len().to_string();
+                }
                 return format!(
                     "(Int.ofNat ({}).length)",
-                    render_lean_expr_ctx(&args[0].value, false, overloaded)
+                    render_lean_expr_with_ctx(&args[0].value, false, ctx)
                 );
             }
             if matches!(
@@ -699,8 +882,8 @@ pub(super) fn render_lean_expr_ctx(
                 return format!(
                     "({} {} {})",
                     lfn,
-                    render_lean_expr_ctx(&args[0].value, false, overloaded),
-                    render_lean_expr_ctx(&args[1].value, false, overloaded)
+                    render_lean_expr_with_ctx(&args[0].value, false, ctx),
+                    render_lean_expr_with_ctx(&args[1].value, false, ctx)
                 );
             }
             if matches!(
@@ -716,29 +899,29 @@ pub(super) fn render_lean_expr_ctx(
                 return format!(
                     "({} {} {} {})",
                     lfn,
-                    render_lean_expr_ctx(&args[0].value, false, overloaded),
-                    render_lean_expr_ctx(&args[1].value, false, overloaded),
-                    render_lean_expr_ctx(&args[2].value, false, overloaded)
+                    render_lean_expr_with_ctx(&args[0].value, false, ctx),
+                    render_lean_expr_with_ctx(&args[1].value, false, ctx),
+                    render_lean_expr_with_ctx(&args[2].value, false, ctx)
                 );
             }
             if cname == "implies" && args.len() == 2 && prop_mode {
                 return format!(
                     "({} → {})",
-                    render_lean_expr_ctx(&args[0].value, true, overloaded),
-                    render_lean_expr_ctx(&args[1].value, true, overloaded)
+                    render_lean_expr_with_ctx(&args[0].value, true, ctx),
+                    render_lean_expr_with_ctx(&args[1].value, true, ctx)
                 );
             }
             let f = if !cname.is_empty() && overloaded.contains(cname) {
                 sanitize_lean_ident(&disambiguate_fn_key(cname, args.len(), overloaded))
             } else {
-                render_lean_expr_ctx(callee, false, overloaded)
+                render_lean_expr_with_ctx(callee, false, ctx)
             };
             if args.is_empty() {
                 f
             } else {
                 let rargs: Vec<String> = args
                     .iter()
-                    .map(|a| render_lean_expr_ctx(&a.value, false, overloaded))
+                    .map(|a| render_lean_expr_with_ctx(&a.value, false, ctx))
                     .collect();
                 format!("({} {})", f, rargs.join(" "))
             }
@@ -754,12 +937,12 @@ pub(super) fn render_lean_expr_ctx(
         } => {
             let q = if *is_forall { "∀" } else { "∃" };
             let v = sanitize_lean_ident(var);
-            let b = render_lean_expr_ctx(body, true, overloaded);
+            let b = render_lean_expr_with_ctx(body, true, ctx);
             if let Some(vt) = var_ty.as_deref() {
                 format!("({} ({} : {}), {})", q, v, render_lean_type(vt), b)
             } else {
-                let s_str = render_lean_expr_ctx(lo, false, overloaded);
-                let e_str = render_lean_expr_ctx(hi, false, overloaded);
+                let s_str = render_lean_expr_with_ctx(lo, false, ctx);
+                let e_str = render_lean_expr_with_ctx(hi, false, ctx);
                 if *is_forall {
                     format!(
                         "({} ({} : Int), ({} ≤ {} ∧ {} < {}) → {})",
@@ -776,14 +959,14 @@ pub(super) fn render_lean_expr_ctx(
         ExprKind::List(es) => {
             let parts: Vec<String> = es
                 .iter()
-                .map(|e| render_lean_expr_ctx(e, false, overloaded))
+                .map(|e| render_lean_expr_with_ctx(e, false, ctx))
                 .collect();
             format!("[{}]", parts.join(", "))
         }
         ExprKind::Tuple(es) => {
             let parts: Vec<String> = es
                 .iter()
-                .map(|e| render_lean_expr_ctx(e, false, overloaded))
+                .map(|e| render_lean_expr_with_ctx(e, false, ctx))
                 .collect();
             format!("({})", parts.join(", "))
         }
@@ -795,7 +978,7 @@ pub(super) fn render_lean_expr_ctx(
                     format!(
                         "{} := {}",
                         sanitize_lean_ident(k),
-                        render_lean_expr_ctx(v, false, overloaded)
+                        render_lean_expr_with_ctx(v, false, ctx)
                     )
                 })
                 .collect();
@@ -805,24 +988,24 @@ pub(super) fn render_lean_expr_ctx(
             name, base, fields, ..
         } => {
             let rname = sanitize_lean_ident(name.rsplit('.').next().unwrap_or(name));
-            let base_s = render_lean_expr_ctx(base, false, overloaded);
+            let base_s = render_lean_expr_with_ctx(base, false, ctx);
             let fparts: Vec<String> = fields
                 .iter()
                 .map(|(k, v)| {
                     format!(
                         "{} := {}",
                         sanitize_lean_ident(k),
-                        render_lean_expr_ctx(v, false, overloaded)
+                        render_lean_expr_with_ctx(v, false, ctx)
                     )
                 })
                 .collect();
             format!("({{ {} with {} }} : {})", base_s, fparts.join(", "), rname)
         }
         ExprKind::Cast { expr: inner, .. } | ExprKind::TryCast { expr: inner, .. } => {
-            render_lean_expr_ctx(inner, prop_mode, overloaded)
+            render_lean_expr_with_ctx(inner, prop_mode, ctx)
         }
         ExprKind::GenericInst { expr: inner, .. } => {
-            render_lean_expr_ctx(inner, prop_mode, overloaded)
+            render_lean_expr_with_ctx(inner, prop_mode, ctx)
         }
         _ => {
             if prop_mode {
@@ -925,10 +1108,10 @@ fn parse_oop_bytes_write_stmt(expr: &Expr) -> Option<(&str, &'static str, &Expr,
     Some((bname.as_str(), lean_fn, &args[0].value, &args[1].value))
 }
 
-fn render_lean_block_ctx(
+pub(super) fn render_lean_block_with_ctx(
     blk: &Block,
     prop_mode: bool,
-    overloaded: &BTreeSet<String>,
+    ctx: &LeanRenderCtx<'_>,
 ) -> String {
     let mut let_parts = Vec::new();
     for st in &blk.stmts {
@@ -937,7 +1120,7 @@ fn render_lean_block_ctx(
                 let_parts.push(format!(
                     "let {} := {};",
                     sanitize_lean_ident(name),
-                    render_lean_expr_ctx(value, false, overloaded)
+                    render_lean_expr_with_ctx(value, false, ctx)
                 ));
             }
             Stmt::Expr { expr, .. } => {
@@ -948,13 +1131,13 @@ fn render_lean_block_ctx(
                         b_san,
                         lean_fn,
                         b_san,
-                        render_lean_expr_ctx(off, false, overloaded),
-                        render_lean_expr_ctx(val, false, overloaded),
+                        render_lean_expr_with_ctx(off, false, ctx),
+                        render_lean_expr_with_ctx(val, false, ctx),
                     ));
                 }
             }
             Stmt::Return { value: Some(v), .. } => {
-                let ret = render_lean_expr_ctx(v, prop_mode, overloaded);
+                let ret = render_lean_expr_with_ctx(v, prop_mode, ctx);
                 if let_parts.is_empty() {
                     return ret;
                 }
@@ -966,7 +1149,7 @@ fn render_lean_block_ctx(
     let tail = blk
         .tail
         .as_deref()
-        .map(|t| render_lean_expr_ctx(t, prop_mode, overloaded))
+        .map(|t| render_lean_expr_with_ctx(t, prop_mode, ctx))
         .unwrap_or_else(|| if prop_mode { "True".into() } else { "()".into() });
     if let_parts.is_empty() {
         tail
@@ -1097,7 +1280,12 @@ fn collect_expr_call_deps(
     deps: &mut BTreeSet<String>,
 ) -> bool {
     match &expr.kind {
-        ExprKind::Int(_) | ExprKind::Float(_) | ExprKind::Bool(_) | ExprKind::Str(_) => true,
+        ExprKind::Int(_)
+        | ExprKind::Float(_)
+        | ExprKind::Bool(_)
+        | ExprKind::Str(_)
+        | ExprKind::CStr(_)
+        | ExprKind::ByteStr(_) => true,
         ExprKind::Ident(s) => {
             if locals.contains(s)
                 || known_globals.contains(s)
@@ -1144,6 +1332,24 @@ fn collect_expr_call_deps(
         }
         ExprKind::Call { callee, args } => {
             if let ExprKind::Field { target, field } = &callee.kind {
+                if field == "raw" && args.is_empty() {
+                    return collect_expr_call_deps(target, known_globals, overloaded, locals, deps);
+                }
+                if (field == "from" || field == "new")
+                    && args.len() == 1
+                    && target_distinct_name(target).is_some_and(|n| {
+                        let short = n.rsplit('.').next().unwrap_or(n);
+                        known_globals.contains(n) || known_globals.contains(short)
+                    })
+                {
+                    return collect_expr_call_deps(
+                        &args[0].value,
+                        known_globals,
+                        overloaded,
+                        locals,
+                        deps,
+                    );
+                }
                 let supported_method = matches!(
                     field.as_str(),
                     "empty"
@@ -1172,6 +1378,12 @@ fn collect_expr_call_deps(
                         collect_expr_call_deps(&a.value, known_globals, overloaded, locals, deps)
                     });
             }
+            if let ExprKind::GenericInst { expr: inner, .. } = &callee.kind
+                && let ExprKind::Ident(cname) = &inner.kind
+                && matches!(cname.as_str(), "size_of" | "align_of" | "offset_of")
+            {
+                return true;
+            }
             if let ExprKind::Ident(cname) = &callee.kind {
                 if !matches!(
                     cname.as_str(),
@@ -1184,6 +1396,9 @@ fn collect_expr_call_deps(
                         | "bytes_write_u32_le"
                         | "bytes_write_u64_le"
                         | "implies"
+                        | "size_of"
+                        | "align_of"
+                        | "offset_of"
                 ) && map_lean_ctor_name(cname).is_none()
                     && !known_globals.contains(cname)
                     && !locals.contains(cname)

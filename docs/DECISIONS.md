@@ -643,6 +643,40 @@
 - **Tiered Non-Conflating Verification Receipts (`crates/taut-verify/src/receipt.rs`)**: Verification receipts MUST report per-layer outcomes (`Proved-Lean4`, `Proved-Z3/L0`, `Unknown`, `Skipped`, `Refuted`) and trust boundaries separately, and MUST NOT sum heterogeneous layers.
 - **Keyword-Free Everyday Verification Ergonomics (`crates/taut-syntax/src/comptime/`, `crates/taut-verify/`, `crates/taut-prove/`)**: Everyday verification ergonomics MUST prioritize pure-predicate reuse, refinement types, and macro source-span preservation without adding new verification keywords.
 
+### D-54 · Nominal Zero-Cost Distinct Types (`@distinct pub type Name = Base [where ...]`)
+- **Zero-Keyword Syntax & Phantom Generics (`crates/taut-syntax/src/{ast,parser/items,comptime}.rs`)**:
+  - `@distinct` (and optional `@derive(...)`) attach directly to `type` alias declarations (`TypeAliasDecl { is_distinct: true, .. }`), adding zero new lexer keywords (`D-01`) and supporting both concrete types (`@distinct pub type UserId = Int where self > 0`, `@distinct pub type GoMutexPtr = MutPtr[UInt8]`) and phantom generics (`@distinct pub type Id[T] = Int32 where self >= 0`).
+  - `pub const` sentinels (`pub const NO_BLOCK BlockId = BlockId.from(-1)`) evaluate at compile time and participate directly in `match` patterns.
+- **Default Zero Implicit Inheritance & Explicit Sound Boundary (`crates/taut-verify/src/checker/distinct.rs`)**:
+  - A `@distinct` type is strictly nominal: it NEVER implicitly converts to or from `Base`, another `@distinct` type, or a different phantom instantiation (`Id[Expr]` vs `Id[Stmt]`).
+  - Construction MUST go through `T.from(x)` / `T.new(x)`, which statically verifies any `where` refinement predicate via L0/L1 (`E0412` on failure). Extraction goes through `u.raw()`, returning `Base` while preserving all `where` refinement facts in L0/L1 (enabling bounds-check elision on `xs[id.raw()]`).
+  - Inherent `impl T { ... }` blocks and `impl Trait for T` attach cleanly to `@distinct` types.
+- **Opt-In `@derive(...)` with Static Refinement-Closure Soundness (`E0506` / `E0412`)**:
+  - Supported `@distinct` derives are restricted to `{Eq, Ord, Hash, Display, Json, Add, Sub}` (any other trait on a `@distinct` alias fails closed with `E0506`).
+  - Read-only interfaces (`Eq`, `Ord`, `Hash`, `Display`, `Json`) forward zero-cost to `Base` strictly within `T` (never allowing `T == Base` or `T == OtherDistinct`). `@derive(Json)` synthesizes `ToJson`/`FromJson` validating any `where` predicate on decode.
+  - Closed arithmetic derives (`Add`, `Sub`) allow strictly `T + T -> T` / `T - T -> T` (forbidding `T + Base` and unary ops) and automatically prove universal refinement closure `∀ a b. P(a) ∧ P(b) => P(a op b)` via L0/L1 (failing closed with `E0412` when closure does not hold).
+- **100% Zero-Cost Erasure Across All Backends, Systems Constraints & Lean 4 (`crates/taut-lower/`, `crates/taut-{mir,kova,llvm,codegen,prove}/`)**:
+  - Pass 4.4 (`erase_distinct_type_aliases`) erases all `@distinct` types after method flattening and monomorphization, guaranteeing zero runtime boxing across MIR, Cranelift JIT, LLVM AOT, and Kova AOT — including 4-byte flat scalar packing for `List[BlockId]` (`@distinct pub type BlockId = Int32`) in `taut-kova`, `static var` (`E0825`) eligibility, direct C-ABI scalar/pointer passing in `@ffi.export` / `extern "C"`, non-RC classification in `@mem.no_cow` for non-RC bases, and 0-`sorry` Lean 4 export (`--export-lean4`, `VERIFY_CACHE_VERSION = v45`, `FN_VERIFY_CACHE_VERSION = v34`).
+
+### D-55 · Zero-Allocation Static `.rodata` Literals (`c"..."` and `b"..."`)
+- **Lexer & Static Type Semantics (`crates/taut-syntax/src/{lexer,ast,parser/exprs}.rs`, `crates/taut-verify/`)**:
+  - `c"..."` produces a compile-time NUL-terminated UTF-8 byte sequence of type `Ptr[UInt8]` (compatible with `CStr`); embedded NUL bytes (`\0` / `\x00`) are rejected at lex time.
+  - `b"..."` produces a compile-time read-only byte view of type `Span[UInt8]` (allowing arbitrary byte escapes including `\0` and `\xNN`) with exact static length `N` seeded into L0 and L1 SMT for zero-bounds-check indexing (and `E0410` compile-time OOB rejection).
+  - Bare identifiers `c` and `b` remain ordinary identifiers with zero lexer ambiguity.
+- **Zero-Heap Lowering & Multi-Backend Parity (`crates/taut-lower/`, `crates/taut-{mir,kova,llvm,codegen,wasm}/`)**:
+  - Both `c"..."` and `b"..."` are accepted in `@mem.no_heap`, `@mem.no_cow`, `--no-runtime`, `static var` (`c"..."`), and `extern "C"` calls with zero heap allocation or RC traffic.
+  - `taut-lower` lowers `ByteStr` to `Span { ptr: CStr(rodata), len: N }` and lowers proved-safe `Span[T]` indexing (`IndexTargetKind::Span { proved_safe: true }`) directly to unchecked pointer offset + load.
+  - Every backend emits static read-only storage: LLVM AOT `[N x i8]` constant globals (`ptrtoint` for `static var`), Kova AOT deduplicated `data @cstr_N` + `sym_addr.ptr<as0>`, Cranelift JIT pinned byte slices, Wasm32 linear data segments, and `taut-mir` immutable redzone-protected `.rodata` (`MIR_RODATA_BASE_ADDR`).
+
+### D-56 · Target-Accurate Compile-Time Layout Intrinsics (`comptime size_of[T]()`, `offset_of[T, field]()`, `align_of[T]()`)
+- **Unified Comptime Expression Form (`crates/taut-syntax/src/{parser/exprs,layout,comptime/}.rs`, `crates/taut-verify/`)**:
+  - `comptime <expr>` accepts inline expression form (e.g. `pub const OFF_OB_TYPE Int = comptime offset_of[PyObjectHdr, ob_type]()`) alongside `comptime { ... }`, with zero new lexer keywords.
+  - `offset_of` supports both type-argument field syntax `offset_of[T, field]()` and string syntax `offset_of[T]("field")`, failing closed with `E0206` on unknown fields or non-record types.
+- **Target-Accurate LP64 / Win64 LLP64 / 32-bit Layout & Lean 4 Export (`crates/taut-syntax/src/layout.rs`, `crates/taut-prove/src/lean4/`)**:
+  - `LayoutEngine` resolves primitives, pointers (`Ptr`/`MutPtr`/`CStr`/`ISize`/`USize`/`CSize`), LP64 vs Win64 LLP64 `CLong`/`CULong`, `@distinct` and generic type aliases, and `@ffi.repr(C)`/`@ffi.packed`/`@ffi.align`/POD records consistently across targets (`LayoutEngine::from_program_for_target`).
+  - Layout intrinsics evaluate to exact integer constants usable in `const` declarations, `requires`/`ensures` contracts, and `--export-lean4` (`TautSpec.lean` `def`s and `0 sorry` proofs).
+
+
 
 
 

@@ -339,6 +339,12 @@ impl<'a> LlvmFnGen<'a> {
         name
     }
 
+    /// Interns a zero-header raw `.rodata` byte array (`c"..."` / `b"..."`, D-55).
+    /// Uses sentinel `tag == -99` in `const_obj_globals` so `ir_module.rs` emits `[N x i8]`.
+    pub(super) fn intern_cstr_global(&mut self, bytes: &[u8]) -> String {
+        self.intern_const_obj_global(-99, bytes.len() as i64, 0, bytes.to_vec())
+    }
+
     pub(super) fn try_eval_const_scalar_word(&self, e: &Expr, expected_elem_ty: Option<&TypeExpr>) -> Option<i64> {
         let exp_name = expected_elem_ty.and_then(|t| match resolve_alias_ty(t, self.alias_bases) {
             TypeExpr::Named { name, .. } => Some(name),

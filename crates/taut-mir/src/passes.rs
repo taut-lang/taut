@@ -204,6 +204,7 @@ pub fn run_dce_pass(mf: &mut MirFunction) {
                 | MirInst::ConstFloat { dst, .. }
                 | MirInst::ConstBool { dst, .. }
                 | MirInst::ConstText { dst, .. }
+                | MirInst::ConstCStr { dst, .. }
                 | MirInst::ConstUnit { dst }
                 | MirInst::UnaryOp { dst, .. }
                 | MirInst::BinOp { dst, .. }
@@ -347,6 +348,7 @@ pub fn format_mir(mir: &MirProgram) -> String {
                     MirInst::ConstFloat { dst, val } => out.push_str(&format!("    %{} = const.f64 {}\n", dst.0, val)),
                     MirInst::ConstBool { dst, val } => out.push_str(&format!("    %{} = const.bool {}\n", dst.0, val)),
                     MirInst::ConstText { dst, val } => out.push_str(&format!("    %{} = const.text {:?}\n", dst.0, val)),
+                    MirInst::ConstCStr { dst, bytes } => out.push_str(&format!("    %{} = const.cstr len={}\n", dst.0, bytes.len())),
                     MirInst::ConstUnit { dst } => out.push_str(&format!("    %{} = const.unit\n", dst.0)),
                     MirInst::LoadLocal { dst, name, is_last_use_move, .. } => {
                         let op = if *is_last_use_move { "move.local" } else { "load.local" };

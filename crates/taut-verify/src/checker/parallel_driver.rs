@@ -680,6 +680,7 @@ impl CheckerCtx {
                         self.cur_type_param_bounds.insert(k.clone(), v.clone());
                     }
                     self.check_type_bounds(&ta.base, ta.span);
+                    self.check_distinct_type_alias_decl(ta);
                     self.cur_type_params = prev_tp;
                     self.cur_type_param_bounds = prev_bounds;
                     self.cur_file_id = prev_fid;

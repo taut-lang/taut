@@ -484,6 +484,7 @@ pub fn inst_def(inst: &MirInst) -> Option<(MirVal, MirType)> {
         MirInst::ConstFloat { dst, .. } => Some((*dst, MirType::Float)),
         MirInst::ConstBool { dst, .. } => Some((*dst, MirType::Bool)),
         MirInst::ConstText { dst, .. } => Some((*dst, MirType::Text)),
+        MirInst::ConstCStr { dst, .. } => Some((*dst, MirType::Int)),
         MirInst::ConstUnit { dst } => Some((*dst, MirType::Unit)),
         MirInst::LoadLocal { dst, ty, .. } => Some((*dst, *ty)),
         MirInst::AddrOfLocal { dst, .. } => Some((*dst, MirType::Int)),
@@ -557,6 +558,7 @@ pub fn inst_uses(inst: &MirInst) -> Vec<MirVal> {
         | MirInst::ConstFloat { .. }
         | MirInst::ConstBool { .. }
         | MirInst::ConstText { .. }
+        | MirInst::ConstCStr { .. }
         | MirInst::ConstUnit { .. }
         | MirInst::LoadLocal { .. }
         | MirInst::AddrOfLocal { .. }

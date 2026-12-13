@@ -51,6 +51,28 @@ impl<'a> FnLowerer<'a> {
                 self.emit(MirInst::ConstText { dst: d, val: s.clone() });
                 Some(d)
             }
+            ExprKind::CStr(bytes) => {
+                let d = self.fresh_val(MirType::Int);
+                self.emit(MirInst::ConstCStr { dst: d, bytes: bytes.clone() });
+                Some(d)
+            }
+            ExprKind::ByteStr(bytes) => {
+                let mut rodata = bytes.clone();
+                rodata.push(0);
+                let ptr_v = self.fresh_val(MirType::Int);
+                self.emit(MirInst::ConstCStr { dst: ptr_v, bytes: rodata });
+                let len_v = self.fresh_val(MirType::Int);
+                self.emit(MirInst::ConstInt { dst: len_v, val: bytes.len() as i64 });
+                let d = self.fresh_val(MirType::Any);
+                self.emit(MirInst::AllocRecord {
+                    dst: d,
+                    record: "Span".into(),
+                    fields: vec![("ptr".into(), ptr_v), ("len".into(), len_v)],
+                    stack_promoted: false,
+                    reuse_from: None,
+                });
+                Some(d)
+            }
             ExprKind::Ident(name) => {
                 // 1. Local variable / parameter takes lexical precedence
                 if self.var_map.contains_key(name) {
@@ -78,6 +100,11 @@ impl<'a> FnLowerer<'a> {
                         MirConst::Text(s) => {
                             let d = self.fresh_val(MirType::Text);
                             self.emit(MirInst::ConstText { dst: d, val: s.clone() });
+                            d
+                        }
+                        MirConst::CStr(bytes) => {
+                            let d = self.fresh_val(MirType::Int);
+                            self.emit(MirInst::ConstCStr { dst: d, bytes: bytes.clone() });
                             d
                         }
                     });

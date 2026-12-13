@@ -309,6 +309,8 @@ fn expr_has_unsafe_or_control_exit(expr: &Expr) -> bool {
         | ExprKind::Float(_)
         | ExprKind::Bool(_)
         | ExprKind::Str(_)
+        | ExprKind::CStr(_)
+        | ExprKind::ByteStr(_)
         | ExprKind::Ident(_)
         | ExprKind::UnitValue { .. } => false,
         ExprKind::Binary { left, right, .. }
@@ -434,6 +436,8 @@ fn expr_mentions_ident(expr: &Expr, var: &str) -> bool {
         | ExprKind::Float(_)
         | ExprKind::Bool(_)
         | ExprKind::Str(_)
+        | ExprKind::CStr(_)
+        | ExprKind::ByteStr(_)
         | ExprKind::UnitValue { .. } => false,
         ExprKind::Ident(s) => s == var,
         ExprKind::Binary { left, right, .. }
@@ -534,6 +538,8 @@ fn expr_is_pure_read_only(expr: &Expr) -> bool {
         | ExprKind::Float(_)
         | ExprKind::Bool(_)
         | ExprKind::Str(_)
+        | ExprKind::CStr(_)
+        | ExprKind::ByteStr(_)
         | ExprKind::Ident(_)
         | ExprKind::UnitValue { .. } => true,
         ExprKind::Binary { left, right, .. }

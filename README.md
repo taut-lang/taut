@@ -489,8 +489,8 @@ cargo build --release --bin taut
 ## Documentation & Links
 
 - **Website**: [Overview](https://taut-lang.github.io/) · [Getting Started Guide](https://taut-lang.github.io/guide/) · [Language Specification](https://taut-lang.github.io/spec/) · [Cookbook](https://taut-lang.github.io/cookbook/) · [Stdlib Reference](https://taut-lang.github.io/stdlib/) · [References (CLI / Errors / Attributes / ADRs)](https://taut-lang.github.io/references/)
-- **Formal Verification, Threat Model & Benchmarks**: [`docs/formal-verification-best-practices.md`](docs/formal-verification-best-practices.md) · [`docs/THREAT_MODEL.md`](docs/THREAT_MODEL.md) · [`benchmarks/verification/SCOREBOARD.md`](benchmarks/verification/SCOREBOARD.md) · [`benchmarks/verification/SVCOMP_OFFICIAL_REPORT.md`](benchmarks/verification/SVCOMP_OFFICIAL_REPORT.md) · [`proofs/lean4/CoreTautSoundness.lean`](proofs/lean4/CoreTautSoundness.lean)
-- **Design & Architecture**: [`docs/DECISIONS.md`](docs/DECISIONS.md) (`D-01`–`D-42`) · [`docs/completeness-matrix.md`](docs/completeness-matrix.md) · [`docs/adr/`](docs/adr/) (`ADR-0001`–`ADR-0008`)
+- **Formal Verification, Systems Guide & Benchmarks**: [`docs/formal-verification-best-practices.md`](docs/formal-verification-best-practices.md) · [`docs/guides/systems-and-runtime-best-practices.md`](docs/guides/systems-and-runtime-best-practices.md) · [`docs/THREAT_MODEL.md`](docs/THREAT_MODEL.md) · [`benchmarks/verification/SCOREBOARD.md`](benchmarks/verification/SCOREBOARD.md) · [`benchmarks/verification/SVCOMP_OFFICIAL_REPORT.md`](benchmarks/verification/SVCOMP_OFFICIAL_REPORT.md) · [`proofs/lean4/CoreTautSoundness.lean`](proofs/lean4/CoreTautSoundness.lean)
+- **Design & Architecture**: [`docs/DECISIONS.md`](docs/DECISIONS.md) (`D-01`–`D-56`) · [`docs/completeness-matrix.md`](docs/completeness-matrix.md) · [`docs/adr/`](docs/adr/) (`ADR-0001`–`ADR-0008`)
 - **Releases & Org Migration**: [`docs/org-migration-and-release.md`](docs/org-migration-and-release.md) · [`packaging/`](packaging/)
 
 ## License

@@ -30,6 +30,9 @@ impl CheckerCtx {
                         return true;
                     }
                 }
+                if let Some((ta, _)) = self.distinct_type_info(&base) {
+                    return ta.has_distinct_derive(iface_name);
+                }
                 if matches!(iface_name, "Eq" | "Hash" | "Display") {
                     if name == "Bool"
                         || name == "Text"
@@ -100,6 +103,17 @@ impl CheckerCtx {
                 _ => {}
             }
         }
+        if let Some((_, base_ty)) = self.distinct_type_info(&base) {
+            return match (field, arity) {
+                ("raw", 0) => Some(base_ty),
+                ("display" | "to_s", 0) if self.type_implements(recv_ty, "Display") => {
+                    Some(named_ty("Text"))
+                }
+                ("hash", 0) if self.type_implements(recv_ty, "Hash") => Some(named_ty("Int")),
+                ("eq", 1) if self.type_implements(recv_ty, "Eq") => Some(named_ty("Bool")),
+                _ => None,
+            };
+        }
         let is_structural_ty = match &base {
             TypeExpr::Tuple(_, _) => true,
             TypeExpr::Named { name, .. } => {
@@ -118,7 +132,9 @@ impl CheckerCtx {
             return None;
         }
         match (field, arity) {
-            ("display", 0) if self.type_implements(recv_ty, "Display") => Some(named_ty("Text")),
+            ("display" | "to_s", 0) if self.type_implements(recv_ty, "Display") => {
+                Some(named_ty("Text"))
+            }
             ("hash", 0) if self.type_implements(recv_ty, "Hash") => Some(named_ty("Int")),
             ("eq", 1) if self.type_implements(recv_ty, "Eq") => Some(named_ty("Bool")),
             _ => None,

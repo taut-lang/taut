@@ -7,6 +7,7 @@ mod contracts_kernel;
 mod ctx_init;
 mod decls;
 mod diag_polish;
+mod distinct;
 mod exprs;
 mod exprs_calls;
 mod exprs_call_dispatch;
@@ -1465,6 +1466,20 @@ impl CheckerCtx {
                 output_ty: named_ty("UInt8"),
                 kind: IndexTargetKind::BytesSlice,
             },
+            TypeExpr::Named { name, args, .. } if name == "Span" || name == "MutSpan" => {
+                let elem_ty = args.first().cloned().unwrap_or_else(|| named_ty("UInt8"));
+                ResolvedIndexOp {
+                    node_id: expr.id,
+                    span: expr.span,
+                    receiver_ty: raw_tty.clone(),
+                    key_ty: named_ty("Int"),
+                    output_ty: elem_ty.clone(),
+                    kind: IndexTargetKind::Span {
+                        elem_ty,
+                        proved_safe: false,
+                    },
+                }
+            }
             _ => {
                 let is_tparam = self.type_depends_on_active_tparam(raw_tty);
                 let (impl_owner, type_args) = match raw_tty {

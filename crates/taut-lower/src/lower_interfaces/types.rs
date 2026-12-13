@@ -239,6 +239,42 @@ impl LowerCtx {
         cur
     }
 
+    /// Resolves transparent type aliases & associated types while preserving nominal `@distinct`
+    /// type names (`D-54`) so `.raw()` and inherent `impl Distinct` methods dispatch accurately
+    /// before Pass 4.4 (`erase_distinct_type_aliases`).
+    pub(super) fn resolve_transparent_alias(&self, ty: &TypeExpr) -> TypeExpr {
+        let mut cur = ty.clone();
+        for _ in 0..8 {
+            if let TypeExpr::Named { name, args, .. } = &cur {
+                if let Some(ta) = self.type_aliases.get(name) {
+                    if ta.is_distinct {
+                        break;
+                    }
+                    cur = instantiate_alias_base(ta, args);
+                    continue;
+                }
+                if args.is_empty() {
+                    if let Some((head, assoc)) = name.split_once('.') {
+                        if let Some((impl_tps, aty)) =
+                            self.impl_assoc_types.get(&(head.to_string(), assoc.to_string()))
+                        {
+                            if impl_tps.is_empty() {
+                                cur = aty.clone();
+                                continue;
+                            }
+                        }
+                    }
+                    if let Some(base) = self.alias_bases.get(name) {
+                        cur = base.clone();
+                        continue;
+                    }
+                }
+            }
+            break;
+        }
+        cur
+    }
+
     pub(super) fn is_float_ty(&self, ty: &TypeExpr) -> bool {
         matches!(
             self.resolve_alias(ty),
@@ -276,6 +312,40 @@ impl LowerCtx {
                     || self.enum_names.contains(&name)
                     || self.generic_enums.contains_key(&name)
             }
+        }
+    }
+
+    pub(super) fn maybe_cast_distinct_literal(&self, lv: Expr, base_ty: &TypeExpr, sp: Span) -> Expr {
+        let is_narrow_scalar = matches!(
+            base_ty,
+            TypeExpr::Named { name, args, .. }
+                if args.is_empty()
+                    && matches!(
+                        name.as_str(),
+                        "Int8" | "Int16" | "Int32" | "UInt8" | "UInt16" | "UInt32" | "UInt64"
+                            | "USize" | "ISize" | "Byte" | "Float32" | "Float16" | "BFloat16"
+                    )
+        );
+        if !is_narrow_scalar {
+            return lv;
+        }
+        let is_untyped_lit = matches!(&lv.kind, ExprKind::Int(_) | ExprKind::Float(_))
+            || matches!(
+                &lv.kind,
+                ExprKind::Unary { op: UnOp::Neg, expr: inner }
+                    if matches!(inner.kind, ExprKind::Int(_) | ExprKind::Float(_))
+            );
+        if is_untyped_lit {
+            Expr {
+                kind: ExprKind::Cast {
+                    expr: Box::new(lv),
+                    ty: base_ty.clone(),
+                },
+                span: sp,
+                id: Default::default(),
+            }
+        } else {
+            lv
         }
     }
 
@@ -431,6 +501,8 @@ impl LowerCtx {
             ExprKind::Float(_) => named_ty("Float"),
             ExprKind::Bool(_) => named_ty("Bool"),
             ExprKind::Str(_) => named_ty("Text"),
+            ExprKind::CStr(_) => generic_ty("Ptr", vec![named_ty("UInt8")]),
+            ExprKind::ByteStr(_) => generic_ty("Span", vec![named_ty("UInt8")]),
             ExprKind::Ident(s) => {
                 if s == "None" {
                     return generic_ty("Option", vec![named_ty("Any")]);
@@ -1113,6 +1185,12 @@ impl LowerCtx {
                                 ) {
                                     return bt;
                                 }
+                                if (field == "from" || field == "new")
+                                    && args.len() == 1
+                                    && self.type_aliases.get(tname).is_some_and(|ta| ta.is_distinct)
+                                {
+                                    return generic_ty(tname, type_args.clone());
+                                }
                             }
                         }
                         let rty = self.infer_expr_ty(target, var_types);
@@ -1184,6 +1262,12 @@ impl LowerCtx {
                                 ) {
                                     return bt;
                                 }
+                                if (field == "from" || field == "new")
+                                    && args.len() == 1
+                                    && self.type_aliases.get(tname).is_some_and(|ta| ta.is_distinct)
+                                {
+                                    return generic_ty(tname, type_args.clone());
+                                }
                             }
                         }
                     }
@@ -1219,10 +1303,24 @@ impl LowerCtx {
                             ) {
                                 return bt;
                             }
+                            if (field == "from" || field == "new")
+                                && args.len() == 1
+                                && self.type_aliases.get(ename).is_some_and(|ta| ta.is_distinct)
+                            {
+                                return named_ty(ename);
+                            }
                         }
                     }
                     let rty = self.infer_expr_ty(target, var_types);
                     let rbase = self.resolve_alias(&rty);
+                    if field == "raw" && args.is_empty() {
+                        if let TypeExpr::Named { name: orig, .. } = &rty
+                            && self.type_aliases.get(orig).is_some_and(|ta| ta.is_distinct)
+                            && !self.has_concrete_method(orig, "raw")
+                        {
+                            return rbase;
+                        }
+                    }
                     match &rbase {
                         TypeExpr::Dyn { interface, .. } => {
                             if let Some(layout) = self.dyn_interfaces.get(interface) {
@@ -1277,7 +1375,7 @@ impl LowerCtx {
                             return dst;
                         }
                     }
-                    if field == "display"
+                    if (field == "display" || field == "to_s")
                         && args.is_empty()
                         && matches!(
                             self.resolve_alias(&self.infer_expr_ty(target, var_types)),
@@ -1287,6 +1385,7 @@ impl LowerCtx {
                                     "Text" | "Int" | "Int8" | "Int16" | "Int32" | "Int64" | "ISize"
                                     | "UInt8" | "UInt16" | "UInt32" | "UInt64" | "USize" | "Byte"
                                     | "Float" | "Float64" | "Float32" | "Float16" | "BFloat16" | "Bool"
+                                    | "Ptr" | "MutPtr" | "CStr"
                                 )
                         )
                     {

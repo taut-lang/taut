@@ -274,6 +274,9 @@ pub struct TypeAliasDecl {
     pub is_pub: bool,
     #[serde(default)]
     pub is_pub_pkg: bool,
+    /// `true` when declared with `@distinct` (`D-54`): zero-cost nominal type with 0 implicit inheritance.
+    #[serde(default)]
+    pub is_distinct: bool,
     pub name: String,
     pub type_params: Vec<String>,
     #[serde(default)]
@@ -287,6 +290,41 @@ pub struct TypeAliasDecl {
     pub base: TypeExpr,
     pub predicate: Option<Expr>,
     pub span: Span,
+}
+
+impl TypeAliasDecl {
+    /// Returns all trait names listed in `@derive(...)` attributes on this type alias (`D-54`).
+    pub fn distinct_derives(&self) -> Vec<String> {
+        let mut out = Vec::new();
+        for a in &self.attrs {
+            if a.name == "derive" {
+                for arg in &a.args {
+                    match &arg.value.kind {
+                        ExprKind::Ident(name) | ExprKind::Str(name) => out.push(name.clone()),
+                        _ => {}
+                    }
+                }
+            }
+        }
+        out
+    }
+
+    /// Returns `true` iff this `@distinct` type explicitly derived `iface` (`D-54`).
+    pub fn has_distinct_derive(&self, iface: &str) -> bool {
+        if !self.is_distinct {
+            return false;
+        }
+        let derives = self.distinct_derives();
+        match iface {
+            "Json" | "ToJson" | "FromJson" | "Serialize" | "Deserialize" => derives.iter().any(|d| {
+                matches!(
+                    d.as_str(),
+                    "Json" | "ToJson" | "FromJson" | "Serialize" | "Deserialize"
+                )
+            }),
+            other => derives.iter().any(|d| d == other),
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -864,6 +902,10 @@ pub enum ExprKind {
     Float(f64),
     Bool(bool),
     Str(String),
+    /// Zero-alloc static `.rodata` byte pointer (`c"..."` with trailing `\0`, type `Ptr[UInt8]`, D-55).
+    CStr(Vec<u8>),
+    /// Zero-alloc static `.rodata` byte view (`b"..."`, type `Span[UInt8]` with static `.len`, D-55).
+    ByteStr(Vec<u8>),
     Ident(String),
     Binary {
         op: BinOp,
@@ -1944,6 +1986,21 @@ impl Expr {
         }
     }
 
+    /// If this expression is a static `.rodata` `c"..."` literal (optionally cast or wrapped in `Distinct.from(...)`), returns its raw bytes.
+    pub fn as_static_cstr_bytes(&self) -> Option<&[u8]> {
+        match &self.kind {
+            ExprKind::CStr(bytes) => Some(bytes.as_slice()),
+            ExprKind::Cast { expr, .. } => expr.as_static_cstr_bytes(),
+            ExprKind::Call { callee, args }
+                if args.len() == 1
+                    && matches!(&callee.kind, ExprKind::Field { field, .. } if field == "from" || field == "new") =>
+            {
+                args[0].value.as_static_cstr_bytes()
+            }
+            _ => None,
+        }
+    }
+
     /// Evaluates a verified constant initializer for `@static_global`/`@thread_local`
     /// storage into its 64-bit raw bit representation.
     pub fn eval_static_init_bits(&self) -> i64 {
@@ -1957,6 +2014,12 @@ impl Expr {
                 _ => 0,
             },
             ExprKind::Cast { expr, .. } => expr.eval_static_init_bits(),
+            ExprKind::Call { callee, args }
+                if args.len() == 1
+                    && matches!(&callee.kind, ExprKind::Field { field, .. } if field == "from" || field == "new") =>
+            {
+                args[0].value.eval_static_init_bits()
+            }
             _ => 0,
         }
     }

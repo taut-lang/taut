@@ -65,6 +65,15 @@ impl CheckerCtx {
                 if en != an {
                     return false;
                 }
+                if self.is_distinct_type_name(en) {
+                    if ea.len() != aa.len() {
+                        return false;
+                    }
+                    return ea
+                        .iter()
+                        .zip(aa.iter())
+                        .all(|(x, y)| self.types_compatible(x, y));
+                }
                 if ea.is_empty() || aa.is_empty() {
                     return true;
                 }
@@ -208,6 +217,8 @@ impl CheckerCtx {
             }
             ExprKind::Bool(_) | ExprKind::Quantifier { .. } => named_ty("Bool"),
             ExprKind::Str(_) => named_ty("Text"),
+            ExprKind::CStr(_) => generic_ty("Ptr", vec![named_ty("UInt8")]),
+            ExprKind::ByteStr(_) => generic_ty("Span", vec![named_ty("UInt8")]),
             ExprKind::Ident(s) => {
                 if s == "None" {
                     return generic_ty("Option", vec![named_ty("Any")]);
@@ -497,6 +508,9 @@ impl CheckerCtx {
                         return named_ty("Any");
                     }
                     let rt = self.infer_expr_type_expected(right, Some(&lt), var_types);
+                    if let Some(dty) = self.infer_distinct_binary_type(op, &lt, &rt) {
+                        return dty;
+                    }
                     if (left_untyped_int && self.is_int_ty(&rt))
                         || (left_untyped_float && self.is_float_ty(&rt))
                     {
@@ -571,6 +585,11 @@ impl CheckerCtx {
                     TypeExpr::Named { name, .. } if name == "Bytes" || name == "BytesSlice" => {
                         named_ty("UInt8")
                     }
+                    TypeExpr::Named { name, args, .. }
+                        if (name == "Span" || name == "MutSpan") && !args.is_empty() =>
+                    {
+                        args[0].clone()
+                    }
                     _ => self
                         .resolve_op_method(&raw_t, "index")
                         .and_then(|m| m.ret_ty)
@@ -588,6 +607,11 @@ impl CheckerCtx {
                     named_ty("Any")
                 }
                 ExprKind::Field { target, field } => {
+                    if let Some((_, distinct_ty, _)) =
+                        self.resolve_distinct_ctor_target(target, field, var_types)
+                    {
+                        return distinct_ty;
+                    }
                     if let ExprKind::GenericInst { expr: inner, type_args } = &target.kind {
                         if let ExprKind::Ident(tname) = &inner.kind {
                             if !var_types.contains_key(tname) && self.is_known_type_name(tname) {
@@ -634,7 +658,10 @@ impl CheckerCtx {
                         }
                     }
                     let recv_ty = self.infer_expr_type(target, var_types);
-                    if field == "raw" {
+                    if field == "raw" && args.is_empty() {
+                        if let Some((_, base_ty)) = self.distinct_type_info(&recv_ty) {
+                            return base_ty;
+                        }
                         if let TypeExpr::Named { name: bn, .. } = self.resolve_base_type(&recv_ty) {
                             if let Some(bf) = self.bitfields.get(&bn) {
                                 return bf.backing_ty.clone();
@@ -674,7 +701,7 @@ impl CheckerCtx {
                 }
                 ExprKind::GenericInst { expr: inner, type_args } => {
                     if let ExprKind::Ident(fname) = &inner.kind {
-                        if fname == "size_of" || fname == "align_of" {
+                        if fname == "size_of" || fname == "align_of" || fname == "offset_of" {
                             return named_ty("USize");
                         }
                         if fname == "null_ptr" {
@@ -1567,6 +1594,8 @@ impl CheckerCtx {
             ExprKind::Float(x) => ExprKind::Float(*x),
             ExprKind::Bool(b) => ExprKind::Bool(*b),
             ExprKind::Str(s) => ExprKind::Str(s.clone()),
+            ExprKind::CStr(b) => ExprKind::CStr(b.clone()),
+            ExprKind::ByteStr(b) => ExprKind::ByteStr(b.clone()),
             ExprKind::UnitValue { value, unit } => ExprKind::UnitValue {
                 value: *value,
                 unit: unit.clone(),

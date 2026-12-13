@@ -372,6 +372,13 @@ impl<'a, 'b> MirJitEmitter<'a, 'b> {
                 let v = self.builder.ins().iconst(types::I64, ptr);
                 self.val_map.insert(*dst, v);
             }
+            MirInst::ConstCStr { dst, bytes } => {
+                let boxed: Box<[u8]> = bytes.clone().into_boxed_slice();
+                let ptr = boxed.as_ptr() as usize as i64;
+                self.interned_strings.push(boxed);
+                let v = self.builder.ins().iconst(types::I64, ptr);
+                self.val_map.insert(*dst, v);
+            }
             MirInst::RcMove { .. } => {}
             MirInst::Trap { .. } => {
                 self.emit_trap_unwind(self.rt.assert_fail, self.plan.f.span.line);

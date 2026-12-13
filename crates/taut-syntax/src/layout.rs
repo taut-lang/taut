@@ -1133,21 +1133,97 @@ pub fn align_up(offset: usize, align: usize) -> usize {
     (offset + align - 1) & !(align - 1)
 }
 
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone)]
 pub struct LayoutEngine {
     pub aliases: BTreeMap<String, TypeExpr>,
+    pub generic_aliases: BTreeMap<String, (Vec<String>, TypeExpr)>,
     pub records: BTreeMap<String, RecordDecl>,
     pub unions: BTreeMap<String, UnionDecl>,
     pub bitfields: BTreeMap<String, BitfieldDecl>,
+    pub target_os: String,
+    pub pointer_width: usize,
+}
+
+impl Default for LayoutEngine {
+    fn default() -> Self {
+        let cfg = crate::active_target_cfg();
+        Self {
+            aliases: BTreeMap::new(),
+            generic_aliases: BTreeMap::new(),
+            records: BTreeMap::new(),
+            unions: BTreeMap::new(),
+            bitfields: BTreeMap::new(),
+            target_os: cfg.os,
+            pointer_width: cfg.pointer_width,
+        }
+    }
+}
+
+fn subst_layout_type(ty: &TypeExpr, subst: &BTreeMap<String, TypeExpr>) -> TypeExpr {
+    match ty {
+        TypeExpr::Named {
+            name,
+            version,
+            args,
+            span,
+        } => {
+            if args.is_empty()
+                && let Some(rep) = subst.get(name)
+            {
+                return rep.clone();
+            }
+            TypeExpr::Named {
+                name: name.clone(),
+                version: version.clone(),
+                args: args.iter().map(|a| subst_layout_type(a, subst)).collect(),
+                span: *span,
+            }
+        }
+        TypeExpr::Tuple(items, span) => TypeExpr::Tuple(
+            items.iter().map(|a| subst_layout_type(a, subst)).collect(),
+            *span,
+        ),
+        TypeExpr::Array { elem, len, span } => TypeExpr::Array {
+            elem: Box::new(subst_layout_type(elem, subst)),
+            len: *len,
+            span: *span,
+        },
+        TypeExpr::Fn {
+            params,
+            ret,
+            effects,
+            span,
+        } => TypeExpr::Fn {
+            params: params.iter().map(|a| subst_layout_type(a, subst)).collect(),
+            ret: ret.as_ref().map(|r| Box::new(subst_layout_type(r, subst))),
+            effects: effects.clone(),
+            span: *span,
+        },
+        TypeExpr::Dyn { .. } => ty.clone(),
+    }
 }
 
 impl LayoutEngine {
     pub fn from_program(program: &Program) -> Self {
-        let mut eng = Self::default();
+        let cfg = crate::active_target_cfg();
+        Self::from_program_for_target(program, &cfg)
+    }
+
+    pub fn from_program_for_target(program: &Program, cfg: &crate::TargetCfg) -> Self {
+        let mut eng = Self {
+            target_os: cfg.os.clone(),
+            pointer_width: cfg.pointer_width,
+            ..Self::default()
+        };
         for item in &program.items {
             match item {
                 Item::TypeAlias(ta) => {
-                    eng.aliases.insert(ta.name.clone(), ta.base.clone());
+                    if ta.type_params.is_empty() {
+                        eng.aliases.insert(ta.name.clone(), ta.base.clone());
+                    } else {
+                        eng.generic_aliases
+                            .insert(ta.name.clone(), (ta.type_params.clone(), ta.base.clone()));
+                    }
                 }
                 Item::Enum(e) if e.type_params.is_empty() => {
                     if let Some(repr_ty) = explicit_int_repr_attr(&e.attrs) {
@@ -1169,6 +1245,14 @@ impl LayoutEngine {
         eng
     }
 
+    pub fn pointer_bytes(&self) -> usize {
+        if self.pointer_width == 0 {
+            8
+        } else {
+            (self.pointer_width / 8).max(1)
+        }
+    }
+
     pub fn resolve_alias(&self, ty: &TypeExpr) -> TypeExpr {
         let mut cur = ty.clone();
         for _ in 0..8 {
@@ -1178,7 +1262,30 @@ impl LayoutEngine {
                         cur = base.clone();
                         continue;
                     }
+                } else if let Some((tps, base)) = self.generic_aliases.get(name) {
+                    if tps.len() == args.len() {
+                        let mut subst = BTreeMap::new();
+                        for (tp, arg) in tps.iter().zip(args.iter()) {
+                            subst.insert(tp.clone(), arg.clone());
+                        }
+                        cur = subst_layout_type(base, &subst);
+                        continue;
+                    }
                 }
+            }
+            break;
+        }
+        cur
+    }
+
+    pub fn resolve_alias_name(&self, type_name: &str) -> String {
+        let mut cur = type_name.to_string();
+        for _ in 0..8 {
+            if let Some(TypeExpr::Named { name, args, .. }) = self.aliases.get(&cur)
+                && args.is_empty()
+            {
+                cur = name.clone();
+                continue;
             }
             break;
         }
@@ -1244,6 +1351,28 @@ impl LayoutEngine {
                 (stride * (*len), ea.max(1))
             }
             TypeExpr::Named { name, args, .. } => {
+                let ptr_b = self.pointer_bytes();
+                if matches!(
+                    name.as_str(),
+                    "Ptr" | "MutPtr" | "CStr" | "ISize" | "USize" | "CSize"
+                ) {
+                    return (ptr_b, ptr_b);
+                }
+                if matches!(name.as_str(), "CShort" | "CUShort") {
+                    return (2, 2);
+                }
+                if matches!(name.as_str(), "CLong" | "CULong") {
+                    // LP64 (Linux/macOS 64-bit) = 8B; Win64 LLP64 & 32-bit = 4B (D-56).
+                    let sz = if self.target_os == "windows" || ptr_b <= 4 {
+                        4
+                    } else {
+                        8
+                    };
+                    return (sz, sz);
+                }
+                if matches!(name.as_str(), "CLongLong" | "CULongLong") {
+                    return (8, 8);
+                }
                 if let Some(sk) = ScalarKind::from_name(name) {
                     return (sk.byte_size(), sk.align());
                 }
@@ -1253,11 +1382,8 @@ impl LayoutEngine {
                 if name == "Bool" {
                     return (1, 1);
                 }
-                if name == "CVoid" {
+                if matches!(name.as_str(), "CVoid" | "Unit") {
                     return (0, 1);
-                }
-                if matches!(name.as_str(), "Ptr" | "MutPtr" | "CStr") {
-                    return (8, 8);
                 }
                 if name == "Array" && args.len() == 2 {
                     if let Ok(n) = args[1].display_name().parse::<usize>() {
@@ -1275,9 +1401,12 @@ impl LayoutEngine {
                 if let Some(sl) = self.struct_layout_depth(name, depth + 1) {
                     return (sl.size, sl.align);
                 }
-                (8, 8)
+                (ptr_b, ptr_b)
             }
-            TypeExpr::Tuple(_, _) | TypeExpr::Dyn { .. } | TypeExpr::Fn { .. } => (8, 8),
+            TypeExpr::Tuple(_, _) | TypeExpr::Dyn { .. } | TypeExpr::Fn { .. } => {
+                let ptr_b = self.pointer_bytes();
+                (ptr_b, ptr_b)
+            }
         }
     }
 
@@ -1565,6 +1694,8 @@ impl LayoutEngine {
     }
 
     pub fn offset_of(&self, type_name: &str, field_name: &str) -> Option<usize> {
+        let resolved_name = self.resolve_alias_name(type_name);
+        let type_name = resolved_name.as_str();
         if let Some(sl) = self.struct_layout(type_name) {
             if let Some(off) = sl
                 .fields

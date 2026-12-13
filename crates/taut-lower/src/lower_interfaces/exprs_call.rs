@@ -71,6 +71,34 @@ impl LowerCtx {
                                     span: sp,
                                  id: Default::default() };
                             }
+                            if fname == "offset_of"
+                                && ((type_args.len() == 2 && args.is_empty())
+                                    || (type_args.len() == 1 && args.len() == 1))
+                            {
+                                let tname = type_args[0].display_name();
+                                let field_name = if type_args.len() == 2 && args.is_empty() {
+                                    Some(type_args[1].display_name())
+                                } else if let ExprKind::Str(s) = &args[0].value.kind {
+                                    Some(s.clone())
+                                } else {
+                                    None
+                                };
+                                let off = field_name
+                                    .and_then(|f| self.layout.offset_of(&tname, &f))
+                                    .unwrap_or(0) as i64;
+                                return Expr {
+                                    kind: ExprKind::Cast {
+                                        expr: Box::new(Expr {
+                                            kind: ExprKind::Int(off),
+                                            span: sp,
+                                            id: Default::default(),
+                                        }),
+                                        ty: named_ty("USize"),
+                                    },
+                                    span: sp,
+                                    id: Default::default(),
+                                };
+                            }
                             if fname == "null_ptr" && args.is_empty() {
                                 let target_ty = generic_ty(
                                     "MutPtr",
@@ -261,6 +289,15 @@ impl LowerCtx {
                                         tname, field, type_args, args, var_types, ret_ty, expected_ty, callee.span, sp,
                                     ) {
                                         return bi;
+                                    }
+                                    if (field == "from" || field == "new")
+                                        && args.len() == 1
+                                        && let Some(ta) = self.type_aliases.get(tname).cloned()
+                                        && ta.is_distinct
+                                    {
+                                        let base_ty = self.resolve_alias(&instantiate_alias_base(&ta, type_args));
+                                        let lv = self.lower_expr(&args[0].value, var_types, ret_ty, Some(&base_ty));
+                                        return self.maybe_cast_distinct_literal(lv, &base_ty, sp);
                                     }
                                 }
                             }
@@ -858,6 +895,15 @@ impl LowerCtx {
                                     ) {
                                         return bi;
                                     }
+                                    if (field == "from" || field == "new")
+                                        && args.len() == 1
+                                        && let Some(ta) = self.type_aliases.get(tname).cloned()
+                                        && ta.is_distinct
+                                    {
+                                        let base_ty = self.resolve_alias(&instantiate_alias_base(&ta, type_args));
+                                        let lv = self.lower_expr(&args[0].value, var_types, ret_ty, Some(&base_ty));
+                                        return self.maybe_cast_distinct_literal(lv, &base_ty, sp);
+                                    }
                                 }
                             }
                         }
@@ -935,6 +981,15 @@ impl LowerCtx {
                                 ) {
                                     return bi;
                                 }
+                                if (field == "from" || field == "new")
+                                    && args.len() == 1
+                                    && let Some(ta) = self.type_aliases.get(ename).cloned()
+                                    && ta.is_distinct
+                                {
+                                    let base_ty = self.resolve_alias(&ta.base);
+                                    let lv = self.lower_expr(&args[0].value, var_types, ret_ty, Some(&base_ty));
+                                    return self.maybe_cast_distinct_literal(lv, &base_ty, sp);
+                                }
                             }
                         }
 
@@ -1008,6 +1063,12 @@ impl LowerCtx {
                             }
                             TypeExpr::Named { name, args: rargs, .. } => {
                                 if field == "raw" && args.is_empty() {
+                                    if let TypeExpr::Named { name: orig, .. } = &recv_ty
+                                        && self.type_aliases.get(orig).is_some_and(|ta| ta.is_distinct)
+                                        && !self.has_concrete_method(orig, "raw")
+                                    {
+                                        return lowered_target;
+                                    }
                                     if let Some(bl) = self.bitfields.get(name).cloned() {
                                         return Expr {
                                             kind: ExprKind::Cast {
@@ -1111,7 +1172,7 @@ impl LowerCtx {
                                     sp,
                                 ) {
                                     return bi_expr;
-                                } else if field == "display" && args.is_empty() {
+                                } else if (field == "display" || field == "to_s") && args.is_empty() {
                                     if let Some(disp) = self.build_structural_display(
                                         lowered_target.clone(),
                                         &recv_ty,
@@ -1238,7 +1299,7 @@ impl LowerCtx {
                                 }
                             }
                             TypeExpr::Tuple(_, _) => {
-                                if field == "display" && args.is_empty() {
+                                if (field == "display" || field == "to_s") && args.is_empty() {
                                     if let Some(disp) = self.build_structural_display(
                                         lowered_target.clone(),
                                         &recv_ty,

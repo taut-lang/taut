@@ -80,6 +80,19 @@ impl LowerCtx {
                         },
                         _ => None,
                     };
+                    let pre_ty = pre_ty.or_else(|| {
+                        if ty.is_none() {
+                            let cand = self.infer_expr_ty(value, var_types);
+                            if matches!(
+                                &cand,
+                                TypeExpr::Named { name: dn, .. }
+                                    if self.type_aliases.get(dn).is_some_and(|ta| ta.is_distinct)
+                            ) {
+                                return Some(cand);
+                            }
+                        }
+                        None
+                    });
                     let is_bf_pre = matches!(
                         &pre_ty,
                         Some(TypeExpr::Named { name: bn, .. }) if self.bitfields.contains_key(bn)

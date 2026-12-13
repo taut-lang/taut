@@ -1,0 +1,838 @@
+//! Nominal `@distinct pub type Name = Base [where ...]` verification (`D-54`).
+//!
+//! Enforces:
+//!   - Default 0 implicit inheritance (strict nominal isolation from `Base` and other `@distinct` types)
+//!   - Explicit boundary construction (`Type.from(x)` / `Type.new(x)`) with static L0/L1 `where` proof
+//!   - Explicit extraction (`x.raw()`) preserving `where` refinement facts into L0/L1
+//!   - Explicit `@derive(Eq, Ord, Hash, Display, Json, Add, Sub)` authorization with automatic
+//!     L0/L1 refinement-closure verification for closed value-producing arithmetic (`Add` / `Sub`).
+
+use super::*;
+
+const DISTINCT_ALLOWED_DERIVES: &[&str] = &[
+    "Eq",
+    "Ord",
+    "Hash",
+    "Display",
+    "Json",
+    "ToJson",
+    "FromJson",
+    "Serialize",
+    "Deserialize",
+    "Add",
+    "Sub",
+];
+
+fn subst_expr_for_self(expr: &Expr, replacement: &Expr) -> Expr {
+    let kind = match &expr.kind {
+        ExprKind::Ident(s) if s == "self" => return replacement.clone(),
+        ExprKind::Binary { op, left, right } => ExprKind::Binary {
+            op: *op,
+            left: Box::new(subst_expr_for_self(left, replacement)),
+            right: Box::new(subst_expr_for_self(right, replacement)),
+        },
+        ExprKind::Unary { op, expr: inner } => ExprKind::Unary {
+            op: *op,
+            expr: Box::new(subst_expr_for_self(inner, replacement)),
+        },
+        ExprKind::Call { callee, args } => ExprKind::Call {
+            callee: Box::new(subst_expr_for_self(callee, replacement)),
+            args: args
+                .iter()
+                .map(|a| CallArg {
+                    name: a.name.clone(),
+                    value: subst_expr_for_self(&a.value, replacement),
+                })
+                .collect(),
+        },
+        ExprKind::Field { target, field } => ExprKind::Field {
+            target: Box::new(subst_expr_for_self(target, replacement)),
+            field: field.clone(),
+        },
+        ExprKind::Cast { expr: inner, ty } => ExprKind::Cast {
+            expr: Box::new(subst_expr_for_self(inner, replacement)),
+            ty: ty.clone(),
+        },
+        ExprKind::If {
+            cond,
+            then_block,
+            else_branch,
+        } => ExprKind::If {
+            cond: Box::new(subst_expr_for_self(cond, replacement)),
+            then_block: Block {
+                stmts: then_block.stmts.clone(),
+                tail: then_block
+                    .tail
+                    .as_ref()
+                    .map(|t| Box::new(subst_expr_for_self(t, replacement))),
+                span: then_block.span,
+            },
+            else_branch: else_branch
+                .as_ref()
+                .map(|e| Box::new(subst_expr_for_self(e, replacement))),
+        },
+        other => other.clone(),
+    };
+    Expr {
+        kind,
+        span: expr.span,
+        id: Default::default(),
+    }
+}
+
+impl CheckerCtx {
+    /// If `ty` (after unwrapping transparent aliases) names a `@distinct` type, returns
+    /// `(TypeAliasDecl, instantiated_base_type)`.
+    pub(super) fn distinct_type_info(&self, ty: &TypeExpr) -> Option<(TypeAliasDecl, TypeExpr)> {
+        let base = self.resolve_base_type(ty);
+        if let TypeExpr::Named { name, args, .. } = &base
+            && let Some(ta) = self.type_aliases.get(name)
+            && ta.is_distinct
+        {
+            let inst_base = instantiate_alias_base(ta, args);
+            return Some((ta.clone(), inst_base));
+        }
+        None
+    }
+
+    /// Returns `true` iff `name` refers to a `@distinct` type alias.
+    pub(super) fn is_distinct_type_name(&self, name: &str) -> bool {
+        self.type_aliases.get(name).is_some_and(|ta| ta.is_distinct)
+    }
+
+    /// Resolves `Type.from(x)` / `Type.new(x)` or `Type[T].from(x)` / `Type[T].new(x)` when `Type`
+    /// is a `@distinct` type (and no explicit user associated method overrides it).
+    pub(super) fn resolve_distinct_ctor_target(
+        &self,
+        target: &Expr,
+        field: &str,
+        var_types: &BTreeMap<String, TypeExpr>,
+    ) -> Option<(TypeAliasDecl, TypeExpr, TypeExpr)> {
+        if field != "from" && field != "new" {
+            return None;
+        }
+        let (tname, targs): (&str, Vec<TypeExpr>) = match &target.kind {
+            ExprKind::Ident(n) if !var_types.contains_key(n) => (n.as_str(), Vec::new()),
+            ExprKind::GenericInst { expr: inner, type_args } => match &inner.kind {
+                ExprKind::Ident(n) if !var_types.contains_key(n) => (n.as_str(), type_args.clone()),
+                _ => return None,
+            },
+            _ => return None,
+        };
+        let ta = self.type_aliases.get(tname)?;
+        if !ta.is_distinct {
+            return None;
+        }
+        if !self.resolve_assoc_method_candidates(tname, field).is_empty() {
+            return None;
+        }
+        let distinct_ty = if targs.is_empty() {
+            named_ty(tname)
+        } else {
+            generic_ty(tname, targs.clone())
+        };
+        let base_ty = instantiate_alias_base(ta, &targs);
+        Some((ta.clone(), distinct_ty, base_ty))
+    }
+
+    /// Validates `@distinct` declaration rules (`@derive(...)` allow-list & L0/L1 closure proofs
+    /// for `@derive(Add)` / `@derive(Sub)` when a `where` refinement is present).
+    pub(super) fn check_distinct_type_alias_decl(&mut self, ta: &TypeAliasDecl) {
+        if !ta.is_distinct {
+            return;
+        }
+        let repr_base = self.resolve_repr_type(&ta.base);
+        let repr_scalar = match &repr_base {
+            TypeExpr::Named { name, .. } => ScalarKind::from_name(name),
+            _ => None,
+        };
+        let derives = ta.distinct_derives();
+        for d in &derives {
+            if !DISTINCT_ALLOWED_DERIVES.contains(&d.as_str()) {
+                self.diagnostics.push(Diagnostic {
+                    code: "E0506".into(),
+                    message: format!(
+                        "unsupported `@derive({})` on `@distinct` type `{}`",
+                        d, ta.name
+                    ),
+                    span: ta.span,
+                    notes: vec![
+                        "supported `@distinct` derives are `Eq`, `Ord`, `Hash`, `Display`, `Json`, `Add`, `Sub` (D-54)".into(),
+                    ],
+                    counterexample: BTreeMap::new(),
+                });
+                continue;
+            }
+            if d == "Add" || d == "Sub" {
+                let Some(sk) = repr_scalar else {
+                    self.diagnostics.push(Diagnostic {
+                        code: "E0506".into(),
+                        message: format!(
+                            "`@derive({})` on `@distinct` type `{}` requires a numeric scalar base type, found `{}`",
+                            d,
+                            ta.name,
+                            ta.base.display_name()
+                        ),
+                        span: ta.span,
+                        notes: vec!["remove `@derive(Add/Sub)` or implement a custom method in `impl`".into()],
+                        counterexample: BTreeMap::new(),
+                    });
+                    continue;
+                };
+                if let Some(pred) = &ta.predicate {
+                    let binop = if d == "Add" { BinOp::Add } else { BinOp::Sub };
+                    self.verify_distinct_arith_closure(ta, d, binop, sk, pred);
+                }
+            }
+        }
+    }
+
+    /// Proves `forall a b. P(a) && P(b) => P(a op b)` via L0 fast path then L1 Z3 for
+    /// `@distinct @derive(Add|Sub)` types carrying a `where` predicate (`D-54`).
+    fn verify_distinct_arith_closure(
+        &mut self,
+        ta: &TypeAliasDecl,
+        derive_name: &str,
+        op: BinOp,
+        sk: ScalarKind,
+        pred: &Expr,
+    ) {
+        let sp = ta.span;
+        let var_a = "__d_a".to_string();
+        let var_b = "__d_b".to_string();
+        let pa = subst_expr_for_self(
+            pred,
+            &Expr {
+                kind: ExprKind::Ident(var_a.clone()),
+                span: sp,
+                id: Default::default(),
+            },
+        );
+        let pb = subst_expr_for_self(
+            pred,
+            &Expr {
+                kind: ExprKind::Ident(var_b.clone()),
+                span: sp,
+                id: Default::default(),
+            },
+        );
+        let sum_expr = Expr {
+            kind: ExprKind::Binary {
+                op,
+                left: Box::new(Expr {
+                    kind: ExprKind::Ident(var_a.clone()),
+                    span: sp,
+                    id: Default::default(),
+                }),
+                right: Box::new(Expr {
+                    kind: ExprKind::Ident(var_b.clone()),
+                    span: sp,
+                    id: Default::default(),
+                }),
+            },
+            span: sp,
+            id: Default::default(),
+        };
+        let p_res = subst_expr_for_self(pred, &sum_expr);
+
+        // 1. L0 fast path (interval + congruence arithmetic handles e.g. `self >= 0 && self % 8 == 0` under Add!)
+        if sk.is_int() {
+            let mut l0 = L0Env::default();
+            if let (Some(lo), Some(hi)) = (sk.min_i128(), sk.max_i128()) {
+                let bounds = AbsInt {
+                    interval: Interval { min: lo, max: hi },
+                    cong: crate::l0::Congruence::TOP,
+                    non_zero: false,
+                };
+                l0.set_int(var_a.clone(), bounds);
+                l0.set_int(var_b.clone(), bounds);
+            }
+            l0.assume_expr(&pa, None);
+            l0.assume_expr(&pb, None);
+            if matches!(l0.check_predicate(&p_res, None), L0Result::Proved) {
+                self.proofs.push(ProofRecord {
+                    obligation: format!(
+                        "@derive({}) refinement closure on `@distinct {}`",
+                        derive_name, ta.name
+                    ),
+                    tier: ProofTier::L0Fast,
+                    span: sp,
+                });
+                return;
+            }
+        }
+
+        // 2. L1 Z3 universal closure proof: `P(a) && P(b) && !P(a op b)` must be UNSAT.
+        let mut q = self.new_smt_query();
+        if sk.is_float() {
+            q.declare_real(var_a.clone());
+            q.declare_real(var_b.clone());
+        } else {
+            q.declare_int(var_a.clone());
+            q.declare_int(var_b.clone());
+        }
+        let _ = q.add_premise_expr(&pa, &BTreeMap::new());
+        let _ = q.add_premise_expr(&pb, &BTreeMap::new());
+        let outcome = if let Err(err) = q.set_goal_expr(&p_res, &BTreeMap::new()) {
+            SmtOutcome::Unknown(err)
+        } else {
+            q.solve()
+        };
+        match outcome {
+            SmtOutcome::Proved => {
+                self.proofs.push(ProofRecord {
+                    obligation: format!(
+                        "@derive({}) refinement closure on `@distinct {}`",
+                        derive_name, ta.name
+                    ),
+                    tier: ProofTier::L1Smt,
+                    span: sp,
+                });
+            }
+            SmtOutcome::Counterexample(model) => {
+                self.diagnostics.push(Diagnostic {
+                    code: "E0412".into(),
+                    message: format!(
+                        "`@derive({})` on `@distinct` type `{}` violates refinement closure: `where` predicate is not closed under `{}`",
+                        derive_name,
+                        ta.name,
+                        if op == BinOp::Add { "+" } else { "-" }
+                    ),
+                    span: sp,
+                    notes: vec![format!(
+                        "if `a` and `b` satisfy `{}`'s `where` clause, `a {} b` is not guaranteed to satisfy it",
+                        ta.name,
+                        if op == BinOp::Add { "+" } else { "-" }
+                    )],
+                    counterexample: model,
+                });
+            }
+            SmtOutcome::Unknown(reason) => {
+                self.diagnostics.push(Diagnostic {
+                    code: "E0412".into(),
+                    message: format!(
+                        "`@derive({})` on `@distinct` type `{}` could not prove refinement closure",
+                        derive_name, ta.name
+                    ),
+                    span: sp,
+                    notes: vec![reason],
+                    counterexample: BTreeMap::new(),
+                });
+            }
+        }
+    }
+
+    /// Checks `DistinctType.from(arg)` / `DistinctType.new(arg)` construction, enforcing
+    /// exact `Base` type compatibility and static L0/L1 verification of `where` refinements.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn check_distinct_ctor_call(
+        &mut self,
+        ta: &TypeAliasDecl,
+        distinct_ty: &TypeExpr,
+        base_ty: &TypeExpr,
+        field: &str,
+        args: &[CallArg],
+        env: &L0Env,
+        smt_int_vars: &BTreeSet<String>,
+        smt_premises: &[(Expr, BTreeMap<String, String>)],
+        var_types: &BTreeMap<String, TypeExpr>,
+        span: Span,
+    ) {
+        if args.len() != 1 {
+            self.diagnostics.push(Diagnostic {
+                code: "E0202".into(),
+                message: format!(
+                    "`{}.{}` expects 1 argument, found {}",
+                    distinct_ty.display_name(),
+                    field,
+                    args.len()
+                ),
+                span,
+                notes: vec![],
+                counterexample: BTreeMap::new(),
+            });
+            return;
+        }
+        let arg_expr = &args[0].value;
+        let arg_ty = self.infer_expr_type_expected(arg_expr, Some(base_ty), var_types);
+        if !self.types_compatible(base_ty, &arg_ty) {
+            self.diagnostics.push(Diagnostic {
+                code: "E0205".into(),
+                message: format!(
+                    "`{}.{}` expects `{}`, found `{}`",
+                    distinct_ty.display_name(),
+                    field,
+                    base_ty.display_name(),
+                    arg_ty.display_name()
+                ),
+                span: arg_expr.span,
+                notes: vec![],
+                counterexample: BTreeMap::new(),
+            });
+            return;
+        }
+        if let Some(pred) = &ta.predicate {
+            let obligation_expr = subst_expr_for_self(pred, arg_expr);
+            let mut l0_ok = matches!(env.check_predicate(&obligation_expr, None), L0Result::Proved);
+            if !l0_ok
+                && let Some(sk) = self.repr_scalar_kind_of_ty(base_ty)
+                && sk.is_float()
+                && let Some((lo, hi)) = env.eval_abs_float_with_prec(arg_expr, None, Some(sk))
+                && let Some(true) = check_float_interval_l0(pred, lo, hi)
+            {
+                l0_ok = true;
+            }
+            if l0_ok {
+                self.proofs.push(ProofRecord {
+                    obligation: format!(
+                        "`{}.{}(...)` satisfies `where` refinement",
+                        distinct_ty.display_name(),
+                        field
+                    ),
+                    tier: ProofTier::L0Fast,
+                    span,
+                });
+                return;
+            }
+            let mut q = self.new_smt_query();
+            self.declare_query_vars(&mut q, smt_int_vars);
+            for (prem, psub) in smt_premises {
+                let _ = q.add_premise_expr(prem, psub);
+            }
+            let outcome = if let Err(err) = q.set_goal_expr(&obligation_expr, &BTreeMap::new()) {
+                SmtOutcome::Unknown(err)
+            } else {
+                q.solve()
+            };
+            match outcome {
+                SmtOutcome::Proved => {
+                    self.proofs.push(ProofRecord {
+                        obligation: format!(
+                            "`{}.{}(...)` satisfies `where` refinement",
+                            distinct_ty.display_name(),
+                            field
+                        ),
+                        tier: ProofTier::L1Smt,
+                        span,
+                    });
+                }
+                SmtOutcome::Counterexample(model) => {
+                    self.diagnostics.push(Diagnostic {
+                        code: "E0412".into(),
+                        message: format!(
+                            "refinement violation in `{}.{}(...)`: argument does not satisfy `{}`'s `where` clause",
+                            distinct_ty.display_name(),
+                            field,
+                            ta.name
+                        ),
+                        span,
+                        notes: vec![],
+                        counterexample: model,
+                    });
+                }
+                SmtOutcome::Unknown(reason) => {
+                    self.diagnostics.push(Diagnostic {
+                        code: "E0412".into(),
+                        message: format!(
+                            "unproved refinement in `{}.{}(...)`: could not prove `{}`'s `where` clause",
+                            distinct_ty.display_name(),
+                            field,
+                            ta.name
+                        ),
+                        span,
+                        notes: vec![reason],
+                        counterexample: BTreeMap::new(),
+                    });
+                }
+            }
+        }
+    }
+
+    /// Validates `const X T = T.from(v)` top-level constant expressions for `@distinct` refinement soundness.
+    pub(super) fn check_distinct_const_value(&mut self, expr: &Expr) {
+        if let ExprKind::Call { callee, args } = &expr.kind
+            && let ExprKind::Field { target, field } = &callee.kind
+        {
+            let empty_vt = BTreeMap::new();
+            if let Some((ta, distinct_ty, base_ty)) =
+                self.resolve_distinct_ctor_target(target, field, &empty_vt)
+            {
+                let env = L0Env::default();
+                let smt_vars = BTreeSet::new();
+                let smt_prems = Vec::new();
+                self.check_distinct_ctor_call(
+                    &ta,
+                    &distinct_ty,
+                    &base_ty,
+                    field,
+                    args,
+                    &env,
+                    &smt_vars,
+                    &smt_prems,
+                    &empty_vt,
+                    expr.span,
+                );
+            }
+        }
+    }
+
+    /// Returns `Some(result_ty)` for binary ops involving `@distinct` types.
+    pub(super) fn infer_distinct_binary_type(
+        &self,
+        op: &BinOp,
+        lt: &TypeExpr,
+        rt: &TypeExpr,
+    ) -> Option<TypeExpr> {
+        let l_is = self.distinct_type_info(lt).is_some();
+        let r_is = self.distinct_type_info(rt).is_some();
+        if !l_is && !r_is {
+            return None;
+        }
+        match op {
+            BinOp::Eq | BinOp::Ne | BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge => {
+                Some(named_ty("Bool"))
+            }
+            _ => {
+                if l_is {
+                    Some(lt.clone())
+                } else {
+                    Some(rt.clone())
+                }
+            }
+        }
+    }
+
+    /// Enforces `D-54` operator isolation & explicit `@derive(...)` checks for binary expressions
+    /// where at least one operand is a `@distinct` type. Returns `true` if handled.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn check_distinct_binary_op(
+        &mut self,
+        op: BinOp,
+        left: &Expr,
+        right: &Expr,
+        raw_lt: &TypeExpr,
+        lt: &TypeExpr,
+        rt: &TypeExpr,
+        has_user_op_method: bool,
+        cur_fn: &FnDecl,
+        env: &L0Env,
+        smt_int_vars: &BTreeSet<String>,
+        smt_premises: &[(Expr, BTreeMap<String, String>)],
+        expr: &Expr,
+    ) -> bool {
+        let l_dist = self.distinct_type_info(lt);
+        let r_dist = self.distinct_type_info(rt);
+        if l_dist.is_none() && r_dist.is_none() {
+            return false;
+        }
+        if has_user_op_method {
+            return false;
+        }
+        let op_sym = match op {
+            BinOp::Add => "+",
+            BinOp::Sub => "-",
+            BinOp::Mul => "*",
+            BinOp::Div => "/",
+            BinOp::Mod => "%",
+            BinOp::Eq => "==",
+            BinOp::Ne => "!=",
+            BinOp::Lt => "<",
+            BinOp::Le => "<=",
+            BinOp::Gt => ">",
+            BinOp::Ge => ">=",
+            BinOp::BitAnd => "&",
+            BinOp::BitOr => "|",
+            BinOp::BitXor => "^",
+            BinOp::Shl => "<<",
+            BinOp::Shr => ">>",
+            BinOp::Concat => "++",
+            BinOp::MatMul => "@",
+            BinOp::And => "&&",
+            BinOp::Or => "||",
+            BinOp::Implies => "==>",
+        };
+        if !self.types_compatible(lt, rt) {
+            self.diagnostics.push(Diagnostic {
+                code: "E0205".into(),
+                message: format!(
+                    "cannot apply `{}` to distinct types `{}` and `{}`",
+                    op_sym,
+                    lt.display_name(),
+                    rt.display_name()
+                ),
+                span: expr.span,
+                notes: vec![
+                    "`@distinct` types never implicitly mix with their base type or other distinct types; convert explicitly via `.raw()` or `Type.from(...)`".into(),
+                ],
+                counterexample: BTreeMap::new(),
+            });
+            return true;
+        }
+        let Some((ta, _base_ty)) = l_dist.or(r_dist) else {
+            return true;
+        };
+        let required_derive = match op {
+            BinOp::Eq | BinOp::Ne => Some("Eq"),
+            BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge => Some("Ord"),
+            BinOp::Add => Some("Add"),
+            BinOp::Sub => Some("Sub"),
+            _ => None,
+        };
+        let allowed = match required_derive {
+            Some(d) => ta.has_distinct_derive(d) || self.type_implements(lt, d),
+            None => false,
+        };
+        if !allowed {
+            let hint = match required_derive {
+                Some(d) => format!("add `@derive({})` to `@distinct type {}` or extract `.raw()`", d, ta.name),
+                None => format!(
+                    "`@distinct` type `{}` has 0 implicit operators; extract `.raw()` or implement a method in `impl {}`",
+                    ta.name, ta.name
+                ),
+            };
+            self.diagnostics.push(Diagnostic {
+                code: "E0205".into(),
+                message: format!(
+                    "operator `{}` is not enabled on `@distinct` type `{}`",
+                    op_sym,
+                    lt.display_name()
+                ),
+                span: expr.span,
+                notes: vec![hint],
+                counterexample: BTreeMap::new(),
+            });
+            return true;
+        }
+        // For derived `Add`/`Sub` on integer-backed `@distinct` types, run full overflow checking!
+        if matches!(op, BinOp::Add | BinOp::Sub)
+            && let Some(sk) = self.repr_scalar_kind_of_ty(lt)
+            && sk.is_int()
+        {
+            let ty_dep = self.type_depends_on_active_tparam(raw_lt)
+                || self.type_depends_on_active_tparam(rt);
+            if prove_binop_no_overflow(op, left, right, Some(sk), env) {
+                self.record_proved_no_overflow(expr.id, ty_dep);
+            } else {
+                self.check_strict_binop_overflow(
+                    expr.id,
+                    op,
+                    left,
+                    right,
+                    Some(sk),
+                    ty_dep,
+                    cur_fn,
+                    env,
+                    smt_int_vars,
+                    smt_premises,
+                    expr.span,
+                );
+            }
+        }
+        true
+    }
+
+    /// Rejects unary `-`, `~`, `!` on `@distinct` types unless explicitly implemented.
+    pub(super) fn check_distinct_unary_op(
+        &mut self,
+        op: UnOp,
+        inner: &Expr,
+        var_types: &BTreeMap<String, TypeExpr>,
+        span: Span,
+    ) {
+        let ity = self.infer_expr_type(inner, var_types);
+        if let Some((ta, _)) = self.distinct_type_info(&ity) {
+            if matches!(op, UnOp::Neg) && self.resolve_op_method(&ity, "neg").is_some() {
+                return;
+            }
+            let sym = match op {
+                UnOp::Neg => "-",
+                UnOp::BitNot => "~",
+                UnOp::Not => "!",
+            };
+            self.diagnostics.push(Diagnostic {
+                code: "E0205".into(),
+                message: format!(
+                    "unary operator `{}` is not enabled on `@distinct` type `{}`",
+                    sym,
+                    ity.display_name()
+                ),
+                span,
+                notes: vec![format!("extract `.raw()` first or define an explicit method on `{}`", ta.name)],
+                counterexample: BTreeMap::new(),
+            });
+        }
+    }
+
+    /// Propagates L0 & SMT equality + `where` refinement facts when binding `let name = expr`
+    /// for `@distinct` constructors (`T.from(x)`) and extractions (`u.raw()`).
+    pub(super) fn bind_distinct_let_facts(
+        &self,
+        name: &str,
+        value: &Expr,
+        effective_ty: &TypeExpr,
+        env: &mut L0Env,
+        smt_int_vars: &mut BTreeSet<String>,
+        smt_premises: &mut Vec<(Expr, BTreeMap<String, String>)>,
+    ) {
+        if self.is_repr_int_ty(effective_ty) && self.distinct_type_info(effective_ty).is_some() {
+            smt_int_vars.insert(name.to_string());
+        }
+        // Propagate `u.raw()` -> `name == u` (preserving `u`'s `where` refinement in both L0 & SMT!)
+        if let ExprKind::Call { callee, args } = &value.kind
+            && let ExprKind::Field { target, field } = &callee.kind
+        {
+            if field == "raw" && args.is_empty() {
+                if let Some(src_path) = expr_simple_path(target) {
+                    let src_abs = env.get_int(&src_path);
+                    env.set_int(name.to_string(), src_abs);
+                    env.diffs.insert((name.to_string(), src_path.clone()), 0);
+                    env.diffs.insert((src_path.clone(), name.to_string()), 0);
+                    env.add_linear_var_eq(name, &src_path);
+                    smt_int_vars.insert(name.to_string());
+                    smt_premises.push((
+                        Self::make_bind_eq(
+                            name.to_string(),
+                            Expr {
+                                kind: ExprKind::Ident(src_path),
+                                span: value.span,
+                                id: Default::default(),
+                            },
+                            value.span,
+                        ),
+                        BTreeMap::new(),
+                    ));
+                }
+            } else if (field == "from" || field == "new") && args.len() == 1 {
+                let dname = match &target.kind {
+                    ExprKind::Ident(n) => Some(n.as_str()),
+                    ExprKind::GenericInst { expr: inner, .. } => match &inner.kind {
+                        ExprKind::Ident(n) => Some(n.as_str()),
+                        _ => None,
+                    },
+                    _ => None,
+                };
+                if let Some(ta) = dname.and_then(|n| self.type_aliases.get(n))
+                    && ta.is_distinct
+                {
+                    let arg_abs = env.eval_abs_int(&args[0].value, None);
+                    env.set_int(name.to_string(), arg_abs);
+                    if self.is_repr_int_ty(&ta.base) {
+                        smt_int_vars.insert(name.to_string());
+                        smt_premises.push((
+                            Self::make_bind_eq(name.to_string(), args[0].value.clone(), value.span),
+                            BTreeMap::new(),
+                        ));
+                    }
+                    if let Some(pred) = &ta.predicate {
+                        let inst = subst_expr_for_self(
+                            pred,
+                            &Expr {
+                                kind: ExprKind::Ident(name.to_string()),
+                                span: value.span,
+                                id: Default::default(),
+                            },
+                        );
+                        env.assume_expr(&inst, None);
+                        smt_premises.push((inst, BTreeMap::new()));
+                    }
+                }
+            }
+        }
+    }
+
+    /// Bounds checking helper for `b"..."` and `Span[T]` / `MutSpan[T]` indexing (`D-55`).
+    pub(super) fn check_span_or_bytestr_index_bounds(
+        &mut self,
+        expr: &Expr,
+        target: &Expr,
+        index: &Expr,
+        env: &L0Env,
+        smt_int_vars: &BTreeSet<String>,
+        smt_premises: &[(Expr, BTreeMap<String, String>)],
+    ) {
+        if let ExprKind::ByteStr(bytes) = &target.kind {
+            let len = bytes.len();
+            let idx_abs = env.eval_abs_int(index, None);
+            if idx_abs.interval.max < 0 || idx_abs.interval.min >= len as i128 {
+                self.diagnostics.push(Diagnostic {
+                    code: "E0410".into(),
+                    message: format!("byte string literal index out of bounds for length {}", len),
+                    span: index.span,
+                    notes: vec![format!(
+                        "index interval [{}, {}] outside 0..{}",
+                        idx_abs.interval.min, idx_abs.interval.max, len
+                    )],
+                    counterexample: BTreeMap::new(),
+                });
+            } else if idx_abs.interval.min >= 0 && idx_abs.interval.max < len as i128 {
+                self.record_proved_safe_index(expr.id);
+                if let Some(op) = self.hir.index_ops.get_mut(&expr.id)
+                    && let IndexTargetKind::Span { proved_safe, .. } = &mut op.kind
+                {
+                    *proved_safe = true;
+                }
+                self.proofs.push(ProofRecord {
+                    obligation: format!("byte string index in bounds 0..{} (elided)", len),
+                    tier: ProofTier::L0Fast,
+                    span: index.span,
+                });
+            }
+            return;
+        }
+        if let Some(lpath) = expr_simple_path(target) {
+            let idx_abs = env.eval_abs_int(index, None);
+            let len_key = format!("{}.len", lpath);
+            let len_abs = env.get_int(&len_key);
+            if idx_abs.interval.max < 0
+                || (len_abs.interval.max < i64::MAX as i128 && idx_abs.interval.min >= len_abs.interval.max)
+            {
+                self.diagnostics.push(Diagnostic {
+                    code: "E0410".into(),
+                    message: format!("span index `{}` out of bounds", lpath),
+                    span: index.span,
+                    notes: vec![format!(
+                        "index interval [{}, {}] outside 0..[{}, {}]",
+                        idx_abs.interval.min, idx_abs.interval.max, len_abs.interval.min, len_abs.interval.max
+                    )],
+                    counterexample: BTreeMap::new(),
+                });
+            } else if idx_abs.interval.min >= 0 && idx_abs.interval.max < len_abs.interval.min {
+                self.record_proved_safe_index(expr.id);
+                if let Some(op) = self.hir.index_ops.get_mut(&expr.id)
+                    && let IndexTargetKind::Span { proved_safe, .. } = &mut op.kind
+                {
+                    *proved_safe = true;
+                }
+                self.proofs.push(ProofRecord {
+                    obligation: format!(
+                        "span index `{}[...]` proved in bounds `0 <= idx < {}.len` (bounds-check elided)",
+                        lpath, lpath
+                    ),
+                    tier: ProofTier::L0Fast,
+                    span: index.span,
+                });
+            } else if let Some(tier) = self.try_prove_list_index_in_bounds(
+                target,
+                index,
+                env,
+                smt_int_vars,
+                smt_premises,
+            ) {
+                self.record_proved_safe_index(expr.id);
+                if let Some(op) = self.hir.index_ops.get_mut(&expr.id)
+                    && let IndexTargetKind::Span { proved_safe, .. } = &mut op.kind
+                {
+                    *proved_safe = true;
+                }
+                self.proofs.push(ProofRecord {
+                    obligation: format!(
+                        "span index `{}[...]` proved in bounds `0 <= idx < {}.len` (bounds-check elided)",
+                        lpath, lpath
+                    ),
+                    tier,
+                    span: index.span,
+                });
+            }
+        }
+    }
+}

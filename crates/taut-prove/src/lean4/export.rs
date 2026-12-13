@@ -13,6 +13,8 @@ pub fn export_program_to_lean4(program: &Program, module_name: &str) -> Lean4Exp
             && fid != 0
     };
     let refined_aliases = build_refined_alias_map(program);
+    let distinct_types = build_distinct_type_set(program);
+    let layout = LayoutEngine::from_program(program);
 
     let needs_bytes_prelude = program.items.iter().any(|it| match it {
         Item::Fn(f) if !is_imported_std_fid(f.span.file_id) => {
@@ -65,6 +67,9 @@ pub fn export_program_to_lean4(program: &Program, module_name: &str) -> Lean4Exp
     let mut enum_names: BTreeSet<String> = BTreeSet::new();
     let mut known_globals: BTreeSet<String> = BTreeSet::new();
     let mut scalar_int_consts: BTreeMap<String, i64> = BTreeMap::new();
+    for d in &distinct_types {
+        known_globals.insert(d.clone());
+    }
 
     for item in &program.items {
         if let Item::Enum(en) = item {
@@ -155,6 +160,12 @@ pub fn export_program_to_lean4(program: &Program, module_name: &str) -> Lean4Exp
     // 1. Export scalar constants (including referenced `std/` scalar consts) & scalar refined aliases.
     //    Nominal `TypeAlias`es referencing user/imported records or enums are emitted after Section 3
     //    so Lean 4 always sees referenced `structure`/`inductive` definitions first.
+    let empty_overloaded = BTreeSet::new();
+    let const_render_ctx = LeanRenderCtx {
+        overloaded: &empty_overloaded,
+        distinct_types: &distinct_types,
+        layout: Some(&layout),
+    };
     for item in &program.items {
         if let Item::Const(c) = item {
             let short_c = c.name.rsplit('.').next().unwrap_or(c.name.as_str());
@@ -169,18 +180,9 @@ pub fn export_program_to_lean4(program: &Program, module_name: &str) -> Lean4Exp
             let cname = sanitize_lean_ident(short_c);
             let cty = render_lean_type_erased(&c.ty, &refined_aliases);
             if matches!(cty.as_str(), "Int" | "Bool" | "String") {
-                if let ExprKind::Int(iv) = c.value.kind {
+                if let Some(iv) = eval_scalar_const_i64(&c.value, &distinct_types, Some(&layout)) {
                     scalar_int_consts.insert(c.name.clone(), iv);
                     scalar_int_consts.insert(short_c.to_string(), iv);
-                } else if let ExprKind::Unary {
-                    op: UnOp::Neg,
-                    expr: inner,
-                } = &c.value.kind
-                    && let ExprKind::Int(iv) = inner.kind
-                    && let Some(neg) = iv.checked_neg()
-                {
-                    scalar_int_consts.insert(c.name.clone(), neg);
-                    scalar_int_consts.insert(short_c.to_string(), neg);
                 }
                 known_globals.insert(c.name.clone());
                 known_globals.insert(short_c.to_string());
@@ -188,7 +190,7 @@ pub fn export_program_to_lean4(program: &Program, module_name: &str) -> Lean4Exp
                     "def {} : {} := {}\n",
                     cname,
                     cty,
-                    render_lean_expr(&c.value, false)
+                    render_lean_expr_with_ctx(&c.value, false, &const_render_ctx)
                 ));
             }
         }
@@ -495,6 +497,11 @@ pub fn export_program_to_lean4(program: &Program, module_name: &str) -> Lean4Exp
         .collect();
     let fn_order = topo_sort_indices(fn_list.len(), &fn_edges);
 
+    let render_ctx = LeanRenderCtx {
+        overloaded: &overloaded_names,
+        distinct_types: &distinct_types,
+        layout: Some(&layout),
+    };
     for &fidx in &fn_order {
         let f = fn_list[fidx];
         let fn_key = &fn_keys[fidx];
@@ -531,7 +538,7 @@ pub fn export_program_to_lean4(program: &Program, module_name: &str) -> Lean4Exp
             fn_deps[fidx].contains(fn_key) || (!overloaded_names.contains(&f.name) && block_mentions_ident(&f.body, &f.name));
         let emitted_def = can_emit_def[fidx];
         if emitted_def {
-            let body_str = render_lean_block_ctx(&f.body, false, &overloaded_names);
+            let body_str = render_lean_block_with_ctx(&f.body, false, &render_ctx);
             let has_adt_param = f.params.iter().any(|p| {
                 matches!(&p.ty, TypeExpr::Named { name, .. } if enum_names.contains(name))
             });
@@ -635,10 +642,8 @@ pub fn export_program_to_lean4(program: &Program, module_name: &str) -> Lean4Exp
             let mut hyps = Vec::new();
             for p in &f.params {
                 let pname_raw = sanitize_lean_ident_raw(&p.name);
-                // Inject predicates from refined type aliases (e.g. `rd : Reg5` -> `0 ≤ rd ∧ rd ≤ 31`)
-                if let TypeExpr::Named { name, args, .. } = &p.ty
-                    && args.is_empty()
-                {
+                // Inject predicates from refined / `@distinct` type aliases (including phantom generics like `Id[Expr]`)
+                if let TypeExpr::Named { name, .. } = &p.ty {
                     let short = name.rsplit('.').next().unwrap_or(name.as_str());
                     if let Some((_, alias_preds)) =
                         refined_aliases.get(name).or_else(|| refined_aliases.get(short))
@@ -651,7 +656,11 @@ pub fn export_program_to_lean4(program: &Program, module_name: &str) -> Lean4Exp
                             } else {
                                 format!("h_alias_{}_{}", pname_raw, aidx)
                             };
-                            hyps.push(format!("({} : {})", hname, render_lean_expr(&s2, true)));
+                            hyps.push(format!(
+                                "({} : {})",
+                                hname,
+                                render_lean_expr_with_ctx(&s2, true, &render_ctx)
+                            ));
                         }
                     }
                 }
@@ -661,7 +670,7 @@ pub fn export_program_to_lean4(program: &Program, module_name: &str) -> Lean4Exp
                     hyps.push(format!(
                         "(h_ref_{} : {})",
                         pname_raw,
-                        render_lean_expr(&subst_pred, true)
+                        render_lean_expr_with_ctx(&subst_pred, true, &render_ctx)
                     ));
                 }
             }
@@ -669,10 +678,10 @@ pub fn export_program_to_lean4(program: &Program, module_name: &str) -> Lean4Exp
                 hyps.push(format!(
                     "(h_req_{} : {})",
                     ridx,
-                    render_lean_expr_ctx(req, true, &overloaded_names)
+                    render_lean_expr_with_ctx(req, true, &render_ctx)
                 ));
             }
-            let raw_goal = render_lean_expr_ctx(ens, true, &overloaded_names);
+            let raw_goal = render_lean_expr_with_ctx(ens, true, &render_ctx);
             let goal = if emitted_def {
                 format!("(let result := {}; {})", result_expr, raw_goal)
             } else {
@@ -858,6 +867,8 @@ pub(super) fn export_verify_lean_bridge_spec(
             && fid != 0
     };
     let refined_aliases = build_refined_alias_map(program);
+    let distinct_types = build_distinct_type_set(program);
+    let layout = LayoutEngine::from_program(program);
 
     // Collect `extern "C"` and `unsafe` symbols across the entire program for fail-closed checking.
     let mut extern_fn_names: BTreeSet<String> = BTreeSet::new();
@@ -903,6 +914,9 @@ pub(super) fn export_verify_lean_bridge_spec(
 
     let mut enum_names: BTreeSet<String> = BTreeSet::new();
     let mut known_globals: BTreeSet<String> = BTreeSet::new();
+    for d in &distinct_types {
+        known_globals.insert(d.clone());
+    }
     for item in &program.items {
         if let Item::Enum(en) = item {
             enum_names.insert(en.name.clone());
@@ -1099,6 +1113,11 @@ pub(super) fn export_verify_lean_bridge_spec(
     let mut emitted_types: BTreeSet<String> = BTreeSet::new();
 
     // 1. Referenced scalar constants
+    let bridge_render_ctx = LeanRenderCtx {
+        overloaded: &overloaded_names,
+        distinct_types: &distinct_types,
+        layout: Some(&layout),
+    };
     for item in &program.items {
         if let Item::Const(c) = item {
             let short_c = c.name.rsplit('.').next().unwrap_or(c.name.as_str());
@@ -1118,7 +1137,7 @@ pub(super) fn export_verify_lean_bridge_spec(
                     "def {} : {} := {}\n",
                     cname,
                     cty,
-                    render_lean_expr(&c.value, false)
+                    render_lean_expr_with_ctx(&c.value, false, &bridge_render_ctx)
                 ));
             }
         }
@@ -1348,7 +1367,7 @@ pub(super) fn export_verify_lean_bridge_spec(
         }));
         let is_self_rec = fn_deps[fidx].contains(fn_key)
             || (!overloaded_names.contains(&f.name) && block_mentions_ident(&f.body, &f.name));
-        let body_str = render_lean_block_ctx(&f.body, false, &overloaded_names);
+        let body_str = render_lean_block_with_ctx(&f.body, false, &bridge_render_ctx);
         let has_adt_param = f.params.iter().any(|p| {
             matches!(&p.ty, TypeExpr::Named { name, .. } if enum_names.contains(name))
         });
@@ -1441,9 +1460,7 @@ pub(super) fn export_verify_lean_bridge_spec(
 
             let mut preconds: Vec<String> = Vec::new();
             for p in &f.params {
-                if let TypeExpr::Named { name, args, .. } = &p.ty
-                    && args.is_empty()
-                {
+                if let TypeExpr::Named { name, .. } = &p.ty {
                     let short = name.rsplit('.').next().unwrap_or(name.as_str());
                     if let Some((_, alias_preds)) =
                         refined_aliases.get(name).or_else(|| refined_aliases.get(short))
@@ -1451,23 +1468,23 @@ pub(super) fn export_verify_lean_bridge_spec(
                         for apred in alias_preds {
                             let s1 = subst_ident_in_expr(apred, "self", &p.name);
                             let s2 = subst_ident_in_expr(&s1, "value", &p.name);
-                            preconds.push(render_lean_expr(&s2, true));
+                            preconds.push(render_lean_expr_with_ctx(&s2, true, &bridge_render_ctx));
                         }
                     }
                 }
                 if let Some(pred) = &p.predicate {
                     let s1 = subst_ident_in_expr(pred, "self", &p.name);
                     let s2 = subst_ident_in_expr(&s1, "value", &p.name);
-                    preconds.push(render_lean_expr(&s2, true));
+                    preconds.push(render_lean_expr_with_ctx(&s2, true, &bridge_render_ctx));
                 }
             }
             for req in &f.requires {
-                preconds.push(render_lean_expr_ctx(req, true, &overloaded_names));
+                preconds.push(render_lean_expr_with_ctx(req, true, &bridge_render_ctx));
             }
 
             for (eidx, ens) in f.ensures.iter().enumerate() {
                 let cname = format!("{}_ensures_{}", raw_stem, eidx);
-                let raw_goal = render_lean_expr_ctx(ens, true, &overloaded_names);
+                let raw_goal = render_lean_expr_with_ctx(ens, true, &bridge_render_ctx);
                 let body_prop = format!("(let result := {}; {})", result_expr, raw_goal);
                 let mut full_prop = body_prop;
                 for pre in preconds.iter().rev() {

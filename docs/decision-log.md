@@ -275,6 +275,26 @@ Archived in [`docs/research/2026-12-13-taut-verification-study/`](research/2026-
    - Verification receipts must separate `Proved-Lean4`, `Proved-Z3/L0`, `Unknown`, `Skipped`, and `Refuted` outcomes plus explicit `trust_boundaries` per function and module, never conflating or summing heterogeneous layers.
    - Reducing specification boilerplate (76.7% of sampled `ensures` across 5 repos were bit-extraction equalities) must come from reliable pure-predicate unfolding, refinement types, and span-preserving comptime templates rather than adding new verification keywords (`D-01`).
 
+---
+
+## 2026-12-13 · Systems Ergonomics & Type Safety Wave 1 (`D-54`, `D-55`, `D-56`)
+
+### Problem Statement & Ecosystem Feedback
+Building large pure-Taut compilers and runtimes (`kova`, `anvil`, `plumb`, `spindle`, `wasmvm`, `packages/taut-rt`) surfaced three recurring low-level friction points:
+1. **Primitive & raw-pointer confusion**: Compilers pass dozens of integer IDs (`BlockId`, `VReg`, `InstrId`) and opaque runtime pointers (`PyObjPtr`, `GoMutexPtr`, `GoRWMutexPtr`). Transparent `type` aliases did not catch argument swaps, while single-field `record` wrappers risked boxing overhead or missed Kova's 4-byte flat scalar list packing (`List[Int32]`).
+2. **Heap allocations for constant C-ABI strings & byte signatures**: Calling C/OS APIs (`getenv`, `dlsym`, `dlopen`, magic-header checks) with `Text` allocated or copied NUL-terminated buffers, incompatible with `@mem.no_heap`, `--no-runtime`, and `static var` tables.
+3. **Hand-maintained ABI struct offsets**: Runtimes (`spindle`, `plumb`, `taut-rt`) hardcoded byte offsets (`OFF_OB_TYPE = 8`) by hand, risking silent drift across LP64 vs Win64 LLP64 or after struct field edits.
+
+### Design Trade-Offs & Chosen Solutions
+1. **`D-54` (`@distinct pub type` with 0 Implicit Inheritance + Explicit `@derive`)**:
+   - *Rejected alternative*: Implicitly inheriting all arithmetic operators from `Base` (like Nim `distinct` with `borrow` or automatic propagation) allows invalid operations such as `UserId + UserId` or `Aligned8 + 1` to silently compile, and breaks `where` invariants on `Odd + Odd` or `Positive - Positive`.
+   - *Chosen design*: Zero implicit inheritance by default, explicit `.from(x)` / `.raw()` boundary (preserving `where` refinement facts on `.raw()` so `blocks[bb.raw()]` elides bounds checks), and opt-in `@derive(Eq, Ord, Hash, Display, Json, Add, Sub)` where `Add`/`Sub` require automatic L0/L1 universal proof of `P(a) ∧ P(b) => P(a op b)`. Erasing `@distinct` in `taut-lower` Pass 4.4 (after method flattening & monomorphization) guarantees identical codegen to `Base` across all 5 backends, including 4B Kova flat `List[BlockId]` packing and `static var` / `@ffi.export` / `@mem.no_cow` compatibility.
+2. **`D-55` (Static `.rodata` `c"..."` & `b"..."` Literals)**:
+   - *Architectural choice*: Lowering `b"..."` (`Span[UInt8]`) to `RecordLit(Span { ptr: CStr(rodata), len: N })` inside `taut-lower` keeps every downstream backend (`taut-mir`, `taut-kova`, `taut-llvm`, `taut-codegen`, `taut-wasm`) handling only `ExprKind::CStr(Vec<u8>)`, avoiding AST sprawl (`H15`) while seeding exact static `len` in `taut-verify` for L0 bounds-check elision.
+3. **`D-56` (`comptime size_of[T]()` / `offset_of[T, field]()` / `align_of[T]()`)**:
+   - Extending `parse_primary_comptime` to accept `comptime <postfix_expr>` and supporting two-type-arg `offset_of[T, field]()` alongside `offset_of[T]("field")` matches ergonomic inline `pub const` usage without adding new lexer keywords (`D-01`), while `LayoutEngine::from_program_for_target` ensures LP64 (`CLong = 8`), Win64 LLP64 (`CLong = 4`), and 32-bit pointer-width accuracy across verifier, comptime, backends, and `--export-lean4`.
+
+
 
 
 

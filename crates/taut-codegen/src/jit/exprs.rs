@@ -136,6 +136,12 @@ impl<'a, 'b> FnLower<'a, 'b> {
                 self.interned_strings.push(boxed);
                 Ok(self.call_rt_2(self.rt.text_new, ptr, len))
             }
+            ExprKind::CStr(bytes) => {
+                let boxed: Box<[u8]> = bytes.clone().into_boxed_slice();
+                let ptr = boxed.as_ptr() as usize as i64;
+                self.interned_strings.push(boxed);
+                Ok(self.builder.ins().iconst(types::I64, ptr))
+            }
             ExprKind::RecordLit { name, fields, .. } => {
                 let layout = self
                     .records

@@ -1039,10 +1039,12 @@ impl<'a> Parser<'a> {
             .as_ref()
             .map(|e| e.span)
             .unwrap_or(self.peek().span);
+        let is_distinct = attrs.iter().any(|a| a.name == "distinct");
         Ok(TypeAliasDecl {
             attrs,
             is_pub,
             is_pub_pkg: false,
+            is_distinct,
             name,
             type_params,
             type_param_bounds,

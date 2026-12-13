@@ -24,6 +24,12 @@ pub enum IndexTargetKind {
     Bytes,
     /// Built-in `BytesSlice` element read (`slice_get`).
     BytesSlice,
+    /// Borrowed `Span[T]` / `MutSpan[T]` element read (`ptr_read(ptr_add(target.ptr, index))`, D-55).
+    Span {
+        elem_ty: TypeExpr,
+        #[serde(default)]
+        proved_safe: bool,
+    },
     /// Range slice on `Text` (`str_slice`).
     TextSlice,
     /// Range slice on `Bytes` (`__bytes_slice_copy`).

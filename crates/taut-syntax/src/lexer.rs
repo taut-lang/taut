@@ -8,6 +8,10 @@ pub enum TokenKind {
     Float(u64),
     Str(String),
     FStr(String),
+    /// Zero-alloc static NUL-terminated C string literal `c"..."` (stores bytes including trailing `\0`, D-55).
+    CStr(Vec<u8>),
+    /// Zero-alloc static `.rodata` byte span literal `b"..."` (stores raw bytes, D-55).
+    ByteStr(Vec<u8>),
     /// Loop label such as `'outer` (stores the label name without leading `'`).
     Label(String),
 
@@ -282,6 +286,162 @@ pub fn lex_with_file_id(src: &str, file_id: u32) -> Result<Vec<Token>, ParseErro
                 let s = String::from_utf8_lossy(&raw).into_owned();
                 tokens.push(Token {
                     kind: TokenKind::Str(s),
+                    span: mk_span(start, i, sline, scol),
+                });
+            }
+            'c' if i + 1 < bytes.len() && bytes[i + 1] == b'"' => {
+                let start = i;
+                let sline = line;
+                let scol = col;
+                i += 2;
+                col += 2;
+                let mut raw: Vec<u8> = Vec::new();
+                let mut closed = false;
+                while i < bytes.len() {
+                    let b = bytes[i];
+                    if b == b'"' {
+                        i += 1;
+                        col += 1;
+                        closed = true;
+                        break;
+                    }
+                    if b == 0 {
+                        return Err(ParseError {
+                            message: "c\"...\" literal cannot contain interior NUL byte (use b\"...\" for arbitrary byte slices)".into(),
+                            span: mk_span(start, i + 1, sline, scol),
+                        });
+                    }
+                    if b == b'\\' && i + 1 < bytes.len() {
+                        i += 1;
+                        col += 1;
+                        match bytes[i] {
+                            b'n' => raw.push(b'\n'),
+                            b't' => raw.push(b'\t'),
+                            b'r' => raw.push(b'\r'),
+                            b'0' => {
+                                return Err(ParseError {
+                                    message: "c\"...\" literal cannot contain interior NUL escape `\\0` (use b\"...\" for arbitrary byte slices)".into(),
+                                    span: mk_span(start, i + 1, sline, scol),
+                                });
+                            }
+                            b'\\' => raw.push(b'\\'),
+                            b'"' => raw.push(b'"'),
+                            b'\'' => raw.push(b'\''),
+                            b'x' => {
+                                if i + 2 >= bytes.len() {
+                                    return Err(ParseError {
+                                        message: "expected two hex digits after `\\x` in c\"...\" literal".into(),
+                                        span: mk_span(start, bytes.len(), sline, scol),
+                                    });
+                                }
+                                let hex = std::str::from_utf8(&bytes[i + 1..i + 3]).unwrap_or("");
+                                let v = u8::from_str_radix(hex, 16).map_err(|_| ParseError {
+                                    message: format!("invalid hex escape `\\x{}` in c\"...\" literal", hex),
+                                    span: mk_span(start, i + 3, sline, scol),
+                                })?;
+                                if v == 0 {
+                                    return Err(ParseError {
+                                        message: "c\"...\" literal cannot contain interior NUL escape `\\x00` (use b\"...\" for arbitrary byte slices)".into(),
+                                        span: mk_span(start, i + 3, sline, scol),
+                                    });
+                                }
+                                raw.push(v);
+                                i += 2;
+                                col += 2;
+                            }
+                            other => raw.push(other),
+                        }
+                        i += 1;
+                        col += 1;
+                    } else {
+                        if b == b'\n' {
+                            line += 1;
+                            col = 1;
+                        } else {
+                            col += 1;
+                        }
+                        raw.push(b);
+                        i += 1;
+                    }
+                }
+                if !closed {
+                    return Err(ParseError {
+                        message: "unterminated c\"...\" string literal".into(),
+                        span: mk_span(start, i, sline, scol),
+                    });
+                }
+                raw.push(0); // Guaranteed NUL terminator in `.rodata` (D-55)
+                tokens.push(Token {
+                    kind: TokenKind::CStr(raw),
+                    span: mk_span(start, i, sline, scol),
+                });
+            }
+            'b' if i + 1 < bytes.len() && bytes[i + 1] == b'"' => {
+                let start = i;
+                let sline = line;
+                let scol = col;
+                i += 2;
+                col += 2;
+                let mut raw: Vec<u8> = Vec::new();
+                let mut closed = false;
+                while i < bytes.len() {
+                    let b = bytes[i];
+                    if b == b'"' {
+                        i += 1;
+                        col += 1;
+                        closed = true;
+                        break;
+                    }
+                    if b == b'\\' && i + 1 < bytes.len() {
+                        i += 1;
+                        col += 1;
+                        match bytes[i] {
+                            b'n' => raw.push(b'\n'),
+                            b't' => raw.push(b'\t'),
+                            b'r' => raw.push(b'\r'),
+                            b'0' => raw.push(0),
+                            b'\\' => raw.push(b'\\'),
+                            b'"' => raw.push(b'"'),
+                            b'\'' => raw.push(b'\''),
+                            b'x' => {
+                                if i + 2 >= bytes.len() {
+                                    return Err(ParseError {
+                                        message: "expected two hex digits after `\\x` in b\"...\" literal".into(),
+                                        span: mk_span(start, bytes.len(), sline, scol),
+                                    });
+                                }
+                                let hex = std::str::from_utf8(&bytes[i + 1..i + 3]).unwrap_or("");
+                                let v = u8::from_str_radix(hex, 16).map_err(|_| ParseError {
+                                    message: format!("invalid hex escape `\\x{}` in b\"...\" literal", hex),
+                                    span: mk_span(start, i + 3, sline, scol),
+                                })?;
+                                raw.push(v);
+                                i += 2;
+                                col += 2;
+                            }
+                            other => raw.push(other),
+                        }
+                        i += 1;
+                        col += 1;
+                    } else {
+                        if b == b'\n' {
+                            line += 1;
+                            col = 1;
+                        } else {
+                            col += 1;
+                        }
+                        raw.push(b);
+                        i += 1;
+                    }
+                }
+                if !closed {
+                    return Err(ParseError {
+                        message: "unterminated b\"...\" byte string literal".into(),
+                        span: mk_span(start, i, sline, scol),
+                    });
+                }
+                tokens.push(Token {
+                    kind: TokenKind::ByteStr(raw),
                     span: mk_span(start, i, sline, scol),
                 });
             }

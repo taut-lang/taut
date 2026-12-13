@@ -237,6 +237,7 @@ pub fn expand_comptime_and_macros(program: &mut Program) -> Result<(), String> {
             program.items.extend(derived_items);
         }
     }
+    crate::derive::expand_distinct_json_derives(program, &mut prov_out, &mut next_prov_id);
 
     // Pass 1c: expand generic `@gpu.specialize(spec_name = Type | [Type1, ...], ...)` kernels
     // into concrete monomorphized `@gpu.kernel` / `@gpu.device` items BEFORE Pass 2 evaluates
@@ -1323,21 +1324,32 @@ pub(super) fn expand_expr(
             ExprKind::GenericInst {
                 expr: inner,
                 type_args,
-            } => matches!(
-                &inner.kind,
-                ExprKind::Ident(fname)
-                    if matches!(
-                        fname.as_str(),
-                        "type_name"
-                            | "type_kind"
-                            | "field_count"
-                            | "field_names"
-                            | "has_field"
-                            | "size_of_c"
-                            | "align_of_c"
-                            | "offset_of_c"
-                    )
-            ) && !type_args.iter().any(|t| type_mentions_type_params(t, type_params)),
+            } => {
+                let is_offset_two = matches!(
+                    &inner.kind,
+                    ExprKind::Ident(fname) if fname == "offset_of_c"
+                ) && type_args.len() == 2;
+                let has_tp = if is_offset_two {
+                    type_mentions_type_params(&type_args[0], type_params)
+                } else {
+                    type_args.iter().any(|t| type_mentions_type_params(t, type_params))
+                };
+                matches!(
+                    &inner.kind,
+                    ExprKind::Ident(fname)
+                        if matches!(
+                            fname.as_str(),
+                            "type_name"
+                                | "type_kind"
+                                | "field_count"
+                                | "field_names"
+                                | "has_field"
+                                | "size_of_c"
+                                | "align_of_c"
+                                | "offset_of_c"
+                        )
+                ) && !has_tp
+            }
             ExprKind::Ident(fname) => {
                 matches!(fname.as_str(), "config" | "target_os" | "target_arch")
             }

@@ -1043,6 +1043,17 @@ impl<'a> Evaluator<'a> {
                         let (_, al) = self.ctx.layout.size_and_align(ty);
                         return Ok(Some(CtVal::Int(al as i64)));
                     }
+                    "offset_of" | "offset_of_c" if args.is_empty() && type_args.len() == 2 => {
+                        let tname = ty.display_name();
+                        let field_name = type_args[1].display_name();
+                        return match self.ctx.layout.offset_of(&tname, &field_name) {
+                            Some(off) => Ok(Some(CtVal::Int(off as i64))),
+                            None => Err(Flow::Err(format!(
+                                "unknown field `{}` on type `{}` in comptime offset_of",
+                                field_name, tname
+                            ))),
+                        };
+                    }
                     "offset_of" | "offset_of_c" if args.len() == 1 => {
                         let field_name = expect_text(&self.eval_expr_env(&args[0].value, env)?)?;
                         let tname = ty.display_name();
@@ -1069,6 +1080,25 @@ impl<'a> Evaluator<'a> {
         args: &[CallArg],
         env: &mut BTreeMap<String, CtVal>,
     ) -> Result<Option<CtVal>, Flow> {
+        if field == "raw" && args.is_empty() {
+            return Ok(Some(self.eval_expr_env(target, env)?));
+        }
+        if (field == "from" || field == "new") && args.len() == 1 {
+            let distinct_name = match &target.kind {
+                ExprKind::Ident(n) => Some(n.as_str()),
+                ExprKind::GenericInst { expr: inner, .. } => match &inner.kind {
+                    ExprKind::Ident(n) => Some(n.as_str()),
+                    _ => None,
+                },
+                _ => None,
+            };
+            if distinct_name
+                .and_then(|n| self.ctx.aliases.get(n))
+                .is_some_and(|ta| ta.is_distinct)
+            {
+                return Ok(Some(self.eval_expr_env(&args[0].value, env)?));
+            }
+        }
         if matches!(
             &target.kind,
             ExprKind::Field { field: tf, .. } if tf == "TextBuilder"

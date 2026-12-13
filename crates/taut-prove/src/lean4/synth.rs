@@ -61,22 +61,24 @@ fn strip_casts(expr: &Expr) -> &Expr {
 
 fn is_int_or_bool_ty(ty: &TypeExpr, refined_aliases: &RefinedAliasMap) -> bool {
     match ty {
-        TypeExpr::Named { name, args, .. } if args.is_empty() => {
-            if matches!(
-                name.as_str(),
-                "Int"
-                    | "Int64"
-                    | "Int32"
-                    | "Int16"
-                    | "Int8"
-                    | "UInt64"
-                    | "UInt32"
-                    | "UInt16"
-                    | "UInt8"
-                    | "USize"
-                    | "ISize"
-                    | "Bool"
-            ) {
+        TypeExpr::Named { name, args, .. } => {
+            if args.is_empty()
+                && matches!(
+                    name.as_str(),
+                    "Int"
+                        | "Int64"
+                        | "Int32"
+                        | "Int16"
+                        | "Int8"
+                        | "UInt64"
+                        | "UInt32"
+                        | "UInt16"
+                        | "UInt8"
+                        | "USize"
+                        | "ISize"
+                        | "Bool"
+                )
+            {
                 return true;
             }
             let short = name.rsplit('.').next().unwrap_or(name.as_str());
@@ -133,9 +135,33 @@ fn expr_is_pure_decidable_arith(expr: &Expr, allow_nonconst_mul: bool) -> bool {
                     .as_deref()
                     .is_some_and(|e| expr_is_pure_decidable_arith(e, allow_nonconst_mul))
         }
-        ExprKind::Block(b) => block_is_pure_decidable_arith(b, allow_nonconst_mul),
+        ExprKind::Block(b) | ExprKind::Comptime(b) => {
+            block_is_pure_decidable_arith(b, allow_nonconst_mul)
+        }
         ExprKind::Cast { expr: inner, .. } | ExprKind::TryCast { expr: inner, .. } => {
             expr_is_pure_decidable_arith(inner, allow_nonconst_mul)
+        }
+        ExprKind::Field { target, field }
+            if field == "len" && matches!(target.kind, ExprKind::ByteStr(_)) =>
+        {
+            true
+        }
+        ExprKind::Call { callee, args } => {
+            if let ExprKind::Field { target, field } = &callee.kind {
+                if field == "raw" && args.is_empty() {
+                    return expr_is_pure_decidable_arith(target, allow_nonconst_mul);
+                }
+                if (field == "from" || field == "new") && args.len() == 1 {
+                    return expr_is_pure_decidable_arith(&args[0].value, allow_nonconst_mul);
+                }
+            }
+            if let ExprKind::GenericInst { expr: inner, .. } = &callee.kind
+                && let ExprKind::Ident(name) = &inner.kind
+                && matches!(name.as_str(), "size_of" | "align_of" | "offset_of")
+            {
+                return true;
+            }
+            false
         }
         _ => false,
     }
@@ -1427,18 +1453,32 @@ pub(super) fn synthesize_lean4_proof(
         .all(|r| expr_is_pure_decidable_arith(r, false));
     let ens_ok = expr_is_pure_decidable_arith(ens, false);
     if reqs_ok && ens_ok && block_is_pure_decidable_arith(&f.body, true) {
+        let mut unfold_names: Vec<String> = vec![fname.to_string()];
+        for cname in consts.keys() {
+            if !cname.contains('.') {
+                let san = sanitize_lean_ident(cname);
+                if !unfold_names.contains(&san)
+                    && (super::expr_mentions_ident(ens, cname)
+                        || f.requires.iter().any(|r| super::expr_mentions_ident(r, cname))
+                        || super::block_mentions_ident(&f.body, cname))
+                {
+                    unfold_names.push(san);
+                }
+            }
+        }
+        let unfold_list = unfold_names.join(", ");
         let mut muls = Vec::new();
         collect_nonconst_muls_block(&f.body, &mut muls);
         if muls.is_empty() {
             return Some(format!(
                 "by\n  dsimp only [{}]\n  try simp only [Bool.and_eq_true, Bool.or_eq_true, Bool.not_eq_true', decide_eq_true_eq, beq_iff_eq, bne_iff_ne, and_true, true_and] at *\n  repeat (first | omega | split | decide | (intro _h; exact _h) | trivial)",
-                fname
+                unfold_list
             ));
         } else if muls.len() == 1 {
             let (a, b) = &muls[0];
             return Some(format!(
                 "by\n  dsimp only [{}]\n  repeat (first | omega | (have _hmul : 0 ≤ {} * {} := Int.mul_nonneg (by omega) (by omega); omega) | split)",
-                fname, a, b
+                unfold_list, a, b
             ));
         }
     }

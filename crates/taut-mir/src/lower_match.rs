@@ -1523,6 +1523,8 @@ pub(crate) fn collect_bound_slots_in_expr(
         | ExprKind::Float(_)
         | ExprKind::Bool(_)
         | ExprKind::Str(_)
+        | ExprKind::CStr(_)
+        | ExprKind::ByteStr(_)
         | ExprKind::UnitValue { .. }
         | ExprKind::QuoteExpr(_)
         | ExprKind::QuoteItems(_)

@@ -23,6 +23,8 @@ pub(crate) fn is_builtin_type_name(name: &str) -> bool {
                 | "Text"
                 | "Bytes"
                 | "BytesSlice"
+                | "Span"
+                | "MutSpan"
                 | "Option"
                 | "Result"
                 | "List"
@@ -675,6 +677,8 @@ impl Resolver {
             | ExprKind::Float(_)
             | ExprKind::Bool(_)
             | ExprKind::Str(_)
+            | ExprKind::CStr(_)
+            | ExprKind::ByteStr(_)
             | ExprKind::UnitValue { .. } => {}
             ExprKind::Ident(name) => {
                 if !self.is_value_ident_resolved(name, locals, tp) {
@@ -758,8 +762,16 @@ impl Resolver {
                         expr: inner,
                         type_args,
                     } => {
-                        for ta in type_args {
-                            self.check_type_expr(ta, tp, fn_ctx);
+                        let is_offset_of_two = matches!(
+                            &inner.kind,
+                            ExprKind::Ident(n) if n == "offset_of" || n == "offset_of_c"
+                        ) && type_args.len() == 2;
+                        if is_offset_of_two {
+                            self.check_type_expr(&type_args[0], tp, fn_ctx);
+                        } else {
+                            for ta in type_args {
+                                self.check_type_expr(ta, tp, fn_ctx);
+                            }
                         }
                         if let ExprKind::Field { target, .. } = &inner.kind {
                             let is_static = matches!(

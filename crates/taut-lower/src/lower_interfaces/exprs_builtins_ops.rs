@@ -120,6 +120,217 @@ impl LowerCtx {
                         id: expr_id,
                     };
                 }
+                IndexTargetKind::Span { elem_ty, proved_safe } => {
+                    let li = self.lower_expr(index, var_types, ret_ty, Some(&named_ty("Int")));
+                    let elem_sz = self.layout.size_and_align(&elem_ty).0.max(1) as i64;
+                    let ptr_ty = generic_ty("Ptr", vec![elem_ty]);
+                    let mk_read = |ptr_expr: Expr, idx_expr: Expr| Expr {
+                        kind: ExprKind::Call {
+                            callee: Box::new(Expr {
+                                kind: ExprKind::Ident("ptr_read".into()),
+                                span: sp,
+                                id: NodeId::DUMMY,
+                            }),
+                            args: vec![CallArg {
+                                name: None,
+                                value: Expr {
+                                    kind: ExprKind::Cast {
+                                        expr: Box::new(Expr {
+                                            kind: ExprKind::Call {
+                                                callee: Box::new(Expr {
+                                                    kind: ExprKind::Ident("__ptr_add".into()),
+                                                    span: sp,
+                                                    id: NodeId::DUMMY,
+                                                }),
+                                                args: vec![
+                                                    CallArg {
+                                                        name: None,
+                                                        value: ptr_expr,
+                                                    },
+                                                    CallArg {
+                                                        name: None,
+                                                        value: idx_expr,
+                                                    },
+                                                    CallArg {
+                                                        name: None,
+                                                        value: Expr {
+                                                            kind: ExprKind::Int(elem_sz),
+                                                            span: sp,
+                                                            id: NodeId::DUMMY,
+                                                        },
+                                                    },
+                                                ],
+                                            },
+                                            span: sp,
+                                            id: NodeId::DUMMY,
+                                        }),
+                                        ty: ptr_ty.clone(),
+                                    },
+                                    span: sp,
+                                    id: NodeId::DUMMY,
+                                },
+                            }],
+                        },
+                        span: sp,
+                        id: expr_id,
+                    };
+                    if proved_safe {
+                        if let ExprKind::RecordLit { fields, .. } = &lt.kind
+                            && let Some((_, ptr_val)) = fields.iter().find(|(k, _)| k == "ptr")
+                        {
+                            return mk_read(ptr_val.clone(), li);
+                        }
+                        if matches!(&lt.kind, ExprKind::Ident(_)) {
+                            return mk_read(
+                                Expr {
+                                    kind: ExprKind::Field {
+                                        target: Box::new(lt),
+                                        field: "ptr".into(),
+                                    },
+                                    span: sp,
+                                    id: NodeId::DUMMY,
+                                },
+                                li,
+                            );
+                        }
+                    }
+                    let sp_tmp = format!("__span_{}", self.next_tmp_id);
+                    let idx_tmp = format!("__sidx_{}", self.next_tmp_id);
+                    self.next_tmp_id += 1;
+                    let mut stmts = vec![
+                        Stmt::Let {
+                            name: sp_tmp.clone(),
+                            ty: None,
+                            value: lt,
+                            is_mut: false,
+                            span: sp,
+                        },
+                        Stmt::Let {
+                            name: idx_tmp.clone(),
+                            ty: Some(named_ty("Int")),
+                            value: li,
+                            is_mut: false,
+                            span: sp,
+                        },
+                    ];
+                    if !proved_safe {
+                        let cond = Expr {
+                            kind: ExprKind::Binary {
+                                op: BinOp::Or,
+                                left: Box::new(Expr {
+                                    kind: ExprKind::Binary {
+                                        op: BinOp::Lt,
+                                        left: Box::new(Expr {
+                                            kind: ExprKind::Ident(idx_tmp.clone()),
+                                            span: sp,
+                                            id: NodeId::DUMMY,
+                                        }),
+                                        right: Box::new(Expr {
+                                            kind: ExprKind::Int(0),
+                                            span: sp,
+                                            id: NodeId::DUMMY,
+                                        }),
+                                    },
+                                    span: sp,
+                                    id: NodeId::DUMMY,
+                                }),
+                                right: Box::new(Expr {
+                                    kind: ExprKind::Binary {
+                                        op: BinOp::Ge,
+                                        left: Box::new(Expr {
+                                            kind: ExprKind::Ident(idx_tmp.clone()),
+                                            span: sp,
+                                            id: NodeId::DUMMY,
+                                        }),
+                                        right: Box::new(Expr {
+                                            kind: ExprKind::Field {
+                                                target: Box::new(Expr {
+                                                    kind: ExprKind::Ident(sp_tmp.clone()),
+                                                    span: sp,
+                                                    id: NodeId::DUMMY,
+                                                }),
+                                                field: "len".into(),
+                                            },
+                                            span: sp,
+                                            id: NodeId::DUMMY,
+                                        }),
+                                    },
+                                    span: sp,
+                                    id: NodeId::DUMMY,
+                                }),
+                            },
+                            span: sp,
+                            id: NodeId::DUMMY,
+                        };
+                        stmts.push(Stmt::Expr {
+                            expr: Expr {
+                                kind: ExprKind::If {
+                                    cond: Box::new(cond),
+                                    then_block: Block {
+                                        stmts: vec![Stmt::Expr {
+                                            expr: Expr {
+                                                kind: ExprKind::Call {
+                                                    callee: Box::new(Expr {
+                                                        kind: ExprKind::Ident("panic".into()),
+                                                        span: sp,
+                                                        id: NodeId::DUMMY,
+                                                    }),
+                                                    args: vec![CallArg {
+                                                        name: None,
+                                                        value: Expr {
+                                                            kind: ExprKind::Str("span index out of bounds".into()),
+                                                            span: sp,
+                                                            id: NodeId::DUMMY,
+                                                        },
+                                                    }],
+                                                },
+                                                span: sp,
+                                                id: NodeId::DUMMY,
+                                            },
+                                            is_discard: false,
+                                            span: sp,
+                                        }],
+                                        tail: None,
+                                        span: sp,
+                                    },
+                                    else_branch: None,
+                                },
+                                span: sp,
+                                id: NodeId::DUMMY,
+                            },
+                            is_discard: false,
+                            span: sp,
+                        });
+                    }
+                    let tail = mk_read(
+                        Expr {
+                            kind: ExprKind::Field {
+                                target: Box::new(Expr {
+                                    kind: ExprKind::Ident(sp_tmp),
+                                    span: sp,
+                                    id: NodeId::DUMMY,
+                                }),
+                                field: "ptr".into(),
+                            },
+                            span: sp,
+                            id: NodeId::DUMMY,
+                        },
+                        Expr {
+                            kind: ExprKind::Ident(idx_tmp),
+                            span: sp,
+                            id: NodeId::DUMMY,
+                        },
+                    );
+                    return Expr {
+                        kind: ExprKind::Block(Block {
+                            stmts,
+                            tail: Some(Box::new(tail)),
+                            span: sp,
+                        }),
+                        span: sp,
+                        id: expr_id,
+                    };
+                }
                 IndexTargetKind::Array { .. } | IndexTargetKind::List { .. } => {
                     let li = self.lower_expr(index, var_types, ret_ty, None);
                     return Expr {

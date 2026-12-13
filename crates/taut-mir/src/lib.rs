@@ -216,6 +216,8 @@ pub enum MirInst {
     ConstFloat { dst: MirVal, val: f64 },
     ConstBool { dst: MirVal, val: bool },
     ConstText { dst: MirVal, val: String },
+    /// Zero-alloc static `.rodata` raw byte pointer (`c"..."` / `b"..."` backing, D-55).
+    ConstCStr { dst: MirVal, bytes: Vec<u8> },
     ConstUnit { dst: MirVal },
     LoadLocal {
         dst: MirVal,
@@ -1089,6 +1091,7 @@ fn lower_program_core(
                     ExprKind::Bool(b) => Some(MirConst::Bool(*b)),
                     ExprKind::Float(x) => Some(MirConst::Float(*x)),
                     ExprKind::Str(s) => Some(MirConst::Text(s.clone())),
+                    ExprKind::CStr(bytes) => Some(MirConst::CStr(bytes.clone())),
                     _ => None,
                 };
                 if let Some(val) = cv {

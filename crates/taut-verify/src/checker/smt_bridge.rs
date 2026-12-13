@@ -15,8 +15,10 @@ impl CheckerCtx {
                 }
             }
             if let Some(alias) = self.type_aliases.get(name) {
-                let instantiated = instantiate_alias_base(alias, args);
-                return self.resolve_base_type(&instantiated);
+                if !alias.is_distinct {
+                    let instantiated = instantiate_alias_base(alias, args);
+                    return self.resolve_base_type(&instantiated);
+                }
             }
             if let Some(rec) = self.records.get(name) {
                 if !rec.type_params.is_empty()
@@ -127,13 +129,44 @@ impl CheckerCtx {
         }
     }
 
+    /// Unwraps ALL type aliases — BOTH transparent AND `@distinct` (`D-54`) — down to the
+    /// underlying runtime representation type (used for `@static_global`, `@mem.no_cow`,
+    /// `@gpu.struct`, C-ABI layout, and L0/L1 underlying scalar reasoning).
+    pub(super) fn resolve_repr_type(&self, ty: &TypeExpr) -> TypeExpr {
+        let mut cur = self.resolve_base_type(ty);
+        for _ in 0..8 {
+            if let TypeExpr::Named { name, args, .. } = &cur
+                && let Some(alias) = self.type_aliases.get(name)
+            {
+                let instantiated = instantiate_alias_base(alias, args);
+                cur = self.resolve_base_type(&instantiated);
+                continue;
+            }
+            break;
+        }
+        cur
+    }
+
+    pub(super) fn repr_scalar_kind_of_ty(&self, ty: &TypeExpr) -> Option<ScalarKind> {
+        match self.resolve_repr_type(ty) {
+            TypeExpr::Named { ref name, .. } => ScalarKind::from_name(name),
+            _ => None,
+        }
+    }
+
+    pub(super) fn is_repr_int_ty(&self, ty: &TypeExpr) -> bool {
+        self.repr_scalar_kind_of_ty(ty).is_some_and(|k| k.is_int())
+    }
+
     pub(super) fn scalar_kind_of_name(&self, name: &str) -> Option<ScalarKind> {
         if let Some(sk) = ScalarKind::from_name(name) {
             return Some(sk);
         }
         if let Some(alias) = self.type_aliases.get(name) {
-            if let TypeExpr::Named { name: base, .. } = self.resolve_base_type(&alias.base) {
-                return ScalarKind::from_name(&base);
+            if !alias.is_distinct {
+                if let TypeExpr::Named { name: base, .. } = self.resolve_base_type(&alias.base) {
+                    return ScalarKind::from_name(&base);
+                }
             }
         }
         None
@@ -363,6 +396,18 @@ impl CheckerCtx {
             }
             ExprKind::Call { callee, args } => {
                 if let ExprKind::Field { target, field } = &callee.kind {
+                    if field == "raw" && args.is_empty() && self.expr_smt_encodable(target) {
+                        return true;
+                    }
+                    if matches!(field.as_str(), "from" | "new")
+                        && args.len() == 1
+                        && self
+                            .resolve_distinct_ctor_target(target, field, &BTreeMap::new())
+                            .is_some()
+                        && self.expr_smt_encodable(&args[0].value)
+                    {
+                        return true;
+                    }
                     if matches!(field.as_str(), "len" | "byte_len" | "is_empty")
                         && args.is_empty()
                         && (expr_simple_path(target).is_some()

@@ -128,6 +128,8 @@ pub fn expr_contains_await(expr: &Expr) -> bool {
         | ExprKind::Float(_)
         | ExprKind::Bool(_)
         | ExprKind::Str(_)
+        | ExprKind::CStr(_)
+        | ExprKind::ByteStr(_)
         | ExprKind::Ident(_)
         | ExprKind::UnitValue { .. }
         | ExprKind::Quantifier { .. }

@@ -664,6 +664,7 @@ impl CheckerCtx {
                 );
             }
             ExprKind::Unary { op, expr: inner } => {
+                self.check_distinct_unary_op(*op, inner, var_types, expr.span);
                 self.check_expr_unary(
                     expr,
                     *op,
@@ -951,6 +952,22 @@ impl CheckerCtx {
                 let r_sk = self.scalar_kind_of_ty(&rt);
                 let l_simd = taut_syntax::layout::SimdKind::from_type_expr(&lt);
                 let r_simd = taut_syntax::layout::SimdKind::from_type_expr(&rt);
+                if self.check_distinct_binary_op(
+                    *op,
+                    left,
+                    right,
+                    &raw_lt,
+                    &lt,
+                    &rt,
+                    user_op_method.is_some(),
+                    cur_fn,
+                    env,
+                    smt_int_vars,
+                    smt_premises,
+                    expr,
+                ) {
+                    return;
+                }
                 if (l_simd.is_some() || r_simd.is_some())
                     && matches!(
                         op,
@@ -1795,6 +1812,17 @@ impl CheckerCtx {
                             });
                         }
                     }
+                } else if matches!(&target.kind, ExprKind::ByteStr(_))
+                    || matches!(&tty, TypeExpr::Named { name, .. } if name == "Span" || name == "MutSpan")
+                {
+                    self.check_span_or_bytestr_index_bounds(
+                        expr,
+                        target,
+                        index,
+                        env,
+                        smt_int_vars,
+                        smt_premises,
+                    );
                 } else if matches!(&tty, TypeExpr::Named { name, .. } if name == "List" || name == "Bytes") {
                     if let Some(lpath) = expr_simple_path(target) {
                         if let Some(tier) = self.try_prove_list_index_in_bounds(

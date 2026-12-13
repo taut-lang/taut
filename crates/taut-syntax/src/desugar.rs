@@ -295,6 +295,8 @@ fn check_expr_closed(expr: &Expr, ctx: &str) -> Result<(), String> {
         | ExprKind::Float(_)
         | ExprKind::Bool(_)
         | ExprKind::Str(_)
+        | ExprKind::CStr(_)
+        | ExprKind::ByteStr(_)
         | ExprKind::Ident(_)
         | ExprKind::UnitValue { .. } => Ok(()),
         ExprKind::Unary { expr: inner, .. }

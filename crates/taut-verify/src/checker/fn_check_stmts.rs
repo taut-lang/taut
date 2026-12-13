@@ -392,6 +392,8 @@ impl CheckerCtx {
                     self.assume_type_facts(name, &effective_ty, env, smt_int_vars, smt_premises);
 
                     // Propagate concrete RecordLit fields or copied Ident record fields into `env` & `smt_premises`!
+                    bind_bytestr_let_facts(name, value, env, smt_int_vars, smt_premises);
+                    self.bind_distinct_let_facts(name, value, &effective_ty, env, smt_int_vars, smt_premises);
                     if let Some(fields_snap) = pre_reclit_fields {
                         for (fname, fty, fabs, fiv, ffin, fsk, fp_info, fexpr) in fields_snap {
                             let fkey = format!("{}.{}", name, fname);

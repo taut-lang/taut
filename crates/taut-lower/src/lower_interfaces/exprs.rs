@@ -327,6 +327,32 @@ impl LowerCtx {
     ) -> Expr {
         let sp = expr.span;
         let kind = match &expr.kind {
+            ExprKind::ByteStr(bytes) => {
+                let mut rodata = bytes.clone();
+                rodata.push(0); // trailing NUL guard byte in `.rodata` while `len` stays exact
+                ExprKind::RecordLit {
+                    name: "Span".into(),
+                    version: None,
+                    fields: vec![
+                        (
+                            "ptr".into(),
+                            Expr {
+                                kind: ExprKind::CStr(rodata),
+                                span: sp,
+                                id: Default::default(),
+                            },
+                        ),
+                        (
+                            "len".into(),
+                            Expr {
+                                kind: ExprKind::Int(bytes.len() as i64),
+                                span: sp,
+                                id: Default::default(),
+                            },
+                        ),
+                    ],
+                }
+            }
             ExprKind::Float(x) => {
                 if let Some(exp) = expected_ty {
                     if matches!(self.resolve_alias(exp), TypeExpr::Named { ref name, .. } if name == "Float32") {

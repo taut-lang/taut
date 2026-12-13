@@ -420,7 +420,9 @@ impl ComptimeContext {
 
     pub(super) fn type_alias_info_val(&self, tname: &str) -> CtVal {
         let mut m = BTreeMap::new();
-        if let Some(ta) = self.aliases.get(tname) {
+        if let Some(ta) = self.aliases.get(tname)
+            && !ta.is_distinct
+        {
             let base_ty = self.resolve_base_ty_name(&ta.base);
             let ref_src = ta.predicate.as_ref().map(format_expr_src).unwrap_or_default();
             let (mn, mx) = ta
@@ -975,7 +977,7 @@ mod eval;
 mod eval_builtins;
 mod expand;
 mod expand_specialize;
-mod hygiene;
+pub(crate) mod hygiene;
 
 pub use expand::{eval_comptime_in_fn, expand_comptime_and_macros, expand_local_comptime_blocks};
 use eval::*;

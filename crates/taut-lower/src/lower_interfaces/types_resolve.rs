@@ -552,7 +552,7 @@ impl LowerCtx {
         type_params: &[String],
         subst: &mut BTreeMap<String, TypeExpr>,
     ) {
-        let mut act = self.resolve_alias(actual);
+        let mut act = self.resolve_transparent_alias(actual);
         if let TypeExpr::Named { name, args, version, span } = &act {
             if let Some(rec) = self.generic_records.get(name) {
                 if !rec.type_params.is_empty()
@@ -583,7 +583,7 @@ impl LowerCtx {
             TypeExpr::Named { name, args, .. } if args.is_empty() && type_params.contains(name) => {
                 pat.clone()
             }
-            _ => self.resolve_alias(pat),
+            _ => self.resolve_transparent_alias(pat),
         };
         match (&pat_res, &act) {
             (TypeExpr::Named { name, args, .. }, _) if args.is_empty() && type_params.contains(name) => {
@@ -748,13 +748,13 @@ impl LowerCtx {
                             for (tp, ta) in impl_tps.iter().zip(hargs.iter()) {
                                 sub.insert(tp.clone(), ta.clone());
                             }
-                            return self.resolve_alias(&subst_type(raw_aty, &sub));
+                            return self.resolve_transparent_alias(&subst_type(raw_aty, &sub));
                         }
                     }
                 }
             }
         }
-        self.resolve_alias(&substituted)
+        self.resolve_transparent_alias(&substituted)
     }
 
     /// Direct HIR-driven dispatch for a resolved `Index` / `IndexMut` user method (`index` / `index_set`)
