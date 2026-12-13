@@ -894,7 +894,11 @@ where
             _ => {}
         }
     }
-    if !ctx.records.contains_key("Span") && !ctx.generic_records.contains_key("Span") {
+    let has_bytestr = expanded.items.iter().any(item_contains_bytestr);
+    if has_bytestr
+        && !ctx.records.contains_key("Span")
+        && !ctx.generic_records.contains_key("Span")
+    {
         if let Ok(prelude) = taut_syntax::parse(
             "pub record Span[T] {\n    ptr Ptr[T]\n    len Int\n}\n",
         ) {
@@ -1756,5 +1760,79 @@ fn erase_distinct_type_aliases(items: &mut [Item], aliases: &BTreeMap<String, Ty
             }
             _ => {}
         }
+    }
+}
+
+fn item_contains_bytestr(item: &Item) -> bool {
+    match item {
+        Item::Fn(f) => block_contains_bytestr(&f.body),
+        Item::Impl(imp) => imp.methods.iter().any(|m| block_contains_bytestr(&m.body)),
+        Item::Const(c) => expr_contains_bytestr(&c.value),
+        _ => false,
+    }
+}
+
+fn block_contains_bytestr(b: &Block) -> bool {
+    b.stmts.iter().any(|s| match s {
+        Stmt::Let { value, .. }
+        | Stmt::Expr { expr: value, .. }
+        | Stmt::Assign { value, .. }
+        | Stmt::LetTuple { value, .. } => expr_contains_bytestr(value),
+        Stmt::Return { value: Some(v), .. } => expr_contains_bytestr(v),
+        Stmt::While { cond, body, .. } => {
+            expr_contains_bytestr(cond) || block_contains_bytestr(body)
+        }
+        Stmt::For { iter, body, .. } => {
+            expr_contains_bytestr(iter) || block_contains_bytestr(body)
+        }
+        Stmt::Defer { body, .. } | Stmt::Mutate { body, .. } | Stmt::Phase { body, .. } => {
+            block_contains_bytestr(body)
+        }
+        _ => false,
+    }) || b.tail.as_deref().is_some_and(expr_contains_bytestr)
+}
+
+fn expr_contains_bytestr(e: &Expr) -> bool {
+    match &e.kind {
+        ExprKind::ByteStr(_) => true,
+        ExprKind::Binary { left, right, .. }
+        | ExprKind::Index { target: left, index: right }
+        | ExprKind::Range { start: left, end: right } => {
+            expr_contains_bytestr(left) || expr_contains_bytestr(right)
+        }
+        ExprKind::Unary { expr: inner, .. }
+        | ExprKind::Field { target: inner, .. }
+        | ExprKind::TupleIndex { target: inner, .. }
+        | ExprKind::Cast { expr: inner, .. }
+        | ExprKind::TryCast { expr: inner, .. }
+        | ExprKind::Try(inner)
+        | ExprKind::Await(inner)
+        | ExprKind::GenericInst { expr: inner, .. }
+        | ExprKind::ArrayRepeat { value: inner, .. } => expr_contains_bytestr(inner),
+        ExprKind::Call { callee, args } => {
+            expr_contains_bytestr(callee) || args.iter().any(|a| expr_contains_bytestr(&a.value))
+        }
+        ExprKind::If { cond, then_block, else_branch } => {
+            expr_contains_bytestr(cond)
+                || block_contains_bytestr(then_block)
+                || else_branch.as_deref().is_some_and(expr_contains_bytestr)
+        }
+        ExprKind::Match { scrutinee, arms } => {
+            expr_contains_bytestr(scrutinee)
+                || arms.iter().any(|a| {
+                    a.guard.as_ref().is_some_and(expr_contains_bytestr)
+                        || expr_contains_bytestr(&a.body)
+                })
+        }
+        ExprKind::Block(b) | ExprKind::Unsafe(b) | ExprKind::Comptime(b) => {
+            block_contains_bytestr(b)
+        }
+        ExprKind::List(es) | ExprKind::Tuple(es) => es.iter().any(expr_contains_bytestr),
+        ExprKind::RecordLit { fields, .. } => fields.iter().any(|(_, v)| expr_contains_bytestr(v)),
+        ExprKind::RecordUpdate { base, fields, .. } => {
+            expr_contains_bytestr(base) || fields.iter().any(|(_, v)| expr_contains_bytestr(v))
+        }
+        ExprKind::Lambda { body, .. } => expr_contains_bytestr(body),
+        _ => false,
     }
 }

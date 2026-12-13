@@ -82,16 +82,10 @@ impl LowerCtx {
                     };
                     let pre_ty = pre_ty.or_else(|| {
                         if ty.is_none() {
-                            let cand = self.infer_expr_ty(value, var_types);
-                            if matches!(
-                                &cand,
-                                TypeExpr::Named { name: dn, .. }
-                                    if self.type_aliases.get(dn).is_some_and(|ta| ta.is_distinct)
-                            ) {
-                                return Some(cand);
-                            }
+                            self.infer_distinct_let_pre_ty(value, var_types)
+                        } else {
+                            None
                         }
-                        None
                     });
                     let is_bf_pre = matches!(
                         &pre_ty,
@@ -1641,6 +1635,27 @@ impl LowerCtx {
             }
         }
         out.into_iter().map(|x| x.unwrap()).collect()
+    }
+
+    #[inline(never)]
+    fn infer_distinct_let_pre_ty(
+        &self,
+        value: &Expr,
+        var_types: &BTreeMap<String, TypeExpr>,
+    ) -> Option<TypeExpr> {
+        if !self.type_aliases.values().any(|ta| ta.is_distinct) {
+            return None;
+        }
+        let cand = self.infer_expr_ty(value, var_types);
+        if matches!(
+            &cand,
+            TypeExpr::Named { name: dn, .. }
+                if self.type_aliases.get(dn).is_some_and(|ta| ta.is_distinct)
+        ) {
+            Some(cand)
+        } else {
+            None
+        }
     }
 
 }

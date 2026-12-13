@@ -327,32 +327,7 @@ impl LowerCtx {
     ) -> Expr {
         let sp = expr.span;
         let kind = match &expr.kind {
-            ExprKind::ByteStr(bytes) => {
-                let mut rodata = bytes.clone();
-                rodata.push(0); // trailing NUL guard byte in `.rodata` while `len` stays exact
-                ExprKind::RecordLit {
-                    name: "Span".into(),
-                    version: None,
-                    fields: vec![
-                        (
-                            "ptr".into(),
-                            Expr {
-                                kind: ExprKind::CStr(rodata),
-                                span: sp,
-                                id: Default::default(),
-                            },
-                        ),
-                        (
-                            "len".into(),
-                            Expr {
-                                kind: ExprKind::Int(bytes.len() as i64),
-                                span: sp,
-                                id: Default::default(),
-                            },
-                        ),
-                    ],
-                }
-            }
+            ExprKind::ByteStr(bytes) => self.lower_bytestr_expr(bytes, sp),
             ExprKind::Float(x) => {
                 if let Some(exp) = expected_ty {
                     if matches!(self.resolve_alias(exp), TypeExpr::Named { ref name, .. } if name == "Float32") {
@@ -510,160 +485,7 @@ impl LowerCtx {
                 }
             }
             ExprKind::Binary { op, left, right } => {
-                let arith_exp = if matches!(
-                    op,
-                    BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div | BinOp::Mod
-                ) {
-                    expected_ty
-                } else {
-                    None
-                };
-                let ll0 = self.lower_expr(left, var_types, ret_ty, arith_exp);
-                let l_inferred = self.infer_expr_ty(&ll0, var_types);
-                let r_exp = if matches!(self.resolve_alias(&l_inferred), TypeExpr::Named { ref name, .. } if name == "Float32") {
-                    Some(named_ty("Float32"))
-                } else {
-                    arith_exp.cloned()
-                };
-                let lr = self.lower_expr(right, var_types, ret_ty, r_exp.as_ref());
-                let r_inferred = self.infer_expr_ty(&lr, var_types);
-                let ll = if matches!(left.kind, ExprKind::Float(_))
-                    && matches!(self.resolve_alias(&r_inferred), TypeExpr::Named { ref name, .. } if name == "Float32")
-                    && !matches!(self.resolve_alias(&l_inferred), TypeExpr::Named { ref name, .. } if name == "Float32")
-                {
-                    self.lower_expr(left, var_types, ret_ty, Some(&named_ty("Float32")))
-                } else {
-                    ll0
-                };
-                // First-class SIMD arithmetic/bitwise operators (+, -, *, /, ^) lower directly to
-                // simd_*_binop builtins so LLVM AOT fuses them in vector registers with zero boxing.
-                let l_simd_ty = self.resolve_alias(&self.infer_expr_ty(&ll, var_types));
-                if let Some(sk) = taut_syntax::layout::SimdKind::from_type_expr(&l_simd_ty) {
-                    if let Some((builtin, code)) = sk.binop_builtin(*op) {
-                        return Expr {
-                            kind: ExprKind::Call {
-                                callee: Box::new(Expr {
-                                    kind: ExprKind::Ident(builtin.to_string()),
-                                    span: sp,
-                                 id: Default::default() }),
-                                args: vec![
-                                    CallArg { name: None, value: ll },
-                                    CallArg { name: None, value: lr },
-                                    CallArg {
-                                        name: None,
-                                        value: Expr { kind: ExprKind::Int(code), span: sp , id: Default::default() },
-                                    },
-                                ],
-                            },
-                            span: sp,
-                         id: Default::default() };
-                    }
-                }
-                if let Some(op_method) = match op {
-                    BinOp::Add => Some("add"),
-                    BinOp::Sub => Some("sub"),
-                    BinOp::Mul => Some("mul"),
-                    BinOp::Div => Some("div"),
-                    BinOp::MatMul => Some("matmul"),
-                    _ => None,
-                } {
-                    if let Some(call_expr) = self.lower_user_op(op_method, ll.clone(), Some(lr.clone()), var_types, sp) {
-                        return call_expr;
-                    }
-                }
-                if matches!(op, BinOp::Eq | BinOp::Ne) {
-                    let lty = self.infer_expr_ty(&ll, var_types);
-                    let lbase = self.resolve_alias(&lty);
-                    if let TypeExpr::Named { name, args: rargs, .. } = &lbase {
-                        let is_prim = ScalarKind::from_name(name).is_some()
-                            || self.bitfields.contains_key(name)
-                            || matches!(
-                                name.as_str(),
-                                "Bool" | "Text" | "Any" | "Ptr" | "MutPtr" | "CStr"
-                            );
-                        if !is_prim {
-                            let lookup_name = if let TypeExpr::Named { name: orig, .. } = &lty {
-                                if self.has_concrete_method(orig, "eq") {
-                                    orig.clone()
-                                } else {
-                                    name.clone()
-                                }
-                            } else {
-                                name.clone()
-                            };
-                            let eq_rhs = vec![CallArg { name: None, value: lr.clone() }];
-                            if let Some(mname) = self.resolve_concrete_method(
-                                &lookup_name,
-                                "eq",
-                                true,
-                                &[],
-                                &eq_rhs,
-                                var_types,
-                            ) {
-                                let full_args = vec![
-                                    CallArg { name: None, value: ll },
-                                    CallArg { name: None, value: lr },
-                                ];
-                                let final_fn = if let Some(tmpl) = self.generic_templates.get(&mname).cloned() {
-                                    let mut subst = BTreeMap::new();
-                                    for (tp, ra) in tmpl.type_params.iter().zip(rargs.iter()) {
-                                        if ra.display_name() != "Any" {
-                                            subst.insert(tp.clone(), ra.clone());
-                                        }
-                                    }
-                                    let inferred = self.infer_generic_subst(&tmpl, &[], &full_args, var_types);
-                                    for (k, v) in inferred {
-                                        subst.entry(k).or_insert(v);
-                                    }
-                                    self.ensure_monomorphized(&mname, &subst).unwrap_or(mname)
-                                } else {
-                                    mname
-                                };
-                                let call_expr = Expr {
-                                    kind: ExprKind::Call {
-                                        callee: Box::new(Expr {
-                                            kind: ExprKind::Ident(final_fn),
-                                            span: sp,
-                                         id: Default::default() }),
-                                        args: full_args,
-                                    },
-                                    span: sp,
-                                 id: Default::default() };
-                                return if *op == BinOp::Ne {
-                                    Expr {
-                                        kind: ExprKind::Unary {
-                                            op: UnOp::Not,
-                                            expr: Box::new(call_expr),
-                                        },
-                                        span: sp,
-                                     id: Default::default() }
-                                } else {
-                                    call_expr
-                                };
-                            }
-                        }
-                    }
-                    if let Some(eq_expr) =
-                        self.build_structural_eq(ll.clone(), lr.clone(), &lbase, var_types, sp)
-                    {
-                        return if *op == BinOp::Ne {
-                            Expr {
-                                kind: ExprKind::Unary {
-                                    op: UnOp::Not,
-                                    expr: Box::new(eq_expr),
-                                },
-                                span: sp,
-                             id: Default::default() }
-                        } else {
-                            eq_expr
-                        };
-                    }
-                }
-                ExprKind::Binary {
-                    op: *op,
-                    left: Box::new(ll),
-                    right: Box::new(lr),
-                }
+                return self.lower_binary_expr(*op, left, right, var_types, ret_ty, expected_ty, sp, expr.id);
             }
             ExprKind::Unary { op, expr: inner } => {
                 let inner_exp = if matches!(op, UnOp::Neg | UnOp::BitNot) {
@@ -1055,6 +877,215 @@ impl LowerCtx {
             other => other.clone(),
         };
         Expr { kind, span: sp, id: expr.id }
+    }
+
+    #[inline(never)]
+    fn lower_bytestr_expr(&self, bytes: &[u8], sp: Span) -> ExprKind {
+        let mut rodata = bytes.to_vec();
+        rodata.push(0); // trailing NUL guard byte in `.rodata` while `len` stays exact
+        ExprKind::RecordLit {
+            name: "Span".into(),
+            version: None,
+            fields: vec![
+                (
+                    "ptr".into(),
+                    Expr {
+                        kind: ExprKind::CStr(rodata),
+                        span: sp,
+                        id: Default::default(),
+                    },
+                ),
+                (
+                    "len".into(),
+                    Expr {
+                        kind: ExprKind::Int(bytes.len() as i64),
+                        span: sp,
+                        id: Default::default(),
+                    },
+                ),
+            ],
+        }
+    }
+
+    #[inline(never)]
+    #[allow(clippy::too_many_arguments)]
+    fn lower_binary_expr(
+        &mut self,
+        op: BinOp,
+        left: &Expr,
+        right: &Expr,
+        var_types: &BTreeMap<String, TypeExpr>,
+        ret_ty: Option<&TypeExpr>,
+        expected_ty: Option<&TypeExpr>,
+        sp: Span,
+        expr_id: NodeId,
+    ) -> Expr {
+        let arith_exp = if matches!(
+            op,
+            BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div | BinOp::Mod
+        ) {
+            expected_ty
+        } else {
+            None
+        };
+        let ll0 = self.lower_expr(left, var_types, ret_ty, arith_exp);
+        let l_inferred = self.infer_expr_ty(&ll0, var_types);
+        let r_exp = if matches!(self.resolve_alias(&l_inferred), TypeExpr::Named { ref name, .. } if name == "Float32") {
+            Some(named_ty("Float32"))
+        } else {
+            arith_exp.cloned()
+        };
+        let lr = self.lower_expr(right, var_types, ret_ty, r_exp.as_ref());
+        let r_inferred = self.infer_expr_ty(&lr, var_types);
+        let ll = if matches!(left.kind, ExprKind::Float(_))
+            && matches!(self.resolve_alias(&r_inferred), TypeExpr::Named { ref name, .. } if name == "Float32")
+            && !matches!(self.resolve_alias(&l_inferred), TypeExpr::Named { ref name, .. } if name == "Float32")
+        {
+            self.lower_expr(left, var_types, ret_ty, Some(&named_ty("Float32")))
+        } else {
+            ll0
+        };
+        let l_simd_ty = self.resolve_alias(&self.infer_expr_ty(&ll, var_types));
+        if let Some(sk) = taut_syntax::layout::SimdKind::from_type_expr(&l_simd_ty) {
+            if let Some((builtin, code)) = sk.binop_builtin(op) {
+                return Expr {
+                    kind: ExprKind::Call {
+                        callee: Box::new(Expr {
+                            kind: ExprKind::Ident(builtin.to_string()),
+                            span: sp,
+                            id: Default::default(),
+                        }),
+                        args: vec![
+                            CallArg { name: None, value: ll },
+                            CallArg { name: None, value: lr },
+                            CallArg {
+                                name: None,
+                                value: Expr { kind: ExprKind::Int(code), span: sp, id: Default::default() },
+                            },
+                        ],
+                    },
+                    span: sp,
+                    id: Default::default(),
+                };
+            }
+        }
+        if let Some(op_method) = match op {
+            BinOp::Add => Some("add"),
+            BinOp::Sub => Some("sub"),
+            BinOp::Mul => Some("mul"),
+            BinOp::Div => Some("div"),
+            BinOp::MatMul => Some("matmul"),
+            _ => None,
+        } {
+            if let Some(call_expr) = self.lower_user_op(op_method, ll.clone(), Some(lr.clone()), var_types, sp) {
+                return call_expr;
+            }
+        }
+        if matches!(op, BinOp::Eq | BinOp::Ne) {
+            let lty = self.infer_expr_ty(&ll, var_types);
+            let lbase = self.resolve_alias(&lty);
+            let is_prim = matches!(
+                &lbase,
+                TypeExpr::Named { name, .. }
+                    if ScalarKind::from_name(name).is_some()
+                        || self.bitfields.contains_key(name)
+                        || matches!(
+                            name.as_str(),
+                            "Bool" | "Text" | "Any" | "Ptr" | "MutPtr" | "CStr"
+                        )
+            );
+            if !is_prim {
+                if let TypeExpr::Named { name, args: rargs, .. } = &lbase {
+                    let lookup_name = if let TypeExpr::Named { name: orig, .. } = &lty {
+                        if self.has_concrete_method(orig, "eq") {
+                            orig.clone()
+                        } else {
+                            name.clone()
+                        }
+                    } else {
+                        name.clone()
+                    };
+                    let eq_rhs = vec![CallArg { name: None, value: lr.clone() }];
+                    if let Some(mname) = self.resolve_concrete_method(
+                        &lookup_name,
+                        "eq",
+                        true,
+                        &[],
+                        &eq_rhs,
+                        var_types,
+                    ) {
+                        let full_args = vec![
+                            CallArg { name: None, value: ll },
+                            CallArg { name: None, value: lr },
+                        ];
+                        let final_fn = if let Some(tmpl) = self.generic_templates.get(&mname).cloned() {
+                            let mut subst = BTreeMap::new();
+                            for (tp, ra) in tmpl.type_params.iter().zip(rargs.iter()) {
+                                if ra.display_name() != "Any" {
+                                    subst.insert(tp.clone(), ra.clone());
+                                }
+                            }
+                            let inferred = self.infer_generic_subst(&tmpl, &[], &full_args, var_types);
+                            for (k, v) in inferred {
+                                subst.entry(k).or_insert(v);
+                            }
+                            self.ensure_monomorphized(&mname, &subst).unwrap_or(mname)
+                        } else {
+                            mname
+                        };
+                        let call_expr = Expr {
+                            kind: ExprKind::Call {
+                                callee: Box::new(Expr {
+                                    kind: ExprKind::Ident(final_fn),
+                                    span: sp,
+                                    id: Default::default(),
+                                }),
+                                args: full_args,
+                            },
+                            span: sp,
+                            id: Default::default(),
+                        };
+                        return if op == BinOp::Ne {
+                            Expr {
+                                kind: ExprKind::Unary {
+                                    op: UnOp::Not,
+                                    expr: Box::new(call_expr),
+                                },
+                                span: sp,
+                                id: Default::default(),
+                            }
+                        } else {
+                            call_expr
+                        };
+                    }
+                }
+                if let Some(eq_expr) =
+                    self.build_structural_eq(ll.clone(), lr.clone(), &lbase, var_types, sp)
+                {
+                    return if op == BinOp::Ne {
+                        Expr {
+                            kind: ExprKind::Unary {
+                                op: UnOp::Not,
+                                expr: Box::new(eq_expr),
+                            },
+                            span: sp,
+                            id: Default::default(),
+                        }
+                    } else {
+                        eq_expr
+                    };
+                }
+            }
+        }
+        Expr {
+            kind: ExprKind::Binary {
+                op,
+                left: Box::new(ll),
+                right: Box::new(lr),
+            },
+            span: sp,
+            id: expr_id,
+        }
     }
 
 }
