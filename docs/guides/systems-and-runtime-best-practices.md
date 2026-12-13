@@ -84,6 +84,7 @@ Use `c"..."` and `b"..."` whenever calling C/OS APIs, writing freestanding / `--
 
 ```taut
 import std.mem
+import std.verify
 
 extern "C" fn getenv(name Ptr[UInt8]) Ptr[UInt8]
 
@@ -100,7 +101,7 @@ pub fn has_goroot() Bool {
 pub pure fn ping_first_byte() UInt8
     ensures result == 80
 {
-    let hdr Span[UInt8] = b"PING"
+    let hdr mem.Span[UInt8] = b"PING"
     hdr[0] // Static `hdr.len == 4`: bounds check proved & elided in L0Fast
 }
 ```
@@ -116,6 +117,8 @@ Rules to remember:
 Never hardcode C struct sizes or field byte offsets by hand. Derive them once at compile time from `@ffi.repr(C)` declarations:
 
 ```taut
+import std.ffi
+
 @distinct @derive(Eq)
 pub type PyTypePtr = MutPtr[UInt8]
 
