@@ -1,14 +1,23 @@
 use super::common::{load_and_parse, verify_program_cached};
+use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
+use std::sync::atomic::{AtomicU64, Ordering};
 #[cfg(feature = "jit")]
 use taut_codegen::JitProgram;
 use taut_pkg::{discover_test_packages, load_program_for_test};
 use taut_syntax::{Item, Program};
 
+static NEXT_COV_TMP_ID: AtomicU64 = AtomicU64::new(0);
+
+fn alloc_cov_tmp_path() -> PathBuf {
+    let id = NEXT_COV_TMP_ID.fetch_add(1, Ordering::Relaxed);
+    std::env::temp_dir().join(format!("taut_cov_counts_{}_{}.txt", std::process::id(), id))
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum ExecBackend {
+pub(crate) enum ExecBackend {
     Auto,
     Jit,
     Aot,
@@ -17,7 +26,7 @@ enum ExecBackend {
 }
 
 impl ExecBackend {
-    fn parse(s: &str) -> Result<Self, String> {
+    pub(crate) fn parse(s: &str) -> Result<Self, String> {
         match s {
             "auto" => Ok(Self::Auto),
             "jit" => Ok(Self::Jit),
@@ -370,6 +379,7 @@ fn run_tests_via_kova(
     prog: Program,
     report: taut_verify::CheckReport,
     selected: &[String],
+    cov_out_file: Option<&Path>,
     total_passed: &mut usize,
     total_failed: &mut usize,
 ) {
@@ -409,16 +419,18 @@ fn run_tests_via_kova(
         } else {
             Some(pkg_map)
         },
-        build_cache_dir: if disk_cache_enabled {
+        build_cache_dir: if disk_cache_enabled && cov_out_file.is_none() {
             Some(taut_syntax::cache::build_cache_dir())
         } else {
             None
         },
         ..Default::default()
     };
+    let cov_suffix = if cov_out_file.is_some() { "_cov" } else { "" };
     let bin_path = std::env::temp_dir().join(format!(
-        "taut_kova_test_bin_{}_{}",
+        "taut_kova_test_bin_{}{}_{}",
         stem,
+        cov_suffix,
         std::process::id()
     ));
     if let Err(e) = taut_kova::build_owned_test_harness_with_kova(mir, &bin_path, selected, opts) {
@@ -434,10 +446,12 @@ fn run_tests_via_kova(
     );
     let mut start_idx = 0usize;
     while start_idx < selected.len() {
-        let out = match Command::new(&bin_path)
-            .args(["--from", &start_idx.to_string()])
-            .output()
-        {
+        let mut cmd = Command::new(&bin_path);
+        cmd.args(["--from", &start_idx.to_string()]);
+        if let Some(cov_p) = cov_out_file {
+            cmd.env("TAUT_COV_OUT", cov_p);
+        }
+        let out = match cmd.output() {
             Ok(o) => o,
             Err(e) => {
                 eprintln!(
@@ -492,15 +506,16 @@ fn run_tests_via_mir(
     prog: &Program,
     report: &taut_verify::CheckReport,
     selected: &[String],
+    collect_cov: bool,
     total_passed: &mut usize,
     total_failed: &mut usize,
-) {
+) -> Option<BTreeMap<i64, u64>> {
     let mir = match prepare_mir_for_exec(prog, report) {
         Ok(m) => m,
         Err(e) => {
             eprintln!("FAIL `{}` MIR lowering error: {}", pkg.display(), e);
             *total_failed += selected.len();
-            return;
+            return None;
         }
     };
     if let Err(reason) = taut_mir::check_mir_exec_eligibility_for_entries(&mir, selected) {
@@ -510,7 +525,10 @@ fn run_tests_via_mir(
             reason
         );
         *total_failed += selected.len();
-        return;
+        return None;
+    }
+    if collect_cov {
+        taut_mir::reset_cov_counts();
     }
     println!(
         "running {} test(s) in `{}` ({} proofs verified, backend=mir)",
@@ -539,6 +557,11 @@ fn run_tests_via_mir(
             }
         }
     }
+    if collect_cov {
+        Some(taut_mir::snapshot_cov_counts())
+    } else {
+        None
+    }
 }
 
 fn run_tests_via_aot(
@@ -547,6 +570,7 @@ fn run_tests_via_aot(
     report: &taut_verify::CheckReport,
     selected: &[String],
     check_leaks: bool,
+    cov_out_file: Option<&Path>,
     total_passed: &mut usize,
     total_failed: &mut usize,
 ) {
@@ -560,7 +584,11 @@ fn run_tests_via_aot(
     }
     let mut opts = taut_llvm::llvm_aot::BuildOptions::default();
     opts.opt_level = "O0".into();
-    opts.build_cache_dir = Some(taut_syntax::cache::build_cache_dir());
+    opts.build_cache_dir = if cov_out_file.is_none() {
+        Some(taut_syntax::cache::build_cache_dir())
+    } else {
+        None
+    };
     opts.test_harness_fns = selected.to_vec();
     opts.apply_verified_mir(&report.mir);
     let (bin_path, is_temp, _art) = match taut_llvm::llvm_aot::compile_cached_exec_path(prog, &opts) {
@@ -579,10 +607,12 @@ fn run_tests_via_aot(
     );
     let mut start_idx = 0usize;
     while start_idx < selected.len() {
-        let out = match Command::new(&bin_path)
-            .args(["--from", &start_idx.to_string()])
-            .output()
-        {
+        let mut cmd = Command::new(&bin_path);
+        cmd.args(["--from", &start_idx.to_string()]);
+        if let Some(cov_p) = cov_out_file {
+            cmd.env("TAUT_COV_OUT", cov_p);
+        }
+        let out = match cmd.output() {
             Ok(o) => o,
             Err(e) => {
                 eprintln!("  test {} ... FAILED (exec error: {})", selected[start_idx], e);
@@ -656,6 +686,232 @@ fn run_tests_via_aot(
     }
 }
 
+pub(crate) fn discover_target_packages(
+    targets: &[(String, bool)],
+    workspace_mode: bool,
+    recursive: bool,
+) -> Result<Vec<PathBuf>, String> {
+    let mut packages: Vec<PathBuf> = Vec::new();
+    let mut seen_canon: std::collections::BTreeSet<PathBuf> = std::collections::BTreeSet::new();
+    let mut push_unique = |p: PathBuf| {
+        let canon = fs::canonicalize(&p).unwrap_or_else(|_| p.clone());
+        if seen_canon.insert(canon) {
+            packages.push(p);
+        }
+    };
+
+    for (target_str, target_rec) in targets {
+        let root_path = Path::new(target_str);
+        if workspace_mode {
+            let discovered: Vec<PathBuf> = match taut_pkg::find_enclosing_workspace(root_path)? {
+                Some(_) => {
+                    let members = taut_pkg::resolve_workspace_member_dirs(root_path)?;
+                    let mut expanded = Vec::new();
+                    for m in members {
+                        match discover_test_packages(&m) {
+                            Ok(ps) if !ps.is_empty() => expanded.extend(ps),
+                            _ => expanded.push(m),
+                        }
+                    }
+                    expanded
+                }
+                None => {
+                    let ws_root = match taut_pkg::find_enclosing_manifest(root_path) {
+                        Ok(Some(m)) => m.root_dir,
+                        _ => root_path.to_path_buf(),
+                    };
+                    discover_test_packages(&ws_root)?
+                }
+            };
+            if discovered.is_empty() {
+                return Err(format!("No workspace test packages found under `{}`.", target_str));
+            }
+            for p in discovered {
+                push_unique(p);
+            }
+        } else if recursive || *target_rec {
+            let ps = discover_test_packages(root_path)?;
+            if ps.is_empty() {
+                return Err(format!("No Taut packages found under `{}`.", target_str));
+            }
+            for p in ps {
+                push_unique(p);
+            }
+        } else {
+            push_unique(root_path.to_path_buf());
+        }
+    }
+    Ok(packages)
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn execute_package_tests(
+    pkg: &Path,
+    prog: Program,
+    report: &taut_verify::CheckReport,
+    selected: &[String],
+    backend: ExecBackend,
+    check_leaks: bool,
+    checked_overflow: bool,
+    collect_cov: bool,
+    total_passed: &mut usize,
+    total_failed: &mut usize,
+) -> Option<BTreeMap<i64, u64>> {
+    let run_aot_cov = |p: &Program, total_p: &mut usize, total_f: &mut usize| -> Option<BTreeMap<i64, u64>> {
+        if collect_cov {
+            let cov_p = alloc_cov_tmp_path();
+            let _ = fs::remove_file(&cov_p);
+            run_tests_via_aot(pkg, p, report, selected, check_leaks, Some(&cov_p), total_p, total_f);
+            let counts = super::coverage::report::parse_cov_counts_file(&cov_p);
+            let _ = fs::remove_file(&cov_p);
+            Some(counts)
+        } else {
+            run_tests_via_aot(pkg, p, report, selected, check_leaks, None, total_p, total_f);
+            None
+        }
+    };
+    let run_kova_cov = |p: Program, total_p: &mut usize, total_f: &mut usize| -> Option<BTreeMap<i64, u64>> {
+        if collect_cov {
+            let cov_p = alloc_cov_tmp_path();
+            let _ = fs::remove_file(&cov_p);
+            run_tests_via_kova(pkg, p, report.clone(), selected, Some(&cov_p), total_p, total_f);
+            let counts = super::coverage::report::parse_cov_counts_file(&cov_p);
+            let _ = fs::remove_file(&cov_p);
+            Some(counts)
+        } else {
+            run_tests_via_kova(pkg, p, report.clone(), selected, None, total_p, total_f);
+            None
+        }
+    };
+
+    match backend {
+        ExecBackend::Mir => {
+            return run_tests_via_mir(pkg, &prog, report, selected, collect_cov, total_passed, total_failed);
+        }
+        ExecBackend::Kova => {
+            return run_kova_cov(prog, total_passed, total_failed);
+        }
+        ExecBackend::Aot => {
+            return run_aot_cov(&prog, total_passed, total_failed);
+        }
+        ExecBackend::Auto => {
+            if program_has_c_src(&prog) {
+                eprintln!(
+                    "note: `{}` declares `@ffi.c_src(...)` companion C sources; running tests via `--backend=aot` to compile & link them.",
+                    pkg.display()
+                );
+                return run_aot_cov(&prog, total_passed, total_failed);
+            }
+            #[cfg(not(feature = "jit"))]
+            {
+                let mir_ok = prepare_mir_for_exec(&prog, report)
+                    .ok()
+                    .is_some_and(|m| {
+                        taut_mir::check_mir_exec_eligibility_for_entries(&m, selected).is_ok()
+                    });
+                if mir_ok {
+                    return run_tests_via_mir(pkg, &prog, report, selected, collect_cov, total_passed, total_failed);
+                } else {
+                    return run_aot_cov(&prog, total_passed, total_failed);
+                }
+            }
+        }
+        ExecBackend::Jit => {
+            if program_has_c_src(&prog) {
+                eprintln!(
+                    "FAIL `{}`: `--backend=jit` cannot link companion `@ffi.c_src(...)` C sources; re-run with `--backend=aot` (or default `--backend=auto`).",
+                    pkg.display()
+                );
+                *total_failed += selected.len();
+                return None;
+            }
+        }
+    }
+
+    #[cfg(not(feature = "jit"))]
+    {
+        let _ = (&prog, report, check_leaks, checked_overflow, total_passed);
+        eprintln!(
+            "FAIL `{}`: `taut test --backend=jit` requires the `jit` feature (rebuild with `--features jit`, or use `--backend=aot` / `--backend=mir`)",
+            pkg.display()
+        );
+        *total_failed += selected.len();
+        None
+    }
+
+    #[cfg(feature = "jit")]
+    {
+        let mut jit_prog = prog;
+        let gpu_analysis = report.mir.gpu_analysis();
+        if let Err(e) = taut_gpu::gpu_shader::inline_embedded_gpu_shaders_with_analysis(
+            &mut jit_prog,
+            &gpu_analysis,
+        ) {
+            eprintln!("FAIL `{}` gpu shader inline error: {}", pkg.display(), e);
+            *total_failed += selected.len();
+            return None;
+        }
+        let jit = match JitProgram::compile_with_options(
+            &jit_prog,
+            Some(&report.mir.infallible_casts),
+            report.verified_hir(),
+            Some(&report.mir.proved_no_overflow),
+            checked_overflow,
+        ) {
+            Ok(j) => j,
+            Err(e) => {
+                eprintln!("FAIL `{}` codegen error: {}", pkg.display(), e);
+                *total_failed += selected.len();
+                return None;
+            }
+        };
+
+        if collect_cov {
+            taut_rt::cov::reset();
+        }
+        println!(
+            "running {} test(s) in `{}` ({} proofs verified)",
+            selected.len(),
+            pkg.display(),
+            report.proofs.len()
+        );
+        for name in selected {
+            let t0 = std::time::Instant::now();
+            taut_rt::perceus::reset_stats();
+            match jit.call_0(name) {
+                Ok(_) => {
+                    let elapsed = t0.elapsed();
+                    let st = taut_rt::perceus::snapshot_stats();
+                    if check_leaks && st.live_objects != 0 {
+                        eprintln!(
+                            "  test {} ... FAILED (Perceus memory leak: live_objects={})",
+                            name, st.live_objects
+                        );
+                        *total_failed += 1;
+                    } else {
+                        println!(
+                            "  test {} ... ok ({:.2}ms, allocs={}, live=0)",
+                            name,
+                            elapsed.as_secs_f64() * 1000.0,
+                            st.total_allocs
+                        );
+                        *total_passed += 1;
+                    }
+                }
+                Err(e) => {
+                    eprintln!("  test {} ... FAILED ({})", name, e);
+                    *total_failed += 1;
+                }
+            }
+        }
+        if collect_cov {
+            Some(taut_rt::cov::snapshot())
+        } else {
+            None
+        }
+    }
+}
+
 pub(crate) fn cmd_test(args: &[String]) -> ExitCode {
     let mut targets: Vec<(String, bool)> = Vec::new();
     let mut filter = String::new();
@@ -664,6 +920,12 @@ pub(crate) fn cmd_test(args: &[String]) -> ExitCode {
     let mut workspace_mode = false;
     let mut check_leaks = true;
     let mut backend = ExecBackend::Auto;
+    let mut coverage_enabled = false;
+    let mut coverage_format = "summary".to_string();
+    let mut coverage_out: Option<PathBuf> = None;
+    let mut lcov_out: Option<PathBuf> = None;
+    let mut min_line: Option<f64> = None;
+    let mut min_branch: Option<f64> = None;
 
     let mut i = 0;
     while i < args.len() {
@@ -718,6 +980,58 @@ pub(crate) fn cmd_test(args: &[String]) -> ExitCode {
                 check_leaks = false;
                 i += 1;
             }
+            "--unchecked-overflow" => {
+                i += 1;
+            }
+            "--coverage" => {
+                coverage_enabled = true;
+                i += 1;
+            }
+            "--coverage-format" if i + 1 < args.len() => {
+                coverage_enabled = true;
+                let fmt = args[i + 1].clone();
+                if !matches!(fmt.as_str(), "summary" | "json" | "lcov" | "html") {
+                    eprintln!(
+                        "error: invalid `--coverage-format` `{}` (expected summary|json|lcov|html)",
+                        fmt
+                    );
+                    return ExitCode::from(2);
+                }
+                coverage_format = fmt;
+                i += 2;
+            }
+            "--coverage-out" if i + 1 < args.len() => {
+                coverage_enabled = true;
+                coverage_out = Some(PathBuf::from(&args[i + 1]));
+                i += 2;
+            }
+            "--lcov-out" if i + 1 < args.len() => {
+                coverage_enabled = true;
+                lcov_out = Some(PathBuf::from(&args[i + 1]));
+                i += 2;
+            }
+            "--min-line" if i + 1 < args.len() => {
+                coverage_enabled = true;
+                match args[i + 1].parse::<f64>() {
+                    Ok(v) if (0.0..=100.0).contains(&v) => min_line = Some(v),
+                    _ => {
+                        eprintln!("error: `--min-line` expects a percentage in 0..=100");
+                        return ExitCode::from(2);
+                    }
+                }
+                i += 2;
+            }
+            "--min-branch" if i + 1 < args.len() => {
+                coverage_enabled = true;
+                match args[i + 1].parse::<f64>() {
+                    Ok(v) if (0.0..=100.0).contains(&v) => min_branch = Some(v),
+                    _ => {
+                        eprintln!("error: `--min-branch` expects a percentage in 0..=100");
+                        return ExitCode::from(2);
+                    }
+                }
+                i += 2;
+            }
             s if s.starts_with("--filter=") => {
                 filter = s["--filter=".len()..].to_string();
                 i += 1;
@@ -739,7 +1053,7 @@ pub(crate) fn cmd_test(args: &[String]) -> ExitCode {
             }
             other => {
                 eprintln!("unknown option `{}` for `taut test`", other);
-                eprintln!("usage: taut test [file.taut|pkg_dir]... [--backend auto|jit|aot|mir|kova] [--workspace] [--filter <substr>] [--exact] [-r|--recursive]");
+                eprintln!("usage: taut test [file.taut|pkg_dir]... [--backend auto|jit|aot|mir|kova] [--workspace] [--filter <substr>] [--exact] [-r|--recursive] [--coverage] [--coverage-format summary|json|lcov|html] [--coverage-out <path>] [--lcov-out <path>] [--min-line <pct>] [--min-branch <pct>]");
                 return ExitCode::from(2);
             }
         }
@@ -749,84 +1063,21 @@ pub(crate) fn cmd_test(args: &[String]) -> ExitCode {
         targets.push((".".to_string(), recursive));
     }
 
-    let mut packages: Vec<PathBuf> = Vec::new();
-    let mut seen_canon: std::collections::BTreeSet<PathBuf> = std::collections::BTreeSet::new();
-    let mut push_unique = |p: PathBuf| {
-        let canon = fs::canonicalize(&p).unwrap_or_else(|_| p.clone());
-        if seen_canon.insert(canon) {
-            packages.push(p);
+    let packages = match discover_target_packages(&targets, workspace_mode, recursive) {
+        Ok(ps) => ps,
+        Err(e) => {
+            eprintln!("error: {}", e);
+            return ExitCode::from(1);
         }
     };
 
-    for (target_str, target_rec) in &targets {
-        let root_path = Path::new(target_str);
-        if workspace_mode {
-            let discovered: Vec<PathBuf> = match taut_pkg::find_enclosing_workspace(root_path) {
-                Ok(Some(_)) => match taut_pkg::resolve_workspace_member_dirs(root_path) {
-                    Ok(members) => {
-                        let mut expanded = Vec::new();
-                        for m in members {
-                            match discover_test_packages(&m) {
-                                Ok(ps) if !ps.is_empty() => expanded.extend(ps),
-                                _ => expanded.push(m),
-                            }
-                        }
-                        expanded
-                    }
-                    Err(e) => {
-                        eprintln!("error: {}", e);
-                        return ExitCode::from(1);
-                    }
-                },
-                Ok(None) => {
-                    let ws_root = match taut_pkg::find_enclosing_manifest(root_path) {
-                        Ok(Some(m)) => m.root_dir,
-                        _ => root_path.to_path_buf(),
-                    };
-                    match discover_test_packages(&ws_root) {
-                        Ok(ps) => ps,
-                        Err(e) => {
-                            eprintln!("error: {}", e);
-                            return ExitCode::from(1);
-                        }
-                    }
-                }
-                Err(e) => {
-                    eprintln!("error: {}", e);
-                    return ExitCode::from(1);
-                }
-            };
-            if discovered.is_empty() {
-                eprintln!("No workspace test packages found under `{}`.", target_str);
-                return ExitCode::from(1);
-            }
-            for p in discovered {
-                push_unique(p);
-            }
-        } else if recursive || *target_rec {
-            match discover_test_packages(root_path) {
-                Ok(ps) if !ps.is_empty() => {
-                    for p in ps {
-                        push_unique(p);
-                    }
-                }
-                Ok(_) => {
-                    eprintln!("No Taut packages found under `{}`.", target_str);
-                    return ExitCode::from(1);
-                }
-                Err(e) => {
-                    eprintln!("error: {}", e);
-                    return ExitCode::from(1);
-                }
-            }
-        } else {
-            push_unique(root_path.to_path_buf());
-        }
-    }
-
+    let checked_overflow = !args.iter().any(|a| a == "--unchecked-overflow")
+        && std::env::var("TAUT_UNCHECKED_OVERFLOW").as_deref() != Ok("1");
     let mut total_passed = 0usize;
     let mut total_failed = 0usize;
     let mut total_filtered = 0usize;
+    let mut cov_report = super::coverage::report::DynamicCoverageReport::default();
+    let inst_opts = taut_lower::coverage::InstrumentOptions::default();
 
     for pkg in &packages {
         let prog = match load_program_for_test(pkg) {
@@ -864,7 +1115,10 @@ pub(crate) fn cmd_test(args: &[String]) -> ExitCode {
             })
             .collect();
         if all_tests.is_empty() {
-            if !recursive && !workspace_mode && packages.len() == 1 {
+            if coverage_enabled {
+                let (_, site_map) = taut_lower::coverage::instrument_program_for_coverage(&prog, &inst_opts);
+                cov_report.merge_package_counts(&site_map, &BTreeMap::new());
+            } else if !recursive && !workspace_mode && packages.len() == 1 {
                 println!("No `test fn` items found in `{}`.", pkg.display());
             }
             continue;
@@ -888,161 +1142,36 @@ pub(crate) fn cmd_test(args: &[String]) -> ExitCode {
             continue;
         }
 
-        match backend {
-            ExecBackend::Mir => {
-                run_tests_via_mir(pkg, &prog, &report, &selected, &mut total_passed, &mut total_failed);
-                continue;
-            }
-            ExecBackend::Kova => {
-                run_tests_via_kova(pkg, prog, report, &selected, &mut total_passed, &mut total_failed);
-                continue;
-            }
-            ExecBackend::Aot => {
-                run_tests_via_aot(
-                    pkg,
-                    &prog,
-                    &report,
-                    &selected,
-                    check_leaks,
-                    &mut total_passed,
-                    &mut total_failed,
-                );
-                continue;
-            }
-            ExecBackend::Auto => {
-                if program_has_c_src(&prog) {
-                    eprintln!(
-                        "note: `{}` declares `@ffi.c_src(...)` companion C sources; running tests via `--backend=aot` to compile & link them.",
-                        pkg.display()
-                    );
-                    run_tests_via_aot(
-                        pkg,
-                        &prog,
-                        &report,
-                        &selected,
-                        check_leaks,
-                        &mut total_passed,
-                        &mut total_failed,
-                    );
-                    continue;
-                }
-                #[cfg(not(feature = "jit"))]
-                {
-                    let mir_ok = prepare_mir_for_exec(&prog, &report)
-                        .ok()
-                        .is_some_and(|m| {
-                            taut_mir::check_mir_exec_eligibility_for_entries(&m, &selected).is_ok()
-                        });
-                    if mir_ok {
-                        run_tests_via_mir(
-                            pkg,
-                            &prog,
-                            &report,
-                            &selected,
-                            &mut total_passed,
-                            &mut total_failed,
-                        );
-                    } else {
-                        run_tests_via_aot(
-                            pkg,
-                            &prog,
-                            &report,
-                            &selected,
-                            check_leaks,
-                            &mut total_passed,
-                            &mut total_failed,
-                        );
-                    }
-                    continue;
-                }
-            }
-            ExecBackend::Jit => {
-                if program_has_c_src(&prog) {
-                    eprintln!(
-                        "FAIL `{}`: `--backend=jit` cannot link companion `@ffi.c_src(...)` C sources; re-run with `--backend=aot` (or default `--backend=auto`).",
-                        pkg.display()
-                    );
-                    total_failed += selected.len();
-                    continue;
-                }
-            }
-        }
-
-        #[cfg(not(feature = "jit"))]
-        {
-            let _ = (&prog, &report, check_leaks, &mut total_passed);
-            eprintln!(
-                "FAIL `{}`: `taut test --backend=jit` requires the `jit` feature (rebuild with `--features jit`, or use `--backend=aot` / `--backend=mir`)",
-                pkg.display()
-            );
-            total_failed += selected.len();
-            continue;
-        }
-
-        #[cfg(feature = "jit")]
-        {
-            let mut jit_prog = prog.clone();
-            let gpu_analysis = report.mir.gpu_analysis();
-            if let Err(e) = taut_gpu::gpu_shader::inline_embedded_gpu_shaders_with_analysis(
-                &mut jit_prog,
-                &gpu_analysis,
-            ) {
-                eprintln!("FAIL `{}` gpu shader inline error: {}", pkg.display(), e);
-                total_failed += selected.len();
-                continue;
-            }
-            let checked_overflow = !args.iter().any(|a| a == "--unchecked-overflow")
-                && std::env::var("TAUT_UNCHECKED_OVERFLOW").as_deref() != Ok("1");
-            let jit = match JitProgram::compile_with_options(
-                &jit_prog,
-                Some(&report.mir.infallible_casts),
-                report.verified_hir(),
-                Some(&report.mir.proved_no_overflow),
+        if coverage_enabled {
+            let (inst_prog, site_map) =
+                taut_lower::coverage::instrument_program_for_coverage(&prog, &inst_opts);
+            let counts = execute_package_tests(
+                pkg,
+                inst_prog,
+                &report,
+                &selected,
+                backend,
+                check_leaks,
                 checked_overflow,
-            ) {
-                Ok(j) => j,
-                Err(e) => {
-                    eprintln!("FAIL `{}` codegen error: {}", pkg.display(), e);
-                    total_failed += selected.len();
-                    continue;
-                }
-            };
-
-            println!(
-                "running {} test(s) in `{}` ({} proofs verified)",
-                selected.len(),
-                pkg.display(),
-                report.proofs.len()
+                true,
+                &mut total_passed,
+                &mut total_failed,
+            )
+            .unwrap_or_default();
+            cov_report.merge_package_counts(&site_map, &counts);
+        } else {
+            let _ = execute_package_tests(
+                pkg,
+                prog,
+                &report,
+                &selected,
+                backend,
+                check_leaks,
+                checked_overflow,
+                false,
+                &mut total_passed,
+                &mut total_failed,
             );
-            for name in &selected {
-                let t0 = std::time::Instant::now();
-                taut_rt::perceus::reset_stats();
-                match jit.call_0(name) {
-                    Ok(_) => {
-                        let elapsed = t0.elapsed();
-                        let st = taut_rt::perceus::snapshot_stats();
-                        if check_leaks && st.live_objects != 0 {
-                            eprintln!(
-                                "  test {} ... FAILED (Perceus memory leak: live_objects={})",
-                                name, st.live_objects
-                            );
-                            total_failed += 1;
-                        } else {
-                            println!(
-                                "  test {} ... ok ({:.2}ms, allocs={}, live=0)",
-                                name,
-                                elapsed.as_secs_f64() * 1000.0,
-                                st.total_allocs
-                            );
-                            total_passed += 1;
-                        }
-                    }
-                    Err(e) => {
-                        eprintln!("  test {} ... FAILED ({})", name, e);
-                        total_failed += 1;
-                    }
-                }
-            }
         }
     }
 
@@ -1053,7 +1182,54 @@ pub(crate) fn cmd_test(args: &[String]) -> ExitCode {
         total_failed,
         total_filtered
     );
-    if total_failed == 0 {
+
+    let mut cov_gate_failed = false;
+    if coverage_enabled {
+        let target_label = targets
+            .first()
+            .map(|(t, _)| t.as_str())
+            .unwrap_or("taut");
+        let rendered = match coverage_format.as_str() {
+            "json" => serde_json::to_string_pretty(&cov_report.to_json_value())
+                .unwrap_or_else(|_| "{}".to_string()),
+            "lcov" => cov_report.render_lcov(target_label),
+            "html" => super::coverage::formatters::render_dynamic_only_html(target_label, &cov_report),
+            _ => cov_report.render_summary(),
+        };
+        if let Some(ref p) = coverage_out {
+            if let Some(parent) = p.parent()
+                && !parent.as_os_str().is_empty()
+            {
+                let _ = fs::create_dir_all(parent);
+            }
+            if let Err(e) = fs::write(p, &rendered) {
+                eprintln!("error: failed to write coverage output `{}`: {}", p.display(), e);
+                return ExitCode::from(1);
+            }
+        } else {
+            println!("\n{}", rendered);
+        }
+        if let Some(ref lp) = lcov_out {
+            if let Some(parent) = lp.parent()
+                && !parent.as_os_str().is_empty()
+            {
+                let _ = fs::create_dir_all(parent);
+            }
+            if let Err(e) = fs::write(lp, cov_report.render_lcov(target_label)) {
+                eprintln!("error: failed to write LCOV output `{}`: {}", lp.display(), e);
+                return ExitCode::from(1);
+            }
+        }
+        let violations = cov_report.evaluate_gates(min_line, min_branch);
+        if !violations.is_empty() {
+            for v in &violations {
+                eprintln!("error: {}", v);
+            }
+            cov_gate_failed = true;
+        }
+    }
+
+    if total_failed == 0 && !cov_gate_failed {
         ExitCode::SUCCESS
     } else {
         ExitCode::from(1)

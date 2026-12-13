@@ -5,6 +5,27 @@ use super::eval::{
 };
 use crate::MirProgram;
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::{Mutex, OnceLock};
+
+fn mir_cov_store() -> &'static Mutex<BTreeMap<i64, u64>> {
+    static STORE: OnceLock<Mutex<BTreeMap<i64, u64>>> = OnceLock::new();
+    STORE.get_or_init(|| Mutex::new(BTreeMap::new()))
+}
+
+/// Reset MIR-evaluator coverage counters before a `taut test --backend=mir --coverage` run.
+pub fn reset_cov_counts() {
+    if let Ok(mut g) = mir_cov_store().lock() {
+        g.clear();
+    }
+}
+
+/// Snapshot MIR-evaluator coverage hit counts collected by `taut_cov_hit(site_id)`.
+pub fn snapshot_cov_counts() -> BTreeMap<i64, u64> {
+    mir_cov_store()
+        .lock()
+        .map(|g| g.clone())
+        .unwrap_or_default()
+}
 
 #[inline(never)]
 pub(crate) fn try_eval_builtin_call(
@@ -14,6 +35,15 @@ pub(crate) fn try_eval_builtin_call(
     bufs: &mut Vec<Vec<u8>>,
 ) -> Result<Option<MirValue>, String> {
     match fn_name {
+        "taut_cov_hit" if args.len() == 1 => {
+            if let MirValue::Int(site_id) = args[0]
+                && site_id >= 0
+                && let Ok(mut g) = mir_cov_store().lock()
+            {
+                *g.entry(site_id).or_insert(0) += 1;
+            }
+            Ok(Some(MirValue::Unit))
+        }
         "print" | "__print_int" | "__print_float" | "__print_bool" | "__print_text"
             if !args.is_empty() =>
         {

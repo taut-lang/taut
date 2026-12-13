@@ -3590,3 +3590,7 @@ void taut_sched_exit_blocking(void) {}
 #ifdef TAUT_INCLUDE_HTTP
 #  include "taut_http.c"
 #endif
+
+#ifdef TAUT_INCLUDE_COV
+#  include "taut_cov.c"
+#endif

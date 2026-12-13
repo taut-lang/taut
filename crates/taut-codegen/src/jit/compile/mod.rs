@@ -366,6 +366,7 @@ impl JitProgram {
         jit_builder.symbol("taut_no_cow_exit", perceus::taut_no_cow_exit as *const u8);
         jit_builder.symbol("taut_cow_count", perceus::taut_cow_count as *const u8);
         jit_builder.symbol("taut_reset_cow_count", perceus::taut_reset_cow_count as *const u8);
+        jit_builder.symbol("taut_cov_hit", taut_rt::cov::taut_cov_hit as *const u8);
         jit_builder.symbol("taut_chan_new", systems::taut_chan_new as *const u8);
         jit_builder.symbol("taut_chan_bounded", systems::taut_chan_bounded as *const u8);
         jit_builder.symbol("taut_chan_send", systems::taut_chan_send as *const u8);
@@ -525,6 +526,7 @@ impl JitProgram {
                     "taut_alloc_scope_exit" => Some(taut_alloc_scope_exit as *const u8),
                     "taut_alloc_scope_used" => Some(taut_alloc_scope_used as *const u8),
                     "taut_alloc_scope_active" => Some(taut_alloc_scope_active as *const u8),
+                    "taut_cov_hit" => Some(taut_rt::cov::taut_cov_hit as *const u8),
                     _ => systems::lookup_c_symbol_with_lib(c_sym, ef.link_lib.as_deref()),
                 };
                 if resolved_addr.is_none() {

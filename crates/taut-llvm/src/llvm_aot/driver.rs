@@ -510,6 +510,7 @@ fn compile_with_options_impl(
     let uses_sync = ir_units.iter().any(|(_, u)| ir_uses_sync_runtime(u));
     let uses_net = ir_units.iter().any(|(_, u)| ir_uses_net_runtime(u));
     let uses_sys_core = ir_units.iter().any(|(_, u)| ir_uses_systems_core(u));
+    let uses_cov = ir_units.iter().any(|(_, u)| u.contains("@taut_cov_hit"));
     let use_tiny_scalar_rt = opts.output_kind == OutputKind::Executable
         && !is_freestanding
         && !opts.debug_info
@@ -630,6 +631,9 @@ fn compile_with_options_impl(
         rt_c.push_str(taut_aot_freestanding_rt_c());
     } else if use_tiny_scalar_rt {
         rt_c.push_str(TAUT_AOT_TINY_SCALAR_RT_C);
+        if uses_cov {
+            rt_c.push_str(taut_rt_src::COV_C_SRC);
+        }
         if !opts.test_harness_fns.is_empty() {
             let syms: Vec<String> = opts
                 .test_harness_fns
@@ -688,6 +692,9 @@ fn compile_with_options_impl(
         }
         if uses_http {
             rt_c.push_str(TAUT_AOT_HTTP_C);
+        }
+        if uses_cov {
+            rt_c.push_str(taut_rt_src::COV_C_SRC);
         }
         if opts.output_kind == OutputKind::Executable {
             if !opts.test_harness_fns.is_empty() {
@@ -802,7 +809,8 @@ fn compile_with_options_impl(
         | ((uses_portable_text as u16) << 8)
         | ((uses_weak as u16) << 9)
         | ((uses_ext_list as u16) << 10)
-        | ((uses_async as u16) << 11);
+        | ((uses_async as u16) << 11)
+        | ((uses_cov as u16) << 12);
 
     let flags_tag = taut_syntax::cache::short_stable_tag(&flags_sig);
 
