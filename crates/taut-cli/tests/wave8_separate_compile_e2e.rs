@@ -191,15 +191,27 @@ pub fn main() Int {
     let base_meta_1 = taut_verify::read_pkg_meta_verified(&base_meta_path).expect("verify base meta");
     let mid_meta_1 = taut_verify::read_pkg_meta_verified(&mid_meta_path).expect("verify mid meta");
     let app_meta_1 = taut_verify::read_pkg_meta_verified(&app_meta_path).expect("verify app meta");
+    fn find_upstream<'a>(
+        m: &'a taut_verify::PackageMetaSummary,
+        pkg_name: &str,
+    ) -> Option<&'a String> {
+        let suffix = format!("/{}", pkg_name);
+        m.upstream_iface_digests
+            .iter()
+            .find(|(k, _)| k.as_str() == pkg_name || k.ends_with(&suffix))
+            .map(|(_, v)| v)
+    }
     assert_eq!(
-        mid_meta_1.upstream_iface_digests.get("base"),
+        find_upstream(&mid_meta_1, "base"),
         Some(&base_meta_1.public_interface_digest),
-        "mid .tautmeta must record base's exact public_interface_digest"
+        "mid .tautmeta must record base's exact public_interface_digest; keys={:?}",
+        mid_meta_1.upstream_iface_digests.keys().collect::<Vec<_>>()
     );
     assert_eq!(
-        app_meta_1.upstream_iface_digests.get("mid"),
+        find_upstream(&app_meta_1, "mid"),
         Some(&mid_meta_1.public_interface_digest),
-        "app .tautmeta must record mid's exact public_interface_digest"
+        "app .tautmeta must record mid's exact public_interface_digest; keys={:?}",
+        app_meta_1.upstream_iface_digests.keys().collect::<Vec<_>>()
     );
 
     // 2. Warm unchanged check -> hits `.tautmeta` for all 3 packages (`meta=3/3 pkgs`, `cache=HIT`),

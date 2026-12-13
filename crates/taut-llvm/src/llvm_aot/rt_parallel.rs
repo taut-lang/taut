@@ -1470,6 +1470,37 @@ mod tests {
 
     #[test]
     fn multi_cgu_sharding_and_shared_static_no_runtime_obj_cache_sharing() {
+        // CI runs `cargo nextest` with `TAUT_NO_CACHE=1` and `TAUT_NO_DISK_CACHE=1`; temporarily
+        // enable disk caching strictly for this isolated temp directory and restore on drop.
+        struct CacheEnvGuard {
+            prev_no_cache: Option<std::ffi::OsString>,
+            prev_no_disk: Option<std::ffi::OsString>,
+        }
+        impl Drop for CacheEnvGuard {
+            fn drop(&mut self) {
+                unsafe {
+                    if let Some(v) = self.prev_no_cache.take() {
+                        std::env::set_var("TAUT_NO_CACHE", v);
+                    } else {
+                        std::env::remove_var("TAUT_NO_CACHE");
+                    }
+                    if let Some(v) = self.prev_no_disk.take() {
+                        std::env::set_var("TAUT_NO_DISK_CACHE", v);
+                    } else {
+                        std::env::remove_var("TAUT_NO_DISK_CACHE");
+                    }
+                }
+            }
+        }
+        let _cache_guard = CacheEnvGuard {
+            prev_no_cache: std::env::var_os("TAUT_NO_CACHE"),
+            prev_no_disk: std::env::var_os("TAUT_NO_DISK_CACHE"),
+        };
+        unsafe {
+            std::env::remove_var("TAUT_NO_CACHE");
+            std::env::remove_var("TAUT_NO_DISK_CACHE");
+        }
+
         let mut src = String::from("import std.ffi\n\n");
         for i in 0..55 {
             src.push_str(&format!(
