@@ -635,6 +635,48 @@ pub fn emit_kir_from_mir(
         } else {
             BTreeSet::new()
         };
+        // Non-escaping flat-shell values guaranteed to NEVER allocate a heap shell:
+        // - Non-escaping flat-POD `LoadIndex` (direct borrowed `&xs[i]` OR `flat_load_slots`
+        //   `stack_slot.noescape` with `hdr = 5`)
+        // - Non-escaping `AllocRecord` of a 0-COW leaf record (unboxed, `inline_pod_plan`, or
+        //   `agg_slots` `stack_slot.noescape` with `hdr = 5`)
+        // - Fieldless `.rodata` (`hdr = 0`) or non-escaping `agg_slots` (`hdr = 5`) `AllocEnum`
+        // Excluding locals whose ONLY stores come from these values avoids emitting no-op
+        // `@__kova_drop_flat_shell` calls that would otherwise block SSA promotion and escape
+        // `stack_slot.noescape` slots (killing Kova SROA & LICM in hot interpreter loops).
+        let stack_only_flat_vals: BTreeSet<MirVal> = if uses_taut_rt {
+            f.blocks
+                .iter()
+                .flat_map(|bb| bb.insts.iter())
+                .filter_map(|inst| match inst {
+                    MirInst::LoadIndex { dst, target, .. }
+                        if !escaped_vals.contains(dst)
+                            && flat_pod_list_words_if_enabled(
+                                val_ty_names.get(target).map(String::as_str),
+                                &flat_pod_enabled,
+                                opts.meta.as_ref(),
+                            )
+                            .is_some() =>
+                    {
+                        Some(*dst)
+                    }
+                    MirInst::AllocRecord { dst, record, .. }
+                        if !escaped_vals.contains(dst)
+                            && record_drop_graph.is_flat_shell_record(Some(record.as_str())) =>
+                    {
+                        Some(*dst)
+                    }
+                    MirInst::AllocEnum { dst, fields, .. }
+                        if fields.is_empty() || !escaped_vals.contains(dst) =>
+                    {
+                        Some(*dst)
+                    }
+                    _ => None,
+                })
+                .collect()
+        } else {
+            BTreeSet::new()
+        };
         let perceus_plan = build_kova_perceus_plan(
             f,
             &sigs,
@@ -653,6 +695,7 @@ pub fn emit_kir_from_mir(
             &record_drop_graph,
             &fresh_enum_return_fns,
             &flat_pod_boxed_loads,
+            &stack_only_flat_vals,
             first_bb_is_targeted,
             opts.meta.as_ref(),
             uses_taut_rt,
