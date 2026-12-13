@@ -250,7 +250,7 @@ pub pure fn min(a Int, b Int) Int
 
 给定负载 load 属于 0 到 100，数量 n 属于 1 到 64，调用两个已有完整整数契约的函数。调用者声明七条独立性质。这里考察组合验证能力，七条性质均由人提供。
 
-```taut
+```taut,ignore
 if load < 30 {
     min(n, 8)
 } else if load < 80 {
