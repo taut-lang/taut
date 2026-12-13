@@ -180,6 +180,7 @@ impl ProjectLoader {
             file_id: u32,
             path: PathBuf,
             is_test: bool,
+            has_target_attrs: bool,
             imports: Vec<(String, Option<String>, ImportKind, Span, bool)>,
             items: Vec<Item>,
         }
@@ -233,6 +234,7 @@ impl ProjectLoader {
             drop(src);
             taut_syntax::eval_cfg_attrs_checked(&mut prog)
                 .map_err(|e| format!("{}: {}", task.canon.display(), e))?;
+            let has_target_attrs = !prog.target_filtered_files.is_empty();
 
             let mut imports = Vec::new();
             let mut local_items = Vec::new();
@@ -258,6 +260,7 @@ impl ProjectLoader {
                 file_id: task.file_id,
                 path: task.canon.clone(),
                 is_test: task.is_test,
+                has_target_attrs,
                 imports,
                 items: local_items,
             })
@@ -320,6 +323,11 @@ impl ProjectLoader {
             }
         }
 
+        for pf in &parsed_files {
+            if pf.has_target_attrs {
+                self.target_filtered_files.insert(pf.file_id);
+            }
+        }
         // Phase 1a: expand self-contained package-local `comptime { ... }` item generators BEFORE
         // indexing `PackageExports` so cross-package callers see comptime-generated `pub` items.
         if parsed_files.iter().any(|pf| {

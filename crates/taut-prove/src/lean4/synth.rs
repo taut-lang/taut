@@ -1136,6 +1136,12 @@ pub(super) fn synthesize_lean4_proof(
         ));
     }
 
+    // Pattern 6 (DEF-57): Pure unit-enum `match <param>` with decidable constant/arithmetic arms
+    // (covers D-60 auto-synthesized `@ffi.repr(<IntTy>)` `.tag(self)` methods + user classifiers).
+    if let Some(enum_pf) = try_synth_enum_match_proof(f, ens, fname, refined_aliases, consts) {
+        return Some(enum_pf);
+    }
+
     if !f
         .params
         .iter()
@@ -1701,5 +1707,126 @@ fn try_synth_bytes_endian_proof(f: &FnDecl, ens: &Expr, fname: &str) -> Option<S
     };
     Some(format!(
         "by\n  dsimp only [{fname}]\n  try simp only [bytesLen, Int.ofNat_eq_natCast] at *\n{peel}\n{finish}"
+    ))
+}
+
+fn is_unit_enum_match_pattern(pat: &Pattern) -> bool {
+    match pat {
+        Pattern::Wildcard(_) | Pattern::Ident(_, _) => true,
+        Pattern::Variant { binding: None, .. } => true,
+        Pattern::VariantMulti { patterns, .. } => patterns.is_empty(),
+        _ => false,
+    }
+}
+
+fn expr_is_const_int_or_bool(expr: &Expr) -> bool {
+    match &strip_casts(expr).kind {
+        ExprKind::Int(_) | ExprKind::Bool(_) => true,
+        ExprKind::Unary { op, expr: inner } => {
+            matches!(op, UnOp::Neg | UnOp::Not) && expr_is_const_int_or_bool(inner)
+        }
+        ExprKind::Binary { op, left, right } => {
+            matches!(
+                op,
+                BinOp::Add
+                    | BinOp::Sub
+                    | BinOp::Mul
+                    | BinOp::Eq
+                    | BinOp::Ne
+                    | BinOp::Lt
+                    | BinOp::Le
+                    | BinOp::Gt
+                    | BinOp::Ge
+                    | BinOp::And
+                    | BinOp::Or
+                    | BinOp::Implies
+            ) && expr_is_const_int_or_bool(left)
+                && expr_is_const_int_or_bool(right)
+        }
+        _ => false,
+    }
+}
+
+fn try_synth_enum_match_proof(
+    f: &FnDecl,
+    ens: &Expr,
+    fname: &str,
+    refined_aliases: &RefinedAliasMap,
+    consts: &BTreeMap<String, i64>,
+) -> Option<String> {
+    if !f
+        .ret_ty
+        .as_ref()
+        .is_some_and(|rt| is_int_or_bool_ty(rt, refined_aliases))
+    {
+        return None;
+    }
+    if !f.body.stmts.is_empty() {
+        return None;
+    }
+    let tail = strip_casts(f.body.tail.as_deref()?);
+    let ExprKind::Match { scrutinee, arms } = &tail.kind else {
+        return None;
+    };
+    let ExprKind::Ident(scrut_name) = &strip_casts(scrutinee).kind else {
+        return None;
+    };
+    let mut matched_enum_param = false;
+    for p in &f.params {
+        if p.name == *scrut_name {
+            if is_int_or_bool_ty(&p.ty, refined_aliases) {
+                return None;
+            }
+            matched_enum_param = true;
+        } else if !is_int_or_bool_ty(&p.ty, refined_aliases) {
+            return None;
+        }
+    }
+    if !matched_enum_param || arms.is_empty() {
+        return None;
+    }
+    if !arms.iter().all(|a| {
+        a.guard.is_none()
+            && !a.patterns.is_empty()
+            && a.patterns.iter().all(is_unit_enum_match_pattern)
+            && expr_is_pure_decidable_arith(&a.body, false)
+    }) {
+        return None;
+    }
+    if !f
+        .requires
+        .iter()
+        .all(|r| expr_is_pure_decidable_arith(r, false))
+        || !expr_is_pure_decidable_arith(ens, false)
+    {
+        return None;
+    }
+
+    let san_scrut = sanitize_lean_ident(scrut_name);
+    let mut unfold_names: Vec<String> = vec![fname.to_string()];
+    for cname in consts.keys() {
+        if !cname.contains('.') {
+            let san = sanitize_lean_ident(cname);
+            if !unfold_names.contains(&san)
+                && (super::expr_mentions_ident(ens, cname)
+                    || f.requires.iter().any(|r| super::expr_mentions_ident(r, cname))
+                    || super::block_mentions_ident(&f.body, cname))
+            {
+                unfold_names.push(san);
+            }
+        }
+    }
+    let all_const_arms = arms.iter().all(|a| expr_is_const_int_or_bool(&a.body));
+    if f.params.len() == 1
+        && f.requires.is_empty()
+        && all_const_arms
+        && unfold_names.len() == 1
+    {
+        return Some(format!("by\n  cases {} <;> decide", san_scrut));
+    }
+    let unfold_list = unfold_names.join(", ");
+    Some(format!(
+        "by\n  cases {} <;> dsimp only [{}] <;> first | decide | omega",
+        san_scrut, unfold_list
     ))
 }

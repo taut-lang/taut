@@ -785,30 +785,21 @@ impl CheckerCtx {
         for (_, mut rem) in phase2_by_pkg {
             ordered_phase2.append(&mut rem);
         }
-        const STREAMING_WAVE_LIMIT: usize = 128;
-        if ordered_phase2.len() <= STREAMING_WAVE_LIMIT {
-            self.verify_items_cached_parallel(
-                &ordered_phase2,
-                program,
-                env_index.as_ref(),
-                use_fn_cache,
-                recording,
-                force_serial,
-                false,
-            );
-        } else {
-            for chunk in ordered_phase2.chunks(STREAMING_WAVE_LIMIT) {
-                self.verify_items_cached_parallel(
-                    chunk,
-                    program,
-                    env_index.as_ref(),
-                    use_fn_cache,
-                    recording,
-                    force_serial,
-                    false,
-                );
-                crate::rss_profile::release_allocator_memory();
-            }
+        // Phase 2: run all remaining `Item::Fn` and `Item::Impl` items in one global LPT
+        // (Longest-Processing-Time-first, descending `span_sz`) work-stealing pass so giant
+        // functions across packages never stall worker cores behind per-chunk join barriers,
+        // then reclaim worker allocator slabs immediately after merging deltas.
+        self.verify_items_cached_parallel(
+            &ordered_phase2,
+            program,
+            env_index.as_ref(),
+            use_fn_cache,
+            recording,
+            force_serial,
+            false,
+        );
+        if ordered_phase2.len() > 128 {
+            crate::rss_profile::release_allocator_memory();
         }
         crate::rss_profile::checkpoint("verify:after_phase2");
     }

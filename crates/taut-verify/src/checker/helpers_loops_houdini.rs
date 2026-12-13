@@ -573,6 +573,8 @@ impl CheckerCtx {
             return false;
         }
         let mut q = self.new_smt_query();
+        q.speculative = true;
+        q.rlimit = 60_000;
         self.declare_query_vars(&mut q, smt_int_vars);
         for ev in extra_vars {
             q.declare_int(ev.clone());

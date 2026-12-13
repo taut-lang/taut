@@ -2036,17 +2036,6 @@ impl SmtQuery {
     /// Execute Z3 with Sound Monotonicity Cone-of-Influence fast path, Canonical SHA-256 VC
     /// caching (memory + `.taut-cache/vc_cache_v1.json`), and strict Fail-Closed semantics.
     pub fn solve(&self) -> SmtOutcome {
-        // Exact Fixed-Width QF_BV Fast Path:
-        // When premises/goal or referenced pure helpers involve bitwise/bit-packing/bitfield
-        // operations, solving directly in pure `QF_BV` avoids Z3's mixed-theory `unknown`
-        // AND yields exact runnable counterexamples in ~1 ms.
-        if (self.goal.contains("int2bv")
-            || self.premises.iter().any(|p| p.contains("int2bv"))
-            || bv::query_prefers_qfbv(self))
-            && let Some(bv_out) = bv::try_solve_exact_qfbv(self)
-        {
-            return bv_out;
-        }
         // Sound Monotonicity Quantifier-Free Fast Path:
         // If the goal is quantifier-free and some premises contain `forall`/`exists` (such as
         // refined `List[RefinedElem]` element axioms), try solving without quantified premises first.
@@ -2067,10 +2056,11 @@ impl SmtQuery {
                 return SmtOutcome::Proved;
             }
         }
-        // Sound Monotonicity COI + Non-FP Fast Path:
+        // Sound Monotonicity COI + Non-FP Fast Path (MUST run BEFORE exact QF_BV!):
         // If `Γ' ⊆ Γ` already proves `φ` (`UNSAT(Γ' ∧ ¬φ)`), then `Γ ⊢ φ` holds mathematically!
-        // Prevents unrelated IEEE-754 float premises or distant loop assertions from forcing
-        // `(set-logic ALL)` + `rlimit 5_000_000` FP bit-blasting on pure integer VCs.
+        // Running COI BEFORE `bv::try_solve_exact_qfbv` prevents an unrelated earlier bitwise
+        // `int2bv` premise (e.g. a register bitmask 500 lines earlier) from triggering full-premise
+        // QF_BV bit-blasting on every linear array-bounds check in the same function!
         if self.premises.len() > 2 {
             let uses_fp = self.uses_ieee_fp();
             let fp_syms = if uses_fp {
@@ -2085,6 +2075,24 @@ impl SmtQuery {
                 if coi.len() < self.premises.len() {
                     let mut fast_q = self.clone();
                     fast_q.premises = coi;
+                    let fast_has_bv = fast_q.goal.contains("int2bv")
+                        || fast_q.premises.iter().any(|p| p.contains("int2bv"));
+                    if !fast_has_bv {
+                        // Drop unpruned raw premises/bindings so `solve_rendered()` cannot
+                        // spuriously invoke `bv::try_solve_exact_qfbv` on unrelated bitwise ops.
+                        fast_q.raw_premises.clear();
+                        fast_q.raw_bindings.clear();
+                    }
+                    if (fast_has_bv || bv::query_prefers_qfbv(&fast_q))
+                        && let Some(bv_out) = bv::try_solve_exact_qfbv(&fast_q)
+                    {
+                        if bv_out == SmtOutcome::Proved {
+                            return SmtOutcome::Proved;
+                        }
+                        if self.speculative && !drop_fp {
+                            return bv_out;
+                        }
+                    }
                     let fast_out = fast_q.solve_rendered();
                     if fast_out == SmtOutcome::Proved {
                         return SmtOutcome::Proved;
@@ -2098,6 +2106,17 @@ impl SmtQuery {
                     }
                 }
             }
+        }
+        // Exact Fixed-Width QF_BV Fast Path (D-57):
+        // When premises/goal or referenced pure helpers involve bitwise/bit-packing/bitfield
+        // operations, solving directly in pure `QF_BV` avoids Z3's mixed-theory `unknown`
+        // AND yields exact runnable decimal counterexamples in ~1 ms.
+        if (self.goal.contains("int2bv")
+            || self.premises.iter().any(|p| p.contains("int2bv"))
+            || bv::query_prefers_qfbv(self))
+            && let Some(bv_out) = bv::try_solve_exact_qfbv(self)
+        {
+            return bv_out;
         }
         self.solve_rendered()
     }
@@ -2121,6 +2140,9 @@ impl SmtQuery {
 
         let mut outcome = run_z3(&script, &self.vars);
         if matches!(outcome, SmtOutcome::Unknown(_))
+            && (self.goal.contains("int2bv")
+                || self.premises.iter().any(|p| p.contains("int2bv"))
+                || bv::query_prefers_qfbv(self))
             && let Some(bv_out) = bv::try_solve_exact_qfbv(self)
         {
             return bv_out;

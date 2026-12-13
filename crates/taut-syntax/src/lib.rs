@@ -137,12 +137,18 @@ pub fn is_builtin_attr_name(name: &str) -> bool {
 }
 
 /// Active target environment for `@cfg(...)` / `@target(...)` conditional compilation (D-35).
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub struct TargetCfg {
     pub os: String,
     pub arch: String,
     pub family: String,
     pub pointer_width: usize,
+}
+
+impl Default for TargetCfg {
+    fn default() -> Self {
+        Self::host()
+    }
 }
 
 impl TargetCfg {
@@ -349,28 +355,39 @@ pub fn eval_cfg_attrs(program: &mut Program) {
 }
 
 pub fn eval_cfg_attrs_for(program: &mut Program, target: &TargetCfg) {
+    program.target_cfg = target.clone();
     program.items.retain(|item| {
-        let attrs: &[Attr] = match item {
-            Item::TypeAlias(d) => &d.attrs,
-            Item::Record(d) => &d.attrs,
-            Item::Enum(d) => &d.attrs,
-            Item::Interface(d) => &d.attrs,
-            Item::Impl(d) => &d.attrs,
-            Item::Fn(d) => &d.attrs,
-            Item::ExternFn(d) => &d.attrs,
-            Item::Bitfield(d) => &d.attrs,
-            Item::Union(d) => &d.attrs,
-            Item::Const(d) => &d.attrs,
-            Item::Macro(d) => &d.attrs,
-            Item::AttrDecl(d) => &d.attrs,
+        let (attrs, fid): (&[Attr], u32) = match item {
+            Item::TypeAlias(d) => (&d.attrs, d.span.file_id),
+            Item::Record(d) => (&d.attrs, d.span.file_id),
+            Item::Enum(d) => (&d.attrs, d.span.file_id),
+            Item::Interface(d) => (&d.attrs, d.span.file_id),
+            Item::Impl(d) => (&d.attrs, d.span.file_id),
+            Item::Fn(d) => (&d.attrs, d.span.file_id),
+            Item::ExternFn(d) => (&d.attrs, d.span.file_id),
+            Item::Bitfield(d) => (&d.attrs, d.span.file_id),
+            Item::Union(d) => (&d.attrs, d.span.file_id),
+            Item::Const(d) => (&d.attrs, d.span.file_id),
+            Item::Macro(d) => (&d.attrs, d.span.file_id),
+            Item::AttrDecl(d) => (&d.attrs, d.span.file_id),
             Item::Import { .. }
             | Item::ComptimeBlock(_)
             | Item::MacroCall { .. } => return true,
         };
-        attrs
-            .iter()
-            .filter(|a| a.name == "cfg" || a.name == "target")
-            .all(|a| eval_cfg_attr(a, target))
+        let mut has_cfg_or_target = false;
+        let mut keep = true;
+        for a in attrs {
+            if a.name == "cfg" || a.name == "target" {
+                has_cfg_or_target = true;
+                if !eval_cfg_attr(a, target) {
+                    keep = false;
+                }
+            }
+        }
+        if has_cfg_or_target {
+            program.target_filtered_files.insert(fid);
+        }
+        keep
     });
 }
 

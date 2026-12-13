@@ -520,33 +520,17 @@ fn emit_llvm_ir_units_inner(
         next_md_id: u32,
     }
 
-    let pkg_of_fn = |f: &FnDecl| -> u32 {
-        program
-            .file_packages
-            .get(f.span.file_id as usize)
-            .copied()
-            .unwrap_or(0)
-    };
-    let mut distinct_pkgs: BTreeSet<u32> = BTreeSet::new();
-    if split_by_package {
-    for f in &sync_fns {
-            distinct_pkgs.insert(pkg_of_fn(f));
-        }
-        for f in &async_fns {
-            distinct_pkgs.insert(pkg_of_fn(f));
+    let (sync_uids, async_uids, multi_unit, root_pkg_id) =
+        super::rt_parallel::assign_fn_cgu_uids(&sync_fns, &async_fns, program, split_by_package);
+    let mut unit_used_fns: BTreeMap<u32, Vec<String>> = BTreeMap::new();
+    for (f, &uid) in sync_fns.iter().zip(sync_uids.iter()).chain(async_fns.iter().zip(async_uids.iter())) {
+        if taut_syntax::has_codegen_used_attr(&f.attrs) {
+            unit_used_fns
+                .entry(uid)
+                .or_default()
+                .push(format!("@taut_fn_{}", sanitize(&f.name)));
         }
     }
-    let multi_unit = split_by_package && distinct_pkgs.len() >= 2;
-    let root_pkg_id = if multi_unit {
-        sync_fns
-            .iter()
-            .find(|f| f.name == "main")
-            .map(|f| pkg_of_fn(f))
-            .or_else(|| distinct_pkgs.iter().next_back().copied())
-            .unwrap_or(0)
-    } else {
-        0
-    };
     let mut units: BTreeMap<u32, IrUnitAcc> = BTreeMap::new();
     fn get_unit<'a>(
         units: &'a mut BTreeMap<u32, IrUnitAcc>,
@@ -825,8 +809,8 @@ fn emit_llvm_ir_units_inner(
     let mut mir_stats = MirLlvmLoweringStats::default();
     if multi_unit && sync_fns.len() >= 16 {
         let mut by_uid: BTreeMap<u32, Vec<&FnDecl>> = BTreeMap::new();
-        for &f in &sync_fns {
-            by_uid.entry(pkg_of_fn(f)).or_default().push(f);
+        for (&f, &uid) in sync_fns.iter().zip(sync_uids.iter()) {
+            by_uid.entry(uid).or_default().push(f);
         }
         let mut work_items: Vec<(u32, Vec<&FnDecl>)> = by_uid.into_iter().collect();
         // LPT ordering: emit largest packages first so straggler packages never stall tail latency.
@@ -889,8 +873,7 @@ fn emit_llvm_ir_units_inner(
             mir_stats.fallback_to_ast.extend(fa);
         }
     } else {
-        for f in &sync_fns {
-            let uid = if multi_unit { pkg_of_fn(f) } else { 0 };
+        for (f, &uid) in sync_fns.iter().zip(sync_uids.iter()) {
             let acc = get_unit(&mut units, uid, dbg_unit_md_start);
             emit_sync_fn_into_unit(
                 f,
@@ -902,8 +885,7 @@ fn emit_llvm_ir_units_inner(
         }
     }
 
-    for f in &async_fns {
-        let uid = if multi_unit { pkg_of_fn(f) } else { 0 };
+    for (f, &uid) in async_fns.iter().zip(async_uids.iter()) {
         let spfx = if multi_unit {
             format!(".u{}.str.", uid)
         } else {
@@ -1573,23 +1555,25 @@ fn emit_llvm_ir_units_inner(
 
         if uid == root_pkg_id {
             ir.push_str(&root_extra_defs);
-            let mut all_used = llvm_used_syms.clone();
-            for f in sync_fns.iter().chain(async_fns.iter()) {
-                if taut_syntax::has_codegen_used_attr(&f.attrs) {
-                    all_used.push(format!("@taut_fn_{}", sanitize(&f.name)));
-                }
-            }
-            if !all_used.is_empty() {
-                let ptr_elems: Vec<String> = all_used
-                    .iter()
-                    .map(|s| format!("ptr {}", s))
-                    .collect();
-                ir.push_str(&format!(
-                    "@llvm.used = appending global [{} x ptr] [{}], section \"llvm.metadata\"\n\n",
-                    ptr_elems.len(),
-                    ptr_elems.join(", ")
-                ));
-            }
+        }
+        let mut unit_used = if uid == root_pkg_id {
+            llvm_used_syms.clone()
+        } else {
+            Vec::new()
+        };
+        if let Some(fns) = unit_used_fns.get(&uid) {
+            unit_used.extend(fns.iter().cloned());
+        }
+        if !unit_used.is_empty() {
+            let ptr_elems: Vec<String> = unit_used
+                .iter()
+                .map(|s| format!("ptr {}", s))
+                .collect();
+            ir.push_str(&format!(
+                "@llvm.used = appending global [{} x ptr] [{}], section \"llvm.metadata\"\n\n",
+                ptr_elems.len(),
+                ptr_elems.join(", ")
+            ));
         }
 
         ir.push_str(&acc.fn_defs);

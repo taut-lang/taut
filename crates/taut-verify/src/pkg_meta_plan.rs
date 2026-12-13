@@ -137,7 +137,7 @@ fn read_manifest_pkg_name(dir: &Path) -> Option<String> {
     None
 }
 
-fn derive_pkg_name_and_identity(files: &[String], is_std: bool) -> (String, String) {
+pub(crate) fn derive_pkg_name_and_identity(files: &[String], is_std: bool) -> (String, String) {
     let Some(first) = files.first() else {
         return ("<inline>".to_string(), "<inline>".to_string());
     };
@@ -249,10 +249,18 @@ struct LocalTypeEntry {
     refs: BTreeSet<String>,
 }
 
+fn pub_iface_attrs(attrs: &[Attr]) -> Vec<&Attr> {
+    attrs
+        .iter()
+        .filter(|a| a.name != "cfg" && a.name != "target")
+        .collect()
+}
+
 fn format_fn_sig_for_pub_iface(
     f: &FnDecl,
     modifies: Option<&BTreeMap<String, crate::checker::ParamModifies>>,
 ) -> String {
+    let semantic_attrs = pub_iface_attrs(&f.attrs);
     format!(
         "fn_sig:{} pub={} pub_pkg={} pure={} async={} ghost={} unsafe={} comptime={} tp={:?} tpb={:?} tpw={:?} params={:?} ret={:?} eff={:?} req={:?} ens={:?} dec={:?} attrs={:?} mods={:?}\n",
         f.name,
@@ -272,7 +280,7 @@ fn format_fn_sig_for_pub_iface(
         f.requires,
         f.ensures,
         f.decreases,
-        f.attrs,
+        semantic_attrs,
         modifies,
     )
 }
@@ -569,7 +577,7 @@ fn compute_pkg_public_interface_digest(
                         imp.type_param_bounds,
                         imp.type_param_where,
                         imp.assoc_bindings,
-                        imp.attrs,
+                        pub_iface_attrs(&imp.attrs),
                     );
                     entries.push((format!("impl:{}:{}", target_disp, iface_disp), hdr));
                     collect_refs_type(&imp.target_ty, &mut pub_roots);
@@ -654,13 +662,14 @@ fn compute_pkg_public_interface_digest(
     w.finish_hex()
 }
 
-/// Computes the exact content + config + visibility + Lean4-proof digest for a package's own files.
+/// Computes the exact content + config + visibility + target + Lean4-proof digest for a package's own files.
 fn compute_pkg_source_digest(
     prog: &Program,
     fids: &[u32],
     pkg_items: &[&Item],
-    pkg_names: &BTreeMap<u32, String>,
+    pkg_identities: &BTreeMap<u32, String>,
     fid_keys: &[String],
+    is_target_sensitive: bool,
 ) -> String {
     let mut w = Sha256FmtWriter::new();
     let _ = writeln!(
@@ -672,11 +681,19 @@ fn compute_pkg_source_digest(
         env!("CARGO_PKG_VERSION")
     );
     let _ = writeln!(w, "cfg:{:?}", prog.build_config);
-    if !prog.comptime_artifacts.is_empty() {
-        write_span_and_file_id_agnostic_debug(
-            &mut w,
-            &format!("cart:{:?}\n", prog.comptime_artifacts),
-        );
+    if is_target_sensitive {
+        let _ = writeln!(w, "target_cfg:{}", prog.target_cfg.fingerprint());
+    }
+    // Only hash verification-affecting comptime artifacts (`sync.manifest` / `verify.protocol_cases`).
+    // Whole-program informational artifacts (`ffi.metadata`, `mem.contracts`, `evolve.schema_inventory`)
+    // are validated during `expand_comptime_and_macros` (`prog.comptime_diagnostics`) before `.tautmeta`
+    // probing and must NOT invalidate unrelated packages across entrypoints or `--target` checks!
+    for (k, v) in &prog.comptime_artifacts {
+        if matches!(k.as_str(), "sync.manifest" | "verify.protocol_cases") {
+            let _ = writeln!(w, "cart_k:{}", k);
+            write_span_and_file_id_agnostic_debug(&mut w, v);
+            w.update_bytes(b"\n");
+        }
     }
 
     let mut all_files_read_from_disk = !fids.is_empty();
@@ -714,7 +731,7 @@ fn compute_pkg_source_digest(
         }
         if let Some(vis) = prog.file_visibility.get(*fid as usize) {
             let map_pid = |pid: &u32| {
-                pkg_names
+                pkg_identities
                     .get(pid)
                     .map(|s| s.as_str())
                     .unwrap_or("<unknown>")
@@ -883,26 +900,12 @@ pub(crate) fn build_pkg_meta_plan(prog: &Program, strict_overflow: bool) -> PkgM
         raw_names.insert(pid, nm);
         pkg_identities.insert(pid, ident);
     }
-    let mut pkg_names: BTreeMap<u32, String> = BTreeMap::new();
-    for (&pid, nm) in &raw_names {
-        if name_counts.get(nm).copied().unwrap_or(0) > 1 {
-            let ident = pkg_identities.get(&pid).map(|s| s.as_str()).unwrap_or("");
-            let parent = ident
-                .strip_prefix("dir:")
-                .or_else(|| ident.strip_prefix("file:"))
-                .and_then(|p| Path::new(p).parent())
-                .and_then(|p| p.file_name())
-                .and_then(|s| s.to_str())
-                .unwrap_or("");
-            if !parent.is_empty() && parent != nm {
-                pkg_names.insert(pid, format!("{}/{}", parent, nm));
-            } else {
-                pkg_names.insert(pid, format!("{}#{}", nm, pid));
-            }
-        } else {
-            pkg_names.insert(pid, nm.clone());
-        }
-    }
+    // Canonical entrypoint-invariant package names (NEVER embed ephemeral load-order `pid`!).
+    // `pkg_identities` uniquely identifies every package across any subset of entrypoints;
+    // `pkg_names` uses deterministic canonical `raw_names` so hitting `.tautmeta` from another
+    // entrypoint with fewer/more colliding sibling names never mismatches `meta.package_name`.
+    let pkg_names: BTreeMap<u32, String> = raw_names;
+    let _ = name_counts;
 
     let mut direct_deps: BTreeMap<u32, BTreeSet<u32>> =
         pkg_fids.keys().map(|&pid| (pid, BTreeSet::new())).collect();
@@ -961,8 +964,16 @@ pub(crate) fn build_pkg_meta_plan(prog: &Program, strict_overflow: bool) -> PkgM
         live_fid_by_key.insert(key.clone(), fid as u32);
     }
 
+    let mut pkg_is_target_sensitive: BTreeMap<u32, bool> = BTreeMap::new();
     let mut pkg_keys: BTreeMap<u32, String> = BTreeMap::new();
+    let target_fp = prog.target_cfg.fingerprint();
     for &pid in &topo_order {
+        let fids = pkg_fids.get(&pid).map(|v| v.as_slice()).unwrap_or(&[]);
+        let is_target_sensitive = fids
+            .iter()
+            .any(|fid| prog.target_filtered_files.contains(fid));
+        let has_tests = fids.iter().any(|fid| prog.test_file_ids.contains(fid));
+        pkg_is_target_sensitive.insert(pid, is_target_sensitive);
         let name = pkg_names
             .get(&pid)
             .map(|s| s.as_str())
@@ -970,6 +981,12 @@ pub(crate) fn build_pkg_meta_plan(prog: &Program, strict_overflow: bool) -> PkgM
         let ident = pkg_identities.get(&pid).map(|s| s.as_str()).unwrap_or(name);
         let mut kw = Sha256FmtWriter::new();
         let _ = write!(kw, "pkg_key:v{}:{}", PKG_META_FORMAT_VERSION, ident);
+        if is_target_sensitive {
+            let _ = write!(kw, ":tgt={}", target_fp);
+        }
+        if has_tests {
+            let _ = write!(kw, ":tests=1");
+        }
         let ident_hex = kw.finish_hex();
         pkg_keys.insert(
             pid,
@@ -998,7 +1015,15 @@ pub(crate) fn build_pkg_meta_plan(prog: &Program, strict_overflow: bool) -> PkgM
     let probe_one = |pid: u32| -> ProbeRow {
         let fids = pkg_fids.get(&pid).map(|v| v.as_slice()).unwrap_or(&[]);
         let items = items_by_pkg.get(&pid).map(|v| v.as_slice()).unwrap_or(&[]);
-        let src_d = compute_pkg_source_digest(prog, fids, items, &pkg_names, &fid_keys);
+        let is_target_sensitive = pkg_is_target_sensitive.get(&pid).copied().unwrap_or(false);
+        let src_d = compute_pkg_source_digest(
+            prog,
+            fids,
+            items,
+            &pkg_identities,
+            &fid_keys,
+            is_target_sensitive,
+        );
         let has_glob = items.iter().any(|it| item_has_global_check(it));
         let icnt = items
             .iter()
@@ -1108,8 +1133,8 @@ pub(crate) fn build_pkg_meta_plan(prog: &Program, strict_overflow: bool) -> PkgM
 
         let mut upstream_iface_digests: BTreeMap<String, String> = BTreeMap::new();
         for &dpid in &tdeps {
-            if let (Some(dname), Some(ddig)) = (pkg_names.get(&dpid), pub_digests.get(&dpid)) {
-                upstream_iface_digests.insert(dname.clone(), ddig.clone());
+            if let (Some(dident), Some(ddig)) = (pkg_identities.get(&dpid), pub_digests.get(&dpid)) {
+                upstream_iface_digests.insert(dident.clone(), ddig.clone());
             }
         }
         transitive_deps.insert(pid, tdeps);
@@ -1697,6 +1722,250 @@ pub fn main() Int {
         assert!(
             !r6.ok,
             "weakening Phase-1 inferred summary on loop pub pure Int fn MUST fail closed downstream"
+        );
+
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn def54_target_filtered_pkg_fails_closed_across_targets_while_agnostic_pkgs_hit() {
+        struct TargetResetGuard;
+        impl Drop for TargetResetGuard {
+            fn drop(&mut self) {
+                taut_syntax::set_active_target_cfg(None);
+            }
+        }
+        let _tgt_guard = TargetResetGuard;
+        let uniq = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let tmp = std::env::temp_dir().join(format!(
+            "taut_def54_target_meta_{}_{}",
+            std::process::id(),
+            uniq
+        ));
+        let common_dir = tmp.join("common");
+        let plat_dir = tmp.join("plat");
+        let app_dir = tmp.join("app");
+        let cache = tmp.join("cache");
+        std::fs::create_dir_all(&common_dir).unwrap();
+        std::fs::create_dir_all(&plat_dir).unwrap();
+        std::fs::create_dir_all(&app_dir).unwrap();
+
+        std::fs::write(
+            tmp.join("taut.toml"),
+            "[package]\nname = \"def54_demo\"\nversion = \"0.1.0\"\n",
+        )
+        .unwrap();
+        std::fs::write(
+            common_dir.join("common.taut"),
+            "pub pure fn add_two(x Int) Int requires x >= 0 && x <= 100 ensures result == x + 2 { x + 2 }\n",
+        )
+        .unwrap();
+        let plat_buggy = r#"
+@target(os = "macos")
+pub fn plat_magic() Int
+    ensures result > 0
+{
+    1
+}
+
+@target(os = "linux")
+pub fn plat_magic() Int
+    ensures result > 0
+{
+    0
+}
+"#;
+        std::fs::write(plat_dir.join("plat.taut"), plat_buggy).unwrap();
+        std::fs::write(
+            app_dir.join("main.taut"),
+            r#"
+import common
+import plat
+
+pub fn main() Int
+    ensures result >= 3
+{
+    common.add_two(1) + plat.plat_magic() - 1
+}
+"#,
+        )
+        .unwrap();
+
+        let _guard = CacheEnvGuard::enable_isolated(&cache);
+
+        // 1. Check under macos-arm64: MUST PASS and populate `.tautmeta` for all 3 packages.
+        taut_syntax::set_active_target_cfg(Some(taut_syntax::TargetCfg::from_target_str(
+            "macos-arm64",
+        )));
+        let p_mac = taut_pkg::load_program_with_imports(&app_dir.join("main.taut")).unwrap();
+        assert!(
+            !p_mac.target_filtered_files.is_empty(),
+            "plat.taut must be marked in target_filtered_files"
+        );
+        let r_mac = check_program_cli_with_meta(&p_mac, false, true, true);
+        assert!(r_mac.ok, "macos-arm64 check must pass: {:?}", r_mac.diagnostics);
+        assert_eq!(r_mac.meta_stats.user_pkg_hits, 0);
+        assert_eq!(r_mac.meta_stats.user_pkg_total, 3);
+
+        // 2. Switch to linux-x86_64: `plat` has a broken Linux `@target(os="linux")` body!
+        //    MUST FAIL CLOSED (`!r_lin.ok`, NEVER false-HIT `plat`!), while target-independent
+        //    `common` MUST HIT `.tautmeta`!
+        taut_syntax::set_active_target_cfg(Some(taut_syntax::TargetCfg::from_target_str(
+            "linux-x86_64",
+        )));
+        let p_lin = taut_pkg::load_program_with_imports(&app_dir.join("main.taut")).unwrap();
+        let r_lin = check_program_cli_with_meta(&p_lin, false, true, true);
+        assert!(
+            !r_lin.ok,
+            "DEF-54: buggy @target(os=\"linux\") body MUST fail closed, never false-HIT macOS .tautmeta!"
+        );
+        assert!(
+            r_lin.meta_stats.user_pkg_hits >= 1,
+            "target-independent `common` pkg should HIT .tautmeta across targets; stats={:?}",
+            r_lin.meta_stats
+        );
+
+        // 3. Fix `plat.taut`'s Linux branch and verify both linux-x86_64 and subsequent
+        //    macos-arm64 checks pass cleanly AND keep separate per-target `.tautmeta` entries!
+        let plat_fixed = plat_buggy.replace("\n    0\n", "\n    2\n");
+        std::fs::write(plat_dir.join("plat.taut"), &plat_fixed).unwrap();
+        let p_lin_ok = taut_pkg::load_program_with_imports(&app_dir.join("main.taut")).unwrap();
+        let r_lin_ok = check_program_cli_with_meta(&p_lin_ok, false, true, true);
+        assert!(r_lin_ok.ok, "fixed linux check failed: {:?}", r_lin_ok.diagnostics);
+
+        // Warm macOS again (source changed so macOS refreshes once), then verify both targets
+        // coexist in `.tautmeta` with 3/3 hits on alternating checks!
+        taut_syntax::set_active_target_cfg(Some(taut_syntax::TargetCfg::from_target_str(
+            "macos-arm64",
+        )));
+        let p_mac2 = taut_pkg::load_program_with_imports(&app_dir.join("main.taut")).unwrap();
+        let r_mac2 = check_program_cli_with_meta(&p_mac2, false, true, true);
+        assert!(r_mac2.ok);
+        taut_syntax::set_active_target_cfg(Some(taut_syntax::TargetCfg::from_target_str(
+            "linux-x86_64",
+        )));
+        let p_lin2 = taut_pkg::load_program_with_imports(&app_dir.join("main.taut")).unwrap();
+        let r_lin2 = check_program_cli_with_meta(&p_lin2, false, true, true);
+        assert!(r_lin2.ok);
+        assert_eq!(
+            r_lin2.meta_stats.user_pkg_hits, 3,
+            "coexisting target-keyed .tautmeta entries must hit 3/3 without thrashing; stats={:?}",
+            r_lin2.meta_stats
+        );
+
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn cross_entrypoint_shares_pkg_meta_and_fn_cache_despite_ffi_and_colliding_dir_names() {
+        let uniq = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let tmp = std::env::temp_dir().join(format!(
+            "taut_cross_entry_meta_{}_{}",
+            std::process::id(),
+            uniq
+        ));
+        let core_dir = tmp.join("core");
+        let target_arm_dir = tmp.join("target").join("arm32");
+        let emit_arm_dir = tmp.join("emit").join("arm32");
+        let entry_a_dir = tmp.join("cmd").join("cli");
+        let entry_b_dir = tmp.join("libentry");
+        let cache = tmp.join("cache");
+        for d in [
+            &core_dir,
+            &target_arm_dir,
+            &emit_arm_dir,
+            &entry_a_dir,
+            &entry_b_dir,
+        ] {
+            std::fs::create_dir_all(d).unwrap();
+        }
+        std::fs::write(
+            tmp.join("taut.toml"),
+            "[package]\nname = \"cross_entry_demo\"\nversion = \"0.1.0\"\n",
+        )
+        .unwrap();
+        std::fs::write(
+            core_dir.join("core.taut"),
+            "pub pure fn clamp_pos(x Int) Int ensures result >= 0 { if x < 0 { 0 } else { x } }\n",
+        )
+        .unwrap();
+        std::fs::write(
+            target_arm_dir.join("arm32.taut"),
+            "import core\npub fn target_val(x Int) Int ensures result >= 1 { core.clamp_pos(x) + 1 }\n",
+        )
+        .unwrap();
+        std::fs::write(
+            emit_arm_dir.join("emit.taut"),
+            "import core\npub fn emit_val(x Int) Int ensures result >= 2 { core.clamp_pos(x) + 2 }\n",
+        )
+        .unwrap();
+        // Entry A imports all 3 (creating colliding basename `arm32`!) + defines an unrelated pure fn.
+        std::fs::write(
+            entry_a_dir.join("main.taut"),
+            r#"
+import target.arm32
+import emit.arm32 as e_arm
+import core
+
+pub pure fn clamp_pos(x Int) Int { x + 99 }
+
+pub fn main() Int {
+    arm32.target_val(1) + e_arm.emit_val(2) + core.clamp_pos(3)
+}
+"#,
+        )
+        .unwrap();
+        // Entry B imports ONLY `emit.arm32` + `core` (different order, no colliding sibling `target/arm32`,
+        // AND adds `@ffi.export` which changes whole-program `ffi.metadata` comptime_artifact!).
+        std::fs::write(
+            entry_b_dir.join("lib.taut"),
+            r#"
+import std.ffi
+import emit.arm32
+import core
+
+@ffi.export("c_entry_b")
+pub fn c_entry_b(x Int) Int {
+    arm32.emit_val(x) + core.clamp_pos(x)
+}
+"#,
+        )
+        .unwrap();
+
+        let _guard = CacheEnvGuard::enable_isolated(&cache);
+
+        // 1. Cold check Entry A: warms `.tautmeta` + `fn_cache` for `core` and `emit/arm32`.
+        let pa = taut_pkg::load_program_with_imports(&entry_a_dir.join("main.taut")).unwrap();
+        let ra = check_program_cli_with_meta(&pa, false, true, true);
+        assert!(ra.ok, "entry A failed: {:?}", ra.diagnostics);
+        assert_eq!(ra.meta_stats.user_pkg_hits, 0);
+
+        // 2. Immediately check Entry B: BOTH shared packages (`core` + `emit/arm32`) MUST HIT `.tautmeta`!
+        let pb = taut_pkg::load_program_with_imports(&entry_b_dir.join("lib.taut")).unwrap();
+        let rb = check_program_cli_with_meta(&pb, false, true, true);
+        assert!(rb.ok, "entry B failed: {:?}", rb.diagnostics);
+        assert_eq!(
+            rb.meta_stats.user_pkg_hits, 2,
+            "entry B MUST hit .tautmeta for both shared packages (`core` and `emit/arm32`); stats={:?}",
+            rb.meta_stats
+        );
+        assert_eq!(rb.meta_stats.user_pkg_total, 3);
+
+        // 3. Also verify per-function `fn_cache` hits across entrypoints when `.tautmeta` is bypassed!
+        crate::db::reset_fn_cache_stats();
+        let rb_no_meta = check_program_cli_with_meta(&pb, false, false, true);
+        assert!(rb_no_meta.ok);
+        let (fn_hits, _fn_misses) = crate::db::fn_cache_stats();
+        assert!(
+            fn_hits >= 2,
+            "shared packages (`core` + `emit/arm32`) must hit per-fn cache across entrypoints; hits={}",
+            fn_hits
         );
 
         let _ = std::fs::remove_dir_all(&tmp);

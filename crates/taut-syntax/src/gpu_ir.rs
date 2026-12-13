@@ -872,6 +872,8 @@ pub fn fold_gpu_target_capabilities_in_fn(
         comptime_diagnostics: Vec::new(),
         comptime_artifacts: BTreeMap::new(),
         node_provenance: BTreeMap::new(),
+        target_cfg: crate::active_target_cfg(),
+        target_filtered_files: Default::default(),
     };
     let folded = fold_gpu_target_capabilities(&tmp, has_subgroups, has_f16, is_wgsl);
     match folded.items.into_iter().next() {

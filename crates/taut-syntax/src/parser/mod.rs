@@ -60,7 +60,10 @@ pub fn parse_with_recovery(src: &str, file_id: u32) -> (Program, Vec<ParseError>
                     comptime_items: Vec::new(),
                     comptime_diagnostics: Vec::new(),
                     comptime_artifacts: BTreeMap::new(),
-                 node_provenance: Default::default() },
+                    node_provenance: Default::default(),
+                    target_cfg: crate::active_target_cfg(),
+                    target_filtered_files: Default::default(),
+                },
                 vec![e],
             );
         }
@@ -95,7 +98,10 @@ pub fn parse_with_recovery(src: &str, file_id: u32) -> (Program, Vec<ParseError>
                     comptime_items: Vec::new(),
                     comptime_diagnostics: Vec::new(),
                     comptime_artifacts: BTreeMap::new(),
-                 node_provenance: Default::default() },
+                    node_provenance: Default::default(),
+                    target_cfg: crate::active_target_cfg(),
+                    target_filtered_files: Default::default(),
+                },
                 parser.errors,
             )
         }

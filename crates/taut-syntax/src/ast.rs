@@ -67,6 +67,12 @@ pub struct Program {
     /// Macro/comptime/derive expansion provenance table mapping expanded `NodeId` -> source origin.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub node_provenance: BTreeMap<NodeId, NodeProvenance>,
+    /// Active target environment used when evaluating `@cfg(...)` / `@target(...)` attributes (`DEF-54`).
+    #[serde(default)]
+    pub target_cfg: crate::TargetCfg,
+    /// File IDs whose source contained any `@cfg(...)` or `@target(...)` conditional attribute (`DEF-54`).
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub target_filtered_files: BTreeSet<u32>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

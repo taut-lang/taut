@@ -19,7 +19,7 @@ use std::sync::atomic::Ordering;
 use taut_syntax::{Item, Program};
 
 fn canonical_file_path_for_cache(path: &str) -> String {
-    canonical_std_rel_path(path).unwrap_or_else(|| path.replace('\\', "/"))
+    crate::pkg_meta::canonical_meta_file_key(path)
 }
 
 /// Converts all `NodeId`s in `delta` into item-local 1-based pre-order ordinals so cached entries
@@ -62,6 +62,7 @@ pub(super) fn relativize_delta_for_item(
     {
         referenced_fids.insert((k >> 32) as u32);
     }
+    out.hir.collect_referenced_file_ids(&mut referenced_fids);
     let mut fid_paths = BTreeMap::new();
     for fid in referenced_fids {
         if let Some(p) = prog.source_files.get(fid as usize) {
@@ -145,9 +146,7 @@ pub(super) fn reanchor_delta_for_item(
     }
     out.refine_cast_types = new_rc;
     out.hir = delta.hir.reanchor_from_ordinals(&live_ids)?;
-    if old_fid != new_fid {
-        out.hir.remap_file_id(old_fid, new_fid);
-    }
+    out.hir.remap_file_ids(&resolve_fid)?;
     for p in &mut out.proofs {
         p.span.file_id = resolve_fid(p.span.file_id)?;
     }
@@ -451,6 +450,9 @@ pub(super) fn program_full_hash_parallel(prog: &Program) -> String {
         prog.comptime_diagnostics,
         prog.comptime_artifacts
     );
+    if !prog.target_filtered_files.is_empty() {
+        let _ = write!(w, "|tgt:{}", prog.target_cfg.fingerprint());
+    }
     w.finish_hex()
 }
 

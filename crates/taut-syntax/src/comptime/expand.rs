@@ -33,6 +33,8 @@ pub fn expand_local_comptime_blocks(file_items: &mut Vec<Item>, sibling_items: &
             comptime_diagnostics: Vec::new(),
             comptime_artifacts: BTreeMap::new(),
             node_provenance: Default::default(),
+            target_cfg: crate::active_target_cfg(),
+            target_filtered_files: Default::default(),
         };
         let ctx = ComptimeContext::from_program(&tmp_prog);
         let old_items = std::mem::take(file_items);

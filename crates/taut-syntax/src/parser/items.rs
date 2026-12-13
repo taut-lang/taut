@@ -29,6 +29,8 @@ impl<'a> Parser<'a> {
             comptime_diagnostics: Vec::new(),
             comptime_artifacts: BTreeMap::new(),
             node_provenance: BTreeMap::new(),
+            target_cfg: crate::active_target_cfg(),
+            target_filtered_files: Default::default(),
         })
     }
 
