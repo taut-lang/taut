@@ -741,6 +741,7 @@ pub(crate) fn build_kova_perceus_plan(
     record_drop_graph: &RecordDropGraph,
     fresh_enum_return_fns: &BTreeSet<String>,
     flat_pod_boxed_loads: &BTreeSet<MirVal>,
+    stack_only_flat_vals: &BTreeSet<MirVal>,
     first_bb_is_targeted: bool,
     meta: Option<&KovaProgramMeta>,
     uses_taut_rt: bool,
@@ -786,7 +787,7 @@ pub(crate) fn build_kova_perceus_plan(
         }
     }
     let mut rec_has_owned_store: BTreeSet<String> = BTreeSet::new();
-    let mut enum_local_has_store: BTreeSet<String> = BTreeSet::new();
+    let mut enum_local_has_heap_store: BTreeSet<String> = BTreeSet::new();
     let mut enum_local_non_fresh_store: BTreeSet<String> = BTreeSet::new();
     let mut live_copy_local_of: BTreeMap<MirVal, String> = BTreeMap::new();
     let param_names: BTreeSet<&str> = f.params.iter().map(|(n, _)| n.as_str()).collect();
@@ -817,17 +818,20 @@ pub(crate) fn build_kova_perceus_plan(
         for inst in &bb.insts {
             match inst {
                 MirInst::StoreLocal { name, val } => {
-                    if !mvs_cow.val_borrowed_extract.contains(val)
-                        || flat_pod_boxed_loads.contains(val)
-                        || (mvs_cow.fn_has_mutation
-                            && direct_slot_extracts.contains(val)
-                            && is_cow_rec_local(name)
-                            && !mvs_cow.dead_ro_rec_locals.contains(name)
-                            && !mvs_cow.param_borrowed_ro_locals.contains(name))
+                    if !stack_only_flat_vals.contains(val)
+                        && (!mvs_cow.val_borrowed_extract.contains(val)
+                            || flat_pod_boxed_loads.contains(val)
+                            || (mvs_cow.fn_has_mutation
+                                && direct_slot_extracts.contains(val)
+                                && is_cow_rec_local(name)
+                                && !mvs_cow.dead_ro_rec_locals.contains(name)
+                                && !mvs_cow.param_borrowed_ro_locals.contains(name)))
                     {
                         rec_has_owned_store.insert(name.clone());
                     }
-                    enum_local_has_store.insert(name.clone());
+                    if !stack_only_flat_vals.contains(val) {
+                        enum_local_has_heap_store.insert(name.clone());
+                    }
                     if !fresh_enum_vals.contains(val) {
                         enum_local_non_fresh_store.insert(name.clone());
                     }
@@ -1112,7 +1116,7 @@ pub(crate) fn build_kova_perceus_plan(
             let b = strip_type_generics(t);
             matches!(b.as_str(), "Option" | "Result") || known_enum_names.contains(b.as_str())
         })
-            && enum_local_has_store.contains(name)
+            && enum_local_has_heap_store.contains(name)
             && !enum_local_non_fresh_store.contains(name)
             && !enum_local_live_copy_escapes.contains(name)
         {
