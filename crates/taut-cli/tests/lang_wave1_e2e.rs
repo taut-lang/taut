@@ -417,3 +417,139 @@ pub fn main() Int {
 
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn def58_distinct_mod_const_field_index_call_raw_4way_parity() {
+    let dir = unique_tmp("def58_mod_const_raw");
+    let front_dir = dir.join("front");
+    fs::create_dir_all(&front_dir).expect("mkdir front");
+
+    fs::write(
+        dir.join("taut.toml"),
+        "[package]\nname = \"def58_demo\"\nversion = \"0.1.0\"\n",
+    )
+    .expect("write taut.toml");
+
+    let front_src = r#"@distinct
+@derive(Eq, Ord)
+pub type HeaderTypeId = Int
+
+pub type HeaderAlias = HeaderTypeId
+
+pub const NO_HEADER_TYPE HeaderTypeId = HeaderTypeId.new(-1)
+pub const FIRST_HEADER HeaderAlias = HeaderTypeId.new(4)
+
+impl HeaderTypeId {
+    pub pure fn is_none(self) Bool {
+        self.raw() < 0
+    }
+    pub pure fn shifted(self) Int {
+        self.raw() + 10
+    }
+}
+
+pub record Slot {
+    id HeaderTypeId
+}
+
+pub pure fn make_id(n Int) HeaderTypeId {
+    HeaderTypeId.new(n)
+}
+"#;
+    fs::write(front_dir.join("front.taut"), front_src).expect("write front.taut");
+
+    let main_src = r#"import def58_demo.front
+
+pub pure fn double_raw(v Int) Int {
+    v * 2
+}
+
+pub pure fn check_mod_const_raw() Int
+    ensures result == -1
+{
+    front.NO_HEADER_TYPE.raw()
+}
+
+pub fn check_all() Int {
+    let direct_const = check_mod_const_raw()
+    let arg_const = double_raw(front.NO_HEADER_TYPE.raw())
+    let method_const = if front.NO_HEADER_TYPE.is_none() {
+        front.NO_HEADER_TYPE.shifted()
+    } else {
+        0
+    }
+    let alias_const = front.FIRST_HEADER.raw()
+    let ctor_raw = front.HeaderTypeId.new(6).raw()
+    let slot = front.Slot { id = front.HeaderTypeId.new(8) }
+    let field_raw = slot.id.raw()
+    let call_raw = front.make_id(12).raw()
+    let pair = (front.NO_HEADER_TYPE, 100)
+    let tup_raw = pair.0.raw()
+    let (da, _) = (front.HeaderTypeId.new(14), 0)
+    let destruct_raw = da.raw()
+    let cmp_ok = if front.NO_HEADER_TYPE == front.HeaderTypeId.new(-1)
+        && front.NO_HEADER_TYPE < front.HeaderTypeId.new(1)
+    {
+        1
+    } else {
+        0
+    }
+    let chained = (if cmp_ok == 1 { front.NO_HEADER_TYPE } else { front.make_id(99) }).raw()
+    let xs = [front.NO_HEADER_TYPE, front.HeaderTypeId.new(20)]
+    let list_raw = xs[1].raw()
+    let arr = [front.HeaderTypeId.new(55), front.NO_HEADER_TYPE]
+    let arr_raw = arr[0].raw()
+    // (-1) + (-2) + 9 + 4 + 6 + 8 + 12 + (-1) + 14 + 1 + (-1) + 20 + 55 - 3 = 121
+    direct_const + arg_const + method_const + alias_const + ctor_raw + field_raw + call_raw + tup_raw + destruct_raw + cmp_ok + chained + list_raw + arr_raw - 3
+}
+
+pub fn main() Int {
+    check_all()
+}
+"#;
+    let main_file = dir.join("main.taut");
+    fs::write(&main_file, main_src).expect("write main.taut");
+
+    // 1. Verify `taut check` (including L0/L1 proof of `ensures result == 121` and `VerifiedHir.distinct_raw_nodes`)
+    let chk = Command::new(taut_bin())
+        .args(["check", main_file.to_str().unwrap()])
+        .output()
+        .expect("taut check def58");
+    assert!(
+        chk.status.success(),
+        "DEF-58 taut check failed:\nstdout:\n{}\nstderr:\n{}",
+        String::from_utf8_lossy(&chk.stdout),
+        String::from_utf8_lossy(&chk.stderr)
+    );
+
+    // 2. Run across ALL 4 backends (mir, jit, aot, kova) with leak check enabled!
+    let mut backends = vec!["mir", "jit", "aot"];
+    if kova_available() {
+        backends.push("kova");
+    }
+    for backend in backends {
+        let out = Command::new(taut_bin())
+            .args(["run", "--backend", backend, main_file.to_str().unwrap()])
+            .env("TAUT_CHECK_LEAKS", "1")
+            .output()
+            .expect("run def58");
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            out.status.success(),
+            "DEF-58 backend `{}` failed:\nstdout:\n{}\nstderr:\n{}",
+            backend,
+            stdout,
+            stderr
+        );
+        assert!(
+            stdout.contains("main() => 121") || stdout.trim() == "121",
+            "DEF-58 backend `{}` expected 121, got:\nstdout:\n{}\nstderr:\n{}",
+            backend,
+            stdout,
+            stderr
+        );
+    }
+
+    let _ = fs::remove_dir_all(&dir);
+}

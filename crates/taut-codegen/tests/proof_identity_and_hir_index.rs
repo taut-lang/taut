@@ -759,3 +759,100 @@ pub fn run_text_cmp() Int {
         assert_eq!(taut_rt::perceus::snapshot_stats().live_objects, 0);
     }
 }
+
+#[test]
+fn hir_distinct_raw_nodes_populate_reanchor_and_erase_across_backends() {
+    let src = r#"
+@distinct
+@derive(Eq, Ord)
+pub type HeaderTypeId = Int
+
+pub const NO_HEADER_TYPE HeaderTypeId = HeaderTypeId.new(-1)
+
+record Slot {
+    id HeaderTypeId
+}
+
+pub pure fn make_id(n Int) HeaderTypeId {
+    HeaderTypeId.new(n)
+}
+
+pub fn run_distinct_raw() Int {
+    let a = NO_HEADER_TYPE.raw()
+    let b = HeaderTypeId.new(5).raw()
+    let s = Slot { id = HeaderTypeId.new(7) }
+    let c = s.id.raw()
+    let xs = [NO_HEADER_TYPE, HeaderTypeId.new(11)]
+    let d = xs[1].raw()
+    let e = make_id(17).raw()
+    a + b + c + d + e
+}
+"#;
+    let prog = parse(src).expect("parse");
+    let rep = check_program(&prog);
+    assert!(rep.ok, "verify failed: {:?}", rep.diagnostics);
+    let hir = rep.verified_hir().expect("verified_hir");
+
+    assert_eq!(
+        hir.distinct_raw_nodes.len(),
+        5,
+        "DEF-58: expected all 5 `.raw()` calls recorded in VerifiedHir.distinct_raw_nodes, got: {:?}",
+        hir.distinct_raw_nodes
+    );
+
+    // Cross-edit disk cache re-anchoring must preserve all 5 `distinct_raw_nodes` with shifted NodeIds.
+    let cache_dir = std::env::temp_dir().join(format!(
+        "taut_hir_distinct_raw_cache_{}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&cache_dir);
+    let (rep1, _) = check_program_cached_on_disk(&prog, &cache_dir);
+    assert!(rep1.ok);
+    let shifted = format!("// shifted header\n\npub fn pad_fn() Int {{ 7 }}\n{}", src);
+    let prog2 = parse(&shifted).expect("parse shifted");
+    let (rep2, _) = check_program_cached_on_disk(&prog2, &cache_dir);
+    let _ = std::fs::remove_dir_all(&cache_dir);
+    assert!(rep2.ok, "shifted verify failed: {:?}", rep2.diagnostics);
+    let hir2 = rep2.verified_hir().expect("shifted verified_hir");
+    assert_eq!(
+        hir2.distinct_raw_nodes.len(),
+        5,
+        "cached re-anchored HIR must preserve all 5 distinct_raw_nodes"
+    );
+    assert_ne!(
+        hir2.distinct_raw_nodes, hir.distinct_raw_nodes,
+        "re-anchored distinct_raw_nodes must track shifted NodeIds"
+    );
+
+    let prepared = prepare_program_for_codegen_with_hir(
+        &prog,
+        Some(&rep.mir.infallible_casts),
+        Some(hir),
+        |_| Ok(()),
+    )
+    .expect("lower");
+    let lingering = taut_lower::lower_interfaces::find_lingering_distinct_raw_calls(
+        &prepared.program,
+        &hir.distinct_raw_nodes,
+    );
+    assert!(
+        lingering.is_empty(),
+        "DEF-58: expected 0 lingering `.raw()` calls after Pass 4.4, got {:?}",
+        lingering
+    );
+
+    let mir_prog = lower_program_to_ssa_mir(&prepared.program, &rep.mir.to_mir_hints());
+    assert_eq!(
+        format!("{:?}", eval_mir_fn(&mir_prog, "run_distinct_raw", &[]).expect("MIR")),
+        "Int(39)"
+    );
+
+    {
+        let _perceus_guard = PERCEUS_JIT_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        taut_rt::perceus::reset_stats();
+        let jit = JitProgram::compile_with_hir(&prog, Some(&rep.mir.infallible_casts), Some(hir))
+            .expect("JIT");
+        assert_eq!(jit.call_0("run_distinct_raw").expect("JIT exec"), 39);
+        assert_eq!(taut_rt::perceus::snapshot_stats().live_objects, 0);
+    }
+}

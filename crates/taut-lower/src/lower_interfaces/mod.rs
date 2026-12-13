@@ -580,6 +580,7 @@ struct LowerCtx {
     mixed_bitfields: BTreeMap<String, MixedBitfieldPlan>,
     extern_fns: BTreeMap<String, ExternFnDecl>,
     consts: BTreeMap<String, (TypeExpr, Expr)>,
+    static_var_types: BTreeMap<String, TypeExpr>,
     rodata_const_arrays: BTreeMap<String, taut_syntax::ast_helpers::RodataArraySpec>,
     layout: LayoutEngine,
     defer_stack: Vec<Vec<Block>>,
@@ -772,6 +773,7 @@ where
         mixed_bitfields: BTreeMap::new(),
         extern_fns: BTreeMap::new(),
         consts: BTreeMap::new(),
+        static_var_types: BTreeMap::new(),
         rodata_const_arrays: BTreeMap::new(),
         layout,
         interfaces: BTreeMap::new(),
@@ -869,6 +871,8 @@ where
                     if let Some(spec) = taut_syntax::ast_helpers::extract_rodata_array_spec(c) {
                         ctx.rodata_const_arrays.insert(c.name.clone(), spec);
                     }
+                } else {
+                    ctx.static_var_types.insert(c.name.clone(), c.ty.clone());
                 }
             }
             Item::Interface(iface) => {
@@ -1189,6 +1193,12 @@ where
             Item::Fn(_) | Item::Impl(_) | Item::Bitfield(_) => {} // lowered/inlined
             Item::Const(c)
                 if !c.is_mutable_static() && !ctx.rodata_const_arrays.contains_key(&c.name) => {} // immutable non-rodata const inlined
+            Item::Const(c) if c.is_mutable_static() => {
+                let mut lc = c.clone();
+                let empty_vars = BTreeMap::new();
+                lc.value = ctx.lower_expr(&c.value, &empty_vars, None, Some(&c.ty));
+                final_items.push(Item::Const(lc));
+            }
             other => final_items.push(other.clone()),
         }
     }
@@ -1385,6 +1395,23 @@ where
     // AFTER method dispatch and generic monomorphization have finalized, guaranteeing 0-cost
     // runtime representation, 4-byte Kova flat scalar lists, C-ABI `@ffi.export`, and `static var`.
     erase_distinct_type_aliases(&mut final_items, &ctx.type_aliases);
+    if cfg!(debug_assertions) && ctx.type_aliases.values().any(|ta| ta.is_distinct) {
+        let has_dyn_raw = ctx
+            .dyn_interfaces
+            .values()
+            .any(|l| l.methods.iter().any(|m| m.name == "raw"));
+        let check_unverified = ctx.hir.distinct_raw_nodes.is_empty() && !has_dyn_raw;
+        let lingering = find_lingering_distinct_raw_calls_in_items(
+            &final_items,
+            &ctx.hir.distinct_raw_nodes,
+            check_unverified,
+        );
+        debug_assert!(
+            lingering.is_empty(),
+            "DEF-58 post-pass invariant violated: lingering `.raw()` call(s) survived Pass 4.4: {:?}",
+            lingering
+        );
+    }
 
     // Pass 4.5: Inline 1-line `std.simd.simd` method wrappers (`__m__Float64x4__dot(a, b)` ->
     // `simd_f64x4_dot(a, b)`) so LLVM AOT's `lower_simd_vec_reg` loads flat SIMD list elements
@@ -1674,7 +1701,10 @@ fn erase_distinct_in_expr(expr: &mut Expr, aliases: &BTreeMap<String, TypeAliasD
                 erase_distinct_in_expr(&mut arm.body, aliases);
             }
         }
-        ExprKind::Block(b) | ExprKind::Unsafe(b) | ExprKind::Comptime(b) => {
+        ExprKind::Block(b)
+        | ExprKind::Unsafe(b)
+        | ExprKind::Wrapping(b)
+        | ExprKind::Comptime(b) => {
             erase_distinct_in_block(b, aliases);
         }
         _ => {}
@@ -1690,8 +1720,13 @@ fn erase_distinct_in_block(blk: &mut Block, aliases: &BTreeMap<String, TypeAlias
                 }
                 erase_distinct_in_expr(value, aliases);
             }
-            Stmt::LetTuple { value, .. }
-            | Stmt::Expr { expr: value, .. }
+            Stmt::LetTuple { ty, value, .. } => {
+                if let Some(t) = ty {
+                    *t = erase_distinct_ty(t, aliases, 0);
+                }
+                erase_distinct_in_expr(value, aliases);
+            }
+            Stmt::Expr { expr: value, .. }
             | Stmt::Assert { cond: value, .. } => erase_distinct_in_expr(value, aliases),
             Stmt::Assign { target, value, .. } => {
                 erase_distinct_in_expr(target, aliases);
@@ -1773,6 +1808,177 @@ fn erase_distinct_type_aliases(items: &mut [Item], aliases: &BTreeMap<String, Ty
             _ => {}
         }
     }
+}
+
+/// Scans a lowered `Program` after Pass 4.4 for any surviving zero-arg `.raw()` field-method call
+/// (`DEF-58` post-pass invariant check). Every valid `@distinct` `.raw()` is erased to its receiver,
+/// every bitfield `.raw()` is lowered to a backing cast, and every user `impl T { fn raw(self) }`
+/// is mangled to a direct function call; therefore any surviving `Field { field: "raw" }` call is
+/// a lowering bug.
+pub fn find_lingering_distinct_raw_calls(
+    program: &Program,
+    distinct_raw_nodes: &BTreeSet<NodeId>,
+) -> Vec<(String, Span)> {
+    find_lingering_distinct_raw_calls_in_items(
+        &program.items,
+        distinct_raw_nodes,
+        distinct_raw_nodes.is_empty(),
+    )
+}
+
+fn find_lingering_distinct_raw_calls_in_items(
+    items: &[Item],
+    distinct_raw_nodes: &BTreeSet<NodeId>,
+    check_unverified: bool,
+) -> Vec<(String, Span)> {
+    fn walk_expr(
+        expr: &Expr,
+        owner: &str,
+        distinct_raw_nodes: &BTreeSet<NodeId>,
+        check_unverified: bool,
+        out: &mut Vec<(String, Span)>,
+    ) {
+        match &expr.kind {
+            ExprKind::Call { callee, args } => {
+                if args.is_empty()
+                    && let ExprKind::Field { field, .. } = &callee.kind
+                    && field == "raw"
+                    && (distinct_raw_nodes.contains(&expr.id)
+                        || (check_unverified && (!expr.id.is_valid() || distinct_raw_nodes.is_empty())))
+                {
+                    out.push((owner.to_string(), expr.span));
+                }
+                walk_expr(callee, owner, distinct_raw_nodes, check_unverified, out);
+                for a in args {
+                    walk_expr(&a.value, owner, distinct_raw_nodes, check_unverified, out);
+                }
+            }
+            ExprKind::Binary { left, right, .. }
+            | ExprKind::Range { start: left, end: right }
+            | ExprKind::Index { target: left, index: right } => {
+                walk_expr(left, owner, distinct_raw_nodes, check_unverified, out);
+                walk_expr(right, owner, distinct_raw_nodes, check_unverified, out);
+            }
+            ExprKind::Unary { expr: inner, .. }
+            | ExprKind::Field { target: inner, .. }
+            | ExprKind::TupleIndex { target: inner, .. }
+            | ExprKind::Cast { expr: inner, .. }
+            | ExprKind::TryCast { expr: inner, .. }
+            | ExprKind::Try(inner)
+            | ExprKind::Await(inner)
+            | ExprKind::Old(inner)
+            | ExprKind::GenericInst { expr: inner, .. }
+            | ExprKind::ArrayRepeat { value: inner, .. } => {
+                walk_expr(inner, owner, distinct_raw_nodes, check_unverified, out);
+            }
+            ExprKind::Lambda { body, .. } => {
+                walk_expr(body, owner, distinct_raw_nodes, check_unverified, out)
+            }
+            ExprKind::RecordLit { fields, .. } => {
+                for (_, v) in fields {
+                    walk_expr(v, owner, distinct_raw_nodes, check_unverified, out);
+                }
+            }
+            ExprKind::RecordUpdate { base, fields, .. } => {
+                walk_expr(base, owner, distinct_raw_nodes, check_unverified, out);
+                for (_, v) in fields {
+                    walk_expr(v, owner, distinct_raw_nodes, check_unverified, out);
+                }
+            }
+            ExprKind::Tuple(es) | ExprKind::List(es) => {
+                for e in es {
+                    walk_expr(e, owner, distinct_raw_nodes, check_unverified, out);
+                }
+            }
+            ExprKind::If { cond, then_block, else_branch } => {
+                walk_expr(cond, owner, distinct_raw_nodes, check_unverified, out);
+                walk_block(then_block, owner, distinct_raw_nodes, check_unverified, out);
+                if let Some(eb) = else_branch {
+                    walk_expr(eb, owner, distinct_raw_nodes, check_unverified, out);
+                }
+            }
+            ExprKind::Match { scrutinee, arms } => {
+                walk_expr(scrutinee, owner, distinct_raw_nodes, check_unverified, out);
+                for arm in arms {
+                    if let Some(g) = &arm.guard {
+                        walk_expr(g, owner, distinct_raw_nodes, check_unverified, out);
+                    }
+                    walk_expr(&arm.body, owner, distinct_raw_nodes, check_unverified, out);
+                }
+            }
+            ExprKind::Block(b)
+            | ExprKind::Unsafe(b)
+            | ExprKind::Wrapping(b)
+            | ExprKind::Comptime(b) => {
+                walk_block(b, owner, distinct_raw_nodes, check_unverified, out)
+            }
+            _ => {}
+        }
+    }
+
+    fn walk_block(
+        blk: &Block,
+        owner: &str,
+        distinct_raw_nodes: &BTreeSet<NodeId>,
+        check_unverified: bool,
+        out: &mut Vec<(String, Span)>,
+    ) {
+        for stmt in &blk.stmts {
+            match stmt {
+                Stmt::Let { value, .. }
+                | Stmt::LetTuple { value, .. }
+                | Stmt::Expr { expr: value, .. }
+                | Stmt::Assert { cond: value, .. } => {
+                    walk_expr(value, owner, distinct_raw_nodes, check_unverified, out);
+                }
+                Stmt::Assign { target, value, .. } => {
+                    walk_expr(target, owner, distinct_raw_nodes, check_unverified, out);
+                    walk_expr(value, owner, distinct_raw_nodes, check_unverified, out);
+                }
+                Stmt::Return { value: Some(v), .. } => {
+                    walk_expr(v, owner, distinct_raw_nodes, check_unverified, out);
+                }
+                Stmt::Break { value: Some(v), .. } => {
+                    walk_expr(v, owner, distinct_raw_nodes, check_unverified, out);
+                }
+                Stmt::While { cond, body, .. } => {
+                    walk_expr(cond, owner, distinct_raw_nodes, check_unverified, out);
+                    walk_block(body, owner, distinct_raw_nodes, check_unverified, out);
+                }
+                Stmt::For { iter, step, body, .. } => {
+                    walk_expr(iter, owner, distinct_raw_nodes, check_unverified, out);
+                    if let Some(s) = step {
+                        walk_expr(s, owner, distinct_raw_nodes, check_unverified, out);
+                    }
+                    walk_block(body, owner, distinct_raw_nodes, check_unverified, out);
+                }
+                Stmt::Mutate { body, .. }
+                | Stmt::Phase { body, .. }
+                | Stmt::Defer { body, .. }
+                | Stmt::Ghost { body, .. } => {
+                    walk_block(body, owner, distinct_raw_nodes, check_unverified, out)
+                }
+                _ => {}
+            }
+        }
+        if let Some(t) = &blk.tail {
+            walk_expr(t, owner, distinct_raw_nodes, check_unverified, out);
+        }
+    }
+
+    let mut out = Vec::new();
+    for item in items {
+        match item {
+            Item::Fn(f) => {
+                walk_block(&f.body, &f.name, distinct_raw_nodes, check_unverified, &mut out)
+            }
+            Item::Const(c) => {
+                walk_expr(&c.value, &c.name, distinct_raw_nodes, check_unverified, &mut out)
+            }
+            _ => {}
+        }
+    }
+    out
 }
 
 fn item_contains_bytestr(item: &Item) -> bool {

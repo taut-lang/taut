@@ -84,4 +84,83 @@ pub fn run_test() Int {
         let res = eval_mir_fn(&mir, "run_test", &[]).expect("eval lowered nested inout program");
         assert_eq!(res, MirValue::Int(22 * 1000 + 11 * 100 + 7 * 10 + 99));
     }
+
+    #[test]
+    fn def58_distinct_const_field_index_call_tuple_and_alias_raw_erasure() {
+        let src = r#"
+@distinct
+@derive(Eq, Ord)
+pub type HeaderTypeId = Int
+
+pub type AliasHeaderId = HeaderTypeId
+
+@distinct
+pub type PairId = (Int, Int)
+
+pub const NO_HEADER_TYPE HeaderTypeId = HeaderTypeId.new(-1)
+pub const ALIAS_HEADER AliasHeaderId = HeaderTypeId.new(3)
+
+impl HeaderTypeId {
+    pub pure fn is_none(self) Bool {
+        self.raw() < 0
+    }
+    pub pure fn bumped(self) Int {
+        self.raw() + 10
+    }
+}
+
+pub record Slot {
+    id HeaderTypeId
+}
+
+pub pure fn make_id(v Int) HeaderTypeId {
+    HeaderTypeId.new(v)
+}
+
+pub pure fn pass_int(v Int) Int {
+    v * 2
+}
+
+pub fn run_def58() Int {
+    let c_raw = NO_HEADER_TYPE.raw()
+    let c_arg = pass_int(NO_HEADER_TYPE.raw())
+    let c_method = if NO_HEADER_TYPE.is_none() { NO_HEADER_TYPE.bumped() } else { 0 }
+    let ctor_raw = HeaderTypeId.new(5).raw()
+    let alias_raw = ALIAS_HEADER.raw()
+    let s = Slot { id = HeaderTypeId.new(7) }
+    let field_raw = s.id.raw()
+    let xs = [NO_HEADER_TYPE, HeaderTypeId.new(11)]
+    let list_idx_raw = xs[1].raw()
+    let arr = [HeaderTypeId.new(13), NO_HEADER_TYPE]
+    let arr_idx_raw = arr[0].raw()
+    let call_raw = make_id(17).raw()
+    let pair = (NO_HEADER_TYPE, 19)
+    let tup_idx_raw = pair.0.raw()
+    let (da, _) = (HeaderTypeId.new(23), 0)
+    let destruct_raw = da.raw()
+    let pid = PairId.new((29, 31))
+    let tuple_distinct_raw = pid.raw().0 + pid.raw().1
+    let eq_bonus = if NO_HEADER_TYPE == HeaderTypeId.new(-1) { 1 } else { 0 }
+    c_raw + c_arg + c_method + ctor_raw + alias_raw + field_raw + list_idx_raw + arr_idx_raw + call_raw + tup_idx_raw + destruct_raw + tuple_distinct_raw + eq_bonus
+}
+"#;
+        let prog = taut_syntax::parse(src).expect("parse def58");
+        let lowered = lower_interfaces::prepare_program_for_codegen(&prog)
+            .expect("prepare_program_for_codegen")
+            .program;
+        let lingering = lower_interfaces::find_lingering_distinct_raw_calls(
+            &lowered,
+            &std::collections::BTreeSet::new(),
+        );
+        assert!(
+            lingering.is_empty(),
+            "DEF-58: expected 0 lingering `.raw()` calls after Pass 4.4, found: {:?}",
+            lingering
+        );
+        let mir = lower_program_to_ssa_mir(&lowered, &MirProofHints::default());
+        verify_mir_program(&mir).expect("lowered DEF-58 MIR must pass static verifier");
+        let res = eval_mir_fn(&mir, "run_def58", &[]).expect("eval lowered DEF-58 program");
+        // (-1) + (-2) + 9 + 5 + 3 + 7 + 11 + 13 + 17 + (-1) + 23 + (29 + 31) + 1 = 145
+        assert_eq!(res, MirValue::Int(145));
+    }
 }

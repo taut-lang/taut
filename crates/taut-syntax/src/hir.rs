@@ -371,6 +371,10 @@ pub struct VerifiedHir {
     /// blocks, verified as two's-complement wrapping without `--strict-overflow` or `nsw` assumptions.
     #[serde(default)]
     pub wrapping_arith_nodes: BTreeSet<NodeId>,
+    /// `ExprKind::Call` `NodeId`s statically resolved by `taut-verify` as zero-cost `.raw()`
+    /// extractions on `@distinct` nominal type aliases (`DEF-58` single-source erasure contract).
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub distinct_raw_nodes: BTreeSet<NodeId>,
     /// Verified ghost field & spec-fn erasure plan (`Some` iff ghost non-interference passed).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ghost_plan: Option<GhostErasurePlan>,
@@ -384,6 +388,7 @@ impl VerifiedHir {
             && self.generic_calls.is_empty()
             && self.text_cmp_nodes.is_empty()
             && self.wrapping_arith_nodes.is_empty()
+            && self.distinct_raw_nodes.is_empty()
             && self.ghost_plan.as_ref().is_none_or(GhostErasurePlan::is_empty)
     }
 
@@ -394,6 +399,7 @@ impl VerifiedHir {
         self.generic_calls.extend(other.generic_calls);
         self.text_cmp_nodes.extend(other.text_cmp_nodes);
         self.wrapping_arith_nodes.extend(other.wrapping_arith_nodes);
+        self.distinct_raw_nodes.extend(other.distinct_raw_nodes);
         if other.ghost_plan.is_some() {
             self.ghost_plan = other.ghost_plan;
         }
@@ -452,6 +458,13 @@ impl VerifiedHir {
             if let Some(&nk) = map.get(k) {
                 if nk.is_valid() {
                     out.wrapping_arith_nodes.insert(nk);
+                }
+            }
+        }
+        for k in &self.distinct_raw_nodes {
+            if let Some(&nk) = map.get(k) {
+                if nk.is_valid() {
+                    out.distinct_raw_nodes.insert(nk);
                 }
             }
         }
@@ -588,6 +601,14 @@ impl VerifiedHir {
                 return None;
             }
             out.wrapping_arith_nodes.insert(nk);
+        }
+        for k in &self.distinct_raw_nodes {
+            let idx = k.0.checked_sub(1)? as usize;
+            let nk = *live_ids.get(idx)?;
+            if !nk.is_valid() {
+                return None;
+            }
+            out.distinct_raw_nodes.insert(nk);
         }
         Some(out)
     }

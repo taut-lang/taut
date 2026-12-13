@@ -275,6 +275,35 @@ impl LowerCtx {
         cur
     }
 
+    /// Returns the nominal `@distinct` alias name for `ty` (unwrapping any transparent aliases).
+    pub(super) fn distinct_type_name(&self, ty: &TypeExpr) -> Option<String> {
+        let t = self.resolve_transparent_alias(ty);
+        if let TypeExpr::Named { name, .. } = t
+            && self.type_aliases.get(&name).is_some_and(|ta| ta.is_distinct)
+        {
+            return Some(name);
+        }
+        None
+    }
+
+    /// Returns true if `ty` is or recursively contains a `@distinct` nominal type alias
+    /// (e.g. `HeaderTypeId`, `List[HeaderTypeId]`, `Option[HeaderTypeId]`, `(HeaderTypeId, Int)`).
+    pub(super) fn ty_contains_distinct(&self, ty: &TypeExpr) -> bool {
+        if self.distinct_type_name(ty).is_some() {
+            return true;
+        }
+        match self.resolve_transparent_alias(ty) {
+            TypeExpr::Named { args, .. } => args.iter().any(|a| self.ty_contains_distinct(a)),
+            TypeExpr::Tuple(es, _) => es.iter().any(|e| self.ty_contains_distinct(e)),
+            TypeExpr::Array { elem, .. } => self.ty_contains_distinct(&elem),
+            TypeExpr::Fn { params, ret, .. } => {
+                params.iter().any(|p| self.ty_contains_distinct(p))
+                    || ret.as_deref().is_some_and(|r| self.ty_contains_distinct(r))
+            }
+            TypeExpr::Dyn { args, .. } => args.iter().any(|a| self.ty_contains_distinct(a)),
+        }
+    }
+
     pub(super) fn is_float_ty(&self, ty: &TypeExpr) -> bool {
         matches!(
             self.resolve_alias(ty),
@@ -512,6 +541,9 @@ impl LowerCtx {
                 }
                 if let Some((cty, _)) = self.consts.get(s) {
                     return cty.clone();
+                }
+                if let Some(sty) = self.static_var_types.get(s) {
+                    return sty.clone();
                 }
                 if let Some((ename, _)) = self.enum_variants.get(s) {
                     if let Some(ge) = self.generic_enums.get(ename) {
@@ -753,7 +785,9 @@ impl LowerCtx {
                 }
                 match t {
                     TypeExpr::Array { elem, .. } => *elem,
-                    TypeExpr::Named { name, args, .. } if name == "List" && !args.is_empty() => {
+                    TypeExpr::Named { name, args, .. }
+                        if matches!(name.as_str(), "List" | "Span" | "MutSpan") && !args.is_empty() =>
+                    {
                         args[0].clone()
                     }
                     TypeExpr::Named { name, .. } if name == "Bytes" || name == "BytesSlice" => {
@@ -1581,9 +1615,8 @@ impl LowerCtx {
                     let rty = self.infer_expr_ty(target, var_types);
                     let rbase = self.resolve_alias(&rty);
                     if field == "raw" && args.is_empty() {
-                        if let TypeExpr::Named { name: orig, .. } = &rty
-                            && self.type_aliases.get(orig).is_some_and(|ta| ta.is_distinct)
-                            && !self.has_concrete_method(orig, "raw")
+                        if let Some(orig) = self.distinct_type_name(&rty)
+                            && !self.has_concrete_method(&orig, "raw")
                         {
                             return rbase;
                         }
@@ -1693,6 +1726,9 @@ impl LowerCtx {
                             }
                             ("List", "any" | "all", 1) => return named_ty("Bool"),
                             ("Option", "is_some" | "is_none", 0) => return named_ty("Bool"),
+                            ("Option", "unwrap", 0) | ("Option", "expect", 1) => {
+                                return rargs.first().cloned().unwrap_or_else(|| named_ty("Any"));
+                            }
                             ("Option", "unwrap_or", 1) => {
                                 let inner = rargs.first().cloned().unwrap_or_else(|| named_ty("Any"));
                                 if inner.display_name() != "Any" {
@@ -1733,6 +1769,9 @@ impl LowerCtx {
                                 return generic_ty("Result", vec![inner, err_ty]);
                             }
                             ("Result", "is_ok" | "is_err", 0) => return named_ty("Bool"),
+                            ("Result", "unwrap", 0) | ("Result", "expect", 1) => {
+                                return rargs.first().cloned().unwrap_or_else(|| named_ty("Any"));
+                            }
                             ("Result", "unwrap_or", 1) => {
                                 let inner = rargs.first().cloned().unwrap_or_else(|| named_ty("Any"));
                                 if inner.display_name() != "Any" {

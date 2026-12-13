@@ -913,7 +913,23 @@ impl LowerCtx {
         var_types: &BTreeMap<String, TypeExpr>,
         sp: Span,
     ) -> Option<Expr> {
-        let lty = self.infer_expr_ty(&recv, var_types);
+        self.lower_user_op_with_hint(op_method, recv, rhs, None, var_types, sp)
+    }
+
+    pub(super) fn lower_user_op_with_hint(
+        &mut self,
+        op_method: &str,
+        recv: Expr,
+        rhs: Option<Expr>,
+        pre_lty: Option<&TypeExpr>,
+        var_types: &BTreeMap<String, TypeExpr>,
+        sp: Span,
+    ) -> Option<Expr> {
+        let lty = match pre_lty {
+            Some(pt) if self.distinct_type_name(pt).is_some() => pt.clone(),
+            _ => self.infer_expr_ty(&recv, var_types),
+        };
+        let ltransparent = self.resolve_transparent_alias(&lty);
         let lbase = self.resolve_alias(&lty);
         let TypeExpr::Named { name, args: rargs, .. } = &lbase else {
             return None;
@@ -924,10 +940,13 @@ impl LowerCtx {
                 name.as_str(),
                 "Bool" | "Text" | "Bytes" | "List" | "Any" | "Ptr" | "MutPtr" | "CStr"
             );
-        if is_prim {
+        let has_distinct_op = self
+            .distinct_type_name(&lty)
+            .is_some_and(|orig| self.has_concrete_method(&orig, op_method));
+        if is_prim && !has_distinct_op {
             return None;
         }
-        let lookup_name = if let TypeExpr::Named { name: orig, .. } = &lty {
+        let lookup_name = if let TypeExpr::Named { name: orig, .. } = &ltransparent {
             if self.has_concrete_method(orig, op_method) {
                 orig.clone()
             } else {
