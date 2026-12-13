@@ -752,3 +752,161 @@ pub pure fn lane_bytes(cc CallConv, n Int) Int
     );
     let _ = fs::remove_dir_all(&tmp);
 }
+
+#[test]
+fn lean4_def60_repr_enum_tag_method_delegation_and_ordering() {
+    let src = r#"
+@ffi.repr(UInt8)
+pub enum Severity {
+    Error = 1
+    Warning = 2
+    Note = 3
+    Help = 4
+}
+
+impl Severity {
+    pub pure fn lsp_code(self) Int
+        ensures result >= 1 && result <= 4
+    {
+        self.tag() as Int
+    }
+}
+
+pub pure fn code_plus_one(s Severity) Int
+    ensures result >= 2 && result <= 5
+{
+    (s.tag() as Int) + 1
+}
+
+pub pure fn scaled_code(s Severity, k Int) Int
+    requires k >= 1 && k <= 10
+    ensures result >= 1 && result <= 40
+{
+    (s.tag() as Int) * k
+}
+
+pub pure fn is_high_severity(s Severity) Bool
+    ensures result == ((s.tag() as Int) <= 2)
+{
+    (s.tag() as Int) <= 2
+}
+"#;
+    let mut prog = taut_syntax::parse(src).expect("parse DEF-60 enum tag delegation");
+    taut_syntax::derive::expand_derives(&mut prog);
+    let tmp = std::env::temp_dir().join(format!(
+        "taut_lean4_def60_tag_delegation_{}",
+        std::process::id()
+    ));
+    let _ = fs::remove_dir_all(&tmp);
+    let manifest = write_lean4_export_dir(&tmp, &prog, "Def60TagDelegationSpec").expect("export");
+    let spec = fs::read_to_string(tmp.join(&manifest.spec_file)).unwrap();
+
+    let pos_tag = spec
+        .find("def Severity_tag")
+        .expect("Severity_tag def must be emitted");
+    let pos_lsp = spec
+        .find("def Severity_lsp_code")
+        .expect("Severity_lsp_code def must be emitted");
+    let pos_plus = spec
+        .find("def code_plus_one")
+        .expect("code_plus_one def must be emitted");
+    assert!(
+        pos_tag < pos_lsp && pos_tag < pos_plus,
+        "DEF-60: Severity_tag must be emitted before user methods/functions:\n{}",
+        spec
+    );
+    assert!(
+        spec.contains("(Severity_tag self)") && spec.contains("(Severity_tag s)"),
+        "DEF-60: expected `.tag()` calls lowered to `(Severity_tag ...)`: \n{}",
+        spec
+    );
+    assert!(
+        !spec.contains("(self.tag)") && !spec.contains("(s.tag)"),
+        "DEF-60: raw Lean field projection `(recv.tag)` must not appear:\n{}",
+        spec
+    );
+    assert!(
+        manifest.obligations.len() >= 5,
+        "expected >= 5 obligations (Severity.tag + 4 user ensures), got {}",
+        manifest.obligations.len()
+    );
+    assert!(
+        contains_unsound_lean_token(&spec).is_none(),
+        "DEF-60: expected 0 sorry/admit/axiom in Lean 4 export:\n{}",
+        spec
+    );
+    let rep = verify_lean4_certificates_dir(&tmp).expect("verify lean4 DEF-60");
+    assert!(
+        rep.ok && rep.verified == manifest.obligations.len(),
+        "live Lean 4 verification of DEF-60 failed: {:?}",
+        rep.failed
+    );
+
+    // Also verify bridge cone export pulls in `Severity_tag` and lowers `(Severity_tag s)` cleanly.
+    let targets: BTreeSet<String> = ["code_plus_one".to_string()].into_iter().collect();
+    let bridge =
+        export::export_verify_lean_bridge_spec(&prog, "Def60BridgeSpec", Some(&targets));
+    let b_pos_tag = bridge
+        .spec_lean
+        .find("def Severity_tag")
+        .expect("bridge cone must include Severity_tag");
+    let b_pos_plus = bridge
+        .spec_lean
+        .find("def code_plus_one")
+        .expect("bridge cone must include code_plus_one");
+    assert!(
+        b_pos_tag < b_pos_plus && bridge.spec_lean.contains("(Severity_tag s)"),
+        "DEF-60 bridge cone ordering/lowering failed:\n{}",
+        bridge.spec_lean
+    );
+
+    let _ = fs::remove_dir_all(&tmp);
+}
+
+#[test]
+fn lean4_def61_helper_def_bitwise_in_index_emits_prelude() {
+    let src = r#"
+pure fn hex_nibble_byte(n Int) Int {
+    let hex = b"0123456789abcdef"
+    hex[n & 15] as Int
+}
+
+pub pure fn fmt_indent_advance(cur_indent Int, delta Int) Int
+    requires cur_indent >= 0 && cur_indent <= 4096 && delta >= 0 && delta <= 256
+    ensures result == cur_indent + delta && result >= cur_indent && result <= 4352
+{
+    cur_indent + delta
+}
+"#;
+    let prog = taut_syntax::parse(src).expect("parse DEF-61 bitwise helper in index");
+    let tmp = std::env::temp_dir().join(format!(
+        "taut_lean4_def61_bitwise_prelude_{}",
+        std::process::id()
+    ));
+    let _ = fs::remove_dir_all(&tmp);
+    let manifest = write_lean4_export_dir(&tmp, &prog, "Def61PreludeSpec").expect("export");
+    let spec = fs::read_to_string(tmp.join(&manifest.spec_file)).unwrap();
+
+    assert!(
+        spec.contains("def hex_nibble_byte") && spec.contains("(tautBand n 15)"),
+        "expected helper def hex_nibble_byte using tautBand:\n{}",
+        spec
+    );
+    assert!(
+        spec.contains("def tautBand"),
+        "DEF-61: missing LEAN4_BITWISE_PRELUDE (`def tautBand`) when helper def uses `&` inside index:\n{}",
+        spec
+    );
+    assert!(
+        contains_unsound_lean_token(&spec).is_none(),
+        "DEF-61: expected 0 sorry/admit/axiom:\n{}",
+        spec
+    );
+    let rep = verify_lean4_certificates_dir(&tmp).expect("verify lean4 DEF-61");
+    assert!(
+        rep.ok && rep.verified == manifest.obligations.len(),
+        "live Lean 4 verification of DEF-61 failed (e.g. Unknown identifier 'tautBand'): {:?}",
+        rep.failed
+    );
+    let _ = fs::remove_dir_all(&tmp);
+}

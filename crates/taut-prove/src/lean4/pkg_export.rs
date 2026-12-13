@@ -555,6 +555,33 @@ pub(super) fn collect_package_export_fns(
         }
     }
 
+    // 1b. Emit derived `@ffi.repr` unit-enum `.tag` helpers before user `impl` methods so
+    //     Lean 4 definitions always see `<Enum>_tag` before any user method delegating to `.tag()`.
+    let unit_enum_tag_names: BTreeSet<String> = program
+        .items
+        .iter()
+        .filter_map(|it| match it {
+            Item::Enum(en) if en.variants.iter().all(|v| v.fields.is_empty()) => {
+                let short = en.name.rsplit('.').next().unwrap_or(en.name.as_str());
+                Some(format!("{}_tag", sanitize_lean_ident_raw(short)))
+            }
+            _ => None,
+        })
+        .collect();
+    if !unit_enum_tag_names.is_empty() {
+        let mut tag_first = Vec::with_capacity(raw.len());
+        let mut others = Vec::with_capacity(raw.len());
+        for f in raw {
+            if f.params.len() == 1 && unit_enum_tag_names.contains(&f.name) {
+                tag_first.push(f);
+            } else {
+                others.push(f);
+            }
+        }
+        tag_first.extend(others);
+        raw = tag_first;
+    }
+
     // 2. Detect arity overloads AND same-(name, arity) cross-package collisions.
     let mut name_arities: BTreeMap<String, BTreeSet<usize>> = BTreeMap::new();
     let mut name_arity_counts: BTreeMap<(String, usize), usize> = BTreeMap::new();
@@ -605,4 +632,322 @@ pub(super) fn collect_package_export_fns(
     }
 
     (entries, overloaded_names)
+}
+
+pub(super) fn short_named_type(ty: &TypeExpr) -> Option<String> {
+    match ty {
+        TypeExpr::Named { name, .. } => {
+            Some(name.rsplit('.').next().unwrap_or(name.as_str()).to_string())
+        }
+        _ => None,
+    }
+}
+
+pub(super) fn build_repr_tag_fn_map(
+    program: &Program,
+    fn_keys: &[String],
+) -> BTreeMap<String, String> {
+    let key_set: BTreeSet<&str> = fn_keys.iter().map(String::as_str).collect();
+    let mut map = BTreeMap::new();
+    for item in &program.items {
+        if let Item::Enum(en) = item
+            && en.variants.iter().all(|v| v.fields.is_empty())
+        {
+            let short = en.name.rsplit('.').next().unwrap_or(en.name.as_str());
+            let tag_key = format!("{}_tag", sanitize_lean_ident_raw(short));
+            if key_set.contains(tag_key.as_str()) {
+                map.insert(short.to_string(), tag_key.clone());
+                map.insert(en.name.clone(), tag_key);
+            }
+        }
+    }
+    map
+}
+
+pub(super) fn build_record_field_type_map(
+    program: &Program,
+) -> BTreeMap<(String, String), String> {
+    let mut map = BTreeMap::new();
+    for item in &program.items {
+        if let Item::Record(rec) = item {
+            let short_rec = rec.name.rsplit('.').next().unwrap_or(rec.name.as_str());
+            for fld in &rec.fields {
+                if let Some(ft) = short_named_type(&fld.ty) {
+                    map.insert((short_rec.to_string(), fld.name.clone()), ft);
+                }
+            }
+        }
+    }
+    map
+}
+
+pub(super) fn resolve_expr_type_name(
+    expr: &Expr,
+    local_types: &BTreeMap<String, String>,
+    record_field_types: &BTreeMap<(String, String), String>,
+    repr_tag_fns: &BTreeMap<String, String>,
+) -> Option<String> {
+    match &expr.kind {
+        ExprKind::Cast { expr: inner, .. }
+        | ExprKind::TryCast { expr: inner, .. }
+        | ExprKind::GenericInst { expr: inner, .. } => {
+            resolve_expr_type_name(inner, local_types, record_field_types, repr_tag_fns)
+        }
+        ExprKind::Ident(name) => local_types.get(name).cloned(),
+        ExprKind::Field { target, field } => {
+            if let ExprKind::Ident(tname) = &target.kind
+                && repr_tag_fns.contains_key(tname)
+            {
+                return Some(tname.clone());
+            }
+            if let ExprKind::Field { field: sub_ty, .. } = &target.kind
+                && repr_tag_fns.contains_key(sub_ty)
+            {
+                return Some(sub_ty.clone());
+            }
+            let recv_ty =
+                resolve_expr_type_name(target, local_types, record_field_types, repr_tag_fns)?;
+            record_field_types
+                .get(&(recv_ty, field.clone()))
+                .cloned()
+        }
+        ExprKind::Block(b) | ExprKind::Unsafe(b) | ExprKind::Comptime(b) => b
+            .tail
+            .as_deref()
+            .and_then(|t| resolve_expr_type_name(t, local_types, record_field_types, repr_tag_fns)),
+        ExprKind::If {
+            then_block,
+            else_branch,
+            ..
+        } => then_block
+            .tail
+            .as_deref()
+            .and_then(|t| resolve_expr_type_name(t, local_types, record_field_types, repr_tag_fns))
+            .or_else(|| {
+                else_branch.as_deref().and_then(|e| {
+                    resolve_expr_type_name(e, local_types, record_field_types, repr_tag_fns)
+                })
+            }),
+        _ => None,
+    }
+}
+
+pub(super) fn build_fn_local_types(
+    f: &FnDecl,
+    record_field_types: &BTreeMap<(String, String), String>,
+    repr_tag_fns: &BTreeMap<String, String>,
+) -> BTreeMap<String, String> {
+    let mut locals = BTreeMap::new();
+    for p in &f.params {
+        if let Some(t) = short_named_type(&p.ty) {
+            locals.insert(p.name.clone(), t);
+        }
+    }
+    for st in &f.body.stmts {
+        if let Stmt::Let { name, ty, value, .. } = st {
+            let resolved = ty.as_ref().and_then(short_named_type).or_else(|| {
+                resolve_expr_type_name(value, &locals, record_field_types, repr_tag_fns)
+            });
+            if let Some(t) = resolved {
+                locals.insert(name.clone(), t);
+            }
+        }
+    }
+    locals
+}
+
+pub(super) fn expr_uses_bitwise(expr: &Expr) -> bool {
+    match &expr.kind {
+        ExprKind::Binary { op, left, right } => {
+            matches!(
+                op,
+                BinOp::BitAnd | BinOp::BitOr | BinOp::BitXor | BinOp::Shl | BinOp::Shr
+            ) || expr_uses_bitwise(left)
+                || expr_uses_bitwise(right)
+        }
+        ExprKind::Index {
+            target: left,
+            index: right,
+        }
+        | ExprKind::Range {
+            start: left,
+            end: right,
+        } => expr_uses_bitwise(left) || expr_uses_bitwise(right),
+        ExprKind::Unary { expr: inner, .. }
+        | ExprKind::Cast { expr: inner, .. }
+        | ExprKind::TryCast { expr: inner, .. }
+        | ExprKind::Field { target: inner, .. }
+        | ExprKind::TupleIndex { target: inner, .. }
+        | ExprKind::Try(inner)
+        | ExprKind::Old(inner)
+        | ExprKind::GenericInst { expr: inner, .. } => expr_uses_bitwise(inner),
+        ExprKind::If {
+            cond,
+            then_block,
+            else_branch,
+        } => {
+            expr_uses_bitwise(cond)
+                || block_uses_bitwise(then_block)
+                || else_branch.as_deref().is_some_and(expr_uses_bitwise)
+        }
+        ExprKind::Block(b) | ExprKind::Unsafe(b) | ExprKind::Wrapping(b) | ExprKind::Comptime(b) => {
+            block_uses_bitwise(b)
+        }
+        ExprKind::Call { callee, args } => {
+            expr_uses_bitwise(callee) || args.iter().any(|a| expr_uses_bitwise(&a.value))
+        }
+        ExprKind::Match { scrutinee, arms } => {
+            expr_uses_bitwise(scrutinee)
+                || arms.iter().any(|a| {
+                    a.guard.as_ref().is_some_and(expr_uses_bitwise)
+                        || expr_uses_bitwise(&a.body)
+                })
+        }
+        ExprKind::List(es) | ExprKind::Tuple(es) => es.iter().any(expr_uses_bitwise),
+        ExprKind::ArrayRepeat { value, .. } => expr_uses_bitwise(value),
+        ExprKind::RecordLit { fields, .. } => fields.iter().any(|(_, v)| expr_uses_bitwise(v)),
+        ExprKind::RecordUpdate { base, fields, .. } => {
+            expr_uses_bitwise(base) || fields.iter().any(|(_, v)| expr_uses_bitwise(v))
+        }
+        ExprKind::Quantifier { lo, hi, body, .. } => {
+            expr_uses_bitwise(lo) || expr_uses_bitwise(hi) || expr_uses_bitwise(body)
+        }
+        ExprKind::Lambda { body, .. } => expr_uses_bitwise(body),
+        _ => false,
+    }
+}
+
+pub(super) fn block_uses_bitwise(b: &Block) -> bool {
+    b.stmts.iter().any(|st| match st {
+        Stmt::Let { value, .. }
+        | Stmt::LetTuple { value, .. }
+        | Stmt::Assign { value, .. }
+        | Stmt::Expr { expr: value, .. }
+        | Stmt::Assert { cond: value, .. } => expr_uses_bitwise(value),
+        Stmt::Return { value: Some(v), .. } => expr_uses_bitwise(v),
+        Stmt::While { cond, body, .. } => expr_uses_bitwise(cond) || block_uses_bitwise(body),
+        Stmt::For { iter, body, .. } => expr_uses_bitwise(iter) || block_uses_bitwise(body),
+        Stmt::Defer { body, .. } | Stmt::Mutate { body, .. } | Stmt::Ghost { body, .. } => {
+            block_uses_bitwise(body)
+        }
+        _ => false,
+    }) || b.tail.as_deref().is_some_and(expr_uses_bitwise)
+}
+
+pub(super) fn expr_uses_bytes_codec(expr: &Expr) -> bool {
+    match &expr.kind {
+        ExprKind::Call { callee, args } => {
+            let hit = match &callee.kind {
+                ExprKind::Ident(s) => matches!(
+                    s.as_str(),
+                    "bytes_read_u16_le"
+                        | "bytes_read_u32_le"
+                        | "bytes_read_u64_le"
+                        | "bytes_write_u16_le"
+                        | "bytes_write_u32_le"
+                        | "bytes_write_u64_le"
+                        | "bytes_len"
+                ),
+                ExprKind::Field { field, .. } => matches!(
+                    field.as_str(),
+                    "read_u16_le"
+                        | "read_u32_le"
+                        | "read_u64_le"
+                        | "write_u16_le"
+                        | "write_u32_le"
+                        | "write_u64_le"
+                ),
+                _ => false,
+            };
+            hit || expr_uses_bytes_codec(callee)
+                || args.iter().any(|a| expr_uses_bytes_codec(&a.value))
+        }
+        ExprKind::Binary { left, right, .. }
+        | ExprKind::Index {
+            target: left,
+            index: right,
+        }
+        | ExprKind::Range {
+            start: left,
+            end: right,
+        } => expr_uses_bytes_codec(left) || expr_uses_bytes_codec(right),
+        ExprKind::Unary { expr: inner, .. }
+        | ExprKind::Cast { expr: inner, .. }
+        | ExprKind::TryCast { expr: inner, .. }
+        | ExprKind::Field { target: inner, .. }
+        | ExprKind::TupleIndex { target: inner, .. }
+        | ExprKind::Try(inner)
+        | ExprKind::Old(inner)
+        | ExprKind::GenericInst { expr: inner, .. } => expr_uses_bytes_codec(inner),
+        ExprKind::If {
+            cond,
+            then_block,
+            else_branch,
+        } => {
+            expr_uses_bytes_codec(cond)
+                || block_uses_bytes_codec(then_block)
+                || else_branch.as_deref().is_some_and(expr_uses_bytes_codec)
+        }
+        ExprKind::Block(b) | ExprKind::Unsafe(b) | ExprKind::Wrapping(b) | ExprKind::Comptime(b) => {
+            block_uses_bytes_codec(b)
+        }
+        ExprKind::Match { scrutinee, arms } => {
+            expr_uses_bytes_codec(scrutinee)
+                || arms.iter().any(|a| {
+                    a.guard.as_ref().is_some_and(expr_uses_bytes_codec)
+                        || expr_uses_bytes_codec(&a.body)
+                })
+        }
+        ExprKind::List(es) | ExprKind::Tuple(es) => es.iter().any(expr_uses_bytes_codec),
+        ExprKind::ArrayRepeat { value, .. } => expr_uses_bytes_codec(value),
+        ExprKind::RecordLit { fields, .. } => fields.iter().any(|(_, v)| expr_uses_bytes_codec(v)),
+        ExprKind::RecordUpdate { base, fields, .. } => {
+            expr_uses_bytes_codec(base) || fields.iter().any(|(_, v)| expr_uses_bytes_codec(v))
+        }
+        ExprKind::Quantifier { lo, hi, body, .. } => {
+            expr_uses_bytes_codec(lo) || expr_uses_bytes_codec(hi) || expr_uses_bytes_codec(body)
+        }
+        ExprKind::Lambda { body, .. } => expr_uses_bytes_codec(body),
+        _ => false,
+    }
+}
+
+pub(super) fn block_uses_bytes_codec(b: &Block) -> bool {
+    b.stmts.iter().any(|st| match st {
+        Stmt::Let { value, .. }
+        | Stmt::LetTuple { value, .. }
+        | Stmt::Assign { value, .. }
+        | Stmt::Expr { expr: value, .. }
+        | Stmt::Assert { cond: value, .. } => expr_uses_bytes_codec(value),
+        Stmt::Return { value: Some(v), .. } => expr_uses_bytes_codec(v),
+        Stmt::While { cond, body, .. } => {
+            expr_uses_bytes_codec(cond) || block_uses_bytes_codec(body)
+        }
+        Stmt::For { iter, body, .. } => expr_uses_bytes_codec(iter) || block_uses_bytes_codec(body),
+        Stmt::Defer { body, .. } | Stmt::Mutate { body, .. } | Stmt::Ghost { body, .. } => {
+            block_uses_bytes_codec(body)
+        }
+        _ => false,
+    }) || b.tail.as_deref().is_some_and(expr_uses_bytes_codec)
+}
+
+pub(super) fn rendered_lean_uses_bytes_prelude(s: &str) -> bool {
+    s.contains("bytesReadU16Le")
+        || s.contains("bytesReadU32Le")
+        || s.contains("bytesReadU64Le")
+        || s.contains("bytesWriteU16Le")
+        || s.contains("bytesWriteU32Le")
+        || s.contains("bytesWriteU64Le")
+        || s.contains("bytesLen")
+}
+
+pub(super) fn rendered_lean_uses_bitwise_prelude(s: &str) -> bool {
+    s.contains("tautBand")
+        || s.contains("tautBor")
+        || s.contains("tautBxor")
+        || s.contains("tautShl")
+        || s.contains("tautShr")
+        || s.contains("tautBnot")
+        || s.contains("tautPack")
+        || s.contains("taut_bv_")
 }

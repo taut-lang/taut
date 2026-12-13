@@ -107,12 +107,30 @@ pub fn compute_lean4_proof_sha256(
 pub(crate) use pkg_export::{sanitize_lean_ident, sanitize_lean_ident_raw};
 
 /// Rendering context for Lean 4 expression emission (overload resolution, `@distinct` type
-/// erasure for `.from`/`.new`/`.raw`, and `comptime` layout evaluation for `size_of`/`offset_of`).
+/// erasure for `.from`/`.new`/`.raw`, `comptime` layout evaluation, and `@ffi.repr` `.tag()` lowering).
 pub(super) struct LeanRenderCtx<'a> {
     pub(super) overloaded: &'a BTreeSet<String>,
     pub(super) distinct_types: &'a BTreeSet<String>,
     pub(super) layout: Option<&'a LayoutEngine>,
+    pub(super) local_types: &'a BTreeMap<String, String>,
+    pub(super) record_field_types: &'a BTreeMap<(String, String), String>,
+    pub(super) repr_tag_fns: &'a BTreeMap<String, String>,
 }
+
+pub(super) struct CallDepCtx<'a> {
+    pub(super) known_globals: &'a BTreeSet<String>,
+    pub(super) overloaded: &'a BTreeSet<String>,
+    pub(super) local_types: &'a BTreeMap<String, String>,
+    pub(super) record_field_types: &'a BTreeMap<(String, String), String>,
+    pub(super) repr_tag_fns: &'a BTreeMap<String, String>,
+}
+
+use pkg_export::{
+    block_uses_bitwise, block_uses_bytes_codec, build_fn_local_types, build_record_field_type_map,
+    build_repr_tag_fn_map, expr_uses_bitwise, expr_uses_bytes_codec,
+    rendered_lean_uses_bitwise_prelude, rendered_lean_uses_bytes_prelude, resolve_expr_type_name,
+    short_named_type,
+};
 
 pub(super) fn build_distinct_type_set(program: &Program) -> BTreeSet<String> {
     let mut set = BTreeSet::new();
@@ -517,10 +535,15 @@ fn disambiguate_fn_key(name: &str, arity: usize, overloaded: &BTreeSet<String>) 
 
 pub(super) fn render_lean_expr(expr: &Expr, prop_mode: bool) -> String {
     let empty = BTreeSet::new();
+    let empty_map = BTreeMap::new();
+    let empty_fields = BTreeMap::new();
     let ctx = LeanRenderCtx {
         overloaded: &empty,
         distinct_types: &empty,
         layout: None,
+        local_types: &empty_map,
+        record_field_types: &empty_fields,
+        repr_tag_fns: &empty_map,
     };
     render_lean_expr_with_ctx(expr, prop_mode, &ctx)
 }
@@ -531,10 +554,15 @@ pub(super) fn render_lean_expr_ctx(
     overloaded: &BTreeSet<String>,
 ) -> String {
     let empty = BTreeSet::new();
+    let empty_map = BTreeMap::new();
+    let empty_fields = BTreeMap::new();
     let ctx = LeanRenderCtx {
         overloaded,
         distinct_types: &empty,
         layout: None,
+        local_types: &empty_map,
+        record_field_types: &empty_fields,
+        repr_tag_fns: &empty_map,
     };
     render_lean_expr_with_ctx(expr, prop_mode, &ctx)
 }
@@ -850,6 +878,18 @@ pub(super) fn render_lean_expr_with_ctx(
                     }
                     "write_u64_le" if rargs.len() == 2 => {
                         return format!("(bytesWriteU64Le {} {} {})", recv, rargs[0], rargs[1]);
+                    }
+                    "tag" if rargs.is_empty() => {
+                        if let Some(enum_ty) = resolve_expr_type_name(
+                            target,
+                            ctx.local_types,
+                            ctx.record_field_types,
+                            ctx.repr_tag_fns,
+                        ) && let Some(tag_fn) = ctx.repr_tag_fns.get(&enum_ty)
+                        {
+                            return format!("({} {})", sanitize_lean_ident(tag_fn), recv);
+                        }
+                        return format!("({}.tag)", recv);
                     }
                     _ => {
                         if rargs.is_empty() {
@@ -1367,11 +1407,12 @@ fn block_mentions_ident(blk: &Block, target: &str) -> bool {
 /// so unrelated transitive helper functions never break Lean 4 compilation.
 fn collect_expr_call_deps(
     expr: &Expr,
-    known_globals: &BTreeSet<String>,
-    overloaded: &BTreeSet<String>,
+    dctx: &CallDepCtx<'_>,
     locals: &BTreeSet<String>,
     deps: &mut BTreeSet<String>,
 ) -> bool {
+    let known_globals = dctx.known_globals;
+    let overloaded = dctx.overloaded;
     match &expr.kind {
         ExprKind::Int(_)
         | ExprKind::Float(_)
@@ -1396,16 +1437,14 @@ fn collect_expr_call_deps(
             target: left,
             index: right,
         } => {
-            collect_expr_call_deps(left, known_globals, overloaded, locals, deps)
-                && collect_expr_call_deps(right, known_globals, overloaded, locals, deps)
+            collect_expr_call_deps(left, dctx, locals, deps)
+                && collect_expr_call_deps(right, dctx, locals, deps)
         }
         ExprKind::Unary { expr: e, .. }
         | ExprKind::Old(e)
         | ExprKind::Cast { expr: e, .. }
         | ExprKind::TryCast { expr: e, .. }
-        | ExprKind::GenericInst { expr: e, .. } => {
-            collect_expr_call_deps(e, known_globals, overloaded, locals, deps)
-        }
+        | ExprKind::GenericInst { expr: e, .. } => collect_expr_call_deps(e, dctx, locals, deps),
         ExprKind::Field { target, field } => {
             if let ExprKind::Ident(tname) = &target.kind
                 && matches!(
@@ -1421,12 +1460,12 @@ fn collect_expr_call_deps(
             ) {
                 return false;
             }
-            collect_expr_call_deps(target, known_globals, overloaded, locals, deps)
+            collect_expr_call_deps(target, dctx, locals, deps)
         }
         ExprKind::Call { callee, args } => {
             if let ExprKind::Field { target, field } = &callee.kind {
                 if field == "raw" && args.is_empty() {
-                    return collect_expr_call_deps(target, known_globals, overloaded, locals, deps);
+                    return collect_expr_call_deps(target, dctx, locals, deps);
                 }
                 if (field == "from" || field == "new")
                     && args.len() == 1
@@ -1435,13 +1474,19 @@ fn collect_expr_call_deps(
                         known_globals.contains(n) || known_globals.contains(short)
                     })
                 {
-                    return collect_expr_call_deps(
-                        &args[0].value,
-                        known_globals,
-                        overloaded,
-                        locals,
-                        deps,
-                    );
+                    return collect_expr_call_deps(&args[0].value, dctx, locals, deps);
+                }
+                if field == "tag" && args.is_empty() {
+                    if let Some(enum_ty) = resolve_expr_type_name(
+                        target,
+                        dctx.local_types,
+                        dctx.record_field_types,
+                        dctx.repr_tag_fns,
+                    ) && let Some(tag_fn) = dctx.repr_tag_fns.get(&enum_ty)
+                    {
+                        deps.insert(tag_fn.clone());
+                    }
+                    return collect_expr_call_deps(target, dctx, locals, deps);
                 }
                 let supported_method = matches!(
                     field.as_str(),
@@ -1471,10 +1516,10 @@ fn collect_expr_call_deps(
                 if !supported_method {
                     return false;
                 }
-                return collect_expr_call_deps(target, known_globals, overloaded, locals, deps)
-                    && args.iter().all(|a| {
-                        collect_expr_call_deps(&a.value, known_globals, overloaded, locals, deps)
-                    });
+                return collect_expr_call_deps(target, dctx, locals, deps)
+                    && args
+                        .iter()
+                        .all(|a| collect_expr_call_deps(&a.value, dctx, locals, deps));
             }
             if let ExprKind::GenericInst { expr: inner, .. } = &callee.kind
                 && let ExprKind::Ident(cname) = &inner.kind
@@ -1503,25 +1548,25 @@ fn collect_expr_call_deps(
                 {
                     deps.insert(disambiguate_fn_key(cname, args.len(), overloaded));
                 }
-            } else if !collect_expr_call_deps(callee, known_globals, overloaded, locals, deps) {
+            } else if !collect_expr_call_deps(callee, dctx, locals, deps) {
                 return false;
             }
             args.iter()
-                .all(|a| collect_expr_call_deps(&a.value, known_globals, overloaded, locals, deps))
+                .all(|a| collect_expr_call_deps(&a.value, dctx, locals, deps))
         }
         ExprKind::If {
             cond,
             then_block,
             else_branch,
         } => {
-            collect_expr_call_deps(cond, known_globals, overloaded, locals, deps)
-                && collect_block_call_deps(then_block, known_globals, overloaded, locals, deps)
+            collect_expr_call_deps(cond, dctx, locals, deps)
+                && collect_block_call_deps(then_block, dctx, locals, deps)
                 && else_branch
                     .as_deref()
-                    .is_none_or(|e| collect_expr_call_deps(e, known_globals, overloaded, locals, deps))
+                    .is_none_or(|e| collect_expr_call_deps(e, dctx, locals, deps))
         }
         ExprKind::Match { scrutinee, arms } => {
-            if !collect_expr_call_deps(scrutinee, known_globals, overloaded, locals, deps) {
+            if !collect_expr_call_deps(scrutinee, dctx, locals, deps) {
                 return false;
             }
             for arm in arms {
@@ -1529,35 +1574,35 @@ fn collect_expr_call_deps(
                 for pat in &arm.patterns {
                     collect_pattern_bindings(pat, &mut arm_locals);
                 }
-                if !collect_expr_call_deps(&arm.body, known_globals, overloaded, &arm_locals, deps) {
+                if !collect_expr_call_deps(&arm.body, dctx, &arm_locals, deps) {
                     return false;
                 }
             }
             true
         }
         ExprKind::Block(b) | ExprKind::Unsafe(b) | ExprKind::Wrapping(b) | ExprKind::Comptime(b) => {
-            collect_block_call_deps(b, known_globals, overloaded, locals, deps)
+            collect_block_call_deps(b, dctx, locals, deps)
         }
         ExprKind::Quantifier {
             var, lo, hi, body, ..
         } => {
             let mut q_locals = locals.clone();
             q_locals.insert(var.clone());
-            collect_expr_call_deps(lo, known_globals, overloaded, locals, deps)
-                && collect_expr_call_deps(hi, known_globals, overloaded, locals, deps)
-                && collect_expr_call_deps(body, known_globals, overloaded, &q_locals, deps)
+            collect_expr_call_deps(lo, dctx, locals, deps)
+                && collect_expr_call_deps(hi, dctx, locals, deps)
+                && collect_expr_call_deps(body, dctx, &q_locals, deps)
         }
-        ExprKind::List(es) | ExprKind::Tuple(es) => es
-            .iter()
-            .all(|e| collect_expr_call_deps(e, known_globals, overloaded, locals, deps)),
+        ExprKind::List(es) | ExprKind::Tuple(es) => {
+            es.iter().all(|e| collect_expr_call_deps(e, dctx, locals, deps))
+        }
         ExprKind::RecordLit { fields, .. } => fields
             .iter()
-            .all(|(_, v)| collect_expr_call_deps(v, known_globals, overloaded, locals, deps)),
+            .all(|(_, v)| collect_expr_call_deps(v, dctx, locals, deps)),
         ExprKind::RecordUpdate { base, fields, .. } => {
-            collect_expr_call_deps(base, known_globals, overloaded, locals, deps)
+            collect_expr_call_deps(base, dctx, locals, deps)
                 && fields
                     .iter()
-                    .all(|(_, v)| collect_expr_call_deps(v, known_globals, overloaded, locals, deps))
+                    .all(|(_, v)| collect_expr_call_deps(v, dctx, locals, deps))
         }
         _ => false,
     }
@@ -1591,30 +1636,45 @@ fn collect_pattern_bindings(pat: &Pattern, out: &mut BTreeSet<String>) {
 
 fn collect_block_call_deps(
     blk: &Block,
-    known_globals: &BTreeSet<String>,
-    overloaded: &BTreeSet<String>,
+    dctx: &CallDepCtx<'_>,
     locals: &BTreeSet<String>,
     deps: &mut BTreeSet<String>,
 ) -> bool {
     let mut cur_locals = locals.clone();
+    let mut cur_types = dctx.local_types.clone();
     for st in &blk.stmts {
+        let step_ctx = CallDepCtx {
+            local_types: &cur_types,
+            ..*dctx
+        };
         match st {
-            Stmt::Let { name, value, .. } => {
-                if !collect_expr_call_deps(value, known_globals, overloaded, &cur_locals, deps) {
+            Stmt::Let { name, ty, value, .. } => {
+                if !collect_expr_call_deps(value, &step_ctx, &cur_locals, deps) {
                     return false;
                 }
                 cur_locals.insert(name.clone());
+                let resolved = ty.as_ref().and_then(short_named_type).or_else(|| {
+                    resolve_expr_type_name(
+                        value,
+                        &cur_types,
+                        dctx.record_field_types,
+                        dctx.repr_tag_fns,
+                    )
+                });
+                if let Some(t) = resolved {
+                    cur_types.insert(name.clone(), t);
+                }
             }
             Stmt::Return { value: Some(v), .. } => {
-                if !collect_expr_call_deps(v, known_globals, overloaded, &cur_locals, deps) {
+                if !collect_expr_call_deps(v, &step_ctx, &cur_locals, deps) {
                     return false;
                 }
             }
             Stmt::Expr { expr, .. } => {
                 if let Some((bname, _, off, val)) = parse_oop_bytes_write_stmt(expr) {
                     if !cur_locals.contains(bname)
-                        || !collect_expr_call_deps(off, known_globals, overloaded, &cur_locals, deps)
-                        || !collect_expr_call_deps(val, known_globals, overloaded, &cur_locals, deps)
+                        || !collect_expr_call_deps(off, &step_ctx, &cur_locals, deps)
+                        || !collect_expr_call_deps(val, &step_ctx, &cur_locals, deps)
                     {
                         return false;
                     }
@@ -1626,9 +1686,13 @@ fn collect_block_call_deps(
             _ => return false,
         }
     }
+    let tail_ctx = CallDepCtx {
+        local_types: &cur_types,
+        ..*dctx
+    };
     blk.tail
         .as_deref()
-        .is_none_or(|t| collect_expr_call_deps(t, known_globals, overloaded, &cur_locals, deps))
+        .is_none_or(|t| collect_expr_call_deps(t, &tail_ctx, &cur_locals, deps))
 }
 
 pub(super) fn collect_type_named_refs(ty: &TypeExpr, out: &mut BTreeSet<String>) {
@@ -1845,116 +1909,7 @@ fn expr_uses_old_recursive(expr: &Expr) -> bool {
     }
 }
 
-fn expr_uses_bitwise(expr: &Expr) -> bool {
-    match &expr.kind {
-        ExprKind::Binary { op, left, right } => {
-            matches!(
-                op,
-                BinOp::BitAnd | BinOp::BitOr | BinOp::BitXor | BinOp::Shl | BinOp::Shr
-            ) || expr_uses_bitwise(left)
-                || expr_uses_bitwise(right)
-        }
-        ExprKind::Unary { expr: inner, .. }
-        | ExprKind::Cast { expr: inner, .. }
-        | ExprKind::TryCast { expr: inner, .. }
-        | ExprKind::Field { target: inner, .. }
-        | ExprKind::Old(inner)
-        | ExprKind::GenericInst { expr: inner, .. } => expr_uses_bitwise(inner),
-        ExprKind::If {
-            cond,
-            then_block,
-            else_branch,
-        } => {
-            expr_uses_bitwise(cond)
-                || block_uses_bitwise(then_block)
-                || else_branch.as_deref().is_some_and(expr_uses_bitwise)
-        }
-        ExprKind::Block(b) | ExprKind::Unsafe(b) | ExprKind::Wrapping(b) | ExprKind::Comptime(b) => block_uses_bitwise(b),
-        ExprKind::Call { callee, args } => {
-            expr_uses_bitwise(callee) || args.iter().any(|a| expr_uses_bitwise(&a.value))
-        }
-        ExprKind::Match { scrutinee, arms } => {
-            expr_uses_bitwise(scrutinee) || arms.iter().any(|a| expr_uses_bitwise(&a.body))
-        }
-        _ => false,
-    }
-}
 
-fn block_uses_bitwise(b: &Block) -> bool {
-    b.stmts.iter().any(|st| match st {
-        Stmt::Let { value, .. }
-        | Stmt::Expr { expr: value, .. }
-        | Stmt::Assert { cond: value, .. } => expr_uses_bitwise(value),
-        Stmt::Return { value: Some(v), .. } => expr_uses_bitwise(v),
-        _ => false,
-    }) || b.tail.as_deref().is_some_and(expr_uses_bitwise)
-}
-
-fn expr_uses_bytes_codec(expr: &Expr) -> bool {
-    match &expr.kind {
-        ExprKind::Call { callee, args } => {
-            let hit = match &callee.kind {
-                ExprKind::Ident(s) => matches!(
-                    s.as_str(),
-                    "bytes_read_u16_le"
-                        | "bytes_read_u32_le"
-                        | "bytes_read_u64_le"
-                        | "bytes_write_u16_le"
-                        | "bytes_write_u32_le"
-                        | "bytes_write_u64_le"
-                        | "bytes_len"
-                ),
-                ExprKind::Field { field, .. } => matches!(
-                    field.as_str(),
-                    "read_u16_le"
-                        | "read_u32_le"
-                        | "read_u64_le"
-                        | "write_u16_le"
-                        | "write_u32_le"
-                        | "write_u64_le"
-                ),
-                _ => false,
-            };
-            hit || expr_uses_bytes_codec(callee)
-                || args.iter().any(|a| expr_uses_bytes_codec(&a.value))
-        }
-        ExprKind::Binary { left, right, .. } => {
-            expr_uses_bytes_codec(left) || expr_uses_bytes_codec(right)
-        }
-        ExprKind::Unary { expr: inner, .. }
-        | ExprKind::Cast { expr: inner, .. }
-        | ExprKind::TryCast { expr: inner, .. }
-        | ExprKind::Field { target: inner, .. }
-        | ExprKind::Old(inner)
-        | ExprKind::GenericInst { expr: inner, .. } => expr_uses_bytes_codec(inner),
-        ExprKind::If {
-            cond,
-            then_block,
-            else_branch,
-        } => {
-            expr_uses_bytes_codec(cond)
-                || block_uses_bytes_codec(then_block)
-                || else_branch.as_deref().is_some_and(expr_uses_bytes_codec)
-        }
-        ExprKind::Block(b) | ExprKind::Unsafe(b) | ExprKind::Wrapping(b) | ExprKind::Comptime(b) => {
-            block_uses_bytes_codec(b)
-        }
-        ExprKind::Match { scrutinee, arms } => {
-            expr_uses_bytes_codec(scrutinee) || arms.iter().any(|a| expr_uses_bytes_codec(&a.body))
-        }
-        _ => false,
-    }
-}
-
-fn block_uses_bytes_codec(b: &Block) -> bool {
-    b.stmts.iter().any(|st| match st {
-        Stmt::Let { value, .. }
-        | Stmt::Expr { expr: value, .. }
-        | Stmt::Assert { cond: value, .. } => expr_uses_bytes_codec(value),
-        Stmt::Return { value: Some(v), .. } => expr_uses_bytes_codec(v),
-        _ => false,
-    }) || b.tail.as_deref().is_some_and(expr_uses_bytes_codec)
-}
 
 pub(super) fn subst_ident_in_expr(expr: &Expr, from: &str, to: &str) -> Expr {
     let mut out = expr.clone();
