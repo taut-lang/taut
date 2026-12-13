@@ -514,6 +514,8 @@ impl NodeIdAssigner {
             | ExprKind::Float(_)
             | ExprKind::Bool(_)
             | ExprKind::Str(_)
+            | ExprKind::CStr(_)
+            | ExprKind::ByteStr(_)
             | ExprKind::Ident(_)
             | ExprKind::UnitValue { .. } => {}
             ExprKind::Binary { left, right, .. } => {
@@ -968,6 +970,8 @@ impl NodeIdCollector {
             | ExprKind::Float(_)
             | ExprKind::Bool(_)
             | ExprKind::Str(_)
+            | ExprKind::CStr(_)
+            | ExprKind::ByteStr(_)
             | ExprKind::Ident(_)
             | ExprKind::UnitValue { .. } => {}
             ExprKind::Binary { left, right, .. } => {

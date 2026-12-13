@@ -67,6 +67,13 @@ pub(super) fn expr_mentions_type_params(expr: &Expr, tps: &BTreeSet<String>) -> 
     match &expr.kind {
         ExprKind::Ident(s) => tps.contains(s),
         ExprKind::GenericInst { expr: inner, type_args } => {
+            if matches!(
+                &inner.kind,
+                ExprKind::Ident(n) if n == "offset_of" || n == "offset_of_c"
+            ) && type_args.len() == 2
+            {
+                return type_mentions_type_params(&type_args[0], tps);
+            }
             expr_mentions_type_params(inner, tps)
                 || type_args.iter().any(|t| type_mentions_type_params(t, tps))
         }
@@ -797,7 +804,7 @@ pub(super) fn extract_simple_int_bounds(pred: &Expr) -> Option<(i128, i128)> {
     }
 }
 
-pub(super) fn format_expr_src(expr: &Expr) -> String {
+pub(crate) fn format_expr_src(expr: &Expr) -> String {
     match &expr.kind {
         ExprKind::Int(n) => n.to_string(),
         ExprKind::UnitValue { value, unit } => format!("{} {}", value, unit),

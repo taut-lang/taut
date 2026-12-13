@@ -839,6 +839,43 @@ pub(in crate::smt) fn encode_expr_with_mode(
             Ok(format!("({} (({} {})) {})", qkw, v_s, qsort.as_str(), final_body))
         }
         ExprKind::Call { callee, args } => {
+            if let ExprKind::Field { target, field } = &callee.kind {
+                if field == "raw" && args.is_empty() {
+                    return encode_expr_with_float_env_and_aliases(
+                        target,
+                        subst,
+                        float_vars,
+                        float_fns,
+                        fn_param_sorts,
+                        type_aliases,
+                        default_fp,
+                    );
+                }
+                if (field == "from" || field == "new") && args.len() == 1 {
+                    let distinct_name = match &target.kind {
+                        ExprKind::Ident(n) => Some(n.as_str()),
+                        ExprKind::GenericInst { expr: inner, .. } => match &inner.kind {
+                            ExprKind::Ident(n) => Some(n.as_str()),
+                            _ => None,
+                        },
+                        _ => None,
+                    };
+                    if distinct_name
+                        .and_then(|n| type_aliases.get(n))
+                        .is_some_and(|ta| ta.is_distinct)
+                    {
+                        return encode_expr_with_float_env_and_aliases(
+                            &args[0].value,
+                            subst,
+                            float_vars,
+                            float_fns,
+                            fn_param_sorts,
+                            type_aliases,
+                            default_fp,
+                        );
+                    }
+                }
+            }
             if let ExprKind::Field { target, field } = &callee.kind
                 && field == "is_empty"
                 && args.is_empty()

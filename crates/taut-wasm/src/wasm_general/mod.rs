@@ -402,6 +402,34 @@ fn intern_string(
     }
 }
 
+pub(super) fn cstr_intern_key(bytes: &[u8]) -> String {
+    let mut k = String::with_capacity(9 + bytes.len() * 2);
+    k.push_str("\0__cstr__");
+    for &b in bytes {
+        use std::fmt::Write;
+        let _ = write!(&mut k, "{:02x}", b);
+    }
+    k
+}
+
+fn intern_cstr_bytes(
+    bytes: &[u8],
+    data_base: u32,
+    offsets: &mut BTreeMap<String, u32>,
+    buf: &mut Vec<u8>,
+) {
+    let key = cstr_intern_key(bytes);
+    if offsets.contains_key(&key) {
+        return;
+    }
+    let off = data_base + buf.len() as u32;
+    offsets.insert(key, off);
+    buf.extend_from_slice(bytes);
+    while buf.len() % 8 != 0 {
+        buf.push(0);
+    }
+}
+
 fn collect_strings_pat(
     pat: &Pattern,
     data_base: u32,
@@ -433,6 +461,7 @@ fn collect_strings_expr(
 ) {
     match &e.kind {
         ExprKind::Str(s) => intern_string(s, data_base, offsets, buf),
+        ExprKind::CStr(bytes) => intern_cstr_bytes(bytes, data_base, offsets, buf),
         ExprKind::Unary { expr, .. }
         | ExprKind::Cast { expr, .. }
         | ExprKind::TryCast { expr, .. }

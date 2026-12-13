@@ -1788,14 +1788,15 @@ impl CheckerCtx {
                     }
                 }
             } else if let Some(alias) = self.type_aliases.get(name).cloned() {
-                self.assume_type_facts(var_name, &alias.base, env, smt_int_vars, smt_premises);
                 let ty_args: &[TypeExpr] = match ty {
                     TypeExpr::Named { args, .. } => args.as_slice(),
                     _ => &[],
                 };
+                let inst_base = instantiate_alias_base(&alias, ty_args);
+                self.assume_type_facts(var_name, &inst_base, env, smt_int_vars, smt_premises);
                 if let Some(pred) = instantiate_alias_predicate(&alias, ty_args) {
                     env.assume_expr(&pred, Some(var_name));
-                    if self.is_float_ty(&alias.base) {
+                    if self.is_float_ty(&inst_base) {
                         env.assume_float_expr(&pred, Some(var_name));
                     }
                     let mut subst = BTreeMap::new();

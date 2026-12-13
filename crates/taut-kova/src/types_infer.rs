@@ -99,6 +99,10 @@ pub(crate) fn infer_func_types(
                         merge_ty_name(&mut val_ty_names, *dst, "Text");
                         const_texts.insert(*dst, val.clone());
                     }
+                    MirInst::ConstCStr { dst, .. } => {
+                        val_tys.insert(*dst, KirScalar::Ptr);
+                        merge_ty_name(&mut val_ty_names, *dst, "Ptr[UInt8]");
+                    }
                     MirInst::AllocRecord { dst, record, fields, .. } => {
                         let rclean = record.trim();
                         val_tys.insert(*dst, layouts.scalar_for_type_name(rclean));

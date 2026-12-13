@@ -586,6 +586,11 @@ impl<'a> MirLlvmLowerer<'a> {
                                 changed = true;
                             }
                         }
+                        MirInst::ConstCStr { dst, .. } => {
+                            if self.inferred_val_ty.insert(*dst, MirType::Int) != Some(MirType::Int) {
+                                changed = true;
+                            }
+                        }
                         MirInst::AllocRecord { dst, record, .. } => {
                             if !is_pure_scalar_record(record, self.records, self.alias_bases) {
                                 return false;
@@ -974,6 +979,7 @@ impl<'a> MirLlvmLowerer<'a> {
                     | MirInst::ConstFloat { .. }
                     | MirInst::ConstBool { .. }
                     | MirInst::ConstText { .. }
+                    | MirInst::ConstCStr { .. }
                     | MirInst::ConstUnit { .. }
                     | MirInst::RcMove { .. }
                     | MirInst::Trap { .. } => {}
@@ -1685,6 +1691,10 @@ pub(super) fn try_emit_sync_fn_from_mir(
                 }
                 MirInst::ConstText { dst, val } => {
                     let gname = cg.intern_string_global(val);
+                    lowerer.const_text_globals.insert(*dst, gname);
+                }
+                MirInst::ConstCStr { dst, bytes } => {
+                    let gname = cg.intern_cstr_global(bytes);
                     lowerer.const_text_globals.insert(*dst, gname);
                 }
                 _ => {}

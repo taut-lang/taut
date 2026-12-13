@@ -64,6 +64,22 @@ impl LowerCtx {
                     span: sp,
                  id: Default::default() })
             }
+            TypeExpr::Named { name, .. }
+                if name == "Bool"
+                    || name == "Text"
+                    || matches!(name.as_str(), "Ptr" | "MutPtr" | "CStr")
+                    || ScalarKind::from_name(name).is_some() =>
+            {
+                Some(Expr {
+                    kind: ExprKind::Binary {
+                        op: BinOp::Eq,
+                        left: Box::new(lhs),
+                        right: Box::new(rhs),
+                    },
+                    span: sp,
+                    id: Default::default(),
+                })
+            }
             TypeExpr::Named { name, .. } if name == "Bytes" => {
                 let id = self.fresh_id();
                 let la = format!("__beqa_{}", id);
@@ -456,6 +472,12 @@ impl LowerCtx {
             TypeExpr::Named { name, .. } if matches!(name.as_str(), "Int" | "Int64" | "ISize") => {
                 Some(mask_expr(fnv_mix(Expr { kind: ExprKind::Int(2166136261), span: sp , id: Default::default() }, val)))
             }
+            TypeExpr::Named { name, .. } if matches!(name.as_str(), "Ptr" | "MutPtr" | "CStr") => {
+                Some(mask_expr(fnv_mix(
+                    Expr { kind: ExprKind::Int(2166136261), span: sp, id: Default::default() },
+                    Expr { kind: ExprKind::Cast { expr: Box::new(val), ty: named_ty("Int") }, span: sp, id: Default::default() },
+                )))
+            }
             TypeExpr::Named { name, .. }
                 if matches!(
                     name.as_str(),
@@ -757,6 +779,19 @@ impl LowerCtx {
             TypeExpr::Named { name, .. } if name == "Text" => Some(val),
             TypeExpr::Named { name, .. } if matches!(name.as_str(), "Int" | "Int64" | "ISize") => {
                 Some(mk_call("int_to_text", vec![val]))
+            }
+            TypeExpr::Named { name, .. } if matches!(name.as_str(), "Ptr" | "MutPtr" | "CStr") => {
+                Some(mk_call(
+                    "int_to_text",
+                    vec![Expr {
+                        kind: ExprKind::Cast {
+                            expr: Box::new(val),
+                            ty: named_ty("Int"),
+                        },
+                        span: sp,
+                        id: Default::default(),
+                    }],
+                ))
             }
             TypeExpr::Named { name, .. }
                 if matches!(

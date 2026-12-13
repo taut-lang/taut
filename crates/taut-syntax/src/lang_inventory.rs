@@ -57,6 +57,8 @@ pub const fn token_kind_keyword(tok: &TokenKind) -> Option<&'static str> {
         | TokenKind::Float(_)
         | TokenKind::Str(_)
         | TokenKind::FStr(_)
+        | TokenKind::CStr(_)
+        | TokenKind::ByteStr(_)
         | TokenKind::Label(_)
         | TokenKind::LParen
         | TokenKind::RParen

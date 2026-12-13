@@ -164,6 +164,19 @@ impl CheckerCtx {
             }
         }
 
+        // Register built-in `Span[T]` record when `std.mem` is not explicitly imported so
+        // zero-alloc `b"..."` byte-span literals (`D-55`) work in freestanding / `--no-runtime` code.
+        if !records.contains_key("Span") {
+            if let Ok(prelude) = taut_syntax::parse(
+                "pub record Span[T] {\n    ptr Ptr[T]\n    len Int\n    where len >= 0\n}\n",
+            ) {
+                for item in prelude.items {
+                    if let Item::Record(r) = item {
+                        records.insert(r.name.clone(), r);
+                    }
+                }
+            }
+        }
         // Register standard prelude `StateMachine` interface if not explicitly defined/imported,
         // so standalone executable `@verify.model_check` files and doctests work without boilerplate.
         if !interfaces.contains_key("StateMachine") {

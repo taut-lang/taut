@@ -330,6 +330,7 @@ pub(crate) fn inst_dst(inst: &MirInst) -> Option<MirVal> {
         | MirInst::ConstFloat { dst, .. }
         | MirInst::ConstBool { dst, .. }
         | MirInst::ConstText { dst, .. }
+        | MirInst::ConstCStr { dst, .. }
         | MirInst::ConstUnit { dst }
         | MirInst::LoadLocal { dst, .. }
         | MirInst::AllocTuple { dst, .. }

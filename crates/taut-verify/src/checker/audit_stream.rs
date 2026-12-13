@@ -980,6 +980,8 @@ pub(super) fn collect_needed_node_spans(
                 | ExprKind::Float(_)
                 | ExprKind::Bool(_)
                 | ExprKind::Str(_)
+                | ExprKind::CStr(_)
+                | ExprKind::ByteStr(_)
                 | ExprKind::Ident(_)
                 | ExprKind::UnitValue { .. } => {}
                 ExprKind::Binary { left, right, .. } => {

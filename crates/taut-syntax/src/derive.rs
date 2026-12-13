@@ -10,7 +10,7 @@
 //! `@derive(Eq, Hash)` without importing `std/core/ops.taut`.
 
 use crate::ast::*;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 const CORE_EQ_HASH_FALLBACK_TN: &str = r#"
 comptime fn __core_is_prim_eq(bt Text) Bool {
@@ -291,4 +291,151 @@ pub fn expand_derives(program: &mut Program) {
         // Strip internal fallback helpers from comptime_items so LSP symbol lists stay clean.
         program.comptime_items.truncate(orig_comptime_len);
     }
+}
+
+/// Synthesizes zero-cost `ToJson` & `FromJson` impls for `@distinct @derive(Json)` types (`D-54`)
+/// whenever `std.encoding.json` (`ToJson` / `FromJson`) is present in `program.items`.
+pub(crate) fn expand_distinct_json_derives(
+    program: &mut Program,
+    prov_out: &mut BTreeMap<crate::NodeId, crate::NodeProvenance>,
+    next_prov_id: &mut u32,
+) {
+    let mut has_to_json_iface = false;
+    let mut has_from_json_iface = false;
+    let mut existing_impls: BTreeSet<(String, String)> = BTreeSet::new();
+    let mut aliases: BTreeMap<String, TypeAliasDecl> = BTreeMap::new();
+    for item in &program.items {
+        match item {
+            Item::Interface(i) => {
+                let short = i.name.rsplit('.').next().unwrap_or(i.name.as_str());
+                if short == "ToJson" {
+                    has_to_json_iface = true;
+                } else if short == "FromJson" {
+                    has_from_json_iface = true;
+                }
+            }
+            Item::Impl(imp) => {
+                if let Some(iface) = &imp.interface {
+                    let iname = iface.display_name();
+                    let short = iname.rsplit('.').next().unwrap_or(iname.as_str()).to_string();
+                    existing_impls.insert((imp.target_ty.display_name(), short));
+                }
+            }
+            Item::TypeAlias(ta) => {
+                aliases.insert(ta.name.clone(), ta.clone());
+            }
+            _ => {}
+        }
+    }
+    if !has_to_json_iface && !has_from_json_iface {
+        return;
+    }
+    let mut generated: Vec<Item> = Vec::new();
+    for item in &program.items {
+        let Item::TypeAlias(ta) = item else { continue };
+        if !ta.is_distinct || !ta.type_params.is_empty() || !ta.has_distinct_derive("Json") {
+            continue;
+        }
+        let mut base = ta.base.clone();
+        for _ in 0..8 {
+            if let TypeExpr::Named { name, args, .. } = &base
+                && args.is_empty()
+                && let Some(next) = aliases.get(name)
+                && !next.is_distinct
+            {
+                base = next.base.clone();
+                continue;
+            }
+            break;
+        }
+        let base_name = base.display_name();
+        let tname = &ta.name;
+        let is_int = matches!(
+            base_name.as_str(),
+            "Int" | "Int64" | "Int32" | "Int16" | "Int8" | "UInt64" | "UInt32" | "UInt16" | "UInt8" | "ISize" | "USize" | "Byte"
+        );
+        let is_float = matches!(base_name.as_str(), "Float" | "Float64" | "Float32");
+        let mut src = String::new();
+        if has_to_json_iface && !existing_impls.contains(&(tname.clone(), "ToJson".into())) {
+            let body = if is_int {
+                if base_name == "Int" {
+                    "JInt(self.raw())".to_string()
+                } else {
+                    "JInt(self.raw() as Int)".to_string()
+                }
+            } else if is_float {
+                if base_name == "Float" || base_name == "Float64" {
+                    "JFloat(self.raw())".to_string()
+                } else {
+                    "JFloat(self.raw() as Float)".to_string()
+                }
+            } else if base_name == "Bool" {
+                "JBool(self.raw())".to_string()
+            } else if base_name == "Text" {
+                "JStr(self.raw())".to_string()
+            } else {
+                "self.raw().to_json()".to_string()
+            };
+            src.push_str(&format!(
+                "impl ToJson for {tname} {{\n    pub pure fn to_json(self) JsonValue {{\n        {body}\n    }}\n}}\n"
+            ));
+        }
+        if has_from_json_iface && !existing_impls.contains(&(tname.clone(), "FromJson".into())) {
+            let wrap_val = |v_expr: &str| -> String {
+                if let Some(pred) = &ta.predicate {
+                    let psrc = crate::comptime::hygiene::format_expr_src(pred).replace("self", "__v");
+                    format!(
+                        "{{\n                let __v {base_name} = {v_expr}\n                if {psrc} {{ Ok({tname}.from(__v)) }} else {{ Err(JsonError {{ pos = 0, message = \"refinement check failed for `{tname}`\" }}) }}\n            }}"
+                    )
+                } else {
+                    format!("Ok({tname}.from({v_expr}))")
+                }
+            };
+            let body = if is_int {
+                let cast = if base_name == "Int" { "__n".to_string() } else { format!("__n as {base_name}") };
+                format!(
+                    "match v.as_int() {{\n            Some(__n) => {}\n            None => Err(JsonError {{ pos = 0, message = \"expected integer for `{tname}`\" }})\n        }}",
+                    wrap_val(&cast)
+                )
+            } else if is_float {
+                let cast = if base_name == "Float" || base_name == "Float64" { "__f".to_string() } else { format!("__f as {base_name}") };
+                format!(
+                    "match v.as_float() {{\n            Some(__f) => {}\n            None => Err(JsonError {{ pos = 0, message = \"expected number for `{tname}`\" }})\n        }}",
+                    wrap_val(&cast)
+                )
+            } else if base_name == "Bool" {
+                format!(
+                    "match v.as_bool() {{\n            Some(__b) => {}\n            None => Err(JsonError {{ pos = 0, message = \"expected boolean for `{tname}`\" }})\n        }}",
+                    wrap_val("__b")
+                )
+            } else if base_name == "Text" {
+                format!(
+                    "match v.as_str() {{\n            Some(__s) => {}\n            None => Err(JsonError {{ pos = 0, message = \"expected string for `{tname}`\" }})\n        }}",
+                    wrap_val("__s")
+                )
+            } else {
+                format!(
+                    "match {base_name}.from_json(v) {{\n            Ok(__inner) => {}\n            Err(__e) => Err(__e)\n        }}",
+                    wrap_val("__inner")
+                )
+            };
+            src.push_str(&format!(
+                "impl FromJson for {tname} {{\n    pub pure fn from_json(v JsonValue) Result[{tname}, JsonError] {{\n        {body}\n    }}\n}}\n"
+            ));
+        }
+        if !src.is_empty()
+            && let Ok(parsed) = crate::parse_with_file_id(&src, 0)
+        {
+            let mut items = parsed.items;
+            crate::mark_expanded_items_provenance(
+                &mut items,
+                ta.span,
+                None,
+                prov_out,
+                next_prov_id,
+            );
+            generated.extend(items);
+        }
+    }
+    program.items.extend(generated);
 }

@@ -810,6 +810,8 @@ impl CoverageInstrumenter {
             | ExprKind::Float(_)
             | ExprKind::Bool(_)
             | ExprKind::Str(_)
+            | ExprKind::CStr(_)
+            | ExprKind::ByteStr(_)
             | ExprKind::Ident(_)
             | ExprKind::UnitValue { .. }
             | ExprKind::Old(_)

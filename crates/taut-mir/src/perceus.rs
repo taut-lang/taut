@@ -155,6 +155,7 @@ fn visit_inst_uses_perceus(inst: &MirInst, mut f: impl FnMut(MirVal)) {
         | MirInst::ConstFloat { .. }
         | MirInst::ConstBool { .. }
         | MirInst::ConstText { .. }
+        | MirInst::ConstCStr { .. }
         | MirInst::ConstUnit { .. }
         | MirInst::LoadLocal { .. }
         | MirInst::AddrOfLocal { .. }

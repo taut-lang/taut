@@ -20,6 +20,13 @@ impl<'a> LlvmFnGen<'a> {
                     .push_str(&format!("  {} = ptrtoint ptr @{} to i64\n", obj, gname));
                 Ok(obj)
             }
+            ExprKind::CStr(bytes) => {
+                let gname = self.intern_cstr_global(bytes);
+                let ptr = self.fresh_tmp();
+                self.code
+                    .push_str(&format!("  {} = ptrtoint ptr @{} to i64\n", ptr, gname));
+                Ok(ptr)
+            }
             ExprKind::RecordLit { name, fields, .. } => {
                 let layout = self
                     .records

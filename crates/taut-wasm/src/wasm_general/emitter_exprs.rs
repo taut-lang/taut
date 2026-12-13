@@ -50,6 +50,16 @@ impl<'a> WasmFnEmitter<'a> {
                 self.emit_i64_const(off as i64);
                 Ok(WasmTy::I64)
             }
+            ExprKind::CStr(bytes) => {
+                let key = super::cstr_intern_key(bytes);
+                let off = *self
+                    .meta
+                    .string_offsets
+                    .get(&key)
+                    .ok_or_else(|| "uninterned cstr literal".to_string())?;
+                self.emit_i64_const(off as i64);
+                Ok(WasmTy::I64)
+            }
             ExprKind::Ident(s) => {
                 if self.locals.contains_key(s) {
                     return self.emit_read_named_local(s);

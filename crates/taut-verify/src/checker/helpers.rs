@@ -100,6 +100,8 @@ pub(super) fn rename_ident_in_expr_checked(expr: &mut Expr, old_name: &str, new_
         | ExprKind::Float(_)
         | ExprKind::Bool(_)
         | ExprKind::Str(_)
+        | ExprKind::CStr(_)
+        | ExprKind::ByteStr(_)
         | ExprKind::UnitValue { .. } => true,
         ExprKind::Ident(s) => {
             if s == old_name {
@@ -1251,14 +1253,26 @@ pub(super) fn eval_const_int(
             }
         }
         ExprKind::Call { callee, args } => match &callee.kind {
-            ExprKind::GenericInst { expr: inner, type_args } if args.is_empty() => {
+            ExprKind::GenericInst { expr: inner, type_args } => {
                 if let ExprKind::Ident(fn_name) = &inner.kind {
-                    if let Some(ta) = type_args.first() {
-                        if fn_name == "size_of" {
-                            return Some(layout.size_and_align(ta).0 as i64);
+                    if args.is_empty() {
+                        if let Some(ta) = type_args.first() {
+                            if fn_name == "size_of" {
+                                return Some(layout.size_and_align(ta).0 as i64);
+                            }
+                            if fn_name == "align_of" {
+                                return Some(layout.size_and_align(ta).1 as i64);
+                            }
+                            if fn_name == "offset_of" && type_args.len() == 2 {
+                                let tname = ta.display_name();
+                                let fname = type_args[1].display_name();
+                                return layout.offset_of(&tname, &fname).map(|o| o as i64);
+                            }
                         }
-                        if fn_name == "align_of" {
-                            return Some(layout.size_and_align(ta).1 as i64);
+                    } else if fn_name == "offset_of" && type_args.len() == 1 && args.len() == 1 {
+                        if let ExprKind::Str(fname) = &args[0].value.kind {
+                            let tname = type_args[0].display_name();
+                            return layout.offset_of(&tname, fname).map(|o| o as i64);
                         }
                     }
                 }
@@ -1271,6 +1285,15 @@ pub(super) fn eval_const_int(
                     return layout.offset_of(tname, fname).map(|o| o as i64);
                 }
                 None
+            }
+            ExprKind::Field { target, field }
+                if (field == "from" || field == "new") && args.len() == 1 =>
+            {
+                let _ = target;
+                eval_const_int(&args[0].value, consts, layout)
+            }
+            ExprKind::Field { target, field } if field == "raw" && args.is_empty() => {
+                eval_const_int(target, consts, layout)
             }
             _ => None,
         },
@@ -1489,6 +1512,61 @@ pub(super) fn check_float_interval_l0(pred: &Expr, lo: f64, hi: f64) -> Option<b
             Some(true)
         }
         _ => None,
+    }
+}
+
+/// Seeds static L0 & SMT length facts for `let name = b"..."` (`D-55` zero-alloc `Span[UInt8]`).
+pub(super) fn bind_bytestr_let_facts(
+    name: &str,
+    value: &Expr,
+    env: &mut L0Env,
+    smt_int_vars: &mut BTreeSet<String>,
+    smt_premises: &mut Vec<(Expr, BTreeMap<String, String>)>,
+) {
+    let ExprKind::ByteStr(bytes) = &value.kind else {
+        return;
+    };
+    let blen = bytes.len() as i64;
+    let (bmin, bmax) = if bytes.is_empty() {
+        (0i128, 255i128)
+    } else {
+        let lo = bytes.iter().copied().min().unwrap_or(0) as i128;
+        let hi = bytes.iter().copied().max().unwrap_or(255) as i128;
+        (lo, hi)
+    };
+    env.elem_ints.insert(
+        name.to_string(),
+        AbsInt::top().refine_interval(Interval {
+            min: bmin,
+            max: bmax,
+        }),
+    );
+    if bytes.len() <= 64 {
+        env.bytestr_lits.insert(name.to_string(), bytes.clone());
+    }
+    for key in [format!("{}.len", name), format!("__len__{}", name)] {
+        env.set_int(key.clone(), AbsInt::exact(blen as i128));
+        smt_int_vars.insert(key.clone());
+        smt_premises.push((
+            Expr {
+                kind: ExprKind::Binary {
+                    op: BinOp::Eq,
+                    left: Box::new(Expr {
+                        kind: ExprKind::Ident(key),
+                        span: value.span,
+                        id: Default::default(),
+                    }),
+                    right: Box::new(Expr {
+                        kind: ExprKind::Int(blen),
+                        span: value.span,
+                        id: Default::default(),
+                    }),
+                },
+                span: value.span,
+                id: Default::default(),
+            },
+            BTreeMap::new(),
+        ));
     }
 }
 

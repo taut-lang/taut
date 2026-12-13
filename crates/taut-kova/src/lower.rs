@@ -345,6 +345,7 @@ pub fn emit_kir_from_mir(
     let mut microkernels = MicrokernelSet::default();
     let mut data_blobs: Vec<(String, Vec<u8>)> = Vec::new();
     let mut str_blob_cache: BTreeMap<String, String> = BTreeMap::new();
+    let mut cstr_blob_cache: BTreeMap<Vec<u8>, String> = BTreeMap::new();
     let mut enum_tag_blob_cache: BTreeMap<i64, String> = BTreeMap::new();
     let mut body_out = String::with_capacity(mir.functions.len().saturating_mul(2048));
     let mut emitted_fns = Vec::new();
@@ -1603,6 +1604,23 @@ pub fn emit_kir_from_mir(
                                 sym
                             );
                         }
+                    }
+                    MirInst::ConstCStr { dst, bytes } => {
+                        let sym = if let Some(existing) = cstr_blob_cache.get(bytes) {
+                            existing.clone()
+                        } else {
+                            let name = format!("cstr_{}", data_blobs.len());
+                            data_blobs.push((name.clone(), bytes.clone()));
+                            cstr_blob_cache.insert(bytes.clone(), name.clone());
+                            name
+                        };
+                        let _ = writeln!(
+                            body_out,
+                            "    {} = sym_addr.ptr<as0> @{}",
+                            reg_name(*dst),
+                            sym
+                        );
+                        emitted_tys.insert(*dst, KirScalar::Ptr);
                     }
                     MirInst::ConstUnit { dst } => {
                         if !f.is_naked || mvs_cow.used_vals.contains(dst) {

@@ -153,7 +153,7 @@ impl<'a> MirLlvmLowerer<'a> {
                 | MirInst::ConstBool { .. }
                 | MirInst::ConstUnit { .. }
                 | MirInst::RcMove { .. } => {}
-                MirInst::ConstText { dst, .. } => {
+                MirInst::ConstText { dst, .. } | MirInst::ConstCStr { dst, .. } => {
                     let gname = self
                         .const_text_globals
                         .get(dst)

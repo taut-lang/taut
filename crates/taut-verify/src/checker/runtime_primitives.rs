@@ -59,13 +59,16 @@ fn is_scalar_or_raw_ptr_type(ty: &TypeExpr) -> bool {
 
 fn is_constant_static_init(expr: &Expr) -> bool {
     match &expr.kind {
-        ExprKind::Int(_) | ExprKind::Float(_) | ExprKind::Bool(_) => true,
+        ExprKind::Int(_) | ExprKind::Float(_) | ExprKind::Bool(_) | ExprKind::CStr(_) => true,
         ExprKind::Unary { op: taut_syntax::UnOp::Neg, expr: inner } => {
             matches!(inner.kind, ExprKind::Int(_) | ExprKind::Float(_))
         }
         ExprKind::Cast { expr: inner, .. } => is_constant_static_init(inner),
         ExprKind::Call { callee, args } => {
-            matches!(&callee.kind, ExprKind::Ident(n) if n == "null_ptr") && args.is_empty()
+            (matches!(&callee.kind, ExprKind::Ident(n) if n == "null_ptr") && args.is_empty())
+                || (args.len() == 1
+                    && matches!(&callee.kind, ExprKind::Field { field, .. } if field == "from" || field == "new")
+                    && is_constant_static_init(&args[0].value))
         }
         _ => false,
     }
@@ -76,7 +79,7 @@ impl CheckerCtx {
     ///   - Scalar / raw pointer type ONLY (prevents RC heap or linear resource leaks in globals).
     ///   - Compile-time constant initializer ONLY (zero static constructor order fiasco).
     pub(super) fn check_mutable_static_decl(&mut self, c: &ConstDecl) {
-        let base_ty = self.resolve_base_type(&c.ty);
+        let base_ty = self.resolve_repr_type(&c.ty);
         if !is_scalar_or_raw_ptr_type(&base_ty) {
             let attr_lbl = if matches!(c.storage, StaticStorage::ThreadLocal) {
                 "@thread_local"

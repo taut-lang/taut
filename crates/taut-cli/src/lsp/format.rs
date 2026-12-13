@@ -819,10 +819,27 @@ fn format_bitfield_hover(b: &BitfieldDecl, layout: &LayoutEngine) -> String {
 
 fn format_type_alias_hover(t: &TypeAliasDecl) -> String {
     let mut out = String::from("```taut\n");
+    if t.is_distinct {
+        out.push_str("@distinct");
+        let derives = t.distinct_derives();
+        if !derives.is_empty() {
+            out.push_str(&format!(" @derive({})", derives.join(", ")));
+        }
+        out.push('\n');
+    }
     if t.is_pub {
         out.push_str("pub ");
     }
-    out.push_str(&format!("type {} = {}", t.name, t.base.display_name()));
+    if t.type_params.is_empty() {
+        out.push_str(&format!("type {} = {}", t.name, t.base.display_name()));
+    } else {
+        out.push_str(&format!(
+            "type {}[{}] = {}",
+            t.name,
+            t.type_params.join(", "),
+            t.base.display_name()
+        ));
+    }
     if let Some(w) = &t.predicate {
         out.push_str(&format!(" where {}", expr_brief(w)));
     }
@@ -1006,7 +1023,8 @@ pub(super) fn builtin_hover(word: &str) -> Option<String> {
         "comptime" => "`comptime`: Compile-time evaluation (`comptime { ... }`, `comptime fn`, `comptime if`, `comptime for`).",
         "size_of" => "`size_of[T]() USize`: Compile-time byte size of type `T`.",
         "align_of" => "`align_of[T]() USize`: Compile-time byte alignment of type `T`.",
-        "offset_of" => "`offset_of(T, \"field\") USize`: Compile-time byte offset of field in `@ffi.repr(C)`/`@ffi.packed` record.",
+        "offset_of" => "`offset_of[T, field]() USize` / `offset_of[T](\"field\") USize`: Compile-time target-accurate byte offset of `field` in a `@ffi.repr(C)`/`@ffi.packed`/POD record (`D-56`).",
+        "distinct" => "`@distinct pub type Name = Base [where ...]`: Nominal zero-cost distinct type with 0 implicit inheritance, explicit `.from(x)`/`.raw()` boundary conversions, and opt-in `@derive(Eq, Ord, Hash, Display, Json, Add, Sub)` (`D-54`).",
         "refine_cast" => "`refine_cast[T](x)`: Subtype-dependent refinement cast — returns `T` (zero-cost) when `S <: T` is proved, `Result[T, Text]` when `S ∩ T ≠ ∅`, or compile error `E0416` when disjoint.",
         "is_subtype" => "`is_subtype[S, T]() Bool`: Compile-time predicate (in `comptime if`) testing whether refinement type `S` statically implies `T`.",
         "ghost" => "`ghost`: Statically verified proof modifier on record fields (`ghost x Int`), functions (`ghost pure fn`), and blocks (`ghost { ... }`), erased completely before codegen (zero runtime overhead).",

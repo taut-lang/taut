@@ -98,7 +98,23 @@ impl CheckerCtx {
                             };
                             self.check_type_bounds(&inst_ty, inner.span);
                             let raw_cands = self.resolve_assoc_method_candidates(tname, field);
-                            if !raw_cands.is_empty() {
+                            if let Some((ta, distinct_ty, base_ty)) =
+                                self.resolve_distinct_ctor_target(target, field, var_types)
+                            {
+                                self.check_distinct_ctor_call(
+                                    &ta,
+                                    &distinct_ty,
+                                    &base_ty,
+                                    field,
+                                    args,
+                                    env,
+                                    smt_int_vars,
+                                    smt_premises,
+                                    var_types,
+                                    expr.span,
+                                );
+                                lambdas_checked = true;
+                            } else if !raw_cands.is_empty() {
                                 let inst_cands: Vec<FnDecl> = raw_cands
                                     .iter()
                                     .map(|m| self.instantiate_container_method(m, tname, type_args))
@@ -207,6 +223,23 @@ impl CheckerCtx {
                                 "GhostSeq" | "GhostMap" | "GhostSet" | "GhostMultiset"
                             )
                         {
+                            lambdas_checked = true;
+                        // `@distinct` boundary constructor `Type.from(x)` / `Type.new(x)` (`D-54`)
+                        } else if let Some((ta, distinct_ty, base_ty)) =
+                            self.resolve_distinct_ctor_target(target, field, var_types)
+                        {
+                            self.check_distinct_ctor_call(
+                                &ta,
+                                &distinct_ty,
+                                &base_ty,
+                                field,
+                                args,
+                                env,
+                                smt_int_vars,
+                                smt_premises,
+                                var_types,
+                                expr.span,
+                            );
                             lambdas_checked = true;
                         // Bitfield `from_raw(val)` constructor
                         } else if field == "from_raw" && self.bitfields.contains_key(tname) {
@@ -327,6 +360,20 @@ impl CheckerCtx {
                                 });
                             }
                             lambdas_checked = true;
+                        } else if field == "raw" && self.distinct_type_info(&recv_ty).is_some() {
+                            if !args.is_empty() {
+                                self.diagnostics.push(Diagnostic {
+                                    code: "E0202".into(),
+                                    message: format!(
+                                        "`{}.raw()` expects 0 arguments",
+                                        recv_ty.display_name()
+                                    ),
+                                    span: expr.span,
+                                    notes: vec![],
+                                    counterexample: BTreeMap::new(),
+                                });
+                            }
+                            lambdas_checked = true;
                         } else if let Some(res) = self.resolve_method_overload(&recv_ty, field, &[], args, var_types, expr.span) {
                             match res {
                                 Ok(mdecl) => {
@@ -408,6 +455,26 @@ impl CheckerCtx {
                             } else if self.builtin_structural_method_ret(&recv_ty, field, args.len()).is_some()
                                 || (field == "into" && args.is_empty() && self.has_any_from_impl_for_src(&recv_ty))
                             {
+                                if field == "eq"
+                                    && args.len() == 1
+                                    && self.distinct_type_info(&recv_ty).is_some()
+                                {
+                                    let arg_ty = self.infer_expr_type(&args[0].value, var_types);
+                                    if !self.types_compatible(&recv_ty, &arg_ty) {
+                                        self.diagnostics.push(Diagnostic {
+                                            code: "E0205".into(),
+                                            message: format!(
+                                                "`{}.eq` expects `{}`, found `{}`",
+                                                recv_ty.display_name(),
+                                                recv_ty.display_name(),
+                                                arg_ty.display_name()
+                                            ),
+                                            span: args[0].value.span,
+                                            notes: vec![],
+                                            counterexample: BTreeMap::new(),
+                                        });
+                                    }
+                                }
                                 lambdas_checked = true;
                             } else if recv_ty.display_name() != "Any" {
                                 self.diagnostics.push(Diagnostic {
@@ -539,7 +606,42 @@ impl CheckerCtx {
             }
             ExprKind::GenericInst { expr: inner, type_args } => {
                 if let ExprKind::Ident(fname) = &inner.kind {
-                    if fname == "refine_cast" && args.len() == 1 {
+                    if fname == "offset_of" && ((type_args.len() == 2 && args.is_empty()) || (type_args.len() == 1 && args.len() == 1)) {
+                        let tname = type_args[0].display_name();
+                        let field_opt = if type_args.len() == 2 && args.is_empty() {
+                            Some(type_args[1].display_name())
+                        } else if let ExprKind::Str(s) = &args[0].value.kind {
+                            Some(s.clone())
+                        } else {
+                            None
+                        };
+                        match field_opt {
+                            Some(field_name) => {
+                                if self.layout.offset_of(&tname, &field_name).is_none() {
+                                    self.diagnostics.push(Diagnostic {
+                                        code: "E0206".into(),
+                                        message: format!(
+                                            "unknown field `{}` on type `{}` in `offset_of`",
+                                            field_name, tname
+                                        ),
+                                        span: expr.span,
+                                        notes: vec![],
+                                        counterexample: BTreeMap::new(),
+                                    });
+                                }
+                            }
+                            None => {
+                                self.diagnostics.push(Diagnostic {
+                                    code: "E0205".into(),
+                                    message: "`offset_of` expects `offset_of[TypeName, field]()` or `offset_of[TypeName](\"field\")`".into(),
+                                    span: expr.span,
+                                    notes: vec![],
+                                    counterexample: BTreeMap::new(),
+                                });
+                            }
+                        }
+                        lambdas_checked = true;
+                    } else if fname == "refine_cast" && args.len() == 1 {
                         let dst_ty = type_args.first().cloned().unwrap_or_else(|| named_ty("Any"));
                         match self.eval_refinement_cast(
                             &args[0].value,

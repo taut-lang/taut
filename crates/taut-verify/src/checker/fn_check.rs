@@ -435,7 +435,7 @@ impl CheckerCtx {
             if p.is_inout {
                 let old_k = format!("old__{}", p.name);
                 self.cur_used_idents.insert(old_k.clone());
-                if self.is_int_type_name(&p.ty.display_name()) {
+                if self.is_repr_int_ty(&p.ty) {
                     let cur_abs = env.get_int(&p.name);
                     env.set_int(old_k.clone(), cur_abs);
                     env.diffs.insert((p.name.clone(), old_k.clone()), 0);
@@ -987,7 +987,7 @@ impl CheckerCtx {
                 let is_int_ret = f
                     .ret_ty
                     .as_ref()
-                    .is_some_and(|rt| self.is_int_type_name(&self.resolve_base_type(rt).display_name()));
+                    .is_some_and(|rt| self.is_repr_int_ty(rt));
 
                 if is_int_ret {
                     let abs = eval_abs_int_branch_sensitive(&env, ret_expr);

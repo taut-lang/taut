@@ -379,6 +379,25 @@ impl SmtQuery {
         match &expr.kind {
             ExprKind::Call { callee, args } => {
                 if let ExprKind::Field { target, field } = &callee.kind {
+                    if field == "raw" && args.is_empty() {
+                        return self.find_undefined_callee(target);
+                    }
+                    if (field == "from" || field == "new") && args.len() == 1 {
+                        let dname = match &target.kind {
+                            ExprKind::Ident(n) => Some(n.as_str()),
+                            ExprKind::GenericInst { expr: inner, .. } => match &inner.kind {
+                                ExprKind::Ident(n) => Some(n.as_str()),
+                                _ => None,
+                            },
+                            _ => None,
+                        };
+                        if dname
+                            .and_then(|n| self.type_aliases.get(n))
+                            .is_some_and(|ta| ta.is_distinct)
+                        {
+                            return self.find_undefined_callee(&args[0].value);
+                        }
+                    }
                     if let ExprKind::Ident(ename) = &target.kind {
                         if self.adt_registry.lookup_qualified(ename, field).is_some() {
                             for a in args {
@@ -1364,6 +1383,25 @@ impl SmtQuery {
             }
             ExprKind::Call { callee, args } => {
                 if let ExprKind::Field { target, field } = &callee.kind {
+                    if field == "raw" && args.is_empty() {
+                        return self.expr_vars_declared(target, subst, bound);
+                    }
+                    if (field == "from" || field == "new") && args.len() == 1 {
+                        let dname = match &target.kind {
+                            ExprKind::Ident(n) => Some(n.as_str()),
+                            ExprKind::GenericInst { expr: inner, .. } => match &inner.kind {
+                                ExprKind::Ident(n) => Some(n.as_str()),
+                                _ => None,
+                            },
+                            _ => None,
+                        };
+                        if dname
+                            .and_then(|n| self.type_aliases.get(n))
+                            .is_some_and(|ta| ta.is_distinct)
+                        {
+                            return self.expr_vars_declared(&args[0].value, subst, bound);
+                        }
+                    }
                     if let ExprKind::Ident(ename) = &target.kind {
                         if self.adt_registry.lookup_qualified(ename, field).is_some() {
                             return args

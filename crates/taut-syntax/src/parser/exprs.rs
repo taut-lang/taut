@@ -1112,6 +1112,22 @@ impl<'a> Parser<'a> {
                     id: Default::default(),
                 })
             }
+            TokenKind::CStr(bytes) => {
+                self.bump();
+                Ok(Expr {
+                    kind: ExprKind::CStr(bytes),
+                    span: tok.span,
+                    id: Default::default(),
+                })
+            }
+            TokenKind::ByteStr(bytes) => {
+                self.bump();
+                Ok(Expr {
+                    kind: ExprKind::ByteStr(bytes),
+                    span: tok.span,
+                    id: Default::default(),
+                })
+            }
             TokenKind::FStr(tpl) => {
                 self.bump();
                 self.desugar_fstring(&tpl, tok.span)
@@ -1576,11 +1592,27 @@ impl<'a> Parser<'a> {
                 span: start.merge(end),
                 id: Default::default(),
             })
-        } else {
+        } else if self.peek().kind == TokenKind::LBrace {
             let blk = self.parse_block()?;
             let span = start.merge(blk.span);
             Ok(Expr {
                 kind: ExprKind::Comptime(blk),
+                span,
+                id: Default::default(),
+            })
+        } else {
+            self.enter_parse_depth()?;
+            let inner = self.parse_postfix();
+            self.leave_parse_depth();
+            let inner = inner?;
+            let ispan = inner.span;
+            let span = start.merge(ispan);
+            Ok(Expr {
+                kind: ExprKind::Comptime(Block {
+                    stmts: Vec::new(),
+                    tail: Some(Box::new(inner)),
+                    span: ispan,
+                }),
                 span,
                 id: Default::default(),
             })

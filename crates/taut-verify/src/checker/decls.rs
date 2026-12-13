@@ -260,7 +260,7 @@ impl CheckerCtx {
         if depth > 12 {
             return true;
         }
-        match self.resolve_base_type(ty) {
+        match self.resolve_repr_type(ty) {
             TypeExpr::Named { name, args, .. } => {
                 if matches!(
                     name.as_str(),
@@ -471,7 +471,7 @@ impl CheckerCtx {
         if depth > 16 {
             return false;
         }
-        let base = self.resolve_base_type(ty);
+        let base = self.resolve_repr_type(ty);
         match base {
             TypeExpr::Named { name, args, .. } => {
                 if let Some(sk) = ScalarKind::from_name(&name) {
@@ -767,6 +767,7 @@ impl CheckerCtx {
         if c.is_mutable_static() {
             self.check_mutable_static_decl(c);
         }
+        self.check_distinct_const_value(&c.value);
         let vt = BTreeMap::new();
         let actual = self.infer_expr_type_expected(&c.value, Some(&c.ty), &vt);
         if !self.types_compatible(&c.ty, &actual) {

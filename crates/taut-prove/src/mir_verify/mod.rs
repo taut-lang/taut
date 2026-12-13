@@ -533,6 +533,8 @@ pub(super) fn collect_direct_calls_in_expr(expr: &Expr, out: &mut BTreeSet<Strin
         | ExprKind::Float(_)
         | ExprKind::Bool(_)
         | ExprKind::Str(_)
+        | ExprKind::CStr(_)
+        | ExprKind::ByteStr(_)
         | ExprKind::Ident(_)
         | ExprKind::UnitValue { .. }
         | ExprKind::QuoteExpr(_)
@@ -882,6 +884,8 @@ pub(super) fn expr_has_loop_spec(expr: &Expr) -> bool {
         | ExprKind::Float(_)
         | ExprKind::Bool(_)
         | ExprKind::Str(_)
+        | ExprKind::CStr(_)
+        | ExprKind::ByteStr(_)
         | ExprKind::Ident(_)
         | ExprKind::UnitValue { .. } => false,
         ExprKind::Block(b) | ExprKind::Unsafe(b) | ExprKind::Comptime(b) => block_has_loop_spec(b),

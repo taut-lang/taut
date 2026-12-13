@@ -113,6 +113,7 @@ pub fn is_builtin_attr_name(name: &str) -> bool {
             | "bench"
             | "must_use"
             | "linear"
+            | "distinct"
             | "derive"
             | "derive_impl"
             | "cfg"

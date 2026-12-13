@@ -336,6 +336,8 @@ fn expr_is_pure(
         | ExprKind::Float(_)
         | ExprKind::Bool(_)
         | ExprKind::Str(_)
+        | ExprKind::CStr(_)
+        | ExprKind::ByteStr(_)
         | ExprKind::Ident(_)
         | ExprKind::UnitValue { .. } => true,
         ExprKind::Binary { left, right, .. } | ExprKind::Range { start: left, end: right } => {

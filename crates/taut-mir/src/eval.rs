@@ -305,15 +305,18 @@ pub fn eval_mir_fn_unchecked(
 /// produced prior to normal return or runtime trap (preserving pre-trap observable stdout parity).
 const MIR_STACK_BASE_ADDR: i64 = 0x1000_0000;
 const MIR_STACK_CELL_STRIDE: i64 = 16;
+const MIR_RODATA_BASE_ADDR: i64 = 0x4000_0000;
 
-/// Safe byte-addressable simulated stack memory for D-37 MIR evaluation (`AddrOfLocal`,
-/// `MemLoad`, `MemStore`). Each address-taken local gets an 8-byte little-endian cell
-/// separated by an 8-byte redzone, freed on frame return to catch OOB & dangling derefs
-/// in 100% safe Rust.
+/// Safe byte-addressable simulated stack & `.rodata` memory for D-37 / D-55 MIR evaluation
+/// (`AddrOfLocal`, `ConstCStr`, `MemLoad`, `MemStore`). Each address-taken local gets an 8-byte
+/// little-endian cell separated by an 8-byte redzone, freed on frame return to catch OOB &
+/// dangling derefs in 100% safe Rust.
 #[derive(Debug, Default)]
 pub(crate) struct MirStackMem {
     next_addr: i64,
     cells: BTreeMap<i64, [u8; 8]>,
+    next_rodata_addr: i64,
+    rodata: Vec<(i64, Vec<u8>)>,
 }
 
 impl MirStackMem {
@@ -321,7 +324,22 @@ impl MirStackMem {
         Self {
             next_addr: MIR_STACK_BASE_ADDR,
             cells: BTreeMap::new(),
+            next_rodata_addr: MIR_RODATA_BASE_ADDR,
+            rodata: Vec::new(),
         }
+    }
+
+    fn intern_rodata(&mut self, bytes: &[u8]) -> i64 {
+        for (addr, existing) in &self.rodata {
+            if existing.as_slice() == bytes {
+                return *addr;
+            }
+        }
+        let addr = self.next_rodata_addr;
+        let stride = ((bytes.len() as i64).max(1) + 31) & !15;
+        self.next_rodata_addr = self.next_rodata_addr.saturating_add(stride);
+        self.rodata.push((addr, bytes.to_vec()));
+        addr
     }
 
     fn alloc_cell(&mut self) -> i64 {
@@ -361,15 +379,40 @@ impl MirStackMem {
     }
 
     fn read_bytes(&self, ptr: i64, width: u8) -> Result<[u8; 8], String> {
+        let w = width as usize;
+        if !matches!(w, 1 | 2 | 4 | 8) {
+            return Err(format!("MIR eval: invalid raw memory access width {}", width));
+        }
+        if ptr >= MIR_RODATA_BASE_ADDR {
+            for (base, blob) in &self.rodata {
+                if ptr >= *base {
+                    let off = (ptr - *base) as usize;
+                    if off.checked_add(w).is_some_and(|end| end <= blob.len()) {
+                        let mut out = [0u8; 8];
+                        out[..w].copy_from_slice(&blob[off..off + w]);
+                        return Ok(out);
+                    }
+                }
+            }
+            return Err(format!(
+                "MIR eval: out-of-bounds read from .rodata (addr=0x{:x}, width={})",
+                ptr, width
+            ));
+        }
         let (base, in_cell) = self.locate_cell(ptr, width)?;
         let cell = &self.cells[&base];
         let mut out = [0u8; 8];
-        let w = width as usize;
         out[..w].copy_from_slice(&cell[in_cell..in_cell + w]);
         Ok(out)
     }
 
     fn write_bytes(&mut self, ptr: i64, width: u8, bytes: &[u8; 8]) -> Result<(), String> {
+        if ptr >= MIR_RODATA_BASE_ADDR {
+            return Err(format!(
+                "MIR eval: cannot write to immutable .rodata literal (addr=0x{:x})",
+                ptr
+            ));
+        }
         let (base, in_cell) = self.locate_cell(ptr, width)?;
         let cell = self.cells.get_mut(&base).unwrap();
         let w = width as usize;
@@ -675,6 +718,10 @@ pub(crate) fn eval_mir_fn_bounded_inout(
                         }
                         MirInst::ConstText { dst, val } => {
                             vals.insert(*dst, MirValue::Text(val.clone()));
+                        }
+                        MirInst::ConstCStr { dst, bytes } => {
+                            let addr = stack_mem.intern_rodata(bytes);
+                            vals.insert(*dst, MirValue::Int(addr));
                         }
                         MirInst::ConstUnit { dst } => {
                             vals.insert(*dst, MirValue::Unit);

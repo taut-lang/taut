@@ -154,6 +154,7 @@ fn emit_llvm_ir_units_inner(
         .map(|v| (v.sym_name.clone(), v.interface.clone()))
         .collect();
     let mut static_global_sections: BTreeMap<String, String> = BTreeMap::new();
+    let mut static_global_cstrs: BTreeMap<String, Vec<u8>> = BTreeMap::new();
     let mut llvm_used_syms: Vec<String> = Vec::new();
     let mut const_str_lits: BTreeMap<String, String> = BTreeMap::new();
     let static_globals: BTreeMap<String, (String, TypeExpr, StaticStorage, i64)> = {
@@ -167,6 +168,9 @@ fn emit_llvm_ir_units_inner(
                     }
                     if taut_syntax::has_codegen_used_attr(&c.attrs) {
                         llvm_used_syms.push(format!("@{}", sym));
+                    }
+                    if let Some(cbytes) = c.value.as_static_cstr_bytes() {
+                        static_global_cstrs.insert(sym.clone(), cbytes.to_vec());
                     }
                     m.insert(
                         c.name.clone(),
@@ -1402,10 +1406,25 @@ fn emit_llvm_ir_units_inner(
             let at_sym = format!("@{}", gsym);
             if uid == root_pkg_id {
                 let link = if multi_unit { "hidden " } else { "internal " };
-                ir.push_str(&format!(
-                    "@{} = {}{}global i64 {}{}, align 8\n",
-                    gsym, link, tls, init_bits, sec
-                ));
+                if let Some(cbytes) = static_global_cstrs.get(gsym) {
+                    let cs_sym = format!(".scstr.{}", gsym);
+                    let escaped = escape_llvm_bytes(cbytes);
+                    ir.push_str(&format!(
+                        "@{} = private unnamed_addr constant [{} x i8] c\"{}\", align 1\n",
+                        cs_sym,
+                        cbytes.len(),
+                        escaped
+                    ));
+                    ir.push_str(&format!(
+                        "@{} = {}{}global i64 ptrtoint (ptr @{} to i64){}, align 8\n",
+                        gsym, link, tls, cs_sym, sec
+                    ));
+                } else {
+                    ir.push_str(&format!(
+                        "@{} = {}{}global i64 {}{}, align 8\n",
+                        gsym, link, tls, init_bits, sec
+                    ));
+                }
             } else if unit_refs.contains(at_sym.as_str()) {
                 ir.push_str(&format!(
                     "@{} = external hidden {}global i64, align 8\n",
@@ -1474,16 +1493,25 @@ fn emit_llvm_ir_units_inner(
 
         for (gname, tag, len, cap, raw_bytes) in &acc.const_obj_globals {
             let escaped = escape_llvm_bytes(raw_bytes);
-            ir.push_str(&format!(
-                "@{} = private unnamed_addr constant {{ i64, i64, i64, i64, i64, [{} x i8] }} {{ i64 -1, i64 {}, i64 {}, i64 {}, i64 0, [{} x i8] c\"{}\" }}, align 8\n",
-                gname,
-                raw_bytes.len(),
-                tag,
-                len,
-                cap,
-                raw_bytes.len(),
-                escaped
-            ));
+            if *tag == -99 {
+                ir.push_str(&format!(
+                    "@{} = private unnamed_addr constant [{} x i8] c\"{}\", align 1\n",
+                    gname,
+                    raw_bytes.len(),
+                    escaped
+                ));
+            } else {
+                ir.push_str(&format!(
+                    "@{} = private unnamed_addr constant {{ i64, i64, i64, i64, i64, [{} x i8] }} {{ i64 -1, i64 {}, i64 {}, i64 {}, i64 0, [{} x i8] c\"{}\" }}, align 8\n",
+                    gname,
+                    raw_bytes.len(),
+                    tag,
+                    len,
+                    cap,
+                    raw_bytes.len(),
+                    escaped
+                ));
+            }
         }
         if !acc.const_obj_globals.is_empty() {
             ir.push('\n');
@@ -1853,6 +1881,8 @@ fn compute_reachable_fn_names(
             ExprKind::Int(_)
             | ExprKind::Float(_)
             | ExprKind::Bool(_)
+            | ExprKind::CStr(_)
+            | ExprKind::ByteStr(_)
             | ExprKind::UnitValue { .. }
             | ExprKind::QuoteItems(_)
             | ExprKind::QuoteMatchArms(_) => {}

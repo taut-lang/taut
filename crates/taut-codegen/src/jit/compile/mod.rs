@@ -956,7 +956,14 @@ impl JitProgram {
                 if let Item::Const(c) = item
                     && c.is_mutable_static()
                 {
-                    let init_bits = c.value.eval_static_init_bits();
+                    let init_bits = if let Some(cbytes) = c.value.as_static_cstr_bytes() {
+                        let boxed: Box<[u8]> = cbytes.to_vec().into_boxed_slice();
+                        let ptr = boxed.as_ptr() as usize as i64;
+                        interned_strings.push(boxed);
+                        ptr
+                    } else {
+                        c.value.eval_static_init_bits()
+                    };
                     if matches!(c.storage, StaticStorage::ThreadLocal) {
                         let slot = next_tls_slot & 255;
                         next_tls_slot += 1;

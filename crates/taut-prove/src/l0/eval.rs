@@ -45,6 +45,15 @@ impl L0Env {
                 }
             }
             ExprKind::Call { callee, args }
+                if matches!(&callee.kind, ExprKind::Field { field, .. } if field == "raw")
+                    && args.is_empty() =>
+            {
+                if let ExprKind::Field { target, .. } = &callee.kind {
+                    return self.eval_abs_int(target, self_var);
+                }
+                AbsInt::top()
+            }
+            ExprKind::Call { callee, args }
                 if (matches!(&callee.kind, ExprKind::Ident(s) if s == "len" || s == "bytes_len")
                     && args.len() == 1)
                     || (matches!(&callee.kind, ExprKind::Field { field, .. } if matches!(field.as_str(), "len" | "byte_len"))
@@ -60,6 +69,9 @@ impl L0Env {
                 if let ExprKind::Str(s) = &target_expr.kind {
                     return AbsInt::exact(s.len() as i128);
                 }
+                if let ExprKind::ByteStr(bytes) = &target_expr.kind {
+                    return AbsInt::exact(bytes.len() as i128);
+                }
                 if let Some(k) = expr_var_name(expr, self_var) {
                     self.get_int(&k)
                 } else {
@@ -73,8 +85,37 @@ impl L0Env {
                     }
                 }
             }
-            ExprKind::Index { target, .. } => {
+            ExprKind::Index { target, index } => {
+                if let ExprKind::ByteStr(bytes) = &target.kind {
+                    let idx_abs = self.eval_abs_int(index, self_var);
+                    if idx_abs.interval.min == idx_abs.interval.max
+                        && idx_abs.interval.min >= 0
+                        && (idx_abs.interval.min as usize) < bytes.len()
+                    {
+                        return AbsInt::exact(bytes[idx_abs.interval.min as usize] as i128);
+                    }
+                    let lo = bytes.iter().copied().min().unwrap_or(0) as i128;
+                    let hi = bytes.iter().copied().max().unwrap_or(255) as i128;
+                    return AbsInt {
+                        interval: Interval { min: lo, max: hi },
+                        cong: if lo == hi {
+                            Congruence::exact(lo)
+                        } else {
+                            Congruence::TOP
+                        },
+                        non_zero: lo > 0,
+                    };
+                }
                 if let Some(base) = expr_var_name(target, self_var) {
+                    if let Some(bytes) = self.bytestr_lits.get(&base) {
+                        let idx_abs = self.eval_abs_int(index, self_var);
+                        if idx_abs.interval.min == idx_abs.interval.max
+                            && idx_abs.interval.min >= 0
+                            && (idx_abs.interval.min as usize) < bytes.len()
+                        {
+                            return AbsInt::exact(bytes[idx_abs.interval.min as usize] as i128);
+                        }
+                    }
                     if let Some(elem_abs) = self.elem_ints.get(&base) {
                         return *elem_abs;
                     }
@@ -82,6 +123,11 @@ impl L0Env {
                 AbsInt::top()
             }
             ExprKind::Field { target, field } => {
+                if field == "len"
+                    && let ExprKind::ByteStr(bytes) = &target.kind
+                {
+                    return AbsInt::exact(bytes.len() as i128);
+                }
                 if let Some(base) = expr_var_name(target, self_var) {
                     let key = format!("{}.{}", base, field);
                     self.get_int(&key)

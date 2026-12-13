@@ -85,6 +85,8 @@ pub fn audit_expr_ide_coverage(kind: &ExprKind) -> IdeCoverage {
         | ExprKind::Float(_)
         | ExprKind::Bool(_)
         | ExprKind::Str(_)
+        | ExprKind::CStr(_)
+        | ExprKind::ByteStr(_)
         | ExprKind::Ident(_)
         | ExprKind::Binary { .. }
         | ExprKind::Unary { .. }
@@ -409,6 +411,8 @@ fn collect_expr_spans(expr: &Expr, off: usize, out: &mut Vec<(usize, usize)>) {
         | ExprKind::Float(_)
         | ExprKind::Bool(_)
         | ExprKind::Str(_)
+        | ExprKind::CStr(_)
+        | ExprKind::ByteStr(_)
         | ExprKind::Ident(_)
         | ExprKind::UnitValue { .. } => {}
     }
@@ -606,6 +610,8 @@ pub fn find_record_lit_field_owner(prog: &Program, cursor_off: usize, word: &str
             | ExprKind::Float(_)
             | ExprKind::Bool(_)
             | ExprKind::Str(_)
+            | ExprKind::CStr(_)
+            | ExprKind::ByteStr(_)
             | ExprKind::Ident(_)
             | ExprKind::QuoteItems(_)
             | ExprKind::QuoteMatchArms(_)
@@ -1073,6 +1079,8 @@ fn walk_expr_for_inlay_hints<V: InlayHintVisitor>(
         | ExprKind::Float(_)
         | ExprKind::Bool(_)
         | ExprKind::Str(_)
+        | ExprKind::CStr(_)
+        | ExprKind::ByteStr(_)
         | ExprKind::Ident(_)
         | ExprKind::UnitValue { .. } => {}
     }

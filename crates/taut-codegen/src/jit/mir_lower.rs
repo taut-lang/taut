@@ -561,6 +561,12 @@ impl<'a> MirJitPlan<'a> {
                                 changed = true;
                             }
                         }
+                        MirInst::ConstCStr { dst, .. } => {
+                            if self.inferred_val_ty.insert(*dst, MirType::Int) != Some(MirType::Int)
+                            {
+                                changed = true;
+                            }
+                        }
                         MirInst::AllocRecord { dst, record, .. } => {
                             if !is_pure_scalar_record(
                                 record,
@@ -1002,6 +1008,7 @@ impl<'a> MirJitPlan<'a> {
                     | MirInst::ConstFloat { .. }
                     | MirInst::ConstBool { .. }
                     | MirInst::ConstText { .. }
+                    | MirInst::ConstCStr { .. }
                     | MirInst::ConstUnit { .. }
                     | MirInst::RcMove { .. }
                     | MirInst::Trap { .. } => {}

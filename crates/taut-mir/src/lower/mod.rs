@@ -19,6 +19,7 @@ pub(crate) enum MirConst {
     Bool(bool),
     Float(f64),
     Text(String),
+    CStr(Vec<u8>),
 }
 
 #[derive(Debug, Clone)]

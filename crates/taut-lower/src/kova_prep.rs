@@ -1167,6 +1167,7 @@ impl KovaAstPrep {
         // 2. Recursively rewrite children
         match &mut expr.kind {
             ExprKind::Int(_) | ExprKind::Float(_) | ExprKind::Bool(_) | ExprKind::Str(_)
+            | ExprKind::CStr(_) | ExprKind::ByteStr(_)
             | ExprKind::Ident(_) | ExprKind::UnitValue { .. } | ExprKind::QuoteExpr(_)
             | ExprKind::QuoteItems(_) | ExprKind::QuoteMatchArms(_) => {}
             ExprKind::Binary { left, right, .. } => {

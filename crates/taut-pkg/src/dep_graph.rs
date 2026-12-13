@@ -637,6 +637,8 @@ fn collect_refs_expr(expr: &Expr, out: &mut BTreeSet<String>) {
         | ExprKind::Float(_)
         | ExprKind::Bool(_)
         | ExprKind::Str(_)
+        | ExprKind::CStr(_)
+        | ExprKind::ByteStr(_)
         | ExprKind::UnitValue { .. } => {}
     }
 }

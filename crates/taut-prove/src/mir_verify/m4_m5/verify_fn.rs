@@ -408,6 +408,19 @@ pub(in crate::mir_verify) fn verify_single_fn_m5(
                     b.uses_str = true;
                     val_syms.insert(*dst, M5Sym::Text(escape_smt_string(val)));
                 }
+                MirInst::ConstCStr { dst, .. } => {
+                    let sym = b.fresh("cstr_ptr");
+                    b.decl_const(sym.clone(), "Int", Some(SmtSort::Int));
+                    b.assert_formula(format!("(> {} 0)", sym));
+                    val_syms.insert(
+                        *dst,
+                        M5Sym::Int {
+                            term: sym,
+                            bits: 64,
+                            signed: false,
+                        },
+                    );
+                }
                 MirInst::ConstUnit { dst } => {
                     val_syms.insert(
                         *dst,

@@ -11,6 +11,7 @@ impl<'a> LlvmFnGen<'a> {
             ExprKind::Float(_) => named_ty("Float"),
             ExprKind::Bool(_) => named_ty("Bool"),
             ExprKind::Str(_) => named_ty("Text"),
+            ExprKind::CStr(_) => generic_ty("Ptr", vec![named_ty("UInt8")]),
             ExprKind::Ident(s) => {
                 if s == "None" {
                     return generic_ty("Option", vec![named_ty("Any")]);

@@ -420,6 +420,8 @@ pub struct L0Env {
     pub product_lbs: BTreeMap<String, Vec<(String, String)>>,
     /// Element abstract integer intervals for refined `List[RefinedT]` / `[T; N]` bindings (`list_var -> AbsInt`).
     pub elem_ints: BTreeMap<String, AbsInt>,
+    /// Exact constant byte sequences bound via `let name = b"..."` (`D-55`) for L0Fast constant indexing.
+    pub bytestr_lits: BTreeMap<String, Vec<u8>>,
     /// Flow-sensitively assumed pure predicate calls (e.g. `is_safe_rel_path(p)`).
     pub proved_calls: BTreeSet<String>,
     /// Verified in-bounds endian write log for local `Bytes` bindings (`flat_name -> entries`).
@@ -1331,6 +1333,7 @@ impl L0Env {
             !pairs.is_empty()
         });
         self.elem_ints.retain(|k, _| !key_matches_var(k, name));
+        self.bytestr_lits.retain(|k, _| !key_matches_var(k, name));
         self.fn_var_ret_tys.retain(|k, _| !key_matches_var(k, name));
         self.proved_calls
             .retain(|c| !proved_call_mentions_var(c, name));
@@ -1524,6 +1527,15 @@ impl L0Env {
         for (ok, nk, v) in elem_moves {
             self.elem_ints.remove(&ok);
             self.elem_ints.entry(nk).or_insert(v);
+        }
+        let bs_moves: Vec<(String, String, Vec<u8>)> = self
+            .bytestr_lits
+            .iter()
+            .filter_map(|(k, v)| rename_key_var(k, old_sym, new_sym).map(|nk| (k.clone(), nk, v.clone())))
+            .collect();
+        for (ok, nk, v) in bs_moves {
+            self.bytestr_lits.remove(&ok);
+            self.bytestr_lits.entry(nk).or_insert(v);
         }
         let fn_moves: Vec<(String, String, TypeExpr)> = self
             .fn_var_ret_tys
@@ -2057,6 +2069,9 @@ pub fn expr_var_name(expr: &Expr, self_var: Option<&str>) -> Option<String> {
         }
         ExprKind::Call { callee, args } if args.is_empty() => {
             if let ExprKind::Field { target, field } = &callee.kind {
+                if field == "raw" {
+                    return expr_var_name(target, self_var);
+                }
                 if matches!(field.as_str(), "len" | "byte_len") {
                     let t = bytes_length_preserving_root(target, self_var)?;
                     return Some(format!("__len__{}", t.replace('.', "__")));
