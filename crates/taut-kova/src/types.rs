@@ -249,6 +249,8 @@ pub(crate) fn ty_name_to_kir_scalar(raw: &str) -> KirScalar {
         "Bool" => KirScalar::I1,
         "Float" | "Float32" | "Float64" => KirScalar::F64,
         "Int" | "Int8" | "Int16" | "Int32" | "Int64" | "UInt8" | "UInt16" | "UInt32" | "UInt64"
+        | "Byte" | "ISize" | "USize" | "CSize" | "CChar" | "CSChar" | "CUChar" | "CShort"
+        | "CUShort" | "CInt" | "CUInt" | "CLong" | "CULong" | "CLongLong" | "CULongLong"
         | "NonNegative" | "NonZero" | "Positive" | "Unit" => KirScalar::I64,
         _ => KirScalar::Ptr,
     }
@@ -257,8 +259,36 @@ pub(crate) fn ty_name_to_kir_scalar(raw: &str) -> KirScalar {
 pub(crate) fn ty_name_to_kir_ret(raw: Option<&str>) -> KirRet {
     match raw {
         None => KirRet::Void,
-        Some(s) if strip_type_generics(s) == "Unit" => KirRet::Void,
+        Some(s) if matches!(strip_type_generics(s).as_str(), "Unit" | "CVoid") => KirRet::Void,
         Some(s) => KirRet::Scalar(ty_name_to_kir_scalar(s)),
+    }
+}
+
+/// Sub-64-bit C-ABI return-value normalization spec (`DEF-28`).
+///
+/// Under Win64, SysV x86_64, AAPCS64, and RV64 C ABIs, a callee returning a sub-64-bit integer
+/// (`int8_t`/`uint8_t`/`int16_t`/`uint16_t`/`int32_t`/`uint32_t`/`_Bool`) is only required to
+/// define the low 8/16/32 bits of `rax`/`x0`/`a0`; the upper bits are unspecified.
+/// Taut represents all integers in 64-bit `i64` registers, so every narrow `extern "C"` call
+/// MUST emit an explicit `trunc` + `sext.i64`/`zext.i64` (or `trunc.i8` + `zext.i64` + `icmp.ne.i1`
+/// for `Bool`) immediately on the raw `call.i64` result.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum NarrowCRet {
+    Int { bits: u8, signed: bool },
+    Bool,
+}
+
+pub(crate) fn narrow_c_abi_ret_spec(raw: Option<&str>) -> Option<NarrowCRet> {
+    let s = raw?;
+    match strip_type_generics(s).as_str() {
+        "Int8" | "CChar" | "CSChar" => Some(NarrowCRet::Int { bits: 8, signed: true }),
+        "UInt8" | "Byte" | "CUChar" => Some(NarrowCRet::Int { bits: 8, signed: false }),
+        "Int16" | "CShort" => Some(NarrowCRet::Int { bits: 16, signed: true }),
+        "UInt16" | "CUShort" => Some(NarrowCRet::Int { bits: 16, signed: false }),
+        "Int32" | "CInt" => Some(NarrowCRet::Int { bits: 32, signed: true }),
+        "UInt32" | "CUInt" => Some(NarrowCRet::Int { bits: 32, signed: false }),
+        "Bool" => Some(NarrowCRet::Bool),
+        _ => None,
     }
 }
 
@@ -1306,6 +1336,79 @@ pub(crate) fn emit_ext_call<F: FnMut(&str) -> String>(
             let ro = if is_readonly_rt_sym(sym) { ".readonly" } else { "" };
             let _ = writeln!(out, "    {} = call{}.{} @{}({})", reg_name(dst), ro, s.kir_name(), sym, cargs.join(", "));
             emitted_tys.insert(dst, s);
+        }
+    }
+}
+
+/// Emits a direct `extern "C"` call, explicitly truncating and sign/zero-extending sub-64-bit
+/// integer and `Bool` return values so undefined upper bits in `rax`/`x0`/`a0` can never corrupt
+/// 64-bit Taut comparisons or arithmetic (`DEF-28`).
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn emit_extern_c_call<F: FnMut(&str) -> String>(
+    out: &mut String,
+    fresh: &mut F,
+    used_bcast: &mut bool,
+    extern_decls: &mut BTreeMap<String, String>,
+    emitted_tys: &mut BTreeMap<MirVal, KirScalar>,
+    dst: MirVal,
+    sym: &str,
+    param_tys: &[KirScalar],
+    ret_ty: KirRet,
+    narrow_ret: Option<NarrowCRet>,
+    args: &[MirVal],
+) {
+    let Some(nr) = narrow_ret else {
+        emit_ext_call(
+            out,
+            fresh,
+            used_bcast,
+            extern_decls,
+            emitted_tys,
+            dst,
+            sym,
+            param_tys,
+            ret_ty,
+            args,
+        );
+        return;
+    };
+    let p_str: Vec<&str> = param_tys.iter().map(|t| t.kir_name()).collect();
+    extern_decls.entry(sym.to_string()).or_insert_with(|| {
+        format!("extern fn @{}({}) -> (i64) cc(c)", sym, p_str.join(", "))
+    });
+    let mut cargs = Vec::with_capacity(args.len());
+    for (ai, a) in args.iter().enumerate() {
+        let want = param_tys.get(ai).copied().unwrap_or(KirScalar::I64);
+        let have = emitted_tys.get(a).copied().unwrap_or(want);
+        cargs.push(coerce_reg(out, fresh, used_bcast, reg_name(*a), have, want));
+    }
+    let ro = if is_readonly_rt_sym(sym) { ".readonly" } else { "" };
+    let raw_reg = fresh("cabi_raw");
+    let _ = writeln!(
+        out,
+        "    {} = call{}.i64 @{}({})",
+        raw_reg,
+        ro,
+        sym,
+        cargs.join(", ")
+    );
+    match nr {
+        NarrowCRet::Int { bits, signed } => {
+            let tr_reg = fresh("cabi_tr");
+            let ext_op = if signed { "sext.i64" } else { "zext.i64" };
+            let _ = writeln!(out, "    {} = trunc.i{} {}", tr_reg, bits, raw_reg);
+            let _ = writeln!(out, "    {} = {} {}", reg_name(dst), ext_op, tr_reg);
+            emitted_tys.insert(dst, KirScalar::I64);
+        }
+        NarrowCRet::Bool => {
+            let tr_reg = fresh("cabi_tr");
+            let u8_reg = fresh("cabi_u8");
+            let z_reg = fresh("cabi_z");
+            let _ = writeln!(out, "    {} = trunc.i8 {}", tr_reg, raw_reg);
+            let _ = writeln!(out, "    {} = zext.i64 {}", u8_reg, tr_reg);
+            let _ = writeln!(out, "    {} = const.i64 0", z_reg);
+            let _ = writeln!(out, "    {} = icmp.ne.i1 {}, {}", reg_name(dst), u8_reg, z_reg);
+            emitted_tys.insert(dst, KirScalar::I1);
         }
     }
 }

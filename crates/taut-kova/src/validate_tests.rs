@@ -848,3 +848,121 @@ fn validator_enforces_rmw_store_index_shared_parent_cow_guard() {
         err
     );
 }
+
+#[test]
+fn validator_enforces_cabi_narrow_int_and_bool_return_extension_def28() {
+    let f = test_mir_fn(
+        "test_cabi_narrow",
+        vec![],
+        vec![BasicBlock {
+            id: BlockId(0),
+            label: "bb0".to_string(),
+            params: vec![],
+            insts: vec![],
+            term: MirTerminator::Return(None),
+        }],
+    );
+    let emitted_blocks: Vec<&BasicBlock> = f.blocks.iter().collect();
+    let sigs = BTreeMap::new();
+    let val_ty_names = BTreeMap::new();
+    let local_ty_names = BTreeMap::new();
+    let val_local_origin = BTreeMap::new();
+    let empty_s = BTreeSet::new();
+    let empty_v = BTreeSet::new();
+    let empty_m = BTreeMap::new();
+    let mvs_cow = MvsCowInfo::default();
+
+    let mut meta = KovaProgramMeta::default();
+    meta.extern_fns.insert(
+        "memcmp".to_string(),
+        (
+            vec!["Ptr[UInt8]".into(), "Ptr[UInt8]".into(), "Int".into()],
+            Some("Int32".into()),
+        ),
+    );
+    meta.extern_fns
+        .insert("ret_u16".to_string(), (vec![], Some("UInt16".into())));
+    meta.extern_fns
+        .insert("ret_bool".to_string(), (vec![], Some("Bool".into())));
+
+    let run = |kir: &str| {
+        validate_fn_kir_soundness(
+            kir,
+            &f,
+            &emitted_blocks,
+            &sigs,
+            &val_ty_names,
+            &local_ty_names,
+            &val_local_origin,
+            &empty_v,
+            &mvs_cow,
+            &empty_s,
+            &empty_s,
+            &empty_s,
+            &empty_v,
+            &empty_m,
+            &empty_s,
+            Some(&meta),
+            false,
+            false,
+        )
+    };
+
+    // Positive: properly truncated + extended signed i32, unsigned u16, and Bool
+    let good = "fn @test_cabi_narrow(ptr<as0>, ptr<as0>, i64) -> (i64) cc(c) {\n\
+        entry(ptr<as0> %p0, ptr<as0> %p1, i64 %p2):\n\
+            %cabi_raw_0 = call.i64 @memcmp(%p0, %p1, %p2)\n\
+            %cabi_tr_1 = trunc.i32 %cabi_raw_0\n\
+            %m0 = sext.i64 %cabi_tr_1\n\
+            %cabi_raw_2 = call.i64 @ret_u16()\n\
+            %cabi_tr_3 = trunc.i16 %cabi_raw_2\n\
+            %m1 = zext.i64 %cabi_tr_3\n\
+            %cabi_raw_4 = call.i64 @ret_bool()\n\
+            %cabi_tr_5 = trunc.i8 %cabi_raw_4\n\
+            %cabi_u8_6 = zext.i64 %cabi_tr_5\n\
+            %cabi_z_7 = const.i64 0\n\
+            %m2 = icmp.ne.i1 %cabi_u8_6, %cabi_z_7\n\
+            ret %m0\n\
+        }\n";
+    run(good).expect("valid narrow C-ABI extensions must pass");
+
+    // Negative 1: bare `call.i64 @memcmp(...)` with no `trunc.i32` + `sext.i64` (exact DEF-28!)
+    let bad_bare = "fn @test_cabi_narrow(ptr<as0>, ptr<as0>, i64) -> (i64) cc(c) {\n\
+        entry(ptr<as0> %p0, ptr<as0> %p1, i64 %p2):\n\
+            %m0 = call.i64 @memcmp(%p0, %p1, %p2)\n\
+            ret %m0\n\
+        }\n";
+    let err1 = run(bad_bare).expect_err("bare call.i64 @memcmp MUST fail closed");
+    assert!(err1.contains("DEF-28") && err1.contains("trunc.i32"), "err1: {}", err1);
+
+    // Negative 2: wrong sign (`zext.i64` instead of `sext.i64` for signed `Int32`)
+    let bad_sign = "fn @test_cabi_narrow(ptr<as0>, ptr<as0>, i64) -> (i64) cc(c) {\n\
+        entry(ptr<as0> %p0, ptr<as0> %p1, i64 %p2):\n\
+            %cabi_raw_0 = call.i64 @memcmp(%p0, %p1, %p2)\n\
+            %cabi_tr_1 = trunc.i32 %cabi_raw_0\n\
+            %m0 = zext.i64 %cabi_tr_1\n\
+            ret %m0\n\
+        }\n";
+    let err2 = run(bad_sign).expect_err("wrong zext.i64 for Int32 MUST fail closed");
+    assert!(err2.contains("DEF-28") && err2.contains("sext.i64"), "err2: {}", err2);
+
+    // Negative 3: wrong width (`trunc.i8` instead of `trunc.i16` for `UInt16`)
+    let bad_width = "fn @test_cabi_narrow() -> (i64) cc(c) {\n\
+        entry():\n\
+            %cabi_raw_0 = call.i64 @ret_u16()\n\
+            %cabi_tr_1 = trunc.i8 %cabi_raw_0\n\
+            %m0 = zext.i64 %cabi_tr_1\n\
+            ret %m0\n\
+        }\n";
+    let err3 = run(bad_width).expect_err("wrong trunc.i8 for UInt16 MUST fail closed");
+    assert!(err3.contains("DEF-28") && err3.contains("trunc.i16"), "err3: {}", err3);
+
+    // Negative 4: bare `call.i1 @ret_bool()` without low-byte masking
+    let bad_bool = "fn @test_cabi_narrow() -> (i1) cc(c) {\n\
+        entry():\n\
+            %m0 = call.i1 @ret_bool()\n\
+            ret %m0\n\
+        }\n";
+    let err4 = run(bad_bool).expect_err("bare call.i1 @ret_bool MUST fail closed");
+    assert!(err4.contains("DEF-28") && err4.contains("must be called with `.i64`"), "err4: {}", err4);
+}

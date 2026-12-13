@@ -548,6 +548,7 @@ if (navDrawer) {
 (function initLangToggle() {
   const TEXT_ZH = {
     // Global navigation & footer
+    "← Ecosystem": "← 生态主页",
     "Overview": "概览",
     "Guide": "入门指南",
     "Spec": "语言规范",

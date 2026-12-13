@@ -1579,6 +1579,7 @@ pub(crate) fn emit_call_or_method(ctx: &mut CallEmitCtx<'_>, inst: &MirInst) -> 
                                 })
                                 .collect();
                             let kir_ret = ty_name_to_kir_ret(eret.as_deref());
+                            let narrow_ret = narrow_c_abi_ret_spec(eret.as_deref());
                             let link_sym = opts
                                 .meta
                                 .as_ref()
@@ -1586,7 +1587,7 @@ pub(crate) fn emit_call_or_method(ctx: &mut CallEmitCtx<'_>, inst: &MirInst) -> 
                                 .map(|s| s.as_str())
                                 .unwrap_or(callee);
                             let esym = sanitize_kir_ident(link_sym);
-                            emit_ext_call(&mut body_out, &mut next_tmp, &mut used_bcast, &mut extern_decls, &mut emitted_tys, *dst, &esym, &p_tys, kir_ret, args);
+                            emit_extern_c_call(&mut body_out, &mut next_tmp, &mut used_bcast, &mut extern_decls, &mut emitted_tys, *dst, &esym, &p_tys, kir_ret, narrow_ret, args);
                         } else if let Some((sreg, _)) = slot_regs.get(callee) {
                             let fptr = next_tmp("fnptr");
                             let _ = writeln!(body_out, "    {} = load.ptr<as0> {}, align 8", fptr, sreg);
