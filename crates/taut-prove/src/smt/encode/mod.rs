@@ -112,7 +112,7 @@ pub(in crate::smt) fn order_pure_fns(fns: &BTreeMap<String, FnDecl>) -> Vec<FnDe
     out
 }
 
-pub(in crate::smt) fn collect_calls_in_block(blk: &Block, out: &mut Vec<String>) {
+pub(crate) fn collect_calls_in_block(blk: &Block, out: &mut Vec<String>) {
     for s in &blk.stmts {
         match s {
             Stmt::Let { value, .. } => collect_calls_in_expr(value, out),

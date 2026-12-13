@@ -15,6 +15,9 @@ impl SmtQuery {
             vars: BTreeMap::new(),
             premises: Vec::new(),
             goal: "true".into(),
+            raw_premises: Vec::new(),
+            raw_bindings: Vec::new(),
+            raw_goal: None,
             rlimit: 500_000,
             speculative: false,
         }
@@ -1073,6 +1076,8 @@ impl SmtQuery {
         };
         self.premises
             .push(format!("(= {} {})", smt_ident(lhs), rhs_coerced));
+        self.raw_bindings
+            .push((lhs.to_string(), rhs.clone(), subst.clone()));
         Ok(())
     }
 
@@ -1138,6 +1143,7 @@ impl SmtQuery {
         if self.is_expr_declared(expr, subst) {
             if let Ok(s) = self.encode_expr(expr, subst) {
                 self.premises.push(coerce_smt_term_to_bool(expr, s));
+                self.raw_premises.push((expr.clone(), subst.clone()));
                 return Ok(());
             }
         }
@@ -1574,6 +1580,7 @@ impl SmtQuery {
             ));
         }
         self.goal = coerce_smt_term_to_bool(&canon, self.encode_expr(&canon, subst)?);
+        self.raw_goal = Some((canon, subst.clone()));
         Ok(())
     }
 
@@ -1968,6 +1975,15 @@ impl SmtQuery {
     /// Execute Z3 with Sound Monotonicity Cone-of-Influence fast path, Canonical SHA-256 VC
     /// caching (memory + `.taut-cache/vc_cache_v1.json`), and strict Fail-Closed semantics.
     pub fn solve(&self) -> SmtOutcome {
+        // Exact Fixed-Width QF_BV Fast Path:
+        // When premises/goal already triggered mixed `Int`/`int2bv` encoding (e.g. `pack_bits`,
+        // bitfield masks/shifts/OR chains), solving directly in pure `QF_BV` avoids Z3's
+        // mixed-theory `unknown` AND yields exact runnable decimal counterexamples in ~1 ms.
+        if (self.goal.contains("int2bv") || self.premises.iter().any(|p| p.contains("int2bv")))
+            && let Some(bv_out) = bv::try_solve_exact_qfbv(self)
+        {
+            return bv_out;
+        }
         // Sound Monotonicity Quantifier-Free Fast Path:
         // If the goal is quantifier-free and some premises contain `forall`/`exists` (such as
         // refined `List[RefinedElem]` element axioms), try solving without quantified premises first.
@@ -2041,6 +2057,11 @@ impl SmtQuery {
         }
 
         let mut outcome = run_z3(&script, &self.vars);
+        if matches!(outcome, SmtOutcome::Unknown(_))
+            && let Some(bv_out) = bv::try_solve_exact_qfbv(self)
+        {
+            return bv_out;
+        }
         // Older Z3 versions can exhaust their nonlinear budget on products of
         // provably equal tensor dimensions. Use the same tactic as MIR.
         // For speculative bounds-elision with a linear goal, skip nonlinear tactic retry on

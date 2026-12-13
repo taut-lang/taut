@@ -443,6 +443,39 @@ pub(super) fn encode_m5_contract(
                     }
                     return Err("`is_nan(...)` requires Float argument".into());
                 }
+                if let Some(fdecl) = ctx.decl_map.get(cname.as_str())
+                    && fdecl.is_pure
+                    && !fdecl.attrs.iter().any(|a| a.name == "verify.opaque")
+                    && fdecl.body.stmts.is_empty()
+                    && let Some(body_tail) = fdecl.body.tail.as_deref()
+                    && let Ok(slots) = resolve_call_args(&fdecl.params, args, expr.span)
+                {
+                    // Guard against direct self-recursion when inlining pure predicate helpers.
+                    let mut calls_self = false;
+                    let mut dep_names = Vec::new();
+                    crate::smt::collect_calls_in_block(&fdecl.body, &mut dep_names);
+                    if dep_names.iter().any(|d| d == &fdecl.name) {
+                        calls_self = true;
+                    }
+                    if !calls_self {
+                        let mut sub_env = BTreeMap::new();
+                        let mut ok_args = true;
+                        for (p, s) in fdecl.params.iter().zip(slots.iter()) {
+                            match encode_m5_contract(&s.arg.value, env, old_env, self_val, ctx, b) {
+                                Ok(av) => {
+                                    sub_env.insert(p.name.clone(), av);
+                                }
+                                Err(_) => {
+                                    ok_args = false;
+                                    break;
+                                }
+                            }
+                        }
+                        if ok_args {
+                            return encode_m5_contract(body_tail, &sub_env, None, None, ctx, b);
+                        }
+                    }
+                }
             }
             if let ExprKind::Field { target, field } = &callee.kind
                 && matches!(field.as_str(), "len" | "byte_len")
@@ -505,34 +538,38 @@ pub(super) fn encode_m5_contract(
                     }
                 }
                 _ => {
-                    if let (Ok((M5Shape::Int { bits, signed }, _)), M5Sym::Int { term, bits: src_bits, signed: src_signed }) =
-                        (resolve_m5_type(ty, ctx, 0), iv)
-                    {
-                        let casted = if bits == 64 && !signed {
-                            if src_bits == 64 && !src_signed {
-                                term
+                    match (resolve_m5_type(ty, ctx, 0), iv) {
+                        (Ok((M5Shape::Int { bits, signed }, _)), M5Sym::Int { term, bits: src_bits, signed: src_signed }) => {
+                            let casted = if bits == 64 && !signed {
+                                if src_bits == 64 && !src_signed {
+                                    term
+                                } else {
+                                    format!("(mod {} 18446744073709551616)", term)
+                                }
+                            } else if bits == 64 && signed {
+                                if src_bits == 64 && !src_signed {
+                                    format!(
+                                        "(ite (>= {} 9223372036854775808) (- {} 18446744073709551616) {})",
+                                        term, term, term
+                                    )
+                                } else {
+                                    term
+                                }
                             } else {
-                                format!("(mod {} 18446744073709551616)", term)
-                            }
-                        } else if bits == 64 && signed {
-                            if src_bits == 64 && !src_signed {
-                                format!(
-                                    "(ite (>= {} 9223372036854775808) (- {} 18446744073709551616) {})",
-                                    term, term, term
-                                )
-                            } else {
-                                term
-                            }
-                        } else {
-                            encode_cast_int_smt(&term, bits, signed)?
-                        };
-                        Ok(M5Sym::Int {
-                            term: casted,
+                                encode_cast_int_smt(&term, bits, signed)?
+                            };
+                            Ok(M5Sym::Int {
+                                term: casted,
+                                bits,
+                                signed,
+                            })
+                        }
+                        (Ok((M5Shape::Int { bits, signed }, _)), M5Sym::Bool(bt)) => Ok(M5Sym::Int {
+                            term: format!("(ite {} 1 0)", bt),
                             bits,
                             signed,
-                        })
-                    } else {
-                        Err(format!("unsupported cast to `{}` in M5 contract", tname))
+                        }),
+                        _ => Err(format!("unsupported cast to `{}` in M5 contract", tname)),
                     }
                 }
             }

@@ -1,0 +1,15 @@
+{
+  "flags": [
+    "--json",
+    "--strict-overflow",
+    "--mir-verify"
+  ],
+  "no_cache": true,
+  "path": "compiler/codegen/arm64_enc.taut",
+  "revision": "d8d0f74ec00010cec093cf86f783d7bb6f1ba1a1",
+  "source_sha256": "88a76eaeca3a93f07a2d24694983976118af661ee62a44370ec9229f10ab62da",
+  "taut": "/Users/lijie/source/taut-lang/taut/target/release/taut",
+  "taut_sha256": "b47be296ecfc4f68f035becb96b7c0e7bbbf2823eee06d6c98e9416cbb2842b6",
+  "version": "taut 0.6.1",
+  "z3": "Z3 version 5.4.2 - 64 bit"
+}

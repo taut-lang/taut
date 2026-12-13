@@ -508,10 +508,26 @@ pub(super) fn parse_z3_model(stdout: &str, vars: &BTreeMap<String, SmtSort>) -> 
                 } else {
                     continue;
                 };
-            // Handle both single-line `(define-fun x () Int 1900)` and multi-line `(define-fun x () Float64\n  (fp ...))`
+            // Handle both single-line `(define-fun x () Int 1900)`,
+            // indexed sorts `(define-fun x () (_ BitVec 64) #x0000000000000001)`,
+            // and multi-line `(define-fun x () (_ BitVec 64)\n  #x0000000000000001)` / Float64!
             let _params = parts.next();
-            let _sort_tok = parts.next();
-            let inline_val: Vec<&str> = parts.collect();
+            let sort_tok = parts.next();
+            let inline_val: Vec<&str> = if sort_tok == Some("(_") {
+                // Skip indexed sort tokens until the closing `)` (e.g. `BitVec 64)` or `FloatingPoint 11 53)`).
+                let mut rest_after_sort: Vec<&str> = Vec::new();
+                let mut closed = false;
+                for tok in parts {
+                    if closed {
+                        rest_after_sort.push(tok);
+                    } else if tok.ends_with(')') {
+                        closed = true;
+                    }
+                }
+                rest_after_sort
+            } else {
+                parts.collect()
+            };
             let val_raw = if !inline_val.is_empty() && !inline_val[0].starts_with("(_") {
                 inline_val.join(" ")
             } else if let Some(next_line) = lines.get(idx + 1) {
@@ -533,7 +549,11 @@ pub(super) fn parse_z3_model(stdout: &str, vars: &BTreeMap<String, SmtSort>) -> 
                 }
             }
             let stripped = trimmed_val.trim_end_matches(')').trim();
-            let val = if let Some(neg) = stripped.strip_prefix("(- ") {
+            let val = if sort == SmtSort::Int
+                && let Some(bits) = parse_smt_bitvec_u64(stripped)
+            {
+                (bits as i64).to_string()
+            } else if let Some(neg) = stripped.strip_prefix("(- ") {
                 format!("-{}", neg.trim())
             } else {
                 stripped.to_string()

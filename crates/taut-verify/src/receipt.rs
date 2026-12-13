@@ -74,6 +74,32 @@ pub struct ReceiptProofSummary {
     pub strict_overflow_enabled: bool,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct FunctionVerificationBreakdown {
+    pub symbol: String,
+    pub file: String,
+    pub is_pub: bool,
+    pub applicable: usize,
+    pub proved_lean4: usize,
+    pub proved_z3_l0: usize,
+    pub unknown: usize,
+    pub skipped: usize,
+    pub refuted: usize,
+    pub trust_boundaries: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct ModuleVerificationBreakdown {
+    pub module: String,
+    pub applicable: usize,
+    pub proved_lean4: usize,
+    pub proved_z3_l0: usize,
+    pub unknown: usize,
+    pub skipped: usize,
+    pub refuted: usize,
+    pub trust_boundaries: Vec<String>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct VerificationReceipt {
     pub schema_version: u32,
@@ -85,6 +111,12 @@ pub struct VerificationReceipt {
     pub spec_surface_sha256: String,
     pub assumptions_sha256: String,
     pub proof_summary: ReceiptProofSummary,
+    #[serde(default)]
+    pub module_breakdown: Vec<ModuleVerificationBreakdown>,
+    #[serde(default)]
+    pub function_breakdown: Vec<FunctionVerificationBreakdown>,
+    #[serde(default)]
+    pub trust_boundaries: Vec<String>,
     pub tcb_modules: Vec<String>,
     pub spec_surface: Vec<SpecSurfaceEntry>,
     pub assumptions: Vec<AssumptionEntry>,
@@ -966,6 +998,187 @@ pub fn build_verification_receipt(
             .as_bytes(),
     );
 
+    // 4. Build per-function and per-module tiered verification breakdowns without ever summing
+    //    heterogeneous proof layers (`proved_lean4` vs `proved_z3_l0`) together (`D-53`).
+    let is_unknown_code =
+        |code: &str| matches!(code, "V1005" | "E0411" | "E0441" | "E0443");
+    let is_refuted_diag = |d: &crate::checker::Diagnostic| -> bool {
+        !is_unknown_code(&d.code)
+            && (d.code == "V1004"
+                || !d.counterexample.is_empty()
+                || d.notes.iter().any(|n| n.contains("verdict: refuted"))
+                || matches!(
+                    d.code.as_str(),
+                    "E0402"
+                        | "E0404"
+                        | "E0405"
+                        | "E0410"
+                        | "E0412"
+                        | "E0415"
+                        | "E0420"
+                        | "E0421"
+                        | "E0433"
+                        | "E0440"
+                        | "E0442"
+                        | "E0444"
+                ))
+    };
+
+    let mut fn_assump_kinds: BTreeMap<&str, BTreeSet<String>> = BTreeMap::new();
+    for a in &assumptions {
+        if a.symbol != "<program>" {
+            fn_assump_kinds
+                .entry(a.symbol.as_str())
+                .or_default()
+                .insert(a.kind.clone());
+        }
+    }
+
+    let mut function_breakdown: Vec<FunctionVerificationBreakdown> = Vec::new();
+    for (sym, fns) in &fn_defs {
+        for f in fns {
+            if !opts.include_std && is_std_file(program, f.span.file_id) {
+                continue;
+            }
+            let file = display_file(program, f.span.file_id);
+            let is_skipped = f
+                .attrs
+                .iter()
+                .any(|a| matches!(a.name.as_str(), "verify.skip" | "verify.trusted"));
+            let mut fn_proved_lean4 = 0usize;
+            let mut fn_proved_z3_l0 = 0usize;
+            let mut fn_has_z3 = false;
+            for p in &report.proofs {
+                if p.span.file_id == f.span.file_id
+                    && p.span.start >= f.span.start
+                    && p.span.end <= f.span.end
+                {
+                    if p.obligation.starts_with("Lean4 certified") {
+                        fn_proved_lean4 += 1;
+                    } else {
+                        fn_proved_z3_l0 += 1;
+                        if p.tier == ProofTier::L1Smt {
+                            fn_has_z3 = true;
+                        }
+                    }
+                }
+            }
+            let mut fn_unknown = 0usize;
+            let mut fn_refuted = 0usize;
+            for d in &report.diagnostics {
+                if d.span.file_id == f.span.file_id
+                    && d.span.start >= f.span.start
+                    && d.span.end <= f.span.end
+                {
+                    if is_unknown_code(&d.code) {
+                        fn_unknown += 1;
+                    } else if is_refuted_diag(d) {
+                        fn_refuted += 1;
+                    }
+                }
+            }
+            let mut tb: BTreeSet<String> = fn_assump_kinds
+                .get(sym.as_str())
+                .cloned()
+                .unwrap_or_default();
+            if fn_has_z3 {
+                tb.insert("z3_smt_solver".into());
+            }
+            if fn_proved_lean4 > 0 {
+                tb.insert("lean4_kernel".into());
+            }
+            if !opts.mir_verify_enabled {
+                tb.insert("mir_verify_disabled".into());
+            }
+            if !opts.strict_overflow_enabled {
+                tb.insert("strict_overflow_disabled".into());
+            }
+            function_breakdown.push(FunctionVerificationBreakdown {
+                symbol: sym.clone(),
+                file,
+                is_pub: f.is_pub,
+                applicable: usize::from(!is_skipped),
+                proved_lean4: fn_proved_lean4,
+                proved_z3_l0: fn_proved_z3_l0,
+                unknown: fn_unknown,
+                skipped: usize::from(is_skipped),
+                refuted: fn_refuted,
+                trust_boundaries: tb.into_iter().collect(),
+            });
+        }
+    }
+    for (ef_name, ef) in &extern_defs {
+        if !opts.include_std && is_std_file(program, ef.span.file_id) {
+            continue;
+        }
+        let mut tb: BTreeSet<String> = BTreeSet::new();
+        tb.insert("extern_ffi".into());
+        if ef.attrs.iter().any(|a| a.name == "ffi.c_src") {
+            tb.insert("unverified_c_src".into());
+        }
+        function_breakdown.push(FunctionVerificationBreakdown {
+            symbol: ef_name.clone(),
+            file: display_file(program, ef.span.file_id),
+            is_pub: ef.is_pub,
+            applicable: 0,
+            proved_lean4: 0,
+            proved_z3_l0: 0,
+            unknown: 0,
+            skipped: 1,
+            refuted: 0,
+            trust_boundaries: tb.into_iter().collect(),
+        });
+    }
+    function_breakdown.sort_by(|a, b| a.file.cmp(&b.file).then_with(|| a.symbol.cmp(&b.symbol)));
+
+    let mut module_acc: BTreeMap<String, (ModuleVerificationBreakdown, BTreeSet<String>)> =
+        BTreeMap::new();
+    let mut global_trust: BTreeSet<String> = BTreeSet::new();
+    for fb in &function_breakdown {
+        let entry = module_acc.entry(fb.file.clone()).or_insert_with(|| {
+            (
+                ModuleVerificationBreakdown {
+                    module: fb.file.clone(),
+                    ..Default::default()
+                },
+                BTreeSet::new(),
+            )
+        });
+        entry.0.applicable += fb.applicable;
+        entry.0.proved_lean4 += fb.proved_lean4;
+        entry.0.proved_z3_l0 += fb.proved_z3_l0;
+        entry.0.unknown += fb.unknown;
+        entry.0.skipped += fb.skipped;
+        entry.0.refuted += fb.refuted;
+        for b in &fb.trust_boundaries {
+            entry.1.insert(b.clone());
+            global_trust.insert(b.clone());
+        }
+    }
+    if l1_smt > 0 {
+        global_trust.insert("z3_smt_solver".into());
+    }
+    if lean4_certified > 0 {
+        global_trust.insert("lean4_kernel".into());
+    }
+    if !opts.mir_verify_enabled {
+        global_trust.insert("mir_verify_disabled".into());
+    }
+    if !opts.strict_overflow_enabled {
+        global_trust.insert("strict_overflow_disabled".into());
+    }
+    if opts.disk_cache_hit {
+        global_trust.insert("disk_cache_reused".into());
+    }
+    let module_breakdown: Vec<ModuleVerificationBreakdown> = module_acc
+        .into_values()
+        .map(|(mut m, tbs)| {
+            m.trust_boundaries = tbs.into_iter().collect();
+            m
+        })
+        .collect();
+    let trust_boundaries: Vec<String> = global_trust.into_iter().collect();
+
     let mut receipt = VerificationReceipt {
         schema_version: RECEIPT_SCHEMA_VERSION,
         format: RECEIPT_FORMAT.into(),
@@ -985,6 +1198,9 @@ pub fn build_verification_receipt(
             mir_verify_enabled: opts.mir_verify_enabled,
             strict_overflow_enabled: opts.strict_overflow_enabled,
         },
+        module_breakdown,
+        function_breakdown,
+        trust_boundaries,
         tcb_modules: TCB_MODULES.iter().map(|s| (*s).to_string()).collect(),
         spec_surface,
         assumptions,
@@ -1248,5 +1464,125 @@ pub fn wrapper(x Int) Int {
         let mut forged = r.clone();
         forged.verdict = ReceiptVerdict::ProvedClean;
         assert!(verify_receipt_integrity(&forged).is_err());
+    }
+
+    #[test]
+    fn receipt_exposes_tiered_per_function_and_module_breakdowns_without_layer_conflation() {
+        let src = r#"
+extern "C" fn raw_ext(x Int) Int
+
+pub pure fn ok_fn(x Int) Int
+    requires x >= 0 && x <= 10
+    ensures result >= 1
+{
+    x + 1
+}
+
+pub pure fn refuted_fn(x Int) Int
+    requires x >= 0
+    ensures result > x
+{
+    x
+}
+"#;
+        let prog = parse(src).expect("parse fixture");
+        let mut rep = crate::check_program(&prog);
+        // Simulate a Lean 4 certified proof record on `ok_fn` to verify strict separation
+        // between `proved_lean4` and `proved_z3_l0` (zero heterogeneous summing!).
+        let ok_fn_span = prog
+            .items
+            .iter()
+            .find_map(|it| match it {
+                Item::Fn(f) if f.name == "ok_fn" => Some(f.span),
+                _ => None,
+            })
+            .expect("find ok_fn");
+        rep.proofs.push(crate::checker::ProofRecord {
+            obligation: "Lean4 certified: ok_fn".into(),
+            tier: ProofTier::L1Smt,
+            span: ok_fn_span,
+        });
+
+        let receipt = build_verification_receipt(
+            &prog,
+            &rep,
+            &ReceiptBuildOptions {
+                target: "tiered.taut".into(),
+                compiler_version: "0.6.1".into(),
+                mir_verify_enabled: false,
+                strict_overflow_enabled: true,
+                ..Default::default()
+            },
+        );
+        verify_receipt_integrity(&receipt).expect("tiered receipt integrity");
+
+        // Extern function is skipped (`applicable == 0, skipped == 1`) with `extern_ffi` trust boundary.
+        let ext_fb = receipt
+            .function_breakdown
+            .iter()
+            .find(|f| f.symbol == "raw_ext")
+            .expect("raw_ext breakdown");
+        assert_eq!(ext_fb.applicable, 0);
+        assert_eq!(ext_fb.skipped, 1);
+        assert!(ext_fb.trust_boundaries.contains(&"extern_ffi".to_string()));
+
+        // `ok_fn` keeps Lean 4 and Z3/L0 counts strictly separate and records `lean4_kernel`.
+        let ok_fb = receipt
+            .function_breakdown
+            .iter()
+            .find(|f| f.symbol == "ok_fn")
+            .expect("ok_fn breakdown");
+        assert_eq!(ok_fb.applicable, 1);
+        assert_eq!(ok_fb.skipped, 0);
+        assert_eq!(ok_fb.proved_lean4, 1);
+        assert!(ok_fb.proved_z3_l0 >= 1);
+        assert_eq!(ok_fb.refuted, 0);
+        assert_eq!(ok_fb.unknown, 0);
+        assert!(ok_fb.trust_boundaries.contains(&"lean4_kernel".to_string()));
+        assert!(ok_fb.trust_boundaries.contains(&"mir_verify_disabled".to_string()));
+        assert!(!ok_fb.trust_boundaries.contains(&"strict_overflow_disabled".to_string()));
+
+        // `refuted_fn` records the refuted `ensures` explicitly.
+        let ref_fb = receipt
+            .function_breakdown
+            .iter()
+            .find(|f| f.symbol == "refuted_fn")
+            .expect("refuted_fn breakdown");
+        assert_eq!(ref_fb.applicable, 1);
+        assert_eq!(ref_fb.refuted, 1);
+
+        // Module breakdown aggregates per-layer without summing `proved_lean4 + proved_z3_l0`.
+        assert_eq!(receipt.module_breakdown.len(), 1);
+        let mb = &receipt.module_breakdown[0];
+        assert_eq!(mb.applicable, 2);
+        assert_eq!(mb.skipped, 1);
+        assert_eq!(mb.proved_lean4, 1);
+        assert_eq!(mb.proved_z3_l0, ok_fb.proved_z3_l0 + ref_fb.proved_z3_l0);
+        assert_eq!(mb.refuted, 1);
+        assert!(mb.trust_boundaries.contains(&"extern_ffi".to_string()));
+        assert!(mb.trust_boundaries.contains(&"lean4_kernel".to_string()));
+
+        // JSON must not contain a conflated `proved_total` field in breakdowns and must remain
+        // backward-compatible when legacy JSON omits the new additive fields.
+        let v = serde_json::to_value(&receipt).expect("serialize receipt");
+        let mb0 = &v["module_breakdown"][0];
+        assert!(mb0.get("proved_total").is_none());
+        assert_eq!(mb0["proved_lean4"].as_u64(), Some(1));
+
+        let mut legacy = v.clone();
+        let obj = legacy.as_object_mut().unwrap();
+        obj.remove("module_breakdown");
+        obj.remove("function_breakdown");
+        obj.remove("trust_boundaries");
+        let decoded: VerificationReceipt =
+            serde_json::from_value(legacy).expect("legacy receipt JSON must deserialize");
+        assert!(decoded.module_breakdown.is_empty());
+        assert!(decoded.function_breakdown.is_empty());
+        assert!(decoded.trust_boundaries.is_empty());
+
+        // Tampering with `function_breakdown` must break SHA-256 integrity!
+        let mut tampered = receipt.clone();
+        tampered.function_breakdown[0].refuted = 99;
+        assert!(verify_receipt_integrity(&tampered).is_err());
     }
 }

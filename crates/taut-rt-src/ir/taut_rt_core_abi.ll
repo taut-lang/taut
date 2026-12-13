@@ -6101,7 +6101,7 @@ then_6:
   %t47 = load i64, ptr %v_b_1
   %t48 = add i64 %t47, 16
   %t49 = load i64, ptr %v_old_len_4
-  %t50 = add i64 %t49, 2
+  %t50 = add nsw i64 %t49, 2
   %t51 = inttoptr i64 %t48 to ptr
   store i64 %t50, ptr %t51, align 1
   %t52 = load i64, ptr %v_b_1
@@ -6224,7 +6224,7 @@ then_6:
   %t47 = load i64, ptr %v_b_1
   %t48 = add i64 %t47, 16
   %t49 = load i64, ptr %v_old_len_4
-  %t50 = add i64 %t49, 2
+  %t50 = add nsw i64 %t49, 2
   %t51 = inttoptr i64 %t48 to ptr
   store i64 %t50, ptr %t51, align 1
   %t52 = load i64, ptr %v_b_1
@@ -6377,7 +6377,7 @@ then_6:
   %t67 = load i64, ptr %v_b_1
   %t68 = add i64 %t67, 16
   %t69 = load i64, ptr %v_old_len_4
-  %t70 = add i64 %t69, 4
+  %t70 = add nsw i64 %t69, 4
   %t71 = inttoptr i64 %t68 to ptr
   store i64 %t70, ptr %t71, align 1
   %t72 = load i64, ptr %v_b_1
@@ -6548,7 +6548,7 @@ then_6:
   %t67 = load i64, ptr %v_b_1
   %t68 = add i64 %t67, 16
   %t69 = load i64, ptr %v_old_len_4
-  %t70 = add i64 %t69, 4
+  %t70 = add nsw i64 %t69, 4
   %t71 = inttoptr i64 %t68 to ptr
   store i64 %t70, ptr %t71, align 1
   %t72 = load i64, ptr %v_b_1
@@ -6700,7 +6700,7 @@ wexit_11:
   %t49 = load i64, ptr %v_b_1
   %t50 = add i64 %t49, 16
   %t51 = load i64, ptr %v_old_len_4
-  %t52 = add i64 %t51, 8
+  %t52 = add nsw i64 %t51, 8
   %t53 = inttoptr i64 %t50 to ptr
   store i64 %t52, ptr %t53, align 1
   %t54 = load i64, ptr %v_b_1
@@ -6833,7 +6833,7 @@ wexit_11:
   %t50 = load i64, ptr %v_b_1
   %t51 = add i64 %t50, 16
   %t52 = load i64, ptr %v_old_len_4
-  %t53 = add i64 %t52, 8
+  %t53 = add nsw i64 %t52, 8
   %t54 = inttoptr i64 %t51 to ptr
   store i64 %t53, ptr %t54, align 1
   %t55 = load i64, ptr %v_b_1
@@ -17829,7 +17829,7 @@ endif_6:
   %t18 = load i64, ptr %v_st_1
   %t19 = add i64 %t18, 16
   %t20 = load i64, ptr %v_idx_2
-  %t21 = mul i64 %t20, 16
+  %t21 = mul nsw i64 %t20, 16
   %t22 = add i64 %t19, %t21
   store i64 %t22, ptr %v_mbase_7
   %t23 = load i64, ptr %v_mbase_7
@@ -17931,7 +17931,7 @@ then_4:
   %t19 = load i64, ptr %v_st_2
   %t20 = add i64 %t19, 16
   %t21 = load i64, ptr %v_mark_1
-  %t22 = mul i64 %t21, 16
+  %t22 = mul nsw i64 %t21, 16
   %t23 = add i64 %t20, %t22
   store i64 %t23, ptr %v_mbase_7
   %t24 = load i64, ptr %v_mbase_7
@@ -18195,7 +18195,7 @@ endif_14:
   %t45 = load i64, ptr %v_st_4
   %t46 = add i64 %t45, 16
   %t47 = load i64, ptr %v_idx_5
-  %t48 = mul i64 %t47, 16
+  %t48 = mul nsw i64 %t47, 16
   %t49 = add i64 %t46, %t48
   store i64 %t49, ptr %v_mbase_12
   %t50 = load i64, ptr %v_mbase_12
@@ -18287,7 +18287,7 @@ endif_22:
   %t105 = load i64, ptr %v_st_4
   %t106 = add i64 %t105, 1040
   %t107 = load i64, ptr %v_idx_5
-  %t108 = add i64 %t107, 1
+  %t108 = add nsw i64 %t107, 1
   %t109 = call i64 @taut_fn_rt_wr_i64(i64 %t106, i64 %t108)
   %t110 = load i64, ptr %v_st_4
   %t111 = add i64 %t110, 8
@@ -18465,7 +18465,7 @@ endif_6:
   %t18 = load i64, ptr %v_st_1
   %t19 = add i64 %t18, 16
   %t20 = load i64, ptr %v_idx_4
-  %t21 = mul i64 %t20, 16
+  %t21 = mul nsw i64 %t20, 16
   %t22 = add i64 %t19, %t21
   store i64 %t22, ptr %v_mbase_6
   %t23 = load i64, ptr %v_mbase_6

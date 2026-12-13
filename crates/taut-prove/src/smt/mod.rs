@@ -653,6 +653,9 @@ pub struct SmtQuery {
     pub vars: BTreeMap<String, SmtSort>,
     pub premises: Vec<String>,
     pub goal: String,
+    pub(crate) raw_premises: Vec<(Expr, BTreeMap<String, String>)>,
+    pub(crate) raw_bindings: Vec<(String, Expr, BTreeMap<String, String>)>,
+    pub(crate) raw_goal: Option<(Expr, BTreeMap<String, String>)>,
     pub rlimit: u64,
     /// When `true`, marks an optimization-only query (e.g. speculative bounds-check elision)
     /// where returning `Unknown`/`Counterexample` safely falls back to a runtime check.
@@ -713,6 +716,7 @@ impl SmtSort {
 
 
 mod adt;
+mod bv;
 mod encode;
 mod query;
 mod real_abs;
