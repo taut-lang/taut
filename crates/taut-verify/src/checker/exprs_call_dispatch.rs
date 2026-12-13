@@ -364,6 +364,8 @@ impl CheckerCtx {
                                     notes: vec![],
                                     counterexample: BTreeMap::new(),
                                 });
+                            } else if expr.id.is_valid() {
+                                self.hir.distinct_raw_nodes.insert(expr.id);
                             }
                             lambdas_checked = true;
                         } else if let Some(res) = self.resolve_method_overload(&recv_ty, field, &[], args, var_types, expr.span) {
@@ -502,6 +504,22 @@ impl CheckerCtx {
                         && matches!(self.resolve_base_type(&recv_ty), TypeExpr::Named { ref name, .. } if self.bitfields.contains_key(name))
                     {
                         self.check_bitfield_raw_arity(args, expr.span);
+                        lambdas_checked = true;
+                    } else if field == "raw" && self.distinct_type_info(&recv_ty).is_some() {
+                        if !args.is_empty() {
+                            self.diagnostics.push(Diagnostic {
+                                code: "E0202".into(),
+                                message: format!(
+                                    "`{}.raw()` expects 0 arguments",
+                                    recv_ty.display_name()
+                                ),
+                                span: expr.span,
+                                notes: vec![],
+                                counterexample: BTreeMap::new(),
+                            });
+                        } else if expr.id.is_valid() {
+                            self.hir.distinct_raw_nodes.insert(expr.id);
+                        }
                         lambdas_checked = true;
                     } else if let Some(res) = self.resolve_method_overload(&recv_ty, field, &[], args, var_types, expr.span) {
                         match res {

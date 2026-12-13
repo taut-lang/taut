@@ -259,8 +259,13 @@ impl LowerCtx {
                     is_mut,
                     span,
                 } => {
+                    let pre_ty = if ty.is_none() {
+                        self.infer_distinct_let_pre_ty(value, var_types)
+                    } else {
+                        None
+                    };
                     let lv = self.lower_expr(value, var_types, ret_ty, ty.as_ref());
-                    let inferred = self.infer_expr_ty(&lv, var_types);
+                    let inferred = pre_ty.unwrap_or_else(|| self.infer_expr_ty(&lv, var_types));
                     let eff_ty = ty.clone().unwrap_or(inferred);
                     let tmp_id = self.fresh_id();
                     let tmp_name = format!("__tup_{}", tmp_id);
@@ -884,11 +889,7 @@ impl LowerCtx {
             return None;
         }
         let cand = self.infer_expr_ty(value, var_types);
-        if matches!(
-            &cand,
-            TypeExpr::Named { name: dn, .. }
-                if self.type_aliases.get(dn).is_some_and(|ta| ta.is_distinct)
-        ) {
+        if self.ty_contains_distinct(&cand) {
             Some(cand)
         } else {
             None

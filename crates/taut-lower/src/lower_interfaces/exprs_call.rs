@@ -306,15 +306,7 @@ impl LowerCtx {
                             let recv_ty = self.infer_expr_ty(target, var_types);
                             let recv_base = self.resolve_alias(&recv_ty);
                             if let TypeExpr::Named { name, args: rargs, .. } = &recv_base {
-                                let lookup_name = if let TypeExpr::Named { name: orig, .. } = &recv_ty {
-                                    if self.has_concrete_method(orig, field) {
-                                        orig.clone()
-                                    } else {
-                                        name.clone()
-                                    }
-                                } else {
-                                    name.clone()
-                                };
+                                let lookup_name = self.resolve_method_lookup_name(&recv_ty, name, field);
                                 if let Some(mname) = self.resolve_concrete_method(
                                     &lookup_name,
                                     field,
@@ -1028,9 +1020,33 @@ impl LowerCtx {
                         {
                             return raw_cast;
                         }
+                        let pre_recv_ty = self.infer_expr_ty(target, var_types);
                         let lowered_target = self.lower_expr(target, var_types, ret_ty, None);
-                        let recv_ty = self.infer_expr_ty(&lowered_target, var_types);
+                        let post_recv_ty = self.infer_expr_ty(&lowered_target, var_types);
+                        let recv_ty = if self.distinct_type_name(&pre_recv_ty).is_some()
+                            || (pre_recv_ty.display_name() != "Any"
+                                && post_recv_ty.display_name() == "Any")
+                        {
+                            pre_recv_ty
+                        } else {
+                            post_recv_ty
+                        };
                         let recv_base = self.resolve_alias(&recv_ty);
+
+                        if field == "raw" && args.is_empty() {
+                            let distinct_orig = self.distinct_type_name(&recv_ty);
+                            let is_hir_distinct_raw = expr_id.is_valid()
+                                && self.hir.distinct_raw_nodes.contains(&expr_id)
+                                && distinct_orig
+                                    .as_deref()
+                                    .is_none_or(|orig| !self.has_concrete_method(orig, "raw"));
+                            let is_inferred_distinct_raw = distinct_orig
+                                .as_deref()
+                                .is_some_and(|orig| !self.has_concrete_method(orig, "raw"));
+                            if is_hir_distinct_raw || is_inferred_distinct_raw {
+                                return lowered_target;
+                            }
+                        }
 
                         match &recv_base {
                             TypeExpr::Dyn { interface, .. } => {
@@ -1098,12 +1114,6 @@ impl LowerCtx {
                             }
                             TypeExpr::Named { name, args: rargs, .. } => {
                                 if field == "raw" && args.is_empty() {
-                                    if let TypeExpr::Named { name: orig, .. } = &recv_ty
-                                        && self.type_aliases.get(orig).is_some_and(|ta| ta.is_distinct)
-                                        && !self.has_concrete_method(orig, "raw")
-                                    {
-                                        return lowered_target;
-                                    }
                                     if let Some(bl) = self.bitfields.get(name).cloned() {
                                         return Expr {
                                             kind: ExprKind::Cast {
@@ -1114,15 +1124,7 @@ impl LowerCtx {
                                          id: Default::default() };
                                     }
                                 }
-                                let lookup_name = if let TypeExpr::Named { name: orig, .. } = &recv_ty {
-                                    if self.has_concrete_method(orig, field) {
-                                        orig.clone()
-                                    } else {
-                                        name.clone()
-                                    }
-                                } else {
-                                    name.clone()
-                                };
+                                let lookup_name = self.resolve_method_lookup_name(&recv_ty, name, field);
                                 if let Some(mname) = self.resolve_concrete_method(
                                     &lookup_name,
                                     field,

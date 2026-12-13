@@ -972,6 +972,7 @@ impl LowerCtx {
         sp: Span,
         expr_id: NodeId,
     ) -> Expr {
+        let pre_lty = self.infer_expr_ty(left, var_types);
         let arith_exp = if matches!(
             op,
             BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div | BinOp::Mod
@@ -1029,12 +1030,23 @@ impl LowerCtx {
             BinOp::MatMul => Some("matmul"),
             _ => None,
         } {
-            if let Some(call_expr) = self.lower_user_op(op_method, ll.clone(), Some(lr.clone()), var_types, sp) {
+            if let Some(call_expr) = self.lower_user_op_with_hint(
+                op_method,
+                ll.clone(),
+                Some(lr.clone()),
+                Some(&pre_lty),
+                var_types,
+                sp,
+            ) {
                 return call_expr;
             }
         }
         if matches!(op, BinOp::Eq | BinOp::Ne) {
-            let lty = self.infer_expr_ty(&ll, var_types);
+            let lty = if self.distinct_type_name(&pre_lty).is_some() {
+                pre_lty.clone()
+            } else {
+                self.infer_expr_ty(&ll, var_types)
+            };
             let lbase = self.resolve_alias(&lty);
             let is_prim = matches!(
                 &lbase,
@@ -1046,17 +1058,12 @@ impl LowerCtx {
                             "Bool" | "Text" | "Any" | "Ptr" | "MutPtr" | "CStr"
                         )
             );
-            if !is_prim {
+            let has_distinct_eq = self
+                .distinct_type_name(&lty)
+                .is_some_and(|orig| self.has_concrete_method(&orig, "eq"));
+            if !is_prim || has_distinct_eq {
                 if let TypeExpr::Named { name, args: rargs, .. } = &lbase {
-                    let lookup_name = if let TypeExpr::Named { name: orig, .. } = &lty {
-                        if self.has_concrete_method(orig, "eq") {
-                            orig.clone()
-                        } else {
-                            name.clone()
-                        }
-                    } else {
-                        name.clone()
-                    };
+                    let lookup_name = self.resolve_method_lookup_name(&lty, name, "eq");
                     let eq_rhs = vec![CallArg { name: None, value: lr.clone() }];
                     if let Some(mname) = self.resolve_concrete_method(
                         &lookup_name,
