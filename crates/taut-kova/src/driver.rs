@@ -620,6 +620,7 @@ pub fn compile_owned_mir_with_kova(
                 exported_c_symbols.push(sym.clone());
             }
         }
+        exported_c_symbols.sort();
     }
     let pkg_map = opts.pkg_map.take();
     let mut kir_fn_to_pkg: BTreeMap<String, u32> = BTreeMap::new();
@@ -1250,31 +1251,17 @@ pub fn compile_owned_mir_with_kova(
             // Enforce D-19 shared-library symbol isolation: when `@ffi.export` symbols are
             // present, export ONLY those exact symbols and hide all internal `taut_*`/`kova_*` symbols.
             if !exported_c_symbols.is_empty() {
-                if cfg!(target_os = "macos") {
-                    let sym_path = unique_temp_path(&opts.module_name, "exports.txt");
-                    let mut body = String::new();
-                    for sym in &exported_c_symbols {
-                        body.push('_');
-                        body.push_str(sym);
-                        body.push('\n');
+                let platform = SharedExportPlatform::host();
+                let exp_path = unique_temp_path(&opts.module_name, platform.file_ext());
+                if let Some((body, linker_args)) =
+                    build_shared_export_spec(platform, &exported_c_symbols, &exp_path)
+                {
+                    fs::write(&exp_path, &body)
+                        .map_err(|e| format!("failed to write Kova export spec: {e}"))?;
+                    for arg in linker_args {
+                        cc.arg(arg);
                     }
-                    fs::write(&sym_path, &body)
-                        .map_err(|e| format!("failed to write Kova export list: {e}"))?;
-                    cc.arg(format!("-Wl,-exported_symbols_list,{}", sym_path.display()));
-                    temp_files.push(sym_path);
-                } else if !cfg!(windows) {
-                    let ver_path = unique_temp_path(&opts.module_name, "exports.ver");
-                    let mut body = String::from("{\n  global:\n");
-                    for sym in &exported_c_symbols {
-                        body.push_str("    ");
-                        body.push_str(sym);
-                        body.push_str(";\n");
-                    }
-                    body.push_str("  local:\n    *;\n};\n");
-                    fs::write(&ver_path, &body)
-                        .map_err(|e| format!("failed to write Kova version script: {e}"))?;
-                    cc.arg(format!("-Wl,--version-script,{}", ver_path.display()));
-                    temp_files.push(ver_path);
+                    temp_files.push(exp_path);
                 }
             }
             for (obj_p, _) in &compiled_objs {
@@ -1938,9 +1925,244 @@ fn resolve_kova_split_workers(
     )
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum SharedExportPlatform {
+    MacOs,
+    UnixElf,
+    WindowsMsvc,
+}
+
+impl SharedExportPlatform {
+    pub(crate) fn host() -> Self {
+        if cfg!(target_os = "macos") {
+            Self::MacOs
+        } else if cfg!(windows) {
+            Self::WindowsMsvc
+        } else {
+            Self::UnixElf
+        }
+    }
+
+    pub(crate) fn file_ext(self) -> &'static str {
+        match self {
+            Self::MacOs => "exports.txt",
+            Self::UnixElf => "exports.ver",
+            Self::WindowsMsvc => "exports.def",
+        }
+    }
+}
+
+/// Build the linker export-control file body and driver arguments for shared-library
+/// `@ffi.export` symbol isolation (D-19) across macOS, Unix ELF, and Windows PE-COFF.
+pub(crate) fn build_shared_export_spec(
+    platform: SharedExportPlatform,
+    exported_c_symbols: &[String],
+    export_file_path: &Path,
+) -> Option<(String, Vec<String>)> {
+    if exported_c_symbols.is_empty() {
+        return None;
+    }
+    match platform {
+        SharedExportPlatform::MacOs => {
+            let mut body = String::new();
+            for sym in exported_c_symbols {
+                body.push('_');
+                body.push_str(sym);
+                body.push('\n');
+            }
+            Some((
+                body,
+                vec![format!(
+                    "-Wl,-exported_symbols_list,{}",
+                    export_file_path.display()
+                )],
+            ))
+        }
+        SharedExportPlatform::UnixElf => {
+            let mut body = String::from("{\n  global:\n");
+            for sym in exported_c_symbols {
+                body.push_str("    ");
+                body.push_str(sym);
+                body.push_str(";\n");
+            }
+            body.push_str("  local:\n    *;\n};\n");
+            Some((
+                body,
+                vec![format!(
+                    "-Wl,--version-script,{}",
+                    export_file_path.display()
+                )],
+            ))
+        }
+        SharedExportPlatform::WindowsMsvc => {
+            // Headerless `.def` (omits `LIBRARY` to avoid MSVC LNK4070 when linking
+            // non-`.dll` extensions such as Python `.pyd`), forwarded via `-Xlinker`
+            // so paths with commas/spaces pass verbatim to `link.exe` / `lld-link`
+            // and arbitrary symbol counts avoid Win32 command-line length limits.
+            let mut body = String::from("EXPORTS\n");
+            for sym in exported_c_symbols {
+                body.push_str("    ");
+                body.push_str(sym);
+                body.push('\n');
+            }
+            Some((
+                body,
+                vec![
+                    "-Xlinker".to_string(),
+                    format!("/DEF:{}", export_file_path.display()),
+                ],
+            ))
+        }
+    }
+}
+
 #[cfg(test)]
 mod split_schedule_tests {
     use super::*;
+
+    #[test]
+    fn shared_export_spec_covers_macos_unix_and_windows_pe_coff() {
+        let syms = vec!["PyInit_fast_buf".to_string(), "taut_add".to_string()];
+
+        assert!(
+            build_shared_export_spec(SharedExportPlatform::WindowsMsvc, &[], Path::new("empty.def"))
+                .is_none()
+        );
+        assert!(
+            build_shared_export_spec(SharedExportPlatform::MacOs, &[], Path::new("empty.txt"))
+                .is_none()
+        );
+        assert!(
+            build_shared_export_spec(SharedExportPlatform::UnixElf, &[], Path::new("empty.ver"))
+                .is_none()
+        );
+
+        let mac_path = Path::new("/tmp/mod.exports.txt");
+        let (mac_body, mac_args) =
+            build_shared_export_spec(SharedExportPlatform::MacOs, &syms, mac_path)
+                .expect("macos spec");
+        assert_eq!(SharedExportPlatform::MacOs.file_ext(), "exports.txt");
+        assert_eq!(mac_body, "_PyInit_fast_buf\n_taut_add\n");
+        assert_eq!(mac_args, vec!["-Wl,-exported_symbols_list,/tmp/mod.exports.txt"]);
+
+        let elf_path = Path::new("/tmp/mod.exports.ver");
+        let (elf_body, elf_args) =
+            build_shared_export_spec(SharedExportPlatform::UnixElf, &syms, elf_path)
+                .expect("unix elf spec");
+        assert_eq!(SharedExportPlatform::UnixElf.file_ext(), "exports.ver");
+        assert_eq!(
+            elf_body,
+            "{\n  global:\n    PyInit_fast_buf;\n    taut_add;\n  local:\n    *;\n};\n"
+        );
+        assert_eq!(elf_args, vec!["-Wl,--version-script,/tmp/mod.exports.ver"]);
+
+        let win_path = Path::new(r"C:\Users\runner, admin\AppData\Local\Temp\fast_buf.exports.def");
+        let (win_body, win_args) =
+            build_shared_export_spec(SharedExportPlatform::WindowsMsvc, &syms, win_path)
+                .expect("windows pe-coff spec");
+        assert_eq!(SharedExportPlatform::WindowsMsvc.file_ext(), "exports.def");
+        assert!(!win_body.contains("LIBRARY"));
+        assert_eq!(win_body, "EXPORTS\n    PyInit_fast_buf\n    taut_add\n");
+        assert_eq!(
+            win_args,
+            vec![
+                "-Xlinker",
+                r"/DEF:C:\Users\runner, admin\AppData\Local\Temp\fast_buf.exports.def",
+            ]
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_shared_pyd_exports_def_symbols_with_clang() {
+        use std::ffi::CString;
+
+        #[link(name = "kernel32")]
+        unsafe extern "system" {
+            fn LoadLibraryA(lp_lib_file_name: *const std::ffi::c_char) -> *mut std::ffi::c_void;
+            fn GetProcAddress(
+                h_module: *mut std::ffi::c_void,
+                lp_proc_name: *const std::ffi::c_char,
+            ) -> *const std::ffi::c_void;
+            fn FreeLibrary(h_module: *mut std::ffi::c_void) -> i32;
+        }
+
+        let c_path = unique_temp_path("win_export_test", "c");
+        let obj_path = unique_temp_path("win_export_test", "obj");
+        let def_path = unique_temp_path("win_export_test", SharedExportPlatform::WindowsMsvc.file_ext());
+        let pyd_path = unique_temp_path("win_export_test", "pyd");
+
+        // No `__declspec(dllexport)` — mirrors PE-COFF `.obj` emitted by Kova KIR.
+        let c_src = "long long PyInit_fast_buf(void) { return 42; }\n\
+                     long long internal_hidden_fn(void) { return 7; }\n";
+        fs::write(&c_path, c_src).expect("write test C file");
+
+        let comp = Command::new(host_c_compiler())
+            .args(["-c", "-O2"])
+            .arg(&c_path)
+            .arg("-o")
+            .arg(&obj_path)
+            .output()
+            .expect("compile test C object with clang");
+        assert!(
+            comp.status.success(),
+            "clang -c failed: {}",
+            String::from_utf8_lossy(&comp.stderr)
+        );
+
+        let syms = vec!["PyInit_fast_buf".to_string()];
+        let (def_body, linker_args) =
+            build_shared_export_spec(SharedExportPlatform::WindowsMsvc, &syms, &def_path)
+                .expect("windows def spec");
+        fs::write(&def_path, &def_body).expect("write .def file");
+
+        let mut link_cmd = Command::new(host_c_compiler());
+        link_cmd.arg("-shared");
+        for arg in &linker_args {
+            link_cmd.arg(arg);
+        }
+        let link = link_cmd
+            .arg(&obj_path)
+            .arg("-o")
+            .arg(&pyd_path)
+            .output()
+            .expect("link test .pyd with clang");
+        assert!(
+            link.status.success(),
+            "clang -shared failed: {}",
+            String::from_utf8_lossy(&link.stderr)
+        );
+
+        let pyd_cstr = CString::new(pyd_path.to_str().expect("utf8 pyd path")).expect("cstr");
+        let exp_name = CString::new("PyInit_fast_buf").expect("cstr");
+        let hid_name = CString::new("internal_hidden_fn").expect("cstr");
+
+        unsafe {
+            let hmod = LoadLibraryA(pyd_cstr.as_ptr());
+            assert!(!hmod.is_null(), "LoadLibraryA failed for {}", pyd_path.display());
+            let exp_ptr = GetProcAddress(hmod, exp_name.as_ptr());
+            assert!(
+                !exp_ptr.is_null(),
+                "GetProcAddress failed to find exported symbol PyInit_fast_buf"
+            );
+            let f: extern "C" fn() -> i64 =
+                std::mem::transmute::<*const std::ffi::c_void, extern "C" fn() -> i64>(exp_ptr);
+            assert_eq!(f(), 42);
+            let hid_ptr = GetProcAddress(hmod, hid_name.as_ptr());
+            assert!(
+                hid_ptr.is_null(),
+                "internal_hidden_fn must remain hidden from PE-COFF export table"
+            );
+            assert_ne!(FreeLibrary(hmod), 0);
+        }
+
+        let _ = fs::remove_file(&c_path);
+        let _ = fs::remove_file(&obj_path);
+        let _ = fs::remove_file(&def_path);
+        let _ = fs::remove_file(&pyd_path);
+        let _ = fs::remove_file(pyd_path.with_extension("lib"));
+        let _ = fs::remove_file(pyd_path.with_extension("exp"));
+    }
 
     #[test]
     fn giant_unit_threshold_and_worker_bounds() {
