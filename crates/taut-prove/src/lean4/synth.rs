@@ -1111,6 +1111,7 @@ pub(super) fn synthesize_lean4_proof(
     is_self_rec: bool,
     refined_aliases: &RefinedAliasMap,
     consts: &BTreeMap<String, i64>,
+    repr_tag_fns: &BTreeMap<String, String>,
 ) -> Option<String> {
     if !emitted_def || is_self_rec || !f.type_params.is_empty() {
         return None;
@@ -1140,6 +1141,13 @@ pub(super) fn synthesize_lean4_proof(
     // (covers D-60 auto-synthesized `@ffi.repr(<IntTy>)` `.tag(self)` methods + user classifiers).
     if let Some(enum_pf) = try_synth_enum_match_proof(f, ens, fname, refined_aliases, consts) {
         return Some(enum_pf);
+    }
+
+    // Pattern 6b (DEF-60): Pure method/function over a `@ffi.repr` unit enum delegating to `.tag()`.
+    if let Some(tag_pf) =
+        try_synth_repr_enum_tag_proof(f, ens, fname, refined_aliases, consts, repr_tag_fns)
+    {
+        return Some(tag_pf);
     }
 
     if !f
@@ -1528,10 +1536,15 @@ pub(super) fn synthesize_lean4_proof(
         };
         if let Some(rhs) = other {
             let empty_ov = std::collections::BTreeSet::new();
+            let empty_map = BTreeMap::new();
+            let empty_fields = BTreeMap::new();
             let rctx = super::LeanRenderCtx {
                 overloaded: &empty_ov,
                 distinct_types: &empty_ov,
                 layout: None,
+                local_types: &empty_map,
+                record_field_types: &empty_fields,
+                repr_tag_fns: &empty_map,
             };
             let body_lean = super::render_lean_block_with_ctx(&f.body, false, &rctx);
             let rhs_lean = super::render_lean_expr_with_ctx(rhs, false, &rctx);
@@ -1828,5 +1841,218 @@ fn try_synth_enum_match_proof(
     Some(format!(
         "by\n  cases {} <;> dsimp only [{}] <;> first | decide | omega",
         san_scrut, unfold_list
+    ))
+}
+
+fn expr_uses_repr_tag_call(expr: &Expr) -> bool {
+    match &expr.kind {
+        ExprKind::Call { callee, args } => {
+            if let ExprKind::Field { field, .. } = &callee.kind
+                && field == "tag"
+                && args.is_empty()
+            {
+                return true;
+            }
+            expr_uses_repr_tag_call(callee) || args.iter().any(|a| expr_uses_repr_tag_call(&a.value))
+        }
+        ExprKind::Binary { left, right, .. } => {
+            expr_uses_repr_tag_call(left) || expr_uses_repr_tag_call(right)
+        }
+        ExprKind::Unary { expr: e, .. }
+        | ExprKind::Cast { expr: e, .. }
+        | ExprKind::TryCast { expr: e, .. }
+        | ExprKind::GenericInst { expr: e, .. }
+        | ExprKind::Field { target: e, .. } => expr_uses_repr_tag_call(e),
+        ExprKind::If {
+            cond,
+            then_block,
+            else_branch,
+        } => {
+            expr_uses_repr_tag_call(cond)
+                || block_uses_repr_tag_call(then_block)
+                || else_branch.as_deref().is_some_and(expr_uses_repr_tag_call)
+        }
+        ExprKind::Block(b) | ExprKind::Comptime(b) => block_uses_repr_tag_call(b),
+        ExprKind::Match { scrutinee, arms } => {
+            expr_uses_repr_tag_call(scrutinee)
+                || arms.iter().any(|a| expr_uses_repr_tag_call(&a.body))
+        }
+        _ => false,
+    }
+}
+
+fn block_uses_repr_tag_call(b: &Block) -> bool {
+    b.stmts.iter().any(|st| match st {
+        Stmt::Let { value, .. } => expr_uses_repr_tag_call(value),
+        _ => false,
+    }) || b.tail.as_deref().is_some_and(expr_uses_repr_tag_call)
+}
+
+fn expr_is_decidable_arith_with_enum_tag(
+    expr: &Expr,
+    enum_param_name: &str,
+    repr_tag_fns: &BTreeMap<String, String>,
+) -> bool {
+    match &strip_casts(expr).kind {
+        ExprKind::Int(_) | ExprKind::Bool(_) | ExprKind::Ident(_) => true,
+        ExprKind::Unary { op, expr: inner } => {
+            matches!(op, UnOp::Neg | UnOp::Not)
+                && expr_is_decidable_arith_with_enum_tag(inner, enum_param_name, repr_tag_fns)
+        }
+        ExprKind::Binary { op, left, right } => {
+            let op_ok = match op {
+                BinOp::Add
+                | BinOp::Sub
+                | BinOp::Eq
+                | BinOp::Ne
+                | BinOp::Lt
+                | BinOp::Le
+                | BinOp::Gt
+                | BinOp::Ge
+                | BinOp::And
+                | BinOp::Or
+                | BinOp::Implies => true,
+                BinOp::Mul => {
+                    matches!(strip_casts(left).kind, ExprKind::Int(_))
+                        || matches!(strip_casts(right).kind, ExprKind::Int(_))
+                        || expr_uses_repr_tag_call(left)
+                        || expr_uses_repr_tag_call(right)
+                }
+                BinOp::Div | BinOp::Mod => matches!(strip_casts(right).kind, ExprKind::Int(d) if d > 0),
+                _ => false,
+            };
+            op_ok
+                && expr_is_decidable_arith_with_enum_tag(left, enum_param_name, repr_tag_fns)
+                && expr_is_decidable_arith_with_enum_tag(right, enum_param_name, repr_tag_fns)
+        }
+        ExprKind::If {
+            cond,
+            then_block,
+            else_branch,
+        } => {
+            expr_is_decidable_arith_with_enum_tag(cond, enum_param_name, repr_tag_fns)
+                && block_is_decidable_arith_with_enum_tag(then_block, enum_param_name, repr_tag_fns)
+                && else_branch.as_deref().is_some_and(|e| {
+                    expr_is_decidable_arith_with_enum_tag(e, enum_param_name, repr_tag_fns)
+                })
+        }
+        ExprKind::Block(b) | ExprKind::Comptime(b) => {
+            block_is_decidable_arith_with_enum_tag(b, enum_param_name, repr_tag_fns)
+        }
+        ExprKind::Call { callee, args } => {
+            if let ExprKind::Field { target, field } = &callee.kind {
+                if field == "tag" && args.is_empty() {
+                    let t = strip_casts(target);
+                    if matches!(&t.kind, ExprKind::Ident(s) if s == enum_param_name) {
+                        return true;
+                    }
+                    if let ExprKind::Field { target: et, .. } = &t.kind
+                        && let ExprKind::Ident(ename) = &et.kind
+                        && repr_tag_fns.contains_key(ename)
+                    {
+                        return true;
+                    }
+                }
+                if field == "raw" && args.is_empty() {
+                    return expr_is_decidable_arith_with_enum_tag(
+                        target,
+                        enum_param_name,
+                        repr_tag_fns,
+                    );
+                }
+                if (field == "from" || field == "new") && args.len() == 1 {
+                    return expr_is_decidable_arith_with_enum_tag(
+                        &args[0].value,
+                        enum_param_name,
+                        repr_tag_fns,
+                    );
+                }
+            }
+            false
+        }
+        _ => false,
+    }
+}
+
+fn block_is_decidable_arith_with_enum_tag(
+    b: &Block,
+    enum_param_name: &str,
+    repr_tag_fns: &BTreeMap<String, String>,
+) -> bool {
+    b.stmts.iter().all(|st| match st {
+        Stmt::Let {
+            is_mut: false,
+            value,
+            ..
+        } => expr_is_decidable_arith_with_enum_tag(value, enum_param_name, repr_tag_fns),
+        _ => false,
+    }) && b.tail.as_deref().is_some_and(|t| {
+        expr_is_decidable_arith_with_enum_tag(t, enum_param_name, repr_tag_fns)
+    })
+}
+
+fn try_synth_repr_enum_tag_proof(
+    f: &FnDecl,
+    ens: &Expr,
+    fname: &str,
+    refined_aliases: &RefinedAliasMap,
+    consts: &BTreeMap<String, i64>,
+    repr_tag_fns: &BTreeMap<String, String>,
+) -> Option<String> {
+    if repr_tag_fns.is_empty() {
+        return None;
+    }
+    if !f
+        .ret_ty
+        .as_ref()
+        .is_some_and(|rt| is_int_or_bool_ty(rt, refined_aliases))
+    {
+        return None;
+    }
+    let mut enum_param: Option<(&str, String)> = None;
+    for p in &f.params {
+        if let Some(short) = super::short_named_type(&p.ty)
+            && let Some(tag_fn) = repr_tag_fns.get(&short)
+        {
+            if enum_param.is_some() {
+                return None;
+            }
+            enum_param = Some((p.name.as_str(), super::sanitize_lean_ident(tag_fn)));
+        } else if !is_int_or_bool_ty(&p.ty, refined_aliases) {
+            return None;
+        }
+    }
+    let (ep_name, tag_fn_san) = enum_param?;
+    if !block_uses_repr_tag_call(&f.body) && !expr_uses_repr_tag_call(ens) {
+        return None;
+    }
+    if !block_is_decidable_arith_with_enum_tag(&f.body, ep_name, repr_tag_fns)
+        || !f
+            .requires
+            .iter()
+            .all(|r| expr_is_decidable_arith_with_enum_tag(r, ep_name, repr_tag_fns))
+        || !expr_is_decidable_arith_with_enum_tag(ens, ep_name, repr_tag_fns)
+    {
+        return None;
+    }
+
+    let san_ep = sanitize_lean_ident(ep_name);
+    let mut unfold_names: Vec<String> = vec![fname.to_string(), tag_fn_san];
+    for cname in consts.keys() {
+        if !cname.contains('.') {
+            let san = sanitize_lean_ident(cname);
+            if !unfold_names.contains(&san)
+                && (super::expr_mentions_ident(ens, cname)
+                    || f.requires.iter().any(|r| super::expr_mentions_ident(r, cname))
+                    || super::block_mentions_ident(&f.body, cname))
+            {
+                unfold_names.push(san);
+            }
+        }
+    }
+    let unfold_list = unfold_names.join(", ");
+    Some(format!(
+        "by\n  cases {} <;> dsimp only [{}] <;> repeat (first | decide | omega | split)",
+        san_ep, unfold_list
     ))
 }
