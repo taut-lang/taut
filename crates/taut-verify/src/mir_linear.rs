@@ -1331,7 +1331,7 @@ fn consume_linear_expr(
                 }
             }
         }
-        ExprKind::Block(b) | ExprKind::Unsafe(b) => {
+        ExprKind::Block(b) | ExprKind::Unsafe(b) | ExprKind::Wrapping(b) => {
             let mut r = false;
             check_linear_block(
                 b,

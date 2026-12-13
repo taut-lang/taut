@@ -742,7 +742,7 @@ pub(super) fn rewrite_expr_bindings(
                 rewrite_expr_bindings(&mut a.body, bindings, vis, &arm_locals, attr_diags);
             }
         }
-        ExprKind::Block(b) | ExprKind::Unsafe(b) | ExprKind::Comptime(b) | ExprKind::QuoteExpr(b) => {
+        ExprKind::Block(b) | ExprKind::Unsafe(b) | ExprKind::Wrapping(b) | ExprKind::Comptime(b) | ExprKind::QuoteExpr(b) => {
             rewrite_block_bindings(b, bindings, vis, locals, attr_diags)
         }
         _ => {}

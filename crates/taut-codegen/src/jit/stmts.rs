@@ -1190,6 +1190,9 @@ impl<'a, 'b> FnLower<'a, 'b> {
                 Ok(val)
             }
             ExprKind::Index { target, index } => {
+                if let Some(v) = self.try_lower_rodata_index(target, index, None)? {
+                    return Ok(v);
+                }
                 let target_ty = self.infer_expr_type(target);
                 if let Some((elem_ty, _len, stride, false)) = self.array_layout(&target_ty) {
                     let mut ttemps = Vec::new();
@@ -1464,6 +1467,9 @@ impl<'a, 'b> FnLower<'a, 'b> {
                 Ok(self.call_rt_2_vals(self.rt.rc_get_field, obj, idx_v))
             }
             ExprKind::Index { target, index } => {
+                if let Some(v) = self.try_lower_rodata_index(target, index, Some(temps))? {
+                    return Ok(v);
+                }
                 let target_ty = self.infer_expr_type(target);
                 if let Some((elem_ty, _len, stride, false)) = self.array_layout(&target_ty) {
                     let mut ttemps = Vec::new();

@@ -1584,6 +1584,98 @@ impl LowerCtx {
             }
             _ => {}
         }
+        if self.in_wrapping
+            && matches!(op, AssignOp::AddSet | AssignOp::SubSet | AssignOp::MulSet)
+        {
+            let tbase = self.resolve_alias(&target_exp);
+            let is_int_scalar = matches!(
+                &tbase,
+                TypeExpr::Named { name, .. }
+                    if ScalarKind::from_name(name).is_some_and(|s| s.is_int())
+            );
+            if is_int_scalar {
+                let wfn = match op {
+                    AssignOp::AddSet => "wrapping_add",
+                    AssignOp::SubSet => "wrapping_sub",
+                    _ => "wrapping_mul",
+                };
+                match &lt.kind {
+                    ExprKind::Ident(_) | ExprKind::Field { .. } => {
+                        let wrapped = Expr {
+                            kind: ExprKind::Call {
+                                callee: Box::new(Expr {
+                                    kind: ExprKind::Ident(wfn.into()),
+                                    span,
+                                    id: NodeId::DUMMY,
+                                }),
+                                args: vec![
+                                    CallArg { name: None, value: lt.clone() },
+                                    CallArg { name: None, value: lv },
+                                ],
+                            },
+                            span,
+                            id: NodeId::DUMMY,
+                        };
+                        stmts.push(Stmt::Assign {
+                            id: stmt_id,
+                            target: lt,
+                            op: AssignOp::Set,
+                            value: wrapped,
+                            span,
+                        });
+                        return;
+                    }
+                    ExprKind::Index { target: arr_e, index: idx_e } => {
+                        let iname = format!("__wrap_idx_{}", self.fresh_id());
+                        let idx_ty = self.infer_expr_ty(idx_e, var_types);
+                        stmts.push(Stmt::Let {
+                            name: iname.clone(),
+                            ty: if idx_ty.display_name() != "Any" { Some(idx_ty) } else { None },
+                            value: (**idx_e).clone(),
+                            is_mut: false,
+                            span,
+                        });
+                        let idx_id = Expr {
+                            kind: ExprKind::Ident(iname),
+                            span,
+                            id: NodeId::DUMMY,
+                        };
+                        let place = Expr {
+                            kind: ExprKind::Index {
+                                target: arr_e.clone(),
+                                index: Box::new(idx_id),
+                            },
+                            span: lt.span,
+                            id: lt.id,
+                        };
+                        let wrapped = Expr {
+                            kind: ExprKind::Call {
+                                callee: Box::new(Expr {
+                                    kind: ExprKind::Ident(wfn.into()),
+                                    span,
+                                    id: NodeId::DUMMY,
+                                }),
+                                args: vec![
+                                    CallArg { name: None, value: place.clone() },
+                                    CallArg { name: None, value: lv },
+                                ],
+                            },
+                            span,
+                            id: NodeId::DUMMY,
+                        };
+                        stmts.push(Stmt::Assign {
+                            id: stmt_id,
+                            target: place,
+                            op: AssignOp::Set,
+                            value: wrapped,
+                            span,
+                        });
+                        return;
+                    }
+                    _ => {}
+                }
+            }
+        }
         stmts.push(Stmt::Assign {
             id: stmt_id,
             target: lt,

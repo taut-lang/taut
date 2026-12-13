@@ -1166,6 +1166,52 @@ impl<'a> MirLlvmLowerer<'a> {
             ));
             return Ok(());
         }
+        if let Some((tname, proved)) = taut_mir::parse_rodata_load_callee(callee)
+            && args.len() == 1
+            && let Some(spec) = self.rodata_arrays.get(tname)
+        {
+            let idx_r = self.val_reg(args[0]);
+            if !proved {
+                let oob = self.fresh_tmp();
+                let fail_lbl = self.fresh_lbl("ro_oob");
+                let ok_lbl = self.fresh_lbl("ro_ok");
+                code.push_str(&format!(
+                    "  {} = icmp uge i64 {}, {}\n  br i1 {}, label %{}, label %{}\n{}:\n  call void @taut_rt_assert_fail(i64 {})\n  unreachable\n{}:\n",
+                    oob, idx_r, spec.len, oob, fail_lbl, ok_lbl,
+                    fail_lbl, self.f.span.line, ok_lbl
+                ));
+            }
+            let gsym = format!("@__taut_rodata_arr_{}", spec.sanitized_symbol());
+            let (ety, align) = match spec.elem_bytes {
+                1 => ("i8", 1),
+                2 => ("i16", 2),
+                4 => ("i32", 4),
+                _ => ("i64", 8),
+            };
+            let ep = self.fresh_tmp();
+            let raw = self.fresh_tmp();
+            code.push_str(&format!(
+                "  {} = getelementptr inbounds [{} x {}], ptr {}, i64 0, i64 {}\n  {} = load {}, ptr {}, align {}\n",
+                ep, spec.len, ety, gsym, idx_r, raw, ety, ep, align
+            ));
+            if spec.is_float && spec.elem_bytes == 4 {
+                let f32v = self.fresh_tmp();
+                let f64v = self.fresh_tmp();
+                code.push_str(&format!(
+                    "  {} = bitcast i32 {} to float\n  {} = fpext float {} to double\n  %mv_{} = bitcast double {} to i64\n",
+                    f32v, raw, f64v, f32v, dst.0, f64v
+                ));
+            } else if spec.elem_bytes < 8 {
+                let ext = if spec.signed { "sext" } else { "zext" };
+                code.push_str(&format!(
+                    "  %mv_{} = {} {} {} to i64\n",
+                    dst.0, ext, ety, raw
+                ));
+            } else {
+                code.push_str(&format!("  %mv_{} = add i64 {}, 0\n", dst.0, raw));
+            }
+            return Ok(());
+        }
         if matches!(callee, "wrapping_add" | "wrapping_sub" | "wrapping_mul") && args.len() == 2 {
             let lr = self.val_reg(args[0]);
             let rr = self.val_reg(args[1]);

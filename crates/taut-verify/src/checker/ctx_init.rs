@@ -786,6 +786,15 @@ impl CheckerCtx {
             }
         }
 
+        let smt_const_ints: BTreeMap<String, i64> = consts
+            .iter()
+            .filter_map(|(k, (_, iv, _))| iv.map(|v| (k.clone(), v)))
+            .collect();
+        let smt_bitfields: BTreeMap<String, taut_syntax::layout::BitfieldLayout> = bitfields
+            .keys()
+            .filter_map(|name| layout.bitfield_layout(name).map(|bfl| (name.clone(), bfl)))
+            .collect();
+
         Self {
             type_aliases: type_aliases_arc,
             records: Arc::new(records),
@@ -808,6 +817,8 @@ impl CheckerCtx {
             smt_pure_overloads: Arc::new(smt_pure_overloads),
             smt_float_fns: Arc::new(known_float_fns),
             smt_fn_param_sorts: Arc::new(known_fn_param_sorts),
+            smt_const_ints: Arc::new(smt_const_ints),
+            smt_bitfields: Arc::new(smt_bitfields),
             adt_registry,
             recursive_sccs,
             non_total_fns,
@@ -841,6 +852,7 @@ impl CheckerCtx {
             cur_type_param_bounds: BTreeMap::new(),
             in_unsafe: false,
             in_ghost: false,
+            in_wrapping: false,
             strict_overflow: false,
             collect_semantic: true,
             retain_fn_mem_cache: true,
@@ -853,6 +865,7 @@ impl CheckerCtx {
             ssa_counter: 0,
             cur_float_sorts: BTreeMap::new(),
             cur_bool_vars: BTreeSet::new(),
+            cur_uint64_vars: BTreeSet::new(),
             cur_shadowed_consts: BTreeSet::new(),
             cur_used_idents: BTreeSet::new(),
             cur_call_ret_syms: BTreeMap::new(),
@@ -929,6 +942,8 @@ impl CheckerCtx {
             smt_pure_overloads: Arc::clone(&self.smt_pure_overloads),
             smt_float_fns: Arc::clone(&self.smt_float_fns),
             smt_fn_param_sorts: Arc::clone(&self.smt_fn_param_sorts),
+            smt_const_ints: Arc::clone(&self.smt_const_ints),
+            smt_bitfields: Arc::clone(&self.smt_bitfields),
             adt_registry: Arc::clone(&self.adt_registry),
             recursive_sccs: Arc::clone(&self.recursive_sccs),
             non_total_fns: Arc::clone(&self.non_total_fns),
@@ -962,6 +977,7 @@ impl CheckerCtx {
             cur_type_param_bounds: BTreeMap::new(),
             in_unsafe: false,
             in_ghost: false,
+            in_wrapping: false,
             strict_overflow: self.strict_overflow,
             collect_semantic: self.collect_semantic,
             retain_fn_mem_cache: self.retain_fn_mem_cache,
@@ -974,6 +990,7 @@ impl CheckerCtx {
             ssa_counter: 0,
             cur_float_sorts: BTreeMap::new(),
             cur_bool_vars: BTreeSet::new(),
+            cur_uint64_vars: BTreeSet::new(),
             cur_shadowed_consts: BTreeSet::new(),
             cur_used_idents: BTreeSet::new(),
             cur_call_ret_syms: BTreeMap::new(),
@@ -1105,6 +1122,8 @@ impl CheckerCtx {
         self.active_phases = Vec::new();
         self.cur_float_sorts = BTreeMap::new();
         self.cur_bool_vars = BTreeSet::new();
+        self.cur_uint64_vars = BTreeSet::new();
+        self.in_wrapping = false;
         self.cur_shadowed_consts = BTreeSet::new();
         self.cur_used_idents = BTreeSet::new();
         self.cur_call_ret_syms = BTreeMap::new();
@@ -1138,6 +1157,8 @@ impl CheckerCtx {
         self.smt_pure_overloads = Arc::new(BTreeMap::new());
         self.smt_float_fns = Arc::new(BTreeMap::new());
         self.smt_fn_param_sorts = Arc::new(BTreeMap::new());
+        self.smt_const_ints = Arc::new(BTreeMap::new());
+        self.smt_bitfields = Arc::new(BTreeMap::new());
         self.adt_registry = Arc::new(crate::smt::SmtAdtRegistry::default());
         self.recursive_sccs = Arc::new(BTreeMap::new());
         self.non_total_fns = Arc::new(BTreeSet::new());

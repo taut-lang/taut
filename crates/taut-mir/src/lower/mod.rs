@@ -55,6 +55,7 @@ pub(crate) struct FnLowerer<'a> {
     pub(crate) fn_variadic: &'a BTreeMap<String, (usize, MirType)>,
     pub(crate) const_values: &'a BTreeMap<String, MirConst>,
     pub(crate) const_exprs: &'a BTreeMap<String, Expr>,
+    pub(crate) rodata_arrays: &'a BTreeMap<String, taut_syntax::ast_helpers::RodataArraySpec>,
     /// Maps unqualified variant name (e.g. `Takeover`, `TermNone`, `Ok`) or qualified
     /// `Enum.Variant` to `(enum_name, arity)`.
     pub(crate) enum_variants: &'a BTreeMap<String, (String, usize)>,
@@ -112,6 +113,7 @@ pub(crate) struct FnLowerer<'a> {
     pub(crate) inout_move_out_loads: BTreeMap<MirVal, Vec<MirVal>>,
     pub(crate) has_try_or_closure_or_loop_break: bool,
     pub(crate) seen_load_nodes: BTreeMap<NodeId, usize>,
+    pub(crate) in_wrapping: bool,
 }
 
 impl<'a> FnLowerer<'a> {
@@ -132,7 +134,8 @@ impl<'a> FnLowerer<'a> {
         fn_overloads: &'a BTreeMap<String, Vec<(String, Vec<MirType>, Option<MirType>)>>,
     fn_variadic: &'a BTreeMap<String, (usize, MirType)>,
         const_values: &'a BTreeMap<String, MirConst>,
-    const_exprs: &'a BTreeMap<String, Expr>,
+        const_exprs: &'a BTreeMap<String, Expr>,
+        rodata_arrays: &'a BTreeMap<String, taut_syntax::ast_helpers::RodataArraySpec>,
         enum_variants: &'a BTreeMap<String, (String, usize)>,
         known_type_names: &'a BTreeSet<String>,
         inout_self_methods: &'a BTreeSet<String>,
@@ -171,6 +174,7 @@ impl<'a> FnLowerer<'a> {
             fn_variadic,
             const_values,
             const_exprs,
+            rodata_arrays,
             enum_variants,
             known_type_names,
             inout_self_methods,
@@ -214,7 +218,53 @@ impl<'a> FnLowerer<'a> {
             inout_move_out_loads: BTreeMap::new(),
             has_try_or_closure_or_loop_break: false,
             seen_load_nodes: BTreeMap::new(),
+            in_wrapping: false,
         }
+    }
+
+    pub(crate) fn emit_assign_binop(
+        &mut self,
+        op: AssignOp,
+        lhs: MirVal,
+        rhs: MirVal,
+        ty: MirType,
+        is_u64: bool,
+        stmt_id: NodeId,
+        assign_span: Span,
+    ) -> MirVal {
+        let d = self.fresh_val(ty);
+        self.val_lines.insert(d, assign_span.line as u32);
+        self.val_spans.insert(d, assign_span);
+        if self.in_wrapping && !ty.is_float_like() {
+            if let Some(wfn) = match op {
+                AssignOp::AddSet => Some("wrapping_add"),
+                AssignOp::SubSet => Some("wrapping_sub"),
+                AssignOp::MulSet => Some("wrapping_mul"),
+                _ => None,
+            } {
+                self.emit(MirInst::Call {
+                    dst: d,
+                    callee: wfn.to_string(),
+                    args: vec![lhs, rhs],
+                    ty,
+                });
+                return d;
+            }
+        }
+        let bop = assign_op_mir_name(op, is_u64);
+        let nsw = self
+            .hints
+            .proved_no_overflow
+            .contains_for(stmt_id, Some(&self.fn_name));
+        self.emit(MirInst::BinOp {
+            dst: d,
+            op: bop.to_string(),
+            lhs,
+            rhs,
+            ty,
+            proved_no_overflow: nsw,
+        });
+        d
     }
 
     pub(crate) fn maybe_normalize_int(&mut self, v: MirVal, spec: (u8, bool)) -> MirVal {
@@ -1235,28 +1285,12 @@ impl<'a> FnLowerer<'a> {
                             let mut store_val = if *op != AssignOp::Set {
                                 let lhs = self.record_load(n, target.id);
                                 let is_u64 = slot_ty.is_u64();
-                                let bop = assign_op_mir_name(*op, is_u64);
                                 let ty = if matches!(*op, AssignOp::ShlSet | AssignOp::ShrSet) {
                                     slot_ty
                                 } else {
                                     self.val_ty(lhs).unify(self.val_ty(rhs))
                                 };
-                                let d = self.fresh_val(ty);
-                                let nsw = self
-                                    .hints
-                                    .proved_no_overflow
-                                    .contains_for(*stmt_id, Some(&self.fn_name));
-                                self.val_lines.insert(d, assign_span.line as u32);
-                                self.val_spans.insert(d, *assign_span);
-                                self.emit(MirInst::BinOp {
-                                    dst: d,
-                                    op: bop.to_string(),
-                                    lhs,
-                                    rhs,
-                                    ty,
-                                    proved_no_overflow: nsw,
-                                });
-                                d
+                                self.emit_assign_binop(*op, lhs, rhs, ty, is_u64, *stmt_id, *assign_span)
                             } else {
                                 rhs
                             };
@@ -1304,27 +1338,12 @@ impl<'a> FnLowerer<'a> {
                                         ty: field_ty,
                                     });
                                     let is_u64 = field_ty.is_u64();
-                                    let bop = assign_op_mir_name(*op, is_u64);
                                     let ty = if matches!(*op, AssignOp::ShlSet | AssignOp::ShrSet) {
                                         field_ty
                                     } else {
                                         self.val_ty(old_f).unify(self.val_ty(rhs))
                                     };
-                                    let d = self.fresh_val(ty);
-                                    let nsw = self
-                                        .hints
-                                        .proved_no_overflow
-                                        .contains_for(*stmt_id, Some(&self.fn_name));
-                                    self.val_lines.insert(d, assign_span.line as u32);
-                                    self.emit(MirInst::BinOp {
-                                        dst: d,
-                                        op: bop.to_string(),
-                                        lhs: old_f,
-                                        rhs,
-                                        ty,
-                                        proved_no_overflow: nsw,
-                                    });
-                                    d
+                                    self.emit_assign_binop(*op, old_f, rhs, ty, is_u64, *stmt_id, *assign_span)
                                 } else {
                                     rhs
                                 };
@@ -1376,26 +1395,12 @@ impl<'a> FnLowerer<'a> {
                                                 ty: field_ty,
                                             });
                                             let is_u64 = field_ty.is_u64();
-                                            let bop = assign_op_mir_name(op_val, is_u64);
                                             let ty = if matches!(op_val, AssignOp::ShlSet | AssignOp::ShrSet) {
                                                 field_ty
                                             } else {
                                                 this.val_ty(old_f).unify(this.val_ty(rhs))
                                             };
-                                            let d = this.fresh_val(ty);
-                                            let nsw = this
-                                                .hints
-                                                .proved_no_overflow
-                                                .contains_for(assign_node_id, Some(&this.fn_name));
-                                            this.emit(MirInst::BinOp {
-                                                dst: d,
-                                                op: bop.to_string(),
-                                                lhs: old_f,
-                                                rhs,
-                                                ty,
-                                                proved_no_overflow: nsw,
-                                            });
-                                            d
+                                            this.emit_assign_binop(op_val, old_f, rhs, ty, is_u64, assign_node_id, this.cur_span)
                                         } else {
                                             rhs
                                         };
@@ -1469,26 +1474,12 @@ impl<'a> FnLowerer<'a> {
                                         proved_in_bounds: safe,
                                     });
                                     let is_u64 = self.val_ty(old_v).is_u64();
-                                    let bop = assign_op_mir_name(*op, is_u64);
                                     let ty = if matches!(*op, AssignOp::ShlSet | AssignOp::ShrSet) {
                                         self.val_ty(old_v)
                                     } else {
                                         self.val_ty(old_v).unify(self.val_ty(rhs))
                                     };
-                                    let d = self.fresh_val(ty);
-                                    let nsw = self
-                                        .hints
-                                        .proved_no_overflow
-                                        .contains_for(*stmt_id, Some(&self.fn_name));
-                                    self.val_lines.insert(d, assign_span.line as u32);
-                                    self.emit(MirInst::BinOp {
-                                        dst: d,
-                                        op: bop.to_string(),
-                                        lhs: old_v,
-                                        rhs,
-                                        ty,
-                                        proved_no_overflow: nsw,
-                                    });
+                                    let d = self.emit_assign_binop(*op, old_v, rhs, ty, is_u64, *stmt_id, *assign_span);
                                     self.emit(MirInst::StoreIndex {
                                         target: aname,
                                         index: idx,
@@ -1526,26 +1517,12 @@ impl<'a> FnLowerer<'a> {
                                                 proved_in_bounds: safe,
                                             });
                                             let is_u64 = this.val_ty(old_v).is_u64();
-                                            let bop = assign_op_mir_name(op_val, is_u64);
                                             let ty = if matches!(op_val, AssignOp::ShlSet | AssignOp::ShrSet) {
                                                 this.val_ty(old_v)
                                             } else {
                                                 this.val_ty(old_v).unify(this.val_ty(rhs))
                                             };
-                                            let d = this.fresh_val(ty);
-                                            let nsw = this
-                                                .hints
-                                                .proved_no_overflow
-                                                .contains_for(assign_node_id, Some(&this.fn_name));
-                                            this.emit(MirInst::BinOp {
-                                                dst: d,
-                                                op: bop.to_string(),
-                                                lhs: old_v,
-                                                rhs,
-                                                ty,
-                                                proved_no_overflow: nsw,
-                                            });
-                                            d
+                                            this.emit_assign_binop(op_val, old_v, rhs, ty, is_u64, assign_node_id, this.cur_span)
                                         } else {
                                             rhs
                                         };

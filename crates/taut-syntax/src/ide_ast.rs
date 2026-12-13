@@ -106,6 +106,7 @@ pub fn audit_expr_ide_coverage(kind: &ExprKind) -> IdeCoverage {
         | ExprKind::Cast { .. }
         | ExprKind::TryCast { .. }
         | ExprKind::Unsafe(_)
+        | ExprKind::Wrapping(_)
         | ExprKind::Comptime(_)
         | ExprKind::ComptimeIf { .. }
         | ExprKind::ComptimeFor { .. }
@@ -397,6 +398,7 @@ fn collect_expr_spans(expr: &Expr, off: usize, out: &mut Vec<(usize, usize)>) {
         }
         ExprKind::Block(b)
         | ExprKind::Unsafe(b)
+        | ExprKind::Wrapping(b)
         | ExprKind::Comptime(b)
         | ExprKind::QuoteExpr(b) => collect_block_spans(b, off, out),
         ExprKind::Lambda { body, .. } => collect_expr_spans(body, off, out),
@@ -598,6 +600,7 @@ pub fn find_record_lit_field_owner(prog: &Program, cursor_off: usize, word: &str
             }
             ExprKind::Block(b)
             | ExprKind::Unsafe(b)
+        | ExprKind::Wrapping(b)
             | ExprKind::Comptime(b)
             | ExprKind::QuoteExpr(b) => visit_block(b, off, word, best),
             ExprKind::Lambda { body, .. } => visit_expr(body, off, word, best),
@@ -763,7 +766,7 @@ pub fn resolve_local_binding_span(prog: &Program, cursor_off: usize, name: &str)
                     }
                 }
             }
-            ExprKind::Block(b) | ExprKind::Unsafe(b) | ExprKind::Comptime(b) => {
+            ExprKind::Block(b) | ExprKind::Unsafe(b) | ExprKind::Wrapping(b) | ExprKind::Comptime(b) => {
                 if b.span.start <= off && off <= b.span.end {
                     scan_block(b, off, name, found);
                 }
@@ -1008,7 +1011,7 @@ fn walk_expr_for_inlay_hints<V: InlayHintVisitor>(
                 walk_expr_for_inlay_hints(&arm.body, locals, visitor);
             }
         }
-        ExprKind::Block(b) | ExprKind::Unsafe(b) | ExprKind::Comptime(b) => {
+        ExprKind::Block(b) | ExprKind::Unsafe(b) | ExprKind::Wrapping(b) | ExprKind::Comptime(b) => {
             let mut inner = locals.clone();
             walk_block_for_inlay_hints(b, &mut inner, visitor);
         }

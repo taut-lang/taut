@@ -614,3 +614,68 @@ pub pure fn bump_attr(attribute Int, section Int) Int
     );
     let _ = fs::remove_dir_all(&tmp);
 }
+
+#[test]
+fn lean4_export_bitfield_and_wrapping_machine_checks() {
+    let src = r#"
+@ffi.repr(UInt64)
+record ObMeta {
+    kind UInt64 : 16,
+    gc UInt64 : 8,
+    is_marked Bool : 1,
+}
+
+pure fn pack_meta(k UInt64, g UInt64, m Bool) UInt64 {
+    let hdr = ObMeta { kind = k, gc = g, is_marked = m }
+    hdr.raw()
+}
+
+pure fn unpack_kind(raw UInt64) UInt64 {
+    let hdr = ObMeta.from_raw(raw)
+    hdr.kind
+}
+
+pure fn wrap_mix(a Int, b Int) Int
+ensures result == a.wrapping_mul(31).wrapping_add(b)
+{
+    wrapping { a * 31 + b }
+}
+"#;
+    let prog = taut_syntax::parse(src).expect("parse");
+    let tmp = std::env::temp_dir().join(format!(
+        "taut_lean4_bf_wrap_test_{}",
+        std::process::id()
+    ));
+    let _ = fs::remove_dir_all(&tmp);
+    let manifest = write_lean4_export_dir(&tmp, &prog, "BitfieldWrapSpec").expect("export");
+    let spec = fs::read_to_string(tmp.join(&manifest.spec_file)).unwrap();
+    assert!(
+        spec.contains("structure ObMeta where")
+            && spec.contains("def ObMeta.raw (self : ObMeta) : Int :=")
+            && spec.contains("def ObMeta.from_raw (raw : Int) : ObMeta :="),
+        "expected Lean 4 bitfield structure + raw/from_raw helpers:\n{}",
+        spec
+    );
+    assert!(
+        spec.contains("def pack_meta") && spec.contains("def unpack_kind"),
+        "expected pure functions using ObMeta.raw/from_raw to be exported:\n{}",
+        spec
+    );
+    assert!(
+        spec.contains("tautWrapAdd (tautWrapMul a 31) b"),
+        "expected wrapping block to lower to tautWrapAdd/tautWrapMul in Lean 4:\n{}",
+        spec
+    );
+    assert!(
+        contains_unsound_lean_token(&spec).is_none(),
+        "expected 0 sorry/admit/axiom in bitfield+wrapping spec:\n{}",
+        spec
+    );
+    let rep = verify_lean4_certificates_dir(&tmp).expect("verify lean4 bitfield+wrapping");
+    assert!(
+        rep.ok && rep.verified == 1,
+        "live Lean 4 verification of bitfield + wrapping spec failed: {:?}",
+        rep.failed
+    );
+    let _ = fs::remove_dir_all(&tmp);
+}

@@ -357,7 +357,7 @@ impl CheckerCtx {
             }
             ExprKind::Cast { ty, .. } => ty.clone(),
             ExprKind::TryCast { ty, .. } => generic_ty("Result", vec![ty.clone(), named_ty("Text")]),
-            ExprKind::Unsafe(b) | ExprKind::Comptime(b) => {
+            ExprKind::Unsafe(b) | ExprKind::Wrapping(b) | ExprKind::Comptime(b) => {
                 if let Some(t) = &b.tail {
                     self.infer_expr_type_expected(t, expected, var_types)
                 } else if block_always_diverges(b) {
@@ -1731,6 +1731,9 @@ impl CheckerCtx {
             },
             ExprKind::Unsafe(b) => {
                 ExprKind::Unsafe(self.alpha_rename_block(b, env_map, old_map, used_names))
+            }
+            ExprKind::Wrapping(b) => {
+                ExprKind::Wrapping(self.alpha_rename_block(b, env_map, old_map, used_names))
             }
             ExprKind::Comptime(b) => {
                 ExprKind::Comptime(self.alpha_rename_block(b, env_map, old_map, used_names))

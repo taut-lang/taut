@@ -3,6 +3,83 @@
 
 use super::*;
 
+fn emit_bitfield_lean4(
+    bf: &BitfieldDecl,
+    eng: &taut_syntax::layout::LayoutEngine,
+    lean: &mut String,
+) {
+    let short_bf = bf.name.rsplit('.').next().unwrap_or(bf.name.as_str());
+    let bname = sanitize_lean_ident(short_bf);
+    let Some(bfl) = eng.bitfield_layout(&bf.name) else {
+        return;
+    };
+    lean.push_str(&format!("structure {} where\n", bname));
+    for fl in &bfl.fields {
+        let fty = if fl.is_bool { "Bool" } else { "Int" };
+        lean.push_str(&format!("  {} : {}\n", sanitize_lean_ident(&fl.name), fty));
+    }
+    lean.push_str("  deriving Inhabited, DecidableEq\n");
+
+    let mut raw_acc: Option<String> = None;
+    for fl in &bfl.fields {
+        let fname = sanitize_lean_ident(&fl.name);
+        let val_expr = if fl.is_bool {
+            format!("(if self.{} then (1 : Int) else 0)", fname)
+        } else {
+            format!("self.{}", fname)
+        };
+        let masked = if fl.bit_width < 64 {
+            format!("(tautBand {} {})", val_expr, fl.mask)
+        } else {
+            val_expr
+        };
+        let shifted = if fl.bit_offset == 0 {
+            masked
+        } else {
+            format!("(tautShl {} {})", masked, fl.bit_offset)
+        };
+        raw_acc = Some(match raw_acc {
+            None => shifted,
+            Some(prev) => format!("(tautBor {} {})", prev, shifted),
+        });
+    }
+    let mut raw_body = raw_acc.unwrap_or_else(|| "0".to_string());
+    if bfl.backing.bit_width() < 64 {
+        raw_body = format!("(tautBand {} {})", raw_body, bfl.backing.mask_u64());
+    }
+    lean.push_str(&format!(
+        "def {}.raw (self : {}) : Int :=\n  {}\n",
+        bname, bname, raw_body
+    ));
+
+    let mut fparts: Vec<String> = Vec::with_capacity(bfl.fields.len());
+    for fl in &bfl.fields {
+        let fname = sanitize_lean_ident(&fl.name);
+        let shifted = if fl.bit_offset == 0 {
+            "raw".to_string()
+        } else {
+            format!("((BitVec.ofInt 64 raw) >>> {}).toInt", fl.bit_offset)
+        };
+        let masked = if fl.bit_width < 64 {
+            format!("(tautBand {} {})", shifted, fl.mask)
+        } else {
+            shifted
+        };
+        let fval = if fl.is_bool {
+            format!("(decide ({} ≠ 0))", masked)
+        } else {
+            masked
+        };
+        fparts.push(format!("{} := {}", fname, fval));
+    }
+    lean.push_str(&format!(
+        "def {}.from_raw (raw : Int) : {} :=\n  {{ {} }}\n\n",
+        bname,
+        bname,
+        fparts.join(", ")
+    ));
+}
+
 pub fn export_program_to_lean4(program: &Program, module_name: &str) -> Lean4ExportOutput {
     let mod_ident = sanitize_lean_ident(module_name);
     let is_imported_std_fid = |fid: u32| -> bool {
@@ -43,6 +120,7 @@ pub fn export_program_to_lean4(program: &Program, module_name: &str) -> Lean4Exp
                         || f.ensures.iter().any(expr_uses_bitwise)
                 })
             }
+            Item::Bitfield(bf) if !is_imported_std_fid(bf.span.file_id) => true,
             _ => false,
         });
     let mut lean = String::with_capacity(8192);
@@ -79,6 +157,11 @@ pub fn export_program_to_lean4(program: &Program, module_name: &str) -> Lean4Exp
                 known_globals.insert(v.name.clone());
                 known_globals.insert(format!("{}.{}", en.name, v.name));
             }
+        }
+        if let Item::Bitfield(bf) = item {
+            let short_bf = bf.name.rsplit('.').next().unwrap_or(bf.name.as_str());
+            known_globals.insert(bf.name.clone());
+            known_globals.insert(short_bf.to_string());
         }
     }
 
@@ -425,6 +508,20 @@ pub fn export_program_to_lean4(program: &Program, module_name: &str) -> Lean4Exp
             ));
         }
         lean.push('\n');
+    }
+    if program.items.iter().any(|it| matches!(it, Item::Bitfield(_))) {
+        let bf_eng = taut_syntax::layout::LayoutEngine::from_program(program);
+        for item in &program.items {
+            if let Item::Bitfield(bf) = item {
+                let short_bf = bf.name.rsplit('.').next().unwrap_or(bf.name.as_str());
+                if !should_emit_type(&bf.name, bf.span.file_id)
+                    || !emitted_types.insert(short_bf.to_string())
+                {
+                    continue;
+                }
+                emit_bitfield_lean4(bf, &bf_eng, &mut lean);
+            }
+        }
     }
     if !deferred_aliases.is_empty() {
         for ta in deferred_aliases {
@@ -793,7 +890,7 @@ fn collect_all_ident_refs_expr(expr: &Expr, out: &mut BTreeSet<String>) {
                 collect_all_ident_refs_expr(&arm.body, out);
             }
         }
-        ExprKind::Block(b) | ExprKind::Unsafe(b) | ExprKind::Comptime(b) => {
+        ExprKind::Block(b) | ExprKind::Unsafe(b) | ExprKind::Wrapping(b) | ExprKind::Comptime(b) => {
             collect_all_ident_refs_block(b, out);
         }
         ExprKind::List(es) | ExprKind::Tuple(es) => {
@@ -925,6 +1022,11 @@ pub(super) fn export_verify_lean_bridge_spec(
                 known_globals.insert(v.name.clone());
                 known_globals.insert(format!("{}.{}", en.name, v.name));
             }
+        }
+        if let Item::Bitfield(bf) = item {
+            let short_bf = bf.name.rsplit('.').next().unwrap_or(bf.name.as_str());
+            known_globals.insert(bf.name.clone());
+            known_globals.insert(short_bf.to_string());
         }
         if let Item::Const(c) = item
             && !c.is_mutable_static()
@@ -1088,6 +1190,10 @@ pub(super) fn export_verify_lean_bridge_spec(
             || e.decl.ensures.iter().any(expr_uses_bytes_codec)
     });
     let needs_bitwise_prelude = needs_bytes_prelude
+        || program
+            .items
+            .iter()
+            .any(|it| matches!(it, Item::Bitfield(bf) if should_emit_type(&bf.name)))
         || cone_entries.iter().any(|e| {
             block_uses_bitwise(&e.decl.body)
                 || e.decl.requires.iter().any(expr_uses_bitwise)
@@ -1318,6 +1424,18 @@ pub(super) fn export_verify_lean_bridge_spec(
             ));
         }
         lean.push('\n');
+    }
+    if program.items.iter().any(|it| matches!(it, Item::Bitfield(_))) {
+        let bf_eng = taut_syntax::layout::LayoutEngine::from_program(program);
+        for item in &program.items {
+            if let Item::Bitfield(bf) = item {
+                let short_bf = bf.name.rsplit('.').next().unwrap_or(bf.name.as_str());
+                if !should_emit_type(&bf.name) || !emitted_types.insert(short_bf.to_string()) {
+                    continue;
+                }
+                emit_bitfield_lean4(bf, &bf_eng, &mut lean);
+            }
+        }
     }
     if !deferred_aliases.is_empty() {
         for ta in deferred_aliases {

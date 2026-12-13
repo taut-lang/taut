@@ -166,7 +166,7 @@ fn collect_expr_user_idents(e: &Expr, out: &mut BTreeSet<String>) {
         | ExprKind::ArrayRepeat { value: expr, .. } => {
             collect_expr_user_idents(expr, out);
         }
-        ExprKind::Unsafe(b) | ExprKind::Comptime(b) | ExprKind::Block(b) => {
+        ExprKind::Unsafe(b) | ExprKind::Wrapping(b) | ExprKind::Comptime(b) | ExprKind::Block(b) => {
             collect_block_user_idents(b, out);
         }
         ExprKind::Binary { left, right, .. } => {

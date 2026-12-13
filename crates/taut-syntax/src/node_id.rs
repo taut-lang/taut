@@ -564,6 +564,7 @@ impl NodeIdAssigner {
                 }
             }
             ExprKind::Unsafe(b)
+            | ExprKind::Wrapping(b)
             | ExprKind::Comptime(b)
             | ExprKind::QuoteExpr(b)
             | ExprKind::Block(b) => self.visit_block(b),
@@ -1020,6 +1021,7 @@ impl NodeIdCollector {
                 }
             }
             ExprKind::Unsafe(b)
+            | ExprKind::Wrapping(b)
             | ExprKind::Comptime(b)
             | ExprKind::QuoteExpr(b)
             | ExprKind::Block(b) => self.visit_block(b),

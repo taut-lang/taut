@@ -534,9 +534,25 @@ pub struct MirFunction {
     pub dce_removed: usize,
 }
 
+/// Parses a `.rodata` fixed lookup table load callee emitted by `taut-mir`:
+/// - `__mir_rodata_load::<name>` -> `Some((name, true))` (bounds statically proved by L0/Z3!)
+/// - `__mir_rodata_load_chk::<name>` -> `Some((name, false))` (emit runtime bounds check)
+pub fn parse_rodata_load_callee(callee: &str) -> Option<(&str, bool)> {
+    if let Some(name) = callee.strip_prefix("__mir_rodata_load::") {
+        Some((name, true))
+    } else if let Some(name) = callee.strip_prefix("__mir_rodata_load_chk::") {
+        Some((name, false))
+    } else {
+        None
+    }
+}
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct MirProgram {
     pub functions: Vec<MirFunction>,
+    /// Immutable compile-time constant scalar fixed-size lookup tables lowered to static `.rodata`.
+    #[serde(default)]
+    pub rodata_arrays: BTreeMap<String, taut_syntax::ast_helpers::RodataArraySpec>,
 }
 
 /// Exact two's-complement integer truncation + sign/zero extension matching Cranelift JIT
@@ -973,6 +989,7 @@ fn lower_program_core(
     let mut record_field_defaults: BTreeMap<String, Vec<(String, Expr)>> = BTreeMap::new();
     let mut const_values: BTreeMap<String, MirConst> = BTreeMap::new();
     let mut const_exprs: BTreeMap<String, Expr> = BTreeMap::new();
+    let mut rodata_arrays: BTreeMap<String, taut_syntax::ast_helpers::RodataArraySpec> = BTreeMap::new();
     let mut mutable_statics: BTreeSet<String> = BTreeSet::new();
     let mut enum_variants: BTreeMap<String, (String, usize)> = BTreeMap::new();
     let mut known_type_names: BTreeSet<String> = BTreeSet::new();
@@ -1097,8 +1114,14 @@ fn lower_program_core(
                 if let Some(val) = cv {
                     const_values.insert(c.name.clone(), val);
                 } else {
+                    if let Some(spec) = taut_syntax::ast_helpers::extract_rodata_array_spec(c) {
+                        rodata_arrays.insert(c.name.clone(), spec);
+                    }
                     const_exprs.insert(c.name.clone(), c.value.clone());
                 }
+            }
+            Item::Bitfield(bf) => {
+                known_type_names.insert(bf.name.clone());
             }
             Item::Impl(imp) => {
                 for m in &imp.methods {
@@ -1346,6 +1369,7 @@ fn lower_program_core(
             &fn_variadic,
             &const_values,
             &const_exprs,
+            &rodata_arrays,
             &enum_variants,
             &known_type_names,
             &inout_self_methods,
@@ -1503,7 +1527,7 @@ fn lower_program_core(
         }
         functions.push(mf);
     }
-    MirProgram { functions }
+    MirProgram { functions, rodata_arrays }
 }
 
 /// Backend-agnostic scalar loop-invariant expression decoded from `MirLoopInfo.invariants`,

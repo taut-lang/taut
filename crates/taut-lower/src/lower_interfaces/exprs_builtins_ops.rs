@@ -12,7 +12,13 @@ impl LowerCtx {
         sp: Span,
         expr_id: NodeId,
     ) -> Expr {
-        let lt = self.lower_expr(target, var_types, ret_ty, None);
+        let is_rodata_arr = matches!(&target.kind, ExprKind::Ident(s) if !var_types.contains_key(s) && self.rodata_const_arrays.contains_key(s))
+            && !matches!(&index.kind, ExprKind::Range { .. });
+        let lt = if is_rodata_arr {
+            target.clone()
+        } else {
+            self.lower_expr(target, var_types, ret_ty, None)
+        };
         // Authoritative Typed HIR dispatch (`taut-verify` is the single source of truth for
         // `Index` resolution; duplicate user-op type re-inference in `taut-lower` is eliminated).
         if let Some(resolved) = self.hir.index_ops.get(&expr_id).cloned() {

@@ -502,7 +502,7 @@ fn expr_is_pure(
                 )
             })
         }
-        ExprKind::Block(b) => block_is_pure(
+        ExprKind::Block(b) | ExprKind::Wrapping(b) => block_is_pure(
             b,
             candidates,
             all_fns,

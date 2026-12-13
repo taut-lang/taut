@@ -131,7 +131,7 @@ pub(in crate::smt) fn encode_expr_with_mode(
     if mode == BlockMode::MustReturn
         && !matches!(
             &expr.kind,
-            ExprKind::If { .. } | ExprKind::Match { .. } | ExprKind::Block(_)
+            ExprKind::If { .. } | ExprKind::Match { .. } | ExprKind::Block(_) | ExprKind::Wrapping(_)
         )
     {
         return Err("non-returning tail expression in statement-position branch".into());
@@ -1919,7 +1919,10 @@ fn expr_encodes_as_bool_term(expr: &Expr) -> bool {
                 | BinOp::Gt
                 | BinOp::Ge
         ),
-        ExprKind::Block(b) => b.tail.as_deref().is_some_and(expr_encodes_as_bool_term),
+        ExprKind::Block(b) | ExprKind::Wrapping(b) => b
+            .tail
+            .as_deref()
+            .is_some_and(expr_encodes_as_bool_term),
         ExprKind::If {
             then_block,
             else_branch,

@@ -983,6 +983,7 @@ impl<'a> Parser<'a> {
     #[inline(never)]
     pub(super) fn parse_for_stmt(&mut self, label: Option<String>) -> Result<Stmt, ParseError> {
         let start = self.bump().span;
+        let mut is_indexed_pair = false;
         let binding = if self.peek().kind == TokenKind::LParen {
             self.bump();
             let mut names = Vec::new();
@@ -1002,7 +1003,13 @@ impl<'a> Parser<'a> {
             ForBinding::Tuple(names)
         } else {
             let (n, _) = self.expect_ident()?;
-            ForBinding::Ident(n)
+            if self.eat(&TokenKind::Comma) {
+                let (v, _) = self.expect_ident()?;
+                is_indexed_pair = true;
+                ForBinding::Tuple(vec![n, v])
+            } else {
+                ForBinding::Ident(n)
+            }
         };
         self.expect(TokenKind::In)?;
         // Support BOTH `for row in UPPER_CONST { ... }` (where `{` opens the loop body)
@@ -1047,111 +1054,149 @@ impl<'a> Parser<'a> {
         }
         let mut body = self.parse_block()?;
         let span = start.merge(body.span);
-        // Zero-cost `for (i, x) in xs.enumerate() [invariants] [decreases] { body }` desugaring:
-        if step.is_none() {
+        // Zero-cost `for i, x in xs [step s] [invariants] [decreases] { body }` AND
+        // `for (i, x) in xs.enumerate() [invariants] [decreases] { body }` desugaring into a
+        // counted `for i in 0..len(xs) { let x = xs[i]; ... }` loop (proving `0 <= i < len(xs)` at L0Fast!):
+        let indexed_target: Option<(&Expr, &str, &str)> = if is_indexed_pair {
+            if let ForBinding::Tuple(ref names) = binding {
+                if names.len() == 2 {
+                    Some((&iter, names[0].as_str(), names[1].as_str()))
+                } else {
+                    None
+                }
+            } else {
+                None
+            }
+        } else if step.is_none() {
             if let ForBinding::Tuple(ref names) = binding {
                 if names.len() == 2 {
                     if let ExprKind::Call { callee, args } = &iter.kind {
                         if args.is_empty() {
                             if let ExprKind::Field { target, field } = &callee.kind {
                                 if field == "enumerate" {
-                                    let idx_name = if names[0] == "_" {
-                                        format!("__enum_i_{}", start.start)
-                                    } else {
-                                        names[0].clone()
-                                    };
-                                    let val_name = names[1].clone();
-                                    let tspan = target.span;
-                                    let is_pure = Self::is_pure_place_expr(target);
-                                    let src_expr = if is_pure {
-                                        (**target).clone()
-                                    } else {
-                                        Expr {
-                                            kind: ExprKind::Ident(format!("__enum_src_{}", start.start)),
-                                            span: tspan,
-                                         id: Default::default() }
-                                    };
-                                    if val_name != "_" {
-                                        let elem_bind = Stmt::Let {
-                                            name: val_name,
-                                            ty: None,
-                                            value: Expr {
-                                                kind: ExprKind::Index {
-                                                    target: Box::new(src_expr.clone()),
-                                                    index: Box::new(Expr {
-                                                        kind: ExprKind::Ident(idx_name.clone()),
-                                                        span: tspan,
-                                                     id: Default::default() }),
-                                                },
-                                                span: tspan,
-                                             id: Default::default() },
-                                            is_mut: false,
-                                            span: tspan,
-                                        };
-                                        body.stmts.insert(0, elem_bind);
-                                    }
-                                    let range_iter = Expr {
-                                        kind: ExprKind::Range {
-                                            start: Box::new(Expr {
-                                                kind: ExprKind::Int(0),
-                                                span: tspan,
-                                             id: Default::default() }),
-                                            end: Box::new(Expr {
-                                                kind: ExprKind::Call {
-                                                    callee: Box::new(Expr {
-                                                        kind: ExprKind::Ident("len".into()),
-                                                        span: tspan,
-                                                     id: Default::default() }),
-                                                    args: vec![CallArg {
-                                                        name: None,
-                                                        value: src_expr.clone(),
-                                                    }],
-                                                },
-                                                span: tspan,
-                                             id: Default::default() }),
-                                        },
-                                        span: tspan,
-                                     id: Default::default() };
-                                    let for_stmt = Stmt::For {
-                                        label: label.clone(),
-                                        binding: ForBinding::Ident(idx_name),
-                                        iter: range_iter,
-                                        step: None,
-                                        invariants,
-                                        decreases,
-                                        body,
-                                        span,
-                                    };
-                                    if is_pure {
-                                        return Ok(for_stmt);
-                                    } else {
-                                        return Ok(Stmt::Expr {
-                                            expr: Expr {
-                                                kind: ExprKind::Block(Block {
-                                                    stmts: vec![
-                                                        Stmt::Let {
-                                                            name: format!("__enum_src_{}", start.start),
-                                                            ty: None,
-                                                            value: (**target).clone(),
-                                                            is_mut: false,
-                                                            span: tspan,
-                                                        },
-                                                        for_stmt,
-                                                    ],
-                                                    tail: None,
-                                                    span,
-                                                }),
-                                                span,
-                                             id: Default::default() },
-                                            is_discard: false,
-                                            span,
-                                        });
-                                    }
+                                    Some((target.as_ref(), names[0].as_str(), names[1].as_str()))
+                                } else {
+                                    None
                                 }
+                            } else {
+                                None
                             }
+                        } else {
+                            None
                         }
+                    } else {
+                        None
                     }
+                } else {
+                    None
                 }
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+        if let Some((target, raw_idx_name, raw_val_name)) = indexed_target {
+            let idx_name = if raw_idx_name == "_" {
+                format!("__enum_i_{}", start.start)
+            } else {
+                raw_idx_name.to_string()
+            };
+            let val_name = raw_val_name.to_string();
+            let tspan = target.span;
+            let is_pure = Self::is_pure_place_expr(target);
+            let src_expr = if is_pure {
+                target.clone()
+            } else {
+                Expr {
+                    kind: ExprKind::Ident(format!("__enum_src_{}", start.start)),
+                    span: tspan,
+                    id: Default::default(),
+                }
+            };
+            if val_name != "_" {
+                let elem_bind = Stmt::Let {
+                    name: val_name,
+                    ty: None,
+                    value: Expr {
+                        kind: ExprKind::Index {
+                            target: Box::new(src_expr.clone()),
+                            index: Box::new(Expr {
+                                kind: ExprKind::Ident(idx_name.clone()),
+                                span: tspan,
+                                id: Default::default(),
+                            }),
+                        },
+                        span: tspan,
+                        id: Default::default(),
+                    },
+                    is_mut: false,
+                    span: tspan,
+                };
+                body.stmts.insert(0, elem_bind);
+            }
+            let range_iter = Expr {
+                kind: ExprKind::Range {
+                    start: Box::new(Expr {
+                        kind: ExprKind::Int(0),
+                        span: tspan,
+                        id: Default::default(),
+                    }),
+                    end: Box::new(Expr {
+                        kind: ExprKind::Call {
+                            callee: Box::new(Expr {
+                                kind: ExprKind::Ident("len".into()),
+                                span: tspan,
+                                id: Default::default(),
+                            }),
+                            args: vec![CallArg {
+                                name: None,
+                                value: src_expr.clone(),
+                            }],
+                        },
+                        span: tspan,
+                        id: Default::default(),
+                    }),
+                },
+                span: tspan,
+                id: Default::default(),
+            };
+            let for_stmt = Stmt::For {
+                label: label.clone(),
+                binding: ForBinding::Ident(idx_name),
+                iter: range_iter,
+                step,
+                invariants,
+                decreases,
+                body,
+                span,
+            };
+            if is_pure {
+                return Ok(for_stmt);
+            } else {
+                let target_owned = target.clone();
+                return Ok(Stmt::Expr {
+                    expr: Expr {
+                        kind: ExprKind::Block(Block {
+                            stmts: vec![
+                                Stmt::Let {
+                                    name: format!("__enum_src_{}", start.start),
+                                    ty: None,
+                                    value: target_owned,
+                                    is_mut: false,
+                                    span: tspan,
+                                },
+                                for_stmt,
+                            ],
+                            tail: None,
+                            span,
+                        }),
+                        span,
+                        id: Default::default(),
+                    },
+                    is_discard: false,
+                    span,
+                });
             }
         }
         Ok(Stmt::For {
@@ -1221,7 +1266,7 @@ impl<'a> Parser<'a> {
             ExprKind::Call { callee, .. } => {
                 matches!(&callee.kind, ExprKind::Ident(f) if f == "panic" || f == "unreachable")
             }
-            ExprKind::Block(b) | ExprKind::Unsafe(b) => Self::block_diverges(b),
+            ExprKind::Block(b) | ExprKind::Unsafe(b) | ExprKind::Wrapping(b) => Self::block_diverges(b),
             ExprKind::If {
                 then_block,
                 else_branch: Some(eb),

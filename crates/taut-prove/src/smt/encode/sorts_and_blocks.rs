@@ -148,7 +148,7 @@ pub(in crate::smt) fn collect_smt_idents_expr(expr: &Expr, out: &mut BTreeSet<St
                 collect_smt_idents_expr(&a.body, out);
             }
         }
-        ExprKind::Block(b) | ExprKind::Unsafe(b) | ExprKind::Comptime(b) => {
+        ExprKind::Block(b) | ExprKind::Unsafe(b) | ExprKind::Wrapping(b) | ExprKind::Comptime(b) => {
             collect_smt_idents_stmts(&b.stmts, b.tail.as_deref(), out);
         }
         ExprKind::Quantifier { var, lo, hi, body, .. } => {
@@ -858,7 +858,7 @@ pub(in crate::smt) fn expr_float_sort_core(
                 )
             })
         }),
-        ExprKind::Block(blk) => block_float_sort(
+        ExprKind::Block(blk) | ExprKind::Wrapping(blk) => block_float_sort(
             blk,
             subst,
             float_vars,

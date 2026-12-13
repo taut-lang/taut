@@ -177,10 +177,11 @@ impl CheckerCtx {
                 self.check_expr_effects(inner, in_async, in_pure, no_heap, fn_name, true);
             }
             ExprKind::RecordLit { name, fields, .. } => {
-                let is_stack_pod_c_record = self.records.get(name).is_some_and(|rec| {
-                    taut_syntax::is_c_layout_attrs(&rec.attrs)
-                        && rec.fields.iter().all(|f| self.is_pod_stack_type(&f.ty, 0))
-                });
+                let is_stack_pod_c_record = self.bitfields.contains_key(name)
+                    || self.records.get(name).is_some_and(|rec| {
+                        taut_syntax::is_c_layout_attrs(&rec.attrs)
+                            && rec.fields.iter().all(|f| self.is_pod_stack_type(&f.ty, 0))
+                    });
                 if no_heap && !is_stack_pod_c_record {
                     self.diagnostics.push(Diagnostic {
                         code: "E0701".into(),
@@ -489,7 +490,7 @@ impl CheckerCtx {
                     self.check_expr_effects(&a.body, in_async, in_pure, no_heap, fn_name, inside_block_on);
                 }
             }
-            ExprKind::Block(b) | ExprKind::Unsafe(b) => {
+            ExprKind::Block(b) | ExprKind::Unsafe(b) | ExprKind::Wrapping(b) => {
                 self.check_block_effects(b, in_async, in_pure, no_heap, fn_name, inside_block_on);
             }
             ExprKind::Index { target, index } => {
@@ -649,6 +650,8 @@ impl CheckerCtx {
             )
             .with_revealed_fns(self.cur_revealed_fns.clone())
             .with_adt_registry(Arc::clone(&self.adt_registry))
+            .with_const_ints(Arc::clone(&self.smt_const_ints))
+            .with_bitfields(Arc::clone(&self.smt_bitfields))
     }
 
     #[inline(never)]
@@ -1742,6 +1745,7 @@ impl CheckerCtx {
                                         BTreeMap::new(),
                                     ));
                                 } else if sk == ScalarKind::U64 {
+                                    self.cur_uint64_vars.insert(var_name.to_string());
                                     // Exact u64::MAX = 2 * i64::MAX + 1 = 18446744073709551615
                                     let max_u64_expr = Expr {
                                         kind: ExprKind::Binary {

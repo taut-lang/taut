@@ -1130,13 +1130,44 @@ pub(crate) fn eval_mir_fn_bounded_inout(
                                 .ok_or_else(|| format!("undefined SSA value %{} in call", a.0))?,
                         );
                     }
+                    if let Some((tname, _proved)) = crate::parse_rodata_load_callee(callee)
+                        && cargs.len() == 1
+                    {
+                        let MirValue::Int(idx) = &cargs[0] else {
+                            return Err("__mir_rodata_load expects Int index".into());
+                        };
+                        let spec = prog.rodata_arrays.get(tname).ok_or_else(|| {
+                            format!("missing .rodata array `{}` in MirProgram", tname)
+                        })?;
+                        if *idx < 0 || (*idx as usize) >= spec.len {
+                            return Err(format!(
+                                "rodata array `{}` index {} out of bounds 0..{}",
+                                tname, idx, spec.len
+                            ));
+                        }
+                        let i = *idx as usize;
+                        let out = if spec.is_float {
+                            MirValue::Float(spec.read_float(i).unwrap_or(0.0))
+                        } else if spec.is_bool {
+                            MirValue::Bool(spec.read_int(i).unwrap_or(0) != 0)
+                        } else {
+                            MirValue::Int(spec.read_int(i).unwrap_or(0))
+                        };
+                        vals.insert(*dst, out);
+                        continue;
+                    }
                     let has_field_inout = args
                         .iter()
                         .any(|a| val_place_path.get(a).is_some_and(|(_, p)| !p.is_empty()));
+                    let needs_narrow_wrap = matches!(
+                        callee.as_str(),
+                        "wrapping_add" | "wrapping_sub" | "wrapping_mul"
+                    ) && f.val_int_widths.contains_key(dst);
                     let can_trampoline = (trampolined || !fn_has_inout_or_self(f))
                         && frame_cell_addrs.is_empty()
                         && !f.call_inout_writebacks.contains_key(dst)
-                        && !has_field_inout;
+                        && !has_field_inout
+                        && !needs_narrow_wrap;
                     if can_trampoline
                         && let Some(discard_to_unit) =
                             is_tail_call_return_mode(f, cur_bb, inst_idx, *dst)
@@ -1177,6 +1208,16 @@ pub(crate) fn eval_mir_fn_bounded_inout(
                             }
                         }
                     }
+                    let rv = if needs_narrow_wrap {
+                        match (rv, f.val_int_widths.get(dst).copied()) {
+                            (MirValue::Int(n), Some((bits, signed))) => {
+                                MirValue::Int(truncate_to_int_width(n, bits, signed))
+                            }
+                            (other, _) => other,
+                        }
+                    } else {
+                        rv
+                    };
                     vals.insert(*dst, rv);
                 }
                 MirInst::MethodCall {

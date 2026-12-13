@@ -961,7 +961,7 @@ impl CheckerCtx {
                     self.collect_mutated_targets_in_expr_opt(&a.body, arm_vt.as_ref(), out);
                 }
             }
-            ExprKind::Block(b) | ExprKind::Unsafe(b) | ExprKind::Comptime(b) => {
+            ExprKind::Block(b) | ExprKind::Unsafe(b) | ExprKind::Wrapping(b) | ExprKind::Comptime(b) => {
                 self.collect_mutated_targets_in_block_opt(b, var_types, out);
             }
             ExprKind::ComptimeFor { iter, body, .. } => {

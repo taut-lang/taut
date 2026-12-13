@@ -651,6 +651,12 @@ pub struct SmtQuery {
     /// Variables with user-defined ADT sorts (`var_name -> enum_name`).
     pub adt_vars: BTreeMap<String, String>,
     pub vars: BTreeMap<String, SmtSort>,
+    /// Variables with unsigned 64-bit (`UInt64`/`USize`) semantics for exact `QF_BV` encoding.
+    pub uint64_vars: BTreeSet<String>,
+    /// Compile-time integer constants visible in pure expressions (`const NAME = ...`).
+    pub const_ints: Arc<BTreeMap<String, i64>>,
+    /// Register-packed C-style `: N` bitfield layouts visible in `QF_BV` bit-packing queries.
+    pub bitfields: Arc<BTreeMap<String, taut_syntax::layout::BitfieldLayout>>,
     pub premises: Vec<String>,
     pub goal: String,
     pub(crate) raw_premises: Vec<(Expr, BTreeMap<String, String>)>,

@@ -150,6 +150,10 @@ impl<'a> LlvmFnGen<'a> {
                         return Ok("0".into());
                     }
                     self.emit_fixed_array_bounds_check(&i, alen, expr.id);
+                    if let Some(out) = self.try_emit_rodata_index_load(target, &i) {
+                        self.flush_temps(&itemps);
+                        return Ok(out);
+                    }
                     if let Some(vname) = target.as_ident()
                         && let Some((stka, elem_ir, arr_count, _)) =
                             self.stack_array_allocas.get(vname).cloned()
@@ -701,6 +705,10 @@ impl<'a> LlvmFnGen<'a> {
                         return Ok("0".into());
                     }
                     self.emit_fixed_array_bounds_check(&i, alen, expr.id);
+                    if let Some(out) = self.try_emit_rodata_index_load(target, &i) {
+                        self.flush_temps(&itemps);
+                        return Ok(out);
+                    }
                     if let Some(vname) = target.as_ident()
                         && let Some((stka, elem_ir, arr_count, _)) =
                             self.stack_array_allocas.get(vname).cloned()
@@ -1927,6 +1935,16 @@ impl<'a> LlvmFnGen<'a> {
         }
         self.temp_rc_scopes.pop();
         Ok(o)
+    }
+
+    #[inline(never)]
+    fn try_emit_rodata_index_load(&mut self, target: &Expr, idx_ir: &str) -> Option<String> {
+        let vname = target.as_ident()?;
+        if self.var_ptrs.contains_key(vname) {
+            return None;
+        }
+        let spec = self.rodata_arrays.get(vname)?.clone();
+        Some(self.emit_rodata_array_load_ir(&spec, idx_ir))
     }
 }
 

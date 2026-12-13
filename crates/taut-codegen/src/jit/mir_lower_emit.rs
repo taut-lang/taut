@@ -1082,6 +1082,37 @@ impl<'a, 'b> MirJitEmitter<'a, 'b> {
             self.val_map.insert(*dst, r);
             return Ok(false);
         }
+        if let Some((tname, proved)) = taut_mir::parse_rodata_load_callee(callee)
+            && args.len() == 1
+            && let Some((ptr, spec)) = self.plan.rodata_array_ptrs.get(tname)
+        {
+            let idx = self.get_val(args[0])?;
+            if !proved {
+                let len_v = self.builder.ins().iconst(types::I64, spec.len as i64);
+                let oob = self.builder.ins().icmp(IntCC::UnsignedGreaterThanOrEqual, idx, len_v);
+                let fail_bb = self.builder.create_block();
+                let ok_bb = self.builder.create_block();
+                self.builder.ins().brif(oob, fail_bb, &[], ok_bb, &[]);
+                self.builder.switch_to_block(fail_bb);
+                self.builder.seal_block(fail_bb);
+                self.emit_trap_unwind(self.rt.assert_fail, self.plan.f.span.line);
+                self.builder.switch_to_block(ok_bb);
+                self.builder.seal_block(ok_bb);
+            }
+            let base = self.builder.ins().iconst(types::I64, *ptr);
+            let sv = self.builder.ins().iconst(types::I64, spec.elem_bytes as i64);
+            let off = self.builder.ins().imul(idx, sv);
+            let ep = self.builder.ins().iadd(base, off);
+            let out = self.emit_typed_mem_load(
+                ep,
+                spec.elem_bytes,
+                spec.signed,
+                spec.is_bool,
+                spec.is_float,
+            );
+            self.val_map.insert(*dst, out);
+            return Ok(false);
+        }
         if matches!(callee, "wrapping_add" | "wrapping_sub" | "wrapping_mul") && args.len() == 2 {
             let l = self.get_val(args[0])?;
             let r = self.get_val(args[1])?;

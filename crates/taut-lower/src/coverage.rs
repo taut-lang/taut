@@ -264,7 +264,7 @@ fn max_line_in_expr(expr: &Expr) -> usize {
                 best = best.max(max_line_in_expr(&a.body));
             }
         }
-        ExprKind::Block(b) | ExprKind::Unsafe(b) => {
+        ExprKind::Block(b) | ExprKind::Unsafe(b) | ExprKind::Wrapping(b) => {
             best = best.max(max_line_in_block(b));
         }
         ExprKind::Lambda { body, .. } => {
@@ -759,7 +759,7 @@ impl CoverageInstrumenter {
                     };
                 }
             }
-            ExprKind::Block(blk) | ExprKind::Unsafe(blk) => {
+            ExprKind::Block(blk) | ExprKind::Unsafe(blk) | ExprKind::Wrapping(blk) => {
                 self.instrument_block(fn_name, blk);
             }
             ExprKind::Lambda { body, .. } => {

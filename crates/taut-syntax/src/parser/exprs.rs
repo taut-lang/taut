@@ -1630,6 +1630,16 @@ impl<'a> Parser<'a> {
                 span: start_span,
             });
         }
+        if s == "wrapping" && self.peek_ahead_non_nl(1).kind == TokenKind::LBrace {
+            let start = self.bump().span;
+            let blk = self.parse_block()?;
+            let span = start.merge(blk.span);
+            return Ok(Expr {
+                kind: ExprKind::Wrapping(blk),
+                span,
+                id: Default::default(),
+            });
+        }
         if s == "old" && self.peek_ahead_non_nl(1).kind == TokenKind::LParen {
             self.bump();
             self.bump();

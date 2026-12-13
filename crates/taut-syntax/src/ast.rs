@@ -972,6 +972,8 @@ pub enum ExprKind {
         ty: TypeExpr,
     },
     Unsafe(Block),
+    /// Block-scoped two's-complement wrapping integer arithmetic (`wrapping { ... }`).
+    Wrapping(Block),
     Comptime(Block),
     ComptimeIf {
         cond: Box<Expr>,

@@ -1199,7 +1199,7 @@ pub(super) fn collect_pattern_names(pat: &Pattern, out: &mut BTreeSet<String>) {
 
 pub(super) fn expr_contains_return(expr: &Expr) -> bool {
     match &expr.kind {
-        ExprKind::Block(b) | ExprKind::Unsafe(b) => block_contains_return(b),
+        ExprKind::Block(b) | ExprKind::Unsafe(b) | ExprKind::Wrapping(b) => block_contains_return(b),
         ExprKind::If { cond, then_block, else_branch } => {
             expr_contains_return(cond)
                 || block_contains_return(then_block)
@@ -1320,7 +1320,7 @@ pub(super) fn collect_lambda_free_vars_expr(expr: &Expr, out: &mut BTreeSet<Stri
                 .collect();
             collect_free_vars_expr(body, &bound, out);
         }
-        ExprKind::Block(b) | ExprKind::Unsafe(b) | ExprKind::Comptime(b) => {
+        ExprKind::Block(b) | ExprKind::Unsafe(b) | ExprKind::Wrapping(b) | ExprKind::Comptime(b) => {
             collect_lambda_free_vars_block(b, out);
         }
         ExprKind::If { cond, then_block, else_branch } => {
@@ -1507,7 +1507,7 @@ pub(super) fn collect_free_vars_expr(expr: &Expr, bound: &BTreeSet<String>, free
                 collect_free_vars_expr(&arm.body, &abound, free);
             }
         }
-        ExprKind::Block(b) | ExprKind::Unsafe(b) => collect_free_vars_block(b, bound, free),
+        ExprKind::Block(b) | ExprKind::Unsafe(b) | ExprKind::Wrapping(b) => collect_free_vars_block(b, bound, free),
         ExprKind::Lambda { params, body, .. } => {
             let mut lbound = bound.clone();
             for p in params {

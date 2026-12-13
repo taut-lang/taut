@@ -775,6 +775,10 @@ pub(super) fn render_lean_expr_with_ctx(
         ExprKind::Block(b) | ExprKind::Unsafe(b) | ExprKind::Comptime(b) => {
             render_lean_block_with_ctx(b, prop_mode, ctx)
         }
+        ExprKind::Wrapping(b) => {
+            let rewritten = rewrite_wrapping_block_for_lean(b);
+            render_lean_block_ctx(&rewritten, prop_mode, overloaded)
+        }
         ExprKind::Call { callee, args } => {
             if let ExprKind::Field { target, field } = &callee.kind {
                 if field == "raw" && args.is_empty() {
@@ -1158,6 +1162,91 @@ pub(super) fn render_lean_block_with_ctx(
     }
 }
 
+fn rewrite_wrapping_expr_for_lean(expr: &Expr) -> Expr {
+    let mut e = expr.clone();
+    match &mut e.kind {
+        ExprKind::Binary { op, left, right } => {
+            let nl = rewrite_wrapping_expr_for_lean(left);
+            let nr = rewrite_wrapping_expr_for_lean(right);
+            if matches!(op, BinOp::Add | BinOp::Sub | BinOp::Mul) {
+                let m = match op {
+                    BinOp::Add => "wrapping_add",
+                    BinOp::Sub => "wrapping_sub",
+                    _ => "wrapping_mul",
+                };
+                return Expr::new(
+                    ExprKind::Call {
+                        callee: Box::new(Expr::new(
+                            ExprKind::Field {
+                                target: Box::new(nl),
+                                field: m.to_string(),
+                            },
+                            e.span,
+                        )),
+                        args: vec![CallArg {
+                            name: None,
+                            value: nr,
+                        }],
+                    },
+                    e.span,
+                );
+            }
+            *left = Box::new(nl);
+            *right = Box::new(nr);
+        }
+        ExprKind::Unary { expr: inner, .. }
+        | ExprKind::Cast { expr: inner, .. }
+        | ExprKind::TryCast { expr: inner, .. }
+        | ExprKind::GenericInst { expr: inner, .. } => {
+            *inner = Box::new(rewrite_wrapping_expr_for_lean(inner));
+        }
+        ExprKind::Call { callee, args } => {
+            *callee = Box::new(rewrite_wrapping_expr_for_lean(callee));
+            for a in args {
+                a.value = rewrite_wrapping_expr_for_lean(&a.value);
+            }
+        }
+        ExprKind::If {
+            cond,
+            then_block,
+            else_branch,
+        } => {
+            *cond = Box::new(rewrite_wrapping_expr_for_lean(cond));
+            *then_block = rewrite_wrapping_block_for_lean(then_block);
+            if let Some(eb) = else_branch {
+                *eb = Box::new(rewrite_wrapping_expr_for_lean(eb));
+            }
+        }
+        ExprKind::Block(b) | ExprKind::Unsafe(b) | ExprKind::Wrapping(b) => {
+            *b = rewrite_wrapping_block_for_lean(b);
+        }
+        _ => {}
+    }
+    e
+}
+
+fn rewrite_wrapping_block_for_lean(blk: &Block) -> Block {
+    let mut b = blk.clone();
+    for st in &mut b.stmts {
+        match st {
+            Stmt::Let { value, .. }
+            | Stmt::LetTuple { value, .. }
+            | Stmt::Assign { value, .. }
+            | Stmt::Expr { expr: value, .. } => {
+                *value = rewrite_wrapping_expr_for_lean(value);
+            }
+            Stmt::Return { value: Some(v), .. } => {
+                *v = rewrite_wrapping_expr_for_lean(v);
+            }
+            _ => {}
+        }
+    }
+    if let Some(t) = &mut b.tail {
+        *t = Box::new(rewrite_wrapping_expr_for_lean(t));
+    }
+    b
+}
+
 fn is_simple_pure_body(blk: &Block) -> bool {
     let mut mut_vars = BTreeSet::new();
     for st in &blk.stmts {
@@ -1221,7 +1310,7 @@ pub(super) fn expr_mentions_ident(expr: &Expr, target: &str) -> bool {
             expr_mentions_ident(scrutinee, target)
                 || arms.iter().any(|a| expr_mentions_ident(&a.body, target))
         }
-        ExprKind::Block(b) | ExprKind::Unsafe(b) | ExprKind::Comptime(b) => {
+        ExprKind::Block(b) | ExprKind::Unsafe(b) | ExprKind::Wrapping(b) | ExprKind::Comptime(b) => {
             block_mentions_ident(b, target)
         }
         ExprKind::Quantifier { lo, hi, body, .. } => {
@@ -1369,6 +1458,11 @@ fn collect_expr_call_deps(
                         | "write_u16_le"
                         | "write_u32_le"
                         | "write_u64_le"
+                        | "raw"
+                        | "from_raw"
+                        | "tag"
+                        | "from_tag"
+                        | "name"
                 );
                 if !supported_method {
                     return false;
@@ -1437,7 +1531,7 @@ fn collect_expr_call_deps(
             }
             true
         }
-        ExprKind::Block(b) | ExprKind::Unsafe(b) | ExprKind::Comptime(b) => {
+        ExprKind::Block(b) | ExprKind::Unsafe(b) | ExprKind::Wrapping(b) | ExprKind::Comptime(b) => {
             collect_block_call_deps(b, known_globals, overloaded, locals, deps)
         }
         ExprKind::Quantifier {
@@ -1771,7 +1865,7 @@ fn expr_uses_bitwise(expr: &Expr) -> bool {
                 || block_uses_bitwise(then_block)
                 || else_branch.as_deref().is_some_and(expr_uses_bitwise)
         }
-        ExprKind::Block(b) | ExprKind::Unsafe(b) | ExprKind::Comptime(b) => block_uses_bitwise(b),
+        ExprKind::Block(b) | ExprKind::Unsafe(b) | ExprKind::Wrapping(b) | ExprKind::Comptime(b) => block_uses_bitwise(b),
         ExprKind::Call { callee, args } => {
             expr_uses_bitwise(callee) || args.iter().any(|a| expr_uses_bitwise(&a.value))
         }
@@ -1838,7 +1932,7 @@ fn expr_uses_bytes_codec(expr: &Expr) -> bool {
                 || block_uses_bytes_codec(then_block)
                 || else_branch.as_deref().is_some_and(expr_uses_bytes_codec)
         }
-        ExprKind::Block(b) | ExprKind::Unsafe(b) | ExprKind::Comptime(b) => {
+        ExprKind::Block(b) | ExprKind::Unsafe(b) | ExprKind::Wrapping(b) | ExprKind::Comptime(b) => {
             block_uses_bytes_codec(b)
         }
         ExprKind::Match { scrutinee, arms } => {
@@ -2022,7 +2116,7 @@ pub(super) fn expr_has_unsafe_or_raw_ptr(expr: &Expr) -> bool {
                         || expr_has_unsafe_or_raw_ptr(&a.body)
                 })
         }
-        ExprKind::Block(b) | ExprKind::Comptime(b) => block_has_unsafe_or_raw_ptr(b),
+        ExprKind::Block(b) | ExprKind::Wrapping(b) | ExprKind::Comptime(b) => block_has_unsafe_or_raw_ptr(b),
         ExprKind::List(es) | ExprKind::Tuple(es) => es.iter().any(expr_has_unsafe_or_raw_ptr),
         ExprKind::ArrayRepeat { value, .. } => expr_has_unsafe_or_raw_ptr(value),
         ExprKind::RecordLit { fields, .. } => {

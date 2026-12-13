@@ -506,7 +506,20 @@ impl CheckerCtx {
                     );
                     let recv_ty = self.infer_expr_type(target, var_types);
                     self.record_semantic_expr_end_type(target.span, &recv_ty);
-                    if let Some(res) = self.resolve_method_overload(&recv_ty, field, &[], args, var_types, expr.span) {
+                    if field == "raw"
+                        && matches!(self.resolve_base_type(&recv_ty), TypeExpr::Named { ref name, .. } if self.bitfields.contains_key(name))
+                    {
+                        if !args.is_empty() {
+                            self.diagnostics.push(Diagnostic {
+                                code: "E0202".into(),
+                                message: "bitfield `.raw()` expects 0 arguments".into(),
+                                span: expr.span,
+                                notes: vec![],
+                                counterexample: BTreeMap::new(),
+                            });
+                        }
+                        lambdas_checked = true;
+                    } else if let Some(res) = self.resolve_method_overload(&recv_ty, field, &[], args, var_types, expr.span) {
                         match res {
                             Ok(mdecl) => {
                                 let inst = self.instantiate_method_from_args(&mdecl, true, args, var_types);

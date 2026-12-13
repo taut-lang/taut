@@ -796,6 +796,7 @@ impl L0Env {
                     .map(|e| Box::new(Self::subst_pure_pred_expr(e, subst, depth + 1))),
             },
             ExprKind::Block(blk) => ExprKind::Block(Self::subst_pure_pred_block(blk, subst, depth + 1)),
+            ExprKind::Wrapping(blk) => ExprKind::Wrapping(Self::subst_pure_pred_block(blk, subst, depth + 1)),
             other => other.clone(),
         };
         Expr {

@@ -421,7 +421,7 @@ pub(crate) fn collect_mutated_outer_var_ids_in_expr(
                 collect_mutated_outer_var_ids_in_expr(&a.body, &arm_env, out);
             }
         }
-        ExprKind::Block(b) | ExprKind::Unsafe(b) | ExprKind::Comptime(b) => {
+        ExprKind::Block(b) | ExprKind::Unsafe(b) | ExprKind::Wrapping(b) | ExprKind::Comptime(b) => {
             collect_mutated_outer_var_ids_in_block(b, outer_env, out);
         }
         ExprKind::Call { callee, args } => {

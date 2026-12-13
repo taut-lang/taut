@@ -163,7 +163,7 @@ pub fn infer_expr_display_type(
                     .as_deref()
                     .and_then(|e| infer_expr_display_type(e, prog, locals))
             }),
-        ExprKind::Block(b) | ExprKind::Unsafe(b) | ExprKind::Comptime(b) => b
+        ExprKind::Block(b) | ExprKind::Unsafe(b) | ExprKind::Wrapping(b) | ExprKind::Comptime(b) => b
             .tail
             .as_deref()
             .and_then(|e| infer_expr_display_type(e, prog, locals)),
@@ -231,7 +231,7 @@ pub fn collect_call_sites_expr(expr: &Expr, out: &mut Vec<(String, Span)>) {
                 collect_call_sites_expr(eb, out);
             }
         }
-        ExprKind::Block(b) | ExprKind::Unsafe(b) => collect_call_sites_block(b, out),
+        ExprKind::Block(b) | ExprKind::Unsafe(b) | ExprKind::Wrapping(b) => collect_call_sites_block(b, out),
         ExprKind::Match { scrutinee, arms } => {
             collect_call_sites_expr(scrutinee, out);
             for arm in arms {
@@ -450,7 +450,7 @@ where
         } => Ok(on_expr(cond)
             && on_block(then_block)
             && else_branch.as_deref().is_none_or(on_expr)),
-        ExprKind::Block(b) | ExprKind::Unsafe(b) => Ok(on_block(b)),
+        ExprKind::Block(b) | ExprKind::Unsafe(b) | ExprKind::Wrapping(b) => Ok(on_block(b)),
         _ => Err(()),
     }
 }
@@ -540,7 +540,7 @@ pub fn count_ident_occurrences_expr(e: &Expr, name: &str) -> usize {
                     })
                     .sum::<usize>()
         }
-        ExprKind::Block(b) | ExprKind::Unsafe(b) => count_ident_occurrences_block(b, name),
+        ExprKind::Block(b) | ExprKind::Unsafe(b) | ExprKind::Wrapping(b) => count_ident_occurrences_block(b, name),
         _ => 1,
     }
 }
@@ -620,7 +620,7 @@ pub fn expr_mentions_ident(name: &str, expr: &Expr) -> bool {
                     .as_deref()
                     .is_some_and(|e| expr_mentions_ident(name, e))
         }
-        ExprKind::Block(b) | ExprKind::Unsafe(b) | ExprKind::Comptime(b) => {
+        ExprKind::Block(b) | ExprKind::Unsafe(b) | ExprKind::Wrapping(b) | ExprKind::Comptime(b) => {
             block_mentions_ident(name, b)
         }
         ExprKind::Match { scrutinee, arms } => {
@@ -704,7 +704,7 @@ pub fn expr_has_no_return_or_break(e: &Expr) -> bool {
                         && expr_has_no_return_or_break(&a.body)
                 })
         }
-        ExprKind::Block(b) | ExprKind::Unsafe(b) => block_has_no_return_or_break(b),
+        ExprKind::Block(b) | ExprKind::Unsafe(b) | ExprKind::Wrapping(b) => block_has_no_return_or_break(b),
         _ => false,
     }
 }
@@ -765,7 +765,7 @@ fn collect_expr_return_exprs<'a>(e: &'a Expr, out: &mut Vec<Option<&'a Expr>>) {
                 collect_expr_return_exprs(&a.body, out);
             }
         }
-        ExprKind::Block(b) | ExprKind::Unsafe(b) => collect_fn_return_exprs(b, out),
+        ExprKind::Block(b) | ExprKind::Unsafe(b) | ExprKind::Wrapping(b) => collect_fn_return_exprs(b, out),
         _ => {}
     }
 }
@@ -876,4 +876,168 @@ pub fn expr_as_field_access(e: &Expr) -> Option<(&Expr, &str)> {
         ExprKind::Field { target, field } => Some((target.as_ref(), field.as_str())),
         _ => None,
     }
+}
+
+/// Packed little-endian constant scalar fixed-size lookup table extracted from an immutable
+/// `const` declaration (`pub const LUT [UInt8; N] = ...` or `comptime { ... }`).
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct RodataArraySpec {
+    pub name: String,
+    pub elem_ty_name: String,
+    pub elem_bytes: u8,
+    pub signed: bool,
+    pub is_float: bool,
+    pub is_bool: bool,
+    pub len: usize,
+    pub raw_bytes: Vec<u8>,
+}
+
+impl RodataArraySpec {
+    /// Reads element `idx` as a sign/zero-extended `i64` (for integer/bool tables).
+    pub fn read_int(&self, idx: usize) -> Option<i64> {
+        if idx >= self.len || self.is_float {
+            return None;
+        }
+        let off = idx * (self.elem_bytes as usize);
+        let slice = self.raw_bytes.get(off..off + self.elem_bytes as usize)?;
+        Some(match (self.elem_bytes, self.signed) {
+            (1, true) => (slice[0] as i8) as i64,
+            (1, false) => slice[0] as i64,
+            (2, true) => i16::from_le_bytes([slice[0], slice[1]]) as i64,
+            (2, false) => u16::from_le_bytes([slice[0], slice[1]]) as i64,
+            (4, true) => i32::from_le_bytes([slice[0], slice[1], slice[2], slice[3]]) as i64,
+            (4, false) => u32::from_le_bytes([slice[0], slice[1], slice[2], slice[3]]) as i64,
+            (8, _) => i64::from_le_bytes([
+                slice[0], slice[1], slice[2], slice[3], slice[4], slice[5], slice[6], slice[7],
+            ]),
+            _ => return None,
+        })
+    }
+
+    /// Reads element `idx` as `f64` (for `Float32` / `Float64` tables).
+    pub fn read_float(&self, idx: usize) -> Option<f64> {
+        if idx >= self.len || !self.is_float {
+            return None;
+        }
+        let off = idx * (self.elem_bytes as usize);
+        let slice = self.raw_bytes.get(off..off + self.elem_bytes as usize)?;
+        match self.elem_bytes {
+            4 => Some(f32::from_le_bytes([slice[0], slice[1], slice[2], slice[3]]) as f64),
+            8 => Some(f64::from_le_bytes([
+                slice[0], slice[1], slice[2], slice[3], slice[4], slice[5], slice[6], slice[7],
+            ])),
+            _ => None,
+        }
+    }
+
+    /// Canonical sanitized symbol suffix safe for LLVM IR and Kova KIR identifiers.
+    pub fn sanitized_symbol(&self) -> String {
+        self.name
+            .chars()
+            .map(|c| if c.is_ascii_alphanumeric() || c == '_' { c } else { '_' })
+            .collect()
+    }
+}
+
+fn eval_const_scalar_int(e: &Expr) -> Option<i64> {
+    match &e.kind {
+        ExprKind::Int(n) => Some(*n),
+        ExprKind::Bool(b) => Some(if *b { 1 } else { 0 }),
+        ExprKind::Unary { op: UnOp::Neg, expr } => eval_const_scalar_int(expr).map(|v| v.wrapping_neg()),
+        ExprKind::Unary { op: UnOp::BitNot, expr } => eval_const_scalar_int(expr).map(|v| !v),
+        ExprKind::Cast { expr, .. } => eval_const_scalar_int(expr),
+        _ => None,
+    }
+}
+
+fn eval_const_scalar_float(e: &Expr) -> Option<f64> {
+    match &e.kind {
+        ExprKind::Float(x) => Some(*x),
+        ExprKind::Int(n) => Some(*n as f64),
+        ExprKind::Unary { op: UnOp::Neg, expr } => eval_const_scalar_float(expr).map(|v| -v),
+        ExprKind::Cast { expr, .. } => eval_const_scalar_float(expr),
+        _ => None,
+    }
+}
+
+/// Extracts a packed little-endian `.rodata` array spec from an immutable `const` declaration
+/// of scalar fixed-size array type (`[UInt8; N]`, `[Int32; N]`, `[Int; N]`, `[Float64; N]`, etc.).
+pub fn extract_rodata_array_spec(c: &ConstDecl) -> Option<RodataArraySpec> {
+    if c.is_mutable_static() {
+        return None;
+    }
+    let TypeExpr::Array { elem, len, .. } = &c.ty else {
+        return None;
+    };
+    if *len == 0 || *len > 65_536 {
+        return None;
+    }
+    let TypeExpr::Named { name: elem_ty_name, args, .. } = elem.as_ref() else {
+        return None;
+    };
+    if !args.is_empty() {
+        return None;
+    }
+    let short = elem_ty_name.rsplit('.').next().unwrap_or(elem_ty_name.as_str());
+    let (elem_bytes, signed, is_float, is_bool): (u8, bool, bool, bool) = match short {
+        "Int8" => (1, true, false, false),
+        "UInt8" | "Byte" => (1, false, false, false),
+        "Bool" => (1, false, false, true),
+        "Int16" => (2, true, false, false),
+        "UInt16" => (2, false, false, false),
+        "Int32" => (4, true, false, false),
+        "UInt32" => (4, false, false, false),
+        "Int" | "Int64" | "ISize" => (8, true, false, false),
+        "UInt64" | "USize" => (8, false, false, false),
+        "Float32" => (4, false, true, false),
+        "Float" | "Float64" => (8, false, true, false),
+        _ => return None,
+    };
+
+    let mut raw_bytes = Vec::with_capacity(*len * elem_bytes as usize);
+    let mut push_elem = |e: &Expr| -> Option<()> {
+        if is_float {
+            let x = eval_const_scalar_float(e)?;
+            if elem_bytes == 4 {
+                raw_bytes.extend_from_slice(&(x as f32).to_le_bytes());
+            } else {
+                raw_bytes.extend_from_slice(&x.to_le_bytes());
+            }
+        } else {
+            let n = eval_const_scalar_int(e)?;
+            match elem_bytes {
+                1 => raw_bytes.push((if is_bool { u8::from(n != 0) } else { n as u8 }) as u8),
+                2 => raw_bytes.extend_from_slice(&(n as u16).to_le_bytes()),
+                4 => raw_bytes.extend_from_slice(&(n as u32).to_le_bytes()),
+                8 => raw_bytes.extend_from_slice(&(n as u64).to_le_bytes()),
+                _ => return None,
+            }
+        }
+        Some(())
+    };
+
+    match &c.value.kind {
+        ExprKind::List(elems) if elems.len() == *len => {
+            for e in elems {
+                push_elem(e)?;
+            }
+        }
+        ExprKind::ArrayRepeat { value, len: rlen } if *rlen == *len => {
+            for _ in 0..*rlen {
+                push_elem(value)?;
+            }
+        }
+        _ => return None,
+    }
+
+    Some(RodataArraySpec {
+        name: c.name.clone(),
+        elem_ty_name: short.to_string(),
+        elem_bytes,
+        signed,
+        is_float,
+        is_bool,
+        len: *len,
+        raw_bytes,
+    })
 }

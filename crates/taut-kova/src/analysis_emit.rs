@@ -206,7 +206,7 @@ pub(crate) fn compute_borrowed_flat_loads(
                                 | "wrapping_sub"
                                 | "wrapping_mul"
                                 | "__i__Int__Ord__cmp"
-                        ) {
+                        ) && taut_mir::parse_rodata_load_callee(callee).is_none() {
                             saw_mutation = true;
                         }
                     }

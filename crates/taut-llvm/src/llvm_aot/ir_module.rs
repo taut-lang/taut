@@ -1,4 +1,5 @@
 use super::*;
+use std::fmt::Write as _;
 
 pub fn emit_llvm_ir(program: &Program) -> Result<String, String> {
     emit_llvm_ir_with_build_options(program, &BuildOptions::default())
@@ -157,6 +158,8 @@ fn emit_llvm_ir_units_inner(
     let mut static_global_cstrs: BTreeMap<String, Vec<u8>> = BTreeMap::new();
     let mut llvm_used_syms: Vec<String> = Vec::new();
     let mut const_str_lits: BTreeMap<String, String> = BTreeMap::new();
+    let mut rodata_arrays: BTreeMap<String, taut_syntax::ast_helpers::RodataArraySpec> =
+        BTreeMap::new();
     let static_globals: BTreeMap<String, (String, TypeExpr, StaticStorage, i64)> = {
         let mut m = BTreeMap::new();
         for item in &program.items {
@@ -178,6 +181,8 @@ fn emit_llvm_ir_units_inner(
                     );
                 } else if let Some(s) = taut_syntax::ast_helpers::expr_as_str_lit(&c.value) {
                     const_str_lits.insert(c.name.clone(), s.to_string());
+                } else if let Some(spec) = taut_syntax::ast_helpers::extract_rodata_array_spec(c) {
+                    rodata_arrays.insert(c.name.clone(), spec);
                 }
             }
         }
@@ -647,6 +652,7 @@ fn emit_llvm_ir_units_inner(
         cg.static_globals = &static_globals;
         cg.const_str_lits = &const_str_lits;
         cg.text_cmp_nodes = text_cmp_nodes;
+        cg.rodata_arrays = &rodata_arrays;
         cg.drop_tags = &drop_tags;
         cg.has_drops = !drop_registrations.is_empty();
         cg.c_abi_arch = c_abi_arch;
@@ -940,6 +946,7 @@ fn emit_llvm_ir_units_inner(
         cg.static_globals = &static_globals;
         cg.const_str_lits = &const_str_lits;
         cg.text_cmp_nodes = text_cmp_nodes;
+        cg.rodata_arrays = &rodata_arrays;
         cg.drop_tags = &drop_tags;
         cg.has_drops = !drop_registrations.is_empty();
         cg.c_abi_arch = c_abi_arch;
@@ -1017,6 +1024,7 @@ fn emit_llvm_ir_units_inner(
         );
         cg.drop_tags = &drop_tags;
         cg.text_cmp_nodes = text_cmp_nodes;
+        cg.rodata_arrays = &rodata_arrays;
         cg.c_abi_arch = c_abi_arch;
         cg.cross_unit_linkage = multi_unit;
         cg.string_prefix = spfx;
@@ -1431,6 +1439,52 @@ fn emit_llvm_ir_units_inner(
                     gsym, tls
                 ));
             }
+        }
+        for spec in rodata_arrays.values() {
+            let gsym = format!("__taut_rodata_arr_{}", spec.sanitized_symbol());
+            let at_sym = format!("@{}", gsym);
+            if !unit_refs.contains(at_sym.as_str()) {
+                continue;
+            }
+            let (ety, align) = match spec.elem_bytes {
+                1 => ("i8", 1),
+                2 => ("i16", 2),
+                4 => ("i32", 4),
+                _ => ("i64", 8),
+            };
+            let _ = write!(
+                ir,
+                "@{} = private unnamed_addr constant [{} x {}] [",
+                gsym, spec.len, ety
+            );
+            for idx in 0..spec.len {
+                if idx > 0 {
+                    ir.push_str(", ");
+                }
+                let off = idx * (spec.elem_bytes as usize);
+                let val: i64 = match spec.elem_bytes {
+                    1 => spec.raw_bytes[off] as i8 as i64,
+                    2 => i16::from_le_bytes([spec.raw_bytes[off], spec.raw_bytes[off + 1]]) as i64,
+                    4 => i32::from_le_bytes([
+                        spec.raw_bytes[off],
+                        spec.raw_bytes[off + 1],
+                        spec.raw_bytes[off + 2],
+                        spec.raw_bytes[off + 3],
+                    ]) as i64,
+                    _ => i64::from_le_bytes([
+                        spec.raw_bytes[off],
+                        spec.raw_bytes[off + 1],
+                        spec.raw_bytes[off + 2],
+                        spec.raw_bytes[off + 3],
+                        spec.raw_bytes[off + 4],
+                        spec.raw_bytes[off + 5],
+                        spec.raw_bytes[off + 6],
+                        spec.raw_bytes[off + 7],
+                    ]),
+                };
+                let _ = write!(ir, "{} {}", ety, val);
+            }
+            let _ = writeln!(ir, "], align {}", align);
         }
         if multi_unit {
             let defined = unit_defined_syms.get(&uid);
@@ -1975,6 +2029,7 @@ fn compute_reachable_fn_names(
                 }
             }
             ExprKind::Unsafe(b)
+            | ExprKind::Wrapping(b)
             | ExprKind::Comptime(b)
             | ExprKind::QuoteExpr(b)
             | ExprKind::Block(b) => {

@@ -480,6 +480,7 @@ fn expr_mentions_linear(
             .iter()
             .any(|e| expr_mentions_linear(e, self_is_linear, linear_names)),
         ExprKind::Unsafe(b)
+        | ExprKind::Wrapping(b)
         | ExprKind::Comptime(b)
         | ExprKind::QuoteExpr(b)
         | ExprKind::Block(b) => block_mentions_linear(b, self_is_linear, linear_names),
@@ -554,7 +555,7 @@ fn block_has_any_loop(blk: &Block) -> bool {
 
 fn expr_has_any_loop(expr: &Expr) -> bool {
     match &expr.kind {
-        ExprKind::Block(b) | ExprKind::Unsafe(b) | ExprKind::Comptime(b) => block_has_any_loop(b),
+        ExprKind::Block(b) | ExprKind::Unsafe(b) | ExprKind::Wrapping(b) | ExprKind::Comptime(b) => block_has_any_loop(b),
         ExprKind::If {
             cond,
             then_block,
@@ -675,6 +676,7 @@ fn collect_expr_idents(expr: &Expr, out: &mut BTreeSet<String>) {
             }
         }
         ExprKind::Unsafe(b)
+        | ExprKind::Wrapping(b)
         | ExprKind::Comptime(b)
         | ExprKind::QuoteExpr(b)
         | ExprKind::Block(b) => collect_block_idents(b, out),
@@ -1030,6 +1032,7 @@ pub(super) fn collect_needed_node_spans(
                     }
                 }
                 ExprKind::Unsafe(b)
+        | ExprKind::Wrapping(b)
                 | ExprKind::Comptime(b)
                 | ExprKind::QuoteExpr(b)
                 | ExprKind::Block(b) => self.visit_block(b),

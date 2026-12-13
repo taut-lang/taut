@@ -322,7 +322,7 @@ impl<'a> GhostAnalyzer<'a> {
                 .as_ref()
                 .and_then(|t| self.infer_ty(t, var_tys))
                 .or_else(|| else_branch.as_ref().and_then(|e| self.infer_ty(e, var_tys))),
-            ExprKind::Block(b) | ExprKind::Unsafe(b) | ExprKind::Comptime(b) => {
+            ExprKind::Block(b) | ExprKind::Unsafe(b) | ExprKind::Wrapping(b) | ExprKind::Comptime(b) => {
                 b.tail.as_ref().and_then(|t| self.infer_ty(t, var_tys))
             }
             ExprKind::Match { arms, .. } => arms
@@ -716,7 +716,7 @@ impl<'a> GhostAnalyzer<'a> {
                 }
                 false
             }
-            ExprKind::Block(b) | ExprKind::Unsafe(b) | ExprKind::Comptime(b) => {
+            ExprKind::Block(b) | ExprKind::Unsafe(b) | ExprKind::Wrapping(b) | ExprKind::Comptime(b) => {
                 let mut bv = var_tys.clone();
                 self.block_reads_ghost_or_calls_observer(b, &mut bv)
             }
@@ -1734,7 +1734,7 @@ impl<'a> GhostAnalyzer<'a> {
                 }
                 acc
             }
-            ExprKind::Block(b) | ExprKind::Unsafe(b) | ExprKind::Comptime(b) => {
+            ExprKind::Block(b) | ExprKind::Unsafe(b) | ExprKind::Wrapping(b) | ExprKind::Comptime(b) => {
                 let mut bv = var_tys.clone();
                 let mut bt = tainted.clone();
                 self.check_block(b, fn_name, &mut bv, &mut bt, pc_ghost, in_ghost_sink)
@@ -1943,7 +1943,7 @@ fn collect_spec_calls_in_expr(expr: &Expr, out: &mut BTreeSet<String>) {
                 collect_spec_calls_in_expr(&a.body, out);
             }
         }
-        ExprKind::Block(b) | ExprKind::Unsafe(b) | ExprKind::Comptime(b) => {
+        ExprKind::Block(b) | ExprKind::Unsafe(b) | ExprKind::Wrapping(b) | ExprKind::Comptime(b) => {
             collect_spec_calls_in_block(b, out);
         }
         _ => {}
@@ -2053,7 +2053,7 @@ fn collect_called_fn_names_expr(expr: &Expr, out: &mut BTreeSet<String>) {
                 collect_called_fn_names_expr(&a.body, out);
             }
         }
-        ExprKind::Block(b) | ExprKind::Unsafe(b) | ExprKind::Comptime(b) => {
+        ExprKind::Block(b) | ExprKind::Unsafe(b) | ExprKind::Wrapping(b) | ExprKind::Comptime(b) => {
             collect_called_fn_names_block(b, out);
         }
         ExprKind::Quantifier { lo, hi, body, .. } => {

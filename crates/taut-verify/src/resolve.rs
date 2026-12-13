@@ -906,7 +906,7 @@ impl Resolver {
                     self.check_expr(&arm.body, &arm_locals, tp, file_id, fn_ctx);
                 }
             }
-            ExprKind::Block(blk) | ExprKind::Unsafe(blk) | ExprKind::Comptime(blk) => {
+            ExprKind::Block(blk) | ExprKind::Unsafe(blk) | ExprKind::Wrapping(blk) | ExprKind::Comptime(blk) => {
                 let mut inner = locals.clone();
                 self.check_block(blk, &mut inner, tp, file_id, fn_ctx);
             }

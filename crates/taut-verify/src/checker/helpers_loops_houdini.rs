@@ -326,7 +326,7 @@ fn block_needs_houdini_synthesis(blk: &Block) -> bool {
                     || block_needs_houdini_synthesis(then_block)
                     || else_branch.as_deref().is_some_and(expr_check)
             }
-            ExprKind::Block(b) | ExprKind::Unsafe(b) => block_needs_houdini_synthesis(b),
+            ExprKind::Block(b) | ExprKind::Unsafe(b) | ExprKind::Wrapping(b) => block_needs_houdini_synthesis(b),
             ExprKind::Match { scrutinee, arms } => {
                 expr_check(scrutinee)
                     || arms

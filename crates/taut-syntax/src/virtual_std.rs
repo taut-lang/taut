@@ -226,7 +226,7 @@ fn rewrite_attr_ids_in_expr(
                 rewrite_attr_ids_in_expr(x, ns_attrs, direct_attrs);
             }
         }
-        ExprKind::Unsafe(b) | ExprKind::Comptime(b) | ExprKind::Block(b) | ExprKind::QuoteExpr(b) => {
+        ExprKind::Unsafe(b) | ExprKind::Wrapping(b) | ExprKind::Comptime(b) | ExprKind::Block(b) | ExprKind::QuoteExpr(b) => {
             rewrite_attr_ids_in_block(b, ns_attrs, direct_attrs);
         }
         ExprKind::ComptimeIf { cond, then_block, else_branch }

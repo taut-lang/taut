@@ -413,6 +413,18 @@ impl LowerCtx {
                     }
                     // 2. Direct function call OR indirect closure variable call!
                     ExprKind::Ident(fname) => {
+                        if fname == "len"
+                            && args.len() == 1
+                            && let ExprKind::Ident(s) = &args[0].value.kind
+                            && !var_types.contains_key(s)
+                            && let Some(spec) = self.rodata_const_arrays.get(s)
+                        {
+                            return Expr {
+                                kind: ExprKind::Int(spec.len as i64),
+                                span: sp,
+                                id: expr_id,
+                            };
+                        }
                         if fname == "c_fn_ptr" && args.len() == 1 {
                             if let ExprKind::Ident(target) = &args[0].value.kind {
                                 self.c_callbacks.insert(target.clone());
@@ -993,6 +1005,29 @@ impl LowerCtx {
                             }
                         }
 
+                        if let ExprKind::Ident(s) = &target.kind
+                            && !var_types.contains_key(s)
+                            && args.is_empty()
+                            && matches!(field.as_str(), "len" | "is_empty")
+                            && let Some(spec) = self.rodata_const_arrays.get(s)
+                        {
+                            return Expr {
+                                kind: if field == "len" {
+                                    ExprKind::Int(spec.len as i64)
+                                } else {
+                                    ExprKind::Bool(spec.len == 0)
+                                },
+                                span: sp,
+                                id: expr_id,
+                            };
+                        }
+                        if field == "raw"
+                            && args.is_empty()
+                            && let Some(raw_cast) =
+                                self.try_lower_bitfield_raw_call(target, var_types, ret_ty, sp)
+                        {
+                            return raw_cast;
+                        }
                         let lowered_target = self.lower_expr(target, var_types, ret_ty, None);
                         let recv_ty = self.infer_expr_ty(&lowered_target, var_types);
                         let recv_base = self.resolve_alias(&recv_ty);
@@ -1422,5 +1457,28 @@ impl LowerCtx {
         Expr { kind, span: sp , id: Default::default() }
     }
 
-
+    #[inline(never)]
+    fn try_lower_bitfield_raw_call(
+        &mut self,
+        target: &Expr,
+        var_types: &BTreeMap<String, TypeExpr>,
+        ret_ty: Option<&TypeExpr>,
+        sp: Span,
+    ) -> Option<Expr> {
+        let pre_ty = self.resolve_alias(&self.infer_expr_ty(target, var_types));
+        if let TypeExpr::Named { name: bname, .. } = &pre_ty
+            && let Some(bl) = self.bitfields.get(bname).cloned()
+        {
+            let lowered_target = self.lower_expr(target, var_types, ret_ty, None);
+            return Some(Expr {
+                kind: ExprKind::Cast {
+                    expr: Box::new(lowered_target),
+                    ty: named_ty(bl.backing.canonical_name()),
+                },
+                span: sp,
+                id: Default::default(),
+            });
+        }
+        None
+    }
 }

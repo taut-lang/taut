@@ -602,7 +602,7 @@ impl LowerCtx {
                     self.rewrite_expr_generic_records(&mut arm.body, &av, expected_ty);
                 }
             }
-            ExprKind::Block(b) | ExprKind::Unsafe(b) => {
+            ExprKind::Block(b) | ExprKind::Unsafe(b) | ExprKind::Wrapping(b) => {
                 let mut bv = var_types.clone();
                 self.rewrite_block_generic_records(b, &mut bv, expected_ty);
             }

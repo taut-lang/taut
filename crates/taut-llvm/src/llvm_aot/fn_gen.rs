@@ -50,6 +50,7 @@ impl<'a> LlvmFnGen<'a> {
             static_globals: &EMPTY_STATIC_GLOBALS,
             const_str_lits: &EMPTY_CONST_STRS,
             text_cmp_nodes: &EMPTY_TEXT_CMP_NODES,
+            rodata_arrays: &EMPTY_RODATA_ARRAYS,
             dyn_interfaces,
             vtable_ifaces,
             proved_safe_indices,
@@ -121,6 +122,47 @@ impl<'a> LlvmFnGen<'a> {
             trace_active: false,
             target_cpu_attr: false,
             terminated: false,
+        }
+    }
+
+    pub(super) fn emit_rodata_array_load_ir(
+        &mut self,
+        spec: &taut_syntax::ast_helpers::RodataArraySpec,
+        idx_ir: &str,
+    ) -> String {
+        let gsym = format!("@__taut_rodata_arr_{}", spec.sanitized_symbol());
+        let (ety, align) = match spec.elem_bytes {
+            1 => ("i8", 1),
+            2 => ("i16", 2),
+            4 => ("i32", 4),
+            _ => ("i64", 8),
+        };
+        let ep = self.fresh_tmp();
+        let raw = self.fresh_tmp();
+        self.code.push_str(&format!(
+            "  {} = getelementptr inbounds [{} x {}], ptr {}, i64 0, i64 {}\n  {} = load {}, ptr {}, align {}\n",
+            ep, spec.len, ety, gsym, idx_ir, raw, ety, ep, align
+        ));
+        if spec.is_float && spec.elem_bytes == 4 {
+            let f32v = self.fresh_tmp();
+            let f64v = self.fresh_tmp();
+            let out = self.fresh_tmp();
+            self.code.push_str(&format!(
+                "  {} = bitcast i32 {} to float\n  {} = fpext float {} to double\n  {} = bitcast double {} to i64\n",
+                f32v, raw, f64v, f32v, out, f64v
+            ));
+            return out;
+        }
+        if spec.elem_bytes < 8 {
+            let out = self.fresh_tmp();
+            let ext = if spec.signed { "sext" } else { "zext" };
+            self.code.push_str(&format!(
+                "  {} = {} {} {} to i64\n",
+                out, ext, ety, raw
+            ));
+            out
+        } else {
+            raw
         }
     }
 

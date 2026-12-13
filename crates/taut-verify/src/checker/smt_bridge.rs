@@ -233,6 +233,9 @@ impl CheckerCtx {
                 continue;
             }
             q.declare_int(v.clone());
+            if self.cur_uint64_vars.contains(v) {
+                q.mark_uint64_var(v.clone());
+            }
         }
         for (fv, &sort) in &self.cur_float_sorts {
             if fv == "_" {
@@ -378,7 +381,7 @@ impl CheckerCtx {
                     && self.expr_smt_encodable(left)
                     && self.expr_smt_encodable(right)
             }
-            ExprKind::Block(b) => {
+            ExprKind::Block(b) | ExprKind::Wrapping(b) => {
                 b.stmts.is_empty() && b.tail.as_deref().is_some_and(|t| self.expr_smt_encodable(t))
             }
             ExprKind::If {
@@ -946,7 +949,7 @@ fn collect_direct_callees_expr(expr: &Expr, out: &mut BTreeSet<String>) {
                 collect_direct_callees_expr(&a.body, out);
             }
         }
-        ExprKind::Block(body) | ExprKind::Unsafe(body) => {
+        ExprKind::Block(body) | ExprKind::Unsafe(body) | ExprKind::Wrapping(body) => {
             collect_direct_callees_block(body, out);
         }
         ExprKind::List(es) | ExprKind::Tuple(es) => {

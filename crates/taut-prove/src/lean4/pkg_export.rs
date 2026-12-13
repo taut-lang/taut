@@ -208,7 +208,7 @@ fn collect_expr_type_refs(expr: &Expr, out: &mut BTreeSet<String>) {
                 collect_expr_type_refs(&a.body, out);
             }
         }
-        ExprKind::Block(b) | ExprKind::Unsafe(b) => {
+        ExprKind::Block(b) | ExprKind::Unsafe(b) | ExprKind::Wrapping(b) => {
             collect_block_type_refs(b, out);
         }
         ExprKind::Quantifier {
@@ -361,6 +361,11 @@ pub(super) fn collect_referenced_type_closure(
                     collect_expr_type_refs(w, &mut needed);
                 }
             }
+            Item::Bitfield(bf) if !is_imported_std_fid(bf.span.file_id) => {
+                let short = bf.name.rsplit('.').next().unwrap_or(bf.name.as_str());
+                needed.insert(short.to_string());
+                collect_type_named_refs(&bf.backing_ty, &mut needed);
+            }
             Item::Const(c) if !is_imported_std_fid(c.span.file_id) => {
                 collect_type_named_refs(&c.ty, &mut needed);
                 collect_expr_type_refs(&c.value, &mut needed);
@@ -418,6 +423,9 @@ pub(super) fn collect_referenced_type_closure(
                         collect_expr_type_refs(w, &mut needed);
                     }
                 }
+                Item::Bitfield(bf) if type_in_closure(&bf.name, &needed) => {
+                    collect_type_named_refs(&bf.backing_ty, &mut needed);
+                }
                 _ => {}
             }
         }
@@ -443,6 +451,7 @@ pub(super) fn collect_package_export_fns(
     for item in &program.items {
         let (tname, fid) = match item {
             Item::Record(r) => (&r.name, r.span.file_id),
+            Item::Bitfield(bf) => (&bf.name, bf.span.file_id),
             Item::Enum(e) => (&e.name, e.span.file_id),
             Item::TypeAlias(t) => (&t.name, t.span.file_id),
             _ => continue,

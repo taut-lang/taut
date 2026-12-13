@@ -366,7 +366,7 @@ fn expr_has_unsafe_or_control_exit(expr: &Expr) -> bool {
                         || expr_has_unsafe_or_control_exit(&arm.body)
                 })
         }
-        ExprKind::Block(blk) => block_has_unsafe_or_control_exit(blk),
+        ExprKind::Block(blk) | ExprKind::Wrapping(blk) => block_has_unsafe_or_control_exit(blk),
         // Constructing a lambda value does not execute its body immediately.
         ExprKind::Lambda { .. } => false,
         ExprKind::Try(_)
@@ -493,7 +493,7 @@ fn expr_mentions_ident(expr: &Expr, var: &str) -> bool {
                         || expr_mentions_ident(&arm.body, var)
                 })
         }
-        ExprKind::Block(blk) => block_mentions_ident(blk, var),
+        ExprKind::Block(blk) | ExprKind::Wrapping(blk) => block_mentions_ident(blk, var),
         ExprKind::Unsafe(_)
         | ExprKind::Comptime(_)
         | ExprKind::ComptimeIf { .. }
@@ -582,7 +582,7 @@ fn expr_is_pure_read_only(expr: &Expr) -> bool {
                         && expr_is_pure_read_only(&arm.body)
                 })
         }
-        ExprKind::Block(blk) => block_is_pure_read_only(blk),
+        ExprKind::Block(blk) | ExprKind::Wrapping(blk) => block_is_pure_read_only(blk),
         ExprKind::Quantifier { lo, hi, body, .. } => {
             expr_is_pure_read_only(lo)
                 && expr_is_pure_read_only(hi)

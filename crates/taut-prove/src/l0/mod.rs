@@ -813,7 +813,7 @@ impl L0Env {
                     }
                 }
             },
-            ExprKind::Block(b) => {
+            ExprKind::Block(b) | ExprKind::Wrapping(b) => {
                 if b.stmts.is_empty() {
                     b.tail
                         .as_deref()

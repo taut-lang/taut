@@ -535,6 +535,7 @@ pub(crate) fn collect_mutated_locals(
                 }
                 MirInst::Call { callee, args, .. } => {
                     let is_ro = matches!(callee.as_str(), "len" | "is_empty" | "byte_at")
+                        || taut_mir::parse_rodata_load_callee(callee).is_some()
                         || sigs.get(callee).is_some_and(|s| s.is_pure_readonly)
                         || is_readonly_rt_sym(callee);
                     if !is_ro {

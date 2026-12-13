@@ -222,6 +222,7 @@ pub(super) fn subst_expr_self(expr: &Expr, subst: &BTreeMap<String, TypeExpr>) -
         },
         ExprKind::Block(b) => ExprKind::Block(subst_block_self(b, subst)),
         ExprKind::Unsafe(b) => ExprKind::Unsafe(subst_block_self(b, subst)),
+        ExprKind::Wrapping(b) => ExprKind::Wrapping(subst_block_self(b, subst)),
         ExprKind::Await(inner) => ExprKind::Await(Box::new(subst_expr_self(inner, subst))),
         ExprKind::Old(inner) => ExprKind::Old(Box::new(subst_expr_self(inner, subst))),
         other => other.clone(),
