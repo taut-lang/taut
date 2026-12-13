@@ -839,9 +839,16 @@ fn expand_local_top_level_macro(
         if eval.used_whole_program_reflection {
             return Ok(None);
         }
-        return splice_items_from_ctval(&val, span.file_id).map(|mut items| {
-            for it in &mut items {
-                reanchor_item_spans(it, span);
+        let target_fid = if fdecl.span.file_id == span.file_id {
+            span.file_id
+        } else {
+            0
+        };
+        return splice_items_from_ctval(&val, target_fid).map(|mut items| {
+            if target_fid != 0 {
+                for it in &mut items {
+                    reanchor_item_spans(it, span);
+                }
             }
             Some(items)
         });
@@ -901,9 +908,20 @@ pub(super) fn expand_top_level_macro(
             ct_args.push(eval.eval_expr(a)?);
         }
         let val = eval.call_fn(fdecl, ct_args)?;
-        return splice_items_from_ctval(&val, span.file_id).map(|mut items| {
-            for it in &mut items {
-                reanchor_item_spans(it, span);
+        // Cross-module top-level item macros (e.g. `std.web.mount_annotated_routes!()` invoked
+        // from an app file) emit items referencing symbols from the macro's defining package,
+        // so keep synthetic `file_id = 0` for cross-module hygiene (`E0108`); re-anchor same-file
+        // item macros to the call-site span for accurate diagnostics.
+        let target_fid = if fdecl.span.file_id == span.file_id {
+            span.file_id
+        } else {
+            0
+        };
+        return splice_items_from_ctval(&val, target_fid).map(|mut items| {
+            if target_fid != 0 {
+                for it in &mut items {
+                    reanchor_item_spans(it, span);
+                }
             }
             items
         });
