@@ -19,7 +19,7 @@ use std::sync::atomic::Ordering;
 use taut_syntax::{Item, Program};
 
 fn canonical_file_path_for_cache(path: &str) -> String {
-    canonical_std_rel_path(path).unwrap_or_else(|| path.replace('\\', "/"))
+    crate::pkg_meta::canonical_meta_file_key(path)
 }
 
 /// Converts all `NodeId`s in `delta` into item-local 1-based pre-order ordinals so cached entries
@@ -451,6 +451,9 @@ pub(super) fn program_full_hash_parallel(prog: &Program) -> String {
         prog.comptime_diagnostics,
         prog.comptime_artifacts
     );
+    if !prog.target_filtered_files.is_empty() {
+        let _ = write!(w, "|tgt:{}", prog.target_cfg.fingerprint());
+    }
     w.finish_hex()
 }
 

@@ -932,6 +932,8 @@ pub(crate) struct ProjectLoader {
     pub(crate) workspace_members_map: BTreeMap<String, PathBuf>,
     /// Diagnostics collected during module-qualified attribute resolution (`E0216` / `E0105`).
     pub(crate) attr_diagnostics: Vec<ComptimeDiagnostic>,
+    /// File IDs whose source contained any `@cfg(...)` or `@target(...)` attribute (`DEF-54`).
+    pub(crate) target_filtered_files: BTreeSet<u32>,
 }
 
 /// Load a `.taut` file OR a Taut package directory in `Production` or `Test` mode, resolving all
@@ -1018,6 +1020,7 @@ pub fn load_package_with_overlays(
         root_patches,
         workspace_members_map,
         attr_diagnostics: Vec::new(),
+        target_filtered_files: BTreeSet::new(),
     };
 
     if entry.is_dir() {
@@ -1087,6 +1090,8 @@ pub fn load_package_with_overlays(
         comptime_diagnostics: loader.attr_diagnostics,
         comptime_artifacts: BTreeMap::new(),
         node_provenance: Default::default(),
+        target_cfg: taut_syntax::active_target_cfg(),
+        target_filtered_files: loader.target_filtered_files,
     };
     drop(loader.visited);
     drop(loader.loading);

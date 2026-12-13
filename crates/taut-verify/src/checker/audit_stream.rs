@@ -252,6 +252,8 @@ pub(super) fn run_streaming_mir_cfg_audit(
         comptime_diagnostics: Vec::new(),
         comptime_artifacts: BTreeMap::new(),
         node_provenance: BTreeMap::new(),
+        target_cfg: program.target_cfg.clone(),
+        target_filtered_files: program.target_filtered_files.clone(),
     };
 
     // 5. Partition targets into bounded batches (keeping all totality+callee targets together so

@@ -119,7 +119,10 @@ jobs:
           TAUT_NO_DISK_CACHE: "1"
           TAUT_NO_CACHE: "1"
         run: |
-          cargo nextest run --workspace --no-fail-fast --status-level fail --final-status-level slow
+          # Exclude the 9 Python formal-eval suite wrappers from debug nextest — `gpu-and-targets-linux`
+          # runs all 10 scripts with larger budgets using `./target/release/taut` (keeps `smt_seed` test here).
+          cargo nextest run --workspace --no-fail-fast --status-level fail --final-status-level slow \
+            -E 'not (binary(formal_eval_suite_e2e) & not test(smt_seed_env_controls_emitted_smt2_header))'
           cargo test --doc -p taut-rt
       - name: Run Guard-Mutation & TCB Hygiene Audit (D-24 / H16)
         run: |
@@ -659,7 +662,10 @@ jobs:
           TAUT_NO_DISK_CACHE: "1"
           TAUT_NO_CACHE: "1"
         run: |
-          cargo nextest run --workspace --no-fail-fast --status-level fail --final-status-level slow
+          # Exclude the 9 Python formal-eval suite wrappers from debug nextest — `gpu-and-targets-linux`
+          # runs all 10 scripts with larger budgets using `./target/release/taut` (keeps `smt_seed` test here).
+          cargo nextest run --workspace --no-fail-fast --status-level fail --final-status-level slow \
+            -E 'not (binary(formal_eval_suite_e2e) & not test(smt_seed_env_controls_emitted_smt2_header))'
           cargo test --doc -p taut-rt
       - name: Run Guard-Mutation & TCB Hygiene Audit (D-24 / H16)
         run: |

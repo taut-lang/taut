@@ -35,6 +35,7 @@ fn fmt_smt_i128(v: i128) -> String {
 }
 
 impl CheckerCtx {
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn smt_proves_int_bounds(
         &self,
         expr: &Expr,
@@ -43,8 +44,13 @@ impl CheckerCtx {
         env: &L0Env,
         smt_int_vars: &BTreeSet<String>,
         smt_premises: &[(Expr, BTreeMap<String, String>)],
+        speculative: bool,
     ) -> bool {
         let mut q = self.new_smt_query();
+        if speculative {
+            q.speculative = true;
+            q.rlimit = 60_000;
+        }
         self.declare_query_vars(&mut q, smt_int_vars);
         for v in smt_int_vars {
             if let Some(ai) = env.ints.get(v) {
@@ -143,7 +149,7 @@ impl CheckerCtx {
             return;
         }
         if self.strict_overflow {
-            if self.smt_proves_int_bounds(right, 0, bits - 1, env, smt_int_vars, smt_premises) {
+            if self.smt_proves_int_bounds(right, 0, bits - 1, env, smt_int_vars, smt_premises, false) {
                 self.record_proved_no_overflow(node_id, ty_dep);
                 self.proofs.push(ProofRecord {
                     obligation: format!("shift count in 0..{} for `{}`", bits, binop_sym(op)),
@@ -305,7 +311,7 @@ impl CheckerCtx {
                 return;
             }
             if self.strict_overflow {
-                if self.smt_proves_int_bounds(inner, 0, 0, env, smt_int_vars, smt_premises) {
+                if self.smt_proves_int_bounds(inner, 0, 0, env, smt_int_vars, smt_premises, false) {
                     self.record_proved_no_overflow(node_id, ty_dep);
                     self.proofs.push(ProofRecord {
                         obligation: format!("unsigned {}-bit negation operand == 0", bits),
@@ -342,7 +348,7 @@ impl CheckerCtx {
             return;
         }
         if self.strict_overflow {
-            if self.smt_proves_int_bounds(inner, ty_min + 1, ty_max, env, smt_int_vars, smt_premises) {
+            if self.smt_proves_int_bounds(inner, ty_min + 1, ty_max, env, smt_int_vars, smt_premises, false) {
                 self.record_proved_no_overflow(node_id, ty_dep);
                 self.proofs.push(ProofRecord {
                     obligation: format!("signed negation != {}", ty_min),
@@ -416,7 +422,7 @@ impl CheckerCtx {
         if !self.strict_overflow {
             return;
         }
-        if self.smt_proves_int_bounds(&synth, ty_min, ty_max, env, smt_int_vars, smt_premises) {
+        if self.smt_proves_int_bounds(&synth, ty_min, ty_max, env, smt_int_vars, smt_premises, false) {
             self.record_proved_no_overflow(node_id, ty_dep);
             self.proofs.push(ProofRecord {
                 obligation: format!("overflow-free `{}` within {}-bit bounds", binop_sym(op), bits),

@@ -19,9 +19,14 @@ fn python_bin() -> &'static str {
     }
 }
 
+fn taut_bin_path() -> String {
+    std::env::var("TAUT_EVAL_BIN").unwrap_or_else(|_| env!("CARGO_BIN_EXE_taut").to_string())
+}
+
 #[test]
 fn smt_seed_env_controls_emitted_smt2_header() {
-    let taut_bin = env!("CARGO_BIN_EXE_taut");
+    let taut_bin = taut_bin_path();
+    let taut_bin = taut_bin.as_str();
     let root = repo_root();
     let pid = std::process::id();
     let dir1 = std::env::temp_dir().join(format!("taut_seed_test_7919_{}", pid));
@@ -80,7 +85,8 @@ fn smt_seed_env_controls_emitted_smt2_header() {
 
 #[test]
 fn formal_eval_svcomp_scoreboard_passes_with_zero_wrong_true() {
-    let taut_bin = env!("CARGO_BIN_EXE_taut");
+    let taut_bin = taut_bin_path();
+    let taut_bin = taut_bin.as_str();
     let root = repo_root();
     let out = Command::new(python_bin())
         .current_dir(&root)
@@ -124,7 +130,8 @@ fn formal_eval_svcomp_scoreboard_passes_with_zero_wrong_true() {
 
 #[test]
 fn differential_soundness_fuzzer_has_zero_wrong_true() {
-    let taut_bin = env!("CARGO_BIN_EXE_taut");
+    let taut_bin = taut_bin_path();
+    let taut_bin = taut_bin.as_str();
     let root = repo_root();
     let out = Command::new(python_bin())
         .current_dir(&root)
@@ -161,7 +168,8 @@ fn differential_soundness_fuzzer_has_zero_wrong_true() {
 
 #[test]
 fn mariposa_stability_auditor_has_zero_unstable_tasks() {
-    let taut_bin = env!("CARGO_BIN_EXE_taut");
+    let taut_bin = taut_bin_path();
+    let taut_bin = taut_bin.as_str();
     let root = repo_root();
     let out = Command::new(python_bin())
         .current_dir(&root)
@@ -196,7 +204,8 @@ fn mariposa_stability_auditor_has_zero_unstable_tasks() {
 
 #[test]
 fn deep_5way_compiler_fuzzer_zero_divergences_and_zero_leaks() {
-    let taut_bin = env!("CARGO_BIN_EXE_taut");
+    let taut_bin = taut_bin_path();
+    let taut_bin = taut_bin.as_str();
     let root = repo_root();
     let out = Command::new(python_bin())
         .current_dir(&root)
@@ -229,7 +238,8 @@ fn deep_5way_compiler_fuzzer_zero_divergences_and_zero_leaks() {
 
 #[test]
 fn alethe_wave4_dual_kernel_zero_solver_audit_passes() {
-    let taut_bin = env!("CARGO_BIN_EXE_taut");
+    let taut_bin = taut_bin_path();
+    let taut_bin = taut_bin.as_str();
     let root = repo_root();
     let out = Command::new(python_bin())
         .current_dir(&root)
@@ -257,7 +267,8 @@ fn alethe_wave4_dual_kernel_zero_solver_audit_passes() {
 
 #[test]
 fn random_recursive_ast_5way_fuzzer_zero_divergences_and_zero_leaks() {
-    let taut_bin = env!("CARGO_BIN_EXE_taut");
+    let taut_bin = taut_bin_path();
+    let taut_bin = taut_bin.as_str();
     let root = repo_root();
     let out = Command::new(python_bin())
         .current_dir(&root)
@@ -290,7 +301,8 @@ fn random_recursive_ast_5way_fuzzer_zero_divergences_and_zero_leaks() {
 
 #[test]
 fn verified_rt_core_bootstrap_zero_drift_diff_and_lto_inlining_passes() {
-    let taut_bin = env!("CARGO_BIN_EXE_taut");
+    let taut_bin = taut_bin_path();
+    let taut_bin = taut_bin.as_str();
     let root = repo_root();
     let out = Command::new(python_bin())
         .current_dir(&root)
@@ -318,7 +330,8 @@ fn verified_rt_core_bootstrap_zero_drift_diff_and_lto_inlining_passes() {
 
 #[test]
 fn pure_taut_pal_zero_drift_cross_arch_concurrency_and_perf_parity() {
-    let taut_bin = env!("CARGO_BIN_EXE_taut");
+    let taut_bin = taut_bin_path();
+    let taut_bin = taut_bin.as_str();
     let root = repo_root();
     let out = Command::new(python_bin())
         .current_dir(&root)
@@ -342,7 +355,8 @@ fn pure_taut_pal_zero_drift_cross_arch_concurrency_and_perf_parity() {
 
 #[test]
 fn lean4_core_taut_mechanized_soundness_audit_passes() {
-    let taut_bin = env!("CARGO_BIN_EXE_taut");
+    let taut_bin = taut_bin_path();
+    let taut_bin = taut_bin.as_str();
     let root = repo_root();
     let out = Command::new(python_bin())
         .current_dir(&root)

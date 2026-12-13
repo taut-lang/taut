@@ -1,0 +1,194 @@
+name: Rolling Nightly Prebuilt Binaries
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: nightly-bin
+  cancel-in-progress: true
+
+permissions:
+  contents: write
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  build-nightly:
+    name: Build Nightly (${{ matrix.target }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: aarch64-apple-darwin
+            os: macos-latest
+            ext: tar.gz
+          - target: x86_64-unknown-linux-gnu
+            os: ubuntu-latest
+            ext: tar.gz
+          - target: aarch64-unknown-linux-gnu
+            os: ubuntu-24.04-arm
+            ext: tar.gz
+          - target: x86_64-pc-windows-msvc
+            os: windows-latest
+            ext: zip
+          - target: aarch64-pc-windows-msvc
+            os: windows-11-arm
+            ext: zip
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Rust stable
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo artifacts
+        uses: Swatinem/rust-cache@v2
+        with:
+          key: nightly-bin-${{ matrix.target }}
+
+      - name: Install Linux build dependencies
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq libsqlite3-dev libssl-dev libcurl4-openssl-dev pkg-config
+
+      - name: Build release taut binary
+        shell: bash
+        run: |
+          set -euo pipefail
+          cargo build --release --locked -p taut-cli --bin taut
+
+      - name: Package & smoke-test nightly archive (Unix)
+        if: runner.os != 'Windows'
+        shell: bash
+        run: |
+          set -euo pipefail
+          TARGET="${{ matrix.target }}"
+          PKG_DIR="taut-nightly-${TARGET}"
+          mkdir -p dist "${PKG_DIR}/bin" "${PKG_DIR}/share/taut"
+          cp target/release/taut "${PKG_DIR}/bin/taut"
+          chmod +x "${PKG_DIR}/bin/taut"
+          cp -R std "${PKG_DIR}/share/taut/std"
+          printf '%s\n' "${GITHUB_SHA}" > "${PKG_DIR}/COMMIT_SHA"
+
+          TAUT_STD_DIR="${PWD}/${PKG_DIR}/share/taut/std" "${PKG_DIR}/bin/taut" --version
+          TAUT_STD_DIR="${PWD}/${PKG_DIR}/share/taut/std" "${PKG_DIR}/bin/taut" check examples/refinements/percent.taut
+
+          tar -czf "dist/${PKG_DIR}.tar.gz" "${PKG_DIR}"
+          ls -lh "dist/${PKG_DIR}.tar.gz"
+
+      - name: Package & smoke-test nightly archive (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $Target = "${{ matrix.target }}"
+          $PkgDir = "taut-nightly-$Target"
+          New-Item -ItemType Directory -Force -Path "dist", "$PkgDir\bin", "$PkgDir\share\taut" | Out-Null
+          Copy-Item "target\release\taut.exe" "$PkgDir\bin\taut.exe"
+          Copy-Item -Recurse "std" "$PkgDir\share\taut\std"
+          Set-Content -Path "$PkgDir\COMMIT_SHA" -Value $env:GITHUB_SHA -NoNewline
+
+          $env:TAUT_STD_DIR = (Join-Path $PWD "$PkgDir\share\taut\std")
+          & "$PkgDir\bin\taut.exe" --version
+          & "$PkgDir\bin\taut.exe" check examples/refinements/percent.taut
+
+          Compress-Archive -Path "$PkgDir\*" -DestinationPath "dist\$PkgDir.zip" -Force
+          Get-Item "dist\$PkgDir.zip"
+
+      - name: Upload nightly archive artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: nightly-${{ matrix.target }}
+          path: dist/taut-nightly-${{ matrix.target }}.${{ matrix.ext }}
+          retention-days: 1
+          if-no-files-found: error
+
+  publish-nightly:
+    name: Publish Rolling Nightly Release
+    needs: [build-nightly]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Download all platform archives
+        uses: actions/download-artifact@v4
+        with:
+          pattern: nightly-*
+          path: dist
+          merge-multiple: true
+
+      - name: Generate SHA256SUMS.txt & nightly-manifest.json
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd dist
+          shopt -s nullglob
+          archives=(taut-nightly-*.tar.gz taut-nightly-*.zip)
+          test "${#archives[@]}" -gt 0
+          LC_ALL=C sha256sum "${archives[@]}" | sort -k2 > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+
+          python3 - <<'PY'
+          import datetime, hashlib, json, os, pathlib
+
+          sha = os.environ["GITHUB_SHA"]
+          built_at = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+          targets = {}
+          for p in sorted(pathlib.Path(".").glob("taut-nightly-*")):
+              name = p.name
+              if name.endswith(".tar.gz"):
+                  triple = name[len("taut-nightly-"):-len(".tar.gz")]
+              elif name.endswith(".zip"):
+                  triple = name[len("taut-nightly-"):-len(".zip")]
+              else:
+                  continue
+              digest = hashlib.sha256(p.read_bytes()).hexdigest()
+              targets[triple] = {
+                  "file": name,
+                  "sha256": digest,
+                  "size": p.stat().st_size,
+              }
+          manifest = {
+              "release_tag": "nightly",
+              "sha": sha,
+              "built_at": built_at,
+              "targets": targets,
+          }
+          pathlib.Path("nightly-manifest.json").write_text(
+              json.dumps(manifest, indent=2, sort_keys=True) + "\n",
+              encoding="utf-8",
+          )
+          print(pathlib.Path("nightly-manifest.json").read_text(encoding="utf-8"))
+          PY
+
+      - name: Atomically update rolling nightly prerelease
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          SHORT_SHA="${GITHUB_SHA:0:12}"
+          NOTES="Rolling prebuilt \`taut\` CLI binaries from \`main\` commit \`${GITHUB_SHA}\`."
+          if gh release view nightly >/dev/null 2>&1; then
+            gh api -X PATCH "repos/${GH_REPO}/git/refs/tags/nightly" -f sha="${GITHUB_SHA}" -F force=true >/dev/null 2>&1 || true
+            gh release edit nightly \
+              --target "${GITHUB_SHA}" \
+              --title "Taut Nightly (${SHORT_SHA})" \
+              --notes "${NOTES}" \
+              --prerelease
+          else
+            gh release create nightly \
+              --target "${GITHUB_SHA}" \
+              --title "Taut Nightly (${SHORT_SHA})" \
+              --notes "${NOTES}" \
+              --prerelease
+          fi
+          gh release upload nightly dist/* --clobber

@@ -20,6 +20,7 @@ Verifies:
 from __future__ import annotations
 
 import argparse
+from concurrent.futures import ThreadPoolExecutor
 import os
 import platform
 import statistics
@@ -965,17 +966,28 @@ def main() -> int:
     with tempfile.TemporaryDirectory(prefix="taut_audit_pal_") as td_str:
         td = Path(td_str)
 
-        # 2. Cross-compile all 6 OS x Arch targets cleanly with clang (PAL + Core ABI + Sync ABI = 18/18 .o)
+        # 2. Cross-compile all 6 OS x Arch targets in parallel with clang (PAL + Core ABI + Sync ABI = 18/18 .o)
         core_abi_ll = IR_DIR / "taut_rt_core_abi.ll"
         sync_abi_ll = IR_DIR / "taut_rt_sync_abi.ll"
+        cross_jobs = []
         for triple, os_tag in CROSS_TARGETS:
             ll_path = IR_DIR / f"taut_rt_pal_{os_tag}.ll"
-            obj_path = td / f"pal_{triple}.o"
-            run(["clang", "-O2", "-c", "-Wno-override-module", "-target", triple, str(ll_path), "-o", str(obj_path)], base_env, f"clang -c pal {triple}")
-            core_obj = td / f"core_{triple}.o"
-            run(["clang", "-O2", "-c", "-Wno-override-module", "-target", triple, str(core_abi_ll), "-o", str(core_obj)], base_env, f"clang -c core {triple}")
-            sync_obj = td / f"sync_{triple}.o"
-            run(["clang", "-O2", "-c", "-Wno-override-module", "-target", triple, str(sync_abi_ll), "-o", str(sync_obj)], base_env, f"clang -c sync {triple}")
+            cross_jobs.append((
+                ["clang", "-O2", "-c", "-Wno-override-module", "-target", triple, str(ll_path), "-o", str(td / f"pal_{triple}.o")],
+                f"clang -c pal {triple}",
+            ))
+            cross_jobs.append((
+                ["clang", "-O2", "-c", "-Wno-override-module", "-target", triple, str(core_abi_ll), "-o", str(td / f"core_{triple}.o")],
+                f"clang -c core {triple}",
+            ))
+            cross_jobs.append((
+                ["clang", "-O2", "-c", "-Wno-override-module", "-target", triple, str(sync_abi_ll), "-o", str(td / f"sync_{triple}.o")],
+                f"clang -c sync {triple}",
+            ))
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            futs = [pool.submit(run, cmd, base_env, label) for cmd, label in cross_jobs]
+            for fut in futs:
+                fut.result()
 
         # 3. Full functional & concurrency test across Pure-Taut PAL, Legacy C11 PAL, ASan+UBSan, and TSan
         test_file = td / "pal_full_test.taut"
