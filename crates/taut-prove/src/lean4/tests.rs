@@ -679,3 +679,76 @@ ensures result == a.wrapping_mul(31).wrapping_add(b)
     );
     let _ = fs::remove_dir_all(&tmp);
 }
+
+#[test]
+fn lean4_def57_ffi_repr_unit_enum_tag_synthesizes_zero_sorry_proofs() {
+    let mut big_variants = String::new();
+    for i in 0..32 {
+        big_variants.push_str(&format!("    Op{i},\n"));
+    }
+    let src = format!(
+        r#"
+@ffi.repr(UInt8)
+pub enum CallConv {{
+    Fast,
+    C,
+    SysV,
+}}
+
+@ffi.repr(UInt8)
+pub enum SparseCode {{
+    Alpha = 10,
+    Beta = 20,
+    Gamma = 42,
+}}
+
+@ffi.repr(Int16)
+pub enum SignedCode {{
+    ErrLow = -128,
+    OkZero = 0,
+    MaxHi = 32767,
+}}
+
+@ffi.repr(UInt8)
+pub enum WideOp {{
+{big_variants}}}
+
+pub pure fn lane_bytes(cc CallConv, n Int) Int
+    requires n >= 0
+    ensures result >= 0
+{{
+    match cc {{
+        CallConv.Fast => n * 2
+        CallConv.C => n * 4
+        CallConv.SysV => n * 8
+    }}
+}}
+"#
+    );
+    let mut prog = taut_syntax::parse(&src).expect("parse repr unit enums");
+    taut_syntax::derive::expand_derives(&mut prog);
+    let tmp = std::env::temp_dir().join(format!(
+        "taut_lean4_def57_repr_enum_{}",
+        std::process::id()
+    ));
+    let _ = fs::remove_dir_all(&tmp);
+    let manifest = write_lean4_export_dir(&tmp, &prog, "Def57ReprEnumSpec").expect("export");
+    let spec = fs::read_to_string(tmp.join(&manifest.spec_file)).unwrap();
+    assert!(
+        manifest.obligations.len() >= 5,
+        "expected >= 5 obligations (4 auto-synthesized .tag + lane_bytes), got {}",
+        manifest.obligations.len()
+    );
+    assert!(
+        contains_unsound_lean_token(&spec).is_none(),
+        "DEF-57: expected 0 sorry/admit/axiom in @ffi.repr unit enum Lean 4 export:\n{}",
+        spec
+    );
+    let rep = verify_lean4_certificates_dir(&tmp).expect("verify lean4 repr unit enums");
+    assert!(
+        rep.ok && rep.verified == manifest.obligations.len(),
+        "live Lean 4 verification of @ffi.repr unit enums failed: {:?}",
+        rep.failed
+    );
+    let _ = fs::remove_dir_all(&tmp);
+}
