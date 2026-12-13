@@ -73,13 +73,15 @@ impl CheckerCtx {
             saw_return,
         );
         let pre_prem_len = smt_premises.len();
+        let pre_call_rets: BTreeSet<String> = self.cur_call_ret_syms.values().cloned().collect();
+        let cond_anf = self.replace_call_ret_syms(cond);
         let pre_env = Box::new(env.clone());
         let mut then_env = Box::new(env.clone());
         then_env.assume_expr(cond, None);
         then_env.assume_float_expr(cond, None);
         let mut then_smt_vars = smt_int_vars.clone();
         let mut then_premises = smt_premises.clone();
-        then_premises.push((cond.clone(), BTreeMap::new()));
+        then_premises.push((cond_anf.clone(), BTreeMap::new()));
         let mut then_vars = var_types.clone();
         let mut then_mut = mutable_vars.clone();
         let mut m = active_mutate.clone();
@@ -94,16 +96,25 @@ impl CheckerCtx {
             &mut m,
             saw_return,
         );
+        let then_new_call_rets: BTreeSet<String> = self
+            .cur_call_ret_syms
+            .values()
+            .filter(|v| !pre_call_rets.contains(*v))
+            .cloned()
+            .collect();
+        let pre_else_call_rets: BTreeSet<String> =
+            self.cur_call_ret_syms.values().cloned().collect();
         let mut else_state: Option<(
             Box<L0Env>,
             BTreeSet<String>,
             Vec<(Expr, BTreeMap<String, String>)>,
+            BTreeSet<String>,
         )> = None;
         if let Some(eb) = else_branch {
             let neg_cond = Expr {
                 kind: ExprKind::Unary {
                     op: UnOp::Not,
-                    expr: Box::new(cond.clone()),
+                    expr: Box::new(cond_anf.clone()),
                 },
                 span: cond.span,
                 id: Default::default(),
@@ -125,7 +136,13 @@ impl CheckerCtx {
                 active_mutate,
                 saw_return,
             );
-            else_state = Some((else_env, else_smt_vars, else_premises));
+            let else_new_call_rets: BTreeSet<String> = self
+                .cur_call_ret_syms
+                .values()
+                .filter(|v| !pre_else_call_rets.contains(*v))
+                .cloned()
+                .collect();
+            else_state = Some((else_env, else_smt_vars, else_premises, else_new_call_rets));
         }
         let then_diverges = block_always_diverges(then_block);
         let else_diverges = else_branch.as_deref().is_some_and(expr_always_diverges);
@@ -141,7 +158,7 @@ impl CheckerCtx {
                 *smt_premises = then_premises;
             }
             (true, false) => {
-                if let Some((e_env, e_vars, e_prems)) = else_state {
+                if let Some((e_env, e_vars, e_prems, _)) = else_state {
                     *env = *e_env;
                     *smt_int_vars = e_vars;
                     *smt_premises = e_prems;
@@ -209,7 +226,7 @@ impl CheckerCtx {
                 if !mutated.is_empty() {
                     let mut branch_envs = Vec::with_capacity(2);
                     branch_envs.push(*then_env);
-                    if let Some((e_env, _, _)) = else_state {
+                    if let Some((e_env, _, _, _)) = else_state {
                         branch_envs.push(*e_env);
                     } else {
                         branch_envs.push(*pre_env);
@@ -228,79 +245,111 @@ impl CheckerCtx {
                         smt_premises,
                         var_types,
                     );
-                } else if cond_mut.is_empty() && self.expr_smt_encodable(cond) {
-                    // Propagate guarded postconditions of newly created branch call-return symbols
-                    // (`__call_ret_*`) when the branch condition is pure & SMT-encodable and no
-                    // variables are mutated across branches (e.g. `if ok { p.commit() } else { p.cancel() }`).
-                    let mut new_then_rets: Vec<String> = Vec::new();
-                    for v in &then_smt_vars {
-                        if v.starts_with("__call_ret_") && !smt_int_vars.contains(v) {
-                            smt_int_vars.insert(v.clone());
-                            new_then_rets.push(v.clone());
-                        }
-                    }
-                    if !new_then_rets.is_empty() {
-                        for (p, s) in then_premises.iter().skip(pre_prem_len + 1) {
-                            if s.is_empty()
-                                && new_then_rets
-                                    .iter()
-                                    .any(|r| expr_mentions_ident(p, r))
-                            {
-                                smt_premises.push((
-                                    Expr {
-                                        kind: ExprKind::Binary {
-                                            op: BinOp::Implies,
-                                            left: Box::new(cond.clone()),
-                                            right: Box::new(p.clone()),
-                                        },
-                                        span: p.span,
-                                        id: Default::default(),
-                                    },
-                                    BTreeMap::new(),
-                                ));
-                            }
-                        }
-                    }
-                    if let Some((_, e_vars, e_prems)) = &else_state {
+                } else if cond_mut.is_empty() && self.expr_smt_encodable(&cond_anf) {
+                    self.propagate_guarded_branch_call_rets(
+                        &cond_anf,
+                        pre_prem_len,
+                        &then_smt_vars,
+                        &then_premises,
+                        &then_new_call_rets,
+                        smt_int_vars,
+                        smt_premises,
+                    );
+                    if let Some((_, e_vars, e_prems, e_new_rets)) = &else_state {
                         let neg_cond = Expr {
                             kind: ExprKind::Unary {
                                 op: UnOp::Not,
-                                expr: Box::new(cond.clone()),
+                                expr: Box::new(cond_anf.clone()),
                             },
                             span: cond.span,
                             id: Default::default(),
                         };
-                        let mut new_else_rets: Vec<String> = Vec::new();
-                        for v in e_vars {
-                            if v.starts_with("__call_ret_") && !smt_int_vars.contains(v) {
-                                smt_int_vars.insert(v.clone());
-                                new_else_rets.push(v.clone());
-                            }
-                        }
-                        if !new_else_rets.is_empty() {
-                            for (p, s) in e_prems.iter().skip(pre_prem_len + 1) {
-                                if s.is_empty()
-                                    && new_else_rets
-                                        .iter()
-                                        .any(|r| expr_mentions_ident(p, r))
-                                {
-                                    smt_premises.push((
-                                        Expr {
-                                            kind: ExprKind::Binary {
-                                                op: BinOp::Implies,
-                                                left: Box::new(neg_cond.clone()),
-                                                right: Box::new(p.clone()),
-                                            },
-                                            span: p.span,
-                                            id: Default::default(),
-                                        },
-                                        BTreeMap::new(),
-                                    ));
-                                }
-                            }
+                        self.propagate_guarded_branch_call_rets(
+                            &neg_cond,
+                            pre_prem_len,
+                            e_vars,
+                            e_prems,
+                            e_new_rets,
+                            smt_int_vars,
+                            smt_premises,
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    /// Propagates path-conditioned postconditions and ANF equalities of branch-local
+    /// call return symbols (`__call_ret_*`) and any branch-local intermediates transitively
+    /// referenced by them. Never hoists branch-guarded calls out of their exact `guard => ...`
+    /// path condition (preserving evaluation order and precondition safety).
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn propagate_guarded_branch_call_rets(
+        &self,
+        guard_expr: &Expr,
+        pre_prem_len: usize,
+        b_smt_vars: &BTreeSet<String>,
+        b_premises: &[(Expr, BTreeMap<String, String>)],
+        b_new_call_rets: &BTreeSet<String>,
+        outer_smt_vars: &mut BTreeSet<String>,
+        outer_premises: &mut Vec<(Expr, BTreeMap<String, String>)>,
+    ) {
+        let mut tracked: BTreeSet<String> = b_new_call_rets.clone();
+        for v in b_smt_vars {
+            if v.starts_with("__call_ret_") && !outer_smt_vars.contains(v) {
+                outer_smt_vars.insert(v.clone());
+                tracked.insert(v.clone());
+            }
+        }
+        if tracked.is_empty() {
+            return;
+        }
+        let branch_local_ints: Vec<String> = b_smt_vars
+            .iter()
+            .filter(|v| {
+                !outer_smt_vars.contains(*v)
+                    && !self.cur_bool_vars.contains(*v)
+                    && !self.cur_float_sorts.contains_key(*v)
+                    && !self.cur_adt_vars.contains_key(*v)
+                    && !self.cur_ghost_view_sorts.contains_key(*v)
+            })
+            .cloned()
+            .collect();
+        let branch_slice = b_premises.get(pre_prem_len + 1..).unwrap_or(&[]);
+        loop {
+            let mut added = false;
+            for (p, s) in branch_slice {
+                if !s.is_empty() {
+                    continue;
+                }
+                if tracked.iter().any(|r| expr_mentions_ident(p, r)) {
+                    for lv in &branch_local_ints {
+                        if !tracked.contains(lv) && expr_mentions_ident(p, lv) {
+                            outer_smt_vars.insert(lv.clone());
+                            tracked.insert(lv.clone());
+                            added = true;
                         }
                     }
                 }
+            }
+            if !added {
+                break;
+            }
+        }
+        for (p, s) in branch_slice {
+            if s.is_empty() && tracked.iter().any(|r| expr_mentions_ident(p, r)) {
+                outer_premises.push((
+                    Expr {
+                        kind: ExprKind::Binary {
+                            op: BinOp::Implies,
+                            left: Box::new(guard_expr.clone()),
+                            right: Box::new(p.clone()),
+                        },
+                        span: p.span,
+                        id: Default::default(),
+                    },
+                    BTreeMap::new(),
+                ));
             }
         }
     }

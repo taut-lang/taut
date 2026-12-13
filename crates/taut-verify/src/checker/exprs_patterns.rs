@@ -627,9 +627,11 @@ impl CheckerCtx {
         unknown_code: &str,
         span: Span,
     ) {
+        let pred_anf = self.replace_call_ret_syms(pred);
+        let self_val_anf = self_val_expr.map(|se| self.replace_call_ret_syms(se));
         let mut check_env = env.clone();
         let val_sym = self.alloc_val_symbol();
-        let self_var_name = if let Some(se) = self_val_expr {
+        let self_var_name = if let Some(se) = self_val_anf.as_ref() {
             check_env.remove_var_and_fields(&val_sym);
             let abs = env.eval_abs_int(se, None);
             check_env.set_int(val_sym.clone(), abs);
@@ -647,7 +649,7 @@ impl CheckerCtx {
             None
         };
 
-        match check_env.check_predicate(pred, self_var_name) {
+        match check_env.check_predicate(&pred_anf, self_var_name) {
             L0Result::Proved => {
                 if let Some((label, rule)) = self.try_audit_l0_predicate_kernel(
                     pred,
@@ -703,7 +705,10 @@ impl CheckerCtx {
                         }
                     }
                     subst.insert("self".into(), val_sym.clone());
-                    if q.add_binding_eq(&val_sym, se, &BTreeMap::new()).is_err() {
+                    let se_bind = self_val_anf.as_ref().unwrap_or(se);
+                    if q.add_binding_eq(&val_sym, se_bind, &BTreeMap::new()).is_err()
+                        && q.add_binding_eq(&val_sym, se, &BTreeMap::new()).is_err()
+                    {
                         self.diagnostics.push(Diagnostic {
                             code: unknown_code.into(),
                             message: format!("unproved {} (Fail-Closed)", context),
@@ -714,10 +719,16 @@ impl CheckerCtx {
                         return;
                     }
                 }
+                let mut dropped_call_contract_premise = false;
                 for (p, s) in smt_premises {
-                    let _ = q.add_premise_expr(p, s);
+                    if q.add_premise_expr(p, s).is_err()
+                        && s.is_empty()
+                        && expr_mentions_call_ret_sym(p)
+                    {
+                        dropped_call_contract_premise = true;
+                    }
                 }
-                if let Err(e) = q.set_goal_expr(pred, &subst) {
+                if let Err(e) = q.set_goal_expr(&pred_anf, &subst) {
                     self.diagnostics.push(Diagnostic {
                         code: unknown_code.into(),
                         message: format!("unproved {} (Fail-Closed)", context),
@@ -730,11 +741,11 @@ impl CheckerCtx {
                 match q.solve() {
                     SmtOutcome::Proved => {
                         if let Some(euf_rule) =
-                            self.try_audit_euf_congruence_kernel(pred, self_var_name, &check_env, smt_premises)
+                            self.try_audit_euf_congruence_kernel(&pred_anf, self_var_name, &check_env, smt_premises)
                         {
                             self.record_farkas_audit(format!("EUF congruence: {}", context), euf_rule);
                         } else if let Some(rup_rule) =
-                            self.try_audit_resolution_rup_kernel(pred, self_var_name, smt_premises)
+                            self.try_audit_resolution_rup_kernel(&pred_anf, self_var_name, smt_premises)
                         {
                             self.record_farkas_audit(format!("SAT/RUP resolution: {}", context), rup_rule);
                         }
@@ -744,13 +755,27 @@ impl CheckerCtx {
                             span,
                         });
                     }
-                    SmtOutcome::Counterexample(ce) => self.diagnostics.push(Diagnostic {
-                        code: fail_code.into(),
-                        message: format!("{} may be violated", context),
-                        span,
-                        notes: vec!["counterexample found by L1 SMT (Z3)".into()],
-                        counterexample: ce,
-                    }),
+                    SmtOutcome::Counterexample(ce) => {
+                        if dropped_call_contract_premise {
+                            self.diagnostics.push(Diagnostic {
+                                code: unknown_code.into(),
+                                message: format!("unproved {} (Fail-Closed)", context),
+                                span,
+                                notes: vec![
+                                    "callee contract premise could not be encoded in SMT; refusing unvalidated counterexample (Fail-Closed)".into(),
+                                ],
+                                counterexample: BTreeMap::new(),
+                            });
+                        } else {
+                            self.diagnostics.push(Diagnostic {
+                                code: fail_code.into(),
+                                message: format!("{} may be violated", context),
+                                span,
+                                notes: vec!["counterexample found by L1 SMT (Z3)".into()],
+                                counterexample: ce,
+                            });
+                        }
+                    }
                     SmtOutcome::Unknown(msg) => self.diagnostics.push(Diagnostic {
                         code: unknown_code.into(),
                         message: format!("unproved {} (Fail-Closed)", context),

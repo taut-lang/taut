@@ -400,13 +400,82 @@ impl CheckerCtx {
             }
             let mut ens_map: BTreeMap<String, Expr> = BTreeMap::new();
             for (pname, arg_expr) in param_arg_map {
-                let mut val = arg_expr.clone();
+                // Proof-only ANF binding: replace nested contracted calls inside actual arguments
+                // with their already-instantiated branch-local `__call_ret_*` symbols so callee
+                // `ensures` compose cleanly (e.g. `min(max(n, 8), 32)` with `@verify.opaque`).
+                let mut val = self.replace_call_ret_syms(arg_expr);
                 if !inout_param_names.contains(pname) && !inout_prev_map.is_empty() {
                     for (mut_t, prev_sym) in &inout_prev_map {
                         let _ = rename_ident_in_expr_checked(&mut val, mut_t, prev_sym);
                     }
                 }
                 ens_map.insert(pname.clone(), val);
+            }
+            // Bridge the fresh ANF return symbol `__call_ret_*` to the pure SMT application
+            // `f(anf_args...)` under the current branch path condition so callers preserve BOTH
+            // callee `ensures` AND visible `define-fun` bodies (including overloaded pure fns
+            // like `std.core.clamp_non_neg` and EUF congruence across calls).
+            let smt_fn_name: Option<String> = if !is_rec_call
+                && !fdecl.is_ghost
+                && !is_layer3_proof_fn
+                && inout_param_names.is_empty()
+                && mutated_inout_targets.is_empty()
+                && fdecl.type_params.is_empty()
+            {
+                self.smt_pure_fns
+                    .get(label)
+                    .filter(|sf| sf.span == fdecl.span && sf.params.len() == fdecl.params.len())
+                    .map(|_| label.to_string())
+                    .or_else(|| {
+                        self.smt_pure_overloads.get(label).and_then(|cands| {
+                            cands
+                                .iter()
+                                .find(|cand| {
+                                    self.smt_pure_fns.get(*cand).is_some_and(|sf| {
+                                        sf.span == fdecl.span
+                                            && sf.params.len() == fdecl.params.len()
+                                    })
+                                })
+                                .cloned()
+                        })
+                    })
+            } else {
+                None
+            };
+            if let Some(smt_callee_name) = smt_fn_name {
+                let mut anf_args = Vec::with_capacity(fdecl.params.len());
+                let mut all_present = true;
+                for p in &fdecl.params {
+                    if let Some(av) = ens_map.get(&p.name) {
+                        anf_args.push(CallArg {
+                            name: None,
+                            value: av.clone(),
+                        });
+                    } else {
+                        all_present = false;
+                        break;
+                    }
+                }
+                if all_present {
+                    let anf_call = Expr {
+                        kind: ExprKind::Call {
+                            callee: Box::new(Expr {
+                                kind: ExprKind::Ident(smt_callee_name),
+                                span,
+                                id: Default::default(),
+                            }),
+                            args: anf_args,
+                        },
+                        span,
+                        id: Default::default(),
+                    };
+                    if self.expr_smt_encodable(&anf_call) {
+                        smt_premises.push((
+                            Self::make_bind_eq(call_ret.clone(), anf_call, span),
+                            BTreeMap::new(),
+                        ));
+                    }
+                }
             }
             ens_map.insert(
                 "result".to_string(),
@@ -608,6 +677,9 @@ impl CheckerCtx {
             ExprKind::Match { scrutinee, arms } => {
                 *scrutinee = Box::new(self.replace_call_ret_syms(scrutinee));
                 for arm in arms {
+                    if let Some(g) = &mut arm.guard {
+                        *g = self.replace_call_ret_syms(g);
+                    }
                     arm.body = self.replace_call_ret_syms(&arm.body);
                 }
             }
@@ -615,8 +687,37 @@ impl CheckerCtx {
                 *left = Box::new(self.replace_call_ret_syms(left));
                 *right = Box::new(self.replace_call_ret_syms(right));
             }
-            ExprKind::Unary { expr: inner, .. } => {
+            ExprKind::Unary { expr: inner, .. } | ExprKind::Cast { expr: inner, .. } => {
                 *inner = Box::new(self.replace_call_ret_syms(inner));
+            }
+            ExprKind::Field { target, .. } | ExprKind::TupleIndex { target, .. } => {
+                *target = Box::new(self.replace_call_ret_syms(target));
+            }
+            ExprKind::Index { target, index } => {
+                *target = Box::new(self.replace_call_ret_syms(target));
+                *index = Box::new(self.replace_call_ret_syms(index));
+            }
+            ExprKind::Call { callee, args } => {
+                *callee = Box::new(self.replace_call_ret_syms(callee));
+                for a in args {
+                    a.value = self.replace_call_ret_syms(&a.value);
+                }
+            }
+            ExprKind::Tuple(es) | ExprKind::List(es) => {
+                for e in es {
+                    *e = self.replace_call_ret_syms(e);
+                }
+            }
+            ExprKind::RecordLit { fields, .. } => {
+                for (_, v) in fields {
+                    *v = self.replace_call_ret_syms(v);
+                }
+            }
+            ExprKind::RecordUpdate { base, fields, .. } => {
+                *base = Box::new(self.replace_call_ret_syms(base));
+                for (_, v) in fields {
+                    *v = self.replace_call_ret_syms(v);
+                }
             }
             _ => {}
         }

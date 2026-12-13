@@ -15,3 +15,5 @@ examples/showcase/web_openui_studio/openui.mjs
 .venv/
 **/.venv/
 **/__pycache__/
+/output/
+

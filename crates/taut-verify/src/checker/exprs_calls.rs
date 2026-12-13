@@ -522,8 +522,12 @@ impl CheckerCtx {
                 }
             }
         }
+        let req_arg_map: BTreeMap<String, Expr> = param_arg_map
+            .iter()
+            .map(|(k, v)| (k.clone(), self.replace_call_ret_syms(v)))
+            .collect();
         for req in &mdecl.requires {
-            let instantiated = substitute_expr_idents(req, &param_arg_map);
+            let instantiated = substitute_expr_idents(req, &req_arg_map);
             self.check_predicate_obligation(
                 &instantiated,
                 None,
@@ -922,8 +926,12 @@ impl CheckerCtx {
                 }
             }
         }
+        let req_arg_map: BTreeMap<String, Expr> = param_arg_map
+            .iter()
+            .map(|(k, v)| (k.clone(), self.replace_call_ret_syms(v)))
+            .collect();
         for req in &fdecl.requires {
-            let instantiated = substitute_expr_idents(req, &param_arg_map);
+            let instantiated = substitute_expr_idents(req, &req_arg_map);
             self.check_predicate_obligation(
                 &instantiated,
                 None,

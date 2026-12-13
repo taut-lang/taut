@@ -66,10 +66,10 @@ pub use pkg_meta::{
 };
 pub use pkg_meta_plan::{PkgMetaCheckStats, meta_cache_disabled};
 pub use receipt::{
-    AssumptionEntry, RECEIPT_FORMAT, RECEIPT_SCHEMA_VERSION, ReceiptBuildOptions, ReceiptDiff,
-    ReceiptProofSummary, ReceiptVerdict, SpecConeDelta, SpecSurfaceEntry, TCB_MODULES,
-    VerificationReceipt, build_verification_receipt, compute_receipt_sha256, diff_receipts,
-    verify_receipt_integrity,
+    AssumptionEntry, FunctionVerificationBreakdown, ModuleVerificationBreakdown, RECEIPT_FORMAT,
+    RECEIPT_SCHEMA_VERSION, ReceiptBuildOptions, ReceiptDiff, ReceiptProofSummary, ReceiptVerdict,
+    SpecConeDelta, SpecSurfaceEntry, TCB_MODULES, VerificationReceipt, build_verification_receipt,
+    compute_receipt_sha256, diff_receipts, verify_receipt_integrity,
 };
 pub use taut_prove::mir_verify::{
     HybridVerifySummary, MirFnVerifyResult, MirVerifyOutcome, MirVerifyReport,

@@ -806,26 +806,32 @@ impl CheckerCtx {
                     saw_return,
                 );
                 if matches!(op, BinOp::And | BinOp::Or | BinOp::Implies) {
+                    let pre_r_prem_len = smt_premises.len();
+                    let pre_r_call_rets: BTreeSet<String> =
+                        self.cur_call_ret_syms.values().cloned().collect();
+                    let left_anf = self.replace_call_ret_syms(left);
                     let pre_env = Box::new(env.clone());
                     let mut r_env = Box::new(env.clone());
                     let mut r_smt_vars = smt_int_vars.clone();
                     let mut r_premises = smt_premises.clone();
-                    if matches!(op, BinOp::And | BinOp::Implies) {
+                    let r_guard = if matches!(op, BinOp::And | BinOp::Implies) {
                         r_env.assume_expr(left, None);
                         r_env.assume_float_expr(left, None);
-                        r_premises.push(((**left).clone(), BTreeMap::new()));
+                        r_premises.push((left_anf.clone(), BTreeMap::new()));
+                        left_anf
                     } else {
                         let neg_l = Expr {
                             kind: ExprKind::Unary {
                                 op: UnOp::Not,
-                                expr: left.clone(),
+                                expr: Box::new(left_anf),
                             },
                             span: left.span,
                          id: Default::default() };
                         r_env.assume_expr(&neg_l, None);
                         r_env.assume_float_expr(&neg_l, None);
-                        r_premises.push((neg_l, BTreeMap::new()));
-                    }
+                        r_premises.push((neg_l.clone(), BTreeMap::new()));
+                        neg_l
+                    };
                     self.check_expr(
                         right,
                         cur_fn,
@@ -837,6 +843,12 @@ impl CheckerCtx {
                         active_mutate,
                         saw_return,
                     );
+                    let r_new_call_rets: BTreeSet<String> = self
+                        .cur_call_ret_syms
+                        .values()
+                        .filter(|v| !pre_r_call_rets.contains(*v))
+                        .cloned()
+                        .collect();
                     let mut r_mutated = BTreeSet::new();
                     self.collect_mutated_targets_in_expr(right, var_types, &mut r_mutated);
                     if !r_mutated.is_empty() {
@@ -849,6 +861,20 @@ impl CheckerCtx {
                             smt_premises,
                             var_types,
                         );
+                    } else {
+                        let mut left_mut = BTreeSet::new();
+                        self.collect_mutated_targets_in_expr(left, var_types, &mut left_mut);
+                        if left_mut.is_empty() && self.expr_smt_encodable(&r_guard) {
+                            self.propagate_guarded_branch_call_rets(
+                                &r_guard,
+                                pre_r_prem_len,
+                                &r_smt_vars,
+                                &r_premises,
+                                &r_new_call_rets,
+                                smt_int_vars,
+                                smt_premises,
+                            );
+                        }
                     }
                 } else {
                     self.check_expr(

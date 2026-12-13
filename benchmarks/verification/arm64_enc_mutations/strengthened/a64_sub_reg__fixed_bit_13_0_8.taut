@@ -1,0 +1,31 @@
+pub type Reg = Int where 0 <= self && self <= 31
+pub type Cond = Int where 0 <= self && self <= 15
+pub type Shift2 = Int where 0 <= self && self <= 3
+pub type Shift6 = Int where 0 <= self && self <= 63
+pub type Imm7 = Int where -64 <= self && self <= 63
+pub type Imm12 = Int where 0 <= self && self <= 4095
+pub type Imm16 = Int where 0 <= self && self <= 65535
+pub type Imm19 = Int where -262144 <= self && self <= 262143
+pub type Imm26 = Int where -33554432 <= self && self <= 33554431
+
+pub pure fn a64_sub_reg(is64 Bool, set_flags Bool, rd Reg, rn Reg, rm Reg) UInt32
+    ensures (((result as Int) >> 31) & 1) == (is64 as Int)
+    ensures (((result as Int) >> 29) & 1) == (set_flags as Int)
+    ensures (((result as Int) >> 16) & 31) == rm
+    ensures (((result as Int) >> 5) & 31) == rn
+    ensures ((result as Int) & 31) == rd
+    ensures ((result as Int) & 0x5FE0FC00) == 0x4B000000
+{
+    pack_bits[UInt32](
+        31: is64,
+        30: true,
+        29: set_flags,
+        28..24: 0x0B,
+        23..22: 0,
+        21: false,
+        20..16: rm,
+        15..10: 8,
+        9..5: rn,
+        4..0: rd,
+    )
+}

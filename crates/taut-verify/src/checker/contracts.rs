@@ -357,8 +357,14 @@ impl CheckerCtx {
         } else {
             q.declare_int(ret_sym.clone());
         }
+        let mut dropped_call_contract_premise = false;
         for (p, s) in smt_premises {
-            let _ = q.add_premise_expr(p, s);
+            if q.add_premise_expr(p, s).is_err()
+                && s.is_empty()
+                && expr_mentions_call_ret_sym(p)
+            {
+                dropped_call_contract_premise = true;
+            }
         }
         if let Some(te) = tail_expr {
             if let Some((rname, fields)) = self.unwrap_record_lit_or_update(te) {
@@ -577,17 +583,16 @@ impl CheckerCtx {
                         }
                     }
                 }
-                if q.add_binding_eq(&ret_sym, te, &BTreeMap::new()).is_ok() {
-                    // bound structurally via `(= <ret_sym> <te>)`, preserving pure `define-fun` bodies
-                } else {
-                    let te_resolved = self.replace_call_ret_syms(te);
-                    if q.add_binding_eq(&ret_sym, &te_resolved, &BTreeMap::new()).is_ok() {
-                        // fallback for impure/method calls in branches (`if ok { p.commit() } else { p.cancel() }`)
-                    } else if q.is_block_declared(&f.body, &BTreeMap::new())
-                        && let Ok(body_smt) = q.encode_block_with_default_fp(&f.body, &BTreeMap::new(), ret_fp_sort)
-                    {
-                        q.premises.push(format!("(= {} {})", ret_sym, body_smt));
-                    }
+                let te_resolved = self.replace_call_ret_syms(te);
+                if q.add_binding_eq(&ret_sym, &te_resolved, &BTreeMap::new()).is_ok() {
+                    // bound via proof-only ANF call-return symbols (linked to callee `ensures`
+                    // under exact branch path conditions AND pure `define-fun` bodies)
+                } else if q.add_binding_eq(&ret_sym, te, &BTreeMap::new()).is_ok() {
+                    // fallback when an intermediate branch symbol is not declared in SMT
+                } else if q.is_block_declared(&f.body, &BTreeMap::new())
+                    && let Ok(body_smt) = q.encode_block_with_default_fp(&f.body, &BTreeMap::new(), ret_fp_sort)
+                {
+                    q.premises.push(format!("(= {} {})", ret_sym, body_smt));
                 }
             }
         } else if q.is_block_declared(&f.body, &BTreeMap::new())
@@ -633,13 +638,27 @@ impl CheckerCtx {
                     span: ens.span,
                 });
             }
-            SmtOutcome::Counterexample(ce) => self.diagnostics.push(Diagnostic {
-                code: "V1004".into(),
-                message: format!("postcondition `ensures` may be violated on `{}`", f.name),
-                span: ens.span,
-                notes: vec!["counterexample found by L1 SMT (Z3)".into()],
-                counterexample: ce,
-            }),
+            SmtOutcome::Counterexample(ce) => {
+                if dropped_call_contract_premise {
+                    self.diagnostics.push(Diagnostic {
+                        code: "V1005".into(),
+                        message: format!("unproved `ensures` on `{}` (Fail-Closed)", f.name),
+                        span: ens.span,
+                        notes: vec![
+                            "callee contract premise could not be encoded in SMT; refusing unvalidated counterexample (Fail-Closed)".into(),
+                        ],
+                        counterexample: BTreeMap::new(),
+                    });
+                } else {
+                    self.diagnostics.push(Diagnostic {
+                        code: "V1004".into(),
+                        message: format!("postcondition `ensures` may be violated on `{}`", f.name),
+                        span: ens.span,
+                        notes: vec!["counterexample found by L1 SMT (Z3)".into()],
+                        counterexample: ce,
+                    });
+                }
+            }
             SmtOutcome::Unknown(msg) => {
                 if q.uses_ieee_fp()
                     && let Some(te) = tail_expr
@@ -1059,7 +1078,10 @@ impl CheckerCtx {
         for (p, s) in smt_premises {
             let _ = q.add_premise_expr(p, s);
         }
-        if q.add_binding_eq("__cast_v", inner, &BTreeMap::new()).is_err() {
+        let inner_anf = self.replace_call_ret_syms(inner);
+        if q.add_binding_eq("__cast_v", &inner_anf, &BTreeMap::new()).is_err()
+            && q.add_binding_eq("__cast_v", inner, &BTreeMap::new()).is_err()
+        {
             return CastVerdict::Fallible;
         }
         let mut subst = BTreeMap::new();

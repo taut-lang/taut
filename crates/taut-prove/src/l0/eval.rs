@@ -686,8 +686,166 @@ impl L0Env {
         }
     }
 
+    /// Substitutes parameter identifiers in a pure predicate body with resolved argument
+    /// expressions while respecting inner shadowed bindings (e.g. `let`, quantifiers, lambdas).
+    pub(super) fn subst_pure_pred_expr(
+        expr: &Expr,
+        subst: &BTreeMap<String, Expr>,
+        depth: usize,
+    ) -> Expr {
+        if depth > 24 || subst.is_empty() {
+            return expr.clone();
+        }
+        let kind = match &expr.kind {
+            ExprKind::Ident(n) => {
+                if let Some(repl) = subst.get(n) {
+                    return repl.clone();
+                }
+                expr.kind.clone()
+            }
+            ExprKind::Unary { op, expr: inner } => ExprKind::Unary {
+                op: *op,
+                expr: Box::new(Self::subst_pure_pred_expr(inner, subst, depth + 1)),
+            },
+            ExprKind::Binary { op, left, right } => ExprKind::Binary {
+                op: *op,
+                left: Box::new(Self::subst_pure_pred_expr(left, subst, depth + 1)),
+                right: Box::new(Self::subst_pure_pred_expr(right, subst, depth + 1)),
+            },
+            ExprKind::Cast { expr: inner, ty } => ExprKind::Cast {
+                expr: Box::new(Self::subst_pure_pred_expr(inner, subst, depth + 1)),
+                ty: ty.clone(),
+            },
+            ExprKind::Field { target, field } => ExprKind::Field {
+                target: Box::new(Self::subst_pure_pred_expr(target, subst, depth + 1)),
+                field: field.clone(),
+            },
+            ExprKind::TupleIndex { target, index } => ExprKind::TupleIndex {
+                target: Box::new(Self::subst_pure_pred_expr(target, subst, depth + 1)),
+                index: *index,
+            },
+            ExprKind::Index { target, index } => ExprKind::Index {
+                target: Box::new(Self::subst_pure_pred_expr(target, subst, depth + 1)),
+                index: Box::new(Self::subst_pure_pred_expr(index, subst, depth + 1)),
+            },
+            ExprKind::Call { callee, args } => ExprKind::Call {
+                callee: Box::new(Self::subst_pure_pred_expr(callee, subst, depth + 1)),
+                args: args
+                    .iter()
+                    .map(|a| CallArg {
+                        name: a.name.clone(),
+                        value: Self::subst_pure_pred_expr(&a.value, subst, depth + 1),
+                    })
+                    .collect(),
+            },
+            ExprKind::If {
+                cond,
+                then_block,
+                else_branch,
+            } => ExprKind::If {
+                cond: Box::new(Self::subst_pure_pred_expr(cond, subst, depth + 1)),
+                then_block: Self::subst_pure_pred_block(then_block, subst, depth + 1),
+                else_branch: else_branch
+                    .as_deref()
+                    .map(|e| Box::new(Self::subst_pure_pred_expr(e, subst, depth + 1))),
+            },
+            ExprKind::Block(blk) => ExprKind::Block(Self::subst_pure_pred_block(blk, subst, depth + 1)),
+            other => other.clone(),
+        };
+        Expr {
+            kind,
+            span: expr.span,
+            id: expr.id,
+        }
+    }
+
+    fn subst_pure_pred_block(
+        blk: &Block,
+        subst: &BTreeMap<String, Expr>,
+        depth: usize,
+    ) -> Block {
+        let mut active = subst.clone();
+        let mut stmts = Vec::with_capacity(blk.stmts.len());
+        for s in &blk.stmts {
+            match s {
+                Stmt::Let {
+                    name,
+                    ty,
+                    value,
+                    is_mut,
+                    span,
+                } => {
+                    let nv = Self::subst_pure_pred_expr(value, &active, depth + 1);
+                    active.remove(name);
+                    stmts.push(Stmt::Let {
+                        name: name.clone(),
+                        ty: ty.clone(),
+                        value: nv,
+                        is_mut: *is_mut,
+                        span: *span,
+                    });
+                }
+                other => stmts.push(other.clone()),
+            }
+        }
+        Block {
+            stmts,
+            tail: blk
+                .tail
+                .as_deref()
+                .map(|t| Box::new(Self::subst_pure_pred_expr(t, &active, depth + 1))),
+            span: blk.span,
+        }
+    }
+
+    /// Unfolds a call to a non-opaque, non-recursive pure boolean predicate helper
+    /// (e.g. `reg_form(result, is64, set_flags, rd, rn, rm)`) into its substituted body expression
+    /// so `L0Fast` proves/disproves shared pure predicates identically to inline conjunctions.
+    pub(super) fn try_unfold_pure_pred_call(
+        &self,
+        fname: &str,
+        args: &[CallArg],
+        self_var: Option<&str>,
+    ) -> Option<(String, Expr)> {
+        let fdecl = self.resolve_pure_fn(fname, args, self_var)?;
+        if self.rec_cycle_fns.contains(&fdecl.name) || !fdecl.body.stmts.is_empty() {
+            return None;
+        }
+        let body_tail = fdecl.body.tail.as_deref()?;
+        let slots = resolve_call_args(&fdecl.params, args, Span::default()).ok()?;
+        let mut subst = BTreeMap::new();
+        for (p, s) in fdecl.params.iter().zip(slots.iter()) {
+            let arg_expr = if let Some(sv) = self_var {
+                let mut sm = BTreeMap::new();
+                sm.insert(
+                    "self".to_string(),
+                    Expr::new(ExprKind::Ident(sv.to_string()), s.arg.value.span),
+                );
+                Self::subst_pure_pred_expr(&s.arg.value, &sm, 0)
+            } else {
+                s.arg.value.clone()
+            };
+            subst.insert(p.name.clone(), arg_expr);
+        }
+        Some((
+            fdecl.name.clone(),
+            Self::subst_pure_pred_expr(body_tail, &subst, 0),
+        ))
+    }
+
     /// Check whether `pred` is statically proved or disproved by L0 (<1ms, zero Z3!).
     pub fn check_predicate(&self, pred: &Expr, self_var: Option<&str>) -> L0Result {
+        let mut active_fns = Vec::new();
+        self.check_predicate_inner(pred, self_var, 0, &mut active_fns)
+    }
+
+    fn check_predicate_inner(
+        &self,
+        pred: &Expr,
+        self_var: Option<&str>,
+        depth: usize,
+        active_fns: &mut Vec<String>,
+    ) -> L0Result {
         match &pred.kind {
             ExprKind::Bool(true) => L0Result::Proved,
             ExprKind::Bool(false) => L0Result::Disproved("constant `false`".into()),
@@ -702,30 +860,30 @@ impl L0Env {
             ExprKind::Unary {
                 op: UnOp::Not,
                 expr: inner,
-            } => match self.check_predicate(inner, self_var) {
+            } => match self.check_predicate_inner(inner, self_var, depth, active_fns) {
                 L0Result::Proved => L0Result::Disproved("negated predicate is true".into()),
                 L0Result::Disproved(_) => L0Result::Proved,
                 L0Result::Unknown => L0Result::Unknown,
             },
             ExprKind::Binary { op, left, right } => match op {
-                BinOp::And => match self.check_predicate(left, self_var) {
+                BinOp::And => match self.check_predicate_inner(left, self_var, depth, active_fns) {
                     L0Result::Disproved(r) => L0Result::Disproved(r),
-                    L0Result::Proved => self.check_predicate(right, self_var),
-                    L0Result::Unknown => match self.check_predicate(right, self_var) {
+                    L0Result::Proved => self.check_predicate_inner(right, self_var, depth, active_fns),
+                    L0Result::Unknown => match self.check_predicate_inner(right, self_var, depth, active_fns) {
                         L0Result::Disproved(r) => L0Result::Disproved(r),
                         _ => L0Result::Unknown,
                     },
                 },
-                BinOp::Or => match self.check_predicate(left, self_var) {
+                BinOp::Or => match self.check_predicate_inner(left, self_var, depth, active_fns) {
                     L0Result::Proved => L0Result::Proved,
-                    L0Result::Disproved(r1) => match self.check_predicate(right, self_var) {
+                    L0Result::Disproved(r1) => match self.check_predicate_inner(right, self_var, depth, active_fns) {
                         L0Result::Proved => L0Result::Proved,
                         L0Result::Disproved(r2) => {
                             L0Result::Disproved(format!("both branches false: {}; {}", r1, r2))
                         }
                         L0Result::Unknown => L0Result::Unknown,
                     },
-                    L0Result::Unknown => match self.check_predicate(right, self_var) {
+                    L0Result::Unknown => match self.check_predicate_inner(right, self_var, depth, active_fns) {
                         L0Result::Proved => L0Result::Proved,
                         _ => L0Result::Unknown,
                     },
@@ -733,7 +891,7 @@ impl L0Env {
                 BinOp::Implies => {
                     let mut branch = self.clone();
                     branch.assume_expr(left, self_var);
-                    branch.check_predicate(right, self_var)
+                    branch.check_predicate_inner(right, self_var, depth, active_fns)
                 }
                 BinOp::Eq | BinOp::Ne | BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge => {
                     self.check_cmp(*op, left, right, self_var)
@@ -758,21 +916,35 @@ impl L0Env {
                 }
                 if let ExprKind::Ident(fname) = &callee.kind {
                     let mut const_args = Vec::new();
+                    let mut all_const = true;
                     for a in args {
                         if let Some(v) = self.eval_const_int(&a.value, self_var) {
                             const_args.push(CtfeVal::Int(v));
                         } else if let Some(b) = self.eval_const_bool(&a.value, self_var) {
                             const_args.push(CtfeVal::Bool(b));
                         } else {
-                            return L0Result::Unknown;
+                            all_const = false;
+                            break;
                         }
                     }
-                    if let Some(CtfeVal::Bool(b)) = self.ctfe_call(fname, &const_args, 256) {
+                    if all_const
+                        && let Some(CtfeVal::Bool(b)) = self.ctfe_call(fname, &const_args, 256)
+                    {
                         return if b {
                             L0Result::Proved
                         } else {
                             L0Result::Disproved(format!("evaluated `{}(...) == false`", fname))
                         };
+                    }
+                    if depth < 4
+                        && let Some((resolved_name, inlined)) =
+                            self.try_unfold_pure_pred_call(fname, args, self_var)
+                        && !active_fns.contains(&resolved_name)
+                    {
+                        active_fns.push(resolved_name);
+                        let res = self.check_predicate_inner(&inlined, None, depth + 1, active_fns);
+                        active_fns.pop();
+                        return res;
                     }
                 }
                 L0Result::Unknown

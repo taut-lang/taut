@@ -633,8 +633,75 @@ pub(super) fn expr_mentions_ident(expr: &Expr, ident: &str) -> bool {
         ExprKind::Binary { left, right, .. } => {
             expr_mentions_ident(left, ident) || expr_mentions_ident(right, ident)
         }
-        ExprKind::Unary { expr: inner, .. } => expr_mentions_ident(inner, ident),
-        ExprKind::Call { args, .. } => args.iter().any(|a| expr_mentions_ident(&a.value, ident)),
+        ExprKind::Unary { expr: inner, .. } | ExprKind::Cast { expr: inner, .. } => {
+            expr_mentions_ident(inner, ident)
+        }
+        ExprKind::TupleIndex { target, .. } => expr_mentions_ident(target, ident),
+        ExprKind::If {
+            cond,
+            then_block,
+            else_branch,
+        } => {
+            expr_mentions_ident(cond, ident)
+                || then_block
+                    .tail
+                    .as_deref()
+                    .is_some_and(|t| expr_mentions_ident(t, ident))
+                || else_branch
+                    .as_deref()
+                    .is_some_and(|e| expr_mentions_ident(e, ident))
+        }
+        ExprKind::Block(b) => b
+            .tail
+            .as_deref()
+            .is_some_and(|t| expr_mentions_ident(t, ident)),
+        ExprKind::Call { callee, args } => {
+            expr_mentions_ident(callee, ident)
+                || args.iter().any(|a| expr_mentions_ident(&a.value, ident))
+        }
+        _ => false,
+    }
+}
+
+pub(super) fn expr_mentions_call_ret_sym(expr: &Expr) -> bool {
+    match &expr.kind {
+        ExprKind::Ident(s) => s.starts_with("__call_ret_"),
+        ExprKind::Field { target, .. } | ExprKind::TupleIndex { target, .. } => {
+            expr_mentions_call_ret_sym(target)
+        }
+        ExprKind::Index { target, index } => {
+            expr_mentions_call_ret_sym(target) || expr_mentions_call_ret_sym(index)
+        }
+        ExprKind::Binary { left, right, .. } => {
+            expr_mentions_call_ret_sym(left) || expr_mentions_call_ret_sym(right)
+        }
+        ExprKind::Unary { expr: inner, .. } | ExprKind::Cast { expr: inner, .. } => {
+            expr_mentions_call_ret_sym(inner)
+        }
+        ExprKind::If {
+            cond,
+            then_block,
+            else_branch,
+        } => {
+            expr_mentions_call_ret_sym(cond)
+                || then_block
+                    .tail
+                    .as_deref()
+                    .is_some_and(expr_mentions_call_ret_sym)
+                || else_branch
+                    .as_deref()
+                    .is_some_and(expr_mentions_call_ret_sym)
+        }
+        ExprKind::Block(b) => b.tail.as_deref().is_some_and(expr_mentions_call_ret_sym),
+        ExprKind::Call { callee, args } => {
+            expr_mentions_call_ret_sym(callee)
+                || args.iter().any(|a| expr_mentions_call_ret_sym(&a.value))
+        }
+        ExprKind::Quantifier { lo, hi, body, .. } => {
+            expr_mentions_call_ret_sym(lo)
+                || expr_mentions_call_ret_sym(hi)
+                || expr_mentions_call_ret_sym(body)
+        }
         _ => false,
     }
 }

@@ -1572,6 +1572,17 @@ impl L0Env {
                 if let Some(ck) = canonical_pred_call(callee, args, self_var) {
                     self.proved_calls.insert(ck);
                 }
+                if let ExprKind::Ident(fname) = &callee.kind
+                    && let Some((resolved_name, inlined)) =
+                        self.try_unfold_pure_pred_call(fname, args, self_var)
+                    && !self.rec_cycle_fns.contains(&resolved_name)
+                {
+                    let prev = self.rec_cycle_fns.insert(resolved_name.clone());
+                    self.assume_expr(&inlined, None);
+                    if prev {
+                        self.rec_cycle_fns.remove(&resolved_name);
+                    }
+                }
             }
             ExprKind::Unary {
                 op: UnOp::Not,

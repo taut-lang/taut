@@ -254,6 +254,28 @@ Real-world compiler engineering probes (Kova Phase 0.5 Host Readiness Spikes 1�
      * `fib` LLVM build: `-O0` cold **`160.8 ms`**, Edit-1L **`146.4 ms`**; `-O2` cold **`163.9 ms`**, Edit-1L **`146.2 ms`**.
      * `audit_rt_pal.py`: **18/18** cross-arch `.o`, ASan+UBSan+TSan `live=0`, runtime latency **`8.44 ms vs 8.46 ms (1.00×)`**, binary size **`56,184 B vs 54,816 B (1.02×)`**.
 
+---
+
+## 2026-12-13 · Empirical Systems & Verification Study (`D-53`, PR #239)
+
+### Study Context & Archived Reports
+Archived in [`docs/research/2026-12-13-taut-verification-study/`](research/2026-12-13-taut-verification-study/) (`taut-study.zh.md`, `cross-language.zh.md`, `taut-vs-lean.zh.md`; baseline `ad1b6cfb` / Taut `0.6.1`).
+
+### Key Engineering Conclusions & Design Rationale
+1. **Taut vs Lean 4 Collaboration Boundary**:
+   - Taut retains hot-path systems execution, resource/ownership protocols, and sub-second local contract checks directly on production code; Lean 4 complements Taut for deep induction, IR transformation equivalence, semantic preservation metatheorems, and independent kernel replay.
+   - Standalone duplicate Lean models silently drift from production code (e.g., Kova's `ir_clamp_u16` audit body vs production definition); production audits must bind directly to the compiled Taut definition via single-source `@verify.lean` obligations or prove explicit equivalence.
+2. **Dual-Track Cross-Language Verification**:
+   - Post-optimization IR checking (`Clang -O1` erasing signed-overflow UB branches) cannot recover discarded source obligations (`Beh(S) ⊆ Beh(M)` requires pre-optimization source obligations, target layout, and overflow flags; otherwise receipts must declare IR-level scope only).
+   - Source-language frontends (Anvil C / Plumb Go) and shared IR validators (Kova KIR / LLVM TV) advance in parallel while sharing one replayable receipt and counterexample format.
+3. **Proof-vs-Test Responsibility Split**:
+   - Specification coverage matters more than proof volume: on 6 AArch64 encoders × 122 single-fault mutations, original 5-clause contracts admitted 70/122 mutations while 8 strengthened constraints drove admitted mutations to `0/122`.
+   - Unit/integration/differential tests remain mandatory for independent specification oracles (e.g., `llvm-mc` instruction vectors), cross-backend ABI/resource lifecycle paths (`live=0`, ASan/UBSan), and non-functional budgets (latency, peak RSS); formal proofs replace exhaustive pure-domain permutation tests only once domain, semantics, and error paths are covered.
+4. **Tiered Receipt Transparency & Everyday Ergonomics**:
+   - Verification receipts must separate `Proved-Lean4`, `Proved-Z3/L0`, `Unknown`, `Skipped`, and `Refuted` outcomes plus explicit `trust_boundaries` per function and module, never conflating or summing heterogeneous layers.
+   - Reducing specification boilerplate (76.7% of sampled `ensures` across 5 repos were bit-extraction equalities) must come from reliable pure-predicate unfolding, refinement types, and span-preserving comptime templates rather than adding new verification keywords (`D-01`).
+
+
 
 
 

@@ -638,6 +638,12 @@
 - **Auto-Fetched `taut.toml` Git Repository Module Dependencies (`crates/taut-pkg/src/{lib,loader,pkg_ops,dep_graph}.rs`)**:
   - Supports Cargo-style inline tables in `[dependencies]` and `[patch]` (`dep = { git = "...", rev/branch/tag = "...", subdir = "..." }`, `{ path = "..." }`, `"0.1.0"`) alongside `[dependencies.<name>]` sections, URL-SHA256-salted atomic clone caching (`cache/git/{dep}-{hash8}-{ref}`), `taut.lock` commit pinning, fail-closed `subdir` traversal checks, and automatic on-demand Git fetching during `taut check`/`build`/`test`/`run` (fail-closed under `TAUT_OFFLINE=1`).
 
+### D-53 · Verification Scope Preservation, Tiered Receipt Transparency & Keyword-Free Verification Ergonomics
+- **Cross-Language Pre-Optimization Obligation Preservation**: Cross-language verification MUST preserve pre-optimization source obligations, target layout, and overflow semantics; otherwise receipts MUST declare IR-level scope only.
+- **Tiered Non-Conflating Verification Receipts (`crates/taut-verify/src/receipt.rs`)**: Verification receipts MUST report per-layer outcomes (`Proved-Lean4`, `Proved-Z3/L0`, `Unknown`, `Skipped`, `Refuted`) and trust boundaries separately, and MUST NOT sum heterogeneous layers.
+- **Keyword-Free Everyday Verification Ergonomics (`crates/taut-syntax/src/comptime/`, `crates/taut-verify/`, `crates/taut-prove/`)**: Everyday verification ergonomics MUST prioritize pure-predicate reuse, refinement types, and macro source-span preservation without adding new verification keywords.
+
+
 
 
 

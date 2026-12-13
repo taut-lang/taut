@@ -839,7 +839,12 @@ fn expand_local_top_level_macro(
         if eval.used_whole_program_reflection {
             return Ok(None);
         }
-        return splice_items_from_ctval(&val, span.file_id).map(Some);
+        return splice_items_from_ctval(&val, span.file_id).map(|mut items| {
+            for it in &mut items {
+                reanchor_item_spans(it, span);
+            }
+            Some(items)
+        });
     }
     expand_top_level_macro(ctx, name, args, span).map(Some)
 }
@@ -896,7 +901,12 @@ pub(super) fn expand_top_level_macro(
             ct_args.push(eval.eval_expr(a)?);
         }
         let val = eval.call_fn(fdecl, ct_args)?;
-        return splice_items_from_ctval(&val, 0);
+        return splice_items_from_ctval(&val, span.file_id).map(|mut items| {
+            for it in &mut items {
+                reanchor_item_spans(it, span);
+            }
+            items
+        });
     }
     if let Some(mdecl) = ctx.macros.get(name) {
         if mdecl.params.len() != args.len() {
@@ -1793,6 +1803,7 @@ pub(super) fn expand_expr_macro(
         let mut renames = BTreeMap::new();
         hygienize_expr(&mut body, &param_set, &mut renames, hyg_id);
         subst_expr_params(&mut body, &subst);
+        body.span = span;
         return Ok(body);
     }
     // 2. Loom-style typed generator function macro:
@@ -1830,13 +1841,340 @@ pub(super) fn expand_expr_macro(
                 src = src.replace(&placeholder, &arg_src);
             }
         }
-        return parse_expr_str(&src, span.file_id).map_err(|e| {
-            format!(
-                "macro `{}!` produced invalid Taut expression ({}):\n{}",
-                name, e, src
-            )
-        });
+        return parse_expr_str(&src, span.file_id)
+            .map(|mut parsed| {
+                reanchor_expr_spans(&mut parsed, span);
+                parsed
+            })
+            .map_err(|e| {
+                format!(
+                    "macro `{}!` produced invalid Taut expression ({}):\n{}",
+                    name, e, src
+                )
+            });
     }
     Err(format!("unknown macro `{}!` at {}", name, span))
+}
+
+/// Re-anchors every span inside an AST expression parsed from an ephemeral comptime `Text`
+/// template to the `MacroCall` call-site `span` so diagnostics and source snippets point to
+/// the real invocation site instead of bogus byte-offset 0 / line 1 offsets.
+pub(super) fn reanchor_expr_spans(expr: &mut Expr, span: Span) {
+    expr.span = span;
+    match &mut expr.kind {
+        ExprKind::Unary { expr: inner, .. }
+        | ExprKind::Await(inner)
+        | ExprKind::Old(inner)
+        | ExprKind::Try(inner)
+        | ExprKind::ArrayRepeat { value: inner, .. }
+        | ExprKind::Field { target: inner, .. }
+        | ExprKind::TupleIndex { target: inner, .. } => reanchor_expr_spans(inner, span),
+        ExprKind::Cast { expr: inner, ty } | ExprKind::TryCast { expr: inner, ty } => {
+            reanchor_expr_spans(inner, span);
+            reanchor_type_spans(ty, span);
+        }
+        ExprKind::GenericInst { expr: inner, type_args } => {
+            reanchor_expr_spans(inner, span);
+            for t in type_args {
+                reanchor_type_spans(t, span);
+            }
+        }
+        ExprKind::Binary { left, right, .. }
+        | ExprKind::Range { start: left, end: right }
+        | ExprKind::Index { target: left, index: right } => {
+            reanchor_expr_spans(left, span);
+            reanchor_expr_spans(right, span);
+        }
+        ExprKind::Call { callee, args } => {
+            reanchor_expr_spans(callee, span);
+            for a in args {
+                reanchor_expr_spans(&mut a.value, span);
+            }
+        }
+        ExprKind::MacroCall { args, .. } => {
+            for a in args {
+                reanchor_expr_spans(a, span);
+            }
+        }
+        ExprKind::Tuple(es) | ExprKind::List(es) => {
+            for e in es {
+                reanchor_expr_spans(e, span);
+            }
+        }
+        ExprKind::RecordLit { fields, .. } => {
+            for (_, v) in fields {
+                reanchor_expr_spans(v, span);
+            }
+        }
+        ExprKind::RecordUpdate { base, fields, .. } => {
+            reanchor_expr_spans(base, span);
+            for (_, v) in fields {
+                reanchor_expr_spans(v, span);
+            }
+        }
+        ExprKind::If {
+            cond,
+            then_block,
+            else_branch,
+        } => {
+            reanchor_expr_spans(cond, span);
+            reanchor_block_spans(then_block, span);
+            if let Some(eb) = else_branch {
+                reanchor_expr_spans(eb, span);
+            }
+        }
+        ExprKind::Match { scrutinee, arms } => {
+            reanchor_expr_spans(scrutinee, span);
+            for arm in arms {
+                arm.span = span;
+                if let Some(g) = &mut arm.guard {
+                    reanchor_expr_spans(g, span);
+                }
+                reanchor_expr_spans(&mut arm.body, span);
+            }
+        }
+        ExprKind::Lambda { body, params, ret_ty, .. } => {
+            for p in params {
+                if let Some(t) = &mut p.ty {
+                    reanchor_type_spans(t, span);
+                }
+            }
+            if let Some(rt) = ret_ty {
+                reanchor_type_spans(rt, span);
+            }
+            reanchor_expr_spans(body, span);
+        }
+        ExprKind::Quantifier {
+            var_ty,
+            triggers,
+            lo,
+            hi,
+            body,
+            ..
+        } => {
+            if let Some(vt) = var_ty {
+                reanchor_type_spans(vt, span);
+            }
+            for t in triggers {
+                reanchor_expr_spans(t, span);
+            }
+            reanchor_expr_spans(lo, span);
+            reanchor_expr_spans(hi, span);
+            reanchor_expr_spans(body, span);
+        }
+        ExprKind::Block(blk)
+        | ExprKind::Unsafe(blk)
+        | ExprKind::Comptime(blk)
+        | ExprKind::QuoteExpr(blk) => reanchor_block_spans(blk, span),
+        ExprKind::QuoteItems(items) => {
+            for it in items {
+                reanchor_item_spans(it, span);
+            }
+        }
+        ExprKind::QuoteMatchArms(arms) => {
+            for arm in arms {
+                arm.span = span;
+                if let Some(g) = &mut arm.guard {
+                    reanchor_expr_spans(g, span);
+                }
+                reanchor_expr_spans(&mut arm.body, span);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn reanchor_type_spans(ty: &mut TypeExpr, span: Span) {
+    match ty {
+        TypeExpr::Named { args, span: sp, .. } | TypeExpr::Dyn { args, span: sp, .. } => {
+            *sp = span;
+            for a in args {
+                reanchor_type_spans(a, span);
+            }
+        }
+        TypeExpr::Tuple(ts, sp) => {
+            *sp = span;
+            for t in ts {
+                reanchor_type_spans(t, span);
+            }
+        }
+        TypeExpr::Fn { params, ret, span: sp, .. } => {
+            *sp = span;
+            for p in params {
+                reanchor_type_spans(p, span);
+            }
+            if let Some(r) = ret {
+                reanchor_type_spans(r, span);
+            }
+        }
+        TypeExpr::Array { elem, span: sp, .. } => {
+            *sp = span;
+            reanchor_type_spans(elem, span);
+        }
+    }
+}
+
+fn reanchor_block_spans(blk: &mut Block, span: Span) {
+    blk.span = span;
+    for stmt in &mut blk.stmts {
+        reanchor_stmt_spans(stmt, span);
+    }
+    if let Some(t) = &mut blk.tail {
+        reanchor_expr_spans(t, span);
+    }
+}
+
+fn reanchor_stmt_spans(stmt: &mut Stmt, span: Span) {
+    match stmt {
+        Stmt::Let { ty, value, span: sp, .. } => {
+            *sp = span;
+            if let Some(t) = ty {
+                reanchor_type_spans(t, span);
+            }
+            reanchor_expr_spans(value, span);
+        }
+        Stmt::LetTuple { value, span: sp, .. } => {
+            *sp = span;
+            reanchor_expr_spans(value, span);
+        }
+        Stmt::Assign { target, value, span: sp, .. } => {
+            *sp = span;
+            reanchor_expr_spans(target, span);
+            reanchor_expr_spans(value, span);
+        }
+        Stmt::Expr { expr, span: sp, .. } => {
+            *sp = span;
+            reanchor_expr_spans(expr, span);
+        }
+        Stmt::Return { value, span: sp } => {
+            *sp = span;
+            if let Some(v) = value {
+                reanchor_expr_spans(v, span);
+            }
+        }
+        Stmt::Break { value, span: sp, .. } => {
+            *sp = span;
+            if let Some(v) = value {
+                reanchor_expr_spans(v, span);
+            }
+        }
+        Stmt::Continue { span: sp, .. } => *sp = span,
+        Stmt::While {
+            cond,
+            invariants,
+            decreases,
+            body,
+            span: sp,
+            ..
+        } => {
+            *sp = span;
+            reanchor_expr_spans(cond, span);
+            for inv in invariants {
+                reanchor_expr_spans(inv, span);
+            }
+            if let Some(dec) = decreases {
+                reanchor_expr_spans(dec, span);
+            }
+            reanchor_block_spans(body, span);
+        }
+        Stmt::For {
+            iter,
+            step,
+            invariants,
+            body,
+            span: sp,
+            ..
+        } => {
+            *sp = span;
+            reanchor_expr_spans(iter, span);
+            if let Some(s) = step {
+                reanchor_expr_spans(s, span);
+            }
+            for inv in invariants {
+                reanchor_expr_spans(inv, span);
+            }
+            reanchor_block_spans(body, span);
+        }
+        Stmt::Assert { cond, proof, span: sp } => {
+            *sp = span;
+            reanchor_expr_spans(cond, span);
+            if let Some(p) = proof {
+                reanchor_block_spans(p, span);
+            }
+        }
+        Stmt::Mutate { body, span: sp, .. }
+        | Stmt::Phase { body, span: sp, .. }
+        | Stmt::Defer { body, span: sp }
+        | Stmt::Ghost { body, span: sp, .. } => {
+            *sp = span;
+            reanchor_block_spans(body, span);
+        }
+    }
+}
+
+fn reanchor_fn_spans(f: &mut FnDecl, span: Span) {
+    f.span = span;
+    for p in &mut f.params {
+        p.span = span;
+        reanchor_type_spans(&mut p.ty, span);
+        if let Some(pred) = &mut p.predicate {
+            reanchor_expr_spans(pred, span);
+        }
+        if let Some(def) = &mut p.default {
+            reanchor_expr_spans(def, span);
+        }
+    }
+    if let Some(rt) = &mut f.ret_ty {
+        reanchor_type_spans(rt, span);
+    }
+    for r in &mut f.requires {
+        reanchor_expr_spans(r, span);
+    }
+    for e in &mut f.ensures {
+        reanchor_expr_spans(e, span);
+    }
+    for d in &mut f.decreases {
+        reanchor_expr_spans(d, span);
+    }
+    reanchor_block_spans(&mut f.body, span);
+}
+
+fn reanchor_item_spans(item: &mut Item, span: Span) {
+    match item {
+        Item::Fn(f) => reanchor_fn_spans(f, span),
+        Item::Impl(imp) => {
+            imp.span = span;
+            for m in &mut imp.methods {
+                reanchor_fn_spans(m, span);
+            }
+        }
+        Item::Const(c) => {
+            c.span = span;
+            reanchor_type_spans(&mut c.ty, span);
+            reanchor_expr_spans(&mut c.value, span);
+        }
+        Item::Record(r) => {
+            r.span = span;
+            for fl in &mut r.fields {
+                fl.span = span;
+                reanchor_type_spans(&mut fl.ty, span);
+                if let Some(pred) = &mut fl.predicate {
+                    reanchor_expr_spans(pred, span);
+                }
+            }
+            for w in &mut r.where_clauses {
+                reanchor_expr_spans(w, span);
+            }
+        }
+        Item::Enum(e) => e.span = span,
+        Item::TypeAlias(ta) => {
+            ta.span = span;
+            reanchor_type_spans(&mut ta.base, span);
+            if let Some(pred) = &mut ta.predicate {
+                reanchor_expr_spans(pred, span);
+            }
+        }
+        _ => {}
+    }
 }
 

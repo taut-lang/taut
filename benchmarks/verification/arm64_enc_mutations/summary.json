@@ -1,0 +1,70 @@
+{
+  "all": {
+    "count": 122,
+    "original": {
+      "passed": 70,
+      "refuted": 0,
+      "undetermined": 52,
+      "unrunnable": 0,
+      "violated_on_witness": 52
+    },
+    "strengthened": {
+      "passed": 0,
+      "refuted": 66,
+      "undetermined": 56,
+      "unrunnable": 0,
+      "violated_on_witness": 122
+    }
+  },
+  "bool": {
+    "count": 16,
+    "original": {
+      "passed": 4,
+      "refuted": 0,
+      "undetermined": 12,
+      "unrunnable": 0,
+      "violated_on_witness": 12
+    },
+    "strengthened": {
+      "passed": 0,
+      "refuted": 0,
+      "undetermined": 16,
+      "unrunnable": 0,
+      "violated_on_witness": 16
+    }
+  },
+  "fixed_bit": {
+    "count": 66,
+    "original": {
+      "passed": 66,
+      "refuted": 0,
+      "undetermined": 0,
+      "unrunnable": 0,
+      "violated_on_witness": 0
+    },
+    "strengthened": {
+      "passed": 0,
+      "refuted": 66,
+      "undetermined": 0,
+      "unrunnable": 0,
+      "violated_on_witness": 66
+    }
+  },
+  "reg": {
+    "count": 40,
+    "original": {
+      "passed": 0,
+      "refuted": 0,
+      "undetermined": 40,
+      "unrunnable": 0,
+      "violated_on_witness": 40
+    },
+    "strengthened": {
+      "passed": 0,
+      "refuted": 0,
+      "undetermined": 40,
+      "unrunnable": 0,
+      "violated_on_witness": 40
+    }
+  }
+}
