@@ -1,0 +1,151 @@
+// packages/taut-python/examples/taut_calls_python/main.taut
+// Demonstrates Taut -> Python calls (`math`, `json`, `array`, `eval`) and zero-copy `PyBufferView`
+// mutation over a Python `bytearray` with automatic Perceus RAII (`GilGuard`, `PyObject`, `PyBufferView`).
+
+import taut_python as py
+
+fn main() {
+    let runtime = match py.Python.init() {
+        Ok(r) => r
+        Err(e) => {
+            print("ERROR: " ++ e)
+            assert false
+            return
+        }
+    }
+    let _gil = py.Python.gil()
+    let ver = match py.Python.version() {
+        Ok(v) => v
+        Err(e) => {
+            print("ERROR: " ++ e)
+            assert false
+            return
+        }
+    }
+    print("Connected to CPython (embedded=" ++ runtime.is_embedded().to_text() ++ "): " ++ ver)
+
+    // 1. Call Python `math.sqrt(144.0)` and `math.gcd(48, 18)`
+    let math_mod = match py.Python.import_module("math") {
+        Ok(m) => m
+        Err(e) => {
+            print("ERROR: " ++ e)
+            assert false
+            return
+        }
+    }
+    let sqrt_fn = match math_mod.attr("sqrt") {
+        Ok(f) => f
+        Err(_) => {
+            assert false
+            return
+        }
+    }
+    let root_obj = match sqrt_fn.call1(py.PyObject.from_float(144.0)) {
+        Ok(r) => r
+        Err(_) => {
+            assert false
+            return
+        }
+    }
+    let root = match root_obj.to_float() {
+        Ok(v) => v
+        Err(_) => {
+            assert false
+            return
+        }
+    }
+    assert root == 12.0
+
+    // 2. Call Python `json.loads(...)`
+    let json_mod = match py.Python.import_module("json") {
+        Ok(m) => m
+        Err(_) => {
+            assert false
+            return
+        }
+    }
+    let loads_fn = match json_mod.attr("loads") {
+        Ok(f) => f
+        Err(_) => {
+            assert false
+            return
+        }
+    }
+    let parsed = match loads_fn.call1(py.PyObject.from_text("{\"lang\":\"taut\",\"ver\":241}")) {
+        Ok(v) => v
+        Err(_) => {
+            assert false
+            return
+        }
+    }
+    let ver_val = match parsed.get_item(py.PyObject.from_text("ver")) {
+        Ok(v) => v
+        Err(_) => {
+            assert false
+            return
+        }
+    }
+    let ver_int = match ver_val.to_int() {
+        Ok(v) => v
+        Err(_) => {
+            assert false
+            return
+        }
+    }
+    assert ver_int == 241
+
+    // 3. Zero-copy in-place mutation of a Python `bytearray` via `PyBufferView`
+    let ba = match py.Python.eval("bytearray(b'taut')") {
+        Ok(v) => v
+        Err(_) => {
+            assert false
+            return
+        }
+    }
+    {
+        let view = match ba.buffer(true) {
+            Ok(v) => v
+            Err(_) => {
+                assert false
+                return
+            }
+        }
+        let n = view.len_u8()
+        assert n == 4
+        assert !view.is_readonly()
+        if !view.is_readonly() {
+            var i = 0
+            while i < n
+                invariant 0 <= i && i <= n
+            {
+                let b = view.get_u8(i) as Int
+                // Convert ASCII lowercase 'a'..'z' to uppercase in-place!
+                view.set_u8(i, ((b - 32) & 255) as UInt8)
+                i += 1
+            }
+        }
+    }
+    let decode_fn = match ba.attr("decode") {
+        Ok(f) => f
+        Err(_) => {
+            assert false
+            return
+        }
+    }
+    let decoded = match decode_fn.call0() {
+        Ok(v) => v
+        Err(_) => {
+            assert false
+            return
+        }
+    }
+    let upper = match decoded.to_text() {
+        Ok(s) => s
+        Err(_) => {
+            assert false
+            return
+        }
+    }
+    assert upper == "TAUT"
+    print("taut_calls_python OK: sqrt(144)=" ++ root.to_text() ++ ", json.ver=" ++ ver_int.to_text() ++ ", zero-copy bytearray=" ++ upper)
+}

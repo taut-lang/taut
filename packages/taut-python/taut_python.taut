@@ -1,0 +1,6 @@
+// packages/taut-python/taut_python.taut
+// Root package facade re-exporting `packages/taut-python/src/` so callers can `import taut_python`
+// directly (`taut_python.Python`, `taut_python.GilGuard`, `taut_python.PyObject`,
+// `taut_python.PyBufferView`, `taut_python.PyArgs`, `taut_python.PyModuleBuilder`).
+
+pub import src.*

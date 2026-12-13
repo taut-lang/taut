@@ -66,7 +66,7 @@ jobs:
           COMPILER=$(match '^(crates/|Cargo\.toml$|Cargo\.lock$|std/|tests/|benchmarks/|scripts/|examples/(bootstrap|refinements|showcase|dogfood|web_app)/|examples/systems_test\.taut$|\.github/workflows/ci\.yml$)')
           GPU_ROCM=$(match '^(crates/taut-gpu/|std/gpu/|tests/gpu/|\.github/workflows/ci\.yml$)')
           APPS_DEMO=$(match '^(apps/|packages/|examples/browser_ai/|site/|crates/taut-wasm-playground/|crates/taut-wasm/|crates/taut-polyglot/|editors/|\.github/workflows/ci\.yml$)')
-          MACOS_NATIVE=$(match '^(crates/(taut-rt|taut-rt-src|taut-llvm|taut-kova|taut-wasm|taut-polyglot|taut-codegen|taut-gpu|taut-lower|taut-mir)/|std/gpu/metal/|apps/|packages/taut-desktop/|tests/(gpu|targets)/|Cargo\.toml$|Cargo\.lock$|\.github/workflows/ci\.yml$)')
+          MACOS_NATIVE=$(match '^(crates/(taut-rt|taut-rt-src|taut-llvm|taut-kova|taut-wasm|taut-polyglot|taut-codegen|taut-gpu|taut-lower|taut-mir)/|std/gpu/metal/|apps/|packages/(taut-desktop|taut-python)/|tests/(gpu|targets)/|Cargo\.toml$|Cargo\.lock$|\.github/workflows/ci\.yml$)')
           WINDOWS_NATIVE=$(match '^(crates/(taut-rt|taut-rt-src|taut-llvm|taut-kova|taut-wasm|taut-polyglot|taut-codegen|taut-cli|taut-pkg|taut-dist|taut-lower|taut-mir)/|Cargo\.toml$|Cargo\.lock$|std/|tests/targets/|\.github/workflows/ci\.yml$)')
           DOCS_SITE=$(match '^(docs/|README\.md$|CHANGELOG\.md$|site/|examples/literate/|scripts/|packaging/)')
 
@@ -490,6 +490,34 @@ jobs:
           assert m.live_objects() == 0, f"expected live_objects() == 0, got {m.live_objects()}"
           print("Polyglot Python N-D DLPack + ABI JSON OK (live_objects=0)")
           PY
+      - name: Verify packages/taut-python bidirectional Taut <-> Python bridge
+        shell: bash
+        run: |
+          set -euo pipefail
+          clang -std=c11 -O2 -Wall -Wextra -Werror -c packages/taut-python/src/cpython_abi.c -o "$RUNNER_TEMP/cpython_abi.o"
+          rm -f "$RUNNER_TEMP/cpython_abi.o"
+          ./target/release/taut fmt --check packages/taut-python
+          ./target/release/taut check packages/taut-python
+          ./target/release/taut check packages/taut-python/examples/fast_kernels
+          ./target/release/taut check packages/taut-python/examples/taut_calls_python
+          ./target/release/taut test --backend aot packages/taut-python/tests/unit
+          ./target/release/taut test --backend kova packages/taut-python/tests/unit
+          TAUT_BIN="$PWD/target/release/taut" python3 packages/taut-python/tests/test_python_imports_taut.py
+          if python3 -c 'import sysconfig, os, sys
+          ld = sysconfig.get_config_var("LDLIBRARY") or ""
+          inst = sysconfig.get_config_var("INSTSONAME") or ""
+          ldir = sysconfig.get_config_var("LIBDIR") or ""
+          fw = sysconfig.get_config_var("PYTHONFRAMEWORKPREFIX") or ""
+          ma = sysconfig.get_config_var("MULTIARCH") or ""
+          ver = f"{sys.version_info.major}.{sys.version_info.minor}"
+          cands = [os.path.join(ldir, inst), os.path.join(ldir, ld), os.path.join(fw, ld)]
+          if ma:
+              cands += [f"/usr/lib/{ma}/libpython{ver}.so.1.0", f"/usr/lib/{ma}/libpython{ver}.so"]
+          sys.exit(0 if any(p and not p.endswith(".a") and os.path.isfile(p) for p in cands) else 1)'; then
+            ./target/release/taut test --backend aot packages/taut-python/tests/taut_to_python
+          else
+            echo "Skipping standalone Taut -> Python E2E: runner has no shared libpython"
+          fi
       - name: Verify VS Code extension & live LSP 1.5 protocol tests
         run: |
           cd editors/vscode
@@ -563,6 +591,29 @@ jobs:
           ./target/release/taut build --opt O2 -o "$RUNNER_TEMP/prism_tempo_desktop" apps/prism-tempo/desktop/desktop_main.taut
           ./target/release/taut build --opt O2 -o "$RUNNER_TEMP/taut_ai_studio" apps/taut-ai-studio/metal_server/main.taut
           ./target/release/taut build --opt O2 -o "$RUNNER_TEMP/pure_taut_ai" apps/taut-ai-bench/pure_taut/main.taut
+      - name: Verify packages/taut-python bidirectional Taut <-> Python bridge (macOS)
+        if: needs.changes.outputs.apps_and_demo == 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          clang -std=c11 -O2 -Wall -Wextra -Werror -c packages/taut-python/src/cpython_abi.c -o "$RUNNER_TEMP/cpython_abi.o"
+          rm -f "$RUNNER_TEMP/cpython_abi.o"
+          ./target/release/taut fmt --check packages/taut-python
+          ./target/release/taut check packages/taut-python
+          ./target/release/taut test --backend aot packages/taut-python/tests/unit
+          ./target/release/taut test --backend kova packages/taut-python/tests/unit
+          TAUT_BIN="$PWD/target/release/taut" python3 packages/taut-python/tests/test_python_imports_taut.py
+          if python3 -c 'import sysconfig, os, sys
+          ld = sysconfig.get_config_var("LDLIBRARY") or ""
+          inst = sysconfig.get_config_var("INSTSONAME") or ""
+          ldir = sysconfig.get_config_var("LIBDIR") or ""
+          fw = sysconfig.get_config_var("PYTHONFRAMEWORKPREFIX") or ""
+          cands = [os.path.join(ldir, inst), os.path.join(ldir, ld), os.path.join(fw, ld)]
+          sys.exit(0 if any(p and not p.endswith(".a") and os.path.isfile(p) for p in cands) else 1)'; then
+            ./target/release/taut test --backend aot packages/taut-python/tests/taut_to_python
+          else
+            echo "Skipping standalone Taut -> Python E2E: runner has no shared libpython"
+          fi
 
   rust-tests-macos:
     if: github.event_name != 'pull_request'
@@ -852,6 +903,24 @@ jobs:
           assert m.live_objects() == 0, f"expected live_objects() == 0, got {m.live_objects()}"
           print("Polyglot Python N-D DLPack + ABI JSON OK (live_objects=0)")
           PY
+
+          clang -std=c11 -O2 -Wall -Wextra -Werror -c packages/taut-python/src/cpython_abi.c -o "$RUNNER_TEMP/cpython_abi.o"
+          rm -f "$RUNNER_TEMP/cpython_abi.o"
+          ./target/release/taut check packages/taut-python
+          ./target/release/taut test --backend aot packages/taut-python/tests/unit
+          ./target/release/taut test --backend kova packages/taut-python/tests/unit
+          TAUT_BIN="$PWD/target/release/taut" python3 packages/taut-python/tests/test_python_imports_taut.py
+          if python3 -c 'import sysconfig, os, sys
+          ld = sysconfig.get_config_var("LDLIBRARY") or ""
+          inst = sysconfig.get_config_var("INSTSONAME") or ""
+          ldir = sysconfig.get_config_var("LIBDIR") or ""
+          fw = sysconfig.get_config_var("PYTHONFRAMEWORKPREFIX") or ""
+          cands = [os.path.join(ldir, inst), os.path.join(ldir, ld), os.path.join(fw, ld)]
+          sys.exit(0 if any(p and not p.endswith(".a") and os.path.isfile(p) for p in cands) else 1)'; then
+            ./target/release/taut test --backend aot packages/taut-python/tests/taut_to_python
+          else
+            echo "Skipping standalone Taut -> Python E2E: runner has no shared libpython"
+          fi
 
           (cd editors/vscode && npm test)
           python3 scripts/verify_site_and_examples.py

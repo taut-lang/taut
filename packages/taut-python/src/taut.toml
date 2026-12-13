@@ -1,0 +1,5 @@
+[package]
+name = "taut_python_src"
+version = "0.6.1"
+edition = "2026"
+description = "Core CPython dynamic ABI, RAII wrappers, zero-copy buffer protocol, and module export builder for taut-python."

@@ -1,0 +1,7 @@
+__tautcache__/
+__pycache__/
+*.so
+*.dylib
+*.pyd
+*.o
+*.a

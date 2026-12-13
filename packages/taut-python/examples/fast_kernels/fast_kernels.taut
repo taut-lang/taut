@@ -1,0 +1,216 @@
+// packages/taut-python/examples/fast_kernels/fast_kernels.taut
+// Pure-Taut CPython extension module exposing scalar + zero-copy PEP 3118 buffer kernels
+// directly to Python via `import taut_importer; taut_importer.install(); import fast_kernels`.
+// Zero `Python.h`, zero `-lpython`, zero hand-written C glue.
+
+import std.ffi
+import taut_python as py
+
+/// Verified iterative Fibonacci kernel (`0 <= n <= 92`, fits strictly in signed 64-bit `Int`).
+pub pure fn fib_core(n Int) Int
+    requires 0 <= n && n <= 92
+    ensures result >= 0
+{
+    if n <= 1 {
+        return n
+    }
+    var a = 0
+    var b = 1
+    var i = 2
+    while i <= n
+        invariant 2 <= i && i <= n + 1
+        invariant a >= 0 && b >= 0
+    {
+        let next = a + b
+        a = b
+        b = next
+        i += 1
+    }
+    b
+}
+
+/// Python `fast_kernels.fib(n: int) -> int` (`METH_O`).
+fn py_fib(_self Ptr[UInt8], arg Ptr[UInt8]) Ptr[UInt8] {
+    let n = match py.PyObject.borrowed_to_int(arg) {
+        Ok(v) => v
+        Err(_) => { return py.Python.raise_type_error("fib(n) expects an int") }
+    }
+    if n < 0 || n > 92 {
+        return py.Python.raise_value_error("fib(n) requires 0 <= n <= 92")
+    }
+    py.PyObject.from_int(fib_core(n)).into_raw_ptr()
+}
+
+/// Python `fast_kernels.sum_i64_buf(buf) -> int` (`METH_O`, zero-copy contiguous `Int64` buffer).
+fn py_sum_i64_buf(_self Ptr[UInt8], arg Ptr[UInt8]) Ptr[UInt8] {
+    let view = match py.PyBufferView.acquire_raw(arg, false) {
+        Ok(v) => v
+        Err(e) => { return py.Python.raise_type_error(e) }
+    }
+    if view.len_bytes() % 8 != 0 {
+        view.release()
+        return py.Python.raise_value_error("sum_i64_buf() buffer byte length must be a multiple of 8")
+    }
+    let n = view.len_i64()
+    let ptr = view.as_i64_ptr()
+    var acc = 0
+    var i = 0
+    while i < n
+        invariant 0 <= i && i <= n
+    {
+        let v = unsafe { ptr.add(i).read() } as Int
+        acc = acc.wrapping_add(v)
+        i += 1
+    }
+    view.release()
+    py.PyObject.from_int(acc).into_raw_ptr()
+}
+
+/// Python `fast_kernels.dot_f64_buf(x, y) -> float` (`METH_VARARGS`, zero-copy `Float64` dot product).
+fn py_dot_f64_buf(_self Ptr[UInt8], raw_args Ptr[UInt8]) Ptr[UInt8] {
+    let args = py.PyArgs.from_raw(raw_args)
+    if args.len() != 2 {
+        return py.Python.raise_type_error("dot_f64_buf(x, y) expects exactly 2 arguments")
+    }
+    let vx = match args.get_buffer(0, false) {
+        Ok(v) => v
+        Err(e) => { return py.Python.raise_type_error(e) }
+    }
+    let vy = match args.get_buffer(1, false) {
+        Ok(v) => v
+        Err(e) => {
+            vx.release()
+            return py.Python.raise_type_error(e)
+        }
+    }
+    if vx.len_bytes() != vy.len_bytes() || vx.len_bytes() % 8 != 0 {
+        vy.release()
+        vx.release()
+        return py.Python.raise_value_error("dot_f64_buf(x, y) requires equal-length 8-byte aligned buffers")
+    }
+    let n = vx.len_f64()
+    let px = vx.as_f64_ptr()
+    let py_ptr = vy.as_f64_ptr()
+    var acc = 0.0
+    var i = 0
+    while i < n
+        invariant 0 <= i && i <= n
+    {
+        let xv = unsafe { px.add(i).read() }
+        let yv = unsafe { py_ptr.add(i).read() }
+        acc = acc + xv * yv
+        i += 1
+    }
+    vy.release()
+    vx.release()
+    py.PyObject.from_float(acc).into_raw_ptr()
+}
+
+/// Python `fast_kernels.saxpy_f64_buf(a: float, x, y) -> None` (`METH_VARARGS`).
+/// Computes `y[i] = a * x[i] + y[i]` zero-copy in-place on `Float64` buffers.
+fn py_saxpy_f64_buf(_self Ptr[UInt8], raw_args Ptr[UInt8]) Ptr[UInt8] {
+    let args = py.PyArgs.from_raw(raw_args)
+    if args.len() != 3 {
+        return py.Python.raise_type_error("saxpy_f64_buf(a, x, y) expects exactly 3 arguments")
+    }
+    let a = match args.get_float(0) {
+        Ok(v) => v
+        Err(e) => { return py.Python.raise_type_error(e) }
+    }
+    let vx = match args.get_buffer(1, false) {
+        Ok(v) => v
+        Err(e) => { return py.Python.raise_type_error(e) }
+    }
+    let vy = match args.get_buffer(2, true) {
+        Ok(v) => v
+        Err(e) => {
+            vx.release()
+            return py.Python.raise_type_error(e)
+        }
+    }
+    if vx.len_bytes() != vy.len_bytes() || vx.len_bytes() % 8 != 0 {
+        vy.release()
+        vx.release()
+        return py.Python.raise_value_error("saxpy_f64_buf(a, x, y) requires equal-length 8-byte aligned buffers")
+    }
+    let py_mut = match vy.as_f64_mut_ptr() {
+        Ok(p) => p
+        Err(e) => {
+            vy.release()
+            vx.release()
+            return py.Python.raise_type_error(e)
+        }
+    }
+    let n = vx.len_f64()
+    let px = vx.as_f64_ptr()
+    var i = 0
+    while i < n
+        invariant 0 <= i && i <= n
+    {
+        let xv = unsafe { px.add(i).read() }
+        let yv = unsafe { py_mut.add(i).read() }
+        unsafe { py_mut.add(i).write(a * xv + yv) }
+        i += 1
+    }
+    vy.release()
+    vx.release()
+    py.PyObject.none().into_raw_ptr()
+}
+
+/// Python `fast_kernels.xor_bytes_buf(buf, key: int) -> None` (`METH_VARARGS`).
+/// XORs every byte of writable buffer `buf` in-place with `key & 0xFF` zero-copy.
+fn py_xor_bytes_buf(_self Ptr[UInt8], raw_args Ptr[UInt8]) Ptr[UInt8] {
+    let args = py.PyArgs.from_raw(raw_args)
+    if args.len() != 2 {
+        return py.Python.raise_type_error("xor_bytes_buf(buf, key) expects exactly 2 arguments")
+    }
+    let view = match args.get_buffer(0, true) {
+        Ok(v) => v
+        Err(e) => { return py.Python.raise_type_error(e) }
+    }
+    let key = match args.get_int(1) {
+        Ok(v) => v
+        Err(e) => {
+            view.release()
+            return py.Python.raise_type_error(e)
+        }
+    }
+    if key < 0 || key > 255 {
+        view.release()
+        return py.Python.raise_value_error("xor_bytes_buf(buf, key) requires 0 <= key <= 255")
+    }
+    let ptr = match view.as_u8_mut_ptr() {
+        Ok(p) => p
+        Err(e) => {
+            view.release()
+            return py.Python.raise_type_error(e)
+        }
+    }
+    let n = view.len_u8()
+    let mask = key & 255
+    var i = 0
+    while i < n
+        invariant 0 <= i && i <= n
+    {
+        let b = (unsafe { ptr.add(i).read() } as Int) ^ mask
+        unsafe { ptr.add(i).write((b & 255) as UInt8) }
+        i += 1
+    }
+    view.release()
+    py.PyObject.none().into_raw_ptr()
+}
+
+/// Native CPython extension entrypoint (`PyInit_fast_kernels`) exported directly from pure Taut.
+@ffi.export("PyInit_fast_kernels")
+pub fn py_init_fast_kernels() Ptr[UInt8] {
+    let builder = py.PyModuleBuilder.new(
+        "fast_kernels",
+        "Zero-copy native Python kernels compiled from Taut"
+    )
+    .add_unary("fib", c_fn_ptr(py_fib), "fib(n: int) -> int")
+    .add_unary("sum_i64_buf", c_fn_ptr(py_sum_i64_buf), "sum_i64_buf(buf) -> int")
+    .add_varargs("dot_f64_buf", c_fn_ptr(py_dot_f64_buf), "dot_f64_buf(x, y) -> float")
+    .add_varargs("saxpy_f64_buf", c_fn_ptr(py_saxpy_f64_buf), "saxpy_f64_buf(a, x, y) -> None")
+    .add_varargs("xor_bytes_buf", c_fn_ptr(py_xor_bytes_buf), "xor_bytes_buf(buf, key) -> None")
+    builder.build()
+}
