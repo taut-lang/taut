@@ -87,6 +87,7 @@ fn run_main() -> ExitCode {
         "check" => cli::check::cmd_check(sub_args),
         "run" => cli::run_test::cmd_run(sub_args),
         "test" => cli::run_test::cmd_test(sub_args),
+        "coverage" => cli::coverage::cmd_coverage(sub_args),
         "evolve" => cli::check::cmd_evolve(sub_args),
         "modelcheck" => cli::check::cmd_modelcheck(sub_args),
         sub @ ("serve" | "authority" | "worker" | "cluster-demo" | "agent") => {
@@ -158,6 +159,11 @@ fn subcommand_help(subcmd: &str) -> Option<&'static str> {
                --receipt-out <file>        Emit SHA-256-sealed Verification Receipt (spec cone hash & assumptions)\n  \
                --mir-verify                Run hybrid MIR CFG verifier alongside AST verifier\n  \
                --strict-overflow           Fail closed on unproved signed integer overflows\n  \
+               --formal-coverage           Compute orthogonal formal verification coverage (D-53 strict per-layer)\n  \
+               --formal-coverage-format    Select formal coverage format (`summary|json|markdown`)\n  \
+               --formal-coverage-out <f>   Write formal coverage report to file `<f>`\n  \
+               --max-unknown <N>           Fail closed if undetermined (`unknown`) obligations exceed `<N>`\n  \
+               --fail-on-unproved-unsafe   Fail closed if any function contains unproved `unsafe`\n  \
                -h, --help                  Print this help message",
         ),
         "build" => Some(
@@ -210,7 +216,37 @@ fn subcommand_help(subcmd: &str) -> Option<&'static str> {
                --exact                       Match `--filter` against the full test function name\n  \
                -r, --recursive               Discover and run tests recursively\n  \
                --no-leak-check               Skip per-test Perceus `live_objects == 0` assertion\n  \
+               --coverage                    Collect backend-agnostic dynamic test coverage (`mir|jit|aot|kova`)\n  \
+               --coverage-format <fmt>       Output format (`summary|json|lcov|html`)\n  \
+               --coverage-out <path>         Write formatted coverage output to `<path>`\n  \
+               --lcov-out <path>             Write Codecov-compatible pure dynamic LCOV to `<path>`\n  \
+               --min-line <pct>              Fail closed (exit 1) if line coverage < `<pct>`\n  \
+               --min-branch <pct>            Fail closed (exit 1) if branch coverage < `<pct>`\n  \
                -h, --help                    Print this help message",
+        ),
+        "coverage" => Some(
+            "taut coverage — Unified 4-Layer Test Coverage + Orthogonal Formal Verification Coverage (D-53)\n\n\
+             USAGE:\n  \
+               taut coverage [file.taut|pkg_dir]... [OPTIONS]\n  \
+               taut coverage --workspace [dir] [OPTIONS]\n\n\
+             OPTIONS:\n  \
+               --backend <auto|jit|aot|mir|kova>  Execution backend (default: auto)\n  \
+               --workspace                        Cover all workspace members\n  \
+               -r, --recursive                    Discover packages recursively\n  \
+               --diff-base <git-ref>              Slice patch coverage, unknown delta & P0 blind spots vs `<git-ref>`\n  \
+               --lcov-out <path>                  Emit pure dynamic LCOV for Codecov\n  \
+               --sarif-out <path>                 Emit SARIF v2.1.0 for GitHub Code Scanning / PR annotations\n  \
+               --md-out <path>                    Emit compact GitHub Actions Markdown with 4-quadrant risk matrix\n  \
+               --html-out <path>                  Emit self-contained zero-CDN dual-gutter HTML report\n  \
+               --json-out <path>                  Emit unified D-53 non-conflating JSON report\n  \
+               --badge-out <path>                 Emit Shields.io Endpoint JSON for `Formal Safety` badge\n  \
+               --min-line <pct>                   Fail closed if dynamic line coverage < `<pct>`\n  \
+               --min-branch <pct>                 Fail closed if dynamic branch coverage < `<pct>`\n  \
+               --min-patch-line <pct>             Fail closed if `--diff-base` patch line coverage < `<pct>`\n  \
+               --max-unknown <N>                  Fail closed if `unknown` formal obligations > `<N>`\n  \
+               --fail-on-untested-unsafe          Fail closed if any `unsafe`/FFI trust boundary has 0 test hits\n  \
+               --fail-on-unproved-unsafe          Fail closed if any function contains unproved `unsafe`\n  \
+               -h, --help                         Print this help message",
         ),
         "fmt" => Some(
             "taut fmt — Format Taut source files or directories with canonical indentation\n\n\
@@ -400,8 +436,10 @@ USAGE:
                                                   Print exhaustive enum×layer & Scalar×Op capability completeness scorecard
   taut run <file.taut> [--backend auto|jit|aot|mir|kova]
                                                   Verify and execute `main()` via JIT, cached AOT, pure MIR, or Kova MAP_JIT
-  taut test [file.taut|pkg_dir] [--backend auto|jit|aot|mir|kova] [--filter <substr>] [-r|--recursive] [--no-leak-check]
-                                                  Verify and run `@test fn` tests with per-test Perceus zero-leak checks
+  taut test [file.taut|pkg_dir] [--backend auto|jit|aot|mir|kova] [--filter <substr>] [-r|--recursive] [--no-leak-check] [--coverage] [--lcov-out <f>] [--min-line <p>] [--min-branch <p>]
+                                                  Verify and run `@test fn` tests with per-test Perceus zero-leak checks & dynamic coverage
+  taut coverage [file.taut|pkg_dir] [--backend auto|jit|aot|mir|kova] [--diff-base <ref>] [--lcov-out <f>] [--sarif-out <f>] [--md-out <f>] [--html-out <f>] [--json-out <f>] [--badge-out <f>]
+                                                  Run unified dynamic test + D-53 orthogonal formal verification coverage & 4-quadrant risk matrix
   taut build <file.taut> -o <out> [--backend auto|llvm|kova] [--opt O0|O2|O3] [--target <name|triple|json>] [--lib static|shared|obj] [--no-runtime] [--profile-compile]
         [--sysroot <dir>] [--linker <ld>] [--checked-overflow] [--validate-lowering] [--emit-header <h>] [--emit-llvm <ll>] [--emit-kir <kir>]
         [--export python|node|swift|java|kotlin|cpp|rust|zig|go|all] [--export-dir <dir>]

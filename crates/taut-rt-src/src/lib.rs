@@ -93,6 +93,9 @@ pub const SIMD_RT_C_SRC: &str = include_str!("../c/taut_simd_rt.c");
 /// Authoritative cross-OS HTTP/SSE line-stream transport C source shared between Cranelift JIT and Native LLVM AOT.
 pub const HTTP_C_SRC: &str = include_str!("../c/taut_http.c");
 
+/// Authoritative single-source C11 dynamic test coverage counter runtime shared across JIT, LLVM AOT, and Kova (`H11`).
+pub const COV_C_SRC: &str = include_str!("../c/taut_cov.c");
+
 /// Authoritative AOT core C extensions shared between LLVM AOT (`taut-llvm`) and Kova (`taut-kova`).
 pub const AOT_CORE_EXT_C_SRC: &str = include_str!("../c/taut_aot_core.c");
 

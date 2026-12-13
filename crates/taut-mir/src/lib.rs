@@ -27,6 +27,7 @@ pub use eval::{
     MirValue, eval_mir_fn, eval_mir_fn_unchecked, eval_mir_fn_with_output,
     eval_mir_fn_with_output_or_err,
 };
+pub use eval_builtins::{reset_cov_counts, snapshot_cov_counts};
 pub use verify::{MirVerifyError, verify_mir_fn, verify_mir_program};
 
 use serde::{Deserialize, Serialize};
@@ -759,6 +760,7 @@ pub fn check_mir_exec_eligibility_for_entries<S: AsRef<str>>(
                                     | "Float32.parse_lossy"
                                     | "Float.from_bits"
                                     | "Float32.from_bits"
+                                    | "taut_cov_hit"
                             )
                         {
                             continue;

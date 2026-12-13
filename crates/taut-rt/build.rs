@@ -15,6 +15,7 @@ fn main() {
     let sync_core = "../taut-rt-src/c/taut_sync.c";
     let simd_core = "../taut-rt-src/c/taut_simd_rt.c";
     let http_core = "../taut-rt-src/c/taut_http.c";
+    let cov_core = "../taut-rt-src/c/taut_cov.c";
     for src in [
         rt_core_gen_h,
         perceus_core,
@@ -25,6 +26,7 @@ fn main() {
         sync_core,
         simd_core,
         http_core,
+        cov_core,
     ] {
         println!("cargo:rerun-if-changed={src}");
     }
@@ -39,7 +41,8 @@ fn main() {
         .define("TAUT_INCLUDE_NET", None)
         .define("TAUT_INCLUDE_SYNC", None)
         .define("TAUT_INCLUDE_SIMD", None)
-        .define("TAUT_INCLUDE_HTTP", None);
+        .define("TAUT_INCLUDE_HTTP", None)
+        .define("TAUT_INCLUDE_COV", None);
     if std::env::var("CARGO_CFG_TARGET_ENV").as_deref() != Ok("msvc") {
         core_build.flag_if_supported("-std=c11");
     }

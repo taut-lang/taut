@@ -782,9 +782,10 @@ pub(crate) fn ensure_kova_taut_rt_bridge_objs() -> Result<(Vec<PathBuf>, bool), 
     let net_c = taut_rt_src::NET_C_SRC;
     let os_c = taut_rt_src::OS_C_SRC;
     let simd_c = taut_rt_src::SIMD_RT_C_SRC;
+    let cov_c = taut_rt_src::COV_C_SRC;
 
     let mut bh = Sha256::new();
-    bh.update(b"kova_taut_perceus_bridge_v14\0");
+    bh.update(b"kova_taut_perceus_bridge_v15\0");
     bh.update(if use_pure_taut { b"pure\0" } else { b"legc\0" });
     bh.update(base_rt.as_bytes());
     bh.update(sys_core.as_bytes());
@@ -792,10 +793,11 @@ pub(crate) fn ensure_kova_taut_rt_bridge_objs() -> Result<(Vec<PathBuf>, bool), 
     bh.update(net_c.as_bytes());
     bh.update(os_c.as_bytes());
     bh.update(simd_c.as_bytes());
+    bh.update(cov_c.as_bytes());
     bh.update(KOVA_TAUT_RT_BRIDGE_EXT_C.as_bytes());
     let bdig = bh.finalize();
     let btag: String = bdig[..8].iter().map(|b| format!("{:02x}", b)).collect();
-    let cache_obj = env::temp_dir().join(format!("kova_taut_perceus_bridge_v14_{}.o", btag));
+    let cache_obj = env::temp_dir().join(format!("kova_taut_perceus_bridge_v15_{}.o", btag));
     if !cache_obj.is_file() {
         let tmp_c = unique_temp_path("kova_rt_bridge", "c");
         let tmp_o = unique_temp_path("kova_rt_bridge", "o");
@@ -806,6 +808,7 @@ pub(crate) fn ensure_kova_taut_rt_bridge_objs() -> Result<(Vec<PathBuf>, bool), 
                 + net_c.len()
                 + os_c.len()
                 + simd_c.len()
+                + cov_c.len()
                 + KOVA_TAUT_RT_BRIDGE_EXT_C.len()
                 + 512,
         );
@@ -822,6 +825,7 @@ pub(crate) fn ensure_kova_taut_rt_bridge_objs() -> Result<(Vec<PathBuf>, bool), 
         full_c.push_str(net_c);
         full_c.push_str(os_c);
         full_c.push_str(simd_c);
+        full_c.push_str(cov_c);
         full_c.push_str(KOVA_TAUT_RT_BRIDGE_EXT_C);
         fs::write(&tmp_c, full_c).map_err(|e| format!("failed to write Kova RT bridge C: {e}"))?;
         let mut cc_cmd = Command::new(host_c_compiler());

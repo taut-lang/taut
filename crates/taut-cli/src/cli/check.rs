@@ -21,6 +21,11 @@ pub(crate) fn cmd_check(args: &[String]) -> ExitCode {
     let mut receipt_out: Option<PathBuf> = None;
     let mut emit_meta: Option<PathBuf> = None;
     let mut target_spec: Option<String> = None;
+    let mut formal_coverage = false;
+    let mut formal_coverage_format = "summary".to_string();
+    let mut formal_coverage_out: Option<PathBuf> = None;
+    let mut max_unknown: Option<usize> = None;
+    let mut fail_on_unproved_unsafe = false;
     let mut format = "text".to_string();
     let as_json = args.iter().any(|a| a == "--json");
     let profile_proofs = args.iter().any(|a| a == "--profile-proofs");
@@ -66,6 +71,44 @@ pub(crate) fn cmd_check(args: &[String]) -> ExitCode {
                 target_spec = Some(args[i + 1].clone());
                 i += 2;
             }
+            "--formal-coverage" => {
+                formal_coverage = true;
+                i += 1;
+            }
+            "--formal-coverage-format" if i + 1 < args.len() => {
+                formal_coverage = true;
+                let fmt = args[i + 1].clone();
+                if !matches!(fmt.as_str(), "summary" | "json" | "markdown" | "md") {
+                    eprintln!(
+                        "error: invalid `--formal-coverage-format` `{}` (expected summary|json|markdown)",
+                        fmt
+                    );
+                    return ExitCode::from(2);
+                }
+                formal_coverage_format = fmt;
+                i += 2;
+            }
+            "--formal-coverage-out" if i + 1 < args.len() => {
+                formal_coverage = true;
+                formal_coverage_out = Some(PathBuf::from(&args[i + 1]));
+                i += 2;
+            }
+            "--max-unknown" if i + 1 < args.len() => {
+                formal_coverage = true;
+                match args[i + 1].parse::<usize>() {
+                    Ok(n) => max_unknown = Some(n),
+                    Err(_) => {
+                        eprintln!("error: `--max-unknown` expects a non-negative integer");
+                        return ExitCode::from(2);
+                    }
+                }
+                i += 2;
+            }
+            "--fail-on-unproved-unsafe" => {
+                formal_coverage = true;
+                fail_on_unproved_unsafe = true;
+                i += 1;
+            }
             "--json" | "--profile-proofs" | "--profile-compile" | "--verbose-std" | "--print-dep-graph" | "--workspace" | "--tests" | "--mir-verify" | "--strict-overflow" | "--no-meta-cache" => i += 1,
             s if !s.starts_with('-') => {
                 files.push(s);
@@ -106,7 +149,7 @@ pub(crate) fn cmd_check(args: &[String]) -> ExitCode {
         let mut j = 0usize;
         while j < args.len() {
             match args[j].as_str() {
-                "--emit-proofs" | "--export-lean4" | "--emit-repro-test" | "--receipt-out" | "--emit-meta" | "--format" | "--target" if j + 1 < args.len() => {
+                "--emit-proofs" | "--export-lean4" | "--emit-repro-test" | "--receipt-out" | "--emit-meta" | "--format" | "--target" | "--formal-coverage-format" | "--formal-coverage-out" | "--max-unknown" if j + 1 < args.len() => {
                     flag_args.push(args[j].clone());
                     flag_args.push(args[j + 1].clone());
                     j += 2;
@@ -213,7 +256,7 @@ pub(crate) fn cmd_check(args: &[String]) -> ExitCode {
         && emit_proofs.is_none()
         && emit_repro_test.is_none()
         && disk_cache_enabled();
-    let summary_only = !profile_proofs && !as_json && format != "json";
+    let summary_only = !profile_proofs && !as_json && format != "json" && !formal_coverage;
     if emit_proofs.is_some() {
         taut_verify::begin_proof_recording();
     }
@@ -338,6 +381,61 @@ pub(crate) fn cmd_check(args: &[String]) -> ExitCode {
                 eprintln!("error: {}", e);
                 return ExitCode::from(1);
             }
+        }
+    }
+    let mut formal_cov_gate_failed = false;
+    if formal_coverage {
+        let fc = taut_verify::build_formal_coverage_report(
+            &prog,
+            &report,
+            &taut_verify::FormalCoverageOptions {
+                target: file.to_string(),
+                include_std: show_std_proofs,
+                include_test_files: include_tests,
+            },
+        );
+        let rendered = match formal_coverage_format.as_str() {
+            "json" => fc.to_json_pretty(),
+            "markdown" | "md" => fc.render_markdown(),
+            _ => fc.render_summary(),
+        };
+        if let Some(ref out_p) = formal_coverage_out {
+            if let Some(parent) = out_p.parent()
+                && !parent.as_os_str().is_empty()
+            {
+                let _ = fs::create_dir_all(parent);
+            }
+            if let Err(e) = fs::write(out_p, &rendered) {
+                eprintln!(
+                    "error: failed to write formal coverage report `{}`: {}",
+                    out_p.display(),
+                    e
+                );
+                return ExitCode::from(1);
+            }
+        }
+        let violations = fc.evaluate_gates(max_unknown, fail_on_unproved_unsafe);
+        if !violations.is_empty() {
+            for v in &violations {
+                eprintln!("error: {}", v);
+            }
+            formal_cov_gate_failed = true;
+        }
+        if formal_coverage_out.is_none()
+            && matches!(formal_coverage_format.as_str(), "json" | "markdown" | "md")
+            && !as_json
+            && format != "json"
+            && format != "sarif"
+        {
+            println!("{}", rendered);
+            return if report.ok && !formal_cov_gate_failed {
+                ExitCode::SUCCESS
+            } else {
+                ExitCode::from(1)
+            };
+        }
+        if formal_coverage_out.is_none() && !as_json && format != "json" && format != "sarif" {
+            print!("{}", rendered);
         }
     }
     if format == "sarif" {
@@ -591,7 +689,7 @@ pub(crate) fn cmd_check(args: &[String]) -> ExitCode {
         println!("  total                 : {:>8.2} ms", total_ms);
     }
 
-    if report.ok {
+    if report.ok && !formal_cov_gate_failed {
         if use_disk_cache {
             taut_syntax::cache::maybe_spawn_async_gc(&taut_syntax::cache::cache_root());
         }

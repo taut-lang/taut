@@ -241,6 +241,7 @@ fn ir_fits_tiny_scalar_rt(ir: &str) -> bool {
         "taut_rt_print_float_part",
         "taut_rt_print_bool_part",
         "taut_rt_print_text_part",
+        "taut_cov_hit",
     ];
     for line in ir.lines() {
         let trimmed = line.trim_start();

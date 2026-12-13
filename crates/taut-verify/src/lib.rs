@@ -4,6 +4,7 @@ pub mod completeness;
 pub(crate) mod completeness_report;
 pub mod db;
 pub(crate) mod db_disk;
+pub mod formal_coverage;
 pub mod gpu_graph;
 pub(crate) mod gpu_graph_sym;
 pub mod gpu_writes;
@@ -53,6 +54,12 @@ pub use db::{
     check_program_cached_on_disk_with_opts, check_program_protocols_cached_on_disk,
     check_program_summary_cached_on_disk, clear_fn_mem_cache, program_full_hash,
     program_signature_hash,
+};
+pub use formal_coverage::{
+    FORMAL_COVERAGE_FORMAT, FORMAL_COVERAGE_SCHEMA_VERSION, FormalCoverageOptions,
+    FormalCoverageReport, FunctionalSpecClass, FunctionalSpecSummary, FunctionFormalCoverage,
+    ModuleFormalCoverage, SAFETY_CATEGORIES, SafetyCategoryCounts, TrustBoundarySite,
+    TrustBoundarySummary, build_formal_coverage_report, classify_proof_category,
 };
 pub use gpu_graph::{GpuFusionPlan, GpuGraphNode, GpuGraphPlan};
 pub use mir::{MirFnSummary, VerifiedMir};
