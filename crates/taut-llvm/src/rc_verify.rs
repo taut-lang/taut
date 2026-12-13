@@ -760,6 +760,67 @@ def:
     }
 
     #[test]
+    fn def26_loop_match_fallthrough_clears_mres_slot_and_catches_stale_handle() {
+        // Regression test for `DEF-26` (caught live by `rc_verify.rs` on `examples/web_app`!):
+        // A `match` inside a loop that produces an owned RC handle without a wildcard `_` arm
+        // MUST zero `%mres_*` on the fallthrough edge (`store i64 0, ptr %mres_*`) so iteration
+        // `k-1`'s freed handle can never leak across the loop back-edge into iteration `k`.
+        let src = r#"
+fn step(i Int) Result[Option[Text], Text] {
+    if i < 3 {
+        Ok(Some("item_" ++ i.to_text()))
+    } else {
+        Ok(None)
+    }
+}
+
+pub fn run_loop() Result[Int, Text] {
+    var i = 0
+    var total = 0
+    while true {
+        match step(i)? {
+            Some(s) => {
+                total += s.len()
+                i += 1
+            }
+            None => {
+                break
+            }
+        }
+    }
+    Ok(total)
+}
+"#;
+        let prog = taut_syntax::parse(src).expect("parse def26 repro");
+        let rep = taut_verify::check_program(&prog);
+        assert!(rep.ok, "verify failed: {:?}", rep.diagnostics);
+        let ir = crate::llvm_aot::emit_llvm_ir_with_options(&prog, false)
+            .expect("emit LLVM IR for def26 loop match");
+        verify_emitted_llvm_rc_balance(&ir)
+            .expect("fixed loop-match IR with fallthrough zero-store must pass rc_verify");
+
+        // Negative fault injection: strip `store i64 0, ptr %mres_` before `br label %mend_`
+        // (re-introducing DEF-26!) and verify `rc_verify` catches the loop-carried UAF fail-closed!
+        let mut poisoned = String::with_capacity(ir.len());
+        let mut stripped = 0usize;
+        for line in ir.lines() {
+            if line.trim().starts_with("store i64 0, ptr %mres_") && !line.contains("alloca") {
+                stripped += 1;
+                continue;
+            }
+            poisoned.push_str(line);
+            poisoned.push('\n');
+        }
+        assert!(stripped >= 1, "expected at least one fallthrough zero-store into %mres_*");
+        let err = verify_emitted_llvm_rc_balance(&poisoned)
+            .expect_err("rc_verify MUST catch DEF-26 loop-carried stale %mres_* UAF");
+        assert!(
+            err.contains("use-after-dec") || err.contains("double-dec"),
+            "unexpected diagnostic: {err}"
+        );
+    }
+
+    #[test]
     fn pure_taut_runtime_ir_files_pass_rc_balance_and_tbaa_verifiers() {
         let ir_dir = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
             .join("../taut-rt-src/ir");

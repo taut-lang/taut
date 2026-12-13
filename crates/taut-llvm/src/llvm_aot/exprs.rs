@@ -1464,8 +1464,10 @@ impl<'a> LlvmFnGen<'a> {
                         self.code.push_str(&format!("{}:\n", nxt_l));
                     }
 
-                    self.code
-                        .push_str(&format!("  br label %{}\n{}:\n", end_l, end_l));
+                    self.code.push_str(&format!(
+                        "  store i64 0, ptr {}\n  br label %{}\n{}:\n",
+                        res_slot, end_l, end_l
+                    ));
                     let out = self.fresh_tmp();
                     self.code
                         .push_str(&format!("  {} = load i64, ptr {}\n", out, res_slot));
@@ -1669,8 +1671,10 @@ impl<'a> LlvmFnGen<'a> {
             self.code.push_str(&format!("{}:\n", nxt_l));
         }
 
-        self.code
-            .push_str(&format!("  br label %{}\n{}:\n", end_l, end_l));
+        self.code.push_str(&format!(
+            "  store i64 0, ptr {}\n  br label %{}\n{}:\n",
+            res_slot, end_l, end_l
+        ));
         let mt = self.temp_rc_scopes.remove(temp_idx);
         self.flush_temps(&mt);
         let out = self.fresh_tmp();
@@ -1817,8 +1821,10 @@ impl<'a> LlvmFnGen<'a> {
             }
         }
         if default_arm_idx.is_none() {
-            self.code
-                .push_str(&format!("{}:\n  br label %{}\n", def_l, end_l));
+            self.code.push_str(&format!(
+                "{}:\n  store i64 0, ptr {}\n  br label %{}\n",
+                def_l, res_slot, end_l
+            ));
             any_reachable = true;
         }
         self.terminated = false;
