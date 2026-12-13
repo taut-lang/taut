@@ -2318,8 +2318,24 @@ void taut_rc_dec(int64_t ptr) {
 }
 
 #ifndef TAUT_RT_PURE_TAUT_CORE
+int64_t taut_cstruct_alloc_aligned(int64_t byte_size, int64_t align);
+int64_t taut_cstruct_data_ptr(int64_t obj);
+
 TAUT_NOINLINE
 static int64_t taut_rc_cow_clone_slow(TautObj* obj) {
+    if (obj->tag == 26) {
+        int64_t align = (int64_t)(((uint64_t)obj->fields[0] >> 32) & 0xFFFFFFFFULL);
+        if (align < 16) align = 16;
+        taut_cow_record_abi(obj->tag, obj->len, obj->len);
+        int64_t fresh_i = taut_cstruct_alloc_aligned(obj->len, align);
+        if (fresh_i != 0 && obj->len > 0) {
+            int64_t dst_p = taut_cstruct_data_ptr(fresh_i);
+            int64_t src_p = taut_cstruct_data_ptr((int64_t)(uintptr_t)obj);
+            TAUT_MEMCPY((void*)(uintptr_t)dst_p, (const void*)(uintptr_t)src_p, (size_t)obj->len);
+        }
+        taut_rc_dec((int64_t)(uintptr_t)obj);
+        return fresh_i;
+    }
     int is_byte_payload = (obj->tag == 5 || obj->tag == 10 || obj->tag == 12 || obj->tag == 16);
     if (is_byte_payload) {
         taut_cow_record_abi(obj->tag, obj->len, obj->len);
@@ -2432,7 +2448,7 @@ int64_t taut_rc_drop_reuse(int64_t ptr, int64_t tag, int64_t len, int64_t rc_mas
 #else
         int uniq = (obj->rc == 1);
 #endif
-        if (TAUT_LIKELY(uniq && obj->cap >= len && obj->tag != 11 && obj->tag != 12 && obj->rc_mask != TAUT_RC_MASK_OVERFLOW)) {
+        if (TAUT_LIKELY(uniq && obj->cap >= len && obj->tag != 11 && obj->tag != 12 && obj->tag != 26 && obj->rc_mask != TAUT_RC_MASK_OVERFLOW)) {
             int64_t old_len = obj->len;
             for (int64_t i = 0; i < old_len; i++) {
                 if (taut_rc_slot_is_rc(obj, i)) {
@@ -3016,11 +3032,35 @@ int64_t taut_cstruct_alloc(int64_t byte_size) {
     TAUT_MEMSET(obj->fields, 0, (size_t)words * sizeof(int64_t));
     return (int64_t)(uintptr_t)obj;
 }
+int64_t taut_cstruct_alloc_aligned(int64_t byte_size, int64_t align) {
+    if (align <= 8) return taut_cstruct_alloc(byte_size);
+    int64_t a = 16;
+    int64_t cap_a = align > 4096 ? 4096 : align;
+    while (a < cap_a) a <<= 1;
+    int64_t bs = byte_size < 0 ? 0 : byte_size;
+    int64_t words = (bs + a + 15) / 8;
+    if (words < 2) words = 2;
+    TautObj* obj = taut_rc_alloc_raw(26, bs, words);
+    TAUT_MEMSET(obj->fields, 0, (size_t)words * sizeof(int64_t));
+    uintptr_t fields_addr = (uintptr_t)obj + 40u;
+    uintptr_t base = fields_addr + 8u;
+    uintptr_t rem = base & ((uintptr_t)a - 1u);
+    uint64_t pad = (uint64_t)(rem == 0u ? 8u : (8u + ((uintptr_t)a - rem)));
+    obj->fields[0] = (int64_t)(pad | ((uint64_t)a << 32));
+    return (int64_t)(uintptr_t)obj;
+}
 int64_t taut_cstruct_data_ptr(int64_t obj) {
-    return obj == 0 ? 0 : (int64_t)(uintptr_t)((TautObj*)(uintptr_t)obj)->fields;
+    if (obj == 0) return 0;
+    TautObj* o = (TautObj*)(uintptr_t)obj;
+    if (TAUT_UNLIKELY(o->tag == 26)) {
+        uint64_t pad = (uint64_t)o->fields[0] & 0xFFFFFFFFULL;
+        return (int64_t)((uintptr_t)o + 40u + (uintptr_t)pad);
+    }
+    return (int64_t)(uintptr_t)o->fields;
 }
 #else
 extern int64_t taut_cstruct_alloc(int64_t byte_size);
+extern int64_t taut_cstruct_alloc_aligned(int64_t byte_size, int64_t align);
 extern int64_t taut_cstruct_data_ptr(int64_t obj);
 #endif
 

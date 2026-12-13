@@ -57,6 +57,7 @@ const TAG_SLICE Int = 11
 const TAG_CSTRUCT Int = 12
 const TAG_SIMD Int = 16
 const TAG_CELL Int = 24
+const TAG_CSTRUCT_ALIGNED Int = 26
 
 const RC_MASK_ALL Int = -1
 const RC_MASK_OVERFLOW Int = -2
@@ -263,9 +264,36 @@ pub fn rt_cstruct_alloc(byte_size Int) Int {
 }
 
 @mem.no_heap
+@ffi.export("taut_cstruct_alloc_aligned")
+pub fn rt_cstruct_alloc_aligned(byte_size Int, align Int) Int {
+    let a = rt_cstruct_norm_align(align)
+    if a <= 8 {
+        return rt_cstruct_alloc(byte_size)
+    }
+    let bs = rt_nonneg_len(byte_size)
+    let words = rt_cstruct_aligned_words(bs, a)
+    let obj = unsafe { taut_rc_alloc_raw_abi(TAG_CSTRUCT_ALIGNED, bs, words) }
+    if obj != 0 {
+        unsafe { discard memset((obj + OFF_FIELDS) as MutPtr[UInt8], 0i32, (words * 8) as USize) }
+        let fields_addr = obj + OFF_FIELDS
+        let base = fields_addr + 8
+        let rem = base & (a - 1)
+        let pad = if rem == 0 { 8 } else { 8 + (a - rem) }
+        let meta = pad | (a << 32)
+        rt_wr_i64(fields_addr, meta)
+    }
+    obj
+}
+
+@mem.no_heap
 @ffi.export("taut_cstruct_data_ptr")
 pub fn rt_cstruct_data_ptr(obj Int) Int {
     if obj == 0 { return 0 }
+    if rt_rd_i64(obj + OFF_TAG) == TAG_CSTRUCT_ALIGNED {
+        let meta = rt_rd_i64(obj + OFF_FIELDS)
+        let pad = meta & 4294967295
+        return obj + OFF_FIELDS + pad
+    }
     obj + OFF_FIELDS
 }
 
@@ -346,6 +374,20 @@ pub fn rt_rc_cow_clone_slow(ptr Int) Int {
     if ptr == 0 { return 0 }
     let tag = rt_rd_i64(ptr + OFF_TAG)
     let olen = rt_rd_i64(ptr + OFF_LEN)
+    if tag == TAG_CSTRUCT_ALIGNED {
+        let meta = rt_rd_i64(ptr + OFF_FIELDS)
+        let raw_align = (meta >> 32) & 4294967295
+        let align = if raw_align < 16 { 16 } else { raw_align }
+        rt_cow_record_abi(tag, olen, olen)
+        let fresh = rt_cstruct_alloc_aligned(olen, align)
+        if fresh != 0 && olen > 0 {
+            let dst_p = rt_cstruct_data_ptr(fresh)
+            let src_p = rt_cstruct_data_ptr(ptr)
+            unsafe { discard memcpy(dst_p as MutPtr[UInt8], src_p as Ptr[UInt8], olen as USize) }
+        }
+        unsafe { taut_rc_dec(ptr) }
+        return fresh
+    }
     if tag == TAG_TEXT || tag == TAG_BYTES || tag == TAG_CSTRUCT || tag == TAG_SIMD {
         rt_cow_record_abi(tag, olen, olen)
         let extra = if tag == TAG_TEXT { 1 } else { 0 }

@@ -20,6 +20,7 @@ pub const TAG_NONE: i64 = 2;
 pub const TAG_SOME: i64 = 3;
 pub const TAG_TUPLE: i64 = 9;
 pub const TAG_CSTRUCT: i64 = 12;
+pub const TAG_CSTRUCT_ALIGNED: i64 = 26;
 pub const TAG_ENUM_BASE: i64 = 100;
 pub const TAG_RECORD_BASE: i64 = 10_000;
 /// Sentinel `rc_mask` meaning `fields[len]` stores a static `*const u64` bitmap pointer.

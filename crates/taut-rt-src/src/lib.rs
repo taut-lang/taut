@@ -30,6 +30,7 @@ pub mod abi {
     pub const TAG_ARRAY: i64 = 17;
     pub const TAG_CELL: i64 = 24;
     pub const TAG_WEAK: i64 = 25;
+    pub const TAG_CSTRUCT_ALIGNED: i64 = 26;
     pub const TAG_ENUM_BASE: i64 = 100;
     pub const TAG_RECORD_BASE: i64 = 10_000;
     /// Sentinel `rc_mask` meaning EVERY element in `0..len` is an RC pointer (used for `List[T]` of RC `T`).

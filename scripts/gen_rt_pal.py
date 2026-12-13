@@ -146,6 +146,7 @@ REQUIRED_CORE_ABI_EXPORTS = [
     "taut_text_eq",
     "taut_text_cmp",
     "taut_cstruct_alloc",
+    "taut_cstruct_alloc_aligned",
     "taut_cstruct_data_ptr",
     "taut_cell_new",
     "taut_cell_get",

@@ -641,15 +641,31 @@ impl<'a> LlvmFnGen<'a> {
         }
     }
 
-    /// Allocates a zero-heap stack fixed-size array `{ [5 x i64], [N x elem_ty] }` (or
-    /// `{ [5 x i64], [total_bytes x i8] }` for composite POD elements) with Perceus stack header
-    /// (`rc = -2, tag = 12, len = total_bytes`), returning `(alloca_reg, data_ptr, obj_i64, payload_ty_ir)`.
+    pub(super) fn emit_cstruct_alloc(&mut self, size: usize, align: usize) -> String {
+        let obj = self.fresh_tmp();
+        if align > 8 {
+            self.code.push_str(&format!(
+                "  {} = call i64 @taut_cstruct_alloc_aligned(i64 {}, i64 {})\n",
+                obj, size, align
+            ));
+        } else {
+            self.code.push_str(&format!(
+                "  {} = call i64 @taut_cstruct_alloc(i64 {})\n",
+                obj, size
+            ));
+        }
+        obj
+    }
+
+    /// Allocates a zero-heap stack fixed-size array `{ [hdr_words x i64], [N x elem_ty] }` (or
+    /// `{ [hdr_words x i64], [total_bytes x i8] }` for composite POD elements) with Perceus stack header
+    /// (`rc = -2, tag = 12|26, len = total_bytes`), returning `(alloca_reg, data_ptr, obj_i64, payload_ty_ir, hdr_words)`.
     pub(super) fn emit_stack_array_alloca(
         &mut self,
         elem_ty: &TypeExpr,
         alen: usize,
         stride: usize,
-    ) -> (String, String, String, &'static str) {
+    ) -> (String, String, String, &'static str, usize) {
         let total_bytes = alen * stride;
         let payload_words = (total_bytes + 7).div_ceil(8).max(1);
         let elem_ir = self.llvm_stack_array_elem_ty(elem_ty).unwrap_or("i8");
@@ -658,11 +674,18 @@ impl<'a> LlvmFnGen<'a> {
         } else {
             total_bytes.max(1)
         };
-        let agg_ty = format!("{{ [5 x i64], [{} x {}] }}", arr_count, elem_ir);
-        self.slot_id += 1;
-        let stka = format!("%stka_{}", self.slot_id);
         let (_, elem_align) = self.layout_engine.size_and_align(elem_ty);
         let align = elem_align.max(8);
+        let (tag_val, hdr_words, pad_meta) = if align > 8 {
+            let data_off = (40 + align - 1) & !(align - 1);
+            let pad_bytes = data_off - 40;
+            (26i64, data_off / 8, Some((pad_bytes as u64) | ((align as u64) << 32)))
+        } else {
+            (12i64, 5usize, None)
+        };
+        let agg_ty = format!("{{ [{} x i64], [{} x {}] }}", hdr_words, arr_count, elem_ir);
+        self.slot_id += 1;
+        let stka = format!("%stka_{}", self.slot_id);
         self.entry_allocas
             .push_str(&format!("  {} = alloca {}, align {}\n", stka, agg_ty, align));
         let p_rc = self.fresh_tmp();
@@ -673,16 +696,26 @@ impl<'a> LlvmFnGen<'a> {
         let data_ptr = self.fresh_tmp();
         let obj = self.fresh_tmp();
         self.code.push_str(&format!(
-            "  {} = getelementptr inbounds {}, ptr {}, i64 0, i32 0, i64 0\n  store i64 -2, ptr {}, align 8\n  {} = getelementptr inbounds {}, ptr {}, i64 0, i32 0, i64 1\n  store i64 12, ptr {}, align 8\n  {} = getelementptr inbounds {}, ptr {}, i64 0, i32 0, i64 2\n  store i64 {}, ptr {}, align 8\n  {} = getelementptr inbounds {}, ptr {}, i64 0, i32 0, i64 3\n  store i64 {}, ptr {}, align 8\n  {} = getelementptr inbounds {}, ptr {}, i64 0, i32 0, i64 4\n  store i64 0, ptr {}, align 8\n  {} = getelementptr inbounds {}, ptr {}, i64 0, i32 1, i64 0\n  {} = ptrtoint ptr {} to i64\n",
+            "  {} = getelementptr inbounds {}, ptr {}, i64 0, i32 0, i64 0\n  store i64 -2, ptr {}, align 8\n  {} = getelementptr inbounds {}, ptr {}, i64 0, i32 0, i64 1\n  store i64 {}, ptr {}, align 8\n  {} = getelementptr inbounds {}, ptr {}, i64 0, i32 0, i64 2\n  store i64 {}, ptr {}, align 8\n  {} = getelementptr inbounds {}, ptr {}, i64 0, i32 0, i64 3\n  store i64 {}, ptr {}, align 8\n  {} = getelementptr inbounds {}, ptr {}, i64 0, i32 0, i64 4\n  store i64 0, ptr {}, align 8\n",
             p_rc, agg_ty, stka, p_rc,
-            p_tag, agg_ty, stka, p_tag,
+            p_tag, agg_ty, stka, tag_val, p_tag,
             p_len, agg_ty, stka, total_bytes, p_len,
-            p_cap, agg_ty, stka, payload_words, p_cap,
+            p_cap, agg_ty, stka, (hdr_words - 5) + payload_words, p_cap,
             p_mask, agg_ty, stka, p_mask,
+        ));
+        if let Some(meta) = pad_meta {
+            let p_meta = self.fresh_tmp();
+            self.code.push_str(&format!(
+                "  {} = getelementptr inbounds {}, ptr {}, i64 0, i32 0, i64 5\n  store i64 {}, ptr {}, align 8\n",
+                p_meta, agg_ty, stka, meta as i64, p_meta
+            ));
+        }
+        self.code.push_str(&format!(
+            "  {} = getelementptr inbounds {}, ptr {}, i64 0, i32 1, i64 0\n  {} = ptrtoint ptr {} to i64\n",
             data_ptr, agg_ty, stka,
             obj, stka
         ));
-        (stka, data_ptr, obj, elem_ir)
+        (stka, data_ptr, obj, elem_ir, hdr_words)
     }
 
     /// Emits a zero-cost bounds check for `[T; N]` ONLY when L0Fast did not statically prove
@@ -725,8 +758,8 @@ impl<'a> LlvmFnGen<'a> {
     }
 
     /// Materializes a stack-backed (`rc < 0`) C-value `[T; N]` / C-struct into a fresh heap
-    /// `taut_cstruct_alloc` when escaping a function return or heap container; otherwise increments RC.
-    pub(super) fn emit_materialize_if_stack_cstruct(&mut self, obj_val: &str, total_bytes: usize) -> String {
+    /// `taut_cstruct_alloc` (or `taut_cstruct_alloc_aligned`) when escaping a function return or heap container; otherwise increments RC.
+    pub(super) fn emit_materialize_if_stack_cstruct(&mut self, obj_val: &str, total_bytes: usize, align: usize) -> String {
         let p = self.fresh_tmp();
         let rc = self.fresh_tmp();
         let is_stk = self.fresh_tmp();
@@ -734,7 +767,6 @@ impl<'a> LlvmFnGen<'a> {
         let stk_lbl = self.fresh_lbl("mat_stk");
         let heap_lbl = self.fresh_lbl("mat_hp");
         let done_lbl = self.fresh_lbl("mat_ok");
-        let fresh = self.fresh_tmp();
         let dst_i = self.fresh_tmp();
         let dst_p = self.fresh_tmp();
         let src_i = self.fresh_tmp();
@@ -744,9 +776,13 @@ impl<'a> LlvmFnGen<'a> {
         let mc = self.c_abi_arch.memcpy_intrinsic();
         let sz_ty = self.c_abi_arch.size_t_ty();
         self.code.push_str(&format!(
-            "  br label %{}\n{}:\n  {} = inttoptr i64 {} to ptr\n  {} = load i64, ptr {}, align 8\n  {} = icmp slt i64 {}, 0\n  br i1 {}, label %{}, label %{}\n{}:\n  {} = call i64 @taut_cstruct_alloc(i64 {})\n  {} = add i64 {}, 40\n  {} = inttoptr i64 {} to ptr\n  {} = add i64 {}, 40\n  {} = inttoptr i64 {} to ptr\n  call void @{}(ptr {}, ptr {}, {} {}, i1 false)\n  br label %{}\n{}:\n  {} = call i64 @__tn_rc_inc(i64 {})\n  br label %{}\n{}:\n  {} = phi i64 [ {}, %{} ], [ {}, %{} ]\n",
-            chk_lbl, chk_lbl, p, obj_val, rc, p, is_stk, rc, is_stk, stk_lbl, heap_lbl,
-            stk_lbl, fresh, total_bytes, dst_i, fresh, dst_p, dst_i, src_i, obj_val, src_p, src_i,
+            "  br label %{}\n{}:\n  {} = inttoptr i64 {} to ptr\n  {} = load i64, ptr {}, align 8\n  {} = icmp slt i64 {}, 0\n  br i1 {}, label %{}, label %{}\n{}:\n",
+            chk_lbl, chk_lbl, p, obj_val, rc, p, is_stk, rc, is_stk, stk_lbl, heap_lbl, stk_lbl
+        ));
+        let fresh = self.emit_cstruct_alloc(total_bytes, align);
+        self.code.push_str(&format!(
+            "  {} = call i64 @__tn_cstruct_data_ptr(i64 {})\n  {} = inttoptr i64 {} to ptr\n  {} = call i64 @__tn_cstruct_data_ptr(i64 {})\n  {} = inttoptr i64 {} to ptr\n  call void @{}(ptr {}, ptr {}, {} {}, i1 false)\n  br label %{}\n{}:\n  {} = call i64 @__tn_rc_inc(i64 {})\n  br label %{}\n{}:\n  {} = phi i64 [ {}, %{} ], [ {}, %{} ]\n",
+            dst_i, fresh, dst_p, dst_i, src_i, obj_val, src_p, src_i,
             mc, dst_p, src_p, sz_ty, total_bytes, done_lbl,
             heap_lbl, inc, obj_val, done_lbl,
             done_lbl, res, fresh, stk_lbl, inc, heap_lbl
@@ -837,7 +873,7 @@ impl<'a> LlvmFnGen<'a> {
         let mc = self.c_abi_arch.memcpy_intrinsic();
         let sz_ty = self.c_abi_arch.size_t_ty();
         self.code.push_str(&format!(
-            "  {} = add i64 {}, 40\n  {} = inttoptr i64 {} to ptr\n  call void @{}(ptr {}, ptr {}, {} {}, i1 false)\n",
+            "  {} = call i64 @__tn_cstruct_data_ptr(i64 {})\n  {} = inttoptr i64 {} to ptr\n  call void @{}(ptr {}, ptr {}, {} {}, i1 false)\n",
             src_i, src_obj, src_p, src_i, mc, dst_ptr, src_p, sz_ty, total_bytes
         ));
         self.flush_temps(&temps);
@@ -938,15 +974,15 @@ impl<'a> LlvmFnGen<'a> {
             gp
         };
         if self.is_c_value_type(&resolved) {
-            let (sz, _) = self.layout_engine.size_and_align(&resolved);
-            let obj = self.fresh_tmp();
+            let (sz, al) = self.layout_engine.size_and_align(&resolved);
+            let obj = self.emit_cstruct_alloc(sz, al);
             let dst_i = self.fresh_tmp();
             let dst_p = self.fresh_tmp();
             let mc = self.c_abi_arch.memcpy_intrinsic();
             let sz_ty = self.c_abi_arch.size_t_ty();
             self.code.push_str(&format!(
-                "  {} = call i64 @taut_cstruct_alloc(i64 {})\n  {} = call i64 @__tn_cstruct_data_ptr(i64 {})\n  {} = inttoptr i64 {} to ptr\n  call void @{}(ptr {}, ptr {}, {} {}, i1 false)\n",
-                obj, sz, dst_i, obj, dst_p, dst_i, mc, dst_p, ptr, sz_ty, sz
+                "  {} = call i64 @__tn_cstruct_data_ptr(i64 {})\n  {} = inttoptr i64 {} to ptr\n  call void @{}(ptr {}, ptr {}, {} {}, i1 false)\n",
+                dst_i, obj, dst_p, dst_i, mc, dst_p, ptr, sz_ty, sz
             ));
             return Ok(obj);
         }
@@ -1381,8 +1417,9 @@ impl<'a> LlvmFnGen<'a> {
                             self.slot_id += 1;
                             let tmp = format!("%carg_p_{}", self.slot_id);
                             self.entry_allocas.push_str(&format!(
-                                "  {} = alloca [16 x i8], align 8\n",
-                                tmp
+                                "  {} = alloca [16 x i8], align {}\n",
+                                tmp,
+                                lay.align.max(8)
                             ));
                             let v0 = self.fresh_tmp();
                             let p1 = self.fresh_tmp();
@@ -1479,7 +1516,6 @@ impl<'a> LlvmFnGen<'a> {
         let mc = self.c_abi_arch.memcpy_intrinsic();
         let sz_ty = self.c_abi_arch.size_t_ty();
         let out = if let Some((lay, mode)) = ret_struct {
-            let res_obj = self.fresh_tmp();
             let dst_dpi = self.fresh_tmp();
             let dst_dp = self.fresh_tmp();
             match mode {
@@ -1495,10 +1531,13 @@ impl<'a> LlvmFnGen<'a> {
                         lay.align.max(8)
                     ));
                     self.code.push_str(&format!(
-                        "  {} = call {} @{}({})\n  store {} {}, ptr {}\n  {} = call i64 @taut_cstruct_alloc(i64 {})\n  {} = call i64 @taut_cstruct_data_ptr(i64 {})\n  {} = inttoptr i64 {} to ptr\n  call void @{}(ptr {}, ptr {}, {} {}, i1 false)\n",
+                        "  {} = call {} @{}({})\n  store {} {}, ptr {}\n",
                         rv, sig_str, c_sym, c_args.join(", "),
-                        llvm_ty, rv, tmp,
-                        res_obj, lay.size,
+                        llvm_ty, rv, tmp
+                    ));
+                    let res_obj = self.emit_cstruct_alloc(lay.size, lay.align);
+                    self.code.push_str(&format!(
+                        "  {} = call i64 @taut_cstruct_data_ptr(i64 {})\n  {} = inttoptr i64 {} to ptr\n  call void @{}(ptr {}, ptr {}, {} {}, i1 false)\n",
                         dst_dpi, res_obj,
                         dst_dp, dst_dpi,
                         mc, dst_dp, tmp, sz_ty, lay.size
@@ -1513,18 +1552,22 @@ impl<'a> LlvmFnGen<'a> {
                     self.slot_id += 1;
                     let tmp = format!("%cret_p_{}", self.slot_id);
                     self.entry_allocas.push_str(&format!(
-                        "  {} = alloca [16 x i8], align 8\n",
-                        tmp
+                        "  {} = alloca [16 x i8], align {}\n",
+                        tmp,
+                        lay.align.max(8)
                     ));
                     self.code.push_str(&format!(
-                        "  {} = call {} @{}({})\n  {} = extractvalue {{ {}, {} }} {}, 0\n  {} = extractvalue {{ {}, {} }} {}, 1\n  store {} {}, ptr {}\n  {} = getelementptr i8, ptr {}, i64 8\n  store {} {}, ptr {}\n  {} = call i64 @taut_cstruct_alloc(i64 {})\n  {} = call i64 @taut_cstruct_data_ptr(i64 {})\n  {} = inttoptr i64 {} to ptr\n  call void @{}(ptr {}, ptr {}, {} {}, i1 false)\n",
+                        "  {} = call {} @{}({})\n  {} = extractvalue {{ {}, {} }} {}, 0\n  {} = extractvalue {{ {}, {} }} {}, 1\n  store {} {}, ptr {}\n  {} = getelementptr i8, ptr {}, i64 8\n  store {} {}, ptr {}\n",
                         rv, sig_str, c_sym, c_args.join(", "),
                         r0, eb0, eb1, rv,
                         r1, eb0, eb1, rv,
                         eb0, r0, tmp,
                         p1, tmp,
-                        eb1, r1, p1,
-                        res_obj, lay.size,
+                        eb1, r1, p1
+                    ));
+                    let res_obj = self.emit_cstruct_alloc(lay.size, lay.align);
+                    self.code.push_str(&format!(
+                        "  {} = call i64 @taut_cstruct_data_ptr(i64 {})\n  {} = inttoptr i64 {} to ptr\n  call void @{}(ptr {}, ptr {}, {} {}, i1 false)\n",
                         dst_dpi, res_obj,
                         dst_dp, dst_dpi,
                         mc, dst_dp, tmp, sz_ty, lay.size
@@ -1534,9 +1577,12 @@ impl<'a> LlvmFnGen<'a> {
                 CAbiStructMode::Indirect { .. } => {
                     let (sret_p, copy_sz) = sret_slot.unwrap();
                     self.code.push_str(&format!(
-                        "  call {} @{}({})\n  {} = call i64 @taut_cstruct_alloc(i64 {})\n  {} = call i64 @taut_cstruct_data_ptr(i64 {})\n  {} = inttoptr i64 {} to ptr\n  call void @{}(ptr {}, ptr {}, {} {}, i1 false)\n",
-                        sig_str, c_sym, c_args.join(", "),
-                        res_obj, copy_sz,
+                        "  call {} @{}({})\n",
+                        sig_str, c_sym, c_args.join(", ")
+                    ));
+                    let res_obj = self.emit_cstruct_alloc(copy_sz, lay.align);
+                    self.code.push_str(&format!(
+                        "  {} = call i64 @taut_cstruct_data_ptr(i64 {})\n  {} = inttoptr i64 {} to ptr\n  call void @{}(ptr {}, ptr {}, {} {}, i1 false)\n",
                         dst_dpi, res_obj,
                         dst_dp, dst_dpi,
                         mc, dst_dp, sret_p, sz_ty, copy_sz

@@ -1184,7 +1184,9 @@ fn eval_llvm_block_with_assumes(
                         }
                     }
                 }
-                if sym == "taut_cstruct_alloc" && cargs.len() == 1 {
+                if (sym == "taut_cstruct_alloc" && cargs.len() == 1)
+                    || (sym == "taut_cstruct_alloc_aligned" && cargs.len() == 2)
+                {
                     let base = format!("@cstruct_{}", mem.next_ptr_id.unsigned_abs());
                     let hid = mem.alloc_handle((base, 0));
                     if let BvExpr::Const(bytes) = &cargs[0] {

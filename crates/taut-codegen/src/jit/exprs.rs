@@ -149,8 +149,7 @@ impl<'a, 'b> FnLower<'a, 'b> {
                     .cloned()
                     .ok_or_else(|| format!("unknown record `{}` in codegen", name))?;
                 if let Some(c_lay) = &layout.c_layout {
-                    let sz_v = self.builder.ins().iconst(types::I64, c_lay.size as i64);
-                    let obj = self.call_rt_1(self.rt.cstruct_alloc, sz_v);
+                    let obj = self.call_cstruct_alloc(c_lay.size, c_lay.align);
                     let base = self.call_rt_1(self.rt.cstruct_data_ptr, obj);
                     self.temp_rc_scopes.push(vec![obj]);
                     for (fname, fexpr) in fields {
@@ -240,9 +239,9 @@ impl<'a, 'b> FnLower<'a, 'b> {
                     if self.terminated {
                         return Ok(val);
                     }
-                    let total_bytes = (alen * stride) as i64;
-                    let sz_v = self.builder.ins().iconst(types::I64, total_bytes);
-                    let obj = self.call_rt_1(self.rt.cstruct_alloc, sz_v);
+                    let total_bytes = alen * stride;
+                    let (_, elem_align) = self.layout_engine.size_and_align(&elem_ty);
+                    let obj = self.call_cstruct_alloc(total_bytes, elem_align);
                     let base = self.call_rt_1(self.rt.cstruct_data_ptr, obj);
                     if alen <= 16 {
                         for idx in 0..alen {
@@ -309,7 +308,8 @@ impl<'a, 'b> FnLower<'a, 'b> {
             ExprKind::List(elems) => {
                 if let Some(exp) = expected_ty {
                     if let Some((elem_ty, alen, stride, false)) = self.array_layout(exp) {
-                        if !elems.is_empty() && elems.len() == alen && matches!(stride, 1 | 2 | 4 | 8) {
+                        let (_, elem_align) = self.layout_engine.size_and_align(&elem_ty);
+                        if elem_align <= 8 && !elems.is_empty() && elems.len() == alen && matches!(stride, 1 | 2 | 4 | 8) {
                             if let Some(words) = self.try_pack_const_obj_words(elems, Some(&elem_ty), stride, 12, (alen * stride) as i64) {
                                 let boxed = words.into_boxed_slice();
                                 let ptr = boxed.as_ptr() as usize as i64;
@@ -317,9 +317,8 @@ impl<'a, 'b> FnLower<'a, 'b> {
                                 return Ok(self.builder.ins().iconst(types::I64, ptr));
                             }
                         }
-                        let total_bytes = (alen * stride) as i64;
-                        let sz_v = self.builder.ins().iconst(types::I64, total_bytes);
-                        let obj = self.call_rt_1(self.rt.cstruct_alloc, sz_v);
+                        let total_bytes = alen * stride;
+                        let obj = self.call_cstruct_alloc(total_bytes, elem_align);
                         let base = self.call_rt_1(self.rt.cstruct_data_ptr, obj);
                         self.temp_rc_scopes.push(vec![obj]);
                         for (idx, e) in elems.iter().enumerate() {
@@ -1488,9 +1487,9 @@ impl<'a, 'b> FnLower<'a, 'b> {
                             || matches!(&abase, TypeExpr::Named { name, .. } if name == "Bytes" || name == "Text");
                         if is_buf {
                             if let ExprKind::Ident(vname) = &arg.kind
-                                && let Some((ss, _, _)) = self.stack_array_slots.get(vname).copied()
+                                && let Some((ss, _, _, data_off)) = self.stack_array_slots.get(vname).copied()
                             {
-                                return Ok(self.builder.ins().stack_addr(types::I64, ss, 40));
+                                return Ok(self.builder.ins().stack_addr(types::I64, ss, data_off));
                             }
                             if fname == "mut_ptr_of" {
                                 if let ExprKind::Ident(vname) = &arg.kind {

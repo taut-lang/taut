@@ -478,7 +478,7 @@ impl<'a> LlvmFnGen<'a> {
                         && alen > 0
                         && alen * stride <= 65536
                     {
-                        let (stka, data_ptr, obj, elem_ir) =
+                        let (stka, data_ptr, obj, elem_ir, hdr_words) =
                             self.emit_stack_array_alloca(&elem_ty, alen, stride);
                         self.emit_init_fixed_array_into_ptr(&data_ptr, value, &elem_ty, alen, stride)?;
                         if self.terminated {
@@ -500,7 +500,7 @@ impl<'a> LlvmFnGen<'a> {
                             (alen * stride).max(1)
                         };
                         self.stack_array_allocas
-                            .insert(name.clone(), (stka, elem_ir, arr_count, stride));
+                            .insert(name.clone(), (stka, elem_ir, arr_count, stride, hdr_words));
                         continue;
                     }
                     // Stack-promote non-escaping C-layout (`@ffi.repr(C)` / `@ffi.packed` / `@mem.align` / `@mem.packed`) locals
@@ -522,10 +522,17 @@ impl<'a> LlvmFnGen<'a> {
                             && let ExprKind::RecordLit { fields, .. } = &value.kind
                         {
                             let payload_words = (c_lay.size + 7).div_ceil(8).max(1);
-                            let nwords = 5 + payload_words;
+                            let alloca_align = c_lay.align.max(8);
+                            let (tag_val, data_word_idx, pad_meta) = if alloca_align > 8 {
+                                let data_off = (40 + alloca_align - 1) & !(alloca_align - 1);
+                                let pad_bytes = data_off - 40;
+                                (26i64, data_off / 8, Some((pad_bytes as u64) | ((alloca_align as u64) << 32)))
+                            } else {
+                                (12i64, 5usize, None)
+                            };
+                            let nwords = data_word_idx + payload_words;
                             self.slot_id += 1;
                             let stk_arr = format!("%stkc_{}", self.slot_id);
-                            let alloca_align = c_lay.align.max(8);
                             self.entry_allocas.push_str(&format!(
                                 "  {} = alloca [{} x i64], align {}\n",
                                 stk_arr, nwords, alloca_align
@@ -538,20 +545,30 @@ impl<'a> LlvmFnGen<'a> {
                             let data_ptr = self.fresh_tmp();
                             let obj = self.fresh_tmp();
                             self.code.push_str(&format!(
-                                "  {} = getelementptr inbounds [{} x i64], ptr {}, i64 0, i64 0\n  store i64 -2, ptr {}, align 8\n  {} = getelementptr inbounds [{} x i64], ptr {}, i64 0, i64 1\n  store i64 12, ptr {}, align 8\n  {} = getelementptr inbounds [{} x i64], ptr {}, i64 0, i64 2\n  store i64 {}, ptr {}, align 8\n  {} = getelementptr inbounds [{} x i64], ptr {}, i64 0, i64 3\n  store i64 {}, ptr {}, align 8\n  {} = getelementptr inbounds [{} x i64], ptr {}, i64 0, i64 4\n  store i64 0, ptr {}, align 8\n  {} = getelementptr inbounds [{} x i64], ptr {}, i64 0, i64 5\n  {} = ptrtoint ptr {} to i64\n",
+                                "  {} = getelementptr inbounds [{} x i64], ptr {}, i64 0, i64 0\n  store i64 -2, ptr {}, align 8\n  {} = getelementptr inbounds [{} x i64], ptr {}, i64 0, i64 1\n  store i64 {}, ptr {}, align 8\n  {} = getelementptr inbounds [{} x i64], ptr {}, i64 0, i64 2\n  store i64 {}, ptr {}, align 8\n  {} = getelementptr inbounds [{} x i64], ptr {}, i64 0, i64 3\n  store i64 {}, ptr {}, align 8\n  {} = getelementptr inbounds [{} x i64], ptr {}, i64 0, i64 4\n  store i64 0, ptr {}, align 8\n",
                                 p_rc, nwords, stk_arr, p_rc,
-                                p_tag, nwords, stk_arr, p_tag,
+                                p_tag, nwords, stk_arr, tag_val, p_tag,
                                 p_len, nwords, stk_arr, c_lay.size, p_len,
-                                p_cap, nwords, stk_arr, payload_words, p_cap,
+                                p_cap, nwords, stk_arr, nwords - 5, p_cap,
                                 p_mask, nwords, stk_arr, p_mask,
-                                data_ptr, nwords, stk_arr,
+                            ));
+                            if let Some(meta) = pad_meta {
+                                let p_meta = self.fresh_tmp();
+                                self.code.push_str(&format!(
+                                    "  {} = getelementptr inbounds [{} x i64], ptr {}, i64 0, i64 5\n  store i64 {}, ptr {}, align 8\n",
+                                    p_meta, nwords, stk_arr, meta as i64, p_meta
+                                ));
+                            }
+                            self.code.push_str(&format!(
+                                "  {} = getelementptr inbounds [{} x i64], ptr {}, i64 0, i64 {}\n  {} = ptrtoint ptr {} to i64\n",
+                                data_ptr, nwords, stk_arr, data_word_idx,
                                 obj, stk_arr
                             ));
                             for wi in 0..payload_words {
                                 let pw = self.fresh_tmp();
                                 self.code.push_str(&format!(
                                     "  {} = getelementptr inbounds [{} x i64], ptr {}, i64 0, i64 {}\n  store i64 0, ptr {}, align 8\n",
-                                    pw, nwords, stk_arr, 5 + wi, pw
+                                    pw, nwords, stk_arr, data_word_idx + wi, pw
                                 ));
                             }
                             for (fname, fexpr) in fields {
@@ -596,7 +613,7 @@ impl<'a> LlvmFnGen<'a> {
                             self.borrowed_rc_vars.insert(name.clone());
                             self.stack_promoted_locals.insert(name.clone());
                             self.stack_cstruct_allocas
-                                .insert(name.clone(), (stk_arr, nwords));
+                                .insert(name.clone(), (stk_arr, nwords, data_word_idx));
                             continue;
                         }
                     }

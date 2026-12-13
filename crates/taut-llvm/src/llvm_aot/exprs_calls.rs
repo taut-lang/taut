@@ -788,21 +788,21 @@ impl<'a> LlvmFnGen<'a> {
                             || matches!(&abase, TypeExpr::Named { name, .. } if name == "Bytes" || name == "Text");
                         if is_buf {
                             if let Some(vname) = arg.as_ident()
-                                && let Some((stk_arr, nwords)) = self.stack_cstruct_allocas.get(vname).cloned()
+                                && let Some((stk_arr, nwords, data_word_idx)) = self.stack_cstruct_allocas.get(vname).cloned()
                             {
                                 let dp_ptr = self.fresh_tmp();
                                 let dp = self.fresh_tmp();
                                 self.code.push_str(&format!(
-                                    "  {} = getelementptr inbounds [{} x i64], ptr {}, i64 0, i64 5\n  {} = ptrtoint ptr {} to i64\n",
-                                    dp_ptr, nwords, stk_arr, dp, dp_ptr
+                                    "  {} = getelementptr inbounds [{} x i64], ptr {}, i64 0, i64 {}\n  {} = ptrtoint ptr {} to i64\n",
+                                    dp_ptr, nwords, stk_arr, data_word_idx, dp, dp_ptr
                                 ));
                                 return Ok(dp);
                             }
                             if let Some(vname) = arg.as_ident()
-                                && let Some((stka, elem_ir, alen, _stride)) =
+                                && let Some((stka, elem_ir, alen, _stride, hdr_words)) =
                                     self.stack_array_allocas.get(vname).cloned()
                             {
-                                let agg_ty = format!("{{ [5 x i64], [{} x {}] }}", alen, elem_ir);
+                                let agg_ty = format!("{{ [{} x i64], [{} x {}] }}", hdr_words, alen, elem_ir);
                                 let dp_ptr = self.fresh_tmp();
                                 let dp = self.fresh_tmp();
                                 self.code.push_str(&format!(

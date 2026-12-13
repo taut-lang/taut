@@ -77,6 +77,7 @@ struct RtFuncs {
     async_wait_hint: FuncId,
     async_should_preempt: FuncId,
     cstruct_alloc: FuncId,
+    cstruct_alloc_aligned: FuncId,
     cstruct_data_ptr: FuncId,
     raw_memcpy: FuncId,
     volatile_read: FuncId,
@@ -170,7 +171,7 @@ struct SavedLexical {
     var_types: BTreeMap<String, TypeExpr>,
     owned_rc_vars: BTreeSet<String>,
     borrowed_rc_vars: BTreeSet<String>,
-    stack_array_slots: BTreeMap<String, (StackSlot, usize, usize)>,
+    stack_array_slots: BTreeMap<String, (StackSlot, usize, usize, i32)>,
 }
 
 struct JitAsyncPreemptCtx {
@@ -214,7 +215,7 @@ struct FnLower<'a, 'b> {
     inout_vars: BTreeSet<String>,
     owned_rc_vars: BTreeSet<String>,
     borrowed_rc_vars: BTreeSet<String>,
-    stack_array_slots: BTreeMap<String, (StackSlot, usize, usize)>,
+    stack_array_slots: BTreeMap<String, (StackSlot, usize, usize, i32)>,
     rc_scopes: Vec<Vec<(String, Variable)>>,
     temp_rc_scopes: Vec<Vec<Value>>,
     loop_stack: Vec<LoopCtx>,

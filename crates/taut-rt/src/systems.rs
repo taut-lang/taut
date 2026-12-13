@@ -296,6 +296,7 @@ unsafe extern "C" {
     pub safe fn taut_list_elem_stride(xs: i64) -> i64;
     pub safe fn taut_text_cstr_ptr(s: i64) -> i64;
     pub safe fn taut_cstruct_alloc(byte_size: i64) -> i64;
+    pub safe fn taut_cstruct_alloc_aligned(byte_size: i64, align: i64) -> i64;
     pub safe fn taut_cstruct_data_ptr(obj: i64) -> i64;
 
     pub safe fn taut_gpu_gid_x() -> i64;
