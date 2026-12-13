@@ -687,87 +687,6 @@ impl CheckerCtx {
                     self.diagnostics.extend(arena_diags);
                 }
             }
-            if is_no_cow {
-                let is_rc_ty = |t: &TypeExpr| -> bool {
-                    let base = self.resolve_base_type(t);
-                    !matches!(
-                        base,
-                        TypeExpr::Named { name, .. }
-                            if matches!(
-                                name.as_str(),
-                                "Unit" | "Int" | "Int8" | "Int16" | "Int32" | "Int64" | "ISize"
-                                | "UInt8" | "UInt16" | "UInt32" | "UInt64" | "USize" | "Byte"
-                                | "CInt" | "CUInt" | "CSize" | "Float" | "Float32" | "Float64" | "Bool"
-                            )
-                    )
-                };
-                let mut inout_self_methods: BTreeSet<String> = [
-                    "set", "insert", "remove", "clear", "extend", "retain", "reserve", "rehash",
-                    "push", "pop", "append", "append_range", "copy_range", "push_text",
-                    "append_text", "push_u16_le", "push_u16_be", "push_u32_le", "push_u32_be",
-                    "push_u64_le", "push_u64_be", "write_u16_le", "write_u16_be", "write_u32_le",
-                    "write_u32_be", "write_u64_le", "write_u64_be",
-                ]
-                .into_iter()
-                .map(String::from)
-                .collect();
-                for ((_, mname), ms) in self.inherent_methods.iter() {
-                    if ms
-                        .iter()
-                        .any(|m| m.params.first().is_some_and(|p| p.name == "self" && p.is_inout))
-                    {
-                        inout_self_methods.insert(mname.clone());
-                    }
-                }
-                for ((_, mname), ms) in self.impl_methods.iter() {
-                    if ms
-                        .iter()
-                        .any(|(_, m)| m.params.first().is_some_and(|p| p.name == "self" && p.is_inout))
-                    {
-                        inout_self_methods.insert(mname.clone());
-                    }
-                }
-                let mut fn_inout_params: BTreeMap<String, BTreeSet<usize>> = BTreeMap::new();
-                for (fname, fds) in self.fn_overloads.iter() {
-                    let mut idxs = BTreeSet::new();
-                    for fd in fds {
-                        for (pi, p) in fd.params.iter().enumerate() {
-                            if p.is_inout {
-                                idxs.insert(pi);
-                            }
-                        }
-                    }
-                    if !idxs.is_empty() {
-                        fn_inout_params.insert(fname.clone(), idxs);
-                    }
-                }
-                let no_cow_diags = verify_no_cow_contract(
-                    f,
-                    &is_rc_ty,
-                    &inout_self_methods,
-                    &fn_inout_params,
-                );
-                if no_cow_diags.is_empty() {
-                    self.no_cow_fns.insert(f.name.clone());
-                    let ob = format!("@mem.no_cow zero-CoW uniqueness proof for `{}`", f.name);
-                    let rule = taut_prove::proof_kernel::KernelRule::EqualSubst {
-                        lhs: "cow_sites".into(),
-                        rhs: "0".into(),
-                        template: format!("no_cow({}): cow_sites", f.name),
-                        substituted: format!("no_cow({}): 0", f.name),
-                    };
-                    if taut_prove::proof_kernel::verify_kernel_rule(&rule, None).is_ok() {
-                        self.record_farkas_audit(ob.clone(), rule);
-                    }
-                    self.proofs.push(ProofRecord {
-                        obligation: ob,
-                        tier: ProofTier::L0Fast,
-                        span: f.span,
-                    });
-                } else {
-                    self.diagnostics.extend(no_cow_diags);
-                }
-            }
         }
 
         // 4. Walk statements & tail expression checking types, exhaustiveness, requires, div-by-zero, mutate & early returns.
@@ -868,6 +787,127 @@ impl CheckerCtx {
                     &smt_premises,
                     f.span,
                 );
+            }
+        }
+
+        // Verify `@mem.no_cow` AFTER Step 4 so `self.hir.method_calls` (keyed by `NodeId`)
+        // carries exact resolved `(receiver_ty, method_name)` for every call in `f`'s body,
+        // preventing cross-type method-name collisions (e.g. `ReNfa.add(inout self)` vs
+        // `Ptr[T].add(self)` in `std/mem/span.taut` — DEF-39).
+        if !effective_ghost && is_no_cow {
+            let is_rc_ty = |t: &TypeExpr| -> bool { self.type_is_rc_for_no_cow(t, 0) };
+            let is_mutating_method_call = |call_expr: &Expr, target: &Expr, field: &str| -> bool {
+                // 1. Authoritative HIR resolution keyed strictly by `NodeId`.
+                if call_expr.id.is_valid()
+                    && let Some(mc) = self.hir.method_calls.get(&call_expr.id)
+                {
+                    if !mc.has_self {
+                        return false;
+                    }
+                    if !self.type_is_rc_for_no_cow(&mc.receiver_ty, 0) {
+                        return false;
+                    }
+                    let cands = self.resolve_method_candidates(&mc.receiver_ty, &mc.method_name);
+                    if let Some(def_sp) = mc.method_def_span
+                        && let Some(exact) = cands.iter().find(|m| m.span == def_sp)
+                    {
+                        return exact
+                            .params
+                            .first()
+                            .is_some_and(|p| p.name == "self" && p.is_inout);
+                    }
+                    return cands
+                        .iter()
+                        .any(|m| m.params.first().is_some_and(|p| p.name == "self" && p.is_inout));
+                }
+                // 2. Fallback for calls not recorded in `hir.method_calls` (e.g. builtin
+                //    structural methods, ghost views, synthetic ASTs): check resolved receiver
+                //    type first, and NEVER mix unrelated user types' `inout self` method names.
+                let recv_ty = self.infer_expr_type(target, &var_types);
+                if recv_ty.display_name() != "Any" {
+                    if !self.type_is_rc_for_no_cow(&recv_ty, 0) {
+                        return false;
+                    }
+                    let cands = self.resolve_method_candidates(&recv_ty, field);
+                    if !cands.is_empty() {
+                        return cands.iter().any(|m| {
+                            m.params
+                                .first()
+                                .is_some_and(|p| p.name == "self" && p.is_inout)
+                        });
+                    }
+                    return false;
+                }
+                matches!(
+                    field,
+                    "set"
+                        | "insert"
+                        | "remove"
+                        | "clear"
+                        | "extend"
+                        | "retain"
+                        | "reserve"
+                        | "rehash"
+                        | "push"
+                        | "pop"
+                        | "append"
+                        | "append_range"
+                        | "copy_range"
+                        | "push_text"
+                        | "append_text"
+                        | "push_u16_le"
+                        | "push_u16_be"
+                        | "push_u32_le"
+                        | "push_u32_be"
+                        | "push_u64_le"
+                        | "push_u64_be"
+                        | "write_u16_le"
+                        | "write_u16_be"
+                        | "write_u32_le"
+                        | "write_u32_be"
+                        | "write_u64_le"
+                        | "write_u64_be"
+                )
+            };
+            let mut fn_inout_params: BTreeMap<String, BTreeSet<usize>> = BTreeMap::new();
+            for (fname, fds) in self.fn_overloads.iter() {
+                let mut idxs = BTreeSet::new();
+                for fd in fds {
+                    for (pi, p) in fd.params.iter().enumerate() {
+                        if p.is_inout {
+                            idxs.insert(pi);
+                        }
+                    }
+                }
+                if !idxs.is_empty() {
+                    fn_inout_params.insert(fname.clone(), idxs);
+                }
+            }
+            let no_cow_diags = verify_no_cow_contract(
+                f,
+                &is_rc_ty,
+                &is_mutating_method_call,
+                &fn_inout_params,
+            );
+            if no_cow_diags.is_empty() {
+                self.no_cow_fns.insert(f.name.clone());
+                let ob = format!("@mem.no_cow zero-CoW uniqueness proof for `{}`", f.name);
+                let rule = taut_prove::proof_kernel::KernelRule::EqualSubst {
+                    lhs: "cow_sites".into(),
+                    rhs: "0".into(),
+                    template: format!("no_cow({}): cow_sites", f.name),
+                    substituted: format!("no_cow({}): 0", f.name),
+                };
+                if taut_prove::proof_kernel::verify_kernel_rule(&rule, None).is_ok() {
+                    self.record_farkas_audit(ob.clone(), rule);
+                }
+                self.proofs.push(ProofRecord {
+                    obligation: ob,
+                    tier: ProofTier::L0Fast,
+                    span: f.span,
+                });
+            } else {
+                self.diagnostics.extend(no_cow_diags);
             }
         }
 
