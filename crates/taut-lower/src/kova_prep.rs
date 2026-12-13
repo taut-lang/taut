@@ -103,6 +103,42 @@ pub fn current_target_os_tag(target_spec: Option<&str>) -> &'static str {
 /// attributes from a verified `Program`.
 pub fn extract_program_meta(prog: &Program, target_os: &str) -> KovaProgramMeta {
     let mut meta = KovaProgramMeta::default();
+    // Pre-collect `type` aliases so `extern "C"` signatures (e.g. `type MyI32 = Int32`) and
+    // scalar alias sets resolve through multi-hop alias chains before backend lowering (`DEF-28`).
+    let mut type_aliases: BTreeMap<String, String> = BTreeMap::new();
+    let mut short_alias_counts: BTreeMap<String, usize> = BTreeMap::new();
+    for item in &prog.items {
+        if let Item::TypeAlias(ta) = item {
+            let target = type_expr_base_name(&ta.base);
+            type_aliases.insert(ta.name.clone(), target);
+            let short = ta.name.rsplit('.').next().unwrap_or(&ta.name).to_string();
+            *short_alias_counts.entry(short).or_insert(0) += 1;
+        }
+    }
+    for item in &prog.items {
+        if let Item::TypeAlias(ta) = item {
+            let short = ta.name.rsplit('.').next().unwrap_or(&ta.name).to_string();
+            if short_alias_counts.get(&short).copied().unwrap_or(0) == 1 {
+                type_aliases
+                    .entry(short)
+                    .or_insert_with(|| type_expr_base_name(&ta.base));
+            }
+        }
+    }
+    let resolve_alias = |raw: String| -> String {
+        let mut cur = raw;
+        for _ in 0..8 {
+            if let Some(next) = type_aliases.get(cur.trim()) {
+                if next == &cur {
+                    break;
+                }
+                cur = next.clone();
+                continue;
+            }
+            break;
+        }
+        cur
+    };
     for item in &prog.items {
         match item {
             Item::Record(r) => {
@@ -156,12 +192,20 @@ pub fn extract_program_meta(prog: &Program, target_os: &str) -> KovaProgramMeta 
                 }
             }
             Item::TypeAlias(ta) => {
-                let target = type_expr_base_name(&ta.base);
-                let target_short = target.split('[').next().unwrap_or(&target).rsplit('.').next().unwrap_or(&target);
+                let target = resolve_alias(type_expr_base_name(&ta.base));
+                let target_short = target
+                    .split('[')
+                    .next()
+                    .unwrap_or(&target)
+                    .rsplit('.')
+                    .next()
+                    .unwrap_or(&target);
                 if matches!(
                     target_short,
                     "Int" | "Int8" | "Int16" | "Int32" | "Int64" | "UInt8" | "UInt16" | "UInt32"
-                        | "UInt64" | "NonNegative" | "NonZero" | "Positive"
+                        | "UInt64" | "Byte" | "ISize" | "USize" | "CSize" | "CChar" | "CSChar"
+                        | "CUChar" | "CShort" | "CUShort" | "CInt" | "CUInt" | "CLong" | "CULong"
+                        | "CLongLong" | "CULongLong" | "NonNegative" | "NonZero" | "Positive"
                 ) {
                     let short = ta.name.rsplit('.').next().unwrap_or(&ta.name).to_string();
                     meta.int_scalar_types.insert(ta.name.clone());
@@ -172,9 +216,9 @@ pub fn extract_program_meta(prog: &Program, target_os: &str) -> KovaProgramMeta 
                 let params: Vec<String> = ef
                     .params
                     .iter()
-                    .map(|p| type_expr_base_name(&p.ty))
+                    .map(|p| resolve_alias(type_expr_base_name(&p.ty)))
                     .collect();
-                let ret = ef.ret_ty.as_ref().map(type_expr_base_name);
+                let ret = ef.ret_ty.as_ref().map(|rt| resolve_alias(type_expr_base_name(rt)));
                 meta.extern_fns.insert(ef.name.clone(), (params, ret));
                 meta.extern_fn_link_symbols
                     .insert(ef.name.clone(), ef.link_symbol().to_string());

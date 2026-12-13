@@ -29,7 +29,9 @@ use crate::db::{
     write_node_and_file_id_agnostic_debug, write_span_and_file_id_agnostic_debug,
 };
 use crate::mir::{MirFnSummary, VerifiedMir};
-use crate::pkg_digest::is_verify_opaque_attrs;
+use crate::pkg_digest::{
+    collect_non_int_type_names, fn_body_may_affect_downstream, fn_body_may_unfold_as_pure_callee,
+};
 use crate::pkg_meta::{
     PKG_META_FORMAT_VERSION, PackageMetaSummary, PkgProofSummary, build_pkg_meta_for_scope,
     canonical_meta_file_key, load_pkg_meta_by_key, pkg_meta_cache_dir, sanitize_pkg_cache_name,
@@ -290,6 +292,7 @@ fn compute_pkg_public_interface_digest(
     prog: &Program,
     pkg_items: &[&Item],
     fn_modifies: &BTreeMap<String, BTreeMap<String, crate::checker::ParamModifies>>,
+    non_int_types: &BTreeSet<String>,
 ) -> String {
     let mut pure_by_sym: BTreeMap<String, Vec<LocalPureEntry>> = BTreeMap::new();
     let mut priv_type_by_sym: BTreeMap<String, LocalTypeEntry> = BTreeMap::new();
@@ -301,12 +304,13 @@ fn compute_pkg_public_interface_digest(
         }
         match item {
             Item::Fn(f)
-                if f.is_pure
+                if (f.is_pure
                     || (!f.is_pub
                         && !f.is_pub_pkg
                         && !f.is_async
                         && !f.is_unsafe
-                        && f.effects.is_empty()) =>
+                        && f.effects.is_empty()))
+                    && fn_body_may_unfold_as_pure_callee(f, non_int_types) =>
             {
                 let mut bw = Sha256FmtWriter::new();
                 write_span_and_file_id_agnostic_debug(
@@ -329,7 +333,7 @@ fn compute_pkg_public_interface_digest(
             }
             Item::Impl(imp) => {
                 for m in &imp.methods {
-                    if m.is_pure {
+                    if m.is_pure && fn_body_may_unfold_as_pure_callee(m, non_int_types) {
                         let mut bw = Sha256FmtWriter::new();
                         write_span_and_file_id_agnostic_debug(
                             &mut bw,
@@ -462,7 +466,7 @@ fn compute_pkg_public_interface_digest(
                     format_fn_sig_for_pub_iface(f, fn_modifies.get(&f.name)),
                 ));
                 collect_refs_fn_sig(f, &mut pub_roots);
-                if (f.is_pure && !is_verify_opaque_attrs(&f.attrs)) || !f.type_params.is_empty() {
+                if fn_body_may_affect_downstream(f, non_int_types) {
                     entries.push((
                         format!("fn_body:{}", f.name),
                         format!("pub_body:{}:{:?}\n", f.name, f.body),
@@ -579,8 +583,7 @@ fn compute_pkg_public_interface_digest(
                             format_fn_sig_for_pub_iface(m, fn_modifies.get(&qname)),
                         ));
                         collect_refs_fn_sig(m, &mut pub_roots);
-                        if (m.is_pure && !is_verify_opaque_attrs(&m.attrs))
-                            || !m.type_params.is_empty()
+                        if fn_body_may_affect_downstream(m, non_int_types)
                             || !imp.type_params.is_empty()
                         {
                             entries.push((
@@ -1080,6 +1083,7 @@ pub(crate) fn build_pkg_meta_plan(prog: &Program, strict_overflow: bool) -> PkgM
     let mut fn_modifies_lazy: Option<
         BTreeMap<String, BTreeMap<String, crate::checker::ParamModifies>>,
     > = None;
+    let mut non_int_types_lazy: Option<BTreeSet<String>> = None;
     let mut pub_digests: BTreeMap<u32, String> = BTreeMap::new();
     let mut transitive_deps: BTreeMap<u32, BTreeSet<u32>> = BTreeMap::new();
     let mut units: BTreeMap<u32, PkgUnit> = BTreeMap::new();
@@ -1170,8 +1174,10 @@ pub(crate) fn build_pkg_meta_plan(prog: &Program, strict_overflow: bool) -> PkgM
             None => {
                 let mods = fn_modifies_lazy
                     .get_or_insert_with(|| crate::checker::compute_program_fn_modifies(prog));
+                let non_ints =
+                    non_int_types_lazy.get_or_insert_with(|| collect_non_int_type_names(prog));
                 let items = items_by_pkg.get(&pid).map(|v| v.as_slice()).unwrap_or(&[]);
-                compute_pkg_public_interface_digest(prog, items, mods)
+                compute_pkg_public_interface_digest(prog, items, mods, non_ints)
             }
         };
         pub_digests.insert(pid, public_interface_digest.clone());
@@ -1503,6 +1509,195 @@ pub fn main() Int {
         assert!(r7.ok);
         assert_eq!(r7.meta_stats.tampered_count, 1);
         assert_eq!(r7.meta_stats.user_pkg_hits, 2);
+
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn pkg_meta_plan_study12_imperative_pub_pure_private_helper_isolated_and_fail_closed() {
+        let tmp = std::env::temp_dir().join(format!(
+            "taut_pkg_meta_study12_{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&tmp);
+        let cache = tmp.join("cache");
+        let a_dir = tmp.join("codegen_a");
+        let b_dir = tmp.join("consumer_b");
+        std::fs::create_dir_all(&a_dir).unwrap();
+        std::fs::create_dir_all(&b_dir).unwrap();
+        std::fs::write(
+            tmp.join("taut.toml"),
+            "[package]\nname = \"study12_ws\"\nversion = \"0.1.0\"\n",
+        )
+        .unwrap();
+
+        let a_v1 = r#"
+pub record CompiledOut {
+    total Int
+}
+
+// Private helper called ONLY from imperative `pub pure fn compile_pass` (Study §12 pattern).
+pure fn slot_disp(slot Int) Int
+    requires slot >= 0 && slot <= 100
+{
+    56 + slot * 16
+}
+
+pure fn emit_step(inout acc Int, slot Int)
+    requires slot >= 0 && slot <= 100
+{
+    acc = acc + slot_disp(slot)
+}
+
+// Imperative `pub pure fn` returning a `Record` with `var`/`while`/`inout` helper calls:
+// never unfolded or Phase-1 summarized for downstream packages.
+pub pure fn compile_pass(n Int) CompiledOut
+    requires n >= 0 && n <= 10
+{
+    var acc = 0
+    var i = 0
+    while i < n {
+        emit_step(acc, i)
+        i += 1
+    }
+    CompiledOut { total = acc }
+}
+
+// Private pure helper transitively called by unfoldable `pub pure fn scale2`: MUST stay in iface!
+fn priv_scale(x Int) Int {
+    x * 2
+}
+
+pub pure fn scale2(x Int) Int
+    requires x >= 0 && x <= 100
+{
+    priv_scale(x)
+}
+
+// Generic `pub fn`: body instantiated downstream -> MUST stay in iface!
+pub fn gen_tag[T](x Int, _v T) Int
+    requires x >= 0 && x <= 100
+    ensures result >= 1
+{
+    x + 1
+}
+
+// Unannotated loop-based `pub pure fn` returning `Int`: Phase-1 infers `result >= 0` -> MUST stay in iface!
+pub pure fn count_up(n Int) Int
+    requires n >= 0 && n <= 10
+{
+    var acc = 0
+    var i = 0
+    while i < n {
+        acc += 1
+        i += 1
+    }
+    acc
+}
+"#;
+
+        let b_src = r#"
+import codegen_a
+
+pub fn check_scale() Int
+    ensures result == 10
+{
+    codegen_a.scale2(5)
+}
+
+pub fn check_count() Int
+    ensures result >= 0
+{
+    codegen_a.count_up(3)
+}
+
+pub fn main() Int {
+    let out = codegen_a.compile_pass(3)
+    let g = codegen_a.gen_tag[Int](4, 99)
+    out.total + g + check_scale() + check_count()
+}
+"#;
+
+        std::fs::write(a_dir.join("lib.taut"), a_v1).unwrap();
+        std::fs::write(b_dir.join("main.taut"), b_src).unwrap();
+
+        let _guard = CacheEnvGuard::enable_isolated(&cache);
+
+        // 1. Cold check: 0/2 hits
+        let p1 = taut_pkg::load_program_with_imports(&b_dir.join("main.taut")).unwrap();
+        let r1 = check_program_cli_with_meta(&p1, false, true, true);
+        assert!(r1.ok, "cold check failed: {:?}", r1.diagnostics);
+        assert_eq!(r1.meta_stats.user_pkg_hits, 0);
+        assert_eq!(r1.meta_stats.user_pkg_total, 2);
+
+        // 2. Warm check: 2/2 hits
+        let p2 = taut_pkg::load_program_with_imports(&b_dir.join("main.taut")).unwrap();
+        let r2 = check_program_cli_with_meta(&p2, false, true, true);
+        assert!(r2.ok);
+        assert_eq!(r2.meta_stats.user_pkg_hits, 2);
+
+        // 3. Edit `slot_disp` (`slot * 16` -> `16 * slot`) inside imperative `compile_pass`:
+        //    ONLY `codegen_a` misses; downstream `consumer_b` MUST HIT `.tautmeta` (1/2 hits)!
+        let a_priv_edit = a_v1.replace("slot * 16", "16 * slot");
+        std::fs::write(a_dir.join("lib.taut"), &a_priv_edit).unwrap();
+        let p3 = taut_pkg::load_program_with_imports(&b_dir.join("main.taut")).unwrap();
+        let r3 = check_program_cli_with_meta(&p3, false, true, true);
+        assert!(r3.ok, "private helper edit failed: {:?}", r3.diagnostics);
+        assert_eq!(
+            r3.meta_stats.user_pkg_hits, 1,
+            "editing private helper called only by non-unfoldable imperative pub pure fn MUST NOT invalidate consumer_b"
+        );
+        assert_eq!(r3.meta_stats.user_pkg_total, 2);
+
+        // 4. Fail-closed: edit private pure helper `priv_scale` (`x * 2` -> `x * 3`) called by unfoldable
+        //    `pub pure fn scale2`: MUST invalidate `consumer_b` (0/2 hits) and reject `ensures result == 10`!
+        let a_pure_dep = a_priv_edit.replace("x * 2", "x * 3");
+        assert_ne!(a_pure_dep, a_priv_edit, "priv_scale replacement must match");
+        std::fs::write(a_dir.join("lib.taut"), &a_pure_dep).unwrap();
+        let p4 = taut_pkg::load_program_with_imports(&b_dir.join("main.taut")).unwrap();
+        let r4 = check_program_cli_with_meta(&p4, false, true, true);
+        assert_eq!(
+            r4.meta_stats.user_pkg_hits, 0,
+            "editing priv_scale MUST invalidate consumer_b! stats={:?}",
+            r4.meta_stats
+        );
+        assert!(
+            !r4.ok,
+            "broken transitively unfolded private pure helper MUST fail closed downstream"
+        );
+
+        // Restore valid state & re-warm
+        std::fs::write(a_dir.join("lib.taut"), a_v1).unwrap();
+        let pw1 = taut_pkg::load_program_with_imports(&b_dir.join("main.taut")).unwrap();
+        assert!(check_program_cli_with_meta(&pw1, false, true, true).ok);
+
+        // 5. Fail-closed: edit `pub fn gen_tag[T]` body -> MUST invalidate `consumer_b` (0/2 hits)!
+        let a_gen_edit = a_v1.replace("x + 1", "x + 2");
+        std::fs::write(a_dir.join("lib.taut"), &a_gen_edit).unwrap();
+        let p5 = taut_pkg::load_program_with_imports(&b_dir.join("main.taut")).unwrap();
+        let r5 = check_program_cli_with_meta(&p5, false, true, true);
+        assert!(r5.ok, "valid generic body edit failed: {:?}", r5.diagnostics);
+        assert_eq!(
+            r5.meta_stats.user_pkg_hits, 0,
+            "editing pub generic fn body MUST invalidate downstream consumer_b"
+        );
+
+        // Restore valid state & re-warm
+        std::fs::write(a_dir.join("lib.taut"), a_v1).unwrap();
+        let pw2 = taut_pkg::load_program_with_imports(&b_dir.join("main.taut")).unwrap();
+        assert!(check_program_cli_with_meta(&pw2, false, true, true).ok);
+
+        // 6. Fail-closed: edit loop-based unannotated `pub pure fn count_up` (`acc += 1` -> `acc -= 1`)
+        //    so Phase-1 no longer proves `result >= 0` -> MUST invalidate `consumer_b` (0/2 hits) and fail closed!
+        let a_p1_edit = a_v1.replace("acc += 1", "acc -= 1");
+        std::fs::write(a_dir.join("lib.taut"), &a_p1_edit).unwrap();
+        let p6 = taut_pkg::load_program_with_imports(&b_dir.join("main.taut")).unwrap();
+        let r6 = check_program_cli_with_meta(&p6, false, true, true);
+        assert_eq!(r6.meta_stats.user_pkg_hits, 0);
+        assert!(
+            !r6.ok,
+            "weakening Phase-1 inferred summary on loop pub pure Int fn MUST fail closed downstream"
+        );
 
         let _ = std::fs::remove_dir_all(&tmp);
     }

@@ -984,6 +984,122 @@ pub(crate) fn validate_fn_kir_soundness(
             f.name
         ));
     }
+    // Check 4b (`DEF-28` C-ABI narrow-integer return sign/zero-extension): every call to an
+    // `extern "C"` function returning a sub-64-bit integer (`Int8`/`UInt8`/`Int16`/`UInt16`/
+    // `Int32`/`UInt32`/`Bool` and C aliases) MUST immediately emit `trunc.i{bits}` + `sext.i64`/
+    // `zext.i64` (and `icmp.ne.i1` for `Bool`) on the raw `call.i64` result so undefined upper
+    // bits of `rax`/`x0`/`a0` cannot corrupt 64-bit comparisons or arithmetic.
+    if let Some(m) = meta
+        && !m.extern_fns.is_empty()
+    {
+        let mut narrow_externs: BTreeMap<String, NarrowCRet> = BTreeMap::new();
+        for (ename, (_, eret)) in &m.extern_fns {
+            if let Some(nr) = narrow_c_abi_ret_spec(eret.as_deref()) {
+                let link_sym = m
+                    .extern_fn_link_symbols
+                    .get(ename)
+                    .map(String::as_str)
+                    .unwrap_or(ename.as_str());
+                narrow_externs.insert(sanitize_kir_ident(link_sym), nr);
+            }
+        }
+        if !narrow_externs.is_empty() {
+            let lines: Vec<&str> = fn_kir
+                .lines()
+                .map(str::trim)
+                .filter(|l| !l.is_empty())
+                .collect();
+            for (idx, line) in lines.iter().enumerate() {
+                let Some((lhs, rhs)) = line.split_once(" = ") else {
+                    continue;
+                };
+                let Some(after_call) = rhs
+                    .strip_prefix("call.readonly.")
+                    .or_else(|| rhs.strip_prefix("call."))
+                else {
+                    continue;
+                };
+                let Some((ret_ty, rest)) = after_call.split_once(" @") else {
+                    continue;
+                };
+                let Some((sym, _)) = rest.split_once('(') else {
+                    continue;
+                };
+                let Some(&nr) = narrow_externs.get(sym) else {
+                    continue;
+                };
+                let raw_reg = lhs.trim();
+                if ret_ty.trim() != "i64" {
+                    return Err(format!(
+                        "Kova KIR C-ABI narrow-return validation failed (DEF-28) in `{}`: `@{}` must be called with `.i64` before narrow extension, found `.{}`",
+                        f.name,
+                        sym,
+                        ret_ty.trim()
+                    ));
+                }
+                let want_trunc = match nr {
+                    NarrowCRet::Int { bits, .. } => format!("trunc.i{} {}", bits, raw_reg),
+                    NarrowCRet::Bool => format!("trunc.i8 {}", raw_reg),
+                };
+                let tr_reg = lines
+                    .get(idx + 1)
+                    .and_then(|l| l.split_once(" = "))
+                    .and_then(|(dl, dr)| (dr.trim() == want_trunc).then_some(dl.trim()));
+                let Some(tr_reg) = tr_reg else {
+                    return Err(format!(
+                        "Kova KIR C-ABI narrow-return validation failed (DEF-28) in `{}`: call to `@{}` missing immediate `{}` after `{}`",
+                        f.name, sym, want_trunc, raw_reg
+                    ));
+                };
+                match nr {
+                    NarrowCRet::Int { signed, .. } => {
+                        let want_ext = format!(
+                            "{} {}",
+                            if signed { "sext.i64" } else { "zext.i64" },
+                            tr_reg
+                        );
+                        let ok = lines
+                            .get(idx + 2)
+                            .and_then(|l| l.split_once(" = "))
+                            .is_some_and(|(_, dr)| dr.trim() == want_ext);
+                        if !ok {
+                            return Err(format!(
+                                "Kova KIR C-ABI narrow-return validation failed (DEF-28) in `{}`: call to `@{}` missing immediate `{}`",
+                                f.name, sym, want_ext
+                            ));
+                        }
+                    }
+                    NarrowCRet::Bool => {
+                        let want_zext = format!("zext.i64 {}", tr_reg);
+                        let u8_reg = lines
+                            .get(idx + 2)
+                            .and_then(|l| l.split_once(" = "))
+                            .and_then(|(dl, dr)| (dr.trim() == want_zext).then_some(dl.trim()));
+                        let z_reg = lines
+                            .get(idx + 3)
+                            .and_then(|l| l.split_once(" = "))
+                            .and_then(|(dl, dr)| (dr.trim() == "const.i64 0").then_some(dl.trim()));
+                        let cmp_ok = match (u8_reg, z_reg) {
+                            (Some(u8r), Some(zr)) => {
+                                let want_cmp = format!("icmp.ne.i1 {}, {}", u8r, zr);
+                                lines
+                                    .get(idx + 4)
+                                    .and_then(|l| l.split_once(" = "))
+                                    .is_some_and(|(_, dr)| dr.trim() == want_cmp)
+                            }
+                            _ => false,
+                        };
+                        if !cmp_ok {
+                            return Err(format!(
+                                "Kova KIR C-ABI narrow-return validation failed (DEF-28) in `{}`: Bool call to `@{}` missing `zext.i64` + `icmp.ne.i1 ..., 0`",
+                                f.name, sym
+                            ));
+                        }
+                    }
+                }
+            }
+        }
+    }
     // Check 5 (Perceus RC conservation): reject spurious `@kova_taut_rc_inc(%r)` immediately
     // preceding a scalar-returning `call.readonly` on `%r` (permanent unpaired retain / leak).
     if uses_taut_rt {

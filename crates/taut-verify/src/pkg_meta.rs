@@ -351,10 +351,12 @@ fn build_exported_fn_meta(
     f: &FnDecl,
     verified_pure_fns: &BTreeMap<String, bool>,
     verified_modifies: &BTreeMap<String, Vec<String>>,
+    non_int_types: &std::collections::BTreeSet<String>,
 ) -> ExportedFnMeta {
     let is_pure = f.is_pure || verified_pure_fns.get(&f.name).copied().unwrap_or(false);
-    let is_opaque = crate::pkg_digest::is_verify_opaque_attrs(&f.attrs);
-    let pure_body_digest = if is_pure && !is_opaque {
+    let pure_body_digest = if is_pure
+        && crate::pkg_digest::fn_body_may_unfold_as_pure_callee(f, non_int_types)
+    {
         let mut w = Sha256FmtWriter::new();
         let raw = format!("{:?}", f.body);
         write_span_agnostic_debug(&mut w, &raw);
@@ -495,6 +497,7 @@ pub(crate) fn build_pkg_meta_for_scope(
         crate::db::canonical_std_rel_path(p).is_none()
     };
 
+    let non_int_types = crate::pkg_digest::collect_non_int_type_names(prog);
     let mut records = Vec::new();
     let mut enums = Vec::new();
     let mut types = Vec::new();
@@ -592,6 +595,7 @@ pub(crate) fn build_pkg_meta_for_scope(
                     f,
                     &verified_pure_fns,
                     &verified_modifies,
+                    &non_int_types,
                 ));
             }
             _ => {}

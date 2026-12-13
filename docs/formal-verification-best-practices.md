@@ -345,3 +345,34 @@ To keep syntax small (**36 lexer keywords**), compile times fast, and error diag
 4. **No full CompCert-style mechanized LLVM backend proof** — instead, Taut uses pragmatic **per-compilation translation validation** (`taut build --validate-lowering`) to verify AST -> MIR -> LLVM IR equivalence directly on the program being compiled.
 
 > **Rule of Thumb**: If a property is about **your program's data, algorithms, state machines, protocols, memory, concurrency, GPU kernels, or lowering**, Taut aims to prove it natively and fast. If you are formalizing **pure research mathematics** (category theory, manifolds, FLT), use Lean 4 directly — and use `taut check --export-lean4` whenever you want Lean 4's kernel to independently cross-check your Taut proofs.
+
+---
+
+## 8. When to Use Taut Auto-FV vs Static Validators vs Lean 4 (6-Boundary Decision Guide)
+
+Empirical evidence across ~180k+ LOC of production compilers and VMs (`taut`, `kova`, `p9ir`, `plumb`, `anvil`, `wasmvm`) and the [2026-12-13 verification study](research/2026-12-13-taut-verification-study/) shows that the strongest assurance comes from matching each obligation to the right tier of the 3-tier verification pyramid:
+
+| Tier | Tooling in Taut / Kova | Best Fit (High-ROI Sweet Spot) | Empirical Track Record |
+|---|---|---|---|
+| **Tier 1 · Taut Auto-FV (L0 + SMT + Model Check)** | `--strict-overflow`, `where` / `requires` / `ensures`, `linear record`, `@verify.model_check`, exact `QF_BV` bitvector contracts | Bounds/overflow/div-zero safety, ledger/state conservation, bitfield encoder/decoder specs, bounded concurrent protocol exploration (`0` extra proof scripts) | **0 escaped OOB/overflow bugs** across ~180k+ LOC; **122/122** AArch64 encoder mutations refuted (`0 unknown`) |
+| **Tier 2 · Always-On Static IR & Machine-Code Validators** | `taut-llvm` `tbaa_verify.rs` + `rc_verify.rs`, `taut-kova` `validate.rs`, Kova Track-C `post_ra_verify` + `emit_clobber_{verify,rv64}.taut`, `build.rs` `kova.h` FFI check | Whole-compilation invariants across compiler lowering, Perceus RC/TBAA hygiene, C-ABI narrow-return extensions, physical-register clobbers, and FFI header drift — zero manual proofs, runs on every build | **Caught 12 real compiler bugs on first run** (`DEF-08`, `DEF-26`, `DEF-27` ×4, `DEF-29` ×6) |
+| **Tier 3 · Lean 4 (`--export-lean4` / `@verify.lean`)** | `taut check --export-lean4 <dir>`, `taut verify-proofs --solver lean4`, standalone Lean 4.36+ proofs | Properties crossing any of the **6 boundaries below** where SMT/L0 is incomplete, undecidable, or must be audited under a minimal dependent-type kernel | **0-`sorry`** kernel replay (`propext`, `Quot.sound` only) for compiler metatheory & universal pass soundness |
+
+### The 6 Boundaries Requiring Lean 4 (Rather Than Auto-FV Alone)
+
+Reach for Lean 4 (via `--export-lean4` or `@verify.lean`) whenever your obligation crosses one of these six structural boundaries:
+
+1. **Nonlinear Number Theory & Modular Coprimality (`2^k` / Ring Algebra)**:
+   - Multiplicative inverses modulo $2^{64}$, Barrett/Montgomery reduction, CRT, and nonlinear bit/integer identities where SMT solvers hit NIA/BV timeouts or return `unknown`.
+2. **Unbounded CFG / Trace / List Structural Induction**:
+   - Multi-step execution preservation over arbitrary-length instruction streams, CFG paths, dominator trees, or recursive AST/IR transformations where fixed-fuel unfolding cannot close the induction hypothesis without explicit inductive lemmas.
+3. **Higher-Order & Polymorphic Algebraic Laws**:
+   - Properties quantified over arbitrary functions, monoids/lattices, comparator orders, or functor/lens laws (`∀ f g xs, map f (map g xs) = map (f ∘ g) xs`) beyond first-order SMT sorts.
+4. **Metatheorems Over All Programs (`∀ P`)**:
+   - Proving an analyzer, optimizer pass, or decision procedure sound for *every* input program `P` (e.g., AEGraph rewrite soundness, register-allocation preservation, or a 2-point selector completeness theorem) rather than per-program translation validation.
+5. **Minimal-TCB Kernel Audit**:
+   - High-assurance specifications where even Z3/cvc5 and compiled `bv_decide` executables must be excluded from the trusted computing base — checking explicit proof terms purely inside Lean's small kernel (`propext`, `Quot.sound`).
+6. **Impossibility & Lower-Bound Theorems**:
+   - Proving that *no* algorithm, schedule, or encoding satisfies a given property (e.g., FLP-style impossibility, non-existence of a collision-free encoding, or $\sqrt{2}$ irrationality beyond bounded counterexample search).
+
+> **Practical Rule**: Keep 95%+ of everyday engineering in **Tier 1 (Taut Auto-FV)**, encode recurring compiler/runtime/ABI bug classes as **Tier 2 always-on static validators** (highest bugs-caught per engineering day), and reserve **Tier 3 (Lean 4)** strictly for the 6 boundaries above — binding Lean theorems directly to Taut source via `--export-lean4` / `@verify.lean` so proof and production code never drift apart.

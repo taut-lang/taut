@@ -555,7 +555,7 @@ pub const CLI_SUMMARY_CACHE_VERSION: &str = "v1";
 /// Cache format/semantics version for `.taut-cache/mc_<ver>/<hash>.json`.
 pub const MODELCHECK_CACHE_VERSION: &str = "v1";
 /// Cache format/semantics version for `.taut-cache/fn_<ver>/<hash>.json` (per-function transitive dep-graph early-cutoff cache).
-pub const FN_VERIFY_CACHE_VERSION: &str = "v31";
+pub const FN_VERIFY_CACHE_VERSION: &str = "v32";
 pub(crate) const MAX_SHARDED_CACHE_ENTRIES: usize = 512;
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) const MAX_FN_SHARDED_CACHE_ENTRIES: usize = 8192;
@@ -1428,6 +1428,7 @@ pub(crate) fn compute_fn_env_index(
         &format!("comptime_art:{:?}\n", prog.comptime_artifacts),
     );
     let fn_modifies = crate::checker::compute_program_fn_modifies(prog);
+    let non_int_types = crate::pkg_digest::collect_non_int_type_names(prog);
     let mut global_pure_roots: BTreeSet<String> = BTreeSet::new();
     let mut user_global_pure_roots: BTreeSet<String> = BTreeSet::new();
 
@@ -1561,7 +1562,9 @@ pub(crate) fn compute_fn_env_index(
                     let bhash = bw.finish_hex();
                     let mut brefs = srefs;
                     collect_refs_block(&f.body, &mut brefs);
-                    if is_pub_vis && !crate::pkg_digest::is_verify_opaque_attrs(&f.attrs) {
+                    if is_pub_vis
+                        && crate::pkg_digest::fn_body_may_affect_downstream(f, &non_int_types)
+                    {
                         pub_iface_acc.push_entry(
                             item_pkg_id,
                             format!("fn_pure_body:{}", f.name),
@@ -1754,7 +1757,10 @@ pub(crate) fn compute_fn_env_index(
                         );
                         let bhash = bw.finish_hex();
                         collect_refs_block(&m.body, &mut mrefs);
-                        if method_pub_vis && !crate::pkg_digest::is_verify_opaque_attrs(&m.attrs) {
+                        if method_pub_vis
+                            && (crate::pkg_digest::fn_body_may_affect_downstream(m, &non_int_types)
+                                || !imp.type_params.is_empty())
+                        {
                             pub_iface_acc.push_entry(
                                 item_pkg_id,
                                 format!("impl_m_pure:{}:{}:{}", imp.target_ty.display_name(), impl_iface_key, m.name),
