@@ -206,7 +206,11 @@ fn emit_one_kir_bridge_helper(
         // Group A: Record Header, Tracked-Borrow State Machine & RC Guards
         // =========================================================================
         "kova_taut_free_words" => {
-            decl(extern_decls, "free", "extern fn @free(ptr<as0>) -> () cc(c)");
+            decl(
+                extern_decls,
+                "kova_taut_libc_free",
+                "extern fn @kova_taut_libc_free(ptr<as0>) -> () cc(c)",
+            );
             out.push_str(
                 "\nfn @kova_taut_free_words(ptr<as0>) -> () cc(c) {\n\
                  entry(ptr<as0> %p):\n\
@@ -225,7 +229,7 @@ fn emit_one_kir_bridge_helper(
                      br %ok, do_free(), done()\n\
                  do_free():\n\
                      store %hp, %z, align 8\n\
-                     call.void @free(%hp)\n\
+                     call.void @kova_taut_libc_free(%hp)\n\
                      jmp done()\n\
                  done():\n\
                      ret\n\
@@ -1029,7 +1033,11 @@ fn emit_one_kir_bridge_helper(
                 "taut_rc_dec",
                 "extern fn @taut_rc_dec(i64) -> () cc(c)",
             );
-            decl(extern_decls, "free", "extern fn @free(ptr<as0>) -> () cc(c)");
+            decl(
+                extern_decls,
+                "kova_taut_libc_free",
+                "extern fn @kova_taut_libc_free(ptr<as0>) -> () cc(c)",
+            );
             out.push_str(
                 "\nfn @kova_taut_drop_exclusive_rec_cows(ptr<as0>, ptr<as0>, i64) -> () cc(c) {\n\
                  entry(ptr<as0> %oldr, ptr<as0> %newr, i64 %mask):\n\
@@ -1075,7 +1083,7 @@ fn emit_one_kir_bridge_helper(
                      %off2 = add.wrap.i64 %off, %c8\n\
                      jmp loop(%m2, %off2)\n\
                  finish_free():\n\
-                     call.void @free(%hp)\n\
+                     call.void @kova_taut_libc_free(%hp)\n\
                      jmp done()\n\
                  chk_tb():\n\
                      %c7 = const.i64 7\n\
@@ -1987,6 +1995,18 @@ mod tests {
         }
         let mut body = String::new();
         emit_needed_kir_bridge_helpers(&mut decls, &mut body);
+        // DEF-75: kir_bridge must NEVER emit unprefixed libc symbol declarations (`free`, `malloc`,
+        // `calloc`, etc.) that could collide with user `extern "C" fn` signatures!
+        for libc_sym in [
+            "free", "malloc", "calloc", "realloc", "memcpy", "memmove", "memset", "memcmp",
+            "strlen", "abort", "exit", "puts", "printf",
+        ] {
+            assert!(
+                !decls.contains_key(libc_sym),
+                "DEF-75: kir_bridge emitted unprefixed libc extern `@{}` (must use `kova_taut_*`/`taut_*` prefix)!",
+                libc_sym
+            );
+        }
         for &name in ALL_KIR_BRIDGE_HELPERS {
             assert!(
                 !decls.contains_key(name),

@@ -866,3 +866,135 @@ pub fn main() Unit {
 
     let _ = fs::remove_dir_all(&tmp);
 }
+
+#[test]
+fn def74_and_def75_macho_link_section_and_kova_split_repr_enum_with_extern_free() {
+    let taut_bin = env!("CARGO_BIN_EXE_taut");
+    let tmp = std::env::temp_dir().join(format!(
+        "taut_def74_def75_keel_m1_{}",
+        std::process::id()
+    ));
+    let _ = fs::remove_dir_all(&tmp);
+    let kpkg = tmp.join("kpkg");
+    let tdir = tmp.join("tests");
+    fs::create_dir_all(&kpkg).unwrap();
+    fs::create_dir_all(&tdir).unwrap();
+
+    fs::write(
+        tmp.join("taut.toml"),
+        "[package]\nname = \"keel_repro\"\nversion = \"0.1.0\"\n",
+    )
+    .unwrap();
+
+    // Package A: `@ffi.repr(UInt8)` enum + ELF-style `@codegen.link_section(".text.boot")`
+    // + `@codegen.link_section(".data.boot")` static global (exact Keel M1 pattern).
+    let kpkg_src = r#"import std.ffi
+import std.codegen
+
+@ffi.repr(UInt8)
+pub enum KernelErr {
+    Ok = 0,
+    OutOfMemory = 1,
+    InvalidCap = 2,
+    PermDenied = 3,
+}
+
+@codegen.link_section(".text.boot")
+pub fn boot_magic() Int {
+    42
+}
+
+@codegen.link_section(".data.boot")
+@static_global
+pub var g_boot_rev Int = 7
+"#;
+    fs::write(kpkg.join("kpkg.taut"), kpkg_src).unwrap();
+
+    // Package B (test package): imports `kpkg`, declares user `extern "C" fn calloc/free(UInt64)`
+    // (colliding with internal libc `@free` before DEF-75 fix!), and calls cross-module D-60
+    // `.tag()`, `.from_tag()`, `.name()`, AND `@codegen.link_section(".text.boot")` functions!
+    let test_src = r#"import keel_repro.kpkg
+
+extern "C" fn calloc(nmemb UInt64, size UInt64) UInt64
+extern "C" fn free(ptr UInt64)
+
+fn alloc_and_free_u64() Int {
+    unsafe {
+        let p = calloc(4 as UInt64, 8 as UInt64)
+        assert p != (0 as UInt64)
+        free(p)
+        1
+    }
+}
+
+@test
+fn test_def74_link_section_and_def75_cross_mod_repr_enum() {
+    assert alloc_and_free_u64() == 1
+    assert kpkg.boot_magic() == 42
+    assert kpkg.KernelErr.PermDenied.tag() == (3 as UInt8)
+    assert kpkg.KernelErr.COUNT == 4
+    match kpkg.KernelErr.from_tag(3 as UInt8) {
+        Some(v) => {
+            assert v.tag() == (3 as UInt8)
+            assert v.name() == "PermDenied"
+        }
+        None => { assert false }
+    }
+    match kpkg.KernelErr.from_tag(99 as UInt8) {
+        Some(_) => { assert false }
+        None => {}
+    }
+}
+"#;
+    fs::write(tdir.join("kpkg_test.taut"), test_src).unwrap();
+
+    // 1. Hosted `--backend aot` (LLVM): tests DEF-74 Mach-O normalization of `.text.boot`/`.data.boot`
+    //    on macOS Darwin as well as ELF/COFF on Linux/Windows!
+    let aot_out = Command::new(taut_bin)
+        .args(["test", "--backend", "aot", tdir.to_str().unwrap()])
+        .env("TAUT_NO_CACHE", "1")
+        .env("TAUT_NO_DISK_CACHE", "1")
+        .output()
+        .expect("run taut test --backend aot");
+    assert!(
+        aot_out.status.success(),
+        "DEF-74/DEF-75 `taut test --backend aot` failed:\nstdout:\n{}\nstderr:\n{}",
+        String::from_utf8_lossy(&aot_out.stdout),
+        String::from_utf8_lossy(&aot_out.stderr)
+    );
+    assert!(
+        String::from_utf8_lossy(&aot_out.stdout).contains("1 passed; 0 failed"),
+        "expected 1 passed on aot:\n{}",
+        String::from_utf8_lossy(&aot_out.stdout)
+    );
+
+    // 2. Hosted `--backend kova` (multi-unit split compilation!): tests DEF-75 (`@kova_taut_libc_free`
+    //    no-collision with user `extern "C" fn free(ptr UInt64)` + cross-module D-60 `.from_tag`/`.name`
+    //    + `@codegen.link_section(".text.boot")` on Mach-O/ELF)!
+    if has_kova_cli() {
+        for no_split in ["0", "1"] {
+            let kova_out = Command::new(taut_bin)
+                .args(["test", "--backend", "kova", tdir.to_str().unwrap()])
+                .env("TAUT_KOVA_NO_SPLIT", no_split)
+                .env("TAUT_NO_CACHE", "1")
+                .env("TAUT_NO_DISK_CACHE", "1")
+                .output()
+                .expect("run taut test --backend kova");
+            assert!(
+                kova_out.status.success(),
+                "DEF-74/DEF-75 `taut test --backend kova` (TAUT_KOVA_NO_SPLIT={}) failed:\nstdout:\n{}\nstderr:\n{}",
+                no_split,
+                String::from_utf8_lossy(&kova_out.stdout),
+                String::from_utf8_lossy(&kova_out.stderr)
+            );
+            assert!(
+                String::from_utf8_lossy(&kova_out.stdout).contains("1 passed; 0 failed"),
+                "expected 1 passed on kova (no_split={}):\n{}",
+                no_split,
+                String::from_utf8_lossy(&kova_out.stdout)
+            );
+        }
+    }
+
+    let _ = fs::remove_dir_all(&tmp);
+}

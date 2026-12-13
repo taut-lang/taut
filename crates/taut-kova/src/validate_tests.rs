@@ -966,3 +966,64 @@ fn validator_enforces_cabi_narrow_int_and_bool_return_extension_def28() {
     let err4 = run(bad_bool).expect_err("bare call.i1 @ret_bool MUST fail closed");
     assert!(err4.contains("DEF-28") && err4.contains("must be called with `.i64`"), "err4: {}", err4);
 }
+
+#[test]
+fn validator_catches_extern_fn_arg_type_and_arity_mismatch_def75() {
+    // Positive: user `extern fn @free(i64)` coexists cleanly with internal `extern fn @kova_taut_libc_free(ptr<as0>)`
+    let good = "\
+module \"def75_good\"
+extern fn @free(i64) -> () cc(c)
+extern fn @kova_taut_libc_free(ptr<as0>) -> () cc(c)
+
+fn @taut_fn_free_buf(i64) -> () cc(c) {
+entry(i64 %p0):
+    call.void @free(%p0)
+    ret
+}
+
+fn @kova_taut_free_words(ptr<as0>) -> () cc(c) {
+entry(ptr<as0> %p):
+    call.void @kova_taut_libc_free(%p)
+    ret
+}
+";
+    validate_module_extern_call_sigs(good).expect("distinct @free(i64) and @kova_taut_libc_free(ptr<as0>) must pass");
+
+    // Negative 1 (exact DEF-75 collision): `extern fn @free(ptr<as0>)` called with `i64 %p0`
+    let bad_ty = "\
+module \"def75_bad_ty\"
+extern fn @free(ptr<as0>) -> () cc(c)
+
+fn @taut_fn_free_buf(i64) -> () cc(c) {
+entry(i64 %p0):
+    call.void @free(%p0)
+    ret
+}
+";
+    let err1 = validate_module_extern_call_sigs(bad_ty)
+        .expect_err("extern arg type mismatch MUST fail closed");
+    assert!(
+        err1.contains("DEF-75") && err1.contains("@free") && err1.contains("`i64`") && err1.contains("`ptr<as0>`"),
+        "unexpected err1: {}",
+        err1
+    );
+
+    // Negative 2: extern arity mismatch
+    let bad_arity = "\
+module \"def75_bad_arity\"
+extern fn @calloc(i64, i64) -> (i64) cc(c)
+
+fn @taut_fn_alloc(i64) -> (i64) cc(c) {
+entry(i64 %n):
+    %r = call.i64 @calloc(%n)
+    ret %r
+}
+";
+    let err2 = validate_module_extern_call_sigs(bad_arity)
+        .expect_err("extern arity mismatch MUST fail closed");
+    assert!(
+        err2.contains("DEF-75") && err2.contains("@calloc") && err2.contains("arity"),
+        "unexpected err2: {}",
+        err2
+    );
+}

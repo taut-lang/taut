@@ -311,22 +311,24 @@ pub fn main() Int {
     );
 
     // 1. Verify LLVM IR emission: section, naked, @llvm.used, inline asm, compiler memory barrier
-    let mut llvm_opts = taut_llvm::llvm_aot::BuildOptions::default();
-    llvm_opts.verified_mir = Some(rep.mir.clone());
-    let llvm_ir = taut_llvm::llvm_aot::emit_llvm_ir_with_build_options(&prog, &llvm_opts)
-        .expect("emit LLVM IR for bare_metal");
+    // 1a. Explicit ELF target preserves ELF dotted section names verbatim.
+    let mut elf_opts = taut_llvm::llvm_aot::BuildOptions::default();
+    elf_opts.target_triple = Some("aarch64-unknown-none-elf".to_string());
+    elf_opts.verified_mir = Some(rep.mir.clone());
+    let llvm_ir = taut_llvm::llvm_aot::emit_llvm_ir_with_build_options(&prog, &elf_opts)
+        .expect("emit ELF LLVM IR for bare_metal");
     assert!(
         llvm_ir.contains("section \".rodata.boot\""),
-        "expected @static_global section \".rodata.boot\" in LLVM IR:\n{}",
+        "expected @static_global section \".rodata.boot\" in ELF LLVM IR:\n{}",
         llvm_ir
     );
     assert!(
         llvm_ir.contains("section \".text.boot\""),
-        "expected fn section \".text.boot\" in LLVM IR"
+        "expected fn section \".text.boot\" in ELF LLVM IR"
     );
     assert!(
         llvm_ir.contains("naked") && llvm_ir.contains("section \".text.isr\""),
-        "expected naked fn attribute and .text.isr section in LLVM IR"
+        "expected naked fn attribute and .text.isr section in ELF LLVM IR"
     );
     assert!(
         llvm_ir.contains("@llvm.used = appending global")
@@ -343,6 +345,19 @@ pub fn main() Int {
     assert!(
         llvm_ir.contains("call void asm sideeffect \"\", \"~{memory}\"()"),
         "expected LLVM compiler barrier for asm_memory_barrier()"
+    );
+    // 1b. Darwin Mach-O target normalizes ELF-style section names to Mach-O `<seg>,<sect>` (DEF-74).
+    let mut macho_opts = taut_llvm::llvm_aot::BuildOptions::default();
+    macho_opts.target_triple = Some("arm64-apple-macosx14.0.0".to_string());
+    macho_opts.verified_mir = Some(rep.mir.clone());
+    let macho_ir = taut_llvm::llvm_aot::emit_llvm_ir_with_build_options(&prog, &macho_opts)
+        .expect("emit Mach-O LLVM IR for bare_metal");
+    assert!(
+        macho_ir.contains("section \"__TEXT,__rodata_boot\"")
+            && macho_ir.contains("section \"__TEXT,__text_boot\"")
+            && macho_ir.contains("section \"__TEXT,__text_isr\""),
+        "expected DEF-74 Mach-O normalized sections in Darwin LLVM IR:\n{}",
+        macho_ir
     );
 
     // 2. Verify Kova KIR emission preserves section/used markers + barrier ops

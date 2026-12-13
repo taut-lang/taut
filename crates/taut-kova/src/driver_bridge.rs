@@ -38,6 +38,12 @@ void* kova_taut_alloc_words(int64_t nwords) {
     return (void*)(raw + 1);
 }
 
+// Prefixed libc `free` shim (`DEF-75`) so `kir_bridge.rs` never emits unprefixed
+// `extern fn @free(ptr<as0>)` that can collide with user `extern "C" fn free(ptr UInt64)`.
+void kova_taut_libc_free(void* p) {
+    free(p);
+}
+
 // Channel receive bridges unpacking `TautObj` Option into Kova's raw-word Option layout.
 static void* kova_taut_unwrap_taut_option(int64_t raw_opt) {
     int64_t* box = (int64_t*)kova_taut_alloc_words(2);

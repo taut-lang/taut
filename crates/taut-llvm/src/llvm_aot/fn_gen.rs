@@ -122,6 +122,7 @@ impl<'a> LlvmFnGen<'a> {
             enable_trace: false,
             trace_active: false,
             target_cpu_attr: false,
+            target_is_macho: false,
             terminated: false,
         }
     }
