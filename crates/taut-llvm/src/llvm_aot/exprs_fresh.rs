@@ -734,7 +734,9 @@ impl<'a> LlvmFnGen<'a> {
                 Ok(out)
             }
             ExprKind::Binary { op, left, right } => {
-                let tcmp = self.is_text_expr(left) || self.is_text_expr(right);
+                let hir_text_cmp = matches!(op, BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge)
+                    && self.text_cmp_nodes.contains(&expr.id);
+                let tcmp = hir_text_cmp || self.is_text_expr(left) || self.is_text_expr(right);
                 let lk = self.scalar_kind_of_expr(left);
                 let rk = self.scalar_kind_of_expr(right);
                 let eff_sk = match (lk, rk) {

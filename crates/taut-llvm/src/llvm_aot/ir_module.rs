@@ -103,6 +103,9 @@ fn emit_llvm_ir_units_inner(
     )?;
     let program = &prepared.program;
     let layouts = LayoutTable::compute(&prepared);
+    let text_cmp_nodes: &BTreeSet<NodeId> = effective_mir
+        .map(|m| &m.hir.text_cmp_nodes)
+        .unwrap_or(&EMPTY_TEXT_CMP_NODES);
     let prepared_ssa_mir: Option<taut_mir::MirProgram> = if opts.use_mir_llvm_lowering {
         let hints = taut_mir::MirProofHints {
             proved_safe_indices: proved_safe_indices.clone(),
@@ -110,6 +113,7 @@ fn emit_llvm_ir_units_inner(
             stack_promotable_vars: stack_promotable_vars.clone(),
             arena_verified_fns: BTreeSet::new(),
             fip_verified_fns: BTreeSet::new(),
+            text_cmp_nodes: text_cmp_nodes.clone(),
         };
         Some(taut_mir::lower_program_to_ssa_mir(program, &hints))
     } else {
@@ -638,6 +642,7 @@ fn emit_llvm_ir_units_inner(
         cg.source_files = &program.source_files;
         cg.static_globals = &static_globals;
         cg.const_str_lits = &const_str_lits;
+        cg.text_cmp_nodes = text_cmp_nodes;
         cg.drop_tags = &drop_tags;
         cg.has_drops = !drop_registrations.is_empty();
         cg.c_abi_arch = c_abi_arch;
@@ -714,6 +719,7 @@ fn emit_llvm_ir_units_inner(
             );
             cg_sret.static_globals = &static_globals;
             cg_sret.const_str_lits = &const_str_lits;
+            cg_sret.text_cmp_nodes = text_cmp_nodes;
             cg_sret.drop_tags = &drop_tags;
             cg_sret.c_abi_arch = c_abi_arch;
             cg_sret.cross_unit_linkage = multi_unit;
@@ -759,6 +765,7 @@ fn emit_llvm_ir_units_inner(
             );
             cg_opt.static_globals = &static_globals;
             cg_opt.const_str_lits = &const_str_lits;
+            cg_opt.text_cmp_nodes = text_cmp_nodes;
             cg_opt.drop_tags = &drop_tags;
             cg_opt.c_abi_arch = c_abi_arch;
             cg_opt.cross_unit_linkage = multi_unit;
@@ -928,6 +935,7 @@ fn emit_llvm_ir_units_inner(
         );
         cg.static_globals = &static_globals;
         cg.const_str_lits = &const_str_lits;
+        cg.text_cmp_nodes = text_cmp_nodes;
         cg.drop_tags = &drop_tags;
         cg.has_drops = !drop_registrations.is_empty();
         cg.c_abi_arch = c_abi_arch;
@@ -1004,6 +1012,7 @@ fn emit_llvm_ir_units_inner(
             &mut acc.next_md_id,
         );
         cg.drop_tags = &drop_tags;
+        cg.text_cmp_nodes = text_cmp_nodes;
         cg.c_abi_arch = c_abi_arch;
         cg.cross_unit_linkage = multi_unit;
         cg.string_prefix = spfx;
@@ -1585,6 +1594,13 @@ fn emit_llvm_ir_units_inner(
     {
         for (_, unit_ir) in &out_units {
             crate::tbaa_verify::verify_emitted_llvm_tbaa_soundness(unit_ir)?;
+        }
+    }
+    if cfg!(any(debug_assertions, test))
+        || std::env::var("TAUT_VERIFY_LLVM_RC").ok().as_deref() == Some("1")
+    {
+        for (_, unit_ir) in &out_units {
+            crate::rc_verify::verify_emitted_llvm_rc_balance(unit_ir)?;
         }
     }
 

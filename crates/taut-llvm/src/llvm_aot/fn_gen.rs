@@ -49,6 +49,7 @@ impl<'a> LlvmFnGen<'a> {
             extern_fns,
             static_globals: &EMPTY_STATIC_GLOBALS,
             const_str_lits: &EMPTY_CONST_STRS,
+            text_cmp_nodes: &EMPTY_TEXT_CMP_NODES,
             dyn_interfaces,
             vtable_ifaces,
             proved_safe_indices,

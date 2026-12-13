@@ -342,7 +342,8 @@ pub(crate) fn emit_scalar_or_mem_inst(
                 }
                 "Lt" | "Le" | "Gt" | "Ge"
                     if ctx.uses_taut_rt
-                        && (ctx.f.val_types.get(lhs) == Some(&MirType::Text)
+                        && (ctx.f.text_cmp_vals.contains(dst)
+                            || ctx.f.val_types.get(lhs) == Some(&MirType::Text)
                             || ctx.f.val_types.get(rhs) == Some(&MirType::Text)
                             || ctx
                                 .val_ty_names
@@ -361,7 +362,8 @@ pub(crate) fn emit_scalar_or_mem_inst(
                                     matches!(strip_type_generics(t).as_str(), "Ptr" | "MutPtr" | "CStr")
                                 }))) =>
                 {
-                    let known_text = ctx.f.val_types.get(lhs) == Some(&MirType::Text)
+                    let known_text = ctx.f.text_cmp_vals.contains(dst)
+                        || ctx.f.val_types.get(lhs) == Some(&MirType::Text)
                         || ctx.f.val_types.get(rhs) == Some(&MirType::Text)
                         || ctx
                             .val_ty_names

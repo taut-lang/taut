@@ -160,9 +160,12 @@ impl<'a> WasmFnEmitter<'a> {
                     return Ok(WasmTy::I64);
                 }
                 if matches!(op, BinOp::Eq | BinOp::Ne | BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge) {
-                    let is_text = self
-                        .infer_expr_taut_ty(left)
-                        .is_some_and(|t| self.is_text_ty(&t))
+                    let hir_text_cmp = matches!(op, BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge)
+                        && self.text_cmp_nodes.is_some_and(|s| s.contains(&expr.id));
+                    let is_text = hir_text_cmp
+                        || self
+                            .infer_expr_taut_ty(left)
+                            .is_some_and(|t| self.is_text_ty(&t))
                         || self
                             .infer_expr_taut_ty(right)
                             .is_some_and(|t| self.is_text_ty(&t));

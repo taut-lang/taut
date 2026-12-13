@@ -754,6 +754,7 @@ pub(super) struct FlatPodLayout {
 static EMPTY_STATIC_GLOBALS: BTreeMap<String, (String, TypeExpr, StaticStorage, i64)> =
     BTreeMap::new();
 static EMPTY_CONST_STRS: BTreeMap<String, String> = BTreeMap::new();
+static EMPTY_TEXT_CMP_NODES: BTreeSet<NodeId> = BTreeSet::new();
 
 struct LlvmFnGen<'a> {
     alias_bases: &'a BTreeMap<String, TypeExpr>,
@@ -769,6 +770,7 @@ struct LlvmFnGen<'a> {
     extern_fns: &'a BTreeMap<String, ExternFnDecl>,
     static_globals: &'a BTreeMap<String, (String, TypeExpr, StaticStorage, i64)>,
     const_str_lits: &'a BTreeMap<String, String>,
+    text_cmp_nodes: &'a BTreeSet<NodeId>,
     dyn_interfaces: &'a BTreeMap<String, DynInterfaceLayout>,
     vtable_ifaces: &'a BTreeMap<String, String>,
     proved_safe_indices: &'a ProofSet,

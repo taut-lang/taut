@@ -203,6 +203,10 @@ pub struct MirProofHints {
     pub stack_promotable_vars: BTreeMap<String, BTreeSet<String>>,
     pub arena_verified_fns: BTreeSet<String>,
     pub fip_verified_fns: BTreeSet<String>,
+    /// `ExprKind::Binary` (`<`, `<=`, `>`, `>=`) `NodeId`s statically resolved as `Text`
+    /// comparisons in `VerifiedHir.text_cmp_nodes` (`DEF-03`).
+    #[serde(default)]
+    pub text_cmp_nodes: BTreeSet<NodeId>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -501,6 +505,10 @@ pub struct MirFunction {
     /// SSA value definitions (e.g. unary negation `-x`) statically proved overflow-free.
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub proved_no_overflow_vals: BTreeSet<MirVal>,
+    /// SSA `MirInst::BinOp` (`Lt`/`Le`/`Gt`/`Ge`) destination values statically resolved as
+    /// lexicographical UTF-8 `Text` comparisons via `VerifiedHir.text_cmp_nodes` (`DEF-03`).
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub text_cmp_vals: BTreeSet<MirVal>,
     pub local_types: BTreeMap<String, MirType>,
     /// Exact nominal AST type names keyed by alpha-renamed MIR slot (e.g. `ev` vs `ev$0`) so
     /// shadowed or reused lexical names in disjoint scopes never alias each other's types.
@@ -1449,6 +1457,7 @@ fn lower_program_core(
             term_spans: pruned_term_spans,
             val_origins: lowerer.val_origins,
             proved_no_overflow_vals: lowerer.proved_no_overflow_vals,
+            text_cmp_vals: lowerer.text_cmp_vals,
             local_types: lowerer.local_types,
             local_type_names: lowerer
                 .local_ast_types

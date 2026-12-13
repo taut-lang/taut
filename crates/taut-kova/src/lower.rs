@@ -54,6 +54,7 @@ pub fn emit_kir_from_mir(
     }
 
     let mut uses_taut_rt = detect_uses_taut_rt(&funcs)
+        || funcs.iter().any(|f| !f.text_cmp_vals.is_empty())
         || opts
             .meta
             .as_ref()

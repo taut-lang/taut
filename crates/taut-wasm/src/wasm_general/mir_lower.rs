@@ -1418,7 +1418,10 @@ impl<'a> MirWasmLowerer<'a> {
             MirInst::BinOp { dst, op, lhs, rhs, ty, proved_no_overflow } => {
                 let lt = self.eff_val_ty(*lhs, *ty);
                 let rt = self.eff_val_ty(*rhs, *ty);
-                if lt == MirType::Text || rt == MirType::Text {
+                if self.mfn.text_cmp_vals.contains(dst)
+                    || lt == MirType::Text
+                    || rt == MirType::Text
+                {
                     self.emit_get_val_as(*lhs, WasmTy::I64)?;
                     self.emit_get_val_as(*rhs, WasmTy::I64)?;
                     match op.as_str() {

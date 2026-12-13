@@ -602,7 +602,11 @@ impl<'a, 'b> FnLower<'a, 'b> {
                 Ok(self.builder.block_params(merge_b)[0])
             }
             ExprKind::Binary { op, left, right } => {
-                let text_cmp = self.is_text_expr(left) || self.is_text_expr(right);
+                let hir_text_cmp = matches!(op, BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge)
+                    && self
+                        .text_cmp_nodes
+                        .is_some_and(|s| s.contains(&expr.id));
+                let text_cmp = hir_text_cmp || self.is_text_expr(left) || self.is_text_expr(right);
                 let lk = self.scalar_kind_of_expr(left);
                 let rk = self.scalar_kind_of_expr(right);
                 let eff_sk = match (lk, rk) {

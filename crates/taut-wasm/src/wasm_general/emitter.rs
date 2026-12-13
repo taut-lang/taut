@@ -16,6 +16,7 @@ pub(super) struct WasmFnEmitter<'a> {
     pub(super) return_ty: Option<WasmTy>,
     pub(super) return_taut_ty: Option<TypeExpr>,
     pub(super) proved_no_overflow: Option<&'a taut_syntax::ProofSet>,
+    pub(super) text_cmp_nodes: Option<&'a BTreeSet<NodeId>>,
     pub(super) locals: BTreeMap<String, (u32, WasmTy)>,
     pub(super) inout_locals: BTreeSet<String>,
     pub(super) local_scalars: BTreeMap<String, Option<ScalarKind>>,
@@ -1779,6 +1780,7 @@ pub(super) fn compile_wasm_fn(
     meta: &WasmModuleMeta,
     rt: &WasmRtIds,
     proved_no_overflow: Option<&taut_syntax::ProofSet>,
+    text_cmp_nodes: Option<&BTreeSet<NodeId>>,
 ) -> Result<Vec<u8>, String> {
     let mut locals = BTreeMap::new();
     let mut inout_locals = BTreeSet::new();
@@ -1802,6 +1804,7 @@ pub(super) fn compile_wasm_fn(
         return_ty,
         return_taut_ty: f.ret_ty.clone(),
         proved_no_overflow,
+        text_cmp_nodes,
         locals,
         inout_locals,
         local_scalars,
