@@ -251,6 +251,123 @@ impl CheckerCtx {
         }
     }
 
+    /// Returns `true` if `ty` may hold Perceus reference-counted heap storage that can trigger
+    /// copy-on-write cloning under `@mem.no_cow` (fail-closed: unbound generic parameters and
+    /// unknown types conservatively return `true`). Raw pointers (`Ptr`/`MutPtr`), scalars,
+    /// bitfields, and value records whose fields are all non-RC (such as `Span[T]`/`MutSpan[T]`)
+    /// return `false`.
+    pub(super) fn type_is_rc_for_no_cow(&self, ty: &TypeExpr, depth: usize) -> bool {
+        if depth > 12 {
+            return true;
+        }
+        match self.resolve_base_type(ty) {
+            TypeExpr::Named { name, args, .. } => {
+                if matches!(
+                    name.as_str(),
+                    "Unit"
+                        | "Bool"
+                        | "Int"
+                        | "Int8"
+                        | "Int16"
+                        | "Int32"
+                        | "Int64"
+                        | "ISize"
+                        | "UInt8"
+                        | "UInt16"
+                        | "UInt32"
+                        | "UInt64"
+                        | "USize"
+                        | "Byte"
+                        | "Char"
+                        | "CChar"
+                        | "CShort"
+                        | "CUShort"
+                        | "CInt"
+                        | "CUInt"
+                        | "CLong"
+                        | "CULong"
+                        | "CSize"
+                        | "Float"
+                        | "Float16"
+                        | "BFloat16"
+                        | "Float32"
+                        | "Float64"
+                        | "Ptr"
+                        | "MutPtr"
+                        | "CStr"
+                        | "AtomicInt"
+                        | "Float16x8"
+                        | "Float32x4"
+                        | "Float32x8"
+                        | "Float64x4"
+                        | "Int32x4"
+                        | "Int64x4"
+                        | "UInt8x16"
+                        | "GhostSeq"
+                        | "GhostMap"
+                        | "GhostSet"
+                        | "GhostMultiset"
+                ) {
+                    return false;
+                }
+                if matches!(
+                    name.as_str(),
+                    "List"
+                        | "Bytes"
+                        | "Text"
+                        | "Map"
+                        | "Set"
+                        | "OrderedMap"
+                        | "OrderedSet"
+                        | "Deque"
+                        | "Channel"
+                        | "Mutex"
+                ) {
+                    return true;
+                }
+                if self.bitfields.contains_key(&name) {
+                    return false;
+                }
+                if let Some(rec) = self.records.get(&name) {
+                    let mut subst: BTreeMap<String, TypeExpr> = BTreeMap::new();
+                    for (tp, ta) in rec.type_params.iter().zip(args.iter()) {
+                        subst.insert(tp.clone(), ta.clone());
+                    }
+                    return rec.fields.iter().any(|fl| {
+                        let fty = if subst.is_empty() {
+                            fl.ty.clone()
+                        } else {
+                            subst_type_expr(&fl.ty, &subst)
+                        };
+                        self.type_is_rc_for_no_cow(&fty, depth + 1)
+                    });
+                }
+                if let Some(en) = self.enums.get(&name) {
+                    let mut subst: BTreeMap<String, TypeExpr> = BTreeMap::new();
+                    for (tp, ta) in en.type_params.iter().zip(args.iter()) {
+                        subst.insert(tp.clone(), ta.clone());
+                    }
+                    return en.variants.iter().any(|v| {
+                        v.fields.iter().any(|pt| {
+                            let fty = if subst.is_empty() {
+                                pt.ty.clone()
+                            } else {
+                                subst_type_expr(&pt.ty, &subst)
+                            };
+                            self.type_is_rc_for_no_cow(&fty, depth + 1)
+                        })
+                    });
+                }
+                true
+            }
+            TypeExpr::Array { elem, .. } => self.type_is_rc_for_no_cow(&elem, depth + 1),
+            TypeExpr::Tuple(elems, _) => elems
+                .iter()
+                .any(|e| self.type_is_rc_for_no_cow(e, depth + 1)),
+            _ => true,
+        }
+    }
+
     pub(super) fn type_contains_raw_ptr(&self, ty: &TypeExpr, depth: usize) -> bool {
         if depth > 12 {
             return false;

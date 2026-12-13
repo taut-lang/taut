@@ -1297,12 +1297,16 @@ fn check_checkfree_expr(
 /// - **Pattern B**: Mutating a copy derived from a non-`inout` (caller-owned/read-only) RC
 ///   parameter (`fn bad(xs List[Int]) { var copy = xs; copy.push(1) }`), which always forces CoW
 ///   because the caller retains ownership of `xs`.
-pub fn verify_no_cow_contract<F: Fn(&TypeExpr) -> bool>(
+pub fn verify_no_cow_contract<F, M>(
     f: &FnDecl,
     is_rc_ty: &F,
-    inout_self_methods: &BTreeSet<String>,
+    is_mutating_method_call: &M,
     fn_inout_params: &BTreeMap<String, BTreeSet<usize>>,
-) -> Vec<Diagnostic> {
+) -> Vec<Diagnostic>
+where
+    F: Fn(&TypeExpr) -> bool,
+    M: Fn(&Expr, &Expr, &str) -> bool,
+{
     let mut diags = Vec::new();
     let mut rc_vars: BTreeSet<String> = BTreeSet::new();
     // Maps variable -> originating non-`inout` RC parameter name (Pattern B).
@@ -1319,10 +1323,10 @@ pub fn verify_no_cow_contract<F: Fn(&TypeExpr) -> bool>(
         }
     }
 
-    struct NoCowState<'a, F: Fn(&TypeExpr) -> bool> {
+    struct NoCowState<'a, F: Fn(&TypeExpr) -> bool, M: Fn(&Expr, &Expr, &str) -> bool> {
         fn_name: &'a str,
         is_rc_ty: &'a F,
-        inout_self_methods: &'a BTreeSet<String>,
+        is_mutating_method_call: &'a M,
         fn_inout_params: &'a BTreeMap<String, BTreeSet<usize>>,
         rc_vars: BTreeSet<String>,
         derived_from_borrowed: BTreeMap<String, String>,
@@ -1330,7 +1334,7 @@ pub fn verify_no_cow_contract<F: Fn(&TypeExpr) -> bool>(
         diags: &'a mut Vec<Diagnostic>,
     }
 
-    impl<'a, F: Fn(&TypeExpr) -> bool> NoCowState<'a, F> {
+    impl<'a, F: Fn(&TypeExpr) -> bool, M: Fn(&Expr, &Expr, &str) -> bool> NoCowState<'a, F, M> {
         fn unlink_var(&mut self, v: &str) {
             if let Some(peers) = self.aliases.remove(v) {
                 for peer in peers {
@@ -1367,11 +1371,14 @@ pub fn verify_no_cow_contract<F: Fn(&TypeExpr) -> bool>(
         fn expr_is_rc_value(&self, e: &Expr) -> bool {
             match &e.kind {
                 ExprKind::Ident(s) => self.rc_vars.contains(s),
-                ExprKind::List(_)
-                | ExprKind::Str(_)
-                | ExprKind::RecordLit { .. }
-                | ExprKind::RecordUpdate { .. }
-                | ExprKind::Tuple(_) => true,
+                ExprKind::List(_) | ExprKind::Str(_) | ExprKind::RecordUpdate { .. } => true,
+                ExprKind::RecordLit { name, .. } => (self.is_rc_ty)(&TypeExpr::Named {
+                    name: name.clone(),
+                    version: None,
+                    args: Vec::new(),
+                    span: e.span,
+                }),
+                ExprKind::Tuple(elems) => elems.iter().any(|el| self.expr_is_rc_value(el)),
                 ExprKind::Call { callee, args } => match &callee.kind {
                     ExprKind::Ident(n) => matches!(
                         n.as_str(),
@@ -1478,7 +1485,7 @@ pub fn verify_no_cow_contract<F: Fn(&TypeExpr) -> bool>(
                     match &callee.kind {
                         ExprKind::Field { target, field } => {
                             self.check_expr_mutations(target, live_after);
-                            if self.inout_self_methods.contains(field) {
+                            if (self.is_mutating_method_call)(expr, target, field) {
                                 if let Some(root) = no_cow_root_ident(target) {
                                     // Also check any arg of the same call reading a live alias!
                                     let mut call_live = live_after.clone();
@@ -1487,6 +1494,22 @@ pub fn verify_no_cow_contract<F: Fn(&TypeExpr) -> bool>(
                                     }
                                     self.report_mutation(root, expr.span, &call_live);
                                 }
+                            }
+                        }
+                        ExprKind::GenericInst { expr: inner, .. } => {
+                            if let ExprKind::Field { target, field } = &inner.kind {
+                                self.check_expr_mutations(target, live_after);
+                                if (self.is_mutating_method_call)(expr, target, field) {
+                                    if let Some(root) = no_cow_root_ident(target) {
+                                        let mut call_live = live_after.clone();
+                                        for a in args {
+                                            collect_ident_reads_expr(&a.value, &mut call_live);
+                                        }
+                                        self.report_mutation(root, expr.span, &call_live);
+                                    }
+                                }
+                            } else {
+                                self.check_expr_mutations(inner, live_after);
                             }
                         }
                         ExprKind::Ident(fname) => {
@@ -1729,7 +1752,7 @@ pub fn verify_no_cow_contract<F: Fn(&TypeExpr) -> bool>(
     let mut st = NoCowState {
         fn_name: &f.name,
         is_rc_ty,
-        inout_self_methods,
+        is_mutating_method_call,
         fn_inout_params,
         rc_vars,
         derived_from_borrowed,

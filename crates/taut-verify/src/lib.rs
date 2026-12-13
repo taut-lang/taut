@@ -602,6 +602,156 @@ pub fn bad_borrowed_param_copy(xs List[Int]) Int {
     }
 
     #[test]
+    fn def39_no_cow_typed_method_resolution_no_cross_type_collision() {
+        // Exact Spindle + std/mem/span.taut collision repro:
+        // 1. Unrelated user record `ReNfa` defines `fn add(inout self, x Int)`.
+        // 2. Non-RC `SpanView[T]` (pure Ptr[T] + Int) and hybrid RC+Ptr `HybridBuf`
+        //    both call `self.ptr.add(...)` inside `@mem.no_cow` -> MUST PASS (0 E0704).
+        // 3. Another RC record `ReadOnlyView` defines non-`inout` `fn add(self, x Int)` -> MUST PASS.
+        let ok_prog = taut_syntax::parse(
+            r#"
+import std.mem
+
+pub record ReNfa {
+    xs List[Int]
+}
+
+impl ReNfa {
+    pub fn add(inout self, x Int) {
+        self.xs.push(x)
+    }
+}
+
+pub record SpanView[T] {
+    ptr Ptr[T]
+    len Int
+    where len >= 0
+}
+
+impl[T] SpanView[T] {
+    @mem.no_cow
+    pub fn subspan(self, start Int, count Int) SpanView[T]
+        requires start >= 0 && count >= 0 && start + count <= self.len
+        ensures result.len == count
+    {
+        let p = unsafe { self.ptr.add(start) }
+        SpanView { ptr = p, len = count }
+    }
+
+    @mem.no_cow
+    pub unsafe fn get(self, i Int) T
+        requires 0 <= i && i < self.len
+    {
+        unsafe { self.ptr.add(i).read() }
+    }
+}
+
+pub record HybridBuf {
+    owner List[Int]
+    ptr Ptr[UInt8]
+    len Int
+    where len >= 0
+}
+
+impl HybridBuf {
+    @mem.no_cow
+    pub unsafe fn byte_at(self, i Int) UInt8
+        requires 0 <= i && i < self.len
+    {
+        unsafe { self.ptr.add(i).read() }
+    }
+}
+
+pub record ReadOnlyView {
+    xs List[Int]
+}
+
+impl ReadOnlyView {
+    pub fn add(self, x Int) Int {
+        len(self.xs) + x
+    }
+}
+
+@mem.no_cow
+pub fn use_readonly_add(v ReadOnlyView) Int {
+    v.add(1)
+}
+"#,
+        )
+        .unwrap();
+        let ok_rep = crate::checker::check_program_with_options(&ok_prog, true, true);
+        assert!(
+            ok_rep.ok,
+            "DEF-39: ReNfa.add(inout self) must NOT poison Ptr.add or read-only add in @mem.no_cow, got {:?}",
+            ok_rep.diagnostics
+        );
+        assert!(ok_rep.mir.no_cow_fns.contains("use_readonly_add"));
+
+        // Negative control: calling `ReNfa.add(inout self)` on a non-`inout` `ReNfa`
+        // inside `@mem.no_cow` MUST STILL fail with `E0704`!
+        let bad_prog = taut_syntax::parse(
+            r#"
+import std.mem
+
+pub record ReNfa {
+    xs List[Int]
+}
+
+impl ReNfa {
+    pub fn add(inout self, x Int) {
+        self.xs.push(x)
+    }
+}
+
+@mem.no_cow
+pub fn bad_cow(r ReNfa) {
+    r.add(1)
+}
+"#,
+        )
+        .unwrap();
+        let bad_rep = crate::checker::check_program_with_options(&bad_prog, true, true);
+        assert!(
+            bad_rep.diagnostics.iter().any(|d| d.code == "E0704"),
+            "expected E0704 when calling ReNfa.add(inout self) on borrowed ReNfa in @mem.no_cow, got {:?}",
+            bad_rep.diagnostics
+        );
+
+        // Negative control inside nested block (exercises NodeId-keyed `hir.method_calls`
+        // for block-scoped local not present in outer `var_types`)!
+        let bad_nested = taut_syntax::parse(
+            r#"
+import std.mem
+
+pub record ReNfa {
+    xs List[Int]
+}
+
+impl ReNfa {
+    pub fn add(inout self, x Int) {
+        self.xs.push(x)
+    }
+}
+
+@mem.no_cow
+pub fn bad_nested_cow(r ReNfa, flag Bool) {
+    if flag {
+        var copy = r
+        copy.add(1)
+    }
+}
+"#,
+        )
+        .unwrap();
+        let bad_nested_rep = crate::checker::check_program_with_options(&bad_nested, true, true);
+        assert!(
+            bad_nested_rep.diagnostics.iter().any(|d| d.code == "E0704"),
+            "expected E0704 for nested block copy.add(1) via hir.method_calls, got {:?}",
+            bad_nested_rep.diagnostics
+        );
+    }
+
+    #[test]
     fn wave6a_completeness_mir_lower_and_m5_targets_met() {
         let rep = crate::completeness_report::build_completeness_report();
         let mir_lower = &rep.layer_scores[crate::completeness::PipelineLayer::MirLower.label()];
