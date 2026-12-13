@@ -346,6 +346,7 @@ pub fn emit_kir_from_mir(
     let mut data_blobs: Vec<(String, Vec<u8>)> = Vec::new();
     let mut str_blob_cache: BTreeMap<String, String> = BTreeMap::new();
     let mut cstr_blob_cache: BTreeMap<Vec<u8>, String> = BTreeMap::new();
+    let mut rodata_arr_syms: BTreeMap<String, String> = BTreeMap::new();
     let mut enum_tag_blob_cache: BTreeMap<i64, String> = BTreeMap::new();
     let mut body_out = String::with_capacity(mir.functions.len().saturating_mul(2048));
     let mut emitted_fns = Vec::new();
@@ -2058,6 +2059,9 @@ pub fn emit_kir_from_mir(
                             fresh_temp_enums: &fresh_temp_enums,
                             push_loops: &push_loops,
                             stack_arrays: &stack_arrays,
+                            rodata_arrays: &mir.rodata_arrays,
+                            rodata_arr_syms: &mut rodata_arr_syms,
+                            data_blobs: &mut data_blobs,
                             promoted_push_cur: &mut promoted_push_cur,
                             inline_int_ord_cmp,
                             int_cmp_origins: &mut int_cmp_origins,

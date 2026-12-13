@@ -94,7 +94,7 @@ pub(super) fn expr_mentions_type_params(expr: &Expr, tps: &BTreeSet<String>) -> 
         ExprKind::Cast { expr: inner, ty } | ExprKind::TryCast { expr: inner, ty } => {
             expr_mentions_type_params(inner, tps) || type_mentions_type_params(ty, tps)
         }
-        ExprKind::Block(b) | ExprKind::Unsafe(b) | ExprKind::Comptime(b) => {
+        ExprKind::Block(b) | ExprKind::Unsafe(b) | ExprKind::Wrapping(b) | ExprKind::Comptime(b) => {
             block_mentions_type_params(b, tps)
         }
         ExprKind::If { cond, then_block, else_branch }
@@ -371,6 +371,7 @@ pub(super) fn hygienize_expr(
         }
         ExprKind::Block(b)
         | ExprKind::Unsafe(b)
+        | ExprKind::Wrapping(b)
         | ExprKind::Comptime(b)
         | ExprKind::QuoteExpr(b) => {
             hygienize_block(b, param_set, renames, hyg_id);
@@ -469,6 +470,7 @@ pub(super) fn subst_expr_params(expr: &mut Expr, subst: &BTreeMap<String, Expr>)
         }
         ExprKind::Block(b)
         | ExprKind::Unsafe(b)
+        | ExprKind::Wrapping(b)
         | ExprKind::Comptime(b)
         | ExprKind::QuoteExpr(b) => {
             subst_block_params(b, subst);
@@ -657,7 +659,7 @@ pub(super) fn subst_ctval_in_expr(expr: &mut Expr, binding: &str, val: &CtVal) {
                 subst_ctval_in_expr(eb, binding, val);
             }
         }
-        ExprKind::Block(b) | ExprKind::Unsafe(b) | ExprKind::Comptime(b) => {
+        ExprKind::Block(b) | ExprKind::Unsafe(b) | ExprKind::Wrapping(b) | ExprKind::Comptime(b) => {
             subst_ctval_in_block(b, binding, val)
         }
         ExprKind::Match { scrutinee, arms } => {
@@ -1056,7 +1058,7 @@ pub(super) fn collect_callees_expr(expr: &Expr, out: &mut Vec<String>, seen: &mu
                 collect_callees_expr(&arm.body, out, seen);
             }
         }
-        ExprKind::Block(blk) | ExprKind::Unsafe(blk) | ExprKind::Comptime(blk) => {
+        ExprKind::Block(blk) | ExprKind::Unsafe(blk) | ExprKind::Wrapping(blk) | ExprKind::Comptime(blk) => {
             collect_callees_block(blk, out, seen);
         }
         ExprKind::Lambda { body, .. } => collect_callees_expr(body, out, seen),

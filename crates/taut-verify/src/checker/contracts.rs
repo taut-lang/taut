@@ -356,6 +356,13 @@ impl CheckerCtx {
             }
         } else {
             q.declare_int(ret_sym.clone());
+            if f.ret_ty
+                .as_ref()
+                .and_then(|rt| self.scalar_kind_of_ty(rt))
+                == Some(ScalarKind::U64)
+            {
+                q.mark_uint64_var(ret_sym.clone());
+            }
         }
         let mut dropped_call_contract_premise = false;
         for (p, s) in smt_premises {

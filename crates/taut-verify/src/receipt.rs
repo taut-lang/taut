@@ -340,7 +340,7 @@ fn collect_expr_refs(expr: &Expr, out: &mut BTreeSet<String>) {
                 collect_expr_refs(&arm.body, out);
             }
         }
-        ExprKind::Block(b) | ExprKind::Unsafe(b) | ExprKind::Comptime(b) => {
+        ExprKind::Block(b) | ExprKind::Unsafe(b) | ExprKind::Wrapping(b) | ExprKind::Comptime(b) => {
             collect_block_refs(b, out);
         }
         ExprKind::Lambda {
@@ -516,7 +516,7 @@ fn expr_has_unsafe(expr: &Expr) -> bool {
                     .iter()
                     .any(|a| a.guard.as_ref().is_some_and(expr_has_unsafe) || expr_has_unsafe(&a.body))
         }
-        ExprKind::Block(b) | ExprKind::Comptime(b) => block_has_unsafe(b),
+        ExprKind::Block(b) | ExprKind::Wrapping(b) | ExprKind::Comptime(b) => block_has_unsafe(b),
         ExprKind::Lambda { body, .. } => expr_has_unsafe(body),
         _ => false,
     }

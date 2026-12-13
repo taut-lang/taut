@@ -423,7 +423,7 @@ fn scan_expr_ast(expr: &Expr, extern_names: &BTreeSet<String>, out: &mut FnAstSc
                 scan_expr_ast(eb, extern_names, out);
             }
         }
-        ExprKind::Block(b) => scan_block_ast(b, extern_names, out),
+        ExprKind::Block(b) | ExprKind::Wrapping(b) => scan_block_ast(b, extern_names, out),
         ExprKind::Call { callee, args } => {
             if let ExprKind::Ident(cname) = &callee.kind
                 && extern_names.contains(cname)

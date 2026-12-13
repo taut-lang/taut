@@ -25,6 +25,13 @@ impl<'a> LlvmFnGen<'a> {
                 if let Some((_, ty, _, _)) = self.static_globals.get(s) {
                     return ty.clone();
                 }
+                if let Some(spec) = self.rodata_arrays.get(s) {
+                    return TypeExpr::Array {
+                        elem: Box::new(named_ty(&spec.elem_ty_name)),
+                        len: spec.len,
+                        span: expr.span,
+                    };
+                }
                 if let Some(vl) = self.enum_variants.get(s) {
                     return named_ty(&vl.enum_name);
                 }

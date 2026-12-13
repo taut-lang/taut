@@ -58,7 +58,7 @@ fn expr_has_while(e: &Expr) -> bool {
         ExprKind::If { then_block, else_branch, .. } => {
             block_has_while(then_block) || else_branch.as_deref().is_some_and(expr_has_while)
         }
-        ExprKind::Block(b) | ExprKind::Unsafe(b) => block_has_while(b),
+        ExprKind::Block(b) | ExprKind::Unsafe(b) | ExprKind::Wrapping(b) => block_has_while(b),
         _ => false,
     }
 }
@@ -1265,7 +1265,7 @@ impl<'a> KernelCheckState<'a> {
                     },
                 )
             }
-            ExprKind::Block(b) | ExprKind::Unsafe(b) | ExprKind::Comptime(b) => {
+            ExprKind::Block(b) | ExprKind::Unsafe(b) | ExprKind::Wrapping(b) | ExprKind::Comptime(b) => {
                 self.check_block(b, in_divergent)
             }
             ExprKind::Binary { op, left, right } => {

@@ -988,6 +988,40 @@ impl<'a, 'b> FnLower<'a, 'b> {
         }
     }
 
+    pub(in crate::jit) fn try_lower_rodata_index(
+        &mut self,
+        target: &Expr,
+        index: &Expr,
+        temps_out: Option<&mut Vec<Value>>,
+    ) -> Result<Option<Value>, String> {
+        let Some(vname) = target.as_ident() else {
+            return Ok(None);
+        };
+        if self.vars.contains_key(vname) {
+            return Ok(None);
+        }
+        let Some((ptr, spec)) = self.rodata_array_ptrs.get(vname).cloned() else {
+            return Ok(None);
+        };
+        let mut itemps = Vec::new();
+        let i = self.lower_expr_borrowed(index, &mut itemps)?;
+        if self.terminated {
+            return Ok(Some(i));
+        }
+        let base = self.builder.ins().iconst(types::I64, ptr);
+        let sv = self.builder.ins().iconst(types::I64, spec.elem_bytes as i64);
+        let boff = self.builder.ins().imul(i, sv);
+        let eptr = self.builder.ins().iadd(base, boff);
+        let elem_ty = named_ty(&spec.elem_ty_name);
+        let res = self.emit_mem_load(eptr, 0, &elem_ty, false)?;
+        if let Some(t) = temps_out {
+            t.extend(itemps);
+        } else {
+            self.flush_temps(&itemps);
+        }
+        Ok(Some(res))
+    }
+
     pub(in crate::jit) fn infer_expr_type(&self, expr: &Expr) -> TypeExpr {
         self.infer_expr_type_with(expr, &BTreeMap::new())
     }
@@ -1013,6 +1047,13 @@ impl<'a, 'b> FnLower<'a, 'b> {
                     return match binding {
                         JitStaticBinding::Global { ty, .. }
                         | JitStaticBinding::ThreadLocal { ty, .. } => ty.clone(),
+                    };
+                }
+                if let Some((_, spec)) = self.rodata_array_ptrs.get(s) {
+                    return TypeExpr::Array {
+                        elem: Box::new(named_ty(&spec.elem_ty_name)),
+                        len: spec.len,
+                        span: expr.span,
                     };
                 }
                 if let Some(vl) = self.enum_variants.get(s) {

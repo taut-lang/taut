@@ -13,6 +13,9 @@ impl SmtQuery {
             adt_registry: Arc::new(SmtAdtRegistry::default()),
             adt_vars: BTreeMap::new(),
             vars: BTreeMap::new(),
+            uint64_vars: BTreeSet::new(),
+            const_ints: Arc::new(BTreeMap::new()),
+            bitfields: Arc::new(BTreeMap::new()),
             premises: Vec::new(),
             goal: "true".into(),
             raw_premises: Vec::new(),
@@ -62,6 +65,23 @@ impl SmtQuery {
     pub fn with_adt_registry(mut self, adt_registry: Arc<SmtAdtRegistry>) -> Self {
         self.adt_registry = adt_registry;
         self
+    }
+
+    pub fn with_const_ints(mut self, const_ints: impl Into<Arc<BTreeMap<String, i64>>>) -> Self {
+        self.const_ints = const_ints.into();
+        self
+    }
+
+    pub fn with_bitfields(
+        mut self,
+        bitfields: impl Into<Arc<BTreeMap<String, taut_syntax::layout::BitfieldLayout>>>,
+    ) -> Self {
+        self.bitfields = bitfields.into();
+        self
+    }
+
+    pub fn mark_uint64_var(&mut self, name: impl Into<String>) {
+        self.uint64_vars.insert(name.into());
     }
 
     pub fn declare_adt(&mut self, name: impl Into<String>, enum_name: impl Into<String>) {
@@ -506,7 +526,7 @@ impl SmtQuery {
                             .or_else(|| self.find_undefined_callee(&a.body))
                     })
                 }),
-            ExprKind::Block(b) => self.find_undefined_callee_block(b),
+            ExprKind::Block(b) | ExprKind::Wrapping(b) => self.find_undefined_callee_block(b),
             ExprKind::Quantifier { lo, hi, body, .. } => self
                 .find_undefined_callee(lo)
                 .or_else(|| self.find_undefined_callee(hi))
@@ -649,7 +669,7 @@ impl SmtQuery {
                         .as_deref()
                         .and_then(|e| self.guess_expr_smt_sort(e, subst, local_sorts))
                 }),
-            ExprKind::Block(b) => b
+            ExprKind::Block(b) | ExprKind::Wrapping(b) => b
                 .tail
                 .as_deref()
                 .and_then(|e| self.guess_expr_smt_sort(e, subst, local_sorts)),
@@ -815,6 +835,9 @@ impl SmtQuery {
             },
             ExprKind::Block(blk) => {
                 ExprKind::Block(self.canonicalize_block_calls_inner(blk, subst, local_sorts))
+            }
+            ExprKind::Wrapping(blk) => {
+                ExprKind::Wrapping(self.canonicalize_block_calls_inner(blk, subst, local_sorts))
             }
             ExprKind::Quantifier {
                 is_forall,
@@ -1604,7 +1627,7 @@ impl SmtQuery {
                 }
                 true
             }
-            ExprKind::Block(blk) => self.block_vars_declared(blk, subst, bound),
+            ExprKind::Block(blk) | ExprKind::Wrapping(blk) => self.block_vars_declared(blk, subst, bound),
             _ => false,
         }
     }
@@ -2014,10 +2037,12 @@ impl SmtQuery {
     /// caching (memory + `.taut-cache/vc_cache_v1.json`), and strict Fail-Closed semantics.
     pub fn solve(&self) -> SmtOutcome {
         // Exact Fixed-Width QF_BV Fast Path:
-        // When premises/goal already triggered mixed `Int`/`int2bv` encoding (e.g. `pack_bits`,
-        // bitfield masks/shifts/OR chains), solving directly in pure `QF_BV` avoids Z3's
-        // mixed-theory `unknown` AND yields exact runnable decimal counterexamples in ~1 ms.
-        if (self.goal.contains("int2bv") || self.premises.iter().any(|p| p.contains("int2bv")))
+        // When premises/goal or referenced pure helpers involve bitwise/bit-packing/bitfield
+        // operations, solving directly in pure `QF_BV` avoids Z3's mixed-theory `unknown`
+        // AND yields exact runnable counterexamples in ~1 ms.
+        if (self.goal.contains("int2bv")
+            || self.premises.iter().any(|p| p.contains("int2bv"))
+            || bv::query_prefers_qfbv(self))
             && let Some(bv_out) = bv::try_solve_exact_qfbv(self)
         {
             return bv_out;

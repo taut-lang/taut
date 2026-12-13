@@ -551,13 +551,13 @@ impl IncrementalDb {
 /// Cache format/semantics version for `.taut-cache/verify_<ver>/<hash>.json`.
 /// Bump whenever verifier semantics or proof attribution change so previously cached PASS
 /// reports from older verifier versions are explicitly invalidated and never reused.
-pub const VERIFY_CACHE_VERSION: &str = "v45";
+pub const VERIFY_CACHE_VERSION: &str = "v46";
 /// Cache format/semantics version for compact CLI summary sidecar `.taut-cache/verify_cli_summary_<ver>/<hash>.json`.
 pub const CLI_SUMMARY_CACHE_VERSION: &str = "v1";
 /// Cache format/semantics version for `.taut-cache/mc_<ver>/<hash>.json`.
 pub const MODELCHECK_CACHE_VERSION: &str = "v1";
 /// Cache format/semantics version for `.taut-cache/fn_<ver>/<hash>.json` (per-function transitive dep-graph early-cutoff cache).
-pub const FN_VERIFY_CACHE_VERSION: &str = "v34";
+pub const FN_VERIFY_CACHE_VERSION: &str = "v35";
 pub(crate) const MAX_SHARDED_CACHE_ENTRIES: usize = 512;
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) const MAX_FN_SHARDED_CACHE_ENTRIES: usize = 8192;
@@ -1122,7 +1122,7 @@ pub(crate) fn collect_refs_expr(expr: &Expr, out: &mut BTreeSet<String>) {
                 collect_refs_expr(&arm.body, out);
             }
         }
-        ExprKind::Block(b) | ExprKind::Unsafe(b) | ExprKind::Comptime(b) => {
+        ExprKind::Block(b) | ExprKind::Unsafe(b) | ExprKind::Wrapping(b) | ExprKind::Comptime(b) => {
             collect_refs_block(b, out);
         }
         ExprKind::Lambda { params, ret_ty, body } => {

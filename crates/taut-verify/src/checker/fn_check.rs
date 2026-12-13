@@ -23,10 +23,12 @@ impl CheckerCtx {
         let prev_bounds = self.cur_type_param_bounds.clone();
         let prev_unsafe = self.in_unsafe;
         let prev_ghost = self.in_ghost;
+        let prev_wrapping = self.in_wrapping;
         let prev_revealed = std::mem::take(&mut self.cur_revealed_fns);
         let prev_gv_sorts = std::mem::take(&mut self.cur_ghost_view_sorts);
         let prev_floats = std::mem::take(&mut self.cur_float_sorts);
         let prev_bools = std::mem::take(&mut self.cur_bool_vars);
+        let prev_uint64s = std::mem::take(&mut self.cur_uint64_vars);
         let prev_shadowed_consts = std::mem::take(&mut self.cur_shadowed_consts);
         let prev_used_idents = std::mem::take(&mut self.cur_used_idents);
         let prev_call_ret_syms = std::mem::take(&mut self.cur_call_ret_syms);
@@ -43,6 +45,7 @@ impl CheckerCtx {
         self.ssa_counter = 0;
         self.in_unsafe = f.is_unsafe;
         self.in_ghost = f.is_ghost;
+        self.in_wrapping = false;
         if f.span.file_id != 0 {
             self.cur_file_id = f.span.file_id;
         }
@@ -57,6 +60,19 @@ impl CheckerCtx {
         }
         if let Some(rt) = &f.ret_ty {
             self.check_type_bounds(rt, f.span);
+        }
+        for pin_attr in f.attrs.iter().filter(|a| a.name == "verify.pin") {
+            if let Err(msg) = crate::pins::parse_verify_pin_attr(pin_attr) {
+                self.diagnostics.push(Diagnostic {
+                    code: "E0806".into(),
+                    message: msg,
+                    span: pin_attr.span,
+                    notes: vec![
+                        "example: `@verify.pin(\"proofs/lean4/Foo.lean#theorem_name\")`".into(),
+                    ],
+                    counterexample: BTreeMap::new(),
+                });
+            }
         }
         if let Some(mt_attr) = f
             .attrs
@@ -78,7 +94,7 @@ impl CheckerCtx {
             }
             fn expr_contains_defer(e: &Expr) -> bool {
                 match &e.kind {
-                    ExprKind::Block(b) | ExprKind::Unsafe(b) => block_contains_defer(b),
+                    ExprKind::Block(b) | ExprKind::Unsafe(b) | ExprKind::Wrapping(b) => block_contains_defer(b),
                     ExprKind::If { then_block, else_branch, .. } => {
                         block_contains_defer(then_block)
                             || else_branch.as_deref().is_some_and(expr_contains_defer)
@@ -265,6 +281,16 @@ impl CheckerCtx {
                         ));
                     }
                 }
+            }
+            if matches!(self.resolve_base_type(&cdecl.ty), TypeExpr::Array { .. }) {
+                let arr_ty = self.resolve_base_type(&cdecl.ty);
+                self.assume_type_facts(
+                    &eff_cname,
+                    &arr_ty,
+                    &mut env,
+                    &mut smt_int_vars,
+                    &mut smt_premises,
+                );
             }
         }
 
@@ -1348,10 +1374,12 @@ impl CheckerCtx {
         self.cur_type_param_bounds = prev_bounds;
         self.in_unsafe = prev_unsafe;
         self.in_ghost = prev_ghost;
+        self.in_wrapping = prev_wrapping;
         self.cur_revealed_fns = prev_revealed;
         self.cur_ghost_view_sorts = prev_gv_sorts;
         self.cur_float_sorts = prev_floats;
         self.cur_bool_vars = prev_bools;
+        self.cur_uint64_vars = prev_uint64s;
         self.cur_shadowed_consts = prev_shadowed_consts;
         self.cur_used_idents = prev_used_idents;
         self.cur_call_ret_syms = prev_call_ret_syms;

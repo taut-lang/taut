@@ -948,6 +948,27 @@ impl JitProgram {
 
         let mut static_global_cells: Vec<Box<i64>> = Vec::new();
         let mut static_bindings: BTreeMap<String, JitStaticBinding> = BTreeMap::new();
+        let mut rodata_array_ptrs: BTreeMap<String, (i64, taut_syntax::ast_helpers::RodataArraySpec)> =
+            BTreeMap::new();
+        for item in &program.items {
+            if let Item::Const(c) = item
+                && let Some(spec) = taut_syntax::ast_helpers::extract_rodata_array_spec(c)
+            {
+                let words = spec.raw_bytes.len().div_ceil(8).max(1);
+                let mut buf = vec![0u64; words];
+                unsafe {
+                    std::ptr::copy_nonoverlapping(
+                        spec.raw_bytes.as_ptr(),
+                        buf.as_mut_ptr() as *mut u8,
+                        spec.raw_bytes.len(),
+                    );
+                }
+                let boxed: Box<[u64]> = buf.into_boxed_slice();
+                let ptr = boxed.as_ptr() as usize as i64;
+                overflow_rc_masks.push(boxed);
+                rodata_array_ptrs.insert(c.name.clone(), (ptr, spec));
+            }
+        }
         {
             static JIT_TLS_GEN: std::sync::atomic::AtomicI64 = std::sync::atomic::AtomicI64::new(1);
             let tls_gen = JIT_TLS_GEN.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -1041,6 +1062,7 @@ impl JitProgram {
                     &enum_tags,
                     &extern_fns,
                     &drop_types,
+                    &rodata_array_ptrs,
                     &mut interned_strings,
                     &mut overflow_rc_masks,
                     &program.source_files,
@@ -1104,6 +1126,7 @@ impl JitProgram {
                     extern_func_ids: &extern_func_ids,
                     c_callback_ids: &c_callback_ids,
                     static_bindings: &static_bindings,
+                    rodata_array_ptrs: &rodata_array_ptrs,
                     interned_strings: &mut interned_strings,
                     overflow_rc_masks: &mut overflow_rc_masks,
                     source_files: &program.source_files,
@@ -1222,6 +1245,7 @@ impl JitProgram {
                     extern_func_ids: &extern_func_ids,
                     c_callback_ids: &c_callback_ids,
                     static_bindings: &static_bindings,
+                    rodata_array_ptrs: &rodata_array_ptrs,
                     interned_strings: &mut interned_strings,
                     overflow_rc_masks: &mut overflow_rc_masks,
                     source_files: &program.source_files,
@@ -1447,6 +1471,7 @@ impl JitProgram {
                     extern_func_ids: &extern_func_ids,
                     c_callback_ids: &c_callback_ids,
                     static_bindings: &static_bindings,
+                    rodata_array_ptrs: &rodata_array_ptrs,
                     interned_strings: &mut interned_strings,
                     overflow_rc_masks: &mut overflow_rc_masks,
                     source_files: &program.source_files,

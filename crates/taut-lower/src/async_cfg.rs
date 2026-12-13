@@ -120,7 +120,7 @@ pub fn expr_contains_await(expr: &Expr) -> bool {
                         || expr_contains_await(&a.body)
                 })
         }
-        ExprKind::Block(b) | ExprKind::Unsafe(b) | ExprKind::Comptime(b) => {
+        ExprKind::Block(b) | ExprKind::Unsafe(b) | ExprKind::Wrapping(b) | ExprKind::Comptime(b) => {
             block_contains_await(b)
         }
         ExprKind::Lambda { .. }
@@ -284,7 +284,7 @@ impl<'a> AsyncCfgBuilder<'a> {
                 .first()
                 .map(|a| self.infer_ty(&a.body))
                 .unwrap_or_else(|| named_ty("Any")),
-            ExprKind::Block(b) | ExprKind::Unsafe(b) => b
+            ExprKind::Block(b) | ExprKind::Unsafe(b) | ExprKind::Wrapping(b) => b
                 .tail
                 .as_deref()
                 .map(|t| self.infer_ty(t))
@@ -547,7 +547,7 @@ impl<'a> AsyncCfgBuilder<'a> {
                     span: sp,
                  id: Default::default() }
             }
-            ExprKind::Block(b) | ExprKind::Unsafe(b) => {
+            ExprKind::Block(b) | ExprKind::Unsafe(b) | ExprKind::Wrapping(b) => {
                 match self.lower_block(b, rename) {
                     Some(t) => t,
                     None => Expr {
@@ -1139,7 +1139,7 @@ fn expr_contains_return(expr: &Expr) -> bool {
             expr_contains_return(scrutinee)
                 || arms.iter().any(|a| expr_contains_return(&a.body))
         }
-        ExprKind::Block(b) | ExprKind::Unsafe(b) => block_contains_return(b),
+        ExprKind::Block(b) | ExprKind::Unsafe(b) | ExprKind::Wrapping(b) => block_contains_return(b),
         _ => false,
     }
 }
@@ -1187,7 +1187,7 @@ fn expr_contains_loop_exit(expr: &Expr) -> bool {
             expr_contains_loop_exit(scrutinee)
                 || arms.iter().any(|a| expr_contains_loop_exit(&a.body))
         }
-        ExprKind::Block(b) | ExprKind::Unsafe(b) => block_contains_loop_exit(b),
+        ExprKind::Block(b) | ExprKind::Unsafe(b) | ExprKind::Wrapping(b) => block_contains_loop_exit(b),
         _ => false,
     }
 }
@@ -1454,6 +1454,7 @@ fn rename_expr(expr: &Expr, rename: &BTreeMap<String, String>) -> Expr {
         },
         ExprKind::Block(b) => ExprKind::Block(rename_block(b, rename)),
         ExprKind::Unsafe(b) => ExprKind::Unsafe(rename_block(b, rename)),
+        ExprKind::Wrapping(b) => ExprKind::Wrapping(rename_block(b, rename)),
         ExprKind::Lambda {
             params,
             ret_ty,

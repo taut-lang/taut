@@ -47,6 +47,19 @@ impl<'a> FnLowerer<'a> {
         }
         // 1. Direct payload enum constructor (`Ok(x)`, `Err(e)`, `Some(x)`, `Takeover(w)`)
         if let ExprKind::Ident(s) = &callee.kind {
+            if s == "len"
+                && args.len() == 1
+                && let ExprKind::Ident(cname) = &args[0].value.kind
+                && !self.var_map.contains_key(cname)
+                && let Some(spec) = self.rodata_arrays.get(cname)
+            {
+                let d = self.fresh_val(MirType::Int);
+                self.emit(MirInst::ConstInt {
+                    dst: d,
+                    val: spec.len as i64,
+                });
+                return Some(d);
+            }
             if !self.var_map.contains_key(s) && !self.fn_ret_types.contains_key(s) {
                 if let Some((enum_name, arity)) = self.enum_variants.get(s) {
                     if *arity == args.len() {
@@ -122,6 +135,37 @@ impl<'a> FnLowerer<'a> {
                 _ => None,
             };
             if let Some(tn) = static_ty_name {
+                if field == "from_raw" && args.len() == 1 {
+                    if let Some(bfl) = self.bitfields.get(&tn).cloned() {
+                        let raw_v = self.lower_expr(&args[0].value, None)?;
+                        let back_ty = Self::bitfield_backing_mir_ty(bfl.backing);
+                        let d = if let Some(spec) = back_ty.int_spec()
+                            && spec.0 < 64
+                        {
+                            self.maybe_normalize_int(raw_v, spec)
+                        } else {
+                            let c = self.fresh_val(back_ty);
+                            self.emit(MirInst::UnaryOp {
+                                dst: c,
+                                op: "Copy".into(),
+                                operand: raw_v,
+                                ty: back_ty,
+                            });
+                            c
+                        };
+                        self.val_types.insert(d, back_ty);
+                        self.val_ast_types.insert(
+                            d,
+                            TypeExpr::Named {
+                                name: tn.clone(),
+                                version: None,
+                                args: Vec::new(),
+                                span: expr.span,
+                            },
+                        );
+                        return Some(d);
+                    }
+                }
                 let qkey = format!("{}.{}", tn, field);
                 if let Some((enum_name, arity)) = self.enum_variants.get(&qkey) {
                     if *arity == args.len() {
@@ -260,6 +304,54 @@ impl<'a> FnLowerer<'a> {
                             return Some(d);
                         }
                     }
+                }
+            }
+            if let ExprKind::Ident(cname) = &target.kind
+                && !self.var_map.contains_key(cname)
+                && args.is_empty()
+                && matches!(field.as_str(), "len" | "is_empty")
+                && let Some(spec) = self.rodata_arrays.get(cname)
+            {
+                if field == "len" {
+                    let d = self.fresh_val(MirType::Int);
+                    self.emit(MirInst::ConstInt {
+                        dst: d,
+                        val: spec.len as i64,
+                    });
+                    return Some(d);
+                } else {
+                    let d = self.fresh_val(MirType::Bool);
+                    self.emit(MirInst::ConstBool {
+                        dst: d,
+                        val: spec.len == 0,
+                    });
+                    return Some(d);
+                }
+            }
+            if field == "raw" && args.is_empty() {
+                if let Some(t) = self.peek_expr_ast_type(target)
+                    && let TypeExpr::Named { ref name, .. } = t
+                    && let Some(bfl) = self.bitfields.get(name).cloned()
+                {
+                    let recv = self.lower_expr(target, None)?;
+                    let back_ty = Self::bitfield_backing_mir_ty(bfl.backing);
+                    let d = self.fresh_val(back_ty);
+                    self.val_ast_types.insert(
+                        d,
+                        TypeExpr::Named {
+                            name: bfl.backing.canonical_name().to_string(),
+                            version: None,
+                            args: Vec::new(),
+                            span: expr.span,
+                        },
+                    );
+                    self.emit(MirInst::UnaryOp {
+                        dst: d,
+                        op: "Copy".into(),
+                        operand: recv,
+                        ty: back_ty,
+                    });
+                    return Some(d);
                 }
             }
             let is_inout = self.inout_self_methods.contains(field);
@@ -494,6 +586,28 @@ impl<'a> FnLowerer<'a> {
             };
             let mut inout_slot = None;
             let mut inout_field = None;
+            if field == "raw" && args.is_empty() && !is_inout
+                && let Some(bfl) = self.resolve_val_bitfield(recv).cloned()
+            {
+                let back_ty = Self::bitfield_backing_mir_ty(bfl.backing);
+                let d = self.fresh_val(back_ty);
+                self.val_ast_types.insert(
+                    d,
+                    TypeExpr::Named {
+                        name: bfl.backing.canonical_name().to_string(),
+                        version: None,
+                        args: Vec::new(),
+                        span: expr.span,
+                    },
+                );
+                self.emit(MirInst::UnaryOp {
+                    dst: d,
+                    op: "Copy".into(),
+                    operand: recv,
+                    ty: back_ty,
+                });
+                return Some(d);
+            }
             if is_inout {
                 self.has_try_or_closure_or_loop_break = true;
                 match &target.kind {
@@ -783,7 +897,13 @@ impl<'a> FnLowerer<'a> {
             if let Some(rn) = self.fn_ret_records.get(&cname).cloned() {
                 self.val_records.insert(d, rn);
             }
-            if let Some(at) = self.fn_ret_ast.get(&cname).cloned() {
+            if is_poly_int_bi {
+                if let Some(&a0) = avs.first()
+                    && let Some(at) = self.val_ast_types.get(&a0).cloned()
+                {
+                    self.record_val_ast_type(d, at);
+                }
+            } else if let Some(at) = self.fn_ret_ast.get(&cname).cloned() {
                 self.record_val_ast_type(d, at);
             } else {
                 self.record_builtin_call_meta(d, &cname, expr.span);

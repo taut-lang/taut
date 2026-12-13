@@ -294,6 +294,27 @@ Building large pure-Taut compilers and runtimes (`kova`, `anvil`, `plumb`, `spin
 3. **`D-56` (`comptime size_of[T]()` / `offset_of[T, field]()` / `align_of[T]()`)**:
    - Extending `parse_primary_comptime` to accept `comptime <postfix_expr>` and supporting two-type-arg `offset_of[T, field]()` alongside `offset_of[T]("field")` matches ergonomic inline `pub const` usage without adding new lexer keywords (`D-01`), while `LayoutEngine::from_program_for_target` ensures LP64 (`CLong = 8`), Win64 LLP64 (`CLong = 4`), and 32-bit pointer-width accuracy across verifier, comptime, backends, and `--export-lean4`.
 
+---
+
+## 2026-12-13 · Language & Formal Verification Wave 2 (`D-57`–`D-60`, PR #247)
+
+### Problem Statement & Empirical Drivers
+1. **Bitvector SMT `Unknown` gap**: Bit-packing contracts in Kova ISA encoders and Spindle `ObMeta` 64-bit object headers fell back to mixed `Int`/`int2bv` LIA queries, producing `Unknown` where pure `QF_BV` decides in ~1 ms with exact counterexamples.
+2. **Duplicated ecosystem proof-pin scripts**: Five repositories (`kova`, `anvil`, `plumb`, `spindle`, `taut-kit`) maintained separate `tools/check_pins` and `tools/verify_lean4` scripts with subtle drift in hashing and axiom auditing.
+3. **Systems hot-loop & hash-mixer boilerplate**: Counted loops mutating elements (`xs[i] = ...`) required manual `invariant` clauses for `@verify.checkfree`, hash mixers required `.wrapping_add`/`.wrapping_mul` noise at every operator under `--strict-overflow`, 2,085 bare `pub const OP_*` constants lacked type safety/exhaustive `switch` lowering, and constant lookup tables risked heap/stack construction overhead.
+
+### Design Trade-Offs & Key Fixes Caught During Verification
+1. **`D-57` (`QF_BV` Bitvector Dispatch) & `D-59` (`wrapping { ... }` Soundness)**:
+   - *Soundness invariant*: L0 abstract interpretation and unbounded LIA MUST NOT evaluate `wrapping { ... }` as unbounded integers (which would unsoundly prove `wrapping { i64::MAX + 1 } > 0`). Wrapping arithmetic is widened in L0/LIA, solved bit-exactly in `QF_BV` and M5 MIR verifier (`mod 2^bits`), and lowered to `tautWrapAdd`/`tautWrapSub`/`tautWrapMul` in Lean 4.
+   - *Debug stack safety*: Extracting `#[inline(never)] lower_for_stmt`, `lower_wrapping_block`, `try_lower_wrapping_binop`, and `try_lower_wrapping_assign` cut `LowerCtx::lower_block` from `98 KiB` down to `~12 KiB`, keeping deep AST workloads (`examples/web_app`, `@derive(Json)` Wasm32) comfortably inside Rust's default 2 MiB test thread stack.
+2. **`D-58` (`@verify.pin` & `taut verify-proofs --pins`)**:
+   - Standardizing canonical lexer-token SHA-256 pinning, relative Lean proof path resolution (`root_dir`, source dir, `--scan` paths), `#print axioms` allowlist auditing, and `D-53` non-conflating `--report-json` inside the compiler eliminates duplicated ad-hoc scripts across downstream repos.
+3. **`D-60` (`@ffi.repr` Unit Enums, `.rodata` Lookup Tables & Bitfield Parity)**:
+   - Forwarding `cur_call_ret_syms` across lossless widening integer casts (`op.tag() as Int`) lets `OP_COSTS[op.tag() as Int]` elide bounds checks in `@verify.checkfree` automatically (and increased Formal Eval `systems` L0Fast offload `81.8% -> 82.8%`, `253/253 100.0%`, `2,507` dual-kernel certs).
+   - Preserving `.rodata` `Item::Const` tables through `taut-lower` Pass 3 ensures Kova KIR (`data @__kova_rodata_arr_*`), LLVM IR (`private unnamed_addr constant`), Cranelift JIT, and MIR all share zero-heap static lookup tables.
+   - Moving Lean 4 definitional-equality `rfl` synthesis behind `omega` (Pattern 3d) preserved existing multi-file `omega` proofs while auto-proving `wrapping` and bitfield specifications with `0 sorry`.
+
+
 
 
 

@@ -205,6 +205,11 @@ impl CheckerCtx {
                                         let lhs_ty = var_types.get(vname);
                                         let lhs_is_float = lhs_ty.is_some_and(|t| self.is_float_ty(t));
                                         if !lhs_is_float {
+                                            if self.in_wrapping {
+                                                if stmt_id.is_valid() {
+                                                    self.hir.wrapping_arith_nodes.insert(*stmt_id);
+                                                }
+                                            } else {
                                             let lhs_ty = var_types.get(vname);
                                             let target_sk = lhs_ty.and_then(|t| self.scalar_kind_of_ty(t));
                                             let ty_dep = lhs_ty
@@ -237,6 +242,7 @@ impl CheckerCtx {
                                                     smt_premises,
                                                     *span,
                                                 );
+                                            }
                                             }
                                         }
                                     }
@@ -281,7 +287,11 @@ impl CheckerCtx {
                             let v_fsk = expected_ty_opt
                                 .as_ref()
                                 .and_then(|t| self.float_scalar_of_ty(t));
-                            let new_abs = env.eval_abs_int(&new_expr, None);
+                            let new_abs = if self.in_wrapping {
+                                AbsInt::top()
+                            } else {
+                                env.eval_abs_int(&new_expr, None)
+                            };
                             let new_float_iv = env.eval_abs_float_with_prec(&new_expr, None, v_fsk);
                             let new_is_finite = env.eval_is_finite_with_prec(&new_expr, None, v_fsk);
                             let old_list_len = env.get_int(&format!("__len__{}", vname));
@@ -519,8 +529,9 @@ impl CheckerCtx {
                                 let mut rhs_renamed = new_expr.clone();
                                 rename_ident_in_expr(&mut rhs_renamed, vname, &prev_name);
                                 rename_ident_in_premises(smt_premises, vname, &prev_name);
+                                let rhs_smt = self.wrap_smt_rhs(&rhs_renamed, *span);
                                 smt_premises.push((
-                                    Self::make_bind_eq(vname.clone(), rhs_renamed.clone(), *span),
+                                    Self::make_bind_eq(vname.clone(), rhs_smt, *span),
                                     BTreeMap::new(),
                                 ));
                                 self.record_bitand_mask_bounds(
@@ -804,7 +815,11 @@ impl CheckerCtx {
                                                 let target_sk = self.scalar_kind_of_ty(&eff_fty);
                                                 let ty_dep = self.type_depends_on_active_tparam(&eff_fty);
                                                 if matches!(bop, BinOp::Add | BinOp::Sub | BinOp::Mul) {
-                                                    if crate::mir::prove_binop_no_overflow(bop, target, value, target_sk, env) {
+                                                    if self.in_wrapping {
+                                                        if stmt_id.is_valid() {
+                                                            self.hir.wrapping_arith_nodes.insert(*stmt_id);
+                                                        }
+                                                    } else if crate::mir::prove_binop_no_overflow(bop, target, value, target_sk, env) {
                                                         self.record_proved_no_overflow(*stmt_id, ty_dep);
                                                         if let Some(rule) = self.try_audit_overflow_farkas(
                                                             bop,

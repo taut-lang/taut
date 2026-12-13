@@ -189,7 +189,7 @@ impl LowerCtx {
                         .iter()
                         .any(|a| self.expr_uses_ghost_data(&a.body, var_types))
             }
-            ExprKind::Block(b) | ExprKind::Unsafe(b) | ExprKind::Comptime(b) => b
+            ExprKind::Block(b) | ExprKind::Unsafe(b) | ExprKind::Wrapping(b) | ExprKind::Comptime(b) => b
                 .tail
                 .as_ref()
                 .is_some_and(|t| self.expr_uses_ghost_data(t, var_types)),
@@ -510,6 +510,9 @@ impl LowerCtx {
                 if let Some(t) = var_types.get(s) {
                     return t.clone();
                 }
+                if let Some((cty, _)) = self.consts.get(s) {
+                    return cty.clone();
+                }
                 if let Some((ename, _)) = self.enum_variants.get(s) {
                     if let Some(ge) = self.generic_enums.get(ename) {
                         return generic_ty(ename, vec![named_ty("Any"); ge.type_params.len()]);
@@ -671,7 +674,7 @@ impl LowerCtx {
             ExprKind::TryCast { ty, .. } => {
                 generic_ty("Result", vec![ty.clone(), named_ty("Text")])
             }
-            ExprKind::Unsafe(b) => {
+            ExprKind::Unsafe(b) | ExprKind::Wrapping(b) => {
                 let mut local = var_types.clone();
                 self.infer_block_ty(b, &mut local)
             }
@@ -1315,6 +1318,17 @@ impl LowerCtx {
                             }
                         }
                         return generic_ty("Option", vec![named_ty("Any")]);
+                    }
+                    if matches!(
+                        fname.as_str(),
+                        "wrapping_add" | "wrapping_sub" | "wrapping_mul" | "saturating_add" | "saturating_sub"
+                    ) && args.len() == 2
+                    {
+                        let a0_ty = self.infer_expr_ty(&args[0].value, var_types);
+                        if a0_ty.display_name() != "Any" {
+                            return a0_ty;
+                        }
+                        return named_ty("Int");
                     }
                     if let Some(spec) = crate::common::lookup_core_syscall(fname) {
                         return if spec.ret_ty == "CStr" {

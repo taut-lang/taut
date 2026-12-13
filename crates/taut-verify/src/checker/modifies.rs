@@ -203,7 +203,7 @@ pub(crate) fn compute_program_fn_modifies(
                     collect_calls_in_expr_mod(&arm.body, inout_params, direct, inout_calls);
                 }
             }
-            ExprKind::Block(b) | ExprKind::Unsafe(b) => {
+            ExprKind::Block(b) | ExprKind::Unsafe(b) | ExprKind::Wrapping(b) => {
                 collect_direct_and_calls_in_block(b, inout_params, direct, inout_calls);
             }
             _ => {}

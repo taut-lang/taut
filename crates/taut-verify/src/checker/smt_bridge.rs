@@ -233,6 +233,9 @@ impl CheckerCtx {
                 continue;
             }
             q.declare_int(v.clone());
+            if self.cur_uint64_vars.contains(v) {
+                q.mark_uint64_var(v.clone());
+            }
         }
         for (fv, &sort) in &self.cur_float_sorts {
             if fv == "_" {
@@ -288,6 +291,69 @@ impl CheckerCtx {
             };
         }
         None
+    }
+
+    #[inline(never)]
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn check_wrapping_block(
+        &mut self,
+        blk: &Block,
+        cur_fn: &FnDecl,
+        env: &mut L0Env,
+        smt_int_vars: &mut BTreeSet<String>,
+        smt_premises: &mut Vec<(Expr, BTreeMap<String, String>)>,
+        var_types: &BTreeMap<String, TypeExpr>,
+        mutable_vars: &BTreeSet<String>,
+        active_mutate: &Option<String>,
+        saw_return: &mut bool,
+    ) {
+        let prev = self.in_wrapping;
+        self.in_wrapping = true;
+        let mut w_vars = var_types.clone();
+        let mut w_mut = mutable_vars.clone();
+        let mut m = active_mutate.clone();
+        let _ = self.check_block(
+            blk,
+            cur_fn,
+            env,
+            smt_int_vars,
+            smt_premises,
+            &mut w_vars,
+            &mut w_mut,
+            &mut m,
+            saw_return,
+        );
+        self.in_wrapping = prev;
+    }
+
+    #[inline(never)]
+    pub(super) fn wrap_smt_rhs(&self, rhs: &Expr, span: Span) -> Expr {
+        if self.in_wrapping {
+            Expr {
+                kind: ExprKind::Wrapping(Block {
+                    stmts: Vec::new(),
+                    tail: Some(Box::new(rhs.clone())),
+                    span,
+                }),
+                span,
+                id: Default::default(),
+            }
+        } else {
+            rhs.clone()
+        }
+    }
+
+    #[inline(never)]
+    pub(super) fn check_bitfield_raw_arity(&mut self, args: &[CallArg], span: Span) {
+        if !args.is_empty() {
+            self.diagnostics.push(Diagnostic {
+                code: "E0202".into(),
+                message: "bitfield `.raw()` expects 0 arguments".into(),
+                span,
+                notes: vec![],
+                counterexample: BTreeMap::new(),
+            });
+        }
     }
 
     pub(super) fn make_bind_eq(lhs: String, rhs: Expr, span: Span) -> Expr {
@@ -378,7 +444,7 @@ impl CheckerCtx {
                     && self.expr_smt_encodable(left)
                     && self.expr_smt_encodable(right)
             }
-            ExprKind::Block(b) => {
+            ExprKind::Block(b) | ExprKind::Wrapping(b) => {
                 b.stmts.is_empty() && b.tail.as_deref().is_some_and(|t| self.expr_smt_encodable(t))
             }
             ExprKind::If {
@@ -946,7 +1012,7 @@ fn collect_direct_callees_expr(expr: &Expr, out: &mut BTreeSet<String>) {
                 collect_direct_callees_expr(&a.body, out);
             }
         }
-        ExprKind::Block(body) | ExprKind::Unsafe(body) => {
+        ExprKind::Block(body) | ExprKind::Unsafe(body) | ExprKind::Wrapping(body) => {
             collect_direct_callees_block(body, out);
         }
         ExprKind::List(es) | ExprKind::Tuple(es) => {

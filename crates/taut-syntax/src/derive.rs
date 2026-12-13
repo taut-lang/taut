@@ -252,44 +252,393 @@ pub fn expand_derives(program: &mut Program) {
                     !existing_impls.contains(&(name.clone(), d.clone()))
                 }
                 "FromRepr" => !existing_inherent_methods.contains(&(name.clone(), "from_int".into())),
-                "Name" => !existing_inherent_methods.contains(&(name.clone(), "name".into())),
+                "Name" | "EnumName" => !existing_inherent_methods.contains(&(name.clone(), "name".into())),
                 _ => false,
             };
             if needs {
-                needed_traits.insert(d);
+                needed_traits.insert(if d == "EnumName" { "Name".into() } else { d });
             }
         }
     }
 
-    if needed_traits.is_empty() {
-        return;
-    }
+    if !needed_traits.is_empty() {
+        let mut iface_stubs = String::new();
+        if needed_traits.contains("Eq") && !existing_ifaces.contains("Eq") {
+            iface_stubs.push_str("pub interface Eq { pure fn eq(self, other Self) Bool }\n");
+        }
+        if needed_traits.contains("Hash") && !existing_ifaces.contains("Hash") {
+            iface_stubs.push_str("pub interface Hash { pure fn hash(self) Int }\n");
+        }
+        if needed_traits.contains("Default") && !existing_ifaces.contains("Default") {
+            iface_stubs.push_str("pub interface Default { pure fn default() Self }\n");
+        }
+        if needed_traits.contains("Display") && !existing_ifaces.contains("Display") {
+            iface_stubs.push_str("pub interface Display { pure fn display(self) Text }\n");
+        }
+        if !iface_stubs.is_empty() {
+            if let Ok(stub_prog) = crate::parser::parse_with_file_id(&iface_stubs, 0) {
+                program.items.extend(stub_prog.items);
+            }
+        }
 
-    let mut iface_stubs = String::new();
-    if needed_traits.contains("Eq") && !existing_ifaces.contains("Eq") {
-        iface_stubs.push_str("pub interface Eq { pure fn eq(self, other Self) Bool }\n");
-    }
-    if needed_traits.contains("Hash") && !existing_ifaces.contains("Hash") {
-        iface_stubs.push_str("pub interface Hash { pure fn hash(self) Int }\n");
-    }
-    if needed_traits.contains("Default") && !existing_ifaces.contains("Default") {
-        iface_stubs.push_str("pub interface Default { pure fn default() Self }\n");
-    }
-    if needed_traits.contains("Display") && !existing_ifaces.contains("Display") {
-        iface_stubs.push_str("pub interface Display { pure fn display(self) Text }\n");
-    }
-    if !iface_stubs.is_empty() {
-        if let Ok(stub_prog) = crate::parser::parse_with_file_id(&iface_stubs, 0) {
-            program.items.extend(stub_prog.items);
+        if let Ok(fallback) = crate::parser::parse_with_file_id(CORE_EQ_HASH_FALLBACK_TN, 0) {
+            let orig_comptime_len = program.comptime_items.len();
+            program.items.extend(fallback.items);
+            let _ = crate::comptime::expand_comptime_and_macros(program);
+            // Strip internal fallback helpers from comptime_items so LSP symbol lists stay clean.
+            program.comptime_items.truncate(orig_comptime_len);
         }
     }
 
-    if let Ok(fallback) = crate::parser::parse_with_file_id(CORE_EQ_HASH_FALLBACK_TN, 0) {
-        let orig_comptime_len = program.comptime_items.len();
-        program.items.extend(fallback.items);
-        let _ = crate::comptime::expand_comptime_and_macros(program);
-        // Strip internal fallback helpers from comptime_items so LSP symbol lists stay clean.
-        program.comptime_items.truncate(orig_comptime_len);
+    expand_repr_int_enum_methods(program);
+}
+
+/// Auto-synthesizes zero-cost ergonomic inherent methods on every valid non-generic
+/// `@ffi.repr(<IntTy>)` unit enum (respecting any user-defined overrides):
+/// - `.tag(self) <ReprIntTy> ensures result >= min && result <= max` (with L0 range fact)
+/// - `Enum.from_tag(v <ReprIntTy>) Option[Enum]` (lowers directly to Kova `OP_SWITCH` / LLVM `switch`)
+/// - `.name(self) Text` (static `.rodata` string table, zero heap allocation)
+fn expand_repr_int_enum_methods(program: &mut Program) {
+    let mut existing_inherent_methods: BTreeSet<(String, String)> = BTreeSet::new();
+    for item in &program.items {
+        if let Item::Impl(imp) = item
+            && imp.interface.is_none()
+        {
+            for m in &imp.methods {
+                existing_inherent_methods.insert((imp.target_ty.display_name(), m.name.clone()));
+                if let TypeExpr::Named { name, .. } = &imp.target_ty {
+                    existing_inherent_methods.insert((name.clone(), m.name.clone()));
+                }
+            }
+        }
+    }
+
+    let mut generated_items: Vec<Item> = Vec::new();
+    for item in &program.items {
+        let Item::Enum(e) = item else { continue };
+        if !e.type_params.is_empty() || e.variants.is_empty() {
+            continue;
+        }
+        let Some(sk) = crate::layout::enum_repr_int_scalar(e) else {
+            continue;
+        };
+        let Ok(discs) = crate::layout::enum_variant_discriminants(e) else {
+            continue;
+        };
+        let repr_name = sk.canonical_name();
+        let need_tag = !existing_inherent_methods.contains(&(e.name.clone(), "tag".into()));
+        let need_from_tag = !existing_inherent_methods.contains(&(e.name.clone(), "from_tag".into()));
+        let need_name = !existing_inherent_methods.contains(&(e.name.clone(), "name".into()));
+        if !need_tag && !need_from_tag && !need_name {
+            continue;
+        }
+
+        let min_disc = discs.iter().map(|(_, d)| *d).min().unwrap();
+        let max_disc = discs.iter().map(|(_, d)| *d).max().unwrap();
+        let mut src = format!("impl {} {{\n", e.name);
+        if need_tag {
+            let ensures_clause = if min_disc == max_disc && min_disc > i64::MIN {
+                format!(" ensures result == {}", min_disc)
+            } else if min_disc > i64::MIN {
+                format!(" ensures result >= {} && result <= {}", min_disc, max_disc)
+            } else {
+                format!(" ensures result <= {}", max_disc)
+            };
+            src.push_str(&format!(
+                "    pub pure fn tag(self) {}{} {{\n        match self {{\n",
+                repr_name, ensures_clause
+            ));
+            for (vname, d) in &discs {
+                let d_lit = if *d == i64::MIN {
+                    "(0 - 9223372036854775807 - 1)".to_string()
+                } else {
+                    d.to_string()
+                };
+                src.push_str(&format!(
+                    "            {}.{} => {} as {}\n",
+                    e.name, vname, d_lit, repr_name
+                ));
+            }
+            src.push_str("        }\n    }\n");
+        }
+        if need_from_tag {
+            src.push_str(&format!(
+                "    pub pure fn from_tag(v {}) Option[{}] {{\n        match v {{\n",
+                repr_name, e.name
+            ));
+            for (vname, d) in &discs {
+                src.push_str(&format!(
+                    "            {} => Some({}.{})\n",
+                    d, e.name, vname
+                ));
+            }
+            src.push_str("            _ => None\n        }\n    }\n");
+        }
+        if need_name {
+            src.push_str("    pub pure fn name(self) Text {\n        match self {\n");
+            for (vname, _) in &discs {
+                src.push_str(&format!(
+                    "            {}.{} => \"{}\"\n",
+                    e.name, vname, vname
+                ));
+            }
+            src.push_str("        }\n    }\n");
+        }
+        src.push_str("}\n");
+
+        if let Ok(parsed) = crate::parser::parse_with_file_id(&src, e.span.file_id) {
+            for gen_it in parsed.items {
+                if let Item::Impl(ref imp) = gen_it {
+                    for m in &imp.methods {
+                        existing_inherent_methods.insert((e.name.clone(), m.name.clone()));
+                    }
+                }
+                generated_items.push(gen_it);
+            }
+        }
+    }
+    program.items.extend(generated_items);
+    resolve_enum_count_in_program(program);
+}
+
+/// Replaces `EnumName.COUNT` (and package-qualified `pkg.EnumName.COUNT`) with the compile-time
+/// integer variant count `ExprKind::Int(variants.len() as i64)` across all non-shadowed runtime
+/// expressions, contracts, and constant initializers.
+pub(crate) fn resolve_enum_count_in_program(program: &mut Program) {
+    let mut counts: std::collections::BTreeMap<String, i64> = std::collections::BTreeMap::new();
+    for item in &program.items {
+        if let Item::Enum(e) = item
+            && !e.variants.iter().any(|v| v.name == "COUNT")
+        {
+            let n = e.variants.len() as i64;
+            counts.insert(e.name.clone(), n);
+            if let Some(short) = e.name.rsplit('.').next() {
+                counts.entry(short.to_string()).or_insert(n);
+            }
+        }
+    }
+    if counts.is_empty() {
+        return;
+    }
+    fn rw_expr(
+        e: &mut Expr,
+        counts: &std::collections::BTreeMap<String, i64>,
+        shadowed: &BTreeSet<String>,
+    ) {
+        if let ExprKind::Field { target, field } = &e.kind
+            && field == "COUNT"
+        {
+            let matched = match &target.kind {
+                ExprKind::Ident(name) if !shadowed.contains(name) => counts.get(name).copied(),
+                ExprKind::Field { target: pkg, field: ename } => {
+                    let qual = match &pkg.kind {
+                        ExprKind::Ident(p) if !shadowed.contains(p) => Some(format!("{}.{}", p, ename)),
+                        _ => None,
+                    };
+                    qual.as_deref()
+                        .and_then(|q| counts.get(q).copied())
+                        .or_else(|| counts.get(ename).copied())
+                }
+                _ => None,
+            };
+            if let Some(n) = matched {
+                e.kind = ExprKind::Int(n);
+                return;
+            }
+        }
+        match &mut e.kind {
+            ExprKind::Binary { left, right, .. }
+            | ExprKind::Range { start: left, end: right }
+            | ExprKind::Index { target: left, index: right } => {
+                rw_expr(left, counts, shadowed);
+                rw_expr(right, counts, shadowed);
+            }
+            ExprKind::Unary { expr: inner, .. }
+            | ExprKind::Field { target: inner, .. }
+            | ExprKind::TupleIndex { target: inner, .. }
+            | ExprKind::Try(inner)
+            | ExprKind::Await(inner)
+            | ExprKind::Old(inner)
+            | ExprKind::Cast { expr: inner, .. }
+            | ExprKind::TryCast { expr: inner, .. }
+            | ExprKind::ArrayRepeat { value: inner, .. }
+            | ExprKind::GenericInst { expr: inner, .. } => rw_expr(inner, counts, shadowed),
+            ExprKind::Call { callee, args } => {
+                rw_expr(callee, counts, shadowed);
+                for a in args {
+                    rw_expr(&mut a.value, counts, shadowed);
+                }
+            }
+            ExprKind::RecordLit { fields, .. } => {
+                for (_, v) in fields {
+                    rw_expr(v, counts, shadowed);
+                }
+            }
+            ExprKind::RecordUpdate { base, fields, .. } => {
+                rw_expr(base, counts, shadowed);
+                for (_, v) in fields {
+                    rw_expr(v, counts, shadowed);
+                }
+            }
+            ExprKind::List(es) | ExprKind::Tuple(es) => {
+                for x in es {
+                    rw_expr(x, counts, shadowed);
+                }
+            }
+            ExprKind::If { cond, then_block, else_branch } => {
+                rw_expr(cond, counts, shadowed);
+                rw_block(then_block, counts, shadowed);
+                if let Some(eb) = else_branch {
+                    rw_expr(eb, counts, shadowed);
+                }
+            }
+            ExprKind::Match { scrutinee, arms } => {
+                rw_expr(scrutinee, counts, shadowed);
+                for a in arms {
+                    if let Some(g) = &mut a.guard {
+                        rw_expr(g, counts, shadowed);
+                    }
+                    rw_expr(&mut a.body, counts, shadowed);
+                }
+            }
+            ExprKind::Block(b)
+            | ExprKind::Unsafe(b)
+            | ExprKind::Wrapping(b)
+            | ExprKind::Comptime(b) => rw_block(b, counts, shadowed),
+            ExprKind::Lambda { params, body, .. } => {
+                let mut inner = shadowed.clone();
+                for p in params {
+                    inner.insert(p.name.clone());
+                }
+                rw_expr(body, counts, &inner);
+            }
+            ExprKind::Quantifier { var, lo, hi, body, triggers, .. } => {
+                rw_expr(lo, counts, shadowed);
+                rw_expr(hi, counts, shadowed);
+                let mut inner = shadowed.clone();
+                inner.insert(var.clone());
+                for t in triggers {
+                    rw_expr(t, counts, &inner);
+                }
+                rw_expr(body, counts, &inner);
+            }
+            _ => {}
+        }
+    }
+    fn rw_block(
+        b: &mut Block,
+        counts: &std::collections::BTreeMap<String, i64>,
+        outer: &BTreeSet<String>,
+    ) {
+        let mut sh = outer.clone();
+        for s in &mut b.stmts {
+            match s {
+                Stmt::Let { name, value, .. } => {
+                    rw_expr(value, counts, &sh);
+                    sh.insert(name.clone());
+                }
+                Stmt::LetTuple { names, value, .. } => {
+                    rw_expr(value, counts, &sh);
+                    for n in names {
+                        sh.insert(n.clone());
+                    }
+                }
+                Stmt::Assign { target, value, .. } => {
+                    rw_expr(target, counts, &sh);
+                    rw_expr(value, counts, &sh);
+                }
+                Stmt::Expr { expr, .. } => rw_expr(expr, counts, &sh),
+                Stmt::Return { value: Some(v), .. } => rw_expr(v, counts, &sh),
+                Stmt::Break { value: Some(v), .. } => rw_expr(v, counts, &sh),
+                Stmt::Assert { cond, proof, .. } => {
+                    rw_expr(cond, counts, &sh);
+                    if let Some(p) = proof {
+                        rw_block(p, counts, &sh);
+                    }
+                }
+                Stmt::While { cond, invariants, decreases, body, .. } => {
+                    rw_expr(cond, counts, &sh);
+                    for inv in invariants {
+                        rw_expr(inv, counts, &sh);
+                    }
+                    if let Some(d) = decreases {
+                        rw_expr(d, counts, &sh);
+                    }
+                    rw_block(body, counts, &sh);
+                }
+                Stmt::For { binding, iter, step, invariants, decreases, body, .. } => {
+                    rw_expr(iter, counts, &sh);
+                    if let Some(st) = step {
+                        rw_expr(st, counts, &sh);
+                    }
+                    let mut inner = sh.clone();
+                    match binding {
+                        ForBinding::Ident(n) => {
+                            inner.insert(n.clone());
+                        }
+                        ForBinding::Tuple(ns) => {
+                            for n in ns {
+                                inner.insert(n.clone());
+                            }
+                        }
+                    }
+                    for inv in invariants {
+                        rw_expr(inv, counts, &inner);
+                    }
+                    if let Some(d) = decreases {
+                        rw_expr(d, counts, &inner);
+                    }
+                    rw_block(body, counts, &inner);
+                }
+                Stmt::Mutate { body, .. }
+                | Stmt::Phase { body, .. }
+                | Stmt::Defer { body, .. }
+                | Stmt::Ghost { body, .. } => rw_block(body, counts, &sh),
+                _ => {}
+            }
+        }
+        if let Some(t) = &mut b.tail {
+            rw_expr(t, counts, &sh);
+        }
+    }
+    fn rw_fn(f: &mut FnDecl, counts: &std::collections::BTreeMap<String, i64>) {
+        let sh: BTreeSet<String> = f.params.iter().map(|p| p.name.clone()).collect();
+        for p in &mut f.params {
+            if let Some(pred) = &mut p.predicate {
+                rw_expr(pred, counts, &sh);
+            }
+            if let Some(def) = &mut p.default {
+                rw_expr(def, counts, &BTreeSet::new());
+            }
+        }
+        for r in &mut f.requires {
+            rw_expr(r, counts, &sh);
+        }
+        for e in &mut f.ensures {
+            rw_expr(e, counts, &sh);
+        }
+        for d in &mut f.decreases {
+            rw_expr(d, counts, &sh);
+        }
+        rw_block(&mut f.body, counts, &sh);
+    }
+    let empty = BTreeSet::new();
+    for item in &mut program.items {
+        match item {
+            Item::Fn(f) => rw_fn(f, &counts),
+            Item::Impl(imp) => {
+                for m in &mut imp.methods {
+                    rw_fn(m, &counts);
+                }
+            }
+            Item::Const(c) => rw_expr(&mut c.value, &counts, &empty),
+            Item::Record(r) => {
+                for w in &mut r.where_clauses {
+                    rw_expr(w, &counts, &empty);
+                }
+            }
+            _ => {}
+        }
     }
 }
 

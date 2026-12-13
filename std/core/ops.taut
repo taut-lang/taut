@@ -1077,3 +1077,8 @@ impl PartialOrd for {ty} {{
             discard buf_push_str(h, "        }\n    }\n}\n")
             buf_finish(h)
         }
+
+        @derive_impl(EnumName)
+        pub comptime fn derive_enum_name_impl(info TypeInfo) Text {
+            derive_name_impl(info)
+        }

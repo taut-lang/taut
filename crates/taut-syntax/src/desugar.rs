@@ -372,7 +372,7 @@ fn check_expr_closed(expr: &Expr, ctx: &str) -> Result<(), String> {
             }
             Ok(())
         }
-        ExprKind::Block(b) | ExprKind::Unsafe(b) => check_block_closed(b, ctx),
+        ExprKind::Block(b) | ExprKind::Unsafe(b) | ExprKind::Wrapping(b) => check_block_closed(b, ctx),
         ExprKind::Quantifier {
             triggers,
             lo,

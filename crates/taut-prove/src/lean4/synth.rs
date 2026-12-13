@@ -1505,6 +1505,36 @@ pub(super) fn synthesize_lean4_proof(
         }
     }
 
+    // Pattern 3d: Definitional equality fallback (`ensures result == <expr>` where rendered body == rhs,
+    // e.g. `wrapping { a * 31 + b }` vs `a.wrapping_mul(31).wrapping_add(b)`).
+    if let ExprKind::Binary {
+        op: BinOp::Eq,
+        left,
+        right,
+    } = &ens.kind
+    {
+        let other = if matches!(&left.kind, ExprKind::Ident(s) if s == "result") {
+            Some(right.as_ref())
+        } else if matches!(&right.kind, ExprKind::Ident(s) if s == "result") {
+            Some(left.as_ref())
+        } else {
+            None
+        };
+        if let Some(rhs) = other {
+            let empty_ov = std::collections::BTreeSet::new();
+            let rctx = super::LeanRenderCtx {
+                overloaded: &empty_ov,
+                distinct_types: &empty_ov,
+                layout: None,
+            };
+            let body_lean = super::render_lean_block_with_ctx(&f.body, false, &rctx);
+            let rhs_lean = super::render_lean_expr_with_ctx(rhs, false, &rctx);
+            if body_lean == rhs_lean {
+                return Some(format!("by\n  first | rfl | (dsimp only [{}]; rfl)", fname));
+            }
+        }
+    }
+
     None
 }
 

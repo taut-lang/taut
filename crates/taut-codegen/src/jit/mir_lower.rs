@@ -385,6 +385,7 @@ pub(super) struct MirJitPlan<'a> {
     enum_tags: &'a BTreeMap<String, i64>,
     extern_fns: &'a BTreeMap<String, ExternFnDecl>,
     drop_types: &'a BTreeSet<String>,
+    pub(super) rodata_array_ptrs: &'a BTreeMap<String, (i64, taut_syntax::ast_helpers::RodataArraySpec)>,
     syscall_names: BTreeSet<&'static str>,
     pub(super) ret_is_text: bool,
     pub(super) val_record_names: BTreeMap<MirVal, String>,
@@ -1418,6 +1419,15 @@ impl<'a> MirJitPlan<'a> {
                             }
                             continue;
                         }
+                        if let Some((tname, _)) = taut_mir::parse_rodata_load_callee(callee)
+                            && args.len() == 1
+                            && self.rodata_array_ptrs.contains_key(tname)
+                        {
+                            if self.val_is_aggregate(&args[0]) {
+                                return false;
+                            }
+                            continue;
+                        }
                         if matches!(
                             callee.as_str(),
                             "wrapping_add" | "wrapping_sub" | "wrapping_mul"
@@ -1610,6 +1620,7 @@ pub(super) fn try_compile_sync_fn_from_mir(
     enum_tags: &BTreeMap<String, i64>,
     extern_fns: &BTreeMap<String, ExternFnDecl>,
     drop_types: &BTreeSet<String>,
+    rodata_array_ptrs: &BTreeMap<String, (i64, taut_syntax::ast_helpers::RodataArraySpec)>,
     interned_strings: &mut Vec<Box<[u8]>>,
     overflow_rc_masks: &mut Vec<Box<[u64]>>,
     source_files: &[String],
@@ -1649,6 +1660,7 @@ pub(super) fn try_compile_sync_fn_from_mir(
         enum_tags,
         extern_fns,
         drop_types,
+        rodata_array_ptrs,
         syscall_names,
         ret_is_text,
         val_record_names: BTreeMap::new(),

@@ -676,6 +676,31 @@
   - `LayoutEngine` resolves primitives, pointers (`Ptr`/`MutPtr`/`CStr`/`ISize`/`USize`/`CSize`), LP64 vs Win64 LLP64 `CLong`/`CULong`, `@distinct` and generic type aliases, and `@ffi.repr(C)`/`@ffi.packed`/`@ffi.align`/POD records consistently across targets (`LayoutEngine::from_program_for_target`).
   - Layout intrinsics evaluate to exact integer constants usable in `const` declarations, `requires`/`ensures` contracts, and `--export-lean4` (`TautSpec.lean` `def`s and `0 sorry` proofs).
 
+### D-57 · Automatic 64-Bit `QF_BV` Bitvector SMT Encoding (`crates/taut-prove/src/smt/bv.rs`)
+- **Automatic Exact Bitvector Dispatch**: Verification obligations containing bitwise operators (`&`, `|`, `^`, `<<`, `>>`, `~`), wrapping integer operations (`wrapping { ... }`, `wrapping_{add,sub,mul}`), or C-style `: N` bitfield pack/unpack expressions automatically dispatch to exact fixed-width 64-bit `QF_BV` (`(_ BitVec 64)` + `Bool`) in `taut-prove::smt::bv`.
+- **Unsigned Precision & Concrete Counterexamples**: `UInt64`/`USize` variables preserve unsigned bitvector semantics (`bvule`/`bvult`/`bvlshr`/`bvudiv`/`bvurem`), bit-packing obligations verify without LIA `Unknown` fallbacks, and refuted obligations extract concrete runnable counterexamples fail-closed.
+
+### D-58 · Native Compiler `@verify.pin` & `taut verify-proofs --pins` (`std/verify/verify.taut`, `crates/taut-verify/src/pins.rs`, `crates/taut-cli/src/cli/check.rs`)
+- **Keyword-Free Source Pinning**: `@verify.pin("<proof_file>#<theorem_name>")` is a registered `std.verify` attribute adding zero new lexer keywords (`D-01`).
+- **Canonical Token-Hash Manifest & Lean 4 Audit**: `taut verify-proofs --pins <manifest> [--scan <path>] [--update-pins] [--report-json <out.json>]` computes canonical lexer-token SHA-256 hashes (comment/whitespace invariant, fail-closed on any 1-token change), audits referenced Lean 4 proofs via `#print axioms` (rejecting `sorry`, `admit`, custom axioms, `unsafe`, `implemented_by`, `native_decide`), and emits strict `D-53` non-conflating JSON receipts separating `source_token_pins` and `lean4_proof_audit`.
+
+### D-59 · Counted `for i, x in xs` Auto-L0-Bounds Elision & Contextual `wrapping { ... }`
+- **Counted Indexed Iteration & Auto-Bounds Elision (`crates/taut-syntax/src/parser/stmts.rs`, `crates/taut-verify/src/checker/helpers_loops_analysis.rs`)**:
+  - Unparenthesized `for i, x in xs` desugars into counted `for i in 0..len(xs) { let x = xs[i]; ... }` across `List`, `[T; N]`, and `Bytes` (supporting `step`), automatically injecting `0 <= i && i < len(xs)` into L0Fast.
+  - Non-shrinking mutating loops (`for i in 0..len(xs) { xs[i] = ... }`) preserve upper-bound length safety in L0Fast so `@verify.checkfree` discharges with zero manual `invariant`.
+- **Contextual `wrapping { ... }` Blocks (`ExprKind::Wrapping`)**:
+  - `wrapping { ... }` is parsed contextually ONLY when `wrapping` immediately precedes `{` (zero new lexer keywords `D-01`).
+  - Integer `+`, `-`, `*`, compound `+=`/`-=`/`*=`, and unary `-` inside `wrapping { ... }` lower to two's-complement wrapping arithmetic across MIR, M5 MIR verifier, Cranelift JIT, LLVM AOT (`0` `with.overflow`), Kova KIR (`0` `.ovf.`), and Lean 4 (`tautWrapAdd`/`tautWrapSub`/`tautWrapMul`), while L0/LIA remain fail-closed and `QF_BV` solves bit-exactly (`VERIFY_CACHE_VERSION = v46`, `FN_VERIFY_CACHE_VERSION = v35`).
+
+### D-60 · `@ffi.repr(<IntTy>)` Unit Tag Enums, `comptime const` `.rodata` Tables & Bitfield Parity
+- **Ergonomic `@ffi.repr(<IntTy>)` Unit Tag Enums (`crates/taut-syntax/src/derive.rs`, `crates/taut-verify/src/checker/exprs.rs`)**:
+  - Unit-only enums annotated with `@ffi.repr(UInt8 | Int8 | UInt16 | Int16 | UInt32 | Int32 | UInt64 | Int64 | Int)` automatically receive `.tag()` (with L0 range postcondition `min_tag <= result <= max_tag`, preserved across lossless widening integer casts), `Enum.from_tag(v) -> Option[Enum]`, `Enum.COUNT` (runtime and `comptime`), and `@derive(EnumName)` / `.name() -> Text`, lowering `match` directly to Kova `switch` and LLVM `switch`.
+- **`comptime const` `.rodata` Fixed-Size Lookup Tables (`crates/taut-syntax/src/ast_helpers.rs`, `crates/taut-{lower,mir,kova,llvm,codegen}/`)**:
+  - Immutable `const` scalar fixed-size arrays (`[T; N]`, including `comptime` `ArrayRepeat` initializers) remain intact through `taut-lower`, seed exact `len == N` in L0Fast (`@mem.no_heap` and `@verify.checkfree` clean), and emit static read-only storage (`data @__kova_rodata_arr_*` in Kova KIR, `@__taut_rodata_arr_* = private unnamed_addr constant` in LLVM IR, pinned read-only slices in Cranelift JIT).
+- **C-Style `: N` Bitfield Parity (`crates/taut-{verify,lower,mir,prove}/`)**:
+  - Register-packed `: N` bitfields are exempt from `@mem.no_heap` heap-allocation errors, support `.raw()` / `Type.from_raw(...)` on both variables and arbitrary value expressions across all backends, and export `structure` + `.raw` + `.from_raw` cleanly to Lean 4 (`0 sorry`).
+
+
 
 
 

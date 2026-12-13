@@ -203,6 +203,7 @@ struct FnLower<'a, 'b> {
     extern_func_ids: &'a BTreeMap<String, FuncId>,
     c_callback_ids: &'a BTreeMap<String, FuncId>,
     static_bindings: &'a BTreeMap<String, JitStaticBinding>,
+    rodata_array_ptrs: &'a BTreeMap<String, (i64, taut_syntax::ast_helpers::RodataArraySpec)>,
     interned_strings: &'a mut Vec<Box<[u8]>>,
     overflow_rc_masks: &'a mut Vec<Box<[u64]>>,
     source_files: &'a [String],

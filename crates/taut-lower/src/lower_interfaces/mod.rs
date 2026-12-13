@@ -339,6 +339,7 @@ fn subst_expr_types(expr: &Expr, subst: &BTreeMap<String, TypeExpr>) -> Expr {
         },
         ExprKind::Block(b) => ExprKind::Block(subst_block_types(b, subst)),
         ExprKind::Unsafe(b) => ExprKind::Unsafe(subst_block_types(b, subst)),
+        ExprKind::Wrapping(b) => ExprKind::Wrapping(subst_block_types(b, subst)),
         ExprKind::Comptime(b) => ExprKind::Comptime(subst_block_types(b, subst)),
         ExprKind::ComptimeIf {
             cond,
@@ -579,6 +580,7 @@ struct LowerCtx {
     mixed_bitfields: BTreeMap<String, MixedBitfieldPlan>,
     extern_fns: BTreeMap<String, ExternFnDecl>,
     consts: BTreeMap<String, (TypeExpr, Expr)>,
+    rodata_const_arrays: BTreeMap<String, taut_syntax::ast_helpers::RodataArraySpec>,
     layout: LayoutEngine,
     defer_stack: Vec<Vec<Block>>,
     interfaces: BTreeMap<String, InterfaceDecl>,
@@ -618,6 +620,7 @@ struct LowerCtx {
     file_packages: Vec<u32>,
     file_visibility: Vec<FileVisibility>,
     cur_file_id: u32,
+    in_wrapping: bool,
 }
 
 
@@ -769,6 +772,7 @@ where
         mixed_bitfields: BTreeMap::new(),
         extern_fns: BTreeMap::new(),
         consts: BTreeMap::new(),
+        rodata_const_arrays: BTreeMap::new(),
         layout,
         interfaces: BTreeMap::new(),
         inherent_methods: BTreeMap::new(),
@@ -792,6 +796,7 @@ where
         file_packages: expanded.file_packages.clone(),
         file_visibility: expanded.file_visibility.clone(),
         cur_file_id: 0,
+        in_wrapping: false,
     };
 
     // Pre-pass: collect type aliases & non-ghost top-level fn counts so overload sig keys see all aliases
@@ -861,6 +866,9 @@ where
             Item::Const(c) => {
                 if !c.is_mutable_static() {
                     ctx.consts.insert(c.name.clone(), (c.ty.clone(), c.value.clone()));
+                    if let Some(spec) = taut_syntax::ast_helpers::extract_rodata_array_spec(c) {
+                        ctx.rodata_const_arrays.insert(c.name.clone(), spec);
+                    }
                 }
             }
             Item::Interface(iface) => {
@@ -1179,7 +1187,8 @@ where
     for item in &expanded.items {
         match item {
             Item::Fn(_) | Item::Impl(_) | Item::Bitfield(_) => {} // lowered/inlined
-            Item::Const(c) if !c.is_mutable_static() => {} // immutable const inlined
+            Item::Const(c)
+                if !c.is_mutable_static() && !ctx.rodata_const_arrays.contains_key(&c.name) => {} // immutable non-rodata const inlined
             other => final_items.push(other.clone()),
         }
     }

@@ -1038,6 +1038,12 @@ pub(crate) fn cmd_modelcheck(args: &[String]) -> ExitCode {
 pub(crate) fn cmd_verify_proofs(args: &[String]) -> ExitCode {
     let mut dir_arg: Option<&str> = None;
     let mut solver = "auto";
+    let mut pins_file: Option<PathBuf> = None;
+    let mut root_dir: Option<PathBuf> = None;
+    let mut scan_paths: Vec<PathBuf> = Vec::new();
+    let mut lean_files: Vec<PathBuf> = Vec::new();
+    let mut update_pins = false;
+    let mut report_json: Option<PathBuf> = None;
     let mut i = 0usize;
     while i < args.len() {
         match args[i].as_str() {
@@ -1045,37 +1051,137 @@ pub(crate) fn cmd_verify_proofs(args: &[String]) -> ExitCode {
                 solver = args[i + 1].as_str();
                 i += 2;
             }
+            "--pins" if i + 1 < args.len() => {
+                pins_file = Some(PathBuf::from(&args[i + 1]));
+                i += 2;
+            }
+            "--root" if i + 1 < args.len() => {
+                root_dir = Some(PathBuf::from(&args[i + 1]));
+                i += 2;
+            }
+            "--scan" if i + 1 < args.len() => {
+                scan_paths.push(PathBuf::from(&args[i + 1]));
+                i += 2;
+            }
+            "--lean" if i + 1 < args.len() => {
+                lean_files.push(PathBuf::from(&args[i + 1]));
+                i += 2;
+            }
+            "--update-pins" => {
+                update_pins = true;
+                i += 1;
+            }
+            "--report-json" if i + 1 < args.len() => {
+                report_json = Some(PathBuf::from(&args[i + 1]));
+                i += 2;
+            }
             s if !s.starts_with('-') && dir_arg.is_none() => {
                 dir_arg = Some(s);
                 i += 1;
             }
-            _ => i += 1,
-        }
-    }
-    let Some(dir) = dir_arg else {
-        eprintln!("usage: taut verify-proofs <proof_dir> [--solver kernel|dep-kernel|lean4|z3|cvc5|all|auto]");
-        return ExitCode::from(2);
-    };
-    match taut_verify::verify_proof_certificates_dir(Path::new(dir), solver) {
-        Ok(rep) => {
-            println!(
-                "Taut Independent Proof Auditor (`{}` via `{}`): {} ({}/{} certificates proved unsat)",
-                dir,
-                rep.solver,
-                if rep.ok { "PASS" } else { "FAIL" },
-                rep.verified,
-                rep.total
-            );
-            for f in &rep.failed {
-                eprintln!("  FAILED: {}", f);
+            other => {
+                eprintln!("unknown or incomplete option `{}` for `taut verify-proofs`", other);
+                return ExitCode::from(2);
             }
-            if rep.ok { ExitCode::SUCCESS } else { ExitCode::from(1) }
-        }
-        Err(e) => {
-            eprintln!("error: {}", e);
-            ExitCode::from(1)
         }
     }
+    if dir_arg.is_none() && pins_file.is_none() && lean_files.is_empty() {
+        eprintln!(
+            "usage: taut verify-proofs [<proof_dir>] [--solver kernel|dep-kernel|lean4|z3|cvc5|all|auto] [--pins <verify/pins.txt>] [--root <dir>] [--scan <path>]... [--update-pins] [--lean <file.lean>]... [--report-json <out.json>]"
+        );
+        return ExitCode::from(2);
+    }
+
+    let mut all_ok = true;
+    let mut cert_report: Option<taut_verify::ProofAuditReport> = None;
+    if let Some(dir) = dir_arg {
+        match taut_verify::verify_proof_certificates_dir(Path::new(dir), solver) {
+            Ok(rep) => {
+                println!(
+                    "Taut Independent Proof Auditor (`{}` via `{}`): {} ({}/{} certificates proved unsat)",
+                    dir,
+                    rep.solver,
+                    if rep.ok { "PASS" } else { "FAIL" },
+                    rep.verified,
+                    rep.total
+                );
+                for f in &rep.failed {
+                    eprintln!("  FAILED: {}", f);
+                }
+                if !rep.ok {
+                    all_ok = false;
+                }
+                cert_report = Some(rep);
+            }
+            Err(e) => {
+                eprintln!("error: {}", e);
+                return ExitCode::from(1);
+            }
+        }
+    }
+
+    let mut pins_report: Option<taut_verify::pins::PinsAuditReport> = None;
+    if pins_file.is_some() || !lean_files.is_empty() {
+        let pfile = pins_file.unwrap_or_else(|| PathBuf::from("verify/pins.txt"));
+        let rdir = root_dir.unwrap_or_else(|| {
+            std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."))
+        });
+        let run_lean = matches!(solver, "lean4" | "all" | "auto");
+        let opts = taut_verify::pins::PinsAuditOptions {
+            pins_file: if pfile.is_absolute() {
+                pfile
+            } else {
+                rdir.join(pfile)
+            },
+            root_dir: rdir,
+            scan_paths,
+            update_pins,
+            lean_files,
+            run_lean,
+        };
+        match taut_verify::pins::run_pins_audit(&opts) {
+            Ok(rep) => {
+                println!(
+                    "Taut Native Pin & Proof Auditor: {} ({}/{} pins verified, {} drifted, {} missing, {} Lean 4 file(s) audited)",
+                    if rep.ok { "PASS" } else { "FAIL" },
+                    rep.verified,
+                    rep.total,
+                    rep.drifted,
+                    rep.missing,
+                    rep.lean4_audits.len()
+                );
+                for e in &rep.errors {
+                    eprintln!("  {}", e);
+                }
+                if !rep.ok {
+                    all_ok = false;
+                }
+                pins_report = Some(rep);
+            }
+            Err(e) => {
+                eprintln!("error: {}", e);
+                return ExitCode::from(1);
+            }
+        }
+    }
+
+    if let Some(ref out_path) = report_json {
+        let json = taut_verify::pins::render_verify_proofs_d53_json(
+            pins_report.as_ref(),
+            cert_report.as_ref(),
+        );
+        if let Some(parent) = out_path.parent()
+            && !parent.as_os_str().is_empty()
+        {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        if let Err(e) = std::fs::write(out_path, json) {
+            eprintln!("error: failed to write `{}`: {}", out_path.display(), e);
+            return ExitCode::from(1);
+        }
+    }
+
+    if all_ok { ExitCode::SUCCESS } else { ExitCode::from(1) }
 }
 
 pub(crate) fn cmd_audit_completeness(args: &[String]) -> ExitCode {

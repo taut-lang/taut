@@ -611,7 +611,7 @@ fn collect_refs_expr(expr: &Expr, out: &mut BTreeSet<String>) {
                 collect_refs_expr(&arm.body, out);
             }
         }
-        ExprKind::Block(b) | ExprKind::Unsafe(b) | ExprKind::Comptime(b) => {
+        ExprKind::Block(b) | ExprKind::Unsafe(b) | ExprKind::Wrapping(b) | ExprKind::Comptime(b) => {
             collect_refs_block(b, out);
         }
         ExprKind::Lambda { params, ret_ty, body } => {

@@ -392,7 +392,7 @@ fn collect_expr_fixed_arrays(
     ambiguous: &mut BTreeSet<String>,
 ) {
     match &expr.kind {
-        ExprKind::Block(b) | ExprKind::Unsafe(b) => {
+        ExprKind::Block(b) | ExprKind::Unsafe(b) | ExprKind::Wrapping(b) => {
             collect_block_fixed_arrays_scoped(b, local_tys, out, seen, ambiguous);
         }
         ExprKind::If { then_block, else_branch, .. } => {
@@ -544,7 +544,7 @@ fn collect_expr_local_tys(
     ambiguous: &mut BTreeSet<String>,
 ) {
     match &expr.kind {
-        ExprKind::Block(b) | ExprKind::Unsafe(b) => {
+        ExprKind::Block(b) | ExprKind::Unsafe(b) | ExprKind::Wrapping(b) => {
             collect_block_local_tys_scoped(b, out, seen, ambiguous);
         }
         ExprKind::If {
@@ -746,7 +746,7 @@ impl KovaAstPrep {
             ExprKind::Cast { ty, .. } | ExprKind::TryCast { ty, .. } => {
                 Some(type_expr_base_name(ty))
             }
-            ExprKind::Block(b) | ExprKind::Unsafe(b) => {
+            ExprKind::Block(b) | ExprKind::Unsafe(b) | ExprKind::Wrapping(b) => {
                 b.tail.as_deref().and_then(|t| self.infer_ast_ty_name(t))
             }
             ExprKind::If { then_block, else_branch, .. } => then_block
@@ -1235,7 +1235,7 @@ impl KovaAstPrep {
                 }
             }
             ExprKind::Block(b) => self.rewrite_block(b),
-            ExprKind::Unsafe(b) => {
+            ExprKind::Unsafe(b) | ExprKind::Wrapping(b) => {
                 let mut inner_b = b.clone();
                 self.rewrite_block(&mut inner_b);
                 expr.kind = ExprKind::Block(inner_b);

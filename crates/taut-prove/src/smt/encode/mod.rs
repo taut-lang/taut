@@ -161,7 +161,7 @@ pub(in crate::smt) fn collect_calls_in_expr(e: &Expr, out: &mut Vec<String>) {
                 collect_calls_in_expr(&a.body, out);
             }
         }
-        ExprKind::Block(b) => collect_calls_in_block(b, out),
+        ExprKind::Block(b) | ExprKind::Wrapping(b) => collect_calls_in_block(b, out),
         _ => {}
     }
 }

@@ -521,7 +521,7 @@ pub(super) fn collect_direct_calls_in_expr(expr: &Expr, out: &mut BTreeSet<Strin
                 collect_direct_calls_in_expr(&a.body, out);
             }
         }
-        ExprKind::Block(b) | ExprKind::Unsafe(b) | ExprKind::Comptime(b) => {
+        ExprKind::Block(b) | ExprKind::Unsafe(b) | ExprKind::Wrapping(b) | ExprKind::Comptime(b) => {
             collect_direct_calls_in_block(b, out);
         }
         ExprKind::Quantifier { lo, hi, body, .. } => {
@@ -733,7 +733,7 @@ pub(super) fn check_expr_milestone3_subset(
             }
             Ok(())
         }
-        ExprKind::Block(b) => {
+        ExprKind::Block(b) | ExprKind::Wrapping(b) => {
             check_block_milestone3_subset(b, cur_fn_name, ctx, in_loop, in_loop_cond)
         }
         ExprKind::Match { scrutinee, arms } => {
@@ -888,7 +888,7 @@ pub(super) fn expr_has_loop_spec(expr: &Expr) -> bool {
         | ExprKind::ByteStr(_)
         | ExprKind::Ident(_)
         | ExprKind::UnitValue { .. } => false,
-        ExprKind::Block(b) | ExprKind::Unsafe(b) | ExprKind::Comptime(b) => block_has_loop_spec(b),
+        ExprKind::Block(b) | ExprKind::Unsafe(b) | ExprKind::Wrapping(b) | ExprKind::Comptime(b) => block_has_loop_spec(b),
         ExprKind::If { cond, then_block, else_branch }
         | ExprKind::ComptimeIf { cond, then_block, else_branch } => {
             expr_has_loop_spec(cond)

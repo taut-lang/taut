@@ -593,7 +593,7 @@ fn erase_ghost_records_in_expr(
                 );
             }
         }
-        ExprKind::Block(b) | ExprKind::Unsafe(b) | ExprKind::Comptime(b) => {
+        ExprKind::Block(b) | ExprKind::Unsafe(b) | ExprKind::Wrapping(b) | ExprKind::Comptime(b) => {
             erase_ghost_records_in_block(
                 b,
                 ghost_records,
@@ -808,7 +808,7 @@ fn rewrite_simd_wrappers_expr(
                 rewrite_simd_wrappers_expr(&mut arm.body, wrappers);
             }
         }
-        ExprKind::Block(b) | ExprKind::Unsafe(b) | ExprKind::Comptime(b) => {
+        ExprKind::Block(b) | ExprKind::Unsafe(b) | ExprKind::Wrapping(b) | ExprKind::Comptime(b) => {
             rewrite_simd_wrappers_block(b, wrappers);
         }
         ExprKind::Lambda { body, .. } => rewrite_simd_wrappers_expr(body, wrappers),

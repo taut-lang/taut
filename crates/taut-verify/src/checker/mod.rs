@@ -1080,6 +1080,8 @@ struct CheckerCtx {
     smt_pure_overloads: Arc<BTreeMap<String, Vec<String>>>,
     smt_float_fns: Arc<BTreeMap<String, crate::smt::SmtSort>>,
     smt_fn_param_sorts: Arc<BTreeMap<String, Vec<crate::smt::SmtSort>>>,
+    smt_const_ints: Arc<BTreeMap<String, i64>>,
+    smt_bitfields: Arc<BTreeMap<String, taut_syntax::layout::BitfieldLayout>>,
     adt_registry: Arc<crate::smt::SmtAdtRegistry>,
     /// Strongly connected components of recursive functions (self-recursive or mutually recursive).
     /// Functions in the same SCC share a component id; non-recursive functions are absent.
@@ -1133,6 +1135,7 @@ struct CheckerCtx {
     cur_type_param_bounds: BTreeMap<String, Vec<String>>,
     in_unsafe: bool,
     in_ghost: bool,
+    in_wrapping: bool,
     strict_overflow: bool,
     collect_semantic: bool,
     retain_fn_mem_cache: bool,
@@ -1145,6 +1148,7 @@ struct CheckerCtx {
     ssa_counter: usize,
     cur_float_sorts: BTreeMap<String, crate::smt::SmtSort>,
     cur_bool_vars: BTreeSet<String>,
+    cur_uint64_vars: BTreeSet<String>,
     cur_shadowed_consts: BTreeSet<String>,
     cur_used_idents: BTreeSet<String>,
     cur_call_ret_syms: BTreeMap<(usize, usize), String>,

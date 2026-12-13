@@ -789,7 +789,7 @@ fn walk_sep_expr(expr: &Expr, span: Span, state: &mut SepLogicState, diags: &mut
             // Merge verified counts; keep any open-invariant or prophecy state conservatively
             state.verified_steps = then_st.verified_steps.max(else_st.verified_steps);
         }
-        ExprKind::Block(b) | ExprKind::Unsafe(b) => {
+        ExprKind::Block(b) | ExprKind::Unsafe(b) | ExprKind::Wrapping(b) => {
             walk_sep_block(b, state, diags);
         }
         _ => {}

@@ -175,6 +175,7 @@ pub fn expand_comptime_and_macros(program: &mut Program) -> Result<(), String> {
                             match dname.as_str() {
                                 "Serialize" => "ToJson",
                                 "Deserialize" => "FromJson",
+                                "EnumName" => "Name",
                                 other => other,
                             }
                         };
@@ -183,7 +184,7 @@ pub fn expand_comptime_and_macros(program: &mut Program) -> Result<(), String> {
                                 && existing_explicit_impls.contains(&(tname.clone(), canonical.to_string())))
                             || (dname == "FromRepr"
                                 && existing_inherent_methods.contains(&(tname.clone(), "from_int".into())))
-                            || (dname == "Name"
+                            || ((dname == "Name" || dname == "EnumName")
                                 && existing_inherent_methods.contains(&(tname.clone(), "name".into())))
                         {
                             continue;
@@ -358,6 +359,7 @@ pub fn expand_comptime_and_macros(program: &mut Program) -> Result<(), String> {
     program.items = kept;
     expand_record_updates(program, &mut prov_out, &mut next_prov_id);
     resolve_const_patterns_with_vals(program, &const_vals)?;
+    crate::derive::resolve_enum_count_in_program(program);
     program.node_provenance = prov_out;
     crate::assign_node_ids(program);
     Ok(())
@@ -667,7 +669,7 @@ fn resolve_const_pats_in_expr(
                 resolve_const_pats_in_expr(eb, consts, enum_variants)?;
             }
         }
-        ExprKind::Block(b) | ExprKind::Unsafe(b) | ExprKind::Comptime(b) => {
+        ExprKind::Block(b) | ExprKind::Unsafe(b) | ExprKind::Wrapping(b) | ExprKind::Comptime(b) => {
             resolve_const_pats_in_block(b, consts, enum_variants)?;
         }
         ExprKind::Unary { expr: e, .. }
@@ -1138,7 +1140,7 @@ fn expr_needs_comptime_expand(expr: &Expr) -> bool {
                         || expr_needs_comptime_expand(&a.body)
                 })
         }
-        ExprKind::Block(b) | ExprKind::Unsafe(b) => block_needs_comptime_expand(b),
+        ExprKind::Block(b) | ExprKind::Unsafe(b) | ExprKind::Wrapping(b) => block_needs_comptime_expand(b),
         _ => false,
     }
 }
@@ -1553,7 +1555,7 @@ pub(super) fn expand_expr(
             }
             *arms = new_arms;
         }
-        ExprKind::Block(b) | ExprKind::Unsafe(b) => {
+        ExprKind::Block(b) | ExprKind::Unsafe(b) | ExprKind::Wrapping(b) => {
             let mut vt = var_types.clone();
             expand_block(ctx, b, type_params, &mut vt, depth)?;
         }
@@ -1994,6 +1996,7 @@ pub(super) fn reanchor_expr_spans(expr: &mut Expr, span: Span) {
         }
         ExprKind::Block(blk)
         | ExprKind::Unsafe(blk)
+        | ExprKind::Wrapping(blk)
         | ExprKind::Comptime(blk)
         | ExprKind::QuoteExpr(blk) => reanchor_block_spans(blk, span),
         ExprKind::QuoteItems(items) => {

@@ -309,770 +309,7 @@ impl LowerCtx {
                     span,
                     ..
                 } => {
-                    let id = self.fresh_id();
-                    let sp = *span;
-                    let idx_name = format!("__for_i_{}", id);
-                    let end_name = format!("__for_end_{}", id);
-                    let mut body_vars = var_types.clone();
-
-                    // Case 1: Range literal `for i in start..end [step k] { body }`
-                    if let ExprKind::Range { start, end } = &iter.kind {
-                        let ls = self.lower_expr(start, var_types, ret_ty, None);
-                        let le = self.lower_expr(end, var_types, ret_ty, None);
-                        let step_name = if let Some(se) = step {
-                            let lst = self.lower_expr(se, var_types, ret_ty, None);
-                            let sn = format!("__for_step_{}", id);
-                            stmts.push(Stmt::Let {
-                                name: sn.clone(),
-                                ty: Some(named_ty("Int")),
-                                value: lst,
-                                is_mut: false,
-                                span: sp,
-                            });
-                            Some(sn)
-                        } else {
-                            None
-                        };
-                        stmts.push(Stmt::Let {
-                            name: idx_name.clone(),
-                            ty: Some(named_ty("Int")),
-                            value: ls,
-                            is_mut: true,
-                            span: sp,
-                        });
-                        stmts.push(Stmt::Let {
-                            name: end_name.clone(),
-                            ty: Some(named_ty("Int")),
-                            value: le,
-                            is_mut: false,
-                            span: sp,
-                        });
-                        let mut loop_stmts = Vec::new();
-                        if let ForBinding::Ident(v) = binding {
-                            if v != "_" {
-                                body_vars.insert(v.clone(), named_ty("Int"));
-                                loop_stmts.push(Stmt::Let {
-                                    name: v.clone(),
-                                    ty: Some(named_ty("Int")),
-                                    value: Expr {
-                                        kind: ExprKind::Ident(idx_name.clone()),
-                                        span: sp,
-                                     id: Default::default() },
-                                    is_mut: false,
-                                    span: sp,
-                                });
-                            }
-                        }
-                        let step_val_expr = if let Some(sn) = step_name {
-                            Expr {
-                                kind: ExprKind::Ident(sn),
-                                span: sp,
-                             id: Default::default() }
-                        } else {
-                            Expr {
-                                kind: ExprKind::Int(1),
-                                span: sp,
-                             id: Default::default() }
-                        };
-                        loop_stmts.push(Stmt::Assign {
-                            target: Expr {
-                                kind: ExprKind::Ident(idx_name.clone()),
-                                span: sp,
-                             id: Default::default() },
-                            op: AssignOp::AddSet,
-                            value: step_val_expr,
-                            span: sp,
-                         id: Default::default() });
-                        let lb = self.lower_block(body, &mut body_vars, ret_ty);
-                        loop_stmts.extend(lb.stmts);
-                        if let Some(t) = lb.tail {
-                            loop_stmts.push(Stmt::Expr {
-                                expr: *t,
-                                is_discard: false,
-                                span: sp,
-                            });
-                        }
-                        stmts.push(Stmt::While {
-                            label: label.clone(),
-                            cond: Expr {
-                                kind: ExprKind::Binary {
-                                    op: BinOp::Lt,
-                                    left: Box::new(Expr {
-                                        kind: ExprKind::Ident(idx_name),
-                                        span: sp,
-                                     id: Default::default() }),
-                                    right: Box::new(Expr {
-                                        kind: ExprKind::Ident(end_name),
-                                        span: sp,
-                                     id: Default::default() }),
-                                },
-                                span: sp,
-                             id: Default::default() },
-                            invariants: vec![],
-                            decreases: None,
-                            body: Block {
-                                stmts: loop_stmts,
-                                tail: None,
-                                span: body.span,
-                            },
-                            span: sp,
-                        });
-                    } else {
-                        let li = self.lower_expr(iter, var_types, ret_ty, None);
-                        let iter_ty = self.resolve_alias(&self.infer_expr_ty(&li, var_types));
-                        match &iter_ty {
-                            // Case 2: Runtime `Range[Int]` value (represented as 2-tuple `(start, end)`)
-                            TypeExpr::Named { name, .. } if name == "Range" => {
-                                let src_name = format!("__for_rng_{}", id);
-                                stmts.push(Stmt::Let {
-                                    name: src_name.clone(),
-                                    ty: Some(TypeExpr::Tuple(vec![named_ty("Int"), named_ty("Int")], sp)),
-                                    value: li,
-                                    is_mut: false,
-                                    span: sp,
-                                });
-                                stmts.push(Stmt::Let {
-                                    name: end_name.clone(),
-                                    ty: Some(named_ty("Int")),
-                                    value: Expr {
-                                        kind: ExprKind::TupleIndex {
-                                            target: Box::new(Expr {
-                                                kind: ExprKind::Ident(src_name.clone()),
-                                                span: sp,
-                                             id: Default::default() }),
-                                            index: 1,
-                                        },
-                                        span: sp,
-                                     id: Default::default() },
-                                    is_mut: false,
-                                    span: sp,
-                                });
-                                stmts.push(Stmt::Let {
-                                    name: idx_name.clone(),
-                                    ty: Some(named_ty("Int")),
-                                    value: Expr {
-                                        kind: ExprKind::TupleIndex {
-                                            target: Box::new(Expr {
-                                                kind: ExprKind::Ident(src_name),
-                                                span: sp,
-                                             id: Default::default() }),
-                                            index: 0,
-                                        },
-                                        span: sp,
-                                     id: Default::default() },
-                                    is_mut: true,
-                                    span: sp,
-                                });
-                                let mut loop_stmts = Vec::new();
-                                if let ForBinding::Ident(v) = binding {
-                                    if v != "_" {
-                                        body_vars.insert(v.clone(), named_ty("Int"));
-                                        loop_stmts.push(Stmt::Let {
-                                            name: v.clone(),
-                                            ty: Some(named_ty("Int")),
-                                            value: Expr {
-                                                kind: ExprKind::Ident(idx_name.clone()),
-                                                span: sp,
-                                             id: Default::default() },
-                                            is_mut: false,
-                                            span: sp,
-                                        });
-                                    }
-                                }
-                                loop_stmts.push(Stmt::Assign {
-                                    target: Expr {
-                                        kind: ExprKind::Ident(idx_name.clone()),
-                                        span: sp,
-                                     id: Default::default() },
-                                    op: AssignOp::AddSet,
-                                    value: Expr {
-                                        kind: ExprKind::Int(1),
-                                        span: sp,
-                                     id: Default::default() },
-                                    span: sp,
-                                 id: Default::default() });
-                                let lb = self.lower_block(body, &mut body_vars, ret_ty);
-                                loop_stmts.extend(lb.stmts);
-                                if let Some(t) = lb.tail {
-                                    loop_stmts.push(Stmt::Expr {
-                                        expr: *t,
-                                        is_discard: false,
-                                        span: sp,
-                                    });
-                                }
-                                stmts.push(Stmt::While {
-                                    label: label.clone(),
-                                    cond: Expr {
-                                        kind: ExprKind::Binary {
-                                            op: BinOp::Lt,
-                                            left: Box::new(Expr {
-                                                kind: ExprKind::Ident(idx_name),
-                                                span: sp,
-                                             id: Default::default() }),
-                                            right: Box::new(Expr {
-                                                kind: ExprKind::Ident(end_name),
-                                                span: sp,
-                                             id: Default::default() }),
-                                        },
-                                        span: sp,
-                                     id: Default::default() },
-                                    invariants: vec![],
-                                    decreases: None,
-                                    body: Block {
-                                        stmts: loop_stmts,
-                                        tail: None,
-                                        span: body.span,
-                                    },
-                                    span: sp,
-                                });
-                            }
-                            // Case 3: `Map[K, V]` (dense SoA `keys` & `vals` lists!)
-                            TypeExpr::Named { name, args, .. } if name == "Map" => {
-                                let k_ty = args.first().cloned().unwrap_or_else(|| named_ty("Any"));
-                                let v_ty = args.get(1).cloned().unwrap_or_else(|| named_ty("Any"));
-                                let map_name = format!("__for_map_{}", id);
-                                let keys_name = format!("__for_keys_{}", id);
-                                let vals_name = format!("__for_vals_{}", id);
-                                stmts.push(Stmt::Let {
-                                    name: map_name.clone(),
-                                    ty: Some(iter_ty.clone()),
-                                    value: li,
-                                    is_mut: false,
-                                    span: sp,
-                                });
-                                stmts.push(Stmt::Let {
-                                    name: keys_name.clone(),
-                                    ty: Some(generic_ty("List", vec![k_ty.clone()])),
-                                    value: Expr {
-                                        kind: ExprKind::Field {
-                                            target: Box::new(Expr {
-                                                kind: ExprKind::Ident(map_name.clone()),
-                                                span: sp,
-                                             id: Default::default() }),
-                                            field: "keys".into(),
-                                        },
-                                        span: sp,
-                                     id: Default::default() },
-                                    is_mut: false,
-                                    span: sp,
-                                });
-                                let need_vals = matches!(binding, ForBinding::Tuple(ns) if ns.get(1).is_some_and(|v| v != "_"));
-                                if need_vals {
-                                    stmts.push(Stmt::Let {
-                                        name: vals_name.clone(),
-                                        ty: Some(generic_ty("List", vec![v_ty.clone()])),
-                                        value: Expr {
-                                            kind: ExprKind::Field {
-                                                target: Box::new(Expr {
-                                                    kind: ExprKind::Ident(map_name),
-                                                    span: sp,
-                                                 id: Default::default() }),
-                                                field: "vals".into(),
-                                            },
-                                            span: sp,
-                                         id: Default::default() },
-                                        is_mut: false,
-                                        span: sp,
-                                    });
-                                }
-                                stmts.push(Stmt::Let {
-                                    name: end_name.clone(),
-                                    ty: Some(named_ty("Int")),
-                                    value: Expr {
-                                        kind: ExprKind::Call {
-                                            callee: Box::new(Expr {
-                                                kind: ExprKind::Ident("len".into()),
-                                                span: sp,
-                                             id: Default::default() }),
-                                            args: vec![CallArg {
-                                                name: None,
-                                                value: Expr {
-                                                    kind: ExprKind::Ident(keys_name.clone()),
-                                                    span: sp,
-                                                 id: Default::default() },
-                                            }],
-                                        },
-                                        span: sp,
-                                     id: Default::default() },
-                                    is_mut: false,
-                                    span: sp,
-                                });
-                                stmts.push(Stmt::Let {
-                                    name: idx_name.clone(),
-                                    ty: Some(named_ty("Int")),
-                                    value: Expr {
-                                        kind: ExprKind::Int(0),
-                                        span: sp,
-                                     id: Default::default() },
-                                    is_mut: true,
-                                    span: sp,
-                                });
-                                let mut loop_stmts = Vec::new();
-                                match binding {
-                                    ForBinding::Ident(k) => {
-                                        if k != "_" {
-                                            body_vars.insert(k.clone(), k_ty.clone());
-                                            loop_stmts.push(Stmt::Let {
-                                                name: k.clone(),
-                                                ty: Some(k_ty),
-                                                value: Expr {
-                                                    kind: ExprKind::Index {
-                                                        target: Box::new(Expr {
-                                                            kind: ExprKind::Ident(keys_name),
-                                                            span: sp,
-                                                         id: Default::default() }),
-                                                        index: Box::new(Expr {
-                                                            kind: ExprKind::Ident(idx_name.clone()),
-                                                            span: sp,
-                                                         id: Default::default() }),
-                                                    },
-                                                    span: sp,
-                                                 id: Default::default() },
-                                                is_mut: false,
-                                                span: sp,
-                                            });
-                                        }
-                                    }
-                                    ForBinding::Tuple(ns) => {
-                                        if let Some(k) = ns.first() {
-                                            if k != "_" {
-                                                body_vars.insert(k.clone(), k_ty.clone());
-                                                loop_stmts.push(Stmt::Let {
-                                                    name: k.clone(),
-                                                    ty: Some(k_ty),
-                                                    value: Expr {
-                                                        kind: ExprKind::Index {
-                                                            target: Box::new(Expr {
-                                                                kind: ExprKind::Ident(keys_name),
-                                                                span: sp,
-                                                             id: Default::default() }),
-                                                            index: Box::new(Expr {
-                                                                kind: ExprKind::Ident(idx_name.clone()),
-                                                                span: sp,
-                                                             id: Default::default() }),
-                                                        },
-                                                        span: sp,
-                                                     id: Default::default() },
-                                                    is_mut: false,
-                                                    span: sp,
-                                                });
-                                            }
-                                        }
-                                        if let Some(v) = ns.get(1) {
-                                            if v != "_" {
-                                                body_vars.insert(v.clone(), v_ty.clone());
-                                                loop_stmts.push(Stmt::Let {
-                                                    name: v.clone(),
-                                                    ty: Some(v_ty),
-                                                    value: Expr {
-                                                        kind: ExprKind::Index {
-                                                            target: Box::new(Expr {
-                                                                kind: ExprKind::Ident(vals_name),
-                                                                span: sp,
-                                                             id: Default::default() }),
-                                                            index: Box::new(Expr {
-                                                                kind: ExprKind::Ident(idx_name.clone()),
-                                                                span: sp,
-                                                             id: Default::default() }),
-                                                        },
-                                                        span: sp,
-                                                     id: Default::default() },
-                                                    is_mut: false,
-                                                    span: sp,
-                                                });
-                                            }
-                                        }
-                                    }
-                                }
-                                loop_stmts.push(Stmt::Assign {
-                                    target: Expr {
-                                        kind: ExprKind::Ident(idx_name.clone()),
-                                        span: sp,
-                                     id: Default::default() },
-                                    op: AssignOp::AddSet,
-                                    value: Expr {
-                                        kind: ExprKind::Int(1),
-                                        span: sp,
-                                     id: Default::default() },
-                                    span: sp,
-                                 id: Default::default() });
-                                let lb = self.lower_block(body, &mut body_vars, ret_ty);
-                                loop_stmts.extend(lb.stmts);
-                                if let Some(t) = lb.tail {
-                                    loop_stmts.push(Stmt::Expr {
-                                        expr: *t,
-                                        is_discard: false,
-                                        span: sp,
-                                    });
-                                }
-                                stmts.push(Stmt::While {
-                                    label: label.clone(),
-                                    cond: Expr {
-                                        kind: ExprKind::Binary {
-                                            op: BinOp::Lt,
-                                            left: Box::new(Expr {
-                                                kind: ExprKind::Ident(idx_name),
-                                                span: sp,
-                                             id: Default::default() }),
-                                            right: Box::new(Expr {
-                                                kind: ExprKind::Ident(end_name),
-                                                span: sp,
-                                             id: Default::default() }),
-                                        },
-                                        span: sp,
-                                     id: Default::default() },
-                                    invariants: vec![],
-                                    decreases: None,
-                                    body: Block {
-                                        stmts: loop_stmts,
-                                        tail: None,
-                                        span: body.span,
-                                    },
-                                    span: sp,
-                                });
-                            }
-                            // Case 3.5: General `Iterator` protocol (`.next(inout self) -> Option[Item]`)
-                            other if self.resolve_for_iterator_elem_ty(other).is_some() => {
-                                let elem_ty = self
-                                    .resolve_for_iterator_elem_ty(other)
-                                    .unwrap_or_else(|| named_ty("Any"));
-                                let it_name = format!("__for_it_{}", id);
-                                let opt_name = format!("__for_opt_{}", id);
-                                let item_name = format!("__for_item_{}", id);
-                                stmts.push(Stmt::Let {
-                                    name: it_name.clone(),
-                                    ty: Some(iter_ty.clone()),
-                                    value: li,
-                                    is_mut: true,
-                                    span: sp,
-                                });
-                                let mut loop_vars = var_types.clone();
-                                loop_vars.insert(it_name.clone(), iter_ty.clone());
-                                let next_call_ast = Expr {
-                                    kind: ExprKind::Call {
-                                        callee: Box::new(Expr {
-                                            kind: ExprKind::Field {
-                                                target: Box::new(Expr {
-                                                    kind: ExprKind::Ident(it_name),
-                                                    span: sp,
-                                                 id: Default::default() }),
-                                                field: "next".into(),
-                                            },
-                                            span: sp,
-                                         id: Default::default() }),
-                                        args: Vec::new(),
-                                    },
-                                    span: sp,
-                                 id: Default::default() };
-                                let lowered_next =
-                                    self.lower_expr(&next_call_ast, &loop_vars, ret_ty, None);
-                                let opt_ty = generic_ty("Option", vec![elem_ty.clone()]);
-                                let mut some_stmts = Vec::new();
-                                match binding {
-                                    ForBinding::Ident(v) => {
-                                        if v != "_" {
-                                            body_vars.insert(v.clone(), elem_ty.clone());
-                                            some_stmts.push(Stmt::Let {
-                                                name: v.clone(),
-                                                ty: Some(elem_ty.clone()),
-                                                value: Expr {
-                                                    kind: ExprKind::Ident(item_name.clone()),
-                                                    span: sp,
-                                                 id: Default::default() },
-                                                is_mut: false,
-                                                span: sp,
-                                            });
-                                        }
-                                    }
-                                    ForBinding::Tuple(names) => {
-                                        let elems = match self.resolve_alias(&elem_ty) {
-                                            TypeExpr::Tuple(es, _) => es,
-                                            _ => vec![named_ty("Any"); names.len()],
-                                        };
-                                        for (k, n) in names.iter().enumerate() {
-                                            if n != "_" {
-                                                let et = elems
-                                                    .get(k)
-                                                    .cloned()
-                                                    .unwrap_or_else(|| named_ty("Any"));
-                                                body_vars.insert(n.clone(), et.clone());
-                                                some_stmts.push(Stmt::Let {
-                                                    name: n.clone(),
-                                                    ty: Some(et),
-                                                    value: Expr {
-                                                        kind: ExprKind::TupleIndex {
-                                                            target: Box::new(Expr {
-                                                                kind: ExprKind::Ident(item_name.clone()),
-                                                                span: sp,
-                                                             id: Default::default() }),
-                                                            index: k,
-                                                        },
-                                                        span: sp,
-                                                     id: Default::default() },
-                                                    is_mut: false,
-                                                    span: sp,
-                                                });
-                                            }
-                                        }
-                                    }
-                                }
-                                let lb = self.lower_block(body, &mut body_vars, ret_ty);
-                                some_stmts.extend(lb.stmts);
-                                if let Some(t) = lb.tail {
-                                    some_stmts.push(Stmt::Expr {
-                                        expr: *t,
-                                        is_discard: false,
-                                        span: sp,
-                                    });
-                                }
-                                let loop_stmts = vec![
-                                    Stmt::Let {
-                                        name: opt_name.clone(),
-                                        ty: Some(opt_ty),
-                                        value: lowered_next,
-                                        is_mut: false,
-                                        span: sp,
-                                    },
-                                    Stmt::Expr {
-                                        expr: Expr {
-                                            kind: ExprKind::Match {
-                                                scrutinee: Box::new(Expr {
-                                                    kind: ExprKind::Ident(opt_name),
-                                                    span: sp,
-                                                 id: Default::default() }),
-                                                arms: vec![
-                                                    MatchArm {
-                                                        patterns: vec![Pattern::Variant {
-                                                            name: "Some".into(),
-                                                            binding: Some(item_name),
-                                                            span: sp,
-                                                        }],
-                                                        guard: None,
-                                                        body: Expr {
-                                                            kind: ExprKind::Block(Block {
-                                                                stmts: some_stmts,
-                                                                tail: None,
-                                                                span: body.span,
-                                                            }),
-                                                            span: body.span,
-                                                         id: Default::default() },
-                                                        span: body.span,
-                                                    },
-                                                    MatchArm {
-                                                        patterns: vec![Pattern::Variant {
-                                                            name: "None".into(),
-                                                            binding: None,
-                                                            span: sp,
-                                                        }],
-                                                        guard: None,
-                                                        body: Expr {
-                                                            kind: ExprKind::Block(Block {
-                                                                stmts: vec![Stmt::Break { label: None, value: None, span: sp }],
-                                                                tail: None,
-                                                                span: sp,
-                                                            }),
-                                                            span: sp,
-                                                         id: Default::default() },
-                                                        span: sp,
-                                                    },
-                                                ],
-                                            },
-                                            span: sp,
-                                         id: Default::default() },
-                                        is_discard: false,
-                                        span: sp,
-                                    },
-                                ];
-                                stmts.push(Stmt::While {
-                                    label: label.clone(),
-                                    cond: Expr {
-                                        kind: ExprKind::Bool(true),
-                                        span: sp,
-                                     id: Default::default() },
-                                    invariants: vec![],
-                                    decreases: None,
-                                    body: Block {
-                                        stmts: loop_stmts,
-                                        tail: None,
-                                        span: body.span,
-                                    },
-                                    span: sp,
-                                });
-                            }
-                            // Case 4: `Array[T, N]` or `List[T]` (default iterable)
-                            _ => {
-                                let (elem_ty, fixed_len) = match &iter_ty {
-                                    TypeExpr::Array { elem, len, .. } => ((**elem).clone(), Some(*len)),
-                                    TypeExpr::Named { name, args, .. } if name == "List" => (
-                                        args.first().cloned().unwrap_or_else(|| named_ty("Any")),
-                                        None,
-                                    ),
-                                    _ => (named_ty("Any"), None),
-                                };
-                                let src_name = format!("__for_src_{}", id);
-                                stmts.push(Stmt::Let {
-                                    name: src_name.clone(),
-                                    ty: Some(iter_ty.clone()),
-                                    value: li,
-                                    is_mut: false,
-                                    span: sp,
-                                });
-                                let end_expr = if let Some(n) = fixed_len {
-                                    Expr {
-                                        kind: ExprKind::Int(n as i64),
-                                        span: sp,
-                                     id: Default::default() }
-                                } else {
-                                    Expr {
-                                        kind: ExprKind::Call {
-                                            callee: Box::new(Expr {
-                                                kind: ExprKind::Ident("len".into()),
-                                                span: sp,
-                                             id: Default::default() }),
-                                            args: vec![CallArg {
-                                                name: None,
-                                                value: Expr {
-                                                    kind: ExprKind::Ident(src_name.clone()),
-                                                    span: sp,
-                                                 id: Default::default() },
-                                            }],
-                                        },
-                                        span: sp,
-                                     id: Default::default() }
-                                };
-                                stmts.push(Stmt::Let {
-                                    name: end_name.clone(),
-                                    ty: Some(named_ty("Int")),
-                                    value: end_expr,
-                                    is_mut: false,
-                                    span: sp,
-                                });
-                                stmts.push(Stmt::Let {
-                                    name: idx_name.clone(),
-                                    ty: Some(named_ty("Int")),
-                                    value: Expr {
-                                        kind: ExprKind::Int(0),
-                                        span: sp,
-                                     id: Default::default() },
-                                    is_mut: true,
-                                    span: sp,
-                                });
-                                let mut loop_stmts = Vec::new();
-                                let idx_expr = Expr {
-                                    kind: ExprKind::Index {
-                                        target: Box::new(Expr {
-                                            kind: ExprKind::Ident(src_name),
-                                            span: sp,
-                                         id: Default::default() }),
-                                        index: Box::new(Expr {
-                                            kind: ExprKind::Ident(idx_name.clone()),
-                                            span: sp,
-                                         id: Default::default() }),
-                                    },
-                                    span: sp,
-                                 id: Default::default() };
-                                match binding {
-                                    ForBinding::Ident(v) => {
-                                        if v != "_" {
-                                            body_vars.insert(v.clone(), elem_ty.clone());
-                                            loop_stmts.push(Stmt::Let {
-                                                name: v.clone(),
-                                                ty: Some(elem_ty),
-                                                value: idx_expr,
-                                                is_mut: false,
-                                                span: sp,
-                                            });
-                                        }
-                                    }
-                                    ForBinding::Tuple(ns) => {
-                                        let tup_name = format!("__for_tup_{}", id);
-                                        loop_stmts.push(Stmt::Let {
-                                            name: tup_name.clone(),
-                                            ty: Some(elem_ty.clone()),
-                                            value: idx_expr,
-                                            is_mut: false,
-                                            span: sp,
-                                        });
-                                        let tup_elems = match self.resolve_alias(&elem_ty) {
-                                            TypeExpr::Tuple(es, _) => es,
-                                            _ => Vec::new(),
-                                        };
-                                        for (ti, tn) in ns.iter().enumerate() {
-                                            if tn != "_" {
-                                                let tty = tup_elems
-                                                    .get(ti)
-                                                    .cloned()
-                                                    .unwrap_or_else(|| named_ty("Any"));
-                                                body_vars.insert(tn.clone(), tty.clone());
-                                                loop_stmts.push(Stmt::Let {
-                                                    name: tn.clone(),
-                                                    ty: Some(tty),
-                                                    value: Expr {
-                                                        kind: ExprKind::TupleIndex {
-                                                            target: Box::new(Expr {
-                                                                kind: ExprKind::Ident(tup_name.clone()),
-                                                                span: sp,
-                                                             id: Default::default() }),
-                                                            index: ti,
-                                                        },
-                                                        span: sp,
-                                                     id: Default::default() },
-                                                    is_mut: false,
-                                                    span: sp,
-                                                });
-                                            }
-                                        }
-                                    }
-                                }
-                                loop_stmts.push(Stmt::Assign {
-                                    target: Expr {
-                                        kind: ExprKind::Ident(idx_name.clone()),
-                                        span: sp,
-                                     id: Default::default() },
-                                    op: AssignOp::AddSet,
-                                    value: Expr {
-                                        kind: ExprKind::Int(1),
-                                        span: sp,
-                                     id: Default::default() },
-                                    span: sp,
-                                 id: Default::default() });
-                                let lb = self.lower_block(body, &mut body_vars, ret_ty);
-                                loop_stmts.extend(lb.stmts);
-                                if let Some(t) = lb.tail {
-                                    loop_stmts.push(Stmt::Expr {
-                                        expr: *t,
-                                        is_discard: false,
-                                        span: sp,
-                                    });
-                                }
-                                stmts.push(Stmt::While {
-                                    label: label.clone(),
-                                    cond: Expr {
-                                        kind: ExprKind::Binary {
-                                            op: BinOp::Lt,
-                                            left: Box::new(Expr {
-                                                kind: ExprKind::Ident(idx_name),
-                                                span: sp,
-                                             id: Default::default() }),
-                                            right: Box::new(Expr {
-                                                kind: ExprKind::Ident(end_name),
-                                                span: sp,
-                                             id: Default::default() }),
-                                        },
-                                        span: sp,
-                                     id: Default::default() },
-                                    invariants: vec![],
-                                    decreases: None,
-                                    body: Block {
-                                        stmts: loop_stmts,
-                                        tail: None,
-                                        span: body.span,
-                                    },
-                                    span: sp,
-                                });
-                            }
-                        }
-                    }
+                    self.lower_for_stmt(label, binding, iter, step, body, *span, var_types, ret_ty, &mut stmts);
                 }
                 Stmt::Break { label, value, span } => {
                     let lv = value.as_deref().map(|e| Box::new(self.lower_expr(e, var_types, ret_ty, None)));
@@ -1658,4 +895,785 @@ impl LowerCtx {
         }
     }
 
+
+    #[inline(never)]
+    #[allow(clippy::too_many_arguments)]
+    fn lower_for_stmt(
+        &mut self,
+        label: &Option<String>,
+        binding: &ForBinding,
+        iter: &Expr,
+        step: &Option<Box<Expr>>,
+        body: &Block,
+        span: Span,
+        var_types: &mut BTreeMap<String, TypeExpr>,
+        ret_ty: Option<&TypeExpr>,
+        stmts: &mut Vec<Stmt>,
+    ) {
+        let span = &span;
+        let id = self.fresh_id();
+        let sp = *span;
+        let idx_name = format!("__for_i_{}", id);
+        let end_name = format!("__for_end_{}", id);
+        let mut body_vars = var_types.clone();
+
+        // Case 1: Range literal `for i in start..end [step k] { body }`
+        if let ExprKind::Range { start, end } = &iter.kind {
+            let ls = self.lower_expr(start, var_types, ret_ty, None);
+            let le = self.lower_expr(end, var_types, ret_ty, None);
+            let step_name = if let Some(se) = step {
+                let lst = self.lower_expr(se, var_types, ret_ty, None);
+                let sn = format!("__for_step_{}", id);
+                stmts.push(Stmt::Let {
+                    name: sn.clone(),
+                    ty: Some(named_ty("Int")),
+                    value: lst,
+                    is_mut: false,
+                    span: sp,
+                });
+                Some(sn)
+            } else {
+                None
+            };
+            stmts.push(Stmt::Let {
+                name: idx_name.clone(),
+                ty: Some(named_ty("Int")),
+                value: ls,
+                is_mut: true,
+                span: sp,
+            });
+            stmts.push(Stmt::Let {
+                name: end_name.clone(),
+                ty: Some(named_ty("Int")),
+                value: le,
+                is_mut: false,
+                span: sp,
+            });
+            let mut loop_stmts = Vec::new();
+            if let ForBinding::Ident(v) = binding {
+                if v != "_" {
+                    body_vars.insert(v.clone(), named_ty("Int"));
+                    loop_stmts.push(Stmt::Let {
+                        name: v.clone(),
+                        ty: Some(named_ty("Int")),
+                        value: Expr {
+                            kind: ExprKind::Ident(idx_name.clone()),
+                            span: sp,
+                         id: Default::default() },
+                        is_mut: false,
+                        span: sp,
+                    });
+                }
+            }
+            let step_val_expr = if let Some(sn) = step_name {
+                Expr {
+                    kind: ExprKind::Ident(sn),
+                    span: sp,
+                 id: Default::default() }
+            } else {
+                Expr {
+                    kind: ExprKind::Int(1),
+                    span: sp,
+                 id: Default::default() }
+            };
+            loop_stmts.push(Stmt::Assign {
+                target: Expr {
+                    kind: ExprKind::Ident(idx_name.clone()),
+                    span: sp,
+                 id: Default::default() },
+                op: AssignOp::AddSet,
+                value: step_val_expr,
+                span: sp,
+             id: Default::default() });
+            let lb = self.lower_block(body, &mut body_vars, ret_ty);
+            loop_stmts.extend(lb.stmts);
+            if let Some(t) = lb.tail {
+                loop_stmts.push(Stmt::Expr {
+                    expr: *t,
+                    is_discard: false,
+                    span: sp,
+                });
+            }
+            stmts.push(Stmt::While {
+                label: label.clone(),
+                cond: Expr {
+                    kind: ExprKind::Binary {
+                        op: BinOp::Lt,
+                        left: Box::new(Expr {
+                            kind: ExprKind::Ident(idx_name),
+                            span: sp,
+                         id: Default::default() }),
+                        right: Box::new(Expr {
+                            kind: ExprKind::Ident(end_name),
+                            span: sp,
+                         id: Default::default() }),
+                    },
+                    span: sp,
+                 id: Default::default() },
+                invariants: vec![],
+                decreases: None,
+                body: Block {
+                    stmts: loop_stmts,
+                    tail: None,
+                    span: body.span,
+                },
+                span: sp,
+            });
+        } else {
+            let li = self.lower_expr(iter, var_types, ret_ty, None);
+            let iter_ty = self.resolve_alias(&self.infer_expr_ty(&li, var_types));
+            match &iter_ty {
+                // Case 2: Runtime `Range[Int]` value (represented as 2-tuple `(start, end)`)
+                TypeExpr::Named { name, .. } if name == "Range" => {
+                    let src_name = format!("__for_rng_{}", id);
+                    stmts.push(Stmt::Let {
+                        name: src_name.clone(),
+                        ty: Some(TypeExpr::Tuple(vec![named_ty("Int"), named_ty("Int")], sp)),
+                        value: li,
+                        is_mut: false,
+                        span: sp,
+                    });
+                    stmts.push(Stmt::Let {
+                        name: end_name.clone(),
+                        ty: Some(named_ty("Int")),
+                        value: Expr {
+                            kind: ExprKind::TupleIndex {
+                                target: Box::new(Expr {
+                                    kind: ExprKind::Ident(src_name.clone()),
+                                    span: sp,
+                                 id: Default::default() }),
+                                index: 1,
+                            },
+                            span: sp,
+                         id: Default::default() },
+                        is_mut: false,
+                        span: sp,
+                    });
+                    stmts.push(Stmt::Let {
+                        name: idx_name.clone(),
+                        ty: Some(named_ty("Int")),
+                        value: Expr {
+                            kind: ExprKind::TupleIndex {
+                                target: Box::new(Expr {
+                                    kind: ExprKind::Ident(src_name),
+                                    span: sp,
+                                 id: Default::default() }),
+                                index: 0,
+                            },
+                            span: sp,
+                         id: Default::default() },
+                        is_mut: true,
+                        span: sp,
+                    });
+                    let mut loop_stmts = Vec::new();
+                    if let ForBinding::Ident(v) = binding {
+                        if v != "_" {
+                            body_vars.insert(v.clone(), named_ty("Int"));
+                            loop_stmts.push(Stmt::Let {
+                                name: v.clone(),
+                                ty: Some(named_ty("Int")),
+                                value: Expr {
+                                    kind: ExprKind::Ident(idx_name.clone()),
+                                    span: sp,
+                                 id: Default::default() },
+                                is_mut: false,
+                                span: sp,
+                            });
+                        }
+                    }
+                    loop_stmts.push(Stmt::Assign {
+                        target: Expr {
+                            kind: ExprKind::Ident(idx_name.clone()),
+                            span: sp,
+                         id: Default::default() },
+                        op: AssignOp::AddSet,
+                        value: Expr {
+                            kind: ExprKind::Int(1),
+                            span: sp,
+                         id: Default::default() },
+                        span: sp,
+                     id: Default::default() });
+                    let lb = self.lower_block(body, &mut body_vars, ret_ty);
+                    loop_stmts.extend(lb.stmts);
+                    if let Some(t) = lb.tail {
+                        loop_stmts.push(Stmt::Expr {
+                            expr: *t,
+                            is_discard: false,
+                            span: sp,
+                        });
+                    }
+                    stmts.push(Stmt::While {
+                        label: label.clone(),
+                        cond: Expr {
+                            kind: ExprKind::Binary {
+                                op: BinOp::Lt,
+                                left: Box::new(Expr {
+                                    kind: ExprKind::Ident(idx_name),
+                                    span: sp,
+                                 id: Default::default() }),
+                                right: Box::new(Expr {
+                                    kind: ExprKind::Ident(end_name),
+                                    span: sp,
+                                 id: Default::default() }),
+                            },
+                            span: sp,
+                         id: Default::default() },
+                        invariants: vec![],
+                        decreases: None,
+                        body: Block {
+                            stmts: loop_stmts,
+                            tail: None,
+                            span: body.span,
+                        },
+                        span: sp,
+                    });
+                }
+                // Case 3: `Map[K, V]` (dense SoA `keys` & `vals` lists!)
+                TypeExpr::Named { name, args, .. } if name == "Map" => {
+                    let k_ty = args.first().cloned().unwrap_or_else(|| named_ty("Any"));
+                    let v_ty = args.get(1).cloned().unwrap_or_else(|| named_ty("Any"));
+                    let map_name = format!("__for_map_{}", id);
+                    let keys_name = format!("__for_keys_{}", id);
+                    let vals_name = format!("__for_vals_{}", id);
+                    stmts.push(Stmt::Let {
+                        name: map_name.clone(),
+                        ty: Some(iter_ty.clone()),
+                        value: li,
+                        is_mut: false,
+                        span: sp,
+                    });
+                    stmts.push(Stmt::Let {
+                        name: keys_name.clone(),
+                        ty: Some(generic_ty("List", vec![k_ty.clone()])),
+                        value: Expr {
+                            kind: ExprKind::Field {
+                                target: Box::new(Expr {
+                                    kind: ExprKind::Ident(map_name.clone()),
+                                    span: sp,
+                                 id: Default::default() }),
+                                field: "keys".into(),
+                            },
+                            span: sp,
+                         id: Default::default() },
+                        is_mut: false,
+                        span: sp,
+                    });
+                    let need_vals = matches!(binding, ForBinding::Tuple(ns) if ns.get(1).is_some_and(|v| v != "_"));
+                    if need_vals {
+                        stmts.push(Stmt::Let {
+                            name: vals_name.clone(),
+                            ty: Some(generic_ty("List", vec![v_ty.clone()])),
+                            value: Expr {
+                                kind: ExprKind::Field {
+                                    target: Box::new(Expr {
+                                        kind: ExprKind::Ident(map_name),
+                                        span: sp,
+                                     id: Default::default() }),
+                                    field: "vals".into(),
+                                },
+                                span: sp,
+                             id: Default::default() },
+                            is_mut: false,
+                            span: sp,
+                        });
+                    }
+                    stmts.push(Stmt::Let {
+                        name: end_name.clone(),
+                        ty: Some(named_ty("Int")),
+                        value: Expr {
+                            kind: ExprKind::Call {
+                                callee: Box::new(Expr {
+                                    kind: ExprKind::Ident("len".into()),
+                                    span: sp,
+                                 id: Default::default() }),
+                                args: vec![CallArg {
+                                    name: None,
+                                    value: Expr {
+                                        kind: ExprKind::Ident(keys_name.clone()),
+                                        span: sp,
+                                     id: Default::default() },
+                                }],
+                            },
+                            span: sp,
+                         id: Default::default() },
+                        is_mut: false,
+                        span: sp,
+                    });
+                    stmts.push(Stmt::Let {
+                        name: idx_name.clone(),
+                        ty: Some(named_ty("Int")),
+                        value: Expr {
+                            kind: ExprKind::Int(0),
+                            span: sp,
+                         id: Default::default() },
+                        is_mut: true,
+                        span: sp,
+                    });
+                    let mut loop_stmts = Vec::new();
+                    match binding {
+                        ForBinding::Ident(k) => {
+                            if k != "_" {
+                                body_vars.insert(k.clone(), k_ty.clone());
+                                loop_stmts.push(Stmt::Let {
+                                    name: k.clone(),
+                                    ty: Some(k_ty),
+                                    value: Expr {
+                                        kind: ExprKind::Index {
+                                            target: Box::new(Expr {
+                                                kind: ExprKind::Ident(keys_name),
+                                                span: sp,
+                                             id: Default::default() }),
+                                            index: Box::new(Expr {
+                                                kind: ExprKind::Ident(idx_name.clone()),
+                                                span: sp,
+                                             id: Default::default() }),
+                                        },
+                                        span: sp,
+                                     id: Default::default() },
+                                    is_mut: false,
+                                    span: sp,
+                                });
+                            }
+                        }
+                        ForBinding::Tuple(ns) => {
+                            if let Some(k) = ns.first() {
+                                if k != "_" {
+                                    body_vars.insert(k.clone(), k_ty.clone());
+                                    loop_stmts.push(Stmt::Let {
+                                        name: k.clone(),
+                                        ty: Some(k_ty),
+                                        value: Expr {
+                                            kind: ExprKind::Index {
+                                                target: Box::new(Expr {
+                                                    kind: ExprKind::Ident(keys_name),
+                                                    span: sp,
+                                                 id: Default::default() }),
+                                                index: Box::new(Expr {
+                                                    kind: ExprKind::Ident(idx_name.clone()),
+                                                    span: sp,
+                                                 id: Default::default() }),
+                                            },
+                                            span: sp,
+                                         id: Default::default() },
+                                        is_mut: false,
+                                        span: sp,
+                                    });
+                                }
+                            }
+                            if let Some(v) = ns.get(1) {
+                                if v != "_" {
+                                    body_vars.insert(v.clone(), v_ty.clone());
+                                    loop_stmts.push(Stmt::Let {
+                                        name: v.clone(),
+                                        ty: Some(v_ty),
+                                        value: Expr {
+                                            kind: ExprKind::Index {
+                                                target: Box::new(Expr {
+                                                    kind: ExprKind::Ident(vals_name),
+                                                    span: sp,
+                                                 id: Default::default() }),
+                                                index: Box::new(Expr {
+                                                    kind: ExprKind::Ident(idx_name.clone()),
+                                                    span: sp,
+                                                 id: Default::default() }),
+                                            },
+                                            span: sp,
+                                         id: Default::default() },
+                                        is_mut: false,
+                                        span: sp,
+                                    });
+                                }
+                            }
+                        }
+                    }
+                    loop_stmts.push(Stmt::Assign {
+                        target: Expr {
+                            kind: ExprKind::Ident(idx_name.clone()),
+                            span: sp,
+                         id: Default::default() },
+                        op: AssignOp::AddSet,
+                        value: Expr {
+                            kind: ExprKind::Int(1),
+                            span: sp,
+                         id: Default::default() },
+                        span: sp,
+                     id: Default::default() });
+                    let lb = self.lower_block(body, &mut body_vars, ret_ty);
+                    loop_stmts.extend(lb.stmts);
+                    if let Some(t) = lb.tail {
+                        loop_stmts.push(Stmt::Expr {
+                            expr: *t,
+                            is_discard: false,
+                            span: sp,
+                        });
+                    }
+                    stmts.push(Stmt::While {
+                        label: label.clone(),
+                        cond: Expr {
+                            kind: ExprKind::Binary {
+                                op: BinOp::Lt,
+                                left: Box::new(Expr {
+                                    kind: ExprKind::Ident(idx_name),
+                                    span: sp,
+                                 id: Default::default() }),
+                                right: Box::new(Expr {
+                                    kind: ExprKind::Ident(end_name),
+                                    span: sp,
+                                 id: Default::default() }),
+                            },
+                            span: sp,
+                         id: Default::default() },
+                        invariants: vec![],
+                        decreases: None,
+                        body: Block {
+                            stmts: loop_stmts,
+                            tail: None,
+                            span: body.span,
+                        },
+                        span: sp,
+                    });
+                }
+                // Case 3.5: General `Iterator` protocol (`.next(inout self) -> Option[Item]`)
+                other if self.resolve_for_iterator_elem_ty(other).is_some() => {
+                    let elem_ty = self
+                        .resolve_for_iterator_elem_ty(other)
+                        .unwrap_or_else(|| named_ty("Any"));
+                    let it_name = format!("__for_it_{}", id);
+                    let opt_name = format!("__for_opt_{}", id);
+                    let item_name = format!("__for_item_{}", id);
+                    stmts.push(Stmt::Let {
+                        name: it_name.clone(),
+                        ty: Some(iter_ty.clone()),
+                        value: li,
+                        is_mut: true,
+                        span: sp,
+                    });
+                    let mut loop_vars = var_types.clone();
+                    loop_vars.insert(it_name.clone(), iter_ty.clone());
+                    let next_call_ast = Expr {
+                        kind: ExprKind::Call {
+                            callee: Box::new(Expr {
+                                kind: ExprKind::Field {
+                                    target: Box::new(Expr {
+                                        kind: ExprKind::Ident(it_name),
+                                        span: sp,
+                                     id: Default::default() }),
+                                    field: "next".into(),
+                                },
+                                span: sp,
+                             id: Default::default() }),
+                            args: Vec::new(),
+                        },
+                        span: sp,
+                     id: Default::default() };
+                    let lowered_next =
+                        self.lower_expr(&next_call_ast, &loop_vars, ret_ty, None);
+                    let opt_ty = generic_ty("Option", vec![elem_ty.clone()]);
+                    let mut some_stmts = Vec::new();
+                    match binding {
+                        ForBinding::Ident(v) => {
+                            if v != "_" {
+                                body_vars.insert(v.clone(), elem_ty.clone());
+                                some_stmts.push(Stmt::Let {
+                                    name: v.clone(),
+                                    ty: Some(elem_ty.clone()),
+                                    value: Expr {
+                                        kind: ExprKind::Ident(item_name.clone()),
+                                        span: sp,
+                                     id: Default::default() },
+                                    is_mut: false,
+                                    span: sp,
+                                });
+                            }
+                        }
+                        ForBinding::Tuple(names) => {
+                            let elems = match self.resolve_alias(&elem_ty) {
+                                TypeExpr::Tuple(es, _) => es,
+                                _ => vec![named_ty("Any"); names.len()],
+                            };
+                            for (k, n) in names.iter().enumerate() {
+                                if n != "_" {
+                                    let et = elems
+                                        .get(k)
+                                        .cloned()
+                                        .unwrap_or_else(|| named_ty("Any"));
+                                    body_vars.insert(n.clone(), et.clone());
+                                    some_stmts.push(Stmt::Let {
+                                        name: n.clone(),
+                                        ty: Some(et),
+                                        value: Expr {
+                                            kind: ExprKind::TupleIndex {
+                                                target: Box::new(Expr {
+                                                    kind: ExprKind::Ident(item_name.clone()),
+                                                    span: sp,
+                                                 id: Default::default() }),
+                                                index: k,
+                                            },
+                                            span: sp,
+                                         id: Default::default() },
+                                        is_mut: false,
+                                        span: sp,
+                                    });
+                                }
+                            }
+                        }
+                    }
+                    let lb = self.lower_block(body, &mut body_vars, ret_ty);
+                    some_stmts.extend(lb.stmts);
+                    if let Some(t) = lb.tail {
+                        some_stmts.push(Stmt::Expr {
+                            expr: *t,
+                            is_discard: false,
+                            span: sp,
+                        });
+                    }
+                    let loop_stmts = vec![
+                        Stmt::Let {
+                            name: opt_name.clone(),
+                            ty: Some(opt_ty),
+                            value: lowered_next,
+                            is_mut: false,
+                            span: sp,
+                        },
+                        Stmt::Expr {
+                            expr: Expr {
+                                kind: ExprKind::Match {
+                                    scrutinee: Box::new(Expr {
+                                        kind: ExprKind::Ident(opt_name),
+                                        span: sp,
+                                     id: Default::default() }),
+                                    arms: vec![
+                                        MatchArm {
+                                            patterns: vec![Pattern::Variant {
+                                                name: "Some".into(),
+                                                binding: Some(item_name),
+                                                span: sp,
+                                            }],
+                                            guard: None,
+                                            body: Expr {
+                                                kind: ExprKind::Block(Block {
+                                                    stmts: some_stmts,
+                                                    tail: None,
+                                                    span: body.span,
+                                                }),
+                                                span: body.span,
+                                             id: Default::default() },
+                                            span: body.span,
+                                        },
+                                        MatchArm {
+                                            patterns: vec![Pattern::Variant {
+                                                name: "None".into(),
+                                                binding: None,
+                                                span: sp,
+                                            }],
+                                            guard: None,
+                                            body: Expr {
+                                                kind: ExprKind::Block(Block {
+                                                    stmts: vec![Stmt::Break { label: None, value: None, span: sp }],
+                                                    tail: None,
+                                                    span: sp,
+                                                }),
+                                                span: sp,
+                                             id: Default::default() },
+                                            span: sp,
+                                        },
+                                    ],
+                                },
+                                span: sp,
+                             id: Default::default() },
+                            is_discard: false,
+                            span: sp,
+                        },
+                    ];
+                    stmts.push(Stmt::While {
+                        label: label.clone(),
+                        cond: Expr {
+                            kind: ExprKind::Bool(true),
+                            span: sp,
+                         id: Default::default() },
+                        invariants: vec![],
+                        decreases: None,
+                        body: Block {
+                            stmts: loop_stmts,
+                            tail: None,
+                            span: body.span,
+                        },
+                        span: sp,
+                    });
+                }
+                // Case 4: `Array[T, N]` or `List[T]` (default iterable)
+                _ => {
+                    let (elem_ty, fixed_len) = match &iter_ty {
+                        TypeExpr::Array { elem, len, .. } => ((**elem).clone(), Some(*len)),
+                        TypeExpr::Named { name, args, .. } if name == "List" => (
+                            args.first().cloned().unwrap_or_else(|| named_ty("Any")),
+                            None,
+                        ),
+                        _ => (named_ty("Any"), None),
+                    };
+                    let src_name = format!("__for_src_{}", id);
+                    stmts.push(Stmt::Let {
+                        name: src_name.clone(),
+                        ty: Some(iter_ty.clone()),
+                        value: li,
+                        is_mut: false,
+                        span: sp,
+                    });
+                    let end_expr = if let Some(n) = fixed_len {
+                        Expr {
+                            kind: ExprKind::Int(n as i64),
+                            span: sp,
+                         id: Default::default() }
+                    } else {
+                        Expr {
+                            kind: ExprKind::Call {
+                                callee: Box::new(Expr {
+                                    kind: ExprKind::Ident("len".into()),
+                                    span: sp,
+                                 id: Default::default() }),
+                                args: vec![CallArg {
+                                    name: None,
+                                    value: Expr {
+                                        kind: ExprKind::Ident(src_name.clone()),
+                                        span: sp,
+                                     id: Default::default() },
+                                }],
+                            },
+                            span: sp,
+                         id: Default::default() }
+                    };
+                    stmts.push(Stmt::Let {
+                        name: end_name.clone(),
+                        ty: Some(named_ty("Int")),
+                        value: end_expr,
+                        is_mut: false,
+                        span: sp,
+                    });
+                    stmts.push(Stmt::Let {
+                        name: idx_name.clone(),
+                        ty: Some(named_ty("Int")),
+                        value: Expr {
+                            kind: ExprKind::Int(0),
+                            span: sp,
+                         id: Default::default() },
+                        is_mut: true,
+                        span: sp,
+                    });
+                    let mut loop_stmts = Vec::new();
+                    let idx_expr = Expr {
+                        kind: ExprKind::Index {
+                            target: Box::new(Expr {
+                                kind: ExprKind::Ident(src_name),
+                                span: sp,
+                             id: Default::default() }),
+                            index: Box::new(Expr {
+                                kind: ExprKind::Ident(idx_name.clone()),
+                                span: sp,
+                             id: Default::default() }),
+                        },
+                        span: sp,
+                     id: Default::default() };
+                    match binding {
+                        ForBinding::Ident(v) => {
+                            if v != "_" {
+                                body_vars.insert(v.clone(), elem_ty.clone());
+                                loop_stmts.push(Stmt::Let {
+                                    name: v.clone(),
+                                    ty: Some(elem_ty),
+                                    value: idx_expr,
+                                    is_mut: false,
+                                    span: sp,
+                                });
+                            }
+                        }
+                        ForBinding::Tuple(ns) => {
+                            let tup_name = format!("__for_tup_{}", id);
+                            loop_stmts.push(Stmt::Let {
+                                name: tup_name.clone(),
+                                ty: Some(elem_ty.clone()),
+                                value: idx_expr,
+                                is_mut: false,
+                                span: sp,
+                            });
+                            let tup_elems = match self.resolve_alias(&elem_ty) {
+                                TypeExpr::Tuple(es, _) => es,
+                                _ => Vec::new(),
+                            };
+                            for (ti, tn) in ns.iter().enumerate() {
+                                if tn != "_" {
+                                    let tty = tup_elems
+                                        .get(ti)
+                                        .cloned()
+                                        .unwrap_or_else(|| named_ty("Any"));
+                                    body_vars.insert(tn.clone(), tty.clone());
+                                    loop_stmts.push(Stmt::Let {
+                                        name: tn.clone(),
+                                        ty: Some(tty),
+                                        value: Expr {
+                                            kind: ExprKind::TupleIndex {
+                                                target: Box::new(Expr {
+                                                    kind: ExprKind::Ident(tup_name.clone()),
+                                                    span: sp,
+                                                 id: Default::default() }),
+                                                index: ti,
+                                            },
+                                            span: sp,
+                                         id: Default::default() },
+                                        is_mut: false,
+                                        span: sp,
+                                    });
+                                }
+                            }
+                        }
+                    }
+                    loop_stmts.push(Stmt::Assign {
+                        target: Expr {
+                            kind: ExprKind::Ident(idx_name.clone()),
+                            span: sp,
+                         id: Default::default() },
+                        op: AssignOp::AddSet,
+                        value: Expr {
+                            kind: ExprKind::Int(1),
+                            span: sp,
+                         id: Default::default() },
+                        span: sp,
+                     id: Default::default() });
+                    let lb = self.lower_block(body, &mut body_vars, ret_ty);
+                    loop_stmts.extend(lb.stmts);
+                    if let Some(t) = lb.tail {
+                        loop_stmts.push(Stmt::Expr {
+                            expr: *t,
+                            is_discard: false,
+                            span: sp,
+                        });
+                    }
+                    stmts.push(Stmt::While {
+                        label: label.clone(),
+                        cond: Expr {
+                            kind: ExprKind::Binary {
+                                op: BinOp::Lt,
+                                left: Box::new(Expr {
+                                    kind: ExprKind::Ident(idx_name),
+                                    span: sp,
+                                 id: Default::default() }),
+                                right: Box::new(Expr {
+                                    kind: ExprKind::Ident(end_name),
+                                    span: sp,
+                                 id: Default::default() }),
+                            },
+                            span: sp,
+                         id: Default::default() },
+                        invariants: vec![],
+                        decreases: None,
+                        body: Block {
+                            stmts: loop_stmts,
+                            tail: None,
+                            span: body.span,
+                        },
+                        span: sp,
+                    });
+                }
+            }
+        }
+    }
 }

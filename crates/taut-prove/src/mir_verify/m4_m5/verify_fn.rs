@@ -1151,7 +1151,7 @@ pub(in crate::mir_verify) fn verify_single_fn_m5(
                     }
                 }
                 MirInst::Call {
-                    dst, callee, args, ..
+                    dst, callee, args, ty
                 } => {
                     if callee == "len" && args.len() == 1 {
                         match val_syms.get(&args[0]) {
@@ -1316,6 +1316,59 @@ pub(in crate::mir_verify) fn verify_single_fn_m5(
                             break;
                         }
                         b.assert_formula(ob);
+                    } else if matches!(
+                        callee.as_str(),
+                        "wrapping_add" | "wrapping_sub" | "wrapping_mul"
+                    ) && args.len() == 2
+                    {
+                        let (
+                            Some(M5Sym::Int {
+                                term: lt,
+                                bits: lbits,
+                                signed: lsigned,
+                            }),
+                            Some(M5Sym::Int { term: rt, .. }),
+                        ) = (val_syms.get(&args[0]), val_syms.get(&args[1]))
+                        else {
+                            return MirVerifyOutcome::Unsupported(format!(
+                                "`{}` requires Int operands in M5",
+                                callee
+                            ));
+                        };
+                        let (bits, signed) = ty.int_spec().unwrap_or((*lbits, *lsigned));
+                        let smt_op = match callee.as_str() {
+                            "wrapping_add" => "+",
+                            "wrapping_sub" => "-",
+                            _ => "*",
+                        };
+                        let raw = format!("({} {} {})", smt_op, lt, rt);
+                        let wrapped = if bits == 64 && !signed {
+                            format!("(mod {} 18446744073709551616)", raw)
+                        } else if bits == 64 && signed {
+                            format!(
+                                "(let ((__w (mod {} 18446744073709551616))) (ite (>= __w 9223372036854775808) (- __w 18446744073709551616) __w))",
+                                raw
+                            )
+                        } else {
+                            let modulus: i128 = 1i128 << bits;
+                            let half: i128 = 1i128 << (bits - 1);
+                            if signed {
+                                format!(
+                                    "(let ((__w (mod {} {}))) (ite (>= __w {}) (- __w {}) __w))",
+                                    raw, modulus, half, modulus
+                                )
+                            } else {
+                                format!("(mod {} {})", raw, modulus)
+                            }
+                        };
+                        val_syms.insert(
+                            *dst,
+                            M5Sym::Int {
+                                term: wrapped,
+                                bits,
+                                signed,
+                            },
+                        );
                     } else if let Some(cdecl) = ctx.decl_map.get(callee).copied() {
                         if !cdecl.is_pure {
                             return MirVerifyOutcome::Unsupported(format!(

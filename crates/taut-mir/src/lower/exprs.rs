@@ -254,19 +254,36 @@ impl<'a> FnLowerer<'a> {
                 if is_hir_text_cmp {
                     self.text_cmp_vals.insert(d);
                 }
-                let nsw = self
-                    .hints
-                    .proved_no_overflow
-                    .contains_for(expr.id, Some(&self.fn_name));
                 self.val_lines.insert(d, expr.span.line as u32);
-                self.emit(MirInst::BinOp {
-                    dst: d,
-                    op: op_name.to_string(),
-                    lhs: l,
-                    rhs: r,
-                    ty,
-                    proved_no_overflow: nsw,
-                });
+                if self.in_wrapping
+                    && !is_fp
+                    && matches!(op, BinOp::Add | BinOp::Sub | BinOp::Mul)
+                {
+                    let wfn = match op {
+                        BinOp::Add => "wrapping_add",
+                        BinOp::Sub => "wrapping_sub",
+                        _ => "wrapping_mul",
+                    };
+                    self.emit(MirInst::Call {
+                        dst: d,
+                        callee: wfn.to_string(),
+                        args: vec![l, r],
+                        ty,
+                    });
+                } else {
+                    let nsw = self
+                        .hints
+                        .proved_no_overflow
+                        .contains_for(expr.id, Some(&self.fn_name));
+                    self.emit(MirInst::BinOp {
+                        dst: d,
+                        op: op_name.to_string(),
+                        lhs: l,
+                        rhs: r,
+                        ty,
+                        proved_no_overflow: nsw,
+                    });
+                }
                 if !is_cmp && ty == MirType::Float32 {
                     self.val_ast_types.insert(
                         d,
@@ -302,19 +319,30 @@ impl<'a> FnLowerer<'a> {
                 };
                 let d = self.fresh_val(ty);
                 self.val_lines.insert(d, expr.span.line as u32);
-                if self
-                    .hints
-                    .proved_no_overflow
-                    .contains_for(expr.id, Some(&self.fn_name))
-                {
-                    self.proved_no_overflow_vals.insert(d);
+                if self.in_wrapping && matches!(op, UnOp::Neg) && !self.is_val_float_like(ov) {
+                    let z = self.fresh_val(ty);
+                    self.emit(MirInst::ConstInt { dst: z, val: 0 });
+                    self.emit(MirInst::Call {
+                        dst: d,
+                        callee: "wrapping_sub".to_string(),
+                        args: vec![z, ov],
+                        ty,
+                    });
+                } else {
+                    if self
+                        .hints
+                        .proved_no_overflow
+                        .contains_for(expr.id, Some(&self.fn_name))
+                    {
+                        self.proved_no_overflow_vals.insert(d);
+                    }
+                    self.emit(MirInst::UnaryOp {
+                        dst: d,
+                        op: format!("{:?}", op),
+                        operand: ov,
+                        ty,
+                    });
                 }
-                self.emit(MirInst::UnaryOp {
-                    dst: d,
-                    op: format!("{:?}", op),
-                    operand: ov,
-                    ty,
-                });
                 if matches!(op, UnOp::Neg) && self.is_val_f32(ov) {
                     if let Some(at) = self.val_ast_types.get(&ov).cloned() {
                         self.val_ast_types.insert(d, at);
@@ -330,6 +358,52 @@ impl<'a> FnLowerer<'a> {
                 Some(d)
             }
             ExprKind::Index { target, index } => {
+                if !matches!(&index.kind, ExprKind::Range { .. })
+                    && let ExprKind::Ident(cname) = &target.kind
+                    && !self.var_map.contains_key(cname)
+                    && let Some(spec) = self.rodata_arrays.get(cname).cloned()
+                {
+                    let idx_v = self.lower_expr(index, None)?;
+                    let safe = self
+                        .hints
+                        .proved_safe_indices
+                        .contains_for(expr.id, Some(&self.fn_name));
+                    let elem_ty = match spec.elem_ty_name.as_str() {
+                        "Int8" => MirType::Int8,
+                        "UInt8" | "Byte" => MirType::UInt8,
+                        "Int16" => MirType::Int16,
+                        "UInt16" => MirType::UInt16,
+                        "Int32" => MirType::Int32,
+                        "UInt32" => MirType::UInt32,
+                        "UInt64" | "USize" => MirType::UInt64,
+                        "Bool" => MirType::Bool,
+                        "Float32" => MirType::Float32,
+                        "Float" | "Float64" => MirType::Float,
+                        _ => MirType::Int,
+                    };
+                    let d = self.fresh_val(elem_ty);
+                    self.record_val_ast_type(
+                        d,
+                        TypeExpr::Named {
+                            name: spec.elem_ty_name.clone(),
+                            version: None,
+                            args: Vec::new(),
+                            span: expr.span,
+                        },
+                    );
+                    let callee = if safe {
+                        format!("__mir_rodata_load::{}", cname)
+                    } else {
+                        format!("__mir_rodata_load_chk::{}", cname)
+                    };
+                    self.emit(MirInst::Call {
+                        dst: d,
+                        callee,
+                        args: vec![idx_v],
+                        ty: elem_ty,
+                    });
+                    return Some(d);
+                }
                 let t = self.lower_expr(target, None)?;
                 if let ExprKind::Range { start, end } = &index.kind {
                     let s = self.lower_expr(start, None)?;
@@ -1110,6 +1184,13 @@ impl<'a> FnLowerer<'a> {
                 Some(unwrapped)
             }
             ExprKind::Block(b) | ExprKind::Unsafe(b) => self.lower_block(b),
+            ExprKind::Wrapping(b) => {
+                let prev = self.in_wrapping;
+                self.in_wrapping = true;
+                let res = self.lower_block(b);
+                self.in_wrapping = prev;
+                res
+            }
             ExprKind::Comptime(b) => {
                 let _ = self.lower_block(b)?;
                 let d = self.fresh_val(MirType::Any);
@@ -1497,7 +1578,7 @@ impl<'a> FnLowerer<'a> {
         None
     }
 
-    fn bitfield_backing_mir_ty(sk: taut_syntax::layout::ScalarKind) -> MirType {
+    pub(crate) fn bitfield_backing_mir_ty(sk: taut_syntax::layout::ScalarKind) -> MirType {
         use taut_syntax::layout::ScalarKind;
         match sk {
             ScalarKind::I8 => MirType::Int8,

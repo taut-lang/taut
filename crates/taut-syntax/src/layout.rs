@@ -870,7 +870,7 @@ fn rewrite_repr_enum_expr(
                 rewrite_repr_enum_expr(eb, ctx, shadowed);
             }
         }
-        ExprKind::Block(b) | ExprKind::Unsafe(b) | ExprKind::Comptime(b) => {
+        ExprKind::Block(b) | ExprKind::Unsafe(b) | ExprKind::Wrapping(b) | ExprKind::Comptime(b) => {
             let mut sh = shadowed.clone();
             rewrite_repr_enum_block(b, ctx, &mut sh);
         }

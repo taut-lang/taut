@@ -323,7 +323,7 @@ fn subst_spec_in_expr(
                 subst_spec_in_expr(&mut arm.body, subst, csubst);
             }
         }
-        ExprKind::Block(b) | ExprKind::Unsafe(b) | ExprKind::Comptime(b) => {
+        ExprKind::Block(b) | ExprKind::Unsafe(b) | ExprKind::Wrapping(b) | ExprKind::Comptime(b) => {
             subst_spec_in_block(b, subst, csubst);
         }
         ExprKind::ComptimeFor { iter, body, .. } => {
@@ -656,7 +656,7 @@ pub(super) fn expand_record_updates(
                     desugar_expr(&mut arm.body, rec_by_name, self_rec, counter, prov_out, next_prov_id);
                 }
             }
-            ExprKind::Block(b) | ExprKind::Unsafe(b) | ExprKind::Comptime(b) => {
+            ExprKind::Block(b) | ExprKind::Unsafe(b) | ExprKind::Wrapping(b) | ExprKind::Comptime(b) => {
                 desugar_block(b, rec_by_name, self_rec, counter, prov_out, next_prov_id);
             }
             ExprKind::ComptimeFor { iter, body, .. } => {

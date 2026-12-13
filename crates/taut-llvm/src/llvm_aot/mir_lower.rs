@@ -374,6 +374,7 @@ pub(super) struct MirLlvmLowerer<'a> {
     pub(super) enum_tags: &'a BTreeMap<String, i64>,
     pub(super) syscall_map: &'a BTreeMap<String, &'static str>,
     pub(super) extern_fns: &'a BTreeMap<String, ExternFnDecl>,
+    pub(super) rodata_arrays: &'a BTreeMap<String, taut_syntax::ast_helpers::RodataArraySpec>,
     pub(super) sret_pod_fns: &'a BTreeMap<String, LlvmRecordLayout>,
     pub(super) opt_unboxed_fns: &'a BTreeSet<String>,
     pub(super) checked_overflow: bool,
@@ -1375,6 +1376,15 @@ impl<'a> MirLlvmLowerer<'a> {
                             }
                             continue;
                         }
+                        if let Some((tname, _)) = taut_mir::parse_rodata_load_callee(callee)
+                            && args.len() == 1
+                            && self.rodata_arrays.contains_key(tname)
+                        {
+                            if self.val_is_aggregate(&args[0]) {
+                                return false;
+                            }
+                            continue;
+                        }
                         if matches!(
                             callee.as_str(),
                             "wrapping_add" | "wrapping_sub" | "wrapping_mul"
@@ -1624,6 +1634,7 @@ pub(super) fn try_emit_sync_fn_from_mir(
         enum_tags: cg.enum_tags,
         syscall_map: cg.syscall_map,
         extern_fns: cg.extern_fns,
+        rodata_arrays: cg.rodata_arrays,
         sret_pod_fns: cg.sret_pod_fns,
         opt_unboxed_fns: cg.opt_unboxed_fns,
         checked_overflow: cg.checked_overflow,

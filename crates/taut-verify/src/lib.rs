@@ -11,6 +11,7 @@ pub mod gpu_writes;
 pub mod mir;
 pub(crate) mod mir_linear;
 pub mod pairwise;
+pub mod pins;
 pub(crate) mod pkg_digest;
 pub mod pkg_meta;
 pub mod pkg_meta_plan;

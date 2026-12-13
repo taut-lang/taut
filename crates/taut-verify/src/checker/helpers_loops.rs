@@ -265,7 +265,7 @@ impl CheckerCtx {
                             .as_deref()
                             .is_none_or(|eb| check_expr_no_escape_v(eb, v, mutated, pre_env, saw_inc))
                 }
-                ExprKind::Block(b) | ExprKind::Unsafe(b) | ExprKind::Comptime(b) => {
+                ExprKind::Block(b) | ExprKind::Unsafe(b) | ExprKind::Wrapping(b) | ExprKind::Comptime(b) => {
                     check_block_monotonic(b, v, mutated, pre_env, saw_inc)
                 }
                 ExprKind::Match { scrutinee, arms } => {
@@ -444,7 +444,7 @@ impl CheckerCtx {
                             .as_deref()
                             .is_none_or(|eb| check_expr_no_escape_dec(eb, v, mutated, pre_env, saw_dec))
                 }
-                ExprKind::Block(b) | ExprKind::Unsafe(b) | ExprKind::Comptime(b) => {
+                ExprKind::Block(b) | ExprKind::Unsafe(b) | ExprKind::Wrapping(b) | ExprKind::Comptime(b) => {
                     check_block_dec(b, v, mutated, pre_env, saw_dec)
                 }
                 ExprKind::Match { scrutinee, arms } => {
@@ -1123,7 +1123,7 @@ impl CheckerCtx {
                             .iter()
                             .any(|a| expr_has_early_exit(&a.body, in_inner_loop))
                 }
-                ExprKind::Block(b) | ExprKind::Unsafe(b) => block_has_early_exit(b, in_inner_loop),
+                ExprKind::Block(b) | ExprKind::Unsafe(b) | ExprKind::Wrapping(b) => block_has_early_exit(b, in_inner_loop),
                 ExprKind::Try(_) => true,
                 _ => false,
             }
@@ -1225,7 +1225,7 @@ impl CheckerCtx {
                             .iter()
                             .any(|a| expr_mutates_or_calls_list(&a.body, xs))
                 }
-                ExprKind::Block(b) | ExprKind::Unsafe(b) => {
+                ExprKind::Block(b) | ExprKind::Unsafe(b) | ExprKind::Wrapping(b) => {
                     b.stmts.iter().any(|st| stmt_mutates_or_calls_list(st, xs))
                         || b.tail
                             .as_deref()

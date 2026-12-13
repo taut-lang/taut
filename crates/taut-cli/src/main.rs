@@ -268,11 +268,17 @@ fn subcommand_help(subcmd: &str) -> Option<&'static str> {
                -h, --help                  Print this help message",
         ),
         "verify-proofs" => Some(
-            "taut verify-proofs — Independently audit exported proof certificates\n\n\
+            "taut verify-proofs — Independently audit exported proof certificates & @verify.pin source pins\n\n\
              USAGE:\n  \
-               taut verify-proofs <dir> [--solver kernel|lean4|z3|cvc5|auto]\n\n\
+               taut verify-proofs [<dir>] [--solver kernel|lean4|z3|cvc5|auto] [--pins <verify/pins.txt>] [--scan <path>] [--update-pins] [--lean <file.lean>] [--report-json <out.json>]\n\n\
              OPTIONS:\n  \
                --solver <kind>             Audit backend (default: auto)\n  \
+               --pins <file>               Verify Marmot-style canonical token-hash pins manifest\n  \
+               --root <dir>                Root directory for resolving relative pin/Lean paths\n  \
+               --scan <path>               Scan .taut files/dirs for `@verify.pin(...)` attributes\n  \
+               --update-pins               Recompute and write canonical token-hash pins manifest\n  \
+               --lean <file.lean>          Audit standalone Lean 4 proof file (`0 sorry`, `#print axioms`)\n  \
+               --report-json <path>        Emit strict D-53 non-conflating verification receipt JSON\n  \
                -h, --help                  Print this help message",
         ),
         "prove" => Some(

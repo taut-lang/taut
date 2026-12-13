@@ -367,7 +367,7 @@ fn mark_all_mentioned(expr: &Expr, cands: &BTreeSet<String>, escaped: &mut BTree
                 mark_all_mentioned(&a.body, cands, escaped);
             }
         }
-        ExprKind::Block(b) | ExprKind::Unsafe(b) => mark_escapes_block(b, true, cands, escaped),
+        ExprKind::Block(b) | ExprKind::Unsafe(b) | ExprKind::Wrapping(b) => mark_escapes_block(b, true, cands, escaped),
         ExprKind::Lambda { body, .. } => mark_all_mentioned(body, cands, escaped),
         _ => {}
     }
@@ -575,7 +575,7 @@ fn mark_escapes_expr(
                 mark_escapes_expr(&a.body, in_escape_pos, cands, escaped);
             }
         }
-        ExprKind::Block(b) | ExprKind::Unsafe(b) => {
+        ExprKind::Block(b) | ExprKind::Unsafe(b) | ExprKind::Wrapping(b) => {
             mark_escapes_block(b, in_escape_pos, cands, escaped);
         }
         ExprKind::Lambda { body, .. } => mark_all_mentioned(body, cands, escaped),
@@ -780,7 +780,7 @@ fn check_fip_expr(
             check_fip_expr(target, fn_name, fip_fns, no_heap_fns, non_alloc_builtins, budget, used, diags);
             check_fip_expr(index, fn_name, fip_fns, no_heap_fns, non_alloc_builtins, budget, used, diags);
         }
-        ExprKind::Block(b) | ExprKind::Unsafe(b) => {
+        ExprKind::Block(b) | ExprKind::Unsafe(b) | ExprKind::Wrapping(b) => {
             check_fip_block(b, fn_name, fip_fns, no_heap_fns, non_alloc_builtins, budget, used, diags);
         }
         _ => {}
@@ -957,7 +957,7 @@ fn check_stack_uses_expr(
                 check_stack_uses_expr(&a.body, candidates, disqualified, false);
             }
         }
-        ExprKind::Block(b) | ExprKind::Unsafe(b) => check_stack_uses_block(b, candidates, disqualified),
+        ExprKind::Block(b) | ExprKind::Unsafe(b) | ExprKind::Wrapping(b) => check_stack_uses_block(b, candidates, disqualified),
         ExprKind::Lambda { body, .. } => check_stack_uses_expr(body, candidates, disqualified, false),
         _ => {}
     }
@@ -1070,7 +1070,7 @@ fn check_arena_escape_expr(expr: &Expr, fn_name: &str, diags: &mut Vec<Diagnosti
                 check_arena_escape_expr(eb, fn_name, diags);
             }
         }
-        ExprKind::Block(b) | ExprKind::Unsafe(b) => check_arena_escape_block(b, fn_name, diags),
+        ExprKind::Block(b) | ExprKind::Unsafe(b) | ExprKind::Wrapping(b) => check_arena_escape_block(b, fn_name, diags),
         ExprKind::Binary { left, right, .. } => {
             check_arena_escape_expr(left, fn_name, diags);
             check_arena_escape_expr(right, fn_name, diags);
@@ -1105,6 +1105,7 @@ pub fn verify_checkfree_function(
         proved_nonzero_divs,
         infallible_casts,
         is_float_expr,
+        false,
         &mut diags,
     );
     diags
@@ -1119,17 +1120,19 @@ fn check_checkfree_block(
     nz_div: &ProofSet,
     infallible: &ProofSet,
     is_float: &dyn Fn(&Expr) -> bool,
+    in_wrapping: bool,
     diags: &mut Vec<Diagnostic>,
 ) {
     for s in &blk.stmts {
         match s {
             Stmt::Let { value, .. } | Stmt::LetTuple { value, .. } => {
-                check_checkfree_expr(value, fn_name, safe_idx, no_ovf, nz_div, infallible, is_float, diags);
+                check_checkfree_expr(value, fn_name, safe_idx, no_ovf, nz_div, infallible, is_float, in_wrapping, diags);
             }
             Stmt::Assign { id, target, op, value, .. } => {
-                check_checkfree_expr(target, fn_name, safe_idx, no_ovf, nz_div, infallible, is_float, diags);
-                check_checkfree_expr(value, fn_name, safe_idx, no_ovf, nz_div, infallible, is_float, diags);
-                if matches!(op, AssignOp::AddSet | AssignOp::SubSet | AssignOp::MulSet)
+                check_checkfree_expr(target, fn_name, safe_idx, no_ovf, nz_div, infallible, is_float, in_wrapping, diags);
+                check_checkfree_expr(value, fn_name, safe_idx, no_ovf, nz_div, infallible, is_float, in_wrapping, diags);
+                if !in_wrapping
+                    && matches!(op, AssignOp::AddSet | AssignOp::SubSet | AssignOp::MulSet)
                     && !is_float(target)
                     && !is_float(value)
                     && !no_ovf.contains_for(*id, Some(fn_name))
@@ -1138,25 +1141,25 @@ fn check_checkfree_block(
                 }
             }
             Stmt::Return { value: Some(e), .. } | Stmt::Expr { expr: e, .. } | Stmt::Assert { cond: e, proof: None, .. } => {
-                check_checkfree_expr(e, fn_name, safe_idx, no_ovf, nz_div, infallible, is_float, diags);
+                check_checkfree_expr(e, fn_name, safe_idx, no_ovf, nz_div, infallible, is_float, in_wrapping, diags);
             }
             Stmt::Assert { proof: Some(_), .. } => {}
             Stmt::While { cond, body, .. } => {
-                check_checkfree_expr(cond, fn_name, safe_idx, no_ovf, nz_div, infallible, is_float, diags);
-                check_checkfree_block(body, fn_name, safe_idx, no_ovf, nz_div, infallible, is_float, diags);
+                check_checkfree_expr(cond, fn_name, safe_idx, no_ovf, nz_div, infallible, is_float, in_wrapping, diags);
+                check_checkfree_block(body, fn_name, safe_idx, no_ovf, nz_div, infallible, is_float, in_wrapping, diags);
             }
             Stmt::For { iter, body, .. } => {
-                check_checkfree_expr(iter, fn_name, safe_idx, no_ovf, nz_div, infallible, is_float, diags);
-                check_checkfree_block(body, fn_name, safe_idx, no_ovf, nz_div, infallible, is_float, diags);
+                check_checkfree_expr(iter, fn_name, safe_idx, no_ovf, nz_div, infallible, is_float, in_wrapping, diags);
+                check_checkfree_block(body, fn_name, safe_idx, no_ovf, nz_div, infallible, is_float, in_wrapping, diags);
             }
             Stmt::Mutate { body, .. } | Stmt::Phase { body, .. } | Stmt::Defer { body, .. } => {
-                check_checkfree_block(body, fn_name, safe_idx, no_ovf, nz_div, infallible, is_float, diags);
+                check_checkfree_block(body, fn_name, safe_idx, no_ovf, nz_div, infallible, is_float, in_wrapping, diags);
             }
             Stmt::Ghost { .. } | Stmt::Return { value: None, .. } | Stmt::Break { .. } | Stmt::Continue { .. } => {}
         }
     }
     if let Some(t) = &blk.tail {
-        check_checkfree_expr(t, fn_name, safe_idx, no_ovf, nz_div, infallible, is_float, diags);
+        check_checkfree_expr(t, fn_name, safe_idx, no_ovf, nz_div, infallible, is_float, in_wrapping, diags);
     }
 }
 
@@ -1169,6 +1172,7 @@ fn check_checkfree_expr(
     nz_div: &ProofSet,
     infallible: &ProofSet,
     is_float: &dyn Fn(&Expr) -> bool,
+    in_wrapping: bool,
     diags: &mut Vec<Diagnostic>,
 ) {
     match &expr.kind {
@@ -1187,12 +1191,12 @@ fn check_checkfree_expr(
                     counterexample: BTreeMap::new(),
                 });
             }
-            check_checkfree_expr(target, fn_name, safe_idx, no_ovf, nz_div, infallible, is_float, diags);
-            check_checkfree_expr(index, fn_name, safe_idx, no_ovf, nz_div, infallible, is_float, diags);
+            check_checkfree_expr(target, fn_name, safe_idx, no_ovf, nz_div, infallible, is_float, in_wrapping, diags);
+            check_checkfree_expr(index, fn_name, safe_idx, no_ovf, nz_div, infallible, is_float, in_wrapping, diags);
         }
         ExprKind::Binary { op, left, right } => {
             let flt = is_float(left) || is_float(right);
-            if !flt && matches!(op, BinOp::Add | BinOp::Sub | BinOp::Mul) && !no_ovf.contains_for(expr.id, Some(fn_name)) {
+            if !in_wrapping && !flt && matches!(op, BinOp::Add | BinOp::Sub | BinOp::Mul) && !no_ovf.contains_for(expr.id, Some(fn_name)) {
                 diags.push(Diagnostic {
                     code: "E0622".into(),
                     message: format!(
@@ -1201,7 +1205,7 @@ fn check_checkfree_expr(
                     ),
                     span: expr.span,
                     notes: vec![
-                        "constrain operand ranges with `where` / `requires` or use `wrapping_add` / `wrapping_sub` / `wrapping_mul`".into(),
+                        "constrain operand ranges with `where` / `requires` or use `wrapping { ... }` / `wrapping_add` / `wrapping_sub` / `wrapping_mul`".into(),
                     ],
                     counterexample: BTreeMap::new(),
                 });
@@ -1218,8 +1222,8 @@ fn check_checkfree_expr(
                     counterexample: BTreeMap::new(),
                 });
             }
-            check_checkfree_expr(left, fn_name, safe_idx, no_ovf, nz_div, infallible, is_float, diags);
-            check_checkfree_expr(right, fn_name, safe_idx, no_ovf, nz_div, infallible, is_float, diags);
+            check_checkfree_expr(left, fn_name, safe_idx, no_ovf, nz_div, infallible, is_float, in_wrapping, diags);
+            check_checkfree_expr(right, fn_name, safe_idx, no_ovf, nz_div, infallible, is_float, in_wrapping, diags);
         }
         ExprKind::TryCast { expr: inner, .. } => {
             if !infallible.contains_for(expr.id, Some(fn_name)) {
@@ -1234,7 +1238,7 @@ fn check_checkfree_expr(
                     counterexample: BTreeMap::new(),
                 });
             }
-            check_checkfree_expr(inner, fn_name, safe_idx, no_ovf, nz_div, infallible, is_float, diags);
+            check_checkfree_expr(inner, fn_name, safe_idx, no_ovf, nz_div, infallible, is_float, in_wrapping, diags);
         }
         ExprKind::Unary { expr: e, .. }
         | ExprKind::Field { target: e, .. }
@@ -1244,45 +1248,48 @@ fn check_checkfree_expr(
         | ExprKind::Cast { expr: e, .. }
         | ExprKind::ArrayRepeat { value: e, .. }
         | ExprKind::GenericInst { expr: e, .. } => {
-            check_checkfree_expr(e, fn_name, safe_idx, no_ovf, nz_div, infallible, is_float, diags);
+            check_checkfree_expr(e, fn_name, safe_idx, no_ovf, nz_div, infallible, is_float, in_wrapping, diags);
         }
         ExprKind::Call { callee, args } => {
-            check_checkfree_expr(callee, fn_name, safe_idx, no_ovf, nz_div, infallible, is_float, diags);
+            check_checkfree_expr(callee, fn_name, safe_idx, no_ovf, nz_div, infallible, is_float, in_wrapping, diags);
             for a in args {
-                check_checkfree_expr(&a.value, fn_name, safe_idx, no_ovf, nz_div, infallible, is_float, diags);
+                check_checkfree_expr(&a.value, fn_name, safe_idx, no_ovf, nz_div, infallible, is_float, in_wrapping, diags);
             }
         }
         ExprKind::RecordLit { fields, .. } => {
             for (_, v) in fields {
-                check_checkfree_expr(v, fn_name, safe_idx, no_ovf, nz_div, infallible, is_float, diags);
+                check_checkfree_expr(v, fn_name, safe_idx, no_ovf, nz_div, infallible, is_float, in_wrapping, diags);
             }
         }
         ExprKind::List(es) | ExprKind::Tuple(es) => {
             for e in es {
-                check_checkfree_expr(e, fn_name, safe_idx, no_ovf, nz_div, infallible, is_float, diags);
+                check_checkfree_expr(e, fn_name, safe_idx, no_ovf, nz_div, infallible, is_float, in_wrapping, diags);
             }
         }
         ExprKind::If { cond, then_block, else_branch } => {
-            check_checkfree_expr(cond, fn_name, safe_idx, no_ovf, nz_div, infallible, is_float, diags);
-            check_checkfree_block(then_block, fn_name, safe_idx, no_ovf, nz_div, infallible, is_float, diags);
+            check_checkfree_expr(cond, fn_name, safe_idx, no_ovf, nz_div, infallible, is_float, in_wrapping, diags);
+            check_checkfree_block(then_block, fn_name, safe_idx, no_ovf, nz_div, infallible, is_float, in_wrapping, diags);
             if let Some(eb) = else_branch {
-                check_checkfree_expr(eb, fn_name, safe_idx, no_ovf, nz_div, infallible, is_float, diags);
+                check_checkfree_expr(eb, fn_name, safe_idx, no_ovf, nz_div, infallible, is_float, in_wrapping, diags);
             }
         }
         ExprKind::Match { scrutinee, arms } => {
-            check_checkfree_expr(scrutinee, fn_name, safe_idx, no_ovf, nz_div, infallible, is_float, diags);
+            check_checkfree_expr(scrutinee, fn_name, safe_idx, no_ovf, nz_div, infallible, is_float, in_wrapping, diags);
             for a in arms {
                 if let Some(g) = &a.guard {
-                    check_checkfree_expr(g, fn_name, safe_idx, no_ovf, nz_div, infallible, is_float, diags);
+                    check_checkfree_expr(g, fn_name, safe_idx, no_ovf, nz_div, infallible, is_float, in_wrapping, diags);
                 }
-                check_checkfree_expr(&a.body, fn_name, safe_idx, no_ovf, nz_div, infallible, is_float, diags);
+                check_checkfree_expr(&a.body, fn_name, safe_idx, no_ovf, nz_div, infallible, is_float, in_wrapping, diags);
             }
         }
         ExprKind::Block(b) | ExprKind::Unsafe(b) => {
-            check_checkfree_block(b, fn_name, safe_idx, no_ovf, nz_div, infallible, is_float, diags);
+            check_checkfree_block(b, fn_name, safe_idx, no_ovf, nz_div, infallible, is_float, in_wrapping, diags);
+        }
+        ExprKind::Wrapping(b) => {
+            check_checkfree_block(b, fn_name, safe_idx, no_ovf, nz_div, infallible, is_float, true, diags);
         }
         ExprKind::Lambda { body, .. } => {
-            check_checkfree_expr(body, fn_name, safe_idx, no_ovf, nz_div, infallible, is_float, diags);
+            check_checkfree_expr(body, fn_name, safe_idx, no_ovf, nz_div, infallible, is_float, in_wrapping, diags);
         }
         _ => {}
     }
@@ -1416,7 +1423,7 @@ where
                 ExprKind::Field { target, .. } | ExprKind::Index { target, .. } => {
                     self.expr_is_rc_value(target)
                 }
-                ExprKind::Block(b) | ExprKind::Unsafe(b) => {
+                ExprKind::Block(b) | ExprKind::Unsafe(b) | ExprKind::Wrapping(b) => {
                     b.tail.as_deref().is_some_and(|t| self.expr_is_rc_value(t))
                 }
                 ExprKind::If { then_block, else_branch, .. } => {
@@ -1558,7 +1565,7 @@ where
                         }
                     }
                 }
-                ExprKind::Block(b) | ExprKind::Unsafe(b) => {
+                ExprKind::Block(b) | ExprKind::Unsafe(b) | ExprKind::Wrapping(b) => {
                     self.check_block(b, live_after);
                 }
                 ExprKind::If {
@@ -1867,7 +1874,7 @@ fn collect_ident_reads_expr(expr: &Expr, out: &mut BTreeSet<String>) {
                 collect_ident_reads_expr(e, out);
             }
         }
-        ExprKind::Block(b) | ExprKind::Unsafe(b) => collect_ident_reads_block(b, out),
+        ExprKind::Block(b) | ExprKind::Unsafe(b) | ExprKind::Wrapping(b) => collect_ident_reads_block(b, out),
         ExprKind::If {
             cond,
             then_block,

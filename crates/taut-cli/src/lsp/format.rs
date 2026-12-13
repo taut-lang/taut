@@ -337,6 +337,7 @@ pub(super) fn attribute_hover(name: &str) -> Option<String> {
         "verify.model_check" => "```taut\n@verify.model_check(name = \"...\", init = ..., events = ..., invariants = [...])\n```\n\nExhaustive Shared-MIR state-machine model check (also exportable to TLA+).",
         "verify.lemma" => "```taut\n@verify.lemma\n```\n\nZero-overhead proof lemma whose `ensures` facts are injected into callers.",
         "verify.lean" => "```taut\n@verify.lean(proof = \"proofs/lemmas.lean\", theorem = \"fn_proved\")\n```\n\nDischarges function `ensures` contracts via the Lean 4 kernel with content-addressed incremental certification (`lean_certs`) and zero-cost reverse feedback into L0/L1-Z3.",
+        "verify.pin" => "```taut\n@verify.pin(\"proofs/lean4/Model.lean#theorem_name\")\n```\n\nPins the canonical lexer-token SHA-256 of this function to an external proof artifact audited by `taut verify-proofs --pins` (comment/whitespace invariant, fail-closed on 1-token semantic drift).",
         "verify.checkfree" => "```taut\n@verify.checkfree\n```\n\nRequires all array/slice bounds checks to be proved away statically (`E0704`).",
         "verify.strict_match" => "```taut\n@verify.strict_match\n```\n\nEnforces explicit pattern coverage without top-level wildcard `_` fallback (`E0302`).",
         "lock.lattice" => "```taut\n@lock.lattice\n```\n\nDeclares an enum whose variant order defines a deadlock-free lock acquisition lattice.",

@@ -193,7 +193,7 @@ impl CheckerCtx {
                         )
                     })
                 }
-                ExprKind::Block(b) | ExprKind::Unsafe(b) | ExprKind::Comptime(b) => {
+                ExprKind::Block(b) | ExprKind::Unsafe(b) | ExprKind::Wrapping(b) | ExprKind::Comptime(b) => {
                     block_can_shrink_list(this, b, xs, is_non_shrinking_method, is_self_push_rhs)
                 }
                 ExprKind::Binary { left, right, .. }
@@ -441,6 +441,90 @@ impl CheckerCtx {
         out
     }
 
+    /// Soundly builds `eff_end <= len(xs)` when a `for` loop upper bound `raw_end` is `len(xs)` or
+    /// `xs.len()` and `xs` is a `List`/`Bytes` that cannot shrink inside `body`
+    /// (e.g. `for i in 0..len(xs) { xs[i] = ... }`), enabling L0Fast bounds-check elision!
+    pub(super) fn non_shrinking_for_len_upper_bound_expr(
+        &self,
+        raw_end: &Expr,
+        eff_end: &Expr,
+        body: &Block,
+        var_types: &BTreeMap<String, TypeExpr>,
+        sp: Span,
+    ) -> Option<Expr> {
+        let xs = match &raw_end.kind {
+            ExprKind::Call { callee, args } => match &callee.kind {
+                ExprKind::Ident(f) if (f == "len" || f == "bytes_len") && args.len() == 1 => {
+                    match &args[0].value.kind {
+                        ExprKind::Ident(s) => s.clone(),
+                        _ => return None,
+                    }
+                }
+                ExprKind::Field { target, field }
+                    if matches!(field.as_str(), "len" | "byte_len") && args.is_empty() =>
+                {
+                    match &target.kind {
+                        ExprKind::Ident(s) => s.clone(),
+                        _ => return None,
+                    }
+                }
+                _ => return None,
+            },
+            _ => return None,
+        };
+        let is_list_or_bytes = var_types.get(&xs).is_some_and(|ty| {
+            matches!(
+                self.resolve_base_type(ty),
+                TypeExpr::Named { name, .. } if name == "List" || name == "Bytes"
+            )
+        });
+        if !is_list_or_bytes {
+            return None;
+        }
+        let mut fake_env = L0Env::default();
+        fake_env.set_int(format!("__len__{}", xs), AbsInt::exact(1));
+        let mut muts = BTreeSet::new();
+        muts.insert(xs.clone());
+        let invs = self.synthesize_monotonic_list_len_invariants(
+            None,
+            body,
+            &muts,
+            &fake_env,
+            var_types,
+            sp,
+        );
+        if invs.is_empty() {
+            return None;
+        }
+        Some(Expr {
+            kind: ExprKind::Binary {
+                op: BinOp::Le,
+                left: Box::new(eff_end.clone()),
+                right: Box::new(Expr {
+                    kind: ExprKind::Call {
+                        callee: Box::new(Expr {
+                            kind: ExprKind::Ident("len".into()),
+                            span: sp,
+                            id: Default::default(),
+                        }),
+                        args: vec![CallArg {
+                            name: None,
+                            value: Expr {
+                                kind: ExprKind::Ident(xs),
+                                span: sp,
+                                id: Default::default(),
+                            },
+                        }],
+                    },
+                    span: sp,
+                    id: Default::default(),
+                }),
+            },
+            span: sp,
+            id: Default::default(),
+        })
+    }
+
     /// Soundly synthesizes post-loop `len(xs) == l0 + end` (e.g., `len(xs) == n` for `var xs = []`)
     /// for canonical unit-step `for _ in 0..n { ...; xs.push(v) }` / `xs = push(xs, v)` loops
     /// when `n >= 0`, `body` has no early exit, and `xs` has a single unconditional push.
@@ -661,7 +745,7 @@ impl CheckerCtx {
                 }
                 Some((mc, ms))
             }
-            ExprKind::Block(b) | ExprKind::Unsafe(b) => self.analyze_loop_counter_updates(b, iv),
+            ExprKind::Block(b) | ExprKind::Unsafe(b) | ExprKind::Wrapping(b) => self.analyze_loop_counter_updates(b, iv),
             _ => Some((0, 0)),
         }
     }
@@ -859,7 +943,7 @@ pub(super) fn collect_masked_loop_var_updates(blk: &Block, var_name: &str, found
                     visit_expr(&a.body, var_name, found);
                 }
             }
-            ExprKind::Block(b) | ExprKind::Unsafe(b) => {
+            ExprKind::Block(b) | ExprKind::Unsafe(b) | ExprKind::Wrapping(b) => {
                 collect_masked_loop_var_updates(b, var_name, found);
             }
             ExprKind::Call { callee, args } => {
@@ -1044,7 +1128,7 @@ pub(super) fn collect_assigned_idents_block(blk: &Block, local_bound: &BTreeSet<
 
 pub(super) fn collect_assigned_idents_expr(expr: &Expr, bound: &BTreeSet<String>, out: &mut BTreeSet<String>) {
     match &expr.kind {
-        ExprKind::Block(b) | ExprKind::Unsafe(b) | ExprKind::Comptime(b) => {
+        ExprKind::Block(b) | ExprKind::Unsafe(b) | ExprKind::Wrapping(b) | ExprKind::Comptime(b) => {
             collect_assigned_idents_block(b, bound, out);
         }
         ExprKind::If { cond, then_block, else_branch } => {
@@ -1149,7 +1233,7 @@ pub(super) fn collect_lambda_mutated_vars_expr(expr: &Expr, out: &mut BTreeSet<S
             let bound: BTreeSet<String> = params.iter().map(|p| p.name.clone()).collect();
             collect_assigned_idents_expr(body, &bound, out);
         }
-        ExprKind::Block(b) | ExprKind::Unsafe(b) | ExprKind::Comptime(b) => {
+        ExprKind::Block(b) | ExprKind::Unsafe(b) | ExprKind::Wrapping(b) | ExprKind::Comptime(b) => {
             collect_lambda_mutated_vars_block(b, out);
         }
         ExprKind::If { cond, then_block, else_branch } => {

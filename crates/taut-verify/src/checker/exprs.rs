@@ -762,19 +762,25 @@ impl CheckerCtx {
                     expr.span,
                 );
             } else if self.is_int_ty(&raw_it) && !self.is_float_ty(&raw_it) {
-                let sk = self.scalar_kind_of_ty(&raw_it);
-                let ty_dep = self.type_depends_on_active_tparam(&raw_it);
-                self.check_signed_neg_overflow_safety(
-                    expr.id,
-                    inner,
-                    sk,
-                    ty_dep,
-                    cur_fn,
-                    env,
-                    smt_int_vars,
-                    smt_premises,
-                    expr.span,
-                );
+                if self.in_wrapping {
+                    if expr.id.is_valid() {
+                        self.hir.wrapping_arith_nodes.insert(expr.id);
+                    }
+                } else {
+                    let sk = self.scalar_kind_of_ty(&raw_it);
+                    let ty_dep = self.type_depends_on_active_tparam(&raw_it);
+                    self.check_signed_neg_overflow_safety(
+                        expr.id,
+                        inner,
+                        sk,
+                        ty_dep,
+                        cur_fn,
+                        env,
+                        smt_int_vars,
+                        smt_premises,
+                        expr.span,
+                    );
+                }
             }
         }
     }
@@ -1032,6 +1038,11 @@ impl CheckerCtx {
                             && r_int
                             && matches!(op, BinOp::Add | BinOp::Sub | BinOp::Mul)
                         {
+                            if self.in_wrapping {
+                                if expr.id.is_valid() {
+                                    self.hir.wrapping_arith_nodes.insert(expr.id);
+                                }
+                            } else {
                             let ty_dep = self.type_depends_on_active_tparam(&raw_lt)
                                 || self.type_depends_on_active_tparam(&rt);
                             if prove_binop_no_overflow(*op, left, right, l_sk.or(r_sk), env) {
@@ -1078,6 +1089,7 @@ impl CheckerCtx {
                                     smt_premises,
                                     expr.span,
                                 );
+                            }
                             }
                         }
                     }
@@ -1553,6 +1565,24 @@ impl CheckerCtx {
                 );
                 let src_ty = self.resolve_base_type(&self.infer_expr_type(inner, var_types));
                 let dst_ty = self.resolve_base_type(ty);
+                if let Some(sk_src) = self.scalar_kind_of_ty(&src_ty)
+                    && let Some(sk_dst) = self.scalar_kind_of_ty(&dst_ty)
+                    && let (Some(smin), Some(smax), Some(dmin), Some(dmax)) = (
+                        sk_src.min_i128(),
+                        sk_src.max_i128(),
+                        sk_dst.min_i128(),
+                        sk_dst.max_i128(),
+                    )
+                    && smin >= dmin
+                    && smax <= dmax
+                    && let Some(crs) = self
+                        .cur_call_ret_syms
+                        .get(&(inner.span.start, inner.span.end))
+                        .cloned()
+                {
+                    self.cur_call_ret_syms
+                        .insert((expr.span.start, expr.span.end), crs);
+                }
                 let src_is_repr_int_enum = matches!(
                     &src_ty,
                     TypeExpr::Named { name, .. }
@@ -1711,6 +1741,19 @@ impl CheckerCtx {
                     saw_return,
                 );
                 self.in_unsafe = prev;
+            }
+            ExprKind::Wrapping(blk) => {
+                self.check_wrapping_block(
+                    blk,
+                    cur_fn,
+                    env,
+                    smt_int_vars,
+                    smt_premises,
+                    var_types,
+                    mutable_vars,
+                    active_mutate,
+                    saw_return,
+                );
             }
             ExprKind::Index { target, index } => {
                 self.check_expr(
@@ -2181,5 +2224,4 @@ impl CheckerCtx {
             _ => {}
         }
     }
-
 }

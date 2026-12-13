@@ -267,11 +267,7 @@ impl CheckerCtx {
                         } else {
                             None
                         };
-                    let pre_abs = if let Some(ref fk) = let_else_rec_field_src {
-                        env.get_int(fk)
-                    } else {
-                        env.eval_abs_int(value, None)
-                    };
+                    let pre_abs = if self.in_wrapping { AbsInt::top() } else if let Some(ref fk) = let_else_rec_field_src { env.get_int(fk) } else { env.eval_abs_int(value, None) };
                     let pre_bit_mask = if let Some(ref fk) = let_else_rec_field_src {
                         env.bit_masks.get(fk).copied()
                     } else {
@@ -663,7 +659,8 @@ impl CheckerCtx {
                             ));
                         }
                     }
-                    if self.is_int_ty(&effective_ty)
+                    if !self.in_wrapping
+                        && self.is_int_ty(&effective_ty)
                         && !expr_mentions_ident(value, name)
                     {
                         let bind_eq = Expr {
@@ -725,17 +722,8 @@ impl CheckerCtx {
                     if self.is_int_type_name(&effective_ty.display_name()) {
                         smt_int_vars.insert(name.clone());
                         if allow_smt_bind_eq && self.expr_smt_encodable(&rhs_for_smt) {
-                            let eq = Expr {
-                                kind: ExprKind::Binary {
-                                    op: BinOp::Eq,
-                                    left: Box::new(Expr {
-                                        kind: ExprKind::Ident(name.clone()),
-                                        span: *span,
-                                     id: Default::default() }),
-                                    right: Box::new(rhs_for_smt.clone()),
-                                },
-                                span: *span,
-                             id: Default::default() };
+                            let rhs_smt = self.wrap_smt_rhs(&rhs_for_smt, *span);
+                            let eq = Expr { kind: ExprKind::Binary { op: BinOp::Eq, left: Box::new(Expr { kind: ExprKind::Ident(name.clone()), span: *span, id: Default::default() }), right: Box::new(rhs_smt) }, span: *span, id: Default::default() };
                             smt_premises.push((eq, BTreeMap::new()));
                         } else {
                             // Bridge sound L0 domain bounds (e.g. `len(x) >= 0`, `byte_at in [-1, 255]`,
@@ -1753,6 +1741,12 @@ impl CheckerCtx {
                                             if s.starts_with("__for_hi_") {
                                                 body_env.set_int(s.clone(), end_abs);
                                                 body_vars.insert(s.clone());
+                                                if let ExprKind::Range { end: raw_end, .. } = &iter.kind
+                                                    && let Some(le) = self.non_shrinking_for_len_upper_bound_expr(raw_end, &eff_end, body, var_types, *span)
+                                                {
+                                                    body_env.assume_expr(&le, None);
+                                                    body_premises.push((le, BTreeMap::new()));
+                                                }
                                             }
                                         }
                                         let ge = Expr {

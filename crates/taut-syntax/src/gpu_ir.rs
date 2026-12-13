@@ -367,6 +367,7 @@ impl<'a> GpuDeviceInliner<'a> {
             },
             ExprKind::Block(b) => ExprKind::Block(self.inline_block(b, depth)),
             ExprKind::Unsafe(b) => ExprKind::Unsafe(self.inline_block(b, depth)),
+            ExprKind::Wrapping(b) => ExprKind::Wrapping(self.inline_block(b, depth)),
             ExprKind::List(es) => {
                 ExprKind::List(es.iter().map(|e| self.inline_expr(e, depth)).collect())
             }
@@ -556,6 +557,7 @@ impl<'a> GpuDeviceInliner<'a> {
             },
             ExprKind::Block(b) => ExprKind::Block(self.rename_block(b, prefix, env)),
             ExprKind::Unsafe(b) => ExprKind::Unsafe(self.rename_block(b, prefix, env)),
+            ExprKind::Wrapping(b) => ExprKind::Wrapping(self.rename_block(b, prefix, env)),
             ExprKind::List(es) => {
                 ExprKind::List(es.iter().map(|e| self.rename_expr(e, prefix, env)).collect())
             }
@@ -704,6 +706,7 @@ pub fn fold_gpu_target_capabilities(
             }
             ExprKind::Block(b) => Expr { kind: ExprKind::Block(fold_block(b, has_sg, has_f16, is_wgsl)), span: e.span , id: Default::default() },
             ExprKind::Unsafe(b) => Expr { kind: ExprKind::Unsafe(fold_block(b, has_sg, has_f16, is_wgsl)), span: e.span , id: Default::default() },
+            ExprKind::Wrapping(b) => Expr { kind: ExprKind::Wrapping(fold_block(b, has_sg, has_f16, is_wgsl)), span: e.span , id: Default::default() },
             ExprKind::Cast { expr: inner, ty } => Expr {
                 kind: ExprKind::Cast { expr: Box::new(fold_expr(inner, has_sg, has_f16, is_wgsl)), ty: ty.clone() },
                 span: e.span,

@@ -311,7 +311,7 @@ pub(super) fn rename_ident_in_expr_checked(expr: &mut Expr, old_name: &str, new_
             }
             true
         }
-        ExprKind::Block(blk) => rename_ident_in_block_checked(blk, old_name, new_name),
+        ExprKind::Block(blk) | ExprKind::Wrapping(blk) => rename_ident_in_block_checked(blk, old_name, new_name),
         ExprKind::Match { scrutinee, arms } => {
             if !rename_ident_in_expr_checked(scrutinee, old_name, new_name) {
                 return false;
@@ -521,7 +521,7 @@ pub(super) fn expr_contains_old(expr: &Expr) -> bool {
                         || expr_contains_old(&a.body)
                 })
         }
-        ExprKind::Block(b) | ExprKind::Unsafe(b) | ExprKind::Comptime(b) => block_contains_old(b),
+        ExprKind::Block(b) | ExprKind::Unsafe(b) | ExprKind::Wrapping(b) | ExprKind::Comptime(b) => block_contains_old(b),
         ExprKind::ComptimeFor { iter, body, .. } => {
             expr_contains_old(iter) || block_contains_old(body)
         }
@@ -555,7 +555,7 @@ pub(super) fn expr_contains_break(expr: &Expr) -> bool {
                 || else_branch.as_deref().is_some_and(expr_contains_break)
         }
         ExprKind::Match { arms, .. } => arms.iter().any(|a| expr_contains_break(&a.body)),
-        ExprKind::Block(b) | ExprKind::Unsafe(b) => block_contains_break(b),
+        ExprKind::Block(b) | ExprKind::Unsafe(b) | ExprKind::Wrapping(b) => block_contains_break(b),
         _ => false,
     }
 }

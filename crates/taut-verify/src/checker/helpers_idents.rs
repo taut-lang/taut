@@ -167,7 +167,7 @@ pub(super) fn collect_all_idents_expr(expr: &Expr, out: &mut BTreeSet<String>) {
                 collect_all_idents_expr(&a.body, out);
             }
         }
-        ExprKind::Block(b) | ExprKind::Unsafe(b) | ExprKind::Comptime(b) => {
+        ExprKind::Block(b) | ExprKind::Unsafe(b) | ExprKind::Wrapping(b) | ExprKind::Comptime(b) => {
             collect_all_idents_block(b, out);
         }
         ExprKind::ComptimeFor { binding, iter, body } => {
@@ -381,7 +381,7 @@ pub(super) fn collect_expr_var_refs(
                 collect_expr_var_refs(&a.body, subst, out);
             }
         }
-        ExprKind::Block(b) | ExprKind::Unsafe(b) | ExprKind::Comptime(b) => {
+        ExprKind::Block(b) | ExprKind::Unsafe(b) | ExprKind::Wrapping(b) | ExprKind::Comptime(b) => {
             collect_expr_var_refs_block(b, subst, out);
         }
         ExprKind::ComptimeFor { iter, body, .. } => {
@@ -504,7 +504,7 @@ pub(super) fn collect_mutated_captured_idents_expr(
                 collect_mutated_captured_idents_expr(eb, bound, out);
             }
         }
-        ExprKind::Block(b) | ExprKind::Unsafe(b) => {
+        ExprKind::Block(b) | ExprKind::Unsafe(b) | ExprKind::Wrapping(b) => {
             collect_mutated_captured_idents_block(b, bound, out);
         }
         ExprKind::Match { scrutinee, arms } => {
@@ -646,7 +646,7 @@ pub(super) fn collect_captured_idents_expr(
                 collect_captured_idents_expr(eb, bound, out);
             }
         }
-        ExprKind::Block(b) | ExprKind::Unsafe(b) => collect_captured_idents_block(b, bound, out),
+        ExprKind::Block(b) | ExprKind::Unsafe(b) | ExprKind::Wrapping(b) => collect_captured_idents_block(b, bound, out),
         ExprKind::Match { scrutinee, arms } => {
             collect_captured_idents_expr(scrutinee, bound, out);
             for arm in arms {

@@ -538,6 +538,100 @@ pub(crate) fn emit_stack_array_store(
     emit_stack_array_store_prepared(body_out, next_tmp, &ep, &vreg, spec);
 }
 
+/// Emits a zero-heap, zero-startup `.rodata` load for `pub const TABLE [T; N] = ...`.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn emit_rodata_array_load(
+    ctx: &mut super::calls::CallEmitCtx<'_>,
+    dst: MirVal,
+    table_name: &str,
+    proved_in_bounds: bool,
+    idx_val: MirVal,
+) -> Result<(), String> {
+    let spec = ctx
+        .rodata_arrays
+        .get(table_name)
+        .ok_or_else(|| format!("Kova: missing .rodata array `{}`", table_name))?
+        .clone();
+    let sym = if let Some(existing) = ctx.rodata_arr_syms.get(table_name) {
+        existing.clone()
+    } else {
+        let name = format!("__kova_rodata_arr_{}", spec.sanitized_symbol());
+        ctx.data_blobs.push((name.clone(), spec.raw_bytes.clone()));
+        ctx.rodata_arr_syms.insert(table_name.to_string(), name.clone());
+        name
+    };
+    let idx_reg = coerce_reg(
+        ctx.body_out,
+        ctx.next_tmp,
+        ctx.used_bcast,
+        reg_name(idx_val),
+        ctx.emitted_tys.get(&idx_val).copied().unwrap_or(KirScalar::I64),
+        KirScalar::I64,
+    );
+    let base_reg = (ctx.next_tmp)("robase");
+    let _ = writeln!(ctx.body_out, "    {} = sym_addr.ptr<as0> @{}", base_reg, sym);
+    let shift = match spec.elem_bytes {
+        1 => 0,
+        2 => 1,
+        4 => 2,
+        _ => 3,
+    };
+    let kir_scalar = if spec.is_float {
+        KirScalar::F64
+    } else if spec.is_bool {
+        KirScalar::I1
+    } else {
+        KirScalar::I64
+    };
+    if spec.is_float && spec.elem_bytes == 4 {
+        if !proved_in_bounds {
+            let sid = *ctx.split_counter;
+            *ctx.split_counter += 1;
+            let ok_lbl = format!("rog_ok_{}_{}", ctx.bb.id.0, sid);
+            let oob_lbl = format!("rog_oob_{}_{}", ctx.bb.id.0, sid);
+            let cn = (ctx.next_tmp)("ron");
+            let oob = (ctx.next_tmp)("rooob");
+            let _ = writeln!(ctx.body_out, "    {} = const.i64 {}", cn, spec.len);
+            let _ = writeln!(ctx.body_out, "    {} = icmp.uge.i1 {}, {}", oob, idx_reg, cn);
+            let _ = writeln!(ctx.body_out, "    br.cold {}, {}(), {}()", oob, oob_lbl, ok_lbl);
+            let _ = writeln!(ctx.body_out, "{}():", oob_lbl);
+            let _ = writeln!(ctx.body_out, "    trap 2");
+            let _ = writeln!(ctx.body_out, "{}():", ok_lbl);
+        }
+        let sh = (ctx.next_tmp)("rosh");
+        let off = (ctx.next_tmp)("rooff");
+        let ep = (ctx.next_tmp)("roep");
+        let f32r = (ctx.next_tmp)("rof32");
+        let _ = writeln!(ctx.body_out, "    {} = const.i64 2", sh);
+        let _ = writeln!(ctx.body_out, "    {} = shl.i64 {}, {}", off, idx_reg, sh);
+        let _ = writeln!(ctx.body_out, "    {} = ptr_add.ptr<as0> {}, {}", ep, base_reg, off);
+        let _ = writeln!(ctx.body_out, "    {} = load.f32 {}, align 4", f32r, ep);
+        let _ = writeln!(ctx.body_out, "    {} = fpext.f64 {}", reg_name(dst), f32r);
+        ctx.emitted_tys.insert(dst, KirScalar::F64);
+        return Ok(());
+    }
+    let stack_spec = StackArraySpec {
+        len: spec.len,
+        elem_bytes: spec.elem_bytes as usize,
+        shift,
+        kir_scalar,
+        signed: spec.signed,
+    };
+    emit_stack_array_load(
+        ctx.body_out,
+        ctx.next_tmp,
+        ctx.split_counter,
+        ctx.bb.id.0,
+        dst,
+        &base_reg,
+        &idx_reg,
+        stack_spec,
+        proved_in_bounds,
+    );
+    ctx.emitted_tys.insert(dst, kir_scalar);
+    Ok(())
+}
+
 /// Returns a bitmask of slot indices (`slot < 64`) holding Perceus COW `List`/`Bytes` fields
 /// for a known heap record `rec_tn` (returns `None` if not a record or has zero COW fields).
 pub(crate) fn record_cow_mask_from_meta(

@@ -326,7 +326,7 @@ pub fn expr_references_ghost_field(
                         || expr_references_ghost_field(&arm.body, ghost_fields, self_record)
                 })
         }
-        ExprKind::Block(b) | ExprKind::Unsafe(b) | ExprKind::Comptime(b) => {
+        ExprKind::Block(b) | ExprKind::Unsafe(b) | ExprKind::Wrapping(b) | ExprKind::Comptime(b) => {
             walk_block(b, ghost_fields, self_record)
         }
         ExprKind::Quantifier {
@@ -367,6 +367,10 @@ pub struct VerifiedHir {
     /// as lexicographical UTF-8 `Text` comparisons (`DEF-03` single-source operator contract).
     #[serde(default)]
     pub text_cmp_nodes: BTreeSet<NodeId>,
+    /// Integer arithmetic `Expr` / `Stmt::Assign` `NodeId`s inside block-scoped `wrapping { ... }`
+    /// blocks, verified as two's-complement wrapping without `--strict-overflow` or `nsw` assumptions.
+    #[serde(default)]
+    pub wrapping_arith_nodes: BTreeSet<NodeId>,
     /// Verified ghost field & spec-fn erasure plan (`Some` iff ghost non-interference passed).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ghost_plan: Option<GhostErasurePlan>,
@@ -379,6 +383,7 @@ impl VerifiedHir {
             && self.method_calls.is_empty()
             && self.generic_calls.is_empty()
             && self.text_cmp_nodes.is_empty()
+            && self.wrapping_arith_nodes.is_empty()
             && self.ghost_plan.as_ref().is_none_or(GhostErasurePlan::is_empty)
     }
 
@@ -388,6 +393,7 @@ impl VerifiedHir {
         self.method_calls.extend(other.method_calls);
         self.generic_calls.extend(other.generic_calls);
         self.text_cmp_nodes.extend(other.text_cmp_nodes);
+        self.wrapping_arith_nodes.extend(other.wrapping_arith_nodes);
         if other.ghost_plan.is_some() {
             self.ghost_plan = other.ghost_plan;
         }
@@ -439,6 +445,13 @@ impl VerifiedHir {
             if let Some(&nk) = map.get(k) {
                 if nk.is_valid() {
                     out.text_cmp_nodes.insert(nk);
+                }
+            }
+        }
+        for k in &self.wrapping_arith_nodes {
+            if let Some(&nk) = map.get(k) {
+                if nk.is_valid() {
+                    out.wrapping_arith_nodes.insert(nk);
                 }
             }
         }
@@ -537,6 +550,14 @@ impl VerifiedHir {
                 return None;
             }
             out.text_cmp_nodes.insert(nk);
+        }
+        for k in &self.wrapping_arith_nodes {
+            let idx = k.0.checked_sub(1)? as usize;
+            let nk = *live_ids.get(idx)?;
+            if !nk.is_valid() {
+                return None;
+            }
+            out.wrapping_arith_nodes.insert(nk);
         }
         Some(out)
     }

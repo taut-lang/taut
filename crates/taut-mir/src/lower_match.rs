@@ -1502,7 +1502,7 @@ pub(crate) fn collect_bound_slots_in_expr(
                 collect_bound_slots_in_expr(var_map, &a.body, out);
             }
         }
-        ExprKind::Block(b) | ExprKind::Unsafe(b) | ExprKind::Comptime(b) => {
+        ExprKind::Block(b) | ExprKind::Unsafe(b) | ExprKind::Wrapping(b) | ExprKind::Comptime(b) => {
             collect_bound_slots_in_block(var_map, b, out)
         }
         ExprKind::Lambda { params, body, .. } => {

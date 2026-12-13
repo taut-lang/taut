@@ -33,7 +33,7 @@ impl CheckerCtx {
             return;
         }
         match &expr.kind {
-            ExprKind::Block(b) | ExprKind::Unsafe(b) | ExprKind::Comptime(b) => {
+            ExprKind::Block(b) | ExprKind::Unsafe(b) | ExprKind::Wrapping(b) | ExprKind::Comptime(b) => {
                 if let Some(t) = &b.tail {
                     let mut inner_vars = var_types.clone();
                     for st in &b.stmts {
@@ -1010,7 +1010,7 @@ fn collect_direct_callees_expr(expr: &Expr, out: &mut BTreeSet<String>) {
                 collect_direct_callees_expr(&arm.body, out);
             }
         }
-        ExprKind::Block(b) | ExprKind::Unsafe(b) | ExprKind::Comptime(b) => {
+        ExprKind::Block(b) | ExprKind::Unsafe(b) | ExprKind::Wrapping(b) | ExprKind::Comptime(b) => {
             collect_direct_callees_block(b, out);
         }
         ExprKind::Tuple(es) | ExprKind::List(es) => {

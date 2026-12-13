@@ -379,6 +379,17 @@ impl<'a> Evaluator<'a> {
                 }
                 Ok(CtVal::List(xs))
             }
+            ExprKind::ArrayRepeat { value, len } => {
+                let v = self.eval_expr_env(value, env)?;
+                if *len > 1_000_000 {
+                    return Err(format!(
+                        "comptime array repeat length {} exceeds 1_000_000 limit",
+                        len
+                    )
+                    .into());
+                }
+                Ok(CtVal::List(vec![v; *len]))
+            }
             ExprKind::Tuple(es) => {
                 let mut xs = Vec::with_capacity(es.len());
                 for e in es {
@@ -438,6 +449,9 @@ impl<'a> Evaluator<'a> {
                                 variant: field.clone(),
                                 payload: Vec::new(),
                             });
+                        }
+                        if field == "COUNT" {
+                            return Ok(CtVal::Int(ed.variants.len() as i64));
                         }
                     }
                 }
@@ -552,7 +566,7 @@ impl<'a> Evaluator<'a> {
                     Ok(CtVal::Unit)
                 }
             }
-            ExprKind::Block(b) | ExprKind::Unsafe(b) | ExprKind::Comptime(b) => {
+            ExprKind::Block(b) | ExprKind::Unsafe(b) | ExprKind::Wrapping(b) | ExprKind::Comptime(b) => {
                 self.eval_block_env(b, env)
             }
             ExprKind::Match { scrutinee, arms } => {
@@ -1288,7 +1302,7 @@ impl<'a> Evaluator<'a> {
                 *arms = self.splice_quoted_match_arms(arms, env)?;
                 Ok(())
             }
-            ExprKind::Block(b) | ExprKind::Unsafe(b) | ExprKind::Comptime(b) => {
+            ExprKind::Block(b) | ExprKind::Unsafe(b) | ExprKind::Wrapping(b) | ExprKind::Comptime(b) => {
                 *b = self.splice_quoted_block(b, env)?;
                 Ok(())
             }
