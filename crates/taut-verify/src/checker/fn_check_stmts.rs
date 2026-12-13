@@ -722,7 +722,7 @@ impl CheckerCtx {
                     if self.is_int_type_name(&effective_ty.display_name()) {
                         smt_int_vars.insert(name.clone());
                         if allow_smt_bind_eq && self.expr_smt_encodable(&rhs_for_smt) {
-                            let rhs_smt = if self.in_wrapping { Expr { kind: ExprKind::Wrapping(Block { stmts: Vec::new(), tail: Some(Box::new(rhs_for_smt.clone())), span: *span }), span: *span, id: Default::default() } } else { rhs_for_smt.clone() };
+                            let rhs_smt = self.wrap_smt_rhs(&rhs_for_smt, *span);
                             let eq = Expr { kind: ExprKind::Binary { op: BinOp::Eq, left: Box::new(Expr { kind: ExprKind::Ident(name.clone()), span: *span, id: Default::default() }), right: Box::new(rhs_smt) }, span: *span, id: Default::default() };
                             smt_premises.push((eq, BTreeMap::new()));
                         } else {

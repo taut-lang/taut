@@ -32,9 +32,24 @@ fn normalize_run_stdout(raw: &str) -> String {
         .to_string()
 }
 
+fn has_kova_cli() -> bool {
+    taut_kova::is_kova_available()
+}
+
+fn has_lean_cli() -> bool {
+    Command::new("lean")
+        .arg("--version")
+        .output()
+        .is_ok_and(|o| o.status.success())
+}
+
 fn run_four_backends(file: &Path, extra_args: &[&str], expected_stdout: &str) {
     let f = file.to_str().unwrap();
-    for backend in ["mir", "jit", "aot", "kova"] {
+    let mut backends = vec!["mir", "jit", "aot"];
+    if has_kova_cli() {
+        backends.push("kova");
+    }
+    for backend in backends {
         let mut args = vec!["run", "--backend", backend];
         args.extend_from_slice(extra_args);
         args.push(f);
@@ -218,10 +233,14 @@ pub fn main() Unit {
 
     let pins_file = tmp.join("verify/pins.txt");
     let report_json = tmp.join("verify/receipt.json");
+    let lean_available = has_lean_cli();
+    let solver_arg = if lean_available { "auto" } else { "kernel" };
 
-    // 1. `--update-pins` generates manifest + audits Lean 4 proof + emits D-53 JSON report.
+    // 1. `--update-pins` generates manifest + audits Lean 4 proof (when `lean` is installed) + emits D-53 JSON report.
     let upd_out = run_taut(&[
         "verify-proofs",
+        "--solver",
+        solver_arg,
         "--pins",
         pins_file.to_str().unwrap(),
         "--scan",
@@ -282,6 +301,8 @@ pub fn main() Unit {
     fs::write(&src_file, reformatted_src).unwrap();
     let v_ok = run_taut(&[
         "verify-proofs",
+        "--solver",
+        solver_arg,
         "--pins",
         pins_file.to_str().unwrap(),
         "--scan",
@@ -299,6 +320,8 @@ pub fn main() Unit {
     fs::write(&src_file, &mutated_src).unwrap();
     let v_drift = run_taut(&[
         "verify-proofs",
+        "--solver",
+        solver_arg,
         "--pins",
         pins_file.to_str().unwrap(),
         "--scan",
@@ -311,26 +334,28 @@ pub fn main() Unit {
         String::from_utf8_lossy(&v_drift.stderr)
     );
 
-    // 4. Restore valid source, inject `sorry` in Lean proof -> MUST FAIL CLOSED!
-    fs::write(&src_file, valid_src).unwrap();
-    fs::write(
-        &lean_proof,
-        "theorem add_one_gt (x : Int) : x + 1 > x := by sorry\n",
-    )
-    .unwrap();
-    let v_sorry = run_taut(&[
-        "verify-proofs",
-        "--pins",
-        pins_file.to_str().unwrap(),
-        "--scan",
-        tmp.to_str().unwrap(),
-    ]);
-    assert!(
-        !v_sorry.status.success(),
-        "Lean 4 proof containing `sorry` MUST fail closed:\n{}\n{}",
-        String::from_utf8_lossy(&v_sorry.stdout),
-        String::from_utf8_lossy(&v_sorry.stderr)
-    );
+    // 4. Restore valid source, inject `sorry` in Lean proof -> MUST FAIL CLOSED (when `lean` is installed)!
+    if lean_available {
+        fs::write(&src_file, valid_src).unwrap();
+        fs::write(
+            &lean_proof,
+            "theorem add_one_gt (x : Int) : x + 1 > x := by sorry\n",
+        )
+        .unwrap();
+        let v_sorry = run_taut(&[
+            "verify-proofs",
+            "--pins",
+            pins_file.to_str().unwrap(),
+            "--scan",
+            tmp.to_str().unwrap(),
+        ]);
+        assert!(
+            !v_sorry.status.success(),
+            "Lean 4 proof containing `sorry` MUST fail closed:\n{}\n{}",
+            String::from_utf8_lossy(&v_sorry.stdout),
+            String::from_utf8_lossy(&v_sorry.stderr)
+        );
+    }
 
     let _ = fs::remove_dir_all(&tmp);
 }
@@ -463,36 +488,38 @@ pub fn main() Unit {
         String::from_utf8_lossy(&chk.stderr)
     );
 
-    // 2. Emit Kova KIR under `--checked-overflow` and assert `mix_hash` has 0 `.ovf` ops!
-    let kir_path = tmp.join("wrap.kir");
-    let kova_bin = tmp.join("wrap_kova_bin");
-    let b_kova = run_taut(&[
-        "build",
-        "--backend",
-        "kova",
-        "--checked-overflow",
-        "--emit-kir",
-        kir_path.to_str().unwrap(),
-        "-o",
-        kova_bin.to_str().unwrap(),
-        src_file.to_str().unwrap(),
-    ]);
-    assert!(
-        b_kova.status.success(),
-        "kova build --emit-kir failed:\n{}",
-        String::from_utf8_lossy(&b_kova.stderr)
-    );
-    let kir = fs::read_to_string(&kir_path).unwrap();
-    let mix_section = kir
-        .split("fn @taut_fn_mix_hash")
-        .nth(1)
-        .and_then(|s| s.split("\nfn @").next())
-        .expect("mix_hash in KIR");
-    assert!(
-        !mix_section.contains(".ovf."),
-        "wrapping block in `mix_hash` must emit 0 `.ovf` ops in Kova KIR:\n{}",
-        mix_section
-    );
+    // 2. Emit Kova KIR under `--checked-overflow` (when `kova` is installed) and assert `mix_hash` has 0 `.ovf` ops!
+    if has_kova_cli() {
+        let kir_path = tmp.join("wrap.kir");
+        let kova_bin = tmp.join("wrap_kova_bin");
+        let b_kova = run_taut(&[
+            "build",
+            "--backend",
+            "kova",
+            "--checked-overflow",
+            "--emit-kir",
+            kir_path.to_str().unwrap(),
+            "-o",
+            kova_bin.to_str().unwrap(),
+            src_file.to_str().unwrap(),
+        ]);
+        assert!(
+            b_kova.status.success(),
+            "kova build --emit-kir failed:\n{}",
+            String::from_utf8_lossy(&b_kova.stderr)
+        );
+        let kir = fs::read_to_string(&kir_path).unwrap();
+        let mix_section = kir
+            .split("fn @taut_fn_mix_hash")
+            .nth(1)
+            .and_then(|s| s.split("\nfn @").next())
+            .expect("mix_hash in KIR");
+        assert!(
+            !mix_section.contains(".ovf."),
+            "wrapping block in `mix_hash` must emit 0 `.ovf` ops in Kova KIR:\n{}",
+            mix_section
+        );
+    }
 
     // 3. Emit LLVM IR under `--checked-overflow` and assert `mix_hash` has 0 `with.overflow`!
     let ll_path = tmp.join("wrap.ll");
@@ -633,30 +660,32 @@ pub fn main() Unit {
         String::from_utf8_lossy(&chk.stderr)
     );
 
-    // 2. Verify Kova KIR emits `switch.i64` for `dispatch_op` and LLVM IR emits `switch i64`!
-    let kir_path = tmp.join("enum.kir");
-    let kova_bin = tmp.join("enum_kova_bin");
-    let b_kova = run_taut(&[
-        "build",
-        "--backend",
-        "kova",
-        "--emit-kir",
-        kir_path.to_str().unwrap(),
-        "-o",
-        kova_bin.to_str().unwrap(),
-        src_file.to_str().unwrap(),
-    ]);
-    assert!(
-        b_kova.status.success(),
-        "kova build enum failed:\n{}",
-        String::from_utf8_lossy(&b_kova.stderr)
-    );
-    let kir = fs::read_to_string(&kir_path).unwrap();
-    assert!(
-        kir.contains("switch %") && kir.contains("data @__kova_rodata_arr_OP_COSTS"),
-        "Kova KIR must lower `@ffi.repr(UInt8)` enum match to `switch` AND emit `.rodata` for OP_COSTS:\n{}",
-        kir
-    );
+    // 2. Verify Kova KIR emits `switch` (when `kova` is installed) and LLVM IR emits `switch`!
+    if has_kova_cli() {
+        let kir_path = tmp.join("enum.kir");
+        let kova_bin = tmp.join("enum_kova_bin");
+        let b_kova = run_taut(&[
+            "build",
+            "--backend",
+            "kova",
+            "--emit-kir",
+            kir_path.to_str().unwrap(),
+            "-o",
+            kova_bin.to_str().unwrap(),
+            src_file.to_str().unwrap(),
+        ]);
+        assert!(
+            b_kova.status.success(),
+            "kova build enum failed:\n{}",
+            String::from_utf8_lossy(&b_kova.stderr)
+        );
+        let kir = fs::read_to_string(&kir_path).unwrap();
+        assert!(
+            kir.contains("switch %") && kir.contains("data @__kova_rodata_arr_OP_COSTS"),
+            "Kova KIR must lower `@ffi.repr(UInt8)` enum match to `switch` AND emit `.rodata` for OP_COSTS:\n{}",
+            kir
+        );
+    }
 
     let ll_path = tmp.join("enum.ll");
     let aot_bin = tmp.join("enum_aot_bin");
@@ -777,31 +806,33 @@ pub fn main() Unit {
         lean_spec
     );
 
-    // 2. Verify `.rodata` symbol emission in BOTH Kova KIR and LLVM IR!
-    let kir_path = tmp.join("rodata.kir");
-    let kova_bin = tmp.join("rodata_kova_bin");
-    let b_kova = run_taut(&[
-        "build",
-        "--backend",
-        "kova",
-        "--emit-kir",
-        kir_path.to_str().unwrap(),
-        "-o",
-        kova_bin.to_str().unwrap(),
-        src_file.to_str().unwrap(),
-    ]);
-    assert!(
-        b_kova.status.success(),
-        "kova build rodata+bitfield failed:\n{}",
-        String::from_utf8_lossy(&b_kova.stderr)
-    );
-    let kir = fs::read_to_string(&kir_path).unwrap();
-    assert!(
-        kir.contains("data @__kova_rodata_arr_SQUARES")
-            && kir.contains("data @__kova_rodata_arr_REPEAT_LUT"),
-        "Kova KIR must emit static `.rodata` data directives for `comptime const` tables:\n{}",
-        kir
-    );
+    // 2. Verify `.rodata` symbol emission in Kova KIR (when `kova` is installed) and LLVM IR!
+    if has_kova_cli() {
+        let kir_path = tmp.join("rodata.kir");
+        let kova_bin = tmp.join("rodata_kova_bin");
+        let b_kova = run_taut(&[
+            "build",
+            "--backend",
+            "kova",
+            "--emit-kir",
+            kir_path.to_str().unwrap(),
+            "-o",
+            kova_bin.to_str().unwrap(),
+            src_file.to_str().unwrap(),
+        ]);
+        assert!(
+            b_kova.status.success(),
+            "kova build rodata+bitfield failed:\n{}",
+            String::from_utf8_lossy(&b_kova.stderr)
+        );
+        let kir = fs::read_to_string(&kir_path).unwrap();
+        assert!(
+            kir.contains("data @__kova_rodata_arr_SQUARES")
+                && kir.contains("data @__kova_rodata_arr_REPEAT_LUT"),
+            "Kova KIR must emit static `.rodata` data directives for `comptime const` tables:\n{}",
+            kir
+        );
+    }
 
     let ll_path = tmp.join("rodata.ll");
     let aot_bin = tmp.join("rodata_aot_bin");

@@ -529,19 +529,7 @@ impl CheckerCtx {
                                 let mut rhs_renamed = new_expr.clone();
                                 rename_ident_in_expr(&mut rhs_renamed, vname, &prev_name);
                                 rename_ident_in_premises(smt_premises, vname, &prev_name);
-                                let rhs_smt = if self.in_wrapping {
-                                    Expr {
-                                        kind: ExprKind::Wrapping(Block {
-                                            stmts: Vec::new(),
-                                            tail: Some(Box::new(rhs_renamed.clone())),
-                                            span: *span,
-                                        }),
-                                        span: *span,
-                                        id: Default::default(),
-                                    }
-                                } else {
-                                    rhs_renamed.clone()
-                                };
+                                let rhs_smt = self.wrap_smt_rhs(&rhs_renamed, *span);
                                 smt_premises.push((
                                     Self::make_bind_eq(vname.clone(), rhs_smt, *span),
                                     BTreeMap::new(),

@@ -350,15 +350,7 @@ impl CheckerCtx {
                         if field == "raw"
                             && matches!(self.resolve_base_type(&recv_ty), TypeExpr::Named { ref name, .. } if self.bitfields.contains_key(name))
                         {
-                            if !args.is_empty() {
-                                self.diagnostics.push(Diagnostic {
-                                    code: "E0202".into(),
-                                    message: "bitfield `.raw()` expects 0 arguments".into(),
-                                    span: expr.span,
-                                    notes: vec![],
-                                    counterexample: BTreeMap::new(),
-                                });
-                            }
+                            self.check_bitfield_raw_arity(args, expr.span);
                             lambdas_checked = true;
                         } else if field == "raw" && self.distinct_type_info(&recv_ty).is_some() {
                             if !args.is_empty() {
@@ -509,15 +501,7 @@ impl CheckerCtx {
                     if field == "raw"
                         && matches!(self.resolve_base_type(&recv_ty), TypeExpr::Named { ref name, .. } if self.bitfields.contains_key(name))
                     {
-                        if !args.is_empty() {
-                            self.diagnostics.push(Diagnostic {
-                                code: "E0202".into(),
-                                message: "bitfield `.raw()` expects 0 arguments".into(),
-                                span: expr.span,
-                                notes: vec![],
-                                counterexample: BTreeMap::new(),
-                            });
-                        }
+                        self.check_bitfield_raw_arity(args, expr.span);
                         lambdas_checked = true;
                     } else if let Some(res) = self.resolve_method_overload(&recv_ty, field, &[], args, var_types, expr.span) {
                         match res {

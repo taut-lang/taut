@@ -1116,30 +1116,6 @@ pub(super) fn synthesize_lean4_proof(
         return None;
     }
 
-    // Pattern 0: Definitional equality (`ensures result == <expr>` where rendered body == rhs).
-    if let ExprKind::Binary {
-        op: BinOp::Eq,
-        left,
-        right,
-    } = &ens.kind
-    {
-        let other = if matches!(&left.kind, ExprKind::Ident(s) if s == "result") {
-            Some(right.as_ref())
-        } else if matches!(&right.kind, ExprKind::Ident(s) if s == "result") {
-            Some(left.as_ref())
-        } else {
-            None
-        };
-        if let Some(rhs) = other {
-            let empty_ov = std::collections::BTreeSet::new();
-            let body_lean = super::render_lean_block_ctx(&f.body, false, &empty_ov);
-            let rhs_lean = super::render_lean_expr_ctx(rhs, false, &empty_ov);
-            if body_lean == rhs_lean {
-                return Some(format!("by\n  first | rfl | (dsimp only [{}]; rfl)", fname));
-            }
-        }
-    }
-
     // Pattern 4: Built-in `Bytes` endian read/write algebraic axioms (supports `Bytes` params/returns).
     if let Some(bytes_pf) = try_synth_bytes_endian_proof(f, ens, fname) {
         return Some(bytes_pf);
@@ -1526,6 +1502,31 @@ pub(super) fn synthesize_lean4_proof(
                 "by\n  dsimp only [{}]\n  rcases h_req_{} with {} <;> subst _heq <;> repeat (first | omega | split | decide)",
                 fname, req_idx, rpat
             ));
+        }
+    }
+
+    // Pattern 3d: Definitional equality fallback (`ensures result == <expr>` where rendered body == rhs,
+    // e.g. `wrapping { a * 31 + b }` vs `a.wrapping_mul(31).wrapping_add(b)`).
+    if let ExprKind::Binary {
+        op: BinOp::Eq,
+        left,
+        right,
+    } = &ens.kind
+    {
+        let other = if matches!(&left.kind, ExprKind::Ident(s) if s == "result") {
+            Some(right.as_ref())
+        } else if matches!(&right.kind, ExprKind::Ident(s) if s == "result") {
+            Some(left.as_ref())
+        } else {
+            None
+        };
+        if let Some(rhs) = other {
+            let empty_ov = std::collections::BTreeSet::new();
+            let body_lean = super::render_lean_block_ctx(&f.body, false, &empty_ov);
+            let rhs_lean = super::render_lean_expr_ctx(rhs, false, &empty_ov);
+            if body_lean == rhs_lean {
+                return Some(format!("by\n  first | rfl | (dsimp only [{}]; rfl)", fname));
+            }
         }
     }
 

@@ -293,6 +293,36 @@ impl CheckerCtx {
         None
     }
 
+    #[inline(never)]
+    pub(super) fn wrap_smt_rhs(&self, rhs: &Expr, span: Span) -> Expr {
+        if self.in_wrapping {
+            Expr {
+                kind: ExprKind::Wrapping(Block {
+                    stmts: Vec::new(),
+                    tail: Some(Box::new(rhs.clone())),
+                    span,
+                }),
+                span,
+                id: Default::default(),
+            }
+        } else {
+            rhs.clone()
+        }
+    }
+
+    #[inline(never)]
+    pub(super) fn check_bitfield_raw_arity(&mut self, args: &[CallArg], span: Span) {
+        if !args.is_empty() {
+            self.diagnostics.push(Diagnostic {
+                code: "E0202".into(),
+                message: "bitfield `.raw()` expects 0 arguments".into(),
+                span,
+                notes: vec![],
+                counterexample: BTreeMap::new(),
+            });
+        }
+    }
+
     pub(super) fn make_bind_eq(lhs: String, rhs: Expr, span: Span) -> Expr {
         Expr {
             kind: ExprKind::Call {

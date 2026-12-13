@@ -376,12 +376,7 @@ impl LowerCtx {
                 ExprKind::Block(self.lower_block(b, &mut lv, expected_ty))
             }
             ExprKind::Wrapping(b) => {
-                let mut lv = var_types.clone();
-                let prev = self.in_wrapping;
-                self.in_wrapping = true;
-                let lowered = self.lower_block(b, &mut lv, expected_ty);
-                self.in_wrapping = prev;
-                ExprKind::Block(lowered)
+                ExprKind::Block(self.lower_wrapping_block(b, var_types, expected_ty))
             }
             ExprKind::Cast { expr: inner, ty } => ExprKind::Cast {
                 expr: Box::new(self.lower_expr(inner, var_types, ret_ty, None)),
@@ -486,38 +481,12 @@ impl LowerCtx {
                 let ExprKind::Binary { op, left, right } = &expr.kind else { unreachable!() };
                 let ll = self.lower_expr(left, var_types, ret_ty, None);
                 let lr = self.lower_expr(right, var_types, ret_ty, None);
-                if self.in_wrapping && matches!(op, BinOp::Add | BinOp::Sub | BinOp::Mul) {
-                    let lty = self.resolve_alias(&self.infer_expr_ty(&ll, var_types));
-                    let rty = self.resolve_alias(&self.infer_expr_ty(&lr, var_types));
-                    let is_int_scalar = |t: &TypeExpr| {
-                        matches!(
-                            t,
-                            TypeExpr::Named { name, .. }
-                                if ScalarKind::from_name(name).is_some_and(|s| s.is_int())
-                        )
-                    };
-                    if is_int_scalar(&lty) || is_int_scalar(&rty) {
-                        let wfn = match op {
-                            BinOp::Add => "wrapping_add",
-                            BinOp::Sub => "wrapping_sub",
-                            _ => "wrapping_mul",
-                        };
-                        return Expr {
-                            kind: ExprKind::Call {
-                                callee: Box::new(Expr {
-                                    kind: ExprKind::Ident(wfn.into()),
-                                    span: sp,
-                                    id: NodeId::DUMMY,
-                                }),
-                                args: vec![
-                                    CallArg { name: None, value: ll },
-                                    CallArg { name: None, value: lr },
-                                ],
-                            },
-                            span: sp,
-                            id: expr.id,
-                        };
-                    }
+                if self.in_wrapping
+                    && matches!(op, BinOp::Add | BinOp::Sub | BinOp::Mul)
+                    && let Some(wrapped) =
+                        self.try_lower_wrapping_binop(*op, &ll, &lr, var_types, sp, expr.id)
+                {
+                    return wrapped;
                 }
                 ExprKind::Binary {
                     op: *op,
@@ -1160,38 +1129,12 @@ impl LowerCtx {
                 }
             }
         }
-        if self.in_wrapping && matches!(op, BinOp::Add | BinOp::Sub | BinOp::Mul) {
-            let lty = self.resolve_alias(&self.infer_expr_ty(&ll, var_types));
-            let rty = self.resolve_alias(&self.infer_expr_ty(&lr, var_types));
-            let is_int_scalar = |t: &TypeExpr| {
-                matches!(
-                    t,
-                    TypeExpr::Named { name, .. }
-                        if ScalarKind::from_name(name).is_some_and(|s| s.is_int())
-                )
-            };
-            if is_int_scalar(&lty) || is_int_scalar(&rty) {
-                let wfn = match op {
-                    BinOp::Add => "wrapping_add",
-                    BinOp::Sub => "wrapping_sub",
-                    _ => "wrapping_mul",
-                };
-                return Expr {
-                    kind: ExprKind::Call {
-                        callee: Box::new(Expr {
-                            kind: ExprKind::Ident(wfn.into()),
-                            span: sp,
-                            id: NodeId::DUMMY,
-                        }),
-                        args: vec![
-                            CallArg { name: None, value: ll },
-                            CallArg { name: None, value: lr },
-                        ],
-                    },
-                    span: sp,
-                    id: expr_id,
-                };
-            }
+        if self.in_wrapping
+            && matches!(op, BinOp::Add | BinOp::Sub | BinOp::Mul)
+            && let Some(wrapped) =
+                self.try_lower_wrapping_binop(op, &ll, &lr, var_types, sp, expr_id)
+        {
+            return wrapped;
         }
         Expr {
             kind: ExprKind::Binary {
@@ -1204,4 +1147,68 @@ impl LowerCtx {
         }
     }
 
+    #[inline(never)]
+    fn lower_wrapping_block(
+        &mut self,
+        b: &Block,
+        var_types: &BTreeMap<String, TypeExpr>,
+        expected_ty: Option<&TypeExpr>,
+    ) -> Block {
+        let mut lv = var_types.clone();
+        let prev = self.in_wrapping;
+        self.in_wrapping = true;
+        let lowered = self.lower_block(b, &mut lv, expected_ty);
+        self.in_wrapping = prev;
+        lowered
+    }
+
+    #[inline(never)]
+    fn try_lower_wrapping_binop(
+        &self,
+        op: BinOp,
+        ll: &Expr,
+        lr: &Expr,
+        var_types: &BTreeMap<String, TypeExpr>,
+        sp: Span,
+        expr_id: NodeId,
+    ) -> Option<Expr> {
+        let lty = self.resolve_alias(&self.infer_expr_ty(ll, var_types));
+        let rty = self.resolve_alias(&self.infer_expr_ty(lr, var_types));
+        let is_int_scalar = |t: &TypeExpr| {
+            matches!(
+                t,
+                TypeExpr::Named { name, .. }
+                    if ScalarKind::from_name(name).is_some_and(|s| s.is_int())
+            )
+        };
+        if !is_int_scalar(&lty) && !is_int_scalar(&rty) {
+            return None;
+        }
+        let wfn = match op {
+            BinOp::Add => "wrapping_add",
+            BinOp::Sub => "wrapping_sub",
+            _ => "wrapping_mul",
+        };
+        Some(Expr {
+            kind: ExprKind::Call {
+                callee: Box::new(Expr {
+                    kind: ExprKind::Ident(wfn.into()),
+                    span: sp,
+                    id: NodeId::DUMMY,
+                }),
+                args: vec![
+                    CallArg {
+                        name: None,
+                        value: ll.clone(),
+                    },
+                    CallArg {
+                        name: None,
+                        value: lr.clone(),
+                    },
+                ],
+            },
+            span: sp,
+            id: expr_id,
+        })
+    }
 }
