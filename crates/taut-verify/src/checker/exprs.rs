@@ -2224,37 +2224,4 @@ impl CheckerCtx {
             _ => {}
         }
     }
-
-    #[inline(never)]
-    #[allow(clippy::too_many_arguments)]
-    fn check_wrapping_block(
-        &mut self,
-        blk: &Block,
-        cur_fn: &FnDecl,
-        env: &mut L0Env,
-        smt_int_vars: &mut BTreeSet<String>,
-        smt_premises: &mut Vec<(Expr, BTreeMap<String, String>)>,
-        var_types: &BTreeMap<String, TypeExpr>,
-        mutable_vars: &BTreeSet<String>,
-        active_mutate: &Option<String>,
-        saw_return: &mut bool,
-    ) {
-        let prev = self.in_wrapping;
-        self.in_wrapping = true;
-        let mut w_vars = var_types.clone();
-        let mut w_mut = mutable_vars.clone();
-        let mut m = active_mutate.clone();
-        let _ = self.check_block(
-            blk,
-            cur_fn,
-            env,
-            smt_int_vars,
-            smt_premises,
-            &mut w_vars,
-            &mut w_mut,
-            &mut m,
-            saw_return,
-        );
-        self.in_wrapping = prev;
-    }
 }

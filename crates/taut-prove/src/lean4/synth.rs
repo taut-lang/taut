@@ -1522,8 +1522,13 @@ pub(super) fn synthesize_lean4_proof(
         };
         if let Some(rhs) = other {
             let empty_ov = std::collections::BTreeSet::new();
-            let body_lean = super::render_lean_block_ctx(&f.body, false, &empty_ov);
-            let rhs_lean = super::render_lean_expr_ctx(rhs, false, &empty_ov);
+            let rctx = super::LeanRenderCtx {
+                overloaded: &empty_ov,
+                distinct_types: &empty_ov,
+                layout: None,
+            };
+            let body_lean = super::render_lean_block_with_ctx(&f.body, false, &rctx);
+            let rhs_lean = super::render_lean_expr_with_ctx(rhs, false, &rctx);
             if body_lean == rhs_lean {
                 return Some(format!("by\n  first | rfl | (dsimp only [{}]; rfl)", fname));
             }

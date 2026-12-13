@@ -777,11 +777,15 @@ pub(super) fn render_lean_expr_with_ctx(
         }
         ExprKind::Wrapping(b) => {
             let rewritten = rewrite_wrapping_block_for_lean(b);
-            render_lean_block_ctx(&rewritten, prop_mode, overloaded)
+            render_lean_block_with_ctx(&rewritten, prop_mode, ctx)
         }
         ExprKind::Call { callee, args } => {
             if let ExprKind::Field { target, field } = &callee.kind {
-                if field == "raw" && args.is_empty() {
+                if field == "raw"
+                    && args.is_empty()
+                    && !ctx.distinct_types.is_empty()
+                    && !matches!(&target.kind, ExprKind::RecordLit { .. })
+                {
                     return render_lean_expr_with_ctx(target, prop_mode, ctx);
                 }
                 if (field == "from" || field == "new")
