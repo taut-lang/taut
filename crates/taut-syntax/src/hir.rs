@@ -458,41 +458,71 @@ impl VerifiedHir {
         out
     }
 
+    /// Collects every `file_id` referenced by any span or cross-file definition span in this HIR.
+    pub fn collect_referenced_file_ids(&self, out: &mut std::collections::BTreeSet<u32>) {
+        for op in self.index_ops.values() {
+            out.insert(op.span.file_id);
+            if let IndexTargetKind::UserImpl { method_def_span: Some(ds), .. } = &op.kind {
+                out.insert(ds.file_id);
+            }
+        }
+        for op in self.index_assigns.values() {
+            out.insert(op.span.file_id);
+            if let IndexAssignKind::UserImpl { set_method_def_span: Some(ds), .. } = &op.kind {
+                out.insert(ds.file_id);
+            }
+        }
+        for mc in self.method_calls.values() {
+            out.insert(mc.span.file_id);
+            if let Some(ds) = mc.method_def_span {
+                out.insert(ds.file_id);
+            }
+        }
+        for gc in self.generic_calls.values() {
+            out.insert(gc.span.file_id);
+            if let Some(ds) = gc.callee_def_span {
+                out.insert(ds.file_id);
+            }
+        }
+    }
+
+    /// Remaps every span and cross-file definition span's `file_id` through `map`, failing closed
+    /// (`None`) if any referenced `file_id` cannot be mapped to the live `Program`.
+    pub fn remap_file_ids(&mut self, mut map: impl FnMut(u32) -> Option<u32>) -> Option<()> {
+        for op in self.index_ops.values_mut() {
+            op.span.file_id = map(op.span.file_id)?;
+            if let IndexTargetKind::UserImpl { method_def_span: Some(ref mut ds), .. } = op.kind {
+                ds.file_id = map(ds.file_id)?;
+            }
+        }
+        for op in self.index_assigns.values_mut() {
+            op.span.file_id = map(op.span.file_id)?;
+            if let IndexAssignKind::UserImpl { set_method_def_span: Some(ref mut ds), .. } = op.kind {
+                ds.file_id = map(ds.file_id)?;
+            }
+        }
+        for mc in self.method_calls.values_mut() {
+            mc.span.file_id = map(mc.span.file_id)?;
+            if let Some(ref mut ds) = mc.method_def_span {
+                ds.file_id = map(ds.file_id)?;
+            }
+        }
+        for gc in self.generic_calls.values_mut() {
+            gc.span.file_id = map(gc.span.file_id)?;
+            if let Some(ref mut ds) = gc.callee_def_span {
+                ds.file_id = map(ds.file_id)?;
+            }
+        }
+        Some(())
+    }
+
     /// Remaps `old_fid -> new_fid` on all spans inside this item-local HIR delta so cached `std/`
     /// items can be safely re-anchored into programs with different `file_id` assignments.
     pub fn remap_file_id(&mut self, old_fid: u32, new_fid: u32) {
         if old_fid == new_fid {
             return;
         }
-        let fix = |sp: &mut Span| {
-            if sp.file_id == old_fid {
-                sp.file_id = new_fid;
-            }
-        };
-        for op in self.index_ops.values_mut() {
-            fix(&mut op.span);
-            if let IndexTargetKind::UserImpl { method_def_span: Some(ref mut ds), .. } = op.kind {
-                fix(ds);
-            }
-        }
-        for op in self.index_assigns.values_mut() {
-            fix(&mut op.span);
-            if let IndexAssignKind::UserImpl { set_method_def_span: Some(ref mut ds), .. } = op.kind {
-                fix(ds);
-            }
-        }
-        for mc in self.method_calls.values_mut() {
-            fix(&mut mc.span);
-            if let Some(ref mut ds) = mc.method_def_span {
-                fix(ds);
-            }
-        }
-        for gc in self.generic_calls.values_mut() {
-            fix(&mut gc.span);
-            if let Some(ref mut ds) = gc.callee_def_span {
-                fix(ds);
-            }
-        }
+        let _ = self.remap_file_ids(|fid| Some(if fid == old_fid { new_fid } else { fid }));
     }
 
     pub fn reanchor_from_ordinals(&self, live_ids: &[NodeId]) -> Option<VerifiedHir> {

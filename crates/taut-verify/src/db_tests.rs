@@ -1227,3 +1227,171 @@ pub pure fn scale2(x Int) Int
 
         let _ = std::fs::remove_dir_all(&cache_dir);
     }
+
+    #[test]
+    fn def55_lsp_semantic_cache_preserves_cross_file_def_spans_while_cli_shares_across_entrypoints() {
+        struct CacheEnvGuard {
+            prev_dir: Option<std::ffi::OsString>,
+            prev_no_cache: Option<std::ffi::OsString>,
+            prev_no_disk: Option<std::ffi::OsString>,
+        }
+        impl Drop for CacheEnvGuard {
+            fn drop(&mut self) {
+                unsafe {
+                    if let Some(v) = self.prev_dir.take() {
+                        std::env::set_var("TAUT_CACHE_DIR", v);
+                    } else {
+                        std::env::remove_var("TAUT_CACHE_DIR");
+                    }
+                    if let Some(v) = self.prev_no_cache.take() {
+                        std::env::set_var("TAUT_NO_CACHE", v);
+                    } else {
+                        std::env::remove_var("TAUT_NO_CACHE");
+                    }
+                    if let Some(v) = self.prev_no_disk.take() {
+                        std::env::set_var("TAUT_NO_DISK_CACHE", v);
+                    } else {
+                        std::env::remove_var("TAUT_NO_DISK_CACHE");
+                    }
+                }
+                clear_fn_mem_cache();
+            }
+        }
+        let uniq = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let tmp = std::env::temp_dir().join(format!(
+            "taut_def55_sem_cache_{}_{}",
+            std::process::id(),
+            uniq
+        ));
+        let pkg_a = tmp.join("pkg_a");
+        let app1 = tmp.join("app1");
+        let app2 = tmp.join("app2");
+        let cache_dir = tmp.join("cache");
+        for d in [&pkg_a, &app1, &app2, &cache_dir] {
+            std::fs::create_dir_all(d).unwrap();
+        }
+        std::fs::write(
+            tmp.join("taut.toml"),
+            "[package]\nname = \"def55_demo\"\nversion = \"0.1.0\"\n",
+        )
+        .unwrap();
+        std::fs::write(
+            pkg_a.join("pkg_a.taut"),
+            r#"pub record Boxed {
+    val Int
+}
+
+impl Boxed {
+    pub fn bump(self, d Int) Int { self.val + d }
+}
+
+pub fn pick_id[T](x T) T { x }
+"#,
+        )
+        .unwrap();
+        std::fs::write(
+            pkg_a.join("z_extra.taut"),
+            r#"pub fn use_sibling(b Boxed) Int {
+    let v = pick_id[Int](b.bump(1))
+    v
+}
+"#,
+        )
+        .unwrap();
+        std::fs::write(
+            app1.join("main.taut"),
+            "import pkg_a\npub fn main() Int { pkg_a.use_sibling(pkg_a.Boxed { val = 3 }) }\n",
+        )
+        .unwrap();
+        std::fs::write(
+            app2.join("main.taut"),
+            "import pkg_a\npub fn extra() Int { 1 }\npub fn main() Int { pkg_a.use_sibling(pkg_a.Boxed { val = 7 }) }\n",
+        )
+        .unwrap();
+
+        let _guard = CacheEnvGuard {
+            prev_dir: std::env::var_os("TAUT_CACHE_DIR"),
+            prev_no_cache: std::env::var_os("TAUT_NO_CACHE"),
+            prev_no_disk: std::env::var_os("TAUT_NO_DISK_CACHE"),
+        };
+        unsafe {
+            std::env::set_var("TAUT_CACHE_DIR", &cache_dir);
+            std::env::remove_var("TAUT_NO_CACHE");
+            std::env::remove_var("TAUT_NO_DISK_CACHE");
+        }
+        clear_fn_mem_cache();
+
+        // Entry 1: `app1/main.taut` (pkg_a files get higher file_ids than app1/main.taut)
+        let p_app1 = taut_pkg::load_program_with_imports(&app1.join("main.taut")).unwrap();
+        // Entry 2: `pkg_a/z_extra.taut` opened directly (z_extra is file_id 0, pkg_a.taut is file_id 1!)
+        let p_sib = taut_pkg::load_program_with_imports(&pkg_a.join("z_extra.taut")).unwrap();
+        // Entry 3: `app2/main.taut` (second multi-package CLI entrypoint)
+        let p_app2 = taut_pkg::load_program_with_imports(&app2.join("main.taut")).unwrap();
+
+        fn find_use_sib(p: &Program) -> &Item {
+            p.items
+                .iter()
+                .find(|it| matches!(it, Item::Fn(f) if f.name == "use_sibling"))
+                .expect("use_sibling fn")
+        }
+
+        // 1. CLI mode (`collect_semantic == false`) MUST share the exact key across `app1` and `app2`!
+        let env_app1 = compute_fn_env_index(&p_app1, &BTreeMap::new());
+        let env_app2 = compute_fn_env_index(&p_app2, &BTreeMap::new());
+        let cli_k1 = compute_fn_item_key_with_opts(&env_app1, find_use_sib(&p_app1), &p_app1, false, false);
+        let cli_k2 = compute_fn_item_key_with_opts(&env_app2, find_use_sib(&p_app2), &p_app2, false, false);
+        assert_eq!(
+            cli_k1, cli_k2,
+            "collect_semantic=false must share per-fn keys across distinct entrypoints"
+        );
+
+        // 2. LSP mode (`collect_semantic == true`) MUST isolate keys when `file_id` tables differ!
+        let sem_k1 = compute_fn_item_key_with_opts(&env_app1, find_use_sib(&p_app1), &p_app1, false, true);
+        let sem_k2 = compute_fn_item_key_with_opts(&env_app2, find_use_sib(&p_app2), &p_app2, false, true);
+        assert_ne!(
+            sem_k1, sem_k2,
+            "DEF-55: collect_semantic=true must NOT reuse cached semantic keys across different file_id tables"
+        );
+
+        // 3. Full LSP `check_program` on `p_app1` then `p_sib`: every cross-file `def_span` inside
+        //    `p_sib`'s `semantic.hir` MUST resolve strictly to `pkg_a.taut` (never swapped to `z_extra.taut`!).
+        let rep1 = check_program(&p_app1);
+        assert!(rep1.ok, "app1 check failed: {:?}", rep1.diagnostics);
+        let rep_sib = check_program(&p_sib);
+        assert!(rep_sib.ok, "z_extra check failed: {:?}", rep_sib.diagnostics);
+
+        let pkg_a_fid_in_sib = p_sib
+            .source_files
+            .iter()
+            .position(|s| s.ends_with("pkg_a.taut"))
+            .expect("pkg_a.taut in p_sib") as u32;
+        assert!(
+            !rep_sib.semantic.hir.method_calls.is_empty(),
+            "expected resolved method call `b.bump(1)` in semantic.hir"
+        );
+        for mc in rep_sib.semantic.hir.method_calls.values() {
+            if mc.method_name == "bump" {
+                let def_sp = mc.method_def_span.expect("bump method_def_span");
+                assert_eq!(
+                    def_sp.file_id, pkg_a_fid_in_sib,
+                    "DEF-55: `bump` def_span.file_id must point to pkg_a.taut ({}), got {}",
+                    pkg_a_fid_in_sib, def_sp.file_id
+                );
+            }
+        }
+        for gc in rep_sib.semantic.hir.generic_calls.values() {
+            if gc.callee_name.ends_with("pick_id") {
+                let def_sp = gc.callee_def_span.expect("pick_id callee_def_span");
+                assert_eq!(
+                    def_sp.file_id, pkg_a_fid_in_sib,
+                    "DEF-55: `pick_id` def_span.file_id must point to pkg_a.taut ({}), got {}",
+                    pkg_a_fid_in_sib, def_sp.file_id
+                );
+            }
+        }
+
+        let _ = std::fs::remove_dir_all(&tmp);
+    }

@@ -2088,6 +2088,16 @@ pub(crate) fn compute_fn_item_key_with_opts(
             let _ = writeln!(w, "dep_pkg_pub:{}:{}", dcanon, pub_h);
         }
         crate::pkg_digest::write_canonical_visibility(&mut w, vis, &env.pkg_id_to_canon);
+        if collect_semantic {
+            // DEF-55: LSP semantic mode (`collect_semantic == true`) records cross-file `file_id`
+            // spans/definitions across sibling & imported files; bind the key to the exact ordered
+            // `file_id` table so semantic hits can NEVER return swapped `file_id`s across entrypoints,
+            // while CLI `collect_semantic == false` retains full cross-entrypoint cache sharing.
+            for (fid, path) in env.fid_canon.iter().enumerate() {
+                let pid = prog.file_packages.get(fid).copied().unwrap_or(0);
+                let _ = writeln!(w, "sem_fid:{}:{}:{}", fid, pid, path);
+            }
+        }
         scoped_pkgs = Some(visible_pkgs);
     } else {
         let _ = writeln!(
@@ -2123,7 +2133,11 @@ pub(crate) fn compute_fn_item_key_with_opts(
         _ => {}
     }
     let item_dbg = format!("{:?}", item);
-    write_node_and_file_id_agnostic_debug(&mut w, &item_dbg);
+    if collect_semantic {
+        write_node_id_agnostic_debug(&mut w, &item_dbg);
+    } else {
+        write_node_and_file_id_agnostic_debug(&mut w, &item_dbg);
+    }
     let hex = w.finish_hex();
     format!("{}__{}", item_bucket_prefix(item, prog, &env.fid_canon), &hex[..32])
 }
