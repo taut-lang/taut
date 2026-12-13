@@ -624,7 +624,7 @@ impl CheckerCtx {
                     false,
                     matches!(d.storage, StaticStorage::StaticGlobal),
                 ),
-                Item::Interface(d) => (&d.attrs[..], "interface", false, false, false, false, false),
+                Item::Interface(d) => (&d.attrs[..], "trait", false, false, false, false, false),
                 Item::Impl(d) => (&d.attrs[..], "impl", false, false, false, false, false),
                 Item::TypeAlias(d) => (&d.attrs[..], "type alias", false, false, false, false, false),
                 Item::ExternFn(d) => (&d.attrs[..], "extern fn", false, false, false, false, false),

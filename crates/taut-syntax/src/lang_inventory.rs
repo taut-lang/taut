@@ -21,7 +21,7 @@ pub const fn token_kind_keyword(tok: &TokenKind) -> Option<&'static str> {
         TokenKind::Type => Some("type"),
         TokenKind::Record => Some("record"),
         TokenKind::Enum => Some("enum"),
-        TokenKind::Interface => Some("interface"),
+        TokenKind::Trait => Some("trait"),
         TokenKind::Impl => Some("impl"),
         TokenKind::For => Some("for"),
         TokenKind::In => Some("in"),
@@ -133,7 +133,7 @@ pub const fn scalar_kind_canonical_name(sk: ScalarKind) -> &'static str {
 
 /// All 36 core lexer keywords (must stay 1:1 with `token_kind_keyword`).
 pub const CORE_KEYWORDS: &[&str] = &[
-    "import", "as", "pub", "type", "record", "enum", "interface", "impl", "for", "in", "dyn",
+    "import", "as", "pub", "type", "record", "enum", "trait", "impl", "for", "in", "dyn",
     "fn", "pure", "async", "await", "inout", "comptime", "where", "let", "var", "if", "else",
     "while", "break", "continue", "defer", "unsafe", "extern", "union", "const", "match",
     "return", "assert", "mutate", "true", "false",

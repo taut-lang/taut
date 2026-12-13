@@ -114,7 +114,7 @@ pub fn open_then_close(door Door) Result[Door, DoorError] {
 **目标写法。** 普通门可以先使用固有方法。有通用回放等需求时，由实现声明自己的事件和拒绝原因。开发者将上面的 `impl Door` 改为 `impl StateMachine for Door`，在其中声明 `type Event = DoorEvent` 和 `type Rejection = DoorError`，沿用同一个 `step` 方法。
 
 ```taut
-interface StateMachine {
+trait StateMachine {
     type Event
     type Rejection
     pure fn step(self, event Self.Event) Result[Self, Self.Rejection]

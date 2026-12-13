@@ -31,6 +31,8 @@ pub struct KirEmitOptions {
     pub debug: bool,
     /// True when targeting variable-width x86_64 (fails closed on fixed-width `intrin.asm_word`).
     pub target_is_x86_64: bool,
+    /// Omit hosted C runtime guard hooks (`--no-runtime`, e.g. freestanding kernels).
+    pub no_runtime: bool,
 }
 
 impl Default for KirEmitOptions {
@@ -44,6 +46,7 @@ impl Default for KirEmitOptions {
             max_tailcall_args: 8,
             debug: false,
             target_is_x86_64: false,
+            no_runtime: false,
         }
     }
 }

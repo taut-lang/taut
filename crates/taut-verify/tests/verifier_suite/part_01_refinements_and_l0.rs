@@ -649,7 +649,7 @@ pub fn bad_uses(opt Option[Int]) Int {
         let good = parse(r#"
 pub type NonNegative = Int where self >= 0
 
-pub interface Scorer {
+pub trait Scorer {
     pure fn score(self, bonus NonNegative) Int
         ensures result >= 0
 }
@@ -697,12 +697,12 @@ pub fn demo() Int {
         //    Liskov ensures violation (V1004), unsatisfied bound / dyn coercion (E0505),
         //    non-object-safe dyn (E0506)!
         let bad = parse(r#"
-pub interface Scorer {
+pub trait Scorer {
     pure fn score(self, x Int) Int
         ensures result >= 0
 }
 
-pub interface Factory {
+pub trait Factory {
     pure fn make() Self
 }
 
@@ -744,7 +744,7 @@ pub fn bad_uses(f dyn Factory) Int {
     #[test]
     fn enforces_oop_list_push_mutability_and_dyn_element_bounds() {
         let src = r#"
-pub interface Tool {
+pub trait Tool {
     pure fn name(self) Text
 }
 
@@ -801,7 +801,7 @@ pub fn bad_uses() Int {
     #[test]
     fn enforces_index_assignment_mutability_and_type_checks() {
         let src = r#"
-pub interface Item {
+pub trait Item {
     pure fn id(self) Int
 }
 pub record GoodItem { v Int }
@@ -869,11 +869,11 @@ pub fn bad_index_assign() Int {
     #[test]
     fn enforces_generic_record_interface_bounds() {
         let src = r#"
-pub interface Eq {
+pub trait Eq {
     pure fn eq(self, other Self) Bool
 }
 
-pub interface Hash {
+pub trait Hash {
     pure fn hash(self) Int
 }
 
@@ -931,13 +931,13 @@ pub fn bad_usage() Int {
         let good = parse(r#"
 pub type NonNegative = Int where self >= 0
 
-pub interface Display {
+pub trait Display {
     pure fn display(self) Text
 }
-pub interface Eq {
+pub trait Eq {
     pure fn eq(self, other Self) Bool
 }
-pub interface Hash {
+pub trait Hash {
     pure fn hash(self) NonNegative
 }
 

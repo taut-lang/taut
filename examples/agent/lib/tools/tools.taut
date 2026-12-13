@@ -1,7 +1,7 @@
 // Application SDK — examples/agent/lib/tools.taut
 // Cleanly decoupled from language `std/`!
 // Demonstrates:
-//   - `interface Tool` + `ToolRegistry` (`List[dyn Tool]` with OOP `tools.push(...)`)
+//   - `trait Tool` + `ToolRegistry` (`List[dyn Tool]` with OOP `tools.push(...)`)
 //   - `@derive(FromJson, JsonSchema)` + `SafeRelPath`: Single Source of Truth for Schema & decoding!
 
 import std.core as types
@@ -14,7 +14,7 @@ import std.os.path
 import std.os.fs
 import std.os.process
 
-pub interface Tool {
+pub trait Tool {
     pure fn name(self) Text
     pure fn description(self) Text
     pure fn params_schema(self) json.JsonValue

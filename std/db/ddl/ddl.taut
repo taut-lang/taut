@@ -9,7 +9,7 @@ pub attr col(name Text)
 pub attr primary_key()
 pub attr unique()
 
-pub interface SqlDdl {
+pub trait SqlDdl {
     pure fn sql_create_table(dialect Text) Text
     pure fn sql_check_clause(dialect Text) Text
 }

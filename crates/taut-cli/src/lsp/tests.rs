@@ -951,7 +951,7 @@ pub fn k() { }
         let impl_file = tmp.join("worker.taut");
         let caller_file = tmp.join("main.taut");
 
-        let iface_src = "pub interface Scorer {\n    fn score(self, x Int) Int\n}\n\npub pure fn helper_leaf(v Int) Int {\n    v + 1\n}\n";
+        let iface_src = "pub trait Scorer {\n    fn score(self, x Int) Int\n}\n\npub pure fn helper_leaf(v Int) Int {\n    v + 1\n}\n";
         let impl_src = "import iface\n\npub record FastScorer { bias Int }\n\nimpl Scorer for FastScorer {\n    pub fn score(self, x Int) Int {\n        helper_leaf(x) + self.bias\n    }\n}\n";
         let caller_src = "import iface\nimport worker\n\npub fn run_pipeline(v Int) Int {\n    helper_leaf(v) * 2\n}\n";
 
@@ -1754,13 +1754,13 @@ pub fn widen_bad(inout w BoundedWindow, delta Int) {
 
     #[test]
     fn lsp_hir_index_and_index_mut_hover_definition_and_partial_recovery() {
-        let src = r#"pub interface Index {
+        let src = r#"pub trait Index {
     type Key
     type Output
     pure fn index(self, key Self.Key) Self.Output
 }
 
-pub interface IndexMut: Index {
+pub trait IndexMut: Index {
     fn index_set(inout self, key Self.Key, val Self.Output)
 }
 

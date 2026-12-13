@@ -5,13 +5,13 @@
 // monomorphized dispatch.
 
 /// Core lazy iterator protocol.
-pub interface Iterator {
+pub trait Iterator {
     type Item
     pure fn next(inout self) Option[Self.Item]
 }
 
 /// Core asynchronous stream protocol (`async` pull-based iterator).
-pub interface AsyncIterator {
+pub trait AsyncIterator {
     type Item
     async fn next_async(inout self) Option[Self.Item]
 }

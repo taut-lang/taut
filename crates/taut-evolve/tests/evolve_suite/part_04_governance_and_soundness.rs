@@ -118,8 +118,8 @@ pub record Box {
                     parse(&format!(
                         r#"
 import std.evolve
-interface Other {{ fn eq(self, other Self) Bool }}
-interface Eq {{ fn eq(self, other Self) Bool }}
+trait Other {{ fn eq(self, other Self) Bool }}
+trait Eq {{ fn eq(self, other Self) Bool }}
 pub record R {{ x Int }}
 {impls}
 
@@ -157,7 +157,7 @@ pub pure fn down(n Box@v2) Box@v1 {{ Box@v1 {{ v = n.v }} }}
         let only_other_op = parse(
             r#"
 import std.evolve
-interface Other { fn eq(self, other Self) Bool }
+trait Other { fn eq(self, other Self) Bool }
 pub record R { x Int }
 impl Other for R { pure fn eq(self, other R) Bool { true } }
 pub pure fn compute() Int { let a = R { x = 1 }; if a == a { 7 } else { 0 } }
@@ -373,7 +373,7 @@ pub record Box {
             parse(&format!(
                 r#"
 import std.evolve
-interface Eq {{ fn eq(self, other Self) Bool }}
+trait Eq {{ fn eq(self, other Self) Bool }}
 pub record R {{ x Int }}
 pub type RR = R
 impl Eq for R {{ pure fn eq(self, other R) Bool {{ false }} }}
@@ -424,7 +424,7 @@ pub record Box {
             parse(&format!(
                 r#"
 import std.evolve
-interface Eq {{ fn eq(self, other Self) Bool }}
+trait Eq {{ fn eq(self, other Self) Bool }}
 pub record R {{ x Int }}
 pub type RR = R
 impl Eq for R {{ pure fn eq(self, other R) Bool {{ false }} }}
@@ -480,7 +480,7 @@ pub record Box {
             parse(&format!(
                 r#"
 import std.evolve
-interface Eq {{ fn eq(self, other Self) Bool }}
+trait Eq {{ fn eq(self, other Self) Bool }}
 pub record R {{ x Int }}
 pub type RR = R
 impl Eq for R {{ pure fn eq(self, other R) Bool {{ false }} }}
@@ -808,7 +808,7 @@ pub record Box {
             parse(&format!(
                 r#"
 import std.evolve
-interface Eq {{ fn eq(self, other Self) Bool }}
+trait Eq {{ fn eq(self, other Self) Bool }}
 pub record R {{ x Int }}
 pub type RR = R
 impl Eq for R {{ pure fn eq(self, other R) Bool {{ false }} }}
@@ -862,7 +862,7 @@ pub record Box {
             parse(&format!(
                 r#"
 import std.evolve
-interface Eq {{ fn eq(self, other Self) Bool }}
+trait Eq {{ fn eq(self, other Self) Bool }}
 pub record R {{ x Int }}
 pub type RR = R
 impl Eq for R {{ pure fn eq(self, other R) Bool {{ false }} }}
@@ -1061,7 +1061,7 @@ pub record Box {
             parse(&format!(
                 r#"
 import std.evolve
-interface Eq {{ fn eq(self, other Self) Bool }}
+trait Eq {{ fn eq(self, other Self) Bool }}
 pub record R {{ x Int }}
 pub type RR = R
 impl Eq for R {{ pure fn eq(self, other R) Bool {{ false }} }}
@@ -1121,7 +1121,7 @@ pub record Box {
                 parse(&format!(
                     r#"
 import std.evolve
-interface Eq {{ fn eq(self, other Self) Bool }}
+trait Eq {{ fn eq(self, other Self) Bool }}
 impl Eq for Int {{ pure fn eq(self, other Int) Bool {{ false }} }}
 impl Eq for Int64 {{ pure fn eq(self, other Int64) Bool {{ true }} }}
 
@@ -1159,7 +1159,7 @@ pub pure fn down(n Box@v2) Box@v1 {{ Box@v1 {{ v = n.v }} }}
         let v2_unknown_arm = parse(
             r#"
 import std.evolve
-interface Eq { fn eq(self, other Self) Bool }
+trait Eq { fn eq(self, other Self) Bool }
 impl Eq for Int { pure fn eq(self, other Int) Bool { false } }
 pub pure fn pick(p Option[Int64]) Int {
     let b Int = 1
@@ -1286,7 +1286,7 @@ pub record Box {
             parse(&format!(
                 r#"
 import std.evolve
-interface Eq {{ fn eq(self, other Self) Bool }}
+trait Eq {{ fn eq(self, other Self) Bool }}
 impl Eq for Int {{ pure fn eq(self, other Int) Bool {{ false }} }}
 impl Eq for Int64 {{ pure fn eq(self, other Int64) Bool {{ true }} }}
 
@@ -1475,7 +1475,7 @@ pub record Box {
             parse(&format!(
                 r#"
 import std.evolve
-interface Eq {{ fn eq(self, other Self) Bool }}
+trait Eq {{ fn eq(self, other Self) Bool }}
 impl Eq for Int {{ pure fn eq(self, other Int) Bool {{ false }} }}
 impl Eq for Int64 {{ pure fn eq(self, other Int64) Bool {{ true }} }}
 
@@ -1530,7 +1530,7 @@ pub record Box {
             parse(&format!(
                 r#"
 import std.evolve
-interface Eq {{ fn eq(self, other Self) Bool }}
+trait Eq {{ fn eq(self, other Self) Bool }}
 impl Eq for Int {{ pure fn eq(self, other Int) Bool {{ false }} }}
 impl Eq for Int64 {{ pure fn eq(self, other Int64) Bool {{ true }} }}
 
@@ -1646,7 +1646,7 @@ pub pure fn compute() Int {
                 parse(&format!(
                     r#"
 import std.evolve
-interface Eq {{ fn eq(self, other Self) Bool }}
+trait Eq {{ fn eq(self, other Self) Bool }}
 impl Eq for Int {{ pure fn eq(self, other Int) Bool {{ false }} }}
 impl Eq for Int64 {{ pure fn eq(self, other Int64) Bool {{ true }} }}
 {fn_defs}

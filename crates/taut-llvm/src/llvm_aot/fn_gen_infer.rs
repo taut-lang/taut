@@ -1201,7 +1201,7 @@ impl<'a> LlvmFnGen<'a> {
             } else {
                 self.active_arena_mark = None;
             }
-            self.no_cow_active = f.attrs.iter().any(|a| a.name == "mem.no_cow");
+            self.no_cow_active = !self.no_runtime && f.attrs.iter().any(|a| a.name == "mem.no_cow");
             if self.no_cow_active {
                 let fn_p = self.emit_cstr_ptr_i64(&f.name);
                 self.code
@@ -1399,7 +1399,7 @@ impl<'a> LlvmFnGen<'a> {
             .any(|a| matches!(a.name.as_str(), "codegen.musttail" | "musttail"));
         self.cur_fn_param_count = f.params.len();
         self.active_arena_mark = None;
-        self.no_cow_active = f.attrs.iter().any(|a| a.name == "mem.no_cow");
+        self.no_cow_active = !self.no_runtime && f.attrs.iter().any(|a| a.name == "mem.no_cow");
         if self.no_cow_active {
             let fn_p = self.emit_cstr_ptr_i64(&f.name);
             self.code
@@ -1509,7 +1509,7 @@ impl<'a> LlvmFnGen<'a> {
             .any(|a| matches!(a.name.as_str(), "codegen.musttail" | "musttail"));
         self.cur_fn_param_count = f.params.len();
         self.active_arena_mark = None;
-        self.no_cow_active = f.attrs.iter().any(|a| a.name == "mem.no_cow");
+        self.no_cow_active = !self.no_runtime && f.attrs.iter().any(|a| a.name == "mem.no_cow");
         if self.no_cow_active {
             let fn_p = self.emit_cstr_ptr_i64(&f.name);
             self.code

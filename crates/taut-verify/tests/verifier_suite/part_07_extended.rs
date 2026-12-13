@@ -689,7 +689,7 @@ extern "C" {
     fn mock_sys_call(x Int) Int
 }
 
-pub interface Flusher {
+pub trait Flusher {
     @must_use("flush errors must be checked")
     fn flush(self) Int
 }
@@ -877,7 +877,7 @@ pub fn main() Int {
             (
                 "must_use_interface_inherited_and_dyn",
                 r#"
-interface Flusher {
+trait Flusher {
     @must_use("check flush rc")
     fn flush(self) Int
 }

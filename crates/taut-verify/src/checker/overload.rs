@@ -143,25 +143,25 @@ impl CheckerCtx {
 
     pub(super) fn is_object_safe(&self, iface_name: &str) -> Result<(), String> {
         let Some(iface) = self.interfaces.get(iface_name) else {
-            return Err(format!("unknown interface `{}`", iface_name));
+            return Err(format!("unknown trait `{}`", iface_name));
         };
         for m in &iface.methods {
             if !m.params.first().is_some_and(|p| p.name == "self") {
                 return Err(format!(
-                    "interface `{}` is not object-safe: method `{}` has no `self` receiver",
+                    "trait `{}` is not object-safe: method `{}` has no `self` receiver",
                     iface_name, m.name
                 ));
             }
             if !m.type_params.is_empty() {
                 return Err(format!(
-                    "interface `{}` is not object-safe: method `{}` has generic type parameters",
+                    "trait `{}` is not object-safe: method `{}` has generic type parameters",
                     iface_name, m.name
                 ));
             }
             for p in m.params.iter().skip(1) {
                 if p.ty.display_name().contains("Self") {
                     return Err(format!(
-                        "interface `{}` is not object-safe: parameter `{}` of `{}` mentions `Self`",
+                        "trait `{}` is not object-safe: parameter `{}` of `{}` mentions `Self`",
                         iface_name, p.name, m.name
                     ));
                 }
@@ -169,7 +169,7 @@ impl CheckerCtx {
             if let Some(rt) = &m.ret_ty {
                 if rt.display_name().contains("Self") {
                     return Err(format!(
-                        "interface `{}` is not object-safe: return type of `{}` mentions `Self`",
+                        "trait `{}` is not object-safe: return type of `{}` mentions `Self`",
                         iface_name, m.name
                     ));
                 }
@@ -184,7 +184,7 @@ impl CheckerCtx {
                 if !self.interfaces.contains_key(interface) {
                     self.diagnostics.push(Diagnostic {
                         code: "E0500".into(),
-                        message: format!("unknown interface `{}` in `dyn {}`", interface, interface),
+                        message: format!("unknown trait `{}` in `dyn {}`", interface, interface),
                         span,
                         notes: vec![],
                         counterexample: BTreeMap::new(),

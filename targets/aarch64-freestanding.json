@@ -1,0 +1,26 @@
+{
+  "llvm-target": "aarch64-unknown-none-elf",
+  "cpu": "generic",
+  "os": "freestanding",
+  "arch": "aarch64",
+  "pointer-bits": 64,
+  "freestanding": true,
+  "linker": "ld.lld",
+  "binary-format": "elf",
+  "cflags": [
+    "-fno-exceptions",
+    "-ffunction-sections",
+    "-fdata-sections"
+  ],
+  "ldflags": [
+    "--gc-sections"
+  ],
+  "build-tags": [
+    "aarch64",
+    "arm64",
+    "freestanding",
+    "baremetal",
+    "elf"
+  ],
+  "description": "AArch64 64-bit Freestanding Bare-Metal / Micro-OS Kernel (ELF64)"
+}

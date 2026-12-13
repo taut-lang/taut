@@ -3,7 +3,7 @@
 Use this guide when writing or reviewing Taut (`0.6+`) programs, stdlib packages, or systems/compiler code.
 
 ## Core Syntax & Semantics
-- **36 hard keywords only** (`import`, `as`, `pub`, `type`, `record`, `enum`, `interface`, `impl`, `fn`, `const`, `extern`, `union`, `pure`, `async`, `await`, `unsafe`, `inout`, `comptime`, `dyn`, `let`, `var`, `if`, `else`, `while`, `for`, `in`, `break`, `continue`, `match`, `return`, `defer`, `where`, `assert`, `mutate`, `true`, `false`).
+- **36 hard keywords only** (`import`, `as`, `pub`, `type`, `record`, `enum`, `trait`, `impl`, `fn`, `const`, `extern`, `union`, `pure`, `async`, `await`, `unsafe`, `inout`, `comptime`, `dyn`, `let`, `var`, `if`, `else`, `while`, `for`, `in`, `break`, `continue`, `match`, `return`, `defer`, `where`, `assert`, `mutate`, `true`, `false`).
 - **Directory-as-Package (`D-26`)**:
   - Every directory is a single package (`import pkg.subpkg`, never file-level `import pkg.subpkg.file` -> `E0110`).
   - Sibling `.taut` files in the same directory share package-private symbols (`fn` / `const` / `record` / `enum`), while cross-package access requires `pub`.

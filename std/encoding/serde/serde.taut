@@ -44,7 +44,7 @@ pub pure fn serde_err(pos Int, message Text) SerdeError {
 }
 
 /// Format-agnostic streaming sink (`inout self` MVS — zero heap AST overhead).
-pub interface Serializer {
+pub trait Serializer {
     pure fn emit_null(inout self)
     pure fn emit_bool(inout self, v Bool)
     pure fn emit_int(inout self, v Int)
@@ -65,7 +65,7 @@ pub interface Serializer {
 }
 
 /// Format-agnostic streaming source (`inout self` MVS cursor — supports out-of-order fields).
-pub interface Deserializer {
+pub trait Deserializer {
     pure fn is_next_null(inout self) Bool
     pure fn expect_bool(inout self) Result[Bool, SerdeError]
     pure fn expect_int(inout self) Result[Int, SerdeError]
@@ -85,12 +85,12 @@ pub interface Deserializer {
 }
 
 /// Any value that can stream itself into an arbitrary `Serializer`.
-pub interface Serialize {
+pub trait Serialize {
     pure fn serialize[S Serializer](self, inout s S)
 }
 
 /// Any type that can reconstruct and validate itself from an arbitrary `Deserializer`.
-pub interface Deserialize {
+pub trait Deserialize {
     pure fn deserialize[D Deserializer](inout d D) Result[Self, SerdeError]
 }
 

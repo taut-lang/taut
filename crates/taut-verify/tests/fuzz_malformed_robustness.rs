@@ -26,7 +26,7 @@ impl Lcg {
 
 const TOKENS: &[&str] = &[
     "pub", "pure", "fn", "let", "var", "inout", "if", "else", "while", "for", "in",
-    "match", "return", "break", "continue", "record", "linear", "enum", "interface",
+    "match", "return", "break", "continue", "record", "linear", "enum", "trait",
     "impl", "type", "where", "requires", "ensures", "invariant", "decreases", "ghost",
     "mutate", "comptime", "quote", "unquote", "pack_bits", "assert", "discard", "async",
     "await", "import", "as", "const", "Int", "Int8", "UInt32", "Float64", "Bool", "List",

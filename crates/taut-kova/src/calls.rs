@@ -848,6 +848,12 @@ pub(crate) fn emit_call_or_method(ctx: &mut CallEmitCtx<'_>, inst: &MirInst) -> 
                                 let _ = writeln!(body_out, "    {} = const.i64 0", reg_name(*dst));
                             }
                             emitted_tys.insert(*dst, KirScalar::I64);
+                        } else if callee == "atomic_fence" && args.len() == 1 {
+                            let _ = writeln!(body_out, "    intrin.asm_barrier");
+                            if mvs_cow.used_vals.contains(dst) {
+                                let _ = writeln!(body_out, "    {} = const.i64 0", reg_name(*dst));
+                            }
+                            emitted_tys.insert(*dst, KirScalar::I64);
                         } else if matches!(callee.as_str(), "chan_bounded" | "taut_chan_bounded") && args.len() == 2 {
                             emit_ext_call(&mut body_out, &mut next_tmp, &mut used_bcast, &mut extern_decls, &mut emitted_tys, *dst, "kova_taut_chan_bounded", &[KirScalar::I64, KirScalar::I64], KirRet::Scalar(KirScalar::Ptr), args);
                         } else if matches!(callee.as_str(), "chan_new" | "taut_chan_new") && args.len() == 1 {

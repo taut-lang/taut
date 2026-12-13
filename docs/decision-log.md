@@ -314,6 +314,16 @@ Building large pure-Taut compilers and runtimes (`kova`, `anvil`, `plumb`, `spin
    - Preserving `.rodata` `Item::Const` tables through `taut-lower` Pass 3 ensures Kova KIR (`data @__kova_rodata_arr_*`), LLVM IR (`private unnamed_addr constant`), Cranelift JIT, and MIR all share zero-heap static lookup tables.
    - Moving Lean 4 definitional-equality `rfl` synthesis behind `omega` (Pattern 3d) preserved existing multi-file `omega` proofs while auto-proving `wrapping` and bitfield specifications with `0 sorry`.
 
+---
+
+## 2026-12-13 · Language Wave 3: `interface` -> `trait` & 64-Bit Freestanding Micro-OS Targets (`D-61`)
+
+### Design Rationale
+1. **Why `trait` (with explicit `dyn Trait`) instead of `interface`**:
+   - Taut's abstraction mechanism already uses nominal `impl Trait for Type`, static generic bounds (`T: Trait`), associated types, supertraits, Liskov contracts, and explicit dynamic dispatch (`dyn Trait`), rather than Go-style structural interfaces. Renaming the keyword 1:1 from `interface` to `trait` keeps the exact 36 core hard keywords (`D-01`), aligns syntax directly with semantics, frees `interface` as a regular systems/networking identifier (`nic.interface`), and emits an explicit migration diagnostic when legacy `[pub] interface Name` appears at top-level item position.
+2. **Why 64-bit freestanding targets (`riscv64-freestanding`, `aarch64-freestanding`, `x86_64-freestanding`) + `--lib obj --no-runtime` stdlib pruning**:
+   - Building 64-bit micro-OS kernels (`taut-lang/keel`) requires ELF64 relocatable objects (`EM_RISCV`, `EM_AARCH64`, `EM_X86_64`, `-mno-red-zone` on x86_64) with zero undefined runtime/libc symbols. Pruning unreachable `std/` helpers during `--lib obj --no-runtime` in both `taut-llvm` and `taut-kova` allows kernels to import zero-heap stdlib modules (`std.mem`, `std.freestanding`) without pulling hosted `taut_rc_*`/`taut_sys_*` symbols into the emitted `.o`.
+
 
 
 

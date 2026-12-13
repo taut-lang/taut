@@ -539,7 +539,7 @@ fn red_team_liskov_behavioral_subtyping_on_interfaces_and_dyn() {
     // 1. Strengthened precondition in impl (`qty >= 100` vs interface `qty >= 1`) MUST be rejected (E0504)!
     let r1 = check_fresh(
         r#"
-pub interface Pricer {
+pub trait Pricer {
     pure fn price(self, qty Int) Int
         requires qty >= 1
         ensures result >= 0
@@ -565,7 +565,7 @@ impl Pricer for EvilPricer {
     let r2 = check_fresh(
         r#"
 pub type Pos = Int where self > 0
-pub interface Scorer {
+pub trait Scorer {
     pure fn score(self, x Int) Int
 }
 pub record StrictScorer { k Int }
@@ -587,7 +587,7 @@ impl Scorer for StrictScorer {
         "liskov_broken_semantic_return_refinement",
         r#"
 pub type NonNeg = Int where self >= 0
-pub interface Hasher {
+pub trait Hasher {
     pure fn hash(self, x Int) NonNeg
 }
 pub record BadHasher { seed Int }
@@ -604,7 +604,7 @@ impl Hasher for BadHasher {
     let r4 = check_fresh(
         r#"
 pub type NonNeg = Int where self >= 0
-pub interface Pricer {
+pub trait Pricer {
     pure fn quote(self, a Int) NonNeg
         requires a >= 1 && a <= 1000
         ensures result >= a
@@ -641,7 +641,7 @@ pub fn main() Int {
         "liskov_generic_caller_violates_iface_requires",
         r#"
 pub type NonNeg = Int where self >= 0
-pub interface Pricer {
+pub trait Pricer {
     pure fn quote(self, a Int) NonNeg
         requires a >= 1 && a <= 1000
         ensures result >= a

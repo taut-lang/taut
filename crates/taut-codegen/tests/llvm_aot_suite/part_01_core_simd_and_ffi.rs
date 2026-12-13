@@ -57,11 +57,11 @@ pub fn build_msg(t Text, b Text) Msg {
     Msg { tag = "[" ++ t ++ "]", body = b }
 }
 
-pub interface Greeter {
+pub trait Greeter {
     pure fn greet(self, who Text) Text
 }
 
-pub interface Accumulator {
+pub trait Accumulator {
     fn add(inout self, delta Int) Int
     pure fn current(self) Int
 }
@@ -148,13 +148,13 @@ fn llvm_aot_p0_expressiveness_zero_leaks() {
     let src = r#"
 pub type NonNegative = Int where self >= 0
 
-pub interface Display {
+pub trait Display {
 pure fn display(self) Text
 }
-pub interface Eq {
+pub trait Eq {
 pure fn eq(self, other Self) Bool
 }
-pub interface Hash {
+pub trait Hash {
 pure fn hash(self) NonNegative
 }
 

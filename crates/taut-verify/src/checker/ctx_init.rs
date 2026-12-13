@@ -181,7 +181,7 @@ impl CheckerCtx {
         // so standalone executable `@verify.model_check` files and doctests work without boilerplate.
         if !interfaces.contains_key("StateMachine") {
             if let Ok(prelude) = taut_syntax::parse(
-                "pub interface StateMachine { type Event\n type Rejection\n pure fn step(self, event Self.Event) Result[Self, Self.Rejection] }",
+                "pub trait StateMachine { type Event\n type Rejection\n pure fn step(self, event Self.Event) Result[Self, Self.Rejection] }",
             ) {
                 if let Some(Item::Interface(iface)) = prelude.items.into_iter().next() {
                     interfaces.insert("StateMachine".into(), iface);
@@ -302,7 +302,7 @@ impl CheckerCtx {
                         init_diagnostics.push(Diagnostic {
                             code: "E0507".into(),
                             message: format!(
-                                "duplicate implementation of interface `{}` for `{}`",
+                                "duplicate implementation of trait `{}` for `{}`",
                                 dup_key.0, dup_key.1
                             ),
                             span: imp.span,

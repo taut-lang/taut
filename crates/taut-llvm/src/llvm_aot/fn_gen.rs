@@ -97,6 +97,7 @@ impl<'a> LlvmFnGen<'a> {
             cur_last_use_move_nodes: BTreeSet::new(),
             active_arena_mark: None,
             no_cow_active: false,
+            no_runtime: false,
             rc_scopes: Vec::new(),
             stack_rc_scopes: Vec::new(),
             temp_rc_scopes: Vec::new(),

@@ -1,7 +1,7 @@
 // Hero Case · Distributed Systems: Multi-Repo Assume-Guarantee Role Contracts + Seeded DST Replay
 //
 // Demonstrates how independent services verify against a shared protocol contract (`InventoryRole`)
-// via Liskov interface refinement and then replay exact production structs under seeded packet drops,
+// via Liskov trait refinement and then replay exact production structs under seeded packet drops,
 // duplicates, reordering, and network partitions via `std.testing.sim`.
 //
 // Run: taut test examples/distributed/multirepo_order_sim.taut
@@ -19,7 +19,7 @@ pub record ReserveAck {
     remaining Int where self >= 0
 }
 
-pub interface InventoryRole {
+pub trait InventoryRole {
     fn handle_reserve(inout self, cmd ReserveCmd) ReserveAck
         requires cmd.qty > 0 && cmd.req_id > 0
         ensures result.remaining >= 0 && result.req_id == cmd.req_id

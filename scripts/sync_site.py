@@ -250,7 +250,7 @@ ERROR_FAMILY_META: list[tuple[str, str, str, str]] = [
     ("E00", "E0001", "Lexer &amp; Syntax", "Lexical/token error or malformed syntax recovered by the parser"),
     ("E01", "E0105&ndash;E0110", "Imports &amp; Resolution", "Private symbol access (<code>E0105</code>), missing package item (<code>E0106</code>), test-only dependency (<code>E0107</code>), unqualified imported symbol (<code>E0108</code>), legacy string-path import rejected (<code>E0109</code>), file-level import rejected under Directory-as-Package (<code>E0110</code>)"),
     ("E02", "E0201&ndash;E0216", "Name, Scope &amp; Attributes", "Undefined symbol, duplicate declaration, immutable reassignment, unknown or unimported attribute (<code>E0216</code>)"),
-    ("E03", "E0301&ndash;E0302", "Static Types &amp; Interfaces", "Type mismatch, missing interface method, unsatisfiable trait bound"),
+    ("E03", "E0301&ndash;E0302", "Static Types &amp; Traits", "Type mismatch, missing trait method, unsatisfiable trait bound"),
     ("E04", "E0401&ndash;E0443", "Refinements, Contracts &amp; Bounds", "<code>E0410</code> refinement violation, <code>E0411</code>/<code>E0440</code> precondition <code>requires</code> (incl. tensor shape mismatch), <code>E0412</code> postcondition <code>ensures</code>, <code>E0416</code> disjoint cast, <code>E0420+</code> array bounds / div-by-zero / overflow, <code>E0430+</code> loop invariant / termination"),
     ("E05", "E0500&ndash;E0506", "Match &amp; Control Flow", "Non-exhaustive <code>match</code>, wildcard forbidden under <code>@verify.strict_match</code>, invalid <code>return</code> / <code>?</code> propagation"),
     ("E06", "E0601&ndash;E0622", "Purity, <code>io[Cap]</code> Effects &amp; Memory", "Impure call in <code>pure fn</code>, missing <code>io[Cap]</code> capability, <code>@mem.no_heap</code> / <code>@mem.fip</code> / <code>@mem.arena</code> contract violation, <code>phase(store)</code> escape"),
@@ -329,7 +329,7 @@ def extract_std_inventory() -> list[dict]:
     result = []
     pub_sym_re = re.compile(
         r"^\s*pub\s+(?:(?:pure|async|unsafe|comptime|distinct)\s+)*"
-        r"(?:fn|record|enum|union|type|interface|attr|const|macro)\s+([A-Za-z_][A-Za-z0-9_]*)",
+        r"(?:fn|record|enum|union|type|trait|attr|const|macro)\s+([A-Za-z_][A-Za-z0-9_]*)",
         re.M,
     )
     for ns in ordered:

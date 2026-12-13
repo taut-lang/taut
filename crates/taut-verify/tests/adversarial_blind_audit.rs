@@ -348,7 +348,7 @@ pub pure fn bad_rec(n Int) Int
     assert_rejected_strict(
         "adv_21_liskov_precondition_strengthening",
         r#"
-pub interface Calc {
+pub trait Calc {
     pure fn eval(self, x Int) Int
         requires x >= 0
         ensures result >= 0

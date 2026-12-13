@@ -517,7 +517,7 @@ pub fn break_in_field_push_loop() Int {
     b.xs[2]
 }
 
-pub interface Op {
+pub trait Op {
     fn apply(self, x Int) Int
     fn bump(inout self, delta Int) Int
 }
@@ -678,7 +678,7 @@ pub pure fn compute() Int {
         (
             "nested_match_option_rr_none",
             r#"
-interface Eq { fn eq(self, other Self) Bool }
+trait Eq { fn eq(self, other Self) Bool }
 pub record R { x Int }
 pub type RR = R
 impl Eq for R { pure fn eq(self, other R) Bool { false } }
@@ -702,8 +702,8 @@ pub pure fn compute() Int { pick(2, None) }
         (
             "two_ifaces_other_first_method",
             r#"
-interface Other { fn eq(self, other Self) Bool }
-interface Eq { fn eq(self, other Self) Bool }
+trait Other { fn eq(self, other Self) Bool }
+trait Eq { fn eq(self, other Self) Bool }
 pub record R { x Int }
 impl Other for R { pure fn eq(self, other R) Bool { true } }
 impl Eq for R { pure fn eq(self, other R) Bool { false } }
@@ -718,8 +718,8 @@ pub pure fn compute() Int {
         (
             "two_ifaces_other_first_op",
             r#"
-interface Other { fn eq(self, other Self) Bool }
-interface Eq { fn eq(self, other Self) Bool }
+trait Other { fn eq(self, other Self) Bool }
+trait Eq { fn eq(self, other Self) Bool }
 pub record R { x Int }
 impl Other for R { pure fn eq(self, other R) Bool { true } }
 impl Eq for R { pure fn eq(self, other R) Bool { false } }
@@ -734,8 +734,8 @@ pub pure fn compute() Int {
         (
             "two_ifaces_eq_first_op",
             r#"
-interface Other { fn eq(self, other Self) Bool }
-interface Eq { fn eq(self, other Self) Bool }
+trait Other { fn eq(self, other Self) Bool }
+trait Eq { fn eq(self, other Self) Bool }
 pub record R { x Int }
 impl Eq for R { pure fn eq(self, other R) Bool { false } }
 impl Other for R { pure fn eq(self, other R) Bool { true } }
@@ -951,7 +951,7 @@ pub record Box {
         (
             "match_returning_tuple_dot0_alias_eq",
             r#"
-interface Eq { fn eq(self, other Self) Bool }
+trait Eq { fn eq(self, other Self) Bool }
 pub record R { x Int }
 pub type RR = R
 impl Eq for R { pure fn eq(self, other R) Bool { false } }
@@ -972,7 +972,7 @@ pub pure fn compute() Int { pick(None) }
         (
             "if_false_typed_none_else_some_b_alias_eq",
             r#"
-interface Eq { fn eq(self, other Self) Bool }
+trait Eq { fn eq(self, other Self) Bool }
 pub record R { x Int }
 pub type RR = R
 impl Eq for R { pure fn eq(self, other R) Bool { false } }
@@ -993,7 +993,7 @@ pub pure fn compute() Int {
         (
             "match_first_arm_let_tuple_destructure_alias_eq",
             r#"
-interface Eq { fn eq(self, other Self) Bool }
+trait Eq { fn eq(self, other Self) Bool }
 pub record R { x Int }
 pub type RR = R
 impl Eq for R { pure fn eq(self, other R) Bool { false } }

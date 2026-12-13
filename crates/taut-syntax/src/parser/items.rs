@@ -380,7 +380,7 @@ impl<'a> Parser<'a> {
             TokenKind::Const => vec![Item::Const(self.parse_const(attrs, is_pub)?)],
             TokenKind::Var => vec![Item::Const(self.parse_static_var(attrs, is_pub)?)],
             TokenKind::Extern => self.parse_extern(attrs, is_pub)?,
-            TokenKind::Interface => vec![Item::Interface(self.parse_interface(attrs, is_pub)?)],
+            TokenKind::Trait => vec![Item::Interface(self.parse_interface(attrs, is_pub)?)],
             TokenKind::Impl => vec![Item::Impl(self.parse_impl(attrs)?)],
             TokenKind::Pure
             | TokenKind::Async
@@ -425,6 +425,15 @@ impl<'a> Parser<'a> {
                 rec.is_ghost = is_ghost_rec;
                 rec.is_linear = is_linear_rec;
                 vec![Item::Record(rec)]
+            }
+            TokenKind::Ident(ref s)
+                if s == "interface"
+                    && matches!(self.peek_ahead_non_nl(1).kind, TokenKind::Ident(_)) =>
+            {
+                return Err(ParseError {
+                    message: "unknown item keyword 'interface'; Taut uses 'trait' (and 'dyn Trait' for dynamic dispatch)".into(),
+                    span: self.peek().span,
+                });
             }
             _ => {
                 return Err(ParseError {
@@ -844,7 +853,7 @@ impl<'a> Parser<'a> {
         attrs: Vec<Attr>,
         is_pub: bool,
     ) -> Result<InterfaceDecl, ParseError> {
-        let start = self.expect(TokenKind::Interface)?.span;
+        let start = self.expect(TokenKind::Trait)?.span;
         let (name, _) = self.expect_ident()?;
         let (type_params, type_param_bounds, type_param_where) = self.parse_type_params_with_bounds()?;
         let mut supertraits = Vec::new();

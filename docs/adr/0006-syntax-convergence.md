@@ -32,7 +32,7 @@
 将上述 4 个已删死关键字与 24 个领域/契约局部词从 [lexer.rs](../../crates/taut-syntax/src/lexer.rs) 彻底移出，同时删除 [parser/mod.rs](../../crates/taut-syntax/src/parser/mod.rs) 中的 `contextual_ident_str` 恢复补丁：
 
 - **38 个核心硬关键字（纯通用语言核心）**：
-  - 声明与模块：`import`, `as`, `pub`, `type`, `record`, `enum`, `interface`, `impl`, `fn`, `const`, `extern`, `union`（12）
+  - 声明与模块：`import`, `as`, `pub`, `type`, `record`, `enum`, `trait`, `impl`, `fn`, `const`, `extern`, `union`（12）
   - 效应与修饰：`pure`, `async`, `await`, `unsafe`, `inout`, `comptime`, `dyn`（7）
   - 控制流与绑定：`let`, `var`, `if`, `else`, `while`, `for`, `in`, `break`, `continue`, `match`, `return`, `defer`（12）
   - 契约与字面量：`where`, `assert`, `mutate`, `true`, `false`（5）

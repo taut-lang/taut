@@ -1,0 +1,27 @@
+{
+  "llvm-target": "riscv64-unknown-none-elf",
+  "cpu": "generic-rv64",
+  "os": "freestanding",
+  "arch": "riscv64",
+  "pointer-bits": 64,
+  "freestanding": true,
+  "linker": "ld.lld",
+  "binary-format": "elf",
+  "cflags": [
+    "-march=rv64gc",
+    "-mabi=lp64d",
+    "-fno-exceptions",
+    "-ffunction-sections",
+    "-fdata-sections"
+  ],
+  "ldflags": [
+    "--gc-sections"
+  ],
+  "build-tags": [
+    "riscv64",
+    "freestanding",
+    "baremetal",
+    "elf"
+  ],
+  "description": "RISC-V 64-bit GC Freestanding Bare-Metal / Micro-OS Kernel (ELF64)"
+}

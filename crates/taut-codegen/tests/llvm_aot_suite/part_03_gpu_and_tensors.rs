@@ -24,7 +24,7 @@ pub record Box {
         (
             "some_alias_first_then_branch_true",
             r#"
-interface Eq { fn eq(self, other Self) Bool }
+trait Eq { fn eq(self, other Self) Bool }
 pub record R { x Int }
 pub type RR = R
 impl Eq for R { pure fn eq(self, other R) Bool { false } }
@@ -48,7 +48,7 @@ pub pure fn compute() Int {
         (
             "some_alias_first_else_branch_false",
             r#"
-interface Eq { fn eq(self, other Self) Bool }
+trait Eq { fn eq(self, other Self) Bool }
 pub record R { x Int }
 pub type RR = R
 impl Eq for R { pure fn eq(self, other R) Bool { false } }
@@ -72,7 +72,7 @@ pub pure fn compute() Int {
         (
             "let_tuple_explicit_rr_annotation_dead_arm",
             r#"
-interface Eq { fn eq(self, other Self) Bool }
+trait Eq { fn eq(self, other Self) Bool }
 pub record R { x Int }
 pub type RR = R
 impl Eq for R { pure fn eq(self, other R) Bool { false } }
@@ -96,7 +96,7 @@ pub pure fn compute() Int { pick(None) }
         (
             "let_tuple_explicit_r_annotation_control",
             r#"
-interface Eq { fn eq(self, other Self) Bool }
+trait Eq { fn eq(self, other Self) Bool }
 pub record R { x Int }
 pub type RR = R
 impl Eq for R { pure fn eq(self, other R) Bool { false } }
@@ -313,7 +313,7 @@ pub pure fn compute() Int {
         (
             "result_if_ok_any_else_rr_true",
             r#"
-interface Eq { fn eq(self, other Self) Bool }
+trait Eq { fn eq(self, other Self) Bool }
 pub record R { x Int }
 pub type RR = R
 impl Eq for R { pure fn eq(self, other R) Bool { false } }
@@ -337,7 +337,7 @@ pub pure fn compute() Int {
         (
             "result_if_ok_any_else_rr_false_ok",
             r#"
-interface Eq { fn eq(self, other Self) Bool }
+trait Eq { fn eq(self, other Self) Bool }
 pub record R { x Int }
 pub type RR = R
 impl Eq for R { pure fn eq(self, other R) Bool { false } }
@@ -360,7 +360,7 @@ pub pure fn compute() Int {
         (
             "result_if_ok_any_else_rr_false_err",
             r#"
-interface Eq { fn eq(self, other Self) Bool }
+trait Eq { fn eq(self, other Self) Bool }
 pub record R { x Int }
 pub type RR = R
 impl Eq for R { pure fn eq(self, other R) Bool { false } }
@@ -384,7 +384,7 @@ pub pure fn compute() Int {
         (
             "result_if_annotated_ok_rr_false",
             r#"
-interface Eq { fn eq(self, other Self) Bool }
+trait Eq { fn eq(self, other Self) Bool }
 pub record R { x Int }
 pub type RR = R
 impl Eq for R { pure fn eq(self, other R) Bool { false } }
@@ -408,7 +408,7 @@ pub pure fn compute() Int {
         (
             "dead_arm_bitand_int64",
             r#"
-interface Eq { fn eq(self, other Self) Bool }
+trait Eq { fn eq(self, other Self) Bool }
 impl Eq for Int { pure fn eq(self, other Int) Bool { false } }
 impl Eq for Int64 { pure fn eq(self, other Int64) Bool { true } }
 pub pure fn pick(p Option[Int64]) Int {
@@ -425,7 +425,7 @@ pub pure fn compute() Int { pick(None) }
         (
             "dead_arm_shl_int64",
             r#"
-interface Eq { fn eq(self, other Self) Bool }
+trait Eq { fn eq(self, other Self) Bool }
 impl Eq for Int { pure fn eq(self, other Int) Bool { false } }
 impl Eq for Int64 { pure fn eq(self, other Int64) Bool { true } }
 pub pure fn pick(p Option[Int64]) Int {
@@ -442,7 +442,7 @@ pub pure fn compute() Int { pick(None) }
         (
             "dead_arm_bitnot_int64",
             r#"
-interface Eq { fn eq(self, other Self) Bool }
+trait Eq { fn eq(self, other Self) Bool }
 impl Eq for Int { pure fn eq(self, other Int) Bool { false } }
 impl Eq for Int64 { pure fn eq(self, other Int64) Bool { true } }
 pub pure fn pick(p Option[Int64]) Int {
@@ -598,7 +598,7 @@ pub record Box {
         (
             "nested_match_preserves_any_from_result_err",
             r#"
-interface Eq { fn eq(self, other Self) Bool }
+trait Eq { fn eq(self, other Self) Bool }
 impl Eq for Int { pure fn eq(self, other Int) Bool { false } }
 impl Eq for Int64 { pure fn eq(self, other Int64) Bool { true } }
 pub pure fn pick(t Result[Int, Int64], p Option[Int]) Int {
@@ -773,7 +773,7 @@ pub record Box {
         (
             "tuple_payload_preserves_any_in_nested_match",
             r#"
-interface Eq { fn eq(self, other Self) Bool }
+trait Eq { fn eq(self, other Self) Bool }
 impl Eq for Int { pure fn eq(self, other Int) Bool { false } }
 impl Eq for Int64 { pure fn eq(self, other Int64) Bool { true } }
 pub pure fn pick(t Result[Int, (Int64, Int)], p Option[Int]) Int {
@@ -799,7 +799,7 @@ pub pure fn compute() Int {
         (
             "if_true_any_falls_back_to_else_int64",
             r#"
-interface Eq { fn eq(self, other Self) Bool }
+trait Eq { fn eq(self, other Self) Bool }
 impl Eq for Int { pure fn eq(self, other Int) Bool { false } }
 impl Eq for Int64 { pure fn eq(self, other Int64) Bool { true } }
 pub pure fn pick(t Result[Int, Int64], p Option[Int]) Int {
@@ -829,7 +829,7 @@ pub pure fn compute() Int {
         (
             "user_fn_some_inferred_as_declared_option_int64",
             r#"
-interface Eq { fn eq(self, other Self) Bool }
+trait Eq { fn eq(self, other Self) Bool }
 impl Eq for Int { pure fn eq(self, other Int) Bool { false } }
 impl Eq for Int64 { pure fn eq(self, other Int64) Bool { true } }
 pub pure fn Some(x Int) Option[Int64] { None }
@@ -849,7 +849,7 @@ pub pure fn compute() Int {
         (
             "user_fn_ok_inferred_as_declared_result_int64_int",
             r#"
-interface Eq { fn eq(self, other Self) Bool }
+trait Eq { fn eq(self, other Self) Bool }
 impl Eq for Int { pure fn eq(self, other Int) Bool { false } }
 impl Eq for Int64 { pure fn eq(self, other Int64) Bool { true } }
 pub pure fn Ok(x Int) Result[Int64, Int] { Err(0) }
@@ -869,7 +869,7 @@ pub pure fn compute() Int {
         (
             "user_fn_err_inferred_as_declared_result_int_int64",
             r#"
-interface Eq { fn eq(self, other Self) Bool }
+trait Eq { fn eq(self, other Self) Bool }
 impl Eq for Int { pure fn eq(self, other Int) Bool { false } }
 impl Eq for Int64 { pure fn eq(self, other Int64) Bool { true } }
 pub pure fn Err(x Int) Result[Int, Int64] { Ok(0) }
@@ -1016,10 +1016,10 @@ fn adr0004_generic_refinements_tuple_exhaustiveness_and_state_machine_replay() {
     //    - Associated types `type Event` / `type Rejection` on `StateMachine` + generic `replay`
     let positive_src = r#"
 import std.verify
-interface Zero {
+trait Zero {
     pure fn zero() Self
 }
-interface PartialOrd {
+trait PartialOrd {
     pure fn partial_cmp(self, other Self) Option[Int]
 }
 impl Zero for Int {
@@ -1048,7 +1048,7 @@ enum Door { Closed, Open }
 enum DoorEvent { Push, Pull }
 enum DoorError { AlreadyClosed, AlreadyOpen }
 
-interface StateMachine {
+trait StateMachine {
     type Event
     type Rejection
     pure fn step(self, event Self.Event) Result[Self, Self.Rejection]
@@ -1135,8 +1135,8 @@ pub fn main() Int {
     // 2. Negative control: `NonNegative[Bool]` violates `Zero + PartialOrd` bounds -> E0505!
     let bad_bound = parse(
         r#"
-interface Zero { pure fn zero() Self }
-interface PartialOrd { pure fn partial_cmp(self, other Self) Option[Int] }
+trait Zero { pure fn zero() Self }
+trait PartialOrd { pure fn partial_cmp(self, other Self) Option[Int] }
 type NonNegative[T Zero + PartialOrd] = T where self >= 0
 record Bad { x NonNegative[Bool] }
 "#,
@@ -1227,7 +1227,7 @@ pure fn f(d Door) Int {
 enum Door { Closed, Open }
 enum DoorEvent { Push, Pull }
 enum DoorError { AlreadyClosed }
-interface StateMachine {
+trait StateMachine {
     type Event
     type Rejection
     pure fn step(self, event Self.Event) Result[Self, Self.Rejection]
@@ -1331,7 +1331,7 @@ pub fn load_with_retry(inout loads Counter, inout reads Counter) Result[Int, Tex
     retry!(3, read_once(reads))
 }
 
-pub interface RedactedDebug {
+pub trait RedactedDebug {
     pure fn redacted_debug(self) Text
 }
 

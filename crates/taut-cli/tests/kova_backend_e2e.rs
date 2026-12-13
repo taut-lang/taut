@@ -652,7 +652,7 @@ fn cli_kova_default_backend_static_link_dyn_dispatch_parse_and_test_harness() {
     let src_path = dir.join("app.taut");
     let out_bin = dir.join("app_bin");
     let src = r#"
-pub interface Calc {
+pub trait Calc {
     pure fn step(self, x Int) Int
 }
 

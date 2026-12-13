@@ -264,16 +264,16 @@ pub fn expand_derives(program: &mut Program) {
     if !needed_traits.is_empty() {
         let mut iface_stubs = String::new();
         if needed_traits.contains("Eq") && !existing_ifaces.contains("Eq") {
-            iface_stubs.push_str("pub interface Eq { pure fn eq(self, other Self) Bool }\n");
+            iface_stubs.push_str("pub trait Eq { pure fn eq(self, other Self) Bool }\n");
         }
         if needed_traits.contains("Hash") && !existing_ifaces.contains("Hash") {
-            iface_stubs.push_str("pub interface Hash { pure fn hash(self) Int }\n");
+            iface_stubs.push_str("pub trait Hash { pure fn hash(self) Int }\n");
         }
         if needed_traits.contains("Default") && !existing_ifaces.contains("Default") {
-            iface_stubs.push_str("pub interface Default { pure fn default() Self }\n");
+            iface_stubs.push_str("pub trait Default { pure fn default() Self }\n");
         }
         if needed_traits.contains("Display") && !existing_ifaces.contains("Display") {
-            iface_stubs.push_str("pub interface Display { pure fn display(self) Text }\n");
+            iface_stubs.push_str("pub trait Display { pure fn display(self) Text }\n");
         }
         if !iface_stubs.is_empty() {
             if let Ok(stub_prog) = crate::parser::parse_with_file_id(&iface_stubs, 0) {

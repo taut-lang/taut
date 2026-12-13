@@ -1,6 +1,6 @@
 // Benchmark 06: 5,000,000 Dynamic Interface Vtable Dispatches (`List[dyn Op]`)
 
-pub interface Op {
+pub trait Op {
     pure fn apply(self, x Int) Int
 }
 

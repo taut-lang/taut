@@ -45,7 +45,7 @@ def generate_module(mod_idx: int, funcs_per_mod: int, edit_variant: int = 0) -> 
         "    weight Int",
         "}",
         "",
-        f"pub interface Evaluable{mod_idx} {{",
+        f"pub trait Evaluable{mod_idx} {{",
         "    pure fn eval_score(self) Int",
         "}",
         "",

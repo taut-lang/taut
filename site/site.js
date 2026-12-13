@@ -8,7 +8,7 @@
 
 /* BEGIN AUTO-GENERATED:TAUT_LEXER */
   const TAUT_KEYWORDS = new Set([
-    "import", "as", "pub", "type", "record", "enum", "interface", "impl",
+    "import", "as", "pub", "type", "record", "enum", "trait", "impl",
     "for", "in", "dyn", "fn", "pure", "async", "await", "inout",
     "comptime", "where", "let", "var", "if", "else", "while", "break",
     "continue", "defer", "unsafe", "extern", "union", "const", "match", "return",

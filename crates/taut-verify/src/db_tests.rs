@@ -526,7 +526,7 @@ pub enum Mode {
     Fast
     Safe(Int)
 }
-pub interface Scorer {
+pub trait Scorer {
     pure fn score(self) Int ensures result >= 0
 }
 impl Scorer for Boxed {

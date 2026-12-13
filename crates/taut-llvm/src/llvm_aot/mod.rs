@@ -821,6 +821,7 @@ struct LlvmFnGen<'a> {
     cur_last_use_move_nodes: BTreeSet<NodeId>,
     active_arena_mark: Option<String>,
     no_cow_active: bool,
+    no_runtime: bool,
     rc_scopes: Vec<Vec<(String, String)>>,
     stack_rc_scopes: Vec<Vec<(String, LlvmRecordLayout)>>,
     temp_rc_scopes: Vec<Vec<String>>,

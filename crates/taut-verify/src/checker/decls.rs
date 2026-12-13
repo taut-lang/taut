@@ -821,7 +821,7 @@ impl CheckerCtx {
                                         self.diagnostics.push(Diagnostic {
                                             code: "E0505".into(),
                                             message: format!(
-                                                "type `{}` does not satisfy interface bound `{}` for type parameter `{}` of `{}`",
+                                                "type `{}` does not satisfy trait bound `{}` for type parameter `{}` of `{}`",
                                                 ta_name,
                                                 b,
                                                 tp,
@@ -867,7 +867,7 @@ impl CheckerCtx {
                                         self.diagnostics.push(Diagnostic {
                                             code: "E0505".into(),
                                             message: format!(
-                                                "type `{}` does not satisfy interface bound `{}` for type parameter `{}` of `{}`",
+                                                "type `{}` does not satisfy trait bound `{}` for type parameter `{}` of `{}`",
                                                 ta_name,
                                                 b,
                                                 tp,
@@ -921,7 +921,7 @@ impl CheckerCtx {
                                                 self.diagnostics.push(Diagnostic {
                                                     code: "E0505".into(),
                                                     message: format!(
-                                                        "type `{}` does not satisfy interface bound `{}` for type parameter `{}` of `{}`",
+                                                        "type `{}` does not satisfy trait bound `{}` for type parameter `{}` of `{}`",
                                                         ta_name,
                                                         b,
                                                         tp,
@@ -1024,7 +1024,7 @@ impl CheckerCtx {
             let Some(idecl) = self.interfaces.get(&iname).cloned() else {
                 self.diagnostics.push(Diagnostic {
                     code: "E0500".into(),
-                    message: format!("unknown interface `{}` in `impl {} for {}`", iname, iname, tname),
+                    message: format!("unknown trait `{}` in `impl {} for {}`", iname, iname, tname),
                     span: imp.span,
                     notes: vec![],
                     counterexample: BTreeMap::new(),
@@ -1113,7 +1113,7 @@ impl CheckerCtx {
                                 im.name, iname, tname
                             ),
                             span: imp.span,
-                            notes: vec![format!("interface `{}` requires method `{}`", iname, im.name)],
+                            notes: vec![format!("trait `{}` requires method `{}`", iname, im.name)],
                             counterexample: BTreeMap::new(),
                         });
                     }
@@ -1144,7 +1144,7 @@ impl CheckerCtx {
                             self.diagnostics.push(Diagnostic {
                                 code: "E0502".into(),
                                 message: format!(
-                                    "method `{}` in `impl {} for {}`: parameter `{}` `inout` mismatch with interface `{}`",
+                                    "method `{}` in `impl {} for {}`: parameter `{}` `inout` mismatch with trait `{}`",
                                     im.name, iname, tname, ap.name, iname
                                 ),
                                 span: ap.span,
@@ -1211,7 +1211,7 @@ impl CheckerCtx {
                     self.diagnostics.push(Diagnostic {
                         code: "E0503".into(),
                         message: format!(
-                            "effect mismatch in `impl {} for {}`: interface method `{}` requires `pure`",
+                            "effect mismatch in `impl {} for {}`: trait method `{}` requires `pure`",
                             iname, tname, im.name
                         ),
                         span: impl_m.span,
@@ -1225,7 +1225,7 @@ impl CheckerCtx {
                     self.diagnostics.push(Diagnostic {
                         code: "E0503".into(),
                         message: format!(
-                            "effect mismatch in `impl {} for {}`: interface method `{}` requires `@mem.no_heap`",
+                            "effect mismatch in `impl {} for {}`: trait method `{}` requires `@mem.no_heap`",
                             iname, tname, im.name
                         ),
                         span: impl_m.span,
@@ -1237,7 +1237,7 @@ impl CheckerCtx {
                     self.diagnostics.push(Diagnostic {
                         code: "E0503".into(),
                         message: format!(
-                            "effect mismatch in `impl {} for {}`: `async` modifier of `{}` does not match interface `{}`",
+                            "effect mismatch in `impl {} for {}`: `async` modifier of `{}` does not match trait `{}`",
                             iname, tname, im.name, iname
                         ),
                         span: impl_m.span,
@@ -1369,7 +1369,7 @@ impl CheckerCtx {
                         ),
                         span: ap.span,
                         notes: vec![
-                            "an interface implementation must accept every value permitted by the interface parameter type (contravariance)".into(),
+                            "a trait implementation must accept every value permitted by the trait parameter type (contravariance)".into(),
                         ],
                         counterexample: BTreeMap::new(),
                     });

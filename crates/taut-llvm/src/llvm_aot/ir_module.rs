@@ -224,19 +224,34 @@ fn emit_llvm_ir_units_inner(
     let has_entry_root = !opts.test_harness_fns.is_empty()
         || sync_fns.iter().any(|f| f.name == "main")
         || async_fns.iter().any(|f| f.name == "main");
-    let prune_dead_fns = opts.output_kind == OutputKind::Executable
+    let prune_no_runtime_obj_std = opts.output_kind == OutputKind::Object
+        && opts.no_runtime
+        && !program.source_files.is_empty();
+    let prune_dead_fns = (opts.output_kind == OutputKind::Executable
         && !is_freestanding
         && !is_wasm_target
-        && has_entry_root;
+        && has_entry_root)
+        || prune_no_runtime_obj_std;
     let mut reachable_vtables: Option<BTreeSet<String>> = None;
     if prune_dead_fns {
+        let is_std_file = |file_id: u32| -> bool {
+            program.source_files.get(file_id as usize).is_some_and(|sf| {
+                sf.starts_with("<std:")
+                    || sf.starts_with("std/")
+                    || sf.starts_with("std\\")
+                    || sf.contains("/std/")
+                    || sf.contains("\\std\\")
+            })
+        };
         let mut roots: BTreeSet<String> = BTreeSet::new();
         roots.insert("main".to_string());
         for t in &opts.test_harness_fns {
             roots.insert(t.clone());
         }
-        for ds in &prepared.drop_impls {
-            roots.insert(ds.fn_name.clone());
+        if !prune_no_runtime_obj_std {
+            for ds in &prepared.drop_impls {
+                roots.insert(ds.fn_name.clone());
+            }
         }
         for cb in &prepared.c_callbacks {
             roots.insert(cb.clone());
@@ -244,6 +259,7 @@ fn emit_llvm_ir_units_inner(
         for f in sync_fns.iter().chain(async_fns.iter()) {
             if extract_export_name(&f.attrs, &f.name).is_some()
                 || taut_syntax::has_codegen_used_attr(&f.attrs)
+                || (prune_no_runtime_obj_std && !is_std_file(f.span.file_id))
             {
                 roots.insert(f.name.clone());
             }
@@ -644,6 +660,7 @@ fn emit_llvm_ir_units_inner(
         cg.lib_export_mode = matches!(opts.output_kind, OutputKind::StaticLib | OutputKind::SharedLib);
         cg.string_prefix = spfx.clone();
         cg.enable_trace = enable_trace_flag;
+        cg.no_runtime = opts.no_runtime || is_freestanding;
         cg.target_cpu_attr = fn_target_cpu.is_some();
         cg.interproc_uniqueness = &interproc_uniqueness;
         let is_user_pub_method = opts.output_kind != OutputKind::SharedLib
@@ -719,6 +736,7 @@ fn emit_llvm_ir_units_inner(
             cg_sret.cross_unit_linkage = multi_unit;
             cg_sret.string_prefix = spfx.clone();
             cg_sret.target_cpu_attr = fn_target_cpu.is_some();
+            cg_sret.no_runtime = opts.no_runtime || is_freestanding;
             cg_sret.interproc_uniqueness = &interproc_uniqueness;
             acc.fn_defs.push_str(&cg_sret.emit_sret_pod_fn(f, &sret_lay)?);
             acc.fn_defs.push('\n');
@@ -765,6 +783,7 @@ fn emit_llvm_ir_units_inner(
             cg_opt.cross_unit_linkage = multi_unit;
             cg_opt.string_prefix = spfx.clone();
             cg_opt.target_cpu_attr = fn_target_cpu.is_some();
+            cg_opt.no_runtime = opts.no_runtime || is_freestanding;
             cg_opt.interproc_uniqueness = &interproc_uniqueness;
             acc.fn_defs.push_str(&cg_opt.emit_opt_unboxed_fn(f)?);
             acc.fn_defs.push('\n');
