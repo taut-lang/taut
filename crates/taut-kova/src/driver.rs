@@ -626,19 +626,22 @@ pub fn compile_owned_mir_with_kova(
     {
         Some(meta.ffi_exports.keys().cloned().collect())
     } else if opts.output_kind == KovaOutputKind::Object && opts.no_runtime {
-        let mut roots: Vec<String> = Vec::new();
+        let mut explicit_roots: Vec<String> = Vec::new();
+        let mut fallback_roots: Vec<String> = Vec::new();
         let std_fns = opts.pkg_map.as_ref().map(|pm| &pm.std_fns);
         for f in &mir.functions {
-            let is_std = std_fns.is_some_and(|s| s.contains(&f.name));
             let is_exported = f.is_used
-                || opts
-                    .meta
-                    .as_ref()
-                    .is_some_and(|m| m.ffi_exports.contains_key(&f.name));
-            if !is_std || is_exported || f.name == "main" {
-                roots.push(f.name.clone());
+                || f.name == "main"
+                || opts.meta.as_ref().is_some_and(|m| m.ffi_exports.contains_key(&f.name));
+            if is_exported {
+                explicit_roots.push(f.name.clone());
+            } else if !std_fns.is_some_and(|s| s.contains(&f.name))
+                && !(f.name.starts_with("__m__") && (f.name.ends_with("__from_tag") || f.name.ends_with("__name")))
+            {
+                fallback_roots.push(f.name.clone());
             }
         }
+        let roots = if !explicit_roots.is_empty() { explicit_roots } else { fallback_roots };
         if roots.is_empty() { None } else { Some(roots) }
     } else if wants_exec && has_main {
         Some(vec!["main".to_string()])
@@ -1254,11 +1257,15 @@ pub fn compile_owned_mir_with_kova(
             for eo in &extra_objs {
                 ar_objs.push(eo.as_path());
             }
+            let target_is_windows = target.kova_name.ends_with("-windows");
+            let target_is_host = (cfg!(target_os = "macos") && target.kova_name == "aarch64")
+                || (cfg!(target_os = "linux") && target.display_name.contains("(ELF64)") && target.supports_direct_exe)
+                || (cfg!(windows) && target_is_windows);
             let ar_res = taut_rt_src::run_static_archiver(
                 out_path,
                 &ar_objs,
-                true,
-                cfg!(windows),
+                target_is_host,
+                target_is_windows,
             );
             link_ms = t_link.elapsed().as_secs_f64() * 1000.0;
             cleanup_compiled_objs(&compiled_objs);

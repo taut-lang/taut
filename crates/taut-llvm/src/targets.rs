@@ -108,6 +108,11 @@ impl ResolvedTarget {
         if self.freestanding {
             args.push("-ffreestanding".into());
             args.push("-DTAUT_FREESTANDING=1".into());
+            // RISC-V 64 bare-metal kernels load at 0x8000_0000+ (outside signed 32-bit `medlow`),
+            // requiring PC-relative `medany` (`R_RISCV_PCREL_HI20`/`LO12_I`) unless overridden (`DEF-68`).
+            if self.arch == "riscv64" && !self.cflags.iter().any(|f| f.starts_with("-mcmodel=")) {
+                args.push("-mcmodel=medany".into());
+            }
         }
         for f in &self.cflags {
             if !args.contains(f) {
@@ -443,6 +448,15 @@ mod tests {
         assert!(!lnx_cu.freestanding);
         assert!(lnx_cu.build_tags.contains(&"cuda".to_string()));
         assert!(lnx_cu.cflags.iter().any(|f| f.contains("TAUT_TARGET_CUDA")));
+
+        // DEF-68: `riscv64-freestanding` must use `-mcmodel=medany` for 0x8000_0000+ kernel linking.
+        let rv64_fs = resolve_target("riscv64-freestanding").expect("resolve riscv64-freestanding");
+        let rv64_args = rv64_fs.clang_compile_args();
+        assert!(
+            rv64_args.iter().any(|a| a == "-mcmodel=medany"),
+            "expected `-mcmodel=medany` in riscv64-freestanding clang args, got {:?}",
+            rv64_args
+        );
 
         for &(tname, os_exp, tag_exp) in &[
             ("windows-x86_64-cuda", "windows", "cuda"),

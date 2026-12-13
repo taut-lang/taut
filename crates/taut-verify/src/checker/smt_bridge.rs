@@ -460,9 +460,20 @@ impl CheckerCtx {
                         .is_some_and(|t| self.expr_smt_encodable(t))
                     && self.expr_smt_encodable(eb)
             }
+            ExprKind::RecordLit { name, fields, .. } => {
+                self.bitfields.contains_key(name)
+                    && fields.iter().all(|(_, e)| self.expr_smt_encodable(e))
+            }
             ExprKind::Call { callee, args } => {
                 if let ExprKind::Field { target, field } = &callee.kind {
                     if field == "raw" && args.is_empty() && self.expr_smt_encodable(target) {
+                        return true;
+                    }
+                    if field == "from_raw"
+                        && args.len() == 1
+                        && matches!(&target.kind, ExprKind::Ident(tn) if self.bitfields.contains_key(tn))
+                        && self.expr_smt_encodable(&args[0].value)
+                    {
                         return true;
                     }
                     if matches!(field.as_str(), "from" | "new")

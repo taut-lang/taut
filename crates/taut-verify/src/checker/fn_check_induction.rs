@@ -1828,6 +1828,15 @@ impl CheckerCtx {
                     smt_premises.push((rewritten, BTreeMap::new()));
                 }
             } else if let Some(bf) = self.bitfields.get(name).cloned() {
+                // Expose the packed bitfield value to L1 SMT (`QF_BV`) so `pte.raw()` and
+                // `let pte = Bitfield { ... }` pack cleanly via shift/mask/OR (`DEF-66`).
+                smt_int_vars.insert(var_name.to_string());
+                if matches!(
+                    self.resolve_base_type(&bf.backing_ty),
+                    TypeExpr::Named { ref name, .. } if matches!(name.as_str(), "UInt64" | "USize" | "U64")
+                ) {
+                    self.cur_uint64_vars.insert(var_name.to_string());
+                }
                 for field in &bf.fields {
                     let fvar = format!("{}.{}", var_name, field.name);
                     let fty = field.ty.clone().unwrap_or_else(|| bf.backing_ty.clone());

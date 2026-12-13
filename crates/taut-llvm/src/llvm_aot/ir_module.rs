@@ -256,10 +256,21 @@ fn emit_llvm_ir_units_inner(
         for cb in &prepared.c_callbacks {
             roots.insert(cb.clone());
         }
+        let has_explicit_obj_roots = prune_no_runtime_obj_std
+            && sync_fns.iter().chain(async_fns.iter()).any(|f| {
+                f.name == "main"
+                    || extract_export_name(&f.attrs, &f.name).is_some()
+                    || taut_syntax::has_codegen_used_attr(&f.attrs)
+            });
         for f in sync_fns.iter().chain(async_fns.iter()) {
+            let is_synth_hosted_derive = f.name.starts_with("__m__")
+                && (f.name.ends_with("__from_tag") || f.name.ends_with("__name"));
             if extract_export_name(&f.attrs, &f.name).is_some()
                 || taut_syntax::has_codegen_used_attr(&f.attrs)
-                || (prune_no_runtime_obj_std && !is_std_file(f.span.file_id))
+                || (prune_no_runtime_obj_std
+                    && !has_explicit_obj_roots
+                    && !is_std_file(f.span.file_id)
+                    && !is_synth_hosted_derive)
             {
                 roots.insert(f.name.clone());
             }
@@ -332,6 +343,8 @@ fn emit_llvm_ir_units_inner(
                 ));
             }
         }
+        // User-defined Taut functions always shadow CORE_SYSCALLS intrinsics (`DEF-65`).
+        syscall_map.remove(&f.name);
         fn_metas.insert(
             f.name.clone(),
             LlvmFnMeta {
@@ -345,6 +358,8 @@ fn emit_llvm_ir_units_inner(
         );
     }
     for f in &async_fns {
+        // User-defined Taut functions always shadow CORE_SYSCALLS intrinsics (`DEF-65`).
+        syscall_map.remove(&f.name);
         fn_metas.insert(
             f.name.clone(),
             LlvmFnMeta {
@@ -360,6 +375,8 @@ fn emit_llvm_ir_units_inner(
             .ret_ty
             .as_ref()
             .is_some_and(|rt| c_struct_layout_of_ty(rt, &alias_bases, &records).is_some());
+        // User-defined `extern "C"` declarations also shadow CORE_SYSCALLS intrinsics (`DEF-65`).
+        syscall_map.remove(ename);
         fn_metas.insert(
             ename.clone(),
             LlvmFnMeta {

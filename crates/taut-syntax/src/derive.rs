@@ -387,9 +387,21 @@ fn expand_repr_int_enum_methods(program: &mut Program) {
         src.push_str("}\n");
 
         if let Ok(parsed) = crate::parser::parse_with_file_id(&src, e.span.file_id) {
-            for gen_it in parsed.items {
-                if let Item::Impl(ref imp) = gen_it {
-                    for m in &imp.methods {
+            for mut gen_it in parsed.items {
+                if let Item::Impl(ref mut imp) = gen_it {
+                    for m in &mut imp.methods {
+                        if m.name == "tag" {
+                            // DEF-63: synthesized `.tag(self)` is a pure scalar match with zero
+                            // heap allocation; attach pre-resolved `@mem.no_heap` so `@mem.no_heap`
+                            // kernels can call `.tag()` without requiring the enum's defining file
+                            // to import `std.mem`.
+                            m.attrs.push(Attr {
+                                name: "mem.no_heap".to_string(),
+                                source_name: Some("mem.no_heap".to_string()),
+                                args: Vec::new(),
+                                span: e.span,
+                            });
+                        }
                         existing_inherent_methods.insert((e.name.clone(), m.name.clone()));
                     }
                 }

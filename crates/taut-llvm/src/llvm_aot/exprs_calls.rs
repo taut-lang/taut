@@ -711,7 +711,10 @@ impl<'a> LlvmFnGen<'a> {
                         }
                         return Ok(res);
                     }
-                    if is_consuming_cow_builtin(fname) && !args.is_empty() {
+                    if is_consuming_cow_builtin(fname)
+                        && !args.is_empty()
+                        && self.syscall_map.contains_key(fname)
+                    {
                         let csym = *self
                             .syscall_map
                             .get(fname)
@@ -750,7 +753,10 @@ impl<'a> LlvmFnGen<'a> {
                         self.flush_temps(&all_temps);
                         return Ok(res);
                     }
-                    if fname == "task_spawn" && args.len() == 1 {
+                    if fname == "task_spawn"
+                        && args.len() == 1
+                        && self.syscall_map.contains_key("task_spawn")
+                    {
                         let cl = self.lower_expr_owned(&args[0].value, None)?;
                         if self.terminated {
                             return Ok("0".into());

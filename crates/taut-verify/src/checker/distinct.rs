@@ -677,7 +677,32 @@ impl CheckerCtx {
         if self.is_repr_int_ty(effective_ty) && self.distinct_type_info(effective_ty).is_some() {
             smt_int_vars.insert(name.to_string());
         }
-        // Propagate `u.raw()` -> `name == u` (preserving `u`'s `where` refinement in both L0 & SMT!)
+        // Propagate `: N` bitfield bindings (`let pte = Sv39Pte { ... }` / `Sv39Pte.from_raw(...)`)
+        // into `smt_int_vars` and `smt_premises` so `pte.raw()` encodes in exact `QF_BV` (`DEF-66`).
+        if let TypeExpr::Named { name: bf_name, .. } = self.resolve_base_type(effective_ty)
+            && self.bitfields.contains_key(&bf_name)
+        {
+            smt_int_vars.insert(name.to_string());
+            let is_bf_rhs = match &value.kind {
+                ExprKind::RecordLit { name: rn, .. } => self.bitfields.contains_key(rn),
+                ExprKind::Ident(_) => true,
+                ExprKind::Call { callee, args } => matches!(
+                    &callee.kind,
+                    ExprKind::Field { target, field }
+                        if field == "from_raw"
+                            && args.len() == 1
+                            && matches!(&target.kind, ExprKind::Ident(tn) if self.bitfields.contains_key(tn))
+                ),
+                _ => false,
+            };
+            if is_bf_rhs && self.expr_smt_encodable(value) {
+                smt_premises.push((
+                    Self::make_bind_eq(name.to_string(), value.clone(), value.span),
+                    BTreeMap::new(),
+                ));
+            }
+        }
+        // Propagate `u.raw()` -> `name == u` (preserving `u`'s `where` refinement and bitfield packing in L0 & SMT!)
         if let ExprKind::Call { callee, args } = &value.kind
             && let ExprKind::Field { target, field } = &callee.kind
         {
@@ -699,6 +724,12 @@ impl CheckerCtx {
                             },
                             value.span,
                         ),
+                        BTreeMap::new(),
+                    ));
+                } else if self.expr_smt_encodable(target) {
+                    smt_int_vars.insert(name.to_string());
+                    smt_premises.push((
+                        Self::make_bind_eq(name.to_string(), target.as_ref().clone(), value.span),
                         BTreeMap::new(),
                     ));
                 }

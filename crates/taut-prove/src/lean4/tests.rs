@@ -681,6 +681,82 @@ ensures result == a.wrapping_mul(31).wrapping_add(b)
 }
 
 #[test]
+fn lean4_def71_bitfield_raw_coexists_with_distinct_types() {
+    let src = r#"
+@distinct
+pub type PhysAddr = UInt64
+
+@ffi.repr(UInt64)
+pub record Sv39Pte {
+    valid UInt64 : 1,
+    read UInt64 : 1,
+    write UInt64 : 1,
+    exec UInt64 : 1,
+    ppn UInt64 : 44,
+    reserved UInt64 : 16,
+}
+
+pub pure fn phys_raw(pa PhysAddr) UInt64
+    ensures result == pa.raw()
+{
+    pa.raw()
+}
+
+pub pure fn sv39_record_raw(ppn UInt64, r Bool, w Bool, x Bool) UInt64 {
+    let rb = if r { 1 as UInt64 } else { 0 as UInt64 }
+    let wb = if w { 1 as UInt64 } else { 0 as UInt64 }
+    let xb = if x { 1 as UInt64 } else { 0 as UInt64 }
+    let pte = Sv39Pte {
+        valid = 1 as UInt64,
+        read = rb,
+        write = wb,
+        exec = xb,
+        ppn = ppn & (17592186044415 as UInt64),
+        reserved = 0 as UInt64,
+    }
+    pte.raw()
+}
+
+pub pure fn pte_param_raw(pte Sv39Pte) UInt64
+    ensures result == pte.raw()
+{
+    pte.raw()
+}
+"#;
+    let prog = taut_syntax::parse(src).expect("parse");
+    let tmp = std::env::temp_dir().join(format!(
+        "taut_lean4_def71_test_{}",
+        std::process::id()
+    ));
+    let _ = fs::remove_dir_all(&tmp);
+    let manifest = write_lean4_export_dir(&tmp, &prog, "Def71BitfieldDistinctSpec").expect("export");
+    let spec = fs::read_to_string(tmp.join(&manifest.spec_file)).unwrap();
+    assert!(
+        spec.contains("def Sv39Pte.raw (self : Sv39Pte) : Int :=")
+            && spec.contains("(pte.raw)"),
+        "expected bitfield `pte.raw()` to emit `(pte.raw)` even with `@distinct` types present (`DEF-71`):\n{}",
+        spec
+    );
+    assert!(
+        spec.contains("def phys_raw (pa : Int) : Int :=\n  pa"),
+        "expected `@distinct` `pa.raw()` to continue erasing to `pa`:\n{}",
+        spec
+    );
+    assert!(
+        contains_unsound_lean_token(&spec).is_none(),
+        "expected 0 sorry/admit/axiom in DEF-71 spec:\n{}",
+        spec
+    );
+    let rep = verify_lean4_certificates_dir(&tmp).expect("verify lean4 DEF-71");
+    assert!(
+        rep.ok && rep.verified >= 2,
+        "live Lean 4 verification of DEF-71 bitfield+distinct spec failed: {:?}",
+        rep.failed
+    );
+    let _ = fs::remove_dir_all(&tmp);
+}
+
+#[test]
 fn lean4_def57_ffi_repr_unit_enum_tag_synthesizes_zero_sorry_proofs() {
     let mut big_variants = String::new();
     for i in 0..32 {

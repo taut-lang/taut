@@ -1014,6 +1014,157 @@ fn format_qfbv_counterexample(
     ce
 }
 
+/// Rewrites `@ffi.repr(<IntTy>)` `: N` bitfield `RecordLit` and `<Bf>.from_raw(e)` expressions
+/// into equivalent shift-mask-OR AST so `(set-logic ALL)` fallback encoding stays aligned with
+/// `QF_BV` and `add_binding_eq` preserves bitfield bindings in `raw_bindings` (`DEF-66`).
+pub(super) fn expand_bitfield_expr_for_smt(
+    bitfields: &BTreeMap<String, BitfieldLayout>,
+    expr: &Expr,
+) -> Expr {
+    if bitfields.is_empty() {
+        return expr.clone();
+    }
+    let sp = expr.span;
+    let mk_int = |n: i64| Expr {
+        kind: ExprKind::Int(n),
+        span: sp,
+        id: Default::default(),
+    };
+    let mk_bin = |op: BinOp, l: Expr, r: Expr| Expr {
+        kind: ExprKind::Binary {
+            op,
+            left: Box::new(l),
+            right: Box::new(r),
+        },
+        span: sp,
+        id: Default::default(),
+    };
+    match &expr.kind {
+        ExprKind::RecordLit { name, fields, .. } if bitfields.contains_key(name) => {
+            let bfl = &bitfields[name];
+            let mut acc: Option<Expr> = None;
+            for (fname, fexpr) in fields {
+                let Some(fl) = bfl.fields.iter().find(|f| &f.name == fname) else {
+                    continue;
+                };
+                let inner = expand_bitfield_expr_for_smt(bitfields, fexpr);
+                let as_int = if fl.is_bool {
+                    Expr {
+                        kind: ExprKind::If {
+                            cond: Box::new(inner),
+                            then_block: Block {
+                                stmts: vec![],
+                                tail: Some(Box::new(mk_int(1))),
+                                span: sp,
+                            },
+                            else_branch: Some(Box::new(mk_int(0))),
+                        },
+                        span: sp,
+                        id: Default::default(),
+                    }
+                } else {
+                    inner
+                };
+                let masked = if fl.bit_width < 64 && fl.mask <= i64::MAX as u64 {
+                    mk_bin(BinOp::BitAnd, as_int, mk_int(fl.mask as i64))
+                } else {
+                    as_int
+                };
+                let shifted = if fl.bit_offset == 0 {
+                    masked
+                } else {
+                    mk_bin(BinOp::Shl, masked, mk_int(fl.bit_offset as i64))
+                };
+                acc = Some(match acc {
+                    None => shifted,
+                    Some(prev) => mk_bin(BinOp::BitOr, prev, shifted),
+                });
+            }
+            let packed = acc.unwrap_or_else(|| mk_int(0));
+            if bfl.backing.bit_width() < 64 {
+                mk_bin(BinOp::BitAnd, packed, mk_int(bfl.backing.mask_u64() as i64))
+            } else {
+                packed
+            }
+        }
+        ExprKind::Call { callee, args } => {
+            if let ExprKind::Field { target, field } = &callee.kind {
+                if field == "from_raw"
+                    && args.len() == 1
+                    && let ExprKind::Ident(tn) = &target.kind
+                    && let Some(bfl) = bitfields.get(tn)
+                {
+                    let inner = expand_bitfield_expr_for_smt(bitfields, &args[0].value);
+                    return if bfl.backing.bit_width() < 64 {
+                        mk_bin(BinOp::BitAnd, inner, mk_int(bfl.backing.mask_u64() as i64))
+                    } else {
+                        inner
+                    };
+                }
+                if field == "raw" && args.is_empty() {
+                    return expand_bitfield_expr_for_smt(bitfields, target);
+                }
+            }
+            let mut out = expr.clone();
+            if let ExprKind::Call {
+                callee: ref mut c,
+                args: ref mut a,
+            } = out.kind
+            {
+                *c = Box::new(expand_bitfield_expr_for_smt(bitfields, c));
+                for arg in a {
+                    arg.value = expand_bitfield_expr_for_smt(bitfields, &arg.value);
+                }
+            }
+            out
+        }
+        ExprKind::Binary { op, left, right } => mk_bin(
+            *op,
+            expand_bitfield_expr_for_smt(bitfields, left),
+            expand_bitfield_expr_for_smt(bitfields, right),
+        ),
+        ExprKind::Unary { op, expr: inner } => Expr {
+            kind: ExprKind::Unary {
+                op: *op,
+                expr: Box::new(expand_bitfield_expr_for_smt(bitfields, inner)),
+            },
+            span: sp,
+            id: expr.id,
+        },
+        ExprKind::Cast { expr: inner, ty } => Expr {
+            kind: ExprKind::Cast {
+                expr: Box::new(expand_bitfield_expr_for_smt(bitfields, inner)),
+                ty: ty.clone(),
+            },
+            span: sp,
+            id: expr.id,
+        },
+        ExprKind::If {
+            cond,
+            then_block,
+            else_branch,
+        } => Expr {
+            kind: ExprKind::If {
+                cond: Box::new(expand_bitfield_expr_for_smt(bitfields, cond)),
+                then_block: Block {
+                    stmts: then_block.stmts.clone(),
+                    tail: then_block
+                        .tail
+                        .as_deref()
+                        .map(|t| Box::new(expand_bitfield_expr_for_smt(bitfields, t))),
+                    span: then_block.span,
+                },
+                else_branch: else_branch
+                    .as_deref()
+                    .map(|e| Box::new(expand_bitfield_expr_for_smt(bitfields, e))),
+            },
+            span: sp,
+            id: expr.id,
+        },
+        _ => expr.clone(),
+    }
+}
+
 /// Attempts to solve a bitwise / bit-packing / bitfield `SmtQuery` in exact fixed-width `QF_BV`
 /// (`(_ BitVec 64)` + `Bool`). Returns `None` if the query is outside the strictly exact
 /// `QF_BV` fragment (so the caller falls back cleanly to `(set-logic ALL)`).
@@ -1322,5 +1473,89 @@ mod tests {
         q_align.add_binding_eq("aligned", fba.body.tail.as_deref().unwrap(), &BTreeMap::new()).unwrap();
         q_align.set_goal_expr(fga.body.tail.as_deref().unwrap(), &BTreeMap::new()).unwrap();
         assert_eq!(try_solve_exact_qfbv(&q_align), Some(SmtOutcome::Proved));
+    }
+
+    #[test]
+    fn qfbv_def66_bitfield_record_raw_proves_wx_and_refutes_unguarded_mutant() {
+        let decl_src = r#"
+@ffi.repr(UInt64)
+pub record Sv39Pte {
+    valid UInt64 : 1,
+    read UInt64 : 1,
+    write UInt64 : 1,
+    exec UInt64 : 1,
+    ppn UInt64 : 44,
+    reserved UInt64 : 16,
+}
+"#;
+        let decl_prog = parse(decl_src).unwrap();
+        let bfl = taut_syntax::layout::LayoutEngine::from_program(&decl_prog)
+            .bitfield_layout("Sv39Pte")
+            .unwrap();
+        let mut bitfields = BTreeMap::new();
+        bitfields.insert("Sv39Pte".to_string(), bfl);
+
+        let fn_src = r#"
+fn sv39_check(ppn UInt64, w Bool, x Bool) UInt64 {
+    let wb = if w { 1 as UInt64 } else { 0 as UInt64 }
+    let xb = if x { 1 as UInt64 } else { 0 as UInt64 }
+    let pte = Sv39Pte {
+        valid = 1 as UInt64,
+        read = 1 as UInt64,
+        write = wb,
+        exec = xb,
+        ppn = ppn & (17592186044415 as UInt64),
+        reserved = 0 as UInt64,
+    }
+    pte.raw()
+}
+"#;
+        let fn_prog = parse(fn_src).unwrap();
+        let Item::Fn(f) = &fn_prog.items[0] else { unreachable!() };
+        let Stmt::Let { value: wb_expr, .. } = &f.body.stmts[0] else { unreachable!() };
+        let Stmt::Let { value: xb_expr, .. } = &f.body.stmts[1] else { unreachable!() };
+        let Stmt::Let { value: pte_expr, .. } = &f.body.stmts[2] else { unreachable!() };
+        let raw_expr = f.body.tail.as_deref().unwrap();
+
+        let p_wx = parse("fn p(w Bool, x Bool) Bool { !(w && x) }").unwrap();
+        let g_wx = parse("fn g(result UInt64) Bool { ((result & (4 as UInt64)) == (0 as UInt64)) || ((result & (8 as UInt64)) == (0 as UInt64)) }").unwrap();
+        let (Item::Fn(fp), Item::Fn(fg)) = (&p_wx.items[0], &g_wx.items[0]) else { unreachable!() };
+
+        // Positive: `requires !(w && x)` proves `pte.raw()` never has both write (bit 2) and exec (bit 3) set!
+        let mut q_ok = SmtQuery::new(BTreeMap::new()).with_bitfields(bitfields.clone());
+        q_ok.declare_bool("w");
+        q_ok.declare_bool("x");
+        for v in ["ppn", "wb", "xb", "pte", "result"] {
+            q_ok.declare_int(v);
+            q_ok.mark_uint64_var(v);
+        }
+        q_ok.add_premise_expr(fp.body.tail.as_deref().unwrap(), &BTreeMap::new()).unwrap();
+        q_ok.add_binding_eq("wb", wb_expr, &BTreeMap::new()).unwrap();
+        q_ok.add_binding_eq("xb", xb_expr, &BTreeMap::new()).unwrap();
+        q_ok.add_binding_eq("pte", pte_expr, &BTreeMap::new()).unwrap();
+        q_ok.add_binding_eq("result", raw_expr, &BTreeMap::new()).unwrap();
+        q_ok.set_goal_expr(fg.body.tail.as_deref().unwrap(), &BTreeMap::new()).unwrap();
+        assert_eq!(try_solve_exact_qfbv(&q_ok), Some(SmtOutcome::Proved));
+
+        // Negative control: drop `!(w && x)` -> QF_BV MUST refute with `w = true, x = true`!
+        let mut q_bad = SmtQuery::new(BTreeMap::new()).with_bitfields(bitfields);
+        q_bad.declare_bool("w");
+        q_bad.declare_bool("x");
+        for v in ["ppn", "wb", "xb", "pte", "result"] {
+            q_bad.declare_int(v);
+            q_bad.mark_uint64_var(v);
+        }
+        q_bad.add_binding_eq("wb", wb_expr, &BTreeMap::new()).unwrap();
+        q_bad.add_binding_eq("xb", xb_expr, &BTreeMap::new()).unwrap();
+        q_bad.add_binding_eq("pte", pte_expr, &BTreeMap::new()).unwrap();
+        q_bad.add_binding_eq("result", raw_expr, &BTreeMap::new()).unwrap();
+        q_bad.set_goal_expr(fg.body.tail.as_deref().unwrap(), &BTreeMap::new()).unwrap();
+        match try_solve_exact_qfbv(&q_bad) {
+            Some(SmtOutcome::Counterexample(ce)) => {
+                assert_eq!(ce.get("w").map(String::as_str), Some("true"));
+                assert_eq!(ce.get("x").map(String::as_str), Some("true"));
+            }
+            other => panic!("DEF-66: expected QF_BV counterexample (w=true, x=true), got {:?}", other),
+        }
     }
 }
