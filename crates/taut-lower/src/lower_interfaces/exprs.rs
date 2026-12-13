@@ -1047,7 +1047,6 @@ impl LowerCtx {
             } else {
                 self.infer_expr_ty(&ll, var_types)
             };
-            let ltransparent = self.resolve_transparent_alias(&lty);
             let lbase = self.resolve_alias(&lty);
             let is_prim = matches!(
                 &lbase,
@@ -1064,15 +1063,7 @@ impl LowerCtx {
                 .is_some_and(|orig| self.has_concrete_method(&orig, "eq"));
             if !is_prim || has_distinct_eq {
                 if let TypeExpr::Named { name, args: rargs, .. } = &lbase {
-                    let lookup_name = if let TypeExpr::Named { name: orig, .. } = &ltransparent {
-                        if self.has_concrete_method(orig, "eq") {
-                            orig.clone()
-                        } else {
-                            name.clone()
-                        }
-                    } else {
-                        name.clone()
-                    };
+                    let lookup_name = self.resolve_method_lookup_name(&lty, name, "eq");
                     let eq_rhs = vec![CallArg { name: None, value: lr.clone() }];
                     if let Some(mname) = self.resolve_concrete_method(
                         &lookup_name,

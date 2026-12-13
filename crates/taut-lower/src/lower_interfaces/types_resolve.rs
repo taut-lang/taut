@@ -929,7 +929,6 @@ impl LowerCtx {
             Some(pt) if self.distinct_type_name(pt).is_some() => pt.clone(),
             _ => self.infer_expr_ty(&recv, var_types),
         };
-        let ltransparent = self.resolve_transparent_alias(&lty);
         let lbase = self.resolve_alias(&lty);
         let TypeExpr::Named { name, args: rargs, .. } = &lbase else {
             return None;
@@ -946,15 +945,7 @@ impl LowerCtx {
         if is_prim && !has_distinct_op {
             return None;
         }
-        let lookup_name = if let TypeExpr::Named { name: orig, .. } = &ltransparent {
-            if self.has_concrete_method(orig, op_method) {
-                orig.clone()
-            } else {
-                name.clone()
-            }
-        } else {
-            name.clone()
-        };
+        let lookup_name = self.resolve_method_lookup_name(&lty, name, op_method);
         let rhs_args: Vec<CallArg> = rhs
             .as_ref()
             .map(|r| vec![CallArg { name: None, value: r.clone() }])

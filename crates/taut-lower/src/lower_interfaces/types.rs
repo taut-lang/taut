@@ -286,6 +286,29 @@ impl LowerCtx {
         None
     }
 
+    /// Resolves the owner type name for method/operator lookup on `recv_ty`:
+    /// 1. Exact declared type name first (preserving `impl Trait for TransparentAlias` overrides);
+    /// 2. Nominal `@distinct` target behind transparent aliases (`type A = DistinctT`);
+    /// 3. Underlying resolved `base_name`.
+    pub(super) fn resolve_method_lookup_name(
+        &self,
+        recv_ty: &TypeExpr,
+        base_name: &str,
+        method: &str,
+    ) -> String {
+        if let TypeExpr::Named { name: orig, .. } = recv_ty
+            && self.has_concrete_method(orig, method)
+        {
+            return orig.clone();
+        }
+        if let TypeExpr::Named { name: transp, .. } = self.resolve_transparent_alias(recv_ty)
+            && self.has_concrete_method(&transp, method)
+        {
+            return transp;
+        }
+        base_name.to_string()
+    }
+
     /// Returns true if `ty` is or recursively contains a `@distinct` nominal type alias
     /// (e.g. `HeaderTypeId`, `List[HeaderTypeId]`, `Option[HeaderTypeId]`, `(HeaderTypeId, Int)`).
     pub(super) fn ty_contains_distinct(&self, ty: &TypeExpr) -> bool {

@@ -304,18 +304,9 @@ impl LowerCtx {
                             // 1b. Receiver generic method `ctx.json_body[T](args)`
                             let lowered_target = self.lower_expr(target, var_types, ret_ty, None);
                             let recv_ty = self.infer_expr_ty(target, var_types);
-                            let recv_transparent = self.resolve_transparent_alias(&recv_ty);
                             let recv_base = self.resolve_alias(&recv_ty);
                             if let TypeExpr::Named { name, args: rargs, .. } = &recv_base {
-                                let lookup_name = if let TypeExpr::Named { name: orig, .. } = &recv_transparent {
-                                    if self.has_concrete_method(orig, field) {
-                                        orig.clone()
-                                    } else {
-                                        name.clone()
-                                    }
-                                } else {
-                                    name.clone()
-                                };
+                                let lookup_name = self.resolve_method_lookup_name(&recv_ty, name, field);
                                 if let Some(mname) = self.resolve_concrete_method(
                                     &lookup_name,
                                     field,
@@ -1040,7 +1031,6 @@ impl LowerCtx {
                         } else {
                             post_recv_ty
                         };
-                        let recv_transparent = self.resolve_transparent_alias(&recv_ty);
                         let recv_base = self.resolve_alias(&recv_ty);
 
                         if field == "raw" && args.is_empty() {
@@ -1134,15 +1124,7 @@ impl LowerCtx {
                                          id: Default::default() };
                                     }
                                 }
-                                let lookup_name = if let TypeExpr::Named { name: orig, .. } = &recv_transparent {
-                                    if self.has_concrete_method(orig, field) {
-                                        orig.clone()
-                                    } else {
-                                        name.clone()
-                                    }
-                                } else {
-                                    name.clone()
-                                };
+                                let lookup_name = self.resolve_method_lookup_name(&recv_ty, name, field);
                                 if let Some(mname) = self.resolve_concrete_method(
                                     &lookup_name,
                                     field,
