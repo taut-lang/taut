@@ -1211,6 +1211,7 @@ fn emit_llvm_ir_units_inner(
         "taut_async_take_result",
         "taut_async_wait_hint",
         "taut_cstruct_alloc",
+        "taut_cstruct_alloc_aligned",
         "taut_cstruct_data_ptr",
         "taut_sched_preempt_point",
         "taut_async_should_preempt",
@@ -1391,6 +1392,7 @@ fn emit_llvm_ir_units_inner(
             ("taut_no_cow_exit", "@taut_no_cow_exit", "declare void @taut_no_cow_exit()\n"),
             ("taut_cow_count", "@taut_cow_count", "declare i64 @taut_cow_count()\n"),
             ("taut_reset_cow_count", "@taut_reset_cow_count", "declare void @taut_reset_cow_count()\n"),
+            ("taut_cstruct_alloc_aligned", "@taut_cstruct_alloc_aligned", "declare i64 @taut_cstruct_alloc_aligned(i64, i64)\n"),
         ] {
             if unit_refs.contains(at_sym) && !exported_c_defs.contains(sym) {
                 ir.push_str(decl);

@@ -2184,3 +2184,66 @@ pub fn main() Int {
         String::from_utf8_lossy(&run.stderr)
     );
 }
+
+#[test]
+fn def59_ffi_align_16_32_64_stack_heap_and_cow_alignment() {
+    let src = r#"
+import std.ffi
+@ffi.repr(C) @ffi.align(16) pub record Align16 { a0 Float64, a1 Float64 }
+@ffi.repr(C) @ffi.align(32) pub record Align32 { x Int64, y Float64 }
+@ffi.repr(C) @ffi.align(64) pub record Align64 { tag Int64, val Float64 }
+fn mk16(a Float64, b Float64) Align16 { Align16 { a0 = a, a1 = b } }
+fn mk32(x Int64, y Float64) Align32 { Align32 { x = x, y = y } }
+fn mk64(t Int64, v Float64) Align64 { Align64 { tag = t, val = v } }
+pub fn main() Int {
+    var s16 = Align16 { a0 = 1.5, a1 = 2.5 }
+    var s32 = Align32 { x = 7i64, y = 3.5 }
+    var s64 = Align64 { tag = 11i64, val = 4.5 }
+    assert ((unsafe { MutPtr.of(s16) as Int }) & 15) == 0
+    assert ((unsafe { MutPtr.of(s32) as Int }) & 31) == 0
+    assert ((unsafe { MutPtr.of(s64) as Int }) & 63) == 0
+    var h16 = mk16(10.0, 20.0)
+    var h32 = mk32(30i64, 40.0)
+    var h64 = mk64(50i64, 60.0)
+    assert ((unsafe { MutPtr.of(h16) as Int }) & 15) == 0
+    assert ((unsafe { MutPtr.of(h32) as Int }) & 31) == 0
+    assert ((unsafe { MutPtr.of(h64) as Int }) & 63) == 0
+    let keep16 = h16
+    let keep32 = h32
+    let keep64 = h64
+    h16.a0 = 99.0
+    h32.x = 77i64
+    h64.val = 88.0
+    assert ((unsafe { Ptr.of(keep16) as Int }) & 15) == 0 && keep16.a0 == 10.0 && h16.a0 == 99.0
+    assert ((unsafe { MutPtr.of(h16) as Int }) & 15) == 0
+    assert ((unsafe { Ptr.of(keep32) as Int }) & 31) == 0 && keep32.x == 30i64 && h32.x == 77i64
+    assert ((unsafe { MutPtr.of(h32) as Int }) & 31) == 0
+    assert ((unsafe { Ptr.of(keep64) as Int }) & 63) == 0 && keep64.val == 60.0 && h64.val == 88.0
+    assert ((unsafe { MutPtr.of(h64) as Int }) & 63) == 0
+    var arr [Align16; 2] = [Align16 { a0 = 1.0, a1 = 2.0 }, Align16 { a0 = 3.0, a1 = 4.0 }]
+    assert ((unsafe { MutPtr.of(arr) as Int }) & 15) == 0 && arr[1].a1 == 4.0
+    (h16.a0 + h64.val) as Int + (h32.x as Int)
+}
+"#;
+    let prog = parse(src).expect("parse def59");
+    let rep = taut_verify::check_program(&prog);
+    assert!(rep.ok, "verify def59 failed: {:?}", rep.diagnostics);
+    {
+        let _guard = PERCEUS_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        taut_codegen::perceus::reset_stats();
+        let jit = taut_codegen::JitProgram::compile(&prog).expect("JIT compile def59");
+        assert_eq!(jit.call_0("main").expect("JIT main def59"), 264);
+        assert_eq!(taut_codegen::perceus::snapshot_stats().live_objects, 0);
+    }
+    let mut opts = BuildOptions { opt_level: "O2".into(), ..Default::default() };
+    opts.apply_verified_mir(&rep.mir);
+    let bin = std::env::temp_dir().join(format!("taut_def59_{}", std::process::id()));
+    let (_, run) = compile_and_run_for_test(&prog, &bin, &opts).expect("AOT def59");
+    let _ = fs::remove_file(&bin);
+    let out = String::from_utf8_lossy(&run.stdout);
+    assert!(
+        run.status.success() && out.contains("main() => 264") && out.contains("live_objects=0"),
+        "AOT def59 failed: status={:?} stdout={} stderr={}",
+        run.status, out, String::from_utf8_lossy(&run.stderr)
+    );
+}

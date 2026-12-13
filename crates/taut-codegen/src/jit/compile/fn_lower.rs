@@ -247,27 +247,47 @@ impl<'a, 'b> FnLower<'a, 'b> {
         }
     }
 
-    /// Allocates a zero-heap Cranelift `StackSlot` holding a 5-word Perceus stack header
-    /// (`rc = -2, tag = 12, len = total_bytes`) + contiguous `[T; N]` payload, returning
-    /// `(slot, obj_ptr, data_ptr)`.
+    pub(in crate::jit) fn call_cstruct_alloc(&mut self, size: usize, align: usize) -> Value {
+        let sz_v = self.builder.ins().iconst(types::I64, size as i64);
+        if align > 8 {
+            let al_v = self.builder.ins().iconst(types::I64, align as i64);
+            self.call_rt_2_vals(self.rt.cstruct_alloc_aligned, sz_v, al_v)
+        } else {
+            self.call_rt_1(self.rt.cstruct_alloc, sz_v)
+        }
+    }
+
+    /// Allocates a zero-heap Cranelift `StackSlot` holding a Perceus stack header
+    /// (`rc = -2, tag = 12|26, len = total_bytes`) + contiguous `[T; N]` payload, returning
+    /// `(slot, obj_ptr, data_ptr, data_off)`.
     pub(in crate::jit) fn emit_jit_stack_array_slot(
         &mut self,
         alen: usize,
         stride: usize,
-    ) -> (StackSlot, Value, Value) {
+        elem_align: usize,
+    ) -> (StackSlot, Value, Value, i32) {
         let total_bytes = (alen * stride).max(1);
         let payload_words = total_bytes.div_ceil(8).max(1);
-        let slot_bytes = (40 + payload_words * 8) as u32;
+        let align = elem_align.max(8);
+        let align_shift = align.trailing_zeros() as u8;
+        let (tag_val, data_off, pad_meta) = if align > 8 {
+            let d = (40 + align - 1) & !(align - 1);
+            let pad = d - 40;
+            (26i64, d, Some((pad as u64) | ((align as u64) << 32)))
+        } else {
+            (12i64, 40usize, None)
+        };
+        let slot_bytes = (data_off + payload_words * 8) as u32;
         let ss = self.builder.create_sized_stack_slot(StackSlotData::new(
             StackSlotKind::ExplicitSlot,
             slot_bytes,
-            3,
+            align_shift,
         ));
         let obj = self.builder.ins().stack_addr(types::I64, ss, 0);
         let c_rc = self.builder.ins().iconst(types::I64, -2);
-        let c_tag = self.builder.ins().iconst(types::I64, 12);
+        let c_tag = self.builder.ins().iconst(types::I64, tag_val);
         let c_len = self.builder.ins().iconst(types::I64, (alen * stride) as i64);
-        let c_cap = self.builder.ins().iconst(types::I64, payload_words as i64);
+        let c_cap = self.builder.ins().iconst(types::I64, ((data_off - 40) / 8 + payload_words) as i64);
         let c_mask = self.builder.ins().iconst(types::I64, 0);
         let mf = MemFlags::new();
         self.builder.ins().store(mf, c_rc, obj, 0);
@@ -275,8 +295,12 @@ impl<'a, 'b> FnLower<'a, 'b> {
         self.builder.ins().store(mf, c_len, obj, 16);
         self.builder.ins().store(mf, c_cap, obj, 24);
         self.builder.ins().store(mf, c_mask, obj, 32);
-        let data_ptr = self.builder.ins().stack_addr(types::I64, ss, 40);
-        (ss, obj, data_ptr)
+        if let Some(meta) = pad_meta {
+            let c_meta = self.builder.ins().iconst(types::I64, meta as i64);
+            self.builder.ins().store(mf, c_meta, obj, 40);
+        }
+        let data_ptr = self.builder.ins().stack_addr(types::I64, ss, data_off as i32);
+        (ss, obj, data_ptr, data_off as i32)
     }
 
     /// Initializes a fixed-size POD `[T; N]` directly into `data_ptr` (stack slot or inline C-struct
@@ -347,8 +371,7 @@ impl<'a, 'b> FnLower<'a, 'b> {
         if self.terminated {
             return Ok(());
         }
-        let c40 = self.builder.ins().iconst(types::I64, 40);
-        let src_ptr = self.builder.ins().iadd(src_obj, c40);
+        let src_ptr = self.call_rt_1(self.rt.cstruct_data_ptr, src_obj);
         let sz_v = self.builder.ins().iconst(types::I64, total_bytes);
         let fref = self
             .module
@@ -383,6 +406,7 @@ impl<'a, 'b> FnLower<'a, 'b> {
         &mut self,
         obj: Value,
         total_bytes: usize,
+        align: usize,
     ) -> Value {
         let rc = self.builder.ins().load(types::I64, MemFlags::new(), obj, 0);
         let zero = self.builder.ins().iconst(types::I64, 0);
@@ -395,10 +419,9 @@ impl<'a, 'b> FnLower<'a, 'b> {
         self.builder.switch_to_block(stk_blk);
         self.builder.seal_block(stk_blk);
         let sz_v = self.builder.ins().iconst(types::I64, total_bytes as i64);
-        let fresh = self.call_rt_1(self.rt.cstruct_alloc, sz_v);
-        let c40 = self.builder.ins().iconst(types::I64, 40);
-        let dst_p = self.builder.ins().iadd(fresh, c40);
-        let src_p = self.builder.ins().iadd(obj, c40);
+        let fresh = self.call_cstruct_alloc(total_bytes, align);
+        let dst_p = self.call_rt_1(self.rt.cstruct_data_ptr, fresh);
+        let src_p = self.call_rt_1(self.rt.cstruct_data_ptr, obj);
         let fref = self
             .module
             .declare_func_in_func(self.rt.raw_memcpy, self.builder.func);
@@ -441,8 +464,13 @@ impl<'a, 'b> FnLower<'a, 'b> {
         } else {
             self.builder.def_var(var, uniq_obj);
         }
-        let c_base = self.builder.ins().iconst(types::I64, (40 + fld_off) as i64);
-        let base = self.builder.ins().iadd(uniq_obj, c_base);
+        let dp = self.call_rt_1(self.rt.cstruct_data_ptr, uniq_obj);
+        let base = if fld_off == 0 {
+            dp
+        } else {
+            let fv = self.builder.ins().iconst(types::I64, fld_off as i64);
+            self.builder.ins().iadd(dp, fv)
+        };
         let sv = self.builder.ins().iconst(types::I64, stride as i64);
         let boff = self.builder.ins().imul(idx_v, sv);
         let eptr = self.builder.ins().iadd(base, boff);
@@ -549,9 +577,9 @@ impl<'a, 'b> FnLower<'a, 'b> {
     ) -> Result<Value, String> {
         let resolved = resolve_alias_ty(ty, self.alias_bases);
         if self.is_c_value_type(&resolved) {
-            let (sz, _) = self.layout_engine.size_and_align(&resolved);
+            let (sz, al) = self.layout_engine.size_and_align(&resolved);
             let sz_v = self.builder.ins().iconst(types::I64, sz as i64);
-            let obj = self.call_rt_1(self.rt.cstruct_alloc, sz_v);
+            let obj = self.call_cstruct_alloc(sz, al);
             let dst = self.call_rt_1(self.rt.cstruct_data_ptr, obj);
             let src = if byte_off == 0 {
                 base_ptr
@@ -861,8 +889,7 @@ impl<'a, 'b> FnLower<'a, 'b> {
         let mut c_args = Vec::with_capacity(args.len() + 2);
         let mut sret_obj: Option<Value> = None;
         if let (Some(rlay), Some(JitCStructAbi::Indirect { .. })) = (&ret_cstruct, &ret_abi) {
-            let sz_v = self.builder.ins().iconst(types::I64, rlay.size.max(1) as i64);
-            let out_obj = self.call_rt_1(self.rt.cstruct_alloc, sz_v);
+            let out_obj = self.call_cstruct_alloc(rlay.size.max(1), rlay.align);
             let out_ptr = self.call_rt_1(self.rt.cstruct_data_ptr, out_obj);
             c_args.push(out_ptr);
             sret_obj = Some(out_obj);
@@ -882,10 +909,11 @@ impl<'a, 'b> FnLower<'a, 'b> {
                     let src_ptr = self.call_rt_1(self.rt.cstruct_data_ptr, raw);
                     let sz = play.size.max(1);
                     let padded = ((sz + 7) & !7).max(16) as u32;
+                    let align_shift = play.align.max(8).trailing_zeros() as u8;
                     let slot = self.builder.create_sized_stack_slot(StackSlotData::new(
                         StackSlotKind::ExplicitSlot,
                         padded,
-                        3,
+                        align_shift,
                     ));
                     let slot_addr = self.builder.ins().stack_addr(types::I64, slot, 0);
                     let zero64 = self.builder.ins().iconst(types::I64, 0);
@@ -943,10 +971,11 @@ impl<'a, 'b> FnLower<'a, 'b> {
         if let (Some(rlay), Some(JitCStructAbi::Direct(rtys))) = (&ret_cstruct, &ret_abi) {
             let sz = rlay.size.max(1);
             let padded = ((sz + 7) & !7).max(16) as u32;
+            let align_shift = rlay.align.max(8).trailing_zeros() as u8;
             let slot = self.builder.create_sized_stack_slot(StackSlotData::new(
                 StackSlotKind::ExplicitSlot,
                 padded,
-                3,
+                align_shift,
             ));
             let mut off = 0i32;
             for (idx, &cty) in rtys.iter().enumerate() {
@@ -956,7 +985,7 @@ impl<'a, 'b> FnLower<'a, 'b> {
                 off += cty.bytes() as i32;
             }
             let sz_v = self.builder.ins().iconst(types::I64, sz as i64);
-            let out_obj = self.call_rt_1(self.rt.cstruct_alloc, sz_v);
+            let out_obj = self.call_cstruct_alloc(sz, rlay.align);
             let dst_ptr = self.call_rt_1(self.rt.cstruct_data_ptr, out_obj);
             let slot_addr = self.builder.ins().stack_addr(types::I64, slot, 0);
             let _ = self.call_rt_3(self.rt.raw_memcpy, dst_ptr, slot_addr, sz_v);

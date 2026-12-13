@@ -394,9 +394,17 @@ pub(super) fn emit_c_abi_wrapper(
             let obj = format!("%tn_obj_{}", i);
             let dp_i = format!("%tn_dpi_{}", i);
             let dp = format!("%tn_dp_{}", i);
+            let alloc_ir = if lay.align > 8 {
+                format!(
+                    "  {} = call i64 @taut_cstruct_alloc_aligned(i64 {}, i64 {})\n",
+                    obj, lay.size, lay.align
+                )
+            } else {
+                format!("  {} = call i64 @taut_cstruct_alloc(i64 {})\n", obj, lay.size)
+            };
             conv_lines.push_str(&format!(
-                "  {} = call i64 @taut_cstruct_alloc(i64 {})\n  {} = call i64 @taut_cstruct_data_ptr(i64 {})\n  {} = inttoptr i64 {} to ptr\n",
-                obj, lay.size, dp_i, obj, dp, dp_i
+                "{}  {} = call i64 @taut_cstruct_data_ptr(i64 {})\n  {} = inttoptr i64 {} to ptr\n",
+                alloc_ir, dp_i, obj, dp, dp_i
             ));
             match mode {
                 CAbiStructMode::Direct { llvm_ty, slot_bytes } => {
@@ -417,8 +425,8 @@ pub(super) fn emit_c_abi_wrapper(
                     let tmp = format!("%c_tmp_{}", i);
                     let p1 = format!("%c_tmp1_{}", i);
                     conv_lines.push_str(&format!(
-                        "  {} = alloca [16 x i8], align 8\n  store {} {}, ptr {}\n  {} = getelementptr i8, ptr {}, i64 8\n  store {} {}, ptr {}\n  call void @{}(ptr {}, ptr {}, {} {}, i1 false)\n",
-                        tmp, eb0, a0, tmp, p1, tmp, eb1, a1, p1, mc, dp, tmp, sz_ty, lay.size
+                        "  {} = alloca [16 x i8], align {}\n  store {} {}, ptr {}\n  {} = getelementptr i8, ptr {}, i64 8\n  store {} {}, ptr {}\n  call void @{}(ptr {}, ptr {}, {} {}, i1 false)\n",
+                        tmp, lay.align.max(8), eb0, a0, tmp, p1, tmp, eb1, a1, p1, mc, dp, tmp, sz_ty, lay.size
                     ));
                 }
                 CAbiStructMode::Indirect { size, align, use_byval } => {
@@ -495,8 +503,8 @@ pub(super) fn emit_c_abi_wrapper(
             }
             CAbiStructMode::Pair { eb0, eb1 } => {
                 body.push_str(&format!(
-                    "  %ret_tmp = alloca [16 x i8], align 8\n  store [16 x i8] zeroinitializer, ptr %ret_tmp\n  call void @{}(ptr %ret_tmp, ptr %ret_dp, {} {}, i1 false)\n  %r0 = load {}, ptr %ret_tmp\n  %ret_p1 = getelementptr i8, ptr %ret_tmp, i64 8\n  %r1 = load {}, ptr %ret_p1\n  %agg0 = insertvalue {{ {}, {} }} undef, {} %r0, 0\n  %agg1 = insertvalue {{ {}, {} }} %agg0, {} %r1, 1\n  call void @__tn_rc_dec(i64 %raw_ret)\n  ret {{ {}, {} }} %agg1\n",
-                    mc, sz_ty, lay.size, eb0, eb1, eb0, eb1, eb0, eb0, eb1, eb1, eb0, eb1
+                    "  %ret_tmp = alloca [16 x i8], align {}\n  store [16 x i8] zeroinitializer, ptr %ret_tmp\n  call void @{}(ptr %ret_tmp, ptr %ret_dp, {} {}, i1 false)\n  %r0 = load {}, ptr %ret_tmp\n  %ret_p1 = getelementptr i8, ptr %ret_tmp, i64 8\n  %r1 = load {}, ptr %ret_p1\n  %agg0 = insertvalue {{ {}, {} }} undef, {} %r0, 0\n  %agg1 = insertvalue {{ {}, {} }} %agg0, {} %r1, 1\n  call void @__tn_rc_dec(i64 %raw_ret)\n  ret {{ {}, {} }} %agg1\n",
+                    lay.align.max(8), mc, sz_ty, lay.size, eb0, eb1, eb0, eb1, eb0, eb0, eb1, eb1, eb0, eb1
                 ));
             }
             CAbiStructMode::Indirect { .. } => {

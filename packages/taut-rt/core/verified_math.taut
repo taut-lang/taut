@@ -90,9 +90,9 @@ pub pure fn rt_fip_reuse_eligible(
     cur_tag Int,
     cur_mask Int
 ) Bool
-    ensures result => (is_uniq && cap >= req_len && cur_tag != 11 && cur_tag != 12 && cur_mask != -2)
+    ensures result => (is_uniq && cap >= req_len && cur_tag != 11 && cur_tag != 12 && cur_tag != 26 && cur_mask != -2)
 {
-    is_uniq && cap >= req_len && cur_tag != 11 && cur_tag != 12 && cur_mask != -2
+    is_uniq && cap >= req_len && cur_tag != 11 && cur_tag != 12 && cur_tag != 26 && cur_mask != -2
 }
 
 @mem.no_heap
@@ -898,4 +898,55 @@ pub pure fn rt_http_is_hdr_trim_byte(b Int) Bool
     ensures result == (b == 13 || b == 32 || b == 9)
 {
     b == 13 || b == 32 || b == 9
+}
+
+// =========================================================================
+// 11. Aligned CStruct Alignment & Padding Bounds Contracts (DEF-59)
+// =========================================================================
+
+@inline
+@mem.no_heap
+pub pure fn rt_cstruct_norm_align(align Int) Int
+    ensures result == 8 || (16 <= result && result <= 4096)
+{
+    if align <= 8 {
+        8
+    } else if align <= 16 {
+        16
+    } else if align <= 32 {
+        32
+    } else if align <= 64 {
+        64
+    } else if align <= 128 {
+        128
+    } else if align <= 256 {
+        256
+    } else if align <= 512 {
+        512
+    } else if align <= 1024 {
+        1024
+    } else if align <= 2048 {
+        2048
+    } else {
+        4096
+    }
+}
+
+@inline
+@mem.no_heap
+pub pure fn rt_cstruct_aligned_words(n Int, align Int) Int
+    requires 16 <= align && align <= 4096
+    ensures 2 <= result && result <= 134218241
+{
+    let s = if n < 0 { 0 } else if n > 1073741824 { 1073741824 } else { n }
+    (s + align + 15) / 8
+}
+
+@inline
+@mem.no_heap
+pub pure fn rt_cstruct_align_pad(rem Int, align Int) Int
+    requires 0 <= rem && rem < align && 16 <= align && align <= 4096
+    ensures 8 <= result && result <= align + 7
+{
+    if rem == 0 { 8 } else { 8 + (align - rem) }
 }

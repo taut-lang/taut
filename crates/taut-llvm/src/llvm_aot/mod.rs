@@ -726,8 +726,8 @@ struct LlvmSavedLexical {
     borrowed_rc_vars: BTreeSet<String>,
     known_flat_pod_list_vars: BTreeSet<String>,
     stack_record_allocas: BTreeMap<String, (String, usize)>,
-    stack_cstruct_allocas: BTreeMap<String, (String, usize)>,
-    stack_array_allocas: BTreeMap<String, (String, &'static str, usize, usize)>,
+    stack_cstruct_allocas: BTreeMap<String, (String, usize, usize)>,
+    stack_array_allocas: BTreeMap<String, (String, &'static str, usize, usize, usize)>,
 }
 
 struct AsyncPreemptCtx {
@@ -813,8 +813,8 @@ struct LlvmFnGen<'a> {
     pending_inout_unique_hoists: BTreeMap<usize, Vec<String>>,
     stack_promoted_locals: BTreeSet<String>,
     stack_record_allocas: BTreeMap<String, (String, usize)>,
-    stack_cstruct_allocas: BTreeMap<String, (String, usize)>,
-    stack_array_allocas: BTreeMap<String, (String, &'static str, usize, usize)>,
+    stack_cstruct_allocas: BTreeMap<String, (String, usize, usize)>,
+    stack_array_allocas: BTreeMap<String, (String, &'static str, usize, usize, usize)>,
     interproc_uniqueness: &'a InterprocUniqueness,
     cur_stack_promotable: BTreeSet<String>,
     fn_calls_freeze: bool,

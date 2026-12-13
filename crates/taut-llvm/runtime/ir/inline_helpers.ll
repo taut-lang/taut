@@ -12,12 +12,27 @@ done:
   ret void
 }
 
-define internal i64 @__tn_cstruct_data_ptr(i64 %p) alwaysinline nounwind willreturn memory(none) {
+define internal i64 @__tn_cstruct_data_ptr(i64 %p) alwaysinline nounwind willreturn memory(argmem: read) {
 entry:
   %is0 = icmp eq i64 %p, 0
-  %d = add i64 %p, 40
-  %res = select i1 %is0, i64 0, i64 %d
-  ret i64 %res
+  br i1 %is0, label %ret0, label %ok
+ret0:
+  ret i64 0
+ok:
+  %base = add i64 %p, 40
+  %obj = inttoptr i64 %p to ptr
+  %tp = getelementptr inbounds i8, ptr %obj, i64 8
+  %tag = load i64, ptr %tp, align 8
+  %is_al = icmp eq i64 %tag, 26
+  br i1 %is_al, label %aligned, label %plain
+aligned:
+  %mp = getelementptr inbounds i8, ptr %obj, i64 40
+  %meta = load i64, ptr %mp, align 8
+  %pad = and i64 %meta, 4294967295
+  %dp = add i64 %base, %pad
+  ret i64 %dp
+plain:
+  ret i64 %base
 }
 
 define internal i64 @__tn_slot_get(i64 %p, i64 %idx) alwaysinline {

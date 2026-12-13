@@ -34,11 +34,11 @@ impl<'a> LlvmFnGen<'a> {
                     .cloned()
                     .ok_or_else(|| format!("unknown record `{}`", name))?;
                 if let Some(c_lay) = &layout.c_layout {
-                    let obj = self.fresh_tmp();
+                    let obj = self.emit_cstruct_alloc(c_lay.size, c_lay.align);
                     let base = self.fresh_tmp();
                     self.code.push_str(&format!(
-                        "  {} = call i64 @taut_cstruct_alloc(i64 {})\n  {} = call i64 @__tn_cstruct_data_ptr(i64 {})\n",
-                        obj, c_lay.size, base, obj
+                        "  {} = call i64 @__tn_cstruct_data_ptr(i64 {})\n",
+                        base, obj
                     ));
                     self.temp_rc_scopes.push(vec![obj.clone()]);
                     for (fname, fexpr) in fields {
@@ -131,11 +131,12 @@ impl<'a> LlvmFnGen<'a> {
                         return Ok("0".into());
                     }
                     let total_bytes = alen * stride;
-                    let obj = self.fresh_tmp();
+                    let (_, elem_align) = self.layout_engine.size_and_align(&elem_ty);
+                    let obj = self.emit_cstruct_alloc(total_bytes, elem_align);
                     let base = self.fresh_tmp();
                     self.code.push_str(&format!(
-                        "  {} = call i64 @taut_cstruct_alloc(i64 {})\n  {} = call i64 @__tn_cstruct_data_ptr(i64 {})\n",
-                        obj, total_bytes, base, obj
+                        "  {} = call i64 @__tn_cstruct_data_ptr(i64 {})\n",
+                        base, obj
                     ));
                     if alen <= 16 {
                         for idx in 0..alen {
@@ -205,7 +206,8 @@ impl<'a> LlvmFnGen<'a> {
             ExprKind::List(elems) => {
                 if let Some(exp) = expected_ty {
                     if let Some((elem_ty, alen, stride, false)) = self.array_layout(exp) {
-                        if !elems.is_empty() && elems.len() == alen && matches!(stride, 1 | 2 | 4 | 8) {
+                        let (_, elem_align) = self.layout_engine.size_and_align(&elem_ty);
+                        if elem_align <= 8 && !elems.is_empty() && elems.len() == alen && matches!(stride, 1 | 2 | 4 | 8) {
                             if let Some(raw_bytes) = self.try_pack_const_scalar_bytes(elems, Some(&elem_ty), stride) {
                                 let total_bytes = (alen * stride) as i64;
                                 let cap_words = ((alen * stride).div_ceil(8).max(1)) as i64;
@@ -216,11 +218,11 @@ impl<'a> LlvmFnGen<'a> {
                             }
                         }
                         let total_bytes = alen * stride;
-                        let obj = self.fresh_tmp();
+                        let obj = self.emit_cstruct_alloc(total_bytes, elem_align);
                         let base = self.fresh_tmp();
                         self.code.push_str(&format!(
-                            "  {} = call i64 @taut_cstruct_alloc(i64 {})\n  {} = call i64 @__tn_cstruct_data_ptr(i64 {})\n",
-                            obj, total_bytes, base, obj
+                            "  {} = call i64 @__tn_cstruct_data_ptr(i64 {})\n",
+                            base, obj
                         ));
                         self.temp_rc_scopes.push(vec![obj.clone()]);
                         for (idx, e) in elems.iter().enumerate() {

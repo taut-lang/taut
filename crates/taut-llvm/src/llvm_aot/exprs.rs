@@ -32,8 +32,8 @@ impl<'a> LlvmFnGen<'a> {
                         || self.stack_cstruct_allocas.contains_key(s)
                         || !self.owned_rc_vars.contains(s))
                 {
-                    let (sz, _) = self.layout_engine.size_and_align(&vt);
-                    return Ok(self.emit_materialize_if_stack_cstruct(&v, sz));
+                    let (sz, al) = self.layout_engine.size_and_align(&vt);
+                    return Ok(self.emit_materialize_if_stack_cstruct(&v, sz, al));
                 }
                 let any_into_rc = self
                     .var_types
@@ -77,11 +77,11 @@ impl<'a> LlvmFnGen<'a> {
                 };
                 if let Some(cfl) = c_field_info {
                     if let ExprKind::Ident(vname) = &target.kind {
-                        if let Some((stk_arr, nwords)) = self.stack_cstruct_allocas.get(vname).cloned() {
+                        if let Some((stk_arr, nwords, data_word_idx)) = self.stack_cstruct_allocas.get(vname).cloned() {
                             let dp = self.fresh_tmp();
                             self.code.push_str(&format!(
-                                "  {} = getelementptr inbounds [{} x i64], ptr {}, i64 0, i64 5\n",
-                                dp, nwords, stk_arr
+                                "  {} = getelementptr inbounds [{} x i64], ptr {}, i64 0, i64 {}\n",
+                                dp, nwords, stk_arr, data_word_idx
                             ));
                             return self.emit_mem_load_ptr(&dp, cfl.byte_offset as i64, &cfl.ty, false);
                         }
@@ -155,10 +155,10 @@ impl<'a> LlvmFnGen<'a> {
                         return Ok(out);
                     }
                     if let Some(vname) = target.as_ident()
-                        && let Some((stka, elem_ir, arr_count, _)) =
+                        && let Some((stka, elem_ir, arr_count, _, hdr_words)) =
                             self.stack_array_allocas.get(vname).cloned()
                     {
-                        let agg_ty = format!("{{ [5 x i64], [{} x {}] }}", arr_count, elem_ir);
+                        let agg_ty = format!("{{ [{} x i64], [{} x {}] }}", hdr_words, arr_count, elem_ir);
                         let ep = if self.llvm_stack_array_elem_ty(&elem_ty).is_some() {
                             let g = self.fresh_tmp();
                             self.code.push_str(&format!(
@@ -191,7 +191,7 @@ impl<'a> LlvmFnGen<'a> {
                             .cloned()
                     {
                         if let Some(vname) = rec_e.as_ident()
-                            && let Some((stk_arr, nwords)) =
+                            && let Some((stk_arr, nwords, data_word_idx)) =
                                 self.stack_cstruct_allocas.get(vname).cloned()
                         {
                             let dp = self.fresh_tmp();
@@ -199,8 +199,8 @@ impl<'a> LlvmFnGen<'a> {
                             let foff = self.fresh_tmp();
                             let ep = self.fresh_tmp();
                             self.code.push_str(&format!(
-                                "  {} = getelementptr inbounds [{} x i64], ptr {}, i64 0, i64 5\n  {} = mul i64 {}, {}\n  {} = add i64 {}, {}\n  {} = getelementptr inbounds i8, ptr {}, i64 {}\n",
-                                dp, nwords, stk_arr, boff, i, stride, foff, boff, cfl.byte_offset, ep, dp, foff
+                                "  {} = getelementptr inbounds [{} x i64], ptr {}, i64 0, i64 {}\n  {} = mul i64 {}, {}\n  {} = add i64 {}, {}\n  {} = getelementptr inbounds i8, ptr {}, i64 {}\n",
+                                dp, nwords, stk_arr, data_word_idx, boff, i, stride, foff, boff, cfl.byte_offset, ep, dp, foff
                             ));
                             let res = self.emit_mem_load_ptr(&ep, 0, &elem_ty, false)?;
                             self.flush_temps(&itemps);
@@ -218,7 +218,7 @@ impl<'a> LlvmFnGen<'a> {
                         let foff = self.fresh_tmp();
                         let eptr = self.fresh_tmp();
                         self.code.push_str(&format!(
-                            "  {} = add i64 {}, 40\n  {} = mul i64 {}, {}\n  {} = add i64 {}, {}\n  {} = add i64 {}, {}\n",
+                            "  {} = call i64 @__tn_cstruct_data_ptr(i64 {})\n  {} = mul i64 {}, {}\n  {} = add i64 {}, {}\n  {} = add i64 {}, {}\n",
                             base, rec_obj, boff, i, stride, foff, boff, cfl.byte_offset, eptr, base, foff
                         ));
                         let res = self.emit_mem_load(&eptr, 0, &elem_ty, false)?;
@@ -237,7 +237,7 @@ impl<'a> LlvmFnGen<'a> {
                     let boff = self.fresh_tmp();
                     let eptr = self.fresh_tmp();
                     self.code.push_str(&format!(
-                        "  {} = add i64 {}, 40\n  {} = mul i64 {}, {}\n  {} = add i64 {}, {}\n",
+                        "  {} = call i64 @__tn_cstruct_data_ptr(i64 {})\n  {} = mul i64 {}, {}\n  {} = add i64 {}, {}\n",
                         base, t, boff, i, stride, eptr, base, boff
                     ));
                     let res = self.emit_mem_load(&eptr, 0, &elem_ty, false)?;
@@ -610,11 +610,11 @@ impl<'a> LlvmFnGen<'a> {
                 };
                 if let Some(cfl) = c_field_info {
                     if let ExprKind::Ident(vname) = &target.kind {
-                        if let Some((stk_arr, nwords)) = self.stack_cstruct_allocas.get(vname).cloned() {
+                        if let Some((stk_arr, nwords, data_word_idx)) = self.stack_cstruct_allocas.get(vname).cloned() {
                             let dp = self.fresh_tmp();
                             self.code.push_str(&format!(
-                                "  {} = getelementptr inbounds [{} x i64], ptr {}, i64 0, i64 5\n",
-                                dp, nwords, stk_arr
+                                "  {} = getelementptr inbounds [{} x i64], ptr {}, i64 0, i64 {}\n",
+                                dp, nwords, stk_arr, data_word_idx
                             ));
                             let val = self.emit_mem_load_ptr(&dp, cfl.byte_offset as i64, &cfl.ty, false)?;
                             if self.is_c_value_type(&cfl.ty) {
@@ -710,10 +710,10 @@ impl<'a> LlvmFnGen<'a> {
                         return Ok(out);
                     }
                     if let Some(vname) = target.as_ident()
-                        && let Some((stka, elem_ir, arr_count, _)) =
+                        && let Some((stka, elem_ir, arr_count, _, hdr_words)) =
                             self.stack_array_allocas.get(vname).cloned()
                     {
-                        let agg_ty = format!("{{ [5 x i64], [{} x {}] }}", arr_count, elem_ir);
+                        let agg_ty = format!("{{ [{} x i64], [{} x {}] }}", hdr_words, arr_count, elem_ir);
                         let ep = if self.llvm_stack_array_elem_ty(&elem_ty).is_some() {
                             let g = self.fresh_tmp();
                             self.code.push_str(&format!(
@@ -749,7 +749,7 @@ impl<'a> LlvmFnGen<'a> {
                             .cloned()
                     {
                         if let Some(vname) = rec_e.as_ident()
-                            && let Some((stk_arr, nwords)) =
+                            && let Some((stk_arr, nwords, data_word_idx)) =
                                 self.stack_cstruct_allocas.get(vname).cloned()
                         {
                             let dp = self.fresh_tmp();
@@ -757,8 +757,8 @@ impl<'a> LlvmFnGen<'a> {
                             let foff = self.fresh_tmp();
                             let ep = self.fresh_tmp();
                             self.code.push_str(&format!(
-                                "  {} = getelementptr inbounds [{} x i64], ptr {}, i64 0, i64 5\n  {} = mul i64 {}, {}\n  {} = add i64 {}, {}\n  {} = getelementptr inbounds i8, ptr {}, i64 {}\n",
-                                dp, nwords, stk_arr, boff, i, stride, foff, boff, cfl.byte_offset, ep, dp, foff
+                                "  {} = getelementptr inbounds [{} x i64], ptr {}, i64 0, i64 {}\n  {} = mul i64 {}, {}\n  {} = add i64 {}, {}\n  {} = getelementptr inbounds i8, ptr {}, i64 {}\n",
+                                dp, nwords, stk_arr, data_word_idx, boff, i, stride, foff, boff, cfl.byte_offset, ep, dp, foff
                             ));
                             let val = self.emit_mem_load_ptr(&ep, 0, &elem_ty, false)?;
                             temps.extend(itemps);
@@ -781,7 +781,7 @@ impl<'a> LlvmFnGen<'a> {
                         let foff = self.fresh_tmp();
                         let eptr = self.fresh_tmp();
                         self.code.push_str(&format!(
-                            "  {} = add i64 {}, 40\n  {} = mul i64 {}, {}\n  {} = add i64 {}, {}\n  {} = add i64 {}, {}\n",
+                            "  {} = call i64 @__tn_cstruct_data_ptr(i64 {})\n  {} = mul i64 {}, {}\n  {} = add i64 {}, {}\n  {} = add i64 {}, {}\n",
                             base, rec_obj, boff, i, stride, foff, boff, cfl.byte_offset, eptr, base, foff
                         ));
                         let val = self.emit_mem_load(&eptr, 0, &elem_ty, false)?;
@@ -803,7 +803,7 @@ impl<'a> LlvmFnGen<'a> {
                     let boff = self.fresh_tmp();
                     let eptr = self.fresh_tmp();
                     self.code.push_str(&format!(
-                        "  {} = add i64 {}, 40\n  {} = mul i64 {}, {}\n  {} = add i64 {}, {}\n",
+                        "  {} = call i64 @__tn_cstruct_data_ptr(i64 {})\n  {} = mul i64 {}, {}\n  {} = add i64 {}, {}\n",
                         base, t, boff, i, stride, eptr, base, boff
                     ));
                     let val = self.emit_mem_load(&eptr, 0, &elem_ty, false)?;

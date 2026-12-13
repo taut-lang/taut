@@ -235,6 +235,7 @@ def emit_c_file(seed: int, specs: list[StructSpec]) -> str:
         )
         lines.append(f"    if (t_sz != (int64_t)sizeof({sp.name})) return -1000 - (int64_t)sizeof({sp.name});")
         lines.append(f"    if (t_al != TAUT_ALIGNOF({sp.name})) return -2000 - TAUT_ALIGNOF({sp.name});")
+        lines.append(f"    if (((uintptr_t)s & ((uintptr_t)TAUT_ALIGNOF({sp.name}) - 1u)) != 0u) return -5000;")
         for idx, (nm, ft, val) in enumerate(sp.fields):
             lines.append(f"    if (o_{nm} != (int64_t)offsetof({sp.name}, {nm})) return -{3000 + idx};")
             lines.append(f"    if (s->{nm} != {c_lit(ft, val)}) return -{4000 + idx};")
@@ -347,7 +348,11 @@ def emit_taut_jit_parity_file(seed: int, specs: list[StructSpec]) -> str:
         lines.append("}")
         lines.append("")
 
+    for sp in specs:
+        inits = ", ".join(f"{nm} = {taut_lit(ft, val)}" for nm, ft, val in sp.fields)
+        lines.append(f"fn mk_{sp.name.lower()}() {sp.name} {{ {sp.name} {{ {inits} }} }}")
     lines.extend([
+        "",
         f"fn cb_{seed}(a Int, b Int) Int {{ a * 3 + b * 5 + {seed} }}",
         "pub fn main() Int {",
         "    var acc = 0",
@@ -355,11 +360,17 @@ def emit_taut_jit_parity_file(seed: int, specs: list[StructSpec]) -> str:
     for sp in specs:
         inits = ", ".join(f"{nm} = {taut_lit(ft, val)}" for nm, ft, val in sp.fields)
         vname = f"j_{sp.name.lower()}"
+        hname = f"h_{sp.name.lower()}"
         lines.append(f"    let {vname} = {sp.name} {{ {inits} }}")
-        lines.append(f"    acc += (size_of[{sp.name}]() as Int) + (align_of[{sp.name}]() as Int)")
+        lines.append(f"    let {hname} = mk_{sp.name.lower()}()")
+        lines.append(f"    let al_{sp.name.lower()} = align_of[{sp.name}]() as Int")
+        lines.append(f"    assert ((unsafe {{ Ptr.of({vname}) as Int }}) & (al_{sp.name.lower()} - 1)) == 0")
+        lines.append(f"    assert ((unsafe {{ Ptr.of({hname}) as Int }}) & (al_{sp.name.lower()} - 1)) == 0")
+        lines.append(f"    acc += (size_of[{sp.name}]() as Int) + al_{sp.name.lower()}")
         for nm, ft, val in sp.fields:
             lines.append(f'    acc += offset_of({sp.name}, "{nm}") as Int')
             lines.append(f"    assert {vname}.{nm} == {taut_lit(ft, val)}")
+            lines.append(f"    assert {hname}.{nm} == {taut_lit(ft, val)}")
     lines.extend([
         f"    let fp = c_fn_ptr(cb_{seed})",
         f"    acc += unsafe {{ c_call_ptr(fp, 11, 13) }}",

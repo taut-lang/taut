@@ -298,6 +298,7 @@ impl JitProgram {
         jit_builder.symbol("taut_text_cstr_ptr", systems::taut_text_cstr_ptr as *const u8);
         jit_builder.symbol("taut_cstr_to_text", systems::taut_cstr_to_text as *const u8);
         jit_builder.symbol("taut_cstruct_alloc", systems::taut_cstruct_alloc as *const u8);
+        jit_builder.symbol("taut_cstruct_alloc_aligned", systems::taut_cstruct_alloc_aligned as *const u8);
         jit_builder.symbol("taut_cstruct_data_ptr", systems::taut_cstruct_data_ptr as *const u8);
         jit_builder.symbol("taut_raw_alloc", systems::taut_raw_alloc as *const u8);
         jit_builder.symbol("taut_raw_free", systems::taut_raw_free as *const u8);
@@ -1868,6 +1869,7 @@ pub(super) fn declare_runtime_funcs(module: &mut JITModule) -> Result<RtFuncs, S
         async_wait_hint: declare_sig(module, "taut_async_wait_hint", 1, true)?,
         async_should_preempt: declare_sig(module, "taut_async_should_preempt", 0, true)?,
         cstruct_alloc: declare_sig(module, "taut_cstruct_alloc", 1, true)?,
+        cstruct_alloc_aligned: declare_sig(module, "taut_cstruct_alloc_aligned", 2, true)?,
         cstruct_data_ptr: declare_sig(module, "taut_cstruct_data_ptr", 1, true)?,
         raw_memcpy: declare_sig(module, "taut_raw_memcpy", 3, true)?,
         volatile_read: declare_sig(module, "taut_volatile_read", 2, true)?,
