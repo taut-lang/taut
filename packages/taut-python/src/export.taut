@@ -1,0 +1,207 @@
+// packages/taut-python/src/export.taut
+// Pure-Taut CPython extension module builder (`PyModuleBuilder`, `PyMethodEntry`, `PyArgs`)
+// allowing `.taut` files to expose `PyInit_<modname>() Ptr[UInt8]` directly to Python with
+// zero hand-written C glue and zero `Python.h` dependency.
+
+import std.ffi
+
+/// Zero-overhead borrowed argument tuple extractor for `METH_VARARGS` Taut-exported Python functions.
+pub record PyArgs {
+    raw_tuple Int
+    count     Int
+    where count >= 0
+}
+
+impl PyArgs {
+    /// Wraps the raw `PyObject* args` tuple received by a `METH_VARARGS` CPython callback.
+    pub fn from_raw(raw_args Ptr[UInt8]) PyArgs {
+        let addr = raw_args as Int
+        if addr == 0 {
+            return PyArgs { raw_tuple = 0, count = 0 }
+        }
+        let n = unsafe { tpy_tuple_size(raw_args) }
+        let safe_n = if n >= 0 { n } else { 0 }
+        PyArgs { raw_tuple = addr, count = safe_n }
+    }
+
+    pub pure fn len(self) Int
+        ensures result >= 0
+    {
+        self.count
+    }
+
+    /// Returns the borrowed `PyObject*` at position `idx` (zero refcount overhead).
+    pub fn get_raw(self, idx Int) Result[Ptr[UInt8], Text] {
+        if idx < 0 || idx >= self.count {
+            return Err("argument index " ++ idx.to_text() ++ " out of bounds (len=" ++ self.count.to_text() ++ ")")
+        }
+        let p = unsafe { tpy_tuple_get_borrowed(self.raw_tuple as Ptr[UInt8], idx) }
+        if p.is_null() {
+            return Err("null argument at index " ++ idx.to_text())
+        }
+        Ok(p)
+    }
+
+    /// Extracts argument `idx` as a Taut `Int` (zero temporary `PyObject` allocation).
+    pub fn get_int(self, idx Int) Result[Int, Text] {
+        let p = match self.get_raw(idx) {
+            Ok(ptr) => ptr
+            Err(e) => { return Err(e) }
+        }
+        var ok = 0
+        let v = unsafe { tpy_to_int(p, MutPtr.of(ok)) }
+        if ok == 0 {
+            return Err("argument " ++ idx.to_text() ++ " expected int")
+        }
+        Ok(v)
+    }
+
+    /// Extracts argument `idx` as a Taut `Float` (`Float64`).
+    pub fn get_float(self, idx Int) Result[Float, Text] {
+        let p = match self.get_raw(idx) {
+            Ok(ptr) => ptr
+            Err(e) => { return Err(e) }
+        }
+        var ok = 0
+        let v = unsafe { tpy_to_float(p, MutPtr.of(ok)) }
+        if ok == 0 {
+            return Err("argument " ++ idx.to_text() ++ " expected float")
+        }
+        Ok(v)
+    }
+
+    /// Extracts argument `idx` as a UTF-8 Taut `Text`.
+    pub fn get_text(self, idx Int) Result[Text, Text] {
+        let p = match self.get_raw(idx) {
+            Ok(ptr) => ptr
+            Err(e) => { return Err(e) }
+        }
+        let obj = PyObject.from_borrowed_ptr(p)
+        obj.to_text()
+    }
+
+    /// Acquires a zero-copy `PyBufferView` over argument `idx` (`bytes`, `bytearray`, `memoryview`, `array`, NumPy).
+    pub fn get_buffer(self, idx Int, writable Bool) Result[PyBufferView, Text] {
+        let p = match self.get_raw(idx) {
+            Ok(ptr) => ptr
+            Err(e) => { return Err(e) }
+        }
+        PyBufferView.acquire_raw(p, writable)
+    }
+}
+
+/// Declarative descriptor for one exported Python method inside a `PyModuleBuilder`.
+pub record PyMethodEntry {
+    name    Text
+    fn_addr Int
+    flags   Int
+    doc     Text
+    // METH_VARARGS (1) | METH_NOARGS (4) | METH_O (8)
+    where flags == 1 || flags == 4 || flags == 8
+}
+
+/// Pure OOP builder that constructs a native CPython module object (`PyModule_New` + `PyModule_AddFunctions`)
+/// directly from Taut inside `@ffi.export("PyInit_<modname>")`.
+pub record PyModuleBuilder {
+    name    Text
+    doc     Text
+    methods List[PyMethodEntry]
+}
+
+impl PyModuleBuilder {
+    pub pure fn new(name Text, doc Text = "") PyModuleBuilder {
+        PyModuleBuilder {
+            name,
+            doc,
+            methods = [],
+        }
+    }
+
+    /// Registers a Taut callback with explicit `ml_flags` (`METH_NOARGS`, `METH_O`, or `METH_VARARGS`).
+    pub pure fn add_method(
+        self,
+        name Text,
+        fn_ptr Ptr[CVoid],
+        flags Int,
+        doc Text = ""
+    ) PyModuleBuilder
+        requires flags == METH_VARARGS || flags == METH_NOARGS || flags == METH_O
+    {
+        var next = self.methods
+        next.push(PyMethodEntry {
+                name,
+                fn_addr = fn_ptr as Int,
+                flags,
+                doc,
+        })
+        PyModuleBuilder {
+            name = self.name,
+            doc = self.doc,
+            methods = next,
+        }
+    }
+
+    /// Registers a zero-argument Python function (`METH_NOARGS`, signature `(self Ptr[UInt8], ignored Ptr[UInt8]) Ptr[UInt8]`).
+    pub pure fn add_noargs(self, name Text, fn_ptr Ptr[CVoid], doc Text = "") PyModuleBuilder {
+        self.add_method(name, fn_ptr, METH_NOARGS, doc)
+    }
+
+    /// Registers a fast single-argument Python function (`METH_O`, zero tuple allocation;
+    /// signature `(self Ptr[UInt8], arg Ptr[UInt8]) Ptr[UInt8]`).
+    pub pure fn add_unary(self, name Text, fn_ptr Ptr[CVoid], doc Text = "") PyModuleBuilder {
+        self.add_method(name, fn_ptr, METH_O, doc)
+    }
+
+    /// Registers a multi-argument Python function (`METH_VARARGS`, unpacked via `PyArgs.from_raw(args)`;
+    /// signature `(self Ptr[UInt8], args Ptr[UInt8]) Ptr[UInt8]`).
+    pub pure fn add_varargs(self, name Text, fn_ptr Ptr[CVoid], doc Text = "") PyModuleBuilder {
+        self.add_method(name, fn_ptr, METH_VARARGS, doc)
+    }
+
+    pub pure fn method_count(self) Int
+        ensures result >= 0
+    {
+        len(self.methods)
+    }
+
+    /// Materializes the CPython module object and returns its owned `PyObject*` directly for `PyInit_<modname>()`.
+    pub fn build(self) Ptr[UInt8] {
+        let ready = unsafe { tpy_init(0) }
+        if ready == 0 {
+            return Ptr.null()
+        }
+        let n = len(self.methods)
+        let cap = if n > 4 { n } else { 4 }
+        let tbl = unsafe { tpy_method_table_new(cap) }
+        if tbl == 0 {
+            return Python.raise_runtime_error("failed to allocate CPython PyMethodDef table")
+        }
+        var i = 0
+        while i < n
+            invariant 0 <= i && i <= n
+        {
+            let m = self.methods[i]
+            let mname = m.name
+            let mdoc = m.doc
+            let faddr = m.fn_addr
+            let mflags = m.flags
+            let added = ffi.with_text_cstr(mname, |np Ptr[UInt8], _n1 Int| {
+                    ffi.with_text_cstr(mdoc, |dp Ptr[UInt8], _n2 Int| {
+                            unsafe { tpy_method_table_add(tbl, np, faddr, mflags, dp) }
+                    })
+            })
+            if added == 0 {
+                return Python.raise_runtime_error("failed to register Python method `" ++ mname ++ "`")
+            }
+            i += 1
+        }
+        let mod_name = self.name
+        let mod_doc = self.doc
+        let mod_addr = ffi.with_text_cstr(mod_name, |np Ptr[UInt8], _n1 Int| {
+                ffi.with_text_cstr(mod_doc, |dp Ptr[UInt8], _n2 Int| {
+                        unsafe { tpy_module_create_from_table(np, dp, tbl) as Int }
+                })
+        })
+        mod_addr as Ptr[UInt8]
+    }
+}

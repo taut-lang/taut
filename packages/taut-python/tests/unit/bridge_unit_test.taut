@@ -1,0 +1,79 @@
+// packages/taut-python/tests/unit/bridge_unit_test.taut
+// Pure-Taut unit tests for ABI constants, formally verified buffer math, and builder metadata.
+// Runs cleanly on both `--backend aot` (LLVM) and `--backend kova` with zero Python dependency.
+
+import taut_python as py
+
+fn dummy_py_callback(_self Ptr[UInt8], _arg Ptr[UInt8]) Ptr[UInt8] {
+    Ptr.null()
+}
+
+@test
+fn test_abi_constants_match_cpython_310_to_314() {
+    assert py.PY_BUF_SIMPLE == 0
+    assert py.PY_BUF_WRITABLE == 1
+    assert py.PY_BUF_FORMAT == 4
+    assert py.METH_VARARGS == 1
+    assert py.METH_NOARGS == 4
+    assert py.METH_O == 8
+    assert py.is_valid_py_method_flags(py.METH_VARARGS)
+    assert py.is_valid_py_method_flags(py.METH_NOARGS)
+    assert py.is_valid_py_method_flags(py.METH_O)
+    assert !py.is_valid_py_method_flags(0)
+    assert !py.is_valid_py_method_flags(99)
+}
+
+@test
+fn test_verified_buffer_element_counts_and_byte_offsets() {
+    assert py.py_buf_elem_count(0, 8) == 0
+    assert py.py_buf_elem_count(7, 8) == 0
+    assert py.py_buf_elem_count(8, 8) == 1
+    assert py.py_buf_elem_count(64, 8) == 8
+    assert py.py_buf_elem_count(64, 1) == 64
+    assert py.py_buf_byte_offset(0, 8, 64) == 0
+    assert py.py_buf_byte_offset(7, 8, 64) == 56
+    assert py.py_buf_byte_offset(3, 4, 16) == 12
+}
+
+@test
+fn test_null_handle_fail_closed_invariants() {
+    let null_obj = py.PyObject.from_owned_ptr(Ptr.null())
+    assert !null_obj.is_valid()
+    assert null_obj.raw_addr() == 0
+    match null_obj.to_int() {
+        Ok(_) => { assert false }
+        Err(_) => {}
+    }
+    match null_obj.to_float() {
+        Ok(_) => { assert false }
+        Err(_) => {}
+    }
+    match null_obj.to_text() {
+        Ok(_) => { assert false }
+        Err(_) => {}
+    }
+    match null_obj.attr("missing") {
+        Ok(_) => { assert false }
+        Err(_) => {}
+    }
+    match py.PyBufferView.acquire_raw(Ptr.null(), false) {
+        Ok(_) => { assert false }
+        Err(_) => {}
+    }
+
+    let empty_args = py.PyArgs.from_raw(Ptr.null())
+    assert empty_args.len() == 0
+    match empty_args.get_int(0) {
+        Ok(_) => { assert false }
+        Err(_) => {}
+    }
+}
+
+@test
+fn test_py_module_builder_accumulates_descriptors() {
+    let b = py.PyModuleBuilder.new("demo_mod", "Demo docstring")
+    .add_noargs("ping", c_fn_ptr(dummy_py_callback), "ping()")
+    .add_unary("echo", c_fn_ptr(dummy_py_callback), "echo(x)")
+    .add_varargs("add", c_fn_ptr(dummy_py_callback), "add(a, b)")
+    assert b.method_count() == 3
+}

@@ -1,0 +1,179 @@
+// packages/taut-python/src/cpython.taut
+// Zero-header CPython 3.10–3.14 dynamic C-API bindings, ABI constants, and formally verified
+// buffer/bounds arithmetic helpers.
+
+import std.ffi
+import std.text
+
+/// CPython Buffer Protocol flags (PEP 3118 / Stable ABI).
+pub const PY_BUF_SIMPLE   Int = 0
+pub const PY_BUF_WRITABLE Int = 1
+pub const PY_BUF_FORMAT   Int = 4
+
+/// CPython `PyMethodDef.ml_flags` calling-convention flags (frozen across Python 3.x).
+pub const METH_VARARGS Int = 1
+pub const METH_NOARGS  Int = 4
+pub const METH_O       Int = 8
+
+/// CPython exception kind tags for `tpy_err_set_string`.
+pub const PY_ERR_VALUE   Int = 1
+pub const PY_ERR_TYPE    Int = 2
+pub const PY_ERR_RUNTIME Int = 3
+
+@ffi.c_src("cpython_abi.c")
+extern "C" {
+    fn tpy_init(init_interpreter Int) Int
+    fn tpy_is_initialized() Int
+    fn tpy_is_embedded() Int
+    fn tpy_version_cstr(out_len MutPtr[Int]) Ptr[UInt8]
+    fn tpy_gil_ensure() Int
+    fn tpy_gil_release(state Int)
+    fn tpy_incref(obj Ptr[UInt8])
+    fn tpy_decref(obj Ptr[UInt8])
+    fn tpy_err_occurred() Int
+    fn tpy_err_clear()
+    fn tpy_err_set_string(kind Int, msg Ptr[UInt8]) Ptr[UInt8]
+    fn tpy_none() Ptr[UInt8]
+    fn tpy_from_int(v Int) Ptr[UInt8]
+    fn tpy_from_float(v Float) Ptr[UInt8]
+    fn tpy_from_bool(b Int) Ptr[UInt8]
+    fn tpy_from_utf8(ptr Ptr[UInt8], nbytes Int) Ptr[UInt8]
+    fn tpy_list_new() Ptr[UInt8]
+    fn tpy_list_append(lst Ptr[UInt8], item Ptr[UInt8]) Int
+    fn tpy_dict_new() Ptr[UInt8]
+    fn tpy_to_int(obj Ptr[UInt8], out_ok MutPtr[Int]) Int
+    fn tpy_to_float(obj Ptr[UInt8], out_ok MutPtr[Int]) Float
+    fn tpy_to_bool(obj Ptr[UInt8], out_ok MutPtr[Int]) Int
+    fn tpy_obj_str(obj Ptr[UInt8]) Ptr[UInt8]
+    fn tpy_unicode_utf8(py_str_obj Ptr[UInt8], out_len MutPtr[Int]) Ptr[UInt8]
+    fn tpy_len(obj Ptr[UInt8]) Int
+    fn tpy_import_module(name Ptr[UInt8]) Ptr[UInt8]
+    fn tpy_exec(code Ptr[UInt8]) Int
+    fn tpy_eval(expr Ptr[UInt8]) Ptr[UInt8]
+    fn tpy_getattr(obj Ptr[UInt8], name Ptr[UInt8]) Ptr[UInt8]
+    fn tpy_setattr(obj Ptr[UInt8], name Ptr[UInt8], val Ptr[UInt8]) Int
+    fn tpy_getitem(obj Ptr[UInt8], key Ptr[UInt8]) Ptr[UInt8]
+    fn tpy_setitem(obj Ptr[UInt8], key Ptr[UInt8], val Ptr[UInt8]) Int
+    fn tpy_call_n(callable Ptr[UInt8], raw_args Ptr[Int], nargs Int) Ptr[UInt8]
+    fn tpy_tuple_size(tup Ptr[UInt8]) Int
+    fn tpy_tuple_get_borrowed(tup Ptr[UInt8], idx Int) Ptr[UInt8]
+    fn tpy_buf_acquire(
+        obj Ptr[UInt8],
+        writable Int,
+        out_data_addr MutPtr[Int],
+        out_byte_len MutPtr[Int],
+        out_itemsize MutPtr[Int],
+        out_readonly MutPtr[Int]
+    ) Int
+    fn tpy_buf_release(view_handle Int)
+    fn tpy_method_table_new(cap Int) Int
+    fn tpy_method_table_add(
+        table_handle Int,
+        name Ptr[UInt8],
+        fn_addr Int,
+        flags Int,
+        doc Ptr[UInt8]
+    ) Int
+    fn tpy_module_create_from_table(
+        mod_name Ptr[UInt8],
+        mod_doc Ptr[UInt8],
+        table_handle Int
+    ) Ptr[UInt8]
+}
+
+// =========================================================================
+// Formally Verified Buffer & ABI Arithmetic Helpers
+// =========================================================================
+
+/// Computes the exact count of `elem_bytes`-wide elements contained in a buffer of `byte_len` bytes.
+/// Uses linear constant divisors for standard PEP 3118 scalar widths so L0 and all Z3 versions
+/// (including Ubuntu `z3 4.8.12`) discharge every postcondition strictly in linear arithmetic (`QF_LIA`).
+pub pure fn py_buf_elem_count(byte_len Int, elem_bytes Int) Int
+    requires byte_len >= 0
+    requires elem_bytes == 1 || elem_bytes == 2 || elem_bytes == 4 || elem_bytes == 8 || elem_bytes == 16
+    ensures result >= 0
+    ensures result <= byte_len
+    ensures elem_bytes != 1 || result == byte_len
+    ensures elem_bytes != 2 || result * 2 <= byte_len
+    ensures elem_bytes != 4 || result * 4 <= byte_len
+    ensures elem_bytes != 8 || result * 8 <= byte_len
+    ensures elem_bytes != 16 || result * 16 <= byte_len
+{
+    if elem_bytes == 1 {
+        byte_len
+    } else if elem_bytes == 2 {
+        byte_len / 2
+    } else if elem_bytes == 4 {
+        byte_len / 4
+    } else if elem_bytes == 8 {
+        byte_len / 8
+    } else {
+        byte_len / 16
+    }
+}
+
+/// Computes the verified byte offset for element `idx` of width `elem_bytes` inside `byte_len`.
+pub pure fn py_buf_byte_offset(idx Int, elem_bytes Int, byte_len Int) Int
+    requires idx >= 0
+    requires elem_bytes == 1 || elem_bytes == 2 || elem_bytes == 4 || elem_bytes == 8 || elem_bytes == 16
+    requires byte_len >= 0
+    requires idx < py_buf_elem_count(byte_len, elem_bytes)
+    ensures 0 <= result
+    ensures result + elem_bytes <= byte_len
+{
+    if elem_bytes == 1 {
+        idx
+    } else if elem_bytes == 2 {
+        idx * 2
+    } else if elem_bytes == 4 {
+        idx * 4
+    } else if elem_bytes == 8 {
+        idx * 8
+    } else {
+        idx * 16
+    }
+}
+
+/// Validates whether a CPython `PyMethodDef` flag mask is one of the supported calling conventions.
+pub pure fn is_valid_py_method_flags(flags Int) Bool
+    ensures result == (flags == METH_VARARGS || flags == METH_NOARGS || flags == METH_O)
+{
+    flags == METH_VARARGS || flags == METH_NOARGS || flags == METH_O
+}
+
+/// Proves element-stride bounds safety for `UInt8`, `Int32`/`Float32`, and `Int64`/`Float64` zero-copy buffer indexing.
+pub ghost pure fn theorem_py_buffer_stride_bounds(byte_len Int, elem_bytes Int, idx Int) Bool
+requires 0 <= byte_len && byte_len <= 1073741824
+requires elem_bytes == 1 || elem_bytes == 4 || elem_bytes == 8
+requires 0 <= idx && idx < py_buf_elem_count(byte_len, elem_bytes)
+ensures result
+{
+    let off = py_buf_byte_offset(idx, elem_bytes, byte_len)
+    if elem_bytes == 1 {
+        off >= 0 && off + 1 <= byte_len && off % 1 == 0
+    } else if elem_bytes == 4 {
+        off >= 0 && off + 4 <= byte_len && off % 4 == 0
+    } else {
+        off >= 0 && off + 8 <= byte_len && off % 8 == 0
+    }
+}
+
+/// Copies a valid C UTF-8 byte range `(ptr, nbytes)` into an owned Taut `Text` without calling
+/// any internal runtime symbol (`H4` & `H10` compliant).
+pub fn py_copy_utf8_to_text(ptr Ptr[UInt8], nbytes Int) Text
+    requires nbytes >= 0
+{
+    if ptr.is_null() || nbytes <= 0 {
+        return ""
+    }
+    let b = text.TextBuilder.new()
+    var i = 0
+    while i < nbytes
+        invariant 0 <= i && i <= nbytes
+    {
+        let byte_val = unsafe { ptr.add(i).read() } as Int
+        b.push_byte(byte_val)
+        i += 1
+    }
+    b.finish()
+}

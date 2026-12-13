@@ -1,0 +1,8 @@
+[package]
+name = "fast_kernels"
+version = "0.1.0"
+edition = "2026"
+description = "Zero-copy native Python extension written in pure Taut (imported via taut_importer.py)"
+
+[dependencies.taut_python]
+path = "../.."

@@ -1,0 +1,8 @@
+[package]
+name = "taut_calls_python"
+version = "0.1.0"
+edition = "2026"
+description = "Standalone Taut executable calling CPython stdlib and zero-copy PyBufferView"
+
+[dependencies.taut_python]
+path = "../.."

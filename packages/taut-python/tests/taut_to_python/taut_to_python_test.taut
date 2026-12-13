@@ -1,0 +1,265 @@
+// packages/taut-python/tests/taut_to_python/taut_to_python_test.taut
+// Test 1 (Taut -> Python E2E):
+//   - Dynamic zero-header CPython discovery (`Python.init()`)
+//   - Calling Python `math`, `json`, `array`, `sys`, `eval`, `exec`
+//   - Zero-copy `PyBufferView` read + in-place mutation over `bytearray`, `memoryview`, `array('q')`
+//   - Verifying automatic Perceus `ops.Drop` releases `Py_buffer` (allowing `bytearray.append`)
+//   - Verifying ZERO CPython refcount leaks across a 500-iteration loop (`sys.getrefcount`)
+//   - Negative controls (missing module, bad conversion, readonly `bytes` buffer rejection)
+
+import taut_python as py
+
+fn must_ok_obj(r Result[py.PyObject, Text]) py.PyObject {
+    match r {
+        Ok(v) => v
+        Err(e) => {
+            print("UNEXPECTED PYTHON ERROR: " ++ e)
+            assert false
+            py.PyObject.from_owned_ptr(Ptr.null())
+        }
+    }
+}
+
+fn must_ok_int(r Result[Int, Text]) Int {
+    match r {
+        Ok(v) => v
+        Err(e) => {
+            print("UNEXPECTED INT ERROR: " ++ e)
+            assert false
+            0
+        }
+    }
+}
+
+fn must_ok_float(r Result[Float, Text]) Float {
+    match r {
+        Ok(v) => v
+        Err(e) => {
+            print("UNEXPECTED FLOAT ERROR: " ++ e)
+            assert false
+            0.0
+        }
+    }
+}
+
+fn must_ok_text(r Result[Text, Text]) Text {
+    match r {
+        Ok(v) => v
+        Err(e) => {
+            print("UNEXPECTED TEXT ERROR: " ++ e)
+            assert false
+            ""
+        }
+    }
+}
+
+@test
+fn test_taut_calls_python_math_json_and_containers() {
+    let rt = match py.Python.init() {
+        Ok(r) => r
+        Err(e) => {
+            print("INIT FAILED: " ++ e)
+            assert false
+            return
+        }
+    }
+    assert !rt.is_embedded()
+    assert py.Python.is_initialized()
+    let _gil = py.Python.gil()
+    assert _gil.is_held()
+
+    let ver = must_ok_text(py.Python.version())
+    assert len(ver) >= 3
+
+    // math.sqrt(225.0) == 15.0, math.gcd(84, 36) == 12, math.pow(2.0, 10.0) == 1024.0
+    let math_mod = must_ok_obj(py.Python.import_module("math"))
+    let sqrt_fn = must_ok_obj(math_mod.attr("sqrt"))
+    assert must_ok_float(must_ok_obj(sqrt_fn.call1(py.PyObject.from_float(225.0))).to_float()) == 15.0
+
+    let gcd_fn = must_ok_obj(math_mod.attr("gcd"))
+    assert must_ok_int(
+        must_ok_obj(gcd_fn.call2(py.PyObject.from_int(84), py.PyObject.from_int(36))).to_int()
+    ) == 12
+
+    let pow_fn = must_ok_obj(math_mod.attr("pow"))
+    let pow_args = [py.PyObject.from_float(2.0), py.PyObject.from_float(10.0)]
+    assert must_ok_float(must_ok_obj(pow_fn.call_args(pow_args)).to_float()) == 1024.0
+
+    // json.loads + json.dumps roundtrip with dict/list operations
+    let json_mod = must_ok_obj(py.Python.import_module("json"))
+    let loads_fn = must_ok_obj(json_mod.attr("loads"))
+    let parsed = must_ok_obj(loads_fn.call1(py.PyObject.from_text("{\"nums\":[10,20,30],\"ok\":true}")))
+    let nums = must_ok_obj(parsed.get_item(py.PyObject.from_text("nums")))
+    assert must_ok_int(nums.py_len()) == 3
+    assert must_ok_int(must_ok_obj(nums.get_item(py.PyObject.from_int(2))).to_int()) == 30
+
+    let ok_obj = must_ok_obj(parsed.get_item(py.PyObject.from_text("ok")))
+    match ok_obj.to_bool() {
+        Ok(b) => { assert b }
+        Err(_) => { assert false }
+    }
+
+    let lst = py.PyObject.empty_list()
+    match lst.list_append(py.PyObject.from_int(7)) {
+        Ok(_) => {}
+        Err(_) => { assert false }
+    }
+    match lst.list_append(py.PyObject.from_int(9)) {
+        Ok(_) => {}
+        Err(_) => { assert false }
+    }
+    assert must_ok_int(lst.py_len()) == 2
+
+    let dct = py.PyObject.empty_dict()
+    match dct.set_item(py.PyObject.from_text("k"), py.PyObject.from_text("v")) {
+        Ok(_) => {}
+        Err(_) => { assert false }
+    }
+    assert must_ok_text(must_ok_obj(dct.get_item(py.PyObject.from_text("k"))).to_text()) == "v"
+}
+
+@test
+fn test_taut_zero_copy_py_buffer_view() {
+    match py.Python.init() {
+        Ok(_) => {}
+        Err(_) => {
+            assert false
+            return
+        }
+    }
+    let _gil = py.Python.gil()
+
+    // 1. In-place mutation of bytearray + proving automatic ops.Drop releases Py_buffer
+    let ba = must_ok_obj(py.Python.eval("bytearray([1, 2, 3, 4, 5])"))
+    {
+        let view = match ba.buffer(true) {
+            Ok(v) => v
+            Err(_) => {
+                assert false
+                return
+            }
+        }
+        let n = view.len_u8()
+        assert n == 5
+        assert !view.is_readonly()
+        if !view.is_readonly() {
+            var i = 0
+            while i < n
+                invariant 0 <= i && i <= n
+            {
+                let cur = view.get_u8(i) as Int
+                view.set_u8(i, ((cur * 10) & 255) as UInt8)
+                i += 1
+            }
+        }
+        // Notice NO explicit `view.release()` — Perceus `ops.Drop` must call `PyBuffer_Release`!
+    }
+    // If `PyBuffer_Release` did not fire, `ba.append(60)` raises `BufferError`!
+    let append_fn = must_ok_obj(ba.attr("append"))
+    discard must_ok_obj(append_fn.call1(py.PyObject.from_int(60)))
+    assert must_ok_int(ba.py_len()) == 6
+    assert must_ok_int(must_ok_obj(ba.get_item(py.PyObject.from_int(0))).to_int()) == 10
+    assert must_ok_int(must_ok_obj(ba.get_item(py.PyObject.from_int(4))).to_int()) == 50
+    assert must_ok_int(must_ok_obj(ba.get_item(py.PyObject.from_int(5))).to_int()) == 60
+
+    // 2. Zero-copy read + write of Python `array.array('q', [100, 200, 300, 400])` via `memoryview`
+    match py.Python.exec("import array; _taut_arr = array.array('q', [100, 200, 300, 400]); _taut_mv = memoryview(_taut_arr)") {
+        Ok(_) => {}
+        Err(_) => {
+            assert false
+            return
+        }
+    }
+    let mv = must_ok_obj(py.Python.eval("_taut_mv"))
+    {
+        let iview = match mv.buffer(true) {
+            Ok(v) => v
+            Err(_) => {
+                assert false
+                return
+            }
+        }
+        let n = iview.len_i64()
+        assert n == 4
+        assert iview.elem_size() == 8
+        assert !iview.is_readonly()
+        if !iview.is_readonly() {
+            var i = 0
+            while i < n
+                invariant 0 <= i && i <= n
+            {
+                let v = iview.get_i64(i) as Int
+                iview.set_i64(i, (v + 7) as Int64)
+                i += 1
+            }
+        }
+    }
+    let py_sum = must_ok_int(must_ok_obj(py.Python.eval("sum(_taut_arr)")).to_int())
+    assert py_sum == (107 + 207 + 307 + 407)
+}
+
+@test
+fn test_taut_to_python_refcount_leak_audit_and_negative_controls() {
+    match py.Python.init() {
+        Ok(_) => {}
+        Err(_) => {
+            assert false
+            return
+        }
+    }
+    let _gil = py.Python.gil()
+    let sys_mod = must_ok_obj(py.Python.import_module("sys"))
+    let getrefcount = must_ok_obj(sys_mod.attr("getrefcount"))
+
+    let sentinel = must_ok_obj(py.Python.eval("bytearray(b'refcount_probe_01234567')"))
+    let rc_before = must_ok_int(must_ok_obj(getrefcount.call1(sentinel)).to_int())
+
+    var i = 0
+    while i < 500
+        invariant 0 <= i && i <= 500
+    {
+        let dup = sentinel.inc_ref()
+        let borrowed = py.PyObject.from_borrowed_ptr(dup.as_ptr())
+        let view = match borrowed.buffer(false) {
+            Ok(v) => v
+            Err(_) => {
+                assert false
+                return
+            }
+        }
+        assert view.len_u8() == 23
+        let upper_fn = must_ok_obj(borrowed.attr("upper"))
+        let up = must_ok_obj(upper_fn.call0())
+        assert must_ok_int(up.py_len()) == 23
+        i += 1
+    }
+
+    let rc_after = must_ok_int(must_ok_obj(getrefcount.call1(sentinel)).to_int())
+    assert rc_after == rc_before
+
+    // Negative controls: errors fail cleanly and clear CPython error indicator
+    match py.Python.import_module("definitely_nonexistent_module_taut_241") {
+        Ok(_) => { assert false }
+        Err(_) => { assert !py.Python.has_error() }
+    }
+    let s = py.PyObject.from_text("not_an_int")
+    match s.to_int() {
+        Ok(_) => { assert false }
+        Err(_) => { assert !py.Python.has_error() }
+    }
+    let ro_bytes = must_ok_obj(py.Python.eval("b'immutable_bytes'"))
+    match ro_bytes.buffer(true) {
+        Ok(_) => { assert false }
+        Err(_) => { assert !py.Python.has_error() }
+    }
+    // Read-only access on `bytes` must succeed and report `is_readonly() == true`
+    let ro_view = match ro_bytes.buffer(false) {
+        Ok(v) => v
+        Err(_) => {
+            assert false
+            return
+        }
+    }
+    assert ro_view.is_readonly()
+    assert ro_view.len_u8() == 15
+}

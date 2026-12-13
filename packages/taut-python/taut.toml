@@ -1,0 +1,5 @@
+[package]
+name = "taut_python"
+version = "0.6.1"
+edition = "2026"
+description = "Mojo-inspired, zero-header, bidirectional Taut <-> Python bridge with runtime dlopen/dlsym CPython ABI binding, Perceus RAII PyObject/GilGuard/PyBufferView, and transparent Python sys.meta_path importer."
