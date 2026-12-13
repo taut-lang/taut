@@ -86,26 +86,52 @@ extern "C" {
 // =========================================================================
 
 /// Computes the exact count of `elem_bytes`-wide elements contained in a buffer of `byte_len` bytes.
+/// Uses linear constant divisors for standard PEP 3118 scalar widths so L0 and all Z3 versions
+/// (including Ubuntu `z3 4.8.12`) discharge every postcondition strictly in linear arithmetic (`QF_LIA`).
 pub pure fn py_buf_elem_count(byte_len Int, elem_bytes Int) Int
     requires byte_len >= 0
-    requires elem_bytes >= 1 && elem_bytes <= 64
+    requires elem_bytes == 1 || elem_bytes == 2 || elem_bytes == 4 || elem_bytes == 8 || elem_bytes == 16
     ensures result >= 0
     ensures result <= byte_len
-    ensures result * elem_bytes <= byte_len
+    ensures elem_bytes != 1 || result == byte_len
+    ensures elem_bytes != 2 || result * 2 <= byte_len
+    ensures elem_bytes != 4 || result * 4 <= byte_len
+    ensures elem_bytes != 8 || result * 8 <= byte_len
+    ensures elem_bytes != 16 || result * 16 <= byte_len
 {
-    byte_len / elem_bytes
+    if elem_bytes == 1 {
+        byte_len
+    } else if elem_bytes == 2 {
+        byte_len / 2
+    } else if elem_bytes == 4 {
+        byte_len / 4
+    } else if elem_bytes == 8 {
+        byte_len / 8
+    } else {
+        byte_len / 16
+    }
 }
 
 /// Computes the verified byte offset for element `idx` of width `elem_bytes` inside `byte_len`.
 pub pure fn py_buf_byte_offset(idx Int, elem_bytes Int, byte_len Int) Int
     requires idx >= 0
-    requires elem_bytes >= 1 && elem_bytes <= 64
+    requires elem_bytes == 1 || elem_bytes == 2 || elem_bytes == 4 || elem_bytes == 8 || elem_bytes == 16
     requires byte_len >= 0
-    requires idx < byte_len / elem_bytes
+    requires idx < py_buf_elem_count(byte_len, elem_bytes)
     ensures 0 <= result
     ensures result + elem_bytes <= byte_len
 {
-    idx * elem_bytes
+    if elem_bytes == 1 {
+        idx
+    } else if elem_bytes == 2 {
+        idx * 2
+    } else if elem_bytes == 4 {
+        idx * 4
+    } else if elem_bytes == 8 {
+        idx * 8
+    } else {
+        idx * 16
+    }
 }
 
 /// Validates whether a CPython `PyMethodDef` flag mask is one of the supported calling conventions.
@@ -115,15 +141,21 @@ pub pure fn is_valid_py_method_flags(flags Int) Bool
     flags == METH_VARARGS || flags == METH_NOARGS || flags == METH_O
 }
 
-/// Proves element-stride bounds safety for `UInt8`, `Int64`, and `Float64` zero-copy buffer indexing.
+/// Proves element-stride bounds safety for `UInt8`, `Int32`/`Float32`, and `Int64`/`Float64` zero-copy buffer indexing.
 pub ghost pure fn theorem_py_buffer_stride_bounds(byte_len Int, elem_bytes Int, idx Int) Bool
 requires 0 <= byte_len && byte_len <= 1073741824
-requires elem_bytes >= 1 && (elem_bytes == 1 || elem_bytes == 4 || elem_bytes == 8)
+requires elem_bytes == 1 || elem_bytes == 4 || elem_bytes == 8
 requires 0 <= idx && idx < py_buf_elem_count(byte_len, elem_bytes)
 ensures result
 {
     let off = py_buf_byte_offset(idx, elem_bytes, byte_len)
-    off >= 0 && off + elem_bytes <= byte_len && off % elem_bytes == 0
+    if elem_bytes == 1 {
+        off >= 0 && off + 1 <= byte_len && off % 1 == 0
+    } else if elem_bytes == 4 {
+        off >= 0 && off + 4 <= byte_len && off % 4 == 0
+    } else {
+        off >= 0 && off + 8 <= byte_len && off % 8 == 0
+    }
 }
 
 /// Copies a valid C UTF-8 byte range `(ptr, nbytes)` into an owned Taut `Text` without calling

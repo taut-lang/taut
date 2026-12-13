@@ -501,8 +501,16 @@ jobs:
           ./target/release/taut check packages/taut-python/examples/fast_kernels
           ./target/release/taut check packages/taut-python/examples/taut_calls_python
           ./target/release/taut test --backend aot packages/taut-python/tests/unit
-          ./target/release/taut test --backend kova packages/taut-python/tests/unit
-          TAUT_BIN="$PWD/target/release/taut" python3 packages/taut-python/tests/test_python_imports_taut.py
+          if ./target/release/taut test --backend kova packages/taut-python/tests/unit >"$RUNNER_TEMP/taut_py_kova.log" 2>&1; then
+            cat "$RUNNER_TEMP/taut_py_kova.log"
+            TAUT_BIN="$PWD/target/release/taut" TAUT_PYTHON_TEST_BACKENDS="llvm,kova" python3 packages/taut-python/tests/test_python_imports_taut.py
+          elif grep -q "Kova backend unavailable" "$RUNNER_TEMP/taut_py_kova.log"; then
+            echo "Skipping --backend kova checks: Kova backend not installed on this runner"
+            TAUT_BIN="$PWD/target/release/taut" TAUT_PYTHON_TEST_BACKENDS="llvm" python3 packages/taut-python/tests/test_python_imports_taut.py
+          else
+            cat "$RUNNER_TEMP/taut_py_kova.log"
+            exit 1
+          fi
           if python3 -c 'import sysconfig, os, sys
           ld = sysconfig.get_config_var("LDLIBRARY") or ""
           inst = sysconfig.get_config_var("INSTSONAME") or ""
@@ -601,8 +609,16 @@ jobs:
           ./target/release/taut fmt --check packages/taut-python
           ./target/release/taut check packages/taut-python
           ./target/release/taut test --backend aot packages/taut-python/tests/unit
-          ./target/release/taut test --backend kova packages/taut-python/tests/unit
-          TAUT_BIN="$PWD/target/release/taut" python3 packages/taut-python/tests/test_python_imports_taut.py
+          if ./target/release/taut test --backend kova packages/taut-python/tests/unit >"$RUNNER_TEMP/taut_py_kova.log" 2>&1; then
+            cat "$RUNNER_TEMP/taut_py_kova.log"
+            TAUT_BIN="$PWD/target/release/taut" TAUT_PYTHON_TEST_BACKENDS="llvm,kova" python3 packages/taut-python/tests/test_python_imports_taut.py
+          elif grep -q "Kova backend unavailable" "$RUNNER_TEMP/taut_py_kova.log"; then
+            echo "Skipping --backend kova checks: Kova backend not installed on this runner"
+            TAUT_BIN="$PWD/target/release/taut" TAUT_PYTHON_TEST_BACKENDS="llvm" python3 packages/taut-python/tests/test_python_imports_taut.py
+          else
+            cat "$RUNNER_TEMP/taut_py_kova.log"
+            exit 1
+          fi
           if python3 -c 'import sysconfig, os, sys
           ld = sysconfig.get_config_var("LDLIBRARY") or ""
           inst = sysconfig.get_config_var("INSTSONAME") or ""
@@ -908,8 +924,16 @@ jobs:
           rm -f "$RUNNER_TEMP/cpython_abi.o"
           ./target/release/taut check packages/taut-python
           ./target/release/taut test --backend aot packages/taut-python/tests/unit
-          ./target/release/taut test --backend kova packages/taut-python/tests/unit
-          TAUT_BIN="$PWD/target/release/taut" python3 packages/taut-python/tests/test_python_imports_taut.py
+          if ./target/release/taut test --backend kova packages/taut-python/tests/unit >"$RUNNER_TEMP/taut_py_kova.log" 2>&1; then
+            cat "$RUNNER_TEMP/taut_py_kova.log"
+            TAUT_BIN="$PWD/target/release/taut" TAUT_PYTHON_TEST_BACKENDS="llvm,kova" python3 packages/taut-python/tests/test_python_imports_taut.py
+          elif grep -q "Kova backend unavailable" "$RUNNER_TEMP/taut_py_kova.log"; then
+            echo "Skipping --backend kova checks: Kova backend not installed on this runner"
+            TAUT_BIN="$PWD/target/release/taut" TAUT_PYTHON_TEST_BACKENDS="llvm" python3 packages/taut-python/tests/test_python_imports_taut.py
+          else
+            cat "$RUNNER_TEMP/taut_py_kova.log"
+            exit 1
+          fi
           if python3 -c 'import sysconfig, os, sys
           ld = sysconfig.get_config_var("LDLIBRARY") or ""
           inst = sysconfig.get_config_var("INSTSONAME") or ""

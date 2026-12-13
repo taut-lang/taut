@@ -218,9 +218,37 @@ assert len(ba) == 17
         print("  [PASS] standalone `.taut` auto-staged with no taut.toml & implicit Perceus ops.Drop released Py_buffer!")
 
 
+def is_kova_backend_available() -> bool:
+    """Return True if the active `taut` binary can execute/build with `--backend kova`."""
+    try:
+        taut_bin = taut_importer.find_taut_bin()
+        proc = subprocess.run(
+            [taut_bin, "test", "--backend", "kova", str(ROOT / "tests" / "unit")],
+            capture_output=True,
+            text=True,
+            timeout=60,
+        )
+    except Exception:
+        return False
+    if proc.returncode == 0:
+        return True
+    combined = (proc.stdout or "") + "\n" + (proc.stderr or "")
+    if "Kova backend unavailable" in combined:
+        return False
+    # Any non-availability Kova failure should surface loudly in run_backend_suite("kova").
+    return True
+
+
 def main() -> None:
-    requested = os.environ.get("TAUT_PYTHON_TEST_BACKENDS", "llvm,kova").split(",")
-    backends = [b.strip() for b in requested if b.strip()]
+    env_backends = os.environ.get("TAUT_PYTHON_TEST_BACKENDS")
+    if env_backends is not None and env_backends.strip():
+        backends = [b.strip() for b in env_backends.split(",") if b.strip()]
+    else:
+        backends = ["llvm"]
+        if is_kova_backend_available():
+            backends.append("kova")
+        else:
+            print("=== [Test 2] Skipping backend=kova (Kova backend unavailable on this host) ===")
     for be in backends:
         run_backend_suite(be)
     run_standalone_zero_config_raii_test()
@@ -228,7 +256,7 @@ def main() -> None:
     rss = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
     rss_mib = (rss / (1024.0 * 1024.0)) if sys.platform == "darwin" else (rss / 1024.0)
     assert rss_mib <= 512.0, f"Test runner RSS {rss_mib:.1f} MiB exceeded 512 MiB"
-    print(f"ALL Python -> .taut E2E TESTS PASSED (runner peak RSS: {rss_mib:.1f} MiB)")
+    print(f"ALL Python -> .taut E2E TESTS PASSED (backends={','.join(backends)}, runner peak RSS: {rss_mib:.1f} MiB)")
 
 
 if __name__ == "__main__":
