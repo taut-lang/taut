@@ -337,61 +337,75 @@ pub pure fn run_step() Result[nn.TrainStepReceipt, Text] {
             <div class="compare-grid">
               <div class="command-card">
                 <div class="command-header">
-                  <span>Call Python &amp; Zero-Copy <code>memoryview</code> (Zero Link Flags)</span>
-                  <span class="badge badge-ok">std/interop/python.taut</span>
+                  <span>Taut &rarr; Python &amp; Zero-Copy <code>PyBufferView</code> (Zero Link Flags)</span>
+                  <span class="badge badge-ok">packages/taut-python</span>
                 </div>
-                <pre><code data-lang="taut" data-taut="no_run">import std.interop.python
+                <pre><code data-lang="taut" data-taut="ignore">import taut_python as py
 
-pub fn main() Int {
-    assert python.py_init()
+fn main() {
+    let _rt = match py.Python.init() { Ok(r) =&gt; r, Err(_) =&gt; { return } }
+    let _gil = py.Python.gil()
 
-    // 1. Dynamically import math / numpy / torch at runtime
-    let math_mod = python.py_import("math")
-    let arg = python.py_float(144.0)
-    let res = math_mod.method1("sqrt", arg)
-    print(res.to_float())   // 12.0
+    // 1. Dynamically import math / json / numpy / torch at runtime
+    let math_mod = match py.Python.import_module("math") { Ok(m) =&gt; m, Err(_) =&gt; { return } }
+    let sqrt_fn  = match math_mod.attr("sqrt") { Ok(f) =&gt; f, Err(_) =&gt; { return } }
+    let res      = match sqrt_fn.call1(py.PyObject.from_float(144.0)) { Ok(r) =&gt; r, Err(_) =&gt; { return } }
+    assert res.to_float() == Ok(12.0)
 
-    // 2. Zero-copy buffer sharing with Python / NumPy
-    var buf List[Float32] = [1.5f32, 2.5f32, 3.5f32, 4.5f32]
-    let mv = python.py_memoryview_from_f32_list(buf, true)
-    python.py_set_global("taut_mv", mv)
-    // Python mutates Taut memory in-place (zero bytes copied!)
-    python.py_exec("import struct; struct.pack_into('f', taut_mv, 8, 99.25)")
-    assert (buf[2] as Float) &gt; 99.2
-    0
+    // 2. Zero-copy PEP 3118 buffer mutation over Python bytearray (RAII Drop)
+    let ba = match py.Python.eval("bytearray(b'taut')") { Ok(v) =&gt; v, Err(_) =&gt; { return } }
+    let view = match ba.buffer(true) { Ok(v) =&gt; v, Err(_) =&gt; { return } }
+    let n = view.len_u8()
+    if !view.is_readonly() {
+        var i = 0
+        while i &lt; n
+            invariant 0 &lt;= i &amp;&amp; i &lt;= n
+        {
+            let b = view.get_u8(i) as Int
+            view.set_u8(i, ((b - 32) &amp; 255) as UInt8)
+            i += 1
+        }
+    }
 }</code></pre>
               </div>
 
               <div class="command-card">
                 <div class="command-header">
-                  <span>Subclass Python Classes with Native LLVM Taut Methods</span>
-                  <span class="badge badge-info">Native @ffi.export</span>
+                  <span>Python Directly Importing <code>.taut</code> (<code>taut_importer.py</code>)</span>
+                  <span class="badge badge-info">Zero Python.h</span>
                 </div>
-                <pre><code data-lang="taut" data-taut="no_run">import std.interop.python
-import std.ffi
+                <pre><code data-lang="taut" data-taut="ignore">import std.ffi
+import taut_python as py
 
-// Compiled by LLVM to native machine code, attached to a Python class!
-@ffi.export
-pub fn taut_fast_score(py_self Int, x Int, y Int) Int {
-    let self_obj = python.PyObj { handle = py_self }
-    let mult_obj = self_obj.attr("multiplier")
-    let mult = mult_obj.to_int()
-    mult_obj.drop()
-    mult * (x * x + y * y)
+fn py_sum_i64_buf(_self Ptr[UInt8], arg Ptr[UInt8]) Ptr[UInt8] {
+    let view = match py.PyBufferView.acquire_raw(arg, false) {
+        Ok(v) =&gt; v
+        Err(e) =&gt; { return py.Python.raise_type_error(e) }
+    }
+    let n = view.len_i64()
+    let ptr = view.as_i64_ptr()
+    var acc = 0
+    var i = 0
+    while i &lt; n
+        invariant 0 &lt;= i &amp;&amp; i &lt;= n
+    {
+        acc = acc.wrapping_add(unsafe { ptr.add(i).read() } as Int)
+        i += 1
+    }
+    view.release()
+    py.PyObject.from_int(acc).into_raw_ptr()
 }
 
-// Create a live Python subclass &amp; bind native Taut method:
-pub fn attach_taut_method() {
-    let base_cls = python.py_eval("BaseStrategy")
-    let sub_cls  = python.py_subclass(base_cls, "TautAccelStrategy")
-    sub_cls.attach_exported_method("fast_score", "taut_fast_score", 3)
-    sub_cls.drop()
-    base_cls.drop()
+@ffi.export("PyInit_fast_kernels")
+pub fn py_init_fast_kernels() Ptr[UInt8] {
+    py.PyModuleBuilder.new("fast_kernels", "Zero-copy native Python kernels")
+        .add_unary("sum_i64_buf", c_fn_ptr(py_sum_i64_buf), "sum_i64_buf(buf) -&gt; int")
+        .build()
 }</code></pre>
               </div>
             </div>
             <div class="compare-foot">
-              <span>Works alongside zero-copy PEP 703 No-GIL Python 3.14t wheels (<code>taut build --export python</code>), N-D DLPack, and Apple Objective-C interop.</span>
+              <span>Zero-header CPython 3.10&ndash;3.14 bridge in <a href="https://github.com/taut-lang/taut/tree/main/packages/taut-python"><code>packages/taut-python</code></a>, standalone Python 3.14t no-GIL runtime in <a href="https://github.com/taut-lang/spindle"><code>taut-lang/spindle</code></a>, plus Apple Objective-C interop (<code>std/interop/objc</code>).</span>
               <a href="./cookbook/#python-interop">Full Python interop recipe &rarr;</a>
             </div>
           </div>
@@ -764,7 +778,7 @@ pub fn saxpy(x List[Float32], inout out List[Float32]) { out[gpu_global_id_x()] 
           </a>
 <!-- BEGIN AUTO-GENERATED:HOME_STDLIB_CARD -->
           <a href="./stdlib/">
-            <span><strong>Standard Library Reference</strong><span>Auto-generated searchable catalog of all 30 <code>std/</code> namespaces (134 modules): collections, cyclic_graph, ai, nn, gpu, simd, net, web, db, ui, verify, lock, evolve, and more.</span></span>
+            <span><strong>Standard Library Reference</strong><span>Auto-generated searchable catalog of all 30 <code>std/</code> namespaces (133 modules): collections, cyclic_graph, ai, nn, gpu, simd, net, web, db, ui, verify, lock, evolve, and more.</span></span>
             <span class="link-kind">30 Namespaces</span>
           </a>
 <!-- END AUTO-GENERATED:HOME_STDLIB_CARD -->

@@ -48,7 +48,7 @@
   <main id="main">
     <section class="section" style="padding-bottom:1.5rem;">
       <div class="container">
-        <p class="eyebrow">Standard Library Reference &middot; <!-- BEGIN AUTO-GENERATED:STDLIB_COUNTS -->30 namespaces &middot; 134 modules<!-- END AUTO-GENERATED:STDLIB_COUNTS --></p>
+        <p class="eyebrow">Standard Library Reference &middot; <!-- BEGIN AUTO-GENERATED:STDLIB_COUNTS -->30 namespaces &middot; 133 modules<!-- END AUTO-GENERATED:STDLIB_COUNTS --></p>
         <h1>Pure-Taut Standard Library</h1>
         <p class="lead">Zero-GC modules written in Taut and verified with Perceus <code>live_objects = 0</code> (auto-generated from <code>std/</code> via <code>scripts/sync_site.py</code> and guarded in CI). Import any module via <code>import std.&lt;namespace&gt;.&lt;module&gt;</code> (default-qualified <code>module.symbol</code>, or explicit <code>.*</code> / <code>.{Name}</code>) — click any module chip below to open its source.</p>
       </div>
@@ -482,16 +482,15 @@
               <a class="mod-pill" href="https://github.com/taut-lang/taut/blob/main/std/ui/vdom/vdom.taut">vdom/vdom</a>
             </div>
           </article>
-          <article class="stdlib-card" data-filter-item data-category="app" data-search="std/interop interop objc/objc ObjcObj drop objc_class objc_nsstring objc_subclass_with_method send0_int send0_obj send1_int send1_obj to_text python/python PyObj append attach_exported_float_method attach_exported_method attach_native_method attr call0 call1 call2 call3 get_item is_instance is_valid method0 method1 method2 py_bool py_dict_new py_eval py_exec py_float py_import py_init">
+          <article class="stdlib-card" data-filter-item data-category="app" data-search="std/interop interop objc/objc ObjcObj drop objc_class objc_nsstring objc_subclass_with_method send0_int send0_obj send1_int send1_obj to_text">
             <div class="stdlib-head">
               <span class="language-token">std/interop</span>
-              <a href="https://github.com/taut-lang/taut/tree/main/std/interop">2 modules &rarr;</a>
+              <a href="https://github.com/taut-lang/taut/tree/main/std/interop">1 module &rarr;</a>
             </div>
-            <h3>Python &amp; Objective-C Native Interop</h3>
-            <p class="stdlib-summary">Dynamic <code>libpython3</code> bridge with zero-copy <code>memoryview</code> / PEP 703 No-GIL support, plus native Apple Objective-C runtime interop.</p>
+            <h3>Objective-C Native Interop</h3>
+            <p class="stdlib-summary">Native Apple Objective-C / Swift <code>@objc</code> runtime bridge (<code>objc_msgSend</code> and dynamic subclassing). For bidirectional CPython 3.10&ndash;3.14 interop see <code>packages/taut-python</code>; for a standalone Python 3.14t no-GIL runtime see <code>taut-lang/spindle</code>.</p>
             <div class="mod-pills">
               <a class="mod-pill" href="https://github.com/taut-lang/taut/blob/main/std/interop/objc/objc.taut">objc/objc</a>
-              <a class="mod-pill" href="https://github.com/taut-lang/taut/blob/main/std/interop/python/python.taut">python/python</a>
             </div>
           </article>
           <article class="stdlib-card" data-filter-item data-category="core" data-search="std/codegen codegen musttail">

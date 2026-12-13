@@ -335,50 +335,43 @@ pub pure fn run_rmsnorm_train_step() Result[nn.TrainStepReceipt, Text] {
 
 ---
 
-### 7. Calling Python, NumPy & PyTorch from Taut — zero-copy & zero link flags (`std/interop/python`)
+### 7. Bidirectional Python Interop — Zero-Header, Zero-Copy & Direct `.taut` Import (`packages/taut-python`)
 
-Reuse the entire Python ML/data ecosystem from native Taut binaries without extra linker flags (`libpython3` is loaded dynamically at runtime). Share `List[Float32]` buffers **zero-copy** via Python `memoryview`, and even subclass Python classes with native LLVM-compiled `@ffi.export` Taut methods ([`examples/showcase/python_and_objc_interop.taut`](examples/showcase/python_and_objc_interop.taut)):
+Interoperate bidirectionally with **CPython 3.10–3.14** without `Python.h` or `-lpython` link flags (`packages/taut-python` resolves CPython symbols dynamically at runtime, wraps handles with Perceus RAII `ops.Drop`, and shares `bytes`/`bytearray`/`memoryview`/`array.array`/NumPy buffers **zero-copy** via PEP 3118 `PyBufferView`). Python scripts can also `import` `.taut` modules directly via [`taut_importer.py`](packages/taut-python/python/taut_importer.py) (see [`packages/taut-python/README.md`](packages/taut-python/README.md), [`examples/taut_calls_python/main.taut`](packages/taut-python/examples/taut_calls_python/main.taut), and [`examples/fast_kernels/fast_kernels.taut`](packages/taut-python/examples/fast_kernels/fast_kernels.taut)); for a standalone Python 3.14t no-GIL runtime on Taut + Kova, see [`taut-lang/spindle`](https://github.com/taut-lang/spindle):
 
-```taut,no_run
-import std.os.io
-import std.interop.python
-import std.ffi
+```taut,ignore
+import taut_python as py
 
-// Inject a native LLVM-compiled Taut method directly onto a Python subclass!
-@ffi.export
-pub fn taut_fast_score(py_self Int, x Int, y Int) Int {
-    let self_obj = python.PyObj { handle = py_self }
-    let mult_obj = self_obj.attr("multiplier")
-    let mult = mult_obj.to_int()
-    mult_obj.drop()
-    mult * (x * x + y * y)
-}
+fn main() {
+    let _rt = match py.Python.init() { Ok(r) => r, Err(_) => { return } }
+    let _gil = py.Python.gil()
 
-pub fn main() Int {
-    assert python.py_init()
+    // 1. Call any Python module (`math`, `json`, `numpy`, `torch`...) — zero link flags
+    let math_mod = match py.Python.import_module("math") { Ok(m) => m, Err(_) => { return } }
+    let sqrt_fn  = match math_mod.attr("sqrt") { Ok(f) => f, Err(_) => { return } }
+    let res      = match sqrt_fn.call1(py.PyObject.from_float(144.0)) { Ok(r) => r, Err(_) => { return } }
+    assert res.to_float() == Ok(12.0)
 
-    // 1. Import & call any Python module (math, numpy, torch...) — zero link flags
-    let math_mod = python.py_import("math")
-    let arg = python.py_float(144.0)
-    let res = math_mod.method1("sqrt", arg)
-    io.println("math.sqrt(144.0) = " ++ Text.from_float(res.to_float()))
-    res.drop()
-    arg.drop()
-    math_mod.drop()
-
-    // 2. Zero-copy memoryview: share Taut Float32 buffer directly with Python / NumPy
-    var buf List[Float32] = [1.5f32, 2.5f32, 3.5f32, 4.5f32]
-    let mv = python.py_memoryview_from_f32_list(buf, true)
-    python.py_set_global("taut_mv", mv)
-    // Python (or np.frombuffer(taut_mv, dtype=np.float32)) mutates Taut memory in-place!
-    python.py_exec("import struct; struct.pack_into('f', taut_mv, 8, 99.25)")
-    io.println("Taut sees in-place edit: buf[2] = " ++ Text.from_float(buf[2] as Float))
-    mv.drop()
-    0
+    // 2. Zero-copy PEP 3118 `PyBufferView`: mutate a Python bytearray in place (RAII Drop)
+    let ba = match py.Python.eval("bytearray(b'taut')") { Ok(v) => v, Err(_) => { return } }
+    {
+        let view = match ba.buffer(true) { Ok(v) => v, Err(_) => { return } }
+        let n = view.len_u8()
+        if !view.is_readonly() {
+            var i = 0
+            while i < n
+                invariant 0 <= i && i <= n
+            {
+                let b = view.get_u8(i) as Int
+                view.set_u8(i, ((b - 32) & 255) as UInt8)
+                i += 1
+            }
+        }
+    }
 }
 ```
 
-[See all PyTorch, Llama & Python interop recipes in the Cookbook →](https://taut-lang.github.io/cookbook/#pytorch-nn)
+[See Python interop recipes in the Cookbook →](https://taut-lang.github.io/taut/cookbook/#python-interop) · [Apple Objective-C showcase →](examples/showcase/objc_interop.taut)
 
 ---
 
@@ -415,7 +408,7 @@ pub fn main() Int {
 | **Speech Recognition (ASR)** | `Whisper-Tiny` | **28/28 & 91/91 exact tokens (0% WER)** | 275 ms | **102.4× RT** *(3.2× faster than whisper.cpp)* | 147.6 MiB |
 
 ### Standard Library, Tooling & Polyglot Interop
-<!-- BEGIN AUTO-GENERATED:README_STDLIB -->- **30 Pure-Taut `std/` Namespaces (134 modules)**: `core`, `freestanding`, `collections`, `text`, `math`, `encoding`, `regex`, `time`, `random`, `testing`, `verify`, `proof`, `lock`, `evolve`, `mem`, `ffi`, `ai`, `nn`, `gpu`, `simd`, `os`, `net`, `db`, `sync`, `crypto`, `log`, `web`, `ui`, `interop`, `codegen`.<!-- END AUTO-GENERATED:README_STDLIB -->
+<!-- BEGIN AUTO-GENERATED:README_STDLIB -->- **30 Pure-Taut `std/` Namespaces (133 modules)**: `core`, `freestanding`, `collections`, `text`, `math`, `encoding`, `regex`, `time`, `random`, `testing`, `verify`, `proof`, `lock`, `evolve`, `mem`, `ffi`, `ai`, `nn`, `gpu`, `simd`, `os`, `net`, `db`, `sync`, `crypto`, `log`, `web`, `ui`, `interop`, `codegen`.<!-- END AUTO-GENERATED:README_STDLIB -->
 - **Polyglot Exports & Tooling**: Export C headers (`--emit-header`), ABI JSON (`--emit-abi-json`), self-contained **PEP 517 Python 3.14t No-GIL wheels** + zero-copy N-D DLPack, Node N-API, Swift, Java/Kotlin, C++17, Safe Rust, Zig, and Go via `taut build --export <lang>`; import C headers into Taut via `taut bindgen <header.h>`; first-class **Literate Markdown** (`.md` / `.taut.md`) & `taut doctest`; per-function proof-hover/inlay/codelens LSP (`taut lsp`), canonical formatter (`taut fmt`), and VS Code extension (`editors/vscode/`).
 
 ---

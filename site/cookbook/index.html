@@ -897,48 +897,41 @@ pub pure fn run_rmsnorm_train_step() Result[nn.TrainStepReceipt, Text] {
       </section>
 
       <section class="guide-section" id="python-interop">
-        <h2>20. Calling Python, NumPy &amp; PyTorch from Taut (<code>std/interop/python</code>)</h2>
-        <p>Load CPython dynamically at runtime with <strong>zero linker flags</strong>, call any Python module (<code>math</code>, <code>numpy</code>, <code>torch</code>), share <code>List[Float32]</code> buffers <strong>zero-copy</strong> via <code>memoryview</code>, and subclass Python classes with native LLVM-compiled <code>@ffi.export</code> Taut methods (<a href="https://github.com/taut-lang/taut/blob/main/examples/showcase/python_and_objc_interop.taut"><code>python_and_objc_interop.taut</code></a>).</p>
+        <h2>20. Bidirectional Taut &harr; Python Interop (<code>packages/taut-python</code> &amp; <code>taut-lang/spindle</code>)</h2>
+        <p>Load CPython 3.10&ndash;3.14 dynamically at runtime with <strong>zero <code>Python.h</code> headers and zero <code>-lpython</code> link flags</strong> using <a href="https://github.com/taut-lang/taut/tree/main/packages/taut-python"><code>packages/taut-python</code></a>: call Python modules with Perceus RAII (<code>GilGuard</code>, <code>PyObject</code>), mutate <code>bytearray</code>/<code>memoryview</code>/<code>array.array</code>/NumPy buffers <strong>zero-copy</strong> via verified PEP 3118 <code>PyBufferView</code> (<a href="https://github.com/taut-lang/taut/blob/main/packages/taut-python/examples/taut_calls_python/main.taut"><code>taut_calls_python/main.taut</code></a>), or <code>import</code> <code>.taut</code> files directly from Python via <a href="https://github.com/taut-lang/taut/blob/main/packages/taut-python/python/taut_importer.py"><code>taut_importer.py</code></a> (<a href="https://github.com/taut-lang/taut/blob/main/packages/taut-python/examples/fast_kernels/fast_kernels.taut"><code>fast_kernels.taut</code></a>). For a standalone Python 3.14t no-GIL runtime on Taut + Kova, see <a href="https://github.com/taut-lang/spindle"><code>taut-lang/spindle</code></a>; for Apple Objective-C interop, see <a href="https://github.com/taut-lang/taut/blob/main/examples/showcase/objc_interop.taut"><code>objc_interop.taut</code></a>.</p>
         <div class="command-card">
           <div class="command-header">
-            <span>python_interop.taut</span>
+            <span>taut_calls_python/main.taut</span>
             <button class="copy-button" type="button" data-copy="cb-11" hidden>Copy</button>
           </div>
-          <pre><code id="cb-11" data-lang="taut" data-taut="no_run">import std.os.io
-import std.interop.python
-import std.ffi
+          <pre><code id="cb-11" data-lang="taut" data-taut="ignore">import taut_python as py
 
-// Native LLVM-compiled Taut method injected directly onto a Python subclass!
-@ffi.export
-pub fn taut_fast_score(py_self Int, x Int, y Int) Int {
-    let self_obj = python.PyObj { handle = py_self }
-    let mult_obj = self_obj.attr("multiplier")
-    let mult = mult_obj.to_int()
-    mult_obj.drop()
-    mult * (x * x + y * y)
-}
+fn main() {
+    let _rt = match py.Python.init() { Ok(r) =&gt; r, Err(_) =&gt; { return } }
+    let _gil = py.Python.gil()
 
-pub fn main() Int {
-    assert python.py_init()
+    // 1. Import &amp; call any Python module (math, json, numpy, torch...) — zero link flags
+    let math_mod = match py.Python.import_module("math") { Ok(m) =&gt; m, Err(_) =&gt; { return } }
+    let sqrt_fn  = match math_mod.attr("sqrt") { Ok(f) =&gt; f, Err(_) =&gt; { return } }
+    let res      = match sqrt_fn.call1(py.PyObject.from_float(144.0)) { Ok(r) =&gt; r, Err(_) =&gt; { return } }
+    assert res.to_float() == Ok(12.0)
 
-    // 1. Import &amp; call any Python module (math, numpy, torch...) — zero linker flags
-    let math_mod = python.py_import("math")
-    let arg = python.py_float(144.0)
-    let res = math_mod.method1("sqrt", arg)
-    io.println("math.sqrt(144.0) = " ++ Text.from_float(res.to_float()))
-    res.drop()
-    arg.drop()
-    math_mod.drop()
-
-    // 2. Zero-copy memoryview: share Taut Float32 buffer directly with Python / NumPy
-    var buf List[Float32] = [1.5f32, 2.5f32, 3.5f32, 4.5f32]
-    let mv = python.py_memoryview_from_f32_list(buf, true)
-    python.py_set_global("taut_mv", mv)
-    // Python (or np.frombuffer(taut_mv, dtype=np.float32)) mutates Taut memory in-place!
-    python.py_exec("import struct; struct.pack_into('f', taut_mv, 8, 99.25)")
-    io.println("Taut sees in-place edit: buf[2] = " ++ Text.from_float(buf[2] as Float))
-    mv.drop()
-    0
+    // 2. Zero-copy PEP 3118 PyBufferView: mutate Python bytearray in-place (RAII Drop)
+    let ba = match py.Python.eval("bytearray(b'taut')") { Ok(v) =&gt; v, Err(_) =&gt; { return } }
+    {
+        let view = match ba.buffer(true) { Ok(v) =&gt; v, Err(_) =&gt; { return } }
+        let n = view.len_u8()
+        if !view.is_readonly() {
+            var i = 0
+            while i &lt; n
+                invariant 0 &lt;= i &amp;&amp; i &lt;= n
+            {
+                let b = view.get_u8(i) as Int
+                view.set_u8(i, ((b - 32) &amp; 255) as UInt8)
+                i += 1
+            }
+        }
+    }
 }</code></pre>
         </div>
       </section>

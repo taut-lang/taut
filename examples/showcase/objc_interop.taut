@@ -1,0 +1,56 @@
+// examples/showcase/objc_interop.taut
+//
+// Demonstrates Apple Foundation Objective-C / Swift `@objc` dynamic object interop
+// and runtime subclassing with native `@ffi.export` Taut methods (`std.interop.objc`).
+//
+// Note: Python interop lives in the standalone zero-header package `packages/taut-python/`
+// (see `packages/taut-python/examples/taut_calls_python/main.taut` and
+// `packages/taut-python/examples/fast_kernels/fast_kernels.taut`); for a standalone
+// Python 3.14t no-GIL runtime on Taut + Kova, see `https://github.com/taut-lang/spindle`.
+
+import std.ffi
+import std.interop.objc
+import std.os.io
+import std.text
+
+// Native compiled Taut method injected directly onto a dynamic Objective-C NSObject subclass!
+@ffi.export
+pub fn taut_objc_compute_risk(objc_self Int, exposure Int) Int {
+    objc_self
+    exposure * 7 + 42
+}
+
+fn main() {
+    io.println("=== Taut Apple Foundation Objective-C / Swift @objc Interop ===")
+
+    let ns_pi_cls = objc.objc_class("NSProcessInfo")
+    let pi = ns_pi_cls.send0_obj("processInfo")
+    let os_ver = pi.send0_obj("operatingSystemVersionString")
+    io.println("[1] NSProcessInfo.operatingSystemVersionString = " ++ os_ver.to_text())
+    os_ver.drop()
+    pi.drop()
+
+    let ns_s = objc.objc_nsstring("hello apple foundation")
+    let ns_up = ns_s.send0_obj("uppercaseString")
+    let ns_len = ns_up.send0_int("length")
+    io.println("[2] NSString.uppercaseString = " ++ ns_up.to_text() ++ " (len=" ++ text.from_int(ns_len) ++ ")")
+    assert ns_len == 22
+    ns_up.drop()
+    ns_s.drop()
+
+    let sub_objc = objc.objc_subclass_with_method(
+        "NSObject",
+        "TautObjcWorker",
+        "computeRisk:",
+        "taut_objc_compute_risk"
+    )
+    let worker_raw = sub_objc.send0_obj("alloc")
+    let worker = worker_raw.send0_obj("init")
+    let risk = worker.send1_int("computeRisk:", 100)
+    io.println("[3] Dynamic ObjC subclass TautObjcWorker : NSObject -> [worker computeRisk:100] = " ++ text.from_int(risk))
+    assert risk == 742
+    worker.drop()
+    worker_raw.drop()
+
+    io.println("=== ALL OBJC INTEROP CHECKS PASSED! ===")
+}
