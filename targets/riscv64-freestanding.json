@@ -10,6 +10,7 @@
   "cflags": [
     "-march=rv64gc",
     "-mabi=lp64d",
+    "-mcmodel=medany",
     "-fno-exceptions",
     "-ffunction-sections",
     "-fdata-sections"

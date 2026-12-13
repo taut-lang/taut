@@ -966,7 +966,8 @@ impl SmtQuery {
         default_fp: Option<SmtSort>,
     ) -> Result<String, String> {
         let canon_expr = self.canonicalize_expr_calls_with_subst(expr, subst);
-        let expr = &canon_expr;
+        let expanded_bf = super::bv::expand_bitfield_expr_for_smt(&self.bitfields, &canon_expr);
+        let expr = &expanded_bf;
         if let Some(missing) = self.find_undefined_callee(expr) {
             return Err(format!(
                 "expression references function `{}` which has no SMT definition",
@@ -1409,6 +1410,12 @@ impl SmtQuery {
                     if field == "raw" && args.is_empty() {
                         return self.expr_vars_declared(target, subst, bound);
                     }
+                    if field == "from_raw"
+                        && args.len() == 1
+                        && matches!(&target.kind, ExprKind::Ident(tn) if self.bitfields.contains_key(tn))
+                    {
+                        return self.expr_vars_declared(&args[0].value, subst, bound);
+                    }
                     if (field == "from" || field == "new") && args.len() == 1 {
                         let dname = match &target.kind {
                             ExprKind::Ident(n) => Some(n.as_str()),
@@ -1564,6 +1571,10 @@ impl SmtQuery {
                     }
                 }
                 false
+            }
+            ExprKind::RecordLit { name, fields, .. } => {
+                self.bitfields.contains_key(name)
+                    && fields.iter().all(|(_, e)| self.expr_vars_declared(e, subst, bound))
             }
             ExprKind::If { cond, then_block, else_branch } => {
                 self.expr_vars_declared(cond, subst, bound)

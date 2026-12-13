@@ -694,6 +694,22 @@ pub(super) fn resolve_expr_type_name(
             resolve_expr_type_name(inner, local_types, record_field_types, repr_tag_fns)
         }
         ExprKind::Ident(name) => local_types.get(name).cloned(),
+        ExprKind::RecordLit { name, .. } | ExprKind::RecordUpdate { name, .. } => {
+            Some(name.rsplit('.').next().unwrap_or(name).to_string())
+        }
+        ExprKind::Call { callee, args } => {
+            if args.len() == 1
+                && let ExprKind::Field { target, field } = &callee.kind
+                && field == "from_raw"
+            {
+                match &target.kind {
+                    ExprKind::Ident(tn) => return Some(tn.clone()),
+                    ExprKind::Field { field: tn, .. } => return Some(tn.clone()),
+                    _ => {}
+                }
+            }
+            None
+        }
         ExprKind::Field { target, field } => {
             if let ExprKind::Ident(tname) = &target.kind
                 && repr_tag_fns.contains_key(tname)
@@ -732,6 +748,65 @@ pub(super) fn resolve_expr_type_name(
     }
 }
 
+fn collect_block_local_types(
+    blk: &Block,
+    locals: &mut BTreeMap<String, String>,
+    record_field_types: &BTreeMap<(String, String), String>,
+    repr_tag_fns: &BTreeMap<String, String>,
+) {
+    for st in &blk.stmts {
+        match st {
+            Stmt::Let {
+                name, ty, value, ..
+            } => {
+                let resolved = ty.as_ref().and_then(short_named_type).or_else(|| {
+                    resolve_expr_type_name(value, locals, record_field_types, repr_tag_fns)
+                });
+                if let Some(t) = resolved {
+                    locals.insert(name.clone(), t);
+                }
+                collect_expr_local_types(value, locals, record_field_types, repr_tag_fns);
+            }
+            Stmt::Expr { expr, .. } | Stmt::Return { value: Some(expr), .. } => {
+                collect_expr_local_types(expr, locals, record_field_types, repr_tag_fns);
+            }
+            _ => {}
+        }
+    }
+    if let Some(t) = &blk.tail {
+        collect_expr_local_types(t, locals, record_field_types, repr_tag_fns);
+    }
+}
+
+fn collect_expr_local_types(
+    expr: &Expr,
+    locals: &mut BTreeMap<String, String>,
+    record_field_types: &BTreeMap<(String, String), String>,
+    repr_tag_fns: &BTreeMap<String, String>,
+) {
+    match &expr.kind {
+        ExprKind::Block(b) | ExprKind::Unsafe(b) | ExprKind::Comptime(b) | ExprKind::Wrapping(b) => {
+            collect_block_local_types(b, locals, record_field_types, repr_tag_fns);
+        }
+        ExprKind::If {
+            then_block,
+            else_branch,
+            ..
+        } => {
+            collect_block_local_types(then_block, locals, record_field_types, repr_tag_fns);
+            if let Some(eb) = else_branch {
+                collect_expr_local_types(eb, locals, record_field_types, repr_tag_fns);
+            }
+        }
+        ExprKind::Match { arms, .. } => {
+            for arm in arms {
+                collect_expr_local_types(&arm.body, locals, record_field_types, repr_tag_fns);
+            }
+        }
+        _ => {}
+    }
+}
+
 pub(super) fn build_fn_local_types(
     f: &FnDecl,
     record_field_types: &BTreeMap<(String, String), String>,
@@ -743,16 +818,7 @@ pub(super) fn build_fn_local_types(
             locals.insert(p.name.clone(), t);
         }
     }
-    for st in &f.body.stmts {
-        if let Stmt::Let { name, ty, value, .. } = st {
-            let resolved = ty.as_ref().and_then(short_named_type).or_else(|| {
-                resolve_expr_type_name(value, &locals, record_field_types, repr_tag_fns)
-            });
-            if let Some(t) = resolved {
-                locals.insert(name.clone(), t);
-            }
-        }
-    }
+    collect_block_local_types(&f.body, &mut locals, record_field_types, repr_tag_fns);
     locals
 }
 

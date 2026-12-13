@@ -174,6 +174,12 @@ pub fn run_static_archiver(
     is_host_target: bool,
     windows_target: bool,
 ) -> Result<(), String> {
+    if objs.is_empty() {
+        return Err(format!(
+            "cannot create static archive `{}` with zero input object files",
+            output_path.display()
+        ));
+    }
     let _ = std::fs::remove_file(output_path);
     let mut ar_candidates: Vec<PathBuf> = Vec::new();
     let ar_exe = if cfg!(windows) { "ar.exe" } else { "ar" };
@@ -197,9 +203,15 @@ pub fn run_static_archiver(
             }
         }
     }
-    let hb = PathBuf::from("/opt/homebrew/opt/llvm/bin/llvm-ar");
-    if hb.is_file() && !ar_candidates.contains(&hb) {
-        ar_candidates.push(hb);
+    for extra in [
+        "/opt/homebrew/opt/llvm/bin/llvm-ar",
+        "/opt/homebrew/bin/llvm-ar",
+        "/usr/local/opt/llvm/bin/llvm-ar",
+    ] {
+        let p = PathBuf::from(extra);
+        if p.is_file() && !ar_candidates.contains(&p) {
+            ar_candidates.push(p);
+        }
     }
     if let Some(p) = find_exe_on_path(ar_exe) {
         if !ar_candidates.contains(&p) {
@@ -207,22 +219,49 @@ pub fn run_static_archiver(
         }
     }
 
+    let min_expected_bytes: u64 = objs
+        .iter()
+        .filter_map(|p| std::fs::metadata(p).ok().map(|m| m.len()))
+        .sum();
+    let verify_archive_non_empty = |tool: &Path| -> Result<(), String> {
+        let out_len = std::fs::metadata(output_path).map(|m| m.len()).unwrap_or(0);
+        if out_len <= 8 || (min_expected_bytes > 0 && out_len < min_expected_bytes.saturating_add(8)) {
+            return Err(format!(
+                "static archiver `{}` produced empty/truncated archive `{}` ({} bytes for {} bytes of input objects); install `llvm-ar` for cross-target ELF/COFF archives",
+                tool.display(),
+                output_path.display(),
+                out_len,
+                min_expected_bytes
+            ));
+        }
+        Ok(())
+    };
+
     if let Some(ar_bin) = ar_candidates.first() {
+        let is_apple_bsd_ar_cross = cfg!(target_os = "macos")
+            && !is_host_target
+            && ar_bin
+                .file_name()
+                .and_then(|s| s.to_str())
+                .is_some_and(|n| n == "ar");
+        let ar_flags = if is_apple_bsd_ar_cross { "rc" } else { "rcs" };
         let mut ar = Command::new(ar_bin);
-        ar.arg("rcs").arg(output_path);
+        ar.arg(ar_flags).arg(output_path);
         for o in objs {
             ar.arg(o);
         }
         let oar = ar
             .output()
-            .map_err(|e| format!("{} rcs failed: {}", ar_bin.display(), e))?;
+            .map_err(|e| format!("{} {} failed: {}", ar_bin.display(), ar_flags, e))?;
         if !oar.status.success() {
             return Err(format!(
-                "{} rcs failed:\n{}",
+                "{} {} failed:\n{}",
                 ar_bin.display(),
+                ar_flags,
                 String::from_utf8_lossy(&oar.stderr)
             ));
         }
+        verify_archive_non_empty(ar_bin)?;
         return Ok(());
     }
 

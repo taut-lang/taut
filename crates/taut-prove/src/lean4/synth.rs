@@ -1150,6 +1150,12 @@ pub(super) fn synthesize_lean4_proof(
         return Some(tag_pf);
     }
 
+    // Pattern 7 (DEF-71 / wrapping): Definitional equality (`ensures result == <expr>` where
+    // rendered body == rhs for any parameter types, e.g. `Sv39Pte` `.raw()` or `wrapping { ... }`).
+    if let Some(rfl_pf) = try_synth_definitional_rfl(f, ens, fname) {
+        return Some(rfl_pf);
+    }
+
     if !f
         .params
         .iter()
@@ -1519,42 +1525,46 @@ pub(super) fn synthesize_lean4_proof(
         }
     }
 
-    // Pattern 3d: Definitional equality fallback (`ensures result == <expr>` where rendered body == rhs,
-    // e.g. `wrapping { a * 31 + b }` vs `a.wrapping_mul(31).wrapping_add(b)`).
-    if let ExprKind::Binary {
+    None
+}
+
+fn try_synth_definitional_rfl(f: &FnDecl, ens: &Expr, fname: &str) -> Option<String> {
+    if f.params.iter().any(|p| p.name == "result") {
+        return None;
+    }
+    let ExprKind::Binary {
         op: BinOp::Eq,
         left,
         right,
     } = &ens.kind
-    {
-        let other = if matches!(&left.kind, ExprKind::Ident(s) if s == "result") {
-            Some(right.as_ref())
-        } else if matches!(&right.kind, ExprKind::Ident(s) if s == "result") {
-            Some(left.as_ref())
-        } else {
-            None
-        };
-        if let Some(rhs) = other {
-            let empty_ov = std::collections::BTreeSet::new();
-            let empty_map = BTreeMap::new();
-            let empty_fields = BTreeMap::new();
-            let rctx = super::LeanRenderCtx {
-                overloaded: &empty_ov,
-                distinct_types: &empty_ov,
-                layout: None,
-                local_types: &empty_map,
-                record_field_types: &empty_fields,
-                repr_tag_fns: &empty_map,
-            };
-            let body_lean = super::render_lean_block_with_ctx(&f.body, false, &rctx);
-            let rhs_lean = super::render_lean_expr_with_ctx(rhs, false, &rctx);
-            if body_lean == rhs_lean {
-                return Some(format!("by\n  first | rfl | (dsimp only [{}]; rfl)", fname));
-            }
-        }
+    else {
+        return None;
+    };
+    let other = if matches!(&left.kind, ExprKind::Ident(s) if s == "result") {
+        Some(right.as_ref())
+    } else if matches!(&right.kind, ExprKind::Ident(s) if s == "result") {
+        Some(left.as_ref())
+    } else {
+        None
+    }?;
+    let empty_ov = std::collections::BTreeSet::new();
+    let empty_map = BTreeMap::new();
+    let empty_fields = BTreeMap::new();
+    let rctx = super::LeanRenderCtx {
+        overloaded: &empty_ov,
+        distinct_types: &empty_ov,
+        layout: None,
+        local_types: &empty_map,
+        record_field_types: &empty_fields,
+        repr_tag_fns: &empty_map,
+    };
+    let body_lean = super::render_lean_block_with_ctx(&f.body, false, &rctx);
+    let rhs_lean = super::render_lean_expr_with_ctx(other, false, &rctx);
+    if body_lean == rhs_lean {
+        Some(format!("by\n  first | rfl | (dsimp only [{}]; rfl)", fname))
+    } else {
+        None
     }
-
-    None
 }
 
 fn expr_is_pure_record_arith(expr: &Expr) -> bool {

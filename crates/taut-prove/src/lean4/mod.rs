@@ -132,6 +132,21 @@ use pkg_export::{
     short_named_type,
 };
 
+fn expr_is_bitfield_value(expr: &Expr, ctx: &LeanRenderCtx<'_>) -> bool {
+    let Some(layout) = ctx.layout else {
+        return false;
+    };
+    resolve_expr_type_name(expr, ctx.local_types, ctx.record_field_types, ctx.repr_tag_fns)
+        .is_some_and(|ty| {
+            let short = ty.rsplit('.').next().unwrap_or(ty.as_str());
+            layout.bitfields.contains_key(&ty)
+                || layout
+                    .bitfields
+                    .keys()
+                    .any(|k| k.rsplit('.').next() == Some(short))
+        })
+}
+
 pub(super) fn build_distinct_type_set(program: &Program) -> BTreeSet<String> {
     let mut set = BTreeSet::new();
     for item in &program.items {
@@ -812,7 +827,7 @@ pub(super) fn render_lean_expr_with_ctx(
                 if field == "raw"
                     && args.is_empty()
                     && !ctx.distinct_types.is_empty()
-                    && !matches!(&target.kind, ExprKind::RecordLit { .. })
+                    && !expr_is_bitfield_value(target, ctx)
                 {
                     return render_lean_expr_with_ctx(target, prop_mode, ctx);
                 }

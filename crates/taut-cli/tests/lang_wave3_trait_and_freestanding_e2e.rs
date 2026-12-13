@@ -633,3 +633,331 @@ pub fn keel_boot_init(mmio_addr UInt64, frame_ppn UInt64) Int64 {
 
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn keel_def63_to_def71_freestanding_and_bitfield_regression_gate() {
+    let dir = unique_tmp("keel_def63_71");
+
+    // Combines DEF-63 (auto `.tag()` in `@mem.no_heap`), DEF-64 (uncalled `from_tag`/`name`
+    // pruned on `--lib obj --no-runtime`), DEF-65 (user `task_spawn` shadows CORE_SYSCALLS),
+    // DEF-66 (L1 QF_BV proof on `let pte = Sv39Pte { ... }; pte.raw()`), DEF-67 (cross-target
+    // ELF64 `--lib static --no-runtime` non-empty archive), DEF-68 (`riscv64-freestanding`
+    // `-mcmodel=medany`), and DEF-71 (`--export-lean4` bitfield `.raw()` alongside `@distinct`).
+    let src = r#"import std.ffi
+import std.mem
+
+@distinct
+pub type PhysAddr = UInt64
+
+@ffi.repr(UInt8)
+pub enum KernelErr {
+    Ok = 0,
+    Denied = 1,
+    DoubleFree = 2,
+}
+
+@ffi.repr(UInt64)
+pub record Sv39Pte {
+    valid UInt64 : 1,
+    read UInt64 : 1,
+    write UInt64 : 1,
+    exec UInt64 : 1,
+    ppn UInt64 : 44,
+    reserved UInt64 : 16,
+}
+
+@mem.no_heap
+pub pure fn sv39_pte_record_raw(ppn UInt64, r Bool, w Bool, x Bool) UInt64
+    requires !(w && x)
+    ensures ((result & (4 as UInt64)) == (0 as UInt64)) || ((result & (8 as UInt64)) == (0 as UInt64))
+{
+    let rb = if r { 1 as UInt64 } else { 0 as UInt64 }
+    let wb = if w { 1 as UInt64 } else { 0 as UInt64 }
+    let xb = if x { 1 as UInt64 } else { 0 as UInt64 }
+    let pte = Sv39Pte {
+        valid = 1 as UInt64,
+        read = rb,
+        write = wb,
+        exec = xb,
+        ppn = ppn & (17592186044415 as UInt64),
+        reserved = 0 as UInt64,
+    }
+    pte.raw()
+}
+
+@mem.no_heap
+pub pure fn phys_raw(pa PhysAddr) UInt64 {
+    pa.raw()
+}
+
+// DEF-65: user-defined function sharing a CORE_SYSCALLS name (`task_spawn`).
+@mem.no_heap
+pub fn task_spawn(tid UInt64, prio UInt64) UInt64 {
+    wrapping { (tid << (8 as UInt64)) | (prio & (255 as UInt64)) }
+}
+
+@ffi.export
+@codegen.used
+@mem.no_heap
+pub fn keel_def_entry(ppn UInt64, tid UInt64) UInt64 {
+    let err = KernelErr.DoubleFree
+    let t = err.tag() as UInt64
+    let pte = sv39_pte_record_raw(ppn, true, false, true)
+    let spawned = task_spawn(tid, t)
+    let banner = c"KEEL-DEF68"
+    let b0 = unsafe { banner.read() as UInt64 }
+    wrapping { pte ^ spawned ^ b0 ^ phys_raw(PhysAddr.from(ppn)) }
+}
+"#;
+    let src_path = dir.join("keel_defs.taut");
+    fs::write(&src_path, src).expect("write keel_defs.taut");
+
+    // 1. Positive DEF-63 + DEF-66 + DEF-71: `taut check --export-lean4` passes cleanly!
+    let lean_dir = dir.join("lean4_out");
+    let chk = Command::new(taut_bin())
+        .args([
+            "check",
+            src_path.to_str().unwrap(),
+            "--target",
+            "riscv64-freestanding",
+            "--export-lean4",
+            lean_dir.to_str().unwrap(),
+        ])
+        .output()
+        .expect("run taut check --export-lean4");
+    assert!(
+        chk.status.success(),
+        "DEF-63/66/71 positive check failed:\nstdout={}\nstderr={}",
+        String::from_utf8_lossy(&chk.stdout),
+        String::from_utf8_lossy(&chk.stderr)
+    );
+    let lean_spec = fs::read_to_string(lean_dir.join("TautSpec.lean")).expect("read TautSpec.lean");
+    assert!(
+        lean_spec.contains("(pte.raw)"),
+        "DEF-71: expected `(pte.raw)` in exported TautSpec.lean:\n{}",
+        lean_spec
+    );
+
+    // 2. Negative control for DEF-66: dropping `requires !(w && x)` MUST fail closed!
+    let bad_src = src.replace("requires !(w && x)", "");
+    let bad_path = dir.join("keel_defs_bad.taut");
+    fs::write(&bad_path, bad_src).expect("write keel_defs_bad.taut");
+    let bad_chk = Command::new(taut_bin())
+        .args(["check", bad_path.to_str().unwrap(), "--target", "riscv64-freestanding"])
+        .output()
+        .expect("run negative DEF-66 check");
+    assert!(
+        !bad_chk.status.success(),
+        "DEF-66 negative control MUST reject unguarded W+X bitfield PTE!\nstdout={}\nstderr={}",
+        String::from_utf8_lossy(&bad_chk.stdout),
+        String::from_utf8_lossy(&bad_chk.stderr)
+    );
+
+    // 3. DEF-64 + DEF-65 on LLVM `--target aarch64-freestanding --lib obj --no-runtime`
+    let ll_path = dir.join("keel_a64.ll");
+    let obj_a64 = dir.join("keel_a64_llvm.o");
+    let b_a64 = Command::new(taut_bin())
+        .args([
+            "build",
+            src_path.to_str().unwrap(),
+            "--target",
+            "aarch64-freestanding",
+            "--backend",
+            "llvm",
+            "--lib",
+            "obj",
+            "--no-runtime",
+            "--emit-llvm",
+            ll_path.to_str().unwrap(),
+            "-o",
+            obj_a64.to_str().unwrap(),
+        ])
+        .output()
+        .expect("llvm build aarch64-freestanding");
+    assert!(
+        b_a64.status.success(),
+        "LLVM aarch64-freestanding build failed:\nstdout={}\nstderr={}",
+        String::from_utf8_lossy(&b_a64.stdout),
+        String::from_utf8_lossy(&b_a64.stderr)
+    );
+    let ll_text = fs::read_to_string(&ll_path).expect("read emitted .ll");
+    assert!(
+        !ll_text.contains("@taut_sched_spawn"),
+        "DEF-65 violated: user `task_spawn` was hijacked to `@taut_sched_spawn`!"
+    );
+    let elf_a64 = parse_elf64_object(&fs::read(&obj_a64).expect("read a64 obj"));
+    assert_eq!(elf_a64.e_machine, 183);
+    assert!(
+        elf_a64.undefined_syms.is_empty(),
+        "DEF-64/65 violated on LLVM aarch64-freestanding: undef={:?}",
+        elf_a64.undefined_syms
+    );
+
+    // 4. DEF-68: LLVM `riscv64-freestanding` must use `-mcmodel=medany` (0 `R_RISCV_HI20`)
+    let obj_rv64 = dir.join("keel_rv64_llvm.o");
+    let b_rv64 = Command::new(taut_bin())
+        .args([
+            "build",
+            src_path.to_str().unwrap(),
+            "--target",
+            "riscv64-freestanding",
+            "--backend",
+            "llvm",
+            "--lib",
+            "obj",
+            "--no-runtime",
+            "-o",
+            obj_rv64.to_str().unwrap(),
+        ])
+        .output()
+        .expect("llvm build riscv64-freestanding");
+    if b_rv64.status.success() {
+        let bytes = fs::read(&obj_rv64).expect("read rv64 obj");
+        let elf_rv64 = parse_elf64_object(&bytes);
+        assert_eq!(elf_rv64.e_machine, 243);
+        assert!(
+            elf_rv64.undefined_syms.is_empty(),
+            "DEF-64/65 violated on LLVM riscv64-freestanding: undef={:?}",
+            elf_rv64.undefined_syms
+        );
+        // Inspect ELF64 SHT_RELA (type 4) entries: assert ZERO R_RISCV_HI20 (26)!
+        let e_shoff = u64::from_le_bytes(bytes[40..48].try_into().unwrap()) as usize;
+        let e_shentsize = u16::from_le_bytes(bytes[58..60].try_into().unwrap()) as usize;
+        let e_shnum = u16::from_le_bytes(bytes[60..62].try_into().unwrap()) as usize;
+        let mut saw_hi20 = false;
+        for i in 0..e_shnum {
+            let sh = e_shoff + i * e_shentsize;
+            let sh_type = u32::from_le_bytes(bytes[sh + 4..sh + 8].try_into().unwrap());
+            if sh_type == 4 {
+                let off = u64::from_le_bytes(bytes[sh + 24..sh + 32].try_into().unwrap()) as usize;
+                let sz = u64::from_le_bytes(bytes[sh + 32..sh + 40].try_into().unwrap()) as usize;
+                let esz = u64::from_le_bytes(bytes[sh + 56..sh + 64].try_into().unwrap()) as usize;
+                if esz >= 24 {
+                    for r in (0..sz).step_by(esz) {
+                        let r_info =
+                            u64::from_le_bytes(bytes[off + r + 8..off + r + 16].try_into().unwrap());
+                        let r_type = (r_info & 0xFFFF_FFFF) as u32;
+                        if r_type == 26 {
+                            saw_hi20 = true;
+                        }
+                    }
+                }
+            }
+        }
+        assert!(
+            !saw_hi20,
+            "DEF-68 violated: riscv64-freestanding LLVM object emitted medlow R_RISCV_HI20 (26)!"
+        );
+    } else {
+        let stderr = String::from_utf8_lossy(&b_rv64.stderr);
+        let missing_backend = stderr.contains("No available targets are compatible with triple")
+            || stderr.contains("unsupported option '-march=rv64gc'")
+            || stderr.contains("unknown target triple");
+        assert!(
+            missing_backend,
+            "DEF-68: llvm build --target riscv64-freestanding failed unexpectedly:\nstdout={}\nstderr={}",
+            String::from_utf8_lossy(&b_rv64.stdout),
+            stderr
+        );
+    }
+
+    // 4b. DEF-67 on LLVM cross-target ELF64 `--lib static --no-runtime` (runs even when Kova is absent)
+    let lib_a64_llvm = dir.join("libkeel_a64_llvm.a");
+    let b_a64_static = Command::new(taut_bin())
+        .args([
+            "build",
+            src_path.to_str().unwrap(),
+            "--target",
+            "aarch64-freestanding",
+            "--backend",
+            "llvm",
+            "--lib",
+            "static",
+            "--no-runtime",
+            "-o",
+            lib_a64_llvm.to_str().unwrap(),
+        ])
+        .output()
+        .expect("llvm static build aarch64-freestanding");
+    assert!(
+        b_a64_static.status.success(),
+        "DEF-67: LLVM aarch64-freestanding --lib static --no-runtime failed:\nstdout={}\nstderr={}",
+        String::from_utf8_lossy(&b_a64_static.stdout),
+        String::from_utf8_lossy(&b_a64_static.stderr)
+    );
+    let llvm_ar_bytes = fs::read(&lib_a64_llvm).expect("read llvm static archive");
+    assert!(
+        llvm_ar_bytes.starts_with(b"!<arch>\n") && llvm_ar_bytes.len() > 512,
+        "DEF-67 violated: LLVM static archive `{}` is empty/truncated ({} bytes)!",
+        lib_a64_llvm.display(),
+        llvm_ar_bytes.len()
+    );
+
+    // 5. DEF-64 + DEF-67 on Kova (`--lib obj --no-runtime` AND `--lib static --no-runtime`)
+    if taut_kova::is_kova_available() {
+        let obj_kova = dir.join("keel_rv64_kova.o");
+        let bk = Command::new(taut_bin())
+            .args([
+                "build",
+                src_path.to_str().unwrap(),
+                "--target",
+                "riscv64-freestanding",
+                "--backend",
+                "kova",
+                "--lib",
+                "obj",
+                "--no-runtime",
+                "-o",
+                obj_kova.to_str().unwrap(),
+            ])
+            .output()
+            .expect("kova obj build");
+        assert!(
+            bk.status.success(),
+            "Kova riscv64-freestanding --lib obj --no-runtime failed:\nstdout={}\nstderr={}",
+            String::from_utf8_lossy(&bk.stdout),
+            String::from_utf8_lossy(&bk.stderr)
+        );
+        let elf_k = parse_elf64_object(&fs::read(&obj_kova).expect("read kova obj"));
+        assert_eq!(elf_k.e_machine, 243);
+        assert!(
+            elf_k.undefined_syms.is_empty(),
+            "DEF-64 violated on Kova riscv64-freestanding: undef={:?}",
+            elf_k.undefined_syms
+        );
+
+        // DEF-67: cross-target ELF64 `--lib static --no-runtime` must produce non-empty `.a`!
+        let lib_kova = dir.join("libkeel_rv64_kova.a");
+        let bks = Command::new(taut_bin())
+            .args([
+                "build",
+                src_path.to_str().unwrap(),
+                "--target",
+                "riscv64-freestanding",
+                "--backend",
+                "kova",
+                "--lib",
+                "static",
+                "--no-runtime",
+                "-o",
+                lib_kova.to_str().unwrap(),
+            ])
+            .output()
+            .expect("kova static lib build");
+        assert!(
+            bks.status.success(),
+            "DEF-67: Kova riscv64-freestanding --lib static --no-runtime failed:\nstdout={}\nstderr={}",
+            String::from_utf8_lossy(&bks.stdout),
+            String::from_utf8_lossy(&bks.stderr)
+        );
+        let ar_bytes = fs::read(&lib_kova).expect("read static archive");
+        assert!(
+            ar_bytes.starts_with(b"!<arch>\n") && ar_bytes.len() > 512,
+            "DEF-67 violated: static archive `{}` is empty/truncated ({} bytes)!",
+            lib_kova.display(),
+            ar_bytes.len()
+        );
+    }
+
+    let _ = fs::remove_dir_all(&dir);
+}
