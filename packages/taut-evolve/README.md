@@ -1,25 +1,36 @@
-# `packages/taut-evolve`
+# `taut-evolve` — Pure-Taut Schema Evolution, Verified Lenses, Lockfile & Expand-Contract SQL Engine
 
-100% pure-Taut, zero-Rust, zero-C standalone package for **schema evolution compatibility checking**, **multi-version migration chains & Expand-Backfill-Contract SQL planning**, **tamper-evident SHA-256 evolution ledgers**, **formally verified bidirectional lenses**, and **exhaustive model-checked rolling-upgrade & dual-write backfill protocols**.
+A **100% pure-Taut** (`D-75` Stage 1, replacing `crates/taut-evolve`), self-contained monorepo subpackage under `packages/taut-evolve/` that verifies schema evolution safety, bidirectional migration lenses, `.evolve.lock` hash chains, 3-phase Expand-Backfill-Contract SQL migrations, and mixed-version rolling-upgrade protocols using Taut's own formal verification stack (`requires`/`ensures` L0/Z3, `@verify.model_check`, `--strict-overflow`, and Perceus `live=0`).
 
 ## Modules
 
-- [`schema.taut`](schema.taut) — Versioned schema descriptors (`FieldType`, `FieldDef`, `SchemaVersion`, `CompatMode`, `CompatReport`, `CompatViolation`) with canonical OOP methods and L0/Z3-proved compatibility laws (widening partial order, `Full == Backward && Forward`, tag preservation, violation count consistency).
-- [`lens.taut`](lens.taut) — Versioned bidirectional lenses (`AccountV2Lens`, `AccountV3Lens`, `ComposedAccountLens`, plus general `Coord3 <-> Coord2 <-> Int` lenses) with statically proved `GetPut`, `PutGet`, `PutPut`, archive-backed lossless re-upgrade, and composition preservation theorems (`0` `sorry`).
-- [`plan.taut`](plan.taut) — Multi-version migration chain auditing (`MigrationChain`, `ChainAuditReport`, 3-step widening transitivity & 2-hop `Full` identity theorems), `SchemaDiff`, 3-phase Expand-Backfill-Contract SQL `MigrationPlan`, tamper-evident SHA-256 `EvolutionLedger`, and RFC-8259 JSON serialization (`std.encoding.json`).
-- [`upgrade.taut`](upgrade.taut) — Two exhaustively model-checked distributed protocols (**8 `@verify.model_check` cases total**, all `deadlock_free = true`):
-  1. `ClusterUpgradeState`: 3-node heterogeneous (`v1` + `v2`) rolling upgrade with in-flight wire packets, dual-read draining, atomic cutover, weak-fair liveness, and 3 paired fault negative controls.
-  2. `BackfillUpgradeState`: Expand -> Dual-Write -> Backfill -> Canary V2 Read (with safe rollback to V1) -> Contract, plus 2 paired fault negative controls catching early contract data loss & stale canary V2 reads.
-- [`cli.taut`](cli.taut) — Pure CLI controller (`EvolveCli.run_args`) supporting `check`, `diff`, `plan`, `verify-upgrade`, `--mode backward|forward|full`, `--json`, and `--help`.
-- [`evolve_test.taut`](evolve_test.taut) — Positive and negative unit/property tests covering all modules.
+- **`evolve_model.taut`**: Multi-entity `ProgramSchema` IR with `@distinct` nominal IDs (`EntityIdx`, `EnumSchemaIdx`, `FieldTag`, `SchemaRev`, `LockSeq`), `@ffi.repr(UInt8)` tag enums (`CompatVerdictKind`, `EvolutionIssueKind`, `EvolveMainCmd`), fail-closed `ProgramSchema.from_json` / `.to_json` / `.receipt_sha256`.
+- **`evolve_engine.taut`**: Multi-entity, enum, range-constraint (with concrete counterexamples), bidirectional lens, and rolling-upgrade capability compatibility verifier (`ProgramSchema.check_evolution`).
+- **`evolve_lock.taut`**: Tamper-evident `.evolve.lock` SHA-256 hash-chained ledger (`EvolutionLockFile.from_json`, `.append`, `.verify_integrity`, `.append_file`) matching `crates/taut-evolve::append_evolution_lock`.
+- **`evolve_sql.taut`**: Deterministic 3-phase Expand-Backfill-Contract SQL DDL emitter (`ProgramSchema.emit_expand_contract_sql`).
+- **`schema.taut`**, **`lens.taut`**, **`upgrade.taut`**, **`plan.taut`**, **`cli.taut`**: Single-entity compatibility algebra, formally verified bidirectional lenses, model-checked rolling-upgrade/backfill protocols, and multi-hop chain planner.
+- **`main.taut`**: Standalone CLI entrypoint (`std.os.args.argv()`).
+- **`evolve_test.taut`** & **`schema_evolve_test.taut`**: Comprehensive positive and fail-closed negative test suites verified on both LLVM AOT (`live=0`) and Kova.
 
-## Verification & Testing
+## Standalone CLI Usage
 
 ```bash
-taut fmt --check packages/taut-evolve
-taut check packages/taut-evolve
-taut check --mir-verify packages/taut-evolve
-taut modelcheck packages/taut-evolve
-taut test packages/taut-evolve --backend aot
-taut test packages/taut-evolve --backend kova
+taut run packages/taut-evolve/main.taut -- \
+  check --v1 v1.schema.json --v2 v2.schema.json \
+  --mode backward --lock .evolve.lock --emit-migration migrate.sql --json
+
+taut run packages/taut-evolve/main.taut -- verify-lock --lock .evolve.lock
+taut run packages/taut-evolve/main.taut -- verify-upgrade --json
+```
+
+## Verification
+
+```bash
+taut check --strict-overflow packages/taut-evolve/main.taut
+taut check --strict-overflow packages/taut-evolve/evolve_test.taut
+taut check --strict-overflow packages/taut-evolve/schema_evolve_test.taut
+taut test --backend aot packages/taut-evolve/evolve_test.taut
+taut test --backend kova packages/taut-evolve/evolve_test.taut
+taut test --backend aot packages/taut-evolve/schema_evolve_test.taut
+taut test --backend kova packages/taut-evolve/schema_evolve_test.taut
 ```

@@ -1,0 +1,270 @@
+// packages/taut-evolve/evolve_lock.taut
+// `.evolve.lock` Tamper-Evident SHA-256 Hash-Chained Ledger (100% JSON & Hash Parity with
+// `crates/taut-evolve::append_evolution_lock`).
+
+import std.crypto
+import std.encoding.json
+import std.os.fs
+import std.os.path
+import std.text
+
+pub record LockReceipt {
+    pub seq               LockSeq
+    pub v1_label          Text
+    pub v2_label          Text
+    pub v1_receipt_sha256 Text
+    pub v2_receipt_sha256 Text
+    pub safe_to_release   Bool
+    pub prev_entry_sha256 Text
+    pub entry_sha256      Text
+}
+
+pub record EvolutionLockFile {
+    pub entries List[LockReceipt]
+}
+
+/// Computes the exact SHA-256 hash chain digest matching `crates/taut-evolve/src/lens_meta.rs`.
+pub pure fn compute_evolve_lock_sha256(
+    seq Int,
+    v1_label Text,
+    v2_label Text,
+    v1_receipt_sha256 Text,
+    v2_receipt_sha256 Text,
+    safe_to_release Bool,
+    prev_entry_sha256 Text
+) Text {
+    let b = text.TextBuilder.new()
+    b.push_int(seq)
+    b.push("|")
+    b.push(v1_label)
+    b.push("|")
+    b.push(v2_label)
+    b.push("|")
+    b.push(v1_receipt_sha256)
+    b.push("|")
+    b.push(v2_receipt_sha256)
+    b.push("|")
+    b.push(if safe_to_release { "true" } else { "false" })
+    b.push("|")
+    b.push(prev_entry_sha256)
+    crypto.sha256_hex(b.finish())
+}
+
+impl LockReceipt {
+    pub pure fn to_json(self) json.JsonValue {
+        var obj = json.JsonValue.object()
+        obj.put("seq", json.JInt(self.seq.raw()))
+        obj.put("v1_label", json.JStr(self.v1_label))
+        obj.put("v2_label", json.JStr(self.v2_label))
+        obj.put("v1_receipt_sha256", json.JStr(self.v1_receipt_sha256))
+        obj.put("v2_receipt_sha256", json.JStr(self.v2_receipt_sha256))
+        obj.put("safe_to_release", json.JBool(self.safe_to_release))
+        obj.put("prev_entry_sha256", json.JStr(self.prev_entry_sha256))
+        obj.put("entry_sha256", json.JStr(self.entry_sha256))
+        obj
+    }
+}
+
+impl EvolutionLockFile {
+    pub pure fn new() EvolutionLockFile {
+        EvolutionLockFile { entries = [] }
+    }
+
+    /// Parses an existing `.evolve.lock` JSON array fail-closed.
+    pub pure fn from_json(raw Text) Result[EvolutionLockFile, Text] {
+        let root = match json.parse(raw) {
+            Ok(v) => v
+            Err(e) => { return Err("invalid `.evolve.lock` JSON at byte " ++ e.pos.to_text() ++ ": " ++ e.message) }
+        }
+        let arr = match root {
+            json.JArr(items) => items
+            _ => { return Err("`.evolve.lock` root must be a JSON array") }
+        }
+        var out List[LockReceipt] = []
+        for item in arr {
+            if !ev_is_json_object(item) {
+                return Err("`.evolve.lock` entry must be a JSON object")
+            }
+            let seq_raw = match item.get_int("seq") {
+                Some(n) => n
+                None => { return Err("`.evolve.lock` entry missing integer `seq`") }
+            }
+            if seq_raw < 1 {
+                return Err("`.evolve.lock` entry `seq` must be >= 1")
+            }
+            let v1_label = match item.get_str("v1_label") {
+                Some(s) => s
+                None => { return Err("`.evolve.lock` entry missing `v1_label`") }
+            }
+            let v2_label = match item.get_str("v2_label") {
+                Some(s) => s
+                None => { return Err("`.evolve.lock` entry missing `v2_label`") }
+            }
+            let v1_hash = match item.get_str("v1_receipt_sha256") {
+                Some(s) => s
+                None => { return Err("`.evolve.lock` entry missing `v1_receipt_sha256`") }
+            }
+            let v2_hash = match item.get_str("v2_receipt_sha256") {
+                Some(s) => s
+                None => { return Err("`.evolve.lock` entry missing `v2_receipt_sha256`") }
+            }
+            let safe = match item.get_bool("safe_to_release") {
+                Some(b) => b
+                None => { return Err("`.evolve.lock` entry missing bool `safe_to_release`") }
+            }
+            let prev_hash = match item.get_str("prev_entry_sha256") {
+                Some(s) => s
+                None => { return Err("`.evolve.lock` entry missing `prev_entry_sha256`") }
+            }
+            let entry_hash = match item.get_str("entry_sha256") {
+                Some(s) => s
+                None => { return Err("`.evolve.lock` entry missing `entry_sha256`") }
+            }
+            out.push(LockReceipt {
+                    seq = LockSeq.from(seq_raw),
+                    v1_label,
+                    v2_label,
+                    v1_receipt_sha256 = v1_hash,
+                    v2_receipt_sha256 = v2_hash,
+                    safe_to_release = safe,
+                    prev_entry_sha256 = prev_hash,
+                    entry_sha256 = entry_hash
+            })
+        }
+        Ok(EvolutionLockFile { entries = out })
+    }
+
+    /// Appends a new hash-chained receipt purely and returns `(updated_lock, new_receipt)`.
+    pub pure fn append(
+        self,
+        rep ProgramEvolutionReport,
+        v1_label Text,
+        v2_label Text
+    ) (EvolutionLockFile, LockReceipt) {
+        let n = self.entries.len()
+        let prev_hash = if n == 0 {
+            "genesis"
+        } else {
+            self.entries[n - 1].entry_sha256
+        }
+        let next_seq = if n < 1000000000 { n + 1 } else { 1000000000 }
+        let digest = compute_evolve_lock_sha256(
+            next_seq,
+            v1_label,
+            v2_label,
+            rep.v1_receipt_sha256,
+            rep.v2_receipt_sha256,
+            rep.safe_to_release,
+            prev_hash
+        )
+        let entry = LockReceipt {
+            seq = LockSeq.from(next_seq),
+            v1_label,
+            v2_label,
+            v1_receipt_sha256 = rep.v1_receipt_sha256,
+            v2_receipt_sha256 = rep.v2_receipt_sha256,
+            safe_to_release = rep.safe_to_release,
+            prev_entry_sha256 = prev_hash,
+            entry_sha256 = digest
+        }
+        var next_entries = self.entries
+        next_entries.push(entry)
+        (EvolutionLockFile { entries = next_entries }, entry)
+    }
+
+    /// Re-verifies every sequence number, back-pointer, and SHA-256 hash link from `genesis`.
+    pub pure fn verify_integrity(self) Result[Int, Text] {
+        let n = self.entries.len()
+        var expected_prev = "genesis"
+        var i = 0
+        while i < n {
+            let e = self.entries[i]
+            let expected_seq = i + 1
+            if e.seq.raw() != expected_seq {
+                return Err(
+                    "tampered `.evolve.lock` at index "
+                    ++ i.to_text()
+                    ++ ": expected seq "
+                    ++ expected_seq.to_text()
+                    ++ ", found "
+                    ++ e.seq.raw().to_text()
+                )
+            }
+            if e.prev_entry_sha256 != expected_prev {
+                return Err(
+                    "broken hash chain at seq "
+                    ++ expected_seq.to_text()
+                    ++ ": expected prev `"
+                    ++ expected_prev
+                    ++ "`, found `"
+                    ++ e.prev_entry_sha256
+                    ++ "`"
+                )
+            }
+            let recomputed = compute_evolve_lock_sha256(
+                e.seq.raw(),
+                e.v1_label,
+                e.v2_label,
+                e.v1_receipt_sha256,
+                e.v2_receipt_sha256,
+                e.safe_to_release,
+                e.prev_entry_sha256
+            )
+            if e.entry_sha256 != recomputed {
+                return Err(
+                    "SHA-256 digest mismatch at seq "
+                    ++ expected_seq.to_text()
+                    ++ ": expected `"
+                    ++ recomputed
+                    ++ "`, found `"
+                    ++ e.entry_sha256
+                    ++ "`"
+                )
+            }
+            expected_prev = e.entry_sha256
+            i += 1
+        }
+        Ok(n)
+    }
+
+    pub pure fn to_json(self) json.JsonValue {
+        var arr = json.JsonValue.array()
+        for e in self.entries {
+            arr.append(e.to_json())
+        }
+        arr
+    }
+
+    pub pure fn to_json_string(self) Text {
+        self.to_json().stringify()
+    }
+
+    /// Loads (or initializes), verifies, appends a receipt, and atomically writes `.evolve.lock`.
+    pub fn append_file(
+        lock_path Text,
+        rep ProgramEvolutionReport,
+        v1_label Text,
+        v2_label Text
+    ) Result[LockReceipt, Text] {
+        let existing = if fs.is_file(lock_path) {
+            let raw = match fs.read(lock_path) {
+                Ok(s) => s
+                Err(e) => { return Err("failed to read `" ++ lock_path ++ "`: " ++ e.message()) }
+            }
+            let parsed = EvolutionLockFile.from_json(raw)?
+            discard parsed.verify_integrity()?
+            parsed
+        } else {
+            EvolutionLockFile.new()
+        }
+        let (updated, receipt) = existing.append(rep, v1_label, v2_label)
+        let parent = path.Path.parent(lock_path)
+        if !parent.is_empty() && parent != "." {
+            discard fs.mkdir_all(parent)
+        }
+        match fs.write(lock_path, updated.to_json_string()) {
+            Ok(_) => Ok(receipt)
+            Err(e) => Err("failed to write `" ++ lock_path ++ "`: " ++ e.message())
+        }
+    }
+}

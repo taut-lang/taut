@@ -1,0 +1,283 @@
+// packages/taut-evolve/evolve_sql.taut
+// Deterministic 3-Phase Expand-Backfill-Contract SQL Migration Emitter
+// (`crates/taut-evolve::emit_expand_contract_sql` parity + rich dual-write/rename/CHECK DDL).
+
+import std.text
+
+pure fn ev_sql_escape_ident(raw Text) Text {
+    let n = raw.len()
+    let b = text.TextBuilder.new()
+    var i = 0
+    while i < n {
+        let ch = raw.byte_at(i)
+        if ch == b'"' {
+            b.push("\"\"")
+        } else if ch >= 32 && ch <= 126 {
+            b.push_byte(ch)
+        } else {
+            b.push_byte(b'_')
+        }
+        i += 1
+    }
+    b.finish()
+}
+
+pure fn ev_sql_table_name(record_name Text) Text {
+    ev_sql_escape_ident(record_name.trim().to_ascii_lower())
+}
+
+pure fn ev_sql_type_for_taut(type_name Text) Text {
+    let c = ev_canonical_type(type_name)
+    if c == "Bool" || c == "Int8" || c == "Int16" || c == "Int32" || c == "UInt8" || c == "UInt16" || c == "UInt32" {
+        return "INTEGER"
+    }
+    if c == "Int64" || c == "UInt64" {
+        return "BIGINT"
+    }
+    if c == "Float32" {
+        return "REAL"
+    }
+    if c == "Float64" {
+        return "DOUBLE PRECISION"
+    }
+    if c == "Bytes" {
+        return "BLOB"
+    }
+    "TEXT"
+}
+
+pure fn ev_sql_default_literal(f EntityField) Text {
+    if !f.default_sql.is_empty() {
+        return f.default_sql
+    }
+    let c = ev_canonical_type(f.type_name)
+    if c == "Text" {
+        return "''"
+    }
+    if c == "Bytes" {
+        return "X''"
+    }
+    if c == "Float32" || c == "Float64" {
+        return "0.0"
+    }
+    "0"
+}
+
+impl ProgramSchema {
+    /// Emits a deterministic 3-phase Expand-Backfill-Contract SQL migration script from `(self=v1, next=v2, rep)`.
+    pub pure fn emit_expand_contract_sql(
+        self,
+        next ProgramSchema,
+        rep ProgramEvolutionReport
+    ) Text {
+        let b = text.TextBuilder.new()
+        b.push_line("-- Taut Verified Expand-Contract Migration Script")
+        b.push("-- v1 receipt: ")
+        b.push_line(rep.v1_receipt_sha256)
+        b.push("-- v2 receipt: ")
+        b.push_line(rep.v2_receipt_sha256)
+        b.push("-- mode: ")
+        b.push_line(rep.mode.name())
+        b.push("-- safe_to_release: ")
+        b.push_line(if rep.safe_to_release { "true" } else { "false" })
+        b.push_line("")
+        b.push_line("BEGIN TRANSACTION;")
+        b.push_line("")
+
+        for ent in rep.entities {
+            let table = ev_sql_table_name(ent.record_name)
+            b.push("-- Entity `")
+            b.push(ent.entity_id)
+            b.push("` (")
+            b.push(ent.record_name)
+            b.push(") — verdict: ")
+            b.push_line(ent.verdict.name())
+
+            match next.find_entity(ent.entity_id) {
+                None => {
+                    b.push("-- Phase 3 (CONTRACT): entity `")
+                    b.push(ent.entity_id)
+                    b.push_line("` removed in v2; archive table before dropping after V2 cutover.")
+                    b.push_line("")
+                }
+                Some(r2) => {
+                    let old_opt = self.find_entity(ent.entity_id)
+                    match old_opt {
+                        None => {
+                            b.push_line("-- Phase 1 (EXPAND): create new entity table")
+                            b.push("CREATE TABLE IF NOT EXISTS \"")
+                            b.push(table)
+                            b.push_line("\" (")
+                            let fn_len = r2.fields.len()
+                            var fi = 0
+                            while fi < fn_len {
+                                let f = r2.fields[fi]
+                                b.push("    \"")
+                                b.push(ev_sql_escape_ident(f.name))
+                                b.push("\" ")
+                                b.push(ev_sql_type_for_taut(f.type_name))
+                                if f.required {
+                                    b.push(" NOT NULL")
+                                }
+                                if fi + 1 < fn_len {
+                                    b.push_line(",")
+                                } else {
+                                    b.push_line("")
+                                }
+                                fi += 1
+                            }
+                            b.push_line(");")
+                            b.push_line("")
+                        }
+                        Some(r1) => {
+                            // Phase 1: EXPAND (additive columns, rename target columns, dual-write archive)
+                            b.push_line("-- Phase 1 (EXPAND / DUAL-WRITE): additive columns & rollback archive")
+                            for f2 in r2.fields {
+                                match r1.find_field_by_tag(f2.tag) {
+                                    None => {
+                                        b.push("ALTER TABLE \"")
+                                        b.push(table)
+                                        b.push("\" ADD COLUMN \"")
+                                        b.push(ev_sql_escape_ident(f2.name))
+                                        b.push("\" ")
+                                        b.push(ev_sql_type_for_taut(f2.type_name))
+                                        b.push_line(";")
+                                    }
+                                    Some(f1) => {
+                                        if f1.name != f2.name && f2.renamed_from == f1.name {
+                                            b.push("ALTER TABLE \"")
+                                            b.push(table)
+                                            b.push("\" ADD COLUMN \"")
+                                            b.push(ev_sql_escape_ident(f2.name))
+                                            b.push("\" ")
+                                            b.push(ev_sql_type_for_taut(f2.type_name))
+                                            b.push_line("; -- dual-write shadow for rename")
+                                        }
+                                    }
+                                }
+                            }
+                            b.push("CREATE TABLE IF NOT EXISTS \"")
+                            b.push(table)
+                            b.push_line("_evolution_archive\" (entity_id INTEGER PRIMARY KEY, payload TEXT NOT NULL, migrated_at TEXT DEFAULT CURRENT_TIMESTAMP);")
+
+                            // Phase 2: BACKFILL (lens metadata, rename copy, default population, widening)
+                            match ent.lens_verified {
+                                Some(lens) => {
+                                    b.push("-- Phase 2 (BACKFILL): verified lens `")
+                                    b.push(lens.entity_id)
+                                    b.push(" ")
+                                    b.push(lens.from_ver)
+                                    b.push(" <-> ")
+                                    b.push(lens.to_ver)
+                                    b.push("` (totality=")
+                                    b.push(if lens.totality_proved { "true" } else { "false" })
+                                    b.push(", roundtrip=")
+                                    b.push(if lens.roundtrip_proved { "true" } else { "false" })
+                                    b.push_line(")")
+                                }
+                                None => {
+                                    b.push_line("-- Phase 2 (BACKFILL): idempotent population during dual-read window")
+                                }
+                            }
+                            for f2 in r2.fields {
+                                let col2 = ev_sql_escape_ident(f2.name)
+                                match r1.find_field_by_tag(f2.tag) {
+                                    None => {
+                                        b.push("UPDATE \"")
+                                        b.push(table)
+                                        b.push("\" SET \"")
+                                        b.push(col2)
+                                        b.push("\" = COALESCE(\"")
+                                        b.push(col2)
+                                        b.push("\", ")
+                                        b.push(ev_sql_default_literal(f2))
+                                        b.push_line(");")
+                                    }
+                                    Some(f1) => {
+                                        if f1.name != f2.name && f2.renamed_from == f1.name {
+                                            let col1 = ev_sql_escape_ident(f1.name)
+                                            b.push("UPDATE \"")
+                                            b.push(table)
+                                            b.push("\" SET \"")
+                                            b.push(col2)
+                                            b.push("\" = \"")
+                                            b.push(col1)
+                                            b.push("\" WHERE \"")
+                                            b.push(col2)
+                                            b.push_line("\" IS NULL;")
+                                        } else if ev_canonical_type(f1.type_name) != ev_canonical_type(f2.type_name)
+                                            && ev_type_can_widen(f1.type_name, f2.type_name)
+                                        {
+                                            b.push("-- Widen column `")
+                                            b.push(col2)
+                                            b.push("`: ")
+                                            b.push(f1.type_name)
+                                            b.push(" -> ")
+                                            b.push_line(f2.type_name)
+                                        }
+                                    }
+                                }
+                            }
+
+                            // Phase 3: CONTRACT (CHECK constraints & retired columns gated on V2 epoch)
+                            b.push_line("-- Phase 3 (CONTRACT): execute ONLY after all cluster nodes commit to V2 epoch")
+                            if r2.where_checks.len() > 0 {
+                                b.push("-- Enforce ")
+                                b.push_int(r2.where_checks.len())
+                                b.push_line(" v2 invariant CHECK(s) after backfill verification:")
+                                for chk in r2.where_checks {
+                                    b.push("--   CHECK (")
+                                    b.push(chk)
+                                    b.push_line(")")
+                                }
+                            }
+                            for f2 in r2.fields {
+                                if f2.bounds.has_min {
+                                    b.push("--   CHECK (\"")
+                                    b.push(ev_sql_escape_ident(f2.name))
+                                    b.push("\" >= ")
+                                    b.push_int(f2.bounds.min_val)
+                                    b.push_line(")")
+                                }
+                                if f2.bounds.has_max {
+                                    b.push("--   CHECK (\"")
+                                    b.push(ev_sql_escape_ident(f2.name))
+                                    b.push("\" <= ")
+                                    b.push_int(f2.bounds.max_val)
+                                    b.push_line(")")
+                                }
+                            }
+                            for f1 in r1.fields {
+                                let col1 = ev_sql_escape_ident(f1.name)
+                                match r2.find_field_by_tag(f1.tag) {
+                                    None => {
+                                        b.push("-- Post-cutover retire: ALTER TABLE \"")
+                                        b.push(table)
+                                        b.push("\" DROP COLUMN \"")
+                                        b.push(col1)
+                                        b.push("\"; -- tag #")
+                                        b.push_int(f1.tag)
+                                        b.push_line("")
+                                    }
+                                    Some(f2) => {
+                                        if f1.name != f2.name && f2.renamed_from == f1.name {
+                                            b.push("-- Post-cutover retire renamed source: ALTER TABLE \"")
+                                            b.push(table)
+                                            b.push("\" DROP COLUMN \"")
+                                            b.push(col1)
+                                            b.push_line("\";")
+                                        }
+                                    }
+                                }
+                            }
+                            b.push_line("")
+                        }
+                    }
+                }
+            }
+        }
+
+        b.push_line("COMMIT;")
+        b.finish()
+    }
+}

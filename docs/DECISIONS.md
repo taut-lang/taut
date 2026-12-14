@@ -814,6 +814,19 @@
 - **Minimal OS PAL C11 Boundary**:
   - Residual C11 runtime code shrinks strictly to the minimal OS Platform Abstraction Layer (PAL): direct raw syscalls where the OS ABI guarantees a stable syscall boundary (Linux/BSD) and minimal C-ABI shims strictly where required by the OS (macOS `libSystem`, Win32/UCRT).
 
+### D-75 · 3-Stage De-Rust, Minimal-PAL De-C & Incremental Compiler Self-Hosting with DDC Bootstrap
+- **Stage 1 · Satellite De-Rust & Minimal-PAL De-C**:
+  - Migrate satellite Rust crates (`taut-polyglot`, `taut-evolve`, `taut-pkg`, `taut-gpu`, `taut-wasm`) into formally verified Pure-Taut `packages/*` modules governed by `taut check --strict-overflow`, Perceus `live=0`, and AOT/Kova parity.
+  - Shrink `crates/taut-rt-src/c/` from `13.4k` LOC to `< 1.5k` LOC (`D-74` Wave 3): JIT reuses the precompiled Pure-Taut runtime, Linux uses Pure-Taut raw `syscall` with zero C and zero `libc`, and macOS/Windows call OS system libraries via `extern "C"` with only minimal OS ABI shims.
+  - Retire `taut-codegen` (Cranelift) once Kova Tier-2 JIT reaches full `taut run --backend jit` parity across hosted platforms.
+- **Stage 2 · Formally Verified Pure-Taut TCB & Front-End/Bridge**:
+  - Implement `packages/taut-kernel/` (Farkas/EUF/BV proof checker and De Bruijn `dep_kernel`) in Pure Taut with mechanized Lean 4 soundness proofs (`0 sorry`), keeping external SMT solvers strictly outside the TCB.
+  - Implement Pure-Taut `packages/taut-compiler/` front-end modules (`taut-syntax`, `taut-mir`, and direct `kova` / `taut-kit/kova_sdk` KIR bridge) retiring Rust `crates/taut-kova`.
+- **Stage 3 · Full Self-Hosting & 3-Stage DDC Bootstrap**:
+  - Port `taut-verify` and `taut-cli`/LSP into Pure-Taut `packages/taut-compiler/`, demote `taut-llvm` to an optional external backend plugin, and compile the Web Playground via `kova --target wasm32`.
+  - Freeze the Rust Stage-0 bootstrap seed and enforce 3-stage Diverse Double-Compiling (DDC) bit-exact bootstrap verification (`S1 == S2A == S2B`).
+
+
 
 
 

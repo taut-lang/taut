@@ -1,0 +1,937 @@
+// packages/taut-evolve/evolve_engine.taut
+// Full Multi-Entity, Enum, Constraint & Capability Evolution Verifier (`check_evolution` parity).
+// Detects breaking field removals, narrowing types/ranges (with concrete counterexamples),
+// wire-tag reuse, unauthorized renames, enum variant/tag/payload/repr breaks, and rolling-upgrade
+// capability mismatches across Backward, Forward, and Full compatibility modes.
+
+import std.encoding.json
+import std.text
+
+pub record CounterexampleEntry {
+    pub field Text
+    pub value Text
+}
+
+pub record EvolutionIssue {
+    pub kind       EvolutionIssueKind
+    pub scope      Text
+    pub field_name Text
+    pub detail     Text
+}
+
+impl EvolutionIssue {
+    pub pure fn new(kind EvolutionIssueKind, scope Text, field_name Text, detail Text) EvolutionIssue {
+        EvolutionIssue { kind, scope, field_name, detail }
+    }
+
+    pub pure fn to_json(self) json.JsonValue {
+        var obj = json.JsonValue.object()
+        obj.put("kind", json.JStr(self.kind.name()))
+        obj.put("scope", json.JStr(self.scope))
+        obj.put("field", json.JStr(self.field_name))
+        obj.put("detail", json.JStr(self.detail))
+        obj
+    }
+}
+
+pub record EntityVerdictReport {
+    pub entity_id             Text
+    pub record_name           Text
+    pub verdict               CompatVerdictKind
+    pub upgrade_safe          Bool
+    pub downgrade_safe        Bool
+    pub counterexamples       List[CounterexampleEntry]
+    pub added_optional_fields List[Text]
+    pub lens_verified         Option[LensDeclMeta]
+    pub issues                List[EvolutionIssue]
+    pub notes                 List[Text]
+}
+
+impl EntityVerdictReport {
+    pub pure fn to_json(self) json.JsonValue {
+        var cx_obj = json.JsonValue.object()
+        for cx in self.counterexamples {
+            cx_obj.put(cx.field, json.JStr(cx.value))
+        }
+        var opt_arr = json.JsonValue.array()
+        for f in self.added_optional_fields {
+            opt_arr.append(json.JStr(f))
+        }
+        var iss_arr = json.JsonValue.array()
+        for iss in self.issues {
+            iss_arr.append(iss.to_json())
+        }
+        var note_arr = json.JsonValue.array()
+        for nt in self.notes {
+            note_arr.append(json.JStr(nt))
+        }
+        var obj = json.JsonValue.object()
+        obj.put("entity_id", json.JStr(self.entity_id))
+        obj.put("record_name", json.JStr(self.record_name))
+        obj.put("verdict", json.JStr(self.verdict.name()))
+        obj.put("upgrade_safe", json.JBool(self.upgrade_safe))
+        obj.put("downgrade_safe", json.JBool(self.downgrade_safe))
+        obj.put("counterexample", cx_obj)
+        obj.put("added_optional_fields", opt_arr)
+        match self.lens_verified {
+            Some(lm) => obj.put("lens_verified", lm.to_json())
+            None => obj.put("lens_verified", json.JsonValue.null())
+        }
+        obj.put("issues", iss_arr)
+        obj.put("notes", note_arr)
+        obj
+    }
+}
+
+pub record EnumVerdictReport {
+    pub enum_name      Text
+    pub verdict        CompatVerdictKind
+    pub upgrade_safe   Bool
+    pub downgrade_safe Bool
+    pub issues         List[EvolutionIssue]
+}
+
+impl EnumVerdictReport {
+    pub pure fn to_json(self) json.JsonValue {
+        var iss_arr = json.JsonValue.array()
+        for iss in self.issues {
+            iss_arr.append(iss.to_json())
+        }
+        var obj = json.JsonValue.object()
+        obj.put("enum_name", json.JStr(self.enum_name))
+        obj.put("verdict", json.JStr(self.verdict.name()))
+        obj.put("upgrade_safe", json.JBool(self.upgrade_safe))
+        obj.put("downgrade_safe", json.JBool(self.downgrade_safe))
+        obj.put("issues", iss_arr)
+        obj
+    }
+}
+
+pub record CapabilityVerdictReport {
+    pub operation  Text
+    pub required   List[Text]
+    pub supported  List[Text]
+    pub compatible Bool
+    pub missing    List[Text]
+}
+
+impl CapabilityVerdictReport {
+    pub pure fn to_json(self) json.JsonValue {
+        var req_arr = json.JsonValue.array()
+        for r in self.required {
+            req_arr.append(json.JStr(r))
+        }
+        var sup_arr = json.JsonValue.array()
+        for s in self.supported {
+            sup_arr.append(json.JStr(s))
+        }
+        var mis_arr = json.JsonValue.array()
+        for m in self.missing {
+            mis_arr.append(json.JStr(m))
+        }
+        var obj = json.JsonValue.object()
+        obj.put("operation", json.JStr(self.operation))
+        obj.put("required", req_arr)
+        obj.put("supported", sup_arr)
+        obj.put("compatible", json.JBool(self.compatible))
+        obj.put("missing", mis_arr)
+        obj
+    }
+}
+
+pub record ProgramEvolutionReport {
+    pub v1_receipt_sha256 Text
+    pub v2_receipt_sha256 Text
+    pub mode              CompatMode
+    pub safe_to_release   Bool
+    pub entities          List[EntityVerdictReport]
+    pub enums             List[EnumVerdictReport]
+    pub capability_checks List[CapabilityVerdictReport]
+}
+
+// =========================================================================
+// 1. Scalar Type Widening & Narrowing Lattice (All Fixed-Width & Core Types)
+// =========================================================================
+
+pure fn ev_canonical_type(raw Text) Text {
+    let s = raw.trim()
+    if s == "Int" {
+        return "Int64"
+    }
+    if s == "Float" {
+        return "Float64"
+    }
+    if s == "Byte" {
+        return "UInt8"
+    }
+    s
+}
+
+pure fn ev_signed_width(ty Text) Int {
+    let c = ev_canonical_type(ty)
+    if c == "Int8" {
+        return 8
+    }
+    if c == "Int16" {
+        return 16
+    }
+    if c == "Int32" {
+        return 32
+    }
+    if c == "Int64" {
+        return 64
+    }
+    0
+}
+
+pure fn ev_unsigned_width(ty Text) Int {
+    let c = ev_canonical_type(ty)
+    if c == "UInt8" {
+        return 8
+    }
+    if c == "UInt16" {
+        return 16
+    }
+    if c == "UInt32" {
+        return 32
+    }
+    if c == "UInt64" {
+        return 64
+    }
+    0
+}
+
+pure fn ev_float_width(ty Text) Int {
+    let c = ev_canonical_type(ty)
+    if c == "Float32" {
+        return 32
+    }
+    if c == "Float64" {
+        return 64
+    }
+    0
+}
+
+/// Returns `true` iff `old_ty` widens losslessly into `new_ty` (strictly wider or equal).
+pub pure fn ev_type_can_widen(old_ty Text, new_ty Text) Bool {
+    let a = ev_canonical_type(old_ty)
+    let b = ev_canonical_type(new_ty)
+    if a == b {
+        return true
+    }
+    let sa = ev_signed_width(a)
+    let sb = ev_signed_width(b)
+    if sa > 0 && sb > 0 && sa <= sb {
+        return true
+    }
+    let ua = ev_unsigned_width(a)
+    let ub = ev_unsigned_width(b)
+    if ua > 0 && ub > 0 && ua <= ub {
+        return true
+    }
+    let fa = ev_float_width(a)
+    let fb = ev_float_width(b)
+    if fa > 0 && fb > 0 && fa <= fb {
+        return true
+    }
+    false
+}
+
+/// Returns `true` iff `old_ty -> new_ty` is an illegal numeric narrowing.
+pub pure fn ev_type_is_narrowing(old_ty Text, new_ty Text) Bool {
+    let a = ev_canonical_type(old_ty)
+    let b = ev_canonical_type(new_ty)
+    if a == b {
+        return false
+    }
+    ev_type_can_widen(b, a)
+}
+
+pure fn ev_text_list_contains(xs List[Text], target Text) Bool {
+    for x in xs {
+        if x == target {
+            return true
+        }
+    }
+    false
+}
+
+pure fn ev_str_lists_equal(a List[Text], b List[Text]) Bool {
+    let na = a.len()
+    if na != b.len() {
+        return false
+    }
+    var i = 0
+    while i < na {
+        if ev_canonical_type(a[i]) != ev_canonical_type(b[i]) {
+            return false
+        }
+        i += 1
+    }
+    true
+}
+
+// =========================================================================
+// 2. Entity Well-Formedness, Field/Constraint Evolution & Lens Mediation
+// =========================================================================
+
+pure fn ev_validate_entity_wf(ent EntitySchema) List[EvolutionIssue] {
+    var issues List[EvolutionIssue] = []
+    let n = ent.fields.len()
+    var i = 0
+    while i < n {
+        let f = ent.fields[i]
+        if f.tag < 1 {
+            issues.push(EvolutionIssue.new(
+                    IssueInvalidTag,
+                    ent.entity_id,
+                    f.name,
+                    "wire tag must be >= 1, found " ++ f.tag.to_text()
+            ))
+        }
+        if ent.is_tag_reserved(f.tag) {
+            issues.push(EvolutionIssue.new(
+                    IssueReservedTagReused,
+                    ent.entity_id,
+                    f.name,
+                    "active field reuses reserved wire tag #" ++ f.tag.to_text()
+            ))
+        }
+        var j = i + 1
+        while j < n {
+            let other = ent.fields[j]
+            if f.tag == other.tag {
+                issues.push(EvolutionIssue.new(
+                        IssueDuplicateTag,
+                        ent.entity_id,
+                        other.name,
+                        "duplicate wire tag #" ++ f.tag.to_text() ++ " shared with `" ++ f.name ++ "`"
+                ))
+            }
+            if f.name == other.name {
+                issues.push(EvolutionIssue.new(
+                        IssueDuplicateFieldName,
+                        ent.entity_id,
+                        other.name,
+                        "duplicate field name `" ++ f.name ++ "`"
+                ))
+            }
+            j += 1
+        }
+        i += 1
+    }
+    issues
+}
+
+pure fn ev_check_entity_pair(
+    old_e EntitySchema,
+    new_e EntitySchema,
+    mode CompatMode,
+    lens Option[LensDeclMeta]
+) EntityVerdictReport {
+    var issues = ev_validate_entity_wf(new_e)
+    var counterexamples List[CounterexampleEntry] = []
+    var added_optional List[Text] = []
+    var notes List[Text] = []
+    var widened = false
+    var narrowed = false
+    var divergent = false
+
+    let lens_ok = match lens {
+        Some(lm) => lm.is_verified()
+        None => false
+    }
+    let lens_loss_fields List[Text] = match lens {
+        Some(lm) => lm.allow_loss_fields
+        None => []
+    }
+
+    if new_e.version < old_e.version {
+        divergent = true
+        issues.push(EvolutionIssue.new(
+                IssueVersionRegression,
+                new_e.entity_id,
+                "",
+                "entity version regressed from v" ++ old_e.version.to_text() ++ " to v" ++ new_e.version.to_text()
+        ))
+    }
+
+    let check_back = match mode {
+        Backward => true
+        Forward => false
+        Full => true
+    }
+    let check_fwd = match mode {
+        Backward => false
+        Forward => true
+        Full => true
+    }
+
+    // 1. Inspect every v1 field against v2 (matched by stable wire tag)
+    for of in old_e.fields {
+        match new_e.find_field_by_tag(of.tag) {
+            Some(nf) => {
+                if of.name != nf.name {
+                    if nf.renamed_from == of.name {
+                        notes.push("authorized rename on tag #" ++ of.tag.to_text() ++ ": `" ++ of.name ++ "` -> `" ++ nf.name ++ "`")
+                        widened = true
+                    } else {
+                        divergent = true
+                        issues.push(EvolutionIssue.new(
+                                IssueTagIdentityChanged,
+                                new_e.entity_id,
+                                nf.name,
+                                "wire tag #" ++ of.tag.to_text() ++ " changed name `" ++ of.name ++ "` -> `" ++ nf.name ++ "` without `renamed_from`"
+                        ))
+                    }
+                }
+                if ev_canonical_type(of.type_name) != ev_canonical_type(nf.type_name) {
+                    if ev_type_can_widen(of.type_name, nf.type_name) {
+                        widened = true
+                        if check_fwd && !lens_ok {
+                            narrowed = true
+                            issues.push(EvolutionIssue.new(
+                                    IssueNumericNarrowing,
+                                    new_e.entity_id,
+                                    nf.name,
+                                    "forward-mode incompatibility: widening `" ++ of.type_name ++ "` -> `" ++ nf.type_name ++ "` cannot be read safely by v1 readers"
+                            ))
+                        } else {
+                            notes.push("lossless numeric widening on `" ++ nf.name ++ "`: " ++ of.type_name ++ " -> " ++ nf.type_name)
+                        }
+                    } else if ev_type_is_narrowing(of.type_name, nf.type_name) {
+                        narrowed = true
+                        issues.push(EvolutionIssue.new(
+                                IssueNumericNarrowing,
+                                new_e.entity_id,
+                                nf.name,
+                                "illegal numeric narrowing `" ++ of.type_name ++ "` -> `" ++ nf.type_name ++ "`"
+                        ))
+                    } else {
+                        divergent = true
+                        issues.push(EvolutionIssue.new(
+                                IssueTypeIncompatible,
+                                new_e.entity_id,
+                                nf.name,
+                                "incompatible type change `" ++ of.type_name ++ "` -> `" ++ nf.type_name ++ "`"
+                        ))
+                    }
+                }
+                // Check value-range constraint tightening vs widening
+                if nf.bounds.has_min {
+                    if !of.bounds.has_min || nf.bounds.min_val > of.bounds.min_val {
+                        narrowed = true
+                        let cx_val = if of.bounds.has_min {
+                            of.bounds.min_val.to_text()
+                        } else if nf.bounds.min_val > -9223372036854775807 {
+                            (nf.bounds.min_val - 1).to_text()
+                        } else {
+                            "i64::MIN"
+                        }
+                        counterexamples.push(CounterexampleEntry { field = nf.name, value = cx_val })
+                        issues.push(EvolutionIssue.new(
+                                IssueRangeNarrowed,
+                                new_e.entity_id,
+                                nf.name,
+                                "lower bound tightened to >= " ++ nf.bounds.min_val.to_text() ++ " (counterexample: " ++ nf.name ++ "=" ++ cx_val ++ ")"
+                        ))
+                    } else if of.bounds.has_min && nf.bounds.min_val < of.bounds.min_val {
+                        widened = true
+                    }
+                } else if of.bounds.has_min {
+                    widened = true
+                }
+                if nf.bounds.has_max {
+                    if !of.bounds.has_max || nf.bounds.max_val < of.bounds.max_val {
+                        narrowed = true
+                        let cx_val = if of.bounds.has_max {
+                            of.bounds.max_val.to_text()
+                        } else if nf.bounds.max_val < 9223372036854775807 {
+                            (nf.bounds.max_val + 1).to_text()
+                        } else {
+                            "i64::MAX"
+                        }
+                        counterexamples.push(CounterexampleEntry { field = nf.name, value = cx_val })
+                        issues.push(EvolutionIssue.new(
+                                IssueRangeNarrowed,
+                                new_e.entity_id,
+                                nf.name,
+                                "upper bound tightened to <= " ++ nf.bounds.max_val.to_text() ++ " (counterexample: " ++ nf.name ++ "=" ++ cx_val ++ ")"
+                        ))
+                    } else if of.bounds.has_max && nf.bounds.max_val > of.bounds.max_val {
+                        widened = true
+                    }
+                } else if of.bounds.has_max {
+                    widened = true
+                }
+                if check_back && !of.required && nf.required && !nf.has_default {
+                    narrowed = true
+                    issues.push(EvolutionIssue.new(
+                            IssueRequiredAddedNoDefault,
+                            new_e.entity_id,
+                            nf.name,
+                            "optional field tightened to required without default"
+                    ))
+                }
+            }
+            None => {
+                let loss_allowed = of.allow_loss || ev_text_list_contains(lens_loss_fields, of.name)
+                if of.required && !of.has_default {
+                    if check_fwd || !loss_allowed {
+                        divergent = true
+                        issues.push(EvolutionIssue.new(
+                                IssueRequiredRemoved,
+                                new_e.entity_id,
+                                of.name,
+                                "required field `" ++ of.name ++ "` (tag #" ++ of.tag.to_text() ++ ") removed without migration policy"
+                        ))
+                    } else {
+                        widened = true
+                        notes.push("removed required field `" ++ of.name ++ "` covered by explicit allow_loss policy")
+                    }
+                } else if check_fwd && !loss_allowed {
+                    divergent = true
+                    issues.push(EvolutionIssue.new(
+                            IssueOptionalRemovedNoPolicy,
+                            new_e.entity_id,
+                            of.name,
+                            "field `" ++ of.name ++ "` removed in Forward/Full mode without allow_loss policy"
+                    ))
+                } else {
+                    widened = true
+                    notes.push("retired optional field `" ++ of.name ++ "` (tag #" ++ of.tag.to_text() ++ ")")
+                }
+            }
+        }
+    }
+
+    // 2. Inspect newly added v2 fields
+    for nf in new_e.fields {
+        if old_e.is_tag_reserved(nf.tag) {
+            divergent = true
+            issues.push(EvolutionIssue.new(
+                    IssueReservedTagReused,
+                    new_e.entity_id,
+                    nf.name,
+                    "field `" ++ nf.name ++ "` reuses retired/reserved wire tag #" ++ nf.tag.to_text() ++ " from v1"
+            ))
+        }
+        match old_e.find_field_by_tag(nf.tag) {
+            Some(_) => {}
+            None => {
+                if check_back && nf.required && !nf.has_default {
+                    divergent = true
+                    issues.push(EvolutionIssue.new(
+                            IssueRequiredAddedNoDefault,
+                            new_e.entity_id,
+                            nf.name,
+                            "required field `" ++ nf.name ++ "` (tag #" ++ nf.tag.to_text() ++ ") added without default"
+                    ))
+                } else {
+                    widened = true
+                    added_optional.push(nf.name)
+                }
+            }
+        }
+    }
+
+    if issues.len() > 0 && !divergent && !narrowed {
+        divergent = true
+    }
+
+    let verdict = if divergent {
+        DivergentBreaking
+    } else if narrowed {
+        NarrowingBreaking
+    } else if widened {
+        WideningBackwardSafe
+    } else {
+        HotfixCompatible
+    }
+
+    let upgrade_safe = verdict.is_safe() || lens_ok
+    let downgrade_safe = match verdict {
+        HotfixCompatible => true
+        WideningBackwardSafe => !check_fwd || lens_ok || added_optional.len() == 0
+        NarrowingBreaking => lens_ok
+        DivergentBreaking => lens_ok
+    }
+
+    EntityVerdictReport {
+        entity_id = new_e.entity_id,
+        record_name = new_e.record_name,
+        verdict,
+        upgrade_safe,
+        downgrade_safe,
+        counterexamples,
+        added_optional_fields = added_optional,
+        lens_verified = lens,
+        issues,
+        notes
+    }
+}
+
+pure fn ev_check_enum_pair(old_en EnumSchema, new_en EnumSchema, mode CompatMode) EnumVerdictReport {
+    var issues List[EvolutionIssue] = []
+    var widened = false
+    var narrowed = false
+    var divergent = false
+
+    let check_fwd = match mode {
+        Backward => false
+        Forward => true
+        Full => true
+    }
+
+    if !old_en.repr.is_empty() && !new_en.repr.is_empty()
+        && ev_canonical_type(old_en.repr) != ev_canonical_type(new_en.repr) {
+        if ev_type_is_narrowing(old_en.repr, new_en.repr) {
+            narrowed = true
+            issues.push(EvolutionIssue.new(
+                    IssueEnumReprNarrowed,
+                    new_en.name,
+                    "",
+                    "enum `@ffi.repr` narrowed from `" ++ old_en.repr ++ "` to `" ++ new_en.repr ++ "`"
+            ))
+        } else if !ev_type_can_widen(old_en.repr, new_en.repr) {
+            divergent = true
+            issues.push(EvolutionIssue.new(
+                    IssueTypeIncompatible,
+                    new_en.name,
+                    "",
+                    "enum `@ffi.repr` changed incompatibly from `" ++ old_en.repr ++ "` to `" ++ new_en.repr ++ "`"
+            ))
+        } else {
+            widened = true
+        }
+    }
+
+    for ov in old_en.variants {
+        match new_en.find_variant_by_name(ov.name) {
+            None => {
+                divergent = true
+                issues.push(EvolutionIssue.new(
+                        IssueEnumVariantRemoved,
+                        new_en.name,
+                        ov.name,
+                        "enum variant `" ++ ov.name ++ "` (tag " ++ ov.tag.to_text() ++ ") removed"
+                ))
+            }
+            Some(nv) => {
+                if ov.tag != nv.tag {
+                    divergent = true
+                    issues.push(EvolutionIssue.new(
+                            IssueEnumTagChanged,
+                            new_en.name,
+                            nv.name,
+                            "enum variant `" ++ nv.name ++ "` changed wire tag from " ++ ov.tag.to_text() ++ " to " ++ nv.tag.to_text()
+                    ))
+                }
+                if !ev_str_lists_equal(ov.payload_types, nv.payload_types) {
+                    divergent = true
+                    issues.push(EvolutionIssue.new(
+                            IssueEnumPayloadChanged,
+                            new_en.name,
+                            nv.name,
+                            "enum variant `" ++ nv.name ++ "` payload signature changed"
+                    ))
+                }
+            }
+        }
+    }
+
+    for nv in new_en.variants {
+        match old_en.find_variant_by_name(nv.name) {
+            Some(_) => {}
+            None => {
+                widened = true
+                if check_fwd {
+                    divergent = true
+                    issues.push(EvolutionIssue.new(
+                            IssueEnumVariantRemoved,
+                            new_en.name,
+                            nv.name,
+                            "additive enum variant `" ++ nv.name ++ "` breaks Forward/Full readers lacking unknown-tag fallback"
+                    ))
+                }
+            }
+        }
+    }
+
+    let verdict = if divergent {
+        DivergentBreaking
+    } else if narrowed {
+        NarrowingBreaking
+    } else if widened {
+        WideningBackwardSafe
+    } else {
+        HotfixCompatible
+    }
+    EnumVerdictReport {
+        enum_name = new_en.name,
+        verdict,
+        upgrade_safe = verdict.is_safe(),
+        downgrade_safe = match verdict {
+            HotfixCompatible => true
+            _ => false
+        },
+        issues
+    }
+}
+
+pure fn ev_check_capabilities(v1 ProgramSchema, v2 ProgramSchema) List[CapabilityVerdictReport] {
+    var out List[CapabilityVerdictReport] = []
+    for c2 in v2.capabilities {
+        var sup List[Text] = []
+        for c1 in v1.capabilities {
+            if c1.operation == c2.operation {
+                for s in c1.supported {
+                    sup.push(s)
+                }
+            }
+        }
+        var missing List[Text] = []
+        for req in c2.required {
+            if !ev_text_list_contains(sup, req) {
+                missing.push(req)
+            }
+        }
+        out.push(CapabilityVerdictReport {
+                operation = c2.operation,
+                required = c2.required,
+                supported = sup,
+                compatible = missing.len() == 0,
+                missing
+        })
+    }
+    out
+}
+
+impl ProgramSchema {
+    /// Checks multi-entity, enum, and capability rolling-upgrade compatibility (`v1 -> v2`).
+    pub pure fn check_evolution(self, next ProgramSchema, mode CompatMode) ProgramEvolutionReport {
+        let v1_hash = self.receipt_sha256()
+        let v2_hash = next.receipt_sha256()
+        var ent_reports List[EntityVerdictReport] = []
+        var enum_reports List[EnumVerdictReport] = []
+        var all_safe = true
+
+        // Entities present in v1
+        for e1 in self.entities {
+            match next.find_entity(e1.entity_id) {
+                Some(e2) => {
+                    let lens = next.find_lens(e2.entity_id)
+                    let er = ev_check_entity_pair(e1, e2, mode, lens)
+                    if !er.upgrade_safe {
+                        all_safe = false
+                    }
+                    ent_reports.push(er)
+                }
+                None => {
+                    all_safe = false
+                    let iss = [
+                        EvolutionIssue.new(
+                            IssueEntityRemoved,
+                            e1.entity_id,
+                            "",
+                            "entity `" ++ e1.entity_id ++ "` present in v1 was removed in v2"
+                        )
+                    ]
+                    ent_reports.push(EntityVerdictReport {
+                            entity_id = e1.entity_id,
+                            record_name = e1.record_name,
+                            verdict = DivergentBreaking,
+                            upgrade_safe = false,
+                            downgrade_safe = false,
+                            counterexamples = [],
+                            added_optional_fields = [],
+                            lens_verified = None,
+                            issues = iss,
+                            notes = []
+                    })
+                }
+            }
+        }
+
+        // Brand-new entities introduced in v2
+        for e2 in next.entities {
+            match self.find_entity(e2.entity_id) {
+                Some(_) => {}
+                None => {
+                    let wf = ev_validate_entity_wf(e2)
+                    let ok = wf.len() == 0
+                    if !ok {
+                        all_safe = false
+                    }
+                    ent_reports.push(EntityVerdictReport {
+                            entity_id = e2.entity_id,
+                            record_name = e2.record_name,
+                            verdict = if ok { WideningBackwardSafe } else { DivergentBreaking },
+                            upgrade_safe = ok,
+                            downgrade_safe = ok,
+                            counterexamples = [],
+                            added_optional_fields = [],
+                            lens_verified = next.find_lens(e2.entity_id),
+                            issues = wf,
+                            notes = ["new entity added in v2"]
+                    })
+                }
+            }
+        }
+
+        // Enums present in v1
+        for en1 in self.enums {
+            match next.find_enum(en1.name) {
+                Some(en2) => {
+                    let enr = ev_check_enum_pair(en1, en2, mode)
+                    if !enr.upgrade_safe {
+                        all_safe = false
+                    }
+                    enum_reports.push(enr)
+                }
+                None => {
+                    all_safe = false
+                    let iss = [
+                        EvolutionIssue.new(
+                            IssueEnumVariantRemoved,
+                            en1.name,
+                            "",
+                            "enum `" ++ en1.name ++ "` present in v1 was removed in v2"
+                        )
+                    ]
+                    enum_reports.push(EnumVerdictReport {
+                            enum_name = en1.name,
+                            verdict = DivergentBreaking,
+                            upgrade_safe = false,
+                            downgrade_safe = false,
+                            issues = iss
+                    })
+                }
+            }
+        }
+
+        let cap_reports = ev_check_capabilities(self, next)
+        for cr in cap_reports {
+            if !cr.compatible {
+                all_safe = false
+            }
+        }
+
+        ProgramEvolutionReport {
+            v1_receipt_sha256 = v1_hash,
+            v2_receipt_sha256 = v2_hash,
+            mode,
+            safe_to_release = all_safe,
+            entities = ent_reports,
+            enums = enum_reports,
+            capability_checks = cap_reports
+        }
+    }
+}
+
+impl ProgramEvolutionReport {
+    pub pure fn total_issue_count(self) Int {
+        var total = 0
+        for e in self.entities {
+            let k = e.issues.len()
+            if k <= 1000000 && total <= 1000000 {
+                total += k
+            }
+        }
+        for en in self.enums {
+            let k = en.issues.len()
+            if k <= 1000000 && total <= 1000000 {
+                total += k
+            }
+        }
+        for c in self.capability_checks {
+            let k = c.missing.len()
+            if k <= 1000000 && total <= 1000000 {
+                total += k
+            }
+        }
+        total
+    }
+
+    pub pure fn to_json(self) json.JsonValue {
+        var ents = json.JsonValue.array()
+        for e in self.entities {
+            ents.append(e.to_json())
+        }
+        var ens = json.JsonValue.array()
+        for en in self.enums {
+            ens.append(en.to_json())
+        }
+        var caps = json.JsonValue.array()
+        for c in self.capability_checks {
+            caps.append(c.to_json())
+        }
+        var obj = json.JsonValue.object()
+        obj.put("v1_receipt_sha256", json.JStr(self.v1_receipt_sha256))
+        obj.put("v2_receipt_sha256", json.JStr(self.v2_receipt_sha256))
+        obj.put("mode", json.JStr(self.mode.name()))
+        obj.put("safe_to_release", json.JBool(self.safe_to_release))
+        obj.put("entities", ents)
+        obj.put("enums", ens)
+        obj.put("capability_checks", caps)
+        obj
+    }
+
+    pub pure fn to_json_string(self) Text {
+        self.to_json().stringify()
+    }
+
+    pub pure fn format_summary(self, v1_label Text, v2_label Text) Text {
+        let b = text.TextBuilder.new()
+        b.push("Evolution Compatibility Check: ")
+        b.push(v1_label)
+        b.push(" -> ")
+        b.push_line(v2_label)
+        b.push("  v1 receipt sha256: ")
+        b.push_line(self.v1_receipt_sha256)
+        b.push("  v2 receipt sha256: ")
+        b.push_line(self.v2_receipt_sha256)
+        b.push("  safe_to_release:   ")
+        b.push_line(if self.safe_to_release { "true" } else { "false" })
+        for ent in self.entities {
+            b.push("  entity `")
+            b.push(ent.entity_id)
+            b.push("` (")
+            b.push(ent.record_name)
+            b.push("): verdict=")
+            b.push(ent.verdict.name())
+            b.push(" upgrade_safe=")
+            b.push(if ent.upgrade_safe { "true" } else { "false" })
+            b.push(" downgrade_safe=")
+            b.push_line(if ent.downgrade_safe { "true" } else { "false" })
+            for iss in ent.issues {
+                b.push("    - [")
+                b.push(iss.kind.name())
+                b.push("] ")
+                b.push_line(iss.detail)
+            }
+        }
+        for en in self.enums {
+            b.push("  enum `")
+            b.push(en.enum_name)
+            b.push("`: verdict=")
+            b.push_line(en.verdict.name())
+            for iss in en.issues {
+                b.push("    - [")
+                b.push(iss.kind.name())
+                b.push("] ")
+                b.push_line(iss.detail)
+            }
+        }
+        for cap in self.capability_checks {
+            if !cap.compatible {
+                b.push("  capability `")
+                b.push(cap.operation)
+                b.push("`: MISSING ")
+                b.push_int(cap.missing.len())
+                b.push_line(" required capability(ies)")
+            }
+        }
+        b.finish()
+    }
+}
