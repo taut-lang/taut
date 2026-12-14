@@ -194,37 +194,7 @@ impl LspServer {
                     }));
                 }
             }
-            // Quick Fix 2: `E0420` direct field mutation on invariant record -> wrap in `mutate <var> { ... }`
-            if d.code == "E0420" {
-                let indent_len = line_str.len() - line_str.trim_start().len();
-                let indent = &line_str[..indent_len];
-                let trimmed = line_str.trim();
-                if let Some(dot_idx) = trimmed.find('.') {
-                    let var_name = trimmed[..dot_idx].trim();
-                    if !var_name.is_empty() {
-                        let wrapped = format!(
-                            "{}mutate {} {{\n{}    {}\n{}}}",
-                            indent, var_name, indent, trimmed, indent
-                        );
-                        actions.push(json!({
-                            "title": format!("Wrap invariant mutation in `mutate {} {{ ... }}`", var_name),
-                            "kind": "quickfix",
-                            "isPreferred": true,
-                            "edit": {
-                                "changes": {
-                                    uri: [{
-                                        "range": {
-                                            "start": { "line": dl, "character": 0 },
-                                            "end": { "line": dl, "character": line_str.len() }
-                                        },
-                                        "newText": wrapped
-                                    }]
-                                }
-                            }
-                        }));
-                    }
-                }
-            }
+            // Quick Fix 2 (D-65): `mutate` is retired; `where` / field invariants are checked automatically.
             // Quick Fix 3: Counterexample-to-Test — synthesize a runnable `test fn` from Z3 counterexample
             if !d.counterexample.is_empty() {
                 let prog = self

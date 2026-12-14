@@ -364,7 +364,7 @@ fn block_needs_houdini_synthesis(blk: &Block) -> bool {
                     return true;
                 }
             }
-            Stmt::Mutate { body, .. } | Stmt::Phase { body, .. } | Stmt::Defer { body, .. } => {
+            Stmt::Phase { body, .. } | Stmt::Defer { body, .. } => {
                 if block_needs_houdini_synthesis(body) {
                     return true;
                 }

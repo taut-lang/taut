@@ -75,12 +75,6 @@ impl CheckerCtx {
                 Stmt::Assert { cond, .. } => {
                     self.check_expr_effects(cond, in_async, in_pure, no_heap, fn_name, inside_block_on);
                 }
-                Stmt::Mutate { body, .. } => {
-                    let prev = self.in_critical_section;
-                    self.in_critical_section = Some("mutate");
-                    self.check_block_effects(body, in_async, in_pure, no_heap, fn_name, inside_block_on);
-                    self.in_critical_section = prev;
-                }
                 Stmt::Phase { target, body, .. } => {
                     let prev = self.in_critical_section;
                     self.in_critical_section = Some("phase");

@@ -78,7 +78,7 @@ pub(super) fn rename_ident_in_block_checked(blk: &mut Block, old_name: &str, new
             | Stmt::Break { .. }
             | Stmt::Continue { .. } => {}
             Stmt::Assign { .. }
-            | Stmt::Mutate { .. }
+           
             | Stmt::Phase { .. }
             | Stmt::While { .. }
             | Stmt::For { .. }
@@ -462,8 +462,7 @@ pub(super) fn block_contains_old(blk: &Block) -> bool {
         | Stmt::Expr { expr: e, .. } => expr_contains_old(e),
         Stmt::While { cond, body, .. } => expr_contains_old(cond) || block_contains_old(body),
         Stmt::For { iter, body, .. } => expr_contains_old(iter) || block_contains_old(body),
-        Stmt::Mutate { body, .. }
-        | Stmt::Phase { body, .. }
+        Stmt::Phase { body, .. }
         | Stmt::Defer { body, .. }
         | Stmt::Ghost { body, .. } => {
             block_contains_old(body)
@@ -762,16 +761,35 @@ pub(super) fn substitute_expr_idents(expr: &Expr, map: &BTreeMap<String, Expr>) 
                 body: Box::new(substitute_expr_idents(body, &inner_map)),
             }
         }
-        ExprKind::Call { callee, args } => ExprKind::Call {
-            callee: callee.clone(),
-            args: args
-                .iter()
-                .map(|a| CallArg {
-                    name: a.name.clone(),
-                    value: substitute_expr_idents(&a.value, map),
-                })
-                .collect(),
-        },
+        ExprKind::Call { callee, args } => {
+            // DEF-87: Substitute receivers inside method-call callees (e.g. `self.raw()`,
+            // `bb.raw()`, `xs.len()`), while keeping direct free-function `Ident` callees intact.
+            let new_callee = match &callee.kind {
+                ExprKind::Ident(_) => callee.clone(),
+                ExprKind::GenericInst { expr: inner, type_args } => match &inner.kind {
+                    ExprKind::Ident(_) => callee.clone(),
+                    _ => Box::new(Expr {
+                        kind: ExprKind::GenericInst {
+                            expr: Box::new(substitute_expr_idents(inner, map)),
+                            type_args: type_args.clone(),
+                        },
+                        span: callee.span,
+                        id: Default::default(),
+                    }),
+                },
+                _ => Box::new(substitute_expr_idents(callee, map)),
+            };
+            ExprKind::Call {
+                callee: new_callee,
+                args: args
+                    .iter()
+                    .map(|a| CallArg {
+                        name: a.name.clone(),
+                        value: substitute_expr_idents(&a.value, map),
+                    })
+                    .collect(),
+            }
+        }
         ExprKind::If {
             cond,
             then_block,
@@ -951,16 +969,24 @@ pub(super) fn substitute_field_idents(expr: &Expr, fields: &[FieldDecl], prefix:
                     body: Box::new(rewrite(body, &inner_fields, prefix)),
                 }
             }
-            ExprKind::Call { callee, args } => ExprKind::Call {
-                callee: callee.clone(),
-                args: args
-                    .iter()
-                    .map(|a| CallArg {
-                        name: a.name.clone(),
-                        value: rewrite(&a.value, fields, prefix),
-                    })
-                    .collect(),
-            },
+            ExprKind::Call { callee, args } => {
+                // DEF-94: Rewrite record field receivers in method calls (`block_id.raw()`,
+                // `self.block_id.raw()`, `xs.len()`), preserving direct free-function `Ident` callees.
+                let new_callee = match &callee.kind {
+                    ExprKind::Ident(_) => callee.clone(),
+                    _ => Box::new(rewrite(callee, fields, prefix)),
+                };
+                ExprKind::Call {
+                    callee: new_callee,
+                    args: args
+                        .iter()
+                        .map(|a| CallArg {
+                            name: a.name.clone(),
+                            value: rewrite(&a.value, fields, prefix),
+                        })
+                        .collect(),
+                }
+            }
             other => other.clone(),
         };
         Expr { kind, span: e.span , id: Default::default() }
@@ -976,10 +1002,14 @@ pub(super) fn substitute_self_fields(expr: &Expr) -> Expr {
                     return Expr {
                         kind: ExprKind::Ident(field.clone()),
                         span: expr.span,
-                     id: Default::default() };
+                        id: Default::default(),
+                    };
                 }
             }
-            expr.kind.clone()
+            ExprKind::Field {
+                target: Box::new(substitute_self_fields(target)),
+                field: field.clone(),
+            }
         }
         ExprKind::Binary { op, left, right } => ExprKind::Binary {
             op: *op,
@@ -990,12 +1020,55 @@ pub(super) fn substitute_self_fields(expr: &Expr) -> Expr {
             op: *op,
             expr: Box::new(substitute_self_fields(inner)),
         },
+        ExprKind::Cast { expr: inner, ty } => ExprKind::Cast {
+            expr: Box::new(substitute_self_fields(inner)),
+            ty: ty.clone(),
+        },
+        ExprKind::Index { target, index } => ExprKind::Index {
+            target: Box::new(substitute_self_fields(target)),
+            index: Box::new(substitute_self_fields(index)),
+        },
+        ExprKind::Call { callee, args } => {
+            let new_callee = match &callee.kind {
+                ExprKind::Ident(_) => callee.clone(),
+                _ => Box::new(substitute_self_fields(callee)),
+            };
+            ExprKind::Call {
+                callee: new_callee,
+                args: args
+                    .iter()
+                    .map(|a| CallArg {
+                        name: a.name.clone(),
+                        value: substitute_self_fields(&a.value),
+                    })
+                    .collect(),
+            }
+        }
+        ExprKind::If {
+            cond,
+            then_block,
+            else_branch,
+        } => ExprKind::If {
+            cond: Box::new(substitute_self_fields(cond)),
+            then_block: Block {
+                stmts: then_block.stmts.clone(),
+                tail: then_block
+                    .tail
+                    .as_ref()
+                    .map(|t| Box::new(substitute_self_fields(t))),
+                span: then_block.span,
+            },
+            else_branch: else_branch
+                .as_ref()
+                .map(|eb| Box::new(substitute_self_fields(eb))),
+        },
         other => other.clone(),
     };
     Expr {
         kind,
         span: expr.span,
-     id: Default::default() }
+        id: Default::default(),
+    }
 }
 
 pub(super) fn collect_expr_float_refs(expr: &Expr, out: &mut BTreeSet<String>) {

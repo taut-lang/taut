@@ -155,9 +155,7 @@ pub pure fn identity_gen[T](v T) T { v }
 pub fn test_records_mutate_impl() Int {
     var p = Point { x = 3, y = 4 }
     let p2 = Point { ..p, x = 10 }
-    mutate p {
-        p.x += 2
-    }
+    p.x += 2
     p.shift(1, 5)
     // p = (6, 9) -> manhattan = 15; p2 = (10, 4) -> manhattan = 14
     p.manhattan() * 100 + p2.manhattan()

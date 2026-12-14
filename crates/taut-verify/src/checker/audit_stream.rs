@@ -405,8 +405,7 @@ fn block_mentions_linear(
                         .as_ref()
                         .is_some_and(|p| block_mentions_linear(p, self_is_linear, linear_names))
             }
-            Stmt::Mutate { body, .. }
-            | Stmt::Phase { body, .. }
+            Stmt::Phase { body, .. }
             | Stmt::Defer { body, .. }
             | Stmt::Ghost { body, .. } => block_mentions_linear(body, self_is_linear, linear_names),
             Stmt::While { cond, body, .. } => {
@@ -531,8 +530,7 @@ fn block_has_any_loop(blk: &Block) -> bool {
     for s in &blk.stmts {
         let hit = match s {
             Stmt::While { .. } | Stmt::For { .. } => true,
-            Stmt::Mutate { body, .. }
-            | Stmt::Phase { body, .. }
+            Stmt::Phase { body, .. }
             | Stmt::Defer { body, .. }
             | Stmt::Ghost { body, .. } => block_has_any_loop(body),
             Stmt::Let { value, .. }
@@ -601,8 +599,7 @@ fn collect_block_idents(blk: &Block, out: &mut BTreeSet<String>) {
                     collect_block_idents(p, out);
                 }
             }
-            Stmt::Mutate { body, .. }
-            | Stmt::Phase { body, .. }
+            Stmt::Phase { body, .. }
             | Stmt::Defer { body, .. }
             | Stmt::Ghost { body, .. } => collect_block_idents(body, out),
             Stmt::While { cond, body, .. } => {
@@ -933,8 +930,7 @@ pub(super) fn collect_needed_node_spans(
                         self.visit_block(p);
                     }
                 }
-                Stmt::Mutate { body, .. }
-                | Stmt::Phase { body, .. }
+                Stmt::Phase { body, .. }
                 | Stmt::Defer { body, .. }
                 | Stmt::Ghost { body, .. } => self.visit_block(body),
                 Stmt::While {

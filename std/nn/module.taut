@@ -335,10 +335,8 @@ impl AdamW {
             let p = group.items[i]
             let pd = mutex_get(p.cell)
             let st = adamw_state_new(len(pd.data))
-            mutate self {
-                self.params = push(self.params, p)
-                self.states = push(self.states, st)
-            }
+            self.params = push(self.params, p)
+            self.states = push(self.states, st)
             i += 1
         }
     }
@@ -389,9 +387,7 @@ impl SGD {
         var i = 0
         while i < len(group.items) {
             let p = group.items[i]
-            mutate self {
-                self.params = push(self.params, p)
-            }
+            self.params = push(self.params, p)
             i += 1
         }
     }
@@ -485,10 +481,8 @@ impl GradScaler {
             opt.zero_grad()
             let next_s = cur_s * bf
             let safe_s PosFloat = if next_s > 0.0 && is_finite(next_s) { next_s } else { cur_s }
-            mutate self {
-                self.current_scale = safe_s
-                self.steps_since = 0
-            }
+            self.current_scale = safe_s
+            self.steps_since = 0
             return false
         }
         opt.step()
@@ -497,14 +491,10 @@ impl GradScaler {
             let next_s = cur_s * gf
             let safe_s PosFloat = if next_s > 0.0 && next_s < 65536.0
                 && is_finite(next_s) { next_s } else { cur_s }
-            mutate self {
-                self.current_scale = safe_s
-                self.steps_since = 0
-            }
+            self.current_scale = safe_s
+            self.steps_since = 0
         } else {
-            mutate self {
-                self.steps_since = next_steps
-            }
+            self.steps_since = next_steps
         }
         true
     }
@@ -521,10 +511,8 @@ impl GradScaler {
             opt.zero_grad()
             let next_s = cur_s * bf
             let safe_s PosFloat = if next_s > 0.0 && is_finite(next_s) { next_s } else { cur_s }
-            mutate self {
-                self.current_scale = safe_s
-                self.steps_since = 0
-            }
+            self.current_scale = safe_s
+            self.steps_since = 0
             return false
         }
         opt.step()
@@ -533,14 +521,10 @@ impl GradScaler {
             let next_s = cur_s * gf
             let safe_s PosFloat = if next_s > 0.0 && next_s < 65536.0
                 && is_finite(next_s) { next_s } else { cur_s }
-            mutate self {
-                self.current_scale = safe_s
-                self.steps_since = 0
-            }
+            self.current_scale = safe_s
+            self.steps_since = 0
         } else {
-            mutate self {
-                self.steps_since = next_steps
-            }
+            self.steps_since = next_steps
         }
         true
     }

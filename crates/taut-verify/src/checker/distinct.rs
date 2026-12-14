@@ -95,6 +95,31 @@ impl CheckerCtx {
         None
     }
 
+    /// Returns `Some(distinct_name)` if `ty` (unwrapping ONLY unpredicated transparent aliases)
+    /// resolves directly to a nominal `@distinct` type with a `where` predicate (with NO stricter
+    /// transparent refinement predicate layered on top). Because `@distinct` types are strictly
+    /// nominal (`D-54`) and can only be constructed through verified `T.from(...)`/`T.new(...)`
+    /// boundaries or closure-proved `@derive(Add/Sub)`, any well-typed expression of nominal type
+    /// `T` already satisfies `T`'s `where` invariant (`DEF-95`/`DEF-99`).
+    pub(super) fn is_pure_distinct_refinement(&self, ty: &TypeExpr) -> Option<String> {
+        let mut cur = ty.clone();
+        for _ in 0..16 {
+            let TypeExpr::Named { name, args, .. } = cur else {
+                return None;
+            };
+            let alias = self.type_aliases.get(&name)?;
+            if alias.is_distinct {
+                return alias.predicate.as_ref().map(|_| alias.name.clone());
+            }
+            if alias.predicate.is_some() {
+                // Transparent refinement alias on top of a distinct/base type: must still check!
+                return None;
+            }
+            cur = instantiate_alias_base(alias, &args);
+        }
+        None
+    }
+
     /// Returns `true` iff `name` refers to a `@distinct` type alias.
     pub(super) fn is_distinct_type_name(&self, name: &str) -> bool {
         self.type_aliases.get(name).is_some_and(|ta| ta.is_distinct)
@@ -372,12 +397,15 @@ impl CheckerCtx {
             return;
         }
         if let Some(pred) = &ta.predicate {
-            let obligation_expr = subst_expr_for_self(pred, arg_expr);
+            // DEF-97: Replace embedded call expressions (`T.from(callee(...))`) with their
+            // ANF proof return symbols (`__call_ret_N`) so callee `ensures` premises prove `where`!
+            let resolved_arg = self.replace_call_ret_syms(arg_expr);
+            let obligation_expr = subst_expr_for_self(pred, &resolved_arg);
             let mut l0_ok = matches!(env.check_predicate(&obligation_expr, None), L0Result::Proved);
             if !l0_ok
                 && let Some(sk) = self.repr_scalar_kind_of_ty(base_ty)
                 && sk.is_float()
-                && let Some((lo, hi)) = env.eval_abs_float_with_prec(arg_expr, None, Some(sk))
+                && let Some((lo, hi)) = env.eval_abs_float_with_prec(&resolved_arg, None, Some(sk))
                 && let Some(true) = check_float_interval_l0(pred, lo, hi)
             {
                 l0_ok = true;
@@ -396,6 +424,13 @@ impl CheckerCtx {
             }
             let mut q = self.new_smt_query();
             self.declare_query_vars(&mut q, smt_int_vars);
+            if let ExprKind::Ident(sym) = &resolved_arg.kind
+                && !smt_int_vars.contains(sym)
+                && !self.cur_bool_vars.contains(sym)
+                && !self.cur_float_sorts.contains_key(sym)
+            {
+                q.declare_int(sym.clone());
+            }
             for (prem, psub) in smt_premises {
                 let _ = q.add_premise_expr(prem, psub);
             }
@@ -745,12 +780,13 @@ impl CheckerCtx {
                 if let Some(ta) = dname.and_then(|n| self.type_aliases.get(n))
                     && ta.is_distinct
                 {
-                    let arg_abs = env.eval_abs_int(&args[0].value, None);
+                    let resolved_arg = self.replace_call_ret_syms(&args[0].value);
+                    let arg_abs = env.eval_abs_int(&resolved_arg, None);
                     env.set_int(name.to_string(), arg_abs);
                     if self.is_repr_int_ty(&ta.base) {
                         smt_int_vars.insert(name.to_string());
                         smt_premises.push((
-                            Self::make_bind_eq(name.to_string(), args[0].value.clone(), value.span),
+                            Self::make_bind_eq(name.to_string(), resolved_arg, value.span),
                             BTreeMap::new(),
                         ));
                     }

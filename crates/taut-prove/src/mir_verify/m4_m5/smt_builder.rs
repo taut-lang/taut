@@ -617,7 +617,10 @@ impl M5SmtBuilder {
             }
         };
         script.push_str(&format!("(set-logic {})\n", logic));
-        script.push_str("(set-option :rlimit 4000000)\n");
+        // Mixed BV+LIA bitfield obligations (e.g. 3-field symbolic `bf_all_sym_ok`) can approach
+        // 4M Z3 rlimit steps across Z3 4.8.12 / 4.13+ under parallel CI load; 12M stays fast
+        // (<200ms) while eliminating flaky `z3 returned unknown` timeouts.
+        script.push_str("(set-option :rlimit 12000000)\n");
         script.push_str(&format!(
             "(set-option :smt.random_seed {})\n",
             crate::smt::effective_smt_random_seed()

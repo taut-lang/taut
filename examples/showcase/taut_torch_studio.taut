@@ -229,11 +229,9 @@ fn train_epochs(inout st TorchState, ds TorchDataset, n_epochs Int, lr nn.PosFlo
         let acc = compute_accuracy(logits.data(), ds.y, ds.count, 4)
         loss.backward()
         st.opt.step()
-        mutate st {
-            st.loss_hist = push(st.loss_hist, lval)
-            st.acc_hist = push(st.acc_hist, acc)
-            st.epochs = st.epochs + 1
-        }
+        st.loss_hist = push(st.loss_hist, lval)
+        st.acc_hist = push(st.acc_hist, acc)
+        st.epochs = st.epochs + 1
         ep += 1
     }
 }

@@ -227,8 +227,7 @@ pub fn expr_references_ghost_field(
                         .as_ref()
                         .is_some_and(|p| walk_block(p, ghost_fields, self_record))
             }
-            Stmt::Mutate { body, .. }
-            | Stmt::Phase { body, .. }
+            Stmt::Phase { body, .. }
             | Stmt::Defer { body, .. }
             | Stmt::Ghost { body, .. } => walk_block(body, ghost_fields, self_record),
             Stmt::While {

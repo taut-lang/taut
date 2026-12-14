@@ -331,8 +331,7 @@ fn scan_stmt_ast(stmt: &Stmt, extern_names: &BTreeSet<String>, out: &mut FnAstSc
             out.max_line = out.max_line.max(span.line);
             scan_expr_ast(cond, extern_names, out);
         }
-        Stmt::Mutate { body, span, .. }
-        | Stmt::Phase { body, span, .. }
+        Stmt::Phase { body, span, .. }
         | Stmt::Defer { body, span } => {
             out.max_line = out.max_line.max(span.line);
             scan_block_ast(body, extern_names, out);

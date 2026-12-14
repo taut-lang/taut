@@ -86,7 +86,6 @@ mod tests {
             TokenKind::Match,
             TokenKind::Return,
             TokenKind::Assert,
-            TokenKind::Mutate,
             TokenKind::True,
             TokenKind::False,
         ];

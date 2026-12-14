@@ -911,7 +911,7 @@ pub fn bad_overlap() Int {
             excl_rep.diagnostics
         );
 
-        // 5. No-`await` inside `mutate` / `mutex_lock` critical sections (`E0603`)
+        // 5. No-`await` while invariant record is unsealed (`D-65`) or inside `mutex_lock` critical section (`E0603`)
         let crit_prog = parse(
             r#"
 pub record Counter {
@@ -920,15 +920,14 @@ pub record Counter {
 
 pub async fn bad_await_in_mutate_and_lock() Int {
     var c = Counter { n = 1 }
-    mutate c {
-        let v = await yield_val(1)
-        c.n = c.n + v
-    }
+    c.n = -1
+    let v = await yield_val(1)
+    c.n = 1
     let m = mutex_new(10)
     mutex_lock(m)
     let w = await yield_val(2)
     mutex_unlock(m)
-    c.n + w
+    c.n + v + w
 }
 "#,
         )

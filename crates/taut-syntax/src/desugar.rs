@@ -192,8 +192,7 @@ fn check_stmt_closed(stmt: &Stmt, ctx: &str) -> Result<(), String> {
             }
             check_block_closed(body, ctx)
         }
-        Stmt::Mutate { body, .. }
-        | Stmt::Defer { body, .. }
+        Stmt::Defer { body, .. }
         | Stmt::Phase { body, .. }
         | Stmt::Ghost { body, .. } => check_block_closed(body, ctx),
     }
@@ -556,6 +555,23 @@ mod tests {
         // `loop` is NOT a hard keyword — ordinary identifiers remain valid.
         let ok = parse("pub pure fn f(loop Int) Int { let x = loop + 1; x }\n");
         assert!(ok.is_ok(), "expected `loop` as ordinary identifier to parse, got {:?}", ok);
+    }
+
+    #[test]
+    fn retired_mutate_syntax_rejected_with_guidance_while_ident_allowed() {
+        let err = parse("pub fn f() { var x = 1\n mutate x { x = 2 } }\n").unwrap_err();
+        assert!(
+            err.message.contains("D-65"),
+            "expected D-65 guidance on retired `mutate x {{ ... }}`, got: {}",
+            err.message
+        );
+        // `mutate` is NOT a hard keyword (`36 -> 35` core keywords) — ordinary identifiers remain valid.
+        let ok = parse("pub pure fn mutate(mutate Int) Int { let x = mutate + 1; x }\n");
+        assert!(
+            ok.is_ok(),
+            "expected `mutate` as ordinary identifier to parse, got {:?}",
+            ok
+        );
     }
 
     #[test]

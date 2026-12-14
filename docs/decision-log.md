@@ -329,7 +329,7 @@ Building large pure-Taut compilers and runtimes (`kova`, `anvil`, `plumb`, `spin
 ## 2026-12-14 · Standard Library Tiering, Frozen `api/` Liskov Gate & 3-Axis `taut.toml` Compatibility (`D-69`, `D-70`)
 
 ### Problem Statement & Ecosystem Drivers
-As Taut moves toward `1.0` with a growing pure-Taut ecosystem (`kova`, `anvil`, `plumb`, `spindle`, `wasmvm`, `keel`, `p9ir`, `taut-kit`), two stability gaps needed a permanent mechanical solution:
+As Taut moves toward `1.0` with a growing pure-Taut ecosystem (`kova`, `anvil`, `plumb`, `pivot`, `wasmvm`, `keel`, `p9ir`, `taut-kit`), two stability gaps needed a permanent mechanical solution:
 1. **Unchecked `std/` API & formal-contract drift**: Breaking changes to a public signature, `pub` field visibility, `pure`/`@mem.no_heap` guarantee, or even a tightened `requires` / loosened `ensures` clause silently broke downstream callers' proofs without a CI compatibility gate.
 2. **Coupled compiler/stdlib/semantics versioning**: A single `min_taut_version` floor could not distinguish between (a) the maximum `std/` API surface a package is allowed to depend on (`taut = "X.Y"`), (b) which newer compiler toolchain should be invoked automatically (`toolchain = "tautX.Y.Z"`), and (c) opt-in per-package behavioral switches (`[compat]`).
 
@@ -343,6 +343,21 @@ As Taut moves toward `1.0` with a growing pure-Taut ecosystem (`kova`, `anvil`, 
    - Like Go's `GOTOOLCHAIN`, switching to a newer compiler binary without switching `std/` causes subtle runtime/intrinsic skew. Re-executing with `TAUT_TOOLCHAIN_REEXEC=1` and binding `TAUT_STD_DIR` to the switched toolchain's bundled `share/taut/std/` keeps compiler, `std/`, and `api/` locked in lockstep while leaving `TAUT_TOOLCHAIN=local` as the zero-overhead default.
 4. **Why `D-69` separates Tier-0 freestanding, Tier-1 frozen hosted `std/`, and Tier-2 `packages/*`**:
    - Freezing domain-specific AI/UI/Web/DB frameworks inside `std/` at `1.0` would either ossify fast-moving frameworks or force breaking `std/` changes. Tiering guarantees Tier-0 stays bare-metal safe (`keel`), Tier-1 stays backwards-compatible forever under `D-70`, and Tier-2 iterates independently in `packages/*`.
+
+---
+
+## 2026-12-14 · Automatic `where` Restoration (`D-65`), Multi-Dialect Assembler Architecture (`D-68`) & `@distinct`/Flat-POD Soundness Closure
+
+### Engineering Rationale
+1. **Why retire `mutate x { ... }` (`D-65`, `36 -> 35` hard keywords)**:
+   - Milestone M1 already introduced automatic invariant restoration for `inout self` methods on invariant-bearing records, proving that the verifier's SSA tracking + escape chokepoints (`E0502`) can verify multi-field updates without manual `mutate` blocks. Extending `cur_unsealed_records` tracking uniformly to all `var`/`inout` records (with branch-exit speculative sealing, block-local scope-exit sealing, early-return sealing, and automatic MIR CFG multi-field escape windows) eliminated 110 boilerplate `mutate` blocks across `std/`, `packages/`, and `examples/` while preserving 100% fail-closed soundness on every red-team and meta-soundness escape test (`E0421`/`E0502`/`E0412`) and freeing `mutate` as a regular identifier (`36 -> 35` core hard keywords).
+2. **Why separate `kova/mod_asm`, `p9ir`, and `p9ir/goabi/` (`D-68`) and retire `kova/mod_coro`**:
+   - Keeping assembly parsing and direct object emission in `kova/mod_asm` gives every dialect (`gas`, `intel`/`nasm`/`masm`, `plan9`) direct access to Kova's verified ISA encoders and ELF/Mach-O/COFF validators with zero external assembler dependency. Isolating Go-specific runtime conventions in `p9ir/goabi/` keeps `p9ir`'s `AsmIR -> KIR SSA` semantic lifter and `QF_ABV` equivalence prover reusable across non-Go assembly while guaranteeing graceful fallback to `kova/mod_asm` for unlifted/privileged instructions. Meanwhile, stackless coroutine state-machine lowering belongs cleanly in frontend tooling (`taut-kit/coro_kit`) rather than Kova Ring-2 (`mod_coro`).
+3. **Critical Compiler/Verifier Defects Closed Together (`DEF-87`–`DEF-99`)**:
+   - `DEF-90`: Made Kova's `compute_borrowed_flat_loads` fail-closed across all instruction/terminator uses so packed narrow-field flat-POD records (`6×Int32 = 24B`) never alias unpacked 48B copy slots in `xs[i] = xs[j]`.
+   - `DEF-96`: Preserved concrete pre-lowering types across `.raw()` erasure and restricted `@distinct` primitive operator overloading to explicit trait impls only, stopping inherent `impl A { fn add(...) }` from hijacking `self.raw() + d` into infinite recursion across all 4 backends.
+   - `DEF-87/88/91/92/94/95/97/98/99`: Closed every remaining `@distinct` verifier friction point (method-callee substitution in `requires`/`where`, closure-capture type fact propagation, plain-record `@distinct` field escalation, Copy exclusivity `resolve_repr_type`, record `where` & `ensures result.field.raw()` SMT declarations, nominal `@distinct` refinement trust, and inline `T.from(callee(...))` ANF postcondition propagation).
+   - `DEF-93`: Kept trailing `|` when wrapping long parenthesized bitwise-OR chains in `taut fmt` and tracked `paren_depth` inside call/macro parens in the parser.
 
 
 

@@ -89,9 +89,7 @@ impl[T] Iterator for ListIter[T] {
         }
         let item = self.data[self.idx]
         let next_idx = clamp_non_neg(self.idx + 1)
-        mutate self {
-            self.idx = next_idx
-        }
+        self.idx = next_idx
         Some(item)
     }
 }
@@ -115,9 +113,7 @@ impl Iterator for BytesIter {
         }
         let b = bytes_get(self.data, self.idx) as Int
         let next_idx = clamp_non_neg(self.idx + 1)
-        mutate self {
-            self.idx = next_idx
-        }
+        self.idx = next_idx
         Some(b)
     }
 }
@@ -146,15 +142,11 @@ impl[I Iterator] Iterator for TakeIter[I] {
         match self.inner.next() {
             Some(v) => {
                 let next_rem = clamp_non_neg(self.remaining - 1)
-                mutate self {
-                    self.remaining = next_rem
-                }
+                self.remaining = next_rem
                 Some(v)
             }
             None => {
-                mutate self {
-                    self.remaining = 0
-                }
+                self.remaining = 0
                 None
             }
         }
@@ -179,14 +171,10 @@ impl[I Iterator] Iterator for SkipIter[I] {
             match self.inner.next() {
                 Some(_) => {
                     let next_skip = clamp_non_neg(self.to_skip - 1)
-                    mutate self {
-                        self.to_skip = next_skip
-                    }
+                    self.to_skip = next_skip
                 }
                 None => {
-                    mutate self {
-                        self.to_skip = 0
-                    }
+                    self.to_skip = 0
                     return None
                 }
             }
@@ -298,9 +286,7 @@ impl[I Iterator] Iterator for EnumerateIter[I] {
                 } else {
                     self.idx
                 }
-                mutate self {
-                    self.idx = next_idx
-                }
+                self.idx = next_idx
                 Some((i, v))
             }
             None => None

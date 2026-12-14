@@ -2112,7 +2112,7 @@ impl<'a> FnLowerer<'a> {
                         });
                     }
                 }
-                Stmt::Mutate { target, body, .. } | Stmt::Phase { target, body, .. } => {
+                Stmt::Phase { target, body, .. } => {
                     self.non_movable.insert(self.resolve_slot(target));
                     let _ = self.record_load(target, NodeId::DUMMY);
                     let _ = self.lower_block(body);

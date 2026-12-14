@@ -1025,7 +1025,8 @@ impl LowerCtx {
                         let post_recv_ty = self.infer_expr_ty(&lowered_target, var_types);
                         let recv_ty = if self.distinct_type_name(&pre_recv_ty).is_some()
                             || (pre_recv_ty.display_name() != "Any"
-                                && post_recv_ty.display_name() == "Any")
+                                && (post_recv_ty.display_name() == "Any"
+                                    || self.distinct_type_name(&post_recv_ty).is_some()))
                         {
                             pre_recv_ty
                         } else {

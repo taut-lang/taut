@@ -71,9 +71,7 @@ pub pure fn apply_fill(inout order Order, filled types.Positive) Result[Order, T
     if filled >= order.qty {
         return Err(f"fill {filled} exceeds order qty {order.qty}")
     }
-    mutate order {
-        order.qty = order.qty - filled
-    }
+    order.qty = order.qty - filled
     Ok(order)
 }
 

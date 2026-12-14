@@ -112,6 +112,16 @@ impl<'a> Parser<'a> {
                 self.eat_sep();
                 continue;
             }
+            if matches!(&self.peek().kind, TokenKind::Ident(s) if s == "mutate")
+                && matches!(self.peek_ahead_non_nl(1).kind, TokenKind::Ident(_))
+                && self.peek_ahead_non_nl(2).kind == TokenKind::LBrace
+            {
+                let sp = self.peek().span.merge(self.peek_ahead_non_nl(2).span);
+                return Err(ParseError {
+                    message: "`mutate x { ... }` blocks have been retired (D-65); mutate record fields directly — `where` invariants are verified automatically on scope exit, early return, and escape".into(),
+                    span: sp,
+                });
+            }
             if self.peek().kind == TokenKind::Let || self.peek().kind == TokenKind::Var {
                 if self.try_parse_let_record_destructure(&mut stmts)? {
                     self.eat_sep();
@@ -129,7 +139,6 @@ impl<'a> Parser<'a> {
                         | TokenKind::Var
                         | TokenKind::Return
                         | TokenKind::Assert
-                        | TokenKind::Mutate
                         | TokenKind::While
                         | TokenKind::For
                         | TokenKind::Break
@@ -551,13 +560,6 @@ impl<'a> Parser<'a> {
                 let end = proof.as_ref().map(|b| b.span).unwrap_or(cond.span);
                 let span = start.merge(end);
                 Ok(Stmt::Assert { cond, proof, span })
-            }
-            TokenKind::Mutate => {
-                let start = self.bump().span;
-                let (target, _) = self.expect_ident()?;
-                let body = self.parse_block()?;
-                let span = start.merge(body.span);
-                Ok(Stmt::Mutate { target, body, span })
             }
             TokenKind::While => self.parse_while_stmt(None),
             TokenKind::Break => self.parse_break_stmt(),

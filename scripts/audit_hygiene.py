@@ -169,7 +169,7 @@ def check_stale_docs(errors: list[str]) -> None:
         ("legacy @ghost doc reference", re.compile(r"@ghost\b")),
         ("legacy @bitfield doc reference", re.compile(r"@bitfield\b")),
         ("legacy tenon-lang GitHub URL", re.compile(r"github\.com/[^/]+/tenon-lang", re.I)),
-        ("stale keyword count (40/41 keywords)", re.compile(r"\b(?:40|41)[- ]keywords?\b", re.I)),
+        ("stale keyword count (36/40/41 keywords)", re.compile(r"\b(?:36|40|41)[- ]keywords?\b", re.I)),
     ]
     site_dir = ROOT / "site"
     for p in sorted(site_dir.rglob("*.html")):
@@ -183,8 +183,8 @@ def check_stale_docs(errors: list[str]) -> None:
         if top_doc.is_file():
             txt = top_doc.read_text(encoding="utf-8")
             rel = top_doc.relative_to(ROOT).as_posix()
-            if re.search(r"\b(?:40|41)[- ]keywords?\b", txt, re.I):
-                errors.append(f"[H5:stale-docs] {rel}: stale keyword count (expected 36 keywords)")
+            if re.search(r"\b(?:36|40|41)[- ]keywords?\b", txt, re.I):
+                errors.append(f"[H5:stale-docs] {rel}: stale keyword count (expected 35 keywords)")
 
 
 def check_legacy_list_pop_shrink(errors: list[str]) -> None:

@@ -470,11 +470,6 @@ fn subst_block_types(blk: &Block, subst: &BTreeMap<String, TypeExpr>) -> Block {
                     proof: proof.as_ref().map(|b| subst_block_types(b, subst)),
                     span: *span,
                 },
-                Stmt::Mutate { target, body, span } => Stmt::Mutate {
-                    target: target.clone(),
-                    body: subst_block_types(body, subst),
-                    span: *span,
-                },
                 Stmt::Phase { target, body, span } => Stmt::Phase {
                     target: target.clone(),
                     body: subst_block_types(body, subst),
@@ -1750,8 +1745,7 @@ fn erase_distinct_in_block(blk: &mut Block, aliases: &BTreeMap<String, TypeAlias
                 }
                 erase_distinct_in_block(body, aliases);
             }
-            Stmt::Mutate { body, .. }
-            | Stmt::Phase { body, .. }
+            Stmt::Phase { body, .. }
             | Stmt::Defer { body, .. }
             | Stmt::Ghost { body, .. } => erase_distinct_in_block(body, aliases),
             _ => {}
@@ -1953,8 +1947,7 @@ fn find_lingering_distinct_raw_calls_in_items(
                     }
                     walk_block(body, owner, distinct_raw_nodes, check_unverified, out);
                 }
-                Stmt::Mutate { body, .. }
-                | Stmt::Phase { body, .. }
+                Stmt::Phase { body, .. }
                 | Stmt::Defer { body, .. }
                 | Stmt::Ghost { body, .. } => {
                     walk_block(body, owner, distinct_raw_nodes, check_unverified, out)
@@ -2004,7 +1997,7 @@ fn block_contains_bytestr(b: &Block) -> bool {
         Stmt::For { iter, body, .. } => {
             expr_contains_bytestr(iter) || block_contains_bytestr(body)
         }
-        Stmt::Defer { body, .. } | Stmt::Mutate { body, .. } | Stmt::Phase { body, .. } => {
+        Stmt::Defer { body, .. } | Stmt::Phase { body, .. } => {
             block_contains_bytestr(body)
         }
         _ => false,

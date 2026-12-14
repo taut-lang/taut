@@ -393,17 +393,13 @@ impl ops.StateMachine for EffectBudget {
                     if is_eff_dispatched(self.effect_state) && self.active_attempt == att {
                         var ob = self.outbox
                         ob.insert(pack_outbox(KIND_LOCAL_DENY, att, false, true))
-                        mutate next {
-                            next.effect_state = EffFailed
-                            next.outbox = ob
-                            next.worker_pc = wpc
-                            next.worker_attempt = watt
-                        }
+                        next.effect_state = EffFailed
+                        next.outbox = ob
+                        next.worker_pc = wpc
+                        next.worker_attempt = watt
                     } else {
-                        mutate next {
-                            next.worker_pc = wpc
-                            next.worker_attempt = watt
-                        }
+                        next.worker_pc = wpc
+                        next.worker_attempt = watt
                     }
                     return Ok(next)
                 }
@@ -440,17 +436,13 @@ impl ops.StateMachine for EffectBudget {
                     if is_eff_dispatched(self.effect_state) && self.active_attempt == att {
                         var ob = self.outbox
                         ob.insert(pack_outbox(KIND_LOCAL_DENY, att, false, true))
-                        mutate next {
-                            next.effect_state = EffFailed
-                            next.outbox = ob
-                            next.worker_pc = wpc
-                            next.worker_attempt = watt
-                        }
+                        next.effect_state = EffFailed
+                        next.outbox = ob
+                        next.worker_pc = wpc
+                        next.worker_attempt = watt
                     } else {
-                        mutate next {
-                            next.worker_pc = wpc
-                            next.worker_attempt = watt
-                        }
+                        next.worker_pc = wpc
+                        next.worker_attempt = watt
                     }
                     return Ok(next)
                 }
@@ -491,20 +483,16 @@ impl ops.StateMachine for EffectBudget {
                     var bw = self.business_winners
                     bw.insert(att)
                     ob.insert(pack_outbox(KIND_PRIMARY, att, false, false))
-                    mutate next {
-                        next.effect_state = EffSucceeded
-                        next.business_winners = bw
-                        next.outbox = ob
-                        next.worker_pc = wpc
-                        next.worker_attempt = watt
-                    }
+                    next.effect_state = EffSucceeded
+                    next.business_winners = bw
+                    next.outbox = ob
+                    next.worker_pc = wpc
+                    next.worker_attempt = watt
                 } else {
                     ob.insert(pack_outbox(KIND_PRIMARY, att, true, false))
-                    mutate next {
-                        next.outbox = ob
-                        next.worker_pc = wpc
-                        next.worker_attempt = watt
-                    }
+                    next.outbox = ob
+                    next.worker_pc = wpc
+                    next.worker_attempt = watt
                 }
                 Ok(next)
             }

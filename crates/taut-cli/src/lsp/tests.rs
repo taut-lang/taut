@@ -270,8 +270,13 @@ pub fn demo(r Range[3, 5], inout b Boxed) Int {
             actions
         );
         assert!(
-            actions.iter().any(|a| a["title"].as_str().unwrap_or("").contains("mutate b")),
-            "expected E0420 quickfix wrapping in `mutate b`, got {:?}",
+            actions.iter().any(|a| a["title"].as_str().unwrap_or("").contains("refine_cast")),
+            "expected E0410 quickfix to `refine_cast`, got {:?}",
+            actions
+        );
+        assert!(
+            !actions.iter().any(|a| a["title"].as_str().unwrap_or("").contains("mutate b")),
+            "D-65 retired `mutate`; `b.val = 10` must NOT emit obsolete `mutate b` quickfix, got {:?}",
             actions
         );
         let refs = msgs.iter().find(|m| m.get("id") == Some(&json!(4))).unwrap()["result"].as_array().unwrap();
@@ -1585,9 +1590,7 @@ pub fn live_edit() Int {
 }
 
 pub fn widen_bad(inout w BoundedWindow, delta Int) {
-    mutate w {
-        w.lo = w.lo + delta
-    }
+    w.lo = w.lo + delta
 }
 "#;
         let uri = "file:///taut-virtual-lsp/taut_lsp_cex_sanitized.taut";

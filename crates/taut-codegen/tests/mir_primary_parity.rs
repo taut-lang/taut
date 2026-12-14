@@ -81,10 +81,8 @@ pub fn narrow_widths_and_casts(a Int8, b UInt16, c Int32, d UInt64) Int {
 
 pub fn mutate_pair_and_tuple(x Int, y Int) Int {
     var p = Pair { a = x, b = y }
-    mutate p {
-        p.a = p.a + 3
-        p.b = p.b * 2
-    }
+    p.a = p.a + 3
+    p.b = p.b * 2
     let t = (p.a, p.b)
     t.0 + t.1
 }

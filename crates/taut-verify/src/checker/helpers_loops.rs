@@ -224,11 +224,6 @@ impl CheckerCtx {
                             return false;
                         }
                     }
-                    Stmt::Mutate { target, body: mb, .. } => {
-                        if target == v || !check_block_monotonic(mb, v, mutated, pre_env, saw_inc) {
-                            return false;
-                        }
-                    }
                     Stmt::Phase { body: pb, .. } => {
                         if !check_block_monotonic(pb, v, mutated, pre_env, saw_inc) {
                             return false;
@@ -400,11 +395,6 @@ impl CheckerCtx {
                         if !check_expr_no_escape_dec(iter, v, mutated, pre_env, saw_dec)
                             || !check_block_dec(fb, v, mutated, pre_env, saw_dec)
                         {
-                            return false;
-                        }
-                    }
-                    Stmt::Mutate { target, body: mb, .. } => {
-                        if target == v || !check_block_dec(mb, v, mutated, pre_env, saw_dec) {
                             return false;
                         }
                     }
@@ -1081,8 +1071,7 @@ impl CheckerCtx {
                             return true;
                         }
                     }
-                    Stmt::Mutate { body, .. }
-                    | Stmt::Phase { body, .. }
+                    Stmt::Phase { body, .. }
                     | Stmt::Defer { body, .. } => {
                         if block_has_early_exit(body, in_inner_loop) {
                             return true;
@@ -1159,8 +1148,7 @@ impl CheckerCtx {
                             .as_deref()
                             .is_some_and(|t| expr_mutates_or_calls_list(t, xs))
                 }
-                Stmt::Mutate { body, .. }
-                | Stmt::Phase { body, .. }
+                Stmt::Phase { body, .. }
                 | Stmt::Defer { body, .. } => {
                     body.stmts.iter().any(|st| stmt_mutates_or_calls_list(st, xs))
                         || body

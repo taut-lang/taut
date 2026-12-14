@@ -665,7 +665,7 @@ impl CheckerCtx {
                         _ => {}
                     }
                 }
-                Stmt::Mutate { target, body, .. } | Stmt::Phase { target, body, .. } => {
+                Stmt::Phase { target, body, .. } => {
                     out.insert(target.clone());
                     self.collect_mutated_targets_in_block_opt(body, local_vt.as_ref(), out);
                 }

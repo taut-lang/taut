@@ -809,8 +809,7 @@ pub(super) fn block_has_unguarded_loop(blk: &Block) -> bool {
                     return true;
                 }
             }
-            Stmt::Mutate { body, .. }
-            | Stmt::Phase { body, .. }
+            Stmt::Phase { body, .. }
             | Stmt::Defer { body, .. }
             | Stmt::Ghost { body, .. } => {
                 if block_has_unguarded_loop(body) {
@@ -975,7 +974,7 @@ fn collect_direct_callees_block(blk: &Block, out: &mut BTreeSet<String>) {
                 }
                 collect_direct_callees_block(body, out);
             }
-            Stmt::Ghost { body, .. } | Stmt::Mutate { body, .. } => {
+            Stmt::Ghost { body, .. } => {
                 collect_direct_callees_block(body, out);
             }
             _ => {}

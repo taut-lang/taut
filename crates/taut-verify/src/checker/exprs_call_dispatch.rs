@@ -1793,6 +1793,9 @@ impl CheckerCtx {
                         body,
                         None,
                         var_types,
+                        env,
+                        smt_int_vars,
+                        smt_premises,
                         a.value.span,
                     );
                 }

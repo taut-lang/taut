@@ -84,7 +84,7 @@ impl CheckerCtx {
                     Stmt::Defer { .. } => true,
                     Stmt::While { body, .. }
                     | Stmt::For { body, .. }
-                    | Stmt::Mutate { body, .. }
+                   
                     | Stmt::Phase { body, .. } => block_contains_defer(body),
                     Stmt::Expr { expr, .. } | Stmt::Let { value: expr, .. } => {
                         expr_contains_defer(expr)
@@ -741,39 +741,7 @@ impl CheckerCtx {
         let alpha_body =
             self.alpha_rename_body_with_init(&f.body, &initial_scope, &canon_map, &canon_map);
         let mut active_mutate: Option<String> = None;
-        let prev_auto_mutate = self.cur_auto_mutate_self.take();
-        // Automatic `mutate` for `inout self` methods on invariant-bearing records (Milestone M1):
-        // Allows ergonomic multi-field updates on `self` inside `impl T` methods without manual
-        // `mutate self { ... }` wrapping, while strictly verifying `T`'s invariants on normal exit
-        // and every early `return`.
-        if f_canon
-            .params
-            .first()
-            .is_some_and(|p| p.name == "self" && p.is_inout)
-        {
-            if let Some(self_ty) = var_types.get("self").cloned() {
-                let rec_name = type_head_name(&self.resolve_base_type(&self_ty));
-                if let Some(rec) = self.records.get(&rec_name).cloned() {
-                    let has_inv = !rec.where_clauses.is_empty()
-                        || rec.fields.iter().any(|fl| {
-                            fl.predicate.is_some()
-                                || self
-                                    .type_aliases
-                                    .get(&fl.ty.display_name())
-                                    .is_some_and(|a| a.predicate.is_some())
-                        });
-                    if has_inv
-                        && super::purity_ghost::block_mutates_target_field_outside_mutate(
-                            &alpha_body,
-                            "self",
-                        )
-                    {
-                        active_mutate = Some("self".to_string());
-                        self.cur_auto_mutate_self = Some((rec, smt_premises.clone()));
-                    }
-                }
-            }
-        }
+        let prev_unsealed = std::mem::take(&mut self.cur_unsealed_records);
         let prev_in_ghost = self.in_ghost;
         let prev_ghost_locals = self.cur_ghost_local_vars.clone();
         if effective_ghost {
@@ -799,22 +767,18 @@ impl CheckerCtx {
         );
         self.in_ghost = prev_in_ghost;
         self.cur_ghost_local_vars = prev_ghost_locals;
-        let finished_auto_mutate =
-            std::mem::replace(&mut self.cur_auto_mutate_self, prev_auto_mutate);
         if !saw_return {
-            if let Some((rec, pre_premises)) = finished_auto_mutate {
-                self.verify_record_invariants_after_mutate(
-                    "self",
-                    &rec,
-                    &alpha_body,
-                    &env,
-                    &smt_int_vars,
-                    &pre_premises,
-                    &smt_premises,
-                    f.span,
-                );
-            }
+            self.seal_unsealed_records(
+                Some(&alpha_body),
+                None,
+                true,
+                &mut env,
+                &smt_int_vars,
+                &mut smt_premises,
+                f.span,
+            );
         }
+        self.cur_unsealed_records = prev_unsealed;
 
         // Verify `@mem.no_cow` AFTER Step 4 so `self.hir.method_calls` (keyed by `NodeId`)
         // carries exact resolved `(receiver_ty, method_name)` for every call in `f`'s body,

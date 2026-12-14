@@ -65,13 +65,11 @@ pub fn reserve_stock(inout inv Inventory, sku Int, qty Int) ReservationToken
     ensures inv.available + inv.reserved == old(inv.available) + old(inv.reserved)
     ensures inv.ledger.get(sku) == old(inv.ledger).get(sku) + qty
 {
-    mutate inv {
-        inv.available = inv.available - qty
-        inv.reserved = inv.reserved + qty
-        ghost {
-            let prev = inv.ledger.get(sku)
-            inv.ledger = inv.ledger.insert(sku, prev + qty)
-        }
+    inv.available = inv.available - qty
+    inv.reserved = inv.reserved + qty
+    ghost {
+        let prev = inv.ledger.get(sku)
+        inv.ledger = inv.ledger.insert(sku, prev + qty)
     }
     ReservationToken { sku = sku, qty = qty }
 }
@@ -80,9 +78,7 @@ pub fn settle_order(inout inv Inventory, qty Int, tok ReservationToken)
     requires qty > 0 && inv.reserved >= qty
     ensures inv.reserved == old(inv.reserved) - qty
 {
-    mutate inv {
-        inv.reserved = inv.reserved - qty
-    }
+    inv.reserved = inv.reserved - qty
     tok.settle_token()
 }
 

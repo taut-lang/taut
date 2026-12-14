@@ -12,8 +12,8 @@
     "for", "in", "dyn", "fn", "pure", "async", "await", "inout",
     "comptime", "where", "let", "var", "if", "else", "while", "break",
     "continue", "defer", "unsafe", "extern", "union", "const", "match", "return",
-    "assert", "mutate", "true", "false", "discard", "requires", "ensures", "decreases",
-    "invariant", "ghost", "macro", "attr", "quote", "unquote", "unquote_ident", "pack_bits",
+    "assert", "true", "false", "discard", "requires", "ensures", "decreases", "invariant",
+    "ghost", "macro", "attr", "quote", "unquote", "unquote_ident", "pack_bits",
     "forall", "exists", "old", "self", "result", "phase", "select", "io"
   ]);
 
@@ -597,7 +597,7 @@ if (navDrawer) {
     "1. Lexical Structure & Modules": "1. 词法结构与模块系统",
     "2. Type System": "2. 类型系统",
     "3. Refinement Types & Function Contracts": "3. 精化类型与函数契约",
-    "4. Value Semantics, Perceus RC & mutate": "4. 值语义、Perceus 引用计数与 mutate",
+    "4. Value Semantics, Perceus RC & In-Place Reuse": "4. 值语义、Perceus 引用计数与原地复用",
     "5. Control Flow & Exhaustive Pattern Matching": "5. 控制流与完备模式匹配",
     "6. Functions, Purity, io[Cap] Effects & Async": "6. 函数、纯度、io[Cap] 能力效应与异步",
     "7. Interfaces, Generics, Comptime & Hygienic quote": "7. 接口（Liskov 契约）、泛型、编译期计算与卫生宏",

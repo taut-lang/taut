@@ -405,7 +405,7 @@ pub fn py_init_fast_kernels() Ptr[UInt8] {
               </div>
             </div>
             <div class="compare-foot">
-              <span>Zero-header CPython 3.10&ndash;3.14 bridge in <a href="https://github.com/taut-lang/taut/tree/main/packages/taut-python"><code>packages/taut-python</code></a>, standalone Python 3.14t no-GIL runtime in <a href="https://github.com/taut-lang/spindle"><code>taut-lang/spindle</code></a>, plus Apple Objective-C interop (<code>std/interop/objc</code>).</span>
+              <span>Zero-header CPython 3.10&ndash;3.14 bridge in <a href="https://github.com/taut-lang/taut/tree/main/packages/taut-python"><code>packages/taut-python</code></a>, standalone Python 3.14t no-GIL runtime in <a href="https://github.com/taut-lang/pivot"><code>taut-lang/pivot</code></a>, plus Apple Objective-C interop (<code>std/interop/objc</code>).</span>
               <a href="./cookbook/#python-interop">Full Python interop recipe &rarr;</a>
             </div>
           </div>
@@ -633,10 +633,10 @@ pub fn py_init_fast_kernels() Ptr[UInt8] {
             <div class="ladder-level"><span class="badge badge-neutral">Level 0</span><span style="font-size:.82rem;color:var(--muted);">Everyday Code</span></div>
             <div>
               <h3>Zero Extra Syntax — Automatic Safety</h3>
-              <p>Ordinary records, enums, exhaustive <code>match</code>, and <code>mutate</code> — with automatic zero-GC Perceus memory safety, automatic loop bounds elision, and <code>nsw</code> overflow proofs at 0% annotation burden.</p>
+              <p>Ordinary records, enums, exhaustive <code>match</code>, and direct field mutation — with automatic zero-GC Perceus memory safety, automatic loop bounds elision, and <code>nsw</code> overflow proofs at 0% annotation burden.</p>
             </div>
             <pre class="ladder-snippet"><code data-lang="taut">record Cart { total Int }
-fn set_total(inout c Cart, v Int) { mutate c { c.total = v } }</code></pre>
+fn set_total(inout c Cart, v Int) { c.total = v }</code></pre>
           </article>
 
           <article class="ladder-step">

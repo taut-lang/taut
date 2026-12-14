@@ -16,6 +16,7 @@ impl CheckerCtx {
     ) -> Option<Expr> {
         let saved_outer_mut = self.cur_outer_mutable_vars.clone();
         self.cur_outer_mutable_vars = mutable_vars.clone();
+        let block_entry_vars: BTreeSet<String> = var_types.keys().cloned().collect();
         let mut block_scope_vars: BTreeMap<String, String> = BTreeMap::new();
         for stmt in &blk.stmts {
             self.cur_outer_mutable_vars = mutable_vars.clone();
@@ -48,8 +49,21 @@ impl CheckerCtx {
                     Some(t @ TypeExpr::Fn { .. }) => Some(t),
                     _ => None,
                 };
-                self.check_lambda(params, ret_ty.as_ref(), body, exp.as_ref(), var_types, tail.span);
+                self.check_lambda(
+                    params,
+                    ret_ty.as_ref(),
+                    body,
+                    exp.as_ref(),
+                    var_types,
+                    env,
+                    smt_int_vars,
+                    smt_premises,
+                    tail.span,
+                );
             } else {
+                let oop_seq_snap = self.snapshot_oop_seq_mut(tail, env, smt_premises, var_types);
+                let prev_defer =
+                    std::mem::replace(&mut self.cur_defer_field_inv_check, oop_seq_snap.is_some());
                 self.check_expr(
                     tail,
                     cur_fn,
@@ -61,11 +75,42 @@ impl CheckerCtx {
                     active_mutate,
                     saw_return,
                 );
+                self.finish_oop_seq_mut_stmt(
+                    prev_defer,
+                    oop_seq_snap,
+                    tail.span,
+                    active_mutate,
+                    var_types,
+                    env,
+                    smt_int_vars,
+                    smt_premises,
+                );
             }
             Some((**tail).clone())
         } else {
             None
         };
+        if !*saw_return && !self.cur_unsealed_records.is_empty() {
+            // D-65: Any invariant-bearing record declared inside this block goes out of scope here;
+            // force-verify its `where` / field invariants before dropping it.
+            let dying_locals: BTreeSet<String> = self
+                .cur_unsealed_records
+                .keys()
+                .filter(|v| !block_entry_vars.contains(v.as_str()))
+                .cloned()
+                .collect();
+            if !dying_locals.is_empty() {
+                self.seal_unsealed_records(
+                    None,
+                    Some(&dying_locals),
+                    true,
+                    env,
+                    smt_int_vars,
+                    smt_premises,
+                    blk.span,
+                );
+            }
+        }
         self.push_semantic_scope(blk.span, block_scope_vars);
         self.cur_outer_mutable_vars = saved_outer_mut;
         ret_tail
@@ -106,6 +151,9 @@ impl CheckerCtx {
                             body,
                             ty.as_ref(),
                             var_types,
+                            env,
+                            smt_int_vars,
+                            smt_premises,
                             value.span,
                         );
                         None
@@ -874,65 +922,6 @@ impl CheckerCtx {
                         saw_return,
                     );
                 }
-                Stmt::Mutate { target, body, span } => {
-                    if !var_types.contains_key(target) {
-                        let disp = unshadow_semantic_name(target).unwrap_or_else(|| target.clone());
-                        self.diagnostics.push(Diagnostic {
-                            code: "E0201".into(),
-                            message: format!(
-                                "undefined variable `{}` in `mutate {}` block in `{}`",
-                                disp, disp, cur_fn.name
-                            ),
-                            span: *span,
-                            notes: vec![],
-                            counterexample: BTreeMap::new(),
-                        });
-                    } else if !mutable_vars.contains(target) {
-                        let disp = unshadow_semantic_name(target).unwrap_or_else(|| target.clone());
-                        self.diagnostics.push(Diagnostic {
-                            code: "E0203".into(),
-                            message: format!(
-                                "cannot mutate immutable binding `{}` in `mutate {}` block",
-                                disp, disp
-                            ),
-                            span: *span,
-                            notes: vec![format!("declare `{}` with `var` or `inout`", disp)],
-                            counterexample: BTreeMap::new(),
-                        });
-                    }
-                    let pre_mutate_premises = smt_premises.clone();
-                    let prev = active_mutate.replace(target.clone());
-                    let mut m_types = var_types.clone();
-                    let mut m_mut = mutable_vars.clone();
-                    let _ = self.check_block(
-                        body,
-                        cur_fn,
-                        env,
-                        smt_int_vars,
-                        smt_premises,
-                        &mut m_types,
-                        &mut m_mut,
-                        active_mutate,
-                        saw_return,
-                    );
-                    *active_mutate = prev;
-
-                    if let Some(ty) = var_types.get(target).cloned() {
-                        let rec_name = type_head_name(&self.resolve_base_type(&ty));
-                        if let Some(rec) = self.records.get(&rec_name).cloned() {
-                            self.verify_record_invariants_after_mutate(
-                                target,
-                                &rec,
-                                body,
-                                env,
-                                smt_int_vars,
-                                &pre_mutate_premises,
-                                smt_premises,
-                                *span,
-                            );
-                        }
-                    }
-                }
                 Stmt::Phase { target, body, span } => {
                     if !var_types.contains_key(target) {
                         self.diagnostics.push(Diagnostic {
@@ -1129,6 +1118,17 @@ impl CheckerCtx {
                     }
                     self.loop_stack.pop();
 
+                    // D-65: Speculatively seal records whose invariants were restored by the loop body.
+                    if !block_always_diverges(body) {
+                        self.try_speculative_seal_unsealed(
+                            None,
+                            &mut body_env,
+                            &body_vars,
+                            &mut body_premises,
+                            *span,
+                        );
+                    }
+
                     // 5. Inductive Step & Termination Decrease at end of loop body!
                     if !block_always_diverges(body) {
                         for inv in invariants {
@@ -1244,6 +1244,9 @@ impl CheckerCtx {
                                 body,
                                 cur_fn.ret_ty.as_ref(),
                                 var_types,
+                                env,
+                                smt_int_vars,
+                                smt_premises,
                                 e.span,
                             );
                         } else {
@@ -1291,47 +1294,16 @@ impl CheckerCtx {
                             }
                         }
                     }
-                    if let Some((rec, _)) = self.cur_auto_mutate_self.clone() {
-                        let empty_blk = Block {
-                            stmts: Vec::new(),
-                            tail: None,
-                            span: *span,
-                        };
-                        self.verify_record_invariants_after_mutate(
-                            "self",
-                            &rec,
-                            &empty_blk,
-                            env,
-                            smt_int_vars,
-                            smt_premises,
-                            smt_premises,
-                            *span,
-                        );
-                    }
-                    if let Some(mtarget) = active_mutate.clone() {
-                        if mtarget != "self" || self.cur_auto_mutate_self.is_none() {
-                            if let Some(ty) = var_types.get(&mtarget).cloned() {
-                                let rec_name = type_head_name(&self.resolve_base_type(&ty));
-                                if let Some(rec) = self.records.get(&rec_name).cloned() {
-                                    let empty_blk = Block {
-                                        stmts: Vec::new(),
-                                        tail: None,
-                                        span: *span,
-                                    };
-                                    self.verify_record_invariants_after_mutate(
-                                        &mtarget,
-                                        &rec,
-                                        &empty_blk,
-                                        env,
-                                        smt_int_vars,
-                                        smt_premises,
-                                        smt_premises,
-                                        *span,
-                                    );
-                                }
-                            }
-                        }
-                    }
+                    // D-65: Verify all unsealed invariant-bearing records before returning!
+                    self.seal_unsealed_records(
+                        None,
+                        None,
+                        false,
+                        env,
+                        smt_int_vars,
+                        smt_premises,
+                        *span,
+                    );
                 }
                 Stmt::LetTuple {
                     names,
@@ -2089,6 +2061,15 @@ impl CheckerCtx {
                         self.check_unused_must_use_expr(&btail, &cur_fn.name, &body_types, btail.span);
                     }
                     self.loop_stack.pop();
+                    if !block_always_diverges(body) {
+                        self.try_speculative_seal_unsealed(
+                            None,
+                            &mut body_env,
+                            &body_vars,
+                            &mut body_premises,
+                            *span,
+                        );
+                    }
                     if !invariants.is_empty() || decreases.is_some() {
                         self.check_for_inductive_and_post(
                             invariants,

@@ -110,11 +110,9 @@ pub record Date {
 pub fn shift_safe(inout d Date)
     requires d.year > 1
 {
-    mutate d {
-        d.year -= 1
-        if d.month == 2 && d.day == 29 && !is_leap_year(d.year) {
-            d.day = 28
-        }
+    d.year -= 1
+    if d.month == 2 && d.day == 29 && !is_leap_year(d.year) {
+        d.day = 28
     }
 }
 "#;
@@ -122,7 +120,7 @@ pub fn shift_safe(inout d Date)
         assert!(rep.ok, "safe mutate should verify cleanly: {:?}", rep.diagnostics);
 
         let buggy_src = safe_src.replace(
-            "if d.month == 2 && d.day == 29 && !is_leap_year(d.year) {\n            d.day = 28\n        }",
+            "if d.month == 2 && d.day == 29 && !is_leap_year(d.year) {\n        d.day = 28\n    }",
             "",
         );
         let bad_rep = check_program(&parse(&buggy_src).unwrap());

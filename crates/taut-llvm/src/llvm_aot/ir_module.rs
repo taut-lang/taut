@@ -1953,7 +1953,7 @@ fn compute_reachable_fn_names(
             Stmt::Assert { cond, .. } => {
                 walk_expr(cond, by_name, records, vtable_by_sym, visited, visited_records, used_vtables, queue);
             }
-            Stmt::Mutate { body, .. } | Stmt::Phase { body, .. } | Stmt::Defer { body, .. } => {
+            Stmt::Phase { body, .. } | Stmt::Defer { body, .. } => {
                 walk_block(body, by_name, records, vtable_by_sym, visited, visited_records, used_vtables, queue);
             }
             Stmt::While { cond, body, .. } => {

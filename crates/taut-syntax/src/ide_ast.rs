@@ -66,7 +66,7 @@ pub fn audit_stmt_ide_coverage(stmt: &Stmt) -> IdeCoverage {
         | Stmt::Assign { .. }
         | Stmt::Return { .. }
         | Stmt::Assert { .. }
-        | Stmt::Mutate { .. }
+       
         | Stmt::Phase { .. }
         | Stmt::While { .. }
         | Stmt::For { .. }
@@ -296,8 +296,7 @@ fn collect_block_spans(blk: &Block, off: usize, out: &mut Vec<(usize, usize)>) {
                     collect_block_spans(body, off, out);
                 }
             }
-            Stmt::Mutate { body, span, .. }
-            | Stmt::Phase { body, span, .. }
+            Stmt::Phase { body, span, .. }
             | Stmt::Defer { body, span }
             | Stmt::Ghost { body, span, .. } => {
                 let end = body.span.end.max(span.end);
@@ -455,8 +454,7 @@ pub fn find_record_lit_field_owner(prog: &Program, cursor_off: usize, word: &str
                     visit_expr(iter, off, word, best);
                     visit_block(body, off, word, best);
                 }
-                Stmt::Mutate { body, .. }
-                | Stmt::Phase { body, .. }
+                Stmt::Phase { body, .. }
                 | Stmt::Defer { body, .. }
                 | Stmt::Ghost { body, .. } => visit_block(body, off, word, best),
                 Stmt::Return { value: None, .. }
@@ -706,7 +704,7 @@ pub fn resolve_local_binding_span(prog: &Program, cursor_off: usize, name: &str)
                     scan_block(body, off, name, found);
                 }
                 Stmt::While { body, .. }
-                | Stmt::Mutate { body, .. }
+               
                 | Stmt::Phase { body, .. }
                 | Stmt::Defer { body, .. }
                 | Stmt::Ghost { body, .. }
@@ -728,7 +726,7 @@ pub fn resolve_local_binding_span(prog: &Program, cursor_off: usize, name: &str)
                 | Stmt::Continue { .. }
                 | Stmt::For { .. }
                 | Stmt::While { .. }
-                | Stmt::Mutate { .. }
+               
                 | Stmt::Phase { .. }
                 | Stmt::Defer { .. }
                 | Stmt::Ghost { .. }
@@ -963,8 +961,7 @@ pub fn walk_block_for_inlay_hints<V: InlayHintVisitor>(
                 }
                 walk_block_for_inlay_hints(body, &mut inner, visitor);
             }
-            Stmt::Mutate { body, .. }
-            | Stmt::Phase { body, .. }
+            Stmt::Phase { body, .. }
             | Stmt::Defer { body, .. }
             | Stmt::Ghost { body, .. } => {
                 let mut inner = locals.clone();

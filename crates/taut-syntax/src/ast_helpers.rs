@@ -271,7 +271,7 @@ pub fn collect_call_sites_block(blk: &Block, out: &mut Vec<(String, Span)>) {
                 collect_call_sites_block(body, out);
             }
             Stmt::Defer { body, .. }
-            | Stmt::Mutate { body, .. }
+           
             | Stmt::Phase { body, .. }
             | Stmt::Ghost { body, .. } => {
                 collect_call_sites_block(body, out);
@@ -567,8 +567,7 @@ pub fn count_ident_occurrences_block(blk: &Block, name: &str) -> usize {
                 count_ident_occurrences_expr(iter, name)
                     + count_ident_occurrences_block(body, name)
             }
-            Stmt::Mutate { body, .. }
-            | Stmt::Phase { body, .. }
+            Stmt::Phase { body, .. }
             | Stmt::Defer { body, .. }
             | Stmt::Ghost { body, .. } => count_ident_occurrences_block(body, name),
             _ => 0,
@@ -651,7 +650,7 @@ pub fn block_mentions_ident(name: &str, blk: &Block) -> bool {
         Stmt::For { iter, body, .. } => {
             expr_mentions_ident(name, iter) || block_mentions_ident(name, body)
         }
-        Stmt::Mutate { target, body, .. } | Stmt::Phase { target, body, .. } => {
+        Stmt::Phase { target, body, .. } => {
             target == name || block_mentions_ident(name, body)
         }
         Stmt::Defer { body, .. } => block_mentions_ident(name, body),
@@ -724,7 +723,7 @@ pub fn block_has_no_return_or_break(blk: &Block) -> bool {
         Stmt::While { cond, body, .. } => {
             expr_has_no_return_or_break(cond) && block_has_no_return_or_break(body)
         }
-        Stmt::Mutate { body, .. } | Stmt::Phase { body, .. } => block_has_no_return_or_break(body),
+        Stmt::Phase { body, .. } => block_has_no_return_or_break(body),
         Stmt::For { .. } | Stmt::Defer { .. } | Stmt::Ghost { .. } => false,
     }) && blk.tail.as_deref().is_none_or(expr_has_no_return_or_break)
 }
@@ -736,7 +735,7 @@ pub fn collect_fn_return_exprs<'a>(blk: &'a Block, out: &mut Vec<Option<&'a Expr
             Stmt::Return { value, .. } => out.push(value.as_ref()),
             Stmt::While { body, .. }
             | Stmt::For { body, .. }
-            | Stmt::Mutate { body, .. }
+           
             | Stmt::Phase { body, .. }
             | Stmt::Defer { body, .. } => collect_fn_return_exprs(body, out),
             Stmt::Expr { expr, .. } => collect_expr_return_exprs(expr, out),
@@ -794,7 +793,7 @@ pub fn fn_is_small_non_recursive_leaf(f: &FnDecl) -> bool {
                         return false;
                     }
                 }
-                Stmt::Mutate { body, .. } | Stmt::Phase { body, .. } => {
+                Stmt::Phase { body, .. } => {
                     if !count_block(body, fname, count) {
                         return false;
                     }

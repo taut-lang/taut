@@ -54,6 +54,28 @@ impl L0Env {
                 AbsInt::top()
             }
             ExprKind::Call { callee, args }
+                if matches!(&callee.kind, ExprKind::Field { field, .. } if field == "from" || field == "new")
+                    && args.len() == 1 =>
+            {
+                if let ExprKind::Field { target, .. } = &callee.kind {
+                    let dname = match &target.kind {
+                        ExprKind::Ident(n) => Some(n.as_str()),
+                        ExprKind::GenericInst { expr: inner, .. } => match &inner.kind {
+                            ExprKind::Ident(n) => Some(n.as_str()),
+                            _ => None,
+                        },
+                        _ => None,
+                    };
+                    if dname
+                        .and_then(|n| self.type_aliases.get(n))
+                        .is_some_and(|ta| ta.is_distinct)
+                    {
+                        return self.eval_abs_int(&args[0].value, self_var);
+                    }
+                }
+                AbsInt::top()
+            }
+            ExprKind::Call { callee, args }
                 if (matches!(&callee.kind, ExprKind::Ident(s) if s == "len" || s == "bytes_len")
                     && args.len() == 1)
                     || (matches!(&callee.kind, ExprKind::Field { field, .. } if matches!(field.as_str(), "len" | "byte_len"))

@@ -218,7 +218,7 @@ pub(super) fn erase_ghost_records_in_block(
                 );
                 new_stmts.push(s);
             }
-            Stmt::Mutate { body, .. } | Stmt::Phase { body, .. } | Stmt::Defer { body, .. } => {
+            Stmt::Phase { body, .. } | Stmt::Defer { body, .. } => {
                 erase_ghost_records_in_block(
                     body,
                     ghost_records,
@@ -703,7 +703,6 @@ fn rewrite_simd_wrappers_block(
                 rewrite_simd_wrappers_expr(iter, wrappers);
                 rewrite_simd_wrappers_block(body, wrappers);
             }
-            Stmt::Mutate { body, .. } => rewrite_simd_wrappers_block(body, wrappers),
             Stmt::Defer { body, .. } => rewrite_simd_wrappers_block(body, wrappers),
             Stmt::Return { value: Some(v), .. } => rewrite_simd_wrappers_expr(v, wrappers),
             Stmt::Break { value: Some(v), .. } => rewrite_simd_wrappers_expr(v, wrappers),

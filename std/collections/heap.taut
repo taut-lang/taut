@@ -405,9 +405,7 @@ impl[T ops.Ord] MinHeap[T] {
 
     @inline
     pub pure fn push(inout self, item T) {
-        mutate self {
-            heap_sift_up_min(self.data, item)
-        }
+        heap_sift_up_min(self.data, item)
     }
 
     @inline
@@ -417,15 +415,13 @@ impl[T ops.Ord] MinHeap[T] {
             return None
         }
         let top = self.data[0]
-        mutate self {
-            let last_idx = n - 1
-            if last_idx == 0 {
-                discard self.data.pop()
-            } else {
-                let last = self.data[last_idx]
-                discard self.data.pop()
-                heap_sift_down_bottom_min(self.data, last_idx, last)
-            }
+        let last_idx = n - 1
+        if last_idx == 0 {
+            discard self.data.pop()
+        } else {
+            let last = self.data[last_idx]
+            discard self.data.pop()
+            heap_sift_down_bottom_min(self.data, last_idx, last)
         }
         Some(top)
     }
@@ -435,15 +431,11 @@ impl[T ops.Ord] MinHeap[T] {
     pub pure fn replace(inout self, item T) Option[T] {
         let n = len(self.data)
         if n == 0 {
-            mutate self {
-                self.data = push(self.data, item)
-            }
+            self.data = push(self.data, item)
             return None
         }
         let old = self.data[0]
-        mutate self {
-            heap_sift_down_bottom_min(self.data, n, item)
-        }
+        heap_sift_down_bottom_min(self.data, n, item)
         Some(old)
     }
 
@@ -511,9 +503,7 @@ impl[T ops.Ord] MaxHeap[T] {
 
     @inline
     pub pure fn push(inout self, item T) {
-        mutate self {
-            heap_sift_up_max(self.data, item)
-        }
+        heap_sift_up_max(self.data, item)
     }
 
     @inline
@@ -523,15 +513,13 @@ impl[T ops.Ord] MaxHeap[T] {
             return None
         }
         let top = self.data[0]
-        mutate self {
-            let last_idx = n - 1
-            if last_idx == 0 {
-                discard self.data.pop()
-            } else {
-                let last = self.data[last_idx]
-                discard self.data.pop()
-                heap_sift_down_bottom_max(self.data, last_idx, last)
-            }
+        let last_idx = n - 1
+        if last_idx == 0 {
+            discard self.data.pop()
+        } else {
+            let last = self.data[last_idx]
+            discard self.data.pop()
+            heap_sift_down_bottom_max(self.data, last_idx, last)
         }
         Some(top)
     }
@@ -540,15 +528,11 @@ impl[T ops.Ord] MaxHeap[T] {
     pub pure fn replace(inout self, item T) Option[T] {
         let n = len(self.data)
         if n == 0 {
-            mutate self {
-                self.data = push(self.data, item)
-            }
+            self.data = push(self.data, item)
             return None
         }
         let old = self.data[0]
-        mutate self {
-            heap_sift_down_bottom_max(self.data, n, item)
-        }
+        heap_sift_down_bottom_max(self.data, n, item)
         Some(old)
     }
 

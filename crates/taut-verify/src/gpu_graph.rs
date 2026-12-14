@@ -1993,7 +1993,7 @@ impl<'a> KernelCheckState<'a> {
                 Stmt::Assert { cond, .. } => {
                     let _ = self.check_expr(cond, in_divergent);
                 }
-                Stmt::Mutate { body, .. } | Stmt::Phase { body, .. } => {
+                Stmt::Phase { body, .. } => {
                     let _ = self.check_block(body, in_divergent);
                 }
                 Stmt::Defer { body, span } => {

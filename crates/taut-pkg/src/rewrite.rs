@@ -476,8 +476,7 @@ pub(super) fn rewrite_block_bindings(
             | Stmt::Assert { cond: e, .. }
             | Stmt::Expr { expr: e, .. } => rewrite_expr_bindings(e, bindings, vis, &locals, attr_diags),
             Stmt::Break { value: Some(e), .. } => rewrite_expr_bindings(e, bindings, vis, &locals, attr_diags),
-            Stmt::Mutate { body, .. }
-            | Stmt::Phase { body, .. }
+            Stmt::Phase { body, .. }
             | Stmt::Defer { body, .. }
             | Stmt::Ghost { body, .. } => {
                 rewrite_block_bindings(body, bindings, vis, &locals, attr_diags)

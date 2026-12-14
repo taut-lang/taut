@@ -1981,11 +1981,6 @@ pub(super) fn block_looks_cold_or_panic(blk: &Block) -> bool {
                     return true;
                 }
             }
-            Stmt::Mutate { body, .. } => {
-                if block_looks_cold_or_panic(body) {
-                    return true;
-                }
-            }
             _ => {}
         }
     }

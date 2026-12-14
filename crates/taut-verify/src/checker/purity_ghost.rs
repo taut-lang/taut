@@ -238,7 +238,7 @@ fn stmt_is_pure(
             enum_variants,
             pure_method_names,
         ),
-        Stmt::Mutate { body, .. } | Stmt::Phase { body, .. } => block_is_pure(
+        Stmt::Phase { body, .. } => block_is_pure(
             body,
             candidates,
             all_fns,
@@ -648,67 +648,4 @@ pub(super) fn infer_ghost_only_fns(
         }
     }
     out
-}
-
-/// Returns `true` when `body` mutates any field `<target>.<field>` outside an explicit
-/// `Stmt::Mutate { target, .. }` block.
-pub(super) fn block_mutates_target_field_outside_mutate(body: &Block, target: &str) -> bool {
-    for stmt in &body.stmts {
-        match stmt {
-            Stmt::Assign { target: lhs, .. } => {
-                if let ExprKind::Field { target: obj, .. } = &lhs.kind {
-                    if matches!(&obj.kind, ExprKind::Ident(v) if v == target) {
-                        return true;
-                    }
-                }
-            }
-            Stmt::Mutate {
-                target: mt,
-                body: mb,
-                ..
-            } => {
-                if mt != target && block_mutates_target_field_outside_mutate(mb, target) {
-                    return true;
-                }
-            }
-            Stmt::Phase { body: mb, .. }
-            | Stmt::While { body: mb, .. }
-            | Stmt::For { body: mb, .. }
-            | Stmt::Defer { body: mb, .. } => {
-                if block_mutates_target_field_outside_mutate(mb, target) {
-                    return true;
-                }
-            }
-            Stmt::Expr { expr, .. } => {
-                if expr_mutates_target_field_outside_mutate(expr, target) {
-                    return true;
-                }
-            }
-            _ => {}
-        }
-    }
-    if let Some(tail) = &body.tail {
-        return expr_mutates_target_field_outside_mutate(tail, target);
-    }
-    false
-}
-
-fn expr_mutates_target_field_outside_mutate(expr: &Expr, target: &str) -> bool {
-    match &expr.kind {
-        ExprKind::If {
-            then_block,
-            else_branch,
-            ..
-        } => {
-            block_mutates_target_field_outside_mutate(then_block, target)
-                || else_branch
-                    .as_deref()
-                    .is_some_and(|eb| expr_mutates_target_field_outside_mutate(eb, target))
-        }
-        ExprKind::Match { arms, .. } => arms
-            .iter()
-            .any(|a| expr_mutates_target_field_outside_mutate(&a.body, target)),
-        ExprKind::Block(b) => block_mutates_target_field_outside_mutate(b, target),
-        _ => false,
-    }
 }

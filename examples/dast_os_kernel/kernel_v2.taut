@@ -107,10 +107,8 @@ pub record LeaseState {
 }
 
 pub fn interrupt_lease(inout lease LeaseState) {
-    mutate lease {
-        lease.branch_id += 1
-        lease.exec_epoch += 1
-    }
+    lease.branch_id += 1
+    lease.exec_epoch += 1
 }
 
 // --- 6. Executable Formal Protocol State Machines (Shared-MIR BFS + Fault Controls + TLA+) ---

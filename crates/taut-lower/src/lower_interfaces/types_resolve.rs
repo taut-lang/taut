@@ -5,10 +5,13 @@ impl LowerCtx {
         self.inherent_methods
             .get(&(ty_name.to_string(), method.to_string()))
             .is_some_and(|v| !v.is_empty())
-            || self
-                .impl_methods
-                .get(&(ty_name.to_string(), method.to_string()))
-                .is_some_and(|v| !v.is_empty())
+            || self.has_trait_impl_method(ty_name, method)
+    }
+
+    pub(super) fn has_trait_impl_method(&self, ty_name: &str, method: &str) -> bool {
+        self.impl_methods
+            .get(&(ty_name.to_string(), method.to_string()))
+            .is_some_and(|v| !v.is_empty())
     }
 
     pub(super) fn type_contains_tparam(ty: &TypeExpr, tparams: &BTreeSet<&str>) -> bool {
@@ -300,7 +303,7 @@ impl LowerCtx {
         self.pick_best_overload(&visible, false, explicit_type_args, args, var_types)
     }
 
-    pub(super) fn resolve_concrete_method(
+    pub(super) fn resolve_trait_impl_method(
         &self,
         ty_name: &str,
         method: &str,
@@ -309,16 +312,6 @@ impl LowerCtx {
         args: &[CallArg],
         var_types: &BTreeMap<String, TypeExpr>,
     ) -> Option<String> {
-        if let Some(cands) = self
-            .inherent_methods
-            .get(&(ty_name.to_string(), method.to_string()))
-        {
-            if let Some(best) =
-                self.pick_best_overload(cands, has_self, explicit_type_args, args, var_types)
-            {
-                return Some(best);
-            }
-        }
         if let Some(list) = self.impl_methods.get(&(ty_name.to_string(), method.to_string())) {
             if list.len() > 1 {
                 let mut seen_sigs: BTreeSet<Vec<String>> = BTreeSet::new();
@@ -356,6 +349,35 @@ impl LowerCtx {
             }
         }
         None
+    }
+
+    pub(super) fn resolve_concrete_method(
+        &self,
+        ty_name: &str,
+        method: &str,
+        has_self: bool,
+        explicit_type_args: &[TypeExpr],
+        args: &[CallArg],
+        var_types: &BTreeMap<String, TypeExpr>,
+    ) -> Option<String> {
+        if let Some(cands) = self
+            .inherent_methods
+            .get(&(ty_name.to_string(), method.to_string()))
+        {
+            if let Some(best) =
+                self.pick_best_overload(cands, has_self, explicit_type_args, args, var_types)
+            {
+                return Some(best);
+            }
+        }
+        self.resolve_trait_impl_method(
+            ty_name,
+            method,
+            has_self,
+            explicit_type_args,
+            args,
+            var_types,
+        )
     }
 
     pub(super) fn lookup_from_impl_fn(&self, dst: &TypeExpr, src: &TypeExpr) -> Option<String> {
@@ -925,9 +947,21 @@ impl LowerCtx {
         var_types: &BTreeMap<String, TypeExpr>,
         sp: Span,
     ) -> Option<Expr> {
+        // DEF-96: When `left` was `self.raw()`, `pre_lty` is the unwrapped primitive (`Int`),
+        // whereas lowering erased `self.raw()` to `self` whose `post_lty` is `@distinct A`!
+        // Always honor a concrete `pre_lty` whenever either `pre_lty` or `post_lty` is `@distinct`
+        // (or `post_lty` is `Any`) so `.raw()` never re-attaches `A` and hijacks primitive ops.
+        let post_lty = self.infer_expr_ty(&recv, var_types);
         let lty = match pre_lty {
-            Some(pt) if self.distinct_type_name(pt).is_some() => pt.clone(),
-            _ => self.infer_expr_ty(&recv, var_types),
+            Some(pt)
+                if self.distinct_type_name(pt).is_some()
+                    || (pt.display_name() != "Any"
+                        && (post_lty.display_name() == "Any"
+                            || self.distinct_type_name(&post_lty).is_some())) =>
+            {
+                pt.clone()
+            }
+            _ => post_lty,
         };
         let lbase = self.resolve_alias(&lty);
         let TypeExpr::Named { name, args: rargs, .. } = &lbase else {
@@ -939,19 +973,24 @@ impl LowerCtx {
                 name.as_str(),
                 "Bool" | "Text" | "Bytes" | "List" | "Any" | "Ptr" | "MutPtr" | "CStr"
             );
-        let has_distinct_op = self
+        // DEF-96: For primitive-backed `@distinct` types, operator overloading may ONLY dispatch
+        // to explicit trait impls (`impl Add for A`), NEVER arbitrary inherent methods (`impl A { fn add }`).
+        let distinct_trait_owner = self
             .distinct_type_name(&lty)
-            .is_some_and(|orig| self.has_concrete_method(&orig, op_method));
-        if is_prim && !has_distinct_op {
+            .filter(|orig| self.has_trait_impl_method(orig, op_method));
+        if is_prim && distinct_trait_owner.is_none() {
             return None;
         }
-        let lookup_name = self.resolve_method_lookup_name(&lty, name, op_method);
         let rhs_args: Vec<CallArg> = rhs
             .as_ref()
             .map(|r| vec![CallArg { name: None, value: r.clone() }])
             .unwrap_or_default();
-        let mname =
-            self.resolve_concrete_method(&lookup_name, op_method, true, &[], &rhs_args, var_types)?;
+        let mname = if let Some(orig) = distinct_trait_owner {
+            self.resolve_trait_impl_method(&orig, op_method, true, &[], &rhs_args, var_types)?
+        } else {
+            let lookup_name = self.resolve_method_lookup_name(&lty, name, op_method);
+            self.resolve_concrete_method(&lookup_name, op_method, true, &[], &rhs_args, var_types)?
+        };
         let mut full_args = vec![CallArg { name: None, value: recv }];
         if let Some(r) = rhs {
             full_args.push(CallArg { name: None, value: r });

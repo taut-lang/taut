@@ -1327,11 +1327,9 @@ pub pure fn init_ledger() Ledger {
 pub pure fn settle(s Ledger) Ledger {
     let next_ever = s.ever_settled || true
     var next = s
-    mutate next {
-        next.settled = true
-        next.hold = 0
-        next.ever_settled = next_ever
-    }
+    next.settled = true
+    next.hold = 0
+    next.ever_settled = next_ever
     ghost {
         assert next.ever_settled
     }
@@ -1392,9 +1390,7 @@ pub fn bad_branch(s Ledger) Int {
 pub fn bad_guard_write(s Ledger) Ledger {
     var next = s
     if s.ever_settled {
-        mutate next {
-            next.hold = 0
-        }
+        next.hold = 0
     }
     next
 }
@@ -1405,9 +1401,7 @@ pub fn bad_guard_write(s Ledger) Ledger {
                 r#"
 pub fn bad_direct_write(s Ledger) Ledger {
     var next = s
-    mutate next {
-        next.settled = s.ever_settled
-    }
+    next.settled = s.ever_settled
     next
 }
 "#,
@@ -1427,9 +1421,7 @@ pub fn bad_indirect_taint(s Ledger) Ledger {
     let flag = s.ever_settled
     let h = if flag { 0 } else { s.hold }
     var next = s
-    mutate next {
-        next.hold = h
-    }
+    next.hold = h
     next
 }
 "#,
@@ -1475,9 +1467,7 @@ pub fn impure_side_effect() Bool {
 }
 pub fn bad_impure_ghost_write(s Ledger) Ledger {
     var next = s
-    mutate next {
-        next.ever_settled = impure_side_effect()
-    }
+    next.ever_settled = impure_side_effect()
     next
 }
 "#,

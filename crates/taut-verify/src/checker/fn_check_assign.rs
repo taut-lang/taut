@@ -284,6 +284,8 @@ impl CheckerCtx {
                                     *span,
                                 );
                             }
+                            // Whole-variable overwrite replaces `vname` with a verified value, sealing it (`D-65`).
+                            self.cur_unsealed_records.remove(vname);
                             let v_fsk = expected_ty_opt
                                 .as_ref()
                                 .and_then(|t| self.float_scalar_of_ty(t));
@@ -739,27 +741,13 @@ impl CheckerCtx {
                                                 });
                                             }
                                         }
-                                        let has_cross_inv = !rec.where_clauses.is_empty()
-                                            || rec.fields.iter().any(|f| {
-                                                f.predicate.is_some()
-                                                    || self
-                                                        .type_aliases
-                                                        .get(&f.ty.display_name())
-                                                        .is_some_and(|a| a.predicate.is_some())
-                                            });
-                                        if has_cross_inv && !is_inside_mutate {
-                                            self.diagnostics.push(Diagnostic {
-                                                code: "E0420".into(),
-                                                message: format!(
-                                                    "direct field mutation `{}.{}` on invariant record `{}` must be wrapped in `mutate {} {{ ... }}`",
-                                                    var, field, rec_name, var
-                                                ),
-                                                span: *span,
-                                                notes: vec![
-                                                    "mutating one field directly could expose an intermediate invalid invariant state".into(),
-                                                ],
-                                                counterexample: BTreeMap::new(),
-                                            });
+                                        // D-65 + DEF-91: Direct field mutation on an invariant-bearing
+                                        // record marks `var` as unsealed for automatic `where` restoration
+                                        // on scope exit, early `return`, or whole-value escape (zero
+                                        // `mutate` wrapper required; `@distinct` fields don't escalate).
+                                        let _ = is_inside_mutate;
+                                        if self.record_has_field_or_where_invariant(&rec) {
+                                            self.mark_record_unsealed(var, &rec, *span, smt_premises);
                                         }
                                         let fkey = format!("{}.{}", var, field);
                                         let new_val_expr = match assign_op_to_binop(*op) {

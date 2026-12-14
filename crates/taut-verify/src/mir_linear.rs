@@ -873,8 +873,7 @@ fn check_linear_block(
                     }
                 }
             }
-            Stmt::Mutate { body, .. }
-            | Stmt::Phase { body, .. }
+            Stmt::Phase { body, .. }
             | Stmt::Defer { body, .. }
             | Stmt::Ghost { body, .. } => {
                 let mut r_sub = false;

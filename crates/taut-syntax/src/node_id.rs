@@ -457,8 +457,7 @@ impl NodeIdAssigner {
                     self.visit_block(p);
                 }
             }
-            Stmt::Mutate { body, .. }
-            | Stmt::Phase { body, .. }
+            Stmt::Phase { body, .. }
             | Stmt::Defer { body, .. }
             | Stmt::Ghost { body, .. } => self.visit_block(body),
             Stmt::While {
@@ -914,8 +913,7 @@ impl NodeIdCollector {
                     self.visit_block(p);
                 }
             }
-            Stmt::Mutate { body, .. }
-            | Stmt::Phase { body, .. }
+            Stmt::Phase { body, .. }
             | Stmt::Defer { body, .. }
             | Stmt::Ghost { body, .. } => self.visit_block(body),
             Stmt::While {

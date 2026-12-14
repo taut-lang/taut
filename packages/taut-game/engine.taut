@@ -47,20 +47,16 @@ impl GameWorld {
 
     pub fn spawn(inout self, pos Transform2D, vel Velocity2D) store.Handle {
         var h = store.Handle { index = 0, gen = 0 }
-        mutate self {
-            h = self.transforms.insert(pos)
-            self.velocities.insert(vel)
-            self.entities = push(self.entities, h)
-        }
+        h = self.transforms.insert(pos)
+        self.velocities.insert(vel)
+        self.entities = push(self.entities, h)
         h
     }
 
     pub fn despawn(inout self, h store.Handle) Bool {
         var removed = false
-        mutate self {
-            removed = self.transforms.remove(h)
-            self.velocities.remove(h)
-        }
+        removed = self.transforms.remove(h)
+        self.velocities.remove(h)
         removed
     }
 
@@ -77,28 +73,26 @@ impl GameWorld {
         requires dt >= 0.0
     {
         var updated types.NonNegative = 0
-        mutate self {
-            var i = 0
-            let n = len(self.entities)
-            while i < n {
-                let h = self.entities[i]
-                match self.transforms.get(h) {
-                    Some(tr) => {
-                        match self.velocities.get(h) {
-                            Some(v) => {
-                                let next_tr = Transform2D { ..tr, x = tr.x + v.vx * dt, y = tr.y + v.vy * dt }
-                                self.transforms.set(h, next_tr)
-                                updated += 1
-                            }
-                            None => {}
+        var i = 0
+        let n = len(self.entities)
+        while i < n {
+            let h = self.entities[i]
+            match self.transforms.get(h) {
+                Some(tr) => {
+                    match self.velocities.get(h) {
+                        Some(v) => {
+                            let next_tr = Transform2D { ..tr, x = tr.x + v.vx * dt, y = tr.y + v.vy * dt }
+                            self.transforms.set(h, next_tr)
+                            updated += 1
                         }
+                        None => {}
                     }
-                    None => {}
                 }
-                i += 1
+                None => {}
             }
-            self.tick += 1
+            i += 1
         }
+        self.tick += 1
         updated
     }
 

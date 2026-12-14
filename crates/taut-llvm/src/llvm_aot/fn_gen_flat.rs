@@ -971,7 +971,7 @@ impl<'a> LlvmFnGen<'a> {
                         return false;
                     }
                 }
-                Stmt::Mutate { body, .. } | Stmt::Phase { body, .. } => {
+                Stmt::Phase { body, .. } => {
                     if !Self::stmts_allow_stack_cstruct(&body.stmts, body.tail.as_deref(), name) {
                         return false;
                     }
@@ -1010,7 +1010,7 @@ impl<'a> LlvmFnGen<'a> {
                         return true;
                     }
                 }
-                Stmt::For { body, .. } | Stmt::Mutate { body, .. } | Stmt::Phase { body, .. } => {
+                Stmt::For { body, .. } | Stmt::Phase { body, .. } => {
                     if Self::block_rebinds_whole_var(body, name) {
                         return true;
                     }
@@ -1083,7 +1083,7 @@ impl<'a> LlvmFnGen<'a> {
                         || body.stmts.iter().any(|st| stmt_mutates(st, name, fn_metas))
                         || body.tail.as_deref().is_some_and(|t| expr_mutates(t, name, fn_metas))
                 }
-                Stmt::For { body, .. } | Stmt::Mutate { body, .. } | Stmt::Phase { body, .. } => {
+                Stmt::For { body, .. } | Stmt::Phase { body, .. } => {
                     body.stmts.iter().any(|st| stmt_mutates(st, name, fn_metas))
                         || body.tail.as_deref().is_some_and(|t| expr_mutates(t, name, fn_metas))
                 }

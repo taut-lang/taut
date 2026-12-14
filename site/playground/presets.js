@@ -429,7 +429,7 @@ pub fn main() Int {
     title: "Zero-Boilerplate Ordinary Taut",
     pillar: "Ergonomics",
     defaultAction: "run",
-    description: "Everyday Taut requires ZERO proof annotations: clean records, enums, exhaustive `match`, `mutate`, and collections.",
+    description: "Everyday Taut requires ZERO proof annotations: clean records, enums, exhaustive `match`, direct field mutation, and collections.",
     source: `// Progressive Formalism: Zero Extra Syntax for Everyday Code
 // Write ordinary, readable code — add \`where\`, \`ghost\`, or \`@verify.model_check\` only where invariants matter.
 

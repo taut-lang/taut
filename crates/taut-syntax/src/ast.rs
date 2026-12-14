@@ -802,11 +802,6 @@ pub enum Stmt {
         proof: Option<Block>,
         span: Span,
     },
-    Mutate {
-        target: String,
-        body: Block,
-        span: Span,
-    },
     Phase {
         target: String,
         body: Block,

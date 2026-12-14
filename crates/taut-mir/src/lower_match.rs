@@ -1411,7 +1411,7 @@ pub(crate) fn collect_bound_slots_in_block(
                 }
                 collect_bound_slots_in_block(&inner_scope, body, out);
             }
-            Stmt::Mutate { target, body, .. } | Stmt::Phase { target, body, .. } => {
+            Stmt::Phase { target, body, .. } => {
                 if let Some(slot) = scope.get(target) {
                     out.insert(slot.clone());
                 }

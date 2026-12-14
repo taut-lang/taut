@@ -587,8 +587,7 @@ impl<'a> GhostAnalyzer<'a> {
                         return true;
                     }
                 }
-                Stmt::Mutate { body, .. }
-                | Stmt::Phase { body, .. }
+                Stmt::Phase { body, .. }
                 | Stmt::Defer { body, .. }
                 | Stmt::Ghost { body, .. } => {
                     let mut inner = var_tys.clone();
@@ -1024,7 +1023,7 @@ impl<'a> GhostAnalyzer<'a> {
                     }
                     block_side_effect = true;
                 }
-                Stmt::Mutate { body, .. } | Stmt::Phase { body, .. } => {
+                Stmt::Phase { body, .. } => {
                     let binfo = self.check_block(
                         body,
                         fn_name,
@@ -1912,8 +1911,7 @@ fn collect_spec_calls_in_block(block: &Block, out: &mut BTreeSet<String>) {
                 }
                 collect_spec_calls_in_block(body, out);
             }
-            Stmt::Mutate { body, .. }
-            | Stmt::Phase { body, .. }
+            Stmt::Phase { body, .. }
             | Stmt::Defer { body, .. } => {
                 collect_spec_calls_in_block(body, out);
             }
@@ -1966,8 +1964,7 @@ fn collect_called_fn_names_block(block: &Block, out: &mut BTreeSet<String>) {
                 }
             }
             Stmt::Assert { cond, .. } => collect_called_fn_names_expr(cond, out),
-            Stmt::Mutate { body, .. }
-            | Stmt::Phase { body, .. }
+            Stmt::Phase { body, .. }
             | Stmt::Defer { body, .. }
             | Stmt::Ghost { body, .. } => {
                 collect_called_fn_names_block(body, out);

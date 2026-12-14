@@ -387,12 +387,10 @@ impl[K ops.Hash + ops.Eq, V] Map[K, V] {
             i += 1
         }
         let live_ok = types.clamp_non_neg(total)
-        mutate self {
-            self.ctrl = new_ctrl
-            self.buckets = new_buckets
-            self.count = live_ok
-            self.used = live_ok
-        }
+        self.ctrl = new_ctrl
+        self.buckets = new_buckets
+        self.count = live_ok
+        self.used = live_ok
     }
 
     /// Reserves bucket capacity for at least `additional` more entries without rehashing.
@@ -459,33 +457,29 @@ impl[K ops.Hash + ops.Eq, V] Map[K, V] {
                 let target = if first_tombstone >= 0 { first_tombstone } else { wrapping_add(pos, ctz(em)) & mask }
                 let new_idx = len(self.keys)
                 if first_tombstone >= 0 {
-                    mutate self {
-                        self.keys = push(self.keys, key)
-                        self.vals = push(self.vals, val)
-                        self.back = push(self.back, target as Int32)
-                        self.ctrl = bytes_set(self.ctrl, target, h2)
-                        if target < 16 && cap <= 9223372036854775807 - 16 {
-                            self.ctrl = bytes_set(self.ctrl, target + cap, h2)
-                        }
-                        if self.count < 9223372036854775807 {
-                            self.count += 1
-                        }
+                    self.keys = push(self.keys, key)
+                    self.vals = push(self.vals, val)
+                    self.back = push(self.back, target as Int32)
+                    self.ctrl = bytes_set(self.ctrl, target, h2)
+                    if target < 16 && cap <= 9223372036854775807 - 16 {
+                        self.ctrl = bytes_set(self.ctrl, target + cap, h2)
+                    }
+                    if self.count < 9223372036854775807 {
+                        self.count += 1
                     }
                 } else {
-                    mutate self {
-                        self.keys = push(self.keys, key)
-                        self.vals = push(self.vals, val)
-                        self.back = push(self.back, target as Int32)
-                        self.ctrl = bytes_set(self.ctrl, target, h2)
-                        if target < 16 && cap <= 9223372036854775807 - 16 {
-                            self.ctrl = bytes_set(self.ctrl, target + cap, h2)
-                        }
-                        if self.count < 9223372036854775807 {
-                            self.count += 1
-                        }
-                        if self.used < 9223372036854775807 {
-                            self.used += 1
-                        }
+                    self.keys = push(self.keys, key)
+                    self.vals = push(self.vals, val)
+                    self.back = push(self.back, target as Int32)
+                    self.ctrl = bytes_set(self.ctrl, target, h2)
+                    if target < 16 && cap <= 9223372036854775807 - 16 {
+                        self.ctrl = bytes_set(self.ctrl, target + cap, h2)
+                    }
+                    if self.count < 9223372036854775807 {
+                        self.count += 1
+                    }
+                    if self.used < 9223372036854775807 {
+                        self.used += 1
                     }
                 }
                 self.buckets[target] = new_idx as Int32
@@ -554,33 +548,29 @@ impl[K ops.Hash + ops.Eq, V] Map[K, V] {
                 let target = if first_tombstone >= 0 { first_tombstone } else { wrapping_add(pos, ctz(em)) & mask }
                 let new_idx = len(self.keys)
                 if first_tombstone >= 0 {
-                    mutate self {
-                        self.keys = push(self.keys, key)
-                        self.vals = push(self.vals, val)
-                        self.back = push(self.back, target as Int32)
-                        self.ctrl = bytes_set(self.ctrl, target, h2)
-                        if target < 16 && cap <= 9223372036854775807 - 16 {
-                            self.ctrl = bytes_set(self.ctrl, target + cap, h2)
-                        }
-                        if self.count < 9223372036854775807 {
-                            self.count += 1
-                        }
+                    self.keys = push(self.keys, key)
+                    self.vals = push(self.vals, val)
+                    self.back = push(self.back, target as Int32)
+                    self.ctrl = bytes_set(self.ctrl, target, h2)
+                    if target < 16 && cap <= 9223372036854775807 - 16 {
+                        self.ctrl = bytes_set(self.ctrl, target + cap, h2)
+                    }
+                    if self.count < 9223372036854775807 {
+                        self.count += 1
                     }
                 } else {
-                    mutate self {
-                        self.keys = push(self.keys, key)
-                        self.vals = push(self.vals, val)
-                        self.back = push(self.back, target as Int32)
-                        self.ctrl = bytes_set(self.ctrl, target, h2)
-                        if target < 16 && cap <= 9223372036854775807 - 16 {
-                            self.ctrl = bytes_set(self.ctrl, target + cap, h2)
-                        }
-                        if self.count < 9223372036854775807 {
-                            self.count += 1
-                        }
-                        if self.used < 9223372036854775807 {
-                            self.used += 1
-                        }
+                    self.keys = push(self.keys, key)
+                    self.vals = push(self.vals, val)
+                    self.back = push(self.back, target as Int32)
+                    self.ctrl = bytes_set(self.ctrl, target, h2)
+                    if target < 16 && cap <= 9223372036854775807 - 16 {
+                        self.ctrl = bytes_set(self.ctrl, target + cap, h2)
+                    }
+                    if self.count < 9223372036854775807 {
+                        self.count += 1
+                    }
+                    if self.used < 9223372036854775807 {
+                        self.used += 1
                     }
                 }
                 self.buckets[target] = new_idx as Int32
@@ -626,11 +616,9 @@ impl[K ops.Hash + ops.Eq, V] Map[K, V] {
                 if self.keys[idx] == key {
                     let old_val = self.vals[idx]
                     let last_idx = len(self.keys) - 1
-                    mutate self {
-                        self.ctrl = bytes_set(self.ctrl, slot, 254)
-                        if slot < 16 && cap <= 9223372036854775807 - 16 {
-                            self.ctrl = bytes_set(self.ctrl, slot + cap, 254)
-                        }
+                    self.ctrl = bytes_set(self.ctrl, slot, 254)
+                    if slot < 16 && cap <= 9223372036854775807 - 16 {
+                        self.ctrl = bytes_set(self.ctrl, slot + cap, 254)
                     }
                     if idx != last_idx {
                         let last_slot = self.back[last_idx] as Int
@@ -640,18 +628,14 @@ impl[K ops.Hash + ops.Eq, V] Map[K, V] {
                         self.buckets[last_slot] = idx as Int32
                     }
                     if self.count > 0 {
-                        mutate self {
-                            discard self.keys.pop()
-                            discard self.vals.pop()
-                            discard self.back.pop()
-                            self.count -= 1
-                        }
+                        discard self.keys.pop()
+                        discard self.vals.pop()
+                        discard self.back.pop()
+                        self.count -= 1
                     } else {
-                        mutate self {
-                            discard self.keys.pop()
-                            discard self.vals.pop()
-                            discard self.back.pop()
-                        }
+                        discard self.keys.pop()
+                        discard self.vals.pop()
+                        discard self.back.pop()
                     }
                     return Some(old_val)
                 }
@@ -704,19 +688,15 @@ impl[K ops.Hash + ops.Eq, V] Map[K, V] {
         }
         let keep = types.clamp_non_neg(len(new_keys))
         let new_back = list_filled(keep, 0 as Int32)
-        mutate self {
-            self.keys = new_keys
-            self.vals = new_vals
-            self.back = new_back
-            self.count = keep
-            self.used = keep
-        }
+        self.keys = new_keys
+        self.vals = new_vals
+        self.back = new_back
+        self.count = keep
+        self.used = keep
         if keep == 0 {
             let empty_buckets List[Int32] = []
-            mutate self {
-                self.ctrl = bytes_new(0)
-                self.buckets = empty_buckets
-            }
+            self.ctrl = bytes_new(0)
+            self.buckets = empty_buckets
         } else {
             let needed = if keep <= 461168601842738790 {
                 types.clamp_non_neg((keep * 8) / 7 + 1)
@@ -755,14 +735,12 @@ impl[K ops.Hash + ops.Eq, V] Map[K, V] {
         let empty_keys List[K] = []
         let empty_vals List[V] = []
         let empty_back List[Int32] = []
-        mutate self {
-            self.ctrl = bytes_new(0)
-            self.buckets = empty_buckets
-            self.keys = empty_keys
-            self.vals = empty_vals
-            self.back = empty_back
-            self.count = 0
-            self.used = 0
-        }
+        self.ctrl = bytes_new(0)
+        self.buckets = empty_buckets
+        self.keys = empty_keys
+        self.vals = empty_vals
+        self.back = empty_back
+        self.count = 0
+        self.used = 0
     }
 }

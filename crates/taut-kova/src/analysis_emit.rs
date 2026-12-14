@@ -3,6 +3,7 @@
 
 use super::analysis::flat_pod_list_words_if_enabled;
 use super::prep::KovaProgramMeta;
+use super::ssa_promote::{visit_inst_uses, visit_term_uses};
 use super::types::*;
 use super::validate::{MvsCowInfo, emit_cow_rc_inc};
 use std::collections::{BTreeMap, BTreeSet};
@@ -28,6 +29,7 @@ pub(crate) fn compute_borrowed_flat_loads(
 
     // Count across ALL blocks which blocks touch each local variable and each MirVal
     let mut local_blocks: BTreeMap<String, BTreeSet<taut_mir::BlockId>> = BTreeMap::new();
+    let mut addr_taken_locals: BTreeSet<String> = BTreeSet::new();
     let mut val_blocks: BTreeMap<MirVal, BTreeSet<taut_mir::BlockId>> = BTreeMap::new();
     let mut mark_val = |v: MirVal, bid: taut_mir::BlockId| {
         val_blocks.entry(v).or_default().insert(bid);
@@ -35,8 +37,12 @@ pub(crate) fn compute_borrowed_flat_loads(
     for bb in &f.blocks {
         for inst in &bb.insts {
             match inst {
-                MirInst::LoadLocal { name, .. } | MirInst::AddrOfLocal { name, .. } => {
+                MirInst::LoadLocal { name, .. } => {
                     local_blocks.entry(name.clone()).or_default().insert(bb.id);
+                }
+                MirInst::AddrOfLocal { name, .. } => {
+                    local_blocks.entry(name.clone()).or_default().insert(bb.id);
+                    addr_taken_locals.insert(name.clone());
                 }
                 MirInst::StoreLocal { name, val } => {
                     local_blocks.entry(name.clone()).or_default().insert(bb.id);
@@ -150,7 +156,10 @@ pub(crate) fn compute_borrowed_flat_loads(
             for (k, later) in bb.insts.iter().enumerate().skip(ii + 1) {
                 match later {
                     MirInst::StoreLocal { name, val } if val == dst => {
-                        if alias_local.is_some() || saw_mutation {
+                        if alias_local.is_some()
+                            || saw_mutation
+                            || addr_taken_locals.contains(name)
+                        {
                             ok = false;
                             break;
                         }
@@ -184,13 +193,53 @@ pub(crate) fn compute_borrowed_flat_loads(
                         }
                         last_use_idx = k;
                     }
-                    MirInst::StoreLocal { name, .. }
+                    MirInst::StoreLocal { name, val }
                         if alias_local.as_deref() == Some(name.as_str()) =>
                     {
+                        if loaded_aliases.contains(val) {
+                            ok = false;
+                            break;
+                        }
                         // Reassigned; stop tracking `alias_local` after this point
                         alias_local = None;
                     }
-                    MirInst::StoreIndex { .. } | MirInst::MemStore { .. } => {
+                    // DEF-90 fail-closed: a borrowed flat-POD pointer points directly at a packed
+                    // `stride_bytes` element (`&xs[j]`). ANY non-`FieldLoad` consumer — including
+                    // `StoreIndex` (`xs[i] = xs[j]`), `FieldStore`, `MemStore`, `AllocList`/`Record`/
+                    // `Enum`/`Tuple`, `Call`, `MethodCall`, `StoreLocal` to another local, or
+                    // `bb.term` — expects an unpacked `nwords * 8`-byte record and MUST disqualify
+                    // zero-copy borrowing so `LoadIndex` unpacks into a stack slot first!
+                    MirInst::StoreIndex { index, val, .. } => {
+                        if val == dst
+                            || loaded_aliases.contains(val)
+                            || index == dst
+                            || loaded_aliases.contains(index)
+                        {
+                            ok = false;
+                            break;
+                        }
+                        saw_mutation = true;
+                    }
+                    MirInst::FieldStore { target: ft, val, .. } => {
+                        if ft == dst
+                            || loaded_aliases.contains(ft)
+                            || val == dst
+                            || loaded_aliases.contains(val)
+                        {
+                            ok = false;
+                            break;
+                        }
+                        saw_mutation = true;
+                    }
+                    MirInst::MemStore { ptr, val, .. } => {
+                        if ptr == dst
+                            || loaded_aliases.contains(ptr)
+                            || val == dst
+                            || loaded_aliases.contains(val)
+                        {
+                            ok = false;
+                            break;
+                        }
                         saw_mutation = true;
                     }
                     MirInst::Call { callee, args, .. } => {
@@ -234,12 +283,28 @@ pub(crate) fn compute_borrowed_flat_loads(
                             saw_mutation = true;
                         }
                     }
-                    _ => {}
+                    other => {
+                        let mut uses_borrowed = false;
+                        visit_inst_uses(other, |v| {
+                            if v == *dst || loaded_aliases.contains(&v) {
+                                uses_borrowed = true;
+                            }
+                        });
+                        if uses_borrowed {
+                            ok = false;
+                            break;
+                        }
+                    }
                 }
             }
-            // Verify no alias local load leaked into terminator or another block
+            // Verify neither `dst` nor any `loaded_aliases` escapes via `bb.term` or another block.
             if ok && last_use_idx >= ii {
                 let mut leaked = false;
+                visit_term_uses(&bb.term, |v| {
+                    if v == *dst || loaded_aliases.contains(&v) {
+                        leaked = true;
+                    }
+                });
                 for la in &loaded_aliases {
                     if val_blocks
                         .get(la)

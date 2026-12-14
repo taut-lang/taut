@@ -1143,8 +1143,10 @@ struct CheckerCtx {
     verified_layer3_proof_fns: Arc<BTreeSet<String>>,
     /// Local variables declared inside the current ghost / scoped `assert { ... }` block.
     cur_ghost_local_vars: BTreeSet<String>,
-    /// Active auto-`mutate` target (`inout self` on an invariant-bearing record inside `impl T`).
-    cur_auto_mutate_self: Option<(RecordDecl, Vec<(Expr, BTreeMap<String, String>)>)>,
+    /// Active unsealed invariant-bearing record variables (`D-65`): mutated via field writes
+    /// or `inout` field calls and awaiting automatic `where` restoration on scope exit, early
+    /// `return`, or whole-value escape (`E0421` / `E0502`).
+    cur_unsealed_records: BTreeMap<String, (RecordDecl, Span, Vec<(Expr, BTreeMap<String, String>)>)>,
     /// Deferred parent-record `where` checks for OOP sequence/Bytes mutations (`apply_oop_seq_mut`).
     cur_defer_field_inv_check: bool,
     pending_inout_field_inv_checks: Vec<(Expr, String)>,

@@ -515,9 +515,9 @@ pub pure fn euf_rup_bad_{k}(x Int, y Int, p Bool, q Bool, r Bool) Int
         (
             "mutex_record_inv",
             r#"pub record R { a Int, b Int, t Int } where a >= 0 && b >= 0 && a + b == t
-               pub fn ok(m Mutex[R]) { var s = m.get(); mutate s { if s.a > 0 { s.a -= 1; s.b += 1 } }; m.set(s) }"#,
+               pub fn ok(m Mutex[R]) { var s = m.get(); if s.a > 0 { s.a -= 1; s.b += 1 }; m.set(s) }"#,
             r#"pub record R { a Int, b Int, t Int } where a >= 0 && b >= 0 && a + b == t
-               pub fn bad(m Mutex[R]) { var s = m.get(); mutate s { if s.a > 0 { s.a -= 1; m.set(s); s.b += 1 } } }"#,
+               pub fn bad(m Mutex[R]) { var s = m.get(); if s.a > 0 { s.a -= 1; m.set(s); s.b += 1 } }"#,
         ),
         (
             "mutex_refinement",
@@ -726,7 +726,7 @@ fn pillar4_relative_completeness_8_decidable_fragments_100_percent() {
             r#"pub record Counter { lo Int, hi Int } where lo <= hi
                pub fn f(m Mutex[Counter]) Int ensures result >= 0 {
                    var c = m.get()
-                   mutate c { c.lo += 1; c.hi += 1 }
+                   c.lo += 1; c.hi += 1
                    m.set(c)
                    c.hi - c.lo
                }"#,
@@ -945,13 +945,13 @@ impl PairSum {
     let escape_matrix: Vec<(&str, &str, &str)> = vec![
         (
             "record_where_x_return",
-            "pub fn f(x PairSum) PairSum { var s = x; mutate s { s.a += 1; s.sum += 1; return s }; s }",
-            "pub fn f(x PairSum) PairSum { var s = x; mutate s { s.a += 1; return s }; s }",
+            "pub fn f(x PairSum) PairSum { var s = x; s.a += 1; s.sum += 1; return s; s }",
+            "pub fn f(x PairSum) PairSum { var s = x; s.a += 1; return s; s }",
         ),
         (
             "record_where_x_by_value_call",
-            "pub fn f(x PairSum) Int { var s = x; var r = 0; mutate s { s.a += 1; s.sum += 1; r = read_zero(s) }; r }",
-            "pub fn f(x PairSum) Int { var s = x; var r = 0; mutate s { s.a += 1; r = read_zero(s); s.sum += 1 }; r }",
+            "pub fn f(x PairSum) Int { var s = x; var r = 0; s.a += 1; s.sum += 1; r = read_zero(s); r }",
+            "pub fn f(x PairSum) Int { var s = x; var r = 0; s.a += 1; r = read_zero(s); s.sum += 1; r }",
         ),
         (
             "record_where_x_method_recv",
@@ -960,18 +960,18 @@ impl PairSum {
         ),
         (
             "record_where_x_channel_send",
-            "pub fn f(x PairSum, ch Channel[PairSum]) { var s = x; mutate s { s.a += 1; s.sum += 1; ch.send(s) } }",
-            "pub fn f(x PairSum, ch Channel[PairSum]) { var s = x; mutate s { s.a += 1; ch.send(s); s.sum += 1 } }",
+            "pub fn f(x PairSum, ch Channel[PairSum]) { var s = x; s.a += 1; s.sum += 1; ch.send(s) }",
+            "pub fn f(x PairSum, ch Channel[PairSum]) { var s = x; s.a += 1; ch.send(s); s.sum += 1 }",
         ),
         (
             "record_where_x_let_copy",
-            "pub fn f(x PairSum) Int { var s = x; var r = 0; mutate s { s.a += 1; s.sum += 1; let c = s; r = c.a }; r }",
-            "pub fn f(x PairSum) Int { var s = x; var r = 0; mutate s { s.a += 1; let c = s; r = c.a; s.sum += 1 }; r }",
+            "pub fn f(x PairSum) Int { var s = x; var r = 0; s.a += 1; s.sum += 1; let c = s; r = c.a; r }",
+            "pub fn f(x PairSum) Int { var s = x; var r = 0; s.a += 1; let c = s; r = c.a; s.sum += 1; r }",
         ),
         (
             "record_where_x_list_pack",
-            "pub fn f(x PairSum) Int { var s = x; var r = 0; mutate s { s.a += 1; s.sum += 1; let xs = [s]; r = len(xs) }; r }",
-            "pub fn f(x PairSum) Int { var s = x; var r = 0; mutate s { s.a += 1; let xs = [s]; r = len(xs); s.sum += 1 }; r }",
+            "pub fn f(x PairSum) Int { var s = x; var r = 0; s.a += 1; s.sum += 1; let xs = [s]; r = len(xs); r }",
+            "pub fn f(x PairSum) Int { var s = x; var r = 0; s.a += 1; let xs = [s]; r = len(xs); s.sum += 1; r }",
         ),
     ];
 
@@ -1124,8 +1124,8 @@ impl Lease {
         ),
         (
             "mutex_x_record_where",
-            "pub record Bal { a Int, b Int, tot Int } where a >= 0 && b >= 0 && a + b == tot\npub fn f(m Mutex[Bal]) { var s = m.get(); mutate s { if s.a > 0 { s.a -= 1; s.b += 1 } }; m.set(s) }",
-            "pub record Bal { a Int, b Int, tot Int } where a >= 0 && b >= 0 && a + b == tot\npub fn f(m Mutex[Bal]) { var s = m.get(); mutate s { if s.a > 0 { s.a -= 1; m.set(s); s.b += 1 } } }",
+            "pub record Bal { a Int, b Int, tot Int } where a >= 0 && b >= 0 && a + b == tot\npub fn f(m Mutex[Bal]) { var s = m.get(); if s.a > 0 { s.a -= 1; s.b += 1 }; m.set(s) }",
+            "pub record Bal { a Int, b Int, tot Int } where a >= 0 && b >= 0 && a + b == tot\npub fn f(m Mutex[Bal]) { var s = m.get(); if s.a > 0 { s.a -= 1; m.set(s); s.b += 1 } }",
         ),
         (
             "channel_x_refinement",

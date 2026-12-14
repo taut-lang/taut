@@ -1058,11 +1058,11 @@ pub fn f() Int {
 "#,
             ),
             (
-                "mutate_block_leak",
+                "phase_block_leak",
                 r#"
 pub record Box1 { v Int }
 pub fn f(inout b Box1) Int {
-    mutate b {
+    phase(b) {
         let tmp = 1
         b.v += tmp
     }

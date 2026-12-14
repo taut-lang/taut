@@ -86,8 +86,7 @@ pub(crate) fn compute_program_fn_modifies(
                         _ => {}
                     }
                 }
-                Stmt::Mutate { body, .. }
-                | Stmt::Phase { body, .. }
+                Stmt::Phase { body, .. }
                 | Stmt::Defer { body, .. }
                 | Stmt::Ghost { body, .. } => {
                     collect_direct_and_calls_in_block(body, inout_params, direct, inout_calls);

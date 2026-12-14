@@ -47,6 +47,7 @@ pub(crate) struct CallEmitCtx<'a> {
     pub(crate) needed_rec_freeze_helpers: &'a mut BTreeSet<String>,
     pub(crate) unboxed_scalar_records: &'a BTreeSet<String>,
     pub(crate) borrowed_flat_loads: &'a BTreeSet<MirVal>,
+    pub(crate) borrowed_flat_field_targets: &'a BTreeSet<MirVal>,
     pub(crate) flat_pod_enabled: &'a BTreeSet<String>,
     pub(crate) flat_i32_enabled: &'a BTreeSet<String>,
     pub(crate) flat_enums: &'a mut FlatEnumRegistry,
@@ -454,6 +455,12 @@ pub(crate) fn emit_call_or_method(ctx: &mut CallEmitCtx<'_>, inst: &MirInst) -> 
                                         emit_pack_pod_fvals_into(&mut body_out, &mut next_tmp, &mut used_bcast, &slot, fvals, emitted_tys, pk, None);
                                         (slot, None)
                                     } else {
+                                        if ctx.borrowed_flat_field_targets.contains(&args[1]) {
+                                            return Err(format!(
+                                                "DEF-90 internal invariant: packed borrowed flat-POD pointer `%{}` reached push pack path in `{}`",
+                                                args[1].0, f.name
+                                            ));
+                                        }
                                         let v0 = coerce_reg(&mut body_out, &mut next_tmp, &mut used_bcast, reg_name(args[1]), emitted_tys.get(&args[1]).copied().unwrap_or(KirScalar::Ptr), KirScalar::Ptr);
                                         let slot = emit_pack_pod_from_ptr_to_slot(&mut body_out, &mut next_tmp, &v0, pk);
                                         (slot, Some(v0))

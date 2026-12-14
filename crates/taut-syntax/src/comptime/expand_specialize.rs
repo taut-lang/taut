@@ -214,7 +214,7 @@ fn subst_spec_in_stmt(
         }
         Stmt::Defer { body, .. }
         | Stmt::Ghost { body, .. }
-        | Stmt::Mutate { body, .. }
+       
         | Stmt::Phase { body, .. } => subst_spec_in_block(body, subst, csubst),
         Stmt::Break { value: Some(v), .. } => subst_spec_in_expr(v, subst, csubst),
         Stmt::Break { value: None, .. } | Stmt::Continue { .. } => {}
@@ -699,8 +699,7 @@ pub(super) fn expand_record_updates(
                 Stmt::Expr { expr, .. } => {
                     desugar_expr(expr, rec_by_name, self_rec, counter, prov_out, next_prov_id);
                 }
-                Stmt::Mutate { body, .. }
-                | Stmt::Defer { body, .. }
+                Stmt::Defer { body, .. }
                 | Stmt::Phase { body, .. }
                 | Stmt::Ghost { body, .. } => {
                     desugar_block(body, rec_by_name, self_rec, counter, prov_out, next_prov_id);

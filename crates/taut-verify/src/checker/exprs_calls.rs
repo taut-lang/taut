@@ -333,7 +333,17 @@ impl CheckerCtx {
             }
             let eff_pty = p.effective_type();
             if let ExprKind::Lambda { params, ret_ty, body } = &a.value.kind {
-                self.check_lambda(params, ret_ty.as_ref(), body, Some(&eff_pty), var_types, a.value.span);
+                self.check_lambda(
+                    params,
+                    ret_ty.as_ref(),
+                    body,
+                    Some(&eff_pty),
+                    var_types,
+                    env,
+                    smt_int_vars,
+                    smt_premises,
+                    a.value.span,
+                );
             }
             let actual_ty = self.infer_expr_type_expected(&a.value, Some(&eff_pty), var_types);
             if let Some(ap) = extract_access_path(&a.value) {
@@ -430,6 +440,9 @@ impl CheckerCtx {
                     var_types,
                     mutable_vars,
                     active_mutate,
+                    env,
+                    smt_int_vars,
+                    smt_premises,
                 );
                 if let Some(tpath) = expr_simple_path(&a.value) {
                     mutated_inout_targets.push((tpath, p.ty.clone()));
@@ -495,15 +508,18 @@ impl CheckerCtx {
         }
         for (ip, _, iname) in &excl_inout_paths {
             for (rp, rspan, rty) in &excl_read_paths {
+                // DEF-92: Unwrap `@distinct` via `resolve_repr_type` so `@distinct` over Copy
+                // scalar/pointer/bitfield primitives counts as Copy for Law of Exclusivity (`E0820`).
                 let is_scalar = matches!(
-                    self.resolve_base_type(rty),
+                    self.resolve_repr_type(rty),
                     TypeExpr::Named { name, .. }
                         if matches!(
                             name.as_str(),
                             "Int" | "Int8" | "Int16" | "Int32" | "Int64" | "ISize"
                             | "UInt8" | "UInt16" | "UInt32" | "UInt64" | "USize" | "Byte"
-                            | "Float" | "Float32" | "Float64" | "Bool"
-                        )
+                            | "Float" | "Float16" | "BFloat16" | "Float32" | "Float64"
+                            | "Bool" | "Ptr" | "MutPtr" | "CStr"
+                        ) || self.bitfields.contains_key(&name)
                 );
                 if access_paths_overlap(ip, rp) && (!is_scalar || (ip.len() == 1 && rp.len() == 1 && ip[0] == rp[0])) {
                     self.diagnostics.push(Diagnostic {
@@ -710,7 +726,17 @@ impl CheckerCtx {
                 continue;
             }
             if let ExprKind::Lambda { params, ret_ty, body } = &a.value.kind {
-                self.check_lambda(params, ret_ty.as_ref(), body, Some(&expected_pty), var_types, a.value.span);
+                self.check_lambda(
+                    params,
+                    ret_ty.as_ref(),
+                    body,
+                    Some(&expected_pty),
+                    var_types,
+                    env,
+                    smt_int_vars,
+                    smt_premises,
+                    a.value.span,
+                );
             }
             let actual_ty = self.infer_expr_type_expected(&a.value, Some(&expected_pty), var_types);
             if let TypeExpr::Dyn { interface, .. } = &expected_pty {
@@ -811,6 +837,9 @@ impl CheckerCtx {
                     var_types,
                     mutable_vars,
                     active_mutate,
+                    env,
+                    smt_int_vars,
+                    smt_premises,
                 );
                 if let Some(tpath) = expr_simple_path(&a.value) {
                     mutated_inout_targets.push((tpath, expected_pty.clone()));
@@ -899,15 +928,18 @@ impl CheckerCtx {
         }
         for (ip, _, iname) in &fn_inout_paths {
             for (rp, rspan, rty) in &fn_read_paths {
+                // DEF-92: Unwrap `@distinct` via `resolve_repr_type` so `@distinct` over Copy
+                // scalar/pointer/bitfield primitives counts as Copy for Law of Exclusivity (`E0820`).
                 let is_scalar = matches!(
-                    self.resolve_base_type(rty),
+                    self.resolve_repr_type(rty),
                     TypeExpr::Named { name, .. }
                         if matches!(
                             name.as_str(),
                             "Int" | "Int8" | "Int16" | "Int32" | "Int64" | "ISize"
                             | "UInt8" | "UInt16" | "UInt32" | "UInt64" | "USize" | "Byte"
-                            | "Float" | "Float32" | "Float64" | "Bool"
-                        )
+                            | "Float" | "Float16" | "BFloat16" | "Float32" | "Float64"
+                            | "Bool" | "Ptr" | "MutPtr" | "CStr"
+                        ) || self.bitfields.contains_key(&name)
                 );
                 if access_paths_overlap(ip, rp) && (!is_scalar || (ip.len() == 1 && rp.len() == 1 && ip[0] == rp[0])) {
                     self.diagnostics.push(Diagnostic {
@@ -1014,7 +1046,17 @@ impl CheckerCtx {
         }
         for (idx, (ep, a)) in expected_params.iter().zip(args.iter()).enumerate() {
             if let ExprKind::Lambda { params, ret_ty, body } = &a.value.kind {
-                self.check_lambda(params, ret_ty.as_ref(), body, Some(ep), var_types, a.value.span);
+                self.check_lambda(
+                    params,
+                    ret_ty.as_ref(),
+                    body,
+                    Some(ep),
+                    var_types,
+                    env,
+                    smt_int_vars,
+                    smt_premises,
+                    a.value.span,
+                );
             }
             let actual = self.infer_expr_type_expected(&a.value, Some(ep), var_types);
             if !self.types_compatible(ep, &actual) {
@@ -1122,6 +1164,7 @@ impl CheckerCtx {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn check_lambda(
         &mut self,
         params: &[LambdaParam],
@@ -1129,8 +1172,23 @@ impl CheckerCtx {
         body: &Expr,
         expected: Option<&TypeExpr>,
         outer_var_types: &BTreeMap<String, TypeExpr>,
+        outer_env: &L0Env,
+        outer_smt_int_vars: &BTreeSet<String>,
+        outer_smt_premises: &[(Expr, BTreeMap<String, String>)],
         span: Span,
     ) {
+        // Single Soundness Chokepoint (`D-65` / `E0502`): verify any captured unsealed
+        // invariant-bearing record has its `where` invariants restored BEFORE capture.
+        self.check_lambda_unsealed_captures(
+            params,
+            body,
+            &None,
+            outer_var_types,
+            outer_env,
+            outer_smt_int_vars,
+            outer_smt_premises,
+            span,
+        );
         let (exp_params, exp_ret): (Vec<TypeExpr>, Option<TypeExpr>) =
             match expected.map(|t| self.resolve_base_type(t)) {
                 Some(TypeExpr::Fn { params: ep, ret: er, .. }) => (ep, er.map(|r| *r)),
@@ -1148,6 +1206,19 @@ impl CheckerCtx {
         let prev_shadowed_consts = self.cur_shadowed_consts.clone();
         let prev_used_idents = self.cur_used_idents.clone();
         let prev_call_ret_syms = std::mem::take(&mut self.cur_call_ret_syms);
+        let prev_bool_vars = self.cur_bool_vars.clone();
+        let prev_float_sorts = self.cur_float_sorts.clone();
+        let prev_adt_vars = self.cur_adt_vars.clone();
+        let prev_uint64_vars = self.cur_uint64_vars.clone();
+        let prev_unsealed = std::mem::take(&mut self.cur_unsealed_records);
+        // DEF-88: Assume type facts (including `@distinct` & refinement `where` invariants) for
+        // captured outer bindings not shadowed by lambda parameters.
+        let lam_param_names: BTreeSet<&str> = params.iter().map(|p| p.name.as_str()).collect();
+        for (oname, oty) in outer_var_types {
+            if oname != "_" && !lam_param_names.contains(oname.as_str()) {
+                self.assume_type_facts(oname, oty, &mut lam_env, &mut lam_smt_vars, &mut lam_premises);
+            }
+        }
         let mut lam_scope: BTreeSet<String> = outer_var_types.keys().cloned().collect();
         for cname in self.consts.keys() {
             lam_scope.insert(cname.clone());
@@ -1268,10 +1339,99 @@ impl CheckerCtx {
                 body.span,
             );
         }
+        if !lam_saw_return {
+            self.seal_unsealed_records(
+                None,
+                None,
+                true,
+                &mut lam_env,
+                &lam_smt_vars,
+                &mut lam_premises,
+                span,
+            );
+        }
         let _ = &mut lam_mut;
         self.cur_shadowed_consts = prev_shadowed_consts;
         self.cur_used_idents = prev_used_idents;
         self.cur_call_ret_syms = prev_call_ret_syms;
+        self.cur_bool_vars = prev_bool_vars;
+        self.cur_float_sorts = prev_float_sorts;
+        self.cur_adt_vars = prev_adt_vars;
+        self.cur_uint64_vars = prev_uint64_vars;
+        self.cur_unsealed_records = prev_unsealed;
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn check_await_unsealed_records(
+        &mut self,
+        fn_name: &str,
+        env: &mut L0Env,
+        smt_int_vars: &BTreeSet<String>,
+        smt_premises: &mut Vec<(Expr, BTreeMap<String, String>)>,
+        span: Span,
+    ) {
+        if self.cur_unsealed_records.is_empty() {
+            return;
+        }
+        // Try to seal any records whose invariants are already restored before suspending.
+        self.try_speculative_seal_unsealed(None, env, smt_int_vars, smt_premises, span);
+        for v in self.cur_unsealed_records.keys().cloned().collect::<Vec<_>>() {
+            self.diagnostics.push(Diagnostic {
+                code: "E0603".into(),
+                message: format!(
+                    "cannot suspend with `await` while invariant record `{}` is unsealed in `{}`",
+                    v, fn_name
+                ),
+                span,
+                notes: vec![
+                    "restore record `where` / field invariants before awaiting to prevent exposing broken invariants across suspension points".into(),
+                ],
+                counterexample: BTreeMap::new(),
+            });
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn check_lambda_unsealed_captures(
+        &mut self,
+        params: &[LambdaParam],
+        body: &Expr,
+        active_mutate: &Option<String>,
+        var_types: &BTreeMap<String, TypeExpr>,
+        env: &L0Env,
+        smt_int_vars: &BTreeSet<String>,
+        smt_premises: &[(Expr, BTreeMap<String, String>)],
+        span: Span,
+    ) {
+        if self.cur_unsealed_records.is_empty() {
+            return;
+        }
+        let mut body_idents = BTreeSet::new();
+        collect_all_idents_expr(body, &mut body_idents);
+        let param_names: BTreeSet<&str> = params.iter().map(|p| p.name.as_str()).collect();
+        let captured: Vec<String> = self
+            .cur_unsealed_records
+            .keys()
+            .filter(|v| body_idents.contains(v.as_str()) && !param_names.contains(v.as_str()))
+            .cloned()
+            .collect();
+        for v in captured {
+            let vexpr = Expr {
+                kind: ExprKind::Ident(v),
+                span,
+                id: Default::default(),
+            };
+            self.check_unsealed_record_escape(
+                &vexpr,
+                active_mutate,
+                var_types,
+                env,
+                smt_int_vars,
+                smt_premises,
+                "closure capture",
+                span,
+            );
+        }
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1293,13 +1453,12 @@ impl CheckerCtx {
         context: &str,
         span: Span,
     ) {
-        let Some(unsealed) = active_mutate.as_deref() else {
-            return;
-        };
         let ExprKind::Ident(v) = &expr.kind else {
             return;
         };
-        if v != unsealed {
+        let is_unsealed =
+            self.cur_unsealed_records.contains_key(v) || active_mutate.as_deref() == Some(v.as_str());
+        if !is_unsealed {
             return;
         }
         let Some(vty) = var_types.get(v) else {
@@ -1311,10 +1470,39 @@ impl CheckerCtx {
         let Some(rec) = self.records.get(&rname).cloned() else {
             return;
         };
-        if rec.where_clauses.is_empty() && !rec.fields.iter().any(|f| f.predicate.is_some()) {
+        if !self.record_has_field_or_where_invariant(&rec) {
+            self.cur_unsealed_records.remove(v);
             return;
         }
+        let diag_before = self.diagnostics.len();
         for field in &rec.fields {
+            if let TypeExpr::Named { name: fnm, .. } = &field.ty
+                && let Some(alias) = self.type_aliases.get(fnm).cloned()
+                && !alias.is_distinct
+                && let Some(ap) = &alias.predicate
+            {
+                let fvar = format!("{}.{}", v, field.name);
+                let rewritten = substitute_field_idents(ap, &rec.fields, v);
+                let fexpr = Expr {
+                    kind: ExprKind::Ident(fvar),
+                    span,
+                    id: Default::default(),
+                };
+                self.check_predicate_obligation(
+                    &rewritten,
+                    Some(&fexpr),
+                    env,
+                    smt_int_vars,
+                    smt_premises,
+                    &format!(
+                        "unsealed record `{}` field `{}` invariant at {}",
+                        v, field.name, context
+                    ),
+                    "E0502",
+                    "E0502",
+                    span,
+                );
+            }
             if let Some(fpred) = &field.predicate {
                 let fvar = format!("{}.{}", v, field.name);
                 let rewritten = substitute_field_idents(fpred, &rec.fields, v);
@@ -1353,6 +1541,10 @@ impl CheckerCtx {
                 span,
             );
         }
+        // D-65: If all invariants are proved restored at this escape/call boundary, seal `v`!
+        if self.diagnostics.len() == diag_before {
+            self.cur_unsealed_records.remove(v);
+        }
     }
 
     /// Returns `true` iff `expr` is a valid mutable place projection (`x`, `a.b`, `xs[i]`, `inst.memories[0].data`).
@@ -1390,6 +1582,7 @@ impl CheckerCtx {
 
     /// Validates that an argument passed to an `inout` parameter is a mutable place rooted at a
     /// mutable binding (`E0203`) and not rooted at an unsealed `mutate` target (`E0502`).
+    #[allow(clippy::too_many_arguments)]
     fn validate_inout_arg_place(
         &mut self,
         arg_expr: &Expr,
@@ -1398,6 +1591,9 @@ impl CheckerCtx {
         var_types: &BTreeMap<String, TypeExpr>,
         mutable_vars: &BTreeSet<String>,
         active_mutate: &Option<String>,
+        env: &L0Env,
+        smt_int_vars: &BTreeSet<String>,
+        smt_premises: &[(Expr, BTreeMap<String, String>)],
     ) {
         if !Self::is_valid_mutable_place(arg_expr) {
             self.diagnostics.push(Diagnostic {
@@ -1416,18 +1612,21 @@ impl CheckerCtx {
         }
         if let Some(root) = super::expr_root_ident(arg_expr) {
             if matches!(&arg_expr.kind, ExprKind::Ident(_))
-                && active_mutate.as_deref() == Some(root)
+                && (self.cur_unsealed_records.contains_key(root)
+                    || active_mutate.as_deref() == Some(root))
             {
-                self.diagnostics.push(Diagnostic {
-                    code: "E0502".into(),
-                    message: format!(
-                        "cannot pass `{}` (currently unsealed inside `mutate {}`) to `{}`",
-                        root, root, callee_label
-                    ),
-                    span: arg_expr.span,
-                    notes: vec!["record invariant is temporarily suspended inside `mutate`".into()],
-                    counterexample: BTreeMap::new(),
-                });
+                // D-65: Passing an unsealed record as a whole `inout` argument must verify & seal
+                // its invariants at the call boundary (`E0502` if broken, seals cleanly if restored).
+                self.check_unsealed_record_escape(
+                    arg_expr,
+                    active_mutate,
+                    var_types,
+                    env,
+                    smt_int_vars,
+                    smt_premises,
+                    &format!("`inout` parameter `{}` of `{}`", param_name, callee_label),
+                    arg_expr.span,
+                );
             }
             if !mutable_vars.contains(root) && var_types.contains_key(root) {
                 self.diagnostics.push(Diagnostic {
@@ -1456,9 +1655,8 @@ impl CheckerCtx {
         rename_ident_in_premises(smt_premises, prefix, &prev);
     }
 
-    /// Re-verifies `where` invariants and field predicates on any enclosing invariant-bearing
-    /// record along a mutated field path `rec.field` (or `a.b.field`) after an `inout` call
-    /// outside `mutate <root> { ... }`.
+    /// Tracks/verifies `where` invariants and field predicates on any enclosing invariant-bearing
+    /// record along a mutated field path `rec.field` (or `a.b.field`) after an `inout` call (`D-65`).
     #[allow(clippy::too_many_arguments)]
     pub(super) fn check_inout_field_parent_invariants(
         &mut self,
@@ -1466,9 +1664,9 @@ impl CheckerCtx {
         callee_label: &str,
         active_mutate: &Option<String>,
         var_types: &BTreeMap<String, TypeExpr>,
-        env: &L0Env,
+        env: &mut L0Env,
         smt_int_vars: &BTreeSet<String>,
-        smt_premises: &[(Expr, BTreeMap<String, String>)],
+        smt_premises: &mut Vec<(Expr, BTreeMap<String, String>)>,
     ) {
         if let Some(root) = super::expr_root_ident(field_expr) {
             if active_mutate.as_deref() == Some(root) {
@@ -1484,50 +1682,62 @@ impl CheckerCtx {
                     continue;
                 };
                 if let Some(rec) = self.records.get(&rname).cloned() {
-                    let has_inv = !rec.where_clauses.is_empty()
-                        || rec.fields.iter().any(|fl| fl.predicate.is_some());
-                    if has_inv {
-                        for field in &rec.fields {
-                            if let Some(fpred) = &field.predicate {
-                                let fvar = format!("{}.{}", ppath, field.name);
-                                let rewritten = substitute_field_idents(fpred, &rec.fields, &ppath);
-                                let fexpr = Expr {
-                                    kind: ExprKind::Ident(fvar),
-                                    span: field_expr.span,
-                                    id: Default::default(),
-                                };
+                    if self.record_has_field_or_where_invariant(&rec) {
+                        // D-65: For root record variables (e.g. `self.keys.push(k); self.vals.push(v)`),
+                        // mark unsealed and try speculative sealing so multi-field `inout` mutations
+                        // defer invariant verification until restoration/scope exit/escape.
+                        if matches!(&parent.kind, ExprKind::Ident(_)) {
+                            self.mark_record_unsealed(&ppath, &rec, field_expr.span, smt_premises);
+                            self.try_speculative_seal_unsealed(
+                                Some(&[ppath]),
+                                env,
+                                smt_int_vars,
+                                smt_premises,
+                                field_expr.span,
+                            );
+                        } else {
+                            for field in &rec.fields {
+                                if let Some(fpred) = &field.predicate {
+                                    let fvar = format!("{}.{}", ppath, field.name);
+                                    let rewritten = substitute_field_idents(fpred, &rec.fields, &ppath);
+                                    let fexpr = Expr {
+                                        kind: ExprKind::Ident(fvar),
+                                        span: field_expr.span,
+                                        id: Default::default(),
+                                    };
+                                    self.check_predicate_obligation(
+                                        &rewritten,
+                                        Some(&fexpr),
+                                        env,
+                                        smt_int_vars,
+                                        smt_premises,
+                                        &format!(
+                                            "record `{}` field `{}` invariant after `inout` call `{}`",
+                                            ppath, field.name, callee_label
+                                        ),
+                                        "E0421",
+                                        "E0421",
+                                        field_expr.span,
+                                    );
+                                }
+                            }
+                            for wc in &rec.where_clauses {
+                                let rewritten = substitute_field_idents(wc, &rec.fields, &ppath);
                                 self.check_predicate_obligation(
                                     &rewritten,
-                                    Some(&fexpr),
+                                    None,
                                     env,
                                     smt_int_vars,
                                     smt_premises,
                                     &format!(
-                                        "record `{}` field `{}` invariant after `inout` call `{}`",
-                                        ppath, field.name, callee_label
+                                        "record `{}` `where` invariant after `inout` call `{}`",
+                                        ppath, callee_label
                                     ),
                                     "E0421",
                                     "E0421",
                                     field_expr.span,
                                 );
                             }
-                        }
-                        for wc in &rec.where_clauses {
-                            let rewritten = substitute_field_idents(wc, &rec.fields, &ppath);
-                            self.check_predicate_obligation(
-                                &rewritten,
-                                None,
-                                env,
-                                smt_int_vars,
-                                smt_premises,
-                                &format!(
-                                    "record `{}` `where` invariant after `inout` call `{}`",
-                                    ppath, callee_label
-                                ),
-                                "E0421",
-                                "E0421",
-                                field_expr.span,
-                            );
                         }
                     }
                 }
