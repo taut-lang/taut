@@ -1,0 +1,366 @@
+// packages/taut-gpu/codegen/emit_msl.taut
+// Apple Metal Shading Language (`.metal`) Emitter (`D-75` Stage 1).
+// Supports device/threadgroup/constant address spaces, half/bfloat/float/int/uint,
+// `threadgroup_barrier(mem_flags::mem_threadgroup)`, `simd_sum`, and full compute intrinsics.
+
+import std.text
+
+pure fn msl_scalar(sc GpuScalarKind) Text {
+    match sc {
+        ScalarF16 => "half"
+        ScalarBF16 => "bfloat"
+        ScalarF32 => "float"
+        ScalarI32 => "int"
+        ScalarU32 => "uint"
+        ScalarBool => "bool"
+    }
+}
+
+pure fn msl_builtin(name Text) Text {
+    if name == "gid_x" {
+        return "gid.x"
+    }
+    if name == "gid_y" {
+        return "gid.y"
+    }
+    if name == "gid_z" {
+        return "gid.z"
+    }
+    if name == "lid_x" {
+        return "lid.x"
+    }
+    if name == "lid_y" {
+        return "lid.y"
+    }
+    if name == "lid_z" {
+        return "lid.z"
+    }
+    if name == "group_x" {
+        return "gpid.x"
+    }
+    if name == "group_y" {
+        return "gpid.y"
+    }
+    if name == "group_z" {
+        return "gpid.z"
+    }
+    if name == "wg_x" {
+        return "tpg.x"
+    }
+    if name == "wg_y" {
+        return "tpg.y"
+    }
+    if name == "wg_z" {
+        return "tpg.z"
+    }
+    if name == "local_linear_id" {
+        return "local_idx"
+    }
+    if name == "simd_lane_id" {
+        return "simd_lane"
+    }
+    "0u"
+}
+
+pure fn msl_math_fn(name Text) Text {
+    if name == "rsqrt" {
+        return "rsqrt"
+    }
+    if name == "sqrt" {
+        return "sqrt"
+    }
+    if name == "exp" {
+        return "exp"
+    }
+    if name == "log" {
+        return "log"
+    }
+    if name == "abs" {
+        return "fabs"
+    }
+    if name == "max" {
+        return "fmax"
+    }
+    if name == "min" {
+        return "fmin"
+    }
+    if name == "tanh" {
+        return "tanh"
+    }
+    if name == "sin" {
+        return "sin"
+    }
+    if name == "cos" {
+        return "cos"
+    }
+    gpu_sanitize_ident(name)
+}
+
+pure fn msl_emit_expr(b text.TextBuilder, k GpuKernel, eidx ExprIdx, depth Int) {
+    if depth > 64 {
+        b.push("0")
+        return
+    }
+    let idx = eidx.raw()
+    if idx < 0 || idx >= k.exprs.len() {
+        b.push("0")
+        return
+    }
+    let e = k.exprs[idx]
+    match e.kind {
+        ExprLitInt => {
+            b.push_int(e.int_val)
+            match e.scalar {
+                ScalarU32 => b.push("u")
+                _ => {}
+            }
+        }
+        ExprLitFloat => {
+            let fl = if e.float_lit.contains(".") { e.float_lit } else { e.float_lit ++ ".0" }
+            match e.scalar {
+                ScalarF16 => {
+                    b.push("half(")
+                    b.push(fl)
+                    b.push("f)")
+                }
+                ScalarBF16 => {
+                    b.push("bfloat(")
+                    b.push(fl)
+                    b.push("f)")
+                }
+                _ => {
+                    b.push(fl)
+                    b.push("f")
+                }
+            }
+        }
+        ExprLitBool => b.push(if e.bool_val { "true" } else { "false" })
+        ExprVar => b.push(gpu_sanitize_ident(e.text_val))
+        ExprBuiltin => b.push(msl_builtin(e.text_val))
+        ExprBinary => {
+            b.push("(")
+            msl_emit_expr(b, k, e.a, depth + 1)
+            b.push(" ")
+            b.push(e.op.symbol())
+            b.push(" ")
+            msl_emit_expr(b, k, e.b, depth + 1)
+            b.push(")")
+        }
+        ExprNeg => {
+            b.push("(-(")
+            msl_emit_expr(b, k, e.a, depth + 1)
+            b.push("))")
+        }
+        ExprCast => {
+            b.push(msl_scalar(e.scalar))
+            b.push("(")
+            msl_emit_expr(b, k, e.a, depth + 1)
+            b.push(")")
+        }
+        ExprBufLoad => {
+            b.push(gpu_sanitize_ident(e.text_val))
+            b.push("[")
+            msl_emit_expr(b, k, e.a, depth + 1)
+            b.push("]")
+        }
+        ExprSharedLoad => {
+            b.push(gpu_sanitize_ident(e.text_val))
+            b.push("[")
+            msl_emit_expr(b, k, e.a, depth + 1)
+            b.push("]")
+        }
+        ExprMathCall => {
+            b.push(msl_math_fn(e.text_val))
+            b.push("(")
+            msl_emit_expr(b, k, e.a, depth + 1)
+            if e.int_val != 0 {
+                b.push(", ")
+                msl_emit_expr(b, k, e.b, depth + 1)
+            }
+            b.push(")")
+        }
+        ExprSimdSum => {
+            b.push("simd_sum(")
+            msl_emit_expr(b, k, e.a, depth + 1)
+            b.push(")")
+        }
+        ExprSelect => {
+            b.push("((")
+            msl_emit_expr(b, k, e.a, depth + 1)
+            b.push(") ? (")
+            msl_emit_expr(b, k, e.b, depth + 1)
+            b.push(") : (")
+            msl_emit_expr(b, k, e.c, depth + 1)
+            b.push("))")
+        }
+    }
+}
+
+pure fn msl_push_indent(b text.TextBuilder, level Int) {
+    var i = 0
+    let lim = if level > 16 { 16 } else if level < 0 { 0 } else { level }
+    while i < lim {
+        b.push("    ")
+        i += 1
+    }
+}
+
+pure fn msl_emit_stmts(b text.TextBuilder, k GpuKernel, sids List[StmtIdx], indent Int, depth Int) {
+    if depth < 0 || depth > 64 || indent < 0 || indent > 64 {
+        return
+    }
+    for sid in sids {
+        let idx = sid.raw()
+        if idx < 0 || idx >= k.stmts.len() {
+            continue
+        }
+        let st = k.stmts[idx]
+        match st.kind {
+            StmtLet => {
+                msl_push_indent(b, indent)
+                if !st.is_mut {
+                    b.push("const ")
+                }
+                b.push(msl_scalar(st.scalar))
+                b.push(" ")
+                b.push(gpu_sanitize_ident(st.name))
+                b.push(" = ")
+                msl_emit_expr(b, k, st.expr_a, 0)
+                b.push_line(";")
+            }
+            StmtAssign => {
+                msl_push_indent(b, indent)
+                b.push(gpu_sanitize_ident(st.name))
+                b.push(" = ")
+                msl_emit_expr(b, k, st.expr_a, 0)
+                b.push_line(";")
+            }
+            StmtBufStore => {
+                msl_push_indent(b, indent)
+                b.push(gpu_sanitize_ident(st.name))
+                b.push("[")
+                msl_emit_expr(b, k, st.expr_a, 0)
+                b.push("] = ")
+                msl_emit_expr(b, k, st.expr_b, 0)
+                b.push_line(";")
+            }
+            StmtSharedStore => {
+                msl_push_indent(b, indent)
+                b.push(gpu_sanitize_ident(st.name))
+                b.push("[")
+                msl_emit_expr(b, k, st.expr_a, 0)
+                b.push("] = ")
+                msl_emit_expr(b, k, st.expr_b, 0)
+                b.push_line(";")
+            }
+            StmtIf => {
+                msl_push_indent(b, indent)
+                b.push("if (")
+                msl_emit_expr(b, k, st.expr_a, 0)
+                b.push_line(") {")
+                msl_emit_stmts(b, k, st.then_stmts, indent + 1, depth + 1)
+                if st.else_stmts.len() > 0 {
+                    msl_push_indent(b, indent)
+                    b.push_line("} else {")
+                    msl_emit_stmts(b, k, st.else_stmts, indent + 1, depth + 1)
+                }
+                msl_push_indent(b, indent)
+                b.push_line("}")
+            }
+            StmtForRange => {
+                let iv = gpu_sanitize_ident(st.name)
+                msl_push_indent(b, indent)
+                b.push("for (uint ")
+                b.push(iv)
+                b.push(" = ")
+                msl_emit_expr(b, k, st.expr_a, 0)
+                b.push("; ")
+                b.push(iv)
+                b.push(" < ")
+                msl_emit_expr(b, k, st.expr_b, 0)
+                b.push("; ++")
+                b.push(iv)
+                b.push_line(") {")
+                msl_emit_stmts(b, k, st.then_stmts, indent + 1, depth + 1)
+                msl_push_indent(b, indent)
+                b.push_line("}")
+            }
+            StmtBarrier => {
+                msl_push_indent(b, indent)
+                b.push_line("threadgroup_barrier(mem_flags::mem_threadgroup);")
+            }
+            StmtReturn => {
+                msl_push_indent(b, indent)
+                b.push_line("return;")
+            }
+        }
+    }
+}
+
+impl GpuModule {
+    /// Emits Apple Metal Shading Language (`.metal`) for all kernels in this module.
+    pub pure fn emit_msl(self) Text {
+        let b = text.TextBuilder.new()
+        b.push_line("// Auto-generated by `taut-gpu/codegen` (Pure-Taut) — Apple Metal Shading Language")
+        b.push_line("#include <metal_stdlib>")
+        b.push_line("using namespace metal;")
+        b.push_line("")
+
+        for k in self.kernels {
+            let kname = gpu_sanitize_ident(k.name)
+            b.push("// workgroup_size = (")
+            b.push_int(k.wg_x)
+            b.push(", ")
+            b.push_int(k.wg_y)
+            b.push(", ")
+            b.push_int(k.wg_z)
+            b.push_line(")")
+            b.push("kernel void ")
+            b.push(kname)
+            b.push_line("(")
+            for p in k.params {
+                let pname = gpu_sanitize_ident(p.name)
+                let stype = msl_scalar(p.ty.scalar)
+                b.push("    ")
+                if p.ty.is_buffer {
+                    b.push("device ")
+                    if p.read_only {
+                        b.push("const ")
+                    }
+                    b.push(stype)
+                    b.push("* ")
+                    b.push(pname)
+                } else {
+                    b.push("constant ")
+                    b.push(stype)
+                    b.push("& ")
+                    b.push(pname)
+                }
+                b.push(" [[buffer(")
+                b.push_int(p.binding)
+                b.push_line(")]],")
+            }
+            b.push_line("    uint3 gid [[thread_position_in_grid]],")
+            b.push_line("    uint3 lid [[thread_position_in_threadgroup]],")
+            b.push_line("    uint3 gpid [[threadgroup_position_in_grid]],")
+            b.push_line("    uint3 tpg [[threads_per_threadgroup]],")
+            b.push_line("    uint local_idx [[thread_index_in_threadgroup]],")
+            b.push_line("    uint simd_lane [[thread_index_in_simdgroup]]")
+            b.push_line(") {")
+            b.push_line("    (void)gid; (void)lid; (void)gpid; (void)tpg; (void)local_idx; (void)simd_lane;")
+            for sm in k.shared {
+                b.push("    threadgroup ")
+                b.push(msl_scalar(sm.elem_ty))
+                b.push(" ")
+                b.push(gpu_sanitize_ident(sm.name))
+                b.push("[")
+                b.push_int(sm.elem_count)
+                b.push_line("];")
+            }
+            msl_emit_stmts(b, k, k.body, 1, 0)
+            b.push_line("}")
+            b.push_line("")
+        }
+        b.finish()
+    }
+}

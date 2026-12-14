@@ -1,0 +1,404 @@
+// packages/taut-gpu/codegen/emit_cuda_hip.taut
+// NVIDIA CUDA (`.cu`) & AMD ROCm HIP (`.hip`) Compute Kernel Emitter (`D-75` Stage 1).
+// Supports `__global__`, `__shared__`, `__syncthreads()`, `__shfl_down_sync` / `__shfl_down`,
+// `half` / `__nv_bfloat16` / `hip_bfloat16`, and `blockIdx` / `threadIdx` / `blockDim`.
+
+import std.text
+
+pure fn cuda_hip_scalar(sc GpuScalarKind, is_hip Bool) Text {
+    match sc {
+        ScalarF16 => "half"
+        ScalarBF16 => if is_hip { "hip_bfloat16" } else { "__nv_bfloat16" }
+        ScalarF32 => "float"
+        ScalarI32 => "int32_t"
+        ScalarU32 => "uint32_t"
+        ScalarBool => "bool"
+    }
+}
+
+pure fn cuda_hip_builtin(name Text) Text {
+    if name == "gid_x" {
+        return "(blockIdx.x * blockDim.x + threadIdx.x)"
+    }
+    if name == "gid_y" {
+        return "(blockIdx.y * blockDim.y + threadIdx.y)"
+    }
+    if name == "gid_z" {
+        return "(blockIdx.z * blockDim.z + threadIdx.z)"
+    }
+    if name == "lid_x" {
+        return "threadIdx.x"
+    }
+    if name == "lid_y" {
+        return "threadIdx.y"
+    }
+    if name == "lid_z" {
+        return "threadIdx.z"
+    }
+    if name == "group_x" {
+        return "blockIdx.x"
+    }
+    if name == "group_y" {
+        return "blockIdx.y"
+    }
+    if name == "group_z" {
+        return "blockIdx.z"
+    }
+    if name == "wg_x" {
+        return "blockDim.x"
+    }
+    if name == "wg_y" {
+        return "blockDim.y"
+    }
+    if name == "wg_z" {
+        return "blockDim.z"
+    }
+    if name == "local_linear_id" {
+        return "((threadIdx.z * blockDim.y + threadIdx.y) * blockDim.x + threadIdx.x)"
+    }
+    if name == "simd_lane_id" {
+        return "(threadIdx.x & 31u)"
+    }
+    "0u"
+}
+
+pure fn cuda_hip_math_fn(name Text) Text {
+    if name == "rsqrt" {
+        return "rsqrtf"
+    }
+    if name == "sqrt" {
+        return "sqrtf"
+    }
+    if name == "exp" {
+        return "expf"
+    }
+    if name == "log" {
+        return "logf"
+    }
+    if name == "abs" {
+        return "fabsf"
+    }
+    if name == "max" {
+        return "fmaxf"
+    }
+    if name == "min" {
+        return "fminf"
+    }
+    if name == "tanh" {
+        return "tanhf"
+    }
+    if name == "sin" {
+        return "sinf"
+    }
+    if name == "cos" {
+        return "cosf"
+    }
+    gpu_sanitize_ident(name)
+}
+
+pure fn cuda_hip_emit_expr(b text.TextBuilder, k GpuKernel, eidx ExprIdx, is_hip Bool, depth Int) {
+    if depth > 64 {
+        b.push("0")
+        return
+    }
+    let idx = eidx.raw()
+    if idx < 0 || idx >= k.exprs.len() {
+        b.push("0")
+        return
+    }
+    let e = k.exprs[idx]
+    match e.kind {
+        ExprLitInt => {
+            b.push_int(e.int_val)
+            match e.scalar {
+                ScalarU32 => b.push("u")
+                _ => {}
+            }
+        }
+        ExprLitFloat => {
+            let fl = if e.float_lit.contains(".") { e.float_lit } else { e.float_lit ++ ".0" }
+            match e.scalar {
+                ScalarF16 => {
+                    b.push("__float2half(")
+                    b.push(fl)
+                    b.push("f)")
+                }
+                ScalarBF16 => {
+                    b.push(if is_hip { "hip_bfloat16(" } else { "__float2bfloat16(" })
+                    b.push(fl)
+                    b.push("f)")
+                }
+                _ => {
+                    b.push(fl)
+                    b.push("f")
+                }
+            }
+        }
+        ExprLitBool => b.push(if e.bool_val { "true" } else { "false" })
+        ExprVar => b.push(gpu_sanitize_ident(e.text_val))
+        ExprBuiltin => b.push(cuda_hip_builtin(e.text_val))
+        ExprBinary => {
+            b.push("(")
+            cuda_hip_emit_expr(b, k, e.a, is_hip, depth + 1)
+            b.push(" ")
+            b.push(e.op.symbol())
+            b.push(" ")
+            cuda_hip_emit_expr(b, k, e.b, is_hip, depth + 1)
+            b.push(")")
+        }
+        ExprNeg => {
+            b.push("(-(")
+            cuda_hip_emit_expr(b, k, e.a, is_hip, depth + 1)
+            b.push("))")
+        }
+        ExprCast => {
+            b.push("(")
+            b.push(cuda_hip_scalar(e.scalar, is_hip))
+            b.push(")(")
+            cuda_hip_emit_expr(b, k, e.a, is_hip, depth + 1)
+            b.push(")")
+        }
+        ExprBufLoad => {
+            b.push(gpu_sanitize_ident(e.text_val))
+            b.push("[")
+            cuda_hip_emit_expr(b, k, e.a, is_hip, depth + 1)
+            b.push("]")
+        }
+        ExprSharedLoad => {
+            b.push(gpu_sanitize_ident(e.text_val))
+            b.push("[")
+            cuda_hip_emit_expr(b, k, e.a, is_hip, depth + 1)
+            b.push("]")
+        }
+        ExprMathCall => {
+            b.push(cuda_hip_math_fn(e.text_val))
+            b.push("(")
+            cuda_hip_emit_expr(b, k, e.a, is_hip, depth + 1)
+            if e.int_val != 0 {
+                b.push(", ")
+                cuda_hip_emit_expr(b, k, e.b, is_hip, depth + 1)
+            }
+            b.push(")")
+        }
+        ExprSimdSum => {
+            b.push("tn_warp_sum_f32(")
+            cuda_hip_emit_expr(b, k, e.a, is_hip, depth + 1)
+            b.push(")")
+        }
+        ExprSelect => {
+            b.push("((")
+            cuda_hip_emit_expr(b, k, e.a, is_hip, depth + 1)
+            b.push(") ? (")
+            cuda_hip_emit_expr(b, k, e.b, is_hip, depth + 1)
+            b.push(") : (")
+            cuda_hip_emit_expr(b, k, e.c, is_hip, depth + 1)
+            b.push("))")
+        }
+    }
+}
+
+pure fn cuda_hip_emit_stmts(
+    b text.TextBuilder,
+    k GpuKernel,
+    sids List[StmtIdx],
+    is_hip Bool,
+    indent Int,
+    depth Int
+) {
+    if depth < 0 || depth > 64 || indent < 0 || indent > 64 {
+        return
+    }
+    for sid in sids {
+        let idx = sid.raw()
+        if idx < 0 || idx >= k.stmts.len() {
+            continue
+        }
+        let st = k.stmts[idx]
+        match st.kind {
+            StmtLet => {
+                msl_push_indent(b, indent)
+                if !st.is_mut {
+                    b.push("const ")
+                }
+                b.push(cuda_hip_scalar(st.scalar, is_hip))
+                b.push(" ")
+                b.push(gpu_sanitize_ident(st.name))
+                b.push(" = ")
+                cuda_hip_emit_expr(b, k, st.expr_a, is_hip, 0)
+                b.push_line(";")
+            }
+            StmtAssign => {
+                msl_push_indent(b, indent)
+                b.push(gpu_sanitize_ident(st.name))
+                b.push(" = ")
+                cuda_hip_emit_expr(b, k, st.expr_a, is_hip, 0)
+                b.push_line(";")
+            }
+            StmtBufStore => {
+                msl_push_indent(b, indent)
+                b.push(gpu_sanitize_ident(st.name))
+                b.push("[")
+                cuda_hip_emit_expr(b, k, st.expr_a, is_hip, 0)
+                b.push("] = ")
+                cuda_hip_emit_expr(b, k, st.expr_b, is_hip, 0)
+                b.push_line(";")
+            }
+            StmtSharedStore => {
+                msl_push_indent(b, indent)
+                b.push(gpu_sanitize_ident(st.name))
+                b.push("[")
+                cuda_hip_emit_expr(b, k, st.expr_a, is_hip, 0)
+                b.push("] = ")
+                cuda_hip_emit_expr(b, k, st.expr_b, is_hip, 0)
+                b.push_line(";")
+            }
+            StmtIf => {
+                msl_push_indent(b, indent)
+                b.push("if (")
+                cuda_hip_emit_expr(b, k, st.expr_a, is_hip, 0)
+                b.push_line(") {")
+                cuda_hip_emit_stmts(b, k, st.then_stmts, is_hip, indent + 1, depth + 1)
+                if st.else_stmts.len() > 0 {
+                    msl_push_indent(b, indent)
+                    b.push_line("} else {")
+                    cuda_hip_emit_stmts(b, k, st.else_stmts, is_hip, indent + 1, depth + 1)
+                }
+                msl_push_indent(b, indent)
+                b.push_line("}")
+            }
+            StmtForRange => {
+                let iv = gpu_sanitize_ident(st.name)
+                msl_push_indent(b, indent)
+                b.push("for (uint32_t ")
+                b.push(iv)
+                b.push(" = ")
+                cuda_hip_emit_expr(b, k, st.expr_a, is_hip, 0)
+                b.push("; ")
+                b.push(iv)
+                b.push(" < ")
+                cuda_hip_emit_expr(b, k, st.expr_b, is_hip, 0)
+                b.push("; ++")
+                b.push(iv)
+                b.push_line(") {")
+                cuda_hip_emit_stmts(b, k, st.then_stmts, is_hip, indent + 1, depth + 1)
+                msl_push_indent(b, indent)
+                b.push_line("}")
+            }
+            StmtBarrier => {
+                msl_push_indent(b, indent)
+                b.push_line("__syncthreads();")
+            }
+            StmtReturn => {
+                msl_push_indent(b, indent)
+                b.push_line("return;")
+            }
+        }
+    }
+}
+
+pure fn emit_cuda_or_hip(mod GpuModule, is_hip Bool) Text {
+    let b = text.TextBuilder.new()
+    if is_hip {
+        b.push_line("// Auto-generated by `taut-gpu/codegen` (Pure-Taut) — AMD ROCm HIP")
+        b.push_line("#include <hip/hip_runtime.h>")
+        b.push_line("#include <hip/hip_fp16.h>")
+        b.push_line("#include <hip/hip_bfloat16.h>")
+    } else {
+        b.push_line("// Auto-generated by `taut-gpu/codegen` (Pure-Taut) — NVIDIA CUDA")
+        b.push_line("#include <cuda_fp16.h>")
+        b.push_line("#include <cuda_bf16.h>")
+    }
+    b.push_line("#include <math.h>")
+    b.push_line("#include <stdbool.h>")
+    b.push_line("#include <stdint.h>")
+    b.push_line("")
+
+    var any_simd = false
+    for k in mod.kernels {
+        if k.uses_simd_sum() {
+            any_simd = true
+        }
+    }
+    if any_simd {
+        b.push_line("__device__ __forceinline__ float tn_warp_sum_f32(float v) {")
+        if is_hip {
+            b.push_line("    for (int offset = warpSize / 2; offset > 0; offset >>= 1) {")
+            b.push_line("        v += __shfl_down(v, offset);")
+            b.push_line("    }")
+        } else {
+            b.push_line("    unsigned mask = 0xffffffffu;")
+            b.push_line("    for (int offset = 16; offset > 0; offset >>= 1) {")
+            b.push_line("        v += __shfl_down_sync(mask, v, offset);")
+            b.push_line("    }")
+        }
+        b.push_line("    return v;")
+        b.push_line("}")
+        b.push_line("")
+    }
+
+    for k in mod.kernels {
+        let kname = gpu_sanitize_ident(k.name)
+        b.push("// workgroup_size = (")
+        b.push_int(k.wg_x)
+        b.push(", ")
+        b.push_int(k.wg_y)
+        b.push(", ")
+        b.push_int(k.wg_z)
+        b.push_line(")")
+        b.push("extern \"C\" __global__ void ")
+        b.push(kname)
+        b.push_line("(")
+        let pn = k.params.len()
+        var pi = 0
+        while pi < pn {
+            let p = k.params[pi]
+            let pname = gpu_sanitize_ident(p.name)
+            let stype = cuda_hip_scalar(p.ty.scalar, is_hip)
+            b.push("    ")
+            if p.ty.is_buffer {
+                if p.read_only {
+                    b.push("const ")
+                }
+                b.push(stype)
+                b.push("* __restrict__ ")
+                b.push(pname)
+            } else {
+                b.push(stype)
+                b.push(" ")
+                b.push(pname)
+            }
+            if pi + 1 < pn {
+                b.push_line(",")
+            } else {
+                b.push_line("")
+            }
+            pi += 1
+        }
+        b.push_line(") {")
+        for sm in k.shared {
+            b.push("    __shared__ ")
+            b.push(cuda_hip_scalar(sm.elem_ty, is_hip))
+            b.push(" ")
+            b.push(gpu_sanitize_ident(sm.name))
+            b.push("[")
+            b.push_int(sm.elem_count)
+            b.push_line("];")
+        }
+        cuda_hip_emit_stmts(b, k, k.body, is_hip, 1, 0)
+        b.push_line("}")
+        b.push_line("")
+    }
+    b.finish()
+}
+
+impl GpuModule {
+    /// Emits NVIDIA CUDA (`.cu`) source for all kernels in this module.
+    pub pure fn emit_cuda(self) Text {
+        emit_cuda_or_hip(self, false)
+    }
+
+    /// Emits AMD ROCm HIP (`.hip`) source for all kernels in this module.
+    pub pure fn emit_hip(self) Text {
+        emit_cuda_or_hip(self, true)
+    }
+}

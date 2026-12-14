@@ -1,0 +1,191 @@
+// Pure-Taut GPU Kernel IR Canonical JSON Serializer (`packages/taut-gpu/codegen/ir_json_emit.taut`).
+
+import std.encoding.json
+
+pure fn gpu_expr_to_json(k GpuKernel, eidx ExprIdx, depth Int) json.JsonValue {
+    if depth < 0 || depth > 64 {
+        return json.JsonValue.object()
+    }
+    let idx = eidx.raw()
+    if idx < 0 || idx >= k.exprs.len() {
+        return json.JsonValue.object()
+    }
+    let e = k.exprs[idx]
+    var obj = json.JsonValue.object()
+    match e.kind {
+        ExprLitInt => {
+            obj.put("kind", json.JStr("lit_int"))
+            obj.put("val", json.JInt(e.int_val))
+            obj.put("scalar", json.JStr(e.scalar.name()))
+        }
+        ExprLitFloat => {
+            obj.put("kind", json.JStr("lit_float"))
+            obj.put("val", json.JStr(e.float_lit))
+            obj.put("scalar", json.JStr(e.scalar.name()))
+        }
+        ExprLitBool => {
+            obj.put("kind", json.JStr("lit_bool"))
+            obj.put("val", json.JBool(e.bool_val))
+        }
+        ExprVar => {
+            obj.put("kind", json.JStr("var"))
+            obj.put("name", json.JStr(e.text_val))
+        }
+        ExprBuiltin => {
+            obj.put("kind", json.JStr("builtin"))
+            obj.put("name", json.JStr(e.text_val))
+        }
+        ExprBinary => {
+            obj.put("kind", json.JStr("binop"))
+            obj.put("op", json.JStr(e.op.symbol()))
+            obj.put("lhs", gpu_expr_to_json(k, e.a, depth + 1))
+            obj.put("rhs", gpu_expr_to_json(k, e.b, depth + 1))
+        }
+        ExprNeg => {
+            obj.put("kind", json.JStr("neg"))
+            obj.put("expr", gpu_expr_to_json(k, e.a, depth + 1))
+        }
+        ExprCast => {
+            obj.put("kind", json.JStr("cast"))
+            obj.put("to", json.JStr(e.scalar.name()))
+            obj.put("expr", gpu_expr_to_json(k, e.a, depth + 1))
+        }
+        ExprBufLoad => {
+            obj.put("kind", json.JStr("buf_load"))
+            obj.put("buf", json.JStr(e.text_val))
+            obj.put("index", gpu_expr_to_json(k, e.a, depth + 1))
+        }
+        ExprSharedLoad => {
+            obj.put("kind", json.JStr("shared_load"))
+            obj.put("shared", json.JStr(e.text_val))
+            obj.put("index", gpu_expr_to_json(k, e.a, depth + 1))
+        }
+        ExprMathCall => {
+            obj.put("kind", json.JStr("math"))
+            obj.put("fn", json.JStr(e.text_val))
+            obj.put("arg", gpu_expr_to_json(k, e.a, depth + 1))
+            if e.int_val != 0 {
+                obj.put("arg2", gpu_expr_to_json(k, e.b, depth + 1))
+            }
+        }
+        ExprSimdSum => {
+            obj.put("kind", json.JStr("simd_sum"))
+            obj.put("expr", gpu_expr_to_json(k, e.a, depth + 1))
+        }
+        ExprSelect => {
+            obj.put("kind", json.JStr("select"))
+            obj.put("cond", gpu_expr_to_json(k, e.a, depth + 1))
+            obj.put("then_val", gpu_expr_to_json(k, e.b, depth + 1))
+            obj.put("else_val", gpu_expr_to_json(k, e.c, depth + 1))
+        }
+    }
+    obj
+}
+
+pure fn gpu_stmts_to_json(k GpuKernel, sids List[StmtIdx], depth Int) json.JsonValue {
+    var arr = json.JsonValue.array()
+    if depth < 0 || depth > 64 {
+        return arr
+    }
+    for sid in sids {
+        let idx = sid.raw()
+        if idx < 0 || idx >= k.stmts.len() {
+            continue
+        }
+        let st = k.stmts[idx]
+        var obj = json.JsonValue.object()
+        match st.kind {
+            StmtLet => {
+                obj.put("kind", json.JStr("let"))
+                obj.put("name", json.JStr(st.name))
+                obj.put("scalar", json.JStr(st.scalar.name()))
+                obj.put("mut", json.JBool(st.is_mut))
+                obj.put("val", gpu_expr_to_json(k, st.expr_a, 0))
+            }
+            StmtAssign => {
+                obj.put("kind", json.JStr("assign"))
+                obj.put("name", json.JStr(st.name))
+                obj.put("val", gpu_expr_to_json(k, st.expr_a, 0))
+            }
+            StmtBufStore => {
+                obj.put("kind", json.JStr("buf_store"))
+                obj.put("buf", json.JStr(st.name))
+                obj.put("index", gpu_expr_to_json(k, st.expr_a, 0))
+                obj.put("val", gpu_expr_to_json(k, st.expr_b, 0))
+            }
+            StmtSharedStore => {
+                obj.put("kind", json.JStr("shared_store"))
+                obj.put("shared", json.JStr(st.name))
+                obj.put("index", gpu_expr_to_json(k, st.expr_a, 0))
+                obj.put("val", gpu_expr_to_json(k, st.expr_b, 0))
+            }
+            StmtIf => {
+                obj.put("kind", json.JStr("if"))
+                obj.put("cond", gpu_expr_to_json(k, st.expr_a, 0))
+                obj.put("then", gpu_stmts_to_json(k, st.then_stmts, depth + 1))
+                if st.else_stmts.len() > 0 {
+                    obj.put("else", gpu_stmts_to_json(k, st.else_stmts, depth + 1))
+                }
+            }
+            StmtForRange => {
+                obj.put("kind", json.JStr("for"))
+                obj.put("var", json.JStr(st.name))
+                obj.put("start", gpu_expr_to_json(k, st.expr_a, 0))
+                obj.put("end", gpu_expr_to_json(k, st.expr_b, 0))
+                obj.put("body", gpu_stmts_to_json(k, st.then_stmts, depth + 1))
+            }
+            StmtBarrier => obj.put("kind", json.JStr("barrier"))
+            StmtReturn => obj.put("kind", json.JStr("return"))
+        }
+        arr.append(obj)
+    }
+    arr
+}
+
+impl GpuModule {
+    /// Serializes this `GpuModule` into canonical JSON.
+    pub pure fn to_json(self) json.JsonValue {
+        var root = json.JsonValue.object()
+        root.put("ir_version", json.JInt(GPU_IR_SCHEMA_VERSION))
+        root.put("module", json.JStr(self.name))
+        root.put("max_shared_bytes", json.JInt(self.max_shared_bytes))
+        root.put("max_wg_threads", json.JInt(self.max_wg_threads))
+        var karr = json.JsonValue.array()
+        for k in self.kernels {
+            var kobj = json.JsonValue.object()
+            kobj.put("name", json.JStr(k.name))
+            kobj.put("wg_x", json.JInt(k.wg_x))
+            kobj.put("wg_y", json.JInt(k.wg_y))
+            kobj.put("wg_z", json.JInt(k.wg_z))
+            var parr = json.JsonValue.array()
+            for p in k.params {
+                var pobj = json.JsonValue.object()
+                pobj.put("name", json.JStr(p.name))
+                pobj.put("binding", json.JInt(p.binding))
+                pobj.put("scalar", json.JStr(p.ty.scalar.name()))
+                pobj.put("addr_space", json.JStr(p.ty.addr_space.name()))
+                pobj.put("is_buffer", json.JBool(p.ty.is_buffer))
+                pobj.put("read_only", json.JBool(p.read_only))
+                parr.append(pobj)
+            }
+            kobj.put("params", parr)
+            var sarr = json.JsonValue.array()
+            for sm in k.shared {
+                var sobj = json.JsonValue.object()
+                sobj.put("name", json.JStr(sm.name))
+                sobj.put("scalar", json.JStr(sm.elem_ty.name()))
+                sobj.put("elem_count", json.JInt(sm.elem_count))
+                sarr.append(sobj)
+            }
+            kobj.put("shared", sarr)
+            kobj.put("body", gpu_stmts_to_json(k, k.body, 0))
+            karr.append(kobj)
+        }
+        root.put("kernels", karr)
+        root
+    }
+
+    pub pure fn to_json_string(self) Text {
+        self.to_json().stringify()
+    }
+}

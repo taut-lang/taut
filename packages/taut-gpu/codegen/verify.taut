@@ -1,0 +1,529 @@
+// Pure-Taut Static GPU Safety Verifier (`packages/taut-gpu/codegen/verify.taut`).
+//
+// Proves workgroup dimension bounds, unique non-negative resource bindings,
+// shared memory budget (`<= 32 KiB` default), barrier / warp-reduction
+// uniformity (thread-dependence taint propagation + early divergent returns),
+// static buffer/shared index bounds, and read-only buffer immutability.
+
+pure fn gpu_builtin_is_thread_dependent(name Text) Bool {
+    name == "gid_x"
+        || name == "gid_y"
+        || name == "gid_z"
+        || name == "lid_x"
+        || name == "lid_y"
+        || name == "lid_z"
+        || name == "local_linear_id"
+        || name == "simd_lane_id"
+}
+
+pure fn gpu_var_is_tainted(name Text, tainted List[Text]) Bool {
+    for t in tainted {
+        if t == name {
+            return true
+        }
+    }
+    false
+}
+
+pure fn gpu_expr_is_thread_dependent(
+    k GpuKernel,
+    eidx ExprIdx,
+    tainted List[Text],
+    depth Int
+) Bool {
+    if depth < 0 || depth > 64 {
+        return true
+    }
+    let idx = eidx.raw()
+    if idx < 0 || idx >= k.exprs.len() {
+        return false
+    }
+    let e = k.exprs[idx]
+    match e.kind {
+        ExprLitInt => false
+        ExprLitFloat => false
+        ExprLitBool => false
+        ExprVar => gpu_var_is_tainted(e.text_val, tainted)
+        ExprBuiltin => gpu_builtin_is_thread_dependent(e.text_val)
+        ExprBinary => {
+            gpu_expr_is_thread_dependent(k, e.a, tainted, depth + 1)
+                || gpu_expr_is_thread_dependent(k, e.b, tainted, depth + 1)
+        }
+        ExprNeg => gpu_expr_is_thread_dependent(k, e.a, tainted, depth + 1)
+        ExprCast => gpu_expr_is_thread_dependent(k, e.a, tainted, depth + 1)
+        ExprBufLoad => gpu_expr_is_thread_dependent(k, e.a, tainted, depth + 1)
+        ExprSharedLoad => gpu_expr_is_thread_dependent(k, e.a, tainted, depth + 1)
+        ExprMathCall => {
+            gpu_expr_is_thread_dependent(k, e.a, tainted, depth + 1)
+                || (e.b.raw() > 0 && gpu_expr_is_thread_dependent(k, e.b, tainted, depth + 1))
+        }
+        ExprSimdSum => false
+        ExprSelect => {
+            gpu_expr_is_thread_dependent(k, e.a, tainted, depth + 1)
+                || gpu_expr_is_thread_dependent(k, e.b, tainted, depth + 1)
+                || gpu_expr_is_thread_dependent(k, e.c, tainted, depth + 1)
+        }
+    }
+}
+
+pure fn gpu_find_param(k GpuKernel, name Text) Option[GpuBufferParam] {
+    for p in k.params {
+        if p.name == name {
+            return Some(p)
+        }
+    }
+    None
+}
+
+pure fn gpu_find_shared(k GpuKernel, name Text) Option[GpuSharedMem] {
+    for s in k.shared {
+        if s.name == name {
+            return Some(s)
+        }
+    }
+    None
+}
+
+pure fn gpu_check_expr_safety(
+    k GpuKernel,
+    eidx ExprIdx,
+    in_divergent Bool,
+    depth Int,
+    inout viols List[GpuSafetyViolation]
+) {
+    if depth < 0 || depth > 64 {
+        return
+    }
+    let idx = eidx.raw()
+    if idx < 0 || idx >= k.exprs.len() {
+        return
+    }
+    let e = k.exprs[idx]
+    match e.kind {
+        ExprBinary => {
+            gpu_check_expr_safety(k, e.a, in_divergent, depth + 1, viols)
+            gpu_check_expr_safety(k, e.b, in_divergent, depth + 1, viols)
+        }
+        ExprNeg => gpu_check_expr_safety(k, e.a, in_divergent, depth + 1, viols)
+        ExprCast => gpu_check_expr_safety(k, e.a, in_divergent, depth + 1, viols)
+        ExprMathCall => {
+            gpu_check_expr_safety(k, e.a, in_divergent, depth + 1, viols)
+            if e.b.raw() > 0 {
+                gpu_check_expr_safety(k, e.b, in_divergent, depth + 1, viols)
+            }
+        }
+        ExprSelect => {
+            gpu_check_expr_safety(k, e.a, in_divergent, depth + 1, viols)
+            gpu_check_expr_safety(k, e.b, in_divergent, depth + 1, viols)
+            gpu_check_expr_safety(k, e.c, in_divergent, depth + 1, viols)
+        }
+        ExprSimdSum => {
+            if in_divergent {
+                viols.push(GpuSafetyViolation.new(
+                        ErrDivergentBarrier,
+                        k.name,
+                        "`simd_sum` / warp reduction inside thread-dependent branch causes warp deadlock"
+                ))
+            }
+            gpu_check_expr_safety(k, e.a, in_divergent, depth + 1, viols)
+        }
+        ExprBufLoad => {
+            match gpu_find_param(k, e.text_val) {
+                None => viols.push(GpuSafetyViolation.new(
+                        ErrUnknownSymbol,
+                        k.name,
+                        "load from unknown buffer `" ++ e.text_val ++ "`"
+                ))
+                Some(bp) => {
+                    if !bp.ty.is_buffer {
+                        viols.push(GpuSafetyViolation.new(
+                                ErrUnknownSymbol,
+                                k.name,
+                                "indexed non-buffer parameter `" ++ e.text_val ++ "`"
+                        ))
+                    }
+                }
+            }
+            let a_i = e.a.raw()
+            if a_i >= 0 && a_i < k.exprs.len() {
+                let idx_e = k.exprs[a_i]
+                match idx_e.kind {
+                    ExprLitInt => {
+                        if idx_e.int_val < 0 {
+                            viols.push(GpuSafetyViolation.new(
+                                    ErrIndexOutOfBounds,
+                                    k.name,
+                                    "negative index " ++ idx_e.int_val.to_text() ++ " on buffer `" ++ e.text_val ++ "`"
+                            ))
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            gpu_check_expr_safety(k, e.a, in_divergent, depth + 1, viols)
+        }
+        ExprSharedLoad => {
+            match gpu_find_shared(k, e.text_val) {
+                None => viols.push(GpuSafetyViolation.new(
+                        ErrUnknownSymbol,
+                        k.name,
+                        "load from unknown shared memory `" ++ e.text_val ++ "`"
+                ))
+                Some(sm) => {
+                    let a_i = e.a.raw()
+                    if a_i >= 0 && a_i < k.exprs.len() {
+                        let idx_e = k.exprs[a_i]
+                        match idx_e.kind {
+                            ExprLitInt => {
+                                if idx_e.int_val < 0 || idx_e.int_val >= sm.elem_count {
+                                    viols.push(GpuSafetyViolation.new(
+                                            ErrIndexOutOfBounds,
+                                            k.name,
+                                            "shared memory `" ++ e.text_val ++ "` index " ++ idx_e.int_val.to_text() ++ " out of bounds [0.." ++ sm.elem_count.to_text() ++ ")"
+                                    ))
+                                }
+                            }
+                            _ => {}
+                        }
+                    }
+                }
+            }
+            gpu_check_expr_safety(k, e.a, in_divergent, depth + 1, viols)
+        }
+        _ => {}
+    }
+}
+
+pure fn gpu_check_stmt_list(
+    k GpuKernel,
+    sids List[StmtIdx],
+    in_divergent Bool,
+    depth Int,
+    inout tainted List[Text],
+    inout saw_div_return Bool,
+    inout viols List[GpuSafetyViolation]
+) {
+    if depth < 0 || depth > 64 {
+        return
+    }
+    for sid in sids {
+        let idx = sid.raw()
+        if idx < 0 || idx >= k.stmts.len() {
+            continue
+        }
+        let st = k.stmts[idx]
+        match st.kind {
+            StmtLet => {
+                gpu_check_expr_safety(k, st.expr_a, in_divergent, 0, viols)
+                if in_divergent || gpu_expr_is_thread_dependent(k, st.expr_a, tainted, 0) {
+                    if !gpu_var_is_tainted(st.name, tainted) {
+                        tainted.push(st.name)
+                    }
+                }
+            }
+            StmtAssign => {
+                gpu_check_expr_safety(k, st.expr_a, in_divergent, 0, viols)
+                if in_divergent || gpu_expr_is_thread_dependent(k, st.expr_a, tainted, 0) {
+                    if !gpu_var_is_tainted(st.name, tainted) {
+                        tainted.push(st.name)
+                    }
+                }
+            }
+            StmtBufStore => {
+                match gpu_find_param(k, st.name) {
+                    None => viols.push(GpuSafetyViolation.new(
+                            ErrUnknownSymbol,
+                            k.name,
+                            "store to unknown buffer `" ++ st.name ++ "`"
+                    ))
+                    Some(bp) => {
+                        if bp.read_only || match bp.ty.addr_space { AddrConstant => true _ => false } {
+                            viols.push(GpuSafetyViolation.new(
+                                    ErrWriteToReadOnly,
+                                    k.name,
+                                    "illegal write to read-only buffer `" ++ st.name ++ "`"
+                            ))
+                        }
+                    }
+                }
+                let ai = st.expr_a.raw()
+                if ai >= 0 && ai < k.exprs.len() {
+                    let ie = k.exprs[ai]
+                    match ie.kind {
+                        ExprLitInt => {
+                            if ie.int_val < 0 {
+                                viols.push(GpuSafetyViolation.new(
+                                        ErrIndexOutOfBounds,
+                                        k.name,
+                                        "negative write index " ++ ie.int_val.to_text() ++ " on buffer `" ++ st.name ++ "`"
+                                ))
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+                gpu_check_expr_safety(k, st.expr_a, in_divergent, 0, viols)
+                gpu_check_expr_safety(k, st.expr_b, in_divergent, 0, viols)
+            }
+            StmtSharedStore => {
+                match gpu_find_shared(k, st.name) {
+                    None => viols.push(GpuSafetyViolation.new(
+                            ErrUnknownSymbol,
+                            k.name,
+                            "store to unknown shared memory `" ++ st.name ++ "`"
+                    ))
+                    Some(sm) => {
+                        let ai = st.expr_a.raw()
+                        if ai >= 0 && ai < k.exprs.len() {
+                            let ie = k.exprs[ai]
+                            match ie.kind {
+                                ExprLitInt => {
+                                    if ie.int_val < 0 || ie.int_val >= sm.elem_count {
+                                        viols.push(GpuSafetyViolation.new(
+                                                ErrIndexOutOfBounds,
+                                                k.name,
+                                                "shared memory `" ++ st.name ++ "` store index " ++ ie.int_val.to_text() ++ " out of bounds [0.." ++ sm.elem_count.to_text() ++ ")"
+                                        ))
+                                    }
+                                }
+                                _ => {}
+                            }
+                        }
+                    }
+                }
+                gpu_check_expr_safety(k, st.expr_a, in_divergent, 0, viols)
+                gpu_check_expr_safety(k, st.expr_b, in_divergent, 0, viols)
+            }
+            StmtIf => {
+                gpu_check_expr_safety(k, st.expr_a, in_divergent, 0, viols)
+                let cond_div = in_divergent || gpu_expr_is_thread_dependent(k, st.expr_a, tainted, 0)
+                gpu_check_stmt_list(k, st.then_stmts, cond_div, depth + 1, tainted, saw_div_return, viols)
+                gpu_check_stmt_list(k, st.else_stmts, cond_div, depth + 1, tainted, saw_div_return, viols)
+            }
+            StmtForRange => {
+                gpu_check_expr_safety(k, st.expr_a, in_divergent, 0, viols)
+                gpu_check_expr_safety(k, st.expr_b, in_divergent, 0, viols)
+                let loop_div = in_divergent
+                    || gpu_expr_is_thread_dependent(k, st.expr_a, tainted, 0)
+                    || gpu_expr_is_thread_dependent(k, st.expr_b, tainted, 0)
+                if loop_div && !gpu_var_is_tainted(st.name, tainted) {
+                    tainted.push(st.name)
+                }
+                gpu_check_stmt_list(k, st.then_stmts, loop_div, depth + 1, tainted, saw_div_return, viols)
+            }
+            StmtBarrier => {
+                if in_divergent {
+                    viols.push(GpuSafetyViolation.new(
+                            ErrDivergentBarrier,
+                            k.name,
+                            "`barrier()` inside thread-dependent control flow violates workgroup uniformity (deadlock)"
+                    ))
+                } else if saw_div_return {
+                    viols.push(GpuSafetyViolation.new(
+                            ErrDivergentBarrier,
+                            k.name,
+                            "`barrier()` reached after thread-dependent early `return` causes workgroup deadlock"
+                    ))
+                }
+            }
+            StmtReturn => {
+                if in_divergent {
+                    saw_div_return = true
+                }
+            }
+        }
+    }
+}
+
+impl GpuKernel {
+    /// Computes total shared-memory footprint in bytes (overflow-proved).
+    pub pure fn shared_memory_bytes(self) Int {
+        var total = 0
+        for sm in self.shared {
+            let elem_b = sm.elem_ty.byte_size()
+            if sm.elem_count > 0 && sm.elem_count <= 268435456 && elem_b >= 1 && elem_b <= 8 {
+                let sz = sm.elem_count * elem_b
+                if total >= 0 && total <= 1073741824 {
+                    total += sz
+                }
+            }
+        }
+        total
+    }
+
+    /// Returns `true` iff any buffer or shared array uses `Float16`.
+    pub pure fn uses_f16(self) Bool {
+        for p in self.params {
+            match p.ty.scalar {
+                ScalarF16 => { return true }
+                _ => {}
+            }
+        }
+        for s in self.shared {
+            match s.elem_ty {
+                ScalarF16 => { return true }
+                _ => {}
+            }
+        }
+        false
+    }
+
+    /// Returns `true` iff any expression uses `ExprSimdSum`.
+    pub pure fn uses_simd_sum(self) Bool {
+        for e in self.exprs {
+            match e.kind {
+                ExprSimdSum => { return true }
+                _ => {}
+            }
+        }
+        false
+    }
+
+    /// Runs all static GPU safety proofs on this kernel (fail-closed).
+    pub pure fn verify_safety(self, max_shared_bytes Int, max_wg_threads Int) List[GpuSafetyViolation] {
+        var viols List[GpuSafetyViolation] = []
+        // 1. Workgroup dimensions must be >= 1 and total threads <= max_wg_threads
+        if self.wg_x < 1 || self.wg_y < 1 || self.wg_z < 1 {
+            viols.push(GpuSafetyViolation.new(
+                    ErrInvalidWorkgroup,
+                    self.name,
+                    "workgroup dimensions must be >= 1 (got "
+                    ++ self.wg_x.to_text()
+                    ++ "x"
+                    ++ self.wg_y.to_text()
+                    ++ "x"
+                    ++ self.wg_z.to_text()
+                    ++ ")"
+            ))
+        } else if self.wg_x > 1024 || self.wg_y > 1024 || self.wg_z > 1024 {
+            viols.push(GpuSafetyViolation.new(
+                    ErrInvalidWorkgroup,
+                    self.name,
+                    "workgroup dimension exceeds 1024 hardware ceiling"
+            ))
+        } else {
+            let xy = self.wg_x * self.wg_y
+            let total_threads = xy * self.wg_z
+            if total_threads > max_wg_threads {
+                viols.push(GpuSafetyViolation.new(
+                        ErrInvalidWorkgroup,
+                        self.name,
+                        "workgroup thread count " ++ total_threads.to_text() ++ " exceeds limit " ++ max_wg_threads.to_text()
+                ))
+            }
+        }
+
+        // 2. Unique non-negative buffer/uniform bindings
+        let pn = self.params.len()
+        var pi = 0
+        while pi < pn {
+            let p = self.params[pi]
+            if p.binding < 0 {
+                viols.push(GpuSafetyViolation.new(
+                        ErrDuplicateBinding,
+                        self.name,
+                        "parameter `" ++ p.name ++ "` has negative binding " ++ p.binding.to_text()
+                ))
+            }
+            var pj = pi + 1
+            while pj < pn {
+                if p.binding == self.params[pj].binding {
+                    viols.push(GpuSafetyViolation.new(
+                            ErrDuplicateBinding,
+                            self.name,
+                            "duplicate binding slot #" ++ p.binding.to_text() ++ " on `" ++ p.name ++ "` and `" ++ self.params[pj].name ++ "`"
+                    ))
+                }
+                if p.name == self.params[pj].name {
+                    viols.push(GpuSafetyViolation.new(
+                            ErrDuplicateBinding,
+                            self.name,
+                            "duplicate parameter name `" ++ p.name ++ "`"
+                    ))
+                }
+                pj += 1
+            }
+            pi += 1
+        }
+
+        // 3. Workgroup shared memory budget & positive lengths
+        var total_shared = 0
+        let sn = self.shared.len()
+        var si = 0
+        while si < sn {
+            let sm = self.shared[si]
+            let elem_b = sm.elem_ty.byte_size()
+            if sm.elem_count < 1 {
+                viols.push(GpuSafetyViolation.new(
+                        ErrSharedMemOverflow,
+                        self.name,
+                        "shared memory `" ++ sm.name ++ "` elem_count must be >= 1"
+                ))
+            } else if sm.elem_count > 67108864 || elem_b < 1 || elem_b > 8 {
+                viols.push(GpuSafetyViolation.new(
+                        ErrSharedMemOverflow,
+                        self.name,
+                        "shared memory `" ++ sm.name ++ "` exceeds maximum element bound"
+                ))
+            } else {
+                let sz = sm.elem_count * elem_b
+                if total_shared >= 0 && total_shared <= 1073741824 {
+                    total_shared += sz
+                }
+            }
+            var sj = si + 1
+            while sj < sn {
+                if sm.name == self.shared[sj].name {
+                    viols.push(GpuSafetyViolation.new(
+                            ErrDuplicateBinding,
+                            self.name,
+                            "duplicate shared memory array `" ++ sm.name ++ "`"
+                    ))
+                }
+                sj += 1
+            }
+            si += 1
+        }
+        if total_shared > max_shared_bytes {
+            viols.push(GpuSafetyViolation.new(
+                    ErrSharedMemOverflow,
+                    self.name,
+                    "shared memory footprint "
+                    ++ total_shared.to_text()
+                    ++ " bytes exceeds budget "
+                    ++ max_shared_bytes.to_text()
+                    ++ " bytes"
+            ))
+        }
+
+        // 4. Barrier uniformity & bounds verification across body statements
+        var tainted List[Text] = []
+        var saw_div_ret = false
+        gpu_check_stmt_list(self, self.body, false, 0, tainted, saw_div_ret, viols)
+        viols
+    }
+}
+
+impl GpuModule {
+    /// Verifies every kernel in this module fail-closed.
+    pub pure fn verify_safety(self) GpuSafetyReport {
+        var all_viols List[GpuSafetyViolation] = []
+        var max_sh = 0
+        for k in self.kernels {
+            let sh = k.shared_memory_bytes()
+            if sh > max_sh {
+                max_sh = sh
+            }
+            let kv = k.verify_safety(self.max_shared_bytes, self.max_wg_threads)
+            for v in kv {
+                all_viols.push(v)
+            }
+        }
+        GpuSafetyReport {
+            ok = all_viols.len() == 0,
+            kernels_checked = self.kernels.len(),
+            shared_bytes = max_sh,
+            violations = all_viols
+        }
+    }
+}

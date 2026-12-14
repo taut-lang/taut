@@ -1,0 +1,223 @@
+// packages/taut-gpu/codegen/main.taut
+// Standalone Pure-Taut GPU Shader Compiler CLI (`D-75` Stage 1, `crates/taut-gpu` parity).
+// Usage:
+//   taut run packages/taut-gpu/codegen/main.taut -- \
+//     --ir <kernel.json> --target <msl|cuda|hip|wgsl|glsl|all> --out <dir> [--verify-only]
+
+import std.os.args
+import std.os.fs
+import std.os.io
+import std.os.path
+import std.text
+
+impl GpuModule {
+    /// Emits all shader artifacts for `target` cleanly without touching the filesystem.
+    pub pure fn emit_target(self, target GpuTargetKind) List[GpuShaderArtifact] {
+        let mod_id = gpu_sanitize_ident(self.name)
+        var out List[GpuShaderArtifact] = []
+        match target {
+            GpuTargetMsl => {
+                out.push(GpuShaderArtifact.new(mod_id ++ ".metal", GpuTargetMsl, self.emit_msl()))
+            }
+            GpuTargetCuda => {
+                out.push(GpuShaderArtifact.new(mod_id ++ ".cu", GpuTargetCuda, self.emit_cuda()))
+            }
+            GpuTargetHip => {
+                out.push(GpuShaderArtifact.new(mod_id ++ ".hip", GpuTargetHip, self.emit_hip()))
+            }
+            GpuTargetWgsl => {
+                out.push(GpuShaderArtifact.new(mod_id ++ ".wgsl", GpuTargetWgsl, self.emit_wgsl()))
+            }
+            GpuTargetGlsl => {
+                for k in self.kernels {
+                    let kname = gpu_sanitize_ident(k.name)
+                    out.push(GpuShaderArtifact.new(kname ++ ".comp", GpuTargetGlsl, k.emit_glsl_comp()))
+                }
+            }
+            GpuTargetAll => {
+                out.push(GpuShaderArtifact.new(mod_id ++ ".metal", GpuTargetMsl, self.emit_msl()))
+                out.push(GpuShaderArtifact.new(mod_id ++ ".cu", GpuTargetCuda, self.emit_cuda()))
+                out.push(GpuShaderArtifact.new(mod_id ++ ".hip", GpuTargetHip, self.emit_hip()))
+                out.push(GpuShaderArtifact.new(mod_id ++ ".wgsl", GpuTargetWgsl, self.emit_wgsl()))
+                for k in self.kernels {
+                    let kname = gpu_sanitize_ident(k.name)
+                    out.push(GpuShaderArtifact.new(kname ++ ".comp", GpuTargetGlsl, k.emit_glsl_comp()))
+                }
+            }
+        }
+        out
+    }
+}
+
+pub record GpuCliConfig {
+    pub show_help   Bool
+    pub ir_path     Text
+    pub target      GpuTargetKind
+    pub out_dir     Text
+    pub verify_only Bool
+    pub as_json     Bool
+}
+
+pub record GpuCodegenCli {
+    pub version Text
+}
+
+impl GpuCodegenCli {
+    pub pure fn new() GpuCodegenCli {
+        GpuCodegenCli { version = "0.6.1" }
+    }
+
+    pub pure fn usage() Text {
+        let b = text.TextBuilder.new()
+        b.push_line("taut-gpu-codegen — Pure-Taut Multi-Backend GPU Shader Compiler & Safety Verifier")
+        b.push_line("")
+        b.push_line("Usage:")
+        b.push_line("  taut-gpu-codegen --ir <kernel.json> --target <msl|cuda|hip|wgsl|glsl|all> --out <dir>")
+        b.push_line("  taut-gpu-codegen --ir <kernel.json> --verify-only [--json]")
+        b.push_line("")
+        b.push_line("Options:")
+        b.push_line("  --ir <file>        Input GPU kernel IR JSON (`ir_version = 1`)")
+        b.push_line("  --target <target>  Backend: msl | cuda | hip | wgsl | glsl | all (default: all)")
+        b.push_line("  --out <dir>        Output directory for generated shaders (required unless --verify-only)")
+        b.push_line("  --verify-only      Run static GPU safety verification only without emitting files")
+        b.push_line("  --json             Emit structured JSON verification report")
+        b.push_line("  -h, --help         Show this usage message")
+        b.finish()
+    }
+
+    /// Parses CLI arguments (`argv[1..]`) purely with zero I/O.
+    pub pure fn parse_config(self, argv List[Text]) Result[GpuCliConfig, Text] {
+        let parsed = args.parse_args(argv, ["ir", "target", "t", "out", "o"])
+        if parsed.has_flag("help") || parsed.has_flag("h") {
+            return Ok(GpuCliConfig {
+                    show_help = true,
+                    ir_path = "",
+                    target = GpuTargetAll,
+                    out_dir = "",
+                    verify_only = false,
+                    as_json = false
+            })
+        }
+        let ir_path = match parsed.get_opt("ir") {
+            Some(p) => p.trim()
+            None => { return Err("missing required `--ir <kernel.json>` option") }
+        }
+        if ir_path.is_empty() {
+            return Err("`--ir` path must not be empty")
+        }
+        let raw_target = match parsed.get_opt("target") {
+            Some(t) => t
+            None => parsed.get_opt_or("t", "all")
+        }
+        let target = GpuTargetKind.parse(raw_target)?
+        let verify_only = parsed.has_flag("verify-only")
+        let as_json = parsed.has_flag("json")
+        let out_dir = match parsed.get_opt("out") {
+            Some(d) => d.trim()
+            None => parsed.get_opt_or("o", "").trim()
+        }
+        if !verify_only && out_dir.is_empty() {
+            return Err("missing required `--out <dir>` option (or pass `--verify-only`)")
+        }
+        Ok(GpuCliConfig {
+                show_help = false,
+                ir_path,
+                target,
+                out_dir,
+                verify_only,
+                as_json
+        })
+    }
+
+    /// Executes parsing, fail-closed static safety verification, and shader emission.
+    pub fn execute(self, cfg GpuCliConfig) Int {
+        if cfg.show_help {
+            io.Console.println(GpuCodegenCli.usage())
+            return 0
+        }
+        let raw = match fs.read(cfg.ir_path) {
+            Ok(s) => s
+            Err(e) => {
+                io.Console.eprintln("error: failed to read `" ++ cfg.ir_path ++ "`: " ++ e.message())
+                return 1
+            }
+        }
+        let mod = match GpuModule.from_json(raw) {
+            Ok(m) => m
+            Err(e) => {
+                io.Console.eprintln("error: " ++ e)
+                return 1
+            }
+        }
+        let safety = mod.verify_safety()
+        if !safety.ok {
+            if cfg.as_json {
+                io.Console.println(safety.to_json_string())
+            } else {
+                io.Console.eprintln("FAIL-CLOSED: GPU safety verification failed:")
+                for v in safety.violations {
+                    io.Console.eprintln("  - [" ++ v.kind.name() ++ "] `" ++ v.kernel ++ "`: " ++ v.detail)
+                }
+            }
+            return 1
+        }
+        if cfg.verify_only {
+            if cfg.as_json {
+                io.Console.println(safety.to_json_string())
+            } else {
+                io.Console.println(
+                    "PASS: verified "
+                    ++ safety.kernels_checked.to_text()
+                    ++ " GPU kernel(s) (max shared="
+                    ++ safety.shared_bytes.to_text()
+                    ++ " bytes)"
+                )
+            }
+            return 0
+        }
+        if !fs.mkdir_all(cfg.out_dir) {
+            io.Console.eprintln("error: failed to create output directory `" ++ cfg.out_dir ++ "`")
+            return 1
+        }
+        let files = mod.emit_target(cfg.target)
+        for f in files {
+            let dst = path.Path.join(cfg.out_dir, f.filename)
+            match fs.write(dst, f.content) {
+                Ok(_) => {
+                    if !cfg.as_json {
+                        io.Console.println("wrote " ++ dst)
+                    }
+                }
+                Err(e) => {
+                    io.Console.eprintln("error: failed to write `" ++ dst ++ "`: " ++ e.message())
+                    return 1
+                }
+            }
+        }
+        if cfg.as_json {
+            io.Console.println(safety.to_json_string())
+        }
+        0
+    }
+}
+
+pub fn main() Int {
+    let cli = GpuCodegenCli.new()
+    let raw_argv = args.argv()
+    var cli_args List[Text] = []
+    let n = raw_argv.len()
+    var i = 1
+    while i < n {
+        cli_args.push(raw_argv[i])
+        i += 1
+    }
+    let cfg = match cli.parse_config(cli_args) {
+        Ok(c) => c
+        Err(e) => {
+            io.Console.eprintln("error: " ++ e)
+            io.Console.eprintln(GpuCodegenCli.usage())
+            return 2
+        }
+    }
+    cli.execute(cfg)
+}
