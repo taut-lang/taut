@@ -39,7 +39,7 @@
 
 ### D-04 · Strict Acyclic Crate Layering
 - Workspace dependency edges strictly flow downward:
-  - Roots (zero internal deps): `taut-syntax` (`serde` only), `taut-rt-src` (pure C11 + ABI tags, zero `build.rs`), `taut-wasm-client`, `taut-llm`.
+  - Roots (zero internal deps): `taut-syntax` (`serde` only), `taut-rt-src` (pure C11 + ABI tags, zero `build.rs`), `taut-wasm-client`.
   - Front-end & IR: `taut-pkg`, `taut-mir` -> `[taut-syntax]`.
   - Proof & Verification: `taut-prove` -> `[taut-syntax, taut-mir]`; `taut-verify` -> `[taut-syntax, taut-mir, taut-prove]`.
   - Lowering & Targets: `taut-gpu` -> `[taut-syntax]`; `taut-lower` -> `[taut-syntax]`; `taut-rt` -> `[taut-rt-src]`; `taut-codegen` -> `[taut-syntax, taut-rt, taut-lower]`; `taut-llvm` -> `[taut-syntax, taut-mir, taut-rt-src, taut-lower, taut-verify, taut-gpu]`.
@@ -241,7 +241,7 @@
   - Guard-mutation auditing (`scripts/audit_guard_mutation.py`) enforces 8/8 fail-closed security guards (including `G6` resolution scope/field checks and `G8` TCB integrity).
 - **Decoupled Backend Crate DAG & 2,500-LOC Modularity Ceiling (`H15`)**:
   - `crates/taut-polyglot` (C/Rust/Python/Swift/Kotlin/Go/TypeScript binding emitters; depends solely on `taut-syntax` + `serde_json`) and `crates/taut-wasm` (standalone Wasm 1.0 MVP direct compiler; independent of `taut-llvm`, `taut-codegen`, and `taut-polyglot`) are isolated leaf crates enforced by `H15:crate-dag`.
-  - Standalone binaries (`taut-llm`, `taut-wasm-playground`) stay excluded from root `Cargo.toml` `default-members` while remaining built under `--workspace` and release workflows.
+  - Standalone browser playground (`taut-wasm-playground`) stays excluded from root `Cargo.toml` `default-members` while remaining built under `--workspace`.
   - Every `.rs` file under `crates/` is capped at `<= 2,500` lines (`H15:arch-monolith`), and CLI/backend `ExprKind::` / `Stmt::` match counts are locked by `H15:ast-sprawl` ceilings so new codegen lands in single-source `taut-mir` lowering.
 - **4-Backend Single-Source `taut-mir` Convergence**:
   - `taut-mir` carries first-class `MirInst::Trap`, per-value exact integer widths (`MirFunction::val_int_widths`), `as Bool` lowering, and full 8-width (`Int8..UInt64`) checked-overflow semantics in `eval_mir_fn`.

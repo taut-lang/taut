@@ -48,7 +48,6 @@ package() {
   fi
   cd "\${srcdir}/taut-${TAG}-\${triple}"
   install -Dm755 bin/taut "\${pkgdir}/usr/bin/taut"
-  install -Dm755 bin/taut-llm "\${pkgdir}/usr/bin/taut-llm"
   install -dm755 "\${pkgdir}/usr/share/taut"
   cp -a share/taut/std "\${pkgdir}/usr/share/taut/std"
   install -Dm644 LICENSE "\${pkgdir}/usr/share/licenses/\${pkgname}/LICENSE"

@@ -18,12 +18,11 @@ members = [
     "crates/taut-kova",
     "crates/taut-llvm",
     "crates/taut-codegen",
-    "crates/taut-llm",
     "crates/taut-cli",
     "crates/taut-wasm-playground",
 ]
-# Exclude standalone companion utilities (`taut-llm`) and browser playground (`taut-wasm-playground`)
-# from default compiler builds; `cargo test --workspace` and release `--bin taut-llm` still build all.
+# Exclude standalone browser playground (`taut-wasm-playground`) from default compiler builds;
+# `cargo test --workspace` still builds all members.
 default-members = [
     "crates/taut-syntax",
     "crates/taut-pkg",
@@ -109,7 +108,6 @@ license = "MIT"
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 sha2 = "0.10"
-tokio = { version = "1.45", features = ["rt-multi-thread", "macros", "net", "sync", "time", "io-util", "signal", "process"] }
 cranelift-codegen = "0.125"
 cranelift-frontend = "0.125"
 cranelift-jit = "0.125"

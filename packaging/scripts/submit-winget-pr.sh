@@ -101,7 +101,7 @@ BODY="$(cat <<EOF
 - **Homepage**: https://taut-lang.github.io/
 - **Repository**: https://github.com/${SOURCE_REPO}
 - **License**: MIT
-- **Architectures**: \`x64\`, \`arm64\`, \`x86\` (portable zip containing \`bin\\taut.exe\`, \`bin\\taut-llm.exe\`, and \`share\\taut\\std\`)
+- **Architectures**: \`x64\`, \`arm64\`, \`x86\` (portable zip containing \`bin\\taut.exe\` and \`share\\taut\\std\`)
 - **Checksums**: Verified against official \`SHA256SUMS.txt\` on https://github.com/${SOURCE_REPO}/releases/tag/${TAG}
 EOF
 )"

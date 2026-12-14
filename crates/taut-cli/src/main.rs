@@ -7,8 +7,7 @@ pub(crate) use cli::common::{extract_span_snippet, verify_program_cached};
 pub(crate) use cli::common::format_rich_diagnostic_with_src;
 
 use std::env;
-use std::path::PathBuf;
-use std::process::{Command, ExitCode};
+use std::process::ExitCode;
 
 fn main() -> ExitCode {
     // Restore default SIGPIPE disposition on Unix so piping `taut check ... | head -n 15`
@@ -110,7 +109,15 @@ fn run_main() -> ExitCode {
         "doc" => cli::doc::cmd_doc(sub_args),
         "doctest" => doctest::cmd_doctest(sub_args),
         "bench" => cli::run_test::cmd_bench(sub_args),
-        "llm" => delegate_companion_bin("taut-llm", None, sub_args),
+        "llm" => {
+            eprintln!(
+                "error: `taut llm` (legacy Rust `taut-llm` companion binary) has been retired per D-74.\n\
+                 Use the Pure-Taut AI stack in `packages/taut-ai` instead:\n  \
+                   taut run examples/showcase/taut_llm_cli.taut -- <model.gguf> --prompt \"...\"\n  \
+                   taut run examples/showcase/taut_llm_server.taut -- <model.gguf> --port 8080"
+            );
+            ExitCode::from(2)
+        }
         "fmt" => cli::tools::cmd_fmt(sub_args),
         "bindgen" => cli::bindgen::cmd_bindgen(sub_args),
         "lsp" => lsp::run_lsp_stdio(),
@@ -407,46 +414,7 @@ fn subcommand_help(subcmd: &str) -> Option<&'static str> {
              USAGE:\n  \
                taut lsp",
         ),
-        "llm" => Some(
-            "taut llm — Run streaming GGUF LLM CLI or OpenAI `/v1/chat/completions` SSE server\n\n\
-             USAGE:\n  \
-               taut llm <model.gguf> [--chat \"...\"] [--serve 127.0.0.1:8080] [--max-vram-gb N] [--ctx 4096]",
-        ),
         _ => None,
-    }
-}
-
-/// Delegates non-compiler runtime subcommands (`llm` -> `taut-llm`)
-/// to their dedicated companion binary so the core `taut` compiler stays fast, synchronous, and lean.
-fn delegate_companion_bin(bin_name: &str, subcmd: Option<&str>, args: &[String]) -> ExitCode {
-    let exe_name = if cfg!(windows) {
-        format!("{}.exe", bin_name)
-    } else {
-        bin_name.to_string()
-    };
-    let resolved = env::current_exe()
-        .ok()
-        .and_then(|p| p.parent().map(|d| d.join(&exe_name)))
-        .filter(|p| p.exists())
-        .unwrap_or_else(|| PathBuf::from(&exe_name));
-
-    let mut cmd = Command::new(&resolved);
-    if let Some(sub) = subcmd {
-        cmd.arg(sub);
-    }
-    cmd.args(args);
-    match cmd.status() {
-        Ok(st) => match st.code() {
-            Some(c) if c >= 0 => ExitCode::from(c as u8),
-            _ => ExitCode::from(1),
-        },
-        Err(e) => {
-            eprintln!(
-                "error: companion tool `{}` not found ({}). Build it with `cargo build --release --bin {}`.",
-                bin_name, e, bin_name
-            );
-            ExitCode::from(127)
-        }
     }
 }
 
@@ -502,8 +470,6 @@ USAGE:
   taut doctest <file_or_dir>... [--check-only] [--verbose]
                                                   Extract & verify (and run) Taut code blocks in Markdown & HTML docs
   taut bench <file.taut> [--iters <N>]             Compile with LLVM -O3 and run timed benchmark iterations
-  taut llm <model.gguf> [--chat "..."|--serve 127.0.0.1:8080] [--max-vram-gb N] [--ctx 4096]
-                                                  Run streaming GGUF LLM CLI or OpenAI `/v1/chat/completions` SSE server
   taut fmt <file-or-dir>... [--check]              Format Taut source files/dirs with canonical indentation
   taut lsp                                       Run Language Server Protocol (JSON-RPC 2.0 over stdio)"#
     );

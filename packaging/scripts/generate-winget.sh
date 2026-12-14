@@ -40,8 +40,6 @@ NestedInstallerType: portable
 NestedInstallerFiles:
   - RelativeFilePath: bin\\taut.exe
     PortableCommandAlias: taut
-  - RelativeFilePath: bin\\taut-llm.exe
-    PortableCommandAlias: taut-llm
 Installers:
 EOF
   for pair in \
