@@ -1,0 +1,838 @@
+// packages/taut-compiler/mir/lower.taut
+// Pure-Taut AST -> SSA MIR lowerer (module/declaration pass, local environment,
+// control-flow statements, loops, assignments, and helper utilities).
+
+import std.text
+import taut_compiler.syntax
+
+pub record LoopTargets {
+    pub break_bb    MirBlockId
+    pub continue_bb MirBlockId
+}
+
+pub record ConstBinding {
+    pub name Text
+    pub val  Int
+}
+
+pub record AstLowerer {
+    pub arena      syntax.AstArena
+    pub module     MirModule
+    pub cur_fn     MirFunc
+    pub cur_bb     MirBlockId
+    pub val_tys    List[MirType]
+    pub loops      List[LoopTargets]
+    pub consts     List[ConstBinding]
+    pub self_type  Text
+    pub next_blk   Int
+}
+
+impl AstLowerer {
+    pub pure fn lower_program(
+        mod_name Text,
+        arena syntax.AstArena,
+        prog syntax.ProgramNode
+    ) Result[MirModule, Text] {
+        var lo = AstLowerer {
+            arena = arena
+            module = MirModule.new(mod_name)
+            cur_fn = MirFunc.new(MirFuncId.zero(), "__init", MirType.unit(), false)
+            cur_bb = MirBlockId.entry()
+            val_tys = [MirType.unit()]
+            loops = []
+            consts = []
+            self_type = ""
+            next_blk = 1
+        }
+        match lo.register_decls(prog.decls) {
+            Ok(_) => {}
+            Err(e) => { return Err(e) }
+        }
+        match lo.lower_decls(prog.decls) {
+            Ok(_) => {}
+            Err(e) => { return Err(e) }
+        }
+        match lo.module.validate_ssa() {
+            Ok(_) => Ok(lo.module)
+            Err(e) => Err(e)
+        }
+    }
+
+    pub pure fn lower_source(mod_name Text, src Text) Result[MirModule, Text] {
+        match syntax.Parser.parse_source(src) {
+            Err(e) => Err(e.format(mod_name ++ ".taut"))
+            Ok(out) => AstLowerer.lower_program(mod_name, out.arena, out.program)
+        }
+    }
+
+    pub pure fn parse_int_literal(raw Text) Int {
+        let n = raw.len()
+        if n == 0 {
+            return 0
+        }
+        var start = 0
+        var neg = false
+        if raw.byte_at(0) == b'-' {
+            neg = true
+            start = 1
+        }
+        var base = 10
+        if start + 1 < n && raw.byte_at(start) == b'0' {
+            let p = raw.byte_at(start + 1)
+            if p == b'x' || p == b'X' {
+                base = 16
+                start = mir_inc(mir_inc(start))
+            } else if p == b'b' || p == b'B' {
+                base = 2
+                start = mir_inc(mir_inc(start))
+            } else if p == b'o' || p == b'O' {
+                base = 8
+                start = mir_inc(mir_inc(start))
+            }
+        }
+        var acc = 0
+        var i = start
+        while i < n
+            invariant acc >= 0
+        {
+            let ch = raw.byte_at(i)
+            if ch == b'_' {
+                i = mir_inc(i)
+                continue
+            }
+            var digit = -1
+            if ch >= b'0' && ch <= b'9' {
+                digit = ch - b'0'
+            } else if base == 16 && ch >= b'a' && ch <= b'f' {
+                digit = 10 + (ch - b'a')
+            } else if base == 16 && ch >= b'A' && ch <= b'F' {
+                digit = 10 + (ch - b'A')
+            }
+            if digit < 0 || digit >= base {
+                break
+            }
+            if acc <= 576460752303423487 {
+                acc = acc * base + digit
+            }
+            i = mir_inc(i)
+        }
+        if neg && acc > 0 { 0 - acc } else { acc }
+    }
+
+    pub pure fn resolve_type_name(self, tname Text) MirType {
+        if tname == "Int" || tname == "Int64" || tname == "UInt64" || tname == "ISize" || tname == "USize"
+            || tname == "UInt8" || tname == "Int8" || tname == "Int16" || tname == "UInt16" || tname == "UInt32" {
+            return MirType.int64()
+        }
+        if tname == "Int32" {
+            return MirType.int32()
+        }
+        if tname == "Bool" {
+            return MirType.bool_ty()
+        }
+        if tname == "Text" || tname == "CStr" {
+            return MirType.text_ty()
+        }
+        if tname == "Unit" || tname == "()" || tname.is_empty() {
+            return MirType.unit()
+        }
+        if tname == "List" || tname == "Bytes" {
+            return MirType.list_ty(tname)
+        }
+        let ridx = self.module.find_record(tname)
+        if ridx >= 0 {
+            let nfields = len(self.module.records[ridx].field_names)
+            return MirType.record_ty(tname, if nfields < 1 { 1 } else { nfields })
+        }
+        let eidx = self.module.find_enum(tname)
+        if eidx >= 0 {
+            return MirType.enum_ty(tname, 2)
+        }
+        MirType.int64()
+    }
+
+    pub pure fn resolve_type_id(self, tid syntax.TypeId) MirType {
+        if !tid.is_some() {
+            return MirType.unit()
+        }
+        let idx = tid.raw() - 1
+        if idx < 0 || idx >= len(self.arena.types) {
+            return MirType.unit()
+        }
+        let tn = self.arena.types[idx]
+        if tn.name == "Self" && !self.self_type.is_empty() {
+            return self.resolve_type_name(self.self_type)
+        }
+        self.resolve_type_name(tn.name)
+    }
+
+    pub pure fn val_type(self, vid MirValId) MirType {
+        let idx = vid.raw()
+        if idx >= 0 && idx < len(self.val_tys) {
+            self.val_tys[idx]
+        } else {
+            MirType.int64()
+        }
+    }
+
+    pub pure fn fresh_val(inout self, ty MirType) MirValId {
+        let vid = self.cur_fn.alloc_val()
+        while len(self.val_tys) <= vid.raw() {
+            self.val_tys.push(MirType.int64())
+        }
+        self.val_tys[vid.raw()] = ty
+        vid
+    }
+
+    pub pure fn fresh_block(inout self, prefix Text) MirBlockId {
+        let tag = self.next_blk
+        self.next_blk = mir_inc(self.next_blk)
+        self.cur_fn.new_block(prefix ++ "_" ++ text.from_int(tag))
+    }
+
+    pub pure fn cur_block_terminated(self) Bool {
+        let idx = self.cur_bb.raw()
+        if idx >= 0 && idx < len(self.cur_fn.blocks) {
+            self.cur_fn.blocks[idx].is_terminated()
+        } else {
+            true
+        }
+    }
+
+    pub pure fn emit_inst(inout self, inst MirInst) {
+        if !self.cur_block_terminated() {
+            self.cur_fn.push_inst(self.cur_bb, inst)
+        }
+    }
+
+    pub pure fn emit_term(inout self, term MirTerm) {
+        if !self.cur_block_terminated() {
+            self.cur_fn.set_term(self.cur_bb, term)
+        }
+    }
+
+    pub pure fn emit_const_int(inout self, v Int) MirValId {
+        let dst = self.fresh_val(MirType.int64())
+        var ins = MirInst.make(dst, MirOpKind.OpConstInt, MirType.int64())
+        ins.imm_int = v
+        self.emit_inst(ins)
+        dst
+    }
+
+    pub pure fn emit_const_bool(inout self, b Bool) MirValId {
+        let dst = self.fresh_val(MirType.bool_ty())
+        var ins = MirInst.make(dst, MirOpKind.OpConstBool, MirType.bool_ty())
+        ins.imm_int = if b { 1 } else { 0 }
+        self.emit_inst(ins)
+        dst
+    }
+
+    pub pure fn emit_const_unit(inout self) MirValId {
+        let dst = self.fresh_val(MirType.unit())
+        let ins = MirInst.make(dst, MirOpKind.OpConstUnit, MirType.unit())
+        self.emit_inst(ins)
+        dst
+    }
+
+    pub pure fn find_local(self, name Text) Int {
+        var i = len(self.cur_fn.locals) - 1
+        while i >= 0 {
+            if self.cur_fn.locals[i].name == name {
+                return i
+            }
+            i = i - 1
+        }
+        -1
+    }
+
+    pub pure fn find_const(self, name Text) Int {
+        var i = 0
+        while i < len(self.consts) {
+            if self.consts[i].name == name {
+                return i
+            }
+            i = mir_inc(i)
+        }
+        -1
+    }
+
+    /// Pass 1: Register all records, enums, constants, externs, functions, and impl methods.
+    pure fn register_decls(inout self, decls List[syntax.DeclId]) Result[Bool, Text] {
+        var i = 0
+        while i < len(decls) {
+            let did = decls[i]
+            if did.is_some() {
+                let idx = did.raw() - 1
+                if idx >= 0 && idx < len(self.arena.decls) {
+                    let d = self.arena.decls[idx]
+                    match d.kind {
+                        syntax.DeclKind.DkRecord => {
+                            var fnames List[Text] = []
+                            var ftys List[MirType] = []
+                            var fi = 0
+                            while fi < len(d.fields) {
+                                fnames.push(d.fields[fi].name)
+                                ftys.push(self.resolve_type_id(d.fields[fi].ty))
+                                fi = mir_inc(fi)
+                            }
+                            self.module.records.push(MirRecordDef {
+                                    name = d.name
+                                    field_names = fnames
+                                    field_tys = ftys
+                            })
+                        }
+                        syntax.DeclKind.DkEnum => {
+                            var vnames List[Text] = []
+                            var vtags List[Int] = []
+                            var vpay List[Bool] = []
+                            var vi = 0
+                            while vi < len(d.variants) {
+                                let v = d.variants[vi]
+                                vnames.push(v.name)
+                                var tag_val = vi
+                                if v.discr.is_some() {
+                                    let didx = v.discr.raw() - 1
+                                    if didx >= 0 && didx < len(self.arena.exprs) {
+                                        tag_val = AstLowerer.parse_int_literal(self.arena.exprs[didx].text)
+                                    }
+                                }
+                                vtags.push(tag_val)
+                                vpay.push(len(v.payload) > 0)
+                                vi = mir_inc(vi)
+                            }
+                            self.module.enums.push(MirEnumDef {
+                                    name = d.name
+                                    variant_names = vnames
+                                    variant_tags = vtags
+                                    has_payload = vpay
+                            })
+                        }
+                        syntax.DeclKind.DkConst => {
+                            if d.expr.is_some() {
+                                let eidx = d.expr.raw() - 1
+                                if eidx >= 0 && eidx < len(self.arena.exprs) {
+                                    let en = self.arena.exprs[eidx]
+                                    if en.kind.tag() == syntax.ExprKind.ExInt.tag() {
+                                        self.consts.push(ConstBinding {
+                                                name = d.name
+                                                val = AstLowerer.parse_int_literal(en.text)
+                                        })
+                                    }
+                                }
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            i = mir_inc(i)
+        }
+        // Second sub-pass: register function signatures after records & enums are known
+        i = 0
+        while i < len(decls) {
+            let did = decls[i]
+            if did.is_some() {
+                let idx = did.raw() - 1
+                if idx >= 0 && idx < len(self.arena.decls) {
+                    let d = self.arena.decls[idx]
+                    match d.kind {
+                        syntax.DeclKind.DkFn => {
+                            self.register_fn_sig(d, d.name, "", false)
+                        }
+                        syntax.DeclKind.DkExtern => {
+                            var mi = 0
+                            while mi < len(d.methods) {
+                                let mdid = d.methods[mi]
+                                if mdid.is_some() {
+                                    let midx = mdid.raw() - 1
+                                    if midx >= 0 && midx < len(self.arena.decls) {
+                                        let md = self.arena.decls[midx]
+                                        self.register_fn_sig(md, md.name, "", true)
+                                    }
+                                }
+                                mi = mir_inc(mi)
+                            }
+                        }
+                        syntax.DeclKind.DkImpl => {
+                            let ty_name = d.name
+                            var mi = 0
+                            while mi < len(d.methods) {
+                                let mdid = d.methods[mi]
+                                if mdid.is_some() {
+                                    let midx = mdid.raw() - 1
+                                    if midx >= 0 && midx < len(self.arena.decls) {
+                                        let md = self.arena.decls[midx]
+                                        if md.kind.tag() == syntax.DeclKind.DkFn.tag() {
+                                            self.register_fn_sig(md, ty_name ++ "__" ++ md.name, ty_name, false)
+                                        }
+                                    }
+                                }
+                                mi = mir_inc(mi)
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            i = mir_inc(i)
+        }
+        Ok(true)
+    }
+
+    pure fn register_fn_sig(inout self, d syntax.DeclNode, full_name Text, owner_ty Text, is_extern Bool) {
+        let fid = MirFuncId.from(len(self.module.funcs))
+        self.self_type = owner_ty
+        let rty = self.resolve_type_id(d.ret_ty)
+        var f = MirFunc.new(fid, full_name, rty, is_extern)
+        var pi = 0
+        while pi < len(d.params) {
+            let p = d.params[pi]
+            let pty = if p.name == "self" && !owner_ty.is_empty() {
+                self.resolve_type_name(owner_ty)
+            } else {
+                self.resolve_type_id(p.ty)
+            }
+            let pv = f.alloc_val()
+            f.params.push(MirParam { name = p.name, ty = pty, val = pv })
+            pi = mir_inc(pi)
+        }
+        self.self_type = ""
+        self.module.funcs.push(f)
+    }
+
+    /// Pass 2: Lower all function bodies into SSA MIR basic blocks.
+    pure fn lower_decls(inout self, decls List[syntax.DeclId]) Result[Bool, Text] {
+        var i = 0
+        while i < len(decls) {
+            let did = decls[i]
+            if did.is_some() {
+                let idx = did.raw() - 1
+                if idx >= 0 && idx < len(self.arena.decls) {
+                    let d = self.arena.decls[idx]
+                    match d.kind {
+                        syntax.DeclKind.DkFn => {
+                            match self.lower_fn_body(d, d.name, "") {
+                                Ok(_) => {}
+                                Err(e) => { return Err(e) }
+                            }
+                        }
+                        syntax.DeclKind.DkImpl => {
+                            let ty_name = d.name
+                            var mi = 0
+                            while mi < len(d.methods) {
+                                let mdid = d.methods[mi]
+                                if mdid.is_some() {
+                                    let midx = mdid.raw() - 1
+                                    if midx >= 0 && midx < len(self.arena.decls) {
+                                        let md = self.arena.decls[midx]
+                                        if md.kind.tag() == syntax.DeclKind.DkFn.tag() {
+                                            match self.lower_fn_body(md, ty_name ++ "__" ++ md.name, ty_name) {
+                                                Ok(_) => {}
+                                                Err(e) => { return Err(e) }
+                                            }
+                                        }
+                                    }
+                                }
+                                mi = mir_inc(mi)
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            i = mir_inc(i)
+        }
+        Ok(true)
+    }
+
+    pure fn lower_fn_body(inout self, d syntax.DeclNode, full_name Text, owner_ty Text) Result[Bool, Text] {
+        let fidx = self.module.find_func(full_name)
+        if fidx < 0 {
+            return Err("internal error: unregistered function `" ++ full_name ++ "`")
+        }
+        self.cur_fn = self.module.funcs[fidx]
+        self.cur_bb = MirBlockId.entry()
+        self.self_type = owner_ty
+        self.loops = []
+        self.next_blk = 1
+        self.val_tys = [MirType.unit()]
+        // Seed param value types & bind each parameter to a local slot in bb0
+        var pi = 0
+        while pi < len(self.cur_fn.params) {
+            let pm = self.cur_fn.params[pi]
+            while len(self.val_tys) <= pm.val.raw() {
+                self.val_tys.push(MirType.int64())
+            }
+            self.val_tys[pm.val.raw()] = pm.ty
+            let lid = self.cur_fn.add_local(pm.name, pm.ty, false)
+            var st = MirInst.make(MirValId.none(), MirOpKind.OpLocalStore, pm.ty)
+            st.local_id = lid
+            st.a0 = pm.val
+            self.emit_inst(st)
+            pi = mir_inc(pi)
+        }
+        let tail_val = match self.lower_block_stmts_val(d.body) {
+            Ok(v) => v
+            Err(e) => { return Err(e) }
+        }
+        if !self.cur_block_terminated() {
+            if self.cur_fn.ret_ty.kind.tag() == MirTypeKind.MtUnit.tag() {
+                self.emit_term(MirTerm.ret(MirValId.none()))
+            } else {
+                let rv = if tail_val.is_some() { tail_val } else { self.emit_const_int(0) }
+                self.emit_term(MirTerm.ret(rv))
+            }
+        }
+        self.module.funcs[fidx] = self.cur_fn
+        self.self_type = ""
+        Ok(true)
+    }
+
+    pub pure fn lower_block_stmts_val(inout self, stmts List[syntax.StmtId]) Result[MirValId, Text] {
+        var last_val = MirValId.none()
+        var i = 0
+        while i < len(stmts) {
+            if self.cur_block_terminated() {
+                break
+            }
+            let is_last = mir_inc(i) == len(stmts)
+            match self.lower_stmt(stmts[i], is_last) {
+                Ok(v) => { last_val = v }
+                Err(e) => { return Err(e) }
+            }
+            i = mir_inc(i)
+        }
+        Ok(last_val)
+    }
+
+    pure fn lower_stmt(inout self, sid syntax.StmtId, want_val Bool) Result[MirValId, Text] {
+        if !sid.is_some() {
+            return Ok(MirValId.none())
+        }
+        let idx = sid.raw() - 1
+        if idx < 0 || idx >= len(self.arena.stmts) {
+            return Ok(MirValId.none())
+        }
+        let s = self.arena.stmts[idx]
+        match s.kind {
+            syntax.StmtKind.StLet | syntax.StmtKind.StVar => {
+                let is_mut = s.kind.tag() == syntax.StmtKind.StVar.tag()
+                let rhs = match self.lower_expr(s.expr) {
+                    Ok(v) => v
+                    Err(e) => { return Err(e) }
+                }
+                let ty = if s.ty.is_some() { self.resolve_type_id(s.ty) } else { self.val_type(rhs) }
+                let lid = self.cur_fn.add_local(s.name, ty, is_mut)
+                var st = MirInst.make(MirValId.none(), MirOpKind.OpLocalStore, ty)
+                st.local_id = lid
+                st.a0 = rhs
+                self.emit_inst(st)
+                Ok(MirValId.none())
+            }
+            syntax.StmtKind.StAssign => {
+                match self.lower_assign_stmt(s) {
+                    Ok(_) => Ok(MirValId.none())
+                    Err(e) => Err(e)
+                }
+            }
+            syntax.StmtKind.StReturn => {
+                if s.expr.is_some() {
+                    let v = match self.lower_expr(s.expr) {
+                        Ok(r) => r
+                        Err(e) => { return Err(e) }
+                    }
+                    self.emit_term(MirTerm.ret(v))
+                } else {
+                    self.emit_term(MirTerm.ret(MirValId.none()))
+                }
+                Ok(MirValId.none())
+            }
+            syntax.StmtKind.StWhile => {
+                match self.lower_while_stmt(s) {
+                    Ok(_) => Ok(MirValId.none())
+                    Err(e) => Err(e)
+                }
+            }
+            syntax.StmtKind.StFor => {
+                match self.lower_for_stmt(s) {
+                    Ok(_) => Ok(MirValId.none())
+                    Err(e) => Err(e)
+                }
+            }
+            syntax.StmtKind.StBreak => {
+                if len(self.loops) == 0 {
+                    return Err("`break` outside loop")
+                }
+                let target = self.loops[len(self.loops) - 1].break_bb
+                self.emit_term(MirTerm.jump(target, []))
+                Ok(MirValId.none())
+            }
+            syntax.StmtKind.StContinue => {
+                if len(self.loops) == 0 {
+                    return Err("`continue` outside loop")
+                }
+                let target = self.loops[len(self.loops) - 1].continue_bb
+                self.emit_term(MirTerm.jump(target, []))
+                Ok(MirValId.none())
+            }
+            syntax.StmtKind.StDiscard => {
+                discard self.lower_expr(s.expr)
+                Ok(MirValId.none())
+            }
+            syntax.StmtKind.StAssert => {
+                if s.expr.is_some() {
+                    discard self.lower_expr(s.expr)
+                }
+                Ok(MirValId.none())
+            }
+            syntax.StmtKind.StGhost | syntax.StmtKind.StProof => {
+                // Strict 0-byte ghost/proof erasure!
+                Ok(MirValId.none())
+            }
+            syntax.StmtKind.StExpr => {
+                let v = match self.lower_expr(s.expr) {
+                    Ok(r) => r
+                    Err(e) => { return Err(e) }
+                }
+                if want_val { Ok(v) } else { Ok(MirValId.none()) }
+            }
+            _ => Ok(MirValId.none())
+        }
+    }
+
+    pure fn lower_assign_stmt(inout self, s syntax.StmtNode) Result[Bool, Text] {
+        let rhs = match self.lower_expr(s.expr) {
+            Ok(v) => v
+            Err(e) => { return Err(e) }
+        }
+        if !s.lhs.is_some() {
+            return Err("invalid assignment target")
+        }
+        let lidx = s.lhs.raw() - 1
+        if lidx < 0 || lidx >= len(self.arena.exprs) {
+            return Err("assignment lhs out of bounds")
+        }
+        let lhs_node = self.arena.exprs[lidx]
+        // Field store: `rec.field = rhs`
+        if lhs_node.kind.tag() == syntax.ExprKind.ExField.tag() {
+            let base_val = match self.lower_expr(lhs_node.lhs) {
+                Ok(v) => v
+                Err(e) => { return Err(e) }
+            }
+            let rty = self.val_type(base_val)
+            let foff = self.record_field_index(rty.name, lhs_node.text)
+            if foff < 0 {
+                return Err("unknown field `" ++ lhs_node.text ++ "` on record `" ++ rty.name ++ "`")
+            }
+            var final_val = rhs
+            if s.assign_op.tag() != syntax.AssignOpKind.AssignEq.tag() {
+                let cur_f = self.fresh_val(MirType.int64())
+                var ld = MirInst.make(cur_f, MirOpKind.OpFieldGet, MirType.int64())
+                ld.a0 = base_val
+                ld.imm_int = foff
+                self.emit_inst(ld)
+                final_val = self.emit_compound_binop(s.assign_op, cur_f, rhs)
+            }
+            var fs = MirInst.make(MirValId.none(), MirOpKind.OpFieldSet, self.val_type(final_val))
+            fs.a0 = base_val
+            fs.a1 = final_val
+            fs.imm_int = foff
+            self.emit_inst(fs)
+            return Ok(true)
+        }
+        // Local variable store: `x = rhs` or `x += rhs`
+        let loc_i = self.find_local(lhs_node.text)
+        if loc_i < 0 {
+            return Err("assignment to undefined local `" ++ lhs_node.text ++ "`")
+        }
+        let lid = MirLocalId.from(loc_i)
+        let lty = self.cur_fn.locals[loc_i].ty
+        var store_val = rhs
+        if s.assign_op.tag() != syntax.AssignOpKind.AssignEq.tag() {
+            let cur_v = self.fresh_val(lty)
+            var ld = MirInst.make(cur_v, MirOpKind.OpLocalLoad, lty)
+            ld.local_id = lid
+            self.emit_inst(ld)
+            store_val = self.emit_compound_binop(s.assign_op, cur_v, rhs)
+        }
+        var st = MirInst.make(MirValId.none(), MirOpKind.OpLocalStore, lty)
+        st.local_id = lid
+        st.a0 = store_val
+        self.emit_inst(st)
+        Ok(true)
+    }
+
+    pure fn emit_compound_binop(inout self, aop syntax.AssignOpKind, lhs MirValId, rhs MirValId) MirValId {
+        let mop = match aop {
+            syntax.AssignOpKind.AssignAdd => MirOpKind.OpAdd
+            syntax.AssignOpKind.AssignSub => MirOpKind.OpSub
+            syntax.AssignOpKind.AssignMul => MirOpKind.OpMul
+            syntax.AssignOpKind.AssignDiv => MirOpKind.OpDiv
+            syntax.AssignOpKind.AssignBitAnd => MirOpKind.OpBitAnd
+            syntax.AssignOpKind.AssignBitOr => MirOpKind.OpBitOr
+            syntax.AssignOpKind.AssignBitXor => MirOpKind.OpBitXor
+            syntax.AssignOpKind.AssignShl => MirOpKind.OpShl
+            syntax.AssignOpKind.AssignShr => MirOpKind.OpShr
+            _ => MirOpKind.OpAdd
+        }
+        let dst = self.fresh_val(MirType.int64())
+        var ins = MirInst.make(dst, mop, MirType.int64())
+        ins.a0 = lhs
+        ins.a1 = rhs
+        self.emit_inst(ins)
+        dst
+    }
+
+    pure fn lower_while_stmt(inout self, s syntax.StmtNode) Result[Bool, Text] {
+        let cond_bb = self.fresh_block("while_cond")
+        let body_bb = self.fresh_block("while_body")
+        let exit_bb = self.fresh_block("while_exit")
+        self.emit_term(MirTerm.jump(cond_bb, []))
+        self.cur_bb = cond_bb
+        let cond_val = match self.lower_expr(s.expr) {
+            Ok(v) => v
+            Err(e) => { return Err(e) }
+        }
+        self.emit_term(MirTerm.branch(cond_val, body_bb, [], exit_bb, []))
+        self.loops.push(LoopTargets { break_bb = exit_bb, continue_bb = cond_bb })
+        self.cur_bb = body_bb
+        match self.lower_block_stmts_val(s.body) {
+            Ok(_) => {}
+            Err(e) => {
+                discard self.loops.pop()
+                return Err(e)
+            }
+        }
+        discard self.loops.pop()
+        if !self.cur_block_terminated() {
+            self.emit_term(MirTerm.jump(cond_bb, []))
+        }
+        self.cur_bb = exit_bb
+        Ok(true)
+    }
+
+    pure fn lower_for_stmt(inout self, s syntax.StmtNode) Result[Bool, Text] {
+        // Lowers `for i in lo..hi` / `for i in lo..=hi`
+        if !s.expr.is_some() {
+            return Err("`for` loop missing range expression")
+        }
+        let ridx = s.expr.raw() - 1
+        if ridx < 0 || ridx >= len(self.arena.exprs) {
+            return Err("`for` loop range expression out of bounds")
+        }
+        let rn = self.arena.exprs[ridx]
+        if rn.kind.tag() != syntax.ExprKind.ExRange.tag() {
+            return Err("MIR `for` lowerer expects integer range `lo..hi` or `lo..=hi`")
+        }
+        let lo_val = match self.lower_expr(rn.lhs) {
+            Ok(v) => v
+            Err(e) => { return Err(e) }
+        }
+        let hi_val = match self.lower_expr(rn.rhs) {
+            Ok(v) => v
+            Err(e) => { return Err(e) }
+        }
+        let lid = self.cur_fn.add_local(s.name, MirType.int64(), true)
+        var init_st = MirInst.make(MirValId.none(), MirOpKind.OpLocalStore, MirType.int64())
+        init_st.local_id = lid
+        init_st.a0 = lo_val
+        self.emit_inst(init_st)
+
+        let cond_bb = self.fresh_block("for_cond")
+        let body_bb = self.fresh_block("for_body")
+        let step_bb = self.fresh_block("for_step")
+        let exit_bb = self.fresh_block("for_exit")
+        self.emit_term(MirTerm.jump(cond_bb, []))
+
+        self.cur_bb = cond_bb
+        let cur_i = self.fresh_val(MirType.int64())
+        var ld = MirInst.make(cur_i, MirOpKind.OpLocalLoad, MirType.int64())
+        ld.local_id = lid
+        self.emit_inst(ld)
+        let cmp_op = if rn.flag { MirOpKind.OpLe } else { MirOpKind.OpLt }
+        let cond_v = self.fresh_val(MirType.bool_ty())
+        var cmp = MirInst.make(cond_v, cmp_op, MirType.bool_ty())
+        cmp.a0 = cur_i
+        cmp.a1 = hi_val
+        self.emit_inst(cmp)
+        self.emit_term(MirTerm.branch(cond_v, body_bb, [], exit_bb, []))
+
+        self.loops.push(LoopTargets { break_bb = exit_bb, continue_bb = step_bb })
+        self.cur_bb = body_bb
+        match self.lower_block_stmts_val(s.body) {
+            Ok(_) => {}
+            Err(e) => {
+                discard self.loops.pop()
+                return Err(e)
+            }
+        }
+        discard self.loops.pop()
+        if !self.cur_block_terminated() {
+            self.emit_term(MirTerm.jump(step_bb, []))
+        }
+
+        self.cur_bb = step_bb
+        let si = self.fresh_val(MirType.int64())
+        var sld = MirInst.make(si, MirOpKind.OpLocalLoad, MirType.int64())
+        sld.local_id = lid
+        self.emit_inst(sld)
+        let one = self.emit_const_int(1)
+        let nxt = self.fresh_val(MirType.int64())
+        var add = MirInst.make(nxt, MirOpKind.OpAdd, MirType.int64())
+        add.a0 = si
+        add.a1 = one
+        self.emit_inst(add)
+        var sst = MirInst.make(MirValId.none(), MirOpKind.OpLocalStore, MirType.int64())
+        sst.local_id = lid
+        sst.a0 = nxt
+        self.emit_inst(sst)
+        self.emit_term(MirTerm.jump(cond_bb, []))
+
+        self.cur_bb = exit_bb
+        Ok(true)
+    }
+
+    pub pure fn record_field_index(self, rec_name Text, field_name Text) Int {
+        let ridx = self.module.find_record(rec_name)
+        if ridx < 0 {
+            return -1
+        }
+        let rec = self.module.records[ridx]
+        var i = 0
+        while i < len(rec.field_names) {
+            if rec.field_names[i] == field_name {
+                return i
+            }
+            i = mir_inc(i)
+        }
+        -1
+    }
+
+    pub pure fn record_field_type(self, rec_name Text, fidx Int) MirType {
+        let ridx = self.module.find_record(rec_name)
+        if ridx >= 0 && fidx >= 0 && fidx < len(self.module.records[ridx].field_tys) {
+            self.module.records[ridx].field_tys[fidx]
+        } else {
+            MirType.int64()
+        }
+    }
+
+    /// Resolves `(enum_idx, variant_idx)` from either qualified `Enum.Var` or unqualified `Var`.
+    pub pure fn find_enum_variant(self, enum_hint Text, var_name Text) (Int, Int) {
+        var ei = 0
+        while ei < len(self.module.enums) {
+            let ed = self.module.enums[ei]
+            if enum_hint.is_empty() || ed.name == enum_hint {
+                var vi = 0
+                while vi < len(ed.variant_names) {
+                    if ed.variant_names[vi] == var_name {
+                        return (ei, vi)
+                    }
+                    vi = mir_inc(vi)
+                }
+            }
+            ei = mir_inc(ei)
+        }
+        (-1, -1)
+    }
+}

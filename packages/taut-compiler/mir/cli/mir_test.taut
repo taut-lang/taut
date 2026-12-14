@@ -1,0 +1,307 @@
+// packages/taut-compiler/mir_test.taut
+// Comprehensive test suite for D-75 Stage 2 Phase 3 (`packages/taut-compiler/mir/`):
+//   - SSA MIR validation (positive + fail-closed negative controls)
+//   - AST -> MIR lowering (recursion, loops, short-circuit, records, enums, match, ghost erasure)
+//   - Formally verified Perceus RC planner (`DEF-134` transitive borrowed-child protection + UAF rejection + shared epilogue)
+//   - Direct KBC v1 binary emitter (header validation, determinism, negative controls)
+
+import std.text
+import taut_compiler.mir
+
+@test
+fn test_mir_lowering_ssa_and_dump() {
+    let src = """
+pub fn fib(n Int) Int {
+    if n <= 1 {
+        n
+    } else {
+        fib(n - 1) + fib(n - 2)
+    }
+}
+
+pub fn main() Int {
+    ghost {
+        let g = 123
+        discard g
+    }
+    fib(10)
+}
+"""
+    match mir.AstLowerer.lower_source("fib_mod", src) {
+        Err(e) => {
+            assert false
+            discard e
+        }
+        Ok(m) => {
+            assert len(m.funcs) == 2
+            match m.validate_ssa() {
+                Ok(ok) => { assert ok }
+                Err(_) => { assert false }
+            }
+            let dumped = m.dump()
+            assert dumped.contains("mir_module fib_mod")
+            assert dumped.contains("fn @fib(")
+            assert dumped.contains("fn @main(")
+            assert dumped.contains("OpCall @fib")
+            // Ghost block must be 0-byte erased (no constant 123 in MIR)
+            assert !dumped.contains("OpConstInt 123")
+        }
+    }
+}
+
+@test
+fn test_mir_ssa_validator_rejects_broken_ir() {
+    // 1. Missing terminator
+    var m1 = mir.MirModule.new("bad1")
+    let f1 = mir.MirFunc.new(mir.MirFuncId.zero(), "no_term", mir.MirType.unit(), false)
+    m1.funcs.push(f1)
+    match m1.validate_ssa() {
+        Ok(_) => { assert false }
+        Err(msg) => { assert msg.contains("missing terminator") }
+    }
+
+    // 2. Out-of-range jump target
+    var m2 = mir.MirModule.new("bad2")
+    var f2 = mir.MirFunc.new(mir.MirFuncId.zero(), "bad_jmp", mir.MirType.unit(), false)
+    f2.set_term(mir.MirBlockId.entry(), mir.MirTerm.jump(mir.MirBlockId.from(99), []))
+    m2.funcs.push(f2)
+    match m2.validate_ssa() {
+        Ok(_) => { assert false }
+        Err(msg) => { assert msg.contains("target out of range") }
+    }
+
+    // 3. Block-parameter arity mismatch
+    var m3 = mir.MirModule.new("bad3")
+    var f3 = mir.MirFunc.new(mir.MirFuncId.zero(), "bad_arity", mir.MirType.int64(), false)
+    let bb1 = f3.new_block("bb1")
+    let p1 = f3.add_block_param(bb1, mir.MirType.int64())
+    f3.set_term(mir.MirBlockId.entry(), mir.MirTerm.jump(bb1, []))
+    f3.set_term(bb1, mir.MirTerm.ret(p1))
+    m3.funcs.push(f3)
+    match m3.validate_ssa() {
+        Ok(_) => { assert false }
+        Err(msg) => { assert msg.contains("arity mismatch") }
+    }
+
+    // 4. Intra-block use-before-def
+    var m4 = mir.MirModule.new("bad4")
+    var f4 = mir.MirFunc.new(mir.MirFuncId.zero(), "use_before_def", mir.MirType.int64(), false)
+    let v1 = f4.alloc_val()
+    let v2 = f4.alloc_val()
+    var bad_add = mir.MirInst.make(v1, mir.MirOpKind.OpAdd, mir.MirType.int64())
+    bad_add.a0 = v2
+    bad_add.a1 = v2
+    f4.push_inst(mir.MirBlockId.entry(), bad_add)
+    var def_v2 = mir.MirInst.make(v2, mir.MirOpKind.OpConstInt, mir.MirType.int64())
+    def_v2.imm_int = 7
+    f4.push_inst(mir.MirBlockId.entry(), def_v2)
+    f4.set_term(mir.MirBlockId.entry(), mir.MirTerm.ret(v1))
+    m4.funcs.push(f4)
+    match m4.validate_ssa() {
+        Ok(_) => { assert false }
+        Err(msg) => { assert msg.contains("use-before-def") }
+    }
+}
+
+@test
+fn test_perceus_def134_borrowed_child_protection_and_uaf_rejection() {
+    let src = """
+pub record Inner {
+    pub val Int
+}
+
+pub record Outer {
+    pub inner Inner
+}
+
+pub fn make_outer() Outer {
+    Outer { inner = Inner { val = 42 } }
+}
+
+pub fn read_nested() Int {
+    let v = make_outer().inner.val
+    let extra = v + 10
+    extra
+}
+"""
+    var m = match mir.AstLowerer.lower_source("def134_mod", src) {
+        Ok(mm) => mm
+        Err(_) => {
+            assert false
+            return
+        }
+    }
+    let planner = mir.PerceusPlanner.new()
+    let fidx = m.find_func("read_nested")
+    assert fidx >= 0
+    let f = m.funcs[fidx]
+    let plan = planner.plan_function(f)
+    // Must discover transitive borrow chain edges (`outer -> inner -> val`)
+    assert len(plan.borrow_edges) >= 2
+    // Verify DEF-134 holds on EVERY edge in the planned output
+    var ei = 0
+    while ei < len(plan.borrow_edges) {
+        let ed = plan.borrow_edges[ei]
+        let p_last = plan.effective_last_use[ed.parent.raw()]
+        let c_last = plan.effective_last_use[ed.child.raw()]
+        assert mir.perceus_parent_covers_child(p_last, c_last)
+        ei = mir.mir_inc(ei)
+    }
+    match mir.RcVerifier.verify_rc_plan(f, plan) {
+        Ok(ok) => { assert ok }
+        Err(_) => { assert false }
+    }
+
+    // Negative control 1 (DEF-134 UAF injection): force a premature RcDec before effective last use
+    assert len(plan.rc_decs) >= 1
+    var bad_uaf = plan
+    bad_uaf.rc_decs[0].inst_pos = 0
+    // Ensure effective_last_use > 0 for that temporary so inst_pos=0 is strictly premature
+    let target_v = bad_uaf.rc_decs[0].val.raw()
+    if bad_uaf.effective_last_use[target_v] > 0 {
+        match mir.RcVerifier.verify_rc_plan(f, bad_uaf) {
+            Ok(_) => { assert false }
+            Err(msg) => { assert msg.contains("DEF-134") }
+        }
+    }
+
+    // Negative control 2 (double-free injection): duplicate RcDec on same value
+    var bad_dbl = plan
+    let dup_act = bad_dbl.rc_decs[0]
+    bad_dbl.rc_decs.push(dup_act)
+    match mir.RcVerifier.verify_rc_plan(f, bad_dbl) {
+        Ok(_) => { assert false }
+        Err(msg) => { assert msg.contains("double-free") }
+    }
+}
+
+@test
+fn test_perceus_shared_return_epilogue_and_ssa_validity() {
+    let src = """
+pub record Boxed {
+    pub a Int
+    pub b Int
+}
+
+pub fn multi_exit(x Int) Int {
+    let b1 = Boxed { a = x, b = 10 }
+    let b2 = Boxed { a = 20, b = x }
+    if x < 0 {
+        return b1.a
+    }
+    if x == 0 {
+        return b2.a
+    }
+    b1.b + b2.b
+}
+"""
+    var m = match mir.AstLowerer.lower_source("epilog_mod", src) {
+        Ok(mm) => mm
+        Err(_) => {
+            assert false
+            return
+        }
+    }
+    let planner = mir.PerceusPlanner.new()
+    match planner.run_module(m) {
+        Err(_) => { assert false }
+        Ok(plans) => {
+            assert len(plans) == 1
+            let p = plans[0]
+            assert p.return_count == 3
+            assert len(p.managed_locals) == 2
+            assert p.has_shared_epilog
+            assert p.epilogue_ops == mir.perceus_epilogue_ops(3, 2)
+            assert p.epilogue_ops == 5
+            let dumped = m.dump()
+            assert dumped.contains("%__mir_ret_epilogue")
+            assert dumped.contains("OpRcDropLocal")
+            assert p.dump().contains("shared_epilogue=true")
+        }
+    }
+}
+
+@test
+fn test_kbc_binary_emission_determinism_and_header_validation() {
+    let src = """
+pub record Vec2 {
+    pub x Int
+    pub y Int
+}
+
+pub enum Tag {
+    Zero
+    Val(Int)
+}
+
+pub fn eval_tag(t Tag) Int {
+    match t {
+        Tag.Val(v) => v + 1
+        Tag.Zero => 0
+    }
+}
+
+pub fn main() Int {
+    let v = Vec2 { x = 10, y = 31 }
+    let t = Tag.Val(v.x + v.y)
+    println("ok")
+    eval_tag(t)
+}
+"""
+    var m = match mir.AstLowerer.lower_source("kbc_mod", src) {
+        Ok(mm) => mm
+        Err(_) => {
+            assert false
+            return
+        }
+    }
+    let planner = mir.PerceusPlanner.new()
+    match planner.run_module(m) {
+        Ok(_) => {}
+        Err(_) => { assert false }
+    }
+    let emitter = mir.KbcEmitter.new()
+    let b1 = match emitter.emit_module(m) {
+        Ok(b) => b
+        Err(_) => {
+            assert false
+            return
+        }
+    }
+    let b2 = match emitter.emit_module(m) {
+        Ok(b) => b
+        Err(_) => {
+            assert false
+            return
+        }
+    }
+    // Determinism: identical byte length and byte-by-byte contents
+    assert len(b1) == len(b2)
+    assert len(b1) > 200
+    var i = 0
+    while i < len(b1) {
+        assert b1[i] == b2[i]
+        i = mir.mir_inc(i)
+    }
+    // Header validation passes
+    match mir.KbcEmitter.validate_header(b1) {
+        Err(_) => { assert false }
+        Ok(hdr) => {
+            assert hdr.version == 1
+            assert hdr.flags == 1
+            assert hdr.fn_count == 6
+        }
+    }
+    // Negative controls: truncated and corrupted magic fail closed
+    let tiny = Bytes.with_capacity(8)
+    match mir.KbcEmitter.validate_header(tiny) {
+        Ok(_) => { assert false }
+        Err(msg) => { assert msg.contains("truncated") }
+    }
+    var bad_magic = b1
+    bad_magic.write_u32_le(0, 0x12345678)
+    match mir.KbcEmitter.validate_header(bad_magic) {
+        Ok(_) => { assert false }
+        Err(msg) => { assert msg.contains("invalid .kbc magic") }
+    }
+}
