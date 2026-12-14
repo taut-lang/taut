@@ -173,6 +173,12 @@ def gen_linear_rc_pressure(rng: random.Random, cid: int, fault: bool) -> DeepCas
 }}
 
 impl Lease_{cid} {{
+    pub pure fn open(id Int) Lease_{cid}
+        ensures result.id == id && result.budget == 0 && result.hits == 0
+    {{
+        Lease_{cid} {{ id = id, budget = 0, hits = 0 }}
+    }}
+
     pub fn bump(inout self, d Int)
         requires 0 <= d && d <= 100
         requires 0 <= self.budget && self.budget <= 100000
@@ -202,7 +208,7 @@ pub fn compute_{cid}() Int {{
         invariant 0 <= r && r <= {outer}
         decreases {outer} - r
     {{
-        var h = Lease_{cid} {{ id = r, budget = 0, hits = 0 }}
+        var h = Lease_{cid}.open(r)
         var xs List[Int] = []
         var j = 0
         while j < {inner}

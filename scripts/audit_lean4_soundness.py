@@ -591,13 +591,17 @@ pub fn main() Int {
 }
 
 impl Tok {
+    pub fn open(id Int) Tok {
+        Tok { id }
+    }
+
     pub fn consume(self) Int {
         self.id - self.id
     }
 }
 
 pub fn main() Int {
-    let t = Tok { id = 1 }
+    let t = Tok.open(1)
     t.consume()
 }
 """,
