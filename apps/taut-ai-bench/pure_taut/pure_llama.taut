@@ -13,7 +13,7 @@
 //   /tmp/pure_taut_llama
 
 import std.core as types
-import std.gpu.common.*
+import taut_gpu.common.*
 import std.os.io
 import std.text
 import std.text as builder

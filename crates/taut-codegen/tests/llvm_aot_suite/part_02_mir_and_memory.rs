@@ -578,9 +578,9 @@ fn p0_tg_matmul_exact_and_unimplemented_tg_host_fail_closed_jit_and_aot() {
     // 1. Exact `tg_matmul([2], [3]) => 6` across Float32, Float, Float16, BFloat16 + 2x3 @ 3x2,
     //    AND coexist with an unexecuted `@gpu.graph` using `tg_rmsnorm`/`tg_add` for shader export!
     let ok_src = r#"
-import std.nn.gpu
+import taut_nn.gpu
 import std.core as types
-import std.gpu.tensor
+import taut_gpu.tensor
 
 @gpu.graph("tensor_dataflow")
 pub pure fn mm_1x1(a tensor.Matrix[1, 1, Float32], b tensor.Matrix[1, 1, Float32]) tensor.Matrix[1, 1, Float32] {
@@ -684,7 +684,7 @@ pub fn main() Int {
             "tg_rmsnorm",
             r#"
 import std.core as types
-import std.gpu.tensor
+import taut_gpu.tensor
 pub fn main() Int {
     let x tensor.Matrix[1, 2, Float32] = tensor.tensor2d_from_data(1, 2, [1.0 as Float32, 2.0 as Float32])
     let nw tensor.Tensor2D[Float32] = tensor.Tensor2D { rows = 1, cols = 2, data = [1.0 as Float32] }
@@ -696,7 +696,7 @@ pub fn main() Int {
         (
             "tg_rmsnorm",
             r#"
-import std.gpu.tensor
+import taut_gpu.tensor
 pub fn main() Int {
     let x = tensor.tensor2d_of(1, 1, [2 as tensor.Q4_0])
     let y = tensor.tg_rmsnorm(x, x)
@@ -708,7 +708,7 @@ pub fn main() Int {
             "tg_qmatmul",
             r#"
 import std.core as types
-import std.gpu.tensor
+import taut_gpu.tensor
 pub fn main() Int {
     let a tensor.Matrix[1, 1, Float16] = tensor.tensor2d_of(1, 1, [2.0 as Float16])
     let b tensor.Matrix[1, 1, tensor.Q4_0] = tensor.tensor2d_of(1, 1, [3 as tensor.Q4_0])
@@ -721,7 +721,7 @@ pub fn main() Int {
             "tg_matmul",
             r#"
 import std.core as types
-import std.gpu.tensor
+import taut_gpu.tensor
 pub fn main() Int {
     let a tensor.Matrix[1, 1, tensor.Q4_0] = tensor.tensor2d_of(1, 1, [2 as tensor.Q4_0])
     let b tensor.Matrix[1, 1, tensor.Q4_0] = tensor.tensor2d_of(1, 1, [3 as tensor.Q4_0])
@@ -733,7 +733,7 @@ pub fn main() Int {
         (
             "tg_mul",
             r#"
-import std.gpu.tensor
+import taut_gpu.tensor
 pub fn main() Int {
     let a = tensor.tensor2d_of(1, 1, [2 as tensor.Q4_0])
     let y = tensor.tg_mul(a, a)
@@ -744,7 +744,7 @@ pub fn main() Int {
         (
             "tg_sub",
             r#"
-import std.gpu.tensor
+import taut_gpu.tensor
 pub fn main() Int {
     let a = tensor.tensor2d_of(1, 1, [2 as tensor.Q4_0])
     let y = tensor.tg_sub(a, a)
@@ -755,7 +755,7 @@ pub fn main() Int {
         (
             "tg_scale",
             r#"
-import std.gpu.tensor
+import taut_gpu.tensor
 pub fn main() Int {
     let a = tensor.tensor2d_of(1, 1, [2 as tensor.Q4_0])
     let y = tensor.tg_scale(a, 2.0)
@@ -766,7 +766,7 @@ pub fn main() Int {
         (
             "tg_mul",
             r#"
-import std.gpu.tensor
+import taut_gpu.tensor
 pub fn main() Int {
     let a = tensor.tensor2d_from_data(1, 2, [1.0 as Float32, 2.0 as Float32])
     let b tensor.Tensor2D[Float32] = tensor.Tensor2D { rows = 1, cols = 2, data = [1.0 as Float32] }
@@ -778,7 +778,7 @@ pub fn main() Int {
         (
             "tg_sub",
             r#"
-import std.gpu.tensor
+import taut_gpu.tensor
 pub fn main() Int {
     let a = tensor.tensor2d_from_data(1, 2, [1.0 as Float32, 2.0 as Float32])
     let b tensor.Tensor2D[Float32] = tensor.Tensor2D { rows = 1, cols = 2, data = [1.0 as Float32, 2.0 as Float32, 3.0 as Float32] }
@@ -847,7 +847,7 @@ pub fn main() Int {
     //    `tg_host_unsupported` without ever reading/printing the placeholder value!
     let stop_same_thread_src = r#"
 import std.core as types
-import std.gpu.tensor
+import taut_gpu.tensor
 pub fn main() Int {
     let x tensor.Matrix[1, 1, Float32] = tensor.tensor2d_from_data(1, 1, [2.0 as Float32])
     let nw tensor.Tensor2D[Float32] = tensor.Tensor2D { rows = 1, cols = 1, data = [1.0 as Float32, 1.0 as Float32] }
@@ -896,7 +896,7 @@ pub fn main() Int {
             "thread_spawn",
             r#"
 import std.core as types
-import std.gpu.tensor
+import taut_gpu.tensor
 import std.sync
 pub fn main() Int {
     let th = sync.thread_start(|| {
@@ -917,7 +917,7 @@ pub fn main() Int {
             "task_spawn",
             r#"
 import std.core as types
-import std.gpu.tensor
+import taut_gpu.tensor
 import std.sync as sched
 pub fn main() Int {
     let h = sched.spawn(|| {
@@ -1104,7 +1104,7 @@ pub pure fn compute() Int {
 
     let v1 = parse(
         r#"
-import std.evolve
+import taut_evolve.evolve
 @evolve.schema("parity.Box")
 pub record Box {
     @evolve.field(1) v Int
@@ -1163,7 +1163,7 @@ pub record Box {
         let make_v2 = |target: i64| {
             parse(&format!(
                 r#"
-import std.evolve
+import taut_evolve.evolve
 {shared_defs}
 
 @evolve.schema("parity.Box")
@@ -1257,7 +1257,7 @@ pub pure fn compute() Int {
 
     let v1 = parse(
         r#"
-import std.evolve
+import taut_evolve.evolve
 @evolve.schema("parity8.Box")
 pub record Box {
     @evolve.field(1) v Int
@@ -1306,7 +1306,7 @@ pub record Box {
         let make_v2 = |target: i64| {
             parse(&format!(
                 r#"
-import std.evolve
+import taut_evolve.evolve
 {shared_defs}
 @evolve.schema("parity8.Box")
 pub record Box {{
@@ -1351,7 +1351,7 @@ pub fn main() Int { compute() }
     );
     let mixed_v2 = parse(
         r#"
-import std.evolve
+import taut_evolve.evolve
 pub pure fn compute() Int {
     let a Int64 = 4
     let b Int8 = 3
@@ -1444,7 +1444,7 @@ pub pure fn compute() Int {
 
     let v1 = parse(
         r#"
-import std.evolve
+import taut_evolve.evolve
 @evolve.schema("parity9.Box")
 pub record Box {
     @evolve.field(1) v Int
@@ -1493,7 +1493,7 @@ pub record Box {
         let make_v2 = |target: i64| {
             parse(&format!(
                 r#"
-import std.evolve
+import taut_evolve.evolve
 {shared_defs}
 @evolve.schema("parity9.Box")
 pub record Box {{
@@ -1541,7 +1541,7 @@ pub fn main() Int { compute() }
     );
     let bad_eq_v2 = parse(
         r#"
-import std.evolve
+import taut_evolve.evolve
 impl Int64 {
     pure fn eq(self, other Int8) Bool { true }
 }
@@ -1680,7 +1680,7 @@ pub pure fn compute() Int {
 
     let v1 = parse(
         r#"
-import std.evolve
+import taut_evolve.evolve
 @evolve.schema("parity10.Box")
 pub record Box {
     @evolve.field(1) v Int
@@ -1729,7 +1729,7 @@ pub record Box {
         let make_v2 = |target: i64| {
             parse(&format!(
                 r#"
-import std.evolve
+import taut_evolve.evolve
 {shared_defs}
 @evolve.schema("parity10.Box")
 pub record Box {{
@@ -1780,7 +1780,7 @@ pub pure fn compute() Int { let t (Int64, Int) = (1, 2); take_tup(t) }
         );
         let v2 = parse(&format!(
             r#"
-import std.evolve
+import taut_evolve.evolve
 {body}
 @evolve.schema("parity10.Box")
 pub record Box {{ @evolve.field(1) v Int, @evolve.field(2) flag Int where self >= 0 }}

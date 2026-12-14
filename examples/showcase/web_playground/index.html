@@ -91,7 +91,7 @@ btn = Button("Deploy Verified Build", @deploy)`,
       },
       torch: {
         title: 'Taut-Torch (std/nn) — Compile-Time Tensor Shape Proofs + PyTorch-Style Autograd + AdamW',
-        code: `import std.nn as nn
+        code: `import taut_nn as nn
 
 // Compile-time dimension proof: Matrix[4, 8] @ Matrix[8, 2] -> Matrix[4, 2]
 // Changing Matrix[8, 2] to Matrix[6, 2] (or Linear(6, 2) after d_model=4) fails AT COMPILE TIME (E0440)!

@@ -11,7 +11,7 @@ import std.core as types
 import std.mem
 import std.text
 import std.encoding.compress
-import std.ai.bpe
+import taut_ai.bpe
 
 pub type ImageDim = Int where self >= 64 && self <= 512
 

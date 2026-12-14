@@ -15,14 +15,14 @@
 
 import std.core as types
 import std.os.env.{Env}
-import std.ui.vdom as vd
-import std.ui.openui as oui
-import std.ui.layout
-import std.ui.scene as scn
-import std.ui.scene.{SceneQuad}
-import std.ui.gpui_app
-import std.ui.gpui_app.{HitTarget}
-import std.gpu.window as win
+import taut_ui.vdom as vd
+import taut_ui.openui as oui
+import taut_ui.layout
+import taut_ui.scene as scn
+import taut_ui.scene.{SceneQuad}
+import taut_ui.gpui_app
+import taut_ui.gpui_app.{HitTarget}
+import taut_gpu.window as win
 
 pub record LogViewport {
     total_lines  Int

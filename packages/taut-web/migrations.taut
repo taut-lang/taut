@@ -2,7 +2,7 @@
 // Tracks applied migration versions idempotently in `_taut_migrations` and executes DDL inside transactions.
 
 import std.core as types
-import std.db.sqlite
+import taut_db.sqlite
 import std.text
 import std.text as builder
 

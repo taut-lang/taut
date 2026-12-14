@@ -16,8 +16,8 @@ import std.text
 import std.encoding.serde
 import std.encoding.json
 import std.os.io
-import std.gpu.tensor
-import std.nn.gpu
+import taut_gpu.tensor
+import taut_nn.gpu
 
 // =========================================================================
 // 1. Refined Types & Zero-Boilerplate `@verify.checkfree` Loops (No Bounds/Div Checks!)

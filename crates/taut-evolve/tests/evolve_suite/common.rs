@@ -36,9 +36,9 @@ use taut_syntax::*;
             }
             fns.replace("OLD", old).replace("NEW", new)
         };
-        let old = parse(&format!("import std.evolve\n@evolve.schema(\"E\") pub record E {{ {old_fields} }}")).unwrap();
+        let old = parse(&format!("import taut_evolve.evolve\n@evolve.schema(\"E\") pub record E {{ {old_fields} }}")).unwrap();
         let new = parse(&format!(
-            "import std.evolve\n@evolve.schema(\"E\") pub record E {{ {new_fields} }}\n{helpers}\n{}",
+            "import taut_evolve.evolve\n@evolve.schema(\"E\") pub record E {{ {new_fields} }}\n{helpers}\n{}",
             statements("E@v1", "E@v2", false)
         ))
         .unwrap();

@@ -12,7 +12,7 @@
 import std.core as types
 import std.text
 import std.text as builder
-import std.ai.bpe
+import taut_ai.bpe
 
 // =========================================================================
 // 1. Pure-Taut RGB Image Container, PPM (P6) & BMP (24/32-bit) Decoders

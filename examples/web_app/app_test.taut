@@ -1,5 +1,5 @@
-import std.web as router
-import std.web as app
+import taut_web as router
+import taut_web as app
 
 @test
 fn router_matches_static_param_and_wildcard() {

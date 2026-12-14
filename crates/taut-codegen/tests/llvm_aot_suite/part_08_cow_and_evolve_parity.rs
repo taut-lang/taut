@@ -640,7 +640,7 @@ fn evolve_round11_jit_aot_verifier_parity_for_if_sign_nested_match_two_ifaces_an
 
     let v1 = parse(
         r#"
-import std.evolve
+import taut_evolve.evolve
 @evolve.schema("parity11.Box")
 pub record Box {
     @evolve.field(1) v Int
@@ -828,7 +828,7 @@ pub pure fn compute() Int {
         let make_v2 = |target: i64| {
             parse(&format!(
                 r#"
-import std.evolve
+import taut_evolve.evolve
 {shared_defs}
 @evolve.schema("parity11.Box")
 pub record Box {{
@@ -912,7 +912,7 @@ pub pure fn compute() Int {
         );
         let v2 = parse(&format!(
             r#"
-import std.evolve
+import taut_evolve.evolve
 {body}
 @evolve.schema("parity11.Box")
 pub record Box {{ @evolve.field(1) v Int, @evolve.field(2) flag Int where self >= 0 }}
@@ -937,7 +937,7 @@ fn evolve_round12_jit_aot_verifier_parity_for_tuple_match_if_none_let_tuple_ret_
 
     let v1 = parse(
         r#"
-import std.evolve
+import taut_evolve.evolve
 @evolve.schema("parity12.Box")
 pub record Box {
     @evolve.field(1) v Int
@@ -1087,7 +1087,7 @@ pub pure fn compute() Int {
         let make_v2 = |target: i64| {
             parse(&format!(
                 r#"
-import std.evolve
+import taut_evolve.evolve
 {shared_defs}
 @evolve.schema("parity12.Box")
 pub record Box {{
@@ -1168,7 +1168,7 @@ pub pure fn compute() Int {
         );
         let v2 = parse(&format!(
             r#"
-import std.evolve
+import taut_evolve.evolve
 {body}
 @evolve.schema("parity12.Box")
 pub record Box {{ @evolve.field(1) v Int, @evolve.field(2) flag Int where self >= 0 }}

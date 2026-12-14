@@ -4,8 +4,8 @@
 // `.wasm` module + zero-boilerplate `.mjs` ESM auto-object bridge (`--emit-mjs`), driving
 // streaming OpenUI Lang -> keyed VDOM JSON patches + SSR HTML in browsers & Node.js V8 with 0 leaks.
 
-import std.ui.vdom
-import std.ui.openui
+import taut_ui.vdom
+import taut_ui.openui
 
 pub pure fn render_openui_html(openui_src Text, users_val Text) Text {
     let doc = openui.openui_parse_stream(openui_src, true)

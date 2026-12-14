@@ -4,7 +4,7 @@
 
 import std.core as types
 import std.encoding.json
-import std.ui.font_raster
+import taut_ui.font_raster
 
 pub record DesktopAppSession {
     pub config       WebViewConfig

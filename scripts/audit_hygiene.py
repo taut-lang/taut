@@ -9,7 +9,7 @@ examples, and documentation so regressions cannot silently re-enter the tree:
   2. Zero duplicate CRC32 / Adler-32 / SHA-256 / Base64 implementations outside
      their canonical `std/` modules (`std/encoding/compress.taut`,
      `std/crypto/crypto.taut`, `std/encoding/base64.taut`).
-  3. Zero raw `tn_gpu_dispatch` calls outside `std/gpu/common/hal.taut`
+  3. Zero raw `tn_gpu_dispatch` calls outside `packages/taut-gpu/common/hal.taut`
      (use safe named-default `gpu_dispatch`).
   4. Zero O(N^2) `s = s ++ ...` string-concatenation loops in `std/` & `packages/`
      (use `buf_new`/`buf_push_str`/`buf_finish` or `TextBuilder`).
@@ -17,7 +17,7 @@ examples, and documentation so regressions cannot silently re-enter the tree:
      and top-level docs.
   6. Zero raw `list_pop_shrink(...)` calls outside `std/core/ops.taut` (use `.pop()`).
   7. Zero redundant float-literal `as Float32` casts (bidirectional narrow-float inference).
-  8. Zero hardcoded `1179993927` GGUF magic outside `std/nn/gguf.taut` (`GGUF_MAGIC_LE`).
+  8. Zero hardcoded `1179993927` GGUF magic outside `packages/taut-nn/gguf.taut` (`GGUF_MAGIC_LE`).
   9. Zero retired `@ghost`/`@bitfield`/`@bits`/`let _ =` syntax (`H9`).
   10. Canonical OOP builtins & `StdIntrinsic` firewall outside `std/` (`H10`).
   11. Single-source C11 runtime in `crates/taut-rt-src/c/` & zero duplicate FNV-1a/BPE (`H11`).
@@ -93,7 +93,7 @@ def check_duplicate_crypto_codec_tables(errors: list[str]) -> None:
 
 
 def check_raw_gpu_dispatch(errors: list[str]) -> None:
-    allowed = {"std/gpu/common/hal.taut"}
+    allowed = {"packages/taut-gpu/common/hal.taut"}
     rx = re.compile(r"\btn_gpu_dispatch\s*\(")
     for p in iter_taut_files("std", "packages", "apps", "examples"):
         rel = p.relative_to(ROOT).as_posix()
@@ -101,7 +101,7 @@ def check_raw_gpu_dispatch(errors: list[str]) -> None:
             continue
         txt = strip_line_comments(p.read_text(encoding="utf-8"))
         if rx.search(txt):
-            errors.append(f"[H2:raw-gpu-dispatch] {rel}: raw `tn_gpu_dispatch(...)` outside std/gpu/common/hal.taut")
+            errors.append(f"[H2:raw-gpu-dispatch] {rel}: raw `tn_gpu_dispatch(...)` outside packages/taut-gpu/common/hal.taut")
 
 
 def check_hot_function_const_tables(errors: list[str]) -> None:
@@ -130,7 +130,7 @@ def check_quadratic_string_concat_loops(errors: list[str]) -> None:
     concat_re = re.compile(r"^(\s*)([a-zA-Z_][a-zA-Z0-9_]*)\s*=\s*\2\s*\+\+")
     # Allow tiny fixed-arity formatting loops explicitly opted out or single non-loop concatenations
     allowlist_files = {
-        "std/db/ddl/ddl.taut",       # 3-piece column def builder (not in unbounded loop)
+        "packages/taut-db/ddl/ddl.taut",       # 3-piece column def builder (not in unbounded loop)
     }
     for p in iter_taut_files("std", "packages"):
         rel = p.relative_to(ROOT).as_posix()
@@ -216,7 +216,7 @@ def check_redundant_float32_literal_casts(errors: list[str]) -> None:
 
 
 def check_hardcoded_gguf_magic(errors: list[str]) -> None:
-    allowed = {"std/nn/gguf.taut"}
+    allowed = {"packages/taut-nn/gguf.taut"}
     rx = re.compile(r"\b1179993927\b")
     for p in iter_taut_files("std", "packages", "apps", "examples", exclude_prefixes=("examples/bootstrap/",)):
         rel = p.relative_to(ROOT).as_posix()
@@ -225,7 +225,7 @@ def check_hardcoded_gguf_magic(errors: list[str]) -> None:
         txt = strip_line_comments(p.read_text(encoding="utf-8"))
         if rx.search(txt):
             errors.append(
-                f"[H8:hardcoded-gguf-magic] {rel}: hardcoded `1179993927` outside std/nn/gguf.taut; use `GGUF_MAGIC_LE`"
+                f"[H8:hardcoded-gguf-magic] {rel}: hardcoded `1179993927` outside packages/taut-nn/gguf.taut; use `GGUF_MAGIC_LE`"
             )
 
 
@@ -277,8 +277,22 @@ def check_batch_b_oop_and_firewall(errors: list[str]) -> None:
             errors.append(
                 f"[H10:oop-builtins] {rel}: retired free SIMD helper; use Float32x4/Float32x8/Float64x4/UInt8x16/Bytes/Text OOP methods"
             )
-        if not rel.startswith("std/") and not rel.startswith("packages/taut-rt/"):
-            m = rx_firewalled.search(txt_ns)
+        intrinsic_exempt = rel.startswith((
+            "std/",
+            "packages/taut-rt/",
+            "packages/taut-rt-core/",
+            "packages/taut-gpu/",
+            "packages/taut-nn/",
+            "packages/taut-ai/",
+            "packages/taut-db/",
+            "packages/taut-objc/",
+        ))
+        if not intrinsic_exempt:
+            # `packages/taut-web/app.taut` uses `buf_*` inside its `comptime fn mount_annotated_routes()` macro.
+            scan_txt = txt_ns
+            if rel == "packages/taut-web/app.taut":
+                scan_txt = re.sub(r"\bbuf_(?:new|push_str|finish)\s*\(", "", scan_txt)
+            m = rx_firewalled.search(scan_txt)
             if m:
                 errors.append(
                     f"[H10:oop-builtins] {rel}: raw StdIntrinsic `{m.group(0).strip()}` outside std/; use OOP / std.* API"
@@ -298,14 +312,16 @@ def check_batch_d_single_source_rt_and_bpe(errors: list[str]) -> None:
     rx_gpt2 = re.compile(r"b\s*>=\s*161\s*&&\s*b\s*<=\s*172")
     for p in iter_taut_files("packages", "apps", "examples", exclude_prefixes=("examples/bootstrap/",)):
         rel = p.relative_to(ROOT).as_posix()
+        if rel in ("packages/taut-ai/bpe/bpe.taut", "packages/taut-nn/safetensors.taut"):
+            continue
         txt = strip_line_comments(p.read_text(encoding="utf-8"))
         if rx_fnv.search(txt):
             errors.append(
-                f"[H11:duplicate-bpe] {rel}: duplicated FNV-1a constant `2166136261` outside std/; use `std.ai.bpe.fnv1a_text` / `fnv1a_bytes`"
+                f"[H11:duplicate-bpe] {rel}: duplicated FNV-1a constant `2166136261` outside packages/taut-ai/bpe/bpe.taut; use `taut_ai.bpe.fnv1a_text` / `fnv1a_bytes`"
             )
         if rx_gpt2.search(txt):
             errors.append(
-                f"[H11:duplicate-bpe] {rel}: duplicated GPT-2 byte-level table outside std/ai/bpe.taut; use `std.ai.bpe.gpt2_*`"
+                f"[H11:duplicate-bpe] {rel}: duplicated GPT-2 byte-level table outside packages/taut-ai/bpe/bpe.taut; use `taut_ai.bpe.gpt2_*`"
             )
 
 

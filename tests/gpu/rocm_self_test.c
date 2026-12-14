@@ -1,5 +1,5 @@
 // Exercise the generic ROCm HAL self-test error handling and leak-free cleanup using host buffers.
-#include "../../std/gpu/rocm/rocm_stream_shim.c"
+#include "../../packages/taut-gpu/rocm/rocm_stream_shim.c"
 
 enum failure { NONE, ALLOC, UPLOAD, LAUNCH, READBACK, SYNC, UNWRITTEN, NOT_FINITE };
 static enum failure failure;

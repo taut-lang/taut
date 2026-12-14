@@ -4,7 +4,6 @@ import std.core as ops
 import std.text
 import std.collections as map
 import std.encoding.json
-import std.nn as tensor
 
 @test
 fn simd_first_class_operators_across_all_vector_types() {
@@ -187,18 +186,4 @@ fn simd_text_find_byte_count_byte_and_json_roundtrip() {
             assert false
         }
     }
-}
-
-@test
-fn simd_nn_dot_f32_simd_8wide_and_tail() {
-    var a List[Float32] = []
-    var b List[Float32] = []
-    var i = 0
-    while i < 19 {
-        a.push((i + 1) as Float32)
-        b.push(2.0)
-        i += 1
-    }
-    // sum(1..19) * 2 = 190 * 2 = 380.0
-    assert tensor.dot_f32_simd(a, b) == 380.0
 }

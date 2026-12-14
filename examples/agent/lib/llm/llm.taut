@@ -8,7 +8,7 @@ import std.core as ops
 import std.text as txt
 import std.encoding.json
 import std.os.io
-import std.os.http
+import std.net.http
 
 pub record ToolCall {
     pub call_id   Text

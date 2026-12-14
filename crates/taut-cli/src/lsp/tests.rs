@@ -356,7 +356,7 @@ fn test_safe_add() {
 
     #[test]
     fn lsp_h5_gpu_code_lens_and_counterexample_quickfix() {
-        let gpu_src = r#"import std.nn.gpu
+        let gpu_src = r#"import taut_nn.gpu
 @gpu.kernel("elementwise")
 pub pure fn add_bias(x List[Float32], b List[Float32], inout out List[Float32], n UInt32) {
     let i = gpu_global_id_x() as Int
@@ -544,7 +544,7 @@ pub pure fn inspect_tensor(t Tensor[1, 1, 2, 3, 4, DType = Float16]) Int {
         );
 
         // 2. Boundary-buggy implementation: off-by-one `remaining_qty = o.qty - fill_qty - 1`
-        //    (Note: matching_engine.taut imports `std/db/sqlite.taut` with SQLITE_OK/SQLITE_DONE globals —
+        //    (Note: matching_engine.taut imports `packages/taut-db/sqlite.taut` with SQLITE_OK/SQLITE_DONE globals —
         //    diagnostics MUST filter out unrelated globals & internal SSA/temp symbols!)
         let buggy_src = me_src.replace(
             "remaining_qty = o.qty - fill_qty,",
@@ -818,7 +818,7 @@ pub pure fn safe_double(x Int where 0 <= self && self <= 100) Int
         std::fs::write(&rpc_path, "\n\npub attr route(method Text)\n").unwrap();
 
         // File 1: aliased & dual-package attributes for completion + exact Go-to-Definition
-        let main_src = r#"import std.nn.gpu as g
+        let main_src = r#"import taut_nn.gpu as g
 import lspdom.acme.http as http
 import lspdom.beta.rpc as rpc
 
@@ -833,7 +833,7 @@ pub fn k() { }
 "#;
         std::fs::write(&main_path, main_src).unwrap();
 
-        // File 2: unimported `@gpu.kernel` -> must produce E0216 Quick Fix adding `import std.nn.gpu`!
+        // File 2: unimported `@gpu.kernel` -> must produce E0216 Quick Fix adding `import taut_nn.gpu`!
         let bad_src = "// demo\n\n@gpu.kernel\npub fn k() { }\n";
         std::fs::write(&bad_path, bad_src).unwrap();
 
@@ -892,13 +892,13 @@ pub fn k() { }
             .unwrap();
         assert!(
             acts.iter().any(|a| {
-                a["title"].as_str() == Some("Add `import std.nn.gpu`")
+                a["title"].as_str() == Some("Add `import taut_nn.gpu`")
                     && a["edit"]["changes"][&bad_uri][0]["newText"]
                         .as_str()
                         .unwrap_or("")
-                        .contains("import std.nn.gpu")
+                        .contains("import taut_nn.gpu")
             }),
-            "expected E0216 Quick Fix for `import std.nn.gpu`, got: {:?}",
+            "expected E0216 Quick Fix for `import taut_nn.gpu`, got: {:?}",
             acts
         );
 

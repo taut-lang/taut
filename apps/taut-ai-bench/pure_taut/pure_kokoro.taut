@@ -10,7 +10,7 @@
 //   - Supports BOTH Stage A deterministic shared-noise parity dumps AND full end-to-end Text -> G2P -> 24 kHz WAV!
 
 import std.core as types
-import std.gpu.common.*
+import taut_gpu.common.*
 import std.os.io
 import std.text
 import std.text as builder

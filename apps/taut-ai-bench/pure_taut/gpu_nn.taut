@@ -17,7 +17,7 @@
 //       * `LlamaBlock` (`impl GpuModule`), `LlamaModel` (composed with `Sequential`!)
 
 import std.core as types
-import std.gpu.common.*
+import taut_gpu.common.*
 import std.text
 import formats as pure_gguf
 import formats as tensor_nn

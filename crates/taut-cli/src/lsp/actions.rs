@@ -91,7 +91,7 @@ impl LspServer {
                 if let Some(after_at) = d.message.split("`@").nth(1) {
                     let attr_name = after_at.split('`').next().unwrap_or("");
                     let import_stmt = if attr_name.starts_with("gpu.") {
-                        Some("import std.nn.gpu")
+                        Some("import taut_nn.gpu")
                     } else if attr_name.starts_with("mem.") {
                         Some("import std.mem")
                     } else if attr_name.starts_with("ffi.") {
@@ -99,15 +99,15 @@ impl LspServer {
                     } else if attr_name.starts_with("verify.") {
                         Some("import std.verify")
                     } else if attr_name.starts_with("evolve.") {
-                        Some("import std.evolve")
+                        Some("import taut_evolve.evolve")
                     } else if attr_name.starts_with("lock.") {
                         Some("import std.lock")
                     } else if attr_name.starts_with("sync.") {
                         Some("import std.sync as sync")
                     } else if attr_name.starts_with("web.") {
-                        Some("import std.web as web")
+                        Some("import taut_web as web")
                     } else if attr_name.starts_with("db.") {
-                        Some("import std.db.ddl as db")
+                        Some("import taut_db.ddl as db")
                     } else {
                         None
                     };

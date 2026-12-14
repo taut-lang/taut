@@ -10,7 +10,7 @@
 
 import std.core as ops
 import std.text
-import std.db.sqlite
+import taut_db.sqlite
 import std.mem
 
 pub type Range[LO Int, HI Int] = Int where self >= LO && self <= HI

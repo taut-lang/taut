@@ -21,7 +21,7 @@ fn stage1_to_stage3_toggles_and_ablation_specs_parse_cleanly() {
 #[test]
 fn universal_fusion_and_arena_and_layout_toggle_ablation() {
     let src = r#"
-import std.nn.gpu
+import taut_nn.gpu
 @gpu.graph("tensor_dataflow")
 pub fn generic_mlp_block(
     x    Matrix[64, 512, Float16],
@@ -65,7 +65,7 @@ fn stage2_egraph_reassociates_bottleneck_chain_for_massive_flop_reduction() {
     // Left-assoc:  2*(512*256*2048 + 512*2048*128) = 805M FLOPs
     // Right-assoc: 2*(256*2048*128 + 512*256*128)  = 168M FLOPs (4.8x reduction!)
     let src = r#"
-import std.nn.gpu
+import taut_nn.gpu
 @gpu.graph("tensor_dataflow")
 pub fn bottleneck_chain(
     x  Matrix[512, 256, Float16],
@@ -88,7 +88,7 @@ pub fn bottleneck_chain(
 #[test]
 fn stage1_reverse_ad_and_spmd_sharding_across_metal_cuda_tpu() {
     let src = r#"
-import std.nn.gpu
+import taut_nn.gpu
 @gpu.graph("autograd")
 pub fn train_mlp(
     x  Matrix[64, 512, Float16],
@@ -119,7 +119,7 @@ pub fn train_mlp(
 #[test]
 fn stage3_mxfp4_and_ragged_sparse_and_online_flash_attention() {
     let src = r#"
-import std.nn.gpu
+import taut_nn.gpu
 @gpu.graph("tensor_dataflow")
 pub fn decode_mxfp4_and_sparse(
     x  Matrix[1, 2048, Float16],
@@ -177,7 +177,7 @@ fn stage4_all_9_general_facilities_toggle_and_emit_metal_cuda_tpu() {
     assert!(cfg_all.online_monoid && cfg_all.amp_dyn_quant && cfg_all.dyn_bucket && cfg_all.non_tf_ops);
 
     let src = r#"
-import std.nn.gpu
+import taut_nn.gpu
 @gpu.graph("tensor_dataflow")
 pub fn qkv_packed(
     x  Matrix[512, 2048, Float16],
@@ -310,7 +310,7 @@ fn stage5_llmc_4_facilities_default_on_and_multi_backend() {
     assert!(!s4.auto_pad && !s4.stochastic_round && !s4.streaming_cache && !s4.zero1_spmd);
 
     let src = r#"
-import std.nn.gpu
+import taut_nn.gpu
 @gpu.graph("tensor_dataflow")
 pub fn odd_gemm(
     a Matrix[512, 1003, Float16],
@@ -399,7 +399,7 @@ fn stage6_hetero_streaming_vram_budget_numa4r_dual_dma_and_hybrid_dispatch() {
     assert!(!s5.vram_budget_plan && !s5.numa_repack_layout && !s5.dual_stream_dma && !s5.hetero_dispatch);
 
     let src = r#"
-import std.nn.gpu
+import taut_nn.gpu
 @gpu.graph("stream:vram=24G,ram=64G,layers=80,experts=0,ctx=16384,kv=auto,kv_dim=1024,ddr=70,pcie=24")
 pub fn llama70b_layer_24g(
     x       Matrix[1, 8192, Float16],
@@ -477,7 +477,7 @@ pub fn glm106b_moe_nvme(
 #[test]
 fn stage6_v5_tp_multi_gpu_mla_latent_kv_and_extreme_low_bit_quants() {
     let src = r#"
-import std.nn.gpu
+import taut_nn.gpu
 @gpu.graph("stream:vram=24G,ram=64G,layers=80,experts=0,ctx=16384,kv=auto,tp=2,spec=4")
 fn llama70b_tp2_iq4xs(
     x       Matrix[1, 8192, Float16],
@@ -533,7 +533,7 @@ fn stage6_v6_paged_cont_batch_marlin_ep_nccl_tree_mtp_mmproj() {
     let def = GpuOptConfig::default();
     assert!(def.paged_cont_batch && def.marlin_w4a16_mma && def.moe_ep_nccl && def.tree_spec_mtp_mm);
     let src = r#"
-import std.nn.gpu
+import taut_nn.gpu
 @gpu.graph("stream:vram=48G,ram=128G,layers=27,experts=64,topk=6,ctx=16384,kv_dim=2048,mla=576,ep=2,cb=8,tree=7,mtp=1,mmproj=256")
 fn deepseek_v2_lite_ep2_v6(
     x        Matrix[1, 2048, Float16],
@@ -570,7 +570,7 @@ fn stage6_v7_cross_chip_small_batch_2d_tpep_chunked_lora_mrope_fp8_mxfp4() {
     let def = GpuOptConfig::default();
     assert!(def.small_batch_shared_x && def.hybrid_2d_tp_ep && def.chunked_prefill_cb && def.multi_lora_zero_copy && def.anyres_mrope_fp8_mxfp4);
     let src = r#"
-import std.nn.gpu
+import taut_nn.gpu
 @gpu.graph("stream:vram=48G,ram=128G,layers=46,experts=128,topk=8,ctx=16384,kv_dim=1024,tp=2,ep=2,cb=8,chunk_pf=128,lora=16,mmproj=256,anyres=4,mrope=1,fp8_mxfp4=1")
 fn glm45_2d_hybrid_v7(
     x        Matrix[1, 4096, Float16],
@@ -603,7 +603,7 @@ fn glm45_2d_hybrid_v7(
 #[test]
 fn test_stage6_v8_tc_amx_q4k_marlin_universal_cb_moe_grouped_audio() {
     let src = r#"
-import std.nn.gpu
+import taut_nn.gpu
 @gpu.graph("stream:vram=48G,ram=128G,layers=27,experts=64,topk=6,ctx=8192,tp=2,ep=2,mla=576,cb=8,mmproj=64,audio=128,mrope=1,fp8_mxfp4=1")
 fn dsv2_v8_multimodal_block(x Matrix[8, 2048, Float16], w_q Matrix[2048, 2048, Q4_K], w_down Matrix[2048, 1408, Q6_K]) Matrix[8, 1408, Float16] {
     let h = tg_matmul(x, w_q)
@@ -627,7 +627,7 @@ fn dsv2_v8_multimodal_block(x Matrix[8, 2048, Float16], w_q Matrix[2048, 2048, Q
 #[test]
 fn test_stage6_v9_moe_mega_fp8_k32_hetero_lora_mm_kv_cow_pd_kv() {
     let src = r#"
-import std.nn.gpu
+import taut_nn.gpu
 @gpu.graph("stream:vram=48G,ram=128G,layers=27,experts=64,topk=6,ctx=8192,tp=2,ep=2,mla=576,cb=8,lora=16,mmproj=64,audio=128,mrope=1,fp8_mxfp4=1")
 fn dsv2_v9_full_stack(x Matrix[8, 2048, Float16], w_q Matrix[2048, 2048, FP8], w_down Matrix[2048, 1408, Q6_K]) Matrix[8, 1408, Float16] {
     let h = tg_matmul(x, w_q)
@@ -658,7 +658,7 @@ fn test_stage6_v10_moe_mega_v2_dev_graph_pd_zc_kv_q4_swa_router() {
             && def.pd_router_prefix_affinity_telemetry
     );
     let src = r#"
-import std.nn.gpu
+import taut_nn.gpu
 @gpu.graph("stream:vram=48G,ram=128G,layers=27,experts=64,topk=6,ctx=131072,kv=q4,swa=4096,tp=2,ep=2,mla=576,cb=16,lora=16,mmproj=64,audio=128,pd_router=1")
 fn dsv2_v10_full_stack(x Matrix[16, 2048, Float16], w_q Matrix[2048, 2048, FP8], w_down Matrix[2048, 1408, Q6_K]) Matrix[16, 1408, Float16] {
     let h = tg_matmul(x, w_q)
@@ -691,7 +691,7 @@ fn test_stage6_v11_tp_graph_mega_v3_pd_layer_flash_decode_ha_hotswap() {
             && def.production_ha_cancel_and_lora_hotswap
     );
     let src = r#"
-import std.nn.gpu
+import taut_nn.gpu
 @gpu.graph("stream:vram=48G,ram=128G,layers=27,experts=64,topk=6,ctx=131072,kv=fp8,swa=4096,tp=2,ep=2,mla=576,cb=16,lora=16,mmproj=64,audio=128,pd_router=1")
 fn dsv2_v11_full_stack(x Matrix[16, 2048, Float16], w_q Matrix[2048, 2048, FP8], w_down Matrix[2048, 1408, Q6_K]) Matrix[16, 1408, Float16] {
     let h = tg_matmul(x, w_q)
@@ -715,7 +715,7 @@ fn dsv2_v11_full_stack(x Matrix[16, 2048, Float16], w_q Matrix[2048, 2048, FP8],
 #[test]
 fn tile_ir_generated_metal_rmsnorm_header_is_byte_exact() {
     let repo_root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    let hdr_path = repo_root.join("std/gpu/metal/tile_rmsnorm_generated.h");
+    let hdr_path = repo_root.join("packages/taut-gpu/metal/tile_rmsnorm_generated.h");
     let expected = emit_metal::emit_tile_rmsnorm_objc_header("taut_tile_rmsnorm", IrDType::F32, true);
     if std::env::var("TAUT_REGEN_TILE_HEADERS").ok().as_deref() == Some("1") {
         std::fs::write(&hdr_path, &expected).expect("write generated tile_rmsnorm_generated.h");
@@ -727,12 +727,12 @@ fn tile_ir_generated_metal_rmsnorm_header_is_byte_exact() {
         .replace("\r\n", "\n");
     assert_eq!(
         actual, expected,
-        "`std/gpu/metal/tile_rmsnorm_generated.h` drifted from `emit_tile_rmsnorm_objc_header` (must be zero-hand-edit)"
+        "`packages/taut-gpu/metal/tile_rmsnorm_generated.h` drifted from `emit_tile_rmsnorm_objc_header` (must be zero-hand-edit)"
     );
 
     // Also verify static `@gpu.graph` `tg_rmsnorm` lowers cleanly to vectorized `float4` Metal MSL!
     let src = r#"
-import std.nn.gpu
+import taut_nn.gpu
 @gpu.graph("tensor_dataflow")
 pub fn rmsnorm_32x4096(x Matrix[32, 4096, Float32], w Matrix[1, 4096, Float32]) Matrix[32, 4096, Float32] {
     tg_rmsnorm(x, w)
@@ -750,7 +750,7 @@ pub fn rmsnorm_32x4096(x Matrix[32, 4096, Float32], w Matrix[1, 4096, Float32]) 
 #[test]
 fn tile_ir_generated_metal_q4_0_gemv_header_is_byte_exact() {
     let repo_root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    let hdr_path = repo_root.join("std/gpu/metal/tile_q4_0_gemv_generated.h");
+    let hdr_path = repo_root.join("packages/taut-gpu/metal/tile_q4_0_gemv_generated.h");
     let cfg = emit_metal::TileQ4GemvConfig::apple_silicon_default();
     let expected = emit_metal::emit_tile_q4_0_gemv_objc_header("taut_tile_gemv_q4_0", cfg);
     if std::env::var("TAUT_REGEN_TILE_HEADERS").ok().as_deref() == Some("1") {
@@ -763,7 +763,7 @@ fn tile_ir_generated_metal_q4_0_gemv_header_is_byte_exact() {
         .replace("\r\n", "\n");
     assert_eq!(
         actual, expected,
-        "`std/gpu/metal/tile_q4_0_gemv_generated.h` drifted from `emit_tile_q4_0_gemv_objc_header` (must be zero-hand-edit)"
+        "`packages/taut-gpu/metal/tile_q4_0_gemv_generated.h` drifted from `emit_tile_q4_0_gemv_objc_header` (must be zero-hand-edit)"
     );
     assert!(expected.contains("packed_ushort2"));
     assert!(expected.contains("simd_sum("));
@@ -818,7 +818,7 @@ fn tile_ir_q4_0_gemv_config_normalizes_host_and_kernel_consistently() {
 #[test]
 fn tile_ir_generated_metal_gemm_f16_header_is_byte_exact() {
     let repo_root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    let hdr_path = repo_root.join("std/gpu/metal/tile_gemm_f16_generated.h");
+    let hdr_path = repo_root.join("packages/taut-gpu/metal/tile_gemm_f16_generated.h");
     let cfg = emit_metal::TileGemmF16Config::apple_silicon_default();
     let expected = emit_metal::emit_tile_gemm_f16_objc_header("taut_tile_gemm_f16", cfg);
     if std::env::var("TAUT_REGEN_TILE_HEADERS").ok().as_deref() == Some("1") {
@@ -835,7 +835,7 @@ fn tile_ir_generated_metal_gemm_f16_header_is_byte_exact() {
         .replace("\r\n", "\n");
     assert_eq!(
         actual, expected,
-        "`std/gpu/metal/tile_gemm_f16_generated.h` drifted from `emit_tile_gemm_f16_objc_header` (must be zero-hand-edit)"
+        "`packages/taut-gpu/metal/tile_gemm_f16_generated.h` drifted from `emit_tile_gemm_f16_objc_header` (must be zero-hand-edit)"
     );
     assert!(expected.contains("static const uint32_t kTautTileGemmF16BM = 32u;"));
     assert!(expected.contains("static const uint32_t kTautTileGemmF16BN = 32u;"));
@@ -897,7 +897,7 @@ fn tile_ir_gemm_f16_autotune_candidates_validate_smem_and_normalization() {
 #[test]
 fn scale_uses_the_signed_literal_and_declines_an_unrepresented_factor() {
     let program = taut_syntax::parse(r#"
-import std.nn.gpu
+import taut_nn.gpu
 @gpu.graph
 pub fn negative(x Matrix[2, 3, Float32]) Matrix[2, 3, Float32] {
     tg_scale(x, -0.000000001)
@@ -926,7 +926,7 @@ pub fn unsupported_binding(x Matrix[2, 3, Float32]) Matrix[2, 3, Float32] {
 #[test]
 fn tile_ir_generated_metal_flash_attn_header_is_byte_exact() {
     let repo_root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    let hdr_path = repo_root.join("std/gpu/metal/tile_flash_attn_generated.h");
+    let hdr_path = repo_root.join("packages/taut-gpu/metal/tile_flash_attn_generated.h");
     let cfg64 = emit_metal::TileFlashAttnConfig::apple_silicon_default(64);
     let cfg128 = emit_metal::TileFlashAttnConfig::apple_silicon_default(128);
     let expected = emit_metal::emit_tile_flash_attn_objc_header(cfg64, cfg128);
@@ -944,7 +944,7 @@ fn tile_ir_generated_metal_flash_attn_header_is_byte_exact() {
         .replace("\r\n", "\n");
     assert_eq!(
         actual, expected,
-        "`std/gpu/metal/tile_flash_attn_generated.h` drifted from `emit_tile_flash_attn_objc_header` (must be zero-hand-edit)"
+        "`packages/taut-gpu/metal/tile_flash_attn_generated.h` drifted from `emit_tile_flash_attn_objc_header` (must be zero-hand-edit)"
     );
     assert!(expected.contains("static const uint32_t kTautTileFlashAttnD64Br = 32u;"));
     assert!(expected.contains("static const uint32_t kTautTileFlashAttnD64SmemBytes = 11264u;"));
@@ -981,7 +981,7 @@ fn tile_ir_flash_attn_autotune_candidates_validate_smem_and_normalization() {
 #[test]
 fn tile_ir_generated_cuda_gemm_header_is_byte_exact() {
     let repo_root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    let hdr_path = repo_root.join("std/gpu/cuda/tile_gemm_generated.cuh");
+    let hdr_path = repo_root.join("packages/taut-gpu/cuda/tile_gemm_generated.cuh");
     let h16 = emit_cuda_tpu::TileCudaGemmConfig::hopper_fp16_default();
     let b8 = emit_cuda_tpu::TileCudaGemmConfig::blackwell_fp8_default();
     let expected = emit_cuda_tpu::emit_tile_cuda_gemm_header(h16, b8);
@@ -999,7 +999,7 @@ fn tile_ir_generated_cuda_gemm_header_is_byte_exact() {
         .replace("\r\n", "\n");
     assert_eq!(
         actual, expected,
-        "`std/gpu/cuda/tile_gemm_generated.cuh` drifted from `emit_tile_cuda_gemm_header` (must be zero-hand-edit)"
+        "`packages/taut-gpu/cuda/tile_gemm_generated.cuh` drifted from `emit_tile_cuda_gemm_header` (must be zero-hand-edit)"
     );
     assert!(expected.contains("kTautCudaGemmF16BM = 128u;"));
     assert!(expected.contains("kTautCudaGemmFp8BK = 128u;"));
@@ -1033,7 +1033,7 @@ fn tile_ir_cuda_gemm_autotune_candidates_validate_hopper_blackwell_budgets() {
 #[test]
 fn tile_ir_generated_metal_gqa_decode_header_is_byte_exact() {
     let repo_root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    let hdr_path = repo_root.join("std/gpu/metal/tile_gqa_decode_generated.h");
+    let hdr_path = repo_root.join("packages/taut-gpu/metal/tile_gqa_decode_generated.h");
     let c64 = emit_metal::TileGqaDecodeConfig::apple_silicon_default(64);
     let c128 = emit_metal::TileGqaDecodeConfig::apple_silicon_default(128);
     let expected = emit_metal::emit_tile_gqa_decode_objc_header(c64, c128);
@@ -1043,7 +1043,7 @@ fn tile_ir_generated_metal_gqa_decode_header_is_byte_exact() {
     let actual = std::fs::read_to_string(&hdr_path)
         .unwrap_or_else(|e| panic!("missing `{}` ({}); run with TAUT_REGEN_TILE_HEADERS=1", hdr_path.display(), e))
         .replace("\r\n", "\n");
-    assert_eq!(actual, expected, "`std/gpu/metal/tile_gqa_decode_generated.h` drifted from emitter");
+    assert_eq!(actual, expected, "`packages/taut-gpu/metal/tile_gqa_decode_generated.h` drifted from emitter");
     assert!(c128.smem_bytes() <= 32 * 1024);
     assert!(expected.contains("taut_tile_gqa_decode_split_f16_d64"));
     assert!(expected.contains("taut_tile_gqa_decode_reduce_f16_d128"));
@@ -1054,7 +1054,7 @@ fn tile_ir_generated_metal_gqa_decode_header_is_byte_exact() {
 #[test]
 fn tile_ir_generated_metal_moe_swiglu_header_is_byte_exact() {
     let repo_root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    let hdr_path = repo_root.join("std/gpu/metal/tile_moe_swiglu_generated.h");
+    let hdr_path = repo_root.join("packages/taut-gpu/metal/tile_moe_swiglu_generated.h");
     let cfg = emit_metal::TileMoeSwigluConfig::apple_silicon_default();
     let expected = emit_metal::emit_tile_moe_swiglu_objc_header(cfg);
     if std::env::var("TAUT_REGEN_TILE_HEADERS").ok().as_deref() == Some("1") {
@@ -1063,7 +1063,7 @@ fn tile_ir_generated_metal_moe_swiglu_header_is_byte_exact() {
     let actual = std::fs::read_to_string(&hdr_path)
         .unwrap_or_else(|e| panic!("missing `{}` ({}); run with TAUT_REGEN_TILE_HEADERS=1", hdr_path.display(), e))
         .replace("\r\n", "\n");
-    assert_eq!(actual, expected, "`std/gpu/metal/tile_moe_swiglu_generated.h` drifted from emitter");
+    assert_eq!(actual, expected, "`packages/taut-gpu/metal/tile_moe_swiglu_generated.h` drifted from emitter");
     assert!(expected.contains("taut_tile_moe_swiglu_f16"));
     assert!(expected.contains("fast::exp(-g)"));
     assert!(expected.contains("simd_sum(acc_g)"));
@@ -1072,7 +1072,7 @@ fn tile_ir_generated_metal_moe_swiglu_header_is_byte_exact() {
 #[test]
 fn tile_ir_generated_metal_flash_attn_bwd_header_is_byte_exact() {
     let repo_root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    let hdr_path = repo_root.join("std/gpu/metal/tile_flash_attn_bwd_generated.h");
+    let hdr_path = repo_root.join("packages/taut-gpu/metal/tile_flash_attn_bwd_generated.h");
     let c64 = emit_metal::TileFlashAttnBwdConfig::apple_silicon_default(64);
     let c128 = emit_metal::TileFlashAttnBwdConfig::apple_silicon_default(128);
     let expected = emit_metal::emit_tile_flash_attn_bwd_objc_header(c64, c128);
@@ -1082,7 +1082,7 @@ fn tile_ir_generated_metal_flash_attn_bwd_header_is_byte_exact() {
     let actual = std::fs::read_to_string(&hdr_path)
         .unwrap_or_else(|e| panic!("missing `{}` ({}); run with TAUT_REGEN_TILE_HEADERS=1", hdr_path.display(), e))
         .replace("\r\n", "\n");
-    assert_eq!(actual, expected, "`std/gpu/metal/tile_flash_attn_bwd_generated.h` drifted from emitter");
+    assert_eq!(actual, expected, "`packages/taut-gpu/metal/tile_flash_attn_bwd_generated.h` drifted from emitter");
     assert!(c128.smem_bytes() <= 32 * 1024);
     assert!(expected.contains("taut_tile_flash_attn_bwd_prep_f16_d128"));
     assert!(expected.contains("taut_tile_flash_attn_bwd_dq_f16_d128"));
@@ -1093,16 +1093,16 @@ fn tile_ir_generated_metal_flash_attn_bwd_header_is_byte_exact() {
 #[test]
 fn tile_ir_generated_cuda_llm_headers_are_byte_exact() {
     let repo_root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    let gqa_path = repo_root.join("std/gpu/cuda/tile_gqa_decode_generated.cuh");
+    let gqa_path = repo_root.join("packages/taut-gpu/cuda/tile_gqa_decode_generated.cuh");
     let gqa_exp = emit_cuda_tpu::emit_tile_cuda_gqa_decode_header(
         emit_cuda_tpu::TileCudaGqaDecodeConfig::hopper_default(64),
         emit_cuda_tpu::TileCudaGqaDecodeConfig::hopper_default(128),
     );
-    let moe_path = repo_root.join("std/gpu/cuda/tile_moe_swiglu_generated.cuh");
+    let moe_path = repo_root.join("packages/taut-gpu/cuda/tile_moe_swiglu_generated.cuh");
     let moe_exp = emit_cuda_tpu::emit_tile_cuda_moe_swiglu_header(
         emit_cuda_tpu::TileCudaMoeSwigluConfig::hopper_default(),
     );
-    let bwd_path = repo_root.join("std/gpu/cuda/tile_flash_attn_bwd_generated.cuh");
+    let bwd_path = repo_root.join("packages/taut-gpu/cuda/tile_flash_attn_bwd_generated.cuh");
     let bwd_exp = emit_cuda_tpu::emit_tile_cuda_flash_attn_bwd_header(
         emit_cuda_tpu::TileCudaFlashAttnBwdConfig::hopper_default(64),
         emit_cuda_tpu::TileCudaFlashAttnBwdConfig::hopper_default(128),
@@ -1120,7 +1120,7 @@ fn tile_ir_generated_cuda_llm_headers_are_byte_exact() {
         let act = std::fs::read_to_string(path)
             .unwrap_or_else(|e| panic!("missing `{}` ({}); run with TAUT_REGEN_TILE_HEADERS=1", path.display(), e))
             .replace("\r\n", "\n");
-        assert_eq!(act, *exp, "`std/gpu/cuda/{}` drifted from emitter", label);
+        assert_eq!(act, *exp, "`packages/taut-gpu/cuda/{}` drifted from emitter", label);
     }
     assert!(gqa_exp.contains("__shfl_xor_sync(0xffffffffu"));
     assert!(moe_exp.contains("taut_tile_cuda_moe_swiglu_f16"));

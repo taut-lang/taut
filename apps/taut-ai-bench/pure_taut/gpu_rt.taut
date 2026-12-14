@@ -3,8 +3,8 @@
 
 import std.core as types
 import kernels as ai_kernels
-pub import std.gpu.common as hal
-import std.gpu.common.{gpu_init, gpu_lib_compile, gpu_pipe_get}
+pub import taut_gpu.common as hal
+import taut_gpu.common.{gpu_init, gpu_lib_compile, gpu_pipe_get}
 
 pub record AiPipelines {
     lib                Int

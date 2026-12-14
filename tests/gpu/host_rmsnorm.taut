@@ -1,4 +1,4 @@
-import std.gpu.tensor
+import taut_gpu.tensor
 
 // A tensor client can use its own math function names.
 pub fn gcd(a Int, b Int) Int { a + b }

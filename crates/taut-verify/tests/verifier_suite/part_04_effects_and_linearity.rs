@@ -6,7 +6,7 @@ use super::*;
         // 1. Legitimate kernels pass check_program and MUST NOT emit any false disjoint-write
         //    race-freedom proof label (only separate barrier-uniformity check proof).
         let ok_src = r#"
-import std.nn.gpu
+import taut_nn.gpu
 @gpu.kernel("elementwise")
 pub pure fn ok_1d(x List[Float32], inout out List[Float32], n UInt32) {
     let i = gpu_global_id_x()
@@ -95,7 +95,7 @@ pub fn ok_uniform_return_and_group_barrier(inout out List[Float32], n UInt32) {
             (
                 "const_zero",
                 r#"
-import std.nn.gpu
+import taut_nn.gpu
 @gpu.kernel
 pub fn bad_const(x List[Float32], inout out List[Float32]) {
     let i = gpu_global_id_x()
@@ -106,7 +106,7 @@ pub fn bad_const(x List[Float32], inout out List[Float32]) {
             (
                 "mod_two",
                 r#"
-import std.nn.gpu
+import taut_nn.gpu
 @gpu.kernel
 pub fn bad_mod(x List[Float32], inout out List[Float32]) {
     let i = gpu_global_id_x()
@@ -117,7 +117,7 @@ pub fn bad_mod(x List[Float32], inout out List[Float32]) {
             (
                 "div_two",
                 r#"
-import std.nn.gpu
+import taut_nn.gpu
 @gpu.kernel
 pub fn bad_div(x List[Float32], inout out List[Float32]) {
     let i = gpu_global_id_x()
@@ -128,7 +128,7 @@ pub fn bad_div(x List[Float32], inout out List[Float32]) {
             (
                 "scaled_div_two",
                 r#"
-import std.nn.gpu
+import taut_nn.gpu
 @gpu.kernel
 pub fn bad_scaled_div(x List[Float32], inout out List[Float32]) {
     let i = gpu_global_id_x()
@@ -139,7 +139,7 @@ pub fn bad_scaled_div(x List[Float32], inout out List[Float32]) {
             (
                 "zero_mul_i",
                 r#"
-import std.nn.gpu
+import taut_nn.gpu
 @gpu.kernel
 pub fn bad_zero_mul(x List[Float32], inout out List[Float32]) {
     let i = gpu_global_id_x()
@@ -150,7 +150,7 @@ pub fn bad_zero_mul(x List[Float32], inout out List[Float32]) {
             (
                 "i_minus_i",
                 r#"
-import std.nn.gpu
+import taut_nn.gpu
 @gpu.kernel
 pub fn bad_sub_self(x List[Float32], inout out List[Float32]) {
     let i = gpu_global_id_x()
@@ -161,7 +161,7 @@ pub fn bad_sub_self(x List[Float32], inout out List[Float32]) {
             (
                 "reassigned_to_const",
                 r#"
-import std.nn.gpu
+import taut_nn.gpu
 @gpu.kernel
 pub fn bad_reassigned(x List[Float32], inout out List[Float32]) {
     var i = gpu_global_id_x()
@@ -173,7 +173,7 @@ pub fn bad_reassigned(x List[Float32], inout out List[Float32]) {
             (
                 "local_id_cross_workgroup",
                 r#"
-import std.nn.gpu
+import taut_nn.gpu
 @gpu.kernel
 pub fn bad_lid(x List[Float32], inout out List[Float32]) {
     let lid = gpu_local_id_x()
@@ -184,7 +184,7 @@ pub fn bad_lid(x List[Float32], inout out List[Float32]) {
             (
                 "cross_write_site_adjacent",
                 r#"
-import std.nn.gpu
+import taut_nn.gpu
 @gpu.kernel
 pub fn bad_cross_site(x List[Float32], inout out List[Float32]) {
     let i = gpu_global_id_x()
@@ -196,7 +196,7 @@ pub fn bad_cross_site(x List[Float32], inout out List[Float32]) {
             (
                 "cross_write_site_scaled",
                 r#"
-import std.nn.gpu
+import taut_nn.gpu
 @gpu.kernel
 pub fn bad_cross_scaled(x List[Float32], inout out List[Float32]) {
     let i = gpu_global_id_x()
@@ -208,7 +208,7 @@ pub fn bad_cross_scaled(x List[Float32], inout out List[Float32]) {
             (
                 "shadowed_inner_gid_leaves_outer_zero",
                 r#"
-import std.nn.gpu
+import taut_nn.gpu
 @gpu.kernel
 pub fn bad_shadow_outer_zero(x List[Float32], inout out List[Float32]) {
     let i = 0
@@ -223,7 +223,7 @@ pub fn bad_shadow_outer_zero(x List[Float32], inout out List[Float32]) {
             (
                 "nested_block_unused_gid_no_varid_collision",
                 r#"
-import std.nn.gpu
+import taut_nn.gpu
 @gpu.kernel
 pub fn bad_nested_block_write(inout out List[Float32]) {
     let idx Int = {
@@ -241,7 +241,7 @@ pub fn bad_nested_block_write(inout out List[Float32]) {
             (
                 "nested_block_direct_unused_gid_no_varid_collision",
                 r#"
-import std.nn.gpu
+import taut_nn.gpu
 @gpu.kernel
 pub fn bad_nested_block_write_direct(inout out List[Float32]) {
     let idx Int = {
@@ -259,7 +259,7 @@ pub fn bad_nested_block_write_direct(inout out List[Float32]) {
             (
                 "assign_index_eval_before_rhs_mutation",
                 r#"
-import std.nn.gpu
+import taut_nn.gpu
 @gpu.kernel
 pub fn bad_assign_eval_order(inout out List[Float32]) {
     var i = 0
@@ -287,7 +287,7 @@ pub fn bad_assign_eval_order(inout out List[Float32]) {
             (
                 "else_if_barrier",
                 r#"
-import std.nn.gpu
+import taut_nn.gpu
 @gpu.kernel
 pub fn bad_else_if(inout out List[Float32], n UInt32) {
     let i = gpu_global_id_x()
@@ -303,7 +303,7 @@ pub fn bad_else_if(inout out List[Float32], n UInt32) {
             (
                 "match_barrier",
                 r#"
-import std.nn.gpu
+import taut_nn.gpu
 @gpu.kernel
 pub fn bad_match(inout out List[Float32]) {
     let i = gpu_global_id_x()
@@ -320,7 +320,7 @@ pub fn bad_match(inout out List[Float32]) {
             (
                 "nested_expr_barrier",
                 r#"
-import std.nn.gpu
+import taut_nn.gpu
 @gpu.kernel
 pub fn bad_nested(inout out List[Float32], n UInt32) {
     let i = gpu_global_id_x()
@@ -337,7 +337,7 @@ pub fn bad_nested(inout out List[Float32], n UInt32) {
             (
                 "after_divergent_early_return",
                 r#"
-import std.nn.gpu
+import taut_nn.gpu
 @gpu.kernel
 pub fn bad_early_ret(inout out List[Float32], n UInt32) {
     let i = gpu_global_id_x()
@@ -352,7 +352,7 @@ pub fn bad_early_ret(inout out List[Float32], n UInt32) {
             (
                 "loop_with_divergent_break",
                 r#"
-import std.nn.gpu
+import taut_nn.gpu
 @gpu.kernel
 pub fn bad_loop_break(inout out List[Float32]) {
     let i = gpu_global_id_x()
@@ -371,7 +371,7 @@ pub fn bad_loop_break(inout out List[Float32]) {
             (
                 "loop_with_divergent_return",
                 r#"
-import std.nn.gpu
+import taut_nn.gpu
 @gpu.kernel
 pub fn bad_loop_ret(inout out List[Float32]) {
     let i = gpu_global_id_x()
@@ -390,7 +390,7 @@ pub fn bad_loop_ret(inout out List[Float32]) {
             (
                 "multi_iter_two_backedge_loop_divergence",
                 r#"
-import std.nn.gpu
+import taut_nn.gpu
 @gpu.kernel
 pub fn bad_two_backedge_loop(inout out List[Float32]) {
     let lane = gpu_local_id_x()
@@ -410,7 +410,7 @@ pub fn bad_two_backedge_loop(inout out List[Float32]) {
             (
                 "multi_iter_four_hop_chain_divergence",
                 r#"
-import std.nn.gpu
+import taut_nn.gpu
 @gpu.kernel
 pub fn bad_four_hop_loop(inout out List[Float32]) {
     let lane = gpu_local_id_x()
@@ -436,7 +436,7 @@ pub fn bad_four_hop_loop(inout out List[Float32]) {
             (
                 "continue_backedge_divergence",
                 r#"
-import std.nn.gpu
+import taut_nn.gpu
 @gpu.kernel
 pub fn bad_continue_backedge(inout out List[Float32]) {
     let lane = gpu_local_id_x()
@@ -461,7 +461,7 @@ pub fn bad_continue_backedge(inout out List[Float32]) {
             (
                 "shared_mem_tainted_barrier",
                 r#"
-import std.nn.gpu
+import taut_nn.gpu
 @gpu.kernel
 pub fn bad_shared_mem_taint(inout out List[Float32]) {
     var tile = gpu_shared_f32(16)
@@ -477,7 +477,7 @@ pub fn bad_shared_mem_taint(inout out List[Float32]) {
             (
                 "unanalyzed_helper_cond_barrier",
                 r#"
-import std.nn.gpu
+import taut_nn.gpu
 pure fn mystery(x Int) Int { x + 1 }
 
 @gpu.kernel
@@ -492,7 +492,7 @@ pub fn bad_helper_cond_barrier(inout out List[Float32]) {
             (
                 "shadow_let_in_both_if_else_branches",
                 r#"
-import std.nn.gpu
+import taut_nn.gpu
 @gpu.kernel
 pub fn shadow_scope(flag UInt32) {
     let lane = gpu_local_id_x() as Int
@@ -510,7 +510,7 @@ pub fn shadow_scope(flag UInt32) {
             (
                 "shadow_let_in_inner_block",
                 r#"
-import std.nn.gpu
+import taut_nn.gpu
 @gpu.kernel
 pub fn shadow_block_scope() {
     let lane = gpu_local_id_x() as Int
@@ -527,7 +527,7 @@ pub fn shadow_block_scope() {
             (
                 "shadow_let_in_one_branch_assign_in_other",
                 r#"
-import std.nn.gpu
+import taut_nn.gpu
 @gpu.kernel
 pub fn shadow_then_assign_else(flag UInt32) {
     var lane = gpu_local_id_x() as Int
@@ -546,7 +546,7 @@ pub fn shadow_then_assign_else(flag UInt32) {
             (
                 "shadow_for_binding_preserves_outer_lane",
                 r#"
-import std.nn.gpu
+import taut_nn.gpu
 @gpu.kernel
 pub fn shadow_for_scope() {
     let lane = gpu_local_id_x() as Int
@@ -562,7 +562,7 @@ pub fn shadow_for_scope() {
             (
                 "shadow_match_pattern_preserves_outer_lane",
                 r#"
-import std.nn.gpu
+import taut_nn.gpu
 @gpu.kernel
 pub fn shadow_match_scope(flag UInt32) {
     let lane = gpu_local_id_x() as Int
@@ -578,7 +578,7 @@ pub fn shadow_match_scope(flag UInt32) {
             (
                 "divergent_branch_const_assign_outer_var",
                 r#"
-import std.nn.gpu
+import taut_nn.gpu
 @gpu.kernel
 pub fn divergent_const_assign() {
     let lane = gpu_local_id_x() as Int
@@ -597,7 +597,7 @@ pub fn divergent_const_assign() {
             (
                 "block_expr_shadow_let_reading_outer_lane",
                 r#"
-import std.nn.gpu
+import taut_nn.gpu
 @gpu.kernel
 pub fn block_expr_reads_outer_lane() {
     let lane = gpu_local_id_x() as Int
@@ -614,7 +614,7 @@ pub fn block_expr_reads_outer_lane() {
             (
                 "nested_block_unused_zero_no_varid_collision",
                 r#"
-import std.nn.gpu
+import taut_nn.gpu
 @gpu.kernel
 pub fn bad_nested_block_barrier() {
     let v Int = {
@@ -634,7 +634,7 @@ pub fn bad_nested_block_barrier() {
             (
                 "nested_block_let_unused_zero_no_varid_collision",
                 r#"
-import std.nn.gpu
+import taut_nn.gpu
 @gpu.kernel
 pub fn bad_nested_block_let_barrier() {
     let v Int = {
@@ -654,7 +654,7 @@ pub fn bad_nested_block_let_barrier() {
             (
                 "opaque_diff_not_simplified_to_zero",
                 r#"
-import std.nn.gpu
+import taut_nn.gpu
 @gpu.kernel
 pub fn bad_opaque_sub_barrier(a List[Float32]) {
     let lane = gpu_local_id_x() as Int
@@ -668,7 +668,7 @@ pub fn bad_opaque_sub_barrier(a List[Float32]) {
             (
                 "short_circuit_and_divergent_barrier",
                 r#"
-import std.nn.gpu
+import taut_nn.gpu
 @gpu.kernel
 pub fn bad_short_circuit_barrier() {
     let lane = gpu_local_id_x() as Int
@@ -682,7 +682,7 @@ pub fn bad_short_circuit_barrier() {
             (
                 "short_circuit_and_divergent_mutation",
                 r#"
-import std.nn.gpu
+import taut_nn.gpu
 @gpu.kernel
 pub fn bad_short_circuit_mutation() {
     let lane = gpu_local_id_x() as Int
@@ -716,7 +716,7 @@ pub fn bad_short_circuit_mutation() {
 
         // 3b. Positive control: block expression shadowing `lane = 0` produces a uniform `v == 0`.
         let uniform_shadow_block = r#"
-import std.nn.gpu
+import taut_nn.gpu
 @gpu.kernel
 pub fn ok_shadow_block_expr(inout out List[Float32]) {
     let lane = gpu_local_id_x() as Int
@@ -740,7 +740,7 @@ pub fn ok_shadow_block_expr(inout out List[Float32]) {
 
         // 4. Unanalyzed callee inside `@gpu.kernel`: MUST NOT falsely claim `workgroup-uniform barriers`.
         let unproved_src = r#"
-import std.nn.gpu
+import taut_nn.gpu
 pure fn helper_scale(x Float32) Float32 { x * (2.0 as Float32) }
 
 @gpu.kernel

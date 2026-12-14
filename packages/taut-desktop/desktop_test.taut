@@ -3,8 +3,8 @@
 import std.core as ops
 import std.encoding.serde
 import std.encoding.json
-import std.ui.scene
-import std.ui.font_raster
+import taut_ui.scene
+import taut_ui.font_raster
 
 @test
 fn test_webview_ipc_and_state_machine_zero_leaks() {

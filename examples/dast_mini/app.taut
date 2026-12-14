@@ -7,7 +7,7 @@
 //   - Compiled Web `coalesce_ms = 33` + Telegram `1200ms` throttle + Email Dead-Stream Elimination
 
 import std.sync as sync
-import std.evolve
+import taut_evolve.evolve
 
 @evolve.schema("dast.AgentSession")
 @sync.partition(key = "session_id", writer = "SingleFenced")

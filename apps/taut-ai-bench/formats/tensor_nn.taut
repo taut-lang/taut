@@ -9,8 +9,8 @@
 import std.core as types
 import std.mem
 import std.text
-import std.nn.*
-import std.ai.gguf.*
+import taut_nn.*
+import taut_ai.gguf.*
 
 // =========================================================================
 // 1. Typed & Shaped Zero-Copy GPU Tensor View (`GpuTensor`)

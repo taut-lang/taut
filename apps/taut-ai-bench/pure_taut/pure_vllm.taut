@@ -14,7 +14,7 @@
 //   PURE_BENCH_MODE=vllm_serve /tmp/pure_taut_ai   # Live OpenAI HTTP/1.1 + SSE server on TAUT_VLLM_ADDR
 
 import std.core as types
-import std.gpu.common.*
+import taut_gpu.common.*
 import std.os.io
 import std.text as txt
 import std.text as builder

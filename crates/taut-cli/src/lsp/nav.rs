@@ -827,7 +827,7 @@ impl LspServer {
                 .all(|c| c.is_alphanumeric() || c == '_' || c == '.')
             {
                 let active_fid = analyzed.map(|a| a.active_file_id).unwrap_or(0);
-                // Map imported namespace alias -> dotted module path (e.g. `g -> std.nn.gpu`, `http -> demo.acme.http`)
+                // Map imported namespace alias -> dotted module path (e.g. `g -> taut_nn.gpu`, `http -> demo.acme.http`)
                 let mut ns_to_mod: BTreeMap<String, String> = BTreeMap::new();
                 let mut direct_mod_paths: Vec<String> = Vec::new();
                 if let Some(rp) = raw_prog {
@@ -870,17 +870,17 @@ impl LspServer {
                     if canon.starts_with(&mod_prefix) {
                         return true;
                     }
-                    // Builtin-aliased stdlib domains (`std.nn.gpu` / `std.gpu.attr` -> `gpu.*`, etc.)
+                    // Builtin-aliased stdlib domains (`taut_nn.gpu` / `taut_gpu.attr` -> `gpu.*`, etc.)
                     let domain_tag = match mod_path {
-                        "std.nn.gpu" | "std.gpu" | "std.gpu.attr" | "std.gpu.metal.gpu" | "std.gpu.vulkan.gpu" => Some("gpu."),
+                        "taut_nn.gpu" | "std.gpu" | "taut_gpu.attr" | "taut_gpu.metal.gpu" | "taut_gpu.vulkan.gpu" => Some("gpu."),
                         "std.mem" | "std.mem.mem" => Some("mem."),
                         "std.ffi" | "std.ffi.ffi" => Some("ffi."),
                         "std.verify" | "std.verify.verify" => Some("verify."),
-                        "std.evolve" | "std.evolve.evolve" => Some("evolve."),
+                        "std.evolve" | "taut_evolve.evolve" => Some("evolve."),
                         "std.lock" | "std.lock.lock" => Some("lock."),
                         "std.sync" | "std.sync.topology" => Some("sync."),
-                        "std.web" | "std.web.app" => Some("web."),
-                        "std.db" | "std.db.ddl" => Some("db."),
+                        "std.web" | "taut_web" => Some("web."),
+                        "std.db" | "taut_db.ddl" => Some("db."),
                         _ => None,
                     };
                     if let Some(pref) = domain_tag {

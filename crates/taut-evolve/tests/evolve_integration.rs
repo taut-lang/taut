@@ -6,7 +6,7 @@ use taut_syntax::parse;
 #[test]
 fn evolution_discovers_century_leap_year_counterexample_1900() {
     let v1 = parse(r#"
-import std.evolve
+import taut_evolve.evolve
 pub pure fn is_leap_year(y Int) Bool { y % 4 == 0 }
 pub pure fn days_in_month(y Int, m Int) Int {
     match m {
@@ -23,7 +23,7 @@ pub record Date {
 }
 "#).unwrap();
     let v2 = parse(r#"
-import std.evolve
+import taut_evolve.evolve
 pub pure fn is_leap_year(y Int) Bool { (y % 4 == 0 && y % 100 != 0) || (y % 400 == 0) }
 pub pure fn days_in_month(y Int, m Int) Int {
     match m {
@@ -53,7 +53,7 @@ pub record Date {
 #[test]
 fn evolve_matches_by_field_name_and_from_rename_without_field_ids() {
     let v1 = parse(r#"
-import std.evolve
+import taut_evolve.evolve
 @evolve.schema
 pub record Order {
     id     Int64
@@ -61,7 +61,7 @@ pub record Order {
 }
 "#).unwrap();
     let v2_safe = parse(r#"
-import std.evolve
+import taut_evolve.evolve
 @evolve.schema
 pub record Order {
     id Int64
@@ -75,7 +75,7 @@ pub record Order {
     assert_eq!(rep_safe.entities[0].added_optional_fields, vec!["note".to_string()]);
 
     let v2_narrow = parse(r#"
-import std.evolve
+import taut_evolve.evolve
 @evolve.schema
 pub record Order {
     id Int64
@@ -89,7 +89,7 @@ pub record Order {
 
     // Version-first field base type change (`Int64 -> Text`) caught automatically!
     let v2_type_change = parse(r#"
-import std.evolve
+import taut_evolve.evolve
 @evolve.schema
 pub record Order {
     id     Int64

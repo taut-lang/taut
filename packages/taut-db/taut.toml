@@ -1,0 +1,4 @@
+[package]
+name = "taut_db"
+version = "0.6.1"
+description = "SQLite, PostgreSQL wire client, connection pool, and compile-time @ddl schema derivation (relocated from std.db per D-69)."

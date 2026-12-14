@@ -5,7 +5,7 @@
 import std.core as types
 import std.os.io
 import std.text
-import std.ai.llm as ai
+import taut_ai.llm as ai
 import std.os.env
 
 pub fn main() Int {

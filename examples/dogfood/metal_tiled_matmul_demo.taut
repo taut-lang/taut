@@ -9,8 +9,8 @@
 
 import std.os.io
 import std.text
-import std.gpu.tensor
-import std.gpu.metal as gpu
+import taut_gpu.tensor
+import taut_gpu.metal as gpu
 
 @gpu.struct("std430")
 pub record TiledDims {

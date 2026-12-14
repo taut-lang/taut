@@ -7,7 +7,7 @@
 
 import std.os.io
 import std.text
-import std.gpu.metal as gpu
+import taut_gpu.metal as gpu
 
 pure fn px_channel(rgba Bytes, width Int, x Int, y Int, ch Int) Int {
     let offset = (y * width + x) * 4 + ch

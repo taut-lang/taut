@@ -10,7 +10,7 @@ fn evolve_round13_jit_aot_verifier_parity_for_some_first_let_tuple_ann_arity_and
 
     let v1 = parse(
         r#"
-import std.evolve
+import taut_evolve.evolve
 @evolve.schema("parity13.Box")
 pub record Box {
     @evolve.field(1) v Int
@@ -187,7 +187,7 @@ pub pure fn compute() Int {
         let make_v2 = |target: i64| {
             parse(&format!(
                 r#"
-import std.evolve
+import taut_evolve.evolve
 {shared_defs}
 @evolve.schema("parity13.Box")
 pub record Box {{
@@ -251,7 +251,7 @@ pub pure fn compute() Int {
         );
         let v2 = parse(&format!(
             r#"
-import std.evolve
+import taut_evolve.evolve
 {body}
 @evolve.schema("parity13.Box")
 pub record Box {{ @evolve.field(1) v Int, @evolve.field(2) flag Int where self >= 0 }}
@@ -276,7 +276,7 @@ fn evolve_round14_jit_aot_verifier_parity_for_u64_pat_result_any_bitwise_arm_and
 
     let v1 = parse(
         r#"
-import std.evolve
+import taut_evolve.evolve
 @evolve.schema("parity14.Box")
 pub record Box {
     @evolve.field(1) v Int
@@ -503,7 +503,7 @@ pub pure fn compute() Int { pick(None) }
         let make_v2 = |target: i64| {
             parse(&format!(
                 r#"
-import std.evolve
+import taut_evolve.evolve
 {shared_defs}
 @evolve.schema("parity14.Box")
 pub record Box {{
@@ -560,7 +560,7 @@ pub pure fn compute() Int {
         );
         let v2 = parse(&format!(
             r#"
-import std.evolve
+import taut_evolve.evolve
 {body}
 @evolve.schema("parity14.Box")
 pub record Box {{ @evolve.field(1) v Int, @evolve.field(2) flag Int where self >= 0 }}
@@ -585,7 +585,7 @@ fn evolve_round15_jit_aot_verifier_parity_for_nested_any_dead_none_and_user_fn_n
 
     let v1 = parse(
         r#"
-import std.evolve
+import taut_evolve.evolve
 @evolve.schema("parity15.Box")
 pub record Box {
     @evolve.field(1) v Int
@@ -683,7 +683,7 @@ pub pure fn compute() Int {
         let make_v2 = |target: i64| {
             parse(&format!(
                 r#"
-import std.evolve
+import taut_evolve.evolve
 {shared_defs}
 @evolve.schema("parity15.Box")
 pub record Box {{
@@ -734,7 +734,7 @@ pub pure fn compute() Int {{
         );
         let v2 = parse(&format!(
             r#"
-import std.evolve
+import taut_evolve.evolve
 {body}
 @evolve.schema("parity15.Box")
 pub record Box {{ @evolve.field(1) v Int, @evolve.field(2) flag Int where self >= 0 }}
@@ -760,7 +760,7 @@ fn evolve_round16_jit_aot_verifier_parity_for_tuple_any_if_true_any_user_some_ok
 
     let v1 = parse(
         r#"
-import std.evolve
+import taut_evolve.evolve
 @evolve.schema("parity16.Box")
 pub record Box {
     @evolve.field(1) v Int
@@ -933,7 +933,7 @@ pub pure fn compute() Int {
         let make_v2 = |target: i64| {
             parse(&format!(
                 r#"
-import std.evolve
+import taut_evolve.evolve
 {shared_defs}
 @evolve.schema("parity16.Box")
 pub record Box {{
@@ -987,7 +987,7 @@ pub pure fn compute() Int {{
         );
         let v2 = parse(&format!(
             r#"
-import std.evolve
+import taut_evolve.evolve
 {body}
 @evolve.schema("parity16.Box")
 pub record Box {{ @evolve.field(1) v Int, @evolve.field(2) flag Int where self == 7 }}
@@ -1656,11 +1656,11 @@ fn phase3_numerics_linalg_fft_training_vjp_interop_and_dp_allreduce() {
 import std.math.numerics
 import std.math.linalg
 import std.math.fft
-import std.nn as train
-import std.nn as interop
+import taut_nn as train
+import taut_nn as interop
 import std.core as types
-import std.nn as safetensors
-import std.nn as tensor
+import taut_nn as safetensors
+import taut_nn as tensor
 
 pure fn rmsnorm_scalar_loss(x List[Float], w List[Float], dy List[Float], rows types.Positive, k types.Positive, eps tensor.PosFloat) Float {
     let y = match train.rmsnorm_forward(x, w, rows, k, eps) {

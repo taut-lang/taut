@@ -436,7 +436,7 @@ pub fn build_attribute_families() -> Vec<AttributeFamilyRow> {
         },
         AttributeFamilyRow {
             namespace: "@gpu.*".into(),
-            source_module: "std.gpu / std.nn.gpu".into(),
+            source_module: "taut_gpu / taut_nn.gpu".into(),
             sample_attrs: vec!["@gpu.kernel".into(), "@gpu.struct".into(), "@gpu.graph".into(), "@gpu.schedule".into()],
             comptime_checked: true,
             negative_control_e0216: true,
@@ -478,7 +478,7 @@ pub fn build_attribute_families() -> Vec<AttributeFamilyRow> {
         },
         AttributeFamilyRow {
             namespace: "@evolve.*".into(),
-            source_module: "std.evolve".into(),
+            source_module: "taut_evolve.evolve".into(),
             sample_attrs: vec!["@evolve.version".into(), "@evolve.migrate".into()],
             comptime_checked: true,
             negative_control_e0216: true,
@@ -492,7 +492,7 @@ pub fn build_attribute_families() -> Vec<AttributeFamilyRow> {
         },
         AttributeFamilyRow {
             namespace: "@db.* / @ddl.*".into(),
-            source_module: "std.db.ddl".into(),
+            source_module: "taut_db.ddl".into(),
             sample_attrs: vec!["@db.table".into(), "@ddl.primary_key".into(), "@ddl.index".into()],
             comptime_checked: true,
             negative_control_e0216: true,

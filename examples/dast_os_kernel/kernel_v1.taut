@@ -2,7 +2,7 @@
 // v1 allowed zero-cost/unlimited AttemptBudget (`amount >= 0`).
 
 import std.sync as sync
-import std.evolve
+import taut_evolve.evolve
 
 pub type Epoch    = Int64 where self >= 0
 pub type BranchId = Int64 where self >= 1

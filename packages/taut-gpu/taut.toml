@@ -1,0 +1,4 @@
+[package]
+name = "taut_gpu"
+version = "0.6.1"
+description = "Single-source GPU kernels, tensors, Metal/CUDA/Vulkan/ROCm/TPU HALs, and GPU windowing (relocated from std.gpu per D-69)."

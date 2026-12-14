@@ -98,10 +98,10 @@ Follow one crisp rule across `std/`, `packages/`, `apps/`, and `examples/` so us
   - OS/network/DB handles MUST implement `ops.Drop` (idempotent via `AtomicInt`) plus `is_open()` and explicit `.close()`.
 
 ### Explicit Module Layering (Do Not Duplicate Across Directories)
-- **GGUF**: `std/nn/gguf.taut` is the canonical zero-copy binary cursor, header writer, and `GGUF_MAGIC_LE` single source of truth; `std/ai/gguf.taut` builds full LLM metadata + tokenizer parsing strictly on top of `std.nn.gguf`.
-- **HTTP**: `std/os/http.taut` is the minimal native streaming HTTP handle (`HttpStream`) over host transport; `std/net/http.taut` is the pure-Taut full HTTP/1.1 client/server protocol stack.
-- **GPU HAL**: `std/gpu/common/hal.taut` is the zero-AI cross-platform GPU compute HAL (`gpu_dispatch`); `std/ai/hal.taut` adds AI LLM pipeline wrappers on top (`ai_dispatch`). Never call raw 30-arg `tn_gpu_dispatch` directly (`H2`).
-- **Stability boundary (ADR-0008)**: keep `std/` minimal and additive-only; evolve high-velocity domain frameworks inside `packages/*` (`taut-ai`, `taut-web`, `taut-desktop`, `taut-game`).
+- **GGUF**: `packages/taut-nn/gguf.taut` is the canonical zero-copy binary cursor, header writer, and `GGUF_MAGIC_LE` single source of truth; `packages/taut-ai/gguf/gguf.taut` builds full LLM metadata + tokenizer parsing strictly on top of `taut_nn`.
+- **HTTP**: `std/net/http/stream.taut` provides the minimal native streaming HTTP handle (`HttpStream`) over host transport alongside `std/net/http/http.taut` (pure-Taut full HTTP/1.1 client/server protocol stack).
+- **GPU HAL**: `packages/taut-gpu/common/hal.taut` is the zero-AI cross-platform GPU compute HAL (`gpu_dispatch`); `packages/taut-ai/hal/hal.taut` adds AI LLM pipeline wrappers on top (`ai_dispatch`). Never call raw 30-arg `tn_gpu_dispatch` directly (`H2`).
+- **Stability boundary (ADR-0008 & D-69)**: keep `std/` strictly Tier-0/Tier-1 frozen core (governed by `D-70` `api/taut*.txt`); evolve high-velocity Tier-2 domain frameworks inside `packages/*` (`taut-ai`, `taut-nn`, `taut-gpu`, `taut-ui`, `taut-web`, `taut-db`, `taut-evolve`, `taut-objc`, `taut-desktop`, `taut-game`, `taut-python`, `taut-bindgen`).
 
 ### Strong Nominal Typing (`@distinct`), `@ffi.repr` Enums, `@linear` Record Typestates & `comptime` Layout Standard
 All new systems, runtime, compiler, FFI, and domain code in `std/`, `packages/`, `apps/`, and downstream ecosystem repositories MUST follow these zero-cost safety standards (`D-54`–`D-67`):

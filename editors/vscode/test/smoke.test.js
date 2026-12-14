@@ -161,7 +161,7 @@ test('real `taut lsp` process handles initialize, diagnostics, hover, definition
     const attrHoverResp = await attrHoverP;
     assert.ok(attrHoverResp.result.contents.value.includes('pub attr get(path Text)'), `unexpected @web.get hover: ${attrHoverResp.result.contents.value}`);
 
-    // Go to definition on `@web.get` MUST jump to `pub attr web.get(path Text)` in std/web/app.taut!
+    // Go to definition on `@web.get` MUST jump to `pub attr web.get(path Text)` in packages/taut-web/app.taut!
     const attrDefP = rpc.waitFor((m) => m.id === 31);
     rpc.send({
       jsonrpc: '2.0',
@@ -170,9 +170,9 @@ test('real `taut lsp` process handles initialize, diagnostics, hover, definition
       params: { textDocument: { uri }, position: { line: getAttrLine, character: 2 } },
     });
     const attrDefResp = await attrDefP;
-    assert.ok(attrDefResp.result && attrDefResp.result.uri.endsWith('/std/web/app.taut'), `expected @web.get -> std/web/app.taut, got ${JSON.stringify(attrDefResp.result)}`);
+    assert.ok(attrDefResp.result && attrDefResp.result.uri.endsWith('/packages/taut-web/app.taut'), `expected @web.get -> packages/taut-web/app.taut, got ${JSON.stringify(attrDefResp.result)}`);
 
-    // Go to definition on `mount_annotated_routes!()` MUST jump to `pub comptime fn mount_annotated_routes` in std/web/app.taut!
+    // Go to definition on `mount_annotated_routes!()` MUST jump to `pub comptime fn mount_annotated_routes` in packages/taut-web/app.taut!
     const mountLine = text.split('\n').findIndex((l) => l.trim().startsWith('mount_annotated_routes!()'));
     const mountDefP = rpc.waitFor((m) => m.id === 33);
     rpc.send({
@@ -182,7 +182,7 @@ test('real `taut lsp` process handles initialize, diagnostics, hover, definition
       params: { textDocument: { uri }, position: { line: mountLine, character: 4 } },
     });
     const mountDefResp = await mountDefP;
-    assert.ok(mountDefResp.result && mountDefResp.result.uri.endsWith('/std/web/app.taut'), `expected mount_annotated_routes -> std/web/app.taut, got ${JSON.stringify(mountDefResp.result)}`);
+    assert.ok(mountDefResp.result && mountDefResp.result.uri.endsWith('/packages/taut-web/app.taut'), `expected mount_annotated_routes -> packages/taut-web/app.taut, got ${JSON.stringify(mountDefResp.result)}`);
 
     // Go to definition on `conn.get("/health")` MUST jump to HttpConn.get in std/net/http/http.taut!
     const connGetLine = text.split('\n').findIndex((l) => l.includes('conn.get("/health")'));
@@ -211,7 +211,7 @@ test('real `taut lsp` process handles initialize, diagnostics, hover, definition
     // LSP 1.5: GPU `@gpu.kernel` + `@gpu.graph` CodeLens & Z3 Counterexample Quick Fix!
     const gpuUri = 'file:///tmp/vscode_smoke_gpu.taut';
     const gpuText = [
-      'import std.nn.gpu',
+      'import taut_nn.gpu',
       '@gpu.kernel("elementwise")',
       'pub pure fn add_b(x List[Float32], b List[Float32], inout out List[Float32], n UInt32) {',
       '    let i = gpu_global_id_x() as Int',

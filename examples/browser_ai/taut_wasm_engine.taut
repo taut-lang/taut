@@ -11,8 +11,8 @@
 //      Perceus unique `inout` KV cache — 1 JS <-> Wasm call per token!)
 
 import std.core as ops
-import std.nn as gguf
-import std.ai.bpe
+import taut_nn as gguf
+import taut_ai.bpe
 import std.encoding.serde
 import std.encoding.json
 

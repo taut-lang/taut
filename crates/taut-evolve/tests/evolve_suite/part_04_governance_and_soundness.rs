@@ -6,7 +6,7 @@ use taut_syntax::*;
     fn round11_2_nested_match_preserves_option_and_result_alias_payload_type() {
         let v1 = parse(
             r#"
-import std.evolve
+import taut_evolve.evolve
 @evolve.schema("nestmatch.Box")
 pub record Box {
     @evolve.field(1) v Int
@@ -18,7 +18,7 @@ pub record Box {
         let make_opt_v2 = |expected: i64| {
             parse(&format!(
                 r#"
-import std.evolve
+import taut_evolve.evolve
 pub record R {{ x Int }}
 pub type RR = R
 impl Eq for R {{ pure fn eq(self, other R) Bool {{ false }} }}
@@ -56,7 +56,7 @@ pub pure fn down(n Box@v2) Box@v1 {{ Box@v1 {{ v = n.v }} }}
         let make_res_v2 = |expected: i64| {
             parse(&format!(
                 r#"
-import std.evolve
+import taut_evolve.evolve
 pub record R {{ x Int }}
 pub type RR = R
 impl Eq for R {{ pure fn eq(self, other R) Bool {{ false }} }}
@@ -97,7 +97,7 @@ pub pure fn down(n Box@v2) Box@v1 {{ Box@v1 {{ v = n.v }} }}
     fn round11_3_multiple_interfaces_providing_eq_follow_declaration_order() {
         let v1 = parse(
             r#"
-import std.evolve
+import taut_evolve.evolve
 @evolve.schema("twoiface.Box")
 pub record Box {
     @evolve.field(1) v Int
@@ -117,7 +117,7 @@ pub record Box {
                 let make_v2 = |target: i64| {
                     parse(&format!(
                         r#"
-import std.evolve
+import taut_evolve.evolve
 trait Other {{ fn eq(self, other Self) Bool }}
 trait Eq {{ fn eq(self, other Self) Bool }}
 pub record R {{ x Int }}
@@ -156,7 +156,7 @@ pub pure fn down(n Box@v2) Box@v1 {{ Box@v1 {{ v = n.v }} }}
         // Only `impl Other for R` (without `impl Eq`): `a.eq(a)` succeeds (7), `a == a` fails (E0505).
         let only_other_op = parse(
             r#"
-import std.evolve
+import taut_evolve.evolve
 trait Other { fn eq(self, other Self) Bool }
 pub record R { x Int }
 impl Other for R { pure fn eq(self, other R) Bool { true } }
@@ -178,7 +178,7 @@ pub pure fn down(n Box@v2) Box@v1 { Box@v1 { v = n.v } }
     fn round11_4_container_non_integer_type_arg_mismatch_rejected_even_on_inactive_variant() {
         let v1 = parse(
             r#"
-import std.evolve
+import taut_evolve.evolve
 @evolve.schema("contty.Box")
 pub record Box {
     @evolve.field(1) v Int
@@ -190,7 +190,7 @@ pub record Box {
         // 1. `Option[Bool]` with `None` passed to `Option[Int8]` MUST be rejected (E0205).
         let opt_bool_to_i8 = parse(
             r#"
-import std.evolve
+import taut_evolve.evolve
 pub pure fn take_opt(x Option[Int8]) Int {
     match x {
         Some(v) => v as Int
@@ -215,7 +215,7 @@ pub pure fn down(n Box@v2) Box@v1 { Box@v1 { v = n.v } }
         // 2. `Result[Int8, Text]` with `Ok(1 as Int8)` passed to `Result[Int8, Bool]` MUST be rejected (E0205).
         let res_text_to_bool = parse(
             r#"
-import std.evolve
+import taut_evolve.evolve
 pub pure fn take_res(r Result[Int8, Bool]) Int {
     match r {
         Ok(v) => v as Int
@@ -240,7 +240,7 @@ pub pure fn down(n Box@v2) Box@v1 { Box@v1 { v = n.v } }
         // 3. Positive control: matching `Result[Int8, Bool]` with `Ok(1 as Int8)` passes!
         let res_ok = parse(
             r#"
-import std.evolve
+import taut_evolve.evolve
 pub pure fn take_res(r Result[Int8, Bool]) Int {
     match r {
         Ok(v) => v as Int
@@ -268,7 +268,7 @@ pub pure fn down(n Box@v2) Box@v1 { Box@v1 { v = n.v } }
     fn round11_5_compound_int_expr_equality_and_let_bound_narrow_arg_enforce_e0205() {
         let v1 = parse(
             r#"
-import std.evolve
+import taut_evolve.evolve
 @evolve.schema("eqint.Box")
 pub record Box {
     @evolve.field(1) v Int
@@ -280,7 +280,7 @@ pub record Box {
         let make_v2 = |body: &str, expected: i64| {
             parse(&format!(
                 r#"
-import std.evolve
+import taut_evolve.evolve
 pub pure fn compute() Int {{
 {body}
 }}
@@ -336,7 +336,7 @@ pub pure fn down(n Box@v2) Box@v1 {{ Box@v1 {{ v = n.v }} }}
         // `let b = (1 + 1) + a` infers `Int`, so `id_i8(b)` MUST fail (E0205), while inline `id_i8((1 + 1) + a)` passes!
         let let_b_i8_bad = parse(
             r#"
-import std.evolve
+import taut_evolve.evolve
 pub pure fn id_i8(x Int8) Int { x as Int }
 pub pure fn compute() Int {
     let a Int8 = 3
@@ -360,7 +360,7 @@ pub pure fn down(n Box@v2) Box@v1 { Box@v1 { v = n.v } }
     fn round12_1_match_returning_tuple_adopts_element_alias_eq_type() {
         let v1 = parse(
             r#"
-import std.evolve
+import taut_evolve.evolve
 @evolve.schema("tupmatch.Box")
 pub record Box {
     @evolve.field(1) v Int
@@ -372,7 +372,7 @@ pub record Box {
         let make_v2 = |expected: i64| {
             parse(&format!(
                 r#"
-import std.evolve
+import taut_evolve.evolve
 trait Eq {{ fn eq(self, other Self) Bool }}
 pub record R {{ x Int }}
 pub type RR = R
@@ -411,7 +411,7 @@ pub pure fn down(n Box@v2) Box@v1 {{ Box@v1 {{ v = n.v }} }}
     fn round12_2_if_typed_none_else_some_b_preserves_option_alias_payload_on_match() {
         let v1 = parse(
             r#"
-import std.evolve
+import taut_evolve.evolve
 @evolve.schema("ifopt.Box")
 pub record Box {
     @evolve.field(1) v Int
@@ -423,7 +423,7 @@ pub record Box {
         let make_v2 = |cond: &str, expected: i64| {
             parse(&format!(
                 r#"
-import std.evolve
+import taut_evolve.evolve
 trait Eq {{ fn eq(self, other Self) Bool }}
 pub record R {{ x Int }}
 pub type RR = R
@@ -467,7 +467,7 @@ pub pure fn down(n Box@v2) Box@v1 {{ Box@v1 {{ v = n.v }} }}
     fn round12_3_match_first_arm_let_tuple_destructure_preserves_alias_eq() {
         let v1 = parse(
             r#"
-import std.evolve
+import taut_evolve.evolve
 @evolve.schema("lettup.Box")
 pub record Box {
     @evolve.field(1) v Int
@@ -479,7 +479,7 @@ pub record Box {
         let make_v2 = |expected: i64| {
             parse(&format!(
                 r#"
-import std.evolve
+import taut_evolve.evolve
 trait Eq {{ fn eq(self, other Self) Bool }}
 pub record R {{ x Int }}
 pub type RR = R
@@ -521,7 +521,7 @@ pub pure fn down(n Box@v2) Box@v1 {{ Box@v1 {{ v = n.v }} }}
     fn round12_4_pure_helper_return_type_enforces_static_compatibility() {
         let v1 = parse(
             r#"
-import std.evolve
+import taut_evolve.evolve
 @evolve.schema("retchk.Box")
 pub record Box {
     @evolve.field(1) v Int
@@ -533,7 +533,7 @@ pub record Box {
         // 1. Scalar return mismatch: `Int64` returned as `Int8` MUST fail (E0205).
         let scalar_bad = parse(
             r#"
-import std.evolve
+import taut_evolve.evolve
 pub pure fn f(x Int64) Int8 { x }
 pub pure fn compute() Int { f(7 as Int64) as Int }
 @evolve.schema("retchk.Box")
@@ -550,7 +550,7 @@ pub pure fn down(n Box@v2) Box@v1 { Box@v1 { v = n.v } }
         // 2. Tuple return mismatch: `(Int64, Int)` returned as `(Int8, Int)` MUST fail (E0205).
         let tup_bad = parse(
             r#"
-import std.evolve
+import taut_evolve.evolve
 pub pure fn f(x Int64) (Int8, Int) { (x, 1) }
 pub pure fn compute() Int { (f(7 as Int64).0 as Int) }
 @evolve.schema("retchk.Box")
@@ -567,7 +567,7 @@ pub pure fn down(n Box@v2) Box@v1 { Box@v1 { v = n.v } }
         // 3. Container return mismatch: `Option[Bool]` (None) returned as `Option[Int8]` MUST fail (E0205).
         let opt_bad = parse(
             r#"
-import std.evolve
+import taut_evolve.evolve
 pub pure fn f(x Option[Bool]) Option[Int8] { x }
 pub pure fn compute() Int {
     let a Option[Bool] = None
@@ -587,7 +587,7 @@ pub pure fn down(n Box@v2) Box@v1 { Box@v1 { v = n.v } }
         // 4. Positive controls: explicit cast & untyped literal return pass!
         let ok_ret = parse(
             r#"
-import std.evolve
+import taut_evolve.evolve
 pub pure fn f(x Int64) Int8 { x as Int8 }
 pub pure fn g() Int8 { 7 }
 pub pure fn compute() Int { (f(3 as Int64) as Int) + (g() as Int) }
@@ -608,7 +608,7 @@ pub pure fn down(n Box@v2) Box@v1 { Box@v1 { v = n.v } }
     fn round12_5_user_enum_constructor_enforces_payload_arg_type_compat() {
         let v1 = parse(
             r#"
-import std.evolve
+import taut_evolve.evolve
 @evolve.schema("enumarg.Box")
 pub record Box {
     @evolve.field(1) v Int
@@ -620,7 +620,7 @@ pub record Box {
         let make_v2 = |arg_expr: &str| {
             parse(&format!(
                 r#"
-import std.evolve
+import taut_evolve.evolve
 pub enum Payload {{
     Value(Int8)
 }}
@@ -657,7 +657,7 @@ pub pure fn down(n Box@v2) Box@v1 {{ Box@v1 {{ v = n.v }} }}
     fn round12_6_match_argument_propagates_expected_narrow_int_kind() {
         let v1 = parse(
             r#"
-import std.evolve
+import taut_evolve.evolve
 @evolve.schema("matchi8.Box")
 pub record Box {
     @evolve.field(1) v Int
@@ -668,7 +668,7 @@ pub record Box {
 
         let v2_ok = parse(
             r#"
-import std.evolve
+import taut_evolve.evolve
 pub pure fn id_i8(v Int8) Int { v as Int }
 pub pure fn compute() Int {
     id_i8(match true {
@@ -695,7 +695,7 @@ pub pure fn down(n Box@v2) Box@v1 { Box@v1 { v = n.v } }
         // Negative control: first arm explicitly `Int64` MUST still be rejected (E0205).
         let v2_bad = parse(
             r#"
-import std.evolve
+import taut_evolve.evolve
 pub pure fn id_i8(v Int8) Int { v as Int }
 pub pure fn compute() Int {
     id_i8(match false {
@@ -725,7 +725,7 @@ pub pure fn down(n Box@v2) Box@v1 { Box@v1 { v = n.v } }
     fn round13_1_mismatched_record_types_in_const_if_and_single_arm_match_fail_closed() {
         let v1 = parse(
             r#"
-import std.evolve
+import taut_evolve.evolve
 @evolve.schema("recmix.Box")
 pub record Box {
     @evolve.field(1) v Int
@@ -738,7 +738,7 @@ pub record Box {
         let make_if_v2 = |cond: &str, then_expr: &str, else_expr: &str, target: i64| {
             parse(&format!(
                 r#"
-import std.evolve
+import taut_evolve.evolve
 pub record A {{ a Int, b Int }}
 pub record B {{ b Int, a Int }}
 pub pure fn compute() Int {{
@@ -765,7 +765,7 @@ pub pure fn down(n Box@v2) Box@v1 {{ Box@v1 {{ v = n.v }} }}
         let make_match_v2 = |arm2: &str, target: i64| {
             parse(&format!(
                 r#"
-import std.evolve
+import taut_evolve.evolve
 pub record A {{ a Int, b Int }}
 pub record B {{ b Int, a Int }}
 pub pure fn compute() Int {{
@@ -795,7 +795,7 @@ pub pure fn down(n Box@v2) Box@v1 {{ Box@v1 {{ v = n.v }} }}
     fn round13_2_some_alias_in_then_branch_is_not_overwritten_by_else_option_base() {
         let v1 = parse(
             r#"
-import std.evolve
+import taut_evolve.evolve
 @evolve.schema("somefirst.Box")
 pub record Box {
     @evolve.field(1) v Int
@@ -807,7 +807,7 @@ pub record Box {
         let make_v2 = |target: i64| {
             parse(&format!(
                 r#"
-import std.evolve
+import taut_evolve.evolve
 trait Eq {{ fn eq(self, other Self) Bool }}
 pub record R {{ x Int }}
 pub type RR = R
@@ -849,7 +849,7 @@ pub pure fn down(n Box@v2) Box@v1 {{ Box@v1 {{ v = n.v }} }}
     fn round13_3_let_tuple_explicit_type_annotation_preserved_in_dead_and_live_arms() {
         let v1 = parse(
             r#"
-import std.evolve
+import taut_evolve.evolve
 @evolve.schema("lettupann.Box")
 pub record Box {
     @evolve.field(1) v Int
@@ -861,7 +861,7 @@ pub record Box {
         let make_v2 = |ann: &str, call_arg: &str, target: i64| {
             parse(&format!(
                 r#"
-import std.evolve
+import taut_evolve.evolve
 trait Eq {{ fn eq(self, other Self) Bool }}
 pub record R {{ x Int }}
 pub type RR = R
@@ -910,7 +910,7 @@ pub pure fn down(n Box@v2) Box@v1 {{ Box@v1 {{ v = n.v }} }}
     fn round13_4_builtin_option_and_result_constructors_enforce_arity() {
         let v1 = parse(
             r#"
-import std.evolve
+import taut_evolve.evolve
 @evolve.schema("ctarity.Box")
 pub record Box {
     @evolve.field(1) v Int
@@ -922,7 +922,7 @@ pub record Box {
         let make_v2 = |ctor_expr: &str, match_expr: &str| {
             parse(&format!(
                 r#"
-import std.evolve
+import taut_evolve.evolve
 pub pure fn compute() Int {{
     let q = {ctor_expr}
     {match_expr}
@@ -950,7 +950,7 @@ pub pure fn down(n Box@v2) Box@v1 {{ Box@v1 {{ v = n.v }} }}
     fn round13_5_helper_return_propagates_expected_int8_through_bare_literal_lhs_and_compound_rhs() {
         let v1 = parse(
             r#"
-import std.evolve
+import taut_evolve.evolve
 @evolve.schema("reti8.Box")
 pub record Box {
     @evolve.field(1) v Int
@@ -961,7 +961,7 @@ pub record Box {
 
         let v2_ok = parse(
             r#"
-import std.evolve
+import taut_evolve.evolve
 pub pure fn f() Int8 {
     let a Int8 = 3
     1 + ((1 + 1) + a)
@@ -981,7 +981,7 @@ pub pure fn down(n Box@v2) Box@v1 { Box@v1 { v = n.v } }
         // Negative control: `1 + (a: Int64)` returned as `Int8` MUST still fail (E0205).
         let v2_bad = parse(
             r#"
-import std.evolve
+import taut_evolve.evolve
 pub pure fn f() Int8 {
     let a Int64 = 3
     1 + a
@@ -1004,7 +1004,7 @@ pub pure fn down(n Box@v2) Box@v1 { Box@v1 { v = n.v } }
     fn round14_1_uint64_match_negative_int_literal_matches_64bit_bit_pattern() {
         let v1 = parse(
             r#"
-import std.evolve
+import taut_evolve.evolve
 @evolve.schema("u64pat.Box")
 pub record Box {
     @evolve.field(1) v Int
@@ -1016,7 +1016,7 @@ pub record Box {
         let make_v2 = |ty_name: &str, target: i64| {
             parse(&format!(
                 r#"
-import std.evolve
+import taut_evolve.evolve
 pub pure fn compute() Int {{
     let a = (-1) as {ty_name}
     match a {{
@@ -1048,7 +1048,7 @@ pub pure fn down(n Box@v2) Box@v1 {{ Box@v1 {{ v = n.v }} }}
     fn round14_2_result_if_branch_keeps_first_branch_any_without_stealing_else_alias() {
         let v1 = parse(
             r#"
-import std.evolve
+import taut_evolve.evolve
 @evolve.schema("resany.Box")
 pub record Box {
     @evolve.field(1) v Int
@@ -1060,7 +1060,7 @@ pub record Box {
         let make_v2 = |then_expr: &str, target: i64| {
             parse(&format!(
                 r#"
-import std.evolve
+import taut_evolve.evolve
 trait Eq {{ fn eq(self, other Self) Bool }}
 pub record R {{ x Int }}
 pub type RR = R
@@ -1107,7 +1107,7 @@ pub pure fn down(n Box@v2) Box@v1 {{ Box@v1 {{ v = n.v }} }}
     fn round14_3_dead_match_arm_bitwise_exprs_preserve_static_int64_eq_and_unknown_fails_closed() {
         let v1 = parse(
             r#"
-import std.evolve
+import taut_evolve.evolve
 @evolve.schema("bitarm.Box")
 pub record Box {
     @evolve.field(1) v Int
@@ -1120,7 +1120,7 @@ pub record Box {
             let make_v2 = |target: i64| {
                 parse(&format!(
                     r#"
-import std.evolve
+import taut_evolve.evolve
 trait Eq {{ fn eq(self, other Self) Bool }}
 impl Eq for Int {{ pure fn eq(self, other Int) Bool {{ false }} }}
 impl Eq for Int64 {{ pure fn eq(self, other Int64) Bool {{ true }} }}
@@ -1158,7 +1158,7 @@ pub pure fn down(n Box@v2) Box@v1 {{ Box@v1 {{ v = n.v }} }}
         // never silently skipping to the second arm!
         let v2_unknown_arm = parse(
             r#"
-import std.evolve
+import taut_evolve.evolve
 trait Eq { fn eq(self, other Self) Bool }
 impl Eq for Int { pure fn eq(self, other Int) Bool { false } }
 pub pure fn pick(p Option[Int64]) Int {
@@ -1186,7 +1186,7 @@ pub pure fn down(n Box@v2) Box@v1 { Box@v1 { v = n.v } }
     fn round14_4_single_reachable_arm_match_rejects_mismatched_record_versions() {
         let v1 = parse(
             r#"
-import std.evolve
+import taut_evolve.evolve
 @evolve.schema("vermix.E")
 pub record E {
     @evolve.field(1) a Int
@@ -1199,7 +1199,7 @@ pub record E {
         let make_v2 = |arm1_ver: &str| {
             parse(&format!(
                 r#"
-import std.evolve
+import taut_evolve.evolve
 @evolve.schema("vermix.E")
 pub record E {{
     @evolve.field(2) b Int
@@ -1232,7 +1232,7 @@ pub pure fn down(n E@v2) E@v1 {{
     fn round14_5_none_call_rejected_matching_e0201_e0207() {
         let v1 = parse(
             r#"
-import std.evolve
+import taut_evolve.evolve
 @evolve.schema("nonecall.Box")
 pub record Box {
     @evolve.field(1) v Int
@@ -1244,7 +1244,7 @@ pub record Box {
         let make_v2 = |init_expr: &str| {
             parse(&format!(
                 r#"
-import std.evolve
+import taut_evolve.evolve
 pub pure fn compute() Int {{
     let q Option[Int] = {init_expr}
     match q {{
@@ -1273,7 +1273,7 @@ pub pure fn down(n Box@v2) Box@v1 {{ Box@v1 {{ v = n.v }} }}
     fn round15_1_nested_match_preserves_static_any_from_result_err_binding() {
         let v1 = parse(
             r#"
-import std.evolve
+import taut_evolve.evolve
 @evolve.schema("anynest.Box")
 pub record Box {
     @evolve.field(1) v Int
@@ -1285,7 +1285,7 @@ pub record Box {
         let make_v2 = |target: i64| {
             parse(&format!(
                 r#"
-import std.evolve
+import taut_evolve.evolve
 trait Eq {{ fn eq(self, other Self) Bool }}
 impl Eq for Int {{ pure fn eq(self, other Int) Bool {{ false }} }}
 impl Eq for Int64 {{ pure fn eq(self, other Int64) Bool {{ true }} }}
@@ -1328,7 +1328,7 @@ pub pure fn down(n Box@v2) Box@v1 {{ Box@v1 {{ v = n.v }} }}
     fn round15_2_unversioned_v2_record_lit_rejected_when_mixed_with_v1_in_dead_match_arm() {
         let v1 = parse(
             r#"
-import std.evolve
+import taut_evolve.evolve
 @evolve.schema("unvermix.E")
 pub record E {
     @evolve.field(1) a Int
@@ -1343,7 +1343,7 @@ pub record E {
         let make_v2 = |arm1: &str, arm2: &str| {
             parse(&format!(
                 r#"
-import std.evolve
+import taut_evolve.evolve
 @evolve.schema("unvermix.E")
 pub record E {{
     @evolve.field(2) b Int
@@ -1378,7 +1378,7 @@ pub pure fn down(n E@v2) E@v1 {{
     fn round15_3_dead_match_arm_rejects_illegal_none_and_option_none_calls() {
         let v1 = parse(
             r#"
-import std.evolve
+import taut_evolve.evolve
 @evolve.schema("deadnone.Box")
 pub record Box {
     @evolve.field(1) v Int
@@ -1390,7 +1390,7 @@ pub record Box {
         let make_v2 = |dead_arm_expr: &str| {
             parse(&format!(
                 r#"
-import std.evolve
+import taut_evolve.evolve
 pub pure fn compute() Int {{
     let p Option[Int] = None
     let q = match p {{
@@ -1421,7 +1421,7 @@ pub pure fn down(n Box@v2) Box@v1 {{ Box@v1 {{ v = n.v }} }}
     fn round15_4_explicitly_declared_pure_fn_none_is_resolved_and_called() {
         let v1 = parse(
             r#"
-import std.evolve
+import taut_evolve.evolve
 @evolve.schema("fnnone.Box")
 pub record Box {
     @evolve.field(1) v Int
@@ -1433,7 +1433,7 @@ pub record Box {
         let make_v2 = |target: i64| {
             parse(&format!(
                 r#"
-import std.evolve
+import taut_evolve.evolve
 pub pure fn None() Option[Int] {{ Some(7) }}
 pub pure fn compute() Int {{
     let q = None()
@@ -1462,7 +1462,7 @@ pub pure fn down(n Box@v2) Box@v1 {{ Box@v1 {{ v = n.v }} }}
     fn round16_1_tuple_payload_preserves_static_any_in_nested_match() {
         let v1 = parse(
             r#"
-import std.evolve
+import taut_evolve.evolve
 @evolve.schema("tupany.Box")
 pub record Box {
     @evolve.field(1) v Int
@@ -1474,7 +1474,7 @@ pub record Box {
         let make_v2 = |target: i64| {
             parse(&format!(
                 r#"
-import std.evolve
+import taut_evolve.evolve
 trait Eq {{ fn eq(self, other Self) Bool }}
 impl Eq for Int {{ pure fn eq(self, other Int) Bool {{ false }} }}
 impl Eq for Int64 {{ pure fn eq(self, other Int64) Bool {{ true }} }}
@@ -1517,7 +1517,7 @@ pub pure fn down(n Box@v2) Box@v1 {{ Box@v1 {{ v = n.v }} }}
     fn round16_2_if_true_and_false_and_symbolic_fallback_when_then_is_any() {
         let v1 = parse(
             r#"
-import std.evolve
+import taut_evolve.evolve
 @evolve.schema("ifany.Box")
 pub record Box {
     @evolve.field(1) v Int
@@ -1529,7 +1529,7 @@ pub record Box {
         let make_v2 = |cond_expr: &str, target: i64| {
             parse(&format!(
                 r#"
-import std.evolve
+import taut_evolve.evolve
 trait Eq {{ fn eq(self, other Self) Bool }}
 impl Eq for Int {{ pure fn eq(self, other Int) Bool {{ false }} }}
 impl Eq for Int64 {{ pure fn eq(self, other Int64) Bool {{ true }} }}
@@ -1584,7 +1584,7 @@ pub pure fn down(n Box@v2) Box@v1 {{ Box@v1 {{ v = n.v }} }}
     fn round16_3_user_fn_shadowing_some_ok_err_keeps_compiler_static_type_inference() {
         let v1 = parse(
             r#"
-import std.evolve
+import taut_evolve.evolve
 @evolve.schema("shadow.Box")
 pub record Box {
     @evolve.field(1) v Int
@@ -1645,7 +1645,7 @@ pub pure fn compute() Int {
             let make_v2 = |target: i64| {
                 parse(&format!(
                     r#"
-import std.evolve
+import taut_evolve.evolve
 trait Eq {{ fn eq(self, other Self) Bool }}
 impl Eq for Int {{ pure fn eq(self, other Int) Bool {{ false }} }}
 impl Eq for Int64 {{ pure fn eq(self, other Int64) Bool {{ true }} }}
@@ -1677,7 +1677,7 @@ pub pure fn down(n Box@v2) Box@v1 {{ Box@v1 {{ v = n.v }} }}
     fn round16_4_dead_arm_cast_and_annotated_let_and_ops_reject_illegal_calls() {
         let v1 = parse(
             r#"
-import std.evolve
+import taut_evolve.evolve
 @evolve.schema("deadcast.Box")
 pub record Box {
     @evolve.field(1) v Int
@@ -1689,7 +1689,7 @@ pub record Box {
         let make_v2 = |dead_arm_expr: &str| {
             parse(&format!(
                 r#"
-import std.evolve
+import taut_evolve.evolve
 pub pure fn compute() Int {{
     let p Option[Int] = None
     match p {{
@@ -1736,7 +1736,7 @@ pub pure fn down(n Box@v2) Box@v1 {{ Box@v1 {{ v = n.v }} }}
     fn round16_5_match_record_version_mismatch_rejected_regardless_of_dead_arm_position() {
         let v1 = parse(
             r#"
-import std.evolve
+import taut_evolve.evolve
 @evolve.schema("verpos.E")
 pub record E {
     @evolve.field(1) a Int
@@ -1749,7 +1749,7 @@ pub record E {
         let make_v2 = |arm1: &str, arm2: &str| {
             parse(&format!(
                 r#"
-import std.evolve
+import taut_evolve.evolve
 @evolve.schema("verpos.E")
 pub record E {{
     @evolve.field(2) b Int
@@ -1810,7 +1810,7 @@ pub pure fn down(n E@v2) E@v1 {{
     fn pure_fn_migration_attribute_registration_verified_end_to_end() {
         let v1 = parse(
             r#"
-import std.evolve
+import taut_evolve.evolve
 @evolve.schema("billing.Order")
 pub record Order {
     @evolve.field(1) amount Int64 where self >= 0
@@ -1823,7 +1823,7 @@ pub record Order {
         //    WITHOUT any `evolution` DSL block!
         let v2_ok = parse(
             r#"
-import std.evolve
+import taut_evolve.evolve
 @evolve.schema("billing.Order")
 pub record Order {
     @evolve.field(1) amount Int64 where self > 0
@@ -1865,7 +1865,7 @@ pub pure fn downgrade_order(cur Order@v2, mark OrderArchive) Order@v1 {
         // 2. Negative control: buggy downgrade forgets WasZero case -> Z3 counterexample!
         let v2_buggy = parse(
             r#"
-import std.evolve
+import taut_evolve.evolve
 @evolve.schema("billing.Order")
 pub record Order {
     @evolve.field(1) amount Int64 where self > 0
@@ -1903,7 +1903,7 @@ pub pure fn downgrade_order(cur Order@v2, mark OrderArchive) Order@v1 {
         // 3. Negative control: impure `@evolve.migration` function must fail closed!
         let v2_impure = parse(
             r#"
-import std.evolve
+import taut_evolve.evolve
 @evolve.schema("billing.Order")
 pub record Order {
     @evolve.field(1) amount Int64 where self > 0

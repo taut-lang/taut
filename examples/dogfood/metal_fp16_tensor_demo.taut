@@ -14,8 +14,8 @@
 import std.core as types
 import std.os.io
 import std.text
-import std.gpu.tensor
-import std.gpu.metal as gpu
+import taut_gpu.tensor
+import taut_gpu.metal as gpu
 
 /// Single-source Mixed-Precision FP16 GEMM kernel (`device const half*` -> FP32 accum -> `device float*`).
 @gpu.kernel(workgroup_size = (8, 8, 1))

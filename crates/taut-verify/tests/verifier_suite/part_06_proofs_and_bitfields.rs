@@ -848,7 +848,7 @@ ensures a + b == b + a
     fn gpu_shared_memory_intra_workgroup_race_freedom_proves_valid_and_rejects_races() {
         // Positive: barrier-separated stencil, tree reduction (`if tid < s`), and `if tid == 0` scalar write
         let ok_src = r#"
-import std.nn.gpu
+import taut_nn.gpu
 
 @gpu.kernel
 pub fn ok_shared_stencil(x List[Float32], inout out List[Float32]) {
@@ -902,7 +902,7 @@ pub fn ok_tree_reduction(x List[Float32], inout out List[Float32]) {
 
         // Negative 1: unguarded constant shared write (`tile[0] = ...`)
         let bad_const = r#"
-import std.nn.gpu
+import taut_nn.gpu
 @gpu.kernel
 pub fn bad_const_shared(x List[Float32], inout out List[Float32]) {
     var tile = gpu_shared_f32(16)
@@ -921,7 +921,7 @@ pub fn bad_const_shared(x List[Float32], inout out List[Float32]) {
 
         // Negative 2: missing barrier between shared write `tile[tid]` and cross-thread read `tile[tid + 1]`
         let bad_raw = r#"
-import std.nn.gpu
+import taut_nn.gpu
 @gpu.kernel
 pub fn bad_unbarriered_raw(x List[Float32], inout out List[Float32]) {
     var tile = gpu_shared_f32(16)
@@ -941,7 +941,7 @@ pub fn bad_unbarriered_raw(x List[Float32], inout out List[Float32]) {
 
         // Negative 3: loop missing trailing `gpu_barrier()` before next iteration overwrites shared tile
         let bad_loop_war = r#"
-import std.nn.gpu
+import taut_nn.gpu
 @gpu.kernel
 pub fn bad_loop_missing_trailing_barrier(x List[Float32], inout out List[Float32]) {
     var tile = gpu_shared_f32(16)
