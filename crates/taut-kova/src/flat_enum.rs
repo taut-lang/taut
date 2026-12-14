@@ -690,7 +690,7 @@ pub(crate) fn emit_flat_enum_alloc_list(
                     );
                     let tag = next_tmp("fetag");
                     let nxt = next_tmp("felst");
-                    let _ = writeln!(body_out, "    {} = load.invariant.i64 {}, align 8", tag, evp);
+                    let _ = writeln!(body_out, "    {} = load.i64 {}, align 8", tag, evp);
                     let _ = writeln!(body_out, "    {} = call.ptr<as0> @{}({}, {})", nxt, mk, cur, tag);
                     cur = nxt;
                 }
@@ -862,7 +862,7 @@ pub(crate) fn emit_flat_enum_store_index(
     match kind {
         FlatEnumKind::Unit => {
             let tag = next_tmp("fetag");
-            let _ = writeln!(body_out, "    {} = load.invariant.i64 {}, align 8", tag, vreg);
+            let _ = writeln!(body_out, "    {} = load.i64 {}, align 8", tag, vreg);
             let spec = FlatScalarSpec {
                 elem_bytes: 4,
                 shift: 2,
@@ -936,7 +936,7 @@ pub(crate) fn emit_flat_enum_push(
     match kind {
         FlatEnumKind::Unit => {
             let tag = next_tmp("fetag");
-            let _ = writeln!(body_out, "    {} = load.invariant.i64 {}, align 8", tag, elem_ptr);
+            let _ = writeln!(body_out, "    {} = load.i64 {}, align 8", tag, elem_ptr);
             let mkn = if is_uniq_push {
                 "__kova_mk_flat_i32_push_uniq"
             } else {

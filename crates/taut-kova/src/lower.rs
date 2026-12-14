@@ -1097,6 +1097,9 @@ pub fn emit_kir_from_mir(
             }
         }
 
+        let non_invariant_ptr_vals = collect_non_invariant_ptr_vals(
+            f, &sigs, &agg_slots, &flat_load_slots, &escaping_locals, &stack_array_locals,
+        );
         let val_use_counts = super::record_cow::compute_val_use_counts(f);
         let (fresh_temp_recs, fresh_temp_lists, fresh_temp_enums) =
             super::record_cow::compute_fresh_temp_vals(
@@ -1883,6 +1886,7 @@ pub fn emit_kir_from_mir(
                             local_alloc_recs: &local_alloc_recs,
                             unique_local_records: &unique_local_records,
                             immutable_record_locals: &immutable_record_locals,
+                            non_invariant_ptr_vals: &non_invariant_ptr_vals,
                             tracked_borrow_locals: &tracked_borrow_locals,
                             unboxed_scalar_records: &unboxed_scalar_records,
                             flat_pod_enabled: &flat_pod_enabled,
@@ -1922,6 +1926,7 @@ pub fn emit_kir_from_mir(
                             mvs_cow: &mvs_cow,
                             rmw_cell_locals: &rmw_cell_locals,
                             len_mutated_locals: &len_mutated_locals,
+                            non_invariant_ptr_vals: &non_invariant_ptr_vals,
                             unique_local_lists: &unique_local_lists,
                             unboxed_scalar_records: &unboxed_scalar_records,
                             flat_pod_enabled: &flat_pod_enabled,
