@@ -14,10 +14,18 @@
 use std::collections::BTreeMap;
 use taut_mir::{BasicBlock, MirFunction, MirInst, MirProgram, MirTerminator, MirType, MirVal};
 
+pub use super::tv_trap::KirTvOptions;
+pub(crate) use super::tv_trap::BvExpr;
+use super::tv_trap::{
+    SymOutcome, bv_bool, bv_or, mir_arith_trap, mir_div_trap, mir_neg_checked, sadd64_ovf,
+    smul64_ovf, sneg64_ovf, ssub64_ovf,
+};
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum KirTvStatus {
     ProvedEquivalent,
     Mismatch { counterexample: String },
+    Unknown { reason: String },
     SkippedUnsupported { reason: String },
 }
 
@@ -34,264 +42,13 @@ pub struct KirTranslationValidationReport {
     pub proved: usize,
     pub skipped: usize,
     pub failed: usize,
+    pub unknown: usize,
     pub functions: Vec<KirTvFnResult>,
 }
 
 // =================================================================================================
-// 1. Symbolic 64-bit BitVec + IEEE-754 Float64 Expression AST
+// 1. Canonical Parameter BitVec Encoding (BvExpr AST lives in `tv_trap.rs` for H15 modularity)
 // =================================================================================================
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum BvExpr {
-    Param(usize),
-    Const(i64),
-    Neg(Box<BvExpr>),
-    BitNot(Box<BvExpr>),
-    BoolNot(Box<BvExpr>),
-    Bin(&'static str, Box<BvExpr>, Box<BvExpr>),
-    Cmp(&'static str, Box<BvExpr>, Box<BvExpr>),
-    Ite(Box<BvExpr>, Box<BvExpr>, Box<BvExpr>),
-    CastInt { expr: Box<BvExpr>, bits: u8, signed: bool },
-    FpNeg(Box<BvExpr>),
-    FpBin(&'static str, Box<BvExpr>, Box<BvExpr>),
-    FpCmp(&'static str, Box<BvExpr>, Box<BvExpr>),
-    Sitofp(Box<BvExpr>),
-    Uitofp(Box<BvExpr>),
-    Fptosi(Box<BvExpr>),
-    Fptoui(Box<BvExpr>),
-    F64ToF32Bits(Box<BvExpr>),
-    F32BitsToF64(Box<BvExpr>),
-    Fp32Bin(&'static str, Box<BvExpr>, Box<BvExpr>),
-}
-
-impl BvExpr {
-    pub(crate) fn uses_fp(&self) -> bool {
-        match self {
-            BvExpr::FpNeg(_)
-            | BvExpr::FpBin(_, _, _)
-            | BvExpr::FpCmp(_, _, _)
-            | BvExpr::Sitofp(_)
-            | BvExpr::Uitofp(_)
-            | BvExpr::Fptosi(_)
-            | BvExpr::Fptoui(_)
-            | BvExpr::F64ToF32Bits(_)
-            | BvExpr::F32BitsToF64(_)
-            | BvExpr::Fp32Bin(_, _, _) => true,
-            BvExpr::Neg(a)
-            | BvExpr::BitNot(a)
-            | BvExpr::BoolNot(a)
-            | BvExpr::CastInt { expr: a, .. } => a.uses_fp(),
-            BvExpr::Bin(_, a, b) | BvExpr::Cmp(_, a, b) => a.uses_fp() || b.uses_fp(),
-            BvExpr::Ite(c, t, e) => c.uses_fp() || t.uses_fp() || e.uses_fp(),
-            BvExpr::Param(_) | BvExpr::Const(_) => false,
-        }
-    }
-
-    pub(crate) fn simplify(self) -> Self {
-        match self {
-            BvExpr::Neg(a) => match a.simplify() {
-                BvExpr::Const(v) => BvExpr::Const(v.wrapping_neg()),
-                other => BvExpr::Neg(Box::new(other)),
-            },
-            BvExpr::BitNot(a) => match a.simplify() {
-                BvExpr::Const(v) => BvExpr::Const(!v),
-                other => BvExpr::BitNot(Box::new(other)),
-            },
-            BvExpr::BoolNot(a) => match a.simplify() {
-                BvExpr::Const(v) => BvExpr::Const(if v == 0 { 1 } else { 0 }),
-                other => BvExpr::BoolNot(Box::new(other)),
-            },
-            BvExpr::CastInt { expr, bits, signed } => match expr.simplify() {
-                BvExpr::Const(v) => {
-                    if bits == 0 || bits >= 64 {
-                        BvExpr::Const(v)
-                    } else {
-                        let mask = (1u64 << bits) - 1;
-                        let low = (v as u64) & mask;
-                        if signed {
-                            let sign = 1u64 << (bits - 1);
-                            BvExpr::Const(if (low & sign) != 0 { (low | !mask) as i64 } else { low as i64 })
-                        } else {
-                            BvExpr::Const(low as i64)
-                        }
-                    }
-                }
-                BvExpr::CastInt {
-                    expr: inner,
-                    bits: inner_bits,
-                    signed: inner_signed,
-                } if bits == inner_bits && signed == inner_signed => BvExpr::CastInt {
-                    expr: inner,
-                    bits,
-                    signed,
-                },
-                BvExpr::CastInt {
-                    expr: inner,
-                    bits: inner_bits,
-                    ..
-                } if bits > 0 && bits <= inner_bits => BvExpr::CastInt {
-                    expr: inner,
-                    bits,
-                    signed,
-                },
-                BvExpr::F64ToF32Bits(inner) if bits == 32 && !signed => {
-                    BvExpr::F64ToF32Bits(inner)
-                }
-                other if bits == 0 || bits >= 64 => other,
-                other => BvExpr::CastInt {
-                    expr: Box::new(other),
-                    bits,
-                    signed,
-                },
-            },
-            BvExpr::Bin(op, a, b) => {
-                let la = a.simplify();
-                let rb = b.simplify();
-                if let (BvExpr::Const(x), BvExpr::Const(y)) = (&la, &rb) {
-                    let folded = match op {
-                        "bvadd" => Some(x.wrapping_add(*y)),
-                        "bvsub" => Some(x.wrapping_sub(*y)),
-                        "bvmul" => Some(x.wrapping_mul(*y)),
-                        "bvsdiv" if *y != 0 && !(*x == i64::MIN && *y == -1) => Some(x.wrapping_div(*y)),
-                        "bvudiv" if *y != 0 => Some(((*x as u64) / (*y as u64)) as i64),
-                        "bvsrem" if *y != 0 && !(*x == i64::MIN && *y == -1) => Some(x.wrapping_rem(*y)),
-                        "bvurem" if *y != 0 => Some(((*x as u64) % (*y as u64)) as i64),
-                        "bvand" => Some(x & y),
-                        "bvor" => Some(x | y),
-                        "bvxor" => Some(x ^ y),
-                        "bvshl" => Some(x.wrapping_shl((*y as u64 & 63) as u32)),
-                        "bvashr" => Some(x.wrapping_shr((*y as u64 & 63) as u32)),
-                        "bvlshr" => Some(((*x as u64).wrapping_shr((*y as u64 & 63) as u32)) as i64),
-                        _ => None,
-                    };
-                    if let Some(res) = folded {
-                        return BvExpr::Const(res);
-                    }
-                }
-                BvExpr::Bin(op, Box::new(la), Box::new(rb))
-            }
-            BvExpr::Cmp(op, a, b) => {
-                let la = a.simplify();
-                let rb = b.simplify();
-                if let (BvExpr::Const(x), BvExpr::Const(y)) = (&la, &rb) {
-                    let bres = match op {
-                        "eq" => x == y,
-                        "ne" => x != y,
-                        "bvslt" => x < y,
-                        "bvsle" => x <= y,
-                        "bvsgt" => x > y,
-                        "bvsge" => x >= y,
-                        "bvult" => (*x as u64) < (*y as u64),
-                        "bvule" => (*x as u64) <= (*y as u64),
-                        "bvugt" => (*x as u64) > (*y as u64),
-                        "bvuge" => (*x as u64) >= (*y as u64),
-                        _ => return BvExpr::Cmp(op, Box::new(la), Box::new(rb)),
-                    };
-                    return BvExpr::Const(if bres { 1 } else { 0 });
-                }
-                BvExpr::Cmp(op, Box::new(la), Box::new(rb))
-            }
-            BvExpr::Ite(c, t, e) => {
-                let sc = c.simplify();
-                let st = t.simplify();
-                let se = e.simplify();
-                if let BvExpr::Const(cv) = sc {
-                    return if cv != 0 { st } else { se };
-                }
-                if st == se {
-                    return st;
-                }
-                BvExpr::Ite(Box::new(sc), Box::new(st), Box::new(se))
-            }
-            other => other,
-        }
-    }
-
-    pub(crate) fn to_smt(&self) -> String {
-        match self {
-            BvExpr::Param(i) => format!("arg_{}", i),
-            BvExpr::Const(v) => format!("#x{:016x}", *v as u64),
-            BvExpr::Neg(a) => format!("(bvneg {})", a.to_smt()),
-            BvExpr::BitNot(a) => format!("(bvnot {})", a.to_smt()),
-            BvExpr::BoolNot(a) => format!(
-                "(ite (= {} #x0000000000000000) #x0000000000000001 #x0000000000000000)",
-                a.to_smt()
-            ),
-            BvExpr::Bin(op, a, b) => format!("({} {} {})", op, a.to_smt(), b.to_smt()),
-            BvExpr::Cmp(op, a, b) => {
-                let pred = match *op {
-                    "eq" => format!("(= {} {})", a.to_smt(), b.to_smt()),
-                    "ne" => format!("(not (= {} {}))", a.to_smt(), b.to_smt()),
-                    other => format!("({} {} {})", other, a.to_smt(), b.to_smt()),
-                };
-                format!("(ite {} #x0000000000000001 #x0000000000000000)", pred)
-            }
-            BvExpr::Ite(c, t, e) => format!(
-                "(ite (not (= {} #x0000000000000000)) {} {})",
-                c.to_smt(),
-                t.to_smt(),
-                e.to_smt()
-            ),
-            BvExpr::CastInt { expr, bits, signed } => {
-                if *bits == 0 || *bits >= 64 {
-                    expr.to_smt()
-                } else {
-                    let hi = bits - 1;
-                    let pad = 64 - bits;
-                    let ext = if *signed { "sign_extend" } else { "zero_extend" };
-                    format!("((_ {} {}) ((_ extract {} 0) {}))", ext, pad, hi, expr.to_smt())
-                }
-            }
-            BvExpr::FpNeg(a) => format!("(bvxor {} #x8000000000000000)", a.to_smt()),
-            BvExpr::FpBin(op, a, b) => format!(
-                "(fp_to_bv64 ({} RNE ((_ to_fp 11 53) {}) ((_ to_fp 11 53) {})))",
-                op,
-                a.to_smt(),
-                b.to_smt()
-            ),
-            BvExpr::FpCmp(op, a, b) => {
-                let fa = format!("((_ to_fp 11 53) {})", a.to_smt());
-                let fb = format!("((_ to_fp 11 53) {})", b.to_smt());
-                let pred = match *op {
-                    "oeq" => format!("(fp.eq {} {})", fa, fb),
-                    "one" => format!(
-                        "(and (not (fp.isNaN {})) (not (fp.isNaN {})) (not (fp.eq {} {})))",
-                        fa, fb, fa, fb
-                    ),
-                    "une" => format!("(not (fp.eq {} {}))", fa, fb),
-                    "olt" => format!("(fp.lt {} {})", fa, fb),
-                    "ole" => format!("(fp.leq {} {})", fa, fb),
-                    "ogt" => format!("(fp.gt {} {})", fa, fb),
-                    "oge" => format!("(fp.geq {} {})", fa, fb),
-                    "ord" => format!("(and (not (fp.isNaN {})) (not (fp.isNaN {})))", fa, fb),
-                    "uno" => format!("(or (fp.isNaN {}) (fp.isNaN {}))", fa, fb),
-                    other => format!("(fp.{} {} {})", other, fa, fb),
-                };
-                format!("(ite {} #x0000000000000001 #x0000000000000000)", pred)
-            }
-            BvExpr::Sitofp(a) => format!("(fp_to_bv64 ((_ to_fp 11 53) RNE {}))", a.to_smt()),
-            BvExpr::Uitofp(a) => {
-                format!("(fp_to_bv64 ((_ to_fp_unsigned 11 53) RNE {}))", a.to_smt())
-            }
-            BvExpr::Fptosi(a) => format!("((_ fp.to_sbv 64) RTZ ((_ to_fp 11 53) {}))", a.to_smt()),
-            BvExpr::Fptoui(a) => format!("((_ fp.to_ubv 64) RTZ ((_ to_fp 11 53) {}))", a.to_smt()),
-            BvExpr::F64ToF32Bits(a) => format!(
-                "((_ zero_extend 32) (fp_to_bv32 ((_ to_fp 8 24) RNE ((_ to_fp 11 53) {}))))",
-                a.to_smt()
-            ),
-            BvExpr::F32BitsToF64(a) => format!(
-                "(fp_to_bv64 ((_ to_fp 11 53) RNE ((_ to_fp 8 24) ((_ extract 31 0) {}))))",
-                a.to_smt()
-            ),
-            BvExpr::Fp32Bin(op, a, b) => format!(
-                "((_ zero_extend 32) (fp_to_bv32 ({} RNE ((_ to_fp 8 24) ((_ extract 31 0) {})) ((_ to_fp 8 24) ((_ extract 31 0) {})))))",
-                op,
-                a.to_smt(),
-                b.to_smt()
-            ),
-        }
-    }
-}
 
 pub(crate) fn canonical_param_bv(idx: usize, ty: MirType) -> BvExpr {
     let p = BvExpr::Param(idx);
@@ -317,6 +74,7 @@ pub(crate) fn canonical_param_bv(idx: usize, ty: MirType) -> BvExpr {
 // =================================================================================================
 
 pub(crate) const MAX_STEPS: usize = 96;
+const MAX_CALL_DEPTH: usize = 6;
 
 fn is_scalar_tv_mir_ty(t: MirType) -> bool {
     t.is_int_like() || t.is_float_like() || t == MirType::Bool
@@ -327,6 +85,10 @@ pub(crate) fn eval_mir_inst(
     inst: &MirInst,
     locals: &mut BTreeMap<String, BvExpr>,
     vals: &mut BTreeMap<MirVal, BvExpr>,
+    trap: &mut BvExpr,
+    mir_fns: &BTreeMap<String, &MirFunction>,
+    opts: &KirTvOptions,
+    call_depth: usize,
 ) -> Result<(), String> {
     match inst {
         MirInst::ConstInt { dst, val } => {
@@ -364,7 +126,20 @@ pub(crate) fn eval_mir_inst(
                 || f.val_types.get(operand).copied().is_some_and(MirType::is_float_like);
             let res = match op.as_str() {
                 "Neg" if is_fp => BvExpr::FpNeg(Box::new(v)),
-                "Neg" => BvExpr::Neg(Box::new(v)),
+                "Neg" => {
+                    let width = ty
+                        .int_spec()
+                        .or_else(|| f.val_types.get(dst).and_then(|t| t.int_spec()))
+                        .or_else(|| f.val_int_widths.get(dst).copied());
+                    let use_nsw = !opts.checked_overflow || f.proved_no_overflow_vals.contains(dst);
+                    if use_nsw {
+                        BvExpr::Neg(Box::new(v))
+                    } else {
+                        let (neg_val, neg_ov) = mir_neg_checked(&v, width);
+                        *trap = bv_or(std::mem::replace(trap, BvExpr::Const(0)), neg_ov);
+                        neg_val
+                    }
+                }
                 "BitNot" => {
                     let raw = BvExpr::BitNot(Box::new(v));
                     let narrow = ty
@@ -386,7 +161,15 @@ pub(crate) fn eval_mir_inst(
             };
             vals.insert(*dst, res.simplify());
         }
-        MirInst::BinOp { dst, op, lhs, rhs, ty, .. } => {
+        MirInst::BinOp {
+            dst,
+            op,
+            lhs,
+            rhs,
+            ty,
+            proved_no_overflow,
+            proved_nonzero_div,
+        } => {
             let l = vals
                 .get(lhs)
                 .cloned()
@@ -443,13 +226,56 @@ pub(crate) fn eval_mir_inst(
                 }
             } else {
                 match op.as_str() {
-                    "Add" | "+" => BvExpr::Bin("bvadd", Box::new(l), Box::new(r)),
-                    "Sub" | "-" => BvExpr::Bin("bvsub", Box::new(l), Box::new(r)),
-                    "Mul" | "*" => BvExpr::Bin("bvmul", Box::new(l), Box::new(r)),
-                    "Div" | "/" => BvExpr::Bin("bvsdiv", Box::new(l), Box::new(r)),
-                    "UDiv" => BvExpr::Bin("bvudiv", Box::new(l), Box::new(r)),
-                    "Mod" | "%" => BvExpr::Bin("bvsrem", Box::new(l), Box::new(r)),
-                    "UMod" => BvExpr::Bin("bvurem", Box::new(l), Box::new(r)),
+                    "Add" | "+" | "Sub" | "-" | "Mul" | "*" => {
+                        let smt_op = match op.as_str() {
+                            "Add" | "+" => "bvadd",
+                            "Sub" | "-" => "bvsub",
+                            _ => "bvmul",
+                        };
+                        let raw = BvExpr::Bin(smt_op, Box::new(l.clone()), Box::new(r.clone())).simplify();
+                        let use_nsw = !opts.checked_overflow || *proved_no_overflow;
+                        if !use_nsw {
+                            let ov = mir_arith_trap(op.as_str(), &l, &r, &raw, narrow);
+                            *trap = bv_or(std::mem::replace(trap, BvExpr::Const(0)), ov);
+                            raw
+                        } else if !*proved_no_overflow {
+                            if let Some((bits @ (8 | 16 | 32), signed)) = narrow {
+                                BvExpr::CastInt {
+                                    expr: Box::new(raw),
+                                    bits,
+                                    signed,
+                                }
+                            } else {
+                                raw
+                            }
+                        } else {
+                            raw
+                        }
+                    }
+                    "Div" | "/" | "Mod" | "%" => {
+                        let is_unsigned = narrow.is_some_and(|(_, signed)| !signed);
+                        let need_div0 = opts.checked_overflow && !*proved_nonzero_div;
+                        let need_min_m1 =
+                            opts.checked_overflow && !*proved_no_overflow && !is_unsigned;
+                        if need_div0 || need_min_m1 {
+                            let ov = mir_div_trap(&l, &r, is_unsigned, narrow, need_div0, need_min_m1);
+                            *trap = bv_or(std::mem::replace(trap, BvExpr::Const(0)), ov);
+                        }
+                        let smt_op = if matches!(op.as_str(), "Mod" | "%") {
+                            "bvsrem"
+                        } else {
+                            "bvsdiv"
+                        };
+                        BvExpr::Bin(smt_op, Box::new(l), Box::new(r))
+                    }
+                    "UDiv" | "UMod" => {
+                        if opts.checked_overflow && !*proved_nonzero_div {
+                            let ov = mir_div_trap(&l, &r, true, narrow, true, false);
+                            *trap = bv_or(std::mem::replace(trap, BvExpr::Const(0)), ov);
+                        }
+                        let smt_op = if op == "UMod" { "bvurem" } else { "bvudiv" };
+                        BvExpr::Bin(smt_op, Box::new(l), Box::new(r))
+                    }
                     "BitAnd" | "&" => BvExpr::Bin("bvand", Box::new(l), Box::new(r)),
                     "BitOr" | "|" => BvExpr::Bin("bvor", Box::new(l), Box::new(r)),
                     "BitXor" | "^" => BvExpr::Bin("bvxor", Box::new(l), Box::new(r)),
@@ -597,7 +423,36 @@ pub(crate) fn eval_mir_inst(
                     let base = if arg0_fp { get(0)? } else { BvExpr::Sitofp(Box::new(get(0)?)) };
                     BvExpr::F32BitsToF64(Box::new(BvExpr::F64ToF32Bits(Box::new(base))))
                 }
-                other => return Err(format!("external/non-scalar MIR call `{}`", other)),
+                other => {
+                    if call_depth < MAX_CALL_DEPTH
+                        && let Some(&callee_fn) = mir_fns.get(other)
+                        && callee_fn.inout_params.is_empty()
+                        && callee_fn.params.len() == args.len()
+                        && callee_fn.param_types.iter().all(|&t| is_scalar_tv_mir_ty(t))
+                        && (is_scalar_tv_mir_ty(callee_fn.ret_mir_ty)
+                            || callee_fn.ret_mir_ty == MirType::Unit)
+                    {
+                        let mut c_locals = BTreeMap::new();
+                        for (i, (pname, _)) in callee_fn.params.iter().enumerate() {
+                            c_locals.insert(pname.clone(), get(i)?);
+                        }
+                        let cout = eval_mir_block(
+                            callee_fn,
+                            0,
+                            c_locals,
+                            BTreeMap::new(),
+                            BvExpr::Const(0),
+                            mir_fns,
+                            opts,
+                            0,
+                            call_depth + 1,
+                        )?;
+                        *trap = bv_or(std::mem::replace(trap, BvExpr::Const(0)), cout.trap);
+                        cout.val
+                    } else {
+                        return Err(format!("external/non-scalar MIR call `{}`", other));
+                    }
+                }
             };
             vals.insert(*dst, res.simplify());
         }
@@ -654,8 +509,12 @@ fn eval_mir_block(
     bb_idx: usize,
     mut locals: BTreeMap<String, BvExpr>,
     mut vals: BTreeMap<MirVal, BvExpr>,
+    mut trap: BvExpr,
+    mir_fns: &BTreeMap<String, &MirFunction>,
+    opts: &KirTvOptions,
     steps: usize,
-) -> Result<BvExpr, String> {
+    call_depth: usize,
+) -> Result<SymOutcome, String> {
     if steps > MAX_STEPS {
         return Err("MIR loop/CFG depth exceeded bounded TV unroll budget".into());
     }
@@ -664,15 +523,17 @@ fn eval_mir_block(
         .get(bb_idx)
         .ok_or_else(|| format!("invalid MIR block {}", bb_idx))?;
     for inst in &bb.insts {
-        eval_mir_inst(f, inst, &mut locals, &mut vals)?;
+        eval_mir_inst(f, inst, &mut locals, &mut vals, &mut trap, mir_fns, opts, call_depth)?;
     }
     match &bb.term {
-        MirTerminator::Return(Some(v)) => vals
-            .get(v)
-            .cloned()
-            .map(BvExpr::simplify)
-            .ok_or_else(|| format!("missing MIR ret {:?}", v)),
-        MirTerminator::Return(None) => Ok(BvExpr::Const(0)),
+        MirTerminator::Return(Some(v)) => {
+            let rv = vals
+                .get(v)
+                .cloned()
+                .ok_or_else(|| format!("missing MIR ret {:?}", v))?;
+            Ok(SymOutcome::with_trap(rv, trap))
+        }
+        MirTerminator::Return(None) => Ok(SymOutcome::with_trap(BvExpr::Const(0), trap)),
         MirTerminator::Jump { target, args } => {
             let tbb = f
                 .blocks
@@ -685,7 +546,17 @@ fn eval_mir_block(
                     .ok_or_else(|| format!("missing jump arg {:?}", av))?;
                 vals.insert(bp.val, v);
             }
-            eval_mir_block(f, target.0 as usize, locals, vals, steps + 1)
+            eval_mir_block(
+                f,
+                target.0 as usize,
+                locals,
+                vals,
+                trap,
+                mir_fns,
+                opts,
+                steps + 1,
+                call_depth,
+            )
         }
         MirTerminator::Branch {
             cond,
@@ -699,7 +570,7 @@ fn eval_mir_block(
                 .cloned()
                 .ok_or_else(|| format!("missing branch cond {:?}", cond))?
                 .simplify();
-            let eval_arm = |tgt: usize, targs: &[MirVal]| -> Result<BvExpr, String> {
+            let eval_arm = |tgt: usize, targs: &[MirVal]| -> Result<SymOutcome, String> {
                 let mut avals = vals.clone();
                 let tbb = f
                     .blocks
@@ -712,7 +583,17 @@ fn eval_mir_block(
                         .ok_or_else(|| format!("missing arm arg {:?}", av))?;
                     avals.insert(bp.val, v);
                 }
-                eval_mir_block(f, tgt, locals.clone(), avals, steps + 1)
+                eval_mir_block(
+                    f,
+                    tgt,
+                    locals.clone(),
+                    avals,
+                    trap.clone(),
+                    mir_fns,
+                    opts,
+                    steps + 1,
+                    call_depth,
+                )
             };
             if let BvExpr::Const(k) = cv {
                 return if k != 0 {
@@ -723,9 +604,9 @@ fn eval_mir_block(
             }
             let tv = eval_arm(then_bb.0 as usize, then_args)?;
             let ev = eval_arm(else_bb.0 as usize, else_args)?;
-            Ok(BvExpr::Ite(Box::new(cv), Box::new(tv), Box::new(ev)).simplify())
+            Ok(SymOutcome::ite(cv, tv, ev))
         }
-        MirTerminator::Unreachable => Err("MIR reached unreachable/trap".into()),
+        MirTerminator::Unreachable => Ok(SymOutcome::trapped()),
     }
 }
 
@@ -919,6 +800,9 @@ pub(crate) fn eval_kir_non_term_line(
     regs: &mut BTreeMap<String, BvExpr>,
     reg_widths: &mut BTreeMap<String, u8>,
     slots: &mut BTreeMap<String, BvExpr>,
+    trap: &mut BvExpr,
+    kir_fns: &BTreeMap<String, ParsedKirFn>,
+    call_depth: usize,
 ) -> Result<bool, String> {
     if line.starts_with("ret")
         || line.starts_with("jmp ")
@@ -1047,6 +931,9 @@ pub(crate) fn eval_kir_non_term_line(
         }
         if op.starts_with("neg.") {
             let v = eval_kir_operand(rest, regs)?;
+            if op == "neg.ovf.i64" {
+                *trap = bv_or(std::mem::replace(trap, BvExpr::Const(0)), sneg64_ovf(&v));
+            }
             regs.insert(dst.clone(), BvExpr::Neg(Box::new(v)).simplify());
             reg_widths.insert(dst, 64);
             return Ok(false);
@@ -1172,6 +1059,43 @@ pub(crate) fn eval_kir_non_term_line(
                             return Ok(false);
                         }
                     }
+                    if call_depth < MAX_CALL_DEPTH
+                        && let Some(kcallee) = kir_fns.get(callee)
+                        && kcallee.params.len() == args.len()
+                    {
+                        let mut c_regs = BTreeMap::new();
+                        let mut c_widths = BTreeMap::new();
+                        for (pn, an) in kcallee.params.iter().zip(args.iter()) {
+                            c_regs.insert(pn.clone(), eval_kir_operand(an, regs)?);
+                            c_widths.insert(pn.clone(), reg_widths.get(*an).copied().unwrap_or(64));
+                        }
+                        let cout = eval_kir_block(
+                            kcallee,
+                            &kcallee.entry_lbl,
+                            c_regs,
+                            c_widths,
+                            BTreeMap::new(),
+                            BvExpr::Const(0),
+                            kir_fns,
+                            0,
+                            call_depth + 1,
+                        )?;
+                        *trap = bv_or(std::mem::replace(trap, BvExpr::Const(0)), cout.trap);
+                        let ret_w = if op.ends_with(".i1") {
+                            1
+                        } else if op.ends_with(".i8") {
+                            8
+                        } else if op.ends_with(".i16") {
+                            16
+                        } else if op.ends_with(".i32") || op.ends_with(".f32") {
+                            32
+                        } else {
+                            64
+                        };
+                        regs.insert(dst.clone(), cout.val);
+                        reg_widths.insert(dst, ret_w);
+                        return Ok(false);
+                    }
                 }
             }
         }
@@ -1265,12 +1189,9 @@ pub(crate) fn eval_kir_non_term_line(
         if op == "intrin.umulh.i64" {
             let parts: Vec<&str> = rest.split(',').map(str::trim).collect();
             if parts.len() == 2 {
-                // High 64 bits of unsigned 64x64 multiply (only feeds checked-overflow trap guard).
-                let _ = (
-                    eval_kir_operand(parts[0], regs)?,
-                    eval_kir_operand(parts[1], regs)?,
-                );
-                regs.insert(dst.clone(), BvExpr::Const(0));
+                let a = eval_kir_operand(parts[0], regs)?;
+                let b = eval_kir_operand(parts[1], regs)?;
+                regs.insert(dst.clone(), BvExpr::Umulh(Box::new(a), Box::new(b)).simplify());
                 reg_widths.insert(dst, 64);
                 return Ok(false);
             }
@@ -1293,6 +1214,13 @@ pub(crate) fn eval_kir_non_term_line(
         if parts.len() == 2 {
             let a = eval_kir_operand(parts[0], regs)?;
             let b = eval_kir_operand(parts[1], regs)?;
+            if op == "add.ovf.i64" {
+                *trap = bv_or(std::mem::replace(trap, BvExpr::Const(0)), sadd64_ovf(&a, &b));
+            } else if op == "sub.ovf.i64" {
+                *trap = bv_or(std::mem::replace(trap, BvExpr::Const(0)), ssub64_ovf(&a, &b));
+            } else if op == "mul.ovf.i64" {
+                *trap = bv_or(std::mem::replace(trap, BvExpr::Const(0)), smul64_ovf(&a, &b));
+            }
             let expr = match base_op {
                 "add" => BvExpr::Bin("bvadd", Box::new(a), Box::new(b)),
                 "sub" => BvExpr::Bin("bvsub", Box::new(a), Box::new(b)),
@@ -1332,8 +1260,11 @@ fn eval_kir_block(
     mut regs: BTreeMap<String, BvExpr>,
     mut reg_widths: BTreeMap<String, u8>,
     mut slots: BTreeMap<String, BvExpr>,
+    mut trap: BvExpr,
+    kir_fns: &BTreeMap<String, ParsedKirFn>,
     steps: usize,
-) -> Result<BvExpr, String> {
+    call_depth: usize,
+) -> Result<SymOutcome, String> {
     if steps > MAX_STEPS {
         return Err("KIR loop/CFG depth exceeded bounded TV unroll budget".into());
     }
@@ -1342,14 +1273,25 @@ fn eval_kir_block(
         .get(lbl)
         .ok_or_else(|| format!("missing KIR block `{}`", lbl))?;
     for line in &bb.lines {
-        if !eval_kir_non_term_line(line, &mut regs, &mut reg_widths, &mut slots)? {
+        if !eval_kir_non_term_line(
+            line,
+            &mut regs,
+            &mut reg_widths,
+            &mut slots,
+            &mut trap,
+            kir_fns,
+            call_depth,
+        )? {
             continue;
         }
+        if line.starts_with("trap") || line.starts_with("unreachable") {
+            return Ok(SymOutcome::trapped());
+        }
         if line == "ret" {
-            return Ok(BvExpr::Const(0));
+            return Ok(SymOutcome::with_trap(BvExpr::Const(0), trap));
         }
         if let Some(rv) = line.strip_prefix("ret ") {
-            return Ok(eval_kir_operand(rv, &regs)?.simplify());
+            return Ok(SymOutcome::with_trap(eval_kir_operand(rv, &regs)?, trap));
         }
         if let Some(rest) = line.strip_prefix("jmp ") {
             let (tgt, args) = parse_kir_target_and_args(rest)?;
@@ -1363,7 +1305,17 @@ fn eval_kir_block(
                 nregs.insert(pn.clone(), eval_kir_operand(an, &regs)?);
                 nw.insert(pn.clone(), reg_widths.get(an.trim()).copied().unwrap_or(64));
             }
-            return eval_kir_block(kfn, &tgt, nregs, nw, slots, steps + 1);
+            return eval_kir_block(
+                kfn,
+                &tgt,
+                nregs,
+                nw,
+                slots,
+                trap,
+                kir_fns,
+                steps + 1,
+                call_depth,
+            );
         }
         if let Some(rest) = line
             .strip_prefix("br.cold ")
@@ -1376,7 +1328,7 @@ fn eval_kir_block(
             let cv = eval_kir_operand(parts[0], &regs)?.simplify();
             let (t_lbl, t_args) = parse_kir_target_and_args(parts[1])?;
             let (e_lbl, e_args) = parse_kir_target_and_args(parts[2])?;
-            let eval_arm = |tgt: &str, a_list: &[String]| -> Result<BvExpr, String> {
+            let eval_arm = |tgt: &str, a_list: &[String], arm_trap: BvExpr| -> Result<SymOutcome, String> {
                 let tbb = kfn
                     .blocks
                     .get(tgt)
@@ -1387,31 +1339,45 @@ fn eval_kir_block(
                     nregs.insert(pn.clone(), eval_kir_operand(an, &regs)?);
                     nw.insert(pn.clone(), reg_widths.get(an.trim()).copied().unwrap_or(64));
                 }
-                eval_kir_block(kfn, tgt, nregs, nw, slots.clone(), steps + 1)
+                eval_kir_block(
+                    kfn,
+                    tgt,
+                    nregs,
+                    nw,
+                    slots.clone(),
+                    arm_trap,
+                    kir_fns,
+                    steps + 1,
+                    call_depth,
+                )
             };
             if let BvExpr::Const(k) = cv {
                 return if k != 0 {
-                    eval_arm(&t_lbl, &t_args)
+                    eval_arm(&t_lbl, &t_args, trap)
                 } else {
-                    eval_arm(&e_lbl, &e_args)
+                    eval_arm(&e_lbl, &e_args, trap)
                 };
             }
-            // Checked unsigned/narrow overflow trap guard (`br %ov, uov_trap_N(), uov_ok_N()`):
-            // follow the non-trapping continuation block, matching `add.ovf.i64` semantics.
+            // Checked overflow / div-by-zero trap guard (`br %ov, uov_trap_N(), uov_ok_N()`):
+            // accumulate exact trap predicate into `trap` and continue along the ok block so
+            // consecutive checks compose linearly without exponential ITE blowup!
             let is_pure_trap_blk = |lbl_name: &str| {
-                kfn.blocks
-                    .get(lbl_name)
-                    .is_some_and(|b| b.lines.len() == 1 && b.lines[0].starts_with("trap"))
+                kfn.blocks.get(lbl_name).is_some_and(|b| {
+                    b.lines.len() == 1
+                        && (b.lines[0].starts_with("trap") || b.lines[0].starts_with("unreachable"))
+                })
             };
             if is_pure_trap_blk(&t_lbl) {
-                return eval_arm(&e_lbl, &e_args);
+                let next_trap = bv_or(trap, bv_bool(cv));
+                return eval_arm(&e_lbl, &e_args, next_trap);
             }
             if is_pure_trap_blk(&e_lbl) {
-                return eval_arm(&t_lbl, &t_args);
+                let next_trap = bv_or(trap, BvExpr::BoolNot(Box::new(cv)).simplify());
+                return eval_arm(&t_lbl, &t_args, next_trap);
             }
-            let tv = eval_arm(&t_lbl, &t_args)?;
-            let ev = eval_arm(&e_lbl, &e_args)?;
-            return Ok(BvExpr::Ite(Box::new(cv), Box::new(tv), Box::new(ev)).simplify());
+            let tv = eval_arm(&t_lbl, &t_args, trap.clone())?;
+            let ev = eval_arm(&e_lbl, &e_args, trap)?;
+            return Ok(SymOutcome::ite(cv, tv, ev));
         }
         if let Some(rest) = line.strip_prefix("switch ") {
             // `switch %v, default_lbl(), [0 => arm0(), 1 => arm1()]`
@@ -1423,7 +1389,7 @@ fn eval_kir_block(
             }
             let sv = eval_kir_operand(head[0], &regs)?.simplify();
             let (def_lbl, def_args) = parse_kir_target_and_args(head[1])?;
-            let eval_arm = |tgt: &str, a_list: &[String]| -> Result<BvExpr, String> {
+            let eval_arm = |tgt: &str, a_list: &[String]| -> Result<SymOutcome, String> {
                 let tbb = kfn
                     .blocks
                     .get(tgt)
@@ -1434,7 +1400,17 @@ fn eval_kir_block(
                     nregs.insert(pn.clone(), eval_kir_operand(an, &regs)?);
                     nw.insert(pn.clone(), reg_widths.get(an.trim()).copied().unwrap_or(64));
                 }
-                eval_kir_block(kfn, tgt, nregs, nw, slots.clone(), steps + 1)
+                eval_kir_block(
+                    kfn,
+                    tgt,
+                    nregs,
+                    nw,
+                    slots.clone(),
+                    trap.clone(),
+                    kir_fns,
+                    steps + 1,
+                    call_depth,
+                )
             };
             let mut acc = eval_arm(&def_lbl, &def_args)?;
             let arms_str = rest[lb + 1..rb].trim();
@@ -1448,7 +1424,7 @@ fn eval_kir_block(
                         let (tl, ta) = parse_kir_target_and_args(tgt_str)?;
                         let arm_v = eval_arm(&tl, &ta)?;
                         let cond = BvExpr::Cmp("eq", Box::new(sv.clone()), Box::new(BvExpr::Const(k)));
-                        acc = BvExpr::Ite(Box::new(cond), Box::new(arm_v), Box::new(acc)).simplify();
+                        acc = SymOutcome::ite(cond, arm_v, acc);
                     }
                 }
             }
@@ -1523,7 +1499,7 @@ pub(crate) fn run_z3_equivalence_query(
                     counterexample: model.trim().to_string(),
                 })
             }
-            other => Ok(KirTvStatus::SkippedUnsupported {
+            other => Ok(KirTvStatus::Unknown {
                 reason: format!("z3 returned `{}`", other),
             }),
         }
@@ -1558,17 +1534,32 @@ fn kir_symbol_for_mir_fn(mir_name: &str, kir_fns: &BTreeMap<String, ParsedKirFn>
     None
 }
 
-/// Formally validates bit-for-bit `QF_BV` / `QF_FPBV` semantic equivalence between every eligible
-/// scalar/control-flow `MirFunction` in `mir` and its lowered Kova KIR function in `kir_text`.
+/// Formally validates bit-for-bit `QF_BV` / `QF_FPBV` semantic equivalence (with wrapping
+/// arithmetic defaults) between every eligible scalar/control-flow `MirFunction` in `mir` and
+/// its lowered Kova KIR function in `kir_text`.
 pub fn validate_mir_to_kir(
     mir: &MirProgram,
     kir_text: &str,
 ) -> Result<KirTranslationValidationReport, String> {
+    validate_mir_vs_kir(mir, kir_text, &KirTvOptions { checked_overflow: false })
+}
+
+/// Formally validates bit-for-bit `QF_BV` / `QF_FPBV` return-value AND trap equivalence
+/// (`forall args. mir_traps(args) == kir_traps(args) /\ (!mir_traps => mir_ret == kir_ret)`)
+/// between every eligible scalar/control-flow `MirFunction` in `mir` and its lowered Kova KIR.
+pub fn validate_mir_vs_kir(
+    mir: &MirProgram,
+    kir_text: &str,
+    opts: &KirTvOptions,
+) -> Result<KirTranslationValidationReport, String> {
     let kir_fns = parse_kir_functions(kir_text);
+    let mir_fn_map: BTreeMap<String, &MirFunction> =
+        mir.functions.iter().map(|f| (f.name.clone(), f)).collect();
     let mut results = Vec::new();
     let mut proved = 0usize;
     let mut skipped = 0usize;
     let mut failed = 0usize;
+    let mut unknown = 0usize;
 
     for mfn in &mir.functions {
         let Some(ksym) = kir_symbol_for_mir_fn(&mfn.name, &kir_fns) else {
@@ -1613,35 +1604,89 @@ pub fn validate_mir_to_kir(
         }
 
         let status = match (
-            eval_mir_block(mfn, 0, init_mir, BTreeMap::new(), 0),
-            eval_kir_block(kfn, &kfn.entry_lbl, init_kregs, init_kwidths, BTreeMap::new(), 0),
+            eval_mir_block(
+                mfn,
+                0,
+                init_mir,
+                BTreeMap::new(),
+                BvExpr::Const(0),
+                &mir_fn_map,
+                opts,
+                0,
+                0,
+            ),
+            eval_kir_block(
+                kfn,
+                &kfn.entry_lbl,
+                init_kregs,
+                init_kwidths,
+                BTreeMap::new(),
+                BvExpr::Const(0),
+                &kir_fns,
+                0,
+                0,
+            ),
         ) {
-            (Ok(mir_ret), Ok(kir_ret)) => {
-                if mir_ret == kir_ret {
+            (Ok(mir_out), Ok(kir_out)) => {
+                if mir_out == kir_out {
                     KirTvStatus::ProvedEquivalent
                 } else {
-                    let uses_fp = mir_ret.uses_fp() || kir_ret.uses_fp();
+                    let uses_fp = mir_out.uses_fp() || kir_out.uses_fp();
                     let extra = format!(
-                        "(define-fun mir_ret () (_ BitVec 64) {})\n(define-fun kir_ret () (_ BitVec 64) {})\n",
-                        mir_ret.to_smt(),
-                        kir_ret.to_smt()
+                        "(define-fun mir_ret () (_ BitVec 64) {})\n\
+                         (define-fun kir_ret () (_ BitVec 64) {})\n\
+                         (define-fun mir_trap () (_ BitVec 64) {})\n\
+                         (define-fun kir_trap () (_ BitVec 64) {})\n",
+                        mir_out.val.to_smt(),
+                        kir_out.val.to_smt(),
+                        mir_out.trap.to_smt(),
+                        kir_out.trap.to_smt(),
                     );
-                    let neq = if uses_fp && mfn.ret_mir_ty.is_float_like() {
+                    let ret_neq = if uses_fp && mfn.ret_mir_ty.is_float_like() {
                         "(not (bv64_eq_fp mir_ret kir_ret))".to_string()
                     } else {
                         "(not (= mir_ret kir_ret))".to_string()
                     };
+                    let mut disjuncts = Vec::new();
+                    if mir_out.trap != kir_out.trap {
+                        disjuncts.push("(not (= mir_trap kir_trap))".to_string());
+                    }
+                    if mir_out.val != kir_out.val {
+                        if mir_out.trap == BvExpr::Const(0) {
+                            disjuncts.push(ret_neq);
+                        } else {
+                            disjuncts.push(format!(
+                                "(and (= mir_trap #x0000000000000000) {})",
+                                ret_neq
+                            ));
+                        }
+                    }
+                    let mut get_vals: Vec<String> = (0..mfn.params.len())
+                        .map(|i| format!("arg_{}", i))
+                        .collect();
+                    get_vals.push("mir_ret".into());
+                    get_vals.push("kir_ret".into());
+                    get_vals.push("mir_trap".into());
+                    get_vals.push("kir_trap".into());
                     run_z3_equivalence_query(
                         mfn.params.len(),
                         uses_fp,
                         &extra,
-                        &[neq],
-                        "mir_ret kir_ret",
+                        &disjuncts,
+                        &get_vals.join(" "),
                     )?
                 }
             }
             (Err(me), _) | (_, Err(me)) => {
-                if let Some(loop_status) = super::tv_loop_cutpoint::try_validate_kir_loop_cutpoint(mfn, kfn)? {
+                if let Some(loop_status) =
+                    super::tv_loop_cutpoint::try_validate_kir_loop_cutpoint(
+                        mfn,
+                        kfn,
+                        &mir_fn_map,
+                        &kir_fns,
+                        opts,
+                    )?
+                {
                     loop_status
                 } else {
                     KirTvStatus::SkippedUnsupported { reason: me }
@@ -1653,6 +1698,7 @@ pub fn validate_mir_to_kir(
             KirTvStatus::ProvedEquivalent => proved += 1,
             KirTvStatus::SkippedUnsupported { .. } => skipped += 1,
             KirTvStatus::Mismatch { .. } => failed += 1,
+            KirTvStatus::Unknown { .. } => unknown += 1,
         }
         results.push(KirTvFnResult {
             fn_name: mfn.name.clone(),
@@ -1667,15 +1713,17 @@ pub fn validate_mir_to_kir(
             KirTvStatus::ProvedEquivalent => proved += 1,
             KirTvStatus::SkippedUnsupported { .. } => skipped += 1,
             KirTvStatus::Mismatch { .. } => failed += 1,
+            KirTvStatus::Unknown { .. } => unknown += 1,
         }
         results.push(mk_res);
     }
 
     Ok(KirTranslationValidationReport {
-        ok: failed == 0,
+        ok: failed == 0 && unknown == 0,
         proved,
         skipped,
         failed,
+        unknown,
         functions: results,
     })
 }

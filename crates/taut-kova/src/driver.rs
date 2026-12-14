@@ -710,25 +710,25 @@ pub fn compile_owned_mir_with_kova(
     let mut tv_skipped = 0usize;
     if opts.validate_lowering {
         let t_tv = Instant::now();
-        let tv = crate::translation_validation::validate_mir_to_kir(&mir, &kir.kir_text)?;
+        let tv_opts = crate::translation_validation::KirTvOptions { checked_overflow: opts.checked_overflow };
+        let tv = crate::translation_validation::validate_mir_vs_kir(&mir, &kir.kir_text, &tv_opts)?;
         tv_ms = t_tv.elapsed().as_secs_f64() * 1000.0;
         tv_proved = tv.proved;
         tv_skipped = tv.skipped;
         if !tv.ok {
             let mut details = String::new();
             for fr in &tv.functions {
-                if let crate::translation_validation::KirTvStatus::Mismatch { counterexample } =
-                    &fr.status
-                {
-                    details.push_str(&format!(
-                        "\n  - `{}` (@{}): counterexample: {}",
-                        fr.fn_name, fr.kir_symbol, counterexample
-                    ));
+                match &fr.status {
+                    crate::translation_validation::KirTvStatus::Mismatch { counterexample } =>
+                        details.push_str(&format!("\n  - `{}` (@{}): counterexample: {}", fr.fn_name, fr.kir_symbol, counterexample)),
+                    crate::translation_validation::KirTvStatus::Unknown { reason } =>
+                        details.push_str(&format!("\n  - `{}` (@{}): solver unknown: {}", fr.fn_name, fr.kir_symbol, reason)),
+                    _ => {}
                 }
             }
             return Err(format!(
-                "FAIL-CLOSED: MIR -> Kova KIR translation validation failed ({} mismatch(es)):{}",
-                tv.failed, details
+                "FAIL-CLOSED: MIR -> Kova KIR translation validation failed ({} mismatch, {} unknown):{}",
+                tv.failed, tv.unknown, details
             ));
         }
     }

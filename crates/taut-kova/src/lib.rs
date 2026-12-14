@@ -34,6 +34,7 @@ pub mod stack_arrays;
 pub mod translation_validation;
 pub mod tv_bytes_mk;
 pub mod tv_loop_cutpoint;
+pub mod tv_trap;
 pub mod types;
 pub mod types_infer;
 pub mod validate;
@@ -66,7 +67,8 @@ pub use split::{
     KirUnit, KovaPkgMap, extract_kova_pkg_map, for_each_split_kir_unit, split_kir_by_package,
 };
 pub use translation_validation::{
-    KirTranslationValidationReport, KirTvFnResult, KirTvStatus, validate_mir_to_kir,
+    KirTranslationValidationReport, KirTvFnResult, KirTvOptions, KirTvStatus, validate_mir_to_kir,
+    validate_mir_vs_kir,
 };
 
 #[cfg(test)]
