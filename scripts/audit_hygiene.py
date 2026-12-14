@@ -452,7 +452,6 @@ def check_arch_modularity_ratchets(errors: list[str]) -> None:
     # lowering rather than re-expanding per-backend AST emitters (`D-23` / `D-25`).
     ast_caps = [
         ("crates/taut-cli/src", 5, 10, "centralize AST queries in crates/taut-syntax/src/ast_helpers.rs"),
-        ("crates/taut-wasm/src", 110, 30, "route new Wasm32 codegen through single-source taut-mir lowering"),
         ("crates/taut-codegen/src", 0, 0, "taut-codegen is 100% single-source taut-mir; never re-introduce direct AST lowering"),
         ("crates/taut-llvm/src", 0, 0, "taut-llvm is 100% single-source taut-mir; never re-introduce direct AST lowering"),
     ]
@@ -471,13 +470,7 @@ def check_arch_modularity_ratchets(errors: list[str]) -> None:
             errors.append(
                 f"[H15:ast-sprawl] {rel_dir} contains {st} `Stmt::` matches (cap <= {st_cap}; {hint})"
             )
-    # Enforce clean leaf crate boundaries for `taut-wasm`, `taut-kova`, and `taut-llvm` (`D-25`/`D-75`).
-    wasm_deps = _parse_cargo_deps_section(ROOT / "crates/taut-wasm/Cargo.toml")
-    for forbidden_dep in ("taut-llvm", "taut-kova", "taut-codegen"):
-        if forbidden_dep in wasm_deps:
-            errors.append(
-                f"[H15:crate-dag] `taut-wasm` must stay independent of `{forbidden_dep}`"
-            )
+    # Enforce clean leaf crate boundaries for `taut-kova` and `taut-llvm` (`D-25`/`D-75`).
     kova_deps = _parse_cargo_deps_section(ROOT / "crates/taut-kova/Cargo.toml")
     for forbidden_dep in ("taut-llvm", "taut-codegen", "taut-wasm"):
         if forbidden_dep in kova_deps:

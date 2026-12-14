@@ -20,7 +20,8 @@ use taut_mir::{eval_mir_fn, lower_program_to_ssa_mir};
 use taut_pkg::{LoadMode, load_package};
 use taut_syntax::parse;
 use taut_verify::check_program;
-use taut_wasm::wasm_general::compile_program_to_wasm_with_mir_stats;
+mod common;
+use common::compile_program_to_wasm_with_mir_stats;
 
 static PERCEUS_LOCK: Mutex<()> = Mutex::new(());
 

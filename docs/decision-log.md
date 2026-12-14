@@ -411,6 +411,20 @@ With Pure-Taut `kova` achieving native-speed AOT/JIT parity, `packages/taut-rt/`
    - Completing `taut-verify` and `taut-cli`/LSP in Pure Taut, demoting `taut-llvm` to an optional external backend plugin, and compiling the Web Playground via `kova --target wasm32` eliminate mandatory Rust and LLVM build dependencies from day-to-day Taut development.
    - Freezing the Rust Stage-0 seed and gating on 3-stage Diverse Double-Compiling (`S1 == S2A == S2B`, bit-exact) defends against Ken Thompson trust-trusting bootstrap backdoors while preserving reproducible builds.
 
+---
+
+## 2026-12-14 · `D-75` Stage 1 Wave 1B — Retire `taut-wasm` & `taut-wasm-client`, Prune Superseded `taut-gpu/tile_ir`, Wire Pure-Taut `taut-pkg` & `taut-gpu/codegen`
+
+### Execution & Architectural Notes
+1. **Full Retirement of `crates/taut-wasm-client` & `crates/taut-wasm` (`-7,672` Rust LOC)**:
+   - Added zero-dep `crates/taut-mir/src/wasm_json.rs` (`mir_version = 1`, encoding 64-bit integer/float constants via split unsigned 32-bit `lo`/`hi` pairs to preserve exact `i64::MIN`/`u64`/`-0.0`/`NaN` bit patterns across JSON) and Pure-Taut `packages/taut-wasm/{mir_rt.taut, mir_lower.taut}` (`emit-mir` + `emit-client`), compiling 100% of Wasm 1.0 MVP targets (`taut build-wasm` and `taut-codegen` 4-way Node/V8 parity suites) through the cached Pure-Taut `packages/taut-wasm` binary with zero Rust Wasm emitter remaining.
+2. **Option A Pruning of `crates/taut-gpu` (`~-3.7k` Rust LOC) & Pure-Taut `--emit-hip` Wiring**:
+   - Deleted superseded static-header / auto-tile Rust modules (`tile_ir/auto_tile.rs`, `tile_ir/emit_metal/tile_kernels.rs`, `tile_ir/emit_metal/decode_moe_bwd.rs`, and dead static CUDA/TPU header templates in `tile_ir/emit_cuda_tpu.rs`) while preserving live Metal MSL, Vulkan SPIR-V (`glslc`), and IREE `tensor_graph` CI coverage.
+   - Added `crates/taut-syntax/src/gpu_ir_json.rs` + `crates/taut-cli/src/cli/pure_gpu.rs` wiring `--emit-hip` directly onto Pure-Taut `packages/taut-gpu/codegen/` (`completeness_v2_e2e` 6-backend live audit GREEN); full retirement of `crates/taut-gpu` (`tensor_graph` + live `tile_ir` + `@gpu.kernel`) is scoped for dedicated Wave 1C.
+3. **Pure-Taut `packages/taut-pkg` CLI Integration & Rust Shrink**:
+   - Hardened `packages/taut-pkg/lockfile.taut` (`hash_package_tree` with component-wise path sorting matching Rust `Path::cmp` and manifest `include` file parity) and wired `taut pkg {tree, lock, verify, check, info}` onto cached Pure-Taut `packages/taut-pkg/` via `crates/taut-cli/src/cli/pure_pkg.rs`, deleting superseded Rust `format_dep_tree` and dead wrappers (`http_request`, `sync_git_dependencies`, `fnv_hex_dir`) while keeping the 4 `crates/taut-verify` test imports and git/registry sync intact.
+
+
 
 
 

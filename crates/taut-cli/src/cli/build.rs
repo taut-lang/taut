@@ -62,9 +62,9 @@ pub(crate) fn cmd_build_wasm(args: &[String]) -> ExitCode {
         }
         println!("Emitted TypeScript Wasm bindings -> `{}`", ts_path.display());
     }
-    let Some(manifest) = report.manifest else {
-        // General-purpose Taut -> standalone `.wasm` compilation!
-        let bytes = match taut_wasm::wasm_general::compile_program_to_wasm(&prog) {
+    let Some(manifest) = report.manifest.clone() else {
+        // General-purpose Taut -> standalone `.wasm` compilation via Pure-Taut `packages/taut-wasm`!
+        let bytes = match super::pure_wasm::compile_program_to_wasm_via_pure_tool(&prog, &report) {
             Ok(b) => b,
             Err(e) => {
                 eprintln!("general wasm32 compilation failed: {}", e);
@@ -102,13 +102,17 @@ pub(crate) fn cmd_build_wasm(args: &[String]) -> ExitCode {
         .unwrap_or(100) as u32;
     let anti_join = manifest.views.iter().any(|v| v.uses_anti_join_overlay);
 
-    let bytes = taut_wasm_client::compile_wasm_client_store(
-        taut_wasm_client::WasmClientConfig {
-            coalesce_ms,
-            anti_join,
-            debounce_cards_ms,
-        },
-    );
+    let bytes = match super::pure_wasm::compile_wasm_client_via_pure_tool(
+        coalesce_ms,
+        anti_join,
+        debounce_cards_ms,
+    ) {
+        Ok(b) => b,
+        Err(e) => {
+            eprintln!("wasm client store compilation failed: {}", e);
+            return ExitCode::from(1);
+        }
+    };
     if let Some(parent) = Path::new(out_path).parent() {
         let _ = fs::create_dir_all(parent);
     }
@@ -617,6 +621,7 @@ pub(crate) fn cmd_build_aot(args: &[String]) -> ExitCode {
     let mut emit_wgsl: Option<PathBuf> = None;
     let mut emit_webgpu: Option<PathBuf> = None;
     let mut emit_cuda: Option<PathBuf> = None;
+    let mut emit_hip: Option<PathBuf> = None;
     let mut emit_spirv_glsl: Option<PathBuf> = None;
     let mut emit_stablehlo: Option<PathBuf> = None;
     let mut emit_mlir: Option<PathBuf> = None;
@@ -691,6 +696,10 @@ pub(crate) fn cmd_build_aot(args: &[String]) -> ExitCode {
             }
             "--emit-cuda" if i + 1 < args.len() => {
                 emit_cuda = Some(PathBuf::from(&args[i + 1]));
+                i += 2;
+            }
+            "--emit-hip" if i + 1 < args.len() => {
+                emit_hip = Some(PathBuf::from(&args[i + 1]));
                 i += 2;
             }
             "--emit-spirv-glsl" if i + 1 < args.len() => {
@@ -942,6 +951,7 @@ pub(crate) fn cmd_build_aot(args: &[String]) -> ExitCode {
         || emit_wgsl.is_some()
         || emit_webgpu.is_some()
         || emit_cuda.is_some()
+        || emit_hip.is_some()
         || emit_spirv_glsl.is_some()
         || emit_stablehlo.is_some()
         || emit_mlir.is_some()
@@ -1546,6 +1556,23 @@ pub(crate) fn cmd_build_aot(args: &[String]) -> ExitCode {
         let _ = fs::write(p, &cuda);
         println!("Emitted NVIDIA CUDA C++/PTX ({} bytes) -> `{}`", cuda.len(), p.display());
     }
+    if let Some(p) = &emit_hip {
+        if let Some(parent) = p.parent() {
+            if !parent.as_os_str().is_empty() {
+                let _ = fs::create_dir_all(parent);
+            }
+        }
+        let stem = Path::new(&file)
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .unwrap_or("taut_gpu");
+        let hip = match super::pure_gpu::emit_gpu_shader_via_pure_tool(&prog, stem, "hip") {
+            Ok(source) => source,
+            Err(error) => { eprintln!("{error}"); return ExitCode::from(1); }
+        };
+        if let Err(error) = fs::write(p, &hip) { eprintln!("{}: {error}", p.display()); return ExitCode::from(1); }
+        println!("Emitted AMD ROCm HIP ({} bytes) -> `{}`", hip.len(), p.display());
+    }
     if let Some(p) = &emit_spirv_glsl {
         if let Some(parent) = p.parent() {
             if !parent.as_os_str().is_empty() {
@@ -1643,7 +1670,7 @@ pub(crate) fn cmd_build_aot(args: &[String]) -> ExitCode {
                 }
             };
         }
-        return match taut_wasm::wasm_general::compile_program_to_wasm(&prog) {
+        return match super::pure_wasm::compile_program_to_wasm_via_pure_tool(&prog, &report) {
             Ok(bytes) => {
                 if let Some(parent) = Path::new(&out_bin).parent() {
                     let _ = fs::create_dir_all(parent);

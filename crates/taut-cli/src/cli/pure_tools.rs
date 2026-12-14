@@ -1,6 +1,6 @@
 //! Pure-Taut CLI Tool Runner (`D-75` Stage 1) — On-demand cached native execution of
-//! `packages/taut-polyglot/` and `packages/taut-evolve/`, replacing the retired Rust
-//! `crates/taut-polyglot` and `crates/taut-evolve` crates with zero CLI or platform regressions.
+//! `packages/taut-{polyglot,evolve,wasm,pkg,gpu/codegen}/`, replacing retired satellite Rust
+//! crates with zero CLI or platform regressions.
 
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::env;
@@ -39,12 +39,14 @@ pub(crate) fn find_pure_tool_entry(pkg_name: &str) -> Result<PathBuf, String> {
             candidates.push(PathBuf::from(trimmed).join(pkg_name).join("main.taut"));
         }
     }
-    if let Ok(sdir) = env::var("TAUT_STD_DIR") {
-        let trimmed = sdir.trim();
-        if !trimmed.is_empty() {
-            let sp = PathBuf::from(trimmed);
-            if let Some(parent) = sp.parent() {
-                candidates.push(parent.join("packages").join(pkg_name).join("main.taut"));
+    for env_key in ["TAUT_STD_DIR", "TAUT_STD"] {
+        if let Ok(sdir) = env::var(env_key) {
+            let trimmed = sdir.trim();
+            if !trimmed.is_empty() {
+                let sp = PathBuf::from(trimmed);
+                if let Some(parent) = sp.parent() {
+                    candidates.push(parent.join("packages").join(pkg_name).join("main.taut"));
+                }
             }
         }
     }
@@ -150,9 +152,10 @@ pub(crate) fn ensure_pure_tool_bin(pkg_name: &str, env_override: &str) -> Result
         .parent()
         .ok_or_else(|| format!("invalid tool entry path `{}`", entry.display()))?;
     let digest = hash_package_sources(pkg_dir)?;
+    let safe_pkg = sanitize_ident(pkg_name);
     let ext = if cfg!(windows) { ".exe" } else { "" };
     let cache_dir = taut_syntax::cache::cache_root().join("pure_tools");
-    let cached_bin = cache_dir.join(format!("{}_{}{}", pkg_name, &digest[..16], ext));
+    let cached_bin = cache_dir.join(format!("{}_{}{}", safe_pkg, &digest[..16], ext));
     if cached_bin.is_file() {
         return Ok(cached_bin);
     }
@@ -176,7 +179,7 @@ pub(crate) fn ensure_pure_tool_bin(pkg_name: &str, env_override: &str) -> Result
         .unwrap_or(0);
     let tmp_bin = cache_dir.join(format!(
         "{}_{}_tmp_{}_{}{}",
-        pkg_name,
+        safe_pkg,
         &digest[..16],
         std::process::id(),
         nanos,

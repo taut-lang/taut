@@ -7,6 +7,7 @@ pub mod derive;
 pub mod desugar;
 pub mod fmt;
 pub mod gpu_ir;
+pub mod gpu_ir_json;
 pub mod graph_calls;
 pub mod hir;
 pub mod ide_ast;

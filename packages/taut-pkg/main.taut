@@ -183,7 +183,8 @@ impl PkgCli {
                 }
             }
             CmdTree => {
-                match resolver.resolve_dir(cfg.dir) {
+                let tree_resolver = PkgResolver { strict_constraints = false }
+                match tree_resolver.resolve_dir(cfg.dir) {
                     Ok(rep) => {
                         if cfg.as_json {
                             io.Console.println(rep.to_json_string())

@@ -432,6 +432,11 @@ impl PkgResolver {
                     return Err("local path dependency `" ++ d.name ++ "` missing `taut.toml` at `" ++ dep_dir ++ "`")
                 }
                 discard self.collect_dir_manifests(dep_dir, depth + 1, seen_dirs, out)?
+            } else {
+                let vendored = pkg_normalize_path(path.Path.join(path.Path.join(dir, ".taut/deps"), d.name))
+                if fs.is_file(path.Path.join(vendored, "taut.toml")) {
+                    discard self.collect_dir_manifests(vendored, depth + 1, seen_dirs, out)?
+                }
             }
         }
         Ok(true)
@@ -467,6 +472,7 @@ impl PkgResolver {
 
     /// Generates a deterministic `Lockfile` from disk for `root_dir`.
     pub fn generate_lockfile_for_dir(self, root_dir Text) Result[Lockfile, Text] {
+        let norm_root = pkg_normalize_path(root_dir)
         let rep = self.resolve_dir(root_dir)?
         var locked List[LockedPkg] = []
         let n = rep.nodes.len()
@@ -474,7 +480,7 @@ impl PkgResolver {
         while i < n {
             let nd = rep.nodes[i]
             let sha = hash_package_tree(nd.dir)?
-            let src = if nd.dir == root_dir { "path:." } else { nd.source }
+            let src = if nd.dir == norm_root { "path:." } else { nd.source }
             locked.push(LockedPkg {
                     idx = LockEntryIdx.from(i),
                     name = nd.name,

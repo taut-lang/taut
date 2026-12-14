@@ -12,38 +12,6 @@ fn default_registry_dir() -> PathBuf {
     PathBuf::from(home).join(".taut").join("registry")
 }
 
-fn fnv_hex_dir(dir: &Path) -> String {
-    let mut h1: u64 = 0xcbf29ce484222325;
-    let mut h2: u64 = 0x9e3779b97f4a7c15;
-    let mut stack = vec![dir.to_path_buf()];
-    let mut files = Vec::new();
-    while let Some(d) = stack.pop() {
-        if let Ok(rd) = fs::read_dir(&d) {
-            for ent in rd.flatten() {
-                let p = ent.path();
-                if p.is_dir() {
-                    if p.file_name().and_then(|n| n.to_str()) != Some(".git") {
-                        stack.push(p);
-                    }
-                } else if p.extension().and_then(|e| e.to_str()).is_some_and(|e| e == "taut" || e == "toml") {
-                    files.push(p);
-                }
-            }
-        }
-    }
-    files.sort();
-    for f in files {
-        if let Ok(bytes) = fs::read(&f) {
-            for &b in &bytes {
-                h1 ^= b as u64;
-                h1 = h1.wrapping_mul(0x100000001b3);
-                h2 = h2.wrapping_mul(0xbf58476d1ce4e5b9) ^ (b as u64);
-            }
-        }
-    }
-    format!("{:016x}{:016x}", h1, h2)
-}
-
 fn copy_pkg_tree(src: &Path, dst: &Path) -> io::Result<()> {
     fs::create_dir_all(dst)?;
     for ent in fs::read_dir(src)? {
@@ -752,8 +720,13 @@ pub(crate) fn cmd_pkg(args: &[String]) -> ExitCode {
                 }
             } else {
                 let reg = PathBuf::from(&reg_spec);
-                let digest = taut_pkg::hash_package_dir(&dir)
-                    .unwrap_or_else(|_| fnv_hex_dir(&dir));
+                let digest = match taut_pkg::hash_package_dir(&dir) {
+                    Ok(d) => d,
+                    Err(e) => {
+                        eprintln!("error: failed to hash package `{}`: {}", dir.display(), e);
+                        return ExitCode::from(1);
+                    }
+                };
                 let pkg_dst = reg.join("packages").join(&pkg_name).join(&pkg_ver);
                 if let Err(e) = copy_pkg_tree(&dir, &pkg_dst) {
                     eprintln!("error: failed to publish package files: {}", e);
@@ -946,18 +919,28 @@ pub(crate) fn cmd_pkg(args: &[String]) -> ExitCode {
                 vec![dir]
             };
             for tdir in targets {
-                match taut_pkg::generate_lockfile(&tdir) {
-                    Ok((content, count)) => {
-                        let lock_path = tdir.join("taut.lock");
-                        if let Err(e) = fs::write(&lock_path, content) {
-                            eprintln!("failed to write `{}`: {}", lock_path.display(), e);
+                if super::pure_pkg::can_use_pure_pkg_lock_verify(&tdir) {
+                    match super::pure_pkg::run_pkg_lock(&tdir) {
+                        Ok(out) => print!("{}", out),
+                        Err(e) => {
+                            eprintln!("error: {}", e);
                             return ExitCode::from(1);
                         }
-                        println!("Locked {} package(s) -> `{}`", count, lock_path.display());
                     }
-                    Err(e) => {
-                        eprintln!("error: {}", e);
-                        return ExitCode::from(1);
+                } else {
+                    match taut_pkg::generate_lockfile(&tdir) {
+                        Ok((content, count)) => {
+                            let lock_path = tdir.join("taut.lock");
+                            if let Err(e) = fs::write(&lock_path, content) {
+                                eprintln!("failed to write `{}`: {}", lock_path.display(), e);
+                                return ExitCode::from(1);
+                            }
+                            println!("Locked {} package(s) -> `{}`", count, lock_path.display());
+                        }
+                        Err(e) => {
+                            eprintln!("error: {}", e);
+                            return ExitCode::from(1);
+                        }
                     }
                 }
             }
@@ -1008,17 +991,27 @@ pub(crate) fn cmd_pkg(args: &[String]) -> ExitCode {
             };
             let mut failed = false;
             for tdir in targets {
-                match taut_pkg::verify_lockfile(&tdir) {
-                    Ok(count) => {
-                        println!(
-                            "PASS: verified {} locked package(s) SHA-256 integrity in `{}`",
-                            count,
-                            tdir.display()
-                        );
+                if super::pure_pkg::can_use_pure_pkg_lock_verify(&tdir) {
+                    match super::pure_pkg::run_pkg_verify_lock(&tdir) {
+                        Ok(out) => print!("{}", out),
+                        Err(e) => {
+                            eprintln!("{}", e);
+                            failed = true;
+                        }
                     }
-                    Err(e) => {
-                        eprintln!("{}", e);
-                        failed = true;
+                } else {
+                    match taut_pkg::verify_lockfile(&tdir) {
+                        Ok(count) => {
+                            println!(
+                                "PASS: verified {} locked package(s) SHA-256 integrity in `{}`",
+                                count,
+                                tdir.display()
+                            );
+                        }
+                        Err(e) => {
+                            eprintln!("{}", e);
+                            failed = true;
+                        }
                     }
                 }
             }
@@ -1048,7 +1041,7 @@ pub(crate) fn cmd_pkg(args: &[String]) -> ExitCode {
                 vec![dir]
             };
             for tdir in targets {
-                match taut_pkg::format_dep_tree(&tdir) {
+                match super::pure_pkg::run_pkg_tree(&tdir) {
                     Ok(tree) => print!("{}", tree),
                     Err(e) => {
                         eprintln!("error: {}", e);
@@ -1403,13 +1396,24 @@ pub(crate) fn cmd_pkg(args: &[String]) -> ExitCode {
                 eprintln!("error: missing `{}`", toml_path.display());
                 return ExitCode::from(1);
             }
-            match taut_pkg::format_dep_tree(&dir) {
+            match super::pure_pkg::run_pkg_tree(&dir) {
                 Ok(tree) => {
                     print!("{}", tree);
                     if dir.join("taut.lock").exists() {
-                        match taut_pkg::verify_lockfile(&dir) {
-                            Ok(count) => {
-                                println!("PASS: manifest & {} locked dependency(ies) verified in `{}`", count, dir.display());
+                        let ver_res = if super::pure_pkg::can_use_pure_pkg_lock_verify(&dir) {
+                            super::pure_pkg::run_pkg_verify_lock(&dir)
+                        } else {
+                            taut_pkg::verify_lockfile(&dir).map(|count| {
+                                format!(
+                                    "PASS: manifest & {} locked dependency(ies) verified in `{}`\n",
+                                    count,
+                                    dir.display()
+                                )
+                            })
+                        };
+                        match ver_res {
+                            Ok(msg) => {
+                                print!("{}", msg);
                                 ExitCode::SUCCESS
                             }
                             Err(e) => {

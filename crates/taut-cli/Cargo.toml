@@ -21,8 +21,6 @@ taut-mir = { workspace = true }
 taut-rt = { workspace = true, optional = true }
 taut-lower = { workspace = true }
 taut-gpu = { workspace = true }
-taut-wasm-client = { workspace = true }
-taut-wasm = { workspace = true }
 taut-kova = { workspace = true }
 taut-llvm = { workspace = true }
 taut-codegen = { workspace = true, optional = true }

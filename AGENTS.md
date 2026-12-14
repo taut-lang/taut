@@ -20,7 +20,7 @@ The workspace is strictly layered to preserve fast incremental rebuilds and clea
 
 | Layer | Crates | Allowed Workspace Dependencies |
 |---|---|---|
-| **Roots (zero internal deps)** | `taut-syntax` (ext: `serde` only), `taut-rt-src` (pure C11 + ABI tags, zero `build.rs`), `taut-wasm-client` | `[]` |
+| **Roots (zero internal deps)** | `taut-syntax` (ext: `serde` only), `taut-rt-src` (pure C11 + ABI tags, zero `build.rs`) | `[]` |
 | **Front-end & Analysis** | `taut-pkg`, `taut-mir` | `[taut-syntax]` |
 | **Proof & Verification** | `taut-prove` | `[taut-syntax, taut-mir]` |
 | | `taut-verify` | `[taut-syntax, taut-mir, taut-prove]` |
@@ -28,11 +28,10 @@ The workspace is strictly layered to preserve fast incremental rebuilds and clea
 | | `taut-lower` | `[taut-syntax]` (`taut-mir` in `dev-dependencies` only; **NEVER** `taut-verify`) |
 | | `taut-rt` (host JIT adapter) | `[taut-rt-src]` |
 | | `taut-codegen` (Cranelift JIT) | `[taut-syntax, taut-mir, taut-rt, taut-lower]` (**NEVER** `taut-verify`) |
-| | `taut-wasm` (Wasm 1.0 MVP direct) | `[taut-syntax, taut-mir, taut-lower, taut-verify, taut-gpu]` (**NEVER** `taut-llvm`, `taut-kova`, `taut-codegen`) |
-| | `taut-kova` (Kova KIR Native/Cross/Wasm) | `[taut-syntax, taut-mir, taut-rt-src, taut-lower, taut-verify, taut-gpu]` (+ optional `taut-rt` behind `kova-static`; **NEVER** `taut-llvm`, `taut-codegen`, `taut-wasm`) |
+| | `taut-kova` (Kova KIR Native/Cross/Wasm) | `[taut-syntax, taut-mir, taut-rt-src, taut-lower, taut-verify, taut-gpu]` (+ optional `taut-rt` behind `kova-static`; **NEVER** `taut-llvm`, `taut-codegen`) |
 | | `taut-llvm` (LLVM AOT & Wasm) | `[taut-syntax, taut-mir, taut-rt-src, taut-lower, taut-verify, taut-gpu]` (**NEVER** `taut-rt`, `taut-kova`, `taut-codegen`) |
 | **Tools & Entrypoints** | `taut-wasm-playground` | `[taut-syntax, taut-mir, taut-lower, taut-verify]` (**NEVER** `taut-pkg`; stdlib loads purely in-memory via `taut_syntax::virtual_std`) |
-| | `taut-cli` | Gates Cranelift behind `default = ["jit", "kova-static"]` (`dep:taut-codegen`, `dep:taut-rt`) so `--no-default-features` always builds cleanly without Cranelift or host C11 builds; invokes Pure-Taut `packages/taut-polyglot` and `packages/taut-evolve` on demand (`D-75`). |
+| | `taut-cli` | Gates Cranelift behind `default = ["jit", "kova-static"]` (`dep:taut-codegen`, `dep:taut-rt`) so `--no-default-features` always builds cleanly without Cranelift or host C11 builds; invokes Pure-Taut `packages/taut-{polyglot,evolve,wasm,pkg,gpu/codegen}` on demand (`D-75`). |
 
 ### Hard Dependency Rules
 1. **Never re-introduce reverse edges**: do not add `taut-verify` to `taut-gpu`, `taut-lower`, or `taut-codegen`; do not add `taut-rt` to `taut-llvm`; do not add filesystem/package logic or `serde_json`/`sha2` to `taut-syntax` (put FS/package logic in `taut-pkg`).

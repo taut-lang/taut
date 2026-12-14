@@ -921,20 +921,6 @@ pub fn emit_metal_graph_and_plan(cg: &CompiledUniversalGraph) -> (String, String
 
 mod attention_ops;
 mod contraction;
-mod decode_moe_bwd;
-mod tile_kernels;
 
 use attention_ops::*;
 use contraction::*;
-
-pub use decode_moe_bwd::{
-    TileFlashAttnBwdConfig, TileGqaDecodeConfig, TileMoeSwigluConfig,
-    emit_tile_flash_attn_bwd_objc_header, emit_tile_gqa_decode_objc_header,
-    emit_tile_moe_swiglu_objc_header,
-};
-pub use tile_kernels::{
-    TileFlashAttnConfig, TileGemmF16Config, TileQ4GemvConfig, emit_tile_dynamic_rmsnorm_msl,
-    emit_tile_flash_attn_kernel_body, emit_tile_flash_attn_msl, emit_tile_flash_attn_objc_header,
-    emit_tile_gemm_f16_msl, emit_tile_gemm_f16_objc_header, emit_tile_q4_0_gemv_msl,
-    emit_tile_q4_0_gemv_objc_header, emit_tile_rmsnorm_objc_header,
-};

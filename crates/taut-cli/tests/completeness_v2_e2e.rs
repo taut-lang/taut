@@ -231,19 +231,41 @@ pub fn k_vec_scale_shared(inp List[Float32], inout out List[Float32], p VecParam
         spirv_glsl
     );
 
-    // Backend 5: AMD ROCm HIP (auto-tiled GEMM emitter)
-    let hip_plan = taut_gpu::tile_ir::auto_tile::plan_auto_tile(
-        taut_gpu::tile_ir::auto_tile::GpuArchProfile::AmdRocmCdnaRdna,
-        256,
-        256,
-        256,
-        4,
-        false,
-        false,
-    );
-    let hip = taut_gpu::tile_ir::auto_tile::emit_tiled_gemm_kernel(&hip_plan, "k_rocm_gemm");
+    // Backend 5: AMD ROCm HIP (via Pure-Taut `packages/taut-gpu/codegen` CLI `--emit-hip`)
+    let tmp_dir = std::env::temp_dir().join(format!(
+        "taut_completeness_hip_{}",
+        std::process::id()
+    ));
+    let _ = std::fs::create_dir_all(&tmp_dir);
+    let hip_src = tmp_dir.join("rocm_probe.taut");
+    let hip_out = tmp_dir.join("rocm_probe.hip");
+    let host_out = tmp_dir.join(if cfg!(windows) { "rocm_probe.exe" } else { "rocm_probe" });
+    std::fs::write(
+        &hip_src,
+        format!("{}\npub fn main() Int {{ 0 }}\n", compute_src),
+    )
+    .expect("write hip probe");
+    let hip_cmd = std::process::Command::new(env!("CARGO_BIN_EXE_taut"))
+        .args([
+            "build",
+            hip_src.to_str().unwrap(),
+            "-o",
+            host_out.to_str().unwrap(),
+            "--emit-hip",
+            hip_out.to_str().unwrap(),
+        ])
+        .output()
+        .expect("run taut build --emit-hip");
     assert!(
-        hip.contains("#include <hip/hip_runtime.h>") && hip.contains("k_rocm_gemm"),
+        hip_cmd.status.success(),
+        "Pure-Taut `--emit-hip` failed:\nstdout:\n{}\nstderr:\n{}",
+        String::from_utf8_lossy(&hip_cmd.stdout),
+        String::from_utf8_lossy(&hip_cmd.stderr)
+    );
+    let hip = std::fs::read_to_string(&hip_out).expect("read emitted HIP shader");
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+    assert!(
+        hip.contains("#include <hip/hip_runtime.h>") && hip.contains("k_vec_scale_shared"),
         "ROCm HIP emission missing expected HIP kernel:\n{}",
         hip
     );
