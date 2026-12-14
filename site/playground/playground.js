@@ -176,7 +176,7 @@
     if (!diags || !diags.length) return "";
     return diags.map((d) => {
       const cls = d.wasm_smt_deferred ? "pg-diag-item is-wasm-note" : "pg-diag-item";
-      const badgeCls = d.wasm_smt_deferred ? "badge-info" : "badge-err";
+      const badgeCls = d.wasm_smt_deferred ? "badge-warn" : "badge-err";
       const notes = (d.notes && d.notes.length)
         ? `<ul class="pg-diag-notes">${d.notes.map((n) => `<li>${esc(n)}</li>`).join("")}</ul>`
         : "";
@@ -326,7 +326,7 @@
           ? `Model Check Passed (${summary.modelcheck_states || 0} states explored)`
           : "Verification Passed")
       : (onlyWasmSmtDeferred
-        ? "L0 Proofs Passed — L1 SMT Obligation Needs Local Z3"
+        ? "Verification Blocked (Fail-Closed) — Unproved Obligation Needs Local Z3"
         : (res.error || "Verification Failed"));
 
     let html = `<div class="pg-banner" data-verdict="${verdict}">
@@ -344,7 +344,7 @@
     if (summary.modelcheck_cases) pills.push(`<span class="badge badge-info">${summary.modelcheck_cases} model check(s) · ${summary.modelcheck_states} states</span>`);
     if (summary.ghost_records && summary.ghost_records.length) pills.push(`<span class="badge badge-ok">${summary.ghost_records.length} ghost record(s) erased</span>`);
     if (res.mir_verified) pills.push(`<span class="badge badge-ok">MIR verified</span>`);
-    if (summary.diagnostic_count) pills.push(`<span class="badge ${onlyWasmSmtDeferred ? "badge-info" : "badge-err"}">${summary.diagnostic_count} diagnostic(s)</span>`);
+    if (summary.diagnostic_count) pills.push(`<span class="badge ${onlyWasmSmtDeferred ? "badge-warn" : "badge-err"}">${summary.diagnostic_count} diagnostic(s)</span>`);
     if (pills.length) html += `<div class="pg-metrics">${pills.join("")}</div>`;
 
     if (res.action === "run" && res.ok) {

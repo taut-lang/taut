@@ -400,15 +400,8 @@ impl CheckerCtx {
                 }
             }
             match q.set_goal_expr(wc, &post_subst) {
-                Ok(()) => match q.solve() {
-                    SmtOutcome::Proved => {
-                        self.acc.proofs.push(ProofRecord {
-                            obligation: format!("mutate({}) record invariant `{}`", var, rec.name),
-                            tier: ProofTier::L1Smt,
-                            span,
-                        });
-                    }
-                    SmtOutcome::Counterexample(ce) => {
+                Ok(()) => {
+                    if let Some(ce) = q.try_probe_counterexample() {
                         self.acc.diagnostics.push(Diagnostic {
                             code: "E0421".into(),
                             message: format!(
@@ -416,23 +409,45 @@ impl CheckerCtx {
                                 var, rec.name
                             ),
                             span,
-                            notes: vec!["counterexample found by L1 SMT (Z3)".into()],
+                            notes: vec!["concrete counterexample found by L0 verifier".into()],
                             counterexample: ce,
                         });
+                        continue;
                     }
-                    SmtOutcome::Unknown(msg) => {
-                        self.acc.diagnostics.push(Diagnostic {
-                            code: "E0422".into(),
-                            message: format!(
-                                "unproved record `{}` invariant on `{}` (Fail-Closed)",
-                                var, rec.name
-                            ),
-                            span,
-                            notes: vec![msg],
-                            counterexample: BTreeMap::new(),
-                        });
+                    match q.solve() {
+                        SmtOutcome::Proved => {
+                            self.acc.proofs.push(ProofRecord {
+                                obligation: format!("mutate({}) record invariant `{}`", var, rec.name),
+                                tier: ProofTier::L1Smt,
+                                span,
+                            });
+                        }
+                        SmtOutcome::Counterexample(ce) => {
+                            self.acc.diagnostics.push(Diagnostic {
+                                code: "E0421".into(),
+                                message: format!(
+                                    "mutation of `{}` may violate record invariant on `{}`",
+                                    var, rec.name
+                                ),
+                                span,
+                                notes: vec!["counterexample found by L1 SMT (Z3)".into()],
+                                counterexample: ce,
+                            });
+                        }
+                        SmtOutcome::Unknown(msg) => {
+                            self.acc.diagnostics.push(Diagnostic {
+                                code: "E0422".into(),
+                                message: format!(
+                                    "unproved record `{}` invariant on `{}` (Fail-Closed)",
+                                    var, rec.name
+                                ),
+                                span,
+                                notes: vec![msg],
+                                counterexample: BTreeMap::new(),
+                            });
+                        }
                     }
-                },
+                }
                 Err(err_msg) => {
                     self.acc.diagnostics.push(Diagnostic {
                         code: "E0422".into(),

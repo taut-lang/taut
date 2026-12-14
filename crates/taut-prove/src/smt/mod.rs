@@ -668,6 +668,12 @@ pub struct SmtQuery {
     /// Avoids multi-second nonlinear retries on unprovable speculative checks while keeping
     /// mandatory contract verification at full solver budget.
     pub speculative: bool,
+    /// When `true` (default), allows the zero-Z3 concrete counterexample probe on complete queries.
+    /// Automatically disabled on premise-dropping fast-path clones (COI / QF).
+    pub allow_concrete_probe: bool,
+    /// Set to `true` whenever any premise in `add_premise_expr` failed to encode and was dropped.
+    /// Guarantees the concrete counterexample probe NEVER fires on incomplete premise sets.
+    pub dropped_premise: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -724,6 +730,7 @@ impl SmtSort {
 mod adt;
 mod bv;
 mod encode;
+mod probe;
 mod query;
 mod real_abs;
 mod z3_driver;

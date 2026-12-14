@@ -23,7 +23,15 @@ impl SmtQuery {
             raw_goal: None,
             rlimit: 500_000,
             speculative: false,
+            allow_concrete_probe: true,
+            dropped_premise: false,
         }
+    }
+
+    /// Runs the 100%-sound, zero-Z3 concrete counterexample probe over pure Int/Bool queries.
+    /// Returns `None` whenever any premise was dropped or outside the pure Int/Bool fragment.
+    pub fn try_probe_counterexample(&self) -> Option<BTreeMap<String, String>> {
+        probe::try_probe_smt_counterexample(self)
     }
 
     pub fn with_type_aliases(
@@ -1242,9 +1250,15 @@ impl SmtQuery {
                     op: UnOp::Not,
                     expr: double_inner,
                 } => self.add_premise_expr(double_inner, subst),
-                _ => Err("premise references non-SMT variable".into()),
+                _ => {
+                    self.dropped_premise = true;
+                    Err("premise references non-SMT variable".into())
+                }
             },
-            _ => Err("premise references non-SMT variable".into()),
+            _ => {
+                self.dropped_premise = true;
+                Err("premise references non-SMT variable".into())
+            }
         }
     }
 
@@ -2067,6 +2081,7 @@ impl SmtQuery {
                 .any(|p| p.contains("(forall ") || p.contains("(exists "))
         {
             let mut qf_q = self.clone();
+            qf_q.allow_concrete_probe = false;
             qf_q.premises
                 .retain(|p| !p.contains("(forall ") && !p.contains("(exists "));
             if qf_q.solve() == SmtOutcome::Proved {
@@ -2091,6 +2106,7 @@ impl SmtQuery {
                 let coi = self.cone_of_influence_premises(drop_fp, &fp_syms);
                 if coi.len() < self.premises.len() {
                     let mut fast_q = self.clone();
+                    fast_q.allow_concrete_probe = false;
                     fast_q.premises = coi;
                     let fast_has_bv = fast_q.goal.contains("int2bv")
                         || fast_q.premises.iter().any(|p| p.contains("int2bv"));
@@ -2153,6 +2169,12 @@ impl SmtQuery {
                 maybe_record_proved_cert(&hash, &script);
             }
             return hit;
+        }
+
+        if let Some(ce) = probe::try_probe_smt_counterexample(self) {
+            let outcome = SmtOutcome::Counterexample(ce);
+            insert_vc_cache(hash, outcome.clone());
+            return outcome;
         }
 
         let mut outcome = run_z3(&script, &self.vars);

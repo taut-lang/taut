@@ -930,6 +930,9 @@ impl CheckerCtx {
                         dropped_call_contract_premise = true;
                     }
                 }
+                if dropped_call_contract_premise {
+                    q.allow_concrete_probe = false;
+                }
                 if let Err(e) = q.set_goal_expr(&pred_anf, &subst) {
                     self.acc.diagnostics.push(Diagnostic {
                         code: unknown_code.into(),
@@ -937,6 +940,16 @@ impl CheckerCtx {
                         span,
                         notes: vec![e],
                         counterexample: BTreeMap::new(),
+                    });
+                    return;
+                }
+                if let Some(ce) = q.try_probe_counterexample() {
+                    self.acc.diagnostics.push(Diagnostic {
+                        code: fail_code.into(),
+                        message: format!("{} may be violated", context),
+                        span,
+                        notes: vec!["concrete counterexample found by L0 verifier".into()],
+                        counterexample: ce,
                     });
                     return;
                 }
@@ -1137,6 +1150,17 @@ impl CheckerCtx {
                                 span: eff.span,
                                 notes: vec![e],
                                 counterexample: BTreeMap::new(),
+                            });
+                        } else if let Some(ce) = q.try_probe_counterexample() {
+                            self.acc.diagnostics.push(Diagnostic {
+                                code: "E0412".into(),
+                                message: format!(
+                                    "refinement constraint not satisfied for bitfield field `{}` of `{}`",
+                                    bfd.name, bf.name
+                                ),
+                                span: eff.span,
+                                notes: vec!["concrete counterexample found by L0 verifier".into()],
+                                counterexample: ce,
                             });
                         } else {
                             match q.solve() {
@@ -1542,6 +1566,22 @@ impl CheckerCtx {
                             });
                             continue;
                         }
+                        if let Some(ce) = q.try_probe_counterexample() {
+                            self.acc.diagnostics.push(Diagnostic {
+                                code: "E0412".into(),
+                                message: format!(
+                                    "refinement constraint not satisfied for field `{}` of `{}`",
+                                    f.name, rec.name
+                                ),
+                                span: val_expr.span,
+                                notes: vec![
+                                    "concrete counterexample found by L0 verifier".into(),
+                                    format!("hint: use `{}.parse(...)` for unchecked runtime inputs", rec.name),
+                                ],
+                                counterexample: ce,
+                            });
+                            continue;
+                        }
                         match q.solve() {
                             SmtOutcome::Proved => {
                                 self.acc.proofs.push(ProofRecord {
@@ -1634,27 +1674,39 @@ impl CheckerCtx {
                         let _ = q.add_premise_expr(p, s);
                     }
                     match q.set_goal_expr(&rewritten, &BTreeMap::new()) {
-                        Ok(()) => match q.solve() {
-                            SmtOutcome::Proved => self.acc.proofs.push(ProofRecord {
-                                obligation: format!("record `{}` invariant", rec.name),
-                                tier: ProofTier::L1Smt,
-                                span,
-                            }),
-                            SmtOutcome::Counterexample(ce) => self.acc.diagnostics.push(Diagnostic {
-                                code: "E0414".into(),
-                                message: format!("record invariant not satisfied for `{}`", rec.name),
-                                span,
-                                notes: vec!["counterexample found by L1 SMT (Z3)".into()],
-                                counterexample: ce,
-                            }),
-                            SmtOutcome::Unknown(msg) => self.acc.diagnostics.push(Diagnostic {
-                                code: "E0415".into(),
-                                message: format!("unproved record invariant for `{}` (Fail-Closed)", rec.name),
-                                span,
-                                notes: vec![msg],
-                                counterexample: BTreeMap::new(),
-                            }),
-                        },
+                        Ok(()) => {
+                            if let Some(ce) = q.try_probe_counterexample() {
+                                self.acc.diagnostics.push(Diagnostic {
+                                    code: "E0414".into(),
+                                    message: format!("record invariant not satisfied for `{}`", rec.name),
+                                    span,
+                                    notes: vec!["concrete counterexample found by L0 verifier".into()],
+                                    counterexample: ce,
+                                });
+                                continue;
+                            }
+                            match q.solve() {
+                                SmtOutcome::Proved => self.acc.proofs.push(ProofRecord {
+                                    obligation: format!("record `{}` invariant", rec.name),
+                                    tier: ProofTier::L1Smt,
+                                    span,
+                                }),
+                                SmtOutcome::Counterexample(ce) => self.acc.diagnostics.push(Diagnostic {
+                                    code: "E0414".into(),
+                                    message: format!("record invariant not satisfied for `{}`", rec.name),
+                                    span,
+                                    notes: vec!["counterexample found by L1 SMT (Z3)".into()],
+                                    counterexample: ce,
+                                }),
+                                SmtOutcome::Unknown(msg) => self.acc.diagnostics.push(Diagnostic {
+                                    code: "E0415".into(),
+                                    message: format!("unproved record invariant for `{}` (Fail-Closed)", rec.name),
+                                    span,
+                                    notes: vec![msg],
+                                    counterexample: BTreeMap::new(),
+                                }),
+                            }
+                        }
                         Err(err_msg) => self.acc.diagnostics.push(Diagnostic {
                             code: "E0415".into(),
                             message: format!(
