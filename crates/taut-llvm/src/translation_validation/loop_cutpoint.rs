@@ -756,29 +756,20 @@ fn eval_llvm_segment_block(
         .get(label)
         .ok_or_else(|| format!("missing LLVM block `%{}`", label))?;
     for raw_line in lines {
-        let line = raw_line
-            .split(", !tbaa")
-            .next()
-            .unwrap_or(raw_line)
-            .split(", !dbg")
-            .next()
-            .unwrap_or(raw_line)
-            .split(", !prof")
-            .next()
-            .unwrap_or(raw_line)
-            .split(", !llvm.loop")
-            .next()
-            .unwrap_or(raw_line)
-            .trim();
+        let line = raw_line.split(", !").next().unwrap_or(raw_line).trim();
+        let line_no_tail = line
+            .strip_prefix("tail ")
+            .or_else(|| line.strip_prefix("musttail "))
+            .unwrap_or(line);
         if line.is_empty()
             || line.starts_with(';')
             || line.contains("@taut_preempt_flag")
-            || line.starts_with("call void @llvm.assume(")
-            || line.starts_with("call void @__tn_rc_inc(")
-            || line.starts_with("call void @__tn_rc_dec(")
-            || line.starts_with("call void @taut_rc_inc(")
-            || line.starts_with("call void @taut_rc_dec(")
-            || line.starts_with("call void @__tn_rc_set_rc_mask(")
+            || line_no_tail.starts_with("call void @llvm.assume(")
+            || line_no_tail.starts_with("call void @__tn_rc_inc(")
+            || line_no_tail.starts_with("call void @__tn_rc_dec(")
+            || line_no_tail.starts_with("call void @taut_rc_inc(")
+            || line_no_tail.starts_with("call void @taut_rc_dec(")
+            || line_no_tail.starts_with("call void @__tn_rc_set_rc_mask(")
         {
             continue;
         }
@@ -1471,6 +1462,7 @@ pub(super) fn try_validate_unbounded_loop_cutpoint(
     mir_ctx: &TvMirCtx<'_>,
     llvm_fns: &BTreeMap<String, TvLlvmFn>,
     llvm_sym: &str,
+    fn_requires: &[BvExpr],
 ) -> Result<Option<TvStatus>, String> {
     if mfn
         .param_types
@@ -1747,6 +1739,49 @@ pub(super) fn try_validate_unbounded_loop_cutpoint(
     for i in 0..total_syms {
         smt.push_str(&format!("(declare-const arg_{} (_ BitVec 64))\n", i));
     }
+    for (i, (_, pty)) in mfn.params.iter().enumerate() {
+        match pty.as_str() {
+            "Int8" => smt.push_str(&format!(
+                "(assert (= arg_{} ((_ sign_extend 56) ((_ extract 7 0) arg_{}))))\n",
+                i, i
+            )),
+            "UInt8" | "Byte" => smt.push_str(&format!(
+                "(assert (= arg_{} ((_ zero_extend 56) ((_ extract 7 0) arg_{}))))\n",
+                i, i
+            )),
+            "Int16" => smt.push_str(&format!(
+                "(assert (= arg_{} ((_ sign_extend 48) ((_ extract 15 0) arg_{}))))\n",
+                i, i
+            )),
+            "UInt16" => smt.push_str(&format!(
+                "(assert (= arg_{} ((_ zero_extend 48) ((_ extract 15 0) arg_{}))))\n",
+                i, i
+            )),
+            "Int32" | "CInt" => smt.push_str(&format!(
+                "(assert (= arg_{} ((_ sign_extend 32) ((_ extract 31 0) arg_{}))))\n",
+                i, i
+            )),
+            "UInt32" | "CUInt" => smt.push_str(&format!(
+                "(assert (= arg_{} ((_ zero_extend 32) ((_ extract 31 0) arg_{}))))\n",
+                i, i
+            )),
+            "Bool" => smt.push_str(&format!(
+                "(assert (or (= arg_{} #x0000000000000000) (= arg_{} #x0000000000000001)))\n",
+                i, i
+            )),
+            _ => {}
+        }
+    }
+    for req in fn_requires {
+        smt.push_str(&format!(
+            "(assert (not (= {} #x0000000000000000)))\n",
+            req.to_smt()
+        ));
+    }
+    let check_non_vacuous = !fn_requires.is_empty();
+    if check_non_vacuous {
+        smt.push_str("(push 1)\n(check-sat)\n(pop 1)\n");
+    }
 
     // Optional inductive loop invariant (`MirLoopInfo.invariants`):
     // Verified soundly inside the SAME `QF_BV` proof (Base `inv(pre)` AND Step
@@ -1890,11 +1925,18 @@ pub(super) fn try_validate_unbounded_loop_cutpoint(
             .wait_with_output()
             .map_err(|e| format!("failed to read z3 output: {}", e))?;
         let stdout = String::from_utf8_lossy(&out.stdout);
-        let first_line = stdout.lines().next().unwrap_or("").trim();
+        let mut lines = stdout.lines();
+        if check_non_vacuous {
+            let pre_sat = lines.next().unwrap_or("").trim();
+            if pre_sat != "sat" {
+                return Ok(None);
+            }
+        }
+        let first_line = lines.next().unwrap_or("").trim();
         match first_line {
             "unsat" => Ok(Some(TvStatus::ProvedEquivalent)),
             "sat" => {
-                let model = stdout.lines().skip(1).collect::<Vec<_>>().join(" ");
+                let model = lines.collect::<Vec<_>>().join(" ");
                 Ok(Some(TvStatus::Mismatch {
                     counterexample: model.trim().to_string(),
                 }))

@@ -1423,11 +1423,21 @@ impl<'a, 'b, 'e> MirFnEmitter<'a, 'b, 'e> {
             ));
             self.unboxed_opt_regs.insert(dst, (tag_i1, pay_i64));
         } else {
+            let range_suffix = if !self.proofs.is_rt_core_kernel
+                && let Some((lo, hi)) =
+                    super::opt_proofs::verified_callee_return_range(callee, self.env)
+                && let Some(md_id) = self.intern_range_md(lo, hi)
+            {
+                format!(", !range !{}", md_id)
+            } else {
+                String::new()
+            };
             self.code.push_str(&format!(
-                "  %mv_{} = call i64 @taut_fn_{}({})\n",
+                "  %mv_{} = call i64 @taut_fn_{}({}){}\n",
                 dst.0,
                 sanitize(callee),
-                call_args.join(", ")
+                call_args.join(", "),
+                range_suffix
             ));
         }
         for (sname, tmp_slot) in temp_writebacks {

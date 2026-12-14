@@ -318,13 +318,24 @@ fn split_top_level_commas(s: &str) -> Vec<&str> {
     out
 }
 
-/// Evaluates an LLVM `getelementptr [inbounds] <ty>, ptr %base, ...` into `(base, word_offset)`.
+/// Evaluates an LLVM `getelementptr [inbounds] [nusw] [nuw] <ty>, ptr %base, ...` into `(base, word_offset)`.
 pub(super) fn eval_llvm_gep(rhs: &str, mem: &LlvmMemState, regs: &BTreeMap<String, BvExpr>) -> Result<(String, i64), String> {
-    let rest = rhs
+    let mut rest = rhs
         .strip_prefix("getelementptr")
         .ok_or_else(|| format!("not a gep: `{}`", rhs))?
         .trim();
-    let rest = rest.strip_prefix("inbounds").unwrap_or(rest).trim();
+    loop {
+        let next = rest
+            .strip_prefix("inbounds")
+            .or_else(|| rest.strip_prefix("nusw"))
+            .or_else(|| rest.strip_prefix("nuw"))
+            .filter(|r| r.starts_with(char::is_whitespace));
+        if let Some(r) = next {
+            rest = r.trim_start();
+        } else {
+            break;
+        }
+    }
     let parts = split_top_level_commas(rest);
     if parts.len() < 3 {
         return Err(format!("malformed gep: `{}`", rhs));
@@ -527,6 +538,18 @@ pub(super) fn try_eval_llvm_overflow_op(
     rhs: &str,
     regs: &BTreeMap<String, BvExpr>,
 ) -> Option<Result<BvExpr, String>> {
+    try_eval_llvm_overflow_op_with_flag(rhs, regs, false).map(|r| r.map(|(v, _)| v))
+}
+
+/// Evaluates `@llvm.{s,u}{add,sub,mul}.with.overflow.iN` and `extractvalue { iN, i1 } %t, {0,1}`.
+/// When `track_exact_flag` is true, returns `(result_expr, Some(overflow_flag_expr))` for the
+/// intrinsic call and looks up the exact overflow flag on `extractvalue ..., 1` so Alive2
+/// non-trapping path guards (`no_trap_assumes`) capture checked-overflow bounds precisely.
+fn try_eval_llvm_overflow_op_with_flag(
+    rhs: &str,
+    regs: &BTreeMap<String, BvExpr>,
+    track_exact_flag: bool,
+) -> Option<Result<(BvExpr, Option<BvExpr>), String>> {
     if let Some(rest) = rhs.strip_prefix("extractvalue ")
         && rest.contains(", i1 }")
     {
@@ -536,10 +559,16 @@ pub(super) fn try_eval_llvm_overflow_op(
         let before = rest[..comma].trim();
         let tup_tok = before.split_whitespace().last()?;
         if idx_str == "0" {
-            return Some(parse_llvm_operand(tup_tok, regs));
+            return Some(parse_llvm_operand(tup_tok, regs).map(|v| (v, None)));
         }
         if idx_str == "1" {
-            return Some(Ok(BvExpr::Const(0)));
+            if track_exact_flag {
+                let flag_key = format!("{}__ov_flag", tup_tok);
+                if let Some(fv) = regs.get(&flag_key) {
+                    return Some(Ok((fv.clone(), None)));
+                }
+            }
+            return Some(Ok((BvExpr::Const(0), None)));
         }
     }
     let is_call = rhs.starts_with("call ")
@@ -579,10 +608,52 @@ pub(super) fn try_eval_llvm_overflow_op(
             return Some((|| {
                 let raw_a = parse_llvm_operand(a_tok, regs)?;
                 let raw_b = parse_llvm_operand(b_tok, regs)?;
-                let a = norm_width(raw_a, bits, is_signed);
-                let b = norm_width(raw_b, bits, is_signed);
-                let res = BvExpr::Bin(bv_op, Box::new(a), Box::new(b));
-                Ok(norm_width(res, bits, is_signed))
+                let a = norm_width(raw_a, bits, is_signed).simplify();
+                let b = norm_width(raw_b, bits, is_signed).simplify();
+                let raw_res = BvExpr::Bin(bv_op, Box::new(a.clone()), Box::new(b.clone())).simplify();
+                let res = norm_width(raw_res.clone(), bits, is_signed).simplify();
+                let ov_flag = if track_exact_flag {
+                    let flag = match (bv_op, is_signed) {
+                        ("bvadd", true) => {
+                            // Signed add overflow: sign(a) == sign(b) != sign(res)
+                            let xa = BvExpr::Bin("bvxor", Box::new(a), Box::new(res.clone()));
+                            let xb = BvExpr::Bin("bvxor", Box::new(b), Box::new(res.clone()));
+                            let both = BvExpr::Bin("bvand", Box::new(xa), Box::new(xb));
+                            BvExpr::Cmp("bvslt", Box::new(both), Box::new(BvExpr::Const(0)))
+                        }
+                        ("bvsub", true) => {
+                            // Signed sub overflow: sign(a) != sign(b) && sign(res) != sign(a)
+                            let xab = BvExpr::Bin("bvxor", Box::new(a.clone()), Box::new(b));
+                            let xar = BvExpr::Bin("bvxor", Box::new(a), Box::new(res.clone()));
+                            let both = BvExpr::Bin("bvand", Box::new(xab), Box::new(xar));
+                            BvExpr::Cmp("bvslt", Box::new(both), Box::new(BvExpr::Const(0)))
+                        }
+                        ("bvadd", false) => {
+                            // Unsigned add overflow: res <u a
+                            BvExpr::Cmp("bvult", Box::new(res.clone()), Box::new(a))
+                        }
+                        ("bvsub", false) => {
+                            // Unsigned sub overflow: a <u b
+                            BvExpr::Cmp("bvult", Box::new(a), Box::new(b))
+                        }
+                        ("bvmul", signed) => {
+                            if bits <= 32 {
+                                BvExpr::Cmp("ne", Box::new(raw_res), Box::new(res.clone()))
+                            } else {
+                                BvExpr::MulOverflow {
+                                    lhs: Box::new(a),
+                                    rhs: Box::new(b),
+                                    signed,
+                                }
+                            }
+                        }
+                        _ => BvExpr::Const(0),
+                    };
+                    Some(flag.simplify())
+                } else {
+                    None
+                };
+                Ok((res, ov_flag))
             })());
         }
     }
@@ -603,6 +674,7 @@ pub(super) fn eval_llvm_block(
     sym_branches: &mut usize,
 ) -> Result<BvExpr, String> {
     let mut ignored = Vec::new();
+    let mut ignored_checks = Vec::new();
     eval_llvm_block_with_assumes(
         llvm_fns,
         blocks,
@@ -616,6 +688,7 @@ pub(super) fn eval_llvm_block(
         sym_branches,
         BvExpr::Const(1),
         &mut ignored,
+        &mut ignored_checks,
     )
     .map(|(v, _)| v)
 }
@@ -634,6 +707,7 @@ fn eval_llvm_block_with_assumes(
     sym_branches: &mut usize,
     path_cond: BvExpr,
     no_trap_assumes: &mut Vec<BvExpr>,
+    emitted_assume_checks: &mut Vec<BvExpr>,
 ) -> Result<(BvExpr, LlvmMemState), String> {
     let mut cur_label = label_init.to_string();
     let mut prev_label_owned: Option<String> = prev_label_init.map(str::to_string);
@@ -697,8 +771,30 @@ fn eval_llvm_block_with_assumes(
             .strip_prefix("tail ")
             .or_else(|| line.strip_prefix("musttail "))
             .unwrap_or(line);
-        if line_no_tail.starts_with("call void @llvm.assume(")
-            || line_no_tail.starts_with("call void @llvm.lifetime.")
+        if line_no_tail.starts_with("call void @llvm.assume(") {
+            // NEVER blindly assume LLVM IR `@llvm.assume(i1 %cond)` (which would allow vacuous
+            // proofs on UB assumes!). Instead, record `(path_cond => cond != 0)` as a PROOF
+            // OBLIGATION verified against source `FnDecl.requires` + non-trapping path guards!
+            if let Some((_, cargs)) = parse_llvm_direct_call(line_no_tail, &regs)?
+                && cargs.len() == 1
+            {
+                let obligation = BvExpr::Ite(
+                    Box::new(path_cond.clone()),
+                    Box::new(BvExpr::Cmp(
+                        "ne",
+                        Box::new(cargs[0].clone()),
+                        Box::new(BvExpr::Const(0)),
+                    )),
+                    Box::new(BvExpr::Const(1)),
+                )
+                .simplify();
+                if obligation != BvExpr::Const(1) && !emitted_assume_checks.contains(&obligation) {
+                    emitted_assume_checks.push(obligation);
+                }
+            }
+            continue;
+        }
+        if line_no_tail.starts_with("call void @llvm.lifetime.")
             || line_no_tail.starts_with("call void @llvm.dbg.")
             || line_no_tail.starts_with("call void @__tn_rc_inc(")
             || line_no_tail.starts_with("call void @__tn_rc_dec(")
@@ -845,9 +941,9 @@ fn eval_llvm_block_with_assumes(
                 Box::new(BvExpr::Const(0)),
             )
             .simplify();
-            let (tv, mem_t) = eval_llvm_block_with_assumes(llvm_fns, blocks, t_lbl, Some(label), regs.clone(), mem.clone(), &next_vis, depth + 1, call_depth, sym_branches, then_path, no_trap_assumes)?;
+            let (tv, mem_t) = eval_llvm_block_with_assumes(llvm_fns, blocks, t_lbl, Some(label), regs.clone(), mem.clone(), &next_vis, depth + 1, call_depth, sym_branches, then_path, no_trap_assumes, emitted_assume_checks)?;
             mem.merge_heap_from(&mem_t);
-            let (ev, mem_e) = eval_llvm_block_with_assumes(llvm_fns, blocks, e_lbl, Some(label), regs, mem.clone(), &next_vis, depth + 1, call_depth, sym_branches, else_path, no_trap_assumes)?;
+            let (ev, mem_e) = eval_llvm_block_with_assumes(llvm_fns, blocks, e_lbl, Some(label), regs, mem.clone(), &next_vis, depth + 1, call_depth, sym_branches, else_path, no_trap_assumes, emitted_assume_checks)?;
             mem.merge_heap_from(&mem_e);
             return Ok((BvExpr::Ite(Box::new(c), Box::new(tv), Box::new(ev)), mem));
         }
@@ -925,6 +1021,7 @@ fn eval_llvm_block_with_assumes(
                 sym_branches,
                 def_path,
                 no_trap_assumes,
+                emitted_assume_checks,
             )?;
             mem.merge_heap_from(&def_mem);
             for (k, clbl) in cases.into_iter().rev() {
@@ -948,6 +1045,7 @@ fn eval_llvm_block_with_assumes(
                     sym_branches,
                     arm_path,
                     no_trap_assumes,
+                    emitted_assume_checks,
                 )?;
                 mem.merge_heap_from(&arm_mem);
                 acc = BvExpr::Ite(Box::new(cond), Box::new(arm_v), Box::new(acc));
@@ -974,8 +1072,12 @@ fn eval_llvm_block_with_assumes(
         if let Some((lhs_raw, rhs_raw)) = line.split_once(" = ") {
             let dst = lhs_raw.trim().to_string();
             let rhs = rhs_raw.trim();
-            if let Some(ov_res) = try_eval_llvm_overflow_op(rhs, &regs) {
-                regs.insert(dst, ov_res?);
+            if let Some(ov_res) = try_eval_llvm_overflow_op_with_flag(rhs, &regs, true) {
+                let (val, ov_flag) = ov_res?;
+                if let Some(fv) = ov_flag {
+                    regs.insert(format!("{}__ov_flag", dst), fv);
+                }
+                regs.insert(dst, val);
                 continue;
             }
             if rhs.starts_with("alloca ") {
@@ -1271,6 +1373,7 @@ fn eval_llvm_block_with_assumes(
                                 sym_branches,
                                 path_cond.clone(),
                                 no_trap_assumes,
+                                emitted_assume_checks,
                             )?;
                             mem.merge_heap_from(&cmem_out);
                             regs.insert(dst, res.simplify());
@@ -1597,10 +1700,10 @@ fn eval_llvm_block_with_assumes(
     }
 }
 
-pub(super) fn encode_llvm_fn_with_assumes(
+pub(super) fn encode_llvm_fn_full(
     llvm_fns: &BTreeMap<String, TvLlvmFn>,
     sym: &str,
-) -> Result<(BvExpr, Vec<BvExpr>), String> {
+) -> Result<(BvExpr, Vec<BvExpr>, Vec<BvExpr>), String> {
     let f = llvm_fns
         .get(sym)
         .ok_or_else(|| format!("LLVM function `@{}` not found in IR", sym))?;
@@ -1609,7 +1712,8 @@ pub(super) fn encode_llvm_fn_with_assumes(
         regs.insert(p.clone(), BvExpr::Param(idx));
     }
     let mut sym_branches: usize = 0;
-    let mut assumes = Vec::new();
+    let mut no_trap_assumes = Vec::new();
+    let mut emitted_assume_checks = Vec::new();
     let (expr, _) = eval_llvm_block_with_assumes(
         llvm_fns,
         &f.blocks,
@@ -1622,8 +1726,18 @@ pub(super) fn encode_llvm_fn_with_assumes(
         0,
         &mut sym_branches,
         BvExpr::Const(1),
-        &mut assumes,
+        &mut no_trap_assumes,
+        &mut emitted_assume_checks,
     )?;
+    Ok((expr, no_trap_assumes, emitted_assume_checks))
+}
+
+#[allow(dead_code)]
+pub(super) fn encode_llvm_fn_with_assumes(
+    llvm_fns: &BTreeMap<String, TvLlvmFn>,
+    sym: &str,
+) -> Result<(BvExpr, Vec<BvExpr>), String> {
+    let (expr, assumes, _) = encode_llvm_fn_full(llvm_fns, sym)?;
     Ok((expr, assumes))
 }
 

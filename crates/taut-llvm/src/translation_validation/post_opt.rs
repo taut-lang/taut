@@ -16,7 +16,7 @@
 //!    - Pre-Optimization LLVM IR <-> Post-Optimization LLVM IR
 //! 4. Fails closed if ANY function yields a `sat` counterexample.
 
-use super::llvm_eval::{encode_llvm_fn_with_assumes, parse_all_llvm_fns};
+use super::llvm_eval::{encode_llvm_fn_full, parse_all_llvm_fns};
 use super::loop_cutpoint::try_validate_unbounded_loop_cutpoint;
 use super::mir_eval::{TvMirCtx, encode_mir_fn};
 use super::rc_audit::audit_llvm_ir_rc_balance;
@@ -220,6 +220,7 @@ pub fn validate_post_opt_ir(
     };
     let pre_llvm_fns = parse_all_llvm_fns(pre_opt_ir);
     let post_llvm_fns = parse_all_llvm_fns(post_opt_ir);
+    let fn_requires_map = extract_fn_requires_map(program);
 
     let mut results = Vec::new();
     let mut proved_mir_vs_post_opt = 0usize;
@@ -244,7 +245,18 @@ pub fn validate_post_opt_ir(
             continue;
         }
 
-        let post_res = encode_llvm_fn_with_assumes(&post_llvm_fns, &llvm_sym);
+        // Only trust verified source `FnDecl.requires` if the function had internal/private/hidden
+        // linkage in `pre_opt_ir` (never for externally exported `--lib` or `@ffi.export` symbols!).
+        let fn_reqs: &[BvExpr] = if llvm_fn_has_external_linkage(pre_opt_ir, &llvm_sym) {
+            &[]
+        } else {
+            fn_requires_map
+                .get(&mfn.name)
+                .map(Vec::as_slice)
+                .unwrap_or(&[])
+        };
+
+        let post_res = encode_llvm_fn_full(&post_llvm_fns, &llvm_sym);
         let status = match post_res {
             Err(post_reason) => {
                 if let Some(loop_status) = try_validate_unbounded_loop_cutpoint(
@@ -252,6 +264,7 @@ pub fn validate_post_opt_ir(
                     &mir_ctx,
                     &post_llvm_fns,
                     &llvm_sym,
+                    fn_reqs,
                 )? {
                     if matches!(loop_status, TvStatus::ProvedEquivalent) {
                         proved_mir_vs_post_opt += 1;
@@ -263,19 +276,21 @@ pub fn validate_post_opt_ir(
                     }
                 }
             }
-            Ok((post_bv, post_assumes)) => {
+            Ok((post_bv, post_no_trap_assumes, post_assume_checks)) => {
                 let mut mismatch: Option<String> = None;
                 let mut proved_any = false;
                 let mut skip_reasons = Vec::new();
 
-                // 1. Direct MIR <-> Post-Optimization LLVM IR check
+                // 1. Direct MIR <-> Post-Optimization LLVM IR check (plus @llvm.assume soundness!)
                 match encode_mir_fn(mfn, &mir_ctx) {
                     Ok(mir_bv) => {
-                        match check_bv64_equivalence_with_assumes(
+                        match check_bv64_equivalence_full(
                             &mfn.params,
                             &mir_bv,
                             &post_bv,
-                            &post_assumes,
+                            fn_reqs,
+                            &post_no_trap_assumes,
+                            &post_assume_checks,
                         )? {
                             TvStatus::ProvedEquivalent => {
                                 proved_mir_vs_post_opt += 1;
@@ -294,13 +309,15 @@ pub fn validate_post_opt_ir(
 
                 // 2. Pre-Optimization LLVM IR <-> Post-Optimization LLVM IR check
                 if mismatch.is_none() {
-                    match encode_llvm_fn_with_assumes(&pre_llvm_fns, &llvm_sym) {
-                        Ok((pre_bv, pre_assumes)) => {
-                            match check_bv64_equivalence_with_assumes(
+                    match encode_llvm_fn_full(&pre_llvm_fns, &llvm_sym) {
+                        Ok((pre_bv, pre_no_trap_assumes, _pre_assume_checks)) => {
+                            match check_bv64_equivalence_full(
                                 &mfn.params,
                                 &pre_bv,
                                 &post_bv,
-                                &pre_assumes,
+                                fn_reqs,
+                                &pre_no_trap_assumes,
+                                &post_assume_checks,
                             )? {
                                 TvStatus::ProvedEquivalent => {
                                     proved_pre_vs_post_opt += 1;

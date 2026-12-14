@@ -390,12 +390,19 @@ fn layer2_pairwise_single_batch_four_way_parity_zero_leak_and_post_o2_tv() {
             &tool,
         )
         .expect("Post-O2 TV on batched pairwise module");
+        let failed_details: Vec<String> = post_tv
+            .functions
+            .iter()
+            .filter(|f| matches!(f.status, taut_llvm::translation_validation::TvStatus::Mismatch { .. }))
+            .map(|f| format!("{} ({}): {:?}", f.fn_name, f.llvm_symbol, f.status))
+            .collect();
         assert!(
             post_tv.ok && post_tv.failed == 0 && post_tv.proved_mir_vs_post_opt >= 15,
-            "Post-O2 TV failed on batched pairwise module ({}): proved_mir={}, failed={}",
+            "Post-O2 TV failed on batched pairwise module ({}): proved_mir={}, failed={}, details={:?}",
             tool,
             post_tv.proved_mir_vs_post_opt,
-            post_tv.failed
+            post_tv.failed,
+            failed_details
         );
 
         let bin_path = std::env::temp_dir().join(format!(

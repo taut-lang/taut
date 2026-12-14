@@ -152,6 +152,23 @@ pub(super) fn emit_fn_impl(
         .fn_metas
         .get(&f.name)
         .is_some_and(|m| m.returns_rc);
+    let proofs = opt_proofs::ProofOptPlan::analyze(
+        f,
+        mfn,
+        &reachable,
+        &types,
+        &opt,
+        &rc,
+        env,
+        is_user_pub_method,
+        is_naked,
+        is_async_poll,
+        is_async_ctor,
+        cur_fn_preemptible,
+        fn_returns_rc,
+        sret_lay.as_ref(),
+        opt_unboxed_ret,
+    );
 
     let mut emitter = MirFnEmitter {
         f,
@@ -160,6 +177,10 @@ pub(super) fn emit_fn_impl(
         types,
         opt,
         rc,
+        proofs,
+        fn_md_defs: Vec::new(),
+        range_md_cache: BTreeMap::new(),
+        vec_loop_md_id: None,
         reachable,
         block_pred_counts,
         skipped_switch_blocks: BTreeSet::new(),
@@ -272,6 +293,13 @@ pub(super) fn emit_fn_impl(
                     .code
                     .push_str(&format!("  store i64 {}, ptr {}\n", arg_reg, slot));
             }
+        }
+    }
+    if !is_naked {
+        let entry_assumes = emitter.proofs.entry_requires_assumes.clone();
+        for (idx, lo, hi) in entry_assumes {
+            let arg_reg = format!("%arg_{}", idx);
+            emitter.emit_range_assume(&arg_reg, lo, hi);
         }
     }
 
@@ -548,6 +576,9 @@ pub(super) fn emit_fn_impl(
             pairs.join(", ")
         ));
         emitter.emit_exit_cleanup();
+        if let Some((lo, hi)) = emitter.proofs.ret_ensures_range {
+            emitter.emit_range_assume("%__mir_ret_val", lo, hi);
+        }
         let dbg = if emitter.env.debug_sp_id.is_some() {
             emitter.env.dbg_suffix_for_line(f.body.span.line as u32)
         } else {
@@ -614,7 +645,15 @@ pub(super) fn emit_fn_impl(
         };
         ("i64", format!("taut_fn_{}", sanitize(&f.name)), link)
     };
-    let fn_attrs = collect_fn_attr_suffix(f);
+    let mut fn_attrs = collect_fn_attr_suffix(f);
+    let pure_attrs = opt_proofs::finalize_pure_llvm_attrs(
+        &emitter.proofs,
+        &fn_sym,
+        &full_body,
+        emitter.env.checked_overflow,
+        emitter.env.no_runtime,
+    );
+    fn_attrs.push_str(pure_attrs);
     let cpu_attr = if emitter.env.target_cpu_attr {
         " #0"
     } else {
@@ -635,8 +674,9 @@ pub(super) fn emit_fn_impl(
     } else {
         ""
     };
+    let md_tail = emitter.fn_md_defs.concat();
     Ok(format!(
-        "{}define {}{} @{}({}){}{}{}{} {{\nentry:\n{}}}\n",
+        "{}define {}{} @{}({}){}{}{}{} {{\nentry:\n{}}}\n{}",
         mir_banner,
         linkage,
         ret_ty_ir,
@@ -646,7 +686,8 @@ pub(super) fn emit_fn_impl(
         cpu_attr,
         sec_attr,
         sp_dbg.unwrap_or_default(),
-        full_body
+        full_body,
+        md_tail
     ))
 }
 
@@ -1093,7 +1134,13 @@ impl<'a, 'b, 'e> MirFnEmitter<'a, 'b, 'e> {
                         .push((self.cur_lbl.clone(), reg));
                 }
                 let tgt_lbl = self.target_bb_label(target.0, bb0_has_preds);
-                self.code.push_str(&format!("  br label %{}\n", tgt_lbl));
+                if self.proofs.vectorizable_loop_backedges.contains(&(bid, target.0)) {
+                    let loop_md = self.intern_vec_loop_md();
+                    self.code
+                        .push_str(&format!("  br label %{}, !llvm.loop !{}\n", tgt_lbl, loop_md));
+                } else {
+                    self.code.push_str(&format!("  br label %{}\n", tgt_lbl));
+                }
             }
             MirTerminator::Branch {
                 cond,
@@ -1361,6 +1408,9 @@ impl<'a, 'b, 'e> MirFnEmitter<'a, 'b, 'e> {
                         None => "0".to_string(),
                     };
                     self.emit_exit_cleanup();
+                    if let Some((lo, hi)) = self.proofs.ret_ensures_range {
+                        self.emit_range_assume(&rv, lo, hi);
+                    }
                     let dbg = if self.env.debug_sp_id.is_some() {
                         let line = opt_v
                             .map(|v| self.val_line(v) as u32)

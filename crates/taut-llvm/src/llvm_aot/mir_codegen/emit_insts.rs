@@ -159,8 +159,18 @@ impl<'a, 'b, 'e> MirFnEmitter<'a, 'b, 'e> {
                         ));
                     }
                 } else {
-                    self.code
-                        .push_str(&format!("  %mv_{} = load i64, ptr {}\n", dst.0, slot));
+                    let range_suffix = if !self.proofs.is_rt_core_kernel
+                        && let Some(&(lo, hi)) = self.proofs.param_ranges.get(name)
+                        && let Some(md_id) = self.intern_range_md(lo, hi)
+                    {
+                        format!(", !range !{}", md_id)
+                    } else {
+                        String::new()
+                    };
+                    self.code.push_str(&format!(
+                        "  %mv_{} = load i64, ptr {}{}\n",
+                        dst.0, slot, range_suffix
+                    ));
                 }
             }
         }
@@ -874,7 +884,10 @@ impl<'a, 'b, 'e> MirFnEmitter<'a, 'b, 'e> {
                     _ => "ashr",
                 };
                 let shift_bits = width.map(|(b, _)| b as i64).unwrap_or(64);
-                if self.env.checked_overflow && !proved_no_overflow {
+                if self.env.checked_overflow
+                    && !proved_no_overflow
+                    && !self.proofs.proved_safe_shifts.contains(&dst)
+                {
                     let bad = self.fresh_tmp();
                     let ok_lbl = self.fresh_lbl("shift_ok");
                     let trap_lbl = self.fresh_lbl("shift_trap");
