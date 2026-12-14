@@ -70,7 +70,7 @@ impl PureVerifier {
 
                 // Pass 4: Safety rules (E0821 linear, D-72 E0763/E0823 gate/provenance, E0703 ghost)
                 var safety = SafetyChecker.new()
-                safety.check_program(parsed.arena, parsed.program, hir.types)
+                safety.check_program(parsed.arena, parsed.program, hir)
                 var si = 0
                 while si < len(safety.diagnostics) {
                     diags.push(safety.diagnostics[si])

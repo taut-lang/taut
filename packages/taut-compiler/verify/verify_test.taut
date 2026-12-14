@@ -289,3 +289,85 @@ pub fn test_pinned_kernels_and_json_report() {
     let js = PureVerifier.format_json(rep)
     testing.assert_true(js.contains("\"ok\":true"), "JSON report must contain ok:true")
 }
+
+@test
+pub fn test_preset_zero_annot_loops_and_farkas_bounds() {
+    // Positive: `for i in 0..len(xs)`, `while i < len(xs)`, and countdown `var i = len(xs); while i > 0 { i -= 1; xs[i] }`
+    let ok_loops = "pub pure fn sum_for(xs List[Int]) Int {\n    var acc = 0\n    for i in 0..len(xs) { acc += xs[i] }\n    acc\n}\npub pure fn sum_while(xs List[Int]) Int {\n    var acc = 0\n    var i = 0\n    while i < len(xs) { acc += xs[i]; i += 1 }\n    acc\n}\npub pure fn sum_countdown(xs List[Int]) Int {\n    var acc = 0\n    var i = len(xs)\n    while i > 0 { i -= 1; acc += xs[i] }\n    acc\n}\n"
+    let r_ok = PureVerifier.check_source(ok_loops, false)
+    testing.assert_true(r_ok.ok, "zero-annotation for, while < len, and countdown loops must pass")
+    testing.assert_true(r_ok.farkas_certified >= 3, "all 3 loop index sites must be Farkas-certified")
+
+    // Negative 1: countdown indexing BEFORE decrement (`i == len(xs)`) -> E0410
+    let bad_cd = "pub pure fn bad_countdown(xs List[Int]) Int {\n    var acc = 0\n    var i = len(xs)\n    while i > 0 { acc += xs[i]; i -= 1 }\n    acc\n}\n"
+    let r_cd = PureVerifier.check_source(bad_cd, false)
+    testing.assert_true(!r_cd.ok && r_cd.has_code(DiagCode.E0410), "countdown index before decrement must fail with E0410")
+
+    // Negative 2: `while i <= len(xs)` off-by-one -> E0410
+    let bad_le = "pub pure fn bad_fwd(xs List[Int]) Int {\n    var acc = 0\n    var i = 0\n    while i <= len(xs) { acc += xs[i]; i += 1 }\n    acc\n}\n"
+    let r_le = PureVerifier.check_source(bad_le, false)
+    testing.assert_true(!r_le.ok && r_le.has_code(DiagCode.E0410), "while i <= len(xs) off-by-one must fail with E0410")
+}
+
+@test
+pub fn test_preset_modern_ergonomics_derive_patterns_and_nested_bounds() {
+    let ok_src = "const LUT List[Int] = [2, 3, 5, 7]\n@derive(Eq, Default, Display)\npub record Pkt { tag Int = 7 label Text = \"ok\" }\npub pure fn tri(n Int where self >= 0) Int\n    ensures result >= 0\n{\n    var acc = 0\n    for i in 0..n { acc += i }\n    acc\n}\npub fn run() Int {\n    let p = Pkt.default()\n    let Pkt { tag = t, label = lbl } = p\n    var f32 Float32 = 0.0\n    f32 += 1.5\n    let vf = Float.parse_lossy(\"2.5\")\n    var s = 0\n    for (idx, v) in LUT.enumerate() { s += idx * v }\n    for idx, v in LUT { s += idx + v }\n    var mat List[List[Int]] = [[1, 2], [3, 4]]\n    mat[0].push(5)\n    mat[0][1] += 10\n    var row_i = 0\n    'find: while true {\n        for j in 0..mat[row_i].len() {\n            if mat[row_i][j] == 12 { break 'find }\n        }\n        row_i += 1\n        if row_i >= mat.len() { break 'find }\n    }\n    var buf = Bytes.new(8)\n    buf.push(b'A')\n    buf[0] = b'B'\n    let sl = buf[..1]\n    discard (lbl, vf, sl, f32)\n    t + s + LUT[2] + tri(5)\n}\n"
+    let r_ok = PureVerifier.check_source(ok_src, false)
+    testing.assert_true(r_ok.ok, "modern ergonomics (@derive(Default), Float.parse_lossy, Float32, patterns, nested mat, Bytes) must pass")
+    testing.assert_true(r_ok.farkas_certified >= 5, "nested mat, LUT, Bytes, and tri ensures must be Farkas-certified")
+}
+
+@test
+pub fn test_preset_pack_bits_comptime_match_and_ffi_repr() {
+    let ok_src = "@ffi.repr(UInt8)\n@derive(FromRepr, Name)\npub enum RvOp { Load = 3 OpImm = 19 Op = 51 }\nconst OP_CYCLES List[(Text, Int)] = [(\"Load\", 3), (\"OpImm\", 1), (\"Op\", 1)]\npub pure fn op_lat(op RvOp) Int\n    ensures result >= 1 && result <= 3\n{\n    match op {\n        comptime for (nm, c) in OP_CYCLES {\n            RvOp.unquote_ident(nm) => unquote(c)\n        }\n    }\n}\npub fn run() Int {\n    let Some(op) = RvOp.from_int(19) else { return -1 }\n    discard op.name()\n    op_lat(op)\n}\n"
+    let r_ok = PureVerifier.check_source(ok_src, false)
+    testing.assert_true(r_ok.ok, "@ffi.repr + @derive(FromRepr, Name) + comptime for match must pass")
+    testing.assert_true(r_ok.farkas_certified >= 1, "comptime for match ensures [1, 3] must be Farkas-certified")
+
+    // Negative 1: missing variant `Op` in OP_CYCLES -> E0301
+    let bad_exh = "@ffi.repr(UInt8)\n@derive(FromRepr, Name)\npub enum RvOp { Load = 3 OpImm = 19 Op = 51 }\nconst OP_CYCLES List[(Text, Int)] = [(\"Load\", 3), (\"OpImm\", 1)]\npub pure fn op_lat(op RvOp) Int {\n    match op {\n        comptime for (nm, c) in OP_CYCLES {\n            RvOp.unquote_ident(nm) => unquote(c)\n        }\n    }\n}\n"
+    let r_exh = PureVerifier.check_source(bad_exh, false)
+    testing.assert_true(!r_exh.ok && r_exh.has_code(DiagCode.E0301), "incomplete comptime for match must fail with E0301")
+
+    // Negative 2: constant latency 9 violates ensures <= 3 -> E0411
+    let bad_lat = "@ffi.repr(UInt8)\n@derive(FromRepr, Name)\npub enum RvOp { Load = 3 OpImm = 19 Op = 51 }\nconst OP_CYCLES List[(Text, Int)] = [(\"Load\", 9), (\"OpImm\", 1), (\"Op\", 1)]\npub pure fn op_lat(op RvOp) Int\n    ensures result >= 1 && result <= 3\n{\n    match op {\n        comptime for (nm, c) in OP_CYCLES {\n            RvOp.unquote_ident(nm) => unquote(c)\n        }\n    }\n}\n"
+    let r_lat = PureVerifier.check_source(bad_lat, false)
+    testing.assert_true(!r_lat.ok && r_lat.has_code(DiagCode.E0411), "out-of-range comptime latency must fail with E0411")
+}
+
+@test
+pub fn test_preset_ghost_field_non_interference_and_mc_invariants() {
+    // Positive: ghost field maintained in record literal + inspected by @verify.model_check invariant
+    let ok_src = "pub record Ledger { balance Int ghost ever_overdrawn Bool }\npub pure fn withdraw(l Ledger, amount Int) Ledger {\n    let nb = l.balance - amount\n    Ledger { balance = nb, ever_overdrawn = l.ever_overdrawn || (nb < 0) }\n}\npub pure fn inv_ok(l Ledger) Bool { !(l.ever_overdrawn && l.balance > 99999) }\n@verify.model_check(invariants = [inv_ok])\npub pure fn check_mc() Bool { true }\n"
+    let r_ok = PureVerifier.check_source(ok_src, false)
+    testing.assert_true(r_ok.ok, "ghost field update in record literal and @verify.model_check invariant must pass")
+
+    // Negative 1: branching on ghost field in runtime function -> E0703
+    let bad_br = "pub record Ledger { balance Int ghost ever_overdrawn Bool }\npub pure fn bad_branch(l Ledger) Int {\n    if l.ever_overdrawn { 0 } else { l.balance }\n}\n"
+    let r_br = PureVerifier.check_source(bad_br, false)
+    testing.assert_true(!r_br.ok && r_br.has_code(DiagCode.E0703), "branching on record ghost field must fail with E0703")
+
+    // Negative 2: leaking ghost field into runtime record field -> E0703
+    let bad_fld = "pub record Ledger { balance Int ghost ever_overdrawn Bool }\npub pure fn bad_upd(l Ledger) Ledger {\n    Ledger { balance = if l.ever_overdrawn { 0 } else { l.balance }, ever_overdrawn = false }\n}\n"
+    let r_fld = PureVerifier.check_source(bad_fld, false)
+    testing.assert_true(!r_fld.ok && r_fld.has_code(DiagCode.E0703), "leaking ghost field into runtime record field must fail with E0703")
+}
+
+@test
+pub fn test_preset_refinements_call_propagation_and_match_join() {
+    // Positive: callee Percent return propagates to let & call site + match joins arm intervals [28, 31]
+    let ok_src = "pub type Percent = Int where 0 <= self && self <= 100\npub pure fn clamp(x Int) Percent { if x < 0 { 0 } else if x > 100 { 100 } else { x } }\npub pure fn rem(u Percent) Percent { 100 - u }\npub pure fn days(m Int) Int\n    ensures 28 <= result && result <= 31\n{\n    match m {\n        2 => 28\n        4 => 30\n        _ => 31\n    }\n}\npub fn run() Int {\n    let u Percent = clamp(42)\n    let l Percent = rem(u)\n    l + days(2)\n}\n"
+    let r_ok = PureVerifier.check_source(ok_src, false)
+    testing.assert_true(r_ok.ok, "Percent call return propagation and match interval join must pass")
+    testing.assert_true(r_ok.farkas_certified >= 4, "Percent and days_in_month contracts must be Farkas-certified")
+
+    // Negative 1: passing 120 to Percent parameter -> E0411
+    let bad_arg = "pub type Percent = Int where 0 <= self && self <= 100\npub pure fn rem(u Percent) Percent { 100 - u }\npub fn bad() Percent { rem(120) }\n"
+    let r_arg = PureVerifier.check_source(bad_arg, false)
+    testing.assert_true(!r_arg.ok && r_arg.has_code(DiagCode.E0411), "out-of-range refined call argument must fail with E0411")
+
+    // Negative 2: match arm 32 violates ensures <= 31 -> E0411
+    let bad_m = "pub pure fn bad_days(m Int) Int\n    ensures 28 <= result && result <= 31\n{\n    match m { 2 => 28, _ => 32 }\n}\n"
+    let r_m = PureVerifier.check_source(bad_m, false)
+    testing.assert_true(!r_m.ok && r_m.has_code(DiagCode.E0411), "out-of-range match arm must fail with E0411")
+}

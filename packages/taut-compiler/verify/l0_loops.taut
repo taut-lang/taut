@@ -1,0 +1,409 @@
+// packages/taut-compiler/verify/l0_loops.taut
+// Loop, container-length mutation, match-interval join, and comptime-for interval helpers
+// for `L0Verifier` (split out to keep every verifier module strictly under 900 LOC).
+
+import std.text
+import taut_compiler.syntax
+
+impl L0Verifier {
+    pure fn find_const_init(self, name Text) syntax.ExprId {
+        var i = 0
+        while i < len(self.const_inits) {
+            if self.const_inits[i].name == name {
+                return self.const_inits[i].expr
+            }
+            i = v_inc(i)
+        }
+        syntax.ExprId.none()
+    }
+
+    pure fn seed_const_lengths(self, arena syntax.AstArena, inout env L0Env) {
+        var i = 0
+        while i < len(self.const_inits) {
+            let ce = self.const_inits[i]
+            match arena_get_expr(arena, ce.expr) {
+                Some(in_e) => {
+                    if in_e.kind.tag() == syntax.ExprKind.ExList.tag() {
+                        env.set_len(ce.name, Interval.point(len(in_e.args)))
+                    } else if in_e.kind.tag() == syntax.ExprKind.ExInt.tag() {
+                        match parse_int_lit(in_e.text) {
+                            Some(v) => { env.set(ce.name, Interval.point(v)) }
+                            None => {}
+                        }
+                    }
+                }
+                None => {}
+            }
+            i = v_inc(i)
+        }
+    }
+
+    /// Seeds tracked container lengths & symbolic `i <= len(arr)` bounds for `let/var name = init`.
+    pure fn seed_binding_lengths(self, arena syntax.AstArena, name Text, init_eid syntax.ExprId, inout env L0Env) {
+        match extract_len_target_name(arena, init_eid) {
+            Some(aname) => { env.add_le_len(name, aname) }
+            None => {}
+        }
+        match arena_get_expr(arena, init_eid) {
+            Some(in_e) => {
+                if in_e.kind.tag() == syntax.ExprKind.ExList.tag() {
+                    env.set_len(name, Interval.point(len(in_e.args)))
+                    var ei = 0
+                    while ei < len(in_e.args) {
+                        match arena_get_expr(arena, in_e.args[ei]) {
+                            Some(sub) => {
+                                if sub.kind.tag() == syntax.ExprKind.ExList.tag() {
+                                    env.set_len(name ++ "[" ++ text.from_int(ei) ++ "]", Interval.point(len(sub.args)))
+                                }
+                            }
+                            None => {}
+                        }
+                        ei = v_inc(ei)
+                    }
+                } else if in_e.kind.tag() == syntax.ExprKind.ExMethodCall.tag() && in_e.text == "new" {
+                    match arena_get_expr(arena, in_e.lhs) {
+                        Some(rn) => {
+                            if rn.kind.tag() == syntax.ExprKind.ExIdent.tag() && rn.text == "Bytes" {
+                                env.set_len(name, Interval.point(0))
+                            }
+                        }
+                        None => {}
+                    }
+                }
+            }
+            None => {}
+        }
+    }
+
+    /// Updates container length intervals when an in-place mutating method executes on a container.
+    pure fn apply_mutating_method_len(self, arena syntax.AstArena, eid syntax.ExprId, inout env L0Env) {
+        let en = match arena_get_expr(arena, eid) {
+            Some(n) => n
+            None => { return }
+        }
+        if en.kind.tag() != syntax.ExprKind.ExMethodCall.tag() {
+            return
+        }
+        let arr_opt = expr_arr_key(arena, en.lhs)
+        let arr_key = match arr_opt {
+            Some(k) => k
+            None => { return }
+        }
+        let cur = env.get_len(arr_key)
+        if en.text == "push" {
+            let nlo = if cur.lo < VERIFY_I64_MAX { wrapping { cur.lo + 1 } } else { VERIFY_I64_MAX }
+            let nhi = if cur.hi < VERIFY_I64_MAX { wrapping { cur.hi + 1 } } else { VERIFY_I64_MAX }
+            env.set_len(arr_key, Interval.range(nlo, nhi))
+        } else if en.text == "push_u32_le" || en.text == "push_u32_be" {
+            let nlo = if cur.lo <= VERIFY_I64_MAX - 4 { wrapping { cur.lo + 4 } } else { VERIFY_I64_MAX }
+            let nhi = if cur.hi <= VERIFY_I64_MAX - 4 { wrapping { cur.hi + 4 } } else { VERIFY_I64_MAX }
+            env.set_len(arr_key, Interval.range(nlo, nhi))
+        } else if en.text == "push_text" && len(en.args) == 1 {
+            var add_n = 0
+            match arena_get_expr(arena, en.args[0]) {
+                Some(a0) => {
+                    if a0.kind.tag() == syntax.ExprKind.ExStr.tag() {
+                        add_n = a0.text.len()
+                    }
+                }
+                None => {}
+            }
+            if add_n > 0 && cur.lo <= VERIFY_I64_MAX - add_n {
+                let nlo = wrapping { cur.lo + add_n }
+                let nhi = if cur.hi <= VERIFY_I64_MAX - add_n { wrapping { cur.hi + add_n } } else { VERIFY_I64_MAX }
+                env.set_len(arr_key, Interval.range(nlo, nhi))
+            } else {
+                env.set_len(arr_key, Interval.range(cur.lo, VERIFY_I64_MAX))
+            }
+        } else if en.text == "extend" || en.text == "append_range" {
+            env.set_len(arr_key, Interval.range(cur.lo, VERIFY_I64_MAX))
+        } else if en.text == "clear" {
+            env.invalidate_arr_len_bounds(arr_key)
+            env.set_len(arr_key, Interval.point(0))
+        } else if en.text == "pop" {
+            env.invalidate_arr_len_bounds(arr_key)
+            let nlo = if cur.lo > 0 { wrapping { cur.lo - 1 } } else { 0 }
+            env.set_len(arr_key, Interval.range(nlo, cur.hi))
+        }
+    }
+
+    /// Evaluates a `for` loop with sound dry widening + final verified body pass.
+    pure fn eval_for_stmt(
+        inout self,
+        arena syntax.AstArena,
+        st syntax.StmtNode,
+        inout env L0Env,
+        types TypeTable,
+        depth Int
+    ) {
+        var idx_name = ""
+        var elem_name = ""
+        var idx_iv = Interval.non_neg()
+        var idx_lt_arr = ""
+
+        match arena_get_expr(arena, st.expr) {
+            Some(iter_e) => {
+                if iter_e.kind.tag() == syntax.ExprKind.ExRange.tag() {
+                    let lo_iv = if iter_e.lhs.is_some() {
+                        self.eval_expr(arena, iter_e.lhs, env, types, v_inc(depth))
+                    } else {
+                        Interval.point(0)
+                    }
+                    let hi_iv = if iter_e.rhs.is_some() {
+                        self.eval_expr(arena, iter_e.rhs, env, types, v_inc(depth))
+                    } else {
+                        Interval.top()
+                    }
+                    let hi_b = if iter_e.flag {
+                        hi_iv.hi
+                    } else if hi_iv.hi > VERIFY_I64_MIN {
+                        wrapping { hi_iv.hi - 1 }
+                    } else {
+                        VERIFY_I64_MIN
+                    }
+                    idx_iv = if lo_iv.lo <= hi_b { Interval.range(lo_iv.lo, hi_b) } else { Interval.range(lo_iv.lo, VERIFY_I64_MAX) }
+                    if !st.name.is_empty() {
+                        idx_name = st.name
+                    }
+                    if !iter_e.flag && iter_e.rhs.is_some() {
+                        match extract_len_target_name(arena, iter_e.rhs) {
+                            Some(aname) => { idx_lt_arr = aname }
+                            None => {}
+                        }
+                    }
+                } else {
+                    discard self.eval_expr(arena, st.expr, env, types, v_inc(depth))
+                    if iter_e.kind.tag() == syntax.ExprKind.ExMethodCall.tag() && iter_e.text == "enumerate" {
+                        // `for (idx, p) in xs.enumerate()`
+                        match expr_arr_key(arena, iter_e.lhs) {
+                            Some(aname) => {
+                                idx_lt_arr = aname
+                                let lv = env.get_len(aname)
+                                if lv.hi < VERIFY_I64_MAX && lv.hi > 0 {
+                                    idx_iv = Interval.range(0, wrapping { lv.hi - 1 })
+                                }
+                            }
+                            None => {}
+                        }
+                        if st.pat.is_some() {
+                            match arena_get_pat(arena, st.pat) {
+                                Some(pn) => {
+                                    if pn.kind.tag() == syntax.PatKind.PatTuple.tag() && len(pn.sub_pats) >= 1 {
+                                        match arena_get_pat(arena, pn.sub_pats[0]) {
+                                            Some(p0) => {
+                                                if !p0.name.is_empty() && p0.name != "_" { idx_name = p0.name }
+                                            }
+                                            None => {}
+                                        }
+                                        if len(pn.sub_pats) >= 2 {
+                                            match arena_get_pat(arena, pn.sub_pats[1]) {
+                                                Some(p1) => {
+                                                    if !p1.name.is_empty() && p1.name != "_" { elem_name = p1.name }
+                                                }
+                                                None => {}
+                                            }
+                                        }
+                                    }
+                                }
+                                None => {}
+                            }
+                        }
+                    } else {
+                        // `for idx, elem in xs` (D-59) or `for elem in xs`
+                        let comma = find_byte(st.name, b',')
+                        let slen = st.name.len()
+                        if comma >= 0 && comma < slen {
+                            idx_name = st.name.slice(0, comma)
+                            let next_pos = comma + 1
+                            if next_pos <= slen {
+                                elem_name = st.name.slice(next_pos, slen)
+                            }
+                            match expr_arr_key(arena, st.expr) {
+                                Some(aname) => { idx_lt_arr = aname }
+                                None => {}
+                            }
+                        } else if !st.name.is_empty() {
+                            elem_name = st.name
+                        }
+                    }
+                }
+            }
+            None => {}
+        }
+
+        // Dry widening pass (suppresses diagnostics while finding loop-carried fixpoint)
+        let prev_sup = self.suppress_diags
+        self.suppress_diags = true
+        var loop_env = env.clone_env()
+        var it = 0
+        while it < 2 {
+            var body_env = loop_env.clone_env()
+            if !idx_name.is_empty() {
+                body_env.set(idx_name, idx_iv)
+                if !idx_lt_arr.is_empty() { body_env.add_lt_len(idx_name, idx_lt_arr) }
+            }
+            if !elem_name.is_empty() { body_env.set(elem_name, Interval.top()) }
+            discard self.eval_stmt_list(arena, st.body, body_env, types, v_inc(depth))
+            loop_env = loop_env.widen(body_env)
+            it = v_inc(it)
+        }
+        self.suppress_diags = prev_sup
+
+        // Verified body pass on converged loop invariant
+        var verify_env = loop_env.clone_env()
+        if !idx_name.is_empty() {
+            verify_env.set(idx_name, idx_iv)
+            if !idx_lt_arr.is_empty() { verify_env.add_lt_len(idx_name, idx_lt_arr) }
+        }
+        if !elem_name.is_empty() { verify_env.set(elem_name, Interval.top()) }
+        discard self.eval_stmt_list(arena, st.body, verify_env, types, v_inc(depth))
+        env = loop_env
+    }
+
+    /// Evaluates `match` expression by joining all arm intervals (including `comptime for` arms).
+    pure fn eval_match_expr(
+        inout self,
+        arena syntax.AstArena,
+        en syntax.ExprNode,
+        env L0Env,
+        types TypeTable,
+        depth Int
+    ) Interval {
+        discard self.eval_expr(arena, en.lhs, env, types, v_inc(depth))
+        if len(en.arms) == 0 {
+            return Interval.top()
+        }
+        var joined = Interval.bottom()
+        var ai = 0
+        while ai < len(en.arms) {
+            let arm = en.arms[ai]
+            if !arm.pat.is_some() {
+                let c_iv = self.eval_comptime_match_arm(arena, arm.body, env, types, v_inc(depth))
+                joined = joined.join(c_iv)
+            } else {
+                var arm_env = env.clone_env()
+                if arm.guard.is_some() {
+                    discard self.eval_expr(arena, arm.guard, arm_env, types, v_inc(depth))
+                    refine_env_from_cond(arena, arm.guard, true, arm_env, 0)
+                }
+                let a_iv = self.eval_expr(arena, arm.body, arm_env, types, v_inc(depth))
+                joined = joined.join(a_iv)
+            }
+            ai = v_inc(ai)
+        }
+        if joined.empty { Interval.top() } else { joined }
+    }
+
+    /// Evaluates `comptime for (nm, c) in CONST_LIST { ... => unquote(c) }` by joining each row's value.
+    pure fn eval_comptime_match_arm(
+        inout self,
+        arena syntax.AstArena,
+        body_eid syntax.ExprId,
+        env L0Env,
+        types TypeTable,
+        depth Int
+    ) Interval {
+        let be = match arena_get_expr(arena, body_eid) {
+            Some(n) => n
+            None => { return Interval.top() }
+        }
+        if be.kind.tag() != syntax.ExprKind.ExComptime.tag() || len(be.stmts) == 0 {
+            return Interval.top()
+        }
+        let fs = match arena_get_stmt(arena, be.stmts[0]) {
+            Some(s) => s
+            None => { return Interval.top() }
+        }
+        if fs.kind.tag() != syntax.StmtKind.StFor.tag() || len(fs.body) == 0 {
+            return Interval.top()
+        }
+        // Resolve the constant list literal
+        let list_eid = match arena_get_expr(arena, fs.expr) {
+            Some(ie) => {
+                if ie.kind.tag() == syntax.ExprKind.ExList.tag() {
+                    fs.expr
+                } else if ie.kind.tag() == syntax.ExprKind.ExIdent.tag() {
+                    self.find_const_init(ie.text)
+                } else {
+                    syntax.ExprId.none()
+                }
+            }
+            None => syntax.ExprId.none()
+        }
+        let le = match arena_get_expr(arena, list_eid) {
+            Some(n) => n
+            None => { return Interval.top() }
+        }
+        if le.kind.tag() != syntax.ExprKind.ExList.tag() || len(le.args) == 0 {
+            return Interval.top()
+        }
+        // Extract tuple binding variable names from `fs.pat` (e.g. `(nm, c)`)
+        var bind_names List[Text] = []
+        if fs.pat.is_some() {
+            match arena_get_pat(arena, fs.pat) {
+                Some(pn) => {
+                    if pn.kind.tag() == syntax.PatKind.PatTuple.tag() {
+                        var pi = 0
+                        while pi < len(pn.sub_pats) {
+                            match arena_get_pat(arena, pn.sub_pats[pi]) {
+                                Some(sp) => { bind_names.push(sp.name) }
+                                None => { bind_names.push("") }
+                            }
+                            pi = v_inc(pi)
+                        }
+                    } else if !pn.name.is_empty() {
+                        bind_names.push(pn.name)
+                    }
+                }
+                None => {}
+            }
+        } else if !fs.name.is_empty() {
+            bind_names.push(fs.name)
+        }
+        // Extract the RHS of `Pat => Rhs` inside `fs.body[0]`
+        let rhs_eid = match arena_get_stmt(arena, fs.body[0]) {
+            Some(bs) => match arena_get_expr(arena, bs.expr) {
+                Some(bex) => {
+                    if bex.kind.tag() == syntax.ExprKind.ExImplies.tag() {
+                        bex.rhs
+                    } else {
+                        bs.expr
+                    }
+                }
+                None => syntax.ExprId.none()
+            }
+            None => syntax.ExprId.none()
+        }
+        if !rhs_eid.is_some() {
+            return Interval.top()
+        }
+        // Evaluate `rhs_eid` for every constant row and join the resulting intervals
+        var joined = Interval.bottom()
+        var ri = 0
+        while ri < len(le.args) {
+            var row_env = env.clone_env()
+            match arena_get_expr(arena, le.args[ri]) {
+                Some(el) => {
+                    if el.kind.tag() == syntax.ExprKind.ExTuple.tag() {
+                        var ti = 0
+                        while ti < len(el.args) && ti < len(bind_names) {
+                            if !bind_names[ti].is_empty() && bind_names[ti] != "_" {
+                                let tiv = self.eval_expr(arena, el.args[ti], env, types, v_inc(depth))
+                                row_env.set(bind_names[ti], tiv)
+                            }
+                            ti = v_inc(ti)
+                        }
+                    } else if len(bind_names) >= 1 && !bind_names[0].is_empty() {
+                        let eiv = self.eval_expr(arena, le.args[ri], env, types, v_inc(depth))
+                        row_env.set(bind_names[0], eiv)
+                    }
+                }
+                None => {}
+            }
+            let r_iv = self.eval_expr(arena, rhs_eid, row_env, types, v_inc(depth))
+            joined = joined.join(r_iv)
+            ri = v_inc(ri)
+        }
+        if joined.empty { Interval.top() } else { joined }
+    }
+}

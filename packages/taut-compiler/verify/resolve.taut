@@ -10,11 +10,17 @@
 import std.text
 import taut_compiler.syntax
 
+pub record ConstInitEntry {
+    pub name Text
+    pub expr syntax.ExprId
+}
+
 pub record Resolver {
     pub types       TypeTable
     pub syms        SymTable
     pub hir         VerifiedHir
     pub diagnostics List[Diag]
+    pub const_inits List[ConstInitEntry]
 }
 
 impl Resolver {
@@ -25,7 +31,19 @@ impl Resolver {
             syms = SymTable.new()
             hir = VerifiedHir.new(TypeTable.new())
             diagnostics = []
+            const_inits = []
         }
+    }
+
+    pub pure fn find_const_init(self, name Text) syntax.ExprId {
+        var i = 0
+        while i < len(self.const_inits) {
+            if self.const_inits[i].name == name {
+                return self.const_inits[i].expr
+            }
+            i = v_inc(i)
+        }
+        syntax.ExprId.none()
     }
 
     pub pure fn add_diag(inout self, code DiagCode, msg Text, hint Text, sp syntax.Span) {
@@ -141,9 +159,13 @@ impl Resolver {
                             fi = v_inc(fi)
                         }
                         self.update_record_fields(d.name, fs)
+                        self.register_record_derived_methods(arena, d)
+                    } else if d.kind.tag() == syntax.DeclKind.DkEnum.tag() {
+                        self.register_enum_derived_methods(arena, d)
                     } else if d.kind.tag() == syntax.DeclKind.DkConst.tag() {
                         let cty = self.types.resolve_ast_type(arena, d.ret_ty)
                         discard self.syms.insert(root_scope, SymKind.SymConst, d.name, cty, false, false)
+                        self.const_inits.push(ConstInitEntry { name = d.name, expr = d.expr })
                     } else if d.kind.tag() == syntax.DeclKind.DkFn.tag() {
                         self.register_fn_sig(arena, d, prog.decls[j])
                     } else if d.kind.tag() == syntax.DeclKind.DkImpl.tag() {
@@ -301,6 +323,95 @@ impl Resolver {
         })
     }
 
+    pure fn register_record_derived_methods(inout self, arena syntax.AstArena, d syntax.DeclNode) {
+        let rec_ty = self.types.lookup_named_type(d.name)
+        if attr_has_arg_ident(arena, d.attrs, "derive", "Default") {
+            self.types.methods.push(MethodInfo {
+                    owner = d.name
+                    name = "default"
+                    has_self = false
+                    is_inout_self = false
+                    is_pure = true
+                    param_names = []
+                    param_tys = []
+                    ret_ty = rec_ty
+                    decl_id = syntax.DeclId.none()
+            })
+        }
+        if attr_has_arg_ident(arena, d.attrs, "derive", "Display") {
+            self.types.methods.push(MethodInfo {
+                    owner = d.name
+                    name = "display"
+                    has_self = true
+                    is_inout_self = false
+                    is_pure = true
+                    param_names = ["self"]
+                    param_tys = [rec_ty]
+                    ret_ty = self.types.ty_text()
+                    decl_id = syntax.DeclId.none()
+            })
+        }
+    }
+
+    pure fn register_enum_derived_methods(inout self, arena syntax.AstArena, d syntax.DeclNode) {
+        let enum_ty = self.types.lookup_named_type(d.name)
+        let is_repr = attrs_has(d.attrs, "ffi.repr")
+        let has_from_repr = attr_has_arg_ident(arena, d.attrs, "derive", "FromRepr")
+        let has_name = attr_has_arg_ident(arena, d.attrs, "derive", "Name")
+            || attr_has_arg_ident(arena, d.attrs, "derive", "EnumName")
+        if is_repr {
+            self.types.methods.push(MethodInfo {
+                    owner = d.name
+                    name = "tag"
+                    has_self = true
+                    is_inout_self = false
+                    is_pure = true
+                    param_names = ["self"]
+                    param_tys = [enum_ty]
+                    ret_ty = self.types.ty_int()
+                    decl_id = syntax.DeclId.none()
+            })
+        }
+        if is_repr || has_from_repr {
+            let opt_e = self.types.intern_compound(TyKind.TyOption, "Option", enum_ty, self.types.ty_unknown())
+            self.types.methods.push(MethodInfo {
+                    owner = d.name
+                    name = "from_tag"
+                    has_self = false
+                    is_inout_self = false
+                    is_pure = true
+                    param_names = ["raw"]
+                    param_tys = [self.types.ty_int()]
+                    ret_ty = opt_e
+                    decl_id = syntax.DeclId.none()
+            })
+            self.types.methods.push(MethodInfo {
+                    owner = d.name
+                    name = "from_int"
+                    has_self = false
+                    is_inout_self = false
+                    is_pure = true
+                    param_names = ["raw"]
+                    param_tys = [self.types.ty_int()]
+                    ret_ty = opt_e
+                    decl_id = syntax.DeclId.none()
+            })
+        }
+        if has_name {
+            self.types.methods.push(MethodInfo {
+                    owner = d.name
+                    name = "name"
+                    has_self = true
+                    is_inout_self = false
+                    is_pure = true
+                    param_names = ["self"]
+                    param_tys = [enum_ty]
+                    ret_ty = self.types.ty_text()
+                    decl_id = syntax.DeclId.none()
+            })
+        }
+    }
+
     pure fn check_fn_body(inout self, arena syntax.AstArena, owner Text, d syntax.DeclNode) {
         if len(d.body) == 0 {
             return
@@ -357,6 +468,11 @@ impl Resolver {
         if et.is_int_scalar() && at.is_int_scalar() {
             return true
         }
+        let et_flt = et.kind.tag() == TyKind.TyFloat.tag() || et.kind.tag() == TyKind.TyFloat32.tag()
+        let at_flt = at.kind.tag() == TyKind.TyFloat.tag() || at.kind.tag() == TyKind.TyFloat32.tag()
+        if et_flt && at_flt {
+            return true
+        }
         if et.kind.tag() == at.kind.tag() {
             if et.kind.tag() == TyKind.TyRecord.tag() || et.kind.tag() == TyKind.TyEnum.tag() {
                 return et.name == at.name
@@ -400,7 +516,9 @@ impl Resolver {
                         } else {
                             init_ty
                         }
-                        if !st.name.is_empty() {
+                        if st.pat.is_some() {
+                            self.bind_pattern(arena, sc, st.pat, final_ty, 0)
+                        } else if !st.name.is_empty() {
                             let is_v = st.kind.tag() == syntax.StmtKind.StVar.tag()
                             discard self.syms.insert(
                                 sc,
@@ -410,6 +528,9 @@ impl Resolver {
                                 is_v,
                                 self.types.is_ghost_type(final_ty)
                             )
+                        }
+                        if len(st.else_body) > 0 {
+                            discard self.check_stmt_list(arena, owner, st.else_body, ret_ty, v_inc(depth))
                         }
                         last_ty = self.types.ty_unit()
                     } else if st.kind.tag() == syntax.StmtKind.StAssign.tag() {
@@ -442,15 +563,46 @@ impl Resolver {
                             last_ty = self.types.ty_unit()
                         }
                     } else if st.kind.tag() == syntax.StmtKind.StWhile.tag() {
-                        discard self.check_expr(arena, owner, st.expr, v_inc(depth))
-                        discard self.check_stmt_list(arena, owner, st.body, ret_ty, v_inc(depth))
+                        let cond_ty = self.check_expr(arena, owner, st.expr, v_inc(depth))
+                        if st.pat.is_some() {
+                            let wmark = len(self.syms.entries)
+                            let wsc = self.syms.enter_scope()
+                            self.bind_pattern(arena, wsc, st.pat, cond_ty, 0)
+                            discard self.check_stmt_list(arena, owner, st.body, ret_ty, v_inc(depth))
+                            self.syms.truncate_to(wmark)
+                        } else {
+                            discard self.check_stmt_list(arena, owner, st.body, ret_ty, v_inc(depth))
+                        }
                         last_ty = self.types.ty_unit()
                     } else if st.kind.tag() == syntax.StmtKind.StFor.tag() {
-                        discard self.check_expr(arena, owner, st.expr, v_inc(depth))
+                        let iter_ty = self.check_expr(arena, owner, st.expr, v_inc(depth))
+                        let iter_t = self.types.get(iter_ty)
+                        let elem_ty = if iter_t.kind.tag() == TyKind.TyList.tag() { iter_t.elem } else { self.types.ty_int() }
                         let fmark = len(self.syms.entries)
                         let fsc = self.syms.enter_scope()
-                        if !st.name.is_empty() {
-                            discard self.syms.insert(fsc, SymKind.SymVar, st.name, self.types.ty_int(), false, false)
+                        if st.pat.is_some() {
+                            self.bind_pattern(arena, fsc, st.pat, elem_ty, 0)
+                        } else if !st.name.is_empty() {
+                            let comma_pos = find_byte(st.name, b',')
+                            let slen = st.name.len()
+                            if comma_pos >= 0 && comma_pos < slen {
+                                let idx_name = st.name.slice(0, comma_pos)
+                                let next_pos = comma_pos + 1
+                                let val_name = if next_pos <= slen { st.name.slice(next_pos, slen) } else { "" }
+                                discard self.syms.insert(
+                                    fsc,
+                                    SymKind.SymVar,
+                                    idx_name,
+                                    self.types.ty_int(),
+                                    false,
+                                    false
+                                )
+                                if !val_name.is_empty() {
+                                    discard self.syms.insert(fsc, SymKind.SymVar, val_name, elem_ty, false, false)
+                                }
+                            } else {
+                                discard self.syms.insert(fsc, SymKind.SymVar, st.name, elem_ty, false, false)
+                            }
                         }
                         discard self.check_stmt_list(arena, owner, st.body, ret_ty, v_inc(depth))
                         self.syms.truncate_to(fmark)
@@ -471,4 +623,50 @@ impl Resolver {
         self.syms.truncate_to(mark)
         last_ty
     }
+}
+
+/// Checks if an attribute with `attr_path` contains an identifier argument matching `arg_name`.
+pub pure fn attr_has_arg_ident(
+    arena syntax.AstArena,
+    attrs List[syntax.AttrNode],
+    attr_path Text,
+    arg_name Text
+) Bool {
+    var i = 0
+    while i < len(attrs) {
+        if attrs[i].path == attr_path {
+            var ai = 0
+            while ai < len(attrs[i].args) {
+                match arena_get_expr(arena, attrs[i].args[ai]) {
+                    Some(ae) => {
+                        if ae.kind.tag() == syntax.ExprKind.ExIdent.tag() && ae.text == arg_name {
+                            return true
+                        }
+                    }
+                    None => {}
+                }
+                ai = v_inc(ai)
+            }
+        }
+        i = v_inc(i)
+    }
+    false
+}
+
+/// Returns index of first byte `target` in `s`, or `-1` if absent.
+pub pure fn find_byte(s Text, target UInt8) Int
+    ensures result >= -1 && result < s.len()
+{
+    let n = s.len()
+    let t = target as Int
+    var i = 0
+    while i < n
+        invariant i >= 0 && i <= n
+    {
+        if s.byte_at(i) == t {
+            return i
+        }
+        i = i + 1
+    }
+    -1
 }

@@ -315,6 +315,7 @@ pub record SafetyChecker {
     pub sinks             List[SinkReqMeta]
     pub gate_minted_types List[Text]
     pub unauth_minters    List[UnauthMinterEntry]
+    pub mc_invariants     List[Text]
 }
 
 impl SafetyChecker {
@@ -325,6 +326,67 @@ impl SafetyChecker {
             sinks = []
             gate_minted_types = []
             unauth_minters = []
+            mc_invariants = []
+        }
+    }
+
+    pub pure fn is_mc_invariant(self, name Text) Bool {
+        var i = 0
+        while i < len(self.mc_invariants) {
+            if self.mc_invariants[i] == name {
+                return true
+            }
+            i = v_inc(i)
+        }
+        false
+    }
+
+    pure fn collect_mc_invariants_from_attrs(inout self, arena syntax.AstArena, attrs List[syntax.AttrNode]) {
+        var ai = 0
+        while ai < len(attrs) {
+            let attr = attrs[ai]
+            if attr.path == "verify.model_check" {
+                var argi = 0
+                while argi < len(attr.args) {
+                    match arena_get_expr(arena, attr.args[argi]) {
+                        Some(ae) => {
+                            if ae.kind.tag() == syntax.ExprKind.ExList.tag() {
+                                var li = 0
+                                while li < len(ae.args) {
+                                    match arena_get_expr(arena, ae.args[li]) {
+                                        Some(item) => {
+                                            if item.kind.tag() == syntax.ExprKind.ExIdent.tag() {
+                                                if !self.is_mc_invariant(item.text) {
+                                                    self.mc_invariants.push(item.text)
+                                                }
+                                            } else if item.kind.tag() == syntax.ExprKind.ExTuple.tag() {
+                                                var ti = 0
+                                                while ti < len(item.args) {
+                                                    match arena_get_expr(arena, item.args[ti]) {
+                                                        Some(te) => {
+                                                            if te.kind.tag() == syntax.ExprKind.ExIdent.tag()
+                                                                && !self.is_mc_invariant(te.text) {
+                                                                self.mc_invariants.push(te.text)
+                                                            }
+                                                        }
+                                                        None => {}
+                                                    }
+                                                    ti = v_inc(ti)
+                                                }
+                                            }
+                                        }
+                                        None => {}
+                                    }
+                                    li = v_inc(li)
+                                }
+                            }
+                        }
+                        None => {}
+                    }
+                    argi = v_inc(argi)
+                }
+            }
+            ai = v_inc(ai)
         }
     }
 
@@ -337,17 +399,17 @@ impl SafetyChecker {
         inout self,
         arena syntax.AstArena,
         prog syntax.ProgramNode,
-        types TypeTable
+        hir VerifiedHir
     ) {
-        self.collect_gate_and_sink_metadata(arena, prog, types)
-        self.collect_unauth_minters(arena, prog, types)
+        self.collect_gate_and_sink_metadata(arena, prog, hir.types)
+        self.collect_unauth_minters(arena, prog, hir.types)
 
         var i = 0
         while i < len(prog.decls) {
             match arena_get_decl(arena, prog.decls[i]) {
                 Some(d) => {
                     if d.kind.tag() == syntax.DeclKind.DkFn.tag() {
-                        self.check_fn_decl(arena, d, types, "")
+                        self.check_fn_decl(arena, d, hir, "")
                     } else if d.kind.tag() == syntax.DeclKind.DkImpl.tag() {
                         let owner = self.decl_impl_owner(arena, d)
                         var mi = 0
@@ -355,7 +417,7 @@ impl SafetyChecker {
                             match arena_get_decl(arena, d.methods[mi]) {
                                 Some(md) => {
                                     if md.kind.tag() == syntax.DeclKind.DkFn.tag() {
-                                        self.check_fn_decl(arena, md, types, owner)
+                                        self.check_fn_decl(arena, md, hir, owner)
                                     }
                                 }
                                 None => {}
@@ -438,13 +500,16 @@ impl SafetyChecker {
             match arena_get_decl(arena, prog.decls[i]) {
                 Some(d) => {
                     if d.kind.tag() == syntax.DeclKind.DkFn.tag() {
+                        self.collect_mc_invariants_from_attrs(arena, d.attrs)
                         self.register_fn_gate_sink(arena, d, types)
                     } else if d.kind.tag() == syntax.DeclKind.DkImpl.tag() {
+                        self.collect_mc_invariants_from_attrs(arena, d.attrs)
                         var mi = 0
                         while mi < len(d.methods) {
                             match arena_get_decl(arena, d.methods[mi]) {
                                 Some(md) => {
                                     if md.kind.tag() == syntax.DeclKind.DkFn.tag() {
+                                        self.collect_mc_invariants_from_attrs(arena, md.attrs)
                                         self.register_fn_gate_sink(arena, md, types)
                                     }
                                 }

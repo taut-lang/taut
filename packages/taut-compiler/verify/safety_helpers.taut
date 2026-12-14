@@ -9,7 +9,7 @@ impl SafetyChecker {
         inout self,
         arena syntax.AstArena,
         en syntax.ExprNode,
-        types TypeTable,
+        hir VerifiedHir,
         inout env SafetyEnv,
         is_gate_fn Bool,
         is_test_fn Bool,
@@ -22,7 +22,7 @@ impl SafetyChecker {
         let cond_g = self.check_expr(
             arena,
             en.cond,
-            types,
+            hir,
             env,
             is_gate_fn,
             is_test_fn,
@@ -51,7 +51,7 @@ impl SafetyChecker {
         self.check_stmts(
             arena,
             en.stmts,
-            types,
+            hir,
             then_env,
             is_gate_fn,
             is_test_fn,
@@ -68,7 +68,7 @@ impl SafetyChecker {
             discard self.check_expr(
                 arena,
                 en.rhs,
-                types,
+                hir,
                 else_env,
                 is_gate_fn,
                 is_test_fn,
@@ -91,7 +91,7 @@ impl SafetyChecker {
         inout self,
         arena syntax.AstArena,
         en syntax.ExprNode,
-        types TypeTable,
+        hir VerifiedHir,
         inout env SafetyEnv,
         is_gate_fn Bool,
         is_test_fn Bool,
@@ -104,7 +104,7 @@ impl SafetyChecker {
         let sg = self.check_expr(
             arena,
             en.lhs,
-            types,
+            hir,
             env,
             is_gate_fn,
             is_test_fn,
@@ -134,7 +134,7 @@ impl SafetyChecker {
             discard self.check_expr(
                 arena,
                 arm.body,
-                types,
+                hir,
                 arm_env,
                 is_gate_fn,
                 is_test_fn,
