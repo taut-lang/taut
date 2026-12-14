@@ -1,4 +1,4 @@
-import std.nn.gpu
+import taut_nn.gpu
 
 @gpu.kernel
 pub fn widen(input List[BFloat16], inout output List[Float32]) {

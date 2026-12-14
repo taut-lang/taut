@@ -6,7 +6,7 @@ import std.core as types
 import std.text
 import std.sync
 import std.net.http
-import std.web as webapp
+import taut_web as webapp
 import std.os.net
 
 @test

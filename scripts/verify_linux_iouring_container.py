@@ -3,7 +3,7 @@
 
 Runs on a REAL Linux kernel inside an OrbStack container (`--security-opt seccomp=unconfined`)
 with ZERO mocking:
-  1. Compiles and executes a comprehensive C stress harness against `std/gpu/common/taut_io_hal.h`:
+  1. Compiles and executes a comprehensive C stress harness against `packages/taut-gpu/common/taut_io_hal.h`:
      - `tn_io_self_test()`
      - Raw Linux `SYS_io_uring_setup` / `SYS_io_uring_enter` / `SYS_io_uring_register`
      - `IORING_REGISTER_BUFFERS` (`IORING_OP_READ_FIXED` zero-pin reads)
@@ -383,7 +383,7 @@ def main() -> int:
         # 1. Stage Linux io_uring C harness
         io_dir = stage / "iouring"
         io_dir.mkdir(parents=True)
-        shutil.copy2(ROOT / "std/gpu/common/taut_io_hal.h", io_dir / "taut_io_hal.h")
+        shutil.copy2(ROOT / "packages/taut-gpu/common/taut_io_hal.h", io_dir / "taut_io_hal.h")
         (io_dir / "iouring_test.c").write_text(IO_URING_TEST_C, encoding="utf-8")
 
         # 2. Stage Linux x86_64 Taut AOT bundles

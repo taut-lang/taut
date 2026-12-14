@@ -20,9 +20,9 @@
 // EVERY SINGLE SHADER IS FORMALLY VERIFIED AND COMPILED DIRECTLY BY TAUT (`gpu_embedded_msl()`) TO METAL MSL!
 
 import std.core as types
-import std.nn.gpu
-pub import std.ai.kernels
-import std.ai.kernels.{GpuParams, wg_simd_sum_256}
+import taut_nn.gpu
+pub import taut_ai.kernels
+import taut_ai.kernels.{GpuParams, wg_simd_sum_256}
 
 // =========================================================================
 // PART A: Pure-Taut Llama-3.2-1B-Instruct (Q8_0 GGUF) Compute Kernels

@@ -1,4 +1,4 @@
-import std.gpu.tensor
+import taut_gpu.tensor
 
 pub fn main() Int {
     let a = tensor.tensor2d_from_data(2, 3, [-2.0 as Float32, 3.0 as Float32, 0.5 as Float32,

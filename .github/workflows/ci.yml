@@ -64,9 +64,9 @@ jobs:
           }
 
           COMPILER=$(match '^(crates/|Cargo\.toml$|Cargo\.lock$|std/|tests/|benchmarks/|scripts/|examples/(bootstrap|refinements|showcase|dogfood|web_app)/|examples/systems_test\.taut$|\.github/workflows/ci\.yml$)')
-          GPU_ROCM=$(match '^(crates/taut-gpu/|std/gpu/|tests/gpu/|\.github/workflows/ci\.yml$)')
+          GPU_ROCM=$(match '^(crates/taut-gpu/|packages/taut-gpu/|tests/gpu/|\.github/workflows/ci\.yml$)')
           APPS_DEMO=$(match '^(apps/|packages/|examples/browser_ai/|site/|crates/taut-wasm-playground/|crates/taut-wasm/|crates/taut-polyglot/|editors/|\.github/workflows/ci\.yml$)')
-          MACOS_NATIVE=$(match '^(crates/(taut-rt|taut-rt-src|taut-llvm|taut-kova|taut-wasm|taut-polyglot|taut-codegen|taut-gpu|taut-lower|taut-mir)/|std/gpu/metal/|apps/|packages/(taut-desktop|taut-python)/|tests/(gpu|targets)/|Cargo\.toml$|Cargo\.lock$|\.github/workflows/ci\.yml$)')
+          MACOS_NATIVE=$(match '^(crates/(taut-rt|taut-rt-src|taut-llvm|taut-kova|taut-wasm|taut-polyglot|taut-codegen|taut-gpu|taut-lower|taut-mir)/|packages/taut-gpu/metal/|apps/|packages/(taut-desktop|taut-python)/|tests/(gpu|targets)/|Cargo\.toml$|Cargo\.lock$|\.github/workflows/ci\.yml$)')
           WINDOWS_NATIVE=$(match '^(crates/(taut-rt|taut-rt-src|taut-llvm|taut-kova|taut-wasm|taut-polyglot|taut-codegen|taut-cli|taut-pkg|taut-lower|taut-mir)/|Cargo\.toml$|Cargo\.lock$|std/|tests/targets/|\.github/workflows/ci\.yml$)')
           DOCS_SITE=$(match '^(docs/|README\.md$|CHANGELOG\.md$|site/|examples/literate/|scripts/|packaging/)')
 
@@ -266,7 +266,7 @@ jobs:
         run: python3 benchmarks/snapshots/run.py --rounds 1
       - name: Verify zero-Rust portable C-ABI GPU & Window/WebView shims compile cleanly
         run: |
-          clang -O2 -Wall -Wextra -c std/gpu/vulkan/vulkan_shim.c -o /tmp/vulkan_shim.o
+          clang -O2 -Wall -Wextra -c packages/taut-gpu/vulkan/vulkan_shim.c -o /tmp/vulkan_shim.o
           clang -O2 -Wall -Wextra -Werror -c packages/taut-desktop/webview_linux.c -o /tmp/webview_linux.o
           clang -O2 -Wall -Wextra -Werror -c packages/taut-desktop/webview_windows.c -o /tmp/webview_windows.o
           clang -O2 -Wall -Wextra -Werror -c packages/taut-ai/nccl_shim.c -o /tmp/nccl_shim.o
@@ -301,12 +301,12 @@ jobs:
       - name: Verify Taut stdlib suites (collections, r3, nn, ui, gpu, sync, net, db, web_app)
         run: |
           ./target/release/taut fmt --check std packages
-          ./target/release/taut test std/stdlib_r3_test.taut
-          ./target/release/taut test std/db/db_test.taut
+          ./target/release/taut test tests/stdlib/stdlib_r3_test.taut
+          ./target/release/taut test packages/taut-db/db_test.taut
           ./target/release/taut test std/net/http_test.taut
-          ./target/release/taut test std/nn/nn_test.taut
-          ./target/release/taut test std/ui/gpui_app_test.taut
-          ./target/release/taut test std/gpu/tensor_test.taut
+          ./target/release/taut test packages/taut-nn/nn_test.taut
+          ./target/release/taut test packages/taut-ui/gpui_app_test.taut
+          ./target/release/taut test packages/taut-gpu/tensor_test.taut
           ./target/release/taut test std/sync
           ./target/release/taut test std/testing/sim_test.taut
           ./target/release/taut test examples/web_app
@@ -316,14 +316,14 @@ jobs:
           ./target/release/taut check --export-lean4 "$RUNNER_TEMP/taut_lean4_ci" examples/refinements/percent.taut
           ./target/release/taut build benchmarks/taut/01_fib.taut --validate-lowering -o "$RUNNER_TEMP/taut_tv_ci"
           rm -f "$RUNNER_TEMP/taut_tv_ci"
-      - name: Verify std/stdlib_collections_test.taut & std/testing/stdlib_phase1_test.taut (Cranelift JIT + LLVM AOT, zero leaks)
+      - name: Verify tests/stdlib/stdlib_collections_test.taut & std/testing/stdlib_phase1_test.taut (Cranelift JIT + LLVM AOT, zero leaks)
         run: |
           set -euo pipefail
-          jit_out=$(./target/release/taut run std/stdlib_collections_test.taut)
+          jit_out=$(./target/release/taut run tests/stdlib/stdlib_collections_test.taut)
           echo "$jit_out"
           echo "$jit_out" | grep -q "main() => 6"
           echo "$jit_out" | grep -q "live_objects=0"
-          ./target/release/taut build std/stdlib_collections_test.taut -o /tmp/taut_stdlib_collections_test --opt O2
+          ./target/release/taut build tests/stdlib/stdlib_collections_test.taut -o /tmp/taut_stdlib_collections_test --opt O2
           aot_out=$(/tmp/taut_stdlib_collections_test)
           echo "$aot_out"
           echo "$aot_out" | grep -q "main() => 6"
@@ -449,7 +449,7 @@ jobs:
           ./target/release/taut check --mir-verify apps/taut-ai-bench/kernels/ai_kernels.taut
           ./target/release/taut test apps/taut-ai-bench/formats
           ./target/release/taut check apps/taut-ai-bench/webgpu/webgpu_llama.taut
-          clang -O2 -Wall -Wextra -Werror -c std/gpu/cuda/cuda_hal.c -o "$RUNNER_TEMP/cuda_hal.o"
+          clang -O2 -Wall -Wextra -Werror -c packages/taut-gpu/cuda/cuda_hal.c -o "$RUNNER_TEMP/cuda_hal.o"
           ./target/release/taut build --opt O2 -o "$RUNNER_TEMP/taut_llm_cli" examples/showcase/taut_llm_cli.taut
           ./target/release/taut build --opt O2 -o "$RUNNER_TEMP/taut_llm_server" examples/showcase/taut_llm_server.taut
           ./target/release/taut build --opt O2 -o "$RUNNER_TEMP/llm_moe_bench" examples/showcase/llm_moe_bench.taut
@@ -585,14 +585,14 @@ jobs:
           set -euo pipefail
           python3 tests/gpu/differential.py
           ./target/release/taut build tests/gpu/bounded_copy.taut -o "$RUNNER_TEMP/bounded" --emit-msl "$RUNNER_TEMP/bounded.metal"
-          clang -O2 -fobjc-arc tests/gpu/managed_metal.m std/gpu/metal/metal_shim.m -framework Metal -framework Foundation -o "$RUNNER_TEMP/managed"
+          clang -O2 -fobjc-arc tests/gpu/managed_metal.m packages/taut-gpu/metal/metal_shim.m -framework Metal -framework Foundation -o "$RUNNER_TEMP/managed"
           "$RUNNER_TEMP/managed" "$RUNNER_TEMP/bounded.metal" || test "$?" -eq 77
           ./target/release/taut build tests/gpu/metal_qkv.taut -o "$RUNNER_TEMP/qkv" --emit-msl "$RUNNER_TEMP/qkv.metal"
           python3 tests/gpu/dense_stages.py --metal
           swift tests/gpu/metal_qkv.swift "$RUNNER_TEMP/qkv.metal" || test "$?" -eq 77
           python3 tests/gpu/check_mlp.py --expect auto
           clang -O2 -fobjc-arc -Wall -Wextra -Werror -c packages/taut-desktop/webview_macos.m -o "$RUNNER_TEMP/webview_macos.o"
-          clang -O2 -fobjc-arc -Wall -Wextra -Werror -c std/gpu/metal/metal_hal.m -o "$RUNNER_TEMP/metal_hal.o"
+          clang -O2 -fobjc-arc -Wall -Wextra -Werror -c packages/taut-gpu/metal/metal_hal.m -o "$RUNNER_TEMP/metal_hal.o"
       - name: Verify macOS flagship Metal desktop & AI apps (on apps/site/packages PRs)
         if: needs.changes.outputs.apps_and_demo == 'true'
         shell: bash
@@ -722,7 +722,7 @@ jobs:
         run: |
           python3 tests/gpu/differential.py
           ./target/release/taut build tests/gpu/bounded_copy.taut -o "$RUNNER_TEMP/bounded" --emit-msl "$RUNNER_TEMP/bounded.metal"
-          clang -O2 -fobjc-arc tests/gpu/managed_metal.m std/gpu/metal/metal_shim.m -framework Metal -framework Foundation -o "$RUNNER_TEMP/managed"
+          clang -O2 -fobjc-arc tests/gpu/managed_metal.m packages/taut-gpu/metal/metal_shim.m -framework Metal -framework Foundation -o "$RUNNER_TEMP/managed"
           "$RUNNER_TEMP/managed" "$RUNNER_TEMP/bounded.metal" || test "$?" -eq 77
           ./target/release/taut build tests/gpu/metal_qkv.taut -o "$RUNNER_TEMP/qkv" --emit-msl "$RUNNER_TEMP/qkv.metal"
           python3 tests/gpu/dense_stages.py --metal
@@ -747,7 +747,7 @@ jobs:
             done
           done
           python3 benchmarks/snapshots/run.py --rounds 1
-          clang -O2 -Wall -Wextra -c std/gpu/vulkan/vulkan_shim.c -o /tmp/vulkan_shim.o
+          clang -O2 -Wall -Wextra -c packages/taut-gpu/vulkan/vulkan_shim.c -o /tmp/vulkan_shim.o
           clang -O2 -Wall -Wextra -Werror -c packages/taut-desktop/webview_linux.c -o /tmp/webview_linux.o
           clang -O2 -Wall -Wextra -Werror -c packages/taut-desktop/webview_windows.c -o /tmp/webview_windows.o
           clang -O2 -Wall -Wextra -Werror -c packages/taut-ai/nccl_shim.c -o /tmp/nccl_shim.o
@@ -759,12 +759,12 @@ jobs:
         run: |
           set -euo pipefail
           ./target/release/taut fmt --check std packages
-          ./target/release/taut test std/stdlib_r3_test.taut
-          ./target/release/taut test std/db/db_test.taut
+          ./target/release/taut test tests/stdlib/stdlib_r3_test.taut
+          ./target/release/taut test packages/taut-db/db_test.taut
           ./target/release/taut test std/net/http_test.taut
-          ./target/release/taut test std/nn/nn_test.taut
-          ./target/release/taut test std/ui/gpui_app_test.taut
-          ./target/release/taut test std/gpu/tensor_test.taut
+          ./target/release/taut test packages/taut-nn/nn_test.taut
+          ./target/release/taut test packages/taut-ui/gpui_app_test.taut
+          ./target/release/taut test packages/taut-gpu/tensor_test.taut
           ./target/release/taut test std/sync
           ./target/release/taut test std/testing/sim_test.taut
           ./target/release/taut test examples/web_app
@@ -775,10 +775,10 @@ jobs:
           ./target/release/taut build benchmarks/taut/01_fib.taut --validate-lowering -o "$RUNNER_TEMP/taut_tv_ci"
           rm -f "$RUNNER_TEMP/taut_tv_ci"
 
-          jit_out=$(./target/release/taut run std/stdlib_collections_test.taut)
+          jit_out=$(./target/release/taut run tests/stdlib/stdlib_collections_test.taut)
           echo "$jit_out" | grep -q "main() => 6"
           echo "$jit_out" | grep -q "live_objects=0"
-          ./target/release/taut build std/stdlib_collections_test.taut -o /tmp/taut_stdlib_collections_test --opt O2
+          ./target/release/taut build tests/stdlib/stdlib_collections_test.taut -o /tmp/taut_stdlib_collections_test --opt O2
           aot_out=$(/tmp/taut_stdlib_collections_test)
           echo "$aot_out" | grep -q "main() => 6"
           echo "$aot_out" | grep -q "live_objects=0"
@@ -884,7 +884,7 @@ jobs:
           ./target/release/taut check --mir-verify apps/taut-ai-bench/kernels/ai_kernels.taut
           ./target/release/taut test apps/taut-ai-bench/formats
           ./target/release/taut check apps/taut-ai-bench/webgpu/webgpu_llama.taut
-          clang -O2 -Wall -Wextra -Werror -c std/gpu/cuda/cuda_hal.c -o "$RUNNER_TEMP/cuda_hal.o"
+          clang -O2 -Wall -Wextra -Werror -c packages/taut-gpu/cuda/cuda_hal.c -o "$RUNNER_TEMP/cuda_hal.o"
           ./target/release/taut build --opt O2 -o "$RUNNER_TEMP/taut_llm_cli" examples/showcase/taut_llm_cli.taut
           ./target/release/taut build --opt O2 -o "$RUNNER_TEMP/taut_llm_server" examples/showcase/taut_llm_server.taut
           ./target/release/taut build --opt O2 -o "$RUNNER_TEMP/llm_moe_bench" examples/showcase/llm_moe_bench.taut
@@ -892,7 +892,7 @@ jobs:
           python3 -m py_compile apps/taut-ai-bench/python_interop/py_llm_worker.py apps/taut-ai-bench/python_interop/py_sd_worker.py
           clang -O2 -fobjc-arc -Wall -Wextra -Werror -c apps/prism-tempo/desktop/metal_3d_engine.m -o "$RUNNER_TEMP/metal_3d_engine.o"
           ./target/release/taut build --opt O2 -o "$RUNNER_TEMP/prism_tempo_desktop" apps/prism-tempo/desktop/desktop_main.taut
-          clang -O2 -fobjc-arc -Wall -Wextra -Werror -c std/gpu/metal/metal_hal.m -o "$RUNNER_TEMP/metal_hal.o"
+          clang -O2 -fobjc-arc -Wall -Wextra -Werror -c packages/taut-gpu/metal/metal_hal.m -o "$RUNNER_TEMP/metal_hal.o"
           ./target/release/taut build --opt O2 -o "$RUNNER_TEMP/taut_ai_studio" apps/taut-ai-studio/metal_server/main.taut
           ./target/release/taut build --opt O2 -o "$RUNNER_TEMP/pure_taut_ai" apps/taut-ai-bench/pure_taut/main.taut
 
@@ -1053,7 +1053,7 @@ jobs:
           $fibOut = & "$env:RUNNER_TEMP\fib_win.exe"
           Write-Host $fibOut
           if (-not ($fibOut -match "main\(\) => 0")) { throw "unexpected fib_win.exe output: $fibOut" }
-          & $taut build std/stdlib_collections_test.taut --opt O2 -o "$env:RUNNER_TEMP\coll_win.exe"
+          & $taut build tests/stdlib/stdlib_collections_test.taut --opt O2 -o "$env:RUNNER_TEMP\coll_win.exe"
           $collOut = & "$env:RUNNER_TEMP\coll_win.exe"
           Write-Host $collOut
           if (-not ($collOut -match "main\(\) => 6") -or -not ($collOut -match "live_objects=0")) {
@@ -1062,7 +1062,7 @@ jobs:
           & $taut test std/simd/simd_test.taut
           & $taut test std/sync/sync_test.taut
           & $taut test std/testing/sim_test.taut
-          & $taut test std/stdlib_r3_test.taut
+          & $taut test tests/stdlib/stdlib_r3_test.taut
           & $taut check std/proof/proof.taut
           & $taut check std/proof/nat.taut
           & $taut doctest docs/formal-verification-best-practices.md

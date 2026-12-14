@@ -13,11 +13,11 @@
 //
 // Run: taut test examples/gpui/virtual_log_viewer_gpui.taut
 
-import std.ui.vdom as vd
-import std.ui.openui as oui
-import std.ui.layout
-import std.ui.scene as scn
-import std.ui.gpui_app
+import taut_ui.vdom as vd
+import taut_ui.openui as oui
+import taut_ui.layout
+import taut_ui.scene as scn
+import taut_ui.gpui_app
 
 pub record LogViewport {
     total_lines  Int

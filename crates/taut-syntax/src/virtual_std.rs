@@ -17,11 +17,11 @@ fn virtual_std_module(dotted: &str) -> Option<(&'static str, &'static str)> {
             "std.sync",
             include_str!("../../../std/sync/topology.taut"),
         )),
-        "std.gpu.attr" => {
-            Some(("std.gpu.attr", include_str!("../../../std/gpu/attr/attr.taut")))
+        "taut_gpu.attr" => {
+            Some(("taut_gpu.attr", include_str!("../../../packages/taut-gpu/attr/attr.taut")))
         }
-        "std.nn.gpu" => {
-            Some(("std.nn.gpu", include_str!("../../../std/nn/gpu/gpu.taut")))
+        "taut_nn.gpu" => {
+            Some(("taut_nn.gpu", include_str!("../../../packages/taut-nn/gpu/gpu.taut")))
         }
         "std.mem" => {
             Some(("std.mem", include_str!("../../../std/mem/mem.taut")))
@@ -33,12 +33,12 @@ fn virtual_std_module(dotted: &str) -> Option<(&'static str, &'static str)> {
             "std.verify",
             include_str!("../../../std/verify/verify.taut"),
         )),
-        "std.evolve" => Some((
-            "std.evolve",
-            include_str!("../../../std/evolve/evolve.taut"),
+        "taut_evolve.evolve" => Some((
+            "taut_evolve.evolve",
+            include_str!("../../../packages/taut-evolve/evolve/evolve.taut"),
         )),
-        "std.db.ddl" => {
-            Some(("std.db.ddl", include_str!("../../../std/db/ddl/ddl.taut")))
+        "taut_db.ddl" => {
+            Some(("taut_db.ddl", include_str!("../../../packages/taut-db/ddl/ddl.taut")))
         }
         "std.proof" => {
             Some(("std.proof", include_str!("../../../std/proof/proof.taut")))

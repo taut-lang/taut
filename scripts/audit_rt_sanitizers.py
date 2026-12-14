@@ -369,7 +369,7 @@ def main() -> int:
         # 1. ASan + UBSan across Perceus collections, CoW snapshots, and multi-core concurrency
         t_coll = build_and_run_sanitized(
             taut_bin,
-            ROOT / "std" / "stdlib_collections_test.taut",
+            ROOT / "tests" / "stdlib" / "stdlib_collections_test.taut",
             td / "coll_asan",
             "address,undefined",
             "main() => 6",

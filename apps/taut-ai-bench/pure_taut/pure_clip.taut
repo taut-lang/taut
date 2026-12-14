@@ -6,10 +6,10 @@
 // and executes all 23 causal Transformer layers in ONE single Metal CommandBuffer!
 
 import std.core as types
-import std.gpu.common.*
+import taut_gpu.common.*
 import std.text
 import std.text as builder
-import std.ai.bpe
+import taut_ai.bpe
 import formats as pure_safetensors
 
 const CLIP_HASH_SIZE Int = 131072

@@ -187,7 +187,7 @@ def main() -> int:
             if src.exists():
                 shutil.copy2(src, sandbox / fname)
         shutil.copytree(ROOT / "crates", sandbox / "crates")
-        for opt_dir in ("std", "skills", "docs", "scripts"):
+        for opt_dir in ("std", "packages", "skills", "docs", "scripts"):
             src_d = ROOT / opt_dir
             if src_d.is_dir():
                 os.symlink(src_d, sandbox / opt_dir)

@@ -1,4 +1,4 @@
-#include "../../std/gpu/vulkan/vulkan_shim.c"
+#include "../../packages/taut-gpu/vulkan/vulkan_shim.c"
 
 // Compile the fixture with glslc -mfmt=c and run it through the ordinary shim.
 static const uint32_t shader[] =

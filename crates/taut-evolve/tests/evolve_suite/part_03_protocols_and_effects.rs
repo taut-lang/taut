@@ -6,7 +6,7 @@ use taut_syntax::*;
     fn round6_6_nested_existing_field_allow_loss_honored_in_law2_and_protects_siblings() {
         let v1 = parse(
             r#"
-import std.evolve
+import taut_evolve.evolve
 pub record Line {
     @evolve.field(1) qty Int
     @evolve.field(2) token Int
@@ -23,7 +23,7 @@ pub record Order {
         // Positive: `allow_loss(n.line.token)` exempts ONLY `token` in Law 2 while preserving `qty` -> MUST pass!
         let v2_ok = parse(
             r#"
-import std.evolve
+import taut_evolve.evolve
 pub record Line {
     @evolve.field(1) qty Int
     @evolve.field(2) token Int
@@ -55,7 +55,7 @@ pub pure fn down(n Order@v2) Order@v1 {
         // Negative: with `allow_loss(n.line.token)`, zeroing sibling `qty` too MUST fail Law 2!
         let v2_drops_qty = parse(
             r#"
-import std.evolve
+import taut_evolve.evolve
 pub record Line {
     @evolve.field(1) qty Int
     @evolve.field(2) token Int
@@ -92,7 +92,7 @@ pub pure fn down(n Order@v2) Order@v1 {
     fn round7_1_lhs_int_literal_arithmetic_preserves_rhs_int64_eq_dispatch() {
         let v1 = parse(
             r#"
-import std.evolve
+import taut_evolve.evolve
 @evolve.schema("calc.Box")
 pub record Box {
     @evolve.field(1) v Int
@@ -104,7 +104,7 @@ pub record Box {
         let make_v2 = |expr: &str, expected: i64| {
             parse(&format!(
                 r#"
-import std.evolve
+import taut_evolve.evolve
 impl Eq for Int {{
     pure fn eq(self, other Int) Bool {{ false }}
 }}
@@ -162,7 +162,7 @@ pub pure fn down(n Box@v2) Box@v1 {{
     fn round7_2_record_and_enum_alias_eq_dispatch_matches_runtime() {
         let v1 = parse(
             r#"
-import std.evolve
+import taut_evolve.evolve
 @evolve.schema("alias.Box")
 pub record Box {
     @evolve.field(1) v Int
@@ -174,7 +174,7 @@ pub record Box {
         let make_v2 = |ann: &str, expected: i64| {
             parse(&format!(
                 r#"
-import std.evolve
+import taut_evolve.evolve
 pub record R {{
     x Int
 }}
@@ -238,7 +238,7 @@ pub pure fn down(n Box@v2) Box@v1 {{
     {
         let v1 = parse(
             r#"
-import std.evolve
+import taut_evolve.evolve
 @evolve.schema("shop.Order")
 pub record Order {
     @evolve.field(1) line Int
@@ -251,7 +251,7 @@ pub record Order {
         // `reup` resetting `note = ""` and NO `retain` or `allow_loss` -> MUST FAIL!
         let v2_lossy_reup = parse(
             r#"
-import std.evolve
+import taut_evolve.evolve
 pub record Line {
     @evolve.field(1) value Int
     @evolve.field(2) note Text
@@ -287,7 +287,7 @@ pub pure fn reup(cur Order@v1) Order@v2 {
         // Negative 2: SAME without `reup` (`up` + `down` only) -> MUST ALSO FAIL!
         let v2_lossy_no_reup = parse(
             r#"
-import std.evolve
+import taut_evolve.evolve
 pub record Line {
     @evolve.field(1) value Int
     @evolve.field(2) note Text
@@ -318,7 +318,7 @@ pub pure fn down(n Order@v2) Order@v1 {
         // Negative 3: SAME with a non-Option `archive Dummy { tag Int }` -> MUST ALSO FAIL!
         let v2_lossy_non_opt_arch = parse(
             r#"
-import std.evolve
+import taut_evolve.evolve
 pub record Line {
     @evolve.field(1) value Int
     @evolve.field(2) note Text
@@ -356,7 +356,7 @@ pub pure fn reup(cur Order@v1, prev Dummy) (Order@v2, Dummy) {
         // Positive 1: explicit `retain(n.line.note)` + `reup` restoring `note` -> MUST PASS!
         let v2_retained = parse(
             r#"
-import std.evolve
+import taut_evolve.evolve
 pub record Line {
     @evolve.field(1) value Int
     @evolve.field(2) note Text
@@ -391,7 +391,7 @@ pub pure fn reup(cur Order@v1, retained_line_note Text) Order@v2 {
         // Positive 2: explicit `allow_loss(n.line.note)` -> MUST PASS (and still protect `value`)!
         let v2_allow_loss = parse(
             r#"
-import std.evolve
+import taut_evolve.evolve
 pub record Line {
     @evolve.field(1) value Int
     @evolve.field(2) note Text
@@ -427,7 +427,7 @@ pub pure fn reup(cur Order@v1) Order@v2 {
         // without requiring artificial `retain` or `allow_loss`!
         let v2_lossless_wrap = parse(
             r#"
-import std.evolve
+import taut_evolve.evolve
 pub record Wrap {
     @evolve.field(1) value Int
 }
@@ -463,7 +463,7 @@ pub pure fn reup(cur Order@v1) Order@v2 {
     fn round7_4_duplicate_nested_field_slot_rejected_with_and_without_lens() {
         let v1 = parse(
             r#"
-import std.evolve
+import taut_evolve.evolve
 pub record LineV1 {
     @evolve.field(1) qty Int
 }
@@ -480,7 +480,7 @@ pub record Order {
         // before Z3 even when no policy mentions `LineV2`!
         let v2_dup_lens = parse(
             r#"
-import std.evolve
+import taut_evolve.evolve
 pub record LineV2 {
     @evolve.field(1) qty Int
     @evolve.field(1) note Int
@@ -518,7 +518,7 @@ pub pure fn reup(cur Order@v1, prev Saved) (Order@v2, Saved) {
         // Negative 2 (without lens): duplicate `@evolve.field(1)` on nested `Line` MUST fail HotfixCompatible!
         let v1_same = parse(
             r#"
-import std.evolve
+import taut_evolve.evolve
 pub record Line {
     @evolve.field(1) qty Int
 }
@@ -532,7 +532,7 @@ pub record Order {
         .unwrap();
         let v2_dup_nolens = parse(
             r#"
-import std.evolve
+import taut_evolve.evolve
 pub record Line {
     @evolve.field(1) qty Int
     @evolve.field(1) note Int = 0
@@ -555,7 +555,7 @@ pub record Order {
         // Positive control: distinct `@evolve.field(2) note` + preserving `cur.line.qty` + `allow_loss(n.line.note)` passes!
         let v2_ok = parse(
             r#"
-import std.evolve
+import taut_evolve.evolve
 pub record LineV2 {
     @evolve.field(1) qty Int
     @evolve.field(2) note Int
@@ -594,7 +594,7 @@ pub pure fn reup(cur Order@v1, prev Saved) (Order@v2, Saved) {
         //    must pass BOTH Law 2 AND Law 3b!
         let v1_opt = parse(
             r#"
-import std.evolve
+import taut_evolve.evolve
 @evolve.schema("opt.Box")
 pub record Box {
     @evolve.field(1) x Option[Int]
@@ -604,7 +604,7 @@ pub record Box {
         .unwrap();
         let v2_opt_ok = parse(
             r#"
-import std.evolve
+import taut_evolve.evolve
 @evolve.schema("opt.Box")
 pub record Box {
     @evolve.field(1) x Option[Int]
@@ -636,7 +636,7 @@ pub pure fn reup(cur Box@v1) Box@v2 {
         // Sibling protection: with `allow_loss(n.x.Some)`, turning `None` into `Some(0)` in `reup` MUST fail!
         let v2_opt_bad_none = parse(
             r#"
-import std.evolve
+import taut_evolve.evolve
 @evolve.schema("opt.Box")
 pub record Box {
     @evolve.field(1) x Option[Int]
@@ -667,7 +667,7 @@ pub pure fn reup(cur Box@v1) Box@v2 {
         //    while preserving `Ok(v)` must pass BOTH Law 2 AND Law 3b!
         let v1_res = parse(
             r#"
-import std.evolve
+import taut_evolve.evolve
 @evolve.schema("res.Box")
 pub record Box {
     @evolve.field(1) x Result[Int, Int]
@@ -677,7 +677,7 @@ pub record Box {
         .unwrap();
         let v2_res_ok = parse(
             r#"
-import std.evolve
+import taut_evolve.evolve
 @evolve.schema("res.Box")
 pub record Box {
     @evolve.field(1) x Result[Int, Int]
@@ -715,7 +715,7 @@ pub pure fn reup(cur Box@v1) Box@v2 {
         // Sibling protection: corrupting `Ok(v)` to `Ok(0)` in `reup` MUST still fail!
         let v2_res_bad_ok = parse(
             r#"
-import std.evolve
+import taut_evolve.evolve
 @evolve.schema("res.Box")
 pub record Box {
     @evolve.field(1) x Result[Int, Int]
@@ -787,7 +787,7 @@ pub pure fn reup(cur Box@v1) Box@v2 {
         // Case A: required `Stamp` archive alone must NOT skip V2 GetPut on `qty` (`0..=1` -> `0..=2`, down maps `2 -> 0`)!
         let v1 = parse(
             r#"
-import std.evolve
+import taut_evolve.evolve
 @evolve.schema("inv.Item")
 pub record Item {
     @evolve.field(1) qty Int where 0 <= self && self <= 1
@@ -797,7 +797,7 @@ pub record Item {
         .unwrap();
         let v2_stamp_only = parse(
             r#"
-import std.evolve
+import taut_evolve.evolve
 @evolve.schema("inv.Item")
 pub record Item {
     @evolve.field(1) qty Int where 0 <= self && self <= 2
@@ -832,7 +832,7 @@ pub pure fn down(n Item@v2, a Stamp) Item@v1 {
         // must STILL check `qty` and reject `qty=2`!
         let v1_two = parse(
             r#"
-import std.evolve
+import taut_evolve.evolve
 @evolve.schema("inv.Item")
 pub record Item {
     @evolve.field(1) qty Int where 0 <= self && self <= 1
@@ -843,7 +843,7 @@ pub record Item {
         .unwrap();
         let v2_stamp_wrap = parse(
             r#"
-import std.evolve
+import taut_evolve.evolve
 pub record Wrap {
     @evolve.field(1) value Int
 }
@@ -885,7 +885,7 @@ pub pure fn down(n Item@v2, a Stamp) Item@v1 {
     fn round8_3_alias_eq_preserved_across_if_and_match_branches() {
         let v1 = parse(
             r#"
-import std.evolve
+import taut_evolve.evolve
 @evolve.schema("branch.Box")
 pub record Box {
     @evolve.field(1) v Int
@@ -897,7 +897,7 @@ pub record Box {
         let make_v2 = |body: &str, expected: i64| {
             parse(&format!(
                 r#"
-import std.evolve
+import taut_evolve.evolve
 pub record R {{
     x Int
 }}
@@ -958,7 +958,7 @@ pub pure fn down(n Box@v2) Box@v1 {{
         // 1. Scalar `Int` -> `Int64 where self.eq(self)` with `Int.eq = true`, `Int64.eq = self > 0`
         let v1_int = parse(
             r#"
-import std.evolve
+import taut_evolve.evolve
 impl Eq for Int {
     pure fn eq(self, other Int) Bool { true }
 }
@@ -976,7 +976,7 @@ pub record Num {
         .unwrap();
         let v2_i64 = parse(
             r#"
-import std.evolve
+import taut_evolve.evolve
 impl Eq for Int {
     pure fn eq(self, other Int) Bool { true }
 }
@@ -1003,7 +1003,7 @@ pub record Num {
         // 2. Record alias `R` -> `RR where self.eq(self)` with `R.eq = true`, `RR.eq = self.x > 0`
         let v1_rec = parse(
             r#"
-import std.evolve
+import taut_evolve.evolve
 pub record R {
     x Int
 }
@@ -1027,7 +1027,7 @@ pub record Holder {
         .unwrap();
         let v2_rec = parse(
             r#"
-import std.evolve
+import taut_evolve.evolve
 pub record R {
     x Int
 }
@@ -1063,7 +1063,7 @@ pub record Holder {
     fn round8_5_mixed_int_width_arithmetic_and_cmp_rejected_matching_e0205() {
         let v1 = parse(
             r#"
-import std.evolve
+import taut_evolve.evolve
 @evolve.schema("mix.Box")
 pub record Box {
     @evolve.field(1) v Int
@@ -1075,7 +1075,7 @@ pub record Box {
         let make_v2 = |expr: &str| {
             parse(&format!(
                 r#"
-import std.evolve
+import taut_evolve.evolve
 pub pure fn compute() Int {{
     let a Int64 = 4
     let b Int8 = 3
@@ -1123,7 +1123,7 @@ pub pure fn down(n Box@v2) Box@v1 {{
     fn round9_1_inductive_archive_invariant_blocks_multi_round_reup_data_loss() {
         let v1 = parse(
             r#"
-import std.evolve
+import taut_evolve.evolve
 @evolve.schema("stage.Order")
 pub record Order {
     @evolve.field(1) qty Int where self >= 1
@@ -1136,7 +1136,7 @@ pub record Order {
         // reverts `qty` to archived `orig` at `stage == 2` -> 2nd reup loses V2 write `qty = 9`!
         let v2_stage2_bug = parse(
             r#"
-import std.evolve
+import taut_evolve.evolve
 @evolve.schema("stage.Order")
 pub record Order {
     @evolve.field(1) qty Int where self >= 1
@@ -1178,7 +1178,7 @@ pub pure fn reup(cur Order@v1, prev Staged) (Order@v2, Staged) {
         // MUST fail Law 3b archive induction (`prev.stage = 1 -> next_stage = 2` violates `stage < 2`)!
         let v2_fake_inv = parse(
             r#"
-import std.evolve
+import taut_evolve.evolve
 @evolve.schema("stage.Order")
 pub record Order {
     @evolve.field(1) qty Int where self >= 1
@@ -1215,7 +1215,7 @@ pub pure fn reup(cur Order@v1, prev Staged) (Order@v2, Staged) {
         // Positive control: `down` always preserves `n.qty` (inductively valid for all stages) -> passes!
         let v2_ok = parse(
             r#"
-import std.evolve
+import taut_evolve.evolve
 @evolve.schema("stage.Order")
 pub record Order {
     @evolve.field(1) qty Int where self >= 1
@@ -1248,7 +1248,7 @@ pub pure fn reup(cur Order@v1, prev Staged) (Order@v2, Staged) {
     fn round9_2_match_first_arm_pattern_binding_preserves_alias_eq() {
         let v1 = parse(
             r#"
-import std.evolve
+import taut_evolve.evolve
 @evolve.schema("pat.Box")
 pub record Box {
     @evolve.field(1) v Int
@@ -1260,7 +1260,7 @@ pub record Box {
         let make_v2 = |expected: i64| {
             parse(&format!(
                 r#"
-import std.evolve
+import taut_evolve.evolve
 pub record R {{
     x Int
 }}
@@ -1325,7 +1325,7 @@ pub pure fn down(n Box@v2) Box@v1 {{
     fn round9_3_compound_lhs_int_literal_keeps_int_source_ty_for_eq_dispatch() {
         let v1 = parse(
             r#"
-import std.evolve
+import taut_evolve.evolve
 @evolve.schema("cmp.Box")
 pub record Box {
     @evolve.field(1) v Int
@@ -1337,7 +1337,7 @@ pub record Box {
         let make_v2 = |expr: &str, expected: i64| {
             parse(&format!(
                 r#"
-import std.evolve
+import taut_evolve.evolve
 impl Eq for Int {{
     pure fn eq(self, other Int) Bool {{ false }}
 }}
@@ -1391,7 +1391,7 @@ pub pure fn down(n Box@v2) Box@v1 {{
     fn round9_4_explicit_eq_checks_arg_against_resolved_method_param_type() {
         let v1 = parse(
             r#"
-import std.evolve
+import taut_evolve.evolve
 @evolve.schema("eqp.Box")
 pub record Box {
     @evolve.field(1) v Int
@@ -1403,7 +1403,7 @@ pub record Box {
         let make_v2 = |arg_decl: &str, arg_expr: &str| {
             parse(&format!(
                 r#"
-import std.evolve
+import taut_evolve.evolve
 impl Int64 {{
     pure fn eq(self, other Int8) Bool {{ true }}
 }}
@@ -1450,7 +1450,7 @@ pub pure fn down(n Box@v2) Box@v1 {{
     fn round9_5_unsigned_arith_accepts_nonneg_const_expr_and_rejects_negative_const_expr() {
         let v1 = parse(
             r#"
-import std.evolve
+import taut_evolve.evolve
 @evolve.schema("u8.Box")
 pub record Box {
     @evolve.field(1) v Int
@@ -1462,7 +1462,7 @@ pub record Box {
         let make_v2 = |rhs: &str, expected: i64| {
             parse(&format!(
                 r#"
-import std.evolve
+import taut_evolve.evolve
 pub pure fn compute() Int {{
     let a UInt8 = 4
     (a + {rhs}) as Int
@@ -1505,7 +1505,7 @@ pub pure fn down(n Box@v2) Box@v1 {{
         // 1. `type Choice = Option[Int]` with `impl Eq for Choice { true }` -> HotfixCompatible!
         let v1_opt = parse(
             r#"
-import std.evolve
+import taut_evolve.evolve
 pub type Choice = Option[Int]
 
 impl Eq for Choice {
@@ -1521,7 +1521,7 @@ pub record Holder {
         .unwrap();
         let v2_opt = parse(
             r#"
-import std.evolve
+import taut_evolve.evolve
 pub type Choice = Option[Int]
 
 impl Eq for Choice {
@@ -1545,7 +1545,7 @@ pub record Holder {
         // 2. `type Outcome = Result[Int, Int]` with `impl Eq for Outcome { true }` -> HotfixCompatible!
         let v1_res = parse(
             r#"
-import std.evolve
+import taut_evolve.evolve
 pub type Outcome = Result[Int, Int]
 
 impl Eq for Outcome {
@@ -1561,7 +1561,7 @@ pub record Holder {
         .unwrap();
         let v2_res = parse(
             r#"
-import std.evolve
+import taut_evolve.evolve
 pub type Outcome = Result[Int, Int]
 
 impl Eq for Outcome {
@@ -1588,7 +1588,7 @@ pub record Holder {
     fn round10_1_compound_lhs_u64_comparison_matches_signed_runtime_semantics() {
         let v1 = parse(
             r#"
-import std.evolve
+import taut_evolve.evolve
 @evolve.schema("u64cmp.Box")
 pub record Box {
     @evolve.field(1) v Int
@@ -1600,7 +1600,7 @@ pub record Box {
         let make_v2 = |expr: &str, expected: i64| {
             parse(&format!(
                 r#"
-import std.evolve
+import taut_evolve.evolve
 pub pure fn compute() Int {{
     let a = (-1) as UInt64
     let b = {expr}
@@ -1646,7 +1646,7 @@ pub pure fn down(n Box@v2) Box@v1 {{
     fn round10_2_match_on_option_and_result_param_preserves_full_decl_ty_on_dead_variant() {
         let v1 = parse(
             r#"
-import std.evolve
+import taut_evolve.evolve
 @evolve.schema("optmatch.Box")
 pub record Box {
     @evolve.field(1) v Int
@@ -1659,7 +1659,7 @@ pub record Box {
         let make_opt_v2 = |expected: i64| {
             parse(&format!(
                 r#"
-import std.evolve
+import taut_evolve.evolve
 pub record R {{ x Int }}
 pub type RR = R
 impl Eq for R {{ pure fn eq(self, other R) Bool {{ false }} }}
@@ -1699,7 +1699,7 @@ pub pure fn down(n Box@v2) Box@v1 {{
         let make_res_v2 = |expected: i64| {
             parse(&format!(
                 r#"
-import std.evolve
+import taut_evolve.evolve
 pub record R {{ x Int }}
 pub type RR = R
 impl Eq for R {{ pure fn eq(self, other R) Bool {{ false }} }}
@@ -1741,7 +1741,7 @@ pub pure fn down(n Box@v2) Box@v1 {{
     fn round10_3_inherent_eq_takes_precedence_over_impl_eq_regardless_of_order() {
         let v1 = parse(
             r#"
-import std.evolve
+import taut_evolve.evolve
 @evolve.schema("prec.Box")
 pub record Box {
     @evolve.field(1) v Int
@@ -1761,7 +1761,7 @@ pub record Box {
                 let make_v2 = |expected: i64| {
                     parse(&format!(
                         r#"
-import std.evolve
+import taut_evolve.evolve
 pub record R {{ x Int }}
 {first}
 {second}
@@ -1806,7 +1806,7 @@ pub pure fn down(n Box@v2) Box@v1 {{
     fn round10_4_lensless_added_field_default_coerced_to_declared_field_type() {
         let v1 = parse(
             r#"
-import std.evolve
+import taut_evolve.evolve
 impl Eq for Int {
     pure fn eq(self, other Int) Bool { true }
 }
@@ -1827,7 +1827,7 @@ pub record Item {
         // `self.eq(self)` using `Int64.eq` (`0 > 0` == false) and reject release!
         let v2_bad_default = parse(
             r#"
-import std.evolve
+import taut_evolve.evolve
 impl Eq for Int {
     pure fn eq(self, other Int) Bool { true }
 }
@@ -1854,7 +1854,7 @@ pub record Item {
         // Positive control: default `= 1` satisfies `Int64.eq` (`1 > 0` == true) -> passes!
         let v2_ok_default = parse(
             r#"
-import std.evolve
+import taut_evolve.evolve
 impl Eq for Int {
     pure fn eq(self, other Int) Bool { true }
 }
@@ -1879,7 +1879,7 @@ pub record Item {
     fn round10_5_container_and_tuple_args_enforce_inner_integer_width_compat() {
         let v1 = parse(
             r#"
-import std.evolve
+import taut_evolve.evolve
 @evolve.schema("cont.Box")
 pub record Box {
     @evolve.field(1) v Int
@@ -1892,7 +1892,7 @@ pub record Box {
         let make_opt_v2 = |arg_ty: &str, init: &str| {
             parse(&format!(
                 r#"
-import std.evolve
+import taut_evolve.evolve
 pub pure fn take_opt(x Option[Int8]) Int {{
     match x {{
         Some(v) => v as Int
@@ -1929,7 +1929,7 @@ pub pure fn down(n Box@v2) Box@v1 {{ Box@v1 {{ v = n.v }} }}
         let make_tup_v2 = |arg_ty: &str, init: &str| {
             parse(&format!(
                 r#"
-import std.evolve
+import taut_evolve.evolve
 pub pure fn take_tup(p (Int8, Int)) Int {{
     (p.0 as Int) + p.1
 }}
@@ -1963,7 +1963,7 @@ pub pure fn down(n Box@v2) Box@v1 {{ Box@v1 {{ v = n.v }} }}
     fn round10_6_helper_arg_uses_frontend_kind_for_compound_untyped_lhs_expr() {
         let v1 = parse(
             r#"
-import std.evolve
+import taut_evolve.evolve
 @evolve.schema("arg.Box")
 pub record Box {
     @evolve.field(1) v Int
@@ -1974,7 +1974,7 @@ pub record Box {
 
         let v2 = parse(
             r#"
-import std.evolve
+import taut_evolve.evolve
 pub pure fn id_i8(x Int8) Int {
     x as Int
 }
@@ -2014,7 +2014,7 @@ pub pure fn down(n Box@v2) Box@v1 {
     fn round11_1_if_branch_merge_adopts_then_scalar_signedness_and_reinterprets_bits() {
         let v1 = parse(
             r#"
-import std.evolve
+import taut_evolve.evolve
 @evolve.schema("ifsign.Box")
 pub record Box {
     @evolve.field(1) v Int
@@ -2026,7 +2026,7 @@ pub record Box {
         let make_v2 = |if_expr: &str, expected: i64| {
             parse(&format!(
                 r#"
-import std.evolve
+import taut_evolve.evolve
 pub pure fn compute(v Int) Int {{
     let a = (-1) as UInt64
     let b = (0 + 0) + a

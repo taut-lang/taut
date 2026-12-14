@@ -10,7 +10,7 @@ fn validate_wgsl(source: &str) {
 #[test]
 fn validates_wgsl_block_temps_range_snapshots_and_tuple_match() {
     let source = r#"
-import std.nn.gpu
+import taut_nn.gpu
 @gpu.kernel
 pub fn load(x__y UInt32, inout sink List[Float32]) { sink[gpu_global_id_x()] = x__y as Float32 }
 @gpu.kernel
@@ -50,7 +50,7 @@ out[gpu_global_id_x()] = v as Float32
 #[test]
 fn compiles_single_source_kernel_and_gpu_graph_to_msl_and_wgsl() {
     let src = r#"
-import std.nn.gpu
+import taut_nn.gpu
 @gpu.struct("std430")
 pub record MatMulDims {
 m UInt32
@@ -161,7 +161,7 @@ act
 
     // Negative control 1: Divergent `gpu_barrier()` inside thread-dependent branch -> E0842!
     let bad_barrier = r#"
-import std.nn.gpu
+import taut_nn.gpu
 @gpu.kernel
 pub fn bad_div_barrier(inout out List[Float32], n UInt32) {
 let i = gpu_global_id_x()
@@ -180,7 +180,7 @@ if i < (n as Int) {
 
     // Negative control 2: Data race writing thread-invariant index `out[0]` -> E0843!
     let bad_race = r#"
-import std.nn.gpu
+import taut_nn.gpu
 @gpu.kernel
 pub fn bad_race_write(x List[Float32], inout out List[Float32]) {
 let i = gpu_global_id_x()
@@ -212,7 +212,7 @@ out[0] = x[i]
 
     // FP16 (`Float16` -> Metal `half` / WGSL `enable f16;` + `f16`) & BF16 (`BFloat16` -> Metal `bfloat`) shader emission
     let fp16_src = r#"
-import std.nn.gpu
+import taut_nn.gpu
 @gpu.kernel(workgroup_size = (8, 8, 1))
 pub fn fp16_mixed_dot(a List[Float16], b List[BFloat16], inout out List[Float32], n UInt32) {
 let i = gpu_global_id_x()
@@ -243,9 +243,9 @@ if i < (n as Int) {
     assert!(fp16_mjs.contains("taut_bf16_to_f32") && fp16_mjs.contains("shader-f16"));
 
     for source in [
-        "import std.nn.gpu\ntype Weight = BFloat16\n@gpu.kernel\npub fn copy(inout out List[Weight]) { let i = gpu_global_id_x(); out[i] = i as BFloat16 }",
-        "import std.nn.gpu\n@gpu.struct\npub record Pair { a BFloat16, b BFloat16 }\n@gpu.kernel\npub fn read(xs List[Pair], inout out List[Float32]) { let i = gpu_global_id_x(); out[i] = (xs[i].a as Float32) + (xs[i].b as Float32) }",
-        "import std.nn.gpu\n@gpu.kernel\npub fn narrow(inout out List[Float32]) { let i = gpu_global_id_x(); out[i] = (i as BFloat16) as Float32 }",
+        "import taut_nn.gpu\ntype Weight = BFloat16\n@gpu.kernel\npub fn copy(inout out List[Weight]) { let i = gpu_global_id_x(); out[i] = i as BFloat16 }",
+        "import taut_nn.gpu\n@gpu.struct\npub record Pair { a BFloat16, b BFloat16 }\n@gpu.kernel\npub fn read(xs List[Pair], inout out List[Float32]) { let i = gpu_global_id_x(); out[i] = (xs[i].a as Float32) + (xs[i].b as Float32) }",
+        "import taut_nn.gpu\n@gpu.kernel\npub fn narrow(inout out List[Float32]) { let i = gpu_global_id_x(); out[i] = (i as BFloat16) as Float32 }",
     ] {
         let prog = taut_syntax::parse(source).unwrap();
         let rep = taut_verify::check_program(&prog);
@@ -265,7 +265,7 @@ if i < (n as Int) {
 
     // J3: `gpu_shared_f16` (`threadgroup half` / `var<workgroup> array<f16>`) + GPU math (`gpu_rsqrt`, `gpu_exp`) + 3-stage `@gpu.graph` fusion!
     let j3_src = r#"
-import std.nn.gpu
+import taut_nn.gpu
 @gpu.kernel
 pub fn tiled_f16_norm(x List[Float16], inout out List[Float16], n UInt32) {
 var tile = gpu_shared_f16(16)
@@ -359,7 +359,7 @@ out
 #[test]
 fn emits_cuda_spirv_glsl_and_metal_simdgroup_mma_kernels() {
     let src = r#"
-import std.nn.gpu
+import taut_nn.gpu
 @gpu.kernel(simdgroup_mma = true)
 pub fn mma_tile_f16(x List[Float16], inout out List[Float16], n UInt32) {
 var tile = gpu_shared_f16(16)
@@ -412,7 +412,7 @@ if tid < (n as Int) {
     );
 
     let mma_src = r#"
-import std.nn.gpu
+import taut_nn.gpu
 @gpu.kernel
 pub fn k_test_mma(a List[Float32], b List[Float16], inout out List[Float32], n UInt32) {
 var sa = gpu_shared_f16(64)
@@ -465,7 +465,7 @@ if gid < (n as Int) && tid < 64 {
 #[test]
 fn preserves_block_expr_statements_shadowing_and_mutations_across_backends() {
     let src = r#"
-import std.nn.gpu
+import taut_nn.gpu
 @gpu.kernel
 pub fn shadow_block_barrier(inout out List[Float32]) {
 let lane = gpu_local_id_x() as Int
@@ -636,7 +636,7 @@ out[gpu_global_id_x()] = (chosen + mval + acc) as Float32
 #[test]
 fn wgsl_supports_subword_unpacking_subgroups_workgroup_size_and_reserved_words() {
     let src = r#"
-import std.nn.gpu
+import taut_nn.gpu
 @gpu.kernel(workgroup_size = (128, 1, 1))
 pub fn k_subword_subgroup_demo(
 w_u8 List[UInt8],
@@ -693,10 +693,10 @@ if row < n && lane == 0 {
 #[test]
 fn std_ai_single_source_kernels_emit_valid_msl_cuda_and_wgsl() {
     let repo_root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
-    let kpath = repo_root.join("std/ai/kernels");
-    let prog = taut_pkg::load_program_with_imports(&kpath).expect("load std/ai/kernels");
+    let kpath = repo_root.join("packages/taut-ai/kernels");
+    let prog = taut_pkg::load_program_with_imports(&kpath).expect("load packages/taut-ai/kernels");
     let rep = taut_verify::check_program(&prog);
-    assert!(rep.ok, "std/ai/kernels verify failed: {:?}", rep.diagnostics);
+    assert!(rep.ok, "packages/taut-ai/kernels verify failed: {:?}", rep.diagnostics);
 
     let msl = emit_msl(&prog, &rep.mir.gpu_analysis());
     assert!(msl.contains("kernel void k_q4_0_gemv(") && msl.contains("kernel void k_moe_topk_router("));
@@ -726,7 +726,7 @@ fn std_ai_single_source_kernels_emit_valid_msl_cuda_and_wgsl() {
         "leaked Metal token in CUDA output"
     );
 
-    let wgsl = emit_wgsl(&prog, &rep.mir.gpu_analysis()).expect("emit wgsl for std/ai/kernels.taut");
+    let wgsl = emit_wgsl(&prog, &rep.mir.gpu_analysis()).expect("emit wgsl for packages/taut-ai/kernels.taut");
     assert!(wgsl.contains("enable subgroups;"));
     assert!(wgsl.contains("fn k_q4_0_gemv(") && wgsl.contains("fn k_moe_topk_router("));
     assert!(wgsl.contains("fn k_rope_gqa_decode(") && wgsl.contains("fn k_q4_0_gemm_small_b("));
@@ -769,7 +769,7 @@ fn browser_ai_llm_kernels_emit_naga_validated_zero_extension_wgsl() {
 #[test]
 fn typed_suffixes_bidirectional_literals_and_for_range_in_naga_wgsl() {
     let src = r#"
-import std.nn.gpu
+import taut_nn.gpu
 @gpu.struct("std430")
 pub record SimpleParams {
 n Int32
@@ -819,7 +819,7 @@ pub fn main() Int { 0 }
 #[test]
 fn gpu_stack_arrays_and_typed_uniform_layouts_in_naga_wgsl_and_msl() {
     let src = r#"
-import std.nn.gpu
+import taut_nn.gpu
 
 @gpu.struct("std430")
 pub record GemvParams {
@@ -916,7 +916,7 @@ pub fn main() Int { 0 }
 #[test]
 fn gpu_specialize_generic_dtype_kernels_with_comptime_if_in_msl_and_naga_wgsl() {
     let src = r#"
-import std.nn.gpu
+import taut_nn.gpu
 
 @gpu.struct("std430")
 pub record ScaleParams {
@@ -958,7 +958,7 @@ pub fn main() Int { 0 }
 
     // Naga-validate portable WGSL (only f32/i32 specializations without f16 extension)
     let wgsl_src = r#"
-import std.nn.gpu
+import taut_nn.gpu
 
 @gpu.struct("std430")
 pub record ScaleParams {
@@ -995,7 +995,7 @@ pub fn main() Int { 0 }
 #[test]
 fn gpu_shared_i32_and_u32_emit_valid_naga_wgsl_msl_cuda() {
     let src = r#"
-import std.nn.gpu
+import taut_nn.gpu
 
 @gpu.kernel(workgroup_size = (64, 1, 1))
 pub fn k_idx_reduce(inp List[Int32], inout out List[Int32]) {
@@ -1041,7 +1041,7 @@ pub fn main() Int { 0 }
 #[test]
 fn round7_p1_bidirectional_f32_literals_in_msl_wgsl_cuda() {
     let src = r#"
-import std.nn.gpu
+import taut_nn.gpu
 
 @gpu.kernel(workgroup_size = (64, 1, 1))
 pub fn k_f32_lit_ops(inp List[Float32], inout out List[Float32], n UInt32) {
@@ -1082,7 +1082,7 @@ pub fn main() Int { 0 }
 #[test]
 fn batch_b_gpu_oop_scalar_math_msl_wgsl_cuda() {
     let src = r#"
-import std.nn.gpu
+import taut_nn.gpu
 
 @gpu.kernel(workgroup_size = (64, 1, 1))
 pub fn k_oop_math(inp List[Float32], inout out List[Float32], n UInt32) {
@@ -1138,7 +1138,7 @@ fn batch_c_gpu_const_generic_specialize_and_range_bind_patterns() {
     // 1. Const-generic `@gpu.specialize` with type + Int + Bool parameters + dead-branch pruning
     //    and `match` range (`0..=3`, `4..8`) & `@` binding (`k @ 8..=15`) patterns!
     let src = r#"
-import std.nn.gpu
+import taut_nn.gpu
 
 @gpu.struct("std430")
 pub record TileParams {
@@ -1225,7 +1225,7 @@ pub fn main() Int { 0 }
 fn wave4_gpu_6backend_full_wgsl_spirv_tensor_graph_bf16_and_subgroups() {
     // 1. Declarative `@gpu.graph` Horizontal/Vertical SRAM Tile Fusion on BOTH WGSL (naga-validated!) & SPIR-V GLSL 460
     let tg_src = r#"
-import std.nn.gpu
+import taut_nn.gpu
 @gpu.graph("tensor_dataflow")
 pub fn llama3_block_wgsl_spirv(
     x      Matrix[4, 128, BFloat16],
@@ -1289,7 +1289,7 @@ pub fn llama3_block_wgsl_spirv(
 
     // 2. Subgroup reductions (`gpu_simd_sum` + `gpu_simd_max` + `gpu_lane_id`) on WGSL (naga-validated!) & SPIR-V GLSL
     let sg_src = r#"
-import std.nn.gpu
+import taut_nn.gpu
 @gpu.kernel(workgroup_size = (64, 1, 1))
 pub fn sg_reduce_sum_max(x List[Float32], inout out List[Float32], n UInt32) {
     let i = gpu_global_id_x()
@@ -1318,7 +1318,7 @@ pub fn sg_reduce_sum_max(x List[Float32], inout out List[Float32], n UInt32) {
     assert!(sg_mjs.contains("\"subgroups\""), "expected WebGPU feature request for subgroups");
     // Also verify portable `if gpu_has_subgroups()` shared-memory fallback passes zero-extension naga validation
     let sg_portable_src = r#"
-import std.nn.gpu
+import taut_nn.gpu
 @gpu.kernel(workgroup_size = (64, 1, 1))
 pub fn sg_portable_reduce(x List[Float32], inout out List[Float32], n UInt32) {
     var sh = gpu_shared_f32(64)

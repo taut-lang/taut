@@ -1247,6 +1247,27 @@ pub(super) fn find_std_root(start: &Path) -> Option<PathBuf> {
     None
 }
 
+pub(super) fn find_packages_root(start: &Path) -> Option<PathBuf> {
+    if let Some(std_root) = find_std_root(start) {
+        if let Some(parent) = std_root.parent() {
+            let pkgs = parent.join("packages");
+            if pkgs.is_dir() {
+                return Some(pkgs);
+            }
+        }
+    }
+    let repo_pkgs = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .and_then(|p| p.parent())
+        .map(|r| r.join("packages"));
+    if let Some(p) = repo_pkgs {
+        if p.is_dir() {
+            return Some(p);
+        }
+    }
+    None
+}
+
 pub(super) fn resolve_under_base(
     base: &Path,
     tail: &[String],
@@ -1427,6 +1448,22 @@ pub(super) fn resolve_dotted_import(
             return Ok(res);
         }
         file_hint = file_hint.or_else(|| check_file_import_hint(&dep_canon, tail, segments));
+    }
+
+    // 3c. First-party relocated Tier-2 ecosystem packages sibling to `std/` (`packages/taut-*`, D-69)
+    if root_seg.starts_with("taut_") {
+        if let Some(pkgs_root) = find_packages_root(current_file) {
+            let kebab = root_seg.replace('_', "-");
+            let cand_dir = pkgs_root.join(&kebab);
+            if cand_dir.is_dir() && cand_dir.join("taut.toml").is_file() {
+                let dep_canon = fs::canonicalize(&cand_dir).unwrap_or(cand_dir);
+                if let Some(res) = resolve_under_base(&dep_canon, tail, allow_item_leaf, true) {
+                    return Ok(res);
+                }
+                file_hint =
+                    file_hint.or_else(|| check_file_import_hint(&dep_canon, tail, segments));
+            }
+        }
     }
 
     // 4. Relative to current package directory (or parent directory)

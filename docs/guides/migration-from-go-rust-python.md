@@ -216,13 +216,13 @@ fn test_pythonic_ergonomics_and_json() {
 }
 ```
 
-### Python NumPy / PyTorch -> Single-source Taut `std.nn` (`@` matmul, autograd, Metal/Vulkan/WebGPU)
+### Python NumPy / PyTorch -> Single-source Taut `taut_nn` (`@` matmul, autograd, Metal/Vulkan/WebGPU)
 
 Instead of gluing Python to C++/CUDA extensions, Taut compiles the same high-level tensor code natively to CPU SIMD, Apple Silicon Metal, Vulkan/SPIR-V, and browser WebGPU:
 
 - `let y = x @ w` — native matrix multiplication operator
-- `std.nn.autograd` — reverse-mode VJP autograd with AdamW & cosine LR schedule
-- `std.nn.gguf` — zero-copy `mmap` Q4_K / Q8_0 / F16 quantized LLM inference (SmolLM2, Whisper, Kokoro TTS, SmolVLM2)
+- `taut_nn.autograd` — reverse-mode VJP autograd with AdamW & cosine LR schedule
+- `taut_nn.gguf` — zero-copy `mmap` Q4_K / Q8_0 / F16 quantized LLM inference (SmolLM2, Whisper, Kokoro TTS, SmolVLM2)
 
 ---
 

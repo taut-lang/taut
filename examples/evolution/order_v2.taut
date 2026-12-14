@@ -1,7 +1,7 @@
 // Evolution V2: Order narrows `amount > 0` and adds optional `note`,
 // WITH a Z3-verified bidirectional `@evolve.migration` lens!
 
-import std.evolve
+import taut_evolve.evolve
 
 @evolve.schema("billing.Order")
 @evolve.requires_cap("checkout", "basic_payment")

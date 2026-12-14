@@ -81,9 +81,9 @@ fn main() {
     core_build.compile("taut_perceus_core");
 
     // 2. Portable GPU linear+ReLU native runtime.
-    let source = "../../std/gpu/native/linear_relu.m";
+    let source = "../../packages/taut-gpu/native/linear_relu.m";
     println!("cargo:rerun-if-changed={source}");
-    let cuda = "../../std/gpu/native/linear_cuda.c";
+    let cuda = "../../packages/taut-gpu/native/linear_cuda.c";
     println!("cargo:rerun-if-changed={cuda}");
     let mut build = cc::Build::new();
     build.file(cuda);

@@ -1297,7 +1297,7 @@ pub fn emit_tile_cuda_gemm_source(kname: &str, cfg: TileCudaGemmConfig) -> Strin
     )
 }
 
-/// Emits the zero-hand-edit `std/gpu/cuda/tile_gemm_generated.cuh` header containing both
+/// Emits the zero-hand-edit `packages/taut-gpu/cuda/tile_gemm_generated.cuh` header containing both
 /// Hopper (`sm_90`) FP16 WGMMA+TMA and Blackwell (`sm_120`) FP8 E4M3 `tcgen05` schedules
 /// with matching host launch constants. Verified byte-exact by `taut-gpu` CI tests.
 pub fn emit_tile_cuda_gemm_header(

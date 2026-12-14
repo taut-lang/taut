@@ -10,12 +10,12 @@
 
 import std.os.io
 import std.text
-import std.ui.vdom
-import std.ui.openui
-import std.ui.tui
-import std.ui.layout
-import std.ui.scene as scn
-import std.gpu.metal as gpu
+import taut_ui.vdom
+import taut_ui.openui
+import taut_ui.tui
+import taut_ui.layout
+import taut_ui.scene as scn
+import taut_gpu.metal as gpu
 
 pure fn px_ch(rgba Bytes, width Int, x Int, y Int, ch Int) Int {
     rgba[(y * width + x) * 4 + ch] as Int

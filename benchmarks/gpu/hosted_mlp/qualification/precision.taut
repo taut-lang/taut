@@ -1,5 +1,5 @@
-import std.gpu.runtime
-import std.gpu.tensor
+import taut_gpu.runtime
+import taut_gpu.tensor
 
 // FP32 cancellation, a non-square result and signed bias. Inputs are exact binary fractions.
 fn subnormal_reference_preserved() Bool {

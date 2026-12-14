@@ -67,7 +67,7 @@ fn emits_hopper_wgmma_and_blackwell_tcgen05_tma_warp_specialized_ptx() {
 #[test]
 fn emits_valid_pluggable_mlir_linalg_and_gpu_dialects_from_taut_gpu_graph() {
     let src = r#"
-import std.nn.gpu
+import taut_nn.gpu
 
 @gpu.graph("tensor_dataflow")
 pub fn mlp_block(

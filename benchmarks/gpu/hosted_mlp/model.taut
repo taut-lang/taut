@@ -1,5 +1,5 @@
-import std.gpu.runtime
-import std.gpu.tensor
+import taut_gpu.runtime
+import taut_gpu.tensor
 import std.time
 import std.os.env
 

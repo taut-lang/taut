@@ -2016,7 +2016,7 @@ impl CheckerCtx {
                 let hint = if attr.name.starts_with("proof.") {
                     "add `import std.proof` to bring `@proof.*` Layer-3 formal attributes into scope".to_string()
                 } else if attr.name.starts_with("gpu.") {
-                    "add `import std.nn.gpu` (or `import std.gpu.attr as gpu`) to bring `@gpu.*` into scope".to_string()
+                    "add `import taut_nn.gpu` (or `import taut_gpu.attr as gpu`) to bring `@gpu.*` into scope".to_string()
                 } else if attr.name.starts_with("mem.") {
                     "add `import std.mem` to bring `@mem.no_heap` / `@mem.arena` / `@mem.fip` / `@mem.no_cow` into scope".to_string()
                 } else if attr.name.starts_with("ffi.") {
@@ -2024,15 +2024,15 @@ impl CheckerCtx {
                 } else if attr.name.starts_with("verify.") {
                     "add `import std.verify` to bring `@verify.*` into scope".to_string()
                 } else if attr.name.starts_with("evolve.") {
-                    "add `import std.evolve` to bring `@evolve.*` into scope".to_string()
+                    "add `import taut_evolve.evolve` to bring `@evolve.*` into scope".to_string()
                 } else if attr.name.starts_with("lock.") {
                     "add `import std.lock` to bring `@lock.lattice` / `@lock.acquires` into scope".to_string()
                 } else if attr.name.starts_with("sync.") {
                     "add `import std.sync as sync` (or `import std.sync`) to bring `@sync.*` into scope".to_string()
                 } else if attr.name.starts_with("web.") {
-                    "add `import std.web as web` to bring `@web.*` route attributes into scope".to_string()
+                    "add `import taut_web as web` to bring `@web.*` route attributes into scope".to_string()
                 } else if attr.name.starts_with("db.") {
-                    "add `import std.db.ddl as db` to bring `@db.*` schema attributes into scope".to_string()
+                    "add `import taut_db.ddl as db` to bring `@db.*` schema attributes into scope".to_string()
                 } else {
                     "declare the attribute with `pub attr ...` or `import` the module that exports it".to_string()
                 };

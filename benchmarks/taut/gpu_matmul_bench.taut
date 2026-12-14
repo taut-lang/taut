@@ -10,7 +10,7 @@
 import std.core as types
 import std.text
 import std.os.io
-import std.gpu.metal as gpu
+import taut_gpu.metal as gpu
 import std.time
 
 @gpu.struct("std430")

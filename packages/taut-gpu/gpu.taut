@@ -1,0 +1,8 @@
+// packages/taut-gpu/gpu.taut — Root package entry for `taut_gpu` (relocated from `std.gpu` per D-69).
+// Portable core modules (attributes, dependent-shape tensors, common GPU compute HAL).
+
+pub import taut_gpu.attr as attr
+pub import taut_gpu.tensor as tensor
+pub import taut_gpu.common as hal
+
+pub const TAUT_GPU_PACKAGE Text = "taut_gpu"

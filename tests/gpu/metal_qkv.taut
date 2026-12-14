@@ -1,5 +1,5 @@
-import std.gpu.tensor
-import std.nn.gpu
+import taut_gpu.tensor
+import taut_nn.gpu
 
 @gpu.graph
 pub fn project_qkv(x tensor.Matrix[3, 67], nw tensor.Matrix[1, 67], wq tensor.Matrix[67, 2],

@@ -22,12 +22,12 @@ import std.core as types
 import std.text
 import std.encoding.json
 import std.os.io
-import std.os.http
-import std.ui.vdom
-import std.ui.openui
-import std.ui.tui
-import std.ui.layout
-import std.ui.scene as scn
+import std.net.http
+import taut_ui.vdom
+import taut_ui.openui
+import taut_ui.tui
+import taut_ui.layout
+import taut_ui.scene as scn
 import std.os.env
 import std.text as builder
 

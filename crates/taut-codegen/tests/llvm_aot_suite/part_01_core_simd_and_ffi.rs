@@ -966,7 +966,7 @@ fn llvm_aot_sqlite3_check_constraints_and_openssl_tls_zero_leaks() {
 
     let combined_src = format!(
         r#"
-import std.db.sqlite
+import taut_db.sqlite
 {tls_imports}
 
 pub fn main() Int {{

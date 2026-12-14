@@ -14,8 +14,8 @@ fn pythonic_matmul_named_default_args_callable_ctor_and_oop_nn_jit_and_aot() {
         .parent()
         .unwrap();
     let src = r#"
-import std.gpu.tensor
-import std.nn as nn
+import taut_gpu.tensor
+import taut_nn as nn
 
 pub pure fn sub_pair(a Int, b Int = 5) Int {
     a - b

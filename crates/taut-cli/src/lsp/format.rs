@@ -101,7 +101,7 @@ pub(super) fn find_attr_decl<'a>(prog: &'a Program, name: &str) -> Option<&'a At
             }
         }
     }
-    // 2. Module-qualified shorthand match (e.g. `@web.get` -> `std.web.app.get`, `@lock.lattice` -> `std.lock.lock.lattice`)
+    // 2. Module-qualified shorthand match (e.g. `@web.get` -> `taut_web.app.get`, `@lock.lattice` -> `std.lock.lock.lattice`)
     if let Some((ns, member)) = name.rsplit_once('.') {
         let suffix = format!(".{}", member);
         let ns_seg = format!(".{}.", ns);
@@ -124,7 +124,7 @@ pub(super) fn find_attr_decl<'a>(prog: &'a Program, name: &str) -> Option<&'a At
             return fallback;
         }
     }
-    // 3. Bare short name match (e.g. `import std.web.{get}` -> `@get`)
+    // 3. Bare short name match (e.g. `import taut_web.{get}` -> `@get`)
     let bare_suffix = format!(".{}", name);
     for item in &prog.items {
         if let Item::AttrDecl(a) = item {
@@ -314,10 +314,10 @@ pub(super) fn format_member_hover(
 
 pub(super) fn attribute_hover(name: &str) -> Option<String> {
     let desc = match name {
-        "web.get" => "```taut\n@web.get(\"/path\")\n```\n\nHTTP `GET` route handler attribute (`import std.web as web`). Discovered at compile time by `fns_with_attr(attr_id(get))` and `mount_annotated_routes!()` with zero runtime reflection.",
-        "web.post" => "```taut\n@web.post(\"/path\")\n```\n\nHTTP `POST` route handler attribute (`import std.web as web`). Discovered at compile time by `fns_with_attr(attr_id(post))` and `mount_annotated_routes!()`.",
-        "web.put" => "```taut\n@web.put(\"/path\")\n```\n\nHTTP `PUT` route handler attribute (`import std.web as web`). Discovered at compile time by `fns_with_attr(attr_id(put))` and `mount_annotated_routes!()`.",
-        "web.delete" => "```taut\n@web.delete(\"/path\")\n```\n\nHTTP `DELETE` route handler attribute (`import std.web as web`). Discovered at compile time by `fns_with_attr(attr_id(delete))` and `mount_annotated_routes!()`.",
+        "web.get" => "```taut\n@web.get(\"/path\")\n```\n\nHTTP `GET` route handler attribute (`import taut_web as web`). Discovered at compile time by `fns_with_attr(attr_id(get))` and `mount_annotated_routes!()` with zero runtime reflection.",
+        "web.post" => "```taut\n@web.post(\"/path\")\n```\n\nHTTP `POST` route handler attribute (`import taut_web as web`). Discovered at compile time by `fns_with_attr(attr_id(post))` and `mount_annotated_routes!()`.",
+        "web.put" => "```taut\n@web.put(\"/path\")\n```\n\nHTTP `PUT` route handler attribute (`import taut_web as web`). Discovered at compile time by `fns_with_attr(attr_id(put))` and `mount_annotated_routes!()`.",
+        "web.delete" => "```taut\n@web.delete(\"/path\")\n```\n\nHTTP `DELETE` route handler attribute (`import taut_web as web`). Discovered at compile time by `fns_with_attr(attr_id(delete))` and `mount_annotated_routes!()`.",
         "ffi.repr" => "```taut\n@ffi.repr(C)\n```\n\nC-ABI compatible record memory layout for FFI and deterministic byte offsets (`size_of`, `align_of`, `offset_of`).",
         "ffi.packed" => "```taut\n@ffi.packed\n```\n\nUnaligned packed struct layout (`align = 1`, zero inter-field padding).",
         "ffi.align" => "```taut\n@ffi.align(N)\n```\n\nExplicit minimum power-of-two byte alignment for a record or union.",
@@ -924,7 +924,7 @@ pub(super) fn format_attr_decl_hover(a: &AttrDecl) -> String {
     let mut out = format!("```taut\n{}\n```", format_attr_decl_sig(a));
     if let Some(doc) = attribute_hover(&a.name).or_else(|| {
         let short = a.name.rsplit('.').next().unwrap_or(&a.name);
-        if a.name.starts_with("std.web.app.") {
+        if a.name.starts_with("taut_web.app.") {
             attribute_hover(&format!("web.{}", short))
         } else if a.name.starts_with("std.lock.") {
             attribute_hover(&format!("lock.{}", short))

@@ -6,7 +6,7 @@ use super::*;
         // 1. `@gpu.struct` positive (POD layout proof) vs negative (RC field -> E0830)
         let gpu_ok = parse(
             r#"
-import std.nn.gpu
+import taut_nn.gpu
 @gpu.struct("std430")
 pub record QuadInstance {
     x      Float32
@@ -37,7 +37,7 @@ pub pure fn ok_quad() Int { 48 }
 
         let gpu_bad = parse(
             r#"
-import std.nn.gpu
+import taut_nn.gpu
 @gpu.struct("std430")
 pub record BadGpuStruct {
     label Text
@@ -98,7 +98,7 @@ pub pure fn bad_dims() Int {
         // 4. `@gpu.graph` RAW/WAW hazard rejection (`E0841`)
         let gpu_hazard = parse(
             r#"
-import std.nn.gpu
+import taut_nn.gpu
 @gpu.kernel("elementwise")
 pub fn scale_buf(src List[Float32], inout dst List[Float32]) {
     let i = gpu_global_id_x()

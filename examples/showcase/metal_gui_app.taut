@@ -16,11 +16,11 @@
 import std.core as types
 import std.text
 import std.os.io
-import std.ui.vdom as vd
-import std.ui.openui
-import std.ui.layout
-import std.ui.scene as scn
-import std.gpu.window
+import taut_ui.vdom as vd
+import taut_ui.openui
+import taut_ui.layout
+import taut_ui.scene as scn
+import taut_gpu.window
 import std.os.env
 
 pure fn push_quad_f32(

@@ -103,11 +103,6 @@ STDLIB_META: dict[str, tuple[str, str, str]] = {
         "Deadlock-Free Lock Lattice",
         "100% pure-Taut <code>@comptime.check</code> verifier for <code>@lock.lattice</code> and <code>@lock.acquires</code> catching direct and transitive lock inversions (<code>E0953</code>).",
     ),
-    "evolve": (
-        "verify",
-        "Verified Schema Evolution",
-        "Importable <code>@evolve.schema</code>, <code>@evolve.field</code>, and <code>@evolve.migration</code> for SMT-proved bidirectional lenses and expand/contract SQL.",
-    ),
     "mem": (
         "verify",
         "Memory & Reuse Contracts",
@@ -118,40 +113,25 @@ STDLIB_META: dict[str, tuple[str, str, str]] = {
         "C-ABI Layout & Linkage",
         "Importable <code>@ffi.repr(C|UIntN)</code>, <code>@ffi.packed</code>, <code>@ffi.align</code>, <code>@ffi.export</code>, <code>@ffi.link</code>, and <code>@ffi.c_src</code>.",
     ),
-    "ai": (
-        "ai",
-        "100% Pure-Taut LLM & MoE Inference",
-        "Cross-backend quantized GGUF LLM &amp; sparse MoE inference (Q4_0/Q4_1/Q6_K/Q8_0), zero-copy flat-pool BPE (<code>std.ai.bpe</code>), unified Metal/CUDA HAL, streaming CLI, and OpenAI SSE server.",
-    ),
-    "nn": (
-        "ai",
-        "Neural Nets, Autograd & GPU Training",
-        "PyTorch-style statically shape-checked <code>Linear</code>, <code>TransformerEncoderLayer</code>, reverse-mode autograd, AdamW/AMP training, SafeTensors, GGUF, and DLPack.",
-    ),
-    "gpu": (
-        "ai",
-        "Single-Source GPU & Tensor Runtime",
-        "<code>@gpu.kernel</code> / <code>@gpu.graph</code> attributes, statically shaped <code>Matrix[R, C]</code>, Metal/MPS, CUDA, Vulkan, ROCm, TPU StableHLO, and GPU windowing.",
+    "codegen": (
+        "verify",
+        "Codegen Hints",
+        "Importable <code>@codegen.musttail</code> guaranteed tail-call optimization attribute.",
     ),
     "simd": (
-        "ai",
+        "systems",
         "First-Class Hardware SIMD",
         "Portable <code>Float32x4</code>, <code>Float32x8</code>, <code>Float64x4</code>, <code>Int32x4</code>, <code>Int64x4</code>, <code>UInt8x16</code> + 16B bitmask probes across LLVM AOT, Cranelift JIT, and Wasm32 <code>v128</code>.",
     ),
     "os": (
         "systems",
         "OS, Filesystem, Process & Sockets",
-        "Files, directories, paths, environment variables, CLI args, subprocesses, stdio, and blocking sockets.",
+        "Files, directories, paths, environment variables, CLI args, subprocesses, stdio, virtual memory, and blocking sockets.",
     ),
     "net": (
         "systems",
         "Async Reactor, HTTP/1.1–2, TLS, WS & SSE",
-        "Non-blocking OS reactor, Slowloris-hardened C10K HTTP/1.1, HTTP/2 framing, TLS, WebSockets, and Server-Sent Events.",
-    ),
-    "db": (
-        "systems",
-        "SQLite, PostgreSQL, Pools & Typed DDL",
-        "Embedded SQLite, PostgreSQL wire client, connection pooling, and <code>@ddl.table</code> / <code>@ddl.col</code> typed schema definitions.",
+        "Non-blocking OS reactor, Slowloris-hardened C10K HTTP/1.1 + host HTTP/SSE stream handle, HTTP/2 framing, TLS, WebSockets, and Server-Sent Events.",
     ),
     "sync": (
         "systems",
@@ -173,29 +153,12 @@ STDLIB_META: dict[str, tuple[str, str, str]] = {
         "Structured Logging",
         "Zero-allocation leveled structured logging with key-value fields.",
     ),
-    "web": (
-        "app",
-        "Web Application Framework",
-        "Typed <code>@web.get</code>/<code>@web.post</code>/<code>@web.ws</code>/<code>@web.sse</code> routing, middleware pipeline, and static asset serving.",
-    ),
-    "ui": (
-        "app",
-        "GPU Desktop UI, OpenUI Web & TUI",
-        "Unified declarative VDOM, flexbox layout engine, GPU scene graph &amp; font rasterization, native desktop <code>gpui_app</code>, OpenUI Web, and terminal UI.",
-    ),
-    "interop": (
-        "app",
-        "Objective-C Native Interop",
-        "Native Apple Objective-C / Swift <code>@objc</code> runtime bridge (<code>objc_msgSend</code> and dynamic subclassing). For bidirectional CPython 3.10&ndash;3.14 interop see <code>packages/taut-python</code>; for a standalone Python 3.14t no-GIL runtime see <code>taut-lang/pivot</code>.",
-    ),
 }
 
 NAMESPACE_ORDER = [
     "core", "freestanding", "collections", "text", "math", "encoding", "regex", "time", "io", "random", "testing",
-    "verify", "proof", "lock", "evolve", "mem", "ffi",
-    "ai", "nn", "gpu", "simd",
-    "os", "net", "db", "sync", "context", "crypto", "log",
-    "web", "ui", "interop",
+    "verify", "proof", "lock", "mem", "ffi", "codegen",
+    "simd", "os", "net", "sync", "context", "crypto", "log",
 ]
 
 ATTR_DOMAIN_META: dict[str, tuple[str, str, str]] = {
@@ -204,8 +167,8 @@ ATTR_DOMAIN_META: dict[str, tuple[str, str, str]] = {
         "<code>fn</code> / <code>impl</code>",
         "Shared-MIR BFS + Tarjan-SCC WF/SF liveness on <code>StateMachine</code>, proof lemmas, bounds-check elimination, and wildcard-free matches",
     ),
-    "std/gpu/attr/attr.taut": (
-        "import std.nn.gpu (or std.gpu.attr)",
+    "packages/taut-gpu/attr/attr.taut": (
+        "import taut_nn.gpu (or taut_gpu.attr)",
         "<code>fn</code> / <code>record</code>",
         "Static bounds, <code>E0842</code> barrier uniformity &amp; <code>E0843</code> disjoint-write proofs; compiles to Metal, CUDA, Vulkan SPIR-V, WGSL, ROCm, StableHLO &amp; MLIR",
     ),
@@ -229,8 +192,8 @@ ATTR_DOMAIN_META: dict[str, tuple[str, str, str]] = {
         "<code>enum</code> / <code>fn</code>",
         "Pure-Taut <code>@comptime.check</code> deadlock-free lock lattice verifying direct &amp; transitive call-graph lock ordering (<code>E0953</code>)",
     ),
-    "std/evolve/evolve.taut": (
-        "import std.evolve",
+    "packages/taut-evolve/evolve/evolve.taut": (
+        "import taut_evolve.evolve",
         "<code>record</code> / <code>pure fn</code>",
         "SMT-verified bidirectional schema evolution lenses, capability compatibility gates, and zero-downtime Expand/Contract SQL generation",
     ),
@@ -239,13 +202,13 @@ ATTR_DOMAIN_META: dict[str, tuple[str, str, str]] = {
         "<code>record</code> / <code>fn</code>",
         "Pure-Taut <code>@comptime.check</code> topology solver (<code>P2014</code>/<code>P2019</code>), SyncKernel manifests, and cooperative M:N preemption (<code>@sync.preemptible</code>)",
     ),
-    "std/web/app.taut": (
-        "import std.web",
+    "packages/taut-web/app.taut": (
+        "import taut_web as web",
         "<code>fn</code>",
         "Declarative HTTP/1.1–2, WebSocket, and Server-Sent Event route registration verified at compile time",
     ),
-    "std/db/ddl/ddl.taut": (
-        "import std.db.ddl",
+    "packages/taut-db/ddl/ddl.taut": (
+        "import taut_db.ddl",
         "<code>record</code> / field",
         "Typed SQL table, column, primary-key, and uniqueness annotations for SQLite &amp; PostgreSQL migrations",
     ),
@@ -403,8 +366,10 @@ def extract_domain_attrs() -> list[dict]:
         for p in (ROOT / "std").rglob("*.taut")
         if not p.name.endswith("_test.taut")
     )
-    ordered_files = [f for f in ATTR_DOMAIN_META if f in std_files] + [
-        f for f in std_files if f not in ATTR_DOMAIN_META
+    pkg_attr_files = [f for f in ATTR_DOMAIN_META if f.startswith("packages/") and (ROOT / f).is_file()]
+    all_files = std_files + [f for f in pkg_attr_files if f not in std_files]
+    ordered_files = [f for f in ATTR_DOMAIN_META if f in all_files] + [
+        f for f in all_files if f not in ATTR_DOMAIN_META
     ]
     for rel in ordered_files:
         txt = (ROOT / rel).read_text(encoding="utf-8")
@@ -412,15 +377,17 @@ def extract_domain_attrs() -> list[dict]:
         if not found:
             continue
         mod_prefix = rel.split("/")[1]
-        if rel == "std/web/app.taut":
+        if rel == "packages/taut-web/app.taut":
             mod_prefix = "web"
-        elif rel == "std/db/ddl/ddl.taut":
+        elif rel == "packages/taut-db/ddl/ddl.taut":
             mod_prefix = "ddl"
+        elif rel == "packages/taut-evolve/evolve/evolve.taut":
+            mod_prefix = "evolve"
         elif rel == "std/encoding/serde/serde.taut":
             mod_prefix = "serde"
         elif rel == "std/sync/topology.taut":
             mod_prefix = "sync"
-        elif rel == "std/gpu/attr/attr.taut":
+        elif rel == "packages/taut-gpu/attr/attr.taut":
             mod_prefix = "gpu"
         pkg_dotted = Path(rel).parent.as_posix().replace("/", ".")
         imp, applies, effect = ATTR_DOMAIN_META.get(
@@ -1194,7 +1161,7 @@ def render_ai_demo_blocks(ai_meta: dict, std_ns: list[dict]) -> dict[str, str]:
             f'          </a>'
         ),
         "AI_DEMO_SUMMARY": (
-            f'          <p>Every piece of this inference engine &mdash; GGUF v3 binary parsing with zero-AST streaming <code>@derive(Serialize)</code> (<code>std.encoding.serde</code>), flat-pool 151k-vocab GPT-2 byte-level BPE (<code>std.ai.bpe</code>), Top-K/Top-P sampling, {kernels} quantized WebGPU compute shaders with typed <code>@gpu.struct("std430")</code> uniforms, multi-turn KV prefix reuse, and the full in-Wasm SIMD CPU Transformer &mdash; is written in pure <code>.taut</code>, statically verified by <code>taut check</code> ({proofs} proofs), and compiled by <code>taut build</code> into <strong>{wasm_kb_int} KB of Wasm32 SIMD + {wgsl_kb_int} KB of zero-extension WGSL</strong> (~300&times; smaller than ONNX Runtime Web).</p>'
+            f'          <p>Every piece of this inference engine &mdash; GGUF v3 binary parsing with zero-AST streaming <code>@derive(Serialize)</code> (<code>std.encoding.serde</code>), flat-pool 151k-vocab GPT-2 byte-level BPE (<code>taut_ai.bpe</code>), Top-K/Top-P sampling, {kernels} quantized WebGPU compute shaders with typed <code>@gpu.struct("std430")</code> uniforms, multi-turn KV prefix reuse, and the full in-Wasm SIMD CPU Transformer &mdash; is written in pure <code>.taut</code>, statically verified by <code>taut check</code> ({proofs} proofs), and compiled by <code>taut build</code> into <strong>{wasm_kb_int} KB of Wasm32 SIMD + {wgsl_kb_int} KB of zero-extension WGSL</strong> (~300&times; smaller than ONNX Runtime Web).</p>'
         ),
         "AI_DEMO_NATIVE_CALLOUT": (
             f'          <p>The exact same Taut compiler that produced this <strong>{wasm_kb_int} KB Wasm32 + {wgsl_kb_int} KB WebGPU WGSL</strong> browser engine also compiles single-source <code>@gpu.kernel</code> / <code>@gpu.specialize</code> / <code>@gpu.graph</code> shaders to native <strong>Metal, CUDA, Vulkan, and ROCm</strong> — running <code>Llama-3.2-1B-Q8</code> at <strong>612.9 tok/s (B=16)</strong> and <strong>315 MiB RSS</strong> in one <strong>1.16 MiB</strong> binary (<a href="../#benchmarks">see benchmarks</a> &middot; <a href="../cookbook/#llama-llm">Llama recipe</a>).</p>'

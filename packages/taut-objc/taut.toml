@@ -1,0 +1,5 @@
+[package]
+name = "taut_objc"
+version = "0.6.1"
+description = "Native Apple Objective-C / Swift @objc runtime interop bridge (relocated from std.interop.objc per D-69)."
+include = ["objc_shim.m"]

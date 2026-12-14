@@ -23,7 +23,7 @@
 1. **普通内部代码零注解**：保持普通文本文件与标准 Git 工作流，不为内部函数维护手工 ID sidecar；
 2. **跨版本持久化/Wire/公开契约显式稳定身份**：
    ```taut
-   import std.evolve
+   import taut_evolve.evolve
 
    pub record Date { year Int, month Int, day Int }
 
@@ -87,7 +87,7 @@
 使用标准纯函数配合 `@evolve.migration`、`@evolve.archive` 与 `@evolve.retain` 显式声明版本演化透镜，零专用 DSL 关键字，由 Z3 静态证明全部四条演化铁律：
 
 ```taut,ignore
-import std.evolve
+import taut_evolve.evolve
 
 @evolve.archive
 pub record ZeroAmounts {

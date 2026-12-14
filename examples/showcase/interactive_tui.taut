@@ -13,9 +13,9 @@
 
 import std.os.io
 import std.text
-import std.ui.vdom as vd
-import std.ui.openui
-import std.ui.tui
+import taut_ui.vdom as vd
+import taut_ui.openui
+import taut_ui.tui
 import std.ffi
 import std.os.env
 

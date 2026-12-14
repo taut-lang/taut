@@ -1093,7 +1093,7 @@ pub fn emit_tile_flash_attn_msl(kname: &str, cfg: TileFlashAttnConfig) -> String
 }
 
 /// Wraps both autotuned Apple Silicon FlashAttention-2 kernels (`D=64` and `D=128`) verbatim in
-/// `std/gpu/metal/tile_flash_attn_generated.h`. Verified byte-exact in `taut_gpu::tile_ir::tests`.
+/// `packages/taut-gpu/metal/tile_flash_attn_generated.h`. Verified byte-exact in `taut_gpu::tile_ir::tests`.
 pub fn emit_tile_flash_attn_objc_header(cfg_d64: TileFlashAttnConfig, cfg_d128: TileFlashAttnConfig) -> String {
     let c64 = cfg_d64.normalized();
     let c128 = cfg_d128.normalized();

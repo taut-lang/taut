@@ -329,6 +329,16 @@ impl CheckerCtx {
             || norm.contains("/packages/taut-rt/")
             || norm.starts_with("packages/taut-rt-core/")
             || norm.contains("/packages/taut-rt-core/")
+            || norm.starts_with("packages/taut-gpu/")
+            || norm.contains("/packages/taut-gpu/")
+            || norm.starts_with("packages/taut-nn/")
+            || norm.contains("/packages/taut-nn/")
+            || norm.starts_with("packages/taut-ai/")
+            || norm.contains("/packages/taut-ai/")
+            || norm.starts_with("packages/taut-db/")
+            || norm.contains("/packages/taut-db/")
+            || norm.starts_with("packages/taut-objc/")
+            || norm.contains("/packages/taut-objc/")
         {
             return false;
         }

@@ -17,10 +17,10 @@
 import std.core as types
 import std.os.io
 import std.text
-import std.gpu.metal as gpu
-import std.gpu.metal as mps
-import std.nn as safetensors
-import std.nn.gpu.transformer_mps
+import taut_gpu.metal as gpu
+import taut_gpu.metal as mps
+import taut_nn as safetensors
+import taut_nn.gpu.transformer_mps
 import std.time
 import std.text as builder
 

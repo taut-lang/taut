@@ -174,7 +174,7 @@ If production code ever branches on `s.ever_revoked` (e.g. `if s.ever_revoked { 
 Write a GPU kernel once with static bounds and cross-thread write-disjointness checks, and emit **Metal, CUDA, Vulkan SPIR-V, WGSL, and ROCm HIP** from the same source:
 
 ```taut
-import std.nn.gpu
+import taut_nn.gpu
 
 @gpu.kernel(grid_x = 8, grid_y = 1, grid_z = 1, group_x = 4, group_y = 1, group_z = 1)
 pub fn saxpy(x List[Float32], y List[Float32], inout out List[Float32], alpha Float32) {
@@ -219,8 +219,8 @@ If you know PyTorch, `std/nn` feels immediately familiar — except tensor shape
 | `x @ w` / `head(blk(x))` → runtime `RuntimeError` | `x @ w` & `head(blk(x))` → **compile-time `E0440`** on `Matrix[R, C]` & `nn.Tensor[R, C]` |
 
 ```taut
-import std.gpu.tensor
-import std.nn as nn
+import taut_gpu.tensor
+import taut_nn as nn
 
 // 1. Compile-time shape verification: Matrix[4, 8] @ Matrix[8, 2] -> Matrix[4, 2]
 //    Changing Matrix[8, 2] -> Matrix[6, 2] is rejected statically before runtime (E0440)!
@@ -278,7 +278,7 @@ Full finite-difference gradient checks, XOR MLP convergence, Transformer trainin
 Taut's built-in `std/ai/llm` runs quantized GGUF LLMs (Q4_0 / Q4_1 / Q6_K / Q8_0) in **100% Pure Taut** across Metal and CUDA — surpassing our legacy 20,283-line Objective-C engine on every metric (**415+ tok/s Q4_0 decode**, **5.4 ms TTFT**, **157 ms load**, **290 tok/s Q8_0 decode** on Apple M4 Max `Llama-3.2-1B`, zero AI C/ObjC shims; [`std/ai/llm.taut`](std/ai/llm.taut), [`std/ai/kernels.taut`](std/ai/kernels.taut)):
 
 ```taut,no_run
-import std.ai.llm
+import taut_ai.llm
 import std.os.io
 
 // 100% Pure-Taut GPU LLM inference (Metal / CUDA, zero AI C/ObjC code):
@@ -295,9 +295,9 @@ For LLM **training & fine-tuning**, Taut pairs declarative `@gpu.graph` optimize
 
 ```taut
 import std.core as types
-import std.gpu.tensor
-import std.nn as nn
-import std.nn.gpu
+import taut_gpu.tensor
+import taut_nn as nn
+import taut_nn.gpu
 
 // Declarative GPU training op: master-weight-free FP16 AdamW (zero hand-written GPU kernels)
 @gpu.graph("tensor_dataflow")
@@ -404,7 +404,7 @@ fn main() {
 | **Speech Recognition (ASR)** | `Whisper-Tiny` | **28/28 & 91/91 exact tokens (0% WER)** | 275 ms | **102.4× RT** *(3.2× faster than whisper.cpp)* | 147.6 MiB |
 
 ### Standard Library, Tooling & Polyglot Interop
-<!-- BEGIN AUTO-GENERATED:README_STDLIB -->- **32 Pure-Taut `std/` Namespaces (144 modules)**: `core`, `freestanding`, `collections`, `text`, `math`, `encoding`, `regex`, `time`, `io`, `random`, `testing`, `verify`, `proof`, `lock`, `evolve`, `mem`, `ffi`, `ai`, `nn`, `gpu`, `simd`, `os`, `net`, `db`, `sync`, `context`, `crypto`, `log`, `web`, `ui`, `interop`, `codegen`.<!-- END AUTO-GENERATED:README_STDLIB -->
+<!-- BEGIN AUTO-GENERATED:README_STDLIB -->- **24 Pure-Taut `std/` Namespaces (91 modules)**: `core`, `freestanding`, `collections`, `text`, `math`, `encoding`, `regex`, `time`, `io`, `random`, `testing`, `verify`, `proof`, `lock`, `mem`, `ffi`, `codegen`, `simd`, `os`, `net`, `sync`, `context`, `crypto`, `log`.<!-- END AUTO-GENERATED:README_STDLIB -->
 - **Polyglot Exports & Tooling**: Export C headers (`--emit-header`), ABI JSON (`--emit-abi-json`), self-contained **PEP 517 Python 3.14t No-GIL wheels** + zero-copy N-D DLPack, Node N-API, Swift, Java/Kotlin, C++17, Safe Rust, Zig, and Go via `taut build --export <lang>`; import C headers into Taut via `taut bindgen <header.h>`; first-class **Literate Markdown** (`.md` / `.taut.md`) & `taut doctest`; per-function proof-hover/inlay/codelens LSP (`taut lsp`), canonical formatter (`taut fmt`), and VS Code extension (`editors/vscode/`).
 
 ---

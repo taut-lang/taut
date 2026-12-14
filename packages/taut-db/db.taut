@@ -1,0 +1,9 @@
+// packages/taut-db/db.taut — Root package entry for `taut_db` (relocated from `std.db` per D-69).
+// SQLite, PostgreSQL wire client, connection pool, and compile-time `@ddl` schema derivation.
+
+pub import taut_db.ddl as ddl
+pub import taut_db.pool as pool
+pub import taut_db.postgres as postgres
+pub import taut_db.sqlite as sqlite
+
+pub const TAUT_DB_PACKAGE Text = "taut_db"

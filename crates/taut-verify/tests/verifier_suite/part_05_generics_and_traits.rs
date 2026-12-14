@@ -9,13 +9,13 @@ use super::*;
             .parent()
             .unwrap();
 
-        // 1. `import std.nn.gpu as g` -> `@g.kernel` resolves cleanly to canonical `"gpu.kernel"`!
+        // 1. `import taut_nn.gpu as g` -> `@g.kernel` resolves cleanly to canonical `"gpu.kernel"`!
         let gpu_path = repo_root.join("examples/showcase/__importable_gpu_attr_test.taut");
         let mut ov = BTreeMap::new();
         ov.insert(
             gpu_path.clone(),
             r#"
-import std.nn.gpu as g
+import taut_nn.gpu as g
 
 @g.kernel(grid_x = 8, grid_y = 1, grid_z = 1, group_x = 4, group_y = 1, group_z = 1)
 pub fn clear_buf(inout out List[Float32]) {
@@ -33,7 +33,7 @@ pub fn main() Int { 0 }
             &BTreeMap::new(),
             &ov,
         )
-        .expect("import std.nn.gpu as g should load");
+        .expect("import taut_nn.gpu as g should load");
         let clear_fn = gpu_prog
             .items
             .iter()
@@ -47,7 +47,7 @@ pub fn main() Int { 0 }
         let gpu_rep = check_program(&gpu_prog);
         assert!(
             gpu_rep.ok,
-            "`import std.nn.gpu as g` + `@g.kernel` must verify cleanly, got: {:?}",
+            "`import taut_nn.gpu as g` + `@g.kernel` must verify cleanly, got: {:?}",
             gpu_rep.diagnostics
         );
 
@@ -62,7 +62,7 @@ pub fn main() Int { 0 }
             ("unimported @sync.view", "@sync.view(\"v\")\npub record V { id Text }\n"),
             ("unimported @web.get", "@web.get(\"/x\")\npub fn h() Int { 0 }\n"),
             ("unimported @db.table", "@db.table(\"t\")\npub record T { id Int }\n"),
-            ("typo @gpu.kernl", "import std.nn.gpu\n@gpu.kernl\npub fn k() { }\n"),
+            ("typo @gpu.kernl", "import taut_nn.gpu\n@gpu.kernl\npub fn k() { }\n"),
         ] {
             let p = parse(bad_src).expect(label);
             let r = check_program(&p);
@@ -371,7 +371,7 @@ pub fn bad() Int { 0 }
     fn pure_taut_evolve_and_verify_comptime_checks_validate_metadata_and_emit_inventory() {
         // 1. Valid `@evolve.schema` emits structured `evolve.schema_inventory` artifact with 0 errors.
         let valid_evolve = r#"
-import std.evolve
+import taut_evolve.evolve
 
 @evolve.schema("billing.Invoice")
 pub record Invoice {
@@ -392,7 +392,7 @@ pub record Invoice {
 
         // 2. Duplicate `@evolve.field(1)` slot and impure `@evolve.migration` caught at `taut check` time by pure-Taut std/evolve!
         let bad_evolve = r#"
-import std.evolve
+import taut_evolve.evolve
 
 @evolve.schema("billing.Invoice")
 pub record Invoice {

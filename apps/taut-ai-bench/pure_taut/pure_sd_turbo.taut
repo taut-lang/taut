@@ -15,7 +15,7 @@
 //   /tmp/pure_taut_sd_turbo
 
 import std.core as types
-import std.gpu.common.*
+import taut_gpu.common.*
 import std.encoding.compress
 import std.os.io
 import std.text

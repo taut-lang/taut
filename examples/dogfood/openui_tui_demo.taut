@@ -7,9 +7,9 @@
 
 import std.os.io
 import std.text
-import std.ui.vdom
-import std.ui.openui
-import std.ui.tui
+import taut_ui.vdom
+import taut_ui.openui
+import taut_ui.tui
 
 pub fn main() Int {
     let openui_stream = "root = Card([hdr, kpis, chart, btn])\nhdr = Header(\"Taut OpenUI Dashboard\", \"Unified VDOM -> Terminal TUI\")\nkpis = Row([m1, m2])\nm1 = Metric(\"Throughput\", $tps, \"+22%\")\nm2 = Metric(\"Memory Leaks\", \"0 objs\", \"Perceus\")\nchart = BarChart([\"Jan\", \"Feb\", \"Mar\"], [110, 165, 240])\nbtn = Button(\"Reload\", @reload)\n"

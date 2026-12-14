@@ -4,7 +4,7 @@
 
 import std.core as types
 import std.text
-import std.nn.*
+import taut_nn.*
 import std.math
 import std.math.fft
 

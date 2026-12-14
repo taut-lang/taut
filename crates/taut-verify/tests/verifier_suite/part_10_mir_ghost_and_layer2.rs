@@ -396,7 +396,7 @@ pub fn caller_impure_unsupported(x Int) Int
             ("let pair = (1, 2); let x = match pair { v => v.1 }; out[gpu_global_id_x()] = x as Float32", "E0844"),
         ];
         for (body, code) in cases {
-            let src = format!("import std.nn.gpu\n@gpu.kernel\npub fn probe(inout out List[Float32]) {{ {body} }}");
+            let src = format!("import taut_nn.gpu\n@gpu.kernel\npub fn probe(inout out List[Float32]) {{ {body} }}");
             let report = check_program(&parse(&src).unwrap());
             assert!(report.diagnostics.iter().any(|d| d.code == code), "{body}: {:?}", report.diagnostics);
             if code == "E0842" {
@@ -417,11 +417,11 @@ pub fn caller_impure_unsupported(x Int) Int
             ("@gpu.struct(\"std430\")\npub record Cell { value Float64 }", "input List[Cell], inout out List[Float32]", "let i = gpu_global_id_x(); out[i] = input[i].value as Float32"),
         ];
         for (declarations, params, body) in fixtures {
-            let src = format!("import std.nn.gpu\n{declarations}\n@gpu.kernel\npub fn probe({params}) {{ {body} }}");
+            let src = format!("import taut_nn.gpu\n{declarations}\n@gpu.kernel\npub fn probe({params}) {{ {body} }}");
             let report = check_program(&parse(&src).unwrap());
             assert!(report.diagnostics.iter().any(|d| d.code == "E0844" && d.message.contains("Float64")), "{src}: {:?}", report.diagnostics);
         }
-        let src = "import std.nn.gpu\n@gpu.kernel\npub fn probe(input List[Float32], inout out List[Float32]) { let i = gpu_global_id_x(); out[i] = input[i] + 1.0 }\npub fn host(x Float64) Float64 { x + 1.0 }";
+        let src = "import taut_nn.gpu\n@gpu.kernel\npub fn probe(input List[Float32], inout out List[Float32]) { let i = gpu_global_id_x(); out[i] = input[i] + 1.0 }\npub fn host(x Float64) Float64 { x + 1.0 }";
         let report = check_program(&parse(src).unwrap());
         assert!(report.ok, "{:?}", report.diagnostics);
     }

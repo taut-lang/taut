@@ -18,7 +18,7 @@
 //   PURE_WHISPER_MODEL=/tmp/models/whisper-tiny PURE_WHISPER_AUDIO=/opt/homebrew/share/whisper-cpp/jfk.wav /tmp/pure_whisper_taut
 
 import std.core as types
-import std.gpu.common.*
+import taut_gpu.common.*
 import std.os.io
 import std.text as txt
 import std.text as builder

@@ -1,0 +1,12 @@
+// packages/taut-ui/ui.taut — Root package entry for `taut_ui` (relocated from `std.ui` per D-69).
+// Unified declarative VDOM, flexbox layout, GPU scene graph, font rasterizer, GPUI, OpenUI, and TUI.
+
+pub import taut_ui.vdom as vdom
+pub import taut_ui.layout as layout
+pub import taut_ui.scene as scene
+pub import taut_ui.font_raster as font_raster
+pub import taut_ui.tui as tui
+pub import taut_ui.openui as openui
+pub import taut_ui.gpui_app as gpui_app
+
+pub const TAUT_UI_PACKAGE Text = "taut_ui"

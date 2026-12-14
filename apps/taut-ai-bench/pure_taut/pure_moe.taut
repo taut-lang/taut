@@ -10,7 +10,7 @@
 //   - Zero AI/model/math/shader code in Objective-C!
 
 import std.core as types
-import std.gpu.common.*
+import taut_gpu.common.*
 import std.os.io
 import std.text
 import formats as pure_gguf

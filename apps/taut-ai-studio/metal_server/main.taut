@@ -23,7 +23,7 @@ import std.encoding.json
 import std.crypto
 import std.net.http
 import std.net.reactor
-import std.ai.llm as ai
+import taut_ai.llm as ai
 import taut_ai_studio as native_image
 import taut_ai_studio as studio_core
 import std.os.env

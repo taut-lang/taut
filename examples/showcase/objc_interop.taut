@@ -9,7 +9,7 @@
 // Python 3.14t no-GIL runtime on Taut + Kova, see `https://github.com/taut-lang/pivot`.
 
 import std.ffi
-import std.interop.objc
+import taut_objc as objc
 import std.os.io
 import std.text
 

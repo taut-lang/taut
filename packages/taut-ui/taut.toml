@@ -1,0 +1,4 @@
+[package]
+name = "taut_ui"
+version = "0.6.1"
+description = "Declarative VDOM, flexbox layout, scene graph, font rasterizer, GPUI desktop, OpenUI web, and TUI (relocated from std.ui per D-69)."

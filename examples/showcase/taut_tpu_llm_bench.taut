@@ -16,10 +16,10 @@
 import std.core as types
 import std.os.io
 import std.text
-import std.gpu.tensor
-import std.gpu.tpu
-import std.nn.gpu.transformer_tpu
-import std.nn.gpu
+import taut_gpu.tensor
+import taut_gpu.tpu
+import taut_nn.gpu.transformer_tpu
+import taut_nn.gpu
 import std.time
 
 // Pure Declarative Dependent-Typed Tensor Dataflow Graph (ZERO thread indices, ZERO hand-written MLIR!):

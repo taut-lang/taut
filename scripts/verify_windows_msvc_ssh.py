@@ -339,9 +339,9 @@ def main() -> int:
         (hal_dir / "common").mkdir(parents=True)
         (hal_dir / "cuda").mkdir(parents=True)
         (hal_dir / "rocm").mkdir(parents=True)
-        shutil.copy2(ROOT / "std/gpu/common/taut_io_hal.h", hal_dir / "common/taut_io_hal.h")
-        shutil.copy2(ROOT / "std/gpu/cuda/cuda_hal.c", hal_dir / "cuda/cuda_hal.c")
-        shutil.copy2(ROOT / "std/gpu/rocm/rocm_stream_shim.c", hal_dir / "rocm/rocm_stream_shim.c")
+        shutil.copy2(ROOT / "packages/taut-gpu/common/taut_io_hal.h", hal_dir / "common/taut_io_hal.h")
+        shutil.copy2(ROOT / "packages/taut-gpu/cuda/cuda_hal.c", hal_dir / "cuda/cuda_hal.c")
+        shutil.copy2(ROOT / "packages/taut-gpu/rocm/rocm_stream_shim.c", hal_dir / "rocm/rocm_stream_shim.c")
         (hal_dir / "iocp_stress.c").write_text(IOCP_STRESS_C, encoding="utf-8")
         print("  staged win_hal (common/taut_io_hal.h, iocp_stress.c, cuda/cuda_hal.c, rocm/rocm_stream_shim.c)")
 

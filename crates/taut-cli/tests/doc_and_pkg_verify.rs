@@ -160,7 +160,7 @@ fn taut_pkg_evolution_semver_gate_blocks_breaking_minor_and_allows_major_bump() 
     .unwrap();
     fs::write(
         v1_dir.join("schema.taut"),
-        r#"import std.evolve
+        r#"import taut_evolve.evolve
 
 @evolve.schema(version = 1)
 pub record Order {
@@ -178,7 +178,7 @@ pub record Order {
     .unwrap();
     fs::write(
         v2_minor_dir.join("schema.taut"),
-        r#"import std.evolve
+        r#"import taut_evolve.evolve
 
 @evolve.schema(version = 2)
 pub record Order {
@@ -218,7 +218,7 @@ pub record Order {
     .unwrap();
     fs::write(
         v2_major_dir.join("schema.taut"),
-        r#"import std.evolve
+        r#"import taut_evolve.evolve
 
 @evolve.schema(version = 2)
 pub record Order {

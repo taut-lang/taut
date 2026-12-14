@@ -541,7 +541,7 @@ pub record Date {
     #[test]
     fn parses_evolution_and_distributed_views() {
         let src = r#"
-import std.evolve
+import taut_evolve.evolve
 import std.sync as sync
 @evolve.schema("billing.Order", storage = "orders")
 pub record Order {
@@ -821,7 +821,7 @@ pub pure fn use_names(old Int, output Int, view Int, stream Int, move Int, disti
     fn generic_comptime_reflection_layout_and_derive_impl_precedence() {
         let src = r#"
 import std.ffi
-import std.db.ddl as db
+import taut_db.ddl as db
 
 pub attr tag(label Text)
 pub attr cmd(name Text, mode Text)
@@ -923,13 +923,13 @@ comptime {
         }
         drop(prog);
 
-        // Also parse & drop the real 515-term std/nn/gpu/transformer_tpu.taut in debug mode!
+        // Also parse & drop the real 515-term packages/taut-nn/gpu/transformer_tpu.taut in debug mode!
         let repo_root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
             .parent()
             .unwrap()
             .parent()
             .unwrap();
-        let tpu_path = repo_root.join("std/nn/gpu/transformer_tpu/transformer_tpu.taut");
+        let tpu_path = repo_root.join("packages/taut-nn/gpu/transformer_tpu/transformer_tpu.taut");
         if tpu_path.exists() {
             let tpu_src = std::fs::read_to_string(&tpu_path).unwrap();
             let tpu_prog = parse(&tpu_src).expect("transformer_tpu.taut should parse cleanly");

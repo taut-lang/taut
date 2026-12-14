@@ -3,7 +3,7 @@
 
 import std.core as types
 import std.math
-import std.nn.gpu
+import taut_nn.gpu
 import std.mem
 
 /// `@mem.no_heap` GGX Trowbridge-Reitz Normal Distribution Function (NDF).

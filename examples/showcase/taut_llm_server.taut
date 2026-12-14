@@ -9,7 +9,7 @@
 //   taut build --opt O2 examples/showcase/taut_llm_server.taut -o /tmp/taut_llm_server
 //   TAUT_MODEL=/tmp/models/v6/Llama-3.2-1B-Instruct-Q4_0.gguf TAUT_ADDR=127.0.0.1:8080 /tmp/taut_llm_server
 
-import std.ai.server
+import taut_ai.server
 
 pub fn main() Int {
     server.serve_main()

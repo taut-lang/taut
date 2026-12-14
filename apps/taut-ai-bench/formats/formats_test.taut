@@ -4,8 +4,8 @@
 
 import std.core as types
 import std.text
-import std.nn.*
-import std.ai.gguf.*
+import taut_nn.*
+import taut_ai.gguf.*
 
 pure fn push_gguf_str(inout b Bytes, s Text) {
     b.push_u64_le(len(s))

@@ -19,7 +19,7 @@
 //     PURE_VLM_PROMPT="Describe what you see in this image in detail." /tmp/pure_taut_ai
 
 import std.core as types
-import std.gpu.common.*
+import taut_gpu.common.*
 import std.os.io
 import std.text as txt
 import std.text as builder

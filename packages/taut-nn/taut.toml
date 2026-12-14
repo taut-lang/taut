@@ -1,0 +1,4 @@
+[package]
+name = "taut_nn"
+version = "0.6.1"
+description = "Neural networks, reverse-mode autograd, AdamW/AMP training, SafeTensors, GGUF, DLPack, and GPU ops (relocated from std.nn per D-69)."
