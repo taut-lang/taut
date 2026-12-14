@@ -168,20 +168,18 @@ pub record JournalEntry {
    ```
    若输入无静态证明，直接构造 `Date { ... }` 会被编译期拒绝，提示使用自动派生的 `Date.parse(y, m, d)`（返回 `Result[Date, ValidationError]`）。
 
-### 2.5 原子多字段变更：`mutate` 块
+### 2.5 自动多字段不变量恢复（`D-65`）
 
 ```taut,ignore
 pub fn shift_range(inout r DateRange, delta_days Int) {
-    // 禁止单独改 r.start 造成中间非法态
-    mutate r {
-        // 块内 r 解封为未精化视图（且受无栈协程效应保护：禁止在 mutate 内 .await 挂起！）
-        r.start = add_days(r.start, delta_days)
-        r.end   = add_days(r.end, delta_days)
-    } // 块退出点（含任何提前 return/错误路径）强制静态证明 r.start <= r.end！
+    // 直接修改多个字段：首次写入时自动解封 r，且禁止未恢复时逃逸或 `.await` 挂起（E0502 / E0603）
+    r.start = add_days(r.start, delta_days)
+    r.end   = add_days(r.end, delta_days)
+    // 作用域退出点（含任何提前 return/错误路径）自动静态证明 r.start <= r.end！
 }
 ```
 
-因为默认 MVS 无共享可变别名，`inout r` 保证独占访问，块内中间状态绝对不会被任何外部别名或异步挂起观察到。
+因为默认 MVS 无共享可变别名，`inout r` 保证独占访问，字段修改过程中的中间状态绝对不会被任何外部别名、闭包捕获或异步挂起观察到。
 
 ### 2.6 容器与状态机精化
 

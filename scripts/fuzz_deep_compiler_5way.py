@@ -661,10 +661,8 @@ pub pure fn bump_chunk_{cid}(inout c Chunk_{cid}, d Int) Int
     ensures result == c.hi - c.lo
     ensures 0 <= result && result <= 10000
 {{
-    mutate c {{
-        c.lo = c.lo + d
-        c.hi = c.hi + d
-    }}
+    c.lo = c.lo + d
+    c.hi = c.hi + d
     c.hi - c.lo
 }}
 
