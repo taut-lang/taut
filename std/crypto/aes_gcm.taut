@@ -1,0 +1,322 @@
+// Taut Standard Library — Layer 2: std/crypto/aes_gcm.taut
+// Pure-Taut NIST SP 800-38D AES-256-GCM AEAD.
+//
+// Security properties:
+//   - FIPS 197 AES-256 (14 rounds) with top-level `.rodata` S-box and branchless GF(2^8) `xtime`
+//   - Constant-time branchless GF(2^128) GHASH multiplication hardened via `ct_barrier_int` (zero T-tables)
+//   - Constant-time authentication tag verification via `ct_eq_bytes` BEFORE decrypting/exposing plaintext
+//   - Standard 96-bit (12-byte) IV with 32-bit big-endian block counter (`J0 = IV || 0x00000001`)
+//   - Zero external dependencies; Perceus RC leak-free (`live_objects == 0`); `--strict-overflow` verified.
+
+const AES_SBOX List[Int] = [
+    99, 124, 119, 123, 242, 107, 111, 197, 48, 1, 103, 43, 254, 215, 171, 118,
+    202, 130, 201, 125, 250, 89, 71, 240, 173, 212, 162, 175, 156, 164, 114, 192,
+    183, 253, 147, 38, 54, 63, 247, 204, 52, 165, 229, 241, 113, 216, 49, 21,
+    4, 199, 35, 195, 24, 150, 5, 154, 7, 18, 128, 226, 235, 39, 178, 117,
+    9, 131, 44, 26, 27, 110, 90, 160, 82, 59, 214, 179, 41, 227, 47, 132,
+    83, 209, 0, 237, 32, 252, 177, 91, 106, 203, 190, 57, 74, 76, 88, 207,
+    208, 239, 170, 251, 67, 77, 51, 133, 69, 249, 2, 127, 80, 60, 159, 168,
+    81, 163, 64, 143, 146, 157, 56, 245, 188, 182, 218, 33, 16, 255, 243, 210,
+    205, 12, 19, 236, 95, 151, 68, 23, 196, 167, 126, 61, 100, 93, 25, 115,
+    96, 129, 79, 220, 34, 42, 144, 136, 70, 238, 184, 20, 222, 94, 11, 219,
+    224, 50, 58, 10, 73, 6, 36, 92, 194, 211, 172, 98, 145, 149, 228, 121,
+    231, 200, 55, 109, 141, 213, 78, 169, 108, 86, 244, 234, 101, 122, 174, 8,
+    186, 120, 37, 46, 28, 166, 180, 198, 232, 221, 116, 31, 75, 189, 139, 138,
+    112, 62, 181, 102, 72, 3, 246, 14, 97, 53, 87, 185, 134, 193, 29, 158,
+    225, 248, 152, 17, 105, 217, 142, 148, 155, 30, 135, 233, 206, 85, 40, 223,
+    140, 161, 137, 13, 191, 230, 66, 104, 65, 153, 45, 15, 176, 84, 187, 22
+]
+
+const AES_RCON List[Int] = [
+    16777216, 33554432, 67108864, 134217728, 268435456,
+    536870912, 1073741824, 2147483648, 452984832, 905969664
+]
+
+const GHASH_POLY_R Int = -2233785415175766016
+
+pure fn aes_sub_word(w Int) Int {
+    let b0 = AES_SBOX[(w >> 24) & 255]
+    let b1 = AES_SBOX[(w >> 16) & 255]
+    let b2 = AES_SBOX[(w >> 8) & 255]
+    let b3 = AES_SBOX[w & 255]
+    (b0 << 24) | (b1 << 16) | (b2 << 8) | b3
+}
+
+pure fn aes256_expand_key(key Bytes) List[Int]
+    ensures len(result) == 60
+{
+    var w List[Int] = list_filled(60, 0)
+    var i = 0
+    while i < 8
+        invariant len(w) == 60
+    {
+        w[i] = bytes_read_u32_be(key, i * 4) as Int
+        i += 1
+    }
+    while i < 60
+        invariant len(w) == 60
+    {
+        var t = w[i - 1]
+        if (i % 8) == 0 {
+            let rot = cr_rotl32(t, 8)
+            t = aes_sub_word(rot) ^ AES_RCON[(i / 8) - 1]
+        } else if (i % 8) == 4 {
+            t = aes_sub_word(t)
+        }
+        w[i] = w[i - 8] ^ t
+        i += 1
+    }
+    w
+}
+
+pure fn aes_xtime(b Int) Int {
+    let hi = (b >> 7) & 1
+    ((b << 1) ^ (hi * 27)) & 255
+}
+
+pure fn aes_add_round_key(inout s List[Int], rk List[Int], rnd Int)
+    requires len(s) == 16 && len(rk) == 60 && rnd >= 0 && rnd <= 14
+    ensures len(s) == 16
+{
+    var c = 0
+    while c < 4 {
+        let w = rk[rnd * 4 + c]
+        let base = c * 4
+        s[base] = s[base] ^ ((w >> 24) & 255)
+        s[base + 1] = s[base + 1] ^ ((w >> 16) & 255)
+        s[base + 2] = s[base + 2] ^ ((w >> 8) & 255)
+        s[base + 3] = s[base + 3] ^ (w & 255)
+        c += 1
+    }
+}
+
+pure fn aes256_encrypt_block(rk List[Int], blk Bytes) Bytes
+    requires len(rk) == 60
+{
+    var s List[Int] = list_filled(16, 0)
+    var bi = 0
+    while bi < 16 {
+        s[bi] = bytes_get(blk, bi) as Int
+        bi += 1
+    }
+    aes_add_round_key(s, rk, 0)
+
+    var rnd = 1
+    while rnd <= 14
+        invariant rnd >= 1 && len(s) == 16
+    {
+        var si = 0
+        while si < 16 {
+            s[si] = AES_SBOX[s[si] & 255]
+            si += 1
+        }
+        // ShiftRows (column-major layout: row r, col c => index c * 4 + r)
+        let s1 = s[1]
+        s[1] = s[5]
+        s[5] = s[9]
+        s[9] = s[13]
+        s[13] = s1
+
+        let s2 = s[2]
+        let s6 = s[6]
+        s[2] = s[10]
+        s[6] = s[14]
+        s[10] = s2
+        s[14] = s6
+
+        let s15 = s[15]
+        s[15] = s[11]
+        s[11] = s[7]
+        s[7] = s[3]
+        s[3] = s15
+
+        if rnd < 14 {
+            var c = 0
+            while c < 4 {
+                let base = c * 4
+                let a0 = s[base]
+                let a1 = s[base + 1]
+                let a2 = s[base + 2]
+                let a3 = s[base + 3]
+                let t = a0 ^ a1 ^ a2 ^ a3
+                s[base] = a0 ^ t ^ aes_xtime(a0 ^ a1)
+                s[base + 1] = a1 ^ t ^ aes_xtime(a1 ^ a2)
+                s[base + 2] = a2 ^ t ^ aes_xtime(a2 ^ a3)
+                s[base + 3] = a3 ^ t ^ aes_xtime(a3 ^ a0)
+                c += 1
+            }
+        }
+        aes_add_round_key(s, rk, rnd)
+        rnd += 1
+    }
+
+    var out = bytes_new(16)
+    var oi = 0
+    while oi < 16 {
+        out = bytes_push(out, (s[oi] & 255) as UInt8)
+        oi += 1
+    }
+    out
+}
+
+/// Constant-time GF(2^128) multiplication per NIST SP 800-38D §6.3.
+pure fn gcm_gf128_mul(x_hi Int, x_lo Int, y_hi Int, y_lo Int) (Int, Int) {
+    var z_hi = 0
+    var z_lo = 0
+    var v_hi = y_hi
+    var v_lo = y_lo
+    var i = 0
+    while i < 128 {
+        let bit = if i < 64 {
+            (x_hi >> (63 - i)) & 1
+        } else {
+            (x_lo >> (127 - i)) & 1
+        }
+        let mask = ct_barrier_int(wrapping { 0 - bit })
+        z_hi = z_hi ^ (v_hi & mask)
+        z_lo = z_lo ^ (v_lo & mask)
+
+        let lsb = v_lo & 1
+        let rmask = ct_barrier_int(wrapping { 0 - lsb })
+        v_lo = cr_shr64(v_lo, 1) | ((v_hi & 1) << 63)
+        v_hi = cr_shr64(v_hi, 1)
+        v_hi = v_hi ^ (GHASH_POLY_R & rmask)
+        i += 1
+    }
+    (z_hi, z_lo)
+}
+
+pure fn gcm_ghash_feed(y_hi_in Int, y_lo_in Int, h_hi Int, h_lo Int, data Bytes) (Int, Int) {
+    var y_hi = y_hi_in
+    var y_lo = y_lo_in
+    let n = data.len()
+    var off = 0
+    while off >= 0 && off < n {
+        let rem = n - off
+        let take = if rem < 16 { rem } else { 16 }
+        var blk = bytes_filled(16, 0 as UInt8)
+        var j = 0
+        while j < take {
+            blk = bytes_set(blk, j, bytes_get(data, wrapping_add(off, j)))
+            j += 1
+        }
+        let b_hi = cr_read_u64_be(blk, 0)
+        let b_lo = cr_read_u64_be(blk, 8)
+        let prod = gcm_gf128_mul(y_hi ^ b_hi, y_lo ^ b_lo, h_hi, h_lo)
+        y_hi = prod.0
+        y_lo = prod.1
+        off = wrapping_add(off, take)
+    }
+    (y_hi, y_lo)
+}
+
+pure fn gcm_compute_tag(rk List[Int], nonce Bytes, aad Bytes, ciphertext Bytes) Bytes
+    requires len(rk) == 60
+{
+    let h = aes256_encrypt_block(rk, bytes_filled(16, 0 as UInt8))
+    let h_hi = cr_read_u64_be(h, 0)
+    let h_lo = cr_read_u64_be(h, 8)
+
+    var j0 = bytes_new(16)
+    j0 = bytes_append(j0, nonce)
+    j0 = bytes_push_u32_be(j0, 1)
+    let ej0 = aes256_encrypt_block(rk, j0)
+
+    let after_aad = gcm_ghash_feed(0, 0, h_hi, h_lo, aad)
+    let after_ct = gcm_ghash_feed(after_aad.0, after_aad.1, h_hi, h_lo, ciphertext)
+    let aad_bits = wrapping_mul(aad.len(), 8)
+    let ct_bits = wrapping_mul(ciphertext.len(), 8)
+    let final_s = gcm_gf128_mul(after_ct.0 ^ aad_bits, after_ct.1 ^ ct_bits, h_hi, h_lo)
+
+    var s_bytes = bytes_new(16)
+    s_bytes = bytes_push_u64_be(s_bytes, final_s.0)
+    s_bytes = bytes_push_u64_be(s_bytes, final_s.1)
+
+    var tag = bytes_new(16)
+    var i = 0
+    while i < 16 {
+        let sb = bytes_get(s_bytes, i) as Int
+        let eb = bytes_get(ej0, i) as Int
+        tag = bytes_push(tag, (sb ^ eb) as UInt8)
+        i += 1
+    }
+    tag
+}
+
+pure fn gcm_gctr(rk List[Int], nonce Bytes, data Bytes) Bytes
+    requires len(rk) == 60
+{
+    let n = data.len()
+    var out = bytes_new(n)
+    var off = 0
+    var ctr = 2
+    while off >= 0 && off < n {
+        var cb = bytes_new(16)
+        cb = bytes_append(cb, nonce)
+        cb = bytes_push_u32_be(cb, cr_u32(ctr))
+        let ks = aes256_encrypt_block(rk, cb)
+        let rem = n - off
+        let take = if rem < 16 { rem } else { 16 }
+        var j = 0
+        while j < take {
+            let db = bytes_get(data, wrapping_add(off, j)) as Int
+            let kb = bytes_get(ks, j) as Int
+            out = bytes_push(out, (db ^ kb) as UInt8)
+            j += 1
+        }
+        off = wrapping_add(off, take)
+        ctr = wrapping { cr_u32(ctr + 1) }
+    }
+    out
+}
+
+/// NIST SP 800-38D AES-256-GCM AEAD seal (32-byte key, 12-byte IV/nonce).
+/// Encrypts `plaintext` and authenticates `aad` and ciphertext, returning `ciphertext || 16-byte tag`.
+pub pure fn aes256_gcm_seal(key Bytes, nonce Bytes, aad Bytes, plaintext Bytes) Result[Bytes, CryptoError] {
+    if key.len() != 32 {
+        return Err(CryptoError.InvalidKeyLength("AES-256-GCM key must be exactly 32 bytes"))
+    }
+    if nonce.len() != 12 {
+        return Err(CryptoError.InvalidNonceLength("AES-256-GCM nonce must be exactly 12 bytes"))
+    }
+    // NIST SP 800-38D §5.2.1.1: max plaintext length 2^39 - 256 bits = 68719476704 bytes
+    if plaintext.len() > 68719476704 {
+        return Err(CryptoError.InvalidInput("AES-256-GCM plaintext exceeds NIST SP 800-38D 2^39-256 bit limit"))
+    }
+    let rk = aes256_expand_key(key)
+    let ciphertext = gcm_gctr(rk, nonce, plaintext)
+    let tag = gcm_compute_tag(rk, nonce, aad, ciphertext)
+    let clen = ciphertext.len()
+    let out_cap = if clen <= 9223372036854775807 - 16 { clen + 16 } else { clen }
+    var out = bytes_new(out_cap)
+    out = bytes_append(out, ciphertext)
+    out = bytes_append(out, tag)
+    Ok(out)
+}
+
+/// NIST SP 800-38D AES-256-GCM AEAD open (32-byte key, 12-byte IV/nonce).
+/// Verifies the trailing 16-byte authentication tag in constant time before decrypting and returning plaintext.
+pub pure fn aes256_gcm_open(key Bytes, nonce Bytes, aad Bytes, ciphertext_and_tag Bytes) Result[Bytes, CryptoError] {
+    if key.len() != 32 {
+        return Err(CryptoError.InvalidKeyLength("AES-256-GCM key must be exactly 32 bytes"))
+    }
+    if nonce.len() != 12 {
+        return Err(CryptoError.InvalidNonceLength("AES-256-GCM nonce must be exactly 12 bytes"))
+    }
+    let total = ciphertext_and_tag.len()
+    if total < 16 {
+        return Err(CryptoError.AuthenticationFailed("AES-256-GCM ciphertext shorter than 16-byte tag"))
+    }
+    let clen = total - 16
+    if clen > 68719476704 {
+        return Err(CryptoError.InvalidInput("AES-256-GCM ciphertext exceeds NIST SP 800-38D limit"))
+    }
+    let ciphertext = bytes_append_range(bytes_new(clen), ciphertext_and_tag, 0, clen)
+    let tag = bytes_append_range(bytes_new(16), ciphertext_and_tag, clen, 16)
+    let rk = aes256_expand_key(key)
+    let expected = gcm_compute_tag(rk, nonce, aad, ciphertext)
+    if !ct_eq_bytes(tag, expected) {
+        return Err(CryptoError.AuthenticationFailed("AES-256-GCM authentication tag mismatch"))
+    }
+    Ok(gcm_gctr(rk, nonce, ciphertext))
+}

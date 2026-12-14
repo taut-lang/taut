@@ -48,7 +48,7 @@
   <main id="main">
     <section class="section" style="padding-bottom:1.5rem;">
       <div class="container">
-        <p class="eyebrow">Standard Library Reference &middot; <!-- BEGIN AUTO-GENERATED:STDLIB_COUNTS -->30 namespaces &middot; 138 modules<!-- END AUTO-GENERATED:STDLIB_COUNTS --></p>
+        <p class="eyebrow">Standard Library Reference &middot; <!-- BEGIN AUTO-GENERATED:STDLIB_COUNTS -->32 namespaces &middot; 144 modules<!-- END AUTO-GENERATED:STDLIB_COUNTS --></p>
         <h1>Pure-Taut Standard Library</h1>
         <p class="lead">Zero-GC modules written in Taut and verified with Perceus <code>live_objects = 0</code> (auto-generated from <code>std/</code> via <code>scripts/sync_site.py</code> and guarded in CI). Import any module via <code>import std.&lt;namespace&gt;.&lt;module&gt;</code> (default-qualified <code>module.symbol</code>, or explicit <code>.*</code> / <code>.{Name}</code>) — click any module chip below to open its source.</p>
       </div>
@@ -60,11 +60,11 @@
         <div class="filter-bar">
           <input class="filter-input" type="search" placeholder="Search namespaces, modules, or symbols (e.g. cyclic_graph, llm, map, farkas, http2, gpu)..." aria-label="Search standard library" data-filter-input>
           <div class="filter-chips" role="group" aria-label="Filter by category">
-            <button type="button" class="chip" aria-pressed="true" data-filter-chip="all">All (30)</button>
-            <button type="button" class="chip" aria-pressed="false" data-filter-chip="core">Core &amp; Data (11)</button>
+            <button type="button" class="chip" aria-pressed="true" data-filter-chip="all">All (32)</button>
+            <button type="button" class="chip" aria-pressed="false" data-filter-chip="core">Core &amp; Data (12)</button>
             <button type="button" class="chip" aria-pressed="false" data-filter-chip="verify">Formal, Memory &amp; FFI (6)</button>
             <button type="button" class="chip" aria-pressed="false" data-filter-chip="ai">GPU, SIMD &amp; AI (4)</button>
-            <button type="button" class="chip" aria-pressed="false" data-filter-chip="systems">OS, Net, Sync &amp; DB (6)</button>
+            <button type="button" class="chip" aria-pressed="false" data-filter-chip="systems">OS, Net, Sync &amp; DB (7)</button>
             <button type="button" class="chip" aria-pressed="false" data-filter-chip="app">Web, UI &amp; Interop (3)</button>
           </div>
           <span style="font-family:var(--mono);font-size:.82rem;color:var(--muted);" data-filter-count></span>
@@ -190,6 +190,17 @@
             <p class="stdlib-summary">Monotonic and wall clocks, durations, RFC-3339 timestamps, and timezone helpers.</p>
             <div class="mod-pills">
               <a class="mod-pill" href="https://github.com/taut-lang/taut/blob/main/std/time/time.taut">time</a>
+            </div>
+          </article>
+          <article class="stdlib-card" data-filter-item data-category="core" data-search="std/io io BufWriter BytesWriter Cursor IoError LimitReader Reader SpanCursor Writer as_bytes as_span buffered capacity clear copy_all copy_with_buf display eq flush from_text into_bytes into_inner is_empty len message">
+            <div class="stdlib-head">
+              <span class="language-token">std/io</span>
+              <a href="https://github.com/taut-lang/taut/tree/main/std/io">1 module &rarr;</a>
+            </div>
+            <h3>Portable Zero-Copy Byte Streams</h3>
+            <p class="stdlib-summary">Tier-0 <code>Reader</code> and <code>Writer</code> traits over <code>Span[UInt8]</code>/<code>MutSpan[UInt8]</code>, <code>Cursor</code>, <code>SpanCursor</code>, <code>BufWriter</code>, <code>LimitReader</code>, and bounded stream helpers.</p>
+            <div class="mod-pills">
+              <a class="mod-pill" href="https://github.com/taut-lang/taut/blob/main/std/io/io.taut">io</a>
             </div>
           </article>
           <article class="stdlib-card" data-filter-item data-category="core" data-search="std/random random rng choose from_seed next_bool next_bounded next_float01 next_int next_non_neg range_int shuffle">
@@ -433,15 +444,30 @@
               <a class="mod-pill" href="https://github.com/taut-lang/taut/blob/main/std/sync/topology.taut">topology</a>
             </div>
           </article>
-          <article class="stdlib-card" data-filter-item data-category="systems" data-search="std/crypto crypto base64_decode_any base64url_encode crypto_base64_encode crypto_bytes_to_hex crypto_hmac_sha256 crypto_hmac_sha256_hex crypto_pbkdf2_hmac_sha256 crypto_sha1_bytes crypto_sha1_hex crypto_sha256_bytes crypto_sha256_hex ct_eq ct_eq_bytes jwt_sign_hs256 jwt_verify_hs256 x25519 CryptoError message random_bytes x25519_public_key">
+          <article class="stdlib-card" data-filter-item data-category="systems" data-search="std/context context CancelToken ContextError background cancel child child_with_deadline_ns child_with_timeout_ms deadline_ns display eq err is_cancelled message new none remaining_ms token with_cancel with_deadline_ns with_timeout_ms">
+            <div class="stdlib-head">
+              <span class="language-token">std/context</span>
+              <a href="https://github.com/taut-lang/taut/tree/main/std/context">1 module &rarr;</a>
+            </div>
+            <h3>Cancellation &amp; Deadline Propagation</h3>
+            <p class="stdlib-summary">Thread-safe hierarchical <code>Context</code> and <code>CancelToken</code> backed by <code>AtomicInt</code> and monotonic <code>std.time</code> deadlines.</p>
+            <div class="mod-pills">
+              <a class="mod-pill" href="https://github.com/taut-lang/taut/blob/main/std/context/context.taut">context</a>
+            </div>
+          </article>
+          <article class="stdlib-card" data-filter-item data-category="systems" data-search="std/crypto crypto aead chacha20_poly1305_open chacha20_poly1305_seal chacha20_xor poly1305_mac aes_gcm aes256_gcm_open aes256_gcm_seal base64_decode_any base64url_encode crypto_base64_encode crypto_bytes_to_hex crypto_hmac_sha256 crypto_hmac_sha256_hex crypto_pbkdf2_hmac_sha256 crypto_sha1_bytes crypto_sha1_hex crypto_sha256_bytes crypto_sha256_hex ct_eq ct_eq_bytes jwt_sign_hs256 jwt_verify_hs256 ed25519 Ed25519KeyPair Ed25519PublicKey as_bytes ed25519_keypair_from_seed ed25519_sign ed25519_verify from_bytes from_seed generate public_key public_key_bytes sign verify hkdf crypto_sha512_bytes crypto_sha512_hex hkdf_sha256_derive hkdf_sha256_expand hkdf_sha256_extract sha512 x25519 CryptoError message random_bytes x25519_public_key">
             <div class="stdlib-head">
               <span class="language-token">std/crypto</span>
-              <a href="https://github.com/taut-lang/taut/tree/main/std/crypto">2 modules &rarr;</a>
+              <a href="https://github.com/taut-lang/taut/tree/main/std/crypto">6 modules &rarr;</a>
             </div>
-            <h3>Cryptography &amp; Hashing</h3>
-            <p class="stdlib-summary">SHA-256, HMAC, CSPRNG, constant-time equality, and cryptographic building blocks.</p>
+            <h3>Modern Cryptography &amp; Hashing</h3>
+            <p class="stdlib-summary">Constant-time RFC 8032 Ed25519, RFC 7748 X25519, RFC 8439 ChaCha20-Poly1305, NIST SP 800-38D AES-256-GCM, RFC 5869 HKDF-SHA256, SHA-256/SHA-512, HMAC, OS CSPRNG, and hardened constant-time equality.</p>
             <div class="mod-pills">
+              <a class="mod-pill" href="https://github.com/taut-lang/taut/blob/main/std/crypto/aead.taut">aead</a>
+              <a class="mod-pill" href="https://github.com/taut-lang/taut/blob/main/std/crypto/aes_gcm.taut">aes_gcm</a>
               <a class="mod-pill" href="https://github.com/taut-lang/taut/blob/main/std/crypto/crypto.taut">crypto</a>
+              <a class="mod-pill" href="https://github.com/taut-lang/taut/blob/main/std/crypto/ed25519.taut">ed25519</a>
+              <a class="mod-pill" href="https://github.com/taut-lang/taut/blob/main/std/crypto/hkdf.taut">hkdf</a>
               <a class="mod-pill" href="https://github.com/taut-lang/taut/blob/main/std/crypto/x25519.taut">x25519</a>
             </div>
           </article>

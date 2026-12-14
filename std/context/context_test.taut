@@ -1,0 +1,169 @@
+// Unit tests for `std.context`:
+//   - `Context.background()` non-cancellable root
+//   - Parent -> child -> grandchild cancellation propagation & child isolation (child never cancels parent)
+//   - Monotonic deadline / timeout expiration (`ContextError.DeadlineExceeded`) & tighter child deadline inheritance
+//   - Multi-threaded concurrent cancellation across OS threads (`live=0`)
+
+import std.sync
+import std.time
+
+@test
+fn test_background_and_hierarchical_cancellation() {
+    let bg = Context.background()
+    assert !bg.is_cancelled()
+    match bg.deadline_ns() {
+        None => {}
+        Some(_) => { assert false }
+    }
+    match bg.remaining_ms() {
+        None => {}
+        Some(_) => { assert false }
+    }
+    match bg.err() {
+        None => {}
+        Some(_) => { assert false }
+    }
+    // Cancelling background is a safe no-op
+    bg.cancel()
+    assert !bg.is_cancelled()
+
+    // Parent -> child1 -> grandchild + sibling child2
+    let parent = Context.with_cancel()
+    let child1 = parent.child()
+    let grandchild = child1.child()
+    let child2 = parent.child()
+
+    assert !parent.is_cancelled()
+    assert !child1.is_cancelled()
+    assert !grandchild.is_cancelled()
+    assert !child2.is_cancelled()
+
+    // Cancelling child1 cancels grandchild, but NOT parent or sibling child2!
+    child1.cancel()
+    assert child1.is_cancelled()
+    assert grandchild.is_cancelled()
+    assert !parent.is_cancelled()
+    assert !child2.is_cancelled()
+    match grandchild.err() {
+        Some(Cancelled) => {}
+        _ => { assert false }
+    }
+
+    // Cancelling parent now propagates to child2 as well
+    parent.cancel()
+    assert parent.is_cancelled()
+    assert child2.is_cancelled()
+    match child2.err() {
+        Some(Cancelled) => {}
+        _ => { assert false }
+    }
+}
+
+@test
+fn test_timeout_expiration_and_tighter_child_deadline() {
+    // Immediate zero-timeout expires immediately with DeadlineExceeded
+    let expired = Context.with_timeout_ms(0)
+    assert expired.is_cancelled()
+    match expired.err() {
+        Some(DeadlineExceeded) => {}
+        _ => { assert false }
+    }
+    match expired.remaining_ms() {
+        Some(rem) => { assert rem == 0 }
+        None => { assert false }
+    }
+
+    // Live short timeout (25 ms) starts active and transitions to DeadlineExceeded
+    let short_ctx = Context.with_timeout_ms(25)
+    match short_ctx.deadline_ns() {
+        Some(dl) => { assert dl > 0 }
+        None => { assert false }
+    }
+    let child_longer = short_ctx.child_with_timeout_ms(60000)
+    // Child requesting 60s MUST NOT extend parent's 25ms deadline!
+    match (short_ctx.deadline_ns(), child_longer.deadline_ns()) {
+        (Some(pdl), Some(cdl)) => { assert cdl == pdl }
+        _ => { assert false }
+    }
+    // Child requesting a tighter deadline (5ms) gets an earlier deadline
+    let child_tighter = short_ctx.child_with_timeout_ms(5)
+    match (short_ctx.deadline_ns(), child_tighter.deadline_ns()) {
+        (Some(pdl), Some(tdl)) => { assert tdl <= pdl }
+        _ => { assert false }
+    }
+
+    // Wait up to 250ms in 5ms slices for monotonic deadline to expire
+    var waited = 0
+    while !short_ctx.is_cancelled() && waited < 250 {
+        sync.sleep_ms(5)
+        waited += 5
+    }
+    assert short_ctx.is_cancelled()
+    assert child_longer.is_cancelled()
+    match short_ctx.err() {
+        Some(DeadlineExceeded) => {}
+        _ => { assert false }
+    }
+    match child_longer.err() {
+        Some(DeadlineExceeded) => {}
+        _ => { assert false }
+    }
+    match short_ctx.remaining_ms() {
+        Some(rem) => { assert rem == 0 }
+        None => { assert false }
+    }
+
+    // Explicit deadline in the future stays active and reports positive remaining_ms
+    let future_dl = wrapping_add(time.monotonic_ns(), 5000000000)
+    let long_ctx = Context.with_deadline_ns(future_dl)
+    assert !long_ctx.is_cancelled()
+    match long_ctx.remaining_ms() {
+        Some(rem) => { assert rem > 0 }
+        None => { assert false }
+    }
+    // Cancelling takes precedence over an unexpired deadline
+    long_ctx.cancel()
+    match long_ctx.err() {
+        Some(Cancelled) => {}
+        _ => { assert false }
+    }
+}
+
+@test
+fn test_concurrent_cross_thread_cancellation_zero_leaks() {
+    let parent = Context.with_cancel()
+    let worker_ctx = parent.child()
+    let started = AtomicInt.new(0)
+
+    let worker = sync.thread_start(|| {
+            started.store(1, sync.ORDER_RELEASE)
+            var spins = 0
+            while !worker_ctx.is_cancelled() && spins < 500 {
+                sync.sleep_ms(2)
+                spins += 1
+            }
+            if worker_ctx.is_cancelled() { 42 } else { -1 }
+    })
+
+    // Wait until worker thread is actively polling
+    var wait_start = 0
+    while started.load(sync.ORDER_ACQUIRE) == 0 && wait_start < 200 {
+        sync.sleep_ms(1)
+        wait_start += 1
+    }
+    assert started.load(sync.ORDER_ACQUIRE) == 1
+    assert !worker_ctx.is_cancelled()
+
+    // Cancel parent from main thread -> worker thread observes child cancellation promptly!
+    parent.cancel()
+    let res = worker.join()
+    assert res == 42
+    assert worker_ctx.is_cancelled()
+    match worker_ctx.err() {
+        Some(Cancelled) => {}
+        _ => { assert false }
+    }
+    assert ContextError.Cancelled == ContextError.Cancelled
+    assert ContextError.Cancelled != ContextError.DeadlineExceeded
+    assert ContextError.DeadlineExceeded.message() == "context deadline exceeded"
+}

@@ -1770,4 +1770,61 @@ comptime { emit_enc("enc_add_bias", 10) }
 
         let _ = std::fs::remove_dir_all(&tmp);
     }
+
+    #[test]
+    fn cross_package_trait_name_collision_mangles_cleanly() {
+        let tmp = std::env::temp_dir().join(format!(
+            "taut_trait_collision_{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&tmp);
+        std::fs::create_dir_all(tmp.join("alpha")).unwrap();
+        std::fs::create_dir_all(tmp.join("beta")).unwrap();
+
+        std::fs::write(
+            tmp.join("alpha/alpha.taut"),
+            "pub trait Writer {\n    fn write_a(self) Int\n}\npub record A { x Int }\nimpl Writer for A {\n    pub fn write_a(self) Int { self.x }\n}\n",
+        )
+        .unwrap();
+        std::fs::write(
+            tmp.join("beta/beta.taut"),
+            "pub trait Writer {\n    fn write_b(self) Int\n}\npub record B { y Int }\nimpl Writer for B {\n    pub fn write_b(self) Int { self.y }\n}\npub fn call_b[W Writer](w W) Int { w.write_b() }\n",
+        )
+        .unwrap();
+        std::fs::write(
+            tmp.join("main.taut"),
+            "import alpha\nimport beta\npub fn main() Int {\n    let a = alpha.A { x = 10 }\n    let b = beta.B { y = 32 }\n    a.write_a() + beta.call_b(b)\n}\n",
+        )
+        .unwrap();
+
+        let prog = load_program_with_imports(&tmp.join("main.taut"))
+            .expect("colliding trait names across packages must load cleanly");
+        let trait_names: Vec<String> = prog
+            .items
+            .iter()
+            .filter_map(|it| match it {
+                Item::Interface(i) => Some(i.name.clone()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            trait_names.len(),
+            2,
+            "expected both colliding traits to survive distinct mangling, got {:?}",
+            trait_names
+        );
+        assert_ne!(
+            trait_names[0], trait_names[1],
+            "colliding traits across packages must have distinct names: {:?}",
+            trait_names
+        );
+        assert!(
+            trait_names.iter().any(|n| n == "Writer")
+                && trait_names.iter().any(|n| n.ends_with("__Writer")),
+            "expected unmangled + __pN__Writer mangled pair, got {:?}",
+            trait_names
+        );
+
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
 }

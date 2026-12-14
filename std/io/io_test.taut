@@ -1,0 +1,326 @@
+// Unit tests for `std.io` portable stream abstraction:
+//   - `Cursor` & `SpanCursor` zero-copy reading, positioning, reset, and `read_exact` (incl. UnexpectedEof)
+//   - `BytesWriter` & `BufWriter` write coalescing, overflow flush, bypass write, invalid capacity, `into_inner`
+//   - `LimitReader` & `read_to_bytes_bounded` DoS ceiling enforcement
+//   - `copy_all`, `copy_with_buf`, `write_all` with custom chunked short-read / short-write streams
+
+import std.mem.{Span, MutSpan}
+
+// Test helper: reader that yields at most `max_chunk` bytes per `read` call to exercise `read_exact` / `copy_all` loops.
+record ChunkedReader {
+    data      Bytes
+    pos       Int
+    max_chunk Int
+    where pos >= 0 && max_chunk >= 1
+}
+
+impl ChunkedReader {
+    pure fn new(data Bytes, max_chunk Int) ChunkedReader
+        requires max_chunk >= 1
+    {
+        ChunkedReader { data = data, pos = 0, max_chunk = max_chunk }
+    }
+}
+
+impl Reader for ChunkedReader {
+    fn read(inout self, inout dst MutSpan[UInt8]) Result[Int, IoError] {
+        let total = self.data.len()
+        let start = self.pos
+        let dlen = dst.len()
+        if start < 0 || start >= total || dlen == 0 {
+            return Ok(0)
+        }
+        let rem = total - start
+        let cap1 = if dlen < rem { dlen } else { rem }
+        let take = if cap1 < self.max_chunk { cap1 } else { self.max_chunk }
+        var i = 0
+        while i < take
+            invariant i >= 0 && dst.len == dlen
+        {
+            dst.set_byte(i, bytes_get(self.data, start + i))
+            i += 1
+        }
+        self.pos = start + take
+        Ok(take)
+    }
+}
+
+// Test helper: writer that accepts at most `max_chunk` bytes per `write` call and counts flushes/writes.
+record ShortWriter {
+    buf         Bytes
+    max_chunk   Int
+    write_calls Int
+    flush_calls Int
+    where max_chunk >= 1
+}
+
+impl ShortWriter {
+    pure fn new(max_chunk Int) ShortWriter
+        requires max_chunk >= 1
+    {
+        ShortWriter { buf = bytes_new(0), max_chunk = max_chunk, write_calls = 0, flush_calls = 0 }
+    }
+
+    pure fn as_text(self) Text {
+        bytes_to_text(self.buf)
+    }
+
+    pure fn writes(self) Int {
+        self.write_calls
+    }
+
+    pure fn flushes(self) Int {
+        self.flush_calls
+    }
+}
+
+impl Writer for ShortWriter {
+    fn write(inout self, src Span[UInt8]) Result[Int, IoError] {
+        self.write_calls = wrapping_add(self.write_calls, 1)
+        let n = src.len()
+        if n == 0 {
+            return Ok(0)
+        }
+        let take = if n < self.max_chunk { n } else { self.max_chunk }
+        var i = 0
+        while i < take
+            invariant src.len >= take
+        {
+            self.buf = bytes_push(self.buf, src.get_byte(i))
+            i += 1
+        }
+        Ok(take)
+    }
+
+    fn flush(inout self) Result[Unit, IoError] {
+        self.flush_calls = wrapping_add(self.flush_calls, 1)
+        Ok(())
+    }
+}
+
+// Test helper: writer that always returns 0 on non-empty writes to test `IoError.WriteZero`.
+record ZeroWriter {
+    dummy Int
+}
+
+impl Writer for ZeroWriter {
+    fn write(inout self, src Span[UInt8]) Result[Int, IoError] {
+        discard src.len()
+        Ok(0)
+    }
+
+    fn flush(inout self) Result[Unit, IoError] {
+        Ok(())
+    }
+}
+
+@test
+fn test_cursor_span_cursor_and_read_exact() {
+    var cur = Cursor.from_text("hello-taut-io")
+    assert cur.len() == 13
+    assert cur.position() == 0
+    assert cur.remaining() == 13
+    assert !cur.is_empty()
+
+    let raw = unsafe { raw_alloc(8) }
+    assert (raw as Int) != 0
+    var buf = unsafe { MutSpan[UInt8].from_raw(raw, 8) }
+
+    // First read fills 8 bytes ("hello-ta")
+    match cur.read(buf) {
+        Ok(n) => {
+            assert n == 8
+            assert cur.position() == 8
+            assert cur.remaining() == 5
+        }
+        Err(_) => { assert false }
+    }
+    if buf.len == 8 {
+        assert buf.get_byte(0) == 104u8 // 'h'
+        assert buf.get_byte(7) == 97u8  // 'a'
+    } else {
+        assert false
+    }
+
+    // Remaining span view matches "ut-io"
+    let rem_sp = cur.as_span()
+    assert rem_sp.len() == 5
+    if rem_sp.len == 5 {
+        assert rem_sp.get_byte(0) == 117u8 // 'u'
+        assert rem_sp.get_byte(4) == 111u8 // 'o'
+    } else {
+        assert false
+    }
+
+    // read_exact across short-chunked reader succeeds for exact length
+    var chunked = ChunkedReader.new(text_to_bytes("01234567"), 3)
+    match read_exact(chunked, buf) {
+        Ok(_) => {
+            if buf.len == 8 {
+                assert buf.get_byte(0) == 48u8
+                assert buf.get_byte(7) == 55u8
+            } else {
+                assert false
+            }
+        }
+        Err(_) => { assert false }
+    }
+
+    // Negative control: read_exact fails with UnexpectedEof when stream is too short
+    var short_cur = Cursor.from_text("abc")
+    match read_exact(short_cur, buf) {
+        Err(UnexpectedEof(_)) => {}
+        _ => { assert false }
+    }
+
+    // SpanCursor zero-heap reader + reset
+    let payload = text_to_bytes("SPAN-OK!")
+    var sc = SpanCursor.new(Span[UInt8].from_bytes(payload))
+    assert sc.remaining() == 8
+    match read_exact(sc, buf) {
+        Ok(_) => {
+            assert sc.position() == 8 && sc.remaining() == 0
+            if buf.len == 8 {
+                assert buf.get_byte(0) == 83u8 // 'S'
+                assert buf.get_byte(7) == 33u8 // '!'
+            } else {
+                assert false
+            }
+        }
+        Err(_) => { assert false }
+    }
+    sc.reset()
+    assert sc.position() == 0 && sc.remaining() == 8
+
+    unsafe { discard raw_free(raw, 8) }
+}
+
+@test
+fn test_buf_writer_coalescing_flush_and_write_all() {
+    // Invalid capacity rejected fail-closed
+    match BufWriter.with_capacity(BytesWriter.new(), 0) {
+        Err(InvalidInput(_)) => {}
+        _ => { assert false }
+    }
+
+    // BufWriter(cap=8) coalesces 3 small writes ("hi", " ", "taut") without calling inner.write yet!
+    var bw = match BufWriter.with_capacity(ShortWriter.new(5), 8) {
+        Ok(w) => w
+        Err(_) => {
+            assert false
+            panic("unreachable")
+        }
+    }
+    assert bw.capacity() == 8
+    assert bw.buffered() == 0
+
+    let p1 = text_to_bytes("hi")
+    let p2 = text_to_bytes(" ")
+    let p3 = text_to_bytes("taut")
+    match write_all(bw, Span[UInt8].from_bytes(p1)) {
+        Ok(_) => {}
+        Err(_) => { assert false }
+    }
+    match write_all(bw, Span[UInt8].from_bytes(p2)) {
+        Ok(_) => {}
+        Err(_) => { assert false }
+    }
+    match write_all(bw, Span[UInt8].from_bytes(p3)) {
+        Ok(_) => {}
+        Err(_) => { assert false }
+    }
+    // Still buffered (7 <= 8)
+    assert bw.buffered() == 7
+
+    // Writing a 10-byte chunk (> cap=8) flushes buffer (7 bytes) and bypasses buffer for the 10-byte chunk
+    let big = text_to_bytes("-012345678")
+    match bw.write(Span[UInt8].from_bytes(big)) {
+        Ok(n) => { assert n == 10 }
+        Err(_) => { assert false }
+    }
+    assert bw.buffered() == 0
+
+    // Buffer one more small suffix ("!") and test into_inner auto-flush
+    let bang = text_to_bytes("!")
+    match bw.write(Span[UInt8].from_bytes(bang)) {
+        Ok(n) => { assert n == 1 }
+        Err(_) => { assert false }
+    }
+    assert bw.buffered() == 1
+
+    match bw.into_inner() {
+        Ok(inner) => {
+            assert inner.as_text() == "hi taut-012345678!"
+            assert inner.flushes() == 1
+            // ShortWriter max_chunk=5: 7 bytes -> 2 writes, 10 bytes -> 2 writes, 1 byte -> 1 write => 5 total
+            assert inner.writes() == 5
+        }
+        Err(_) => { assert false }
+    }
+
+    // Negative control: ZeroWriter triggers IoError.WriteZero
+    var zw = ZeroWriter { dummy = 0 }
+    let data = text_to_bytes("abc")
+    match write_all(zw, Span[UInt8].from_bytes(data)) {
+        Err(WriteZero(_)) => {}
+        _ => { assert false }
+    }
+}
+
+@test
+fn test_limit_reader_copy_all_and_bounded_read_dos_guard() {
+    // Negative limit rejected fail-closed
+    match LimitReader.new(Cursor.from_text("abc"), -1) {
+        Err(InvalidInput(_)) => {}
+        _ => { assert false }
+    }
+
+    // LimitReader caps reads to exactly 10 bytes out of a 26-byte stream
+    var lr = match LimitReader.new(Cursor.from_text("abcdefghijklmnopqrstuvwxyz"), 10) {
+        Ok(r) => r
+        Err(_) => {
+            assert false
+            panic("unreachable")
+        }
+    }
+    assert lr.remaining() == 10
+    var sink = BytesWriter.new()
+    match copy_all(lr, sink) {
+        Ok(copied) => {
+            assert copied == 10
+            assert lr.remaining() == 0
+            assert bytes_to_text(sink.as_bytes()) == "abcdefghij"
+        }
+        Err(_) => { assert false }
+    }
+    // Inner cursor stopped cleanly at offset 10 (never over-read!)
+    let inner_cur = lr.into_inner()
+    assert inner_cur.position() == 10
+    assert inner_cur.remaining() == 16
+
+    // copy_all with chunked short reader + BufWriter over BytesWriter
+    var src_chunked = ChunkedReader.new(text_to_bytes("The quick brown fox jumps over the lazy dog."), 7)
+    var buf_sink = BufWriter.new(BytesWriter.new())
+    match copy_all(src_chunked, buf_sink) {
+        Ok(n) => { assert n == 44 }
+        Err(_) => { assert false }
+    }
+    match buf_sink.into_inner() {
+        Ok(bw_inner) => {
+            assert bytes_to_text(bw_inner.into_bytes()) == "The quick brown fox jumps over the lazy dog."
+        }
+        Err(_) => { assert false }
+    }
+
+    // read_to_bytes_bounded: succeeds within ceiling, fails closed with LimitExceeded above ceiling
+    var ok_cur = Cursor.from_text("safe-body")
+    match read_to_bytes_bounded(ok_cur, 9) {
+        Ok(b) => { assert bytes_to_text(b) == "safe-body" }
+        Err(_) => { assert false }
+    }
+    var oom_cur = Cursor.from_text("untrusted-oversized-payload")
+    match read_to_bytes_bounded(oom_cur, 10) {
+        Err(LimitExceeded(_)) => {}
+        _ => { assert false }
+    }
+}
