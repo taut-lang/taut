@@ -299,6 +299,7 @@ fn emit_llvm_ir_units_inner(
                 param_tys: vec![named_ty("Any"); spec.arity],
                 ret_ty: Some(parse_syscall_ret_ty(spec.ret_ty)),
                 returns_rc: spec.returns_rc,
+                is_defined_taut_fn: false,
             },
         );
     }
@@ -371,6 +372,7 @@ fn emit_llvm_ir_units_inner(
                     || f.ret_ty.as_ref().is_some_and(|t| {
                         is_rc_type_expr(t, &alias_bases, &record_names, &enum_names)
                     }),
+                is_defined_taut_fn: true,
             },
         );
     }
@@ -384,6 +386,7 @@ fn emit_llvm_ir_units_inner(
                 param_tys: f.params.iter().map(|p| p.ty.clone()).collect(),
                 ret_ty: f.ret_ty.clone(),
                 returns_rc: true,
+                is_defined_taut_fn: true,
             },
         );
     }
@@ -401,6 +404,7 @@ fn emit_llvm_ir_units_inner(
                 param_tys: ef.params.iter().map(|p| p.ty.clone()).collect(),
                 ret_ty: ef.ret_ty.clone(),
                 returns_rc: ret_is_cstruct,
+                is_defined_taut_fn: false,
             },
         );
     }
@@ -413,6 +417,7 @@ fn emit_llvm_ir_units_inner(
                     param_tys: layout.fields.iter().map(|f| f.ty.clone()).collect(),
                     ret_ty: Some(generic_ty("Result", vec![named_ty(rname), named_ty("Int")])),
                     returns_rc: true,
+                    is_defined_taut_fn: true,
                 },
             );
         }

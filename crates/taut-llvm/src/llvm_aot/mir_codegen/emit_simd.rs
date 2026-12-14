@@ -278,7 +278,13 @@ impl<'a, 'b, 'e> MirFnEmitter<'a, 'b, 'e> {
         callee: &str,
         args: &[MirVal],
     ) -> Result<bool, String> {
-        if !callee.starts_with("simd_") {
+        if !callee.starts_with("simd_")
+            || self
+                .env
+                .fn_metas
+                .get(callee)
+                .is_some_and(|m| m.is_defined_taut_fn)
+        {
             return Ok(false);
         }
         let out: String = match (callee, args.len()) {

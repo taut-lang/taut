@@ -133,6 +133,10 @@ pub struct FnMeta {
     pub param_tys: Vec<TypeExpr>,
     pub ret_ty: Option<TypeExpr>,
     pub returns_rc: bool,
+    /// `true` for Taut functions defined in this program (`sync_fns`, `async_fns`,
+    /// synthesized `*__parse`), `false` for `CORE_SYSCALLS`, `__print_*`, and `extern "C"`.
+    /// Prevents builtin name/prefix heuristics from overriding verified Taut signatures (`DEF-148`).
+    pub is_defined_taut_fn: bool,
 }
 
 /// Unified ABI layout table computed once per [`PreparedProgram`] for all codegen backends.

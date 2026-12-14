@@ -217,3 +217,37 @@ pub pure fn tuple_enum_phase_pipeline(x Int, y Int) Int {
     assert_prod_three_way_parity(src, "tuple_enum_phase_pipeline", &[5, 3], 51);
     assert_prod_three_way_parity(src, "tuple_enum_phase_pipeline", &[3, 5], 35);
 }
+
+#[test]
+fn def148_user_fn_builtin_prefix_names_zero_leaks() {
+    // DEF-148: User/stdlib Taut functions whose names start with builtin prefixes
+    // (`atomic_*`, `wrapping_*`, `saturating_*`, `simd_*`) must determine Perceus
+    // RC ownership from their verified `FnMeta.returns_rc`, never from wildcard
+    // prefix heuristics (previously leaked 1 object per call in LLVM AOT & JIT).
+    let src = r#"
+pub pure fn atomic_helper_name(n Int) Text {
+    f"__carve_atom_add_seq_cst_i32_{n}"
+}
+
+pub pure fn wrapping_label(n Int) Text {
+    f"__wrapping_heap_label_value_{n}"
+}
+
+pub pure fn saturating_tag(n Int) Text {
+    f"__saturating_heap_tag_value_{n}"
+}
+
+pub pure fn simd_make_list(n Int) List[Int] {
+    [n, n + 1, n + 2]
+}
+
+pub pure fn run_prefix_rc_check(n Int) Int {
+    let a = atomic_helper_name(n)
+    let w = wrapping_label(n)
+    let s = saturating_tag(n)
+    let xs = simd_make_list(n)
+    len(a) + len(w) + len(s) + len(xs)
+}
+"#;
+    assert_prod_three_way_parity(src, "run_prefix_rc_check", &[7], 30 + 29 + 29 + 3);
+}
