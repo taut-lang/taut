@@ -1,5 +1,5 @@
 //! Pure-Taut CLI Tool Runner (`D-75` Stage 1) — On-demand cached native execution of
-//! `packages/taut-{polyglot,evolve,wasm,pkg,gpu/codegen}/`, replacing retired satellite Rust
+//! `packages/taut-{polyglot,evolve,wasm,pkg,pkg/api,gpu/codegen}/`, replacing retired satellite Rust
 //! crates with zero CLI or platform regressions.
 
 use std::collections::{BTreeMap, BTreeSet, HashSet};
@@ -94,14 +94,31 @@ pub(crate) fn find_pure_tool_entry(pkg_name: &str) -> Result<PathBuf, String> {
 use taut_lower::gpu_bridge::PURE_TOOL_SKIP_DIRS;
 
 /// Deterministic 128-bit content hash over all non-test `.taut` sources recursively under `pkg_dir`
-/// (plus sibling `tile/` and `shader/` directories for `packages/taut-gpu/graph`) plus compiler
-/// version, running executable identity, and host OS/arch (`DEF-147`).
+/// (plus sibling `tile/`/`shader/` for `packages/taut-gpu/graph` and `packages/taut-compiler/syntax`
+/// for `packages/taut-pkg/api`) plus compiler version, running executable identity, and host OS/arch (`DEF-147`).
 fn hash_package_sources_with_exe_id(pkg_dir: &Path, exe_id: &str) -> Result<String, String> {
-    taut_lower::gpu_bridge::hash_gpu_tool_sources_with_exe_id(pkg_dir, exe_id)
+    let base = taut_lower::gpu_bridge::hash_gpu_tool_sources_with_exe_id(pkg_dir, exe_id)?;
+    let norm = pkg_dir.to_string_lossy().replace('\\', "/");
+    if norm.ends_with("/taut-pkg/api") || norm.ends_with("taut-pkg/api") {
+        if let Some(pkgs_root) = pkg_dir.parent().and_then(|p| p.parent()) {
+            let syn_dir = pkgs_root.join("taut-compiler").join("syntax");
+            if syn_dir.is_dir() {
+                let syn_hash =
+                    taut_lower::gpu_bridge::hash_gpu_tool_sources_with_exe_id(&syn_dir, exe_id)?;
+                let mut h: u128 = 0x6c62272e07bb0142_62b821756295c58d;
+                for b in base.bytes().chain(syn_hash.bytes()) {
+                    h ^= b as u128;
+                    h = h.wrapping_mul(0x0000000001000000_000000000000013b);
+                }
+                return Ok(format!("{:032x}", h));
+            }
+        }
+    }
+    Ok(base)
 }
 
 fn hash_package_sources(pkg_dir: &Path) -> Result<String, String> {
-    taut_lower::gpu_bridge::hash_gpu_tool_sources(pkg_dir)
+    hash_package_sources_with_exe_id(pkg_dir, &taut_lower::gpu_bridge::current_exe_identity())
 }
 
 /// Returns `true` when in-process `libkova` (statically linked or `dlopen`) is ready for fast

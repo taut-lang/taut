@@ -1,24 +1,15 @@
-//! `taut api` (Go-style frozen stdlib contract spec + Liskov Z3 checker) and
+//! `taut api` (Go-style frozen stdlib contract spec + Pure-Taut Liskov checker) and
 //! `taut toolchain` (bundled `~/.taut/toolchains/` manager & startup re-exec dispatcher) (`D-70`).
 
-use std::collections::{BTreeMap, BTreeSet};
 use std::env;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
-use taut_pkg::api_spec::{extract_std_api_spec, load_api_dir};
-use taut_pkg::api_spec_check::{
-    ApiCheckReport, ContractEntailmentQuery, EntailmentVerdict, check_api_compat,
-    collect_free_contract_syms,
-};
 use taut_pkg::toolchain::{
     ToolchainDispatch, ToolchainMode, TautVersion, discover_api_dir,
     find_installed_toolchain_in, list_installed_toolchains, resolve_toolchain_dispatch,
     toolchains_root,
 };
-use taut_syntax::ast::{Expr, Item};
-use taut_syntax::parser::parse_with_file_id;
-use taut_verify::smt::{SmtOutcome, SmtQuery};
 
 // =========================================================================
 // Startup `TAUT_TOOLCHAIN` Re-Exec Dispatch
@@ -155,24 +146,39 @@ fn infer_target_path_from_args(sub_args: &[String]) -> Option<PathBuf> {
 }
 
 // =========================================================================
-// `taut api` Subcommand (`dump` | `check`)
+// `taut api` Subcommand -> Pure-Taut `packages/taut-pkg/api/` (`D-70` / `D-75`)
 // =========================================================================
 
 pub(crate) fn cmd_api(args: &[String]) -> ExitCode {
     let Some(sub) = args.first().map(String::as_str) else {
         eprintln!(
-            "usage: taut api <dump|check> [OPTIONS]\n  \
-             taut api dump [--std-dir <path>] [--out <path>] [--pkg <prefix>]\n  \
-             taut api check [--api-dir <path>] [--std-dir <path>] [--require-next] [--json]"
+            "usage: taut api <dump|generate|check|diff|next|--self-test> [OPTIONS]\n  \
+             taut api dump     [--std-dir <path>] [--out <path>] [--pkg <prefix>]\n  \
+             taut api check    [--api-dir <path>] [--std-dir <path>] [--pkg <prefix>] [--require-next] [--json]\n  \
+             taut api diff     [--api-dir <path>] [--std-dir <path>] [--pkg <prefix>] [--json]\n  \
+             taut api next     [--api-dir <path>] [--std-dir <path>] [--pkg <prefix>] [--tag <id>]"
         );
         return ExitCode::from(2);
     };
     match sub {
-        "dump" => cmd_api_dump(&args[1..]),
-        "check" => cmd_api_check(&args[1..]),
+        "dump" | "generate" => run_pure_api_tool("generate", &args[1..], false),
+        "check" => run_pure_api_tool("check", &args[1..], true),
+        "diff" => run_pure_api_tool("diff", &args[1..], true),
+        "next" => run_pure_api_tool("next", &args[1..], true),
+        "--self-test" | "self-test" => run_pure_api_self_test(),
+        "-h" | "--help" | "help" => {
+            println!(
+                "usage: taut api <dump|generate|check|diff|next|--self-test> [OPTIONS]\n  \
+                 taut api dump     [--std-dir <path>] [--out <path>] [--pkg <prefix>]\n  \
+                 taut api check    [--api-dir <path>] [--std-dir <path>] [--pkg <prefix>] [--require-next] [--json]\n  \
+                 taut api diff     [--api-dir <path>] [--std-dir <path>] [--pkg <prefix>] [--json]\n  \
+                 taut api next     [--api-dir <path>] [--std-dir <path>] [--pkg <prefix>] [--tag <id>]"
+            );
+            ExitCode::SUCCESS
+        }
         other => {
             eprintln!(
-                "error: unknown `taut api` subcommand `{}` (expected `dump` or `check`)",
+                "error: unknown `taut api` subcommand `{}` (expected `dump`, `generate`, `check`, `diff`, `next`, or `--self-test`)",
                 other
             );
             ExitCode::from(2)
@@ -214,16 +220,41 @@ fn resolve_api_dir_arg(explicit: Option<&Path>) -> Result<PathBuf, String> {
     })
 }
 
-fn cmd_api_dump(args: &[String]) -> ExitCode {
+fn run_pure_api_self_test() -> ExitCode {
+    let bin = match super::pure_tools::ensure_pure_tool_bin("taut-pkg/api", "TAUT_API_BIN") {
+        Ok(b) => b,
+        Err(e) => {
+            eprintln!("error: {}", e);
+            return ExitCode::from(1);
+        }
+    };
+    match Command::new(&bin).arg("--self-test").status() {
+        Ok(st) => ExitCode::from(st.code().unwrap_or(1).clamp(0, 255) as u8),
+        Err(e) => {
+            eprintln!("error: failed to execute Pure-Taut `taut-pkg/api`: {}", e);
+            ExitCode::from(1)
+        }
+    }
+}
+
+fn run_pure_api_tool(subcmd: &str, args: &[String], needs_api_dir: bool) -> ExitCode {
     let mut std_dir_opt: Option<PathBuf> = None;
+    let mut api_dir_opt: Option<PathBuf> = None;
     let mut out_path: Option<PathBuf> = None;
     let mut pkg_filter: Option<String> = None;
+    let mut tag_opt: Option<String> = None;
+    let mut require_next = false;
+    let mut as_json = false;
 
     let mut i = 0;
     while i < args.len() {
         match args[i].as_str() {
-            "--std-dir" if i + 1 < args.len() => {
+            "--std-dir" | "--std" if i + 1 < args.len() => {
                 std_dir_opt = Some(PathBuf::from(&args[i + 1]));
+                i += 2;
+            }
+            "--api-dir" if i + 1 < args.len() => {
+                api_dir_opt = Some(PathBuf::from(&args[i + 1]));
                 i += 2;
             }
             "--out" | "-o" if i + 1 < args.len() => {
@@ -234,85 +265,8 @@ fn cmd_api_dump(args: &[String]) -> ExitCode {
                 pkg_filter = Some(args[i + 1].clone());
                 i += 2;
             }
-            other => {
-                eprintln!(
-                    "error: unknown option `{}` for `taut api dump` (run `taut api --help`)",
-                    other
-                );
-                return ExitCode::from(2);
-            }
-        }
-    }
-
-    let std_dir = match resolve_std_dir_arg(std_dir_opt.as_deref()) {
-        Ok(p) => p,
-        Err(e) => {
-            eprintln!("error: {}", e);
-            return ExitCode::from(1);
-        }
-    };
-    let spec = match extract_std_api_spec(&std_dir, pkg_filter.as_deref()) {
-        Ok(s) => s,
-        Err(e) => {
-            eprintln!("error: {}", e);
-            return ExitCode::from(1);
-        }
-    };
-
-    let mut content = String::new();
-    content.push_str("# Taut Standard Library Canonical API & Contract Spec (D-70)\n");
-    content.push_str("# Generated deterministically by `taut api dump` from parsed AST.\n");
-    content.push_str("# Do NOT edit manually; add staged changes under `api/next/<id>.txt`.\n");
-    content.push_str(&spec.render());
-
-    if let Some(out) = out_path {
-        if let Some(parent) = out.parent()
-            && !parent.as_os_str().is_empty()
-            && let Err(e) = fs::create_dir_all(parent)
-        {
-            eprintln!(
-                "error: failed to create parent directory `{}`: {}",
-                parent.display(),
-                e
-            );
-            return ExitCode::from(1);
-        }
-        if let Err(e) = fs::write(&out, &content) {
-            eprintln!("error: failed to write `{}`: {}", out.display(), e);
-            return ExitCode::from(1);
-        }
-        eprintln!(
-            "wrote {} canonical API symbols to `{}`",
-            spec.entries.len(),
-            out.display()
-        );
-    } else {
-        print!("{}", content);
-    }
-    ExitCode::SUCCESS
-}
-
-fn cmd_api_check(args: &[String]) -> ExitCode {
-    let mut api_dir_opt: Option<PathBuf> = None;
-    let mut std_dir_opt: Option<PathBuf> = None;
-    let mut pkg_filter: Option<String> = None;
-    let mut require_next = false;
-    let mut as_json = false;
-    let mut no_smt = false;
-
-    let mut i = 0;
-    while i < args.len() {
-        match args[i].as_str() {
-            "--api-dir" if i + 1 < args.len() => {
-                api_dir_opt = Some(PathBuf::from(&args[i + 1]));
-                i += 2;
-            }
-            "--std-dir" if i + 1 < args.len() => {
-                std_dir_opt = Some(PathBuf::from(&args[i + 1]));
-                i += 2;
-            }
-            "--pkg" if i + 1 < args.len() => {
-                pkg_filter = Some(args[i + 1].clone());
+            "--tag" if i + 1 < args.len() => {
+                tag_opt = Some(args[i + 1].clone());
                 i += 2;
             }
             "--require-next" => {
@@ -324,26 +278,19 @@ fn cmd_api_check(args: &[String]) -> ExitCode {
                 i += 1;
             }
             "--no-smt" => {
-                no_smt = true;
+                // Pure-Taut Liskov arithmetic solver runs deterministically in-process without Z3.
                 i += 1;
             }
             other => {
                 eprintln!(
-                    "error: unknown option `{}` for `taut api check` (run `taut api --help`)",
-                    other
+                    "error: unknown option `{}` for `taut api {}` (run `taut api --help`)",
+                    other, subcmd
                 );
                 return ExitCode::from(2);
             }
         }
     }
 
-    let api_dir = match resolve_api_dir_arg(api_dir_opt.as_deref()) {
-        Ok(p) => p,
-        Err(e) => {
-            eprintln!("error: {}", e);
-            return ExitCode::from(1);
-        }
-    };
     let std_dir = match resolve_std_dir_arg(std_dir_opt.as_deref()) {
         Ok(p) => p,
         Err(e) => {
@@ -351,284 +298,68 @@ fn cmd_api_check(args: &[String]) -> ExitCode {
             return ExitCode::from(1);
         }
     };
-
-    let baseline = match load_api_dir(&api_dir) {
-        Ok(b) => b,
-        Err(e) => {
-            eprintln!("error: failed to load API baseline `{}`: {}", api_dir.display(), e);
-            return ExitCode::from(1);
-        }
-    };
-    let live = match extract_std_api_spec(&std_dir, pkg_filter.as_deref()) {
-        Ok(s) => s,
-        Err(e) => {
-            eprintln!("error: failed to extract live `std/` API from `{}`: {}", std_dir.display(), e);
-            return ExitCode::from(1);
-        }
-    };
-
-    let report = if no_smt {
-        check_api_compat(&baseline, &live, require_next, None)
-    } else {
-        check_api_compat(&baseline, &live, require_next, Some(&smt_entailment_oracle))
-    };
-
-    if as_json {
-        print_api_check_json(&report, &api_dir, &std_dir, require_next);
-    } else {
-        print_api_check_text(&report, &api_dir, &std_dir, require_next);
-    }
-
-    if report.ok {
-        ExitCode::SUCCESS
-    } else {
-        ExitCode::from(1)
-    }
-}
-
-fn print_api_check_text(
-    report: &ApiCheckReport,
-    api_dir: &Path,
-    std_dir: &Path,
-    require_next: bool,
-) {
-    if report.ok {
-        println!(
-            "PASS `taut api check`: {} baseline symbols verified against {} live symbols \
-             (exceptions: {}, new: {}, liskov-smt: {}, require-next: {})",
-            report.baseline_symbols,
-            report.live_symbols,
-            report.exceptions_applied,
-            report.new_symbols.len(),
-            report.liskov_smt_checks,
-            require_next
-        );
-        return;
-    }
-    eprintln!(
-        "FAIL `taut api check`: {} compatibility violation(s) (api={}, std={})",
-        report.violations.len(),
-        api_dir.display(),
-        std_dir.display()
-    );
-    for (idx, v) in report.violations.iter().enumerate() {
-        eprintln!(
-            "  [{}/{}] [{}] {}: {}",
-            idx + 1,
-            report.violations.len(),
-            v.kind.as_str(),
-            v.pkg,
-            v.message
-        );
-        if let Some(ref b) = v.baseline_line {
-            eprintln!("      baseline: {}", b);
-        }
-        if let Some(ref l) = v.live_line {
-            eprintln!("      live:     {}", l);
-        }
-    }
-}
-
-fn print_api_check_json(
-    report: &ApiCheckReport,
-    api_dir: &Path,
-    std_dir: &Path,
-    require_next: bool,
-) {
-    let violations: Vec<serde_json::Value> = report
-        .violations
-        .iter()
-        .map(|v| {
-            serde_json::json!({
-                "kind": v.kind.as_str(),
-                "pkg": v.pkg,
-                "symbol": v.symbol,
-                "message": v.message,
-                "baseline_line": v.baseline_line,
-                "live_line": v.live_line,
-            })
-        })
-        .collect();
-    let payload = serde_json::json!({
-        "ok": report.ok,
-        "api_dir": api_dir.display().to_string(),
-        "std_dir": std_dir.display().to_string(),
-        "require_next": require_next,
-        "baseline_symbols": report.baseline_symbols,
-        "live_symbols": report.live_symbols,
-        "exceptions_applied": report.exceptions_applied,
-        "new_symbols": report.new_symbols,
-        "liskov_smt_checks": report.liskov_smt_checks,
-        "violations": violations,
-    });
-    println!(
-        "{}",
-        serde_json::to_string_pretty(&payload).unwrap_or_else(|_| "{}".to_string())
-    );
-}
-
-// =========================================================================
-// Live Z3 SMT Oracle for Liskov Contract Entailment (`D-70`)
-// =========================================================================
-
-fn parse_contract_expr(src: &str) -> Result<Expr, String> {
-    let wrapped = format!("fn __taut_api_liskov() Bool {{ {} }}", src);
-    let prog = parse_with_file_id(&wrapped, 1)
-        .map_err(|e| format!("failed to parse contract expr `{}`: {}", src, e))?;
-    let Some(Item::Fn(f)) = prog.items.first() else {
-        return Err(format!("internal: missing fn wrapper for `{}`", src));
-    };
-    f.body
-        .tail
-        .as_deref()
-        .cloned()
-        .ok_or_else(|| format!("empty contract expr `{}`", src))
-}
-
-fn declare_typed_smt_var(q: &mut SmtQuery, name: &str, ty_str: &str) {
-    let base = ty_str
-        .trim()
-        .trim_start_matches("inout ")
-        .split(['[', ' '])
-        .next()
-        .unwrap_or("Int");
-    let leaf = base.rsplit('.').next().unwrap_or(base);
-    match leaf {
-        "Bool" => q.declare_bool(name),
-        "Float64" | "Float" => q.declare_f64(name),
-        "Float32" => q.declare_f32(name),
-        "UInt8" | "Byte" => {
-            q.declare_int(name);
-            let _ = add_raw_int_range(q, name, Some(0), Some(255));
-        }
-        "UInt16" => {
-            q.declare_int(name);
-            let _ = add_raw_int_range(q, name, Some(0), Some(65_535));
-        }
-        "UInt32" => {
-            q.declare_int(name);
-            let _ = add_raw_int_range(q, name, Some(0), Some(4_294_967_295));
-        }
-        "UInt64" | "USize" => {
-            q.declare_int(name);
-            q.mark_uint64_var(name);
-            let _ = add_raw_int_range(q, name, Some(0), None);
-        }
-        "Int8" => {
-            q.declare_int(name);
-            let _ = add_raw_int_range(q, name, Some(-128), Some(127));
-        }
-        "Int16" => {
-            q.declare_int(name);
-            let _ = add_raw_int_range(q, name, Some(-32_768), Some(32_767));
-        }
-        "Int32" => {
-            q.declare_int(name);
-            let _ = add_raw_int_range(q, name, Some(-2_147_483_648), Some(2_147_483_647));
-        }
-        _ => {
-            q.declare_int(name);
-        }
-    }
-}
-
-fn add_raw_int_range(
-    q: &mut SmtQuery,
-    name: &str,
-    lo: Option<i64>,
-    hi: Option<i64>,
-) -> Result<(), String> {
-    let empty = BTreeMap::new();
-    if let Some(l) = lo
-        && let Ok(e) = parse_contract_expr(&format!("{} >= {}", name, l))
-    {
-        q.add_premise_expr(&e, &empty)?;
-    }
-    if let Some(h) = hi
-        && let Ok(e) = parse_contract_expr(&format!("{} <= {}", name, h))
-    {
-        q.add_premise_expr(&e, &empty)?;
-    }
-    Ok(())
-}
-
-/// Live Z3 SMT entailment oracle used by `taut api check` for semantic Liskov verification:
-/// checks `assumptions |= goal` (fail-closed on `Refuted` or `Unknown`).
-pub(crate) fn smt_entailment_oracle(q: &ContractEntailmentQuery) -> EntailmentVerdict {
-    let mut parsed_assumptions = Vec::with_capacity(q.assumptions.len());
-    for a in &q.assumptions {
-        match parse_contract_expr(a) {
-            Ok(e) => parsed_assumptions.push(e),
-            Err(err) => return EntailmentVerdict::Unknown(err),
-        }
-    }
-    let parsed_goal = match parse_contract_expr(&q.goal) {
-        Ok(e) => e,
-        Err(err) => return EntailmentVerdict::Unknown(err),
-    };
-
-    let mut smt = SmtQuery::new(BTreeMap::new());
-    let mut declared: BTreeSet<String> = BTreeSet::new();
-    for (name, ty) in &q.params {
-        declare_typed_smt_var(&mut smt, name, ty);
-        declared.insert(name.clone());
-    }
-    if let Some(ref rt) = q.ret_ty {
-        declare_typed_smt_var(&mut smt, "result", rt);
-        declared.insert("result".to_string());
-    }
-
-    // Declare any free field paths (e.g. `self.len`) or auxiliary symbols referenced in clauses.
-    let mut bool_syms = BTreeSet::new();
-    let mut int_syms = BTreeSet::new();
-    let empty_bound = BTreeSet::new();
-    for a in &parsed_assumptions {
-        collect_free_contract_syms(a, true, &empty_bound, &mut bool_syms, &mut int_syms);
-    }
-    collect_free_contract_syms(
-        &parsed_goal,
-        true,
-        &empty_bound,
-        &mut bool_syms,
-        &mut int_syms,
-    );
-    for s in &int_syms {
-        if !declared.contains(s) {
-            smt.declare_int(s);
-            declared.insert(s.clone());
-        }
-    }
-    for s in &bool_syms {
-        if !declared.contains(s) {
-            smt.declare_bool(s);
-            declared.insert(s.clone());
-        }
-    }
-
-    let empty_subst = BTreeMap::new();
-    for a in &parsed_assumptions {
-        if let Err(err) = smt.add_premise_expr(a, &empty_subst) {
-            return EntailmentVerdict::Unknown(err);
-        }
-    }
-    if let Err(err) = smt.set_goal_expr(&parsed_goal, &empty_subst) {
-        return EntailmentVerdict::Unknown(err);
-    }
-
-    match smt.solve() {
-        SmtOutcome::Proved => EntailmentVerdict::Proved,
-        SmtOutcome::Counterexample(model) => {
-            if model.is_empty() {
-                EntailmentVerdict::Refuted("counterexample found".to_string())
-            } else {
-                let parts: Vec<String> = model
-                    .iter()
-                    .map(|(k, v)| format!("{}={}", k, v))
-                    .collect();
-                EntailmentVerdict::Refuted(parts.join(", "))
+    let api_dir = if needs_api_dir {
+        match resolve_api_dir_arg(api_dir_opt.as_deref()) {
+            Ok(p) => Some(p),
+            Err(e) => {
+                eprintln!("error: {}", e);
+                return ExitCode::from(1);
             }
         }
-        SmtOutcome::Unknown(msg) => EntailmentVerdict::Unknown(msg),
+    } else {
+        None
+    };
+
+    if let Some(ref out) = out_path
+        && let Some(parent) = out.parent()
+        && !parent.as_os_str().is_empty()
+        && let Err(e) = fs::create_dir_all(parent)
+    {
+        eprintln!(
+            "error: failed to create parent directory `{}`: {}",
+            parent.display(),
+            e
+        );
+        return ExitCode::from(1);
+    }
+
+    let bin = match super::pure_tools::ensure_pure_tool_bin("taut-pkg/api", "TAUT_API_BIN") {
+        Ok(b) => b,
+        Err(e) => {
+            eprintln!("error: {}", e);
+            return ExitCode::from(1);
+        }
+    };
+
+    let mut cmd = Command::new(&bin);
+    cmd.arg(subcmd)
+        .arg("--std")
+        .arg(std_dir.to_string_lossy().as_ref());
+    if let Some(ref ad) = api_dir {
+        cmd.arg("--api-dir").arg(ad.to_string_lossy().as_ref());
+    }
+    if let Some(ref out) = out_path {
+        cmd.arg("--out").arg(out.to_string_lossy().as_ref());
+    }
+    if let Some(ref pf) = pkg_filter {
+        cmd.arg("--pkg").arg(pf);
+    }
+    if let Some(ref tag) = tag_opt {
+        cmd.arg("--tag").arg(tag);
+    }
+    if require_next {
+        cmd.arg("--require-next");
+    }
+    if as_json {
+        cmd.arg("--json");
+    }
+
+    match cmd.status() {
+        Ok(st) => ExitCode::from(st.code().unwrap_or(1).clamp(0, 255) as u8),
+        Err(e) => {
+            eprintln!("error: failed to execute Pure-Taut `taut-pkg/api`: {}", e);
+            ExitCode::from(1)
+        }
     }
 }
 

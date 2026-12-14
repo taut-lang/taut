@@ -153,18 +153,23 @@ fn has_help_flag(args: &[String]) -> bool {
 fn subcommand_help(subcmd: &str) -> Option<&'static str> {
     match subcmd {
         "api" => Some(
-            "taut api — Dump & verify frozen standard-library API & Liskov formal contracts (D-70)\n\n\
+            "taut api — Dump & verify frozen standard-library API & Liskov formal contracts (D-70 / D-75)\n\n\
              USAGE:\n  \
-               taut api dump [--std-dir <path>] [--out <path>] [--pkg <prefix>]\n  \
-               taut api check [--api-dir <path>] [--std-dir <path>] [--pkg <prefix>] [--require-next] [--json]\n\n\
+               taut api dump     [--std-dir <path>] [--out <path>] [--pkg <prefix>]\n  \
+               taut api generate [--std-dir <path>] [--out <path>] [--pkg <prefix>]\n  \
+               taut api check    [--api-dir <path>] [--std-dir <path>] [--pkg <prefix>] [--require-next] [--json]\n  \
+               taut api diff     [--api-dir <path>] [--std-dir <path>] [--pkg <prefix>] [--json]\n  \
+               taut api next     [--api-dir <path>] [--std-dir <path>] [--pkg <prefix>] [--tag <id>]\n  \
+               taut api --self-test\n\n\
              OPTIONS:\n  \
                --std-dir <path>            Override `std/` directory root\n  \
                --api-dir <path>            Override `api/` baseline directory root\n  \
                --out <path>                Write canonical sorted API spec to `<path>`\n  \
                --pkg <prefix>              Filter extraction/check to packages matching `<prefix>`\n  \
+               --tag <id>                  Proposal/decision tag for `taut api next` (default `D-70`)\n  \
                --require-next              Fail closed on any new public API not staged in `api/next/*.txt` with `#<id>`\n  \
-               --no-smt                    Disable Z3 SMT Liskov entailment oracle (exact alpha-renamed check only)\n  \
-               --json                      Emit structured JSON compatibility report\n  \
+               --no-smt                    Accepted for compatibility (Pure-Taut Liskov checker runs deterministically in-process)\n  \
+               --json                      Emit structured JSON compatibility/diff report\n  \
                -h, --help                  Print this help message",
         ),
         "toolchain" => Some(

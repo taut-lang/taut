@@ -1282,10 +1282,10 @@ fn enforce_std_api_ceilings(
     let Some(api_dir) = toolchain::discover_api_dir(entry) else {
         return Ok(());
     };
-    let Ok(baseline) = api_spec::load_api_dir(&api_dir) else {
+    let Ok(version_index) = api_version_index::load_std_api_version_index(&api_dir) else {
         return Ok(());
     };
-    api_spec_check::check_program_std_api_version(prog, &file_ceilings, &baseline.version_index);
+    api_version_index::check_program_std_api_version(prog, &file_ceilings, &version_index);
     Ok(())
 }
 
@@ -1361,19 +1361,14 @@ pub(crate) fn source_file_stem(path: &Path) -> String {
 }
 
 
-pub mod api_spec;
-pub mod api_spec_check;
-mod api_spec_parse;
-#[cfg(test)]
-mod api_spec_tests;
+pub mod api_version_index;
 pub mod dep_graph;
 mod loader;
 mod pkg_ops;
 mod rewrite;
 pub mod toolchain;
 
-pub use api_spec::*;
-pub use api_spec_check::*;
+pub use api_version_index::*;
 pub use dep_graph::*;
 pub use pkg_ops::*;
 pub use toolchain::*;

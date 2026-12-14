@@ -150,6 +150,7 @@ impl ApiCli {
         root.put("live_symbols", json.JsonValue.JInt(rep.live_symbols))
         root.put("exceptions_applied", json.JsonValue.JInt(rep.exceptions_applied))
         root.put("liskov_checks", json.JsonValue.JInt(rep.liskov_checks))
+        root.put("liskov_smt_checks", json.JsonValue.JInt(rep.liskov_checks))
         var new_arr = json.JsonValue.array()
         var i = 0
         while i < rep.new_symbols.len() {
