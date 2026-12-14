@@ -106,47 +106,68 @@ impl SimCluster {
             (src == self.partition_b && dst == self.partition_a))
     }
 
+    pure fn sat_add(a Int, b Int) Int {
+        if b > 0 {
+            if a > 9223372036854775807 - b { 9223372036854775807 } else { a + b }
+        } else if b < 0 {
+            if a < -9223372036854775808 - b { -9223372036854775808 } else { a + b }
+        } else {
+            a
+        }
+    }
+
     /// Sends a message over the deterministic fault-injecting virtual network.
     pub fn send(inout self, src Int, dst Int, kind Int, payload Int) {
         if self.is_partitioned(src, dst) {
-            self.dropped += 1
+            self.dropped = SimCluster.sat_add(self.dropped, 1)
             return
         }
         let roll_drop = self.rng.next_bounded(100)
         if roll_drop < self.faults.drop_pct {
-            self.dropped += 1
+            self.dropped = SimCluster.sat_add(self.dropped, 1)
             return
         }
         let delay = if self.faults.max_delay > 0 {
-            self.rng.next_bounded(self.faults.max_delay + 1)
+            let bound = if self.faults.max_delay < 9223372036854775807 {
+                self.faults.max_delay + 1
+            } else {
+                9223372036854775807
+            }
+            self.rng.next_bounded(bound)
         } else {
             0
         }
         let pid = self.next_id
-        self.next_id += 1
+        self.next_id = SimCluster.sat_add(self.next_id, 1)
+        let first_deliver = SimCluster.sat_add(self.clock, delay)
         self.queue.push(SimPacket {
                 id = pid,
                 src = src,
                 dst = dst,
                 kind = kind,
                 payload = payload,
-                deliver_at = self.clock + delay,
+                deliver_at = first_deliver,
         })
         let roll_dup = self.rng.next_bounded(100)
         if roll_dup < self.faults.dup_pct {
             let dup_delay = if self.faults.max_delay > 0 {
-                self.rng.next_bounded(self.faults.max_delay + 1)
+                let bound = if self.faults.max_delay < 9223372036854775807 {
+                    self.faults.max_delay + 1
+                } else {
+                    9223372036854775807
+                }
+                self.rng.next_bounded(bound)
             } else {
                 1
             }
-            self.duplicated += 1
+            self.duplicated = SimCluster.sat_add(self.duplicated, 1)
             self.queue.push(SimPacket {
                     id = pid,
                     src = src,
                     dst = dst,
                     kind = kind,
                     payload = payload,
-                    deliver_at = self.clock + delay + dup_delay,
+                    deliver_at = SimCluster.sat_add(first_deliver, dup_delay),
             })
         }
     }
@@ -182,10 +203,10 @@ impl SimCluster {
             self.clock = pkt.deliver_at
         }
         if self.is_partitioned(pkt.src, pkt.dst) {
-            self.dropped += 1
+            self.dropped = SimCluster.sat_add(self.dropped, 1)
             return None
         }
-        self.delivered += 1
+        self.delivered = SimCluster.sat_add(self.delivered, 1)
         Some(pkt)
     }
 }

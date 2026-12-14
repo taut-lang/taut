@@ -280,10 +280,11 @@ impl TlsStream {
             let n = ptr_read(len_slot) as Int
             raw_free(data_slot as MutPtr[UInt8], 8)
             raw_free(len_slot as MutPtr[UInt8], 4)
-            if ptr_is_null(p) || n <= 0 {
+            if ptr_is_null(p) || n <= 0 || n > 65535 {
                 return ""
             }
-            let tmp MutPtr[UInt8] = raw_alloc(n + 1)
+            let alloc_len = n + 1
+            let tmp MutPtr[UInt8] = raw_alloc(alloc_len)
             if ptr_is_null(tmp) {
                 return ""
             }
@@ -296,7 +297,7 @@ impl TlsStream {
             }
             ptr_write(ptr_add(tmp, n), 0 as UInt8)
             let out = cstr_to_text(tmp as Ptr[UInt8])
-            raw_free(tmp, n + 1)
+            raw_free(tmp, alloc_len)
             out
         }
     }
@@ -312,42 +313,51 @@ impl TlsStream {
     pub fn write_all(self, data Text) Result[Int, Text] {
         let total = len(data)
         var sent = 0
-        while sent < total {
+        while sent < total
+            invariant sent >= 0 && sent <= total
+        {
             let chunk = if sent == 0 { data } else { data[sent..total] }
             let n = self.write_text(chunk)
             if n <= 0 {
                 return Err("SSL_write failed")
             }
-            sent += n
+            let rem = total - sent
+            if n >= rem {
+                sent = total
+            } else {
+                sent += n
+            }
         }
         Ok(sent)
     }
 
     pub fn read_text(self, max_bytes Int) Text {
-        let cap = if max_bytes < 1 { 1 } else { max_bytes }
+        let cap = if max_bytes < 1 { 1 } else if max_bytes > 1073741824 { 1073741824 } else { max_bytes }
+        let buf_len = cap + 1
         unsafe {
-            let buf MutPtr[UInt8] = raw_alloc(cap + 1)
+            let buf MutPtr[UInt8] = raw_alloc(buf_len)
             if ptr_is_null(buf) {
                 return ""
             }
             let n = SSL_read(self.raw, buf, cap as CInt) as Int
-            if n <= 0 {
-                raw_free(buf, cap + 1)
+            if n <= 0 || n > cap {
+                raw_free(buf, buf_len)
                 return ""
             }
             let end_p = ptr_add(buf, n)
             ptr_write(end_p, 0 as UInt8)
             let s = cstr_to_text(buf as Ptr[UInt8])
-            raw_free(buf, cap + 1)
+            raw_free(buf, buf_len)
             s
         }
     }
 
     /// Non-blocking TLS read integrated with OS `kqueue`/`epoll` Reactor (`SSL_ERROR_WANT_READ`/`WANT_WRITE`).
     pub fn read_reactor(self, max_bytes Int, rfd Int, timeout_ms Int) Result[Text, Text] {
-        let cap = if max_bytes < 1 { 1 } else { max_bytes }
+        let cap = if max_bytes < 1 { 1 } else if max_bytes > 1073741824 { 1073741824 } else { max_bytes }
+        let buf_len = cap + 1
         unsafe {
-            let buf MutPtr[UInt8] = raw_alloc(cap + 1)
+            let buf MutPtr[UInt8] = raw_alloc(buf_len)
             if ptr_is_null(buf) {
                 return Err("raw_alloc failed")
             }
@@ -355,11 +365,11 @@ impl TlsStream {
             while tries < 32 {
                 let rc = SSL_read(self.raw, buf, cap as CInt)
                 let n = rc as Int
-                if n > 0 {
+                if n > 0 && n <= cap {
                     let end_p = ptr_add(buf, n)
                     ptr_write(end_p, 0 as UInt8)
                     let s = cstr_to_text(buf as Ptr[UInt8])
-                    raw_free(buf, cap + 1)
+                    raw_free(buf, buf_len)
                     return Ok(s)
                 }
                 let err = SSL_get_error(self.raw, rc) as Int
@@ -372,12 +382,12 @@ impl TlsStream {
                     reactor_wait(rfd, timeout_ms, 8)
                     reactor_del(rfd, self.fd)
                 } else {
-                    raw_free(buf, cap + 1)
+                    raw_free(buf, buf_len)
                     return Ok("")
                 }
                 tries += 1
             }
-            raw_free(buf, cap + 1)
+            raw_free(buf, buf_len)
             Err("TLS read_reactor timed out")
         }
     }
@@ -528,7 +538,9 @@ pub fn https_serve_loop(
     handler fn(http.HttpRequest) http.HttpResponse,
 ) Int {
     var handled = 0
-    while !shutdown.is_shutdown() {
+    while !shutdown.is_shutdown()
+        invariant handled >= 0
+    {
         if max_requests > 0 && handled >= max_requests {
             break
         }
@@ -538,7 +550,14 @@ pub fn https_serve_loop(
         }
         match ctx.accept_fd(client_fd) {
             Ok(stream) => {
-                handled += https_serve_stream(stream, handler)
+                let delta = https_serve_stream(stream, handler)
+                if delta > 0 {
+                    if handled <= 9223372036854775807 - delta {
+                        handled += delta
+                    } else {
+                        handled = 9223372036854775807
+                    }
+                }
                 stream.close()
             }
             Err(_) => {}

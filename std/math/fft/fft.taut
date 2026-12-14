@@ -94,13 +94,21 @@ pub pure fn dft_reference(xs List[Complex], inverse Bool) List[Complex] {
         var re = 0.0
         var im = 0.0
         var t = 0
-        while t < n {
-            let angle = sign * TAU * (((k * t) % n) as Float) / nf
+        var kt_mod = 0
+        while t < n
+            invariant t >= 0 && t <= n && kt_mod >= 0 && kt_mod < n
+        {
+            let angle = sign * TAU * (kt_mod as Float) / nf
             let c = cos_f64(angle)
             let s = sin_f64(angle)
             let xt = xs[t]
             re = re + (xt.re * c - xt.im * s)
             im = im + (xt.re * s + xt.im * c)
+            if kt_mod >= n - k {
+                kt_mod = kt_mod - (n - k)
+            } else {
+                kt_mod = kt_mod + k
+            }
             t += 1
         }
         if inverse {
@@ -144,24 +152,38 @@ pub pure fn fft_radix2(xs List[Complex], inverse Bool) Result[List[Complex], Tex
     // Cooley-Tukey butterfly stages
     let sign = if inverse { 1.0 } else { -1.0 }
     var stage_len = 2
-    while stage_len <= n {
+    while stage_len <= n
+        invariant stage_len >= 2
+    {
         let half = stage_len >> 1
         let ang_step = sign * TAU / (stage_len as Float)
         var start = 0
-        while start < n {
+        while start < n
+            invariant start >= 0 && start <= n
+        {
+            if start > n - stage_len {
+                break
+            }
             var k = 0
-            while k < half {
+            while k < half
+                invariant k >= 0 && k <= half
+            {
                 let ang = ang_step * (k as Float)
                 let w = Complex { re = cos_f64(ang), im = sin_f64(ang) }
-                let u = buf[start + k]
-                let v = c_mul(w, buf[start + k + half])
-                buf[start + k] = c_add(u, v)
-                buf[start + k + half] = c_sub(u, v)
+                let idx0 = start + k
+                let idx1 = idx0 + half
+                let u = buf[idx0]
+                let v = c_mul(w, buf[idx1])
+                buf[idx0] = c_add(u, v)
+                buf[idx1] = c_sub(u, v)
                 k += 1
             }
             start = start + stage_len
         }
-        stage_len = stage_len << 1
+        if stage_len > n / 2 {
+            break
+        }
+        stage_len = stage_len + stage_len
     }
     if inverse {
         let nf = (n as Float)

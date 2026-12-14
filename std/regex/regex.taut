@@ -46,8 +46,14 @@ record Compiler {
     err     Text
 }
 
-pure fn add_state(inout c Compiler, op Int, arg Int, out1 Int, out2 Int) Int {
+pure fn add_state(inout c Compiler, op Int, arg Int, out1 Int, out2 Int) Int
+    ensures result >= 0 && result < 1073741824
+{
     let id = len(c.states)
+    if id >= 1073741824 {
+        c.err = "regex state limit exceeded"
+        return 0
+    }
     c.states = push(c.states, NfaState { op, arg, out1, out2 })
     id
 }
@@ -92,42 +98,44 @@ pure fn add_builtin_class(inout c Compiler, kind Int) Int {
     cid
 }
 
-pure fn parse_char_class(inout c Compiler) Frag {
+pure fn parse_char_class(inout c Compiler) Frag
+    requires c.pos >= 0 && c.pos < len(c.pat)
+{
     let n = len(c.pat)
-    c.pos += 1 // skip '['
+    var pos = c.pos + 1 // skip '['
     var neg = false
-    if c.pos < n && byte_at(c.pat, c.pos) == 94 { // '^'
+    if pos < n && byte_at(c.pat, pos) == 94 { // '^'
         neg = true
-        c.pos += 1
+        pos += 1
     }
     var rs List[Int] = []
     var closed = false
-    while c.pos < n {
-        let ch = byte_at(c.pat, c.pos)
+    while pos < n {
+        let ch = byte_at(c.pat, pos)
         if ch == 93 && (len(rs) > 0 || closed) { // ']'
-            c.pos += 1
+            pos += 1
             closed = true
             break
         }
         if ch == 93 && len(rs) == 0 {
             // Empty or immediate closing ']'
-            c.pos += 1
+            pos += 1
             closed = true
             break
         }
         var lo = ch
-        c.pos += 1
-        if ch == 92 && c.pos < n { // '\\'
-            lo = byte_at(c.pat, c.pos)
-            c.pos += 1
+        pos += 1
+        if ch == 92 && pos < n { // '\\'
+            lo = byte_at(c.pat, pos)
+            pos += 1
         }
-        if c.pos + 1 < n && byte_at(c.pat, c.pos) == 45 && byte_at(c.pat, c.pos + 1) != 93 {
-            c.pos += 1 // skip '-'
-            var hi = byte_at(c.pat, c.pos)
-            c.pos += 1
-            if hi == 92 && c.pos < n {
-                hi = byte_at(c.pat, c.pos)
-                c.pos += 1
+        if pos >= 0 && pos < n && n - pos > 1 && byte_at(c.pat, pos) == 45 && byte_at(c.pat, pos + 1) != 93 {
+            pos += 1 // skip '-'
+            var hi = byte_at(c.pat, pos)
+            pos += 1
+            if hi == 92 && pos < n {
+                hi = byte_at(c.pat, pos)
+                pos += 1
             }
             rs = push(rs, lo)
             rs = push(rs, hi)
@@ -136,6 +144,7 @@ pure fn parse_char_class(inout c Compiler) Frag {
             rs = push(rs, lo)
         }
     }
+    c.pos = pos
     if !closed {
         c.err = "unterminated character class `[...]`"
     }
@@ -147,7 +156,7 @@ pure fn parse_char_class(inout c Compiler) Frag {
 
 pure fn parse_atom(inout c Compiler) Frag {
     let n = len(c.pat)
-    if c.pos >= n {
+    if c.pos < 0 || c.pos >= n {
         let s = add_state(c, OP_JMP, 0, -1, -1)
         return Frag { start = s, outs = [s * 2] }
     }
@@ -287,9 +296,12 @@ pub pure fn regex_compile(pattern Text) Result[Regex, Text] {
 }
 
 pure fn class_matches(cc CharClass, b Int) Bool {
+    let nr = len(cc.ranges)
     var found = false
     var i = 0
-    while i + 1 < len(cc.ranges) {
+    while nr - i > 1
+        invariant i >= 0 && i <= nr
+    {
         if b >= cc.ranges[i] && b <= cc.ranges[i + 1] {
             found = true
             break
@@ -347,9 +359,16 @@ pure fn nfa_match_at(re Regex, text Text, start_pos Int, require_end Bool) Int {
     }
 
     var pos = start_pos
-    while pos < tlen && len(cur) > 0 {
+    while pos < tlen && len(cur) > 0
+        invariant gen >= 1
+    {
         let ch = byte_at(text, pos)
-        gen += 1
+        if gen == 9223372036854775807 {
+            seen = list_filled(nstates, 0)
+            gen = 1
+        } else {
+            gen += 1
+        }
         var next List[Int] = []
         var i = 0
         while i < len(cur) {
@@ -386,10 +405,15 @@ pub pure fn regex_find(re Regex, text Text) Option[(Int, Int)] {
         if end_pos >= 0 { Some((0, end_pos)) } else { None }
     } else {
         var pos = 0
-        while pos <= tlen {
+        while pos <= tlen
+            invariant pos >= 0 && pos <= tlen
+        {
             let end_pos = nfa_match_at(re, text, pos, re.anchor_end)
             if end_pos >= 0 {
                 return Some((pos, end_pos))
+            }
+            if pos == tlen {
+                break
             }
             pos += 1
         }

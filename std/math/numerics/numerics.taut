@@ -128,7 +128,9 @@ pub pure fn promote_dtype(a DTypeKind, b DTypeKind) Result[DTypeKind, Text] {
 pub pure fn checked_numel(shape List[Int]) Result[types.NonNegative, Text] {
     var prod = 1
     var i = 0
-    while i < len(shape) {
+    while i < len(shape)
+        invariant i >= 0 && i <= len(shape) && prod >= 1 && prod <= 4611686018427387903
+    {
         let d = shape[i]
         if d < 0 {
             return Err("negative tensor dimension in shape")
@@ -182,11 +184,14 @@ pub pure fn matmul_f32_contract(
     n types.NonNegative,
     accum AccumMode,
 ) Result[List[Float32], Text] {
-    if len(a) != m * k {
+    if (m > 0 && k > 4611686018427387903 / m) || len(a) != m * k {
         return Err("matmul lhs length mismatch")
     }
-    if len(b) != k * n {
+    if (k > 0 && n > 4611686018427387903 / k) || len(b) != k * n {
         return Err("matmul rhs length mismatch")
+    }
+    if m > 0 && n > 4611686018427387903 / m {
+        return Err("matmul output size overflow")
     }
     var out List[Float32] = list_filled(m * n, 0.0)
     var r = 0
@@ -323,7 +328,9 @@ pub pure fn plan_graph(
     var total_ws = 0
     var cur_dev = input_device
     var i = 0
-    while i < len(nodes) {
+    while i < len(nodes)
+        invariant i >= 0 && i <= len(nodes) && total_copied >= 0 && total_ws >= 0
+    {
         let op = nodes[i]
         var chosen_idx = -1
         var j = 0
@@ -369,7 +376,14 @@ pub pure fn plan_graph(
         }
         let picked = caps[chosen_idx]
         cur_dev = picked.name
-        total_copied = total_copied + copied
+        let copied_clamped = types.clamp_non_neg(copied)
+        if copied_clamped > 9223372036854775807 - total_copied {
+            return Err("execution plan copied_bytes overflow")
+        }
+        total_copied = total_copied + copied_clamped
+        if op.workspace_bytes > 9223372036854775807 - total_ws {
+            return Err("execution plan workspace_bytes overflow")
+        }
         total_ws = total_ws + op.workspace_bytes
         stages = push(stages, StageReceipt {
                 node_id = op.node_id,
