@@ -7,6 +7,8 @@ pub(crate) mod coverage;
 pub(crate) mod doc;
 pub(crate) mod pkg;
 pub(crate) mod prove_lean;
+pub(crate) mod pure_evolve;
+pub(crate) mod pure_tools;
 pub(crate) mod receipt;
 pub(crate) mod run_test;
 pub(crate) mod skill;

@@ -31,13 +31,19 @@ pub const ABI_SCHEMA_VERSION Int = 1
 
 @ffi.repr(UInt8)
 pub enum TargetKind {
-    TargetC      = 0
-    TargetTs     = 1
-    TargetPython = 2
-    TargetNapi   = 3
-    TargetSwift  = 4
-    TargetJni    = 5
-    TargetAll    = 6
+    TargetC       = 0
+    TargetTs      = 1
+    TargetPython  = 2
+    TargetNapi    = 3
+    TargetSwift   = 4
+    TargetJni     = 5
+    TargetCpp     = 6
+    TargetRust    = 7
+    TargetZig     = 8
+    TargetKotlin  = 9
+    TargetGo      = 10
+    TargetWasmMjs = 11
+    TargetAll     = 12
 }
 
 impl TargetKind {
@@ -48,6 +54,9 @@ impl TargetKind {
         }
         if lower == "ts" || lower == "typescript" || lower == "wasm" {
             return Ok(TargetTs)
+        }
+        if lower == "wasm-mjs" || lower == "mjs" {
+            return Ok(TargetWasmMjs)
         }
         if lower == "py" || lower == "python" {
             return Ok(TargetPython)
@@ -61,10 +70,25 @@ impl TargetKind {
         if lower == "jni" || lower == "java" {
             return Ok(TargetJni)
         }
+        if lower == "cpp" || lower == "c++" || lower == "cxx" {
+            return Ok(TargetCpp)
+        }
+        if lower == "rust" || lower == "rs" {
+            return Ok(TargetRust)
+        }
+        if lower == "zig" {
+            return Ok(TargetZig)
+        }
+        if lower == "kotlin" || lower == "kt" {
+            return Ok(TargetKotlin)
+        }
+        if lower == "go" || lower == "golang" {
+            return Ok(TargetGo)
+        }
         if lower == "all" {
             return Ok(TargetAll)
         }
-        Err("unsupported target `" ++ raw ++ "` (expected: c|ts|python|napi|swift|jni|all)")
+        Err("unsupported target `" ++ raw ++ "` (expected: c|ts|wasm-mjs|python|napi|swift|jni|cpp|rust|zig|kotlin|go|all)")
     }
 
     pub pure fn name(self) Text {
@@ -75,6 +99,12 @@ impl TargetKind {
             TargetNapi => "napi"
             TargetSwift => "swift"
             TargetJni => "jni"
+            TargetCpp => "cpp"
+            TargetRust => "rust"
+            TargetZig => "zig"
+            TargetKotlin => "kotlin"
+            TargetGo => "go"
+            TargetWasmMjs => "wasm-mjs"
             TargetAll => "all"
         }
     }
@@ -370,6 +400,21 @@ pure fn poly_list_contains_text(xs List[Text], target Text) Bool {
         }
     }
     false
+}
+
+/// Joins a list of strings with `", "` using a single `TextBuilder` (O(N), zero quadratic concat).
+pub pure fn poly_join_csv(xs List[Text]) Text {
+    let b = text.TextBuilder.new()
+    let n = xs.len()
+    var i = 0
+    while i < n {
+        if i > 0 {
+            b.push(", ")
+        }
+        b.push(xs[i])
+        i += 1
+    }
+    b.finish()
 }
 
 pure fn poly_unwrap_generic(s Text, prefix Text) Option[Text] {

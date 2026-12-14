@@ -1,13 +1,37 @@
 // Pure-Taut Polyglot Binding Generator — Target Dispatcher & Standalone CLI
 // Usage:
 //   taut run packages/taut-polyglot/main.taut -- \
-//     --abi <abi.json> --target <c|ts|python|napi|swift|jni|all> --out <dir>
+//     --abi <abi.json> --target <c|ts|wasm-mjs|python|napi|swift|jni|cpp|rust|zig|kotlin|go|all> --out <dir>
 
 import std.os.args
 import std.os.fs
 import std.os.io
 import std.os.path
 import std.text
+
+pub record PolyglotEmitOpts {
+    pub java_pkg   Text
+    pub java_class Text
+    pub kotlin_pkg Text
+    pub go_pkg     Text
+    pub header     Text
+    pub lib_name   Text
+    pub cpp_ns     Text
+}
+
+impl PolyglotEmitOpts {
+    pub pure fn defaults() PolyglotEmitOpts {
+        PolyglotEmitOpts {
+            java_pkg = "",
+            java_class = "",
+            kotlin_pkg = "com.taut.generated",
+            go_pkg = "",
+            header = "",
+            lib_name = "",
+            cpp_ns = ""
+        }
+    }
+}
 
 impl AbiModule {
     /// Emits all generated binding files for `target` without touching the filesystem.
@@ -17,11 +41,53 @@ impl AbiModule {
         java_pkg Text,
         java_class Text
     ) List[GeneratedFile] {
+        var opts = PolyglotEmitOpts.defaults()
+        opts.java_pkg = java_pkg
+        opts.java_class = java_class
+        self.emit_target_with_opts(target, opts)
+    }
+
+    /// Emits all generated binding files for `target` with explicit language metadata options.
+    pub pure fn emit_target_with_opts(
+        self,
+        target TargetKind,
+        opts PolyglotEmitOpts
+    ) List[GeneratedFile] {
         let mod_id = self.safe_module_ident()
-        let cls = if java_class.trim().is_empty() {
+        let cls = if opts.java_class.trim().is_empty() {
             to_pascal_case(self.module_name)
         } else {
-            sanitize_ident(java_class)
+            sanitize_ident(opts.java_class)
+        }
+        let hdr = if opts.header.trim().is_empty() {
+            mod_id ++ ".h"
+        } else {
+            opts.header.trim()
+        }
+        let lib = if opts.lib_name.trim().is_empty() {
+            mod_id
+        } else {
+            opts.lib_name.trim()
+        }
+        let jni_lib = if opts.lib_name.trim().is_empty() {
+            mod_id ++ "_jni"
+        } else {
+            opts.lib_name.trim()
+        }
+        let kt_pkg = if opts.kotlin_pkg.trim().is_empty() {
+            "com.taut.generated"
+        } else {
+            opts.kotlin_pkg.trim()
+        }
+        let go_pkg = if opts.go_pkg.trim().is_empty() {
+            mod_id
+        } else {
+            opts.go_pkg.trim()
+        }
+        let cpp_ns = if opts.cpp_ns.trim().is_empty() {
+            mod_id
+        } else {
+            opts.cpp_ns.trim()
         }
         var out List[GeneratedFile] = []
         match target {
@@ -30,6 +96,9 @@ impl AbiModule {
             }
             TargetTs => {
                 out.push(GeneratedFile.new(mod_id ++ ".d.ts", self.emit_typescript_dts()))
+                out.push(GeneratedFile.new(mod_id ++ ".mjs", self.emit_wasm_mjs()))
+            }
+            TargetWasmMjs => {
                 out.push(GeneratedFile.new(mod_id ++ ".mjs", self.emit_wasm_mjs()))
             }
             TargetPython => {
@@ -45,11 +114,26 @@ impl AbiModule {
             }
             TargetSwift => {
                 out.push(GeneratedFile.new("Bindings.swift", self.emit_swift_bindings()))
-                out.push(GeneratedFile.new("module.modulemap", self.emit_swift_modulemap(mod_id ++ ".h")))
+                out.push(GeneratedFile.new("module.modulemap", self.emit_swift_modulemap(hdr)))
             }
             TargetJni => {
-                out.push(GeneratedFile.new(mod_id ++ "_jni.c", self.emit_jni_c_bridge(java_pkg, cls)))
-                out.push(GeneratedFile.new(cls ++ ".java", self.emit_java_bindings(java_pkg, cls, mod_id)))
+                out.push(GeneratedFile.new(mod_id ++ "_jni.c", self.emit_jni_c_bridge(opts.java_pkg, cls)))
+                out.push(GeneratedFile.new(cls ++ ".java", self.emit_java_bindings(opts.java_pkg, cls, jni_lib)))
+            }
+            TargetCpp => {
+                out.push(GeneratedFile.new(mod_id ++ ".hpp", self.emit_cpp_header(cpp_ns)))
+            }
+            TargetRust => {
+                out.push(GeneratedFile.new(mod_id ++ ".rs", self.emit_rust_bindings(lib)))
+            }
+            TargetZig => {
+                out.push(GeneratedFile.new(mod_id ++ ".zig", self.emit_zig_bindings()))
+            }
+            TargetKotlin => {
+                out.push(GeneratedFile.new(cls ++ ".kt", self.emit_kotlin_bindings(kt_pkg)))
+            }
+            TargetGo => {
+                out.push(GeneratedFile.new(mod_id ++ ".go", self.emit_go_cgo_bindings(go_pkg, hdr, lib)))
             }
             TargetAll => {
                 out.push(GeneratedFile.new(mod_id ++ ".h", self.emit_c_header()))
@@ -63,9 +147,14 @@ impl AbiModule {
                 out.push(GeneratedFile.new(mod_id ++ "_napi.c", self.emit_napi_c_addon()))
                 out.push(GeneratedFile.new(mod_id ++ "_napi.d.ts", self.emit_napi_dts()))
                 out.push(GeneratedFile.new("Bindings.swift", self.emit_swift_bindings()))
-                out.push(GeneratedFile.new("module.modulemap", self.emit_swift_modulemap(mod_id ++ ".h")))
-                out.push(GeneratedFile.new(mod_id ++ "_jni.c", self.emit_jni_c_bridge(java_pkg, cls)))
-                out.push(GeneratedFile.new(cls ++ ".java", self.emit_java_bindings(java_pkg, cls, mod_id)))
+                out.push(GeneratedFile.new("module.modulemap", self.emit_swift_modulemap(hdr)))
+                out.push(GeneratedFile.new(mod_id ++ "_jni.c", self.emit_jni_c_bridge(opts.java_pkg, cls)))
+                out.push(GeneratedFile.new(cls ++ ".java", self.emit_java_bindings(opts.java_pkg, cls, jni_lib)))
+                out.push(GeneratedFile.new(mod_id ++ ".hpp", self.emit_cpp_header(cpp_ns)))
+                out.push(GeneratedFile.new(mod_id ++ ".rs", self.emit_rust_bindings(lib)))
+                out.push(GeneratedFile.new(mod_id ++ ".zig", self.emit_zig_bindings()))
+                out.push(GeneratedFile.new(cls ++ ".kt", self.emit_kotlin_bindings(kt_pkg)))
+                out.push(GeneratedFile.new(mod_id ++ ".go", self.emit_go_cgo_bindings(go_pkg, hdr, lib)))
             }
         }
         out
@@ -79,6 +168,11 @@ pub record PolyglotCliConfig {
     pub out_dir    Text
     pub java_pkg   Text
     pub java_class Text
+    pub kotlin_pkg Text
+    pub go_pkg     Text
+    pub header     Text
+    pub lib_name   Text
+    pub cpp_ns     Text
 }
 
 pub record PolyglotCli {
@@ -95,21 +189,41 @@ impl PolyglotCli {
         b.push_line("taut-polyglot — Pure-Taut Polyglot Binding Generator")
         b.push_line("")
         b.push_line("Usage:")
-        b.push_line("  taut-polyglot --abi <abi.json> --target <c|ts|python|napi|swift|jni|all> --out <dir>")
+        b.push_line("  taut-polyglot --abi <abi.json> --target <c|ts|wasm-mjs|python|napi|swift|jni|cpp|rust|zig|kotlin|go|all> --out <dir>")
         b.push_line("")
         b.push_line("Options:")
         b.push_line("  --abi <file>         Input canonical Taut ABI JSON (`abi_version = 1`)")
-        b.push_line("  --target <target>    Binding target: c | ts | python | napi | swift | jni | all (default: all)")
+        b.push_line("  --target <target>    Binding target: c | ts | wasm-mjs | python | napi | swift | jni | cpp | rust | zig | kotlin | go | all")
         b.push_line("  --out <dir>          Output directory where generated bindings are written")
         b.push_line("  --java-pkg <pkg>     Optional Java package name for JNI/Java output")
-        b.push_line("  --java-class <name>  Optional Java class name (default: PascalCase module name)")
+        b.push_line("  --java-class <name>  Optional Java/Kotlin class name (default: PascalCase module name)")
+        b.push_line("  --kotlin-pkg <pkg>   Optional Kotlin package name (default: com.taut.generated)")
+        b.push_line("  --go-pkg <pkg>       Optional Go package name (default: module ident)")
+        b.push_line("  --header <file.h>    Optional C header name for Swift modulemap / Go cgo")
+        b.push_line("  --lib-name <name>    Optional native library stem for Rust/Go/Java")
+        b.push_line("  --cpp-ns <ns>        Optional C++ namespace (default: module ident)")
         b.push_line("  -h, --help           Show this usage message")
         b.finish()
     }
 
     /// Parses CLI argument tokens (`argv[1..]`) purely with zero I/O.
     pub pure fn parse_config(self, argv List[Text]) Result[PolyglotCliConfig, Text] {
-        let parsed = args.parse_args(argv, ["abi", "target", "out", "o", "java-pkg", "java-class"])
+        let parsed = args.parse_args(
+            argv,
+            [
+                "abi",
+                "target",
+                "out",
+                "o",
+                "java-pkg",
+                "java-class",
+                "kotlin-pkg",
+                "go-pkg",
+                "header",
+                "lib-name",
+                "cpp-ns"
+            ]
+        )
         if parsed.has_flag("help") || parsed.has_flag("h") {
             return Ok(PolyglotCliConfig {
                     show_help = true,
@@ -117,7 +231,12 @@ impl PolyglotCli {
                     target = TargetAll,
                     out_dir = "",
                     java_pkg = "",
-                    java_class = ""
+                    java_class = "",
+                    kotlin_pkg = "com.taut.generated",
+                    go_pkg = "",
+                    header = "",
+                    lib_name = "",
+                    cpp_ns = ""
             })
         }
         let abi_path = match parsed.get_opt("abi") {
@@ -141,13 +260,23 @@ impl PolyglotCli {
         }
         let java_pkg = parsed.get_opt_or("java-pkg", "")
         let java_class = parsed.get_opt_or("java-class", "")
+        let kotlin_pkg = parsed.get_opt_or("kotlin-pkg", "com.taut.generated")
+        let go_pkg = parsed.get_opt_or("go-pkg", "")
+        let header = parsed.get_opt_or("header", "")
+        let lib_name = parsed.get_opt_or("lib-name", "")
+        let cpp_ns = parsed.get_opt_or("cpp-ns", "")
         Ok(PolyglotCliConfig {
                 show_help = false,
                 abi_path,
                 target,
                 out_dir,
                 java_pkg,
-                java_class
+                java_class,
+                kotlin_pkg,
+                go_pkg,
+                header,
+                lib_name,
+                cpp_ns
         })
     }
 
@@ -158,7 +287,16 @@ impl PolyglotCli {
             Err(e) => { return Err("failed to read ABI JSON `" ++ cfg.abi_path ++ "`: " ++ e.message()) }
         }
         let mod = AbiModule.from_json(raw_json)?
-        let files = mod.emit_target(cfg.target, cfg.java_pkg, cfg.java_class)
+        let opts = PolyglotEmitOpts {
+            java_pkg = cfg.java_pkg,
+            java_class = cfg.java_class,
+            kotlin_pkg = cfg.kotlin_pkg,
+            go_pkg = cfg.go_pkg,
+            header = cfg.header,
+            lib_name = cfg.lib_name,
+            cpp_ns = cfg.cpp_ns
+        }
+        let files = mod.emit_target_with_opts(cfg.target, opts)
         if !fs.mkdir_all(cfg.out_dir) {
             return Err("failed to create output directory `" ++ cfg.out_dir ++ "`")
         }

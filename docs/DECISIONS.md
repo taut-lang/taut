@@ -240,7 +240,7 @@
   - A standalone, zero-I/O TCB pass (`H16`) runs before `check_program` to verify lexical scope, sibling-loop variable isolation (`E0201`), record field validity on compound assignments (`E0204`), and `Unit`-vs-`"Any"` type-check precision without mutating ASTs.
   - Guard-mutation auditing (`scripts/audit_guard_mutation.py`) enforces 8/8 fail-closed security guards (including `G6` resolution scope/field checks and `G8` TCB integrity).
 - **Decoupled Backend Crate DAG & 2,500-LOC Modularity Ceiling (`H15`)**:
-  - `crates/taut-polyglot` (C/Rust/Python/Swift/Kotlin/Go/TypeScript binding emitters; depends solely on `taut-syntax` + `serde_json`) and `crates/taut-wasm` (standalone Wasm 1.0 MVP direct compiler; independent of `taut-llvm`, `taut-codegen`, and `taut-polyglot`) are isolated leaf crates enforced by `H15:crate-dag`.
+  - `crates/taut-wasm` (standalone Wasm 1.0 MVP direct compiler; independent of `taut-llvm`, `taut-kova`, and `taut-codegen`) and `crates/taut-kova` (independent of `taut-llvm`, `taut-codegen`, and `taut-wasm`) are isolated leaf crates enforced by `H15:crate-dag`; polyglot binding emission and schema evolution live in Pure-Taut `packages/taut-polyglot/` and `packages/taut-evolve/` (`D-75`).
   - Standalone browser playground (`taut-wasm-playground`) stays excluded from root `Cargo.toml` `default-members` while remaining built under `--workspace`.
   - Every `.rs` file under `crates/` is capped at `<= 2,500` lines (`H15:arch-monolith`), and CLI/backend `ExprKind::` / `Stmt::` match counts are locked by `H15:ast-sprawl` ceilings so new codegen lands in single-source `taut-mir` lowering.
 - **4-Backend Single-Source `taut-mir` Convergence**:

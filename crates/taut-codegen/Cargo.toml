@@ -17,7 +17,6 @@ cranelift-native.workspace = true
 
 [dev-dependencies]
 serde_json.workspace = true
-taut-evolve.workspace = true
 taut-gpu.workspace = true
 taut-llvm.workspace = true
 taut-pkg.workspace = true

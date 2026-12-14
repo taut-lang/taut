@@ -5,7 +5,6 @@ use super::common::{
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
-use taut_evolve::{append_evolution_lock, check_evolution, emit_expand_contract_sql};
 use taut_syntax::Item;
 use taut_verify::{
     ProofTier, check_program_for_cli, export_kernel_proof_bundle_with_witnesses,
@@ -750,88 +749,107 @@ pub(crate) fn cmd_evolve(args: &[String]) -> ExitCode {
         }
     };
 
-    let rep = check_evolution(&v1, &v2);
+    let rep = match super::pure_evolve::run_evolve_check(
+        &v1,
+        &v2,
+        v1_path,
+        v2_path,
+        lock_path.as_deref(),
+        migration_path.as_deref(),
+    ) {
+        Ok(r) => r,
+        Err(e) => {
+            eprintln!("error: {}", e);
+            return ExitCode::from(1);
+        }
+    };
+    let safe_to_release = rep
+        .get("safe_to_release")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
+
     if let Some(lp) = &lock_path {
-        match append_evolution_lock(lp, &rep, v1_path, v2_path) {
-            Ok(ent) => println!(
-                "Appended evolution receipt #{} ({}…) -> `{}`",
-                ent.seq,
-                &ent.entry_sha256[..12],
-                lp.display()
-            ),
-            Err(e) => eprintln!("warning: failed to update evolution lock: {}", e),
+        if !as_json {
+            println!("Appended evolution receipt -> `{}`", lp.display());
         }
     }
     if let Some(mp) = &migration_path {
-        let sql = emit_expand_contract_sql(&v1, &v2, &rep);
-        if let Some(parent) = mp.parent() {
-            if !parent.as_os_str().is_empty() {
-                let _ = fs::create_dir_all(parent);
-            }
+        if !as_json {
+            println!("Emitted verified Expand-Contract SQL migration -> `{}`", mp.display());
         }
-        if let Err(e) = fs::write(mp, sql) {
-            eprintln!("failed to write `{}`: {}", mp.display(), e);
-            return ExitCode::from(1);
-        }
-        println!("Emitted verified Expand-Contract SQL migration -> `{}`", mp.display());
     }
     if as_json {
         println!("{}", serde_json::to_string_pretty(&rep).unwrap());
-        return if rep.safe_to_release {
+        return if safe_to_release {
             ExitCode::SUCCESS
         } else {
             ExitCode::from(1)
         };
     }
 
+    let v1_sha = rep.get("v1_receipt_sha256").and_then(|v| v.as_str()).unwrap_or("");
+    let v2_sha = rep.get("v2_receipt_sha256").and_then(|v| v.as_str()).unwrap_or("");
     println!("Evolution Compatibility Check: {} -> {}", v1_path, v2_path);
-    println!("  v1 receipt sha256: {}", &rep.v1_receipt_sha256[..16]);
-    println!("  v2 receipt sha256: {}", &rep.v2_receipt_sha256[..16]);
-    for ent in &rep.entities {
-        println!(
-            "  entity `{}` ({}): verdict={:?} upgrade_safe={} downgrade_safe={}",
-            ent.entity_id, ent.record_name, ent.verdict, ent.upgrade_safe, ent.downgrade_safe
-        );
-        if !ent.counterexample.is_empty() {
-            println!("    Z3 counterexample: {:?}", ent.counterexample);
-        }
-        if let Some(delta) = &ent.residual_domain {
-            println!("    residual domain Δ: {}", delta);
-        }
-        for n in &ent.notes {
-            println!("    note: {}", n);
-        }
-        if let Some(lens) = &ent.lens_verified {
-            let reup_suffix = match lens.reup_proved {
-                Some(b) => format!(" reup={}", b),
-                None => String::new(),
-            };
+    println!("  v1 receipt sha256: {}", &v1_sha[..v1_sha.len().min(16)]);
+    println!("  v2 receipt sha256: {}", &v2_sha[..v2_sha.len().min(16)]);
+    if let Some(ents) = rep.get("entities").and_then(|v| v.as_array()) {
+        for ent in ents {
+            let eid = ent.get("entity_id").and_then(|v| v.as_str()).unwrap_or("");
+            let rname = ent.get("record_name").and_then(|v| v.as_str()).unwrap_or("");
+            let verdict = ent.get("verdict").and_then(|v| v.as_str()).unwrap_or("Unknown");
+            let up_safe = ent.get("upgrade_safe").and_then(|v| v.as_bool()).unwrap_or(false);
+            let dn_safe = ent.get("downgrade_safe").and_then(|v| v.as_bool()).unwrap_or(false);
             println!(
-                "    evolution lens {} ({} <-> {}): totality={} roundtrip={}{} retained={:?}",
-                lens.entity,
-                lens.from_ver,
-                lens.to_ver,
-                lens.totality_proved,
-                lens.roundtrip_proved,
-                reup_suffix,
-                lens.retained_fields
+                "  entity `{}` ({}): verdict={} upgrade_safe={} downgrade_safe={}",
+                eid, rname, verdict, up_safe, dn_safe
             );
-            if !lens.counterexample.is_empty() {
-                println!("      counterexample: {:?}", lens.counterexample);
+            if let Some(cx) = ent.get("counterexample").and_then(|v| v.as_object()) {
+                if !cx.is_empty() {
+                    println!("    counterexample: {:?}", cx);
+                }
             }
-            for d in &lens.details {
-                println!("      * {}", d);
+            if let Some(issues) = ent.get("issues").and_then(|v| v.as_array()) {
+                for iss in issues {
+                    let k = iss.get("kind").and_then(|v| v.as_str()).unwrap_or("Issue");
+                    let d = iss.get("detail").and_then(|v| v.as_str()).unwrap_or("");
+                    println!("    issue [{}]: {}", k, d);
+                }
+            }
+            if let Some(notes) = ent.get("notes").and_then(|v| v.as_array()) {
+                for n in notes {
+                    if let Some(s) = n.as_str() {
+                        println!("    note: {}", s);
+                    }
+                }
+            }
+            if let Some(lens) = ent.get("lens_verified").and_then(|v| v.as_object()) {
+                let le = lens.get("entity").and_then(|v| v.as_str()).unwrap_or(eid);
+                let fv = lens.get("from_ver").and_then(|v| v.as_str()).unwrap_or("v1");
+                let tv = lens.get("to_ver").and_then(|v| v.as_str()).unwrap_or("v2");
+                let tot = lens.get("totality_proved").and_then(|v| v.as_bool()).unwrap_or(false);
+                let rt = lens.get("roundtrip_proved").and_then(|v| v.as_bool()).unwrap_or(false);
+                let ret = lens.get("retained_fields").cloned().unwrap_or_else(|| serde_json::json!([]));
+                println!(
+                    "    evolution lens {} ({} <-> {}): totality={} roundtrip={} retained={}",
+                    le, fv, tv, tot, rt, ret
+                );
             }
         }
     }
-    for cap in &rep.capability_checks {
-        println!(
-            "  capability `{}`: required={:?} supported={:?} compatible={}",
-            cap.operation, cap.required, cap.supported, cap.compatible
-        );
+    if let Some(caps) = rep.get("capability_checks").and_then(|v| v.as_array()) {
+        for cap in caps {
+            let op = cap.get("operation").and_then(|v| v.as_str()).unwrap_or("");
+            let req = cap.get("required").cloned().unwrap_or_else(|| serde_json::json!([]));
+            let sup = cap.get("supported").cloned().unwrap_or_else(|| serde_json::json!([]));
+            let ok = cap.get("compatible").and_then(|v| v.as_bool()).unwrap_or(false);
+            println!(
+                "  capability `{}`: required={} supported={} compatible={}",
+                op, req, sup, ok
+            );
+        }
     }
 
-    if rep.safe_to_release {
+    if safe_to_release {
         println!("VERDICT: SAFE TO RELEASE");
         ExitCode::SUCCESS
     } else {

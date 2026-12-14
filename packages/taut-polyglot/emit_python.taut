@@ -711,9 +711,9 @@ impl AbiModule {
             b.push(fname)
             b.push_line(", METH_FASTCALL, NULL},")
         }
-        b.push_line("    {\"as_tensor_f64\", (PyCFunction)py_tn_as_tensor_f64, METH_O, \"Create Float64 TautTensor.\"},")
-        b.push_line("    {\"as_tensor_f32\", (PyCFunction)py_tn_as_tensor_f32, METH_O, \"Create Float32 TautTensor.\"},")
-        b.push_line("    {\"as_tensor_i64\", (PyCFunction)py_tn_as_tensor_i64, METH_O, \"Create Int64 TautTensor.\"},")
+        b.push_line("    {\"as_tensor_f64\", (PyCFunction)(void(*)(void))py_tn_as_tensor_f64, METH_FASTCALL, \"Create Float64 TautTensor.\"},")
+        b.push_line("    {\"as_tensor_f32\", (PyCFunction)(void(*)(void))py_tn_as_tensor_f32, METH_FASTCALL, \"Create Float32 TautTensor.\"},")
+        b.push_line("    {\"as_tensor_i64\", (PyCFunction)(void(*)(void))py_tn_as_tensor_i64, METH_FASTCALL, \"Create Int64 TautTensor.\"},")
         b.push_line("    {\"from_dlpack\", (PyCFunction)py_tn_from_dlpack, METH_O, \"Import tensor from DLPack.\"},")
         b.push_line("    {\"live_objects\", (PyCFunction)py_tn_live_objects, METH_NOARGS, \"Return live Perceus heap object count.\"},")
         b.push_line("    {\"gil_not_used\", (PyCFunction)py_tn_gil_not_used, METH_NOARGS, \"True when built for PEP 703 free-threaded CPython.\"},")

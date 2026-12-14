@@ -243,6 +243,15 @@ impl AbiModule {
         b.push_line("")
         b.push_line("const encoder = new TextEncoder();")
         b.push_line("const decoder = new TextDecoder('utf-8');")
+        b.push_line("const _f64Buf = new ArrayBuffer(8);")
+        b.push_line("const _f64View = new Float64Array(_f64Buf);")
+        b.push_line("const _i64View = new BigInt64Array(_f64Buf);")
+        b.push_line("const _f32View = new Float32Array(_f64Buf);")
+        b.push_line("const _u32View = new Uint32Array(_f64Buf);")
+        b.push_line("function _f64ToBits(v) { _f64View[0] = Number(v); return _i64View[0]; }")
+        b.push_line("function _bitsToF64(b) { _i64View[0] = BigInt(b); return _f64View[0]; }")
+        b.push_line("function _f32ToBits(v) { _f32View[0] = Number(v); return BigInt(_u32View[0]); }")
+        b.push_line("function _bitsToF32(b) { _u32View[0] = Number(BigInt(b) & 0xFFFFFFFFn); return _f32View[0]; }")
         b.push_line("")
         b.push_line("export async function loadTautWasm(source, extraImports = {}) {")
         b.push_line("  let bytes;")
@@ -307,6 +316,17 @@ impl AbiModule {
         b.push_line("")
         b.push_line("  function writeText(str) {")
         b.push_line("    const utf8 = encoder.encode(String(str));")
+        b.push_line("    if (exports.taut_wasm_alloc_text_obj) {")
+        b.push_line("      const handle = exports.taut_wasm_alloc_text_obj(utf8.length);")
+        b.push_line("      const ptr = Number(exports.taut_wasm_text_ptr(handle));")
+        b.push_line("      new Uint8Array(mem.buffer, ptr, utf8.length).set(utf8);")
+        b.push_line("      return handle;")
+        b.push_line("    }")
+        b.push_line("    if (exports.taut_wasm_alloc_bytes && exports.taut_wasm_text_from_mem) {")
+        b.push_line("      const ptr = exports.taut_wasm_alloc_bytes(utf8.length);")
+        b.push_line("      new Uint8Array(mem.buffer, ptr, utf8.length).set(utf8);")
+        b.push_line("      return exports.taut_wasm_text_from_mem(ptr, utf8.length);")
+        b.push_line("    }")
         b.push_line("    const handle = exports.taut_wasm_str_alloc(BigInt(utf8.length));")
         b.push_line("    const ptr = Number(exports.taut_wasm_str_ptr(handle));")
         b.push_line("    new Uint8Array(mem.buffer, ptr, utf8.length).set(utf8);")
@@ -314,13 +334,20 @@ impl AbiModule {
         b.push_line("  }")
         b.push_line("")
         b.push_line("  function readText(handle) {")
-        b.push_line("    const ptr = Number(exports.taut_wasm_str_ptr(handle));")
-        b.push_line("    const len = Number(exports.taut_wasm_str_len(handle));")
+        b.push_line("    const ptr = Number((exports.taut_wasm_text_ptr || exports.taut_wasm_str_ptr)(handle));")
+        b.push_line("    const len = Number((exports.taut_wasm_text_len || exports.taut_wasm_str_len)(handle));")
         b.push_line("    return decoder.decode(new Uint8Array(mem.buffer, ptr, len));")
         b.push_line("  }")
         b.push_line("")
         b.push_line("  function writeBytes(data) {")
+        b.push_line("    if (typeof data === 'bigint') return data;")
         b.push_line("    const u8 = data instanceof Uint8Array ? data : new Uint8Array(data);")
+        b.push_line("    if (exports.taut_wasm_alloc_bytes_obj) {")
+        b.push_line("      const handle = exports.taut_wasm_alloc_bytes_obj(u8.length);")
+        b.push_line("      const ptr = Number(exports.taut_wasm_text_ptr(handle));")
+        b.push_line("      new Uint8Array(mem.buffer, ptr, u8.length).set(u8);")
+        b.push_line("      return handle;")
+        b.push_line("    }")
         b.push_line("    const handle = exports.taut_wasm_bytes_alloc(BigInt(u8.length));")
         b.push_line("    const ptr = Number(exports.taut_wasm_bytes_ptr(handle));")
         b.push_line("    new Uint8Array(mem.buffer, ptr, u8.length).set(u8);")
@@ -328,13 +355,20 @@ impl AbiModule {
         b.push_line("  }")
         b.push_line("")
         b.push_line("  function readBytes(handle) {")
-        b.push_line("    const ptr = Number(exports.taut_wasm_bytes_ptr(handle));")
-        b.push_line("    const len = Number(exports.taut_wasm_bytes_len(handle));")
+        b.push_line("    const ptr = Number((exports.taut_wasm_text_ptr || exports.taut_wasm_bytes_ptr)(handle));")
+        b.push_line("    const len = Number((exports.taut_wasm_text_len || exports.taut_wasm_bytes_len)(handle));")
         b.push_line("    return new Uint8Array(mem.buffer, ptr, len).slice();")
         b.push_line("  }")
         b.push_line("")
         b.push_line("  function writeF32List(data) {")
+        b.push_line("    if (typeof data === 'bigint') return data;")
         b.push_line("    const arr = data instanceof Float32Array ? data : Float32Array.from(data);")
+        b.push_line("    if (exports.taut_wasm_alloc_f32_list) {")
+        b.push_line("      const handle = exports.taut_wasm_alloc_f32_list(arr.length);")
+        b.push_line("      const ptr = Number(exports.taut_wasm_text_ptr(handle));")
+        b.push_line("      new Float32Array(mem.buffer, ptr, arr.length).set(arr);")
+        b.push_line("      return handle;")
+        b.push_line("    }")
         b.push_line("    const handle = exports.taut_wasm_list_f32_alloc(BigInt(arr.length));")
         b.push_line("    const ptr = Number(exports.taut_wasm_list_f32_ptr(handle));")
         b.push_line("    new Float32Array(mem.buffer, ptr, arr.length).set(arr);")
@@ -342,13 +376,21 @@ impl AbiModule {
         b.push_line("  }")
         b.push_line("")
         b.push_line("  function readF32List(handle) {")
-        b.push_line("    const ptr = Number(exports.taut_wasm_list_f32_ptr(handle));")
-        b.push_line("    const len = Number(exports.taut_wasm_list_f32_len(handle));")
+        b.push_line("    const ptr = Number((exports.taut_wasm_text_ptr || exports.taut_wasm_list_f32_ptr)(handle));")
+        b.push_line("    const len = Number((exports.taut_wasm_text_len || exports.taut_wasm_list_f32_len)(handle));")
         b.push_line("    return new Float32Array(mem.buffer, ptr, len).slice();")
         b.push_line("  }")
         b.push_line("")
         b.push_line("  function writeI32List(data) {")
+        b.push_line("    if (typeof data === 'bigint') return data;")
         b.push_line("    const arr = data instanceof Int32Array ? data : Int32Array.from(data);")
+        b.push_line("    const alloc = exports.taut_wasm_alloc_i32_list || exports.taut_wasm_alloc_f32_list;")
+        b.push_line("    if (alloc) {")
+        b.push_line("      const handle = alloc(arr.length);")
+        b.push_line("      const ptr = Number(exports.taut_wasm_text_ptr(handle));")
+        b.push_line("      new Int32Array(mem.buffer, ptr, arr.length).set(arr);")
+        b.push_line("      return handle;")
+        b.push_line("    }")
         b.push_line("    const handle = exports.taut_wasm_list_i32_alloc(BigInt(arr.length));")
         b.push_line("    const ptr = Number(exports.taut_wasm_list_i32_ptr(handle));")
         b.push_line("    new Int32Array(mem.buffer, ptr, arr.length).set(arr);")
@@ -356,13 +398,21 @@ impl AbiModule {
         b.push_line("  }")
         b.push_line("")
         b.push_line("  function readI32List(handle) {")
-        b.push_line("    const ptr = Number(exports.taut_wasm_list_i32_ptr(handle));")
-        b.push_line("    const len = Number(exports.taut_wasm_list_i32_len(handle));")
+        b.push_line("    const ptr = Number((exports.taut_wasm_text_ptr || exports.taut_wasm_list_i32_ptr)(handle));")
+        b.push_line("    const len = Number((exports.taut_wasm_text_len || exports.taut_wasm_list_i32_len)(handle));")
         b.push_line("    return new Int32Array(mem.buffer, ptr, len).slice();")
         b.push_line("  }")
         b.push_line("")
         b.push_line("  function writeU32List(data) {")
+        b.push_line("    if (typeof data === 'bigint') return data;")
         b.push_line("    const arr = data instanceof Uint32Array ? data : Uint32Array.from(data);")
+        b.push_line("    const alloc = exports.taut_wasm_alloc_i32_list || exports.taut_wasm_alloc_f32_list;")
+        b.push_line("    if (alloc) {")
+        b.push_line("      const handle = alloc(arr.length);")
+        b.push_line("      const ptr = Number(exports.taut_wasm_text_ptr(handle));")
+        b.push_line("      new Uint32Array(mem.buffer, ptr, arr.length).set(arr);")
+        b.push_line("      return handle;")
+        b.push_line("    }")
         b.push_line("    const handle = exports.taut_wasm_list_u32_alloc(BigInt(arr.length));")
         b.push_line("    const ptr = Number(exports.taut_wasm_list_u32_ptr(handle));")
         b.push_line("    new Uint32Array(mem.buffer, ptr, arr.length).set(arr);")
@@ -370,17 +420,37 @@ impl AbiModule {
         b.push_line("  }")
         b.push_line("")
         b.push_line("  function readU32List(handle) {")
-        b.push_line("    const ptr = Number(exports.taut_wasm_list_u32_ptr(handle));")
-        b.push_line("    const len = Number(exports.taut_wasm_list_u32_len(handle));")
+        b.push_line("    const ptr = Number((exports.taut_wasm_text_ptr || exports.taut_wasm_list_u32_ptr)(handle));")
+        b.push_line("    const len = Number((exports.taut_wasm_text_len || exports.taut_wasm_list_u32_len)(handle));")
         b.push_line("    return new Uint32Array(mem.buffer, ptr, len).slice();")
         b.push_line("  }")
         b.push_line("")
         b.push_line("  function freeHandle(handle) {")
-        b.push_line("    if (exports.taut_wasm_rc_dec) exports.taut_wasm_rc_dec(handle);")
+        b.push_line("    if (handle && exports.taut_wasm_rc_dec) exports.taut_wasm_rc_dec(handle);")
+        b.push_line("  }")
+        b.push_line("")
+        b.push_line("  function boxHandle(handle) {")
+        b.push_line("    return exports.taut_wasm_box_handle ? exports.taut_wasm_box_handle(handle) : handle;")
         b.push_line("  }")
         b.push_line("")
         b.push_line("  function liveObjects() {")
         b.push_line("    return exports.taut_wasm_live_objects ? Number(exports.taut_wasm_live_objects()) : 0;")
+        b.push_line("  }")
+        b.push_line("")
+        b.push_line("  function heapBytes() {")
+        b.push_line("    return exports.taut_wasm_heap_bytes ? Number(exports.taut_wasm_heap_bytes()) : mem.buffer.byteLength;")
+        b.push_line("  }")
+        b.push_line("")
+        b.push_line("  function readStdout() {")
+        b.push_line("    if (!exports.taut_wasm_stdout_ptr || !exports.taut_wasm_stdout_len) return '';")
+        b.push_line("    const len = exports.taut_wasm_stdout_len();")
+        b.push_line("    if (len <= 0) return '';")
+        b.push_line("    const ptr = exports.taut_wasm_stdout_ptr();")
+        b.push_line("    return decoder.decode(new Uint8Array(mem.buffer, ptr, len));")
+        b.push_line("  }")
+        b.push_line("")
+        b.push_line("  function clearStdout() {")
+        b.push_line("    if (exports.taut_wasm_stdout_clear) exports.taut_wasm_stdout_clear();")
         b.push_line("  }")
         b.push_line("")
         b.push_line("  return {")
@@ -388,16 +458,15 @@ impl AbiModule {
         b.push_line("    memory: mem,")
         b.push_line("    writeText, readText, writeBytes, readBytes,")
         b.push_line("    writeF32List, readF32List, writeI32List, readI32List, writeU32List, readU32List,")
-        b.push_line("    freeHandle, liveObjects,")
+        b.push_line("    freeHandle, boxHandle, liveObjects, heapBytes, readStdout, clearStdout,")
 
         for f in self.functions {
-            let fname = sanitize_ident(f.name)
             let sym = sanitize_ident(f.c_symbol)
             b.push("    ")
             if f.is_async {
                 b.push("async ")
             }
-            b.push(fname)
+            b.push(sym)
             b.push("(")
             let pn = f.params.len()
             var pi = 0
@@ -409,68 +478,78 @@ impl AbiModule {
                 pi += 1
             }
             b.push_line(") {")
-            var cleanup_vars List[Text] = []
+            var cleanup_stmts List[Text] = []
             var call_args List[Text] = []
             for p in f.params {
                 let pname = sanitize_ident(p.name)
-                match p.ty.kind {
-                    TyText => {
-                        let hvar = "__h_" ++ pname
-                        b.push("      const ")
-                        b.push(hvar)
-                        b.push(" = writeText(")
-                        b.push(pname)
-                        b.push_line(");")
-                        cleanup_vars.push(hvar)
-                        call_args.push(hvar)
+                if p.is_inout {
+                    call_args.push("exports.taut_wasm_box_slot(" ++ pname ++ ")")
+                } else {
+                    match p.ty.kind {
+                        TyText => {
+                            let hvar = "__h_" ++ pname
+                            b.push("      const ")
+                            b.push(hvar)
+                            b.push(" = writeText(")
+                            b.push(pname)
+                            b.push_line(");")
+                            cleanup_stmts.push("freeHandle(" ++ hvar ++ ");")
+                            call_args.push(hvar)
+                        }
+                        TyBytes => {
+                            let hvar = "__h_" ++ pname
+                            b.push("      const ")
+                            b.push(hvar)
+                            b.push(" = writeBytes(")
+                            b.push(pname)
+                            b.push_line(");")
+                            cleanup_stmts.push("if (typeof " ++ pname ++ " !== 'bigint') freeHandle(" ++ hvar ++ ");")
+                            call_args.push(hvar)
+                        }
+                        TyListFloat32 => {
+                            let hvar = "__h_" ++ pname
+                            b.push("      const ")
+                            b.push(hvar)
+                            b.push(" = writeF32List(")
+                            b.push(pname)
+                            b.push_line(");")
+                            cleanup_stmts.push("if (typeof " ++ pname ++ " !== 'bigint') freeHandle(" ++ hvar ++ ");")
+                            call_args.push(hvar)
+                        }
+                        TyListInt32 => {
+                            let hvar = "__h_" ++ pname
+                            b.push("      const ")
+                            b.push(hvar)
+                            b.push(" = writeI32List(")
+                            b.push(pname)
+                            b.push_line(");")
+                            cleanup_stmts.push("if (typeof " ++ pname ++ " !== 'bigint') freeHandle(" ++ hvar ++ ");")
+                            call_args.push(hvar)
+                        }
+                        TyListUInt32 => {
+                            let hvar = "__h_" ++ pname
+                            b.push("      const ")
+                            b.push(hvar)
+                            b.push(" = writeU32List(")
+                            b.push(pname)
+                            b.push_line(");")
+                            cleanup_stmts.push("if (typeof " ++ pname ++ " !== 'bigint') freeHandle(" ++ hvar ++ ");")
+                            call_args.push(hvar)
+                        }
+                        TyFloat => call_args.push("_f64ToBits(" ++ pname ++ ")")
+                        TyFloat32 => call_args.push("_f32ToBits(" ++ pname ++ ")")
+                        TyBool => call_args.push("(" ++ pname ++ " ? 1n : 0n)")
+                        _ => {
+                            if p.ty.is_int_family() {
+                                call_args.push("BigInt(" ++ pname ++ ")")
+                            } else {
+                                call_args.push(pname)
+                            }
+                        }
                     }
-                    TyBytes => {
-                        let hvar = "__h_" ++ pname
-                        b.push("      const ")
-                        b.push(hvar)
-                        b.push(" = writeBytes(")
-                        b.push(pname)
-                        b.push_line(");")
-                        cleanup_vars.push(hvar)
-                        call_args.push(hvar)
-                    }
-                    TyListFloat32 => {
-                        let hvar = "__h_" ++ pname
-                        b.push("      const ")
-                        b.push(hvar)
-                        b.push(" = writeF32List(")
-                        b.push(pname)
-                        b.push_line(");")
-                        cleanup_vars.push(hvar)
-                        call_args.push(hvar)
-                    }
-                    TyListInt32 => {
-                        let hvar = "__h_" ++ pname
-                        b.push("      const ")
-                        b.push(hvar)
-                        b.push(" = writeI32List(")
-                        b.push(pname)
-                        b.push_line(");")
-                        cleanup_vars.push(hvar)
-                        call_args.push(hvar)
-                    }
-                    TyListUInt32 => {
-                        let hvar = "__h_" ++ pname
-                        b.push("      const ")
-                        b.push(hvar)
-                        b.push(" = writeU32List(")
-                        b.push(pname)
-                        b.push_line(");")
-                        cleanup_vars.push(hvar)
-                        call_args.push(hvar)
-                    }
-                    TyFloat => call_args.push("Number(" ++ pname ++ ")")
-                    TyFloat32 => call_args.push("Number(" ++ pname ++ ")")
-                    TyBool => call_args.push("Boolean(" ++ pname ++ ")")
-                    _ => call_args.push("BigInt(" ++ pname ++ ")")
                 }
             }
-            let has_cleanup = cleanup_vars.len() > 0
+            let has_cleanup = cleanup_stmts.len() > 0
             if has_cleanup {
                 b.push_line("      try {")
             }
@@ -520,17 +599,32 @@ impl AbiModule {
                     b.push(indent)
                     b.push_line("try { return readU32List(__raw); } finally { freeHandle(__raw); }")
                 }
+                TyFloat => {
+                    b.push(indent)
+                    b.push_line("return _bitsToF64(__raw);")
+                }
+                TyFloat32 => {
+                    b.push(indent)
+                    b.push_line("return _bitsToF32(__raw);")
+                }
+                TyBool => {
+                    b.push(indent)
+                    b.push_line("return __raw !== 0n;")
+                }
                 _ => {
                     b.push(indent)
-                    b.push_line("return __raw;")
+                    if f.ret.is_int_family() {
+                        b.push_line("return (__raw >= -9007199254740991n && __raw <= 9007199254740991n) ? Number(__raw) : __raw;")
+                    } else {
+                        b.push_line("return __raw;")
+                    }
                 }
             }
             if has_cleanup {
                 b.push_line("      } finally {")
-                for cv in cleanup_vars {
-                    b.push("        freeHandle(")
-                    b.push(cv)
-                    b.push_line(");")
+                for stmt in cleanup_stmts {
+                    b.push("        ")
+                    b.push_line(stmt)
                 }
                 b.push_line("      }")
             }
