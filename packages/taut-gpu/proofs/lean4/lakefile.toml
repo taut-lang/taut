@@ -1,0 +1,9 @@
+name = "taut_gpu_proofs"
+version = "0.1.0"
+defaultTargets = ["TautSpecDefs", "GpuTileMetatheory"]
+
+[[lean_lib]]
+name = "TautSpecDefs"
+
+[[lean_lib]]
+name = "GpuTileMetatheory"

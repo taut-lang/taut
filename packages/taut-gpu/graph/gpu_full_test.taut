@@ -1,0 +1,286 @@
+// packages/taut-gpu/graph/gpu_full_test.taut
+// Comprehensive Unit & Fail-Closed Test Suite for `packages/taut-gpu/{graph,tile}` (`live=0` on AOT & Kova).
+// Covers shape/broadcast/stride inference, CSE, horizontal/vertical fusion (`none` vs `+general_fusion`),
+// 256B arena memory planning, all 5 shader/MLIR backends, `simdgroup_mma`, packed BF16 WGSL,
+// structured `match`/guard/short-circuit CFG lowering, and static Tile safety verifier negative controls.
+
+import std.testing
+import taut_gpu.tile
+
+fn must_shape(r Int, c Int, dt tile.TileDType) TensorShape {
+    match TensorShape.row_major(r, c, dt) {
+        Ok(s) => s
+        Err(e) => {
+            testing.assert_true(false, "TensorShape.row_major failed: " ++ e)
+            TensorShape { rows = ShapeDim.from(1), cols = ShapeDim.from(1), stride_r = 1, stride_c = 1, dtype = tile.TdF32 }
+        }
+    }
+}
+
+fn must_compile(g GraphModule, mode GraphOptMode) CompiledGraph {
+    match CompiledGraph.compile(g, mode) {
+        Ok(c) => c
+        Err(e) => {
+            testing.assert_true(false, "CompiledGraph.compile failed: " ++ e)
+            CompiledGraph {
+                module = g,
+                opt_mode = mode,
+                cse_saved = 0,
+                stages = [],
+                mem_plan = GraphMemoryPlan {
+                    lifetimes = [],
+                    slots = [],
+                    naive_bytes = 0,
+                    pooled_arena_bytes = 0,
+                    reused_buffer_count = 0
+                }
+            }
+        }
+    }
+}
+
+@test
+fn test_graph_shape_broadcast_stride_and_fail_closed_validation() {
+    let sx = must_shape(4, 16, tile.TdF32)
+    let sb = must_shape(1, 16, tile.TdF32)
+    let sw = must_shape(16, 8, tile.TdF32)
+    let d = must_shape(1, 1, tile.TdF32)
+
+    // Broadcast [4, 16] + [1, 16] -> [4, 16], then MatMul [4, 16] @ [16, 8] -> [4, 8],
+    // Transpose -> [8, 4], Slice axis 0 [2..6) -> [4, 4], Concat axis 1 -> [4, 8], ReduceSum axis 1 -> [4, 1]
+    let g = GraphModule.new(
+        "all_ops",
+        [
+            GraphTensor.new(TensorId.from(0), "x", sx, true),
+            GraphTensor.new(TensorId.from(1), "bias", sb, true),
+            GraphTensor.new(TensorId.from(2), "w", sw, true)
+        ],
+        [
+            GraphNode.new(GraphNodeId.from(0), GoAdd, ["x", "bias"], "xb", d),
+            GraphNode.new(GraphNodeId.from(1), GoLayerNorm, ["xb", "bias"], "ln", d),
+            GraphNode.new(GraphNodeId.from(2), GoMatMul, ["ln", "w"], "mm", d),
+            GraphNode.new(GraphNodeId.from(3), GoSoftmax, ["mm"], "sm", d),
+            GraphNode.new(GraphNodeId.from(4), GoTranspose, ["sm"], "tr", d),
+            GraphNode.new(GraphNodeId.from(5), GoSlice, ["tr"], "sl", d).with_slice(0, 2, 6),
+            GraphNode.new(GraphNodeId.from(6), GoConcat, ["sl", "sl"], "cc", d).with_axis(1),
+            GraphNode.new(GraphNodeId.from(7), GoReduceSum, ["cc"], "rs", d).with_axis(1),
+            GraphNode.new(GraphNodeId.from(8), GoReduceMax, ["cc"], "rm", d).with_axis(1),
+            GraphNode.new(GraphNodeId.from(9), GoSub, ["rs", "rm"], "out", d)
+        ],
+        "out"
+    )
+    let cg = must_compile(g, OptNone)
+    testing.assert_eq_int(cg.stages.len(), 10, "10 unfused stages")
+
+    let hlo = match cg.emit_stablehlo() {
+        Ok(s) => s
+        Err(e) => {
+            testing.assert_true(false, "StableHLO emit failed: " ++ e)
+            ""
+        }
+    }
+    testing.assert_contains_text(hlo, "stablehlo.dot_general", "hlo matmul")
+    testing.assert_contains_text(hlo, "stablehlo.transpose", "hlo transpose")
+    testing.assert_contains_text(hlo, "stablehlo.slice", "hlo slice")
+    testing.assert_contains_text(hlo, "stablehlo.concatenate", "hlo concat")
+    testing.assert_contains_text(hlo, "stablehlo.reduce(", "hlo reduce")
+    testing.assert_contains_text(hlo, "tensor<4x1xf32>", "final shape [4,1]")
+
+    // JSON roundtrip preserves exact graph structure
+    let rt = match GraphModule.from_json(cg.module.to_json().stringify()) {
+        Ok(m) => m
+        Err(e) => {
+            testing.assert_true(false, "GraphModule.from_json roundtrip failed: " ++ e)
+            g
+        }
+    }
+    testing.assert_eq_text(rt.name, "all_ops", "json roundtrip name")
+    testing.assert_eq_int(rt.nodes.len(), 10, "json roundtrip nodes")
+
+    // Negative control 1: MatMul K mismatch must fail closed
+    let bad_mm = GraphModule.new(
+        "bad_mm",
+        [
+            GraphTensor.new(TensorId.from(0), "a", must_shape(3, 5, tile.TdF32), true),
+            GraphTensor.new(TensorId.from(1), "b", must_shape(7, 2, tile.TdF32), true)
+        ],
+        [GraphNode.new(GraphNodeId.from(0), GoMatMul, ["a", "b"], "c", d)],
+        "c"
+    )
+    match bad_mm.validate_and_infer(true) {
+        Ok(_) => testing.assert_true(false, "matmul mismatch MUST fail closed")
+        Err(msg) => testing.assert_contains_text(msg, "matmul shape mismatch", "reports matmul mismatch")
+    }
+
+    // Negative control 2: Float64 GPU export must fail closed with `E0844`
+    let bad_f64 = GraphModule.new(
+        "wide_f64",
+        [GraphTensor.new(TensorId.from(0), "x", must_shape(4, 4, tile.TdF64), true)],
+        [GraphNode.new(GraphNodeId.from(0), GoRelu, ["x"], "y", d)],
+        "y"
+    )
+    match CompiledGraph.compile(bad_f64, OptGeneralFusion) {
+        Ok(_) => testing.assert_true(false, "Float64 GPU graph MUST fail closed with E0844")
+        Err(msg) => testing.assert_contains_text(msg, "E0844", "reports E0844 precision diagnostic")
+    }
+}
+
+@test
+fn test_cse_fusion_passes_and_arena_memory_reuse() {
+    // 1. CSE eliminates duplicated pure RMSNorm and preserves downstream semantics
+    let sx = must_shape(3, 64, tile.TdF32)
+    let sw = must_shape(1, 64, tile.TdF32)
+    let d = must_shape(1, 1, tile.TdF32)
+    let g_cse = GraphModule.new(
+        "cse_demo",
+        [
+            GraphTensor.new(TensorId.from(0), "x", sx, true),
+            GraphTensor.new(TensorId.from(1), "nw", sw, true)
+        ],
+        [
+            GraphNode.new(GraphNodeId.from(0), GoRmsNorm, ["x", "nw"], "h1", d),
+            GraphNode.new(GraphNodeId.from(1), GoRmsNorm, ["x", "nw"], "h2", d),
+            GraphNode.new(GraphNodeId.from(2), GoAdd, ["h1", "h2"], "t1", d),
+            GraphNode.new(GraphNodeId.from(3), GoRelu, ["t1"], "t2", d),
+            GraphNode.new(GraphNodeId.from(4), GoSilu, ["t2"], "out", d)
+        ],
+        "out"
+    )
+    let cg_cse = must_compile(g_cse, OptGeneralFusion)
+    testing.assert_eq_int(cg_cse.cse_saved, 1, "CSE deduplicated identical RMSNorm")
+    testing.assert_true(cg_cse.mem_plan.reused_buffer_count >= 1, "arena reuses disjoint intermediate buffers")
+    testing.assert_true(cg_cse.mem_plan.pooled_arena_bytes < cg_cse.mem_plan.naive_bytes, "pooled arena smaller than naive")
+
+    // 2. Non-commutative SwiGLU fusion (`up` defined before `gate`) matches `dense_stages.py`
+    let g_sw = match preset_swiglu() {
+        Ok(m) => m
+        Err(_) => g_cse
+    }
+    let cg_sw_none = must_compile(g_sw, OptNone)
+    let cg_sw_fused = must_compile(g_sw, OptGeneralFusion)
+    testing.assert_eq_int(cg_sw_none.stages.len(), 4, "unfused SwiGLU has 4 stages")
+    testing.assert_eq_int(cg_sw_fused.stages.len(), 1, "fused SwiGLU collapses to 1 stage")
+    testing.assert_contains_text(
+        cg_sw_fused.emit_plan_text(),
+        "DISPATCH|gated_stage0_fused_norm_swiglu",
+        "fused dispatch plan"
+    )
+
+    // 3. 3-way QKV Super-Fusion + GQA Attention matches `metal_qkv.swift`
+    let g_qkv = match preset_qkv() {
+        Ok(m) => m
+        Err(_) => g_cse
+    }
+    let cg_qkv = must_compile(g_qkv, OptGeneralFusion)
+    testing.assert_eq_int(cg_qkv.stages.len(), 2, "QKV+GQA fuses 5 ops -> 2 stages")
+    let msl_qkv = match cg_qkv.emit_msl() {
+        Ok(s) => s
+        Err(_) => ""
+    }
+    testing.assert_contains_text(msl_qkv, "project_qkv_stage0_fused_norm_qkv", "QKV MSL entry name")
+    testing.assert_contains_text(msl_qkv, "project_qkv_stage1_gqa_flash_decode", "GQA MSL entry name")
+
+    // 4. RoPE(Q) + RoPE(K) + GQA Attention fuses into 1 stage
+    let g_rot = match preset_gqa_rope() {
+        Ok(m) => m
+        Err(_) => g_cse
+    }
+    let cg_rot = must_compile(g_rot, OptGeneralFusion)
+    testing.assert_eq_int(cg_rot.stages.len(), 1, "RoPE+GQA fuses 3 ops -> 1 stage")
+    testing.assert_true(cg_rot.stages[0].fused_rope, "fused_rope flag set")
+}
+
+@test
+fn test_tile_ir_backends_and_safety_verifier_negative_controls() {
+    let tm = preset_tile_suite()
+    let ver = tile.TileVerifier.default_verifier()
+    let rep = ver.verify_module(tm, tile.TtMsl)
+    testing.assert_true(rep.ok, "valid tile suite passes TileVerifier")
+    testing.assert_eq_int(rep.verified_kernels, 7, "7 tile kernels verified")
+
+    let msl = tm.emit_msl()
+    testing.assert_contains_text(msl, "simdgroup_multiply_accumulate", "MSL simdgroup_mma")
+    testing.assert_contains_text(msl, "device const float4* xv", "MSL float4 vectorized RMSNorm")
+    testing.assert_contains_text(msl, "simd_sum(", "MSL SIMD reduction")
+    testing.assert_contains_text(msl, "device const bfloat* input", "MSL native bfloat widen")
+
+    let cuda = tm.emit_cuda_or_hip(tile.TtCuda)
+    testing.assert_contains_text(cuda, "__shared__ float sa", "CUDA shared tiled GEMM")
+    testing.assert_contains_text(cuda, "__nv_bfloat16", "CUDA bfloat16")
+
+    let wgsl = tm.emit_wgsl()
+    testing.assert_contains_text(wgsl, "fn taut_bf16_to_f32", "WGSL packed BF16 helper")
+    testing.assert_contains_text(wgsl, "workgroupBarrier();", "WGSL workgroup barrier")
+
+    let glsl = tm.emit_glsl()
+    testing.assert_contains_text(glsl, "#version 460", "Vulkan GLSL 460")
+    testing.assert_contains_text(glsl, "float delta = b[i] - a[i];", "Vulkan pointwise sub_mul")
+
+    // Negative control 1: divergent barrier inside conditional depth > 0
+    let bad_bar_base = tile.TileKernelSpec.new_gemm(tile.TileOpId.from(0), "bad_barrier", tile.TdF32, 32, 32, 32, false)
+    let bad_bar = tile.TileKernelSpec {
+        ..bad_bar_base,
+        schedule = tile.TileSchedule { ..bad_bar_base.schedule, barrier_depth = 1, has_barrier = true }
+    }
+    let r1 = ver.verify_module(tile.TileModule.new("neg1", [bad_bar]), tile.TtMsl)
+    testing.assert_false(r1.ok, "divergent barrier MUST fail closed")
+    testing.assert_contains_text(r1.format_errors(), "BarrierDivergent", "reports BarrierDivergent")
+
+    // Negative control 2: workgroup thread count > 1024
+    let bad_wg = tile.TileKernelSpec {
+        ..bad_bar_base,
+        name = "bad_wg",
+        schedule = tile.TileSchedule { ..bad_bar_base.schedule, wg_x = 64, wg_y = 32, wg_z = 1 }
+    }
+    let r2 = ver.verify_module(tile.TileModule.new("neg2", [bad_wg]), tile.TtMsl)
+    testing.assert_false(r2.ok, "workgroup > 1024 MUST fail closed")
+    testing.assert_contains_text(r2.format_errors(), "WorkgroupOverflow", "reports WorkgroupOverflow")
+
+    // Negative control 3: shared-memory budget overflow (> 32 KiB)
+    let bad_smem = tile.TileKernelSpec {
+        ..bad_bar_base,
+        name = "bad_smem",
+        schedule = tile.TileSchedule { ..bad_bar_base.schedule, smem_rows = 256, smem_cols = 256, smem_pad_cols = 8 }
+    }
+    let r3 = ver.verify_module(tile.TileModule.new("neg3", [bad_smem]), tile.TtMsl)
+    testing.assert_false(r3.ok, "shared memory > 32 KiB MUST fail closed")
+    testing.assert_contains_text(r3.format_errors(), "SharedMemOverflow", "reports SharedMemOverflow")
+
+    // Negative control 4: overlapping workgroup tile partition (race)
+    let bad_race = tile.TileKernelSpec {
+        ..bad_bar_base,
+        name = "bad_race",
+        schedule = tile.TileSchedule { ..bad_bar_base.schedule, tile_stride_ok = false }
+    }
+    let r4 = ver.verify_module(tile.TileModule.new("neg4", [bad_race]), tile.TtMsl)
+    testing.assert_false(r4.ok, "overlapping tile partition MUST fail closed")
+    testing.assert_contains_text(r4.format_errors(), "RacePartition", "reports RacePartition")
+
+    // Negative control 5: non-affine gather/scatter rejected on StableHLO (`check_cross_target.sh` parity)
+    let gather_k = tile.TileKernelSpec {
+        ..tile.TileKernelSpec.new_pointwise(tile.TileOpId.from(0), "bounded", "gather", 64, 8),
+        kind = tile.ToGatherCopy
+    }
+    match tile.TileModule.new("neg5", [gather_k]).emit_stablehlo() {
+        Ok(_) => testing.assert_true(false, "gather kernel on StableHLO MUST fail closed")
+        Err(msg) => testing.assert_contains_text(msg, "StableHLO cannot lower @gpu.kernel `bounded`", "exact StableHLO rejection message")
+    }
+}
+
+@test
+fn test_graph_cli_parsing_and_self_test() {
+    let cli = GraphCli.new()
+    match cli.parse_config(["emit-msl", "--preset", "swiglu", "--opt", "+general_fusion", "--out", "/tmp/out.metal"]) {
+        Ok(cfg) => {
+            testing.assert_eq_text(cfg.cmd.name(), "emit-msl", "cmd emit-msl")
+            testing.assert_eq_text(cfg.preset, "swiglu", "preset swiglu")
+            testing.assert_eq_text(cfg.opt_mode.name(), "+general_fusion", "opt +general_fusion")
+            testing.assert_eq_text(cfg.out_path, "/tmp/out.metal", "out path")
+        }
+        Err(e) => testing.assert_true(false, "valid CLI args failed: " ++ e)
+    }
+    match cli.run_self_test() {
+        Ok(msg) => testing.assert_contains_text(msg, "PASS:", "self-test passed")
+        Err(e) => testing.assert_true(false, "self-test failed: " ++ e)
+    }
+}

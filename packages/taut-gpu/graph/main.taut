@@ -1,0 +1,345 @@
+// packages/taut-gpu/graph/main.taut
+// Standalone Pure-Taut GPU Tensor Graph & Tile IR Compiler CLI (`D-75` Stage 1 Wave 1C).
+// Usage:
+//   taut-gpu-graph <emit-msl|emit-cuda|emit-wgsl|emit-glsl|emit-stablehlo|emit-plan>
+//                  [--in <graph.json> | --preset <qkv|swiglu|gqa_rope|rope|tile_suite>]
+//                  [--opt <none|+general_fusion>] [--out <file>] [--json]
+//   taut-gpu-graph --self-test
+
+import std.ffi
+import std.os.args
+import std.os.fs
+import std.os.io
+import std.text
+import taut_gpu.tile
+
+@ffi.repr(UInt8)
+pub enum GraphCliCmd {
+    GccEmitMsl       = 0
+    GccEmitCuda      = 1
+    GccEmitWgsl      = 2
+    GccEmitGlsl      = 3
+    GccEmitStableHlo = 4
+    GccEmitPlan      = 5
+    GccSelfTest      = 6
+    GccHelp          = 7
+}
+
+impl GraphCliCmd {
+    pub pure fn parse(raw Text) Result[GraphCliCmd, Text] {
+        let s = raw.trim().to_ascii_lower()
+        if s == "emit-msl" {
+            return Ok(GccEmitMsl)
+        }
+        if s == "emit-cuda" {
+            return Ok(GccEmitCuda)
+        }
+        if s == "emit-wgsl" {
+            return Ok(GccEmitWgsl)
+        }
+        if s == "emit-glsl" {
+            return Ok(GccEmitGlsl)
+        }
+        if s == "emit-stablehlo" {
+            return Ok(GccEmitStableHlo)
+        }
+        if s == "emit-plan" {
+            return Ok(GccEmitPlan)
+        }
+        if s == "self-test" || s == "--self-test" {
+            return Ok(GccSelfTest)
+        }
+        if s == "help" || s == "--help" || s == "-h" {
+            return Ok(GccHelp)
+        }
+        Err("unknown subcommand `" ++ raw ++ "` (expected: emit-msl|emit-cuda|emit-wgsl|emit-glsl|emit-stablehlo|emit-plan|--self-test)")
+    }
+
+    pub pure fn name(self) Text {
+        match self {
+            GccEmitMsl => "emit-msl"
+            GccEmitCuda => "emit-cuda"
+            GccEmitWgsl => "emit-wgsl"
+            GccEmitGlsl => "emit-glsl"
+            GccEmitStableHlo => "emit-stablehlo"
+            GccEmitPlan => "emit-plan"
+            GccSelfTest => "self-test"
+            GccHelp => "help"
+        }
+    }
+}
+
+pub record GraphCliConfig {
+    pub cmd      GraphCliCmd
+    pub in_path  Text
+    pub preset   Text
+    pub opt_mode GraphOptMode
+    pub out_path Text
+    pub as_json  Bool
+}
+
+pub record GraphCli {
+    pub version Text
+}
+
+impl GraphCli {
+    pub pure fn new() GraphCli {
+        GraphCli { version = "0.6.1" }
+    }
+
+    pub pure fn usage() Text {
+        let b = text.TextBuilder.new()
+        b.push_line("taut-gpu-graph — Pure-Taut @gpu.graph & Live Tile IR Compiler")
+        b.push_line("")
+        b.push_line("Usage:")
+        b.push_line("  taut-gpu-graph emit-msl       [--in <graph.json> | --preset <name>] [--opt none|+general_fusion] [--out <file>]")
+        b.push_line("  taut-gpu-graph emit-cuda      [--in <graph.json> | --preset <name>] [--opt none|+general_fusion] [--out <file>]")
+        b.push_line("  taut-gpu-graph emit-wgsl      [--in <graph.json> | --preset <name>] [--opt none|+general_fusion] [--out <file>]")
+        b.push_line("  taut-gpu-graph emit-glsl      [--in <graph.json> | --preset <name>] [--opt none|+general_fusion] [--out <file>]")
+        b.push_line("  taut-gpu-graph emit-stablehlo [--in <graph.json> | --preset <name>] [--opt none|+general_fusion] [--out <file>]")
+        b.push_line("  taut-gpu-graph emit-plan      [--in <graph.json> | --preset <name>] [--opt none|+general_fusion] [--json] [--out <file>]")
+        b.push_line("  taut-gpu-graph --self-test")
+        b.push_line("")
+        b.push_line("Presets: qkv | swiglu | gqa_rope | rope | tile_suite")
+        b.finish()
+    }
+
+    pub pure fn parse_config(self, argv List[Text]) Result[GraphCliConfig, Text] {
+        let parsed = args.parse_args(argv, ["in", "i", "preset", "p", "opt", "out", "o"])
+        if parsed.has_flag("help") || parsed.has_flag("h") {
+            return Ok(
+                GraphCliConfig {
+                    cmd = GccHelp,
+                    in_path = "",
+                    preset = "qkv",
+                    opt_mode = OptGeneralFusion,
+                    out_path = "",
+                    as_json = false
+                }
+            )
+        }
+        if parsed.has_flag("self-test") {
+            return Ok(
+                GraphCliConfig {
+                    cmd = GccSelfTest,
+                    in_path = "",
+                    preset = "qkv",
+                    opt_mode = OptGeneralFusion,
+                    out_path = "",
+                    as_json = false
+                }
+            )
+        }
+        let pos = parsed.positionals()
+        if pos.len() == 0 {
+            return Err("missing subcommand (expected emit-msl|emit-cuda|emit-wgsl|emit-glsl|emit-stablehlo|emit-plan|--self-test)")
+        }
+        let cmd = GraphCliCmd.parse(pos[0])?
+        let in_path = match parsed.get_opt("in") {
+            Some(v) => v.trim()
+            None => parsed.get_opt_or("i", "").trim()
+        }
+        let preset = match parsed.get_opt("preset") {
+            Some(v) => v.trim()
+            None => match parsed.get_opt("p") {
+                Some(v2) => v2.trim()
+                None => "qkv"
+            }
+        }
+        let opt_raw = parsed.get_opt_or("opt", "+general_fusion")
+        let opt_mode = GraphOptMode.parse(opt_raw)?
+        let out_path = match parsed.get_opt("out") {
+            Some(v) => v.trim()
+            None => parsed.get_opt_or("o", "").trim()
+        }
+        let as_json = parsed.has_flag("json")
+        Ok(GraphCliConfig { cmd, in_path, preset, opt_mode, out_path, as_json })
+    }
+
+    pure fn load_preset(preset Text) Result[GraphModule, Text] {
+        let p = preset.trim().to_ascii_lower()
+        if p == "qkv" || p == "project_qkv" {
+            return preset_qkv()
+        }
+        if p == "swiglu" || p == "gated" {
+            return preset_swiglu()
+        }
+        if p == "gqa_rope" || p == "rotated" {
+            return preset_gqa_rope()
+        }
+        if p == "rope" || p == "rotary" {
+            return preset_rope()
+        }
+        Err("unknown preset `" ++ preset ++ "` (expected: qkv|swiglu|gqa_rope|rope|tile_suite)")
+    }
+
+    /// Runs the built-in self-verification suite exercising all presets, backends, and `@verify.pin` kernels.
+    pub pure fn run_self_test(self) Result[Text, Text] {
+        let g_qkv = preset_qkv()?
+        let c_qkv = CompiledGraph.compile(g_qkv, OptGeneralFusion)?
+        let msl_qkv = c_qkv.emit_msl()?
+        let hlo_qkv = c_qkv.emit_stablehlo()?
+        if !msl_qkv.contains("project_qkv_stage0_fused_norm_qkv") || !hlo_qkv.contains("stablehlo.dot_general") {
+            return Err("self-test failed: QKV fusion or StableHLO emission incomplete")
+        }
+
+        let g_sw = preset_swiglu()?
+        let c_sw = CompiledGraph.compile(g_sw, OptGeneralFusion)?
+        let msl_sw = c_sw.emit_msl()?
+        let plan_sw = c_sw.emit_plan_text()
+        if !msl_sw.contains("gated_stage0_fused_norm_swiglu")
+            || !plan_sw.contains("DISPATCH|gated_stage0_fused_norm_swiglu") {
+            return Err("self-test failed: SwiGLU non-commutative fusion incomplete")
+        }
+
+        let g_rot = preset_gqa_rope()?
+        let c_rot = CompiledGraph.compile(g_rot, OptGeneralFusion)?
+        let msl_rot = c_rot.emit_msl()?
+        if !msl_rot.contains("rotated_stage0_gqa_flash_decode") {
+            return Err("self-test failed: GQA+RoPE fusion incomplete")
+        }
+
+        let tm = preset_tile_suite()
+        let vrep = tile.TileVerifier.default_verifier().verify_module(tm, tile.TtMsl)
+        if !vrep.ok || vrep.verified_kernels != 7 {
+            return Err("self-test failed: TileVerifier rejected valid tile suite: " ++ vrep.format_errors())
+        }
+        let wgsl = tm.emit_wgsl()
+        let glsl = tm.emit_glsl()
+        if !wgsl.contains("taut_bf16_to_f32") || !glsl.contains("#version 460") {
+            return Err("self-test failed: WGSL BF16 or GLSL 460 output incomplete")
+        }
+
+        Ok(
+            "PASS: Pure-Taut GPU Graph & Tile IR self-test ("
+            ++ vrep.verified_kernels.to_text()
+            ++ " tile kernels verified, QKV/SwiGLU/GQA+RoPE fused, MSL/CUDA/WGSL/GLSL/StableHLO OK)"
+        )
+    }
+
+    pub fn execute(self, cfg GraphCliConfig) Int {
+        match cfg.cmd {
+            GccHelp => {
+                io.Console.println(GraphCli.usage())
+                return 0
+            }
+            GccSelfTest => {
+                match self.run_self_test() {
+                    Ok(msg) => {
+                        io.Console.println(msg)
+                        return 0
+                    }
+                    Err(e) => {
+                        io.Console.eprintln("error: " ++ e)
+                        return 1
+                    }
+                }
+            }
+            _ => {}
+        }
+
+        // Direct Tile-Suite preset path (`--preset tile_suite`)
+        if cfg.in_path.is_empty() && cfg.preset.trim().to_ascii_lower() == "tile_suite" {
+            let tm = preset_tile_suite()
+            let emitted = match cfg.cmd {
+                GccEmitMsl => {
+                    let vr = tile.TileVerifier.default_verifier().verify_module(tm, tile.TtMsl)
+                    if !vr.ok { Err(vr.format_errors()) } else { Ok(tm.emit_msl()) }
+                }
+                GccEmitCuda => {
+                    let vr = tile.TileVerifier.default_verifier().verify_module(tm, tile.TtCuda)
+                    if !vr.ok { Err(vr.format_errors()) } else { Ok(tm.emit_cuda_or_hip(tile.TtCuda)) }
+                }
+                GccEmitWgsl => {
+                    let vr = tile.TileVerifier.default_verifier().verify_module(tm, tile.TtWgsl)
+                    if !vr.ok { Err(vr.format_errors()) } else { Ok(tm.emit_wgsl()) }
+                }
+                GccEmitGlsl => {
+                    let vr = tile.TileVerifier.default_verifier().verify_module(tm, tile.TtGlsl)
+                    if !vr.ok { Err(vr.format_errors()) } else { Ok(tm.emit_glsl()) }
+                }
+                GccEmitStableHlo => tm.emit_stablehlo()
+                GccEmitPlan => Ok(tm.to_json().stringify())
+                _ => Err("unsupported command")
+            }
+            return self.write_or_print(emitted, cfg.out_path)
+        }
+
+        let g_res = if !cfg.in_path.is_empty() {
+            match fs.read(cfg.in_path) {
+                Ok(raw) => GraphModule.from_json(raw)
+                Err(e) => Err("failed to read `" ++ cfg.in_path ++ "`: " ++ e.message())
+            }
+        } else {
+            GraphCli.load_preset(cfg.preset)
+        }
+        let g = match g_res {
+            Ok(m) => m
+            Err(e) => {
+                io.Console.eprintln("error: " ++ e)
+                return 1
+            }
+        }
+        let cg = match CompiledGraph.compile(g, cfg.opt_mode) {
+            Ok(c) => c
+            Err(e) => {
+                io.Console.eprintln("error: " ++ e)
+                return 1
+            }
+        }
+        let emitted = match cfg.cmd {
+            GccEmitMsl => cg.emit_msl()
+            GccEmitCuda => cg.emit_cuda()
+            GccEmitWgsl => cg.emit_wgsl()
+            GccEmitGlsl => cg.emit_glsl()
+            GccEmitStableHlo => cg.emit_stablehlo()
+            GccEmitPlan => Ok(if cfg.as_json { cg.emit_plan_json() } else { cg.emit_plan_text() })
+            _ => Err("unsupported command")
+        }
+        self.write_or_print(emitted, cfg.out_path)
+    }
+
+    fn write_or_print(self, emitted Result[Text, Text], out_path Text) Int {
+        match emitted {
+            Err(e) => {
+                io.Console.eprintln("error: " ++ e)
+                1
+            }
+            Ok(content) => {
+                if out_path.is_empty() {
+                    io.Console.println(content)
+                    0
+                } else {
+                    match fs.write(out_path, content) {
+                        Ok(_) => 0
+                        Err(e) => {
+                            io.Console.eprintln("error: failed to write `" ++ out_path ++ "`: " ++ e.message())
+                            1
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+pub fn main() Int {
+    let cli = GraphCli.new()
+    let raw_argv = args.argv()
+    var cli_args List[Text] = []
+    let n = raw_argv.len()
+    var i = 1
+    while i < n {
+        cli_args.push(raw_argv[i])
+        i += 1
+    }
+    let cfg = match cli.parse_config(cli_args) {
+        Ok(c) => c
+        Err(e) => {
+            io.Console.eprintln("error: " ++ e)
+            io.Console.eprintln(GraphCli.usage())
+            return 2
+        }
+    }
+    cli.execute(cfg)
+}

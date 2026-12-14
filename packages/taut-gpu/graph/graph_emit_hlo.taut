@@ -1,0 +1,400 @@
+// packages/taut-gpu/graph/graph_emit_hlo.taut
+// Pure-Taut StableHLO MLIR (`.mlir` for IREE / TPU) Emitter for `@gpu.graph` (`D-75` Stage 1 Wave 1C).
+// Covers all 17 `GraphOpKind` operators (MatMul, RmsNorm, LayerNorm, RoPE, GQA Attention,
+// SwiGLU, Softmax, Add/Sub/Mul/SiLU/ReLU, ReduceSum/ReduceMax, Transpose, Concat, Slice).
+
+import std.text
+import taut_gpu.tile
+
+pure fn hlo_tensor_ty(rows Int, cols Int, dt tile.TileDType) Text {
+    "tensor<" ++ rows.to_text() ++ "x" ++ cols.to_text() ++ "x" ++ dt.hlo_ty() ++ ">"
+}
+
+pure fn hlo_f32_2d(rows Int, cols Int) Text {
+    "tensor<" ++ rows.to_text() ++ "x" ++ cols.to_text() ++ "xf32>"
+}
+
+pure fn hlo_emit_rotate(
+    b text.TextBuilder,
+    id Text,
+    input Text,
+    s Int,
+    heads Int,
+    d Int,
+    ty Text
+) Text {
+    if d <= 1 {
+        return input
+    }
+    let pairs = d / 2
+    let even_d = pairs * 2
+    let full = "tensor<" ++ s.to_text() ++ "x" ++ heads.to_text() ++ "x" ++ d.to_text() ++ "xf32>"
+    let paired = "tensor<" ++ s.to_text() ++ "x" ++ heads.to_text() ++ "x" ++ pairs.to_text() ++ "x2xf32>"
+    let even = "tensor<" ++ s.to_text() ++ "x" ++ heads.to_text() ++ "x" ++ even_d.to_text() ++ "xf32>"
+    let angles = "tensor<" ++ s.to_text() ++ "x" ++ pairs.to_text() ++ "xf32>"
+    let vec_p = "tensor<" ++ pairs.to_text() ++ "xf32>"
+    let pfx = "%" ++ id ++ "_"
+
+    b.push_line("    " ++ pfx ++ "pos = stablehlo.iota dim = 0 : " ++ angles)
+    b.push_line("    " ++ pfx ++ "pidx = stablehlo.iota dim = 0 : " ++ vec_p)
+    b.push_line("    " ++ pfx ++ "neg2 = stablehlo.constant dense<-2.0> : " ++ vec_p)
+    b.push_line("    " ++ pfx ++ "df = stablehlo.constant dense<" ++ d.to_text() ++ ".0> : " ++ vec_p)
+    b.push_line("    " ++ pfx ++ "base = stablehlo.constant dense<10000.0> : " ++ vec_p)
+    b.push_line("    " ++ pfx ++ "num = stablehlo.multiply " ++ pfx ++ "pidx, " ++ pfx ++ "neg2 : " ++ vec_p)
+    b.push_line("    " ++ pfx ++ "exp = stablehlo.divide " ++ pfx ++ "num, " ++ pfx ++ "df : " ++ vec_p)
+    b.push_line("    " ++ pfx ++ "freq = stablehlo.power " ++ pfx ++ "base, " ++ pfx ++ "exp : " ++ vec_p)
+    b.push_line("    " ++ pfx ++ "freqb = stablehlo.broadcast_in_dim " ++ pfx ++ "freq, dims = [1] : (" ++ vec_p ++ ") -> " ++ angles)
+    b.push_line("    " ++ pfx ++ "angle = stablehlo.multiply " ++ pfx ++ "pos, " ++ pfx ++ "freqb : " ++ angles)
+    b.push_line("    " ++ pfx ++ "cos = stablehlo.cosine " ++ pfx ++ "angle : " ++ angles)
+    b.push_line("    " ++ pfx ++ "sin = stablehlo.sine " ++ pfx ++ "angle : " ++ angles)
+    b.push_line("    " ++ pfx ++ "cb = stablehlo.broadcast_in_dim " ++ pfx ++ "cos, dims = [0, 2] : (" ++ angles ++ ") -> " ++ paired)
+    b.push_line("    " ++ pfx ++ "sb = stablehlo.broadcast_in_dim " ++ pfx ++ "sin, dims = [0, 2] : (" ++ angles ++ ") -> " ++ paired)
+    b.push_line("    " ++ pfx ++ "sign = stablehlo.constant dense<[-1.0, 1.0]> : tensor<2xf32>")
+    b.push_line("    " ++ pfx ++ "signb = stablehlo.broadcast_in_dim " ++ pfx ++ "sign, dims = [3] : (tensor<2xf32>) -> " ++ paired)
+    b.push_line("    " ++ pfx ++ "pairs = stablehlo.slice " ++ input ++ " [0:" ++ s.to_text() ++ ", 0:" ++ heads.to_text() ++ ", 0:" ++ even_d.to_text() ++ "] : (" ++ full ++ ") -> " ++ even)
+    b.push_line("    " ++ pfx ++ "p = stablehlo.reshape " ++ pfx ++ "pairs : (" ++ even ++ ") -> " ++ paired)
+    b.push_line("    " ++ pfx ++ "swap = stablehlo.reverse " ++ pfx ++ "p, dims = [3] : " ++ paired)
+    b.push_line("    " ++ pfx ++ "xcos = stablehlo.multiply " ++ pfx ++ "p, " ++ pfx ++ "cb : " ++ paired)
+    b.push_line("    " ++ pfx ++ "xsin = stablehlo.multiply " ++ pfx ++ "swap, " ++ pfx ++ "sb : " ++ paired)
+    b.push_line("    " ++ pfx ++ "signed = stablehlo.multiply " ++ pfx ++ "xsin, " ++ pfx ++ "signb : " ++ paired)
+    b.push_line("    " ++ pfx ++ "sum = stablehlo.add " ++ pfx ++ "xcos, " ++ pfx ++ "signed : " ++ paired)
+    b.push_line("    " ++ pfx ++ "flat = stablehlo.reshape " ++ pfx ++ "sum : (" ++ paired ++ ") -> " ++ even)
+    var cur = pfx ++ "flat"
+    if d % 2 == 1 {
+        let odd = "tensor<" ++ s.to_text() ++ "x" ++ heads.to_text() ++ "x1xf32>"
+        let d_prev = d - 1
+        b.push_line("    " ++ pfx ++ "tail = stablehlo.slice " ++ input ++ " [0:" ++ s.to_text() ++ ", 0:" ++ heads.to_text() ++ ", " ++ d_prev.to_text() ++ ":" ++ d.to_text() ++ "] : (" ++ full ++ ") -> " ++ odd)
+        b.push_line("    " ++ pfx ++ "joined = stablehlo.concatenate " ++ cur ++ ", " ++ pfx ++ "tail, dim = 2 : (" ++ even ++ ", " ++ odd ++ ") -> " ++ full)
+        cur = pfx ++ "joined"
+    }
+    if ty != "f32" {
+        let narrow = "tensor<" ++ s.to_text() ++ "x" ++ heads.to_text() ++ "x" ++ d.to_text() ++ "x" ++ ty ++ ">"
+        b.push_line("    " ++ pfx ++ "round = stablehlo.convert " ++ cur ++ " : (" ++ full ++ ") -> " ++ narrow)
+        b.push_line("    " ++ pfx ++ "wide = stablehlo.convert " ++ pfx ++ "round : (" ++ narrow ++ ") -> " ++ full)
+        cur = pfx ++ "wide"
+    }
+    cur
+}
+
+pure fn hlo_emit_gqa(
+    b text.TextBuilder,
+    pfx Text,
+    q_name Text,
+    k_name Text,
+    v_name Text,
+    out_name Text,
+    s Int,
+    query Int,
+    kv Int,
+    dt tile.TileDType,
+    causal Bool
+) {
+    let ty = dt.hlo_ty()
+    let d = if kv >= 1 && kv <= 65536 { tile.tile_head_width(kv) } else { 1 }
+    let h = if query >= d { query / d } else { 1 }
+    let kh = if kv >= d { kv / d } else { 1 }
+    let group = if h >= kh && kh >= 1 { h / kh } else { 1 }
+    let qh = "tensor<" ++ h.to_text() ++ "x" ++ s.to_text() ++ "x" ++ d.to_text() ++ "xf32>"
+    let scores = "tensor<" ++ h.to_text() ++ "x" ++ s.to_text() ++ "x" ++ s.to_text() ++ "xf32>"
+    let reduced = "tensor<" ++ h.to_text() ++ "x" ++ s.to_text() ++ "xf32>"
+    let shd = "tensor<" ++ s.to_text() ++ "x" ++ h.to_text() ++ "x" ++ d.to_text() ++ "xf32>"
+
+    // Q operand
+    var qv = "%" ++ q_name
+    if ty != "f32" {
+        b.push_line("    %" ++ pfx ++ "_qf = stablehlo.convert " ++ qv ++ " : (" ++ hlo_tensor_ty(s, query, dt) ++ ") -> " ++ hlo_f32_2d(s, query))
+        qv = "%" ++ pfx ++ "_qf"
+    }
+    b.push_line("    %" ++ pfx ++ "_qr = stablehlo.reshape " ++ qv ++ " : (" ++ hlo_f32_2d(s, query) ++ ") -> " ++ shd)
+    b.push_line("    %" ++ pfx ++ "_q = stablehlo.transpose %" ++ pfx ++ "_qr, dims = [1, 0, 2] : (" ++ shd ++ ") -> " ++ qh)
+
+    // K operand
+    let skd = "tensor<" ++ s.to_text() ++ "x" ++ kh.to_text() ++ "x" ++ d.to_text() ++ "xf32>"
+    var kv_v = "%" ++ k_name
+    if ty != "f32" {
+        b.push_line("    %" ++ pfx ++ "_kf = stablehlo.convert " ++ kv_v ++ " : (" ++ hlo_tensor_ty(s, kv, dt) ++ ") -> " ++ hlo_f32_2d(s, kv))
+        kv_v = "%" ++ pfx ++ "_kf"
+    }
+    b.push_line("    %" ++ pfx ++ "_kr = stablehlo.reshape " ++ kv_v ++ " : (" ++ hlo_f32_2d(s, kv) ++ ") -> " ++ skd)
+    var k_cur = "%" ++ pfx ++ "_kr"
+    if kh != h {
+        let rep = "tensor<" ++ s.to_text() ++ "x" ++ kh.to_text() ++ "x" ++ group.to_text() ++ "x" ++ d.to_text() ++ "xf32>"
+        b.push_line("    %" ++ pfx ++ "_kb = stablehlo.broadcast_in_dim " ++ k_cur ++ ", dims = [0, 1, 3] : (" ++ skd ++ ") -> " ++ rep)
+        b.push_line("    %" ++ pfx ++ "_kg = stablehlo.reshape %" ++ pfx ++ "_kb : (" ++ rep ++ ") -> " ++ shd)
+        k_cur = "%" ++ pfx ++ "_kg"
+    }
+    b.push_line("    %" ++ pfx ++ "_k = stablehlo.transpose " ++ k_cur ++ ", dims = [1, 0, 2] : (" ++ shd ++ ") -> " ++ qh)
+
+    // V operand
+    var vv = "%" ++ v_name
+    if ty != "f32" {
+        b.push_line("    %" ++ pfx ++ "_vf = stablehlo.convert " ++ vv ++ " : (" ++ hlo_tensor_ty(s, kv, dt) ++ ") -> " ++ hlo_f32_2d(s, kv))
+        vv = "%" ++ pfx ++ "_vf"
+    }
+    b.push_line("    %" ++ pfx ++ "_vr = stablehlo.reshape " ++ vv ++ " : (" ++ hlo_f32_2d(s, kv) ++ ") -> " ++ skd)
+    var v_cur = "%" ++ pfx ++ "_vr"
+    if kh != h {
+        let rep = "tensor<" ++ s.to_text() ++ "x" ++ kh.to_text() ++ "x" ++ group.to_text() ++ "x" ++ d.to_text() ++ "xf32>"
+        b.push_line("    %" ++ pfx ++ "_vb = stablehlo.broadcast_in_dim " ++ v_cur ++ ", dims = [0, 1, 3] : (" ++ skd ++ ") -> " ++ rep)
+        b.push_line("    %" ++ pfx ++ "_vg = stablehlo.reshape %" ++ pfx ++ "_vb : (" ++ rep ++ ") -> " ++ shd)
+        v_cur = "%" ++ pfx ++ "_vg"
+    }
+    b.push_line("    %" ++ pfx ++ "_v = stablehlo.transpose " ++ v_cur ++ ", dims = [1, 0, 2] : (" ++ shd ++ ") -> " ++ qh)
+
+    b.push_line("    %" ++ pfx ++ "_dots = stablehlo.dot_general %" ++ pfx ++ "_q, %" ++ pfx ++ "_k, batching_dims = [0] x [0], contracting_dims = [2] x [2] : (" ++ qh ++ ", " ++ qh ++ ") -> " ++ scores)
+    b.push_line("    %" ++ pfx ++ "_df = stablehlo.constant dense<" ++ d.to_text() ++ ".0> : " ++ scores)
+    b.push_line("    %" ++ pfx ++ "_scale = stablehlo.rsqrt %" ++ pfx ++ "_df : " ++ scores)
+    b.push_line("    %" ++ pfx ++ "_logits0 = stablehlo.multiply %" ++ pfx ++ "_dots, %" ++ pfx ++ "_scale : " ++ scores)
+    b.push_line("    %" ++ pfx ++ "_neg = stablehlo.constant dense<0xFF800000> : tensor<f32>")
+    var logits = "%" ++ pfx ++ "_logits0"
+    if causal {
+        let ints = "tensor<" ++ h.to_text() ++ "x" ++ s.to_text() ++ "x" ++ s.to_text() ++ "xi32>"
+        let bools = "tensor<" ++ h.to_text() ++ "x" ++ s.to_text() ++ "x" ++ s.to_text() ++ "xi1>"
+        b.push_line("    %" ++ pfx ++ "_rows = stablehlo.iota dim = 1 : " ++ ints)
+        b.push_line("    %" ++ pfx ++ "_keys = stablehlo.iota dim = 2 : " ++ ints)
+        b.push_line("    %" ++ pfx ++ "_mask = stablehlo.compare GE, %" ++ pfx ++ "_rows, %" ++ pfx ++ "_keys, SIGNED : (" ++ ints ++ ", " ++ ints ++ ") -> " ++ bools)
+        b.push_line("    %" ++ pfx ++ "_inv = stablehlo.broadcast_in_dim %" ++ pfx ++ "_neg, dims = [] : (tensor<f32>) -> " ++ scores)
+        b.push_line("    %" ++ pfx ++ "_masked = stablehlo.select %" ++ pfx ++ "_mask, " ++ logits ++ ", %" ++ pfx ++ "_inv : " ++ bools ++ ", " ++ scores)
+        logits = "%" ++ pfx ++ "_masked"
+    }
+    b.push_line("    %" ++ pfx ++ "_max = stablehlo.reduce(" ++ logits ++ " init: %" ++ pfx ++ "_neg) applies stablehlo.maximum across dimensions = [2] : (" ++ scores ++ ", tensor<f32>) -> " ++ reduced)
+    b.push_line("    %" ++ pfx ++ "_maxb = stablehlo.broadcast_in_dim %" ++ pfx ++ "_max, dims = [0, 1] : (" ++ reduced ++ ") -> " ++ scores)
+    b.push_line("    %" ++ pfx ++ "_shifted = stablehlo.subtract " ++ logits ++ ", %" ++ pfx ++ "_maxb : " ++ scores)
+    b.push_line("    %" ++ pfx ++ "_weights = stablehlo.exponential %" ++ pfx ++ "_shifted : " ++ scores)
+    b.push_line("    %" ++ pfx ++ "_zero = stablehlo.constant dense<0.0> : tensor<f32>")
+    b.push_line("    %" ++ pfx ++ "_mass = stablehlo.reduce(%" ++ pfx ++ "_weights init: %" ++ pfx ++ "_zero) applies stablehlo.add across dimensions = [2] : (" ++ scores ++ ", tensor<f32>) -> " ++ reduced)
+    b.push_line("    %" ++ pfx ++ "_massb = stablehlo.broadcast_in_dim %" ++ pfx ++ "_mass, dims = [0, 1] : (" ++ reduced ++ ") -> " ++ scores)
+    b.push_line("    %" ++ pfx ++ "_probs = stablehlo.divide %" ++ pfx ++ "_weights, %" ++ pfx ++ "_massb : " ++ scores)
+    b.push_line("    %" ++ pfx ++ "_ctx = stablehlo.dot_general %" ++ pfx ++ "_probs, %" ++ pfx ++ "_v, batching_dims = [0] x [0], contracting_dims = [2] x [1] : (" ++ scores ++ ", " ++ qh ++ ") -> " ++ qh)
+    b.push_line("    %" ++ pfx ++ "_t = stablehlo.transpose %" ++ pfx ++ "_ctx, dims = [1, 0, 2] : (" ++ qh ++ ") -> " ++ shd)
+    b.push_line("    %" ++ pfx ++ "_outf = stablehlo.reshape %" ++ pfx ++ "_t : (" ++ shd ++ ") -> " ++ hlo_f32_2d(s, query))
+    let op = if ty == "f32" { "reshape" } else { "convert" }
+    b.push_line("    %" ++ out_name ++ " = stablehlo." ++ op ++ " %" ++ pfx ++ "_outf : (" ++ hlo_f32_2d(s, query) ++ ") -> " ++ hlo_tensor_ty(s, query, dt))
+}
+
+pure fn hlo_emit_broadcast_if_needed(
+    b text.TextBuilder,
+    pfx Text,
+    src_name Text,
+    src_sh TensorShape,
+    dst_sh TensorShape
+) Text {
+    let sr = src_sh.rows.raw()
+    let sc = src_sh.cols.raw()
+    let dr = dst_sh.rows.raw()
+    let dc = dst_sh.cols.raw()
+    if sr == dr && sc == dc {
+        return "%" ++ src_name
+    }
+    let st = hlo_tensor_ty(sr, sc, src_sh.dtype)
+    let dt_s = hlo_tensor_ty(dr, dc, dst_sh.dtype)
+    if sr == 1 && sc == dc {
+        let vec = "tensor<" ++ sc.to_text() ++ "x" ++ src_sh.dtype.hlo_ty() ++ ">"
+        b.push_line("    %" ++ pfx ++ "_sq = stablehlo.reshape %" ++ src_name ++ " : (" ++ st ++ ") -> " ++ vec)
+        b.push_line("    %" ++ pfx ++ "_bc = stablehlo.broadcast_in_dim %" ++ pfx ++ "_sq, dims = [1] : (" ++ vec ++ ") -> " ++ dt_s)
+        return "%" ++ pfx ++ "_bc"
+    }
+    if sc == 1 && sr == dr {
+        let vec = "tensor<" ++ sr.to_text() ++ "x" ++ src_sh.dtype.hlo_ty() ++ ">"
+        b.push_line("    %" ++ pfx ++ "_sq = stablehlo.reshape %" ++ src_name ++ " : (" ++ st ++ ") -> " ++ vec)
+        b.push_line("    %" ++ pfx ++ "_bc = stablehlo.broadcast_in_dim %" ++ pfx ++ "_sq, dims = [0] : (" ++ vec ++ ") -> " ++ dt_s)
+        return "%" ++ pfx ++ "_bc"
+    }
+    let sc_ty = "tensor<" ++ src_sh.dtype.hlo_ty() ++ ">"
+    b.push_line("    %" ++ pfx ++ "_sq = stablehlo.reshape %" ++ src_name ++ " : (" ++ st ++ ") -> " ++ sc_ty)
+    b.push_line("    %" ++ pfx ++ "_bc = stablehlo.broadcast_in_dim %" ++ pfx ++ "_sq, dims = [] : (" ++ sc_ty ++ ") -> " ++ dt_s)
+    "%" ++ pfx ++ "_bc"
+}
+
+impl CompiledGraph {
+    /// Emits complete, IREE-compatible StableHLO MLIR (`module { func.func @main ... }`).
+    pub pure fn emit_stablehlo(self) Result[Text, Text] {
+        let g = self.module
+        let b = text.TextBuilder.new()
+        b.push_line("// Generated by Pure-Taut `packages/taut-gpu/graph/` (StableHLO MLIR)")
+        b.push_line("// Graph `" ++ g.name ++ "` | opt=" ++ self.opt_mode.name() ++ " | stages=" ++ self.stages.len().to_text())
+        b.push_line("module {")
+        b.push("  func.func @main(")
+        let pn = g.params.len()
+        var pi = 0
+        while pi < pn {
+            let p = g.params[pi]
+            if pi > 0 {
+                b.push(", ")
+            }
+            b.push("%" ++ p.name ++ ": " ++ hlo_tensor_ty(p.shape.rows.raw(), p.shape.cols.raw(), p.shape.dtype))
+            pi += 1
+        }
+        let ret_sh = gp_find_tensor_shape(g, g.ret_name)
+        let ret_ty = hlo_tensor_ty(ret_sh.rows.raw(), ret_sh.cols.raw(), ret_sh.dtype)
+        b.push_line(") -> " ++ ret_ty ++ " {")
+
+        var ni = 0
+        for nd in g.nodes {
+            let pfx = "n" ++ ni.to_text()
+            let r = nd.out_shape.rows.raw()
+            let c = nd.out_shape.cols.raw()
+            let dt = nd.out_shape.dtype
+            let out_ty = hlo_tensor_ty(r, c, dt)
+            match nd.op {
+                GoMatMul => {
+                    let sa = gp_find_tensor_shape(g, nd.inputs[0])
+                    let sb = gp_find_tensor_shape(g, nd.inputs[1])
+                    let ta = hlo_tensor_ty(sa.rows.raw(), sa.cols.raw(), sa.dtype)
+                    let tb = hlo_tensor_ty(sb.rows.raw(), sb.cols.raw(), sb.dtype)
+                    b.push_line("    %" ++ nd.out_name ++ " = stablehlo.dot_general %" ++ nd.inputs[0] ++ ", %" ++ nd.inputs[1] ++ ", contracting_dims = [1] x [0] : (" ++ ta ++ ", " ++ tb ++ ") -> " ++ out_ty)
+                }
+                GoRmsNorm => {
+                    let fty = hlo_f32_2d(r, c)
+                    let r1 = "tensor<" ++ r.to_text() ++ "xf32>"
+                    b.push_line("    %" ++ pfx ++ "_sq = stablehlo.multiply %" ++ nd.inputs[0] ++ ", %" ++ nd.inputs[0] ++ " : " ++ fty)
+                    b.push_line("    %" ++ pfx ++ "_z = stablehlo.constant dense<0.0> : tensor<f32>")
+                    b.push_line("    %" ++ pfx ++ "_sum = stablehlo.reduce(%" ++ pfx ++ "_sq init: %" ++ pfx ++ "_z) applies stablehlo.add across dimensions = [1] : (" ++ fty ++ ", tensor<f32>) -> " ++ r1)
+                    b.push_line("    %" ++ pfx ++ "_invd = stablehlo.constant dense<" ++ c.to_text() ++ ".0> : " ++ r1)
+                    b.push_line("    %" ++ pfx ++ "_mean = stablehlo.divide %" ++ pfx ++ "_sum, %" ++ pfx ++ "_invd : " ++ r1)
+                    b.push_line("    %" ++ pfx ++ "_eps = stablehlo.constant dense<1.0e-5> : " ++ r1)
+                    b.push_line("    %" ++ pfx ++ "_var = stablehlo.add %" ++ pfx ++ "_mean, %" ++ pfx ++ "_eps : " ++ r1)
+                    b.push_line("    %" ++ pfx ++ "_rsq = stablehlo.rsqrt %" ++ pfx ++ "_var : " ++ r1)
+                    b.push_line("    %" ++ pfx ++ "_rsqb = stablehlo.broadcast_in_dim %" ++ pfx ++ "_rsq, dims = [0] : (" ++ r1 ++ ") -> " ++ fty)
+                    b.push_line("    %" ++ pfx ++ "_norm = stablehlo.multiply %" ++ nd.inputs[0] ++ ", %" ++ pfx ++ "_rsqb : " ++ fty)
+                    let sw = gp_find_tensor_shape(g, nd.inputs[1])
+                    let wb = hlo_emit_broadcast_if_needed(b, pfx ++ "_w", nd.inputs[1], sw, nd.out_shape)
+                    b.push_line("    %" ++ nd.out_name ++ " = stablehlo.multiply %" ++ pfx ++ "_norm, " ++ wb ++ " : " ++ fty)
+                }
+                GoLayerNorm => {
+                    let fty = hlo_f32_2d(r, c)
+                    let r1 = "tensor<" ++ r.to_text() ++ "xf32>"
+                    b.push_line("    %" ++ pfx ++ "_z = stablehlo.constant dense<0.0> : tensor<f32>")
+                    b.push_line("    %" ++ pfx ++ "_sum = stablehlo.reduce(%" ++ nd.inputs[0] ++ " init: %" ++ pfx ++ "_z) applies stablehlo.add across dimensions = [1] : (" ++ fty ++ ", tensor<f32>) -> " ++ r1)
+                    b.push_line("    %" ++ pfx ++ "_df = stablehlo.constant dense<" ++ c.to_text() ++ ".0> : " ++ r1)
+                    b.push_line("    %" ++ pfx ++ "_mu = stablehlo.divide %" ++ pfx ++ "_sum, %" ++ pfx ++ "_df : " ++ r1)
+                    b.push_line("    %" ++ pfx ++ "_mub = stablehlo.broadcast_in_dim %" ++ pfx ++ "_mu, dims = [0] : (" ++ r1 ++ ") -> " ++ fty)
+                    b.push_line("    %" ++ pfx ++ "_xc = stablehlo.subtract %" ++ nd.inputs[0] ++ ", %" ++ pfx ++ "_mub : " ++ fty)
+                    b.push_line("    %" ++ pfx ++ "_sq = stablehlo.multiply %" ++ pfx ++ "_xc, %" ++ pfx ++ "_xc : " ++ fty)
+                    b.push_line("    %" ++ pfx ++ "_vsum = stablehlo.reduce(%" ++ pfx ++ "_sq init: %" ++ pfx ++ "_z) applies stablehlo.add across dimensions = [1] : (" ++ fty ++ ", tensor<f32>) -> " ++ r1)
+                    b.push_line("    %" ++ pfx ++ "_var = stablehlo.divide %" ++ pfx ++ "_vsum, %" ++ pfx ++ "_df : " ++ r1)
+                    b.push_line("    %" ++ pfx ++ "_eps = stablehlo.constant dense<1.0e-5> : " ++ r1)
+                    b.push_line("    %" ++ pfx ++ "_ve = stablehlo.add %" ++ pfx ++ "_var, %" ++ pfx ++ "_eps : " ++ r1)
+                    b.push_line("    %" ++ pfx ++ "_rsq = stablehlo.rsqrt %" ++ pfx ++ "_ve : " ++ r1)
+                    b.push_line("    %" ++ pfx ++ "_rsqb = stablehlo.broadcast_in_dim %" ++ pfx ++ "_rsq, dims = [0] : (" ++ r1 ++ ") -> " ++ fty)
+                    b.push_line("    %" ++ pfx ++ "_norm = stablehlo.multiply %" ++ pfx ++ "_xc, %" ++ pfx ++ "_rsqb : " ++ fty)
+                    let sw = gp_find_tensor_shape(g, nd.inputs[1])
+                    let wb = hlo_emit_broadcast_if_needed(b, pfx ++ "_w", nd.inputs[1], sw, nd.out_shape)
+                    b.push_line("    %" ++ nd.out_name ++ " = stablehlo.multiply %" ++ pfx ++ "_norm, " ++ wb ++ " : " ++ fty)
+                }
+                GoRope => {
+                    let d = if c >= 1 && c <= 65536 { tile.tile_head_width(c) } else { 1 }
+                    let heads = if c >= d { c / d } else { 1 }
+                    let shd = "tensor<" ++ r.to_text() ++ "x" ++ heads.to_text() ++ "x" ++ d.to_text() ++ "xf32>"
+                    b.push_line("    %" ++ pfx ++ "_r = stablehlo.reshape %" ++ nd.inputs[0] ++ " : (" ++ hlo_f32_2d(r, c) ++ ") -> " ++ shd)
+                    let rot = hlo_emit_rotate(b, pfx, "%" ++ pfx ++ "_r", r, heads, d, dt.hlo_ty())
+                    b.push_line("    %" ++ nd.out_name ++ " = stablehlo.reshape " ++ rot ++ " : (" ++ shd ++ ") -> " ++ out_ty)
+                }
+                GoGqaAttention => {
+                    let sk = gp_find_tensor_shape(g, nd.inputs[1])
+                    hlo_emit_gqa(
+                        b,
+                        pfx,
+                        nd.inputs[0],
+                        nd.inputs[1],
+                        nd.inputs[2],
+                        nd.out_name,
+                        r,
+                        c,
+                        sk.cols.raw(),
+                        dt,
+                        nd.causal
+                    )
+                }
+                GoSwiGlu => {
+                    b.push_line("    %" ++ pfx ++ "_neg = stablehlo.negate %" ++ nd.inputs[0] ++ " : " ++ out_ty)
+                    b.push_line("    %" ++ pfx ++ "_exp = stablehlo.exponential %" ++ pfx ++ "_neg : " ++ out_ty)
+                    b.push_line("    %" ++ pfx ++ "_one = stablehlo.constant dense<1.0> : " ++ out_ty)
+                    b.push_line("    %" ++ pfx ++ "_den = stablehlo.add %" ++ pfx ++ "_one, %" ++ pfx ++ "_exp : " ++ out_ty)
+                    b.push_line("    %" ++ pfx ++ "_silu = stablehlo.divide %" ++ nd.inputs[0] ++ ", %" ++ pfx ++ "_den : " ++ out_ty)
+                    b.push_line("    %" ++ nd.out_name ++ " = stablehlo.multiply %" ++ pfx ++ "_silu, %" ++ nd.inputs[1] ++ " : " ++ out_ty)
+                }
+                GoSoftmax => {
+                    let r1 = "tensor<" ++ r.to_text() ++ "xf32>"
+                    b.push_line("    %" ++ pfx ++ "_ninf = stablehlo.constant dense<0xFF800000> : tensor<f32>")
+                    b.push_line("    %" ++ pfx ++ "_max = stablehlo.reduce(%" ++ nd.inputs[0] ++ " init: %" ++ pfx ++ "_ninf) applies stablehlo.maximum across dimensions = [1] : (" ++ out_ty ++ ", tensor<f32>) -> " ++ r1)
+                    b.push_line("    %" ++ pfx ++ "_maxb = stablehlo.broadcast_in_dim %" ++ pfx ++ "_max, dims = [0] : (" ++ r1 ++ ") -> " ++ out_ty)
+                    b.push_line("    %" ++ pfx ++ "_sh = stablehlo.subtract %" ++ nd.inputs[0] ++ ", %" ++ pfx ++ "_maxb : " ++ out_ty)
+                    b.push_line("    %" ++ pfx ++ "_ex = stablehlo.exponential %" ++ pfx ++ "_sh : " ++ out_ty)
+                    b.push_line("    %" ++ pfx ++ "_z = stablehlo.constant dense<0.0> : tensor<f32>")
+                    b.push_line("    %" ++ pfx ++ "_sum = stablehlo.reduce(%" ++ pfx ++ "_ex init: %" ++ pfx ++ "_z) applies stablehlo.add across dimensions = [1] : (" ++ out_ty ++ ", tensor<f32>) -> " ++ r1)
+                    b.push_line("    %" ++ pfx ++ "_sumb = stablehlo.broadcast_in_dim %" ++ pfx ++ "_sum, dims = [0] : (" ++ r1 ++ ") -> " ++ out_ty)
+                    b.push_line("    %" ++ nd.out_name ++ " = stablehlo.divide %" ++ pfx ++ "_ex, %" ++ pfx ++ "_sumb : " ++ out_ty)
+                }
+                GoAdd | GoSub | GoMul => {
+                    let sa = gp_find_tensor_shape(g, nd.inputs[0])
+                    let sb = gp_find_tensor_shape(g, nd.inputs[1])
+                    let la = hlo_emit_broadcast_if_needed(b, pfx ++ "_a", nd.inputs[0], sa, nd.out_shape)
+                    let lb = hlo_emit_broadcast_if_needed(b, pfx ++ "_b", nd.inputs[1], sb, nd.out_shape)
+                    let hop = match nd.op {
+                        GoAdd => "add"
+                        GoSub => "subtract"
+                        _ => "multiply"
+                    }
+                    b.push_line("    %" ++ nd.out_name ++ " = stablehlo." ++ hop ++ " " ++ la ++ ", " ++ lb ++ " : " ++ out_ty)
+                }
+                GoSilu => {
+                    b.push_line("    %" ++ pfx ++ "_neg = stablehlo.negate %" ++ nd.inputs[0] ++ " : " ++ out_ty)
+                    b.push_line("    %" ++ pfx ++ "_exp = stablehlo.exponential %" ++ pfx ++ "_neg : " ++ out_ty)
+                    b.push_line("    %" ++ pfx ++ "_one = stablehlo.constant dense<1.0> : " ++ out_ty)
+                    b.push_line("    %" ++ pfx ++ "_den = stablehlo.add %" ++ pfx ++ "_one, %" ++ pfx ++ "_exp : " ++ out_ty)
+                    b.push_line("    %" ++ nd.out_name ++ " = stablehlo.divide %" ++ nd.inputs[0] ++ ", %" ++ pfx ++ "_den : " ++ out_ty)
+                }
+                GoRelu => {
+                    b.push_line("    %" ++ pfx ++ "_zero = stablehlo.constant dense<0.0> : " ++ out_ty)
+                    b.push_line("    %" ++ nd.out_name ++ " = stablehlo.maximum %" ++ nd.inputs[0] ++ ", %" ++ pfx ++ "_zero : " ++ out_ty)
+                }
+                GoReduceSum | GoReduceMax => {
+                    let sx = gp_find_tensor_shape(g, nd.inputs[0])
+                    let in_ty = hlo_tensor_ty(sx.rows.raw(), sx.cols.raw(), sx.dtype)
+                    let red_len = if nd.axis == 0 { sx.cols.raw() } else { sx.rows.raw() }
+                    let r1 = "tensor<" ++ red_len.to_text() ++ "x" ++ dt.hlo_ty() ++ ">"
+                    let is_sum = match nd.op {
+                        GoReduceSum => true
+                        _ => false
+                    }
+                    let init_lit = if is_sum { "0.0" } else { "0xFF800000" }
+                    let red_op = if is_sum { "stablehlo.add" } else { "stablehlo.maximum" }
+                    b.push_line("    %" ++ pfx ++ "_init = stablehlo.constant dense<" ++ init_lit ++ "> : tensor<" ++ dt.hlo_ty() ++ ">")
+                    b.push_line("    %" ++ pfx ++ "_red = stablehlo.reduce(%" ++ nd.inputs[0] ++ " init: %" ++ pfx ++ "_init) applies " ++ red_op ++ " across dimensions = [" ++ nd.axis.to_text() ++ "] : (" ++ in_ty ++ ", tensor<" ++ dt.hlo_ty() ++ ">) -> " ++ r1)
+                    b.push_line("    %" ++ nd.out_name ++ " = stablehlo.reshape %" ++ pfx ++ "_red : (" ++ r1 ++ ") -> " ++ out_ty)
+                }
+                GoTranspose => {
+                    let sx = gp_find_tensor_shape(g, nd.inputs[0])
+                    let in_ty = hlo_tensor_ty(sx.rows.raw(), sx.cols.raw(), sx.dtype)
+                    b.push_line("    %" ++ nd.out_name ++ " = stablehlo.transpose %" ++ nd.inputs[0] ++ ", dims = [1, 0] : (" ++ in_ty ++ ") -> " ++ out_ty)
+                }
+                GoConcat => {
+                    let sa = gp_find_tensor_shape(g, nd.inputs[0])
+                    let sb = gp_find_tensor_shape(g, nd.inputs[1])
+                    let ta = hlo_tensor_ty(sa.rows.raw(), sa.cols.raw(), sa.dtype)
+                    let tb = hlo_tensor_ty(sb.rows.raw(), sb.cols.raw(), sb.dtype)
+                    b.push_line("    %" ++ nd.out_name ++ " = stablehlo.concatenate %" ++ nd.inputs[0] ++ ", %" ++ nd.inputs[1] ++ ", dim = " ++ nd.axis.to_text() ++ " : (" ++ ta ++ ", " ++ tb ++ ") -> " ++ out_ty)
+                }
+                GoSlice => {
+                    let sx = gp_find_tensor_shape(g, nd.inputs[0])
+                    let in_ty = hlo_tensor_ty(sx.rows.raw(), sx.cols.raw(), sx.dtype)
+                    let spec = if nd.axis == 0 {
+                        "[" ++ nd.slice_start.to_text() ++ ":" ++ nd.slice_end.to_text() ++ ", 0:" ++ sx.cols.raw().to_text() ++ "]"
+                    } else {
+                        "[0:" ++ sx.rows.raw().to_text() ++ ", " ++ nd.slice_start.to_text() ++ ":" ++ nd.slice_end.to_text() ++ "]"
+                    }
+                    b.push_line("    %" ++ nd.out_name ++ " = stablehlo.slice %" ++ nd.inputs[0] ++ " " ++ spec ++ " : (" ++ in_ty ++ ") -> " ++ out_ty)
+                }
+            }
+            if ni < 1048576 {
+                ni += 1
+            }
+        }
+
+        b.push_line("    return %" ++ g.ret_name ++ " : " ++ ret_ty)
+        b.push_line("  }")
+        b.push_line("}")
+        Ok(b.finish())
+    }
+}

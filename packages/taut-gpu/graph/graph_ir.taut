@@ -1,0 +1,827 @@
+// packages/taut-gpu/graph/graph_ir.taut
+// Pure-Taut Flat-Arena `@gpu.graph` IR, Shape/Broadcast/Stride Inference & Fail-Closed Validator
+// (`D-75` Stage 1 Wave 1C — `crates/taut-gpu/src/tensor_graph.rs` replacement).
+
+import std.encoding.json
+import std.ffi
+import std.text
+import taut_gpu.tile
+
+// =========================================================================
+// 1. Nominal `@distinct` Arena IDs & `@ffi.repr(UInt8)` Tag Enums
+// =========================================================================
+
+@distinct @derive(Eq, Ord, Hash, Display)
+pub type GraphNodeId = Int where self >= 0
+
+@distinct @derive(Eq, Ord, Hash, Display)
+pub type TensorId = Int where self >= 0
+
+@distinct @derive(Eq, Ord, Hash, Display)
+pub type ShapeDim = Int where self >= 1 && self <= 1048576
+
+@distinct @derive(Eq, Ord, Hash, Display)
+pub type StageId = Int where self >= 0
+
+@distinct @derive(Eq, Ord, Hash, Display)
+pub type ArenaSlotId = Int where self >= 0
+
+pub const GRAPH_IR_SCHEMA_VERSION Int = 1
+
+@ffi.repr(UInt8)
+pub enum GraphOpKind {
+    GoMatMul       = 0
+    GoRmsNorm      = 1
+    GoLayerNorm    = 2
+    GoRope         = 3
+    GoGqaAttention = 4
+    GoSwiGlu       = 5
+    GoSoftmax      = 6
+    GoAdd          = 7
+    GoSub          = 8
+    GoMul          = 9
+    GoSilu         = 10
+    GoRelu         = 11
+    GoReduceSum    = 12
+    GoReduceMax    = 13
+    GoTranspose    = 14
+    GoConcat       = 15
+    GoSlice        = 16
+}
+
+impl GraphOpKind {
+    pub pure fn parse(raw Text) Result[GraphOpKind, Text] {
+        let s = raw.trim().to_ascii_lower()
+        if s == "matmul" || s == "tg_matmul" {
+            return Ok(GoMatMul)
+        }
+        if s == "rmsnorm" || s == "tg_rmsnorm" {
+            return Ok(GoRmsNorm)
+        }
+        if s == "layernorm" || s == "tg_layernorm" {
+            return Ok(GoLayerNorm)
+        }
+        if s == "rope" || s == "tg_rope" {
+            return Ok(GoRope)
+        }
+        if s == "gqa_attention" || s == "tg_gqa_attention" {
+            return Ok(GoGqaAttention)
+        }
+        if s == "swiglu" || s == "tg_swiglu" {
+            return Ok(GoSwiGlu)
+        }
+        if s == "softmax" || s == "tg_softmax" {
+            return Ok(GoSoftmax)
+        }
+        if s == "add" || s == "tg_add" {
+            return Ok(GoAdd)
+        }
+        if s == "sub" || s == "tg_sub" {
+            return Ok(GoSub)
+        }
+        if s == "mul" || s == "tg_mul" {
+            return Ok(GoMul)
+        }
+        if s == "silu" || s == "tg_silu" {
+            return Ok(GoSilu)
+        }
+        if s == "relu" || s == "tg_relu" {
+            return Ok(GoRelu)
+        }
+        if s == "reduce_sum" || s == "tg_reduce_sum" {
+            return Ok(GoReduceSum)
+        }
+        if s == "reduce_max" || s == "tg_reduce_max" {
+            return Ok(GoReduceMax)
+        }
+        if s == "transpose" || s == "tg_transpose" {
+            return Ok(GoTranspose)
+        }
+        if s == "concat" || s == "tg_concat" {
+            return Ok(GoConcat)
+        }
+        if s == "slice" || s == "tg_slice" {
+            return Ok(GoSlice)
+        }
+        Err("unsupported @gpu.graph op `" ++ raw ++ "`")
+    }
+
+    pub pure fn name(self) Text {
+        match self {
+            GoMatMul => "matmul"
+            GoRmsNorm => "rmsnorm"
+            GoLayerNorm => "layernorm"
+            GoRope => "rope"
+            GoGqaAttention => "gqa_attention"
+            GoSwiGlu => "swiglu"
+            GoSoftmax => "softmax"
+            GoAdd => "add"
+            GoSub => "sub"
+            GoMul => "mul"
+            GoSilu => "silu"
+            GoRelu => "relu"
+            GoReduceSum => "reduce_sum"
+            GoReduceMax => "reduce_max"
+            GoTranspose => "transpose"
+            GoConcat => "concat"
+            GoSlice => "slice"
+        }
+    }
+}
+
+@ffi.repr(UInt8)
+pub enum GraphOptMode {
+    OptNone          = 0
+    OptGeneralFusion = 1
+}
+
+impl GraphOptMode {
+    pub pure fn parse(raw Text) Result[GraphOptMode, Text] {
+        let s = raw.trim().to_ascii_lower()
+        if s == "none" {
+            return Ok(OptNone)
+        }
+        if s == "+general_fusion" || s == "none,+general_fusion" || s == "general_fusion" || s == "default" {
+            return Ok(OptGeneralFusion)
+        }
+        Err("unsupported --opt mode `" ++ raw ++ "` (expected: none|+general_fusion|none,+general_fusion)")
+    }
+
+    pub pure fn name(self) Text {
+        match self {
+            OptNone => "none"
+            OptGeneralFusion => "+general_fusion"
+        }
+    }
+}
+
+@ffi.repr(UInt8)
+pub enum FusedStageKind {
+    FsRmsNormQkv          = 0
+    FsRmsNormGateUpSwiGlu = 1
+    FsRmsNormMatMul       = 2
+    FsDualMatMul          = 3
+    FsGqaAttention        = 4
+    FsMatMulEpilogue      = 5
+    FsSingle              = 6
+}
+
+impl FusedStageKind {
+    pub pure fn name(self) Text {
+        match self {
+            FsRmsNormQkv => "fused_norm_qkv"
+            FsRmsNormGateUpSwiGlu => "fused_norm_swiglu"
+            FsRmsNormMatMul => "fused_norm_matmul"
+            FsDualMatMul => "fused_dual_matmul"
+            FsGqaAttention => "gqa_flash_decode"
+            FsMatMulEpilogue => "matmul_epilogue"
+            FsSingle => "single"
+        }
+    }
+}
+
+// =========================================================================
+// 2. Tensor Shape, Stride, Broadcast & Flat-Arena Graph Nodes
+// =========================================================================
+
+pub record TensorShape {
+    pub rows     ShapeDim
+    pub cols     ShapeDim
+    pub stride_r Int
+    pub stride_c Int
+    pub dtype    tile.TileDType
+}
+
+impl TensorShape {
+    pub pure fn row_major(rows Int, cols Int, dtype tile.TileDType) Result[TensorShape, Text] {
+        let r = match ShapeDim.try_from(rows) {
+            Some(v) => v
+            None => { return Err("invalid tensor row dimension " ++ rows.to_text()) }
+        }
+        let c = match ShapeDim.try_from(cols) {
+            Some(v) => v
+            None => { return Err("invalid tensor col dimension " ++ cols.to_text()) }
+        }
+        Ok(TensorShape { rows = r, cols = c, stride_r = cols, stride_c = 1, dtype })
+    }
+
+    pub pure fn numel(self) Int {
+        let r = self.rows.raw()
+        let c = self.cols.raw()
+        if r <= 65536 && c <= 65536 { r * c } else { 0 }
+    }
+
+    pub pure fn byte_size(self) Int {
+        let r = self.rows.raw()
+        let c = self.cols.raw()
+        if r >= 1 && r <= 65536 && c >= 1 && c <= 65536 {
+            let n = r * c
+            if n >= 1 && n <= 33554432 {
+                let bnum = self.dtype.bytes_num()
+                (n * bnum + 31) / 32
+            } else if n >= 1 && n <= 134217728 {
+                let eb = self.dtype.elem_bytes_ceil()
+                if eb >= 1 && eb <= 8 { n * eb } else { 0 }
+            } else {
+                0
+            }
+        } else {
+            0
+        }
+    }
+
+    pub pure fn to_json(self) json.JsonValue {
+        var obj = json.JsonValue.object()
+        obj.put("rows", json.JInt(self.rows.raw()))
+        obj.put("cols", json.JInt(self.cols.raw()))
+        obj.put("stride_r", json.JInt(self.stride_r))
+        obj.put("stride_c", json.JInt(self.stride_c))
+        obj.put("dtype", json.JStr(self.dtype.name()))
+        obj.put("bytes", json.JInt(self.byte_size()))
+        obj
+    }
+}
+
+pub record GraphTensor {
+    pub id       TensorId
+    pub name     Text
+    pub shape    TensorShape
+    pub is_input Bool
+}
+
+impl GraphTensor {
+    pub pure fn new(id TensorId, name Text, shape TensorShape, is_input Bool) GraphTensor {
+        GraphTensor { id, name, shape, is_input }
+    }
+}
+
+pub record GraphNode {
+    pub id          GraphNodeId
+    pub op          GraphOpKind
+    pub inputs      List[Text]
+    pub out_name    Text
+    pub axis        Int
+    pub slice_start Int
+    pub slice_end   Int
+    pub causal      Bool
+    pub out_shape   TensorShape
+}
+
+impl GraphNode {
+    pub pure fn new(
+        id GraphNodeId,
+        op GraphOpKind,
+        inputs List[Text],
+        out_name Text,
+        out_shape TensorShape
+    ) GraphNode {
+        GraphNode {
+            id,
+            op,
+            inputs,
+            out_name,
+            axis = 1,
+            slice_start = 0,
+            slice_end = 0,
+            causal = true,
+            out_shape
+        }
+    }
+
+    pub pure fn with_slice(self, axis Int, start Int, end Int) GraphNode {
+        GraphNode { ..self, axis, slice_start = start, slice_end = end }
+    }
+
+    pub pure fn with_axis(self, axis Int) GraphNode {
+        GraphNode { ..self, axis }
+    }
+
+    pub pure fn to_json(self) json.JsonValue {
+        var obj = json.JsonValue.object()
+        obj.put("id", json.JInt(self.id.raw()))
+        obj.put("op", json.JStr(self.op.name()))
+        var iarr = json.JsonValue.array()
+        for inp in self.inputs {
+            iarr.append(json.JStr(inp))
+        }
+        obj.put("inputs", iarr)
+        obj.put("out", json.JStr(self.out_name))
+        obj.put("axis", json.JInt(self.axis))
+        obj.put("slice_start", json.JInt(self.slice_start))
+        obj.put("slice_end", json.JInt(self.slice_end))
+        obj.put("causal", json.JBool(self.causal))
+        obj.put("out_shape", self.out_shape.to_json())
+        obj
+    }
+}
+
+pub record GraphModule {
+    pub name     Text
+    pub params   List[GraphTensor]
+    pub nodes    List[GraphNode]
+    pub ret_name Text
+}
+
+// =========================================================================
+// 3. Fail-Closed Shape, Broadcast & Stride Inference
+// =========================================================================
+
+pure fn g_find_shape(names List[Text], shapes List[TensorShape], target Text) Option[TensorShape] {
+    let n = names.len()
+    let sn = shapes.len()
+    let lim = if n < sn { n } else { sn }
+    var i = 0
+    while i < lim {
+        if names[i] == target {
+            return Some(shapes[i])
+        }
+        i += 1
+    }
+    None
+}
+
+pure fn g_broadcast_dim(a Int, b Int) Result[Int, Text] {
+    if a == b {
+        return Ok(a)
+    }
+    if a == 1 {
+        return Ok(b)
+    }
+    if b == 1 {
+        return Ok(a)
+    }
+    Err("incompatible broadcast dimensions " ++ a.to_text() ++ " vs " ++ b.to_text())
+}
+
+impl GraphModule {
+    pub pure fn new(
+        name Text,
+        params List[GraphTensor],
+        nodes List[GraphNode],
+        ret_name Text
+    ) GraphModule {
+        GraphModule { name, params, nodes, ret_name }
+    }
+
+    /// Validates all inputs, resolves output shapes/broadcasts/strides fail-closed, and rejects Float64 on GPU export.
+    pub pure fn validate_and_infer(self, reject_f64 Bool) Result[GraphModule, Text] {
+        var names List[Text] = []
+        var shapes List[TensorShape] = []
+        for p in self.params {
+            if reject_f64 && p.shape.dtype.is_float64() {
+                return Err("error[E0844]: Float64 parameter `" ++ p.name ++ "` unsupported for GPU export")
+            }
+            match g_find_shape(names, shapes, p.name) {
+                Some(_) => { return Err("duplicate graph parameter `" ++ p.name ++ "`") }
+                None => {}
+            }
+            names.push(p.name)
+            shapes.push(p.shape)
+        }
+
+        var inferred List[GraphNode] = []
+        for nd in self.nodes {
+            let out_sh = match nd.op {
+                GoMatMul => {
+                    if nd.inputs.len() != 2 {
+                        return Err("matmul `" ++ nd.out_name ++ "` requires 2 inputs")
+                    }
+                    let sa = match g_find_shape(names, shapes, nd.inputs[0]) {
+                        Some(s) => s
+                        None => { return Err("unknown tensor `" ++ nd.inputs[0] ++ "` in matmul") }
+                    }
+                    let sb = match g_find_shape(names, shapes, nd.inputs[1]) {
+                        Some(s) => s
+                        None => { return Err("unknown tensor `" ++ nd.inputs[1] ++ "` in matmul") }
+                    }
+                    if sa.cols.raw() != sb.rows.raw() {
+                        return Err(
+                            "matmul shape mismatch on `"
+                            ++ nd.out_name
+                            ++ "`: ["
+                            ++ sa.rows.raw().to_text()
+                            ++ ","
+                            ++ sa.cols.raw().to_text()
+                            ++ "] @ ["
+                            ++ sb.rows.raw().to_text()
+                            ++ ","
+                            ++ sb.cols.raw().to_text()
+                            ++ "]"
+                        )
+                    }
+                    TensorShape.row_major(sa.rows.raw(), sb.cols.raw(), sa.dtype)?
+                }
+                GoRmsNorm | GoLayerNorm => {
+                    if nd.inputs.len() != 2 {
+                        return Err(nd.op.name() ++ " `" ++ nd.out_name ++ "` requires 2 inputs (x, weight)")
+                    }
+                    let sx = match g_find_shape(names, shapes, nd.inputs[0]) {
+                        Some(s) => s
+                        None => { return Err("unknown tensor `" ++ nd.inputs[0] ++ "` in norm") }
+                    }
+                    let sw = match g_find_shape(names, shapes, nd.inputs[1]) {
+                        Some(s) => s
+                        None => { return Err("unknown tensor `" ++ nd.inputs[1] ++ "` in norm weight") }
+                    }
+                    if sw.cols.raw() != sx.cols.raw() || sw.rows.raw() != 1 {
+                        return Err(
+                            "norm weight shape mismatch on `"
+                            ++ nd.out_name
+                            ++ "`: expected [1,"
+                            ++ sx.cols.raw().to_text()
+                            ++ "], got ["
+                            ++ sw.rows.raw().to_text()
+                            ++ ","
+                            ++ sw.cols.raw().to_text()
+                            ++ "]"
+                        )
+                    }
+                    sx
+                }
+                GoRope | GoSoftmax | GoSilu | GoRelu => {
+                    if nd.inputs.len() != 1 {
+                        return Err(nd.op.name() ++ " `" ++ nd.out_name ++ "` requires 1 input")
+                    }
+                    match g_find_shape(names, shapes, nd.inputs[0]) {
+                        Some(s) => s
+                        None => { return Err("unknown tensor `" ++ nd.inputs[0] ++ "` in " ++ nd.op.name()) }
+                    }
+                }
+                GoGqaAttention => {
+                    if nd.inputs.len() != 3 {
+                        return Err("gqa_attention `" ++ nd.out_name ++ "` requires 3 inputs (q, k, v)")
+                    }
+                    let sq = match g_find_shape(names, shapes, nd.inputs[0]) {
+                        Some(s) => s
+                        None => { return Err("unknown query tensor `" ++ nd.inputs[0] ++ "`") }
+                    }
+                    let sk = match g_find_shape(names, shapes, nd.inputs[1]) {
+                        Some(s) => s
+                        None => { return Err("unknown key tensor `" ++ nd.inputs[1] ++ "`") }
+                    }
+                    let sv = match g_find_shape(names, shapes, nd.inputs[2]) {
+                        Some(s) => s
+                        None => { return Err("unknown value tensor `" ++ nd.inputs[2] ++ "`") }
+                    }
+                    if sq.rows.raw() != sk.rows.raw() || sk.rows.raw() != sv.rows.raw()
+                        || sk.cols.raw() != sv.cols.raw() {
+                        return Err("gqa_attention sequence or K/V shape mismatch on `" ++ nd.out_name ++ "`")
+                    }
+                    if sq.cols.raw() % sk.cols.raw() != 0 {
+                        return Err(
+                            "gqa_attention q_dim "
+                            ++ sq.cols.raw().to_text()
+                            ++ " is not divisible by kv_dim "
+                            ++ sk.cols.raw().to_text()
+                        )
+                    }
+                    if sk.cols.raw() <= 65536 {
+                        let hw = tile.tile_head_width(sk.cols.raw())
+                        if sq.cols.raw() % hw != 0 {
+                            return Err("gqa_attention q_dim not divisible by head_width")
+                        }
+                    }
+                    sq
+                }
+                GoSwiGlu | GoAdd | GoSub | GoMul => {
+                    if nd.inputs.len() != 2 {
+                        return Err(nd.op.name() ++ " `" ++ nd.out_name ++ "` requires 2 inputs")
+                    }
+                    let sa = match g_find_shape(names, shapes, nd.inputs[0]) {
+                        Some(s) => s
+                        None => { return Err("unknown lhs tensor `" ++ nd.inputs[0] ++ "`") }
+                    }
+                    let sb = match g_find_shape(names, shapes, nd.inputs[1]) {
+                        Some(s) => s
+                        None => { return Err("unknown rhs tensor `" ++ nd.inputs[1] ++ "`") }
+                    }
+                    let br = g_broadcast_dim(sa.rows.raw(), sb.rows.raw())?
+                    let bc = g_broadcast_dim(sa.cols.raw(), sb.cols.raw())?
+                    TensorShape.row_major(br, bc, sa.dtype)?
+                }
+                GoReduceSum | GoReduceMax => {
+                    if nd.inputs.len() != 1 {
+                        return Err(nd.op.name() ++ " `" ++ nd.out_name ++ "` requires 1 input")
+                    }
+                    let sx = match g_find_shape(names, shapes, nd.inputs[0]) {
+                        Some(s) => s
+                        None => { return Err("unknown tensor `" ++ nd.inputs[0] ++ "` in reduce") }
+                    }
+                    if nd.axis == 0 {
+                        TensorShape.row_major(1, sx.cols.raw(), sx.dtype)?
+                    } else if nd.axis == 1 {
+                        TensorShape.row_major(sx.rows.raw(), 1, sx.dtype)?
+                    } else {
+                        return Err("invalid reduce axis " ++ nd.axis.to_text() ++ " (expected 0 or 1)")
+                    }
+                }
+                GoTranspose => {
+                    if nd.inputs.len() != 1 {
+                        return Err("transpose `" ++ nd.out_name ++ "` requires 1 input")
+                    }
+                    let sx = match g_find_shape(names, shapes, nd.inputs[0]) {
+                        Some(s) => s
+                        None => { return Err("unknown tensor `" ++ nd.inputs[0] ++ "` in transpose") }
+                    }
+                    TensorShape.row_major(sx.cols.raw(), sx.rows.raw(), sx.dtype)?
+                }
+                GoConcat => {
+                    if nd.inputs.len() != 2 {
+                        return Err("concat `" ++ nd.out_name ++ "` requires 2 inputs")
+                    }
+                    let sa = match g_find_shape(names, shapes, nd.inputs[0]) {
+                        Some(s) => s
+                        None => { return Err("unknown lhs tensor `" ++ nd.inputs[0] ++ "` in concat") }
+                    }
+                    let sb = match g_find_shape(names, shapes, nd.inputs[1]) {
+                        Some(s) => s
+                        None => { return Err("unknown rhs tensor `" ++ nd.inputs[1] ++ "` in concat") }
+                    }
+                    if nd.axis == 0 {
+                        if sa.cols.raw() != sb.cols.raw() {
+                            return Err("concat axis 0 requires equal col dimensions")
+                        }
+                        if sa.rows.raw() > 524288 || sb.rows.raw() > 524288 {
+                            return Err("concat row sum exceeds max ShapeDim")
+                        }
+                        TensorShape.row_major(sa.rows.raw() + sb.rows.raw(), sa.cols.raw(), sa.dtype)?
+                    } else if nd.axis == 1 {
+                        if sa.rows.raw() != sb.rows.raw() {
+                            return Err("concat axis 1 requires equal row dimensions")
+                        }
+                        if sa.cols.raw() > 524288 || sb.cols.raw() > 524288 {
+                            return Err("concat col sum exceeds max ShapeDim")
+                        }
+                        TensorShape.row_major(sa.rows.raw(), sa.cols.raw() + sb.cols.raw(), sa.dtype)?
+                    } else {
+                        return Err("invalid concat axis " ++ nd.axis.to_text())
+                    }
+                }
+                GoSlice => {
+                    if nd.inputs.len() != 1 {
+                        return Err("slice `" ++ nd.out_name ++ "` requires 1 input")
+                    }
+                    let sx = match g_find_shape(names, shapes, nd.inputs[0]) {
+                        Some(s) => s
+                        None => { return Err("unknown tensor `" ++ nd.inputs[0] ++ "` in slice") }
+                    }
+                    let dim_len = if nd.axis == 0 { sx.rows.raw() } else { sx.cols.raw() }
+                    if nd.slice_start < 0 || nd.slice_end <= nd.slice_start || nd.slice_end > dim_len {
+                        return Err(
+                            "slice ["
+                            ++ nd.slice_start.to_text()
+                            ++ ".."
+                            ++ nd.slice_end.to_text()
+                            ++ ") out of bounds for dim "
+                            ++ dim_len.to_text()
+                        )
+                    }
+                    let span = nd.slice_end - nd.slice_start
+                    if nd.axis == 0 {
+                        TensorShape.row_major(span, sx.cols.raw(), sx.dtype)?
+                    } else {
+                        TensorShape.row_major(sx.rows.raw(), span, sx.dtype)?
+                    }
+                }
+            }
+            if reject_f64 && out_sh.dtype.is_float64() {
+                return Err("error[E0844]: Float64 output `" ++ nd.out_name ++ "` unsupported for GPU export")
+            }
+            names.push(nd.out_name)
+            shapes.push(out_sh)
+            inferred.push(GraphNode { ..nd, out_shape = out_sh })
+        }
+
+        match g_find_shape(names, shapes, self.ret_name) {
+            None => { return Err("graph return tensor `" ++ self.ret_name ++ "` is undefined") }
+            Some(_) => {}
+        }
+        Ok(GraphModule { name = self.name, params = self.params, nodes = inferred, ret_name = self.ret_name })
+    }
+
+    pub pure fn to_json(self) json.JsonValue {
+        var obj = json.JsonValue.object()
+        obj.put("schema_version", json.JInt(GRAPH_IR_SCHEMA_VERSION))
+        obj.put("name", json.JStr(self.name))
+        obj.put("return", json.JStr(self.ret_name))
+        var parr = json.JsonValue.array()
+        for p in self.params {
+            var po = json.JsonValue.object()
+            po.put("name", json.JStr(p.name))
+            po.put("rows", json.JInt(p.shape.rows.raw()))
+            po.put("cols", json.JInt(p.shape.cols.raw()))
+            po.put("dtype", json.JStr(p.shape.dtype.name()))
+            parr.append(po)
+        }
+        obj.put("params", parr)
+        var narr = json.JsonValue.array()
+        for nd in self.nodes {
+            narr.append(nd.to_json())
+        }
+        obj.put("nodes", narr)
+        obj
+    }
+
+    /// Parses canonical `@gpu.graph` JSON (`schema_version = 1`) fail-closed.
+    pub pure fn from_json(raw Text) Result[GraphModule, Text] {
+        let root = match json.parse(raw) {
+            Ok(v) => v
+            Err(e) => { return Err("failed to parse graph JSON: " ++ e) }
+        }
+        let name = match root.get_str("name") {
+            Some(s) => s
+            None => { return Err("graph JSON missing required `name`") }
+        }
+        let ret_name = match root.get_str("return") {
+            Some(s) => s
+            None => { return Err("graph JSON missing required `return`") }
+        }
+        var params List[GraphTensor] = []
+        match root.get("params") {
+            Some(json.JArr(items)) => {
+                var pi = 0
+                for item in items {
+                    let pname = match item.get_str("name") {
+                        Some(s) => s
+                        None => { return Err("param missing `name`") }
+                    }
+                    let rows = match item.get_int("rows") {
+                        Some(v) => v
+                        None => { return Err("param `" ++ pname ++ "` missing `rows`") }
+                    }
+                    let cols = match item.get_int("cols") {
+                        Some(v) => v
+                        None => { return Err("param `" ++ pname ++ "` missing `cols`") }
+                    }
+                    let dt_str = match item.get_str("dtype") {
+                        Some(s) => s
+                        None => "f32"
+                    }
+                    let dt = tile.TileDType.parse(dt_str)?
+                    let sh = TensorShape.row_major(rows, cols, dt)?
+                    let pid = if pi >= 0 { pi } else { 0 }
+                    params.push(GraphTensor.new(TensorId.from(pid), pname, sh, true))
+                    if pi >= 0 && pi < 1048576 {
+                        pi += 1
+                    }
+                }
+            }
+            _ => { return Err("graph JSON missing `params` array") }
+        }
+        var nodes List[GraphNode] = []
+        let dummy_sh = TensorShape.row_major(1, 1, tile.TdF32)?
+        match root.get("nodes") {
+            Some(json.JArr(items)) => {
+                var ni = 0
+                for item in items {
+                    let op_s = match item.get_str("op") {
+                        Some(s) => s
+                        None => { return Err("node missing `op`") }
+                    }
+                    let op = GraphOpKind.parse(op_s)?
+                    let out_name = match item.get_str("out") {
+                        Some(s) => s
+                        None => { return Err("node missing `out`") }
+                    }
+                    var inps List[Text] = []
+                    match item.get("inputs") {
+                        Some(json.JArr(arr)) => {
+                            for iv in arr {
+                                match iv {
+                                    json.JStr(sv) => inps.push(sv)
+                                    _ => { return Err("node input must be string") }
+                                }
+                            }
+                        }
+                        _ => { return Err("node `" ++ out_name ++ "` missing `inputs` array") }
+                    }
+                    let axis = match item.get_int("axis") {
+                        Some(v) => v
+                        None => 1
+                    }
+                    let s_start = match item.get_int("slice_start") {
+                        Some(v) => v
+                        None => 0
+                    }
+                    let s_end = match item.get_int("slice_end") {
+                        Some(v) => v
+                        None => 0
+                    }
+                    let causal = match item.get_bool("causal") {
+                        Some(v) => v
+                        None => true
+                    }
+                    let nid = if ni >= 0 { ni } else { 0 }
+                    nodes.push(
+                        GraphNode {
+                            id = GraphNodeId.from(nid),
+                            op,
+                            inputs = inps,
+                            out_name,
+                            axis,
+                            slice_start = s_start,
+                            slice_end = s_end,
+                            causal,
+                            out_shape = dummy_sh
+                        }
+                    )
+                    if ni >= 0 && ni < 1048576 {
+                        ni += 1
+                    }
+                }
+            }
+            _ => { return Err("graph JSON missing `nodes` array") }
+        }
+        GraphModule.new(name, params, nodes, ret_name).validate_and_infer(false)
+    }
+}
+
+// =========================================================================
+// 4. Built-in Canonical Transformer Graph Presets (Exact CI Fixtures)
+// =========================================================================
+
+pub pure fn preset_qkv() Result[GraphModule, Text] {
+    let sx = TensorShape.row_major(3, 67, tile.TdF32)?
+    let snw = TensorShape.row_major(1, 67, tile.TdF32)?
+    let swq = TensorShape.row_major(67, 2, tile.TdF32)?
+    let swk = TensorShape.row_major(67, 1, tile.TdF32)?
+    let swv = TensorShape.row_major(67, 1, tile.TdF32)?
+    let d = TensorShape.row_major(1, 1, tile.TdF32)?
+    let g = GraphModule.new(
+        "project_qkv",
+        [
+            GraphTensor.new(TensorId.from(0), "x", sx, true),
+            GraphTensor.new(TensorId.from(1), "nw", snw, true),
+            GraphTensor.new(TensorId.from(2), "wq", swq, true),
+            GraphTensor.new(TensorId.from(3), "wk", swk, true),
+            GraphTensor.new(TensorId.from(4), "wv", swv, true)
+        ],
+        [
+            GraphNode.new(GraphNodeId.from(0), GoRmsNorm, ["x", "nw"], "h", d),
+            GraphNode.new(GraphNodeId.from(1), GoMatMul, ["h", "wq"], "q", d),
+            GraphNode.new(GraphNodeId.from(2), GoMatMul, ["h", "wk"], "k", d),
+            GraphNode.new(GraphNodeId.from(3), GoMatMul, ["h", "wv"], "v", d),
+            GraphNode.new(GraphNodeId.from(4), GoGqaAttention, ["q", "k", "v"], "out", d)
+        ],
+        "out"
+    )
+    g.validate_and_infer(true)
+}
+
+pub pure fn preset_swiglu() Result[GraphModule, Text] {
+    let sx = TensorShape.row_major(3, 67, tile.TdF32)?
+    let snw = TensorShape.row_major(1, 67, tile.TdF32)?
+    let sw = TensorShape.row_major(67, 7, tile.TdF32)?
+    let d = TensorShape.row_major(1, 1, tile.TdF32)?
+    // Deliberately defines `u` before `g` to exercise non-commutative fusion (matches dense_stages.py)
+    let g = GraphModule.new(
+        "gated",
+        [
+            GraphTensor.new(TensorId.from(0), "x", sx, true),
+            GraphTensor.new(TensorId.from(1), "nw", snw, true),
+            GraphTensor.new(TensorId.from(2), "gate", sw, true),
+            GraphTensor.new(TensorId.from(3), "up", sw, true)
+        ],
+        [
+            GraphNode.new(GraphNodeId.from(0), GoRmsNorm, ["x", "nw"], "h", d),
+            GraphNode.new(GraphNodeId.from(1), GoMatMul, ["h", "up"], "u", d),
+            GraphNode.new(GraphNodeId.from(2), GoMatMul, ["h", "gate"], "g", d),
+            GraphNode.new(GraphNodeId.from(3), GoSwiGlu, ["g", "u"], "out", d)
+        ],
+        "out"
+    )
+    g.validate_and_infer(true)
+}
+
+pub pure fn preset_gqa_rope() Result[GraphModule, Text] {
+    let sq = TensorShape.row_major(3, 256, tile.TdF32)?
+    let sk = TensorShape.row_major(3, 128, tile.TdF32)?
+    let d = TensorShape.row_major(1, 1, tile.TdF32)?
+    let g = GraphModule.new(
+        "rotated",
+        [
+            GraphTensor.new(TensorId.from(0), "q", sq, true),
+            GraphTensor.new(TensorId.from(1), "k", sk, true),
+            GraphTensor.new(TensorId.from(2), "v", sk, true)
+        ],
+        [
+            GraphNode.new(GraphNodeId.from(0), GoRope, ["q"], "rq", d),
+            GraphNode.new(GraphNodeId.from(1), GoRope, ["k"], "rk", d),
+            GraphNode.new(GraphNodeId.from(2), GoGqaAttention, ["rq", "rk", "v"], "out", d)
+        ],
+        "out"
+    )
+    g.validate_and_infer(true)
+}
+
+pub pure fn preset_rope() Result[GraphModule, Text] {
+    let sx = TensorShape.row_major(3, 7, tile.TdF32)?
+    let d = TensorShape.row_major(1, 1, tile.TdF32)?
+    let g = GraphModule.new(
+        "rotary",
+        [GraphTensor.new(TensorId.from(0), "x", sx, true)],
+        [GraphNode.new(GraphNodeId.from(0), GoRope, ["x"], "out", d)],
+        "out"
+    )
+    g.validate_and_infer(true)
+}
