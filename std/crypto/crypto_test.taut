@@ -1,15 +1,23 @@
 // Unit tests for hardened `std.crypto`:
 //   - RFC 7748 §6.1 official X25519 test vectors + Alice/Bob DH exchange + low-order rejection
-//   - Safe OS CSPRNG `random_bytes`
-//   - Hardened `ct_eq_bytes` (`DEF-86a`: max-length scan + compiler barrier)
+//   - Safe OS CSPRNG `random_bytes` + Hardened `ct_eq_bytes` (`DEF-86a`)
+//   - FIPS 180-4 SHA-512 official test vectors
+//   - RFC 5869 Appendix A.1–A.3 HKDF-SHA256 official test vectors + bounds checks
+//   - RFC 8032 §7.1 Ed25519 official test vectors 1–3 + forged/mutated/wrong-key/non-canonical controls
+//   - RFC 8439 §2.8.2 ChaCha20-Poly1305 AEAD official test vector + tamper negative controls
+//   - NIST SP 800-38D AES-256-GCM official Test Cases 13–16 + tamper negative controls
 
-pure fn test_hex_nibble(c Int) Int {
+pure fn test_hex_nibble(c Int) Int
+    ensures result >= 0 && result <= 15
+{
     if c >= b'0' && c <= b'9' {
         c - b'0'
     } else if c >= b'a' && c <= b'f' {
         c - b'a' + 10
-    } else {
+    } else if c >= b'A' && c <= b'F' {
         c - b'A' + 10
+    } else {
+        0
     }
 }
 
@@ -17,13 +25,21 @@ pure fn test_hex_to_bytes(hex Text) Bytes {
     let n = len(hex)
     var out = bytes_new(n / 2)
     var i = 0
-    while i + 1 < n {
+    while i >= 0 && n - i >= 2 {
         let hi = test_hex_nibble(byte_at(hex, i))
         let lo = test_hex_nibble(byte_at(hex, i + 1))
         out = bytes_push(out, (hi * 16 + lo) as UInt8)
         i += 2
     }
     out
+}
+
+pure fn test_flip_byte(data Bytes, idx Int) Bytes {
+    if idx < 0 || idx >= data.len() {
+        return data
+    }
+    let b = bytes_get(data, idx) as Int
+    bytes_set(data, idx, (b ^ 1) as UInt8)
 }
 
 @test
@@ -135,4 +151,347 @@ fn test_random_bytes_and_hardened_ct_eq() {
     assert !ct_eq_bytes(text_to_bytes("secret"), text_to_bytes("secreX"))
     assert ct_eq("token-abc-123", "token-abc-123")
     assert !ct_eq("token-abc-123", "token-abc-124")
+}
+
+@test
+fn test_sha512_fips180_4_official_vectors() {
+    let h_empty = crypto_sha512_hex("")
+    assert h_empty == "cf83e1357eefb8bdf1542850d66d8007d620e4050b5715dc83f4a921d36ce9ce47d0d13c5d85f2b0ff8318d2877eec2f63b931bd47417a81a538327af927da3e"
+
+    let h_abc = crypto_sha512_hex("abc")
+    assert h_abc == "ddaf35a193617abacc417349ae20413112e6fa4e89a97ea20a9eeee64b55d39a2192992a274fc1a836ba3c23a3feebbd454d4423643ce80e2a9ac94fa54ca49f"
+
+    let msg2 = "abcdefghbcdefghicdefghijdefghijkefghijklfghijklmghijklmnhijklmnoijklmnopjklmnopqklmnopqrlmnopqrsmnopqrstnopqrstu"
+    let d2 = sha512(text_to_bytes(msg2))
+    assert d2.len() == 64
+    assert crypto_bytes_to_hex(d2) == "8e959b75dae313da8cf4f72814fc143f8f7779c6eb9f7fa17299aeadb6889018501d289e4900f7e4331b99dec4b5433ac7d329eeb6dd26545e96e55b874be909"
+    assert ct_eq_bytes(d2, crypto_sha512_bytes(text_to_bytes(msg2)))
+}
+
+@test
+fn test_hkdf_sha256_rfc5869_official_vectors() {
+    // RFC 5869 Appendix A.1 (Basic test case with SHA-256)
+    let ikm1 = test_hex_to_bytes("0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b")
+    let salt1 = test_hex_to_bytes("000102030405060708090a0b0c")
+    let info1 = test_hex_to_bytes("f0f1f2f3f4f5f6f7f8f9")
+    let prk1 = hkdf_sha256_extract(salt1, ikm1)
+    assert crypto_bytes_to_hex(prk1) == "077709362c2e32df0ddc3f0dc47bba6390b6c73bb50f9c3122ec844ad7c2b3e5"
+    match hkdf_sha256_derive(salt1, ikm1, info1, 42) {
+        Ok(okm) => {
+            assert okm.len() == 42
+            assert crypto_bytes_to_hex(okm) == "3cb25f25faacd57a90434f64d0362f2a2d2d0a90cf1a5a4c5db02d56ecc4c5bf34007208d5b887185865"
+        }
+        Err(_) => { assert false }
+    }
+
+    // RFC 5869 Appendix A.2 (Longer inputs/outputs: 80-byte IKM/salt/info, 82-byte OKM)
+    var ikm2 = bytes_new(80)
+    var salt2 = bytes_new(80)
+    var info2 = bytes_new(80)
+    var i = 0
+    while i < 80 {
+        ikm2 = bytes_push(ikm2, i as UInt8)
+        salt2 = bytes_push(salt2, (96 + i) as UInt8)
+        info2 = bytes_push(info2, (176 + i) as UInt8)
+        i += 1
+    }
+    let prk2 = hkdf_sha256_extract(salt2, ikm2)
+    assert crypto_bytes_to_hex(prk2) == "06a6b88c5853361a06104c9ceb35b45cef760014904671014a193f40c15fc244"
+    match hkdf_sha256_expand(prk2, info2, 82) {
+        Ok(okm) => {
+            assert okm.len() == 82
+            assert crypto_bytes_to_hex(okm) == "b11e398dc80327a1c8e7f78c596a49344f012eda2d4efad8a050cc4c19afa97c59045a99cac7827271cb41c65e590e09da3275600c2f09b8367793a9aca3db71cc30c58179ec3e87c14c01d5c1f3434f1d87"
+        }
+        Err(_) => { assert false }
+    }
+
+    // RFC 5869 Appendix A.3 (Zero-length salt and info)
+    let prk3 = hkdf_sha256_extract(bytes_new(0), ikm1)
+    assert crypto_bytes_to_hex(prk3) == "19ef24a32c717b167f33a91d6f648bdf96596776afdb6377ac434c1c293ccb04"
+    match hkdf_sha256_derive(bytes_new(0), ikm1, bytes_new(0), 42) {
+        Ok(okm) => {
+            assert crypto_bytes_to_hex(okm) == "8da4e775a563c18f715f802a063c5a31b8a11f5c5ee1879ec3454e5f3c738d2d9d201395faa4b61a96c8"
+        }
+        Err(_) => { assert false }
+    }
+
+    // Edge cases & negative controls
+    match hkdf_sha256_expand(prk1, info1, 0) {
+        Ok(b) => { assert b.len() == 0 }
+        Err(_) => { assert false }
+    }
+    match hkdf_sha256_expand(bytes_filled(16, 1 as UInt8), info1, 32) {
+        Err(InvalidKeyLength(_)) => {}
+        _ => { assert false }
+    }
+    match hkdf_sha256_expand(prk1, info1, -1) {
+        Err(InvalidInput(_)) => {}
+        _ => { assert false }
+    }
+    match hkdf_sha256_expand(prk1, info1, 8161) {
+        Err(InvalidInput(_)) => {}
+        _ => { assert false }
+    }
+}
+
+@test
+fn test_ed25519_rfc8032_vectors_and_negative_controls() {
+    // RFC 8032 §7.1 TEST 1 (empty message)
+    let seed1 = test_hex_to_bytes("9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60")
+    let kp1 = match ed25519_keypair_from_seed(seed1) {
+        Ok(k) => k
+        Err(_) => {
+            assert false
+            panic("unreachable")
+        }
+    }
+    let pub1 = kp1.public_key_bytes()
+    assert crypto_bytes_to_hex(pub1) == "d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a"
+    let msg1 = bytes_new(0)
+    let sig1 = ed25519_sign(kp1, msg1)
+    assert sig1.len() == 64
+    assert crypto_bytes_to_hex(sig1) == "e5564300c360ac729086e2cc806e828a84877f1eb8e5d974d873e065224901555fb8821590a33bacc61e39701cf9b46bd25bf5f0595bbe24655141438e7a100b"
+    assert ed25519_verify(pub1, msg1, sig1)
+    match Ed25519PublicKey.from_bytes(pub1) {
+        Ok(pk) => {
+            assert ct_eq_bytes(pk.as_bytes(), pub1)
+            assert pk.verify(msg1, sig1)
+        }
+        Err(_) => { assert false }
+    }
+
+    // RFC 8032 §7.1 TEST 2 (1-byte message 0x72)
+    let seed2 = test_hex_to_bytes("4ccd089b28ff96da9db6c346ec114e0f5b8a319f35aba624da8cf6ed4fb8a6fb")
+    let kp2 = match Ed25519KeyPair.from_seed(seed2) {
+        Ok(k) => k
+        Err(_) => {
+            assert false
+            panic("unreachable")
+        }
+    }
+    let pub2 = kp2.public_key().as_bytes()
+    assert crypto_bytes_to_hex(pub2) == "3d4017c3e843895a92b70aa74d1b7ebc9c982ccf2ec4968cc0cd55f12af4660c"
+    let msg2 = test_hex_to_bytes("72")
+    let sig2 = kp2.sign(msg2)
+    assert crypto_bytes_to_hex(sig2) == "92a009a9f0d4cab8720e820b5f642540a2b27b5416503f8fb3762223ebdb69da085ac1e43e15996e458f3613d0f11d8c387b2eaeb4302aeeb00d291612bb0c00"
+    assert ed25519_verify(pub2, msg2, sig2)
+
+    // RFC 8032 §7.1 TEST 3 (2-byte message 0xaf82)
+    let seed3 = test_hex_to_bytes("c5aa8df43f9f837bedb7442f31dcb7b166d38535076f094b85ce3a2e0b4458f7")
+    let kp3 = match ed25519_keypair_from_seed(seed3) {
+        Ok(k) => k
+        Err(_) => {
+            assert false
+            panic("unreachable")
+        }
+    }
+    let pub3 = kp3.public_key_bytes()
+    assert crypto_bytes_to_hex(pub3) == "fc51cd8e6218a1a38da47ed00230f0580816ed13ba3303ac5deb911548908025"
+    let msg3 = test_hex_to_bytes("af82")
+    let sig3 = ed25519_sign(kp3, msg3)
+    assert crypto_bytes_to_hex(sig3) == "6291d657deec24024827e69c3abe01a30ce548a284743a445e3680d7db5ac3ac18ff9b538d16f290ae67f760984dc6594a7c15e9716ed28dc027beceea1ec40a"
+    assert ed25519_verify(pub3, msg3, sig3)
+
+    // Negative controls: forged signature (R or S bit flip), mutated msg, wrong key, non-canonical S >= L, bad lengths
+    assert !ed25519_verify(pub1, msg1, test_flip_byte(sig1, 0))
+    assert !ed25519_verify(pub1, msg1, test_flip_byte(sig1, 32))
+    assert !ed25519_verify(pub1, msg1, test_flip_byte(sig1, 63))
+    assert !ed25519_verify(pub2, test_hex_to_bytes("73"), sig2)
+    assert !ed25519_verify(pub3, test_hex_to_bytes("af8200"), sig3)
+    assert !ed25519_verify(pub2, msg1, sig1)
+    assert !ed25519_verify(bytes_filled(31, 0 as UInt8), msg1, sig1)
+    assert !ed25519_verify(pub1, msg1, bytes_filled(63, 0 as UInt8))
+
+    // Non-canonical S == L must be rejected (malleability guard)
+    var non_canon_sig = bytes_append_range(bytes_new(64), sig1, 0, 32)
+    non_canon_sig = bytes_append(non_canon_sig, test_hex_to_bytes("edd3f55c1a631258d69cf7a2def9de1400000000000000000000000000000010"))
+    assert !ed25519_verify(pub1, msg1, non_canon_sig)
+
+    // Non-canonical public key y >= 2^255 - 19 must be rejected
+    let non_canon_pub = test_hex_to_bytes("edffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f")
+    assert !ed25519_verify(non_canon_pub, msg1, sig1)
+    match Ed25519PublicKey.from_bytes(non_canon_pub) {
+        Err(InvalidInput(_)) => {}
+        _ => { assert false }
+    }
+    match ed25519_keypair_from_seed(bytes_filled(16, 1 as UInt8)) {
+        Err(InvalidKeyLength(_)) => {}
+        _ => { assert false }
+    }
+
+    // OS CSPRNG live keypair generation & sign/verify roundtrip
+    match Ed25519KeyPair.generate() {
+        Ok(rand_kp) => {
+            let m = text_to_bytes("taut-ed25519-live-roundtrip")
+            let s = rand_kp.sign(m)
+            assert rand_kp.public_key().verify(m, s)
+            assert !rand_kp.public_key().verify(text_to_bytes("tampered"), s)
+        }
+        Err(_) => { assert false }
+    }
+}
+
+@test
+fn test_chacha20_poly1305_rfc8439_vector_and_tamper_controls() {
+    // RFC 8439 §2.8.2 official AEAD test vector
+    let key = test_hex_to_bytes("808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9f")
+    let nonce = test_hex_to_bytes("070000004041424344454647")
+    let aad = test_hex_to_bytes("50515253c0c1c2c3c4c5c6c7")
+    let pt = text_to_bytes("Ladies and Gentlemen of the class of '99: If I could offer you only one tip for the future, sunscreen would be it.")
+    let exp_ct_tag = "d31a8d34648e60db7b86afbc53ef7ec2a4aded51296e08fea9e2b5a736ee62d63dbea45e8ca9671282fafb69da92728b1a71de0a9e060b2905d6a5b67ecd3b3692ddbd7f2d778b8c9803aee328091b58fab324e4fad675945585808b4831d7bc3ff4def08e4b7a9de576d26586cec64b61161ae10b594f09e26a7e902ecbd0600691"
+
+    let sealed = match chacha20_poly1305_seal(key, nonce, aad, pt) {
+        Ok(b) => b
+        Err(_) => {
+            assert false
+            bytes_new(0)
+        }
+    }
+    assert crypto_bytes_to_hex(sealed) == exp_ct_tag
+
+    match chacha20_poly1305_open(key, nonce, aad, sealed) {
+        Ok(opened) => { assert ct_eq_bytes(opened, pt) }
+        Err(_) => { assert false }
+    }
+
+    // Empty plaintext & empty AAD roundtrip
+    match chacha20_poly1305_seal(key, nonce, bytes_new(0), bytes_new(0)) {
+        Ok(empty_sealed) => {
+            assert empty_sealed.len() == 16
+            match chacha20_poly1305_open(key, nonce, bytes_new(0), empty_sealed) {
+                Ok(out) => { assert out.len() == 0 }
+                Err(_) => { assert false }
+            }
+        }
+        Err(_) => { assert false }
+    }
+
+    // Tamper & validation negative controls
+    match chacha20_poly1305_open(key, nonce, aad, test_flip_byte(sealed, 0)) {
+        Err(AuthenticationFailed(_)) => {}
+        _ => { assert false }
+    }
+    match chacha20_poly1305_open(key, nonce, aad, test_flip_byte(sealed, sealed.len() - 1)) {
+        Err(AuthenticationFailed(_)) => {}
+        _ => { assert false }
+    }
+    match chacha20_poly1305_open(key, nonce, test_flip_byte(aad, 0), sealed) {
+        Err(AuthenticationFailed(_)) => {}
+        _ => { assert false }
+    }
+    match chacha20_poly1305_open(test_flip_byte(key, 0), nonce, aad, sealed) {
+        Err(AuthenticationFailed(_)) => {}
+        _ => { assert false }
+    }
+    match chacha20_poly1305_open(key, test_flip_byte(nonce, 0), aad, sealed) {
+        Err(AuthenticationFailed(_)) => {}
+        _ => { assert false }
+    }
+    match chacha20_poly1305_open(key, nonce, aad, bytes_filled(15, 0 as UInt8)) {
+        Err(AuthenticationFailed(_)) => {}
+        _ => { assert false }
+    }
+    match chacha20_poly1305_seal(bytes_filled(16, 0 as UInt8), nonce, aad, pt) {
+        Err(InvalidKeyLength(_)) => {}
+        _ => { assert false }
+    }
+    match chacha20_poly1305_seal(key, bytes_filled(8, 0 as UInt8), aad, pt) {
+        Err(InvalidNonceLength(_)) => {}
+        _ => { assert false }
+    }
+}
+
+@test
+fn test_aes256_gcm_nist_sp800_38d_vectors_and_tamper_controls() {
+    // NIST SP 800-38D / McGrew-Viega Test Case 13 (K=0^256, IV=0^96, P="", A="")
+    let k0 = bytes_filled(32, 0 as UInt8)
+    let iv0 = bytes_filled(12, 0 as UInt8)
+    match aes256_gcm_seal(k0, iv0, bytes_new(0), bytes_new(0)) {
+        Ok(out) => {
+            assert crypto_bytes_to_hex(out) == "530f8afbc74536b9a963b4f1c4cb738b"
+            match aes256_gcm_open(k0, iv0, bytes_new(0), out) {
+                Ok(pt) => { assert pt.len() == 0 }
+                Err(_) => { assert false }
+            }
+        }
+        Err(_) => { assert false }
+    }
+
+    // Test Case 14 (K=0^256, IV=0^96, P=0^128, A="")
+    let p14 = bytes_filled(16, 0 as UInt8)
+    match aes256_gcm_seal(k0, iv0, bytes_new(0), p14) {
+        Ok(out) => {
+            assert crypto_bytes_to_hex(out) == "cea7403d4d606b6e074ec5d3baf39d18d0d1c8a799996bf0265b98b5d48ab919"
+            match aes256_gcm_open(k0, iv0, bytes_new(0), out) {
+                Ok(pt) => { assert ct_eq_bytes(pt, p14) }
+                Err(_) => { assert false }
+            }
+        }
+        Err(_) => { assert false }
+    }
+
+    // Test Case 15 (64-byte plaintext, empty AAD)
+    let k15 = test_hex_to_bytes("feffe9928665731c6d6a8f9467308308feffe9928665731c6d6a8f9467308308")
+    let iv15 = test_hex_to_bytes("cafebabefacedbaddecaf888")
+    let p15 = test_hex_to_bytes("d9313225f88406e5a55909c5aff5269a86a7a9531534f7da2e4c303d8a318a721c3c0c95956809532fcf0e2449a6b525b16aedf5aa0de657ba637b391aafd255")
+    match aes256_gcm_seal(k15, iv15, bytes_new(0), p15) {
+        Ok(out) => {
+            assert crypto_bytes_to_hex(out) == "522dc1f099567d07f47f37a32a84427d643a8cdcbfe5c0c97598a2bd2555d1aa8cb08e48590dbb3da7b08b1056828838c5f61e6393ba7a0abcc9f662898015adb094dac5d93471bdec1a502270e3cc6c"
+            match aes256_gcm_open(k15, iv15, bytes_new(0), out) {
+                Ok(pt) => { assert ct_eq_bytes(pt, p15) }
+                Err(_) => { assert false }
+            }
+        }
+        Err(_) => { assert false }
+    }
+
+    // Test Case 16 (60-byte non-block-aligned plaintext + 20-byte non-block-aligned AAD)
+    let p16 = test_hex_to_bytes("d9313225f88406e5a55909c5aff5269a86a7a9531534f7da2e4c303d8a318a721c3c0c95956809532fcf0e2449a6b525b16aedf5aa0de657ba637b39")
+    let a16 = test_hex_to_bytes("feedfacedeadbeeffeedfacedeadbeefabaddad2")
+    let sealed16 = match aes256_gcm_seal(k15, iv15, a16, p16) {
+        Ok(b) => b
+        Err(_) => {
+            assert false
+            bytes_new(0)
+        }
+    }
+    assert crypto_bytes_to_hex(sealed16) == "522dc1f099567d07f47f37a32a84427d643a8cdcbfe5c0c97598a2bd2555d1aa8cb08e48590dbb3da7b08b1056828838c5f61e6393ba7a0abcc9f66276fc6ece0f4e1768cddf8853bb2d551b"
+    match aes256_gcm_open(k15, iv15, a16, sealed16) {
+        Ok(pt) => { assert ct_eq_bytes(pt, p16) }
+        Err(_) => { assert false }
+    }
+
+    // Tamper & validation negative controls
+    match aes256_gcm_open(k15, iv15, a16, test_flip_byte(sealed16, 0)) {
+        Err(AuthenticationFailed(_)) => {}
+        _ => { assert false }
+    }
+    match aes256_gcm_open(k15, iv15, a16, test_flip_byte(sealed16, sealed16.len() - 1)) {
+        Err(AuthenticationFailed(_)) => {}
+        _ => { assert false }
+    }
+    match aes256_gcm_open(k15, iv15, test_flip_byte(a16, 0), sealed16) {
+        Err(AuthenticationFailed(_)) => {}
+        _ => { assert false }
+    }
+    match aes256_gcm_open(test_flip_byte(k15, 0), iv15, a16, sealed16) {
+        Err(AuthenticationFailed(_)) => {}
+        _ => { assert false }
+    }
+    match aes256_gcm_open(k15, test_flip_byte(iv15, 0), a16, sealed16) {
+        Err(AuthenticationFailed(_)) => {}
+        _ => { assert false }
+    }
+    match aes256_gcm_open(k15, iv15, a16, bytes_filled(15, 0 as UInt8)) {
+        Err(AuthenticationFailed(_)) => {}
+        _ => { assert false }
+    }
+    match aes256_gcm_seal(bytes_filled(16, 0 as UInt8), iv15, a16, p16) {
+        Err(InvalidKeyLength(_)) => {}
+        _ => { assert false }
+    }
+    match aes256_gcm_seal(k15, bytes_filled(16, 0 as UInt8), a16, p16) {
+        Err(InvalidNonceLength(_)) => {}
+        _ => { assert false }
+    }
 }

@@ -1,0 +1,261 @@
+// Taut Standard Library — Layer 2: std/context/context.taut
+// Thread-Safe Cancellation & Monotonic Deadline Propagation (`Context`, `CancelToken`, `ContextError`).
+//
+// Design properties:
+//   - Lock-free `AtomicInt` cancellation chain (`ORDER_RELEASE` write / `ORDER_ACQUIRE` read)
+//   - Arbitrary-depth parent -> child -> grandchild cancellation propagation (child never cancels parent)
+//   - Monotonic `std.time.monotonic_ns()` deadlines (immune to wall-clock adjustments); child deadlines
+//     can only tighten, never extend, an ancestor deadline
+//   - Acyclic flat handle chain guarantees deterministic Perceus RC deallocation (`live_objects == 0`)
+//   - Canonical OOP (`H13`), opaque handles (`D-63`-ready), `--strict-overflow` 0-diag verified.
+
+import std.core as ops
+import std.sync
+import std.time
+
+/// Structured reason why a `Context` became done/cancelled.
+pub enum ContextError {
+    Cancelled
+    DeadlineExceeded
+}
+
+impl ContextError {
+    pub pure fn message(self) Text {
+        match self {
+            Cancelled => "context cancelled"
+            DeadlineExceeded => "context deadline exceeded"
+        }
+    }
+}
+
+impl ops.Eq for ContextError {
+    pub pure fn eq(self, other ContextError) Bool {
+        match self {
+            Cancelled => match other {
+                Cancelled => true
+                DeadlineExceeded => false
+            }
+            DeadlineExceeded => match other {
+                Cancelled => false
+                DeadlineExceeded => true
+            }
+        }
+    }
+}
+
+impl ops.Display for ContextError {
+    pub pure fn display(self) Text {
+        self.message()
+    }
+}
+
+/// Thread-safe, hierarchical cancellation signal backed by an acyclic `AtomicInt` ancestor chain.
+/// Cancelling a parent token immediately signals all derived child tokens across threads;
+/// cancelling a child token never affects its parent or sibling tokens.
+pub record CancelToken {
+    flags List[AtomicInt]
+}
+
+impl CancelToken {
+    /// Creates an uncancellable root token (used by `Context.background()`).
+    pub pure fn none() CancelToken {
+        CancelToken { flags = [] }
+    }
+
+    /// Creates a fresh standalone cancellable token.
+    pub fn new() CancelToken {
+        var fs List[AtomicInt] = []
+        fs.push(AtomicInt.new(0))
+        CancelToken { flags = fs }
+    }
+
+    /// Signals cancellation on this token and all tokens derived from it via `.child()`.
+    /// Calling `.cancel()` on `CancelToken.none()` is a safe no-op.
+    pub fn cancel(self) {
+        let n = len(self.flags)
+        if n > 0 {
+            let own = self.flags[n - 1]
+            own.store(1, sync.ORDER_RELEASE)
+        }
+    }
+
+    /// Returns `true` if this token or any ancestor token in its chain has been cancelled.
+    pub fn is_cancelled(self) Bool {
+        let n = len(self.flags)
+        var i = 0
+        while i < n {
+            let f = self.flags[i]
+            if f.load(sync.ORDER_ACQUIRE) != 0 {
+                return true
+            }
+            i += 1
+        }
+        false
+    }
+
+    /// Derives a child token that observes cancellation of `self` (and all ancestors of `self`),
+    /// while supporting independent cancellation without affecting `self`.
+    pub fn child(self) CancelToken {
+        let n = len(self.flags)
+        var fs List[AtomicInt] = []
+        var i = 0
+        while i < n {
+            fs.push(self.flags[i])
+            i += 1
+        }
+        fs.push(AtomicInt.new(0))
+        CancelToken { flags = fs }
+    }
+}
+
+pure fn ctx_add_timeout_ns(now_ns Int, ms Int) Int {
+    if ms <= 0 {
+        return now_ns
+    }
+    let delta_ns = if ms <= 9223372036854 {
+        ms * 1000000
+    } else {
+        9223372036854775807
+    }
+    if now_ns >= 0 && now_ns <= 9223372036854775807 - delta_ns {
+        now_ns + delta_ns
+    } else if now_ns < 0 {
+        wrapping_add(now_ns, delta_ns)
+    } else {
+        9223372036854775807
+    }
+}
+
+/// Request-scoped cancellation and monotonic deadline propagation context.
+pub record Context {
+    tok          CancelToken
+    has_deadline Bool
+    deadline_val Int
+}
+
+impl Context {
+    /// Returns a non-cancellable root context with no deadline.
+    pub pure fn background() Context {
+        Context { tok = CancelToken.none(), has_deadline = false, deadline_val = 0 }
+    }
+
+    /// Creates a root context that can be explicitly cancelled via `.cancel()`.
+    pub fn with_cancel() Context {
+        Context { tok = CancelToken.new(), has_deadline = false, deadline_val = 0 }
+    }
+
+    /// Creates a cancellable context that expires after `ms` milliseconds on the monotonic clock.
+    pub fn with_timeout_ms(ms Int) Context {
+        let dl = ctx_add_timeout_ns(time.monotonic_ns(), ms)
+        Context { tok = CancelToken.new(), has_deadline = true, deadline_val = dl }
+    }
+
+    /// Creates a cancellable context that expires at monotonic timestamp `deadline_ns` (nanoseconds).
+    pub fn with_deadline_ns(deadline_ns Int) Context {
+        Context { tok = CancelToken.new(), has_deadline = true, deadline_val = deadline_ns }
+    }
+
+    /// Returns a shared handle to this context's underlying `CancelToken`.
+    pub pure fn token(self) CancelToken {
+        self.tok
+    }
+
+    /// Explicitly cancels this context and all descendant contexts derived from it.
+    /// No-op on `Context.background()`.
+    pub fn cancel(self) {
+        self.tok.cancel()
+    }
+
+    /// Returns `Some(deadline_ns)` if this context (or an ancestor) has a monotonic deadline, else `None`.
+    pub pure fn deadline_ns(self) Option[Int] {
+        if self.has_deadline {
+            Some(self.deadline_val)
+        } else {
+            None
+        }
+    }
+
+    /// Returns remaining milliseconds until the monotonic deadline (`Some(0)` if already expired),
+    /// or `None` if no deadline is attached.
+    pub fn remaining_ms(self) Option[Int] {
+        if !self.has_deadline {
+            return None
+        }
+        let now = time.monotonic_ns()
+        if now >= self.deadline_val {
+            return Some(0)
+        }
+        let diff_ns = if self.deadline_val >= 0 && now >= 0 {
+            self.deadline_val - now
+        } else {
+            wrapping_sub(self.deadline_val, now)
+        }
+        if diff_ns <= 0 {
+            Some(0)
+        } else {
+            Some(diff_ns / 1000000)
+        }
+    }
+
+    /// Returns `Some(ContextError.Cancelled)` if cancelled (directly or via any ancestor),
+    /// `Some(ContextError.DeadlineExceeded)` if the monotonic deadline has elapsed, or `None` if active.
+    pub fn err(self) Option[ContextError] {
+        if self.tok.is_cancelled() {
+            return Some(ContextError.Cancelled)
+        }
+        if self.has_deadline && time.monotonic_ns() >= self.deadline_val {
+            return Some(ContextError.DeadlineExceeded)
+        }
+        None
+    }
+
+    /// Returns `true` if this context has been cancelled (directly or via an ancestor)
+    /// or its monotonic deadline has expired.
+    pub fn is_cancelled(self) Bool {
+        match self.err() {
+            Some(_) => true
+            None => false
+        }
+    }
+
+    /// Derives a child context that inherits cancellation and any deadline from `self`,
+    /// while allowing independent cancellation of the child without cancelling `self`.
+    pub fn child(self) Context {
+        Context {
+            tok = self.tok.child(),
+            has_deadline = self.has_deadline,
+            deadline_val = self.deadline_val
+        }
+    }
+
+    /// Derives a child context with a monotonic deadline no later than `now + ms`.
+    /// If `self` already has an earlier deadline, the tighter parent deadline is preserved.
+    pub fn child_with_timeout_ms(self, ms Int) Context {
+        let cand = ctx_add_timeout_ns(time.monotonic_ns(), ms)
+        let eff = if self.has_deadline && self.deadline_val < cand {
+            self.deadline_val
+        } else {
+            cand
+        }
+        Context {
+            tok = self.tok.child(),
+            has_deadline = true,
+            deadline_val = eff
+        }
+    }
+
+    /// Derives a child context with a monotonic deadline no later than `deadline_ns`.
+    /// If `self` already has an earlier deadline, the tighter parent deadline is preserved.
+    pub fn child_with_deadline_ns(self, deadline_ns Int) Context {
+        let eff = if self.has_deadline && self.deadline_val < deadline_ns {
+            self.deadline_val
+        } else {
+            deadline_ns
+        }
+        Context {
+            tok = self.tok.child(),
+            has_deadline = true,
+            deadline_val = eff
+        }
+    }
+}

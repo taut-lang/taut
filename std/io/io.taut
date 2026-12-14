@@ -1,0 +1,555 @@
+// Taut Standard Library — Layer 1: std/io/io.taut
+// Portable Zero-Copy Byte Stream Abstraction (`Reader`, `Writer`, `Cursor`, `SpanCursor`,
+// `BufWriter`, `LimitReader`, `BytesWriter`) over `std.mem.{Span, MutSpan}`.
+//
+// Design properties:
+//   - Tier-0 / `@mem.no_heap`-friendly `Reader` & `Writer` traits operating on borrowed byte spans
+//   - Canonical OOP adapters (`H13`) with opaque handle encapsulation (`D-63`-ready)
+//   - Bounded-read DoS guards (`LimitReader`, `read_to_bytes_bounded`) preventing unbounded OOM
+//   - Zero external dependencies; Perceus RC leak-free (`live_objects == 0`); `--strict-overflow` verified.
+
+import std.core as ops
+import std.mem.{Span, MutSpan}
+
+/// Structured stream I/O failure type for `std.io` readers, writers, and buffered adapters.
+pub enum IoError {
+    UnexpectedEof(Text)
+    WriteZero(Text)
+    BufferFull(Text)
+    InvalidInput(Text)
+    LimitExceeded(Text)
+    Other(Text)
+}
+
+impl IoError {
+    pub pure fn message(self) Text {
+        match self {
+            UnexpectedEof(m) => m
+            WriteZero(m) => m
+            BufferFull(m) => m
+            InvalidInput(m) => m
+            LimitExceeded(m) => m
+            Other(m) => m
+        }
+    }
+}
+
+impl ops.Display for IoError {
+    pub pure fn display(self) Text {
+        self.message()
+    }
+}
+
+impl ops.Eq for IoError {
+    pub pure fn eq(self, other IoError) Bool {
+        match self {
+            UnexpectedEof(a) => match other {
+                UnexpectedEof(b) => a == b
+                _ => false
+            }
+            WriteZero(a) => match other {
+                WriteZero(b) => a == b
+                _ => false
+            }
+            BufferFull(a) => match other {
+                BufferFull(b) => a == b
+                _ => false
+            }
+            InvalidInput(a) => match other {
+                InvalidInput(b) => a == b
+                _ => false
+            }
+            LimitExceeded(a) => match other {
+                LimitExceeded(b) => a == b
+                _ => false
+            }
+            Other(a) => match other {
+                Other(b) => a == b
+                _ => false
+            }
+        }
+    }
+}
+
+/// Portable byte-stream reader trait (zero-copy, Tier-0 / `@mem.no_heap`-compatible).
+/// Reads up to `dst.len()` bytes into `dst`, returning the number of bytes read (`0` indicates EOF).
+pub trait Reader {
+    fn read(inout self, inout dst MutSpan[UInt8]) Result[Int, IoError]
+}
+
+/// Portable byte-stream writer trait (zero-copy, Tier-0 / `@mem.no_heap`-compatible).
+/// Writes up to `src.len()` bytes from `src`, returning the number of bytes written.
+pub trait Writer {
+    fn write(inout self, src Span[UInt8]) Result[Int, IoError]
+    fn flush(inout self) Result[Unit, IoError]
+}
+
+/// Reads the exact number of bytes required to fill `dst`, retrying short reads until complete.
+/// Fails with `IoError.UnexpectedEof` if EOF is reached before `dst` is full.
+pub fn read_exact[R Reader](inout r R, inout dst MutSpan[UInt8]) Result[Unit, IoError] {
+    let total = dst.len()
+    var filled = 0
+    while filled < total
+        invariant filled >= 0 && filled <= total && dst.len == total
+    {
+        let rem = total - filled
+        var chunk = dst.subspan(filled, rem)
+        let n = r.read(chunk)?
+        if n < 0 || n > rem {
+            return Err(IoError.InvalidInput("Reader.read returned out-of-range byte count"))
+        }
+        if n == 0 {
+            return Err(IoError.UnexpectedEof("unexpected EOF before filling destination span"))
+        }
+        filled += n
+    }
+    Ok(())
+}
+
+/// Writes the entire contents of `src` to `w`, retrying short writes until complete.
+/// Fails with `IoError.WriteZero` if the underlying writer returns `0` before completion.
+pub fn write_all[W Writer](inout w W, src Span[UInt8]) Result[Unit, IoError] {
+    let total = src.len()
+    var written = 0
+    while written < total
+        invariant written >= 0 && written <= total && src.len == total
+    {
+        let rem = total - written
+        let chunk = src.subspan(written, rem)
+        let n = w.write(chunk)?
+        if n < 0 || n > rem {
+            return Err(IoError.InvalidInput("Writer.write returned out-of-range byte count"))
+        }
+        if n == 0 {
+            return Err(IoError.WriteZero("Writer.write returned 0 bytes before completing span"))
+        }
+        written += n
+    }
+    Ok(())
+}
+
+/// Copies all bytes from `r` into `w` using a caller-provided scratch buffer `buf` (zero heap allocation).
+/// Returns total bytes copied.
+pub fn copy_with_buf[R Reader, W Writer](inout r R, inout w W, inout buf MutSpan[UInt8]) Result[Int, IoError] {
+    let cap = buf.len()
+    if cap == 0 {
+        return Err(IoError.InvalidInput("copy_with_buf requires a non-empty scratch buffer"))
+    }
+    var total = 0
+    while true
+        invariant total >= 0 && buf.len == cap
+    {
+        var chunk = buf.subspan(0, cap)
+        let n = r.read(chunk)?
+        if n < 0 || n > cap {
+            return Err(IoError.InvalidInput("Reader.read returned out-of-range byte count"))
+        }
+        if n == 0 {
+            break
+        }
+        let view = buf.subspan(0, n).as_span()
+        write_all(w, view)?
+        if total > 9223372036854775807 - n {
+            return Err(IoError.LimitExceeded("total copied byte count overflowed 64-bit Int"))
+        }
+        total += n
+    }
+    Ok(total)
+}
+
+/// Copies all bytes from `r` into `w` using a 4096-byte scratch buffer, returning total bytes copied.
+pub fn copy_all[R Reader, W Writer](inout r R, inout w W) Result[Int, IoError] {
+    let raw = unsafe { raw_alloc(4096) }
+    if (raw as Int) == 0 {
+        return Err(IoError.Other("failed to allocate 4096-byte copy scratch buffer"))
+    }
+    var msp = unsafe { MutSpan[UInt8].from_raw(raw, 4096) }
+    let res = copy_with_buf(r, w, msp)
+    unsafe { discard raw_free(raw, 4096) }
+    res
+}
+
+/// Reads all bytes from `r` into an owned `Bytes` buffer, enforcing a strict `max_bytes` ceiling.
+/// Returns `Err(IoError.LimitExceeded)` if the stream contains more than `max_bytes` bytes (DoS guard).
+pub fn read_to_bytes_bounded[R Reader](inout r R, max_bytes Int) Result[Bytes, IoError] {
+    if max_bytes < 0 {
+        return Err(IoError.InvalidInput("max_bytes must be non-negative"))
+    }
+    let raw = unsafe { raw_alloc(1024) }
+    if (raw as Int) == 0 {
+        return Err(IoError.Other("failed to allocate 1024-byte read scratch buffer"))
+    }
+    let msp = unsafe { MutSpan[UInt8].from_raw(raw, 1024) }
+    if msp.len != 1024 {
+        unsafe { discard raw_free(raw, 1024) }
+        return Err(IoError.Other("unexpected scratch span length"))
+    }
+    let init_cap = if max_bytes < 4096 { max_bytes } else { 4096 }
+    var out = bytes_new(init_cap)
+    var err_opt Option[IoError] = None
+    while true
+        invariant msp.len == 1024
+    {
+        var chunk = msp.subspan(0, 1024)
+        match r.read(chunk) {
+            Err(e) => {
+                err_opt = Some(e)
+                break
+            }
+            Ok(n) => {
+                if n < 0 || n > 1024 {
+                    err_opt = Some(IoError.InvalidInput("Reader.read returned out-of-range byte count"))
+                    break
+                }
+                if n == 0 {
+                    break
+                }
+                let cur = out.len()
+                if cur > max_bytes || n > max_bytes - cur {
+                    err_opt = Some(IoError.LimitExceeded("stream exceeded max_bytes bound"))
+                    break
+                }
+                var i = 0
+                while i < n
+                    invariant msp.len == 1024
+                {
+                    out = bytes_push(out, msp.get_byte(i))
+                    i += 1
+                }
+            }
+        }
+    }
+    unsafe { discard raw_free(raw, 1024) }
+    match err_opt {
+        Some(e) => Err(e)
+        None => Ok(out)
+    }
+}
+
+/// Zero-copy in-memory `Reader` over an owned `Bytes` buffer.
+pub record Cursor {
+    data Bytes
+    pos  Int
+    where pos >= 0
+}
+
+impl Cursor {
+    /// Creates a new `Cursor` positioned at byte offset `0`.
+    pub pure fn new(data Bytes) Cursor {
+        Cursor { data = data, pos = 0 }
+    }
+
+    /// Creates a new `Cursor` over the UTF-8 bytes of `s`.
+    pub pure fn from_text(s Text) Cursor {
+        Cursor { data = text_to_bytes(s), pos = 0 }
+    }
+
+    /// Returns the current read cursor byte offset.
+    pub pure fn position(self) Int
+        ensures result >= 0
+    {
+        self.pos
+    }
+
+    /// Returns the total length of the underlying buffer in bytes.
+    pub pure fn len(self) Int
+        ensures result >= 0
+    {
+        self.data.len()
+    }
+
+    /// Returns the number of unread bytes remaining.
+    pub pure fn remaining(self) Int
+        ensures result >= 0
+    {
+        let total = self.data.len()
+        if self.pos >= total { 0 } else { total - self.pos }
+    }
+
+    /// Returns `true` when no unread bytes remain.
+    pub pure fn is_empty(self) Bool {
+        self.remaining() == 0
+    }
+
+    /// Resets the read cursor back to byte offset `0`.
+    pub fn reset(inout self) {
+        self.pos = 0
+    }
+
+    /// Returns a zero-copy borrowed `Span[UInt8]` covering the unread portion of this cursor.
+    pub fn as_span(self) Span[UInt8] {
+        let full = Span[UInt8].from_bytes(self.data)
+        if self.pos >= full.len() {
+            Span[UInt8].empty()
+        } else {
+            full.subspan(self.pos, full.len() - self.pos)
+        }
+    }
+}
+
+impl Reader for Cursor {
+    pub fn read(inout self, inout dst MutSpan[UInt8]) Result[Int, IoError] {
+        let total = self.data.len()
+        let start = self.pos
+        let dlen = dst.len()
+        if start < 0 || start >= total || dlen == 0 {
+            return Ok(0)
+        }
+        let rem = total - start
+        let take = if dlen < rem { dlen } else { rem }
+        var i = 0
+        while i < take
+            invariant i >= 0 && dst.len == dlen
+        {
+            dst.set_byte(i, bytes_get(self.data, start + i))
+            i += 1
+        }
+        self.pos = start + take
+        Ok(take)
+    }
+}
+
+/// Zero-RC, `@mem.no_heap`-compatible in-memory `Reader` over a borrowed `Span[UInt8]`.
+pub record SpanCursor {
+    data Span[UInt8]
+    pos  Int
+    where pos >= 0
+}
+
+impl SpanCursor {
+    /// Creates a new `SpanCursor` positioned at byte offset `0`.
+    pub pure fn new(data Span[UInt8]) SpanCursor {
+        SpanCursor { data = data, pos = 0 }
+    }
+
+    /// Returns the current read offset.
+    pub pure fn position(self) Int
+        ensures result >= 0
+    {
+        self.pos
+    }
+
+    /// Returns the number of unread bytes remaining.
+    pub pure fn remaining(self) Int
+        ensures result >= 0
+    {
+        let total = self.data.len()
+        if self.pos >= total { 0 } else { total - self.pos }
+    }
+
+    /// Resets the read position back to `0`.
+    pub fn reset(inout self) {
+        self.pos = 0
+    }
+}
+
+impl Reader for SpanCursor {
+    pub fn read(inout self, inout dst MutSpan[UInt8]) Result[Int, IoError] {
+        let total = self.data.len()
+        let start = self.pos
+        let dlen = dst.len()
+        if start < 0 || start >= total || dlen == 0 {
+            return Ok(0)
+        }
+        let rem = total - start
+        let take = if dlen < rem { dlen } else { rem }
+        var i = 0
+        while i < take
+            invariant i >= 0 && dst.len == dlen && self.data.len == total
+        {
+            dst.set_byte(i, self.data.get_byte(start + i))
+            i += 1
+        }
+        self.pos = start + take
+        Ok(take)
+    }
+}
+
+/// Safe in-memory `Writer` sink backed by an owned `Bytes` buffer.
+pub record BytesWriter {
+    buf Bytes
+}
+
+impl BytesWriter {
+    /// Creates an empty `BytesWriter`.
+    pub pure fn new() BytesWriter {
+        BytesWriter { buf = bytes_new(0) }
+    }
+
+    /// Creates an empty `BytesWriter` with pre-reserved capacity `cap` bytes.
+    pub pure fn with_capacity(cap Int) BytesWriter {
+        let c = if cap > 0 { cap } else { 0 }
+        BytesWriter { buf = bytes_new(c) }
+    }
+
+    /// Returns the number of bytes written so far.
+    pub pure fn len(self) Int
+        ensures result >= 0
+    {
+        self.buf.len()
+    }
+
+    /// Returns `true` if no bytes have been written.
+    pub pure fn is_empty(self) Bool {
+        self.buf.len() == 0
+    }
+
+    /// Returns a copy of the accumulated bytes.
+    pub pure fn as_bytes(self) Bytes {
+        self.buf
+    }
+
+    /// Consumes the writer and returns the accumulated bytes.
+    pub pure fn into_bytes(self) Bytes {
+        self.buf
+    }
+
+    /// Clears all buffered bytes while keeping allocated capacity.
+    pub fn clear(inout self) {
+        self.buf = bytes_clear(self.buf)
+    }
+}
+
+impl Writer for BytesWriter {
+    pub fn write(inout self, src Span[UInt8]) Result[Int, IoError] {
+        let n = src.len()
+        var i = 0
+        while i < n
+            invariant src.len == n
+        {
+            self.buf = bytes_push(self.buf, src.get_byte(i))
+            i += 1
+        }
+        Ok(n)
+    }
+
+    pub fn flush(inout self) Result[Unit, IoError] {
+        Ok(())
+    }
+}
+
+/// Fixed-capacity buffered `Writer` adapter that coalesces small writes before flushing to `W`.
+pub record BufWriter[W Writer] {
+    inner W
+    buf   Bytes
+    cap   Int
+    where cap >= 1
+}
+
+impl[W Writer] BufWriter[W] {
+    /// Creates a `BufWriter` with a default 4096-byte internal buffer.
+    pub pure fn new(inner W) BufWriter[W] {
+        BufWriter { inner = inner, buf = bytes_new(4096), cap = 4096 }
+    }
+
+    /// Creates a `BufWriter` with explicit fixed buffer capacity `cap` (`1 <= cap <= 67108864`).
+    pub pure fn with_capacity(inner W, cap Int) Result[BufWriter[W], IoError] {
+        if cap < 1 || cap > 67108864 {
+            return Err(IoError.InvalidInput("BufWriter capacity must be in 1..=67108864"))
+        }
+        Ok(BufWriter { inner = inner, buf = bytes_new(cap), cap = cap })
+    }
+
+    /// Returns the fixed buffer capacity in bytes.
+    pub pure fn capacity(self) Int
+        ensures result >= 1
+    {
+        self.cap
+    }
+
+    /// Returns the number of currently buffered, unflushed bytes.
+    pub pure fn buffered(self) Int
+        ensures result >= 0
+    {
+        self.buf.len()
+    }
+
+    /// Flushes any buffered bytes to the inner writer and returns the inner writer.
+    pub fn into_inner(inout self) Result[W, IoError] {
+        self.flush()?
+        Ok(self.inner)
+    }
+}
+
+impl[W Writer] Writer for BufWriter[W] {
+    pub fn write(inout self, src Span[UInt8]) Result[Int, IoError] {
+        let n = src.len()
+        if n == 0 {
+            return Ok(0)
+        }
+        let cur = self.buf.len()
+        if cur > self.cap || n > self.cap - cur {
+            if cur > 0 {
+                write_all(self.inner, Span[UInt8].from_bytes(self.buf))?
+                self.buf = bytes_clear(self.buf)
+            }
+            if n >= self.cap {
+                write_all(self.inner, src)?
+                return Ok(n)
+            }
+        }
+        var i = 0
+        while i < n
+            invariant src.len == n
+        {
+            self.buf = bytes_push(self.buf, src.get_byte(i))
+            i += 1
+        }
+        Ok(n)
+    }
+
+    pub fn flush(inout self) Result[Unit, IoError] {
+        if self.buf.len() > 0 {
+            write_all(self.inner, Span[UInt8].from_bytes(self.buf))?
+            self.buf = bytes_clear(self.buf)
+        }
+        self.inner.flush()
+    }
+}
+
+/// Bounded-read security adapter that caps total bytes read from `R` at `limit`,
+/// preventing untrusted streams from triggering unbounded reads or OOM DoS.
+pub record LimitReader[R Reader] {
+    inner     R
+    remaining Int
+    where remaining >= 0
+}
+
+impl[R Reader] LimitReader[R] {
+    /// Wraps `inner` to allow reading at most `limit` bytes (`limit >= 0`).
+    pub pure fn new(inner R, limit Int) Result[LimitReader[R], IoError] {
+        if limit < 0 {
+            return Err(IoError.InvalidInput("LimitReader limit must be non-negative"))
+        }
+        Ok(LimitReader { inner = inner, remaining = limit })
+    }
+
+    /// Returns the number of bytes still permitted before hitting the limit.
+    pub pure fn remaining(self) Int
+        ensures result >= 0
+    {
+        self.remaining
+    }
+
+    /// Consumes the adapter and returns the underlying reader.
+    pub pure fn into_inner(self) R {
+        self.inner
+    }
+}
+
+impl[R Reader] Reader for LimitReader[R] {
+    pub fn read(inout self, inout dst MutSpan[UInt8]) Result[Int, IoError] {
+        let dlen = dst.len()
+        if self.remaining == 0 || dlen == 0 {
+            return Ok(0)
+        }
+        let take = if dlen < self.remaining { dlen } else { self.remaining }
+        var limited = dst.subspan(0, take)
+        let n = self.inner.read(limited)?
+        if n < 0 || n > take {
+            return Err(IoError.InvalidInput("inner Reader.read returned out-of-range byte count"))
+        }
+        self.remaining = self.remaining - n
+        Ok(n)
+    }
+}

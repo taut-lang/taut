@@ -930,15 +930,23 @@ impl ProjectLoader {
                     }
                     Item::Interface(i) => {
                         exports.all_symbols.insert(i.name.clone());
+                        let actual = if self.global_type_names.contains(&i.name) {
+                            let mangled = format!("__p{}__{}", pkg_id, i.name);
+                            pkg_renames.insert(i.name.clone(), mangled.clone());
+                            mangled
+                        } else {
+                            i.name.clone()
+                        };
+                        newly_claimed_types.push(actual.clone());
                         if i.is_pub && !pf.is_test {
-                            exports.pub_symbols.insert(i.name.clone(), i.name.clone());
+                            exports.pub_symbols.insert(i.name.clone(), actual);
                             exports
                                 .pub_symbol_pkgs
                                 .entry(i.name.clone())
                                 .or_default()
                                 .insert(pkg_id);
                         } else if i.is_pub_pkg && !pf.is_test {
-                            exports.pkg_symbols.insert(i.name.clone(), i.name.clone());
+                            exports.pkg_symbols.insert(i.name.clone(), actual);
                             exports
                                 .pub_symbol_pkgs
                                 .entry(i.name.clone())
@@ -1090,6 +1098,10 @@ impl ProjectLoader {
                 } else if let Item::Bitfield(b) = item {
                     if let Some(mangled) = pkg_renames.get(&b.name) {
                         b.name = mangled.clone();
+                    }
+                } else if let Item::Interface(i) = item {
+                    if let Some(mangled) = pkg_renames.get(&i.name) {
+                        i.name = mangled.clone();
                     }
                 }
                 if !bindings.namespaces.is_empty()

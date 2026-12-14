@@ -73,6 +73,11 @@ STDLIB_META: dict[str, tuple[str, str, str]] = {
         "Time, Clocks & Durations",
         "Monotonic and wall clocks, durations, RFC-3339 timestamps, and timezone helpers.",
     ),
+    "io": (
+        "core",
+        "Portable Zero-Copy Byte Streams",
+        "Tier-0 <code>Reader</code> and <code>Writer</code> traits over <code>Span[UInt8]</code>/<code>MutSpan[UInt8]</code>, <code>Cursor</code>, <code>SpanCursor</code>, <code>BufWriter</code>, <code>LimitReader</code>, and bounded stream helpers.",
+    ),
     "random": (
         "core",
         "Deterministic PRNG",
@@ -153,10 +158,15 @@ STDLIB_META: dict[str, tuple[str, str, str]] = {
         "Concurrency, Channels, Scheduler & Topology",
         "Mutexes, atomics, MPMC channels, N-way <code>select</code>, structured task scheduling, and pure-Taut <code>@sync.*</code> stream/view topology checks.",
     ),
+    "context": (
+        "systems",
+        "Cancellation & Deadline Propagation",
+        "Thread-safe hierarchical <code>Context</code> and <code>CancelToken</code> backed by <code>AtomicInt</code> and monotonic <code>std.time</code> deadlines.",
+    ),
     "crypto": (
         "systems",
-        "Cryptography & Hashing",
-        "SHA-256, HMAC, CSPRNG, constant-time equality, and cryptographic building blocks.",
+        "Modern Cryptography & Hashing",
+        "Constant-time RFC 8032 Ed25519, RFC 7748 X25519, RFC 8439 ChaCha20-Poly1305, NIST SP 800-38D AES-256-GCM, RFC 5869 HKDF-SHA256, SHA-256/SHA-512, HMAC, OS CSPRNG, and hardened constant-time equality.",
     ),
     "log": (
         "systems",
@@ -181,10 +191,10 @@ STDLIB_META: dict[str, tuple[str, str, str]] = {
 }
 
 NAMESPACE_ORDER = [
-    "core", "freestanding", "collections", "text", "math", "encoding", "regex", "time", "random", "testing",
+    "core", "freestanding", "collections", "text", "math", "encoding", "regex", "time", "io", "random", "testing",
     "verify", "proof", "lock", "evolve", "mem", "ffi",
     "ai", "nn", "gpu", "simd",
-    "os", "net", "db", "sync", "crypto", "log",
+    "os", "net", "db", "sync", "context", "crypto", "log",
     "web", "ui", "interop",
 ]
 

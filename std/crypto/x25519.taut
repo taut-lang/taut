@@ -9,11 +9,15 @@
 //     and constant-time rejection of all-zero low-order shared secrets (`CryptoError.LowOrderPoint`)
 //   - Safe OS CSPRNG `random_bytes(n)` backed by `arc4random_buf` / `getrandom` / `BCryptGenRandom`
 
-/// Structured cryptographic failure type for key exchange and OS CSPRNG APIs.
+/// Structured cryptographic failure type for key exchange, signatures, AEAD, KDF, and OS CSPRNG APIs.
 pub enum CryptoError {
     InvalidKeyLength(Text)
     LowOrderPoint(Text)
     RngFailure(Text)
+    InvalidNonceLength(Text)
+    AuthenticationFailed(Text)
+    InvalidInput(Text)
+    InvalidSignature(Text)
 }
 
 impl CryptoError {
@@ -22,6 +26,10 @@ impl CryptoError {
             InvalidKeyLength(m) => m
             LowOrderPoint(m) => m
             RngFailure(m) => m
+            InvalidNonceLength(m) => m
+            AuthenticationFailed(m) => m
+            InvalidInput(m) => m
+            InvalidSignature(m) => m
         }
     }
 }
@@ -30,14 +38,14 @@ impl CryptoError {
 /// (`arc4random_buf` on macOS/BSD, `getrandom`/`/dev/urandom` on Linux, `BCryptGenRandom` on Windows).
 pub fn random_bytes(n Int) Result[Bytes, CryptoError] {
     if n < 0 || n > 67108864 {
-        return Err(RngFailure("random_bytes length must be in 0..=67108864"))
+        return Err(CryptoError.RngFailure("random_bytes length must be in 0..=67108864"))
     }
     if n == 0 {
         return Ok(bytes_new(0))
     }
     let out = sys_random_bytes(n)
     if out.len() != n {
-        return Err(RngFailure("OS CSPRNG failed to generate requested bytes"))
+        return Err(CryptoError.RngFailure("OS CSPRNG failed to generate requested bytes"))
     }
     Ok(out)
 }
@@ -209,10 +217,10 @@ pure fn fe_pack25519(n List[Int]) Bytes {
 /// secrets (`LowOrderPoint`, RFC 7748 §6.1) in constant time.
 pub pure fn x25519(scalar Bytes, peer_pub Bytes) Result[Bytes, CryptoError] {
     if scalar.len() != 32 {
-        return Err(InvalidKeyLength("X25519 scalar must be exactly 32 bytes"))
+        return Err(CryptoError.InvalidKeyLength("X25519 scalar must be exactly 32 bytes"))
     }
     if peer_pub.len() != 32 {
-        return Err(InvalidKeyLength("X25519 peer public key must be exactly 32 bytes"))
+        return Err(CryptoError.InvalidKeyLength("X25519 peer public key must be exactly 32 bytes"))
     }
     var z = list_filled(32, 0)
     var i = 0
@@ -266,7 +274,7 @@ pub pure fn x25519(scalar Bytes, peer_pub Bytes) Result[Bytes, CryptoError] {
         k += 1
     }
     if nz == 0 {
-        return Err(LowOrderPoint("X25519 produced all-zero shared secret (low-order peer point)"))
+        return Err(CryptoError.LowOrderPoint("X25519 produced all-zero shared secret (low-order peer point)"))
     }
     Ok(shared)
 }
