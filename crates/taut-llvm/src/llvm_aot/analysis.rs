@@ -71,8 +71,7 @@ fn collect_fresh_single_consume_locals(
                 if stmt_keeps_unique_with_callees(st, name, non_escaping_params) {
                     continue;
                 }
-                // Check if `st` is a single direct move into a record field (`x.f = name`),
-                // including inside a `mutate x { x.f = name; ... }` block.
+                // Check if `st` is a single direct move into a record field (`x.f = name`).
                 let is_single_field_store = match st {
                     Stmt::Assign {
                         target,

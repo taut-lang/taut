@@ -105,7 +105,7 @@
 | **5. 区域 / 显式分配器 / 多数据栈（RBMM）** | **Flix**（效应系统 + 词法 `Region`）、**Zig 0.15/0.16**（显式 `Allocator` / `ArenaAllocator` + `Io` 接口）、**Odin**（`context.allocator`）、**C3**（临时分配器 `temp`）、**Goose**（2026，编译器多数据栈） | 词法作用域/请求级 Bump 分配，退出区域 O(1) 整块回收 | 1 条指令分配、零单对象 `free`、零级联析构停顿，极适合解析/请求/帧计算 | 无法直接回收长期异构图中的单点空洞；纯数据栈限制递归增长与逃逸闭包 |
 | **6. 世代号引用 / 混合受控安全** | **Vale**（Generational References：每次分配带世代号，解引用校验世代防 UAF）、**Ante**（2025–2026，`&shared mut` 受控共享外壳）、**Ironwall / Ü**（2025–2026，安全 C++ 替代） | 运行期轻量世代校验或受控共享别名，绕开复杂借用检查器 | 允许自由构图且无需 GC/借用检查器 | 解引用带世代校验税，生态尚处早期 |
 
-> **Taut 的融合位置**：Taut 并非孤立押注单一流派，而是将 **流派 1（Swift/Hylo 命令式 MVS + `inout` + 定长栈数组 `[T; N]` + `Slice[T]`）+ 流派 2（Koka/Lean 4 Perceus FIP + Biased-RC 单线程零原子快路径）+ 流派 4（Austral/Gojo 严格 `linear record`）+ 流派 5（`Store[T]` 世代句柄 + 作用域 Bump Arena）+ 全栈形式化验证** 统一到同一套零 GC 地基之上。
+> **Taut 的融合位置**：Taut 并非孤立押注单一流派，而是将 **流派 1（Swift/Hylo 命令式 MVS + `inout` + 定长栈数组 `[T; N]` + `Slice[T]`）+ 流派 2（Koka/Lean 4 Perceus FIP + Biased-RC 单线程零原子快路径）+ 流派 4（Austral/Gojo 严格 `@linear record`）+ 流派 5（`Store[T]` 世代句柄 + 作用域 Bump Arena）+ 全栈形式化验证** 统一到同一套零 GC 地基之上。
 
 ---
 

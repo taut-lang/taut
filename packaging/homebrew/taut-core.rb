@@ -30,7 +30,6 @@ class Taut < Formula
   def install
     system "cargo", "install", *std_cargo_args(path: "crates/taut-cli")
     system "cargo", "install", *std_cargo_args(path: "crates/taut-llm")
-    system "cargo", "install", *std_cargo_args(path: "crates/taut-dist")
 
     pkgshare.install "std"
   end

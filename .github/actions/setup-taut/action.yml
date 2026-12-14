@@ -1,5 +1,5 @@
 name: 'Setup Taut'
-description: 'Install a SHA-256 verified Taut compiler toolchain (taut, taut-llm, taut-dist, std/) on Linux, macOS, or Windows, with optional Z3 & LLVM.'
+description: 'Install a SHA-256 verified Taut compiler toolchain (taut, taut-llm, std/) on Linux, macOS, or Windows, with optional Z3 & LLVM.'
 author: 'Taut Language'
 
 branding:
@@ -117,7 +117,7 @@ runs:
           mkdir -p "${INSTALL_ROOT}"
           tar -xzf "${TMP_DIR}/${ARCHIVE}" -C "${TMP_DIR}"
           cp -R "${TMP_DIR}/taut-${TAG}-${TARGET}/"* "${INSTALL_ROOT}/"
-          chmod +x "${INSTALL_ROOT}/bin/taut" "${INSTALL_ROOT}/bin/taut-llm" "${INSTALL_ROOT}/bin/taut-dist"
+          chmod +x "${INSTALL_ROOT}/bin/taut" "${INSTALL_ROOT}/bin/taut-llm"
         fi
 
         echo "${INSTALL_ROOT}/bin" >> "${GITHUB_PATH}"

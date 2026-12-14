@@ -186,7 +186,7 @@ STDLIB_META: dict[str, tuple[str, str, str]] = {
     "interop": (
         "app",
         "Objective-C Native Interop",
-        "Native Apple Objective-C / Swift <code>@objc</code> runtime bridge (<code>objc_msgSend</code> and dynamic subclassing). For bidirectional CPython 3.10&ndash;3.14 interop see <code>packages/taut-python</code>; for a standalone Python 3.14t no-GIL runtime see <code>taut-lang/spindle</code>.",
+        "Native Apple Objective-C / Swift <code>@objc</code> runtime bridge (<code>objc_msgSend</code> and dynamic subclassing). For bidirectional CPython 3.10&ndash;3.14 interop see <code>packages/taut-python</code>; for a standalone Python 3.14t no-GIL runtime see <code>taut-lang/pivot</code>.",
     ),
 }
 

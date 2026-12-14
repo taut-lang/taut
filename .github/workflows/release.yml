@@ -149,9 +149,9 @@ jobs:
             export "CC_${TARGET_UNDER}=${{ matrix.cross_cc }}"
             export "AR_${TARGET_UNDER}=${{ matrix.cross_ar }}"
           fi
-          cargo build --release --target "${{ matrix.target }}" -p taut-cli -p taut-llm -p taut-dist --bin taut --bin taut-llm --bin taut-dist
+          cargo build --release --target "${{ matrix.target }}" -p taut-cli -p taut-llm --bin taut --bin taut-llm
           for EXTRA_TARGET in ${{ matrix.extra_targets }}; do
-            cargo build --release --target "${EXTRA_TARGET}" -p taut-cli -p taut-llm -p taut-dist --bin taut --bin taut-llm --bin taut-dist
+            cargo build --release --target "${EXTRA_TARGET}" -p taut-cli -p taut-llm --bin taut --bin taut-llm
           done
 
       - name: Package archive (Unix)
@@ -168,8 +168,7 @@ jobs:
 
             cp "target/${TARGET}/release/taut" "${PKG_DIR}/bin/"
             cp "target/${TARGET}/release/taut-llm" "${PKG_DIR}/bin/"
-            cp "target/${TARGET}/release/taut-dist" "${PKG_DIR}/bin/"
-            chmod +x "${PKG_DIR}/bin/taut" "${PKG_DIR}/bin/taut-llm" "${PKG_DIR}/bin/taut-dist"
+            chmod +x "${PKG_DIR}/bin/taut" "${PKG_DIR}/bin/taut-llm"
             cp -R std "${PKG_DIR}/share/taut/std"
             cp LICENSE README.md "${PKG_DIR}/"
 
@@ -203,7 +202,6 @@ jobs:
 
           Copy-Item "target\$Target\release\taut.exe" "$PkgDir\bin\"
           Copy-Item "target\$Target\release\taut-llm.exe" "$PkgDir\bin\"
-          Copy-Item "target\$Target\release\taut-dist.exe" "$PkgDir\bin\"
           Copy-Item -Recurse "std" "$PkgDir\share\taut\std"
           Copy-Item "LICENSE", "README.md" "$PkgDir\"
 
@@ -318,7 +316,7 @@ jobs:
           cat > release_notes.md <<EOF
           ## Taut ${TAG}
 
-          Multi-platform release of the **Taut** compiler toolchain (\`taut\`, \`taut-llm\`, \`taut-dist\`, and full 29-namespace \`std/\` library).
+          Multi-platform release of the **Taut** compiler toolchain (\`taut\`, \`taut-llm\`, and full \`std/\` library).
 
           ### Quick Install
           **Homebrew (macOS & Linux):**

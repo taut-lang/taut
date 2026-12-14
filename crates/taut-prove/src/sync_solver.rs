@@ -4,7 +4,7 @@
 //! dead-stream elimination) is implemented in **pure Taut metaprogramming** inside
 //! `std/sync/topology.taut` via `@comptime.check` + `comptime_emit_artifact("sync.manifest", ...)`.
 //! The compiler contains ZERO hardcoded sync constraint logic; this module merely
-//! deserializes the emitted JSON artifact for `taut-dist` and `taut check`.
+//! deserializes the emitted JSON artifact for distributed runtime verification and `taut check`.
 
 use crate::diag::Diagnostic;
 use serde::{Deserialize, Serialize};

@@ -1436,8 +1436,8 @@ impl CheckerCtx {
 
     #[allow(clippy::too_many_arguments)]
     /// Single Soundness Chokepoint (`E0502`):
-    /// Whenever a record variable `v` is currently unsealed inside `mutate v { ... }` or an
-    /// `inout self` method (`active_mutate == Some(v)`), field reads/writes `v.f` are allowed,
+    /// Whenever a record variable `v` is currently unsealed after field mutation (`D-65`),
+    /// field reads/writes `v.f` are allowed,
     /// but ANY escape of `v` as a whole value (by-value call arg, method receiver `v.foo()`,
     /// `Channel.send(v)`, `List`/`Record`/`Enum` payload, `let copy = v`, assignment) MUST prove
     /// `v`'s `where` invariants and field predicates hold at that escape point!
