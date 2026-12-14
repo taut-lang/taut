@@ -1277,17 +1277,13 @@ pub fn emit_kir_from_mir(
             uses_taut_rt,
         );
 
-        // DEF-139: Forbid `tailcall` when any escaping `stack_slot` lives in the caller frame.
-        let has_escaping_stack_slot = !escaping_locals.is_empty()
-            || !ptr_of_spill_slots.is_empty()
-            || !inout_spill_slots.is_empty()
-            || (!uses_taut_rt && !agg_slots.is_empty())
-            || agg_slots.keys().any(|v| call_passed_vals.contains(v) || escaped_vals.contains(v))
-            || flat_load_slots.keys().any(|v| call_passed_vals.contains(v) || escaped_vals.contains(v))
-            || f.blocks.iter().any(|b| b.insts.iter().any(|i| {
-                matches!(i, MirInst::AddrOfLocal { .. } | MirInst::AllocRecord { stack_promoted: true, .. })
-                    || matches!(i, MirInst::Call { callee, .. } if matches!(callee.as_str(), "ptr_of" | "mut_ptr_of"))
-            }));
+        // DEF-139 / DEF-143: Forbid `tailcall` when any escaping `stack_slot` (including local
+        // `inout` call/method slots) lives in the caller frame.
+        let has_escaping_stack_slot = super::validate_module::fn_has_escaping_stack_slot(
+            f, &sigs, &val_ty_names, &escaping_locals, &ptr_of_spill_slots,
+            &inout_spill_slots, &agg_slots, &flat_load_slots,
+            &call_passed_vals, &escaped_vals, uses_taut_rt,
+        );
 
         for chain in &chain_plan.chains {
             let head_blk = blk_by_id[&chain.head_bb];

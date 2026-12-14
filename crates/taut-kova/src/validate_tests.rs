@@ -1413,3 +1413,114 @@ pub fn main() Int {
         );
     }
 }
+
+#[test]
+fn def143_inout_local_call_and_method_forbid_tailcall_matching_validator() {
+    // 1. Validator MUST still reject a synthetic KIR function that passes a local `stack_slot`
+    //    to a user `inout` helper (`@taut_fn_bi_trim`) and then tail-calls `@taut_fn_py_int_val`.
+    let bad_inout_tc = "\
+fn @taut_fn_bi_make(i64, ptr<as0>) -> (i64) cc(c) {
+entry(i64 %sign, ptr<as0> %limbs_in):
+    %slot0 = stack_slot.noescape.ptr<as0> 8, align 8
+    store %slot0, %limbs_in, align 8
+    call.void @taut_fn_bi_trim(%slot0)
+    %c0 = const.i64 0
+    tailcall @taut_fn_py_int_val(%c0)
+}
+";
+    let err = validate_module_no_stack_slot_tailcall(bad_inout_tc)
+        .expect_err("DEF-143: user inout call on stack_slot + tailcall MUST remain rejected");
+    assert!(err.contains("DEF-139"), "unexpected error: {err}");
+
+    // 2. Positive control: non-capturing flat-POD read-copy microkernel (`__kova_mk_flat_pod_push*`)
+    //    receiving a temporary `%pkbuf` stack slot MUST NOT falsely block `tailcall`.
+    let ok_flat_pod_mk = "\
+fn @ok_pod_push_tail(ptr<as0>, i64) -> (i64) cc(c) {
+entry(ptr<as0> %xs, i64 %v):
+    %pkbuf = stack_slot.noescape.ptr<as0> 16, align 8
+    store %pkbuf, %v, align 8
+    %xs2 = call.ptr<as0> @__kova_mk_flat_pod_push_uniq_2(%xs, %pkbuf)
+    tailcall @finish(%v)
+}
+";
+    validate_module_no_stack_slot_tailcall(ok_flat_pod_mk)
+        .expect("non-capturing __kova_mk_flat_pod_push microkernel must allow tailcall");
+
+    // 3. End-to-end lowering regression reproducing exact `pivot` `@taut_fn_bi_make` pattern
+    //    (`var` local passed to `inout` helper function AND `inout self` method, followed by
+    //    early tail-position `return py_int_val(...)`).
+    let src = r#"
+record Acc {
+    v Int
+}
+
+impl Acc {
+    fn bump(inout self, d Int) {
+        self.v = self.v + d
+    }
+}
+
+fn py_int_val(n Int) Int {
+    n * 2 + 1
+}
+
+fn bi_trim(inout limbs List[Int]) {
+    while len(limbs) > 0 && limbs[len(limbs) - 1] == 0 {
+        discard limbs.pop()
+    }
+}
+
+pub fn bi_make(sign Int, limbs_in List[Int]) Int {
+    var limbs = limbs_in
+    bi_trim(limbs)
+    let raw_n = len(limbs)
+    if raw_n == 0 { return py_int_val(0) }
+    if raw_n == 1 {
+        let v = limbs[0]
+        return py_int_val(if sign != 0 { -v } else { v })
+    }
+    raw_n
+}
+
+pub fn method_inout_then_tail(x Int) Int {
+    var a = Acc { v = x }
+    a.bump(5)
+    if a.v > 10 { return py_int_val(a.v) }
+    py_int_val(0)
+}
+
+pub fn main() Int {
+    let xs List[Int] = [0, 0]
+    bi_make(0, xs) + method_inout_then_tail(9)
+}
+"#;
+    let prog = taut_syntax::parse(src).expect("parse DEF-143 lowering test");
+    let rep = taut_verify::check_program(&prog);
+    assert!(rep.ok, "DEF-143 verify failed: {:?}", rep.diagnostics);
+    let (mir, meta) =
+        crate::prepare_ssa_mir_and_meta_for_kova(&prog, &rep, None).expect("prep DEF-143 MIR");
+    let kir = crate::emit_kir_from_mir(
+        &mir,
+        &crate::KirEmitOptions {
+            module_name: "def143_inout_no_stack_tailcall".into(),
+            meta: Some(meta),
+            ..crate::KirEmitOptions::default()
+        },
+    )
+    .expect("DEF-143 KIR emit + fail-closed DEF-139 validator MUST pass");
+
+    for fn_name in ["taut_fn_bi_make", "taut_fn_method_inout_then_tail"] {
+        let marker = format!("fn @{fn_name}(");
+        let start = kir
+            .kir_text
+            .find(&marker)
+            .unwrap_or_else(|| panic!("expected `{marker}` in KIR:\n{}", kir.kir_text));
+        let rest = &kir.kir_text[start..];
+        let end = rest.find("\n}\n").unwrap_or(rest.len());
+        let body = &rest[..end];
+        assert!(
+            !body.contains("tailcall "),
+            "DEF-143: `{fn_name}` passes a local stack_slot to an `inout` call/method and MUST NOT emit `tailcall`:\n{body}"
+        );
+    }
+}

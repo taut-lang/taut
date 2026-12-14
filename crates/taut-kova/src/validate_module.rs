@@ -10,6 +10,82 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use taut_mir::{MirFunction, MirInst, MirVal};
+
+use super::types::{FnSig, resolve_method_sig};
+
+/// Returns `true` iff `sym` is a compiler/runtime primitive whose ABI guarantees it never
+/// captures or retains a caller `stack_slot` pointer past the call's return:
+///   - `kova_taut_*`: C/KIR runtime helpers (copy/hash/compare/RC primitives).
+///   - `__kova_mk_flat_pod_push*` / `__kova_mk_flat_pod_set*`: compiler-generated flat-POD
+///     read-copy microkernels that copy words out of a scratch stack buffer into the list buffer.
+fn is_non_capturing_rt_sym(sym: &str) -> bool {
+    sym.starts_with("kova_taut_")
+        || sym.starts_with("__kova_mk_flat_pod_push")
+        || sym.starts_with("__kova_mk_flat_pod_set")
+}
+
+/// Conservative pre-lowering predicate (`DEF-139` / `DEF-143`): returns `true` whenever a
+/// function may allocate a `stack_slot` whose address escapes into non-local memory or is passed
+/// to any non-runtime call (including `AddrOfLocal`, `ptr_of`/`mut_ptr_of`, `stack_promoted`
+/// records, call-passed `agg_slots`/`flat_load_slots`, `inout_spill_slots`, OR any direct
+/// `Call`/`MethodCall` targeting a callee with `inout` parameters where a local `slot_regs`
+/// `stack_slot` address is passed to the callee, as in `pivot`'s `@taut_fn_bi_make` -> `bi_trim`).
+/// When `true`, `lower.rs` MUST NOT emit `tailcall` in this function so the stack frame stays
+/// live across every subsequent call and matches `validate_module_no_stack_slot_tailcall`.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn fn_has_escaping_stack_slot(
+    f: &MirFunction,
+    sigs: &BTreeMap<String, FnSig>,
+    val_ty_names: &BTreeMap<MirVal, String>,
+    escaping_locals: &BTreeSet<String>,
+    ptr_of_spill_slots: &BTreeMap<MirVal, String>,
+    inout_spill_slots: &BTreeMap<(MirVal, usize), String>,
+    agg_slots: &BTreeMap<MirVal, String>,
+    flat_load_slots: &BTreeMap<MirVal, (String, usize)>,
+    call_passed_vals: &BTreeSet<MirVal>,
+    escaped_vals: &BTreeSet<MirVal>,
+    uses_taut_rt: bool,
+) -> bool {
+    if !escaping_locals.is_empty()
+        || !ptr_of_spill_slots.is_empty()
+        || !inout_spill_slots.is_empty()
+        || (!uses_taut_rt && !agg_slots.is_empty())
+        || agg_slots
+            .keys()
+            .any(|v| call_passed_vals.contains(v) || escaped_vals.contains(v))
+        || flat_load_slots
+            .keys()
+            .any(|v| call_passed_vals.contains(v) || escaped_vals.contains(v))
+    {
+        return true;
+    }
+    f.blocks.iter().any(|b| {
+        b.insts.iter().any(|i| match i {
+            MirInst::AddrOfLocal { .. }
+            | MirInst::AllocRecord {
+                stack_promoted: true,
+                ..
+            } => true,
+            MirInst::Call { callee, .. } => {
+                matches!(callee.as_str(), "ptr_of" | "mut_ptr_of")
+                    || sigs
+                        .get(callee)
+                        .is_some_and(|csig| !csig.inout_indices.is_empty())
+            }
+            MirInst::MethodCall {
+                receiver, method, ..
+            } => resolve_method_sig(
+                sigs,
+                val_ty_names.get(receiver).map(String::as_str),
+                method,
+            )
+            .is_some_and(|msig| !msig.inout_indices.is_empty()),
+            _ => false,
+        })
+    })
+}
+
 /// Fail-closed KIR validator (`DEF-139`): rejects any `tailcall` that passes a `stack_slot`-derived
 /// pointer (directly or transitively via `ptr_add`/arithmetic/casts/block-params/`%bcast` roundtrip)
 /// or occurs in a function where a `stack_slot` address escaped into non-local memory or a call.
@@ -86,7 +162,16 @@ pub(crate) fn validate_module_no_stack_slot_tailcall(kir_text: &str) -> Result<(
                     } else if op.starts_with("call.") {
                         if let Some((_, after)) = rhs.split_once('@')
                             && let Some((sym, rest)) = after.split_once('(')
-                            && !sym.starts_with("kova_taut_")
+                            && !is_non_capturing_rt_sym(sym)
+                            && let Some((args_s, _)) = rest.split_once(')')
+                            && args_s.split(',').any(|a| stack_regs.contains(a.trim()))
+                            && !escaped
+                        {
+                            escaped = true;
+                            changed = true;
+                        }
+                    } else if op.starts_with("call_indirect.") {
+                        if let Some((_, rest)) = rhs.split_once('(')
                             && let Some((args_s, _)) = rest.split_once(')')
                             && args_s.split(',').any(|a| stack_regs.contains(a.trim()))
                             && !escaped
@@ -111,7 +196,16 @@ pub(crate) fn validate_module_no_stack_slot_tailcall(kir_text: &str) -> Result<(
                 } else if l.starts_with("call.") {
                     if let Some((_, after)) = l.split_once('@')
                         && let Some((sym, rest)) = after.split_once('(')
-                        && !sym.starts_with("kova_taut_")
+                        && !is_non_capturing_rt_sym(sym)
+                        && let Some((args_s, _)) = rest.split_once(')')
+                        && args_s.split(',').any(|a| stack_regs.contains(a.trim()))
+                        && !escaped
+                    {
+                        escaped = true;
+                        changed = true;
+                    }
+                } else if l.starts_with("call_indirect.") {
+                    if let Some((_, rest)) = l.split_once('(')
                         && let Some((args_s, _)) = rest.split_once(')')
                         && args_s.split(',').any(|a| stack_regs.contains(a.trim()))
                         && !escaped
