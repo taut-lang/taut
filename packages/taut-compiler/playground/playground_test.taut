@@ -1,0 +1,126 @@
+// packages/taut-compiler/playground/playground_test.taut
+// Comprehensive test suite for the Pure-Taut Browser Playground Wasm Engine:
+//   - Engine info & 13-preset catalog matching `site/playground/presets.js`
+//   - Positive Farkas + BV proof discharge JSON & ghost-record erasure reporting
+//   - `Percent` `remaining(110)` E0414 fail-closed concrete counterexample (taut#274)
+//   - Full diagnostic parity: E0001, E0410, E0412, E0414, E0821, E0763, E0703
+//   - Canonical formatting (`SyntaxFmt`), SSA MIR lowering, and JSON request dispatch
+
+@test
+fn test_playground_info_and_13_preset_catalog() {
+    assert playground_preset_count() == 13
+    let info = playground_info_json()
+    assert info.contains("\"ok\":true")
+    assert info.contains("\"action\":\"info\"")
+    assert info.contains("taut-playground-pure")
+    assert info.contains("wasm32")
+
+    let presets = PlaygroundEngine.presets_json()
+    assert presets.contains("\"count\":13")
+    assert presets.contains("refinements")
+    assert presets.contains("date-record")
+    assert presets.contains("state-machine")
+    assert presets.contains("ghost-leak")
+    assert presets.contains("liveness-fairness")
+    assert presets.contains("protocol-desugar")
+    assert presets.contains("zero-gc-systems")
+    assert presets.contains("ordinary-taut")
+    assert presets.contains("zero-annot-safety")
+    assert presets.contains("modern-ergonomics")
+    assert presets.contains("inventory-conservation")
+    assert presets.contains("layer3-peano-proof")
+    assert presets.contains("pack-bits-comptime")
+}
+
+@test
+fn test_playground_positive_farkas_bv_and_ghost_erasure_json() {
+    let src = "pub record Vault {\n    pub balance Int\n    ghost total_deposited Int\n}\n\npub pure fn safe_op(xs List[Int], i Int, d Int) Int\n    requires i >= 0 && i <= 10000 && i < len(xs) && d >= 1 && d <= 100\n{\n    let v = xs[i]\n    let q = i / d\n    q + 1\n}\n"
+    let out = playground_check_json(src, 1)
+    assert out.contains("\"ok\":true")
+    assert out.contains("\"banner_verdict\":\"ok\"")
+    assert out.contains("\"banner_headline\":\"Verification Passed\"")
+    assert out.contains("\"discharged\":[")
+    assert out.contains("\"Vault\"")
+    assert out.contains("total_deposited")
+    assert out.contains("\"diagnostics\":[]")
+}
+
+@test
+fn test_playground_percent_remaining_fail_closed_banner_taut274() {
+    // Exact Percent counterexample scenario from taut#274: MUST fail closed with E0414
+    // and NEVER display the misleading "L0 Proofs Passed" banner!
+    let src = "pub pure fn remaining(used Int) Int\n    requires used >= 0 && used <= 110\n    ensures result >= 0 && result <= 100\n{\n    100 - used\n}\n"
+    let out = playground_check_json(src, 0)
+    assert out.contains("\"ok\":false")
+    assert out.contains("\"code\":\"E0414\"")
+    assert out.contains("\"verdict\":\"refuted\"")
+    assert out.contains("\"banner_verdict\":\"err\"")
+    assert !out.contains("L0 Proofs Passed")
+
+    // E0411-only deferred-Z3 scenario: MUST fail closed with `warn` banner (NEVER "L0 Proofs Passed"!)
+    let def_src = "pub pure fn helper(x Int) Int { x }\npub pure fn needs_z3(x Int) Int\n    ensures result >= 0 && result <= 100\n{\n    helper(x)\n}\n"
+    let def_out = playground_check_json(def_src, 0)
+    assert def_out.contains("\"ok\":false")
+    assert def_out.contains("\"code\":\"E0411\"")
+    assert def_out.contains("\"wasm_smt_deferred\":true")
+    assert def_out.contains("\"banner_verdict\":\"warn\"")
+    assert def_out.contains("Verification Blocked (Fail-Closed)")
+    assert !def_out.contains("L0 Proofs Passed")
+}
+
+@test
+fn test_playground_all_safety_and_parse_diagnostics_parity() {
+    // 1. E0410 bounds violation
+    let bad_oob = "pub pure fn oob(xs List[Int], i Int) Int\n    requires i >= 0 && i <= 10\n{\n    xs[i]\n}\n"
+    let r_oob = playground_check_json(bad_oob, 0)
+    assert r_oob.contains("\"ok\":false") && r_oob.contains("\"code\":\"E0410\"")
+
+    // 2. E0412 strict-overflow violation
+    let bad_ovf = "pub pure fn add_raw(a Int, b Int) Int { a + b }\n"
+    let r_ovf = playground_check_json(bad_ovf, 1)
+    assert r_ovf.contains("\"ok\":false") && r_ovf.contains("\"code\":\"E0412\"")
+
+    // 3. E0821 linear double-consume
+    let bad_lin = "@linear\npub record Tok { pub v Int }\n@mem.consume\npub fn drop_tok(t Tok) Int { t.v }\npub fn dbl(t Tok) Int { let a = drop_tok(t); let b = drop_tok(t); a + b }\n"
+    let r_lin = playground_check_json(bad_lin, 0)
+    assert r_lin.contains("\"ok\":false") && r_lin.contains("\"code\":\"E0821\"")
+
+    // 4. E0763 gate bypass
+    let bad_gate = "@verify.gate\npub fn check_auth(u Int) Bool { u > 0 }\n@verify.requires_gate(check_auth)\npub fn run_admin(u Int) Int { u }\npub fn bypass(u Int) Int { run_admin(u) }\n"
+    let r_gate = playground_check_json(bad_gate, 0)
+    assert r_gate.contains("\"ok\":false") && r_gate.contains("\"code\":\"E0763\"")
+
+    // 5. E0703 ghost non-interference violation (ghost fn result leaking into runtime binding)
+    let bad_ghost = "ghost fn secret_spec() Int { 42 }\npub fn leak_ghost() Int {\n    let secret = secret_spec()\n    secret\n}\n"
+    let r_ghost = playground_check_json(bad_ghost, 0)
+    assert r_ghost.contains("\"ok\":false") && r_ghost.contains("\"code\":\"E0703\"")
+
+    // 6. E0001 parse error
+    let r_parse = playground_check_json("pub fn broken( {", 0)
+    assert r_parse.contains("\"ok\":false") && r_parse.contains("\"parse_error\"")
+}
+
+@test
+fn test_playground_format_mir_exec_router_and_main() {
+    let src = "pub pure fn fib(n Int) Int { if n <= 1 { n } else { fib(n - 1) + fib(n - 2) } }\n"
+    let fmt_raw = playground_format(src)
+    assert fmt_raw.contains("pub pure fn fib(")
+    let fmt_j = playground_format_json(src)
+    assert fmt_j.contains("\"ok\":true") && fmt_j.contains("\"action\":\"format\"") && fmt_j.contains("\"formatted\"")
+
+    let mir_j = playground_mir_json(src)
+    assert mir_j.contains("\"ok\":true") && mir_j.contains("\"mir_verified\":true") && mir_j.contains("fn @fib(")
+
+    // Unified JSON request dispatcher (`wasm-client.js` contract)
+    let req_info = playground_exec_json("{\"action\":\"info\"}")
+    assert req_info.contains("\"ok\":true") && req_info.contains("taut-playground-pure")
+    let req_chk = playground_exec_json("{\"action\":\"check\",\"source\":\"pub pure fn id(x Int) Int { x }\"}")
+    assert req_chk.contains("\"ok\":true") && req_chk.contains("\"action\":\"check\"")
+    let req_unk = playground_exec_json("{\"action\":\"bogus\"}")
+    assert req_unk.contains("\"ok\":false") && req_unk.contains("unknown playground action")
+    let req_bad = playground_exec_json("{not json")
+    assert req_bad.contains("\"ok\":false") && req_bad.contains("invalid JSON request")
+
+    // Standalone Wasm32 `main()` self-check returns 0
+    assert main() == 0
+}

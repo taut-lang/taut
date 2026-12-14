@@ -1,0 +1,481 @@
+// packages/taut-compiler/playground/bridge.taut
+// 100% Pure-Taut Browser Playground Engine (freestanding Wasm32-compatible — zero OS FS/net deps).
+// Unites `taut_compiler.syntax`, `taut_verify_pure` (`taut_kernel` Farkas & BV certificates),
+// and `taut_compiler.mir` (`PerceusPlanner`) under the exact JSON contract expected by
+// `site/playground/playground.js` and `site/playground/wasm-client.js`.
+
+import taut_kernel
+import std.encoding.json
+import std.ffi
+import std.text
+import taut_compiler.mir
+import taut_compiler.syntax
+import taut_verify_pure
+
+pub const MAX_PG_INT Int = 9223372036854775807
+pub const PRESET_TOTAL Int = 13
+
+/// Checked saturating non-negative increment for `--strict-overflow` loops.
+pub pure fn pg_inc(i Int) Int
+    ensures result >= 0
+{
+    if i < 0 {
+        0
+    } else if i < MAX_PG_INT {
+        i + 1
+    } else {
+        i
+    }
+}
+
+// ============================================================================
+// Nominal @distinct IDs & @ffi.repr(UInt8) Tag Enums
+// ============================================================================
+
+@distinct
+@derive(Eq, Ord, Hash, Display)
+pub type PresetId = Int where self >= 0
+
+@distinct
+@derive(Eq, Ord, Hash, Display)
+pub type ProofCount = Int where self >= 0
+
+@distinct
+@derive(Eq, Ord, Hash, Display)
+pub type DiagCount = Int where self >= 0
+
+@ffi.repr(UInt8)
+@derive(EnumName)
+pub enum PlaygroundAction {
+    ActInfo = 0
+    ActCheck = 1
+    ActFormat = 2
+    ActMir = 3
+    ActPresets = 4
+    ActUnknown = 5
+}
+
+impl PlaygroundAction {
+    pub pure fn parse(name Text) PlaygroundAction {
+        if name == "info" {
+            PlaygroundAction.ActInfo
+        } else if name == "check" {
+            PlaygroundAction.ActCheck
+        } else if name == "format" {
+            PlaygroundAction.ActFormat
+        } else if name == "mir" {
+            PlaygroundAction.ActMir
+        } else if name == "presets" {
+            PlaygroundAction.ActPresets
+        } else {
+            PlaygroundAction.ActUnknown
+        }
+    }
+}
+
+@ffi.repr(UInt8)
+@derive(EnumName)
+pub enum BannerVerdict {
+    VerdictOk = 0
+    VerdictWarnDeferred = 1
+    VerdictErrBlocked = 2
+}
+
+impl BannerVerdict {
+    pub pure fn slug(self) Text {
+        match self {
+            VerdictOk => "ok"
+            VerdictWarnDeferred => "warn"
+            VerdictErrBlocked => "err"
+        }
+    }
+
+    pub pure fn headline(self) Text {
+        match self {
+            VerdictOk => "Verification Passed"
+            VerdictWarnDeferred => "Verification Blocked (Fail-Closed) — Unproved Obligation Needs Local Z3"
+            VerdictErrBlocked => "Verification Failed"
+        }
+    }
+}
+
+pub record PlaygroundEngine {
+    pub version Text
+}
+
+impl PlaygroundEngine {
+    pub pure fn new() PlaygroundEngine {
+        PlaygroundEngine { version = "0.7.0" }
+    }
+
+    /// Returns the total number of canonical Web Playground presets (`13`).
+    pub pure fn preset_count() Int
+        ensures result == 13
+    {
+        PRESET_TOTAL
+    }
+
+    /// Returns the canonical preset ID for index `0..12` (matching `site/playground/presets.js`).
+    pub pure fn preset_id(idx PresetId) Text {
+        let i = idx.raw()
+        if i == 0 {
+            "refinements"
+        } else if i == 1 {
+            "date-record"
+        } else if i == 2 {
+            "state-machine"
+        } else if i == 3 {
+            "ghost-leak"
+        } else if i == 4 {
+            "liveness-fairness"
+        } else if i == 5 {
+            "protocol-desugar"
+        } else if i == 6 {
+            "zero-gc-systems"
+        } else if i == 7 {
+            "ordinary-taut"
+        } else if i == 8 {
+            "zero-annot-safety"
+        } else if i == 9 {
+            "modern-ergonomics"
+        } else if i == 10 {
+            "inventory-conservation"
+        } else if i == 11 {
+            "layer3-peano-proof"
+        } else if i == 12 {
+            "pack-bits-comptime"
+        } else {
+            ""
+        }
+    }
+
+    /// Returns playground engine info JSON (`action = "info"`).
+    pub pure fn info_json() Text {
+        var obj = json.JsonValue.object()
+        obj.put("ok", json.JBool(true))
+        obj.put("action", json.JStr("info"))
+        obj.put("version", json.JStr("0.7.0"))
+        obj.put("engine", json.JStr("taut-playground-pure"))
+        obj.put("target", json.JStr("wasm32"))
+        obj.put("smt_mode", json.JStr("pure-taut-l0-farkas-bv-kernel"))
+        obj.put("preset_count", json.JInt(PRESET_TOTAL))
+        obj.stringify()
+    }
+
+    /// Returns the catalog of all 13 canonical playground preset IDs as JSON.
+    pub pure fn presets_json() Text {
+        var arr = json.JsonValue.array()
+        var i = 0
+        while i < PRESET_TOTAL
+            invariant i >= 0
+        {
+            arr.append(json.JStr(PlaygroundEngine.preset_id(PresetId.from(i))))
+            i = pg_inc(i)
+        }
+        var obj = json.JsonValue.object()
+        obj.put("ok", json.JBool(true))
+        obj.put("action", json.JStr("presets"))
+        obj.put("count", json.JInt(PRESET_TOTAL))
+        obj.put("presets", arr)
+        obj.stringify()
+    }
+
+    pure fn diag_verdict(code taut_verify_pure.DiagCode) Text {
+        match code {
+            E0414 => "refuted"
+            E0411 => "undetermined"
+            E0410 => "refuted"
+            E0412 => "undetermined"
+            E0413 => "undetermined"
+            E0821 => "safety-violation"
+            E0763 => "gate-bypass"
+            E0823 => "anti-theatre-violation"
+            E0703 => "ghost-leak"
+            E0001 => "parse-error"
+            _ => "error"
+        }
+    }
+
+    pure fn is_deferred_smt_diag(code taut_verify_pure.DiagCode, msg Text) Bool {
+        match code {
+            E0411 => true
+            _ => msg.contains("unavailable in browser WASM")
+        }
+    }
+
+    pure fn collect_ghost_records_json(arena syntax.AstArena, prog syntax.ProgramNode) json.JsonValue {
+        var out = json.JsonValue.array()
+        var i = 0
+        while i < len(prog.decls) {
+            let did = prog.decls[i]
+            if did.is_some() {
+                let idx = did.raw() - 1
+                if idx >= 0 && idx < len(arena.decls) {
+                    let d = arena.decls[idx]
+                    if d.kind.tag() == syntax.DeclKind.DkRecord.tag() {
+                        var gfields = json.JsonValue.array()
+                        var gcount = 0
+                        var fi = 0
+                        while fi < len(d.fields) {
+                            if d.fields[fi].is_ghost {
+                                gfields.append(json.JStr(d.fields[fi].name))
+                                gcount = pg_inc(gcount)
+                            }
+                            fi = pg_inc(fi)
+                        }
+                        if gcount > 0 {
+                            let total_f = len(d.fields)
+                            let rt_f = if total_f >= gcount { total_f - gcount } else { 0 }
+                            var rec = json.JsonValue.object()
+                            rec.put("record", json.JStr(d.name))
+                            rec.put("total_fields", json.JInt(total_f))
+                            rec.put("runtime_fields", json.JInt(rt_f))
+                            rec.put("ghost_fields", gfields)
+                            out.append(rec)
+                        }
+                    }
+                }
+            }
+            i = pg_inc(i)
+        }
+        out
+    }
+
+    /// Runs `taut_verify_pure` (`taut_compiler.syntax` + L0 + `taut_kernel` Farkas/BV + safety rules)
+    /// and returns the full Playground JSON contract with honest fail-closed browser banner metadata.
+    pub pure fn check_json(src Text, strict_overflow Bool) Text {
+        let rep = taut_verify_pure.PureVerifier.check_source(src, strict_overflow)
+        let l0_c = if rep.l0_proofs < 0 { 0 } else { rep.l0_proofs }
+        let fk_c = if rep.farkas_certified < 0 { 0 } else { rep.farkas_certified }
+        let bv_c = if rep.bv_certified < 0 { 0 } else { rep.bv_certified }
+
+        var diags_arr = json.JsonValue.array()
+        var deferred_count = 0
+        var has_parse_err = false
+        var parse_err_obj = json.JsonValue.null()
+        var di = 0
+        while di < len(rep.diagnostics) {
+            let d = rep.diagnostics[di]
+            let is_def = PlaygroundEngine.is_deferred_smt_diag(d.code, d.message)
+            if is_def {
+                deferred_count = pg_inc(deferred_count)
+            }
+            let code_s = d.code.code_str()
+            var notes = json.JsonValue.array()
+            if !d.hint.is_empty() {
+                notes.append(json.JStr(d.hint))
+            }
+            var dobj = json.JsonValue.object()
+            dobj.put("code", json.JStr(code_s))
+            dobj.put("line", json.JInt(d.line))
+            dobj.put("col", json.JInt(d.col))
+            dobj.put("message", json.JStr(d.message))
+            dobj.put("severity", json.JStr("error"))
+            dobj.put("verdict", json.JStr(PlaygroundEngine.diag_verdict(d.code)))
+            dobj.put("notes", notes)
+            dobj.put("counterexample", json.JsonValue.object())
+            dobj.put("wasm_smt_deferred", json.JBool(is_def))
+            diags_arr.append(dobj)
+
+            if !has_parse_err && code_s == "E0001" {
+                has_parse_err = true
+                var pe = json.JsonValue.object()
+                pe.put("message", json.JStr(d.message))
+                pe.put("line", json.JInt(d.line))
+                pe.put("col", json.JInt(d.col))
+                pe.put("start", json.JInt(0))
+                pe.put("end", json.JInt(0))
+                parse_err_obj = pe
+            }
+            di = pg_inc(di)
+        }
+
+        var proofs_arr = json.JsonValue.array()
+        var discharged_arr = json.JsonValue.array()
+        var bounds_elided = 0
+        var ovf_free = 0
+        var nonzero_div = 0
+        var pi = 0
+        while pi < len(rep.proofs) {
+            let p = rep.proofs[pi]
+            let tier_s = p.tier.name()
+            var pobj = json.JsonValue.object()
+            pobj.put("obligation", json.JStr(p.detail))
+            pobj.put("tier", json.JStr(tier_s))
+            pobj.put("line", json.JInt(p.line))
+            pobj.put("col", json.JInt(0))
+            proofs_arr.append(pobj)
+
+            var dob = json.JsonValue.object()
+            dob.put("label", json.JStr(p.detail))
+            dob.put("tier", json.JStr(tier_s))
+            discharged_arr.append(dob)
+
+            if p.detail.contains("bounds") {
+                bounds_elided = pg_inc(bounds_elided)
+            } else if p.detail.contains("overflow") || p.detail.contains("bv") {
+                ovf_free = pg_inc(ovf_free)
+            } else if p.detail.contains("div") || p.detail.contains("non-zero") {
+                nonzero_div = pg_inc(nonzero_div)
+            }
+            pi = pg_inc(pi)
+        }
+
+        let ghost_recs = match syntax.Parser.parse_source(src) {
+            Ok(parsed) => PlaygroundEngine.collect_ghost_records_json(parsed.arena, parsed.program)
+            Err(_) => json.JsonValue.array()
+        }
+
+        let diag_total = len(rep.diagnostics)
+        let only_deferred = !rep.ok && diag_total > 0 && diag_total == deferred_count
+        let banner = if rep.ok {
+            BannerVerdict.VerdictOk
+        } else if only_deferred {
+            BannerVerdict.VerdictWarnDeferred
+        } else {
+            BannerVerdict.VerdictErrBlocked
+        }
+
+        var summary = json.JsonValue.object()
+        summary.put("l0_proofs", json.JInt(l0_c))
+        summary.put("l1_proofs", json.JInt(0))
+        summary.put("zero_annotation_proofs", json.JInt(l0_c))
+        summary.put("bounds_checks_elided", json.JInt(bounds_elided))
+        summary.put("overflow_free_ops", json.JInt(ovf_free))
+        summary.put("nonzero_divs_proved", json.JInt(nonzero_div))
+        summary.put("farkas_kernel_audited", json.JInt(fk_c))
+        summary.put("bv_certified", json.JInt(bv_c))
+        summary.put("modelcheck_cases", json.JInt(0))
+        summary.put("modelcheck_states", json.JInt(0))
+        summary.put("diagnostic_count", json.JInt(diag_total))
+        summary.put("wasm_smt_deferred_count", json.JInt(deferred_count))
+        summary.put("ghost_records", ghost_recs)
+
+        var resp = json.JsonValue.object()
+        resp.put("ok", json.JBool(rep.ok))
+        resp.put("action", json.JStr("check"))
+        resp.put("engine", json.JStr("taut-playground-pure"))
+        resp.put("banner_verdict", json.JStr(banner.slug()))
+        resp.put("banner_headline", json.JStr(banner.headline()))
+        resp.put("l0_proofs", json.JInt(l0_c))
+        resp.put("farkas_certified", json.JInt(fk_c))
+        resp.put("bv_certified", json.JInt(bv_c))
+        resp.put("elapsed_ms", json.JInt(0))
+        resp.put("summary", summary)
+        resp.put("proofs", proofs_arr)
+        resp.put("discharged", discharged_arr)
+        resp.put("diagnostics", diags_arr)
+        if has_parse_err {
+            resp.put("parse_error", parse_err_obj)
+        }
+        resp.stringify()
+    }
+
+    /// Formats Taut source directly via `taut_compiler.syntax.SyntaxFmt`.
+    /// Returns formatted text on success, or empty text on parse failure.
+    pub pure fn format_source(src Text) Text {
+        match syntax.Parser.parse_source(src) {
+            Ok(parsed) => syntax.SyntaxFmt.format_program(parsed.arena, parsed.program)
+            Err(_) => ""
+        }
+    }
+
+    /// Formats Taut source and wraps the result in the Playground JSON contract (`action = "format"`).
+    pub pure fn format_json(src Text) Text {
+        match syntax.Parser.parse_source(src) {
+            Ok(parsed) => {
+                let formatted = syntax.SyntaxFmt.format_program(parsed.arena, parsed.program)
+                var resp = json.JsonValue.object()
+                resp.put("ok", json.JBool(true))
+                resp.put("action", json.JStr("format"))
+                resp.put("formatted", json.JStr(formatted))
+                resp.stringify()
+            }
+            Err(se) => {
+                var pe = json.JsonValue.object()
+                pe.put("message", json.JStr(se.message))
+                pe.put("line", json.JInt(se.span.line))
+                pe.put("col", json.JInt(se.span.col))
+                pe.put("start", json.JInt(se.span.start.raw()))
+                pe.put("end", json.JInt(se.span.end.raw()))
+                var resp = json.JsonValue.object()
+                resp.put("ok", json.JBool(false))
+                resp.put("action", json.JStr("format"))
+                resp.put("parse_error", pe)
+                resp.stringify()
+            }
+        }
+    }
+
+    /// Lowers Taut source to SSA MIR + runs Perceus RC planner (`DEF-134`), returning Playground MIR JSON.
+    pub pure fn mir_json(src Text) Text {
+        match mir.AstLowerer.lower_source("playground_mod", src) {
+            Err(e) => {
+                var resp = json.JsonValue.object()
+                resp.put("ok", json.JBool(false))
+                resp.put("action", json.JStr("mir"))
+                resp.put("error", json.JStr(e))
+                resp.stringify()
+            }
+            Ok(m0) => {
+                var m = m0
+                let ssa_ok = match m.validate_ssa() {
+                    Ok(_) => true
+                    Err(_) => false
+                }
+                let planner = mir.PerceusPlanner.new()
+                let rc_ok = match planner.run_module(m) {
+                    Ok(_) => true
+                    Err(_) => false
+                }
+                let ok = ssa_ok && rc_ok
+                var resp = json.JsonValue.object()
+                resp.put("ok", json.JBool(ok))
+                resp.put("action", json.JStr("mir"))
+                resp.put("mir_verified", json.JBool(ok))
+                resp.put("mir_text", json.JStr(m.dump()))
+                resp.stringify()
+            }
+        }
+    }
+
+    /// Unified JSON request router matching `crates/taut-wasm-playground::execute_request_json`.
+    pub pure fn exec_request_json(req_json Text) Text {
+        let req = match json.JsonValue.parse(req_json) {
+            Err(e) => {
+                var r = json.JsonValue.object()
+                r.put("ok", json.JBool(false))
+                r.put("action", json.JStr("invalid"))
+                r.put("error", json.JStr("invalid JSON request: " ++ e.message))
+                return r.stringify()
+            }
+            Ok(v) => v
+        }
+        let act_name = match req.get_str("action") {
+            Some(a) => a
+            None => ""
+        }
+        let src = match req.get_str("source") {
+            Some(s) => s
+            None => ""
+        }
+        let strict_ov = match req.get_bool("strict_overflow") {
+            Some(b) => b
+            None => false
+        }
+        match PlaygroundAction.parse(act_name) {
+            ActInfo => PlaygroundEngine.info_json()
+            ActCheck => PlaygroundEngine.check_json(src, strict_ov)
+            ActFormat => PlaygroundEngine.format_json(src)
+            ActMir => PlaygroundEngine.mir_json(src)
+            ActPresets => PlaygroundEngine.presets_json()
+            ActUnknown => {
+                var r = json.JsonValue.object()
+                r.put("ok", json.JBool(false))
+                r.put("action", json.JStr(act_name))
+                r.put("error", json.JStr("unknown playground action `" ++ act_name ++ "`"))
+                r.stringify()
+            }
+        }
+    }
+}
