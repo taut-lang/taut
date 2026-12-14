@@ -406,7 +406,7 @@ fn run_z3_abv_microkernel_check(ref_expr: &MkBv, kir_expr: &MkBv) -> Result<KirT
                     counterexample: model.trim().to_string(),
                 })
             }
-            other => Ok(KirTvStatus::SkippedUnsupported {
+            other => Ok(KirTvStatus::Unknown {
                 reason: format!("z3 returned `{}`", other),
             }),
         }
