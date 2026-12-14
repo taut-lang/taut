@@ -50,7 +50,8 @@ pub pure fn h2_encode_frame(
     payload Bytes,
 ) Bytes {
     let plen = payload.len()
-    var out = bytes_new(9 + plen)
+    let init_cap = if plen > 9223372036854775807 - 9 { plen } else { 9 + plen }
+    var out = bytes_new(init_cap)
     out = bytes_push(out, (plen >> 16) & 255)
     out = bytes_push_u16_be(out, plen & 0xFFFF)
     out = bytes_push(out, frame_type & 255)
@@ -62,17 +63,18 @@ pub pure fn h2_encode_frame(
 /// Decodes one RFC 9113 HTTP/2 frame starting at `offset` in `buf`.
 pub pure fn h2_decode_frame(buf Bytes, offset types.NonNegative) Result[H2Frame, Text] {
     let n = buf.len()
-    if offset + 9 > n {
+    if offset > n || n - offset < 9 {
         return Err("http2: incomplete 9-byte frame header")
     }
     let plen = ((buf[offset] as Int) << 16) | (bytes_read_u16_be(buf, offset + 1) as Int)
     let ftype = (buf[offset + 3] as Int) & 255
     let flags = (buf[offset + 4] as Int) & 255
     let sid = (bytes_read_u32_be(buf, offset + 5) as Int) & 0x7FFFFFFF
-    if offset + 9 + plen > n {
+    let body_start = offset + 9
+    if plen < 0 || plen > n - body_start {
         return Err("http2: truncated frame payload")
     }
-    let payload = buf[offset + 9..offset + 9 + plen]
+    let payload = buf[body_start..body_start + plen]
     Ok(H2Frame {
             frame_type = ftype,
             flags,
@@ -142,7 +144,16 @@ pub record H2Header {
 pub pure fn hpack_entry_size(h H2Header) types.Positive
     ensures result >= 32
 {
-    len(h.name) + len(h.value) + 32
+    let nlen = len(h.name)
+    let vlen = len(h.value)
+    if nlen > 9223372036854775807 - 32 {
+        return 9223372036854775807
+    }
+    let base = nlen + 32
+    if vlen > 9223372036854775807 - base {
+        return 9223372036854775807
+    }
+    base + vlen
 }
 
 /// Bounded HPACK Dynamic Table maintaining `current_bytes <= max_bytes` on every insertion/resize.
@@ -167,10 +178,12 @@ pub pure fn hpack_table_insert(tbl HpackTable, h H2Header) HpackTable {
     var kept List[H2Header] = [h]
     var used = esz
     var i = 0
-    while i < len(tbl.entries) invariant used <= tbl.max_bytes {
+    while i < len(tbl.entries)
+        invariant used >= 0 && used <= tbl.max_bytes
+    {
         let cur = tbl.entries[i]
         let csz = hpack_entry_size(cur)
-        if used + csz <= tbl.max_bytes {
+        if csz <= tbl.max_bytes - used {
             kept = push(kept, cur)
             used = used + csz
         } else {
@@ -288,9 +301,15 @@ pub pure fn hpack_read_int(
     var val = max_prefix
     var shift = 0
     var pos = off + 1
-    while pos < n && shift <= 28 {
+    while pos < n && shift <= 28
+        invariant val >= 0 && shift >= 0 && pos >= 0 && pos <= n
+    {
         let b = bytes_get(buf, pos) as Int
-        val = val + ((b & 127) << shift)
+        let term = (b & 127) << shift
+        if term < 0 || val > 9223372036854775807 - term {
+            return Err("hpack: truncated or overflowed varint")
+        }
+        val = val + term
         pos += 1
         if (b & 128) == 0 {
             return Ok(HpackIntDecoded { value = types.clamp_non_neg(val), next = types.clamp_non_neg(pos) })
@@ -324,7 +343,7 @@ pub pure fn hpack_read_str(buf Bytes, off types.NonNegative) Result[HpackStrDeco
         Ok(ld) => {
             let start = ld.next
             let slen = ld.value
-            if start + slen > n {
+            if start > n || slen > n - start {
                 return Err("hpack: truncated string payload")
             }
             Ok(HpackStrDecoded {
@@ -357,7 +376,9 @@ pub pure fn hpack_encode_headers(tbl HpackTable, headers List[H2Header]) HpackEn
             while d < len(cur_tbl.entries) {
                 let ent = cur_tbl.entries[d]
                 if ent.name == h.name && ent.value == h.value {
-                    d_match = 62 + d
+                    if d <= 9223372036854775807 - 62 {
+                        d_match = 62 + d
+                    }
                     break
                 }
                 d += 1
@@ -540,7 +561,10 @@ pub pure fn h2_count_active_streams(streams List[H2Stream]) types.NonNegative {
 }
 
 pub pure fn h2_bytes_concat(a Bytes, b Bytes) Bytes {
-    var out = bytes_new(len(a) + len(b))
+    let alen = len(a)
+    let blen = len(b)
+    let init_cap = if alen > 9223372036854775807 - blen { alen } else { alen + blen }
+    var out = bytes_new(init_cap)
     out.append(a)
     out.append(b)
     out
@@ -569,7 +593,9 @@ pub pure fn h2_conn_process_frame(conn H2Connection, frame H2Frame) Result[H2Ste
         var next_init_win = conn.initial_window_size
         var next_max_conc = conn.max_concurrent_streams
         var off = 0
-        while off + 6 <= plen {
+        while plen - off >= 6
+            invariant off >= 0 && off <= plen
+        {
             let sid = ((bytes_get(frame.payload, off) as Int) << 8) | (bytes_get(frame.payload, off + 1) as Int)
             let v0 = bytes_get(frame.payload, off + 2) as Int
             let v1 = bytes_get(frame.payload, off + 3) as Int
@@ -617,11 +643,11 @@ pub pure fn h2_conn_process_frame(conn H2Connection, frame H2Frame) Result[H2Ste
         let w2 = bytes_get(frame.payload, 2) as Int
         let w3 = bytes_get(frame.payload, 3) as Int
         let inc = (w0 << 24) | (w1 << 16) | (w2 << 8) | w3
-        if inc <= 0 {
+        if inc <= 0 || inc > H2_MAX_WINDOW_SIZE {
             return Err("http2: WINDOW_UPDATE increment must be > 0")
         }
         if frame.stream_id == 0 {
-            if conn.conn_send_window + inc > H2_MAX_WINDOW_SIZE {
+            if conn.conn_send_window > H2_MAX_WINDOW_SIZE - inc {
                 return Err("http2: connection flow-control window overflow")
             }
             let next_conn = H2Connection { ..conn, conn_send_window = conn.conn_send_window + inc }
@@ -632,7 +658,7 @@ pub pure fn h2_conn_process_frame(conn H2Connection, frame H2Frame) Result[H2Ste
         while i < len(conn.streams) {
             let st = conn.streams[i]
             if st.id == frame.stream_id {
-                if st.send_window + inc > H2_MAX_WINDOW_SIZE {
+                if st.send_window > H2_MAX_WINDOW_SIZE - inc {
                     return Err("http2: stream flow-control window overflow")
                 }
                 updated = push(updated, H2Stream { ..st, send_window = st.send_window + inc })
@@ -769,6 +795,9 @@ pub pure fn h2_conn_encode_response(
     while i < len(conn.streams) {
         let st = conn.streams[i]
         if st.id == stream_id {
+            if blen > st.send_window {
+                return Err("http2: response exceeds stream send window")
+            }
             updated = push(updated, H2Stream { ..st, state = StreamClosed, send_window = st.send_window - blen })
         } else {
             updated = push(updated, st)

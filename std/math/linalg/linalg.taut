@@ -31,32 +31,52 @@ pub pure fn vec_norm_inf(v List[Float]) Float {
 }
 
 pub pure fn mat_norm_inf(a List[Float], rows types.NonNegative, cols types.NonNegative) Float {
+    let alen = len(a)
     var best = 0.0
     var r = 0
-    while r < rows {
+    var row_off = 0
+    while r < rows
+        invariant r >= 0 && r <= rows && row_off >= 0 && row_off <= alen
+    {
+        if alen - row_off < cols {
+            break
+        }
         var row_sum = 0.0
         var c = 0
-        while c < cols {
-            row_sum = row_sum + abs_f(a[r * cols + c])
+        while c < cols
+            invariant c >= 0 && c <= cols
+        {
+            row_sum = row_sum + abs_f(a[row_off + c])
             c += 1
         }
         if row_sum > best { best = row_sum }
+        row_off = row_off + cols
         r += 1
     }
     best
 }
 
 pub pure fn matvec_f64(a List[Float], x List[Float], rows types.NonNegative, cols types.NonNegative) List[Float] {
+    let alen = len(a)
     var out List[Float] = list_filled(rows, 0.0)
     var r = 0
-    while r < rows {
+    var row_off = 0
+    while r < rows
+        invariant r >= 0 && r <= rows && row_off >= 0 && row_off <= alen
+    {
+        if alen - row_off < cols {
+            break
+        }
         var acc = 0.0
         var c = 0
-        while c < cols {
-            acc = acc + a[r * cols + c] * x[c]
+        while c < cols
+            invariant c >= 0 && c <= cols
+        {
+            acc = acc + a[row_off + c] * x[c]
             c += 1
         }
         out[r] = acc
+        row_off = row_off + cols
         r += 1
     }
     out
@@ -82,7 +102,7 @@ pub pure fn solve_scaled_residual(a List[Float], x List[Float], b List[Float], n
 /// Solves dense linear system `A x = b` (`n x n`) via Gaussian elimination with partial pivoting
 /// plus one step of iterative refinement. Fails closed on singular/rank-deficient matrices.
 pub pure fn lu_solve(a List[Float], b List[Float], n types.Positive) Result[SolveResult, Text] {
-    if len(a) != n * n {
+    if n > 3037000499 || len(a) != n * n {
         return Err("lu_solve: matrix A length must equal n * n")
     }
     if len(b) != n {
@@ -103,7 +123,9 @@ pub pure fn lu_solve(a List[Float], b List[Float], n types.Positive) Result[Solv
         var piv_row = col
         var piv_abs = abs_f(lu[col * n + col])
         var r = col + 1
-        while r < n {
+        while r < n
+            invariant r >= col + 1 && r <= n && piv_row >= col && piv_row < n
+        {
             let v = abs_f(lu[r * n + col])
             if v > piv_abs {
                 piv_abs = v
@@ -220,7 +242,7 @@ pub pure fn lu_solve(a List[Float], b List[Float], n types.Positive) Result[Solv
 /// Solves symmetric positive-definite system `A x = b` via Cholesky `A = L L^T`.
 /// Rejects non-positive-definite or asymmetric matrices with explicit row diagnostics.
 pub pure fn cholesky_solve(a List[Float], b List[Float], n types.Positive) Result[SolveResult, Text] {
-    if len(a) != n * n || len(b) != n {
+    if n > 3037000499 || len(a) != n * n || len(b) != n {
         return Err("cholesky_solve: invalid matrix/vector dimensions")
     }
     var l List[Float] = list_filled(n * n, 0.0)

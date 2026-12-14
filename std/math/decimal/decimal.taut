@@ -12,11 +12,82 @@ pub record Decimal64 {
     pub raw Int
 }
 
+const DEC_I64_MAX Int = 9223372036854775807
+const DEC_I64_MIN Int = -9223372036854775808
+const DEC_MAX_WHOLE Int = 92233720368
+const DEC_MAX_CENTS Int = 9223372036854
+
+pure fn dec_sat_add(a Int, b Int) Int {
+    if b > 0 {
+        if a > DEC_I64_MAX - b { DEC_I64_MAX } else { a + b }
+    } else if b < 0 {
+        if a < DEC_I64_MIN - b { DEC_I64_MIN } else { a + b }
+    } else {
+        a
+    }
+}
+
+pure fn dec_sat_sub(a Int, b Int) Int {
+    if b > 0 {
+        if a < DEC_I64_MIN + b { DEC_I64_MIN } else { a - b }
+    } else if b < 0 {
+        if a > DEC_I64_MAX + b { DEC_I64_MAX } else { a - b }
+    } else {
+        a
+    }
+}
+
+pure fn dec_sat_neg(x Int) Int {
+    if x == DEC_I64_MIN { DEC_I64_MAX } else { 0 - x }
+}
+
+pure fn dec_sat_abs(x Int) Int
+    ensures result >= 0
+{
+    if x == DEC_I64_MIN { DEC_I64_MAX } else if x < 0 { 0 - x } else { x }
+}
+
+/// Exact overflow-free `(rem * 10) / ub` and `(rem * 10) % ub` for any `0 <= rem < ub <= I64_MAX`.
+pure fn dec_mul10_divmod(rem Int, ub Int) (Int, Int)
+    requires rem >= 0 && ub > 0 && rem < ub
+    ensures result.0 >= 0 && result.0 < 10 && result.1 >= 0 && result.1 < ub
+{
+    if rem <= 922337203685477580 {
+        let num = rem * 10
+        return (num / ub, num % ub)
+    }
+    // 10 * rem = 10-step guarded addition modulo ub (guaranteed overflow-free for all ub <= I64_MAX)
+    var q = 0
+    var r = 0
+    var step = 0
+    while step < 10
+        invariant step >= 0 && step <= 10 && q >= 0 && q <= step && r >= 0 && r < ub
+    {
+        if r >= ub - rem {
+            r = r - (ub - rem)
+            q += 1
+        } else {
+            r = r + rem
+        }
+        step += 1
+    }
+    if q >= 10 {
+        return (9, r)
+    }
+    (q, r)
+}
+
 pub pure fn dec_zero() Decimal64 {
     Decimal64 { raw = 0 }
 }
 
 pub pure fn dec_from_int(n Int) Decimal64 {
+    if n > DEC_MAX_WHOLE {
+        return Decimal64 { raw = DEC_I64_MAX }
+    }
+    if n < 0 - DEC_MAX_WHOLE {
+        return Decimal64 { raw = DEC_I64_MIN }
+    }
     Decimal64 { raw = n * DEC_SCALE }
 }
 
@@ -25,40 +96,50 @@ pub pure fn dec_from_scaled(raw Int) Decimal64 {
 }
 
 pub pure fn dec_from_cents(cents Int) Decimal64 {
+    if cents > DEC_MAX_CENTS {
+        return Decimal64 { raw = DEC_I64_MAX }
+    }
+    if cents < 0 - DEC_MAX_CENTS {
+        return Decimal64 { raw = DEC_I64_MIN }
+    }
     Decimal64 { raw = cents * 1000000 }
 }
 
 pub pure fn dec_add(a Decimal64, b Decimal64) Decimal64 {
-    Decimal64 { raw = a.raw + b.raw }
+    Decimal64 { raw = dec_sat_add(a.raw, b.raw) }
 }
 
 pub pure fn dec_sub(a Decimal64, b Decimal64) Decimal64 {
-    Decimal64 { raw = a.raw - b.raw }
+    Decimal64 { raw = dec_sat_sub(a.raw, b.raw) }
 }
 
 pub pure fn dec_neg(a Decimal64) Decimal64 {
-    Decimal64 { raw = -a.raw }
+    Decimal64 { raw = dec_sat_neg(a.raw) }
 }
 
 pub pure fn dec_abs(a Decimal64) Decimal64 {
-    if a.raw < 0 { Decimal64 { raw = -a.raw } } else { a }
+    if a.raw < 0 { Decimal64 { raw = dec_sat_abs(a.raw) } } else { a }
 }
 
 /// Overflow-resistant exact fixed-point multiplication `(a * b) / 10^8` using base-10^8 split:
 /// `a = qa * S + ra`, `b = qb * S + rb` => `(a*b)/S = qa*qb*S + qa*rb + qb*ra + (ra*rb)/S`.
 pub pure fn dec_mul(a Decimal64, b Decimal64) Decimal64 {
     let neg = (a.raw < 0) != (b.raw < 0)
-    let ua = if a.raw < 0 { -a.raw } else { a.raw }
-    let ub = if b.raw < 0 { -b.raw } else { b.raw }
+    let ua = dec_sat_abs(a.raw)
+    let ub = dec_sat_abs(b.raw)
     let qa = ua / DEC_SCALE
     let ra = ua % DEC_SCALE
     let qb = ub / DEC_SCALE
     let rb = ub % DEC_SCALE
-    let term1 = qa * qb * DEC_SCALE
-    let term2 = qa * rb + qb * ra
+    if qa > 0 && qb > DEC_MAX_WHOLE / qa {
+        return if neg { Decimal64 { raw = DEC_I64_MIN } } else { Decimal64 { raw = DEC_I64_MAX } }
+    }
+    let qab = qa * qb
+    let term1 = qab * DEC_SCALE
+    let term2 = dec_sat_add(qa * rb, qb * ra)
     let term3 = (ra * rb) / DEC_SCALE
-    let mag = term1 + term2 + term3
-    if neg { Decimal64 { raw = -mag } } else { Decimal64 { raw = mag } }
+    let mag = dec_sat_add(dec_sat_add(term1, term2), term3)
+    if neg { Decimal64 { raw = dec_sat_neg(mag) } } else { Decimal64 { raw = mag } }
 }
 
 /// Exact fixed-point division `(a * 10^8) / b` with safe non-zero check and split remainder scaling.
@@ -67,21 +148,65 @@ pub pure fn dec_div(a Decimal64, b Decimal64) Result[Decimal64, Text] {
         return Err("Decimal64 division by zero")
     }
     let neg = (a.raw < 0) != (b.raw < 0)
-    let ua = if a.raw < 0 { -a.raw } else { a.raw }
-    let ub = if b.raw < 0 { -b.raw } else { b.raw }
+    let ua = dec_sat_abs(a.raw)
+    let ub = dec_sat_abs(b.raw)
     if ub == 0 {
         return Err("Decimal64 division by zero")
     }
     let q_int = ua / ub
-    let rem = ua % ub
-    // Scale remainder in two 10^4 steps to prevent 64-bit overflow while keeping full 8-digit precision
-    let r1 = rem * DEC_HALF_SCALE
-    let q1 = r1 / ub
-    let rem1 = r1 % ub
-    let r2 = rem1 * DEC_HALF_SCALE
-    let q2 = r2 / ub
-    let mag = q_int * DEC_SCALE + q1 * DEC_HALF_SCALE + q2
-    if neg { Ok(Decimal64 { raw = -mag }) } else { Ok(Decimal64 { raw = mag }) }
+    if q_int > DEC_MAX_WHOLE {
+        return Err("Decimal64 division overflow")
+    }
+    var rem = ua % ub
+    var frac = 0
+    if rem <= 922337203685477 {
+        let r1 = rem * DEC_HALF_SCALE
+        let q1 = r1 / ub
+        let rem1 = r1 % ub
+        if rem1 <= 922337203685477 && q1 <= DEC_HALF_SCALE {
+            let r2 = rem1 * DEC_HALF_SCALE
+            let q2 = r2 / ub
+            if q2 <= DEC_HALF_SCALE {
+                frac = q1 * DEC_HALF_SCALE + q2
+            } else {
+                frac = DEC_SCALE - 1
+            }
+        } else {
+            var d = 0
+            while d < 8
+                invariant d >= 0 && d <= 8 && rem >= 0 && rem < ub && frac >= 0 && frac <= 99999999
+            {
+                let (dig, next_r) = dec_mul10_divmod(rem, ub)
+                if dig >= 0 && dig < 10 && frac < 10000000 {
+                    frac = frac * 10 + dig
+                }
+                if next_r >= 0 && next_r < ub {
+                    rem = next_r
+                }
+                d += 1
+            }
+        }
+    } else {
+        var d = 0
+        while d < 8
+            invariant d >= 0 && d <= 8 && rem >= 0 && rem < ub && frac >= 0 && frac <= 99999999
+        {
+            let (dig, next_r) = dec_mul10_divmod(rem, ub)
+            if dig >= 0 && dig < 10 && frac < 10000000 {
+                frac = frac * 10 + dig
+            }
+            if next_r >= 0 && next_r < ub {
+                rem = next_r
+            }
+            d += 1
+        }
+    }
+    let hi = q_int * DEC_SCALE
+    if frac < 0 || frac > DEC_I64_MAX - hi {
+        return Err("Decimal64 division overflow")
+    }
+    let mag = hi + frac
+    if neg { Ok(Decimal64 { raw = 0 - mag }) } else { Ok(Decimal64 { raw = mag }) }
 }
 
 pub pure fn dec_cmp(a Decimal64, b Decimal64) Int {
@@ -111,10 +236,16 @@ pub pure fn dec_parse(s Text) Result[Decimal64, Text] {
     }
     var whole = 0
     var saw_digit = false
-    while i < n {
+    while i < n
+        invariant whole >= 0 && whole <= DEC_MAX_WHOLE
+    {
         let c = byte_at(s, i)
         if c >= 48 && c <= 57 {
-            whole = whole * 10 + (c - 48)
+            let dig = c - 48
+            if whole > DEC_MAX_WHOLE / 10 || (whole == DEC_MAX_WHOLE / 10 && dig > DEC_MAX_WHOLE % 10) {
+                return Err("Decimal64 integer part overflow")
+            }
+            whole = whole * 10 + dig
             saw_digit = true
             i += 1
         } else if c == 46 {
@@ -126,13 +257,15 @@ pub pure fn dec_parse(s Text) Result[Decimal64, Text] {
     }
     var frac = 0
     var frac_digits = 0
-    while i < n {
+    while i < n
+        invariant frac >= 0 && frac <= 99999999 && frac_digits >= 0 && frac_digits <= 8
+    {
         let c = byte_at(s, i)
         if c < 48 || c > 57 {
             return Err("invalid character in Decimal64 fractional part")
         }
         saw_digit = true
-        if frac_digits < 8 {
+        if frac_digits < 8 && frac < 10000000 {
             frac = frac * 10 + (c - 48)
             frac_digits += 1
         }
@@ -141,21 +274,32 @@ pub pure fn dec_parse(s Text) Result[Decimal64, Text] {
     if !saw_digit {
         return Err("no digits found in Decimal64")
     }
-    while frac_digits < 8 {
-        frac = frac * 10
+    while frac_digits < 8
+        invariant frac >= 0 && frac <= 99999999 && frac_digits >= 0 && frac_digits <= 8
+    {
+        if frac < 10000000 {
+            frac = frac * 10
+        }
         frac_digits += 1
     }
-    let mag = whole * DEC_SCALE + frac
-    if neg { Ok(Decimal64 { raw = -mag }) } else { Ok(Decimal64 { raw = mag }) }
+    let w_scaled = whole * DEC_SCALE
+    if frac > DEC_I64_MAX - w_scaled {
+        return Err("Decimal64 overflow")
+    }
+    let mag = w_scaled + frac
+    if neg { Ok(Decimal64 { raw = 0 - mag }) } else { Ok(Decimal64 { raw = mag }) }
 }
 
 /// Formats `Decimal64` with stripped trailing fractional zeros (e.g. `12.5`, `-0.0001`, `42`).
 pub pure fn dec_to_text(d Decimal64) Text {
+    if d.raw == DEC_I64_MIN {
+        return "-92233720368.54775808"
+    }
     var tb = builder.TextBuilder.new()
     var mag = d.raw
     if mag < 0 {
         tb.push_byte(45)
-        mag = -mag
+        mag = 0 - mag
     }
     let whole = mag / DEC_SCALE
     let frac = mag % DEC_SCALE
@@ -176,7 +320,10 @@ pub pure fn dec_to_text(d Decimal64) Text {
         }
         var j = 0
         while j <= last {
-            tb.push_byte((48 + digs[j]) & 255)
+            let dj = digs[j]
+            if dj >= 0 && dj <= 9 {
+                tb.push_byte((48 + dj) & 255)
+            }
             j += 1
         }
     }

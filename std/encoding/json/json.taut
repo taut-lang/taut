@@ -553,6 +553,7 @@ pure fn json_unescape_range(raw Text, start Int, end Int) Text {
                     let cp = types.clamp_non_neg((h0 << 12) | (h1 << 8) | (h2 << 4) | h3)
                     if cp >= 55296 && cp <= 56319 {
                         // RFC 8259 UTF-16 surrogate pair (`\uD800..\uDBFF` followed by `\uDC00..\uDFFF`)
+                        var next_i = i + 6
                         var decoded_pair = false
                         if end - i > 11 && byte_at(raw, i + 6) == 92 && byte_at(raw, i + 7) == 117 {
                             let l0 = types.parse_hex_digit_raw(byte_at(raw, i + 8))
@@ -564,7 +565,7 @@ pure fn json_unescape_range(raw Text, start Int, end Int) Text {
                                 if lo >= 56320 && lo <= 57343 {
                                     let scalar = types.clamp_non_neg(65536 + (cp - 55296) * 1024 + (lo - 56320))
                                     json_push_codepoint_utf8(b, scalar)
-                                    i += 12
+                                    next_i = i + 12
                                     decoded_pair = true
                                 }
                             }
@@ -572,10 +573,8 @@ pure fn json_unescape_range(raw Text, start Int, end Int) Text {
                         if !decoded_pair {
                             // Unpaired high surrogate -> U+FFFD replacement character
                             json_push_codepoint_utf8(b, 65533)
-                            if end - i > 5 {
-                                i += 6
-                            }
                         }
+                        i = next_i
                     } else if cp >= 56320 && cp <= 57343 {
                         // Unpaired low surrogate -> U+FFFD replacement character
                         json_push_codepoint_utf8(b, 65533)

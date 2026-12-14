@@ -52,15 +52,20 @@ pure fn toml_strip_comment(line Text) Text {
     line.trim()
 }
 
-pure fn toml_find_top_char(s Text, target Int) Int {
+pure fn toml_find_top_char(s Text, target Int) Int
+    ensures result >= -1 && result < len(s)
+{
     let n = len(s)
     var in_dq = false
     var in_sq = false
     var esc = false
     var depth_br = 0
     var depth_bc = 0
+    let min_depth = 0 - n
     var i = 0
-    while i < n {
+    while i < n
+        invariant i >= 0 && i <= n
+    {
         let ch = byte_at(s, i)
         if in_dq {
             if esc {
@@ -80,13 +85,13 @@ pure fn toml_find_top_char(s Text, target Int) Int {
             } else if ch == b'\'' {
                 in_sq = true
             } else if ch == b'[' {
-                depth_br += 1
+                if depth_br < n { depth_br += 1 }
             } else if ch == b']' {
-                depth_br -= 1
+                if depth_br > min_depth { depth_br -= 1 }
             } else if ch == b'{' {
-                depth_bc += 1
+                if depth_bc < n { depth_bc += 1 }
             } else if ch == b'}' {
-                depth_bc -= 1
+                if depth_bc > min_depth { depth_bc -= 1 }
             } else if ch == target && depth_br == 0 && depth_bc == 0 {
                 return i
             }
@@ -104,9 +109,12 @@ pure fn toml_split_top_commas(s Text) List[Text] {
     var esc = false
     var depth_br = 0
     var depth_bc = 0
+    let min_depth = 0 - n
     var start = 0
     var i = 0
-    while i < n {
+    while i < n
+        invariant i >= 0 && i <= n
+    {
         let ch = byte_at(s, i)
         if in_dq {
             if esc {
@@ -126,13 +134,13 @@ pure fn toml_split_top_commas(s Text) List[Text] {
             } else if ch == b'\'' {
                 in_sq = true
             } else if ch == b'[' {
-                depth_br += 1
+                if depth_br < n { depth_br += 1 }
             } else if ch == b']' {
-                depth_br -= 1
+                if depth_br > min_depth { depth_br -= 1 }
             } else if ch == b'{' {
-                depth_bc += 1
+                if depth_bc < n { depth_bc += 1 }
             } else if ch == b'}' {
-                depth_bc -= 1
+                if depth_bc > min_depth { depth_bc -= 1 }
             } else if ch == b',' && depth_br == 0 && depth_bc == 0 {
                 let piece = s[start..i].trim()
                 if len(piece) > 0 {
@@ -551,7 +559,9 @@ impl serde.Serializer for TomlSerializer {
 
     pub pure fn begin_record(inout self, name Text, field_count Int) {
         self.flush_pending_key()
-        self.depth += 1
+        if self.depth < 9223372036854775807 {
+            self.depth += 1
+        }
         if self.depth > 1 {
             self.b.push("{ ")
         }
@@ -572,13 +582,17 @@ impl serde.Serializer for TomlSerializer {
                 self.b.push_byte(10)
             }
         }
-        self.depth -= 1
+        if self.depth > 0 {
+            self.depth -= 1
+        }
         self.pop_sep()
     }
 
     pub pure fn begin_seq(inout self, count Int) {
         self.flush_pending_key()
-        self.depth += 1
+        if self.depth < 9223372036854775807 {
+            self.depth += 1
+        }
         self.b.push_byte(91)
         self.need_sep = push(self.need_sep, false)
     }
@@ -596,13 +610,17 @@ impl serde.Serializer for TomlSerializer {
 
     pub pure fn end_seq(inout self) {
         self.b.push_byte(93)
-        self.depth -= 1
+        if self.depth > 0 {
+            self.depth -= 1
+        }
         self.pop_sep()
     }
 
     pub pure fn begin_variant(inout self, enum_name Text, variant Text, tag_key Text, has_payload Bool) {
         self.flush_pending_key()
-        self.depth += 1
+        if self.depth < 9223372036854775807 {
+            self.depth += 1
+        }
         self.b.push("{ ")
         self.b.push(tag_key)
         self.b.push(" = ")
@@ -614,7 +632,9 @@ impl serde.Serializer for TomlSerializer {
 
     pub pure fn end_variant(inout self, has_payload Bool) {
         self.b.push(" }")
-        self.depth -= 1
+        if self.depth > 0 {
+            self.depth -= 1
+        }
     }
 }
 
