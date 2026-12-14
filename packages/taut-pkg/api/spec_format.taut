@@ -1,0 +1,431 @@
+// packages/taut-pkg/api/spec_format.taut
+// Safe slicing, canonical D-70 single-line entry formatter, ApiSpec rendering, and O(N log N) sorting.
+
+import std.text
+
+/// Bounds-clamped safe slice (`0 <= start <= end <= len(s)`), eliminating slice preconditions.
+pub pure fn api_slice(s Text, start Int, end Int) Text {
+    let n = s.len()
+    let a = if start < 0 { 0 } else if start > n { n } else { start }
+    let b = if end < a { a } else if end > n { n } else { end }
+    s.slice(a, b)
+}
+
+pub pure fn api_add_clamp(a Int, b Int, lim Int) Int
+    requires a >= 0 && b >= 0 && lim >= 0
+    ensures result >= 0 && result <= lim
+{
+    if a >= lim {
+        lim
+    } else if b >= lim - a {
+        lim
+    } else {
+        a + b
+    }
+}
+
+impl ApiEntry {
+    pub pure fn finalize(inout self) {
+        let b = text.TextBuilder.new()
+        b.push("pkg ")
+        b.push(self.pkg)
+        b.push(", ")
+        match self.kind {
+            AkRecord => {
+                if self.is_ghost { b.push("ghost ") }
+                if self.is_linear { b.push("linear ") }
+                b.push("record ")
+                b.push(self.name)
+                if self.type_params.len() > 0 {
+                    b.push("[")
+                    b.push(api_join_texts(self.type_params, ", "))
+                    b.push("]")
+                }
+                if self.has_repr {
+                    b.push(" @ffi.repr(")
+                    b.push(self.repr)
+                    b.push(")")
+                }
+                if self.is_packed { b.push(" @ffi.packed") }
+                if self.is_thread_local { b.push(" @mem.thread_local") }
+                if self.is_opaque || self.fields.len() == 0 {
+                    b.push(" (opaque)")
+                } else {
+                    b.push(" { ")
+                    let fn_cnt = self.fields.len()
+                    var fi = 0
+                    while fi < fn_cnt {
+                        if fi > 0 { b.push(", ") }
+                        let f = self.fields[fi]
+                        b.push("pub ")
+                        b.push(f.name)
+                        b.push(" ")
+                        b.push(f.ty)
+                        if f.has_pred && !f.predicate.is_empty() {
+                            b.push(" where ")
+                            b.push(f.predicate)
+                        }
+                        fi = api_step_inc(fi)
+                    }
+                    b.push(" }")
+                }
+                let wn = self.where_clauses.len()
+                var wi = 0
+                while wi < wn {
+                    b.push(" where ")
+                    b.push(self.where_clauses[wi])
+                    wi = api_step_inc(wi)
+                }
+            }
+            AkEnum => {
+                b.push("enum ")
+                b.push(self.name)
+                if self.type_params.len() > 0 {
+                    b.push("[")
+                    b.push(api_join_texts(self.type_params, ", "))
+                    b.push("]")
+                }
+                if self.has_repr {
+                    b.push(" @ffi.repr(")
+                    b.push(self.repr)
+                    b.push(")")
+                }
+                b.push(" { ")
+                let vn = self.variants.len()
+                var vi = 0
+                while vi < vn {
+                    if vi > 0 { b.push(", ") }
+                    let v = self.variants[vi]
+                    b.push(v.name)
+                    if v.payload_tys.len() > 0 {
+                        b.push("(")
+                        b.push(api_join_texts(v.payload_tys, ", "))
+                        b.push(")")
+                    }
+                    vi = api_step_inc(vi)
+                }
+                b.push(" }")
+            }
+            AkTrait => {
+                b.push("trait ")
+                b.push(self.name)
+                if self.type_params.len() > 0 {
+                    b.push("[")
+                    b.push(api_join_texts(self.type_params, ", "))
+                    b.push("]")
+                }
+                if self.supertraits.len() > 0 {
+                    b.push(": ")
+                    b.push(api_join_texts(self.supertraits, " + "))
+                }
+                b.push(" { ")
+                var emitted = 0
+                let an = self.assoc_types.len()
+                var ai = 0
+                while ai < an {
+                    if emitted > 0 { b.push("; ") }
+                    b.push("type ")
+                    b.push(self.assoc_types[ai])
+                    emitted = api_step_inc(emitted)
+                    ai = api_step_inc(ai)
+                }
+                let mn = self.trait_methods.len()
+                var mi = 0
+                while mi < mn {
+                    if emitted > 0 { b.push("; ") }
+                    let m = self.trait_methods[mi]
+                    b.push("fn ")
+                    b.push(m.name)
+                    if m.type_params.len() > 0 {
+                        b.push("[")
+                        b.push(api_join_texts(m.type_params, ", "))
+                        b.push("]")
+                    }
+                    b.push("(")
+                    b.push(api_format_params(m.params))
+                    b.push(") ")
+                    b.push(m.ret_ty)
+                    b.push(m.guarantees.format_suffix())
+                    let rn = m.requires.len()
+                    var ri = 0
+                    while ri < rn {
+                        b.push(" requires ")
+                        b.push(m.requires[ri])
+                        ri = api_step_inc(ri)
+                    }
+                    let en = m.ensures.len()
+                    var ei = 0
+                    while ei < en {
+                        b.push(" ensures ")
+                        b.push(m.ensures[ei])
+                        ei = api_step_inc(ei)
+                    }
+                    if m.has_default { b.push(" = default") }
+                    emitted = api_step_inc(emitted)
+                    mi = api_step_inc(mi)
+                }
+                b.push(" }")
+            }
+            AkDistinctType | AkTypeAlias => {
+                if self.is_distinct {
+                    b.push("distinct type ")
+                } else {
+                    b.push("type ")
+                }
+                b.push(self.name)
+                if self.type_params.len() > 0 {
+                    b.push("[")
+                    b.push(api_join_texts(self.type_params, ", "))
+                    b.push("]")
+                }
+                if self.derives.len() > 0 {
+                    b.push(" @derive(")
+                    b.push(api_join_texts(self.derives, ", "))
+                    b.push(")")
+                }
+                b.push(" = ")
+                b.push(self.base_ty)
+                if self.where_clauses.len() > 0 {
+                    b.push(" where ")
+                    b.push(self.where_clauses[0])
+                }
+            }
+            AkConst => {
+                b.push("const ")
+                b.push(self.name)
+                b.push(" ")
+                b.push(self.ret_ty)
+            }
+            AkFn | AkMethod => {
+                if self.has_recv {
+                    b.push("method (")
+                    b.push(self.receiver)
+                    b.push(") ")
+                    b.push(self.name)
+                } else {
+                    b.push("fn ")
+                    b.push(self.name)
+                }
+                if self.type_params.len() > 0 {
+                    b.push("[")
+                    b.push(api_join_texts(self.type_params, ", "))
+                    b.push("]")
+                }
+                b.push("(")
+                b.push(api_format_params(self.params))
+                b.push(") ")
+                b.push(self.ret_ty)
+                b.push(self.guarantees.format_suffix())
+                let rn = self.requires.len()
+                var ri = 0
+                while ri < rn {
+                    b.push(" requires ")
+                    b.push(self.requires[ri])
+                    ri = api_step_inc(ri)
+                }
+                let en = self.ensures.len()
+                var ei = 0
+                while ei < en {
+                    b.push(" ensures ")
+                    b.push(self.ensures[ei])
+                    ei = api_step_inc(ei)
+                }
+            }
+            AkImpl => {
+                b.push("impl ")
+                b.push(self.trait_name)
+                b.push(" for ")
+                b.push(self.target_ty)
+            }
+            AkAttr => {
+                b.push("attr ")
+                b.push(self.name)
+                b.push("(")
+                b.push(api_format_params(self.params))
+                b.push(")")
+            }
+            AkMacro => {
+                b.push("macro ")
+                b.push(self.name)
+                b.push("(")
+                b.push(api_join_texts(self.macro_params, ", "))
+                b.push(")")
+            }
+            AkBitfield => {
+                b.push("bitfield ")
+                b.push(self.name)
+                b.push(" : ")
+                b.push(self.base_ty)
+                b.push(" { ")
+                let fn_cnt = self.fields.len()
+                var fi = 0
+                while fi < fn_cnt {
+                    if fi > 0 { b.push(", ") }
+                    b.push(self.fields[fi].name)
+                    b.push(": ")
+                    b.push_int(self.fields[fi].bit_width)
+                    fi = api_step_inc(fi)
+                }
+                b.push(" }")
+            }
+            AkUnion => {
+                b.push("union ")
+                b.push(self.name)
+                b.push(" { ")
+                let fn_cnt = self.fields.len()
+                var fi = 0
+                while fi < fn_cnt {
+                    if fi > 0 { b.push(", ") }
+                    b.push("pub ")
+                    b.push(self.fields[fi].name)
+                    b.push(" ")
+                    b.push(self.fields[fi].ty)
+                    fi = api_step_inc(fi)
+                }
+                b.push(" }")
+            }
+        }
+        self.canonical_line = b.finish()
+
+        let rb = if self.has_recv { api_base_type_name(self.receiver) } else { "" }
+        self.recv_base = rb
+        let overload = match self.kind {
+            AkFn | AkMethod => api_overload_sig(self.params)
+            AkImpl => self.trait_name ++ "::" ++ self.target_ty
+            _ => ""
+        }
+        self.key_str = self.pkg ++ "\t" ++ self.kind.tag().to_text() ++ "\t" ++ rb ++ "\t" ++ self.name ++ "\t" ++ overload
+    }
+}
+
+pub record ApiSpec {
+    pub entries List[ApiEntry]
+}
+
+impl ApiSpec {
+    pub pure fn empty() ApiSpec {
+        ApiSpec { entries = [] }
+    }
+
+    pub pure fn render(self) Text {
+        let b = text.TextBuilder.new()
+        let n = self.entries.len()
+        var i = 0
+        while i < n {
+            let e = self.entries[i]
+            b.push(e.canonical_line)
+            if e.has_tag && !e.tag.is_empty() {
+                b.push(" #")
+                b.push(e.tag)
+            }
+            b.push("\n")
+            i = api_step_inc(i)
+        }
+        b.finish()
+    }
+
+    pub pure fn render_with_header(self) Text {
+        let b = text.TextBuilder.new()
+        b.push("# Taut Standard Library Canonical API & Contract Spec (D-70)\n")
+        b.push("# Generated deterministically by `taut api dump` from parsed AST.\n")
+        b.push("# Do NOT edit manually; add staged changes under `api/next/<id>.txt`.\n")
+        b.push(self.render())
+        b.finish()
+    }
+}
+
+/// Deterministic merge sort on `List[Text]` (O(N log N), 0 overflow, 0 recursion).
+pub pure fn api_sort_texts(xs List[Text]) List[Text] {
+    let n = xs.len()
+    if n <= 1 {
+        return xs
+    }
+    var a = xs
+    var width = 1
+    while width < n
+        invariant width >= 1
+    {
+        var b List[Text] = []
+        var i = 0
+        while i < n
+            invariant i >= 0
+        {
+            let mid = api_add_clamp(i, width, n)
+            let right_end = api_add_clamp(mid, width, n)
+            var l = i
+            var r = mid
+            while l < mid && r < right_end {
+                if a[l] <= a[r] {
+                    b.push(a[l])
+                    l = api_step_inc(l)
+                } else {
+                    b.push(a[r])
+                    r = api_step_inc(r)
+                }
+            }
+            while l < mid {
+                b.push(a[l])
+                l = api_step_inc(l)
+            }
+            while r < right_end {
+                b.push(a[r])
+                r = api_step_inc(r)
+            }
+            i = right_end
+        }
+        a = b
+        if width > 4611686018427387900 {
+            break
+        }
+        width = width + width
+    }
+    a
+}
+
+/// Deterministic merge sort on `List[ApiEntry]` by `canonical_line` (O(N log N)).
+pub pure fn api_sort_entries_by_line(xs List[ApiEntry]) List[ApiEntry] {
+    let n = xs.len()
+    if n <= 1 {
+        return xs
+    }
+    var a = xs
+    var width = 1
+    while width < n
+        invariant width >= 1
+    {
+        var b List[ApiEntry] = []
+        var i = 0
+        while i < n
+            invariant i >= 0
+        {
+            let mid = api_add_clamp(i, width, n)
+            let right_end = api_add_clamp(mid, width, n)
+            var l = i
+            var r = mid
+            while l < mid && r < right_end {
+                if a[l].canonical_line <= a[r].canonical_line {
+                    b.push(a[l])
+                    l = api_step_inc(l)
+                } else {
+                    b.push(a[r])
+                    r = api_step_inc(r)
+                }
+            }
+            while l < mid {
+                b.push(a[l])
+                l = api_step_inc(l)
+            }
+            while r < right_end {
+                b.push(a[r])
+                r = api_step_inc(r)
+            }
+            i = right_end
+        }
+        a = b
+        if width > 4611686018427387900 {
+            break
+        }
+        width = width + width
+    }
+    a
+}

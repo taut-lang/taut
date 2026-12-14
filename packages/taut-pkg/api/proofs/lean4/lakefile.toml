@@ -1,0 +1,9 @@
+name = "taut_pkg_api_proofs"
+version = "0.1.0"
+defaultTargets = ["TautSpecDefs", "ApiSpecMetatheory"]
+
+[[lean_lib]]
+name = "TautSpecDefs"
+
+[[lean_lib]]
+name = "ApiSpecMetatheory"

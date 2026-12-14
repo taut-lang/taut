@@ -1,0 +1,440 @@
+// packages/taut-pkg/api/main.taut
+// Standalone Pure-Taut D-70 Frozen Stdlib API & Contract Checker CLI.
+// Usage:
+//   taut-api check    [--std <dir>] [--api-dir <dir>] [--pkg <prefix>] [--require-next] [--json]
+//   taut-api diff     [--std <dir>] [--api-dir <dir>] [--pkg <prefix>] [--json]
+//   taut-api generate [--std <dir>] [--pkg <prefix>] [--out <file>]
+//   taut-api next     [--std <dir>] [--api-dir <dir>] [--pkg <prefix>] [--tag <id>]
+//   taut-api --self-test
+
+import std.encoding.json
+import std.ffi
+import std.os.args
+import std.os.fs
+import std.os.io
+import std.text
+
+@ffi.repr(UInt8)
+@derive(EnumName)
+pub enum ApiCliCmd {
+    AcCheck    = 0
+    AcDiff     = 1
+    AcGenerate = 2
+    AcNext     = 3
+    AcSelfTest = 4
+    AcHelp     = 5
+}
+
+impl ApiCliCmd {
+    pub pure fn parse(raw Text) Result[ApiCliCmd, Text] {
+        let s = raw.trim().to_ascii_lower()
+        if s == "check" { return Ok(ApiCliCmd.AcCheck) }
+        if s == "diff" { return Ok(ApiCliCmd.AcDiff) }
+        if s == "generate" || s == "dump" { return Ok(ApiCliCmd.AcGenerate) }
+        if s == "next" { return Ok(ApiCliCmd.AcNext) }
+        if s == "self-test" || s == "selftest" { return Ok(ApiCliCmd.AcSelfTest) }
+        if s == "help" || s == "--help" || s == "-h" { return Ok(ApiCliCmd.AcHelp) }
+        Err("unknown subcommand `" ++ raw ++ "` (expected: check|diff|generate|dump|next|self-test|help)")
+    }
+}
+
+pub record ApiCliConfig {
+    pub cmd          ApiCliCmd
+    pub std_dir      Text
+    pub api_dir      Text
+    pub pkg_filter   Text
+    pub out_path     Text
+    pub next_tag     Text
+    pub require_next Bool
+    pub as_json      Bool
+}
+
+pub record ApiCli {
+    pub version Text
+}
+
+impl ApiCli {
+    pub pure fn new() ApiCli {
+        ApiCli { version = "0.7.0" }
+    }
+
+    pub pure fn usage() Text {
+        let b = text.TextBuilder.new()
+        b.push_line("taut-api — Pure-Taut D-70 Frozen Stdlib API & Liskov Contract Checker")
+        b.push_line("")
+        b.push_line("Usage:")
+        b.push_line("  taut-api check    [--std <dir>] [--api-dir <dir>] [--pkg <prefix>] [--require-next] [--json]")
+        b.push_line("  taut-api diff     [--std <dir>] [--api-dir <dir>] [--pkg <prefix>] [--json]")
+        b.push_line("  taut-api generate [--std <dir>] [--pkg <prefix>] [--out <file>]")
+        b.push_line("  taut-api next     [--std <dir>] [--api-dir <dir>] [--pkg <prefix>] [--tag <id>]")
+        b.push_line("  taut-api --self-test")
+        b.finish()
+    }
+
+    pub pure fn parse_config(self, argv List[Text]) Result[ApiCliConfig, Text] {
+        let parsed = args.parse_args(argv, ["std", "std-dir", "api-dir", "pkg", "out", "o", "tag"])
+        if parsed.has_flag("help") || parsed.has_flag("h") {
+            return Ok(ApiCliConfig {
+                    cmd = ApiCliCmd.AcHelp
+                    std_dir = "std"
+                    api_dir = "api"
+                    pkg_filter = ""
+                    out_path = ""
+                    next_tag = "D-70"
+                    require_next = false
+                    as_json = false
+            })
+        }
+        if parsed.has_flag("self-test") {
+            return Ok(ApiCliConfig {
+                    cmd = ApiCliCmd.AcSelfTest
+                    std_dir = "std"
+                    api_dir = "api"
+                    pkg_filter = ""
+                    out_path = ""
+                    next_tag = "D-70"
+                    require_next = false
+                    as_json = parsed.has_flag("json")
+            })
+        }
+        let pos = parsed.positionals()
+        if pos.len() == 0 {
+            return Err("missing subcommand (expected: check|diff|generate|dump|next|--self-test)")
+        }
+        let cmd = ApiCliCmd.parse(pos[0])?
+        let std_dir = match parsed.get_opt("std") {
+            Some(s) => s.trim()
+            None => match parsed.get_opt("std-dir") {
+                Some(s2) => s2.trim()
+                None => "std"
+            }
+        }
+        let api_dir = match parsed.get_opt("api-dir") {
+            Some(s) => s.trim()
+            None => "api"
+        }
+        let pkg_filter = match parsed.get_opt("pkg") {
+            Some(s) => s.trim()
+            None => ""
+        }
+        let out_path = match parsed.get_opt("out") {
+            Some(s) => s.trim()
+            None => match parsed.get_opt("o") {
+                Some(s2) => s2.trim()
+                None => ""
+            }
+        }
+        let next_tag = match parsed.get_opt("tag") {
+            Some(s) => s.trim()
+            None => "D-70"
+        }
+        Ok(ApiCliConfig {
+                cmd = cmd
+                std_dir = if std_dir.is_empty() { "std" } else { std_dir }
+                api_dir = if api_dir.is_empty() { "api" } else { api_dir }
+                pkg_filter = pkg_filter
+                out_path = out_path
+                next_tag = if next_tag.is_empty() { "D-70" } else { next_tag }
+                require_next = parsed.has_flag("require-next")
+                as_json = parsed.has_flag("json")
+        })
+    }
+
+    pub pure fn render_check_json(self, rep ApiCheckReport, cfg ApiCliConfig) Text {
+        var root = json.JsonValue.object()
+        root.put("ok", json.JsonValue.JBool(rep.ok))
+        root.put("api_dir", json.JsonValue.JStr(cfg.api_dir))
+        root.put("std_dir", json.JsonValue.JStr(cfg.std_dir))
+        root.put("require_next", json.JsonValue.JBool(cfg.require_next))
+        root.put("baseline_symbols", json.JsonValue.JInt(rep.baseline_symbols))
+        root.put("live_symbols", json.JsonValue.JInt(rep.live_symbols))
+        root.put("exceptions_applied", json.JsonValue.JInt(rep.exceptions_applied))
+        root.put("liskov_checks", json.JsonValue.JInt(rep.liskov_checks))
+        var new_arr = json.JsonValue.array()
+        var i = 0
+        while i < rep.new_symbols.len() {
+            new_arr.append(json.JsonValue.JStr(rep.new_symbols[i]))
+            i = api_step_inc(i)
+        }
+        root.put("new_symbols", new_arr)
+        var varr = json.JsonValue.array()
+        i = 0
+        while i < rep.violations.len() {
+            let v = rep.violations[i]
+            var vo = json.JsonValue.object()
+            vo.put("kind", json.JsonValue.JStr(v.kind.as_str()))
+            vo.put("pkg", json.JsonValue.JStr(v.pkg))
+            vo.put("symbol", json.JsonValue.JStr(v.symbol))
+            vo.put("message", json.JsonValue.JStr(v.message))
+            if v.has_baseline {
+                vo.put("baseline_line", json.JsonValue.JStr(v.baseline_line))
+            } else {
+                vo.put("baseline_line", json.JsonValue.null())
+            }
+            if v.has_live {
+                vo.put("live_line", json.JsonValue.JStr(v.live_line))
+            } else {
+                vo.put("live_line", json.JsonValue.null())
+            }
+            varr.append(vo)
+            i = api_step_inc(i)
+        }
+        root.put("violations", varr)
+        root.stringify()
+    }
+
+    pub pure fn render_check_text(self, rep ApiCheckReport, cfg ApiCliConfig) Text {
+        if rep.ok {
+            let rn = if cfg.require_next { "true" } else { "false" }
+            return "PASS `taut api check`: " ++ rep.baseline_symbols.to_text()
+                ++ " baseline symbols verified against " ++ rep.live_symbols.to_text()
+                ++ " live symbols (exceptions: " ++ rep.exceptions_applied.to_text()
+                ++ ", new: " ++ rep.new_symbols.len().to_text()
+                ++ ", liskov-checks: " ++ rep.liskov_checks.to_text()
+                ++ ", require-next: " ++ rn ++ ")"
+        }
+        let b = text.TextBuilder.new()
+        let vn = rep.violations.len()
+        b.push("FAIL `taut api check`: ")
+        b.push_int(vn)
+        b.push(" compatibility violation(s) (api=")
+        b.push(cfg.api_dir)
+        b.push(", std=")
+        b.push(cfg.std_dir)
+        b.push(")\n")
+        var i = 0
+        while i < vn {
+            let v = rep.violations[i]
+            b.push("  [")
+            b.push_int(api_step_inc(i))
+            b.push("/")
+            b.push_int(vn)
+            b.push("] [")
+            b.push(v.kind.as_str())
+            b.push("] ")
+            b.push(v.pkg)
+            b.push(": ")
+            b.push(v.message)
+            b.push("\n")
+            if v.has_baseline {
+                b.push("      baseline: ")
+                b.push(v.baseline_line)
+                b.push("\n")
+            }
+            if v.has_live {
+                b.push("      live:     ")
+                b.push(v.live_line)
+                b.push("\n")
+            }
+            i = api_step_inc(i)
+        }
+        b.finish()
+    }
+
+    pub pure fn render_diff_json(self, diff ApiDiffSummary) Text {
+        var root = json.JsonValue.object()
+        root.put("ok", json.JsonValue.JBool(diff.violations.len() == 0))
+        var added = json.JsonValue.array()
+        var i = 0
+        while i < diff.added.len() {
+            added.append(json.JsonValue.JStr(diff.added[i]))
+            i = api_step_inc(i)
+        }
+        root.put("added", added)
+        var removed = json.JsonValue.array()
+        i = 0
+        while i < diff.removed.len() {
+            removed.append(json.JsonValue.JStr(diff.removed[i]))
+            i = api_step_inc(i)
+        }
+        root.put("removed", removed)
+        var changed = json.JsonValue.array()
+        i = 0
+        while i < diff.changed_ok.len() {
+            changed.append(json.JsonValue.JStr(diff.changed_ok[i]))
+            i = api_step_inc(i)
+        }
+        root.put("compatible_changes", changed)
+        root.put("violation_count", json.JsonValue.JInt(diff.violations.len()))
+        root.stringify()
+    }
+
+    pub pure fn run_self_test(self) Result[Text, Text] {
+        var p = ApiSpecParser.new()
+        let line = "pkg std.demo, fn clamp(x Int, lo Int, hi Int) Int pure @mem.no_heap requires lo <= hi ensures result >= lo"
+        let ent = match p.parse_line(line ++ " #D-70")? {
+            Some(e) => e
+            None => { return Err("self-test: failed to parse sample line") }
+        }
+        if ent.canonical_line != line || !ent.has_tag || ent.tag != "D-70" {
+            return Err("self-test: canonical round-trip mismatch")
+        }
+        var base = ApiBaseline.empty()
+        base.insert_effective(ent)
+        let ok_rep = ApiCompatChecker.new(true).check(base, ApiSpec { entries = [ent] })
+        if !ok_rep.ok {
+            return Err("self-test: reflexivity check failed")
+        }
+        let broken_ent = match p.parse_line("pkg std.demo, fn clamp(x Int, lo Int, hi Int) Int pure requires lo <= hi ensures result >= lo")? {
+            Some(e) => e
+            None => { return Err("self-test: failed to parse broken line") }
+        }
+        let bad_rep = ApiCompatChecker.new(false).check(base, ApiSpec { entries = [broken_ent] })
+        if bad_rep.ok || bad_rep.violations.len() == 0 {
+            return Err("self-test: failed to reject dropped @mem.no_heap guarantee")
+        }
+        Ok("PASS `taut-api --self-test`: round-trip, reflexivity, and breaking-change negative control verified")
+    }
+}
+
+pub fn run_cli(argv List[Text]) Int {
+    let cli = ApiCli.new()
+    let cfg = match cli.parse_config(argv) {
+        Ok(c) => c
+        Err(e) => {
+            io.eprintln("error: " ++ e)
+            return 2
+        }
+    }
+    match cfg.cmd {
+        AcHelp => {
+            io.print(ApiCli.usage())
+            0
+        }
+        AcSelfTest => match cli.run_self_test() {
+            Ok(msg) => {
+                io.println(msg)
+                0
+            }
+            Err(e) => {
+                io.eprintln("error: " ++ e)
+                1
+            }
+        }
+        AcGenerate => {
+            let spec = match api_extract_std(cfg.std_dir, cfg.pkg_filter) {
+                Ok(s) => s
+                Err(e) => {
+                    io.eprintln("error: " ++ e)
+                    return 1
+                }
+            }
+            let content = spec.render_with_header()
+            if !cfg.out_path.is_empty() {
+                match fs.write(cfg.out_path, content) {
+                    Ok(_) => {
+                        io.eprintln("wrote " ++ spec.entries.len().to_text() ++ " canonical API symbols to `" ++ cfg.out_path ++ "`")
+                        0
+                    }
+                    Err(e) => {
+                        io.eprintln("error: failed to write `" ++ cfg.out_path ++ "`: " ++ e.message())
+                        1
+                    }
+                }
+            } else {
+                io.print(content)
+                0
+            }
+        }
+        AcCheck => {
+            let baseline = match api_load_dir(cfg.api_dir) {
+                Ok(b) => b
+                Err(e) => {
+                    io.eprintln("error: failed to load API baseline `" ++ cfg.api_dir ++ "`: " ++ e)
+                    return 1
+                }
+            }
+            let live = match api_extract_std(cfg.std_dir, cfg.pkg_filter) {
+                Ok(s) => s
+                Err(e) => {
+                    io.eprintln("error: failed to extract live `std/` API from `" ++ cfg.std_dir ++ "`: " ++ e)
+                    return 1
+                }
+            }
+            let rep = ApiCompatChecker.new(cfg.require_next).check(baseline, live)
+            if cfg.as_json {
+                io.println(cli.render_check_json(rep, cfg))
+            } else if rep.ok {
+                io.println(cli.render_check_text(rep, cfg))
+            } else {
+                io.eprint(cli.render_check_text(rep, cfg))
+            }
+            if rep.ok { 0 } else { 1 }
+        }
+        AcDiff => {
+            let baseline = match api_load_dir(cfg.api_dir) {
+                Ok(b) => b
+                Err(e) => {
+                    io.eprintln("error: failed to load API baseline `" ++ cfg.api_dir ++ "`: " ++ e)
+                    return 1
+                }
+            }
+            let live = match api_extract_std(cfg.std_dir, cfg.pkg_filter) {
+                Ok(s) => s
+                Err(e) => {
+                    io.eprintln("error: failed to extract live `std/` API from `" ++ cfg.std_dir ++ "`: " ++ e)
+                    return 1
+                }
+            }
+            let diff = ApiCompatChecker.new(false).diff(baseline, live)
+            if cfg.as_json {
+                io.println(cli.render_diff_json(diff))
+            } else {
+                var i = 0
+                while i < diff.added.len() {
+                    io.println("+ " ++ diff.added[i])
+                    i = api_step_inc(i)
+                }
+                i = 0
+                while i < diff.removed.len() {
+                    io.println("- " ++ diff.removed[i])
+                    i = api_step_inc(i)
+                }
+                i = 0
+                while i < diff.changed_ok.len() {
+                    io.println("~ " ++ diff.changed_ok[i])
+                    i = api_step_inc(i)
+                }
+                if diff.added.len() == 0 && diff.removed.len() == 0 && diff.changed_ok.len() == 0
+                    && diff.violations.len() == 0 {
+                    io.println("NO DIFF: 0 added, 0 removed, 0 breaking")
+                }
+            }
+            if diff.violations.len() == 0 { 0 } else { 1 }
+        }
+        AcNext => {
+            let baseline = match api_load_dir(cfg.api_dir) {
+                Ok(b) => b
+                Err(e) => {
+                    io.eprintln("error: failed to load API baseline `" ++ cfg.api_dir ++ "`: " ++ e)
+                    return 1
+                }
+            }
+            let live = match api_extract_std(cfg.std_dir, cfg.pkg_filter) {
+                Ok(s) => s
+                Err(e) => {
+                    io.eprintln("error: failed to extract live `std/` API from `" ++ cfg.std_dir ++ "`: " ++ e)
+                    return 1
+                }
+            }
+            let rep = ApiCompatChecker.new(false).check(baseline, live)
+            var i = 0
+            while i < rep.new_symbols.len() {
+                io.println(rep.new_symbols[i] ++ " #" ++ cfg.next_tag)
+                i = api_step_inc(i)
+            }
+            0
+        }
+    }
+}
+
+pub fn main() Int {
+    let raw = args.argv()
+    var tail List[Text] = []
+    var i = 1
+    while i < raw.len() {
+        tail.push(raw[i])
+        i = api_step_inc(i)
+    }
+    run_cli(tail)
+}

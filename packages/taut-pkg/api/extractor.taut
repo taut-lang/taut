@@ -1,0 +1,495 @@
+// packages/taut-pkg/api/extractor.taut
+// Pure-Taut AST API Extractor over `taut_compiler.syntax` (`D-70`).
+
+import std.collections
+import std.os.fs
+import std.text
+import taut_compiler.syntax
+
+pub pure fn ext_extract_source_entries(
+    pkg Text,
+    src Text,
+    file_label Text
+) Result[List[ApiEntry], Text] {
+    let tokens = match syntax.Lexer.tokenize(src) {
+        Ok(ts) => ts
+        Err(e) => { return Err("failed to lex `" ++ file_label ++ "`: " ++ e.format(file_label)) }
+    }
+    var parser = syntax.Parser.new(tokens, false)
+    let prog = match parser.parse_program() {
+        Ok(pr) => pr
+        Err(e) => { return Err("failed to parse `" ++ file_label ++ "`: " ++ e.format(file_label)) }
+    }
+    let arena = parser.arena
+    let aliases = ext_collect_import_aliases(arena, prog.decls)
+    var private_types collections.Map[Text, Bool] = collections.Map.new()
+    let dn = prog.decls.len()
+    var i = 0
+    while i < dn {
+        let did = prog.decls[i]
+        if did.is_some() {
+            let idx = did.raw() - 1
+            if idx >= 0 && idx < arena.decls.len() {
+                let d = arena.decls[idx]
+                if !ext_is_pub_export(d.vis) {
+                    match d.kind {
+                        DkRecord | DkEnum | DkTypeAlias => { private_types.set(d.name, true) }
+                        _ => {}
+                    }
+                }
+            }
+        }
+        i = api_step_inc(i)
+    }
+
+    var entries List[ApiEntry] = []
+    var next_eid = 1
+    var di = 0
+    while di < dn {
+        let did = prog.decls[di]
+        if !did.is_some() {
+            di = api_step_inc(di)
+            continue
+        }
+        let idx = did.raw() - 1
+        if idx < 0 || idx >= arena.decls.len() {
+            di = api_step_inc(di)
+            continue
+        }
+        let d = arena.decls[idx]
+        match d.kind {
+            DkRecord => {
+                if ext_is_pub_export(d.vis) {
+                    let kw_ti = ext_find_kw_in_decl(tokens, d.span.start.raw(), syntax.TokKind.KwRecord)
+                    let (tps, _) = if kw_ti >= 0 {
+                        ext_parse_tparams_at(tokens, api_step_inc(api_step_inc(kw_ti)), aliases)
+                    } else {
+                        (d.type_params, 0)
+                    }
+                    var exposed List[ApiRecordField] = []
+                    let fn_cnt = d.fields.len()
+                    var fi = 0
+                    while fi < fn_cnt {
+                        let f = d.fields[fi]
+                        if ext_is_pub_export(f.vis) && !f.is_ghost {
+                            let fty = ext_format_type(arena, tokens, f.ty, aliases)
+                            let pred = if f.has_pred { ext_format_expr(arena, tokens, f.pred, aliases, 0) } else { "" }
+                            exposed.push(ApiRecordField.new(exposed.len(), f.name, fty, f.has_pred, pred, f.bit_w))
+                        }
+                        fi = api_step_inc(fi)
+                    }
+                    var wcs List[Text] = []
+                    let wn = d.clauses.len()
+                    var wi = 0
+                    while wi < wn {
+                        wcs.push(ext_format_expr(arena, tokens, d.clauses[wi], aliases, 0))
+                        wi = api_step_inc(wi)
+                    }
+                    let (has_r, rstr) = ext_extract_repr(arena, tokens, d.attrs, aliases)
+                    var ent = ApiEntry.empty(next_eid, pkg, ApiItemKind.AkRecord, d.name)
+                    next_eid = api_step_inc(next_eid)
+                    ent.type_params = tps
+                    ent.is_linear = ext_has_attr(d.attrs, ["linear", "mem.linear", "std.mem.linear"])
+                    ent.is_ghost = d.is_ghost
+                    ent.has_repr = has_r
+                    ent.repr = rstr
+                    ent.is_packed = ext_has_attr(d.attrs, ["ffi.packed", "mem.packed", "packed", "std.ffi.packed"])
+                    ent.is_thread_local = ext_has_attr(d.attrs, ["mem.thread_local", "thread_local", "std.mem.thread_local"])
+                    ent.is_opaque = exposed.len() == 0
+                    ent.fields = exposed
+                    ent.where_clauses = wcs
+                    ent.finalize()
+                    entries.push(ent)
+                }
+            }
+            DkEnum => {
+                if ext_is_pub_export(d.vis) {
+                    let kw_ti = ext_find_kw_in_decl(tokens, d.span.start.raw(), syntax.TokKind.KwEnum)
+                    let (tps, _) = if kw_ti >= 0 {
+                        ext_parse_tparams_at(tokens, api_step_inc(api_step_inc(kw_ti)), aliases)
+                    } else {
+                        (d.type_params, 0)
+                    }
+                    var variants List[ApiEnumVariant] = []
+                    let vn = d.variants.len()
+                    var vi = 0
+                    while vi < vn {
+                        let v = d.variants[vi]
+                        var ptys List[Text] = []
+                        let pn = v.payload.len()
+                        var pi = 0
+                        while pi < pn {
+                            ptys.push(ext_format_type(arena, tokens, v.payload[pi], aliases))
+                            pi = api_step_inc(pi)
+                        }
+                        let vfn = v.fields.len()
+                        var vfi = 0
+                        while vfi < vfn {
+                            ptys.push(ext_format_type(arena, tokens, v.fields[vfi].ty, aliases))
+                            vfi = api_step_inc(vfi)
+                        }
+                        variants.push(ApiEnumVariant.new(vi, v.name, ptys))
+                        vi = api_step_inc(vi)
+                    }
+                    let (has_r, rstr) = ext_extract_repr(arena, tokens, d.attrs, aliases)
+                    var ent = ApiEntry.empty(next_eid, pkg, ApiItemKind.AkEnum, d.name)
+                    next_eid = api_step_inc(next_eid)
+                    ent.type_params = tps
+                    ent.has_repr = has_r
+                    ent.repr = rstr
+                    ent.variants = variants
+                    ent.finalize()
+                    entries.push(ent)
+                }
+            }
+            DkTrait => {
+                if ext_is_pub_export(d.vis) {
+                    let kw_ti = ext_find_kw_in_decl(tokens, d.span.start.raw(), syntax.TokKind.KwTrait)
+                    let (tps, after_tp) = if kw_ti >= 0 {
+                        ext_parse_tparams_at(tokens, api_step_inc(api_step_inc(kw_ti)), aliases)
+                    } else {
+                        (d.type_params, 0)
+                    }
+                    let supers = if kw_ti >= 0 {
+                        ext_extract_trait_supertraits(tokens, after_tp, aliases)
+                    } else {
+                        []
+                    }
+                    var assoc List[Text] = []
+                    var tmethods List[ApiTraitMethod] = []
+                    let mn = d.methods.len()
+                    var mi = 0
+                    while mi < mn {
+                        let mdid = d.methods[mi]
+                        if mdid.is_some() {
+                            let midx = mdid.raw() - 1
+                            if midx >= 0 && midx < arena.decls.len() {
+                                let m = arena.decls[midx]
+                                if m.kind.tag() == syntax.DeclKind.DkTypeAlias.tag() {
+                                    assoc.push(m.name)
+                                } else if m.kind.tag() == syntax.DeclKind.DkFn.tag() {
+                                    let mfn_ti = ext_find_kw_in_decl(tokens, m.span.start.raw(), syntax.TokKind.KwFn)
+                                    let (mtps, after_mtp) = if mfn_ti >= 0 {
+                                        ext_parse_tparams_at(tokens, api_step_inc(api_step_inc(mfn_ti)), aliases)
+                                    } else {
+                                        (m.type_params, 0)
+                                    }
+                                    let lp = ext_skip_nl_tok(tokens, after_mtp)
+                                    let rp = ext_find_matching_rparen_tok(tokens, lp)
+                                    let ps = ext_extract_params(arena, tokens, m.params, lp, aliases)
+                                    let rt = if m.ret_ty.is_some() { ext_format_type(arena, tokens, m.ret_ty, aliases) } else { "Unit" }
+                                    let g = ext_extract_guarantees(m.attrs, m.is_pure || m.is_proof, m.is_async, false)
+                                    let (reqs, enss, hdef) = ext_split_fn_clauses(arena, tokens, rp, m.clauses, aliases)
+                                    tmethods.push(ApiTraitMethod {
+                                            id = ApiMethodId.from(tmethods.len())
+                                            name = m.name
+                                            type_params = mtps
+                                            params = ps
+                                            ret_ty = rt
+                                            guarantees = g
+                                            requires = reqs
+                                            ensures = enss
+                                            has_default = hdef
+                                    })
+                                }
+                            }
+                        }
+                        mi = api_step_inc(mi)
+                    }
+                    var ent = ApiEntry.empty(next_eid, pkg, ApiItemKind.AkTrait, d.name)
+                    next_eid = api_step_inc(next_eid)
+                    ent.type_params = tps
+                    ent.supertraits = supers
+                    ent.assoc_types = assoc
+                    ent.trait_methods = tmethods
+                    ent.finalize()
+                    entries.push(ent)
+                }
+            }
+            DkTypeAlias => {
+                if ext_is_pub_export(d.vis) {
+                    let kw_ti = ext_find_kw_in_decl(tokens, d.span.start.raw(), syntax.TokKind.KwType)
+                    let (tps, _) = if kw_ti >= 0 {
+                        ext_parse_tparams_at(tokens, api_step_inc(api_step_inc(kw_ti)), aliases)
+                    } else {
+                        (d.type_params, 0)
+                    }
+                    let is_dist = ext_has_attr(d.attrs, ["distinct", "core.distinct", "std.core.distinct"])
+                    let derives = if is_dist { ext_extract_derives(arena, tokens, d.attrs) } else { [] }
+                    let base = ext_format_type(arena, tokens, d.ret_ty, aliases)
+                    var wcs List[Text] = []
+                    if d.clauses.len() > 0 {
+                        wcs.push(ext_format_expr(arena, tokens, d.clauses[0], aliases, 0))
+                    }
+                    let kind = if is_dist { ApiItemKind.AkDistinctType } else { ApiItemKind.AkTypeAlias }
+                    var ent = ApiEntry.empty(next_eid, pkg, kind, d.name)
+                    next_eid = api_step_inc(next_eid)
+                    ent.is_distinct = is_dist
+                    ent.type_params = tps
+                    ent.derives = derives
+                    ent.base_ty = base
+                    ent.where_clauses = wcs
+                    ent.finalize()
+                    entries.push(ent)
+                }
+            }
+            DkConst => {
+                if ext_is_pub_export(d.vis) {
+                    var ent = ApiEntry.empty(next_eid, pkg, ApiItemKind.AkConst, d.name)
+                    next_eid = api_step_inc(next_eid)
+                    ent.ret_ty = ext_format_type(arena, tokens, d.ret_ty, aliases)
+                    ent.finalize()
+                    entries.push(ent)
+                }
+            }
+            DkFn => {
+                if ext_is_pub_export(d.vis) && !ext_is_test_fn(d.attrs) {
+                    let fn_ti = ext_find_kw_in_decl(tokens, d.span.start.raw(), syntax.TokKind.KwFn)
+                    let (tps, after_tp) = if fn_ti >= 0 {
+                        ext_parse_tparams_at(tokens, api_step_inc(api_step_inc(fn_ti)), aliases)
+                    } else {
+                        (d.type_params, 0)
+                    }
+                    let lp = ext_skip_nl_tok(tokens, after_tp)
+                    let rp = ext_find_matching_rparen_tok(tokens, lp)
+                    let ps = ext_extract_params(arena, tokens, d.params, lp, aliases)
+                    let rt = if d.ret_ty.is_some() { ext_format_type(arena, tokens, d.ret_ty, aliases) } else { "Unit" }
+                    let g = ext_extract_guarantees(d.attrs, d.is_pure || d.is_proof, d.is_async, d.is_unsafe)
+                    let (reqs, enss, _) = ext_split_fn_clauses(arena, tokens, rp, d.clauses, aliases)
+                    var ent = ApiEntry.empty(next_eid, pkg, ApiItemKind.AkFn, d.name)
+                    next_eid = api_step_inc(next_eid)
+                    ent.type_params = tps
+                    ent.params = ps
+                    ent.ret_ty = rt
+                    ent.guarantees = g
+                    ent.requires = reqs
+                    ent.ensures = enss
+                    ent.finalize()
+                    entries.push(ent)
+                }
+            }
+            DkImpl => {
+                let (
+                    imp_tp,
+                    is_trait_impl,
+                    tr_name,
+                    tgt_ty
+                ) = ext_extract_impl_header(tokens, d.span.start.raw(), aliases)
+                let tgt_base = api_base_type_name(tgt_ty)
+                if !private_types.has(tgt_base) {
+                    if is_trait_impl {
+                        var ent = ApiEntry.empty(next_eid, pkg, ApiItemKind.AkImpl, tr_name ++ " for " ++ tgt_ty)
+                        next_eid = api_step_inc(next_eid)
+                        ent.trait_name = tr_name
+                        ent.target_ty = tgt_ty
+                        ent.finalize()
+                        entries.push(ent)
+                    } else {
+                        let mn = d.methods.len()
+                        var mi = 0
+                        while mi < mn {
+                            let mdid = d.methods[mi]
+                            if mdid.is_some() {
+                                let midx = mdid.raw() - 1
+                                if midx >= 0 && midx < arena.decls.len() {
+                                    let m = arena.decls[midx]
+                                    if m.kind.tag() == syntax.DeclKind.DkFn.tag()
+                                        && ext_is_pub_export(m.vis) && !ext_is_test_fn(m.attrs) {
+                                        let mfn_ti = ext_find_kw_in_decl(
+                                            tokens,
+                                            m.span.start.raw(),
+                                            syntax.TokKind.KwFn
+                                        )
+                                        let (mtps, after_mtp) = if mfn_ti >= 0 {
+                                            ext_parse_tparams_at(tokens, api_step_inc(api_step_inc(mfn_ti)), aliases)
+                                        } else {
+                                            (m.type_params, 0)
+                                        }
+                                        let lp = ext_skip_nl_tok(tokens, after_mtp)
+                                        let rp = ext_find_matching_rparen_tok(tokens, lp)
+                                        let ps = ext_extract_params(arena, tokens, m.params, lp, aliases)
+                                        let rt = if m.ret_ty.is_some() { ext_format_type(arena, tokens, m.ret_ty, aliases) } else { "Unit" }
+                                        let g = ext_extract_guarantees(
+                                            m.attrs,
+                                            m.is_pure || m.is_proof,
+                                            m.is_async,
+                                            m.is_unsafe
+                                        )
+                                        let (
+                                            reqs,
+                                            enss,
+                                            _
+                                        ) = ext_split_fn_clauses(arena, tokens, rp, m.clauses, aliases)
+                                        var ent = ApiEntry.empty(next_eid, pkg, ApiItemKind.AkMethod, m.name)
+                                        next_eid = api_step_inc(next_eid)
+                                        ent.has_recv = true
+                                        ent.receiver = tgt_ty
+                                        ent.type_params = ext_merge_tparams(imp_tp, mtps)
+                                        ent.params = ps
+                                        ent.ret_ty = rt
+                                        ent.guarantees = g
+                                        ent.requires = reqs
+                                        ent.ensures = enss
+                                        ent.finalize()
+                                        entries.push(ent)
+                                    }
+                                }
+                            }
+                            mi = api_step_inc(mi)
+                        }
+                    }
+                }
+            }
+            DkAttr => {
+                if ext_is_pub_export(d.vis) {
+                    var lp = ext_tok_at_or_after(tokens, d.span.start.raw())
+                    while lp < tokens.len() && !tokens[lp].is_kind(syntax.TokKind.LParen) {
+                        lp = api_step_inc(lp)
+                    }
+                    let ps = ext_extract_params(arena, tokens, d.params, lp, aliases)
+                    var ent = ApiEntry.empty(next_eid, pkg, ApiItemKind.AkAttr, d.name)
+                    next_eid = api_step_inc(next_eid)
+                    ent.params = ps
+                    ent.finalize()
+                    entries.push(ent)
+                }
+            }
+            DkMacro => {
+                if ext_is_pub_export(d.vis) {
+                    var mps List[Text] = []
+                    var pi = 0
+                    while pi < d.params.len() {
+                        mps.push(d.params[pi].name)
+                        pi = api_step_inc(pi)
+                    }
+                    var ent = ApiEntry.empty(next_eid, pkg, ApiItemKind.AkMacro, d.name)
+                    next_eid = api_step_inc(next_eid)
+                    ent.macro_params = mps
+                    ent.finalize()
+                    entries.push(ent)
+                }
+            }
+            DkUnion => {
+                if ext_is_pub_export(d.vis) {
+                    var fields List[ApiRecordField] = []
+                    var fi = 0
+                    while fi < d.fields.len() {
+                        let f = d.fields[fi]
+                        let fty = ext_format_type(arena, tokens, f.ty, aliases)
+                        fields.push(ApiRecordField.new(fi, f.name, fty, false, "", 0))
+                        fi = api_step_inc(fi)
+                    }
+                    var ent = ApiEntry.empty(next_eid, pkg, ApiItemKind.AkUnion, d.name)
+                    next_eid = api_step_inc(next_eid)
+                    ent.is_opaque = false
+                    ent.fields = fields
+                    ent.finalize()
+                    entries.push(ent)
+                }
+            }
+            _ => {}
+        }
+        di = api_step_inc(di)
+    }
+    Ok(entries)
+}
+
+pure fn ext_is_prod_source(fname Text) Bool {
+    if fname.ends_with(".taut") {
+        !fname.ends_with("_test.taut")
+    } else {
+        false
+    }
+}
+
+fn ext_collect_pkg_dirs(
+    dir Text,
+    rel_prefix Text,
+    inout pkg_names List[Text],
+    inout pkg_paths List[Text]
+) {
+    let items = api_sort_texts(fs.read_dir(dir))
+    let n = items.len()
+    var has_prod = false
+    var sub_names List[Text] = []
+    var sub_paths List[Text] = []
+    var i = 0
+    while i < n {
+        let name = items[i]
+        let full = dir ++ "/" ++ name
+        if fs.is_dir(full) {
+            if !name.starts_with(".") && name != "target" {
+                sub_names.push(name)
+                sub_paths.push(full)
+            }
+        } else if fs.is_file(full) && ext_is_prod_source(name) {
+            has_prod = true
+        }
+        i = api_step_inc(i)
+    }
+    if has_prod && !rel_prefix.is_empty() {
+        pkg_names.push("std." ++ rel_prefix)
+        pkg_paths.push(dir)
+    }
+    let sn = sub_names.len()
+    var si = 0
+    while si < sn {
+        let next_rel = if rel_prefix.is_empty() {
+            sub_names[si]
+        } else {
+            rel_prefix ++ "." ++ sub_names[si]
+        }
+        ext_collect_pkg_dirs(sub_paths[si], next_rel, pkg_names, pkg_paths)
+        si = api_step_inc(si)
+    }
+}
+
+pub fn api_extract_std(std_root Text, pkg_filter Text) Result[ApiSpec, Text] {
+    if !fs.is_dir(std_root) {
+        return Err("standard library directory `" ++ std_root ++ "` does not exist")
+    }
+    var pkg_names List[Text] = []
+    var pkg_paths List[Text] = []
+    ext_collect_pkg_dirs(std_root, "", pkg_names, pkg_paths)
+
+    var seen collections.Map[Text, Bool] = collections.Map.new()
+    var collected List[ApiEntry] = []
+    let pn = pkg_names.len()
+    var pi = 0
+    while pi < pn {
+        let pkg_name = pkg_names[pi]
+        let dir = pkg_paths[pi]
+        if !pkg_filter.is_empty() && pkg_name != pkg_filter && !pkg_name.starts_with(pkg_filter ++ ".") {
+            pi = api_step_inc(pi)
+            continue
+        }
+        let files = api_sort_texts(fs.read_dir(dir))
+        let fn_cnt = files.len()
+        var fi = 0
+        while fi < fn_cnt {
+            let fname = files[fi]
+            let full = dir ++ "/" ++ fname
+            if fs.is_file(full) && ext_is_prod_source(fname) {
+                let raw = match fs.read(full) {
+                    Ok(s) => s
+                    Err(e) => { return Err("failed to read `" ++ full ++ "`: " ++ e.message()) }
+                }
+                let fentries = ext_extract_source_entries(pkg_name, raw, full)?
+                let en = fentries.len()
+                var ei = 0
+                while ei < en {
+                    let ent = fentries[ei]
+                    if !seen.has(ent.canonical_line) {
+                        seen.set(ent.canonical_line, true)
+                        collected.push(ent)
+                    }
+                    ei = api_step_inc(ei)
+                }
+            }
+            fi = api_step_inc(fi)
+        }
+        pi = api_step_inc(pi)
+    }
+    let sorted = api_sort_entries_by_line(collected)
+    Ok(ApiSpec { entries = sorted })
+}

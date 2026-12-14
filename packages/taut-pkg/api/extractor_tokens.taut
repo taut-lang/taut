@@ -1,0 +1,521 @@
+// packages/taut-pkg/api/extractor_tokens.taut
+// Token-assisted attribute, generic bound, clause, param-where, trait, and impl extractors.
+
+import std.collections
+import std.text
+import taut_compiler.syntax
+
+pure fn ext_has_attr(attrs List[syntax.AttrNode], names List[Text]) Bool {
+    let an = attrs.len()
+    let nn = names.len()
+    var i = 0
+    while i < an {
+        let p = attrs[i].path
+        var j = 0
+        while j < nn {
+            if p == names[j] {
+                return true
+            }
+            j = api_step_inc(j)
+        }
+        i = api_step_inc(i)
+    }
+    false
+}
+
+pure fn ext_extract_guarantees(
+    attrs List[syntax.AttrNode],
+    is_pure Bool,
+    is_async Bool,
+    is_unsafe Bool
+) ApiGuarantees {
+    ApiGuarantees {
+        is_pure = is_pure
+        is_async = is_async
+        is_unsafe = is_unsafe
+        no_heap = ext_has_attr(attrs, ["mem.no_heap", "no_heap", "std.mem.no_heap"])
+        no_cow = ext_has_attr(attrs, ["mem.no_cow", "no_cow", "std.mem.no_cow"])
+    }
+}
+
+pure fn ext_extract_repr(
+    arena syntax.AstArena,
+    tokens List[syntax.Token],
+    attrs List[syntax.AttrNode],
+    aliases collections.Map[Text, Text]
+) (Bool, Text) {
+    let an = attrs.len()
+    var i = 0
+    while i < an {
+        let a = attrs[i]
+        if a.path == "ffi.repr" || a.path == "repr" || a.path == "std.ffi.repr" {
+            if a.args.len() > 0 {
+                return (true, ext_format_expr(arena, tokens, a.args[0], aliases, 0))
+            }
+        }
+        i = api_step_inc(i)
+    }
+    (false, "")
+}
+
+pure fn ext_extract_derives(
+    arena syntax.AstArena,
+    tokens List[syntax.Token],
+    attrs List[syntax.AttrNode]
+) List[Text] {
+    var raw List[Text] = []
+    let an = attrs.len()
+    var i = 0
+    while i < an {
+        let a = attrs[i]
+        if a.path == "derive" || a.path == "std.core.derive" {
+            let gn = a.args.len()
+            var j = 0
+            while j < gn {
+                let s = ext_format_expr(arena, tokens, a.args[j], collections.Map.new(), 0)
+                if !s.is_empty() && s != "<expr>" {
+                    raw.push(s)
+                }
+                j = api_step_inc(j)
+            }
+        }
+        i = api_step_inc(i)
+    }
+    let sorted = api_sort_texts(raw)
+    var uniq List[Text] = []
+    let sn = sorted.len()
+    var k = 0
+    while k < sn {
+        if k <= 0 || sorted[k] != sorted[api_step_dec(k)] {
+            uniq.push(sorted[k])
+        }
+        k = api_step_inc(k)
+    }
+    uniq
+}
+
+pure fn ext_skip_nl_tok(tokens List[syntax.Token], idx Int) Int {
+    let n = tokens.len()
+    var i = if idx < 0 { 0 } else { idx }
+    while i < n && tokens[i].is_kind(syntax.TokKind.Newline) {
+        i = api_step_inc(i)
+    }
+    i
+}
+
+/// Finds the `[...]` type parameter list immediately after `anchor_ti` and formats bounds
+/// identically to `crates/taut-pkg/src/api_spec.rs:format_type_params_decl`.
+pure fn ext_parse_tparams_at(
+    tokens List[syntax.Token],
+    anchor_ti Int,
+    aliases collections.Map[Text, Text]
+) (List[Text], Int) {
+    let n = tokens.len()
+    let ti = ext_skip_nl_tok(tokens, anchor_ti)
+    if ti >= n || !tokens[ti].is_kind(syntax.TokKind.LBracket) {
+        return ([], ti)
+    }
+    var depth = 0
+    var close_ti = -1
+    var k = ti
+    while k < n {
+        if tokens[k].is_kind(syntax.TokKind.LBracket) {
+            depth = api_step_inc(depth)
+        } else if tokens[k].is_kind(syntax.TokKind.RBracket) {
+            depth = api_step_dec(depth)
+            if depth == 0 {
+                close_ti = k
+                break
+            }
+        }
+        k = api_step_inc(k)
+    }
+    if close_ti < 0 {
+        return ([], ti)
+    }
+    var out List[Text] = []
+    var cur = api_step_inc(ti)
+    while cur < close_ti {
+        cur = ext_skip_nl_tok(tokens, cur)
+        if cur >= close_ti { break }
+        var is_eff = false
+        if tokens[cur].is_kind(syntax.TokKind.DotDotDot) {
+            cur = api_step_inc(cur)
+        }
+        if cur < close_ti && tokens[cur].is_kind(syntax.TokKind.Ident) && tokens[cur].text == "effect" {
+            is_eff = true
+            cur = api_step_inc(cur)
+        }
+        if cur < close_ti
+            && (tokens[cur].is_kind(syntax.TokKind.KwConst) || tokens[cur].is_kind(syntax.TokKind.KwComptime)) {
+            cur = api_step_inc(cur)
+        }
+        if cur >= close_ti { break }
+        let pname = tokens[cur].text
+        cur = api_step_inc(cur)
+
+        // Find end of this generic param (top-level `,` or `close_ti`)
+        var seg_end = cur
+        var bdep = 0
+        var pdep = 0
+        while seg_end < close_ti {
+            let tk = tokens[seg_end]
+            if tk.is_kind(syntax.TokKind.LBracket) {
+                bdep = api_step_inc(bdep)
+            } else if tk.is_kind(syntax.TokKind.RBracket) {
+                bdep = api_step_dec(bdep)
+            } else if tk.is_kind(syntax.TokKind.LParen) {
+                pdep = api_step_inc(pdep)
+            } else if tk.is_kind(syntax.TokKind.RParen) {
+                pdep = api_step_dec(pdep)
+            } else if tk.is_kind(syntax.TokKind.Comma) && bdep == 0 && pdep == 0 {
+                break
+            }
+            seg_end = api_step_inc(seg_end)
+        }
+
+        if is_eff {
+            out.push("effect " ++ pname)
+        } else {
+            var bstart = ext_skip_nl_tok(tokens, cur)
+            if bstart < seg_end && tokens[bstart].is_kind(syntax.TokKind.Colon) {
+                bstart = ext_skip_nl_tok(tokens, api_step_inc(bstart))
+            }
+            // Stop bounds before `= default`
+            var bend = bstart
+            var bd2 = 0
+            while bend < seg_end {
+                if tokens[bend].is_kind(syntax.TokKind.LBracket) {
+                    bd2 = api_step_inc(bd2)
+                } else if tokens[bend].is_kind(syntax.TokKind.RBracket) {
+                    bd2 = api_step_dec(bd2)
+                } else if tokens[bend].is_kind(syntax.TokKind.Eq) && bd2 == 0 {
+                    break
+                }
+                bend = api_step_inc(bend)
+            }
+            var bounds List[Text] = []
+            if bstart < bend {
+                let sub = ext_slice_tokens_for_range(tokens, bstart, bend)
+                var p = syntax.Parser.new(sub, false)
+                while !p.at_eof() {
+                    p.skip_newlines()
+                    if p.at_eof() { break }
+                    match p.parse_type_expr() {
+                        Ok(tid) => {
+                            let bt = ext_format_type(p.arena, sub, tid, aliases)
+                            if !bt.is_empty() && bt != "Unit" {
+                                bounds.push(bt)
+                            }
+                        }
+                        Err(_) => { break }
+                    }
+                    p.skip_newlines()
+                    if !p.eat(syntax.TokKind.Plus) { break }
+                }
+            }
+            if bounds.len() > 0 {
+                out.push(pname ++ ": " ++ api_join_texts(bounds, " + "))
+            } else {
+                out.push(pname)
+            }
+        }
+        cur = if seg_end < close_ti { api_step_inc(seg_end) } else { close_ti }
+    }
+    (out, api_step_inc(close_ti))
+}
+
+pure fn ext_find_kw_in_decl(tokens List[syntax.Token], decl_start Int, kw syntax.TokKind) Int {
+    let n = tokens.len()
+    var ti = ext_tok_at_or_after(tokens, decl_start)
+    var pdep = 0
+    var bdep = 0
+    while ti < n {
+        let tk = tokens[ti]
+        if tk.is_kind(syntax.TokKind.LParen) {
+            pdep = api_step_inc(pdep)
+        } else if tk.is_kind(syntax.TokKind.RParen) {
+            pdep = api_step_dec(pdep)
+        } else if tk.is_kind(syntax.TokKind.LBracket) {
+            bdep = api_step_inc(bdep)
+        } else if tk.is_kind(syntax.TokKind.RBracket) {
+            bdep = api_step_dec(bdep)
+        } else if pdep == 0 && bdep == 0 && tk.is_kind(kw) {
+            return ti
+        }
+        ti = api_step_inc(ti)
+    }
+    -1
+}
+
+pure fn ext_find_matching_rparen_tok(tokens List[syntax.Token], open_ti Int) Int {
+    let n = tokens.len()
+    if open_ti < 0 || open_ti >= n || !tokens[open_ti].is_kind(syntax.TokKind.LParen) {
+        return -1
+    }
+    var depth = 0
+    var i = open_ti
+    while i < n {
+        if tokens[i].is_kind(syntax.TokKind.LParen) {
+            depth = api_step_inc(depth)
+        } else if tokens[i].is_kind(syntax.TokKind.RParen) {
+            depth = api_step_dec(depth)
+            if depth == 0 {
+                return i
+            }
+        }
+        i = api_step_inc(i)
+    }
+    -1
+}
+
+/// Extracts parameter-level `where` predicates from the `( ... )` token slice.
+pure fn ext_extract_params(
+    arena syntax.AstArena,
+    tokens List[syntax.Token],
+    params List[syntax.ParamNode],
+    lparen_ti Int,
+    aliases collections.Map[Text, Text]
+) List[ApiParam] {
+    let rparen_ti = ext_find_matching_rparen_tok(tokens, lparen_ti)
+    let pn = params.len()
+    var out List[ApiParam] = []
+    var i = 0
+    while i < pn {
+        let p = params[i]
+        let pty = if p.name == "self" && !p.ty.is_some() {
+            "Self"
+        } else {
+            ext_format_type(arena, tokens, p.ty, aliases)
+        }
+        var has_where = false
+        var where_pred = ""
+        if lparen_ti >= 0 && rparen_ti > lparen_ti {
+            // Find where-clause tokens belonging to param `i`
+            let p_start_b = p.span.start.raw()
+            let next_start_b = if i + 1 < pn {
+                params[i + 1].span.start.raw()
+            } else {
+                tokens[rparen_ti].span.start.raw()
+            }
+            var ti = ext_tok_at_or_after(tokens, p_start_b)
+            var pdep = 0
+            var bdep = 0
+            while ti < rparen_ti && tokens[ti].span.start.raw() < next_start_b {
+                let tk = tokens[ti]
+                if tk.is_kind(syntax.TokKind.LParen) {
+                    pdep = api_step_inc(pdep)
+                } else if tk.is_kind(syntax.TokKind.RParen) {
+                    pdep = api_step_dec(pdep)
+                } else if tk.is_kind(syntax.TokKind.LBracket) {
+                    bdep = api_step_inc(bdep)
+                } else if tk.is_kind(syntax.TokKind.RBracket) {
+                    bdep = api_step_dec(bdep)
+                } else if pdep == 0 && bdep == 0 && tk.is_kind(syntax.TokKind.KwWhere) {
+                    let w_start = api_step_inc(ti)
+                    var w_end = w_start
+                    var wd_p = 0
+                    var wd_b = 0
+                    while w_end < rparen_ti && tokens[w_end].span.start.raw() < next_start_b {
+                        let wk = tokens[w_end]
+                        if wk.is_kind(syntax.TokKind.LParen) {
+                            wd_p = api_step_inc(wd_p)
+                        } else if wk.is_kind(syntax.TokKind.RParen) {
+                            wd_p = api_step_dec(wd_p)
+                        } else if wk.is_kind(syntax.TokKind.LBracket) {
+                            wd_b = api_step_inc(wd_b)
+                        } else if wk.is_kind(syntax.TokKind.RBracket) {
+                            wd_b = api_step_dec(wd_b)
+                        } else if wd_p == 0 && wd_b == 0
+                            && (wk.is_kind(syntax.TokKind.Comma) || wk.is_kind(syntax.TokKind.Eq)) {
+                            break
+                        }
+                        w_end = api_step_inc(w_end)
+                    }
+                    let sub = ext_slice_tokens_for_range(tokens, w_start, w_end)
+                    var parser = syntax.Parser.new(sub, false)
+                    parser.no_struct_lit = true
+                    match parser.parse_expr() {
+                        Ok(weid) => {
+                            where_pred = ext_format_expr(parser.arena, sub, weid, aliases, 0)
+                            has_where = !where_pred.is_empty()
+                        }
+                        Err(_) => {}
+                    }
+                    break
+                }
+                ti = api_step_inc(ti)
+            }
+        }
+        out.push(ApiParam.new(i, p.name, pty, p.is_inout, p.is_var, has_where, where_pred))
+        i = api_step_inc(i)
+    }
+    out
+}
+
+/// Splits `DeclNode.clauses` into `(requires, ensures)` by scanning the function header
+/// tokens between param-list `)` and body `{` (or next trait member) in exact source order.
+pure fn ext_split_fn_clauses(
+    arena syntax.AstArena,
+    tokens List[syntax.Token],
+    rparen_ti Int,
+    clauses List[syntax.ExprId],
+    aliases collections.Map[Text, Text]
+) (List[Text], List[Text], Bool) {
+    var reqs List[Text] = []
+    var enss List[Text] = []
+    var has_body = false
+    let n = tokens.len()
+    let cn = clauses.len()
+    if rparen_ti < 0 || rparen_ti >= n {
+        return (reqs, enss, false)
+    }
+    var kinds List[Int] = []
+    var ti = api_step_inc(rparen_ti)
+    var pdep = 0
+    var bdep = 0
+    while ti < n {
+        let tk = tokens[ti]
+        if tk.is_kind(syntax.TokKind.LParen) {
+            pdep = api_step_inc(pdep)
+        } else if tk.is_kind(syntax.TokKind.RParen) {
+            pdep = api_step_dec(pdep)
+        } else if tk.is_kind(syntax.TokKind.LBracket) {
+            bdep = api_step_inc(bdep)
+        } else if tk.is_kind(syntax.TokKind.RBracket) {
+            bdep = api_step_dec(bdep)
+        } else if pdep == 0 && bdep == 0 {
+            if tk.is_kind(syntax.TokKind.LBrace) {
+                has_body = true
+                break
+            }
+            if tk.is_kind(syntax.TokKind.RBrace) || tk.is_kind(syntax.TokKind.Semi)
+                || tk.is_kind(syntax.TokKind.KwFn) || tk.is_kind(syntax.TokKind.KwPure)
+                || tk.is_kind(syntax.TokKind.KwAsync) || tk.is_kind(syntax.TokKind.KwUnsafe)
+                || tk.is_kind(syntax.TokKind.KwPub) || tk.is_kind(syntax.TokKind.KwType) {
+                break
+            }
+            if tk.is_kind(syntax.TokKind.Ident) {
+                if tk.text == "requires" {
+                    kinds.push(1)
+                } else if tk.text == "ensures" {
+                    kinds.push(2)
+                } else if tk.text == "decreases" {
+                    kinds.push(3)
+                }
+            } else if tk.is_kind(syntax.TokKind.KwWhere) {
+                kinds.push(4)
+            }
+        }
+        ti = api_step_inc(ti)
+    }
+    var ci = 0
+    while ci < cn {
+        let k = if ci < kinds.len() { kinds[ci] } else { 0 }
+        if k == 1 {
+            reqs.push(ext_format_expr(arena, tokens, clauses[ci], aliases, 0))
+        } else if k == 2 {
+            enss.push(ext_format_expr(arena, tokens, clauses[ci], aliases, 0))
+        }
+        ci = api_step_inc(ci)
+    }
+    (reqs, enss, has_body)
+}
+
+pure fn ext_extract_trait_supertraits(
+    tokens List[syntax.Token],
+    after_tp_ti Int,
+    aliases collections.Map[Text, Text]
+) List[Text] {
+    let n = tokens.len()
+    var ti = ext_skip_nl_tok(tokens, after_tp_ti)
+    if ti >= n || !tokens[ti].is_kind(syntax.TokKind.Colon) {
+        return []
+    }
+    let start = api_step_inc(ti)
+    var end = start
+    while end < n && !tokens[end].is_kind(syntax.TokKind.LBrace) {
+        end = api_step_inc(end)
+    }
+    var out List[Text] = []
+    if start < end {
+        let sub = ext_slice_tokens_for_range(tokens, start, end)
+        var p = syntax.Parser.new(sub, false)
+        while !p.at_eof() {
+            p.skip_newlines()
+            if p.at_eof() { break }
+            match p.parse_type_expr() {
+                Ok(tid) => { out.push(ext_format_type(p.arena, sub, tid, aliases)) }
+                Err(_) => { break }
+            }
+            p.skip_newlines()
+            if !p.eat(syntax.TokKind.Plus) { break }
+        }
+    }
+    out
+}
+
+pure fn ext_extract_impl_header(
+    tokens List[syntax.Token],
+    decl_start Int,
+    aliases collections.Map[Text, Text]
+) (List[Text], Bool, Text, Text) {
+    let impl_ti = ext_find_kw_in_decl(tokens, decl_start, syntax.TokKind.KwImpl)
+    if impl_ti < 0 {
+        return ([], false, "", "")
+    }
+    let (tps, after_tp) = ext_parse_tparams_at(tokens, api_step_inc(impl_ti), aliases)
+    let n = tokens.len()
+    var end_hdr = after_tp
+    while end_hdr < n && !tokens[end_hdr].is_kind(syntax.TokKind.LBrace) {
+        end_hdr = api_step_inc(end_hdr)
+    }
+    let sub = ext_slice_tokens_for_range(tokens, after_tp, end_hdr)
+    var p = syntax.Parser.new(sub, false)
+    p.skip_newlines()
+    let first_ty = match p.parse_type_expr() {
+        Ok(tid) => ext_format_type(p.arena, sub, tid, aliases)
+        Err(_) => ""
+    }
+    p.skip_newlines()
+    if p.eat(syntax.TokKind.KwFor) {
+        p.skip_newlines()
+        let tgt_ty = match p.parse_type_expr() {
+            Ok(tid) => ext_format_type(p.arena, sub, tid, aliases)
+            Err(_) => ""
+        }
+        return (tps, true, first_ty, tgt_ty)
+    }
+    (tps, false, "", first_ty)
+}
+
+pure fn ext_is_pub_export(vis syntax.VisKind) Bool {
+    vis.tag() == syntax.VisKind.VisPub.tag()
+}
+
+pure fn ext_is_test_fn(attrs List[syntax.AttrNode]) Bool {
+    ext_has_attr(attrs, ["test", "testing.test", "std.testing.test"])
+}
+
+pure fn ext_merge_tparams(imp_tp List[Text], fn_tp List[Text]) List[Text] {
+    var out = imp_tp
+    let fn_n = fn_tp.len()
+    var i = 0
+    while i < fn_n {
+        let cand = fn_tp[i]
+        var found = false
+        var j = 0
+        while j < out.len() {
+            if out[j] == cand {
+                found = true
+                break
+            }
+            j = api_step_inc(j)
+        }
+        if !found {
+            out.push(cand)
+        }
+        i = api_step_inc(i)
+    }
+    out
+}

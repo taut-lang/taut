@@ -1,0 +1,446 @@
+// packages/taut-pkg/api/spec_scan.taut
+// Delimiter/keyword scanners & parameter/tail/field parsers for canonical `api/*.txt` specs.
+
+import std.text
+
+pure fn sp_is_ws(b Int) Bool {
+    b == b' ' || b == b'\t' || b == b'\r' || b == b'\n'
+}
+
+pure fn sp_find_byte(s Text, target Int, start Int) Int {
+    let n = s.len()
+    var i = if start < 0 { 0 } else { start }
+    while i < n {
+        if s.byte_at(i) == target {
+            return i
+        }
+        i = api_step_inc(i)
+    }
+    -1
+}
+
+pure fn sp_split_once_ws(s Text) (Text, Text, Bool) {
+    let n = s.len()
+    var i = 0
+    while i < n {
+        if sp_is_ws(s.byte_at(i)) {
+            return (api_slice(s, 0, i).trim(), api_slice(s, i, n).trim(), true)
+        }
+        i = api_step_inc(i)
+    }
+    (s.trim(), "", false)
+}
+
+pure fn sp_split_once_str(s Text, needle Text) (Text, Text, Bool) {
+    let n = s.len()
+    let m = needle.len()
+    if m == 0 || m > n {
+        return (s, "", false)
+    }
+    let lim = n - m
+    var i = 0
+    while i <= lim
+        invariant i >= 0
+    {
+        if api_slice(s, i, api_add_clamp(i, m, n)) == needle {
+            return (api_slice(s, 0, i), api_slice(s, api_add_clamp(i, m, n), n), true)
+        }
+        i = api_step_inc(i)
+    }
+    (s, "", false)
+}
+
+pub pure fn sp_strip_trailing_tag(line Text) (Text, Bool, Text) {
+    let n = line.len()
+    var in_str = false
+    var esc = false
+    var i = 0
+    while i < n {
+        let b = line.byte_at(i)
+        if esc {
+            esc = false
+            i = api_step_inc(i)
+            continue
+        }
+        if in_str {
+            if b == b'\\' {
+                esc = true
+            } else if b == b'"' {
+                in_str = false
+            }
+            i = api_step_inc(i)
+            continue
+        }
+        if b == b'"' {
+            in_str = true
+        } else if b == b'#' {
+            let left = api_slice(line, 0, i).trim()
+            let next_i = api_step_inc(i)
+            let tag = if next_i <= n { api_slice(line, next_i, n).trim() } else { "" }
+            return (left, !tag.is_empty(), tag)
+        }
+        i = api_step_inc(i)
+    }
+    (line.trim(), false, "")
+}
+
+pub pure fn sp_split_top_level(s Text, delim Int) List[Text] {
+    var out List[Text] = []
+    let n = s.len()
+    var seg_start = 0
+    var in_str = false
+    var esc = false
+    var p_depth = 0
+    var b_depth = 0
+    var c_depth = 0
+    var i = 0
+    while i < n {
+        let ch = s.byte_at(i)
+        if esc {
+            esc = false
+            i = api_step_inc(i)
+            continue
+        }
+        if in_str {
+            if ch == b'\\' {
+                esc = true
+            } else if ch == b'"' {
+                in_str = false
+            }
+            i = api_step_inc(i)
+            continue
+        }
+        if ch == b'"' {
+            in_str = true
+        } else if ch == b'(' {
+            p_depth = api_step_inc(p_depth)
+        } else if ch == b')' {
+            p_depth = api_step_dec(p_depth)
+        } else if ch == b'[' {
+            b_depth = api_step_inc(b_depth)
+        } else if ch == b']' {
+            b_depth = api_step_dec(b_depth)
+        } else if ch == b'{' {
+            c_depth = api_step_inc(c_depth)
+        } else if ch == b'}' {
+            c_depth = api_step_dec(c_depth)
+        } else if ch == delim && p_depth == 0 && b_depth == 0 && c_depth == 0 {
+            let t = api_slice(s, seg_start, i).trim()
+            if !t.is_empty() {
+                out.push(t)
+            }
+            seg_start = api_step_inc(i)
+        }
+        i = api_step_inc(i)
+    }
+    if seg_start <= n {
+        let t = api_slice(s, seg_start, n).trim()
+        if !t.is_empty() {
+            out.push(t)
+        }
+    }
+    out
+}
+
+pub pure fn sp_find_matching_delim(s Text, open_idx Int, open_ch Int, close_ch Int) Int {
+    let n = s.len()
+    if open_idx < 0 || open_idx >= n || s.byte_at(open_idx) != open_ch {
+        return -1
+    }
+    var depth = 0
+    var in_str = false
+    var esc = false
+    var i = open_idx
+    while i < n {
+        let ch = s.byte_at(i)
+        if esc {
+            esc = false
+            i = api_step_inc(i)
+            continue
+        }
+        if in_str {
+            if ch == b'\\' {
+                esc = true
+            } else if ch == b'"' {
+                in_str = false
+            }
+            i = api_step_inc(i)
+            continue
+        }
+        if ch == b'"' {
+            in_str = true
+        } else if ch == open_ch {
+            depth = api_step_inc(depth)
+        } else if ch == close_ch {
+            depth = api_step_dec(depth)
+            if depth == 0 {
+                return i
+            }
+        }
+        i = api_step_inc(i)
+    }
+    -1
+}
+
+pub pure fn sp_find_top_level_kw(s Text, kw Text, start Int) Int {
+    let n = s.len()
+    let m = kw.len()
+    if m == 0 || start < 0 || start > n || m > n {
+        return -1
+    }
+    var in_str = false
+    var esc = false
+    var p_depth = 0
+    var b_depth = 0
+    var c_depth = 0
+    var i = start
+    while i < n {
+        let ch = s.byte_at(i)
+        if esc {
+            esc = false
+            i = api_step_inc(i)
+            continue
+        }
+        if in_str {
+            if ch == b'\\' {
+                esc = true
+            } else if ch == b'"' {
+                in_str = false
+            }
+            i = api_step_inc(i)
+            continue
+        }
+        if ch == b'"' {
+            in_str = true
+        } else if ch == b'(' {
+            p_depth = api_step_inc(p_depth)
+        } else if ch == b')' {
+            p_depth = api_step_dec(p_depth)
+        } else if ch == b'[' {
+            b_depth = api_step_inc(b_depth)
+        } else if ch == b']' {
+            b_depth = api_step_dec(b_depth)
+        } else if ch == b'{' {
+            c_depth = api_step_inc(c_depth)
+        } else if ch == b'}' {
+            c_depth = api_step_dec(c_depth)
+        } else if p_depth == 0 && b_depth == 0 && c_depth == 0 && i >= 0 && m <= n && i <= n - m {
+            let end_kw = api_add_clamp(i, m, n)
+            if api_slice(s, i, end_kw) == kw {
+                let before_ok = i == start || (i > 0 && sp_is_ws(s.byte_at(i - 1)))
+                let after_idx = end_kw
+                let after_ok = after_idx == n || sp_is_ws(s.byte_at(after_idx))
+                if before_ok && after_ok {
+                    return i
+                }
+            }
+        }
+        i = api_step_inc(i)
+    }
+    -1
+}
+
+pure fn sp_parse_name_and_tparams(raw Text) (Text, List[Text], Text) {
+    let s = raw.trim()
+    let n = s.len()
+    var end_name = 0
+    while end_name < n {
+        let ch = s.byte_at(end_name)
+        if sp_is_ws(ch) || ch == b'[' || ch == b'(' || ch == b'{' || ch == b':' || ch == b'=' {
+            break
+        }
+        end_name = api_step_inc(end_name)
+    }
+    let name = api_slice(s, 0, end_name)
+    let rest = api_slice(s, end_name, n)
+    if rest.len() > 0 && rest.byte_at(0) == b'[' {
+        let close = sp_find_matching_delim(rest, 0, b'[', b']')
+        if close > 0 && close < rest.len() {
+            let tps = sp_split_top_level(api_slice(rest, 1, close), b',')
+            let tail = api_slice(rest, close + 1, rest.len()).trim()
+            return (name, tps, tail)
+        }
+    }
+    (name, [], rest.trim())
+}
+
+pure fn sp_parse_param_list(raw Text) List[ApiParam] {
+    let parts = sp_split_top_level(raw, b',')
+    let n = parts.len()
+    var out List[ApiParam] = []
+    var i = 0
+    while i < n {
+        var s = parts[i].trim()
+        var is_inout = false
+        match s.strip_prefix("inout ") {
+            Some(r) => {
+                is_inout = true
+                s = r.trim()
+            }
+            None => {}
+        }
+        var is_variadic = false
+        match s.strip_prefix("...") {
+            Some(r) => {
+                is_variadic = true
+                s = r.trim()
+            }
+            None => {}
+        }
+        let wi = sp_find_top_level_kw(s, "where", 0)
+        var head = s
+        var has_where = false
+        var where_pred = ""
+        if wi >= 0 && wi <= s.len() - 5 {
+            head = api_slice(s, 0, wi).trim()
+            where_pred = api_slice(s, wi + 5, s.len()).trim()
+            has_where = !where_pred.is_empty()
+        }
+        let (pname, pty_raw, had_ws) = sp_split_once_ws(head)
+        let pty = if had_ws {
+            pty_raw
+        } else if pname == "self" {
+            "Self"
+        } else {
+            ""
+        }
+        out.push(ApiParam.new(i, pname, pty, is_inout, is_variadic, has_where, where_pred))
+        i = api_step_inc(i)
+    }
+    out
+}
+
+pure fn sp_parse_callable_tail(raw_tail Text) (Text, ApiGuarantees, List[Text], List[Text], Bool) {
+    var tail = raw_tail.trim()
+    var has_default = false
+    match tail.strip_suffix("= default") {
+        Some(r) => {
+            has_default = true
+            tail = r.trim()
+        }
+        None => {}
+    }
+    var starts List[Int] = []
+    var is_reqs List[Bool] = []
+    let tlen = tail.len()
+    var scan = 0
+    while scan < tlen {
+        let nr = sp_find_top_level_kw(tail, "requires", scan)
+        let ne = sp_find_top_level_kw(tail, "ensures", scan)
+        if nr < 0 && ne < 0 {
+            break
+        }
+        if nr >= 0 && (ne < 0 || nr < ne) {
+            starts.push(nr)
+            is_reqs.push(true)
+            scan = if nr >= 0 && nr <= tlen - 8 { nr + 8 } else { tlen }
+        } else {
+            starts.push(ne)
+            is_reqs.push(false)
+            scan = if ne >= 0 && ne <= tlen - 7 { ne + 7 } else { tlen }
+        }
+    }
+    let ccnt = starts.len()
+    let head_end = if ccnt > 0 { starts[0] } else { tlen }
+    var reqs List[Text] = []
+    var enss List[Text] = []
+    var ci = 0
+    while ci < ccnt {
+        let pos = starts[ci]
+        let is_req = is_reqs[ci]
+        let kw_w = if is_req { 8 } else { 7 }
+        let start = if pos >= 0 && pos <= tlen - kw_w { pos + kw_w } else { tlen }
+        let next_ci = api_step_inc(ci)
+        let end = if next_ci < ccnt { starts[next_ci] } else { tlen }
+        if start <= end && end <= tlen {
+            let clause = api_slice(tail, start, end).trim()
+            if !clause.is_empty() {
+                if is_req {
+                    reqs.push(clause)
+                } else {
+                    enss.push(clause)
+                }
+            }
+        }
+        ci = api_step_inc(ci)
+    }
+    var header = if head_end <= tlen { api_slice(tail, 0, head_end).trim() } else { tail }
+    var g = ApiGuarantees.empty()
+    var progress = true
+    while progress {
+        progress = false
+        let h = header.trim()
+        match h.strip_suffix(" @mem.no_cow") {
+            Some(r) => {
+                g.no_cow = true
+                header = r
+                progress = true
+            }
+            None => match h.strip_suffix(" @mem.no_heap") {
+                Some(r) => {
+                    g.no_heap = true
+                    header = r
+                    progress = true
+                }
+                None => match h.strip_suffix(" unsafe") {
+                    Some(r) => {
+                        g.is_unsafe = true
+                        header = r
+                        progress = true
+                    }
+                    None => match h.strip_suffix(" async") {
+                        Some(r) => {
+                            g.is_async = true
+                            header = r
+                            progress = true
+                        }
+                        None => match h.strip_suffix(" pure") {
+                            Some(r) => {
+                                g.is_pure = true
+                                header = r
+                                progress = true
+                            }
+                            None => {}
+                        }
+                    }
+                }
+            }
+        }
+    }
+    let ret_ty = if header.trim().is_empty() { "Unit" } else { header.trim() }
+    (ret_ty, g, reqs, enss, has_default)
+}
+
+pure fn sp_parse_record_fields_block(inner Text) List[ApiRecordField] {
+    let parts = sp_split_top_level(inner, b',')
+    let n = parts.len()
+    var out List[ApiRecordField] = []
+    var i = 0
+    while i < n {
+        let trimmed = parts[i].trim()
+        let s = match trimmed.strip_prefix("pub ") {
+            Some(r) => r.trim()
+            None => trimmed
+        }
+        let wi = sp_find_top_level_kw(s, "where", 0)
+        var head = s
+        var has_pred = false
+        var pred = ""
+        if wi >= 0 && wi <= s.len() - 5 {
+            head = api_slice(s, 0, wi).trim()
+            pred = api_slice(s, wi + 5, s.len()).trim()
+            has_pred = !pred.is_empty()
+        }
+        let (fname, fty, _) = sp_split_once_ws(head)
+        out.push(ApiRecordField.new(i, fname, fty, has_pred, pred, 0))
+        i = api_step_inc(i)
+    }
+    out
+}
+
+pure fn sp_parse_bit_width(raw Text) Int {
+    match api_parse_nonneg_int(raw) {
+        Some(v) => v
+        None => 0
+    }
+}
