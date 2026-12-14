@@ -154,6 +154,7 @@ pub(super) fn compile_fn_impl(
         stack_array_slots: BTreeMap::new(),
         spilled_vars: BTreeMap::new(),
         val_map: BTreeMap::new(),
+        live_unspilled_temps: Vec::new(),
         const_texts,
         async_slot_get_vals,
         trace_active,
@@ -193,6 +194,7 @@ pub(super) fn compile_fn_impl(
         let bb = &mfn.blocks[bi];
         let bid = bb.id.0;
         let cbb = emitter.clif_blocks[&bid];
+        emitter.live_unspilled_temps.clear();
         if pos > 0 {
             emitter.builder.switch_to_block(cbb);
             let bparams: Vec<Value> = emitter.builder.block_params(cbb).to_vec();
@@ -200,6 +202,10 @@ pub(super) fn compile_fn_impl(
                 emitter.val_map.insert(bp.val, val);
                 if let Some(sp_name) = emitter.rc.spilled_owned_slots.get(&bp.val).cloned() {
                     emitter.emit_store_rc_into_slot(&sp_name, val);
+                } else if !emitter.types.mixed_discard_bps.contains(&bp.val)
+                    && emitter.rc.val_ownership.get(&bp.val) == Some(&ValOwnership::FreshOwned)
+                {
+                    emitter.live_unspilled_temps.push((bp.val, val));
                 }
             }
         }
@@ -223,8 +229,12 @@ pub(super) fn compile_fn_impl(
                 if emitter.rc.retain_on_def.contains(&dst) {
                     emitter.call_1_void(emitter.env.rt.rc_inc, v);
                 }
-                if let Some(sp_name) = emitter.rc.spilled_owned_slots.get(&dst).cloned() {
-                    emitter.emit_store_rc_into_slot(&sp_name, v);
+                if !emitter.rc.zero_only_transfer_vals.contains(&dst) {
+                    if let Some(sp_name) = emitter.rc.spilled_owned_slots.get(&dst).cloned() {
+                        emitter.emit_store_rc_into_slot(&sp_name, v);
+                    } else if emitter.rc.val_ownership.get(&dst) == Some(&ValOwnership::FreshOwned) {
+                        emitter.live_unspilled_temps.push((dst, v));
+                    }
                 }
             }
             if let Some(delayed) = emitter.rc.delayed_slot_drops.get(&(bid, ii)).cloned() {
@@ -234,6 +244,7 @@ pub(super) fn compile_fn_impl(
             }
             if let Some(drops) = emitter.rc.drops_after_inst.get(&(bid, ii)).cloned() {
                 for dv in drops {
+                    emitter.live_unspilled_temps.retain(|(mv, _)| *mv != dv);
                     if let Some(&v) = emitter.val_map.get(&dv) {
                         emitter.call_1_void(emitter.env.rt.rc_dec, v);
                     }
@@ -246,6 +257,7 @@ pub(super) fn compile_fn_impl(
 
         if let Some(drops) = emitter.rc.drops_before_term.get(&bid).cloned() {
             for dv in drops {
+                emitter.live_unspilled_temps.retain(|(mv, _)| *mv != dv);
                 if let Some(&v) = emitter.val_map.get(&dv) {
                     emitter.call_1_void(emitter.env.rt.rc_dec, v);
                 }
@@ -506,6 +518,7 @@ impl<'a, 'b, 'e> MirJitEmitter<'a, 'b, 'e> {
             return Ok(raw);
         }
         if self.rc.move_sites.contains(&(site, v)) {
+            self.live_unspilled_temps.retain(|(mv, _)| *mv != v);
             return Ok(raw);
         }
         if let Some(sname) = self.rc.slot_move_outs.get(&(site, v)).cloned() {
@@ -643,9 +656,20 @@ impl<'a, 'b, 'e> MirJitEmitter<'a, 'b, 'e> {
                     .is_some_and(|o| o.drops_on_scope_exit())
                 {
                     match self.rc.drop_local_actions.get(&(bid, ii)).copied() {
-                        Some(DropLocalAction::ZeroOnlyTransfer) => {
+                        Some(DropLocalAction::ZeroOnlyTransfer(tv)) => {
                             let z = self.builder.ins().iconst(types::I64, 0);
                             self.emit_store_slot_raw(name, z);
+                            if let Some(&v) = self.val_map.get(&tv) {
+                                if let Some(sp_name) =
+                                    self.rc.spilled_owned_slots.get(&tv).cloned()
+                                {
+                                    self.emit_store_rc_into_slot(&sp_name, v);
+                                } else if self.rc.val_ownership.get(&tv)
+                                    == Some(&ValOwnership::FreshOwned)
+                                {
+                                    self.live_unspilled_temps.push((tv, v));
+                                }
+                            }
                         }
                         Some(DropLocalAction::Skip) => {}
                         None => self.emit_drop_slot_now(name),
@@ -855,7 +879,7 @@ impl<'a, 'b, 'e> MirJitEmitter<'a, 'b, 'e> {
                     .ins()
                     .iconst(types::I64, self.f.span.line.max(1) as i64);
                 let _ = self.call_3(self.env.rt.rt_panic, mv, fv, lv);
-                self.emit_cleanup_exit_slots();
+                self.emit_cleanup_abort_slots();
                 if self.no_cow_active {
                     self.call_0_void(self.env.rt.no_cow_exit);
                 }

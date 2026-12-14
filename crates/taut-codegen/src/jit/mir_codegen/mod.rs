@@ -125,6 +125,11 @@ struct MirJitEmitter<'a, 'b, 'e> {
         BTreeMap<String, (StackSlot, taut_mir::MirStackArrayMeta, usize, i32, bool)>,
     spilled_vars: BTreeMap<String, Variable>,
     val_map: BTreeMap<MirVal, Value>,
+    /// Currently live unspilled same-block `FreshOwned` SSA values (tracked in definition order).
+    /// Released in reverse order ONLY on abnormal abort/trap unwinds (`emit_cleanup_abort_slots`)
+    /// so temporaries live across a failing call (e.g. a temporary closure passed to `thread_start`)
+    /// never leak when `emit_check_host_error_abort` skips `drops_after_inst`.
+    live_unspilled_temps: Vec<(MirVal, Value)>,
     const_texts: BTreeMap<MirVal, String>,
     async_slot_get_vals: BTreeSet<MirVal>,
     trace_active: bool,
@@ -289,10 +294,20 @@ impl<'a, 'b, 'e> MirJitEmitter<'a, 'b, 'e> {
         }
     }
 
+    /// Abnormal-exit cleanup (`emit_trap_unwind`, `emit_check_host_error_abort`, `MirInst::Trap`):
+    /// drops any live unspilled `FreshOwned` temporaries in the current block before exit slots.
+    pub(super) fn emit_cleanup_abort_slots(&mut self) {
+        let temps = self.live_unspilled_temps.clone();
+        for (_, tv) in temps.into_iter().rev() {
+            self.call_1_void(self.env.rt.rc_dec, tv);
+        }
+        self.emit_cleanup_exit_slots();
+    }
+
     pub(super) fn emit_trap_unwind(&mut self, trap_fid: FuncId, line: i64) {
         let lv = self.builder.ins().iconst(clif_types::I64, line);
         self.call_1_void(trap_fid, lv);
-        self.emit_cleanup_exit_slots();
+        self.emit_cleanup_abort_slots();
         if self.no_cow_active {
             self.call_0_void(self.env.rt.no_cow_exit);
         }
@@ -317,7 +332,7 @@ impl<'a, 'b, 'e> MirJitEmitter<'a, 'b, 'e> {
         if ret_is_rc {
             self.call_1_void(self.env.rt.rc_dec, ret);
         }
-        self.emit_cleanup_exit_slots();
+        self.emit_cleanup_abort_slots();
         if self.no_cow_active {
             self.call_0_void(self.env.rt.no_cow_exit);
         }

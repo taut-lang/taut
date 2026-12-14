@@ -78,7 +78,7 @@ pub(super) enum ConsumeSite {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum DropLocalAction {
     /// Ownership transferred directly to a same-block `LoadLocal` SSA value (zero var only).
-    ZeroOnlyTransfer,
+    ZeroOnlyTransfer(MirVal),
     /// Deferred to `delayed_slot_drops`, `drops_after_term_acquire`, or `exit_drop_slots`.
     Skip,
 }
@@ -101,6 +101,9 @@ pub(super) struct MirRcPlan {
     /// slot (e.g. `b.xs = push(b.xs, mutate_b(b))`): retained (`rc_inc`) right at definition and
     /// managed as `FreshOwned` so the mutation cannot free the live borrowed reference.
     pub(super) retain_on_def: BTreeSet<MirVal>,
+    /// `LoadLocal` SSA values whose `+1` ownership is transferred at a later `DropLocal`
+    /// (`ZeroOnlyTransfer`), so they must not be tracked as owned until that `DropLocal` executes.
+    pub(super) zero_only_transfer_vals: BTreeSet<MirVal>,
 }
 
 /// True if `callee` consumes its `args[0]` by ownership in Cranelift JIT (`taut-rt`).
@@ -871,19 +874,32 @@ impl MirRcPlan {
         );
 
         // 4b. Audit `DropLocal` against live `Borrowed` SSA values derived from that slot.
-        let (can_reach, drop_local_actions, delayed_slot_drops, drops_after_term_acquire) =
-            super::rc_passes::audit_drop_locals(
-                mfn,
-                reachable,
-                &id_to_bb,
-                types,
-                &slot_ownership,
-                &mut val_ownership,
-                &val_def_pos,
-                &all_uses,
-            );
+        let (
+            can_reach,
+            drop_local_actions,
+            delayed_slot_drops,
+            drops_after_term_acquire,
+            zero_only_transfer_vals,
+        ) = super::rc_passes::audit_drop_locals(
+            mfn,
+            reachable,
+            &id_to_bb,
+            types,
+            &slot_ownership,
+            &mut val_ownership,
+            &val_def_pos,
+            &all_uses,
+        );
 
         // 5. Decide exact move / drop / spill strategy for every `FreshOwned` SSA value.
+        //    CRITICAL (`DEF-134`): Build transitive `borrowed_children` AFTER Steps 4a & 4b so
+        //    every `FreshOwned` owner accounts for ALL uses of any un-retained borrowed projection
+        //    (`FieldLoad`, `LoadIndex`, `TupleLoad`, `EnumFieldLoad`, `Copy`, or raw pointer borrow)
+        //    derived from it — NEVER dropping the parent while a borrowed child is still live in
+        //    the same block, in a terminator (e.g. `foo().field`), or in a successor block!
+        let borrowed_children =
+            super::rc_passes::build_borrowed_children_map(mfn, reachable, &val_ownership);
+
         let mut spilled_owned_slots: BTreeMap<MirVal, String> = BTreeMap::new();
         let mut move_sites: BTreeSet<(ConsumeSite, MirVal)> = BTreeSet::new();
         let mut drops_after_inst: BTreeMap<(u32, usize), Vec<MirVal>> = BTreeMap::new();
@@ -896,8 +912,9 @@ impl MirRcPlan {
             let Some(&(def_bb, def_inst_idx)) = val_def_pos.get(&v) else {
                 continue;
             };
-            let uses = all_uses.get(&v).map(Vec::as_slice).unwrap_or(&[]);
-            let all_same_bb = uses.iter().all(|&(ubb, _)| ubb == def_bb);
+            let (eff_uses, child_uses) =
+                super::rc_passes::collect_effective_uses(v, &all_uses, &borrowed_children);
+            let all_same_bb = eff_uses.iter().all(|&(ubb, _)| ubb == def_bb);
             if !all_same_bb {
                 let sname = format!("__mir_own_{}", v.0);
                 spilled_owned_slots.insert(v, sname.clone());
@@ -905,10 +922,10 @@ impl MirRcPlan {
                 continue;
             }
             let sinks = owning_sinks.get(&v).map(Vec::as_slice).unwrap_or(&[]);
-            let max_use_pos: Option<usize> = if uses.iter().any(|&(_, ui)| ui.is_none()) {
+            let max_use_pos: Option<usize> = if eff_uses.iter().any(|&(_, ui)| ui.is_none()) {
                 None
             } else {
-                uses.iter().filter_map(|&(_, ui)| ui).max()
+                eff_uses.iter().filter_map(|&(_, ui)| ui).max()
             };
             let branch_edge_sinks = sinks
                 .iter()
@@ -926,12 +943,20 @@ impl MirRcPlan {
                     (Some(si), Some(mu)) => si >= mu,
                     (Some(_), None) => false,
                 };
-                if sink_is_last_use {
+                let child_used_at_or_after_sink = child_uses.iter().any(|&(_, cui)| {
+                    match (sink_ii, cui) {
+                        (None, None) => true,
+                        (Some(si), Some(ci)) => ci >= si,
+                        (Some(_), None) => true,
+                        (None, Some(_)) => false,
+                    }
+                });
+                if sink_is_last_use && !child_used_at_or_after_sink {
                     move_sites.insert((sink_site, v));
                     continue;
                 }
             }
-            if uses.is_empty() {
+            if eff_uses.is_empty() {
                 if let Some(di) = def_inst_idx {
                     drops_after_inst.entry((def_bb, di)).or_default().push(v);
                 } else {
@@ -940,6 +965,9 @@ impl MirRcPlan {
             } else if let Some(last_i) = max_use_pos {
                 drops_after_inst.entry((def_bb, last_i)).or_default().push(v);
             } else {
+                // Used in terminator (e.g. borrowed child `foo().field` returned or passed on a
+                // Jump/Branch edge): spill into `__mir_own_<v>` so the terminator retains the
+                // borrowed child BEFORE exit cleanup / frontier drops release `v`!
                 let sname = format!("__mir_own_{}", v.0);
                 spilled_owned_slots.insert(v, sname.clone());
                 exit_drop_slots.push(sname);
@@ -959,6 +987,7 @@ impl MirRcPlan {
                 &can_reach,
                 &addr_taken_slots,
                 &spilled_owned_slots,
+                &borrowed_children,
             );
 
         let mut seen_exit = BTreeSet::new();
@@ -980,6 +1009,7 @@ impl MirRcPlan {
             spilled_frontier_drops,
             rmw_move_out_loads,
             retain_on_def,
+            zero_only_transfer_vals,
         }
     }
 }

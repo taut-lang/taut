@@ -1106,6 +1106,28 @@ impl JitProgram {
         self.record_runtime_fields.get(name).map(|v| v.as_slice())
     }
 
+    /// Waits briefly for any spawned OS worker threads / background tasks sharing `exec_state`
+    /// (`strong_count > 2`: local `exec_state` + TLS `_exec_guard`) to complete their abort
+    /// unwind and `taut_rc_dec(closure)` before returning `Err` to the caller.
+    fn drain_exec_workers(exec_state: &perceus::JitExecToken) {
+        if std::sync::Arc::strong_count(exec_state) <= 2 {
+            return;
+        }
+        let deadline = std::time::Instant::now() + std::time::Duration::from_millis(500);
+        for spin in 0u32.. {
+            if std::sync::Arc::strong_count(exec_state) <= 2
+                || std::time::Instant::now() >= deadline
+            {
+                break;
+            }
+            if spin < 64 {
+                std::thread::yield_now();
+            } else {
+                std::thread::sleep(std::time::Duration::from_millis(1));
+            }
+        }
+    }
+
     pub fn call_0(&self, name: &str) -> Result<i64, String> {
         perceus::clear_assert_failed();
         perceus::clear_runtime_error();
@@ -1121,10 +1143,14 @@ impl JitProgram {
         let _exec_guard = perceus::enter_jit_exec(exec_state.clone());
         let f: extern "C" fn() -> i64 = unsafe { std::mem::transmute(addr) };
         let res = f();
-        if let Some(err) = exec_state.take_error().or_else(perceus::last_runtime_error) {
+        let err = exec_state.take_error().or_else(perceus::last_runtime_error);
+        let failed = perceus::last_assert_failed();
+        if err.is_some() || failed != 0 {
+            Self::drain_exec_workers(&exec_state);
+        }
+        if let Some(err) = err {
             return Err(err);
         }
-        let failed = perceus::last_assert_failed();
         if failed != 0 {
             return Err(format!("assertion failed at line {}", failed));
         }
@@ -1146,10 +1172,14 @@ impl JitProgram {
         let _exec_guard = perceus::enter_jit_exec(exec_state.clone());
         let f: extern "C" fn(i64, i64) -> i64 = unsafe { std::mem::transmute(addr) };
         let res = f(a, b);
-        if let Some(err) = exec_state.take_error().or_else(perceus::last_runtime_error) {
+        let err = exec_state.take_error().or_else(perceus::last_runtime_error);
+        let failed = perceus::last_assert_failed();
+        if err.is_some() || failed != 0 {
+            Self::drain_exec_workers(&exec_state);
+        }
+        if let Some(err) = err {
             return Err(err);
         }
-        let failed = perceus::last_assert_failed();
         if failed != 0 {
             return Err(format!("assertion failed at line {}", failed));
         }

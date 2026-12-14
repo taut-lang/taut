@@ -1920,4 +1920,190 @@ pub fn main() Int {
             stdout
         );
     }
+
+    /// Regression test for `DEF-134` in Cranelift JIT (`MirRcPlan` Step 5 transitive
+    /// `borrowed_children` tracking): returning or branching on a borrowed projection
+    /// (`FieldLoad`/`LoadIndex`/`TupleLoad`) of a `FreshOwned` temporary MUST retain
+    /// the child BEFORE releasing the temporary parent (zero heap UAF, zero leaks).
+    #[test]
+    fn def134_returned_borrowed_projection_from_fresh_owner_zero_uaf_and_zero_leaks() {
+        let src = r#"
+pub record Inner {
+    pub label Text
+    pub nums List[Int]
+}
+
+pub record Outer {
+    pub inner Inner
+    pub items List[Text]
+}
+
+fn make_inner(i Int) Inner {
+    let tag = "item_" ++ int_to_text(i)
+    Inner { label = tag, nums = [i, i + 1, i + 2] }
+}
+
+fn make_outer(i Int) Outer {
+    let s0 = "a_" ++ int_to_text(i)
+    let s1 = "b_" ++ int_to_text(i)
+    Outer { inner = make_inner(i), items = [s0, s1] }
+}
+
+fn make_list(i Int) List[Text] {
+    ["x_" ++ int_to_text(i), "y_" ++ int_to_text(i)]
+}
+
+fn ret_direct_field(i Int) Text {
+    make_inner(i).label
+}
+
+fn ret_direct_list_field(i Int) List[Int] {
+    make_inner(i).nums
+}
+
+fn ret_nested_field(i Int) Text {
+    make_outer(i).inner.label
+}
+
+fn ret_direct_index(i Int) Text {
+    make_list(i)[0]
+}
+
+fn ret_chained_field_index(i Int) Text {
+    make_outer(i).items[1]
+}
+
+fn ret_branch_field(c Bool, i Int) Text {
+    if c {
+        make_inner(i).label
+    } else {
+        make_outer(i).inner.label
+    }
+}
+
+pub fn main() Int {
+    var acc = 0
+    var i = 0
+    while i < 200 {
+        let a = ret_direct_field(i)
+        let ns = ret_direct_list_field(i)
+        let b = ret_nested_field(i)
+        let c = ret_direct_index(i)
+        let d = ret_chained_field_index(i)
+        let e = ret_branch_field(i % 2 == 0, i)
+        assert a == b
+        assert a == e
+        assert len(ns) == 3 && ns[1] == i + 1
+        acc = acc + len(a) + len(b) + len(c) + len(d) + len(e) + ns[0]
+        i += 1
+    }
+    acc
+}
+"#;
+        let prog = parse(src).expect("parse DEF-134 JIT regression test");
+        let rep = taut_verify::checker::check_program(&prog);
+        assert!(rep.ok, "verify failed: {:?}", rep.diagnostics);
+
+        let _lock = PERCEUS_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let jit = JitProgram::compile(&prog).expect("JIT compile DEF-134 test");
+        perceus::reset_stats();
+        let res = jit.call_0("main").expect("JIT run DEF-134 test");
+        let st = perceus::snapshot_stats();
+        assert!(res > 0, "expected positive accumulated lengths, got {}", res);
+        assert_eq!(
+            st.live_objects, 0,
+            "DEF-134 JIT borrowed-projection test leaked objects: {:?}",
+            st
+        );
+    }
+
+    /// Regression test for live unspilled `FreshOwned` temporary cleanup on host-error abort
+    /// (`emit_cleanup_abort_slots`) and `JitProgram::drain_exec_workers`: passing a temporary
+    /// heap value or closure into a failing call / aborting spawned thread must leave 0 leaks.
+    #[test]
+    fn host_error_abort_with_live_unspilled_temp_args_and_worker_unwind_zero_leaks() {
+        let src = r#"
+fn fail_with_temp(xs List[Int], s Text) Int {
+    discard len(xs) + len(s)
+    tg_host_unsupported("synthetic_abort")
+    99
+}
+
+pub fn direct_abort() Int {
+    let r = fail_with_temp([1, 2, 3], "tmp_" ++ int_to_text(7))
+    r + 1
+}
+
+pub fn worker_abort() Int {
+    let h = thread_spawn(|| {
+        let tmp = [10, 20, 30]
+        discard fail_with_temp(tmp, "worker_" ++ int_to_text(3))
+        1
+    })
+    let res = thread_join(h)
+    res
+}
+
+fn start_with_delay(f fn() Int) Int {
+    let h = thread_spawn(f)
+    // Deterministic busy spin so the worker hits `tg_host_unsupported` BEFORE this wrapper
+    // returns to `worker_abort_before_join`, forcing `emit_check_host_error_abort` to unwind
+    // while the caller's temporary closure is live in `live_unspilled_temps`!
+    var i = 0
+    while i < 200000 {
+        i += 1
+    }
+    h
+}
+
+pub fn worker_abort_before_join() Int {
+    let h = start_with_delay(|| {
+        let tmp = [10, 20, 30]
+        discard fail_with_temp(tmp, "worker_" ++ int_to_text(9))
+        1
+    })
+    thread_join(h)
+}
+"#;
+        let prog = parse(src).expect("parse host-error temp abort test");
+        let _lock = PERCEUS_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let jit = JitProgram::compile(&prog).expect("JIT compile host-error temp abort test");
+        for iter in 0..8 {
+            perceus::reset_stats();
+            let err1 = jit
+                .call_0("direct_abort")
+                .expect_err("direct_abort must return host error");
+            assert!(err1.contains("synthetic_abort"), "unexpected err1: {}", err1);
+            let st1 = perceus::snapshot_stats();
+            assert_eq!(
+                st1.live_objects, 0,
+                "direct_abort iter {} leaked live_unspilled_temps: {:?}",
+                iter, st1
+            );
+
+            perceus::reset_stats();
+            let err2 = jit
+                .call_0("worker_abort")
+                .expect_err("worker_abort must return host error");
+            assert!(err2.contains("synthetic_abort"), "unexpected err2: {}", err2);
+            let st2 = perceus::snapshot_stats();
+            assert_eq!(
+                st2.live_objects, 0,
+                "worker_abort iter {} leaked worker/temp objects: {:?}",
+                iter, st2
+            );
+
+            perceus::reset_stats();
+            let err3 = jit
+                .call_0("worker_abort_before_join")
+                .expect_err("worker_abort_before_join must return host error");
+            assert!(err3.contains("synthetic_abort"), "unexpected err3: {}", err3);
+            let st3 = perceus::snapshot_stats();
+            assert_eq!(
+                st3.live_objects, 0,
+                "worker_abort_before_join iter {} leaked closure/worker objects: {:?}",
+                iter, st3
+            );
+        }
+    }
 }
