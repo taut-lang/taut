@@ -1,0 +1,744 @@
+// Pure-Taut WebAssembly 1.0 MVP Module Builder & Structural Validator (`packages/taut-wasm/module.taut`).
+//
+// Builds flat-arena Wasm 1.0 MVP modules (Sections 1..=11), statically validates
+// type/function/global/memory index bounds, non-void value types, signature arity,
+// export uniqueness, and memory page ceilings (`<= 65536`), and emits valid `.wasm`.
+
+import std.collections
+import std.ffi
+import std.text
+
+pub const WASM_MAX_MEMORY_PAGES Int = 65536
+
+@ffi.repr(UInt8)
+pub enum WasmValErrKind {
+    WasmErrOobType      = 0
+    WasmErrOobFunc      = 1
+    WasmErrOobGlobal    = 2
+    WasmErrOobMemory    = 3
+    WasmErrEmptyExport  = 4
+    WasmErrDupExport    = 5
+    WasmErrMemoryPages  = 6
+    WasmErrEmptyCode    = 7
+    WasmErrVoidValType  = 8
+    WasmErrStartSig     = 9
+    WasmErrMultiReturn  = 10
+    WasmErrOobTable     = 11
+}
+
+impl WasmValErrKind {
+    pub pure fn name(self) Text {
+        match self {
+            WasmErrOobType => "OutOfBoundsTypeIdx"
+            WasmErrOobFunc => "OutOfBoundsFuncIdx"
+            WasmErrOobGlobal => "OutOfBoundsGlobalIdx"
+            WasmErrOobMemory => "OutOfBoundsMemoryIdx"
+            WasmErrEmptyExport => "EmptyExportName"
+            WasmErrDupExport => "DuplicateExportName"
+            WasmErrMemoryPages => "InvalidMemoryPages"
+            WasmErrEmptyCode => "EmptyFunctionCode"
+            WasmErrVoidValType => "VoidValueType"
+            WasmErrStartSig => "InvalidStartFunctionSig"
+            WasmErrMultiReturn => "MvpMultiReturnUnsupported"
+            WasmErrOobTable => "OutOfBoundsTableIdx"
+        }
+    }
+}
+
+pub record WasmValidationError {
+    pub kind   WasmValErrKind
+    pub detail Text
+}
+
+impl WasmValidationError {
+    pub pure fn new(kind WasmValErrKind, detail Text) WasmValidationError {
+        WasmValidationError { kind, detail }
+    }
+}
+
+pub record WasmValidationReport {
+    pub ok     Bool
+    pub errors List[WasmValidationError]
+}
+
+impl WasmValidationReport {
+    pub pure fn summary(self) Text {
+        if self.ok {
+            return "ok"
+        }
+        let b = text.TextBuilder.new()
+        var first = true
+        for e in self.errors {
+            if !first {
+                b.push("; ")
+            }
+            first = false
+            b.push(e.kind.name())
+            b.push(": ")
+            b.push(e.detail)
+        }
+        b.finish()
+    }
+}
+
+pub record WasmSig {
+    pub params  List[WasmValType]
+    pub results List[WasmValType]
+}
+
+impl WasmSig {
+    pub pure fn new(params List[WasmValType], results List[WasmValType]) WasmSig {
+        WasmSig { params, results }
+    }
+
+    pub pure fn equals(self, other WasmSig) Bool {
+        if self.params.len() != other.params.len() || self.results.len() != other.results.len() {
+            return false
+        }
+        var i = 0
+        while i < self.params.len() {
+            if self.params[i].byte() != other.params[i].byte() {
+                return false
+            }
+            i += 1
+        }
+        var j = 0
+        while j < self.results.len() {
+            if self.results[j].byte() != other.results[j].byte() {
+                return false
+            }
+            j += 1
+        }
+        true
+    }
+}
+
+pub record WasmImport {
+    pub module_name Text
+    pub field_name  Text
+    pub kind        WasmExportKind
+    pub type_idx    WasmTypeIdx
+}
+
+pub record WasmMemorySpec {
+    pub min_pages Int
+    pub has_max   Bool
+    pub max_pages Int
+}
+
+pub record WasmTableSpec {
+    pub min_elems Int
+    pub has_max   Bool
+    pub max_elems Int
+}
+
+pub record WasmGlobal {
+    pub val_type WasmValType
+    pub mutable  Bool
+    pub init_i64 Int
+    pub init_f64 Float
+}
+
+pub record WasmFuncBody {
+    pub type_idx WasmTypeIdx
+    pub locals   List[WasmValType]
+    pub code     Bytes
+}
+
+pub record WasmExport {
+    pub name  Text
+    pub kind  WasmExportKind
+    pub index Int
+}
+
+pub record WasmDataSeg {
+    pub mem_idx Int
+    pub offset  WasmMemOffset
+    pub data    Bytes
+}
+
+pub record WasmElemSeg {
+    pub table_idx    Int
+    pub offset       Int
+    pub func_indices List[WasmFuncIdx]
+}
+
+pub record WasmModule {
+    pub types    List[WasmSig]
+    pub imports  List[WasmImport]
+    pub funcs    List[WasmFuncBody]
+    pub tables   List[WasmTableSpec]
+    pub memories List[WasmMemorySpec]
+    pub globals  List[WasmGlobal]
+    pub exports  List[WasmExport]
+    pub has_start Bool
+    pub start_fn WasmFuncIdx
+    pub elems    List[WasmElemSeg]
+    pub data     List[WasmDataSeg]
+}
+
+impl WasmModule {
+    pub pure fn new() WasmModule {
+        WasmModule {
+            types = [],
+            imports = [],
+            funcs = [],
+            tables = [],
+            memories = [],
+            globals = [],
+            exports = [],
+            has_start = false,
+            start_fn = WasmFuncIdx.from(0),
+            elems = [],
+            data = [],
+        }
+    }
+
+    /// Interns a function signature and returns its canonical `WasmTypeIdx`.
+    pub pure fn add_type(inout self, sig WasmSig) WasmTypeIdx {
+        var i = 0
+        while i < self.types.len() {
+            if self.types[i].equals(sig) {
+                return WasmTypeIdx.from(i)
+            }
+            i += 1
+        }
+        let idx = self.types.len()
+        self.types.push(sig)
+        WasmTypeIdx.from(idx)
+    }
+
+    /// Adds a function import (counted before defined functions in Wasm function index space).
+    pub pure fn add_import_func(
+        inout self,
+        module_name Text,
+        field_name Text,
+        type_idx WasmTypeIdx
+    ) WasmFuncIdx {
+        let idx = self.imported_func_count()
+        self.imports.push(WasmImport {
+                module_name,
+                field_name,
+                kind = ExpFunc,
+                type_idx,
+        })
+        WasmFuncIdx.from(idx)
+    }
+
+    pub pure fn imported_func_count(self) Int
+        ensures result >= 0
+    {
+        var cnt = 0
+        for imp in self.imports {
+            match imp.kind {
+                ExpFunc => {
+                    if cnt < 1073741824 {
+                        cnt += 1
+                    }
+                }
+                _ => {}
+            }
+        }
+        if cnt >= 0 { cnt } else { 0 }
+    }
+
+    pub pure fn total_func_count(self) Int
+        ensures result >= 0
+    {
+        let imp = self.imported_func_count()
+        let def_n = self.funcs.len()
+        if imp <= 1073741824 && def_n <= 1073741824 {
+            imp + def_n
+        } else {
+            1073741824
+        }
+    }
+
+    /// Adds a defined function body and returns its Wasm function index.
+    pub pure fn add_func(
+        inout self,
+        type_idx WasmTypeIdx,
+        locals List[WasmValType],
+        code Bytes
+    ) WasmFuncIdx {
+        let idx = self.total_func_count()
+        self.funcs.push(WasmFuncBody { type_idx, locals, code })
+        WasmFuncIdx.from(idx)
+    }
+
+    pub pure fn add_memory(inout self, min_pages Int, has_max Bool, max_pages Int) Int {
+        let idx = self.memories.len()
+        self.memories.push(WasmMemorySpec { min_pages, has_max, max_pages })
+        idx
+    }
+
+    pub pure fn add_table(inout self, min_elems Int, has_max Bool, max_elems Int) Int {
+        let idx = self.tables.len()
+        self.tables.push(WasmTableSpec { min_elems, has_max, max_elems })
+        idx
+    }
+
+    pub pure fn add_global(
+        inout self,
+        val_type WasmValType,
+        mutable Bool,
+        init_i64 Int,
+        init_f64 Float
+    ) WasmGlobalIdx {
+        let idx = self.globals.len()
+        self.globals.push(WasmGlobal { val_type, mutable, init_i64, init_f64 })
+        WasmGlobalIdx.from(idx)
+    }
+
+    pub pure fn add_export(inout self, name Text, kind WasmExportKind, index Int) {
+        self.exports.push(WasmExport { name, kind, index })
+    }
+
+    pub pure fn add_export_func(inout self, name Text, idx WasmFuncIdx) {
+        self.exports.push(WasmExport { name, kind = ExpFunc, index = idx.raw() })
+    }
+
+    pub pure fn add_export_memory(inout self, name Text, mem_idx Int) {
+        self.exports.push(WasmExport { name, kind = ExpMem, index = mem_idx })
+    }
+
+    pub pure fn add_export_global(inout self, name Text, idx WasmGlobalIdx) {
+        self.exports.push(WasmExport { name, kind = ExpGlobal, index = idx.raw() })
+    }
+
+    pub pure fn add_data(inout self, mem_idx Int, offset WasmMemOffset, data Bytes) {
+        self.data.push(WasmDataSeg { mem_idx, offset, data })
+    }
+
+    pub pure fn add_elem(inout self, table_idx Int, offset Int, func_indices List[WasmFuncIdx]) {
+        self.elems.push(WasmElemSeg { table_idx, offset, func_indices })
+    }
+
+    pub pure fn set_start(inout self, func_idx WasmFuncIdx) {
+        self.has_start = true
+        self.start_fn = func_idx
+    }
+
+    /// Runs fail-closed structural validation before binary serialization.
+    pub pure fn validate_structure(self) WasmValidationReport {
+        var errs List[WasmValidationError] = []
+        let num_types = self.types.len()
+        let total_funcs = self.total_func_count()
+        let num_tables = self.tables.len()
+        let num_mems = self.memories.len()
+        let num_globals = self.globals.len()
+
+        // 1. Validate Type Section signatures (non-void params/results, Wasm 1.0 MVP <= 1 result)
+        var ti = 0
+        while ti < num_types {
+            let sig = self.types[ti]
+            for pt in sig.params {
+                if pt.is_void() {
+                    errs.push(WasmValidationError.new(
+                            WasmErrVoidValType,
+                            "type #" ++ ti.to_text() ++ " has `void` parameter type"
+                    ))
+                }
+            }
+            if sig.results.len() > 1 {
+                errs.push(WasmValidationError.new(
+                        WasmErrMultiReturn,
+                        "type #" ++ ti.to_text() ++ " has " ++ sig.results.len().to_text() ++ " results (Wasm 1.0 MVP allows <= 1)"
+                ))
+            }
+            for rt in sig.results {
+                if rt.is_void() {
+                    errs.push(WasmValidationError.new(
+                            WasmErrVoidValType,
+                            "type #" ++ ti.to_text() ++ " has `void` result type"
+                    ))
+                }
+            }
+            ti += 1
+        }
+
+        // 2. Validate Imports
+        for imp in self.imports {
+            match imp.kind {
+                ExpFunc => {
+                    if imp.type_idx.raw() >= num_types {
+                        errs.push(WasmValidationError.new(
+                                WasmErrOobType,
+                                "import `" ++ imp.module_name ++ "." ++ imp.field_name ++ "` references type #" ++ imp.type_idx.raw().to_text()
+                        ))
+                    }
+                }
+                _ => {}
+            }
+        }
+
+        // 3. Validate Defined Functions
+        var fi = 0
+        while fi < self.funcs.len() {
+            let f = self.funcs[fi]
+            if f.type_idx.raw() >= num_types {
+                errs.push(WasmValidationError.new(
+                        WasmErrOobType,
+                        "function #" ++ fi.to_text() ++ " references out-of-bounds type #" ++ f.type_idx.raw().to_text()
+                ))
+            }
+            for lt in f.locals {
+                if lt.is_void() {
+                    errs.push(WasmValidationError.new(
+                            WasmErrVoidValType,
+                            "function #" ++ fi.to_text() ++ " declares `void` local"
+                    ))
+                }
+            }
+            if f.code.len() == 0 {
+                errs.push(WasmValidationError.new(
+                        WasmErrEmptyCode,
+                        "function #" ++ fi.to_text() ++ " has empty instruction body (missing `end`)"
+                ))
+            }
+            fi += 1
+        }
+
+        // 4. Validate Memories (<= 65536 pages, max >= min)
+        var mi = 0
+        while mi < num_mems {
+            let m = self.memories[mi]
+            if m.min_pages < 0 || m.min_pages > WASM_MAX_MEMORY_PAGES {
+                errs.push(WasmValidationError.new(
+                        WasmErrMemoryPages,
+                        "memory #" ++ mi.to_text() ++ " min_pages " ++ m.min_pages.to_text() ++ " out of 0..=65536"
+                ))
+            }
+            if m.has_max && (m.max_pages < m.min_pages || m.max_pages > WASM_MAX_MEMORY_PAGES) {
+                errs.push(WasmValidationError.new(
+                        WasmErrMemoryPages,
+                        "memory #" ++ mi.to_text() ++ " max_pages " ++ m.max_pages.to_text() ++ " invalid"
+                ))
+            }
+            mi += 1
+        }
+
+        // 5. Validate Globals
+        var gi = 0
+        while gi < num_globals {
+            if self.globals[gi].val_type.is_void() {
+                errs.push(WasmValidationError.new(
+                        WasmErrVoidValType,
+                        "global #" ++ gi.to_text() ++ " has `void` value type"
+                ))
+            }
+            gi += 1
+        }
+
+        // 6. Validate Exports (non-empty, unique names, valid target index)
+        let en = self.exports.len()
+        var ei = 0
+        while ei < en {
+            let ex = self.exports[ei]
+            if ex.name.is_empty() {
+                errs.push(WasmValidationError.new(WasmErrEmptyExport, "export #" ++ ei.to_text() ++ " has empty name"))
+            }
+            var ej = ei + 1
+            while ej < en {
+                if ex.name == self.exports[ej].name {
+                    errs.push(WasmValidationError.new(
+                            WasmErrDupExport,
+                            "duplicate export name `" ++ ex.name ++ "`"
+                    ))
+                }
+                ej += 1
+            }
+            match ex.kind {
+                ExpFunc => {
+                    if ex.index < 0 || ex.index >= total_funcs {
+                        errs.push(WasmValidationError.new(
+                                WasmErrOobFunc,
+                                "export `" ++ ex.name ++ "` references out-of-bounds func #" ++ ex.index.to_text()
+                        ))
+                    }
+                }
+                ExpTable => {
+                    if ex.index < 0 || ex.index >= num_tables {
+                        errs.push(WasmValidationError.new(
+                                WasmErrOobTable,
+                                "export `" ++ ex.name ++ "` references out-of-bounds table #" ++ ex.index.to_text()
+                        ))
+                    }
+                }
+                ExpMem => {
+                    if ex.index < 0 || ex.index >= num_mems {
+                        errs.push(WasmValidationError.new(
+                                WasmErrOobMemory,
+                                "export `" ++ ex.name ++ "` references out-of-bounds memory #" ++ ex.index.to_text()
+                        ))
+                    }
+                }
+                ExpGlobal => {
+                    if ex.index < 0 || ex.index >= num_globals {
+                        errs.push(WasmValidationError.new(
+                                WasmErrOobGlobal,
+                                "export `" ++ ex.name ++ "` references out-of-bounds global #" ++ ex.index.to_text()
+                        ))
+                    }
+                }
+            }
+            ei += 1
+        }
+
+        // 7. Validate Start function (if present, must be `() -> ()`)
+        if self.has_start {
+            let sidx = self.start_fn.raw()
+            if sidx >= total_funcs {
+                errs.push(WasmValidationError.new(
+                        WasmErrOobFunc,
+                        "start function #" ++ sidx.to_text() ++ " out of bounds"
+                ))
+            } else {
+                let imp_n = self.imported_func_count()
+                if sidx >= imp_n {
+                    let def_idx = sidx - imp_n
+                    if def_idx >= 0 && def_idx < self.funcs.len() {
+                        let stype = self.funcs[def_idx].type_idx.raw()
+                        if stype < num_types {
+                            let sig = self.types[stype]
+                            if sig.params.len() != 0 || sig.results.len() != 0 {
+                                errs.push(WasmValidationError.new(
+                                        WasmErrStartSig,
+                                        "start function must have signature () -> ()"
+                                ))
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // 8. Validate Data & Element segments
+        for d in self.data {
+            if d.mem_idx < 0 || d.mem_idx >= num_mems {
+                errs.push(WasmValidationError.new(
+                        WasmErrOobMemory,
+                        "data segment references out-of-bounds memory #" ++ d.mem_idx.to_text()
+                ))
+            }
+        }
+        for el in self.elems {
+            if el.table_idx < 0 || el.table_idx >= num_tables {
+                errs.push(WasmValidationError.new(
+                        WasmErrOobTable,
+                        "element segment references out-of-bounds table #" ++ el.table_idx.to_text()
+                ))
+            }
+            for fidx in el.func_indices {
+                if fidx.raw() >= total_funcs {
+                    errs.push(WasmValidationError.new(
+                            WasmErrOobFunc,
+                            "element segment references out-of-bounds func #" ++ fidx.raw().to_text()
+                    ))
+                }
+            }
+        }
+
+        WasmValidationReport { ok = errs.len() == 0, errors = errs }
+    }
+
+    /// Validates structure fail-closed and emits a spec-compliant Wasm 1.0 MVP binary.
+    pub pure fn emit_wasm(self) Result[Bytes, Text] {
+        let rep = self.validate_structure()
+        if !rep.ok {
+            return Err("Wasm structural validation failed: " ++ rep.summary())
+        }
+        var out = WasmBuf.with_capacity(256)
+        out.push_wasm_header()
+
+        // Section 1: Type Section
+        if self.types.len() > 0 {
+            var sec = WasmBuf.new()
+            sec.push_u32_leb(self.types.len())
+            for sig in self.types {
+                sec.push_u8(96 as UInt8) // functype 0x60
+                sec.push_u32_leb(sig.params.len())
+                for pt in sig.params {
+                    sec.push_val_type(pt)
+                }
+                sec.push_u32_leb(sig.results.len())
+                for rt in sig.results {
+                    sec.push_val_type(rt)
+                }
+            }
+            out.emit_section(SecType, sec.finish())
+        }
+
+        // Section 2: Import Section
+        if self.imports.len() > 0 {
+            var sec = WasmBuf.new()
+            sec.push_u32_leb(self.imports.len())
+            for imp in self.imports {
+                sec.push_name(imp.module_name)
+                sec.push_name(imp.field_name)
+                sec.push_u8(imp.kind.tag())
+                sec.push_u32_leb(imp.type_idx.raw())
+            }
+            out.emit_section(SecImport, sec.finish())
+        }
+
+        // Section 3: Function Section
+        if self.funcs.len() > 0 {
+            var sec = WasmBuf.new()
+            sec.push_u32_leb(self.funcs.len())
+            for f in self.funcs {
+                sec.push_u32_leb(f.type_idx.raw())
+            }
+            out.emit_section(SecFunction, sec.finish())
+        }
+
+        // Section 4: Table Section
+        if self.tables.len() > 0 {
+            var sec = WasmBuf.new()
+            sec.push_u32_leb(self.tables.len())
+            for t in self.tables {
+                sec.push_u8(112 as UInt8) // funcref 0x70
+                if t.has_max {
+                    sec.push_u8(1 as UInt8)
+                    sec.push_u32_leb(t.min_elems)
+                    sec.push_u32_leb(t.max_elems)
+                } else {
+                    sec.push_u8(0 as UInt8)
+                    sec.push_u32_leb(t.min_elems)
+                }
+            }
+            out.emit_section(SecTable, sec.finish())
+        }
+
+        // Section 5: Memory Section
+        if self.memories.len() > 0 {
+            var sec = WasmBuf.new()
+            sec.push_u32_leb(self.memories.len())
+            for m in self.memories {
+                if m.has_max {
+                    sec.push_u8(1 as UInt8)
+                    sec.push_u32_leb(m.min_pages)
+                    sec.push_u32_leb(m.max_pages)
+                } else {
+                    sec.push_u8(0 as UInt8)
+                    sec.push_u32_leb(m.min_pages)
+                }
+            }
+            out.emit_section(SecMemory, sec.finish())
+        }
+
+        // Section 6: Global Section
+        if self.globals.len() > 0 {
+            var sec = WasmBuf.new()
+            sec.push_u32_leb(self.globals.len())
+            for g in self.globals {
+                sec.push_val_type(g.val_type)
+                sec.push_u8(if g.mutable { 1 as UInt8 } else { 0 as UInt8 })
+                match g.val_type {
+                    ValI32 => sec.emit_i32_const(g.init_i64)
+                    ValI64 => sec.emit_i64_const(g.init_i64)
+                    ValF32 => sec.emit_f32_const(g.init_f64)
+                    ValF64 => sec.emit_f64_const(g.init_f64)
+                    ValVoid => sec.emit_i32_const(0)
+                }
+                sec.push_op(OpEnd)
+            }
+            out.emit_section(SecGlobal, sec.finish())
+        }
+
+        // Section 7: Export Section
+        if self.exports.len() > 0 {
+            var sec = WasmBuf.new()
+            sec.push_u32_leb(self.exports.len())
+            for ex in self.exports {
+                sec.push_name(ex.name)
+                sec.push_u8(ex.kind.tag())
+                sec.push_u32_leb(ex.index)
+            }
+            out.emit_section(SecExport, sec.finish())
+        }
+
+        // Section 8: Start Section
+        if self.has_start {
+            var sec = WasmBuf.new()
+            sec.push_u32_leb(self.start_fn.raw())
+            out.emit_section(SecStart, sec.finish())
+        }
+
+        // Section 9: Element Section
+        if self.elems.len() > 0 {
+            var sec = WasmBuf.new()
+            sec.push_u32_leb(self.elems.len())
+            for el in self.elems {
+                sec.push_u32_leb(el.table_idx)
+                sec.emit_i32_const(el.offset)
+                sec.push_op(OpEnd)
+                sec.push_u32_leb(el.func_indices.len())
+                for fidx in el.func_indices {
+                    sec.push_u32_leb(fidx.raw())
+                }
+            }
+            out.emit_section(SecElement, sec.finish())
+        }
+
+        // Section 10: Code Section (run-length encoded locals + instruction bytes)
+        if self.funcs.len() > 0 {
+            var sec = WasmBuf.new()
+            sec.push_u32_leb(self.funcs.len())
+            for f in self.funcs {
+                var body = WasmBuf.new()
+                if f.locals.len() == 0 {
+                    body.push_u32_leb(0)
+                } else {
+                    // Run-length encode consecutive identical local value types
+                    var run_types List[WasmValType] = []
+                    var run_counts List[Int] = []
+                    var li = 0
+                    let ln = f.locals.len()
+                    while li < ln {
+                        let cur_t = f.locals[li]
+                        var cnt = 1
+                        var lj = li + 1
+                        while lj < ln && f.locals[lj].byte() == cur_t.byte() {
+                            if cnt < 1073741824 {
+                                cnt += 1
+                            }
+                            lj += 1
+                        }
+                        run_types.push(cur_t)
+                        run_counts.push(cnt)
+                        li = lj
+                    }
+                    body.push_u32_leb(run_types.len())
+                    var ri = 0
+                    while ri < run_types.len() && ri < run_counts.len() {
+                        body.push_u32_leb(run_counts[ri])
+                        body.push_val_type(run_types[ri])
+                        ri += 1
+                    }
+                }
+                body.push_bytes(f.code)
+                let body_bytes = body.finish()
+                sec.push_u32_leb(body_bytes.len())
+                sec.push_bytes(body_bytes)
+            }
+            out.emit_section(SecCode, sec.finish())
+        }
+
+        // Section 11: Data Section
+        if self.data.len() > 0 {
+            var sec = WasmBuf.new()
+            sec.push_u32_leb(self.data.len())
+            for d in self.data {
+                sec.push_u32_leb(d.mem_idx)
+                sec.emit_i32_const(d.offset.raw())
+                sec.push_op(OpEnd)
+                sec.push_u32_leb(d.data.len())
+                sec.push_bytes(d.data)
+            }
+            out.emit_section(SecData, sec.finish())
+        }
+
+        Ok(out.finish())
+    }
+}

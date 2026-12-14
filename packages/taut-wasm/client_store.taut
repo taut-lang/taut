@@ -1,0 +1,412 @@
+// Pure-Taut Reactive WebAssembly Client Store Compiler (`packages/taut-wasm/client_store.taut`).
+//
+// 100% Pure-Taut drop-in replacement for `crates/taut-wasm-client/src/lib.rs`:
+// compiles `WasmClientConfig` into a standalone spec-compliant `.wasm` 1.0 MVP
+// reactive state-store implementing coalesce-window delta batching, lineage-checked
+// anti-join snapshot handoffs, typed slot get/set, subscriber registration, and reset.
+
+import std.collections
+import std.encoding.json
+
+// Linear memory i32-aligned state slots in page 0:
+pub const CLIENT_OFF_ACTIVE_BRANCH      Int = 0
+pub const CLIENT_OFF_EXEC_EPOCH         Int = 4
+pub const CLIENT_OFF_ACTIVE_RUN_HASH    Int = 8
+pub const CLIENT_OFF_LIVE_LEN           Int = 12
+pub const CLIENT_OFF_LAST_FLUSH_MS      Int = 16
+pub const CLIENT_OFF_PENDING_DIRTY      Int = 20
+pub const CLIENT_OFF_TOTAL_DELTAS       Int = 24
+pub const CLIENT_OFF_TOTAL_RENDERS      Int = 28
+pub const CLIENT_OFF_ANTI_JOIN_HANDOFFS Int = 32
+pub const CLIENT_OFF_DROPPED_STALE      Int = 36
+pub const CLIENT_OFF_SUBSCRIBERS        Int = 40
+pub const CLIENT_USER_SLOTS_BASE        Int = 64
+pub const CLIENT_USER_SLOTS_MAX         Int = 64
+
+pub record WasmClientConfig {
+    pub coalesce_ms       Int
+    pub anti_join         Bool
+    pub debounce_cards_ms Int
+}
+
+pure fn wasm_client_is_obj(v json.JsonValue) Bool {
+    match v {
+        json.JObj(_) => true
+        _ => false
+    }
+}
+
+impl WasmClientConfig {
+    pub pure fn default() WasmClientConfig {
+        WasmClientConfig {
+            coalesce_ms = 33,
+            anti_join = true,
+            debounce_cards_ms = 100,
+        }
+    }
+
+    pub pure fn new(coalesce_ms Int, anti_join Bool, debounce_cards_ms Int) WasmClientConfig {
+        WasmClientConfig { coalesce_ms, anti_join, debounce_cards_ms }
+    }
+
+    pub pure fn from_json(raw Text) Result[WasmClientConfig, Text] {
+        let root = match json.parse(raw) {
+            Ok(v) => v
+            Err(e) => { return Err("invalid client-store JSON at byte " ++ e.pos.to_text() ++ ": " ++ e.message) }
+        }
+        if !wasm_client_is_obj(root) {
+            return Err("client-store config JSON must be an object")
+        }
+        let cm = match root.get_int("coalesce_ms") {
+            Some(n) => n
+            None => 33
+        }
+        let aj = match root.get_bool("anti_join") {
+            Some(b) => b
+            None => true
+        }
+        let dm = match root.get_int("debounce_cards_ms") {
+            Some(n) => n
+            None => 100
+        }
+        if cm < 0 || dm < 0 {
+            return Err("coalesce_ms and debounce_cards_ms must be >= 0")
+        }
+        Ok(WasmClientConfig { coalesce_ms = cm, anti_join = aj, debounce_cards_ms = dm })
+    }
+
+    /// Compiles this reactive client-store configuration into a standalone `.wasm` binary.
+    pub pure fn compile_wasm_client_store(self) Result[Bytes, Text] {
+        WasmClientCompiler.compile(self)
+    }
+}
+
+pure fn cs_load_i32(inout b WasmBuf, off Int) {
+    let clamped = if off < 0 { 0 } else { off }
+    b.emit_i32_const(0)
+    b.emit_mem_op(OpI32Load, 2, WasmMemOffset.from(clamped))
+}
+
+pure fn cs_store_i32(inout b WasmBuf, off Int) {
+    let clamped = if off < 0 { 0 } else { off }
+    b.emit_mem_op(OpI32Store, 2, WasmMemOffset.from(clamped))
+}
+
+pure fn cs_store_const(inout b WasmBuf, off Int, val Int) {
+    b.emit_i32_const(0)
+    b.emit_i32_const(val)
+    cs_store_i32(b, off)
+}
+
+pure fn cs_inc_slot(inout b WasmBuf, off Int) {
+    b.emit_i32_const(0)
+    cs_load_i32(b, off)
+    b.emit_i32_const(1)
+    b.push_op(OpI32Add)
+    cs_store_i32(b, off)
+}
+
+pure fn cs_emit_const_fn(val Int) Bytes {
+    var b = WasmBuf.new()
+    b.emit_i32_const(val)
+    b.push_op(OpEnd)
+    b.finish()
+}
+
+pure fn cs_emit_load_slot_fn(off Int) Bytes {
+    var b = WasmBuf.new()
+    cs_load_i32(b, off)
+    b.push_op(OpEnd)
+    b.finish()
+}
+
+/// on_snapshot(local 0: branch_id, 1: exec_epoch, 2: committed_run_hash) -> i32 (1 = render now)
+/// Uses extra i32 local 3: `prev_branch`.
+pure fn cs_emit_on_snapshot(anti_join Bool) Bytes {
+    var b = WasmBuf.new()
+    let l0 = WasmLocalIdx.from(0)
+    let l1 = WasmLocalIdx.from(1)
+    let l2 = WasmLocalIdx.from(2)
+    let l3 = WasmLocalIdx.from(3)
+
+    // prev_branch = mem[OFF_ACTIVE_BRANCH]
+    cs_load_i32(b, CLIENT_OFF_ACTIVE_BRANCH)
+    b.emit_local_set(l3)
+
+    // mem[OFF_ACTIVE_BRANCH] = branch_id; mem[OFF_EXEC_EPOCH] = exec_epoch
+    b.emit_i32_const(0)
+    b.emit_local_get(l0)
+    cs_store_i32(b, CLIENT_OFF_ACTIVE_BRANCH)
+
+    b.emit_i32_const(0)
+    b.emit_local_get(l1)
+    cs_store_i32(b, CLIENT_OFF_EXEC_EPOCH)
+
+    // If prev_branch != 0 && prev_branch != branch_id -> clear stale-branch overlay
+    b.emit_local_get(l3)
+    b.emit_i32_const(0)
+    b.push_op(OpI32Ne)
+    b.emit_local_get(l3)
+    b.emit_local_get(l0)
+    b.push_op(OpI32Ne)
+    b.push_op(OpI32And)
+    b.emit_if(ValVoid)
+    cs_store_const(b, CLIENT_OFF_ACTIVE_RUN_HASH, 0)
+    cs_store_const(b, CLIENT_OFF_LIVE_LEN, 0)
+    cs_store_const(b, CLIENT_OFF_PENDING_DIRTY, 0)
+    b.push_op(OpEnd)
+
+    if anti_join {
+        // Anti-Join: if committed_run_hash != 0 && committed_run_hash == mem[OFF_ACTIVE_RUN_HASH]
+        b.emit_local_get(l2)
+        b.emit_i32_const(0)
+        b.push_op(OpI32Ne)
+        b.emit_local_get(l2)
+        cs_load_i32(b, CLIENT_OFF_ACTIVE_RUN_HASH)
+        b.push_op(OpI32Eq)
+        b.push_op(OpI32And)
+        b.emit_if(ValVoid)
+        cs_store_const(b, CLIENT_OFF_ACTIVE_RUN_HASH, 0)
+        cs_store_const(b, CLIENT_OFF_LIVE_LEN, 0)
+        cs_store_const(b, CLIENT_OFF_PENDING_DIRTY, 0)
+        cs_inc_slot(b, CLIENT_OFF_ANTI_JOIN_HANDOFFS)
+        b.push_op(OpEnd)
+    }
+
+    cs_inc_slot(b, CLIENT_OFF_TOTAL_RENDERS)
+    b.emit_i32_const(1)
+    b.push_op(OpEnd)
+    b.finish()
+}
+
+/// on_delta(0: branch_id, 1: run_hash, 2: seq, 3: byte_len, 4: now_ms) -> i32 (1=render, 0=coalesced)
+pure fn cs_emit_on_delta(coalesce_ms Int) Bytes {
+    var b = WasmBuf.new()
+    let l0 = WasmLocalIdx.from(0)
+    let l1 = WasmLocalIdx.from(1)
+    let l2 = WasmLocalIdx.from(2)
+    let l3 = WasmLocalIdx.from(3)
+    let l4 = WasmLocalIdx.from(4)
+
+    // Lineage guard: if active_branch != 0 && branch_id != active_branch -> drop & return 0
+    cs_load_i32(b, CLIENT_OFF_ACTIVE_BRANCH)
+    b.emit_i32_const(0)
+    b.push_op(OpI32Ne)
+    b.emit_local_get(l0)
+    cs_load_i32(b, CLIENT_OFF_ACTIVE_BRANCH)
+    b.push_op(OpI32Ne)
+    b.push_op(OpI32And)
+    b.emit_if(ValVoid)
+    cs_inc_slot(b, CLIENT_OFF_DROPPED_STALE)
+    b.emit_i32_const(0)
+    b.push_op(OpReturn)
+    b.push_op(OpEnd)
+
+    // If active_branch == 0 -> initialize active_branch = branch_id
+    cs_load_i32(b, CLIENT_OFF_ACTIVE_BRANCH)
+    b.push_op(OpI32Eqz)
+    b.emit_if(ValVoid)
+    b.emit_i32_const(0)
+    b.emit_local_get(l0)
+    cs_store_i32(b, CLIENT_OFF_ACTIVE_BRANCH)
+    b.push_op(OpEnd)
+
+    cs_inc_slot(b, CLIENT_OFF_TOTAL_DELTAS)
+
+    // If run_hash != active_run_hash -> start new overlay stream
+    b.emit_local_get(l1)
+    cs_load_i32(b, CLIENT_OFF_ACTIVE_RUN_HASH)
+    b.push_op(OpI32Ne)
+    b.emit_if(ValVoid)
+    b.emit_i32_const(0)
+    b.emit_local_get(l1)
+    cs_store_i32(b, CLIENT_OFF_ACTIVE_RUN_HASH)
+    cs_store_const(b, CLIENT_OFF_LIVE_LEN, 0)
+    b.emit_i32_const(0)
+    b.emit_local_get(l4)
+    cs_store_i32(b, CLIENT_OFF_LAST_FLUSH_MS)
+    b.push_op(OpEnd)
+
+    // live_len += byte_len; pending_dirty = 1
+    b.emit_i32_const(0)
+    cs_load_i32(b, CLIENT_OFF_LIVE_LEN)
+    b.emit_local_get(l3)
+    b.push_op(OpI32Add)
+    cs_store_i32(b, CLIENT_OFF_LIVE_LEN)
+    cs_store_const(b, CLIENT_OFF_PENDING_DIRTY, 1)
+
+    // Coalesce window: if seq == 1 || (now_ms - last_flush_ms) >= coalesce_ms -> flush
+    b.emit_local_get(l2)
+    b.emit_i32_const(1)
+    b.push_op(OpI32Eq)
+    b.emit_local_get(l4)
+    cs_load_i32(b, CLIENT_OFF_LAST_FLUSH_MS)
+    b.push_op(OpI32Sub)
+    b.emit_i32_const(coalesce_ms)
+    b.push_op(OpI32GeS)
+    b.push_op(OpI32Or)
+    b.emit_if(ValVoid)
+    b.emit_i32_const(0)
+    b.emit_local_get(l4)
+    cs_store_i32(b, CLIENT_OFF_LAST_FLUSH_MS)
+    cs_store_const(b, CLIENT_OFF_PENDING_DIRTY, 0)
+    cs_inc_slot(b, CLIENT_OFF_TOTAL_RENDERS)
+    b.emit_i32_const(1)
+    b.push_op(OpReturn)
+    b.push_op(OpEnd)
+
+    b.emit_i32_const(0)
+    b.push_op(OpEnd)
+    b.finish()
+}
+
+/// flush_due(0: now_ms) -> i32 (1=flushed, 0=no-op)
+pure fn cs_emit_flush_due(coalesce_ms Int) Bytes {
+    var b = WasmBuf.new()
+    let l0 = WasmLocalIdx.from(0)
+    cs_load_i32(b, CLIENT_OFF_PENDING_DIRTY)
+    b.emit_i32_const(0)
+    b.push_op(OpI32Ne)
+    b.emit_local_get(l0)
+    cs_load_i32(b, CLIENT_OFF_LAST_FLUSH_MS)
+    b.push_op(OpI32Sub)
+    b.emit_i32_const(coalesce_ms)
+    b.push_op(OpI32GeS)
+    b.push_op(OpI32And)
+    b.emit_if(ValVoid)
+    b.emit_i32_const(0)
+    b.emit_local_get(l0)
+    cs_store_i32(b, CLIENT_OFF_LAST_FLUSH_MS)
+    cs_store_const(b, CLIENT_OFF_PENDING_DIRTY, 0)
+    cs_inc_slot(b, CLIENT_OFF_TOTAL_RENDERS)
+    b.emit_i32_const(1)
+    b.push_op(OpReturn)
+    b.push_op(OpEnd)
+    b.emit_i32_const(0)
+    b.push_op(OpEnd)
+    b.finish()
+}
+
+/// reset() -> () : zeroes all 11 built-in state slots and marks clean.
+pure fn cs_emit_reset() Bytes {
+    var b = WasmBuf.new()
+    cs_store_const(b, CLIENT_OFF_ACTIVE_BRANCH, 0)
+    cs_store_const(b, CLIENT_OFF_EXEC_EPOCH, 0)
+    cs_store_const(b, CLIENT_OFF_ACTIVE_RUN_HASH, 0)
+    cs_store_const(b, CLIENT_OFF_LIVE_LEN, 0)
+    cs_store_const(b, CLIENT_OFF_LAST_FLUSH_MS, 0)
+    cs_store_const(b, CLIENT_OFF_PENDING_DIRTY, 0)
+    cs_store_const(b, CLIENT_OFF_TOTAL_DELTAS, 0)
+    cs_store_const(b, CLIENT_OFF_TOTAL_RENDERS, 0)
+    cs_store_const(b, CLIENT_OFF_ANTI_JOIN_HANDOFFS, 0)
+    cs_store_const(b, CLIENT_OFF_DROPPED_STALE, 0)
+    cs_store_const(b, CLIENT_OFF_SUBSCRIBERS, 0)
+    b.push_op(OpEnd)
+    b.finish()
+}
+
+/// get_slot(0: slot_idx) -> i32 (bounds-checked over 0..CLIENT_USER_SLOTS_MAX, returns 0 if OOB)
+pure fn cs_emit_get_slot() Bytes {
+    var b = WasmBuf.new()
+    let l0 = WasmLocalIdx.from(0)
+    b.emit_local_get(l0)
+    b.emit_i32_const(CLIENT_USER_SLOTS_MAX)
+    b.push_op(OpI32GeU)
+    b.emit_if(ValVoid)
+    b.emit_i32_const(0)
+    b.push_op(OpReturn)
+    b.push_op(OpEnd)
+    b.emit_local_get(l0)
+    b.emit_i32_const(2)
+    b.push_op(OpI32Shl)
+    b.emit_mem_op(OpI32Load, 2, WasmMemOffset.from(CLIENT_USER_SLOTS_BASE))
+    b.push_op(OpEnd)
+    b.finish()
+}
+
+/// set_slot(0: slot_idx, 1: val) -> i32 (1 if updated, 0 if OOB)
+pure fn cs_emit_set_slot() Bytes {
+    var b = WasmBuf.new()
+    let l0 = WasmLocalIdx.from(0)
+    let l1 = WasmLocalIdx.from(1)
+    b.emit_local_get(l0)
+    b.emit_i32_const(CLIENT_USER_SLOTS_MAX)
+    b.push_op(OpI32GeU)
+    b.emit_if(ValVoid)
+    b.emit_i32_const(0)
+    b.push_op(OpReturn)
+    b.push_op(OpEnd)
+    b.emit_local_get(l0)
+    b.emit_i32_const(2)
+    b.push_op(OpI32Shl)
+    b.emit_local_get(l1)
+    b.emit_mem_op(OpI32Store, 2, WasmMemOffset.from(CLIENT_USER_SLOTS_BASE))
+    b.emit_i32_const(1)
+    b.push_op(OpEnd)
+    b.finish()
+}
+
+/// subscribe() -> i32 (increments subscriber count and returns new count)
+pure fn cs_emit_subscribe() Bytes {
+    var b = WasmBuf.new()
+    cs_inc_slot(b, CLIENT_OFF_SUBSCRIBERS)
+    cs_load_i32(b, CLIENT_OFF_SUBSCRIBERS)
+    b.push_op(OpEnd)
+    b.finish()
+}
+
+pub record WasmClientCompiler {
+    pub version Int
+}
+
+impl WasmClientCompiler {
+    /// Compiles `WasmClientConfig` into a validated Wasm 1.0 MVP binary module.
+    pub pure fn compile(cfg WasmClientConfig) Result[Bytes, Text] {
+        var m = WasmModule.new()
+        let t_ret_i32 = m.add_type(WasmSig.new([], [ValI32]))
+        let t_3_i32 = m.add_type(WasmSig.new([ValI32, ValI32, ValI32], [ValI32]))
+        let t_5_i32 = m.add_type(WasmSig.new([ValI32, ValI32, ValI32, ValI32, ValI32], [ValI32]))
+        let t_1_i32 = m.add_type(WasmSig.new([ValI32], [ValI32]))
+        let t_2_i32 = m.add_type(WasmSig.new([ValI32, ValI32], [ValI32]))
+        let t_void = m.add_type(WasmSig.new([], []))
+
+        let mem0 = m.add_memory(1, false, 0)
+        m.add_export_memory("memory", mem0)
+
+        let f_coalesce = m.add_func(t_ret_i32, [], cs_emit_const_fn(cfg.coalesce_ms))
+        let f_debounce = m.add_func(t_ret_i32, [], cs_emit_const_fn(cfg.debounce_cards_ms))
+        let f_snap = m.add_func(t_3_i32, [ValI32], cs_emit_on_snapshot(cfg.anti_join))
+        let f_delta = m.add_func(t_5_i32, [], cs_emit_on_delta(cfg.coalesce_ms))
+        let f_flush = m.add_func(t_1_i32, [], cs_emit_flush_due(cfg.coalesce_ms))
+        let f_branch = m.add_func(t_ret_i32, [], cs_emit_load_slot_fn(CLIENT_OFF_ACTIVE_BRANCH))
+        let f_live = m.add_func(t_ret_i32, [], cs_emit_load_slot_fn(CLIENT_OFF_LIVE_LEN))
+        let f_deltas = m.add_func(t_ret_i32, [], cs_emit_load_slot_fn(CLIENT_OFF_TOTAL_DELTAS))
+        let f_renders = m.add_func(t_ret_i32, [], cs_emit_load_slot_fn(CLIENT_OFF_TOTAL_RENDERS))
+        let f_handoffs = m.add_func(t_ret_i32, [], cs_emit_load_slot_fn(CLIENT_OFF_ANTI_JOIN_HANDOFFS))
+        let f_stale = m.add_func(t_ret_i32, [], cs_emit_load_slot_fn(CLIENT_OFF_DROPPED_STALE))
+        let f_reset = m.add_func(t_void, [], cs_emit_reset())
+        let f_get_slot = m.add_func(t_1_i32, [], cs_emit_get_slot())
+        let f_set_slot = m.add_func(t_2_i32, [], cs_emit_set_slot())
+        let f_sub = m.add_func(t_ret_i32, [], cs_emit_subscribe())
+        let f_sub_cnt = m.add_func(t_ret_i32, [], cs_emit_load_slot_fn(CLIENT_OFF_SUBSCRIBERS))
+
+        m.add_export_func("coalesce_window_ms", f_coalesce)
+        m.add_export_func("debounce_cards_ms", f_debounce)
+        m.add_export_func("on_snapshot", f_snap)
+        m.add_export_func("on_delta", f_delta)
+        m.add_export_func("flush_due", f_flush)
+        m.add_export_func("active_branch", f_branch)
+        m.add_export_func("live_len", f_live)
+        m.add_export_func("total_deltas", f_deltas)
+        m.add_export_func("total_renders", f_renders)
+        m.add_export_func("anti_join_handoffs", f_handoffs)
+        m.add_export_func("dropped_stale_deltas", f_stale)
+        m.add_export_func("reset", f_reset)
+        m.add_export_func("get_slot", f_get_slot)
+        m.add_export_func("set_slot", f_set_slot)
+        m.add_export_func("subscribe", f_sub)
+        m.add_export_func("subscriber_count", f_sub_cnt)
+
+        m.emit_wasm()
+    }
+}

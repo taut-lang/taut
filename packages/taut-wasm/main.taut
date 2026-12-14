@@ -1,0 +1,261 @@
+// Pure-Taut WebAssembly 1.0 MVP Compiler CLI (`packages/taut-wasm/main.taut`).
+//
+// Usage:
+//   taut run packages/taut-wasm/main.taut -- emit-ir --in <ir.json> --out <out.wasm> [--validate-only]
+//   taut run packages/taut-wasm/main.taut -- emit-client [--in <cfg.json>] [--coalesce-ms 33] [--debounce-ms 100] [--no-anti-join] --out <out.wasm>
+
+import std.collections
+import std.ffi
+import std.os.args
+import std.os.fs
+import std.text
+
+pure fn wasm_cli_parse_nonneg(raw Text) Result[Int, Text] {
+    let s = raw.trim()
+    let bs = Bytes.from_text(s)
+    let n = bs.len()
+    if n == 0 || n > 9 {
+        return Err("invalid non-negative integer `" ++ raw ++ "`")
+    }
+    var acc = 0
+    var i = 0
+    while i < n {
+        let ch = bs.get(i) as Int
+        if ch < 48 || ch > 57 {
+            return Err("invalid non-negative integer `" ++ raw ++ "`")
+        }
+        if acc >= 0 && acc <= 100000000 {
+            acc = acc * 10 + (ch - 48)
+        }
+        i += 1
+    }
+    Ok(acc)
+}
+
+@ffi.repr(UInt8)
+pub enum WasmCliMode {
+    CliModeHelp       = 0
+    CliModeEmitIr     = 1
+    CliModeEmitClient = 2
+}
+
+pub record WasmCliConfig {
+    pub mode              WasmCliMode
+    pub in_path           Text
+    pub out_path          Text
+    pub validate_only     Bool
+    pub coalesce_ms       Int
+    pub debounce_cards_ms Int
+    pub anti_join         Bool
+}
+
+impl WasmCliConfig {
+    pub pure fn parse_args(argv List[Text]) Result[WasmCliConfig, Text] {
+        var mode = CliModeHelp
+        var in_path = ""
+        var out_path = ""
+        var validate_only = false
+        var coalesce_ms = 33
+        var debounce_cards_ms = 100
+        var anti_join = true
+
+        let n = argv.len()
+        var i = 1
+        while i < n {
+            let a = argv[i]
+            if a == "--help" || a == "-h" {
+                return Ok(WasmCliConfig {
+                        mode = CliModeHelp,
+                        in_path = "",
+                        out_path = "",
+                        validate_only = false,
+                        coalesce_ms = 33,
+                        debounce_cards_ms = 100,
+                        anti_join = true,
+                })
+            } else if a == "emit-ir" {
+                mode = CliModeEmitIr
+                i += 1
+            } else if a == "emit-client" {
+                mode = CliModeEmitClient
+                i += 1
+            } else if a == "--in" && i + 1 < n {
+                in_path = argv[i + 1]
+                i += 2
+            } else if a == "--out" && i + 1 < n {
+                out_path = argv[i + 1]
+                i += 2
+            } else if a == "--validate-only" {
+                validate_only = true
+                i += 1
+            } else if a == "--coalesce-ms" && i + 1 < n {
+                coalesce_ms = match wasm_cli_parse_nonneg(argv[i + 1]) {
+                    Ok(v) => v
+                    Err(_) => { return Err("invalid integer for `--coalesce-ms`") }
+                }
+                i += 2
+            } else if a == "--debounce-ms" && i + 1 < n {
+                debounce_cards_ms = match wasm_cli_parse_nonneg(argv[i + 1]) {
+                    Ok(v) => v
+                    Err(_) => { return Err("invalid integer for `--debounce-ms`") }
+                }
+                i += 2
+            } else if a == "--no-anti-join" {
+                anti_join = false
+                i += 1
+            } else {
+                return Err("unknown argument `" ++ a ++ "`")
+            }
+        }
+
+        match mode {
+            CliModeHelp => Ok(WasmCliConfig {
+                    mode,
+                    in_path,
+                    out_path,
+                    validate_only,
+                    coalesce_ms,
+                    debounce_cards_ms,
+                    anti_join,
+            })
+            CliModeEmitIr => {
+                if in_path.is_empty() {
+                    return Err("`emit-ir` requires `--in <spec.json>`")
+                }
+                if !validate_only && out_path.is_empty() {
+                    return Err("`emit-ir` requires `--out <out.wasm>` (or `--validate-only`)")
+                }
+                Ok(WasmCliConfig {
+                        mode,
+                        in_path,
+                        out_path,
+                        validate_only,
+                        coalesce_ms,
+                        debounce_cards_ms,
+                        anti_join,
+                })
+            }
+            CliModeEmitClient => {
+                if !validate_only && out_path.is_empty() {
+                    return Err("`emit-client` requires `--out <out.wasm>` (or `--validate-only`)")
+                }
+                if coalesce_ms < 0 || debounce_cards_ms < 0 {
+                    return Err("`--coalesce-ms` and `--debounce-ms` must be >= 0")
+                }
+                Ok(WasmCliConfig {
+                        mode,
+                        in_path,
+                        out_path,
+                        validate_only,
+                        coalesce_ms,
+                        debounce_cards_ms,
+                        anti_join,
+                })
+            }
+        }
+    }
+}
+
+pub record WasmCli {
+    pub version Text
+}
+
+impl WasmCli {
+    pub pure fn usage() Text {
+        "taut-wasm (Pure-Taut WebAssembly 1.0 MVP Compiler)\n"
+            ++ "Usage:\n"
+            ++ "  taut-wasm emit-ir --in <ir.json> --out <out.wasm> [--validate-only]\n"
+            ++ "  taut-wasm emit-client [--in <cfg.json>] [--coalesce-ms N] [--debounce-ms N] [--no-anti-join] --out <out.wasm>\n"
+    }
+
+    pub fn run(argv List[Text]) Int {
+        let cfg = match WasmCliConfig.parse_args(argv) {
+            Ok(c) => c
+            Err(msg) => {
+                print("taut-wasm error: " ++ msg)
+                return 2
+            }
+        }
+        match cfg.mode {
+            CliModeHelp => {
+                print(WasmCli.usage())
+                return 0
+            }
+            CliModeEmitIr => {
+                let raw = match fs.read(cfg.in_path) {
+                    Ok(s) => s
+                    Err(e) => {
+                        print("taut-wasm error: failed to read `" ++ cfg.in_path ++ "`: " ++ e.message())
+                        return 1
+                    }
+                }
+                let wasm_bytes = match WasmIrModule.compile_json(raw) {
+                    Ok(bs) => bs
+                    Err(msg) => {
+                        print("taut-wasm error: " ++ msg)
+                        return 1
+                    }
+                }
+                if cfg.validate_only {
+                    print("valid wasm (" ++ wasm_bytes.len().to_text() ++ " bytes)")
+                    return 0
+                }
+                match fs.write_bytes(cfg.out_path, wasm_bytes) {
+                    Ok(_) => {
+                        print("wrote " ++ cfg.out_path ++ " (" ++ wasm_bytes.len().to_text() ++ " bytes)")
+                        return 0
+                    }
+                    Err(e) => {
+                        print("taut-wasm error: failed to write `" ++ cfg.out_path ++ "`: " ++ e.message())
+                        return 1
+                    }
+                }
+            }
+            CliModeEmitClient => {
+                let ccfg = if !cfg.in_path.is_empty() {
+                    let raw = match fs.read(cfg.in_path) {
+                        Ok(s) => s
+                        Err(e) => {
+                            print("taut-wasm error: failed to read `" ++ cfg.in_path ++ "`: " ++ e.message())
+                            return 1
+                        }
+                    }
+                    match WasmClientConfig.from_json(raw) {
+                        Ok(c) => c
+                        Err(msg) => {
+                            print("taut-wasm error: " ++ msg)
+                            return 1
+                        }
+                    }
+                } else {
+                    WasmClientConfig.new(cfg.coalesce_ms, cfg.anti_join, cfg.debounce_cards_ms)
+                }
+                let wasm_bytes = match WasmClientCompiler.compile(ccfg) {
+                    Ok(bs) => bs
+                    Err(msg) => {
+                        print("taut-wasm error: " ++ msg)
+                        return 1
+                    }
+                }
+                if cfg.validate_only {
+                    print("valid client-store wasm (" ++ wasm_bytes.len().to_text() ++ " bytes)")
+                    return 0
+                }
+                match fs.write_bytes(cfg.out_path, wasm_bytes) {
+                    Ok(_) => {
+                        print("wrote " ++ cfg.out_path ++ " (" ++ wasm_bytes.len().to_text() ++ " bytes)")
+                        return 0
+                    }
+                    Err(e) => {
+                        print("taut-wasm error: failed to write `" ++ cfg.out_path ++ "`: " ++ e.message())
+                        return 1
+                    }
+                }
+            }
+        }
+    }
+}
+
+pub fn main() Int {
+    WasmCli.run(args.argv())
+}

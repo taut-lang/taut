@@ -1,0 +1,602 @@
+// Pure-Taut WebAssembly 1.0 MVP Binary Encoder (`packages/taut-wasm/encode.taut`).
+//
+// Provides nominal `@distinct` Wasm index types, `@ffi.repr(UInt8)` binary tags,
+// verified unsigned/signed LEB128 codecs, bit-exact IEEE-754 f32/f64 LE encoders,
+// and an OOP `WasmBuf` builder for Wasm 1.0 MVP instructions and sections.
+
+import std.collections
+import std.encoding.wire
+import std.ffi
+
+// =========================================================================
+// 1. Nominal `@distinct` Wasm Index & Offset Types (0-byte overhead)
+// =========================================================================
+
+@derive(Eq, Ord, Hash, Display)
+@distinct pub type WasmTypeIdx = Int where self >= 0
+
+@derive(Eq, Ord, Hash, Display)
+@distinct pub type WasmFuncIdx = Int where self >= 0
+
+@derive(Eq, Ord, Hash, Display)
+@distinct pub type WasmLocalIdx = Int where self >= 0
+
+@derive(Eq, Ord, Hash, Display)
+@distinct pub type WasmGlobalIdx = Int where self >= 0
+
+@derive(Eq, Ord, Hash, Display)
+@distinct pub type WasmMemOffset = Int where self >= 0
+
+// =========================================================================
+// 2. `@ffi.repr(UInt8)` Wasm 1.0 MVP Binary Tags & Opcodes
+// =========================================================================
+
+@ffi.repr(UInt8)
+pub enum WasmValType {
+    ValVoid = 64
+    ValF64  = 124
+    ValF32  = 125
+    ValI64  = 126
+    ValI32  = 127
+}
+
+impl WasmValType {
+    pub pure fn parse(raw Text) Result[WasmValType, Text] {
+        let s = raw.trim()
+        if s == "i32" {
+            return Ok(ValI32)
+        }
+        if s == "i64" {
+            return Ok(ValI64)
+        }
+        if s == "f32" {
+            return Ok(ValF32)
+        }
+        if s == "f64" {
+            return Ok(ValF64)
+        }
+        if s == "void" || s == "" || s == "unit" {
+            return Ok(ValVoid)
+        }
+        Err("unsupported Wasm value type `" ++ raw ++ "` (expected i32|i64|f32|f64|void)")
+    }
+
+    pub pure fn name(self) Text {
+        match self {
+            ValI32 => "i32"
+            ValI64 => "i64"
+            ValF32 => "f32"
+            ValF64 => "f64"
+            ValVoid => "void"
+        }
+    }
+
+    pub pure fn is_void(self) Bool {
+        match self {
+            ValVoid => true
+            _ => false
+        }
+    }
+
+    pub pure fn byte(self) UInt8 {
+        self.tag()
+    }
+}
+
+@ffi.repr(UInt8)
+pub enum WasmSectionId {
+    SecCustom   = 0
+    SecType     = 1
+    SecImport   = 2
+    SecFunction = 3
+    SecTable    = 4
+    SecMemory   = 5
+    SecGlobal   = 6
+    SecExport   = 7
+    SecStart    = 8
+    SecElement  = 9
+    SecCode     = 10
+    SecData     = 11
+}
+
+@ffi.repr(UInt8)
+pub enum WasmExportKind {
+    ExpFunc   = 0
+    ExpTable  = 1
+    ExpMem    = 2
+    ExpGlobal = 3
+}
+
+impl WasmExportKind {
+    pub pure fn parse(raw Text) Result[WasmExportKind, Text] {
+        let s = raw.trim()
+        if s == "func" || s == "function" {
+            return Ok(ExpFunc)
+        }
+        if s == "table" {
+            return Ok(ExpTable)
+        }
+        if s == "mem" || s == "memory" {
+            return Ok(ExpMem)
+        }
+        if s == "global" {
+            return Ok(ExpGlobal)
+        }
+        Err("unsupported Wasm export kind `" ++ raw ++ "`")
+    }
+}
+
+@ffi.repr(UInt8)
+pub enum WasmOpcode {
+    OpUnreachable   = 0
+    OpNop           = 1
+    OpBlock         = 2
+    OpLoop          = 3
+    OpIf            = 4
+    OpElse          = 5
+    OpEnd           = 11
+    OpBr            = 12
+    OpBrIf          = 13
+    OpReturn        = 15
+    OpCall          = 16
+    OpDrop          = 26
+    OpSelect        = 27
+    OpLocalGet      = 32
+    OpLocalSet      = 33
+    OpLocalTee      = 34
+    OpGlobalGet     = 35
+    OpGlobalSet     = 36
+    OpI32Load       = 40
+    OpI64Load       = 41
+    OpF32Load       = 42
+    OpF64Load       = 43
+    OpI32Load8S     = 44
+    OpI32Load8U     = 45
+    OpI32Store      = 54
+    OpI64Store      = 55
+    OpF32Store      = 56
+    OpF64Store      = 57
+    OpI32Store8     = 58
+    OpMemorySize    = 63
+    OpMemoryGrow    = 64
+    OpI32Const      = 65
+    OpI64Const      = 66
+    OpF32Const      = 67
+    OpF64Const      = 68
+    OpI32Eqz        = 69
+    OpI32Eq         = 70
+    OpI32Ne         = 71
+    OpI32LtS        = 72
+    OpI32LtU        = 73
+    OpI32GtS        = 74
+    OpI32GtU        = 75
+    OpI32LeS        = 76
+    OpI32LeU        = 77
+    OpI32GeS        = 78
+    OpI32GeU        = 79
+    OpI64Eqz        = 80
+    OpI64Eq         = 81
+    OpI64Ne         = 82
+    OpI64LtS        = 83
+    OpI64LtU        = 84
+    OpI64GtS        = 85
+    OpI64GtU        = 86
+    OpI64LeS        = 87
+    OpI64LeU        = 88
+    OpI64GeS        = 89
+    OpI64GeU        = 90
+    OpF32Eq         = 91
+    OpF32Ne         = 92
+    OpF32Lt         = 93
+    OpF32Gt         = 94
+    OpF32Le         = 95
+    OpF32Ge         = 96
+    OpF64Eq         = 97
+    OpF64Ne         = 98
+    OpF64Lt         = 99
+    OpF64Gt         = 100
+    OpF64Le         = 101
+    OpF64Ge         = 102
+    OpI32Add        = 106
+    OpI32Sub        = 107
+    OpI32Mul        = 108
+    OpI32DivS       = 109
+    OpI32DivU       = 110
+    OpI32RemS       = 111
+    OpI32RemU       = 112
+    OpI32And        = 113
+    OpI32Or         = 114
+    OpI32Xor        = 115
+    OpI32Shl        = 116
+    OpI32ShrS       = 117
+    OpI32ShrU       = 118
+    OpI64Add        = 124
+    OpI64Sub        = 125
+    OpI64Mul        = 126
+    OpI64DivS       = 127
+    OpI64DivU       = 128
+    OpI64RemS       = 129
+    OpI64RemU       = 130
+    OpI64And        = 131
+    OpI64Or         = 132
+    OpI64Xor        = 133
+    OpI64Shl        = 134
+    OpI64ShrS       = 135
+    OpI64ShrU       = 136
+    OpF32Abs        = 139
+    OpF32Neg        = 140
+    OpF32Sqrt       = 145
+    OpF32Add        = 146
+    OpF32Sub        = 147
+    OpF32Mul        = 148
+    OpF32Div        = 149
+    OpF64Abs        = 153
+    OpF64Neg        = 154
+    OpF64Sqrt       = 159
+    OpF64Add        = 160
+    OpF64Sub        = 161
+    OpF64Mul        = 162
+    OpF64Div        = 163
+    OpI32WrapI64    = 167
+    OpI32TruncF32S  = 168
+    OpI32TruncF64S  = 170
+    OpI64ExtendI32S = 172
+    OpI64ExtendI32U = 173
+    OpI64TruncF32S  = 174
+    OpI64TruncF64S  = 176
+    OpF32ConvertI32S = 178
+    OpF32ConvertI64S = 180
+    OpF32DemoteF64  = 182
+    OpF64ConvertI32S = 183
+    OpF64ConvertI64S = 185
+    OpF64PromoteF32 = 187
+}
+
+// =========================================================================
+// 3. Bit-Exact IEEE-754 Float64 -> Bytes & Binary32 Conversion (Zero Intrinsics)
+// =========================================================================
+
+/// Extracts the exact 64-bit IEEE-754 binary64 representation of `v` via `std.encoding.wire`.
+pub pure fn wasm_f64_to_u64(v Float) UInt64 {
+    var ws = wire.WireSerializer.new()
+    ws.emit_float(v)
+    let raw = ws.finish()
+    if raw.len() >= 9 {
+        raw.read_u64_le(1)
+    } else {
+        0 as UInt64
+    }
+}
+
+/// Converts an IEEE-754 binary64 bit pattern to exact round-to-nearest-even binary32 bits.
+pub pure fn wasm_f64_bits_to_f32_bits(bits UInt64) UInt32 {
+    let sign = ((bits >> (63 as UInt64)) & (1 as UInt64)) << (31 as UInt64)
+    let exp64 = ((bits >> (52 as UInt64)) & (2047 as UInt64)) as Int
+    let frac64 = bits & (4503599627370495 as UInt64)
+
+    // NaN or Inf
+    if exp64 == 2047 {
+        if frac64 != (0 as UInt64) {
+            let payload = (frac64 >> (29 as UInt64)) | (4194304 as UInt64)
+            return (sign | (2139095040 as UInt64) | payload) as UInt32
+        }
+        return (sign | (2139095040 as UInt64)) as UInt32
+    }
+
+    let exp32 = exp64 - 1023 + 127
+    // Overflow to Inf
+    if exp32 >= 255 {
+        return (sign | (2139095040 as UInt64)) as UInt32
+    }
+    // Zero or subnormal
+    if exp32 <= 0 {
+        if exp32 < -23 {
+            return sign as UInt32
+        }
+        let mant = (4503599627370496 as UInt64) | frac64
+        let shift = (1 - exp32) + 29
+        if shift <= 0 || shift >= 64 {
+            return sign as UInt32
+        }
+        let sub = mant >> (shift as UInt64)
+        return (sign | sub) as UInt32
+    }
+
+    // Normal binary32 with round-to-nearest-even
+    var mant32 = frac64 >> (29 as UInt64)
+    let rem = frac64 & (536870911 as UInt64)
+    let half = 268435456 as UInt64
+    if rem > half || (rem == half && (mant32 & (1 as UInt64)) != (0 as UInt64)) {
+        mant32 = mant32 + (1 as UInt64)
+        if mant32 >= (8388608 as UInt64) {
+            mant32 = 0 as UInt64
+            let next_e = exp32 + 1
+            if next_e >= 255 {
+                return (sign | (2139095040 as UInt64)) as UInt32
+            }
+            return (sign | ((next_e as UInt64) << (23 as UInt64))) as UInt32
+        }
+    }
+    (sign | ((exp32 as UInt64) << (23 as UInt64)) | mant32) as UInt32
+}
+
+// =========================================================================
+// 4. `WasmBuf` OOP Binary Encoder & Verified LEB128 Codecs
+// =========================================================================
+
+pub record WasmBuf {
+    data Bytes
+}
+
+pub record WasmLebDecode {
+    pub value    Int
+    pub next_pos Int
+}
+
+impl WasmBuf {
+    pub pure fn new() WasmBuf {
+        WasmBuf { data = Bytes.new(64) }
+    }
+
+    pub pure fn with_capacity(cap Int) WasmBuf {
+        let c = if cap > 0 { cap } else { 0 }
+        WasmBuf { data = Bytes.new(c) }
+    }
+
+    pub pure fn len(self) Int
+        ensures result >= 0
+    {
+        self.data.len()
+    }
+
+    pub pure fn finish(self) Bytes {
+        self.data
+    }
+
+    pub pure fn push_u8(inout self, b UInt8) {
+        self.data.push(b)
+    }
+
+    pub pure fn push_op(inout self, op WasmOpcode) {
+        self.data.push(op.tag())
+    }
+
+    pub pure fn push_val_type(inout self, vt WasmValType) {
+        self.data.push(vt.byte())
+    }
+
+    pub pure fn push_bytes(inout self, bs Bytes) {
+        self.data.append(bs)
+    }
+
+    /// Emits Wasm 1.0 MVP magic header `\0asm\x01\0\0\0`.
+    pub pure fn push_wasm_header(inout self) {
+        self.data.push(0 as UInt8)
+        self.data.push(97 as UInt8)
+        self.data.push(115 as UInt8)
+        self.data.push(109 as UInt8)
+        self.data.push(1 as UInt8)
+        self.data.push(0 as UInt8)
+        self.data.push(0 as UInt8)
+        self.data.push(0 as UInt8)
+    }
+
+    /// Encodes unsigned 64-bit integer using canonical minimal ULEB128 (`<= 10` bytes).
+    pub pure fn push_u64_leb(inout self, val UInt64) {
+        var cur = val
+        var iter = 0
+        while iter < 10 {
+            var byte = (cur & (127 as UInt64)) as UInt8
+            cur = cur >> (7 as UInt64)
+            if cur != (0 as UInt64) {
+                byte = byte | (128 as UInt8)
+            }
+            self.data.push(byte)
+            if cur == (0 as UInt64) {
+                return
+            }
+            iter += 1
+        }
+    }
+
+    /// Encodes a non-negative `Int` (including full `0..=U32_MAX`) as canonical ULEB128.
+    pub pure fn push_u32_leb(inout self, val Int) {
+        let clamped = if val < 0 { 0 as UInt64 } else { val as UInt64 }
+        self.push_u64_leb(clamped)
+    }
+
+    /// Encodes signed 64-bit integer (including `I64_MIN` and `I64_MAX`) as canonical SLEB128.
+    pub pure fn push_s64_leb(inout self, val Int) {
+        var cur = val
+        var iter = 0
+        while iter < 10 {
+            let low7 = cur & 127
+            cur = cur >> 7
+            let sign_bit = (low7 & 64) != 0
+            let done = (cur == 0 && !sign_bit) || (cur == -1 && sign_bit)
+            let b = if done { low7 as UInt8 } else { (low7 | 128) as UInt8 }
+            self.data.push(b)
+            if done {
+                return
+            }
+            iter += 1
+        }
+    }
+
+    /// Encodes a signed 32-bit integer as canonical SLEB128 (sign-extended from low 32 bits).
+    pub pure fn push_s32_leb(inout self, val Int) {
+        let low32 = val & 4294967295
+        let signed32 = if low32 >= 2147483648 { low32 - 4294967296 } else { low32 }
+        self.push_s64_leb(signed32)
+    }
+
+    /// Emits a length-prefixed UTF-8 Wasm name (`vec(byte)`).
+    pub pure fn push_name(inout self, s Text) {
+        let raw = Bytes.from_text(s)
+        self.push_u32_leb(raw.len())
+        self.data.append(raw)
+    }
+
+    /// Emits an IEEE-754 binary64 little-endian 8-byte literal.
+    pub pure fn push_f64_le(inout self, v Float) {
+        let bits = wasm_f64_to_u64(v)
+        self.data.push_u64_le(bits as Int)
+    }
+
+    /// Emits an IEEE-754 binary32 little-endian 4-byte literal.
+    pub pure fn push_f32_le(inout self, v Float) {
+        let bits64 = wasm_f64_to_u64(v)
+        let bits32 = wasm_f64_bits_to_f32_bits(bits64)
+        self.data.push_u32_le(bits32 as Int)
+    }
+
+    /// Appends a complete Wasm section (`id`, `uleb128(len)`, `payload`).
+    pub pure fn emit_section(inout self, sec WasmSectionId, payload Bytes) {
+        self.data.push(sec.tag())
+        self.push_u32_leb(payload.len())
+        self.data.append(payload)
+    }
+
+    // ---- High-level instruction emitters ----
+
+    pub pure fn emit_i32_const(inout self, val Int) {
+        self.push_op(OpI32Const)
+        self.push_s32_leb(val)
+    }
+
+    pub pure fn emit_i64_const(inout self, val Int) {
+        self.push_op(OpI64Const)
+        self.push_s64_leb(val)
+    }
+
+    pub pure fn emit_f32_const(inout self, val Float) {
+        self.push_op(OpF32Const)
+        self.push_f32_le(val)
+    }
+
+    pub pure fn emit_f64_const(inout self, val Float) {
+        self.push_op(OpF64Const)
+        self.push_f64_le(val)
+    }
+
+    pub pure fn emit_local_get(inout self, idx WasmLocalIdx) {
+        self.push_op(OpLocalGet)
+        self.push_u32_leb(idx.raw())
+    }
+
+    pub pure fn emit_local_set(inout self, idx WasmLocalIdx) {
+        self.push_op(OpLocalSet)
+        self.push_u32_leb(idx.raw())
+    }
+
+    pub pure fn emit_local_tee(inout self, idx WasmLocalIdx) {
+        self.push_op(OpLocalTee)
+        self.push_u32_leb(idx.raw())
+    }
+
+    pub pure fn emit_global_get(inout self, idx WasmGlobalIdx) {
+        self.push_op(OpGlobalGet)
+        self.push_u32_leb(idx.raw())
+    }
+
+    pub pure fn emit_global_set(inout self, idx WasmGlobalIdx) {
+        self.push_op(OpGlobalSet)
+        self.push_u32_leb(idx.raw())
+    }
+
+    pub pure fn emit_call(inout self, idx WasmFuncIdx) {
+        self.push_op(OpCall)
+        self.push_u32_leb(idx.raw())
+    }
+
+    pub pure fn emit_block(inout self, bt WasmValType) {
+        self.push_op(OpBlock)
+        self.push_val_type(bt)
+    }
+
+    pub pure fn emit_loop(inout self, bt WasmValType) {
+        self.push_op(OpLoop)
+        self.push_val_type(bt)
+    }
+
+    pub pure fn emit_if(inout self, bt WasmValType) {
+        self.push_op(OpIf)
+        self.push_val_type(bt)
+    }
+
+    pub pure fn emit_br(inout self, depth Int) {
+        self.push_op(OpBr)
+        self.push_u32_leb(depth)
+    }
+
+    pub pure fn emit_br_if(inout self, depth Int) {
+        self.push_op(OpBrIf)
+        self.push_u32_leb(depth)
+    }
+
+    pub pure fn emit_mem_op(inout self, op WasmOpcode, align_pow2 Int, offset WasmMemOffset) {
+        self.push_op(op)
+        self.push_u32_leb(align_pow2)
+        self.push_u32_leb(offset.raw())
+    }
+}
+
+/// Decodes a canonical ULEB128 unsigned integer starting at `pos` (for verification & roundtrip tests).
+pub pure fn wasm_decode_u32_leb(buf Bytes, pos Int) Result[WasmLebDecode, Text] {
+    let n = buf.len()
+    if pos < 0 || pos >= n {
+        return Err("ULEB128 unexpected EOF")
+    }
+    var acc = 0 as UInt64
+    var shift = 0
+    var cur = pos
+    var steps = 0
+    while steps < 10 {
+        if cur >= n {
+            return Err("truncated ULEB128")
+        }
+        let b = buf.get(cur) as Int
+        cur += 1
+        let low = (b & 127) as UInt64
+        acc = acc | (low << (shift as UInt64))
+        if (b & 128) == 0 {
+            return Ok(WasmLebDecode { value = acc as Int, next_pos = cur })
+        }
+        shift += 7
+        steps += 1
+    }
+    Err("overlong ULEB128 (>10 bytes)")
+}
+
+/// Decodes a canonical SLEB128 signed 64-bit integer starting at `pos` (supports `I64_MIN..=I64_MAX`).
+pub pure fn wasm_decode_s64_leb(buf Bytes, pos Int) Result[WasmLebDecode, Text] {
+    let n = buf.len()
+    if pos < 0 || pos >= n {
+        return Err("SLEB128 unexpected EOF")
+    }
+    var acc = 0 as UInt64
+    var shift = 0
+    var cur = pos
+    var steps = 0
+    while steps < 10 {
+        if cur >= n {
+            return Err("truncated SLEB128")
+        }
+        let b = buf.get(cur) as Int
+        cur += 1
+        let low = (b & 127) as UInt64
+        if shift < 64 {
+            acc = acc | (low << (shift as UInt64))
+        }
+        shift += 7
+        if (b & 128) == 0 {
+            if shift < 64 && (b & 64) != 0 {
+                let sign_mask = wrapping { (0 as UInt64) - ((1 as UInt64) << (shift as UInt64)) }
+                acc = acc | sign_mask
+            }
+            return Ok(WasmLebDecode { value = acc as Int, next_pos = cur })
+        }
+        steps += 1
+    }
+    Err("overlong SLEB128 (>10 bytes)")
+}
