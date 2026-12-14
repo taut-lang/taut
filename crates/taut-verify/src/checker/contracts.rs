@@ -715,11 +715,13 @@ impl CheckerCtx {
                 if sk.is_int() {
                     if let (Some(lo), Some(hi)) = (sk.min_i128(), sk.max_i128()) {
                         if sk != ScalarKind::I64 {
-                            let prev = tmp.get_int("__elem__");
-                            tmp.set_int(
-                                "__elem__",
-                                prev.refine_interval(Interval { min: lo, max: hi }),
-                            );
+                            let base_iv = AbsInt::from_interval(Interval { min: lo, max: hi });
+                            let next = if tmp.ints.contains_key("__elem__") {
+                                tmp.get_int("__elem__").meet_preserving_wide(base_iv)
+                            } else {
+                                base_iv
+                            };
+                            tmp.set_int("__elem__", next);
                             refined = true;
                         }
                     }
@@ -906,7 +908,7 @@ impl CheckerCtx {
                         if sk != ScalarKind::I64 {
                             env.set_int(
                                 var_name,
-                                AbsInt::top().refine_interval(Interval { min: lo, max: hi }),
+                                AbsInt::from_interval(Interval { min: lo, max: hi }),
                             );
                             if var_name != "_" {
                                 if let Ok(lo64) = i64::try_from(lo) {

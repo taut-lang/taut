@@ -47,6 +47,31 @@ impl<'a> FnLowerer<'a> {
         }
         // 1. Direct payload enum constructor (`Ok(x)`, `Err(e)`, `Some(x)`, `Takeover(w)`)
         if let ExprKind::Ident(s) = &callee.kind {
+            if s == "static_addr"
+                && args.len() == 1
+                && let ExprKind::Ident(gname) = &args[0].value.kind
+                && self.static_globals.contains_key(gname)
+            {
+                let d = self.fresh_val(MirType::Int);
+                if let Some(at) = self.static_global_ast_types.get(gname).cloned() {
+                    self.record_val_ast_type(
+                        d,
+                        TypeExpr::Named {
+                            name: "MutPtr".into(),
+                            version: None,
+                            args: vec![at],
+                            span: expr.span,
+                        },
+                    );
+                }
+                self.emit(MirInst::Call {
+                    dst: d,
+                    callee: format!("__mir_static_addr::{}", gname),
+                    args: Vec::new(),
+                    ty: MirType::Int,
+                });
+                return Some(d);
+            }
             if s == "len"
                 && args.len() == 1
                 && let ExprKind::Ident(cname) = &args[0].value.kind

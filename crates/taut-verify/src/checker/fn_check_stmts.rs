@@ -629,13 +629,9 @@ impl CheckerCtx {
                         }
                     }
 
-                    // Preserve newly assumed refined type facts when `pre_abs` returns Top!
+                    // Preserve newly assumed refined type facts (including wide UInt64 [0, u64::MAX]) when `pre_abs` returns Top!
                     let existing = env.get_int(name);
-                    let refined = AbsInt {
-                        interval: existing.interval.intersect(pre_abs.interval),
-                        cong: existing.cong.meet(pre_abs.cong),
-                        non_zero: existing.non_zero || pre_abs.non_zero,
-                    };
+                    let refined = existing.meet_preserving_wide(pre_abs);
                     env.set_int(name.clone(), refined);
                     if let Some((bm, bp)) = pre_bit_mask {
                         env.set_bit_mask(name.clone(), bm, bp);

@@ -4242,7 +4242,7 @@ then_49:
   %t165 = add i64 %t162, %t164
   store i64 %t165, ptr %v_wn_42
   %t166 = load i64, ptr %v_wn_42
-  %t167 = add nsw i64 %t166, 0
+  %t167 = add i64 %t166, 0
   %t168 = load i64, ptr %v_sel_mu_28
   %t169 = call i64 @taut_fn_s_wr(i64 %t167, i64 %t168)
   %t170 = load i64, ptr %v_wn_42

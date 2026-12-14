@@ -22,6 +22,7 @@ pub(crate) struct ScalarOpCtx<'a> {
     pub extern_decls: &'a mut BTreeMap<String, String>,
     pub body_out: &'a mut String,
     pub next_tmp: &'a mut dyn FnMut(&str) -> String,
+    pub split_counter: &'a mut usize,
     pub used_bcast: &'a mut bool,
     pub nsw_ops: &'a mut usize,
     pub ovf_ops: &'a mut usize,
@@ -56,13 +57,43 @@ pub(crate) fn emit_scalar_or_mem_inst(
                         ctx.emitted_tys.get(operand).copied().unwrap_or(KirScalar::I64),
                         KirScalar::I64,
                     );
+                    let width = ty
+                        .int_spec()
+                        .or_else(|| ctx.f.val_types.get(dst).and_then(|t| t.int_spec()))
+                        .or_else(|| ctx.f.val_int_widths.get(dst).copied());
                     let use_nsw = !ctx.opts.checked_overflow || ctx.f.proved_no_overflow_vals.contains(dst);
                     if use_nsw {
-                        *ctx.nsw_ops += 1;
-                        let _ = writeln!(ctx.body_out, "    {} = neg.nsw.i64 {}", reg_name(*dst), oreg);
+                        if matches!(width, None | Some((64, true)))
+                            && ctx.f.proved_no_overflow_vals.contains(dst)
+                        {
+                            *ctx.nsw_ops += 1;
+                            let _ = writeln!(ctx.body_out, "    {} = neg.nsw.i64 {}", reg_name(*dst), oreg);
+                        } else {
+                            let _ = writeln!(ctx.body_out, "    {} = neg.i64 {}", reg_name(*dst), oreg);
+                        }
                     } else {
                         *ctx.ovf_ops += 1;
-                        let _ = writeln!(ctx.body_out, "    {} = neg.ovf.i64 {}", reg_name(*dst), oreg);
+                        match width {
+                            Some((_, false)) => {
+                                let z = (ctx.next_tmp)("unegz");
+                                let ov = (ctx.next_tmp)("unegov");
+                                let _ = writeln!(ctx.body_out, "    {} = const.i64 0", z);
+                                let _ = writeln!(ctx.body_out, "    {} = icmp.ne.i1 {}, {}", ov, oreg, z);
+                                emit_ovf_trap_guard(ctx.body_out, ctx.split_counter, &ov);
+                                let _ = writeln!(ctx.body_out, "    {} = const.i64 0", reg_name(*dst));
+                            }
+                            Some((bits @ (8 | 16 | 32), true)) => {
+                                let lo = (ctx.next_tmp)("nneglo");
+                                let ov = (ctx.next_tmp)("nnegov");
+                                let _ = writeln!(ctx.body_out, "    {} = const.i64 {}", lo, -(1i64 << (bits - 1)));
+                                let _ = writeln!(ctx.body_out, "    {} = icmp.eq.i1 {}, {}", ov, oreg, lo);
+                                emit_ovf_trap_guard(ctx.body_out, ctx.split_counter, &ov);
+                                let _ = writeln!(ctx.body_out, "    {} = neg.i64 {}", reg_name(*dst), oreg);
+                            }
+                            _ => {
+                                let _ = writeln!(ctx.body_out, "    {} = neg.ovf.i64 {}", reg_name(*dst), oreg);
+                            }
+                        }
                     }
                     ctx.emitted_tys.insert(*dst, KirScalar::I64);
                 }
@@ -185,16 +216,105 @@ pub(crate) fn emit_scalar_or_mem_inst(
                         "Sub" => "sub",
                         _ => "mul",
                     };
-                    let flag = if use_nsw {
-                        *ctx.nsw_ops += 1;
-                        "nsw"
-                    } else {
-                        *ctx.ovf_ops += 1;
-                        "ovf"
-                    };
+                    let width = ty
+                        .int_spec()
+                        .or_else(|| ctx.f.val_types.get(dst).and_then(|t| t.int_spec()))
+                        .or_else(|| ctx.f.val_int_widths.get(dst).copied());
                     let lc = coerce_reg(ctx.body_out, ctx.next_tmp, ctx.used_bcast, lreg, lt_em, KirScalar::I64);
                     let rc = coerce_reg(ctx.body_out, ctx.next_tmp, ctx.used_bcast, rreg, rt_em, KirScalar::I64);
-                    let _ = writeln!(ctx.body_out, "    {} = {}.{}.i64 {}, {}", dreg, mnem, flag, lc, rc);
+                    if use_nsw {
+                        // DEF-80: Never attach signed `.nsw` to unsigned or unproved wrapping ops!
+                        match (width, *proved_no_overflow) {
+                            (None | Some((64, true)), true) => {
+                                *ctx.nsw_ops += 1;
+                                let _ = writeln!(ctx.body_out, "    {} = {}.nsw.i64 {}, {}", dreg, mnem, lc, rc);
+                            }
+                            (Some((64, false)), true) => {
+                                *ctx.nsw_ops += 1;
+                                let _ = writeln!(ctx.body_out, "    {} = {}.nuw.i64 {}, {}", dreg, mnem, lc, rc);
+                            }
+                            (_, true) => {
+                                *ctx.nsw_ops += 1;
+                                let _ = writeln!(ctx.body_out, "    {} = {}.i64 {}, {}", dreg, mnem, lc, rc);
+                            }
+                            (Some((bits @ (8 | 16 | 32), signed)), false) => {
+                                let raw = (ctx.next_tmp)("wn");
+                                let tr = (ctx.next_tmp)("wtr");
+                                let ext = if signed { "sext" } else { "zext" };
+                                let _ = writeln!(ctx.body_out, "    {} = {}.i64 {}, {}", raw, mnem, lc, rc);
+                                let _ = writeln!(ctx.body_out, "    {} = trunc.i{} {}", tr, bits, raw);
+                                let _ = writeln!(ctx.body_out, "    {} = {}.i64 {}", dreg, ext, tr);
+                            }
+                            (_, false) => {
+                                let _ = writeln!(ctx.body_out, "    {} = {}.i64 {}, {}", dreg, mnem, lc, rc);
+                            }
+                        }
+                    } else {
+                        *ctx.ovf_ops += 1;
+                        match width {
+                            // DEF-80: Unsigned 64-bit checked carry/borrow/high-half overflow traps
+                            // (never signed `add.ovf`/`sub.ovf`/`mul.ovf` which wrongly trap across MSB!).
+                            Some((64, false)) => match op.as_str() {
+                                "Add" => {
+                                    let ov = (ctx.next_tmp)("uov");
+                                    let _ = writeln!(ctx.body_out, "    {} = add.i64 {}, {}", dreg, lc, rc);
+                                    let _ = writeln!(ctx.body_out, "    {} = icmp.ult.i1 {}, {}", ov, dreg, lc);
+                                    emit_ovf_trap_guard(ctx.body_out, ctx.split_counter, &ov);
+                                }
+                                "Sub" => {
+                                    let ov = (ctx.next_tmp)("uov");
+                                    let _ = writeln!(ctx.body_out, "    {} = icmp.ult.i1 {}, {}", ov, lc, rc);
+                                    emit_ovf_trap_guard(ctx.body_out, ctx.split_counter, &ov);
+                                    let _ = writeln!(ctx.body_out, "    {} = sub.i64 {}, {}", dreg, lc, rc);
+                                }
+                                _ => {
+                                    let hi = (ctx.next_tmp)("umulhi");
+                                    let z = (ctx.next_tmp)("umulz");
+                                    let ov = (ctx.next_tmp)("uov");
+                                    let _ = writeln!(ctx.body_out, "    {} = intrin.umulh.i64 {}, {}", hi, lc, rc);
+                                    let _ = writeln!(ctx.body_out, "    {} = const.i64 0", z);
+                                    let _ = writeln!(ctx.body_out, "    {} = icmp.ne.i1 {}, {}", ov, hi, z);
+                                    emit_ovf_trap_guard(ctx.body_out, ctx.split_counter, &ov);
+                                    let _ = writeln!(ctx.body_out, "    {} = mul.i64 {}, {}", dreg, lc, rc);
+                                }
+                            },
+                            Some((bits @ (8 | 16 | 32), false)) => {
+                                if op == "Sub" {
+                                    let ov = (ctx.next_tmp)("uov");
+                                    let _ = writeln!(ctx.body_out, "    {} = icmp.ult.i1 {}, {}", ov, lc, rc);
+                                    emit_ovf_trap_guard(ctx.body_out, ctx.split_counter, &ov);
+                                    let _ = writeln!(ctx.body_out, "    {} = sub.i64 {}, {}", dreg, lc, rc);
+                                } else {
+                                    let hi_c = (ctx.next_tmp)("uhi");
+                                    let ov = (ctx.next_tmp)("uov");
+                                    let max_v = ((1u64 << bits) - 1) as i64;
+                                    let _ = writeln!(ctx.body_out, "    {} = {}.i64 {}, {}", dreg, mnem, lc, rc);
+                                    let _ = writeln!(ctx.body_out, "    {} = const.i64 {}", hi_c, max_v);
+                                    let _ = writeln!(ctx.body_out, "    {} = icmp.ugt.i1 {}, {}", ov, dreg, hi_c);
+                                    emit_ovf_trap_guard(ctx.body_out, ctx.split_counter, &ov);
+                                }
+                            }
+                            Some((bits @ (8 | 16 | 32), true)) => {
+                                let lo_c = (ctx.next_tmp)("slo");
+                                let hi_c = (ctx.next_tmp)("shi");
+                                let under = (ctx.next_tmp)("sunder");
+                                let over = (ctx.next_tmp)("sover");
+                                let ov = (ctx.next_tmp)("sov");
+                                let lo_v = -(1i64 << (bits - 1));
+                                let hi_v = (1i64 << (bits - 1)) - 1;
+                                let _ = writeln!(ctx.body_out, "    {} = {}.i64 {}, {}", dreg, mnem, lc, rc);
+                                let _ = writeln!(ctx.body_out, "    {} = const.i64 {}", lo_c, lo_v);
+                                let _ = writeln!(ctx.body_out, "    {} = const.i64 {}", hi_c, hi_v);
+                                let _ = writeln!(ctx.body_out, "    {} = icmp.slt.i1 {}, {}", under, dreg, lo_c);
+                                let _ = writeln!(ctx.body_out, "    {} = icmp.sgt.i1 {}, {}", over, dreg, hi_c);
+                                let _ = writeln!(ctx.body_out, "    {} = or.i1 {}, {}", ov, under, over);
+                                emit_ovf_trap_guard(ctx.body_out, ctx.split_counter, &ov);
+                            }
+                            _ => {
+                                let _ = writeln!(ctx.body_out, "    {} = {}.ovf.i64 {}, {}", dreg, mnem, lc, rc);
+                            }
+                        }
+                    }
                     ctx.emitted_tys.insert(*dst, KirScalar::I64);
                 }
                 "Div" | "UDiv" | "Mod" | "UMod" | "Shl" | "Shr" | "UShr" => {
@@ -603,4 +723,324 @@ pub(crate) fn emit_scalar_or_mem_inst(
     }
     let _ = BTreeSet::<MirVal>::new;
     Ok(())
+}
+
+/// Emit a fail-closed conditional hardware trap (`br %ov, uov_trap_S(), uov_ok_S()`) for checked
+/// unsigned or narrow integer overflow (`DEF-80`).
+fn emit_ovf_trap_guard(body_out: &mut String, split_counter: &mut usize, ov_reg: &str) {
+    let sid = *split_counter;
+    *split_counter += 1;
+    let trap_lbl = format!("uov_trap_{}", sid);
+    let ok_lbl = format!("uov_ok_{}", sid);
+    let _ = writeln!(body_out, "    br {}, {}(), {}()", ov_reg, trap_lbl, ok_lbl);
+    let _ = writeln!(body_out, "  {}:", trap_lbl);
+    let _ = writeln!(body_out, "    trap 1");
+    let _ = writeln!(body_out, "  {}:", ok_lbl);
+}
+
+/// Canonical KIR data symbol and 2-instruction address accessor symbol for a `@static_global` /
+/// `@thread_local` variable (`DEF-81`).
+pub(crate) fn static_global_sym_and_accessor(name: &str) -> (String, String) {
+    let sym = format!("taut_static_{}", sanitize_kir_ident(name));
+    let acc = format!("__kova_static_addr_{}", sym);
+    (sym, acc)
+}
+
+fn mem_order_kir_name(code: Option<i64>) -> &'static str {
+    match code {
+        Some(0) => "relaxed",
+        Some(1) => "acquire",
+        Some(2) => "release",
+        Some(3) => "acq_rel",
+        _ => "seq_cst",
+    }
+}
+
+/// Lowers `__mir_static_{load,store,addr}::<name>` and raw pointer atomic primitives
+/// (`atomic_{load,store,fetch_add,fetch_sub,xchg,cas,cas_val}_raw`) directly to KIR (`DEF-81`).
+pub(crate) fn try_emit_static_or_raw_atomic_call(
+    ctx: &mut super::calls::CallEmitCtx<'_>,
+    inst: &MirInst,
+) -> Result<bool, String> {
+    let MirInst::Call { dst, callee, args, .. } = inst else {
+        return Ok(false);
+    };
+    if let Some(gname) = taut_mir::parse_static_load_callee(callee) {
+        let sg = ctx
+            .static_globals
+            .get(gname)
+            .ok_or_else(|| format!("Kova backend: unknown `@static_global` `{}`", gname))?;
+        ctx.used_statics.insert(gname.to_string());
+        let (_, acc) = static_global_sym_and_accessor(gname);
+        let ptr_r = (ctx.next_tmp)("sgp");
+        let _ = writeln!(ctx.body_out, "    {} = call.readonly.ptr<as0> @{}()", ptr_r, acc);
+        let raw_r = (ctx.next_tmp)("sgv");
+        let _ = writeln!(ctx.body_out, "    {} = load.i64 {}, align 8", raw_r, ptr_r);
+        let dreg = reg_name(*dst);
+        match sg.ty {
+            MirType::Float | MirType::Float32 => {
+                let _ = writeln!(ctx.body_out, "    {} = bitcast.f64 {}", dreg, raw_r);
+                ctx.emitted_tys.insert(*dst, KirScalar::F64);
+            }
+            MirType::Bool => {
+                let z = (ctx.next_tmp)("sgz");
+                let _ = writeln!(ctx.body_out, "    {} = const.i64 0", z);
+                let _ = writeln!(ctx.body_out, "    {} = icmp.ne.i1 {}, {}", dreg, raw_r, z);
+                ctx.emitted_tys.insert(*dst, KirScalar::I1);
+            }
+            _ => {
+                if let Some((bits @ (8 | 16 | 32), signed)) = sg.ty.int_spec() {
+                    let tr = (ctx.next_tmp)("sgtr");
+                    let ext = if signed { "sext" } else { "zext" };
+                    let _ = writeln!(ctx.body_out, "    {} = trunc.i{} {}", tr, bits, raw_r);
+                    let _ = writeln!(ctx.body_out, "    {} = {}.i64 {}", dreg, ext, tr);
+                } else {
+                    let _ = writeln!(ctx.body_out, "    {} = freeze.i64 {}", dreg, raw_r);
+                }
+                ctx.emitted_tys.insert(*dst, KirScalar::I64);
+            }
+        }
+        return Ok(true);
+    }
+    if let Some(gname) = taut_mir::parse_static_store_callee(callee)
+        && args.len() == 1
+    {
+        if !ctx.static_globals.contains_key(gname) {
+            return Err(format!("Kova backend: unknown `@static_global` `{}`", gname));
+        }
+        ctx.used_statics.insert(gname.to_string());
+        let (_, acc) = static_global_sym_and_accessor(gname);
+        let ptr_r = (ctx.next_tmp)("sgp");
+        let _ = writeln!(ctx.body_out, "    {} = call.readonly.ptr<as0> @{}()", ptr_r, acc);
+        let vt = ctx.emitted_tys.get(&args[0]).copied().unwrap_or(KirScalar::I64);
+        let v_i64 = coerce_reg(ctx.body_out, ctx.next_tmp, ctx.used_bcast, reg_name(args[0]), vt, KirScalar::I64);
+        let _ = writeln!(ctx.body_out, "    store {}, {}, align 8", ptr_r, v_i64);
+        let _ = writeln!(ctx.body_out, "    {} = const.i64 0", reg_name(*dst));
+        ctx.emitted_tys.insert(*dst, KirScalar::I64);
+        return Ok(true);
+    }
+    if let Some(gname) = taut_mir::parse_static_addr_callee(callee) {
+        if !ctx.static_globals.contains_key(gname) {
+            return Err(format!("Kova backend: unknown `@static_global` `{}`", gname));
+        }
+        ctx.used_statics.insert(gname.to_string());
+        let (_, acc) = static_global_sym_and_accessor(gname);
+        let ptr_r = (ctx.next_tmp)("sgp");
+        let _ = writeln!(ctx.body_out, "    {} = call.readonly.ptr<as0> @{}()", ptr_r, acc);
+        let addr_i64 = coerce_reg(ctx.body_out, ctx.next_tmp, ctx.used_bcast, ptr_r, KirScalar::Ptr, KirScalar::I64);
+        let _ = writeln!(ctx.body_out, "    {} = freeze.i64 {}", reg_name(*dst), addr_i64);
+        ctx.emitted_tys.insert(*dst, KirScalar::I64);
+        return Ok(true);
+    }
+    match (callee.as_str(), args.len()) {
+        ("atomic_load_raw", 2) => {
+            let pt = ctx.emitted_tys.get(&args[0]).copied().unwrap_or(KirScalar::I64);
+            let p = coerce_reg(ctx.body_out, ctx.next_tmp, ctx.used_bcast, reg_name(args[0]), pt, KirScalar::Ptr);
+            let ord = mem_order_kir_name(ctx.val_const_ints.get(&args[1]).copied());
+            let _ = writeln!(ctx.body_out, "    {} = atomic_load.{}.i64 {}", reg_name(*dst), ord, p);
+            ctx.emitted_tys.insert(*dst, KirScalar::I64);
+            return Ok(true);
+        }
+        ("atomic_store_raw", 3) => {
+            let pt = ctx.emitted_tys.get(&args[0]).copied().unwrap_or(KirScalar::I64);
+            let vt = ctx.emitted_tys.get(&args[1]).copied().unwrap_or(KirScalar::I64);
+            let p = coerce_reg(ctx.body_out, ctx.next_tmp, ctx.used_bcast, reg_name(args[0]), pt, KirScalar::Ptr);
+            let v = coerce_reg(ctx.body_out, ctx.next_tmp, ctx.used_bcast, reg_name(args[1]), vt, KirScalar::I64);
+            let ord = mem_order_kir_name(ctx.val_const_ints.get(&args[2]).copied());
+            let _ = writeln!(ctx.body_out, "    atomic_store.{}.i64 {}, {}", ord, p, v);
+            let _ = writeln!(ctx.body_out, "    {} = const.i64 0", reg_name(*dst));
+            ctx.emitted_tys.insert(*dst, KirScalar::I64);
+            return Ok(true);
+        }
+        ("atomic_fetch_add_raw" | "atomic_fetch_sub_raw", 3) => {
+            let pt = ctx.emitted_tys.get(&args[0]).copied().unwrap_or(KirScalar::I64);
+            let dt = ctx.emitted_tys.get(&args[1]).copied().unwrap_or(KirScalar::I64);
+            let p = coerce_reg(ctx.body_out, ctx.next_tmp, ctx.used_bcast, reg_name(args[0]), pt, KirScalar::Ptr);
+            let mut d = coerce_reg(ctx.body_out, ctx.next_tmp, ctx.used_bcast, reg_name(args[1]), dt, KirScalar::I64);
+            if callee == "atomic_fetch_sub_raw" {
+                let neg = (ctx.next_tmp)("asub");
+                let _ = writeln!(ctx.body_out, "    {} = neg.i64 {}", neg, d);
+                d = neg;
+            }
+            let ord = mem_order_kir_name(ctx.val_const_ints.get(&args[2]).copied());
+            let _ = writeln!(ctx.body_out, "    {} = atomic_add.{}.i64 {}, {}", reg_name(*dst), ord, p, d);
+            ctx.emitted_tys.insert(*dst, KirScalar::I64);
+            return Ok(true);
+        }
+        ("atomic_cas_raw" | "atomic_cas_val_raw", 5) => {
+            let pt = ctx.emitted_tys.get(&args[0]).copied().unwrap_or(KirScalar::I64);
+            let et = ctx.emitted_tys.get(&args[1]).copied().unwrap_or(KirScalar::I64);
+            let dt = ctx.emitted_tys.get(&args[2]).copied().unwrap_or(KirScalar::I64);
+            let p = coerce_reg(ctx.body_out, ctx.next_tmp, ctx.used_bcast, reg_name(args[0]), pt, KirScalar::Ptr);
+            let e = coerce_reg(ctx.body_out, ctx.next_tmp, ctx.used_bcast, reg_name(args[1]), et, KirScalar::I64);
+            let d = coerce_reg(ctx.body_out, ctx.next_tmp, ctx.used_bcast, reg_name(args[2]), dt, KirScalar::I64);
+            let ord = mem_order_kir_name(ctx.val_const_ints.get(&args[3]).copied());
+            if callee == "atomic_cas_val_raw" {
+                let _ = writeln!(ctx.body_out, "    {} = atomic_cas.{}.i64 {}, {}, {}", reg_name(*dst), ord, p, e, d);
+                ctx.emitted_tys.insert(*dst, KirScalar::I64);
+            } else {
+                let prev = (ctx.next_tmp)("casprev");
+                let _ = writeln!(ctx.body_out, "    {} = atomic_cas.{}.i64 {}, {}, {}", prev, ord, p, e, d);
+                let _ = writeln!(ctx.body_out, "    {} = icmp.eq.i1 {}, {}", reg_name(*dst), prev, e);
+                ctx.emitted_tys.insert(*dst, KirScalar::I1);
+            }
+            return Ok(true);
+        }
+        ("atomic_xchg_raw", 3) => {
+            let pt = ctx.emitted_tys.get(&args[0]).copied().unwrap_or(KirScalar::I64);
+            let vt = ctx.emitted_tys.get(&args[1]).copied().unwrap_or(KirScalar::I64);
+            let p = coerce_reg(ctx.body_out, ctx.next_tmp, ctx.used_bcast, reg_name(args[0]), pt, KirScalar::Ptr);
+            let v = coerce_reg(ctx.body_out, ctx.next_tmp, ctx.used_bcast, reg_name(args[1]), vt, KirScalar::I64);
+            let ord = mem_order_kir_name(ctx.val_const_ints.get(&args[2]).copied());
+            let sid = *ctx.split_counter;
+            *ctx.split_counter += 1;
+            let init = (ctx.next_tmp)("xinit");
+            let cur = (ctx.next_tmp)("xcur");
+            let prev = (ctx.next_tmp)("xprev");
+            let ok = (ctx.next_tmp)("xok");
+            let lp = format!("axchg_lp_{}", sid);
+            let dn = format!("axchg_dn_{}", sid);
+            let _ = writeln!(ctx.body_out, "    {} = atomic_load.relaxed.i64 {}", init, p);
+            let _ = writeln!(ctx.body_out, "    jmp {}({})", lp, init);
+            let _ = writeln!(ctx.body_out, "  {}(i64 {}):", lp, cur);
+            let _ = writeln!(ctx.body_out, "    {} = atomic_cas.{}.i64 {}, {}, {}", prev, ord, p, cur, v);
+            let _ = writeln!(ctx.body_out, "    {} = icmp.eq.i1 {}, {}", ok, prev, cur);
+            let _ = writeln!(ctx.body_out, "    br {}, {}({}), {}({})", ok, dn, prev, lp, prev);
+            let _ = writeln!(ctx.body_out, "  {}(i64 {}):", dn, reg_name(*dst));
+            ctx.emitted_tys.insert(*dst, KirScalar::I64);
+            return Ok(true);
+        }
+        _ => {}
+    }
+    Ok(false)
+}
+
+/// Emits KIR storage declarations (`data.mut`/`bss`/`tls`, plus `c"..."` rodata relocs) and
+/// 2-instruction `@__kova_static_addr_<sym>()` accessor functions for referenced `@static_global` /
+/// `@thread_local` variables (`DEF-81`).
+pub(crate) fn emit_static_global_decls_and_accessors(
+    static_globals: &BTreeMap<String, taut_mir::MirStaticGlobal>,
+    used_statics: &BTreeSet<String>,
+    header_decls: &mut Vec<String>,
+    body_out: &mut String,
+) {
+    for (gname, sg) in static_globals {
+        if !used_statics.contains(gname) && !sg.is_used {
+            continue;
+        }
+        let (sym, acc) = static_global_sym_and_accessor(gname);
+        let sec_clause = sg
+            .link_section
+            .as_deref()
+            .map(|s| format!(" section \"{}\"", s.replace('\\', "\\\\").replace('"', "\\\"")))
+            .unwrap_or_default();
+        if let Some(cbytes) = &sg.cstr_bytes {
+            let csym = format!("__kova_static_cstr_{}", sym);
+            let mut nul_terminated = cbytes.clone();
+            if !nul_terminated.ends_with(&[0]) {
+                nul_terminated.push(0);
+            }
+            header_decls.push(format!(
+                "data @{} = \"{}\", align 1",
+                csym,
+                escape_kir_bytes(&nul_terminated)
+            ));
+            let kw = if sg.is_thread_local {
+                if sg.is_used { "tls.used" } else { "tls" }
+            } else if sg.is_used {
+                "data.mut.used"
+            } else {
+                "data.mut"
+            };
+            header_decls.push(format!(
+                "{}{} @{} = \"{}\", align 8, reloc 0 @{}",
+                kw,
+                sec_clause,
+                sym,
+                escape_kir_bytes(&0u64.to_le_bytes()),
+                csym
+            ));
+        } else if sg.is_thread_local {
+            let kw = if sg.is_used { "tls.used" } else { "tls" };
+            header_decls.push(format!(
+                "{}{} @{} = \"{}\", align 8",
+                kw,
+                sec_clause,
+                sym,
+                escape_kir_bytes(&sg.init_bits.to_le_bytes())
+            ));
+        } else if sg.init_bits == 0 && sg.link_section.is_none() {
+            let kw = if sg.is_used { "bss.used" } else { "bss" };
+            header_decls.push(format!("{} @{} = 8, align 8", kw, sym));
+        } else {
+            let kw = if sg.is_used { "data.mut.used" } else { "data.mut" };
+            header_decls.push(format!(
+                "{}{} @{} = \"{}\", align 8",
+                kw,
+                sec_clause,
+                sym,
+                escape_kir_bytes(&sg.init_bits.to_le_bytes())
+            ));
+        }
+        let _ = writeln!(
+            body_out,
+            "\nfn @{}() -> (ptr<as0>) cc(c) {{\n  entry:\n    %p = sym_addr.ptr<as0> @{}\n    ret %p\n}}",
+            acc, sym
+        );
+    }
+}
+
+#[cfg(test)]
+mod def80_tests {
+    use crate::{KirEmitOptions, emit_kir_from_mir, encode_kir_text_to_kbc};
+    use taut_mir::{MirProofHints, lower_program_to_ssa_mir};
+
+    #[test]
+    fn def80_checked_u64_and_narrow_arith_emits_unsigned_traps_not_signed_ovf() {
+        let src = r#"
+pub fn u64_sub(a UInt64, b UInt64) UInt64 { a - b }
+pub fn u64_add(a UInt64, b UInt64) UInt64 { a + b }
+pub fn u64_mul(a UInt64, b UInt64) UInt64 { a * b }
+pub fn u8_add(a UInt8, b UInt8) UInt8 { a + b }
+pub fn i8_sub(a Int8, b Int8) Int8 { a - b }
+pub fn main() Int { 0 }
+"#;
+        let prog = taut_syntax::parse(src).expect("parse");
+        let mir = lower_program_to_ssa_mir(&prog, &MirProofHints::default());
+        let kir = emit_kir_from_mir(
+            &mir,
+            &KirEmitOptions {
+                module_name: "def80_u64".into(),
+                checked_overflow: true,
+                rename_main_for_c_entry: true,
+                ..Default::default()
+            },
+        )
+        .expect("emit KIR for DEF-80");
+
+        assert!(
+            !kir.kir_text.contains("add.ovf.i64")
+                && !kir.kir_text.contains("sub.ovf.i64")
+                && !kir.kir_text.contains("mul.ovf.i64"),
+            "unsigned & narrow checked arithmetic MUST NOT emit signed 64-bit *.ovf.i64:\n{}",
+            kir.kir_text
+        );
+        assert!(
+            kir.kir_text.contains("icmp.ult.i1"),
+            "expected unsigned carry/borrow `icmp.ult.i1` guard in KIR:\n{}",
+            kir.kir_text
+        );
+        assert!(
+            kir.kir_text.contains("intrin.umulh.i64"),
+            "expected unsigned 64-bit mul high-half `intrin.umulh.i64` guard in KIR:\n{}",
+            kir.kir_text
+        );
+        assert!(
+            kir.kir_text.contains("trap 1"),
+            "expected explicit `trap 1` overflow guard in KIR:\n{}",
+            kir.kir_text
+        );
+        let kbc = encode_kir_text_to_kbc(&kir.kir_text).expect("DEF-80 KIR must encode to .kbc");
+        assert!(!kbc.is_empty());
+    }
 }

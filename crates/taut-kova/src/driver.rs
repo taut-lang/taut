@@ -14,7 +14,6 @@ use super::kbc::encode_kir_text_to_kbc;
 use super::lower::{KirEmitOptions, emit_kir_from_mir};
 use super::prep::{KovaProgramMeta, current_target_os_tag, extract_program_meta, preprocess_program_for_kova};
 use super::split::{KovaPkgMap, extract_kova_pkg_map, for_each_split_kir_unit};
-use super::types::kir_fn_symbol_name;
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
 use std::env;
@@ -666,16 +665,10 @@ pub fn compile_owned_mir_with_kova(
         exported_c_symbols.sort();
     }
     let pkg_map = opts.pkg_map.take();
-    let mut kir_fn_to_pkg: BTreeMap<String, u32> = BTreeMap::new();
-    let pkg_buckets: BTreeMap<u32, String> = if let Some(pm) = pkg_map {
-        for f in &mir.functions {
-            let ksym = kir_fn_symbol_name(&f.name, rename_main, opts.meta.as_ref());
-            let pid = pm.fn_packages.get(&f.name).copied().unwrap_or(0);
-            kir_fn_to_pkg.insert(ksym, pid);
-        }
-        pm.pkg_buckets
+    let (kir_fn_to_pkg, pkg_buckets) = if let Some(pm) = pkg_map {
+        super::split::populate_kir_fn_to_pkg_from_mir(&mir, pm, rename_main, opts.meta.as_ref())
     } else {
-        BTreeMap::new()
+        (BTreeMap::new(), BTreeMap::new())
     };
 
     let emit_opts = KirEmitOptions {

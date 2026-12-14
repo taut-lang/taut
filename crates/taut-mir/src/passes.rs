@@ -109,13 +109,63 @@ pub fn run_const_fold_pass(mf: &mut MirFunction) {
                 MirInst::ConstInt { dst, val } => {
                     const_ints.insert(*dst, *val);
                 }
-                MirInst::BinOp { dst, op, lhs, rhs, .. } => {
+                MirInst::BinOp { dst, op, lhs, rhs, ty, .. } => {
                     if let (Some(&a), Some(&b)) = (const_ints.get(lhs), const_ints.get(rhs)) {
                         let dst_v = *dst;
+                        let width = ty
+                            .int_spec()
+                            .or_else(|| mf.val_int_widths.get(&dst_v).copied());
                         let folded_inst = match op.as_str() {
-                            "Add" | "+" => a.checked_add(b).map(|v| MirInst::ConstInt { dst: dst_v, val: v }),
-                            "Sub" | "-" => a.checked_sub(b).map(|v| MirInst::ConstInt { dst: dst_v, val: v }),
-                            "Mul" | "*" => a.checked_mul(b).map(|v| MirInst::ConstInt { dst: dst_v, val: v }),
+                            "Add" | "+" | "Sub" | "-" | "Mul" | "*" => {
+                                let norm_op = match op.as_str() {
+                                    "Add" | "+" => "Add",
+                                    "Sub" | "-" => "Sub",
+                                    _ => "Mul",
+                                };
+                                // DEF-80: Respect unsigned & narrow integer bounds during constant
+                                // folding so valid UInt64 MSB ops fold cleanly and out-of-range
+                                // narrow/unsigned ops NEVER erase runtime overflow traps!
+                                let val_opt: Option<i64> = match width {
+                                    Some((64, false)) => {
+                                        let (ua, ub) = (a as u64, b as u64);
+                                        match norm_op {
+                                            "Add" => ua.checked_add(ub).map(|v| v as i64),
+                                            "Sub" => ua.checked_sub(ub).map(|v| v as i64),
+                                            _ => ua.checked_mul(ub).map(|v| v as i64),
+                                        }
+                                    }
+                                    Some((bits @ (8 | 16 | 32), false)) => {
+                                        let hi = (1u128 << bits) - 1;
+                                        let (ua, ub) = (a as u64 as u128, b as u64 as u128);
+                                        let res = match norm_op {
+                                            "Add" => Some(ua + ub),
+                                            "Sub" => ua.checked_sub(ub),
+                                            _ => Some(ua * ub),
+                                        };
+                                        res.filter(|&v| v <= hi).map(|v| v as i64)
+                                    }
+                                    Some((bits @ (8 | 16 | 32), true)) => {
+                                        let lo = -(1i128 << (bits - 1));
+                                        let hi = (1i128 << (bits - 1)) - 1;
+                                        let res = match norm_op {
+                                            "Add" => (a as i128) + (b as i128),
+                                            "Sub" => (a as i128) - (b as i128),
+                                            _ => (a as i128) * (b as i128),
+                                        };
+                                        if (lo..=hi).contains(&res) {
+                                            Some(res as i64)
+                                        } else {
+                                            None
+                                        }
+                                    }
+                                    _ => match norm_op {
+                                        "Add" => a.checked_add(b),
+                                        "Sub" => a.checked_sub(b),
+                                        _ => a.checked_mul(b),
+                                    },
+                                };
+                                val_opt.map(|v| MirInst::ConstInt { dst: dst_v, val: v })
+                            }
                             "Div" | "/" if b != 0 => a.checked_div(b).map(|v| MirInst::ConstInt { dst: dst_v, val: v }),
                             "UDiv" if b != 0 => Some(MirInst::ConstInt { dst: dst_v, val: ((a as u64) / (b as u64)) as i64 }),
                             "Mod" | "%" if b != 0 => a.checked_rem(b).map(|v| MirInst::ConstInt { dst: dst_v, val: v }),
@@ -1496,5 +1546,47 @@ pub fn simd_all_7(
 
         let q_res = eval_mir_fn(&mir, "quant_eval_test", &[]).expect("eval quant_eval_test");
         assert_eq!(q_res, MirValue::Int(1111));
+    }
+
+    #[test]
+    fn def80_unsigned_and_narrow_const_fold_preserves_msb_and_traps() {
+        let src = r#"
+pub fn u64_msb_sub() UInt64 {
+    let hi UInt64 = (1 as UInt64) << (63 as UInt64)
+    hi - (1 as UInt64)
+}
+pub fn u64_msb_add() UInt64 {
+    let lo UInt64 = 9223372036854775807 as UInt64
+    lo + (1 as UInt64)
+}
+pub fn u8_overflow_trap() UInt8 {
+    let a UInt8 = 255 as UInt8
+    a + (1 as UInt8)
+}
+pub fn u64_underflow_trap() UInt64 {
+    let z UInt64 = 0 as UInt64
+    z - (1 as UInt64)
+}
+"#;
+        let prog = taut_syntax::parse(src).unwrap();
+        let mir = lower_program_to_ssa_mir(&prog, &MirProofHints::default());
+        verify_mir_program(&mir).expect("DEF-80 MIR must pass static verifier");
+
+        assert_eq!(
+            eval_mir_fn(&mir, "u64_msb_sub", &[]).expect("u64_msb_sub must not trap"),
+            MirValue::Int(i64::MAX)
+        );
+        assert_eq!(
+            eval_mir_fn(&mir, "u64_msb_add", &[]).expect("u64_msb_add must not trap"),
+            MirValue::Int(i64::MIN)
+        );
+        assert!(
+            eval_mir_fn(&mir, "u8_overflow_trap", &[]).is_err(),
+            "255u8 + 1u8 must NOT be folded away and MUST trap in MIR eval"
+        );
+        assert!(
+            eval_mir_fn(&mir, "u64_underflow_trap", &[]).is_err(),
+            "0u64 - 1u64 must NOT be folded away and MUST trap in MIR eval"
+        );
     }
 }

@@ -1844,6 +1844,31 @@ pub(crate) fn eval_binop_with_width(
     if let (MirValue::Int(a), MirValue::Int(b)) = (&lhs, &rhs) {
         let (a, b) = (*a, *b);
         match (op, width) {
+            ("Add" | "Sub" | "Mul", Some((64, false))) if !checked => {
+                let (ua, ub) = (a as u64, b as u64);
+                let out = match op {
+                    "Add" => ua.wrapping_add(ub),
+                    "Sub" => ua.wrapping_sub(ub),
+                    _ => ua.wrapping_mul(ub),
+                };
+                return Ok(MirValue::Int(out as i64));
+            }
+            ("Add" | "Sub" | "Mul", Some((bits @ (8 | 16 | 32), signed))) if !checked => {
+                let raw = match op {
+                    "Add" => a.wrapping_add(b),
+                    "Sub" => a.wrapping_sub(b),
+                    _ => a.wrapping_mul(b),
+                };
+                return Ok(MirValue::Int(truncate_to_int_width(raw, bits, signed)));
+            }
+            ("Add" | "Sub" | "Mul", None | Some((64, true))) if !checked => {
+                let raw = match op {
+                    "Add" => a.wrapping_add(b),
+                    "Sub" => a.wrapping_sub(b),
+                    _ => a.wrapping_mul(b),
+                };
+                return Ok(MirValue::Int(raw));
+            }
             ("Add" | "Sub" | "Mul", Some((64, false))) if checked => {
                 let (ua, ub) = (a as u64, b as u64);
                 let out = match op {

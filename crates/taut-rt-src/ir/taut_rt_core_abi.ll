@@ -4085,7 +4085,7 @@ then_6:
   %t39 = call i64 @taut_fn___m__RawAddr__wr_u8(i64 %t37, i64 %t38)
   %t40 = load i64, ptr %v_obj_4
   %t41 = load i64, ptr %v_old_len_6
-  %t42 = add nsw i64 %t41, 1
+  %t42 = add i64 %t41, 1
   %t43 = call i64 @taut_fn___m__ObjPtr__write_len(i64 %t40, i64 %t42)
   %t44 = load i64, ptr %v_obj_4
   ret i64 %t44
@@ -16790,7 +16790,7 @@ then_12:
   %t48 = load i64, ptr %v_root_1
   %t49 = call i64 @taut_fn_rt_wr_i64(i64 %t47, i64 %t48)
   %t50 = load i64, ptr %v_cnt_2
-  %t51 = add nsw i64 %t50, 1
+  %t51 = add i64 %t50, 1
   store i64 %t51, ptr @taut_static_g_immortal_roots_len
   store i64 0, ptr %ifres_11
   br label %endif_14

@@ -512,6 +512,12 @@ impl L0Env {
                                 ..Default::default()
                             };
                             if let Some(TypeExpr::Named { name: rty, args: rargs, .. }) = &fdecl.ret_ty {
+                                if let Some(sk) = taut_syntax::ScalarKind::from_name(rty)
+                                    && sk.is_int()
+                                    && let (Some(lo), Some(hi)) = (sk.min_i128(), sk.max_i128())
+                                {
+                                    summary_env.set_int("result", AbsInt::from_interval(Interval { min: lo, max: hi }));
+                                }
                                 if let Some(alias) = self.type_aliases.get(rty) {
                                     if let Some(pred) = instantiate_alias_predicate(alias, rargs) {
                                         summary_env.assume_expr(&pred, Some("result"));

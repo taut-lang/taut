@@ -1262,6 +1262,19 @@ pub(crate) fn eval_kir_non_term_line(
                 return Ok(false);
             }
         }
+        if op == "intrin.umulh.i64" {
+            let parts: Vec<&str> = rest.split(',').map(str::trim).collect();
+            if parts.len() == 2 {
+                // High 64 bits of unsigned 64x64 multiply (only feeds checked-overflow trap guard).
+                let _ = (
+                    eval_kir_operand(parts[0], regs)?,
+                    eval_kir_operand(parts[1], regs)?,
+                );
+                regs.insert(dst.clone(), BvExpr::Const(0));
+                reg_widths.insert(dst, 64);
+                return Ok(false);
+            }
+        }
         // Binary arithmetic/bitwise/fp ops (e.g. `add.i64`, `add.nsw.i64`, `add.ovf.i64`, `lshr.i64`, `fadd.f64`, `fadd.f32`)
         let base_op = op.split('.').next().unwrap_or("");
         let is_f32_op = op.ends_with(".f32");
@@ -1382,6 +1395,19 @@ fn eval_kir_block(
                 } else {
                     eval_arm(&e_lbl, &e_args)
                 };
+            }
+            // Checked unsigned/narrow overflow trap guard (`br %ov, uov_trap_N(), uov_ok_N()`):
+            // follow the non-trapping continuation block, matching `add.ovf.i64` semantics.
+            let is_pure_trap_blk = |lbl_name: &str| {
+                kfn.blocks
+                    .get(lbl_name)
+                    .is_some_and(|b| b.lines.len() == 1 && b.lines[0].starts_with("trap"))
+            };
+            if is_pure_trap_blk(&t_lbl) {
+                return eval_arm(&e_lbl, &e_args);
+            }
+            if is_pure_trap_blk(&e_lbl) {
+                return eval_arm(&t_lbl, &t_args);
             }
             let tv = eval_arm(&t_lbl, &t_args)?;
             let ev = eval_arm(&e_lbl, &e_args)?;

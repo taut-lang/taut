@@ -367,16 +367,10 @@ pub fn build_owned_test_harness_with_kova(
     let kova_bin = find_kova_binary().ok();
     let target = map_target_to_kova(opts.target_spec.as_deref(), out_path)?;
     let pkg_map = opts.pkg_map.take();
-    let mut kir_fn_to_pkg: std::collections::BTreeMap<String, u32> = std::collections::BTreeMap::new();
-    let pkg_buckets: std::collections::BTreeMap<u32, String> = if let Some(pm) = pkg_map {
-        for f in &mir.functions {
-            let ksym = super::types::kir_fn_symbol_name(&f.name, true, opts.meta.as_ref());
-            let pid = pm.fn_packages.get(&f.name).copied().unwrap_or(0);
-            kir_fn_to_pkg.insert(ksym, pid);
-        }
-        pm.pkg_buckets
+    let (kir_fn_to_pkg, pkg_buckets) = if let Some(pm) = pkg_map {
+        super::split::populate_kir_fn_to_pkg_from_mir(&mir, pm, true, opts.meta.as_ref())
     } else {
-        std::collections::BTreeMap::new()
+        (std::collections::BTreeMap::new(), std::collections::BTreeMap::new())
     };
     let t_kir = Instant::now();
     let kir = emit_kir_from_mir(

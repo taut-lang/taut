@@ -558,6 +558,11 @@ mod reactor_tests {
 
     #[test]
     fn reactor_wait_delivers_ready_tcp_listener_event() {
+        // Hold shared `PERCEUS_TEST_LOCK` because `make_text` / `taut_reactor_wait` allocate
+        // Perceus objects that affect global `live_objects()` inspected by `perceus::wave5_tests` (`DEF-82`).
+        let _guard = crate::perceus::PERCEUS_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         let addr_txt = make_text("127.0.0.1:0");
         let lhandle = taut_net_tcp_listen(addr_txt);
         taut_rc_dec(addr_txt);
