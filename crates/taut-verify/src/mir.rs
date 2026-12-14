@@ -92,6 +92,7 @@ impl VerifiedMir {
         taut_mir::MirProofHints {
             proved_safe_indices: self.proved_safe_indices.clone(),
             proved_no_overflow: self.proved_no_overflow.clone(),
+            proved_nonzero_divs: self.proved_nonzero_divs.clone(),
             stack_promotable_vars: self.stack_promotable_vars.clone(),
             arena_verified_fns: self.arena_verified_fns.clone(),
             fip_verified_fns: self.fip_verified_fns.clone(),

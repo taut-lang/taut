@@ -1497,7 +1497,7 @@ pub(crate) fn all_mir_inst_samples() -> Vec<MirInst> {
         MirInst::LoadLocal { dst: v, name: "x".into(), ty: MirType::Int, is_last_use_move: false, node_id: Default::default() },
         MirInst::StoreLocal { name: "x".into(), val: v },
         MirInst::UnaryOp { dst: v, op: "Neg".into(), operand: v, ty: MirType::Int },
-        MirInst::BinOp { dst: v, op: "Add".into(), lhs: v, rhs: v, ty: MirType::Int, proved_no_overflow: false },
+        MirInst::BinOp { dst: v, op: "Add".into(), lhs: v, rhs: v, ty: MirType::Int, proved_no_overflow: false, proved_nonzero_div: false },
         MirInst::LoadIndex { dst: v, target: v, index: v, proved_in_bounds: false },
         MirInst::StoreIndex { target: "xs".into(), index: v, val: v, proved_in_bounds: false },
         MirInst::CastInt { dst: v, operand: v, bits: 8, signed: false },

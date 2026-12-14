@@ -1135,6 +1135,10 @@ struct CheckerCtx {
     must_use_types: Arc<BTreeMap<String, Option<String>>>,
     all_fns: Arc<BTreeMap<String, FnDecl>>,
     fn_overloads: Arc<BTreeMap<String, Vec<FnDecl>>>,
+    /// `(fn_name, (file_id, start, end)) -> canonical lowered symbol` for authoritative `VerifiedHir.generic_calls`.
+    fn_lowered_syms: Arc<BTreeMap<(String, (u32, usize, usize)), String>>,
+    /// `(target_head, method_name, (file_id, start, end)) -> canonical lowered symbol` for authoritative `VerifiedHir.method_calls` / `op_calls`.
+    method_lowered_syms: Arc<BTreeMap<(String, String, (u32, usize, usize)), String>>,
     /// Private module-local functions inferred pure via call-graph fixed-point analysis.
     inferred_pure_fns: Arc<BTreeSet<String>>,
     /// Functions automatically classified as ghost-only (0-byte erased at runtime).

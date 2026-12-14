@@ -673,6 +673,14 @@ impl LowerCtx {
                 ..
             } => named_ty("Bool"),
             ExprKind::Binary { op, left, right } => {
+                if expr.id.is_valid()
+                    && let Some(oc) = self.hir.op_calls.get(&expr.id).cloned()
+                {
+                    let inst_ret = self.instantiate_hir_ty(&oc.ret_ty);
+                    if !Self::ty_contains_any(&inst_ret) {
+                        return inst_ret;
+                    }
+                }
                 let lt = self.infer_expr_ty(left, var_types);
                 let lbase = self.resolve_alias(&lt);
                 if let Some(sk) = SimdKind::from_type_expr(&lbase) {
@@ -712,6 +720,14 @@ impl LowerCtx {
             }
             ExprKind::Unary { op: UnOp::Not, .. } => named_ty("Bool"),
             ExprKind::Unary { op: op @ (UnOp::Neg | UnOp::BitNot), expr: inner } => {
+                if expr.id.is_valid()
+                    && let Some(oc) = self.hir.op_calls.get(&expr.id).cloned()
+                {
+                    let inst_ret = self.instantiate_hir_ty(&oc.ret_ty);
+                    if !Self::ty_contains_any(&inst_ret) {
+                        return inst_ret;
+                    }
+                }
                 let it = self.infer_expr_ty(inner, var_types);
                 if matches!(op, UnOp::Neg) {
                     if let Some(ret_t) = self.infer_user_op_ret_ty(&it, "neg", None, var_types) {
@@ -1221,27 +1237,24 @@ impl LowerCtx {
                     {
                         return named_ty("Unit");
                     }
-                    if let Some(resolved) =
-                        self.resolve_fn_overload(fname, &[], args, var_types, callee.span)
+                    if let Some(resolved) = self.resolve_hir_fn_target(
+                        expr.id,
+                        fname,
+                        &[],
+                        args,
+                        var_types,
+                        callee.span,
+                    ) {
+                        if let Some(rt) =
+                            self.infer_resolved_fn_ret_ty(&resolved, &[], None, args, var_types, None)
+                        {
+                            return rt;
+                        }
+                    }
+                    if let Some(rt) =
+                        self.infer_resolved_fn_ret_ty(fname, &[], None, args, var_types, None)
                     {
-                        if let Some(sig) = self.fn_sigs.get(&resolved) {
-                            return sig.ret_ty.clone().unwrap_or_else(|| named_ty("Any"));
-                        }
-                        if let Some(tmpl) = self.generic_templates.get(&resolved) {
-                            if let Some(rt) = &tmpl.ret_ty {
-                                let subst = self.infer_generic_subst(tmpl, &[], args, var_types);
-                                return subst_type(rt, &subst);
-                            }
-                        }
-                    }
-                    if let Some(sig) = self.fn_sigs.get(fname) {
-                        return sig.ret_ty.clone().unwrap_or_else(|| named_ty("Any"));
-                    }
-                    if let Some(tmpl) = self.generic_templates.get(fname) {
-                        if let Some(rt) = &tmpl.ret_ty {
-                            let subst = self.infer_generic_subst(tmpl, &[], args, var_types);
-                            return subst_type(rt, &subst);
-                        }
+                        return rt;
                     }
                     if let Some((ename, ptys)) = self.enum_variants.get(fname) {
                         return self.infer_enum_ctor_ty(ename, ptys, args, var_types);
@@ -1250,17 +1263,18 @@ impl LowerCtx {
                         return ef.ret_ty.clone().unwrap_or_else(|| named_ty("Any"));
                     }
                     if !var_types.contains_key(fname) && self.is_known_type(fname) {
-                        if let Some(mname) =
-                            self.resolve_concrete_method(fname, "new", false, &[], args, var_types)
-                        {
-                            if let Some(sig) = self.fn_sigs.get(&mname) {
-                                return sig.ret_ty.clone().unwrap_or_else(|| named_ty(fname));
-                            }
-                            if let Some(tmpl) = self.generic_templates.get(&mname) {
-                                if let Some(rt) = &tmpl.ret_ty {
-                                    let subst = self.infer_generic_subst(tmpl, &[], args, var_types);
-                                    return subst_type(rt, &subst);
-                                }
+                        if let Some(mname) = self.resolve_hir_method_target(
+                            expr.id, fname, "new", false, &[], args, var_types,
+                        ) {
+                            if let Some(rt) = self.infer_resolved_fn_ret_ty(
+                                &mname,
+                                &[],
+                                None,
+                                args,
+                                var_types,
+                                Some(named_ty(fname)),
+                            ) {
+                                return rt;
                             }
                         }
                     }
@@ -1314,26 +1328,14 @@ impl LowerCtx {
                         }
                         return generic_ty("Option", vec![named_ty("Any")]);
                     }
-                    if fname == "weak_is_alive" && args.len() == 1 {
-                        return named_ty("Bool");
-                    }
                     if fname == "rc_freeze_immortal" && args.len() == 1 {
                         return self.infer_expr_ty(&args[0].value, var_types);
-                    }
-                    if fname == "rc_is_immortal" && args.len() == 1 {
-                        return named_ty("Bool");
                     }
                     if fname == "async_task" && args.len() == 1 {
                         return generic_ty(
                             "Future",
                             vec![self.infer_expr_ty(&args[0].value, var_types)],
                         );
-                    }
-                    if fname == "future_poll" && args.len() == 1 {
-                        return named_ty("Bool");
-                    }
-                    if fname == "future_wait_hint" && args.len() == 1 {
-                        return named_ty("Int");
                     }
                     if fname == "future_result" && args.len() == 1 {
                         if let TypeExpr::Named { name, args: fa, .. } =
@@ -1347,15 +1349,6 @@ impl LowerCtx {
                     }
                     if fname == "c_fn_ptr" && args.len() == 1 {
                         return generic_ty("Ptr", vec![named_ty("CVoid")]);
-                    }
-                    if fname == "c_call_ptr" {
-                        return named_ty("Int");
-                    }
-                    if fname == "c_call_ptr_pair" {
-                        return TypeExpr::Tuple(
-                            vec![named_ty("Int"), named_ty("Int")],
-                            Span::default(),
-                        );
                     }
                     if fname == "mutex_get" && args.len() == 1 {
                         if let TypeExpr::Named { name, args: ma, .. } =
@@ -1395,52 +1388,10 @@ impl LowerCtx {
                             crate::common::parse_syscall_ret_ty(spec.ret_ty)
                         };
                     }
-                    if matches!(fname.as_str(), "simd_f64x4_lane" | "simd_f64x4_reduce_sum" | "simd_f64x4_dot") {
-                        return named_ty("Float");
-                    }
-                    if matches!(fname.as_str(), "simd_f32x4_lane" | "simd_f32x4_reduce_sum" | "simd_f32x4_dot" | "simd_f32x8_lane" | "simd_f32x8_reduce_sum" | "simd_f32x8_dot") {
-                        return named_ty("Float32");
-                    }
-                    if matches!(
-                        fname.as_str(),
-                        "simd_u8x16_reduce_sum"
-                            | "simd_u8x16_cmpeq_mask"
-                            | "simd_u8x16_cmpeq_vec_mask"
-                            | "simd_u8x16_cmplt_mask"
-                            | "simd_bytes_cmpeq_mask16"
-                            | "simd_bytes_cmplt_mask16"
-                            | "simd_bytes_cmpgt_mask16"
-                            | "simd_i64x4_lane"
-                            | "simd_i64x4_reduce_sum"
-                    ) {
-                        return named_ty("Int");
-                    }
-                    if fname == "simd_u8x16_lane" {
-                        return named_ty("UInt8");
-                    }
-                    if matches!(fname.as_str(), "simd_i32x4_lane" | "simd_i32x4_reduce_sum") {
-                        return named_ty("Int32");
-                    }
-                    if fname.starts_with("simd_f32x4_") {
-                        return named_ty("Float32x4");
-                    }
-                    if fname.starts_with("simd_f32x8_") {
-                        return named_ty("Float32x8");
-                    }
-                    if fname.starts_with("simd_f64x4_") {
-                        return named_ty("Float64x4");
-                    }
-                    if fname.starts_with("simd_i32x4_") {
-                        return named_ty("Int32x4");
-                    }
-                    if fname.starts_with("simd_i64x4_") {
-                        return named_ty("Int64x4");
-                    }
-                    if fname.starts_with("simd_u8x16_") {
-                        return named_ty("UInt8x16");
-                    }
-                    if matches!(fname.as_str(), "is_finite" | "ptr_is_null") {
-                        return named_ty("Bool");
+                    if let Some(decl) = taut_syntax::lookup_builtin_decl(fname) {
+                        if !matches!(decl.ret_type, "Any" | "AnyInt") {
+                            return crate::common::parse_syscall_ret_ty(decl.ret_type);
+                        }
                     }
                     named_ty("Int")
                 }
@@ -1457,80 +1408,53 @@ impl LowerCtx {
                             }
                             return generic_ty("Result", vec![dst_ty.clone(), named_ty("Text")]);
                         }
-                        if let Some(resolved) =
-                            self.resolve_fn_overload(fname, type_args, args, var_types, inner.span)
-                        {
-                            if let Some(tmpl) = self.generic_templates.get(&resolved) {
-                                if let Some(rt) = &tmpl.ret_ty {
-                                    let subst = self.infer_generic_subst(tmpl, type_args, args, var_types);
-                                    return subst_type(rt, &subst);
-                                }
-                            }
-                            if let Some(sig) = self.fn_sigs.get(&resolved) {
-                                return sig.ret_ty.clone().unwrap_or_else(|| named_ty("Any"));
-                            }
-                        } else if let Some(tmpl) = self.generic_templates.get(fname) {
-                            if let Some(rt) = &tmpl.ret_ty {
-                                let subst = self.infer_generic_subst(tmpl, type_args, args, var_types);
-                                return subst_type(rt, &subst);
-                            }
-                        } else if !var_types.contains_key(fname) && self.is_known_type(fname) {
-                            if let Some(mname) = self.resolve_concrete_method(
-                                fname, "new", false, type_args, args, var_types,
+                        if let Some(resolved) = self.resolve_hir_fn_target(
+                            expr.id,
+                            fname,
+                            type_args,
+                            args,
+                            var_types,
+                            inner.span,
+                        ) {
+                            if let Some(rt) = self.infer_resolved_fn_ret_ty(
+                                &resolved, type_args, None, args, var_types, None,
                             ) {
-                                if let Some(tmpl) = self.generic_templates.get(&mname) {
-                                    if let Some(rt) = &tmpl.ret_ty {
-                                        let subst = self.infer_generic_subst(tmpl, type_args, args, var_types);
-                                        return subst_type(rt, &subst);
-                                    }
-                                }
-                                if let Some(sig) = self.fn_sigs.get(&mname) {
-                                    return sig.ret_ty.clone().unwrap_or_else(|| generic_ty(fname, type_args.clone()));
+                                return rt;
+                            }
+                        } else if let Some(rt) = self.infer_resolved_fn_ret_ty(
+                            fname, type_args, None, args, var_types, None,
+                        ) {
+                            return rt;
+                        } else if !var_types.contains_key(fname) && self.is_known_type(fname) {
+                            if let Some(mname) = self.resolve_hir_method_target(
+                                expr.id, fname, "new", false, type_args, args, var_types,
+                            ) {
+                                if let Some(rt) = self.infer_resolved_fn_ret_ty(
+                                    &mname,
+                                    type_args,
+                                    None,
+                                    args,
+                                    var_types,
+                                    Some(generic_ty(fname, type_args.clone())),
+                                ) {
+                                    return rt;
                                 }
                             }
                         }
                     } else if let ExprKind::Field { target, field } = &inner.kind {
-                        if let ExprKind::Ident(tname) = &target.kind {
-                            if !var_types.contains_key(tname) && self.is_known_type(tname) {
-                                if let Some(mname) = self.resolve_concrete_method(
-                                    tname, field, false, type_args, args, var_types,
-                                ) {
-                                    if let Some(tmpl) = self.generic_templates.get(&mname) {
-                                        if let Some(rt) = &tmpl.ret_ty {
-                                            let subst = self.infer_generic_subst(tmpl, type_args, args, var_types);
-                                            return subst_type(rt, &subst);
-                                        }
-                                    }
-                                    if let Some(sig) = self.fn_sigs.get(&mname) {
-                                        return sig.ret_ty.clone().unwrap_or_else(|| named_ty("Any"));
-                                    }
-                                }
-                                if let Some(bt) = self.infer_builtin_assoc_ret(
-                                    tname, field, type_args, args, expected, var_types,
-                                ) {
-                                    return bt;
-                                }
-                                if (field == "from" || field == "new")
-                                    && args.len() == 1
-                                    && self.type_aliases.get(tname).is_some_and(|ta| ta.is_distinct)
-                                {
-                                    return generic_ty(tname, type_args.clone());
-                                }
-                            }
+                        if let ExprKind::Ident(tname) = &target.kind
+                            && let Some(rt) = self.infer_assoc_call_ret_ty(
+                                expr.id, tname, field, type_args, args, expected, var_types,
+                            )
+                        {
+                            return rt;
                         }
                         let rty = self.infer_expr_ty(target, var_types);
                         let rbase = self.resolve_alias(&rty);
                         if let TypeExpr::Named { name, args: rargs, .. } = &rbase {
-                            let lookup_name = if let TypeExpr::Named { name: orig, .. } = &rty {
-                                if self.has_concrete_method(orig, field) {
-                                    orig.clone()
-                                } else {
-                                    name.clone()
-                                }
-                            } else {
-                                name.clone()
-                            };
-                            if let Some(mname) = self.resolve_concrete_method(
+                            let lookup_name = self.resolve_method_lookup_name(&rty, name, field);
+                            if let Some(mname) = self.resolve_hir_method_target(
+                                expr.id,
                                 &lookup_name,
                                 field,
                                 true,
@@ -1538,27 +1462,17 @@ impl LowerCtx {
                                 args,
                                 var_types,
                             ) {
-                                if let Some(tmpl) = self.generic_templates.get(&mname) {
-                                    if let Some(rt) = &tmpl.ret_ty {
-                                        let mut explicit_targs = rargs.clone();
-                                        explicit_targs.extend(type_args.iter().cloned());
-                                        let mut full_args = Vec::with_capacity(args.len() + 1);
-                                        full_args.push(CallArg {
-                                            name: None,
-                                            value: (**target).clone(),
-                                        });
-                                        full_args.extend(args.iter().cloned());
-                                        let subst = self.infer_generic_subst(
-                                            tmpl,
-                                            &explicit_targs,
-                                            &full_args,
-                                            var_types,
-                                        );
-                                        return subst_type(rt, &subst);
-                                    }
-                                }
-                                if let Some(sig) = self.fn_sigs.get(&mname) {
-                                    return sig.ret_ty.clone().unwrap_or_else(|| named_ty("Any"));
+                                let mut explicit_targs = rargs.clone();
+                                explicit_targs.extend(type_args.iter().cloned());
+                                if let Some(rt) = self.infer_resolved_fn_ret_ty(
+                                    &mname,
+                                    &explicit_targs,
+                                    Some(target),
+                                    args,
+                                    var_types,
+                                    None,
+                                ) {
+                                    return rt;
                                 }
                             }
                         }
@@ -1566,35 +1480,13 @@ impl LowerCtx {
                     named_ty("Any")
                 }
                 ExprKind::Field { target, field } => {
-                    if let ExprKind::GenericInst { expr: inner, type_args } = &target.kind {
-                        if let ExprKind::Ident(tname) = &inner.kind {
-                            if !var_types.contains_key(tname) && self.is_known_type(tname) {
-                                if let Some(mname) = self.resolve_concrete_method(
-                                    tname, field, false, type_args, args, var_types,
-                                ) {
-                                    if let Some(tmpl) = self.generic_templates.get(&mname) {
-                                        if let Some(rt) = &tmpl.ret_ty {
-                                            let subst = self.infer_generic_subst(tmpl, type_args, args, var_types);
-                                            return subst_type(rt, &subst);
-                                        }
-                                    }
-                                    if let Some(sig) = self.fn_sigs.get(&mname) {
-                                        return sig.ret_ty.clone().unwrap_or_else(|| named_ty("Any"));
-                                    }
-                                }
-                                if let Some(bt) = self.infer_builtin_assoc_ret(
-                                    tname, field, type_args, args, expected, var_types,
-                                ) {
-                                    return bt;
-                                }
-                                if (field == "from" || field == "new")
-                                    && args.len() == 1
-                                    && self.type_aliases.get(tname).is_some_and(|ta| ta.is_distinct)
-                                {
-                                    return generic_ty(tname, type_args.clone());
-                                }
-                            }
-                        }
+                    if let ExprKind::GenericInst { expr: inner, type_args } = &target.kind
+                        && let ExprKind::Ident(tname) = &inner.kind
+                        && let Some(rt) = self.infer_assoc_call_ret_ty(
+                            expr.id, tname, field, type_args, args, expected, var_types,
+                        )
+                    {
+                        return rt;
                     }
                     if field == "parse" {
                         if let ExprKind::Ident(rname) = &target.kind {
@@ -1609,31 +1501,10 @@ impl LowerCtx {
                         if let Some((en, ptys)) = self.enum_variants.get(&format!("{}.{}", ename, field)) {
                             return self.infer_enum_ctor_ty(en, ptys, args, var_types);
                         }
-                        if !var_types.contains_key(ename) && self.is_known_type(ename) {
-                            if let Some(mname) = self.resolve_concrete_method(
-                                ename, field, false, &[], args, var_types,
-                            ) {
-                                if let Some(sig) = self.fn_sigs.get(&mname) {
-                                    return sig.ret_ty.clone().unwrap_or_else(|| named_ty("Any"));
-                                }
-                                if let Some(tmpl) = self.generic_templates.get(&mname) {
-                                    if let Some(rt) = &tmpl.ret_ty {
-                                        let subst = self.infer_generic_subst(tmpl, &[], args, var_types);
-                                        return subst_type(rt, &subst);
-                                    }
-                                }
-                            }
-                            if let Some(bt) = self.infer_builtin_assoc_ret(
-                                ename, field, &[], args, expected, var_types,
-                            ) {
-                                return bt;
-                            }
-                            if (field == "from" || field == "new")
-                                && args.len() == 1
-                                && self.type_aliases.get(ename).is_some_and(|ta| ta.is_distinct)
-                            {
-                                return named_ty(ename);
-                            }
+                        if let Some(rt) = self.infer_assoc_call_ret_ty(
+                            expr.id, ename, field, &[], args, expected, var_types,
+                        ) {
+                            return rt;
                         }
                     }
                     let rty = self.infer_expr_ty(target, var_types);
@@ -1654,16 +1525,9 @@ impl LowerCtx {
                             }
                         }
                         TypeExpr::Named { name, args: rargs, .. } => {
-                            let lookup_name = if let TypeExpr::Named { name: orig, .. } = &rty {
-                                if self.has_concrete_method(orig, field) {
-                                    orig.clone()
-                                } else {
-                                    name.clone()
-                                }
-                            } else {
-                                name.clone()
-                            };
-                            if let Some(mname) = self.resolve_concrete_method(
+                            let lookup_name = self.resolve_method_lookup_name(&rty, name, field);
+                            if let Some(mname) = self.resolve_hir_method_target(
+                                expr.id,
                                 &lookup_name,
                                 field,
                                 true,
@@ -1671,20 +1535,15 @@ impl LowerCtx {
                                 args,
                                 var_types,
                             ) {
-                                if let Some(sig) = self.fn_sigs.get(&mname) {
-                                    return sig.ret_ty.clone().unwrap_or_else(|| named_ty("Any"));
-                                }
-                                if let Some(tmpl) = self.generic_templates.get(&mname) {
-                                    if let Some(rt) = &tmpl.ret_ty {
-                                        let mut full_args = Vec::with_capacity(args.len() + 1);
-                                        full_args.push(CallArg {
-                                            name: None,
-                                            value: (**target).clone(),
-                                        });
-                                        full_args.extend(args.iter().cloned());
-                                        let subst = self.infer_generic_subst(tmpl, rargs, &full_args, var_types);
-                                        return subst_type(rt, &subst);
-                                    }
+                                if let Some(rt) = self.infer_resolved_fn_ret_ty(
+                                    &mname,
+                                    rargs,
+                                    Some(target),
+                                    args,
+                                    var_types,
+                                    None,
+                                ) {
+                                    return rt;
                                 }
                             }
                         }
@@ -1953,5 +1812,44 @@ impl LowerCtx {
                     }
                 }
         }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn infer_assoc_call_ret_ty(
+        &self,
+        expr_id: NodeId,
+        tname: &str,
+        field: &str,
+        type_args: &[TypeExpr],
+        args: &[CallArg],
+        expected: Option<&TypeExpr>,
+        var_types: &BTreeMap<String, TypeExpr>,
+    ) -> Option<TypeExpr> {
+        if var_types.contains_key(tname) || !self.is_known_type(tname) {
+            return None;
+        }
+        if let Some(mname) = self.resolve_hir_method_target(
+            expr_id, tname, field, false, type_args, args, var_types,
+        ) && let Some(rt) =
+            self.infer_resolved_fn_ret_ty(&mname, type_args, None, args, var_types, None)
+        {
+            return Some(rt);
+        }
+        if let Some(bt) =
+            self.infer_builtin_assoc_ret(tname, field, type_args, args, expected, var_types)
+        {
+            return Some(bt);
+        }
+        if (field == "from" || field == "new")
+            && args.len() == 1
+            && self.type_aliases.get(tname).is_some_and(|ta| ta.is_distinct)
+        {
+            return Some(if type_args.is_empty() {
+                named_ty(tname)
+            } else {
+                generic_ty(tname, type_args.to_vec())
+            });
+        }
+        None
     }
 }

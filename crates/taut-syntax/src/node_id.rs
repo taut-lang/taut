@@ -92,7 +92,7 @@ pub struct ProofSet {
 }
 
 impl ProofSet {
-    pub fn new() -> Self {
+    pub const fn new() -> Self {
         Self {
             keys: BTreeSet::new(),
         }

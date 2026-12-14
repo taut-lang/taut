@@ -558,6 +558,7 @@ impl<'a, 'b> MirJitEmitter<'a, 'b> {
                 rhs,
                 ty,
                 proved_no_overflow,
+                proved_nonzero_div,
             } => {
                 let lv = self.get_val(*lhs)?;
                 let rv = self.get_val(*rhs)?;
@@ -640,19 +641,35 @@ impl<'a, 'b> MirJitEmitter<'a, 'b> {
                             line,
                         ),
                         "Div" | "Mod" => {
-                            if self.checked_overflow && !*proved_no_overflow {
-                                let z = self.builder.ins().iconst(types::I64, 0);
-                                let is_z = self.builder.ins().icmp(IntCC::Equal, rv, z);
-                                let min_v = match width {
-                                    Some((bits @ (8 | 16 | 32), true)) => -(1i64 << (bits - 1)),
-                                    _ => i64::MIN,
+                            let is_unsigned = width.is_some_and(|(_, signed)| !signed);
+                            let need_div0 = self.checked_overflow && !*proved_nonzero_div;
+                            let need_min_m1 =
+                                self.checked_overflow && !*proved_no_overflow && !is_unsigned;
+                            if need_div0 || need_min_m1 {
+                                let div0 = if need_div0 {
+                                    let z = self.builder.ins().iconst(types::I64, 0);
+                                    Some(self.builder.ins().icmp(IntCC::Equal, rv, z))
+                                } else {
+                                    None
                                 };
-                                let min_c = self.builder.ins().iconst(types::I64, min_v);
-                                let m1_c = self.builder.ins().iconst(types::I64, -1);
-                                let is_min = self.builder.ins().icmp(IntCC::Equal, lv, min_c);
-                                let is_m1 = self.builder.ins().icmp(IntCC::Equal, rv, m1_c);
-                                let min_m1 = self.builder.ins().band(is_min, is_m1);
-                                let bad = self.builder.ins().bor(is_z, min_m1);
+                                let min_m1 = if need_min_m1 {
+                                    let min_v = match width {
+                                        Some((bits @ (8 | 16 | 32), true)) => -(1i64 << (bits - 1)),
+                                        _ => i64::MIN,
+                                    };
+                                    let min_c = self.builder.ins().iconst(types::I64, min_v);
+                                    let m1_c = self.builder.ins().iconst(types::I64, -1);
+                                    let is_min = self.builder.ins().icmp(IntCC::Equal, lv, min_c);
+                                    let is_m1 = self.builder.ins().icmp(IntCC::Equal, rv, m1_c);
+                                    Some(self.builder.ins().band(is_min, is_m1))
+                                } else {
+                                    None
+                                };
+                                let bad = match (div0, min_m1) {
+                                    (Some(a), Some(b)) => self.builder.ins().bor(a, b),
+                                    (Some(a), None) | (None, Some(a)) => a,
+                                    (None, None) => unreachable!(),
+                                };
                                 self.emit_overflow_guard(bad, line);
                             }
                             if op == "Mod" {
@@ -662,7 +679,7 @@ impl<'a, 'b> MirJitEmitter<'a, 'b> {
                             }
                         }
                         "UDiv" | "UMod" => {
-                            if self.checked_overflow && !*proved_no_overflow {
+                            if self.checked_overflow && !*proved_nonzero_div {
                                 let z = self.builder.ins().iconst(types::I64, 0);
                                 let is_z = self.builder.ins().icmp(IntCC::Equal, rv, z);
                                 self.emit_overflow_guard(is_z, line);

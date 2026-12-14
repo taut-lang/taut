@@ -70,6 +70,9 @@ pub(crate) fn infer_func_types(
     let mut val_tys: BTreeMap<MirVal, KirScalar> = BTreeMap::new();
     let mut val_ty_names: BTreeMap<MirVal, String> = BTreeMap::new();
     let mut const_texts: BTreeMap<MirVal, String> = BTreeMap::new();
+    for (v, tname) in &f.val_type_names {
+        merge_ty_name(&mut val_ty_names, *v, tname);
+    }
     for (v, ty) in &f.val_types {
         if *ty != MirType::Any {
             val_tys.insert(*v, mir_ty_to_kir_scalar(*ty));

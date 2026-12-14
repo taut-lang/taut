@@ -78,6 +78,7 @@ fn emit_llvm_ir_units_inner(
     let debug_info = opts.debug_info;
     let proved_safe_indices = &opts.proved_safe_indices;
     let proved_no_overflow = &opts.proved_no_overflow;
+    let proved_nonzero_divs = &opts.proved_nonzero_divs;
     let non_escaping_vars = &opts.non_escaping_vars;
     let stack_promotable_vars = &opts.stack_promotable_vars;
     let last_use_move_nodes = &opts.last_use_move_nodes;
@@ -111,6 +112,7 @@ fn emit_llvm_ir_units_inner(
         let hints = taut_mir::MirProofHints {
             proved_safe_indices: proved_safe_indices.clone(),
             proved_no_overflow: proved_no_overflow.clone(),
+            proved_nonzero_divs: proved_nonzero_divs.clone(),
             stack_promotable_vars: stack_promotable_vars.clone(),
             arena_verified_fns: BTreeSet::new(),
             fip_verified_fns: BTreeSet::new(),
@@ -689,6 +691,7 @@ fn emit_llvm_ir_units_inner(
         cg.static_globals = &static_globals;
         cg.const_str_lits = &const_str_lits;
         cg.text_cmp_nodes = text_cmp_nodes;
+        cg.proved_nonzero_divs = proved_nonzero_divs;
         cg.rodata_arrays = &rodata_arrays;
         cg.drop_tags = &drop_tags;
         cg.has_drops = !drop_registrations.is_empty();
@@ -769,6 +772,7 @@ fn emit_llvm_ir_units_inner(
             cg_sret.static_globals = &static_globals;
             cg_sret.const_str_lits = &const_str_lits;
             cg_sret.text_cmp_nodes = text_cmp_nodes;
+            cg_sret.proved_nonzero_divs = proved_nonzero_divs;
             cg_sret.drop_tags = &drop_tags;
             cg_sret.c_abi_arch = c_abi_arch;
             cg_sret.cross_unit_linkage = multi_unit;
@@ -816,6 +820,7 @@ fn emit_llvm_ir_units_inner(
             cg_opt.static_globals = &static_globals;
             cg_opt.const_str_lits = &const_str_lits;
             cg_opt.text_cmp_nodes = text_cmp_nodes;
+            cg_opt.proved_nonzero_divs = proved_nonzero_divs;
             cg_opt.drop_tags = &drop_tags;
             cg_opt.c_abi_arch = c_abi_arch;
             cg_opt.cross_unit_linkage = multi_unit;
@@ -987,6 +992,7 @@ fn emit_llvm_ir_units_inner(
         cg.static_globals = &static_globals;
         cg.const_str_lits = &const_str_lits;
         cg.text_cmp_nodes = text_cmp_nodes;
+        cg.proved_nonzero_divs = proved_nonzero_divs;
         cg.rodata_arrays = &rodata_arrays;
         cg.drop_tags = &drop_tags;
         cg.has_drops = !drop_registrations.is_empty();
@@ -1067,6 +1073,7 @@ fn emit_llvm_ir_units_inner(
         );
         cg.drop_tags = &drop_tags;
         cg.text_cmp_nodes = text_cmp_nodes;
+        cg.proved_nonzero_divs = proved_nonzero_divs;
         cg.rodata_arrays = &rodata_arrays;
         cg.c_abi_arch = c_abi_arch;
         cg.cross_unit_linkage = multi_unit;

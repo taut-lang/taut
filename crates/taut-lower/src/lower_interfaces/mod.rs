@@ -878,12 +878,13 @@ where
                     ctx.ghost_fns.insert(f.name.clone());
                 } else {
                     let is_overloaded = top_fn_counts.get(&f.name).copied().unwrap_or(0) > 1;
-                    let lowered_name = if is_overloaded {
-                        let sig_key = overload_sig_key(&f.params, &f.type_params, &ctx.type_aliases);
-                        mangled_overload_name(&f.name, &sig_key)
-                    } else {
-                        f.name.clone()
-                    };
+                    let lowered_name = taut_syntax::mangle_top_fn_sym(
+                        &f.name,
+                        is_overloaded,
+                        &f.params,
+                        &f.type_params,
+                        &ctx.type_aliases,
+                    );
                     let mut stored = f.clone();
                     stored.name = lowered_name.clone();
                     ctx.fn_overloads
@@ -1001,13 +1002,6 @@ where
 
             if let Some(iface_ty) = &imp.interface {
                 let iname = type_head_name(iface_ty);
-                let iface_suffix = match iface_ty {
-                    TypeExpr::Named { args, .. } if !args.is_empty() => {
-                        let parts: Vec<String> = args.iter().map(mangle_ty).collect();
-                        format!("__{}", parts.join("__"))
-                    }
-                    _ => String::new(),
-                };
                 if let (Some(idecl), TypeExpr::Named { args: iargs, .. }) =
                     (ctx.interfaces.get(&iname).cloned(), iface_ty)
                 {
@@ -1017,7 +1011,7 @@ where
                 }
                 let mut method_fn_map: BTreeMap<String, String> = BTreeMap::new();
                 for m in &imp.methods {
-                    let mangled = format!("__i__{}__{}{}__{}", tname, iname, iface_suffix, m.name);
+                    let mangled = taut_syntax::mangle_interface_method_sym(&tname, iface_ty, &m.name);
                     let mut f = subst_fn_types(m, &self_subst);
                     f.name = mangled.clone();
                     let is_inout_self = f.params.first().is_some_and(|p| p.is_inout);
@@ -1078,7 +1072,8 @@ where
                     for im in &idecl.methods {
                         if !method_fn_map.contains_key(&im.name) {
                             if let Some(body) = &im.default_body {
-                                let mangled = format!("__i__{}__{}{}__{}", tname, iname, iface_suffix, im.name);
+                                let mangled =
+                                    taut_syntax::mangle_interface_method_sym(&tname, iface_ty, &im.name);
                                 let raw = FnDecl {
                                     attrs: im.attrs.clone(),
                                     is_pub: true,
@@ -1152,18 +1147,19 @@ where
                             combined_tps.push(tp.clone());
                         }
                     }
-                    let base_mangled = format!("__m__{}__{}", tname, m.name);
                     let is_overloaded = inherent_method_counts
                         .get(&(tname.clone(), m.name.clone()))
                         .copied()
                         .unwrap_or(0)
                         > 1;
-                    let mangled = if is_overloaded {
-                        let sig_key = overload_sig_key(&f.params, &combined_tps, &ctx.type_aliases);
-                        mangled_overload_name(&base_mangled, &sig_key)
-                    } else {
-                        base_mangled
-                    };
+                    let mangled = taut_syntax::mangle_inherent_method_sym(
+                        &tname,
+                        &m.name,
+                        is_overloaded,
+                        &f.params,
+                        &combined_tps,
+                        &ctx.type_aliases,
+                    );
                     f.name = mangled.clone();
                     if f.type_params.is_empty() && imp.type_params.is_empty() {
                         ctx.fn_sigs.insert(mangled.clone(), f.clone());

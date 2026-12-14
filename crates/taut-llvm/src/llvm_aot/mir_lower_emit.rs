@@ -360,6 +360,7 @@ impl<'a> MirLlvmLowerer<'a> {
                     rhs,
                     ty,
                     proved_no_overflow,
+                    proved_nonzero_div,
                 } => {
                     let lr = self.val_reg(*lhs);
                     let rr = self.val_reg(*rhs);
@@ -549,22 +550,58 @@ impl<'a> MirLlvmLowerer<'a> {
                             }
                             "Div" | "Mod" => {
                                 let is_rem = op == "Mod";
-                                if self.checked_overflow && !*proved_no_overflow {
-                                    let is_z = self.fresh_tmp();
-                                    let is_min = self.fresh_tmp();
-                                    let is_m1 = self.fresh_tmp();
-                                    let min_m1 = self.fresh_tmp();
-                                    let bad = self.fresh_tmp();
-                                    let min_val = match width {
-                                        Some((bits @ (8 | 16 | 32), true)) => -(1i64 << (bits - 1)),
-                                        _ => i64::MIN,
+                                let is_unsigned = width.is_some_and(|(_, signed)| !signed);
+                                let need_div0 = self.checked_overflow && !*proved_nonzero_div;
+                                let need_min_m1 =
+                                    self.checked_overflow && !*proved_no_overflow && !is_unsigned;
+                                if need_div0 || need_min_m1 {
+                                    let div0_cond = if need_div0 {
+                                        let is_z = self.fresh_tmp();
+                                        code.push_str(&format!(
+                                            "  {} = icmp eq i64 {}, 0\n",
+                                            is_z, rr
+                                        ));
+                                        Some(is_z)
+                                    } else {
+                                        None
                                     };
-                                    let ok_lbl = self.fresh_lbl(if is_rem { "rem_ok" } else { "div_ok" });
-                                    let trap_lbl =
-                                        self.fresh_lbl(if is_rem { "rem_trap" } else { "div_trap" });
+                                    let min_m1_cond = if need_min_m1 {
+                                        let is_min = self.fresh_tmp();
+                                        let is_m1 = self.fresh_tmp();
+                                        let min_m1 = self.fresh_tmp();
+                                        let min_val = match width {
+                                            Some((bits @ (8 | 16 | 32), true)) => {
+                                                -(1i64 << (bits - 1))
+                                            }
+                                            _ => i64::MIN,
+                                        };
+                                        code.push_str(&format!(
+                                            "  {} = icmp eq i64 {}, {}\n  {} = icmp eq i64 {}, -1\n  {} = and i1 {}, {}\n",
+                                            is_min, lr, min_val, is_m1, rr, min_m1, is_min, is_m1
+                                        ));
+                                        Some(min_m1)
+                                    } else {
+                                        None
+                                    };
+                                    let bad = match (div0_cond, min_m1_cond) {
+                                        (Some(a), Some(b)) => {
+                                            let both = self.fresh_tmp();
+                                            code.push_str(&format!(
+                                                "  {} = or i1 {}, {}\n",
+                                                both, a, b
+                                            ));
+                                            both
+                                        }
+                                        (Some(a), None) | (None, Some(a)) => a,
+                                        (None, None) => unreachable!(),
+                                    };
+                                    let ok_lbl =
+                                        self.fresh_lbl(if is_rem { "rem_ok" } else { "div_ok" });
+                                    let trap_lbl = self
+                                        .fresh_lbl(if is_rem { "rem_trap" } else { "div_trap" });
                                     code.push_str(&format!(
-                                        "  {} = icmp eq i64 {}, 0\n  {} = icmp eq i64 {}, {}\n  {} = icmp eq i64 {}, -1\n  {} = and i1 {}, {}\n  {} = or i1 {}, {}\n  br i1 {}, label %{}, label %{}\n{}:\n  call void @taut_rt_overflow_trap(i64 {})\n  unreachable\n{}:\n",
-                                        is_z, rr, is_min, lr, min_val, is_m1, rr, min_m1, is_min, is_m1, bad, is_z, min_m1, bad, trap_lbl, ok_lbl, trap_lbl, line, ok_lbl
+                                        "  br i1 {}, label %{}, label %{}\n{}:\n  call void @taut_rt_overflow_trap(i64 {})\n  unreachable\n{}:\n",
+                                        bad, trap_lbl, ok_lbl, trap_lbl, line, ok_lbl
                                     ));
                                     cur_lbl = ok_lbl;
                                 }
@@ -573,7 +610,7 @@ impl<'a> MirLlvmLowerer<'a> {
                             }
                             "UDiv" | "UMod" => {
                                 let is_rem = op == "UMod";
-                                if self.checked_overflow && !*proved_no_overflow {
+                                if self.checked_overflow && !*proved_nonzero_div {
                                     let is_z = self.fresh_tmp();
                                     let ok_lbl = self.fresh_lbl(if is_rem { "urem_ok" } else { "udiv_ok" });
                                     let trap_lbl = self.fresh_lbl(if is_rem { "urem_trap" } else { "udiv_trap" });

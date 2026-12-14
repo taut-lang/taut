@@ -74,6 +74,9 @@ impl CheckerCtx {
         );
         let mut all_fns = BTreeMap::new();
         let mut fn_overloads: BTreeMap<String, Vec<FnDecl>> = BTreeMap::new();
+        let mut fn_lowered_syms: BTreeMap<(String, (u32, usize, usize)), String> = BTreeMap::new();
+        let mut method_lowered_syms: BTreeMap<(String, String, (u32, usize, usize)), String> =
+            BTreeMap::new();
         let mut async_fns = BTreeSet::new();
         let mut init_diagnostics: Vec<Diagnostic> = Vec::new();
         async_fns.insert("yield_val".into());
@@ -240,8 +243,26 @@ impl CheckerCtx {
             }
         }
 
-        // Validate that overloaded top-level functions have distinct erased parameter signatures.
+        // Validate that overloaded top-level functions have distinct erased parameter signatures
+        // and precompute canonical lowered symbols for `VerifiedHir.generic_calls`.
         for (fname, cands) in &fn_overloads {
+            let non_ghost_count = cands
+                .iter()
+                .filter(|f| !f.is_ghost && !f.is_evolution_lens_fn())
+                .count();
+            for f in cands {
+                if !f.is_ghost && !f.is_evolution_lens_fn() {
+                    let sym = taut_syntax::mangle_top_fn_sym(
+                        fname,
+                        non_ghost_count > 1,
+                        &f.params,
+                        &f.type_params,
+                        &type_aliases,
+                    );
+                    fn_lowered_syms
+                        .insert((fname.clone(), (f.span.file_id, f.span.start, f.span.end)), sym);
+                }
+            }
             if cands.len() > 1 {
                 let mut seen: BTreeMap<String, Span> = BTreeMap::new();
                 for f in cands {
@@ -355,6 +376,14 @@ impl CheckerCtx {
                                 }
                             }
                         }
+                        let sym = taut_syntax::mangle_interface_method_sym(&tname, iface_ty, &m.name);
+                        method_lowered_syms
+                            .entry((
+                                tname.clone(),
+                                m.name.clone(),
+                                (m.span.file_id, m.span.start, m.span.end),
+                            ))
+                            .or_insert(sym);
                         impl_methods
                             .entry((tname.clone(), m.name.clone()))
                             .or_default()
@@ -387,6 +416,15 @@ impl CheckerCtx {
                                         .or_default()
                                         .extend(bs.iter().cloned());
                                 }
+                                let sym =
+                                    taut_syntax::mangle_interface_method_sym(&tname, iface_ty, &im.name);
+                                method_lowered_syms
+                                    .entry((
+                                        tname.clone(),
+                                        im.name.clone(),
+                                        (im.span.file_id, im.span.start, im.span.end),
+                                    ))
+                                    .or_insert(sym);
                                 impl_methods
                                     .entry((tname.clone(), im.name.clone()))
                                     .or_default()
@@ -426,9 +464,29 @@ impl CheckerCtx {
             }
         }
 
-        // Validate that overloaded inherent methods on the same type have distinct erased parameter signatures.
+        // Validate that overloaded inherent methods on the same type have distinct erased parameter signatures
+        // and precompute canonical lowered symbols for `VerifiedHir.method_calls` / `op_calls`.
         for ((tname, mname), cands) in &inherent_methods {
-            if cands.len() > 1 {
+            let is_overloaded = cands.len() > 1;
+            for m in cands {
+                let sym = taut_syntax::mangle_inherent_method_sym(
+                    tname,
+                    mname,
+                    is_overloaded,
+                    &m.params,
+                    &m.type_params,
+                    &type_aliases,
+                );
+                method_lowered_syms.insert(
+                    (
+                        tname.clone(),
+                        mname.clone(),
+                        (m.span.file_id, m.span.start, m.span.end),
+                    ),
+                    sym,
+                );
+            }
+            if is_overloaded {
                 let mut seen: BTreeMap<String, Span> = BTreeMap::new();
                 for m in cands {
                     let sig = overload_sig_key(&m.params, &m.type_params, &type_aliases);
@@ -839,6 +897,8 @@ impl CheckerCtx {
             must_use_types: Arc::new(must_use_types),
             all_fns: Arc::new(all_fns),
             fn_overloads: Arc::new(fn_overloads),
+            fn_lowered_syms: Arc::new(fn_lowered_syms),
+            method_lowered_syms: Arc::new(method_lowered_syms),
             inferred_pure_fns: Arc::new(inferred_pure_fns),
             inferred_ghost_fns: Arc::new(inferred_ghost_fns),
             verified_layer3_proof_fns: Arc::new(BTreeSet::new()),
@@ -964,6 +1024,8 @@ impl CheckerCtx {
             must_use_types: Arc::clone(&self.must_use_types),
             all_fns: Arc::clone(&self.all_fns),
             fn_overloads: Arc::clone(&self.fn_overloads),
+            fn_lowered_syms: Arc::clone(&self.fn_lowered_syms),
+            method_lowered_syms: Arc::clone(&self.method_lowered_syms),
             inferred_pure_fns: Arc::clone(&self.inferred_pure_fns),
             inferred_ghost_fns: Arc::clone(&self.inferred_ghost_fns),
             verified_layer3_proof_fns: Arc::clone(&self.verified_layer3_proof_fns),
@@ -1170,6 +1232,8 @@ impl CheckerCtx {
         self.must_use_types = Arc::new(BTreeMap::new());
         self.all_fns = Arc::new(BTreeMap::new());
         self.fn_overloads = Arc::new(BTreeMap::new());
+        self.fn_lowered_syms = Arc::new(BTreeMap::new());
+        self.method_lowered_syms = Arc::new(BTreeMap::new());
         self.inferred_pure_fns = Arc::new(BTreeSet::new());
         self.inferred_ghost_fns = Arc::new(BTreeSet::new());
         self.verified_layer3_proof_fns = Arc::new(BTreeSet::new());

@@ -30,6 +30,24 @@ impl JitProgram {
         proved_no_overflow: Option<&ProofSet>,
         checked_overflow: bool,
     ) -> Result<Self, String> {
+        Self::compile_with_proofs(
+            program,
+            infallible_casts,
+            hir,
+            proved_no_overflow,
+            None,
+            checked_overflow,
+        )
+    }
+
+    pub fn compile_with_proofs(
+        program: &Program,
+        infallible_casts: Option<&ProofSet>,
+        hir: Option<&VerifiedHir>,
+        proved_no_overflow: Option<&ProofSet>,
+        proved_nonzero_divs: Option<&ProofSet>,
+        checked_overflow: bool,
+    ) -> Result<Self, String> {
         let prepared =
             prepare_program_for_codegen_with_hir(program, infallible_casts, hir, |_| Ok(()))?;
         let program = &prepared.program;
@@ -1020,6 +1038,7 @@ impl JitProgram {
         let prepared_ssa_mir = {
             let hints = taut_mir::MirProofHints {
                 proved_no_overflow: proved_no_overflow.cloned().unwrap_or_default(),
+                proved_nonzero_divs: proved_nonzero_divs.cloned().unwrap_or_default(),
                 text_cmp_nodes: text_cmp_nodes.cloned().unwrap_or_default(),
                 ..Default::default()
             };
@@ -1151,6 +1170,7 @@ impl JitProgram {
                     check_host_errors,
                     checked_overflow,
                     proved_no_overflow,
+                    proved_nonzero_divs,
                     text_cmp_nodes,
                     cur_fn_name: Some(f.name.clone()),
                     async_preempt_ctx: None,
@@ -1270,6 +1290,7 @@ impl JitProgram {
                     check_host_errors,
                     checked_overflow,
                     proved_no_overflow,
+                    proved_nonzero_divs,
                     text_cmp_nodes,
                     cur_fn_name: None,
                     async_preempt_ctx: None,
@@ -1496,6 +1517,7 @@ impl JitProgram {
                     check_host_errors,
                     checked_overflow,
                     proved_no_overflow,
+                    proved_nonzero_divs,
                     text_cmp_nodes,
                     cur_fn_name: Some(f.name.clone()),
                     async_preempt_ctx: None,

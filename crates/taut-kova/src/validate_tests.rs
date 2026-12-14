@@ -36,6 +36,7 @@ fn test_mir_fn(name: &str, params: Vec<(String, String)>, blocks: Vec<BasicBlock
         text_cmp_vals: BTreeSet::new(),
         local_types: BTreeMap::new(),
         local_type_names: BTreeMap::new(),
+        val_type_names: BTreeMap::new(),
         local_stack_arrays: BTreeMap::new(),
         val_stack_arrays: BTreeMap::new(),
         last_use_move_nodes: BTreeSet::new(),

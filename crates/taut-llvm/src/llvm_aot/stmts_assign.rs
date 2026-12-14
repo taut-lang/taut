@@ -524,7 +524,7 @@ impl<'a> LlvmFnGen<'a> {
                                         *op,
                                         is_flt,
                                         sk,
-                                        self.is_op_proved_no_overflow(*stmt_id),
+                                        *stmt_id,
                                         assign_span.line,
                                     )
                                 };
@@ -553,7 +553,7 @@ impl<'a> LlvmFnGen<'a> {
                                     *op,
                                     is_flt,
                                     sk,
-                                    self.is_op_proved_no_overflow(*stmt_id),
+                                    *stmt_id,
                                     assign_span.line,
                                 )
                             };
@@ -596,7 +596,7 @@ impl<'a> LlvmFnGen<'a> {
                                             *op,
                                             is_flt,
                                             sk,
-                                            self.is_op_proved_no_overflow(*stmt_id),
+                                            *stmt_id,
                                             assign_span.line,
                                         )
                                     };
@@ -640,7 +640,7 @@ impl<'a> LlvmFnGen<'a> {
                                             *op,
                                             is_flt,
                                             sk,
-                                            self.is_op_proved_no_overflow(*stmt_id),
+                                            *stmt_id,
                                             assign_span.line,
                                         )
                                     };
@@ -953,7 +953,7 @@ impl<'a> LlvmFnGen<'a> {
                                             *op,
                                             is_flt,
                                             sk,
-                                            self.is_op_proved_no_overflow(*stmt_id),
+                                            *stmt_id,
                                             assign_span.line,
                                         )
                                     };
@@ -1063,7 +1063,7 @@ impl<'a> LlvmFnGen<'a> {
                                     *op,
                                     is_flt,
                                     sk,
-                                    self.is_op_proved_no_overflow(*stmt_id),
+                                    *stmt_id,
                                     assign_span.line,
                                 )
                             };
@@ -1131,7 +1131,7 @@ impl<'a> LlvmFnGen<'a> {
                                             rhs
                                         } else {
                                             let ce = self.emit_mem_load_ptr(&ep, 0, &elem_ty, false)?;
-                                            self.emit_compound_op_nsw(&ce, &rhs, *op, is_flt, sk, self.is_op_proved_no_overflow(*stmt_id), assign_span.line)
+                                            self.emit_compound_op_nsw(&ce, &rhs, *op, is_flt, sk, *stmt_id, assign_span.line)
                                         };
                                         self.emit_mem_store_ptr(&ep, 0, &new_val, &elem_ty, false)?;
                                         self.flush_temps(&temps);
@@ -1163,7 +1163,7 @@ impl<'a> LlvmFnGen<'a> {
                                             rhs
                                         } else {
                                             let ce = self.emit_mem_load(&eptr, 0, &elem_ty, false)?;
-                                            self.emit_compound_op_nsw(&ce, &rhs, *op, is_flt, sk, self.is_op_proved_no_overflow(*stmt_id), assign_span.line)
+                                            self.emit_compound_op_nsw(&ce, &rhs, *op, is_flt, sk, *stmt_id, assign_span.line)
                                         };
                                         self.emit_mem_store(&eptr, 0, &new_val, &elem_ty, false)?;
                                         self.flush_temps(&temps);
@@ -1273,7 +1273,7 @@ impl<'a> LlvmFnGen<'a> {
                                         let cur = self.emit_flat_scalar2_load(&uniq_list, &idx_v, is_signed, is_safe);
                                         let sk = elem_ty.as_ref().and_then(|t| scalar_kind_of_ty(t, self.alias_bases));
                                         let is_flt = elem_ty.as_ref().is_some_and(|t| is_float_type_expr(t, self.alias_bases));
-                                        self.emit_compound_op_nsw(&cur, &rhs, *op, is_flt, sk, self.is_op_proved_no_overflow(*stmt_id), assign_span.line)
+                                        self.emit_compound_op_nsw(&cur, &rhs, *op, is_flt, sk, *stmt_id, assign_span.line)
                                     };
                                     self.emit_flat_scalar2_store(&uniq_list, &idx_v, &final_v, is_safe);
                                     self.flush_temps(&temps);
@@ -1324,7 +1324,7 @@ impl<'a> LlvmFnGen<'a> {
                                         let cur = self.emit_flat_scalar4_load(&uniq_list, &idx_v, is_signed, is_safe);
                                         let sk = elem_ty.as_ref().and_then(|t| scalar_kind_of_ty(t, self.alias_bases));
                                         let is_flt = elem_ty.as_ref().is_some_and(|t| is_float_type_expr(t, self.alias_bases));
-                                        self.emit_compound_op_nsw(&cur, &rhs, *op, is_flt, sk, self.is_op_proved_no_overflow(*stmt_id), assign_span.line)
+                                        self.emit_compound_op_nsw(&cur, &rhs, *op, is_flt, sk, *stmt_id, assign_span.line)
                                     };
                                     self.emit_flat_scalar4_store(&uniq_list, &idx_v, &final_v, is_safe);
                                     self.flush_temps(&temps);
@@ -1456,7 +1456,7 @@ impl<'a> LlvmFnGen<'a> {
                                             "  {} = call i64 {}(i64 {}, i64 {})\n",
                                             ce, getter, uniq_list, idx_v
                                         ));
-                                        self.emit_compound_op_nsw(&ce, &rhs, *op, is_flt, sk, self.is_op_proved_no_overflow(*stmt_id), assign_span.line)
+                                        self.emit_compound_op_nsw(&ce, &rhs, *op, is_flt, sk, *stmt_id, assign_span.line)
                                     };
                                     let setter = if *op != AssignOp::Set {
                                         if is_proved_safe {
@@ -1529,7 +1529,7 @@ impl<'a> LlvmFnGen<'a> {
                                             rhs
                                         } else {
                                             let ce = self.emit_mem_load_ptr(&ep, 0, &elem_ty, false)?;
-                                            self.emit_compound_op_nsw(&ce, &rhs, *op, is_flt, sk, self.is_op_proved_no_overflow(*stmt_id), assign_span.line)
+                                            self.emit_compound_op_nsw(&ce, &rhs, *op, is_flt, sk, *stmt_id, assign_span.line)
                                         };
                                         self.emit_mem_store_ptr(&ep, 0, &new_val, &elem_ty, false)?;
                                     } else {
@@ -1561,7 +1561,7 @@ impl<'a> LlvmFnGen<'a> {
                                             rhs
                                         } else {
                                             let ce = self.emit_mem_load(&eptr, 0, &elem_ty, false)?;
-                                            self.emit_compound_op_nsw(&ce, &rhs, *op, is_flt, sk, self.is_op_proved_no_overflow(*stmt_id), assign_span.line)
+                                            self.emit_compound_op_nsw(&ce, &rhs, *op, is_flt, sk, *stmt_id, assign_span.line)
                                         };
                                         self.emit_mem_store(&eptr, 0, &new_val, &elem_ty, false)?;
                                     }
@@ -1634,7 +1634,7 @@ impl<'a> LlvmFnGen<'a> {
                                         let cur = self.emit_flat_scalar2_load(&uniq_list, &idx_v, is_signed, is_safe);
                                         let sk = elem_ty.as_ref().and_then(|t| scalar_kind_of_ty(t, self.alias_bases));
                                         let is_flt = elem_ty.as_ref().is_some_and(|t| is_float_type_expr(t, self.alias_bases));
-                                        self.emit_compound_op_nsw(&cur, &rhs, *op, is_flt, sk, self.is_op_proved_no_overflow(*stmt_id), assign_span.line)
+                                        self.emit_compound_op_nsw(&cur, &rhs, *op, is_flt, sk, *stmt_id, assign_span.line)
                                     };
                                     self.emit_flat_scalar2_store(&uniq_list, &idx_v, &final_v, is_safe);
                                     self.flush_temps(&temps);
@@ -1654,7 +1654,7 @@ impl<'a> LlvmFnGen<'a> {
                                         let cur = self.emit_flat_scalar4_load(&uniq_list, &idx_v, is_signed, is_safe);
                                         let sk = elem_ty.as_ref().and_then(|t| scalar_kind_of_ty(t, self.alias_bases));
                                         let is_flt = elem_ty.as_ref().is_some_and(|t| is_float_type_expr(t, self.alias_bases));
-                                        self.emit_compound_op_nsw(&cur, &rhs, *op, is_flt, sk, self.is_op_proved_no_overflow(*stmt_id), assign_span.line)
+                                        self.emit_compound_op_nsw(&cur, &rhs, *op, is_flt, sk, *stmt_id, assign_span.line)
                                     };
                                     self.emit_flat_scalar4_store(&uniq_list, &idx_v, &final_v, is_safe);
                                     self.flush_temps(&temps);
@@ -1726,7 +1726,7 @@ impl<'a> LlvmFnGen<'a> {
                                             "  {} = call i64 {}(i64 {}, i64 {})\n",
                                             ce, getter, uniq_list, idx_v
                                         ));
-                                        self.emit_compound_op_nsw(&ce, &rhs, *op, is_flt, sk, self.is_op_proved_no_overflow(*stmt_id), assign_span.line)
+                                        self.emit_compound_op_nsw(&ce, &rhs, *op, is_flt, sk, *stmt_id, assign_span.line)
                                     };
                                     let setter = if *op != AssignOp::Set {
                                         if is_safe { "@__tn_list_set_prim_unchecked" } else { "@__tn_list_set_prim" }

@@ -1150,6 +1150,7 @@ impl<'a> FnLowerer<'a> {
                     rhs: zero,
                     ty: MirType::Bool,
                     proved_no_overflow: true,
+                    proved_nonzero_div: false,
                 });
                 return Some(d);
             }
@@ -1287,6 +1288,7 @@ impl<'a> FnLowerer<'a> {
                     rhs: z,
                     ty: MirType::Bool,
                     proved_no_overflow: true,
+                    proved_nonzero_div: false,
                 });
                 return Some(d);
             }
@@ -1309,6 +1311,7 @@ impl<'a> FnLowerer<'a> {
                     rhs: z,
                     ty: MirType::Bool,
                     proved_no_overflow: true,
+                    proved_nonzero_div: false,
                 });
                 return Some(d);
             }
@@ -1588,6 +1591,7 @@ impl<'a> FnLowerer<'a> {
                 rhs: z,
                 ty: MirType::Bool,
                 proved_no_overflow: true,
+                    proved_nonzero_div: false,
             });
             return Some(Some(d));
         }

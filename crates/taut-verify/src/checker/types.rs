@@ -260,18 +260,62 @@ impl CheckerCtx {
                 }
                 UnOp::Not => named_ty("Bool"),
             },
-            ExprKind::Block(b) => {
-                if let Some(t) = &b.tail {
-                    self.infer_expr_type_expected(t, expected, var_types)
-                } else if block_always_diverges(b) {
-                    named_ty("Any")
-                } else {
-                    named_ty("Unit")
-                }
-            }
+            ExprKind::Block(b) => self.infer_block_type_expected(b, expected, var_types),
             ExprKind::Await(inner) => self.infer_expr_type(inner, var_types),
             _ => self.infer_expr_type_expected_complex(expr, expected, var_types),
         }
+    }
+
+    pub(super) fn infer_block_type_expected(
+        &self,
+        blk: &Block,
+        expected: Option<&TypeExpr>,
+        var_types: &BTreeMap<String, TypeExpr>,
+    ) -> TypeExpr {
+        let Some(t) = &blk.tail else {
+            return if block_always_diverges(blk) {
+                named_ty("Any")
+            } else {
+                named_ty("Unit")
+            };
+        };
+        let has_bindings = blk
+            .stmts
+            .iter()
+            .any(|s| matches!(s, Stmt::Let { .. } | Stmt::LetTuple { .. }));
+        if !has_bindings {
+            return self.infer_expr_type_expected(t, expected, var_types);
+        }
+        let mut local = var_types.clone();
+        for s in &blk.stmts {
+            match s {
+                Stmt::Let { name, ty, value, .. } => {
+                    let lt = if let Some(ann) = ty {
+                        ann.clone()
+                    } else {
+                        self.infer_expr_type(value, &local)
+                    };
+                    local.insert(name.clone(), lt);
+                }
+                Stmt::LetTuple { names, ty, value, .. } => {
+                    let lt = if let Some(ann) = ty {
+                        ann.clone()
+                    } else {
+                        self.infer_expr_type(value, &local)
+                    };
+                    if let TypeExpr::Tuple(elems, _) = self.resolve_base_type(&lt) {
+                        for (i, n) in names.iter().enumerate() {
+                            if n != "_" {
+                                let et = elems.get(i).cloned().unwrap_or_else(|| named_ty("Any"));
+                                local.insert(n.clone(), et);
+                            }
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        self.infer_expr_type_expected(t, expected, &local)
     }
 
     #[inline(never)]
@@ -358,20 +402,14 @@ impl CheckerCtx {
             ExprKind::Cast { ty, .. } => ty.clone(),
             ExprKind::TryCast { ty, .. } => generic_ty("Result", vec![ty.clone(), named_ty("Text")]),
             ExprKind::Unsafe(b) | ExprKind::Wrapping(b) | ExprKind::Comptime(b) => {
-                if let Some(t) = &b.tail {
-                    self.infer_expr_type_expected(t, expected, var_types)
-                } else if block_always_diverges(b) {
-                    named_ty("Any")
-                } else {
-                    named_ty("Unit")
-                }
+                self.infer_block_type_expected(b, expected, var_types)
             }
             ExprKind::ComptimeIf { then_block, else_branch, .. } => {
                 if let Some(exp) = expected {
                     return exp.clone();
                 }
-                if let Some(t) = &then_block.tail {
-                    let tt = self.infer_expr_type_expected(t, expected, var_types);
+                if then_block.tail.is_some() {
+                    let tt = self.infer_block_type_expected(then_block, expected, var_types);
                     if tt.display_name() != "Any" {
                         return tt;
                     }
@@ -1041,7 +1079,7 @@ impl CheckerCtx {
                             }
                         }
                     }
-                    let ty = self.infer_expr_type_expected(t, expected, var_types);
+                    let ty = self.infer_block_type_expected(then_block, expected, var_types);
                     if ty.display_name() != "Any" {
                         return ty;
                     }

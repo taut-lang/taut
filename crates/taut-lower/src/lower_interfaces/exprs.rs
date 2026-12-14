@@ -507,6 +507,7 @@ impl LowerCtx {
                 let li = self.lower_expr(inner, var_types, ret_ty, inner_exp);
                 if matches!(op, UnOp::Neg) {
                     if let Some(call_expr) = self.lower_user_op_with_hint(
+                        expr.id,
                         "neg",
                         li.clone(),
                         None,
@@ -1040,6 +1041,7 @@ impl LowerCtx {
             _ => None,
         } {
             if let Some(call_expr) = self.lower_user_op_with_hint(
+                expr_id,
                 op_method,
                 ll.clone(),
                 Some(lr.clone()),
@@ -1051,6 +1053,29 @@ impl LowerCtx {
             }
         }
         if matches!(op, BinOp::Eq | BinOp::Ne) {
+            if let Some((mname, rargs, lbase)) = self.resolve_hir_op_target(expr_id, "eq") {
+                let call_expr = self.finish_lower_op_method_call(
+                    mname,
+                    &rargs,
+                    &lbase,
+                    ll,
+                    Some(lr),
+                    var_types,
+                    sp,
+                );
+                return if op == BinOp::Ne {
+                    Expr {
+                        kind: ExprKind::Unary {
+                            op: UnOp::Not,
+                            expr: Box::new(call_expr),
+                        },
+                        span: sp,
+                        id: Default::default(),
+                    }
+                } else {
+                    call_expr
+                };
+            }
             let post_lty = self.infer_expr_ty(&ll, var_types);
             let lty = if self.distinct_type_name(&pre_lty).is_some()
                 || (pre_lty.display_name() != "Any"
@@ -1092,37 +1117,15 @@ impl LowerCtx {
                         )
                     };
                     if let Some(mname) = mname_opt {
-                        let full_args = vec![
-                            CallArg { name: None, value: ll },
-                            CallArg { name: None, value: lr },
-                        ];
-                        let final_fn = if let Some(tmpl) = self.generic_templates.get(&mname).cloned() {
-                            let mut subst = BTreeMap::new();
-                            for (tp, ra) in tmpl.type_params.iter().zip(rargs.iter()) {
-                                if ra.display_name() != "Any" {
-                                    subst.insert(tp.clone(), ra.clone());
-                                }
-                            }
-                            let inferred = self.infer_generic_subst(&tmpl, &[], &full_args, var_types);
-                            for (k, v) in inferred {
-                                subst.entry(k).or_insert(v);
-                            }
-                            self.ensure_monomorphized(&mname, &subst).unwrap_or(mname)
-                        } else {
-                            mname
-                        };
-                        let call_expr = Expr {
-                            kind: ExprKind::Call {
-                                callee: Box::new(Expr {
-                                    kind: ExprKind::Ident(final_fn),
-                                    span: sp,
-                                    id: Default::default(),
-                                }),
-                                args: full_args,
-                            },
-                            span: sp,
-                            id: Default::default(),
-                        };
+                        let call_expr = self.finish_lower_op_method_call(
+                            mname,
+                            rargs,
+                            &lbase,
+                            ll,
+                            Some(lr),
+                            var_types,
+                            sp,
+                        );
                         return if op == BinOp::Ne {
                             Expr {
                                 kind: ExprKind::Unary {

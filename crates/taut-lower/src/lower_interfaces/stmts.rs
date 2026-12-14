@@ -732,8 +732,10 @@ impl LowerCtx {
     }
 
     #[allow(clippy::too_many_arguments)]
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn lower_callable_object_call(
         &mut self,
+        expr_id: NodeId,
         orig_target: &Expr,
         lowered_target: Expr,
         recv_ty: &TypeExpr,
@@ -748,77 +750,28 @@ impl LowerCtx {
         let TypeExpr::Named { name, args: rargs, .. } = &recv_base else {
             return None;
         };
-        let lookup_name = if let TypeExpr::Named { name: orig, .. } = recv_ty {
-            if self.has_concrete_method(orig, "call") {
-                orig.clone()
-            } else {
-                name.clone()
-            }
-        } else {
-            name.clone()
-        };
-        let mname =
-            self.resolve_concrete_method(&lookup_name, "call", true, &[], args, var_types)?;
-        let (final_fn, lowered_args, raw_explicit_args) =
-            if let Some(tmpl) = self.generic_templates.get(&mname).cloned() {
-                let mut subst = BTreeMap::new();
-                for (tp, ra) in tmpl.type_params.iter().zip(rargs.iter()) {
-                    if ra.display_name() != "Any" {
-                        subst.insert(tp.clone(), ra.clone());
-                    }
-                }
-                if let Some(self_p) = tmpl.params.first() {
-                    self.unify_type_params(&self_p.ty, &recv_base, &tmpl.type_params, &mut subst);
-                }
-                let explicit_params: Vec<ParamDecl> = tmpl.params.iter().skip(1).cloned().collect();
-                let (largs, rargs) = self.lower_args_for_params_with_raw(
-                    &explicit_params,
-                    args,
-                    &tmpl.type_params,
-                    &mut subst,
-                    var_types,
-                    ret_ty,
-                    sp,
-                );
-                if let (Some(rt), Some(exp)) = (&tmpl.ret_ty, expected_ty) {
-                    self.unify_type_params(rt, exp, &tmpl.type_params, &mut subst);
-                }
-                (self.ensure_monomorphized(&mname, &subst).unwrap_or(mname), largs, rargs)
-            } else {
-                let explicit_params: Vec<ParamDecl> = self
-                    .fn_sigs
-                    .get(&mname)
-                    .map(|s| s.params.iter().skip(1).cloned().collect())
-                    .unwrap_or_default();
-                let mut es = BTreeMap::new();
-                let (largs, rargs) = self.lower_args_for_params_with_raw(
-                    &explicit_params,
-                    args,
-                    &[],
-                    &mut es,
-                    var_types,
-                    ret_ty,
-                    sp,
-                );
-                (mname, largs, rargs)
-            };
-        let mut full_raw_args = Vec::with_capacity(raw_explicit_args.len() + 1);
-        full_raw_args.push(orig_target.clone());
-        full_raw_args.extend(raw_explicit_args);
-        let mut full_args = Vec::with_capacity(lowered_args.len() + 1);
-        full_args.push(CallArg {
-            name: None,
-            value: lowered_target,
-        });
-        full_args.extend(lowered_args);
-        Some(self.finish_lowered_fn_call(
-            final_fn,
-            &full_raw_args,
-            full_args,
-            callee_span,
-            sp,
+        let lookup_name = self.resolve_method_lookup_name(recv_ty, name, "call");
+        let mname = self.resolve_hir_method_target(
+            expr_id,
+            &lookup_name,
+            "call",
+            true,
+            &[],
+            args,
+            var_types,
+        )?;
+        Some(self.lower_resolved_method_call(
+            mname,
+            rargs,
+            Some(&recv_base),
+            &[],
+            Some((orig_target.clone(), lowered_target)),
+            args,
             var_types,
             ret_ty,
+            expected_ty,
+            callee_span,
+            sp,
         ))
     }
 
