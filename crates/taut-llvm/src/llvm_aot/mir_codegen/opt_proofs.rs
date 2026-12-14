@@ -69,6 +69,9 @@ pub(super) struct ProofOptPlan {
     pub(super) vectorizable_loop_backedges: BTreeSet<(u32, u32)>,
     /// Lock-1 MIR purity candidate (re-checked against final IR by Lock 2).
     pub(super) mir_pure_candidate: PureMemEffect,
+    /// True iff this function is statically proven pure & non-trapping in non-debug mode,
+    /// allowing `@taut_trace_push`/`@taut_trace_pop` elision at `-O2` (`DEF-146`).
+    pub(super) elide_trace: bool,
     /// True iff the reachable MIR CFG is strictly acyclic (DAG) — required for `willreturn`.
     pub(super) is_acyclic: bool,
 }
@@ -512,7 +515,7 @@ impl ProofOptPlan {
         }
 
         // 5. Lock-1 MIR purity classification (independently re-verified on emitted IR in Lock 2).
-        let skip_trace = is_async_poll
+        let skip_trace_attr = is_async_poll
             || is_async_ctor
             || f.name.starts_with("__")
             || f.attrs.iter().any(|a| {
@@ -521,7 +524,22 @@ impl ProofOptPlan {
                     "mem.no_heap" | "mem.fip" | "inline" | "codegen.musttail" | "musttail"
                 )
             });
-        let trace_active = env.enable_trace && !skip_trace;
+        let has_rc_traffic = !rc.retain_on_def.is_empty()
+            || !rc.exit_drop_slots.is_empty()
+            || !rc.spilled_owned_slots.is_empty()
+            || !rc.drops_after_inst.is_empty()
+            || !rc.drops_before_term.is_empty()
+            || !rc.delayed_slot_drops.is_empty()
+            || !rc.drops_after_term_acquire.is_empty()
+            || !rc.spilled_frontier_drops.is_empty()
+            || rc.slot_ownership.values().any(|o| {
+                matches!(
+                    o,
+                    super::rc::SlotOwnership::OwnedRc {
+                        init_from_param: true
+                    }
+                )
+            });
         let eligible_pure_hdr = f.is_pure
             && !f.is_async
             && !f.is_test
@@ -536,18 +554,33 @@ impl ProofOptPlan {
             && !fn_returns_rc
             && !has_arena
             && !has_no_cow
-            && !trace_active
             && !has_ffi_export
+            && !has_rc_traffic
             && f.params.iter().all(|p| !p.is_inout);
 
-        if eligible_pure_hdr {
-            plan.mir_pure_candidate = classify_mir_purity(
+        let candidate = if eligible_pure_hdr {
+            classify_mir_purity(
+                f,
                 mfn,
                 reachable,
+                types,
+                opt,
                 rc,
-                env.checked_overflow,
+                env,
                 &plan.proved_safe_shifts,
-            );
+            )
+        } else {
+            PureMemEffect::Impure
+        };
+        // DEF-146: A proven-pure non-trapping function can never panic, trap, or invoke any
+        // trapping callee, so `@taut_trace_push`/`@taut_trace_pop` is provably dead in non-debug
+        // builds. Eliding it unlocks `memory(none)`/`memory(read)`/`willreturn` at `-O2` while
+        // preserving full trace frames on every potentially-trapping function and `--debug` builds.
+        let elide_trace_pure = env.debug_sp_id.is_none() && candidate != PureMemEffect::Impure;
+        plan.elide_trace = elide_trace_pure;
+        let trace_active = env.enable_trace && !skip_trace_attr && !elide_trace_pure;
+        if !trace_active {
+            plan.mir_pure_candidate = candidate;
         }
 
         plan
@@ -606,24 +639,65 @@ fn is_cfg_acyclic(mfn: &MirFunction, reachable: &[usize], id_to_idx: &BTreeMap<u
     true
 }
 
+#[allow(clippy::too_many_arguments)]
 fn classify_mir_purity(
+    f: &FnDecl,
     mfn: &MirFunction,
     reachable: &[usize],
+    types: &MirFnTypeTable,
+    opt: &MirOptPlan,
     rc: &MirRcPlan,
-    checked_overflow: bool,
+    env: &MirCodegenEnv<'_>,
     proved_safe_shifts: &BTreeSet<MirVal>,
 ) -> PureMemEffect {
+    let checked_overflow = env.checked_overflow;
     let mut eff = PureMemEffect::None;
     for &bi in reachable {
-        for inst in &mfn.blocks[bi].insts {
+        let bb = &mfn.blocks[bi];
+        if matches!(bb.term, MirTerminator::Unreachable) {
+            return PureMemEffect::Impure;
+        }
+        if bb
+            .params
+            .iter()
+            .any(|bp| types.is_val_rc(bp.val) && !types.mixed_discard_bps.contains(&bp.val))
+        {
+            return PureMemEffect::Impure;
+        }
+        for inst in &bb.insts {
             match inst {
                 MirInst::ConstInt { .. }
                 | MirInst::ConstFloat { .. }
                 | MirInst::ConstBool { .. }
                 | MirInst::ConstUnit { .. }
-                | MirInst::UnaryOp { .. }
                 | MirInst::CastInt { .. }
                 | MirInst::RcMove { .. } => {}
+                MirInst::UnaryOp {
+                    dst,
+                    op,
+                    operand,
+                    ty,
+                } => {
+                    if op == "Neg" {
+                        let op_kind = types.val_kinds.get(operand);
+                        let is_float = types.val_f16_or_bf16(*operand, env.alias_bases).is_some()
+                            || *ty == taut_mir::MirType::Float32
+                            || *ty == taut_mir::MirType::Float
+                            || matches!(
+                                op_kind,
+                                Some(
+                                    MirValKind::Scalar(taut_mir::MirType::Float32)
+                                        | MirValKind::Scalar(taut_mir::MirType::Float)
+                                )
+                            );
+                        if !is_float
+                            && checked_overflow
+                            && !mfn.proved_no_overflow_vals.contains(dst)
+                        {
+                            return PureMemEffect::Impure;
+                        }
+                    }
+                }
                 MirInst::ConstText { .. } | MirInst::ConstCStr { .. } => {
                     eff = PureMemEffect::Read;
                 }
@@ -633,6 +707,7 @@ fn classify_mir_purity(
                         .slot_ownership
                         .get(name)
                         .is_some_and(|o| o.is_owned_rc_cell())
+                        || matches!(types.slot_kinds.get(name), Some(MirValKind::FixedArray(_)))
                     {
                         return PureMemEffect::Impure;
                     }
@@ -649,10 +724,22 @@ fn classify_mir_purity(
                 MirInst::BinOp {
                     dst,
                     op,
+                    lhs,
+                    rhs,
                     proved_no_overflow,
                     proved_nonzero_div,
                     ..
                 } => {
+                    if op == "Concat" {
+                        return PureMemEffect::Impure;
+                    }
+                    let is_text = mfn.text_cmp_vals.contains(dst)
+                        || types.val_kinds.get(lhs).is_some_and(MirValKind::is_text)
+                        || types.val_kinds.get(rhs).is_some_and(MirValKind::is_text);
+                    if is_text {
+                        eff = PureMemEffect::Read;
+                        continue;
+                    }
                     if checked_overflow {
                         match op.as_str() {
                             "Add" | "Sub" | "Mul" if !*proved_no_overflow => {
@@ -671,23 +758,43 @@ fn classify_mir_purity(
                             }
                             _ => {}
                         }
-                    } else if matches!(op.as_str(), "Div" | "Mod" | "UDiv" | "UMod")
-                        && !*proved_nonzero_div
+                    } else if matches!(op.as_str(), "Div" | "Mod")
+                        && !(*proved_nonzero_div && *proved_no_overflow)
                     {
-                        // Even under `--unchecked-overflow`, integer division by zero can trap SIGFPE!
+                        // Even under `--unchecked-overflow`, division by zero or `MIN / -1` can trap SIGFPE!
+                        return PureMemEffect::Impure;
+                    } else if matches!(op.as_str(), "UDiv" | "UMod") && !*proved_nonzero_div {
                         return PureMemEffect::Impure;
                     }
                 }
                 MirInst::LoadIndex {
-                    proved_in_bounds, ..
+                    dst,
+                    target,
+                    proved_in_bounds,
+                    ..
                 } => {
-                    if !*proved_in_bounds {
+                    if !*proved_in_bounds || opt.rmw_move_out_loads.contains_key(dst) {
+                        return PureMemEffect::Impure;
+                    }
+                    if matches!(
+                        types.val_kinds.get(target),
+                        Some(MirValKind::List {
+                            flat: ListFlatKind::Pod { .. },
+                            ..
+                        })
+                    ) && !opt.fused_pod_loads.contains_key(dst)
+                    {
                         return PureMemEffect::Impure;
                     }
                     eff = PureMemEffect::Read;
                 }
-                MirInst::FieldLoad { .. }
-                | MirInst::TupleLoad { .. }
+                MirInst::FieldLoad { dst, .. } => {
+                    if opt.rmw_move_out_loads.contains_key(dst) {
+                        return PureMemEffect::Impure;
+                    }
+                    eff = PureMemEffect::Read;
+                }
+                MirInst::TupleLoad { .. }
                 | MirInst::EnumFieldLoad { .. }
                 | MirInst::EnumTagEq { .. } => {
                     eff = PureMemEffect::Read;
@@ -698,58 +805,102 @@ fn classify_mir_purity(
                     }
                     eff = PureMemEffect::Read;
                 }
-                MirInst::Call { callee, .. } => {
-                    // Calls are strictly re-validated by Lock 2 on the actual emitted LLVM symbol;
-                    // reject obvious mutating/trapping/allocating builtins right here.
-                    if matches!(
+                MirInst::Call { callee, args, .. } => {
+                    // Strict fail-closed whitelist matching Lock 2 (`finalize_pure_llvm_attrs`)
+                    // so Lock 1 NEVER elides `@taut_trace_push` on a function that can call a
+                    // potentially-trapping callee.
+                    let is_self_rec = callee == &f.name
+                        && !env.extern_fns.contains_key(callee.as_str())
+                        && !env.syscall_map.contains_key(callee.as_str());
+                    let is_nomem_builtin = matches!(
                         callee.as_str(),
-                        "__mir_assert"
-                            | "print"
-                            | "println"
-                            | "push"
-                            | "list_push"
-                            | "list_pop"
-                            | "list_filled"
-                            | "panic"
-                            | "raw_asm"
-                    ) || callee.starts_with("__mir_static_store::")
-                    {
-                        return PureMemEffect::Impure;
-                    }
-                    if callee.starts_with("__mir_rodata_load")
+                        "wrapping_add"
+                            | "wrapping_sub"
+                            | "wrapping_mul"
+                            | "saturating_add"
+                            | "saturating_sub"
+                            | "saturating_mul"
+                            | "clz"
+                            | "ctz"
+                            | "popcnt"
+                            | "bswap16"
+                            | "bswap32"
+                            | "bswap64"
+                            | "rotl64"
+                            | "rotr64"
+                            | "math_sqrt"
+                            | "f32_from_bits"
+                            | "f32_to_bits"
+                            | "f64_from_bits"
+                            | "f64_to_bits"
+                            | "__mir_to_int"
+                            | "__mir_to_float"
+                            | "int_to_float"
+                            | "u64_to_f64"
+                            | "u64_to_f32"
+                            | "int_to_f32"
+                            | "__mir_to_f32"
+                            | "f32_to_f64"
+                            | "float_to_f32"
+                            | "float_to_int"
+                            | "float_to_uint"
+                            | "__mir_f16_to_f64"
+                            | "__mir_bf16_to_f64"
+                            | "__mir_to_f16"
+                            | "__mir_to_bf16"
+                            | "null_ptr"
+                            | "ptr_is_null"
+                            | "__ptr_add"
+                    );
+                    let is_readonly_builtin = callee.starts_with("__mir_rodata_load::")
+                        || callee.starts_with("__mir_rodata_load_chk::")
                         || callee.starts_with("__mir_static_load::")
                         || matches!(
                             callee.as_str(),
-                            "len" | "list_len" | "bytes_len" | "bytes_get" | "byte_at"
+                            "list_len"
+                                | "bytes_len"
+                                | "bytes_get"
+                                | "byte_at"
+                                | "__rc_tag"
+                                | "__mir_bytes_data_ptr"
+                                | "__mir_text_cstr_ptr"
+                                | "__mir_list_data_ptr"
                         )
-                    {
+                        || (callee == "len"
+                            && args.first().is_none_or(|a0| {
+                                types
+                                    .val_type_strs
+                                    .get(a0)
+                                    .is_none_or(|n| n != "BytesSlice")
+                            }));
+                    if is_self_rec || is_nomem_builtin {
+                        // Pure no-memory scalar builtin or self-recursion.
+                    } else if is_readonly_builtin {
                         eff = PureMemEffect::Read;
+                    } else {
+                        return PureMemEffect::Impure;
                     }
                 }
                 MirInst::MethodCall {
+                    receiver,
                     method,
+                    args,
                     inout_slot: None,
                     inout_field: None,
                     ..
-                } if matches!(
-                    method.as_str(),
-                    "wrapping_add"
-                        | "wrapping_sub"
-                        | "wrapping_mul"
-                        | "saturating_add"
-                        | "saturating_sub"
-                        | "saturating_mul"
-                        | "rotl"
-                        | "rotr"
-                ) => {}
-                MirInst::MethodCall {
-                    method,
-                    inout_slot: None,
-                    inout_field: None,
-                    ..
-                } if method == "len" => {
-                    eff = PureMemEffect::Read;
-                }
+                } if args.len() == 1
+                    && !matches!(types.val_kinds.get(receiver), Some(MirValKind::DynBox { .. }))
+                    && matches!(
+                        method.as_str(),
+                        "wrapping_add"
+                            | "wrapping_sub"
+                            | "wrapping_mul"
+                            | "saturating_add"
+                            | "saturating_sub"
+                            | "saturating_mul"
+                            | "rotl"
+                            | "rotr"
+                    ) => {}
                 MirInst::AddrOfLocal { .. }
                 | MirInst::StoreIndex { .. }
                 | MirInst::FieldStore { .. }
