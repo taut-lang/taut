@@ -1,7 +1,9 @@
 // examples/showcase/interactive_tui.taut — Real Full-Screen Interactive ANSI TUI (OpenUI -> VDOM -> Double-Buffered Diff)
 //
+// Zero-C Pure-Taut terminal raw mode & non-blocking key polling via direct OS POSIX/libc C-ABI bindings.
+//
 // Build & run interactively in your terminal:
-//   ./target/release/taut build --c-src std/os/term_shim.c -o /tmp/taut_tui examples/showcase/interactive_tui.taut
+//   ./target/release/taut build -o /tmp/taut_tui examples/showcase/interactive_tui.taut
 //   /tmp/taut_tui
 //
 // Keys:
@@ -11,21 +13,169 @@
 //   [s]        Replay live progressive OpenUI Lang LLM streaming animation!
 //   [q] / Esc  Restore terminal and exit cleanly with 0 leaks
 
+import std.mem
+import std.os.env
 import std.os.io
 import std.text
-import taut_ui.vdom as vd
 import taut_ui.openui
 import taut_ui.tui
-import std.ffi
-import std.os.env
+import taut_ui.vdom as vd
 
-@ffi.c_src("../../std/os/term_shim.c")
+@target(os = "macos")
 extern "C" {
-    fn tn_term_enter_raw() Int
-    fn tn_term_leave_raw() Int
-    fn tn_term_poll_key(timeout_ms Int) Int
-    fn tn_term_flush() Int
+    fn isatty(fd Int32) Int32
+    fn tcgetattr(fd Int32, termios_p MutPtr[UInt8]) Int32
+    fn tcsetattr(fd Int32, optional_actions Int32, termios_p Ptr[UInt8]) Int32
+    fn poll(fds MutPtr[UInt8], nfds USize, timeout Int32) Int32
+    fn read(fd Int32, buf MutPtr[UInt8], count USize) ISize
+    fn fflush(stream MutPtr[CVoid]) Int32
 }
+
+@target(os = "linux")
+extern "C" {
+    fn isatty(fd Int32) Int32
+    fn tcgetattr(fd Int32, termios_p MutPtr[UInt8]) Int32
+    fn tcsetattr(fd Int32, optional_actions Int32, termios_p Ptr[UInt8]) Int32
+    fn poll(fds MutPtr[UInt8], nfds USize, timeout Int32) Int32
+    fn read(fd Int32, buf MutPtr[UInt8], count USize) ISize
+    fn fflush(stream MutPtr[CVoid]) Int32
+}
+
+@target(os = "macos")
+fn term_enter_raw(inout arena mem.ScratchArena) Bool {
+    let base = arena.base_addr()
+    if base == 0 { return false }
+    if unsafe { isatty(0i32) } == 0i32 { return false }
+    if unsafe { tcgetattr(0i32, base as MutPtr[UInt8]) } != 0i32 { return false }
+    // Copy 72-byte macOS struct termios from offset 0 -> offset 128
+    unsafe {
+        discard mem.memcpy((base + 128) as MutPtr[UInt8], base as Ptr[UInt8], 72)
+    }
+    // macOS struct termios: c_lflag @ +24 (64-bit), ICANON=0x100, ECHO=0x8 (~0x108 = -265), VMIN @ +48, VTIME @ +49
+    let lflag = arena.read_u64_le(128 + 24)
+    discard arena.write_u64_le(128 + 24, lflag & -265)
+    discard arena.write_u8(128 + 48, 0)
+    discard arena.write_u8(128 + 49, 0)
+    // TCSAFLUSH = 2
+    if unsafe { tcsetattr(0i32, 2i32, (base + 128) as Ptr[UInt8]) } != 0i32 { return false }
+    let esc = Text.from_byte(27)
+    io.print(esc ++ "[?1049h" ++ esc ++ "[?25l" ++ esc ++ "[2J" ++ esc ++ "[H")
+    unsafe { discard fflush(0 as MutPtr[CVoid]) }
+    true
+}
+
+@target(os = "linux")
+fn term_enter_raw(inout arena mem.ScratchArena) Bool {
+    let base = arena.base_addr()
+    if base == 0 { return false }
+    if unsafe { isatty(0i32) } == 0i32 { return false }
+    if unsafe { tcgetattr(0i32, base as MutPtr[UInt8]) } != 0i32 { return false }
+    // Copy 60-byte Linux struct termios from offset 0 -> offset 128
+    unsafe {
+        discard mem.memcpy((base + 128) as MutPtr[UInt8], base as Ptr[UInt8], 60)
+    }
+    // Linux struct termios: c_lflag @ +12 (32-bit), ICANON=0x2, ECHO=0x8 (~0xa = -11), VTIME @ +22, VMIN @ +23
+    let lflag = arena.read_u32_le(128 + 12)
+    discard arena.write_u32_le(128 + 12, lflag & -11)
+    discard arena.write_u8(128 + 22, 0)
+    discard arena.write_u8(128 + 23, 0)
+    // TCSAFLUSH = 2
+    if unsafe { tcsetattr(0i32, 2i32, (base + 128) as Ptr[UInt8]) } != 0i32 { return false }
+    let esc = Text.from_byte(27)
+    io.print(esc ++ "[?1049h" ++ esc ++ "[?25l" ++ esc ++ "[2J" ++ esc ++ "[H")
+    unsafe { discard fflush(0 as MutPtr[CVoid]) }
+    true
+}
+
+@target(os = "windows")
+fn term_enter_raw(inout arena mem.ScratchArena) Bool {
+    discard arena.used()
+    false
+}
+
+@target(os = "macos")
+fn term_leave_raw(inout arena mem.ScratchArena) {
+    let base = arena.base_addr()
+    unsafe { discard fflush(0 as MutPtr[CVoid]) }
+    if base != 0 {
+        unsafe { discard tcsetattr(0i32, 2i32, base as Ptr[UInt8]) }
+    }
+    let esc = Text.from_byte(27)
+    io.print(esc ++ "[0m" ++ esc ++ "[?25h" ++ esc ++ "[?1049l" ++ esc ++ "[?25h" ++ esc ++ "[0m")
+    unsafe { discard fflush(0 as MutPtr[CVoid]) }
+}
+
+@target(os = "linux")
+fn term_leave_raw(inout arena mem.ScratchArena) {
+    let base = arena.base_addr()
+    unsafe { discard fflush(0 as MutPtr[CVoid]) }
+    if base != 0 {
+        unsafe { discard tcsetattr(0i32, 2i32, base as Ptr[UInt8]) }
+    }
+    let esc = Text.from_byte(27)
+    io.print(esc ++ "[0m" ++ esc ++ "[?25h" ++ esc ++ "[?1049l" ++ esc ++ "[?25h" ++ esc ++ "[0m")
+    unsafe { discard fflush(0 as MutPtr[CVoid]) }
+}
+
+@target(os = "windows")
+fn term_leave_raw(inout arena mem.ScratchArena) {
+    discard arena.used()
+}
+
+@target(os = "macos")
+fn term_poll_key(inout arena mem.ScratchArena, timeout_ms Int) Int {
+    let base = arena.base_addr()
+    if base == 0 { return -1 }
+    // struct pollfd @ +208: { int32 fd = 0; int16 events = POLLIN(1); int16 revents = 0 }
+    discard arena.write_u32_le(208, 0)
+    discard arena.write_u32_le(212, 1)
+    let r = unsafe { poll((base + 208) as MutPtr[UInt8], 1u64 as USize, timeout_ms as Int32) }
+    if r > 0i32 {
+        discard arena.write_u8(216, 0)
+        let n = unsafe { read(0i32, (base + 216) as MutPtr[UInt8], 1u64 as USize) as Int }
+        if n == 1 {
+            return arena.read_u8(216)
+        }
+    }
+    -1
+}
+
+@target(os = "linux")
+fn term_poll_key(inout arena mem.ScratchArena, timeout_ms Int) Int {
+    let base = arena.base_addr()
+    if base == 0 { return -1 }
+    discard arena.write_u32_le(208, 0)
+    discard arena.write_u32_le(212, 1)
+    let r = unsafe { poll((base + 208) as MutPtr[UInt8], 1u64 as USize, timeout_ms as Int32) }
+    if r > 0i32 {
+        discard arena.write_u8(216, 0)
+        let n = unsafe { read(0i32, (base + 216) as MutPtr[UInt8], 1u64 as USize) as Int }
+        if n == 1 {
+            return arena.read_u8(216)
+        }
+    }
+    -1
+}
+
+@target(os = "windows")
+fn term_poll_key(inout arena mem.ScratchArena, timeout_ms Int) Int {
+    discard arena.used()
+    discard timeout_ms
+    -1
+}
+
+@target(os = "macos")
+fn term_flush() {
+    unsafe { discard fflush(0 as MutPtr[CVoid]) }
+}
+
+@target(os = "linux")
+fn term_flush() {
+    unsafe { discard fflush(0 as MutPtr[CVoid]) }
+}
+
+@target(os = "windows")
+fn term_flush() {}
 
 pure fn preset_openui(mode Int) Text {
     if mode == 1 {
@@ -37,7 +187,9 @@ pure fn preset_openui(mode Int) Text {
 
 pub fn main() Int {
     let demo_mode = env.Env.get("TAUT_TUI_DEMO").unwrap_or("") == "1"
-    let is_tty = if demo_mode { false } else { unsafe { tn_term_enter_raw() != 0 } }
+    var term_buf = mem.ScratchArena.with_capacity(256)
+    discard term_buf.alloc_zeroed(256)
+    let is_tty = if demo_mode { false } else { term_enter_raw(term_buf) }
 
     var tps = 180
     var view_mode = 1
@@ -77,10 +229,10 @@ pub fn main() Int {
         if is_tty {
             if len(diff) > 0 {
                 io.print(diff)
-                unsafe { tn_term_flush() }
+                term_flush()
             }
             let wait_ms = if stream_chars < len(full_src) { 25 } else { 60 }
-            let key = unsafe { tn_term_poll_key(wait_ms) }
+            let key = term_poll_key(term_buf, wait_ms)
             if key == 113 || key == 81 || key == 27 { // 'q' / 'Q' / Esc
                 running = false
             } else if key == 43 || key == 61 { // '+' / '='
@@ -112,7 +264,8 @@ pub fn main() Int {
     }
 
     if is_tty {
-        unsafe { tn_term_leave_raw() }
+        term_leave_raw(term_buf)
     }
+    term_buf.release()
     0
 }

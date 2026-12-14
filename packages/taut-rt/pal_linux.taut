@@ -1,5 +1,8 @@
-// Direct Linux (`libc.so.6`) Platform Abstraction Layer (D-36a).
-// Zero intermediate C glue: binds directly to POSIX / glibc C-ABI symbols.
+// Direct Linux Kernel Syscall & `libc.so.6` Platform Abstraction Layer (D-36a / D-74 Wave 3).
+// Zero intermediate C glue: routes Linux kernel syscalls (`openat`, `mkdirat`, `unlinkat`,
+// `symlinkat`, `linkat`, `renameat2`, `readlinkat`, `utimensat`, `ftruncate`, `close`, `dup`,
+// `epoll_create1`, `getrandom`) through a unified `x86_64`/`aarch64` raw syscall table while
+// preserving vDSO `clock_gettime` and libc DNS/socket/directory primitives.
 
 import std.ffi
 import std.mem
@@ -9,6 +12,101 @@ import std.mem
 record LinuxTimespec {
     tv_sec Int,
     tv_nsec Int,
+}
+
+@target(os = "linux")
+@ffi.repr(C)
+record LinuxPath16 {
+    w0 Int,
+    w1 Int,
+}
+
+@target(os = "linux")
+@ffi.repr(C)
+record LinuxPath24 {
+    w0 Int,
+    w1 Int,
+    w2 Int,
+}
+
+@target(os = "linux")
+extern "C" fn syscall(num Int, a1 Int, a2 Int, a3 Int, a4 Int, a5 Int, a6 Int) Int
+
+@target(os = "linux")
+extern "C" fn uname(buf MutPtr[UInt8]) Int32
+
+@target(os = "linux")
+@static_global var g_linux_epoll_packed Int = -1
+
+@target(os = "linux")
+@mem.no_heap
+fn linux_detect_x86_64_slow() Bool {
+    let p = unsafe { static_addr(g_linux_epoll_packed) }
+    let buf = unsafe { calloc(1 as USize, 512 as USize) }
+    var packed = 0
+    if (buf as Int) != 0 {
+        if unsafe { uname(buf) } == 0i32 {
+            // Linux `struct utsname`: 5 x char[65]; `machine` starts at offset 260 ('x' == 120u8 for x86_64)
+            if unsafe { ptr_read(ptr_add(buf as Ptr[UInt8], 260)) } == 120u8 {
+                packed = 1
+            }
+        }
+        unsafe { free(buf) }
+    }
+    unsafe { atomic_store_raw(p, packed, 2) }
+    packed != 0
+}
+
+@target(os = "linux")
+@inline
+@mem.no_heap
+fn linux_is_x86_64() Bool {
+    let p = unsafe { static_addr(g_linux_epoll_packed) }
+    let cached = unsafe { atomic_load_raw(p, 1) }
+    if cached >= 0 { return cached != 0 }
+    linux_detect_x86_64_slow()
+}
+
+@target(os = "linux")
+@inline
+@mem.no_heap
+fn linux_sys_nr(x86_nr Int, aarch64_nr Int) Int {
+    if linux_is_x86_64() { x86_nr } else { aarch64_nr }
+}
+
+@target(os = "linux")
+@inline
+@mem.no_heap
+fn linux_syscall1(nr Int, a1 Int) Int {
+    unsafe { syscall(nr, a1, 0, 0, 0, 0, 0) }
+}
+
+@target(os = "linux")
+@inline
+@mem.no_heap
+fn linux_syscall2(nr Int, a1 Int, a2 Int) Int {
+    unsafe { syscall(nr, a1, a2, 0, 0, 0, 0) }
+}
+
+@target(os = "linux")
+@inline
+@mem.no_heap
+fn linux_syscall3(nr Int, a1 Int, a2 Int, a3 Int) Int {
+    unsafe { syscall(nr, a1, a2, a3, 0, 0, 0) }
+}
+
+@target(os = "linux")
+@inline
+@mem.no_heap
+fn linux_syscall4(nr Int, a1 Int, a2 Int, a3 Int, a4 Int) Int {
+    unsafe { syscall(nr, a1, a2, a3, a4, 0, 0) }
+}
+
+@target(os = "linux")
+@inline
+@mem.no_heap
+fn linux_syscall5(nr Int, a1 Int, a2 Int, a3 Int, a4 Int, a5 Int) Int {
+    unsafe { syscall(nr, a1, a2, a3, a4, a5, 0) }
 }
 
 @target(os = "linux")
@@ -27,12 +125,6 @@ extern "C" fn getcwd(buf MutPtr[UInt8], sz USize) MutPtr[UInt8]
 extern "C" fn access(path Ptr[UInt8], mode Int32) Int32
 
 @target(os = "linux")
-extern "C" fn unlink(path Ptr[UInt8]) Int32
-
-@target(os = "linux")
-extern "C" fn mkdir(path Ptr[UInt8], mode UInt32) Int32
-
-@target(os = "linux")
 extern "C" fn fseeko(fp MutPtr[UInt8], off Int, whence Int32) Int32
 
 @target(os = "linux")
@@ -45,37 +137,10 @@ extern "C" fn __errno_location() Ptr[Int32]
 extern "C" fn time(t MutPtr[Int]) Int
 
 @target(os = "linux")
-extern "C" fn close(fd Int32) Int32
-
-@target(os = "linux")
 extern "C" fn read(fd Int32, buf MutPtr[UInt8], n USize) ISize
 
 @target(os = "linux")
 extern "C" fn lseek(fd Int32, off Int, whence Int32) Int
-
-@target(os = "linux")
-extern "C" fn ftruncate(fd Int32, len Int) Int32
-
-@target(os = "linux")
-extern "C" fn symlinkat(target Ptr[UInt8], fd Int32, linkpath Ptr[UInt8]) Int32
-
-@target(os = "linux")
-extern "C" fn readlinkat(fd Int32, path Ptr[UInt8], buf MutPtr[UInt8], bufsiz USize) ISize
-
-@target(os = "linux")
-extern "C" fn linkat(fd1 Int32, path1 Ptr[UInt8], fd2 Int32, path2 Ptr[UInt8], flag Int32) Int32
-
-@target(os = "linux")
-extern "C" fn unlinkat(fd Int32, path Ptr[UInt8], flag Int32) Int32
-
-@target(os = "linux")
-extern "C" fn mkdirat(fd Int32, path Ptr[UInt8], mode UInt32) Int32
-
-@target(os = "linux")
-extern "C" fn renameat(fromfd Int32, from Ptr[UInt8], tofd Int32, to Ptr[UInt8]) Int32
-
-@target(os = "linux")
-extern "C" fn utimensat(fd Int32, path Ptr[UInt8], times Ptr[UInt8], flag Int32) Int32
 
 @target(os = "linux")
 @ffi.repr(C)
@@ -132,17 +197,15 @@ pub fn pal_path_exists(path Ptr[UInt8]) Int {
 @target(os = "linux")
 @mem.no_heap
 pub fn pal_unlink(path Ptr[UInt8]) Int {
-    unsafe {
-        if unlink(path) == 0i32 { 1 } else { 0 }
-    }
+    // SYS_unlinkat(AT_FDCWD=-100, path, 0): x86_64=263, aarch64=35
+    if linux_syscall3(linux_sys_nr(263, 35), -100, path as Int, 0) == 0 { 1 } else { 0 }
 }
 
 @target(os = "linux")
 @mem.no_heap
 pub fn pal_mkdir(path Ptr[UInt8]) Int {
-    unsafe {
-        if mkdir(path, 493u32) == 0i32 { 1 } else { 0 }
-    }
+    // SYS_mkdirat(AT_FDCWD=-100, path, 0755=493): x86_64=258, aarch64=34
+    if linux_syscall3(linux_sys_nr(258, 34), -100, path as Int, 493) == 0 { 1 } else { 0 }
 }
 
 @target(os = "linux")
@@ -205,7 +268,8 @@ fn linux_decode_dirfd(dir_fd Int) Int32 {
 @target(os = "linux")
 @mem.no_heap
 pub fn pal_close_fd(fd Int32) Int32 {
-    unsafe { close(fd) }
+    // SYS_close: x86_64=3, aarch64=57
+    linux_syscall1(linux_sys_nr(3, 57), fd as Int) as Int32
 }
 
 @target(os = "linux")
@@ -224,23 +288,26 @@ pub fn pal_lseek_fd(fd Int32, offset Int, whence Int32) Int {
 @target(os = "linux")
 @mem.no_heap
 pub fn pal_ftruncate_fd(fd Int32, size Int, out_err MutPtr[Int]) Int {
-    let rc = unsafe { ftruncate(fd, size) }
-    unsafe { ptr_write(out_err, if rc < 0i32 { pal_errno() as Int } else { 0 }) }
-    rc as Int
+    // SYS_ftruncate: x86_64=77, aarch64=46
+    let rc = linux_syscall2(linux_sys_nr(77, 46), fd as Int, size)
+    unsafe { ptr_write(out_err, if rc < 0 { pal_errno() as Int } else { 0 }) }
+    rc
 }
 
 @target(os = "linux")
 @mem.no_heap
 pub fn pal_symlinkat(target Ptr[UInt8], dir_fd Int, linkpath Ptr[UInt8], out_err MutPtr[Int]) Int {
-    let rc = unsafe { symlinkat(target, linux_decode_dirfd(dir_fd), linkpath) }
-    unsafe { ptr_write(out_err, if rc < 0i32 { pal_errno() as Int } else { 0 }) }
-    rc as Int
+    // SYS_symlinkat: x86_64=266, aarch64=36
+    let rc = linux_syscall3(linux_sys_nr(266, 36), target as Int, linux_decode_dirfd(dir_fd) as Int, linkpath as Int)
+    unsafe { ptr_write(out_err, if rc < 0 { pal_errno() as Int } else { 0 }) }
+    rc
 }
 
 @target(os = "linux")
 @mem.no_heap
 pub fn pal_readlinkat(dir_fd Int, path Ptr[UInt8], buf MutPtr[UInt8], cap Int, out_err MutPtr[Int]) Int {
-    let n = unsafe { readlinkat(linux_decode_dirfd(dir_fd), path, buf, cap as USize) as Int }
+    // SYS_readlinkat: x86_64=267, aarch64=78
+    let n = linux_syscall4(linux_sys_nr(267, 78), linux_decode_dirfd(dir_fd) as Int, path as Int, buf as Int, cap)
     unsafe { ptr_write(out_err, if n < 0 { pal_errno() as Int } else { 0 }) }
     n
 }
@@ -255,38 +322,54 @@ pub fn pal_linkat(
     flags Int,
     out_err MutPtr[Int]
 ) Int {
-    // AT_SYMLINK_FOLLOW = 0x400 (1024) on Linux
-    let at_flags = if (flags & 4) != 0 { 1024i32 } else { 0i32 }
-    let rc = unsafe { linkat(linux_decode_dirfd(old_dir_fd), old_path, linux_decode_dirfd(new_dir_fd), new_path, at_flags) }
-    unsafe { ptr_write(out_err, if rc < 0i32 { pal_errno() as Int } else { 0 }) }
-    rc as Int
+    // SYS_linkat: x86_64=265, aarch64=37; AT_SYMLINK_FOLLOW = 0x400 (1024)
+    let at_flags = if (flags & 4) != 0 { 1024 } else { 0 }
+    let rc = linux_syscall5(
+        linux_sys_nr(265, 37),
+        linux_decode_dirfd(old_dir_fd) as Int,
+        old_path as Int,
+        linux_decode_dirfd(new_dir_fd) as Int,
+        new_path as Int,
+        at_flags,
+    )
+    unsafe { ptr_write(out_err, if rc < 0 { pal_errno() as Int } else { 0 }) }
+    rc
 }
 
 @target(os = "linux")
 @mem.no_heap
 pub fn pal_unlinkat(dir_fd Int, path Ptr[UInt8], flags Int, out_err MutPtr[Int]) Int {
-    // AT_REMOVEDIR = 0x200 (512) on Linux
-    let at_flags = if (flags & 2) != 0 { 512i32 } else { 0i32 }
-    let rc = unsafe { unlinkat(linux_decode_dirfd(dir_fd), path, at_flags) }
-    unsafe { ptr_write(out_err, if rc < 0i32 { pal_errno() as Int } else { 0 }) }
-    rc as Int
+    // SYS_unlinkat: x86_64=263, aarch64=35; AT_REMOVEDIR = 0x200 (512)
+    let at_flags = if (flags & 2) != 0 { 512 } else { 0 }
+    let rc = linux_syscall3(linux_sys_nr(263, 35), linux_decode_dirfd(dir_fd) as Int, path as Int, at_flags)
+    unsafe { ptr_write(out_err, if rc < 0 { pal_errno() as Int } else { 0 }) }
+    rc
 }
 
 @target(os = "linux")
 @mem.no_heap
 pub fn pal_mkdirat(dir_fd Int, path Ptr[UInt8], mode Int, out_err MutPtr[Int]) Int {
+    // SYS_mkdirat: x86_64=258, aarch64=34
     let m = if mode > 0 { mode } else { 493 }
-    let rc = unsafe { mkdirat(linux_decode_dirfd(dir_fd), path, m as UInt32) }
-    unsafe { ptr_write(out_err, if rc < 0i32 { pal_errno() as Int } else { 0 }) }
-    rc as Int
+    let rc = linux_syscall3(linux_sys_nr(258, 34), linux_decode_dirfd(dir_fd) as Int, path as Int, m)
+    unsafe { ptr_write(out_err, if rc < 0 { pal_errno() as Int } else { 0 }) }
+    rc
 }
 
 @target(os = "linux")
 @mem.no_heap
 pub fn pal_renameat(old_dir_fd Int, old_path Ptr[UInt8], new_dir_fd Int, new_path Ptr[UInt8], out_err MutPtr[Int]) Int {
-    let rc = unsafe { renameat(linux_decode_dirfd(old_dir_fd), old_path, linux_decode_dirfd(new_dir_fd), new_path) }
-    unsafe { ptr_write(out_err, if rc < 0i32 { pal_errno() as Int } else { 0 }) }
-    rc as Int
+    // SYS_renameat2(..., flags=0): x86_64=316, aarch64=276
+    let rc = linux_syscall5(
+        linux_sys_nr(316, 276),
+        linux_decode_dirfd(old_dir_fd) as Int,
+        old_path as Int,
+        linux_decode_dirfd(new_dir_fd) as Int,
+        new_path as Int,
+        0,
+    )
+    unsafe { ptr_write(out_err, if rc < 0 { pal_errno() as Int } else { 0 }) }
+    rc
 }
 
 @target(os = "linux")
@@ -297,11 +380,17 @@ pub fn pal_utimensat(dir_fd Int, path Ptr[UInt8], atime_ns Int, mtime_ns Int, fl
     let s1 = if mtime_ns == -1 || mtime_ns == -2 { 0 } else { mtime_ns / 1000000000 }
     let ns1 = if mtime_ns == -1 { 1073741822 } else if mtime_ns == -2 { 1073741823 } else { mtime_ns % 1000000000 }
     var ts = LinuxTimespec2 { s0 = s0, ns0 = ns0, s1 = s1, ns1 = ns1 }
-    // AT_SYMLINK_NOFOLLOW = 0x100 (256) on Linux
-    let at_flags = if (flags & 1) != 0 { 256i32 } else { 0i32 }
-    let rc = unsafe { utimensat(linux_decode_dirfd(dir_fd), path, mut_ptr_of(ts) as Ptr[UInt8], at_flags) }
-    unsafe { ptr_write(out_err, if rc < 0i32 { pal_errno() as Int } else { 0 }) }
-    rc as Int
+    // SYS_utimensat: x86_64=280, aarch64=88; AT_SYMLINK_NOFOLLOW = 0x100 (256)
+    let at_flags = if (flags & 1) != 0 { 256 } else { 0 }
+    let rc = linux_syscall4(
+        linux_sys_nr(280, 88),
+        linux_decode_dirfd(dir_fd) as Int,
+        path as Int,
+        mut_ptr_of(ts) as Int,
+        at_flags
+    )
+    unsafe { ptr_write(out_err, if rc < 0 { pal_errno() as Int } else { 0 }) }
+    rc
 }
 
 // =========================================================================
@@ -429,7 +518,7 @@ pub fn pal_net_socket(domain Int, stype Int) Int {
 @target(os = "linux")
 @mem.no_heap
 pub fn pal_net_close(fd Int) {
-    if fd >= 0 { unsafe { discard close(fd as Int32) } }
+    if fd >= 0 { discard pal_close_fd(fd as Int32) }
 }
 
 @target(os = "linux")
@@ -590,11 +679,11 @@ fn linux_unix_listen_into(su MutPtr[UInt8], path Ptr[UInt8], plen Int) Int {
         ptr_write(ptr_add(su, 1), 0u8)
         if n > 0 { discard memcpy(ptr_add(su, 2), path, n as USize) }
         ptr_write(ptr_add(su, 2 + n), 0u8)
-        discard unlink(ptr_add(su as Ptr[UInt8], 2))
+        discard pal_unlink(ptr_add(su as Ptr[UInt8], 2))
         let fd = socket(1i32, 1i32, 0i32) as Int
         if fd < 0 { return -1 }
         if bind(fd as Int32, su as Ptr[UInt8], 110u32) != 0i32 || listen(fd as Int32, 64i32) != 0i32 {
-            discard close(fd as Int32)
+            discard pal_close_fd(fd as Int32)
             return -1
         }
         fd
@@ -632,7 +721,7 @@ fn linux_unix_connect_into(su MutPtr[UInt8], path Ptr[UInt8], plen Int) Int {
         let fd = socket(1i32, 1i32, 0i32) as Int
         if fd < 0 { return -1 }
         if connect(fd as Int32, su as Ptr[UInt8], 110u32) != 0i32 {
-            discard close(fd as Int32)
+            discard pal_close_fd(fd as Int32)
             return -1
         }
         fd
@@ -921,39 +1010,16 @@ pub fn pal_net_connect_nb(fd Int, sa Ptr[UInt8], slen Int, out_inprog MutPtr[Int
 // --- Cross-OS Event Reactor (`epoll`, handles 12B packed x86_64 vs 16B aligned arm64/riscv64) ---
 
 @target(os = "linux")
-extern "C" fn epoll_create1(flags Int32) Int32
-
-@target(os = "linux")
 extern "C" fn epoll_ctl(epfd Int32, op Int32, fd Int32, ev MutPtr[UInt8]) Int32
 
 @target(os = "linux")
 extern "C" fn epoll_wait(epfd Int32, evs MutPtr[UInt8], maxevents Int32, timeout Int32) Int32
 
 @target(os = "linux")
-extern "C" fn uname(buf MutPtr[UInt8]) Int32
-
-@target(os = "linux")
-@static_global var g_linux_epoll_packed Int = -1
-
-@target(os = "linux")
+@inline
 @mem.no_heap
 fn linux_epoll_is_packed() Bool {
-    let p = unsafe { static_addr(g_linux_epoll_packed) }
-    let cached = unsafe { atomic_load_raw(p, 1) }
-    if cached >= 0 { return cached != 0 }
-    let buf = unsafe { calloc(1 as USize, 512 as USize) }
-    var packed = 0
-    if (buf as Int) != 0 {
-        if unsafe { uname(buf) } == 0i32 {
-            // Linux `struct utsname`: 5 x char[65]; `machine` starts at offset 260 ('x' == 120u8 for x86_64)
-            if unsafe { ptr_read(ptr_add(buf as Ptr[UInt8], 260)) } == 120u8 {
-                packed = 1
-            }
-        }
-        unsafe { free(buf) }
-    }
-    unsafe { atomic_store_raw(p, packed, 2) }
-    packed != 0
+    linux_is_x86_64()
 }
 
 @target(os = "linux")
@@ -966,8 +1032,8 @@ record LinuxEpollEvent16 {
 @target(os = "linux")
 @mem.no_heap
 pub fn pal_reactor_new() Int {
-    // EPOLL_CLOEXEC = 0x80000 (524288) on x86_64 & aarch64
-    unsafe { epoll_create1(524288i32) as Int }
+    // SYS_epoll_create1(EPOLL_CLOEXEC=0x80000=524288): x86_64=291, aarch64=20
+    linux_syscall1(linux_sys_nr(291, 20), 524288)
 }
 
 @target(os = "linux")
@@ -1055,7 +1121,7 @@ pub fn pal_reactor_wait(rfd Int, timeout_ms Int, cap Int) Int {
 @mem.no_heap
 pub fn pal_reactor_close(rfd Int) Int {
     if rfd >= 0 {
-        unsafe { discard close(rfd as Int32) }
+        discard pal_close_fd(rfd as Int32)
     }
     0
 }
@@ -1082,9 +1148,7 @@ pub fn pal_openat_flags(flags Int) Int {
     o
 }
 
-// Phase 12: Direct Linux fstat/fstatat, openat & opendir/readdir PAL (x86_64 + aarch64; 0 C11 glue).
-@target(os = "linux")
-extern "C" fn openat(dirfd Int32, path Ptr[UInt8], flags Int32, mode UInt32) Int32
+// Phase 12 / D-74 Wave 3: Direct Linux fstat/fstatat, raw SYS_openat & opendir/readdir PAL (x86_64 + aarch64; 0 C11 glue).
 @target(os = "linux")
 extern "C" fn fstat(fd Int32, st MutPtr[UInt8]) Int32
 @target(os = "linux")
@@ -1099,8 +1163,6 @@ extern "C" fn rewinddir(d MutPtr[UInt8])
 extern "C" fn readdir(d MutPtr[UInt8]) Ptr[UInt8]
 @target(os = "linux")
 extern "C" fn closedir(d MutPtr[UInt8]) Int32
-@target(os = "linux")
-extern "C" fn dup(fd Int32) Int32
 
 @target(os = "linux")
 @ffi.repr(C)
@@ -1112,9 +1174,10 @@ record LinuxStat144 {
 @target(os = "linux")
 @mem.no_heap
 pub fn pal_openat(dir_fd Int, path Ptr[UInt8], oflags Int, mode Int, out_err MutPtr[Int]) Int {
-    let m = (if mode > 0 { mode } else { 420 }) as UInt32
-    let fd = unsafe { openat(dir_fd as Int32, path, oflags as Int32, m) as Int }
-    unsafe { ptr_write(out_err, if fd < 0 { pal_errno() } else { 0 }) }
+    // SYS_openat: x86_64=257, aarch64=56
+    let m = if mode > 0 { mode } else { 420 }
+    let fd = linux_syscall4(linux_sys_nr(257, 56), linux_decode_dirfd(dir_fd) as Int, path as Int, oflags, m)
+    unsafe { ptr_write(out_err, if fd < 0 { pal_errno() as Int } else { 0 }) }
     fd
 }
 
@@ -1186,18 +1249,17 @@ pub fn pal_dir_open(path Ptr[UInt8], out_err MutPtr[Int]) Int {
 @target(os = "linux")
 @mem.no_heap
 pub fn pal_dir_open_fd(dir_fd Int, out_err MutPtr[Int]) Int {
-    let dfd = unsafe { dup(dir_fd as Int32) }
+    // SYS_dup: x86_64=32, aarch64=23
+    let dfd = linux_syscall1(linux_sys_nr(32, 23), dir_fd) as Int32
     if dfd < 0i32 {
-        unsafe { ptr_write(out_err, pal_errno()) }
+        unsafe { ptr_write(out_err, pal_errno() as Int) }
         return 0
     }
     let d = unsafe { fdopendir(dfd) }
     if (d as Int) == 0 {
-        let e = pal_errno()
-        unsafe {
-            discard close(dfd)
-            ptr_write(out_err, e)
-        }
+        let e = pal_errno() as Int
+        discard pal_close_fd(dfd)
+        unsafe { ptr_write(out_err, e) }
         return 0
     }
     unsafe {
@@ -1261,4 +1323,143 @@ pub fn pal_http_temp_dir(dst MutPtr[UInt8], cap Int) Int {
         ptr_write((dst as Int + 4) as MutPtr[UInt8], 0u8)
     }
     4
+}
+
+// =========================================================================
+// D-74 Wave 3: Direct Linux Raw Syscall CSPRNG (`SYS_getrandom`) & `/proc/self/cmdline`
+// =========================================================================
+
+@target(os = "linux")
+@mem.no_heap
+fn linux_read_urandom_into(path Ptr[UInt8], dst MutPtr[UInt8], n Int, got_init Int, out_err MutPtr[Int]) Int {
+    let fd = linux_syscall4(linux_sys_nr(257, 56), -100, path as Int, 0, 0) // SYS_openat(AT_FDCWD, "/dev/urandom", O_RDONLY, 0)
+    if fd < 0 {
+        unsafe { ptr_write(out_err, pal_errno() as Int) }
+        return 0
+    }
+    var got = got_init
+    while got < n {
+        let r = unsafe { read(fd as Int32, (dst as Int + got) as MutPtr[UInt8], (n - got) as USize) as Int }
+        if r > 0 {
+            got += r
+        } else if r < 0 && pal_errno() == 4i32 {
+            continue
+        } else {
+            let e = if r < 0 { pal_errno() as Int } else { 5 }
+            discard pal_close_fd(fd as Int32)
+            unsafe { ptr_write(out_err, e) }
+            return 0
+        }
+    }
+    discard pal_close_fd(fd as Int32)
+    unsafe { ptr_write(out_err, 0) }
+    1
+}
+
+@target(os = "linux")
+@mem.no_heap
+pub fn pal_random_bytes(dst MutPtr[UInt8], n Int, out_err MutPtr[Int]) Int {
+    // SYS_getrandom(buf, buflen, 0): x86_64=318, aarch64=278
+    let nr_getrandom = linux_sys_nr(318, 278)
+    var got = 0
+    while got < n {
+        let r = linux_syscall3(nr_getrandom, (dst as Int) + got, n - got, 0)
+        if r > 0 {
+            got += r
+        } else if r < 0 && pal_errno() == 4i32 {
+            continue
+        } else if r < 0 && pal_errno() == 38i32 {
+            // ENOSYS: fall back to `/dev/urandom` via SYS_openat
+            var path = LinuxPath16 { w0 = 7021803615734293551, w1 = 1836016750 }
+            return linux_read_urandom_into(mut_ptr_of(path) as Ptr[UInt8], dst, n, got, out_err)
+        } else {
+            let e = if r < 0 { pal_errno() as Int } else { 5 }
+            unsafe { ptr_write(out_err, e) }
+            return 0
+        }
+    }
+    unsafe { ptr_write(out_err, 0) }
+    1
+}
+
+@target(os = "linux")
+@mem.no_heap
+fn linux_read_proc_cmdline(path Ptr[UInt8]) Int {
+    let fd = linux_syscall4(linux_sys_nr(257, 56), -100, path as Int, 0, 0)
+    if fd < 0 { return 0 }
+    var cap = 1024
+    var total = 0
+    var buf = unsafe { malloc(cap as USize) }
+    if (buf as Int) == 0 {
+        discard pal_close_fd(fd as Int32)
+        return 0
+    }
+    while true {
+        let r = unsafe { read(fd as Int32, (buf as Int + total) as MutPtr[UInt8], (cap - total) as USize) as Int }
+        if r > 0 {
+            total += r
+            if total >= cap {
+                let next_cap = cap * 2
+                let nb = unsafe { realloc(buf, next_cap as USize) }
+                if (nb as Int) == 0 {
+                    unsafe { free(buf) }
+                    discard pal_close_fd(fd as Int32)
+                    return 0
+                }
+                buf = nb
+                cap = next_cap
+            }
+        } else if r < 0 && pal_errno() == 4i32 {
+            continue
+        } else {
+            break
+        }
+    }
+    discard pal_close_fd(fd as Int32)
+    if total <= 0 {
+        unsafe { free(buf) }
+        return 0
+    }
+    var count = 0
+    var i = 0
+    while i < total {
+        if unsafe { ptr_read((buf as Int + i) as Ptr[UInt8]) } == 0u8 {
+            count += 1
+        }
+        i += 1
+    }
+    if unsafe { ptr_read((buf as Int + total - 1) as Ptr[UInt8]) } != 0u8 {
+        count += 1
+    }
+    let list_cap = if count > 0 { count } else { 1 }
+    let list = unsafe { taut_rc_alloc_raw_abi(4, count, list_cap) }
+    if list == 0 {
+        unsafe { free(buf) }
+        return 0
+    }
+    unsafe { ptr_write((list + 32) as MutPtr[Int], -1) }
+    var pos = 0
+    var idx = 0
+    while pos < total && idx < count {
+        var end = pos
+        while end < total && unsafe { ptr_read((buf as Int + end) as Ptr[UInt8]) } != 0u8 {
+            end += 1
+        }
+        let item = unsafe { taut_text_new(buf as Int + pos, end - pos) }
+        unsafe { ptr_write((list + 40 + idx * 8) as MutPtr[Int], item) }
+        idx += 1
+        pos = end + 1
+    }
+    unsafe { free(buf) }
+    list
+}
+
+@target(os = "linux")
+@mem.no_heap
+pub fn pal_args_fallback(out_argc MutPtr[Int], out_argv MutPtr[Int]) Int {
+    discard out_argc
+    discard out_argv
+    // "/proc/self/cmdline\0" packed LE
+    var path = LinuxPath24 { w0 = 7310238724270485551, w1 = 7596557092445447788, w2 = 25966 }
+    linux_read_proc_cmdline(mut_ptr_of(path) as Ptr[UInt8])
 }

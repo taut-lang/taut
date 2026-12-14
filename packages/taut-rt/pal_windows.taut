@@ -1252,3 +1252,48 @@ pub fn pal_http_temp_dir(dst MutPtr[UInt8], cap Int) Int {
     }
     1
 }
+
+// =========================================================================
+// D-74 Wave 3: Direct Windows CSPRNG (`BCryptGenRandom`) & `__p___argc/__p___argv`
+// =========================================================================
+
+@target(os = "windows")
+extern "C" fn BCryptGenRandom(alg Int, buf MutPtr[UInt8], cb UInt32, flags UInt32) Int32
+
+@target(os = "windows")
+extern "C" fn __p___argc() Ptr[Int32]
+
+@target(os = "windows")
+extern "C" fn __p___argv() Ptr[Int]
+
+@target(os = "windows")
+@mem.no_heap
+pub fn pal_random_bytes(dst MutPtr[UInt8], n Int, out_err MutPtr[Int]) Int {
+    // BCRYPT_USE_SYSTEM_PREFERRED_RNG = 0x2
+    let st = unsafe { BCryptGenRandom(0, dst, n as UInt32, 2u32) }
+    if st == 0i32 {
+        unsafe { ptr_write(out_err, 0) }
+        1
+    } else {
+        unsafe { ptr_write(out_err, 5) } // EIO
+        0
+    }
+}
+
+@target(os = "windows")
+@mem.no_heap
+pub fn pal_args_fallback(out_argc MutPtr[Int], out_argv MutPtr[Int]) Int {
+    unsafe {
+        let ap = __p___argc()
+        let av = __p___argv()
+        if (ap as Int) != 0 && (av as Int) != 0 {
+            let c = ptr_read(ap) as Int
+            let v = ptr_read(av)
+            if c > 0 && v != 0 {
+                ptr_write(out_argc, c)
+                ptr_write(out_argv, v)
+            }
+        }
+    }
+    0
+}

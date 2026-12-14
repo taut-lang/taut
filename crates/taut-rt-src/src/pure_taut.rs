@@ -588,7 +588,7 @@ pub const RT_SYNC_ABI_RENAME_EXPORTS: &[(&str, &str)] = &[
     ("__pure_taut_async_block_on", "taut_async_block_on"),
 ];
 
-/// 130 exported Pure-Taut cross-OS PAL C-ABI symbols from `packages/taut-rt/`.
+/// 132 exported Pure-Taut cross-OS PAL C-ABI symbols from `packages/taut-rt/`.
 pub const RT_PAL_EXPORTS: &[&str] = &[
     "taut_raw_alloc",
     "taut_raw_free",
@@ -720,6 +720,8 @@ pub const RT_PAL_EXPORTS: &[&str] = &[
     "taut_sys_http_sse_eof",
     "taut_sys_http_sse_error",
     "taut_sys_http_sse_close",
+    "taut_sys_random_bytes",
+    "taut_sys_args",
 ];
 
 pub const ZERO_COPY_NO_MALLOC_PAL_EXPORTS: &[&str] = &[
@@ -756,6 +758,7 @@ pub const ZERO_COPY_NO_MALLOC_PAL_EXPORTS: &[&str] = &[
     "taut_sys_http_sse_eof",
     "taut_sys_http_sse_error",
     "taut_sys_http_sse_close",
+    "taut_sys_random_bytes",
 ];
 
 pub const FORBIDDEN_CLOCK_CALLS: &[&str] = &[
@@ -779,7 +782,7 @@ mod tests {
         assert_eq!(RT_CORE_EXPORTS.len(), 36);
         assert_eq!(RT_CORE_ABI_EXPORTS.len(), 256);
         assert_eq!(RT_SYNC_ABI_EXPORTS.len(), 68);
-        assert_eq!(RT_PAL_EXPORTS.len(), 130);
+        assert_eq!(RT_PAL_EXPORTS.len(), 132);
         for (label, list) in [
             ("rt_core", RT_CORE_EXPORTS),
             ("core_abi", RT_CORE_ABI_EXPORTS),
