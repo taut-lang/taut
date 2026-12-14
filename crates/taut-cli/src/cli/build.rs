@@ -1510,12 +1510,12 @@ pub(crate) fn cmd_build_aot(args: &[String]) -> ExitCode {
             p.display()
         );
     }
-    let needs_gpu_export = [&emit_msl, &emit_cuda, &emit_stablehlo, &emit_wgsl, &emit_webgpu, &emit_spirv_glsl]
+    let needs_gpu_export = [&emit_msl, &emit_cuda, &emit_hip, &emit_stablehlo, &emit_wgsl, &emit_webgpu, &emit_spirv_glsl, &emit_mlir]
         .iter()
         .any(|p| p.is_some());
     let gpu_analysis = if needs_gpu_export {
         let ga = report.mir.gpu_analysis();
-        if let Err(error) = taut_gpu::gpu_shader::validate_graph_export_precision(&ga) {
+        if let Err(error) = taut_syntax::gpu_ir::validate_graph_export_precision(&ga) {
             eprintln!("{error}");
             return ExitCode::from(1);
         }
@@ -1523,111 +1523,51 @@ pub(crate) fn cmd_build_aot(args: &[String]) -> ExitCode {
     } else {
         None
     };
-    if let Some(p) = &emit_msl {
-        if let Some(parent) = p.parent() {
-            if !parent.as_os_str().is_empty() {
-                let _ = fs::create_dir_all(parent);
+    let gpu_mod_stem = Path::new(&file)
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("taut_gpu");
+    let emit_gpu_flag = |out_opt: &Option<PathBuf>, kind: &str, label: &str| -> Result<(), ExitCode> {
+        if let Some(p) = out_opt {
+            if let Some(parent) = p.parent() {
+                if !parent.as_os_str().is_empty() {
+                    let _ = fs::create_dir_all(parent);
+                }
             }
-        }
-        let msl = taut_gpu::gpu_shader::emit_msl(&prog, gpu_analysis.as_ref().unwrap());
-        let _ = fs::write(p, &msl);
-        println!("Emitted Apple Metal MSL ({} bytes) -> `{}`", msl.len(), p.display());
-    }
-    if let Some(p) = &emit_wgsl {
-        if let Some(parent) = p.parent() {
-            if !parent.as_os_str().is_empty() {
-                let _ = fs::create_dir_all(parent);
+            let emitted = match taut_lower::gpu_bridge::emit_gpu_artifact(
+                &prog,
+                gpu_analysis.as_ref().unwrap(),
+                gpu_mod_stem,
+                kind,
+                None,
+            ) {
+                Ok(source) => source,
+                Err(error) => {
+                    eprintln!("{error}");
+                    return Err(ExitCode::from(1));
+                }
+            };
+            if let Err(error) = fs::write(p, &emitted) {
+                eprintln!("{}: {error}", p.display());
+                return Err(ExitCode::from(1));
             }
+            println!("Emitted {label} ({} bytes) -> `{}`", emitted.len(), p.display());
         }
-        let wgsl = match taut_gpu::gpu_shader::emit_wgsl(&prog, gpu_analysis.as_ref().unwrap()) {
-            Ok(source) => source,
-            Err(error) => { eprintln!("{error}"); return ExitCode::from(1); }
-        };
-        if let Err(error) = fs::write(p, &wgsl) { eprintln!("{}: {error}", p.display()); return ExitCode::from(1); }
-        println!("Emitted WebGPU WGSL ({} bytes) -> `{}`", wgsl.len(), p.display());
-    }
-    if let Some(p) = &emit_cuda {
-        if let Some(parent) = p.parent() {
-            if !parent.as_os_str().is_empty() {
-                let _ = fs::create_dir_all(parent);
-            }
+        Ok(())
+    };
+    for (flag, kind, label) in [
+        (&emit_msl, "msl", "Apple Metal MSL"),
+        (&emit_wgsl, "wgsl", "WebGPU WGSL"),
+        (&emit_cuda, "cuda", "NVIDIA CUDA C++/PTX"),
+        (&emit_hip, "hip", "AMD ROCm HIP"),
+        (&emit_spirv_glsl, "spirv-glsl", "Vulkan 1.3 GLSL/SPIR-V"),
+        (&emit_stablehlo, "stablehlo", "Google TPU / XLA StableHLO MLIR"),
+        (&emit_mlir, "mlir", "Pluggable Linalg+GPU MLIR"),
+        (&emit_webgpu, "webgpu", "Browser WebGPU ESM Host"),
+    ] {
+        if let Err(code) = emit_gpu_flag(flag, kind, label) {
+            return code;
         }
-        let cuda = taut_gpu::gpu_shader::emit_cuda(&prog, gpu_analysis.as_ref().unwrap());
-        let _ = fs::write(p, &cuda);
-        println!("Emitted NVIDIA CUDA C++/PTX ({} bytes) -> `{}`", cuda.len(), p.display());
-    }
-    if let Some(p) = &emit_hip {
-        if let Some(parent) = p.parent() {
-            if !parent.as_os_str().is_empty() {
-                let _ = fs::create_dir_all(parent);
-            }
-        }
-        let stem = Path::new(&file)
-            .file_stem()
-            .and_then(|s| s.to_str())
-            .unwrap_or("taut_gpu");
-        let hip = match super::pure_gpu::emit_gpu_shader_via_pure_tool(&prog, stem, "hip") {
-            Ok(source) => source,
-            Err(error) => { eprintln!("{error}"); return ExitCode::from(1); }
-        };
-        if let Err(error) = fs::write(p, &hip) { eprintln!("{}: {error}", p.display()); return ExitCode::from(1); }
-        println!("Emitted AMD ROCm HIP ({} bytes) -> `{}`", hip.len(), p.display());
-    }
-    if let Some(p) = &emit_spirv_glsl {
-        if let Some(parent) = p.parent() {
-            if !parent.as_os_str().is_empty() {
-                let _ = fs::create_dir_all(parent);
-            }
-        }
-        let glsl = taut_gpu::gpu_shader::emit_spirv_glsl(&prog, gpu_analysis.as_ref().unwrap());
-        let _ = fs::write(p, &glsl);
-        println!("Emitted Vulkan 1.3 GLSL/SPIR-V ({} bytes) -> `{}`", glsl.len(), p.display());
-    }
-    if let Some(p) = &emit_stablehlo {
-        if let Some(parent) = p.parent() {
-            if !parent.as_os_str().is_empty() {
-                let _ = fs::create_dir_all(parent);
-            }
-        }
-        let mlir = match taut_gpu::gpu_shader::emit_stablehlo(&prog, gpu_analysis.as_ref().unwrap()) {
-            Ok(mlir) => mlir,
-            Err(error) => { eprintln!("{error}"); return ExitCode::from(1); }
-        };
-        if let Err(error) = fs::write(p, &mlir) {
-            eprintln!("could not write StableHLO to {}: {error}", p.display());
-            return ExitCode::from(1);
-        }
-        println!("Emitted Google TPU / XLA StableHLO MLIR ({} bytes) -> `{}`", mlir.len(), p.display());
-    }
-    if let Some(p) = &emit_mlir {
-        if let Some(parent) = p.parent() {
-            if !parent.as_os_str().is_empty() {
-                let _ = fs::create_dir_all(parent);
-            }
-        }
-        let mlir = taut_gpu::tile_ir::emit_mlir::emit_program_mlir(
-            &prog,
-            taut_gpu::tile_ir::GpuOptConfig::all(),
-            taut_gpu::tile_ir::emit_mlir::GpuArchTarget::NvidiaHopperSm90,
-        );
-        if let Err(error) = fs::write(p, &mlir) {
-            eprintln!("could not write MLIR to {}: {error}", p.display());
-            return ExitCode::from(1);
-        }
-        println!("Emitted Pluggable Linalg+GPU MLIR ({} bytes) -> `{}`", mlir.len(), p.display());
-    }
-    if let Some(p) = &emit_webgpu {
-        if let Some(parent) = p.parent() {
-            if !parent.as_os_str().is_empty() {
-                let _ = fs::create_dir_all(parent);
-            }
-        }
-        let mjs = match taut_gpu::gpu_shader::emit_webgpu_host_mjs(&prog, gpu_analysis.as_ref().unwrap()) {
-            Ok(source) => source,
-            Err(error) => { eprintln!("{error}"); return ExitCode::from(1); }
-        };
-        if let Err(error) = fs::write(p, &mjs) { eprintln!("{}: {error}", p.display()); return ExitCode::from(1); }
-        println!("Emitted Browser WebGPU ESM Host ({} bytes) -> `{}`", mjs.len(), p.display());
     }
     if opts.resolved_target.as_ref().is_some_and(|t| t.is_wasm())
         && matches!(opts.output_kind, taut_llvm::llvm_aot::OutputKind::Executable)

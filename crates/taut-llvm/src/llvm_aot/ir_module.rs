@@ -101,7 +101,7 @@ fn emit_llvm_ir_units_inner(
         program,
         effective_mir.map(|m| &m.infallible_casts),
         effective_mir.map(|m| &m.hir),
-        |p| crate::gpu_shader::inline_embedded_gpu_shaders_with_analysis(p, &gpu_analysis),
+        |p| taut_lower::gpu_bridge::inline_embedded_gpu_shaders_with_analysis(p, &gpu_analysis),
     )?;
     let layouts = LayoutTable::compute(&prepared);
     taut_lower::mir_prep::preprocess_program_for_mir_llvm(&mut prepared.program, &layouts);

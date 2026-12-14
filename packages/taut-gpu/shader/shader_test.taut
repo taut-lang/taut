@@ -1,0 +1,88 @@
+// packages/taut-gpu/shader/shader_test.taut
+// Pure-Taut unit tests for full structured GPU shader lowering (`D-75` Stage 1 Wave 1D).
+
+import std.encoding.json
+
+pure fn sample_pointwise_bundle() Text {
+    "{\"bundle_version\":2,\"module\":\"probe\",\"structs\":[{\"name\":\"Params\",\"fields\":[{\"name\":\"n\",\"ty\":\"Int32\"},{\"name\":\"scale\",\"ty\":\"Float32\"}]}],\"kernels\":[{\"name\":\"difference\",\"wg\":[2,1,1],\"bounded_grid\":[8,1,1],\"is_bounded\":true,\"simdgroup_mma\":false,\"params\":[{\"name\":\"a\",\"ty\":\"List[Float32]\",\"elem_ty\":\"Float32\",\"is_inout\":false,\"is_buf\":true,\"sw_bytes\":0,\"sw_signed\":false,\"bf16_buf\":false},{\"name\":\"b\",\"ty\":\"List[Float32]\",\"elem_ty\":\"Float32\",\"is_inout\":false,\"is_buf\":true,\"sw_bytes\":0,\"sw_signed\":false,\"bf16_buf\":false},{\"name\":\"out\",\"ty\":\"List[Float32]\",\"elem_ty\":\"Float32\",\"is_inout\":true,\"is_buf\":true,\"sw_bytes\":0,\"sw_signed\":false,\"bf16_buf\":false}],\"body\":{\"s\":[{\"k\":\"let\",\"n\":\"i\",\"m\":false,\"v\":{\"k\":\"call\",\"c\":{\"k\":\"ident\",\"n\":\"gpu_global_id_x\"},\"a\":[]}},{\"k\":\"let\",\"n\":\"delta\",\"m\":false,\"v\":{\"k\":\"bin\",\"op\":\"-\",\"l\":{\"k\":\"index\",\"t\":{\"k\":\"ident\",\"n\":\"b\"},\"i\":{\"k\":\"ident\",\"n\":\"i\"}},\"r\":{\"k\":\"index\",\"t\":{\"k\":\"ident\",\"n\":\"a\"},\"i\":{\"k\":\"ident\",\"n\":\"i\"}}}},{\"k\":\"assign\",\"op\":\"=\",\"t\":{\"k\":\"index\",\"t\":{\"k\":\"ident\",\"n\":\"out\"},\"i\":{\"k\":\"ident\",\"n\":\"i\"}},\"v\":{\"k\":\"bin\",\"op\":\"*\",\"l\":{\"k\":\"ident\",\"n\":\"delta\"},\"r\":{\"k\":\"index\",\"t\":{\"k\":\"ident\",\"n\":\"b\"},\"i\":{\"k\":\"ident\",\"n\":\"i\"}}}}]}}],\"ast_graphs\":[],\"dispatch_contracts\":{\"difference\":{\"grid\":[8,1,1],\"group\":[2,1,1],\"bindings\":[{\"bytes\":32,\"storage\":true,\"writable\":false},{\"bytes\":32,\"storage\":true,\"writable\":false},{\"bytes\":32,\"storage\":true,\"writable\":true}]}},\"tensor_graphs\":[]}"
+}
+
+@test
+pub fn test_shader_bundle_all_six_backends_and_contracts() {
+    let b = match ShaderBundle.from_json(sample_pointwise_bundle()) {
+        Ok(v) => v
+        Err(_) => {
+            assert false
+            return
+        }
+    }
+    let msl = sh_emit_msl(b, "")
+    assert msl.contains("#include <metal_stdlib>")
+    assert msl.contains("kernel void difference(")
+    assert msl.contains("// @taut.dispatch.v1 ")
+
+    let wgsl = sh_emit_wgsl(b, "")
+    assert wgsl.contains("@compute @workgroup_size(2, 1, 1)")
+    assert wgsl.contains("fn difference(")
+    assert !wgsl.contains("enable f16;")
+    assert !wgsl.contains("enable subgroups;")
+
+    let mjs = sh_emit_webgpu_host_mjs(b, wgsl)
+    assert mjs.contains("export async function createTautWebGpu(")
+    assert mjs.contains("UNIFORM_LAYOUTS")
+    assert mjs.contains("dispatchContracts")
+
+    let cuda = sh_emit_cuda_or_hip(b, "", false)
+    assert cuda.contains("__global__ void difference(")
+
+    let hip = sh_emit_cuda_or_hip(b, "", true)
+    assert hip.contains("#include <hip/hip_runtime.h>")
+    assert hip.contains("difference(")
+
+    let glsl = sh_emit_spirv_glsl(b, "")
+    assert glsl.contains("#version 460")
+    assert glsl.contains("layout(local_size_x = 2, local_size_y = 1, local_size_z = 1) in;")
+
+    match sh_emit_pointwise_stablehlo(b) {
+        Ok(hlo) => {
+            assert hlo.contains("func.func public @difference(")
+            assert hlo.contains("tensor<8xf32>")
+            assert hlo.contains("stablehlo.subtract")
+            assert hlo.contains("stablehlo.multiply")
+        }
+        Err(_) => { assert false }
+    }
+}
+
+@test
+pub fn test_pointwise_stablehlo_rejects_non_lane_gather_fail_closed() {
+    let gather_json = "{\"bundle_version\":2,\"module\":\"g\",\"structs\":[],\"kernels\":[{\"name\":\"bounded\",\"wg\":[4,1,1],\"bounded_grid\":[8,1,1],\"is_bounded\":true,\"simdgroup_mma\":false,\"params\":[{\"name\":\"input\",\"ty\":\"List[Float32]\",\"elem_ty\":\"Float32\",\"is_inout\":false,\"is_buf\":true,\"sw_bytes\":0,\"sw_signed\":false,\"bf16_buf\":false},{\"name\":\"out\",\"ty\":\"List[Float32]\",\"elem_ty\":\"Float32\",\"is_inout\":true,\"is_buf\":true,\"sw_bytes\":0,\"sw_signed\":false,\"bf16_buf\":false}],\"body\":{\"s\":[{\"k\":\"let\",\"n\":\"i\",\"m\":false,\"v\":{\"k\":\"call\",\"c\":{\"k\":\"ident\",\"n\":\"gpu_global_id_x\"},\"a\":[]}},{\"k\":\"assign\",\"op\":\"=\",\"t\":{\"k\":\"index\",\"t\":{\"k\":\"ident\",\"n\":\"out\"},\"i\":{\"k\":\"ident\",\"n\":\"i\"}},\"v\":{\"k\":\"index\",\"t\":{\"k\":\"ident\",\"n\":\"input\"},\"i\":{\"k\":\"bin\",\"op\":\"+\",\"l\":{\"k\":\"bin\",\"op\":\"*\",\"l\":{\"k\":\"int\",\"v\":2},\"r\":{\"k\":\"ident\",\"n\":\"i\"}},\"r\":{\"k\":\"int\",\"v\":1}}}}]}}],\"ast_graphs\":[],\"dispatch_contracts\":{},\"tensor_graphs\":[]}"
+    let b = match ShaderBundle.from_json(gather_json) {
+        Ok(v) => v
+        Err(_) => {
+            assert false
+            return
+        }
+    }
+    match sh_emit_pointwise_stablehlo(b) {
+        Ok(_) => { assert false }
+        Err(msg) => {
+            assert msg.contains("StableHLO cannot lower @gpu.kernel `bounded`")
+        }
+    }
+}
+
+@test
+pub fn test_wgsl_bf16_packed_helpers_hoisted() {
+    let bf_json = "{\"bundle_version\":2,\"module\":\"bf\",\"structs\":[],\"kernels\":[{\"name\":\"widen\",\"is_bounded\":false,\"simdgroup_mma\":false,\"params\":[{\"name\":\"input\",\"ty\":\"List[BFloat16]\",\"elem_ty\":\"BFloat16\",\"is_inout\":false,\"is_buf\":true,\"sw_bytes\":0,\"sw_signed\":false,\"bf16_buf\":true},{\"name\":\"output\",\"ty\":\"List[Float32]\",\"elem_ty\":\"Float32\",\"is_inout\":true,\"is_buf\":true,\"sw_bytes\":0,\"sw_signed\":false,\"bf16_buf\":false}],\"body\":{\"s\":[{\"k\":\"let\",\"n\":\"i\",\"m\":false,\"v\":{\"k\":\"call\",\"c\":{\"k\":\"ident\",\"n\":\"gpu_global_id_x\"},\"a\":[]}},{\"k\":\"assign\",\"op\":\"=\",\"t\":{\"k\":\"index\",\"t\":{\"k\":\"ident\",\"n\":\"output\"},\"i\":{\"k\":\"ident\",\"n\":\"i\"}},\"v\":{\"k\":\"cast\",\"ty\":\"Float32\",\"e\":{\"k\":\"index\",\"t\":{\"k\":\"ident\",\"n\":\"input\"},\"i\":{\"k\":\"ident\",\"n\":\"i\"}}}}]}}],\"ast_graphs\":[],\"dispatch_contracts\":{},\"tensor_graphs\":[]}"
+    let b = match ShaderBundle.from_json(bf_json) {
+        Ok(v) => v
+        Err(_) => {
+            assert false
+            return
+        }
+    }
+    let wgsl = sh_emit_wgsl(b, "")
+    assert wgsl.contains("fn taut_bf16_to_f32(")
+    assert !wgsl.contains("enable f16;")
+}

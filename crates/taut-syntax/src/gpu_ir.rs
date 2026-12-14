@@ -881,3 +881,299 @@ pub fn fold_gpu_target_capabilities_in_fn(
         _ => f.clone(),
     }
 }
+
+/// The graph shader ABIs expose binary16, bfloat16 and binary32 activations; reject Float64 fail-closed (`E0844`).
+pub fn validate_graph_export_precision(analysis: &GpuProgramAnalysis) -> Result<(), String> {
+    if let Some(name) = analysis.f64_shader_items.first() {
+        return Err(format!(
+            "E0844: GPU shader export cannot preserve Float64 in `{name}`; use host evaluation or explicitly convert the graph inputs to Float32"
+        ));
+    }
+    Ok(())
+}
+
+/// Summary of `gpu_embedded_*` intrinsic calls present in a `Program`.
+#[derive(Debug, Clone, Default)]
+pub struct EmbeddedGpuNeeds {
+    /// `[msl, wgsl, cuda, stablehlo, plan]`
+    pub basic: [bool; 5],
+    /// Unique `(kind, opt_spec)` pairs for `gpu_embedded_{msl,plan,cuda,stablehlo}_opt(spec)`
+    /// where `0=msl, 1=plan, 2=cuda, 3=stablehlo`.
+    pub opt_specs: BTreeSet<(u8, String)>,
+}
+
+impl EmbeddedGpuNeeds {
+    pub fn is_empty(&self) -> bool {
+        !self.basic.iter().any(|&b| b) && self.opt_specs.is_empty()
+    }
+}
+
+pub fn scan_embedded_gpu_calls(prog: &Program) -> EmbeddedGpuNeeds {
+    let mut needs = EmbeddedGpuNeeds::default();
+    for item in &prog.items {
+        match item {
+            Item::Fn(f) => scan_block_for_embedded_gpu(&f.body, &mut needs),
+            Item::Impl(imp) => {
+                for m in &imp.methods {
+                    scan_block_for_embedded_gpu(&m.body, &mut needs);
+                }
+            }
+            _ => {}
+        }
+    }
+    needs
+}
+
+pub fn replace_embedded_gpu_calls(
+    prog: &mut Program,
+    srcs: &[Option<&str>; 5],
+    opt_cache: &BTreeMap<(u8, String), String>,
+) {
+    for item in &mut prog.items {
+        match item {
+            Item::Fn(f) => replace_block_embedded_gpu(&mut f.body, srcs, opt_cache),
+            Item::Impl(imp) => {
+                for m in &mut imp.methods {
+                    replace_block_embedded_gpu(&mut m.body, srcs, opt_cache);
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+fn scan_block_for_embedded_gpu(blk: &Block, needs: &mut EmbeddedGpuNeeds) {
+    for s in &blk.stmts {
+        match s {
+            Stmt::Let { value, .. } | Stmt::Expr { expr: value, .. } => {
+                scan_expr_for_embedded_gpu(value, needs);
+            }
+            Stmt::Assign { target, value, .. } => {
+                scan_expr_for_embedded_gpu(target, needs);
+                scan_expr_for_embedded_gpu(value, needs);
+            }
+            Stmt::Return { value: Some(v), .. } => scan_expr_for_embedded_gpu(v, needs),
+            Stmt::Assert { cond, .. } => scan_expr_for_embedded_gpu(cond, needs),
+            Stmt::While { cond, body, .. } => {
+                scan_expr_for_embedded_gpu(cond, needs);
+                scan_block_for_embedded_gpu(body, needs);
+            }
+            Stmt::For { iter, body, .. } => {
+                scan_expr_for_embedded_gpu(iter, needs);
+                scan_block_for_embedded_gpu(body, needs);
+            }
+            Stmt::Phase { body, .. } | Stmt::Defer { body, .. } => {
+                scan_block_for_embedded_gpu(body, needs);
+            }
+            _ => {}
+        }
+    }
+    if let Some(t) = &blk.tail {
+        scan_expr_for_embedded_gpu(t, needs);
+    }
+}
+
+fn scan_expr_for_embedded_gpu(expr: &Expr, needs: &mut EmbeddedGpuNeeds) {
+    match &expr.kind {
+        ExprKind::Call { callee, args } => {
+            if args.is_empty() {
+                if let ExprKind::Ident(name) = &callee.kind {
+                    match name.as_str() {
+                        "gpu_embedded_msl" => { needs.basic[0] = true; return; }
+                        "gpu_embedded_wgsl" => { needs.basic[1] = true; return; }
+                        "gpu_embedded_cuda" => { needs.basic[2] = true; return; }
+                        "gpu_embedded_stablehlo" => { needs.basic[3] = true; return; }
+                        "gpu_embedded_plan" => { needs.basic[4] = true; return; }
+                        _ => {}
+                    }
+                }
+            } else if args.len() == 1 {
+                if let (ExprKind::Ident(name), ExprKind::Str(spec)) = (&callee.kind, &args[0].value.kind) {
+                    let kind = match name.as_str() {
+                        "gpu_embedded_msl_opt" => Some(0u8),
+                        "gpu_embedded_plan_opt" => Some(1u8),
+                        "gpu_embedded_cuda_opt" => Some(2u8),
+                        "gpu_embedded_stablehlo_opt" => Some(3u8),
+                        _ => None,
+                    };
+                    if let Some(k) = kind {
+                        needs.opt_specs.insert((k, spec.clone()));
+                        return;
+                    }
+                }
+            }
+            scan_expr_for_embedded_gpu(callee, needs);
+            for a in args {
+                scan_expr_for_embedded_gpu(&a.value, needs);
+            }
+        }
+        ExprKind::Binary { left, right, .. } => {
+            scan_expr_for_embedded_gpu(left, needs);
+            scan_expr_for_embedded_gpu(right, needs);
+        }
+        ExprKind::Unary { expr: e, .. }
+        | ExprKind::Cast { expr: e, .. }
+        | ExprKind::Try(e)
+        | ExprKind::Field { target: e, .. }
+        | ExprKind::TupleIndex { target: e, .. } => scan_expr_for_embedded_gpu(e, needs),
+        ExprKind::Index { target, index } => {
+            scan_expr_for_embedded_gpu(target, needs);
+            scan_expr_for_embedded_gpu(index, needs);
+        }
+        ExprKind::If { cond, then_block, else_branch } => {
+            scan_expr_for_embedded_gpu(cond, needs);
+            scan_block_for_embedded_gpu(then_block, needs);
+            if let Some(eb) = else_branch {
+                scan_expr_for_embedded_gpu(eb, needs);
+            }
+        }
+        ExprKind::Match { scrutinee, arms } => {
+            scan_expr_for_embedded_gpu(scrutinee, needs);
+            for arm in arms {
+                if let Some(g) = &arm.guard {
+                    scan_expr_for_embedded_gpu(g, needs);
+                }
+                scan_expr_for_embedded_gpu(&arm.body, needs);
+            }
+        }
+        ExprKind::Block(b) | ExprKind::Unsafe(b) => scan_block_for_embedded_gpu(b, needs),
+        ExprKind::List(es) | ExprKind::Tuple(es) => {
+            for e in es {
+                scan_expr_for_embedded_gpu(e, needs);
+            }
+        }
+        ExprKind::RecordLit { fields, .. } => {
+            for (_, v) in fields {
+                scan_expr_for_embedded_gpu(v, needs);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn replace_block_embedded_gpu(
+    blk: &mut Block,
+    srcs: &[Option<&str>; 5],
+    opt_cache: &BTreeMap<(u8, String), String>,
+) {
+    for s in &mut blk.stmts {
+        match s {
+            Stmt::Let { value, .. } | Stmt::Expr { expr: value, .. } => {
+                replace_expr_embedded_gpu(value, srcs, opt_cache);
+            }
+            Stmt::Assign { target, value, .. } => {
+                replace_expr_embedded_gpu(target, srcs, opt_cache);
+                replace_expr_embedded_gpu(value, srcs, opt_cache);
+            }
+            Stmt::Return { value: Some(v), .. } => replace_expr_embedded_gpu(v, srcs, opt_cache),
+            Stmt::Assert { cond, .. } => replace_expr_embedded_gpu(cond, srcs, opt_cache),
+            Stmt::While { cond, body, .. } => {
+                replace_expr_embedded_gpu(cond, srcs, opt_cache);
+                replace_block_embedded_gpu(body, srcs, opt_cache);
+            }
+            Stmt::For { iter, body, .. } => {
+                replace_expr_embedded_gpu(iter, srcs, opt_cache);
+                replace_block_embedded_gpu(body, srcs, opt_cache);
+            }
+            Stmt::Phase { body, .. } | Stmt::Defer { body, .. } => {
+                replace_block_embedded_gpu(body, srcs, opt_cache);
+            }
+            _ => {}
+        }
+    }
+    if let Some(t) = &mut blk.tail {
+        replace_expr_embedded_gpu(t, srcs, opt_cache);
+    }
+}
+
+fn replace_expr_embedded_gpu(
+    expr: &mut Expr,
+    srcs: &[Option<&str>; 5],
+    opt_cache: &BTreeMap<(u8, String), String>,
+) {
+    if let ExprKind::Call { callee, args } = &expr.kind {
+        if args.is_empty() {
+            if let ExprKind::Ident(name) = &callee.kind {
+                let idx = match name.as_str() {
+                    "gpu_embedded_msl" => Some(0),
+                    "gpu_embedded_wgsl" => Some(1),
+                    "gpu_embedded_cuda" => Some(2),
+                    "gpu_embedded_stablehlo" => Some(3),
+                    "gpu_embedded_plan" => Some(4),
+                    _ => None,
+                };
+                if let Some(k) = idx {
+                    if let Some(s) = srcs[k] {
+                        expr.kind = ExprKind::Str(s.to_string());
+                        return;
+                    }
+                }
+            }
+        } else if args.len() == 1 {
+            if let (ExprKind::Ident(name), ExprKind::Str(spec)) = (&callee.kind, &args[0].value.kind) {
+                let kind = match name.as_str() {
+                    "gpu_embedded_msl_opt" => Some(0u8),
+                    "gpu_embedded_plan_opt" => Some(1u8),
+                    "gpu_embedded_cuda_opt" => Some(2u8),
+                    "gpu_embedded_stablehlo_opt" => Some(3u8),
+                    _ => None,
+                };
+                if let Some(k) = kind {
+                    if let Some(s) = opt_cache.get(&(k, spec.clone())) {
+                        expr.kind = ExprKind::Str(s.clone());
+                        return;
+                    }
+                }
+            }
+        }
+    }
+    match &mut expr.kind {
+        ExprKind::Call { callee, args } => {
+            replace_expr_embedded_gpu(callee, srcs, opt_cache);
+            for a in args {
+                replace_expr_embedded_gpu(&mut a.value, srcs, opt_cache);
+            }
+        }
+        ExprKind::Binary { left, right, .. } => {
+            replace_expr_embedded_gpu(left, srcs, opt_cache);
+            replace_expr_embedded_gpu(right, srcs, opt_cache);
+        }
+        ExprKind::Unary { expr: e, .. }
+        | ExprKind::Cast { expr: e, .. }
+        | ExprKind::Try(e)
+        | ExprKind::Field { target: e, .. }
+        | ExprKind::TupleIndex { target: e, .. } => replace_expr_embedded_gpu(e, srcs, opt_cache),
+        ExprKind::Index { target, index } => {
+            replace_expr_embedded_gpu(target, srcs, opt_cache);
+            replace_expr_embedded_gpu(index, srcs, opt_cache);
+        }
+        ExprKind::If { cond, then_block, else_branch } => {
+            replace_expr_embedded_gpu(cond, srcs, opt_cache);
+            replace_block_embedded_gpu(then_block, srcs, opt_cache);
+            if let Some(eb) = else_branch {
+                replace_expr_embedded_gpu(eb, srcs, opt_cache);
+            }
+        }
+        ExprKind::Match { scrutinee, arms } => {
+            replace_expr_embedded_gpu(scrutinee, srcs, opt_cache);
+            for arm in arms {
+                if let Some(g) = &mut arm.guard {
+                    replace_expr_embedded_gpu(g, srcs, opt_cache);
+                }
+                replace_expr_embedded_gpu(&mut arm.body, srcs, opt_cache);
+            }
+        }
+        ExprKind::Block(b) | ExprKind::Unsafe(b) => replace_block_embedded_gpu(b, srcs, opt_cache),
+        ExprKind::List(es) | ExprKind::Tuple(es) => {
+            for e in es {
+                replace_expr_embedded_gpu(e, srcs, opt_cache);
+            }
+        }
+        ExprKind::RecordLit { fields, .. } => {
+            for (_, v) in fields {
+                replace_expr_embedded_gpu(v, srcs, opt_cache);
+            }
+        }
+        _ => {}
+    }
+}

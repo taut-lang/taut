@@ -10,7 +10,6 @@ members = [
     "crates/taut-rt-src",
     "crates/taut-rt",
     "crates/taut-lower",
-    "crates/taut-gpu",
     "crates/taut-kova",
     "crates/taut-llvm",
     "crates/taut-codegen",
@@ -87,7 +86,6 @@ taut-mir = { path = "crates/taut-mir" }
 taut-rt-src = { path = "crates/taut-rt-src" }
 taut-rt = { path = "crates/taut-rt" }
 taut-lower = { path = "crates/taut-lower" }
-taut-gpu = { path = "crates/taut-gpu" }
 taut-kova = { path = "crates/taut-kova" }
 taut-llvm = { path = "crates/taut-llvm" }
 taut-codegen = { path = "crates/taut-codegen" }

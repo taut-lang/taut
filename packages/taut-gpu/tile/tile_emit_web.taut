@@ -237,6 +237,15 @@ pure fn tw_emit_glsl_kernel(b text.TextBuilder, k TileKernelSpec) {
 }
 
 impl TileModule {
+    /// Emits WGSL kernel bodies without module header or BF16 helper prefix (for combined shader modules).
+    pub pure fn emit_wgsl_body(self) Text {
+        let b = text.TextBuilder.new()
+        for k in self.kernels {
+            tw_emit_wgsl_kernel(b, k)
+        }
+        b.finish()
+    }
+
     /// Emits complete WebGPU WGSL source (including zero-extension packed BF16 helpers when used).
     pub pure fn emit_wgsl(self) Text {
         let b = text.TextBuilder.new()
@@ -250,10 +259,13 @@ impl TileModule {
         if needs_bf16 {
             tw_emit_wgsl_bf16_helpers(b)
         }
-        for k in self.kernels {
-            tw_emit_wgsl_kernel(b, k)
-        }
+        b.push(self.emit_wgsl_body())
         b.finish()
+    }
+
+    /// Emits Vulkan SPIR-V GLSL 460 kernel bodies without `#version 460` headers (for combined modules).
+    pub pure fn emit_glsl_body(self) Text {
+        self.emit_glsl().replace_all("#version 460\n", "")
     }
 
     /// Emits Vulkan SPIR-V GLSL 460 compute shader source.

@@ -47,7 +47,7 @@ pub fn prepare_owned_ssa_mir_meta_and_pkgs_for_kova(
         &prog,
         Some(&report.mir.infallible_casts),
         report.verified_hir(),
-        |p| taut_gpu::gpu_shader::inline_embedded_gpu_shaders_with_analysis(p, &gpu_analysis),
+        |p| taut_lower::gpu_bridge::inline_embedded_gpu_shaders_with_analysis(p, &gpu_analysis),
     )?;
     drop(gpu_analysis);
     drop(prog);
@@ -85,7 +85,7 @@ pub fn prepare_ssa_mir_meta_and_pkgs_for_kova(
         prog,
         Some(&report.mir.infallible_casts),
         report.verified_hir(),
-        |p| taut_gpu::gpu_shader::inline_embedded_gpu_shaders_with_analysis(p, &gpu_analysis),
+        |p| taut_lower::gpu_bridge::inline_embedded_gpu_shaders_with_analysis(p, &gpu_analysis),
     )?;
     drop(gpu_analysis);
     preprocess_program_for_kova(

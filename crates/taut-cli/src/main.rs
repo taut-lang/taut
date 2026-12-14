@@ -42,6 +42,7 @@ fn main() -> ExitCode {
 }
 
 fn run_main() -> ExitCode {
+    taut_lower::gpu_bridge::register_pure_tool_builder(cli::pure_tools::ensure_pure_tool_bin);
     let args: Vec<String> = env::args().collect();
     if args.len() < 2 {
         print_usage();

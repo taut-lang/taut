@@ -24,16 +24,15 @@ The workspace is strictly layered to preserve fast incremental rebuilds and clea
 | **Front-end & Analysis** | `taut-pkg`, `taut-mir` | `[taut-syntax]` |
 | **Proof & Verification** | `taut-prove` | `[taut-syntax, taut-mir]` |
 | | `taut-verify` | `[taut-syntax, taut-mir, taut-prove]` |
-| **Target Lowering & Emit** | `taut-gpu` | `[taut-syntax]` (**NEVER** `taut-verify`) |
-| | `taut-lower` | `[taut-syntax]` (`taut-mir` in `dev-dependencies` only; **NEVER** `taut-verify`) |
+| **Target Lowering & Emit** | `taut-lower` | `[taut-syntax]` (`taut-mir` in `dev-dependencies` only; **NEVER** `taut-verify`) |
 | | `taut-rt` (host JIT adapter) | `[taut-rt-src]` |
 | | `taut-codegen` (Cranelift JIT) | `[taut-syntax, taut-mir, taut-rt, taut-lower]` (**NEVER** `taut-verify`) |
-| | `taut-kova` (Kova KIR Native/Cross/Wasm) | `[taut-syntax, taut-mir, taut-rt-src, taut-lower, taut-verify, taut-gpu]` (+ optional `taut-rt` behind `kova-static`; **NEVER** `taut-llvm`, `taut-codegen`) |
-| | `taut-llvm` (LLVM AOT & Wasm) | `[taut-syntax, taut-mir, taut-rt-src, taut-lower, taut-verify, taut-gpu]` (**NEVER** `taut-rt`, `taut-kova`, `taut-codegen`) |
-| **Tools & Entrypoints** | `taut-cli` | Gates Cranelift behind `default = ["jit", "kova-static"]` (`dep:taut-codegen`, `dep:taut-rt`) so `--no-default-features` always builds cleanly without Cranelift or host C11 builds; invokes Pure-Taut `packages/taut-{polyglot,evolve,wasm,pkg,gpu/codegen}` on demand (`D-75`). The browser playground compiles directly from Pure-Taut `packages/taut-compiler/playground/wasm_entry.taut` via `taut build --target wasm32` (`scripts/build_wasm_playground.sh`). |
+| | `taut-kova` (Kova KIR Native/Cross/Wasm) | `[taut-syntax, taut-mir, taut-rt-src, taut-lower, taut-verify]` (+ optional `taut-rt` behind `kova-static`; **NEVER** `taut-llvm`, `taut-codegen`) |
+| | `taut-llvm` (LLVM AOT & Wasm) | `[taut-syntax, taut-mir, taut-rt-src, taut-lower, taut-verify]` (**NEVER** `taut-rt`, `taut-kova`, `taut-codegen`) |
+| **Tools & Entrypoints** | `taut-cli` | Gates Cranelift behind `default = ["jit", "kova-static"]` (`dep:taut-codegen`, `dep:taut-rt`) so `--no-default-features` always builds cleanly without Cranelift or host C11 builds; invokes Pure-Taut `packages/taut-{polyglot,evolve,wasm,pkg,gpu}` on demand (`D-75`). The browser playground compiles directly from Pure-Taut `packages/taut-compiler/playground/wasm_entry.taut` via `taut build --target wasm32` (`scripts/build_wasm_playground.sh`). |
 
 ### Hard Dependency Rules
-1. **Never re-introduce reverse edges**: do not add `taut-verify` to `taut-gpu`, `taut-lower`, or `taut-codegen`; do not add `taut-rt` to `taut-llvm`; do not add filesystem/package logic or `serde_json`/`sha2` to `taut-syntax` (put FS/package logic in `taut-pkg`).
+1. **Never re-introduce reverse edges**: do not add `taut-verify` to `taut-lower` or `taut-codegen`; do not add `taut-rt` to `taut-llvm`; do not add filesystem/package logic or `serde_json`/`sha2` to `taut-syntax` (put FS/package logic in `taut-pkg`).
 2. **Single-source C11 runtime (`H11`)**: target C11 runtime files live exclusively in `crates/taut-rt-src/c/` (including `taut_sync.c` for atomics/mutex/channel/thread/reactor, `taut_simd_rt.c` for NEON/AVX2/portable SIMD, and `taut_http.c` for host HTTP/TLS streaming). `taut-rt` compiles these C11 sources directly via `build.rs` and exposes thin FFI wrappers for Cranelift JIT; LLVM AOT links the exact same C11 sources (with single-unit uncached cold builds, tiny scalar runtime selection, opt-in `#ifndef TAUT_SKIP_*` C runtime guards, and dead-function pruning). Never duplicate C11 runtime implementations in Rust inside `taut-rt/` or copy C11 sources into `crates/taut-llvm/runtime/c/`.
 3. **Cross-platform parity (macOS / Linux / Windows MSVC / Wasm32)**: native AOT codegen and cache paths MUST handle Windows MSVC conventions (`.exe` suffix, `/LIBPATH:`, `*.lib`, `/OPT:REF`, `ws2_32.lib`/`bcrypt.lib`) without GCC-only flags, and Wasm32 builds MUST preserve exported entry points across dead-fn pruning.
 4. **No `.wasm` binaries in Git (`H12`)**: never commit compiled `.wasm` artifacts. Playground and AI Demo Wasm binaries are built fresh from source by CI/Pages (`scripts/build_wasm_playground.sh`, `scripts/build_site_ai_demo.sh`).

@@ -1,0 +1,412 @@
+// packages/taut-gpu/shader/ast_scan.taut
+// Pure-Taut GPU Shader AST Scanners (Shared Arrays, Builtins, Statement Purity)
+// (`D-75` Stage 1 Wave 1D).
+
+import std.encoding.json
+
+pub pure fn sh_shared_decl_from_call(name Text, expr json.JsonValue) Option[SharedArrDecl] {
+    let k = match expr.get_str("k") { Some(s) => s, None => "" }
+    if k != "call" {
+        return None
+    }
+    let cname = match expr.get("c") {
+        Some(c) => match c.get_str("k") {
+            Some(ck) => if ck == "ident" { match c.get_str("n") { Some(s) => s, None => "" } } else { "" }
+            None => ""
+        }
+        None => ""
+    }
+    let (ok, taut_s, wgsl_s, glsl_s) = if cname == "gpu_shared_f32" {
+        (true, "Float32", "f32", "float")
+    } else if cname == "gpu_shared_f16" {
+        (true, "Float16", "f16", "float16_t")
+    } else if cname == "gpu_shared_i32" {
+        (true, "Int32", "i32", "int")
+    } else if cname == "gpu_shared_u32" {
+        (true, "UInt32", "u32", "uint")
+    } else {
+        (false, "", "", "")
+    }
+    if !ok {
+        return None
+    }
+    match expr.get("a") {
+        Some(json.JArr(args)) => {
+            if args.len() == 1 {
+                let ak = match args[0].get_str("k") { Some(s) => s, None => "" }
+                if ak == "int" {
+                    let sz = match args[0].get_int("v") { Some(v) => v, None => 1 }
+                    let cnt = if sz >= 1 { sz } else { 1 }
+                    return Some(
+                        SharedArrDecl {
+                            name,
+                            count = cnt,
+                            elem_taut = taut_s,
+                            elem_wgsl = wgsl_s,
+                            elem_glsl = glsl_s
+                        }
+                    )
+                }
+            }
+            None
+        }
+        _ => None
+    }
+}
+
+pub pure fn sh_collect_shared_in_expr(expr json.JsonValue, inout out List[SharedArrDecl]) {
+    let k = match expr.get_str("k") { Some(s) => s, None => "" }
+    if k == "block" {
+        match expr.get("b") { Some(b) => sh_collect_shared_arrays(b, out), None => {} }
+    } else if k == "if" {
+        match expr.get("c") { Some(c) => sh_collect_shared_in_expr(c, out), None => {} }
+        match expr.get("t") { Some(t) => sh_collect_shared_arrays(t, out), None => {} }
+        match expr.get("e") { Some(e) => sh_collect_shared_in_expr(e, out), None => {} }
+    } else if k == "match" {
+        match expr.get("s") { Some(s) => sh_collect_shared_in_expr(s, out), None => {} }
+        match expr.get("arms") {
+            Some(json.JArr(arms)) => {
+                for a in arms {
+                    match a.get("g") { Some(g) => sh_collect_shared_in_expr(g, out), None => {} }
+                    match a.get("b") { Some(b) => sh_collect_shared_in_expr(b, out), None => {} }
+                }
+            }
+            _ => {}
+        }
+    } else if k == "bin" {
+        match expr.get("l") { Some(l) => sh_collect_shared_in_expr(l, out), None => {} }
+        match expr.get("r") { Some(r) => sh_collect_shared_in_expr(r, out), None => {} }
+    } else if k == "un" || k == "cast" {
+        match expr.get("e") { Some(e) => sh_collect_shared_in_expr(e, out), None => {} }
+    } else if k == "field" {
+        match expr.get("t") { Some(t) => sh_collect_shared_in_expr(t, out), None => {} }
+    } else if k == "index" {
+        match expr.get("t") { Some(t) => sh_collect_shared_in_expr(t, out), None => {} }
+        match expr.get("i") { Some(i) => sh_collect_shared_in_expr(i, out), None => {} }
+    } else if k == "call" {
+        match expr.get("c") { Some(c) => sh_collect_shared_in_expr(c, out), None => {} }
+        match expr.get("a") {
+            Some(json.JArr(args)) => {
+                for a in args {
+                    sh_collect_shared_in_expr(a, out)
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+pub pure fn sh_collect_shared_arrays(blk json.JsonValue, inout out List[SharedArrDecl]) {
+    match blk.get("s") {
+        Some(json.JArr(stmts)) => {
+            for s in stmts {
+                let k = match s.get_str("k") { Some(v) => v, None => "" }
+                if k == "let" {
+                    let nm = match s.get_str("n") { Some(v) => v, None => "" }
+                    match s.get("v") {
+                        Some(v) => match sh_shared_decl_from_call(nm, v) {
+                            Some(decl) => out.push(decl)
+                            None => sh_collect_shared_in_expr(v, out)
+                        }
+                        None => {}
+                    }
+                } else if k == "assign" {
+                    match s.get("t") { Some(t) => sh_collect_shared_in_expr(t, out), None => {} }
+                    match s.get("v") { Some(v) => sh_collect_shared_in_expr(v, out), None => {} }
+                } else if k == "while" {
+                    match s.get("c") { Some(c) => sh_collect_shared_in_expr(c, out), None => {} }
+                    match s.get("b") { Some(b) => sh_collect_shared_arrays(b, out), None => {} }
+                } else if k == "for" {
+                    match s.get("s") { Some(st) => sh_collect_shared_in_expr(st, out), None => {} }
+                    match s.get("e") { Some(en) => sh_collect_shared_in_expr(en, out), None => {} }
+                    match s.get("b") { Some(b) => sh_collect_shared_arrays(b, out), None => {} }
+                } else if k == "expr" {
+                    match s.get("e") { Some(e) => sh_collect_shared_in_expr(e, out), None => {} }
+                } else if k == "ret" {
+                    match s.get("v") { Some(v) => sh_collect_shared_in_expr(v, out), None => {} }
+                }
+            }
+        }
+        _ => {}
+    }
+    match blk.get("t") {
+        Some(t) => sh_collect_shared_in_expr(t, out)
+        None => {}
+    }
+}
+
+pub pure fn sh_expr_uses_builtin(expr json.JsonValue, names List[Text]) Bool {
+    let k = match expr.get_str("k") { Some(s) => s, None => "" }
+    if k == "call" {
+        match expr.get("c") {
+            Some(c) => {
+                let ck = match c.get_str("k") { Some(s) => s, None => "" }
+                if ck == "ident" {
+                    let cn = match c.get_str("n") { Some(s) => s, None => "" }
+                    for target in names {
+                        if cn == target {
+                            return true
+                        }
+                    }
+                }
+                if sh_expr_uses_builtin(c, names) {
+                    return true
+                }
+            }
+            None => {}
+        }
+        match expr.get("a") {
+            Some(json.JArr(args)) => {
+                for a in args {
+                    if sh_expr_uses_builtin(a, names) {
+                        return true
+                    }
+                }
+            }
+            _ => {}
+        }
+        return false
+    }
+    if k == "bin" {
+        let l = match expr.get("l") { Some(e) => sh_expr_uses_builtin(e, names), None => false }
+        let r = match expr.get("r") { Some(e) => sh_expr_uses_builtin(e, names), None => false }
+        return l || r
+    }
+    if k == "un" || k == "cast" {
+        return match expr.get("e") { Some(e) => sh_expr_uses_builtin(e, names), None => false }
+    }
+    if k == "field" {
+        return match expr.get("t") { Some(t) => sh_expr_uses_builtin(t, names), None => false }
+    }
+    if k == "index" {
+        let t = match expr.get("t") { Some(e) => sh_expr_uses_builtin(e, names), None => false }
+        let i = match expr.get("i") { Some(e) => sh_expr_uses_builtin(e, names), None => false }
+        return t || i
+    }
+    if k == "range" {
+        let s = match expr.get("s") { Some(e) => sh_expr_uses_builtin(e, names), None => false }
+        let e = match expr.get("e") { Some(x) => sh_expr_uses_builtin(x, names), None => false }
+        return s || e
+    }
+    if k == "if" {
+        let c = match expr.get("c") { Some(e) => sh_expr_uses_builtin(e, names), None => false }
+        let t = match expr.get("t") { Some(b) => sh_block_uses_builtin(b, names), None => false }
+        let eb = match expr.get("e") { Some(e) => sh_expr_uses_builtin(e, names), None => false }
+        return c || t || eb
+    }
+    if k == "match" {
+        if match expr.get("s") { Some(e) => sh_expr_uses_builtin(e, names), None => false } {
+            return true
+        }
+        match expr.get("arms") {
+            Some(json.JArr(arms)) => {
+                for a in arms {
+                    if match a.get("g") { Some(g) => sh_expr_uses_builtin(g, names), None => false } {
+                        return true
+                    }
+                    if match a.get("b") { Some(b) => sh_expr_uses_builtin(b, names), None => false } {
+                        return true
+                    }
+                }
+            }
+            _ => {}
+        }
+        return false
+    }
+    if k == "block" {
+        return match expr.get("b") { Some(b) => sh_block_uses_builtin(b, names), None => false }
+    }
+    if k == "list" || k == "tuple" {
+        match expr.get("es") {
+            Some(json.JArr(es)) => {
+                for e in es {
+                    if sh_expr_uses_builtin(e, names) {
+                        return true
+                    }
+                }
+            }
+            _ => {}
+        }
+        return false
+    }
+    if k == "arr_rep" {
+        return match expr.get("v") { Some(v) => sh_expr_uses_builtin(v, names), None => false }
+    }
+    false
+}
+
+pub pure fn sh_block_uses_builtin(blk json.JsonValue, names List[Text]) Bool {
+    match blk.get("s") {
+        Some(json.JArr(stmts)) => {
+            for s in stmts {
+                let k = match s.get_str("k") { Some(v) => v, None => "" }
+                if k == "let" {
+                    if match s.get("v") { Some(v) => sh_expr_uses_builtin(v, names), None => false } {
+                        return true
+                    }
+                } else if k == "expr" {
+                    if match s.get("e") { Some(e) => sh_expr_uses_builtin(e, names), None => false } {
+                        return true
+                    }
+                } else if k == "assign" {
+                    let t = match s.get("t") { Some(e) => sh_expr_uses_builtin(e, names), None => false }
+                    let v = match s.get("v") { Some(e) => sh_expr_uses_builtin(e, names), None => false }
+                    if t || v { return true }
+                } else if k == "while" {
+                    let c = match s.get("c") { Some(e) => sh_expr_uses_builtin(e, names), None => false }
+                    let b = match s.get("b") { Some(bl) => sh_block_uses_builtin(bl, names), None => false }
+                    if c || b { return true }
+                } else if k == "for" {
+                    let st = match s.get("s") { Some(e) => sh_expr_uses_builtin(e, names), None => false }
+                    let en = match s.get("e") { Some(e) => sh_expr_uses_builtin(e, names), None => false }
+                    let sp = match s.get("st") { Some(e) => sh_expr_uses_builtin(e, names), None => false }
+                    let b = match s.get("b") { Some(bl) => sh_block_uses_builtin(bl, names), None => false }
+                    if st || en || sp || b { return true }
+                } else if k == "ret" {
+                    if match s.get("v") { Some(v) => sh_expr_uses_builtin(v, names), None => false } {
+                        return true
+                    }
+                }
+            }
+        }
+        _ => {}
+    }
+    match blk.get("t") {
+        Some(t) => sh_expr_uses_builtin(t, names)
+        None => false
+    }
+}
+
+pub pure fn sh_block_has_stmts(blk json.JsonValue) Bool {
+    match blk.get("s") {
+        Some(json.JArr(ss)) => {
+            if ss.len() > 0 {
+                return true
+            }
+        }
+        _ => {}
+    }
+    match blk.get("t") {
+        Some(t) => sh_expr_has_stmts(t)
+        None => false
+    }
+}
+
+pub pure fn sh_expr_has_stmts(expr json.JsonValue) Bool {
+    let k = match expr.get_str("k") { Some(s) => s, None => "" }
+    if k == "block" {
+        return match expr.get("b") { Some(b) => sh_block_has_stmts(b), None => false }
+    }
+    if k == "if" {
+        if match expr.get("c") { Some(c) => sh_expr_has_stmts(c), None => false } {
+            return true
+        }
+        if match expr.get("t") { Some(b) => sh_block_has_stmts(b), None => false } {
+            return true
+        }
+        return match expr.get("e") {
+            None => true
+            Some(eb) => {
+                let ek = match eb.get_str("k") { Some(s) => s, None => "" }
+                if ek == "block" {
+                    match eb.get("b") { Some(b) => sh_block_has_stmts(b), None => false }
+                } else {
+                    sh_expr_has_stmts(eb)
+                }
+            }
+        }
+    }
+    if k == "match" { return true }
+    if k == "bin" {
+        let l = match expr.get("l") { Some(e) => sh_expr_has_stmts(e), None => false }
+        let r = match expr.get("r") { Some(e) => sh_expr_has_stmts(e), None => false }
+        return l || r
+    }
+    if k == "un" || k == "cast" {
+        return match expr.get("e") { Some(e) => sh_expr_has_stmts(e), None => false }
+    }
+    if k == "field" {
+        return match expr.get("t") { Some(t) => sh_expr_has_stmts(t), None => false }
+    }
+    if k == "index" {
+        let t = match expr.get("t") { Some(e) => sh_expr_has_stmts(e), None => false }
+        let i = match expr.get("i") { Some(e) => sh_expr_has_stmts(e), None => false }
+        return t || i
+    }
+    if k == "call" {
+        if match expr.get("c") { Some(c) => sh_expr_has_stmts(c), None => false } {
+            return true
+        }
+        match expr.get("a") {
+            Some(json.JArr(args)) => {
+                for a in args {
+                    if sh_expr_has_stmts(a) {
+                        return true
+                    }
+                }
+            }
+            _ => {}
+        }
+        return false
+    }
+    if k == "list" || k == "tuple" {
+        match expr.get("es") {
+            Some(json.JArr(es)) => {
+                for e in es {
+                    if sh_expr_has_stmts(e) {
+                        return true
+                    }
+                }
+            }
+            _ => {}
+        }
+        return false
+    }
+    if k == "arr_rep" {
+        return match expr.get("v") { Some(v) => sh_expr_has_stmts(v), None => false }
+    }
+    false
+}
+
+pub pure fn sh_is_pure_literal(expr json.JsonValue) Bool {
+    let k = match expr.get_str("k") { Some(s) => s, None => "" }
+    if k == "int" || k == "float" || k == "bool" {
+        return true
+    }
+    if k == "cast" {
+        return match expr.get("e") { Some(e) => sh_is_pure_literal(e), None => false }
+    }
+    false
+}
+
+pub pure fn sh_is_zero_literal(expr json.JsonValue) Bool {
+    let k = match expr.get_str("k") { Some(s) => s, None => "" }
+    if k == "int" {
+        return match expr.get_int("v") { Some(v) => v == 0, None => false }
+    }
+    if k == "bool" {
+        return match expr.get_bool("v") { Some(b) => !b, None => false }
+    }
+    if k == "float" {
+        let s = match expr.get_str("v") { Some(v) => v, None => "" }
+        return s == "0.0" || s == "-0.0" || s == "0"
+    }
+    if k == "cast" {
+        return match expr.get("e") { Some(e) => sh_is_zero_literal(e), None => false }
+    }
+    false
+}
+
+pub pure fn sh_is_gpu_barrier_call(expr json.JsonValue) Bool {
+    let k = match expr.get_str("k") { Some(s) => s, None => "" }
+    if k != "call" {
+        return false
+    }
+    match expr.get("c") {
+        Some(c) => {
+            let ck = match c.get_str("k") { Some(s) => s, None => "" }
+            ck == "ident" && match c.get_str("n") { Some(s) => s == "gpu_barrier", None => false }
+        }
+        None => false
+    }
+}

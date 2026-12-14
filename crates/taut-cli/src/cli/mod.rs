@@ -8,7 +8,6 @@ pub(crate) mod doc;
 pub(crate) mod pkg;
 pub(crate) mod prove_lean;
 pub(crate) mod pure_evolve;
-pub(crate) mod pure_gpu;
 pub(crate) mod pure_pkg;
 pub(crate) mod pure_tools;
 pub(crate) mod pure_wasm;

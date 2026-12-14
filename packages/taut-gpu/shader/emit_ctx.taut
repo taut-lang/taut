@@ -1,0 +1,492 @@
+// packages/taut-gpu/shader/emit_ctx.taut
+// Pure-Taut GPU Shader Lowering Context: Type Inference, Lexical Shadowing & Expression Emission
+// (`D-75` Stage 1 Wave 1D — exact parity with `crates/taut-gpu/src/gpu_shader/emit_ctx.rs`).
+
+import std.encoding.json
+import std.text
+
+pub record ShaderSubwordInfo {
+    pub name   Text
+    pub bytes  Int
+    pub signed Bool
+}
+
+pub record ShaderBf16Buf {
+    pub name     Text
+    pub is_inout Bool
+}
+
+pub record ShaderEmitCtx {
+    pub target             ShaderTarget
+    pub subst_idents       TextMap
+    pub subst_buf_reads    TextMap
+    pub struct_fields      TextMap
+    pub bf16_packed_fields List[PackedStructField]
+    pub subword_bufs       List[ShaderSubwordInfo]
+    pub bf16_bufs          List[ShaderBf16Buf]
+    pub var_types          TextMap
+    pub rename_env         TextMap
+    pub visible_names      TextSet
+    pub next_tmp           Int
+    pub next_shadow        Int
+}
+
+pub pure fn sh_indent_pad(indent Int) Text {
+    let n = if indent >= 0 && indent <= 256 { indent } else { 0 }
+    " ".repeat(n)
+}
+
+pub pure fn sh_is_wgsl_reserved(name Text) Bool {
+    name == "NULL" || name == "Self" || name == "abstract" || name == "active"
+        || name == "alignas" || name == "alignof" || name == "as" || name == "asm"
+        || name == "asm_fragment" || name == "async" || name == "attribute" || name == "auto"
+        || name == "await" || name == "become" || name == "binding_array" || name == "cast"
+        || name == "catch" || name == "class" || name == "co_await" || name == "co_return"
+        || name == "co_yield" || name == "coherent" || name == "column_major" || name == "common"
+        || name == "compile" || name == "compile_fragment" || name == "concept" || name == "const_cast"
+        || name == "consteval" || name == "constexpr" || name == "constinit" || name == "crate"
+        || name == "debugger" || name == "decltype" || name == "delete" || name == "demote"
+        || name == "demote_to_helper" || name == "do" || name == "dynamic_cast" || name == "enum"
+        || name == "explicit" || name == "export" || name == "extends" || name == "extern"
+        || name == "external" || name == "fallthrough" || name == "filter" || name == "final"
+        || name == "finally" || name == "friend" || name == "from" || name == "fxgroup"
+        || name == "get" || name == "goto" || name == "groupshared" || name == "highp"
+        || name == "impl" || name == "implements" || name == "import" || name == "inline"
+        || name == "instanceof" || name == "interface" || name == "layout" || name == "lowp"
+        || name == "macro" || name == "macro_rules" || name == "match" || name == "mediump"
+        || name == "meta" || name == "mod" || name == "module" || name == "move"
+        || name == "mut" || name == "mutable" || name == "namespace" || name == "new"
+        || name == "nil" || name == "noexcept" || name == "noinline" || name == "nointerpolation"
+        || name == "noperspective" || name == "null" || name == "nullptr" || name == "of"
+        || name == "operator" || name == "package" || name == "packoffset" || name == "partition"
+        || name == "pass" || name == "patch" || name == "pixelfragment" || name == "precise"
+        || name == "precision" || name == "premerge" || name == "priv" || name == "protected"
+        || name == "pub" || name == "public" || name == "readonly" || name == "ref"
+        || name == "regardless" || name == "register" || name == "reinterpret_cast"
+        || name == "require" || name == "resource" || name == "restrict" || name == "self"
+        || name == "set" || name == "shared" || name == "sizeof" || name == "smooth"
+        || name == "snorm" || name == "static" || name == "static_assert" || name == "static_cast"
+        || name == "std" || name == "subroutine" || name == "super" || name == "target"
+        || name == "template" || name == "this" || name == "thread_local" || name == "throw"
+        || name == "trait" || name == "try" || name == "type" || name == "typedef"
+        || name == "typeid" || name == "typename" || name == "typeof" || name == "union"
+        || name == "unless" || name == "unorm" || name == "unsafe" || name == "unsized"
+        || name == "use" || name == "using" || name == "varying" || name == "virtual"
+        || name == "volatile" || name == "wgsl" || name == "where" || name == "with"
+        || name == "writeonly" || name == "yield"
+}
+
+pub pure fn sh_is_msl_reserved(name Text) Bool {
+    name == "half" || name == "device" || name == "thread" || name == "threadgroup"
+        || name == "constant" || name == "kernel" || name == "uchar" || name == "ushort"
+        || name == "uint" || name == "ulong" || name == "bfloat" || name == "sampler"
+}
+
+impl ShaderEmitCtx {
+    pub pure fn new(
+        target ShaderTarget,
+        subst_idents TextMap,
+        subst_buf_reads TextMap,
+        struct_fields TextMap,
+        params List[ShaderParam],
+        bf16_packed_fields List[PackedStructField]
+    ) ShaderEmitCtx {
+        var var_types = TextMap.new()
+        var subword_bufs List[ShaderSubwordInfo] = []
+        var bf16_bufs List[ShaderBf16Buf] = []
+        var visible_names = TextSet.new()
+        for p in params {
+            var_types.set(p.name, sh_map_type_str(p.elem_ty, target))
+            if p.sw_bytes > 0 {
+                subword_bufs.push(ShaderSubwordInfo { name = p.name, bytes = p.sw_bytes, signed = p.sw_signed })
+            }
+            if p.bf16_buf {
+                bf16_bufs.push(ShaderBf16Buf { name = p.name, is_inout = p.is_inout })
+            }
+            discard visible_names.insert(p.name)
+        }
+        for k in subst_idents.keys {
+            discard visible_names.insert(k)
+        }
+        for v in subst_idents.vals {
+            discard visible_names.insert(v)
+        }
+        ShaderEmitCtx {
+            target,
+            subst_idents,
+            subst_buf_reads,
+            struct_fields,
+            bf16_packed_fields,
+            subword_bufs,
+            bf16_bufs,
+            var_types,
+            rename_env = TextMap.new(),
+            visible_names,
+            next_tmp = 0,
+            next_shadow = 0
+        }
+    }
+
+    pub pure fn fresh_tmp(inout self, prefix Text) Text {
+        var guard = 0
+        while guard < 1048576 {
+            let cand = "tn_" ++ prefix ++ "_" ++ self.next_tmp.to_text()
+            if self.next_tmp >= 0 && self.next_tmp < 1048576 {
+                self.next_tmp += 1
+            }
+            if self.visible_names.insert(cand) {
+                return cand
+            }
+            guard += 1
+        }
+        "tn_" ++ prefix ++ "_ovf"
+    }
+
+    pub pure fn bind_local(inout self, name Text, cty Text) Text {
+        let must_mangle = self.visible_names.contains(name)
+            || (self.target.is_wgsl() && sh_is_wgsl_reserved(name))
+            || (self.target.is_msl() && sh_is_msl_reserved(name))
+        var emit_name = name
+        if must_mangle {
+            if self.next_shadow >= 0 && self.next_shadow < 1048576 {
+                self.next_shadow += 1
+            }
+            emit_name = name ++ "__s" ++ self.next_shadow.to_text()
+            var guard = 0
+            while self.visible_names.contains(emit_name) && guard < 1048576 {
+                if self.next_shadow >= 0 && self.next_shadow < 1048576 {
+                    self.next_shadow += 1
+                }
+                emit_name = name ++ "__s" ++ self.next_shadow.to_text()
+                guard += 1
+            }
+        }
+        discard self.visible_names.insert(name)
+        discard self.visible_names.insert(emit_name)
+        self.rename_env.set(name, emit_name)
+        self.var_types.set(name, cty)
+        emit_name
+    }
+
+    pub pure fn resolve_ident(self, name Text) Text {
+        match self.rename_env.get(name) {
+            Some(r) => r
+            None => match self.subst_idents.get(name) {
+                Some(s) => s
+                None => name
+            }
+        }
+    }
+
+    pub pure fn find_bf16_buf(self, name Text) Option[Bool] {
+        for b in self.bf16_bufs {
+            if b.name == name {
+                return Some(b.is_inout)
+            }
+        }
+        None
+    }
+
+    pub pure fn find_subword_buf(self, name Text) Option[ShaderSubwordInfo] {
+        for b in self.subword_bufs {
+            if b.name == name {
+                return Some(b)
+            }
+        }
+        None
+    }
+
+    pub pure fn emit_temp_decl(self, indent Int, cty Text, tmp Text, b text.TextBuilder) {
+        let pad = sh_indent_pad(indent)
+        if self.target.is_msl() {
+            match sh_zero_init_msl(cty) {
+                Some(z) => b.push_line(pad ++ cty ++ " " ++ tmp ++ " = " ++ z ++ ";")
+                None => b.push_line(pad ++ cty ++ " " ++ tmp ++ ";")
+            }
+        } else {
+            b.push_line(pad ++ "var " ++ tmp ++ ": " ++ cty ++ ";")
+        }
+    }
+
+    pub pure fn emit_snapshot_const(
+        inout self,
+        indent Int,
+        prefix Text,
+        cty Text,
+        val Text,
+        b text.TextBuilder
+    ) Text {
+        let pad = sh_indent_pad(indent)
+        let tmp = self.fresh_tmp(prefix)
+        if self.target.is_msl() {
+            b.push_line(pad ++ "const " ++ cty ++ " " ++ tmp ++ " = " ++ val ++ ";")
+        } else {
+            b.push_line(pad ++ "let " ++ tmp ++ " = " ++ val ++ ";")
+        }
+        tmp
+    }
+
+    pub pure fn emit_discard(self, indent Int, expr_s Text, b text.TextBuilder) {
+        let pad = sh_indent_pad(indent)
+        if self.target.is_msl() {
+            b.push_line(pad ++ "(void)(" ++ expr_s ++ ");")
+        } else {
+            b.push_line(pad ++ "_ = " ++ expr_s ++ ";")
+        }
+    }
+
+    pub pure fn infer_pattern_bindings(
+        self,
+        pat json.JsonValue,
+        val_expr json.JsonValue,
+        outer TextMap,
+        inout arm TextMap
+    ) {
+        let pk = match pat.get_str("k") { Some(s) => s, None => "" }
+        if pk == "ident" {
+            let nm = match pat.get_str("n") { Some(s) => s, None => "" }
+            arm.set(nm, self.infer_expr_type_with_env(val_expr, outer))
+        } else if pk == "bind" {
+            match pat.get("p") {
+                Some(inner) => self.infer_pattern_bindings(inner, val_expr, outer, arm)
+                None => {}
+            }
+            let nm = match pat.get_str("n") { Some(s) => s, None => "" }
+            if nm != "_" && !nm.is_empty() {
+                arm.set(nm, self.infer_expr_type_with_env(val_expr, outer))
+            }
+        } else if pk == "tuple" {
+            let vk = match val_expr.get_str("k") { Some(s) => s, None => "" }
+            if vk == "tuple" {
+                match (pat.get("ps"), val_expr.get("es")) {
+                    (Some(json.JArr(ps)), Some(json.JArr(xs))) => {
+                        let lim = if ps.len() < xs.len() { ps.len() } else { xs.len() }
+                        var i = 0
+                        while i < lim {
+                            self.infer_pattern_bindings(ps[i], xs[i], outer, arm)
+                            i += 1
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+    }
+
+    pub pure fn infer_expr_type_with_env(self, expr json.JsonValue, env TextMap) Text {
+        let k = match expr.get_str("k") { Some(s) => s, None => "" }
+        if k == "float" { return sh_map_scalar("Float32", self.target) }
+        if k == "int" { return sh_map_scalar("Int32", self.target) }
+        if k == "cast" {
+            let ty = match expr.get_str("ty") { Some(s) => s, None => "Float32" }
+            return sh_map_type_str(ty, self.target)
+        }
+        if k == "bool" { return "bool" }
+        if k == "ident" {
+            let s = match expr.get_str("n") { Some(v) => v, None => "" }
+            return match env.get(s) {
+                Some(t) => t
+                None => sh_map_scalar("Int32", self.target)
+            }
+        }
+        if k == "un" {
+            let op = match expr.get_str("op") { Some(s) => s, None => "" }
+            if op == "!" { return "bool" }
+            return match expr.get("e") {
+                Some(e) => self.infer_expr_type_with_env(e, env)
+                None => sh_map_scalar("Int32", self.target)
+            }
+        }
+        if k == "bin" {
+            let op = match expr.get_str("op") { Some(s) => s, None => "" }
+            if op == "==" || op == "!=" || op == "<" || op == "<=" || op == ">" || op == ">="
+                || op == "&&" || op == "||"
+            {
+                return "bool"
+            }
+            let lt = match expr.get("l") { Some(e) => self.infer_expr_type_with_env(e, env), None => sh_map_scalar("Int32", self.target) }
+            let rt = match expr.get("r") { Some(e) => self.infer_expr_type_with_env(e, env), None => sh_map_scalar("Int32", self.target) }
+            if lt == "float" || lt == "f32" || rt == "float" || rt == "f32" {
+                return sh_map_scalar("Float32", self.target)
+            }
+            if lt == "half" || lt == "f16" || rt == "half" || rt == "f16" {
+                return sh_map_scalar("Float16", self.target)
+            }
+            if lt == "uint" || lt == "u32" || rt == "uint" || rt == "u32" {
+                return sh_map_scalar("UInt32", self.target)
+            }
+            return lt
+        }
+        if k == "call" {
+            match expr.get("c") {
+                Some(c) => {
+                    let ck = match c.get_str("k") { Some(s) => s, None => "" }
+                    if ck == "ident" {
+                        let f = match c.get_str("n") { Some(s) => s, None => "" }
+                        if f == "max" || f == "min" || f == "abs" || f == "clamp" {
+                            match expr.get("a") {
+                                Some(json.JArr(args)) => {
+                                    if args.len() > 0 {
+                                        return self.infer_expr_type_with_env(args[0], env)
+                                    }
+                                }
+                                _ => {}
+                            }
+                        }
+                        if f == "gpu_exp" || f == "gpu_sqrt" || f == "gpu_rsqrt" || f == "gpu_cos"
+                            || f == "gpu_sin" || f == "gpu_pow" || f == "gpu_tanh" || f == "gpu_simd_sum"
+                            || f == "gpu_simd_max" || f == "gpu_u16_bits_to_f32" || f == "gpu_u8_to_i8_f32"
+                            || f == "f32_from_bits" || f == "gpu_fma" || f == "sqrt"
+                        {
+                            return sh_map_scalar("Float32", self.target)
+                        }
+                        if f == "gpu_u16_bits_to_f16" {
+                            return sh_map_scalar("Float16", self.target)
+                        }
+                    } else if ck == "field" {
+                        let fld = match c.get_str("f") { Some(s) => s, None => "" }
+                        if fld == "abs" {
+                            return match c.get("t") {
+                                Some(t) => self.infer_expr_type_with_env(t, env)
+                                None => sh_map_scalar("Float32", self.target)
+                            }
+                        }
+                        if fld == "exp" || fld == "sqrt" || fld == "rsqrt" || fld == "cos"
+                            || fld == "sin" || fld == "pow" || fld == "tanh" || fld == "fma"
+                            || fld == "ln" || fld == "from_bits"
+                        {
+                            return sh_map_scalar("Float32", self.target)
+                        }
+                        if fld == "to_bits" || fld == "clz" || fld == "ctz" || fld == "popcnt" {
+                            return sh_map_scalar("Int32", self.target)
+                        }
+                    }
+                }
+                None => {}
+            }
+            return sh_map_scalar("Int32", self.target)
+        }
+        if k == "index" {
+            match expr.get("t") {
+                Some(t) => {
+                    let tk = match t.get_str("k") { Some(s) => s, None => "" }
+                    if tk == "ident" {
+                        let bname = match t.get_str("n") { Some(s) => s, None => "" }
+                        match env.get(bname) {
+                            Some(et) => { return et }
+                            None => {}
+                        }
+                    }
+                }
+                None => {}
+            }
+            return sh_map_scalar("Float32", self.target)
+        }
+        if k == "field" {
+            let rec_ty = match expr.get("t") {
+                Some(t) => self.infer_expr_type_with_env(t, env)
+                None => ""
+            }
+            let fld = match expr.get_str("f") { Some(s) => s, None => "" }
+            return match self.struct_fields.get(rec_ty ++ "::" ++ fld) {
+                Some(fty) => fty
+                None => sh_map_scalar("UInt32", self.target)
+            }
+        }
+        if k == "block" {
+            match expr.get("b") {
+                Some(blk) => {
+                    var child = env
+                    match blk.get("s") {
+                        Some(json.JArr(stmts)) => {
+                            for s in stmts {
+                                let sk = match s.get_str("k") { Some(v) => v, None => "" }
+                                if sk == "let" {
+                                    let nm = match s.get_str("n") { Some(v) => v, None => "" }
+                                    let cty = match s.get_str("ty") {
+                                        Some(t) => sh_map_type_str(t, self.target)
+                                        None => match s.get("v") {
+                                            Some(v) => self.infer_expr_type_with_env(v, child)
+                                            None => sh_map_scalar("Int32", self.target)
+                                        }
+                                    }
+                                    child.set(nm, cty)
+                                }
+                            }
+                        }
+                        _ => {}
+                    }
+                    return match blk.get("t") {
+                        Some(tail) => self.infer_expr_type_with_env(tail, child)
+                        None => sh_map_scalar("Int32", self.target)
+                    }
+                }
+                None => {}
+            }
+            return sh_map_scalar("Int32", self.target)
+        }
+        if k == "if" {
+            match expr.get("t") {
+                Some(tb) => match tb.get("t") {
+                    Some(tail) => {
+                        var child = env
+                        match tb.get("s") {
+                            Some(json.JArr(stmts)) => {
+                                for s in stmts {
+                                    let sk = match s.get_str("k") { Some(v) => v, None => "" }
+                                    if sk == "let" {
+                                        let nm = match s.get_str("n") { Some(v) => v, None => "" }
+                                        let cty = match s.get_str("ty") {
+                                            Some(t) => sh_map_type_str(t, self.target)
+                                            None => match s.get("v") {
+                                                Some(v) => self.infer_expr_type_with_env(v, child)
+                                                None => sh_map_scalar("Int32", self.target)
+                                            }
+                                        }
+                                        child.set(nm, cty)
+                                    }
+                                }
+                            }
+                            _ => {}
+                        }
+                        return self.infer_expr_type_with_env(tail, child)
+                    }
+                    None => {}
+                }
+                None => {}
+            }
+            return match expr.get("e") {
+                Some(eb) => self.infer_expr_type_with_env(eb, env)
+                None => sh_map_scalar("Int32", self.target)
+            }
+        }
+        if k == "match" {
+            match (expr.get("s"), expr.get("arms")) {
+                (Some(scrut), Some(json.JArr(arms))) => {
+                    if arms.len() > 0 {
+                        var arm_env = env
+                        match arms[0].get("ps") {
+                            Some(json.JArr(ps)) => {
+                                for p in ps {
+                                    self.infer_pattern_bindings(p, scrut, env, arm_env)
+                                }
+                            }
+                            _ => {}
+                        }
+                        return match arms[0].get("b") {
+                            Some(body) => self.infer_expr_type_with_env(body, arm_env)
+                            None => sh_map_scalar("Int32", self.target)
+                        }
+                    }
+                }
+                _ => {}
+            }
+            return sh_map_scalar("Int32", self.target)
+        }
+        sh_map_scalar("Int32", self.target)
+    }
+
+    pub pure fn infer_expr_type(self, expr json.JsonValue) Text {
+        self.infer_expr_type_with_env(expr, self.var_types)
+    }
+}
