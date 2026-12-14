@@ -65,9 +65,9 @@ if command -v wasm-ld >/dev/null 2>&1; then
   done
 
   if command -v wasmtime >/dev/null 2>&1; then
-    r32=$(wasmtime --invoke taut_fn_main "$tmp/wasm32-freestanding.wasm" 2>/dev/null | tail -n 1 | tr -d '[:space:]')
+    r32=$(wasmtime --invoke main "$tmp/wasm32-freestanding.wasm" 2>/dev/null | tail -n 1 | tr -d '[:space:]')
     test "$r32" = "0"
-    r64=$(wasmtime --wasm memory64 --invoke taut_fn_main "$tmp/wasm64-freestanding.wasm" 2>/dev/null | tail -n 1 | tr -d '[:space:]')
+    r64=$(wasmtime --wasm memory64 --invoke main "$tmp/wasm64-freestanding.wasm" 2>/dev/null | tail -n 1 | tr -d '[:space:]')
     test "$r64" = "0"
     printf "  [OK] %-20s -> executed live via wasmtime (wasm32=%s, wasm64/memory64=%s)\n" "wasm32+wasm64" "$r32" "$r64"
   fi
@@ -77,8 +77,8 @@ if command -v wasm-ld >/dev/null 2>&1; then
       for (const f of ["wasm32-freestanding.wasm", "wasm64-freestanding.wasm"]) {
         const mod = new WebAssembly.Module(Deno.readFileSync(Deno.args[0] + "/" + f));
         const inst = new WebAssembly.Instance(mod, {});
-        const rc = inst.exports.taut_fn_main();
-        const wb = inst.exports.taut_fn_wide_branch(68719476736n, 3n);
+        const rc = inst.exports.main();
+        const wb = inst.exports.wide_branch(68719476736n, 3n);
         if (rc !== 0n || wb !== 68719476740n) {
           throw new Error(`unexpected wasm execution result for ${f}: main=${rc}, wide_branch=${wb}`);
         }
